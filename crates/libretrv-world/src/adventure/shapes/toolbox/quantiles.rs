@@ -25,6 +25,19 @@ impl Quantiles {
     ///
     /// When the quantiles do not run from 0 to 1 rising, or their heights fall.
     pub(crate) fn new(noise: &Sampler, heights: Vec<(f64, f64)>) -> Result<Self, String> {
+        Self::of(|a, b| noise.eval2(a, b), heights)
+    }
+
+    /// [`Quantiles::new`] of a field `noise` gives at `(x, z)`: a flood world's floor
+    /// ([`super::floor`]).
+    ///
+    /// # Errors
+    ///
+    /// As [`Quantiles::new`].
+    pub(crate) fn of(
+        noise: impl Fn(f32, f32) -> f32,
+        heights: Vec<(f64, f64)>,
+    ) -> Result<Self, String> {
         let ordered = heights
             .windows(2)
             .all(|w| w[0].0 < w[1].0 && w[0].1 <= w[1].1);
@@ -37,7 +50,7 @@ impl Quantiles {
         for i in 0..SAMPLES {
             for j in 0..SAMPLES {
                 // Within an f32's whole numbers: the conversions are exact.
-                sorted.push(noise.eval2(i as f32 * SAMPLE_STEP, j as f32 * SAMPLE_STEP));
+                sorted.push(noise(i as f32 * SAMPLE_STEP, j as f32 * SAMPLE_STEP));
             }
         }
         sorted.sort_by(f32::total_cmp);
@@ -74,7 +87,17 @@ impl Quantiles {
 
     /// The height of a column whose noise is `v`.
     pub(crate) fn height(&self, v: f32) -> f64 {
-        let q = self.rank(v);
+        self.at(self.rank(v))
+    }
+
+    /// The height of a column whose noise is `v`, its quantile `kept` times its own: a coast's fall
+    /// ([`crate::adventure::shapes::Coast`]).
+    pub(crate) fn kept(&self, v: f32, kept: f64) -> f64 {
+        self.at(kept * self.rank(v))
+    }
+
+    /// The data's height at the quantile `q`, between its rows linearly.
+    fn at(&self, q: f64) -> f64 {
         let at = self.heights.partition_point(|&(p, _)| p < q).max(1);
         let ((q0, h0), (q1, h1)) = (
             self.heights[at - 1],

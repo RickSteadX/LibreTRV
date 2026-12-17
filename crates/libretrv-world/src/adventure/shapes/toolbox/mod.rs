@@ -1,13 +1,18 @@
 //! What more than one family's shapes use (design wg2 3.14): lattices of stamps, border distances,
 //! value-noise octaves, deterministic transcendentals in `f64` and `f32`, the exe's noise nodes,
 //! the soil tree, the 3:0 hex-border wedge, Worley cells, contour distances, a noise mapped onto
-//! height quantiles and an adventure2 family's own sea.
+//! height quantiles, an adventure2 family's own sea, and the flood grounds' shared rules: the
+//! bedrock's top, the border band, the world's floor and the noisy caps.
 
+pub(crate) mod band;
+pub(crate) mod bedrock;
 pub(crate) mod borders;
+pub(crate) mod caps;
 pub(crate) mod contour;
 pub(crate) mod detmath;
 pub(crate) mod detmath32;
 pub(crate) mod fbm;
+pub(crate) mod floor;
 pub(crate) mod lattice;
 pub(crate) mod noise;
 pub(crate) mod quantiles;

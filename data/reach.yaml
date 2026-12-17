@@ -16,6 +16,7 @@ switches:
   - {prefab: placeable/vendor/shadowshard_01_interactive, needs: world.dungeons, src: "FACT: the Shadow Tower lobby's kit (shadowtower_lobby/e_st_lobby_00), whose entity records the lobby places"}
   - {prefab: npc/outpost/drowned_adventure, needs: world.drowned, src: "FACT: the archive's shrine/flood outposts, which the Drowned World's ground places"}
   - {prefab: npc/outpost/drowned_adventure_startingzone, needs: world.drowned, src: "FACT: the archive's shrine/flood spawn pad; OBSERVED the DW start (notes/water/travel-entry.md section 8)"}
+  - {prefab: npc/outpost/skylands_adventure_startingzone, needs: world.skylands, src: "FACT: the archive's shrine/islands spawn pad, the Cursed Skylands' starts' pad"}
 
 # Givers and targets that stand in no world trvd serves, with why; their quests wait.
 left_out:
@@ -28,7 +29,6 @@ left_out:
   # Agency outposts of worlds trvd does not serve (G6): their pads are the archive's, their worlds not trvd's.
   - {prefab: npc/outpost/igneous_adventure, why: "the Igneous Islands' outposts (shrine/floodlava): trvd serves no Igneous Islands", src: "FACT: the archive"}
   - {prefab: npc/outpost/igneous_adventure_startingzone, why: "the Igneous Islands' spawn pad (shrine/floodlava): trvd serves no Igneous Islands", src: "FACT: the archive"}
-  - {prefab: npc/outpost/skylands_adventure_startingzone, why: "the Cursed Skylands' spawn pad (shrine/islands): trvd serves no Cursed Skylands", src: "FACT: the archive"}
   - {prefab: npc/outpost/geodevug_boulder_greensunwar, why: "the Geode Topside's outposts (geode/shrine/outpost): trvd serves no Geode Topside", src: "FACT: the archive"}
   - {prefab: npc/outpost/geodevug_pebble_purplesunmage, why: "the Geode Topside's outposts (geode/shrine/outpost): trvd serves no Geode Topside", src: "FACT: the archive"}
   - {prefab: npc/outpost/luminopolis_adventure_startingzone, why: "the Luminopolis spawn pad (shrine/luminopolis/spawn_pad_01), which no recipe's list names: Luminopolis' starting zones list target_outpost_neoncity", src: "FACT: the archive; OBSERVED aw: the zones' list"}

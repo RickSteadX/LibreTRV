@@ -32,6 +32,13 @@
 //!   of its fraction, so the shape stays the official one (ours). Nodes stand as often per area as
 //!   at the official size, up to the most their spacing leaves room for, so ore per column grows
 //!   with `s`.
+//! - **A world's own rows** ([`GroundOre`], an adventure2 file's `ore`): the official worlds lay
+//!   one layer at other rates on other grounds (OBSERVED, the Cursed Skylands: `ore_standard` 0.20
+//!   per 1,000 land columns on the highland big island, 0.21 to 0.25 in the High Lands), so a
+//!   ground may stand a share of a layer's nodes ([`OreGround::rate_scale`]: the candidates drawn
+//!   at the world's highest share, then each kept by its ground's share of that) and mix more
+//!   cells into its big nodes ([`OreGround::extra_mix`]). The rows in data/ore_layers.yaml stay
+//!   every world's.
 //!
 //! Every draw is an integer hash and every number an `f64` operation exact under IEEE 754, so
 //! the ore is the same on every machine.
@@ -42,7 +49,7 @@ use std::sync::{Arc, LazyLock, Mutex, PoisonError};
 use super::spaced::{MOST_SPACING, Spaced};
 use super::underground::{ore_name, unit};
 use crate::worldgen::mix;
-use crate::worlds::{ZoneLevel, ZoneRecipe};
+use crate::worlds::{Biome, Realm, Recipe, WorldKey, ZoneLevel, ZoneRecipe};
 
 /// data/ore_layers.yaml.
 const ORE_LAYERS_YAML: &str = include_str!("../../../../data/ore_layers.yaml");
@@ -295,16 +302,114 @@ fn kind_fault(kind: &NodeKind) -> Option<String> {
     if kind.place == Place::Floor && kind.shape.hang {
         return Some("a floor node that hangs".to_owned());
     }
-    for mix in &kind.mix {
-        let cells = mix.cells.iter().all(|(&n, &w)| n >= 1 && w > 0) && !mix.cells.is_empty();
-        if !model(mix.value) || !(0.0..=1.0).contains(&mix.chance) || !cells {
-            return Some(format!("a mix-in of value {}", mix.value));
-        }
-        if mix.from > ZoneLevel::MAX.get() {
-            return Some(format!("a mix-in from zone level {}", mix.from));
-        }
+    kind.mix.iter().find_map(mix_fault)
+}
+
+/// A mix-in's fault: a value without an ore model, a chance past 0 to 1, no counts, or a zone
+/// level past the highest.
+fn mix_fault(mix: &MixIn) -> Option<String> {
+    let cells = mix.cells.iter().all(|(&n, &w)| n >= 1 && w > 0) && !mix.cells.is_empty();
+    if ore_name(mix.value).is_none() || !(0.0..=1.0).contains(&mix.chance) || !cells {
+        return Some(format!("a mix-in of value {}", mix.value));
     }
-    None
+    (mix.from > ZoneLevel::MAX.get()).then(|| format!("a mix-in from zone level {}", mix.from))
+}
+
+/// A world's own ore rows (module docs): an adventure2 file's `ore` block, by a ground's biome
+/// and a layer's name, `{<biome>: {<layer>: {scale, mix_add, src}}}`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct GroundOre {
+    rows: BTreeMap<Biome, BTreeMap<String, GroundRow>>,
+    /// The highest share of its rows, 1 at least.
+    most: f64,
+}
+
+/// One ground's row of a layer ([`GroundOre`]).
+#[derive(Debug, Clone, PartialEq, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct GroundRow {
+    /// The share of the layer's nodes that stand on the ground, 0 to [`GroundOre::MOST`].
+    pub scale: f64,
+    /// Cells mixed into its big nodes, a kind's with mix-ins of its own (OBSERVED: the small
+    /// nodes hold one value), beside the kind's.
+    #[serde(default)]
+    pub mix_add: Vec<MixIn>,
+    #[serde(default, rename = "src")]
+    _src: Option<String>,
+}
+
+impl GroundOre {
+    /// The highest share a row gives (ours).
+    pub const MOST: f64 = 4.0;
+
+    /// The rows of `recipe`'s world: its adventure2 file's, if it is a built-in one with rows.
+    ///
+    /// # Panics
+    ///
+    /// Never: the built-in files' rows are read by the tests.
+    #[must_use]
+    pub fn of(recipe: &Recipe) -> Option<&'static Self> {
+        static FILES: LazyLock<BTreeMap<&'static str, GroundOre>> = LazyLock::new(|| {
+            (WorldKey::all())
+                .map(|key| {
+                    let rows = GroundOre::parse(&key.file().ore);
+                    let rows = rows.unwrap_or_else(|error| panic!("{key}.yaml ore: {error}"));
+                    (key.as_str(), rows)
+                })
+                .collect()
+        });
+        let Realm::Adventure2(key) = recipe.realm else {
+            return None;
+        };
+        FILES.get(key.as_str()).filter(|own| !own.rows.is_empty())
+    }
+
+    /// The rows the `ore` block `block` holds (none for a null one).
+    ///
+    /// # Errors
+    ///
+    /// Its first fault: a layer data/ore_layers.yaml lacks, a share past 0 to [`GroundOre::MOST`]
+    /// or a faulty mix-in.
+    pub fn parse(block: &serde_norway::Value) -> Result<Self, String> {
+        let mut own = Self {
+            rows: BTreeMap::new(),
+            most: 1.0,
+        };
+        if block.is_null() {
+            return Ok(own);
+        }
+        let file: BTreeMap<Biome, BTreeMap<String, GroundRow>> =
+            serde_norway::from_value(block.clone()).map_err(|error| error.to_string())?;
+        for (biome, layers) in &file {
+            for (layer, row) in layers {
+                let at = format!("{}.{layer}", biome.name());
+                if OreTable::builtin().layer(layer).is_none() {
+                    return Err(format!("{at}: no such layer"));
+                }
+                if !(0.0..=Self::MOST).contains(&row.scale) {
+                    return Err(format!("{at}: a scale of {}", row.scale));
+                }
+                if let Some(fault) = row.mix_add.iter().find_map(mix_fault) {
+                    return Err(format!("{at}: {fault}"));
+                }
+                own.most = own.most.max(row.scale);
+            }
+        }
+        own.rows = file;
+        Ok(own)
+    }
+
+    /// The row of `layer` on a ground of `biome`, if it has one.
+    #[must_use]
+    pub fn row(&self, biome: Biome, layer: &OreLayer) -> Option<&GroundRow> {
+        self.rows.get(&biome)?.get(&layer.name)
+    }
+
+    /// The highest share of its rows, 1 at least.
+    #[must_use]
+    pub fn most(&self) -> f64 {
+        self.most
+    }
 }
 
 /// The size of a world's ore nodes against the official size, 0.25 to 8 (module docs).
@@ -604,6 +709,24 @@ pub trait OreGround {
     /// The `y` of a seed of `kind` in the block column `(x, z)`, if one may stand there; `draw`
     /// to choose among its places.
     fn anchor(&self, kind: &NodeKind, draw: u64, x: i32, z: i32) -> Option<i32>;
+
+    /// The share of `layer`'s nodes seeded in the block column `(x, z)` that stand: 1 but where
+    /// the world's own rows say ([`GroundOre`]).
+    fn rate_scale(&self, _layer: &OreLayer, _x: i32, _z: i32) -> f64 {
+        1.0
+    }
+
+    /// The highest [`OreGround::rate_scale`] anywhere, 1 at least: the candidates are drawn at
+    /// it.
+    fn most_rate_scale(&self) -> f64 {
+        1.0
+    }
+
+    /// The cells mixed into a big node of `layer` seeded in the block column `(x, z)` beside its
+    /// kind's ([`GroundRow::mix_add`]): none but where the world's own rows say.
+    fn extra_mix(&self, _layer: &OreLayer, _x: i32, _z: i32) -> &[MixIn] {
+        &[]
+    }
 }
 
 /// The nodes of each square worked out, by layer, kind and square.
@@ -722,10 +845,16 @@ impl OreField {
         let kind = &layer.kinds[index];
         let salt = mix(self.seed ^ mix(super::salt_of(&layer.name) ^ mix(index as u64)));
         let spacing = (kind.spacing * self.scale.root).min(MOST_SPACING);
-        let spaced = Spaced::new(salt, kind.rate / 1_000.0, spacing);
+        // Drawn at the world's highest share, each kept by its ground's share of that.
+        let most = ground.most_rate_scale();
+        let spaced = Spaced::new(salt, kind.rate * most / 1_000.0, spacing);
+        let kept = |c: &super::spaced::Candidate| {
+            let share = ground.rate_scale(layer, c.at[0], c.at[1]) / most;
+            share >= 1.0 || unit(mix(c.seed ^ 0x5CA1E)) < share
+        };
         let nodes: Arc<[Arc<OreNode>]> = (spaced.kept(gx, gz).into_iter())
-            .filter(|c| ground.lists(layer, c.at[0], c.at[1]))
-            .filter_map(|c| self.node(ground, kind, c))
+            .filter(|c| ground.lists(layer, c.at[0], c.at[1]) && kept(c))
+            .filter_map(|c| self.node(ground, layer, kind, c))
             .map(Arc::new)
             .collect();
         let mut memo = lock();
@@ -736,10 +865,11 @@ impl OreField {
         nodes
     }
 
-    /// The node of `kind` from the candidate `c`, if the ground takes its seed.
+    /// The node of `layer`'s `kind` from the candidate `c`, if the ground takes its seed.
     fn node(
         &self,
         ground: &impl OreGround,
+        layer: &OreLayer,
         kind: &NodeKind,
         c: super::spaced::Candidate,
     ) -> Option<OreNode> {
@@ -752,7 +882,13 @@ impl OreField {
             .map(|[dx, dy, dz]| ([x + dx, y + dy, z + dz], value))
             .collect();
         let level = ground.tier().get();
-        for (at, mixed) in kind.mix.iter().enumerate() {
+        // A big node's (one whose kind mixes cells in) beside its kind's, the ground's own.
+        let extra = if kind.mix.is_empty() {
+            &[][..]
+        } else {
+            ground.extra_mix(layer, x, z)
+        };
+        for (at, mixed) in kind.mix.iter().chain(extra).enumerate() {
             let draw = mix(c.seed ^ mix(0x5001 ^ at as u64));
             if level < mixed.from || unit(draw) >= mixed.chance {
                 continue;
@@ -819,5 +955,78 @@ fn mix_in(cells: &mut [([i32; 3], u32)], main: u32, value: u32, count: usize, dr
         }
         at = beside[(mix(draw ^ step as u64) % beside.len() as u64) as usize];
         cells[at].1 = value;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::AdventureGround;
+    use super::super::tests::template;
+    use super::GroundOre;
+    use crate::worlds::adventure2::SKYLANDS;
+    use crate::worlds::{Biome, TierWorld, WorldKey, ZoneLevel};
+    use crate::zones::Hex;
+
+    /// The Cursed Skylands' captured seed (OBSERVED, conn 4 world f4).
+    const SEED: u32 = 676_893_758;
+
+    /// Sky plan U12 test 1, the Cursed Skylands at level 8 of the captured seed: no node on the
+    /// starts or zone 11, whose zones list no ore layer; 0.20 ± 0.05 nodes per 1,000 land columns
+    /// on the highland alternates and 0.42 ± 0.08 on zone 8's islands (OBSERVED 0.204 and 0.40,
+    /// notes/sky/gen-highlands_bigisland.md section 8, gen-undead.md section 10). Every built-in
+    /// file's ore rows read. The prime worlds and the Sky Realm keep their ore (their ground pins).
+    #[test]
+    fn the_skylands_ore_stands_by_its_ground() {
+        for key in WorldKey::all() {
+            GroundOre::parse(&key.file().ore).unwrap_or_else(|error| panic!("{key}: {error}"));
+        }
+        let key = WorldKey::of(SKYLANDS).unwrap();
+        let world = TierWorld::adventure2(key, ZoneLevel::new(8).unwrap(), SEED);
+        let g = AdventureGround::new(world, template()).unwrap();
+        let (land, layout) = (g.sky().unwrap().land(), g.layout());
+        // Land columns (every 6th along x and z, so 36 each) and nodes seeded, alternates and
+        // zone 8's islands.
+        let stride = 6;
+        let mut got = [[0_u32; 2]; 2];
+        for hex in (0..=15).flat_map(|ring| Hex::ORIGIN.ring(ring)) {
+            let Some(zone) = layout.zone_of(hex) else {
+                continue;
+            };
+            let [sx, sz] = layout.site(hex).map(|v| v.floor() as i32);
+            let (low, high) = ([sx - 140, sz - 140], [sx + 140, sz + 140]);
+            let columns: Vec<(i32, i32)> = (low[0]..=high[0])
+                .step_by(stride)
+                .flat_map(|x| (low[1]..=high[1]).step_by(stride).map(move |z| (x, z)))
+                .filter(|&(x, z)| layout.column_hex(x, z) == hex)
+                .collect();
+            let biome = columns.iter().find_map(|&(x, z)| land.biome_at(x, z));
+            let row = match (zone, biome) {
+                (6 | 7, Some(Biome::IslandsHighlandsBig)) => 0,
+                (8, Some(Biome::IslandsUndead)) => 1,
+                (0..=5 | 11, _) => 2,
+                _ => continue,
+            };
+            let nodes = g.ore_nodes_near(low, high);
+            let seeded = nodes
+                .iter()
+                .filter(|node| layout.column_hex(node.seed[0], node.seed[2]) == hex);
+            let seeded = u32::try_from(seeded.count()).unwrap();
+            if row == 2 {
+                assert_eq!(seeded, 0, "zone {zone}: {seeded} nodes in {hex:?}");
+                continue;
+            }
+            let land_columns = columns
+                .iter()
+                .filter(|&&(x, z)| !land.column(x, z).is_empty());
+            got[row][0] += u32::try_from(land_columns.count() * stride * stride).unwrap();
+            got[row][1] += seeded;
+        }
+        let rate = |[columns, nodes]: [u32; 2]| f64::from(nodes) * 1_000.0 / f64::from(columns);
+        let [alternates, zone_8] = got.map(rate);
+        assert!(
+            (alternates - 0.20).abs() <= 0.05,
+            "alternates {alternates} ({got:?})"
+        );
+        assert!((zone_8 - 0.42).abs() <= 0.08, "zone 8 {zone_8} ({got:?})");
     }
 }

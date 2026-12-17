@@ -25,6 +25,16 @@
 //! the player and ahead of it. The client holds none of the spawner's rules: the exe's metadata of
 //! "a component that spawns prefabs" holds no count or respawn time (FACT, the help texts at
 //! `0x14113a650` on).
+//!
+//! The points model (a layer row's `grounds`, the Drowned World's; notes/water/plan.md D11): on
+//! the grounds it names a layer lays its points by the natural top under them, each top its rate
+//! per 256 columns, `spacing` apart within the layer and `cross_zone` from another zone's
+//! (`column_points`); its mob is drawn by that top. A point is the server's alone, never sent
+//! (FACT: the client has no factory for one). At each wake (`Spawner::wake`) it is stamped the
+//! world day + 1 (0x8C f3, OBSERVED) and, with no live creature within the row's `block`, births at
+//! its ground's `birth` chance (OBSERVED per unblocked wake, gap-2-2 §8), once a world day
+//! (INFERRED), within 5.83 of the point (OBSERVED). Named points with no mob ([`Prop`]) never
+//! birth. Every other row and ground keeps the model above, as it was.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::time::{Duration, Instant};
@@ -36,6 +46,7 @@ use crate::columns::COLUMN_EDGE;
 use crate::data::{Data, DataError, MobDraw, MobId};
 use crate::events::EntityId;
 use crate::mobs::{MobRole, MobSeed};
+use crate::worldgen::mix;
 use crate::worlds::{Biome, Realm, Recipe, ZoneRecipe};
 
 /// The tag that makes a prefab's mob a world boss wherever it is born (FACT: the dragoni, the giant
@@ -44,6 +55,9 @@ pub const WORLD_BOSS_TAG: &str = "worldboss";
 
 /// Where the table's layers lie among a zone's generation layers.
 const GEN: &str = "biome/gen/";
+
+/// The block kind of a decoration's cells (OBSERVED, the map columns: kind 21 "solid").
+const DECORATION_KIND: u16 = 21;
 
 /// Any height: a layer without a band.
 const ANY_HEIGHT: [i32; 2] = [i32::MIN, i32::MAX];
@@ -71,6 +85,28 @@ pub struct Resident {
     pub respawn: Option<Duration>,
     /// What it is born as beside its kind.
     pub rank: Rank,
+    /// A point of the points model's (module docs): its chance to birth at a wake and its block
+    /// radius; `None` for a resident born at every wake.
+    pub point: Option<Wake>,
+}
+
+/// How a point of the points model births (`Spawner::wake`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Wake {
+    /// Its chance to birth at a wake with no live creature within `block`.
+    pub chance: f32,
+    /// No birth while a live creature stands this near, in blocks (3D).
+    pub block: f32,
+}
+
+/// A named point of the points model that never births (data/spawn_layers.yaml's `props`): the
+/// server's alone, never sent (OBSERVED: 0 of 37 woken E_ points born).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Prop {
+    /// What it names (OBSERVED: an install blueprint, `E_pirate_rock_structure_02`).
+    pub name: String,
+    /// Where it stands: the block over its natural top.
+    pub at: [i32; 3],
 }
 
 /// What a resident is born as beside its kind ([`SpawnLayers::birth`]).
@@ -99,6 +135,21 @@ pub(crate) enum State {
     Dead,
     /// Killed, back asleep at home at this instant.
     Resting(Instant),
+    /// A point of the points model not born: the world day + 1 of its last wake, 0 before one
+    /// (0x8C f3).
+    Point(u32),
+}
+
+impl State {
+    /// Whether a living player near wakes it on the world day `day`: asleep, or a point not woken
+    /// that day.
+    pub(crate) fn wakes(self, day: u32) -> bool {
+        match self {
+            Self::Asleep => true,
+            Self::Point(stamp) => stamp <= day,
+            _ => false,
+        }
+    }
 }
 
 /// Where a layer's points stand (data/spawn_layers.yaml's `place`).
@@ -130,6 +181,29 @@ pub trait Ground {
     fn floor(&self, x: i32, z: i32, clear: i32, place: Place, band: [i32; 2]) -> Option<i32>;
     /// What the zone at the block column `(x, z)` spawns.
     fn spawns(&self, x: i32, z: i32) -> Spawns<'_>;
+    /// The block column `(x, z)`'s zone index and its ground's key (its biome path's last part,
+    /// data/spawn_layers.yaml's `grounds`); none off the zones, and by default.
+    fn ground(&self, _x: i32, _z: i32) -> Option<(usize, &str)> {
+        None
+    }
+    /// The natural top a point of the points model stands on at the block column `(x, z)`,
+    /// `clear` blocks or more from the dungeons; none where none may stand, and by default.
+    fn top(&self, _x: i32, _z: i32, _clear: i32) -> Option<PointTop> {
+        None
+    }
+}
+
+/// A block column's natural top as the points model reads it ([`Ground::top`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PointTop {
+    /// Where a point stands: the block over the top cell.
+    pub y: i32,
+    /// The top cell's kind and value (`3:2`, peaceful stone).
+    pub cell: [u32; 2],
+    /// Whether a decoration tops the column (kind 21).
+    pub deco: bool,
+    /// Whether the top is the sea floor, under the water.
+    pub wet: bool,
 }
 
 /// Whether the zone `zone` of `recipe` takes its mobs from its spawn layers: an official
@@ -159,15 +233,221 @@ struct Points {
     arrival_clear: f32,
     clear: i32,
     tries: u32,
+    darts: u32,
 }
 
-/// One spawn layer: its points' density, where they stand and their mobs.
+/// One spawn layer: its points' density, where they stand and their mobs; on the grounds its
+/// points model names, that model's rule.
 #[derive(Debug, Clone, PartialEq)]
 struct Layer {
-    density: f32,
+    /// Points a column (the old model); none for a layer of the points model alone.
+    density: Option<f32>,
     place: Place,
     band: [i32; 2],
     mobs: MobDraw,
+    points: Option<PointsRule>,
+    /// The share of each mob's points laid as standing creatures, born at every wake while they
+    /// live, not by a point's chance (`standing`).
+    standing: Vec<(MobId, f32)>,
+}
+
+impl Layer {
+    /// The share of `kind`'s points laid as standing creatures.
+    fn standing(&self, kind: MobId) -> f32 {
+        let row = self.standing.iter().find(|(mob, _)| *mob == kind);
+        row.map_or(0.0, |&(_, share)| share)
+    }
+}
+
+/// A layer's points model (data/spawn_layers.yaml's `grounds`; module docs).
+#[derive(Debug, Clone, PartialEq)]
+struct PointsRule {
+    spacing: i32,
+    block: f32,
+    cross_zone: Option<i32>,
+    grounds: BTreeMap<String, Rates>,
+    /// The mobs by the point's top cell.
+    by_top: BTreeMap<[u32; 2], MobDraw>,
+    /// Every `by_top` mix pooled: a decoration-topped point's.
+    pooled: MobDraw,
+    /// The names its points take by weight where they never birth.
+    props: Vec<(String, u32)>,
+}
+
+impl PointsRule {
+    /// The mobs a point on `top` draws from: its top cell's mix, else (a decoration's, or a top
+    /// cell the rule names no mix for) the pooled mix, else the row's `mobs`.
+    fn draw<'a>(&'a self, top: PointTop, mobs: &'a MobDraw) -> &'a MobDraw {
+        let own = (!top.deco && !top.wet).then(|| self.by_top.get(&top.cell));
+        own.flatten()
+            .unwrap_or(if top.wet { mobs } else { &self.pooled })
+            .or(mobs)
+    }
+}
+
+impl PointsRule {
+    /// The points model of the layer row `row` (`key` names it in a fault), none where it names
+    /// no ground.
+    fn parse(
+        key: &str,
+        row: &LayerRow,
+        find: &dyn Fn(&str) -> Option<MobId>,
+    ) -> Result<Option<Self>, DataError> {
+        const FILE: &str = "spawn_layers.yaml";
+        let fault = |what: &str| DataError(format!("{FILE}: {key}: {what}"));
+        if row.grounds.is_empty() {
+            let stray = row.spacing.is_some()
+                || row.block.is_some()
+                || row.cross_zone.is_some()
+                || !row.by_top.is_empty()
+                || !row.props.is_empty();
+            return if stray {
+                Err(fault("the points model's keys with no grounds"))
+            } else {
+                Ok(None)
+            };
+        }
+        // Two points of neighbouring columns are kept apart, never two farther ones.
+        let reach = |value: i32| (1..=COLUMN_EDGE).contains(&value);
+        let spacing = row.spacing.ok_or_else(|| fault("spacing is missing"))?;
+        if !reach(spacing) || row.cross_zone.is_some_and(|cross| !reach(cross)) {
+            return Err(fault("spacing or cross_zone not 1 to 16"));
+        }
+        let cell = |name: &str| -> Result<[u32; 2], DataError> {
+            let parsed = name
+                .split_once(':')
+                .and_then(|(kind, value)| Some([kind.parse().ok()?, value.parse().ok()?]));
+            parsed.ok_or_else(|| fault(&format!("{name} is no top cell kind:value")))
+        };
+        let mut by_top = BTreeMap::new();
+        let mut pooled: BTreeMap<String, u32> = BTreeMap::new();
+        for (top, weights) in &row.by_top {
+            for (mob, weight) in weights {
+                *pooled.entry(mob.clone()).or_default() += weight;
+            }
+            let mix = MobDraw::from_weights(FILE, &format!("{key}.by_top.{top}"), weights, find)?;
+            by_top.insert(cell(top)?, mix);
+        }
+        let mut grounds = BTreeMap::new();
+        for (name, ground) in &row.grounds {
+            let alone = ground.birth.is_none()
+                && ground.points.is_empty()
+                && ground.near.is_none()
+                && ground.mobs.is_empty();
+            let ground = match &ground.same_as {
+                Some(base) => (row.grounds.get(base))
+                    .filter(|base| base.same_as.is_none() && alone)
+                    .ok_or_else(|| {
+                        fault(&format!(
+                            "grounds.{name}: same_as names no row of its own, or keys beside it"
+                        ))
+                    })?,
+                None => ground,
+            };
+            let rate = |value: f32| (0.0..=64.0).contains(&value);
+            let birth = ground.birth.filter(|birth| (0.0..=1.0).contains(birth));
+            let birth = birth.ok_or_else(|| fault(&format!("grounds.{name}: birth not 0 to 1")))?;
+            let own = format!("{key}.grounds.{name}.mobs");
+            let mut rates = Rates {
+                tops: BTreeMap::new(),
+                deco: 0.0,
+                sea_floor: 0.0,
+                near_border: 0.0,
+                near: ground.near.unwrap_or(0),
+                land: None,
+                birth,
+                mobs: MobDraw::from_weights(FILE, &own, &ground.mobs, find)?,
+            };
+            for (top, &value) in &ground.points {
+                match top.as_str() {
+                    "deco" => rates.deco = value,
+                    "sea_floor" => rates.sea_floor = value,
+                    "sea_floor_near_border" => rates.near_border = value,
+                    "land" => rates.land = Some(value),
+                    _ => drop(rates.tops.insert(cell(top)?, value)),
+                }
+            }
+            let values =
+                (rates.tops.values()).chain([&rates.deco, &rates.sea_floor, &rates.near_border]);
+            let mixed = rates.land.is_some() && (rates.deco > 0.0 || !rates.tops.is_empty());
+            if !values.chain(&rates.land).copied().all(rate)
+                || !(0..=64).contains(&rates.near)
+                || mixed
+            {
+                return Err(fault(&format!(
+                    "grounds.{name}: a rate not 0 to 64, near not 0 to 64, or land beside a land top"
+                )));
+            }
+            grounds.insert(name.clone(), rates);
+        }
+        let props: Vec<(String, u32)> = row.props.iter().map(|(n, &w)| (n.clone(), w)).collect();
+        let never = grounds.values().all(|g| g.birth == 0.0);
+        let named = !row.mobs.is_empty() || !by_top.is_empty() || row.cross_zone.is_some();
+        if !props.is_empty() && (!never || named) || props.iter().any(|(_, w)| *w == 0) {
+            return Err(fault(
+                "props beside mobs, a birth or cross_zone, or a weight of 0",
+            ));
+        }
+        Ok(Some(Self {
+            spacing,
+            block: row.block.unwrap_or(0.0),
+            cross_zone: row.cross_zone,
+            grounds,
+            by_top,
+            pooled: MobDraw::from_weights(FILE, key, &pooled, find)?,
+            props,
+        }))
+    }
+}
+
+/// One ground's points and their birth chance (data/spawn_layers.yaml's `grounds` rows).
+#[derive(Debug, Clone, PartialEq)]
+struct Rates {
+    /// Points per 256 block columns of each top cell.
+    tops: BTreeMap<[u32; 2], f32>,
+    deco: f32,
+    sea_floor: f32,
+    /// The sea floor's within `near` of the zone's border.
+    near_border: f32,
+    near: i32,
+    /// Points per 256 block columns of any land top, for the tops' and `deco`.
+    land: Option<f32>,
+    birth: f32,
+    /// The ground's own mobs, in place of the row's `mobs`; empty for the row's.
+    mobs: MobDraw,
+}
+
+/// Which of a ground's rates a top takes ([`Rates::of`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum TopKey {
+    Cell([u32; 2]),
+    Deco,
+    SeaFloor,
+    NearBorder,
+    /// Any land top, a ground's with a `land` rate.
+    Land,
+}
+
+impl Rates {
+    /// Which of its rates `top` takes, and that rate in points per 256 block columns; `near`
+    /// whether within `self.near` of its zone's border.
+    fn of(&self, top: PointTop, near: impl FnOnce() -> bool) -> (TopKey, f32) {
+        match (self.land, top) {
+            (Some(land), PointTop { wet: false, .. }) => (TopKey::Land, land),
+            (_, PointTop { wet: true, .. }) => {
+                if self.near > 0 && self.near_border != self.sea_floor && near() {
+                    (TopKey::NearBorder, self.near_border)
+                } else {
+                    (TopKey::SeaFloor, self.sea_floor)
+                }
+            }
+            (_, PointTop { deco: true, .. }) => (TopKey::Deco, self.deco),
+            (_, PointTop { cell, .. }) => (
+                TopKey::Cell(cell),
+                self.tops.get(&cell).copied().unwrap_or(0.0),
+            ),
+        }
+    }
 }
 
 /// A promotion's birth and shares by zone level (data/spawn_layers.yaml's `ranks`).
@@ -191,7 +471,8 @@ impl RankRow {
     }
 }
 
-/// From which level world bosses and quest elites are affixed (data/spawn_layers.yaml's
+/// From which level world bosses and quest elites are affixed, how many mod entries a boss
+/// takes from each level, and how much larger one with a mod is drawn (data/spawn_layers.yaml's
 /// `affixes`).
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -199,6 +480,7 @@ struct Affixes {
     from: u8,
     scale: f32,
     tags: Vec<String>,
+    count: Vec<(u8, usize)>,
 }
 
 /// The shadow invasion (data/spawn_layers.yaml's `invasion`).
@@ -270,6 +552,7 @@ impl SpawnLayers {
         // A point stands half the gap inside its column, so that two columns' stand the gap apart.
         if !(1..COLUMN_EDGE / 2).contains(&points.gap)
             || points.tries == 0
+            || points.darts == 0
             || points.clear < 0
             || !(0.0..).contains(&points.arrival_clear)
         {
@@ -282,7 +565,11 @@ impl SpawnLayers {
                 None => row,
                 Some(base) => {
                     let base = file.layers.get(base).filter(|base| base.same_as.is_none());
-                    let alone = row.density.is_none() && row.mobs.is_empty() && row.band.is_none();
+                    let alone = row.density.is_none()
+                        && row.mobs.is_empty()
+                        && row.band.is_none()
+                        && row.grounds.is_empty()
+                        && row.standing.is_empty();
                     base.filter(|_| alone).ok_or_else(|| {
                         fault(format!(
                             "{key}: same_as names no row of its own, or keys beside it"
@@ -290,20 +577,40 @@ impl SpawnLayers {
                     })?
                 }
             };
-            let missing = || fault(format!("{key}: density is missing"));
             let band = row.band.unwrap_or(ANY_HEIGHT);
             if band[0] >= band[1] {
                 return Err(fault(format!("{key}: its band is empty")));
             }
             let mobs = MobDraw::from_weights(FILE, &key, &row.mobs, find)?;
-            if mobs.is_empty() {
+            let points = PointsRule::parse(&key, row, find)?;
+            let density = match row.density {
+                Some(value) => Some(density(&key, value)?),
+                None if points.is_some() => None,
+                None => return Err(fault(format!("{key}: density is missing"))),
+            };
+            let drawn = points.as_ref().is_some_and(|rule| {
+                !rule.pooled.is_empty() || rule.grounds.values().all(|g| !g.mobs.is_empty())
+            });
+            let props = points.as_ref().is_some_and(|rule| !rule.props.is_empty());
+            if mobs.is_empty() && !drawn && !props {
                 return Err(fault(format!("{key}: no mob")));
             }
+            let mut standing = Vec::new();
+            for (name, &share) in &row.standing {
+                if !(0.0..=1.0).contains(&share) || points.is_none() {
+                    return Err(fault(format!(
+                        "{key}: standing.{name} not 0 to 1, or no grounds"
+                    )));
+                }
+                standing.push((mob(&key, name)?, share));
+            }
             let layer = Layer {
-                density: density(&key, row.density.ok_or_else(missing)?)?,
+                density,
                 place: row.place,
                 band,
                 mobs,
+                points,
+                standing,
             };
             layers.insert(name.clone(), layer);
         }
@@ -318,6 +625,13 @@ impl SpawnLayers {
             || (0..=crate::worlds::ZoneLevel::MAX.get())
                 .any(|level| ranks.iter().map(|rank| rank.share(level)).sum::<f32>() > 1.0)
             || !above(file.affixes.scale)
+            || file.affixes.count.is_empty()
+            || !file.affixes.count.is_sorted_by(|a, b| a.0 < b.0)
+            || file
+                .affixes
+                .count
+                .iter()
+                .any(|&(at, entries)| !level(at) || entries == 0)
         {
             return Err(fault(
                 "ranks: a scale not above 0, or shares out of range".to_owned(),
@@ -352,7 +666,13 @@ impl SpawnLayers {
 
     /// Every mob a layer or the invasion lays.
     pub fn mobs(&self) -> impl Iterator<Item = MobId> + '_ {
-        let layers = self.layers.values().flat_map(|layer| layer.mobs.mobs());
+        let layers = self.layers.values().flat_map(|layer| {
+            let pooled = layer.points.iter().flat_map(|rule| {
+                let grounds = rule.grounds.values().flat_map(|ground| ground.mobs.mobs());
+                rule.pooled.mobs().chain(grounds)
+            });
+            layer.mobs.mobs().chain(pooled)
+        });
         layers.chain([self.invasion.packs.mob, self.invasion.elites.mob])
     }
 
@@ -362,16 +682,23 @@ impl SpawnLayers {
         self.points.arrival_clear
     }
 
-    /// Whether `layer`, a zone's generation layer, is a spawn layer of the table.
+    /// Whether `layer`, a zone's generation layer, is a spawn layer of the table that lays points
+    /// by a column's density (the model before the points model).
     #[must_use]
     pub fn has(&self, layer: &str) -> bool {
-        self.row(layer).is_some()
+        self.row(layer).is_some_and(|row| row.density.is_some())
     }
 
     /// Where `layer`'s points stand, and their band of heights, if it is a row of the table.
     #[must_use]
     pub fn stand(&self, layer: &str) -> Option<(Place, [i32; 2])> {
         self.row(layer).map(|row| (row.place, row.band))
+    }
+
+    /// The table's `index`th row in its order, with its name.
+    fn nth(&self, index: usize) -> Option<(&str, &Layer)> {
+        let (name, layer) = self.layers.iter().nth(index)?;
+        Some((name.as_str(), layer))
     }
 
     /// The row of `layer`, a zone's generation layer (a name of the table under biome/gen/).
@@ -395,26 +722,35 @@ impl SpawnLayers {
                 return Birth { role, scale, tags };
             }
         };
-        let (scale, mut tags) = if level >= self.affixes.from {
-            (self.affixes.scale, strs(&self.affixes.tags))
+        let mut tags = if level >= self.affixes.from {
+            strs(&self.affixes.tags)
         } else {
-            (1.0, Vec::new())
+            Vec::new()
         };
         tags.extend(strs(&row.tags));
-        let (role, scale) = (row.role, row.scale * scale);
+        let (role, scale) = (row.role, row.scale);
         Birth { role, scale, tags }
     }
 
-    /// `seed`, a lair's boss or a dungeon's lesser boss at zone level `level`, affixed from the
-    /// affixes' level as a world boss is: drawn their `scale` times larger and tagged their tags
-    /// first (OBSERVED: lair and mini bosses at 4 to 13 drawn 1.5 times their prefab, aw; INFERRED
-    /// their `affixes` tag, which the capture masks; WIKI a boss has one modification).
+    /// `seed`, a lair's, a dungeon's or a lesser boss at zone level `level`, affixed from the
+    /// affixes' level as a world boss is: tagged their tags first (INFERRED their `affixes` tag,
+    /// which the aw capture masks; OBSERVED gap-1-9 §2: every DW dungeon and kill-quest boss with
+    /// mods). One whose prefab carries [`WORLD_BOSS_TAG`] is drawn at a world boss's scale, its
+    /// role's numbers kept (OBSERVED DW c6: the sea dragon, a Large's boss at `dungeon_boss`'s
+    /// 5.8 and 1.2, drawn 2.25 times its prefab with its mods; notes/water/sea-dragon.md).
     #[must_use]
-    pub fn boss_affixed(&self, seed: MobSeed, level: u8) -> MobSeed {
+    pub fn boss_affixed(&self, mut seed: MobSeed, level: u8) -> MobSeed {
+        let prefab = seed.prefab.as_deref();
+        let tags = prefab.map_or(&[][..], |prefab| &prefab.tags[..]);
+        if tags
+            .iter()
+            .any(|tag| tag.eq_ignore_ascii_case(WORLD_BOSS_TAG))
+        {
+            seed = seed.drawn(self.world_boss.scale);
+        }
         if level < self.affixes.from {
             return seed;
         }
-        let mut seed = seed.drawn(self.affixes.scale);
         let fresh = self
             .affixes
             .tags
@@ -425,13 +761,35 @@ impl SpawnLayers {
         seed
     }
 
-    /// The rank a layer's ordinary birth at zone level `level` takes for a draw of `unit` (0 to
-    /// below 1): a world boss, a quest elite or none, each by its share.
-    fn promote(&self, level: u8, unit: f32) -> Rank {
-        let boss = self.world_boss.share(level);
+    /// How many mod entries an affixed boss of zone level `level` takes: the count's row at or
+    /// below it, none below the first ([`crate::mobs::affixes`]).
+    #[must_use]
+    pub fn affix_count(&self, level: u8) -> usize {
+        let mut rows = self.affixes.count.iter().rev();
+        rows.find(|(at, _)| *at <= level)
+            .map_or(0, |&(_, count)| count)
+    }
+
+    /// How much larger a boss with a mod is drawn ([`crate::mobs::affixes`]).
+    #[must_use]
+    pub fn affix_scale(&self) -> f32 {
+        self.affixes.scale
+    }
+
+    /// The rank a layer's ordinary birth of the world `laying` takes for a draw of `unit` (0 to
+    /// below 1): a world boss, a quest elite where the world has them, or none, each by its share
+    /// at the world's zone level.
+    fn promote(&self, laying: &Laying<'_>, unit: f32) -> Rank {
+        let level = laying.level;
+        let boss = (laying.world_boss).unwrap_or_else(|| self.world_boss.share(level));
+        let elite = if laying.quest_elites {
+            self.quest_elite.share(level)
+        } else {
+            0.0
+        };
         if unit < boss {
             Rank::WorldBoss
-        } else if unit < boss + self.quest_elite.share(level) {
+        } else if unit < boss + elite {
             Rank::QuestElite
         } else {
             Rank::Plain
@@ -479,6 +837,30 @@ struct LayerRow {
     #[serde(default, deserialize_with = "crate::data::unique")]
     mobs: BTreeMap<String, u32>,
     same_as: Option<String>,
+    spacing: Option<i32>,
+    block: Option<f32>,
+    cross_zone: Option<i32>,
+    #[serde(default, deserialize_with = "crate::data::unique")]
+    grounds: BTreeMap<String, GroundRow>,
+    #[serde(default, deserialize_with = "crate::data::unique")]
+    by_top: BTreeMap<String, BTreeMap<String, u32>>,
+    #[serde(default, deserialize_with = "crate::data::unique")]
+    props: BTreeMap<String, u32>,
+    #[serde(default, deserialize_with = "crate::data::unique")]
+    standing: BTreeMap<String, f32>,
+}
+
+/// A ground's row of a layer's points model as written.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct GroundRow {
+    #[serde(default, deserialize_with = "crate::data::unique")]
+    points: BTreeMap<String, f32>,
+    near: Option<i32>,
+    birth: Option<f32>,
+    same_as: Option<String>,
+    #[serde(default, deserialize_with = "crate::data::unique")]
+    mobs: BTreeMap<String, u32>,
 }
 
 #[derive(Deserialize)]
@@ -519,6 +901,12 @@ pub struct Laying<'a> {
     /// Whether the world lists the adventure worlds' `worldnpctags` service (OBSERVED from
     /// Elite): its layers' births promoted ([`crate::worlds::Recipe::lists_npc_tags`]).
     pub npc_tags: bool,
+    /// Whether those births are promoted to kill-quest elites too, else to world bosses alone
+    /// ([`crate::worlds::Recipe::promotes_quest_elites`]).
+    pub quest_elites: bool,
+    /// The share of those births promoted to world bosses where the world's file gives one
+    /// ([`crate::worlds::Recipe::world_boss_share`]), else the table's by the zone level.
+    pub world_boss: Option<f32>,
     /// Whether the world lists their `invasion_standard` service: the shadow invasion laid
     /// ([`crate::worlds::Recipe::lists_invasion`]). The Shores of the Everdark lists neither
     /// (OBSERVED, c1101b).
@@ -535,6 +923,16 @@ pub struct Laying<'a> {
 /// the biome at the column's middle. The same for the same world and column, every time.
 #[must_use]
 pub fn populate(origin: [i32; 2], ground: &dyn Ground, laying: &Laying) -> Vec<Resident> {
+    populate_with(origin, ground, laying, &mut PointMemo::default())
+}
+
+/// [`populate`], the points model's columns laid before kept in `memo`.
+fn populate_with(
+    origin: [i32; 2],
+    ground: &dyn Ground,
+    laying: &Laying,
+    memo: &mut PointMemo,
+) -> Vec<Resident> {
     let table = laying.data.spawn_layers();
     let mut column = Column {
         origin,
@@ -564,7 +962,277 @@ pub fn populate(origin: [i32; 2], ground: &dyn Ground, laying: &Laying) -> Vec<R
     } else if let Some(biome) = biome {
         column.lay_biome(biome);
     }
+    column.lay_points(memo);
     column.residents
+}
+
+/// The named points of the column at `origin` (the points model's rows with `props`), each name
+/// drawn by weight; the same every time.
+#[must_use]
+pub fn props(origin: [i32; 2], ground: &dyn Ground, laying: &Laying) -> Vec<Prop> {
+    props_with(origin, ground, laying, &mut PointMemo::default())
+}
+
+/// [`props`], the points model's columns laid before kept in `memo`.
+fn props_with(
+    origin: [i32; 2],
+    ground: &dyn Ground,
+    laying: &Laying,
+    memo: &mut PointMemo,
+) -> Vec<Prop> {
+    let table = laying.data.spawn_layers();
+    let points = column_points(origin, ground, laying, memo);
+    let mut draws = Draws::of_column(laying.seed ^ PROP_NAMES, origin);
+    let mut named = Vec::new();
+    for point in points.into_iter().filter(|point| point.named) {
+        let Some(rule) = table
+            .nth(point.layer)
+            .and_then(|(_, layer)| layer.points.as_ref())
+        else {
+            continue;
+        };
+        let names = &rule.props;
+        let weights: Vec<u32> = names.iter().map(|(_, weight)| *weight).collect();
+        let name = names[pick(&weights, draws.unit())].0.clone();
+        named.push(Prop { name, at: point.at });
+    }
+    named
+}
+
+/// The salts of the points model's draws (ours): the points, their mobs, the props' names, a
+/// wake's roll and a birth's spot.
+const POINTS: u64 = 0x504F_494E_5453;
+const POINT_MOBS: u64 = 0x4D4F_4253_3131;
+const PROP_NAMES: u64 = 0x4E41_4D45_5321;
+const WAKE_ROLL: u64 = 0x524F_4C4C_3131;
+const BIRTH_SPOT: u64 = 0x5350_4F54_3131;
+
+/// The block columns a column's expected points are read from, a 4 x 4 grid each standing for 16
+/// (ours).
+const POINT_SAMPLES: [i32; 4] = [2, 6, 10, 14];
+
+/// How far from its point a birth stands at most, squared: OBSERVED every one of 634 births within
+/// sqrt 34 = 5.83 on the ground plane, an integer offset; and up or down (OBSERVED -5 to +5).
+const SPOT_REACH: i32 = 34;
+const SPOT_RISE: i32 = 5;
+
+/// The spots a birth tries before it stands on its point (ours).
+const SPOT_TRIES: u32 = 4;
+
+/// A block column some layer of the points model lays on ([`column_points`]): its zone, its
+/// ground's key, its zone's layers and its top.
+#[derive(Debug, Clone, Copy)]
+struct Site<'g> {
+    zone: usize,
+    key: &'g str,
+    listed: &'g [&'static str],
+    top: PointTop,
+}
+
+/// A point of the points model laid ([`column_points`]).
+#[derive(Debug, Clone, Copy)]
+struct Point {
+    at: [i32; 3],
+    /// Its layer's place in the table ([`SpawnLayers::nth`]).
+    layer: usize,
+    /// Whether its layer names props.
+    named: bool,
+    /// Its layer's `cross_zone`.
+    cross: Option<i32>,
+    zone: usize,
+    top: PointTop,
+    birth: f32,
+}
+
+/// The points model's columns laid so far ([`column_points`]).
+type PointMemo = HashMap<[i32; 2], Vec<Point>>;
+
+/// Which of four the column at `origin` is, by its column x and z being odd: a column lays its
+/// points after its neighbours of a lower one, and two of one are never neighbours (ours).
+fn class(origin: [i32; 2]) -> u8 {
+    let [x, z] = origin.map(|v| u8::from(v.div_euclid(COLUMN_EDGE).rem_euclid(2) == 1));
+    x + 2 * z
+}
+
+/// Whether the zone's generation layers `listed` hold the table's layer `name`.
+fn lists(listed: &[&str], name: &str) -> bool {
+    listed
+        .iter()
+        .any(|layer| layer.strip_prefix(GEN).unwrap_or(layer) == name)
+}
+
+/// Whether another zone's ground (or none) lies within `near` of the block column `at` of the
+/// zone `zone`, read along eight rays at a third, two thirds and all of it (ours).
+fn near_border(ground: &dyn Ground, at: [i32; 2], zone: usize, near: i32) -> bool {
+    const RAYS: [[i32; 2]; 8] = [
+        [5, 0],
+        [4, 4],
+        [0, 5],
+        [-4, 4],
+        [-5, 0],
+        [-4, -4],
+        [0, -5],
+        [4, -4],
+    ];
+    (1..=3).any(|third| {
+        RAYS.iter().any(|ray| {
+            let [dx, dz] = ray.map(|v| v * near * third / 15);
+            ground
+                .ground(at[0] + dx, at[1] + dz)
+                .is_none_or(|(other, _)| other != zone)
+        })
+    })
+}
+
+/// The ground row, ground key, top class and rate of the layer `name`'s `rule` at `site`, the block
+/// column `at`; none where its zone does not list the layer or the rule names no row for its
+/// ground.
+fn class_of<'r>(
+    ground: &dyn Ground,
+    (name, rule): (&str, &'r PointsRule),
+    site: &Site,
+    at: [i32; 2],
+) -> Option<(&'r Rates, &'r str, TopKey, f32)> {
+    let (key, rates) = rule.grounds.get_key_value(site.key)?;
+    if !lists(site.listed, name) {
+        return None;
+    }
+    let near = || near_border(ground, at, site.zone, rates.near);
+    let (class, rate) = rates.of(site.top, near);
+    Some((rates, key.as_str(), class, rate))
+}
+
+/// The points of the points model's layers in the column at `origin` (module docs). Each layer's count by ground and top class is its rate over
+/// the column's tops (read at [`POINT_SAMPLES`]); each point, in a drawn order, takes the first of
+/// `points.darts` spots of the column on its ground and class, `spacing` from the layer's other
+/// points and `cross_zone` from another zone's where both rows give it, those of the column's
+/// neighbours of a lower [`class`] laid first. So a column lays the same points whichever is laid
+/// first; `memo` holds the columns laid so far.
+fn column_points<'g>(
+    origin: [i32; 2],
+    ground: &'g dyn Ground,
+    laying: &Laying,
+    memo: &mut PointMemo,
+) -> Vec<Point> {
+    if let Some(points) = memo.get(&origin) {
+        return points.clone();
+    }
+    let table = laying.data.spawn_layers();
+    let clear = table.points.clear;
+    let rules: Vec<(usize, &str, &PointsRule)> = (table.layers.iter().enumerate())
+        .filter_map(|(at, (name, layer))| Some((at, name.as_str(), layer.points.as_ref()?)))
+        .collect();
+    // The block columns some rule lays on, each read once.
+    let mut sites: HashMap<[i32; 2], Option<Site<'g>>> = HashMap::new();
+    let mut site = |x: i32, z: i32| -> Option<Site<'g>> {
+        *sites.entry([x, z]).or_insert_with(|| {
+            let (zone, key) = ground.ground(x, z)?;
+            let Spawns::Layers(listed) = ground.spawns(x, z) else {
+                return None;
+            };
+            let laid = (rules.iter())
+                .any(|(_, name, rule)| rule.grounds.contains_key(key) && lists(listed, name));
+            let top = if laid {
+                ground.top(x, z, clear)?
+            } else {
+                return None;
+            };
+            Some(Site {
+                zone,
+                key,
+                listed,
+                top,
+            })
+        })
+    };
+    let class_of = |rule, name, here: &Site, at| class_of(ground, (name, rule), here, at);
+    // Each layer's points expected by its ground and top class, over the samples.
+    let mut expected: BTreeMap<(usize, &str, TopKey), f32> = BTreeMap::new();
+    for dx in POINT_SAMPLES {
+        for dz in POINT_SAMPLES {
+            let at = [origin[0] + dx, origin[1] + dz];
+            let Some(here) = site(at[0], at[1]) else {
+                continue;
+            };
+            for (index, &(_, name, rule)) in rules.iter().enumerate() {
+                if let Some((_, key, class, rate)) = class_of(rule, name, &here, at) {
+                    *expected.entry((index, key, class)).or_default() += rate / 16.0;
+                }
+            }
+        }
+    }
+    expected.retain(|_, count| *count > 0.0);
+    if expected.is_empty() {
+        memo.insert(origin, Vec::new());
+        return Vec::new();
+    }
+    let own = class(origin);
+    let mut prior = Vec::new();
+    for dx in -1..=1 {
+        for dz in -1..=1 {
+            let next = [origin[0] + dx * COLUMN_EDGE, origin[1] + dz * COLUMN_EDGE];
+            if class(next) < own {
+                prior.extend(column_points(next, ground, laying, memo));
+            }
+        }
+    }
+    let mut draws = Draws::of_column(laying.seed ^ POINTS, origin);
+    let mut placed: Vec<Point> = Vec::new();
+    // Each point on a spot of its own ground and top class, so that a crowded class keeps its
+    // shortfall rather than handing it to another, the classes' points in a drawn order.
+    let mut slots = Vec::new();
+    for (&slot, &count) in &expected {
+        slots.extend(std::iter::repeat_n(slot, draws.count(count) as usize));
+    }
+    for at in (1..slots.len()).rev() {
+        slots.swap(at, draws.below(at as i32 + 1) as usize);
+    }
+    for (index, want_key, want_class) in slots {
+        let (layer, name, rule) = rules[index];
+        for _ in 0..table.points.darts {
+            let at = [
+                origin[0] + draws.below(COLUMN_EDGE),
+                origin[1] + draws.below(COLUMN_EDGE),
+            ];
+            let Some(here) = site(at[0], at[1]) else {
+                continue;
+            };
+            let Some((rates, key, class, _)) = class_of(rule, name, &here, at) else {
+                continue;
+            };
+            if key != want_key || class != want_class {
+                continue;
+            }
+            let near = prior.iter().chain(&placed).any(|other| {
+                let [dx, dz] = [other.at[0] - at[0], other.at[2] - at[1]];
+                let apart = dx * dx + dz * dz;
+                let spacing = (other.layer == layer).then_some(rule.spacing);
+                let cross = (other.zone != here.zone)
+                    .then(|| rule.cross_zone.zip(other.cross))
+                    .flatten()
+                    .map(|(a, b)| a.max(b));
+                spacing
+                    .into_iter()
+                    .chain(cross)
+                    .any(|least| apart < least * least)
+            });
+            if near {
+                continue;
+            }
+            placed.push(Point {
+                at: [at[0], here.top.y, at[1]],
+                layer,
+                named: !rule.props.is_empty(),
+                cross: rule.cross_zone,
+                zone: here.zone,
+                top: here.top,
+                birth: rates.birth,
+            });
+            break;
+        }
+    }
+    memo.insert(origin, placed.clone());
+    placed
 }
 
 /// One column being laid ([`populate`]).
@@ -582,24 +1250,80 @@ impl Column<'_> {
     fn lay_layers(&mut self, layers: &[&'static str]) {
         let laying = self.laying;
         let table = laying.data.spawn_layers();
+        let ground = self.ground;
         for &name in layers {
-            let Some(layer) = table.row(name) else {
+            let Some((layer, density)) = table.row(name).and_then(|l| Some((l, l.density?))) else {
                 continue;
             };
-            for _ in 0..self.draws.count(layer.density) {
+            for _ in 0..self.draws.count(density) {
                 let Some(kind) = layer.mobs.pick(f64::from(self.draws.unit())) else {
                     continue;
                 };
                 let unit = self.draws.unit();
                 let rank = if laying.npc_tags {
-                    table.promote(laying.level, unit)
+                    table.promote(laying, unit)
                 } else {
                     Rank::Plain
                 };
-                let lists =
-                    |spawns: Spawns<'_>| matches!(spawns, Spawns::Layers(l) if l.contains(&name));
+                // Not on a ground the layer's points model names.
+                let lists = |x: i32, z: i32| {
+                    matches!(ground.spawns(x, z), Spawns::Layers(l) if l.contains(&name))
+                        && !(layer.points.as_ref())
+                            .zip(ground.ground(x, z))
+                            .is_some_and(|(rule, (_, key))| rule.grounds.contains_key(key))
+                };
                 self.lay(kind, rank, (layer.place, layer.band), &lists);
             }
+        }
+    }
+
+    /// The points model's points of the column ([`column_points`]), each a resident of a mob drawn
+    /// by its top (or its ground's own mobs) and promoted by the zone level's shares, but one of a
+    /// kind the world does not know or near the spawn; a mob's `standing` share of them standing
+    /// creatures, no points.
+    fn lay_points(&mut self, memo: &mut PointMemo) {
+        let laying = self.laying;
+        let table = laying.data.spawn_layers();
+        let points = column_points(self.origin, self.ground, laying, memo);
+        let mut draws = Draws::of_column(laying.seed ^ POINT_MOBS, self.origin);
+        for point in points.into_iter().filter(|point| !point.named) {
+            let (unit, promotion, yaw) = (draws.unit(), draws.unit(), draws.yaw());
+            let Some((_, layer)) = table.nth(point.layer) else {
+                continue;
+            };
+            let Some(rule) = layer.points.as_ref() else {
+                continue;
+            };
+            let [x, _, z] = point.at;
+            let own = (self.ground.ground(x, z)).and_then(|(_, key)| rule.grounds.get(key));
+            let mobs = rule.draw(
+                point.top,
+                own.map_or(&layer.mobs, |g| g.mobs.or(&layer.mobs)),
+            );
+            let Some(kind) = mobs.pick(f64::from(unit)) else {
+                continue;
+            };
+            let standing = layer.standing(kind);
+            let wake = (standing == 0.0 || draws.unit() >= standing).then_some(Wake {
+                chance: point.birth,
+                block: rule.block,
+            });
+            if (laying.search)(kind).is_none() || !self.clear_of_spawn(kind, point.at) {
+                continue;
+            }
+            let rank = if laying.npc_tags {
+                table.promote(laying, promotion)
+            } else {
+                Rank::Plain
+            };
+            self.residents.push(Resident {
+                kind,
+                home: point.at,
+                yaw,
+                respawn: None,
+                rank,
+                point: wake,
+            });
         }
     }
 
@@ -612,7 +1336,8 @@ impl Column<'_> {
         if laying.level < invasion.from || !laying.invasion {
             return;
         }
-        let holds = |spawns: Spawns<'_>| match spawns {
+        let ground = self.ground;
+        let holds = |x: i32, z: i32| match ground.spawns(x, z) {
             Spawns::Layers(listed) => listed.iter().any(|layer| table.has(layer)),
             Spawns::Biome(_) => false,
         };
@@ -684,6 +1409,7 @@ impl Column<'_> {
                 yaw,
                 respawn,
                 rank,
+                point: None,
             });
         }
     }
@@ -697,7 +1423,7 @@ impl Column<'_> {
         kind: MobId,
         rank: Rank,
         (place, band): (Place, [i32; 2]),
-        fits: &dyn Fn(Spawns<'_>) -> bool,
+        fits: &dyn Fn(i32, i32) -> bool,
     ) -> Option<[i32; 3]> {
         let points = self.laying.data.spawn_layers().points;
         (self.laying.search)(kind)?;
@@ -706,7 +1432,7 @@ impl Column<'_> {
         for _ in 0..points.tries {
             let x = self.origin[0] + inset + self.draws.below(span);
             let z = self.origin[1] + inset + self.draws.below(span);
-            if !fits(self.ground.spawns(x, z)) {
+            if !fits(x, z) {
                 return None;
             }
             let Some(y) = self.ground.floor(x, z, points.clear, place, band) else {
@@ -727,6 +1453,7 @@ impl Column<'_> {
                 yaw,
                 respawn: None,
                 rank,
+                point: None,
             });
             return Some(home);
         }
@@ -756,6 +1483,7 @@ impl Column<'_> {
                 yaw,
                 respawn: None,
                 rank: Rank::Invader,
+                point: None,
             });
             return;
         }
@@ -771,6 +1499,82 @@ impl Column<'_> {
         away >= points.arrival_clear.max(search)
     }
 }
+
+/// Flakbeard, the Drowned World's open-isles world boss, a mini-boss in dragon form with no lair
+/// (tuning.yaml's `flakbeard`): in a world whose roll of `world_rate` takes him, one resident on
+/// the land of a zone whose ground is `ground`, in a moderately open spot: every column within
+/// `open_radius` of him dry, bare, of no dungeon and within `open_rise` of his top. The hexes in a
+/// draw of the world's seed, `tries` spots drawn about each one's site, each `lair_gap` or more
+/// from every dungeon's record of its hex and the hexes around it; a world boss by his prefab,
+/// never back once killed (ours). OBSERVED c5: on zone 4's sand, open so to 8 blocks and not to
+/// 10, 93 from the nearest lair, no spawn point. None in a world with no such ground.
+#[must_use]
+pub fn flakbeard(
+    ground: &crate::AdventureGround,
+    open: &dyn Ground,
+    data: &Data,
+) -> Option<Resident> {
+    use crate::zones::Hex;
+    let rule = &data.tuning().flakbeard;
+    let kind = data.find(&rule.mob)?;
+    let (layout, zones) = (ground.layout(), &ground.recipe().zones);
+    let isle = |zone: Option<usize>| zone.is_some_and(|zone| zones[zone].biome == rule.ground);
+    let seed = u64::from(ground.world().seed);
+    let draw = |key: u64| mix(seed ^ key);
+    let roll = (draw(FLAKBEARD_KEY) >> 40) as f32 / (1u64 << 24) as f32;
+    if roll >= rule.world_rate {
+        return None;
+    }
+    let rings = (0..=rule.rings).flat_map(|ring| Hex::ORIGIN.ring(ring));
+    let mut hexes: Vec<Hex> = rings.filter(|&hex| isle(layout.zone_of(hex))).collect();
+    hexes.sort_by_key(|hex| draw(u64::from(hex.key())));
+    // The trader ships and props hold no record and are no lair: he stands near them (ours).
+    let far = |[x, z]: [i32; 2], hex: Hex| {
+        let dungeons = ground.dungeons_of(hex);
+        let lairs = dungeons.iter().filter(|d| !d.class.unmapped());
+        lairs.into_iter().all(|dungeon| {
+            let [rx, _, rz] = dungeon.record_spot();
+            ((rx - x) as f32).hypot((rz - z) as f32) >= rule.lair_gap
+        })
+    };
+    let r = rule.open_radius;
+    let in_the_open = |[x, z]: [i32; 2], y: i32| {
+        (-r..=r).all(|dx| {
+            (-r..=r).filter(|dz| dx * dx + dz * dz <= r * r).all(|dz| {
+                let top = open.top(x + dx, z + dz, 0);
+                top.is_some_and(|top| !top.wet && !top.deco && (top.y - y).abs() <= rule.open_rise)
+            })
+        })
+    };
+    // A hex's size is a few hundred blocks: the conversions are exact.
+    let half = layout.hex_size().map(|v| (v / 2.0) as i32);
+    hexes.into_iter().find_map(|hex| {
+        let [sx, sz] = layout.site(hex).map(|v| v.floor() as i32);
+        let mut draws = Draws(draw(FLAKBEARD_KEY ^ mix(u64::from(hex.key()))));
+        (0..rule.tries).find_map(|_| {
+            let x = sx + draws.below(2 * half[0] + 1) - half[0];
+            let z = sz + draws.below(2 * half[1] + 1) - half[1];
+            if !isle(ground.zone_at(x, z)) {
+                return None;
+            }
+            let y = open.floor(x, z, 0, Place::Ground, [0, 256])?;
+            let home = layout.cell_at(x as f32 + 0.5, z as f32 + 0.5);
+            let near = (0..=1).flat_map(|ring| home.ring(ring));
+            let stands = near.into_iter().all(|hex| far([x, z], hex)) && in_the_open([x, z], y);
+            stands.then_some(Resident {
+                kind,
+                home: [x, y, z],
+                yaw: 0.0,
+                respawn: None,
+                rank: Rank::Plain,
+                point: None,
+            })
+        })
+    })
+}
+
+/// The key of [`flakbeard`]'s roll among the world seed's draws (ours).
+const FLAKBEARD_KEY: u64 = 0xF1A4_BEA4_D000_0001;
 
 /// A world's residents (module docs): the populated columns, and which residents are awake.
 #[derive(Debug, Default)]
@@ -794,6 +1598,59 @@ pub(crate) struct Spawner {
     pub(crate) laid_around: HashMap<crate::events::SessionId, [i32; 2]>,
     /// The columns populated since the last check, for its log.
     pub(crate) laid: usize,
+    /// The named points of the populated columns that hold some ([`props`]): kept, never born,
+    /// never sent.
+    pub(crate) props: HashMap<[i32; 2], Vec<Prop>>,
+    /// The points model's columns laid so far, the populated ones' neighbours too.
+    memo: PointMemo,
+    /// The world's residents of a spot of their own ([`flakbeard`]), each laid with the column
+    /// that holds it; `None` until the world's first column is laid.
+    pub(crate) placed: Option<Vec<Resident>>,
+}
+
+/// What a point's wake reads ([`Spawner::wake`]).
+pub(crate) struct Waking<'a> {
+    /// The world's seed.
+    pub(crate) seed: u64,
+    /// The world day ([`world_day`]).
+    pub(crate) day: u32,
+    /// The live creatures' places.
+    pub(crate) creatures: &'a [[f32; 3]],
+    /// The open ground.
+    pub(crate) ground: &'a dyn Ground,
+    /// The table, whose `points.clear` a birth's spot keeps from the dungeons.
+    pub(crate) layers: &'a SpawnLayers,
+}
+
+/// The world day at the world's age `age` in seconds: floor((age + 240) / 480), the clock's
+/// (OBSERVED: a point's 0x8C f3 is it + 1 at the wake, 339 of 339; gap-1-3 §4).
+#[must_use]
+pub(crate) fn world_day(age: f64) -> u32 {
+    ((age.max(0.0) + 240.0) / 480.0).floor() as u32
+}
+
+/// Where a point at `home` births (module docs): a spot within [`SPOT_REACH`] of it on the
+/// ground plane and [`SPOT_RISE`] up or down, on the ground or the sea floor and `clear` from the
+/// dungeons, the first of [`SPOT_TRIES`] drawn from the world's `seed`; else the point.
+fn birth_spot(home: [i32; 3], seed: u64, clear: i32, ground: &dyn Ground) -> [i32; 3] {
+    let [x, y, z] = home;
+    let key = |v: i32| u64::from(v.cast_unsigned());
+    let mut draw = mix(seed ^ BIRTH_SPOT ^ mix(key(x) ^ mix(key(z) ^ mix(key(y)))));
+    let band = [y - SPOT_RISE, y + SPOT_RISE + 1];
+    for _ in 0..SPOT_TRIES {
+        draw = mix(draw);
+        let [dx, dz] = [draw % 11, (draw >> 16) % 11].map(|v| v as i32 - 5);
+        if dx * dx + dz * dz > SPOT_REACH {
+            continue;
+        }
+        let (sx, sz) = (x + dx, z + dz);
+        let stand = (ground.floor(sx, sz, clear, Place::Ground, band))
+            .or_else(|| ground.floor(sx, sz, clear, Place::SeaFloor, band));
+        if let Some(sy) = stand {
+            return [sx, sy, sz];
+        }
+    }
+    home
 }
 
 impl Spawner {
@@ -805,13 +1662,31 @@ impl Spawner {
         }
     }
 
-    /// The column at `origin` populated with `residents`, those killed before dead.
+    /// The column at `origin` populated ([`populate`], [`props`]).
+    pub(crate) fn lay_column(&mut self, origin: [i32; 2], ground: &dyn Ground, laying: &Laying) {
+        let named = props_with(origin, ground, laying, &mut self.memo);
+        if !named.is_empty() {
+            self.props.insert(origin, named);
+        }
+        let mut residents = populate_with(origin, ground, laying, &mut self.memo);
+        let placed = self.placed.iter().flatten();
+        let held = |resident: &&Resident| {
+            crate::column_origin(resident.home[0], resident.home[2]) == origin
+        };
+        residents.extend(placed.filter(held).cloned());
+        self.settle_column(origin, residents);
+    }
+
+    /// The column at `origin` populated with `residents`, those killed before dead, the points not
+    /// born not woken yet.
     pub(crate) fn settle_column(&mut self, origin: [i32; 2], residents: Vec<Resident>) {
         let column = residents
             .into_iter()
             .map(|resident| {
                 let state = if self.buried.contains(&resident.home) {
                     State::Dead
+                } else if resident.point.is_some() {
+                    State::Point(0)
                 } else {
                     State::Asleep
                 };
@@ -819,6 +1694,38 @@ impl Spawner {
             })
             .collect();
         self.columns.insert(origin, column);
+    }
+
+    /// Where the resident at `slot` (its column and index), which [`State::wakes`] on the world
+    /// day, is born now that a living player came near (module docs): at home, but a point of the
+    /// points model at its birth's spot ([`birth_spot`]), where a point not born, stamped the day +
+    /// 1, births only with no live creature within its block and by its chance, one roll for the
+    /// point and the day. `None`: no birth.
+    pub(crate) fn wake(&mut self, slot: ([i32; 2], usize), waking: &Waking) -> Option<[i32; 3]> {
+        let (resident, state) = self.columns.get_mut(&slot.0)?.get_mut(slot.1)?;
+        let Some(point) = resident.point else {
+            return (*state == State::Asleep).then_some(resident.home);
+        };
+        let home = resident.home;
+        let clear = waking.layers.points.clear;
+        let spot = || birth_spot(home, waking.seed, clear, waking.ground);
+        let day = waking.day;
+        match *state {
+            State::Asleep => return Some(spot()),
+            State::Point(stamp) if stamp <= day => *state = State::Point(day + 1),
+            _ => return None,
+        }
+        let at = home.map(|v| v as f32 + 0.5);
+        let away = |c: &[f32; 3]| ((c[0] - at[0]).hypot(c[2] - at[2])).hypot(c[1] - home[1] as f32);
+        if waking.creatures.iter().any(|c| away(c) < point.block) {
+            return None;
+        }
+        let key = |v: i32| u64::from(v.cast_unsigned());
+        let roll = mix(waking.seed
+            ^ WAKE_ROLL
+            ^ mix(key(home[0]) ^ mix(key(home[2]) ^ mix(u64::from(day)))));
+        let unit = (roll >> 40) as f32 / (1u64 << 24) as f32;
+        (unit < point.chance).then(spot)
     }
 
     /// The resident of the mob `entity`, awake, killed at `now`: dead, or resting until its
@@ -952,6 +1859,66 @@ impl Ground for OpenGround<'_> {
             None => Spawns::Biome(Biome::Sea),
         }
     }
+
+    /// Its zone and its official ground's path's last part (an f20 alternate's for an alternate
+    /// ground); none in the Sky Realm.
+    fn ground(&self, x: i32, z: i32) -> Option<(usize, &str)> {
+        if self.ground.recipe().realm == Realm::Sky {
+            return None;
+        }
+        let path = self.ground.ground_path(self.ground.ground_at(x, z)?)?;
+        let key = path.rsplit('/').next().unwrap_or(path);
+        Some((self.ground.zone_at(x, z)?, key))
+    }
+
+    /// Its ground's top cell (but a cave's mouth or a liquid not water), inside the world's bounds
+    /// and `clear` blocks or more from the dungeons and the spawn shrines; a decoration's when one
+    /// stands over it or its roots are the top cell. In the Skylands, the highest cell of its
+    /// final column that is not an air current or water, a plant's too (OBSERVED gap-1-7 §9: 287
+    /// of 292 mana points over the top of grass 245, stone 29, kind 21 14, lot 2, kit 2, and 5
+    /// two over it, INFERRED over a plant, which `top_solid` leaves out); none under water or
+    /// over the void; none in the Sky Realm.
+    fn top(&self, x: i32, z: i32, clear: i32) -> Option<PointTop> {
+        if self.ground.recipe().realm == Realm::Sky {
+            return None;
+        }
+        if self.ground.sky().is_some() {
+            let solid = self.ground.top_solid(x, z);
+            let top = solid + i32::from(solid >= 0 && self.ground.solid(x, solid + 1, z));
+            let (cell, y) = (self.ground.cell(x, top, z), top + 1);
+            let wet = crate::block_kinds::liquid(self.ground.cell(x, y, z).kind);
+            let open = solid >= 0
+                && self.ground.dungeons_covering(x, z, clear).is_empty()
+                && !self.ground.near_shrine(x, z, clear)
+                && self.bounds.contains(x, y, z);
+            return open.then_some(PointTop {
+                y,
+                cell: [u32::from(cell.kind), cell.data],
+                deco: cell.kind == DECORATION_KIND,
+                wet,
+            });
+        }
+        if self.ground.open(x, z) {
+            return None;
+        }
+        let height = self.ground.levels(x, z).base;
+        let liquid = (self.ground.liquid_top(x, z)).filter(|&(top, _)| height <= top);
+        if liquid.is_some_and(|(_, kind)| kind != LiquidKind::Water) {
+            return None;
+        }
+        let cell = self.ground.cell(x, height, z);
+        let y = height + 1;
+        let deco = cell.kind == DECORATION_KIND || self.ground.decoration_collides(x, y, z);
+        let open = self.ground.dungeons_covering(x, z, clear).is_empty()
+            && !self.ground.near_shrine(x, z, clear)
+            && self.bounds.contains(x, y, z);
+        open.then_some(PointTop {
+            y,
+            cell: [u32::from(cell.kind), cell.data],
+            deco,
+            wet: liquid.is_some(),
+        })
+    }
 }
 
 /// The draws of one column: splitmix64 seeded by the world's seed and the column (ours).
@@ -1032,6 +1999,8 @@ mod tests {
             spawn,
             level,
             npc_tags: true,
+            quest_elites: true,
+            world_boss: None,
             invasion: true,
             data: Data::builtin(),
             search: &SEARCH,
@@ -1152,7 +2121,7 @@ mod tests {
             sea.iter()
                 .all(|kind| isles.mobs.mobs().any(|mob| mob == *kind))
         );
-        let expected = |layer: &Layer| layer.density * (columns / 2) as f32;
+        let expected = |layer: &Layer| layer.density.unwrap() * (columns / 2) as f32;
         assert!(
             (land.len() as f32 - expected(fae)).abs() < expected(fae) * 0.25,
             "{}",
@@ -1172,8 +2141,399 @@ mod tests {
         );
     }
 
+    /// Playtest 1 issue 2 (OBSERVED c4 and c6: the 24 kill-quest births counted as the Drowned
+    /// World's open elites each stood on a lair's quest controller; the Skylands' 32 too, G36):
+    /// both gem worlds' layers' births are promoted to world bosses alone, at their file's
+    /// worldnpctags share (0.025); an adventure world's to quest elites too, at the table's.
     #[test]
-    fn a_world_boss_is_born_larger_and_tagged_and_affixed_from_its_level() {
+    fn the_gem_worlds_open_ground_promotes_no_quest_elite() {
+        use crate::worlds::adventure2::WorldKey;
+        use crate::worlds::{TierWorld, ZoneLevel};
+        let table = Data::builtin().spawn_layers();
+        let level = ZoneLevel::new(12).unwrap();
+        let gem = |key| TierWorld::adventure2(WorldKey::of(key).unwrap(), level, 7);
+        let worlds = [gem("drowned"), gem("skylands"), TierWorld::new(level, 7)];
+        let shares = worlds.map(|world| {
+            let recipe = world.recipe().unwrap();
+            let laying = Laying {
+                quest_elites: recipe.promotes_quest_elites(),
+                world_boss: recipe.world_boss_share(),
+                ..laying(7, FAR, 12)
+            };
+            let draws = (0..10_000).map(|i| table.promote(&laying, i as f32 / 10_000.0));
+            let share = |rank| draws.clone().filter(|&r| r == rank).count() as f32 / 10_000.0;
+            [share(Rank::WorldBoss), share(Rank::QuestElite)]
+        });
+        let near = |a: f32, b: f32| (a - b).abs() < 1e-3;
+        let [boss, elite] = [table.world_boss.share(12), table.quest_elite.share(12)];
+        assert!(elite > 0.0);
+        let want = [[0.025, 0.0], [0.025, 0.0], [boss, elite]];
+        for (index, [bosses, elites]) in shares.into_iter().enumerate() {
+            assert!(near(bosses, want[index][0]), "{index}: {bosses}");
+            assert!(near(elites, want[index][1]), "{index}: {elites}");
+        }
+    }
+
+    /// The aw's ground: the spires01 zone's land west of x 0 (y 11), the Lost Isles' sea east of it
+    /// (its floor at 31), each zone's layers as data/adventure_worlds.yaml lists them.
+    struct Aw;
+
+    const AW_SPIRES: [&str; 2] = ["spires01_spawns", "lair_spires"];
+    const AW_ISLES: [&str; 4] = [
+        "isletreasure_underwaterspawns",
+        "lair_isletreasure",
+        "isles_ugc_props",
+        "pirate_props",
+    ];
+
+    impl Ground for Aw {
+        fn floor(&self, x: i32, _z: i32, _clear: i32, place: Place, band: [i32; 2]) -> Option<i32> {
+            let y = match (place, x < 0) {
+                (Place::Ground, true) => Some(11),
+                (Place::SeaFloor, false) => Some(31),
+                _ => None,
+            };
+            y.filter(|y| (band[0]..band[1]).contains(y))
+        }
+        fn spawns(&self, x: i32, _z: i32) -> Spawns<'_> {
+            Spawns::Layers(if x < 0 { &AW_SPIRES } else { &AW_ISLES })
+        }
+    }
+
+    /// D11 test 3: the old model's placements, hashed, are main's at 2aa8441f.
+    #[test]
+    fn the_old_model_places_as_before() {
+        use crate::columns::{FNV_START, fnv};
+        let data = Data::builtin();
+        let mut hash = FNV_START;
+        for level in [0, 4, 9] {
+            for i in 0..1600 {
+                let origin = [(i % 40 - 20) * 16, (i / 40 - 20) * 16];
+                for one in populate(origin, &Aw, &laying(5, FAR, level)) {
+                    fnv(&mut hash, data.mob(one.kind).name.as_bytes());
+                    one.home
+                        .iter()
+                        .for_each(|v| fnv(&mut hash, &v.to_le_bytes()));
+                    fnv(&mut hash, &one.yaw.to_bits().to_le_bytes());
+                    fnv(
+                        &mut hash,
+                        format!("{:?}{:?}", one.rank, one.respawn).as_bytes(),
+                    );
+                }
+            }
+        }
+        assert_eq!(hash, 0xa69a_7bac_73a0_b2fa);
+    }
+
+    /// A synthetic Drowned World, every block column's top cell at y 100 on land and 60 under
+    /// the sea: the undead zone (1) from x -512, its 01 ground north of z 0 and its shallow ground
+    /// south; the highlands (2) from x 512; the isles (3) from x 1024, land in a quarter of its
+    /// 32-squares. Each land top by a mosaic of the zone's three cells and decorations, a quarter
+    /// each.
+    struct Flood;
+
+    const UNDEAD: [&str; 1] = ["biome/gen/adventure2/flood/flood_undead_spawns"];
+    const HIGHLANDS: [&str; 1] = ["biome/gen/adventure2/flood/flood_highlands_spawns"];
+    const ISLES: [&str; 3] = [
+        "biome/gen/isletreasure_spawns",
+        "biome/gen/isletreasure_underwaterspawns",
+        "biome/gen/pirate_props",
+    ];
+
+    impl Flood {
+        fn zone(x: i32) -> Option<usize> {
+            [-512, 512, 1024]
+                .iter()
+                .rposition(|&from| x >= from)
+                .map(|at| at + 1)
+        }
+        fn wet(x: i32, z: i32) -> bool {
+            Self::zone(x) == Some(3) && (x.div_euclid(32) + z.div_euclid(32)).rem_euclid(4) != 0
+        }
+    }
+
+    impl Ground for Flood {
+        fn floor(&self, x: i32, z: i32, _clear: i32, place: Place, band: [i32; 2]) -> Option<i32> {
+            let y = match (place, Self::wet(x, z)) {
+                (Place::Ground, false) => 101,
+                (Place::SeaFloor, true) => 61,
+                _ => return None,
+            };
+            Self::zone(x).and((band[0]..band[1]).contains(&y).then_some(y))
+        }
+        fn spawns(&self, x: i32, _z: i32) -> Spawns<'_> {
+            match Self::zone(x) {
+                Some(1) => Spawns::Layers(&UNDEAD),
+                Some(2) => Spawns::Layers(&HIGHLANDS),
+                Some(_) => Spawns::Layers(&ISLES),
+                None => Spawns::Biome(Biome::Sea),
+            }
+        }
+        fn ground(&self, x: i32, z: i32) -> Option<(usize, &str)> {
+            let key = match Self::zone(x)? {
+                1 if z >= 0 => "flood_undead_01",
+                1 => "flood_undead_shallow_01",
+                2 => "flood_highlands_01",
+                _ => "flood_isletreasure",
+            };
+            Some((Self::zone(x)?, key))
+        }
+        fn top(&self, x: i32, z: i32, _clear: i32) -> Option<PointTop> {
+            let zone = Self::zone(x)?;
+            let wet = Self::wet(x, z);
+            let tile = (x.div_euclid(5) * 3 + z.div_euclid(7)).rem_euclid(4) as usize;
+            let cells = [
+                [[3, 0], [2, 1], [20, 1]],
+                [[3, 2], [2, 0], [20, 1]],
+                [[20, 1], [2, 10], [3, 0]],
+            ];
+            let cell = if wet {
+                [20, 1]
+            } else {
+                cells[zone - 1][tile.min(2)]
+            };
+            let y = if wet { 61 } else { 101 };
+            Some(PointTop {
+                y,
+                cell,
+                deco: tile == 3 && !wet,
+                wet,
+            })
+        }
+    }
+
+    /// The top a test counts a point's rate by.
+    fn tile(top: PointTop) -> String {
+        if top.deco {
+            "deco".into()
+        } else {
+            format!("{}:{}", top.cell[0], top.cell[1])
+        }
+    }
+
+    /// The residents of the columns from `low` to before `high` (column origins), the points
+    /// alone.
+    fn points_in(low: [i32; 2], high: [i32; 2], seed: u64) -> Vec<(Resident, [i32; 2])> {
+        let mut points = Vec::new();
+        for x in (low[0]..high[0]).step_by(16) {
+            for z in (low[1]..high[1]).step_by(16) {
+                let laid = populate([x, z], &Flood, &laying(seed, FAR, 6));
+                let laid = laid.into_iter().filter(|r| r.point.is_some());
+                points.extend(laid.map(|resident| (resident, [x, z])));
+            }
+        }
+        points
+    }
+
+    /// D11 test 1: on the undead ground and its shallow one each top's points come to its rate
+    /// within 10 % (a decoration's few within 35 %), a layer's points stand 6 or more apart
+    /// across the columns, and none of a land zone within 10 of another's.
+    #[test]
+    fn the_points_model_lays_each_tops_rate_apart_and_clear_of_another_zones() {
+        let table = Data::builtin().spawn_layers();
+        let rule = table.row("adventure2/flood/flood_undead_spawns").unwrap();
+        let rule = rule.points.as_ref().unwrap();
+        let (low, high) = ([-496, -256], [496, 256]);
+        let points = points_in(low, high, 21);
+        let mut found: BTreeMap<(&str, String), f32> = BTreeMap::new();
+        for (resident, _) in &points {
+            let [x, _, z] = resident.home;
+            let top = Flood.top(x, z, 0).unwrap();
+            let (_, ground) = Flood.ground(x, z).unwrap();
+            *found.entry((ground, tile(top))).or_default() += 1.0;
+            assert_eq!(resident.point.map(|p| p.block), Some(20.0));
+        }
+        let mut columns: BTreeMap<(&str, String), f32> = BTreeMap::new();
+        for x in low[0]..high[0] {
+            for z in low[1]..high[1] {
+                let top = Flood.top(x, z, 0).unwrap();
+                *columns
+                    .entry((Flood.ground(x, z).unwrap().1, tile(top)))
+                    .or_default() += 1.0;
+            }
+        }
+        for ((ground, top), count) in &columns {
+            let rates = &rule.grounds[*ground];
+            let want = match top.as_str() {
+                "deco" => rates.deco,
+                cell => {
+                    rates.tops[&cell
+                        .split_once(':')
+                        .map(|(k, v)| [k.parse().unwrap(), v.parse().unwrap()])
+                        .unwrap()]
+                }
+            };
+            let got = found.get(&(ground, top.clone())).copied().unwrap_or(0.0) / count * 256.0;
+            let within = if top == "deco" { 0.35 } else { 0.10 };
+            assert!(
+                (got / want - 1.0).abs() < within,
+                "{ground} {top}: {got} against {want}"
+            );
+        }
+        // Apart across the columns.
+        let homes: Vec<[i32; 3]> = points.iter().map(|(r, _)| r.home).collect();
+        for (at, a) in homes.iter().enumerate() {
+            for b in &homes[at + 1..] {
+                let apart = (a[0] - b[0]).pow(2) + (a[2] - b[2]).pow(2);
+                assert!(apart >= 36, "{a:?} {b:?}");
+            }
+        }
+        // No undead point within 10 of a highlands one across their border.
+        let border = points_in([448, -128], [576, 128], 5);
+        let zone = |r: &Resident| Flood::zone(r.home[0]);
+        assert!(border.iter().any(|(r, _)| zone(r) == Some(2)));
+        for (a, _) in border.iter().filter(|(r, _)| zone(r) == Some(1)) {
+            for (b, _) in border.iter().filter(|(r, _)| zone(r) == Some(2)) {
+                let apart = (a.home[0] - b.home[0]).pow(2) + (a.home[2] - b.home[2]).pow(2);
+                assert!(apart >= 100, "{a:?} {b:?}");
+            }
+        }
+    }
+
+    /// D11 test 2: a woken flood_undead_01 point with no creature within 20 births at 0.36 ± 0.05
+    /// over 2,000 wakes, within 5.83 of it, stamped the day + 1 whether born or not; with a creature
+    /// within 20, none births; a stamped point wakes again only the next day.
+    #[test]
+    fn a_woken_point_births_by_its_chance_unless_a_creature_stands_near() {
+        let data = Data::builtin();
+        let mut spawner = Spawner::default();
+        let mut slots = Vec::new();
+        for x in (-496..496).step_by(16) {
+            for z in (0..512).step_by(16) {
+                spawner.lay_column([x, z], &Flood, &laying(9, FAR, 6));
+                let column = &spawner.columns[&[x, z]];
+                slots.extend((0..column.len()).map(|index| ([x, z], index)));
+            }
+        }
+        assert!(slots.len() >= 2000, "{}", slots.len());
+        let (day, mut born) = (3, 0);
+        for &slot in &slots[..2000] {
+            let waking = Waking {
+                seed: 9,
+                day,
+                creatures: &[],
+                ground: &Flood,
+                layers: data.spawn_layers(),
+            };
+            let home = spawner.columns[&slot.0][slot.1].0.home;
+            match spawner.wake(slot, &waking) {
+                Some(spot) => {
+                    born += 1;
+                    let apart = (spot[0] - home[0]).pow(2) + (spot[2] - home[2]).pow(2);
+                    assert!(
+                        apart <= 34 && (spot[1] - home[1]).abs() <= 5,
+                        "{home:?} {spot:?}"
+                    );
+                }
+                None => {
+                    assert_eq!(spawner.columns[&slot.0][slot.1].1, State::Point(day + 1));
+                    assert!(
+                        !State::Point(day + 1).wakes(day) && State::Point(day + 1).wakes(day + 1)
+                    );
+                }
+            }
+        }
+        let share = f64::from(born) / 2000.0;
+        assert!((share - 0.36).abs() < 0.05, "{share}");
+        // A creature 19 blocks off: a stamp and no birth, on any day.
+        for &slot in &slots[2000..] {
+            let home = spawner.columns[&slot.0][slot.1].0.home.map(|v| v as f32);
+            let near = [[home[0] + 19.0, home[1], home[2] + 0.5]];
+            let waking = Waking {
+                seed: 9,
+                day,
+                creatures: &near,
+                ground: &Flood,
+                layers: data.spawn_layers(),
+            };
+            assert_eq!(spawner.wake(slot, &waking), None);
+            assert_eq!(spawner.columns[&slot.0][slot.1].1, State::Point(day + 1));
+        }
+    }
+
+    /// D11 test 4: the isles' named points stand 13 or more apart on its land, are kept beside the
+    /// residents and are none of them: no mob of the roster, never woken, never sent.
+    #[test]
+    fn the_isles_named_points_stand_apart_and_never_birth() {
+        let data = Data::builtin();
+        let mut spawner = Spawner::default();
+        let mut named = Vec::new();
+        for x in (1024..2048).step_by(16) {
+            for z in (-512..512).step_by(16) {
+                spawner.lay_column([x, z], &Flood, &laying(4, FAR, 6));
+                named.extend(spawner.props.get(&[x, z]).into_iter().flatten().cloned());
+            }
+        }
+        // About 0.23 a 256 land columns.
+        let land = (1024..2048).flat_map(|x| (-512..512).filter(move |&z| !Flood::wet(x, z)));
+        let want = land.count() as f32 / 256.0 * 0.23;
+        assert!(
+            (named.len() as f32 / want - 1.0).abs() < 0.2,
+            "{} {want}",
+            named.len()
+        );
+        for (at, a) in named.iter().enumerate() {
+            assert!(
+                a.name.starts_with("E_pirate_rock_structure_0") && data.find(&a.name).is_none()
+            );
+            assert!(!Flood::wet(a.at[0], a.at[2]) && a.at[1] == 101, "{a:?}");
+            for b in &named[at + 1..] {
+                let apart = (a.at[0] - b.at[0]).pow(2) + (a.at[2] - b.at[2]).pow(2);
+                assert!(apart >= 169, "{a:?} {b:?}");
+            }
+        }
+        // The residents are the land's and the sea floor's mobs alone.
+        let residents = spawner.columns.values().flatten();
+        let homes: Vec<[i32; 3]> = residents.map(|(resident, _)| resident.home).collect();
+        assert!(!homes.is_empty() && named.iter().all(|prop| !homes.contains(&prop.at)));
+    }
+
+    /// D11 test 5 and U12's drops: a moray's kill gives 2 Crystallized Aquatic Mana, a mushroom
+    /// man's always 2 mushroom parts, the diatryma 2 to 8 air mana and the beeniebot 7 wild mana.
+    #[test]
+    fn the_mana_mobs_and_the_mushroom_men_drop_theirs() {
+        use crate::loot_tags::{LootTags, RollAt};
+        let content = crate::WorldContent::new(
+            crate::BlockCatalog::from_keys([crate::BlockKey::path("placeable/block/zq_stone")])
+                .unwrap(),
+            crate::ClassCatalog::from_classes(&[libretrv_content::tables::ClassInfo {
+                id: "zq".into(),
+                display_key: None,
+                display_name: None,
+                is_variant: false,
+            }])
+            .unwrap(),
+        );
+        let drop = |tag: &str, seed| {
+            let drawn =
+                LootTags::builtin().roll(&[tag.to_owned()], RollAt::new(0, 6), seed, &content);
+            drawn
+                .items
+                .iter()
+                .map(|stack| (stack.prefab.clone(), stack.count))
+                .collect::<Vec<_>>()
+        };
+        let mana = "item/currency/mysticism/";
+        for seed in 0..50 {
+            assert_eq!(
+                drop("moray_mana_water_trophy", seed),
+                [(format!("{mana}trovian_mana_water"), 2)]
+            );
+            assert_eq!(
+                drop("mushroomman", seed),
+                [("item/crafting/mushroomparts".into(), 2)]
+            );
+            assert_eq!(
+                drop("beeniebot_mana_trophy", seed),
+                [(format!("{mana}wild_trovian_mana"), 7)]
+            );
+            let air = drop("diatryma_mana_air_trophy", seed);
+            assert!(air.len() == 1 && (2..=8).contains(&air[0].1), "{air:?}");
+        }
+    }
+
+    #[test]
+    fn a_world_boss_is_born_larger_and_tagged_affixes_from_its_level() {
         let table = Data::builtin().spawn_layers();
         let plain = table.birth(Rank::Plain, false, 9);
         assert_eq!(
@@ -1186,15 +2546,169 @@ mod tests {
             (MobRole::WorldBoss, 1.5)
         );
         assert!(!prefab_boss.tags.contains(&"affixes"));
+        // Its mods' 1.5 comes with them (crate::mobs::affixes).
         let promoted = table.birth(Rank::WorldBoss, false, 4);
-        assert_eq!((promoted.role, promoted.scale), (MobRole::WorldBoss, 2.25));
+        assert_eq!((promoted.role, promoted.scale), (MobRole::WorldBoss, 1.5));
         assert_eq!(promoted.tags[..3], ["affixes", "elite", "worldboss"]);
         let elite = table.birth(Rank::QuestElite, false, 5);
-        assert_eq!((elite.role, elite.scale), (MobRole::MiniBoss, 1.5));
+        assert_eq!((elite.role, elite.scale), (MobRole::MiniBoss, 1.0));
         assert_eq!(elite.tags, ["affixes", "killquest", "quest"]);
+        let counts = [0, 1, 2, 9, 11, 12, 15].map(|level| table.affix_count(level));
+        assert_eq!((counts, table.affix_scale()), ([0, 0, 1, 2, 2, 3, 3], 1.5));
         assert_eq!(
             table.birth(Rank::InvasionElite, false, 4).role,
             MobRole::Elite
+        );
+    }
+
+    /// A Cursed Skylands world of level 8 and `seed`, its lots stood.
+    fn skylands(seed: u32) -> crate::AdventureGround {
+        use crate::worlds::adventure2::WorldKey;
+        use crate::worlds::{TierWorld, ZoneLevel};
+        let key = WorldKey::of("skylands").unwrap();
+        let world = TierWorld::adventure2(key, ZoneLevel::new(8).unwrap(), seed);
+        let blank = crate::columns::ShellTemplate::blank();
+        let ground = crate::AdventureGround::new(world, blank).unwrap();
+        ground.with_lots(Data::builtin())
+    }
+
+    /// The map columns within `reach` of the site of the first hex of zone `zone` (its index)
+    /// within 6 of the origin.
+    fn zone_columns(ground: &crate::AdventureGround, zone: usize, reach: i32) -> Vec<[i32; 2]> {
+        use crate::zones::Hex;
+        let layout = ground.layout();
+        let hex = (-6..=6)
+            .flat_map(|q| (-6..=6).map(move |r| Hex::new(q, r)))
+            .find(|&hex| layout.zone_of(hex) == Some(zone))
+            .unwrap();
+        let [x, z] = layout.site(hex).map(|v| v.floor() as i32);
+        let edge = |v: i32| (v - reach).div_euclid(16)..=(v + reach).div_euclid(16);
+        (edge(x).flat_map(|cx| edge(z).map(move |cz| [cx * 16, cz * 16]))).collect()
+    }
+
+    /// U10 test 1 (G36): in a zone-7 chunk of the Skylands (`islands_highlands_01`), its
+    /// points draw the highland roster within the §3 bands of its births (OBSERVED
+    /// notes/sky/mobs-bosses.md §3: spider 38, mushroom 28, fae 14 of 80; ± 0.08) and 2.5 % ± 1
+    /// of them are world bosses (the worldnpctags share), none a quest elite, over 2,000 or more.
+    #[test]
+    fn a_skylands_highland_chunk_draws_its_roster_and_a_world_boss_in_forty() {
+        let ground = skylands(676_893_758);
+        let recipe = ground.recipe();
+        let zone = (recipe.zones.iter())
+            .position(|zone| zone.biome == Biome::IslandsHighlands)
+            .unwrap();
+        let bounds = libretrv_store::Aabb::from_corners([-8_192, 0, -8_192], [8_192, 255, 8_192]);
+        let open = OpenGround {
+            ground: &ground,
+            bounds: &bounds,
+        };
+        let data = Data::builtin();
+        let roster = ["spider", "mushroom", "fae"].map(|name| data.find(name).unwrap());
+        let columns = zone_columns(&ground, zone, 40);
+        let (mut drawn, mut bosses, mut elites) = ([0usize; 3], 0, 0);
+        for seed in 0.. {
+            let laying = Laying {
+                npc_tags: recipe.lists_npc_tags(),
+                quest_elites: recipe.promotes_quest_elites(),
+                world_boss: recipe.world_boss_share(),
+                invasion: recipe.lists_invasion(),
+                ..laying(seed, FAR, 8)
+            };
+            let mut memo = PointMemo::default();
+            for &origin in &columns {
+                for resident in populate_with(origin, &open, &laying, &mut memo) {
+                    let [x, _, z] = resident.home;
+                    let Some(at) = roster.iter().position(|&kind| kind == resident.kind) else {
+                        continue;
+                    };
+                    if ground.zone_at(x, z) == Some(zone) {
+                        drawn[at] += 1;
+                        bosses += usize::from(resident.rank == Rank::WorldBoss);
+                        elites += usize::from(resident.rank == Rank::QuestElite);
+                    }
+                }
+            }
+            if drawn.iter().sum::<usize>() >= 2_000 {
+                break;
+            }
+        }
+        let total = drawn.iter().sum::<usize>() as f64;
+        let shares = drawn.map(|n| n as f64 / total);
+        eprintln!("{drawn:?} {shares:?}: {bosses} world bosses, {elites} elites");
+        for (share, births) in shares.into_iter().zip([38.0, 28.0, 14.0]) {
+            assert!((share - births / 80.0).abs() <= 0.08, "{shares:?}");
+        }
+        assert!(
+            ((0.015..=0.035).contains(&(bosses as f64 / total))),
+            "{bosses}"
+        );
+        assert_eq!(elites, 0);
+    }
+
+    /// U10 test 2 (G36): in generated Skylands start hexes, the mana points of
+    /// `islands_aircurrents` stand at 2.49 ± 0.6 per 10,000 land columns (OBSERVED gap-1-7 §9:
+    /// 292 on 1,172,732), diatryma_mana_air : beeniebot_mana 229 : 63 ± 10 %, each on its
+    /// column's top + 1, over a plant + 2 (no tree or plant stands there until the decor stage,
+    /// G37).
+    #[test]
+    fn the_skylands_mana_points_stand_at_their_rate_on_the_top_plus_one() {
+        let data = Data::builtin();
+        let mana = ["diatryma_mana_air", "beeniebot_mana"].map(|name| data.find(name).unwrap());
+        let bounds = libretrv_store::Aabb::from_corners([-8_192, 0, -8_192], [8_192, 255, 8_192]);
+        let (mut land, mut drawn, mut standing, mut tops) =
+            (0usize, [0usize; 2], 0, BTreeMap::new());
+        for seed in [676_893_758] {
+            let ground = skylands(seed);
+            let open = OpenGround {
+                ground: &ground,
+                bounds: &bounds,
+            };
+            let recipe = ground.recipe();
+            let laying = Laying {
+                world_boss: recipe.world_boss_share(),
+                invasion: recipe.lists_invasion(),
+                ..laying(u64::from(seed), FAR, 8)
+            };
+            let starts = (ground.recipe().zones.iter().enumerate())
+                .filter(|(_, zone)| zone.role == crate::worlds::ZoneRole::Start);
+            for (zone, _) in starts {
+                let mut memo = PointMemo::default();
+                for origin in zone_columns(&ground, zone, 160) {
+                    for (x, z) in (0..16).flat_map(|x| (0..16).map(move |z| (x, z))) {
+                        let (x, z) = (origin[0] + x, origin[1] + z);
+                        let top = ground.top_solid(x, z);
+                        let wet = crate::block_kinds::liquid(ground.cell(x, top + 1, z).kind);
+                        land += usize::from(ground.zone_at(x, z) == Some(zone) && top >= 0 && !wet);
+                    }
+                    for resident in populate_with(origin, &open, &laying, &mut memo) {
+                        let [x, y, z] = resident.home;
+                        let Some(at) = mana.iter().position(|&kind| kind == resident.kind) else {
+                            continue;
+                        };
+                        if ground.zone_at(x, z) != Some(zone) {
+                            continue;
+                        }
+                        drawn[at] += 1;
+                        standing += usize::from(resident.point.is_none());
+                        let solid = ground.top_solid(x, z);
+                        let plant = ground.solid(x, solid + 1, z);
+                        assert_eq!(y, solid + 1 + i32::from(plant), "{x} {z}");
+                        let kind = ground.cell(x, y - 1, z).kind;
+                        *tops.entry(if plant { 0 } else { kind }).or_insert(0usize) += 1;
+                    }
+                }
+            }
+        }
+        let points = drawn.iter().sum::<usize>();
+        let rate = points as f64 * 10_000.0 / land as f64;
+        eprintln!(
+            "{drawn:?} ({standing} standing) on {land} land columns: {rate:.2}; tops {tops:?}"
+        );
+        assert!((2.49 - 0.6..=2.49 + 0.6).contains(&rate), "{rate}");
+        let share = drawn[0] as f64 / points as f64;
+        assert!(
+            (share - 229.0 / 292.0).abs() <= 0.1 * 229.0 / 292.0,
+            "{share}"
         );
     }
 }

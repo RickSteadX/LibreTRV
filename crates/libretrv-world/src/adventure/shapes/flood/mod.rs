@@ -4,7 +4,9 @@
 //! ground's module as its `shape` once that module builds its own.
 //!
 //! Shared by every ground (the file's `shared`): the sea level, the sea filling every natural
-//! column under it ([`Sea`]), and the linear blend at every border ([`super::Blend::Linear`]).
+//! column under it ([`Sea`]), the linear blend at every border ([`super::Blend::Linear`]), the
+//! bedrock's top ([`super::toolbox::bedrock`]), and the pieces a ground's module calls
+//! ([`Pieces`]): the border band, the world's floor and the caps' noisy lines.
 
 mod dragonlair;
 mod fae;
@@ -14,6 +16,8 @@ mod highlands_sh;
 mod isles;
 mod ocean;
 mod regret;
+#[cfg(test)]
+mod tests;
 mod undead;
 mod undead_sh;
 
@@ -22,6 +26,9 @@ use std::sync::Arc;
 use libretrv_content::kiwi::Cell;
 use serde::Deserialize;
 
+use super::toolbox::band::{Band, BandRow};
+use super::toolbox::caps::{Cuts, CutsRow};
+use super::toolbox::floor::{Floor, FloorRow};
 use super::toolbox::sea::Sea;
 use super::toolbox::soil;
 use super::{Build, ComposeAt, Layers, SettleAt, Settled, Shape, ShapeRow};
@@ -29,15 +36,48 @@ use crate::columns::{FNV_START, fnv};
 
 /// Its version in the profile id: a change of this module's code bumps it. The data's own
 /// digest joins it ([`version`]).
-const VERSION: u32 = 1;
+const VERSION: u32 = 2;
 
-/// The file's `shared` block.
+/// The file's `shared` block, less the foundation's `blend` and `bedrock` ([`super::data`]).
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Shared {
     sea_level: i32,
+    band: BandRow,
+    floor: FloorRow,
+    cuts: CutsRow,
     #[serde(rename = "src")]
     _src: String,
+}
+
+/// What every flood ground shares (notes/water/plan.md D4d), built for one ground's row: the sea,
+/// the border band, the world's floor field and cap, and the caps' noisy lines, all of one seed
+/// across the world's grounds.
+#[derive(Debug, Clone)]
+pub(super) struct Pieces {
+    pub(super) sea: Sea,
+    pub(super) band: Band,
+    pub(super) floor: Floor,
+    pub(super) cuts: Cuts,
+}
+
+impl Pieces {
+    /// The pieces of the row `build`.
+    pub(super) fn of(build: &Build) -> Result<Self, String> {
+        let shared = build
+            .shared
+            .cloned()
+            .ok_or("the flood ground has no shared block")?;
+        let shared: Shared =
+            serde_norway::from_value(shared).map_err(|error| format!("shared: {error}"))?;
+        let seed = build.seeds.family;
+        Ok(Self {
+            sea: Sea::water(shared.sea_level),
+            band: Band::new(&shared.band, seed)?,
+            floor: Floor::new(&shared.floor, seed, build.floor_capped)?,
+            cuts: Cuts::new(&shared.cuts, seed)?,
+        })
+    }
 }
 
 /// A placeholder row's `params` block.
@@ -97,18 +137,13 @@ struct Placeholder {
 
 impl Placeholder {
     fn new(build: &Build) -> Result<Self, String> {
-        let shared = build
-            .shared
-            .cloned()
-            .ok_or("the flood ground has no shared block")?;
-        let shared: Shared =
-            serde_norway::from_value(shared).map_err(|error| format!("shared: {error}"))?;
+        let pieces = Pieces::of(build)?;
         let params: Params = build.row.params()?;
         let ground = &build.biome.ground;
         Ok(Self {
             row: build.row,
             floor: params.floor,
-            sea: Sea::water(shared.sea_level),
+            sea: pieces.sea,
             surface: ground.surface,
             soil: ground.soil,
             stone: ground.stone,

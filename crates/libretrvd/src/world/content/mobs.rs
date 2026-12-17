@@ -18,7 +18,9 @@
 //! f15, f26), the name where the birth gives one (f4), the level where it tells one (f10, a
 //! tiered mob's zone level, a Titan's and its summons') and its AI flags where they are not 0 (f17, a
 //! `norotate` prefab's 8; OBSERVED in the Hydrakken's spawn); the biome tag and
-//! the tags the birth adds (0xD4 f1, [`HUB_TAG`] in the hub); the data's birth stats under the
+//! the tags the birth adds (0xD4 f1, [`HUB_TAG`] in the hub); a boss's modifications' entries
+//! (0x102 f0, [`libretrv_world::MobView::affixes`], [`affix_entries`]); the data's birth stats
+//! under the
 //! mob's own told ones ([`libretrv_world::MobView::told`]: a tiered mob's physical, spell, stability,
 //! stat 12 and any Dark, mob_tiers.yaml; a Titan's and its summons' own numbers), MovementSpeed
 //! the mob's speed and MaxHealth its health (0x0E f0, a delta of 47), its own effects' mods (f1,
@@ -50,6 +52,7 @@
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
+use std::time::Instant;
 
 use libretrv_content::tables::{PartEntry, Prefab, Prefabs, RigPiece, prefab_key};
 use libretrv_entity::{Body, BuildError, Delta, Obj, UpdateBuilder, Val, wires};
@@ -124,6 +127,17 @@ const BOSS_STATES: [(u64, &str); 3] = [(1, "idlewander"), (2, "meleeattack"), (6
 
 /// A creature's box, 0x2A (FACT, its f0 width, height and depth).
 const BOX: u64 = 0x2a;
+
+/// The effects component, whose f0 map a boss's modifications' entries go in ([`affix_entries`]).
+const EFFECTS: u64 = 0x102;
+
+/// A boss modification's entry's prefab, and its look component (OBSERVED gap-1-9 §4).
+const AFFIX_PREFAB: &str = "abilities/npc/affixes/affix";
+const AFFIX_LOOK: u64 = 0x14C;
+
+/// A boss modification's entry's s0 f1 (OBSERVED: 33 in every form-A entry, 110 of 110 in DW conn
+/// 4 and 6; its meaning UNKNOWN, an id of the server's own as a hit's source).
+const AFFIX_SOURCE: i64 = 33;
 
 /// The key of the attack state in 0x76's map (OBSERVED: `meleeattack` or `shootattack`).
 const ATTACK_STATE: u64 = 2;
@@ -312,20 +326,33 @@ impl MobPrefab {
     }
 
     /// The override list of `data`'s `mob` born as `view` says, with the biome tag `tag` (module
-    /// docs).
+    /// docs), its modifications' entries started at the world clock's 0.
     fn birth(&self, data: &Data, mob: MobId, view: &MobView, tag: &str) -> Vec<u8> {
-        self.build_birth(data, data.mob(mob), view, Some(tag))
+        self.birth_at(data, mob, view, tag, &|_| 0.0)
+    }
+
+    /// [`MobPrefab::birth`], its modifications' entries started at their starts on `clock`.
+    fn birth_at(
+        &self,
+        data: &Data,
+        mob: MobId,
+        view: &MobView,
+        tag: &str,
+        clock: Clock,
+    ) -> Vec<u8> {
+        self.build_birth(data, data.mob(mob), view, (Some(tag), clock))
             .expect(FORMS)
     }
 
     /// The override list of `mob` born as `view` says (module docs), with the biome tag `tag`;
-    /// a delve mob's without one ([`delve_birth`]).
+    /// a delve mob's without one ([`delve_birth`]); its modifications' entries started at their
+    /// starts on `clock`.
     fn build_birth(
         &self,
         data: &Data,
         mob: &Mob,
         view: &MobView,
-        tag: Option<&str>,
+        (tag, clock): (Option<&str>, Clock),
     ) -> Result<Vec<u8>, BuildError> {
         let mut transform = Body::new(wires::TRANSFORM)?;
         transform.set(0, Val::Floats(view.position.to_vec()))?;
@@ -426,8 +453,12 @@ impl MobPrefab {
         run.push(&transform)
             .push_delta(&slots)
             .push(&ai)
-            .push(&tags)
-            .push_delta(&stats)
+            .push(&tags);
+        // Its modifications' entries after its tags (OBSERVED gap-1-9 §4, the form-A births).
+        if let Some(entries) = affix_entries(view, clock)? {
+            run.push_delta(&entries);
+        }
+        run.push_delta(&stats)
             .push(&health)
             .push(&host)
             .push_delta(&states);
@@ -572,6 +603,24 @@ impl MobCatalog {
         Ok(self.prefab(mob)?.birth(&self.data, mob, view, tag))
     }
 
+    /// [`MobCatalog::birth_of`], its modifications' entries started at their starts on `clock`,
+    /// the world clock (its 0x102 entries' s0 f5).
+    ///
+    /// # Errors
+    ///
+    /// As [`MobCatalog::birth`].
+    pub fn birth_at(
+        &self,
+        mob: MobId,
+        view: &MobView,
+        tag: &str,
+        clock: &dyn Fn(Instant) -> f64,
+    ) -> Result<Vec<u8>, MobRefusal> {
+        Ok(self
+            .prefab(mob)?
+            .birth_at(&self.data, mob, view, tag, clock))
+    }
+
     /// The activation update's field 1, the same for every mob that walks: the components of
     /// [`ACTIVATION_COMPONENTS`], built as the module docs say, its walking slow `data`'s.
     #[must_use]
@@ -668,7 +717,61 @@ pub fn delve_birth(data: &Data, prefab: &Prefab, view: &MobView) -> Result<Vec<u
     let mut shape = MobPrefab::of(&prefab.path, prefab)?;
     shape.own_states = own_states(prefab);
     let mob = libretrv_world::delves::births::mob_of(prefab);
-    Ok(shape.build_birth(data, &mob, view, None).expect(FORMS))
+    Ok(shape
+        .build_birth(data, &mob, view, (None, &|_| 0.0))
+        .expect(FORMS))
+}
+
+/// The world clock's seconds at an instant of the instance's clock.
+type Clock<'a> = &'a dyn Fn(Instant) -> f64;
+
+/// The 0x102 delta of `view`'s boss modifications' entries ([`MobView::affixes`]), their starts on
+/// `clock`; `None` for a birth of none. Each goes in f0 under its effect id: the prefab
+/// [`AFFIX_PREFAB`] with its trigger component (s0 f0 the boss, f1 [`AFFIX_SOURCE`], f5 the
+/// start, s2 its entry's), its look (0x14C f0 the particle, f1 where it attaches and f3 0, or f2 a
+/// pulse's tint) and 0x0C f1 the boss's side; the map's size after (OBSERVED gap-1-9 §4: 110 form-A
+/// entries in DW conn 4 and 6, the entry's own section 1 and the trigger's ability left out).
+///
+/// # Errors
+///
+/// [`BuildError`] for an entry whose components the schema lacks.
+fn affix_entries(view: &MobView, clock: Clock) -> Result<Option<Delta>, BuildError> {
+    if view.affixes.is_empty() {
+        return Ok(None);
+    }
+    let mut delta = Delta::new(EFFECTS)?;
+    // Entity ids stay far below i64::MAX; `as` would wrap one above it.
+    let signed = |id: u64| i64::try_from(id).unwrap_or(i64::MAX);
+    for affix in &view.affixes {
+        let entry = &affix.entry;
+        let mut trigger = Body::new(entry.comp)?;
+        trigger
+            .set_in(0, 0, Val::I64(signed(view.entity.0)))?
+            .set_in(0, 1, Val::I64(AFFIX_SOURCE))?
+            .set_in(0, 5, Val::F64(clock(affix.start)))?;
+        for (&num, &value) in &entry.s2 {
+            trigger.set_in(2, num, Val::F64(value))?;
+        }
+        let mut look = Body::new(AFFIX_LOOK)?;
+        look.set(0, Val::Str(entry.particle.clone()))?;
+        if let Some(at) = &entry.at {
+            look.set(1, Val::Str(at.clone()))?.set(3, Val::Int(0))?;
+        }
+        if let Some(tint) = entry.tint {
+            look.set(2, Val::Color(u32::from_le_bytes(tint)))?;
+        }
+        let mut side = Body::new(wires::TEAM)?;
+        side.set(1, Val::I64(view.team))?;
+        let overrides = vec![
+            (entry.comp, trigger.encode()),
+            (AFFIX_LOOK, look.encode()),
+            (wires::TEAM, side.encode()),
+        ];
+        let effect = Val::prefab_with(AFFIX_PREFAB, signed(affix.effect.0), overrides);
+        delta.insert_entry(0, affix.effect.0, Val::Obj(Obj::new().with(0, effect)))?;
+    }
+    delta.map_count(0, view.affixes.len() as u64)?;
+    Ok(Some(delta))
 }
 
 /// How many states the 0x76 map of a delve mob's birth over `prefab` in `stance` holds
@@ -734,6 +837,7 @@ pub(crate) fn plain_view(
         ai_flags: 0,
         scale: 1.0,
         added: Vec::new(),
+        affixes: Vec::new(),
         delve: None,
         team: protocol::MOB_TEAM,
         stance: Stance::Walks,
@@ -1462,6 +1566,129 @@ mod tests {
         assert!(plain.component(BOX).is_none());
     }
 
+    /// A boss's mods ride in its spawn: 0x102 f0 after its tags, one entry under each effect id,
+    /// the affix prefab with its trigger component, its look and its side, byte for byte as the
+    /// DW form-A births held them but for the ids and the clock (gap-1-9 §4: a periodic mod's, the
+    /// gravity well's 0x108 with its s2 f1, and a tank's two pulses).
+    #[test]
+    fn an_affixed_birth_carries_its_mods_entries_in_its_spawn() {
+        use libretrv_world::mobs::affixes::AffixEntry;
+        let data = Data::builtin();
+        let mods = data.mob_tiers().mods();
+        let row = |name: &str| &mods.iter().find(|row| row.name == name).unwrap().entries;
+        let born = std::time::Instant::now();
+        let mut view = plain_view(
+            data,
+            mob("spider"),
+            627_520,
+            [0.5, 23.0, 0.5],
+            [0, 23, 0],
+            0.0,
+        );
+        view.entity = libretrv_world::EntityId(627_519);
+        let entries = (row("mushroom_master").iter())
+            .chain(row("gravity_well"))
+            .chain(row("tank"));
+        view.affixes = (entries.zip(627_523..))
+            .map(|(entry, effect)| AffixEntry {
+                effect: libretrv_world::EntityId(effect),
+                entry: entry.clone(),
+                start: born,
+            })
+            .collect();
+        let clock = |at| if at == born { 484.892_143 } else { -1.0 };
+        let birth = MobCatalog::synthetic()
+            .birth_at(mob("spider"), &view, HUB_TAG, &clock)
+            .unwrap();
+        let run = UpdateView::parse(&birth).unwrap();
+        let wires: Vec<u64> = run.wires().collect();
+        assert_eq!(wires[3..6], [wires::TAGS, EFFECTS, wires::STATS]);
+        let patch = run.component(EFFECTS).unwrap().patch(0, 0).unwrap();
+        assert_eq!(patch.count, 4);
+        let keys: Vec<u64> = patch.entries.iter().map(|(key, _)| *key).collect();
+        assert_eq!(keys, [627_523, 627_524, 627_525, 627_526]);
+        // The trigger component: s0 the boss, 33 and the start; then s1, and s2 the gravity
+        // well's f1.
+        let i64s = |tag: u8, value: i64| [&[tag][..], &value.to_le_bytes()].concat();
+        let start = [&[0x56][..], &484.892_143f64.to_le_bytes()].concat();
+        let s0 = [i64s(0x06, 627_519), i64s(0x16, 33), start].concat();
+        let ends = |n: usize| vec![0x1e; n];
+        let look = |particle: &str, at: &str| {
+            let text =
+                |tag: u8, text: &str| [&[tag, text.len() as u8][..], text.as_bytes()].concat();
+            [text(0x08, particle), text(0x18, at), vec![0x30, 0x00, 0x1e]].concat()
+        };
+        let side = [i64s(0x16, 2), ends(1)].concat();
+        let well = 0.066_667f64.to_le_bytes().to_vec();
+        let expected = [
+            (
+                0x13c,
+                [s0.clone(), ends(3)].concat(),
+                look(
+                    "particles/character_npc_affix_mushrooms_ambient_01.pkfx",
+                    "vfx_top",
+                ),
+            ),
+            (
+                0x108,
+                [s0.clone(), ends(2), vec![0x16], well, ends(1)].concat(),
+                look(
+                    "particles/character_npc_affix_gravityWell_01.pkfx",
+                    "vfx_ground",
+                ),
+            ),
+            (
+                0x13a,
+                [s0.clone(), ends(3)].concat(),
+                [
+                    &[0x08, 5][..],
+                    b"pulse",
+                    &[0x24, 0x00, 0xfa, 0x41, 0x2d, 0x1e],
+                ]
+                .concat(),
+            ),
+            (
+                0x13a,
+                [s0.clone(), ends(3)].concat(),
+                [
+                    &[0x08, 5][..],
+                    b"pulse",
+                    &[0x24, 0x00, 0x0a, 0x00, 0xfa, 0x1e],
+                ]
+                .concat(),
+            ),
+        ];
+        for ((key, change), (comp, trigger, look)) in patch.entries.iter().zip(expected) {
+            let Change::Replace(Val::Obj(entry)) = change else {
+                panic!("{key}: {change:?}");
+            };
+            let Some(Val::Prefab {
+                path,
+                id,
+                overrides,
+            }) = entry.get(0, 0)
+            else {
+                panic!("{key}: {entry:?}");
+            };
+            assert_eq!((path.as_str(), *id as u64), (AFFIX_PREFAB, *key));
+            let want = [
+                (comp, trigger),
+                (AFFIX_LOOK, look),
+                (wires::TEAM, side.clone()),
+            ];
+            assert_eq!(overrides, &want, "{key}");
+        }
+        // A birth of no mod carries no 0x102.
+        view.affixes.clear();
+        let plain = MobCatalog::synthetic().birth_at(mob("spider"), &view, HUB_TAG, &clock);
+        assert!(
+            UpdateView::parse(&plain.unwrap())
+                .unwrap()
+                .component(EFFECTS)
+                .is_none()
+        );
+    }
+
     #[test]
     fn a_birth_is_the_observed_override_list() {
         let catalog = MobCatalog::synthetic();
@@ -2160,6 +2387,8 @@ mod tests {
         // FACT, their prefabs: a reach of their own, and a transform without f3 (the schema's -10).
         let wanted = [
             ("dragonboss_eggkeeper_candy_world", 10.0, MOB_GRAVITY),
+            ("dragonboss_eggkeeper_water", 10.0, MOB_GRAVITY),
+            ("dragonboss_eggkeeper_pirate_world", 10.0, MOB_GRAVITY),
             ("hellbug_ashen", 2.5, MOB_GRAVITY),
             ("lobber_radiant_airmine", 2.0, -10.0),
             ("affix_chicken_shadow", 2.0, -10.0),

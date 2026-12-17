@@ -31,6 +31,7 @@
 //!   arrival (ours), a floor's last room its vault ([`crate::locks`]), the run's floor cleared at
 //!   its last room ([`crate::WorldEvent::FloorCleared`]).
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -53,6 +54,11 @@ pub(crate) const ACTIVATE_AFTER: Duration = Duration::from_millis(40);
 pub enum Prop {
     /// The boss's chest, of the dungeon's biome and class.
     Chest(Biome, KitClass),
+    /// The boss's chest its kill row names in place of its class's (world_quests.yaml `chest`):
+    /// the `n`th of biomes.yaml's `props.chests.own`, of the dungeon's biome and class, which its
+    /// credit and loot biome are (OBSERVED DW: the sea dragon's egg chest at its Large's end, its
+    /// stars a Large's, gems plan D15).
+    OwnChest(Biome, KitClass, u8),
     /// The "Dungeon Exit Portal" (`portal_questcompleted`), on a completion spot (tag 8).
     Completion,
     /// The "Dungeon Complete Portal" (`portal_questoutside`), on an outside spot (tag 11).
@@ -84,7 +90,10 @@ impl Prop {
     /// Whether it is a chest, which hits break.
     #[must_use]
     pub const fn is_chest(self) -> bool {
-        matches!(self, Self::Chest(..) | Self::ShadowChest | Self::QuestChest)
+        matches!(
+            self,
+            Self::Chest(..) | Self::OwnChest(..) | Self::ShadowChest | Self::QuestChest
+        )
     }
 
     /// Whether hits break it, at its hits: a chest, or a prism, which breaks at its first.
@@ -140,7 +149,7 @@ impl Prop {
     #[must_use]
     pub(crate) const fn chest_biome(self) -> Option<Biome> {
         match self {
-            Self::Chest(biome, _) => Some(biome),
+            Self::Chest(biome, _) | Self::OwnChest(biome, ..) => Some(biome),
             _ => None,
         }
     }
@@ -152,6 +161,7 @@ impl Prop {
             Self::Chest(_, KitClass::Recipe) => Some(ChestRole::Recipe),
             Self::Chest(_, KitClass::Large) => Some(ChestRole::Large),
             Self::Chest(..) => Some(ChestRole::Lair),
+            Self::OwnChest(biome, class, _) => Self::Chest(biome, class).chest_role(),
             Self::ShadowChest => Some(ChestRole::ShadowChest),
             Self::QuestChest => Some(ChestRole::QuestChest),
             Self::Vault | Self::InvasionVault => Some(ChestRole::Vault),
@@ -375,42 +385,370 @@ fn shuffle<T>(items: &mut [T], seed: u64) {
     }
 }
 
-/// The seed of `dungeon`'s teleporters' shuffle: its kit's name and its root's plug (ours: the
-/// official draws are the layout's RNG, not ported).
+/// The seed of `dungeon`'s teleporters' shuffle: a hash of its kit's name alone, so that every
+/// instance of a kit rings its portals in one order (OBSERVED, the Drowned World: both
+/// rainbowtrees' 4 portals in the same order of their heights, water/gap-2-2.md §10; the hash
+/// ours, the official draws being the layout's RNG, not ported).
 #[must_use]
 pub fn portal_seed(dungeon: &PlacedDungeon) -> u64 {
-    use crate::worldgen::mix;
-    let name = dungeon.kit.name.bytes();
-    let name = name.fold(0xCBF2_9CE4_8422_2325_u64, |hash, byte| {
-        (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01B3)
-    });
-    let [x, y, z] = dungeon.origin.map(|v| u64::from(v.cast_unsigned()));
-    mix(name ^ mix(x ^ mix(y ^ mix(z))))
+    crate::worldgen::mix(name_hash(&dungeon.kit.name))
 }
 
-/// What the end of `dungeon`'s quest stamps over it ([`crate::Registry::end_dungeon_quest`]; its
-/// quest portals are its [`PortalPlan`]'s): with the quest marker blueprint `marker`, its voxels as
-/// the nearest blocks of `catalog` ([`crate::block::BlockCatalog::nearest`]), unturned, its origin
-/// on top of the dungeon's box, centred in x and z, a cell above its highest. OBSERVED, the Radiant
-/// Ruins: both ends built the archive's `poi/red_x` (29 × 29 × 6, upright, 1,120 cells) in one
-/// change, kept, the first centred on its quest's box, its base on the box's top. INFERRED: the box
-/// (0xC0 f9) is the layout's, its top just over the highest cell; the marker's kind-21 colours
-/// stand as the palette's nearest, which a world's edits hold.
+/// The FNV-1a hash of `name` (ours).
+fn name_hash(name: &str) -> u64 {
+    name.bytes().fold(0xCBF2_9CE4_8422_2325_u64, |hash, byte| {
+        (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01B3)
+    })
+}
+
+/// A gem world's kits' contents, its file's `kits` (notes/water/plan.md D14; OBSERVED
+/// water/gap-2-6.md §5-8): who stands in each kit and what its quest controllers run, each kit by
+/// its name ([`crate::dungeons::Kits::named`]: a Large's folder, a lair's archive path). A lair
+/// with no row draws its residents from its biome's `dungeon_mobs` (biomes.yaml) and its quest
+/// from its zone's pool (data/world_quests.yaml `pools`); a Large with no row stands its zone's
+/// ([`KitBook::row`]), and one of a zone with none stands as any adventure dungeon does.
+#[derive(Debug, Clone, PartialEq, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct KitBook {
+    /// The most residents a lair stands on its NPC cells (tag 1); a Large fills every one.
+    pub lair_residents: usize,
+    /// How many room controllers a Large stands on its quest cells (tag 3).
+    pub rooms: usize,
+    /// The share of residents promoted ([`Resident::promoted`]).
+    pub promote: f64,
+    /// Each kit's row, by its name.
+    pub rows: BTreeMap<String, KitRow>,
+    /// The Larges whose rows a zone's Large with no row of its own stands, summed, by the zone's
+    /// biome ([`KitBook::row`]).
+    #[serde(default)]
+    pub zones: BTreeMap<Biome, ZoneLarges>,
+    #[serde(rename = "src")]
+    _src: String,
+}
+
+/// A zone's row of a [`KitBook`]'s `zones`.
+#[derive(Debug, Clone, PartialEq, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ZoneLarges {
+    /// The Larges, each a kit of a row.
+    pub larges: Vec<String>,
+    #[serde(rename = "src")]
+    _src: String,
+}
+
+impl KitBook {
+    /// The row the kit `name` of `class` stands by in a zone of `biome`: its own; else, a Large,
+    /// its zone's Larges' rows summed (INFERRED: every Large held stood a boss controller, its
+    /// rooms and a resident on every NPC cell, OBSERVED water/gap-2-6.md §4-5, the kit's family
+    /// its zone's).
+    #[must_use]
+    pub fn row(&self, name: &str, class: KitClass, biome: Biome) -> Option<Cow<'_, KitRow>> {
+        if let Some(row) = self.rows.get(name) {
+            return Some(Cow::Borrowed(row));
+        }
+        if class != KitClass::Large {
+            return None;
+        }
+        let zone = self.zones.get(&biome)?;
+        let add = |into: &mut BTreeMap<String, u32>, from: &BTreeMap<String, u32>| {
+            for (name, &weight) in from {
+                *into.entry(name.clone()).or_default() += weight;
+            }
+        };
+        let mut sum = KitRow::default();
+        for row in zone.larges.iter().filter_map(|large| self.rows.get(large)) {
+            add(&mut sum.residents, &row.residents);
+            add(&mut sum.bosses, &row.bosses);
+            add(&mut sum.rooms, &row.rooms);
+            for (event, residents) in &row.events {
+                add(sum.events.entry(event.clone()).or_default(), residents);
+            }
+        }
+        Some(Cow::Owned(sum))
+    }
+}
+
+/// A kit's row of a [`KitBook`]: mobs by their prefabs under `npc/`, quests by name, each with
+/// its weight.
+#[derive(Debug, Clone, Default, PartialEq, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct KitRow {
+    /// Its residents' draw.
+    #[serde(default)]
+    pub residents: BTreeMap<String, u32>,
+    /// A lair's controller's quests, in place of its zone's pool.
+    #[serde(default)]
+    pub quests: BTreeMap<String, u32>,
+    /// A Large's boss quests, one drawn per instance.
+    #[serde(default)]
+    pub bosses: BTreeMap<String, u32>,
+    /// A Large's room quests, one drawn per room.
+    #[serde(default)]
+    pub rooms: BTreeMap<String, u32>,
+    /// The residents an event adds to the draw in a world made during it
+    /// ([`crate::worlds::Recipe::made_during`]), by event.
+    #[serde(default)]
+    pub events: BTreeMap<String, BTreeMap<String, u32>>,
+    #[serde(rename = "src")]
+    _src: String,
+}
+
+/// What a gem world's kit stands at its waking ([`KitBook`]; notes/water/plan.md D14, OBSERVED
+/// water/gap-2-6.md §1, §5, §6, §8):
+/// - a lair: one controller on its first quest cell (tag 3; else its boss cell, tag 4) running a
+///   quest of its row's `quests` or its zone's pool, and residents on `lair_residents` of its NPC
+///   cells (tag 1), drawn with a seed of its own (ours: which cells, INFERRED the cap from 91
+///   lairs, none above 5);
+/// - a Large: its boss controller on its first boss cell (tag 4) running one of its row's
+///   `bosses`, drawn per instance (OBSERVED: rainbowtree drew the king and the queen), `rooms`
+///   room controllers on as many of its quest cells (tag 3), drawn, each running one of its
+///   row's `rooms`, and a resident on every NPC cell.
+///
+/// A resident stands at its cell's integer corner (OBSERVED 81 of 81 in 18 lairs), drawn by
+/// weight from its row's `residents` and the events' the world was made during, else its biome's
+/// (`prefab` `None`), and is promoted at the book's share. A quest trvd does not run is no draw's:
+/// a lair whose row runs none draws from its zone's pool. A controller stands its quest's boss or
+/// skulls alone, never its biome's lists' (OBSERVED: every kill-quest boss of the capture its
+/// controller's quest's, gap-2-6 §4).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct KitPlan {
+    /// Its boss's controller: a lair's or a Large's.
+    pub boss: Option<Controller>,
+    /// A Large's room controllers.
+    pub rooms: Vec<Controller>,
+    /// Its residents.
+    pub residents: Vec<Resident>,
+}
+
+/// A quest controller of a [`KitPlan`]: its cell and its quest, `None` for its biome's draw.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Controller {
+    /// Its cell.
+    pub at: [i32; 3],
+    /// Its quest's name.
+    pub quest: Option<String>,
+}
+
+/// A resident of a [`KitPlan`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Resident {
+    /// Its cell, where it stands at the integer corner.
+    pub at: [i32; 3],
+    /// Its prefab under `npc/`, `None` for its biome's draw.
+    pub prefab: Option<String>,
+    /// Whether it is promoted: born a world boss, tagged as one, `dungeon` too in a Large
+    /// (OBSERVED: 22 of 798 residents, about 1 in 35, gap-2-6 §8; INFERRED a draw each).
+    pub promoted: bool,
+}
+
+/// The salts of a kit plan's draws (ours).
+const KIT_QUEST_DRAW: u64 = 0x9_0e57;
+const KIT_ROOM_DRAW: u64 = 0x9003;
+const KIT_RESIDENT_DRAW: u64 = 0x2e5_1de;
+const KIT_PROMOTE_DRAW: u64 = 0x9_207e;
+const KIT_CELLS_DRAW: u64 = 0xce_115;
+
+impl KitPlan {
+    /// The plan of `dungeon` by `book` in a zone of `biome` whose quest pool is `pool`, in a world
+    /// made during the events `live`, whose quests `runs` says trvd runs (type docs); `None` for a
+    /// Large with no row, its own or its zone's ([`KitBook::row`]).
+    #[must_use]
+    pub fn of(
+        dungeon: &PlacedDungeon,
+        book: &KitBook,
+        (biome, pool): (Biome, Option<&BTreeMap<String, u32>>),
+        live: &[&str],
+        runs: &dyn Fn(&str) -> bool,
+    ) -> Option<Self> {
+        let row = book.row(&dungeon.kit.name, dungeon.class, biome);
+        let row = row.as_deref();
+        let large = dungeon.class == KitClass::Large;
+        let spots = dungeon.spots();
+        let of = |wanted: Spot| -> Vec<[i32; 3]> {
+            let cells = spots.iter().filter(|(spot, _)| *spot == wanted);
+            cells.map(|&(_, at)| at).collect()
+        };
+        let (npcs, quests, bosses) = (of(Spot::Enemy), of(Spot::Quest), of(Spot::Boss));
+        let empty = BTreeMap::new();
+        let ran = |weights: &'_ BTreeMap<String, u32>| {
+            let ran = weights.iter().filter(|(quest, _)| runs(quest));
+            ran.map(|(quest, &weight)| (quest.clone(), weight))
+                .collect::<Vec<_>>()
+        };
+        let draw = |weights: &[(String, u32)], at: [i32; 3], salt| {
+            pick(weights, crate::instance::spot_draw(at, salt)).map(str::to_owned)
+        };
+        let seed = |salt: u64| {
+            let [x, y, z] = dungeon.origin.map(|v| u64::from(v.cast_unsigned()));
+            crate::worldgen::mix(salt ^ crate::worldgen::mix(x ^ mix_in(y, z)))
+        };
+        let mut plan = Self::default();
+        let mut npcs = npcs;
+        if large {
+            let row = row?;
+            let bosses_drawn = ran(&row.bosses);
+            plan.boss = (bosses.first()).map(|&at| Controller {
+                at,
+                quest: draw(&bosses_drawn, at, KIT_QUEST_DRAW),
+            });
+            let mut cells = quests;
+            shuffle(&mut cells, seed(KIT_CELLS_DRAW));
+            cells.truncate(book.rooms);
+            let rooms = ran(&row.rooms);
+            plan.rooms = (cells.into_iter())
+                .map(|at| Controller {
+                    at,
+                    quest: draw(&rooms, at, KIT_ROOM_DRAW),
+                })
+                .collect();
+        } else {
+            let own = ran(row.map_or(&empty, |row| &row.quests));
+            let own = if own.is_empty() {
+                ran(pool.unwrap_or(&empty))
+            } else {
+                own
+            };
+            plan.boss = (quests.first().or(bosses.first())).map(|&at| Controller {
+                at,
+                quest: draw(&own, at, KIT_QUEST_DRAW),
+            });
+            shuffle(&mut npcs, seed(KIT_RESIDENT_DRAW));
+            npcs.truncate(book.lair_residents);
+        }
+        let mut weights: BTreeMap<&str, u32> = BTreeMap::new();
+        if let Some(row) = row {
+            let events = live.iter().filter_map(|event| row.events.get(*event));
+            for (prefab, &weight) in row.residents.iter().chain(events.flatten()) {
+                *weights.entry(prefab.as_str()).or_default() += weight;
+            }
+        }
+        let weights: Vec<(String, u32)> = (weights.into_iter())
+            .map(|(prefab, weight)| (prefab.to_owned(), weight))
+            .collect();
+        plan.residents = (npcs.into_iter())
+            .map(|at| Resident {
+                at,
+                prefab: draw(&weights, at, KIT_RESIDENT_DRAW),
+                promoted: crate::instance::spot_draw(at, KIT_PROMOTE_DRAW) < book.promote,
+            })
+            .collect();
+        Some(plan)
+    }
+
+    /// The plan of `dungeon`, standing in a zone of `biome` on `ground`, where its world is a gem
+    /// world whose file has `kits` (type docs).
+    #[must_use]
+    pub fn of_ground(
+        ground: &crate::AdventureGround,
+        dungeon: &PlacedDungeon,
+        biome: Biome,
+    ) -> Option<Self> {
+        let (book, live) = kit_book(ground.recipe())?;
+        let quests = crate::world_quests::WorldQuests::builtin();
+        let runs = |quest: &str| quests.runs(quest, &live);
+        let zone = (biome, quests.pools.get(&biome));
+        Self::of(dungeon, book, zone, &live, &runs)
+    }
+
+    /// The controller at the cell `at`, its boss's or a room's.
+    #[must_use]
+    pub fn controller(&self, at: [i32; 3]) -> Option<&Controller> {
+        let mut all = self.boss.iter().chain(&self.rooms);
+        all.find(|controller| controller.at == at)
+    }
+}
+
+/// `y` and `z` mixed into one word for a seed (ours).
+fn mix_in(y: u64, z: u64) -> u64 {
+    crate::worldgen::mix(y ^ crate::worldgen::mix(z))
+}
+
+/// The name of `weights` a draw of `unit` (0 to below 1) takes, each by its weight; `None` for no
+/// weight.
+fn pick(weights: &[(String, u32)], unit: f64) -> Option<&str> {
+    let total: u64 = weights.iter().map(|&(_, weight)| u64::from(weight)).sum();
+    let mut left = (unit * total as f64) as u64;
+    for (name, weight) in weights {
+        if left < u64::from(*weight) {
+            return Some(name);
+        }
+        left -= u64::from(*weight);
+    }
+    None
+}
+
+/// The kits' book of the gem world of `recipe`, and the events it was made during: the events
+/// whose list a zone of the recipe holds in place of its own ([`crate::worlds::Recipe::made_during`]).
+#[must_use]
+pub fn kit_book(recipe: &crate::worlds::Recipe) -> Option<(&'static KitBook, Vec<&'static str>)> {
+    let crate::worlds::Realm::Adventure2(key) = recipe.realm else {
+        return None;
+    };
+    let file = key.file();
+    let book = file.kits.as_ref()?;
+    let mut live: Vec<&'static str> = Vec::new();
+    for (zone, events) in recipe.zones.iter().zip(&file.zone_events) {
+        let chosen = events.iter().filter(|(_, list)| list == zone.dungeon_list);
+        live.extend(chosen.map(|(event, _)| event.as_str()));
+    }
+    live.sort_unstable();
+    live.dedup();
+    Some((book, live))
+}
+
+/// Where a quest's end stamps its ground's marker over its dungeon ([`end_marks`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MarkAt {
+    /// On top of its cells, centred on them in x and z, its base a cell above the highest.
+    /// OBSERVED, the Radiant Ruins: both ends centred on the quest's box, the base on its top.
+    /// INFERRED: that box (0xC0 f9) is its cells'.
+    Top,
+    /// On its quest box, the union of its pieces' boxes ([`PlacedDungeon::union_box`], 0xC0 f9),
+    /// centred on the floor of the box's centre in x and z ([`PlacedDungeon::box_centre`]), its
+    /// base at the box's top, f1.y. OBSERVED, the Drowned World's lighthouse Large: its boss
+    /// end's red X cell for cell at (floor((f0.x + f1.x) / 2), f1.y, floor((f0.z + f1.z) / 2)).
+    QuestBox,
+}
+
+/// Where the quest end of a Large of a world of `realm` stamps its ground's marker
+/// ([`end_marks`]): an adventure2 world's file's `end_mark`; `None` elsewhere.
+#[must_use]
+pub fn large_end_mark(realm: crate::worlds::Realm) -> Option<MarkAt> {
+    match realm {
+        crate::worlds::Realm::Adventure2(key) => key.file().end_mark,
+        _ => None,
+    }
+}
+
+/// What the end of `dungeon`'s quest stamps over it, a Sky Realm lair's
+/// ([`crate::Registry::end_dungeon_quest`]) or a Large's where [`large_end_mark`] says (its quest
+/// portals are its [`PortalPlan`]'s): the quest marker blueprint `marker`, its voxels as the
+/// nearest blocks of `catalog` ([`crate::block::BlockCatalog::nearest`]), unturned, its origin
+/// where `at` says. OBSERVED: the archive's `poi/red_x` (29 × 29 × 6, upright, 1,120 kind-21
+/// cells) in one change, kept. INFERRED: its colours stand as the palette's nearest, which a
+/// world's edits hold.
 #[must_use]
 pub fn end_marks(
     dungeon: &PlacedDungeon,
     marker: Option<&libretrv_content::blueprint::Blueprint>,
+    at: MarkAt,
     catalog: &crate::block::BlockCatalog,
 ) -> Vec<crate::events::BlockChange> {
     let Some(marker) = marker else {
         return Vec::new();
     };
-    let (low, high) = dungeon.bounds();
-    let anchor = [
-        (low[0] + high[0]).div_euclid(2),
-        high[1] + 1,
-        (low[2] + high[2]).div_euclid(2),
-    ];
+    let anchor = match at {
+        MarkAt::Top => {
+            let (low, high) = dungeon.bounds();
+            let centre = |axis: usize| (low[axis] + high[axis]).div_euclid(2);
+            [centre(0), high[1] + 1, centre(2)]
+        }
+        MarkAt::QuestBox => {
+            let [x, _, z] = dungeon.box_centre();
+            [x, dungeon.union_box().1[1], z]
+        }
+    };
     let mut cells = Vec::new();
     for voxel in &marker.voxels {
         let material = crate::block::voxel_material(voxel);
@@ -426,6 +764,42 @@ pub fn end_marks(
         }
     }
     cells
+}
+
+impl crate::instance::Instance {
+    /// The end of the quest of the cleared Large at `origin` marked over it where its world's
+    /// file says ([`large_end_mark`]; OBSERVED DW c7: the red X 1 ms after the end frame, so in
+    /// the same tick); nothing for another dungeon or world.
+    pub(crate) fn mark_large_end(&mut self, origin: [i32; 3]) -> Vec<crate::events::Outgoing> {
+        let Some(run) = self.runs.runs.get(&origin) else {
+            return Vec::new();
+        };
+        if run.room.is_some() || run.dungeon.class != KitClass::Large {
+            return Vec::new();
+        }
+        let realm = self.adventure_ground().map(|ground| ground.recipe().realm);
+        let Some(at) = realm.and_then(large_end_mark) else {
+            return Vec::new();
+        };
+        let dungeon = Arc::clone(&run.dungeon);
+        self.stamp_end_mark(&dungeon, at)
+    }
+
+    /// The quest marker of its ground stamped over `dungeon` where `at` says, as one change, kept
+    /// in the world's edits, which every player present learns of ([`end_marks`]).
+    pub(crate) fn stamp_end_mark(
+        &mut self,
+        dungeon: &PlacedDungeon,
+        at: MarkAt,
+    ) -> Vec<crate::events::Outgoing> {
+        let ground = self.adventure_ground();
+        let marker = ground.as_ref().and_then(|ground| ground.quest_marker());
+        let cells = end_marks(dungeon, marker, at, &self.content().blocks);
+        let check = self.check_stamp(&cells);
+        let marked = check.changes();
+        tracing::debug!(world = %self.id(), kit = %dungeon.kit.name, marked, "a quest's end marked its dungeon");
+        self.apply_stamp(check).1
+    }
 }
 
 /// Where a dungeon's mobs stand: its boss, its elites and its enemies, as spots of the world
@@ -612,6 +986,11 @@ mod tests {
     use std::path::PathBuf;
 
     fn dungeon(tags: &[(u8, [i32; 3])]) -> PlacedDungeon {
+        kit_dungeon("k", tags, [100, 70, -50])
+    }
+
+    /// One piece of a kit named `name` holding `tags`, its root's plug at `origin`.
+    fn kit_dungeon(name: &str, tags: &[(u8, [i32; 3])], origin: [i32; 3]) -> PlacedDungeon {
         let shape = PieceShape {
             name: "room".into(),
             path: PathBuf::from("room"),
@@ -637,7 +1016,7 @@ mod tests {
             cells: 0,
         };
         let kit = Kit {
-            name: "k".into(),
+            name: name.into(),
             kind: KitKind::Dungeon,
             pieces: vec![KitPiece {
                 shape: Arc::new(shape),
@@ -657,7 +1036,7 @@ mod tests {
             }],
             queries: 1,
         };
-        PlacedDungeon::new(Arc::new(kit), layout, [100, 70, -50])
+        PlacedDungeon::new(Arc::new(kit), layout, origin)
     }
 
     fn caps() -> &'static Dungeons {
@@ -764,6 +1143,451 @@ mod tests {
         );
         assert_eq!(quest(&[(8, a)]), [(done, at(a), at(a))]);
         assert_eq!(quest(&[(4, a), (1, b)]), []);
+    }
+
+    /// The Drowned World's kits' book.
+    fn book() -> &'static KitBook {
+        let file = crate::worlds::adventure2::WorldKey::of("drowned")
+            .unwrap()
+            .file();
+        file.kits.as_ref().unwrap()
+    }
+
+    /// The plan of the kit `name` of `class` holding `tags` at `origin` in the highlands, in a
+    /// world made during the events `live`, with the quests trvd runs there.
+    fn plan_of(
+        name: &str,
+        class: KitClass,
+        tags: &[(u8, [i32; 3])],
+        origin: [i32; 3],
+        live: &[&str],
+    ) -> Option<KitPlan> {
+        let placed = kit_dungeon(name, tags, origin).with_class(class);
+        plan_in(&placed, Biome::FloodHighlands, live)
+    }
+
+    /// The plan of `placed` in a zone of `biome` ([`plan_of`]).
+    fn plan_in(placed: &PlacedDungeon, biome: Biome, live: &[&str]) -> Option<KitPlan> {
+        let quests = crate::world_quests::WorldQuests::builtin();
+        let zone = (biome, quests.pools.get(&biome));
+        KitPlan::of(placed, book(), zone, live, &|quest| {
+            quests.runs(quest, live)
+        })
+    }
+
+    /// `n` NPC cells (tag 1) in a row, and the cells `extra`.
+    fn npc_cells(n: i32, extra: &[(u8, [i32; 3])]) -> Vec<(u8, [i32; 3])> {
+        let npcs = (0..n).map(|i| (1, [i % 20 - 10, 1, i / 20 - 5]));
+        npcs.chain(extra.iter().copied()).collect()
+    }
+
+    /// D14 test 1 (OBSERVED gap-2-6 §6): a lair stands min(5, tag-1) residents of its kit's pool,
+    /// each on an NPC cell's integer corner, and one controller on its quest cell (tag 3) running
+    /// one of its kit's quests; a lair of 3 NPC cells stands 3.
+    #[test]
+    fn a_gem_lair_stands_its_kits_residents_and_one_controller_on_its_quest_cell() {
+        let extra = [(4, [0, 1, 9]), (3, [2, 1, 8])];
+        let beehive = "lair/highlands/beehive";
+        let plan = plan_of(
+            beehive,
+            KitClass::Lair,
+            &npc_cells(11, &extra),
+            [64, 101, 0],
+            &[],
+        );
+        let plan = plan.unwrap();
+        let controller = plan.boss.as_ref().unwrap();
+        assert_eq!(controller.at, [66, 102, 8]);
+        let quest = controller.quest.as_deref().unwrap();
+        assert!(
+            ["quest_kill_beetle_golden", "quest_kill_caterpillar"].contains(&quest),
+            "{quest}"
+        );
+        assert!(plan.rooms.is_empty());
+        assert_eq!(plan.residents.len(), 5);
+        let cells: Vec<[i32; 3]> = (0..11).map(|i| [64 + i - 10, 102, -5]).collect();
+        let mut at: Vec<[i32; 3]> = plan.residents.iter().map(|r| r.at).collect();
+        at.dedup();
+        assert_eq!(at.len(), 5);
+        assert!(at.iter().all(|at| cells.contains(at)), "{at:?}");
+        let pool = ["bee", "bee_firefly", "shadow_knight"];
+        let prefab = |resident: &Resident| resident.prefab.clone().unwrap();
+        assert!(
+            plan.residents
+                .iter()
+                .all(|r| pool.contains(&prefab(r).as_str()))
+        );
+        let few = plan_of(
+            beehive,
+            KitClass::Lair,
+            &npc_cells(3, &extra),
+            [64, 101, 0],
+            &[],
+        );
+        assert_eq!(few.unwrap().residents.len(), 3);
+        // A lair whose kit runs swarms draws one of its own (G27); an unseen kit its zone's pool
+        // and its biome's mobs.
+        let helmet = plan_of(
+            "lair/highlands/helmet",
+            KitClass::Lair,
+            &extra,
+            [0, 101, 0],
+            &[],
+        );
+        let quest = helmet.unwrap().boss.unwrap().quest.unwrap();
+        let row = &book().rows["lair/highlands/helmet"];
+        assert!(row.quests.contains_key(&quest), "{quest}");
+        let quests = crate::world_quests::WorldQuests::builtin();
+        assert!(quests.swarm_named(&quest).is_some(), "{quest}");
+        let unseen = plan_of(
+            "lair/highlands/unseen",
+            KitClass::Lair,
+            &npc_cells(2, &extra),
+            [0; 3],
+            &[],
+        )
+        .unwrap();
+        let quest = unseen.boss.unwrap().quest.unwrap();
+        assert!(quests.pools[&Biome::FloodHighlands].contains_key(&quest));
+        assert!(unseen.residents.iter().all(|r| r.prefab.is_none()));
+    }
+
+    /// The tags of rainbowtree's test Large: 30 NPC cells, 3 quest cells and a boss cell.
+    fn large_tags() -> Vec<(u8, [i32; 3])> {
+        let extra = [
+            (3, [5, 1, 5]),
+            (3, [-5, 1, 5]),
+            (3, [5, 1, -5]),
+            (4, [0, 2, 0]),
+        ];
+        npc_cells(30, &extra)
+    }
+
+    /// D14 test 2 (OBSERVED gap-2-6 §4-5): a Large fills every NPC cell from its kit's pool, its
+    /// boss controller on its boss cell (tag 4) runs its kit's boss quest and two room
+    /// controllers its room roster's on two of its quest cells; over 40 instances rainbowtree
+    /// draws both the king and the queen, each with its minions.
+    #[test]
+    fn a_gem_large_fills_its_npc_cells_and_draws_its_boss_quest_per_instance() {
+        let quests = crate::world_quests::WorldQuests::builtin();
+        let data = crate::data::Data::builtin();
+        let mut drawn = BTreeMap::new();
+        for n in 0..40 {
+            let origin = [128 * n, 101, -64 * n];
+            let plan = plan_of("rainbowtree", KitClass::Large, &large_tags(), origin, &[]).unwrap();
+            assert_eq!(plan.residents.len(), 30);
+            let mut cells: Vec<[i32; 3]> = plan.residents.iter().map(|r| r.at).collect();
+            cells.sort_unstable();
+            cells.dedup();
+            assert_eq!(cells.len(), 30);
+            let pool = [
+                "crab_coralshell",
+                "bee_firefly",
+                "bat_shearwing",
+                "shadow_knight",
+            ];
+            assert!(
+                plan.residents
+                    .iter()
+                    .all(|r| pool.contains(&r.prefab.as_deref().unwrap()))
+            );
+            let boss = plan.boss.unwrap();
+            assert_eq!(boss.at, [origin[0], 103, origin[2]]);
+            let quest = boss.quest.unwrap();
+            let kill = quests.kill_named(&quest, &[]).unwrap();
+            assert!(
+                data.by_prefab(&format!("npc/{}", kill.boss)).is_some(),
+                "{quest}"
+            );
+            for add in kill.adds() {
+                assert!(data.by_prefab(&add).is_some(), "{add}");
+            }
+            drawn.insert(quest, kill.adds());
+            assert_eq!(plan.rooms.len(), 2);
+            assert_ne!(plan.rooms[0].at, plan.rooms[1].at);
+            let rooms = &book().rows["rainbowtree"].rooms;
+            for room in &plan.rooms {
+                assert_eq!(room.at[1], 102);
+                assert!(rooms.contains_key(room.quest.as_deref().unwrap()));
+            }
+        }
+        let npc = |mobs: &[&str]| {
+            mobs.iter()
+                .map(|mob| format!("npc/{mob}"))
+                .collect::<Vec<_>>()
+        };
+        let king = npc(&["fae_wildfae_fwarrior", "fae_wildfae_fwarrior"]);
+        let queen = npc(&["fae_wildfae_mrogue", "fae_wildfae_mwarrior"]);
+        let expected = BTreeMap::from([
+            ("quest_kill_wildfae_king_dungeon".to_owned(), king),
+            ("quest_kill_wildfae_queen_dungeon".to_owned(), queen),
+        ]);
+        assert_eq!(drawn, expected);
+    }
+
+    /// Playtest 1 issue 2 (OBSERVED gap-2-6 §4-5: every held Large stood a boss controller, two
+    /// rooms with quests and a resident on every NPC cell, none a biome's mini boss): every Large
+    /// of the Drowned World's zones' lists stands so, a kit no capture held (domeofcreation,
+    /// ziggurat, the undead's three) its zone's held Larges' rows, each controller a quest trvd
+    /// runs and each resident a prefab of the rows'; a Large of a zone with none has no plan.
+    #[test]
+    fn every_drowned_world_large_stands_a_boss_two_rooms_and_its_residents() {
+        use crate::worlds::official::KitList;
+        let file = crate::worlds::adventure2::WorldKey::of("drowned")
+            .unwrap()
+            .file();
+        let quests = crate::world_quests::WorldQuests::builtin();
+        let mut unseen = BTreeSet::new();
+        for ((zone, _, _), events) in file.zones.iter().zip(&file.zone_events) {
+            let events = events
+                .iter()
+                .map(|(event, list)| (Some(event.as_str()), list));
+            for (event, list) in [(None, &zone.dungeon_list)].into_iter().chain(events) {
+                let Some(KitList::Large(kits)) = KitList::of(Some(&file.lists), list) else {
+                    continue;
+                };
+                let live: Vec<&str> = event.into_iter().collect();
+                for (kit, _) in kits {
+                    let placed =
+                        kit_dungeon(&kit, &large_tags(), [0, 101, 0]).with_class(KitClass::Large);
+                    let plan = plan_in(&placed, zone.biome, &live);
+                    let plan = plan.unwrap_or_else(|| panic!("{kit}: no plan"));
+                    let row = book().row(&kit, KitClass::Large, zone.biome).unwrap();
+                    if !book().rows.contains_key(&kit) {
+                        unseen.insert(kit.clone());
+                    }
+                    let controllers = plan.boss.iter().chain(&plan.rooms);
+                    assert_eq!(controllers.clone().count(), 3, "{kit}");
+                    for controller in controllers {
+                        let quest = controller.quest.as_deref();
+                        let quest = quest.unwrap_or_else(|| panic!("{kit}: {controller:?}"));
+                        assert!(quests.runs(quest, &live), "{kit}: {quest}");
+                        assert!(row.bosses.contains_key(quest) || row.rooms.contains_key(quest));
+                    }
+                    let named = |prefab: &str| {
+                        let mut events = row.events.values();
+                        row.residents.contains_key(prefab)
+                            || events.any(|added| added.contains_key(prefab))
+                    };
+                    assert_eq!(plan.residents.len(), 30, "{kit}");
+                    for resident in &plan.residents {
+                        let prefab = resident
+                            .prefab
+                            .as_deref()
+                            .unwrap_or_else(|| panic!("{kit}"));
+                        assert!(named(prefab), "{kit}: {prefab}");
+                    }
+                }
+            }
+        }
+        let unseen: Vec<&str> = unseen.iter().map(String::as_str).collect();
+        let want = [
+            "domeofcreation",
+            "hauntedmansion2",
+            "kingtomb2",
+            "medievalcastle",
+            "thorvianmound",
+            "ziggurat",
+        ];
+        assert_eq!(unseen, want);
+        let zones = book().zones.values().flat_map(|zone| &zone.larges);
+        assert!(zones.clone().all(|large| book().rows.contains_key(large)));
+        let ocean = kit_dungeon("unseen", &large_tags(), [0; 3]).with_class(KitClass::Large);
+        assert_eq!(plan_in(&ocean, Biome::FloodOcean, &[]), None);
+    }
+
+    /// D14 tests 5 and 6 (OBSERVED gap-2-6 §8-9): an isle Large stands krampus_angry only in a
+    /// world made during Snowfest, about 40 % of piratecove's; over 6,000 residents 2.5-3.5 % are
+    /// promoted.
+    #[test]
+    fn snowfest_adds_krampus_to_the_isle_larges_and_a_resident_in_35_is_promoted() {
+        let krampus = |live: &[&str]| {
+            let (mut krampus, mut all, mut promoted) = (0, 0, 0);
+            for n in 0..200 {
+                let origin = [96 * (n % 20), 101, 160 * (n / 20)];
+                let plan = plan_of("piratecove", KitClass::Large, &large_tags(), origin, live);
+                for resident in plan.unwrap().residents {
+                    all += 1;
+                    krampus +=
+                        usize::from(resident.prefab.as_deref() == Some("biped_krampus_angry"));
+                    promoted += usize::from(resident.promoted);
+                }
+            }
+            (
+                krampus as f64 / all as f64,
+                promoted as f64 / all as f64,
+                all,
+            )
+        };
+        let (none, promoted, all) = krampus(&[]);
+        assert_eq!(none, 0.0);
+        assert!(
+            all >= 6_000 && (0.025..=0.035).contains(&promoted),
+            "{promoted}"
+        );
+        let (snowfest, ..) = krampus(&["snowfest"]);
+        assert!((0.33..=0.47).contains(&snowfest), "{snowfest}");
+    }
+
+    /// D14 test 3 (OBSERVED gap-2-2 §10): a kit's 4 teleporters form one cycle, the same in two
+    /// instances of it.
+    #[test]
+    fn a_kits_teleporters_ring_alike_in_every_instance() {
+        let tags = [
+            (7, [0, 38, 0]),
+            (7, [4, 69, 4]),
+            (7, [8, 7, 8]),
+            (7, [12, 100, 12]),
+        ];
+        let order = |origin: [i32; 3]| {
+            let plan = PortalPlan::official(&kit_dungeon("rainbowtree", &tags, origin));
+            assert_eq!(cycle(&plan.teleporters).len(), 4);
+            let local =
+                |portal: &Portal| [0, 1, 2].map(|axis| portal.at[axis] - origin[axis] as f32);
+            plan.teleporters.iter().map(local).collect::<Vec<_>>()
+        };
+        assert_eq!(order([0, 100, 0]), order([-1088, 101, 2754]));
+    }
+
+    /// Every name the gem worlds' kits and pools give is the roster's or a quest trvd runs, the
+    /// Drowned World's swarms too (G27), the Skylands' (G36).
+    #[test]
+    fn the_gem_worlds_kits_name_roster_mobs_and_known_quests() {
+        let quests = crate::world_quests::WorldQuests::builtin();
+        let data = crate::data::Data::builtin();
+        let known = |quest: &str| quests.runs(quest, &["snowfest"]);
+        let skylands = crate::worlds::adventure2::WorldKey::of("skylands").unwrap();
+        let books = [book(), skylands.file().kits.as_ref().unwrap()];
+        for (kit, row) in books.iter().flat_map(|book| &book.rows) {
+            let events = row.events.values().flatten();
+            for (prefab, _) in row.residents.iter().chain(events) {
+                assert!(
+                    data.by_prefab(&format!("npc/{prefab}")).is_some(),
+                    "{kit}: {prefab}"
+                );
+            }
+            let named = row
+                .quests
+                .keys()
+                .chain(row.bosses.keys())
+                .chain(row.rooms.keys());
+            for quest in named {
+                assert!(known(quest), "{kit}: {quest}");
+            }
+        }
+        for quest in quests.pools.values().flat_map(BTreeMap::keys) {
+            assert!(known(quest), "{quest}");
+        }
+    }
+
+    /// D14 test 7 (OBSERVED gap-2-6 §9): the Good Karma weeds grow in the Drowned World's undead
+    /// and fae zones alone, each a wild plant with its kind-78 interactive, about 2.0 and 3.0 per
+    /// 10,000 land columns (the weeds' share of their layer's rate there).
+    #[test]
+    fn good_karma_weeds_grow_in_the_drowned_worlds_undead_and_fae_zones_alone() {
+        use crate::adventure::harvest::{Form, HarvestTable};
+        let table = HarvestTable::builtin();
+        let file = crate::worlds::adventure2::WorldKey::of("drowned")
+            .unwrap()
+            .file();
+        let weeds = "plant/harvesting_good_karma_weeds";
+        let mut grown = Vec::new();
+        for (zone, ..) in &file.zones {
+            let layers = zone.layers.iter().filter_map(|layer| table.layer(layer));
+            for layer in layers {
+                let Some(plant) = layer.plants().find(|plant| plant.path == weeds) else {
+                    continue;
+                };
+                let Form::Wild { interactive, .. } = &plant.form else {
+                    panic!("{plant:?}");
+                };
+                assert_eq!(
+                    interactive,
+                    "plant/meta/harvesting_good_karma_weeds_interactive"
+                );
+                grown.push((zone.biome, layer.name.clone(), layer.rate_in(&zone.path)));
+            }
+        }
+        // The layers' weed shares (data/harvest.yaml): 237 of 624 and 415 of 575.
+        let expected = [
+            (
+                Biome::FloodUndead,
+                "highlands_undead_harvesting",
+                2.0 * 624.0 / 237.0,
+            ),
+            (Biome::FloodFae, "harvesting_fae", 3.0 * 575.0 / 415.0),
+        ];
+        assert_eq!(grown.len(), expected.len(), "{grown:?}");
+        for ((biome, name, rate), (want, layer, at)) in grown.iter().zip(expected) {
+            assert_eq!((*biome, name.as_str()), (want, layer));
+            assert!((rate - at).abs() < 0.01, "{name}: {rate}");
+        }
+    }
+
+    /// gems G26 (D3c): a Drowned World Large's end stamps its marker on its quest box, centred on
+    /// the floor of the box's centre; the Radiant Ruins' rule on top of its cells; both
+    /// unturned, their base over its highest cell.
+    #[test]
+    fn a_drowned_large_end_marks_its_quest_box_and_the_radiant_ruins_their_top() {
+        use crate::worlds::{Realm, adventure2::WorldKey};
+        use libretrv_content::blueprint::{Blueprint, Colour, Voxel};
+        // One piece of 10 × 6 × 6 cells, the centres of its cells and of its box a half apart.
+        let mut kit = kit_dungeon("k", &[], [0; 3]).kit.as_ref().clone();
+        let mut shape = kit.pieces[0].shape.as_ref().clone();
+        shape.bounds = BoundingBox {
+            min: [0, 0, 0],
+            max: [9, 5, 5],
+        };
+        kit.pieces[0].shape = Arc::new(shape);
+        let layout = Layout {
+            placed: vec![Placed {
+                piece: 0,
+                turns: 0,
+                offset: [0, 0, 0],
+            }],
+            queries: 1,
+        };
+        let dungeon = PlacedDungeon::new(Arc::new(kit), layout, [100, 70, -50]);
+        let voxel = |pos| Voxel {
+            pos,
+            block_type: 21,
+            colour: Colour {
+                r: 0xcd,
+                g: 0x15,
+                b: 0x15,
+            },
+            flags: 0,
+        };
+        let marker = Blueprint {
+            version: 5,
+            origin: None,
+            bounds: None,
+            voxels: vec![voxel([0, 0, 0]), voxel([1, 2, 0])],
+            entities: Vec::new(),
+        };
+        // The fixture's palette with a red colour block.
+        let mut palette = crate::test_rig::palette();
+        palette
+            .entries
+            .push(libretrv_content::tables::PaletteEntry {
+                index: 8,
+                path: "placeable/block/color/red_02".into(),
+                block_type: None,
+                flags: None,
+                value: None,
+                raw: [Some(48), Some(0), Some(2 * 0xcd_1515)],
+            });
+        let catalog = crate::block::BlockCatalog::from_palette(&palette).unwrap();
+        let marked = |at| -> Vec<[i32; 3]> {
+            let cells = end_marks(&dungeon, Some(&marker), at, &catalog);
+            cells.iter().map(|cell| cell.pos.to_array()).collect()
+        };
+        assert_eq!(marked(MarkAt::QuestBox), [[105, 76, -47], [106, 78, -47]]);
+        assert_eq!(marked(MarkAt::Top), [[104, 76, -48], [105, 78, -48]]);
+        // The Drowned World's file marks its Larges on their quest box; the Everdark's none.
+        let of = |key| large_end_mark(Realm::Adventure2(WorldKey::of(key).unwrap()));
+        assert_eq!(of("drowned"), Some(MarkAt::QuestBox));
+        assert_eq!(of(crate::worlds::adventure2::EVERDARK), None);
     }
 
     #[test]

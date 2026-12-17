@@ -21,9 +21,10 @@ use std::time::Instant;
 
 use libretrv_world::dungeons::Spot;
 use libretrv_world::invasions::{InvasionChange, InvasionQuest};
-use libretrv_world::kill_quests::{KillQuest, Objective, QuestRole};
+use libretrv_world::kill_quests::{KillQuest, Objective, QuestRole, SWARM_TAG};
 use libretrv_world::skulls::Stage;
 use libretrv_world::tower::FloorQuest;
+use libretrv_world::world_quests::Swarm;
 
 use super::entities::{cell_fields, entity_update, transform};
 use super::events::action_event;
@@ -248,11 +249,17 @@ pub const QUEST_COMPLETE_LINE: &str = "$Quest_Complete";
 /// The frame of the change of the quest `quest` of the totem `totem` to `stage`:
 /// the wave in the quest's 0xEE s1 f1, the totem's rigid body ([`libretrv_world::skulls::armed_mask`])
 /// and its sign, at the end `QuestRewardsGranted` (OBSERVED) and 0xC0 f12 first (OBSERVED, boom; a
-/// wipe's ours, FACT that the client takes the Loot key again at -1).
+/// wipe's ours, FACT that the client takes the Loot key again at -1). A swarm's goes in its own
+/// form (0x2AC, `swarm_change`).
 #[must_use]
 pub fn quest_change(quest: u64, totem: u64, stage: &Stage, armed: Option<i64>) -> Vec<RawMessage> {
     let wave = match stage {
         Stage::Wave { index, .. } => i64::try_from(*index).ok(),
+        Stage::Swarm {
+            live,
+            killed,
+            running,
+        } => return swarm_change((quest, totem), (live.len(), *killed, *running), armed),
         Stage::Waiting | Stage::Killed { .. } | Stage::Ended { .. } => None,
     };
     let current = wave.unwrap_or(-1);
@@ -277,18 +284,105 @@ pub fn quest_change(quest: u64, totem: u64, stage: &Stage, armed: Option<i64>) -
     if matches!(stage, Stage::Killed { .. } | Stage::Ended { .. }) {
         return frame;
     }
+    frame.push(totem_shown(totem, wave.is_some(), armed));
+    frame
+}
+
+/// The totem's body passing hits while its quest runs (`running`), else meeting them at its
+/// `armed` mask, and its sign on while it runs (0xCE f2).
+fn totem_shown(totem: u64, running: bool, armed: Option<i64>) -> RawMessage {
     let mut shown = UpdateBuilder::new();
     if let Some(armed) = armed {
         let mut body = Delta::new(wires::RIGID_BODY).expect(IN_SCHEMA);
-        let mask = if wave.is_some() { 0 } else { armed };
+        let mask = if running { 0 } else { armed };
         body.set(11, Val::Int(mask)).expect(IN_SCHEMA);
         shown.push_delta(&body);
     }
     let mut sign = Delta::new(SIGN).expect(IN_SCHEMA);
-    sign.set(2, Val::Bool(wave.is_some())).expect(IN_SCHEMA);
+    sign.set(2, Val::Bool(running)).expect(IN_SCHEMA);
     shown.push_delta(&sign);
-    frame.push(entity_update(totem, &[shown.bytes()]));
-    frame
+    entity_update(totem, &[shown.bytes()])
+}
+
+/// A swarm quest's objective (`libretrv_world::kill_quests`): section 0 as the assault's (its
+/// trigger's prefab, its cell, at its end none, FACT the visitor `FUN_1408306b0`); section 1 field
+/// 0 its mob's prefab, 1 how many must die, 2 and 3 its counts no client function reads, 4 its
+/// mobs alive (active while not empty), 5 its radius, 6 its circle, 7 out of range while it runs,
+/// 10 to 12 its texts and 13 how many died, which the HUD shows as "Enemies killed: {f13} / {f1}"
+/// (FACT `FUN_140825a00`, water/gap-1-2 §7). Its spawns are the official ones (OBSERVED DW, 33
+/// swarm controllers); its changes INFERRED, as no swarm was fought.
+const SWARM: u64 = 0x2ac;
+
+/// What every official swarm quest showed (OBSERVED DW): before it, while it runs, away from it.
+const SWARM_TEXTS: [(u64, &str); 3] = [
+    (10, "$Quest_ActivateSkulls"),
+    (11, "$Quest_AssaultDescription"),
+    (12, "$Quest_OutOfRange"),
+];
+
+/// The swarm objective of `swarm` with its totem of the prefab `trigger` at the cell `at`, not
+/// started, or ended (`ended`) with its count at its kills (module docs at [`SWARM`]; ours what is
+/// left out: its empty lists, the client's own).
+fn swarm_body(trigger: &str, at: [i32; 3], swarm: &Swarm, ended: bool) -> Body {
+    let count = |count: u32| Val::Int(i64::from(count));
+    let mut body = Body::new(SWARM).expect(IN_SCHEMA);
+    let fields = [
+        (0, 0, Val::Str(trigger.to_owned())),
+        (0, 1, Val::Str(String::new())),
+        (0, 2, Val::Ints(at.map(i64::from).to_vec())),
+        (0, 4, Val::F64(-1.0)),
+        (0, 5, Val::Floats(vec![0.0; 3])),
+        (0, 6, Val::Int(0)),
+        (0, 7, Val::F64(-1.0)),
+        (1, 0, Val::Str(swarm.prefab())),
+        (1, 1, count(swarm.kills)),
+        (1, 2, count(swarm.live)),
+        (1, 3, count(swarm.call)),
+        (1, 5, Val::F32(RADIUS)),
+        (1, 6, Val::Str(CIRCLE.to_owned())),
+        (1, 7, Val::Bool(true)),
+        (1, 8, Val::Str(String::new())),
+        (1, 9, Val::Str(String::new())),
+        (1, 13, count(if ended { swarm.kills } else { 0 })),
+    ];
+    let texts = SWARM_TEXTS.map(|(num, text)| (1, num, Val::Str(text.to_owned())));
+    for (section, num, value) in fields.into_iter().chain(texts) {
+        body.set_in(section, num, value).expect(IN_SCHEMA);
+    }
+    body
+}
+
+/// A swarm's mobs alive as its s1 f4 lists them, `live` entries (ours an empty one each: the
+/// entry's class is UNKNOWN, and the client reads only whether the list is empty, FACT
+/// `FUN_1403c8d20`).
+fn swarm_live(live: usize) -> Val {
+    Val::List(vec![Val::Obj(Obj::new()); live])
+}
+
+/// The frame of the change of the swarm quest `quest` of the totem `totem` (INFERRED, gems GQ3):
+/// its `live` mobs alive in s1 f4, f7 false while it runs (`running`), and `killed` in f13; then
+/// the totem's body and sign, as an assault's ([`quest_change`]).
+fn swarm_change(
+    (quest, totem): (u64, u64),
+    (live, killed, running): (usize, usize, bool),
+    armed: Option<i64>,
+) -> Vec<RawMessage> {
+    let mut swarm = Delta::new(SWARM).expect(IN_SCHEMA);
+    let killed = Val::Int(i64::try_from(killed).unwrap_or(i64::MAX));
+    let fields = [
+        (4, swarm_live(live)),
+        (7, Val::Bool(!running)),
+        (13, killed),
+    ];
+    for (num, value) in fields {
+        swarm.set_in(1, num, value).expect(IN_SCHEMA);
+    }
+    let mut run = UpdateBuilder::new();
+    run.push_delta(&swarm);
+    vec![
+        entity_update(quest, &[run.bytes()]),
+        totem_shown(totem, running, armed),
+    ]
 }
 
 /// What `stage` sets of the quest's statuses (OBSERVED, boom; the official f3 came 0.2 to 1.2 s
@@ -330,7 +424,7 @@ fn statuses(assault: &mut Delta, stage: &Stage) {
             assault.patch_entry(11, key, statuses).expect(IN_SCHEMA);
             key
         }
-        Stage::Waiting | Stage::Ended { .. } => return,
+        Stage::Waiting | Stage::Ended { .. } | Stage::Swarm { .. } => return,
     };
     assault.map_count(11, key + 1).expect(IN_SCHEMA);
 }
@@ -628,7 +722,8 @@ fn portal_kind(spot: Spot) -> i64 {
 ///
 /// A spot's Cursed Skulls' quest, of the totem prefab `trigger`, holds the assault (0xEE) in place
 /// of 0xC2 and its tag (0xD4) after 0x0C (OBSERVED, all 122 skull quest spawns), ended with no
-/// trigger cell (`i32::MAX` three times, OBSERVED 4 of 4).
+/// trigger cell (`i32::MAX` three times, OBSERVED 4 of 4); a swarm's the swarm (0x2AC, `SWARM`)
+/// and its tag `swarmer` (OBSERVED DW, 33 swarm controllers), ended so too.
 #[must_use]
 pub fn kill_spawn(quest: &KillQuest, chest: &str, trigger: &str) -> RawMessage {
     let own = encode_sections(&[Object {
@@ -699,13 +794,17 @@ pub fn kill_spawn(quest: &KillQuest, chest: &str, trigger: &str) -> RawMessage {
             body.extend(kill_ids(born.as_ref()));
             Some(body)
         }
-        Objective::Skulls(_) | Objective::Invasion(_) => None,
+        Objective::Skulls(_) | Objective::Swarm(_) | Objective::Invasion(_) => None,
     };
     let assaulted = match &quest.objective {
         Objective::Kill { .. } => None,
         Objective::Skulls(waves) => {
             let at = if quest.ended { NO_TRIGGER } else { quest.at };
             Some(assault(trigger, at, waves, None))
+        }
+        Objective::Swarm(swarm) => {
+            let at = if quest.ended { NO_TRIGGER } else { quest.at };
+            Some(swarm_body(trigger, at, swarm, quest.ended))
         }
         Objective::Invasion(invasion) => {
             let at = if quest.ended { NO_TRIGGER } else { quest.at };
@@ -727,6 +826,7 @@ pub fn kill_spawn(quest: &KillQuest, chest: &str, trigger: &str) -> RawMessage {
     let tags = match quest.objective {
         Objective::Kill { .. } => Some(&KILL_TAGS[..]),
         Objective::Skulls(_) => Some(&[TAG][..]),
+        Objective::Swarm(_) => Some(&[SWARM_TAG][..]),
         Objective::Invasion(_) => None,
     };
     if let Some(tags) = tags {
@@ -780,7 +880,9 @@ pub fn kill_spawn(quest: &KillQuest, chest: &str, trigger: &str) -> RawMessage {
 /// a lair's end, OBSERVED; in the same here, ours), and, but for a lesser boss's, its marker named
 /// and set in 0x180, then 0x1A8 f1 and, with quest portals, 0x17E f3. A Cursed Skulls' quest's
 /// holds 0xEE's end in place of 0xC2's: no trigger cell and no wave (OBSERVED, the 3 ends seen);
-/// the Shadow Colosseum's 0x2DC's: no trigger cell and s1 f13 (OBSERVED c1101b conn 8, its end).
+/// a swarm's 0x2AC's: no trigger cell, no mob alive and its count at its kills, which the client
+/// takes for its end (FACT `FUN_140825d60`; INFERRED the frame, as the assault's); the Shadow
+/// Colosseum's 0x2DC's: no trigger cell and s1 f13 (OBSERVED c1101b conn 8, its end).
 #[must_use]
 pub fn kill_end(quest: &KillQuest, granted: [f32; 3]) -> Vec<RawMessage> {
     let id = quest.quest.0;
@@ -791,7 +893,7 @@ pub fn kill_end(quest: &KillQuest, granted: [f32; 3]) -> Vec<RawMessage> {
     let mut run = UpdateBuilder::new();
     let mut controller = Delta::new(CONTROLLER).expect(IN_SCHEMA);
     controller.set(12, Val::Bool(true)).expect(IN_SCHEMA);
-    let objective = match quest.objective {
+    let objective = match &quest.objective {
         Objective::Kill { .. } => {
             let mut kill = Delta::new(KILL).expect(IN_SCHEMA);
             kill.set(4, Val::Bool(true)).expect(IN_SCHEMA);
@@ -803,6 +905,15 @@ pub fn kill_end(quest: &KillQuest, granted: [f32; 3]) -> Vec<RawMessage> {
             assault.set_in(0, 2, none).expect(IN_SCHEMA);
             assault.set_in(1, 1, Val::Int(-1)).expect(IN_SCHEMA);
             assault
+        }
+        Objective::Swarm(swarm) => {
+            let mut ended = Delta::new(SWARM).expect(IN_SCHEMA);
+            let none = Val::Ints(NO_TRIGGER.map(i64::from).to_vec());
+            ended.set_in(0, 2, none).expect(IN_SCHEMA);
+            ended.set_in(1, 4, swarm_live(0)).expect(IN_SCHEMA);
+            let killed = Val::Int(i64::from(swarm.kills));
+            ended.set_in(1, 13, killed).expect(IN_SCHEMA);
+            ended
         }
         Objective::Invasion(_) => {
             let mut invasion = Delta::new(INVASION).expect(IN_SCHEMA);

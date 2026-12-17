@@ -144,6 +144,9 @@ pub(crate) fn listed(
     own: Option<&BTreeMap<String, serde_norway::Value>>,
     list: &str,
 ) -> Result<(), String> {
+    if let Some(Err(why)) = own.and_then(|own| KitList::of_file(own, list)) {
+        return Err(why);
+    }
     let under = list.strip_prefix(GEN).unwrap_or(list);
     let known = list.is_empty()
         || own.is_some_and(|own| own.contains_key(under))
@@ -159,6 +162,148 @@ pub(crate) fn listed(
         Err(format!(
             "the dungeon list {list} is not in {file}data/kits.yaml spawn_shrines.lists"
         ))
+    }
+}
+
+/// What stands for a dungeon list (zone f8) or lair layer (f9) of an adventure2 world beyond
+/// data/kits.yaml's `spawn_shrines.lists` rows: its file's own row (`lists`), else the kits' pools
+/// both gem worlds share (`large_pools`, `layer_pools`; notes/gems/build.md C10). List entries are
+/// full kit names: a world.dungeons kit's (`mansion`), an archive path (`lair/fae/door`).
+#[derive(Debug, Clone, PartialEq)]
+pub enum KitList {
+    /// As a row of data/kits.yaml's `spawn_shrines.lists` says (a starting zone's spawn pad).
+    Use(ListUse),
+    /// The Larges of the Large rule, each kit with its weight.
+    Large(Vec<(String, f64)>),
+    /// One lair in each hex of the zone: the kit's piece named `piece` (its blueprint's name ends
+    /// so) alone, buried in its ground (the Drowned World's dragon lairs).
+    Lair {
+        /// The kit.
+        kit: String,
+        /// The end of its piece's name.
+        piece: String,
+    },
+    /// The lairs of a lair layer, each kit with its weight.
+    Lairs(Vec<(String, f64)>),
+    /// Outposts on the sea: the pad of data/kits.yaml's `spawn_shrines.pads` of this word.
+    Outposts(String),
+    /// Trader ships on the sea, each kit with its weight: an archive kit's name, or a lone
+    /// blueprint's path among data/kits.yaml's `spawn_shrines.pads`
+    /// ([`crate::adventure::dungeons::gem::ShipRules`]).
+    Ships(Vec<(String, f64)>),
+    /// Nothing stands for it here (the row's `none` says why).
+    Nothing,
+}
+
+/// A row of an adventure2 file's `lists`.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FileList {
+    #[serde(default)]
+    spawn: Option<String>,
+    #[serde(default)]
+    large: Option<BTreeMap<String, f64>>,
+    #[serde(default)]
+    lair: Option<String>,
+    #[serde(default)]
+    piece: Option<String>,
+    #[serde(default)]
+    lairs: Option<BTreeMap<String, f64>>,
+    #[serde(default)]
+    outposts: Option<String>,
+    #[serde(default)]
+    ships: Option<BTreeMap<String, f64>>,
+    #[serde(default)]
+    none: Option<String>,
+    #[serde(rename = "src")]
+    _src: String,
+}
+
+impl KitList {
+    /// The row of `list` (a zone's f8 or f9 path, `biome/gen/` and all) in `own`, an adventure2
+    /// file's `lists`; `None` where it has none.
+    ///
+    /// # Errors
+    ///
+    /// Why the row does not read: not `none` alone nor one of `spawn`, `large`, `lair` with its
+    /// `piece`, `lairs`, `outposts`, `ships` or `none`, or a pool empty or weighing a kit at 0 or
+    /// less.
+    pub fn of_file(
+        own: &BTreeMap<String, serde_norway::Value>,
+        list: &str,
+    ) -> Option<Result<Self, String>> {
+        let row = own.get(list.strip_prefix(GEN).unwrap_or(list))?;
+        let read = |row: &serde_norway::Value| -> Result<Self, String> {
+            if row.as_str() == Some("none") {
+                return Ok(Self::Nothing);
+            }
+            let row: FileList = serde_norway::from_value(row.clone()).map_err(|e| e.to_string())?;
+            let pool = |kits: BTreeMap<String, f64>| {
+                let weighed = |w: &f64| w.is_finite() && *w > 0.0;
+                if kits.is_empty() || !kits.values().all(weighed) {
+                    return Err(format!("{list}: an empty pool or a weight not above 0"));
+                }
+                Ok(kits.into_iter().collect())
+            };
+            match (
+                row.spawn,
+                row.large,
+                (row.lair, row.piece),
+                row.lairs,
+                row.outposts,
+                row.ships,
+                row.none,
+            ) {
+                (Some(word), None, (None, None), None, None, None, None) => {
+                    Ok(Self::Use(ListUse::Spawn(word)))
+                }
+                (None, Some(kits), (None, None), None, None, None, None) => {
+                    pool(kits).map(Self::Large)
+                }
+                (None, None, (Some(kit), Some(piece)), None, None, None, None) => {
+                    Ok(Self::Lair { kit, piece })
+                }
+                (None, None, (None, None), Some(kits), None, None, None) => {
+                    pool(kits).map(Self::Lairs)
+                }
+                (None, None, (None, None), None, Some(word), None, None) => {
+                    Ok(Self::Outposts(word))
+                }
+                (None, None, (None, None), None, None, Some(kits), None) => {
+                    pool(kits).map(Self::Ships)
+                }
+                (None, None, (None, None), None, None, None, Some(_)) => Ok(Self::Nothing),
+                _ => Err(format!(
+                    "{list}: one of spawn, large, lair and piece, lairs, outposts, ships or none"
+                )),
+            }
+        };
+        Some(read(row))
+    }
+
+    /// What stands for `list` in a world of `own`'s file (`None` a world of no file): its file's
+    /// row where it reads, else the shared pools' (a `large_pools` row a [`KitList::Large`], a
+    /// `layer_pools` row a [`KitList::Lairs`]), else data/kits.yaml's `spawn_shrines.lists` row.
+    #[must_use]
+    pub fn of(own: Option<&BTreeMap<String, serde_norway::Value>>, list: &str) -> Option<Self> {
+        if let Some(Ok(row)) = own.and_then(|own| Self::of_file(own, list)) {
+            return Some(row);
+        }
+        let kits = KitData::builtin();
+        let under = list.strip_prefix(GEN).unwrap_or(list);
+        let pool = |kits: &BTreeMap<String, f64>| {
+            (kits.iter())
+                .map(|(kit, &weight)| (kit.clone(), weight))
+                .collect()
+        };
+        let shared = own.and(
+            (kits
+                .large_pools
+                .get(under)
+                .map(|kits| Self::Large(pool(kits))))
+            .or_else(|| (kits.layer_pools.get(under)).map(|kits| Self::Lairs(pool(kits)))),
+        );
+        shared.or_else(|| kits.spawn_shrines.list(list).cloned().map(Self::Use))
     }
 }
 

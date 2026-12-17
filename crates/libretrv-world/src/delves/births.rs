@@ -474,6 +474,7 @@ pub fn mob_of(prefab: &Prefab) -> crate::data::Mob {
         shot: None,
         name_key: None,
         large_name_key: None,
+        xp: true,
     }
 }
 

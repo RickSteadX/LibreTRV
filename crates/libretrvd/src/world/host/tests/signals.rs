@@ -394,12 +394,18 @@ pub(super) fn served_worlds() -> Vec<(World, Option<ZoneLevel>)> {
         let key = libretrv_world::worlds::WorldKey::everdark();
         libretrv_world::worlds::adventure2::world_name(key, ZoneLevel::new(n).unwrap())
     };
+    let drowned = |n| {
+        let key =
+            libretrv_world::worlds::WorldKey::of("drowned").expect("the Drowned World's file");
+        libretrv_world::worlds::adventure2::world_name(key, ZoneLevel::new(n).unwrap())
+    };
     let rows = [
         world_row(WorldKind::Hub, "hub", None),
         world_row(WorldKind::GeodeHub, "geode_hub", None),
         world_row(WorldKind::Adventure, "adventure-5", Some(5)),
         world_row(WorldKind::Adventure, &everdark(11), None),
         world_row(WorldKind::Adventure, &everdark(12), None),
+        world_row(WorldKind::Adventure, &drowned(12), None),
         world_row(WorldKind::SkyRealm, "sky", None),
         world_row(WorldKind::Tutorial, "tutorial", None),
         world_row(WorldKind::TowerLobby, "shadowtower_lobby", None),
@@ -461,6 +467,11 @@ fn each_served_world_kind_is_entered_as_the_official_server_named_it() {
             "Adventure",
             ZoneLevel::new(12),
             Some("adventure2portal_shadow"),
+        ),
+        (
+            "Adventure",
+            ZoneLevel::new(12),
+            Some("adventure2portal_flood"),
         ),
         (
             "Adventure",

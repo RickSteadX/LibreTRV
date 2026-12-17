@@ -139,6 +139,7 @@ fn every_family_file_reads_and_builds_its_rows() {
                     key: 3,
                     family: 4,
                 },
+                floor_capped: false,
             };
             let shape = family
                 .build(&build)
@@ -158,6 +159,7 @@ fn a_columns_natural_is_kept_whole() {
         height: 66,
         wet: Wet {
             liquid: Some((49, LiquidKind::Lava)),
+            under: Some((40, LiquidKind::Painwater)),
             sea: true,
         },
         extra: 0xDEAD_BEEF,
@@ -717,9 +719,9 @@ fn mobs_and_dungeons_keep_off_generated_lava() {
 #[test]
 fn flood_borders_blend_in_a_straight_line_and_every_other_family_as_before() {
     // notes/water/plan.md D4b test 1: two flat flood grounds 20 blocks apart, at 80 and 100; a
-    // column d blocks inside the lower one from the warped border takes (11 - d) / 22 of the step.
+    // column d blocks inside the lower one from the warped border takes (16 - d) / 32 of the step.
     let flood = data::file(Family::Flood).blend;
-    assert_eq!(flood, Blend::Linear { half: 11.0 });
+    assert_eq!(flood, Blend::Linear { half: 16.0 });
     let weight = |d: f64| flood.weights(DEFAULT_REACH, std::iter::once((d, DEFAULT_REACH)))[0];
     let fractions: Vec<f64> = (1..=5)
         .map(|d| {
@@ -727,13 +729,13 @@ fn flood_borders_blend_in_a_straight_line_and_every_other_family_as_before() {
             ((80.0 + w * 100.0) / (1.0 + w) - 80.0) / 20.0
         })
         .collect();
-    let law = [0.4545, 0.4091, 0.3636, 0.3182, 0.2727];
+    let law = [0.46875, 0.4375, 0.40625, 0.375, 0.34375];
     assert!(
         (fractions.iter().zip(law)).all(|(got, want)| (got - want).abs() < 5e-5),
         "{fractions:?}"
     );
-    // On the outline a neighbour weighs as the column's own; from 11 in, nothing.
-    assert_eq!((weight(0.0), weight(11.0), weight(30.0)), (1.0, 0.0, 0.0));
+    // On the outline a neighbour weighs as the column's own; from 16 in, nothing.
+    assert_eq!((weight(0.0), weight(16.0), weight(30.0)), (1.0, 0.0, 0.0));
     // Every other family keeps the exponential law bit for bit.
     assert_eq!(Blend::exponential(FALL), Blend::default());
     for family in Family::ALL.into_iter().filter(|&f| f != Family::Flood) {

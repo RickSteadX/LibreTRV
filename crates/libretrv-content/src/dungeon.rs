@@ -102,6 +102,14 @@ impl KitLimits {
     };
 }
 
+/// The head of a section that is no piece, whatever it names (INFERRED: thor_crypt's sixth section,
+/// headed `[Peice6]`, names `thor_crypt_boss_room2`, which its folder lacks, and the official's
+/// four thor_crypts all stood `thor_crypt_boss_room`, OBSERVED, notes/sky/gap-1-6.md section 6;
+/// no other kit of the archive heads one so). Only `[Piece…]` headers being pieces is no rule:
+/// 31 kits head pieces otherwise (`[SW_Shack]`, `[AllAboutThatBase]`), the official's shackisland
+/// and books among them.
+pub const MISSPELT_PIECE: &str = "Peice";
+
 /// A piece section's uses when its `Quantity` is absent (FACT, `FUN_140528640`) or not a whole
 /// number (ours, until `FUN_140a00e40`, which converts the value, is read).
 pub const DEFAULT_QUANTITY: u32 = 100;
@@ -189,8 +197,8 @@ pub struct KitEntry {
 }
 
 /// Reads a `.dungeon` file: `[section]` lines and `key = value` lines, keys without regard to
-/// case, `;` and `#` comments. A section that names no blueprint is no piece; `[Dungeon]` holds
-/// the type.
+/// case, `;` and `#` comments. A section that names no blueprint is no piece, nor is one headed
+/// [`MISSPELT_PIECE`]; `[Dungeon]` holds the type.
 ///
 /// # Errors
 ///
@@ -236,6 +244,10 @@ pub fn parse_kit(text: &str, limits: &KitLimits) -> Result<KitFile, KitError> {
     for (section, keys) in sections {
         if section.eq_ignore_ascii_case("dungeon") {
             kind = keys.get("type").cloned();
+            continue;
+        }
+        let misspelt = section.get(..MISSPELT_PIECE.len());
+        if misspelt.is_some_and(|head| head.eq_ignore_ascii_case(MISSPELT_PIECE)) {
             continue;
         }
         let Some(blueprint) = keys.get("blueprint").filter(|name| !name.is_empty()) else {

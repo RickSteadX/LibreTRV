@@ -4,16 +4,20 @@
 //! ([`RollAt::pieces`] of them, each of a rarity between its two, made at level 0 with a style by
 //! [`crate::drops::piece`], and one its owner's class wears when the roll knows its owner, as a
 //! chest's pieces), its items, each a count between its two (going up by its `step`), and its
-//! gem boxes, a count between its two of data/loot.yaml's `gem_boxes` box for the zone level. A
+//! gem boxes, a count between its two of data/loot.yaml's `gem_boxes` box for the zone level, a
+//! gem world's own colour of it ([`RollAt::world`], OBSERVED the Drowned World's water boxes). A
 //! roll may hold at one Shadow Tower difficulty alone, the loot item's, since the vault's three
 //! items share their `shadowchest` tag (FACT), at some zone levels alone (`zones`; any when
 //! left out, as gardening's rows), and in some biomes alone (`biomes`: a dungeon chest's biome,
-//! as a recipe lair's recipe is its biome's). A Shadow Tower wave's loot rolls the same way
-//! ([`LootTags::roll_each`], [`crate::tower::TowerData::drops`]), and a dungeon chest's prefab's
-//! tags too. A roll that names its find's effect tells its finder when it hits ([`Found`]). A
-//! roll may hold on some game weekdays alone (`days`, a Bonus Week's every day), and at most so
-//! many times a game day for each player (`daily`, a Patron's its own most), which only a chest's
-//! or a mob's loot counts ([`RollAt::finds`]): the Lustrous Gem Box's Wednesday drop.
+//! as a recipe lair's recipe is its biome's, or the ground's where a mob fell, as the Drowned
+//! World's world bosses' bundle), and in the worlds whose scenario lists its world table alone
+//! (`table`, the Cursed Skylands' `LootTable_World_Curselands`). A Shadow Tower wave's loot rolls
+//! the same way ([`LootTags::roll_each`], [`crate::tower::TowerData::drops`]), and a dungeon
+//! chest's prefab's tags too. A roll that names its find's effect tells its finder when it hits
+//! ([`Found`]). A roll may hold on some game weekdays alone (`days`, a Bonus Week's every day),
+//! and at most so many times a game day for each player (`daily`, a Patron's its own most), which
+//! only a chest's or a mob's loot counts ([`RollAt::finds`]): the Lustrous Gem Box's Wednesday
+//! drop.
 //!
 //! The weekday Daily Bonus boosts the loot of play ([`RollAt::source`]: a mob's, a chest's, a
 //! vault's, a wave's, a broken ore's or a plant's; never a box's, a piñata's, a craft's or a
@@ -34,7 +38,7 @@ use crate::data::DataError;
 use crate::gear::Wearer;
 use crate::loot::ItemStack;
 use crate::worldgen::mix;
-use crate::worlds::{Biome, ZoneLevel};
+use crate::worlds::{Biome, WorldKey, ZoneLevel};
 
 /// One roll of a tag.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -46,9 +50,15 @@ pub struct Roll {
     /// The lowest and highest zone level it holds at; any when left out.
     #[serde(default)]
     pub zones: Option<[u8; 2]>,
-    /// The biomes it holds in alone, a dungeon chest's ([`RollAt::biome`]); any when left out.
+    /// The biomes it holds in alone, a dungeon chest's or a mob's ground's ([`RollAt::biome`]);
+    /// any when left out.
     #[serde(default)]
     pub biomes: Vec<Biome>,
+    /// The world loot table it is a row of (`LootTable_World_Curselands`): it holds alone in a
+    /// world whose scenario lists the table (WORLD_DATA scenario f1, an adventure2 file's
+    /// `scenario.loot`; [`RollAt::world`]); any world when left out.
+    #[serde(default)]
+    pub table: Option<String>,
     /// Its chance in percent.
     #[serde(default = "always")]
     pub chance: f32,
@@ -82,10 +92,15 @@ pub struct Roll {
 impl Roll {
     /// Its first fault: zones past the highest zone level, a gear row of other than two
     /// rarities, zones, rarities or counts whose low is above their high, a step of 0 or one
-    /// that does not reach an item's high from its low, a day past Sunday (6), or a daily most
-    /// with no item to count it by.
+    /// that does not reach an item's high from its low, a day past Sunday (6), a daily most with
+    /// no item to count it by, or a table no built-in world lists.
     #[must_use]
     pub fn fault(&self) -> Option<String> {
+        if let Some(table) = &self.table
+            && !WorldKey::all().any(|key| key.file().scenario.loot.contains(table))
+        {
+            return Some(format!("no world lists the table {table}"));
+        }
         if let Some(day) = self.days.iter().find(|&&day| day > 6) {
             return Some(format!("day {day} is past Sunday (6)"));
         }
@@ -294,16 +309,16 @@ fn one() -> u32 {
 }
 
 /// Where rolls are drawn: the loot item's difficulty, the zone level, the biome of a dungeon
-/// chest, how many loot pieces a roll's gear gives, who wears them, the game weekdays on, and
-/// what its finder found today.
+/// chest, how many loot pieces a roll's gear gives, who wears them, the game weekdays on, what
+/// its finder found today and the gem world it fell in.
 #[derive(Clone, Copy)]
 pub struct RollAt<'a> {
     /// The Shadow Tower difficulty's index, Normal's (0) outside a run.
     pub difficulty: usize,
     /// The zone level.
     pub zone: u8,
-    /// The biome of the dungeon whose chest broke; `None` for any other loot, where a roll of
-    /// `biomes` holds nowhere.
+    /// The biome of the dungeon whose chest broke, or of the ground where a mob fell; `None` for
+    /// any other loot, where a roll of `biomes` holds nowhere.
     pub biome: Option<Biome>,
     /// The pieces a roll's gear gives: one, or a Shadow Tower vault's loot item's 0x4E f7.
     pub pieces: u32,
@@ -321,6 +336,11 @@ pub struct RollAt<'a> {
     pub source: Option<Source>,
     /// Whether its finder is a Patron, whose Daily Bonus boosts are the larger.
     pub patron: bool,
+    /// The key of the adventure2 world a mob or a chest fell in (its file's, `drowned`), whose
+    /// own gem boxes a `gem_box` roll gives (data/loot.yaml `gem_box_colours`) and whose
+    /// scenario's tables a roll of [`Roll::table`] names; `None` for any other loot, where such a
+    /// roll holds nowhere.
+    pub world: Option<&'a str>,
 }
 
 impl RollAt<'_> {
@@ -337,6 +357,7 @@ impl RollAt<'_> {
             finds: None,
             source: None,
             patron: false,
+            world: None,
         }
     }
 
@@ -440,6 +461,10 @@ impl LootTags {
                     .is_none_or(|[low, high]| (low..=high).contains(&at.zone))
                 && (roll.biomes.is_empty()
                     || at.biome.is_some_and(|biome| roll.biomes.contains(&biome)))
+                && roll.table.as_ref().is_none_or(|table| {
+                    let file = at.world.and_then(WorldKey::of).map(WorldKey::file);
+                    file.is_some_and(|file| file.scenario.loot.contains(table))
+                })
                 && (roll.days.is_empty() || roll.days.iter().any(|&day| (at.days >> day) & 1 == 1))
                 && roll.daily.is_none_or(|[most, patron_most]| {
                     at.finds.is_some_and(|(found, patron)| {
@@ -451,8 +476,7 @@ impl LootTags {
         };
         let rolls = rolls.filter(holds);
         let boosts = at.boosts(content);
-        let gem_box = content.data.loot().gem_boxes.get(&at.zone);
-        let gem_box = gem_box.map(|gem_box| format!("item/lootbox/gems/{gem_box}"));
+        let gem_box = content.data.loot().gem_box(at.zone, at.world);
         let mut drawn = Drawn::default();
         for roll in rolls {
             // The Daily Bonus's chance factor, the most of the roll's items' (module docs).

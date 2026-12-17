@@ -1,0 +1,33 @@
+# Acceptance statistics of the Sea of Regret's ground (biome/endoftheworld: the Drowned World's zone 6, ring 16 out;
+# notes/water/plan.md D9b test 1; notes/water/gen-endoftheworld.md). OBSERVED values of the 2026-12-16 capture, conn 5's
+# ring-16 hexes (level 6; conn 6 never came near, so both visits' worlds sample the same rows). The metrics are the
+# family's own (adventure::shapes::flood::regret::tests): the interior's block columns 32 or more inside the border on an
+# 8-block grid, and the rim's around every third ring-16 hex on a 3-block grid, d the distance to the warped border,
+# positive inside. Statistics only.
+endoftheworld:
+  status: active
+  tiers: [6, 12]
+  official_pure: 438
+  adventure2: {key: drowned, seeds: [2058216969, 2832657604], floor_capped: [true, false]}
+  quick:
+    # The floor's q 0, 1, 5, 10, 25, 50, 75, 90, 95, 99 and 100 (section 3.2, d >= 32, 105,071 columns): one field over
+    # the world, so a few hexes' share of it.
+    floor_q: {official: [4, 6, 9, 10, 12, 16, 19, 20, 21, 22, 22], tol: 3}
+    steps_0_1_2up: {official: [95.3, 4.7, 0.0], tol: [2, 2, "<= 0.1"]}       # section 3.2, d >= 32
+    painwater_pct: {official: 100, min: 99.9}   # air from 61, 68:0 at 60 and 68:16 under it, light 0 (section 3.1)
+    stone_pct: {official: 100, min: 99.9}       # 3:0 from the floor to the foundation's floor (section 3.1)
+    # The rim's floor (section 4.1, all neighbours): the median at d -8, -4, 0, 4, 8 and 12 as a share of the way from
+    # the Sea of Regret's at 16 (15) to the neighbours' at -20 (98.5, between -24's 100 and -16's 97), the family's blend
+    # (D4b). As shares, since the captured rim's neighbours were land and shallows, ours mostly the open sea's floor. The
+    # family's linear law (half 16) gives 0.75, 0.625, 0.5, 0.375, 0.25 and 0.125.
+    rim_blend_share: {official: [0.80, 0.66, 0.49, 0.34, 0.22, 0.10], tol: [0.08, 0.08, 0.08, 0.08, 0.08, 0.1]}
+    # The rim's liquids (section 4.2). Water to 100 in every column to d 7 (W and B); of those with a floor under 59,
+    # painwater under it in 72 % (B), the rest water to the floor (W), whose rule is UNKNOWN: ours lays painwater
+    # under all of them, so the row bounds the share from below.
+    rim_sea_pct_in_1_7: {official: 100, min: 99}
+    rim_under_pct_in_1_7: {official: 72, min: 60, note: "B of W + B; ours B everywhere"}
+    rim_painwater_only_pct_in_12_14: {official: 99.3, min: 98}
+    # Painwater 8 blocks out under the neighbours' water: B of W + B 62 % just outside (as inside, W ours none), none
+    # from d -10.
+    rim_under_pct_out_2_7: {official: 62, min: 50, note: "B of W + B; ours B everywhere"}
+    rim_painwater_pct_out_10_12: {official: 0, max: 0}

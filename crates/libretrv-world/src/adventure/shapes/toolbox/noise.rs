@@ -1,10 +1,11 @@
-//! The exe's noise nodes the families use (design wg2 3.14): the 2D and 3D simplex kernels, the
-//! `simplex` node's summed octaves on the plane, the `sampler` with its linear ramp (offset, scale,
-//! output range), the `smoothtwostep2x` ramp's curve, `bomb` (rotated copies of a child stamped
-//! around jittered points) and the `parametric` `spiral`. Ported from the worldgen probe's port of
-//! the 103-457 exe (target/agents/worldgen-probe/src/noise.rs, itself checked bit for bit against
-//! the exe's own code), in the exe's operation order and `f32`/`f64` split. The other node types,
-//! modes and ramps are left out: no family takes them.
+//! The exe's noise nodes the families and the Drowned World's tint use (design wg2 3.14): the 2D
+//! and 3D simplex kernels, the `simplex` node's summed octaves on the plane and in space, the
+//! `sampler` with its linear ramp (offset, scale, output range), the `smoothtwostep2x` ramp's
+//! curve, `bomb` (rotated copies of a child stamped around jittered points) and the `parametric`
+//! `spiral`. Ported from the worldgen probe's port of the 103-457 exe
+//! (target/agents/worldgen-probe/src/noise.rs, itself checked bit for bit against the exe's own
+//! code), in the exe's operation order and `f32`/`f64` split. The other node types, modes and
+//! ramps are left out: no family takes them.
 //!
 //! The kernels are exact arithmetic and stay bit-exact with the exe. Where the exe calls the C
 //! runtime (`sinf`/`cosf` in `bomb`, `atan2f`, `sinf` and `powf` in `spiral`), this port calls
@@ -101,7 +102,7 @@ fn perm(i: i32) -> i32 {
 }
 
 /// The exe's clamp to 0..1: 0 for NaN.
-fn clamp01(v: f32) -> f32 {
+pub(crate) fn clamp01(v: f32) -> f32 {
     let x = if v > 0.0 { v } else { 0.0 };
     if x < 1.0 { x } else { 1.0 }
 }
@@ -230,6 +231,24 @@ impl Simplex {
             let v = (simplex2(f64::from(x), f64::from(y)) / amp) as f32;
             acc += f64::from(v);
             (x, y) = (x * self.lacunarity, y * self.lacunarity);
+            amp *= f64::from(self.divisor);
+        }
+        acc as f32
+    }
+
+    /// In space (FACT, vtable slot 12 `140908f50`; the client's chunk tint takes one octave,
+    /// worldgen-probe/exe-noise.md section 5.2).
+    pub(crate) fn eval3(&self, x: f32, y: f32, z: f32) -> f32 {
+        let (mut x, mut y, mut z) = (x, y, z);
+        let (mut acc, mut amp) = (0.0f64, 1.0f64);
+        for _ in 0..self.octaves.max(0) {
+            let v = (simplex3(f64::from(x), f64::from(y), f64::from(z)) / amp) as f32;
+            acc += f64::from(v);
+            (x, y, z) = (
+                x * self.lacunarity,
+                y * self.lacunarity,
+                z * self.lacunarity,
+            );
             amp *= f64::from(self.divisor);
         }
         acc as f32
@@ -486,8 +505,8 @@ mod tests {
     use super::*;
 
     /// Values of the worldgen probe's port (`noise.rs`, checked bit for bit against the exe) at
-    /// the same inputs, their bits as it prints them: `simplex2`, `simplex3`, a three-octave
-    /// `simplex` node and a `smoothtwostep2x` sampler.
+    /// the same inputs, their bits as it prints them: `simplex2`, `simplex3`, the `simplex` node
+    /// on the plane (three octaves) and in space (one and three), and a `smoothtwostep2x` sampler.
     #[test]
     fn the_kernels_and_samplers_give_the_exe_ports_bits() {
         for (x, y, bits) in SIMPLEX2 {
@@ -503,6 +522,11 @@ mod tests {
         for (x, z, [a, c]) in NODES {
             assert_eq!(octaves.eval2(x, z).to_bits(), a, "octaves {x} {z}");
             assert_eq!(fae(x, z).to_bits(), c, "sampler {x} {z}");
+        }
+        for (x, y, z, [one, three]) in NODES3 {
+            let at = |node: Simplex| node.eval3(x, y, z).to_bits();
+            assert_eq!(at(Simplex::default()), one, "one octave {x} {y} {z}");
+            assert_eq!(at(octaves), three, "three octaves {x} {y} {z}");
         }
     }
 
@@ -547,6 +571,14 @@ mod tests {
         (1000.0, -1000.0, [0x3ED6_BA58, 0x42D0_4444]),
         (-1234.0, 567.0, [0x3EF2_8234, 0x42B3_8D72]),
         (89.0, -4410.0, [0x3F2D_E7CA, 0x42E0_A27B]),
+    ];
+    const NODES3: [(f32, f32, f32, [u32; 2]); 6] = [
+        (0.37, -1.25, 2.5, [0xBEA9_6C64, 0x3C83_3588]),
+        (12.5, 7.75, -3.1, [0xBED7_E1D7, 0xBE46_931C]),
+        (-103.21, 44.9, 0.05, [0x3E0C_0896, 0x3F00_8491]),
+        (-1.5, 3.5, 0.6, [0xBF29_3731, 0xBF14_177A]),
+        (-0.4, 0.6, -0.8, [0xBDA0_7271, 0xBEDC_9C93]),
+        (-6.6, 3.6, -1.5, [0x3EB9_68CB, 0x3EFF_0074]),
     ];
     const BOMBS: [(f32, f32, [f32; 2]); 6] = [
         (0.3, 0.4, [0.148_343_95, 0.532_328_5]),

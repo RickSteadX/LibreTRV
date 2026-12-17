@@ -2,7 +2,8 @@
 //!
 //! An instance's persisted edit layer and a cornerstone's blocks can only be changed with a permit,
 //! and the only way to get one is through this module: [`authorize_block`] for a single block
-//! (inside the world's bounds, outside every protected area, in a plot's column only as the
+//! (inside the world's bounds, outside every protected area, outside an adventure world's
+//! unmodifiable zones, [`crate::AdventureGround::unmodifiable`], in a plot's column only as the
 //! client's policy lets it, [`plot_allows`], and in a club's world only as its ranks and zones let
 //! it, [`ClubAccess`]), [`authorize_stamp`] for each block of an admin's blueprint stamp (the same,
 //! with every plot's column refused) and [`authorize_plot`] for claiming a plot (a free plot whose
@@ -69,6 +70,8 @@ pub(crate) struct Rules<'a> {
     pub(crate) plots: &'a Plots,
     /// For a club's world, its club's building rights.
     pub(crate) club: Option<ClubAccess<'a>>,
+    /// For an adventure world, its ground, whose file may make zones unmodifiable.
+    pub(crate) ground: Option<&'a crate::AdventureGround>,
 }
 
 /// A club's world's building rights: the club, trvd's one club book, which holds its ranks'
@@ -168,6 +171,12 @@ pub(crate) fn authorize_block(
     }
     if let Some(area) = rules.areas.iter().find(|area| pos.is_in(&area.bounds)) {
         return Err(RejectReason::Protected(area.id));
+    }
+    if rules
+        .ground
+        .is_some_and(|ground| ground.unmodifiable(pos.x, pos.z))
+    {
+        return Err(RejectReason::Unmodifiable);
     }
     let target = match rules.plots.at(pos) {
         None if rules
@@ -328,6 +337,72 @@ mod tests {
         Aabb::new([i32::MIN; 3], [i32::MAX; 3]).unwrap()
     }
 
+    /// notes/water/plan.md D9b test 2: the Drowned World refuses every edit in its Sea of
+    /// Regret, whose map columns carry owner 1; an adventure world's Sea of Regret lists the same
+    /// layer, unguarded by its file, and takes edits.
+    #[test]
+    fn a_drowned_worlds_sea_of_regret_refuses_edits_and_an_adventure_worlds_takes_them() {
+        use crate::AdventureGround;
+        use crate::columns::{ShellTemplate, column_origin};
+        use crate::worlds::{TierWorld, WorldKey, ZoneLevel, ZoneRole};
+        use crate::zones::Hex;
+
+        let (bounds, plots) = (full(), Plots::default());
+        let edit = |g: &AdventureGround, pos: BlockPos, cause: EditCause| {
+            let rules = Rules {
+                bounds: &bounds,
+                areas: &[],
+                plots: &plots,
+                club: None,
+                ground: Some(g),
+            };
+            authorize_block(&rules, AccountId(1), pos, cause).map(|permit| permit.target())
+        };
+        // A block of the zone `zone` of `g`: its first hex's site in its ring.
+        let block = |g: &AdventureGround, zone: usize| {
+            let ring = g.recipe().zones[zone].rule.a.unsigned_abs();
+            let hex = (Hex::ORIGIN.ring(ring).into_iter())
+                .find(|&hex| g.layout().zone_of(hex) == Some(zone))
+                .unwrap();
+            // Within a world's coordinates: the conversions are exact.
+            let [x, z] = g.layout().site(hex).map(|v| v as i32);
+            BlockPos::new(x, 60, z)
+        };
+        let level = ZoneLevel::new(12).unwrap();
+        let drowned = WorldKey::of(crate::worlds::adventure2::DROWNED).unwrap();
+        let world = TierWorld::adventure2(drowned, level, 2_832_657_604);
+        let g = AdventureGround::new(world, ShellTemplate::blank()).unwrap();
+        let regret = (g.recipe().zones.iter())
+            .position(|zone| {
+                zone.official
+                    .is_some_and(|o| o.key == "adventure/seaofregret")
+            })
+            .unwrap();
+        let at = block(&g, regret);
+        for cause in [EditCause::Place, EditCause::Damage(MINING_DAMAGE_TYPE)] {
+            assert_eq!(edit(&g, at, cause), Err(RejectReason::Unmodifiable));
+        }
+        let header = |g: &AdventureGround, at: BlockPos| {
+            let column = g.column(column_origin(at.x, at.z)).unwrap();
+            column.to_kiwi(false, &[]).stamp
+        };
+        assert_eq!(header(&g, at), 1);
+        let [sx, sz] = g.spawn_column();
+        let start = BlockPos::new(sx, 100, sz);
+        assert_eq!(edit(&g, start, EditCause::Place), Ok(EditTarget::World));
+        assert_eq!(header(&g, start), 0);
+
+        let g = AdventureGround::new(TierWorld::new(level, 7), ShellTemplate::blank()).unwrap();
+        let edge = (g.recipe().zones.iter())
+            .position(|zone| zone.role == ZoneRole::Edge)
+            .unwrap();
+        let layers = &g.recipe().zones[edge].layers;
+        assert!(layers.contains(&crate::club_world::UNMODIFIABLE));
+        let at = block(&g, edge);
+        assert_eq!(edit(&g, at, EditCause::Place), Ok(EditTarget::World));
+        assert_eq!(header(&g, at), 0);
+    }
+
     proptest! {
         /// A position is refused as protected exactly when the area contains it, on every face,
         /// edge and corner, anywhere in the i32 range.
@@ -354,7 +429,7 @@ mod tests {
             let bounds = full();
             let plots = Plots::default();
             let areas = [protected.clone()];
-            let rules = Rules { bounds: &bounds, areas: &areas, plots: &plots, club: None };
+            let rules = Rules { bounds: &bounds, areas: &areas, plots: &plots, club: None, ground: None };
             let result = authorize_block(&rules, AccountId(1), pos, EditCause::Place).map(|permit| permit.target());
             if protected.bounds.contains(pos.x, pos.y, pos.z) {
                 prop_assert_eq!(result, Err(RejectReason::Protected(AreaId(1))));

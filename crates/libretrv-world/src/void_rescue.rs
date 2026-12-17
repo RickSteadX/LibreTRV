@@ -13,9 +13,18 @@
 //!   yet or that ground has gone since. The move itself is dropped, and the next rescue waits `void.again_after_ms`, while the
 //!   client takes the first.
 //!
-//! `off` leaves the player falling, as before. A kill instead of the rescue is not offered: a
-//! death from no hit has no official form to copy, and the world's `respawn_releasable` respawn
-//! is UNKNOWN (no death in the capture).
+//! `off` leaves the player falling, as before.
+//!
+//! A world whose adventure2 file names a kill plane ([`KillPlane`], its `void` block; the Cursed
+//! Skylands') has no rescue: a move of a living player reported below the plane takes all its
+//! health, never saved (the Death-Defying Vial with it, WIKI), its `DamageReceived`
+//! `(0, 0, 0, cause)` with its hit window and its dying effects facing nowhere
+//! (`Sim::fall_into_void`), and it respawns at its own arrival as after any death (OBSERVED,
+//! notes/sky/timeline.md section 6.6: nothing below `y` 0 for 45 s, then that frame 0.044 s after
+//! the first report below −50, `RequestImmediateRespawn` answered at the arrival + 0.1). The
+//! plane's height is INFERRED from that one death; the tombstone stands at the reported place (the
+//! official's lay between the last two reports, INFERRED its own copy of the fall). The mobs never
+//! fall there (ours: none leaves its ground).
 //!
 //! A minigame's map floats too (a coin game's or a PvP match's, [`crate::minigame`]), and there a
 //! fall out of it kills: a move of a living player reported `void.below_map` below the map's
@@ -27,6 +36,7 @@
 //! to their doom! How clumsy.", `$PVP_OtherFell`, a death cause of its own) and the height ours
 //! (UNKNOWN).
 
+use std::sync::{Mutex, OnceLock, PoisonError};
 use std::time::Instant;
 
 use serde::Deserialize;
@@ -38,6 +48,7 @@ use crate::converters::MINIGAME_WORLD_TYPE;
 use crate::events::{Outgoing, SessionId, WorldEvent};
 use crate::geom::{BlockPos, Position};
 use crate::instance::Instance;
+use crate::worlds::adventure2::Adventure2;
 
 /// What a move below the world does (trvd's `world.void_rescue`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
@@ -48,6 +59,69 @@ pub enum VoidRescue {
     Teleport,
     /// Nothing: it falls on.
     Off,
+}
+
+/// A world file's kill plane (its `void` block; module docs): below `below` a player dies, its
+/// `DamageReceived`'s fourth int `cause`.
+#[derive(Clone, Copy, Debug, PartialEq, Deserialize)]
+pub struct KillPlane {
+    /// The height a move is reported below to die.
+    pub below: f32,
+    /// The fourth int of its death's `DamageReceived` (OBSERVED 4).
+    pub cause: i64,
+}
+
+/// A `void` block as written: its rule (`kill`, the only one), its plane and its source.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct VoidRow {
+    rule: VoidRule,
+    below: f32,
+    cause: i64,
+    #[serde(default, rename = "src")]
+    _src: String,
+}
+
+/// What a `void` block's fall does.
+#[derive(Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum VoidRule {
+    /// It kills.
+    Kill,
+}
+
+impl KillPlane {
+    /// The kill plane of the built-in adventure2 file `file`, read once; `None` where its `void`
+    /// block is empty.
+    ///
+    /// # Panics
+    ///
+    /// On a `void` block that does not read: the files are built in.
+    #[must_use]
+    pub fn of_file(file: &'static Adventure2) -> Option<Self> {
+        type Read = Vec<(&'static Adventure2, Option<KillPlane>)>;
+        static READ: OnceLock<Mutex<Read>> = OnceLock::new();
+        let mut read =
+            (READ.get_or_init(Mutex::default).lock()).unwrap_or_else(PoisonError::into_inner);
+        if let Some(&(_, plane)) = read.iter().find(|(at, _)| std::ptr::eq(*at, file)) {
+            return plane;
+        }
+        let empty = file
+            .void
+            .as_mapping()
+            .is_none_or(serde_norway::Mapping::is_empty);
+        let plane = (!empty).then(|| {
+            let row: VoidRow = serde_norway::from_value(file.void.clone())
+                .unwrap_or_else(|e| panic!("{} void: {e}", file.key));
+            let VoidRule::Kill = row.rule;
+            Self {
+                below: row.below,
+                cause: row.cause,
+            }
+        });
+        read.push((file, plane));
+        plane
+    }
 }
 
 /// Where a player last stood, and when the void last let it go (module docs).
@@ -85,6 +159,7 @@ impl Instance {
             || !position.is_finite()
             || position.y >= tuning.below
             || !across.is_near(bounds, margin)
+            || self.kill_plane().is_some()
         {
             return None;
         }
@@ -108,16 +183,22 @@ impl Instance {
         Some(self.to_all(&WorldEvent::PlayerTaken { entity, spawn: to }))
     }
 
-    /// The fall of `session`'s player out of its minigame's map, reported at `position` at `now`
-    /// (module docs): `None` when the move goes on as any other, a dead player's too; else its
-    /// death or knockout, the move dropped.
+    /// The fall of `session`'s player out of its minigame's map or below its world's kill plane,
+    /// reported at `position` at `now` (module docs): `None` when the move goes on as any other, a
+    /// dead player's too; else its death or knockout, the move dropped.
     pub(crate) fn fall_out_of_map(
         &mut self,
         session: SessionId,
         position: Position,
         now: Option<Instant>,
     ) -> Option<Vec<Outgoing>> {
-        let floor = self.map_floor()?;
+        let (floor, plane) = match self.map_floor() {
+            Some(floor) => (floor, None),
+            None => {
+                let plane = self.kill_plane()?;
+                (plane.below, Some(plane))
+            }
+        };
         if !position.is_finite() || position.y >= floor {
             return None;
         }
@@ -130,7 +211,15 @@ impl Instance {
         player.footing.fell = true;
         let entity = player.entity;
         debug!(world = %self.id(), player = %entity, "a player fell out of the map");
-        Some(self.sim.fall_out(session, now))
+        Some(match plane {
+            Some(plane) => self.sim.fall_into_void(session, now, plane.cause),
+            None => self.sim.fall_out(session, now),
+        })
+    }
+
+    /// Its world's kill plane, an adventure2 world's whose file names one (module docs).
+    fn kill_plane(&self) -> Option<KillPlane> {
+        KillPlane::of_file(self.adventure2()?.file())
     }
 
     /// Below what height a minigame's player falls out of its map (module docs); `None` in any

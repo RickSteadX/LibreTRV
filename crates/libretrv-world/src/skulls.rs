@@ -102,6 +102,10 @@ pub struct Skulls {
     pub boss_name: Option<String>,
     /// The Shadow Colosseum's: its one wave is an invasion ([`crate::invasions`]).
     pub invasion: Option<Arc<crate::worlds::adventure2::Colosseum>>,
+    /// The tags its waves' mobs are born with beside their prefabs' (a gem kit's assault's).
+    pub tags: Vec<String>,
+    /// A gem kit's swarm, which it runs in place of waves ([`crate::kill_quests`]).
+    pub swarm: Option<crate::world_quests::Swarm>,
 }
 
 impl Skulls {
@@ -156,6 +160,8 @@ impl Skulls {
             quest_name,
             boss_name,
             invasion: None,
+            tags: Vec::new(),
+            swarm: None,
         }
     }
 
@@ -257,6 +263,15 @@ pub enum Stage {
         /// who comes later.
         granted: Option<[f32; 3]>,
     },
+    /// A swarm's, as it runs or waits ([`crate::kill_quests`]).
+    Swarm {
+        /// Its mobs alive.
+        live: Vec<EntityId>,
+        /// How many of its mobs died.
+        killed: usize,
+        /// Whether it runs.
+        running: bool,
+    },
 }
 
 /// The collision mask of an armed totem's body, its prefab's 0x0A f11 (FACT 209); `None` for a
@@ -286,6 +301,9 @@ pub(crate) fn changed(totem: &Totem, stage: Stage) -> WorldEvent {
 /// The change of `totem`'s quest back to waiting, at a wipe or its dungeon's sleep: the
 /// Colosseum's in its own form ([`crate::invasions`]).
 pub(crate) fn waiting(totem: &Totem) -> WorldEvent {
+    if totem.skulls.swarm.is_some() {
+        return changed(totem, crate::kill_quests::swarm_stage(&[], false));
+    }
     if totem.skulls.invasion.is_none() {
         return changed(totem, Stage::Waiting);
     }
@@ -447,6 +465,60 @@ impl Instance {
         spots.into_iter().filter_map(skulls).collect()
     }
 
+    /// The skull spots of a gem world's kit planned as `plan` ([`crate::dungeon_runs::KitPlan`]),
+    /// in a zone of `zone_tags`, in a world made during the events `live`: each controller whose
+    /// quest is an assault, its waves its row's, their mobs born tagged `assaultquest`,
+    /// `dungeon` in a Large, `quest` and the zone's tags (OBSERVED DW, water/gap-1-2 §3: a room
+    /// assault's mobs [assaultquest, dungeon, quest, zone tags]), whose kills pay nothing
+    /// ([`crate::kill_quests::pays`]); or a swarm, its mobs so tagged with its own tag first
+    /// (INFERRED, [`crate::kill_quests`]). Its totem stands on the controller's cell
+    /// ([`Instance::raise_spot_skulls`]).
+    pub(crate) fn planned_skulls(
+        &self,
+        dungeon: &PlacedDungeon,
+        plan: &crate::dungeon_runs::KitPlan,
+        zone_tags: &[&str],
+        live: &[&str],
+    ) -> SkullSpots {
+        use crate::kill_quests::{ASSAULT_TAG, DUNGEON_TAG, SWARM_TAG};
+        let reach = self.content().data.tuning().dungeons.skull_reach;
+        let quests = crate::world_quests::WorldQuests::builtin();
+        let large = (dungeon.class == KitClass::Large).then_some(DUNGEON_TAG);
+        let tagged = |first| {
+            let tags = [first].into_iter().chain(large).chain(["quest"]);
+            (tags.chain(zone_tags.iter().copied()))
+                .map(str::to_owned)
+                .collect::<Vec<String>>()
+        };
+        let tags = tagged(ASSAULT_TAG);
+        let controllers = plan.boss.iter().chain(&plan.rooms);
+        let spots = controllers.filter_map(|controller| {
+            let quest = controller.quest.as_deref()?;
+            if let Some(swarm) = quests.swarm_named(quest) {
+                let skulls = Skulls {
+                    tags: tagged(SWARM_TAG),
+                    swarm: Some(swarm.clone()),
+                    ..Skulls::of_spot(Some(swarm.quest.clone()), Vec::new(), reach)
+                };
+                return Some((controller.at, Arc::new(skulls)));
+            }
+            let assault = quests.assault_named(quest, live)?;
+            let wave = |mobs| Wave {
+                mobs,
+                role: MobRole::Wave,
+                loot: Vec::new(),
+                titan: None,
+            };
+            let waves = assault.mobs().into_iter().map(wave).collect();
+            let skulls = Skulls {
+                tags: tags.clone(),
+                ..Skulls::of_spot(assault.quest.clone(), waves, reach)
+            };
+            Some((controller.at, Arc::new(skulls)))
+        });
+        spots.collect()
+    }
+
     /// The totems of the adventure dungeon woken at `origin` at its skull `spots`, its boss spot
     /// and its yaw `boss`, each naming its spot's quest ([`crate::kill_quests`]), with its waves'
     /// mobs at `level`; none at a spot whose quest ended. Told of by the caller.
@@ -537,6 +609,10 @@ impl Instance {
         let run = self.runs.runs.get(&origin)?;
         let totem = run.totems.iter().find(|totem| totem.quest == quest)?;
         let wave = totem.wave.as_ref()?;
+        if totem.skulls.swarm.is_some() {
+            let stage = crate::kill_quests::swarm_stage(&wave.mobs, true);
+            return Some(changed(totem, stage));
+        }
         let Some(called) = &wave.called else {
             return Some(changed(totem, wave.stage()));
         };
@@ -639,6 +715,9 @@ impl Instance {
         let skulls = Arc::clone(&totem.skulls);
         if skulls.invasion.is_some() {
             return self.begin_invasion_quest(origin, prop, now);
+        }
+        if skulls.swarm.is_some() {
+            return self.call_swarm(origin, prop, false, now);
         }
         let Some(wave) = skulls.waves(totem.boss).get(index) else {
             return Vec::new();
@@ -754,7 +833,12 @@ impl Instance {
     ) -> Option<(MobSeed, bool)> {
         let content = self.content();
         let at_level = |mob| {
-            let seed = content.mob_seed(content.data.by_prefab(mob)?, level, wave.role);
+            let mut seed = content.mob_seed(content.data.by_prefab(mob)?, level, wave.role);
+            for tag in &skulls.tags {
+                if !seed.tags.contains(tag) {
+                    seed.tags.push(tag.clone());
+                }
+            }
             Some((seed, false))
         };
         let Some(floor) = wave.titan else {
@@ -853,6 +937,8 @@ impl Instance {
         let mut next = Vec::new();
         let mut looted = Vec::new();
         let mut look_at = None;
+        // The swarms that call again, each with whether mobs of it died.
+        let mut calls = Vec::new();
         for totem in &mut run.totems {
             let Some(wave) = &mut totem.wave else {
                 continue;
@@ -878,20 +964,31 @@ impl Instance {
                 }
             }
             let (index, count) = (wave.index, wave.mobs.len());
-            let rolls = &totem.skulls.waves(totem.boss)[index].loot;
-            if !rolls.is_empty() {
+            let rolls = totem
+                .skulls
+                .waves(totem.boss)
+                .get(index)
+                .map(|wave| &wave.loot);
+            if let Some(rolls) = rolls.filter(|rolls| !rolls.is_empty()) {
                 let dead = places
                     .iter()
                     .map(|&place| (wave.mobs[place].0, rolls.clone()));
                 looted.extend(dead);
             }
-            let over = match (&wave.called, &totem.skulls.invasion) {
-                (Some(called), Some(colosseum)) => {
+            let swarm = totem.skulls.swarm.as_ref();
+            let over = match (&wave.called, &totem.skulls.invasion, swarm) {
+                (Some(called), Some(colosseum), _) => {
                     called.won(colosseum, &wave.mobs, wave.since, now)
                 }
+                (.., Some(swarm)) => crate::kill_quests::swarm_won(swarm, &wave.mobs),
                 _ => wave.mobs.iter().all(|&(_, died)| died),
             };
-            if !places.is_empty() {
+            if swarm.is_some() {
+                // A swarm tells its deaths with its next call (crate::kill_quests).
+                if !over {
+                    calls.push((totem.prop, !places.is_empty()));
+                }
+            } else if !places.is_empty() {
                 let event = match &wave.called {
                     // The Colosseum's quest counts its invaders and golems instead (crate::invasions).
                     Some(called) => {
@@ -970,6 +1067,9 @@ impl Instance {
                     events.extend(self.end_quest(origin, prop, skulls.rewards_at(at)));
                 }
             }
+        }
+        for (prop, died) in calls {
+            events.extend(self.call_swarm(origin, prop, died, now));
         }
         events.extend(self.call_invaders(origin, now));
         events

@@ -20,6 +20,10 @@
 //!   rock's or lair's springs, and `cells_most` at most.
 //! - The water fills air and air currents only, and the currents lift anew over it
 //!   ([`super::lift`]).
+//! - **The Skylands** pour by the same rule over their own block columns through their kits, their
+//!   springs their own decorations' (`super::islands`); after the pour, where their layer services
+//!   run, the land worlds' fishing pools stand in its still water's surface (the pools' hook,
+//!   `AdventureGround::sky_surface`).
 
 use std::cmp::Reverse;
 use std::collections::{BinaryHeap, HashMap, HashSet};
@@ -28,6 +32,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use libretrv_content::kiwi::Cell;
 
 use super::{AIR_CURRENT, Made, SkyGround};
+use crate::adventure::shapes::LiquidKind;
 use crate::adventure::{AdventureGround, WATER_KIND, WATER_LIGHT};
 use crate::block::BlockCatalog;
 use crate::columns::{COLUMN_EDGE, FNV_START, column_origin, fnv, material_cell};
@@ -354,12 +359,13 @@ impl AdventureGround {
     pub fn with_water(mut self, rule: WaterRule) -> Self {
         if self.sky.is_some() {
             self.water = Some(Arc::new(Water::new(rule)));
+            self.isles = self.isles.clone();
         }
         self
     }
 
     /// The Sky Realm's block column `(x, z)` with its water ([`AdventureGround::sky_dry`] without
-    /// any).
+    /// any); the Skylands' through their pour (stage 8, `super::islands`).
     pub(in crate::adventure) fn sky_wet(&self, sky: &SkyGround, x: i32, z: i32) -> Made {
         let made = self.sky_dry(sky, x, z);
         let Some(water) = &self.water else {
@@ -417,7 +423,12 @@ impl AdventureGround {
         high: [i32; 2],
     ) -> Vec<([i32; 3], Vec<[i32; 3]>)> {
         let mut found = Vec::new();
-        for placed in sky.grown_in(low, high) {
+        let grown = if self.islands() {
+            self.decor_in(sky, low, high)
+        } else {
+            sky.grown_in(low, high)
+        };
+        for placed in grown {
             let ([x0, z0], [x1, z1]) = placed.bounds();
             let mut springs = Vec::new();
             for x in x0..=x1 {
@@ -454,6 +465,37 @@ impl AdventureGround {
             }
         }
         found
+    }
+
+    /// The pools' hook (module docs): the `y` of the highest surface of `liquid` in the sky's
+    /// block column `(x, z)` as its water left it, its still cell with air over it.
+    pub(in crate::adventure) fn sky_surface(
+        &self,
+        sky: &SkyGround,
+        liquid: LiquidKind,
+        x: i32,
+        z: i32,
+    ) -> Option<i32> {
+        let made = self.sky_wet(sky, x, z);
+        let still = liquid.still();
+        (made.cells.iter().rev())
+            .filter(|&&(y, cell)| (1..255).contains(&y) && cell.kind == still)
+            .find(|&&(y, _)| made.cell(y + 1).kind == 0)
+            .map(|&(y, _)| y)
+    }
+
+    /// Whether the sky's block column `(x, z)` holds a surface of `liquid` at `y` as its water
+    /// left it ([`AdventureGround::sky_surface`]).
+    pub(in crate::adventure) fn sky_surface_at(
+        &self,
+        sky: &SkyGround,
+        liquid: LiquidKind,
+        x: i32,
+        y: i32,
+        z: i32,
+    ) -> bool {
+        let made = self.sky_wet(sky, x, z);
+        made.cell(y).kind == liquid.still() && made.cell(y + 1).kind == 0
     }
 
     /// The pour of the springs `springs` of the rock or lair at `key` (module docs): those still

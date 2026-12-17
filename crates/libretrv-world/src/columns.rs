@@ -972,6 +972,15 @@ impl ColumnData {
         self.owner
     }
 
+    /// Writes `owner` into its `kiwid` header ([`KiwiColumn::stamp`] and
+    /// [`KiwiColumn::reserved`], the low and the high half), the owner the client keeps for the
+    /// column where `WORLD_MAP_DATA` carries no field 4 or 5 (FACT, world.md section 2.4).
+    pub(crate) fn set_header_owner(&mut self, owner: u64) {
+        // The halves of a u64: the conversions are exact.
+        self.shell.stamp = owner as u32;
+        self.shell.reserved = (owner >> 32) as u32;
+    }
+
     /// Field 5 as captured: whether the client applies field 4 (FACT, mining.md section 2.3).
     pub fn applies_owner(&self) -> bool {
         self.apply_owner

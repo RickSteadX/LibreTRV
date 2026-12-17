@@ -64,7 +64,7 @@ fn lines(span: i32, apart: i32) -> Vec<Vec<(i32, i32)>> {
 fn every_biome_grows_the_installs_blocks() {
     // FACT, the install's `placeable/block/natural/` items (docs/worldgen.md section 2): kind and
     // material value of the surface, the soil and the stone.
-    let expected: [(Biome, [(u16, u32); 3]); 28] = [
+    let expected: [(Biome, [(u16, u32); 3]); 35] = [
         (Biome::Sea, [(20, 1), (20, 1), (3, 0)]),
         (Biome::Highlands, [(2, 0), (1, 0), (3, 0)]),
         (Biome::Peaceful, [(2, 2), (1, 2), (3, 2)]),
@@ -91,15 +91,24 @@ fn every_biome_grows_the_installs_blocks() {
         (Biome::Shadow, [(104, 0), (1, 4), (3, 0)]),
         (Biome::ShadowSea, [(104, 0), (1, 7), (3, 0)]),
         (Biome::ShadowLava, [(3, 0), (3, 0), (3, 0)]),
-        // The Drowned World's placeholders: each land its family's (OBSERVED grass values), the
-        // seas sand over stone (ours).
+        // The Drowned World's: each land its family's (OBSERVED grass values), the seas sand over
+        // stone (ours); the undead's and fae's stone 3:0, the Sea of Regret bare 3:0 (OBSERVED).
         (Biome::FloodOcean, [(20, 1), (20, 1), (3, 0)]),
         (Biome::FloodHighlands, [(2, 0), (1, 0), (3, 0)]),
-        (Biome::FloodUndead, [(2, 1), (1, 1), (3, 1)]),
-        (Biome::FloodFae, [(2, 4), (1, 3), (3, 3)]),
+        (Biome::FloodUndead, [(2, 1), (1, 1), (3, 0)]),
+        (Biome::FloodFae, [(2, 4), (1, 3), (3, 0)]),
         (Biome::FloodIsles, [(2, 10), (1, 9), (3, 0)]),
-        (Biome::FloodDragonlair, [(20, 1), (20, 1), (3, 0)]),
-        (Biome::FloodRegret, [(20, 1), (20, 1), (3, 0)]),
+        (Biome::FloodDragonlair, [(20, 1), (1, 9), (3, 0)]),
+        (Biome::FloodRegret, [(3, 0), (3, 0), (3, 0)]),
+        // The Cursed Skylands' own (OBSERVED, notes/sky/plan.md U5): the highlands' grass 2:0 over
+        // dirt 1:0 and stone 3:11, the undead's 2:1, 1:1 and 3:12; the Abyss bare (ours).
+        (Biome::IslandsHighlandsBig, [(2, 0), (1, 0), (3, 11)]),
+        (Biome::IslandsHighlands, [(2, 0), (1, 0), (3, 11)]),
+        (Biome::IslandsLakes, [(2, 0), (1, 0), (3, 11)]),
+        (Biome::IslandsUndeadBig, [(2, 1), (1, 1), (3, 12)]),
+        (Biome::IslandsUndead, [(2, 1), (1, 1), (3, 12)]),
+        (Biome::IslandsUndeadSmall, [(2, 1), (1, 1), (3, 12)]),
+        (Biome::Empty, [(3, 0), (3, 0), (3, 0)]),
     ];
     assert_eq!(expected.len(), Biome::ALL.len());
     for (biome, cells) in expected {
@@ -2411,6 +2420,30 @@ fn the_everdark_keeps_one_ground_per_zone() {
         fold(&mut digest, &column_digest(&g, origin).to_le_bytes());
     }
     assert_eq!(digest, 0xf422_7dbb_b93b_46f8, "{digest:#018x}");
+}
+
+/// A world whose file has no `tint` table keeps its tint (notes/water/plan.md D12): the chunk floats
+/// of a legacy world, the Everdark and the Sky Realm over 49 map columns, pinned on main before the
+/// Drowned World's family tint.
+#[test]
+fn a_world_without_a_tint_table_keeps_its_tint() {
+    let level = ZoneLevel::new(12).unwrap();
+    let everdark = TierWorld::adventure2(crate::worlds::WorldKey::everdark(), level, 1_543_350_857);
+    let mut digest = FNV_START;
+    for g in [
+        ground(3, 77),
+        AdventureGround::new(everdark, template()).unwrap(),
+        AdventureGround::new(TierWorld::sky(0x5eed), template()).unwrap(),
+    ] {
+        for (i, j) in (-3..=3).flat_map(|i| (-3..=3).map(move |j| (i, j))) {
+            for k in 0..16 {
+                for value in g.tint().chunk_floats([i * 368, j * 432], k) {
+                    fold(&mut digest, &value.to_bits().to_le_bytes());
+                }
+            }
+        }
+    }
+    assert_eq!(digest, 0x7132_ce34_78b8_1b25, "{digest:#018x}");
 }
 
 /// A Drowned World zone grounds its odd-odd hexes on its shallow row (notes/water/plan.md D4c test

@@ -20703,10 +20703,14 @@ fn the_minion_readers_turn_the_dino_tamers_dino_buddies_and_the_tomb_raisers_pas
         ["abilities/NPC/summon/basic_attack_melee_taunt"]
     );
     let bite = prefab_key(turned.brain[0]);
-    assert!(swings.iter().any(|swing| swing.path == bite) && turned.own.is_empty());
+    assert!(swings.iter().any(|swing| swing.path == bite));
+    // Of the served mobs' own effects only the mana beeniebot's birth reads them (its prefab's
+    // first at-spawn entry): a mob served since the gem worlds (the Skylands' mana mobs).
+    assert_eq!(turned.own, ["npc/beeniebot_mana#0"]);
     // Nor does a mob trvd serves reach what they read: the roster's, the Titans' and what they
-    // bear, their brains' uses and the keys these fire; but the giantlands blastflower's spawns,
-    // whose draws they read too (a turret's moves, the spawner's to run).
+    // bear, their brains' uses and the keys these fire; but the mana mobs' mana spawns (the gem
+    // worlds' mana mobs) and the giantlands blastflower's spawns, whose draws they read too (a
+    // turret's moves, the spawner's to run).
     let tower = crate::tower::TowerData::builtin();
     let titans = tower.floors.iter().map(|floor| floor.titan.as_str());
     let borne = prefabs.reach_mob(titans.clone()).borne;
@@ -20726,9 +20730,11 @@ fn the_minion_readers_turn_the_dino_tamers_dino_buddies_and_the_tomb_raisers_pas
     let served: Vec<&str> = (reached.iter().filter(|p| read(p)))
         .map(|p| p.path.as_str())
         .collect();
+    let mana = ["water", "opal", "air", "fire"]
+        .map(|kind| format!("effects/mysticism/system/spawn_{kind}"));
     let blastflower = ["caterpillar_spawn_biggest", "beetle_spawn", "hellbug_spawn"]
         .map(|spawn| format!("abilities/npc/giantlands/blastflower_{spawn}"));
-    assert_eq!(served, blastflower, "{served:?}");
+    assert_eq!(served, [&mana[..], &blastflower[..]].concat(), "{served:?}");
     for dino in ["tank", "dps", "stun"] {
         let dino = format!("npc/summon/dinosaur_summon_{dino}");
         let creature = prefabs.get(&dino).expect("a dino");

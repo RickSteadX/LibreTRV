@@ -102,9 +102,9 @@ pub(crate) struct Sim {
     /// The mobs whose health their zone spawn's effects changed at their births, each with when
     /// it is told (`Sim::mob_born`).
     pub(crate) health_due: Vec<(Instant, EntityId)>,
-    /// The modded mobs whose health a hit took since the last tick, each with its striker
-    /// (`Sim::tick_affixes`).
-    pub(crate) affix_struck: Vec<(EntityId, EntityId)>,
+    /// The modded mobs a hit took from, or was dealt by, since the last tick, each with the
+    /// other and whether it dealt it (`Sim::tick_affixes`).
+    pub(crate) affix_struck: Vec<(EntityId, EntityId, bool)>,
     /// The piñatas broken, where they fell, whose loot waits for the registry's dice
     /// ([`crate::lootbox`]).
     pub(crate) broken_pinatas: Vec<(crate::lootbox::Pinata, [f32; 3])>,

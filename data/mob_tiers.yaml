@@ -53,10 +53,11 @@ roles:
   world_boss: {health_add: 2.8, damage: 0.85, source: "OBSERVED: a world boss, 2 births at 5 and 12 (goldens), 116 at 4 to 13 (aw)"}
   clone: {health_add: 1.0, damage: 1.25, source: "OBSERVED: a boss's clone (spawnclonemultiple), 3 births at 12"}
   elite: {health_add: 1.0, damage: 1.25, source: "OBSERVED: the shadow invasion's shadow_knight (FACT tag elite), 182 births at 0 to 13 (aw)"}
+  boss_minion: {health_add: 2.0, damage: 0.6, source: "OBSERVED: a large dungeon boss's adds (tags quest boss minion), pirate_cannoneer x2 at 3.0 / 0.6 (DW L12); the robot cannons' 2.75 / 0.6 = 0.75 + 2.0 fits"}
 
 # A prefab's factors, the first row that fits a mob's prefab (by its path, `*` any text, or by its behaviour host's
 # class, 0xDE f0); every other prefab's are 1 and 1. `untiered` takes the level 0 row whatever the world's level.
-# The robot cannons as quest minions (2.75 and 0.6, 2 births) fit no rule and are left out.
+# The robot cannons as quest minions (2.75 and 0.6, 2 births) are shooters of the `boss_minion` role.
 prefabs:
   - {prefab: "npc/affix_chicken_shadow", health: 1, damage: 1, source: "OBSERVED: an affix's summon at an ordinary mob's numbers, 10 births at 13 (aw)"}
   - {prefab: "npc/affix_fae_shadow_caster", health: 1, damage: 1, source: "OBSERVED: as the chicken, a shooter at 1, 1 birth at 13 (aw)"}
@@ -76,6 +77,7 @@ prefabs:
   - {prefab: "npc/outpost/*", untiered: true, source: "OBSERVED: born at the Novice values at every level"}
   - {prefab: "npc/noncombat/*", untiered: true, source: "OBSERVED: born at the Novice values at every level"}
   - {prefab: "npc/*merchant*", untiered: true, source: "OBSERVED: the merchants, born at the Novice values at every level"}
+  - {prefab: "npc/moray_*", health: 1, source: "OBSERVED: moray_mana_water, a shooterBasic at 1 (DW, water/mobs-bosses.md 9)"}
   - {host: shooterBasic, health: 0.75, source: "OBSERVED: 40 births of shooters and cannons at 0.75 at 0, 5 and 12 (goldens), about 150 at 4 to 13 (aw); WIKI: ranged about 0.75"}
 
 # A mob born at its own numbers whatever its world's level, in place of its tier's: the level its birth tells (0x56
@@ -98,102 +100,155 @@ fixed:
     source: "OBSERVED: the Radiant Ruins capture, 77 births of 51 giants alike in a level-4 world; their source UNKNOWN"
 
 
-# The boss modifications (WIKI "Boss Modifications": a boss has one at a time). A birth tagged `affixes` (spawn_layers.yaml's
-# `affixes`: world bosses, quest elites, and lair and dungeon mini bosses from that level) and not `noaffix` draws one by
-# `share` (ours: equal, as no file or exe table gives them; FACT component 0x140 "mob affixes" is the server's alone), the
-# same at its home at every waking (ours). Its parts are the FACT prefabs of abilities/NPC/affixes:
-# - tags: added to its birth's tags (0xD4 f1); health, speed, damage: its MaxHealth, MovementSpeed and stat 12 factors.
-# - held: effects it holds from its birth, told (0x102; OBSERVED world bosses born with an 0x102 affix effect).
-# - every: effects it puts on itself each `seconds` while it chases a target (the cadence ours).
+# The boss modifications (crate::mobs::affixes). A birth tagged `affixes` (spawn_layers.yaml's `affixes`: world bosses,
+# quest elites, and lair, dungeon and lesser bosses from that level) and neither it nor its prefab `noaffix` draws
+# distinct mods by `share` until their entries reach its level's `affixes.count` (OBSERVED gap-1-9 §1: 0 repeats in 206
+# bosses; the shares ours, equal, as no file or exe table gives them; FACT component 0x140 "mob affixes" is the
+# server's alone), never two mods `apart`, the same at its home at every waking (ours). Its parts are the FACT prefabs of
+# abilities/NPC/affixes:
+# - tags: added to its birth's tags (0xD4 f1); speed: its MovementSpeed factor; health_add, damage_add: what it adds to
+#   its role's health and stat 12 factors, times its level's row (OBSERVED water/mobs-bosses.md 6: mods add, they do
+#   not multiply; brute bat_gloomwing kq 2.8 / 0.85 to 4.8 / 1.0, agile 0.85 to 1.1 on 4 births and 1.2 to 1.45 on
+#   the L12 mushroom_boss; the Radiant Ruins giant's 209,999 - 184,999 = 2.0 x 12,500 fits).
+# - entries: its 0x102 f0 entries in the boss's spawn, each counting one (none counts one): an effect of prefab
+#   abilities/npc/affixes/affix with its trigger component `comp`, section 2 `s2`, and its 0x14C `particle` at `at` or a
+#   pulse's `tint` bytes (OBSERVED gap-1-9 §4, the 25 mods' form-A entries in DW conn 4 and 6).
+# - held: effects it holds from its birth, untold, their mods in its spawn.
+# - every: effects it puts on itself each `seconds` while it chases a target, the first a period after it took it
+#   (OBSERVED gap-1-9 §5: the entry's 0x13C s2 f0 period; the first cast one period plus a tick after the target).
 # - slots: abilities it takes in its free slots past its prefab's (FACT the addability_* effects name them), each used at
 #   its own cooldown (0x10E f3, 0x246 f4) while its target is within its 0x11E shape (FACT); OBSERVED affixed mini bosses
 #   drew 4 of 14 uses from such slots.
-# - struck: effects put on whoever's hit takes its health, cast by it (OBSERVED damage_shield on the player attacker).
+# - struck: what its `trigger` sets off: on a hit it takes, on its striker (a teleport there), on a hit it deals, on
+#   itself; at `chance`, `cooldown` seconds apart (OBSERVED the entry's 0x12C s2 f4 and f5, gap-1-9 §4; INFERRED their
+#   meaning and the events, f0 2 a hit taken, f1 2 an attack). Without a trigger, every hit it takes.
 # A part the engine does not run whole is skipped at its use (logged); a mod none of whose parts runs is not drawn.
 mods:
   - name: tank
     tags: [brute]
-    health: 1.135
+    health_add: 2.0
     speed: 0.5
-    damage: 1.115
+    damage_add: 0.15
     held: [abilities/npc/affixes/tags_brute]
-    source: "WIKI Tank (Bulky); FACT tags_brute; OBSERVED the Radiant Ruins brute giant: health 209999 over 184999, stat 8 34 over 68, stat 12 25.085 over 22.49 (INFERRED the same factors on every boss)"
+    entries:
+      - {comp: 0x13a, particle: pulse, tint: [0x00, 0xfa, 0x41, 0x2d]}
+      - {comp: 0x13a, particle: pulse, tint: [0x00, 0x0a, 0x00, 0xfa]}
+    apart: [speedy]      # OBSERVED gap-1-9 §1.4: 14 bosses held one of them, none both
+    source: "WIKI Tank (Bulky); FACT tags_brute; OBSERVED the DW's brutes (+2.0 health, +0.15 damage, stat 8 68 to 34; bat_gloomwing kq, bee_firefly wb) and the Radiant Ruins brute giant (209999 - 184999 = 2.0 x 12500); OBSERVED its 0x13a pair, gap-1-9 §4"
   - name: hard_hitter
+    share: 0             # OBSERVED 0 of 206 bosses (gap-1-9 §4; INFERRED out of the server's pool)
     tags: [berserk]
-    damage: 1.25
+    damage_add: 0.25
     held: [abilities/npc/affixes/knockback, abilities/npc/affixes/tags_berserk]
-    source: "WIKI Hard Hitter; FACT knockback, tags_berserk; the damage factor ours"
+    source: "WIKI Hard Hitter; FACT knockback, tags_berserk; the damage add ours"
   - name: speedy
     tags: [agile]
     speed: 1.5
-    damage: 1.19
+    damage_add: 0.25
     held: [abilities/npc/affixes/tags_agile]
-    source: "WIKI Speedy; FACT tags_agile; OBSERVED the Radiant Ruins agile giant: stat 8 102 over 68, stat 12 26.815 over 22.49 (INFERRED on every boss)"
+    entries:
+      - {comp: 0x13a, particle: pulse, tint: [0x00, 0x0a, 0x00, 0xfa]}
+      - {comp: 0x13a, particle: pulse, tint: [0x00, 0xfa, 0x41, 0x2d]}
+    source: "WIKI Speedy; FACT tags_agile; OBSERVED the DW's agiles (+0.25 damage, stat 8 68 to 102; 4 births and the L12 mushroom_boss) and the Radiant Ruins agile giant (26.815 - 22.49 = 0.25 x 17.3); OBSERVED its 0x13a pair, gap-1-9 §4"
   - name: ignite
     struck: [abilities/npc/affixes/damage_shield]
-    source: "WIKI Ignite!; FACT damage_shield, a damage over time; OBSERVED it on the player attacker 3 times (abilities-icemage.md 4.4)"
-  # Teleport and its reverse are two mods, a boss holding one (WIKI: "An alternate but visually identical version
-  # exists that teleports a player in front of the boss instead"), at half a share each (ours: one WIKI mod).
+    trigger: {dealt: false, cooldown: 0.1, chance: 1.0}
+    entries: [{comp: 0x12c, particle: particles/character_common_status_burning_01, at: vfx_head}]
+    source: "WIKI Ignite!; FACT damage_shield, a damage over time; OBSERVED it on the player attacker 3 times (abilities-icemage.md 4.4), its 0x12C s2 f0 2, f4 0.1, f5 1.0 (gap-1-9 §4)"
+  # Teleport and its reverse are two mods (OBSERVED gap-1-9 §4: 10 and 14 of 206 bosses, both on one).
   - name: teleport
-    share: 0.5
-    every: [{effect: abilities/npc/affixes/teleport, seconds: 8}]
-    source: "WIKI Teleport, 'periodically teleports directly in front of the attacker'; FACT teleport (kind 0x14A, the mover the boss: FACT FUN_1407a2f30)"
+    struck: [abilities/npc/affixes/teleport]
+    trigger: {dealt: false, cooldown: 4.0, chance: 0.25}
+    entries: [{comp: 0x12c, particle: particles/character_npc_affix_teleport_01, at: vfx_body}]
+    source: "WIKI Teleport, 'teleports directly in front of the attacker'; FACT teleport (kind 0x14A, the mover the boss: FACT FUN_1407a2f30); OBSERVED its 0x12C s2 f0 2, f4 4.0, f5 0.25 (gap-1-9 §4)"
   - name: teleport_summon
-    share: 0.5
-    every: [{effect: abilities/npc/affixes/teleport_summon, seconds: 8}]
-    source: "WIKI Teleport's alternate version, 'teleports a player in front of the boss'; FACT teleport_summon (kind 0x14A, s1 f7 swaps: the mover its target)"
+    struck: [abilities/npc/affixes/teleport_summon]
+    trigger: {dealt: false, cooldown: 7.0, chance: 0.15}
+    entries: [{comp: 0x12c, particle: particles/character_npc_affix_teleport_summon_ambient_01.pkfx, at: vfx_body}]
+    source: "WIKI Teleport's alternate version, 'teleports a player in front of the boss'; FACT teleport_summon (kind 0x14A, s1 f7 swaps: the mover its target); OBSERVED its 0x12C s2 f0 2, f4 7.0, f5 0.15 (gap-1-9 §4)"
   - name: toxic
-    every: [{effect: abilities/npc/affixes/stink_cloud, seconds: 8}]
-    source: "WIKI Toxic; FACT stink_cloud, its stink_cloud_area pulsing stink_cloud_damage each 0.5 s in 2.5"
+    struck: [abilities/npc/affixes/stink_cloud]
+    trigger: {dealt: true, cooldown: 6.0, chance: 0.33}
+    entries: [{comp: 0x12c, particle: particles/character_npc_affix_stinky_01, at: vfx_body}]
+    source: "WIKI Toxic; FACT stink_cloud, its stink_cloud_area pulsing stink_cloud_damage each 0.5 s in 2.5; OBSERVED its 0x12C s2 f1 2, f4 6.0, f5 0.33 (gap-1-9 §4)"
   - name: bees
-    every: [{effect: abilities/npc/affixes/spawn_bee, seconds: 12}]
-    source: "WIKI Bees!; FACT spawn_bee, two npc/affix_bee for 30 s"
+    every: [{effect: abilities/npc/affixes/spawn_bee, seconds: 4}]
+    entries: [{comp: 0x13c, particle: particles/character_npc_affix_bee_01.pkfx, at: vfx_top}]
+    source: "WIKI Bees!; FACT spawn_bee, two npc/affix_bee for 30 s; OBSERVED its 0x13C period 4 (gap-1-9 §4)"
   - name: mirror
     slots: [abilities/npc/affixes/spawn_clone]
-    source: "WIKI Mirror (Cloning); FACT addability_spawn_clone, spawn_clone (cooldown 5.5 s, reach 6), its clone tagged noaffix"
+    entries: [{comp: 0x236, particle: particles/character_npc_affix_mirrorImage_ambient_01.pkfx, at: vfx_top}]
+    source: "WIKI Mirror (Cloning); FACT addability_spawn_clone, spawn_clone (cooldown 5.5 s, reach 6), its clone tagged noaffix; OBSERVED its entry (gap-1-9 §4)"
+  - name: mirror_multiple
+    slots: [abilities/npc/affixes/spawn_clone_multiple]
+    entries: [{comp: 0x236, particle: particles/character_npc_affix_clone_01.pkfx, at: vfx_top}]
+    source: "OBSERVED 11 of 206 bosses, a mod beside Mirror (gap-1-9 §4); FACT addability_spawn_clone_multiple, spawn_clone_multiple (its effects unread: not run)"
   - name: gravity_well
     held: [abilities/npc/affixes/aura_gravity_well]
-    every: [{effect: abilities/npc/affixes/pylon_gravity, seconds: 15}]
-    source: "WIKI Gravity Well; FACT aura_gravity_well, pylon_gravity (their aura and pylon unread: not run)"
+    entries: [{comp: 0x108, particle: particles/character_npc_affix_gravityWell_01.pkfx, at: vfx_ground, s2: {1: 0.066667}}]
+    source: "WIKI Gravity Well; FACT aura_gravity_well (its aura unread: not run); OBSERVED its 0x108 entry with s2 f1 0.066667 (gap-1-9 §4)"
+  - name: gravity_pylon
+    every: [{effect: abilities/npc/affixes/pylon_gravity, seconds: 8}]
+    entries: [{comp: 0x13c, particle: particles/character_npc_affix_gravitypylon_ambient_01.pkfx, at: vfx_top}]
+    source: "OBSERVED 13 of 206 bosses, never with Gravity Well (gap-1-9 §4), its 0x13C period 8; FACT pylon_gravity (its pylon and aura unread: not run)"
   - name: vortex
-    held: [abilities/npc/affixes/magnet_attract]
-    source: "WIKI Vortex; FACT magnet_attract, a pulse pulling within 10"
+    every: [{effect: abilities/npc/affixes/magnet_attract, seconds: 7}]
+    entries: [{comp: 0x13c, particle: particles/character_npc_affix_vortex_ambient_01.pkfx, at: vfx_top}]
+    source: "WIKI Vortex; FACT magnet_attract, a pulse pulling within 10; OBSERVED its 0x13C period 7, magnet_attract added to the boss 7.07 s after its target (gap-1-9 §5)"
   - name: nova
     slots: [abilities/npc/affixes/nova]
-    source: "WIKI Nova; FACT addability_nova, nova (8 bullets in an arc, cooldown 5 s, reach 10)"
+    entries: [{comp: 0x236, particle: particles/character_npc_affix_nova_ambient_01.pkfx, at: vfx_head}]
+    source: "WIKI Nova; FACT addability_nova, nova (8 bullets in an arc, cooldown 5 s, reach 10); OBSERVED its entry (gap-1-9 §4)"
   - name: meteor
-    every: [{effect: abilities/npc/affixes/spawn_meteor, seconds: 6}]
-    source: "WIKI Meteor; FACT spawn_meteor, scattered 1 to 4 about it"
+    every: [{effect: abilities/npc/affixes/spawn_meteor, seconds: 4}]
+    entries: [{comp: 0x13c, particle: particles/character_npc_affix_meteor_ambient_01.pkfx, at: vfx_top}]
+    source: "WIKI Meteor; FACT spawn_meteor, scattered 1 to 4 about it; OBSERVED its 0x13C period 4, casts 4.012 s apart (gap-1-9 §5)"
   - name: spiders
-    every: [{effect: abilities/npc/affixes/spawn_spiders, seconds: 15}]
-    source: "WIKI Spiders!; FACT spawn_spiders, three npc/affix_spider_brown for 30 s"
+    every: [{effect: abilities/npc/affixes/spawn_spiders, seconds: 8}]
+    entries: [{comp: 0x13c, particle: particles/character_npc_affix_spiders_01.pkfx, at: vfx_body}]
+    source: "WIKI Spiders!; FACT spawn_spiders, three npc/affix_spider_brown for 30 s; OBSERVED its 0x13C period 8, 3 spiders a cast (gap-1-9 §5)"
   - name: mushroom_master
-    every: [{effect: abilities/npc/affixes/spawn_mushrooms, seconds: 10}]
-    source: "WIKI Mushroom Master; FACT spawn_mushrooms (its mushroom unread: not run)"
+    every: [{effect: abilities/npc/affixes/spawn_mushrooms, seconds: 8}]
+    entries: [{comp: 0x13c, particle: particles/character_npc_affix_mushrooms_ambient_01.pkfx, at: vfx_top}]
+    source: "WIKI Mushroom Master; FACT spawn_mushrooms (its mushroom unread: not run); OBSERVED its 0x13C period 8 (gap-1-9 §4)"
   - name: thorns
-    every: [{effect: abilities/npc/affixes/spikes_effect_spawn, seconds: 12}]
-    source: "WIKI Thorns; FACT spikes_effect_spawn: 4 s of returned damage (spikes_returndamage_effect)"
+    every: [{effect: abilities/npc/affixes/spikes_effect_spawn, seconds: 11}]
+    entries: [{comp: 0x13c, particle: particles/character_npc_affix_spikes_ambient_01.pkfx, at: vfx_ground}]
+    source: "WIKI Thorns; FACT spikes_effect_spawn: 4 s of returned damage (spikes_returndamage_effect); OBSERVED its 0x13C period 11 (gap-1-9 §4)"
   - name: laser
     slots: [abilities/npc/affixes/beam_magic]
-    source: "WIKI Laser; FACT addability_beam_magic, beam_magic (two beams, cooldown 6 s, reach 6)"
+    entries: [{comp: 0x236, particle: particles/character_npc_affix_beam_magic_ambient_01.pkfx, at: vfx_top}]
+    source: "WIKI Laser; FACT addability_beam_magic, beam_magic (two beams, cooldown 6 s, reach 6); OBSERVED its entry (gap-1-9 §4)"
   - name: turret
     slots: [abilities/npc/affixes/turret]
-    source: "WIKI Turret; FACT addability_turret, turret (cooldown 11 s, reach 10); its pirate and flamethrower turrets left (flamethrower_effect_spawn unread)"
+    entries: [{comp: 0x236, particle: particles/character_npc_affix_turret_ambient_01.pkfx, at: vfx_top}]
+    source: "WIKI Turret; FACT addability_turret, turret (cooldown 11 s, reach 10); OBSERVED its entry (gap-1-9 §4)"
+  - name: flamethrower_turret
+    slots: [abilities/npc/affixes/flamethrower]
+    entries: [{comp: 0x236, particle: particles/character_npc_affix_turret_flamethrower_ambient_01.pkfx, at: vfx_top}]
+    source: "OBSERVED the most common mod, 19 of 206 bosses (gap-1-9 §4); FACT addability_flamethrower, flamethrower (its kind 0x184 unread: not run)"
   - name: healing_totem
+    share: 0             # OBSERVED 0 of 206 bosses (gap-1-9 §4; INFERRED out of the server's pool)
     every: [{effect: abilities/npc/affixes/pylon_healing, seconds: 15}]
     source: "WIKI Healing Totem; FACT pylon_healing (its pylon unread: not run)"
   - name: ice_comet
-    every: [{effect: abilities/npc/affixes/spawn_icecomet, seconds: 6}]
-    source: "WIKI Ice Comet; FACT spawn_icecomet, scattered 0.75 to 4.5 about it"
+    every: [{effect: abilities/npc/affixes/spawn_icecomet, seconds: 2}]
+    entries: [{comp: 0x13c, particle: particles/character_npc_affix_meteor_ice_ambient_01.pkfx, at: vfx_top}]
+    source: "WIKI Ice Comet; FACT spawn_icecomet, scattered 0.75 to 4.5 about it; OBSERVED its 0x13C period 2, casts 2.02 s apart (gap-1-9 §5)"
   - name: shadow_chickens
     slots: [abilities/npc/affixes/spawn_shadowchickens]
-    source: "WIKI Shadow Chicken (trovesaurus Empowered Enemies); FACT addability_spawn_shadowchickens (five for 60 s, cooldown 5.5 s, reach 6)"
+    entries: [{comp: 0x236, particle: particles/character_npc_affix_shadowchick_01.pkfx, at: vfx_top}]
+    source: "WIKI Shadow Chicken (trovesaurus Empowered Enemies); FACT addability_spawn_shadowchickens (five for 60 s, cooldown 5.5 s, reach 6); OBSERVED its entry (gap-1-9 §4)"
   - name: shadow_caster
-    every: [{effect: abilities/npc/affixes/spawn_fae_shadow_caster, seconds: 20}]
-    source: "WIKI Shadow Knight (trovesaurus Empowered Enemies); FACT spawn_fae_shadow_caster, one npc/affix_fae_shadow_caster for 60 s"
+    every: [{effect: abilities/npc/affixes/spawn_fae_shadow_caster, seconds: 6.5}]
+    entries: [{comp: 0x13c, particle: particles/character_npc_affix_shadrone_01.pkfx, at: vfx_top}]
+    source: "WIKI Shadow Knight (trovesaurus Empowered Enemies); FACT spawn_fae_shadow_caster, one npc/affix_fae_shadow_caster for 60 s; OBSERVED its 0x13C period 6.5 (gap-1-9 §4)"
   - name: frozen_touch
     struck: [abilities/npc/affixes/frost_debuff_effect]
-    source: "WIKI Frozen Touch (trovesaurus Empowered Enemies); FACT frost_debuff_effect, 1 s slow; on the attacker as Ignite's (INFERRED)"
+    trigger: {dealt: false, cooldown: 0.1, chance: 0.2}
+    entries: [{comp: 0x12c, particle: particles/weapon_aura_bow_ice_01.pkfx, at: vfx_top}]
+    source: "WIKI Frozen Touch (trovesaurus Empowered Enemies); FACT frost_debuff_effect, 1 s slow; on the attacker as Ignite's (INFERRED); OBSERVED its 0x12C s2 f0 2, f4 0.1, f5 0.2 (gap-1-9 §4)"
   - name: saw_blade
-    every: [{effect: abilities/npc/affixes/spawn_sawblade, seconds: 12}]
-    source: "WIKI Saw Blade (trovesaurus Empowered Enemies); FACT spawn_sawblade (a ranked shooterBasic: not run)"
+    every: [{effect: abilities/npc/affixes/spawn_sawblade, seconds: 8}]
+    entries: [{comp: 0x13c, particle: particles/character_npc_affix_sawblade_ambient_01.pkfx, at: vfx_top}]
+    source: "WIKI Saw Blade (trovesaurus Empowered Enemies); FACT spawn_sawblade (a ranked shooterBasic: not run); OBSERVED its 0x13C period 8 (gap-1-9 §4)"

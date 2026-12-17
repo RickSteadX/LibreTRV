@@ -2,6 +2,11 @@
 //! zones and one slab filling each clump of the big island's hexes, over the void. Each zone's
 //! biome row says which, with its numbers ([`SkyLand`], data/biomes.yaml).
 //!
+//! An adventure2 file whose ground is the sky's (`ground.kind: sky`, the Cursed Skylands') has one
+//! ground per zone and per zone's alternate (`crate::zones::ZoneOf`; notes/sky/plan.md U1), each
+//! its biome's model in its own file (`Shape`: `slabs`, `isles_highlands`, `isles_undead`,
+//! `isles_radiant`), its start zones' grounds too.
+//!
 //! The official ground matches no noise of the exe's library (OBSERVED, the Radiant Ruins
 //! capture: island presence scores no better than chance for every node and scale tested), and
 //! no natural island repeats, so this model is statistical: its shapes are ours, its numbers the
@@ -24,15 +29,17 @@
 //! integer hash, with no trigonometry, so the ground is the same on every machine.
 
 use std::collections::HashMap;
+use std::ops::Range;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use libretrv_content::kiwi::Cell;
 
 use super::super::ore::{NodeKind, OreGround, OreLayer, OreTable, Place};
-use super::super::{BiomeGround, fractal, layers_around};
+use super::super::{AdventureGround, BiomeGround, fractal, ground_in, layers_around};
+use super::{isles_highlands, isles_radiant, isles_undead, slabs};
 use crate::columns::{FNV_START, fnv};
 use crate::worldgen::mix;
-use crate::worlds::{Biome, Recipe, SKY_LEVEL, ZoneLevel, ZoneRole};
+use crate::worlds::{Biome, Realm, Recipe, ZoneLevel, ZoneRole};
 use crate::zones::{Hex, ZoneLayout};
 
 /// What a Sky Realm biome's zones hold: islands or a slab (data/biomes.yaml, `sky`); the islands
@@ -137,14 +144,14 @@ pub struct Patches {
 
 /// The cells natural ground is made of: a biome's grass, dirt and stone.
 #[derive(Debug, Clone, Copy)]
-struct Cells {
-    grass: Cell,
-    dirt: Cell,
-    stone: Cell,
+pub(super) struct Cells {
+    pub(super) grass: Cell,
+    pub(super) dirt: Cell,
+    pub(super) stone: Cell,
 }
 
 impl Cells {
-    fn of(ground: &BiomeGround) -> Self {
+    pub(super) fn of(ground: &BiomeGround) -> Self {
         Self {
             grass: ground.surface,
             dirt: ground.soil,
@@ -153,13 +160,56 @@ impl Cells {
     }
 }
 
-/// What one zone of the recipe holds.
+/// What one ground of the recipe holds: a zone's, or a zone's alternate's.
 #[derive(Debug, Clone)]
-enum ZoneLand {
-    /// Nothing natural: the arrival's hex, or a biome without a sky row.
+pub(super) enum ZoneLand {
+    /// Nothing natural: the arrival's hex, a biome without a sky row, the Skylands' Abyss.
     Bare,
     Islands(Arc<Islands>, Cells),
     Slab(Arc<Slab>, Cells),
+    /// A Skylands ground's model, in its biome's cells.
+    Shaped(Arc<dyn Shape>, Cells),
+}
+
+/// A Skylands ground's model (notes/sky/plan.md U5 to U7), each in its own file: the natural
+/// cells of every block column of its ground.
+pub(super) trait Shape: std::fmt::Debug + Send + Sync {
+    /// The natural cells of the block column `(x, z)` of `land`'s ground `ground`, not air,
+    /// rising.
+    fn column(&self, land: &Land, ground: usize, x: i32, z: i32) -> Vec<(i32, Cell)>;
+
+    /// Whether a pond plate covers the block column `(x, z)`: its top is the plate's, and no
+    /// ore, tree, rock or lot stands on it (OBSERVED, notes/sky/gen-highlands_lakes.md §7).
+    fn plated(&self, _land: &Land, _ground: usize, _x: i32, _z: i32) -> bool {
+        false
+    }
+}
+
+/// What a Skylands ground's model is made from: its biome and its file's `ground` block (its
+/// `fields`, `ramps` and `rows`).
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Spec<'a> {
+    /// The ground's biome.
+    pub(super) biome: Biome,
+    /// The file's `ground` block.
+    pub(super) ground: &'a serde_norway::Value,
+}
+
+/// The ground dispatch of an adventure2 file whose ground is the sky's (module docs): each ground
+/// of the Skylands its own file's model, one arm a line; the Abyss bare.
+fn skylands(spec: Spec<'_>) -> ZoneLand {
+    let shape = match spec.biome {
+        Biome::IslandsHighlandsBig => slabs::highland(spec),
+        Biome::IslandsUndeadBig => slabs::undead(spec),
+        Biome::RadiantBigIsland => slabs::radiant_home(spec),
+        Biome::IslandsHighlands => isles_highlands::highlands(spec),
+        Biome::IslandsLakes => isles_highlands::lakes(spec),
+        Biome::IslandsUndead => isles_undead::undead(spec),
+        Biome::IslandsUndeadSmall => isles_undead::small(spec),
+        Biome::RadiantIslands => isles_radiant::radiant(spec),
+        _ => return ZoneLand::Bare,
+    };
+    ZoneLand::Shaped(shape, Cells::of(&spec.biome.row().ground))
 }
 
 /// One island (module docs).
@@ -215,39 +265,67 @@ const MEMO: usize = 4_096;
 pub struct Land {
     layout: ZoneLayout,
     recipe: Recipe,
-    zones: Vec<ZoneLand>,
-    /// Per zone index, the ore layers it lists; none for a bare zone.
+    /// Per ground index (its zone's index, a zone's alternates after the zones), what it holds.
+    grounds: Vec<ZoneLand>,
+    /// Per ground index, its zone's index and its biome.
+    hosts: Vec<(usize, Biome)>,
+    /// Per zone index, its f21 and its alternates' ground indices
+    /// (`crate::adventure::AdventureGround`'s).
+    alternates: Vec<(i32, Range<usize>)>,
+    /// Per zone index, the ore layers it lists; none for a zone whose own ground is bare.
     ore: Vec<Vec<&'static OreLayer>>,
     seed: u64,
-    /// A digest of its zones' numbers, for the profile id.
+    /// A digest of its grounds' numbers, for the profile id.
     digest: u64,
-    /// The zone of every hex worked out so far.
+    /// The ground of every hex worked out so far.
     hex_zones: Mutex<HashMap<Hex, Option<usize>>>,
-    /// The islands centred in each square worked out so far, by zone and square.
+    /// The islands centred in each square worked out so far, by ground and square.
     squares: Mutex<HashMap<(usize, i32, i32), Islanded>>,
 }
 
 impl Land {
-    /// The natural ground of `recipe`'s zones laid out by `layout`, its noise seeded by `seed`.
+    /// The natural ground of `recipe`'s zones laid out by `layout`, its noise seeded by `seed`:
+    /// the Sky Realm's by its zones' biome rows, but its arrival's; an adventure2 file's whose
+    /// ground is the sky's by the dispatch, one per zone and alternate, its starts' too.
     #[must_use]
     pub fn new(recipe: &Recipe, layout: ZoneLayout, seed: u64) -> Self {
-        let zones = recipe
-            .zones
-            .iter()
-            .map(|zone| {
-                let row = zone.biome.row();
-                let cells = Cells::of(&row.ground);
-                let land = row.sky.as_ref().filter(|_| zone.role != ZoneRole::Start);
-                match land.map(|land| (&land.islands, &land.slab)) {
-                    Some((Some(islands), _)) => ZoneLand::Islands(Arc::new(islands.clone()), cells),
-                    Some((None, Some(slab))) => ZoneLand::Slab(Arc::new(slab.clone()), cells),
-                    _ => ZoneLand::Bare,
+        let file = match recipe.realm {
+            Realm::Adventure2(key) if key.file().sky_ground() => Some(key.file()),
+            _ => None,
+        };
+        let (alternate_zones, alternates) = AdventureGround::grounds_of(recipe);
+        let hosts: Vec<(usize, Biome)> = (recipe.zones.iter().enumerate())
+            .map(|(host, zone)| (host, zone.biome))
+            .chain(
+                alternate_zones
+                    .iter()
+                    .map(|(host, zone)| (*host, zone.biome)),
+            )
+            .collect();
+        let grounds = (hosts.iter())
+            .map(|&(host, biome)| match file {
+                Some(file) => skylands(Spec {
+                    biome,
+                    ground: &file.ground,
+                }),
+                None => {
+                    let row = biome.row();
+                    let cells = Cells::of(&row.ground);
+                    let start = recipe.zones[host].role == ZoneRole::Start;
+                    let land = row.sky.as_ref().filter(|_| !start);
+                    match land.map(|land| (&land.islands, &land.slab)) {
+                        Some((Some(islands), _)) => {
+                            ZoneLand::Islands(Arc::new(islands.clone()), cells)
+                        }
+                        Some((None, Some(slab))) => ZoneLand::Slab(Arc::new(slab.clone()), cells),
+                        _ => ZoneLand::Bare,
+                    }
                 }
             })
             .collect::<Vec<_>>();
         let mut digest = FNV_START;
-        fnv(&mut digest, format!("{zones:?}").as_bytes());
-        let ore = (recipe.zones.iter().zip(&zones))
+        fnv(&mut digest, format!("{grounds:?}").as_bytes());
+        let ore = (recipe.zones.iter().zip(&grounds))
             .map(|(zone, land)| match land {
                 ZoneLand::Bare => Vec::new(),
                 _ => OreTable::builtin().of_zone(zone),
@@ -256,7 +334,9 @@ impl Land {
         Self {
             layout,
             recipe: recipe.clone(),
-            zones,
+            grounds,
+            hosts,
+            alternates,
             ore,
             seed: mix(seed ^ 0x5C7_1A4D),
             digest,
@@ -277,23 +357,40 @@ impl Land {
         self.seed
     }
 
-    /// The zone of `hex`.
-    fn zone_of(&self, hex: Hex) -> Option<usize> {
+    /// Its layout: the hexes, their zones and their warped outlines.
+    pub(super) fn layout(&self) -> &ZoneLayout {
+        &self.layout
+    }
+
+    /// The ground of `hex`: its zone's, or the zone's alternate's ([`crate::zones::ZoneOf`]).
+    pub(super) fn ground_of(&self, hex: Hex) -> Option<usize> {
         let lock = || {
             self.hex_zones
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
         };
-        if let Some(&zone) = lock().get(&hex) {
-            return zone;
+        if let Some(&ground) = lock().get(&hex) {
+            return ground;
         }
-        let zone = self.layout.zone_of(hex);
-        let mut zones = lock();
-        if zones.len() >= MEMO {
-            zones.clear();
+        let ground = ground_in(&self.layout, &self.alternates, hex);
+        let mut grounds = lock();
+        if grounds.len() >= MEMO {
+            grounds.clear();
         }
-        zones.insert(hex, zone);
-        zone
+        grounds.insert(hex, ground);
+        ground
+    }
+
+    /// The zone of `hex`.
+    fn zone_of(&self, hex: Hex) -> Option<usize> {
+        self.ground_of(hex).map(|ground| self.hosts[ground].0)
+    }
+
+    /// The ground of the block column `(x, z)` (its zone's index, a zone's alternates after the
+    /// zones), its borders warped as the client's ([`ZoneLayout::column_hex`]).
+    #[must_use]
+    pub fn ground_at(&self, x: i32, z: i32) -> Option<usize> {
+        self.ground_of(self.layout.column_hex(x, z))
     }
 
     /// The zone of the block column `(x, z)`, its borders warped as the client's
@@ -303,63 +400,104 @@ impl Land {
         self.zone_of(self.layout.column_hex(x, z))
     }
 
-    /// The biome of the zone of the block column `(x, z)`, if it holds natural ground.
+    /// The biome of the ground of the block column `(x, z)`, if it holds natural ground.
     #[must_use]
     pub fn biome_at(&self, x: i32, z: i32) -> Option<Biome> {
-        let zone = self.zone_at(x, z)?;
-        (!matches!(self.zones[zone], ZoneLand::Bare)).then(|| self.recipe.zones[zone].biome)
+        let ground = self.ground_at(x, z)?;
+        (!matches!(self.grounds[ground], ZoneLand::Bare)).then(|| self.hosts[ground].1)
+    }
+
+    /// The cells of the ground `ground`: its biome's.
+    pub(super) fn cells(&self, ground: usize) -> Cells {
+        Cells::of(&self.hosts[ground].1.row().ground)
     }
 
     /// The top natural cell of the block column `(x, z)`, its `y` and whether it is its biome's
     /// grass or dirt, as a seed of surface ore needs.
     #[must_use]
     pub fn natural_top(&self, x: i32, z: i32) -> Option<(i32, bool)> {
-        let zone = self.zone_at(x, z)?;
-        let cells = match &self.zones[zone] {
+        let ground = self.ground_at(x, z)?;
+        let cells = match &self.grounds[ground] {
             ZoneLand::Bare => return None,
-            ZoneLand::Islands(_, cells) | ZoneLand::Slab(_, cells) => *cells,
+            ZoneLand::Islands(_, cells) | ZoneLand::Slab(_, cells) | ZoneLand::Shaped(_, cells) => {
+                *cells
+            }
         };
         let &(y, top) = self.column(x, z).last()?;
         Some((y, top == cells.grass || top == cells.dirt))
     }
 
-    /// The natural cells of the block column `(x, z)` that are not air, rising.
+    /// Whether a pond plate covers the block column `(x, z)`: no ore, tree, rock or lot stands
+    /// on its top (OBSERVED, notes/sky/gen-highlands_lakes.md §7).
     #[must_use]
-    pub fn column(&self, x: i32, z: i32) -> Vec<(i32, Cell)> {
-        let Some(zone) = self.zone_at(x, z) else {
-            return Vec::new();
-        };
-        match &self.zones[zone] {
-            ZoneLand::Bare => Vec::new(),
-            ZoneLand::Slab(slab, cells) => {
-                let piece = self.slab_piece(slab, zone, x, z);
-                (piece.bottom..=piece.top)
-                    .map(|y| (y, piece.cell(y, cells)))
-                    .collect()
-            }
-            ZoneLand::Islands(islands, cells) => {
-                let mut pieces: Vec<Piece> = self
-                    .islands_near(zone, islands, x, z)
-                    .iter()
-                    .filter_map(|island| island_piece(islands, island, self.seed, x, z))
-                    .collect();
-                // Where two meet, the higher top's cells.
-                pieces.sort_unstable_by_key(|piece| std::cmp::Reverse(piece.top));
-                let mut out: Vec<(i32, Cell)> = Vec::new();
-                for piece in pieces {
-                    let below = out.last().map_or(i32::MAX, |&(y, _)| y);
-                    for y in (piece.bottom..=piece.top.min(below - 1)).rev() {
-                        out.push((y, piece.cell(y, cells)));
-                    }
-                }
-                out.reverse();
-                out
-            }
+    pub fn plated(&self, x: i32, z: i32) -> bool {
+        match self
+            .ground_at(x, z)
+            .map(|ground| (ground, &self.grounds[ground]))
+        {
+            Some((ground, ZoneLand::Shaped(shape, _))) => shape.plated(self, ground, x, z),
+            _ => false,
         }
     }
 
-    /// The islands of `zone` whose outline may reach the block column `(x, z)`.
-    fn islands_near(&self, zone: usize, islands: &Islands, x: i32, z: i32) -> Vec<Island> {
+    /// The natural cells of the block column `(x, z)` that are not air, rising.
+    #[must_use]
+    pub fn column(&self, x: i32, z: i32) -> Vec<(i32, Cell)> {
+        let Some(ground) = self.ground_at(x, z) else {
+            return Vec::new();
+        };
+        match &self.grounds[ground] {
+            ZoneLand::Bare => Vec::new(),
+            ZoneLand::Slab(slab, cells) => self.slab_column(slab, cells, ground, x, z),
+            ZoneLand::Islands(islands, cells) => self.islands_column(islands, cells, ground, x, z),
+            ZoneLand::Shaped(shape, _) => shape.column(self, ground, x, z),
+        }
+    }
+
+    /// The cells of `slab` of the ground `ground`, in `cells`, at the block column `(x, z)`.
+    pub(super) fn slab_column(
+        &self,
+        slab: &Slab,
+        cells: &Cells,
+        ground: usize,
+        x: i32,
+        z: i32,
+    ) -> Vec<(i32, Cell)> {
+        let piece = self.slab_piece(slab, ground, x, z);
+        (piece.bottom..=piece.top)
+            .map(|y| (y, piece.cell(y, cells)))
+            .collect()
+    }
+
+    /// The cells of the islands `islands` of the ground `ground`, in `cells`, at the block column
+    /// `(x, z)`: where two meet, the higher top's.
+    pub(super) fn islands_column(
+        &self,
+        islands: &Islands,
+        cells: &Cells,
+        ground: usize,
+        x: i32,
+        z: i32,
+    ) -> Vec<(i32, Cell)> {
+        let mut pieces: Vec<Piece> = self
+            .islands_near(ground, islands, x, z)
+            .iter()
+            .filter_map(|island| island_piece(islands, island, self.seed, x, z))
+            .collect();
+        pieces.sort_unstable_by_key(|piece| std::cmp::Reverse(piece.top));
+        let mut out: Vec<(i32, Cell)> = Vec::new();
+        for piece in pieces {
+            let below = out.last().map_or(i32::MAX, |&(y, _)| y);
+            for y in (piece.bottom..=piece.top.min(below - 1)).rev() {
+                out.push((y, piece.cell(y, cells)));
+            }
+        }
+        out.reverse();
+        out
+    }
+
+    /// The islands of `ground` whose outline may reach the block column `(x, z)`.
+    fn islands_near(&self, ground: usize, islands: &Islands, x: i32, z: i32) -> Vec<Island> {
         let grid = islands.grid.max(1);
         let reach = farthest(islands).ceil() as i32;
         let square = |v: i32| v.div_euclid(grid);
@@ -367,7 +505,7 @@ impl Land {
         let mut near = Vec::new();
         for gx in square(x - reach)..=square(x + reach) {
             for gz in square(z - reach)..=square(z + reach) {
-                for island in self.square(zone, islands, gx, gz).iter() {
+                for island in self.square(ground, islands, gx, gz).iter() {
                     let (dx, dz) = (px - island.centre[0], pz - island.centre[1]);
                     if dx * dx + dz * dz <= island.reach * island.reach {
                         near.push(island.clone());
@@ -378,13 +516,13 @@ impl Land {
         near
     }
 
-    /// The islands of `zone` centred in the square `(gx, gz)`.
-    fn square(&self, zone: usize, islands: &Islands, gx: i32, gz: i32) -> Islanded {
+    /// The islands of `ground` centred in the square `(gx, gz)`.
+    fn square(&self, ground: usize, islands: &Islands, gx: i32, gz: i32) -> Islanded {
         let lock = || self.squares.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some(found) = lock().get(&(zone, gx, gz)) {
+        if let Some(found) = lock().get(&(ground, gx, gz)) {
             return Arc::clone(found);
         }
-        let salt = mix(self.seed ^ mix(zone as u64 ^ 0x15_1A4D));
+        let salt = mix(self.seed ^ mix(ground as u64 ^ 0x15_1A4D));
         let candidates = |gx: i32, gz: i32| candidates(islands, salt, gx, gz);
         let mut around = Vec::new();
         for ax in gx - 1..=gx + 1 {
@@ -404,34 +542,34 @@ impl Land {
             .filter(|c| {
                 // Whole blocks of a world's width: the conversions are exact.
                 let at = c.at.map(|v| v.floor() as i32);
-                self.zone_at(at[0], at[1]) == Some(zone)
+                self.ground_at(at[0], at[1]) == Some(ground)
             })
-            .map(|c| island(islands, zone, c))
+            .map(|c| island(islands, ground, c))
             .collect();
         let mut squares = lock();
         if squares.len() >= MEMO {
             squares.clear();
         }
-        squares.insert((zone, gx, gz), Arc::clone(&kept));
+        squares.insert((ground, gx, gz), Arc::clone(&kept));
         kept
     }
 
-    /// How far inside its zone the block column `(x, z)` lies, in blocks: its centre moved back by
-    /// the borders' warp there, then its distance to the nearest straight border with a cell of
-    /// another zone.
+    /// How far inside its ground the block column `(x, z)` lies, in blocks: its test point moved
+    /// back by the borders' warp there, then its distance to the nearest straight border with a
+    /// cell of another ground (an alternate's hex its own ground).
     #[must_use]
     pub fn inside_at(&self, x: i32, z: i32) -> f64 {
-        self.zone_at(x, z)
-            .map_or(0.0, |zone| self.inside(zone, x, z))
+        self.ground_at(x, z)
+            .map_or(0.0, |ground| self.inside(ground, x, z))
     }
 
-    /// The slab's piece of `zone` at the block column `(x, z)`.
-    fn slab_piece(&self, slab: &Slab, zone: usize, x: i32, z: i32) -> Piece {
-        let seed = mix(self.seed ^ mix(zone as u64 ^ 0x51AB));
+    /// The slab's piece of `ground` at the block column `(x, z)`.
+    fn slab_piece(&self, slab: &Slab, ground: usize, x: i32, z: i32) -> Piece {
+        let seed = mix(self.seed ^ mix(ground as u64 ^ 0x51AB));
         let noise = |salt: u64, wave: f64| fractal(mix(seed ^ salt), x, z, wave);
         // Small and whole after the rounding: the conversions are exact.
         let top = (slab.top + slab.relief[0] * noise(1, slab.relief[1])).round() as i32;
-        let inside = self.inside(zone, x, z);
+        let inside = self.inside(ground, x, z);
         let bowl =
             (slab.edge + inside.min(slab.steep) + slab.slope * (inside - slab.steep).max(0.0))
                 .min(slab.deepest);
@@ -453,16 +591,16 @@ impl Land {
         }
     }
 
-    /// How far inside its zone the block column `(x, z)` lies, in blocks: its test point
+    /// How far inside `ground` the block column `(x, z)` lies, in blocks: its test point
     /// ([`ZoneLayout::column_point`]) moved back by the borders' warp there, then its distance to
     /// the nearest straight bisector between its cell's site and the site of a cell of another
-    /// zone. 0 where the two disagree.
-    fn inside(&self, zone: usize, x: i32, z: i32) -> f64 {
+    /// ground. 0 where the two disagree.
+    fn inside(&self, ground: usize, x: i32, z: i32) -> f64 {
         let [cx, cz] = self.layout.column_point(x, z);
         let [wx, wz] = crate::zones::warp(cx, cz);
         let (qx, qz) = (cx - (wx - cx), cz - (wz - cz));
         let hex = self.layout.cell_at(qx, qz);
-        if self.zone_of(hex) != Some(zone) {
+        if self.ground_of(hex) != Some(ground) {
             return 0.0;
         }
         let [sx, sz] = self.layout.site(hex).map(f64::from);
@@ -472,7 +610,7 @@ impl Land {
         hex.ring(1)
             .into_iter()
             .chain(hex.ring(2))
-            .filter(|&other| self.zone_of(other) != Some(zone))
+            .filter(|&other| self.ground_of(other) != Some(ground))
             .map(|other| {
                 let [ox, oz] = self.layout.site(other).map(f64::from);
                 let theirs = squared(px - ox, pz - oz);
@@ -486,7 +624,7 @@ impl Land {
 
 impl OreGround for Land {
     fn tier(&self) -> ZoneLevel {
-        SKY_LEVEL
+        self.recipe.tier
     }
 
     fn lists(&self, layer: &OreLayer, x: i32, z: i32) -> bool {
@@ -506,7 +644,26 @@ impl OreGround for Land {
             return None;
         }
         let (y, natural) = self.natural_top(x, z)?;
-        natural.then_some(y)
+        (natural && !self.plated(x, z)).then_some(y)
+    }
+
+    /// The share of its file's `ore` row of the column's ground's biome and `layer`, 1 without
+    /// one: the Skylands' (data/adventure2/skylands.yaml `ore`).
+    fn rate_scale(&self, layer: &OreLayer, x: i32, z: i32) -> f64 {
+        let own = super::super::ore::GroundOre::of(&self.recipe).zip(self.biome_at(x, z));
+        own.and_then(|(own, biome)| own.row(biome, layer))
+            .map_or(1.0, |row| row.scale)
+    }
+
+    fn most_rate_scale(&self) -> f64 {
+        let own = super::super::ore::GroundOre::of(&self.recipe);
+        own.map_or(1.0, super::super::ore::GroundOre::most)
+    }
+
+    fn extra_mix(&self, layer: &OreLayer, x: i32, z: i32) -> &[super::super::ore::MixIn] {
+        let own = super::super::ore::GroundOre::of(&self.recipe).zip(self.biome_at(x, z));
+        own.and_then(|(own, biome)| own.row(biome, layer))
+            .map_or(&[], |row| &row.mix_add)
     }
 }
 

@@ -558,13 +558,14 @@ pub struct WorldConfig {
     #[serde(default = "default_on")]
     pub everdark: bool,
     /// Whether the atlas's Drowned World items (levels 6 to 15) and its placed portals lead into
-    /// the Drowned World (data/adventure2/drowned.yaml): off, the default, until its ground is
-    /// built; off, their joins are refused.
-    #[serde(default)]
+    /// the Drowned World (data/adventure2/drowned.yaml): on, the default; off, their joins are
+    /// refused. Its structures, pads and kits come from `dungeons` and `dungeon_archive`.
+    #[serde(default = "default_on")]
     pub drowned: bool,
     /// Whether the atlas's Cursed Skylands items (levels 8 to 15) and its placed portals lead into
-    /// the Cursed Skylands (data/adventure2/skylands.yaml, once built in): off, the default.
-    #[serde(default)]
+    /// the Cursed Skylands (data/adventure2/skylands.yaml): on, the default; off, their joins are
+    /// refused. Its Larges come from `dungeons`, its lairs and start pads from `dungeon_archive`.
+    #[serde(default = "default_on")]
     pub skylands: bool,
     /// What a hit that takes a player to 0 does ([`libretrv_world::combat`]): `experimental`, the
     /// default, kills it and its client respawns it at the world's spawn; `off` knocks it out.
@@ -2210,6 +2211,10 @@ world:
         assert!(!config.world.map_stream, "no map streaming");
         assert_eq!(config.world.map_stream_radius, 192);
         assert_eq!(config.world.map_columns, None, "no captured columns");
+        assert!(
+            config.world.everdark && config.world.drowned && config.world.skylands,
+            "the gem worlds served"
+        );
     }
 
     #[test]

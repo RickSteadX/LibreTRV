@@ -57,6 +57,10 @@ pub enum RejectReason {
     /// A club's world whose garden holds its most planted cells (crate::club_garden).
     #[error("the club's garden holds the most plants it may")]
     GardenFull,
+    /// A zone of an adventure world whose file makes it unmodifiable (the Drowned World's Sea
+    /// of Regret, [`crate::AdventureGround::unmodifiable`]).
+    #[error("the zone may not be changed")]
+    Unmodifiable,
 }
 
 /// A refused block edit or object placement or removal. It carries the block the position really

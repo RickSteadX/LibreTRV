@@ -32,17 +32,20 @@
 //! neighbouring chunks share (OBSERVED: 99.6 % of the sideways pairs of the hub capture); generated
 //! corners take the plaza's values or their `1/d^4` mean (OBSERVED in the hub capture: 0.02 to 0.03
 //! per corner sideways, up to 0.24 between two heights), blended into the row's noise over its
-//! ramp when it has one.
+//! ramp when it has one. A world whose file has a `tint` table (the Drowned World's) takes each
+//! corner from its ground family's noise instead (`FamilyTable`).
 
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt;
-use std::ops::RangeInclusive;
+use std::ops::{Range, RangeInclusive};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use libretrv_content::kiwi::Cell;
+use serde::Deserialize;
 
 use crate::adventure::decorations::Decorations;
+use crate::adventure::{Simplex, clamp01, ground_in, to_segment};
 use crate::columns::{
     AIR_CELL, COLUMN_EDGE, COLUMN_HEIGHT, ColumnData, FNV_START, KiwiShell, SKY_LIGHT, SOLID_LIGHT,
     ShellTemplate, column_origin, fnv, is_protected_cell,
@@ -52,6 +55,7 @@ use crate::error::WorldError;
 use crate::hub_ground::{
     GROWTH_GRID, HubGround, HubGrowth, HubLot, HubPlaced, Relief, SoilRule, TintNoise, lots,
 };
+use crate::zones::{Hex, ZoneLayout};
 
 /// The generator's version, in the terrain's profile id (`beyond=gen/2`): a change to the
 /// algorithm bumps it, since stored edits sit on the ground it makes (2: data/hub_ground.yaml's
@@ -1344,6 +1348,8 @@ pub struct TintField {
     known: Vec<BTreeMap<(i64, i64), [f32; 2]>>,
     /// The row's noise the corners away from the plaza take ([`crate::hub_ground`]).
     noise: Option<TintNoise>,
+    /// A world's tint per ground family, which every corner takes where given.
+    families: Option<Arc<FamilyTint>>,
 }
 
 impl fmt::Debug for TintField {
@@ -1355,6 +1361,7 @@ impl fmt::Debug for TintField {
                 &self.known.iter().map(BTreeMap::len).sum::<usize>(),
             )
             .field("noise", &self.noise.is_some())
+            .field("families", &self.families.is_some())
             .finish()
     }
 }
@@ -1381,13 +1388,46 @@ impl TintField {
                 }
             }
         }
-        Self { known, noise: None }
+        Self {
+            known,
+            noise: None,
+            families: None,
+        }
     }
 
     /// A field of 0.5 at every corner, both values: the tint of generated ground without a plaza
     /// (ours), the same at every chunk so that no seam shows.
     pub fn flat() -> Self {
         Self::from_columns(&HashMap::new())
+    }
+
+    /// The tint of a world laid out by `layout` whose file has the table `table`: each corner its
+    /// ground family's ([`FamilyTable`]), `alternates` its zones' f21 and alternates' ground
+    /// indices ([`ground_in`]), `grounds` each ground's path's last part; a ground no family lists
+    /// keeps 0.5.
+    pub(crate) fn by_family(
+        table: &'static FamilyTable,
+        layout: ZoneLayout,
+        alternates: Vec<(i32, Range<usize>)>,
+        grounds: &[Option<&str>],
+    ) -> Self {
+        let family_of = |name: &str| {
+            (table.families.values()).position(|family| family.grounds.iter().any(|g| g == name))
+        };
+        let families = FamilyTint {
+            table,
+            layout,
+            alternates,
+            of_ground: grounds
+                .iter()
+                .map(|name| name.and_then(family_of))
+                .collect(),
+            mixes: Mutex::default(),
+        };
+        Self {
+            families: Some(Arc::new(families)),
+            ..Self::flat()
+        }
     }
 
     /// The lattice corner `(x, z)` of the column at `origin`.
@@ -1409,8 +1449,12 @@ impl TintField {
     /// The two values at the corner `(x, y, z)`: the plaza's when it has the corner, else the
     /// mean of the plaza's at height `y` weighted by `1/d^4`, `d` the distance in corners (module
     /// docs), blended into the row's noise over its ramp from the nearest when it has one; 0.5
-    /// each at a height the plaza has no corner at, or the noise.
+    /// each at a height the plaza has no corner at, or the noise. A world's with a `tint` table,
+    /// its ground family's.
     pub fn at(&self, x: i64, y: usize, z: i64) -> [f32; 2] {
+        if let Some(families) = &self.families {
+            return families.at(x, y, z);
+        }
         let noise = self.noise.map(|noise| (noise, noise.at(x, y, z)));
         let Some(layer) = self.known.get(y).filter(|layer| !layer.is_empty()) else {
             // Values in 0 to 1: the conversions keep them so.
@@ -1454,6 +1498,217 @@ impl TintField {
             floats[8 + corner] = second;
         }
         floats
+    }
+}
+
+/// A world file's chunk tint per ground family (`tint`; notes/water/plan.md D12): a corner's two
+/// fields, each `lo + (hi − lo)·u` with `u = clamp01((S + 1)/2)` of the exe's 3D simplex node at
+/// one octave ([`Simplex::eval3`]) of `(c + offset)·(1/scale)` per axis, `f32` at each step as
+/// the client's default `Biome` computes it (FACT, worldgen-probe/exe-noise.md section 5.2).
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct FamilyTable {
+    /// The noises by name: per field, A and B, each axis' offset and scale.
+    noises: BTreeMap<String, FamilyNoise>,
+    /// The families by name.
+    families: BTreeMap<String, FamilyRow>,
+    /// Within half this of another family's warped cell, a corner is `w` of its own family's
+    /// values and `1 − w` of the other's, `w = clamp01(0.5 + s/blend)`, `s` its distance to that
+    /// cell.
+    blend: f32,
+    #[serde(default, rename = "src")]
+    _src: Option<String>,
+}
+
+/// A [`FamilyTable`] noise: per field, each axis' `[offset, scale]`.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FamilyNoise {
+    a: [[f32; 2]; 3],
+    b: [[f32; 2]; 3],
+}
+
+/// A [`FamilyTable`] family.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FamilyRow {
+    /// Its noise's name.
+    noise: String,
+    /// The grounds it holds, by their paths' last parts.
+    grounds: Vec<String>,
+    /// `[y, A lo, A hi, B lo, B hi]`, each from its corner `y` up to the next's.
+    rows: Vec<[f32; 5]>,
+}
+
+impl FamilyTable {
+    /// Whether it reads: each family's noise named, its rows from `y` 0 up; the blend above 0.
+    ///
+    /// # Errors
+    ///
+    /// What does not.
+    pub(crate) fn check(&self) -> Result<(), String> {
+        if self.blend.is_nan() || self.blend <= 0.0 {
+            return Err("tint: blend not above 0".to_owned());
+        }
+        for (name, family) in &self.families {
+            if !self.noises.contains_key(&family.noise) {
+                return Err(format!("tint: {name}: no noise {}", family.noise));
+            }
+            let ys: Vec<f32> = family.rows.iter().map(|row| row[0]).collect();
+            if ys.first() != Some(&0.0) || ys.windows(2).any(|w| w[0] >= w[1]) {
+                return Err(format!("tint: {name}: rows not from y 0 up"));
+            }
+        }
+        Ok(())
+    }
+
+    /// The weight of a corner's own family at `s` blocks from another family's warped cell.
+    fn weight(&self, s: f64) -> f32 {
+        // Within the half width: the conversion keeps the weight's 0.5 to 1.
+        clamp01(0.5 + (s / f64::from(self.blend)) as f32)
+    }
+
+    /// The two values of `family` at the corner `p` in blocks, the wire's order: B, then A.
+    fn values(&self, family: usize, p: [f32; 3]) -> [f32; 2] {
+        let row = self.families.values().nth(family);
+        let noise = row.and_then(|row| self.noises.get(&row.noise));
+        let at = row.and_then(|row| {
+            (row.rows.iter().rev())
+                .find(|values| values[0] <= p[1])
+                .or(row.rows.first())
+        });
+        let (Some(noise), Some(at)) = (noise, at) else {
+            return [0.5; 2];
+        };
+        let unit = |axes: &[[f32; 2]; 3]| {
+            let [x, y, z] = [0, 1, 2].map(|i| (p[i] + axes[i][0]) * (1.0 / axes[i][1]));
+            clamp01((Simplex::default().eval3(x, y, z) + 1.0) * 0.5)
+        };
+        let (a, b) = (unit(&noise.a), unit(&noise.b));
+        [at[3] + (at[4] - at[3]) * b, at[1] + (at[2] - at[1]) * a]
+    }
+}
+
+/// [`TintField::by_family`]'s field: the corners' families as the client lays out the world.
+struct FamilyTint {
+    table: &'static FamilyTable,
+    layout: ZoneLayout,
+    alternates: Vec<(i32, Range<usize>)>,
+    /// Per ground index, its family's index in the table.
+    of_ground: Vec<Option<usize>>,
+    /// The mixes of the corner columns read lately, by corner `(x, z)` ([`FamilyTint::mix`]).
+    mixes: Mutex<HashMap<(i64, i64), Option<Mix>>>,
+}
+
+/// How a corner column takes its families: its own, and the other within the blend and the own's
+/// weight.
+#[derive(Debug, Clone, Copy)]
+struct Mix {
+    own: usize,
+    other: Option<(usize, f32)>,
+}
+
+/// The most corner columns a [`FamilyTint`] keeps before it starts anew (ours): some players'
+/// draw distances.
+const MIXES: usize = 16_384;
+
+/// How far the warp moves an outline's point, in blocks, at most, with a margin (FACT: 10 along
+/// x and 10 along z, `crate::zones`).
+const WARP_SHIFT: f64 = 15.0;
+
+impl FamilyTint {
+    /// The corner `(x, y, z)` in corner steps (FACT, notes/water/gap-1-5.md section 2): computed
+    /// from its position alone, so the slices that share it hold it bit for bit alike (OBSERVED,
+    /// gap-2-7 section 2.3).
+    fn at(&self, x: i64, y: usize, z: i64) -> [f32; 2] {
+        let edge = i64::from(COLUMN_EDGE);
+        // Corners lie within the world's bounds and the column's height: the conversions are
+        // exact.
+        let p = [
+            (x * edge) as f32,
+            (y as i64 * edge) as f32,
+            (z * edge) as f32,
+        ];
+        let Some(mix) = self.mix(x, z) else {
+            return [0.5; 2];
+        };
+        let own = self.table.values(mix.own, p);
+        let Some((other, w)) = mix.other else {
+            return own;
+        };
+        let other = self.table.values(other, p);
+        [0, 1].map(|i| w * own[i] + (1.0 - w) * other[i])
+    }
+
+    /// The mix of the corner column `(x, z)`, kept for the next reads.
+    fn mix(&self, x: i64, z: i64) -> Option<Mix> {
+        let lock = || self.mixes.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(&mix) = lock().get(&(x, z)) {
+            return mix;
+        }
+        let edge = i64::from(COLUMN_EDGE);
+        // As in `at`.
+        let mix = self.mix_anew((x * edge) as f32, (z * edge) as f32);
+        let mut mixes = lock();
+        if mixes.len() >= MIXES {
+            mixes.clear();
+        }
+        mixes.insert((x, z), mix);
+        mix
+    }
+
+    /// The family of the warped cell at the corner point `(px, pz)` (OBSERVED, gap-2-7 section
+    /// 2.3), none where no family holds its ground; and the nearest other family's warped cell
+    /// within half the blend, by the distance to its outline (INFERRED: the weight's rule).
+    fn mix_anew(&self, px: f32, pz: f32) -> Option<Mix> {
+        let cell = self.layout.warped_cell_at(px, pz);
+        let own = self.family_of(cell)?;
+        let p = [f64::from(px), f64::from(pz)];
+        let half = f64::from(self.table.blend) / 2.0;
+        let squared = |a: [f32; 2]| {
+            let (dx, dz) = (f64::from(a[0]) - p[0], f64::from(a[1]) - p[1]);
+            dx * dx + dz * dz
+        };
+        let mine = self.layout.site(cell);
+        let mut nearest: Option<(f64, usize)> = None;
+        for hex in cell.within_two().into_iter().skip(1) {
+            let Some(family) = self.family_of(hex).filter(|&family| family != own) else {
+                continue;
+            };
+            // How far the straight cell of `hex` lies at least: past its bisector with `cell`.
+            let site = self.layout.site(hex);
+            let (dx, dz) = (site[0] - mine[0], site[1] - mine[1]);
+            let apart = f64::from(dx * dx + dz * dz).sqrt();
+            if (squared(site) - squared(mine)) / (2.0 * apart) >= half + WARP_SHIFT {
+                continue;
+            }
+            let s = self.outline_distance(hex, p);
+            if s < half && nearest.is_none_or(|(least, _)| s < least) {
+                nearest = Some((s, family));
+            }
+        }
+        let other = nearest.map(|(s, family)| (family, self.table.weight(s)));
+        Some(Mix { own, other })
+    }
+
+    /// The family of `hex`'s ground.
+    fn family_of(&self, hex: Hex) -> Option<usize> {
+        let ground = ground_in(&self.layout, &self.alternates, hex)?;
+        self.of_ground.get(ground).copied().flatten()
+    }
+
+    /// The distance from `p` to `hex`'s warped outline where another cell lies across it.
+    fn outline_distance(&self, hex: Hex, p: [f64; 2]) -> f64 {
+        let edges = self.layout.warped_edges(hex);
+        let points: Vec<([f64; 2], bool)> = (edges.iter())
+            .flat_map(|(points, across)| {
+                (points.iter()).map(|q| ([f64::from(q[0]), f64::from(q[1])], across.is_some()))
+            })
+            .collect();
+        (0..points.len())
+            .filter(|&at| points[at].1)
+            .map(|at| to_segment(p, points[at].0, points[(at + 1) % points.len()].0))
+            .fold(f64::INFINITY, f64::min)
     }
 }
 
@@ -2322,5 +2577,105 @@ pub(crate) mod tests {
         assert_eq!(generator.cell(4000, 0, 4000), STONE);
         assert_eq!(generator.cell(4000, h + 1, 4000), AIR_CELL);
         assert!(Generator::new(GenSettings::default(), &HashMap::new(), None).is_err());
+    }
+
+    /// The Drowned World of the 2026-12-16 capture's seed `seed` at `level` (OBSERVED, world f4:
+    /// c4 at 6, c6 at 12).
+    fn drowned(seed: u32, level: u8) -> crate::adventure::AdventureGround {
+        use crate::worlds::{TierWorld, WorldKey, ZoneLevel};
+        let key = WorldKey::of(crate::worlds::adventure2::DROWNED).unwrap();
+        let world = TierWorld::adventure2(key, ZoneLevel::new(level).unwrap(), seed);
+        crate::adventure::AdventureGround::new(world, ShellTemplate::blank()).unwrap()
+    }
+
+    const C4: u32 = 2_058_216_969;
+    const C6: u32 = 2_832_657_604;
+
+    /// The Drowned World's chunk tint per ground family (notes/water/plan.md D12): its 13 OBSERVED
+    /// corners within 0.001, each 48 or more from another family so that none blends, each of the
+    /// family its row names; and every ground of the world has a family.
+    #[test]
+    fn the_drowned_worlds_corners_take_their_ground_familys_tint() {
+        // (seed, family, corner in blocks, A, B): gap-2-7's corner sets as D12 reads them.
+        let corners: [(u32, &str, [i64; 3], f32, f32); 13] = [
+            (C4, "ocean", [-1104, 80, 0], 0.1407392, 0.2108637),
+            (C6, "ocean", [-1216, 240, -96], 0.6834302, 0.5309148),
+            (C4, "ocean", [-624, 80, 4016], 0.460007, 0.621114),
+            (C4, "highlands", [-944, 80, 32], 0.9400859, 0.8563784),
+            (C6, "highlands", [-2544, 240, -1472], 0.399338, 0.242751),
+            (C4, "generic", [-816, 80, 160], 0.9129506, 0.8003716),
+            (C6, "generic", [-1984, 240, -32], 0.1065091, 0.1461483),
+            (C4, "isle", [-1024, 80, -176], 0.9237726, 0.6993346),
+            (C6, "isle", [-1920, 240, -208], 0.05748274, 0.6560891),
+            (C6, "fae", [-1408, 80, -32], 0.9056744, 0.7518741),
+            (C6, "fae", [-1408, 240, -32], 0.1001988, 0.2358325),
+            (C6, "dragonlair", [-2512, 80, -2256], 0.9520947, 0.8202981),
+            (C6, "dragonlair", [-2512, 240, -2256], 0.5303736, 0.7030433),
+        ];
+        let grounds = [(C4, drowned(C4, 6)), (C6, drowned(C6, 12))];
+        for (_, g) in &grounds {
+            let families = g.tint().families.as_ref().unwrap();
+            assert!(families.of_ground.iter().all(Option::is_some));
+        }
+        for (seed, family, [x, y, z], a, b) in corners {
+            let g = &grounds.iter().find(|(s, _)| *s == seed).unwrap().1;
+            let families = g.tint().families.as_ref().unwrap();
+            let (x, z) = (x / 16, z / 16);
+            let mix = families.mix(x, z).unwrap();
+            let own = families.table.families.keys().nth(mix.own);
+            assert_eq!(own.map(String::as_str), Some(family), "{x} {z}");
+            assert!(mix.other.is_none(), "{x} {z}");
+            let [got_b, got_a] = g.tint().at(x, usize::try_from(y / 16).unwrap(), z);
+            let near = (got_a - a).abs() < 0.001 && (got_b - b).abs() < 0.001;
+            assert!(near, "{family} {x} {y} {z}: {got_a} {got_b}");
+        }
+    }
+
+    /// A corner within the blend of two families (notes/water/plan.md D12): the same bits in the 8
+    /// slices that share it and in a fresh field, between its two families' values; the own
+    /// family's weight 0.5 at s = 0 and 1 from half the blend.
+    #[test]
+    fn a_border_corner_blends_its_families_and_every_slice_holds_it_alike() {
+        let (g, fresh) = (drowned(C6, 12), drowned(C6, 12));
+        let field = g.tint();
+        let families = field.families.as_ref().unwrap();
+        let table = families.table;
+        assert_eq!((table.weight(0.0), table.weight(20.5)), (0.5, 1.0));
+        let (x, z, own, (other, w)) = (-160..-40)
+            .flat_map(|x| (-20..20).map(move |z| (x, z)))
+            .find_map(|(x, z)| {
+                let mix = families.mix(x, z)?;
+                let other = mix.other.filter(|&(_, w)| w < 0.9)?;
+                Some((x, z, mix.own, other))
+            })
+            .unwrap();
+        assert!(w > 0.5, "{w}");
+        let y = 5;
+        let value = field.at(x, y, z);
+        assert_eq!(
+            value.map(f32::to_bits),
+            fresh.tint().at(x, y, z).map(f32::to_bits)
+        );
+        let p = [x * 16, 80, z * 16].map(|v| v as f32);
+        let (own, other) = (table.values(own, p), table.values(other, p));
+        for i in 0..2 {
+            let (low, high) = (own[i].min(other[i]), own[i].max(other[i]));
+            assert!((low..=high).contains(&value[i]), "{x} {z}: {value:?}");
+        }
+        for corner in 0..8 {
+            let (bx, by, bz) = TintField::bits(corner);
+            let origin = [(x - bx) * 16, (z - bz) * 16].map(|v| i32::try_from(v).unwrap());
+            let floats = field.chunk_floats(origin, y - by);
+            assert_eq!(
+                floats[corner].to_bits(),
+                value[0].to_bits(),
+                "slice {corner}"
+            );
+            assert_eq!(
+                floats[8 + corner].to_bits(),
+                value[1].to_bits(),
+                "slice {corner}"
+            );
+        }
     }
 }

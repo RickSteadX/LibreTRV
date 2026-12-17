@@ -252,6 +252,7 @@ fn the_arrival_stands_on_its_own_plate() {
         shared: None,
         biome,
         seeds,
+        floor_capped: false,
     };
     let shape = Giantlands::new(&build).unwrap();
     let pad = |ease: f64| {

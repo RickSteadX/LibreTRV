@@ -43,6 +43,7 @@ fn hills_of(g: &AdventureGround, zone: usize) -> Peaceful {
         shared: file.shared.as_ref(),
         biome: Biome::Peaceful.row(),
         seeds: g.shapes[zone].seeds,
+        floor_capped: false,
     };
     Peaceful::new(&build, true).expect("the peaceful row builds")
 }

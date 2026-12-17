@@ -9,8 +9,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Instant;
 
-use libretrv_store::AccountId;
-
 use super::{Instance, Vitals};
 use crate::dungeon_runs::RunProp;
 use crate::geom::BlockPos;
@@ -46,15 +44,15 @@ impl Rest {
     }
 }
 
-/// What a stopped world held in memory alone, given back at its next load (module docs): the
-/// fog each account has seen, the dungeons found and cleared and their ended quests, the rewards nobody took
+/// What a stopped world held in memory alone, given back at its next load (module docs): its
+/// fog, the dungeons found and cleared and their ended quests, the rewards nobody took
 /// yet, the traps' clock and the cells they changed, the fished pools and the dice. A cleared
 /// dungeon's completion portals and the teleporters stood are entities, not kept: the completion
 /// portals stand again at the load, from the dungeons cleared ([`Instance::come_back`]), the
 /// teleporters as a player comes near.
 #[derive(Debug)]
 pub(crate) struct Keepsake {
-    explored: BTreeMap<AccountId, crate::explored::Explored>,
+    explored: crate::explored::Explored,
     cleared: BTreeSet<[i32; 3]>,
     found: Vec<(
         crate::zones::Hex,

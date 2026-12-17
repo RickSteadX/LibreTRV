@@ -213,9 +213,12 @@ pub fn column_manifest(columns: &[(i32, i32)]) -> RawMessage {
 }
 
 /// `WORLD_ZONE_STATE {0: [{0: MAPDATA_COLUMN_REF {0: x, 2: z}, 1: the region's 32 bytes}]}` on
-/// the world connection: what the player has seen of its adventure world, the regions given whole
-/// (`libretrv_world::explored`; FACT the client's reading, OBSERVED the form: each corner coordinate
-/// left out when 0, the hub's entry holding the message empty).
+/// the world connection: what the players of an adventure world have seen of it, the regions given
+/// whole (`libretrv_world::explored`; FACT the client's reading, OBSERVED the form: each corner
+/// coordinate left out when 0, the hub's entry holding the message empty). Sent from the world's
+/// `WorldEvent::Explored`: at a player's join every region the world has seen, to it alone, and
+/// the regions a player's move changed, to every player in the world (OBSERVED, notes/sky
+/// travel-entry.md section 7).
 #[must_use]
 pub fn zone_state(regions: &[libretrv_world::explored::Region]) -> RawMessage {
     wire::WorldZoneState {

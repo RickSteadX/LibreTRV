@@ -473,6 +473,7 @@ impl TowerData {
                 difficulty: Some(difficulty),
                 zones: None,
                 biomes: Vec::new(),
+                table: None,
                 chance,
                 gear: Vec::new(),
                 items: items.collect(),

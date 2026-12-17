@@ -18,7 +18,9 @@
 //! An adventure2 ground's rows name its world's file and the seeds of the visits their numbers
 //! came from, one a level of `tiers` in order (notes/water/plan.md D4b):
 //! `adventure2: {key: drowned, seeds: [2058216969, 2832657604]}` beside `tiers: [6, 12]`; its path
-//! is a ground's (`flood_highlands_shallow_01`), sampled by zone and slot.
+//! is a ground's (`flood_highlands_shallow_01`), sampled by zone and slot. A flood ground's rows
+//! may name each visit's floor cap (D4d), `floor_capped: [true, false]`, which the sample's worlds
+//! then take in place of their seeds' draws.
 //!
 //! A row bounds its metric by `min`, `max`, `range` (each on every value of a list) or `tol`
 //! around `official` (one for all, or one per value: a number, or `"<= x"` / `">= x"` for a bound
@@ -72,6 +74,9 @@ pub(crate) struct PathRows {
 pub(crate) struct Adventure2Rows {
     pub(crate) key: String,
     pub(crate) seeds: Vec<u32>,
+    /// Each visit's floor cap, as its capture showed it.
+    #[serde(default)]
+    pub(crate) floor_capped: Option<Vec<bool>>,
 }
 
 /// One number or a list of them.

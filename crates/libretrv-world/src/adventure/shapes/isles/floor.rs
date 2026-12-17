@@ -18,10 +18,10 @@ const SHELF: u64 = 0x1_51E5_0003;
 /// to 1; the shelf where it runs over `level` (its quantile for the shelf's share).
 #[derive(Debug, Clone, Copy, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(super) struct Mask {
-    pub(super) octaves: i32,
-    pub(super) scale: f32,
-    pub(super) level: f64,
+pub(in crate::adventure::shapes) struct Mask {
+    pub(in crate::adventure::shapes) octaves: i32,
+    pub(in crate::adventure::shapes) scale: f32,
+    pub(in crate::adventure::shapes) level: f64,
 }
 
 /// The wall from the deep floor to the shelf: an ease-out over `width` of the mask's value, its
@@ -29,34 +29,34 @@ pub(super) struct Mask {
 /// rounded.
 #[derive(Debug, Clone, Copy, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(super) struct Wall {
-    pub(super) width: f64,
-    pub(super) foot: f64,
+pub(in crate::adventure::shapes) struct Wall {
+    pub(in crate::adventure::shapes) width: f64,
+    pub(in crate::adventure::shapes) foot: f64,
 }
 
 /// The apron under the wall: `share` of the rise from the deep floor to the shelf, a smoothstep
 /// over `width` of the mask's value from `lead` under its level.
 #[derive(Debug, Clone, Copy, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(super) struct Apron {
-    pub(super) share: f64,
-    pub(super) lead: f64,
-    pub(super) width: f64,
+pub(in crate::adventure::shapes) struct Apron {
+    pub(in crate::adventure::shapes) share: f64,
+    pub(in crate::adventure::shapes) lead: f64,
+    pub(in crate::adventure::shapes) width: f64,
 }
 
 /// A floor's level: `base`, one block more for each of `cuts` a one-octave noise of `scale`
 /// reaches.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(super) struct Texture {
-    pub(super) base: f64,
-    pub(super) scale: f32,
-    pub(super) cuts: Vec<f32>,
+pub(in crate::adventure::shapes) struct Texture {
+    pub(in crate::adventure::shapes) base: f64,
+    pub(in crate::adventure::shapes) scale: f32,
+    pub(in crate::adventure::shapes) cuts: Vec<f32>,
 }
 
 /// The floor of one row, its noises moved by its world's offsets.
 #[derive(Debug, Clone)]
-pub(super) struct Floor {
+pub(in crate::adventure::shapes) struct Floor {
     mask: Sampler,
     level: f64,
     wall: Wall,
@@ -67,7 +67,7 @@ pub(super) struct Floor {
 
 /// A noise's offset of `seed`'s world: whole blocks, within 32,768 either way on each axis (the
 /// mask carries a world offset, OBSERVED: no seedless sampler matches it).
-pub(super) fn offset(seed: u64, salt: u64) -> [f32; 2] {
+pub(in crate::adventure::shapes) fn offset(seed: u64, salt: u64) -> [f32; 2] {
     let word = mix(seed ^ salt);
     // 16 bits each: the conversions are exact.
     let along = |bits: u64| (bits & 0xFFFF) as f32 - 32_768.0;
@@ -75,7 +75,7 @@ pub(super) fn offset(seed: u64, salt: u64) -> [f32; 2] {
 }
 
 impl Floor {
-    pub(super) fn new(
+    pub(in crate::adventure::shapes) fn new(
         mask: Mask,
         wall: Wall,
         apron: Apron,
@@ -112,7 +112,7 @@ impl Floor {
 
     /// The floor's height at the block column `(x, z)`, unrounded: between the deep floor's level
     /// and the shelf's.
-    pub(super) fn height(&self, x: i32, z: i32) -> f64 {
+    pub(in crate::adventure::shapes) fn height(&self, x: i32, z: i32) -> f64 {
         // Block coordinates of a world are well within an f32's whole numbers.
         let (x, z) = (x as f32, z as f32);
         let rise = self.rise(x, z);

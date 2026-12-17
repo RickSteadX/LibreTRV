@@ -812,7 +812,7 @@ impl WorldHost {
             },
             // Mobs and combat go as whole frames on the world connection.
             WorldEvent::MobSpawned(view) => self
-                .mob_birth(view)
+                .mob_birth(to, view)
                 .map_or_else(Vec::new, |birth| one(birth, world)),
             WorldEvent::MobActivated { mob, fighting } => {
                 let activation = if self.stands(to, *mob) {
@@ -1063,10 +1063,9 @@ impl WorldHost {
             }
             WorldEvent::KillQuestShown(quest) => {
                 let trigger = data.prop_prefab(libretrv_world::dungeon_runs::Prop::Skulls);
-                one(
-                    protocol::kill_spawn(quest, data.prop_prefab(quest.chest), trigger),
-                    world,
-                )
+                let own = quest.chest_prefab.as_deref();
+                let chest = own.unwrap_or_else(|| data.prop_prefab(quest.chest));
+                one(protocol::kill_spawn(quest, chest, trigger), world)
             }
             WorldEvent::KillQuestEnded { quest, granted } => {
                 let mut frame = protocol::kill_end(quest, *granted);
@@ -1739,9 +1738,9 @@ impl WorldHost {
     }
 
     /// The form-A `WORLD_SPAWN_ENTITY` of the mob `view` ([`protocol::object_spawn`]), its
-    /// override list as the mob catalog builds it ([`MobCatalog::birth`]); `None`, logged, when it
-    /// cannot.
-    fn mob_birth(&self, view: &MobView) -> Option<RawMessage> {
+    /// override list as the mob catalog builds it ([`MobCatalog::birth_at`]), its times in `to`'s
+    /// world clock; `None`, logged, when it cannot.
+    fn mob_birth(&self, to: SessionId, view: &MobView) -> Option<RawMessage> {
         let data = &self.registry.content().data;
         if view.delve.is_some() {
             return self.delve_mob_birth(view);
@@ -1758,7 +1757,8 @@ impl WorldHost {
             );
             return None;
         };
-        match mobs.birth_of(id, view, HUB_TAG) {
+        let clock = |at| self.world_time_at(to, at);
+        match mobs.birth_at(id, view, HUB_TAG, &clock) {
             Ok(overrides) => Some(protocol::object_spawn(
                 view.entity.0,
                 &mob.prefab,

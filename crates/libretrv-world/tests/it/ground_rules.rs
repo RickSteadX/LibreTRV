@@ -65,6 +65,108 @@ fn a_player_below_the_world_is_put_back_where_it_last_stood() {
     assert!(rescues(&report(&mut t, 1, [90.5, -9.0, 10.5])).is_empty());
 }
 
+/// G39 (OBSERVED notes/sky/timeline.md section 6.6): in the Cursed Skylands a fall is never
+/// rescued; a move reported below its kill plane at `y` −50 dies at once, its hit an effect's
+/// named by no one with the cause 4 and its dying effects facing nowhere, and the player comes
+/// back at its own arrival + 0.1.
+#[test]
+fn a_fall_below_the_skylands_kill_plane_dies_and_respawns_at_the_own_arrival() {
+    use libretrv_world::worlds::adventure2::{SKYLANDS, WorldKey};
+    use libretrv_world::worlds::{TierWorld, ZoneLevel};
+    use libretrv_world::{
+        AdventureGround, ColumnSet, ColumnTerrain, HitForm, HitKind, PlayerSeed, WorldFactory,
+        WorldSpec,
+    };
+    let key = WorldKey::of(SKYLANDS).unwrap();
+    let made = TierWorld::adventure2(key, ZoneLevel::new(8).unwrap(), 7);
+    let content = content();
+    let flat = flat_worlds(&content.blocks);
+    let blocks = content.blocks.clone();
+    let factory: Box<dyn WorldFactory> = Box::new(move |spec: &WorldSpec<'_>| {
+        let mut setup = flat.setup(spec)?;
+        if spec.tier.is_some() {
+            let ground = AdventureGround::new(made, crate::worlds::template())?;
+            let spawn = ground.spawn_column();
+            let origin = libretrv_world::column_origin(spawn[0], spawn[1]);
+            let set = ColumnSet::adventure(ground, [origin])?;
+            setup.generator = Box::new(ColumnTerrain::from_set(set, &blocks, spawn)?);
+        }
+        Ok(setup)
+    });
+    let mut t = Harness::with_factory(Store::open_in_memory().unwrap(), content, factory);
+    let world = (t.registry)
+        .fixed_tier_world(&mut t.store, ZoneLevel::NOVICE)
+        .unwrap();
+    let t0 = Instant::now();
+    t.registry.tick(t0);
+    let seed = PlayerSeed::new(t.account("faller"));
+    (t.registry.join(&mut t.store, world, SessionId(1), seed)).unwrap();
+    let arrived = t.instance(world).player(SessionId(1)).unwrap().position;
+    let own = Position::new(arrived.x, arrived.y + 0.1, arrived.z);
+    assert_eq!(t.instance(world).arrival_of(SessionId(1)), Some(own));
+    let [x, z] = [arrived.x, arrived.z];
+    // Nothing at y −20 nor at −50 (OBSERVED: none for 45 s under y 0).
+    for y in [-20.0, -50.0] {
+        let told = report(&mut t, 1, [x, y, z]);
+        assert!(rescues(&told).is_empty(), "{y}");
+        assert!(
+            !told
+                .iter()
+                .any(|e| matches!(e, WorldEvent::PlayerHurt { .. })),
+            "{y}"
+        );
+    }
+    let told = report(&mut t, 1, [x, -51.02, z]);
+    let entity = t.instance(world).player(SessionId(1)).unwrap().entity;
+    let hurt = told.iter().find_map(|event| match event {
+        WorldEvent::PlayerHurt {
+            victim,
+            kind,
+            health_after,
+            form,
+            ..
+        } if *victim == entity => Some((*kind, *health_after, *form)),
+        _ => None,
+    });
+    let form = HitForm::Effect {
+        names_holder: false,
+        flags: 4,
+    };
+    assert_eq!(hurt, Some((HitKind::Trap, 0.0, form)));
+    let died = told.iter().find_map(|event| match event {
+        WorldEvent::PlayerDied {
+            victim,
+            away,
+            tombstone,
+            ..
+        } if *victim == entity => Some((*away, tombstone.is_some())),
+        _ => None,
+    });
+    assert_eq!(died, Some(([0.0; 3], true)));
+    // A late report of the fall does not kill again.
+    assert!(
+        report(&mut t, 1, [x, -60.0, z])
+            .iter()
+            .all(|e| !matches!(e, WorldEvent::PlayerHurt { .. }))
+    );
+    let mut now = t0;
+    let mut back = None;
+    for _ in 0..60 {
+        now += Duration::from_millis(500);
+        let mut events = t.registry.tick(now);
+        events.extend(t.registry.respawn(SessionId(1), now).unwrap_or_default());
+        for outgoing in events {
+            if let WorldEvent::PlayerRespawned {
+                entity: at, spawn, ..
+            } = outgoing.event
+            {
+                back = back.or((at == entity).then_some(spawn));
+            }
+        }
+    }
+    assert_eq!(back, Some(own));
+}
+
 /// The radiant grass and dirt (FACT, the install's `placeable/block/natural/` items).
 const GRASS: (u16, u32) = (2, 9);
 const DIRT: (u16, u32) = (1, 8);

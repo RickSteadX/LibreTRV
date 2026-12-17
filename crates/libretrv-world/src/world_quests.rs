@@ -1,7 +1,8 @@
 //! The named world quests of trvd's worlds, data/world_quests.yaml: the assault quest a spot's
 //! Cursed Skulls run in each biome ([`crate::skulls`]), a dungeon boss's kill quest by its role
-//! and boss, with the adds its boss is born with ([`crate::kill_quests`]), the events' quests,
-//! and the named quests trvd does not produce yet with what each waits for. A quest's name is
+//! and boss, with the adds its boss is born with ([`crate::kill_quests`]), the swarms a gem
+//! world's lairs run, the events' quests, and the named quests trvd does not produce yet with what
+//! each waits for. A quest's name is
 //! its 0xC0 f21 and what a `quest` objective's targets name (FACT); the official server credits
 //! a quest at its end, to each player its `$Quest_Complete` goes to (OBSERVED;
 //! [`crate::WorldEvent::QuestCompleted`]).
@@ -27,10 +28,17 @@ pub struct WorldQuests {
     pub same_as: BTreeMap<Biome, Biome>,
     /// The dungeon bosses' kill quests.
     pub kills: Vec<Kill>,
+    /// The swarm quests.
+    #[serde(default)]
+    pub swarms: Vec<Swarm>,
     /// The events' quests, by event.
     pub events: BTreeMap<String, EventQuests>,
     /// The quest names the objectives filter on that trvd does not produce.
     pub blocked: Vec<Blocked>,
+    /// A gem world's lair quests by its zones' biome, each with its weight
+    /// ([`crate::dungeon_runs::KitPlan`]).
+    #[serde(default)]
+    pub pools: BTreeMap<Biome, BTreeMap<String, u32>>,
 }
 
 /// An assault quest: its name, `None` for one no capture names, and its waves, each its mobs'
@@ -100,6 +108,33 @@ impl Kill {
     }
 }
 
+/// A swarm quest, 0x2AC s1 (FACT the fields, OBSERVED the values, water/gap-1-2 §7): its mob's
+/// prefab under `npc/` (f0), how many must die (f1), and the two counts no client function reads
+/// (f2, f3), INFERRED how many stand alive at most and how many come at one call
+/// ([`crate::kill_quests`]).
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Swarm {
+    /// Its name.
+    pub quest: String,
+    /// Its mob.
+    pub mob: String,
+    /// How many must die, f1.
+    pub kills: u32,
+    /// How many stand alive at most, f2.
+    pub live: u32,
+    /// How many come at one call, f3.
+    pub call: u32,
+}
+
+impl Swarm {
+    /// Its mob's prefab.
+    #[must_use]
+    pub fn prefab(&self) -> String {
+        format!("npc/{}", self.mob)
+    }
+}
+
 /// An event's quests: its kill quests and its assaults.
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -163,10 +198,57 @@ impl WorldQuests {
         })
     }
 
+    /// The kill quest named `quest`: a row of `kills`, else of the events `live`.
+    #[must_use]
+    pub fn kill_named(&self, quest: &str, live: &[&str]) -> Option<&Kill> {
+        let events = self.live(live).into_iter().flat_map(|event| &event.kills);
+        let mut rows = self.kills.iter().chain(events);
+        rows.find(|kill| kill.quest == quest)
+    }
+
+    /// The assault named `quest`: a biome's, else of the events `live`.
+    #[must_use]
+    pub fn assault_named(&self, quest: &str, live: &[&str]) -> Option<&Assault> {
+        let events = self
+            .live(live)
+            .into_iter()
+            .flat_map(|event| &event.assaults);
+        let mut rows = self.assaults.values().flatten().chain(events);
+        rows.find(|assault| assault.quest.as_deref() == Some(quest))
+    }
+
+    /// The swarm named `quest`.
+    #[must_use]
+    pub fn swarm_named(&self, quest: &str) -> Option<&Swarm> {
+        self.swarms.iter().find(|swarm| swarm.quest == quest)
+    }
+
+    /// Whether trvd runs the quest `quest` in a world of the events `live`: a kill quest's, an
+    /// assault's or a swarm's.
+    #[must_use]
+    pub fn runs(&self, quest: &str, live: &[&str]) -> bool {
+        self.kill_named(quest, live).is_some()
+            || self.assault_named(quest, live).is_some()
+            || self.swarm_named(quest).is_some()
+    }
+
+    /// The quests of the events `live`.
+    fn live(&self, live: &[&str]) -> Vec<&EventQuests> {
+        let events = self.events.iter();
+        let live =
+            events.filter_map(|(name, event)| live.contains(&name.as_str()).then_some(event));
+        live.collect()
+    }
+
     /// The names of the assault quests trvd's skulls run.
     pub fn assault_names(&self) -> impl Iterator<Item = &str> {
         let quests = self.assaults.values().flatten();
         quests.filter_map(|assault| assault.quest.as_deref())
+    }
+
+    /// The names of the swarm quests trvd runs.
+    pub fn swarm_names(&self) -> impl Iterator<Item = &str> {
+        self.swarms.iter().map(|swarm| swarm.quest.as_str())
     }
 }
 
@@ -176,9 +258,9 @@ mod tests {
     use crate::data::Data;
     use std::collections::BTreeSet;
 
-    /// The file reads; every wave mob is a roster mob, which a wave can bear; every quest has two
-    /// waves; no name is both run and blocked, nor blocked twice; a kill row's adds are roster
-    /// mobs where its boss is one, and a boss has one row of each role.
+    /// The file reads; every wave and swarm mob is a roster mob, which a wave can bear; every
+    /// quest has two waves; no name is both run and blocked, nor blocked twice; a kill row's adds
+    /// are roster mobs where its boss is one, and a boss has one row of each role.
     #[test]
     fn the_world_quests_read_and_their_mobs_are_the_rosters() {
         let quests = WorldQuests::builtin();
@@ -221,7 +303,10 @@ mod tests {
         blocked.sort_unstable();
         blocked.dedup();
         assert_eq!(blocked.len(), count, "a name blocked twice");
-        for name in quests.assault_names() {
+        for swarm in &quests.swarms {
+            assert!(data.by_prefab(&swarm.prefab()).is_some(), "{swarm:?}");
+        }
+        for name in quests.assault_names().chain(quests.swarm_names()) {
             assert!(!blocked.contains(&name), "{name} is run and blocked");
         }
         assert!(

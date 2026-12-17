@@ -342,11 +342,35 @@ pub enum Biome {
     /// whose path stays [`Biome::Sea`]'s: its file names this biome.
     #[serde(rename = "flood_regret")]
     FloodRegret,
+    /// The Cursed Skylands' highland big island, `islands_highlands_bigisland_01` (its three
+    /// highland starts and the highland zones' alternate; data/adventure2/skylands.yaml): only
+    /// its file holds the Skylands' own biomes ([`Biome::SKYLANDS`]), none of them a family word
+    /// ([`BIOME_WORDS`]), so no prime biome's row reaches a Skylands zone.
+    #[serde(rename = "islands_highlands_bigisland_01")]
+    IslandsHighlandsBig,
+    /// The Skylands' High Lands, `islands_highlands_01` (as [`Biome::IslandsHighlandsBig`]).
+    #[serde(rename = "islands_highlands_01")]
+    IslandsHighlands,
+    /// The Skylands' High Lands of lakes, `islands_highlands_islandlakes_01`.
+    #[serde(rename = "islands_highlands_islandlakes_01")]
+    IslandsLakes,
+    /// The Skylands' undead big island, `islands_undead_bigisland_01` (its three undead starts and
+    /// the undead zones' alternate).
+    #[serde(rename = "islands_undead_bigisland_01")]
+    IslandsUndeadBig,
+    /// The Skylands' Fractured Land, `islands_undead_01`.
+    #[serde(rename = "islands_undead_01")]
+    IslandsUndead,
+    /// The Skylands' Cursed Islands, `islands_undead_small_01`.
+    #[serde(rename = "islands_undead_small_01")]
+    IslandsUndeadSmall,
+    /// The Skylands' Abyss past ring 16, `biome/empty`: no ground.
+    Empty,
 }
 
 impl Biome {
     /// Every biome.
-    pub const ALL: [Self; 28] = [
+    pub const ALL: [Self; 35] = [
         Self::Sea,
         Self::Highlands,
         Self::Peaceful,
@@ -375,6 +399,13 @@ impl Biome {
         Self::FloodIsles,
         Self::FloodDragonlair,
         Self::FloodRegret,
+        Self::IslandsHighlandsBig,
+        Self::IslandsHighlands,
+        Self::IslandsLakes,
+        Self::IslandsUndeadBig,
+        Self::IslandsUndead,
+        Self::IslandsUndeadSmall,
+        Self::Empty,
     ];
 
     /// The Shores of the Everdark's biomes, which only its file holds ([`adventure2`]).
@@ -402,11 +433,27 @@ impl Biome {
         Self::FloodRegret,
     ];
 
-    /// Whether only an adventure2 file holds it ([`Biome::EVERDARK`], [`Biome::DROWNED`]): its
-    /// zones show their file's looks and stand on their file's shapes.
+    /// The Cursed Skylands' biomes, which only its file holds ([`adventure2`]), and the Sky
+    /// Realm's two its Radiant Ruins zones name.
+    pub const SKYLANDS: [Self; 9] = [
+        Self::IslandsHighlandsBig,
+        Self::IslandsHighlands,
+        Self::IslandsLakes,
+        Self::IslandsUndeadBig,
+        Self::IslandsUndead,
+        Self::IslandsUndeadSmall,
+        Self::Empty,
+        Self::RadiantBigIsland,
+        Self::RadiantIslands,
+    ];
+
+    /// Whether only an adventure2 file holds it ([`Biome::EVERDARK`], [`Biome::DROWNED`], the
+    /// Skylands' own): its zones show their file's looks and stand on their file's ground.
     #[must_use]
     pub fn is_adventure2(self) -> bool {
-        Self::EVERDARK.contains(&self) || Self::DROWNED.contains(&self)
+        Self::EVERDARK.contains(&self)
+            || Self::DROWNED.contains(&self)
+            || Self::SKYLANDS.contains(&self) && !self.is_sky()
     }
 
     /// The Sky Realm's biomes, which only its recipe holds ([`Recipe::sky`]).
@@ -451,6 +498,13 @@ impl Biome {
             Self::FloodIsles => "flood_isletreasure",
             Self::FloodDragonlair => "flood_dragonlair",
             Self::FloodRegret => "flood_regret",
+            Self::IslandsHighlandsBig => "islands_highlands_bigisland_01",
+            Self::IslandsHighlands => "islands_highlands_01",
+            Self::IslandsLakes => "islands_highlands_islandlakes_01",
+            Self::IslandsUndeadBig => "islands_undead_bigisland_01",
+            Self::IslandsUndead => "islands_undead_01",
+            Self::IslandsUndeadSmall => "islands_undead_small_01",
+            Self::Empty => "empty",
         }
     }
 
@@ -883,18 +937,26 @@ impl ZoneRecipe {
     }
 
     /// The word of its pads where its dungeon list stands a spawn shrine or points of interest
-    /// ([`OfficialZone::outpost`], [`crate::adventure::shrines`]); `None` for a zone of trvd's
-    /// own recipes.
+    /// ([`ZoneRecipe::stands`], [`crate::adventure::shrines`]); `None` for a zone of trvd's own
+    /// recipes.
     #[must_use]
     pub fn outpost(&self) -> Option<&'static str> {
-        self.official?.outpost()
+        match self.stands()? {
+            crate::data::ListUse::Spawn(word) | crate::data::ListUse::Targets(word) => Some(word),
+            _ => None,
+        }
     }
 
-    /// What stands for its dungeon list ([`OfficialZone::stands`]); `None` for a zone of trvd's
-    /// own recipes or one without a list.
+    /// What data/kits.yaml stands for its dungeon list ([`ZoneRecipe::dungeon_list`], the event's
+    /// where its world was made during one); `None` for a zone of trvd's own recipes or one
+    /// without a list. An adventure2 file's own rows come first where its world reads them
+    /// ([`official::KitList::of`]).
     #[must_use]
     pub fn stands(&self) -> Option<&'static crate::data::ListUse> {
-        self.official?.stands()
+        self.official?;
+        crate::data::KitData::builtin()
+            .spawn_shrines
+            .list(self.dungeon_list)
     }
 }
 
@@ -1837,6 +1899,26 @@ impl Recipe {
     #[must_use]
     pub fn lists_npc_tags(&self) -> bool {
         self.file().is_none_or(|file| file.lists(NPC_TAGS_SERVICE))
+    }
+
+    /// Whether its layers' births are promoted to kill-quest elites too, where they are promoted
+    /// at all ([`Recipe::lists_npc_tags`]): an adventure2 world's file says, every other world
+    /// does.
+    #[must_use]
+    pub fn promotes_quest_elites(&self) -> bool {
+        self.file().is_none_or(|file| file.quest_elites)
+    }
+
+    /// The share of its layers' births promoted to world bosses where its file gives one: its
+    /// `worldnpctags` service's (scenario `npc_tags.share`, the service's 0x3FE body), in place of
+    /// data/spawn_layers.yaml's by level. OBSERVED both gem worlds' 0.025: the Drowned World's
+    /// open births 16 of 651 world bosses (2.5 %), the Skylands' 8 of 223 (3.6 %).
+    #[must_use]
+    pub fn world_boss_share(&self) -> Option<f32> {
+        let file = self.file()?;
+        let tags = file.scenario.npc_tags.as_ref();
+        tags.filter(|_| file.lists(NPC_TAGS_SERVICE))
+            .map(|tags| tags.share)
     }
 
     /// Whether the world lists the adventure worlds' standard invasion (`invasion_standard`),

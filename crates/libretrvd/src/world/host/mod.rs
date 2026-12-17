@@ -432,8 +432,8 @@ pub(crate) struct AdventureGrounds {
     /// with where its cells come from; without it the Sky Realm stands on a stand-in
     /// (`libretrv_world::adventure::sky`).
     pub(crate) arrival: Option<(Arc<libretrv_content::dungeon::Kit>, Arc<dyn PieceSource>)>,
-    /// The blueprint stamped over a Sky Realm lair whose quest ends
-    /// (`libretrv_world::dungeon_runs::end_marks`).
+    /// The blueprint stamped over a Sky Realm lair whose quest ends, and over a Large in a world
+    /// whose file says (`libretrv_world::dungeon_runs::end_marks`).
     pub(crate) marker: Option<Arc<libretrv_content::blueprint::Blueprint>>,
     /// The spawn pads of its starting zones (`libretrv_world::adventure::shrines`); without
     /// them no shrine stands.
@@ -544,7 +544,9 @@ impl AdventureGrounds {
                 }
             };
         }
-        if let Some(marker) = self.marker.as_ref().filter(|_| world.realm == Realm::Sky) {
+        let marked = world.realm == Realm::Sky
+            || libretrv_world::dungeon_runs::large_end_mark(world.realm).is_some();
+        if let Some(marker) = self.marker.as_ref().filter(|_| marked) {
             ground = ground.with_quest_marker(Arc::clone(marker));
         }
         if let Some(pads) = &self.shrines {
@@ -1084,6 +1086,8 @@ struct Member {
     /// A teleport's columns still to go at once, as the ground pool makes them
     /// ([`WorldHost::send_burst`]).
     burst: Option<mapdata::Burst>,
+    /// A dungeon portal's trip it took, when it goes and where ([`WorldHost::portal_trip`]).
+    trip: Option<(Instant, [f32; 3])>,
     /// The ids of the entities its own entity embeds ([`Join::embedded`]): a class switch renews
     /// those of the class abilities it replaces ([`ClassSwitch::ids`]), a level up those of the
     /// abilities it unlocks, and a newly chosen collectable its own alone ([`WorldHost::equip`]).
@@ -2549,6 +2553,7 @@ impl WorldHost {
                 joined: Instant::now(),
                 streamed_at: None,
                 burst: None,
+                trip: None,
                 embedded: join.embedded,
                 level_up_ids: None,
                 swaps,
@@ -3191,8 +3196,8 @@ impl WorldHost {
         if let Some(events) = named.and_then(|_| self.registry.use_skulls(session, named, now)) {
             self.route(events, None);
         } else {
-            match named.and_then(|named| self.registry.portal_use(session, Some(named))) {
-                Some(to) => self.through_portal(session, to),
+            match named.and_then(|named| self.registry.portal_trip(session, Some(named))) {
+                Some(trip) => self.portal_trip(session, trip, now),
                 None => self.tower_portal(session, named),
             }
         }
@@ -3308,8 +3313,8 @@ impl WorldHost {
                     if let Some(events) = self.registry.use_skulls(session, named, now) {
                         self.route(events, None);
                     } else {
-                        match self.registry.portal_use(session, named) {
-                            Some(to) => self.through_portal(session, to),
+                        match self.registry.portal_trip(session, named) {
+                            Some(trip) => self.portal_trip(session, trip, now),
                             None => self.tower_portal(session, named),
                         }
                     }
@@ -3620,6 +3625,39 @@ impl WorldHost {
             set,
             difficulty,
         });
+    }
+
+    /// `session`'s player's trip through a dungeon's portal used at `now`, to `to` after `after`
+    /// ([`Registry::portal_trip`]): at once with no delay, else at the first think past it
+    /// ([`WorldHost::trips_due`]; OBSERVED, the sea dragon's lair: TeleportTo 118 ms after the
+    /// top portal's use).
+    fn portal_trip(
+        &mut self,
+        session: SessionId,
+        (to, after): ([f32; 3], std::time::Duration),
+        now: Instant,
+    ) {
+        match self.members.get_mut(&session) {
+            Some(member) if !after.is_zero() => member.trip = Some((now + after, to)),
+            _ => self.through_portal(session, to),
+        }
+    }
+
+    /// The portal trips due by `now` go ([`WorldHost::portal_trip`]), but a dead player's.
+    fn trips_due(&mut self, now: Instant) {
+        let mut due: Vec<(SessionId, [f32; 3])> = Vec::new();
+        for (&session, member) in &mut self.members {
+            if let Some((_, to)) = member.trip.filter(|&(at, _)| at <= now) {
+                member.trip = None;
+                due.push((session, to));
+            }
+        }
+        due.sort_unstable_by_key(|&(session, _)| session);
+        for (session, to) in due {
+            if !self.registry.is_dead(session) {
+                self.through_portal(session, to);
+            }
+        }
     }
 
     /// `session`'s player goes through a dungeon's exit portal to `to`, the dungeon's start
@@ -5528,6 +5566,7 @@ impl WorldHost {
         self.follow_store_clock(now);
         self.follow_gates(now);
         self.tell_tallies(now);
+        self.trips_due(now);
         self.send_bursts();
         self.send_terraform_areas(now);
         self.follow_club_gardens();

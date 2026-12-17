@@ -28,6 +28,7 @@ fn isles_of(g: &AdventureGround, zone: usize) -> Isles {
         shared: file.shared.as_ref(),
         biome: Biome::Isles.row(),
         seeds: g.shapes[zone].seeds,
+        floor_capped: false,
     };
     Isles::new(&build).expect("the isles' row builds")
 }

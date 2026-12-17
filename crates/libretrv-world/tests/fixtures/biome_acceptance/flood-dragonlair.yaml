@@ -1,0 +1,26 @@
+# Acceptance statistics of the dragon lairs' ground (biome/adventure2/flood/flood_dragonlair: the Drowned World's zones
+# 7 and 8; notes/water/plan.md D9a test 2). OBSERVED values of the capture of 2026-12-16: c6's zone-8 hex (-4,-9) at
+# level 12 (notes/water/gen-flood-dragonlair.md section 4; notes/water/gap-1-5.md section 5); no zone-7 hex and no
+# capped world's hex was captured, so c4's world (capped) samples both zones against the same rows. Metric names the
+# toolkit's or the family's own (adventure::shapes::flood::dragonlair::tests). Statistics only.
+#
+# quick: per-column rules that hold on any sample, checked by the default `cargo test`.
+# full: distributions over the full sample, both worlds (TRV_BIOME_FULL=1).
+flood_dragonlair:
+  status: active
+  tiers: [6, 12]
+  adventure2: {key: drowned, seeds: [2058216969, 2832657604], floor_capped: [true, false]}
+  # The capture's one hex held about 280 (80,343 block columns in 347 map columns, c7); ours 4,500, so that each world's
+  # quota (a quarter) takes its two zone-7 and two zone-8 hexes whole.
+  official_pure: 4500
+  exclude: [band]
+  quick:
+    # Sand two deep, dirt 1:9 to the soil tree's depth (the sand counts), then stone (OBSERVED 67,019 of 67,019).
+    stack_rule_pct: {official: 100, min: 99}
+    sea_top_pct:    {official: 100, min: 99.9}          # the water from the bed to y 100 in every column
+    dry_pct:        {official: 0, max: 0}               # no land
+  full:
+    floor_interior: {official: [7.08, 35.46, 32.19, 19.74, 5.53], tol: 3, note: "y 61 to 65, 24 or more inside the border (49,904 columns)"}
+    slope_bins_0_1_2: {official: [91.8, 8.1, 0.1], tol: [3, 3, 0.5], note: "steps between neighbours, the interior's (the whole zone 89.2 / 10.5 / 0.3; pure map columns lie mostly inside)"}
+    autocorr_1_2_4_8_16_32: {official: [0.955, 0.909, 0.823, 0.707, 0.503, 0.174], tol: 0.1, note: "the interior's"}
+    zones_7_8_pct:  {official: [50, 50], min: 10, note: "both zones sampled: zone 7 reads this row"}

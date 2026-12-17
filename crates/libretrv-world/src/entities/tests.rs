@@ -118,6 +118,7 @@ fn mob() -> (MobSeed, MobView) {
         ai_flags: 0,
         scale: 1.0,
         added: Vec::new(),
+        affixes: Vec::new(),
         delve: None,
         team: seed.team,
         stance: seed.stance,

@@ -24,7 +24,9 @@ const WARP_SHIFT: f64 = 15.0;
 pub(crate) struct Borders {
     /// To the straight border of its nearest site's cell.
     pub(crate) hex: f64,
-    /// To the straight border with another zone's cell, infinite where no site near is one.
+    /// To the straight border with another zone's cell, infinite where no site near is one; a
+    /// zone's alternate ground on its sub-biome hexes counts as a zone of its own, here and in
+    /// [`Borders::warped_zone`].
     pub(crate) zone: f64,
     /// To its warped hex cell's outline, infinite where [`Borders::hex`] is [`WARPED_WITHIN`] or
     /// more.
@@ -73,7 +75,7 @@ impl Pieces {
 }
 
 /// The distance from `p` to the segment from `a` to `b`.
-fn to_segment(p: [f64; 2], a: [f64; 2], b: [f64; 2]) -> f64 {
+pub(crate) fn to_segment(p: [f64; 2], a: [f64; 2], b: [f64; 2]) -> f64 {
     let (dx, dz) = (b[0] - a[0], b[1] - a[1]);
     let length = dx * dx + dz * dz;
     let t = if length > 0.0 {
@@ -196,15 +198,15 @@ pub(crate) fn of(ground: &AdventureGround, sites: &Sites, x: i32, z: i32) -> Bor
     if hex >= WARPED_WITHIN && zone >= WARPED_WITHIN {
         return borders;
     }
-    // The cell the client gives the column, as `AdventureGround::zone_at` takes it.
+    // The cell the client gives the column, and its ground, as the sites hold them.
     let cell = ground.layout.warped_cell_at(x as f32 + 0.5, z as f32 + 0.5);
-    let own_zone = ground.zone_of(cell);
+    let own_zone = ground.ground_of(cell);
     let outline = pieces(ground, cell);
     if hex < WARPED_WITHIN {
         borders.warped_hex = outline.distance(p, |_| true);
     }
     if zone < WARPED_WITHIN {
-        let other = |across: Hex| ground.zone_of(across) != own_zone;
+        let other = |across: Hex| ground.ground_of(across) != own_zone;
         let mut nearest = outline.distance(p, other);
         // The zone runs on into the cells of its own across the outline: their borders with
         // other zones near a shared corner may lie nearer.

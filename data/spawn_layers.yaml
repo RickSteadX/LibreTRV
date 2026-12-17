@@ -15,8 +15,9 @@
 # candy, fae, dragon and isles zones). `arrival_clear`: none stands nearer the world's spawn than this, or than its mob
 # searches for a target (0x56 f6) if farther (INFERRED: no birth came within 34 blocks of the arrival in 4 worlds).
 # `clear`: none stands within this many blocks of a dungeon's footprint (ours). `tries`: the spots a point tries before
-# it is left out (ours).
-points: {gap: 6, arrival_clear: 32, clear: 8, tries: 6}
+# it is left out (ours). `darts`: the same for a point of the points model below, whose spots are kept by their top's
+# rate (ours).
+points: {gap: 6, arrival_clear: 32, clear: 8, tries: 6, darts: 96}
 
 # One row a spawn layer. `density`: points per 16 x 16 map column of the zones that list it (OBSERVED: open-ground mobs
 # per column of the zones' area within 60 to 64 blocks of the player's path; levels pooled, no level differed beyond
@@ -34,9 +35,25 @@ layers:
   highlands_shroomspider_spawns:   # OBSERVED: 45 on 395 columns, level 0
     density: 0.114
     mobs: {mushroom: 33, spider: 28, fae: 13}
+    # The Cursed Skylands' grounds (the points model below; notes/gems G36): OBSERVED the kind-80 records of every map
+    # column of the 2026-12-16 capture (notes/sky/gap-1-7 records.py): 531 on 450,840 land columns of zones 6-7, the
+    # alternates too, 6.0 or more apart; 80 of the 162 that came within 64 blocks of the player had a birth of their
+    # prefab within 8 (per wake INFERRED; no block rule seen). Their mobs the records' counts.
+    spacing: 6
+    grounds:
+      islands_highlands_01: {points: {land: 0.302}, birth: 0.49, mobs: {spider: 267, mushroom: 177, fae: 87}}
+      islands_highlands_islandlakes_01: {same_as: islands_highlands_01}
+      islands_highlands_bigisland_01: {same_as: islands_highlands_01}
   highlands_skeleton_spawns:       # OBSERVED: 101 on 899 columns, levels 2, 8 and 10
     density: 0.112
     mobs: {skeleton: 93, skeleton_knight: 19, wraith_boneblade: 13, fae: 8}
+    # The Skylands' (as highlands_shroomspider_spawns): OBSERVED 633 on 537,897 land columns of zones 8-10, 6.0 or more
+    # apart; 85 of 206 came near born.
+    spacing: 6
+    grounds:
+      islands_undead_01: {points: {land: 0.301}, birth: 0.41, mobs: {skeleton: 369, skeleton_knight: 133, wraith_boneblade: 76, fae: 55}}
+      islands_undead_small_01: {same_as: islands_undead_01}
+      islands_undead_bigisland_01: {same_as: islands_undead_01}
   highlands_viking_spawns:         # OBSERVED: 62 on 718 columns, levels 2, 3 and 8
     density: 0.086
     mobs: {viking_skeleton: 51, skeleton_viking_king: 22, wraith_boneblade: 15, fae: 9}
@@ -66,6 +83,14 @@ layers:
     density: 0.082
     place: sea_floor
     mobs: {pirate_undead_melee: 137, crab_blue: 96, crab_coralshell: 91}
+    # The Drowned World's isles (the points model below; the Lost Isles keep the density): OBSERVED 0.23 per 256 wet
+    # columns inside, 0.44 within 24 of the zone's border, 57 % of unblocked wakes born (178 of 313). Flakbeard's zone
+    # lists the layer on the dragon lair's ground (INFERRED as the isles'; no point in its columns seen).
+    spacing: 6
+    block: 20
+    grounds:
+      flood_isletreasure: {points: {sea_floor: 0.23, sea_floor_near_border: 0.44}, near: 24, birth: 0.57}
+      flood_dragonlair: {same_as: flood_isletreasure}
   # isletreasure_oceanspawns_lesser: no row. INFERRED its sharks (y 46 to 69), but none was born in view (11 seen, all
   # alive already), so neither their density nor their birth is known.
   fae_spawns:                      # OBSERVED: 164 on 1,227 columns, levels 4 and 6
@@ -121,6 +146,101 @@ layers:
   adventure2/shadow/shadow_spawns_01:
     density: 0.02
     mobs: {nautilus: 2, shadow_armored: 2, stiltstitcher: 1}
+  # The Drowned World's (data/adventure2/drowned.yaml), on the points model: notes/water/plan.md D11, from gap-1-3
+  # sections 5, 6 and 8, gap-2-2 section 8 and gap-2-5 section 7, OBSERVED over two visits at levels 6 and 12 unless
+  # marked. `grounds`, by ground (its biome path's last part): `points`, per 256 block columns of each natural top (its
+  # top cell `kind:value`; `deco` a decoration-topped column; `sea_floor` under the water, `sea_floor_near_border` that
+  # within `near` of the zone's border; `land` any land top, in place of the land's own); `birth`
+  # the chance a point births at a wake with no live creature within `block` (OBSERVED per unblocked wake, gap-2-2
+  # section 8; one roll a world day INFERRED). `spacing`: the least blocks between two of the layer's points (the
+  # layers ignore each other); `cross_zone`: none within this of another zone's point whose row gives it too (OBSERVED
+  # 10). `by_top`: the mobs by the point's top cell, per mille of its points (gap-1-3 section 8, the 01 and shallow
+  # grounds pooled; beeniebot_mana and the shadow fae, seen on every top at 0.3-2.3 % and 0-2.1 %, INFERRED 13 and 10
+  # on each), a decoration's every mix pooled. `props`: names a point takes that never births, never sent. A ground's
+  # `mobs`: its own mix, in place of the row's (the Cursed Skylands'; G36). `standing`: a mob's share of its points laid
+  # as standing creatures, born at every wake while alive.
+  adventure2/flood/flood_highlands_spawns:
+    spacing: 6
+    block: 20
+    cross_zone: 10
+    grounds:
+      flood_highlands_01: {points: {"3:2": 3.38, "2:0": 3.27, "20:1": 3.33, deco: 0.57}, birth: 0.26}           # 187 of 716 born
+      flood_highlands_shallow_01: {points: {"3:2": 2.51, "2:0": 2.17, "20:1": 2.67, deco: 0.37}, birth: 0.26}   # 114 of 442
+    by_top:
+      "3:2": {spider: 424, bat_brown: 395, moray_mana_water: 90, beeniebot_mana: 13, fae: 10}                   # n 2,060
+      "20:1": {crab_coralshell: 440, ladybug: 403, moray_mana_water: 84, beeniebot_mana: 13, fae: 10}           # n 1,694
+      "2:0": {firefly: 315, mushroom: 274, bee: 233, beetle_golden: 78, moray_mana_water: 42, beeniebot_mana: 13, fae: 10}  # n 1,671
+  adventure2/flood/flood_undead_spawns:
+    spacing: 6
+    block: 20
+    cross_zone: 10
+    grounds:
+      flood_undead_01: {points: {"3:0": 3.19, "2:1": 5.59, "20:1": 3.60, deco: 0.17}, birth: 0.36}              # 28 of 78
+      flood_undead_shallow_01: {points: {"3:0": 3.75, "2:1": 2.58, "20:1": 3.14, deco: 0.13}, birth: 0.22}      # 43 of 196
+    by_top:
+      "3:0": {skeleton: 306, skeleton_knight: 244, zombie: 201, wraith_boneblade: 130, moray_mana_water: 72, beeniebot_mana: 13, fae: 10}  # n 692
+      "2:1": {viking_skeleton: 433, skeleton_viking_king: 157, wraith_boneblade: 149, skeleton_knight: 147, moray_mana_water: 63,
+              beeniebot_mana: 13, fae: 10}                                                                       # n 504
+      "20:1": {crab_blue: 576, skeleton: 295, moray_mana_water: 81, beeniebot_mana: 13, fae: 10}                # n 356
+  adventure2/flood/flood_fae_spawns:
+    spacing: 6
+    block: 20
+    cross_zone: 10
+    grounds:
+      flood_fae_01: {points: {"3:3": 2.55, "20:1": 3.33, "2:4": 0.87, deco: 0.11}, birth: 0.34}                 # 38 of 113
+      flood_fae_shallow_01: {points: {"3:3": 3.17, "20:1": 3.00, "2:4": 1.30, deco: 0.28}, birth: 0.34}         # birth INFERRED as fae_01's
+    by_top:
+      "3:3": {caterpillar_large: 434, bat_faewing: 415, moray_mana_water: 81, beeniebot_mana: 13, fae: 10}      # n 509
+      "20:1": {crab_blue: 451, pitcher_plant: 417, moray_mana_water: 68, beeniebot_mana: 13, fae: 10}           # n 264
+      "2:4": {caterpillar_large: 310, pitcher_plant: 299, fae_spider: 299, moray_mana_water: 63, beeniebot_mana: 13, fae: 10}  # n 174
+  # The isles' land: npc points only, one mix on every top (OBSERVED 106 points' counts), 61 % of unblocked wakes born
+  # (20 of 33).
+  isletreasure_spawns:
+    spacing: 6
+    block: 20
+    cross_zone: 10
+    grounds:
+      flood_isletreasure: {points: {"20:1": 0.28, "2:10": 0.23, deco: 0.54}, birth: 0.61}
+    mobs: {pirate_melee: 37, crab_blue: 23, pirate_cannoneer: 23, crab_coralshell: 12, fae: 11}
+  # Kind-80 points naming an install blueprint on the isles' land, none born (0 of 37 woken), 13.0 or more apart, their
+  # names' counts below: OBSERVED 50 and 30 a visit beside about 62 and 44 npc points, 0.49 and 0.60 a 256 land columns
+  # in all (gap-1-3 sections 5 and 12; about 0.02 a map column of the isles, gap-2-5 section 7).
+  pirate_props:
+    spacing: 13
+    grounds:
+      flood_isletreasure: {points: {land: 0.23}, birth: 0}
+    props: {E_pirate_rock_structure_02: 30, E_pirate_rock_structure_03: 16, E_pirate_rock_structure_04: 7, E_pirate_rock_structure_01: 1}
+  # No row: isletreasure_oceanspawns (no kind-80 record names an open-water mob) and openocean_underwaterspawns (none in
+  # 538,000 columns).
+  # The Cursed Skylands' mana creatures, `islands_aircurrents`' second product (INFERRED by elimination: the one layer of
+  # every zone 0-12 but the fishing pools', notes/sky/gap-1-7.md section 9; notes/gems G36). OBSERVED 292 kind-80 points
+  # (diatryma_mana_air 229, beeniebot_mana 63) and 6 standing kind-88 diatryma_mana_air on 1,172,732 land columns, 2.49
+  # points per 10k, on the top + 1 (the top over a plant); pairs 1.0 apart, so no spacing; 47 of the 96 points that came
+  # within 64 blocks of the player had a birth of their prefab within 8 (per wake INFERRED). Its standing share OBSERVED
+  # 6 of 235 diatryma (ours the reading).
+  adventure2/islands/islands_aircurrents:
+    spacing: 1
+    grounds:
+      islands_highlands_bigisland_01: {points: {land: 0.065}, birth: 0.49}
+      islands_highlands_01: {same_as: islands_highlands_bigisland_01}
+      islands_highlands_islandlakes_01: {same_as: islands_highlands_bigisland_01}
+      islands_undead_bigisland_01: {same_as: islands_highlands_bigisland_01}
+      islands_undead_01: {same_as: islands_highlands_bigisland_01}
+      islands_undead_small_01: {same_as: islands_highlands_bigisland_01}
+      radiant_bigisland: {same_as: islands_highlands_bigisland_01}
+      radiant01: {same_as: islands_highlands_bigisland_01}
+    mobs: {diatryma_mana_air: 235, beeniebot_mana: 63}
+    standing: {diatryma_mana_air: 0.0255}
+  # The Skylands' radiant islands' giants (zone 12, notes/sky/gap-1-7.md section 8): OBSERVED 2 standing kind-88
+  # npc/giant_radiant on 22,023 land columns and no giant spawn point; standing creatures laid at generation INFERRED, as
+  # the Radiant Ruins'; 13 apart INFERRED from the Ruins (none nearer 13). The rest of its roster UNKNOWN. The Sky Realm's
+  # own giants are its biome's rule (data/biomes.yaml radiant01).
+  radiant_spawns:
+    spacing: 13
+    grounds:
+      radiant01: {points: {land: 0.023}, birth: 1}
+    mobs: {radiant_giant: 1}
+    standing: {radiant_giant: 1}
   # The Shadows' Eve layers (data/adventure_worlds.yaml `events.shadowseve`), which no capture shows: the base rosters
   # (INFERRED), the event's own mobs UNKNOWN.
   fae_spawns_october2026: {same_as: fae_spawns}
@@ -150,11 +270,14 @@ ranks:
     scale: 1.0
     tags: [killquest, quest]
     shares: [[4, 15, 0.032]]       # OBSERVED: 72 of 2,280 at 4 to 13; none at 0 to 3
-# A promoted or prefab world boss and a quest elite are affixed from level `from`: drawn `scale` times larger again and
-# tagged `affixes` first (OBSERVED: 116 of 116 world bosses at 4 to 13 and the level 2 dragoni at 2.25 times their
-# prefab, the level 0 dragoni at 1.5; every quest elite at 1.5). A lair's boss and a dungeon's lesser bosses take the same
-# from this level (OBSERVED drawn 1.5 times their prefab). Each affixed birth draws a boss modification, mob_tiers.yaml's `mods`.
-affixes: {from: 2, scale: 1.5, tags: [affixes]}
+# A promoted or prefab world boss and a quest elite are affixed from level `from`: tagged `affixes` first. A lair's,
+# a dungeon's and a lesser boss take the same from this level. Each affixed birth draws mob_tiers.yaml's `mods` until
+# their entries reach `count` [from this level, entries] (OBSERVED gap-1-9 §1: 1 at 2 to 8, 2 at 9 and 10, 3 at 12 and
+# 13, every role alike, 206 bosses in the aw, DW and sky captures; 11, 14 and 15 ours, UNKNOWN), and one with a mod is
+# drawn `scale` times larger again (FACT affix_scale's 1.5; OBSERVED 116 of 116 world bosses at 4 to 13 and the level 2
+# dragoni at 2.25 times their prefab, the level 0 dragoni at 1.5; every quest elite at 1.5; the 8 bosses without a mod
+# at their role's size alone, gap-1-9 §1.7).
+affixes: {from: 2, scale: 1.5, tags: [affixes], count: [[2, 1], [9, 2], [11, 2], [12, 3], [14, 3]]}
 
 # The shadow invasion (WORLD_DATA service invasion_standard, OBSERVED from Elite), in every zone that has open-ground
 # mobs: packs of shadow fae and lone shadow knights, laid like the layers' points. `density` per map column; `sizes` the

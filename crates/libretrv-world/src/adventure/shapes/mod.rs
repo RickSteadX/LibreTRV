@@ -21,8 +21,8 @@ use std::sync::Arc;
 use libretrv_content::kiwi::Cell;
 
 use super::{
-    AIR_CELL, AdventureGround, CAVE_AIR, Heights, MAX_GROUND, Natural, Plant, PointMap, Sites,
-    water,
+    AIR_CELL, AdventureGround, CAVE_AIR, Heights, MAX_GROUND, MIN_GROUND, Natural, Plant, PointMap,
+    Sites, water,
 };
 use crate::columns::{FNV_START, column_origin, fnv};
 use crate::worldgen::{mix, smoothstep};
@@ -160,9 +160,17 @@ impl Family {
             | Biome::FloodIsles
             | Biome::FloodDragonlair
             | Biome::FloodRegret => Self::Flood,
-            Biome::Sea | Biome::Radiant | Biome::RadiantIslands | Biome::RadiantBigIsland => {
-                return None;
-            }
+            Biome::Sea
+            | Biome::Radiant
+            | Biome::RadiantIslands
+            | Biome::RadiantBigIsland
+            | Biome::IslandsHighlandsBig
+            | Biome::IslandsHighlands
+            | Biome::IslandsLakes
+            | Biome::IslandsUndeadBig
+            | Biome::IslandsUndead
+            | Biome::IslandsUndeadSmall
+            | Biome::Empty => return None,
         })
     }
 
@@ -211,6 +219,9 @@ pub(crate) struct Build {
     /// The zone's data/biomes.yaml row: its cells, plants and look.
     pub(crate) biome: &'static BiomeGen,
     pub(crate) seeds: Seeds,
+    /// Whether its world caps a flood floor ([`toolbox::floor`]): drawn from its seed, or set by
+    /// a test.
+    pub(crate) floor_capped: bool,
 }
 
 /// The level of a column a floor, a seat or a plant stands on.
@@ -266,31 +277,59 @@ pub(crate) enum LiquidKind {
     Lava,
     Plasma,
     Chocolate,
+    /// The Sea of Regret's (notes/water/plan.md D9b): still 68 alone, no flowing kind and no row
+    /// of data/liquids.yaml's `liquids`, so no flow moves it or enters it.
+    Painwater,
 }
 
 impl LiquidKind {
-    pub(crate) const ALL: [Self; 4] = [Self::Water, Self::Lava, Self::Plasma, Self::Chocolate];
+    pub(crate) const ALL: [Self; 5] = [
+        Self::Water,
+        Self::Lava,
+        Self::Plasma,
+        Self::Chocolate,
+        Self::Painwater,
+    ];
 
-    /// Its still kind (FACT, data/liquids.yaml's rows).
+    /// Its still kind (FACT, data/liquids.yaml's rows; painwater its `contact` row's).
     pub(crate) fn still(self) -> u16 {
         match self {
             Self::Water => super::WATER_KIND,
             Self::Lava => 67,
             Self::Plasma => 70,
             Self::Chocolate => 80,
+            Self::Painwater => 68,
         }
     }
 
-    /// Its cell `depth` blocks under its top: the sea's water ([`water`]); the other kinds' still
-    /// cell, value and light 0 (ours until their units measure them).
+    /// Its cell `depth` blocks under its top: the sea's water ([`water`]); painwater value 0 on
+    /// top and 16 under it, light 0 at every depth (OBSERVED, notes/water/gen-endoftheworld.md
+    /// section 3.1); the other kinds' still cell, value and light 0 (ours until their units
+    /// measure them).
     pub(crate) fn cell(self, depth: i32) -> Cell {
         match self {
             Self::Water => water(depth),
+            Self::Painwater => Cell {
+                kind: self.still(),
+                data: if depth > 0 { super::DEEP_WATER } else { 0 },
+                light: 0,
+            },
             other => Cell {
                 kind: other.still(),
                 data: 0,
                 light: 0,
             },
+        }
+    }
+
+    /// Its cell `depth` blocks under its top where another liquid lies on it ([`Layers::under`]):
+    /// value 16 on top too (INFERRED from [`crate::flow`]'s OBSERVED rule, a still cell under any
+    /// liquid takes bit 4).
+    pub(crate) fn covered(self, depth: i32) -> Cell {
+        let cell = self.cell(depth);
+        Cell {
+            data: cell.data | super::DEEP_WATER,
+            ..cell
         }
     }
 
@@ -301,6 +340,7 @@ impl LiquidKind {
             Self::Lava => "lava",
             Self::Plasma => "plasma",
             Self::Chocolate => "chocolate",
+            Self::Painwater => "painwater",
         }
     }
 
@@ -310,6 +350,7 @@ impl LiquidKind {
             Self::Lava => 1,
             Self::Plasma => 2,
             Self::Chocolate => 3,
+            Self::Painwater => 4,
         }
     }
 
@@ -482,13 +523,18 @@ pub(crate) struct Layers {
     pub(crate) adds: [Option<Add>; 4],
     /// The plant on the upper level, at its top + 1; the foundation sets it ([`Shape::plants`]).
     pub(crate) upper_plant: Option<(Cell, &'static Plant)>,
+    /// A second liquid under the column's own, from the height up to its top: its top and kind;
+    /// the foundation sets it from the `Natural` ([`Shape::under`], [`Shape::spill`]).
+    pub(crate) under: Option<(i32, LiquidKind)>,
 }
 
-/// [`Layers::seal`]'s bits: runs, bands, another top or stone under the soil, an upper plant.
+/// [`Layers::seal`]'s bits: runs, bands, another top or stone under the soil, an upper plant, a
+/// second liquid.
 const HOLDS_ADDS: u8 = 1;
 const HOLDS_BANDS: u8 = 2;
 const HOLDS_DEEP: u8 = 4;
 const HOLDS_UPPER_PLANT: u8 = 8;
+const HOLDS_UNDER: u8 = 16;
 
 impl Layers {
     /// Surface over `soil_depth - 1` cells of soil over stone, nothing else.
@@ -507,6 +553,7 @@ impl Layers {
             bands: [None; 3],
             adds: [None; 4],
             upper_plant: None,
+            under: None,
         }
     }
 
@@ -519,7 +566,8 @@ impl Layers {
         self.holds = any(self.adds.iter().any(Option::is_some), HOLDS_ADDS)
             | any(self.bands.iter().any(Option::is_some), HOLDS_BANDS)
             | any(deep, HOLDS_DEEP)
-            | any(self.upper_plant.is_some(), HOLDS_UPPER_PLANT);
+            | any(self.upper_plant.is_some(), HOLDS_UPPER_PLANT)
+            | any(self.under.is_some(), HOLDS_UNDER);
     }
 
     /// The cell at `y` of a sealed column whose top lies at `height`, its liquid's at `water` and
@@ -569,6 +617,12 @@ impl Layers {
                 return cell;
             }
             if y <= water {
+                if self.holds & HOLDS_UNDER != 0
+                    && let Some((top, kind)) = self.under
+                    && y <= top
+                {
+                    return kind.covered(top - y);
+                }
                 return self.liquid.cell(water - y);
             }
             if y == height + 1
@@ -765,6 +819,30 @@ impl Layers {
         (self.adds.iter().flatten())
             .map(|add| i32::from(add.high))
             .max()
+    }
+}
+
+/// A zone's liquid that reaches out of it under its neighbours' liquids (the Sea of Regret's
+/// painwater, notes/water/plan.md D9b): in another zone's column within `reach` blocks of the
+/// zone's warped outline, it fills from the ground up to `top` under that column's own liquid,
+/// where the ground lies under `top` and the own liquid's top over it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct Spill {
+    pub(crate) top: i32,
+    pub(crate) kind: LiquidKind,
+    pub(crate) reach: f64,
+}
+
+impl Spill {
+    /// The second liquid it gives a column of height `height` whose own liquid is `own`, if it
+    /// reaches the column.
+    pub(crate) fn under(
+        self,
+        height: i32,
+        own: Option<(i32, LiquidKind)>,
+    ) -> Option<(i32, LiquidKind)> {
+        let over = own.is_some_and(|(top, _)| top > self.top);
+        (over && height < self.top).then_some((self.top, self.kind))
     }
 }
 
@@ -993,11 +1071,32 @@ pub(crate) trait Shape: Send + Sync + fmt::Debug {
     /// independent of the column's zone, defined within twice the reach of the zone's cells.
     fn field(&self, x: i32, z: i32, inner: f64) -> f64;
 
+    /// Its field where the open sea pulls its land down ([`Coast`]): [`Shape::field`] with its
+    /// land's quantile `kept` times its own; none for a ground that does not fall.
+    fn fallen(&self, x: i32, z: i32, kept: f64) -> Option<f64> {
+        let _ = (x, z, kept);
+        None
+    }
+
     /// For a column whose warped zone is this one: its height, liquid and `extra` from the
     /// blended, plateau-flattened height. Every change fades to 0 toward the warped border
     /// ([`SettleAt::border`]) and the plateau; it never reads a neighbour's `Natural`.
     fn settle(&self, at: &SettleAt<'_>) -> Settled {
         Settled::plain(at.blended)
+    }
+
+    /// For a column whose warped zone is this one, `settled` its [`Shape::settle`]: a second
+    /// liquid under the settled one, its top and kind, from the height up (the Sea of Regret's
+    /// painwater under its neighbours' water); none by default.
+    fn under(&self, at: &SettleAt<'_>, settled: &Settled) -> Option<(i32, LiquidKind)> {
+        let _ = (at, settled);
+        None
+    }
+
+    /// Its liquid that lies under its neighbours' own past its border ([`Spill`]); none by
+    /// default.
+    fn spill(&self) -> Option<Spill> {
+        None
     }
 
     /// The column's layers from its `Natural`, its padded height and its Upper pad.
@@ -1070,6 +1169,12 @@ pub(crate) trait Shape: Send + Sync + fmt::Debug {
         MAX_GROUND
     }
 
+    /// The lowest height its settle may give a column: [`MIN_GROUND`] (ours) unless its ground
+    /// lies deeper (the Sea of Regret's floor at 4, OBSERVED).
+    fn lowest(&self) -> i32 {
+        MIN_GROUND
+    }
+
     /// Whether its ground steps by design (flat levels, lattices): the generic smoothness tests
     /// skip it.
     #[cfg(test)]
@@ -1117,12 +1222,24 @@ pub(crate) struct ZoneShape {
     pub(crate) floods: bool,
     pub(crate) reach: f64,
     pub(crate) tunnels: f64,
+    /// Its liquid under its neighbours' ([`Shape::spill`]).
+    pub(crate) spill: Option<Spill>,
     /// How its neighbours weigh in its columns' blend: its family file's ([`Blend`]).
     pub(crate) blend: Blend,
+    /// Whether its bedrock reaches `y` 2: its family file's rule
+    /// ([`toolbox::bedrock::Bedrock`]).
+    pub(crate) bedrock: toolbox::bedrock::Bedrock,
+    /// How land falls toward a sea's ground in its columns' blend: its family file's ([`Coast`]).
+    pub(crate) coast: Option<Coast>,
+    /// Whether its ground is one of its family file's seas ([`Coast`]).
+    pub(crate) sea: bool,
+    /// The share of its land's quantile its field keeps on a sea's outline, if it falls
+    /// ([`Coast`]).
+    pub(crate) keep: Option<f64>,
 }
 
 impl ZoneShape {
-    /// `shape` with `seeds`, its blend the exponential law.
+    /// `shape` with `seeds`, its blend the exponential law, its bedrock the hash.
     pub(crate) fn new(shape: Arc<dyn Shape>, seeds: Seeds) -> Self {
         Self {
             legacy: shape.legacy().copied(),
@@ -1130,7 +1247,12 @@ impl ZoneShape {
             floods: shape.floods(),
             reach: shape.reach(),
             tunnels: shape.tunnels(),
+            spill: shape.spill(),
             blend: Blend::default(),
+            bedrock: toolbox::bedrock::Bedrock::default(),
+            coast: None,
+            sea: false,
+            keep: None,
             shape,
         }
     }
@@ -1138,13 +1260,18 @@ impl ZoneShape {
 
 /// The shape of a zone (design wg2 3.1): its path's row of its family's file, else its family's
 /// row, else the legacy shape of `row`, its data/biomes.yaml row; `seeds` its world's and its
-/// row's, the shape row's key's and its family's added.
+/// row's, the shape row's key's and its family's added; `floor_capped` its world's floor cap.
 ///
 /// # Panics
 ///
 /// When its row names a shape its family does not build: the data is the crate's own, and the
 /// shapes' tests build every row.
-pub(crate) fn shape_of(zone: &ZoneRecipe, row: &'static BiomeGen, seeds: Seeds) -> ZoneShape {
+pub(crate) fn shape_of(
+    zone: &ZoneRecipe,
+    row: &'static BiomeGen,
+    seeds: Seeds,
+    floor_capped: bool,
+) -> ZoneShape {
     let legacy = || ZoneShape::new(Arc::new(Legacy::new(row, seeds)), seeds);
     let Some(family) = Family::of(zone.biome) else {
         return legacy();
@@ -1169,12 +1296,37 @@ pub(crate) fn shape_of(zone: &ZoneRecipe, row: &'static BiomeGen, seeds: Seeds) 
             family: mix(seeds.world ^ salt(family.name())),
             ..seeds
         },
+        floor_capped,
     };
     let shape = (family.build(&build))
         .unwrap_or_else(|error| panic!("data/shapes/{}.yaml: {key}: {error}", family.name()));
+    let coast = file.coast.as_ref();
     ZoneShape {
         blend: file.blend,
+        bedrock: file.bedrock,
+        coast: coast.map(|row| Coast { reach: row.reach }),
+        sea: coast.is_some_and(|row| row.seas.iter().any(|sea| sea == key)),
+        keep: coast.and_then(|row| row.keep.get(key).copied()),
         ..ZoneShape::new(shape, build.seeds)
+    }
+}
+
+/// How land falls toward the open sea (a family file's `shared.coast`; the Drowned World's): in
+/// a column within `reach` blocks of a sea's warped outline, each zone in its blend whose row
+/// falls ([`ZoneShape::keep`]) reads its field with its land's quantile cut to its share on the
+/// outline, all of it at the reach, in a straight line between ([`Shape::fallen`]); a sea's own
+/// columns read the share. A cut quantile keeps the land's own profile (its shelf, beach and
+/// rise), so the coast it draws is as gentle as an inland one.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct Coast {
+    pub(crate) reach: f64,
+}
+
+impl Coast {
+    /// The share of a land's quantile kept `shore` blocks from the nearest sea's outline, `keep`
+    /// on it.
+    pub(crate) fn kept(self, keep: f64, shore: f64) -> f64 {
+        keep + (1.0 - keep) * (shore / self.reach).min(1.0)
     }
 }
 
@@ -1218,9 +1370,7 @@ pub(crate) enum Blend {
     Exponential { fall: f64, end: f64 },
     /// A neighbour's share of a two-zone border falls in a straight line from half on the outline
     /// to none `half` blocks in: `(half - d) / 2 half`, a weight `(half - d) / (half + d)` beside
-    /// the column's own 1. OBSERVED, the Drowned World (notes/water/gap-1-5.md section 3): the
-    /// share of the step between two grounds' far levels reached at d 1 to 5 is 0.44-0.48 down
-    /// to 0.25-0.27, band and plain columns alike; `half` 11 gives 0.4545 to 0.2727.
+    /// the column's own 1. The Drowned World's (its file's `shared.blend`).
     Linear { half: f64 },
 }
 

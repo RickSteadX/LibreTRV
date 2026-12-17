@@ -103,7 +103,8 @@ event_biomes:                        # an event's kit, by its exact name: where 
   lair/holiday/snowfest: tundra          # ours
   lair/holiday/sunfest: frontier         # ARCHIVE: its manifest's plate is the desert's
   shadowdungeon_sunfest: undead          # ours: the biome its shadowdungeon name word gave it
-pieces_added:                        # the pieces a kit's .dungeon file leaves out, by the kit's name: each read from its folder as a section of the file, of weight 1
+pieces_added:                        # the pieces a kit's .dungeon file leaves out, by the kit's name: each read from its folder as a section of the file, of its weight (1 when left out)
+  lair/isletreasure/ship_vendor: [{blueprint: ship_base_03_template, quantity: 1, weight: 0.5, src: "OBSERVED: hull 03 out-fits 02 at two live vendor ships, each with its capacitor record (notes/water/gap-2-5.md section 3.2); the manifest names 01 and 02 at 0.5, so 03 at 0.5 (INFERRED: equal thirds, plan D13b)"}]
   darktemple: [{blueprint: darktemple_fakeroof, quantity: 1, src: "OBSERVED: the official stands darktemple twice (aw, Fae Wilds, tier 4); its root's socket 16 takes no piece but this one, which muradin.dungeon leaves out, and the client's solver takes out a piece whose socket finds no child (FACT, FUN_1407e5890)"}]
 cut_lairs:                           # how a lair of world.lairs finds the kit it was cut from, by its cells
   share: 0.9                         # OBSERVED: each cut lair holds a piece of its kit at 90 % or more of the piece's cells
@@ -116,7 +117,7 @@ cut_lairs:                           # how a lair of world.lairs finds the kit i
 spawn_shrines:                       # each starting zone's outpost (libretrv_world::adventure::shrines; docs/worldgen.md section 6)
   turns: 2                           # the facing of the world spawn's shrine's plug (OBSERVED: the Highlands pad, plug facing 0, turned 180° in 6 of 6 worlds; the tutorial's village, plug facing 2, unturned: INFERRED the plug's facing is what is fixed); the other starting zones' turn is drawn (ours)
   fallback: highlands                # ours: the pad of an outpost without its own
-  pads:                              # an outpost's pad by its word in `lists`: the archive's poi/<path>.blueprint, read in place (FACT, one per folder)
+  pads:                              # an outpost's pad by its word in `lists`: the archive's poi/<path>.blueprint, read in place (FACT, one per folder); a row {path, turn, record} where the pad has its own quarter turns or its record at its box's centre (`record: box_centre`, else at its beam)
     highlands: shrine/highlands/spawn_pad_01
     death: shrine/death/spawn_pad_01         # the Cursed Vale's
     fae: shrine/fae/spawn_pad_01
@@ -130,6 +131,15 @@ spawn_shrines:                       # each starting zone's outpost (libretrv_wo
     spires: shrine/spires/spawn_pad_01
     adventure_start_tutorial: tutorial/e_g_start_adventure_tutorial  # the tutorial's start village (OBSERVED: its anchors at the na capture's places, its plug on the spawn column (64, -64))
     everdark_start: spawn_pad_ruins_01       # the Shores of the Everdark's start (data/adventure2/everdark.yaml `outpost`): OBSERVED, the archive's pad matched the capture at 0.991, turned 180°, its five stations
+    islands: {path: shrine/islands/spawn_pad_01, turn: 2, record: box_centre, src: "OBSERVED the Cursed Skylands' (-4,0): turn 2 (fit 1.000), its record origin + (-1, 22, -1), the box's centre (notes/sky/gap-1-6.md section 3.8, gap-1-1 section 4)"}
+    flood_start: {path: shrine/flood/spawn_pad_ship_start, turn: 0, record: box_centre, src: "OBSERVED 3 of 3 seeds: turn 0, its record plug + (0, 20, -2), the box's centre (notes/water/gap-2-10.md section 2)"}
+    flood: {path: shrine/flood/spawn_pad_ship_01, src: "OBSERVED: the Drowned World's flood outposts, turned any way, their type-6 records at its origin (notes/water/gap-1-4.md section 8, gap-2-10 section 3)"}
+    ship_wonder: {path: lair/isletreasure/ship_wonder/ship_wonder, src: "ARCHIVE: the Trove of Wonders ship, a lone blueprint (no .dungeon), which the Drowned World's ships layer stands by its path (data/adventure2/drowned.yaml lists)"}
+    # The Drowned World's UGC props (data/adventure2/drowned.yaml `placement.props`): lone blueprints with no plug, rooted at their origins.
+    ugc_updrafthouse: {path: shrine/highlands/e_higlands_updrafthouse_succoz, src: "OBSERVED c6 (-5,-7), fit 0.74 (notes/water/gap-2-5.md section 6.1)"}
+    ugc_crypt: {path: shrine/death/e_undead_crypt_vl_squish_lv, src: "OBSERVED c4, 3 crypts (gap-2-5 section 6.1)"}
+    ugc_roundhouse: {path: shrine/fae/e_fae_tree_roundhouse_kn_piplup, src: "OBSERVED c1101a (-5,1) (gap-2-5 section 6.1)"}
+    ugc_duck: {path: shrine/islands/e_isles_duck_cerkaz, src: "OBSERVED c4 (-12,14) (gap-2-5 section 6.1)"}
   targets:                           # a biome zone's points of interest by their word in `lists`: their pads, each count times in each of the zone's hexes within the map's rings, the first on its site
     peaceful_tutorial_sebastian:     # the tutorial's peaceful zone
       - {pad: tutorial/peaceful_sebastian, count: 1, src: "OBSERVED: Sebastian and his horse in each of the 3 hexes of the village's ring seen"}
@@ -156,6 +166,7 @@ spawn_shrines:                       # each starting zone's outpost (libretrv_wo
     target_outpost_spires: {spawn: spires, src: OBSERVED}
     target_adventure_start_tutorial: {spawn: adventure_start_tutorial, src: "OBSERVED: the tutorial's start village"}
     adventure2/shadow/shadow_target_start: {spawn: everdark_start, src: "OBSERVED: the Everdark's start pad (c1101b)"}
+    adventure2/islands/islands_target_highlands_start: {spawn: islands, src: "OBSERVED: the Cursed Skylands' starts, the islands pad at (-4,0) (notes/sky/gap-1-6.md section 3.8)"}
     target_peaceful_tutorial_sebastian: {targets: peaceful_tutorial_sebastian, src: "OBSERVED: the tutorial's peaceful zone"}
     lair_highlands_outpost_plugsocket: {outposts: highlands, count: 3, src: "OBSERVED na (tutorial.md 1.3): the tutorial world's highlands zones held 3 outposts, each the Highlands pad's objects (highlands_qubesly_scriptable_01, highlands_adventure, the Rally Blade); which hexes ours"}
     dungeonlist_highlands: {lairs: "its biome's", src: OBSERVED}
@@ -174,9 +185,31 @@ spawn_shrines:                       # each starting zone's outpost (libretrv_wo
     dungeonlist_spires01: {lairs: "its biome's", src: OBSERVED}
     dungeonlist_spires02: {lairs: "its biome's", src: OBSERVED}
     adventure2/shadow/shadow_target_arena: {lairs: "the Everdark's obelisk lairs and Colosseums (data/adventure2/everdark.yaml)", src: OBSERVED}
-    adventure2/dungeonlist_highlands: {lairs: "its biome's (the Drowned World's none yet; the adventure2 Larges come with the A2 kit rules)", src: "OBSERVED: the Drowned World's zone 1 and the Skylands' (data/adventure2/drowned.yaml)"}
-    adventure2/dungeonlist_undead: {lairs: "its biome's (as adventure2/dungeonlist_highlands)", src: "OBSERVED: the Drowned World's zone 2 and the Skylands'"}
+    adventure2/dungeonlist_highlands: {lairs: "an adventure2 world's Larges by large_pools, its lairs by its zone's f9 lair layers (libretrv_world::adventure::dungeons)", src: "OBSERVED: the Drowned World's zone 1 and the Skylands'"}
+    adventure2/dungeonlist_undead: {lairs: "as adventure2/dungeonlist_highlands", src: "OBSERVED: the Drowned World's zone 2 and the Skylands'"}
     target_adventure_radiant: {none: "the Sky Realm's arrival island stands there (libretrv_world::adventure::sky)", src: OBSERVED}
   left_out:                          # a pad's objects not placed, by pattern
     - sign_tutorial_tip              # FACT: a sign record (title and text keys), no prefab
     - "npc/events/*"                 # ours: an event's NPC
+# The Larges of each adventure2 dungeon list (zone f8) both gem worlds name, by its path under biome/gen/: each kit (a
+# world.dungeons name) and its weight, the draws seen in both worlds' captures (ours, notes/gems/build.md C10 and C11;
+# OBSERVED the draws, notes/sky/gap-1-1.md section 9 and gap-1-6 section 5). A list only one world names stands in its
+# file's `lists`. An adventure2 world's hex holds one of these where the Large rule says (libretrv_world::adventure::dungeons).
+large_pools:
+  adventure2/dungeonlist_highlands: {mansion: 3, rainbowtree: 3, skyfortress: 2, domeofcreation: 1, medievalcastle: 1, treefort: 1, frogpond: 1}
+  adventure2/dungeonlist_undead: {thorvianmound: 3, kingtomb2: 1, hauntedmansion2: 1, lichcrypt: 1, catacomb: 1}
+# The lairs of each adventure2 lair layer (zone f9) both gem worlds name, by its path under biome/gen/: each kit (an
+# archive path) and its weight, the draws seen in both worlds' captures (ours, C11: the Skylands' census, notes/sky/
+# gap-1-6.md section 4, and the Drowned World's three seeds, water/gap-1-4.md section 3 and gap-2-10 section 3), an archive
+# folder seen in neither at 0.5 (INFERRED, notes/gems GQ7). lair/fae/cauldron joins the undead layer (OBSERVED in both).
+layer_pools:
+  adventure2/lair_highlands: {lair/highlands/forgottenstair: 9, lair/highlands/floatingcastle: 10, lair/highlands/helmet: 6,
+    lair/highlands/keep: 6, lair/highlands/waterartifact: 9, lair/highlands/maneatingplant: 10, lair/highlands/zeustemple: 6,
+    lair/highlands/beehive: 9, lair/highlands/ancientorb: 5, lair/highlands/flower_log: 6, lair/highlands/tree: 8,
+    lair/highlands/rosepool: 5}
+  adventure2/lair_undead: {lair/undead/ghosthouse: 11, lair/undead/shadowgiant: 8, lair/undead/altar: 5, lair/undead/thor_crypt: 5,
+    lair/undead/tall_station: 3, lair/undead/crypt: 4, lair/undead/watchtower: 3, lair/undead/darkorb: 2, lair/undead/notmjolnir: 3,
+    lair/undead/devourer: 2, lair/fae/cauldron: 3, lair/undead/darkcrypt: 1, lair/undead/mushroom: 1, lair/undead/tombstone: 1,
+    lair/undead/angel: 2, lair/undead/templecrypt: 1, lair/undead/tomb: 1, lair/undead/endoftime: 0.5, lair/undead/graveyard: 0.5,
+    lair/undead/taintedlord: 0.5, lair/undead/wizardtower: 0.5, lair/undead/ziggurat: 0.5}
+  adventure2/lair_radiant: {lair/radiant/water: 1}

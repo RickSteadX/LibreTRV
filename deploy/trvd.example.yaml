@@ -241,6 +241,14 @@ world:
   # The Shores of the Everdark behind the atlas's e11 items (levels 11 and 12): on, the default.
   # Its start pad comes from dungeon_archive (poi/spawn_pad_ruins_01).
   # everdark: true
+  # The Drowned World behind the atlas's levels 6 to 15 and its placed rank portals: on, the
+  # default. Its Larges come from dungeons, its lairs, ships, props and start ship from
+  # dungeon_archive; without them its ground stands bare.
+  # drowned: true
+  # The Cursed Skylands behind the atlas's levels 8 to 15 and its placed rank portals: on, the
+  # default. Its Larges come from dungeons, its lairs and start pads from dungeon_archive;
+  # without them its islands stand empty and players arrive on bare ground.
+  # skylands: true
 
 leaderboards:
   # The weekly contests (Effort, Paragon, Infinium and experience boards) with the official

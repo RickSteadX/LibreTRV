@@ -657,6 +657,35 @@ fn ore_broken_gives_its_item_to_who_broke_it() {
     )));
 }
 
+/// The recipe ore (value 5) gives the Glowing Block Recipe as an item (OBSERVED, the one cell
+/// mined in the Cursed Skylands, notes/sky/resources-loot.md section 3; data/loot.yaml
+/// `ore_items`).
+#[test]
+fn a_recipe_ore_cell_gives_the_glowing_block_recipe() {
+    const RECIPE: &str = "item/unlocker/recipe_block_glow";
+    let ore = Cell {
+        kind: 27,
+        data: 5,
+        light: 0,
+    };
+    // It went to the adventure bag (OBSERVED, 0x196 slot 46).
+    let items = ItemCatalog::from_items(vec![ItemDef {
+        category: "Adventure".into(),
+        stackable: true,
+        ..ItemDef::new(RECIPE)
+    }]);
+    let content = Arc::new(Arc::unwrap_or_clone(content()).with_items(items));
+    let mut t = harness_of(terrain_with(&[([6, 20, 6], ore)]), content);
+    alice_and_bob(&mut t);
+    let gone = t
+        .registry
+        .break_block(SessionId(1), ORE, TOOL, Instant::now())
+        .unwrap();
+    assert!(gone.change.is_some());
+    let inventory = t.registry.inventory(SessionId(1)).unwrap();
+    assert_eq!(inventory.count_of(RECIPE), 1);
+}
+
 #[test]
 fn an_ore_wears_out_at_its_model_s_maximum_and_a_basic_attack_does_not_touch_it() {
     // Formicite, the resource block of value 1: hardness 200, 80 to wear (mining.md section 2.1).

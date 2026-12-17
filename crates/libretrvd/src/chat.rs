@@ -98,8 +98,8 @@ pub(crate) fn max_spawn_count(data: &Data) -> usize {
     data.tuning().admin_spawn.offsets.len()
 }
 
-/// Longest mob name `!spawn` takes; ours.
-const MAX_NAME: usize = 32;
+/// Longest mob name `!spawn` takes; ours (the roster's longest is 33).
+const MAX_NAME: usize = 48;
 
 /// Longest blueprint name or prefix `!stamp` and `!blueprints` take; ours (the install's longest
 /// stem has 67 characters).

@@ -7,8 +7,12 @@
 //! bit `i & 7` of byte `i >> 3` (`FUN_140935690`). The map draws its fog from it (`FUN_1402a8d60`)
 //! and a `worldmapdungeon` only where its bit is set (`FUN_14052cf50` → `FUN_1405275a0`). OBSERVED
 //! in a capture: an adventure entry holds every region seen, then one message per
-//! change; a cell was set within 100 to 200 blocks of its centre. Ours: [`EXPLORE_REACH`], kept per
-//! account while the world is loaded.
+//! change; a cell was set within 100 to 200 blocks of its centre. Ours: [`EXPLORE_REACH`].
+//!
+//! The fog is the world's, shared by its players, for every adventure world, and lives with the
+//! world (OBSERVED, notes/sky/travel-entry.md section 7: a player joining a live world gets the
+//! cells another player revealed with its entry, a fresh world's is empty, and the other player's
+//! later reveals reach it; owner default GQ15). The hub has none.
 
 use std::collections::BTreeMap;
 
@@ -36,6 +40,16 @@ fn cell_of(at: [f32; 3]) -> (i32, i32) {
     (px.div_euclid(CELL), pz.div_euclid(CELL))
 }
 
+/// Whether the block column `(x, z)` lies in the cells an adventure2 world's first reveal at `at`
+/// shows ([`Explored::reveal_disc`]): the world map's records its entry lists (OBSERVED, notes/water
+/// plan.md D10: the entry's 0x264 holds only the records inside the explored cells).
+#[must_use]
+pub fn in_entry_disc(at: [f32; 3], x: i32, z: i32) -> bool {
+    let (cx, cz) = cell_of(at);
+    let (dx, dz) = (x.div_euclid(CELL) - cx, z.div_euclid(CELL) - cz);
+    dx * dx + dz * dz <= ENTRY_DISC
+}
+
 /// One region's cells: its corner's x and z, and the 256 bits of its cells.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Region {
@@ -55,7 +69,7 @@ pub(crate) fn bit_of(x: i32, z: i32) -> ([i32; 2], usize) {
     (origin, usize::try_from(index).unwrap_or_default())
 }
 
-/// What one player has seen of one world.
+/// What the players of one world have seen of it (module docs).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Explored {
     regions: BTreeMap<[i32; 2], [u8; 32]>,

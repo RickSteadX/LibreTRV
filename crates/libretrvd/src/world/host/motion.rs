@@ -226,4 +226,29 @@ mod tests {
         let off = check.check([900.0, -50.0, 0.0], at(1200), 4.0, false, false);
         assert!(matches!(off, Verdict::Strike { .. }));
     }
+
+    /// D13b test 3: a sailed boat's moves stand (OBSERVED, notes/water/plan.md D13b: the boat
+    /// rests at y 100.4, cruises at 11.5 blocks a second, a clipper's MovementSpeed 115, and
+    /// peaks at 14.05), at the boat's speed and at a foot's before the ride's stats land, at
+    /// updates up to 2 s apart.
+    #[test]
+    fn a_sailed_boats_moves_at_its_speed_are_no_strike() {
+        let cruise = 115.0 * BLOCKS_PER_POINT;
+        let t0 = Instant::now();
+        for speed in [cruise, 4.0] {
+            for sailed in [11.5, 14.05] {
+                for every in [100, 200, 500, 1000, 2000] {
+                    let mut check = MoveCheck::default();
+                    let mut x = 0.0;
+                    for n in 0..=10 {
+                        let at = t0 + Duration::from_millis(every * n);
+                        let verdict = check.check([x, 100.4, 0.0], at, speed, false, true);
+                        assert_eq!(verdict, Verdict::Fine, "{speed} {sailed} every {every} ms");
+                        x += sailed * every as f32 / 1000.0;
+                    }
+                }
+            }
+        }
+        assert_eq!(protocol::conveyance_kind(14), Some(protocol::BOAT_KIND));
+    }
 }

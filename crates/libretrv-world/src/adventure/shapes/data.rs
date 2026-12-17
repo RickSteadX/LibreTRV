@@ -2,12 +2,15 @@
 //! path's last part (`faewilds03`) or its family's biome name (`fae`, trvd's own recipes' zones);
 //! it names its shape and the overrides the foundation reads, and its `params` block is its family
 //! module's alone. A family's fields that all its paths share (one surface across its borders) sit
-//! in the file's `shared:` block; its `blend`, the law of the blend at its zones' borders, is the
-//! foundation's ([`super::Blend`]), not its module's.
+//! in the file's `shared:` block; its `blend`, the law of the blend at its zones' borders, its
+//! `bedrock`, the rule of the bedrock's top ([`super::Blend`],
+//! [`super::toolbox::bedrock::Bedrock`]), and its `covered_deep`, the value of its sea's top cell
+//! under a solid, are the foundation's, not its module's.
 
 use std::collections::BTreeMap;
 use std::sync::LazyLock;
 
+use super::toolbox::bedrock::Bedrock;
 use super::{Blend, Family};
 use crate::adventure::Plant;
 use crate::columns::{FNV_START, fnv};
@@ -24,6 +27,31 @@ pub(crate) struct FamilyFile {
     /// Its `shared.blend`, taken out of the block; the exponential law where it sets none.
     #[serde(skip)]
     pub(crate) blend: Blend,
+    /// Its `shared.bedrock`, taken out of the block; the hash where it sets none.
+    #[serde(skip)]
+    pub(crate) bedrock: Bedrock,
+    /// Its `shared.covered_deep`, taken out of the block: whether its sea's top water cell under
+    /// a solid is deep water.
+    #[serde(skip)]
+    pub(crate) covered_deep: bool,
+    /// Its `shared.coast`, taken out of the block: how its land falls toward its seas' grounds;
+    /// none where it sets none.
+    #[serde(skip)]
+    pub(crate) coast: Option<CoastRow>,
+}
+
+/// A family file's `shared.coast` ([`super::Coast`]).
+#[derive(Debug, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct CoastRow {
+    /// How far from a sea's outline a land keeps all of its quantile, in blocks.
+    pub(crate) reach: f64,
+    /// The rows whose grounds are open sea.
+    pub(crate) seas: Vec<String>,
+    /// The rows whose land falls, each with the share of its quantile it keeps on a sea's outline.
+    pub(crate) keep: BTreeMap<String, f64>,
+    #[serde(rename = "src")]
+    _src: String,
 }
 
 /// A family file's `shared.blend`.
@@ -49,11 +77,35 @@ enum BlendLaw {
 }
 
 impl FamilyFile {
-    /// The file with its `shared.blend` read and taken out of `shared`.
-    fn with_blend(mut self) -> Result<Self, String> {
-        let row = (self.shared.as_mut())
-            .and_then(serde_norway::Value::as_mapping_mut)
-            .and_then(|shared| shared.remove("blend"));
+    /// The file with its `shared.blend`, `shared.bedrock` and `shared.covered_deep` read and taken
+    /// out of `shared`.
+    fn with_foundation(mut self) -> Result<Self, String> {
+        let mut take = |key: &str| {
+            (self.shared.as_mut())
+                .and_then(serde_norway::Value::as_mapping_mut)
+                .and_then(|shared| shared.remove(key))
+        };
+        let (row, bedrock, covered) = (take("blend"), take("bedrock"), take("covered_deep"));
+        if let Some(coast) = take("coast") {
+            let coast: CoastRow = serde_norway::from_value(coast)
+                .map_err(|error| format!("shared.coast: {error}"))?;
+            let shares = coast.keep.values().all(|keep| (0.0..=1.0).contains(keep));
+            if !(shares && coast.reach > 0.0) {
+                return Err("shared.coast: keeps from 0 to 1 and a positive reach".to_owned());
+            }
+            let rows = coast.seas.iter().chain(coast.keep.keys());
+            if let Some(row) = rows.into_iter().find(|row| !self.rows.contains_key(*row)) {
+                return Err(format!("shared.coast: {row} is no row of the file"));
+            }
+            self.coast = Some(coast);
+        }
+        if let Some(bedrock) = bedrock {
+            self.bedrock = serde_norway::from_value(bedrock)
+                .map_err(|error| format!("shared.bedrock: {error}"))?;
+        }
+        if let Some(covered) = covered {
+            self.covered_deep = (covered.as_bool()).ok_or("shared.covered_deep: true or false")?;
+        }
         let Some(row) = row else {
             return Ok(self);
         };
@@ -167,7 +219,7 @@ pub(crate) fn parse(family: Family, text: &str) -> Result<FamilyFile, String> {
     let refuse =
         |error: &dyn std::fmt::Display| format!("data/shapes/{}.yaml: {error}", family.name());
     let file: FamilyFile = serde_norway::from_str(text).map_err(|error| refuse(&error))?;
-    file.with_blend().map_err(|error| refuse(&error))
+    file.with_foundation().map_err(|error| refuse(&error))
 }
 
 /// The file of `family`, as the crate embeds it.
@@ -218,7 +270,7 @@ fn read(family: Family) -> Result<FamilyFile, String> {
     // Through its text: a value's map does not read as a tagged enum (the soil's form).
     let text = serde_norway::to_string(&ground).map_err(|error| refuse(&error))?;
     let file: FamilyFile = serde_norway::from_str(&text).map_err(|error| refuse(&error))?;
-    file.with_blend().map_err(|error| refuse(&error))
+    file.with_foundation().map_err(|error| refuse(&error))
 }
 
 /// The embedded text of `family`'s file (its adventure2 world's file for the Everdark's and the

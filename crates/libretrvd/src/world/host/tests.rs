@@ -21114,6 +21114,7 @@ fn a_quests_end_pays_stars_and_tome_charge_by_its_shape_after_its_rewards() {
                 born: None,
             },
             chest: Prop::Chest(libretrv_world::worlds::Biome::Sea, KitClass::Lair),
+            chest_prefab: None,
             record: [0; 3],
             portals: Vec::new(),
             traps: Vec::new(),
@@ -25860,6 +25861,7 @@ mod delve_run;
 mod delves;
 mod delves_e2e;
 mod delves_public;
+mod drowned_e2e;
 mod fishing;
 mod forms;
 mod gateways;
@@ -25892,6 +25894,7 @@ mod quest_ledger;
 mod rested;
 mod riding;
 mod signals;
+mod skylands_e2e;
 mod store;
 mod titles;
 mod traders;

@@ -1583,6 +1583,37 @@ impl Sim {
     /// ([`crate::void_rescue`]): all its health taken by no one's hit, never saved, then its death
     /// or knockout as a hit's ([`Sim::fell`]), every player present told. Nothing for one gone.
     pub(crate) fn fall_out(&mut self, session: SessionId, now: Instant) -> Vec<Outgoing> {
+        self.fall_dead(session, now, HitForm::Direct, None)
+    }
+
+    /// The fall of the living player of `session` below its world's kill plane at `now`
+    /// ([`crate::void_rescue`]): as [`Sim::fall_out`], but its hit an effect's named by no one
+    /// whose flags are `cause`, which shows as `DamageReceived (0, 0, 0, cause)` with its hit
+    /// window, and its dying effects facing nowhere (OBSERVED, notes/sky/timeline.md section 6.6:
+    /// `DamageReceived (0, 0, 0, 4)`, `SetHitInvincibility (2)`, `PlayDyingEffects (2, (0, 0, 0),
+    /// 1.0, 4.0)`; the effect path's form FACT, [`HitForm::Effect`]).
+    pub(crate) fn fall_into_void(
+        &mut self,
+        session: SessionId,
+        now: Instant,
+        cause: i64,
+    ) -> Vec<Outgoing> {
+        let form = HitForm::Effect {
+            names_holder: false,
+            flags: cause,
+        };
+        self.fall_dead(session, now, form, Some([0.0; 3]))
+    }
+
+    /// A fall's death of the living player of `session` at `now`: its hit in `form`, its dying
+    /// effects facing `facing` where given, else away from where it fell ([`Sim::fall_out`]).
+    fn fall_dead(
+        &mut self,
+        session: SessionId,
+        now: Instant,
+        form: HitForm,
+        facing: Option<[f32; 3]>,
+    ) -> Vec<Outgoing> {
         let Some(player) = self.players.get(&session) else {
             return Vec::new();
         };
@@ -1604,11 +1635,14 @@ impl Sim {
             critical: false,
             text: 0,
             saved: None,
-            form: HitForm::Direct,
+            form,
             push: None,
         };
         let sessions: Vec<SessionId> = self.players.keys().copied().collect();
-        let died = self.fell(wounded, (session, &sessions), NO_CASTER, at);
+        let mut died = self.fell(wounded, (session, &sessions), NO_CASTER, at);
+        if let (Some(WorldEvent::PlayerDied { away, .. }), Some(facing)) = (&mut died, facing) {
+            *away = facing;
+        }
         tell(&sessions, hurt, died)
     }
 
@@ -1688,14 +1722,16 @@ impl Sim {
     }
 
     /// The experience of clearing a lair or a dungeon of `class` at `zone` for the player of
-    /// `session`: tuning.yaml's `xp.lair` of the zone level its class counts, capped as a kill's
-    /// while `cap_clears`, a large dungeon's `dungeon_factor` times that, told to every player
-    /// present ([`Sim::experience`]).
+    /// `session`: tuning.yaml's `xp.lair` of the zone level its class counts, or `per_kill` times
+    /// its `xp.kill` where the world's file gives that (`Instance::lair_per_kill`), capped as a
+    /// kill's while `cap_clears`, a large dungeon's `dungeon_factor` times that, told to every
+    /// player present ([`Sim::experience`]).
     pub(crate) fn clear_experience(
         &mut self,
         session: SessionId,
         zone: ZoneLevel,
         class: KitClass,
+        per_kill: Option<f64>,
     ) -> Vec<Outgoing> {
         let xp = &self.content.data.tuning().xp;
         let times = if class == KitClass::Large {
@@ -1704,7 +1740,12 @@ impl Sim {
             1.0
         };
         let capped = xp.level_cap && xp.cap_clears;
-        self.experience(session, (Row::Lair, capped), zone, times, 0)
+        match per_kill {
+            Some(per_kill) => {
+                self.experience(session, (Row::Kill, capped), zone, times * per_kill, 0)
+            }
+            None => self.experience(session, (Row::Lair, capped), zone, times, 0),
+        }
     }
 
     /// `times` lair clears' experience for the player of `session` at `zone`, counted, capped,

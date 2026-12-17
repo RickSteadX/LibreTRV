@@ -131,10 +131,15 @@ impl Entities {
                         parent: None,
                     };
                     self.spawned.insert(id, spawned);
-                    let tags = [&prefab.tags[..], &seed.tags].concat();
-                    if !tags.is_empty() {
-                        self.tags.insert(id, tags);
-                    }
+                }
+                // Its prefab's tags and its birth's, a prefab-less seed's too.
+                let own = seed
+                    .prefab
+                    .as_ref()
+                    .map_or(&[][..], |prefab| &prefab.tags[..]);
+                let tags = [own, &seed.tags].concat();
+                if !tags.is_empty() {
+                    self.tags.insert(id, tags);
                 }
                 self.team.insert(id, seed.team);
                 let hurt = seed

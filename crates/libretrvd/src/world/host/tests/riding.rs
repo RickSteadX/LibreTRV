@@ -219,3 +219,28 @@ fn a_newcomer_sees_a_riding_player_mounted_and_later_toggles_match() {
     }
     assert_eq!(daves, Some(true));
 }
+
+/// D13b test 3: the boat (slot 14) of a sailing player: `SetClientMounted (2, 14)` rides the boat
+/// kind with its slot, `(0, 14)` steps off it, and moves of 14.05 blocks a second between them
+/// are no strike (OBSERVED, notes/water/plan.md D13b; FACT, the enum's `Boat`).
+#[test]
+fn a_boat_mounted_by_its_slot_sails_and_steps_off() {
+    let (mut f, _, _, _) = mounted_kit();
+    let mut alice = Rider::new(&f);
+    let mounted = |state| [Param::Uint(state), Param::Int(14)];
+    let boat = alice.send(&mut f, net_event::SET_CLIENT_MOUNTED, &mounted(2));
+    let ride = boat.riding.map(|riding| (riding.kind, riding.slot));
+    assert_eq!(ride, Some((protocol::BOAT_KIND, Some(14))));
+    let strikes = f.host.move_strikes(SessionId(1));
+    // A peak's 0.2 s each update.
+    let [x, y, z] = f.spawn;
+    for n in 1..=10 {
+        f.moved(1, [x + 2.81 * n as f32, y, z]);
+    }
+    assert_eq!(f.host.move_strikes(SessionId(1)), strikes);
+    let off = alice.send(&mut f, net_event::SET_CLIENT_MOUNTED, &mounted(0));
+    assert_eq!(
+        off.riding.map(|riding| riding.kind),
+        Some(protocol::ON_FOOT)
+    );
+}

@@ -196,5 +196,7 @@ fn kit_class(class: KitClass) -> &'static str {
         KitClass::Outpost => "outpost",
         KitClass::Unused => "none",
         KitClass::FiveStar => "five_star",
+        KitClass::Ship => "ship",
+        KitClass::Prop => "prop",
     }
 }

@@ -323,8 +323,9 @@ pub(crate) async fn into_delve(shared: &Arc<Shared>, account: AccountId, world: 
 }
 
 /// Puppet `puppet`'s trip to `to`, `account` its player's, as its player's world change: to the
-/// hub, a world by its id (a match's end sends its players home) or a delve it may enter (its
-/// seat checked as a client's, [`seat_in_delve`]); nowhere else.
+/// hub, a world by its id (a match's end sends its players home), a delve it may enter (its seat
+/// checked as a client's, [`seat_in_delve`]) or an adventure2 world of a level (an atlas item's or
+/// a placed rank portal's, served as a client's join serves it, no gate: ours); nowhere else.
 pub(crate) async fn move_puppet(
     shared: &Arc<Shared>,
     puppet: u32,
@@ -338,6 +339,12 @@ pub(crate) async fn move_puppet(
             .await
             .ok()
             .map(|instance| instance.world.id),
+        Destination::Adventure2(key, level) => match served_adventure2(shared, key, level) {
+            Some(instance) => Some(instance.world.id),
+            None => (serve_adventure2(shared, key, level).await)
+                .ok()
+                .map(|instance| instance.world.id),
+        },
         _ => None,
     };
     let Some(world) = world else {
@@ -1836,6 +1843,16 @@ mod tests {
             Some(Destination::Adventure2(drowned, ZoneLevel::new(9).unwrap()))
         );
         assert_eq!(portal_destination(&rank9, false, &[]), None);
+        // The Cursed Skylands' rank-10 portal (notes/sky/plan.md U4 test 3).
+        let skylands = WorldKey::of(libretrv_world::worlds::adventure2::SKYLANDS).unwrap();
+        let rank10 = keyed("adventure2portal_highlands", 10);
+        assert_eq!(
+            portal_destination(&rank10, false, &[drowned, skylands]),
+            Some(Destination::Adventure2(
+                skylands,
+                ZoneLevel::new(10).unwrap()
+            ))
+        );
         let shadow = keyed("adventure2portal_shadow", 12);
         assert_eq!(
             portal_destination(&shadow, false, &both),
@@ -1912,7 +1929,7 @@ mod tests {
             ))
         );
         // The Drowned World's f6 items, ids -19 - (L - 6) (OBSERVED -19 level 6, -25 level 12),
-        // served with world.drowned alone; the Cursed Skylands' (-29) by no built-in file yet.
+        // served with world.drowned alone; the Cursed Skylands' (-29 level 8) with world.skylands.
         let drowned = WorldKey::of(libretrv_world::worlds::adventure2::DROWNED).unwrap();
         let level = |level| ZoneLevel::new(level).unwrap();
         assert_eq!(
@@ -1926,6 +1943,11 @@ mod tests {
             );
         }
         assert_eq!(atlas_destination(&[int(0, -29)], &[drowned]), None);
+        let skylands = WorldKey::of(libretrv_world::worlds::adventure2::SKYLANDS).unwrap();
+        assert_eq!(
+            atlas_destination(&[int(0, -29)], &[skylands]),
+            Some(Destination::Adventure2(skylands, level(8)))
+        );
     }
 
     /// The built-in tower data's tower whose floors, Pinnacles and lobby are all `kits`' first

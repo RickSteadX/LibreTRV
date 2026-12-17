@@ -1383,6 +1383,8 @@ fn dungeon_summary(
         KitClass::Recipe => "recipe",
         KitClass::Crowd => "crowd",
         KitClass::Outpost => "outpost",
+        KitClass::Ship => "ship",
+        KitClass::Prop => "prop",
         KitClass::Lair | KitClass::Unused => "lair",
     };
     let cleared_note = if cleared.contains(&origin) {

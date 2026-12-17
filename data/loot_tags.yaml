@@ -3,10 +3,10 @@
 # zones the lowest and highest zone level it holds at (any when left out), its chance a percent (100 when left out), its
 # gear loot pieces of a rarity between the two (one, or a vault loot item's 0x4E f7), its items each a count between the
 # two (going up by its step, 1 when left out), its gem_box a count between the two of data/loot.yaml's gem_boxes box for
-# the zone level, its biomes the dungeon chest's biomes it holds in alone (any when left out), its found what its
-# finder is told when it hits, its days the game weekdays it holds on alone (Monday 0; every day in a Bonus Week), its
-# daily the most times a player finds it a game day and a Patron's, counted by its first item across worlds (a chest's
-# and a mob's loot only). A dungeon chest's prefab's tags roll too (a Radiant
+# the zone level (a gem world's in its colour, gem_box_colours), its biomes the dungeon chest's biomes it holds in alone
+# (any when left out), its found what its finder is told when it hits, its days the game weekdays it holds on alone
+# (Monday 0; every day in a Bonus Week), its daily the most times a player finds it a game day and a Patron's, counted
+# by its first item across worlds (a chest's and a mob's loot only). A dungeon chest's prefab's tags roll too (a Radiant
 # prism's among them), and a dead mob's for its killer and each player near it (but a noloot mob, one with no 0x4E and
 # one in a Shadow Tower room). Tags the file lacks give nothing:
 # chaoschestdroplong, astralechoesdroplong, later eras' tables, and the Daughter's rareloot, her
@@ -49,9 +49,20 @@ lairchest:
   - {zones: [4, 15], items: {item/lootbox/gearcrafting: [1, 3]}}  # FACT text "Uber (4) or higher"; OBSERVED 1 to 3
   - {zones: [4, 15], chance: 65, gem_box: [1, 1]}                 # OBSERVED 0 to 2 a roll, mean 0.8; the split ours
   - {zones: [4, 15], chance: 10, gem_box: [1, 1]}
+  # The Cursed Skylands' E.G.G. Fragment (FACT text: "found rarely from Dungeons in the Cursed Skylands"): OBSERVED 1 of
+  # 2 quest chests at level 8 (notes/sky/resources-loot.md section 8), the half ours.
+  - {table: LootTable_World_Curselands, chance: 50, items: {item/dragon/egg/atmos_notrade_fragment: [1, 1]}}
 dungeonchest:
   - {zones: [4, 15], items: {item/lootbox/gearcrafting: [2, 3]}}  # OBSERVED 2; WIKI-pn "at least 1" at Uber 9
   - {zones: [4, 15], gem_box: [1, 2]}                             # OBSERVED 1; WIKI-x "a variable number"
+# A large chest's beside dungeonchest (FACT 0xD4: chest_quest_standard_large, the egg chests and the Snowfest chest
+# carry largechest). OBSERVED DW c6 (notes/water/sea-dragon.md): the sea dragon's egg chest gave 7 Glim, 15 Delve Key
+# Fragments (8 + 7) and 4 gem boxes, the pirate captain's standard large chest Glim, fragments (counts not told) and 2
+# gem boxes. The counts the egg's, INFERRED for every large chest; the gem boxes' split with dungeonchest ours.
+largechest:
+  - {items: {item/crafting/warpseed: [7, 7]}}
+  - {items: {item/crafting/delvekey_01_fragment: [15, 15]}}
+  - {zones: [4, 15], gem_box: [1, 2]}
 # A recipe lair's chest (gameplay/chest_quest_recipe: its only tags recipe and recipe_event, no pieces, 0x4E f7 0;
 # FACT): its biome's Recipe, which teaches one of the biome's recipes its player lacks (the items FACT; WIKI "Highlands
 # Recipes are gained by completing Recipe Lairs in Medieval Highlands"), and rarely an LED Block Recipe (WIKI, Recipe
@@ -122,9 +133,41 @@ waterdragonfragment:   # Deep Sea Dragon Egg Fragment; Uber 3 one, 4 to 6 two
 # it: Glim, OBSERVED about 27 of 155 own-hit kills; its family's material, OBSERVED (mushroom men gave mushroom
 # chunks, skeletons bones, bugs bug goo, robots robot parts, candy mobs cupcakes, fae faerie dust), the 8 % ours. The
 # tags FACT (the install's 0xD4 on 839 mobs and the families'); one no served mob carries is a load warning. A new
-# family tag here also goes into libretrv_world::MOB_DROPS, the list that check reads.
+# family tag here also goes into libretrv_world::MOB_DROPS, the list that check reads. Mushroom men: OBSERVED DW 2 on 3
+# of 3 kills (notes/water/resources-loot.md), which the 8 % would give 1 in 2,000 times; 100 % for 2 ours from that.
 commondrop_npc: [{chance: 17, items: {item/crafting/warpseed: [1, 1]}}]
-mushroomman: [{chance: 8, items: {item/crafting/mushroomparts: [1, 2]}}]
+mushroomman: [{items: {item/crafting/mushroomparts: [2, 2]}}]
+# The gem worlds' mana mobs, each by its prefab's own tag (FACT): the Drowned World's moray 2 Crystallized Aquatic Mana
+# (OBSERVED 1 kill, the rate ours), the Skylands' diatryma 2 to 8 Crystallized Air Mana (OBSERVED 3 kills: 8, 5, 2) and
+# its beeniebot 7 Wild Trovian Mana (OBSERVED 1 kill; notes/sky/resources-loot.md).
+# krampus_angry's trophy tag (FACT, its prefab's tags0), the Drowned World's isle Larges' Snowfest resident (data/adventure2/
+# drowned.yaml `kits`, born only in a world made during Snowfest): a Happiness about 5 kills in 8, 1 or 2 (OBSERVED DW
+# c4 and c6, notes/water/plan.md D14).
+krampustrophy: [{chance: 62.5, items: {item/consumable/happiness: [1, 2]}}]
+moray_mana_water_trophy: [{items: {item/currency/mysticism/trovian_mana_water: [2, 2]}}]
+diatryma_mana_air_trophy: [{items: {item/currency/mysticism/trovian_mana_air: [2, 8]}}]
+beeniebot_mana_trophy: [{items: {item/currency/mysticism/wild_trovian_mana: [7, 7]}}]
+# A world boss's bundle beside its lairchest (the tags spawn_layers.yaml's promotion adds; the dragons' prefabs carry
+# them too). OBSERVED DW, 3 world bosses at zones 6 and 12: Glim 4 to 6, delve fragments 3 to 7, gearcrafting 1 to 2,
+# gem boxes 1 to 2, Mana Maximizer 2 to 3 and 2 gear (notes/water/resources-loot.md). What lairchest does not give is
+# here, INFERRED on worldboss: smallchest is on every lair chest too (FACT) and the DW small chests gave lairchest's
+# alone. The gear left out, its rarity UNKNOWN. The Drowned World's alone, by the ground it fell on (the other worlds'
+# world bosses' loot UNKNOWN; gems G18, G22): the sea dragon (worldboss by its prefab, its lair's zone flood_dragonlair)
+# gave lairchest's and 3 Mana Maximizers (OBSERVED c6, 1 kill), so the rest holds off flood_dragonlair.
+worldboss:
+  - {biomes: &dw_open [flood_ocean, flood_highlands, flood_undead, flood_fae, flood_isletreasure, flood_regret],
+     items: {item/crafting/warpseed: [1, 3]}}
+  - {biomes: *dw_open, items: {item/crafting/delvekey_01_fragment: [1, 3]}}
+  - {biomes: *dw_open, zones: [4, 15], gem_box: [1, 1]}
+  - {biomes: [flood_ocean, flood_highlands, flood_undead, flood_fae, flood_isletreasure, flood_dragonlair, flood_regret],
+     items: {item/unlocker/mysticism/mana_expansion: [2, 3]}}
+  # The Cursed Skylands' (its scenario's LootTable_World_Curselands): OBSERVED 3 world bosses at level 8 (notes/sky/
+  # resources-loot.md section 7), each Glim 4 to 5, Delve Key Fragments 2 to 4, gearcrafting 2, one Air gem box, Mana
+  # Maximizers 2 to 3 and E.G.G. Fragments 1, 0 and 2. Beside lairchest's (its fragment's half included), INFERRED: Glim
+  # 1 to 2, the Maximizers and a second half for the fragment.
+  - {table: LootTable_World_Curselands, items: {item/crafting/warpseed: [1, 2]}}
+  - {table: LootTable_World_Curselands, items: {item/unlocker/mysticism/mana_expansion: [2, 3]}}
+  - {table: LootTable_World_Curselands, chance: 50, items: {item/dragon/egg/atmos_notrade_fragment: [1, 1]}}
 skeleton: [{chance: 8, items: {item/crafting/bones: [1, 1]}}]
 bug: [{chance: 8, items: {item/crafting/buggoo: [1, 2]}}]
 robot: [{chance: 8, items: {item/crafting/robotparts: [1, 2]}}]
@@ -369,3 +412,8 @@ delveLootCommon:
   - {zones: [11, 11], chance: 40.8, items: {item/currency/delve_basic: [1, 1]}}
   - {zones: [12, 12], chance: 43, items: {item/currency/delve_basic: [1, 1]}}
   - {zones: [13, 15], chance: 44, items: {item/currency/delve_basic: [1, 1]}}
+# A buoy's (harvesting/buoy_*, each prefab's one tag, FACT): one cube of five of its item at its death, each looter its
+# own. OBSERVED 24 of 24 kills of the three kinds, the boat cannon's too (notes/water/resources-loot.md, Buoys).
+buoyflux: [{items: {item/crafting/flux: [5, 5]}}]
+buoyglim: [{items: {item/crafting/warpseed: [5, 5]}}]
+buoyshell: [{items: {item/crafting/seashell: [5, 5]}}]

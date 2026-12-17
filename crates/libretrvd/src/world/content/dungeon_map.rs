@@ -34,12 +34,12 @@ pub const DUNGEON_OUTPOST: i64 = 6;
 pub const DUNGEON_MASTER: i64 = 7;
 
 /// The map type of a dungeon of `class` (FACT, the enum); a shrine of no known use shows as a
-/// lair (ours).
+/// lair, and a trader ship or a prop, which the map never lists, would too (ours).
 #[must_use]
 pub fn map_type(class: KitClass) -> i64 {
     match class {
         KitClass::Large => DUNGEON_LARGE,
-        KitClass::Lair | KitClass::Unused => DUNGEON_LAIR,
+        KitClass::Lair | KitClass::Unused | KitClass::Ship | KitClass::Prop => DUNGEON_LAIR,
         KitClass::Recipe => DUNGEON_RECIPE,
         KitClass::Crowd => DUNGEON_CROWD,
         KitClass::Outpost => DUNGEON_OUTPOST,
@@ -64,6 +64,10 @@ pub struct MapRecord {
     /// two levels (FACT, `FUN_14052cf50`; OBSERVED, the aw capture: the 11 of the Uplands' 21
     /// records that set it stood over y 100, the other 10 under it).
     pub upper: bool,
+    /// Whether its type is left out (f0), the client reading 1: a gem world's large dungeons'
+    /// and dragon lairs', at their box's centre (OBSERVED, notes/sky/gap-1-1.md section 2: all 11
+    /// Skylands records, f0 omitted; notes/water/plan.md D10).
+    pub bare: bool,
 }
 
 impl MapRecord {
@@ -81,6 +85,7 @@ impl MapRecord {
             at: dungeon.record_spot(),
             origin: dungeon.origin,
             upper: dungeon.upper(),
+            bare: !five_star && dungeon.class == KitClass::Large && dungeon.box_record(),
         }
     }
 }
@@ -100,17 +105,23 @@ pub fn map_records_found(
 
 /// The world map's records of `ground`: the Sky Realm's arrival first, as an outpost (OBSERVED,
 /// its type-6 record), or the spawn shrines, outposts too (INFERRED: s1's map listed two type-6
-/// records and s1 shows two shrines; each at its beam, ours), then every mapped dungeon. The
-/// entry's body and every later update of it go by this one list, so an update never drops an
-/// outpost.
+/// records and s1 shows two shrines; each at its beam, ours; the Skylands' pads at their box's
+/// centre, OBSERVED), then every mapped dungeon. The entry's body and every later update of it go
+/// by this one list, so an update never drops an outpost. The Skylands stand on the sky's ground
+/// with no arrival island.
 #[must_use]
 pub fn map_records(ground: &AdventureGround) -> Vec<MapRecord> {
-    let arrival = ground.sky().map(|sky| MapRecord {
+    let realm = ground.recipe().realm;
+    let sky = ground
+        .sky()
+        .filter(|_| realm == libretrv_world::worlds::Realm::Sky);
+    let arrival = sky.map(|sky| MapRecord {
         hex: Hex::ORIGIN,
         class: KitClass::Outpost,
         at: sky.arrival_record(),
         origin: libretrv_world::adventure::sky::ARRIVAL_ORIGIN,
         upper: false,
+        bare: false,
     });
     let shrines = ground.shrines().iter().map(|shrine| MapRecord {
         hex: shrine.hex,
@@ -118,6 +129,7 @@ pub fn map_records(ground: &AdventureGround) -> Vec<MapRecord> {
         at: shrine.record_spot(),
         origin: shrine.dungeon.origin,
         upper: shrine.dungeon.upper(),
+        bare: false,
     });
     arrival
         .into_iter()
@@ -191,10 +203,12 @@ fn map_cells(dungeons: &[MapRecord], cleared: &[[i32; 3]]) -> Vec<(u64, Val)> {
     for dungeon in dungeons {
         let at = dungeon.at.iter().map(|&v| i64::from(v)).collect();
         let mut record = ObjectBuilder::new("class_1407cc0c0").expect("in the schema");
-        record
-            .set(0, Val::Int(map_type(dungeon.class)))
-            .and_then(|r| r.set(1, Val::Ints(at)))
-            .expect("the record's fields");
+        if !dungeon.bare {
+            record
+                .set(0, Val::Int(map_type(dungeon.class)))
+                .expect("the record's f0");
+        }
+        record.set(1, Val::Ints(at)).expect("the record's f1");
         if cleared.contains(&dungeon.origin) {
             record.set(2, Val::Bool(true)).expect("the record's f2");
         }
@@ -257,6 +271,7 @@ mod tests {
             at,
             origin,
             upper: false,
+            bare: false,
         }
     }
 
@@ -275,6 +290,33 @@ mod tests {
             _ => None,
         };
         records.iter().map(flag).collect()
+    }
+
+    /// D10 test 5: a gem world's large dungeon's record leaves its type out (the client reads 1),
+    /// a lair's keeps it.
+    #[test]
+    fn a_gem_worlds_large_record_leaves_its_type_out() {
+        let large = MapRecord {
+            bare: true,
+            ..record(Hex::new(-3, -1), KitClass::Large, [-960, 107, -192])
+        };
+        let lair = record(Hex::new(-3, -1), KitClass::Lair, [-900, 90, -150]);
+        let body = dungeon_map_body(&[large, lair]);
+        let view = ComponentView::parse(DUNGEON_MAP, &body).unwrap();
+        let Some(Val::Map(map)) = view.field(0) else {
+            panic!("{:?}", view.field(0))
+        };
+        let Val::Obj(cell) = &map[0].1 else { panic!() };
+        let Some(Val::List(records)) = cell.get(0, 0) else {
+            panic!()
+        };
+        let types: Vec<Option<Val>> = (records.iter())
+            .map(|record| match record {
+                Val::Obj(record) => record.get(0, 0).cloned(),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(types, [None, Some(Val::Int(DUNGEON_LAIR))]);
     }
 
     #[test]

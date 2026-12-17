@@ -388,8 +388,9 @@ fn the_ground_takes_the_installs_natural_blocks() {
         // Its grass, dirt and stone.
         for cell in [ground.surface, ground.soil, ground.stone] {
             // The Lost Isles' grass and dirt: no item of the 103-457 install, OBSERVED in the
-            // official worlds' ground (the adventure worlds' capture, client 103-473).
-            let observed = [(2, 10), (1, 9)].contains(&(cell.kind, cell.data));
+            // official worlds' ground (the adventure worlds' capture, client 103-473); the Cursed
+            // Skylands' highland and undead stone so too (its capture, client 103-475).
+            let observed = [(2, 10), (1, 9), (3, 11), (3, 12)].contains(&(cell.kind, cell.data));
             assert!(
                 has(cell) || observed,
                 "{name}: kind {} value {}",

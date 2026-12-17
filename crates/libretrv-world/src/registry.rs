@@ -4518,6 +4518,8 @@ impl Registry {
         let Some(kind) = self.instances.get(&world).map(Instance::kind) else {
             return Vec::new();
         };
+        // A gem world's own gem boxes (data/loot.yaml `gem_box_colours`).
+        let gem_world = self.instances.get(&world).and_then(Instance::adventure2);
         let floor = fell.loot.map_or(0, |loot| loot.floor);
         // The biome a piece fell in, for its look: a chest's own, else the ground's under it.
         let [x, y, z] = fell.at;
@@ -4572,6 +4574,7 @@ impl Registry {
                 finds: found.as_ref().map(|found| (found, patron)),
                 source: Some(fell.source),
                 patron,
+                world: gem_world.map(WorldKey::as_str),
                 ..RollAt::new(difficulty, level)
             };
             let tables = &content.loot_tags;
@@ -4622,7 +4625,8 @@ impl Registry {
     /// stands and for the players in play within its prefab's 0x4E f19 (loot.yaml's `near.reach`
     /// for a prefab with none), nearest first, loot.yaml's `near.most` in all ([`Sim::looters`]):
     /// each one's kill experience at the zone level where it fell (`Sim::kill_experience`), or a
-    /// fixed mob's own (mob_tiers.yaml), the kill the killer's alone (`Sim::kills_of`); then, but for a `noloot` mob, a mob whose prefab
+    /// fixed mob's own (mob_tiers.yaml), the kill the killer's alone (`Sim::kills_of`), none for a
+    /// mob whose kill pays nothing ([`crate::kill_quests::pays`]); then, but for a `noloot` mob, a mob whose prefab
     /// has no 0x4E and a mob of a Shadow Tower run's room (its waves and vault give its loot), each
     /// one's loot ([`Registry::drop_each`]). A thrown piñata is its killer's alone, experience
     /// only: its loot is [`Registry::drop_broken_pinatas`]'.
@@ -4654,7 +4658,9 @@ impl Registry {
                 };
                 kill_acts.push((killer, killed));
             }
-            if kills > 0 {
+            let row = (content.data.by_prefab(&death.prefab)).map(|kind| content.data.mob(kind));
+            let paid = crate::kill_quests::pays(row, &death.tags);
+            if kills > 0 && paid {
                 let zone = ZoneLevel::clamped(zone_of(instance, death.at).map_or(0, i64::from));
                 let fixed = content.data.mob_tiers().fixed(&death.prefab);
                 let fixed = fixed.and_then(|fixed| fixed.experience);
@@ -4677,19 +4683,34 @@ impl Registry {
             let Some(loot) = loot.filter(|_| room.is_none() && !lootless && !death.pinata) else {
                 continue;
             };
+            // The ground's biome where it fell, which a roll's `biomes` read (crate::loot_tags).
+            let [x, y, z] = death.at;
+            let ground = Position::new(x, y, z).block();
             let fell = Fell {
                 source: crate::loot_tags::Source::Kill,
                 tags: &death.tags,
                 loot: Some(loot),
                 at: death.at,
                 roll_at: (0, zone_at(instance, death.at)),
-                biome: None,
+                biome: ground.and_then(|at| biome_of(instance, at)),
             };
             drops.push((fell, sharers));
         }
         self.acts.extend(kill_acts);
         for (fell, looters) in drops {
             events.extend(self.drop_each(world, &fell, &looters, now, "a mob's"));
+        }
+        // A dungeon whose boss fell ends now, after the kill's own (Instance::clear_fallen).
+        let bosses: Vec<EntityId> = (deaths.iter())
+            .filter(|death| death.boss.is_some())
+            .map(|death| death.mob)
+            .collect();
+        if let Some(instance) = self
+            .instances
+            .get_mut(&world)
+            .filter(|_| !bosses.is_empty())
+        {
+            events.extend(instance.clear_fallen(&bosses, now));
         }
         // A delve's hook, after the kill's own events (crate::delves::hooks).
         let delve = self.instances.get_mut(&world);
@@ -5274,6 +5295,20 @@ impl Registry {
     pub fn portal_use(&self, session: SessionId, named: Option<EntityId>) -> Option<[f32; 3]> {
         let world = self.world_of(session)?;
         self.instances.get(&world)?.portal_use(session, named)
+    }
+
+    /// [`Registry::portal_use`], with how long after the use the player goes: tuning.yaml's
+    /// `dungeons.teleporter_delay` through a teleporter, its `quest_portal_delay` through a quest
+    /// portal (OBSERVED, the sea dragon's lair; INFERRED every dungeon's), none through a run's
+    /// room's next portal.
+    #[must_use]
+    pub fn portal_trip(
+        &self,
+        session: SessionId,
+        named: Option<EntityId>,
+    ) -> Option<([f32; 3], std::time::Duration)> {
+        let world = self.world_of(session)?;
+        self.instances.get(&world)?.portal_trip(session, named)
     }
 
     /// The Loot key or an interaction of the player of `session` at `now` at a run's room's or an

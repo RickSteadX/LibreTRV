@@ -414,6 +414,7 @@ fn dino_of(g: &AdventureGround, zone: usize) -> Dino {
         shared: file.shared.as_ref(),
         biome: Biome::Dino.row(),
         seeds: g.shapes[zone].seeds,
+        floor_capped: false,
     };
     Dino::new(&build).expect("the dino row builds")
 }

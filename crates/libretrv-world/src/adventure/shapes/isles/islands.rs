@@ -26,30 +26,30 @@ const TURN_TRIES: u64 = 16;
 /// A row's islands.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(super) struct Params {
+pub(in crate::adventure::shapes) struct Params {
     /// The lattice's side, in blocks: one island at most a cell, anywhere in it.
-    pub(super) cell: i32,
+    pub(in crate::adventure::shapes) cell: i32,
     /// The share of cells holding one.
-    pub(super) chance: f64,
+    pub(in crate::adventure::shapes) chance: f64,
     /// Its area in block columns, drawn evenly on a log scale between the two.
-    pub(super) area: [f64; 2],
+    pub(in crate::adventure::shapes) area: [f64; 2],
     /// The ratio of its long axis to its short one, drawn evenly between the two.
-    pub(super) aspect: [f64; 2],
-    pub(super) top: Top,
+    pub(in crate::adventure::shapes) aspect: [f64; 2],
+    pub(in crate::adventure::shapes) top: Top,
     /// The flank's height by distance from the shore, `[distance, y]` pairs, the distances rising:
     /// linear between them, nothing past the last.
-    pub(super) flank: Vec<[f64; 2]>,
+    pub(in crate::adventure::shapes) flank: Vec<[f64; 2]>,
 }
 
 /// An island's top: `level` at its shore, a block more every `every` blocks in (`lead` blocks of
 /// it reached at the shore), at most `rise` more.
 #[derive(Debug, Clone, Copy, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(super) struct Top {
-    pub(super) level: f64,
-    pub(super) rise: f64,
-    pub(super) every: f64,
-    pub(super) lead: f64,
+pub(in crate::adventure::shapes) struct Top {
+    pub(in crate::adventure::shapes) level: f64,
+    pub(in crate::adventure::shapes) rise: f64,
+    pub(in crate::adventure::shapes) every: f64,
+    pub(in crate::adventure::shapes) lead: f64,
 }
 
 /// One island: its centre, its semi-axes and its long axis's direction.
@@ -63,7 +63,10 @@ struct Island {
 
 impl Island {
     /// The signed distance of the point `(dx, dz)` from its centre to its shore, estimated to the
-    /// first order (exact on its axes): negative inside.
+    /// first order (exact on its axes): negative inside, never deeper than its short semi-axis, the
+    /// deepest any of its points lies. Near the centre the first order reads the long semi-axis
+    /// along the long axis and the short one beside it, a needle of tops a level or two over the
+    /// columns around (the Drowned World's lone pillars, none in its capture).
     fn shore_distance(&self, dx: f64, dz: f64) -> f64 {
         let [cos, sin] = self.turn;
         let (u, v) = (dx * cos + dz * sin, dz * cos - dx * sin);
@@ -71,10 +74,11 @@ impl Island {
         let r = (ua * ua + vb * vb).sqrt();
         let (ga, gb) = (ua / self.a, vb / self.b);
         let gradient = (ga * ga + gb * gb).sqrt();
+        let deepest = -self.a.min(self.b);
         if gradient > 0.0 {
-            (r - 1.0) * r / gradient
+            ((r - 1.0) * r / gradient).max(deepest)
         } else {
-            f64::NEG_INFINITY
+            deepest
         }
     }
 }
@@ -86,7 +90,7 @@ fn longest(area: f64, aspect: f64) -> f64 {
 
 /// The islands of one row in one world.
 #[derive(Debug, Clone)]
-pub(super) struct Islands {
+pub(in crate::adventure::shapes) struct Islands {
     lattice: Lattice,
     chance: f64,
     /// The area's log range.
@@ -101,7 +105,7 @@ pub(super) struct Islands {
 }
 
 impl Islands {
-    pub(super) fn new(params: Params, seed: u64) -> Result<Self, String> {
+    pub(in crate::adventure::shapes) fn new(params: Params, seed: u64) -> Result<Self, String> {
         let Params {
             cell,
             chance,
@@ -186,7 +190,7 @@ impl Islands {
 
     /// The islands' ground at the block column `(x, z)`: the highest top or flank there, none
     /// where no island reaches.
-    pub(super) fn height(&self, x: i32, z: i32) -> Option<f64> {
+    pub(in crate::adventure::shapes) fn height(&self, x: i32, z: i32) -> Option<f64> {
         let (px, pz) = (f64::from(x) + 0.5, f64::from(z) + 0.5);
         let mut highest: Option<f64> = None;
         for at in self.lattice.cells_near(x, z, self.far) {

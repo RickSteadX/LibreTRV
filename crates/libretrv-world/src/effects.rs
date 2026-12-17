@@ -166,11 +166,13 @@ pub(crate) fn shows(found: &Prefab) -> bool {
     TOLD_SHAPE.iter().any(|&kind| found.has(kind) && real(kind))
 }
 
-/// Attachment effects, which a mob's spawner (0x11A) must hold to be told (module docs): OBSERVED
-/// 103-463 capture, the Hydrakken's spews 32 of 32 told and the Dreadnought's salvo
-/// pods 24 of 24, the spawners without one 0 of 9; FACT that among the Hydrakken's 0x11As only the
-/// spews hold one.
-const ATTACHMENTS: u64 = 0x16A;
+/// Attachment effects, or a sound emitter, one of which a mob's spawner (0x11A) must hold to be
+/// told (module docs): OBSERVED 103-463 capture, the Hydrakken's spews 32 of 32 told and the
+/// Dreadnought's salvo pods 24 of 24, the spawners without one 0 of 9; FACT that among the
+/// Hydrakken's 0x11As only the spews hold one. OBSERVED gap-1-9 §5: the boss mods' spawners with
+/// a sound emitter (spiders, mushrooms, saw blade) told for two frames, those without (meteor, ice
+/// comet) never.
+const TOLD_SPAWNER: [u64; 2] = [0x16A, 0x12];
 
 /// How long such a spawner, or a mob's one-shot 0x5C with a told shape, is held: two ticks, as it
 /// goes at the first tick past one and a half (OBSERVED 103-463 capture: the spews went
@@ -1242,8 +1244,10 @@ impl Sim {
             }
             EffectDetail::Spawn(_) => {
                 self.push_step(ask.holder, found, step(Outcome::Spawn), now, out);
-                // A mob's with attachment effects is held, and told, for two ticks (module docs).
-                if self.ents.brain.contains_key(&ask.caster) && found.has(ATTACHMENTS) {
+                // A mob's with attachment effects or a sound is held, and told, for two ticks
+                // (module docs).
+                let told = TOLD_SPAWNER.iter().any(|&kind| found.has(kind));
+                if self.ents.brain.contains_key(&ask.caster) && told {
                     let id = self.add_effect(ask, &key, found, via, now, &mut out.events);
                     if let Some(added) = self.effects.get_mut(id) {
                         added.end = Some(now + TOLD_HOLD);

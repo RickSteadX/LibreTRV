@@ -53,12 +53,18 @@
 //!   Highlands pad's objects, its Qubesly and adventure giver among them; the hexes ours).
 //! - **Without the archive**, or a pad that does not read, the zone holds no shrine and the
 //!   spawn stays on its plateau (ours).
+//! - **An island world** (the Cursed Skylands; notes/sky/plan.md U9): each start's pad, its row's
+//!   turn, its plug on the centre of the 128-square holding its hex's site (OBSERVED at (-4, 0),
+//!   its record at (4, 0); INFERRED for the other four starts, notes/sky/gap-1-6.md section 3.8),
+//!   its blueprint's origin (its lowest cell) one over the natural top there (ours, from one pad),
+//!   none over the void; the ground over that top within its footprints carved
+//!   (`super::sky::carve`; OBSERVED at (-4, 0): origin y 89 over a ground carved to 88).
 
 use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::Arc;
 
-use libretrv_content::dungeon::{Kit, KitError, KitLimits, load_lone};
+use libretrv_content::dungeon::{Kit, KitError, KitLimits, load_poi};
 use libretrv_content::kiwi::Cell;
 
 use super::dungeons::{CLEAR_MARGIN, FLOOR_RAMP, FLOOR_RAMP_MOST, MAP_RINGS};
@@ -66,7 +72,7 @@ use super::shapes::Level;
 use super::{AdventureGround, sky};
 use crate::block_kinds;
 use crate::columns::{FNV_START, NO_ITEM_CELL_BIT, PROTECTED_CELL_BIT, fnv, stamp_marks};
-use crate::data::{ListUse, SpawnShrines};
+use crate::data::{ListUse, PadRecord, SpawnShrines};
 use crate::dungeons::{
     DungeonCells, FilePieces, KitClass, Layout, PieceSource, Placed, PlacedDungeon, turn,
 };
@@ -74,7 +80,7 @@ use crate::geom::BlockPos;
 use crate::objects::ObjectSpec;
 use crate::worldgen::mix;
 use crate::worlds::ZoneRole;
-use crate::worlds::official::AdventureWorlds;
+use crate::worlds::official::{AdventureWorlds, KitList};
 use crate::zones::{Hex, Placement};
 
 /// The archive's spawn pads data/kits.yaml names, read as one-piece kits, with where their cells
@@ -109,7 +115,8 @@ impl ShrinePads {
     }
 
     /// Every pad `data` names, read in place from the archive's `poi` folder `root` within
-    /// `limits`, and those that did not read with why.
+    /// `limits` (one without a plug rooted at its origin, a UGC prop's), and those that did not
+    /// read with why.
     #[must_use]
     pub fn load(
         root: &Path,
@@ -118,7 +125,7 @@ impl ShrinePads {
     ) -> (Self, Vec<(String, KitError)>) {
         let (mut kits, mut failed) = (Vec::new(), Vec::new());
         for pad in data.named() {
-            match load_lone(&root.join(format!("{pad}.blueprint")), limits) {
+            match load_poi(&root.join(format!("{pad}.blueprint")), limits) {
                 Ok(kit) => kits.push((pad.to_owned(), Arc::new(kit))),
                 Err(error) => failed.push((pad.to_owned(), error)),
             }
@@ -171,21 +178,48 @@ pub struct Shrine {
     pub(crate) level: Level,
     /// Its cells, protected.
     cells: Arc<DungeonCells>,
+    /// How far its beam stands over its plug: its blueprint's highest kind-59 cell where its pad
+    /// has a row of its own, else [`BEAM_RISE`].
+    pub beam: i32,
+    /// Where its map record stands.
+    pub record: PadRecord,
 }
 
 impl Shrine {
-    /// Where the world map shows it (ours: its beam's cell, over its plug, a pad's local
-    /// [`BEAM_RISE`]).
+    /// Where the world map shows it: its union box's centre for a pad whose row says so
+    /// (data/kits.yaml `record: box_centre`), else its beam's cell over its plug (ours).
     #[must_use]
     pub fn record_spot(&self) -> [i32; 3] {
+        if self.record == PadRecord::BoxCentre {
+            return self.dungeon.box_centre();
+        }
         let [x, y, z] = self.dungeon.origin;
-        [x, y + BEAM_RISE, z]
+        [x, y + self.beam, z]
     }
 }
 
-/// How far a pad's beam (`placeable/deco/tutorial_tower_beam`, kind 59) stands over its plug
-/// (FACT, every spawn pad: local y 32 over the plug's 5).
+/// How far a pad's beam (`placeable/deco/tutorial_tower_beam`, kind 59) stands over its plug where
+/// its blueprint holds none (FACT, the Highlands pad: local y 32 over the plug's 5).
 pub const BEAM_RISE: i32 = 27;
+
+/// The block kind of a pad's beam (FACT, `placeable/deco/tutorial_tower_beam`'s cell).
+pub const BEAM_KIND: u16 = 59;
+
+/// How far `kit`'s beam stands over its plug: its highest kind-59 cell's local y less its plug's
+/// (FACT, the blueprints: the Highlands pad 32 − 5, the islands pad 30 − 5 = 25, OBSERVED the
+/// Skylands' arrival at that beam, notes/sky/install.md section 6), [`BEAM_RISE`] without one.
+pub(crate) fn beam_rise(kit: &Kit, source: &dyn PieceSource) -> i32 {
+    let Some(shape) = kit.pieces.first().map(|piece| &piece.shape) else {
+        return BEAM_RISE;
+    };
+    let cells = source.cells(shape).ok();
+    let beams = cells.iter().flat_map(|cells| &cells.cells);
+    let top = beams
+        .filter(|cell| cell.kind == BEAM_KIND)
+        .map(|cell| cell.pos[1])
+        .max();
+    top.map_or(BEAM_RISE, |top| top - shape.plug.pos[1])
+}
 
 /// The prefab folder of the creatures, whose brains run (FACT, the install's `prefabs/npc`).
 const CREATURES: &str = "npc/";
@@ -196,6 +230,9 @@ pub(super) struct Shrines {
     list: Vec<Shrine>,
     objects: Vec<ObjectSpec>,
     digest: u64,
+    /// The pads its zones stand as outposts on the sea, as kits ([`KitList::Outposts`]): a gem
+    /// world's dungeons place them in its hexes (`super::dungeons`).
+    pub(super) outposts: Option<crate::dungeons::Kits>,
 }
 
 impl Shrines {
@@ -230,28 +267,40 @@ impl AdventureGround {
     /// Realm's ground as it is.
     #[must_use]
     pub fn with_shrines(mut self, pads: &ShrinePads) -> Self {
-        if self.sky.is_some() {
+        if self.sky.is_some() && !self.islands() {
             return self;
         }
         let tier_outpost = AdventureWorlds::builtin().outpost(self.world.tier);
-        let starts = (self.recipe.zones.iter())
+        // What a zone's list stands: its world's file's row first (KitList::of).
+        let uses = |list: &str| match self.list_of(list) {
+            Some(KitList::Use(uses)) => Some(uses),
+            _ => None,
+        };
+        let starts: Vec<(Hex, &str)> = (self.recipe.zones.iter())
             .filter(|zone| zone.role == ZoneRole::Start && zone.rule.placement == Placement::Fixed)
             .map(|zone| {
-                let word = zone.outpost().or(tier_outpost).unwrap_or_default();
-                (Hex::new(zone.rule.a, zone.rule.b), pads.data.pad_of(word))
-            });
+                let word = match uses(zone.dungeon_list) {
+                    Some(ListUse::Spawn(word) | ListUse::Targets(word)) => Some(word),
+                    _ => None,
+                };
+                let word = word.or_else(|| tier_outpost.map(str::to_owned));
+                let pad = pads.data.pad_of(word.as_deref().unwrap_or_default());
+                (Hex::new(zone.rule.a, zone.rule.b), pad)
+            })
+            .collect();
         // A biome zone's points of interest in each of its hexes near the spawn, and the hexes
         // near it whose list stands outposts, nearest first (module docs).
-        let near: Vec<(Hex, &ListUse)> = (1..=MAP_RINGS)
+        let near: Vec<(Hex, ListUse)> = (1..=MAP_RINGS)
             .flat_map(|ring| self.spawn_hex.ring(ring))
             .filter_map(|hex| {
                 let zone = self.layout.zone_of(hex)?;
                 let zone = self.recipe.zones.get(zone)?;
-                let uses = zone.stands().filter(|_| zone.role != ZoneRole::Start)?;
+                let uses = uses(zone.dungeon_list).filter(|_| zone.role != ZoneRole::Start)?;
                 Some((hex, uses))
             })
             .collect();
-        let targets = near.iter().flat_map(|&(hex, uses)| {
+        let targets = near.iter().flat_map(|(hex, uses)| {
+            let hex = *hex;
             let word = match uses {
                 ListUse::Targets(word) => word.as_str(),
                 _ => "",
@@ -260,7 +309,7 @@ impl AdventureGround {
             let each = each.flat_map(|target| (0..target.count).map(|_| target.pad.as_str()));
             each.map(move |pad| (hex, pad))
         });
-        let placing: Vec<(Hex, &str)> = starts.chain(targets).collect();
+        let placing: Vec<(Hex, &str)> = starts.into_iter().chain(targets).collect();
         let mut shrines = Shrines {
             digest: FNV_START,
             ..Shrines::default()
@@ -286,9 +335,46 @@ impl AdventureGround {
                 );
             }
         }
+        shrines.outposts = self.outpost_pads(pads);
         self.shrines = Arc::new(shrines);
         self.forget();
         self
+    }
+
+    /// The pads of `pads` that the lists of this world's zones stand as outposts on the sea
+    /// ([`KitList::Outposts`]) or as trader ships ([`KitList::Ships`], the kits it names by a
+    /// pad's path), and the props its file's `placement.props` or top layer's UGC rows stand for
+    /// their layers, as kits
+    /// placed by name ([`crate::dungeons::Kits::outposts`]); `None` where none is or none read.
+    fn outpost_pads(&self, pads: &ShrinePads) -> Option<crate::dungeons::Kits> {
+        let lists = (self.recipe.zones.iter()).flat_map(|zone| {
+            let lists = zone.layers.iter().copied().chain([zone.dungeon_list]);
+            lists.map(move |list| (zone, list))
+        });
+        let props = self.gem_rules().and_then(|rules| rules.props.as_ref());
+        let mut kits = Vec::new();
+        for (zone, list) in lists {
+            let paths = match self.list_of(list) {
+                Some(KitList::Outposts(word)) => vec![pads.data.pad_of(&word).to_owned()],
+                Some(KitList::Ships(pool)) => pool.into_iter().map(|(name, _)| name).collect(),
+                _ => match props.and_then(|props| props.layers.get(list)) {
+                    Some(pool) => pool.keys().cloned().collect(),
+                    None => match self.ugc_props_of(list) {
+                        Some(props) => props.to_vec(),
+                        None => continue,
+                    },
+                },
+            };
+            for path in paths {
+                let Some(kit) = pads.kit(&path) else {
+                    continue;
+                };
+                if !kits.iter().any(|(name, _, _)| *name == path) {
+                    kits.push((path, Kit::clone(kit), zone.biome));
+                }
+            }
+        }
+        (!kits.is_empty()).then(|| crate::dungeons::Kits::outposts(kits, Arc::clone(&pads.source)))
     }
 
     /// Stands `pads`' pad `pad` in `hex` among `shrines` (module docs): the hex's first on its
@@ -301,14 +387,28 @@ impl AdventureGround {
             .filter(|shrine| shrine.hex == hex)
             .map(|shrine| shrine.dungeon.as_ref())
             .collect();
-        let Some(dungeon) = self.shrine_at(hex, kit, pads.data.turns, &before) else {
+        let row = pads.data.pad_row(pad);
+        let own_turn = row.and_then(|row| row.turn);
+        let Some(dungeon) = self.shrine_at(hex, kit, (own_turn, pads.data.turns), &before) else {
             return false;
         };
+        let record = row.map_or(PadRecord::Beam, |row| row.record);
+        let dungeon = match record {
+            PadRecord::BoxCentre => dungeon.with_box_record(),
+            PadRecord::Beam => dungeon,
+        };
+        let dungeon = if self.fake_air() {
+            dungeon.with_fake_air()
+        } else {
+            dungeon
+        };
         let [x, _, z] = dungeon.origin;
-        let natural = self.natural_at(x, z);
-        let level = self
-            .shape_of(natural.zone)
-            .pad_level(&natural, dungeon.floor());
+        let level = if self.sky.is_some() {
+            Level::Base
+        } else {
+            let natural = self.natural_at(x, z);
+            (self.shape_of(natural.zone)).pad_level(&natural, dungeon.floor())
+        };
         // Its map record marks the level, as a dungeon's does.
         let dungeon = if level == Level::Upper {
             dungeon.on_upper()
@@ -350,18 +450,28 @@ impl AdventureGround {
             dungeon: Arc::new(dungeon),
             level,
             cells: Arc::new(cells),
+            // A pad with its own row reads its beam; the others keep the one rise (the tutorial
+            // village's kind-59 cells are no beam).
+            beam: if row.is_some_and(|row| row.own) {
+                beam_rise(kit, source)
+            } else {
+                BEAM_RISE
+            },
+            record,
         });
         true
     }
 
     /// `kit` placed as the shrine of the starting hex `hex` (module docs), if it fits there: the
     /// hex's first (`before` empty) on its site, else its centre; a later one at a point drawn
-    /// around the site, clear of `before`, the hex's shrines so far.
+    /// around the site, clear of `before`, the hex's shrines so far. Its quarter turns are its
+    /// pad's own where its row gives them (`own_turn`), else the world spawn's plug faces
+    /// `spawn_turns` and any other's are drawn.
     fn shrine_at(
         &self,
         hex: Hex,
         kit: &Arc<Kit>,
-        spawn_turns: u8,
+        (own_turn, spawn_turns): (Option<u8>, u8),
         before: &[&PlacedDungeon],
     ) -> Option<PlacedDungeon> {
         let shape = &kit.pieces.first()?.shape;
@@ -370,10 +480,10 @@ impl AdventureGround {
         let draw = mix(self.seed ^ mix(0x5A_1E00 ^ mix(hex.q as u64 ^ mix(hex.r as u64 ^ nth))));
         // Two bits: the conversion is exact. The spawn's pad is turned so that its plug faces
         // `spawn_turns` (module docs).
-        let turns = if spawn {
-            spawn_turns.wrapping_sub(shape.plug.turns) & 3
-        } else {
-            (draw & 3) as u8
+        let turns = match own_turn {
+            Some(turns) => turns & 3,
+            None if spawn => spawn_turns.wrapping_sub(shape.plug.turns) & 3,
+            None => (draw & 3) as u8,
         };
         let plug = turn(shape.plug.pos, turns);
         let layout = Layout {
@@ -388,6 +498,18 @@ impl AdventureGround {
             PlacedDungeon::new(Arc::clone(kit), layout.clone(), [x, 0, z])
                 .with_class(KitClass::Outpost)
         };
+        if let Some(sky) = self.sky.as_ref() {
+            // An island world's start pad on its land (module docs).
+            let [x, z] = super::dungeons::gem::square_centre(self.layout.site(hex));
+            let (top, _) = sky.land().natural_top(x, z)?;
+            let lowest = shape.plug.pos[1] - shape.bounds.min[1];
+            return Some(at([x, z]).with_floor(top + lowest));
+        }
+        if spawn && self.gem_rules().is_some() {
+            // A gem world's start pad floats on its sea, its plug on the arrival's square's
+            // centre (OBSERVED, notes/water/gap-2-10.md section 2: y 101 on 3 of 3 seeds).
+            return Some(at(self.spawn_column()).on_sea(self.plateau()));
+        }
         if spawn {
             let placed = at(self.spawn_column()).with_floor(self.plateau());
             return Some(placed.with_ramp(FLOOR_RAMP));
@@ -478,6 +600,15 @@ impl AdventureGround {
         meeting.find_map(|shrine| shrine.cells.at(x, y, z))
     }
 
+    /// The cell under the lowest of the shrine whose footprints cover the block column `(x, z)`,
+    /// where one does: an island world's pad carves its ground to it (module docs).
+    pub(super) fn shrine_floor(&self, x: i32, z: i32) -> Option<i32> {
+        let mut meeting = self.shrines.meeting([x, z], [x, z], 0);
+        meeting
+            .next()
+            .map(|shrine| shrine.dungeon.bounds().0[1] - 1)
+    }
+
     /// The shrines' cells and block entities of the block column `(x, z)`, rising.
     pub(super) fn shrine_column(&self, x: i32, z: i32) -> ShrineColumn {
         let (mut cells, mut records) = (Vec::new(), Vec::new());
@@ -563,13 +694,10 @@ fn settled(object: ObjectSpec, cells: &DungeonCells, held: &[BlockPos]) -> Objec
 /// The lists among `near` (the hexes near the spawn hex `spawn`, with their zones' lists) that
 /// stand outposts: each one's pad word, count and hexes, nearest the spawn first, a ring's in an
 /// order drawn from `seed` (ours).
-fn outpost_hexes<'a>(
-    near: &[(Hex, &'a ListUse)],
-    spawn: Hex,
-    seed: u64,
-) -> Vec<(&'a str, u32, Vec<Hex>)> {
+fn outpost_hexes(near: &[(Hex, ListUse)], spawn: Hex, seed: u64) -> Vec<(&str, u32, Vec<Hex>)> {
     let mut lists: Vec<(&str, u32, Vec<Hex>)> = Vec::new();
-    for &(hex, uses) in near {
+    for (hex, uses) in near {
+        let hex = *hex;
         let ListUse::Outposts { word, count } = uses else {
             continue;
         };

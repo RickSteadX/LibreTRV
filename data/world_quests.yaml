@@ -114,6 +114,39 @@ kills:
   - {role: any, boss: robot_cannon_biped, quest: quest_kill_robot_cannon_biped}   # OBSERVED goldens
   - {role: any, boss: robot_cannon_flying, quest: quest_kill_robot_cannon_flying}   # OBSERVED goldens
   - {role: any, boss: shadow_knight, quest: quest_kill_biped_knight_shadow}   # OBSERVED goldens
+# A lair's swarm quest (libretrv_world::kill_quests): its mob under npc/, how many must die (`kills`, 0x2AC s1 f1), and
+# the two counts no client function reads, how many stand alive at most (`live`, f2) and how many come at one call
+# (`call`, f3), INFERRED those meanings. OBSERVED DW: every swarm controller of map conns 5 and 7, the same in both
+# (notes/water/gap-2-6.md section 3); none was fought, so the runtime is INFERRED (gems GQ3).
+swarms:
+  - {quest: quest_swarm_pirates_undead_melee, mob: biped_pirate_undead_melee, kills: 30, live: 10, call: 10}   # OBSERVED DW
+  - {quest: quest_swarm_sharkmen, mob: biped_tail_shark_basic, kills: 30, live: 10, call: 10}   # OBSERVED DW
+  - {quest: quest_swarm_bats, mob: bat_brown, kills: 10, live: 4, call: 4}   # OBSERVED DW
+  - {quest: quest_swarm_ladybugs, mob: beetle_ladybug, kills: 30, live: 10, call: 10}   # OBSERVED DW
+  - {quest: quest_swarm_wraiths, mob: wraith, kills: 30, live: 10, call: 10}   # OBSERVED DW
+# A gem world's lair quests by its zones' biome (libretrv_world::dungeon_runs::KitPlan): a lair's controller draws one by
+# weight where its kit's row (data/adventure2/drowned.yaml `kits`) names none trvd runs. OBSERVED DW: every lair controller
+# of map conns 5 and 7, counted per zone (notes/water/gap-2-6.md section 6); INFERRED a zone pool, sometimes narrowed per
+# kit.
+pools:
+  flood_highlands: {quest_kill_beetle_golden: 8, quest_swarm_bats: 6, quest_kill_biped_mushroom: 6, quest_assault_mushrooms: 6,
+    quest_assault_gloomwings: 5, quest_assault_bees: 4, quest_kill_biped_mushroom_cave: 4, quest_swarm_ladybugs: 3, quest_kill_caterpillar: 3}
+  flood_isletreasure: &isle_quests {quest_swarm_pirates_undead_melee: 16, quest_swarm_sharkmen: 4, quest_kill_pirate_captain: 3,
+    quest_kill_shark_basic: 3, quest_kill_pirate_captain_undead: 3, quest_kill_shark_caster: 2, quest_assault_sharkmen: 1,
+    quest_kill_pirate_cannoneer_undead: 1, quest_assault_pirates: 1}
+  flood_dragonlair: *isle_quests   # zone 7's lairs are the isles' (data/biomes.yaml)
+  flood_undead: {quest_kill_biped_skeleton_viking: 2, quest_kill_death_knight: 1, quest_swarm_wraiths: 1, quest_assault_skeletons: 1,
+    quest_assault_skeletons_02: 1, quest_kill_biped_mushroom_cave: 1}
+  flood_fae: {quest_kill_darkfae_queen: 3, quest_kill_darkfae_king: 1, quest_assault_darkfae: 1}
+  # The Cursed Skylands' (data/adventure2/skylands.yaml, no kit row names a quest): one pool per family, the bosses not
+  # following the kit (OBSERVED conn 4: the 39 lair quests seen, notes/sky/gap-1-6.md section 4; thor_crypt held a viking
+  # king, a mushroom_cave_boss and a death knight).
+  islands_highlands_01: &skylands_highlands {quest_swarm_bats: 4, quest_kill_biped_mushroom: 2, quest_kill_biped_mushroom_cave: 2,
+    quest_assault_bees: 2, quest_kill_beetle_golden: 2, quest_kill_caterpillar: 1, quest_swarm_ladybugs: 1}
+  islands_highlands_islandlakes_01: *skylands_highlands
+  islands_undead_01: &skylands_undead {quest_kill_biped_mushroom_cave: 10, quest_kill_biped_skeleton_viking: 7, quest_kill_death_knight: 5,
+    quest_assault_wraiths: 2, quest_assault_skeletons_02: 1}
+  islands_undead_small_01: *skylands_undead
 # An event's quests, run while its event is (events.yaml): its kill quests as `kills`, its assaults as `assaults`' rows.
 events:
   snowfest:
@@ -128,11 +161,10 @@ events:
 # Shadow Tower's room assaults and Titans (shadow_tower.yaml `floor_types` `quest`, `floors` `set`) and the Everdark's
 # Colosseum (adventure2/everdark.yaml `colosseum`); the install's test (libretrvd's world_quests) holds the two lists to the install.
 blocked:
-  - waits: "a capture of a swarm's fight: 18 swarm spawns (0x2AC) in aw and c1101b, none fought, no update of one in any capture, and its s1 f13 read 12 on a swarm of 10, so its kill count is unknown. OBSERVED forms: quest_swarm_bats bat_brown 10 (4 at once), quest_swarm_lavaskeletons biped_skeleton_drak 30 (10), quest_swarm_sharkmen biped_tail_shark_basic 30 (10), quest_gl_swarm_foxspirit_irradiant giantlands/foxspirit_radiantfish 30 (10), quest_gl_swarm_caterpillar_ashen giantlands/caterpillar_ashen_large 30 (10)"
-    names: [quest_swarm_bats, quest_swarm_crabwarrior, quest_swarm_cyberdrones, quest_swarm_icespiders, quest_swarm_ladybugs,
-            quest_swarm_lavamen, quest_swarm_lavaskeletons, quest_swarm_pirates_undead_melee, quest_swarm_robomen,
-            quest_swarm_robospiders, quest_swarm_sharkmen, quest_swarm_skeleton_vikings, quest_swarm_wights, quest_swarm_wraiths,
-            quest_swarm_yetis, quest_gl_swarm_caterpillar_ashen, quest_gl_swarm_foxspirit_irradiant]
+  - waits: "a world that draws them: trvd draws a swarm only from a gem world's kits and zone pools, which name none of these, and no capture gives most of their counts. OBSERVED forms: quest_swarm_lavaskeletons biped_skeleton_drak 30 (10 at once), quest_gl_swarm_foxspirit_irradiant giantlands/foxspirit_radiantfish 30 (10), quest_gl_swarm_caterpillar_ashen giantlands/caterpillar_ashen_large 30 (10)"
+    names: [quest_swarm_crabwarrior, quest_swarm_cyberdrones, quest_swarm_icespiders, quest_swarm_lavamen, quest_swarm_lavaskeletons,
+            quest_swarm_robomen, quest_swarm_robospiders, quest_swarm_skeleton_vikings, quest_swarm_wights, quest_swarm_yetis,
+            quest_gl_swarm_caterpillar_ashen, quest_gl_swarm_foxspirit_irradiant]
   - waits: "an assault's waves: no capture or wiki row gives them"
     names: [quest_assault, quest_assault_bats, quest_assault_crabwarrior, quest_assault_foxspirit_shadowfish, quest_assault_rams,
             quest_assault_robospiders, quest_assault_robots, quest_assaut_bee_amperiumdrone]

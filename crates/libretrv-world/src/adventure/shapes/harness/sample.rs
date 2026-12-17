@@ -277,12 +277,14 @@ pub(crate) fn take(
 }
 
 /// An adventure2 world a sample reads: the one its file makes of `key`, `level` and `seed`
-/// ([`TierWorld::adventure2`]), not a tier's newest recipe's.
+/// ([`TierWorld::adventure2`]), not a tier's newest recipe's; its floor capped as the visit's
+/// was, where `floor_capped` says ([`AdventureGround::with_floor_capped`]), else as its seed draws.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Adventure2World {
     pub(crate) key: WorldKey,
     pub(crate) level: ZoneLevel,
     pub(crate) seed: u32,
+    pub(crate) floor_capped: Option<bool>,
 }
 
 /// The sample of the ground whose path's last part is `name` in each of `worlds`, from `official`
@@ -303,6 +305,9 @@ pub(crate) fn take_adventure2(
             let made = TierWorld::adventure2(world.key, world.level, world.seed);
             let mut ground = AdventureGround::new(made, ShellTemplate::blank())
                 .expect("the ground of an adventure2 world");
+            if let Some(capped) = world.floor_capped {
+                ground = ground.with_floor_capped(capped);
+            }
             if let Some(decorations) = decorations {
                 ground = ground.with_decorations(std::sync::Arc::clone(decorations));
             }
@@ -356,13 +361,8 @@ fn ground_path<'a>(recipe: &'a Recipe, layout: &ZoneLayout, hex: Hex) -> Option<
 /// its map column's centre, and it lies within [`BAND_REACH`] of its hex's warped outline. Wider
 /// than the band itself, which a side holds only about one time in three between like grounds.
 pub(crate) fn in_band(ground: &AdventureGround, x: i32, z: i32) -> bool {
-    let layout = ground.layout();
-    let origin = crate::columns::column_origin(x, z);
-    let half = COLUMN_EDGE / 2;
-    // Within a world's coordinates: the conversions are exact.
-    let centre = [(origin[0] + half) as f32, (origin[1] + half) as f32];
-    let plain = Hex::at(centre[0], centre[1], layout.hex_size());
-    layout.column_hex(x, z) != plain
+    let plain = crate::adventure::shapes::toolbox::band::home(ground, x, z);
+    ground.layout().column_hex(x, z) != plain
         && GroundCtx::new(ground, None).borders(x, z).warped_hex < BAND_REACH
 }
 

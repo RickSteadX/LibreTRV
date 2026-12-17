@@ -218,25 +218,98 @@ biomes:
     dungeon_mobs: {shadow_knight: 1}                # ours
     lots: 0.0
     dungeons: {lairs: [1], large: 0}                 # ours
-  # The Drowned World's seven biomes (data/adventure2/drowned.yaml): placeholders, nothing standing, until their studies
-  # fill them (notes/water/plan.md D7 to D10). Their mobs ours, a draw needing one.
+  # The Drowned World's seven biomes (data/adventure2/drowned.yaml). The open sea stands nothing of its own: its mobs
+  # ours, a draw needing one (no ocean dungeon seen).
   flood_ocean: &flood_placeholder
     open_ground: []
     bosses: {pirate_captain_boss: 1}                 # ours: no dungeon stands yet
     dungeon_mobs: {pirate_melee: 1}                  # ours
     lots: 0.0
     dungeons: {lairs: [1], large: 0}                 # ours: none until D10
-  flood_highlands: *flood_placeholder
-  flood_undead: *flood_placeholder
-  flood_fae: *flood_placeholder
-  flood_isletreasure: *flood_placeholder
-  flood_dragonlair: *flood_placeholder
+  # The four land biomes' lairs (D10): a hex's count a Poisson draw of mean 2.3 (OBSERVED 2.3 a hex on three seeds,
+  # notes/water/gap-1-4.md section 3; the law INFERRED), 0 to 5; density 1, the official count; no skulls in a gem world
+  # (notes/gems answers). Their Larges and outposts go by the A2 rules, not `large` (libretrv_world::adventure::dungeons).
+  flood_highlands:
+    open_ground: []
+    # OBSERVED c4 and c6 (notes/water/mobs-bosses.md section 6): the highlands_flood dungeons' bosses but the Larges'
+    # wildfae, their kill-quest elites and their company, counted.
+    bosses: {mushroom_boss: 2}
+    mini_bosses: {bee_waspider: 2, mushroom_boss: 1, bat_gloomwing: 1, beetle_cave: 1}
+    dungeon_mobs: {crab_coralshell: 17, shadow_knight: 9, mushroom: 8, skeleton_knight: 6, spider: 6, beetle_cave: 4,
+      bat_gloomwing: 4, firefly: 2, bat_shearwing: 2, mushroom_cave: 1}
+    lots: 0.0
+    dungeons: &flood_lairs {lairs: [0.1003, 0.2306, 0.2652, 0.2033, 0.1169, 0.0837], large: 0, density: 1, skulls: {lair: 0, lesser: 0}}
+  # A gem world's kit stands its own row of data/adventure2/drowned.yaml `kits`, a Large of none its zone's, its boss and
+  # lesser bosses its controllers' quests' (libretrv_world::dungeon_runs::KitPlan): no kit there draws these bosses or
+  # mini bosses; `dungeon_mobs` serves a lair of no row, its quest coming from its zone's pool (data/world_quests.yaml).
+  flood_undead:
+    open_ground: []
+    bosses: {death_knight_boss: 1}                   # OBSERVED DW: the undead lairs' one boss quest of its own (notes/water/gap-2-6.md section 6)
+    large_bosses: {death_knight_boss: 1}             # OBSERVED DW lichcrypt; INFERRED for the undead Larges never held
+    mini_bosses: {skeleton_viking_king: 1}           # OBSERVED c4: a lair's quest_kill_biped_skeleton_viking boss (gap-2-6 section 6), not an open elite as mobs-bosses.md sections 2 and 6 had it
+    dungeon_mobs: {wraith: 12, skeleton_noble: 9, wraith_boneblade: 6, shadow_knight: 5}   # OBSERVED DW: the undead lairs' 32 residents (gap-2-6 section 6)
+    lots: 0.0
+    dungeons: *flood_lairs
+  # No fae dungeon was seen (mobs-bosses.md section 6). INFERRED: the fae_flood kill-quest bosses (OBSERVED c6, open) and
+  # the dark fae of its open roster (section 2), counted.
+  flood_fae:
+    open_ground: []
+    bosses: {fae_darkfae_queen_boss: 3, fae_darkfae_king_boss: 1}   # OBSERVED DW: the fae lairs' kill quests (gap-2-6 section 6)
+    large_bosses: {fae_wildfae_king_boss: 1, fae_wildfae_queen_boss: 1}   # OBSERVED DW faestatue, one each; INFERRED for ziggurat
+    dungeon_mobs: {fae_darkfae_mwarrior: 9, fae_darkfae_fwarrior: 5, fae_darkfae_frogue: 4, fae_darkfae_mcaster: 4}   # OBSERVED DW: the fae lairs' 22 residents (gap-2-6 section 6)
+    lots: 0.0
+    dungeons: *flood_lairs
+  # The Treasure Isles stand the Lost Isles' lair kits (lair/isletreasure) and pirate Larges: their mobs the Lost Isles'
+  # (INFERRED; OBSERVED c4 and c6 resident clusters: pirate_melee, cannoneers, sharks, undead pirates and crab_blue,
+  # notes/water/mobs-bosses.md section 3).
+  flood_isletreasure: &flood_isles
+    open_ground: []
+    bosses: {pirate_captain_boss: 3, tail_shark_caster_boss: 2}   # INFERRED: the Lost Isles' (aw)
+    large_bosses: {pirate_captain_boss: 1}           # OBSERVED c6: biped_pirate_captain_boss in both isle Larges
+    mini_bosses: {pirate_captain: 9, tail_shark_caster: 1, tail_shark_basic: 1, pirate_undead_cannoneer: 1, pirate_undead_captain: 1}   # INFERRED: the Lost Isles' (aw)
+    dungeon_mobs: {pirate_melee: 68, tail_shark_basic: 30, crab_blue: 14, pirate_undead_melee: 14, pirate_cannoneer: 12, tail_shark_caster: 7, shadow_knight: 4, pirate_undead_cannoneer: 3}   # OBSERVED DW: the isle lairs' 152 residents (notes/water/gap-2-6.md section 6)
+    lots: 0.0
+    dungeons: *flood_lairs
+  # Zone 7's lairs are its isle layer's (notes/water/plan.md D9a): the isles' lairs and mobs; zone 8 lists no lair layer,
+  # so stands none. The dragons are their lairs' (D15).
+  flood_dragonlair: *flood_isles
   flood_regret: *flood_placeholder
+  # The Cursed Skylands' own seven biomes (data/adventure2/skylands.yaml): nothing of their own until their units fill
+  # them (ours); density 1 and no skulls, as in every gem world (notes/gems C27). Its Radiant Ruins zones are the Sky
+  # Realm's two rows above. A lair's residents of no kit row (skylands.yaml `kits`) are its zone's family's
+  # `dungeon_mobs`: OBSERVED the lairs' form-B residents (notes/sky/mobs-bosses.md section 2), the beehive's and the
+  # undead mushroom kit's left to their rows; its boss is its controller's quest's (libretrv_world::dungeon_runs::KitPlan).
+  islands_highlands_bigisland_01: &islands_inert
+    open_ground: []
+    bosses: {shadow_knight: 1}                      # ours: no dungeon stands yet
+    dungeon_mobs: {shadow_knight: 1}                # ours
+    lots: 0.0
+    dungeons: {lairs: [1], large: 0, density: 1, skulls: {lair: 0, lesser: 0}}
+  islands_highlands_01: &islands_highlands_lairs
+    open_ground: []
+    bosses: {shadow_knight: 1}                      # ours: a gem kit's boss is its quest's
+    dungeon_mobs: {skeleton: 36, wraith: 21, shadow_knight: 3}   # OBSERVED: 13 highland lairs' residents
+    lots: 0.0
+    dungeons: {lairs: [1], large: 0, density: 1, skulls: {lair: 0, lesser: 0}}
+  islands_highlands_islandlakes_01: *islands_highlands_lairs
+  islands_undead_bigisland_01: *islands_inert
+  islands_undead_01: &islands_undead_lairs
+    open_ground: []
+    bosses: {shadow_knight: 1}                      # ours: a gem kit's boss is its quest's
+    dungeon_mobs: {wraith: 49, skeleton_noble: 28, wraith_boneblade: 28, shadow_knight: 7}   # OBSERVED: 24 undead lairs' residents
+    lots: 0.0
+    dungeons: {lairs: [1], large: 0, density: 1, skulls: {lair: 0, lesser: 0}}
+  islands_undead_small_01: *islands_undead_lairs
+  empty: *islands_inert
 props:
   chests:                                            # a dungeon boss's chest by its kit's class
     lair: gameplay/chest_quest_standard_small        # OBSERVED: the chest S1's cleared lair left
     recipe: gameplay/chest_quest_recipe              # FACT the prefab (3 hits, loot tags recipe, recipe_event); OBSERVED in captured recipe lairs' boxes
     large: gameplay/chest_quest_standard_large       # FACT the prefab; OBSERVED closing an Uber 9 dungeon
+    # The chests a boss's kill row names in place of its class's (world_quests.yaml `chest`), which its end stands with
+    # its class's credit (libretrv_world::dungeon_runs::Prop::OwnChest): OBSERVED DW c6, the sea dragon's egg chest at
+    # its Large's end (notes/water/sea-dragon.md) and c5's Snowfest chest, FACT the prefabs.
+    own: [gameplay/chest_quest_dragonegg_water, gameplay/chest_quest_snowfest]
   chest_per_hit: 1                                   # OBSERVED: S1's chest lost 1 a hit
   completion: portal_questcompleted                  # OBSERVED: S1's lair; FACT "Dungeon Exit Portal", a quest's kind 1 on tag 8
   outside: portal_questoutside                       # FACT "Dungeon Complete Portal", a quest's kind 2 on tag 11 (FUN_14093d310); OBSERVED beside each cleared dungeon's questcompleted
@@ -717,14 +790,14 @@ worldgen:
     caves: 0
     ore: []
   # The Drowned World's seven biomes (data/adventure2/drowned.yaml). Each zone shows its WORLD_DATA look (the file's),
-  # these the look of its first zone (OBSERVED). Their heights are the placeholder shape of the file's `ground`; `ground`
+  # these the look of its first zone (OBSERVED). Their heights are the shapes of the file's `ground` rows; `ground`
   # here gives their cells: each land biome its family's grass, dirt and stone (OBSERVED grass values 0, 1, 4 and 10,
-  # notes/water/gap-1-6.md section 2.2 c), the seas sand over stone (ours). Plants, growth and ore none until their
-  # studies (notes/water/plan.md D5 to D9).
+  # notes/water/gap-1-6.md section 2.2 c), the seas sand over stone (ours). Plants and growth per biome as their studies
+  # found them (notes/water/plan.md D7 to D9a).
   flood_ocean:
     look: {objective: $Objective_OpenSeas, lighting: prefabs/zonelighting/forest, colour: 0x45b7bf00, sprite: 0, music: Set_State_mus_biome_05,
       clouds: prefabs/zoneclouds/adventure2_highlands}
-    ground: &flood_sea {base: 67, relief: 0, wavelength: 128, surface: [20, 1], soil: [20, 1], stone: [3, 0],
+    ground: {base: 67, relief: 0, wavelength: 128, surface: [20, 1], soil: [20, 1], stone: [3, 0],
       hills: {height: 0, dells: 0, wavelength: 128, level: 1, rise: 1, ridges: 0, terrace: 0, cliffs: 0}}
     plants: []
     growth: {density: 0, kinds: []}
@@ -735,47 +808,109 @@ worldgen:
       clouds: prefabs/zoneclouds/adventure2_highlands}
     ground: {base: 67, relief: 0, wavelength: 128, surface: [2, 0], soil: [1, 0], stone: [3, 0],
       hills: {height: 0, dells: 0, wavelength: 128, level: 1, rise: 1, ridges: 0, terrace: 0, cliffs: 0}}
-    plants: []
-    growth: {density: 0, kinds: []}
+    plants: []                      # its shapes' own, by the top's cap (data/adventure2/drowned.yaml)
+    # OBSERVED c4: 616 objects, 23.7 per 10k dry columns at 37 % dry, so about 9 per 10k of all; each one's count its
+    # weight (notes/water/gen-flood-highlands.md section 7). Rocks and pines stand on 3:2 and sand, trees on grass there;
+    # here on any dry top.
+    growth: {density: 9, kinds: [[e_f_rock_01, 178], [e_f_pinetree_01, 132], [e_f_pinetree_02, 83], [e_f_rock_02, 63],
+      [e_f_rock_03, 45], [e_f_tree_01, 29], [e_a2_f_tree_04, 28], [e_f_tree_02, 24], [e_f_tree_03, 20], [e_a2_f_tree_05, 14]]}
     caves: 0
     ore: []
+  # The Haunted Isles and their shallows (OBSERVED, notes/water/gen-flood-undead.md sections 6 and 9): grass 2:1 over dirt
+  # 1:1, stone 3:0 under the soil (3:1 only the caves' floor cell).
   flood_undead:
     look: {objective: $Objective_HauntedIsles, lighting: prefabs/zonelighting/undead, colour: 0x6b95b400, sprite: 27, music: Set_State_mus_biome_05,
       clouds: prefabs/zoneclouds/adventure2_highlands}
-    ground: {base: 67, relief: 0, wavelength: 128, surface: [2, 1], soil: [1, 1], stone: [3, 1],
+    ground: {base: 67, relief: 0, wavelength: 128, surface: [2, 1], soil: [1, 1], stone: [3, 0],
       hills: {height: 0, dells: 0, wavelength: 128, level: 1, rise: 1, ridges: 0, terrace: 0, cliffs: 0}}
-    plants: []
-    growth: {density: 0, kinds: []}
+    plants: []                      # its shapes' own, by the top's cap (data/adventure2/drowned.yaml)
+    # OBSERVED conn 6: 235 objects, 29.6 per 10k land columns at 37 % dry, so about 11 per 10k of all; each one's count its
+    # weight. Dead trees stand on stone and sand, live trees and the skull rock on grass there; here on any dry top.
+    growth: {density: 11, kinds: [[e_a2_u_tree_dead_04, 82], [e_a2_u_tree_dead_01, 49], [e_a2_u_tree_04, 32], [e_a2_u_tree_dead_02, 27],
+      [e_u_tree_02, 13], [e_a2_u_tree_01, 10], [e_a2_u_tree_dead_03, 9], [e_u_tree_03, 6], [e_a2_u_rockskull, 3], [e_u_tree_05, 2],
+      [e_u_tree_04, 1], [e_a2_u_tree_02, 1]]}
     caves: 0
     ore: []
+  # The Magical Atoll and its shallows (OBSERVED, notes/water/gen-flood-fae.md sections 3 and 9): grass 2:4 over dirt 1:3,
+  # stone 3:0 under the soil (3:3 only the caps').
   flood_fae:
     look: {objective: $Objective_MagicalAtoll, lighting: prefabs/zonelighting/fae, colour: 0x349aa500, sprite: 20, music: Set_State_mus_biome_04,
       clouds: prefabs/zoneclouds/adventure2_highlands}
-    ground: {base: 67, relief: 0, wavelength: 128, surface: [2, 4], soil: [1, 3], stone: [3, 3],
+    ground: {base: 67, relief: 0, wavelength: 128, surface: [2, 4], soil: [1, 3], stone: [3, 0],
       hills: {height: 0, dells: 0, wavelength: 128, level: 1, rise: 1, ridges: 0, terrace: 0, cliffs: 0}}
-    plants: []
-    growth: {density: 0, kinds: []}
+    plants: []                      # its shapes' own, by the top's cap (data/adventure2/drowned.yaml)
+    # OBSERVED conn 6: 402 e_fae_* objects, 53.7 per 10k dry columns at 35-41 % dry, so about 20 per 10k of all; each one's
+    # count its weight. None in water.
+    growth: {density: 20, kinds: [[e_fae_tree_small_01, 191], [e_fae_tree_small_02, 123], [e_fae_rock_01, 57], [e_fae_tree_med_02, 14],
+      [e_fae_tree_med_01, 7], [e_fae_rock_02, 4], [e_fae_tree_large_01, 3], [e_fae_tree_large_02, 1], [e_fae_rock_03, 1], [e_fae_bush_01, 1]]}
     caves: 0
     ore: []
+  # The Treasure Isles (OBSERVED c4 and c6, notes/water/gen-flood-isletreasure.md sections 3 and 8): grass 2:10 over dirt
+  # 1:9, sand 20:1 two deep on the beach and under the sea; plants on sand and grass alike, per land column; the
+  # e_pirate_* rocks and trees, 41 and 19 objects on 44,365 and 22,541 land columns (9.2 and 8.4 per 10,000); no caves,
+  # no ore.
   flood_isletreasure:
     look: {objective: $Objective_TreasureIsles, lighting: prefabs/zonelighting/isletreasure, colour: 0x45b7bf00, sprite: 22, music: Set_State_mus_biome_00}
-    ground: {base: 67, relief: 0, wavelength: 128, surface: [2, 10], soil: [1, 9], stone: [3, 0],
+    ground: {base: 67, relief: 0, wavelength: 128, surface: [2, 10], soil: [1, 9], stone: [3, 0], shore: [20, 1],
       hills: {height: 0, dells: 0, wavelength: 128, level: 1, rise: 1, ridges: 0, terrace: 0, cliffs: 0}}
-    plants: []
-    growth: {density: 0, kinds: []}
+    plants: [[34, 32, 0.0105], [8, 18, 0.0063], [8, 17, 0.0028]]   # OBSERVED: 1.00-1.18, 0.61-0.64, 0.27-0.28 %
+    growth: {density: 9.0, kinds: [[e_pirate_tree_01, 13], [e_pirate_tree_02, 11], [e_pirate_tree_03, 11], [e_pirate_rock_structure_03, 11],
+      [e_pirate_rock_cave_01, 10], [e_pirate_rock_structure_02, 7], [e_pirate_rock_structure_04, 3], [e_pirate_rock_structure_01, 1]]}
     caves: 0
     ore: []
+  # The dragon lairs' sea floor (OBSERVED zone 8, notes/water/gen-flood-dragonlair.md section 4.3): sand 20:1 two deep,
+  # then dirt 1:9 to the soil tree's depth, then stone; nothing on it.
   flood_dragonlair:
     look: {objective: $Objective_OpenSeas, lighting: prefabs/zonelighting/forest, colour: 0x3f56bfff, sprite: 29, music: Set_State_mus_biome_05,
       clouds: prefabs/zoneclouds/adventure2_highlands}
-    ground: *flood_sea
+    ground: {base: 63, relief: 0, wavelength: 128, surface: [20, 1], soil: [1, 9], stone: [3, 0],
+      hills: {height: 0, dells: 0, wavelength: 128, level: 1, rise: 1, ridges: 0, terrace: 0, cliffs: 0}}
     plants: []
     growth: {density: 0, kinds: []}
     caves: 0
     ore: []
+  # The Sea of Regret (OBSERVED, notes/water/gen-endoftheworld.md section 3.1): bare stone 3:0 from the floor down, no
+  # sand or soil; its floor the shape's (median 16).
   flood_regret:
     look: {objective: $Objective_SeaofRegret, lighting: prefabs/zonelighting/forest, weather: prefabs/zonefx/rain, colour: 0x3b89a200, sprite: 4, music: Set_State_mus_biome_05}
-    ground: *flood_sea
+    ground: {base: 16, relief: 0, wavelength: 128, surface: [3, 0], soil: [3, 0], stone: [3, 0],
+      hills: {height: 0, dells: 0, wavelength: 128, level: 1, rise: 1, ridges: 0, terrace: 0, cliffs: 0}}
+    plants: []
+    growth: {density: 0, kinds: []}
+    caves: 0
+    ore: []
+  # The Cursed Skylands' own seven biomes (data/adventure2/skylands.yaml). Each zone shows its WORLD_DATA look (the file's),
+  # these the look of its first zone (OBSERVED) but its weather: the 103-457 install has no prefabs/zonefx/lightning. Their ground is the sky's (libretrv_world::adventure::sky), which takes
+  # only the cells of `ground`: the highlands' grass 2:0, dirt 1:0 and stone 3:11, the undead's 2:1, 1:1 and 3:12
+  # (OBSERVED, notes/sky/plan.md U5); its heights are unused. Plants, growth and ore are their files' and layers'.
+  islands_highlands_bigisland_01: &islands_highlands_gen
+    look: {objective: $Objective_TheHighLands, lighting: prefabs/zonelighting/forest, colour: 0x41b04600, sprite: 18,
+      music: Set_State_mus_biome_01, clouds: prefabs/zoneclouds/adventure2_islands}
+    ground: {base: 100, relief: 0, wavelength: 128, surface: [2, 0], soil: [1, 0], stone: [3, 11],
+      hills: {height: 0, dells: 0, wavelength: 128, level: 1, rise: 1, ridges: 0, terrace: 0, cliffs: 0}}
+    plants: []
+    growth: {density: 0, kinds: []}
+    caves: 0
+    ore: []
+  islands_highlands_01: *islands_highlands_gen
+  islands_highlands_islandlakes_01: *islands_highlands_gen
+  islands_undead_bigisland_01: &islands_undead_gen
+    look: {objective: $Objective_TheFracturedLand, lighting: prefabs/zonelighting/undead, colour: 0xb96abe00,
+      sprite: 27, music: Set_State_mus_biome_05, clouds: prefabs/zoneclouds/adventure2_islands}
+    ground: {base: 100, relief: 0, wavelength: 128, surface: [2, 1], soil: [1, 1], stone: [3, 12],
+      hills: {height: 0, dells: 0, wavelength: 128, level: 1, rise: 1, ridges: 0, terrace: 0, cliffs: 0}}
+    plants: []
+    growth: {density: 0, kinds: []}
+    caves: 0
+    ore: []
+  islands_undead_01: *islands_undead_gen
+  islands_undead_small_01: *islands_undead_gen
+  # The Abyss: no ground (its cells ours, never stood).
+  empty:
+    look: {objective: $Objective_TheAbyss, lighting: prefabs/zonelighting/default, colour: 0x9191e600, sprite: 0, music: Set_State_mus_biome_05,
+      clouds: prefabs/zoneclouds/adventure2_islands}
+    ground: {base: 0, relief: 0, wavelength: 128, surface: [3, 0], soil: [3, 0], stone: [3, 0],
+      hills: {height: 0, dells: 0, wavelength: 128, level: 1, rise: 1, ridges: 0, terrace: 0, cliffs: 0}}
     plants: []
     growth: {density: 0, kinds: []}
     caves: 0

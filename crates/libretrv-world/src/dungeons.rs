@@ -592,6 +592,23 @@ pub enum KitClass {
     /// ([`PlacedDungeon::five_star`]); its draw keeps its kind's, so that [`Kits::digest`] holds.
     #[serde(rename = "five_star")]
     FiveStar,
+    /// A trader ship on the sea (the Drowned World's `lair_isletreasure_vendor`): placed by its
+    /// layer alone, never drawn, with no map record and no mob, its merchants standing as a
+    /// mob-less dungeon's stations (notes/water/plan.md D13b). Listed last for [`Kits::digest`]'s
+    /// bytes.
+    Ship,
+    /// A UGC prop (a zone's `*_ugc_props` layer, the archive's `poi/shrine/*/e_*`): placed by its
+    /// layer alone, never drawn, with no map record and no mob (notes/water/plan.md D13a). Listed
+    /// last for [`Kits::digest`]'s bytes.
+    Prop,
+}
+
+impl KitClass {
+    /// Whether a dungeon of it has no map record and no mob: a trader ship or a prop.
+    #[must_use]
+    pub fn unmapped(self) -> bool {
+        matches!(self, Self::Ship | Self::Prop)
+    }
 }
 
 /// Why the adventure placement never picks a kit, which stays placeable by name: the draw rules of
@@ -660,7 +677,10 @@ impl KitDraw {
         let boss = |tag: &Joint| matches!(Spot::of(tag.number), Some(Spot::Quest | Spot::Boss));
         let out = if TowerData::builtin().places(&kit.name) {
             Some(OutOfDraw::Tower)
-        } else if biomes.is_empty() || matches!(class, KitClass::Outpost | KitClass::Unused) {
+        } else if biomes.is_empty()
+            || matches!(class, KitClass::Outpost | KitClass::Unused)
+            || class.unmapped()
+        {
             Some(OutOfDraw::NoBiome)
         } else if !tags().any(boss) {
             Some(OutOfDraw::NoBoss)
@@ -1032,7 +1052,7 @@ impl Kits {
 }
 
 /// `kit` with the pieces data/kits.yaml's `pieces_added` names for it, read from its folder
-/// ([`with_pieces`]), each of weight 1 (ours, as a section without one).
+/// ([`with_pieces`]), each of its row's weight, else 1 (ours, as a section without one).
 fn with_added_pieces(kit: Kit) -> Kit {
     let Some(added) = KitData::builtin().pieces_added.get(&kit.name) else {
         return kit;
@@ -1042,7 +1062,7 @@ fn with_added_pieces(kit: Kit) -> Kit {
             section: format!("pieces_added {}", piece.blueprint),
             blueprint: piece.blueprint.clone(),
             quantity: Some(piece.quantity),
-            weight: 1.0,
+            weight: piece.weight.unwrap_or(1.0),
         })
         .collect();
     with_pieces(kit, &entries, &KitLimits::DEFAULT)
@@ -1187,6 +1207,14 @@ pub struct PlacedDungeon {
     afloat: bool,
     /// Whether its floor lies on its ground's upper level ([`PlacedDungeon::upper`]).
     upper: bool,
+    /// Whether its record stands at its union box's centre ([`PlacedDungeon::with_box_record`]).
+    box_record: bool,
+    /// Whether its cells fill whole spans of its block columns ([`PlacedDungeon::with_whole_spans`]).
+    whole_spans: bool,
+    /// Whether its carves stand as fake air ([`PlacedDungeon::with_fake_air`]).
+    fake_air: bool,
+    /// Whether its record stands at its first quest spot ([`PlacedDungeon::with_quest_record`]).
+    quest_record: bool,
 }
 
 impl PlacedDungeon {
@@ -1215,7 +1243,91 @@ impl PlacedDungeon {
             in_air: false,
             afloat: false,
             upper: false,
+            box_record: false,
+            whole_spans: false,
+            fake_air: false,
+            quest_record: false,
         }
+    }
+
+    /// This dungeon with its map record at its union box's centre ([`PlacedDungeon::box_centre`]):
+    /// an adventure2 world's large dungeons and its pads with `record: box_centre` (OBSERVED,
+    /// notes/sky/gap-1-1.md section 4: exact on 9 Skylands and the Drowned World's Larges, the
+    /// record not one offset per kit).
+    #[must_use]
+    pub fn with_box_record(self) -> Self {
+        Self {
+            box_record: true,
+            ..self
+        }
+    }
+
+    /// This dungeon with its cells filling the whole span of each block column they stand in, from
+    /// its lowest cell to its highest, and nothing cleared outside the spans: an adventure2
+    /// world's large dungeons and dragon lairs, placed whole, foundations included
+    /// (notes/water/plan.md D10; OBSERVED, the Drowned World's crescentisle: air between its cells
+    /// under its floor).
+    #[must_use]
+    pub fn with_whole_spans(self) -> Self {
+        Self {
+            whole_spans: true,
+            ..self
+        }
+    }
+
+    /// This dungeon with its map record at its first quest spot (tag 3), else its first boss spot
+    /// (tag 4): an adventure2 world's lairs (OBSERVED, notes/sky/gap-1-6.md section 3.4: tag 3,
+    /// tag 4 in the two kits without one, `radiant/water` and `undead/mushroom`).
+    #[must_use]
+    pub fn with_quest_record(self) -> Self {
+        Self {
+            quest_record: true,
+            ..self
+        }
+    }
+
+    /// Whether its record stands at its union box's centre ([`PlacedDungeon::with_box_record`]).
+    #[must_use]
+    pub fn box_record(&self) -> bool {
+        self.box_record
+    }
+
+    /// This dungeon with its carves (kind 39) standing as fake air ([`FAKE_AIR`]) in place of plain
+    /// air: an adventure2 world's pads (OBSERVED, the Drowned World's start pad's 834 kind-39 cells
+    /// sent as kind 0, data `0x60000000`, in the chunks holding other cells, notes/water/gap-2-10.md
+    /// section 12).
+    #[must_use]
+    pub fn with_fake_air(self) -> Self {
+        Self {
+            fake_air: true,
+            ..self
+        }
+    }
+
+    /// The union of its pieces' boxes in the world, its lowest corner and its highest, the highest
+    /// exclusive: each piece's local `[min, max + 1]` with both corners turned as points about the
+    /// piece's origin (notes/sky/gap-1-1.md section 4, OBSERVED: the death-knight dungeon's quest
+    /// box is exactly this union).
+    #[must_use]
+    pub fn union_box(&self) -> ([i32; 3], [i32; 3]) {
+        let (mut low, mut high) = ([i32::MAX; 3], [i32::MIN; 3]);
+        for placed in &self.layout.placed {
+            let bounds = self.kit.pieces[placed.piece].shape.bounds;
+            let a = placed.at(bounds.min);
+            let b = placed.at(bounds.max.map(|v| v + 1));
+            for axis in 0..3 {
+                low[axis] = low[axis].min(a[axis]).min(b[axis]);
+                high[axis] = high[axis].max(a[axis]).max(b[axis]);
+            }
+        }
+        (self.world(low), self.world(high))
+    }
+
+    /// The floor of its union box's centre ([`PlacedDungeon::union_box`]), per axis.
+    #[must_use]
+    pub fn box_centre(&self) -> [i32; 3] {
+        let (low, high) = self.union_box();
+        [0, 1, 2].map(|axis| (low[axis] + high[axis]).div_euclid(2))
     }
 
     /// This dungeon as one of `class`.
@@ -1337,8 +1449,19 @@ impl PlacedDungeon {
     /// outposts' records, 12 or 10 cells under their plugs), any other's at its boss
     /// ([`crate::dungeon_runs::boss_of`]; OBSERVED, the official record is its quest chest's cell,
     /// in 95 of 131 matched lairs their tag 3's), else at its plug.
+    /// One with [`PlacedDungeon::with_box_record`] at its box's centre, one with
+    /// [`PlacedDungeon::with_quest_record`] at its first quest spot.
     #[must_use]
     pub fn record_spot(&self) -> [i32; 3] {
+        if self.box_record {
+            return self.box_centre();
+        }
+        let quest = |(spot, _): &&(Spot, [i32; 3])| *spot == Spot::Quest;
+        if self.quest_record
+            && let Some(&(_, at)) = self.spots().iter().find(quest)
+        {
+            return at;
+        }
         match self.class {
             KitClass::Large => self.origin,
             KitClass::Outpost => {
@@ -1645,9 +1768,10 @@ impl PlacedDungeon {
             });
             spots.extend(tags.map(|tag| self.world(placed.at(tag.pos))));
             // A carve writes its air as a block writes its cell ([`stamp`]).
+            let carved = self.fake_air.then_some(FAKE_AIR);
             for carve in &cells.carves {
                 let [x, y, z] = self.world(placed.at(*carve));
-                if stamp(columns.entry((x, z)).or_default(), y, None) {
+                if stamp(columns.entry((x, z)).or_default(), y, carved) {
                     records.remove(&[x, y, z]);
                 }
             }
@@ -1679,7 +1803,8 @@ impl PlacedDungeon {
         // (OBSERVED: no Radiant Ruins air current over a lair's source ran into an island's
         // stone).
         if on_ground && !self.kit.captured {
-            let top = if self.in_air { i32::MAX } else { self.floor() };
+            let whole = self.in_air || self.whole_spans;
+            let top = if whole { i32::MAX } else { self.floor() };
             for cells in columns.values_mut() {
                 let (Some(&lo), Some(&hi)) = (cells.keys().min(), cells.keys().max()) else {
                     continue;
@@ -1771,6 +1896,16 @@ fn world_cell(cell: &PieceCell, turns: u8, hardened: bool) -> Cell {
     }
 }
 
+/// A carve standing as fake air ([`PlacedDungeon::with_fake_air`]): kind 0 with the protected and
+/// no-item bits, as the official server sends a pad's kind-39 cells (OBSERVED, module docs of
+/// [`PlacedDungeon::with_fake_air`]); a chunk holding nothing else goes without cells, as the
+/// packer sends any chunk of no solid cell (`crate::columns`).
+pub const FAKE_AIR: Cell = Cell {
+    kind: 0,
+    data: PROTECTED_CELL_BIT | NO_ITEM_CELL_BIT,
+    light: crate::columns::SKY_LIGHT,
+};
+
 /// Kinds no later write of a stamp takes the place of: bedrock and the indestructibles (FACT, exe
 /// 103-457, `FUN_1408b5540` with the dungeon builder's flags).
 const STAMP_KEEPS: [u16; 3] = [15, 26, 60];
@@ -1819,6 +1954,12 @@ impl DungeonCells {
     #[must_use]
     pub fn column(&self, x: i32, z: i32) -> &[(i32, Option<Cell>)] {
         self.columns.get(&(x, z)).map_or(&[], Vec::as_slice)
+    }
+
+    /// Each block column it holds cells or air in, with the lowest and the highest of them.
+    pub fn spans(&self) -> impl Iterator<Item = ((i32, i32), [i32; 2])> + '_ {
+        (self.columns.iter())
+            .filter_map(|(&at, cells)| Some((at, [cells.first()?.0, cells.last()?.0])))
     }
 
     /// Where its cells of `kind` stand.

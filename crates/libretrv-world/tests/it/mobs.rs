@@ -173,6 +173,7 @@ fn spawned_mobs_reach_the_world_and_later_arrivals_until_despawned() {
                 ai_flags: 0,
                 scale: 1.0,
                 added: Vec::new(),
+                affixes: Vec::new(),
                 delve: None,
                 team: 2,
                 stance: libretrv_world::mobs::Stance::Walks,
@@ -5219,6 +5220,8 @@ fn a_radiant_giant_carries_its_fixed_numbers_and_stands_alone_on_island_grass() 
                 spawn: [64.0, 100.0, -64.0],
                 level: 4,
                 npc_tags: true,
+                quest_elites: true,
+                world_boss: None,
                 invasion: true,
                 data,
                 search: &|_| Some(14.0),
@@ -5615,13 +5618,13 @@ fn a_timed_use_whose_end_state_is_missing_runs_and_ends_with_its_begin() {
     assert!((1_000..=1_080).contains(&(lifted - used)), "{told:?}");
 }
 
-/// A boss of the Teleport mod comes to Alice's side and never moves her; one of its reverse,
-/// Teleport Summon, a mod of its own (WIKI), takes her from where she stood to its side (FACT
-/// 0x14A, `FUN_1407a2f30`): the boss's move told still, hers a `PlayerTaken`. The shadow knight's
-/// `spin_short`, whose `spin_end` holds no key trvd reads, runs on the engine (FACT
-/// `FUN_14063b1b0`).
+/// A boss of the Teleport mod struck by Alice comes to her side and never moves her; one of its
+/// reverse, Teleport Summon, a mod of its own (WIKI), takes her from where she stood to its side
+/// (FACT 0x14A, `FUN_1407a2f30`; OBSERVED their 0x12C chances and cooldowns): the boss's move told
+/// still, hers a `PlayerTaken`. The shadow knight's `spin_short`, whose `spin_end` holds no key
+/// trvd reads, runs on the engine (FACT `FUN_14063b1b0`).
 #[test]
-fn a_teleport_mods_boss_comes_to_its_target_and_a_summon_mods_takes_it_to_the_boss() {
+fn a_teleport_mods_boss_comes_to_its_striker_and_a_summon_mods_takes_it_to_the_boss() {
     use libretrv_world::mobs::MobRole;
     let Some((content, mut t)) = titan_stage() else {
         return;
@@ -5638,47 +5641,75 @@ fn a_teleport_mods_boss_comes_to_its_target_and_a_summon_mods_takes_it_to_the_bo
         seed
     };
     let flat = |a: [f32; 3], b: [f32; 3]| (a[0] - b[0]).hypot(a[2] - b[2]);
-    // `ticks` ticks from `from`: the first still move of `boss` within 3 of `near`, and where
-    // Alice was first taken.
-    let watch = |t: &mut Harness, boss: EntityId, near: [f32; 3], from: Instant, ticks: u32| {
-        let (mut came, mut taken) = (None, None);
-        for step in 1..=ticks {
-            for event in to(&t.registry.tick(from + TICK * step), 1) {
-                match event {
-                    WorldEvent::MobMoved {
-                        mob,
-                        position,
-                        velocity,
-                        ..
-                    } if mob == boss && velocity == [0.0; 3] && flat(position, near) < 3.0 => {
-                        came.get_or_insert(position);
+    // Alice's blow, heard but far from deadly: a swing at whatever comes near her, a shot along
+    // +x from `from`.
+    let reach = libretrv_world::combat::MeleeReach {
+        shape: libretrv_content::tables::MeleeShape::Sphere { radius: 12.0 },
+        on_bone: false,
+        sweep: None,
+    };
+    let swing = Strike::Melee {
+        yaw: None,
+        reach,
+        ability: false,
+    };
+    let shot = |[x, y, z]: [f32; 3]| Strike::Shot {
+        origin: [x + 1.0, y + 1.0, z],
+        direction: [1.0, 0.0, 0.0],
+    };
+    let blow = libretrv_content::tables::DamageInfo {
+        flat: 1_000,
+        damage_type: 0,
+        ..libretrv_content::tables::DamageInfo::DEFAULT
+    };
+    // `ticks` ticks from `from`, Alice striking at each: the first still move of `boss` within 3
+    // of `near`, and where Alice was first taken.
+    let watch =
+        |t: &mut Harness, (boss, strike): (EntityId, Strike), near, from: Instant, ticks| {
+            let (mut came, mut taken) = (None, None);
+            for step in 1..=ticks {
+                let at = from + TICK * step;
+                let _ =
+                    (t.registry).strike(SessionId(1), strike.clone(), Some(&blow), at, &|_| true);
+                for event in to(&t.registry.tick(at), 1) {
+                    match event {
+                        WorldEvent::MobMoved {
+                            mob,
+                            position,
+                            velocity,
+                            ..
+                        } if mob == boss && velocity == [0.0; 3] && flat(position, near) < 3.0 => {
+                            came.get_or_insert(position);
+                        }
+                        WorldEvent::PlayerTaken { entity, spawn } if entity == alice => {
+                            taken.get_or_insert(spawn.to_array());
+                        }
+                        _ => {}
                     }
-                    WorldEvent::PlayerTaken { entity, spawn } if entity == alice => {
-                        taken.get_or_insert(spawn.to_array());
-                    }
-                    _ => {}
                 }
             }
-        }
-        (came, taken)
-    };
+            (came, taken)
+        };
     let now = Instant::now();
     let comes = spawn_one(&mut t, modded("teleport"), now);
     let [x, y, z] = comes.position;
     let away = [x + 9.0, y, z];
     put(&mut t, 1, away, [0.0; 3]);
-    let (came, taken) = watch(&mut t, comes.entity, away, now, 120);
+    let (came, taken) = watch(&mut t, (comes.entity, swing), away, now, 120);
     assert!(
         came.is_some() && taken.is_none(),
         "came {came:?}, taken {taken:?}"
     );
-    // The summoner, Alice 9 blocks from it: she is taken to its side, far from where she stood.
+    // The summoner, standing (its chance may come late), Alice 9 blocks from it: she is taken to
+    // its side, far from where she stood.
     let now = now + TICK * 120;
-    let summons = spawn_one(&mut t, modded("teleport_summon"), now);
+    let mut summoner = modded("teleport_summon");
+    summoner.walks = false;
+    let summons = spawn_one(&mut t, summoner, now);
     let [x, y, z] = summons.position;
     let stood = [x - 9.0, y, z];
     put(&mut t, 1, stood, [0.0; 3]);
-    let (_, taken) = watch(&mut t, summons.entity, stood, now, 120);
+    let (_, taken) = watch(&mut t, (summons.entity, shot(stood)), stood, now, 120);
     let taken = taken.unwrap_or_else(|| panic!("never taken from {stood:?}"));
     assert!(
         flat(taken, summons.position) < 3.0,
@@ -5778,5 +5809,227 @@ fn an_uber_boss_wears_its_mods_ability_and_a_split_mobs_children_carry_its_stats
         assert_eq!(child.level, Some(7));
         assert_eq!(child.max_health, own.max_health);
         assert!(child.added.is_empty() && !child.tags.iter().any(|tag| tag == "affixes"));
+    }
+}
+
+/// The sea dragon at L12, born as its dragon lair's boss is (a large dungeon's boss, affixed),
+/// from the install's prefab: 377,000,000 health, 75,400,000 on its sheet times its passive's ×5
+/// in its spawn, stat 12 7,200, and scale 4.8375, its prefab's 2.15 × 1.5 × 1.5 (gems D15 test 2;
+/// OBSERVED DW c6, notes/water/sea-dragon.md; needs `TRV_INSTALL`). A tank's or a speedy's draw
+/// would add to the role's 5.8 and 1.2, so the spot is one whose draw holds neither (the
+/// capture's held mushrooms, gravity well and sawblade).
+#[test]
+fn the_sea_dragon_at_l12_is_born_at_377_million_and_scale_4_8375() {
+    use libretrv_world::mobs::MobRole;
+    let Some((content, mut t)) = titan_stage() else {
+        return;
+    };
+    players(&mut t, None, ["Alice"], Some(1e12));
+    put(&mut t, 1, [4.5, 32.0, -0.5], [0.0; 3]);
+    let data = &content.data;
+    let dragon = data.by_prefab("npc/dragonboss_eggkeeper_water").unwrap();
+    let seed = content.mob_seed(dragon, 12, MobRole::DungeonBoss);
+    let seed = data.spawn_layers().boss_affixed(seed, 12);
+    let prefab = seed.prefab.clone().unwrap();
+    let spawned = t.registry.spawn_mobs(SessionId(1), seed, 1, Instant::now());
+    let view = (to(&spawned.unwrap().events, 1).into_iter())
+        .find_map(|event| match event {
+            WorldEvent::MobSpawned(view) => Some(view),
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(view.tags, ["affixes"]);
+    assert_eq!(
+        (view.max_health, view.health),
+        (75_400_000.0, 377_000_000.0)
+    );
+    let stat = |index| {
+        view.told
+            .iter()
+            .find(|(stat, _)| *stat == index)
+            .map(|t| t.1)
+    };
+    assert!(
+        (stat(12).unwrap() - 7_200.0).abs() < 0.01,
+        "{:?}",
+        view.told
+    );
+    // Its 0x2E f4: its prefab's scale times its own.
+    let own = prefab.scale.unwrap();
+    assert!((own - 2.15).abs() < 1e-6, "{own}");
+    assert!((own * view.scale - 4.8375).abs() < 1e-5, "{}", view.scale);
+    assert_eq!(view.level, Some(12));
+}
+
+// boss modifications (gap-1-9)
+
+/// A world boss's seed of zone level `level`: the wight king's, tagged `affixes`.
+fn affixed_boss(content: &WorldContent, level: u8) -> MobSeed {
+    use libretrv_world::mobs::MobRole;
+    let wight = content.data.by_prefab("npc/biped_wight_king_boss").unwrap();
+    let mut seed = content.mob_seed(wight, level, MobRole::WorldBoss);
+    seed.tags.insert(0, "affixes".to_owned());
+    seed
+}
+
+/// A boss draws distinct mods until their entries reach its level's count: one at level 6 (two
+/// for a lone tank or speedy), three or four at 12, never a tank with a speedy, and a `noaffix`
+/// prefab's (the moray's) none. Born, one with mods is drawn 1.5 times larger and carries their
+/// entries in its spawn, no effect told on it after; one without keeps its role's size.
+#[test]
+fn a_boss_draws_mods_to_its_levels_count_and_wears_them_from_its_spawn() {
+    use libretrv_world::mobs::affixes::draw;
+    let Some((content, mut t)) = titan_stage() else {
+        return;
+    };
+    let (mods, layers) = (content.data.mob_tiers().mods(), content.data.spawn_layers());
+    for (level, count) in [(6, 1), (12, 3)] {
+        let seed = affixed_boss(&content, level);
+        let mut seen = std::collections::BTreeSet::new();
+        for key in 0..400 {
+            let drawn = draw(
+                mods,
+                &content.prefabs,
+                &seed,
+                layers.affix_count(level),
+                key,
+            );
+            let names: Vec<&str> = drawn.iter().map(|(_, row)| row.name.as_str()).collect();
+            let counts: Vec<usize> = drawn.iter().map(|(_, row)| row.counts()).collect();
+            let entries: usize = counts.iter().sum();
+            let before = entries - counts.last().unwrap();
+            assert!(
+                before < count && (count..=count + 1).contains(&entries),
+                "{names:?}"
+            );
+            let lone = names == ["tank"] || names == ["speedy"];
+            assert!(count > 1 || (entries == 2) == lone, "{names:?}");
+            assert!(
+                !(names.contains(&"tank") && names.contains(&"speedy")),
+                "{names:?}"
+            );
+            let distinct: std::collections::BTreeSet<&str> = names.iter().copied().collect();
+            assert_eq!(distinct.len(), names.len(), "{names:?}");
+            seen.extend(names);
+        }
+        assert!(seen.len() >= 15, "level {level}: {seen:?}");
+    }
+    let mut moray = affixed_boss(&content, 12);
+    let mut prefab = (**moray.prefab.as_ref().unwrap()).clone();
+    prefab.tags.push("noaffix".to_owned());
+    moray.prefab = Some(Arc::new(prefab));
+    assert!(draw(mods, &content.prefabs, &moray, 3, 7).is_empty());
+
+    players(&mut t, None, ["Alice"], Some(1e12));
+    put(&mut t, 1, [1.5, 32.0, -0.5], [0.0; 3]);
+    let now = Instant::now();
+    let seed = affixed_boss(&content, 12);
+    let born = t
+        .registry
+        .spawn_mobs(SessionId(1), seed.clone(), 1, now)
+        .unwrap();
+    let boss = &born.mobs[0];
+    assert!(boss.affixes.len() >= 3, "{:?}", boss.affixes);
+    assert_eq!(boss.scale, seed.scale * 1.5);
+    assert!(boss.affixes.iter().all(|entry| entry.effect > boss.ability));
+    let told = to(&born.events, 1);
+    let spawned = told.iter().find_map(|event| match event {
+        WorldEvent::MobSpawned(view) if view.entity == boss.entity => Some(view),
+        _ => None,
+    });
+    assert_eq!(spawned.map(|view| &view.affixes), Some(&boss.affixes));
+    let on_it = |event: &WorldEvent| matches!(event, WorldEvent::EffectAdded { holder, .. } if *holder == boss.entity);
+    assert!(!told.iter().any(on_it), "{told:?}");
+    let plain = t
+        .registry
+        .spawn_mobs(SessionId(1), moray.clone(), 1, now)
+        .unwrap();
+    let plain = &plain.mobs[0];
+    assert_eq!((plain.affixes.len(), plain.scale), (0, moray.scale));
+}
+
+/// A Spiders boss casts a period after it takes Alice, plus a tick, then a period apart: three
+/// brown spiders a cast, its `spawn_spiders` told on it in the cast's frame and gone two ticks on
+/// (OBSERVED gap-1-9 §5).
+#[test]
+fn a_spiders_boss_casts_a_period_after_it_takes_its_target() {
+    let Some((content, mut t)) = titan_stage() else {
+        return;
+    };
+    let [alice] = players(&mut t, None, ["Alice"], Some(1e12));
+    put(&mut t, 1, [1.5, 32.0, -0.5], [0.0; 3]);
+    let mut seed = affixed_boss(&content, 12);
+    seed.affix = Some("spiders".to_owned());
+    let start = Instant::now();
+    let boss = spawn_one(&mut t, seed, start);
+    let [x, y, z] = boss.position;
+    put(&mut t, 1, [x + 3.0, y, z], [0.0; 3]);
+    let (mut chased, mut spiders, mut told, mut gone) = (None, Vec::new(), Vec::new(), Vec::new());
+    for step in 1..=450 {
+        let at = start + TICK * step;
+        for event in to(&t.registry.tick(at), 1) {
+            match event {
+                WorldEvent::MobState {
+                    mob,
+                    state: MobState::Chase { target },
+                } if mob == boss.entity && target == alice => {
+                    chased.get_or_insert(step);
+                }
+                WorldEvent::MobSpawned(view) if view.kind == "affix_spider_brown" => {
+                    spiders.push(step)
+                }
+                WorldEvent::EffectAdded {
+                    holder,
+                    prefab,
+                    effect,
+                    ..
+                } if holder == boss.entity && prefab.ends_with("spawn_spiders") => {
+                    told.push((step, effect))
+                }
+                WorldEvent::EffectRemoved { holder, effect, .. } if holder == boss.entity => {
+                    gone.push((step, effect))
+                }
+                _ => {}
+            }
+        }
+    }
+    let chased = chased.expect("it took Alice");
+    let period = (Duration::from_secs(8).as_millis() / TICK.as_millis()) as u32;
+    let first = chased + period + 1;
+    assert_eq!(spiders, [[first; 3], [first + period + 1; 3]].concat());
+    let casts: Vec<u32> = told.iter().map(|(step, _)| *step).collect();
+    assert_eq!(casts, [first, first + period + 1]);
+    for (step, effect) in told {
+        let removed = gone.iter().find(|(_, gone)| *gone == effect);
+        assert_eq!(removed.map(|(at, _)| at - step), Some(2), "{gone:?}");
+    }
+}
+
+/// The same count in another adventure world (GQ6): a level 12 world boss born in the Sky Realm
+/// (on flat ground) draws its three entries or more.
+#[test]
+fn a_sky_realm_boss_draws_the_same_count() {
+    use libretrv_store::WorldKind;
+    use libretrv_world::{WorldFactory, WorldSpec};
+    let Some(content) = installed() else {
+        return;
+    };
+    let content = Arc::new(WorldContent::from_install(&content, "en").unwrap());
+    let flat = crate::common::flat_worlds(&content.blocks);
+    let factory = Box::new(move |spec: &WorldSpec<'_>| {
+        let kind = WorldKind::Adventure;
+        flat.setup(&WorldSpec { kind, ..*spec })
+    });
+    let store = libretrv_store::Store::open_in_memory().unwrap();
+    let mut t = Harness::with_factory(store, Arc::clone(&content), factory);
+    let world = t.registry.sky_world(&mut t.store, 0, 0x5eed).unwrap();
+    players(&mut t, Some(world), ["Alice"], Some(1e12));
+    let now = Instant::now();
+    for _ in 0..8 {
+        let born = t
+            .registry
+            .spawn_mobs(SessionId(1), affixed_boss(&content, 12), 1, now);
+        let boss = born.unwrap().mobs.remove(0);
+        assert!(boss.affixes.len() >= 3, "{:?}", boss.affixes);
     }
 }

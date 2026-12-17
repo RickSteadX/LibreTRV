@@ -83,11 +83,17 @@ pub(crate) fn sample_of(
         adventure2.seeds.len(),
         "{path}: a seed a level"
     );
-    let worlds: Vec<Adventure2World> = (rows.tiers.iter().zip(&adventure2.seeds))
-        .map(|(&level, &seed)| Adventure2World {
+    let capped = adventure2.floor_capped.as_ref();
+    assert!(
+        capped.is_none_or(|capped| capped.len() == adventure2.seeds.len()),
+        "{path}: a floor cap a visit"
+    );
+    let worlds: Vec<Adventure2World> = (rows.tiers.iter().zip(&adventure2.seeds).enumerate())
+        .map(|(at, (&level, &seed))| Adventure2World {
             key,
             level: ZoneLevel::new(level).unwrap_or_else(|| panic!("{path}: level {level}")),
             seed,
+            floor_capped: capped.map(|capped| capped[at]),
         })
         .collect();
     sample::take_adventure2(path, &worlds, official, mode, &leaves_out, decorations)

@@ -69,6 +69,10 @@ dungeons:
   site_spread: 16             # the most the natural ground may rise and fall under a lair and in the ring around it; ours
   recipe_most: 2              # the most recipe lairs in a hex; OBSERVED: no official hex held more
   wake_reach: 32              # a player this near a dungeon's pieces wakes it; ours
+  # A gem world's kit (data/adventure2 `kits`) wakes this near, its crew standing before a player gets there. OBSERVED
+  # DW (water/gap-2-6 boxes, gap-1-3 births): its 24 lair quest bosses born with the player 47 to 76 blocks from the
+  # lair's box (median 62), its residents sent with their map columns; ours the most a ground looks (NEAR_MARGIN).
+  kit_wake_reach: 64
   standing_reach: 64          # a dungeon's teleporters stand once a player comes this near, and one whose spots stand no mob (the Sky Realm's lairs) wakes; ours, at most 64 (adventure::dungeons::NEAR_MARGIN)
   sleep_after_ms: 60000       # an awake dungeon with no player near sleeps after this; ours
   check_ms: 500               # the dungeons are looked at this often; ours
@@ -76,6 +80,8 @@ dungeons:
   elites: 2                   # the most elites at its other quest spots; ours, kept: no capture tells a quest spot's birth from an enemy spot's
   break_removal_ms: 80        # a broken chest goes this long after its last hit; OBSERVED: 74 ms in S1
   portal_reach: 5.0           # a player this near a dungeon's portal uses it; FACT the portal's CanInteract, distance squared under 25 (FUN_140783140)
+  teleporter_delay_ms: 118    # a teleporter's TeleportTo follows its use by this; OBSERVED the sea dragon's lair (DW c6): down its top portal 118 ms after the BeginOrQueueInteraction; INFERRED every teleporter's
+  quest_portal_delay_ms: 101  # a quest portal's the same; OBSERVED the lair's portal_questoutside, 101 ms; INFERRED every quest portal's
   interact_reach: 6.0         # a player this near a Cursed Skulls totem, a Dark Heart, a Shadow Tower station or a tombstone it revives uses it; ours: about a loot cube's 7 (the Loot key); FACT their client checks no range (of the 64 CanInteract overrides only the portal's, the NPC store's and the adventure giver's test one, 5)
   cells_budget: 4000000       # the cells of its placed dungeons a ground keeps, and always the one being read; ours
   skull_reach: 3              # a wave's mobs stand on the free cells this many blocks or fewer around its totem; ours, as shadow_tower.yaml's wave_reach
@@ -162,12 +168,18 @@ loot:
 # with bursts in short sessions; target/agents/notes/progression/xp-revamp.md option R).
 xp:
   slowdown: 3     # ours: every kill and clear grant is divided by this; 1 is the official fit
-  kill: [6, 12, 19, 28, 41, 54, 67, 81, 94, 110, 126, 144, 163, 163, 163, 163]   # by zone level; INFERRED fit, OBSERVED at 0 to 3 (aw) and 5
-  lair: [24, 68, 73, 276, 516, 756, 1050, 1344, 1638, 2457, 3276, 3276, 3276, 3276, 3276, 3276]  # OBSERVED at 0 to 3 and 5, ours between
+  # By zone level (0x56 f10). kill: OBSERVED at 0 to 3 (aw), 5, 6 (66, DW), 8 (94, Skylands) and 12 (126, DW), linear
+  # between (INFERRED) and past 12 on the last step (ours). lair: OBSERVED at 0 to 3 and 5, 12 (2,520, DW: a lair or
+  # room quest); 6 to 11 the kill times a lair-to-kill ratio going from 14 at 5 (756 / 54) to 20 at 12, 20 past it
+  # (ours). Official rules everywhere (notes/gems GQ6). The Skylands' lair paid 34.85 kills at 8 (3,276), which no one
+  # row holds beside the DW's 20 at 12 (GQ13, unanswered): this row is the DW's fit, and a world file's own
+  # `xp.lair_per_kill` pays that many of its zone's kills in its place (skylands.yaml is to set 34.85, gems G36).
+  kill: [6, 12, 19, 28, 41, 54, 66, 80, 94, 102, 110, 118, 126, 134, 142, 150]
+  lair: [24, 68, 73, 276, 516, 756, 981, 1257, 1558, 1778, 2011, 2259, 2520, 2680, 2840, 3000]
   # (zones 0 to 2 the new-account capture's 10 clears, its Daily Bonus +50 taken off: the tutorial's 24, zone 0 34
   # twice, zone 1 102 four times and 51 twice in Treasure Isles, zone 2 109)
-  dungeon_factor: 3.5   # a dungeon clear is this many lair clears; ours, OBSERVED ratios 2 and 4.5
-  boss: {lair: 1, dungeon: 1.5}   # a boss's kill experience, in kills; OBSERVED
+  dungeon_factor: 4.5   # a dungeon clear is this many lair clears; OBSERVED DW 11,340 / 2,520 at 12 (a Large quest)
+  boss: {lair: 1, dungeon: 1}   # a boss's kill experience, in kills; OBSERVED: lair bosses, the DW's Large captain boss and dragon paid the plain kill
   level_cap: true       # kills count at most the zone the class level is recommended for (INFERRED)
   cap_clears: true      # lair and dungeon clears count the same capped zone, so the 3x holds on any tier (ours);
                         # false is the OBSERVED uncapped quest experience
@@ -283,11 +295,31 @@ sky_water:
 # holds the same surface (ours, standing in for the body's size); `spacing`: no two pools nearer (ours, under the
 # nearest pools' tenth percentiles of 9 to 21 blocks); `pools`: the families under placeable/fishingpools/<liquid>/
 # and their weights (ours: the capture masks the pools' bodies). Long Shade's maxuber water families wait for a capture.
+# A layer's `rates` give a biome path (its last part) its own rate, and in place of the layer's its `spacing`,
+# `families` and `shore`, the least distance of its pools from a column without the surface; a rate of 0 lays none.
+# A layer's `families` stand for `pools` in its paths that name none; `on: sea_top` keeps its pools on the sea's top.
 land_pools:
   spacing: 10
   reach: 3
   layers:
-    fishingpools_water_levelbanded: {liquid: water, rate: 3.4, rates: {pirate01: 6.0}}   # OBSERVED 104 pools over 309,071 cells in 10 biome paths; pirate01's sea 1,145 over 1,891,857
+    fishingpools_water_levelbanded: {liquid: water, rate: 3.4, rates: {pirate01: {rate: 6.0}}}   # OBSERVED 104 pools over 309,071 cells in 10 biome paths; pirate01's sea 1,145 over 1,891,857
+    # The Drowned World's (notes/water/plan.md D4d): rates per 10,000 water columns of each ground, a shallow ground's
+    # by its own path; kind 179 data 0 light 0 in place of the sea's top water cell (OBSERVED).
+    fishingpools_water_open_levelbanded:
+      liquid: water
+      on: sea_top
+      families: {normal_slug: 54, normal_frog: 32, normal_coral: 13, normal_shark_rare: 2}
+      src: "OBSERVED the ocean's families, gen-flood-ocean section 5.1, 108 pools; the other grounds' INFERRED as the ocean's"
+      rates:
+        flood_ocean_01:             {rate: 1.6, spacing: 20, src: "OBSERVED gen-flood-ocean section 5.1, 108 pools"}
+        flood_highlands_01:         {rate: 1.25, spacing: 20, src: "OBSERVED 1-1.5, gen-flood-highlands section 13"}
+        flood_highlands_shallow_01: {rate: 1.25, spacing: 20, src: "INFERRED as highlands_01"}
+        flood_undead_01:            {rate: 1.4, spacing: 22, src: "OBSERVED 1.3-1.5, gen-flood-undead section 14"}
+        flood_undead_shallow_01:    {rate: 1.7, spacing: 22, src: "OBSERVED gen-flood-undead-shallow section 15"}
+        flood_fae_01:               {rate: 2.0, spacing: 26, shore: 8, src: "OBSERVED gen-flood-fae section 16"}
+        flood_fae_shallow_01:       {rate: 0, src: "OBSERVED none, gen-flood-fae-shallow section 14"}
+        flood_isletreasure:         {rate: 1.3, spacing: 20, families: {normal_slug: 59, normal_frog: 56, normal_coral: 21, normal_shark_rare: 1}, src: "OBSERVED gen-flood-isletreasure section 15"}
+        flood_dragonlair:           {rate: 1.3, spacing: 20, src: "INFERRED: zone 7 lists the layer (as the isles); zone 8 lists no layer, so none there"}
     fishingpools_chocolate: {liquid: chocolate, rate: 5.7}                                # OBSERVED candy01-03: 37 over 64,631
     fishingpools_plasma: {liquid: plasma, rate: 11.8, reach: 1}                           # OBSERVED neoncity01: 130 over 110,263, in bodies of any size
     fishingpools_lava: {liquid: lava, rate: 0.45}                                         # OBSERVED dragon03: 6 over 134,948, all in covered lava
@@ -323,3 +355,17 @@ tether:
   reach: 30.0                 # blocks between an inviter and its target; FACT DAT_14135b834, 900 the square
   declines: 2                 # refusals of one inviter that hold its next invites back ($Tether_InvitationCooldown); FACT FUN_1407a62f0
   declines_s: 300             # how long those refusals count; ours (the exe keeps a time beside them, its span unread)
+
+# Flakbeard, the Drowned World's open-isles world boss (libretrv-world's spawner::flakbeard): a mini-boss in dragon form
+# with no lair, on the Treasure Isles' land where a moderately open area allows (the owner, 2026-12-17). OBSERVED once
+# (c5, notes/water/gap-2-2.md section 6.3): npc/dragonboss_eggkeeper_pirate_world on zone 4's sand at y 101, 93 blocks
+# from the nearest lair, no spawn point; his layer and rate UNKNOWN.
+flakbeard:
+  world_rate: 0.5             # the share of worlds he stands in, at most once; ours (GQ4): seen in 1 of 2 isle visits
+  mob: dragonboss_eggkeeper_pirate_world   # mobs.yaml's row; FACT the _world prefab
+  ground: flood_isletreasure  # the ground of the zone he stands in (OBSERVED zone 4's)
+  lair_gap: 90.0              # no nearer than this to any dungeon's record of his hex or the hexes around it; ours (GQ4), OBSERVED 93
+  rings: 15                   # the hexes from the map's centre looked at: inside the Sea of Regret's ring (drowned.yaml)
+  open_radius: 8              # every column this near him dry, bare (no decoration) and of no dungeon: OBSERVED c5 so to 8 blocks, not to 10
+  open_rise: 2                # and its top within this of his: OBSERVED c5 within 1; 2 INFERRED (one sample), 32 % of the isles' land columns pass (22 % at 1)
+  tries: 64                   # the spots drawn about a hex's site; ours

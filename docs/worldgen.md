@@ -304,7 +304,25 @@ path together; the surface is a column's highest cell of a ground kind or water:
 
 The official generator's node trees and seeds are the server's: the shapes match the official ground's distributions
 and its look in plan, not its features one for one. Trees and decorations are section 7's, caves and ore section 8's.
-The client's alternate biomes (zone f20) stay unused, as in the official worlds.
+The client's alternate biomes (zone f20) stay unused in the land worlds, as in the official ones. The flood worlds use
+them: a Drowned World zone's odd-odd hexes take its f20 ground (data/adventure2/drowned.yaml `sub_biomes`).
+
+The Drowned World (`world.drowned`, on by default) stands on the Flood family (`adventure::shapes::flood`): one
+shape a ground, its sea at y 100 (the family's `shared.sea_level`), and a linear blend between grounds (half width
+11, `shared.blend`) where the land worlds blend exponentially. Its Larges, lairs, outposts, start ship, dragon lairs,
+trader ships and props stand by its file's `placement` rules (`adventure::dungeons_gem`): a Large's or a lair's plug
+the median top around it + 1, the sea counted at 100 (a Large's within 101 to 105), a dragon lair's the seabed's + 1.
+
+The Cursed Skylands (`world.skylands`, on by default) float over the void on grounds of their own
+(`adventure::sky::land`, data/adventure2/skylands.yaml `ground`): slabs on the starts and the odd-odd hexes of zones 6
+to 10 (the highland and the undead big island) and on zone 11's two hexes (the radiant home), and per zone the High
+Lands' noise islands, the lakes' low ground under pond plates, the Fractured Land's holed sheet, the Cursed Islands'
+discs and sheets, and the radiant islands. A block column passes the stages of `adventure::sky::islands` in turn: its
+ground and ore, plants and decorations, lot, start pad and kits, water, layer services and shafts, its air currents
+lifted after each. A Large stands on each odd-odd hex's square centre, its plug on the natural top (82 to 95); lairs come
+from their layer's pool, on land but zone 12's, which may stand in the air. `sky_parity` (`libretrv_world::adventure`,
+by hand with the install, the dungeons and the archive) prints each research note's acceptance row beside trvd's on the
+capture's seed.
 
 ### The open ground's mobs
 

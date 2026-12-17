@@ -1093,6 +1093,62 @@ async fn the_atlas_takes_a_player_into_the_drowned_world_across_its_levels_and_h
     player.close().await;
 }
 
+/// The Cursed Skylands (notes/sky/plan.md U4 test 1): atlas id -29 from the hub takes a player
+/// to a level-8 Skylands with the transfer form and NM_WORLD_INFO f6 8, its entry tells its
+/// services in the file's order (the 27 of the Drowned World's, `libretrv_world`'s test), and the
+/// recall goes home by the hub form.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_atlas_takes_a_player_into_the_cursed_skylands_and_home() {
+    let level = ZoneLevel::new(8).unwrap();
+    let harness = Harness::start_with(Options {
+        world_content: Some(rank_content(level)),
+        adventure_stream: Some(libretrvd::MapStreamSettings { radius: 32 }),
+        skylands: true,
+        ..Options::default()
+    })
+    .await;
+    let tap = Tap::start(&harness, untouched()).await;
+    let glyph = 900_000_000_000_808;
+    harness.allow_and_skip(glyph, "Skyfarer").await;
+    let mut player = login_with(tap.as_addr(), client_config(glyph)).await;
+
+    player.join_atlas(-29, 8, true).await.unwrap();
+    follow_change(&mut player, 10, 12, "adventure2portal_highlands").await;
+    let info = (tap.messages(Leg::As, Dir::ToClient).iter()).find_map(|message| {
+        let nm = wire::NetNm::from_raw(message).ok()?;
+        match nm.inner().ok()? {
+            wire::NetNmInner::NmWorldInfo(info) if info.unknown_6 == Some(8) => Some(info),
+            _ => None,
+        }
+    });
+    assert_eq!(info.expect("the Skylands' assignment").world_kind, Some(12));
+    let made = (harness.server().worlds().into_iter())
+        .filter(|world| world.name.starts_with("skylands-8"))
+        .count();
+    assert_eq!(made, 1);
+    let entry = entry_messages(&tap, wire::WorldServiceState::TYPE_ID);
+    let names: Vec<Option<String>> = (entry.iter())
+        .filter_map(|message| wire::WorldServiceState::from_raw(message).ok())
+        .map(|service| service.service_name)
+        .collect();
+    let key = libretrv_world::worlds::WorldKey::of(libretrv_world::worlds::adventure2::SKYLANDS);
+    let services = &key.unwrap().file().entry.services;
+    assert_eq!(services.len(), 27);
+    // The test hub's entry holds few services: those it tells come in the file's order.
+    let mut order = services.iter();
+    assert!(!names.is_empty(), "no service told");
+    for name in &names {
+        assert!(
+            order.any(|service| service == name),
+            "{name:?} out of order"
+        );
+    }
+
+    player.request_hub().await.unwrap();
+    follow_change(&mut player, 12, 10, "").await;
+    player.close().await;
+}
+
 /// The messages to the client on the world connection whose entry held the first message of
 /// `type_id`, from that message on.
 fn entry_messages(tap: &Tap, type_id: u32) -> Vec<libretrv_codec::RawMessage> {

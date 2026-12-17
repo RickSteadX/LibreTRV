@@ -84,15 +84,18 @@ fn a_quests_end_credits_its_name_and_counters_and_its_chest_does_not_again() {
     );
 }
 
-/// The quest names trvd's worlds produce, ASCII case folded: data/world_quests.yaml's assaults,
-/// the delves' boss rows, the Shadow Tower's room assaults and Titans, the Everdark's Colosseum.
+/// The quest names trvd's worlds produce, ASCII case folded: data/world_quests.yaml's assaults and
+/// swarms, the delves' boss rows, the Shadow Tower's room assaults and Titans, the Everdark's
+/// Colosseum.
 pub(super) fn produced_quests() -> BTreeSet<String> {
     use libretrv_world::delves::{DelveData, plan};
     use libretrv_world::tower::TowerData;
     use libretrv_world::world_quests::WorldQuests;
     let tower = TowerData::builtin();
     let delves = &DelveData::builtin().plan.bosses.rows;
-    (WorldQuests::builtin().assault_names().map(str::to_owned))
+    let quests = WorldQuests::builtin();
+    (quests.assault_names().chain(quests.swarm_names()))
+        .map(str::to_owned)
         .chain(delves.iter().map(|(boss, ..)| plan::lair_entry(boss)))
         .chain(tower.floor_types.iter().map(|kind| kind.quest.clone()))
         .chain(tower.floors.iter().map(|floor| floor.set.clone()))
@@ -116,9 +119,8 @@ pub(super) fn blocked_quests() -> BTreeSet<String> {
 }
 
 /// With the install `TRV_INSTALL` names: every quest name an objective's `quest` filter names is
-/// one trvd's worlds produce (data/world_quests.yaml's assaults, the delves' boss rows, the Shadow
-/// Tower's room assaults and Titans, the Everdark's Colosseum) or one data/world_quests.yaml lists as blocked, with what it
-/// waits for; no name is both, and every blocked name is the install's.
+/// one trvd's worlds produce ([`produced_quests`]) or one data/world_quests.yaml lists as blocked,
+/// with what it waits for; no name is both, and every blocked name is the install's.
 #[test]
 fn every_quest_name_the_installs_objectives_filter_on_is_produced_or_blocked() {
     let Some(root) = std::env::var_os("TRV_INSTALL").map(std::path::PathBuf::from) else {

@@ -77,6 +77,13 @@ gear:
 gem_boxes: {4: tier2_generic, 5: tier2_generic, 6: tier3_generic, 7: tier4_generic, 8: tier5_generic,
             9: tier6_generic, 10: tier7_generic, 11: tier8_generic, 12: tier9_generic, 13: tier10_generic,
             14: tier11_generic, 15: tier12_generic}
+# A gem world's gem boxes, by its file's key (data/adventure2): the level's tier in its element's colour in place of
+# `generic`. FACT the boxes ("Fallow (6) Water Gem Box" tier3_blue ... "Uber Twilight (12)" tier9_blue; Air Gem Boxes
+# _yellow) and the worlds' adventures, "Collect Water Gem Boxes" itemacquired of tier3_blue to tier12_blue alone and
+# "Collect Air Gem Boxes" of tier5_yellow to tier12_yellow; OBSERVED every gem box of the Drowned World's two visits
+# blue (3 tier3_blue at level 6, 11 tier9_blue at 12: world bosses, the sea dragon, quest chests;
+# notes/water/resources-loot.md) and the Skylands' quest chest a tier5_yellow at level 8.
+gem_box_colours: {drowned: blue, skylands: yellow}
 # What a broken block gives beside its own item (libretrv_world::drops::of_break): loot_tags.yaml rolls, dropped as
 # cubes that fly to the breaker, trampled and bombed blocks alike.
 blocks:
@@ -104,8 +111,10 @@ blocks:
   any_ore: [{chance: 0.4, items: {item/lootbox/mining: [1, 1]}}]
   # An ore value's own item where its model's name names none (drops::of_ore; the rest take item/crafting/ore_<model>,
   # else item/crafting/<model>: the Geode ores 11-22). OBSERVED the Geode builders' cells gave their boxes (gap-1-7
-  # §2, gap-2-7 §13); FACT the prefabs.
-  ore_items: {23: item/lootbox/geode/builders_box, 24: item/lootbox/geode/builders_chest, 25: item/lootbox/geode/builders_vault}
+  # §2, gap-2-7 §13); FACT the prefabs. The recipe ore (value 5) the Glowing Block Recipe: OBSERVED 1 of 1 cell mined in
+  # the Cursed Skylands, kept in the bag as an item (notes/sky/resources-loot.md section 3); FACT its text.
+  ore_items: {5: item/unlocker/recipe_block_glow, 23: item/lootbox/geode/builders_box, 24: item/lootbox/geode/builders_chest,
+              25: item/lootbox/geode/builders_vault}
 vault:
   # The Gearcrafter's Vault's Lucky! piece. official: by the opener's Gearcrafting tier
   # and power rank, Radiant 3 to 5 at Brightforge and 1,850+ (FACT trees). souls: the vault

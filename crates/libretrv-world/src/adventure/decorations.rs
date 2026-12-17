@@ -75,6 +75,17 @@ pub fn voxel_cell(voxel: &Voxel) -> Option<Cell> {
     }))
 }
 
+/// A voxel's raw word: its colour, red the high byte, and its fourth byte from bit 24 (FACT, the
+/// blueprint's `w`; [`WordRule::Official`] stamps it).
+#[must_use]
+pub fn raw_word(voxel: &Voxel) -> u32 {
+    let colour = voxel.colour;
+    u32::from(colour.r) << 16
+        | u32::from(colour.g) << 8
+        | u32::from(colour.b)
+        | u32::from(voxel.flags) << 24
+}
+
 /// A cell's quarter turn, wire bits 27 and 28.
 const TURNED: u32 = 3 << 27;
 
@@ -93,6 +104,49 @@ pub fn turned_cell(cell: Cell, turns: u8) -> Cell {
     }
 }
 
+/// How a placed decoration's cells take their words ([`WordRule::cell`]).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WordRule {
+    /// trvd's: [`voxel_cell`]'s cell, turned by [`turned_cell`]. Every world but the Cursed
+    /// Skylands' (notes/sky/plan.md question 15).
+    #[default]
+    Legacy,
+    /// The Cursed Skylands' (OBSERVED, notes/sky/gap-1-3.md section 4: 842 of 852 placements): the
+    /// voxel's word `w` (its colour and its fourth byte from bit 24) with bits 0 to 26 as they
+    /// are, bits 27 and 28 its own turn `b` less the placement's `t`, mod 4, then bit 29 on still
+    /// water, glow and the other marked kinds ([`crate::columns::MARKED_KINDS`]; the glass ones
+    /// INFERRED) and bits 29 and 30 on an updraft source; kind 21 none.
+    Official,
+}
+
+impl WordRule {
+    /// The cell a decoration's voxel stamps, its legacy cell `cell` and raw word `word`
+    /// ([`Decoration::words`]), placed turned `turns` quarter turns, the decoration's own marks
+    /// `marks` ([`Decoration::marks`]) on it too under [`WordRule::Official`].
+    #[must_use]
+    pub fn cell(self, cell: Cell, word: u32, turns: u8, marks: u32) -> Cell {
+        match self {
+            Self::Legacy => turned_cell(cell, turns),
+            Self::Official => {
+                let turn = ((word >> 27).wrapping_sub(u32::from(turns))) & 3;
+                let marked =
+                    crate::columns::MARKED_KINDS.contains(&cell.kind) || cell.kind == WATER_KIND;
+                let source = if cell.kind == UPDRAFT_SOURCE {
+                    PROTECTED_CELL_BIT
+                } else {
+                    0
+                };
+                let bits = if marked { NO_ITEM_CELL_BIT } else { 0 } | source | marks;
+                Cell {
+                    data: (word & 0x07FF_FFFF) | turn << 27 | bits,
+                    ..cell
+                }
+            }
+        }
+    }
+}
+
 /// A decoration: a blueprint's cells by offset from its origin, the cell its origin stands in.
 #[derive(Clone, PartialEq, Eq)]
 pub struct Decoration {
@@ -107,6 +161,10 @@ pub struct Decoration {
     hold: Vec<(i32, i32)>,
     /// The block entity bodies of its cells that carry one, by offset: a prop's plants'.
     bodies: BTreeMap<[i32; 3], Arc<[u8]>>,
+    /// Per block column offset, its cells' raw words ([`Decoration::words`]), as `columns`.
+    words: BTreeMap<(i32, i32), Vec<u32>>,
+    /// The bits [`WordRule::Official`] sets on every cell of it ([`Decoration::marks`]).
+    marks: u32,
 }
 
 /// The offsets of the block columns of `columns` whose cells are `held`, at most [`BASE_PROBES`]
@@ -140,18 +198,36 @@ impl Decoration {
     /// A decoration of the cells `cells`, each at its offset `[x, y, z]` from the origin; a later
     /// cell at an offset an earlier one holds is left out.
     pub fn new(name: impl Into<String>, cells: impl IntoIterator<Item = ([i32; 3], Cell)>) -> Self {
-        let mut columns: BTreeMap<(i32, i32), Vec<(i32, Cell)>> = BTreeMap::new();
+        Self::with_words(
+            name,
+            cells.into_iter().map(|(at, cell)| (at, cell, cell.data)),
+        )
+    }
+
+    /// [`Decoration::new`], each cell with its voxel's raw word beside it ([`Decoration::words`]).
+    pub fn with_words(
+        name: impl Into<String>,
+        cells: impl IntoIterator<Item = ([i32; 3], Cell, u32)>,
+    ) -> Self {
+        type Held = Vec<(i32, Cell, u32)>;
+        let mut held: BTreeMap<(i32, i32), Held> = BTreeMap::new();
         let mut count = 0;
-        for ([x, y, z], cell) in cells {
-            let column = columns.entry((x, z)).or_default();
-            if column.iter().any(|&(at, _)| at == y) {
+        for ([x, y, z], cell, word) in cells {
+            let column = held.entry((x, z)).or_default();
+            if column.iter().any(|&(at, ..)| at == y) {
                 continue;
             }
-            column.push((y, cell));
+            column.push((y, cell, word));
             count += 1;
         }
-        for column in columns.values_mut() {
-            column.sort_unstable_by_key(|&(y, _)| y);
+        let (mut columns, mut words) = (BTreeMap::new(), BTreeMap::new());
+        for (at, mut column) in held {
+            column.sort_unstable_by_key(|&(y, ..)| y);
+            words.insert(at, column.iter().map(|&(.., word)| word).collect());
+            columns.insert(
+                at,
+                column.into_iter().map(|(y, cell, _)| (y, cell)).collect(),
+            );
         }
         // The ground layer: its lowest at or over its origin's, else its lowest.
         let first = |cells: &Vec<(i32, Cell)>| {
@@ -175,7 +251,65 @@ impl Decoration {
             base,
             hold,
             bodies: BTreeMap::new(),
+            words,
+            marks: 0,
         }
+    }
+
+    /// A decoration of a lone archive blueprint's cells `cells` (a UGC prop's, read as a pad,
+    /// [`libretrv_content::dungeon::PieceCells`]): every cell of its kind with its word, plants
+    /// and water under their light, the rest at a solid cell's, each record the block entity of
+    /// its cell; `marks` on every cell under [`WordRule::Official`].
+    #[must_use]
+    pub fn from_piece(
+        name: impl Into<String>,
+        cells: &libretrv_content::dungeon::PieceCells,
+        marks: u32,
+    ) -> Self {
+        let made = cells.cells.iter().map(|cell| {
+            let plant = crate::block_kinds::PLANTS.contains(&cell.kind)
+                || cell.kind == super::harvest::RESOURCE_KIND;
+            let light = match cell.kind {
+                _ if plant => crate::columns::SKY_LIGHT,
+                WATER_KIND => super::WATER_LIGHT,
+                _ => SOLID_LIGHT,
+            };
+            let made = Cell {
+                kind: cell.kind,
+                data: cell.data,
+                light,
+            };
+            (cell.pos, made, cell.data)
+        });
+        let mut prop = Self::with_words(name, made);
+        let held = |pos: [i32; 3]| {
+            prop.column(pos[0], pos[2])
+                .iter()
+                .any(|&(y, _)| y == pos[1])
+        };
+        let bodies: BTreeMap<[i32; 3], Arc<[u8]>> = (cells.records.iter())
+            .filter(|(pos, _)| held(**pos))
+            .map(|(pos, body)| (*pos, Arc::from(body.as_slice())))
+            .collect();
+        prop.bodies = bodies;
+        prop.marks = marks;
+        prop
+    }
+
+    /// The raw words of the cells of the block column at offset `(x, z)`, as
+    /// [`Decoration::column`] gives them: a blueprint voxel's colour with its fourth byte from bit
+    /// 24, a cell made otherwise its data.
+    #[must_use]
+    pub fn words(&self, x: i32, z: i32) -> &[u32] {
+        self.words.get(&(x, z)).map_or(&[][..], Vec::as_slice)
+    }
+
+    /// The bits [`WordRule::Official`] sets on every cell of it: a UGC prop's no-item bit
+    /// (OBSERVED, all 2,269 voxels of both updraft houses, notes/sky/gap-1-3.md section 8), else
+    /// none.
+    #[must_use]
+    pub fn marks(&self) -> u32 {
+        self.marks
     }
 
     /// A prop cut from captures (trvcap props): every voxel of `blueprint` as the cell it was,
@@ -223,15 +357,16 @@ impl Decoration {
     }
 
     /// The decoration of the blueprint `blueprint`, named `name`: the cells of its voxels of
-    /// [`KEPT_TYPES`] ([`voxel_cell`]), at their origin-relative positions.
+    /// [`KEPT_TYPES`] ([`voxel_cell`]), at their origin-relative positions, each voxel's raw word
+    /// beside it ([`Decoration::words`]).
     #[must_use]
     pub(crate) fn from_blueprint(name: impl Into<String>, blueprint: &Blueprint) -> Self {
-        Self::new(
+        Self::with_words(
             name,
             blueprint
                 .voxels
                 .iter()
-                .filter_map(|voxel| Some((voxel.pos, voxel_cell(voxel)?))),
+                .filter_map(|voxel| Some((voxel.pos, voxel_cell(voxel)?, raw_word(voxel)))),
         )
     }
 

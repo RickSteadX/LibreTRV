@@ -15,8 +15,10 @@
 //!   plant's state 2 and value, its block entity the garden form naming its interactive and its
 //!   harvest tag (OBSERVED, every kind-64 cell), its interactive shown as an object whose entity id
 //!   is the cell's own ([`wild_entity`]) so the world needs no table of them.
-//! - **Live entities** (a harvesting entity of `live`, the Everdark's bomb plants): no object, but
-//!   the ability engine's entity of its prefab, born near the players (`crate::live_plants`).
+//! - **Live entities** (a harvesting entity of `live`, the Everdark's bomb plants, the gem
+//!   worlds' buoys): no object, but the ability engine's entity of its prefab, born near the
+//!   players (`crate::live_plants`); one of a `health` a hit takes, whose prefab's loot falls
+//!   at its death.
 //!
 //! Every draw is an integer hash, so the plants are the same on every machine and run.
 
@@ -109,6 +111,9 @@ pub struct HarvestPlant {
     pub group: [u32; 2],
     /// How far from its group's first the rest stand at most, in blocks.
     pub reach: i32,
+    /// The health a live entity whose prefab is no body stands with, a player's hit taking it
+    /// (`crate::live_plants`): a buoy's 1 (FACT); `None` for its prefab's own.
+    pub health: Option<u32>,
 }
 
 /// A harvest layer: its name under `biome/gen/`, where and how many its plants stand, and which.
@@ -215,6 +220,8 @@ struct PlantRow {
     group: Option<[u32; 2]>,
     #[serde(default)]
     reach: i32,
+    #[serde(default)]
+    health: Option<u32>,
 }
 
 #[derive(serde::Deserialize)]
@@ -284,6 +291,11 @@ impl HarvestTable {
             if row.live && !matches!(form, Form::Entity { .. }) {
                 return Err(format!("plants.{path}: live, of an entity alone"));
             }
+            if row.health.is_some_and(|health| health == 0 || !row.live) {
+                return Err(format!(
+                    "plants.{path}: a health above 0, of a live entity alone"
+                ));
+            }
             let group = row.group.unwrap_or([1, 1]);
             if group[0] == 0 || group[0] > group[1] || row.heights.is_some_and(|[a, b]| a >= b) {
                 return Err(format!("plants.{path}: a group or heights out of order"));
@@ -294,6 +306,7 @@ impl HarvestTable {
                 heights: row.heights,
                 group,
                 reach: row.reach.max(0),
+                health: row.health,
             };
             plants.insert(path, Arc::new(plant));
         }
@@ -748,6 +761,74 @@ mod tests {
         let word = Some("peaceful_tutorial_sebastian");
         let peaceful = recipe.zones.iter().find(|zone| zone.outpost() == word);
         assert!(bulbs(peaceful.unwrap()));
+    }
+
+    /// D13b test 2 (ground): the Drowned World's buoys stand on its isle hexes' sea alone, about
+    /// 1.6 a 10,000 wet columns, 6 or more apart, shell, glim and flux about 81 : 56 : 39, live
+    /// with their one health (OBSERVED, notes/water/gap-2-5.md section 5).
+    #[test]
+    fn the_drowned_worlds_isles_lay_their_buoys_on_the_sea() {
+        use crate::worlds::{TierWorld, WorldKey, ZoneLevel};
+        use crate::zones::Hex;
+        let key = WorldKey::of("drowned").unwrap();
+        let (mut wet, mut shares) = (0_usize, BTreeMap::<String, usize>::new());
+        let mut count = 0;
+        // The captured c4 and c6 seeds (notes/water/gap-2-10.md section 1).
+        for seed in [2_058_216_969, 2_832_657_604] {
+            let world = TierWorld::adventure2(key, ZoneLevel::new(12).unwrap(), seed);
+            let template = crate::adventure::tests::template();
+            let g = crate::AdventureGround::new(world, template).unwrap();
+            let level = g.sea_level();
+            let isle = |zone: usize| g.recipe().zones[zone].biome.name() == "flood_isletreasure";
+            let mut buoys: Vec<[i32; 3]> = Vec::new();
+            for hex in (1..=5).flat_map(|ring| Hex::ORIGIN.ring(ring)) {
+                let here =
+                    |x: i32, z: i32| g.layout().cell_at(x as f32 + 0.5, z as f32 + 0.5) == hex;
+                let [sx, sz] = g.layout().site(hex).map(|v| v as i32);
+                let (low, high) = ([sx - 200, sz - 200], [sx + 200, sz + 200]);
+                for grown in g.harvest_in(low, high) {
+                    let [x, y, z] = grown.at;
+                    let buoy = grown.plant.path.starts_with("harvesting/buoy_");
+                    if !buoy || !here(x, z) {
+                        continue;
+                    }
+                    assert!(g.zone_at(x, z).is_some_and(isle), "{x},{z}");
+                    assert_eq!(y, level);
+                    assert_eq!(grown.plant.health, Some(1));
+                    assert!(matches!(grown.plant.form, Form::Entity { live: true }));
+                    *shares.entry(grown.plant.path.clone()).or_default() += 1;
+                    buoys.push(grown.at);
+                }
+                if !g.zone_of(hex).is_some_and(isle) {
+                    continue;
+                }
+                // Every fourth column each way, each for 16.
+                for x in (low[0]..=high[0]).step_by(4) {
+                    for z in (low[1]..=high[1]).step_by(4) {
+                        let sea = g.water_top(x, z) == level && g.height(x, z) < level - 1;
+                        let isles = g.zone_at(x, z).is_some_and(isle);
+                        wet += 16 * usize::from(sea && isles && here(x, z));
+                    }
+                }
+            }
+            for (i, a) in buoys.iter().enumerate() {
+                for b in &buoys[i + 1..] {
+                    let apart = f64::from(a[0] - b[0]).hypot(f64::from(a[2] - b[2]));
+                    assert!(apart >= 6.0, "{a:?} {b:?}");
+                }
+            }
+            count += buoys.len();
+        }
+        let density = count as f64 * 10_000.0 / wet as f64;
+        assert!((1.2..=2.1).contains(&density), "{count} on {wet}");
+        let share = |kind: &str| shares[&format!("harvesting/buoy_{kind}")] as f64 / count as f64;
+        let [shell, glim, flux] = ["shell", "glim", "flux"].map(share);
+        assert!(
+            (0.36..=0.56).contains(&shell)
+                && (0.22..=0.42).contains(&glim)
+                && (0.12..=0.32).contains(&flux),
+            "{shares:?}"
+        );
     }
 
     #[test]

@@ -156,6 +156,7 @@ fn fjord_of(g: &AdventureGround, zone: usize) -> Fjord {
         shared: file.shared.as_ref(),
         biome: Biome::Highlands.row(),
         seeds: g.shapes[zone].seeds,
+        floor_capped: false,
     };
     Fjord::new(&build).expect("the fjord's row builds")
 }

@@ -40,9 +40,11 @@ dpd:
 
 # Experience (gap-2-3 §1, gap-2-8 §1), official amounts before boosts and tuning.yaml's xp.slowdown.
 xp:
-  # A path kill: floor(the prefab's 0x4E f11 × tuning xp.kill[zone]) plus a bonus drawn per kill, each with its
-  # share (OBSERVED shares of runs 1-4; U the cause); a zone without a row takes the nearest's (ours, the lower on a
-  # tie).
+  # A path kill: floor(the prefab's 0x4E f11 × kill[zone]) plus a bonus drawn per kill, each with its share (OBSERVED
+  # shares of runs 1-4; U the cause); a zone without a row takes the nearest's (ours, the lower on a tie).
+  # kill: by zone level, the row the observed bases floor to at 0.2 (2 at 1, 16 at 7, 32 at 12 and 13; INFERRED);
+  # tuning.yaml's xp.kill was this row until the DW's 126 at 12 (OBSERVED) replaced it there.
+  kill: [6, 12, 19, 28, 41, 54, 67, 81, 94, 110, 126, 144, 163, 163, 163, 163]
   kill_bonus:
     1: {2: 0.87, 3: 0.09}     # OBSERVED 4 ×221, 5 ×23, 2 ×10
     7: {2: 0.58}              # OBSERVED 18 ×87, 16 ×62

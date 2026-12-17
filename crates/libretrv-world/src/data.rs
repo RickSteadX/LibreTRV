@@ -49,6 +49,8 @@ pub struct Mob {
     /// name differs.
     pub name_key: Option<String>,
     pub large_name_key: Option<String>,
+    /// Whether its kill pays experience (`xp: false` none; [`crate::kill_quests::pays`]).
+    pub xp: bool,
 }
 
 /// A Good Karma NPC (mobs.yaml's `good_karma`): a noaggro collectible born like the open ground's
@@ -463,6 +465,7 @@ pub struct MobRoles {
     pub world_boss: RoleFactors,
     pub clone: RoleFactors,
     pub elite: RoleFactors,
+    pub boss_minion: RoleFactors,
 }
 
 /// A prefab row of mob_tiers.yaml's `prefabs`: the prefabs it fits, by path (`*` any text) or by
@@ -606,15 +609,15 @@ pub struct BossMod {
     /// The tags its birth adds.
     #[serde(default)]
     pub tags: Vec<String>,
-    /// Its MaxHealth factor.
-    #[serde(default = "one")]
-    pub health: f64,
+    /// What it adds to its boss's health factor, as a role's `health_add`.
+    #[serde(default)]
+    pub health_add: f64,
     /// Its MovementSpeed factor.
     #[serde(default = "one_f32")]
     pub speed: f32,
-    /// Its stat 12 factor.
-    #[serde(default = "one_f32")]
-    pub damage: f32,
+    /// What it adds to its boss's stat 12 factor.
+    #[serde(default)]
+    pub damage_add: f32,
     /// The effects it holds from its birth.
     #[serde(default)]
     pub held: Vec<String>,
@@ -624,11 +627,51 @@ pub struct BossMod {
     /// The abilities it takes in its free slots.
     #[serde(default)]
     pub slots: Vec<String>,
-    /// The effects it puts on whoever's hit takes its health.
+    /// The effects its trigger sets off: on whoever's hit it took, a teleport there; with a
+    /// trigger on hits it deals, on itself.
     #[serde(default)]
     pub struck: Vec<String>,
+    /// What sets its `struck` off; none: every hit it takes.
+    #[serde(default)]
+    pub trigger: Option<ModTrigger>,
+    /// Its 0x102 entries in an affixed birth's spawn, each counting one toward its level's count
+    /// (spawn_layers.yaml's `affixes.count`); none counts one.
+    #[serde(default)]
+    pub entries: Vec<ModEntry>,
+    /// The mods it never shares a boss with.
+    #[serde(default)]
+    pub apart: Vec<String>,
     /// Where the values come from.
     pub source: String,
+}
+
+/// What sets a [`BossMod`]'s `struck` off, as its entry's 0x12C s2 holds it: a hit it takes or
+/// deals, at `chance`, no sooner than `cooldown` seconds after the last.
+#[allow(missing_docs)] // mob_tiers.yaml's keys
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ModTrigger {
+    pub dealt: bool,
+    pub cooldown: f32,
+    pub chance: f32,
+}
+
+/// One 0x102 entry a [`BossMod`] puts in its boss's spawn: an effect of prefab
+/// `abilities/npc/affixes/affix` with its trigger component `comp` and its 0x14C, the
+/// `particle` at `at` or a pulse's `tint` (its four bytes), and section 2 doubles of the trigger
+/// component by field (`crate::mobs::affixes`).
+#[allow(missing_docs)] // mob_tiers.yaml's keys
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ModEntry {
+    pub comp: u64,
+    pub particle: String,
+    #[serde(default)]
+    pub at: Option<String>,
+    #[serde(default)]
+    pub tint: Option<[u8; 4]>,
+    #[serde(default)]
+    pub s2: BTreeMap<u64, f64>,
 }
 
 /// An effect a [`BossMod`] puts on its boss each `seconds`.
@@ -645,7 +688,13 @@ impl BossMod {
     /// Whether its numbers change nothing.
     #[must_use]
     pub fn plain_numbers(&self) -> bool {
-        self.health == 1.0 && self.speed == 1.0 && self.damage == 1.0
+        self.health_add == 0.0 && self.speed == 1.0 && self.damage_add == 0.0
+    }
+
+    /// How much it counts toward its boss's entries: its entries, at least one.
+    #[must_use]
+    pub fn counts(&self) -> usize {
+        self.entries.len().max(1)
     }
 }
 
@@ -728,6 +777,7 @@ impl MobTiers {
             ("world_boss", &roles.world_boss),
             ("clone", &roles.clone),
             ("elite", &roles.elite),
+            ("boss_minion", &roles.boss_minion),
         ];
         for (name, role) in roles {
             if !from_zero(role.health_add) || !above(role.damage.into()) {
@@ -770,19 +820,30 @@ impl MobTiers {
             }
         }
         let mut names = BTreeSet::new();
+        let known: BTreeSet<&str> = tiers.mods.iter().map(|row| row.name.as_str()).collect();
         for row in &tiers.mods {
-            let factors = [row.share, row.health, row.speed.into(), row.damage.into()];
+            let adds = [row.health_add, row.damage_add.into()];
             let periods = row.every.iter().map(|cast| f64::from(cast.seconds));
             let parts = [&row.tags, &row.held, &row.slots, &row.struck]
                 .into_iter()
                 .flatten()
                 .chain(row.every.iter().map(|cast| &cast.effect));
+            let trigger = row.trigger.is_none_or(|trigger| {
+                trigger.cooldown >= 0.0 && (0.0..=1.0).contains(&trigger.chance)
+            });
+            let entries = (row.entries.iter())
+                .all(|entry| entry.comp > 0 && !entry.particle.trim().is_empty());
             let fits = !row.name.is_empty()
                 && names.insert(row.name.as_str())
-                && factors.into_iter().chain(periods).all(above)
+                && row.share >= 0.0
+                && adds.into_iter().all(from_zero)
+                && std::iter::once(row.speed.into()).chain(periods).all(above)
                 && (parts.clone().next().is_some() || !row.plain_numbers())
                 && parts.clone().all(|part| !part.trim().is_empty())
-                && row.slots.len() < MOD_SLOTS;
+                && row.slots.len() < MOD_SLOTS
+                && trigger
+                && entries
+                && row.apart.iter().all(|other| known.contains(other.as_str()));
             if !fits {
                 return Err(fault(format!("mods {}: a part out of range", row.name)));
             }
@@ -953,6 +1014,7 @@ pub struct Dungeons {
     pub site_spread: i32,
     pub recipe_most: usize,
     pub wake_reach: i32,
+    pub kit_wake_reach: i32,
     pub standing_reach: i32,
     #[serde(rename = "sleep_after_ms", deserialize_with = "millis")]
     pub sleep_after: Duration,
@@ -963,6 +1025,10 @@ pub struct Dungeons {
     #[serde(rename = "break_removal_ms", deserialize_with = "millis")]
     pub break_removal: Duration,
     pub portal_reach: f32,
+    #[serde(rename = "teleporter_delay_ms", deserialize_with = "millis")]
+    pub teleporter_delay: Duration,
+    #[serde(rename = "quest_portal_delay_ms", deserialize_with = "millis")]
+    pub quest_portal_delay: Duration,
     pub interact_reach: f32,
     pub cells_budget: usize,
     pub skull_reach: i32,
@@ -1411,6 +1477,23 @@ pub struct Tuning {
     pub land_pools: LandPoolsTuning,
     pub caches: Caches,
     pub tether: TetherTuning,
+    pub flakbeard: FlakbeardTuning,
+}
+
+/// Flakbeard, the Drowned World's open-isles world boss, a mini-boss in dragon form (tuning.yaml's
+/// `flakbeard`; [`crate::spawner::flakbeard`]).
+#[allow(missing_docs)] // tuning.yaml's keys
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FlakbeardTuning {
+    pub world_rate: f32,
+    pub mob: String,
+    pub ground: crate::worlds::Biome,
+    pub lair_gap: f32,
+    pub rings: u32,
+    pub open_radius: i32,
+    pub open_rise: i32,
+    pub tries: u32,
 }
 
 /// The tether groups (tuning.yaml's `tether`; libretrvd's `world/host/tether.rs`).
@@ -1481,11 +1564,52 @@ pub struct LandPoolsTuning {
 #[serde(deny_unknown_fields)]
 pub struct PoolLayerRow {
     pub liquid: String,
-    pub rate: f64,
+    /// Its pools per 10,000 surface columns of a biome path `rates` does not name (none when
+    /// left out).
     #[serde(default)]
-    pub rates: BTreeMap<String, f64>,
+    pub rate: f64,
+    /// A biome path's own rule, by the path's last part.
+    #[serde(default)]
+    pub rates: BTreeMap<String, PathPoolsRow>,
     #[serde(default)]
     pub reach: Option<i32>,
+    /// The surfaces its pools stand on.
+    #[serde(default)]
+    pub on: PoolSurface,
+    /// Its families where a path's rule names none, in place of `land_pools.pools`.
+    #[serde(default)]
+    pub families: Option<BTreeMap<String, u32>>,
+    #[serde(default, rename = "src")]
+    pub source: Option<String>,
+}
+
+/// A biome path's own pools in a layer of tuning.yaml's `land_pools`: its rate per 10,000 surface
+/// columns (0 for none), and in place of the layer's, its spacing, its families and the least
+/// distance of a pool from any column that does not hold the surface (none when left out).
+#[allow(missing_docs)] // tuning.yaml's keys
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PathPoolsRow {
+    pub rate: f64,
+    #[serde(default)]
+    pub spacing: Option<f64>,
+    #[serde(default)]
+    pub families: Option<BTreeMap<String, u32>>,
+    #[serde(default)]
+    pub shore: Option<i32>,
+    #[serde(default, rename = "src")]
+    pub source: Option<String>,
+}
+
+/// The surfaces a pool layer's pools stand on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PoolSurface {
+    /// Any surface of the layer's liquid.
+    #[default]
+    Any,
+    /// Only the sea's top: a surface at the ground's sea level.
+    SeaTop,
 }
 
 /// A player below the world (tuning.yaml's `void`, [`crate::void_rescue`]).
@@ -1567,13 +1691,16 @@ struct Props {
     vault: String,
 }
 
-/// A dungeon boss's chest by its kit's class (biomes.yaml `props.chests`).
+/// A dungeon boss's chest by its kit's class (biomes.yaml `props.chests`), and the chests a kill
+/// row may name in place of its class's (`own`, [`Prop::OwnChest`]).
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Chests {
     lair: String,
     recipe: String,
     large: String,
+    #[serde(default)]
+    own: Vec<String>,
 }
 
 /// data/loot.yaml: what loot gives.
@@ -1584,8 +1711,12 @@ pub struct LootRules {
     pub near: LootNear,
     /// Its gear rules.
     pub gear: LootGear,
-    /// The gem box of a `gem_box` roll by zone level, under `item/lootbox/gems/`.
+    /// The gem box of a `gem_box` roll by zone level, under `item/lootbox/gems/`: the generic
+    /// box, `tier<N>_generic`.
     pub gem_boxes: BTreeMap<u8, String>,
+    /// A gem world's colour of its gem boxes, by its adventure2 file's key ([`LootRules::gem_box`]).
+    #[serde(default)]
+    pub gem_box_colours: BTreeMap<String, String>,
     /// The Gearcrafter's Vault's.
     pub vault: LootVault,
     /// What a broken block gives beside its own item.
@@ -1594,6 +1725,25 @@ pub struct LootRules {
     #[serde(default)]
     pub daily_bonus: crate::loot_tags::DailyLoot,
 }
+
+impl LootRules {
+    /// The gem box a `gem_box` roll gives at zone level `zone` in the world of the adventure2 file
+    /// `world` (its key): its tier, in the world's colour where `gem_box_colours` names one (the
+    /// Drowned World's `tier9_blue` at level 12), else the generic box; `None` at a level of none.
+    #[must_use]
+    pub fn gem_box(&self, zone: u8, world: Option<&str>) -> Option<String> {
+        let generic = self.gem_boxes.get(&zone)?;
+        let colour = world.and_then(|world| self.gem_box_colours.get(world));
+        let tier = generic.strip_suffix(GENERIC_GEM_BOX).unwrap_or(generic);
+        Some(match colour {
+            Some(colour) => format!("item/lootbox/gems/{tier}{colour}"),
+            None => format!("item/lootbox/gems/{generic}"),
+        })
+    }
+}
+
+/// The end of a generic gem box's name, which a world's colour takes the place of.
+const GENERIC_GEM_BOX: &str = "generic";
 
 /// loot.yaml's `blocks`: what a broken block gives beside its own item ([`crate::drops::of_break`]),
 /// each a list of loot_tags.yaml rolls.
@@ -2075,6 +2225,13 @@ struct Row {
     shot: Option<Shot>,
     name_key: Option<String>,
     large_name_key: Option<String>,
+    #[serde(default = "yes")]
+    xp: bool,
+}
+
+/// True, a flag's default.
+fn yes() -> bool {
+    true
 }
 
 #[derive(Deserialize)]
@@ -2248,6 +2405,7 @@ impl Data {
                 shot: row.shot,
                 name_key: row.name_key,
                 large_name_key: row.large_name_key,
+                xp: row.xp,
             })
             .collect();
         let by_name = |name: &str| roster.iter().position(|mob| mob.name == name).map(MobId);
@@ -2452,6 +2610,19 @@ impl Data {
                 "loot.yaml: gem_boxes.{zone} is no zone level"
             )));
         }
+        let mut boxes = self.loot.gem_boxes.values();
+        if let Some(name) = boxes.find(|name| !name.ends_with(GENERIC_GEM_BOX)) {
+            return Err(DataError(format!(
+                "loot.yaml: gem_boxes: {name} is no generic box"
+            )));
+        }
+        let worlds = self.loot.gem_box_colours.keys();
+        let mut unknown = worlds.filter(|key| crate::worlds::WorldKey::of(key).is_none());
+        if let Some(key) = unknown.next() {
+            return Err(DataError(format!(
+                "loot.yaml: gem_box_colours.{key} is no adventure2 world"
+            )));
+        }
         Ok(())
     }
 
@@ -2571,6 +2742,12 @@ impl Data {
             Prop::Chest(_, KitClass::Large) => &self.props.chests.large,
             // A crowd lair's, an outpost's and a shrine's: a lair's (ours).
             Prop::Chest(..) => &self.props.chests.lair,
+            Prop::OwnChest(.., n) => self
+                .props
+                .chests
+                .own
+                .get(usize::from(n))
+                .map_or("", |own| own),
             Prop::Completion => &self.props.completion,
             Prop::Outside => &self.props.outside,
             Prop::Teleporter => &self.props.teleporter,
@@ -2744,6 +2921,22 @@ impl Data {
     pub fn chest_per_hit(&self) -> u8 {
         self.props.chest_per_hit
     }
+
+    /// The chest of the prefab `prefab` a kill row names, as biomes.yaml's `props.chests.own`
+    /// holds it ([`Prop::OwnChest`]), of a dungeon of `biome` and `class`; `None` for one it
+    /// lacks.
+    #[must_use]
+    pub fn own_chest(&self, prefab: &str, biome: Biome, class: KitClass) -> Option<Prop> {
+        let mut own = self.props.chests.own.iter();
+        let n = own.position(|own| own.eq_ignore_ascii_case(prefab))?;
+        Some(Prop::OwnChest(biome, class, u8::try_from(n).ok()?))
+    }
+
+    /// biomes.yaml's `props.chests.own` ([`Data::own_chest`]).
+    #[must_use]
+    pub fn own_chests(&self) -> &[String] {
+        &self.props.chests.own
+    }
 }
 
 /// The first number of a file's `value`, at `key`, that is not above 0, but for the places
@@ -2779,7 +2972,9 @@ fn above_zero_all(file: &str, key: &str, value: &serde_norway::Value) -> Result<
                 "void.below",
             ];
             let shot = key.ends_with(".shots.values") || key.ends_with(".shots.gravity");
-            if any.contains(&key.as_str()) || shot {
+            // A pool layer's rate of 0 lays none (a flood ground's shallows).
+            let pools = key.starts_with("land_pools.layers.") && key.ends_with(".rate");
+            if any.contains(&key.as_str()) || shot || pools {
                 Ok(())
             } else {
                 above_zero_all(file, &key, item)
@@ -2835,6 +3030,14 @@ pub struct KitData {
     pub cut_lairs: CutLairs,
     /// The spawn shrines of the starting zones ([`crate::adventure::shrines`]).
     pub spawn_shrines: SpawnShrines,
+    /// The large dungeons of an adventure2 dungeon list (zone f8) both gem worlds name, by the
+    /// list's path under `biome/gen/`: each kit's weight ([`crate::adventure::dungeons`]).
+    #[serde(default)]
+    pub large_pools: BTreeMap<String, BTreeMap<String, f64>>,
+    /// The lairs of an adventure2 lair layer (zone f9) both gem worlds name, by the layer's path
+    /// under `biome/gen/`: each kit's weight, where its folder's draw is not the official's.
+    #[serde(default)]
+    pub layer_pools: BTreeMap<String, BTreeMap<String, f64>>,
 }
 
 /// Where a zone's dungeon list lies that names no folder of its own (OBSERVED, the official zones'
@@ -2852,8 +3055,8 @@ pub struct SpawnShrines {
     pub fallback: String,
     /// An outpost's pad, by the word of a starting zone's dungeon list `target_outpost_<word>`
     /// (or `target_<word>`, the tutorial's start village): its path under the archive's `poi`
-    /// folder, without `.blueprint`.
-    pub pads: BTreeMap<String, String>,
+    /// folder, without `.blueprint`, and its own turn and record where it has them.
+    pub pads: BTreeMap<String, PadRow>,
     /// A biome zone's points of interest, by the word its dungeon list's row names
     /// ([`ListUse::Targets`]): their pads, as `pads`, each `count` times in each of the zone's
     /// hexes near the spawn, the first on the hex's site (the tutorial's Sebastian and mining pits
@@ -2865,6 +3068,71 @@ pub struct SpawnShrines {
     pub lists: BTreeMap<String, ListUse>,
     /// The pads' objects not placed, by pattern (`*` any run of characters).
     pub left_out: Vec<String>,
+}
+
+/// A pad of data/kits.yaml's `spawn_shrines.pads`: its path alone, or with its own rules.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(from = "PadEntry")]
+pub struct PadRow {
+    /// Its path under the archive's `poi` folder, without `.blueprint`.
+    pub path: String,
+    /// Its quarter turns, where they are its own (the world spawn's shrine's plug faces
+    /// `spawn_shrines.turns` otherwise).
+    pub turn: Option<u8>,
+    /// Where its map record stands.
+    pub record: PadRecord,
+    /// Whether it has a row of its own, whose beam is read from its blueprint
+    /// (`crate::adventure::shrines`); a path alone keeps the one rise.
+    pub own: bool,
+}
+
+/// Where a pad's map record stands.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PadRecord {
+    /// At its beam's cell (trvd's, the prime worlds').
+    #[default]
+    Beam,
+    /// At its union box's centre ([`crate::dungeons::PlacedDungeon::box_centre`]).
+    BoxCentre,
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum PadEntry {
+    Path(String),
+    Row(PadFields),
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PadFields {
+    path: String,
+    #[serde(default)]
+    turn: Option<u8>,
+    #[serde(default)]
+    record: PadRecord,
+    #[serde(rename = "src")]
+    _src: String,
+}
+
+impl From<PadEntry> for PadRow {
+    fn from(entry: PadEntry) -> Self {
+        match entry {
+            PadEntry::Path(path) => Self {
+                path,
+                turn: None,
+                record: PadRecord::Beam,
+                own: false,
+            },
+            PadEntry::Row(row) => Self {
+                path: row.path,
+                turn: row.turn,
+                record: row.record,
+                own: true,
+            },
+        }
+    }
 }
 
 /// What stands for a zone's dungeon list (data/kits.yaml `spawn_shrines.lists`).
@@ -2953,7 +3221,13 @@ impl SpawnShrines {
     pub fn pad_of(&self, outpost: &str) -> &str {
         (self.pads.get(outpost))
             .or_else(|| self.pads.get(&self.fallback))
-            .map_or("", String::as_str)
+            .map_or("", |row| row.path.as_str())
+    }
+
+    /// The row of the pad whose path is `path`, if one names it.
+    #[must_use]
+    pub fn pad_row(&self, path: &str) -> Option<&PadRow> {
+        self.pads.values().find(|row| row.path == path)
     }
 
     /// Whether the pads' object `prefab` is left out.
@@ -2980,6 +3254,7 @@ impl SpawnShrines {
     pub fn named(&self) -> impl Iterator<Item = &str> {
         let targets = self.targets.values().flatten().map(|target| &target.pad);
         let pads: std::collections::BTreeSet<&str> = (self.pads.values())
+            .map(|row| &row.path)
             .chain(targets)
             .map(String::as_str)
             .collect();
@@ -3049,13 +3324,16 @@ pub struct ClassRow {
 }
 
 /// A piece of data/kits.yaml's `pieces_added`.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct AddedPiece {
     /// The piece file's name without `.blueprint`.
     pub blueprint: String,
     /// How often it may be used.
     pub quantity: u32,
+    /// Its weight, 1 when left out (as a section without one).
+    #[serde(default)]
+    pub weight: Option<f32>,
     #[serde(rename = "src")]
     _src: String,
 }
@@ -3088,10 +3366,20 @@ impl KitData {
             ));
         }
         let shrines = &data.spawn_shrines;
-        if shrines.turns > 3 {
+        let turns = (shrines.pads.values()).filter_map(|row| row.turn);
+        if shrines.turns > 3 || turns.chain([0]).max() > Some(3) {
             return Err(DataError(
-                "kits.yaml: spawn_shrines.turns is no quarter turn".to_owned(),
+                "kits.yaml: a spawn_shrines turn is no quarter turn".to_owned(),
             ));
+        }
+        let mut pools = data.large_pools.iter().chain(&data.layer_pools);
+        let weighed = |weight: &f64| weight.is_finite() && *weight > 0.0;
+        if let Some((list, _)) =
+            pools.find(|(_, kits)| kits.is_empty() || !kits.values().all(weighed))
+        {
+            return Err(DataError(format!(
+                "kits.yaml: the pool {list} is empty or weighs a kit at 0 or less"
+            )));
         }
         if !shrines.pads.contains_key(&shrines.fallback) {
             return Err(DataError(format!(
@@ -3311,7 +3599,7 @@ mod tests {
         let refused = Data::parse(MOBS_YAML, BIOMES_YAML, &none, TRAPS_YAML).unwrap_err();
         assert_eq!(refused.0, "tuning.yaml: spawner.awake_cap is not above 0");
         // xp: a row of 15 zone levels, a slowdown that would speed experience up.
-        let short = TUNING_YAML.replacen("163, 163, 163, 163]", "163, 163, 163]", 1);
+        let short = TUNING_YAML.replacen("134, 142, 150]", "134, 142]", 1);
         let refused = Data::parse(MOBS_YAML, BIOMES_YAML, &short, TRAPS_YAML).unwrap_err();
         assert!(refused.0.contains("length 16"), "{refused}");
         let fast = TUNING_YAML.replacen("slowdown: 3 ", "slowdown: 0.5 ", 1);

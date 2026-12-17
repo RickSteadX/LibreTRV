@@ -33,10 +33,25 @@
 //!   [`AIR_CURRENT`] in every air cell above it, its value the source's strength less one, less
 //!   one more each cell up, until the value runs out, a cell that is not air or the top of the
 //!   world (OBSERVED: 5,881 of the 5,881 runs over a source so, 5,161 of them to `y` 255; every
-//!   cell of a run with a block entity, the empty object).
+//!   cell of a run with a block entity, the empty object). A stamped current (one with the
+//!   no-item bit, which no run carries) stays as it stands and lifts the air over it as a source
+//!   of its value: the Cursed Skylands' shafts and their updraft house's currents (OBSERVED,
+//!   notes/sky/gap-1-7.md section 5: 798 seeds, 48 house cells; none in the Sky Realm's inputs).
+//!
+//! The Cursed Skylands stand on this ground's parts without the arrival island
+//! ([`SkyGround::bare`]), their block columns made by the stages of their own pipeline
+//! (`islands`; notes/sky/plan.md U14).
 
+mod carve;
+mod decor;
 pub mod fields;
+pub(super) mod islands;
+mod isles_highlands;
+mod isles_radiant;
+mod isles_undead;
 pub mod land;
+mod shafts;
+mod slabs;
 pub mod water;
 
 use std::collections::HashMap;
@@ -128,14 +143,23 @@ type Columns<T> = HashMap<(i32, i32), Vec<(i32, T)>>;
 /// The cells of a block column that are not air, rising.
 pub type ColumnCells = Arc<[(i32, Cell)]>;
 
+/// Whether `cell` is a stamped air current, which [`lift`] keeps and lifts air over: kind
+/// [`AIR_CURRENT`] with the no-item bit, which a blueprint's stamp gives and no run (OBSERVED,
+/// notes/sky/gap-1-7.md section 5: the shafts' seeds and the updraft house's 24 currents carry
+/// it, none of 67,923 lifted cells).
+fn stamped(cell: Cell) -> bool {
+    cell.kind == AIR_CURRENT && cell.data & NO_ITEM_CELL_BIT != 0
+}
+
 /// The air currents of the block column `cells`, its cells that are not air, rising (module
-/// docs): those it held go, and each upward source's run stands anew, so that a column whose cells
-/// changed lifts again.
+/// docs): those it held go but the stamped ones, and each upward source's run and each stamped
+/// current's stands anew, stopped by the first cell over it, so that a column whose cells changed
+/// lifts again.
 pub fn lift(cells: &mut Vec<(i32, Cell)>) {
-    cells.retain(|(_, cell)| cell.kind != AIR_CURRENT);
+    cells.retain(|&(_, cell)| cell.kind != AIR_CURRENT || stamped(cell));
     let mut runs = Vec::new();
     for (index, &(y, cell)) in cells.iter().enumerate() {
-        if !lifts(cell) {
+        if !lifts(cell) && !stamped(cell) {
             continue;
         }
         // The strength runs a few hundred at most: the conversion is exact.
@@ -289,7 +313,25 @@ impl SkyGround {
     /// `stone`, the spawn's block column `spawn`.
     #[must_use]
     pub fn new(land: Land, ore: OreField, surface: Cell, stone: Cell, spawn: [i32; 2]) -> Self {
-        let mut ground = Self {
+        let mut ground = Self::bare(land, ore, spawn);
+        for (x, z, depth) in stand_in() {
+            let cells = (STAND_IN_TOP - depth + 1..=STAND_IN_TOP)
+                .map(|y| {
+                    let cell = if y == STAND_IN_TOP { surface } else { stone };
+                    (y, protected(cell))
+                })
+                .collect();
+            ground.put(x, z, cells);
+        }
+        ground.finish();
+        ground
+    }
+
+    /// The ground of `land` and `ore` with no island at the spawn's block column `spawn`: the
+    /// Skylands', whose starts stand on their own ground (notes/sky/plan.md U14).
+    #[must_use]
+    pub fn bare(land: Land, ore: OreField, spawn: [i32; 2]) -> Self {
+        Self {
             land: Arc::new(land),
             ore,
             lots: HashMap::new(),
@@ -304,18 +346,7 @@ impl SkyGround {
             spawn_floor: 0,
             digest: FNV_START,
             read: ColumnMemo::default(),
-        };
-        for (x, z, depth) in stand_in() {
-            let cells = (STAND_IN_TOP - depth + 1..=STAND_IN_TOP)
-                .map(|y| {
-                    let cell = if y == STAND_IN_TOP { surface } else { stone };
-                    (y, protected(cell))
-                })
-                .collect();
-            ground.put(x, z, cells);
         }
-        ground.finish();
-        ground
     }
 
     /// The ground with its arrival island stamped from `kit`, the archive's [`ARRIVAL_BLUEPRINT`]
@@ -600,11 +631,33 @@ impl SkyGround {
         made
     }
 
-    /// The block column `(x, z)` worked out ([`SkyGround::column_cells`]).
+    /// The block column `(x, z)` worked out ([`SkyGround::column_cells`]): its natural cells and
+    /// ore, its plant, its decorations, its lot, then its arrival island's cells.
     fn make(&self, x: i32, z: i32) -> Made {
+        let mut cells = self.natural(x, z);
+        let mut plant = self.plant_on(&mut cells, x, z);
+        self.decorate(&mut cells, &mut plant, x, z);
+        self.lot(&mut cells, &mut plant, x, z);
+        if let Some(arrival) = self.cells.get(&(x, z)) {
+            cells.retain(|(y, _)| arrival.binary_search_by_key(y, |(at, _)| *at).is_err());
+            cells.extend(arrival.iter().copied());
+            cells.sort_unstable_by_key(|(y, _)| *y);
+            plant = plant.filter(|(y, _)| arrival.binary_search_by_key(y, |(at, _)| *at).is_err());
+        }
+        cells.retain(|(y, _)| (0..256).contains(y));
+        lift(&mut cells);
+        let records = self.records.get(&(x, z)).cloned().unwrap_or_default();
+        Made {
+            cells: cells.into(),
+            records: records.into(),
+            plant,
+        }
+    }
+
+    /// The natural cells of the block column `(x, z)` that are not air, rising, with its ore over
+    /// them, each node's rising; a cell of a node that does not hang only on a block.
+    pub(super) fn natural(&self, x: i32, z: i32) -> Vec<(i32, Cell)> {
         let mut cells = self.land.column(x, z);
-        // The ore over the natural cells, each node's rising; a cell of a node that does not
-        // hang only on a block.
         let put = |cells: &mut Vec<(i32, Cell)>, y: i32, cell: Cell| match cells
             .binary_search_by_key(&y, |(at, _)| *at)
         {
@@ -619,20 +672,38 @@ impl SkyGround {
                 }
             }
         }
-        // A plant on the grass.
-        let mut plant = None;
-        if let (Some(&(top, cell)), Some(biome)) = (cells.last(), self.land.biome_at(x, z))
-            && cell == biome.row().ground.surface
-            && top + 1 < 256
-        {
-            let draw = mix(self.land.seed() ^ mix(0x9_1A47 ^ mix((x as u64) ^ mix(z as u64))));
-            if let Some((cell, row)) = decorations::plant_of(&biome.row().plants, draw) {
-                cells.push((top + 1, cell));
-                plant = Some((top + 1, row));
-            }
+        cells
+    }
+
+    /// The plant drawn on the grass top of the block column `(x, z)` whose cells are `cells`, put
+    /// over it: the plant with its height, if one grows.
+    pub(super) fn plant_on(
+        &self,
+        cells: &mut Vec<(i32, Cell)>,
+        x: i32,
+        z: i32,
+    ) -> Option<(i32, &'static Plant)> {
+        let (Some(&(top, cell)), Some(biome)) = (cells.last(), self.land.biome_at(x, z)) else {
+            return None;
+        };
+        if cell != biome.row().ground.surface || top + 1 >= 256 {
+            return None;
         }
-        // The decorations' cells in its air, the first one's where two meet, a plant's place
-        // taken.
+        let draw = mix(self.land.seed() ^ mix(0x9_1A47 ^ mix((x as u64) ^ mix(z as u64))));
+        let (cell, row) = decorations::plant_of(&biome.row().plants, draw)?;
+        cells.push((top + 1, cell));
+        Some((top + 1, row))
+    }
+
+    /// The decorations' cells in the air of the block column `(x, z)` whose cells are `cells`, the
+    /// first one's where two meet, its plant's place taken.
+    pub(super) fn decorate(
+        &self,
+        cells: &mut Vec<(i32, Cell)>,
+        plant: &mut Option<(i32, &'static Plant)>,
+        x: i32,
+        z: i32,
+    ) {
         for placed in self.grown_at(x, z) {
             for (y, cell) in placed.column(x, z) {
                 let at = cells.binary_search_by_key(&y, |(at, _)| *at);
@@ -640,31 +711,27 @@ impl SkyGround {
                     Err(at) if (0..256).contains(&y) => cells.insert(at, (y, cell)),
                     Ok(at) if plant.is_some_and(|(top, _)| top == y) => {
                         cells[at] = (y, cell);
-                        plant = None;
+                        *plant = None;
                     }
                     _ => {}
                 }
             }
         }
-        // A lot: its base under its floor, air over it.
+    }
+
+    /// The lot of the block column `(x, z)` whose cells are `cells`, where one lies: its base
+    /// under its floor, air over it, no plant.
+    pub(super) fn lot(
+        &self,
+        cells: &mut Vec<(i32, Cell)>,
+        plant: &mut Option<(i32, &'static Plant)>,
+        x: i32,
+        z: i32,
+    ) {
         if let Some(&floor) = self.lots.get(&column_origin(x, z)) {
             cells.retain(|&(y, _)| y < floor - LOT_DEPTH);
             cells.extend((floor - LOT_DEPTH..floor).map(|y| (y, LOT_BASE)));
-            plant = None;
-        }
-        if let Some(arrival) = self.cells.get(&(x, z)) {
-            cells.retain(|(y, _)| arrival.binary_search_by_key(y, |(at, _)| *at).is_err());
-            cells.extend(arrival.iter().copied());
-            cells.sort_unstable_by_key(|(y, _)| *y);
-            plant = plant.filter(|(y, _)| arrival.binary_search_by_key(y, |(at, _)| *at).is_err());
-        }
-        cells.retain(|(y, _)| (0..256).contains(y));
-        lift(&mut cells);
-        let records = self.records.get(&(x, z)).cloned().unwrap_or_default();
-        Made {
-            cells: cells.into(),
-            records: records.into(),
-            plant,
+            *plant = None;
         }
     }
 
@@ -718,6 +785,8 @@ impl SkyGround {
     pub fn profile(&self, seed: u32, recipe: u32) -> String {
         let island = if self.arrival.is_some() {
             "arrival"
+        } else if self.cells.is_empty() {
+            "bare"
         } else {
             "stand-in"
         };

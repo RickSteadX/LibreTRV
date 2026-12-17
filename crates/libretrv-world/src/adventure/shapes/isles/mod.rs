@@ -7,8 +7,8 @@
 //! and one set of islands. The cells: sand two deep under the water and on the beach, grass on
 //! the land, then the soil tree's dirt and stone.
 
-mod floor;
-mod islands;
+pub(super) mod floor;
+pub(super) mod islands;
 #[cfg(test)]
 mod tests;
 
@@ -26,7 +26,7 @@ use floor::{Apron, Floor, Mask, Texture, Wall};
 use islands::Islands;
 
 /// Its version in the profile id: a change of this module's code bumps it.
-pub(crate) const VERSION: u32 = 1;
+pub(crate) const VERSION: u32 = 2;
 
 /// The salt of the beach's noise's offset (ours).
 const BEACH: u64 = 0x1_51E5_0020;

@@ -3609,6 +3609,7 @@ mod tests {
             at: [400, 80, -200],
             origin: [400, 80, -200],
             upper: false,
+            bare: false,
         }]);
         let adventure =
             hub.adventure_with_dungeons(hub.descriptor().unwrap().clone(), &[], Some(&map), None);

@@ -941,7 +941,7 @@ impl ServerBuilder {
     }
 
     /// `world.skylands`: the atlas's Cursed Skylands items and its placed portals lead into the
-    /// Cursed Skylands (`crate::travel`), once its file is built in; off by default.
+    /// Cursed Skylands (`crate::travel`); off by default.
     #[must_use]
     pub fn skylands(self, on: bool) -> Self {
         self.adventure2_served(libretrv_world::worlds::adventure2::SKYLANDS, on)

@@ -53,6 +53,54 @@ fn a_level_12_mobs_basic_swing_deals_72000_before_the_players_side_and_no_share(
     assert_eq!((hit(1_000), hit(1_000_000)), (72_000, 72_000));
 }
 
+/// gems D2b 1 and 3 (OBSERVED DW, L12; water/mobs-bosses.md 6 and 9): a large dungeon boss's add,
+/// a boss-minion pirate_cannoneer (a shooter at 1), is born at 3.0 times the level's health and
+/// hits for 72,000 × 0.6 (43,199 seen); a tank adds 2.0 and 0.15 to a quest elite's 2.8 and 0.85, a
+/// speedy 0.25 to its damage, both at its level's row; a moray shoots at a health factor of 1,
+/// another shooter at 0.75.
+#[test]
+fn a_boss_minion_hits_for_72000_by_0_6_a_tank_adds_2_and_a_moray_is_a_shooter_at_1() {
+    use crate::combat::OUTGOING_DAMAGE;
+    let data = Data::builtin();
+    let row = data.mob_tier(crate::worlds::ZoneLevel::new(12).unwrap());
+    let shooter = |path: &str| libretrv_content::tables::Prefab {
+        path: path.into(),
+        behaviour: Some(Behaviour {
+            class: "shooterBasic".into(),
+            ..Behaviour::DEFAULT
+        }),
+        ..Default::default()
+    };
+    let cannoneer = shooter("npc/biped_pirate_cannoneer");
+    let minion = TierStats::of(data, 12, MobRole::BossMinion, Some(&cannoneer));
+    assert_eq!(minion.max_health, row.health * 3.0);
+    let dealt = crate::combat::damage_dealt(Some(&minion.stats), &mob_swing(), 1_000, &mut || 1.0);
+    let hit = crate::combat::damage_taken(&dealt, Some(&minion.stats), Some(&base_stats()));
+    assert!((43_199..=43_200).contains(&hit), "{hit}");
+    // The mods add at the level's row.
+    let named = |name: &str| (data.mob_tiers().mods().iter()).find(|row| row.name == name);
+    let (tank, speedy) = (named("tank").unwrap(), named("speedy").unwrap());
+    let elite = MobSeed::of_tier("bat_gloomwing", data, 12, MobRole::MiniBoss, None);
+    let brute = elite.clone().modded(tank, row);
+    assert!((brute.max_health / row.health - 4.8).abs() < 1e-6);
+    let out = |seed: &MobSeed| seed.stats.stat(OUTGOING_DAMAGE) / row.outgoing;
+    assert!(
+        (out(&brute) - 1.0).abs() < 1e-6 && (out(&elite.modded(speedy, row)) - 1.1).abs() < 1e-6
+    );
+    // The moray's shots at 1, another shooter's at 0.75.
+    let moray = TierStats::of(
+        data,
+        12,
+        MobRole::Normal,
+        Some(&shooter("npc/moray_mana_water")),
+    );
+    let other = TierStats::of(data, 12, MobRole::Normal, Some(&shooter("npc/zq_cannon")));
+    assert_eq!(
+        (moray.max_health, other.max_health),
+        (row.health, row.health * 0.75)
+    );
+}
+
 #[test]
 fn a_level_13_boss_carries_its_roles_dark() {
     // Its level's Dark over its prefab's 0 times its role's, told at its birth (mob_tiers.yaml;

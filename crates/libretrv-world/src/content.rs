@@ -942,9 +942,9 @@ impl WorldContent {
 /// challenge tier's name.
 pub const CHALLENGE_REWARD: &str = "$ChallengeRewardFormat";
 
-/// The tags whose data/loot_tags.yaml rows are a mob's own drops, Glim, the families' materials
-/// and the Radiant Giant's, checked against the served mobs at load.
-pub const MOB_DROPS: [&str; 9] = [
+/// The tags whose data/loot_tags.yaml rows are a mob's own drops, Glim, the families' materials,
+/// the Radiant Giant's and the gem worlds' mana mobs', checked against the served mobs at load.
+pub const MOB_DROPS: [&str; 12] = [
     "commondrop_npc",
     "mushroomman",
     "skeleton",
@@ -954,6 +954,9 @@ pub const MOB_DROPS: [&str; 9] = [
     "fae",
     "radiantgiant",
     "radiantgianttrophy",
+    "moray_mana_water_trophy",
+    "diatryma_mana_air_trophy",
+    "beeniebot_mana_trophy",
 ];
 
 /// The texts and images a store product may show (trvd's store): every key of the language
@@ -1062,6 +1065,7 @@ fn world_prefabs(
         .map(|(_, mob)| mob.prefab.clone())
         .chain(data.good_karma().iter().map(|npc| npc.prefab.clone()))
         .chain(props.map(|prop| data.prop_prefab(prop).to_owned()))
+        .chain(data.own_chests().iter().cloned())
         .chain(floors.flat_map(|floor| floor.loot.clone()))
         .chain(colosseum.flat_map(|colosseum| {
             let loot = colosseum.lock.iter().map(|key| key.loot.clone());

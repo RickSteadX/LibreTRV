@@ -211,7 +211,7 @@ fn a_zone_shows_its_official_template() {
         (names.len(), colours.len(), sprites.len()),
         (
             adventure.len(),
-            Biome::ALL.len() - Biome::EVERDARK.len() - Biome::DROWNED.len(),
+            (Biome::ALL.iter()).filter(|b| !b.is_adventure2()).count(),
             land.len()
         )
     );

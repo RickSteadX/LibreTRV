@@ -6,6 +6,8 @@
 # MaxHealth (0x0E stat 2, FACT the install).
 # A dungeon quest names its mob by `name_key` (as a large dungeon's boss `large_name_key`), each a key of the
 # install's languages, where `$` and its prefab's file's name is none or not its name (libretrv_world::WorldContent::mob_name).
+# A row with `xp: false` pays no experience at its kill (libretrv_world::kill_quests::pays; OBSERVED DW: no grant for
+# krampus_angry, whose row D14 adds); a minion's kill pays none by its tag either way.
 defaults:
   ability: abilities/npc/basic_attack_melee   # OBSERVED: slot 0 of S1's melee births
   attack_state: meleeattack                   # OBSERVED: key 2 of their 0x76
@@ -63,12 +65,25 @@ roster:
   - {name: fae_darkfae_queen_boss, prefab: npc/fae_darkfae_queen_boss, attack_state: shootattack, large_name_key: $fae_darkfae_queen_boss2}  # OBSERVED aw: fae lair boss; FACT shooterBasic; WIKI three-star Empress of Darkthicket
   - {name: fae_darkfae_king_boss, prefab: npc/fae_darkfae_king_boss, attack_state: shootattack, large_name_key: $fae_darkfae_king_boss2}    # OBSERVED aw: fae lair boss; FACT shooterBasic; WIKI three-star Emperor of Darkthicket
   - {name: fae_wildfae_king_boss, prefab: npc/fae_wildfae_king_boss, attack_state: shootattack}    # OBSERVED aw: fae large dungeon boss; FACT shooterBasic
+  - {name: fae_wildfae_queen_boss, prefab: npc/fae_wildfae_queen_boss, attack_state: shootattack}  # OBSERVED DW: rainbowtree's and faestatue's Large boss (notes/water/gap-2-6.md section 4); INFERRED shooterBasic, the king's
   - {name: pitcher_plant_boss, prefab: npc/pitcher_plant_boss}         # OBSERVED aw: fae lair boss
   - {name: wraith_emberdrake_boss, prefab: npc/wraith_emberdrake_boss, large_name_key: $wraith_emberdrake_boss2} # OBSERVED aw: dragon lair and large dungeon boss; WIKI three-star Elder Flamedrake
   - {name: robowraith_boss, prefab: npc/robowraith_boss}               # OBSERVED aw: neon city large dungeon boss
   - {name: punchbot_amperium_boss, prefab: npc/punchbot_amperium_boss} # OBSERVED aw: neon city large dungeon boss
   - {name: quetzalcoatlus_amperium, prefab: npc/quetzalcoatlus_amperium, name_key: $quetzalcoatlus_amperium_boss}  # OBSERVED aw: neon city large dungeon boss; WIKI Amperium Aerial Recon Drone, FACT the key
   - {name: dragonboss_eggkeeper_candy_world, prefab: npc/dragonboss_eggkeeper_candy_world}  # OBSERVED aw: candy, a world boss and a boss (FACT tag worldboss)
+  # The Drowned World's egg keepers (notes/water/sea-dragon.md, gems D15): the sea dragon, its dragon lair's Large boss
+  # (OBSERVED DW c6, 0xC2 s0 f1 its key); Flakbeard, the open isles' mini-boss with no lair (OBSERVED c5 once).
+  - {name: dragonboss_eggkeeper_water, prefab: npc/dragonboss_eggkeeper_water, name_key: $egg_keeper_dragon_water}
+  - {name: dragonboss_eggkeeper_pirate_world, prefab: npc/dragonboss_eggkeeper_pirate_world, name_key: $egg_keeper_dragon_pirate}
+  # The Drowned World's Snowfest kits and quests (data/adventure2/drowned.yaml `kits`, world_quests.yaml `events`): FACT
+  # prefabs, OBSERVED DW c5 (notes/water/gap-2-6.md sections 4, 5 and 9): the trees' residents, bosses and adds, and the
+  # isle Larges' krampus, whose kill pays no experience (OBSERVED, gems D2b).
+  - {name: snowfest_yeti_boss, prefab: npc/snowfest_yeti_boss}
+  - {name: snowfest_dragon_ice_boss, prefab: npc/snowfest_dragon_ice_boss}
+  - {name: snowfest_yeti, prefab: npc/snowfest_yeti}
+  - {name: golem_ice, prefab: npc/golem_ice}
+  - {name: krampus_angry, prefab: npc/biped_krampus_angry, xp: false}
   # The dungeons' mini bosses (biomes.yaml's mini_bosses), FACT prefabs, OBSERVED aw as quest mini bosses.
   - {name: skeleton_viking_king, prefab: npc/biped_skeleton_viking_king}  # OBSERVED aw: undead viking open ground and mini boss
   - {name: dragon_ice, prefab: npc/dragon_ice}                         # OBSERVED aw: tundra "Dracolich"
@@ -209,6 +224,12 @@ roster:
   - {name: pirate_undead_cannoneer, prefab: npc/biped_pirate_undead_cannoneer, attack_state: shootattack}  # OBSERVED aw: isles dungeon; FACT shooterBasic
   - {name: tail_shark_basic, prefab: npc/biped_tail_shark_basic}        # OBSERVED aw: isles
   - {name: tail_shark_caster, prefab: npc/biped_tail_shark_caster, attack_state: shootattack}  # OBSERVED aw: isles; FACT shooterBasic
+  # The gem worlds' open ground (data/spawn_layers.yaml's Drowned World rows; notes/water/plan.md D11, sky/plan.md U10).
+  - {name: moray_mana_water, prefab: npc/moray_mana_water, attack_state: shootattack}  # OBSERVED DW: every land top, never the sea floor; FACT shooterBasic, noaffix
+  - {name: beeniebot_mana, prefab: npc/beeniebot_mana, attack_state: shootattack}      # OBSERVED DW and Skylands; FACT shooterBasic
+  - {name: diatryma_mana_air, prefab: npc/diatryma_mana_air}            # OBSERVED Skylands; FACT meleeBasic, noaffix
+  - {name: bat_brown, prefab: npc/bat_brown}                            # OBSERVED DW: highlands stone
+  - {name: zombie, prefab: npc/biped_zombie}                            # OBSERVED DW: undead stone
   - {name: miner_drudge, prefab: npc/biped_miner_drudge}                # OBSERVED aw: frontier
   - {name: crab_desert, prefab: npc/crab_desert}                        # OBSERVED aw: frontier
   - {name: bee_waspider, prefab: npc/bee_waspider}                      # OBSERVED aw: frontier

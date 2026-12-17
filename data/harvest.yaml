@@ -13,10 +13,12 @@
 #             `interactive` and holding its harvest `tag` (OBSERVED, 3,953 mana and 1,251 weeds; the paths and tags
 #             FACT, the install's gardening and upkeep rows); its interactive is shown as an object, and using it
 #             harvests the plant once, its tag rolled for the player and the cell to air (OBSERVED: no regrowth, 0 of 73).
-#   entity    a harvesting entity shown as an object at its cell (OBSERVED: the Lost Isles' buoys, kind-78 records).
+#   entity    a harvesting entity shown as an object at its cell.
 #   live      an entity the ability engine runs from its prefab (its effects at spawn, its health, its death's spawns),
 #             born at its cell for the players near as a mob is shown (world.mob_view_enter and _leave) and taken by
-#             their hits, not born again once it died (libretrv_world::live_plants).
+#             their hits, not born again once it died (libretrv_world::live_plants); its prefab's loot (0x4E and its
+#             tags' rows of data/loot_tags.yaml) falls at its death for the players near.
+#   health    a live entity's health where its prefab is no body (no MaxHealth, no death trigger): a hit takes it.
 #   heights   the cells it stands in, least and past the most (the two-level biome's levels).
 #   group     a plant standing in groups of this many, least and most, within `reach` blocks of the first.
 # `layers`: `place` top (on the ground, or on the canopy where the zone's ground has one), canopy (on the canopy
@@ -54,9 +56,11 @@ plants:
   plant/harvesting_wolfsbane_2022: {kind: 64, value: 0, interactive: plant/meta/harvesting_wolfsbane_2022_interactive, tag: harvesting_wolfsbane_2022}
   plant/harvesting_ash_trail_01: {kind: 64, value: 20, interactive: plant/harvesting_ash_trail_01_interactive, tag: harvesting_ash_trail_01}
   plant/harvesting_ash_trail_02: {kind: 64, value: 20, interactive: plant/harvesting_ash_trail_02_interactive, tag: harvesting_ash_trail_02}
-  harvesting/buoy_flux: {entity: true}
-  harvesting/buoy_shell: {entity: true}
-  harvesting/buoy_glim: {entity: true}
+  # The buoys (FACT: kind 0x4E, 0x2 f22 max health 1, 0x4E f19 64; OBSERVED: one hit kills, gone 0.06 s on and not back
+  # within the visit, notes/water/resources-loot.md Buoys and gap-2-5.md section 5).
+  harvesting/buoy_flux: {entity: true, live: true, health: 1}
+  harvesting/buoy_shell: {entity: true, live: true, health: 1}
+  harvesting/buoy_glim: {entity: true, live: true, health: 1}
   gameplay/bombplant/bombplant: {entity: true, live: true}   # FACT the prefab and its chain (a radius-3 pulse, the bomb, the blast); OBSERVED 125 full WORLD_SPAWN_ENTITY of it in the Everdark, none placed (c1101b); its hits OWNER 2026-12-15
 layers:
   # OBSERVED: mushrooms 1.2 to 2.3 per 1,000 floors by path, moon bulbs 0.03 to 0.16; not spaced (the least 1).
@@ -83,21 +87,37 @@ layers:
     rate: 3.33
     rates: {highlands_oxbow: 3.03}
     plants: [[plant/harvesting_mushroom_highlands, 236], [plant/harvesting_enchantedwood, 73], [plant/bulb_moon, 24]]
+  # The Cursed Skylands' zones 8-10: moon bulbs alone, 0.38 per 10,000 grass tops (OBSERVED 14, notes/sky/gap-1-7.md
+  # section 7; the layer INFERRED, the zones' only harvest layer).
+  shadow_harvesting:
+    place: top
+    rate: 0.4
+    plants: [[plant/bulb_moon, 1]]
+  # The Skylands' zones 11-12: one moon bulb in 87,050 grass tops (OBSERVED); the Sky Realm's 0.4 (INFERRED).
+  radiant01_harvesting:
+    place: top
+    rate: 0.4
+    plants: [[plant/bulb_moon, 1]]
   # OBSERVED: the loose bulbs 17.8 (the giant sunflowers' 77 % of them are props), moon 4.87, sunshrine 0.43.
   peaceful_harvesting:
     place: top
     rate: 23.1
     plants: [[plant/bulb_sun, 178], [plant/bulb_moon, 49], [plant/peaceful_sunshrine, 4]]
-  # OBSERVED: weeds 2.37, mushroom 1.94 (on the grass), stump 1.68, moon 0.17, dark mushroom 0.08.
+  # OBSERVED: weeds 2.37, mushroom 1.94 (on the grass), stump 1.68, moon 0.17, dark mushroom 0.08. The Drowned World's
+  # undead zone (flood_undead_01, its shallows the zone's): its weeds 1.9-2.1 per 10,000 land columns (OBSERVED c5 and c7,
+  # notes/water/gap-2-6.md section 9), so 2.0 of them; the other plants at their shares (INFERRED, the cuts' only kind-64).
   highlands_undead_harvesting:
     place: top
     rate: 6.24
+    rates: {flood_undead_01: 5.27}
     plants: [[plant/harvesting_good_karma_weeds, 237], [plant/harvesting_mushroom, 194], [plant/harvesting_enchantedwood, 168],
       [plant/bulb_moon, 17], [plant/mushroom_dark, 8]]
-  # OBSERVED: faewilds01 weeds 4.09, stump 1.46, moon 0.26; 02 4.46, 0.92, 0.34; 03 3.91, 1.40, 0.41.
+  # OBSERVED: faewilds01 weeds 4.09, stump 1.46, moon 0.26; 02 4.46, 0.92, 0.34; 03 3.91, 1.40, 0.41. The Drowned World's
+  # fae zone (flood_fae_01): its weeds 2.5-3.5 per 10,000 land columns (OBSERVED, gap-2-6 section 9), so 3.0; as the undead's.
   harvesting_fae:
     place: top
     rate: 5.75
+    rates: {flood_fae_01: 4.16}
     plants: [[plant/harvesting_good_karma_weeds, 415], [plant/harvesting_enchantedwood, 126], [plant/bulb_moon, 34]]
   # OBSERVED: bottle 2.76 and 2.84, moon 0.38 and 0.44.
   frontier01_harvesting:
@@ -183,6 +203,16 @@ layers:
     rate: 0.46
     spacing: 12                # ours
     plants: [[harvesting/buoy_flux, 34], [harvesting/buoy_shell, 32], [harvesting/buoy_glim, 26]]
+  # The Drowned World's buoys (notes/water/gap-2-5.md section 5): OBSERVED 1.40 to 1.87 per 10,000 wet isle columns
+  # (about 11 a full isle hex), the nearest 6.1 at least, shell 81, glim 56 and flux 39 of 196, in the isle zone alone
+  # (odd/odd hexes too), none in the other zones listing the fishing pools. Which layer lays them INFERRED: the isle
+  # zone's only one that can put an entity on the sea (plan D13b).
+  isletreasure_oceanspawns:
+    place: sea
+    rate: 0
+    rates: {flood_isletreasure: 1.6}
+    spacing: 6
+    plants: [[harvesting/buoy_shell, 81], [harvesting/buoy_glim, 56], [harvesting/buoy_flux, 39]]
   # The Everdark's bombplants (c1101b conn 8): 53 plants, all in shadow_01, 48 inside the 90-block view of 63,850
   # shadow_01 land columns, 7.5 per 10,000; none in the start biome (51,823 land columns in view) or the sea; the nearest
   # neighbour 9.1 at least, 20.6 the median. Which layer lays them INFERRED: shadow_01's own, the one the start zone,

@@ -1,10 +1,12 @@
 //! The adventure2 worlds, one file each, `data/adventure2/<key>.yaml`: the official world's scenario
 //! and zones, its levels, where players arrive and the blocks the later parts of its generation
-//! read. The Shores of the Everdark (`everdark`: OBSERVED, c1101b conn 8, level 12) and the
-//! Drowned World (`drowned`: OBSERVED, the 2026-12-16 capture, levels 6 and 12). A world's recipe
-//! is [`super::Recipe::adventure2`], its key in its realm ([`super::Realm::Adventure2`]); its
-//! ground the shapes of the file's `ground` block, one per biome (`crate::adventure::shapes::shadow`
-//! for the Everdark's, `crate::adventure::shapes::flood` for the Drowned World's).
+//! read. The Shores of the Everdark (`everdark`: OBSERVED, c1101b conn 8, level 12), the Drowned
+//! World (`drowned`: OBSERVED, the 2026-12-16 capture, levels 6 and 12) and the Cursed Skylands
+//! (`skylands`: OBSERVED, the 2026-12-16 capture, level 8). A world's recipe is
+//! [`super::Recipe::adventure2`], its key in its realm ([`super::Realm::Adventure2`]); its ground
+//! the shapes of the file's `ground` block, one per biome (`crate::adventure::shapes::shadow` for
+//! the Everdark's, `crate::adventure::shapes::flood` for the Drowned World's), or the sky's where
+//! it says `kind: sky` (`crate::adventure::sky::land`, the Skylands').
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -24,20 +26,24 @@ pub(crate) const EVERDARK_YAML: &str = include_str!("../../../../data/adventure2
 /// data/adventure2/drowned.yaml.
 pub(crate) const DROWNED_YAML: &str = include_str!("../../../../data/adventure2/drowned.yaml");
 
+/// data/adventure2/skylands.yaml.
+pub(crate) const SKYLANDS_YAML: &str = include_str!("../../../../data/adventure2/skylands.yaml");
+
 /// The Shores of the Everdark's key.
 pub const EVERDARK: &str = "everdark";
 
 /// The Drowned World's key.
 pub const DROWNED: &str = "drowned";
 
-/// The Cursed Skylands' key, whose file is not built in yet.
+/// The Cursed Skylands' key.
 pub const SKYLANDS: &str = "skylands";
 
 /// The built-in files: each its key, its text and the biomes its zones may name (ours: no prime
 /// biome's row reaches an adventure2 zone through its name).
-const FILES: [(&str, &str, &[Biome]); 2] = [
+const FILES: [(&str, &str, &[Biome]); 3] = [
     (EVERDARK, EVERDARK_YAML, &Biome::EVERDARK),
     (DROWNED, DROWNED_YAML, &Biome::DROWNED),
+    (SKYLANDS, SKYLANDS_YAML, &Biome::SKYLANDS),
 ];
 
 /// The built-in files, read and checked, in [`FILES`]' order.
@@ -492,6 +498,10 @@ struct File {
     entry: EntryRules,
     #[serde(default)]
     lists: BTreeMap<String, serde_norway::Value>,
+    #[serde(default)]
+    placement: Option<crate::adventure::dungeons::gem::GemRules>,
+    #[serde(default)]
+    kits: Option<crate::dungeon_runs::KitBook>,
     zones: Vec<Zone>,
     ground: serde_norway::Value,
     #[serde(default)]
@@ -506,6 +516,33 @@ struct File {
     void: serde_norway::Value,
     #[serde(default)]
     colosseum: Option<Colosseum>,
+    #[serde(default)]
+    xp: FileXp,
+    #[serde(default)]
+    tint: Option<crate::worldgen::FamilyTable>,
+    #[serde(default)]
+    end_mark: Option<FileEndMark>,
+    #[serde(default = "yes")]
+    quest_elites: bool,
+}
+
+/// Where a file's Larges' quest ends stamp the quest marker (`end_mark`).
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FileEndMark {
+    at: crate::dungeon_runs::MarkAt,
+    #[serde(rename = "src")]
+    _src: String,
+}
+
+/// A file's own experience rules (`xp`).
+#[derive(Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FileXp {
+    #[serde(default)]
+    lair_per_kill: Option<f64>,
+    #[serde(default, rename = "src")]
+    _src: Option<String>,
 }
 
 /// The Shadow Colosseum's invasion quest and its vault (`colosseum`; [`crate::invasions`]).
@@ -610,6 +647,11 @@ pub struct Adventure2 {
     /// `biome/gen/`, each what stands for it as written (`lists`; `none` until the kits' part):
     /// a zone's list is looked up here, then in data/kits.yaml.
     pub lists: BTreeMap<String, serde_norway::Value>,
+    /// Where its kits stand, a gem world's (`crate::adventure::dungeons::gem`); `None` keeps
+    /// the adventure rules (the Everdark's).
+    pub placement: Option<crate::adventure::dungeons::gem::GemRules>,
+    /// What its kits stand, a gem world's (`kits`; [`crate::dungeon_runs::KitPlan`]).
+    pub kits: Option<crate::dungeon_runs::KitBook>,
     /// The zones in the client's order: each one, its placement and its role.
     pub zones: Vec<(OfficialZone, ZoneRule, ZoneRole)>,
     /// Each zone's dungeon list in a world made during an event, by the event's name, in the
@@ -632,6 +674,19 @@ pub struct Adventure2 {
     pub void: serde_norway::Value,
     /// The Shadow Colosseum's quest and vault, where the world has it (the Everdark's).
     pub colosseum: Option<Colosseum>,
+    /// What a lair clear pays in kills of the zone's `xp.kill` (`xp.lair_per_kill`), in place of
+    /// tuning.yaml's `xp.lair` row, where the file gives it (gems/build.md C20: the Skylands'
+    /// 3,276 at L8 is 34.85 kills, the DW's 2,520 at L12 20, and no one row holds both).
+    pub lair_per_kill: Option<f64>,
+    /// The chunk tint per ground family (`tint`), where the file gives it
+    /// ([`crate::TintField`]).
+    pub(crate) tint: Option<crate::worldgen::FamilyTable>,
+    /// Where its Larges' quest ends stamp the quest marker (`end_mark.at`;
+    /// [`crate::dungeon_runs::end_marks`]); `None`: they stamp none.
+    pub end_mark: Option<crate::dungeon_runs::MarkAt>,
+    /// Whether its open ground's births are promoted to kill-quest elites (`quest_elites`, by
+    /// default; data/spawn_layers.yaml `ranks.quest_elite`).
+    pub quest_elites: bool,
 }
 
 impl Adventure2 {
@@ -641,8 +696,8 @@ impl Adventure2 {
     ///
     /// A [`DataError`] for a text that does not parse, another `key`, a level that is none, a
     /// zone whose role, place or biome do not fit (a start a fixed hex, an edge a ring, any other
-    /// weighted or scattered), not one edge or no start, or a world f28 given twice or of a form
-    /// not known.
+    /// weighted or scattered), not one edge or no start, a world f28 given twice or of a form not
+    /// known, or a `tint` table that does not read.
     pub fn parse(key: &str, text: &str, own: &[Biome]) -> Result<Self, DataError> {
         let refuse = |why: String| DataError(format!("adventure2/{key}.yaml: {why}"));
         let mut file: File = serde_norway::from_str(text).map_err(|e| refuse(e.to_string()))?;
@@ -743,6 +798,13 @@ impl Adventure2 {
             return Err(refuse("world: a form not known".to_owned()));
         }
         file.world.f28 = f28;
+        let per_kill = file.xp.lair_per_kill;
+        if per_kill.is_some_and(|kills| !(kills.is_finite() && kills > 0.0)) {
+            return Err(refuse("xp.lair_per_kill not above 0".to_owned()));
+        }
+        if let Some(tint) = &file.tint {
+            tint.check().map_err(refuse)?;
+        }
         Ok(Self {
             key: key.to_owned(),
             levels,
@@ -756,6 +818,8 @@ impl Adventure2 {
             arrival: file.arrival,
             entry: file.entry,
             lists: file.lists,
+            placement: file.placement,
+            kits: file.kits,
             zones,
             zone_events,
             alternates,
@@ -766,6 +830,10 @@ impl Adventure2 {
             layers: file.layers,
             void: file.void,
             colosseum: file.colosseum,
+            lair_per_kill: per_kill,
+            tint: file.tint,
+            end_mark: file.end_mark.map(|mark| mark.at),
+            quest_elites: file.quest_elites,
         })
     }
 
@@ -787,6 +855,16 @@ impl Adventure2 {
         (self.scenario.services.iter())
             .find(|(own, _)| own == name)
             .map(|(_, kind)| kind.as_str())
+    }
+
+    /// Whether its ground is the sky's (`ground.kind: sky`, the Skylands';
+    /// `crate::adventure::sky::land`), not its shapes'.
+    #[must_use]
+    pub fn sky_ground(&self) -> bool {
+        self.ground
+            .get("kind")
+            .and_then(serde_norway::Value::as_str)
+            == Some("sky")
     }
 }
 
@@ -1143,7 +1221,7 @@ mod tests {
             (Biome::FloodRegret, "biome/endoftheworld")
         );
         assert_eq!(drowned.file().alternates[1], [Biome::FloodHighlands]);
-        // The ground: the placeholder in every zone, water to 100 over a floor at 67.
+        // The ground: water to 100 over every wet column, none over it.
         let world = TierWorld::adventure2(drowned, level, DROWNED_SEEDS[1]);
         let ground = AdventureGround::new(world, ShellTemplate::blank()).unwrap();
         assert!(
@@ -1163,11 +1241,253 @@ mod tests {
                 assert_eq!((ground.height(x, z), ground.plateau()), (100, 100));
                 continue;
             }
-            assert_eq!(ground.height(x, z), 67, "{x} {z}");
-            assert_eq!(ground.cell(x, 100, z).kind, 19, "{x} {z}");
-            assert_eq!(ground.cell(x, 101, z).kind, 0, "{x} {z}");
+            let height = ground.height(x, z);
+            assert!((2..=195).contains(&height), "{x} {z}: {height}");
+            if zone == 6 {
+                // The Sea of Regret: painwater to 60 (D9b), the sea over it only at its rim.
+                if height < 60 {
+                    assert_eq!(ground.cell(x, 60, z).kind, 68, "{x} {z}");
+                }
+            } else if height < 100 {
+                assert_eq!(ground.cell(x, 100, z).kind, 19, "{x} {z}");
+            }
+            assert_ne!(ground.cell(x, 101, z).kind, 19, "{x} {z}");
         }
         assert!(seen.len() >= 3, "{seen:?}");
+    }
+
+    /// The Cursed Skylands' captured seed (OBSERVED, conn 4 world f4 read plain).
+    const SKYLANDS_SEED: u32 = 676_893_758;
+
+    /// The Cursed Skylands (notes/sky/plan.md U1 tests 1 and 3): every level validates and a
+    /// second fixed zone on a start's hex fails; at the captured seed and level 8 the starts, the
+    /// site and arrival of (-4, 0), world f15, the zone-11 clump, (-5, 3)'s alternate and the Abyss
+    /// are the official ones (notes/sky/layout.md sections 3 and 4); the start by the world's age;
+    /// its own biomes reach no prime row; and its ground is the sky's, each start on its ground.
+    #[test]
+    fn the_cursed_skylands_lay_out_as_the_official_one() {
+        let skylands = WorldKey::of(SKYLANDS).unwrap();
+        for level in (8..=15).map(|level| ZoneLevel::new(level).unwrap()) {
+            let recipe = Recipe::adventure2(skylands, level, ADVENTURE2_RECIPE_VERSION).unwrap();
+            recipe.validate().unwrap();
+        }
+        assert!(Recipe::adventure2(skylands, ZoneLevel::new(7).unwrap(), 1).is_err());
+        let level = ZoneLevel::new(8).unwrap();
+        let world = TierWorld::adventure2(skylands, level, SKYLANDS_SEED);
+        let (recipe, layout) = (world.recipe().unwrap(), world.layout().unwrap());
+        let starts = [(4, 0), (-4, 0), (0, 4), (0, -4), (4, -4), (-4, 4)];
+        assert_eq!(recipe.starts(), starts.map(|(q, r)| Hex::new(q, r)));
+        let [x, z] = layout.site(Hex::new(-4, 0));
+        assert!(
+            (x + 1125.37).abs() < 0.1 && (z - 55.78).abs() < 0.1,
+            "{x} {z}"
+        );
+        assert_eq!(recipe.arrival_of(SKYLANDS_SEED, 1), [-1087.5, 64.5]);
+        assert_eq!(recipe.spawn_field(SKYLANDS_SEED), Some([64, -1, -64]));
+        let clump = [Hex::new(-5, 2), Hex::new(-6, 3)];
+        for hex in clump {
+            assert_eq!(layout.zone_of(hex), Some(11), "{hex:?}");
+            for other in hex
+                .ring(1)
+                .into_iter()
+                .filter(|other| !clump.contains(other))
+            {
+                assert_ne!(layout.zone_of(other), Some(11), "{other:?}");
+            }
+        }
+        let alternate = ZoneOf {
+            host: 8,
+            ground: Biome::IslandsUndeadBig,
+            alt: true,
+        };
+        assert_eq!(
+            recipe.zone_of_hex(&layout, Hex::new(-5, 3)),
+            Some(alternate)
+        );
+        assert_eq!(layout.zone_of(Hex::new(-11, 18)), Some(13));
+        let pick = skylands.file().starts;
+        assert_eq!(
+            [1.0, 360.0, 1_300.0].map(|age| pick.index(age, 6)),
+            [0, 1, 0]
+        );
+        let text = SKYLANDS_YAML.replace("place: [fixed, -4, 0]", "place: [fixed, 4, 0]");
+        let file = Adventure2::parse(SKYLANDS, &text, &Biome::SKYLANDS).unwrap();
+        let key = WorldKey::of_file(Box::leak(Box::new(file)));
+        let twice = Recipe::adventure2(key, level, ADVENTURE2_RECIPE_VERSION).unwrap();
+        assert_eq!(
+            twice.validate(),
+            Err(crate::worlds::RecipeError::Fixed { zone: 1 })
+        );
+        // Its own biomes: both rows each, and no family word (no prime row reaches them).
+        let data = crate::data::Data::builtin();
+        for biome in Biome::SKYLANDS {
+            let _ = (biome.row(), data.dungeon_row(biome));
+            let path = &skylands
+                .file()
+                .zones
+                .iter()
+                .find(|(z, _, _)| z.biome == biome);
+            let path = path.map_or("biome/x", |(zone, _, _)| zone.path.as_str());
+            assert_eq!(crate::worlds::official_biome_word(path), None, "{path}");
+        }
+        // The sky's ground, each start's arrival on its slab, the Abyss bare.
+        let ground = AdventureGround::new(world, ShellTemplate::blank()).unwrap();
+        let land = ground.sky().expect("the sky's ground").land();
+        for index in 0..starts.len() {
+            let [x, z] = recipe
+                .arrival_of(SKYLANDS_SEED, index)
+                .map(|v| v.floor() as i32);
+            assert!(land.natural_top(x, z).is_some(), "start {index}");
+        }
+        let [x, z] = layout.site(Hex::new(-11, 18)).map(|v| v.floor() as i32);
+        assert_eq!((land.zone_at(x, z), land.column(x, z).len()), (Some(13), 0));
+    }
+
+    /// The corner zone test on the Skylands (notes/sky/plan.md U1 test 2): on every column within
+    /// 16 of three warped borders, one an alternate's edge ((-5, 3) | (-5, 4)), the land's zone
+    /// and ground, the ground's and the land's biome are those of the layout's corner hex
+    /// ([`crate::zones::ZoneLayout::column_hex`], the decorations' footprint test too), and the
+    /// land's inside measure is near 0 at each corner-tested border; some of those columns lie in
+    /// another hex than their centres.
+    #[test]
+    fn the_skylands_test_each_column_at_its_corner() {
+        let skylands = WorldKey::of(SKYLANDS).unwrap();
+        let world = TierWorld::adventure2(skylands, ZoneLevel::new(8).unwrap(), SKYLANDS_SEED);
+        let (recipe, layout) = (world.recipe().unwrap(), world.layout().unwrap());
+        let ground = AdventureGround::new(world, ShellTemplate::blank()).unwrap();
+        let land = ground.sky().unwrap().land();
+        // The first column of `b`'s on the line from `a`'s site to `b`'s.
+        let border = |a: Hex, b: Hex| {
+            let ([ax, az], [bx, bz]) = (layout.site(a), layout.site(b));
+            (0..=400)
+                .map(|i| {
+                    let t = i as f32 / 400.0;
+                    let at = |from: f32, to: f32| (from + (to - from) * t).floor() as i32;
+                    [at(ax, bx), at(az, bz)]
+                })
+                .find(|&[x, z]| layout.column_hex(x, z) == b)
+                .unwrap()
+        };
+        let foreign = |hex: Hex| {
+            let zone = layout.zone_of(hex);
+            (hex.ring(1).into_iter())
+                .find(|&n| layout.zone_of(n) != zone)
+                .unwrap()
+        };
+        let (east, west) = (Hex::new(4, 0), Hex::new(-4, 0));
+        let borders = [
+            border(east, foreign(east)),
+            border(west, foreign(west)),
+            border(Hex::new(-5, 3), Hex::new(-5, 4)),
+        ];
+        let (mut columns, mut moved, mut edges) = (0, 0, 0);
+        let mut worst = 0.0_f64;
+        for [bx, bz] in borders {
+            for (x, z) in (bx - 16..=bx + 16).flat_map(|x| (bz - 16..=bz + 16).map(move |z| (x, z)))
+            {
+                let hex = layout.column_hex(x, z);
+                let of = recipe.zone_of_hex(&layout, hex).unwrap();
+                assert_eq!(land.zone_at(x, z), Some(of.host), "{x} {z}");
+                assert_eq!(ground.zone_at(x, z), Some(of.host), "{x} {z}");
+                assert_eq!(land.ground_at(x, z), ground.ground_at(x, z), "{x} {z}");
+                assert_eq!(land.biome_at(x, z), Some(of.ground), "{x} {z}");
+                let sides = [(1, 0), (-1, 0), (0, 1), (0, -1)];
+                if sides
+                    .iter()
+                    .any(|(dx, dz)| land.ground_at(x + dx, z + dz) != land.ground_at(x, z))
+                {
+                    worst = worst.max(land.inside_at(x, z));
+                    edges += 1;
+                }
+                columns += 1;
+                moved += usize::from(hex != layout.warped_cell_at(x as f32 + 0.5, z as f32 + 0.5));
+            }
+        }
+        assert!(
+            moved > 0 && moved < columns && edges > 0,
+            "{moved} {edges} of {columns}"
+        );
+        // The inside measure un-warps its test point in one step: off by some blocks (ours).
+        assert!(worst < 6.0, "{worst}");
+    }
+
+    /// Joins of the Skylands (notes/sky/plan.md U4 tests 1 and 2, the world's part): its 27
+    /// entry services the Drowned World's order; a player joining a fresh world stands on the
+    /// first start's arrival, a second joining at 215 s on the second's, each coming back 0.1
+    /// over its own; the second, dead in a third start's slot, comes back at its own.
+    #[test]
+    fn a_skylands_player_arrives_and_comes_back_at_its_own_start() {
+        use crate::test_rig::{account, flat_hub, palette, registry};
+        use crate::{
+            BlockCatalog, ClassCatalog, ColumnSet, ColumnTerrain, PlayerSeed, WorldContent,
+            WorldFactory, WorldSpec, events::SessionId,
+        };
+        use libretrv_store::Store;
+        use std::time::{Duration, Instant};
+
+        let skylands = WorldKey::of(SKYLANDS).unwrap();
+        let drowned = WorldKey::of(DROWNED).unwrap();
+        assert_eq!(skylands.file().entry.services.len(), 27);
+        assert_eq!(
+            skylands.file().entry.services,
+            drowned.file().entry.services
+        );
+        let blocks = BlockCatalog::from_palette(&palette()).unwrap();
+        let classes = ClassCatalog::from_classes(&[crate::test_rig::class("knight")]).unwrap();
+        let content = Arc::new(WorldContent::new(blocks, classes));
+        let flat = flat_hub(&content.blocks);
+        let blocks = content.blocks.clone();
+        let factory = move |spec: &WorldSpec<'_>| {
+            let mut setup = flat.setup(spec)?;
+            if let Some(world) = spec.tier {
+                let ground = AdventureGround::new(world, ShellTemplate::blank())?;
+                let spawn = ground.spawn_column();
+                let entry = [crate::column_origin(spawn[0], spawn[1])];
+                let set = ColumnSet::adventure(ground, entry)?;
+                setup.generator = Box::new(ColumnTerrain::from_set(set, &blocks, spawn)?);
+            }
+            Ok(setup)
+        };
+        let mut registry = registry(content, factory);
+        let mut store = Store::open_in_memory().unwrap();
+        let level = ZoneLevel::new(8).unwrap();
+        let world = registry.adventure2_world(&mut store, skylands, level, 0, SKYLANDS_SEED);
+        let world = world.unwrap();
+        let t0 = Instant::now();
+        let at = |s: u64| t0 + Duration::from_secs(s);
+        let recipe = TierWorld::adventure2(skylands, level, SKYLANDS_SEED)
+            .recipe()
+            .unwrap();
+        let (one, two) = (SessionId(1), SessionId(2));
+        let join = |registry: &mut crate::Registry, store: &mut Store, session: SessionId| {
+            let seed = PlayerSeed::new(account(store, session.0));
+            registry.join(store, world, session, seed).unwrap();
+        };
+        join(&mut registry, &mut store, one);
+        registry.tick(at(215));
+        join(&mut registry, &mut store, two);
+        let instance = registry.instance(world).unwrap();
+        let standing = |session: SessionId| instance.sim.players[&session].position;
+        for (session, index) in [(one, 0), (two, 1)] {
+            let [x, z] = recipe.arrival_of(SKYLANDS_SEED, index);
+            let at = standing(session);
+            assert_eq!([at.x, at.z], [x, z], "{session:?}");
+            let top = instance
+                .generator
+                .columns()
+                .unwrap()
+                .top_solid_y(x as i32, z as i32);
+            assert_eq!(at.y, top.unwrap() as f32 + 1.0, "{session:?}");
+            let back = instance.arrival_of(session).unwrap();
+            assert_eq!([back.x, back.y, back.z], [at.x, at.y + 0.1, at.z]);
+        }
+        let own = instance.arrival_of(two).unwrap();
+        registry.kill_player(two, at(430)).unwrap();
+        registry.tick(at(431));
+        registry.tick(at(440));
+        registry.respawn(two, at(440)).unwrap();
+        let instance = registry.instance(world).unwrap();
+        assert_eq!(instance.sim.players[&two].position, own);
     }
 
     /// The made-up file of the loader's tests (tests/fixtures/adventure2.yaml).

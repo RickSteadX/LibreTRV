@@ -38,6 +38,12 @@
 //! `air_tries` points a site and `air_gap` from the hex's other lairs: inside the hex's cell with
 //! [`CLEAR_MARGIN`] around it, within the world's height; and no natural ground stands over it
 //! ([`Refusal::Covered`]). No neighbour's lair weighs on it.
+//!
+//! A gem world's dungeons (its adventure2 file's `placement`, the Drowned World's) go by the
+//! adventure2 kit rules instead ([`gem`]): its Larges by the zones' flags and lists, its lairs on
+//! ring anchors, its outposts on the sea and its dragon lairs; its world map's entry lists only
+//! the records in the cells it reveals, the rest coming as a player walks
+//! ([`AdventureGround::dungeons_near`]).
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -116,7 +122,7 @@ pub const NEAR_MARGIN: i32 = 64;
 /// The version of how a ground places its dungeons and makes room for them: a change bumps it,
 /// since stored edits sit on the ground it makes. A ground with dungeons names it in its profile
 /// ([`AdventureGround::profile`]); ours.
-pub const PLACING_VERSION: u32 = 9;
+pub const PLACING_VERSION: u32 = 11;
 
 /// The hexes the map's dungeon list covers from the world's load: this many rings around the
 /// spawn's hex (ours). The dungeons past them join it as players come near
@@ -218,7 +224,15 @@ pub(super) struct DungeonPlan {
     cells: Mutex<CellsMemo>,
     /// The portals of each placed dungeon worked out so far, by its origin.
     portals: Mutex<HashMap<[i32; 3], Arc<PortalPlan>>>,
+    /// The one-piece kits of a kit's piece read so far, by the kit and the piece's name's end
+    /// (`gem::AdventureGround::piece_kit`).
+    pieces: Mutex<HashMap<(String, String), PieceKit>>,
+    /// A gem world's placement, which its digest takes ([`gem::GemRules`]).
+    gem: Option<&'static gem::GemRules>,
 }
+
+/// A kit's piece read as a kit of its own, `None` where it does not read.
+type PieceKit = Option<Arc<Kit>>;
 
 impl Default for DungeonPlan {
     fn default() -> Self {
@@ -256,6 +270,8 @@ impl DungeonPlan {
             near: Mutex::default(),
             cells: Mutex::default(),
             portals: Mutex::default(),
+            pieces: Mutex::default(),
+            gem: None,
         }
     }
 
@@ -293,6 +309,9 @@ impl DungeonPlan {
                     fnv(&mut digest, list.as_bytes());
                 }
             }
+        }
+        if let Some(gem) = self.gem {
+            fnv(&mut digest, format!("{gem:?}").as_bytes());
         }
         let t = &self.tuning;
         for blocks in [t.gap, t.air_gap, t.large_gap, t.site_spread] {
@@ -476,7 +495,9 @@ impl AdventureGround {
     /// The ground with dungeons of `kits` standing on it (module docs).
     #[must_use]
     pub fn with_dungeons(mut self, kits: Kits) -> Self {
-        self.dungeons = Arc::new(DungeonPlan::new(kits, Data::builtin()));
+        let mut plan = DungeonPlan::new(kits, Data::builtin());
+        plan.gem = self.gem_rules();
+        self.dungeons = Arc::new(plan);
         self.forget();
         self
     }
@@ -508,6 +529,7 @@ impl AdventureGround {
         let old = &self.dungeons;
         let mut plan = DungeonPlan::with(old.kits.clone(), old.rows.clone(), old.tuning);
         plan.placed = old.placed.clone();
+        plan.gem = old.gem;
         change(&mut plan);
         self.dungeons = Arc::new(plan);
         self.forget();
@@ -620,6 +642,9 @@ impl AdventureGround {
 
     /// The dungeons `hex`'s own draw places (module docs; [`Drawn`]).
     fn place_dungeons(&self, hex: Hex) -> Drawn {
+        if let Some(rules) = self.gem_rules() {
+            return self.gem_dungeons(hex, rules);
+        }
         let mut drawn = Drawn::default();
         let Some(zone) = self.zone_of(hex) else {
             return drawn;
@@ -818,11 +843,16 @@ impl AdventureGround {
         if let Some(found) = memo().get(&hex) {
             return found.clone();
         }
-        let found = self
-            .large_sited(hex)
-            .filter(|large| self.dungeons.placed.contains_key(&hex) || !self.gives_way(hex, large))
-            .and_then(|large| self.grounded(PlacedDungeon::clone(&large)))
-            .map(Arc::new);
+        let found = if self.gem_rules().is_some() {
+            self.gem_large(hex).map(Arc::new)
+        } else {
+            self.large_sited(hex)
+                .filter(|large| {
+                    self.dungeons.placed.contains_key(&hex) || !self.gives_way(hex, large)
+                })
+                .and_then(|large| self.grounded(PlacedDungeon::clone(&large)))
+                .map(Arc::new)
+        };
         memo().insert(hex, found.clone());
         found
     }
@@ -921,6 +951,12 @@ impl AdventureGround {
 
     /// [`AdventureGround::large_square`], worked out.
     fn square_of(&self, hex: Hex) -> Option<[i32; 2]> {
+        if self.gem_rules().is_some() {
+            let centre = self
+                .gem_large_column(hex)
+                .or_else(|| self.gem_dragon_column(hex));
+            return centre.map(|centre| centre.map(|v| v - LARGE_SQUARE / 2));
+        }
         let [sx, sz] = self.layout.site(hex).map(f64::from);
         let side = f64::from(LARGE_SQUARE);
         // Within a few hundred blocks of a site of the layout: the conversions are exact.
@@ -1007,7 +1043,7 @@ impl AdventureGround {
     /// `AdventureGround::water_of`), no lake's or shape's liquid; on a ground whose shape family
     /// sets its own sea level, its shapes' water to that level (the Everdark's sea is its shapes'
     /// own).
-    fn under_sea(&self, x: i32, z: i32) -> bool {
+    pub(crate) fn under_sea(&self, x: i32, z: i32) -> bool {
         let natural = self.natural_at(x, z);
         let level = self.sea_level();
         natural.height < level
@@ -1296,13 +1332,18 @@ impl AdventureGround {
     /// sides, every [`FLOOR_STEP`] blocks along them and at their corners, but for points inside
     /// or beside a footprint.
     fn ring_of(&self, placed: &PlacedDungeon) -> Vec<[i32; 2]> {
+        self.rings_of(placed, &FLOOR_RING)
+    }
+
+    /// [`AdventureGround::ring_of`]'s points on the rings `rings` blocks outside the footprints.
+    fn rings_of(&self, placed: &PlacedDungeon, rings: &[i32]) -> Vec<[i32; 2]> {
         let along = |low: i32, high: i32| {
             let steps = (0..).map(move |n| low + n * FLOOR_STEP);
             steps.take_while(move |&at| at < high).chain([high])
         };
         let mut points = BTreeSet::new();
         for &(low, high) in placed.footprints() {
-            for out in FLOOR_RING {
+            for &out in rings {
                 let ([x0, z0], [x1, z1]) =
                     ([low[0] - out, low[1] - out], [high[0] + out, high[1] + out]);
                 points.extend(along(x0, x1).flat_map(|x| [[x, z0], [x, z1]]));
@@ -1494,9 +1535,17 @@ impl AdventureGround {
     /// [`CLEAR_MARGIN`] of a dungeon's pieces or a spawn shrine's. The box is a few blocks across,
     /// as a decoration's reach is: the dungeons near its centre's map column cover it.
     pub(super) fn meets_dungeon(&self, low: [i32; 2], high: [i32; 2]) -> bool {
-        if self.meets_shrine(low, high) {
-            return true;
-        }
+        self.meets_shrine(low, high) || self.meets_kit(low, high, |_| true)
+    }
+
+    /// Whether the box of block columns from `low` to `high`, both inclusive, comes within
+    /// [`CLEAR_MARGIN`] of the pieces of a dungeon `which` takes ([`AdventureGround::meets_dungeon`]).
+    pub(super) fn meets_kit(
+        &self,
+        low: [i32; 2],
+        high: [i32; 2],
+        which: impl Fn(&PlacedDungeon) -> bool,
+    ) -> bool {
         if self.dungeons.is_empty() {
             return false;
         }
@@ -1505,7 +1554,7 @@ impl AdventureGround {
         let centre = [low[0] + half(0), low[1] + half(1)];
         self.dungeons_by_column(column_origin(centre[0], centre[1]))
             .iter()
-            .any(|dungeon| dungeon.meets(low, high, CLEAR_MARGIN))
+            .any(|dungeon| which(dungeon) && dungeon.meets(low, high, CLEAR_MARGIN))
     }
 
     /// Lets go of the placed dungeons' cells kept ([`AdventureGround::shed`]).
@@ -1545,9 +1594,16 @@ impl AdventureGround {
         {
             return found;
         }
+        let pads = self.shrines.outposts.as_ref();
         let cells = Arc::new(
             dungeon
                 .cells(self.dungeons.kits.source().as_ref(), true)
+                .or_else(|error| match pads {
+                    Some(pads) if pads.named(&dungeon.kit.name).is_some() => {
+                        dungeon.cells(pads.source().as_ref(), true)
+                    }
+                    _ => Err(error),
+                })
                 .unwrap_or_else(|error| {
                     tracing::warn!(kit = %dungeon.kit.name, %error, "a dungeon's pieces did not read; it stands bare");
                     DungeonCells::default()
@@ -1560,6 +1616,26 @@ impl AdventureGround {
             .unwrap_or_else(PoisonError::into_inner)
             .put(key, &cells, len, self.dungeons.tuning.cells_budget);
         cells
+    }
+
+    /// The objects a placed dungeon's pieces place ([`PlacedDungeon::objects`]), read as its cells
+    /// are ([`AdventureGround::dungeon_cells`]): from the kits' pieces, else a pad's (a trader
+    /// ship's lone blueprint, an outpost).
+    ///
+    /// # Errors
+    ///
+    /// [`crate::WorldError::InvalidContent`] when its pieces cannot be read.
+    pub fn dungeon_objects(
+        &self,
+        dungeon: &PlacedDungeon,
+    ) -> Result<Vec<crate::ObjectSpec>, crate::WorldError> {
+        let pads = self.shrines.outposts.as_ref();
+        (dungeon.objects(self.dungeons.kits.source().as_ref())).or_else(|error| match pads {
+            Some(pads) if pads.named(&dungeon.kit.name).is_some() => {
+                dungeon.objects(pads.source().as_ref())
+            }
+            _ => Err(error),
+        })
     }
 
     /// The dungeons' cell at `(x, y, z)`: `Some` where a spawn shrine or a dungeon holds a block
@@ -1586,10 +1662,15 @@ impl AdventureGround {
     #[must_use]
     pub fn dungeons_near(&self, x: i32, z: i32) -> Vec<(Hex, Arc<PlacedDungeon>)> {
         let home = Hex::at(x as f32 + 0.5, z as f32 + 0.5, self.layout.hex_size());
-        let far = |hex: &Hex| hex.distance(self.spawn_hex) > MAP_RINGS as i32;
+        // A gem world's entry lists only the records in its first reveal; the rest come so.
+        let gem = self.gem_rules().is_some();
+        let far = |hex: &Hex| gem || hex.distance(self.spawn_hex) > MAP_RINGS as i32;
         let near = |dungeon: &&Arc<PlacedDungeon>| {
             let [rx, _, rz] = dungeon.record_spot();
-            ((rx - x) as f32).hypot((rz - z) as f32) <= MAP_REACH
+            let mapped = !dungeon.class.unmapped();
+            mapped
+                && ((rx - x) as f32).hypot((rz - z) as f32) <= MAP_REACH
+                && !(gem && self.in_entry(rx, rz))
         };
         (home.within_two().into_iter().filter(far))
             .flat_map(|hex| {
@@ -1604,21 +1685,38 @@ impl AdventureGround {
 
     /// The dungeons standing in the hexes within [`MAP_RINGS`] of the spawn's, in ring order and
     /// each hex's in its order: the world map's list from the world's load (trvd's
-    /// `worldmapdungeon`).
+    /// `worldmapdungeon`); in a gem world only those whose records lie in the cells its entry
+    /// reveals around the spawn ([`crate::explored::in_entry_disc`]). A trader ship has no record
+    /// (OBSERVED, notes/water/ships-traders.md section 3: none within 45 blocks of a ship), nor a
+    /// prop (notes/water/gap-2-5.md: no worldmapdungeon record), here nor in
+    /// [`AdventureGround::dungeons_near`].
     #[must_use]
     pub fn mapped_dungeons(&self) -> Vec<(Hex, Arc<PlacedDungeon>)> {
+        let gem = self.gem_rules().is_some();
+        let listed = |dungeon: &&Arc<PlacedDungeon>| {
+            let [rx, _, rz] = dungeon.record_spot();
+            !dungeon.class.unmapped() && (!gem || self.in_entry(rx, rz))
+        };
         (0..=MAP_RINGS)
             .flat_map(|ring| self.spawn_hex.ring(ring))
             .flat_map(|hex| {
                 let found = self.dungeons_of(hex);
-                found
-                    .iter()
+                (found.iter().filter(listed))
                     .map(|dungeon| (hex, Arc::clone(dungeon)))
                     .collect::<Vec<_>>()
             })
             .collect()
     }
+
+    /// Whether the column `(x, z)` lies in the cells the entry reveals around the spawn.
+    fn in_entry(&self, x: i32, z: i32) -> bool {
+        let [sx, sz] = self.spawn_column().map(|v| v as f32 + 0.5);
+        crate::explored::in_entry_disc([sx, 0.0, sz], x, z)
+    }
 }
+
+#[path = "dungeons_gem.rs"]
+pub mod gem;
 
 #[cfg(test)]
 #[path = "dungeons_tests.rs"]

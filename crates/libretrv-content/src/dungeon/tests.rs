@@ -31,7 +31,7 @@ fn room(plug: u8) -> Vec<u8> {
 
 #[test]
 fn a_kit_file_reads_its_type_and_pieces() {
-    let text = "\u{feff}[Dungeon]\nType = Lair\n\n; a comment\n[Piece0]\nBlueprint = Base\nQuantity = 1\nWeight = 2.5\n\n[Room]\nblueprint=room\nquantity = many\nWeigth = 3\n[Empty]\n";
+    let text = "\u{feff}[Dungeon]\nType = Lair\n\n; a comment\n[Piece0]\nBlueprint = Base\nQuantity = 1\nWeight = 2.5\n\n[Room]\nblueprint=room\nquantity = many\nWeigth = 3\n[Empty]\n[Peice6]\nBlueprint = boss_room2\n";
     let kit = parse_kit(text, &KitLimits::DEFAULT).unwrap();
     assert_eq!(kit.kind.as_deref(), Some("Lair"));
     assert_eq!(
@@ -50,6 +50,7 @@ fn a_kit_file_reads_its_type_and_pieces() {
                 quantity: None,
                 weight: 1.0
             },
+            // A `[Peice…]` section is no piece (thor_crypt's).
         ]
     );
     assert_eq!(KitKind::of(kit.kind.as_deref()), KitKind::Lair);

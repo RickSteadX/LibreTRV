@@ -118,8 +118,8 @@ pub struct Prepared {
     /// The hub's plaza blueprint, `world.dungeon_archive`'s ([`load_hub_plaza`]); `None` without
     /// it, and the hub's plaza is the captured one.
     pub hub_plaza: Option<HubPlaza>,
-    /// The blueprint stamped over a Sky Realm lair whose quest ends, `world.dungeon_archive`'s
-    /// ([`load_sky_marker`]); `None` without it.
+    /// The blueprint stamped where a Sky Realm lair's or a gem world Large's quest ends,
+    /// `world.dungeon_archive`'s ([`load_sky_marker`]); `None` without it.
     pub sky_marker: Option<Arc<libretrv_content::blueprint::Blueprint>>,
     /// The spawn pads of the adventure worlds' starting zones, `world.dungeon_archive`'s
     /// ([`load_spawn_shrines`]); `None` without it, and no shrine stands.
@@ -954,8 +954,9 @@ pub fn load_spawn_shrines(config: &Config) -> Option<Arc<ShrinePads>> {
 
 /// Step 6 too: the blueprint [`libretrv_world::adventure::sky::QUEST_MARKER_BLUEPRINT`] of the
 /// archive `world.dungeon_archive` names, read in place, which a Sky Realm lair's quest end stamps
-/// over it; `None` without the archive (then the Sky Realm has no lair either), and, with a
-/// warning, when it does not read.
+/// over it and a gem world Large's on its quest box (its file's `end_mark`); `None` without the
+/// archive (then neither world has those dungeons either), and, with a warning, when it does not
+/// read.
 pub fn load_sky_marker(config: &Config) -> Option<Arc<libretrv_content::blueprint::Blueprint>> {
     use libretrv_world::adventure::sky::QUEST_MARKER_BLUEPRINT;
     if config.world.content == ContentSource::Placeholder {
@@ -978,8 +979,8 @@ pub fn load_sky_marker(config: &Config) -> Option<Arc<libretrv_content::blueprin
             warn!(
                 blueprint = QUEST_MARKER_BLUEPRINT,
                 %error,
-                "world.dungeon_archive's quest marker does not read: a Sky Realm lair's end marks \
-                 nothing over it"
+                "world.dungeon_archive's quest marker does not read: a Sky Realm lair's and a gem \
+                 world Large's ends mark nothing"
             );
             None
         }

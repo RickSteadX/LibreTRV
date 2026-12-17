@@ -4,8 +4,8 @@
 //! a quest's is (`Sim::fixed_experience`: times the player's boosts, divided by tuning.yaml's
 //! `xp.slowdown`, ours):
 //!
-//! - a path kill (`kill`, from `Registry::settle_deaths`): floor(the prefab's 0x4E f11 ×
-//!   tuning.yaml's `xp.kill[zone]`) plus a bonus drawn per kill and sharer, the zone the tier
+//! - a path kill (`kill`, from `Registry::settle_deaths`): floor(the prefab's 0x4E f11 × run.yaml's
+//!   `xp.kill[zone]`) plus a bonus drawn per kill and sharer, the zone the tier
 //!   region's planned level; a prefab with no 0x4E gives none, nor a kill without credit;
 //! - a boss's kill (the tier's boss, the same death): the zone's row of `boss`, geometric between
 //!   the rows;
@@ -28,6 +28,8 @@ use crate::progress::{PARAGON_XP, Progress};
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct XpData {
+    /// The kill a path kill takes its share of, by zone level (the delves' own row).
+    pub kill: [u32; 16],
     /// By zone level, each bonus a path kill may draw and its share; the rest draw none.
     pub kill_bonus: BTreeMap<u32, BTreeMap<u32, f64>>,
     /// A boss's kill at the zone levels seen.
@@ -133,7 +135,7 @@ pub fn official_kill(
     let Some(share) = (content.prefabs.get(prefab)).and_then(|prefab| prefab.xp_share) else {
         return 0.0;
     };
-    let table = &content.data.tuning().xp.kill;
+    let table = &data().kill;
     let kill = table[(zone as usize).min(table.len() - 1)];
     let seed = delve.plans.run().seed;
     let draw = path::draw(seed, &[mob.0, sharer.0, 0x3c]);

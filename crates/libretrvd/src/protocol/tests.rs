@@ -2769,6 +2769,16 @@ fn a_dungeons_props_spawn_in_the_official_form() {
     };
     let waves = vec![(0, wave(&["npc/zq_mob"; 2])), (1, wave(&["npc/zq_boss"]))];
     assert_eq!(assault.get(1, 0), Some(Val::Map(waves)));
+    // Its texts, every official assault's (OBSERVED: 29 of 29 in the Drowned World's map data,
+    // 0xEE s1 f7 to f9): the HUD's "Activate the cursed skulls" until its totem starts it.
+    let texts = [
+        (7, "$Quest_ActivateSkulls"),
+        (8, "$Quest_Assault_Active"),
+        (9, "$Quest_OutOfRange"),
+    ];
+    for (num, text) in texts {
+        assert_eq!(assault.get(1, num), Some(Val::Str(text.into())), "f{num}");
+    }
     // Its first wave: the quest's s1 f1 0, the totem's mask 0 and its sign on; a wipe: -1, which
     // takes the Loot key again, the prefab's mask, 209 (FACT), and the sign off; its end: 0xC0 f12,
     // -1 again.
@@ -2962,6 +2972,7 @@ fn the_colosseums_quest_is_the_official_invasion_form() {
         region: ([-1273, 76, 519], [-1160, 210, 632]),
         objective: Objective::Invasion(invasion),
         chest: Prop::InvasionVault,
+        chest_prefab: None,
         record: [-1216, 128, 576],
         portals: Vec::new(),
         traps: Vec::new(),
@@ -3069,6 +3080,128 @@ fn the_colosseums_quest_is_the_official_invasion_form() {
     assert_eq!(
         (ended.get(0, 2), ended.get(1, 13)),
         (none, Some(Val::Bool(true)))
+    );
+}
+
+/// G27: a lair's swarm quest goes in the official form (OBSERVED DW, every swarm controller's
+/// spawn): 0x2AC in place of 0xC2, section 0 its totem's prefab and cell, section 1 its mob, its
+/// 30/10/10, radius, circle, texts, out of range and count 0, then its tag `swarmer`. Its change
+/// (INFERRED) lists an entry per mob alive in s1 f4, f7 false while it runs and its count in f13,
+/// the totem passing hits with its sign on, and a wipe empties them and arms the totem; its end
+/// (G5's frame) leaves no trigger cell, no mob alive and its count at its kills, the client's own
+/// test of the end; an ended quest's spawn the same.
+#[test]
+fn a_swarm_quest_is_the_official_form_and_ends_at_its_kills() {
+    use libretrv_world::EntityId;
+    use libretrv_world::dungeon_runs::Prop;
+    use libretrv_world::dungeons::KitClass;
+    use libretrv_world::kill_quests::{KillQuest, Objective, QuestRole};
+    use libretrv_world::skulls::Stage;
+    use libretrv_world::world_quests::Swarm;
+    use libretrv_world::worlds::Biome;
+    let swarm = Swarm {
+        quest: "quest_swarm_zq".into(),
+        mob: "biped_zq".into(),
+        kills: 30,
+        live: 10,
+        call: 10,
+    };
+    let at = [-797, 77, 1505];
+    let mut quest = KillQuest {
+        quest: EntityId(0x0a0b),
+        role: QuestRole::Lair,
+        name: Some(swarm.quest.clone()),
+        at,
+        region: ([-816, 76, 1488], [-780, 131, 1522]),
+        objective: Objective::Swarm(swarm),
+        chest: Prop::Chest(Biome::FloodIsles, KitClass::Lair),
+        chest_prefab: None,
+        record: at,
+        portals: Vec::new(),
+        traps: Vec::new(),
+        ended: false,
+    };
+    let blob_of = |quest: &KillQuest| {
+        let spawn = kill_spawn(quest, "gameplay/zq_chest", "quest_assault_trigger");
+        spawn.field(1).unwrap().value.as_bytes().unwrap().to_vec()
+    };
+    let blob = blob_of(&quest);
+    let entity = libretrv_entity::EntityView::parse(&blob).unwrap();
+    assert!(entity.component(0xc2).is_none() && entity.component(0xee).is_none());
+    let body = entity.component(0x2ac).unwrap();
+    let text = |text: &str| Val::Str(text.into());
+    let want = [
+        ((0, 0), text("quest_assault_trigger")),
+        ((0, 2), Val::Ints(at.map(i64::from).to_vec())),
+        ((0, 4), Val::F64(-1.0)),
+        ((0, 7), Val::F64(-1.0)),
+        ((1, 0), text("npc/biped_zq")),
+        ((1, 1), Val::Int(30)),
+        ((1, 2), Val::Int(10)),
+        ((1, 3), Val::Int(10)),
+        ((1, 5), Val::F32(18.0)),
+        (
+            (1, 6),
+            text("Particles/gameplay_quest_assault_radius_lrg_01.pkfx"),
+        ),
+        ((1, 7), Val::Bool(true)),
+        ((1, 10), text("$Quest_ActivateSkulls")),
+        ((1, 11), text("$Quest_AssaultDescription")),
+        ((1, 12), text("$Quest_OutOfRange")),
+        ((1, 13), Val::Int(0)),
+    ];
+    for ((section, num), value) in want {
+        assert_eq!(body.get(section, num), Some(value), "s{section} f{num}");
+    }
+    let tags = entity.component(0xd4).unwrap().get(0, 0);
+    assert_eq!(tags, Some(Val::List(vec![text("swarmer")])));
+    // Its change: the mobs alive, in range, its count; the totem passing hits, its sign on.
+    let field = |run: &[u8], wire, section, num| {
+        let update = UpdateView::parse_lenient(run).unwrap();
+        update.component(wire).and_then(|c| c.get(section, num))
+    };
+    let change = |live: usize, killed, running| {
+        let live = vec![EntityId(0x0102); live];
+        let stage = Stage::Swarm {
+            live,
+            killed,
+            running,
+        };
+        let frame = quest_change(0x0a0b, 0x0a0c, &stage, Some(209));
+        frame.iter().map(run_of).collect::<Vec<_>>()
+    };
+    let running = change(4, 12, true);
+    let alive = field(&running[0], 0x2ac, 1, 4);
+    assert!(
+        matches!(&alive, Some(Val::List(mobs)) if mobs.len() == 4),
+        "{alive:?}"
+    );
+    assert_eq!(field(&running[0], 0x2ac, 1, 7), Some(Val::Bool(false)));
+    assert_eq!(field(&running[0], 0x2ac, 1, 13), Some(Val::Int(12)));
+    assert_eq!(field(&running[1], 0x0a, 0, 11), Some(Val::Int(0)));
+    assert_eq!(field(&running[1], 0xce, 0, 2), Some(Val::Bool(true)));
+    let waiting = change(0, 0, false);
+    assert_eq!(field(&waiting[0], 0x2ac, 1, 4), Some(Val::List(Vec::new())));
+    assert_eq!(field(&waiting[0], 0x2ac, 1, 13), Some(Val::Int(0)));
+    assert_eq!(field(&waiting[1], 0x0a, 0, 11), Some(Val::Int(209)));
+    assert_eq!(field(&waiting[1], 0xce, 0, 2), Some(Val::Bool(false)));
+    // Its end in G5's frame: the rewards, then no trigger cell, none alive, its count at 30.
+    let end = kill_end(&quest, [-796.5, 77.0, 1504.5]);
+    let event = <wire::WorldNetEvent as libretrv_codec::typed::Message>::from_raw(&end[0]).unwrap();
+    assert_eq!(event.event_name, "QuestRewardsGranted");
+    let none = Some(Val::Ints(vec![i64::from(i32::MAX); 3]));
+    let run = run_of(&end[1]);
+    assert_eq!(field(&run, 0xc0, 0, 12), Some(Val::Bool(true)));
+    assert_eq!(field(&run, 0x2ac, 0, 2), none);
+    assert_eq!(field(&run, 0x2ac, 1, 4), Some(Val::List(Vec::new())));
+    assert_eq!(field(&run, 0x2ac, 1, 13), Some(Val::Int(30)));
+    quest.ended = true;
+    let blob = blob_of(&quest);
+    let ended = libretrv_entity::EntityView::parse(&blob).unwrap();
+    let ended = ended.component(0x2ac).unwrap();
+    assert_eq!(
+        (ended.get(0, 2), ended.get(1, 13)),
+        (none, Some(Val::Int(30)))
     );
 }
 

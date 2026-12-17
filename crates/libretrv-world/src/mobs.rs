@@ -1399,6 +1399,8 @@ pub enum MobRole {
     /// An elite of the shadow invasion, a `shadow_knight` (its prefab's tag `elite` and three the
     /// invasion adds).
     Elite,
+    /// A large dungeon boss's kill-quest add (`quest boss minion`; [`crate::kill_quests`]).
+    BossMinion,
 }
 
 impl MobRole {
@@ -1425,6 +1427,7 @@ impl MobRole {
             Self::WorldBoss => &roles.world_boss,
             Self::Clone => &roles.clone,
             Self::Elite => &roles.elite,
+            Self::BossMinion => &roles.boss_minion,
         }
     }
 
@@ -1746,29 +1749,32 @@ impl MobSeed {
         self
     }
 
-    /// This seed with the boss modification `row`'s tags and numbers ([`affixes`]): its MaxHealth,
-    /// its MovementSpeed (its chase and walk with it) and its stat 12 times the row's factors, each
-    /// told where it changes.
+    /// This seed, of its level's row `tier`, with the boss modification `row`'s tags and numbers
+    /// ([`affixes`]): the row's `health_add` and `damage_add` added to its role's factors, so its
+    /// MaxHealth and stat 12 gain them times the level's health and outgoing (OBSERVED: mods add,
+    /// they do not multiply; a brute quest elite's 2.8 is 4.8), its MovementSpeed (its chase and
+    /// walk with it) times the row's `speed`; each told where it changes.
     #[must_use]
-    pub fn modded(mut self, row: &crate::data::BossMod) -> Self {
+    pub fn modded(mut self, row: &crate::data::BossMod, tier: &crate::data::MobTier) -> Self {
         for tag in &row.tags {
             if !self.tags.iter().any(|held| held.eq_ignore_ascii_case(tag)) {
                 self.tags.push(tag.clone());
             }
         }
-        if row.health != 1.0 {
-            self.max_health = (self.max_health * row.health).round();
+        if row.health_add != 0.0 {
+            let was = self.max_health;
+            self.max_health = (was + tier.health * row.health_add).round();
             let most = self.max_health as f32;
             self.stats = self.stats.with_stat(crate::stats::MAX_HEALTH, most);
-            self.health = self.health.map(|health| health * row.health);
+            self.health = (self.health).map(|health| health * self.max_health / was.max(1.0));
         }
         if row.speed != 1.0 {
             self.ai.speed *= row.speed;
             self.ai.walk_speed *= row.speed;
         }
-        if row.damage != 1.0 {
+        if row.damage_add != 0.0 {
             let outgoing = crate::combat::OUTGOING_DAMAGE;
-            let dealt = self.stats.stat(outgoing) * row.damage;
+            let dealt = self.stats.stat(outgoing) + tier.outgoing * row.damage_add;
             self.stats = self.stats.with_stat(outgoing, dealt);
             self.told.insert(outgoing);
         }
@@ -1885,9 +1891,11 @@ pub struct MobView {
     pub ai_flags: i64,
     /// [`MobSeed::scale`].
     pub scale: f32,
-    /// The abilities its boss modification put in its slots past its prefab's, by slot
+    /// The abilities its boss modifications put in its slots past its prefab's, by slot
     /// ([`affixes`]); their ids are in `slots`.
     pub added: Vec<(u8, String)>,
+    /// Its boss modifications' entries, which its spawn carries in 0x102 f0 ([`affixes`]).
+    pub affixes: Vec<affixes::AffixEntry>,
     /// [`MobSeed::delve`].
     pub delve: Option<Box<crate::delves::births::DelveBirth>>,
     /// [`MobSeed::team`]: trvd's birth names it in 0x0C f1 where its prefab holds another.
@@ -4774,7 +4782,10 @@ pub(crate) struct Mind {
     pub(crate) boss_of: Option<crate::dungeons::KitClass>,
     /// The slots it has used ([`Mind::first_use`]).
     used: BTreeSet<u8>,
-    /// Its boss modification, what it puts on itself and when ([`affixes`]).
+    /// A kill-quest boss's adds, born a moment after its first ability's use
+    /// ([`crate::kill_quests::ADDS_AFTER`]), and when they are due once it used one.
+    pub(crate) adds: Option<(Vec<MobSeed>, Option<Instant>)>,
+    /// Its boss modifications, what they put on it and when ([`affixes`]).
     pub(crate) affix: Option<Box<affixes::Affixed>>,
 }
 
@@ -4818,9 +4829,15 @@ impl Mind {
                 .as_ref()
                 .is_some_and(|prefab| prefab.world_health),
             used: BTreeSet::new(),
+            adds: None,
             affix: None,
             view,
         }
+    }
+
+    /// Whether it used an ability yet, its engage ([`Mind::first_use`]).
+    pub(crate) fn engaged(&self) -> bool {
+        !self.used.is_empty()
     }
 
     /// The share of its `HealingState`'s regeneration its effects leave it: its HealthRegen (stat

@@ -11,9 +11,9 @@
 # uncommon and rare ores (and cinnabar, the giantlands' two ores) and small ones of the fire and ice ores apart; some
 # big nodes hold a single cell of a soul or of fire ore. No tier changes a layer from Adept (1) on: the Novice zones
 # list their own layer, `ore_commononly`. Not made (owner's decisions): the recipe ore (value 5, one cell in about 1 %
-# of the nodes, no item in the install), the somber and cinnabar nodes lying 16 to 96 blocks past their own biomes'
-# zones (about 0.3 % of the nodes), and the `ore_uber12_*_levelbanded` layers, which add nothing at levels 0 to 13 and
-# wait for a Long Shade (15) capture.
+# of the nodes; the Cursed Skylands' alone, by its file's `ore`, gems GQ19), the somber and cinnabar nodes lying 16 to
+# 96 blocks past their own biomes' zones (about 0.3 % of the nodes), and the `ore_uber12_*_levelbanded` layers, which
+# add nothing at levels 0 to 13 and wait for a Long Shade (15) capture.
 
 # How a node grows (libretrv_world::adventure::ore): `size` its cap of cells, or a geometric draw of a `mean` up to
 # it; `budget` the stamps it takes at most per cell of the cap; `band` the layers below and above its seed's that its
