@@ -386,8 +386,19 @@ pub struct WorldConfig {
     #[serde(default)]
     pub content: ContentSource,
     /// The hub entry: a `trv-world-entry/2` file cut from a redacted capture
-    /// ([`crate::world::content::CapturedEntryContent`]). Required.
-    pub entry_content: PathBuf,
+    /// ([`crate::world::content::CapturedEntryContent`]). Needed by `hub: captured`.
+    #[serde(default)]
+    pub entry_content: Option<PathBuf>,
+    /// Where the hub comes from ([`HubKind`]): `captured`, the entry of `entry_content`, or
+    /// `archive`, built by trvd from the seasonal hub kits of `dungeon_archive`. Absent, `captured`
+    /// when `entry_content` is set, else `archive` ([`WorldConfig::hub`]).
+    #[serde(default)]
+    pub hub: Option<HubKind>,
+    /// Which hub kit `hub: archive` stamps: `auto`, the default, picks the season's or the
+    /// running event's at startup (data/hub.yaml); a folder of the archive's `hub` folder
+    /// (`2020_winter`) pins it.
+    #[serde(default = "default_hub_season")]
+    pub hub_season: String,
     /// The class a new player owns and starts in: a class file stem (`knight`, `gunslinger`,...).
     /// `knight` by default.
     #[serde(default = "default_starter_class")]
@@ -581,6 +592,24 @@ pub enum PlayerDeath {
     Off,
 }
 
+/// `world.hub`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum HubKind {
+    /// The captured entry of `world.entry_content`.
+    Captured,
+    /// The hub trvd builds from the dungeon archive's hub kits
+    /// (`crate::world::content::archive_hub`).
+    Archive,
+}
+
+/// `world.hub_season`'s default: the date picks the kit.
+pub const HUB_SEASON_AUTO: &str = "auto";
+
+fn default_hub_season() -> String {
+    HUB_SEASON_AUTO.to_owned()
+}
+
 /// `world.hub_plaza`.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -605,6 +634,31 @@ pub enum MapBeyondKind {
 }
 
 impl WorldConfig {
+    /// Where the hub comes from: `hub`, else `captured` with an `entry_content` and `archive`
+    /// without.
+    #[must_use]
+    pub fn hub(&self) -> HubKind {
+        self.hub.unwrap_or(if self.entry_content.is_some() {
+            HubKind::Captured
+        } else {
+            HubKind::Archive
+        })
+    }
+
+    /// The calendar the worlds run: data/events.yaml, on or off by `calendar`, with
+    /// `live_events` and `bonuses` on beside it.
+    #[must_use]
+    pub fn calendar(&self) -> crate::world::content::Calendar {
+        crate::world::content::Calendar::new(
+            crate::world::content::CalendarData::builtin(),
+            self.calendar,
+            self.live_events.clone(),
+            (self.bonuses.iter())
+                .filter_map(|name| crate::world::content::Bonus::named(name))
+                .collect(),
+        )
+    }
+
     /// `map_beyond` and `map_seed` as the server takes them.
     #[must_use]
     pub fn beyond(&self) -> crate::world::columns::MapBeyond {
@@ -1546,8 +1600,38 @@ impl Config {
         }
         // Nothing of a captured profile reaches a player, so no listen address is refused for the
         // entry.
-        if world.entry_content.as_os_str().is_empty() {
-            issues.push("world.entry_content", "must name a trv-world-entry/2 file");
+        match (world.hub(), &world.entry_content) {
+            (HubKind::Captured, None) => issues.push(
+                "world.entry_content",
+                "must name a trv-world-entry/2 file for world.hub: captured",
+            ),
+            (_, Some(path)) if path.as_os_str().is_empty() => {
+                issues.push("world.entry_content", "must name a trv-world-entry/2 file");
+            }
+            _ => {}
+        }
+        if world.hub() == HubKind::Archive {
+            if world.dungeon_archive.is_none() {
+                issues.push(
+                    "world.dungeon_archive",
+                    "world.hub: archive builds the hub from the dungeon archive's hub kits: name \
+                     its v2.06/blueprints/poi folder, or set world.entry_content",
+                );
+            }
+            if world.map_beyond != MapBeyondKind::Generated {
+                issues.push(
+                    "world.map_beyond",
+                    "world.hub: archive needs generated: no captured ground lies past its kit",
+                );
+            }
+        }
+        let season = &world.hub_season;
+        let folder = |c: char| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_';
+        if season.is_empty() || !season.chars().all(folder) {
+            issues.push(
+                "world.hub_season",
+                format!("{season:?} is not auto or a hub kit's folder (2020_winter)"),
+            );
         }
         issues.empty_paths(&[
             (
@@ -2092,8 +2176,9 @@ world:
         assert!(config.relay.upstream_as.is_empty());
         assert_eq!(
             config.world.entry_content,
-            PathBuf::from("/var/lib/trvd/hub.world-shared.jsonl")
+            Some(PathBuf::from("/var/lib/trvd/hub.world-shared.jsonl"))
         );
+        assert_eq!(config.world.hub(), HubKind::Captured);
         assert_eq!(config.world.starter_class, "knight");
         assert!(config.admin.chat_accounts.is_empty(), "chat commands off");
         assert_eq!(config.world.spawn_templates, None);
@@ -2506,14 +2591,34 @@ admin:
     #[test]
     fn entry_content_names_file() {
         const ENTRY: &str = "/srv/trv/content/hub.world-shared.jsonl";
+        let world = parse(MINIMAL).unwrap().world;
+        assert_eq!(world.entry_content, Some(PathBuf::from(ENTRY)));
+        assert_eq!(world.hub(), HubKind::Captured);
+        // Without an entry the hub is the archive's, which needs the archive and generated ground.
+        let bare = MINIMAL.replace(&format!("  entry_content: {ENTRY}\n"), "");
+        assert_eq!(issue_keys(&bare), ["world.dungeon_archive"]);
+        let archive = format!("{bare}  dungeon_archive: /srv/poi\n");
+        let world = parse(&archive).unwrap().world;
         assert_eq!(
-            parse(MINIMAL).unwrap().world.entry_content,
-            PathBuf::from(ENTRY)
+            (world.hub(), world.hub_season.as_str()),
+            (HubKind::Archive, "auto")
         );
-        let error =
-            parse(&MINIMAL.replace(&format!("  entry_content: {ENTRY}\n"), "")).unwrap_err();
-        assert!(matches!(error, ConfigError::Parse { .. }), "{error}");
-        assert!(error.to_string().contains("entry_content"), "{error}");
+        assert_eq!(
+            issue_keys(&format!("{archive}  map_beyond: captured\n")),
+            ["world.map_beyond"]
+        );
+        assert_eq!(
+            issue_keys(&format!("{archive}  hub_season: ../winter\n")),
+            ["world.hub_season"]
+        );
+        let pinned = format!("{archive}  hub_season: 2020_winter\n");
+        assert_eq!(parse(&pinned).unwrap().world.hub_season, "2020_winter");
+        assert_eq!(
+            issue_keys(&format!("{bare}  hub: captured\n")),
+            ["world.entry_content"]
+        );
+        let both = format!("{MINIMAL}  hub: archive\n  dungeon_archive: /srv/poi\n");
+        assert_eq!(parse(&both).unwrap().world.hub(), HubKind::Archive);
         // Beyond loopback too: nothing of a captured profile reaches a player.
         for (from, to) in [
             ("as: [127.0.0.1:6560]", "as: [10.0.1.12:6560]"),

@@ -1,0 +1,174 @@
+# The hub trvd builds without a captured entry (world.hub: archive; crate::world::content::archive_hub):
+# a seasonal hub kit of the dungeon archive stamped whole, its WORLD_DATA and its world services.
+
+# The kits' folder under the archive's poi folder, a kit's base and the pieces on its sockets.
+folder: hub
+base: hub_base
+pieces: [hub_a_clubhouse, hub_b_elysiastatue, hub_c_character, hub_d_events, hub_e_spawn,
+         hub_f_delves, hub_g_dragon, hub_h_entrance, hub_i_crafters]
+
+# The kit of each season of data/events.yaml, and the row of data/hub_ground.yaml behind it.
+seasons:
+  winter: {kit: 2020_winter, ground: winter}
+  spring: {kit: 2020_spring, ground: default}
+  summer: {kit: 2020_summer, ground: default}
+  fall: {kit: 2020_autumn, ground: default}
+
+# The kit while one of these live events of data/events.yaml is on, in place of its season's.
+events:
+  shadowseve: {kit: 2020_autumn_shadowseve, season: fall}
+  snowfest: {kit: 2020_winter_snowfest, season: winter}
+  bunfest: {kit: 2020_spring_bunfest, season: spring}
+  sunfest: {kit: 2020_summer_sunfest, season: summer}
+
+# A dated piece, `<piece>_<word><year>` or `<piece>_<word>_<year>`, takes its piece's place while
+# the yearly event of data/events.yaml whose key is the word runs, the latest year the kit holds.
+# Here the words of events whose key is not their pieces' word.
+words:
+  renewus: january
+
+# Markers of the kits the official hub leaves out.
+left_out: [npc/hub/qubesly_scriptable_04, npc/boulder_lazul, npc/merchant_pvp]
+
+# Its WORLD_DATA: the world definition and the scenario (crate::protocol::WorldDefinition).
+world:
+  name: $Hub
+  scenario_name: hub
+  scenario: Hub
+  display: $Hub
+  mode: 10
+  hex_size: [150, 150]
+  jitter_factor: 1.0
+  noise_scale: [300, 300]
+  ring_random: true
+  spawn: [63, -1, 64]
+  services: [[respawn_controller, respawn_hub], [invasion, invasion_hub], [progression, progression]]
+  f13: false
+
+# Its zones by kit, in the client's order: the Sea of Regret's ring, the fixed zone under the hub,
+# the hub's square and the land around it. A rule is [placement, a, b]. The layer "{fixed}" is the
+# kit's own: biome/gen/fixedhub_<kit>, its dated pieces' suffix after it
+# (fixedhub_2020_autumn_november2024).
+zones:
+  2020_winter: &winter
+    - &sea {name: $Objective_SeaofRegret, biome: biome/endoftheworld, rule: [ring, 6, 6],
+            lighting: prefabs/zonelighting/forest, music: Set_State_mus_biome_05, colour: 0x3b89a200,
+            sprite: 4, effects: prefabs/zonefx/rain, key: adventure/seaofregret,
+            layers: [biome/homeworld/gen/unmodifiable], loot: [LootTable_Biome_Highlands],
+            unknown: [2, 0.0]}
+    - &under {name: $Objective_SeaofRegret, biome: biome/endoftheworld, rule: [fixed, -10, 0],
+              lighting: prefabs/zonelighting/forest, music: Set_State_mus_biome_05,
+              colour: 0x3b89a200, sprite: 4, tags: [hub], key: hub/verynormalzone,
+              dungeon_list: biome/gen/target_default, layers: [biome/homeworld/gen/unmodifiable],
+              loot: [LootTable_Biome_Highlands], unknown: [2, 0.0],
+              player_effects: [[[effects/welcome_back_spawnprefab_delay], true]]}
+    - {name: $Objective_HubSquare, biome: biome/hub/winterhub_center, rule: [fixed, 0, 0],
+       lighting: prefabs/zonelighting/frost, music: Set_State_mus_biome_01, colour: 0xdae8f0ff,
+       sprite: 10, on_map: true, effects: prefabs/zonefx/snow, tags: [hub],
+       key: hub/2020_winter_center,
+       layers: ["{fixed}", biome/gen/cornerstones05, biome/gen/highlands_newbie_spawns,
+                biome/gen/tundra01],
+       unknown: [1, 0.0], player_effects: [[[effects/welcome_back_spawnprefab_delay], true]]}
+    - {name: $Objective_FrozenWastes, biome: biome/hub/winterhub, rule: [weighted, 100, 0],
+       lighting: prefabs/zonelighting/frost, music: Set_State_mus_biome_03, colour: 0xdae8f0ff,
+       sprite: 24, on_map: true, effects: prefabs/zonefx/snow, tags: [hub], key: hub/winter,
+       layers: [biome/gen/cornerstones05, biome/gen/tundra01],
+       unknown: [1, 0.0], player_effects: [[[effects/welcome_back_spawnprefab_delay], true]]}
+  2020_winter_snowfest: *winter
+  2020_autumn:
+    - *sea
+    - *under
+    - {name: $Objective_HubSquare, biome: biome/hub/autumnhub_center, rule: [fixed, 0, 0],
+       lighting: prefabs/zonelighting/desert, music: Set_State_mus_biome_01, colour: 0x49ad12ff,
+       sprite: 10, on_map: true, tags: [hub], key: hub/2020_autumn_center,
+       layers: ["{fixed}", biome/gen/cornerstones05, biome/gen/highlands_newbie_spawns,
+                biome/gen/peacefulhills_falltrees],
+       unknown: [1, 0.0], player_effects: [[[effects/welcome_back_spawnprefab_delay], true]]}
+    - {name: $Objective_AutumnFields, biome: biome/hub/autumnhub, rule: [weighted, 100, 0],
+       lighting: prefabs/zonelighting/desert, music: Set_State_mus_biome_01, colour: 0x49ad12ff,
+       sprite: 25, on_map: true, tags: [hub], key: hub/autumn,
+       layers: [biome/gen/peacefulhills_falltrees, biome/gen/cornerstones05,
+                biome/gen/highlands_newbie_spawns],
+       unknown: [1, 0.0], player_effects: [[[effects/welcome_back_spawnprefab_delay], true]]}
+  2020_autumn_shadowseve:
+    - *sea
+    - *under
+    - {name: $Objective_HubSquare, biome: biome/hub/shadowsevehub_center, rule: [fixed, 0, 0],
+       lighting: prefabs/zonelighting/shadowseve, music: Set_State_mus_biome_HUB_HALLOWEEN,
+       colour: 0x49ad12ff, sprite: 10, on_map: true, tags: [hub],
+       key: hub/2020_autumn_shadowseve_center,
+       layers: ["{fixed}", biome/gen/cornerstones05, biome/gen/highlands_newbie_spawns,
+                biome/gen/highlands_undead],
+       unknown: [1, 0.0], player_effects: [[[effects/welcome_back_spawnprefab_delay], true]]}
+    - {name: $Objective_Event_ShadowsEve, biome: biome/hub/shadowsevehub, rule: [weighted, 100, 0],
+       lighting: prefabs/zonelighting/shadowseve, music: Set_State_mus_biome_HUB_HALLOWEEN,
+       colour: 0x49ad12ff, sprite: 25, on_map: true, tags: [hub], key: hub/shadowseve,
+       layers: [biome/gen/cornerstones05, biome/gen/highlands_newbie_spawns,
+                biome/gen/highlands_undead],
+       unknown: [1, 0.0], player_effects: [[[effects/welcome_back_spawnprefab_delay], true]]}
+  2020_spring: &spring
+    - *sea
+    - *under
+    - {name: $Objective_HubSquare, biome: biome/hub/springhub_center, rule: [fixed, 0, 0],
+       lighting: prefabs/zonelighting/hub_spring, music: Set_State_mus_biome_01,
+       colour: 0x49ad12ff, sprite: 10, on_map: true, tags: [hub], key: hub/2020_spring_center,
+       layers: ["{fixed}", biome/gen/cornerstones05, biome/gen/highlands_newbie_spawns],
+       unknown: [1, 0.0], player_effects: [[[effects/welcome_back_spawnprefab_delay], true]]}
+    - {name: $Objective_SpringFields, biome: biome/hub/springhub, rule: [weighted, 100, 0],
+       lighting: prefabs/zonelighting/hub_spring, music: Set_State_mus_biome_01,
+       colour: 0x49ad12ff, sprite: 25, on_map: true, tags: [hub], key: hub/spring,
+       layers: [biome/gen/cornerstones05, biome/gen/highlands_newbie_spawns],
+       unknown: [1, 0.0], player_effects: [[[effects/welcome_back_spawnprefab_delay], true]]}
+  2020_spring_bunfest: *spring
+  2020_summer: &summer
+    - *sea
+    - *under
+    - {name: $Objective_HubSquare, biome: biome/hub/summerhub_center, rule: [fixed, 0, 0],
+       lighting: prefabs/zonelighting/peaceful, music: Set_State_mus_biome_01,
+       colour: 0x49ad12ff, sprite: 10, on_map: true, tags: [hub], key: hub/2020_summer_center,
+       layers: ["{fixed}", biome/gen/cornerstones05, biome/gen/highlands_newbie_spawns],
+       unknown: [1, 0.0], player_effects: [[[effects/welcome_back_spawnprefab_delay], true]]}
+    - {name: $Objective_SummerSeas, biome: biome/hub/summerhub, rule: [weighted, 100, 0],
+       lighting: prefabs/zonelighting/peaceful, music: Set_State_mus_biome_01,
+       colour: 0x49ad12ff, sprite: 25, on_map: true, tags: [hub], key: hub/summer,
+       layers: [biome/gen/cornerstones05, biome/gen/highlands_newbie_spawns],
+       unknown: [1, 0.0], player_effects: [[[effects/welcome_back_spawnprefab_delay], true]]}
+  2020_summer_sunfest: *summer
+
+# Its world services, in the order the entry sends them. Each entity holds its own 0x0 (f2 2; f0
+# the scenario's service path for a row of `path`, the install file's stem for a component made
+# from one, else empty), then its components. A component's body is the schema's defaults (no
+# field set) unless `body` names trvd's builder or an install file. A row of `off` names what is
+# off while its body holds nothing.
+services:
+  - {id: 9, name: towerleaderboard, components: [{wire: 0x32}]}
+  - {id: 35, name: gmworldinventory, components: [{wire: 0x822}, {wire: 0x34C}]}
+  - {id: 18, name: CommunityLeaderboardService, components: [{wire: 0x804}],
+     off: the community leaderboards}
+  - {id: 1, name: scheduledeventservice, components: [{wire: 0x2FA}], off: the Welcome screen's events}
+  - {id: 10, name: auctionservice, components: [{wire: 0x292}]}
+  - {id: 19, name: TitleService, components: [{wire: 0x80C}], off: title wearing}
+  - {id: 2, kind: 0x22}
+  - {id: 11, name: LinkedPortalService, components: [{wire: 0x29C}]}
+  - {id: 20, name: PersonalObjectiveService, components: [{wire: 0x23C}]}
+  - {id: 12, name: worldhealthservice, components: [{wire: 0x2CE}]}
+  - {id: 21, name: BadgeService, components: [{wire: 0x254}]}
+  - {id: 4, name: worldpermissions, components: [{wire: 0xE4, body: world_permissions}]}
+  - {id: 13, name: leaderboardcontest, components: [{wire: 0x2E6}]}
+  - {id: 39, name: MTXMetadataService, components: [{wire: 0x2CC}]}
+  - {id: 22, name: worldmapdungeon, components: [{wire: 0x264, body: dungeon_map}]}
+  - {id: 5, name: portalservice, components: [{wire: 0xAC, body: portals}]}
+  - {id: 31, name: FishingService, components: [{wire: 0x7F4}]}
+  - {id: 14, name: autobuildservice, components: [{wire: 0x32A}]}
+  - {id: 40, name: respawn_controller, path: respawn_hub,
+     components: [{wire: 0x18E, body: {respawn: {rule: 2, at: [63, -1, 64]}}}]}
+  - {id: 6, name: worldquestservice, components: [{wire: 0xC6}]}
+  - {id: 15, name: gardeningservice, components: [{wire: 0x39E, body: {garden: {cap: 500}}}]}
+  - {id: 41, name: invasion, path: invasion_hub, components: [{wire: 0x18A}]}
+  - {id: 7, name: DailyLootBonusService, components: [{wire: 0x228}]}
+  - {id: 16, name: ItemRestrictionService, components: [{wire: 0x3C2}], off: carry limits}
+  - {id: 42, name: progression, path: progression}
+  - {id: 8, name: challengeservice, components: [{wire: 0x24E, body: challenge}]}
+  - {id: 34, name: customheadservice,
+     components: [{wire: 0xE0, body: {install: prefabs/custom_heads_service.binfab}}]}
+  - {id: 17, name: AtlasPortalService, components: [{wire: 0x7E6, body: atlas}]}

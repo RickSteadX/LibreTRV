@@ -1928,6 +1928,72 @@ impl ColumnSet {
         })
     }
 
+    /// The columns of a whole hub stamped from a hub kit ([`crate::hub_plaza::PlazaStamp::assembled`])
+    /// with no captured column under it. Each map column `stamp` covers is generated level at its
+    /// ground, `surface` (grass without it) over the default layers, and then stamped. A
+    /// [`Generator`] of `settings` behind them meets their edge.
+    pub fn archive_hub(
+        stamp: &crate::hub_plaza::PlazaStamp,
+        surface: Option<Cell>,
+        settings: GenSettings,
+    ) -> Result<Self, WorldError> {
+        let ground = stamp.ground();
+        let mut recipe = crate::worldgen::Recipe::DEFAULT;
+        if let Some(surface) = surface {
+            recipe.depths[0] = surface;
+        }
+        let blank = ShellTemplate::blank();
+        let origins = stamp.origins();
+        let mut columns: HashMap<[i32; 2], Arc<ColumnData>> = HashMap::new();
+        for &origin in &origins {
+            check_origin(origin)?;
+            // Heights of the column: the conversion is exact.
+            let mut column = ColumnData::generated(origin, &blank, None, |_, y, _| {
+                recipe.cell(ground, y as i32)
+            })?;
+            column.stamp_plaza(stamp);
+            columns.insert(origin, Arc::new(column));
+        }
+        let generator = Generator::new(settings, &columns, Some(ground))?;
+        let edges = generator.seam().edges();
+        let span = |axis: usize| {
+            let values = origins.iter().map(|origin| i64::from(origin[axis]));
+            let (low, high) = (values.clone().min(), values.max());
+            low.zip(high).map_or(0, |(low, high)| {
+                usize::try_from((high - low) / i64::from(COLUMN_EDGE) + 1).unwrap_or(0)
+            })
+        };
+        let [sx, sz] = provisional::HUB_SPAWN_COLUMN;
+        let summary = PlazaSummary {
+            around_spawn: origins.contains(&column_origin(sx, sz)),
+            plaza_columns: columns.len(),
+            box_columns: [span(0), span(1)],
+            edge_cells: edges.len(),
+            edge_ground: edges.iter().filter(|edge| edge.ground.is_some()).count(),
+            ground: generator.ground(),
+            ground_from_edge: generator.ground_from_edge(),
+            seam: [ground, ground],
+            recipe_sources: generator.recipe().sources,
+            stamped: columns.len(),
+            stamp_generated: columns.len(),
+            row: generator.row().name.as_str(),
+            lots: generator.plots().len(),
+            ..PlazaSummary::default()
+        };
+        let template = generator.template().clone();
+        Ok(Self {
+            columns,
+            entry: origins,
+            beyond: Beyond::Generated(Arc::new(generator)),
+            template,
+            flat: FlatSummary {
+                top: Some(ground),
+                ..FlatSummary::default()
+            },
+            plaza: Some(Box::new(summary)),
+        })
+    }
+
     /// The columns of an adventure world: none of its own, every origin its `ground`'s
     /// ([`AdventureGround`]), and the origins `entry` the entry sends ([`ColumnSet::entry_origins`]).
     pub fn adventure(

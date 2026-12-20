@@ -317,6 +317,46 @@ impl CapturedEntryContent {
         Ok(content)
     }
 
+    /// A shared entry trvd made itself (`super::archive_hub`): `phases` with their fields to fill
+    /// in, the own line at `own_line` of the player-loaded phase for `own_entity`, and the other
+    /// entities it names. It is checked as a file's is.
+    pub(super) fn built(
+        phases: [Vec<Captured>; 3],
+        own_line: usize,
+        own_entity: u64,
+        entities: impl IntoIterator<Item = u64>,
+    ) -> Result<Self, String> {
+        let bytes = (phases.iter().flatten())
+            .map(|captured| {
+                captured
+                    .message
+                    .encode()
+                    .map_or(0, |bytes| bytes.len() as u64)
+            })
+            .sum();
+        let summary = CapturedSummary {
+            map_data: phases[MAP_DATA].len(),
+            world_data: phases[WORLD_DATA].len(),
+            player_loaded: phases[PLAYER_LOADED].len(),
+            bytes,
+            complete: true,
+            own_entity_built: true,
+            ..CapturedSummary::default()
+        };
+        let mut entities: HashSet<u64> = entities.into_iter().collect();
+        entities.insert(own_entity);
+        let content = Self {
+            phases,
+            own_line: Some(own_line),
+            own_entity,
+            entities,
+            fields: 0,
+            summary,
+        };
+        content.check(true)?;
+        Ok(content)
+    }
+
     /// Adds one message record of a `/2` file (`shared`) or a `/1` file.
     fn add(&mut self, record: MessageLine, shared: bool) -> Result<(), String> {
         let phase = match record.phase.as_str() {

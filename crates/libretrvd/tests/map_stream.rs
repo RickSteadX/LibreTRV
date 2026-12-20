@@ -661,3 +661,100 @@ async fn walk_east_gets_generated_ground() {
     walker.close().await;
     follower.close().await;
 }
+
+/// The archive hub (`TRV_DUNGEON_ARCHIVE`): trvd builds its entry and stamps the winter kit whole
+/// on generated ground. A player entering it is sent the kit's columns, the spawn's first, the
+/// hub's definition and its services, and stands on the kit's floor.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_archive_hub_serves_its_kit() {
+    use libretrv_world::hub_plaza::{HUB_KIT_ORIGIN, hub_origins};
+    use libretrvd::world::content::{HubData, PlayerBuilder, archive_hub_entry};
+    let Some(archive) = std::env::var_os("TRV_DUNGEON_ARCHIVE") else {
+        return;
+    };
+    let data = HubData::builtin();
+    let kit = data.pinned("2020_winter");
+    let folder = std::path::Path::new(&archive)
+        .join(&data.folder)
+        .join(&kit.folder);
+    let limits = libretrv_content::dungeon::KitLimits::DEFAULT;
+    let read = libretrv_content::dungeon::load_named(&folder, &kit.pieces, &limits).unwrap();
+    let origins = hub_origins(&read, HUB_KIT_ORIGIN).unwrap();
+    let (content, _) = archive_hub_entry(data, &kit, &origins, None).unwrap();
+    let players = Arc::new(PlayerBuilder::synthetic());
+    let entry = libretrvd::HubEntry::new(&content, players, None).unwrap();
+    let plaza = libretrvd::world::columns::HubPlaza {
+        kit: Arc::new(read),
+        known: Arc::default(),
+        archive: Some(libretrv_world::hub_ground::HubGround::named(&kit.ground)),
+    };
+    let harness = Harness::start_with(Options {
+        content: Some(Arc::new(entry)),
+        hub_plaza: Some(plaza),
+        map_stream: Some(MapStreamSettings { radius: 64 }),
+        ..Options::default()
+    })
+    .await;
+    assert_eq!(harness.server().worlds()[0].spawn, [63, 85, 64]);
+
+    let glyph = 900_000_000_000_411;
+    harness.allow_and_skip(glyph, "Visitor").await;
+    let session = as_login(&harness, glyph, "visitor@example.invalid")
+        .await
+        .ok()
+        .unwrap();
+    let addr = std::net::SocketAddr::from(([127, 0, 0, 1], session.assignment.port));
+    let world = world_login_flow(addr, glyph, "visitor@example.invalid", session.resp1, 47)
+        .await
+        .ok()
+        .unwrap();
+    let mut mapdata = mapdata_flow(addr, glyph, 47, world.login_finished)
+        .await
+        .ok()
+        .unwrap();
+    let mut conn = world.conn;
+    conn.send(&RawMessage::empty(wire::WorldReady::TYPE_ID))
+        .await;
+    let world_data = conn.expect(wire::WorldData::TYPE_ID).await;
+    let definition = libretrvd::reading::parse_world_data(&world_data).expect("a definition");
+    assert_eq!(
+        (definition.name.as_str(), definition.scenario.mode),
+        ("$Hub", 10)
+    );
+    let wanted = data.zones["2020_winter"]
+        .iter()
+        .map(|zone| zone.key.as_str());
+    let keys = definition
+        .scenario
+        .zones
+        .iter()
+        .map(|zone| zone.key.as_str());
+    assert!(keys.eq(wanted));
+
+    // Every column of the manifest, the spawn's first, each with its cells.
+    let mut sent = Vec::new();
+    while sent.len() < origins.len() {
+        let message = mapdata.next().await;
+        if message.type_id == wire::WorldMapData::TYPE_ID {
+            let column = wire::WorldMapData::from_raw(&message).unwrap();
+            assert!(!column.column.is_empty(), "a column without its cells");
+            sent.push([column.x.unwrap_or(0), column.z.unwrap_or(0)]);
+        }
+    }
+    assert_eq!(sent[0], [48, 64]);
+    sent.sort_unstable();
+    assert_eq!(sent, origins);
+
+    // The services, then the own line.
+    let mut services = 0;
+    loop {
+        let message = conn.next().await;
+        match message.type_id {
+            wire::WorldServiceState::TYPE_ID => services += 1,
+            wire::WorldLocalPlayerLoaded::TYPE_ID => break,
+            _ => {}
+        }
+    }
+    assert_eq!(services, data.services.len());
+    drop(session);
+}

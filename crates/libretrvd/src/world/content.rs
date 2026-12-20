@@ -1,6 +1,7 @@
 //! What the server sends while a player enters a world, and what trvd builds for the world
 //! besides: the hub entry, the players, the mobs and the store's class page.
 
+mod archive_hub;
 mod atlas;
 mod built;
 mod calendar;
@@ -26,6 +27,7 @@ use std::fmt;
 use libretrv_codec::generated::exe_103_457 as wire;
 use libretrv_store::{WorldKind, mask_glyph_id};
 
+pub use self::archive_hub::{HubData, HubKit, SPAWNS_OFF, entry_content as archive_hub_entry};
 pub use self::atlas::{
     ATLAS_SERVICE, HUB_ITEM, HUB_ITEM_ID, HUB_NODE, LOBBY_ITEM_ID, LOBBY_LEVEL, SKY_ITEM_ID,
     TIER_ITEM, adventure2_item, atlas_body, atlas_item_ids, item_tier, node_key, tier_item_id,

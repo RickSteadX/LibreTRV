@@ -524,14 +524,26 @@ fn loads_captured_entry_content() {
     let content = content_dir.join("entry.world-shared.jsonl");
     write_entry_content(&content, true, true);
 
-    // The key is required: no player enters without a hub entry.
+    // Without the key the hub is the archive's, which needs the archive.
     let without = fixture.config_text().replace(
         &format!("  entry_content: {}\n", fixture.entry.display()),
         "",
     );
     let error = Config::parse(&without, "fixture.yaml").unwrap_err();
-    assert!(matches!(error, ConfigError::Parse { .. }), "{error}");
-    assert!(error.to_string().contains("entry_content"), "{error}");
+    let keys: Vec<&str> = error
+        .issues()
+        .iter()
+        .map(|issue| issue.key.as_str())
+        .collect();
+    assert_eq!(keys, ["world.dungeon_archive"], "{error}");
+    let captured = without.replace("world:\n", "world:\n  hub: captured\n");
+    let error = Config::parse(&captured, "fixture.yaml").unwrap_err();
+    let keys: Vec<&str> = error
+        .issues()
+        .iter()
+        .map(|issue| issue.key.as_str())
+        .collect();
+    assert_eq!(keys, ["world.entry_content"], "{error}");
 
     let config = Config::parse(&fixture.config_text_with(&content), "fixture.yaml").unwrap();
     let prepared = startup::prepare(&config).unwrap();
@@ -608,6 +620,52 @@ fn loads_captured_entry_content() {
     assert_eq!(code, Some(1), "{stdout}");
     assert!(stdout.contains("error: world.entry_content: "), "{stdout}");
     assert!(stdout.ends_with("result: 1 problem\n"), "{stdout}");
+}
+
+/// Without `world.entry_content` the hub is the archive's kit (`TRV_DUNGEON_ARCHIVE`) and an
+/// entry trvd builds, at startup and in `check-config`.
+#[test]
+fn builds_the_archive_hub_without_an_entry() {
+    let Some(archive) = std::env::var_os("TRV_DUNGEON_ARCHIVE") else {
+        return;
+    };
+    let fixture = Fixture::new();
+    let text = fixture
+        .config_text()
+        .replace(
+            &format!("  entry_content: {}\n", fixture.entry.display()),
+            "",
+        )
+        .replace(
+            "world:\n",
+            &format!(
+                "world:\n  dungeon_archive: {}\n  hub_season: 2020_winter\n",
+                Path::new(&archive).display()
+            ),
+        );
+    let config = Config::parse(&text, "fixture.yaml").unwrap();
+    let prepared = startup::prepare(&config).unwrap();
+    let summary = prepared.entry_content.summary();
+    assert_eq!((summary.map_data, summary.world_data), (65, 2), "{summary}");
+    let plaza = prepared.hub_plaza.as_ref().expect("the hub kit");
+    assert_eq!(plaza.kit.pieces.len(), 10);
+    assert!(plaza.archive.is_some());
+
+    let path = fixture.dir.path().join("archive.yaml");
+    std::fs::write(&path, &text).unwrap();
+    let (code, stdout) = check_config(&path);
+    only_the_builder_problem(code, &stdout);
+    assert!(
+        stdout.contains("the hub: world.dungeon_archive's kit 2020_winter"),
+        "{stdout}"
+    );
+    assert!(stdout.contains("237 markers, its floor at 84"), "{stdout}");
+    assert!(
+        stdout.contains("the hub's entry, built by trvd"),
+        "{stdout}"
+    );
+    assert!(stdout.contains("warning: world.hub: archive: "), "{stdout}");
+    assert!(stdout.contains("title wearing"), "{stdout}");
 }
 
 #[test]

@@ -85,7 +85,7 @@ pub const SKY_SCENARIO: &str = "skyrealm";
 const SKY_SCENARIO_NAME: &str = "SkyRealm";
 
 /// The Sky Realm's scenario f1: the global loot tables (the same five as the hub's).
-const GLOBAL_LOOT_TABLES: [&str; 5] = [
+pub const GLOBAL_LOOT_TABLES: [&str; 5] = [
     "LootTable_GlobalDrops",
     "LootTable_Cubits",
     "LootTable_NPCType",

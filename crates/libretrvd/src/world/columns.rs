@@ -13,6 +13,7 @@ use libretrv_codec::typed::Message;
 use libretrv_codec::{ParseLimits, RawMessage};
 use libretrv_content::kiwi::{self, Cell, KiwiColumn};
 use libretrv_world::adventure::decorations::Decorations;
+use libretrv_world::hub_ground::HubGround;
 use libretrv_world::hub_plaza::PlazaStamp;
 use libretrv_world::{
     BlockCatalog, COLUMN_EDGE, ColumnData, ColumnOverride, ColumnSet, ColumnTerrain, EncodedColumn,
@@ -124,7 +125,7 @@ pub enum ColumnsError {
     /// The entry content sends no map columns.
     #[error(
         "the world entry sends no map columns; map streaming needs a captured entry \
-         (world.entry_content) with map data"
+         (world.entry_content) with map data, or the archive hub (world.hub: archive)"
     )]
     NoColumns,
     /// A column does not decode.
@@ -1068,6 +1069,31 @@ impl HubModel {
         })
     }
 
+    /// The model of the whole hub `stamp` stamped with no captured column, its ground the row
+    /// `ground`'s, generated with `settings` behind it (`ColumnSet::archive_hub`).
+    pub(crate) fn from_archive(
+        stamp: &PlazaStamp,
+        ground: &HubGround,
+        settings: GenSettings,
+    ) -> Result<Self, ColumnsError> {
+        let set = ColumnSet::archive_hub(stamp, ground.surface_cell(), settings)
+            .map_err(|error| ColumnsError::Terrain(error.to_string()))?;
+        let flat = set.flat();
+        let plaza = set.plaza().copied().unwrap_or_default();
+        let summary = ColumnsSummary {
+            entry_columns: set.entry_origins().len(),
+            flat_top: flat.top,
+            plaza: Some(plaza),
+            ..ColumnsSummary::default()
+        };
+        Ok(Self {
+            set,
+            block_entities: BlockEntities::new(),
+            summary,
+            protection: ProtectionSummary::default(),
+        })
+    }
+
     /// The model with its generated ground growing its row's decorations of `decorations`, the
     /// install's blueprints (`ColumnSet::with_hub_decorations`); as before without them.
     #[must_use]
@@ -1194,26 +1220,42 @@ const WATER_KIND: u16 = 19;
 
 /// The hub's plaza blueprint as startup reads it from the dungeon archive
 /// (`crate::startup::load_hub_plaza`, `libretrv_world::hub_plaza`): the one-piece kit and the
-/// prefabs of its markers the install holds, in small letters.
+/// prefabs of its markers the install holds, in small letters. Or the whole hub's kit
+/// (`world.hub: archive`, `crate::startup::load_archive_hub`).
 #[derive(Clone)]
 pub struct HubPlaza {
-    /// The kit, rooted at the blueprint's origin.
+    /// The kit, rooted at the blueprint's origin, or the hub kit rooted at its base.
     pub kit: Arc<libretrv_content::dungeon::Kit>,
-    /// The prefabs of its markers the install holds.
+    /// The prefabs of its markers the install holds, but those the hub leaves out.
     pub known: Arc<HashSet<String>>,
+    /// For the whole hub's kit, the row of data/hub_ground.yaml behind it.
+    pub archive: Option<&'static HubGround>,
 }
 
 impl HubPlaza {
-    /// Its stamp at [`libretrv_world::hub_plaza::HUB_PLAZA_ORIGIN`], its cells read from the
-    /// archive; `None`, with a warning, when they do not read, and the plaza is the captured one.
+    /// Its stamp, its cells read from the archive: the plaza's at
+    /// [`libretrv_world::hub_plaza::HUB_PLAZA_ORIGIN`], the whole hub's with its base's plug at
+    /// [`libretrv_world::hub_plaza::HUB_KIT_ORIGIN`]. `None`, with a warning, when they do not
+    /// read: the plaza is then the captured one, and the archive hub has no map.
     #[must_use]
     pub fn stamp(&self) -> Option<PlazaStamp> {
+        use libretrv_world::hub_plaza::{HUB_KIT_ORIGIN, HUB_PLAZA_ORIGIN};
         let source = libretrv_world::dungeons::FilePieces::new(
             libretrv_content::dungeon::KitLimits::DEFAULT,
         );
-        let origin = libretrv_world::hub_plaza::HUB_PLAZA_ORIGIN;
-        match PlazaStamp::new(Arc::clone(&self.kit), &source, origin) {
+        let kit = Arc::clone(&self.kit);
+        let stamp = match self.archive {
+            Some(_) => {
+                PlazaStamp::assembled(kit, &source, HUB_KIT_ORIGIN, provisional::HUB_SPAWN_COLUMN)
+            }
+            None => PlazaStamp::new(kit, &source, HUB_PLAZA_ORIGIN),
+        };
+        match stamp {
             Ok(stamp) => Some(stamp),
+            Err(error) if self.archive.is_some() => {
+                warn!(%error, "the hub kit does not stamp: the hub has no map");
+                None
+            }
             Err(error) => {
                 warn!(%error, "the hub's plaza blueprint does not stamp: the hub's plaza is the captured one");
                 None

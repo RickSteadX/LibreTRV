@@ -1079,6 +1079,54 @@ pub fn load_rooted(folder: &Path, root: &str, limits: &KitLimits) -> Result<Kit,
     })
 }
 
+/// Reads the blueprints `names` of `folder` (each without `.blueprint`, case ignored) as one
+/// dungeon kit, its pieces in the order named, each of one use. The first is the root and must
+/// hold plug 0. Unlike [`load_rooted`], no other blueprint of the folder competes.
+pub fn load_named(folder: &Path, names: &[String], limits: &KitLimits) -> Result<Kit, KitError> {
+    if names.len() > limits.max_pieces {
+        return Err(KitError::TooLarge {
+            what: "piece files",
+            size: names.len() as u64,
+            limit: limits.max_pieces as u64,
+        });
+    }
+    let files = files_in(folder)?;
+    let mut pieces = Vec::with_capacity(names.len());
+    for name in names {
+        let name = name.to_ascii_lowercase();
+        let Some(path) = files.get(&format!("{name}.blueprint")) else {
+            return Err(KitError::Io {
+                path: folder.join(format!("{name}.blueprint")),
+                source: std::io::Error::from(std::io::ErrorKind::NotFound),
+            });
+        };
+        let blueprint = read_blueprint(path, &name, limits)?;
+        pieces.push(KitPiece {
+            shape: Arc::new(piece_shape(&name, path, &blueprint)?),
+            quantity: 1,
+            weight: 1.0,
+        });
+    }
+    if pieces
+        .first()
+        .is_none_or(|root| root.shape.plug.number != 0)
+    {
+        return Err(KitError::NoRoot);
+    }
+    Ok(Kit {
+        name: folder
+            .file_name()
+            .map(|name| name.to_string_lossy().to_ascii_lowercase())
+            .unwrap_or_default(),
+        kind: KitKind::Dungeon,
+        pieces,
+        bounds: None,
+        skipped: Vec::new(),
+        folder: String::new(),
+        captured: false,
+    })
+}
+
 /// Reads a piece's cells again from its file (the kit keeps shapes only).
 pub fn load_piece_cells(shape: &PieceShape, limits: &KitLimits) -> Result<PieceCells, KitError> {
     let blueprint = read_blueprint(&shape.path, &shape.name, limits)?;

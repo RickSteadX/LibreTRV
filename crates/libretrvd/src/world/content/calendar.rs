@@ -919,7 +919,7 @@ impl Calendar {
     }
 
     /// The season on at `now`: its name and window.
-    fn season(&self, now: i64) -> Option<(String, i64, i64)> {
+    pub(crate) fn season(&self, now: i64) -> Option<(String, i64, i64)> {
         let year = year_of(now);
         let mut starts: Vec<(i64, &SeasonRow)> = (year - 1..=year)
             .flat_map(|year| self.season_starts(year))

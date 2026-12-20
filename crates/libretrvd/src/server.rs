@@ -230,7 +230,7 @@ pub enum StartError {
     /// No hub entry was given to the builder ([`ServerBuilder::hub_entry`]).
     #[error(
         "no hub entry configured: trvd builds its players into the shared entry of \
-         world.entry_content"
+         world.entry_content or of the archive hub (world.hub: archive)"
     )]
     NoHubEntry,
     /// A builder setting is unusable.
@@ -602,14 +602,7 @@ impl ServerBuilder {
         builder = builder.world_idle_stop(
             (config.world.idle_stop > 0).then(|| Duration::from_secs(config.world.idle_stop * 60)),
         );
-        builder.calendar = Arc::new(crate::world::content::Calendar::new(
-            crate::world::content::CalendarData::builtin(),
-            config.world.calendar,
-            config.world.live_events.clone(),
-            (config.world.bonuses.iter())
-                .filter_map(|name| crate::world::content::Bonus::named(name))
-                .collect(),
-        ));
+        builder.calendar = Arc::new(config.world.calendar());
         builder.map_deflate = config.world.map_deflate;
         builder.build_profile = build_profile;
         builder.telemetry = config.telemetry_settings();
@@ -1289,7 +1282,9 @@ impl ServerBuilder {
         let plots = entry.plots().to_vec();
         let mut hub_protection = None;
         let mut plaza_stamp: Option<libretrv_world::hub_plaza::PlazaStamp> = None;
-        let map = if messages.is_empty() && self.map_stream.is_none() {
+        // The archive hub's ground is its kit's stamp, with no captured column under it.
+        let archive = self.hub_plaza.as_ref().and_then(|plaza| plaza.archive);
+        let map = if messages.is_empty() && self.map_stream.is_none() && archive.is_none() {
             None
         } else {
             let captured = self.map_columns.clone();
@@ -1300,15 +1295,27 @@ impl ServerBuilder {
             let decorations = self.decorations.clone();
             let model = tokio::task::spawn_blocking(move || {
                 let mut stamp = None;
-                let mut model = match beyond {
-                    MapBeyond::Captured => {
+                let mut model = match (beyond, archive) {
+                    (beyond, Some(ground)) => {
+                        let settings = match beyond {
+                            MapBeyond::Generated(settings) => settings,
+                            MapBeyond::Captured => libretrv_world::GenSettings::default(),
+                        };
+                        stamp = plaza.as_ref().and_then(HubPlaza::stamp);
+                        let Some(kit) = &stamp else {
+                            return Err(ColumnsError::Terrain("the hub kit does not stamp".into()));
+                        };
+                        HubModel::from_archive(kit, ground, settings)?
+                            .with_hub_decorations(decorations.as_deref())
+                    }
+                    (MapBeyond::Captured, None) => {
                         let mut model = HubModel::from_entry(&messages)?;
                         if let Some(captured) = &captured {
                             model.add_captured(captured);
                         }
                         model
                     }
-                    MapBeyond::Generated(settings) => {
+                    (MapBeyond::Generated(settings), None) => {
                         stamp = plaza.as_ref().and_then(HubPlaza::stamp);
                         HubModel::with_plaza(
                             &messages,
@@ -1355,7 +1362,15 @@ impl ServerBuilder {
             }
             match (model, self.map_stream) {
                 (Ok((terrain, block_entities, summary, protection, encoded)), Some(settings)) => {
-                    if summary.plaza.is_some() {
+                    if archive.is_some() {
+                        info!(
+                            %summary,
+                            radius = settings.radius,
+                            encoded,
+                            "map streaming on: the hub kit stamped whole, generated ground \
+                             behind it (world.hub: archive)"
+                        );
+                    } else if summary.plaza.is_some() {
                         info!(
                             %summary,
                             radius = settings.radius,
@@ -1382,7 +1397,14 @@ impl ServerBuilder {
                 }
                 (Err(error), Some(_)) => return Err(error.into()),
                 (Ok((terrain, block_entities, summary, protection, encoded)), None) => {
-                    if summary.plaza.is_some() {
+                    if archive.is_some() {
+                        info!(
+                            %summary,
+                            encoded,
+                            "the hub's terrain is its kit stamped whole and generated ground \
+                             behind it (map streaming off)"
+                        );
+                    } else if summary.plaza.is_some() {
                         info!(
                             %summary,
                             encoded,
@@ -1435,7 +1457,7 @@ impl ServerBuilder {
         let mut with = with;
         for row in &libretrv_world::golden_thread::ThreadData::builtin().stand_ins {
             let (open, opened) = with.with_requirements_open(&row.npc);
-            if opened == 0 {
+            if opened == 0 && archive.is_none() {
                 warn!(
                     npc = row.npc,
                     "the hub holds no spawn of a stand-in it can open; the client may hide it"

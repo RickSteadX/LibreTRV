@@ -177,6 +177,8 @@ pub struct Options {
     /// A folder of world data files read over the built-in ones (`world.data_dir`); none by
     /// default.
     pub data_dir: Option<PathBuf>,
+    /// The hub's plaza blueprint or, for the archive hub, its whole kit; none by default.
+    pub hub_plaza: Option<libretrvd::world::columns::HubPlaza>,
 }
 
 impl Default for Options {
@@ -211,6 +213,7 @@ impl Default for Options {
             auth: None,
             minigame_archive: None,
             data_dir: None,
+            hub_plaza: None,
         }
     }
 }
@@ -244,6 +247,7 @@ struct Settings {
     auth: Option<libretrvd::AuthSettings>,
     minigame_archive: Option<PathBuf>,
     data_dir: Option<PathBuf>,
+    hub_plaza: Option<libretrvd::world::columns::HubPlaza>,
 }
 
 /// The hub entry trvd's tests serve unless they bring their own: the synthetic one, whose
@@ -331,6 +335,7 @@ impl Harness {
                 auth: options.auth,
                 minigame_archive: options.minigame_archive,
                 data_dir: options.data_dir,
+                hub_plaza: options.hub_plaza,
             },
         };
         let server = harness.builder().store(store).start().await.unwrap();
@@ -414,6 +419,9 @@ impl Harness {
         }
         if let Some(dir) = &settings.data_dir {
             builder = builder.data_dir(dir.clone());
+        }
+        if let Some(plaza) = &settings.hub_plaza {
+            builder = builder.hub_plaza(plaza.clone());
         }
         if let Some(auth) = &settings.auth {
             let endpoint = SocketAddr::from(([127, 0, 0, 1], 0));

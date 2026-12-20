@@ -1,7 +1,7 @@
 //! The binary's startup path and `trvd check-config`.
 
 use std::cell::OnceCell;
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fmt::Write as _;
 use std::io::Write;
 use std::os::unix::fs::PermissionsExt;
@@ -10,8 +10,8 @@ use std::sync::Arc;
 
 use libretrv_codec::FoundOffsets;
 use libretrv_content::dungeon::{
-    Kit, KitError, KitLimits, load_archive, load_kits, load_lairs, load_lone, load_piece_cells,
-    load_poi, load_rooted,
+    Kit, KitError, KitLimits, load_archive, load_kits, load_lairs, load_lone, load_named,
+    load_piece_cells, load_poi, load_rooted,
 };
 use libretrv_content::tables::{FloorSets, RecipeBook};
 use libretrv_content::{BuildFingerprint, Install};
@@ -27,15 +27,15 @@ use libretrv_world::new_start::NewStart;
 use libretrv_world::tower::{Tower, TowerData};
 use tracing::{debug, info, warn};
 
-use crate::config::{Config, ContentSource, HubPlazaKind};
+use crate::config::{Config, ContentSource, HUB_SEASON_AUTO, HubKind, HubPlazaKind};
 use crate::protocol;
 use crate::world::classes::CLASS_NUMBERS;
 use crate::world::columns::{
     CapturedColumns, CapturedColumnsError, ColumnsSummary, HubModel, HubPlaza, MapBeyond,
 };
 use crate::world::content::{
-    BaseStats, BaseStatsError, CapturedEntryContent, CapturedError, HubEntry, HubEntryError,
-    MobCatalog, PlayerBuilder, StoreData,
+    BaseStats, BaseStatsError, CapturedEntryContent, CapturedError, HubData, HubEntry,
+    HubEntryError, HubKit, MobCatalog, PlayerBuilder, SPAWNS_OFF, StoreData, archive_hub_entry,
 };
 use crate::world::tables;
 
@@ -234,6 +234,9 @@ pub enum StartupError {
     /// listed.
     #[error("world.dungeon_archive: {0}")]
     DungeonArchive(String),
+    /// The hub kit `world.hub: archive` stamps, or the entry built for it, could not be made.
+    #[error("world.hub archive: {0}")]
+    ArchiveHub(String),
     /// The store file could not be used.
     #[error("world.store: {0}")]
     Store(String),
@@ -509,7 +512,12 @@ pub(crate) fn load_world_content(
 pub(crate) fn load_entry_content(
     config: &Config,
 ) -> Result<Arc<CapturedEntryContent>, StartupError> {
-    CapturedEntryContent::load(&config.world.entry_content)
+    let path = config
+        .world
+        .entry_content
+        .as_deref()
+        .unwrap_or(Path::new(""));
+    CapturedEntryContent::load(path)
         .map(Arc::new)
         .map_err(StartupError::EntryContent)
 }
@@ -829,7 +837,121 @@ pub fn load_hub_plaza(config: &Config, install: &SharedInstall<'_>) -> Option<Hu
     Some(HubPlaza {
         kit: Arc::new(kit),
         known: Arc::new(known),
+        archive: None,
     })
+}
+
+/// Step 5 for `world.hub: archive`: the hub kit of `world.dungeon_archive` that `world.hub_season`
+/// picks (data/hub.yaml; for `auto`, the calendar at `now`), read in place. Also the prefabs of
+/// its markers the install holds, but those the hub leaves out. `None` for `world.hub: captured`.
+pub fn load_archive_hub(
+    config: &Config,
+    install: &SharedInstall<'_>,
+    now: i64,
+) -> Result<Option<(HubPlaza, HubKit)>, StartupError> {
+    if config.world.hub() != HubKind::Archive {
+        return Ok(None);
+    }
+    let failed = StartupError::ArchiveHub;
+    let Some(root) = &config.world.dungeon_archive else {
+        return Err(failed("needs world.dungeon_archive".to_owned()));
+    };
+    let data = HubData::builtin();
+    let kits = root.join(&data.folder);
+    let kit = if config.world.hub_season == HUB_SEASON_AUTO {
+        let calendar = config.world.calendar();
+        let season = calendar
+            .season(now)
+            .map(|(name, ..)| name)
+            .unwrap_or_default();
+        let held = |folder: &str| blueprints_in(&kits.join(folder));
+        data.on(&calendar.today(now), &season, held)
+            .map_err(failed)?
+    } else {
+        data.pinned(&config.world.hub_season)
+    };
+    let folder = kits.join(&kit.folder);
+    let unread = |error: KitError| failed(format!("{}: {error}", folder.display()));
+    let read = load_named(&folder, &kit.pieces, &KitLimits::DEFAULT).map_err(unread)?;
+    let mut markers = Vec::new();
+    for piece in &read.pieces {
+        let cells = load_piece_cells(&piece.shape, &KitLimits::DEFAULT).map_err(unread)?;
+        markers.extend(
+            cells
+                .objects
+                .into_iter()
+                .map(|marker| marker.prefab.to_ascii_lowercase()),
+        );
+    }
+    let left_out: HashSet<String> = (data.left_out.iter())
+        .map(|prefab| prefab.to_ascii_lowercase())
+        .collect();
+    // Its markers' prefabs the install holds: the others name no prefab the client knows.
+    let known: HashSet<String> = match install.get() {
+        Ok(install) => (markers.iter())
+            .filter(|path| !left_out.contains(*path))
+            .filter(|path| install.entry(&format!("prefabs/{path}.binfab")).is_some())
+            .cloned()
+            .collect(),
+        Err(_) => HashSet::new(),
+    };
+    info!(
+        kit = kit.folder,
+        pieces = kit.pieces.join(" "),
+        markers = markers.len(),
+        known = known.len(),
+        ground = kit.ground,
+        "the hub is world.dungeon_archive's hub kit (world.hub: archive)"
+    );
+    let plaza = HubPlaza {
+        kit: Arc::new(read),
+        known: Arc::new(known),
+        archive: Some(libretrv_world::hub_ground::HubGround::named(&kit.ground)),
+    };
+    Ok(Some((plaza, kit)))
+}
+
+/// The stems of the blueprints in `folder`, in small letters; none when it does not list.
+fn blueprints_in(folder: &Path) -> BTreeSet<String> {
+    let Ok(entries) = std::fs::read_dir(folder) else {
+        return BTreeSet::new();
+    };
+    (entries.filter_map(Result::ok))
+        .filter_map(|entry| entry.file_name().into_string().ok())
+        .filter_map(|name| {
+            Some(
+                name.to_ascii_lowercase()
+                    .strip_suffix(".blueprint")?
+                    .to_owned(),
+            )
+        })
+        .collect()
+}
+
+/// Step 5 for `world.hub: archive`: the shared entry of the hub of `plaza`'s kit `kit`
+/// (`crate::world::content::archive_hub_entry`), and what it leaves off for want of data.
+pub fn archive_entry_content(
+    plaza: &HubPlaza,
+    kit: &HubKit,
+    install: &SharedInstall<'_>,
+) -> Result<(CapturedEntryContent, Vec<String>), StartupError> {
+    use libretrv_world::hub_plaza::{HUB_KIT_ORIGIN, hub_origins};
+    let origins = hub_origins(&plaza.kit, HUB_KIT_ORIGIN)
+        .map_err(|error| StartupError::ArchiveHub(error.to_string()))?;
+    let install = install.get().ok();
+    archive_hub_entry(HubData::builtin(), kit, &origins, install).map_err(StartupError::ArchiveHub)
+}
+
+/// The one warning of what the archive hub leaves off: `off`, its services', and what only a
+/// captured entry's spawns give ([`SPAWNS_OFF`]).
+#[must_use]
+pub fn archive_hub_off(off: &[String]) -> String {
+    let mut off = off.to_vec();
+    off.extend(SPAWNS_OFF.map(str::to_owned));
+    format!(
+        "world.hub: archive: no captured entry gives these, so they are off: {}",
+        off.join(", ")
+    )
 }
 
 /// Step 6 too: the spawn pads data/kits.yaml's `spawn_shrines` names, read in place from the
@@ -1377,10 +1499,29 @@ pub fn prepare(config: &Config) -> Result<Prepared, StartupError> {
         "world content loaded"
     );
     let map_columns = load_map_columns(config)?;
-    let mut entry_content = load_entry_content(config)?;
+    let archive = load_archive_hub(config, &install, crate::tower::now_ms())?;
+    let mut entry_content = match &archive {
+        Some((plaza, kit)) => {
+            let (built, off) = archive_entry_content(plaza, kit, &install)?;
+            info!(
+                kit = kit.folder,
+                summary = %built.summary(),
+                "the hub's entry is built by trvd (world.hub: archive)"
+            );
+            warn!("{}", archive_hub_off(&off));
+            if config.world.map_columns.is_some() {
+                warn!("world.map_columns is not used: the archive hub generates its columns");
+            }
+            Arc::new(built)
+        }
+        None => load_entry_content(config)?,
+    };
     if let Some(captured) = Arc::get_mut(&mut entry_content) {
-        let fill =
-            captured.fill_manifest(map_columns.as_deref(), config.world.beyond().is_generated());
+        // The archive hub's model generates every column its manifest lists.
+        let fill = captured.fill_manifest(
+            map_columns.as_deref().filter(|_| archive.is_none()),
+            config.world.beyond().is_generated() || archive.is_some(),
+        );
         match (fill.added, fill.missing) {
             (0, 0) => {}
             (added, 0) => info!(
@@ -1403,14 +1544,15 @@ pub fn prepare(config: &Config) -> Result<Prepared, StartupError> {
             );
         }
     }
-    let path = &config.world.entry_content;
-    info!(
-        file = %path.display(),
-        summary = %entry_content.summary(),
-        "captured world-entry content loaded"
-    );
-    for warning in entry_content_mode_warnings(path) {
-        warn!("{warning}");
+    if let (None, Some(path)) = (&archive, &config.world.entry_content) {
+        info!(
+            file = %path.display(),
+            summary = %entry_content.summary(),
+            "captured world-entry content loaded"
+        );
+        for warning in entry_content_mode_warnings(path) {
+            warn!("{warning}");
+        }
     }
     let hub_entry = match load_hub_entry(config, &entry_content, &content, &install) {
         Ok(hub_entry) => {
@@ -1449,7 +1591,10 @@ pub fn prepare(config: &Config) -> Result<Prepared, StartupError> {
     let decorations = load_decorations(config, &install)?;
     let dungeons = load_dungeons(config, &install)?;
     let sky_arrival = load_sky_arrival(config);
-    let hub_plaza = load_hub_plaza(config, &install);
+    let hub_plaza = match archive {
+        Some((plaza, _)) => Some(plaza),
+        None => load_hub_plaza(config, &install),
+    };
     let sky_marker = load_sky_marker(config);
     let spawn_shrines = load_spawn_shrines(config);
     let tower = load_tower(config, dungeons.as_ref(), &content.recipes, &install);
@@ -1723,13 +1868,45 @@ pub fn check_config(path: &Path, out: &mut dyn Write) -> bool {
         }
     }
     let mut loaded_entry = None;
-    // The hub's plaza blueprint and the terrain it stands in, for the entry's spawns below.
-    let hub_plaza = load_hub_plaza(&config, &install);
+    // The archive hub's kit, or the hub's plaza blueprint, and the terrain it stands in, for the
+    // entry's spawns below.
+    let archive = match load_archive_hub(&config, &install, crate::tower::now_ms()) {
+        Ok(archive) => archive,
+        Err(error) => {
+            problem(&mut report, error.to_string());
+            None
+        }
+    };
+    let hub_plaza = match &archive {
+        Some((plaza, _)) => Some(plaza.clone()),
+        None if config.world.hub() == HubKind::Archive => None,
+        None => load_hub_plaza(&config, &install),
+    };
     let stamp = hub_plaza.as_ref().and_then(HubPlaza::stamp);
     // The install's environment blueprints: the hub's generated ground and the adventure worlds
     // grow them (below).
     let decorations = load_decorations(&config, &install);
+    match (&archive, &stamp) {
+        (Some((_, kit)), Some(stamp)) => {
+            let _ = writeln!(
+                report,
+                "the hub: world.dungeon_archive's kit {} ({}), {} markers, its floor at {}, \
+                 ground {}",
+                kit.folder,
+                kit.pieces.join(" "),
+                stamp.objects().len(),
+                stamp.ground(),
+                kit.ground
+            );
+        }
+        (Some(_), None) => problem(
+            &mut report,
+            "the hub kit does not stamp: the archive hub has no map".to_owned(),
+        ),
+        (None, _) => {}
+    }
     match (&hub_plaza, &stamp) {
+        (Some(plaza), _) if plaza.archive.is_some() => {}
         (Some(_), Some(stamp)) => {
             let [x, y, z] = libretrv_world::hub_plaza::HUB_PLAZA_ORIGIN;
             let _ = writeln!(
@@ -1748,21 +1925,45 @@ pub fn check_config(path: &Path, out: &mut dyn Write) -> bool {
         (None, _) => {}
     }
     let mut plaza_terrain = None;
-    let path = &config.world.entry_content;
-    match CapturedEntryContent::load(path) {
+    let path = config.world.entry_content.as_deref();
+    let entry = match &archive {
+        Some((plaza, kit)) => archive_entry_content(plaza, kit, &install).map(|(built, off)| {
+            let _ = writeln!(
+                report,
+                "the hub's entry, built by trvd: {}",
+                built.summary()
+            );
+            let _ = writeln!(report, "warning: {}", archive_hub_off(&off));
+            if config.world.map_columns.is_some() {
+                let _ = writeln!(
+                    report,
+                    "warning: world.map_columns is not used: the archive hub generates its columns"
+                );
+            }
+            built
+        }),
+        None if config.world.hub() == HubKind::Archive => Err(StartupError::ArchiveHub(
+            "no hub kit read: the hub has no entry".to_owned(),
+        )),
+        None => CapturedEntryContent::load(path.unwrap_or(Path::new("")))
+            .map_err(StartupError::EntryContent),
+    };
+    match entry {
         Ok(mut captured) => {
             let filled = captured.fill_manifest(
-                loaded_columns.as_ref(),
-                config.world.beyond().is_generated(),
+                loaded_columns.as_ref().filter(|_| archive.is_none()),
+                config.world.beyond().is_generated() || archive.is_some(),
             );
             let captured = Arc::new(captured);
             loaded_entry = Some(Arc::clone(&captured));
-            let _ = writeln!(
-                report,
-                "world entry content {}: {}",
-                path.display(),
-                captured.summary()
-            );
+            if let (None, Some(path)) = (&archive, path) {
+                let _ = writeln!(
+                    report,
+                    "world entry content {}: {}",
+                    path.display(),
+                    captured.summary()
+                );
+            }
             match (filled.added, filled.missing) {
                 (0, 0) => {}
                 (added, 0) => {
@@ -1789,32 +1990,40 @@ pub fn check_config(path: &Path, out: &mut dyn Write) -> bool {
                     filled.stubbed
                 );
             }
-            for warning in entry_content_mode_warnings(path) {
+            for warning in path.map(entry_content_mode_warnings).unwrap_or_default() {
                 let _ = writeln!(report, "warning: {warning}");
             }
             let messages = captured.map_columns();
-            if config.world.map_stream || !messages.is_empty() {
+            let grown = decorations.as_ref().ok().and_then(Option::as_deref);
+            let ground = hub_plaza.as_ref().and_then(|plaza| plaza.archive);
+            if config.world.map_stream || !messages.is_empty() || ground.is_some() {
                 let beyond = config.world.beyond();
-                let model = match beyond {
-                    MapBeyond::Captured => HubModel::from_entry(&messages).map(|mut columns| {
-                        if config.world.map_stream
-                            && let Some(extra) = &loaded_columns
-                        {
-                            columns.add_captured(extra);
-                        }
-                        columns
-                    }),
-                    MapBeyond::Generated(settings) => HubModel::with_plaza(
+                let model = match (beyond, ground, &stamp) {
+                    (MapBeyond::Generated(settings), Some(ground), Some(stamp)) => {
+                        HubModel::from_archive(stamp, ground, settings)
+                            .map(|model| model.with_hub_decorations(grown))
+                    }
+                    (_, Some(_), _) => Err(crate::world::columns::ColumnsError::Terrain(
+                        "the hub kit has no stamp on generated ground".to_owned(),
+                    )),
+                    (MapBeyond::Captured, None, _) => {
+                        HubModel::from_entry(&messages).map(|mut columns| {
+                            if config.world.map_stream
+                                && let Some(extra) = &loaded_columns
+                            {
+                                columns.add_captured(extra);
+                            }
+                            columns
+                        })
+                    }
+                    (MapBeyond::Generated(settings), None, _) => HubModel::with_plaza(
                         &messages,
                         &captured.map_stubs(),
                         loaded_columns.as_ref().filter(|_| config.world.map_stream),
                         settings,
                         stamp.as_ref(),
                     )
-                    .map(|model| {
-                        let grown = decorations.as_ref().ok().and_then(Option::as_deref);
-                        model.with_hub_decorations(grown)
-                    }),
+                    .map(|model| model.with_hub_decorations(grown)),
                 };
                 match model {
                     Ok(columns) => {
@@ -1854,7 +2063,7 @@ pub fn check_config(path: &Path, out: &mut dyn Write) -> bool {
                 }
             }
         }
-        Err(error) => problem(&mut report, StartupError::EntryContent(error).to_string()),
+        Err(error) => problem(&mut report, error.to_string()),
     }
     // Only when the entry file loaded: a file that did not load is reported above. On the
     // placeholder content this says that the builder needs the install.
@@ -2135,6 +2344,59 @@ pub fn check_config(path: &Path, out: &mut dyn Write) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The archive's hub kits (`TRV_DUNGEON_ARCHIVE`): the kit each date picks, and the winter
+    /// kit stamped whole around the spawn.
+    #[test]
+    fn the_archive_hub_follows_the_calendar_and_stamps_whole() {
+        use libretrv_world::hub_plaza::{HUB_KIT_ORIGIN, PlazaStamp, hub_origins};
+        let Some(root) = std::env::var_os("TRV_DUNGEON_ARCHIVE") else {
+            return;
+        };
+        let data = HubData::builtin();
+        let kits = Path::new(&root).join(&data.folder);
+        let calendar = crate::world::content::Calendar::new(
+            crate::world::content::CalendarData::builtin(),
+            true,
+            Vec::new(),
+            std::collections::BTreeSet::new(),
+        );
+        let pick = |now: i64| {
+            let season = calendar.season(now).map(|(name, ..)| name).unwrap();
+            let held = |folder: &str| blueprints_in(&kits.join(folder));
+            data.on(&calendar.today(now), &season, held).unwrap()
+        };
+        // Noon UTC of 2026-10-21, 11-25, 12-05 and 12-20.
+        assert_eq!(pick(1_792_584_000_000).folder, "2020_autumn_shadowseve");
+        let november = pick(1_795_608_000_000);
+        assert_eq!(november.folder, "2020_autumn");
+        assert_eq!(november.pieces[4], "hub_d_events_november2024");
+        assert_eq!(november.pieces[6], "hub_f_delves_november2024");
+        assert_eq!(pick(1_796_472_000_000), data.pinned("2020_winter"));
+        let december = pick(1_797_768_000_000);
+        assert_eq!(december.folder, "2020_winter_snowfest");
+        assert!(
+            december
+                .pieces
+                .iter()
+                .all(|piece| piece.ends_with("_december2022"))
+        );
+
+        let winter = data.pinned("2020_winter");
+        let folder = kits.join(&winter.folder);
+        let kit = load_named(&folder, &winter.pieces, &KitLimits::DEFAULT).unwrap();
+        let origins = hub_origins(&kit, HUB_KIT_ORIGIN).unwrap();
+        let source = FilePieces::new(KitLimits::DEFAULT);
+        let spawn = libretrv_world::provisional::HUB_SPAWN_COLUMN;
+        let stamp = PlazaStamp::assembled(Arc::new(kit), &source, HUB_KIT_ORIGIN, spawn).unwrap();
+        assert_eq!((stamp.objects().len(), stamp.ground()), (237, 84));
+        assert_eq!((origins.len(), stamp.origins()), (64, origins));
+        assert!(stamp.holds(2, 2) && stamp.holds(126, 126));
+        assert!(!stamp.holds(1, 64) && !stamp.holds(127, 64) && !stamp.holds(64, 127));
+        let left_out = (stamp.objects().iter())
+            .filter(|marker| data.left_out.contains(&marker.path.to_ascii_lowercase()));
+        assert_eq!(left_out.count(), 3);
+    }
 
     #[test]
     fn raises_soft_file_limit() {

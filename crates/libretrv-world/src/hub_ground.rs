@@ -138,6 +138,21 @@ impl HubGround {
         &Self::rows()[DEFAULT_ROW]
     }
 
+    /// The row `name`, the default for a name the file lacks.
+    pub fn named(name: &str) -> &'static Self {
+        Self::rows().get(name).unwrap_or_else(Self::default_row)
+    }
+
+    /// Its surface as a ground cell, which [`HubGround::of`] takes for it.
+    pub fn surface_cell(&self) -> Option<Cell> {
+        let [kind, data] = self.surface?;
+        Some(Cell {
+            kind: u16::try_from(kind).ok()?,
+            data,
+            light: crate::columns::SOLID_LIGHT,
+        })
+    }
+
     /// Its values within their bounds, or why not.
     fn check(&self) -> Result<(), String> {
         let r = &self.relief;
