@@ -108,6 +108,10 @@ state_path() {
 	[[ -n $v ]] || return 0
 	if [[ $v == /* ]]; then printf '%s' "$v"; else printf '%s/%s' "$DATA" "$v"; fi
 }
+# Whether a hub can be served: a captured hub entry, or the dungeon archive trvd builds one from.
+has_hub() { [[ -n $(state_get entry) || -n $(state_get dungeon_archive) ]]; }
+# Whether trvd.yaml can be written: the game install and a hub.
+ready() { [[ -n $(state_get install) ]] && has_hub; }
 
 # ---------------------------------------------------------------------------------------------
 # Reading content files: the first line of every content file is a JSON meta record naming its
@@ -402,11 +406,12 @@ cmd_import() {
 	for other in "${SKIPPED[@]}"; do say "  skipped $(origin "$other")"; done
 	((!many)) || say "  (the newest of a kind is used: import one file or folder alone to choose another)"
 
-	if [[ -n $(state_get install) && -n $(state_get entry) ]]; then
+	if ready; then
 		say "ready: ./libretrv run"
+		[[ -n $(state_get entry) ]] || say "  (no hub entry: trvd builds the hub from the dungeon archive)"
 	else
 		[[ -n $(state_get install) ]] || say "still needed: the game install (its Games/Trove/Live folder) or a trvd content-pack"
-		[[ -n $(state_get entry) ]] || say "still needed: the hub entry, a trv-world-entry/2 file"
+		has_hub || say "still needed: the dungeon archive (its v2.06/blueprints/poi folder; the hub is built from it), or a hub entry (a trv-world-entry/2 file)"
 	fi
 }
 
@@ -491,7 +496,7 @@ cfg_value() {
 # gen_config: the configuration the record asks for, on stdout. What it leaves out goes to
 # GEN_NOTES, so it runs in this shell, not in a $(...).
 gen_config() {
-	local lan public proxy url pub entry mc slot path sock
+	local lan public proxy url pub entry hub mc slot path sock
 	local -a as=(127.0.0.1:6560) world=(127.0.0.1) auth=(127.0.0.1:8791) cidrs=() proxies=()
 	GEN_NOTES=()
 	lan=$(state_get listen)
@@ -523,11 +528,14 @@ gen_config() {
 		cidrs=(127.0.0.0/8 '"::1/128"' 10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 100.64.0.0/10 '"fc00::/7"')
 		[[ -n $lan ]] || GEN_NOTES+=("no network address found: only a client on this machine can play (--listen ADDR names one)")
 	fi
-	for slot in install entry; do
+	# The hub is the captured entry when one is imported, else trvd builds it from the archive.
+	entry=$(state_path entry)
+	if [[ -n $entry ]]; then hub=entry; else hub=dungeon_archive; fi
+	for slot in install "$hub"; do
 		[[ -e $(state_path "$slot") ]] || die "the imported $slot is gone ($(state_path "$slot")): import it again"
 	done
-	entry=$(state_path entry)
-	mc=$(state_path map_columns)
+	mc=''
+	[[ -z $entry ]] || mc=$(state_path map_columns)
 	if [[ -n $mc && $(pair_key "$mc") != "$(pair_key "$entry")" ]]; then
 		GEN_NOTES+=("map columns left out: they are not from the hub entry's session")
 		mc=''
@@ -580,9 +588,16 @@ EOF
 world:
   # The address clients are sent to: every player must reach it.
   public_world_address: $pub
-  entry_content: $(yq "$entry")
-  map_stream: true
 EOF
+	if [[ -n $entry ]]; then
+		printf '  entry_content: %s\n' "$(yq "$entry")"
+	else
+		cat <<EOF
+  # No hub entry imported: the hub is built from the dungeon archive's hub kits.
+  hub: archive
+EOF
+	fi
+	printf '  map_stream: true\n'
 	[[ -z $mc ]] || printf '  map_columns: %s\n' "$(yq "$mc")"
 	opt base_stats base_stats
 	cat <<EOF
@@ -731,7 +746,7 @@ cmd_run() {
 	set_config_paths
 	self=$(self_cmd)
 	[[ -n $(state_get install) ]] || die "no game install imported yet: $self import <your Games/Trove/Live folder, or a trvd content-pack>"
-	[[ -n $(state_get entry) ]] || die "no hub entry imported yet: $self import <the trv-world-entry/2 file, or the folder holding it>"
+	has_hub || die "no hub imported yet: $self import <the dungeon archive (its v2.06/blueprints/poi folder, or its zip), or a trv-world-entry/2 hub entry>"
 	if ((setp)); then
 		if [[ $public == off ]]; then
 			state_set public ''
@@ -956,7 +971,7 @@ cmd_proxy() {
 		state_set proxy ''
 		state_set public ''
 		say "proxy mode off: the server serves this machine's own addresses again ($(show "$DATA/proxy") stays until you delete it)"
-		if [[ -n $(state_get install) && -n $(state_get entry) ]]; then write_config; fi
+		if ready; then write_config; fi
 		return 0
 	fi
 	[[ -n $addr ]] || die "proxy: name the proxy server's public address, an IPv4 address or a domain that points at it"
@@ -1019,7 +1034,7 @@ cmd_proxy() {
 
 	state_set public "$addr"
 	state_set proxy on
-	if [[ -n $(state_get install) && -n $(state_get entry) ]]; then
+	if ready; then
 		write_config
 	else
 		say "the next $self run writes trvd.yaml for the proxy"

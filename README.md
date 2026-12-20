@@ -47,7 +47,8 @@ hand as a hardened systemd service instead.
 
 - `install.path`: the game's `Games/Trove/Live` directory
 - `listen`: the AuthServer and world addresses
-- `world.public_world_address` and `world.entry_content`
+- `world.public_world_address`
+- `world.dungeon_archive`, which trvd builds the hub from, or `world.entry_content`, a captured hub entry
 
 Check a configuration without starting the server:
 

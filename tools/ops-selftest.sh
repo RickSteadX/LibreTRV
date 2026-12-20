@@ -744,6 +744,56 @@ EOF
 		bash -c "! grep -q '10.66.0.2' '$srv/trvd.yaml' && ! grep -qE '^(public|proxy)=' '$srv/libretrv.state'"
 }
 
+# ./libretrv on a server folder of its own with no hub entry. The game install alone is not
+# enough to run. With the dungeon archive, import is ready, and run writes trvd.yaml for the hub
+# trvd builds from the archive: hub: archive, no entry_content or map_columns. A hub entry
+# imported later takes over in the unedited trvd.yaml.
+test_libretrv_archive_hub() {
+	local src=$T/asrc srv=$T/asrv game arch
+	printf '\n## libretrv with no hub entry\n'
+	arun() { run env PATH="$T/lbin:$PATH" CARGO_TARGET_DIR="$T/ltarget" "$REPO/libretrv" --data "$srv" "$@"; }
+	write_libretrv_fakes "$T/lbin" "$T/ltarget/release"
+	game=$src/Live
+	arch=$src/archive/v2.06/blueprints/poi
+	mkdir -p "$game" "$arch/lair/candy" "$arch/shrine" "$arch/hub/2020_winter"
+	printf 'version STABLE-103-473-A-340151\n' >"$game/manifest.txt"
+	: >"$game/Trove_x64.exe"
+	: >"$arch/lair/candy/cookie.blueprint"
+	: >"$arch/hub/2020_winter/hub_plaza.blueprint"
+	arun import "$game"
+	check "import takes the game install alone (exit $RC)" test "$RC" -eq 0
+	expect_out 'still needed: the dungeon archive .*or a hub entry' "import names the archive or an entry as still needed"
+	arun run --no-build
+	check "run refuses without a hub entry or the archive (exit $RC)" \
+		bash -c "test '$RC' -eq 1 && grep -qF 'no hub imported yet:' <<<\"\$1\"" _ "$OUT"
+	arun import "$src/archive"
+	check "import of the archive is ready (exit $RC)" test "$RC" -eq 0
+	expect_out '^ready: ' "import says ready with the archive and no entry"
+	expect_not_out 'still needed' "nothing is still needed"
+	arun run --no-build --listen 10.0.1.12
+	check "run with no entry ends in trvd (exit $RC)" test "$(tail -n 1 <<<"$OUT")" == "fake trvd serving $srv/trvd.yaml"
+	check "trvd.yaml builds the hub from the archive" grep -qx '  hub: archive' "$srv/trvd.yaml"
+	check "trvd.yaml has no entry_content or map_columns" bash -c "! grep -qE '^ *(entry_content|map_columns):' '$srv/trvd.yaml'"
+	check "trvd.yaml names the dungeon archive" grep -qxF "  dungeon_archive: \"$srv/content/dungeon_archive\"" "$srv/trvd.yaml"
+	if have python3 && python3 -I -c 'import yaml' 2>/dev/null; then
+		expect_rc 0 "the archive hub's trvd.yaml parses" python3 -I -c '
+import sys, yaml
+srv = sys.argv[1]
+w = yaml.safe_load(open(srv + "/trvd.yaml"))["world"]
+assert w["hub"] == "archive" and w["dungeon_archive"] == srv + "/content/dungeon_archive"
+assert "entry_content" not in w and "map_columns" not in w and "geode_hub" not in w
+assert w["map_stream"] is True and w["tutorial"] is True
+' "$srv"
+	else
+		skip "the archive hub's trvd.yaml parse (PyYAML not available)"
+	fi
+	fake_content "$src/hub.world-shared.jsonl" trv-world-entry/2 2026-11-28T00:00:00Z S2 world_conn 8 Hub
+	arun import "$src/hub.world-shared.jsonl"
+	arun run --no-build
+	check "an entry imported later takes over the unedited trvd.yaml (exit $RC)" \
+		bash -c "grep -qx '  entry_content: \"$srv/content/entry/hub.world-shared.jsonl\"' '$srv/trvd.yaml' && ! grep -q '^  hub:' '$srv/trvd.yaml'"
+}
+
 main() {
 	setup
 	printf 'ops-selftest: working in %s\n' "$T"
@@ -752,6 +802,7 @@ main() {
 	test_libretrv_import
 	test_libretrv_run
 	test_libretrv_proxy
+	test_libretrv_archive_hub
 	if [[ $(sha256sum /etc/hosts) == "$HOSTS_SUM" ]]; then
 		ok "/etc/hosts unchanged"
 	else

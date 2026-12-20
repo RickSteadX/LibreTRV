@@ -70,12 +70,25 @@ world:
   # on an install without archives. It is never for play, since blocks saved under it name
   # placeholder paths that a real palette does not have.
   content: install
-  # Required: the hub entry, a trv-world-entry/2 file from your content folder. trvd sends it to
-  # every player entering a world, with the player's entity id, world id and account id put in.
-  # It builds each player's own entity into it from the install's class files and its own
-  # records. Keep it readable by trvd's user only. `trvd check-config` loads it and prints its
+  # The hub entry, a trv-world-entry/2 file from your content folder; optional (see hub). trvd
+  # sends it to every player entering a world, with the player's entity id, world id and account
+  # id put in. It builds each player's own entity into it from the install's class files and its
+  # own records. Keep it readable by trvd's user only. `trvd check-config` loads it and prints its
   # counts.
   entry_content: /var/lib/trvd/hub.world-shared.jsonl
+  # Where the hub comes from. `captured` serves the hub of entry_content and needs it. `archive`
+  # builds the hub from the hub kits of dungeon_archive (its hub folder): it needs dungeon_archive
+  # and map_beyond: generated, the default. The default is `captured` when entry_content is set,
+  # else `archive`. Some things have no source outside a captured entry, so the archive hub goes
+  # without them: wearing titles, the Welcome screen's events, item carry limits, the community
+  # leaderboards, the club portals' picks and the catalogs of the merchants trvd serves from a
+  # capture. trvd names them in one warning at start.
+  # hub: captured
+  # The archive hub's kit. `auto`, the default, picks by the date: an event's kit (such as
+  # 2020_winter_snowfest) while the event runs, else the season's, with the dated
+  # hub_<name>_<month><year> pieces in their event's month. A restart picks again. A folder name of
+  # the archive's hub folder, such as 2020_winter, keeps that kit.
+  # hub_season: auto
   # The class a new player owns and starts in, a class file stem (knight, gunslinger, icemage,...);
   # knight by default. Classes are owned: a player gets the others by buying them on the
   # store's class page, which trvd builds from its class table at data/store.yaml's class_page price.
@@ -115,7 +128,8 @@ world:
   # leaves their dungeons bare until a restart. The Sky Realm takes its arrival island, its Dark
   # Heart lairs (lair/radiant) and the red X a lair's end stamps (red_x) from it too; without it
   # the Sky Realm has a stand-in island and no lair. The hourly challenge's coin games are played
-  # on its minigame maps (data/minigames.yaml); without it they never run.
+  # on its minigame maps (data/minigames.yaml); without it they never run. With hub: archive (the
+  # default without entry_content) the hub is built from its hub folder.
   # dungeon_archive: /var/lib/trvd/dungeon-archive/v2.06/blueprints/poi
   # The size of every ore node in the adventure worlds and the Sky Realm against the official one,
   # 0.25 to 8: at 2 a Crystallized Cloud mound holds up to 70 cells instead of 35 and a land node

@@ -20,8 +20,10 @@ For example, with a Steam install, the archive's zip and the rest in your home:
 `./libretrv import` brings in everything trvd reads apart from the code. It takes folders and zips and recognises each kind by its contents:
 
 - The game install (its `Games/Trove/Live` folder, or the `Trove` folder above it), or a pack from `trvd content-pack`. Required. It is linked, not copied; `--copy` copies it.
-- The hub entry, a `trv-world-entry/2` file from your content folder. Required. Map columns of the same world go with it, as do the base stats, the starter hut's cornerstone file and the geode hub's entry.
-- The dungeon archive (trove-dungeon-archive's `v2.06/blueprints/poi`, or the repository's zip), the dungeons folder, lairs and props.
+- The dungeon archive (trove-dungeon-archive's `v2.06/blueprints/poi`, or the repository's zip), the dungeons folder, lairs and props. Without a hub entry, trvd builds the hub from the archive's hub kits.
+- The hub entry, a `trv-world-entry/2` file from your content folder. Optional: with one, trvd serves that captured hub instead. Map columns of the same world go with it. The base stats, the starter hut's cornerstone file and the geode hub's entry come from the content folder too.
+
+`run` needs the game install and either the dungeon archive or a hub entry; import says what is still missing. The hub built from the archive lacks a few things only a captured entry holds: wearing titles, the Welcome screen's events, item carry limits, the community leaderboards, the club portals' picks and the catalogs of some merchants. trvd names them in a warning at startup.
 
 Everything lands in `server/content/`, which git ignores, and `server/libretrv.state` records what was chosen. When a folder holds several files of one kind, the newest wins and import lists the others. For world entries and map columns, "newest" means the newest recording, then the newest file. To use another file, import it on its own. Running import again is safe.
 
@@ -62,7 +64,8 @@ With a proxy of your own, `./libretrv run --public ADDR` sets the public address
 
 - Rust is missing or too old: `run` says which. Install it from rustup.rs, or run `rustup update`.
 - `warning: no profile for build ...`: the game was patched past the profiles in `protocol/profiles`. trvd uses the newest profile and finds the key by its digest. Add a profile as [protocol/README.md](../protocol/README.md) describes.
-- `check-config` fails, or `the imported entry is gone`: the error names the key. Usually an imported file was moved or deleted since; import it again.
+- `check-config` fails, or `run` says `the imported ... is gone`: the error names the key or the import. Usually an imported file or folder was moved or deleted since; import it again.
+- `run` says `no hub imported yet`: import the dungeon archive, or a hub entry.
 - Players can't connect: the kit points at the addresses in `server/kit/libre-server.cfg`. A firewall on this machine must let in TCP 6560, 37001-37999 and 8791, from the LAN or, behind the proxy, on `trv0`.
 - `run` refuses because the tunnel's address is down: `sudo systemctl start wg-quick@trv0`. `sudo wg show trv0` on both machines should show a recent handshake, and `nc -vz <public address> 6560` from outside should connect.
 - The login window says "Failed to connect to auth server": a wrong password, an unknown username or a locked login all show this one message, by design. [players.md](../docs/runbooks/players.md) lists what each message means.
