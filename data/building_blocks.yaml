@@ -1,26 +1,15 @@
-# Building blocks the server changes on their own (libretrv_world::building_blocks; docs/flows.md "Track switches
-# and the mimic block").
-#
-# track_switches: a pressed track block of `kind` whose value (wire bits 0-23) is in one of its `rings` takes the
-# next value of that ring, its other bits kept (FACT 457: the press handler FUN_140581ba0 looks the piece up by value
-# and the cell's turn, FUN_1405818b0, and writes the piece's switch field +0x3c as the new value, FUN_140558c70).
-# `turned` names each turned piece's own (FUN_140580eb0 makes them from it, field +4): a turned piece switches as its
-# own does. Only the monorail (121, FUN_14057e9c0) sets a switch: the two intersections, the boost and slow pieces,
-# and the eight speed toggles 01, 02, 02b, 03, 03b, 04, 04b, 05 in that order; the railroad's tracks (120, 122,
-# FUN_14057fb30) leave it at -1, no press.
+# Building blocks the server changes on their own (libretrv_world::building_blocks "Track switches and the mimic
+# block").
 track_switches:
   - kind: 121
     rings: [[10, 14], [20, 22], [30, 32, 40, 34, 42, 36, 44, 38]]
     turned: {11: 10, 12: 10, 13: 10, 15: 14, 16: 14, 17: 14, 21: 20, 23: 22, 31: 30, 33: 32, 41: 40, 35: 34,
       43: 42, 37: 36, 45: 44, 39: 38}
 
-# mimic: a placed block of `kind` becomes the block of one of its six neighbours, a side one (-z, +x, +z, -x) where
-# any can be copied, else the one below, else the one above; none, and it stays itself (FACT 457 FUN_14055df90, the
-# class's placed slot 3; neighbour offsets at 0x141363B50). `copies` are the kinds it copies, `copies_with_value` the
-# kinds it copies when its own value is above 0 (FUN_14055dee0). The copy is of the neighbour's cell as it shows (a
-# mount's ice too) and keeps its data word, but a protected one (wire bit 30) is copied unprotected with the no-item
-# bit 29 set. The client draws the side at random (FUN_140905e00); ours, the cell's position draws it. The others are
-# told the copy, its placer through its placing's answer.
+# mimic: a placed block of `kind` becomes the block of one of its six neighbours. That is a side one
+# (-z, +x, +z, -x) where any can be copied, else the one below, else the one above. With none, it
+# stays itself (build 457 FUN_14055df90, the class's placed slot 3; neighbour offsets at
+# 0x141363B50).
 mimic:
   kind: 172
   copies: [1, 2, 3, 6, 18, 20, 21, 22, 24, 25, 30, 100, 101, 102, 103]

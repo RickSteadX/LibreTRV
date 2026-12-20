@@ -1,38 +1,4 @@
-//! Titles and name colours (docs/flows.md, "Titles").
-//!
-//! The world's `TitleService` lists every title (`protocol::TITLE_SERVICE_COMPONENT`); a player's
-//! own 0x80A lists those its account owns, as the store keeps them
-//! ([`libretrv_store::Titles`]), and the prefix and suffix it wears, which the others see
-//! (`crate::protocol::titles_body`). The Titles window sends, on 0x80A (field 4 = 1029, 0x80A's
-//! index; FACT, each sender goes through the component it found by index 0x405):
-//! - `EquipTitle (string id, int location)`, 1 prefix or 2 suffix, a title of either location
-//!   asking which first (FACT `FUN_1401c29a0`, `FUN_1401654c0`);
-//! - `UnequipTitle (string id, int location)` (FACT `FUN_1401c4840`, `FUN_1401661f0`);
-//! - `SetFavorite (string id, bool)` (FACT `FUN_1401c3350`) and `SetSeen (string id)` once a new
-//!   title is shown (FACT `FUN_1401c3520`).
-//!
-//! Each is kept and answered with the 0x80A it leaves: whole to the owner, the worn titles to the
-//! others ([`super::super::content::PlayerBuilder::changes`]); the official answer is not
-//! captured (INFERRED). A title the account does not own, or worn where its location does not
-//! go, is refused and changes nothing.
-//!
-//! Name colours: the account's colours with their expiry go in the own section's field 25, the
-//! one it prefers in field 29 (`SetPreferredNameColorType (int)`, FACT `FUN_140491960`); -1 the
-//! default and 0 the staff colour, which the client offers at privilege 400 and up (FACT
-//! `FUN_1401c2190`). Admins give and take both (`titles.grant`).
-//!
-//! Titles earned by play ([`WorldHost::earn_titles`]): a title whose service entry says its rule
-//! grants it (`Title::earned`, 155 of the 653) is the player's once it meets the rule, tested as
-//! the client tests a requirement (`libretrv_world::requirements`) with the kinds only the host
-//! knows: `playermetric {0 low, 1 high, 2 KPlayerMetric, 3 mode}` the counter (FACT the 63 nodes:
-//! `metric_enemykills_1` is metric 1, EnemyKills, from 1,000,000; the mode read as a bound's,
-//! INFERRED), `entitlement` an entitlement the account holds, `privilegelevel` the account's
-//! privilege at least, `hasnumbertitle` so many titles owned (`patron` the requirements' own). They
-//! are tested at the first think after a join (so every title met before is given, the expertise
-//! threads' too), when a counter crosses a title's threshold (each counter's next one joins the
-//! badges' goals), and after what may meet a rule: a title given (`hastitle`), a mastery level, a
-//! craft (professions), a collectable or a recipe earned. The answer is the 0x80A update, the
-//! titles new (INFERRED: no capture holds an earned title).
+//! Titles and name colours ("Titles").
 
 use std::collections::BTreeSet;
 use std::sync::Arc;
@@ -60,10 +26,10 @@ const EARN_PASSES: usize = 4;
 
 /// Where `profile_meta`'s `extra` keeps the name colour an account prefers; -1, none, without it.
 pub(crate) const NAME_COLOUR_KEY: &str = "name_colour";
-/// The privilege level from which the client offers the staff name colour, 0 (FACT
-/// `FUN_1401c2190`).
+/// The privilege level from which the client offers the staff name colour, 0
+/// (`FUN_1401c2190`).
 const STAFF_PRIVILEGE: i64 = 400;
-/// The highest `KPlayerTitleColorType`, `FishyBlue` (FACT, the exe's enum).
+/// The highest `KPlayerTitleColorType`, `FishyBlue` (the exe's enum).
 pub(crate) const LAST_NAME_COLOUR: i64 = 9;
 
 /// Why a title or name-colour change was refused. Messages hold no name.
@@ -148,8 +114,8 @@ impl WorldHost {
         book
     }
 
-    /// `account`'s titles and name colours as the store keeps them; none, logged, when they do
-    /// not read.
+    /// `account`'s titles and name colours as the store keeps them; none, logged, when they
+    /// don't read.
     pub(super) fn titles_at_join(&self, store: &mut Store, account: AccountId) -> Held {
         let titles = store.titles().list(account).unwrap_or_else(|error| {
             warn!(account = %account, %error, "the titles could not be read; it shows none");
@@ -212,7 +178,7 @@ impl WorldHost {
             .copied()
             .filter(|(_, until)| *until > now)
             .collect();
-        // A colour preferred that expired shows as none (ours).
+        // A colour preferred that expired shows as none.
         let preferred =
             if held.preferred > 0 && !colours.iter().any(|(of, _)| *of == held.preferred) {
                 protocol::NO_NAME_COLOUR
@@ -279,10 +245,9 @@ impl WorldHost {
     }
 
     /// `session`'s player's use of its title item `item` with its interaction `counter`, which
-    /// gives `given` (module docs): the titles it lacks of them, or one of those drawn, stored with
-    /// the item's take in one commit, shown, then `OnSuccess`; `OnFailure` and the item kept when
-    /// it lacks none (FACT `FUN_1405e81a0`). An item without the 0x812 those name gets neither: its
-    /// refusal cancels the interaction, as a take the store refuses does.
+    /// gives `given`. That is the titles it lacks of them, or one of those drawn. They are stored
+    /// with the item's take in one commit and shown, then `OnSuccess`. `OnFailure`, with the item
+    /// kept, when it lacks none (`FUN_1405e81a0`).
     pub(super) fn use_title_item(
         &mut self,
         store: &mut Store,
@@ -370,8 +335,8 @@ impl WorldHost {
         }
     }
 
-    /// Grants `session`'s player each title it meets and does not own whose rule grants it
-    /// (module docs), pass after pass while one is new; how many it was given.
+    /// Grants `session`'s player each title it meets and does not own whose rule grants it,
+    /// pass after pass while one is new; how many it was given.
     pub(super) fn earn_titles(&mut self, store: &mut Store, session: SessionId) -> usize {
         let Some(account) = self.members.get(&session).map(|member| member.account) else {
             return 0;
@@ -405,7 +370,7 @@ impl WorldHost {
     }
 
     /// The titles of the service whose rule grants them that `session`'s player meets and does
-    /// not own (module docs).
+    /// not own.
     fn titles_met(
         &self,
         session: SessionId,
@@ -448,8 +413,8 @@ impl WorldHost {
     }
 
     /// Lowers `goals`, each counter's least target due next, to the threshold of each
-    /// `playermetric` node of a title `session`'s player does not own whose rule grants it, where
-    /// its counter is still below it: crossing it marks the player's titles due (module docs).
+    /// `playermetric` node of a title `session`'s player does not own whose rule grants it. It
+    /// does so where its counter is still below it. Crossing it marks the player's titles due.
     pub(super) fn title_goals(&self, session: SessionId, goals: &mut [i64; SLOTS]) {
         let Some(member) = self.members.get(&session) else {
             return;
@@ -481,7 +446,7 @@ impl WorldHost {
         }
     }
 
-    /// Marks `session`'s player's titles due, tested at the next think (module docs).
+    /// Marks `session`'s player's titles due, tested at the next think.
     pub(super) fn titles_due(&mut self, session: SessionId) {
         let tally = self
             .members
@@ -499,7 +464,7 @@ impl WorldHost {
             .ok_or(TitleRefusal::NotOwned)
     }
 
-    /// `EquipTitle (title, location)` of `session`'s player (module docs).
+    /// `EquipTitle (title, location)` of `session`'s player.
     pub(crate) fn equip_title(
         &mut self,
         store: &mut Store,
@@ -523,7 +488,7 @@ impl WorldHost {
         })
     }
 
-    /// `UnequipTitle (title, location)` of `session`'s player (module docs).
+    /// `UnequipTitle (title, location)` of `session`'s player.
     pub(crate) fn unequip_title(
         &mut self,
         store: &mut Store,
@@ -541,7 +506,7 @@ impl WorldHost {
         })
     }
 
-    /// The titles' `SetFavorite (title, on)` of `session`'s player (module docs).
+    /// The titles' `SetFavorite (title, on)` of `session`'s player.
     pub(crate) fn favorite_title(
         &mut self,
         store: &mut Store,
@@ -558,7 +523,7 @@ impl WorldHost {
         })
     }
 
-    /// `SetSeen (title)` of `session`'s player (module docs).
+    /// `SetSeen (title)` of `session`'s player.
     pub(crate) fn see_title(
         &mut self,
         store: &mut Store,
@@ -574,7 +539,7 @@ impl WorldHost {
         })
     }
 
-    /// `SetPreferredNameColorType (colour)` of `session`'s player (module docs): -1, the staff
+    /// `SetPreferredNameColorType (colour)` of `session`'s player: -1, the staff
     /// colour 0 at privilege 400 and up, or a colour it holds unexpired.
     pub(crate) fn prefer_name_colour(
         &mut self,
@@ -603,7 +568,7 @@ impl WorldHost {
     }
 
     /// A friend phone's mark on `account`'s name (`crate::broadcasts`): the name colour `colour`
-    /// for `hours`, which it prefers from now on when it prefers none or one that expired (ours).
+    /// for `hours`, which it prefers from now on when it prefers none or one that expired.
     pub(crate) fn mark_name(
         &mut self,
         store: &mut Store,
@@ -649,13 +614,10 @@ impl WorldHost {
         }
     }
 
-    /// An admin's change of `account`'s titles (`titles.grant`): `title` given or, with `remove`,
-    /// taken (`all` for every title of the service), and the name colour `colour` given for
-    /// `days` or taken; stored, audited and shown at once to its player in a world.
-    ///
-    /// # Errors
-    ///
-    /// The [`TitleRefusal`]: a title the service lacks, a colour outside 1 to 9.
+    /// An admin's change of `account`'s titles (`titles.grant`). `title` is given or, with
+    /// `remove`, taken (`all` for every title of the service). The name colour `colour` is given
+    /// for `days` or taken. The change is stored, audited and shown at once to its player in a
+    /// world.
     pub(crate) fn admin_titles(
         &mut self,
         store: &mut Store,
@@ -754,7 +716,7 @@ fn counter_threshold(node: &Requirement) -> Option<(usize, i64)> {
     Some((usize::try_from(int(node, 2)?).ok()?, int(node, 0)?))
 }
 
-/// What the host says of `node` for `member` (module docs), the account holding `entitlements`
+/// What the host says of `node` for `member`, the account holding `entitlements`
 /// and `owned` titles; `None` for a type it does not test.
 fn earned_node(
     node: &Requirement,

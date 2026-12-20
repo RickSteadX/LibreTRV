@@ -1,13 +1,4 @@
 //! Block, chunk and player coordinates.
-//!
-//! Block positions are `i32` triples, the type libretrv-store's [`Aabb`] uses for protected areas, and
-//! any `i32` triple is a valid position. Everything derived from positions is computed so that no
-//! input can overflow or panic: chunk coordinates use Euclidean division by a positive size, box
-//! corners go through `i64` and report `None` when they leave the `i32` range, and distances go
-//! through `f64`.
-//!
-//! Conventions (INFERRED, see [`crate::provisional`]): Y is up, one position unit is one block edge,
-//! and arrays of blocks are linearised with X fastest, then Z, then Y.
 
 use std::fmt;
 
@@ -292,8 +283,8 @@ impl Position {
         dx * dx + dy * dy + dz * dz
     }
 
-    /// The centre of block `pos`: where a cube of its loot appears (OBSERVED,
-    /// docs/research/gear-inventory.md section 5.5; FACT for the client's own cube of a broken
+    /// The centre of block `pos`: where a cube of its loot appears
+    /// (for the client's own cube of a broken
     /// block, `FUN_14076aff0`).
     pub fn centre_of(pos: BlockPos) -> Self {
         let at = |coord: i32| (f64::from(coord) + 0.5) as f32;
@@ -322,7 +313,7 @@ impl Position {
     }
 }
 
-/// A player's facing: yaw and pitch in radians (INFERRED, see [`crate::provisional`]).
+/// A player's facing: yaw and pitch in radians.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Rotation {
     /// Rotation about the vertical axis.
@@ -400,7 +391,7 @@ mod tests {
     }
 
     #[test]
-    fn position_reports_out_of_range_instead_of_overflowing() {
+    fn position_reports_out_of_range() {
         let geometry = ChunkGeometry::new([10; 3]).unwrap();
         // The chunk holding i32::MAX runs past it when the size does not divide 2^31.
         let (chunk, _) = geometry.locate(BlockPos::new(i32::MAX, 0, 0));
@@ -488,7 +479,7 @@ mod tests {
     }
 
     #[test]
-    fn standing_on_is_the_top_face_centre() {
+    fn standing_on_top_face_centre() {
         assert_eq!(
             Position::standing_on(BlockPos::new(0, 31, -1)),
             Position::new(0.5, 32.0, -0.5)

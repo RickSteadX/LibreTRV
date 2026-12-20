@@ -1,11 +1,11 @@
 //! The hub entry on the real file: the shared hub entry (`trv-world-entry/2`) that trvd
 //! builds its players into, rendered for a made-up player as trvd serves it ([`HubEntry`]).
 //!
-//! The file comes from a private capture and stays outside the repository: the test runs only when
-//! `TRV_PRIVATE_ENTRY` names it, reads it in place and prints message type ids, counts and
+//! The file comes from a private capture and stays outside the repository. The test runs only when
+//! `TRV_PRIVATE_ENTRY` names it, and reads it in place. It prints message type ids, counts and
 //! sizes only, never a value, so that the same run on another tree compares line by line. The
 //! players are the synthetic builder's, so no install is needed. Without the variable it prints a
-//! note and skips; `the_report_reads_a_made_up_entry` runs the same report on a made-up file.
+//! note and skips. `report_reads_made_up_entry` runs the same report on a made-up file.
 //!
 //! ```sh
 //! TRV_PRIVATE_ENTRY=~/.local/share/trv/content/<name>.world-shared.jsonl \
@@ -102,7 +102,7 @@ fn report(path: &Path) -> String {
         let whole = body.windows(list.len()).any(|window| window == list);
         let _ = writeln!(report, "the titles: {}, byte for byte: {whole}", book.len());
         assert!(whole && !book.is_empty(), "the TitleService's titles");
-        // Granted by their rules: 155 (OBSERVED, the October hub capture), each with a rule.
+        // Granted by their rules: 155 (the October hub capture), each with a rule.
         let earned: Vec<_> = book.iter().filter(|title| title.earned).collect();
         assert_eq!(earned.len(), 155, "the titles their rules grant");
         assert!(earned.iter().all(|title| title.requirement.is_some()));
@@ -146,10 +146,10 @@ fn report(path: &Path) -> String {
 }
 
 #[test]
-fn private_entry_renders_through_the_hub_entry() {
+fn private_entry_renders_via_hub() {
     let Some(path) = std::env::var_os("TRV_PRIVATE_ENTRY") else {
         eprintln!(
-            "note: private_entry_renders_through_the_hub_entry: TRV_PRIVATE_ENTRY names no \
+            "note: private_entry_renders_via_hub: TRV_PRIVATE_ENTRY names no \
              file; skipping"
         );
         return;
@@ -158,7 +158,7 @@ fn private_entry_renders_through_the_hub_entry() {
 }
 
 #[test]
-fn the_report_reads_a_made_up_entry() {
+fn report_reads_made_up_entry() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("made-up.world-shared.jsonl");
     support::columns::write_shared_entry(&path, &[(0, 0), (16, 0)], 40);

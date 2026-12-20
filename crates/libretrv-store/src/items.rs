@@ -1,15 +1,4 @@
 //! Held items: what each player holds in its containers, one row per filled slot.
-//!
-//! A row names its container by the component's registry index (203 the bag, 224 the class
-//! inventory, ...), the slot in it (for the gem inventory, the gem slot's id
-//! `class × 0x10000 + index`), the item's prefab (owned by trvd and libretrv-world; the store only
-//! checks its length and that it holds no control character), its count, at least 1, and what it
-//! holds beyond its prefab as JSON (owned by libretrv-world; `None` for a plain item). An empty slot
-//! has no row. Entity ids are not stored: a player's items take fresh ids each time they are
-//! loaded. Which containers a player has and how many slots each holds are libretrv-world's.
-//!
-//! The import's `inventory` table stays the import's. Gameplay writes are not audited;
-//! [`crate::Profiles::reset`] snapshots the rows with the rest of the profile and removes them.
 
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
@@ -133,10 +122,6 @@ pub struct Items<'s> {
 
 impl Items<'_> {
     /// Every held item of `account`, by container, then slot.
-    ///
-    /// # Errors
-    ///
-    /// [`StoreError::AccountNotFound`].
     pub fn load(&self, account: AccountId) -> Result<Vec<ItemRow>> {
         accounts::ensure_exists(&self.store.conn, account)?;
         load(&self.store.conn, account)
@@ -145,11 +130,6 @@ impl Items<'_> {
     /// A gameplay write of some of `account`'s slots, in one transaction, all or none: each row
     /// of `filled` is what its slot holds now, and each `(container, slot)` of `emptied` holds
     /// nothing now. A slot named in both ends up empty.
-    ///
-    /// # Errors
-    ///
-    /// [`StoreError::AccountNotFound`], [`StoreError::InvalidInput`] for a row out of range
-    /// (nothing is written then).
     pub fn write(
         &mut self,
         account: AccountId,
@@ -164,16 +144,7 @@ impl Items<'_> {
     }
 
     /// Every stored item with data, the players' and the community and club chests', given to
-    /// `change`; each new data it returns replaces the item's. With `apply`, every change is
-    /// written in one transaction with an audit row of `action` (target none, a note of the count);
-    /// without, nothing is written. Returns the changed items, each with its new data.
-    ///
-    /// The store cannot tell whether trvd holds an item in memory; trvd runs it with no player in a
-    /// world and its chests written first, then reads its chests again.
-    ///
-    /// # Errors
-    ///
-    /// [`StoreError::Sqlite`] when a read or a write fails; nothing is written then.
+    /// `change`; each new data it returns replaces the item's.
     pub fn rewrite_data(
         &mut self,
         actor: crate::Actor,
@@ -261,13 +232,8 @@ impl Items<'_> {
     }
 
     /// A gameplay write of `held`, players' slots and chests' together, in one transaction, all
-    /// or none: the flush of one world's item state, so that a move between a player and a chest
-    /// is stored whole or not at all ([`crate::trades`]).
-    ///
-    /// # Errors
-    ///
-    /// As [`Items::write`], [`ChestItems::write`] and [`ClubChestItems::write`]; nothing is
-    /// written then.
+    /// or none. It is the flush of one world's item state. A move between a player and a chest
+    /// is then stored whole or not at all ([`crate::trades`]).
     pub fn write_held(&mut self, held: &crate::Held<'_>) -> Result<()> {
         let tx = self.store.conn.transaction()?;
         crate::trades::write_held(&tx, held, ItemSource::World)?;
@@ -280,17 +246,11 @@ impl Items<'_> {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ItemHolder {
     /// A player's container, by its registry index.
-    Account {
-        /// The account.
-        account: AccountId,
-        /// The container.
-        container: u32,
-    },
+    Account { account: AccountId, container: u32 },
     /// A placed object's own storage, a community chest's.
     Chest(crate::ObjectId),
     /// A club's Club Chest, or its officer chest with `officer`.
     ClubChest {
-        /// The club.
         club: crate::ClubId,
         /// Whether it is the officer chest.
         officer: bool,
@@ -313,7 +273,6 @@ pub struct StoredData {
 /// One filled slot of a placed object's own storage (a community chest's; schema version 7).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ChestRow {
-    /// The slot.
     pub slot: u32,
     /// The item's prefab, relative to `prefabs/` without the extension.
     pub prefab: String,
@@ -339,10 +298,6 @@ pub struct ChestItems<'s> {
 
 impl ChestItems<'_> {
     /// Every item `object` holds, by slot.
-    ///
-    /// # Errors
-    ///
-    /// [`StoreError::ObjectNotFound`].
     pub fn load(&self, object: crate::ObjectId) -> Result<Vec<ChestRow>> {
         if crate::objects::get(&self.store.conn, object)?.is_none() {
             return Err(StoreError::ObjectNotFound(object));
@@ -359,10 +314,6 @@ impl ChestItems<'_> {
 
     /// A gameplay write of some of `object`'s slots, in one transaction, all or none, as
     /// [`Items::write`] writes a player's.
-    ///
-    /// # Errors
-    ///
-    /// [`StoreError::ObjectNotFound`], [`StoreError::InvalidInput`] for a row out of range.
     pub fn write(
         &mut self,
         object: crate::ObjectId,
@@ -423,10 +374,6 @@ pub struct ClubChestItems<'s> {
 
 impl ClubChestItems<'_> {
     /// Every item `club`'s chest holds (its officer chest with `officer`), by slot.
-    ///
-    /// # Errors
-    ///
-    /// [`StoreError::ClubNotFound`].
     pub fn load(&self, club: crate::ClubId, officer: bool) -> Result<Vec<ChestRow>> {
         known_club(&self.store.conn, club)?;
         let mut statement = self.store.conn.prepare_cached(
@@ -442,10 +389,6 @@ impl ClubChestItems<'_> {
     /// A gameplay write of some of the slots of `club`'s chest (its officer chest with
     /// `officer`), in one transaction, all or none, as [`ChestItems::write`] writes a placed
     /// chest's.
-    ///
-    /// # Errors
-    ///
-    /// [`StoreError::ClubNotFound`], [`StoreError::InvalidInput`] for a row out of range.
     pub fn write(
         &mut self,
         club: crate::ClubId,

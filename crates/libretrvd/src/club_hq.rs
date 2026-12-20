@@ -1,9 +1,6 @@
-//! The hub's club portals (data/club_hq.yaml; docs/flows.md "Club HQ portals"), the plan's
-//! decision 11: the hub entry's three "Currently Active NPC" portals lead to the top clubs of
-//! board 1100 and to the trending club world. The world hosts of the hubs pick and show them
-//! (`crate::world::host`'s `club_hq`); [`serve`] tells each hub's host, every `refresh_s`, how
-//! many players each club's world holds now, which the trending pick reads and which a hub's host
-//! cannot see from its own thread.
+//! The hub's club portals (data/club_hq.yaml "Club HQ portals"): the hub entry's three
+//! "Currently Active NPC" portals lead to the top clubs of board 1100 and to the
+//! trending club world.
 
 use std::collections::HashMap;
 use std::sync::{Arc, LazyLock};

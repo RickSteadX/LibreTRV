@@ -1,8 +1,5 @@
-//! The Geode caves' host tests of G10a (plan §2): the module tools on the abilities engine, over
+//! Host tests for the Geode caves: the module tools on the abilities engine, over
 //! the install's prefabs (their chains are the install's, so the tests read them there).
-//!
-//! Install-gated: `TRV_INSTALL=<a 103-475 install> cargo test -p libretrvd --lib geode_tools`;
-//! without it each test prints that it skipped.
 
 use std::path::{Path, PathBuf};
 
@@ -33,8 +30,9 @@ fn install() -> Option<PathBuf> {
 }
 
 /// A host on the install's content, a cave b-1 it loaded, and one player a entry of `players`
-/// (session n, entity 40 + n, from 1), each with its module and its upgrade nodes in the
-/// DiscoveryInventory, standing at ARRIVAL in mode 3: the cave and each player's outbox.
+/// (session n, entity 40 + n, from 1). Each has its module and its upgrade nodes in the
+/// DiscoveryInventory and stands at ARRIVAL in mode 3. Returns the cave and each player's
+/// outbox.
 fn cave_of(root: &Path, players: &[(&str, &[&str])]) -> (Fixture, WorldId, Vec<OutboxReader>) {
     let content = tables::from_install(root).unwrap();
     let mut f = Fixture::start_with_content(None, synthetic(), None, FIRST_ID, content);
@@ -115,12 +113,12 @@ fn cell_east(dx: i32) -> [i32; 3] {
     [x + dx, y, z]
 }
 
-/// The Vaca-matic: 80 off N-Charge 95 ms after its begin (60 with `vacuum_07`'s useCost), the
-/// coins in its radius claimed and the far one left; the refund once a use, +40 with
-/// `vacuum_upgrade_02`, +30 with `_07` too, none without `_02`, about 0.6 s on; CooldownComplete
-/// 20 s on with `vacuum_03`'s −20; each use told as `ToolUsed`.
+/// The Vaca-matic: 80 off N-Charge 95 ms after its begin (60 with `vacuum_07`'s useCost). The
+/// coins in its radius are claimed and the far one left. The refund comes once a use, +40 with
+/// `vacuum_upgrade_02`, +30 with `_07` too, none without `_02`, about 0.6 s on. CooldownComplete
+/// comes 20 s on with `vacuum_03`'s -20. Each use is told as `ToolUsed`.
 #[test]
-fn the_vacamatic_costs_harvests_its_radius_and_refunds_once_by_its_upgrades() {
+fn vacamatic_harvests_and_refunds() {
     let Some(root) = install() else {
         eprintln!("skipped: TRV_INSTALL unset");
         return;
@@ -187,7 +185,7 @@ fn the_vacamatic_costs_harvests_its_radius_and_refunds_once_by_its_upgrades() {
             [taken, taken, None]
         );
     }
-    // Its cooldown, 40 − 20, from its answer.
+    // Its cooldown, 40 - 20, from its answer.
     let [at] = completed[..] else {
         panic!("not one CooldownComplete: {completed:?}");
     };
@@ -203,12 +201,12 @@ fn the_vacamatic_costs_harvests_its_radius_and_refunds_once_by_its_upgrades() {
     assert_eq!(used, 3);
 }
 
-/// The other tools: the Pathpainter 80 off with its jump and speed rows for 5 s; the Barrier 60
-/// off holding `shield_effect_00` 4 s, no cooldown told; the Climbing Claw 40 off at its attach,
-/// nothing with `hookshot_effect_free` held (its Set 0); the omni tool's hold ×0.5 speed until its
-/// end, its CooldownComplete once about 0.33 s on.
+/// The other tools. The Pathpainter is 80 off with its jump and speed rows for 5 s. The Barrier is
+/// 60 off, holding `shield_effect_00` 4 s, with no cooldown told. The Climbing Claw is 40 off at
+/// its attach, nothing with `hookshot_effect_free` held (its Set 0). The omni tool's hold gives *
+/// 0.5 speed until its end, its CooldownComplete once about 0.33 s on.
 #[test]
-fn the_claw_pays_at_its_attach_the_pathpainter_boosts_and_the_barrier_shields() {
+fn claw_painter_and_barrier_work() {
     let Some(root) = install() else {
         eprintln!("skipped: TRV_INSTALL unset");
         return;

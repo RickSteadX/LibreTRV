@@ -97,10 +97,10 @@ fn count(f: &Fixture, prefab: &str) -> u32 {
 }
 
 /// A class levelling from 30 to its next prime Paragon level gets each level's Trovian Loop and
-/// the prime's Primal Loop of its class, each level once; a Primal Paragon Cube opened gives one
+/// the prime's Primal Loop of its class, each level once. A Primal Paragon Cube opened gives one
 /// Primal Loop of the active class.
 #[test]
-fn paragon_levels_pay_their_loops_once_and_a_cube_a_primal_loop() {
+fn paragon_levels_pay_loops_once() {
     let mut f = Fixture::start_with_content(None, synthetic(), None, FIRST_ID, Arc::new(content()));
     let players = PlayerBuilder::synthetic();
     let world = f.host.registry().content();
@@ -157,12 +157,12 @@ fn paragon_levels_pay_their_loops_once_and_a_cube_a_primal_loop() {
     assert_eq!((count(&f, CUBE), count(&f, &primal)), (0, 3));
 }
 
-/// With the install `TRV_INSTALL` names: the real claims of Paragon levels 1 and 2 give two
+/// With the install `TRV_INSTALL` names. The real claims of Paragon levels 1 and 2 give two
 /// Trovian Loops (a third from the prime's roll at most), the class's Primal Loop and one Primal
-/// Paragon Piñata, which is thrown for its rolls, and no item spent at once stays in the bag; the
-/// Cube opens for a Primal Loop.
+/// Paragon Piñata. The Piñata is thrown for its rolls. No item spent at once stays in the bag.
+/// The Cube opens for a Primal Loop.
 #[test]
-fn the_installs_paragon_claims_pay_loops_and_a_pinata() {
+fn paragon_claims_pay_loops_pinata() {
     let Some(root) = std::env::var_os("TRV_INSTALL") else {
         eprintln!("TRV_INSTALL is not set: skipped");
         return;

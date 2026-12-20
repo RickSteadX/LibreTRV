@@ -1,16 +1,5 @@
 //! A player's stats component 0x0E: what its own entity carries and
 //! how a change goes out, from libretrv-world's sheet (`libretrv_world::stats`).
-//!
-//! | Form | Fields | Basis |
-//! |---|---|---|
-//! | the entity's 0x0E ([`stats_body`]) | 0 the base array, 1 the modifiers by the keys the sheet gave them, 5 the context mask | FACT the fields (`FUN_1408f35b0`, docs/research/protocol-map/alive-and-stats.md section 3.2); the keys are ours, stable while a source's modifiers stay |
-//! | a modifier ([`modifier_obj`], [`map_entry`]) | `ModData` 0 stat, 1 operation, 2 amount, 3 label, 5 flags, 6 to 8 the Delve scaling; in the map also 4, the source entity, −1 | FACT the fields; the −1 is the class progression's (`FUN_140645890` passes it) and the `npcmovement` slow's (OBSERVED, s8-mob-motion section 3.3) |
-//! | a change ([`stats_delta`], in a `WORLD_ENTITY_UPDATE` of the player, [`stats_update_sourced`]) | the removed keys, the added entries and the map's size after them, field 5 when the context changed | the map delta's form OBSERVED on the mobs' slows (s8-mob-motion section 3.3); a sheet's change removes and adds whole sources, as the official adders and `FUN_1408f4d20` do |
-//! | an effect's mods in a change ([`stats_delta_sourced`], [`stats_update_sourced`]) | as a change, the entries of the keys an effect or a cast holds in the effect form: f0 to f3 and f5 at their defaults left out, f4 the effect or the item; the other entries of the same change in the equipping form | OBSERVED on the own player: iceward's four and the icicledrop cast slow (docs/research/abilities-icemage.md section 3.6) |
-//!
-//! The others get the same field 1 and 5: neither is owner-only in the client's class (FACT, the
-//! component schema), and every stranger of S1 carried its modifiers (OBSERVED,
-//! docs/research/gear-items.md section 7.2).
 
 use libretrv_codec::RawMessage;
 use libretrv_content::tables::Modifier;
@@ -22,11 +11,11 @@ use super::entities::entity_update;
 /// The stats component.
 pub const STATS_WIRE: u64 = 0x0e;
 
-/// The source entity of a modifier that has none, `ModData` f4 −1 (module docs): the class
+/// The source entity of a modifier that has none, `ModData` f4 -1: the class
 /// progression's and the `npcmovement` slow's.
 pub const NO_SOURCE: i64 = -1;
 
-/// A modifier as the client's `ModData` holds it, field 4 left out (module docs).
+/// A modifier as the client's `ModData` holds it, field 4 left out.
 #[must_use]
 pub fn modifier_obj(modifier: &Modifier) -> Obj {
     Obj::new()
@@ -40,17 +29,13 @@ pub fn modifier_obj(modifier: &Modifier) -> Obj {
         .with(8, Val::F32(modifier.added))
 }
 
-/// A modifier as an entry of the stats' map, with no source entity (module docs).
+/// A modifier as an entry of the stats' map, with no source entity.
 #[must_use]
 pub fn map_entry(modifier: &Modifier) -> Val {
     Val::Obj(modifier_obj(modifier).with(4, Val::I64(NO_SOURCE)))
 }
 
-/// The stats component of a player whose sheet is `sheet` (module docs).
-///
-/// # Errors
-///
-/// [`BuildError`] when the body does not fit the client's class, a bug here.
+/// The stats component of a player whose sheet is `sheet`.
 pub fn stats_body(sheet: &StatSheet) -> Result<Body, BuildError> {
     let mut body = Body::new(STATS_WIRE)?;
     body.set(
@@ -71,23 +56,15 @@ pub fn stats_body(sheet: &StatSheet) -> Result<Body, BuildError> {
     Ok(body)
 }
 
-/// The delta of the stats component that `change` makes (module docs); `None` for a change of
+/// The delta of the stats component that `change` makes; `None` for a change of
 /// nothing.
-///
-/// # Errors
-///
-/// [`BuildError`] when the delta does not fit the client's class, a bug here.
 pub fn stats_delta(change: &StatChange) -> Result<Option<Delta>, BuildError> {
     stats_delta_sourced(change, |_| None)
 }
 
 /// [`stats_delta`] with the modifiers whose key `source` names written in the effect form of
-/// [`super::modifier_entry`], `source` giving a key's source entity (OBSERVED: iceward's four mods
-/// and the icicledrop cast slow, docs/research/abilities-icemage.md sections 3.6 and 4.4).
-///
-/// # Errors
-///
-/// [`BuildError`] when the delta does not fit the client's class, a bug here.
+/// [`super::modifier_entry`], `source` giving a key's source entity (iceward's four mods
+/// and the icicledrop cast slow).
 pub fn stats_delta_sourced(
     change: &StatChange,
     source: impl Fn(u64) -> Option<u64>,
@@ -126,10 +103,6 @@ pub fn stats_delta_sourced(
 
 /// The `WORLD_ENTITY_UPDATE` of the player `entity` that `change` makes with the sources
 /// `source` names ([`stats_delta_sourced`]); `None` for a change of nothing.
-///
-/// # Errors
-///
-/// [`BuildError`] when the delta does not fit the client's class, a bug here.
 pub fn stats_update_sourced(
     entity: u64,
     change: &StatChange,
@@ -182,7 +155,7 @@ mod tests {
     }
 
     #[test]
-    fn the_body_reads_back_to_the_same_sheet() {
+    fn body_round_trips_sheet() {
         let sheet = sheet();
         let bytes = stats_body(&sheet).unwrap().encode();
         let view = ComponentView::parse(STATS_WIRE, &bytes).unwrap();
@@ -212,7 +185,7 @@ mod tests {
     }
 
     #[test]
-    fn a_change_removes_and_adds_by_key_with_the_map_s_size() {
+    fn change_keys_by_map_size() {
         let mut sheet = sheet();
         // A level up: the class's two modifiers go and two come under new keys.
         let change = sheet.set(
@@ -249,7 +222,7 @@ mod tests {
     }
 
     #[test]
-    fn an_effects_mods_carry_their_source_and_the_others_keep_the_equipping_form() {
+    fn effect_mods_carry_source() {
         let mut sheet = sheet();
         // A made-up ward's two mods under the sheet's next keys, the effect 0x0002_0006 their
         // source, and in the same change a new class modifier, which is no effect's.
@@ -300,7 +273,7 @@ mod tests {
                 assert_eq!(fields, [0, 1, 2, 3, 4], "{key}");
                 assert_eq!(entry.get(0, 4), Some(&Val::I64(source as i64)));
             } else {
-                // The equipping form: every field, f4 −1, f5 the flags.
+                // The equipping form: every field, f4 -1, f5 the flags.
                 assert_eq!(fields, [0, 1, 2, 3, 4, 5, 6, 7, 8], "{key}");
                 assert_eq!(entry.get(0, 4), Some(&Val::I64(NO_SOURCE)));
                 assert_eq!(entry.get(0, 3), Some(&Val::Str(CLASS_LABEL.into())));

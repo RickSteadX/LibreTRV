@@ -1,28 +1,14 @@
 # The golden thread trvd runs (libretrv_world::golden_thread; trvd's world host, `golden_thread`): the
-# tutorial's steps and the Qubesly quests after it, one objective held at a time. The steps, their order,
-# types and claims are the install's (prefabs/meta/goldenthread, prefabs/meta/activity f4, prefabs/claim/
-# goldenthread); this file holds what no file says. src per row: FACT | OBSERVED | INFERRED | ours.
-# OBSERVED = the new-account capture of 2026-11-28 (target/agents/notes/na/qubesly.md).
+# tutorial's steps and the Qubesly quests after it, one objective held at a time.
 
 # The thread the quest tracker follows: each new step of it is tracked (0x23A f9), the steps of
-# other threads are not (OBSERVED: the tiny-quest and Agency inserts left f9 alone).
+# other threads are not (the tiny-quest and Agency inserts left f9 alone).
 tracked: golden_thread
 
 # The threads trvd runs, each one step held at a time: the golden thread and its two hidden threads
-# the tutorial completes, each one step paying a tip badge (FACT, prefabs/meta/activity f4 and
-# prefabs/claim/goldenthread; OBSERVED: hidden_craft_shoes done with the horseshoes' craft,
-# hidden_power_rank at 10:49 after the quest's gear went on). The official server holds every
-# thread's current step, expertise, geodian, depths, tiny quests and welcome back among them
-# (OBSERVED 35 to 38 objectives at each entry). trvd runs these, the expertise threads of the Quests
-# tab (each opens with a nameless gate on a golden-thread step; their NPCs show by the client's own
-# `personalobjective` gates on 0x23A f8, FACT), and the other hidden tip threads (FACT,
-# hidden_badge_thread), and welcome_back_questline: every account holds its nameless first step, which
-# a return after data/welcome_back.yaml's absence completes (trvd's `welcome_back`). Left out (blocked):
-# expertise_tinyquest and hidden_tinyquest_slot_*, as trvd serves no tiny quests; geodian_phase2_thread (Topside)
-# and depths_adventure_thread, which wait for captures. geodian_thread runs on the Geode caves' events (data/
-# adventures.yaml `caves`); its step 00, held once golden_thread_22_quest is done, is met by a talk with Amberine in the
-# hub (npc/hub/amberine_scriptable_01 at the Geodian Guild Hall, shown from step 22 until cave A's step; FACT, and
-# OBSERVED in every hub entry), not by the geode hub's Amberine, a block's scriptable NPC no step names (FACT).
+# the tutorial completes. Each of those is one step paying a tip badge (prefabs/meta/activity f4
+# and prefabs/claim/goldenthread). Officially hidden_craft_shoes completes with the horseshoes'
+# craft, and hidden_power_rank after the quest's gear goes on.
 threads: [golden_thread, golden_thread_hidden_craft_shoes, golden_thread_hidden_power_rank, welcome_back_questline,
   geodian_thread,
   expertise_fishing, expertise_building, expertise_cranny, expertise_fluxion, expertise_gearcrafting,
@@ -32,112 +18,89 @@ threads: [golden_thread, golden_thread_hidden_craft_shoes, golden_thread_hidden_
   golden_thread_hidden_profession_rank, golden_thread_hidden_request_discovery, golden_thread_hidden_tome,
   hidden_badge_garden_recipe, hidden_badge_garden_water_obsidian, school_fish_ending, sh_steps]
 
-# The threads an account older than the guide is given whole, so that no guide starts for it (ours);
-# it begins every other thread run at its first step, the expertise gates met at once by its golden
+# The threads an account older than the guide is given whole, so that no guide starts for it. It
+# begins every other thread run at its first step, the expertise gates met at once by its golden
 # thread's done steps. An account given another thread whole before (trvd gave every thread so, the
 # fishing expertise thread among them) is given it again at its first step.
 old_done: [golden_thread, golden_thread_hidden_craft_shoes, golden_thread_hidden_power_rank]
 
-# The threads run whose steps the client must neither list nor track. Their states say base f1 = 1,
-# and the client then draws no Quests card for them and never tracks them (FACT 103-457:
-# `FUN_1401ac750`, `FUN_1402dd740`, `FUN_140723760`). With f1 left at 0, a step with no name and no
-# description, as both hidden steps are (FACT, prefabs/meta/activities/hidden_badge_thread), shows
-# as a card with no title and "OBJECTIVE COMPLETED!" over its reward (FACT, activitytrackerui.swf).
-# OBSERVED: f1 = 1 on both steps at the new account's tutorial entry (na, 1 of 1 each) and on the
-# craft-shoes step at the older account's 16 entries (aw, 16 of 16); the golden thread's step had
-# f1 = 0 at each of the 10 na entries.
+# The threads run whose steps the client must neither list nor track.
 hidden: [golden_thread_hidden_craft_shoes, golden_thread_hidden_power_rank]
 
 # The step an account made under the official new-account start begins holding; its thread's steps
-# before it count done (ours, while the tutorial world is not served). With world.tutorial on, a new
-# account begins at the thread's first step instead, golden_thread_adventureworld_select_starter_class
-# (OBSERVED, held at the tutorial's entry), and reaches this same state at the hub.
+# before it count done (while the tutorial world is not served).
 start: golden_thread_adventureworld_hub
 
 # The step whose completion ends an account's tutorial: the hub's arrival, after which its logins go
-# where every other account's go (OBSERVED: the second login went to the world left, not the
+# where every other account's go (the second login went to the world left, not the
 # tutorial). A tutorial world's assignment asks for an account whose thread lacks it.
 tutorial_done: golden_thread_adventureworld_hub
 
 # When an account given a thread whole (an account older than the thread, or an admin's `done`)
-# counts its steps done, Unix ms (ours: 2026-10-26, the recall objective's mark, so that its entity
+# counts its steps done, Unix ms (2026-10-26, the recall objective's mark, so that its entity
 # is the same at every build).
 done_ms: 1792972800000
 
-# Class experience a step's completion grants before tuning.yaml's xp.slowdown, told with the
-# completion (GrantExperience on 0x14). The objectives have no field for it (FACT: steps 04, 05, 10
-# and 12 differ only in id, texts, type, claim and icon); a step not listed grants none. An
-# adventure listed here grants it alike: the official dailies pay class experience by a rule
-# UNKNOWN (notes/missing/quests-daily.md adventure-xp), so a row holds the one amount seen.
+# Class experience a step's completion grants before tuning.yaml's xp.slowdown, sent with the
+# completion (GrantExperience on 0x14).
 experience:
-  golden_thread_00_interact: {xp: 204, src: OBSERVED}
-  golden_thread_01_requestworld: {xp: 48, src: OBSERVED}
-  golden_thread_02_metric: {xp: 68, src: OBSERVED}
-  golden_thread_03_metric: {xp: 68, src: OBSERVED}
-  golden_thread_04_interact: {xp: 204, src: OBSERVED}
-  golden_thread_07_requestworld: {xp: 204, src: OBSERVED}
-  golden_thread_08_interact: {xp: 204, src: OBSERVED}
-  golden_thread_09_metric: {xp: 204, src: OBSERVED}
-  golden_thread_10_interact: {xp: 782, src: OBSERVED}
-  golden_thread_11_activeUI: {xp: 782, src: OBSERVED}
-  golden_thread_12_activeUI: {xp: 1306, src: OBSERVED}
-  golden_thread_15_metric: {xp: 1306, src: "ours: step 12's, the last seen"}
-  golden_thread_16_metric: {xp: 1306, src: "ours: step 12's"}
-  golden_thread_17_interact: {xp: 1306, src: "ours: step 12's"}
-  golden_thread_18_professionRank: {xp: 1306, src: "ours: step 12's"}
-  golden_thread_19_equipped: {xp: 1306, src: "ours: step 12's"}
-  golden_thread_19_gearcraft_interact_bench: {xp: 1306, src: "ours: step 12's"}
-  golden_thread_19_gearcraft_interact_npc: {xp: 1306, src: "ours: step 12's"}
-  golden_thread_19_gearcraft_craft: {xp: 1306, src: "ours: step 12's"}
-  golden_thread_19_gearcraft_openlootbox: {xp: 1306, src: "ours: step 12's"}
-  golden_thread_20_interact: {xp: 1306, src: "ours: step 12's"}
-  golden_thread_21_interact: {xp: 1306, src: "ours: step 12's"}
-  golden_thread_22_quest: {xp: 1306, src: "ours: step 12's"}
-  golden_thread_23_interact: {xp: 1306, src: "ours: step 12's"}
-  adv_daily_delve_bosses: {xp: 15888, src: "OBSERVED once: delves run 4 T115, in the boss-death frame (gap-2-3 §1.3)"}
+  golden_thread_00_interact: {xp: 204, src: capture}
+  golden_thread_01_requestworld: {xp: 48, src: capture}
+  golden_thread_02_metric: {xp: 68, src: capture}
+  golden_thread_03_metric: {xp: 68, src: capture}
+  golden_thread_04_interact: {xp: 204, src: capture}
+  golden_thread_07_requestworld: {xp: 204, src: capture}
+  golden_thread_08_interact: {xp: 204, src: capture}
+  golden_thread_09_metric: {xp: 204, src: capture}
+  golden_thread_10_interact: {xp: 782, src: capture}
+  golden_thread_11_activeUI: {xp: 782, src: capture}
+  golden_thread_12_activeUI: {xp: 1306, src: capture}
+  golden_thread_15_metric: {xp: 1306, src: "chosen here: step 12's, the last seen"}
+  golden_thread_16_metric: {xp: 1306, src: "chosen here: step 12's"}
+  golden_thread_17_interact: {xp: 1306, src: "chosen here: step 12's"}
+  golden_thread_18_professionRank: {xp: 1306, src: "chosen here: step 12's"}
+  golden_thread_19_equipped: {xp: 1306, src: "chosen here: step 12's"}
+  golden_thread_19_gearcraft_interact_bench: {xp: 1306, src: "chosen here: step 12's"}
+  golden_thread_19_gearcraft_interact_npc: {xp: 1306, src: "chosen here: step 12's"}
+  golden_thread_19_gearcraft_craft: {xp: 1306, src: "chosen here: step 12's"}
+  golden_thread_19_gearcraft_openlootbox: {xp: 1306, src: "chosen here: step 12's"}
+  golden_thread_20_interact: {xp: 1306, src: "chosen here: step 12's"}
+  golden_thread_21_interact: {xp: 1306, src: "chosen here: step 12's"}
+  golden_thread_22_quest: {xp: 1306, src: "chosen here: step 12's"}
+  golden_thread_23_interact: {xp: 1306, src: "chosen here: step 12's"}
+  adv_daily_delve_bosses: {xp: 15888, src: "seen once: delves run 4 T115, in the boss-death frame"}
 
 # Steps completed, and paid, as soon as they are held, each for a world or system trvd does not
-# serve (ours): without the gems rows the gems thread would stop at 13, and the Marketplace thread,
-# which opens on expertise_gems_45, would never reach Marakeet (FACT, its 0x1DE gate). `waits` says
-# what for: `blocked`, a type, counter, world or quest data/adventures.yaml `blocked` lists (the
-# host's install test fails once it has a producer); `unreached`, one that moves but that nothing a
-# player reaches serves (the src says why); or a config switch, whose world serves the step, which
-# then completes at once only while the switch is off. Take a row out once its world or system is
-# served. Step 21, "Queue Up For a Delve", is no row: it is an
-# `interacted` on placeable/matchmaker_delve_public_interactive (FACT), the hub's Public Delve Queue
-# sign, which every served hub entry stands (OBSERVED October, November and December), so its
-# interaction completes it although trvd cancels the begin. Step 22, "Complete a Delve Floor" (a
-# `quest` of the zone tag `Delve Objective`, FACT), and Welcome Back's "Complete 3 Delve Floors" (a
-# `quest` naming the `delve_boss_<boss>` quests, FACT) are no rows either: a delve boss's death
-# credits its quest to every player of its world (data/adventures.yaml `progress` quest).
+# serve. Without the gems rows the gems thread would stop at 13. The Marketplace thread, which
+# opens on expertise_gems_45, would never reach Marakeet (its 0x1DE gate).
 auto_complete:
-  - {step: expertise_gems_13, waits: world.drowned, src: "ours: the Drowned World (requestWorld adventure2portal_flood)"}
+  - {step: expertise_gems_13, waits: world.drowned, src: "chosen here: the Drowned World (requestWorld adventure2portal_flood)"}
   # The Shadow Tower's lobby (world.dungeons' kit shadowtower_lobby) and its Shadowy Market.
-  - {step: expertise_gems_18, waits: world.dungeons, src: "ours: the lobby (requestWorld shadowtower_lobby)"}
-  - {step: expertise_gems_19, waits: world.dungeons, src: "ours: the lobby's Shadowy Market (FACT, its kit's entity records)"}
+  - {step: expertise_gems_18, waits: world.dungeons, src: "chosen here: the lobby (requestWorld shadowtower_lobby)"}
+  - {step: expertise_gems_19, waits: world.dungeons, src: "chosen here: the lobby's Shadowy Market (its kit's entity records)"}
   # The Everdark: its world identity (adventure2portal_shadow), its Colosseum's quest and its vault's keys.
-  - {step: expertise_gems_42, waits: world.everdark, src: "ours: the Shores of the Everdark (requestWorld adventure2portal_shadow)"}
-  - {step: expertise_gems_43, waits: world.everdark, src: "ours: the Everdark's Colosseum quest, quest_invasion_shadow"}
-  - {step: expertise_gems_44, waits: world.everdark, src: "ours: a Class Gem Key, used at the Everdark's vault"}
-  # Welcome Back's two steps trvd cannot move: no tiny quests (owner 2026-12-11), and PvP only in a match an admin
+  - {step: expertise_gems_42, waits: world.everdark, src: "chosen here: the Shores of the Everdark (requestWorld adventure2portal_shadow)"}
+  - {step: expertise_gems_43, waits: world.everdark, src: "chosen here: the Everdark's Colosseum quest, quest_invasion_shadow"}
+  - {step: expertise_gems_44, waits: world.everdark, src: "chosen here: a Class Gem Key, used at the Everdark's vault"}
+  # Welcome Back's two steps trvd cannot move: tiny quests are not built, and PvP only in a match an admin
   # opens or at a placed Private 1v1 matchmaker (data/minigames.yaml), which trvd's store does not sell.
-  - {step: welcome_back_pvp, waits: unreached, src: "ours: Finish a PVP Game"}
-  - {step: welcome_back_tinyquest, waits: blocked, src: "ours: Complete 3 Tiny Quests"}
+  - {step: welcome_back_pvp, waits: unreached, src: "chosen here: Finish a PVP Game"}
+  - {step: welcome_back_tinyquest, waits: blocked, src: "chosen here: Complete 3 Tiny Quests"}
   # Expertise steps whose counter no trvd system feeds (data/adventures.yaml `blocked`); held, their threads would
   # stall before the steps after them, which trvd moves.
-  - {step: expertise_fluxion_03, waits: blocked, src: "ours: Vote on an Offering (counter 131): Fluxion's community vote is not served"}
-  - {step: expertise_prestige_upgradering, waits: blocked, src: "ours: Polish a Ring (counter 120): the Ring Polisher is not served"}
+  - {step: expertise_fluxion_03, waits: blocked, src: "chosen here: Vote on an Offering (counter 131): Fluxion's community vote is not served"}
+  - {step: expertise_prestige_upgradering, waits: blocked, src: "chosen here: Polish a Ring (counter 120): the Ring Polisher is not served"}
 
 # Threads the install gives no order (no prefabs/meta/goldenthread file names their steps), run from the order here
-# while `on` (owner default 1, 2026-12-11: the Corruxion intro and the Trials of Luxion quests served as non-event
-# threads, always on; ours). One that is on runs as a `threads` one: an account lacking it holds its first step at
+# while `on` (default 1: the Corruxion intro and the Trials of Luxion quests served as non-event
+# threads, always on). One that is on runs as a `threads` one: an account lacking it holds its first step at
 # its next join and its next step at each completion. A step that needs a world trvd does not run stays held.
 made_threads:
   event_corruption:
     on: true
     steps: [event_corruption_00, event_corruption_01, event_corruption_02]
-    src: "OBSERVED: the older account held all three done (0x23A f8) at its October, November and December entries;
-      INFERRED the order, the ids' numbers. 00 waits for golden_thread_22_quest, 01 is the hub's Pizza, 02 Corruxion,
+    src: "seen: the older account held all three done (0x23A f8) at its October, November and December entries;
+      inferred the order, the ids' numbers. 00 waits for golden_thread_22_quest, 01 is the hub's Pizza, 02 Corruxion,
       who stands on the calendar's visits (data/events.yaml), so it waits for one"
   luxion_lands:
     on: true
@@ -147,9 +110,9 @@ made_threads:
       luxion_lands_interact_forge, luxion_lands_craft_favor, luxion_lands_craft_donation, luxion_lands_open_lootbox,
       luxion_lands_complete_11, luxion_lands_complete_12, luxion_lands_complete_13, luxion_lands_complete_14,
       luxion_lands_complete_15]
-    src: "OBSERVED: luxion_lands_prereq done and luxion_lands_interact_access_bench held at every entry of the older
+    src: "seen: luxion_lands_prereq done and luxion_lands_interact_access_bench held at every entry of the older
       account (October to December); the hub's markers (0x7EE) put the access bench's steps and the merchant's in the
-      hub. INFERRED the rest of the order from the steps' types: into the Trials (portal, ring givers, the trials'
+      hub. Inferred the rest of the order from the steps' types: into the Trials (portal, ring givers, the trials'
       tokens), then the souls, the forge, favors, donations and the box, then the five rings' tokens. From
       use_portal on, the steps wait for the Trials of Luxion world, which trvd does not run"
 
@@ -159,20 +122,15 @@ made_threads:
 cyclic:
   - id: event_celestial_cyclic
     on: true
-    src: "OBSERVED: held at every entry of the older account (October to December), f13 {event_celestial_cyclic:
-      {0: 2026}} and f14 2026 (INFERRED the cycle, the year); FACT an interacted on npc/chloromancer_progression_hub,
+    src: "seen: held at every entry of the older account (October to December), f13 {event_celestial_cyclic:
+      {0: 2026}} and f14 2026 (inferred the cycle, the year); an interacted on npc/chloromancer_progression_hub,
       the Celestial, its claim cyclic_event_celestial (9,999 Flux)"
 
-# The world entities whose interaction the official server left unanswered, beside every `scriptable`
-# NPC (the Qubesly, the hub's pizza): a step that names one completes from the begin, and trvd cancels
-# the begin of any entity it does not serve (OBSERVED: no answer to the begins of 3 Qubesly, the Rally
-# Blade, which the client then ends itself, and the Adventure Board, whose window is the client's). The
-# hub's Marketplace bench too: OBSERVED cl, a begin on it left standing, then the window's own requests.
-#
-# The hub's other kiosks hold the same window link (FACT: 0x3D4, as the six boards above), and the
-# PATHFINDER guides' window is client data (FACT: 0x83C, the guide's name and pages, which the
-# client walks itself): their begins stand too (INFERRED, as for the boards; OBSERVED no answer to
-# any begin on a 0x3D4 board, and no begin on a kiosk or a guide in aw, na, cl or tf).
+# The world entities whose interaction the official server left unanswered, beside every
+# `scriptable` NPC (the Qubesly, the hub's pizza). A step that names one completes from the begin.
+# trvd cancels the begin of any entity it does not serve. No answer came to the begins of 3 Qubesly,
+# the Rally Blade, which the client then ends itself, and the Adventure Board, whose window is the
+# client's.
 unanswered:
   - placeable/friendstone_interactive
   - placeable/hub/claims_interactive
@@ -191,49 +149,32 @@ unanswered:
   - placeable/guideui/guideui_tinyquest_interactive
   - placeable/guideui/events/january_interactive
 
-# The hub's quest NPCs: each spawns for every player in prefab form where the hub entry lacks a spawn of
-# its prefab, and the client shows it while its requirements pass (FACT 0x1DE on each prefab: Qubesly
-# 01 until 03 done, 02 from 03 to 09, 03 from 09 to 16, 04 from 16 to 19_equipped, 05 from
-# 19_equipped; the arrows from 00 to 01; Gemsly from golden_thread_22_quest done until
-# expertise_gems_01b done, his purple "!" (0x3DC) while 01b is not done). Places OBSERVED in the
-# October hub trvd serves, which holds all but Qubesly 04; Qubesly 04's x, z and facing OBSERVED in the
-# November hub (conn 8). An added NPC stands on the floor the hub serves at its x and z
-# (libretrvd's `npc_stand`: 0.001 over the block above the floor, the October hub's 85.001, the
-# December hub's 82.001; the official server spawned him there at 81, in the floor's block, and stood him
-# at 82 a second later). A row's `like` lists the captured NPCs whose spawn it is spawned as, the first the entry
-# holds: every Qubesly's spawn is another's but for its own path, place, brain home, dialogue keys,
-# requirements and quest marker (OBSERVED, Qubesly 04 against 03, session 20261205T162956Z conn 2). Sent
-# with its transform alone, Qubesly 04 showed on a player's compass and nowhere else (2026-12-16), and so
-# did he as Qubesly 03's spawn in the December hub's floor block (2026-12-16). He is sent the update that
-# made his sibling active after his spawn, as the official server sent his. The
-# November hub lacks Qubesly 01, the December hub Qubesly 04. The building thread's two benches
-# (expertise_building_04 opens the Builder's Crafting Bench, expertise_building_12 the Fun Factory Bench, FACT
-# `interacted`) stand in the October and November hubs only, not in the December one: they stand at their November
-# places (OBSERVED, na conn 8; the October hub's are elsewhere), INFERRED to fit the December hub too.
-# NPCs that take another's part in a step: while a player holds `step`, it is shown `npc` and its talk with `npc`
-# counts as one with `of`. The hub's spawns of `npc` leave out their interaction requirements (0x1DE), which the
-# client tests on its own, so that trvd's per-player flags (0x316) alone say who sees it.
+# The hub's quest NPCs: each spawns for every player in prefab form where the hub entry lacks a
+# spawn of its prefab. The client shows it while its requirements pass (0x1DE on each prefab).
+# Qubesly 01 until 03 done, 02 from 03 to 09, 03 from 09 to 16, 04 from 16 to 19_equipped, 05 from
+# 19_equipped. The arrows from 00 to 01. Gemsly from golden_thread_22_quest done until
+# expertise_gems_01b done, his purple "!" (0x3DC) while 01b is not done.
 stand_ins:
   - {step: golden_thread_17_interact, npc: npc/hub/qubesly_scriptable_01, of: npc/hub/qubesly_scriptable_04,
-     src: "ours: owner 2026-12-16, Qubesly 04 did not show in the hub"}
+     src: "chosen here: Qubesly 04 did not show in the hub"}
 
 hub_npcs:
   - {prefab: npc/hub/qubesly_scriptable_01, at: [64.5, 85.001, 89.5], yaw: 3.1416,
-     like: [npc/hub/qubesly_scriptable_03, npc/hub/qubesly_scriptable_02, npc/hub/qubesly_scriptable_05, npc/hub/qubesly_scriptable_04], src: OBSERVED}
+     like: [npc/hub/qubesly_scriptable_03, npc/hub/qubesly_scriptable_02, npc/hub/qubesly_scriptable_05, npc/hub/qubesly_scriptable_04], src: capture}
   - {prefab: npc/hub/qubesly_scriptable_02, at: [70.5, 86.001, 99.5], yaw: 3.1416,
-     like: [npc/hub/qubesly_scriptable_03, npc/hub/qubesly_scriptable_01, npc/hub/qubesly_scriptable_05, npc/hub/qubesly_scriptable_04], src: OBSERVED}
+     like: [npc/hub/qubesly_scriptable_03, npc/hub/qubesly_scriptable_01, npc/hub/qubesly_scriptable_05, npc/hub/qubesly_scriptable_04], src: capture}
   - {prefab: npc/hub/qubesly_scriptable_03, at: [60.5, 86.001, 72.5], yaw: 3.1416,
-     like: [npc/hub/qubesly_scriptable_02, npc/hub/qubesly_scriptable_01, npc/hub/qubesly_scriptable_05, npc/hub/qubesly_scriptable_04], src: OBSERVED}
+     like: [npc/hub/qubesly_scriptable_02, npc/hub/qubesly_scriptable_01, npc/hub/qubesly_scriptable_05, npc/hub/qubesly_scriptable_04], src: capture}
   - {prefab: npc/hub/qubesly_scriptable_04, at: [15.5, 85.001, 11.5], yaw: 0.0815,
      like: [npc/hub/qubesly_scriptable_03, npc/hub/qubesly_scriptable_02, npc/hub/qubesly_scriptable_01, npc/hub/qubesly_scriptable_05],
-     src: "OBSERVED x, z, yaw; y on the served floor"}
+     src: "seen: x, z, yaw; y on the served floor"}
   - {prefab: npc/hub/qubesly_scriptable_05, at: [65.5, 100.001, 17.5], yaw: -1.5708,
-     like: [npc/hub/qubesly_scriptable_03, npc/hub/qubesly_scriptable_02, npc/hub/qubesly_scriptable_01, npc/hub/qubesly_scriptable_04], src: OBSERVED}
-  - {prefab: npc/hub/arrow_horizontal, at: [53.5, 85.001, 90.5], yaw: 0.0, src: OBSERVED}
-  - {prefab: npc/hub/arrow_horizontal, at: [57.5, 85.001, 90.5], yaw: 0.0, src: OBSERVED}
-  - {prefab: npc/hub/arrow_horizontal, at: [61.5, 85.001, 90.5], yaw: 0.0, src: OBSERVED}
-  - {prefab: npc/hub/gemsly_scriptable_01, at: [64.5, 85.001, 33.5], yaw: 0.0, src: OBSERVED}
+     like: [npc/hub/qubesly_scriptable_03, npc/hub/qubesly_scriptable_02, npc/hub/qubesly_scriptable_01, npc/hub/qubesly_scriptable_04], src: capture}
+  - {prefab: npc/hub/arrow_horizontal, at: [53.5, 85.001, 90.5], yaw: 0.0, src: capture}
+  - {prefab: npc/hub/arrow_horizontal, at: [57.5, 85.001, 90.5], yaw: 0.0, src: capture}
+  - {prefab: npc/hub/arrow_horizontal, at: [61.5, 85.001, 90.5], yaw: 0.0, src: capture}
+  - {prefab: npc/hub/gemsly_scriptable_01, at: [64.5, 85.001, 33.5], yaw: 0.0, src: capture}
   - {prefab: placeable/crafting/crafting_builders_interactive, at: [72.5, 76.0, -1.5], yaw: 3.1415927,
-     src: "OBSERVED November hub; INFERRED the December hub's"}
+     src: "seen November hub; inferred the December hub's"}
   - {prefab: placeable/crafting/funfactory_interactive, at: [74.5, 69.0, -4.5], yaw: 1.5707964,
-     src: "OBSERVED November hub; INFERRED the December hub's"}
+     src: "seen November hub; inferred the December hub's"}

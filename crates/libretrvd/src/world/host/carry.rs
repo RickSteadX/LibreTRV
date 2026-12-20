@@ -1,11 +1,5 @@
 //! Carry limit expansions (`libretrv_world::item_limits`): what each account's grants of
-//! `KGrantType` 29, ItemLimitExpansion, added to an item's carry limit. A Mana Maximizer's use is
-//! one: its product (data/store.yaml's `limits:`) adds 100 or 1,000 to the wild mana's 1,000, up
-//! to the hub entry row's most, 99,000 more (FACT `FUN_140769ed0`; OBSERVED the row).
-//!
-//! The expansions are kept with the account ([`EXPANSIONS_KEY`], in the grant's own commit), told
-//! to the world at its join and at each change, and shown in its own 0x3C4 f0
-//! (`protocol::item_expansions_body`), at the entry and as an update after the grant.
+//! `KGrantType` 29, ItemLimitExpansion, added to an item's carry limit.
 
 use libretrv_store::{AccountId, Store};
 use libretrv_world::item_limits::Expansions;
@@ -50,8 +44,8 @@ impl WorldHost {
         changed.then_some(expansions)
     }
 
-    /// After a grant's commit kept `account`'s `expansions`: the world's, and the own 0x3C4 of
-    /// its player in a world, `shown`.
+    /// After a grant's commit kept `account`'s `expansions`: the world's, and the player's own
+    /// 0x3C4 of its player in a world, `shown`.
     pub(super) fn expansions_changed(
         &mut self,
         account: AccountId,

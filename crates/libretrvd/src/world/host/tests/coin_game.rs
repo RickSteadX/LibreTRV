@@ -1,6 +1,6 @@
-//! A coin game in the world host (`super::super::minigame`), on a made-up map: the scoreboard row
-//! the client finds its own by, the join's barred rides and locked slots, a coin taken for good
-//! and a fall out of the map.
+//! A coin game in the world host (`super::super::minigame`), on a made-up map. The scoreboard row
+//! the client finds its own by, and the join's barred rides and locked slots. A coin taken for
+//! good and a fall out of the map.
 
 use super::*;
 use crate::protocol::minigames::SCOREBOARD_COMPONENT;
@@ -149,10 +149,10 @@ fn deltas(messages: &[RawMessage], entity: u64, component: u64) -> Vec<Vec<u8>> 
 }
 
 /// The scoreboard's row is keyed by the player's social id (its account), as the client finds its
-/// own row and shows its points under the timer, not by its entity id; f0 is its entity, f11 the
-/// key (FACT, 103-457 `FUN_140738f60`; OBSERVED f11 the key).
+/// own row and shows its points under the timer. It is not keyed by its entity id. f0 is its
+/// entity, f11 the key (103-457 `FUN_140738f60`; seen f11 the key).
 #[test]
-fn a_coin_games_row_is_keyed_by_the_players_social_id() {
+fn row_keyed_by_social_id() {
     let CoinGame {
         alice: account,
         joined,
@@ -179,11 +179,11 @@ fn a_coin_games_row_is_keyed_by_the_players_social_id() {
     assert_eq!(row.get(0, 11), Some(&Val::I64(account.0)));
 }
 
-/// The join bars every ride (the map holds no ride rule tag; OBSERVED [1, 1, 1, 1]) and locks slot
-/// types 1, 2 and 3 (OBSERVED 0x14 f7), and a begin of an ability at one of them is no begin of
-/// the bar's while the basic attack's still is.
+/// The join bars every ride (the map holds no ride rule tag; seen [1, 1, 1, 1]) and locks slot
+/// types 1, 2 and 3 (0x14 f7). A begin of an ability at one of them is no begin of the bar's,
+/// while the basic attack's still is.
 #[test]
-fn a_coin_games_join_bars_the_rides_and_locks_the_abilities() {
+fn join_bars_rides_and_abilities() {
     let CoinGame { f, joined, .. } = coin_game();
     let session = SessionId(1);
     assert_eq!(f.host.inbox(session).unwrap().barred_rides(), ALL_RIDES);
@@ -215,7 +215,7 @@ fn a_coin_games_join_bars_the_rides_and_locks_the_abilities() {
 /// A coin a player took stays taken in a column built again, as a column sent after (past the
 /// draw distance, a teleport's) carries it, and a second pass takes it no more.
 #[test]
-fn a_taken_coin_stays_taken_in_a_column_built_again() {
+fn taken_coin_stays_taken() {
     let CoinGame {
         mut f,
         mut to_alice,
@@ -249,11 +249,11 @@ fn a_taken_coin_stays_taken_in_a_column_built_again() {
     assert_eq!(board_changes(&drain(&mut to_alice)), 0);
 }
 
-/// A fall below the map kills the player, with no respawn screen; a late move of the fall kills it
-/// no more; the server brings it back at the map's spawn tag after the respawn rule's 3 s
-/// (OBSERVED, a coin game's death and respawn).
+/// A fall below the map kills the player, with no respawn screen. A late move of the fall kills it
+/// no more. The server brings it back at the map's spawn tag after the respawn rule's 3 s (a coin
+/// game's death and respawn).
 #[test]
-fn a_fall_out_of_a_coin_map_kills_and_the_server_respawns_at_the_spawn() {
+fn fall_out_respawns_at_spawn() {
     let CoinGame {
         mut f,
         mut to_alice,

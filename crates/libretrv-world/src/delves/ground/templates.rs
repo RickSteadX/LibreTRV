@@ -1,13 +1,5 @@
-//! The room templates (D1a): a family's cells in its own frame, the eight orientations that place
-//! it, its faces and its slot anchors (gap-1-8 §1-2). They come from the dungeon archive's delve
-//! rooms (D1c, `world.dungeon_archive`; [`super::archive`]), in a set per biome, with the shapes a
-//! capture cut adds (D1t, `world.delve_rooms`; [`Rooms::read`]), or from the fallback recipes
-//! ([`super::fallback`]) when there is no archive.
-//!
-//! Archive form (build-D1t): `delve-rooms.jsonl`, one [`Entry`] per family, and `{name}.blueprint`
-//! (kiwib v5) holding its cells at family-frame cells −1..=64, the kind as the voxel type (0 the
-//! cave air it writes), the data word `u32::from_be_bytes([flags, r, g, b])` with bits 27-28
-//! cleared. A cell without a voxel is not the template's: the filler shows there.
+//! The room templates: a family's cells in its own frame, the eight orientations that place
+//! it, its faces and its slot anchors.
 
 use std::collections::HashMap;
 use std::fmt;
@@ -16,34 +8,34 @@ use std::sync::Arc;
 
 use serde::Deserialize;
 
-/// A template's box: 64 cells each way (OBSERVED, gap-1-8 §1).
+/// A template's box: 64 cells each way.
 pub const EDGE: i32 = 64;
-/// The region a template writes: its box and a one-cell margin, cells −1..=64 (OBSERVED).
+/// The region a template writes: its box and a one-cell margin, cells -1..=64.
 pub const SPAN: i32 = EDGE + 2;
-/// Cells of [`SPAN`]³.
+/// Cells of [`SPAN`]^3.
 const CELLS: usize = (SPAN * SPAN * SPAN) as usize;
-/// The index file of the archive (D1t).
+/// The index file of the archive.
 pub const INDEX: &str = "delve-rooms.jsonl";
 
-/// A face of a 64³ cell: E x = 63, S z = 63, W x = 0, N z = 0, U y = 63, D y = 0 (D1t).
+/// A face of a 64^3 cell: E x = 63, S z = 63, W x = 0, N z = 0, U y = 63, D y = 0.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Deserialize)]
 pub enum Face {
     /// +x.
     E,
     /// +z.
     S,
-    /// −x.
+    /// -x.
     W,
-    /// −z.
+    /// -z.
     N,
     /// +y.
     U,
-    /// −y.
+    /// -y.
     D,
 }
 
 impl Face {
-    /// The four side faces in turning order (one turn moves E → S → W → N).
+    /// The four side faces in turning order (one turn moves E -> S -> W -> N).
     pub const SIDES: [Face; 4] = [Face::E, Face::S, Face::W, Face::N];
 
     /// The face of `letter`, one of `ESWNUD`.
@@ -60,7 +52,6 @@ impl Face {
         })
     }
 
-    /// Its letter.
     #[must_use]
     pub fn letter(self) -> char {
         match self {
@@ -86,7 +77,7 @@ impl Face {
         }
     }
 
-    /// Where one quarter turn takes it: E → S → W → N → E; U and D stay.
+    /// Where one quarter turn takes it: E -> S -> W -> N -> E; U and D stay.
     #[must_use]
     pub fn turned(self) -> Self {
         match self {
@@ -98,7 +89,7 @@ impl Face {
         }
     }
 
-    /// Where the mirror x → 63 − x takes it: E and W swap.
+    /// Where the mirror x -> 63 - x takes it: E and W swap.
     #[must_use]
     pub fn mirrored(self) -> Self {
         match self {
@@ -121,8 +112,8 @@ impl Face {
         }
     }
 
-    /// The exit code a marker carries in bits 27-28 (gap-2-7 §2.2, OBSERVED 2,599 of 2,599):
-    /// +z 0, +x 1, −z 2, −x 3; `None` for U and D.
+    /// The exit code a marker carries in bits 27-28: +z 0, +x 1, -z 2, -x 3; `None`
+    /// for U and D.
     #[must_use]
     pub fn dir(self) -> Option<u32> {
         match self {
@@ -141,8 +132,8 @@ impl Face {
     }
 }
 
-/// One of the 8 orientations that place a family (D1t, gap-1-8 §1): mirror x (x → 63 − x) when
-/// o ≥ 4, then o mod 4 quarter turns (x, z) → (63 − z, x).
+/// One of the 8 orientations that place a family: mirror x (x -> 63 - x) when
+/// o >= 4, then o mod 4 quarter turns (x, z) -> (63 - z, x).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct Orient(u8);
 
@@ -177,7 +168,7 @@ impl Orient {
         self.0 >= 4
     }
 
-    /// A family-frame cell placed (cells of the margin, −1 and 64, map as any other).
+    /// A family-frame cell placed (cells of the margin, -1 and 64, map as any other).
     #[must_use]
     pub fn place(self, [mut x, y, mut z]: [i32; 3]) -> [i32; 3] {
         if self.mirrors() {
@@ -216,9 +207,7 @@ impl Orient {
     }
 
     /// Where it takes the quarter turn `v` (wire bits 27-28, the client's yaw) of a family-frame
-    /// cell: a facing turns with its room, mirrored first when the room mirrors. `v` faces the face
-    /// [`Face::dir`] gives it (OBSERVED: a wall decor faces away from its wall, gap-2-12 §8), so the
-    /// mirror swaps +x and −x (1 and 3) and each of our turns (E → S) takes 1 off.
+    /// cell: a facing turns with its room, mirrored first when the room mirrors.
     #[must_use]
     pub fn yaw(self, v: u32) -> u32 {
         let v = if self.mirrors() {
@@ -239,7 +228,7 @@ impl Orient {
     }
 }
 
-/// What a family is for, by its faces (gap-1-8 §2; D1t's classes).
+/// What a family is for, by its faces (the capture cut's classes).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Class {
@@ -257,7 +246,7 @@ pub enum Class {
     DownEntry,
     /// U in, D out.
     Shaft,
-    /// None of these (D1t's `other`); never placed.
+    /// None of these (the capture cut's `other`); never placed.
     Other,
 }
 
@@ -290,7 +279,7 @@ impl Class {
     }
 }
 
-/// A family's line in the archive's index (D1t's `delve_rooms::Entry`).
+/// A family's line in the archive's index (libretrv-tools' `delve_rooms::Entry`).
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Entry {
@@ -300,7 +289,7 @@ pub struct Entry {
     pub class: String,
     /// Its open faces in its frame, of `ESWNUD` in that order.
     pub faces: String,
-    /// The instances its cells are the majority of: its weight in the draw (ours).
+    /// The instances its cells are the majority of: its weight in the draw.
     pub instances: u32,
     /// Its slot anchors in its frame, `[tag, x, y, z]`.
     pub anchors: Vec<[i32; 4]>,
@@ -312,7 +301,6 @@ pub struct Entry {
 pub struct Template {
     /// Its name (`straight_03`, `fallback_turn`).
     pub name: String,
-    /// Its class.
     pub class: Class,
     /// Its open faces in its frame.
     pub faces: Vec<Face>,
@@ -323,7 +311,7 @@ pub struct Template {
     /// Its marker's chevron shades (apex, inner, inner, outer, outer) as its own square holds
     /// them, when the square shows a chevron (`chevrons::tuple_of`).
     pub chevron: Option<[u8; 5]>,
-    /// Its plugin slots in its frame and their quarter turns (D1c: the castle rooms' `P` anchors).
+    /// Its plugin slots in its frame and their quarter turns (the castle rooms' `P` anchors).
     pub plugins: Vec<([i32; 3], u8)>,
     /// Per cell of the region, 0 unwritten, else 1 + its index in `palette`.
     cells: Ids,
@@ -359,7 +347,7 @@ impl fmt::Debug for Template {
     }
 }
 
-/// The index of family-frame cell `p` in a region, `None` outside −1..=64.
+/// The index of family-frame cell `p` in a region, `None` outside -1..=64.
 fn slot(p: [i32; 3]) -> Option<usize> {
     let inside = |v: i32| (-1..=EDGE).contains(&v);
     p.iter().all(|&v| inside(v)).then(|| {
@@ -447,10 +435,6 @@ impl Grid {
     }
 
     /// The template of these cells.
-    ///
-    /// # Errors
-    ///
-    /// When it holds more than 65,535 different (kind, data) pairs.
     pub(crate) fn freeze(
         self,
         name: String,
@@ -507,10 +491,10 @@ impl Grid {
 /// Where a set of rooms came from.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum RoomSource {
-    /// The dungeon archive's delve rooms ([`super::archive`]; its path is the owner's: shown in
-    /// logs only), with any shapes a capture cut adds.
+    /// The dungeon archive's delve rooms ([`super::archive`]; its path comes from the config and
+    /// is shown in logs only), with any shapes a capture cut adds.
     Archive,
-    /// A capture cut alone (D1t, [`Rooms::read`]).
+    /// A capture cut alone ([`Rooms::read`]).
     Capture,
     /// trvd's own rooms ([`super::fallback`]).
     Fallback,
@@ -519,14 +503,13 @@ pub enum RoomSource {
 /// The start family of each run mode, by name.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
-#[allow(missing_docs)]
 pub struct Starts {
     pub public: String,
     pub private: String,
     pub challenge: String,
 }
 
-/// The families one biome's tiers draw from (D1c): the archive's `delve_*` rooms for most biomes,
+/// The families one biome's tiers draw from: the archive's `delve_*` rooms for most biomes,
 /// `castle_*` for CastleCatastra, `depths_*` for TheDepths.
 #[derive(Debug)]
 pub struct RoomSet {
@@ -591,10 +574,6 @@ impl RoomSet {
 
     /// Whether a run can be made of them: a start, a lair, a tag-15 anchor in every family, and
     /// every path class.
-    ///
-    /// # Errors
-    ///
-    /// The first class missing, or a family without its room point.
     pub fn check(&self) -> Result<(), String> {
         for class in [
             Class::Start,
@@ -609,7 +588,7 @@ impl RoomSet {
                 return Err(format!("{}: no {class:?} family", self.key));
             }
         }
-        // One room point (OBSERVED 140 of 140 blocks); a room with two (castle_east_west_swirl)
+        // One room point (140 of 140 blocks); a room with two (castle_east_west_swirl)
         // has its first.
         if let Some(template) = self
             .templates
@@ -626,7 +605,7 @@ impl RoomSet {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Slot {
-    /// A tag-9 ceiling-ornament slot: the biome's stalactites in place of D1b's hangers.
+    /// A tag-9 ceiling-ornament slot: the biome's stalactites in place of the dressing's hangers.
     Hanger,
     /// A plugin slot (`P`): a castle set piece.
     Plugin,
@@ -640,7 +619,6 @@ pub type StampCell = ([i32; 3], Option<(u16, u32)>, Option<Arc<[u8]>>);
 pub struct Stamp {
     /// Its file's name.
     pub name: String,
-    /// Its cells.
     pub cells: Vec<StampCell>,
     /// The game objects it stands (its kind-5 records): (offset, prefab, quarter turns).
     pub objects: Vec<([i32; 3], String, u8)>,
@@ -649,9 +627,7 @@ pub struct Stamp {
 /// The stamps of some biomes at one slot.
 #[derive(Debug)]
 pub struct StampSet {
-    /// The biomes.
     pub biomes: Vec<String>,
-    /// The slot.
     pub slot: Slot,
     /// The stamps, drawn evenly.
     pub stamps: Vec<Arc<Stamp>>,
@@ -689,13 +665,8 @@ impl Rooms {
         }
     }
 
-    /// The capture cut in `dir` (D1t's form, `world.delve_rooms`): its index, then each family's
-    /// blueprint.
-    ///
-    /// # Errors
-    ///
-    /// A line, a blueprint or a face that does not read, a cell outside the region, or a cut
-    /// without the classes a run needs (a start, a lair, and the path classes).
+    /// The capture cut in `dir` (libretrv-tools' form, `world.delve_rooms`): its index, then each
+    /// family's blueprint.
     pub fn read(dir: &Path) -> Result<Self, String> {
         let index = dir.join(INDEX);
         let text = std::fs::read_to_string(&index).map_err(|error| format!("{INDEX}: {error}"))?;
@@ -713,7 +684,6 @@ impl Rooms {
         Ok(rooms)
     }
 
-    /// One family of the archive.
     fn family(dir: &Path, entry: Entry) -> Result<Template, String> {
         let name = entry.name;
         let file = format!("{name}.blueprint");
@@ -748,10 +718,6 @@ impl Rooms {
     }
 
     /// Whether a run can be made of every set ([`RoomSet::check`]).
-    ///
-    /// # Errors
-    ///
-    /// The first set's error.
     pub fn check(&self) -> Result<(), String> {
         if self.sets.is_empty() {
             return Err("no room set".to_owned());
@@ -765,7 +731,6 @@ impl Rooms {
         &self.source
     }
 
-    /// The default set.
     #[must_use]
     pub fn default_set(&self) -> &RoomSet {
         &self.sets[0]
@@ -825,9 +790,9 @@ impl Rooms {
     }
 
     /// Adds `extra`'s families to the default set where none of the archive's rooms has their
-    /// shape (`shapes`: each archive room's anchors, its frame), and returns how many it added
-    /// and the names of the ones it left out (D1c: a capture adds only what the archive lacks,
-    /// never in place of one of its rooms).
+    /// shape (`shapes`: each archive room's anchors, its frame). Returns how many it added and
+    /// the names of the ones it left out. A capture adds only what the archive lacks, never in
+    /// place of one of its rooms.
     pub fn add_missing(
         &mut self,
         extra: &Rooms,

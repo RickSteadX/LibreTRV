@@ -1,15 +1,6 @@
-//! Club experience and levels: the record's f15 (the experience within the level, INFERRED from a
-//! mature club's 119,618 at level 11), f16 (the level, 0 for a new club, OBSERVED), f21 (the day's
-//! experience) and f25 (the daily cap applies, OBSERVED 1 in four clubs).
-//!
-//! The one source is a club adventure (FACT the install, its activity's field 11 is 300; WIKI): its
-//! claimer's completion gives its experience, raised by the claimer's ClubExperienceBoost, to the
-//! club whose world it was taken in, member's or guest's alike (WIKI). The day's experience stops
-//! at `experience.daily_cap` and starts anew at 11:00 UTC (WIKI). Each level takes the experience
-//! of the next row of `prefabs/club/levels` ([`ClubLevels::to_next`]); a level reached is logged as
-//! 32 ClubLevelChanged, its level in the detail (INFERRED), and the experience past it carries into
-//! the next (ours). At the highest level the experience still counts within it (OBSERVED, the
-//! mature club's 119,618 at level 11).
+//! Club experience and levels. The record's f15 is the experience within the level. Its f16 is
+//! the level, 0 for a new club. Its f21 is the day's experience. Its f25 says the daily cap
+//! applies.
 
 use libretrv_content::tables::ClubLevels;
 use libretrv_store::{AccountId, ClubChange, ClubRow, ProgressRow};
@@ -25,7 +16,7 @@ pub struct ClubExperience {
     pub daily_cap: i64,
     /// Whether the cap applies, f25.
     pub capped: bool,
-    /// The boost's base: an adventure gives its experience × (base + ClubExperienceBoost) / base.
+    /// The boost's base: an adventure gives its experience * (base + ClubExperienceBoost) / base.
     pub boost_base: i64,
 }
 
@@ -99,10 +90,6 @@ impl Book {
 
     /// What `amount` experience that `by` earned for `club` at `now_ms` (Unix ms) changes (module
     /// docs), and how much the club gained within its day's cap.
-    ///
-    /// # Errors
-    ///
-    /// [`ClubRefusal::NoSuchClub`] for no live club.
     pub fn plan_experience(
         &self,
         club: ClubId,
@@ -140,7 +127,7 @@ impl Book {
             let reached = LogKind::ClubLevelChanged.at(now_ms);
             self.log(&mut plan, club, reached.detail(i64::from(progress.level)));
         }
-        // f15 is an int (FACT): the highest level's count stops at its top.
+        // f15 is an int: the highest level's count stops at its top.
         progress.experience = progress.experience.min(i64::from(i32::MAX));
         plan.changes.push(ClubChange::Progress(ProgressRow {
             club,

@@ -1,7 +1,6 @@
 //! The admin methods that do what an admin's `!spawn`, `!despawn` and `!where` do, for an
 //! account's player rather than the admin's own (`mob.list`, `mob.spawn`, `mob.despawn`,
-//! `player.where`; the admin GUI's Mobs and Players tabs). A hidden puppet stands in for the
-//! player; the mobs are the synthetic catalog's. Accounts and names are made up.
+//! `player.where`; the admin GUI's Mobs and Players tabs).
 
 mod support;
 
@@ -35,7 +34,7 @@ fn of(account: u64) -> AccountParams {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn an_admin_spawns_and_despawns_mobs_beside_a_player_and_finds_it() {
+async fn admin_spawns_and_despawns_mobs() {
     let mut harness = Harness::start_with(Options {
         mobs: Some(Arc::new(MobCatalog::synthetic())),
         ..Options::default()
@@ -127,7 +126,7 @@ async fn an_admin_spawns_and_despawns_mobs_beside_a_player_and_finds_it() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn without_the_mob_prefabs_a_spawn_is_refused() {
+async fn spawn_needs_mob_prefabs() {
     let mut harness = Harness::start().await;
     let player = harness.allow_and_skip(PLAYER, "Standin").await;
     let mut admin = harness.admin().await;

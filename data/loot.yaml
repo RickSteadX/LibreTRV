@@ -1,137 +1,115 @@
-# What loot gives (libretrv_world::gearcraft, libretrv_world::drops). The official tables were the server's (UNKNOWN);
-# each value says where it comes from, a row's `src` the whole row's.
+# What loot gives (libretrv_world::gearcraft, libretrv_world::drops). The official tables lived on
+# the server and are unknown. The comment beside a value says where it comes from, and a row's `src`
+# covers the whole row. src: one of `client` (install or exe), `capture`, `wiki-x`, `wiki-pn`,
+# `inferred` or `chosen`.
 near:
-  most: 8        # FACT text: "up to eight Trovians can get their own loot from a single source"
-  reach: 45      # blocks, for a source with no 0x4E; otherwise its own f19 (FACT: 45 on 4,936 of 4,957; INFERRED)
+  most: 8        # Text: "up to eight Trovians can get their own loot from a single source"
+  reach: 45      # blocks, for a source with no 0x4E; otherwise its own f19 (45 on 4,936 of 4,957; inferred)
 gear:
-  mob_scale: 0.6 # ours: a 0x4E f7 under 1 is a chance times this; 0.15 -> 9 %, OBSERVED 11 of 127 own-hit kills
+  mob_scale: 0.6 # a 0x4E f7 under 1 is a chance times this; 0.15 -> 9 %
   # A dropped piece's rarity: a draw by weight from the row of the world's zone level (a Shadow Tower room's floor's),
-  # then Magic Find's steps up to the row's `most` (libretrv_world::drops::magic_find). The rows hold every zone level
-  # from 0 to 15 once, in order. Shadow draws gear.shadow. The weights are the draw before Magic Find: the pieces no
-  # trigger raised (OBSERVED, aw and na: a raised piece's cube carries the find's particles, and a trigger raises any
-  # rarity alike, so the rest are the draw's). Relic came only from a trigger (0 of 45 plain pieces at zones 4 to 13).
-  # `most`: ours below Uber 6; WIKI-x Uber Worlds: Radiant from Magic Find from Uber 6 (zone 9) on.
+  # then Magic Find's steps up to the row's `most` (libretrv_world::drops::magic_find).
   rarity:
-    - {zones: [0, 0], src: OBSERVED, most: Shadow5, Uncommon: 7}                       # na: zone 0's 4, the tutorial's 3
-    - {zones: [1, 1], src: OBSERVED, most: Shadow5, Rare: 15, Epic: 1}                 # aw 2 Rare; na 13 Rare, 1 Epic
-    - {zones: [2, 2], src: OBSERVED, most: Shadow5, Epic: 11, Legendary: 1}            # aw 4 Epic; na 7 Epic, 1 Legendary
-    - {zones: [3, 3], src: ours, most: Shadow5, Legendary: 1}                          # zone 4's; OBSERVED 2 of 2 Legendary
-    - {zones: [4, 8], src: OBSERVED, most: Shadow5, Legendary: 19}                     # aw: 19 of 19 at zones 4, 6, 7, 8
-    - {zones: [9, 15], src: OBSERVED, most: Radiant1, Legendary: 21, Resplendent: 3, Shadow1: 2}  # aw, zones 9, 10, 13
-  # A world kind's own row, by its store name, in place of its zone level's (its zone level's `most` still holds). The
-  # Sky Realm's: OBSERVED 20 Legendary and 8 Relic of 28 giants' pieces, none higher; the 8 Relic INFERRED Magic Find's
-  # (29 %, aw's trigger rate; Relic came from no plain piece in aw), so the draw is Legendary. A source's 0x4E f8 is the
-  # least rarity of its pieces (FACT; 4, Legendary, on the giant).
+    - {zones: [0, 0], src: capture, most: Shadow5, Uncommon: 7}                        # na: zone 0's 4, the tutorial's 3
+    - {zones: [1, 1], src: capture, most: Shadow5, Rare: 15, Epic: 1}                  # aw 2 Rare; na 13 Rare, 1 Epic
+    - {zones: [2, 2], src: capture, most: Shadow5, Epic: 11, Legendary: 1}             # aw 4 Epic; na 7 Epic, 1 Legendary
+    - {zones: [3, 3], src: chosen, most: Shadow5, Legendary: 1}                        # zone 4's
+    - {zones: [4, 8], src: capture, most: Shadow5, Legendary: 19}                      # aw: 19 of 19 at zones 4, 6, 7, 8
+    - {zones: [9, 15], src: capture, most: Radiant1, Legendary: 21, Resplendent: 3, Shadow1: 2}   # aw, zones 9, 10, 13
+  # A world kind's own row, by its store name, in place of its zone level's (its zone level's `most` still holds).
   worlds:
-    sky_realm: {src: INFERRED, Legendary: 1}
-  shadow: {src: ours, Shadow1: 35, Shadow2: 30, Shadow3: 18, Shadow4: 12, Shadow5: 5}  # OBSERVED 4: S1, S2, S2, S5
-  stars: {src: OBSERVED, 0: 60, 1: 6, 2: 3, 3: 3}                                       # 72 adventure pieces
+    sky_realm: {src: inferred, Legendary: 1}
+  shadow: {src: chosen, Shadow1: 35, Shadow2: 30, Shadow3: 18, Shadow4: 12, Shadow5: 5}  # Seen 4: S1, S2, S2, S5
+  stars: {src: capture, 0: 60, 1: 6, 2: 3, 3: 3}                                        # 72 adventure pieces
   # A gearcraft's piece comes at these stars, a crafted leaf's (f25 gearcrafting_crafted_*) or a vault leaf's
-  # (gearcrafting_vault_*), with no pearls. WIKI-pn GU24: crafted gear is always one star; vault equipment has at
+  # (gearcrafting_vault_*), with no pearls. wiki GU24: crafted gear is always one star; vault equipment has at
   # least two.
   crafted_stars: 1
   vault_stars: 2
-  # A made piece's look: a style of its item type's loot pool (prefabs/loot/<type>, FACT) from one of the pool's
-  # groups (libretrv_world::drops::look_of). OBSERVED, aw and na: of the 114 pieces that fell from mobs and chests
-  # (piñatas aside), 66 wore a style of the group of their 0x62 f17, the rarity drawn before Magic Find (f9 the
-  # raised one; 66 of 66), and 48 of the group of the biome they fell in. None wore
-  # one of the vault, stash, event, season, costume, promo, store, mastery, badge, hidden or in-progress groups
-  # (WIKI: those come from stashes, packs, costumes and events; "Costumes cannot be obtained through loot
-  # collecting styles"). The even odds are ours. A rarity takes the highest row at or below it, Common the first.
+  # A made piece's look: a style of its item type's loot pool (prefabs/loot/<type>) from one of the pool's
+  # groups (libretrv_world::drops::look_of).
   looks:
     biome_share: 50
     rarities: {Uncommon: Uncommon, Rare: Rare, Epic: Epic, Legendary: Legendary, Relic: Relic,
                Resplendent: Resplendent, Shadow1: Shadow Level 1}
-    # FACT the group names; OBSERVED pieces of the Highlands, Treasure Isles, Tundra, Undead, Candy, Dragon, Fae,
-    # Forbidden Spires, Giantlands, Jurassic Jungle and Neon City groups; the Sky Realm's Radiant INFERRED.
+    # The group names. Pieces of the Highlands, Treasure Isles, Tundra, Undead, Candy, Dragon, Fae,
+    # Forbidden Spires, Giantlands, Jurassic Jungle and Neon City groups match the official ones.
+    # The Sky Realm's Radiant is a guess.
     biomes: {highlands: Highlands, frontier: Frontier, undead: Undead, tundra: Tundra, fae: Fae, dragon: Dragon,
              candy: Candy, radiant: Radiant, radiant01: Radiant, radiant_bigisland: Radiant, dino: Jurassic Jungle,
              pirate: Treasure Isles, spires: Forbidden Spires, neoncity: Neon City, giantlands: Giantlands}
-    # A gearcraft's piece: the install's only styles tagged $CollectableTag_Gearcrafting (FACT); that they dress
-    # crafted pieces is INFERRED from their models (2024/equipment/crafted_*), none seen in aw or na.
+    # A gearcraft's piece: the install's only styles tagged $CollectableTag_Gearcrafting. That they
+    # dress crafted pieces is a guess from their models (2024/equipment/crafted_*).
     crafted: [GearcraftingPhysical, GearcraftingMagic]
   # Crystal gear (libretrv_world::drops): a piece made in an adventure world is first a Crystal piece at a row's
-  # percent `chance`, the rows that hold there rolled from the highest level down, the first that hits. It is the
-  # install's piece of that level (FACT: equipment/geode/crystal_<slot>_drop_0<level>, each prefab at its level's
-  # rarity, 22 to 26) of a slot its looter wears, with the dropped stars; Magic Find neither raises it nor makes it
-  # likelier (WIKI Rarity).
+  # percent `chance`, the rows that hold there rolled from the highest level down, the first that hits.
   crystal:
     piece: equipment/geode/crystal_<slot>_drop_0<level>
     slots: [face, helm, weapon_bow, weapon_fist, weapon_1h_sword, weapon_pistol, weapon_1h_spear, weapon_staff]
-    # OBSERVED (aw): of its 12 adventure worlds, Novice to Uber-7 and Uber-10, only the Uber-10 one (zone 13) lists
-    # the crystal_gear_generator service. Uber-8 and Uber-9 were not captured (ours: none).
+    # Seen (aw): of its 12 adventure worlds, Novice to Uber-7 and Uber-10, only the Uber-10 one (zone 13) lists
+    # the crystal_gear_generator service. Uber-8 and Uber-9 were not captured (none).
     service_from: 13
     rows:
-      # OBSERVED (aw, that service's 0x40A): Crystal 1 to 4 at 0.02, 0.002, 0.0002 and 0.0002 (f1), Crystal 1 to 3
-      # from zone 13 and Crystal 4 from zone 14 (f3), to 100 (f4); INFERRED a chance per piece.
-      - {rarity: Crystal1, chance: 2, zones: [13, 15], src: OBSERVED}
-      - {rarity: Crystal2, chance: 0.2, zones: [13, 15], src: OBSERVED}
-      - {rarity: Crystal3, chance: 0.02, zones: [13, 15], src: OBSERVED}
-      - {rarity: Crystal4, chance: 0.02, zones: [14, 15], src: OBSERVED}
-      # WIKI Rarity: Crystal 4 in the Sundered Uplands (giantlands) at Uber-11, Crystal 5 in Long Shade's (Uber-12)
-      # dungeon chests; the rates ours. Geode Topside's and the Delves' wait for those worlds.
-      - {rarity: Crystal4, chance: 0.2, zones: [14, 15], biomes: [giantlands], src: ours}
-      - {rarity: Crystal5, chance: 0.1, zones: [15, 15], from: [chest], src: ours}
-# The gem box a gem_box roll gives, by zone level, under item/lootbox/gems/. FACT the names ("Uber (4)" tier 2,
-# "Fallow (6)" tier 3 ... "Long Shade (15)" tier 12); OBSERVED tiers 2, 5, 7, 9 from zones 5, 8, 10, 12.
+      # Seen (aw, that service's 0x40A): Crystal 1 to 4 at 0.02, 0.002, 0.0002 and 0.0002 (f1), Crystal 1 to 3
+      # from zone 13 and Crystal 4 from zone 14 (f3), to 100 (f4).
+      - {rarity: Crystal1, chance: 2, zones: [13, 15], src: capture}
+      - {rarity: Crystal2, chance: 0.2, zones: [13, 15], src: capture}
+      - {rarity: Crystal3, chance: 0.02, zones: [13, 15], src: capture}
+      - {rarity: Crystal4, chance: 0.02, zones: [14, 15], src: capture}
+      # Wiki Rarity: Crystal 4 in the Sundered Uplands (giantlands) at Uber-11, Crystal 5 in Long
+      # Shade's (Uber-12) dungeon chests. The rates are guesses. Geode Topside's and the Delves'
+      # wait for those worlds.
+      - {rarity: Crystal4, chance: 0.2, zones: [14, 15], biomes: [giantlands], src: chosen}
+      - {rarity: Crystal5, chance: 0.1, zones: [15, 15], from: [chest], src: chosen}
+# The gem box a gem_box roll gives, by zone level, under item/lootbox/gems/. the names ("Uber (4)" tier 2,
+# "Fallow (6)" tier 3 ... "Long Shade (15)" tier 12).
 gem_boxes: {4: tier2_generic, 5: tier2_generic, 6: tier3_generic, 7: tier4_generic, 8: tier5_generic,
             9: tier6_generic, 10: tier7_generic, 11: tier8_generic, 12: tier9_generic, 13: tier10_generic,
             14: tier11_generic, 15: tier12_generic}
 # A gem world's gem boxes, by its file's key (data/adventure2): the level's tier in its element's colour in place of
-# `generic`. FACT the boxes ("Fallow (6) Water Gem Box" tier3_blue ... "Uber Twilight (12)" tier9_blue; Air Gem Boxes
-# _yellow) and the worlds' adventures, "Collect Water Gem Boxes" itemacquired of tier3_blue to tier12_blue alone and
-# "Collect Air Gem Boxes" of tier5_yellow to tier12_yellow; OBSERVED every gem box of the Drowned World's two visits
-# blue (3 tier3_blue at level 6, 11 tier9_blue at 12: world bosses, the sea dragon, quest chests;
-# notes/water/resources-loot.md) and the Skylands' quest chest a tier5_yellow at level 8.
+# `generic`. The install names the boxes ("Fallow (6) Water Gem Box" tier3_blue ... "Uber Twilight (12)" tier9_blue;
+# Air Gem Boxes _yellow) and the worlds' adventures ("Collect Water Gem Boxes" counts itemacquired of tier3_blue to
+# tier12_blue alone, "Collect Air Gem Boxes" tier5_yellow to tier12_yellow). Every gem box of the Drowned World's two
+# visits was blue (3 tier3_blue at level 6, 11 tier9_blue at 12: world bosses, the sea dragon, quest chests), and the
+# Skylands' quest chest gave a tier5_yellow at level 8.
 gem_box_colours: {drowned: blue, skylands: yellow}
 # What a broken block gives beside its own item (libretrv_world::drops::of_break): loot_tags.yaml rolls, dropped as
 # cubes that fly to the breaker, trampled and bombed blocks alike.
 blocks:
   # A plant of these kinds rolls the row of the adventure biome it grew in, else `plants_elsewhere`; none off the
-  # adventure worlds. FACT Glim's text: "breaking plants in the world".
-  plant_kinds: [8, 34, 106]           # OBSERVED: the Radiant Ruins' 89 plants broken were kind 8; the adventure worlds' 183 kinds 8, 34 and 106
+  # adventure worlds. Glim's text: "breaking plants in the world".
+  plant_kinds: [8, 34, 106]           # The Radiant Ruins' 89 plants broken were kind 8; the adventure worlds' 183 kinds 8, 34 and 106
   plants:
-    radiant01: &glim [{chance: 44, items: {item/crafting/warpseed: [1, 1]}}]   # OBSERVED 39 of 89 (by value 47, 35, 40 %)
-    radiant_bigisland: *glim                                                    # INFERRED: the same radiant plants
-  # OBSERVED (aw): Glim from 66 of 183 small plants in 11 biomes (kind 8 37 of 87, 34 23 of 78, 106 6 of 18; per biome
-  # samples small, so one rate); the earlier goldens 41 of 127.
+    radiant01: &glim [{chance: 44, items: {item/crafting/warpseed: [1, 1]}}]   # Seen 39 of 89 (by value 47, 35, 40 %)
+    radiant_bigisland: *glim                                                    # Inferred: the same radiant plants
+  # Glim from the small plants of every other biome, one rate for all.
   plants_elsewhere: [{chance: 36, items: {item/crafting/warpseed: [1, 1]}}]
-  # An ore by its model's name, beside its own item. FACT the fragment's text: "obtained rarely when mining Crystalized
-  # Cloud"; OBSERVED 1 of 139 Sky ore cells, the rate ours from that one. The Iridescent and Wrathflame fragments (FACT
-  # "rarely when MINING Infinium Ore", "even less often when MINING Primordial Flame") are left out until a capture
-  # shows their rates (none in 32 rare and 7 fire cells mined, OBSERVED).
+  # An ore by its model's name, beside its own item.
   ores:
     sky: [{chance: 0.72, items: {item/dragon/egg/bird_notrade_fragment: [1, 1]}}]
-    # OBSERVED (aw): 9 Glacial Shard cells mined gave 20 of it, so a cell gives 2 and 2 of 9 gave 3, and 2 Ice Dragon
-    # Egg Fragments (FACT the fragment's text: "obtained rarely when MINING Glacial Shards").
+    # A Glacial Shard cell gives 2 of it, sometimes 3. It rarely gives an Ice Dragon Egg Fragment
+    # too (the fragment's text: "obtained rarely when MINING Glacial Shards").
     ice: [{chance: 100, items: {item/crafting/ore_ice: [1, 1]}}, {chance: 22, items: {item/crafting/ore_ice: [1, 1]}},
           {chance: 22, items: {item/dragon/egg/ice_notrade_fragment_new: [1, 1]}}]
-  # Every ore's rolls beside its model's: OBSERVED (aw), a Miner's Trove (FACT, item/lootbox/mining) twice in 502 ore
+  # Every ore's rolls beside its model's: seen (aw), a Miner's Trove (item/lootbox/mining) twice in 502 ore
   # cells mined.
   any_ore: [{chance: 0.4, items: {item/lootbox/mining: [1, 1]}}]
-  # An ore value's own item where its model's name names none (drops::of_ore; the rest take item/crafting/ore_<model>,
-  # else item/crafting/<model>: the Geode ores 11-22). OBSERVED the Geode builders' cells gave their boxes (gap-1-7
-  # §2, gap-2-7 §13); FACT the prefabs. The recipe ore (value 5) the Glowing Block Recipe: OBSERVED 1 of 1 cell mined in
-  # the Cursed Skylands, kept in the bag as an item (notes/sky/resources-loot.md section 3); FACT its text.
+  # An ore value's item where its model's name names none (drops::of_ore; the rest take item/crafting/ore_<model>,
+  # else item/crafting/<model>: the Geode ores 11-22).
   ore_items: {5: item/unlocker/recipe_block_glow, 23: item/lootbox/geode/builders_box, 24: item/lootbox/geode/builders_chest,
               25: item/lootbox/geode/builders_vault}
 vault:
-  # The Gearcrafter's Vault's Lucky! piece. official: by the opener's Gearcrafting tier
-  # and power rank, Radiant 3 to 5 at Brightforge and 1,850+ (FACT trees). souls: the vault
-  # reads Gearcrafting as at most Shadeweaver, so its best is Shadow 3 to 5, and Radiant comes only from the
-  # Radiant gearcraft's Forged Radiant Soul (8 Penta-Forged Shadow Souls at the Shadow Tower lobby's Shadowy
-  # Market). The route holds for every gearcraft tree that tests Gearcrafting. Rebuild and restart trvd to switch;
-  # pieces already made stay.
+  # The Gearcrafter's Vault's Lucky! piece. official: by the opener's Gearcrafting tier and power
+  # rank, Radiant 3 to 5 at Brightforge and 1,850+ (trees). souls: the vault reads Gearcrafting as
+  # at most Shadeweaver, so its best is Shadow 3 to 5. Radiant comes only from the Radiant
+  # gearcraft's Forged Radiant Soul (8 Penta-Forged Shadow Souls at the Shadow Tower lobby's Shadowy
+  # Market). The route holds for every gearcraft tree that tests Gearcrafting. Rebuild and restart
+  # trvd to switch. Pieces already made stay.
   route: official
-# The weekday Daily Bonus's loot (libretrv_world::loot_tags): the rows of each table the install's prefabs/loot/dailybonus
-# names for a day (FACT the names: f4 LootTable_Global_<day>, f7 Wednesday's LootTable_World_*), on loot of play alone
-# (a mob's, a chest's, a vault's, a wave's, an ore's, a plant's or a harvest's; ours: no box, piñata, craft or catch). A
-# row multiplies the rolls that name its `items` (path starts; any when left out) where loot fell `from` (any when left
-# out): their chance, its part past 100 % the counts, or with `on: count` the counts alone. The official rows were the
-# server's (UNKNOWN); FACT the factors, the welcome screen's $Welcome_daily_bonus_details_* (WIKI "Daily Bonus" alike),
-# a Patron's the `_patron` text's, 1 + (f - 1) x patron. Left to their own rows: Thursday's Adventurine, Tuesday's
-# fish, Sunday's Chaos Chest rise (no magnitude) and Wednesday's Lustrous boxes (loot_tags.yaml); the stat rows are
-# trvd's (world/host/daily_bonus.rs).
+# The weekday Daily Bonus's loot (libretrv_world::loot_tags): the rows of each table the install's
+# prefabs/loot/dailybonus names for a day (the names: f4 LootTable_Global_<day>, f7 Wednesday's
+# LootTable_World_*). They apply on loot of play alone (a mob's, a chest's, a vault's, a wave's, an
+# ore's, a plant's or a harvest's; no box, piñata, craft or catch).
 daily_bonus:
   patron: 2
   tables:
@@ -141,7 +119,7 @@ daily_bonus:
       - {items: [item/crafting/radiantshard], factor: 2}
       - {from: [ore], factor: 1.5}
       - {from: [plant], factor: 1.2}
-    LootTable_Global_Weds:    # Gem Day: 25 % bonus gem box chance (the tiered boxes; ours: not Lustrous or foci)
+    LootTable_Global_Weds:    # Gem Day: 25 % bonus gem box chance (the tiered boxes; not Lustrous or foci)
       - {items: [item/lootbox/gems/tier], factor: 1.25}
     LootTable_Global_Thurs:   # Adventure Day: double chance of adventure boxes and talismans
       - {items: [item/lootbox/adventure/, item/crafting/talisman_], factor: 2}

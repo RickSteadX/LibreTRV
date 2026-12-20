@@ -1,29 +1,7 @@
-//! Gathering in a cave (G5): the omni tool's pulses on blocks, the breaks and their yields, the
-//! reliquary charge and the tome points of a claim, the toast; and the one way other owners drop
-//! loot, [`drop_request`]. data/geode/gathering.yaml holds every value; the omni tool's own are
-//! its prefab's (`libretrv_content::tables::omni`).
-//!
-//! A pulse (`OnPulseDamage`, every 0.25 s while the beam is held) reaches `maxRange` plus the
-//! data's pad from the holder; it hits each cell whose unit box lies within the shape's radius of
-//! the hit point (OBSERVED gap-1-7 §1.3) that the client's gates let a tool of its power hit
-//! (FACT, [`crate::motion`]'s `tool_max_health`: hardness, protected bit 30). Only when one passed
-//! does it cost `ceil(useCost)` N-Charge, once, and each hit cell takes `trunc(Mining × f12 × 0.1)
-//! + f31` (FACT); the `BLOCK_DAMAGE` answers go `omni.answer_ms` later (OBSERVED 110-125 ms). A
-//! pulse while N-Charge is below 0 does nothing. One message pays for one hit (FACT
-//! `FUN_1405f88b0`: 0.3 s of credit a message, the interval a hit).
-//!
-//! A cell breaks on the server's own tally, `omni.break_after_ms` after the pulse that wore it out;
-//! the client's `ConfirmBlockDestruction` ([`confirm`]) breaks one within `confirm_slack` hits of
-//! its end, and a confirm past that is refused (the cell shown again). A break gives one yield
-//! a cell ([`yields`]): an ore's item, a cave plant's, a grass tuft's roll of the cave's row, else
-//! the block's own item or primal (`crate::drops::block_item`). The drop falls at the cell's centre
-//! and collects itself (`Registry::drop_loot`).
-//!
-//! A claim of tagged loot (ores, plants, coins, blast yields) charges: each cube by its item's own
-//! 0xD4 value tag (`charge.points`, FACT the tags), summed in one own update with the bag's deltas
-//! ([`GatherEvent::Claimed`]): the equipped reliquary (0x3AA, slot type 48) gains the points up to its 0x386 f0,
-//! and the tome on the bar ten times them (trvd's tome bars, `world/host/tomes.rs`). Notices go
-//! out on the loot clock's fixed cadence (`crate::loot::LootClock::on_cadence`).
+//! Runs gathering in a cave: the omni tool's pulses on blocks, the breaks and their yields, the
+//! reliquary charge and the tome points of a claim, the toast. It is also the one way other
+//! modules drop loot, [`drop_request`]. data/geode/gathering.yaml holds every value. The omni
+//! tool's own are its prefab's (`libretrv_content::tables::omni`).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -48,7 +26,6 @@ use crate::{WorldContent, block_kinds};
 /// data/geode/gathering.yaml. Its file holds each value's source.
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
-#[allow(missing_docs)]
 pub struct GatheringData {
     pub src: String,
     pub omni: OmniData,
@@ -59,7 +36,6 @@ pub struct GatheringData {
 /// gathering.yaml `omni`.
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
-#[allow(missing_docs)]
 pub struct OmniData {
     pub prefab: String,
     pub stat: usize,
@@ -74,7 +50,6 @@ pub struct OmniData {
 /// gathering.yaml `charge`.
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
-#[allow(missing_docs)]
 pub struct ChargeData {
     pub slot: i64,
     pub points: BTreeMap<String, u32>,
@@ -85,7 +60,6 @@ pub struct ChargeData {
 /// gathering.yaml `yields`.
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
-#[allow(missing_docs)]
 pub struct YieldData {
     pub plant_kind: u16,
     pub plant_prefix: String,
@@ -107,7 +81,7 @@ pub(crate) fn read_omni(
     libretrv_content::tables::omni(&bytes)
 }
 
-/// What a player's omni tool upgrades add to its prefab's values (G8a's; none by default).
+/// What a player's omni tool upgrades add to its prefab's values (the loadout's; none by default).
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct OmniMods {
     /// The "hardness" modifier: added to the power.
@@ -135,7 +109,7 @@ pub enum GatherEvent {
     },
 }
 
-/// A drop another owner asks for (G6 blasts, G7b critters): `count` of `item` at `at`, for `by`.
+/// A drop another module asks for (flower blasts, critters): `count` of `item` at `at`, for `by`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct DropRequest {
     /// Where it falls.
@@ -207,14 +181,14 @@ fn clock(instance: &mut Instance) -> Option<&mut GatherState> {
     instance.geode.as_mut().map(|cave| &mut cave.coins.gather)
 }
 
-/// `session`'s omni upgrades from now on (G8a).
+/// `session`'s omni upgrades from now on.
 pub fn set_mods(instance: &mut Instance, session: SessionId, mods: OmniMods) {
     if let Some(state) = clock(instance) {
         state.mods.insert(session, mods);
     }
 }
 
-/// [`set_mods`] for `session`'s player wherever it is (trvd, G8a's upgrades, tests).
+/// [`set_mods`] for `session`'s player wherever it is (trvd, the loadout's upgrades, tests).
 pub fn set_omni_mods(registry: &mut Registry, session: SessionId, mods: OmniMods) {
     if let Ok(instance) = registry.located_mut(session) {
         set_mods(instance, session, mods);
@@ -243,7 +217,7 @@ fn cells_near(hit: [f32; 3], radius: f32) -> Vec<BlockPos> {
     cells
 }
 
-/// `session`'s `OnPulseDamage` on blocks at `hits` at `now` (module docs): the N-Charge it costs
+/// `session`'s `OnPulseDamage` on blocks at `hits` at `now`: the N-Charge it costs
 /// now, its answers and breaks due. Nothing outside a cave or without the install's omni tool.
 pub fn pulse(
     registry: &mut Registry,
@@ -334,7 +308,7 @@ pub enum Confirmed {
     Refused,
 }
 
-/// `session`'s `ConfirmBlockDestruction` of `pos` at `now` (module docs); `None` outside a cave.
+/// `session`'s `ConfirmBlockDestruction` of `pos` at `now`; `None` outside a cave.
 pub fn confirm(
     registry: &mut Registry,
     session: SessionId,
@@ -374,7 +348,7 @@ pub fn drop_request(instance: &mut Instance, request: &DropRequest, now: Instant
 }
 
 /// `request` carried out at the next tick, untagged: it charges nothing (critters' streams,
-/// spawner loot; OBSERVED gap-1-10 §1).
+/// spawner loot).
 pub fn drop_untagged(
     instance: &mut Instance,
     request: &DropRequest,
@@ -444,7 +418,7 @@ pub(crate) fn due(registry: &mut Registry, world: WorldId, now: Instant) -> Vec<
     }
 }
 
-/// The break of `pos` for `session`'s player (module docs): the drop, then the block's change.
+/// The break of `pos` for `session`'s player: the drop, then the block's change.
 fn break_cell(
     registry: &mut Registry,
     world: WorldId,
@@ -485,7 +459,7 @@ fn break_cell(
     events
 }
 
-/// What breaking `cell` (carrying `body`) in cave `letter` gives (module docs), a roll drawn from
+/// What breaking `cell` (carrying `body`) in cave `letter` gives, a roll drawn from
 /// `seed`.
 #[must_use]
 pub fn yields(
@@ -520,7 +494,7 @@ pub fn yields(
         .collect()
 }
 
-/// `request` given now (module docs): to its player, or the nearest one present.
+/// `request` given now: to its player, or the nearest one present.
 fn drop_now(
     registry: &mut Registry,
     world: WorldId,
@@ -557,7 +531,7 @@ fn drop_now(
     )
 }
 
-/// `items` claimed by `session`'s player, falling at `at` (module docs): they collect themselves,
+/// `items` claimed by `session`'s player, falling at `at`: they collect themselves,
 /// a tagged claim's points charge, its gains told to the cave's metrics as from `source`.
 pub(crate) fn claim(
     registry: &mut Registry,
@@ -602,7 +576,7 @@ pub(crate) fn claim(
     events
 }
 
-/// The charge a cube of `prefab` gives: its item's value tag's points (module docs), 0 for none.
+/// The charge a cube of `prefab` gives: its item's value tag's points, 0 for none.
 fn points_of(content: &WorldContent, prefab: &str) -> u32 {
     let points = &data().charge.points;
     let tags = content.items.get(prefab).map(|def| def.tags.as_slice());
@@ -613,7 +587,7 @@ fn points_of(content: &WorldContent, prefab: &str) -> u32 {
         .unwrap_or(0)
 }
 
-/// `points` of charge for `session`'s player (module docs): its reliquary's and its tome's, in
+/// `points` of charge for `session`'s player: its reliquary's and its tome's, in
 /// the own update of its claim among `events` (its `InventoryChanged`, which becomes a
 /// [`GatherEvent::Claimed`]), else in one of its own.
 pub(crate) fn charge(
@@ -719,7 +693,7 @@ mod tests {
     /// primal, the grass's warpseed at its row's rate; the omni's cells are those within its
     /// radius.
     #[test]
-    fn a_cave_cell_yields_its_ore_plant_primal_or_grass_roll() {
+    fn cave_cell_yields_by_kind() {
         let class = ClassInfo {
             id: "zq".into(),
             display_key: None,

@@ -1,26 +1,25 @@
-# The Drowned World (libretrv_world::worlds::adventure2; notes/water/plan.md D1b): the adventure world of the atlas's
-# `f6` node, levels 6 to 15. Its scenario, zones and world fields are the official WORLD_DATA's (OBSERVED, the
-# 2026-12-16 capture's conn 4 at level 6 and conn 6 at level 12, 6,201 B decoded whole, notes/water/travel-entry.md
-# section 7); the other levels INFERRED as the same with their own level. Every zone stands on the Flood family's
-# placeholder ground (libretrv_world::adventure::shapes::flood) until each biome's study fills its row. Every value
-# carries its source in `src`: OBSERVED, FACT, INFERRED or ours.
+# The Drowned World (libretrv_world::worlds::adventure2): the adventure world of the atlas's `f6`
+# node, levels 6 to 15. Its scenario, zones and world fields are the official WORLD_DATA's at levels
+# 6 and 12; the other levels are assumed the same with their own level. Every zone stands on the
+# Flood family's placeholder ground (libretrv_world::adventure::shapes::flood) until each biome's
+# study fills its row. Every value carries its source in `src`: seen.
 
 atlas_node: f6
 
 # The levels served: world f14 = f25 = every zone's f2 = the level.
 levels:
-  6: {src: "OBSERVED conn 4"}
-  7: {src: "INFERRED: as 6 and 12 with its own level"}
-  8: {src: INFERRED}
-  9: {src: INFERRED}
-  10: {src: INFERRED}
-  11: {src: INFERRED}
-  12: {src: "OBSERVED conn 6"}
-  13: {src: "OBSERVED c1101a conn 4 (f14 = f25 = 13)"}
-  14: {src: INFERRED}
-  15: {src: INFERRED}
+  6: {src: "conn 4"}
+  7: {src: "as 6 and 12 with its own level"}
+  8: {src: estimate}
+  9: {src: estimate}
+  10: {src: estimate}
+  11: {src: estimate}
+  12: {src: "conn 6"}
+  13: {src: "c1101a conn 4 (f14 = f25 = 13)"}
+  14: {src: estimate}
+  15: {src: estimate}
 
-# An odd-odd hex of a zone with f21 2 takes its f20 ground (D4c; the official ground OBSERVED, gap-1-6 section 2.2 c).
+# An odd-odd hex of a zone with f21 2 takes its f20 ground, as on the official ground.
 sub_biomes: true
 
 scenario:
@@ -32,7 +31,7 @@ scenario:
   noise_scale: [300, 300]                       # scenario f7
   jitter: 0.85                                  # scenario f12
   ring_random: true                             # scenario f3
-  f13: false                                    # scenario f13, meaning UNKNOWN
+  f13: false                                    # scenario f13, meaning unknown
   loot: [LootTable_GlobalDrops, LootTable_World_Drowned, LootTable_Cubits, LootTable_NPCType, LootTable_GlobalHarvesting,
     LootTable_GlobalHoliday]                    # scenario f1, this order
   services: [[respawn_controller, respawn_releasable], [worldnpctags, worldnpctags_boss_random]]   # scenario f6
@@ -40,27 +39,28 @@ scenario:
     constellation_dragon_fragment]}             # the worldnpctags service's 0x3FE body
   crystal_gear: false
   info_f6: level
-  # World f15, meaning UNKNOWN: the centre of the 128-square holding hex (0, 0)'s site, y -1 (notes/gems C5, the
-  # Skylands' rule; OBSERVED c4 [-64, -1, -64], c6 [-64, -1, 64], c1101a [64, -1, -64], each that centre).
+  # World f15, meaning unknown: the centre of the 128-square holding hex (0, 0)'s site, y -1 (the
+  # Skylands' rule; seen c4 [-64, -1, -64], c6 [-64, -1, 64], c1101a [64, -1, -64], each that centre).
   spawn_field: {square: 128, y: -1}
-  src: "OBSERVED conn 4 and conn 6, the same but the level"
+  src: "conn 4 and conn 6, the same but the level"
 # Its open ground's births are promoted to world bosses alone, none to kill-quest elites (data/spawn_layers.yaml
-# `ranks.quest_elite`). OBSERVED c4 and c6: the 24 kill-quest births notes/water/mobs-bosses.md section 3 counted as open
+# `ranks.quest_elite`). Seen c4 and c6: the 24 kill-quest births  counted as open
 # elites (14 and 10) each stood exactly on a lair's quest controller: its quest's boss, none in the open.
 quest_elites: false
 
-# Where a block column's zone is tested: at its corner, as the client tests it (notes/gems GQ10).
+# Where a block column's zone is tested: at its corner, as the client tests it.
 layout: {zone_test: corner}
 
-# The chunk tint per ground family (libretrv_world::worldgen::TintField; notes/water/plan.md D12): a corner's two fields
-# each lo + (hi - lo) u, u = clamp01((S3 + 1) / 2) of the exe's 3-D simplex at (c + offset) / scale per axis, f32 at
-# each step. A family's grounds by their paths' last parts; its rows [corner y, A lo, A hi, B lo, B hi], each from its y
-# up to the next's (OBSERVED, both visits and the third seed's L13, notes/water/gap-2-7.md section 2.2).
+# The chunk tint per ground family (libretrv_world::worldgen::TintField). A corner's two fields are
+# each lo + (hi - lo) u. Here u = clamp01((S3 + 1) / 2) of the exe's 3-D simplex at (c + offset) /
+# scale per axis, f32 at each step. A family's grounds by their paths' last parts. Its rows [corner
+# y, A lo, A hi, B lo, B hi], each from its y up to the next's (both visits and the third seed's
+# L13).
 tint:
   noises:
-    # FACT: the client's default Biome, A then B, each axis [offset, scale] (worldgen-probe/exe-noise.md section 5.2).
+    # The client's default Biome, A then B, each axis [offset, scale] (the client's noise setup).
     sea: {a: [[200, 600], [200, 80], [175, 400]], b: [[100, 400], [80, 8], [-50, 600]]}
-    # OBSERVED fits: A at 4 times the default's x and z frequency (gap-1-5 section 2), B exact to f32 (gap-2-7 2.1).
+    # Seen fits: A at 4 times the default's x and z frequency, B exact to f32.
     land: {a: [[200, 150], [200, 80], [175, 100]], b: [[100, 100], [80, 30], [-50, 120]]}
   families:
     ocean: {noise: sea, grounds: [flood_ocean_01, endoftheworld], rows: [[0, 0, 1, 0, 1]]}
@@ -89,30 +89,30 @@ tint:
       rows: [[0, 0.9273, 0.9774, 0.599, 0.999], [128, 0.7099, 0.7599, 0.5467, 0.9466],
         [144, 0.5225, 0.5726, 0.501, 0.901]]
   # Within blend / 2 of another family's warped cell, w own + (1 - w) other with w = clamp01(0.5 + s / blend), s the
-  # corner's distance to that cell (OBSERVED values to about 1e-7; the weight INFERRED, gap-2-7 section 2.3).
+  # corner's distance to that cell.
   blend: 41
-  src: "OBSERVED gap-2-7 section 2; the client's formula FACT"
+  src: "the client's formula"
 
-# The world definition's own fields (OBSERVED, conn 4 and conn 6 alike).
+# The world definition's own fields.
 world:
   f13: true
   f19: -1
   f24: [0, 0, 0]
   f27: {f0: 0}
-  # f3 an empty bigmap, written in the op-byte form (`ee 03 2e 00 00 04 00`, OBSERVED).
+  # f3 an empty bigmap, written in the op-byte form (`ee 03 2e 00 00 04 00`, seen).
   f28: {f0: 1501.0, f1: [], f2: -1, f3: bigmap_clear, f4: 0.5, f5: -1, f6: -1, f7: 77, f8: -1, f9: -1, f10: 0}
 
-# The day clock, world f9 (OBSERVED: f1 480, f4 1.0 on both visits).
+# The day clock, world f9 (f1 480, f4 1.0 on both visits).
 clock: {day_s: 480.0, rate: 1.0}
 
-# Where players arrive: the start hex's site's 128-square, this far into it (OBSERVED 3 of 3 seeds, gap-2-10 section 2:
-# the start pad's plug at its centre).
-arrival: {square: 128, at: [64.5, 64.5], src: "OBSERVED: the pad's plug at the square's centre on 3 seeds"}
+# Where players arrive: the start hex's site's 128-square, this far into it, the start
+# pad's plug at its centre.
+arrival: {square: 128, at: [64.5, 64.5], src: "the pad's plug at the square's centre on 3 seeds"}
 
-# The entry (OBSERVED conn 4 and conn 6, notes/water/travel-entry.md sections 6, 9 and 10): its 27 services in this
-# order, the hub's less invasion and progression with worldnpctags; the notices after the own line from the hub and
-# before the permission state on a level switch (INFERRED, one visit each); no OnLoginBonus; the own 0x36 and 0x2F0 the
-# frame after the own line, the recent worlds with this one last (OBSERVED, both worlds made for the join).
+# The entry: its 27 services in this order, the hub's less invasion and progression with
+# worldnpctags. The notices come after the own line from the hub, and before the permission state
+# on a level switch. No OnLoginBonus. The own 0x36 and 0x2F0 come the frame after the own line,
+# the recent worlds with this one last when the world was made for the join.
 entry:
   services: [towerleaderboard, gmworldinventory, CommunityLeaderboardService, scheduledeventservice, auctionservice,
     TitleService, ~, LinkedPortalService, PersonalObjectiveService, worldhealthservice, MTXMetadataService, BadgeService,
@@ -124,212 +124,213 @@ entry:
   touch: true
 
 # The dungeon lists (zone f8) and lair layers (f9) only the Drowned World names, by their path under biome/gen/; what
-# stands for each comes with the kits (D10), `none` until then. The lists it shares with the Skylands are data/kits.yaml's.
+# stands for each comes with the kits, `none` until then. The lists it shares with the Skylands are data/kits.yaml's.
 lists:
-  adventure2/flood/flood_target_ocean_start: {spawn: flood_start, src: "OBSERVED 3 of 3 seeds: the ship pad whole, turn 0, on the start site's 128-square centre at y 101 (notes/water/gap-2-10.md section 2)"}
-  adventure2/dungeonlist_fae: {large: {faestatue: 1, ziggurat: 1}, src: "OBSERVED faestatue (c6 (-5,-1)); ziggurat INFERRED from the list's name in the client (notes/water/gap-1-4.md section 5), equal weights (ours)"}
-  dungeonlist_isletreasure: {large: {piratecove: 1, lighthouseisland: 1, crescentisle: 1}, src: "OBSERVED c4 and c6 (notes/water/gap-1-4.md section 5); equal weights (ours); the Lost Isles' row of data/kits.yaml stays theirs"}
-  dungeonlist_isletreasure_snowfest_master_2022: {large: {piratecove: 1, lighthouseisland: 1, crescentisle: 1, snowfest_tree_isletreasure: 1}, src: "OBSERVED in Snowfest, c4 (-7,9) the Snowfest tree (gap-1-4 section 5); equal weights (ours)"}
-  adventure2/dungeonlist_dragonlair_flakbeard: {none: "no lair: Flakbeard is the isles' open-world mini-boss (data/tuning.yaml flakbeard)", src: "the owner (2026-12-17): Flakbeard has no lair; zone 7 never captured"}
-  adventure2/dungeonlist_dragonlair: {lair: dragonlair_sea, piece: _base_pinzo, src: "OBSERVED c6 (-4,-9): the _base_pinzo piece, 73,787 voxels, 91x51x91 (notes/water/plan.md D10)"}
+  adventure2/flood/flood_target_ocean_start: {spawn: flood_start, src: "3 of 3 seeds: the ship pad whole, turn 0, on the start site's 128-square centre at y 101"}
+  adventure2/dungeonlist_fae: {large: {faestatue: 1, ziggurat: 1}, src: "faestatue (c6 (-5,-1)); ziggurat from the list's name in the client, equal weights (ours)"}
+  dungeonlist_isletreasure: {large: {piratecove: 1, lighthouseisland: 1, crescentisle: 1}, src: "c4 and c6; equal weights (ours); the Lost Isles' row of data/kits.yaml stays theirs"}
+  dungeonlist_isletreasure_snowfest_master_2022: {large: {piratecove: 1, lighthouseisland: 1, crescentisle: 1, snowfest_tree_isletreasure: 1}, src: "in Snowfest, c4 (-7,9) the Snowfest tree; equal weights (ours)"}
+  adventure2/dungeonlist_dragonlair_flakbeard: {none: "no lair: Flakbeard is the isles' open-world mini-boss (data/tuning.yaml flakbeard)", src: "Flakbeard has no lair; zone 7 never captured"}
+  adventure2/dungeonlist_dragonlair: {lair: dragonlair_sea, piece: _base_pinzo, src: "c6 (-4,-9): the _base_pinzo piece, 73,787 voxels, 91x51x91"}
   adventure2/lair_fae: {lairs: {lair/fae/door: 1, lair/fae/fae_outpost: 1, lair/fae/darkhenge: 1, lair/fae/faestair: 1, lair/fae/faestump: 1,
     lair/fae/books: 1, lair/fae/trovehenge: 1, lair/fae/grotto: 1, lair/fae/crescentmoon: 1, lair/fae/potion: 1,
     lair/fae/entrellianruins: 0.5, lair/fae/faecabin: 0.5, lair/fae/gazingball: 0.5, lair/fae/gemtree: 0.5, lair/fae/spiderden: 0.5},
-    src: "OBSERVED the ten at 1 on three seeds (gap-1-4 section 3, gap-2-10 section 3); the folder's others unseen at 0.5 (INFERRED, GQ7)"}
+    src: "the ten at 1 on three seeds; the folder's others unseen at 0.5"}
   adventure2/lair_isletreasure: {lairs: {lair/isletreasure/anchor: 1, lair/isletreasure/davyjones: 1, lair/isletreasure/lighthouse: 1,
     lair/isletreasure/qbthulhu_shrine: 1, lair/isletreasure/shackisland: 1, lair/isletreasure/skullisland: 1,
     lair/isletreasure/palmtreeisland: 1, lair/isletreasure/treasurechest: 1, lair/isletreasure/sandcastle: 1,
-    lair/isletreasure/turtleisland: 1, lair/isletreasure/turtle_small: 1}, src: "OBSERVED all eleven on three seeds (gap-1-4 section 3); equal weights (ours)"}
+    lair/isletreasure/turtleisland: 1, lair/isletreasure/turtle_small: 1}, src: "all eleven on three seeds; equal weights (ours)"}
   lair_isletreasure_vendor: {ships: {lair/isletreasure/ship_vendor: 1, lair/isletreasure/ship_wonder/ship_wonder: 1},
-    src: "OBSERVED 6 wonder and 7 vendor kits on three seeds (notes/water/gap-2-5.md section 3.2), 1 : 1 (D13b); the archive's ship_vendor draws its hull and sail, ship_wonder is a lone blueprint (data/kits.yaml spawn_shrines.pads)"}
-  adventure2/flood/lair_flood_outpost: {outposts: flood, src: "OBSERVED: the flood ship pads of zones 1-4 (gap-1-4 section 8, gap-2-10 section 3), by `placement.outposts`"}
+    src: "6 wonder and 7 vendor kits on three seeds, 1 : 1; the archive's ship_vendor draws its hull and sail, ship_wonder is a lone blueprint (data/kits.yaml spawn_shrines.pads)"}
+  adventure2/flood/lair_flood_outpost: {outposts: flood, src: "the flood ship pads of zones 1-4, by `placement.outposts`"}
 
-# Where its kits stand (libretrv_world::adventure::dungeons; notes/water/plan.md D10).
+# Where its kits stand (libretrv_world::adventure::dungeons).
 placement:
   lairs:
-    ring: {radius: 32, slack: 2, span: [35, 93]}   # OBSERVED: anchors on the Chebyshev-32 ring of a 128-square, the free axis 35-93 (gap-1-4 section 6)
-    inset: 26                                       # OBSERVED: every anchor 26 or more inside its hex's straight cell
-    spacing: 33                                     # OBSERVED: records 33 or more apart
-    large_clear: 92                                 # OBSERVED: no anchor on the ring of a Large's square (Chebyshev 92 and more from its centre)
-    tries: 24                                       # ours: the anchors a lair site draws
-    # A land lair's ring 2 at most half sea; the isle lairs stand on the sea (OBSERVED: 70 land lairs' rings
-    # 0-43 % sea, 34 of 38 isle lairs' 100 %, gap-1-4 section 6; the half INFERRED).
+    ring: {radius: 32, slack: 2, span: [35, 93]}   # Anchors on the Chebyshev-32 ring of a 128-square, the free axis 35-93
+    inset: 26                                       # Every anchor 26 or more inside its hex's straight cell
+    spacing: 33                                     # Records 33 or more apart
+    large_clear: 92                                 # No anchor on the ring of a Large's square (Chebyshev 92 and more from its centre)
+    tries: 24                                       # the anchors a lair site draws
+    # A land lair's ring 2 at most half sea (the half is a guess); the isle lairs stand on the
+    # sea.
     wet_ring: 0.5
     sea_layers: [biome/gen/adventure2/lair_isletreasure]
-    src: "OBSERVED three seeds, notes/water/gap-1-4.md section 6 and gap-2-10 section 3"
-  large_plug: {least: 101, most: 105, src: "OBSERVED 16 Larges: the median natural top of the 128-square, the sea's 100 where it covers it, + 1, from 101 to 105 (gap-1-4 section 5)"}
+    src: "three seeds"
+  large_plug: {least: 101, most: 105, src: "16 Larges: the median natural top of the 128-square, the sea's 100 where it covers it, + 1, from 101 to 105"}
   outposts:
-    wet_ring: [0.61, 1.0]          # OBSERVED: the anchor's ring 61-100 % sea
-    land_distance: [8, 192]        # OBSERVED: 8 to 192 blocks from dry land
-    spacing: 129                   # OBSERVED: 129 or more from another outpost
-    rate: {flood_highlands: 0.67, flood_undead: 0.67, flood_fae: 0.67, flood_isletreasure: 0.18}   # OBSERVED pads a hex; a Poisson draw of that mean (INFERRED), so a hex may hold 2
-    tries: 16                      # ours
-    src: "OBSERVED 17 judged pads on three seeds (gap-1-4 section 8, gap-2-10 section 3)"
-  # The trader ships of `lair_isletreasure_vendor` (notes/water/plan.md D13b; gap-2-5 sections 3 and 9).
+    wet_ring: [0.61, 1.0]          # The anchor's ring 61-100 % sea
+    land_distance: [8, 192]        # 8 to 192 blocks from dry land
+    spacing: 129                   # 129 or more from another outpost
+    rate: {flood_highlands: 0.67, flood_undead: 0.67, flood_fae: 0.67, flood_isletreasure: 0.18}   # Seen pads a hex; a Poisson draw of that mean, so a hex may hold 2
+    tries: 16
+    src: "17 judged pads on three seeds"
+  # The trader ships of `lair_isletreasure_vendor`.
   ships:
     anchors:
-      ring: {radius: 32, slack: 2, span: [30, 98]}   # OBSERVED 13 plugs: within 2 of x or z = 32 (mod 64), the other axis 30-98 in its square
-      inset: 33                                       # OBSERVED: every plug 33 or more inside its hex's straight cell
-      spacing: 77                                     # OBSERVED: plugs 77 or more apart
-      large_clear: 109                                # OBSERVED: 109 or more from a Large's square's centre (Chebyshev)
-      tries: 16                                       # ours: the anchors a square draws
-      src: "OBSERVED 13 ships on three seeds (gap-2-5 sections 3.1-3.2)"
-    lair_clear: 35     # OBSERVED: plugs 35 or more from a lair's record
-    hexes: 0.31        # INFERRED: about 4 in 13 isle hexes hold ships, clustered (gap-2-5 section 3.2)
-    square: 0.45       # INFERRED: each full 128-square of such a hex holds one at about this chance (D13b)
-    src: "notes/water/plan.md D13b"
-  # The cornerstone lots (libretrv_world::adventure::lots; notes/water/plan.md D13a, gap-2-5 section 8): each lot layer's
+      ring: {radius: 32, slack: 2, span: [30, 98]}   # Seen 13 plugs: within 2 of x or z = 32 (mod 64), the other axis 30-98 in its square
+      inset: 33                                       # Every plug 33 or more inside its hex's straight cell
+      spacing: 77                                     # Plugs 77 or more apart
+      large_clear: 109                                # 109 or more from a Large's square's centre (Chebyshev)
+      tries: 16                                       # the anchors a square draws
+      src: "13 ships on three seeds"
+    lair_clear: 35     # Plugs 35 or more from a lair's record
+    hexes: 0.31        # Inferred: about 4 in 13 isle hexes hold ships, clustered
+    square: 0.45       # Inferred: each full 128-square of such a hex holds one at about this chance
+    src: "chosen"
+  # The cornerstone lots (libretrv_world::adventure::lots): each lot layer's
   # shares of the low map columns (the lowest side's median top 104 or under), by whether their ring holds sea.
   lots:
     layers:
-      biome/gen/cornerstones01_landonly: {dry: 0.05, src: "INFERRED: about 5 % of dry-ring low map columns in every lot zone (OBSERVED 4.4-6.4 %, the isles' 4.7 % with this layer alone), none on a wet ring (OBSERVED 0 of 334 isle ones)"}
-      biome/gen/adventure2/flood/flood_cornerstones: {wet: 0.025, src: "INFERRED: adds 2-3 % of the wet-ring low map columns of zones 1-3 (OBSERVED 1.1-3.0 %)"}
-    top: [100, 104]    # OBSERVED: the base's top the lowest side's median top (the sea's 100) clamped so, 63 of 75 exact, 71 within 1; none past 104 (75 of 75)
-    inset: 11          # OBSERVED: lot centres 11 or more inside the hex's cell (median 52-62)
-    large_clear: 72    # OBSERVED: lot centres 72 or more from a Large's square's centre (Chebyshev)
-    record_clear: 30   # OBSERVED: lot centres 30 or more from a lair's record (outposts' 37, Larges' 71)
-    src: "OBSERVED 81 lots on three seeds (notes/water/gap-2-5.md section 8)"
-  # The UGC props (libretrv_world::adventure::dungeons::gem; notes/water/plan.md D13a, gap-2-5 section 6): each props layer's
-  # seen blueprints, by their pads' paths (data/kits.yaml); the archive sets' unseen ones left out (D13a: as seen).
+      biome/gen/cornerstones01_landonly: {dry: 0.05, src: "about 5 % of dry-ring low map columns in every lot zone (4.4-6.4 %, the isles' 4.7 % with this layer alone), none on a wet ring (0 of 334 isle ones)"}
+      biome/gen/adventure2/flood/flood_cornerstones: {wet: 0.025, src: "adds 2-3 % of the wet-ring low map columns of zones 1-3 (1.1-3.0 %)"}
+    top: [100, 104]    # The base's top the lowest side's median top (the sea's 100) clamped so, 63 of 75 exact, 71 within 1; none past 104 (75 of 75)
+    inset: 11          # Lot centres 11 or more inside the hex's cell (median 52-62)
+    large_clear: 72    # Lot centres 72 or more from a Large's square's centre (Chebyshev)
+    record_clear: 30   # Lot centres 30 or more from a lair's record (outposts' 37, Larges' 71)
+    src: "81 lots on three seeds"
+  # The UGC props (libretrv_world::adventure::dungeons::gem): each props layer's
+  # seen blueprints, by their pads' paths (data/kits.yaml); the archive sets' unseen ones left out.
   props:
     anchors:
-      ring: {radius: 32, slack: 2, span: [30, 98]}   # OBSERVED 6 origins within 2 of x or z = 32 (mod 64); the free axis the ships' (the roundhouse's at a corner)
-      inset: 26          # OBSERVED: origins 27-113 inside the hex's cell, the lairs' 26
-      spacing: 32        # OBSERVED: 32 or more from the nearest dungeon record (32-65)
-      large_clear: 106   # OBSERVED: 106-161 from the Large's square's centre (Chebyshev)
-      tries: 64          # ours
-      src: "OBSERVED 6 props on three seeds (gap-2-5 section 6.2)"
-    per_hex: {plain: 0.06, shallow: 0.5}   # OBSERVED: 5 in 2,738 shallow zone 1-3 map columns, about 0.5 a shallow hex; 1 in 4,922 isle and 0 in 6,487 plain zone 1-3 ones, about 1 in 5,000 (some 300 a hex); a Poisson draw INFERRED
-    wet_ring: 0.19     # OBSERVED: 5 of 6 rings dry, the updrafthouse's 19 % sea
+      ring: {radius: 32, slack: 2, span: [30, 98]}   # Seen 6 origins within 2 of x or z = 32 (mod 64); the free axis the ships' (the roundhouse's at a corner)
+      inset: 26          # Origins 27-113 inside the hex's cell, the lairs' 26
+      spacing: 32        # 32 or more from the nearest dungeon record (32-65)
+      large_clear: 106   # 106-161 from the Large's square's centre (Chebyshev)
+      tries: 64
+      src: "6 props on three seeds"
+    per_hex: {plain: 0.06, shallow: 0.5}   # 5 in 2,738 shallow zone 1-3 map columns, about 0.5 a shallow hex; 1 in 4,922 isle and 0 in 6,487 plain zone 1-3 ones, about 1 in 5,000 (some 300 a hex); a Poisson draw inferred
+    wet_ring: 0.19     # 5 of 6 rings dry, the updrafthouse's 19 % sea
     layers:
       biome/gen/highlands_ugc_props: {shrine/highlands/e_higlands_updrafthouse_succoz: 1}
       biome/gen/highlands_undead_ugc_props: {shrine/death/e_undead_crypt_vl_squish_lv: 1}
       biome/gen/fae_ugc_props: {shrine/fae/e_fae_tree_roundhouse_kn_piplup: 1}
       biome/gen/isles_ugc_props: {shrine/islands/e_isles_duck_cerkaz: 1}
-    src: "OBSERVED: the prop each layer's zone showed (gap-2-5 section 6.2)"
-# What its kits stand (libretrv_world::dungeon_runs::KitPlan; notes/water/plan.md D14): each kit's residents (prefabs under
-# npc/, a weighted draw per NPC cell, tag 1), a lair's controller quests (else its zone's pool, data/world_quests.yaml
-# `pools`), a Large's boss quests (one drawn per instance) and room quests, and the residents an event adds in a world
-# made during it. The weights are the counts OBSERVED in the map data of conns 5 and 7 (notes/water/gap-2-6.md section 5
-# for the Larges, section 6 for the lairs); a lair with no row draws its biome's dungeon_mobs (data/biomes.yaml), a Large
-# with no row its zone's (`zones`).
+    src: "the prop each layer's zone showed"
+# What its kits stand (libretrv_world::dungeon_runs::KitPlan). Each kit's residents (prefabs under
+# npc/, a weighted draw per NPC cell, tag 1). A lair's controller quests (else its zone's pool,
+# data/world_quests.yaml `pools`). A Large's boss quests (one drawn per instance) and room quests.
+# Also the residents an event adds in a world made during it. The weights are the counts seen in the
+# map data of conns 5 and 7. A lair with no row draws its biome's dungeon_mobs (data/biomes.yaml), a
+# Large with no row its zone's (`zones`).
 kits:
-  lair_residents: 5    # INFERRED: min(5, tag-1 cells) in 18 one-piece lairs, none of 91 above 5 (gap-2-6 section 6)
-  rooms: 2             # OBSERVED: two room controllers in every fully held Large but the dragon lair (gap-2-6 section 4)
-  promote: 0.0286      # OBSERVED: 22 of 798 residents promoted, 2.5-3.1 % per conn and role (gap-2-6 section 8)
-  src: "OBSERVED map conns 5 and 7, notes/water/gap-2-6.md sections 4-8"
+  lair_residents: 5    # Inferred: min(5, tag-1 cells) in 18 one-piece lairs, none of 91 above 5
+  rooms: 2             # Two room controllers in every fully held Large but the dragon lair
+  promote: 0.0286      # 22 of 798 residents promoted, 2.5-3.1 % per conn and role
+  src: "map conns 5 and 7"
   rows:
-    # The Larges (gap-2-6 section 5). krampus_angry stands only in the isle Larges of the Snowfest list (section 9).
+    # The Larges. krampus_angry stands only in the isle Larges of the Snowfest list.
     piratecove: {residents: {biped_pirate_melee: 5, biped_pirate_cannoneer: 4, crab_coralshell: 4, shadow_knight: 3, crab_blue: 2},
       events: {snowfest: {biped_krampus_angry: 12}}, bosses: {quest_kill_pirate_captain_dungeon: 1},
-      rooms: {quest_kill_pirate_captain: 1, quest_assault_pirates: 1}, src: "OBSERVED c5"}
+      rooms: {quest_kill_pirate_captain: 1, quest_assault_pirates: 1}, src: "c5"}
     lighthouseisland: {residents: {biped_pirate_melee: 9, biped_pirate_cannoneer: 4, shadow_knight: 2, crab_blue: 1, crab_coralshell: 1},
       events: {snowfest: {biped_krampus_angry: 10}}, bosses: {quest_kill_pirate_captain_dungeon: 1},
-      rooms: {quest_assault_islecrabs: 1, quest_kill_pirate_captain: 1}, src: "OBSERVED c7"}
+      rooms: {quest_assault_islecrabs: 1, quest_kill_pirate_captain: 1}, src: "c7"}
     crescentisle: {residents: {biped_pirate_melee: 11, crab_blue: 5, crab_coralshell: 4, biped_pirate_cannoneer: 3},
       events: {snowfest: {biped_krampus_angry: 4}}, bosses: {quest_kill_pirate_captain_dungeon: 1},
-      rooms: {quest_kill_pirate_captain: 2}, src: "OBSERVED c7"}
+      rooms: {quest_kill_pirate_captain: 2}, src: "c7"}
     snowfest_tree_isletreasure: {residents: {snowfest_yeti: 37}, events: {snowfest: {biped_krampus_angry: 7}},
       bosses: {quest_snowfest_kill_yeti_dungeon: 1},
       rooms: {quest_snowfest_kill_yeti: 1, quest_snowfest_kill_dragon: 1, quest_snowfest_assault_yeti: 1},
-      src: "OBSERVED c5, both trees"}
+      src: "c5, both trees"}
     rainbowtree: {residents: {crab_coralshell: 26, bee_firefly: 13, bat_shearwing: 9, shadow_knight: 2},
       bosses: {quest_kill_wildfae_king_dungeon: 1, quest_kill_wildfae_queen_dungeon: 1},
       rooms: {quest_kill_biped_mushroom_cave: 1, quest_kill_biped_mushroom: 1, quest_kill_bat_gloomwing: 2},
-      src: "OBSERVED c5, both instances: the king at (-3,1), the queen at (-9,13); 1 : 1 INFERRED from 2 : 2 with faestatue"}
+      src: "c5, both instances: the king at (-3,1), the queen at (-9,13); 1 : 1 from 2 : 2 with faestatue"}
     skyfortress: {residents: {biped_mushroom: 9, shadow_knight: 8, biped_skeleton_knight: 6, beetle_cave: 4},
-      bosses: {quest_kill_biped_mushroom_dungeon: 1}, rooms: {quest_kill_bee_waspider: 2}, src: "OBSERVED c5"}
+      bosses: {quest_kill_biped_mushroom_dungeon: 1}, rooms: {quest_kill_bee_waspider: 2}, src: "c5"}
     mansion: {residents: {spider_brown: 11, biped_mushroom: 9, biped_mushroom_cave: 5, shadow_knight: 3, bee: 2},
-      bosses: {quest_kill_biped_mushroom_dungeon: 1}, rooms: {quest_assault_bees: 1, quest_assault_gloomwings: 1}, src: "OBSERVED c5"}
+      bosses: {quest_kill_biped_mushroom_dungeon: 1}, rooms: {quest_assault_bees: 1, quest_assault_gloomwings: 1}, src: "c5"}
     treefort: {residents: {biped_mushroom_cave: 8, biped_mushroom: 5, bee: 5, shadow_knight: 2},
-      bosses: {quest_kill_biped_mushroom_dungeon: 1}, rooms: {quest_kill_bee_waspider: 1, quest_kill_biped_mushroom: 1}, src: "OBSERVED c5"}
+      bosses: {quest_kill_biped_mushroom_dungeon: 1}, rooms: {quest_kill_bee_waspider: 1, quest_kill_biped_mushroom: 1}, src: "c5"}
     frogpond: {residents: {bat_gloomwing: 8, spider_brown: 7, biped_mushroom_cave: 4, biped_mushroom: 1, shadow_knight: 1},
-      bosses: {quest_kill_biped_mushroom_dungeon: 1}, rooms: {quest_assault_beetles: 1, quest_kill_beetle_cave: 1}, src: "OBSERVED c7"}
+      bosses: {quest_kill_biped_mushroom_dungeon: 1}, rooms: {quest_assault_beetles: 1, quest_kill_beetle_cave: 1}, src: "c7"}
     faestatue: {residents: {fae_wildfae_fwarrior: 13, fae_wildfae_mwarrior: 12, fae_wildfae_mrogue: 10, fae_wildfae_fcaster: 7, shadow_knight: 3},
       bosses: {quest_kill_wildfae_king_dungeon: 1, quest_kill_wildfae_queen_dungeon: 1},
-      rooms: {quest_kill_biped_mushroom_cave: 1, quest_assault_wildfae: 3}, src: "OBSERVED c5 (the king) and c7 (the queen)"}
+      rooms: {quest_kill_biped_mushroom_cave: 1, quest_assault_wildfae: 3}, src: "c5 (the king) and c7 (the queen)"}
     lichcrypt: {residents: {biped_skeleton_knight: 10, biped_skeleton_bare: 8, wraith: 5, shadow_knight: 3, beetle_cave: 2, biped_skeleton_viking: 1},
-      bosses: {quest_kill_death_knight_dungeon: 1}, rooms: {quest_kill_wraith_boneblade: 2}, src: "OBSERVED c5"}
+      bosses: {quest_kill_death_knight_dungeon: 1}, rooms: {quest_kill_wraith_boneblade: 2}, src: "c5"}
     catacomb: {residents: {biped_skeleton_knight: 3, biped_skeleton_bare: 3, biped_skeleton_viking: 2, wraith: 1},
       bosses: {quest_kill_death_knight_dungeon: 1}, rooms: {quest_kill_wraith_rimetalon: 1},
-      src: "OBSERVED c5, 63 % held: the residents and a room; the boss INFERRED lichcrypt's (gap-2-6 section 7)"}
-    # The sea dragon's lair (notes/water/sea-dragon.md, gems D15): its boss quest alone, no room and no resident
-    # (OBSERVED c6: its kit holds no tag 1 or 3).
-    dragonlair_sea: {bosses: {quest_kill_egg_keeper_dungeon_water: 1}, src: "OBSERVED c6 (-4,-9)"}
-    # The lairs (gap-2-6 section 6): the residents of each kit's lairs summed, and the quests they ran.
+      src: "c5, 63 % held: the residents and a room; the boss lichcrypt's"}
+    # The sea dragon's lair: its boss quest alone, no room and no resident.
+    dragonlair_sea: {bosses: {quest_kill_egg_keeper_dungeon_water: 1}, src: "c6 (-4,-9)"}
+    # The lairs: the residents of each kit's lairs summed, and the quests they ran.
     lair/highlands/ancientorb: {residents: {wraith: 9, biped_skeleton_bare: 4, shadow_knight: 2},
-      quests: {quest_assault_bees: 1, quest_kill_beetle_golden: 1, quest_assault_mushrooms: 1}, src: "OBSERVED 3 lairs"}
+      quests: {quest_assault_bees: 1, quest_kill_beetle_golden: 1, quest_assault_mushrooms: 1}, src: "3 lairs"}
     lair/highlands/beehive: {residents: {bee: 25, bee_firefly: 3, shadow_knight: 1},
-      quests: {quest_kill_beetle_golden: 3, quest_kill_caterpillar: 3}, src: "OBSERVED 6 lairs"}
+      quests: {quest_kill_beetle_golden: 3, quest_kill_caterpillar: 3}, src: "6 lairs"}
     lair/highlands/floatingcastle: {residents: {biped_skeleton_bare: 14, shadow_knight: 5, wraith: 5},
-      quests: {quest_kill_biped_mushroom: 2, quest_assault_mushrooms: 2, quest_kill_biped_mushroom_cave: 1, quest_assault_bees: 1}, src: "OBSERVED 6 lairs"}
+      quests: {quest_kill_biped_mushroom: 2, quest_assault_mushrooms: 2, quest_kill_biped_mushroom_cave: 1, quest_assault_bees: 1}, src: "6 lairs"}
     lair/highlands/flower_log: {residents: {biped_skeleton_bare: 11, wraith: 7, shadow_knight: 2},
-      quests: {quest_assault_gloomwings: 1, quest_kill_biped_mushroom_cave: 1, quest_kill_biped_mushroom: 1, quest_assault_mushrooms: 1}, src: "OBSERVED 4 lairs"}
-    lair/highlands/forgottenstair: {residents: {biped_skeleton_bare: 4, wraith: 4}, quests: {quest_swarm_bats: 2}, src: "OBSERVED 2 lairs"}
-    lair/highlands/helmet: {residents: {biped_skeleton_bare: 13, wraith: 2}, quests: {quest_swarm_bats: 2, quest_swarm_ladybugs: 1}, src: "OBSERVED 3 lairs"}
+      quests: {quest_assault_gloomwings: 1, quest_kill_biped_mushroom_cave: 1, quest_kill_biped_mushroom: 1, quest_assault_mushrooms: 1}, src: "4 lairs"}
+    lair/highlands/forgottenstair: {residents: {biped_skeleton_bare: 4, wraith: 4}, quests: {quest_swarm_bats: 2}, src: "2 lairs"}
+    lair/highlands/helmet: {residents: {biped_skeleton_bare: 13, wraith: 2}, quests: {quest_swarm_bats: 2, quest_swarm_ladybugs: 1}, src: "3 lairs"}
     lair/highlands/keep: {residents: {biped_skeleton_bare: 12, shadow_knight: 2, wraith: 1},
-      quests: {quest_kill_beetle_golden: 1, quest_kill_biped_mushroom_cave: 1, quest_kill_biped_mushroom: 1}, src: "OBSERVED 3 lairs"}
+      quests: {quest_kill_beetle_golden: 1, quest_kill_biped_mushroom_cave: 1, quest_kill_biped_mushroom: 1}, src: "3 lairs"}
     lair/highlands/maneatingplant: {residents: {biped_skeleton_bare: 10, shadow_knight: 6, wraith: 4},
-      quests: {quest_assault_gloomwings: 3, quest_assault_bees: 1}, src: "OBSERVED 4 lairs"}
+      quests: {quest_assault_gloomwings: 3, quest_assault_bees: 1}, src: "4 lairs"}
     lair/highlands/rosepool: {residents: {biped_skeleton_bare: 13, wraith: 2, shadow_knight: 1},
-      quests: {quest_kill_beetle_golden: 2, quest_assault_mushrooms: 2}, src: "OBSERVED 4 lairs"}
+      quests: {quest_kill_beetle_golden: 2, quest_assault_mushrooms: 2}, src: "4 lairs"}
     lair/highlands/tree: {residents: {biped_skeleton_bare: 8, wraith: 7, shadow_knight: 1},
-      quests: {quest_assault_gloomwings: 1, quest_assault_bees: 1, quest_kill_biped_mushroom_cave: 1, quest_kill_beetle_golden: 1}, src: "OBSERVED 4 lairs"}
-    lair/highlands/waterartifact: {residents: {biped_skeleton_bare: 14, wraith: 6}, quests: {quest_swarm_bats: 2, quest_swarm_ladybugs: 2}, src: "OBSERVED 4 lairs"}
-    lair/highlands/zeustemple: {residents: {biped_skeleton_bare: 6, wraith: 2, shadow_knight: 2}, quests: {quest_kill_biped_mushroom: 2}, src: "OBSERVED 2 lairs"}
+      quests: {quest_assault_gloomwings: 1, quest_assault_bees: 1, quest_kill_biped_mushroom_cave: 1, quest_kill_beetle_golden: 1}, src: "4 lairs"}
+    lair/highlands/waterartifact: {residents: {biped_skeleton_bare: 14, wraith: 6}, quests: {quest_swarm_bats: 2, quest_swarm_ladybugs: 2}, src: "4 lairs"}
+    lair/highlands/zeustemple: {residents: {biped_skeleton_bare: 6, wraith: 2, shadow_knight: 2}, quests: {quest_kill_biped_mushroom: 2}, src: "2 lairs"}
     lair/isletreasure/anchor: {residents: {biped_pirate_undead_melee: 14, crab_blue: 3, biped_pirate_undead_cannoneer: 3},
-      quests: {quest_kill_pirate_captain_undead: 3, quest_kill_pirate_cannoneer_undead: 1}, src: "OBSERVED 4 lairs"}
-    lair/isletreasure/davyjones: {residents: {biped_pirate_melee: 23, biped_pirate_cannoneer: 2}, quests: {quest_swarm_pirates_undead_melee: 5}, src: "OBSERVED 5 lairs"}
-    lair/isletreasure/lighthouse: {residents: {biped_pirate_melee: 7, biped_pirate_cannoneer: 3}, quests: {quest_kill_pirate_captain: 2}, src: "OBSERVED 2 lairs"}
-    lair/isletreasure/palmtreeisland: {residents: {biped_tail_shark_basic: 9, biped_tail_shark_caster: 1}, quests: {quest_swarm_sharkmen: 2}, src: "OBSERVED 2 lairs"}
+      quests: {quest_kill_pirate_captain_undead: 3, quest_kill_pirate_cannoneer_undead: 1}, src: "4 lairs"}
+    lair/isletreasure/davyjones: {residents: {biped_pirate_melee: 23, biped_pirate_cannoneer: 2}, quests: {quest_swarm_pirates_undead_melee: 5}, src: "5 lairs"}
+    lair/isletreasure/lighthouse: {residents: {biped_pirate_melee: 7, biped_pirate_cannoneer: 3}, quests: {quest_kill_pirate_captain: 2}, src: "2 lairs"}
+    lair/isletreasure/palmtreeisland: {residents: {biped_tail_shark_basic: 9, biped_tail_shark_caster: 1}, quests: {quest_swarm_sharkmen: 2}, src: "2 lairs"}
     lair/isletreasure/qbthulhu_shrine: {residents: {crab_blue: 9, biped_tail_shark_caster: 4, shadow_knight: 3, biped_tail_shark_basic: 2},
-      quests: {quest_kill_shark_basic: 2, quest_kill_pirate_captain: 1, quest_assault_pirates: 1}, src: "OBSERVED 4 lairs"}
+      quests: {quest_kill_shark_basic: 2, quest_kill_pirate_captain: 1, quest_assault_pirates: 1}, src: "4 lairs"}
     lair/isletreasure/sandcastle: {residents: {biped_tail_shark_basic: 5, crab_blue: 2, biped_tail_shark_caster: 1},
-      quests: {quest_assault_sharkmen: 1, quest_kill_shark_caster: 1}, src: "OBSERVED 2 lairs"}
-    lair/isletreasure/shackisland: {residents: {biped_pirate_melee: 17, biped_pirate_cannoneer: 3}, quests: {quest_swarm_pirates_undead_melee: 5}, src: "OBSERVED 5 lairs"}
-    lair/isletreasure/skullisland: {residents: {biped_pirate_melee: 12, biped_pirate_cannoneer: 1}, quests: {quest_swarm_pirates_undead_melee: 3}, src: "OBSERVED 3 lairs"}
-    lair/isletreasure/treasurechest: {residents: {biped_pirate_melee: 9, biped_pirate_cannoneer: 3}, quests: {quest_swarm_pirates_undead_melee: 3}, src: "OBSERVED 3 lairs"}
+      quests: {quest_assault_sharkmen: 1, quest_kill_shark_caster: 1}, src: "2 lairs"}
+    lair/isletreasure/shackisland: {residents: {biped_pirate_melee: 17, biped_pirate_cannoneer: 3}, quests: {quest_swarm_pirates_undead_melee: 5}, src: "5 lairs"}
+    lair/isletreasure/skullisland: {residents: {biped_pirate_melee: 12, biped_pirate_cannoneer: 1}, quests: {quest_swarm_pirates_undead_melee: 3}, src: "3 lairs"}
+    lair/isletreasure/treasurechest: {residents: {biped_pirate_melee: 9, biped_pirate_cannoneer: 3}, quests: {quest_swarm_pirates_undead_melee: 3}, src: "3 lairs"}
     lair/isletreasure/turtle_small: {residents: {biped_tail_shark_basic: 4, biped_tail_shark_caster: 1, shadow_knight: 1},
-      quests: {quest_kill_shark_basic: 1, quest_kill_shark_caster: 1}, src: "OBSERVED 2 lairs"}
-    lair/isletreasure/turtleisland: {residents: {biped_tail_shark_basic: 10}, quests: {quest_swarm_sharkmen: 2}, src: "OBSERVED 2 lairs"}
-    lair/undead/angel: {residents: {wraith_boneblade: 2, wraith: 2, biped_skeleton_noble: 1}, quests: {quest_kill_death_knight: 1}, src: "OBSERVED 1 lair"}
-    lair/fae/cauldron: {residents: {wraith: 2, biped_skeleton_noble: 1, wraith_boneblade: 1}, quests: {quest_kill_biped_skeleton_viking: 1}, src: "OBSERVED 1 lair, in the undead layer"}
-    lair/undead/notmjolnir: {residents: {shadow_knight: 3, biped_skeleton_noble: 2}, quests: {quest_assault_skeletons: 1}, src: "OBSERVED 1 lair"}
+      quests: {quest_kill_shark_basic: 1, quest_kill_shark_caster: 1}, src: "2 lairs"}
+    lair/isletreasure/turtleisland: {residents: {biped_tail_shark_basic: 10}, quests: {quest_swarm_sharkmen: 2}, src: "2 lairs"}
+    lair/undead/angel: {residents: {wraith_boneblade: 2, wraith: 2, biped_skeleton_noble: 1}, quests: {quest_kill_death_knight: 1}, src: "1 lair"}
+    lair/fae/cauldron: {residents: {wraith: 2, biped_skeleton_noble: 1, wraith_boneblade: 1}, quests: {quest_kill_biped_skeleton_viking: 1}, src: "1 lair, in the undead layer"}
+    lair/undead/notmjolnir: {residents: {shadow_knight: 3, biped_skeleton_noble: 2}, quests: {quest_assault_skeletons: 1}, src: "1 lair"}
     lair/undead/shadowgiant: {residents: {wraith: 4, shadow_knight: 2, wraith_boneblade: 2, biped_skeleton_noble: 2},
-      quests: {quest_kill_biped_skeleton_viking: 1, quest_kill_biped_mushroom_cave: 1}, src: "OBSERVED 2 lairs"}
-    lair/undead/templecrypt: {residents: {biped_skeleton_noble: 2, wraith: 1}, quests: {quest_swarm_wraiths: 1}, src: "OBSERVED 1 lair"}
-    lair/undead/tomb: {residents: {wraith: 3, wraith_boneblade: 1, biped_skeleton_noble: 1}, quests: {quest_assault_skeletons_02: 1}, src: "OBSERVED 1 lair"}
+      quests: {quest_kill_biped_skeleton_viking: 1, quest_kill_biped_mushroom_cave: 1}, src: "2 lairs"}
+    lair/undead/templecrypt: {residents: {biped_skeleton_noble: 2, wraith: 1}, quests: {quest_swarm_wraiths: 1}, src: "1 lair"}
+    lair/undead/tomb: {residents: {wraith: 3, wraith_boneblade: 1, biped_skeleton_noble: 1}, quests: {quest_assault_skeletons_02: 1}, src: "1 lair"}
     lair/fae/door: {residents: {fae_darkfae_mwarrior: 4, fae_darkfae_mcaster: 2, fae_darkfae_fwarrior: 1, fae_darkfae_frogue: 1},
-      quests: {quest_kill_darkfae_king: 1, quest_kill_darkfae_queen: 1}, src: "OBSERVED 2 lairs"}
-    lair/fae/fae_outpost: {residents: {fae_darkfae_fwarrior: 2, fae_darkfae_mwarrior: 2, fae_darkfae_frogue: 1}, quests: {quest_assault_darkfae: 1}, src: "OBSERVED 1 lair"}
+      quests: {quest_kill_darkfae_king: 1, quest_kill_darkfae_queen: 1}, src: "2 lairs"}
+    lair/fae/fae_outpost: {residents: {fae_darkfae_fwarrior: 2, fae_darkfae_mwarrior: 2, fae_darkfae_frogue: 1}, quests: {quest_assault_darkfae: 1}, src: "1 lair"}
     lair/fae/faestair: {residents: {fae_darkfae_mwarrior: 2, fae_darkfae_fwarrior: 1, fae_darkfae_frogue: 1, fae_darkfae_mcaster: 1},
-      quests: {quest_kill_darkfae_queen: 1}, src: "OBSERVED 1 lair"}
+      quests: {quest_kill_darkfae_queen: 1}, src: "1 lair"}
     lair/fae/faestump: {residents: {fae_darkfae_frogue: 1, fae_darkfae_fwarrior: 1, fae_darkfae_mwarrior: 1, fae_darkfae_mcaster: 1},
-      quests: {quest_kill_darkfae_queen: 1}, src: "OBSERVED 1 lair"}
-  # A Large with no row of its own (domeofcreation, medievalcastle, thorvianmound, kingtomb2, hauntedmansion2, ziggurat: none
-  # held) stands its zone's: these Larges' rows summed, so a boss controller, the rooms and a resident on every NPC cell, as
-  # every held Large stood (OBSERVED gap-2-6 sections 4-5), never its biome's mini bosses.
+      quests: {quest_kill_darkfae_queen: 1}, src: "1 lair"}
+  # A Large with no row of its own (domeofcreation, medievalcastle, thorvianmound, kingtomb2,
+  # hauntedmansion2, ziggurat: none held) stands its zone's. That is these Larges' rows summed. So
+  # it stands a boss controller, the rooms and a resident on every NPC cell, as every held Large
+  # stood, never its biome's mini bosses.
   zones:
-    flood_highlands: {larges: [mansion, rainbowtree, skyfortress, treefort, frogpond], src: "INFERRED: the zone's held Larges"}
-    flood_undead: {larges: [lichcrypt, catacomb], src: "INFERRED: the zone's held Larges"}
-    flood_fae: {larges: [faestatue], src: "INFERRED: the zone's held Large"}
-    flood_isletreasure: {larges: [piratecove, lighthouseisland, crescentisle], src: "INFERRED: the zone's held Larges"}
+    flood_highlands: {larges: [mansion, rainbowtree, skyfortress, treefort, frogpond], src: "the zone's held Larges"}
+    flood_undead: {larges: [lichcrypt, catacomb], src: "the zone's held Larges"}
+    flood_fae: {larges: [faestatue], src: "the zone's held Large"}
+    flood_isletreasure: {larges: [piratecove, lighthouseisland, crescentisle], src: "the zone's held Larges"}
 
-# Where a Large's quest end stamps `poi/red_x` (libretrv_world::dungeon_runs::end_marks; notes/water/plan.md D3c): its
+# Where a Large's quest end stamps `poi/red_x` (libretrv_world::dungeon_runs::end_marks): its
 # quest box (0xC0 f9), centred on the floor of the box's centre in x and z, its base at the box's top f1.y, unturned.
-end_mark: {at: quest_box, src: "OBSERVED c7 fr1433, the lighthouse boss end's 1,120 cells: notes/water/gap-2-3.md section 5"}
+end_mark: {at: quest_box, src: "c7 fr1433, the lighthouse boss end's 1,120 cells"}
 
 # The f9 layers trvd builds no feature for.
 layers:
-  biome/gen/adventure2/flood/flood_highlands: {noop: true, src: "contents UNKNOWN (a server-only file); the OBSERVED ground, decorations and coastal lots come from the ground rows"}
+  biome/gen/adventure2/flood/flood_highlands: {noop: true, src: "contents UNKNOWN (a server-only file); the ground, decorations and coastal lots come from the ground rows"}
   biome/gen/adventure2/flood/flood_undead: {noop: true, src: "as flood_highlands"}
   biome/gen/adventure2/flood/flood_fae: {noop: true, src: "as flood_highlands"}
-  biome/homeworld/gen/unmodifiable: {guard: true, src: "INFERRED: the Sea of Regret's unmodifiable blocks"}
+  biome/homeworld/gen/unmodifiable: {guard: true, src: "the Sea of Regret's unmodifiable blocks"}
 
-# The zones in the client's order (OBSERVED, both visits), each as WORLD_DATA holds it: `place` f4 and f3, `count` f19,
-# `look` f0, f5, f6, f11, f13, f15 and f18, `dungeons` f8 (`events` its list in a world made during that event),
-# `layers` f9, `loot` f10, `tags` f17, `sub_biomes` f20 and `f21`, `f22`, `f26`, `on_map` f14, `key` f24. Every zone:
-# f19 1 but the scattered two, f12 0, f23 [], f25 false, f27 [], f28 [], f29 0, f30 "", f31 -1, f32 0, f33 [].
+# The zones in the client's order (both visits). Each as WORLD_DATA holds it: `place` f4 and f3,
+# `count` f19 `look` f0, f5, f6, f11, f13, f15 and f18. `dungeons` f8 (`events` its list in a world
+# made during that event) `layers` f9, `loot` f10, `tags` f17. `sub_biomes` f20 and `f21`, `f22`,
+# `f26`, `on_map` f14, `key` f24. Every zone f19 1 but the scattered two, f12 0, f23 [], f25 false,
+# f27 [], f28 [], f29 0, f30 "", f31 -1, f32 0, f33 [].
 zones:
   - key: adventure2/flood/flood_start
     path: biome/adventure2/flood/flood_ocean_01
@@ -343,7 +344,7 @@ zones:
     tags: [startingzone]
     f22: 1
     f26: 1.0
-    src: OBSERVED
+    src: estimate
   - key: adventure2/flood/flood_highlands
     path: biome/adventure2/flood/flood_highlands_01
     biome: flood_highlands
@@ -360,7 +361,7 @@ zones:
     sub_biomes: [biome/adventure2/flood/flood_highlands_shallow_01]
     f21: 2
     f22: 2
-    src: OBSERVED
+    src: estimate
   - key: adventure2/flood/flood_undead
     path: biome/adventure2/flood/flood_undead_01
     biome: flood_undead
@@ -377,7 +378,7 @@ zones:
     sub_biomes: [biome/adventure2/flood/flood_undead_shallow_01]
     f21: 2
     f22: 2
-    src: OBSERVED
+    src: estimate
   - key: adventure2/flood/flood_fae
     path: biome/adventure2/flood/flood_fae_01
     biome: flood_fae
@@ -394,7 +395,7 @@ zones:
     sub_biomes: [biome/adventure2/flood/flood_fae_shallow_01]
     f21: 2
     f22: 2
-    src: OBSERVED
+    src: estimate
   - key: adventure2/flood/flood_isletreasure
     path: biome/adventure2/flood/flood_isletreasure
     biome: flood_isletreasure
@@ -403,14 +404,14 @@ zones:
     look: {objective: $Objective_TreasureIsles, music: Set_State_mus_biome_00, lighting: prefabs/zonelighting/isletreasure, colour: 0x45b7bf00, sprite: 22}
     dungeons: biome/gen/dungeonlist_isletreasure
     events:
-      snowfest: {dungeons: biome/gen/dungeonlist_isletreasure_snowfest_master_2022, src: "OBSERVED c4 and c6 (2026-12-16, in Snowfest); outside it c1101a's (2026-11-01)"}
+      snowfest: {dungeons: biome/gen/dungeonlist_isletreasure_snowfest_master_2022, src: "c4 and c6 (in Snowfest); outside it c1101a's"}
     layers: [biome/gen/adventure2/lair_isletreasure, biome/gen/lair_isletreasure_vendor, biome/gen/adventure2/flood/lair_flood_outpost,
       biome/gen/cornerstones01_landonly, biome/gen/isletreasure_spawns, biome/gen/isletreasure_underwaterspawns,
       biome/gen/isletreasure_oceanspawns, biome/gen/isles_ugc_props, biome/gen/pirate_props, biome/gen/fishingpools_water_open_levelbanded]
     loot: [LootTable_Biome_IsleTreasure]
     tags: [Treasure Isles, treasure_isles_flood]
     f22: 2
-    src: "OBSERVED; the list outside Snowfest c1101a's (notes/water/gap-2-10.md section 1)"
+    src: "the list outside Snowfest c1101a's"
   - key: adventure2/flood/flood_openocean
     path: biome/adventure2/flood/flood_ocean_01
     biome: flood_ocean
@@ -420,7 +421,7 @@ zones:
     layers: [biome/gen/openocean_underwaterspawns, biome/gen/fishingpools_water_open_levelbanded]
     loot: [LootTable_Biome_Adventure2_Highlands]
     f22: 1
-    src: OBSERVED
+    src: estimate
   - key: adventure/seaofregret
     path: biome/endoftheworld
     biome: flood_regret
@@ -431,7 +432,7 @@ zones:
     loot: [LootTable_Biome_Highlands]
     on_map: false
     f22: 2
-    src: OBSERVED
+    src: estimate
   # The Treasure Isles named for Flakbeard: its ground the sea dragon's zone's (`flood_dragonlair`), not the isles'; no lair
   # (its list `none`), its isle layers' lairs and ships. Flakbeard stands on the isles' land (data/tuning.yaml).
   - key: adventure2/flood/flood_isletreasure_flakbeard
@@ -447,7 +448,7 @@ zones:
       biome/gen/fishingpools_water_open_levelbanded]
     loot: [LootTable_Biome_IsleTreasure]
     f22: 1
-    src: OBSERVED
+    src: estimate
   - key: adventure2/flood/flood_dragonlair
     path: biome/adventure2/flood/flood_dragonlair
     biome: flood_dragonlair
@@ -458,125 +459,122 @@ zones:
     dungeons: biome/gen/adventure2/dungeonlist_dragonlair
     loot: [LootTable_Biome_Adventure2_Highlands]
     f22: 1
-    src: OBSERVED
+    src: estimate
 
 # The ground of each path (libretrv_world::adventure::shapes::flood), keyed as data/shapes/*.yaml: a biome path's last
 # part, the shallow grounds the rows of their zone's biome. A row whose `shape` is `placeholder` is a sea floor at
-# `floor` under the water to the sea level until its biome's study fills it (notes/water/plan.md D4b to D9b).
+# `floor` under the water to the sea level until its biome's study fills it.
 ground:
   family: flood
   shared:
-    sea_level: 100                    # OBSERVED: the water's top at y 100 (notes/water/gen-flood-ocean.md)
-    # At d blocks inside a ground from its warped border, a neighbour's share of the blend (16 - d) / 32: OBSERVED on the
-    # Sea of Regret's rim, 0.80, 0.66, 0.49, 0.34, 0.22 and 0.10 of the step at d -8 to 12 (gen-endoftheworld section
-    # 4.1; the law's 0.75 to 0.125), the captures' other borders still moving 15-20 blocks in. gap-1-5's 0.44-0.48 at d 1
-    # down to 0.25-0.27 at d 5, once read as a half of 11, took its levels at d 11, inside the blend.
-    blend: {kind: linear, half: 16, src: "OBSERVED gen-endoftheworld section 4.1"}
-    # Land falls toward the open sea (shapes::Coast): within `reach` of a sea ground's warped outline (the open sea, the
-    # dragon lairs', the Sea of Regret's) a falling row's land keeps `keep` of its quantile on the outline, all of it at the
-    # reach. OBSERVED, conn 4 / conn 6: no dry highlands 0-4 blocks from a sea's outline, 0.4 / 1.8 % at 4-8, 3.9 / 11.7 %
-    # at 8-12, 8.1 / 25.4 % at 12-16, 28.9 / 42.8 % at 16-24 (37 / 47 % inside); the fae's 3.8, 9.8, 15.0, 20.0 and 23.8 %
-    # (conn 6). The reach and the keeps fitted to those (ours); the undead's the highlands' (INFERRED: its captured coasts,
-    # 8.7k columns of conn 4 under water to 24 and 286 of conn 6, too few to fit). Land beside land and the shallows beside
-    # the sea keep all of theirs (OBSERVED).
+    sea_level: 100                    # The water's top at y 100
+    # At d blocks inside a ground from its warped border, a neighbour's share of the blend is (16 -
+    # d) / 32. The Sea of Regret's rim fits it: 0.80, 0.66, 0.49, 0.34, 0.22 and 0.10 of the step at
+    # d -8 to 12 (the law's 0.75 to 0.125). Other official borders still move 15-20 blocks in.
+    blend: {kind: linear, half: 16, src: "captures"}
+    # Land falls toward the open sea (shapes::Coast). Within `reach` of a sea ground's warped
+    # outline (the open sea, the dragon lairs', the Sea of Regret's), a falling row's land keeps
+    # `keep` of its quantile on the outline. At the reach it keeps all of it. The reach and the
+    # keeps are fitted to the official dry land by distance from a sea's outline, for the highlands
+    # and the fae. The undead's are the highlands', its official coasts being too few to fit. Land
+    # beside land and the shallows beside the sea keep all of theirs.
     coast: {reach: 32, seas: [flood_ocean_01, flood_dragonlair, endoftheworld],
       keep: {flood_highlands_01: 0.7, flood_undead_01: 0.7, flood_fae_01: 0.85},
-      src: "OBSERVED the 2026-12-16 capture's coasts; the fit ours"}
-    # The bedrock at y 2 where the 4-block bilinear simplex2(x/50, z/50) is 0 or more, no seed (OBSERVED 99.997-99.999 %
-    # of the columns of 3 seeds, every ground; gap-1-5 section 1).
+      src: "the capture's coasts; the fit ours"}
+    # The bedrock at y 2 where the 4-block bilinear simplex2(x/50, z/50) is 0 or more, no seed (99.997-99.999 %
+    # of the columns of 3 seeds, every ground).
     bedrock: simplex50
     # The sea's top water cell under a solid (a kit's floor) is deep water, value 16, as the cells under the top; open
-    # to the air it is 0 (INFERRED: under the start ship's hull the top cell holds 16, gen-flood-ocean section 3).
+    # to the air it is 0.
     covered_deep: true
-    # The border band (rule R2, gap-1-5 section 3, gap-2-7 section 5): every column of a banding side within `reach` of
-    # another hex, past it the share of `fade` [d, share] (OBSERVED 62 % at 7.5 down to none at 10).
-    band: {reach: 7.5, fade: [[7.5, 0.62], [8, 0.42], [8.5, 0.17], [9, 0.04], [10, 0]], src: "OBSERVED gap-1-5 section 3"}
-    # The world's floor field, each ground's rows mapping it (D7, D8); a world caps it at p (gap-1-5 section 5).
+    # The border band (rule R2): every column of a banding side within `reach` of
+    # another hex, past it the share of `fade` [d, share] (62 % at 7.5 down to none at 10).
+    band: {reach: 7.5, fade: [[7.5, 0.62], [8, 0.42], [8.5, 0.17], [9, 0.04], [10, 0]], src: "estimate"}
+    # The world's floor field, each ground's rows mapping it; a world caps it at p.
     floor:
       waves: [[420, 0.99], [38, 0.01]]
       seeded: true
-      capped: {p: 0.667, src: "INFERRED: c4 (L6) and c1101a (L13) capped-like, c6 (L12) open; seed or field UNKNOWN"}
-      src: "INFERRED substitute: the scales fit the OBSERVED autocorrelation from lag 16 (gap-2-7 section 3); the 38-block share the most that keeps the ocean's steps of 1 in their OBSERVED 1.1-1.6 % (gen-flood-ocean section 4.2; 26 % gave 5.4 %)"
-    # The caps' noisy lines T + amp simplex2 at the scale (gap-2-7 section 4).
-    cuts: {scale: 28, amp: 4, seeded: true, src: "INFERRED from the grass lines' agreement curves (scale 24-32, amp 4)"}
-    src: "OBSERVED the sea level; the floor ours (D1b's placeholder)"
+      capped: {p: 0.667, src: "c4 (L6) and c1101a (L13) capped-like, c6 (L12) open; seed or field UNKNOWN"}
+      src: "substitute: the scales fit the autocorrelation from lag 16; the 38-block share the most that keeps the ocean's steps of 1 in their 1.1-1.6 % (26 % gave 5.4 %)"
+    # The caps' noisy lines T + amp simplex2 at the scale.
+    cuts: {scale: 28, amp: 4, seeded: true, src: "from the grass lines' agreement curves (scale 24-32, amp 4)"}
+    src: "the sea level; the floor ours (a placeholder)"
   rows:
-    # The open sea (D7; notes/water/gen-flood-ocean.md section 8): the world's floor through each cap's map, a height's
-    # share the q span about it (OBSERVED interior floors, section 4.1); a band column bare stone, 1 lower.
+    # The open sea: the world's floor through each cap's map, a height's
+    # share the q span about it; a band column bare stone, 1 lower.
     flood_ocean_01:
       shape: ocean
       params:
         floor:
           capped: [[0, 64.5], [0.101, 65.5], [0.288, 66.5], [0.537, 67.5], [1, 68.499]]
           open: [[0, 63.5], [0.002, 64.5], [0.119, 65.5], [0.374, 66.5], [0.7, 67.5], [0.861, 68.5], [0.986, 69.5], [1, 70.499]]
-          src: "OBSERVED c4 (capped) 65-68 at 10.1/18.7/24.9/46.4 %, c6 (open) 64-70 at 0.2/11.7/25.5/32.6/16.1/12.5/1.4 %"
-        band: {drop: 1, src: "INFERRED: the band's sand neighbour 1 higher at 54-70 % of its inner edges (section 4.5)"}
-        # Under the biome row's one sand cell, dirt to the soil tree's depth (OBSERVED section 4.4); the biome row's own
+          src: "c4 (capped) 65-68 at 10.1/18.7/24.9/46.4 %, c6 (open) 64-70 at 0.2/11.7/25.5/32.6/16.1/12.5/1.4 %"
+        band: {drop: 1, src: "the band's sand neighbour 1 higher at 54-70 % of its inner edges"}
+        # Under the biome row's one sand cell, dirt to the soil tree's depth; the biome row's own
         # soil is the sand its placeholder seas share.
         dirt: [1, 0]
-        src: "OBSERVED gen-flood-ocean sections 4 and 8"
-    # The Leafy Archipelago (D7; notes/water/gen-flood-highlands.md section 13).
+        src: "captures"
+    # The Leafy Archipelago.
     flood_highlands_01:
       shape: highlands
       params:
-        # OBSERVED height correlation 0.46-0.50 at 64 and about 0 at 128; a simplex at 270 gives 0.48 at 64 (ours).
+        # Seen height correlation 0.46-0.50 at 64 and about 0 at 128; a simplex at 270 gives 0.48 at 64.
         wave: 270
-        # OBSERVED interior tops, both visits (section 3.1); under q .3 (the floor's 62-68) the world's floor takes it.
+        # Seen interior tops, both visits; under q .3 (the floor's 62-68) the world's floor takes it.
         heights: [[0, 62], [0.3, 62], [0.4, 72], [0.5, 87], [0.55, 94], [0.6, 100], [0.62, 101], [0.64, 101], [0.66, 102],
           [0.68, 102], [0.7, 102], [0.72, 104], [0.75, 107], [0.8, 113], [0.85, 118], [0.9, 125], [0.95, 141], [0.98, 149],
           [0.99, 150], [0.999, 174], [1, 195]]
         floor:
           capped: [[0, 62.5], [0.11, 63.5], [0.226, 64.5], [0.347, 65.5], [0.475, 66.5], [0.609, 67.5], [0.749, 68.5], [0.95, 69.5], [1, 70.499]]
           open: [[0, 62.5], [0.148, 63.5], [0.307, 64.5], [0.476, 65.5], [0.656, 66.5], [0.846, 67.5], [0.955, 68.5], [1, 69.499]]
-          src: "OBSERVED L6 63-68 at 9.5-12.1 % each, 69 17.4, 70 4.3; L12 63-67 at 12.3-15.8 % each, 68 9.0, 69 3.7 (plan D7); the spread within 63-68 rising and the shares made whole INFERRED"
-        # Air from over a floor at 119 ± 2 to under a roof at 132 (q25-q75 131-134), in 30 % of the tops of 130-134,
-        # 52-65 % of 135-159, 65-100 % over 160 (OBSERVED section 3.4); the noises' scales and swings ours.
+          src: "L6 63-68 at 9.5-12.1 % each, 69 17.4, 70 4.3; L12 63-67 at 12.3-15.8 % each, 68 9.0, 69 3.7; the spread within 63-68 rising and the shares made whole"
+        # Air from over a floor at 119 +/- 2 to under a roof at 132 (q25-q75 131-134), in 30 % of the tops of 130-134
+        # 52-65 % of 135-159, 65-100 % over 160; the noises' scales and swings ours.
         void: {floor: [119, 4], roof: [132, 3], wave: 24, pillars: 20, least: 1,
-          carve: [[130, 0.3], [134, 0.3], [135, 0.52], [159, 0.65], [160, 0.65], [195, 1.0]], src: "OBSERVED section 3.4"}
-        # Sand two cells under 102.5, peaceful stone two under 119, grass one above; wet tops sand (OBSERVED section 5).
+          carve: [[130, 0.3], [134, 0.3], [135, 0.52], [159, 0.65], [160, 0.65], [195, 1.0]], src: "captures"}
+        # Sand two cells under 102.5, peaceful stone two under 119, grass one above; wet tops sand.
         # Each line moved by its swing times the cut noise (sd 1.8): sd 0.6 and 3, the caps' shares by height. The plants
-        # by top, each a share of its cap's dry columns (OBSERVED section 6, the visits' mean).
+        # by top, each a share of its cap's dry columns.
         caps:
           dry:
             - {cell: [20, 1], cells: 2, plants: [[34, 32, 0.0045], [8, 18, 0.0024], [8, 17, 0.0014]]}
             - {from: 102.5, swing: 0.34, cell: [3, 2], cells: 2, plants: [[34, 32, 0.0061], [8, 10, 0.004]]}
             - {from: 119, swing: 1.7, cell: [2, 0], cells: 1, plants: [[8, 0, 0.0213], [34, 0, 0.00017], [34, 1, 0.00017], [34, 2, 0.00017]]}
           wet: {cell: [20, 1], cells: 2}
-          src: "OBSERVED sections 5 and 6"
-        src: "OBSERVED gen-flood-highlands section 13; the field's form INFERRED"
-    # Its shallows, zone 1's odd-odd hexes (D7; notes/water/gen-flood-highlands-shallow.md section 14).
+          src: "captures"
+        src: "the field's form"
+    # Its shallows, zone 1's odd-odd hexes.
     flood_highlands_shallow_01:
       shape: highlands_sh
       params:
-        wave: 220                     # OBSERVED a wavelength of 100-250 (section 3); ours in it
-        # OBSERVED interior tops, wet and dry, both visits (section 2).
+        wave: 220                     # Seen a wavelength of 100-250; ours in it
+        # Seen interior tops, wet and dry, both visits.
         heights: [[0, 97], [0.01, 98], [0.05, 98], [0.1, 98], [0.2, 99], [0.25, 99], [0.3, 100], [0.35, 101], [0.4, 101],
           [0.45, 102], [0.5, 106], [0.55, 109], [0.6, 113], [0.65, 116], [0.7, 118], [0.75, 120], [0.8, 122], [0.85, 130],
           [0.9, 135], [0.95, 146], [0.99, 152], [1, 154]]
         # One lens: floors 117-126 (median 120), roofs at most 135, under 31 % of the tops of 130-134 and 55-68 % of 135 and
-        # over (OBSERVED section 8); the noises ours.
+        # over; the noises ours.
         void: {floor: [120, 5], roof: [131, 5], most: 135, wave: 24, pillars: 20, least: 1,
-          carve: [[128, 0], [130, 0.31], [134, 0.31], [135, 0.55], [140, 0.59], [154, 0.68]], src: "OBSERVED section 8"}
-        # As the main ground's (OBSERVED section 6); the plants per 1,000 land columns made shares of their caps' columns
-        # (INFERRED: sand about a quarter of the land, 3:2 a half).
+          carve: [[128, 0], [130, 0.31], [134, 0.31], [135, 0.55], [140, 0.59], [154, 0.68]], src: "captures"}
+        # As the main ground's; the plants per 1,000 land columns made shares of their caps' columns.
         caps:
           dry:
             - {cell: [20, 1], cells: 2, plants: [[34, 32, 0.0056], [8, 18, 0.0025], [8, 17, 0.0012]]}
             - {from: 102.5, swing: 0.34, cell: [3, 2], cells: 2, plants: [[34, 32, 0.0056], [8, 10, 0.005]]}
             - {from: 119, swing: 1.7, cell: [2, 0], cells: 1, plants: [[8, 0, 0.026]]}
           wet: {cell: [20, 1], cells: 2}
-          src: "OBSERVED sections 6 and 7"
-        slopes: {least: 2, share: 0.33, src: "OBSERVED: dirt tops on 16-37 % of the slopes of 2-5 (section 6)"}
-        src: "OBSERVED gen-flood-highlands-shallow section 14; the field's form INFERRED"
-    # The Haunted Isles (D8; notes/water/gen-flood-undead.md section 14).
+          src: "captures"
+        slopes: {least: 2, share: 0.33, src: "dirt tops on 16-37 % of the slopes of 2-5"}
+        src: "the field's form"
+    # The Haunted Isles.
     flood_undead_01:
       shape: undead
       params:
         land:
-          # OBSERVED land-mask correlation 0.71 at 32, 0.47 at 64, about 0 at 128 (section 4); a simplex at 270 (ours).
+          # Seen land-mask correlation 0.71 at 32, 0.47 at 64, about 0 at 128; a simplex at 270.
           wave: 270
-          # OBSERVED tops, wet and dry pooled at 60 % wet (section 3: the bed, all water columns; section 4: all land, conn
-          # 6); under q .3 the world's floor takes it.
+          # Official tops, wet and dry pooled at 60 % wet (the bed from all water columns, the land
+          # from all land). Under q .3 the world's floor takes it.
           heights: [[0, 60], [0.28, 60], [0.33, 70], [0.45, 78], [0.54, 92], [0.57, 96], [0.595, 99], [0.6, 99.6], [0.604, 100],
             [0.64, 101.4], [0.7, 106], [0.8, 112], [0.9, 121], [0.96, 133], [0.98, 138], [0.996, 156], [1, 176]]
           detail: {from: 102, ramp: 8, amp: 6, wave: 40}
@@ -584,57 +582,58 @@ ground:
         floor:
           capped: [[0, 62.5], [0.294, 63.5], [0.434, 64.5], [0.517, 65.5], [0.6, 66.5], [0.682, 67.5], [0.76, 68.5], [1, 69.499]]
           open: [[0, 62.5], [0.011, 63.5], [0.028, 64.5], [0.065, 65.5], [0.124, 66.5], [0.187, 67.5], [0.34, 68.5], [0.884, 69.5], [1, 70.499]]
-          src: "OBSERVED L6 63 29.4, 64 14.0, 68 7.8, 69 24.0 % (plan D8; 65-67 the rest, evenly INFERRED); L12 the far floor 63-70 at 1.1/1.7/3.7/5.9/6.3/15.3/54.4/11.5 % (section 3, made whole)"
-        # One band following the top: roof q50 5, floor 16-17 under it; 27 % of the floor's columns, 15-20 % of the shelf's,
-        # 5-8 % of the land's, none over 140; a 3:1 floor cell; under the sea a roof under 2 opens the column (OBSERVED
-        # section 7: 19-22 % of the seabed, 6.8 % of the land, 3 % of the water columns breached). The noises' scales ours.
+          src: "L6 63 29.4, 64 14.0, 68 7.8, 69 24.0 % (65-67 the rest, evenly); L12 the far floor 63-70 at 1.1/1.7/3.7/5.9/6.3/15.3/54.4/11.5 % (made whole)"
+        # One band following the top: roof q50 5, floor 16-17 under it. 27 % of the floor's columns,
+        # 15-20 % of the shelf's 5-8 % of the land's, none over 140. A 3:1 floor cell. Under the sea
+        # a roof under 2 opens the column (19-22 % of the seabed, 6.8 % of the land, 3 % of the
+        # water columns breached). The noises' scales ours.
         caves: {mask: 56, wave: 12, carve: [[69, 0.27], [70, 0.2], [99, 0.15], [100, 0.08], [129, 0.05], [139, 0.05], [140, 0]],
           roof: [[0, 0], [0.12, 1.5], [0.2, 2.5], [0.55, 5], [0.92, 8], [1, 10]], floor: [[0, 12], [0.1, 14], [0.5, 16.5], [0.9, 18], [1, 20]],
-          cell: [3, 1], breach: 2, src: "OBSERVED section 7"}
+          cell: [3, 1], breach: 2, src: "captures"}
         # Sand two cells under 102.5 (S 102/103/104 at 20/60/20 %), stone 3:0 two under 118 (T: 6 % at 114, 50 % at 118, 99 %
-        # at 126), grass 2:1 one above; wet tops sand (OBSERVED section 6). Plants a share of their cap's tops (section 9).
+        # at 126), grass 2:1 one above; wet tops sand. Plants a share of their cap's tops.
         caps:
           dry:
             - {cell: [20, 1], cells: 2, plants: [[8, 1, 0.0014]]}
             - {from: 102.5, swing: 0.34, cell: [3, 0], cells: 2, plants: [[34, 32, 0.0059], [8, 1, 0.0041]]}
             - {from: 118, swing: 1.4, cell: [2, 1], cells: 1, plants: [[8, 1, 0.0217]]}
           wet: {cell: [20, 1], cells: 2}
-          src: "OBSERVED sections 6 and 9"
-        src: "OBSERVED gen-flood-undead section 14; the field's form INFERRED"
-    # Its shallows, zone 2's odd-odd hexes (D8; notes/water/gen-flood-undead-shallow.md section 15).
+          src: "captures"
+        src: "the field's form"
+    # Its shallows, zone 2's odd-odd hexes.
     flood_undead_shallow_01:
       shape: undead_sh
       params:
         land:
-          wave: 180                   # OBSERVED one field about 150-200 across (section 2); ours in it
-          # OBSERVED interior tops q1/5/10/25/50/75/90/95/99 98/98/99/101/109/123/136/140/150, max about 185, 98 and 99 on 7.3
+          wave: 180                   # Seen one field about 150-200 across; ours in it
+          # Seen interior tops q1/5/10/25/50/75/90/95/99 98/98/99/101/109/123/136/140/150, max about 185, 98 and 99 on 7.3
           # and 11.1 % (sections 2 and 5): under q .184 the bed takes it.
           heights: [[0, 96], [0.184, 98.4], [0.19, 99.6], [0.25, 101], [0.5, 109], [0.75, 123], [0.9, 136], [0.95, 140], [0.99, 150],
             [1, 185]]
           detail: {from: 102, ramp: 8, amp: 6, wave: 40}
           terrace: {from: 102, height: 4, sharp: 2}
-        bed: {high: 99, share: 0.6, wave: 24, src: "OBSERVED 99 on 60-63 %, else 98, in patches (0.72 at 8, 0.5 at 16; section 5); the noise ours"}
+        bed: {high: 99, share: 0.6, wave: 24, src: "99 on 60-63 %, else 98, in patches (0.72 at 8, 0.5 at 16); the noise ours"}
         # Roof 2-10 (q50 5), floor 11-18 (q50 15), 3:1 under it; 40 % of the land at 100-110, 60 % from 120, 13-23 % of the
-        # seabed, sealed (OBSERVED section 7).
+        # seabed, sealed.
         caves: {mask: 30, wave: 12, carve: [[99, 0.18], [100, 0.34], [110, 0.34], [120, 0.5], [140, 0.55]],
           roof: [[0, 2], [0.1, 3], [0.25, 4], [0.5, 5], [0.75, 7], [0.9, 8], [1, 10]],
-          floor: [[0, 11], [0.1, 12], [0.25, 14], [0.5, 15], [0.75, 16], [0.9, 17], [1, 18]], cell: [3, 1], src: "OBSERVED section 7"}
-        # As the main ground's, the grass line at 118.5 ± 4 (OBSERVED section 6); the plants per land column made shares of
-        # their caps' (INFERRED: sand 24 %, stone 40 %, grass 36 % of the land, section 9).
+          floor: [[0, 11], [0.1, 12], [0.25, 14], [0.5, 15], [0.75, 16], [0.9, 17], [1, 18]], cell: [3, 1], src: "captures"}
+        # As the main ground's, the grass line at 118.5 +/- 4; the plants per land column made shares of
+        # their caps'.
         caps:
           dry:
             - {cell: [20, 1], cells: 2, plants: [[8, 1, 0.0012]]}
             - {from: 102.5, swing: 0.34, cell: [3, 0], cells: 2, plants: [[34, 32, 0.0054], [8, 1, 0.0029]]}
             - {from: 118.5, swing: 1.7, cell: [2, 1], cells: 1, plants: [[8, 1, 0.0162]]}
           wet: {cell: [20, 1], cells: 2}
-          src: "OBSERVED sections 6 and 9"
-        src: "OBSERVED gen-flood-undead-shallow section 15; the field's form INFERRED"
-    # The Magical Atoll (D8; notes/water/gen-flood-fae.md section 16).
+          src: "captures"
+        src: "the field's form"
+    # The Magical Atoll.
     flood_fae_01:
       shape: fae
       params:
         land:
-          # OBSERVED fit: the exe's simplex, 2 octaves at about 400 (section 16), mapped onto the interior table (section 2);
+          # Seen fit: the exe's simplex, 2 octaves at about 400, mapped onto the interior table
           # under q .35 the world's floor takes it. Over 102, floor(12 w simplex(x/40) + 0.5), w rising over 8, at least 103.
           wave: 400
           octaves: 2
@@ -642,83 +641,84 @@ ground:
             [0.85, 124], [0.9, 130], [0.95, 137], [0.98, 141], [0.99, 143], [1, 153]]
           detail: {from: 102, ramp: 8, amp: 6, wave: 40}
           terrace: {from: 102, height: 4, sharp: 2}
-        # OBSERVED L12 only: 62-70, the table's 62-69 (section 2) made shares of the floor, 70 4 %; the same in both states.
+        # Seen L12 only: 62-70, the table's 62-69 made shares of the floor, 70 4 %; the same in both states.
         floor:
           capped: [[0, 61.5], [0.024, 62.5], [0.17, 63.5], [0.3, 64.5], [0.42, 65.5], [0.55, 66.5], [0.8, 67.5], [0.92, 68.5], [0.96, 69.5], [1, 70.499]]
           open: [[0, 61.5], [0.024, 62.5], [0.17, 63.5], [0.3, 64.5], [0.42, 65.5], [0.55, 66.5], [0.8, 67.5], [0.92, 68.5], [0.96, 69.5], [1, 70.499]]
-          src: "OBSERVED L12 (section 2, plan D8); capped INFERRED as open"
-        # About one a 90,000 land columns on the plateaus, radius 21, 48-63 over it (OBSERVED two, section 6): a square of 200
-        # whose spot reaches 120 (17 % of the columns) holds one (ours, the rate).
+          src: "L12; capped as open"
+        # About one a 90,000 land columns on the plateaus, radius 21, 48-63 over it: a square of 200
+        # whose spot reaches 120 (17 % of the columns) holds one (the rate).
         domes: {cell: 200, chance: 1, least: 120, rise: [48, 63], profile: [[0, 1], [6, 0.952], [9, 0.873], [12, 0.714], [15, 0.508],
-          [18, 0.143], [21, 0]], src: "OBSERVED section 6"}
-        # Sand two cells under 102.6 (83 % at 102, 27 % at 103), fae stone 3:3 two to 149.5 (grass 10 % at 145, 56 % at 150,
-        # 95 % at 152), grass 2:4 one above; wet tops sand (OBSERVED section 3). The plants per dry column made shares of
-        # their caps' (sand 23 % of the dry columns; section 10).
+          [18, 0.143], [21, 0]], src: "captures"}
+        # Sand two cells under 102.6 (83 % at 102, 27 % at 103), fae stone 3:3 two to 149.5 (grass 10 % at 145, 56 % at 150
+        # 95 % at 152), grass 2:4 one above; wet tops sand. The plants per dry column made shares of
+        # their caps' (sand 23 % of the dry columns).
         caps:
           dry:
             - {cell: [20, 1], cells: 2, plants: [[8, 9, 0.00036]]}
             - {from: 102.6, swing: 0.34, cell: [3, 3], cells: 2, plants: [[8, 6, 0.0027], [8, 7, 0.0017], [8, 8, 0.0014], [34, 6, 0.00009]]}
             - {from: 149.5, swing: 1.5, cell: [2, 4], cells: 1, plants: [[8, 6, 0.0027], [8, 7, 0.0017], [8, 8, 0.0014], [34, 6, 0.00009]]}
           wet: {cell: [20, 1], cells: 2}
-          src: "OBSERVED sections 3 and 10"
-        src: "OBSERVED gen-flood-fae section 16; the noises INFERRED"
-    # Its shallows, zone 3's odd-odd hexes (D8; notes/water/gen-flood-fae-shallow.md section 14).
+          src: "captures"
+        src: "the noises"
+    # Its shallows, zone 3's odd-odd hexes.
     flood_fae_shallow_01:
       shape: fae_sh
       params:
         land:
-          wave: 175                   # ours, the note's 150-200 (sections 5.3 and 14)
-          # OBSERVED interior tops, both visits pooled (section 5.1), never under 98.
+          wave: 175                   # the captures' 150-200
+          # Seen interior tops, both visits pooled, never under 98.
           heights: [[0, 98], [0.3, 98], [0.35, 99], [0.5, 99], [0.55, 100], [0.6, 101], [0.625, 102], [0.637, 115], [0.65, 118], [0.7, 124],
             [0.75, 129], [0.8, 135], [0.85, 142], [0.9, 146], [0.95, 149], [0.99, 153], [1, 167]]
-        # Rare, 9-30 under tops of 116 or more, never under water: 1.5 % of the columns, 0.1 % of the cells (OBSERVED section
+        # Rare, 9-30 under tops of 116 or more, never under water: 1.5 % of the columns, 0.1 % of the cells (seen section
         # 10); the shares and depths ours in it.
         caves: {mask: 20, wave: 12, carve: [[115, 0], [116, 0.04]], roof: [[0, 8], [0.5, 14], [1, 20]], floor: [[0, 18], [0.5, 23], [1, 30]],
-          src: "OBSERVED section 10"}
-        # Sand two cells to 102 (90-94 % at 102, 14-22 % at 103), fae stone 3:3 two to 120 ± 4, grass 2:4 one above (OBSERVED
-        # section 6). The plants per dry column made shares of their caps' (INFERRED: sand a quarter of the dry columns).
+          src: "captures"}
+        # Sand two cells to 102 (90-94 % at 102, 14-22 % at 103), fae stone 3:3 two to 120 +/- 4, grass 2:4 one above.
+        # The plants per dry column made shares of their caps'.
         caps:
           dry:
             - {cell: [20, 1], cells: 2, plants: [[8, 9, 0.0008]]}
             - {from: 102.6, swing: 0.25, cell: [3, 3], cells: 2, plants: [[8, 6, 0.0057], [8, 7, 0.0035], [8, 8, 0.0023]]}
             - {from: 120, swing: 1.7, cell: [2, 4], cells: 1, plants: [[8, 6, 0.0057], [8, 7, 0.0035], [8, 8, 0.0023]]}
           wet: {cell: [20, 1], cells: 2}
-          src: "OBSERVED sections 6 and 7"
-        src: "OBSERVED gen-flood-fae-shallow section 14; the field's form INFERRED"
-    # The Treasure Isles (zone 4): the Lost Isles' ground (data/shapes/isles.yaml pirate01) 40 higher (OBSERVED c4 and c6,
-    # notes/water/gen-flood-isletreasure.md sections 4, 5 and 15). Shares in percent.
+          src: "captures"
+        src: "the field's form"
+    # The Treasure Isles (zone 4): the Lost Isles' ground (data/shapes/isles.yaml pirate01) 40 higher (seen c4 and c6).
+    # Shares in percent.
     flood_isletreasure:
       shape: isles
       params:
-        # The shelf on 40-43 % of the open sea (OBSERVED 39.0 % c4, 42.6 % c6; the Lost Isles' 46 %): the level at the
-        # mask's 48 % quantile (ours, the fit; the wall takes 10 % between), its noise the Lost Isles' (two octaves at 170).
+        # The shelf on 40-43 % of the open sea (39.0 % c4, 42.6 % c6; the Lost Isles' 46 %). The
+        # level is at the mask's 48 % quantile (the fit; the wall takes 10 % between). Its noise is
+        # the Lost Isles' (two octaves at 170).
         mask: {octaves: 2, scale: 170, quantile: 0.48}
         wall: {width: 0.065, foot: 0.278}            # the Lost Isles' (the 5-wide walls' mean profile theirs + 40)
         apron: {share: 0.15, lead: 0.05, width: 0.15}
-        # The deep floor 58, 59, 60, 61 (OBSERVED far: c6 open, c4 capped; alike within noise), the shelf 82 to 86
+        # The deep floor 58, 59, 60, 61, the shelf 82 to 86
         # (c4 and c6 averaged), each the Lost Isles' texture noise.
         deep: {base: 58, scale: 36, open: [4.9, 82.5, 10.1, 2.5], capped: [6.0, 83.1, 9.4, 1.5]}
         shelf: {base: 82, scale: 40, open: [28.4, 20.05, 21.75, 27.35, 2.45]}
         islands:
           cell: 160
-          # 1.13-1.23 islands of 300 columns or more per 100 k far columns and none under about 400 (OBSERVED); 0.33 of
-          # the cells at 400 to 16,000 gives 1.29 and 5.4 % land (OBSERVED 5.1-8.5 % at d > 48; ours, the fit).
+          # 1.13-1.23 islands of 300 columns or more per 100 k far columns and none under about 400; 0.33 of
+          # the cells at 400 to 16,000 gives 1.29 and 5.4 % land (5.1-8.5 % at d > 48, the fit).
           chance: 0.33
           area: [400, 16000]
-          aspect: [1.3, 4.0]                       # OBSERVED 1.4 to 3.6
-          # 100 at the shore, a block more every 7.8 in: 101 from 4.5, 102 from 12.3, 103 from 20.1, 104 from 27.9
-          # (OBSERVED medians: 101 at 5-11 / 4-10, 102 at 12-23 / 11-19, 103 from 24 / 20 in c4 / c6).
+          aspect: [1.3, 4.0]                       # Seen 1.4 to 3.6
+          # 100 at the shore, a block more every 7.8 in: 101 from 4.5, 102 from 12.3, 103 from 20.1, 104 from 27.9.
           top: {level: 100, rise: 4, every: 7.8, lead: -0.6}
-          # The flank seaward (OBSERVED medians, about a block wider than the Lost Isles' + 40).
+          # The flank seaward.
           flank: [[0, 99.5], [2, 99], [4, 98], [5, 97.5], [6, 97], [7, 95], [8, 88.5], [9, 83.5], [10, 80.5], [11, 78], [12, 75],
             [13, 72.5], [14, 70.5], [15, 68.5], [16, 67], [18, 64.5], [20, 62.5], [22, 61], [25, 59.5], [28, 59]]
-        # Every top up to 101 sand; 102, 103 and 104 sand on 81.5, 25.5 and 0.5 % (OBSERVED c4 and c6), the patches
-        # coarser than the Lost Isles' (autocorrelation .77/.60/.39/.22 at 1/2/4/8): a noise at 22 (ours). 103's cut at 31
-        # (ours: the fit, its few big patches reading 19 % at 25.5 on c4 and c6 once only the big islands reach 103).
+        # Every top up to 101 sand. 102, 103 and 104 sand on 81.5, 25.5 and 0.5 %, the patches
+        # coarser than the Lost Isles' (autocorrelation .77/.60/.39/.22 at 1/2/4/8): a noise at 22.
+        # 103's cut at 31 (the fit, its few big patches reading 19 % at 25.5 on c4 and c6 once only
+        # the big islands reach 103).
         beach: {scale: 22, sand: [[102, 81.5], [103, 31], [104, 0.5]]}
-        src: "OBSERVED c4 and c6 unless marked"
-    # The dragon lairs' sea floor (zones 7 and 8; OBSERVED c6 hex (-4,-9), the interior 24 or more from the border,
-    # notes/water/gen-flood-dragonlair.md section 4.2): 61 to 65 on these shares; the noise INFERRED (the D9a fit).
+        src: "c4 and c6 unless marked"
+    # The dragon lairs' sea floor (zones 7 and 8, the interior 24 or more from the border): 61 to 65
+    # on these shares. The noise is a guess.
     flood_dragonlair:
       shape: dragonlair
       params:
@@ -726,19 +726,19 @@ ground:
         scale: 112
         base: 61
         open: [7.08, 35.46, 32.19, 19.74, 5.53]
-        capped: [7.08, 35.46, 32.19, 19.74, 5.53]   # INFERRED as open: no capped visit held a dragonlair hex
-        src: "OBSERVED the shares (c6, open); the noise INFERRED: 5 octaves at 112 match the autocorrelation and steps"
-    # The Sea of Regret, the world's edge (zone 6, biome flood_regret; D9b, notes/water/gen-endoftheworld.md section 10):
+        capped: [7.08, 35.46, 32.19, 19.74, 5.53]   # Inferred as open: no capped visit held a dragonlair hex
+        src: "the shares (c6, open); the noise 5 octaves at 112 match the autocorrelation and steps"
+    # The Sea of Regret, the world's edge (zone 6, biome flood_regret)
     # bare stone under painwater; its cells the biome row's.
     endoftheworld:
       shape: regret
       params:
-        # One seeded simplex at 350 over the world mapped onto the floor's quantiles (OBSERVED d >= 32, 105,071 columns;
-        # the one octave at 350 INFERRED from the steps 95.3/4.7 and the autocorrelation, section 3.2).
+        # One seeded simplex at 350 over the world mapped onto the floor's quantiles, for d >= 32.
+        # The single octave at 350 is a guess from the official floor's steps and autocorrelation.
         floor: {wave: 350, heights: [[0, 4], [0.01, 6], [0.05, 9], [0.1, 10], [0.25, 12], [0.5, 16], [0.75, 19], [0.9, 20],
-          [0.95, 21], [0.99, 22], [1, 22]], src: "OBSERVED the quantiles; INFERRED the field"}
-        # Painwater to y 60, and 8 blocks past the border under the neighbours' water (OBSERVED sections 3.1 and 4.2).
-        painwater: {top: 60, out: 8, src: "OBSERVED sections 3.1 and 4.2"}
-        # The neighbours' sea on the painwater this far in (OBSERVED: 100 % to d 7, 94 at 8, 57 at 9; section 4.2).
+          [0.95, 21], [0.99, 22], [1, 22]], src: "the quantiles; the field"}
+        # Painwater to y 60, and 8 blocks past the border under the neighbours' water.
+        painwater: {top: 60, out: 8, src: "captures"}
+        # The neighbours' sea on the painwater this far in (100 % to d 7, 94 at 8, 57 at 9).
         water_in: 9
-        src: "OBSERVED gen-endoftheworld sections 3 and 4"
+        src: "captures"

@@ -1,39 +1,34 @@
-# Where the quests' givers and targets stand when no world trvd always serves stands them (libretrvd's `reach`;
-# C4 of the quest framework). A quest trvd serves holds a step a player can reach: each giver of it (an NPC whose
-# adventure source pool holds it) stands somewhere, and each `interacted` part of it has a target that stands. The
-# census test checks every served quest of the install against the hub, the adventure worlds' pads and outposts, the
-# Good Karma NPCs and the delves; what it finds nowhere must be a row here. src per row: FACT | OBSERVED | INFERRED |
-# ours.
+# Where the quests' givers and targets stand when no world trvd always serves places them (libretrvd's `reach`).
 
-# Prefabs that stand only in a world a config switch serves: with the switch off, startup names the quests that
+# Prefabs placed only in a world a config switch serves: with the switch off, startup names the quests that
 # then wait (trvd's `startup`).
 switches:
-  - {prefab: npc/pebble_gabbro_aide, needs: world.geode_hub, src: "OBSERVED: the geode hub's entry (na conn 19) alone"}
-  - {prefab: npc/pebble_lazul_aide, needs: world.geode_hub, src: "OBSERVED: the geode hub's entry (na conn 19) alone"}
-  - {prefab: npc/pebble_thlan_aide, needs: world.geode_hub, src: "OBSERVED: the geode hub's entry (na conn 19) alone"}
-  - {prefab: placeable/crafting/geode/incubator_interactive, needs: world.geode_hub, src: "OBSERVED: the geode hub's entry (na conn 19) alone"}
-  - {prefab: placeable/crafting/geode/module_interactive, needs: world.geode_hub, src: "OBSERVED: the geode hub's entry (na conn 19) alone"}
-  - {prefab: placeable/vendor/shadowshard_01_interactive, needs: world.dungeons, src: "FACT: the Shadow Tower lobby's kit (shadowtower_lobby/e_st_lobby_00), whose entity records the lobby places"}
-  - {prefab: npc/outpost/drowned_adventure, needs: world.drowned, src: "FACT: the archive's shrine/flood outposts, which the Drowned World's ground places"}
-  - {prefab: npc/outpost/drowned_adventure_startingzone, needs: world.drowned, src: "FACT: the archive's shrine/flood spawn pad; OBSERVED the DW start (notes/water/travel-entry.md section 8)"}
-  - {prefab: npc/outpost/skylands_adventure_startingzone, needs: world.skylands, src: "FACT: the archive's shrine/islands spawn pad, the Cursed Skylands' starts' pad"}
+  - {prefab: npc/pebble_gabbro_aide, needs: world.geode_hub, src: "seen: the geode hub's entry (na conn 19) alone"}
+  - {prefab: npc/pebble_lazul_aide, needs: world.geode_hub, src: "seen: the geode hub's entry (na conn 19) alone"}
+  - {prefab: npc/pebble_thlan_aide, needs: world.geode_hub, src: "seen: the geode hub's entry (na conn 19) alone"}
+  - {prefab: placeable/crafting/geode/incubator_interactive, needs: world.geode_hub, src: "seen: the geode hub's entry (na conn 19) alone"}
+  - {prefab: placeable/crafting/geode/module_interactive, needs: world.geode_hub, src: "seen: the geode hub's entry (na conn 19) alone"}
+  - {prefab: placeable/vendor/shadowshard_01_interactive, needs: world.dungeons, src: "the Shadow Tower lobby's kit (shadowtower_lobby/e_st_lobby_00), whose entity records the lobby places"}
+  - {prefab: npc/outpost/drowned_adventure, needs: world.drowned, src: "the archive's shrine/flood outposts, which the Drowned World's ground places"}
+  - {prefab: npc/outpost/drowned_adventure_startingzone, needs: world.drowned, src: "the archive's shrine/flood spawn pad; seen in the DW start"}
+  - {prefab: npc/outpost/skylands_adventure_startingzone, needs: world.skylands, src: "the archive's shrine/islands spawn pad, the Cursed Skylands' starts' pad"}
 
 # Givers and targets that stand in no world trvd serves, with why; their quests wait.
 left_out:
-  # Givers no blueprint, row or capture holds (G7, G8).
-  - {prefab: npc/tutorial/chicken_dungeon, why: "no blueprint of the archive, row or capture holds the Errant Chicken's giver", src: "FACT: the archive (G8)"}
-  - {prefab: npc/goodkarma/monkey_martialarts_nitro_glitterine, why: "no blueprint holds it and no capture saw it born, so data/mobs.yaml good_karma has no layer for it", src: "FACT: the archive; OBSERVED aw: never born (G7)"}
-  - {prefab: npc/goodkarma/monkey_martialarts_veridium, why: "no blueprint holds it and no capture saw it born, so data/mobs.yaml good_karma has no layer for it", src: "FACT: the archive; OBSERVED aw: never born (G7)"}
-  - {prefab: npc/outpost/adventure_biped_hero_yoshimi, why: "no blueprint of the archive holds Yoshimi", src: "FACT: the archive"}
-  - {prefab: npc/fixtures/adventure_biped_medium_pirrot_drowned, why: "a club hero no row of the install's hero table (club/adventure_npcs) names, so no Rally draws it; its adventure's other giver, Flakbeard, gives it", src: "FACT: the install"}
-  # Agency outposts of worlds trvd does not serve (G6): their pads are the archive's, their worlds not trvd's.
-  - {prefab: npc/outpost/igneous_adventure, why: "the Igneous Islands' outposts (shrine/floodlava): trvd serves no Igneous Islands", src: "FACT: the archive"}
-  - {prefab: npc/outpost/igneous_adventure_startingzone, why: "the Igneous Islands' spawn pad (shrine/floodlava): trvd serves no Igneous Islands", src: "FACT: the archive"}
-  - {prefab: npc/outpost/geodevug_boulder_greensunwar, why: "the Geode Topside's outposts (geode/shrine/outpost): trvd serves no Geode Topside", src: "FACT: the archive"}
-  - {prefab: npc/outpost/geodevug_pebble_purplesunmage, why: "the Geode Topside's outposts (geode/shrine/outpost): trvd serves no Geode Topside", src: "FACT: the archive"}
-  - {prefab: npc/outpost/luminopolis_adventure_startingzone, why: "the Luminopolis spawn pad (shrine/luminopolis/spawn_pad_01), which no recipe's list names: Luminopolis' starting zones list target_outpost_neoncity", src: "FACT: the archive; OBSERVED aw: the zones' list"}
+  # Givers no blueprint, row or capture holds.
+  - {prefab: npc/tutorial/chicken_dungeon, why: "no blueprint of the archive, row or capture holds the Errant Chicken's giver", src: "the archive"}
+  - {prefab: npc/goodkarma/monkey_martialarts_nitro_glitterine, why: "no blueprint holds it and no capture saw it born, so data/mobs.yaml good_karma has no layer for it", src: "the archive; seen in aw: never born"}
+  - {prefab: npc/goodkarma/monkey_martialarts_veridium, why: "no blueprint holds it and no capture saw it born, so data/mobs.yaml good_karma has no layer for it", src: "the archive; seen in aw: never born"}
+  - {prefab: npc/outpost/adventure_biped_hero_yoshimi, why: "no blueprint of the archive holds Yoshimi", src: "the archive"}
+  - {prefab: npc/fixtures/adventure_biped_medium_pirrot_drowned, why: "a club hero no row of the install's hero table (club/adventure_npcs) names, so no Rally draws it; its adventure's other giver, Flakbeard, gives it", src: "the install"}
+  # Agency outposts of worlds trvd does not serve: their pads are the archive's, their worlds not trvd's.
+  - {prefab: npc/outpost/igneous_adventure, why: "the Igneous Islands' outposts (shrine/floodlava): trvd serves no Igneous Islands", src: "the archive"}
+  - {prefab: npc/outpost/igneous_adventure_startingzone, why: "the Igneous Islands' spawn pad (shrine/floodlava): trvd serves no Igneous Islands", src: "the archive"}
+  - {prefab: npc/outpost/geodevug_boulder_greensunwar, why: "the Geode Topside's outposts (geode/shrine/outpost): trvd serves no Geode Topside", src: "the archive"}
+  - {prefab: npc/outpost/geodevug_pebble_purplesunmage, why: "the Geode Topside's outposts (geode/shrine/outpost): trvd serves no Geode Topside", src: "the archive"}
+  - {prefab: npc/outpost/luminopolis_adventure_startingzone, why: "the Luminopolis spawn pad (shrine/luminopolis/spawn_pad_01), which no recipe's list names: Luminopolis' starting zones list target_outpost_neoncity", src: "the archive; seen in aw: the zones' list"}
   # Targets of worlds or kits trvd does not serve.
-  - {prefab: npc/luxion_lands/adventure_r0, why: "the Trials of Luxion's world (luxion_lands/e_g_start), which trvd does not serve", src: "FACT: the archive"}
-  - {prefab: npc/luxion_lands/adventure_r1, why: "the Trials of Luxion's world (luxion_lands/e_g_start), which trvd does not serve", src: "FACT: the archive"}
-  - {prefab: npc/luxion_lands/adventure_r2, why: "the Trials of Luxion's world (luxion_lands/e_g_start), which trvd does not serve", src: "FACT: the archive"}
-  - {prefab: npc/luxion_lands/adventure_complete, why: "the Trials of Luxion's world (luxion_lands/e_g_start), which trvd does not serve", src: "FACT: the archive"}
+  - {prefab: npc/luxion_lands/adventure_r0, why: "the Trials of Luxion's world (luxion_lands/e_g_start), which trvd does not serve", src: "the archive"}
+  - {prefab: npc/luxion_lands/adventure_r1, why: "the Trials of Luxion's world (luxion_lands/e_g_start), which trvd does not serve", src: "the archive"}
+  - {prefab: npc/luxion_lands/adventure_r2, why: "the Trials of Luxion's world (luxion_lands/e_g_start), which trvd does not serve", src: "the archive"}
+  - {prefab: npc/luxion_lands/adventure_complete, why: "the Trials of Luxion's world (luxion_lands/e_g_start), which trvd does not serve", src: "the archive"}

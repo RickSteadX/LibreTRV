@@ -19,7 +19,6 @@ use crate::stats::STAT_COUNT;
 /// The id the tests' births take.
 const ID: EntityId = EntityId(7);
 
-/// A hit of nothing.
 fn hit() -> DamageParameters {
     DamageParameters {
         hit: DamageInfo::DEFAULT,
@@ -201,7 +200,7 @@ fn sizes(ents: &Entities) -> [usize; 33] {
 }
 
 #[test]
-fn an_entity_holding_every_store_leaves_nothing_behind_after_despawn() {
+fn despawn_clears_every_store() {
     let mut ents = Entities::default();
     let mut every = prefab(&[0xAE, 0x140, 0x142]);
     every.tags = vec!["test_tag".into()];
@@ -211,10 +210,10 @@ fn an_entity_holding_every_store_leaves_nothing_behind_after_despawn() {
         whole: true,
     };
     ability(&mut ents, &every, Some(stats));
-    // No birth gives a blast or a fall beside a projectile, where it stopped and its last pulse
-    // are what `flights` adds, a removal is a 0x220's, and the team, vitals, body, brain, minion,
+    // No birth gives a blast or a fall beside a projectile. Where it stopped and its last pulse
+    // are what `flights` adds. A removal is a 0x220's. The team, vitals, body, brain, minion,
     // parts, session, prop and follow state come from a mob's, a minion's, a player's, a prop's
-    // or an ally's birth, the side mark from a sided fuse's.
+    // or an ally's birth. The side mark comes from a sided fuse's.
     let (seed, view) = mob();
     ents.team.insert(ID, 1);
     ents.vitals.insert(ID, Vitals::full(1.0));
@@ -302,7 +301,7 @@ fn an_entity_holding_every_store_leaves_nothing_behind_after_despawn() {
 }
 
 #[test]
-fn presence_decides_inside_the_birth_what_flies_what_blasts_and_what_an_ally_takes() {
+fn presence_decides_birth_parts() {
     let cases: [(&[u64], bool, bool); 4] = [
         (&[0xAE], true, false),
         (&[0xB2], false, true),

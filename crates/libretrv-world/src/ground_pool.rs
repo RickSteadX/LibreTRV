@@ -1,19 +1,4 @@
 //! Threads that make generated ground ahead of the world threads.
-//!
-//! A column of generated ground takes about a millisecond to make and encode in a release build
-//! (docs/worldgen.md section 8). Made inside the movement update that streamed it, a batch of new
-//! columns held up every other player of the world. With a pool on its terrain
-//! ([`crate::ColumnTerrain::attach_pool`]) the stream sends only the columns already made and has
-//! the pool make the others ([`crate::ColumnTerrain::warm`]); without one, as in tests, a column is
-//! made when it is sent.
-//!
-//! The pool is shared by every world. Its jobs run by need ([`Need`]): those needed now first (a
-//! world's entry), in the order they came; then the worlds' in turn, one job of each world at a
-//! time, each world's nearest first. A job that is no longer wanted when its turn comes drops
-//! itself ([`crate::ColumnTerrain::warm`]). The threads run below the world threads' priority
-//! ([`GROUND_NICE`]), so a busy pool takes no time a world's think needs. A job that panics is
-//! dropped and the thread goes on. The threads end once the pool is dropped and the queue is
-//! empty.
 
 use std::collections::{BTreeMap, VecDeque};
 use std::ops::Bound;
@@ -25,7 +10,7 @@ use tracing::{error, warn};
 
 type Job = Box<dyn FnOnce() + Send>;
 
-/// How much nicer than trvd's other threads the ground threads run (ours): a world thread that
+/// How much nicer than trvd's other threads the ground threads run: a world thread that
 /// wants a core gets it about three times as often as a ground thread.
 pub const GROUND_NICE: i32 = 5;
 
@@ -37,7 +22,6 @@ pub enum Need {
     /// Ahead of the stream of the world `world` (any number that tells the worlds apart), `rank`
     /// its place among that world's jobs, the lowest first.
     Ahead {
-        /// The world.
         world: usize,
         /// Its place.
         rank: u64,
@@ -119,10 +103,6 @@ impl std::fmt::Debug for GroundPool {
 
 impl GroundPool {
     /// A pool of `threads` threads (at least one), named `trvd-ground-<n>`.
-    ///
-    /// # Errors
-    ///
-    /// When a thread cannot be started.
     pub fn new(threads: usize) -> std::io::Result<Arc<Self>> {
         let threads = threads.max(1);
         let shared = Arc::new(Shared {
@@ -233,7 +213,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn jobs_run_by_need_then_by_world_in_turn_and_rank() {
+    fn jobs_sorted_by_need_first() {
         let mut queue = Queue::default();
         let order = Arc::new(Mutex::new(Vec::new()));
         let job = |name: &'static str| -> Job {

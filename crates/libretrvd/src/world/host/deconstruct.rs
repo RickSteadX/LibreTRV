@@ -1,18 +1,10 @@
-//! A player's collect at a Loot Collector: the window's `Deconstruct` names its station by its
-//! entity id, which [`WorldHost::station_at`] resolves as a forge's, kept when it is one of the
-//! [`crafting::DECONSTRUCTORS`] whose interaction requirement (0x1DE) the player meets, as a
+//! A player's collect at a Loot Collector. The window's `Deconstruct` names its station by its
+//! entity id, which [`WorldHost::station_at`] resolves as a forge's. It is kept when it is one of
+//! the [`crafting::DECONSTRUCTORS`] whose interaction requirement (0x1DE) the player meets, as a
 //! craft's station's. libretrv-world checks and collects each item
-//! ([`libretrv_world::Registry::deconstruct`]); the player and the others of its world are told as of
-//! any inventory change, and the player alone of the items that failed (the encode table's
-//! `DeconstructFailed` row). A row's lock is kept the same way ([`WorldHost::set_lock`]), and a
-//! `BuyBack` is done at the station found the same way ([`libretrv_world::Registry::buy_back`]). Each
-//! piece collected gives its player its style, its own look's model, else its prefab's (FACT quest
-//! text "Collect All ... unlock styles"; OBSERVED style grants beside `Deconstruct`; the key
-//! INFERRED), kept as its row
-//! (`super::collections`), which pays its mastery: 10 points for a Helmet's, 1 for any other's
-//! (`super::progress`). A fish collected joins its player's Fish collection (0x1BC field 13) by its
-//! item path, the first of a species paying the Fish source's mastery (FACT the texts "Loot Collect
-//! it to gain resources and add it to your collection", "New Fish Species!").
+//! ([`libretrv_world::Registry::deconstruct`]). The player and the others of its world get what
+//! any inventory change sends. The player alone gets the items that failed (the encode table's
+//! `DeconstructFailed` row).
 
 use std::sync::Arc;
 
@@ -63,11 +55,7 @@ fn collected_records(events: &[Outgoing]) -> impl Iterator<Item = &DeconstructRe
 }
 
 impl WorldHost {
-    /// `session`'s player's `Deconstruct` or `BuyBack` (module docs).
-    ///
-    /// # Errors
-    ///
-    /// [`InventoryError::NotInWorld`].
+    /// `session`'s player's `Deconstruct` or `BuyBack`.
     pub(crate) fn deconstruct(
         &mut self,
         store: &mut Store,
@@ -122,7 +110,7 @@ impl WorldHost {
 
     /// The fish a collect among `events` took, by their item paths (item type Fish, whatever
     /// their version): each joins its player's Fish collection, which pays its mastery the first
-    /// time (module docs).
+    /// time.
     fn fish_collected(&self, events: &[Outgoing]) -> Vec<String> {
         let content = self.registry.content();
         let fish = collected_records(events).filter(|record| {

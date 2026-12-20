@@ -1,15 +1,13 @@
-//! The frontier's flat-floored cave layer (survey-frontier 2.5, 3.3, 6.4): broad chambers whose
+//! The frontier's flat-floored cave layer: broad chambers whose
 //! floor lies at an absolute y (61 to 65), their ceiling some 15 blocks over it, where a region
-//! noise runs over its level. Over a chamber's rim the floor rises and the ceiling drops, so a
-//! chamber ends as a lens; the roof never comes closer than `roof` to the ground over it, which
-//! caps the layer under a low plain. No tunnels: every official frontier gap is this layer.
+//! noise runs over its level.
 
 use serde::Deserialize;
 
 use super::Fractal;
 use crate::worldgen::smoothstep;
 
-/// The salts of its noises (ours).
+/// The salts of its noises.
 const REGION: u64 = 0xF2_0C4E_0001;
 const FLOOR: u64 = 0xF2_0C4E_0002;
 const CEILING: u64 = 0xF2_0C4E_0003;
@@ -20,16 +18,16 @@ const CEILING: u64 = 0xF2_0C4E_0003;
 pub(super) struct Caves {
     /// Chambers open where `region + hill_bias * hill` runs over `level`, fully `rise` over it;
     /// `hill` is how high the ground rises over its plain, 0 to 1 (frontier02's ridges hold most
-    /// of the layer, OBSERVED).
+    /// of the layer in captures).
     region: Fractal,
     level: f64,
     rise: f64,
     #[serde(default)]
     hill_bias: f64,
-    /// The floor's top cell: `y + round(relief * noise)`, raised `round(rim * edge²)` toward the
+    /// The floor's top cell: `y + round(relief * noise)`, raised `round(rim * edge^2)` toward the
     /// rim.
     floor: Level,
-    /// The highest air: `y + round(relief * noise)`, lowered `round(rim * edge²)` toward the rim.
+    /// The highest air: `y + round(relief * noise)`, lowered `round(rim * edge^2)` toward the rim.
     ceiling: Level,
     /// The least ground over the highest air, in blocks.
     roof: i32,

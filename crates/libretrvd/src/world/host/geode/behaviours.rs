@@ -1,9 +1,6 @@
-//! The critters' behaviour frames (G7c; `libretrv_world::geode::behaviours`): a critter's hit that
+//! The critters' behaviour frames (`libretrv_world::geode::behaviours`): a critter's hit that
 //! dealt a player nothing, to that player in one frame: the critter's `OnDamageDealt` of 0, the
-//! push (`AddExternalVelocityLocal`) where its hit's knockback gives one, and `CancelFishing`
-//! (OBSERVED mobs-critters §4, the gleemur's and the cragglepod's frames). The rest of a critter's
-//! frames are the engine's (its states on 0x21A or 0x76, `EffectAdded`, `BulletFired`,
-//! `BlocksChanged`).
+//! push (`AddExternalVelocityLocal`) where its hit's knockback gives one, and `CancelFishing`.
 
 use libretrv_codec::RawMessage;
 use libretrv_world::geode::behaviours::CritterEvent;

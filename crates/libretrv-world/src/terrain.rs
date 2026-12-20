@@ -1,8 +1,4 @@
 //! Terrain generation.
-//!
-//! The terrain shape is ours: no terrain-shaping or biome-placement rule ships with the client
-//! (H13, docs/research/s6-content-census.md §7). Only edits are stored, so a generator must be
-//! deterministic, or stored edits would land on different terrain after a restart.
 
 use crate::block::{Block, BlockCatalog, BlockId};
 use crate::error::WorldError;
@@ -34,10 +30,6 @@ pub trait TerrainGenerator: Send + Sync {
 }
 
 /// Flat ground with an optional square plaza around spawn: the hub's terrain.
-///
-/// The ground fills `surface_y - depth + 1 ..= surface_y` everywhere; the plaza replaces the top
-/// layer within `plaza_radius` blocks (Chebyshev distance) of `centre`. Spawn is on top of the
-/// centre block.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FlatTerrain {
     /// Ground block.
@@ -192,7 +184,7 @@ mod tests {
             terrain.block_at(BlockPos::new(cx, surface + 1, cz)),
             Block::Air
         );
-        // The official hub's spawn (s1-gameplay-messages section 3.4).
+        // The official hub's spawn.
         assert_eq!(terrain.spawn(), Position::new(63.5, 85.0, 64.5));
         terrain.validate(&catalog()).unwrap();
         // The protected centre covers the plaza.

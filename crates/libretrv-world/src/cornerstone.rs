@@ -1,21 +1,4 @@
-//! Cornerstones: a player's own build, standing on a plot.
-//!
-//! A plot is an entity that owns one map column, its lot (FACT, `FUN_14092bfb0`); it stands at the
-//! middle of one edge and faces into the lot (OBSERVED, every plot of the goldens). Inside a plot's
-//! column the client lets only the owner of the cornerstone standing on it build or mine, only in
-//! the band from [`BAND_BELOW`] under the plot's floor to [`BAND_ABOVE`] over it, and only once the
-//! plot is ready ([`crate::guard`]; FACT, `FUN_140754bb0`). The owner's edits are kept with the
-//! cornerstone in the lot's own frame ([`LOT_DIMS`]), turned with the plot's facing (OBSERVED, 217
-//! of 219 cells), with its fixtures (OBSERVED on the goldens' 19 lots with stations), and saved in
-//! the owner's selected slot ([`CornerstoneSettings`]) as a libretrv-store revision. While it stands,
-//! a cell the owner never edited shows [`LOT_DEPTH`] cells of [`LOT_BASE`] under the floor and air
-//! over it (OBSERVED, the goldens' lots).
-//!
-//! A claim raises the build layer by layer, paced by tuning.yaml's `cornerstones` (OBSERVED, every
-//! own claim of the goldens), skipping the cells the client protects, wire bit 30 or the plaza's
-//! kind 23 (INFERRED, the claims' one write rule); the plot turns ready one step later, no sooner
-//! than `ready_after` (INFERRED, 8 short builds and 1 tall one), then its [`LIT_CHUNKS`] chunks are
-//! relit. The voxel blob uses [`crate::voxels`] with [`LOT_DIMS`] as its box.
+//! Cornerstones: a player's build, placed on a plot.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::ops::Range;
@@ -42,14 +25,14 @@ use crate::guard::{BlockPermit, EditTarget, PlotPermit, Protection};
 use crate::objects::{ObjectSpec, ObjectView, check_object};
 use crate::voxels::{self, BlobError, VoxelSet};
 
-/// A lot's edge in blocks: one map column (FACT, `FUN_14092bfb0`).
+/// A lot's edge in blocks: one map column (`FUN_14092bfb0`).
 pub const LOT_EDGE: i32 = COLUMN_EDGE;
 
-/// The owner builds from this many layers under the plot's floor (FACT, `FUN_140754bb0`:
+/// The owner builds from this many layers under the plot's floor (`FUN_140754bb0`:
 /// `floor - 50 <= y`).
 pub const BAND_BELOW: i32 = 50;
 
-/// ... to below this many over it (FACT, the same: `y < floor + 150`).
+/// ... to below this many over it (the same: `y < floor + 150`).
 pub const BAND_ABOVE: i32 = 150;
 
 /// A stored build's box (x, y, z) in the lot's frame: the lot by the band, the floor at y
@@ -60,11 +43,11 @@ pub const LOT_DIMS: [u32; 3] = [
     LOT_EDGE as u32,
 ];
 
-/// The cornerstone slots a player has (FACT: component 0x96 f3 holds four flags,
+/// The cornerstone slots a player has (component 0x96 f3 holds four flags,
 /// `FUN_140756080`).
 pub const SLOTS: usize = 4;
 
-/// The chunks of a lot's column, each relit once its plot is ready (FACT, `FUN_140755390`).
+/// The chunks of a lot's column, each relit once its plot is ready (`FUN_140755390`).
 pub const LIT_CHUNKS: u32 = (COLUMN_HEIGHT / COLUMN_EDGE) as u32;
 
 /// The key of a player's cornerstone settings in its profile's `extra` (trvd's structure).
@@ -162,7 +145,6 @@ pub(crate) struct Content {
     pub(crate) garden: BTreeMap<u32, GardenEntry>,
     /// The slot it saves into, and whether it is damageable.
     pub(crate) settings: CornerstoneSettings,
-    /// The revision it comes from.
     pub(crate) revision: Option<u32>,
     /// Whether it changed since.
     pub(crate) unsaved: bool,
@@ -189,12 +171,12 @@ impl Saving {
     }
 }
 
-/// Where a facing's turn puts a lot's cells back over its column, (x, z) (OBSERVED for 1 and 3,
-/// INFERRED for 2).
+/// Where a facing's turn puts a lot's cells back over its column, (x, z). The value for 2
+/// is a guess.
 const TURN_OFFSET: [[i32; 2]; 4] = [[0, 0], [0, 15], [15, 15], [15, 0]];
 
-/// Where a plot of each facing stands over its lot's column, (x, z) (OBSERVED: 118 plot spawns of
-/// the goldens, one of the hub's at facing 2).
+/// Where a plot of each facing stands over its lot's column, (x, z) (118 plot spawns of
+/// the captures, one of the hub's at facing 2).
 const STAND: [[f32; 2]; 4] = [[8.0, 0.1], [0.1, 8.0], [8.0, 15.9], [15.9, 8.0]];
 
 /// Where a plot stands (trvd: the hub entry's captured plots).
@@ -202,11 +184,11 @@ const STAND: [[f32; 2]; 4] = [[8.0, 0.1], [0.1, 8.0], [8.0, 15.9], [15.9, 8.0]];
 pub struct PlotSpec {
     /// Its lot's column, the minimum x and z: multiples of [`LOT_EDGE`].
     pub origin: [i32; 2],
-    /// The first air layer over the lot's ground, the plot's own y (OBSERVED; `CornerstoneInfo`
-    /// f2, FACT the band's base).
+    /// The first air layer over the lot's ground, the plot's own y (`CornerstoneInfo`
+    /// f2, the band's base).
     pub floor: i32,
     /// Quarter turns, 0 to 3 (`CornerstoneInfo` f3): the plot stands on the lot's z-min edge at
-    /// 0, x-min at 1, z-max at 2 and x-max at 3, facing in (OBSERVED).
+    /// 0, x-min at 1, z-max at 2 and x-max at 3, facing in.
     pub facing: u8,
 }
 
@@ -264,7 +246,7 @@ impl PlotSpec {
     }
 
     /// The quarter turns in the lot's frame of an object turned `rotation` in the world: a turn
-    /// gains the facing, as a station's yaw gains 90° a facing and a rotation is −90° (OBSERVED).
+    /// gains the facing, as a station's yaw gains 90 degrees a facing and a rotation is -90 degrees.
     pub fn local_turn(&self, rotation: u8) -> u8 {
         (rotation + self.facing) % OBJECT_ROTATIONS
     }
@@ -289,7 +271,7 @@ impl PlotSpec {
     }
 }
 
-/// A plot's state (`KCornerstoneState`, FACT).
+/// A plot's state (`KCornerstoneState`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PlotState {
     /// Unclaimed (0).
@@ -307,7 +289,6 @@ pub struct PlotView {
     pub id: EntityId,
     /// Where it stands.
     pub spec: PlotSpec,
-    /// Its state.
     pub state: PlotState,
     /// The owner of the cornerstone standing on it.
     pub owner: Option<AccountId>,
@@ -520,7 +501,7 @@ pub(crate) struct GardenChanges {
 }
 
 /// Whether a cornerstone's cell `shown` differs from the world's cell `world` there, as the client
-/// holds them: in kind or data (ours; the light is left out).
+/// holds them: in kind or data (the light is left out).
 pub(crate) fn differs(world: Option<Cell>, shown: Option<Cell>) -> bool {
     let key = |cell: Option<Cell>| cell.map(|cell| (cell.kind, cell.data));
     key(world) != key(shown)
@@ -529,7 +510,6 @@ pub(crate) fn differs(world: Option<Cell>, shown: Option<Cell>) -> bool {
 /// What trvd and tests can see of a placed cornerstone.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CornerstoneView {
-    /// Owner.
     pub owner: AccountId,
     /// Its band ([`PlotSpec::band`]).
     pub band: Aabb,
@@ -586,7 +566,7 @@ pub(crate) struct PlacedCornerstone {
     /// The objects standing in the lot, by the ids they are shown with.
     fixtures: BTreeMap<ObjectId, Fixture>,
     /// Those of `fixtures` that live only while the lot is out and are never saved nor moved: the
-    /// Delve Gateways, which the lot's next load leaves out (OBSERVED, gap-1-9 §3.2).
+    /// Delve Gateways, which the lot's next load leaves out.
     live: BTreeSet<ObjectId>,
     /// Its planted cells by index in the lot's frame (crate::garden).
     garden: BTreeMap<u32, GardenEntry>,
@@ -604,15 +584,14 @@ pub(crate) struct PlacedCornerstone {
     revision: Option<u32>,
     /// Whether `revision` is this claim's own, which its saves write over.
     own_revision: bool,
-    /// When it was claimed.
     claimed: Instant,
     stage: Stage,
 }
 
 impl PlacedCornerstone {
     /// A cornerstone claimed at `claimed` on a checked plot, holding `content` (its fixtures shown
-    /// with ids drawn from `ids`, its base solid as `ground`) and showing its column's cells at the
-    /// positions `shows` takes, its build to rise with the shown cells that `differs` from the
+    /// with ids drawn from `ids`, its base solid as `ground`). It shows its column's cells at the
+    /// positions `shows` takes. Its build is to rise with the shown cells that `differs` from the
     /// world's.
     pub(crate) fn new(
         permit: PlotPermit,
@@ -744,7 +723,7 @@ impl PlacedCornerstone {
     }
 
     /// Keeps the object `spec`, placed in its band from `item`, as a fixture shown as `entity`, its
-    /// cell air in the build so that it stays clear on any plot (ours). `None` (and nothing
+    /// cell air in the build so that it stays clear on any plot. `None` (and nothing
     /// changes) outside the band.
     pub(crate) fn add_fixture(
         &mut self,
@@ -839,8 +818,7 @@ impl PlacedCornerstone {
 
     /// Waters at `now`, Unix ms, with `source` each garden plant it shows whose cell `meets`
     /// takes and whose upkeep interactive takes `source`, by an amount where `allowed` names it
-    /// ([`garden::gives`], [`garden::Tending::water`]). Returns those watered, each with its state
-    /// when that changed.
+    /// ([`garden::gives`], [`garden::Tending::water`]).
     pub(crate) fn water(
         &mut self,
         meets: impl Fn(BlockPos) -> bool,
@@ -936,7 +914,6 @@ impl PlacedCornerstone {
     /// Makes due at `now`, Unix ms, each sprout of the block kind `kind` whose cell `meets` takes
     /// and that grows into something there ([`garden::fits`]), as if planted its sprout row's time
     /// before (the Insta-Grower): its next sweep grows it.
-    /// Returns how many.
     pub(crate) fn hasten(
         &mut self,
         meets: impl Fn(BlockPos) -> bool,
@@ -1038,9 +1015,6 @@ impl PlacedCornerstone {
     }
 
     /// Takes the fixture `id` away.
-    /// Keeps the fixture `id` out of every save and move from now on ([`PlacedCornerstone`]'s
-    /// `live`); with `keep_item` false its item goes too, so that taking it away gives nothing.
-    /// Whether it stands here.
     pub(crate) fn set_live(&mut self, id: ObjectId, keep_item: bool) -> bool {
         let Some(fixture) = self.fixtures.get_mut(&id) else {
             return false;

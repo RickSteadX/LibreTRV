@@ -1,22 +1,6 @@
-//! The hub's upgrade stations (G9a): a module's upgrade at the Module Forge and a geode
+//! The hub's upgrade stations: a module's upgrade at the Module Forge and a geode
 //! companion's at the Companion Trainer, along the item's tree; trvd's `world/host/upgrades.rs`
 //! answers them and clears the upgrade slot.
-//!
-//! `UpgradeItem (int slot, int container, string node, i64 station)` on 0x372 (OBSERVED
-//! modules-suit §8: `(8, 442, "vacuum_04", 150)`) names a slot of the Discovery bag (442), the
-//! Geode bag (436) or the equipped module bag (469), the node and the station. Checked here: the
-//! item's prefab names a tree (0x370 field 0, [`libretrv_content::tables::UpgradeTrees`]), else
-//! [`Refusal::NotModule`]; the node is the next of its tree ([`UpgradeTree::is_next`]), else
-//! [`Refusal::UpgradeNotNext`]; the bag holds the node's cost, else [`Refusal::UpgradeCost`]. The
-//! cost is taken as a craft's ingredients, the Geode bag's among them (OBSERVED: `delve_basic`
-//! from 0x120, crystal and the rest from 0x368), and the node joins the
-//! item's own 0x370 field 1 ([`ItemData::Upgraded`]). A module (item type Module) is upgraded at a
-//! ModuleUpgrader (kind 6), a companion (GeodeCompanion) at a CompanionForge (kind 5) (FACT, the
-//! stations' 0x124), within a craft's reach; elsewhere nothing is done and nothing counted. Its
-//! level after is how many nodes it holds, as the Loot Collector counts it (FACT `FUN_1405ad700`;
-//! OBSERVED `GrantExperience (50, 28, 4, "")` for `vacuum_04`, its fourth).
-//!
-//! The node's mods go on at the item's next bind (G8a).
 
 use std::sync::Arc;
 
@@ -29,7 +13,7 @@ use crate::inventory::{ContainerKind, Inventory, InventoryUpdate, ItemData, Upgr
 use crate::moves::inventory_events;
 use crate::registry::Registry;
 
-/// data/geode/stations.yaml (module docs; each value's mark is the file's).
+/// data/geode/stations.yaml (each value's mark is the file's).
 #[derive(Debug, Clone, Default, PartialEq, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct StationsData {
@@ -51,14 +35,14 @@ pub struct UpgradeData {
     pub mastery_source: i64,
 }
 
-/// The containers an upgrade names its item in (module docs).
+/// The containers an upgrade names its item in.
 pub const CONTAINERS: [ContainerKind; 3] = [
     ContainerKind::Discovery,
     ContainerKind::Geode,
     ContainerKind::Modules,
 ];
 
-/// One `UpgradeItem` of a module or a companion (module docs).
+/// One `UpgradeItem` of a module or a companion.
 #[derive(Debug, Clone, PartialEq)]
 pub struct UpgradeAsk<'a> {
     /// The slot, of the container's own numbering.
@@ -102,12 +86,7 @@ fn upgraded(def: &ItemDef) -> Option<(Upgraded, i64)> {
     }
 }
 
-/// `UpgradeItem` of `session`'s player (module docs).
-///
-/// # Errors
-///
-/// The [`Refusal`] of the first check that fails; `Ok(None)` when the player is in no world or
-/// the station is none that upgrades the item within reach.
+/// `UpgradeItem` of `session`'s player.
 pub fn upgrade(
     registry: &mut Registry,
     session: SessionId,

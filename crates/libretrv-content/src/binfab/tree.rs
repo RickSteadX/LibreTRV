@@ -1,10 +1,10 @@
 // The wire types follow AallynReed/BetterTroveTools (P4), https://github.com/AallynReed/BetterTroveTools,
 // commit 2f9e1a853dc3392aca22ee8a6c75b05c16f340fb, MIT License, Copyright (c) 2026-Present Aallyn Reed:
 // utils/binfab_reader.py (parse_message). The container and composite grammar is not a port: it is this
-// project's own analysis (docs/research/p4-content-formats.md §4.5). See THIRD_PARTY_NOTICES.md.
+// project's own analysis. See THIRD_PARTY_NOTICES.md.
 
-//! The binfab value tree and the doc §4.5 grammar (this project's analysis of build 103-455, INFERRED;
-//! P4 has no general model of composites, see `P4/utils/binfab_reader.py:14-17`).
+//! The binfab value tree and the grammar, from this project's analysis of build 103-455. P4 has no
+//! general model of composites (see `P4/utils/binfab_reader.py:14-17`).
 //!
 //! ```text
 //! object  = { field }* END                          END = 0x1E
@@ -26,27 +26,25 @@
 //! ```
 //!
 //! Elements take the full value rule for their type (a C element is a nested fixed array, an A
-//! element a class-tagged object); composite elements are written without a token of their own. A
-//! map's integer key lives in its key token. Kinds 5 to 7 and the multi-section rule follow
-//! docs/research/s1-gameplay-messages.md §12.2 (OBSERVED on S1's entities and on 103-455's
-//! binfabs; doc §4.5); a pointer's entity has the framing of [`super::parse_entity`]. An object
-//! written as several END-terminated sections cannot be told from its parent's next fields when it
-//! is the value of a field: the reader keeps the first section as the field and the others as
-//! fields of the parent, which writes back to the same bytes. A kind-4 map's key token and a
-//! later section opening with a plain varint (low nibble 2) are told apart only by the element's
-//! class; the reader takes the key, and the section when the key's entry does not read.
+//! element a class-tagged object). Composite elements are written without a token of their own. A
+//! map's integer key lives in its key token. Kinds 5 to 7 and the multi-section rule follow. A
+//! pointer's entity has the framing of [`super::parse_entity`]. An object written as several
+//! END-terminated sections can't be told from its parent's next fields when it's the value of a
+//! field. The reader keeps the first section as the field and the others as fields of the parent,
+//! which writes back to the same bytes. A kind-4 map's key token and a later section opening with
+//! a plain varint (low nibble 2) are told apart only by the element's class. The reader takes the
+//! key, and the section when the key's entry does not read.
 //!
 //! Every varint must be in its shortest form ([`FailureKind::NonMinimalVarint`]; none occurs in
-//! 103-455's binfabs or in the own entity of the s1b capture, OBSERVED). The tree then holds every
+//! 103-455's binfabs or in the player's entity of the s1b capture). The tree then holds every
 //! choice a writer makes, and [`super::encode_document`] gives a complete document back byte for
 //! byte.
 //!
 //! # Deltas
 //!
 //! A delta, the body of a `WORLD_ENTITY_UPDATE` component or of a form-A spawn's override, leaves
-//! out a container's reset or clear, so that the elements it does not name keep their values (FACT,
-//! the client's readers in docs/research/protocol-map/encoding.md §3.1). [`parse_sections_delta`]
-//! reads these forms besides the ones above:
+//! out a container's reset or clear, so that the elements it does not name keep their values (the
+//! client's readers). [`parse_sections_delta`] reads these forms besides the ones above:
 //!
 //! ```text
 //! vector delta = H [uleb(k<<4)] { uleb((i<<4)|4) element }* 08     i rising, below the count
@@ -54,20 +52,20 @@
 //! keyed delta  = H { op key element-unless-op-3 }* 04 00           kinds 6 and 7; op 1, 2 or 3
 //! ```
 //!
-//! The ops are 1, a fresh entry with the client's defaults and then the element; 2, the element
-//! read into the entry the client holds; 3, remove ([`DeltaEntry`]). A kind-4 key token is the
-//! zigzag of `(k << 3) | op`, so the full form's `(k<<4)|2` is op 1. `H` carries the count after
-//! the change: the client resizes a vector to it (FACT); in a map it is OBSERVED as the count after
-//! the change (the AI state patches), INFERRED in meaning. After the element tag, a token only a
-//! delta starts with (an index token, a key token of op 1 to 3 or the terminator; for kinds 6 and
-//! 7 an op 1 to 4) means a delta, anything else is the `X` of a container written whole, which
-//! reads as in a full body.
+//! The ops ([`DeltaEntry`]): op 1 is a fresh entry with the client's defaults and then the
+//! element. Op 2 is the element read into the entry the client holds. Op 3 is remove. A kind-4
+//! key token is the zigzag of `(k << 3) | op`, so the full form's `(k<<4)|2` is op 1. `H` carries
+//! the count after the change. The client resizes a vector to it. In a map it is seen as the
+//! count after the change (the AI state patches). After the element tag, a token only a delta
+//! starts with means a delta. Such a token is an index token, a key token of op 1 to 3 or the
+//! terminator, or for kinds 6 and 7 an op 1 to 4. Anything else is the `X` of a container written
+//! whole, which reads as in a full body.
 //!
-//! A vector delta may open with the reset token `k<<4` (op 0 at index `k`, 1 <= k <= the count),
-//! which resets the elements from `k` on to their defaults before the elements that follow are
-//! read; the token after it is the index token of `k` or, for `k` the count, the terminator. The
-//! official server's appends to a delve's 0x3AC f0 and f1 take this form (OBSERVED, the delve
-//! captures; plan D0b). A whole vector's `X` is the reset at 0 (FACT, encoding.md section 3.1).
+//! A vector delta may open with the reset token `k<<4` (op 0 at index `k`, 1 <= k <= the count).
+//! It resets the elements from `k` on to their defaults before the elements that follow are
+//! read. The token after it is the index token of `k` or, for `k` the count, the terminator. The
+//! official server's appends to a delve's 0x3AC f0 and f1 take this form (the delve captures). A
+//! whole vector's `X` is the reset at 0.
 
 use std::fmt;
 use std::ops::Range;
@@ -90,8 +88,8 @@ const MAX_RESERVE: usize = 1024;
 /// A parsed value.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Value<'a> {
-    /// Wire type 0: an unsigned varint. Even values are often zigzag-encoded enums or booleans
-    /// (doc §4.4); see [`Value::as_zigzag`].
+    /// Wire type 0: an unsigned varint. Even values are often zigzag-encoded enums or
+    /// booleans; see [`Value::as_zigzag`].
     Varint(u64),
     /// Wire type 2: a zigzag-decoded signed varint.
     Signed(i64),
@@ -109,16 +107,11 @@ pub enum Value<'a> {
         element: Element,
     },
     /// Wire type A: a class id and an object (4 occurrences in 103-455; reading unconfirmed).
-    Tagged {
-        /// The class id.
-        class_id: u64,
-        /// The object.
-        object: Object<'a>,
-    },
+    Tagged { class_id: u64, object: Object<'a> },
     /// Composite kind 2.
     Object(Object<'a>),
-    /// An object element of a vector or map written as several END-terminated sections, in order
-    /// (INFERRED: base-class fields, then derived-class fields). An element of one section is a
+    /// An object element of a vector or map written as several END-terminated sections, in order.
+    /// An element of one section is a
     /// [`Value::Object`]; this form is read and written only as an element.
     Sections(Vec<Object<'a>>),
     /// Composite kind 3.
@@ -139,9 +132,9 @@ pub enum Value<'a> {
         /// The header varint `X` (meaning unknown).
         header_extra: u64,
     },
-    /// Composite kind 5 (INFERRED: the exe's `custom` field type).
+    /// Composite kind 5.
     Pointer(Pointer<'a>),
-    /// Composite kind 6, keyed by integers (INFERRED: the exe's `bigmap`).
+    /// Composite kind 6, keyed by integers.
     IntMap {
         /// Key and value pairs, in file order.
         entries: Vec<(u64, Value<'a>)>,
@@ -150,7 +143,7 @@ pub enum Value<'a> {
         /// The header varints `X X2` (meaning unknown).
         header_extra: [u64; 2],
     },
-    /// Composite kind 7, keyed by strings (INFERRED: the exe's `stringmap`).
+    /// Composite kind 7, keyed by strings.
     StringMap {
         /// Key and value pairs, in file order.
         entries: Vec<(&'a [u8], Value<'a>)>,
@@ -160,10 +153,10 @@ pub enum Value<'a> {
         header_extra: [u64; 2],
     },
     /// Composite kind 3 in delta form: the elements that change, each read into the element the
-    /// client holds (module docs; read by [`parse_sections_delta`] only).
+    /// client holds (read by [`parse_sections_delta`] only).
     VectorDelta {
         /// The count after the change, from the element tag: the client resizes the vector to it,
-        /// so a smaller count truncates (FACT).
+        /// so a smaller count truncates.
         count: u64,
         /// The reset before the elements, `k` of the token `k<<4` (1 <= k <= the count): the
         /// elements from `k` on go back to their defaults before those named are read (module
@@ -174,17 +167,17 @@ pub enum Value<'a> {
         /// The elements' type, from the element tag.
         element: Element,
     },
-    /// Composite kind 4 in delta form, keyed by integers in the key tokens (module docs).
+    /// Composite kind 4 in delta form, keyed by integers in the key tokens.
     MapDelta {
-        /// The element tag's count (OBSERVED: the count after the change; INFERRED meaning).
+        /// The element tag's count (probably the count after the change).
         count: u64,
         /// Key and change, in file order.
         entries: Vec<(u64, DeltaEntry<'a>)>,
         /// The values' type, from the element tag.
         element: Element,
     },
-    /// Composite kind 6 in delta form: op bytes and keys, no header varints (OBSERVED in 0x102's
-    /// effect updates, docs/research/s7-net-events.md §3.3; module docs).
+    /// Composite kind 6 in delta form: op bytes and keys, no header varints (seen in 0x102's
+    /// effect updates).
     IntMapDelta {
         /// The element tag's count.
         count: u64,
@@ -193,7 +186,7 @@ pub enum Value<'a> {
         /// The values' type, from the element tag.
         element: Element,
     },
-    /// Composite kind 7 in delta form, keyed by strings (module docs).
+    /// Composite kind 7 in delta form, keyed by strings.
     StringMapDelta {
         /// The element tag's count.
         count: u64,
@@ -204,8 +197,7 @@ pub enum Value<'a> {
     },
 }
 
-/// What a map delta does to one entry: the op of its token (FACT,
-/// docs/research/protocol-map/encoding.md §3.1).
+/// What a map delta does to one entry: the op of its token.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DeltaEntry<'a> {
     /// Op 1: a fresh entry with the client's defaults, then this value read into it.
@@ -350,8 +342,8 @@ impl<'a> Value<'a> {
     }
 }
 
-/// The type of a fixed array's, vector's or map's elements, from its element tag `H`; also the
-/// type a field token names ([`Value::element`]).
+/// The element type of a fixed array, vector or map, from its element tag `H`. Also the type a
+/// field token names ([`Value::element`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Element {
     /// A bare value of this wire type (0, 2, 4, 6, 8, A or C).
@@ -381,8 +373,8 @@ impl Element {
     }
 }
 
-/// The payload of a kind-5 composite: an embedded entity, or none (OBSERVED on the own entity of
-/// S1, docs/research/s1-gameplay-messages.md §12.2; every one in 103-455's binfabs is null).
+/// The payload of a kind-5 composite: an embedded entity, or none. The player's own entity carries
+/// one; every one in 103-455's binfabs is null.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Pointer<'a> {
     /// The payload `00`: no entity, as in an empty inventory slot.
@@ -391,7 +383,7 @@ pub enum Pointer<'a> {
     /// rest: an item in a slot, an ability in an ability slot.
     Entity(Entity<&'a [u8]>),
     /// Any other payload, kept as it is. Mob spawn deltas write `00`, a prefab path, an id and
-    /// component overrides here (docs/research/s7-spawn-and-chat.md §3.2); no full body seen does.
+    /// component overrides here; no full body seen does.
     Other(&'a [u8]),
 }
 
@@ -422,7 +414,6 @@ impl<'a> Pointer<'a> {
         }
     }
 
-    /// Whether the pointer is null.
     pub fn is_null(&self) -> bool {
         matches!(self, Self::Null)
     }
@@ -433,14 +424,12 @@ impl<'a> Pointer<'a> {
 pub struct Field<'a> {
     /// Field number.
     pub number: u64,
-    /// Value.
     pub value: Value<'a>,
 }
 
 /// One END-terminated object section: its fields in file order.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Object<'a> {
-    /// The fields.
     pub fields: Vec<Field<'a>>,
 }
 
@@ -484,7 +473,7 @@ impl Failure {
     }
 }
 
-/// The kinds of [`Failure`]. The first four are the categories doc §4.5 counts.
+/// The kinds of [`Failure`]. The first four are the categories counts.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
 pub enum FailureKind {
     /// A composite of a kind the grammar does not know: 0, or 1 other than as END.
@@ -576,33 +565,21 @@ pub fn parse_sections_in(data: &[u8], range: Range<usize>) -> Document<'_> {
 
 /// Parses all of `data` as the END-terminated sections of a delta: a container that leaves out
 /// its reset or clear reads as [`Value::VectorDelta`], [`Value::MapDelta`], [`Value::IntMapDelta`]
-/// or [`Value::StringMapDelta`], one written whole as [`parse_sections`] reads it (module docs).
+/// or [`Value::StringMapDelta`], one written whole as [`parse_sections`] reads it.
 pub fn parse_sections_delta(data: &[u8]) -> Document<'_> {
     parse_range(data, 0..data.len(), true, false)
 }
 
 /// Parses all of `data` as [`parse_sections`] does, as a table whose vectors each hold elements
-/// of one class: an object element reads at least as many sections as the one before it. A later
-/// section that opens with a string field 0 (`08`, the terminator's byte) then reads as a section
-/// where the general grammar takes it for the vector's end (OBSERVED, 103-457: the last row of
-/// `prefabs/blocks/gardening` and of `plants`, whose second section opens with a model name).
-/// Only the terminator is read so, and only when the section it opens reads to its END: an
-/// element whose next index token follows is complete whatever its count, since a nested
-/// polymorphic value's own sections change how many the tree reader leaves to the element
-/// (OBSERVED, 103-457: `prefabs/meta/activities/npc_adventures` alternates 3 and 2).
+/// of one class: an object element reads at least as many sections as the one before it.
 pub fn parse_table(data: &[u8]) -> Document<'_> {
     parse_range(data, 0..data.len(), false, true)
 }
 
-/// Parses all of `data` as [`parse_table`] does, but reads each polymorphic value whole: in an
+/// Parses all of `data` as [`parse_table`] does, but reads each polymorphic value whole. In an
 /// object that opens with a string field 0 (its class's name), the object field 1 holds that
-/// object's sections, one per class of its chain from the base down, read until the container's
-/// END ([`Value::Sections`] for more than one). The sections are counted by where the container
-/// closes, which holds while no section after the first is empty: so in every activity definition
-/// of the install, each type's count its class's (FACT 103-457: each status class's visitor writes
-/// its fields and END after its parent's, from the base's `FUN_1407081c0`; libretrvd's
-/// `protocol::objectives` install test checks every definition). The general reader keeps a
-/// field's first section only and gives the others to the object that holds it (module docs).
+/// object's sections. There is one section per class of its chain from the base down, read
+/// until the container's END ([`Value::Sections`] for more than one).
 pub fn parse_polymorphic_table(data: &[u8]) -> Document<'_> {
     let mut parser = Parser::new(data, 0..data.len(), false, true);
     parser.polymorphic = true;
@@ -665,7 +642,6 @@ fn is_keyed_op(token: u64) -> bool {
 /// element or ends the composite.
 #[derive(Debug, Clone, Copy)]
 enum Next {
-    /// This token.
     Token(u64),
     /// A kind-4 map key token (low nibble 2).
     Key,
@@ -916,10 +892,7 @@ impl<'a> Parser<'a> {
         }
     }
 
-    /// Whether an object element ends at the next token, `next`. A further section that opens with
-    /// an empty string f0, `08 00`, only looks like the terminator 0x08: a field 0 cannot follow the
-    /// vector in the object that holds it, whose fields rise (OBSERVED, 103-457: 35 0x140 bodies
-    /// with an inline 0x108, `aoeeffectspawner`, parse to the end by this, and no other changes).
+    /// Whether an object element ends at the next token, `next`.
     fn element_ends(&self, next: Next) -> bool {
         let rest = self.data.get(self.pos..self.end).unwrap_or_default();
         self.at(next)
@@ -1053,7 +1026,7 @@ impl<'a> Parser<'a> {
         })
     }
 
-    /// In a delta, the `k` of a vector delta's reset token `k<<4` next (module docs): 1 <= k <=
+    /// In a delta, the `k` of a vector delta's reset token `k<<4` next: 1 <= k <=
     /// `count`, followed by the index token of `k` or, for `k` the count, the terminator.
     fn reset_follows(&self, count: u64) -> Option<u64> {
         if !self.delta {
@@ -1155,11 +1128,8 @@ impl<'a> Parser<'a> {
     }
 
     /// After the key token at `at` of a kind-4 map, whose entry did not read: whether that token
-    /// opened one more section of the last entry's object, a field whose token's low nibble is a
-    /// key's (2: a uint written plain, as the official server writes one). Only the element's
-    /// class tells the two apart (FACT: the client reads an element by its class's sections), so
-    /// the sections are taken, up to the next `next`, when the entry fails and they read: the
-    /// reader is then past them, else as it was.
+    /// opened one more section of the last entry's object. That is a field whose token's low
+    /// nibble is a key's (2: a uint written plain, as the official server writes one).
     fn later_section(&mut self, at: usize, last: Option<&mut Value<'a>>, next: Next) -> bool {
         let Some(last @ (Value::Object(_) | Value::Sections(_))) = last else {
             return false;
@@ -1560,9 +1530,9 @@ mod tests {
             other => panic!("expected a map, got {other:?}"),
         }
 
-        // The same map whole and as a delta, the first entry's second section opening with a
-        // plain varint f0 (token 0x02, a key token's nibble) of 5: the key's entry does not read,
-        // so the section is the first entry's.
+        // The same map whole and as a delta. The first entry's second section opens with a plain
+        // varint f0 (token 0x02, a key token's nibble) of 5. The key's entry does not read, so
+        // the section is the first entry's.
         let entries = [
             0x12, 0x00, 0x01, 0x1E, 0x02, 0x05, 0x1E, 0x22, 0x00, 0x02, 0x1E, 0x08, 0x1E,
         ];

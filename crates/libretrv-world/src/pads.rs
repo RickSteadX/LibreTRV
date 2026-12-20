@@ -1,10 +1,4 @@
-//! The ground of a world made for one run: its rooms on pads, and air
-//! everywhere else. Room `i`'s root plug stands on pad `i`, in a row along x; a pad is a dungeon's
-//! box ([`Bounds::of`], FACT) rounded up to whole map columns, so no two rooms share a column, its
-//! plug as high above `y` 0 as the box reaches below it, so the whole box lies in the world's
-//! cells. A room's cells are its placed dungeon's ([`PlacedDungeon::cells`]), and the world places
-//! its objects ([`PlacedDungeon::objects`]). The pads are ours. A Shadow Tower run's rooms come
-//! with how each runs ([`RoomRun`]), and its lobby with its stations ([`Station`]).
+//! The ground of a world made for one run: its rooms on pads, and air everywhere else.
 
 use std::fmt;
 use std::sync::Arc;
@@ -33,17 +27,17 @@ pub const PAD: i32 = {
 /// How a Shadow Tower run's room runs ([`crate::dungeon_runs`]).
 #[derive(Debug, Clone, PartialEq)]
 pub struct RoomRun {
-    /// Where its players arrive and come back, and the previous room's next portal leads:
-    /// its kit's [`TowerArrival`], else beside the teleporter end (tag 7, INFERRED the
-    /// purple portals) of a quiet part, with no tag 1, 3 or 4, or of the part with its exit
-    /// spot or next portal, the nearest the developers' spawn point if several (WIKI LDC, DC101;
-    /// OBSERVED: 22 of the 24 kits have one), else its exit.
+    /// Where its players arrive and come back, and the previous room's next portal leads. That's
+    /// its kit's [`TowerArrival`], else beside the teleporter end (tag 7, probably the purple
+    /// portals) of a part. The part is a quiet one, with no tag 1, 3 or 4, or the one with its
+    /// exit spot or next portal. If several, the nearest the developers' spawn point is taken
+    /// (wiki LDC, DC101; 22 of the 24 kits have one). Else its exit.
     pub arrival: [f32; 3],
     /// Where its completion portals lead, and its chest stands without a boss spot: its exit spot
     /// (tag 11), else beside its next portal, else its arrival.
     pub exit: [f32; 3],
-    /// Its completion spots (tag 8) in quiet parts, whose portals lead to its arrival (ours: "to
-    /// the start of this dungeon", FACT, their text).
+    /// Its completion spots (tag 8) in quiet parts, whose portals lead to its arrival ("to
+    /// the start of this dungeon", their text).
     pub quiet: Vec<[i32; 3]>,
     /// The prefabs of the mobs its enemy spots take, in turn.
     pub mobs: Vec<String>,
@@ -53,7 +47,7 @@ pub struct RoomRun {
     pub level: u8,
     /// Its next portal as it stands, closed, and the prefab it opens to at the room's clear.
     pub next: Option<(ObjectSpec, String)>,
-    /// Its teleporters, and the portals its clear stands ([`RoomRun::completions`]), with ours
+    /// Its teleporters, and the portals its clear stands ([`RoomRun::completions`]), plus trvd's
     /// where they leave it uncompletable ([`room_portals`]).
     pub portals: PortalPlan,
 }
@@ -66,9 +60,9 @@ impl RoomRun {
         boss_of(room).map_or(self.exit, |at| self.skulls.rewards_at(at))
     }
 
-    /// The completion portals the clear of `room`, its room, stands ([`Prop::Completion`]): on
-    /// each completion spot (tag 8), leading to its exit, in a quiet part to its arrival; with
-    /// none, one 3 blocks along x from its chest, to its exit (ours).
+    /// The completion portals the clear of `room`, its room, stands ([`Prop::Completion`]).
+    /// One stands on each completion spot (tag 8), leading to its exit, in a quiet part to its
+    /// arrival. With none, one stands 3 blocks along x from its chest, to its exit.
     #[must_use]
     pub fn completions(&self, room: &PlacedDungeon) -> Vec<Portal> {
         let spots = room.spots().into_iter();
@@ -97,21 +91,11 @@ impl RoomRun {
 }
 
 /// The portals of `room`, whose cells are `cells`, for its run `run`, its gates of `data`'s
-/// traps: its teleporters (tag 7, FACT, [`PortalPlan::official`]) and the portals its clear
-/// stands ([`RoomRun::completions`]: tag 8, FACT, else ours), with ours where a walk from its
-/// arrival ([`DungeonReach::walk_room`], its totems' bodies standing) finds it cannot be
-/// completed, the owner's rule that players are never locked out of a room (ours, as
-/// [`PortalPlan::of`]'s for an adventure dungeon; the exe adds none, FACT):
-/// - each quest spot (tag 3), then the boss spot (tag 4), that the walk does not meet: a
-///   teleporter pair, one where the walk goes nearest the arrival, one nearest the spot where a
-///   walk from it meets the spot, leading to each other, beside the official ring;
-/// - when no portal of its clear stands where the walk goes after it: one nearest its chest,
-///   leading to its exit;
-/// - when its next portal is not where the walk goes after its clear: one nearest its chest,
-///   leading beside the next portal.
-///
-/// Each stands on a cell's centre with air at feet and head over a floor, nearest the place it
-/// serves, a climb costing more than a walk ([`DungeonReach::stands_near`]).
+/// traps. They are its teleporters (tag 7, [`PortalPlan::official`]) and the portals its
+/// clear stands ([`RoomRun::completions`]: tag 8, else trvd's). trvd adds its own where a
+/// walk from its arrival ([`DungeonReach::walk_room`], its totems' bodies standing) finds
+/// it cannot be completed. That way players are never locked out of a room (as
+/// [`PortalPlan::of`]'s for an adventure dungeon; the exe adds none).
 #[must_use]
 pub fn room_portals(
     room: &PlacedDungeon,
@@ -264,11 +248,10 @@ impl RoomCheck {
 }
 
 /// A lobby's station: a switchable portal's cell, standing with its
-/// record under an object of its closed prefab, and the prefab of its open form (FACT, the exe's
+/// record under an object of its closed prefab, and the prefab of its open form (the exe's
 /// block 77: the client opens its tower window there).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Station {
-    /// Its cell.
     pub cell: BlockPos,
     /// The open prefab: the one its kit places there, its open form.
     pub open: String,
@@ -301,11 +284,6 @@ impl fmt::Debug for Pads {
 
 impl Pads {
     /// `rooms`, each a kit's layout, on pads 0, 1 and on, their cells read from `source`.
-    ///
-    /// # Errors
-    ///
-    /// [`WorldError::InvalidContent`] for no room, too many, or a piece whose cells cannot be
-    /// read.
     pub fn new(
         rooms: impl IntoIterator<Item = (Arc<Kit>, Layout)>,
         source: &dyn PieceSource,
@@ -338,14 +316,9 @@ impl Pads {
     }
 
     /// The POI `kit`, a one-piece kit unturned ([`libretrv_content::dungeon::load_poi`]), stamped
-    /// with its root at `origin`, as a minigame's map stands: on pad 0, its cells as
-    /// [`PlacedDungeon::poi_cells`] writes them with their records as `record` gives them, and its
-    /// objects; its players appear at `arrival`.
-    ///
-    /// # Errors
-    ///
-    /// [`WorldError::InvalidContent`] for a kit of more than one piece, a map that leaves pad 0 or
-    /// the column's height, or a piece whose cells cannot be read.
+    /// with its root at `origin`, as a minigame's map stands. On pad 0 go its cells as
+    /// [`PlacedDungeon::poi_cells`] writes them, with their records as `record` gives them, and
+    /// its objects. Its players appear at `arrival`.
     pub fn poi(
         kit: Arc<Kit>,
         origin: [i32; 3],
@@ -405,13 +378,9 @@ impl Pads {
     }
 
     /// These rooms with the switchable portals of room `from` and those after it standing as cells
-    /// with their records, each under an object of its closed prefab ([`Station`]), as a lobby's
-    /// and a run's Pinnacle's; the other rooms and adventure worlds' dungeons leave
-    /// them out.
-    ///
-    /// # Errors
-    ///
-    /// [`WorldError::InvalidContent`] when a piece's cells cannot be read.
+    /// with their records. Each stands under an object of its closed prefab ([`Station`]), as a
+    /// lobby's and a run's Pinnacle's. The other rooms and adventure worlds' dungeons leave them
+    /// out.
     pub fn with_stations(
         mut self,
         source: &dyn PieceSource,
@@ -485,8 +454,8 @@ impl Pads {
     }
 
     /// The factor on the damage of a member of a run at a difficulty ([`Pads::at_difficulty`])
-    /// whose class `sharing` of its players have, themselves among them (WIKI ST): 1 plus
-    /// its difficulty's percent, 1 past the data's list and outside such a run.
+    /// whose class `sharing` of its players have, themselves among them (wiki ST). It is 1
+    /// plus its difficulty's percent, and 1 past the data's list and outside such a run.
     #[must_use]
     pub fn class_bonus(&self, sharing: usize) -> f32 {
         let at = sharing.checked_sub(1);
@@ -510,10 +479,9 @@ impl Pads {
     }
 
     /// These rooms as a Shadow Tower run's of `tower`'s data ([`RoomRun`]), at zone level
-    /// `level`: room `i` of the kind `kinds[i]`, a dungeon's enemy spots taking its floor type's
-    /// mobs in turn, each as many times as its count, with its Cursed Skulls; its objects of a
-    /// prefab the data leaves out go, and its first open next portal stands as the closed one.
-    /// `marks`, then the data's, name kits' arrivals.
+    /// `level`. Room `i` is of the kind `kinds[i]`. A dungeon's enemy spots take its floor
+    /// type's mobs in turn, each as many times as its count, with its Cursed Skulls. Its objects
+    /// of a prefab the data leaves out go, and its first open next portal is the closed one.
     #[must_use]
     pub fn with_runs(
         mut self,
@@ -572,12 +540,12 @@ impl Pads {
     }
 
     /// What the players of room `room`, a run's, meet on their way through it with its portals
-    /// ([`RoomRun::portals`]), its gates of `data`'s traps (ours): where they arrive is a place to
-    /// stand; a walk from there ([`DungeonReach::walk_room`], its totems' bodies standing) reaches
-    /// each of its totems in turn, its boss spot's last; each of its teleporters lands in no block;
-    /// its next portal stands, in reach after its clear and leading to the next room, but in a
-    /// Pinnacle; its clear's portals stand and lead in no block, one in reach; and its chest, a
-    /// floor's last room's vault, is in reach. `None` for a room with no run.
+    /// ([`RoomRun::portals`]), its gates of `data`'s traps. Where they arrive is a place to stand.
+    /// A walk from there ([`DungeonReach::walk_room`], its totems' bodies standing) reaches each of
+    /// its totems in turn, its boss spot's last. Each of its teleporters lands in no block. Its
+    /// next portal stands, in reach after its clear and leading to the next room, but in a
+    /// Pinnacle. Its clear's portals stand and lead in no block, one in reach. Its chest, a floor's
+    /// last room's vault, is in reach. `None` for a room with no run.
     #[must_use]
     pub fn check(&self, room: usize, data: &crate::data::Data) -> Option<RoomCheck> {
         let (run, dungeon, cells) = (self.runs.get(room)?, &self.rooms[room], &self.cells[room]);
@@ -733,10 +701,9 @@ impl Pads {
     }
 
     /// The arrival a player at `at` in a run's room marks ([`TowerArrival`]), its pieces' cells
-    /// read from `source`: the cell of its feet in the part whose block it stands on, one or two
-    /// under them (the last part with a cell there, whose cell [`PlacedDungeon::cells`] keeps),
-    /// else in the last part whose box holds it. `Err` names that part's piece when the room places
-    /// it more than once, since a mark takes its first ([`Pads::with_runs`]).
+    /// read from `source`. It is the cell of its feet in the part whose block it stands on, one
+    /// or two under them. That part is the last part with a cell there, whose cell
+    /// [`PlacedDungeon::cells`] keeps. Else it is in the last part whose box holds it.
     #[must_use]
     pub fn mark(
         &self,
@@ -793,10 +760,6 @@ impl Pads {
     /// The map column at `origin`, its chunks' fixed parts from `template`, with the block entities
     /// its room's cells carry (its traps, decorations and plants; a column lies on one pad, since
     /// a pad is whole columns).
-    ///
-    /// # Errors
-    ///
-    /// [`WorldError::InvalidContent`] as [`ColumnData::generated`] gives it.
     pub fn column(
         &self,
         origin: [i32; 2],
@@ -860,10 +823,10 @@ fn marked(room: &PlacedDungeon, mark: &TowerArrival) -> Option<[f32; 3]> {
     Some(stand([0, 1, 2].map(|i| at[i] + room.origin[i])))
 }
 
-/// Where a player stands beside the cell `at` of a room of `cells`: the first cell beside it in x
-/// and z, else on a diagonal, with a block one or two under it (OBSERVED: two kits' teleporter
-/// ends stand that high), air at its feet and head and none of `objects` (ours: an object's
-/// collision is unknown); `None` when none does.
+/// Where a player stands beside the cell `at` of a room of `cells`. It is the first cell beside
+/// it in x and z, else on a diagonal, with a block one or two under it (two kits' teleporter ends
+/// stand that high). It has air at its feet and head and none of `objects` (an object's collision
+/// is unknown). `None` when none does.
 fn beside(cells: &DungeonCells, objects: &[ObjectSpec], at: [i32; 3]) -> Option<[f32; 3]> {
     let [x, y, z] = at;
     let solid = |x, y, z| matches!(cells.at(x, y, z), Some(Some(cell)) if cell.is_solid());

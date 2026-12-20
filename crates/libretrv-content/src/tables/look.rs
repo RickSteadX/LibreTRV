@@ -1,39 +1,5 @@
 //! What a class looks like: its skeleton, animation set, starter items and skin per level from the
 //! class prefab, and the parts of each skin from `prefabs/skins/<skin>.binfab`.
-//!
-//! OBSERVED in the 103-457 install (docs/research/protocol-map/content-files.md section 2): a class
-//! prefab's root has the starter items in field 2 (`equipment/starterweapon_knight.prefab`), the
-//! skeleton in field 4 (`biped_medium.skeleton.gr2`), the animation set in field 5 (`biped_medium.gsf`)
-//! and in field 7 a map keyed by level, 1 to 30, whose entries name a skin in their field 4 at the
-//! levels where the look changes (`knight_lvl1` at 1, `knight_lvl2` at 10, ...) and `""` elsewhere.
-//!
-//! A skin file's root has in field 2 one object per rig: field 0 the skeleton and field 1 the parts,
-//! each a `PartAttachment` (field 0 the part's model, 1 the attach point, 2 a string, 3 the scale, 5
-//! a bool, 6 an object of three ints), the layout the player's model rig 0x50 carries (FACT,
-//! components.md; the rig adds the owner-only field 4). The first is the player's; the others
-//! dress the creatures the class's abilities spawn, whose prefabs hang no parts of their own on
-//! those skeletons (OBSERVED: `chloromancer_flower_gatling.skeleton.gr2` in 38 chloromancer skins
-//! and an empty 0x50 field 1 in its plant's prefab). FACT from the class switch (entities.md
-//! section 7): the authority writes the class definition's skeleton into 0x50 and its animation set
-//! into 0x52.
-//!
-//! A skin is also a costume (FACT, the install): its root's field 0 is
-//! its class, field 1 is 1 for the class's own level skins and 0 for the costumes, field 5 its name
-//! key, and its object's field 3 the effect mappings (`SpecialEffectMappings`: particles and sounds
-//! the class's ability effects are drawn with). The secondary skins of `prefabs/skins/secondary`
-//! add effect mappings to the abilities of a group (`basic_bomb`, ...): their root's field 0 is the
-//! mappings, field 3 the name key, field 5 the group. A class prefab's field 14 holds the class's
-//! own mappings.
-//!
-//! The head catalogue, [`HEADS_PATH`] (FACT, the 103-475 install): its 0xE0 field 0 lists the
-//! barbershop's races, each `{0: name key, 1: [{0: kind, 2: colours, 3: [{0: name key, 1:
-//! model}]}], 2: the classes that may pick it, 3: the class it belongs to, -1 none}`, kind 0 the
-//! head, 1 the eyes and 2 the hair. Two races belong to a class: `$CustomHead_Race_Lunar_Lancer` to
-//! the Lunar Lancer (11), whom no other race lists, and `$CustomHead_Race_Headless` to the
-//! Revenant (12). The first piece of each kind of those races is the head the authority gives the
-//! class the first time it is active (FACT 103-475 `0x140697b60`, called at the class change on
-//! role 0 alone: 11 gets `C_P_head_lunarLancer_01`, `C_P_hair_male_02`, `C_P_eyes_lunarLancer`, 12
-//! `empty`, `C_P_hair_bald`, `empty`): [`class_heads`].
 
 use std::collections::BTreeMap;
 
@@ -42,7 +8,7 @@ use crate::binfab::{self, Object, Value};
 /// Directory of the skin prefabs.
 pub const SKIN_DIR: &str = "prefabs/skins";
 
-/// A class prefab's look (module docs).
+/// A class prefab's look.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ClassLook {
     /// Field 4: the skeleton file.
@@ -53,10 +19,10 @@ pub struct ClassLook {
     pub starter_items: Vec<String>,
     /// Field 7: per level, the skin it changes to (levels that name one only).
     pub skins: BTreeMap<u64, String>,
-    /// Field 7: per level, the abilities it unlocks (each entry's field 1; OBSERVED in all 18
-    /// classes, docs/research/protocol-map/player-build.md section 2.6).
+    /// Field 7: per level, the abilities it unlocks (each entry's field 1; seen in all 18
+    /// classes).
     pub abilities: BTreeMap<u64, Vec<String>>,
-    /// Field 7: per level, the abilities it takes away (each entry's field 0; FACT: the Dino
+    /// Field 7: per level, the abilities it takes away (each entry's field 0; the Dino
     /// Tamer's level 3 alone, its stand-in passive).
     pub removed: BTreeMap<u64, Vec<String>>,
 }
@@ -143,19 +109,17 @@ pub fn class_look(data: &[u8]) -> Option<ClassLook> {
     })
 }
 
-/// Directory of the secondary skins.
 pub const SECONDARY_SKIN_DIR: &str = "prefabs/skins/secondary";
 
-/// A skin (module docs).
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Skin {
     /// The skeleton the parts hang on.
     pub skeleton: String,
     /// The parts, in file order.
     pub parts: Vec<SkinPart>,
-    /// Field 2 of the skin's object: the head's scale against the class's (0.5 to 0.59 in the
-    /// level skins seen). INFERRED to be what the official server puts in component 0x178 field 2,
-    /// which scales the head (FACT, `FUN_14026fb00`, `FUN_14073ea00`).
+    /// Field 2 of the skin object: the head scale relative to the class's (0.5 to 0.59 in the
+    /// level skins). It's probably what the official server puts in component 0x178 field 2, which
+    /// scales the head (`FUN_14026fb00`, `FUN_14073ea00`).
     pub head_scale: Option<f32>,
     /// The root's field 0: the class (its wire number) the skin is of.
     pub class: Option<i64>,
@@ -166,7 +130,7 @@ pub struct Skin {
     /// Field 3 of the skin's object: its effect mappings.
     pub effects: EffectMappings,
     /// The rigs of the root's field 2 after the first: each creature skeleton the skin dresses
-    /// and its parts, in file order (module docs).
+    /// and its parts, in file order.
     pub creatures: Vec<SkinBody>,
 }
 
@@ -192,14 +156,14 @@ pub struct SkinBody {
     pub skeleton: String,
     /// Field 1, in file order.
     pub parts: Vec<SkinPart>,
-    /// Field 2: the scale its parts at [`HEAD_POINTS`] are drawn at (FACT `FUN_14073e820`).
+    /// Field 2: the scale its parts at [`HEAD_POINTS`] are drawn at (`FUN_14073e820`).
     pub head_scale: Option<f32>,
     /// Field 3.
     pub effects: EffectMappings,
 }
 
 /// The attach points of a body's head: a part at one is drawn at the body's head scale, not its
-/// own (FACT `FUN_14073ea40`, `FUN_14073e820`).
+/// own (`FUN_14073ea40`, `FUN_14073e820`).
 pub const HEAD_POINTS: [&str; 4] = ["AP_head", "AP_hair", "AP_hat", "AP_face"];
 
 /// The effect mappings of a skin, a secondary skin or a class (`SpecialEffectMappings`, module
@@ -244,7 +208,6 @@ pub struct SoundMapping {
     pub rtpcs: Vec<(String, f32)>,
 }
 
-/// A secondary skin (module docs).
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct SecondarySkin {
     /// Field 0: its effect mappings.
@@ -302,7 +265,7 @@ fn effect_mappings(object: &Object<'_>) -> EffectMappings {
     EffectMappings { particles, sounds }
 }
 
-/// A class prefab's own effect mappings, its root's field 14 (module docs); none when it has
+/// A class prefab's own effect mappings, its root's field 14; none when it has
 /// none.
 #[must_use]
 pub fn class_effects(data: &[u8]) -> EffectMappings {
@@ -333,10 +296,6 @@ pub type Skins = (BTreeMap<String, Skin>, BTreeMap<String, SecondarySkin>);
 
 /// Every skin prefab directly in [`SKIN_DIR`] that reads, by its file stem (the name 0x1AC and the
 /// collections hold), and every secondary skin of [`SECONDARY_SKIN_DIR`], by its stem.
-///
-/// # Errors
-///
-/// [`crate::Error`] when an archive entry cannot be read.
 pub fn load_skins(install: &crate::Install) -> Result<Skins, crate::Error> {
     let mut skins = BTreeMap::new();
     let mut secondary = BTreeMap::new();
@@ -480,12 +439,10 @@ fn skin_part(part: &Object<'_>) -> Option<SkinPart> {
     })
 }
 
-/// The head catalogue (module docs).
 pub const HEADS_PATH: &str = "prefabs/custom_heads_service.binfab";
-/// Its component, the races.
 const HEAD_RACES: u64 = 0xe0;
 
-/// A class's own head: the first piece of each kind of the race that belongs to it (module docs).
+/// A class's own head: the first piece of each kind of the race that belongs to it.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ClassHead {
     /// The race's name key.
@@ -499,7 +456,7 @@ pub struct ClassHead {
 }
 
 /// The heads of the classes a race of the catalogue `data` belongs to, by class (the client's
-/// class enum), each from its first such race (module docs).
+/// class enum), each from its first such race.
 #[must_use]
 pub fn class_heads(data: &[u8]) -> BTreeMap<i64, ClassHead> {
     let binfab::Binfab::Entity { components, .. } = binfab::parse(data) else {
@@ -560,7 +517,7 @@ mod tests {
     }
 
     #[test]
-    fn a_class_look_names_its_skin_per_level() {
+    fn class_look_skin_per_level() {
         let level = |skin: &'static str| {
             Value::Object(object(vec![field(4, Value::Bytes(skin.as_bytes()))]))
         };
@@ -740,7 +697,7 @@ mod tests {
     }
 
     #[test]
-    fn a_secondary_skin_and_a_class_carry_their_mappings() {
+    fn secondary_skin_carries_mappings() {
         let file = encode_sections(&[object(vec![
             field(0, mappings("$VFX_ZQ_BOMB")),
             field(3, Value::Bytes(b"@Zq Bomb")),

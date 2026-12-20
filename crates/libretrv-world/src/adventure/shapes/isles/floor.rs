@@ -1,15 +1,13 @@
-//! The isles' sea floor (survey-pirate 2.2 to 2.4, 4.1): two flat floors, a deep one about y 19
-//! and a shelf about y 42 to 45, split by a smooth blob mask and joined by steep ease-out walls
-//! with a gentle apron at their foot. Each floor's few blocks of texture are a one-octave noise
-//! cut at its own quantiles, so the floor levels' shares are the capture's whatever the noise's
-//! form.
+//! The isles' sea floor: two flat floors, a deep one about y 19 and a shelf about y 42 to 45. A
+//! smooth blob mask splits them. Steep ease-out walls join them, with a gentle apron at their
+//! foot.
 
 use serde::Deserialize;
 
 use crate::adventure::shapes::toolbox::noise::{Node, Sampler, Simplex, simplex_sampler};
 use crate::worldgen::{mix, smoothstep};
 
-/// The salts of the floor's noises' offsets (ours).
+/// The salts of the floor's noises' offsets.
 const MASK: u64 = 0x1_51E5_0001;
 const DEEP: u64 = 0x1_51E5_0002;
 const SHELF: u64 = 0x1_51E5_0003;
@@ -66,7 +64,7 @@ pub(in crate::adventure::shapes) struct Floor {
 }
 
 /// A noise's offset of `seed`'s world: whole blocks, within 32,768 either way on each axis (the
-/// mask carries a world offset, OBSERVED: no seedless sampler matches it).
+/// captured mask carries a world offset: no seedless sampler matches it).
 pub(in crate::adventure::shapes) fn offset(seed: u64, salt: u64) -> [f32; 2] {
     let word = mix(seed ^ salt);
     // 16 bits each: the conversions are exact.

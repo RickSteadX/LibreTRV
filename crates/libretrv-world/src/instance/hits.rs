@@ -1,34 +1,4 @@
 //! The target's side of every hit and heal, and the effects' hits ([`crate::combat`]).
-//!
-//! [`Sim::land`] lands one hit on anything with vitals, a mob, a player or a dungeon chest, and the
-//! target's kind picks the tail; [`Rolls`] says whose dice roll its critical and double hits. The
-//! damage is the dealer's ([`Dealer::deals`]): the formula's two halves, then each landing through
-//! the target's shields, then its health and its events. A mob lives while its health is above 0; a
-//! player lives at 1 or more, and [`Sim::wound`] is the only maker of its hurt, death save, death
-//! or knock-out. A dealer is on one of two paths ([`HitPath`]), the engine's or today's. The
-//! sources of the rules:
-//! - A hit that takes 1 or more from a player opens its hit window of `combat.hit_window_ms` (FACT
-//!   `FUN_1408bfb90`: the target's +0x590 until now + +0x2a8; OBSERVED 103-463 capture: no two
-//!   effect hits on the player 0.324 s or less apart, 19 of 19); mobs and familiars have none
-//!   (OBSERVED: hits on the Titans 0.04 s apart, 221 times, and on a familiar every 0.12 s); a held
-//!   0x17A does the same for its holder (FACT: its bits go in +0x590).
-//! - Its f16 goes on the target after the hit (INFERRED: the order inside `FUN_1408bfb90` was not
-//!   read); its f20 on the hit's owner after its f16 (FACT `FUN_140765e60`; at an effect's hit
-//!   INFERRED), not at a block (INFERRED from the exe's team check), once however many it lands on
-//!   (ours; the official server touched it once a hit frame, OBSERVED).
-//! - A hit override (0x276) swaps a whole strike, resolved once ([`Sim::hit_override`]; INFERRED
-//!   from the exe's queued removal, `FUN_1408c4f70`); a damage share (0x32C) moves a part of each
-//!   landing to its caster ([`Sim::share_out`]; FACT `FUN_14069ae20`, the window ours).
-//! - A damage reflect (0x2A0) its target holds deals each landing's share back to the attacker
-//!   ([`Sim::reflect`]; FACT `FUN_140733eb0`, its order after the target's hurt INFERRED).
-//! - A heal ([`Sim::heal`]) raises anything with vitals up to its most (FACT `FUN_140765970`, role
-//!   0 only); the triggers of a player's chain's entities hear its landings ([`Heard`]; INFERRED).
-//! - A mob's death tail ([`Sim::mob_dies`]) records one [`MobDeath`], its killer the dealer's
-//!   player whatever stands between them (a minion's, an ally's or a summon's owner), and grants
-//!   nothing itself: the registry settles each death once after the strike, the tick or the ability
-//!   input that made it (`Registry::settle_deaths`): the kill experience of the killer and of each
-//!   player near, then each looter's own roll. A thrown piñata's death is its breaker's kill alone,
-//!   and its loot is its own (`Registry::drop_broken_pinatas`).
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -58,11 +28,11 @@ use crate::mobs::base_stats;
 use crate::stats::MAX_HEALTH;
 use crate::worlds::ZoneLevel;
 
-/// The tag of a mob whose kill counts for nothing (FACT values: a zone spawn's f18).
+/// The tag of a mob whose kill counts for nothing (values: a zone spawn's f18).
 const NO_KILL_CREDIT: &str = "nokillcredit";
 
-/// The brain component, which a dead entity holds for its kill to fire its killer's f17 (FACT
-/// `FUN_140655a20`: component index 0x2B).
+/// The brain component, which a dead entity holds for its kill to fire its killer's f17
+/// (`FUN_140655a20`: component index 0x2B).
 const BRAIN_COMPONENT: u64 = 0x56;
 
 /// The preferred damage type of `class`, its class prefab's f18 ([`class_preferred`]):
@@ -83,13 +53,13 @@ enum Row {
     Lair,
 }
 
-/// Which rules a hit's damage follows (module docs).
+/// Which rules a hit's damage follows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum HitPath {
     /// A strike's, or a mob's swing or bullet: type 4 as it is, and a landing of 0 a hit of 0.
     Today,
-    /// An effect's hit, or a bullet's or an explosion's: type 4 resolved, and a landing that takes
-    /// nothing tells its attacker's player alone.
+    /// An effect's hit, or a bullet's or an explosion's: type 4 is resolved, and a landing that
+    /// takes nothing is sent to its attacker's player only.
     Engine,
 }
 
@@ -105,11 +75,10 @@ pub(crate) struct Dealer {
     /// Its player's session, which a landing that took nothing tells; `None` for a mob, or a
     /// caster that is neither.
     pub(crate) session: Option<SessionId>,
-    /// Its stats.
     pub(crate) stats: CombatStats,
-    /// Where it stands, its feet; `None` where that is not known.
+    /// Its position, at its feet; `None` where that is not known.
     pub(crate) at: Option<[f32; 3]>,
-    /// The way its hits push, a mob's beam's forward (FACT `FUN_140610a90`); `None`, away from
+    /// The way its hits push, a mob's beam's forward (`FUN_140610a90`); `None`, away from
     /// `at`.
     pub(crate) along: Option<[f32; 3]>,
     /// What hit, in the events.
@@ -124,8 +93,9 @@ pub(crate) struct Dealer {
 }
 
 impl Dealer {
-    /// No one, the dealer of an effect's hit cast by no one on a minion ([`Sim::minion_hurt`]),
-    /// with a mob's base stats and no class (ours); a spike's, of its own kind ([`Sim::spiked`]).
+    /// Returns no one: the dealer of an effect's hit cast by no one on a minion
+    /// ([`Sim::minion_hurt`]), with a mob's base stats and no class, or of a spike's hit, of its
+    /// own kind ([`Sim::spiked`]).
     fn nobody() -> Self {
         Self {
             entity: NO_CASTER,
@@ -141,9 +111,9 @@ impl Dealer {
         }
     }
 
-    /// `info` as this dealer deals it (module docs), which [`Sim::land`] asks: on the engine's
-    /// path damage type 4 resolved to its class's ([`class_preferred`]), `None` for a type-4 hit
-    /// without a class, which lands nothing at all; on today's, `info` as it is.
+    /// `info` as this dealer deals it, which [`Sim::land`] asks. On the engine's path, damage
+    /// type 4 is resolved to its class's ([`class_preferred`]). It is `None` for a type-4 hit
+    /// without a class, which lands nothing at all. On today's path, `info` is as it is.
     fn deals(&self, info: &DamageInfo) -> Option<DamageInfo> {
         let dealt = self.resolves(info);
         if dealt.is_none() {
@@ -162,8 +132,8 @@ impl Dealer {
         }
     }
 
-    /// Whether a landing of `before` before the shields and `after` after them took nothing
-    /// (module docs): on the engine's path one that takes no health, on today's one that a shield
+    /// Whether a landing of `before` before the shields and `after` after them took nothing:
+    /// on the engine's path one that takes no health, on today's one that a shield
     /// took to nothing.
     fn took_nothing(&self, before: i64, after: i64) -> bool {
         after <= 0 && (self.path == HitPath::Engine || before > 0)
@@ -173,7 +143,7 @@ impl Dealer {
 /// What landing effect hits did ([`Sim::land_effect_hits`]).
 #[derive(Debug, Default, PartialEq)]
 pub(crate) struct Landed {
-    /// What the players are told.
+    /// What the players are sent.
     pub(crate) events: Vec<Outgoing>,
     /// The spawns the 0x11A their f16 reached asked for, `Instance::run_spawns`' to make, as an
     /// apply's ([`crate::effects::Application::spawns`]).
@@ -193,27 +163,22 @@ const MOB_LEAST: f64 = 0.0;
 /// The least health a player lives at: a hit that leaves it below 1 is saved, kills it or knocks
 /// it out.
 const PLAYER_LEAST: f64 = 1.0;
-/// The least health a drain leaves its minion at: one it would leave below dies (FACT
-/// `FUN_140674200`).
+/// The least health a drain leaves its minion at: one it would leave below dies
+/// (`FUN_140674200`).
 const DRAIN_LEAST: f64 = 1.0;
-/// A death save comes this long after the last, whatever the health (FACT `FUN_1408c2750`).
+/// A death save comes this long after the last, whatever the health (`FUN_1408c2750`).
 const SAVE_GAP: Duration = Duration::from_secs(10);
-/// A death save comes at any time from at least this share of the most (FACT `FUN_1408c2750`).
+/// A death save comes at any time from at least this share of the most (`FUN_1408c2750`).
 const SAVE_SHARE: f64 = 0.5;
-/// Health regenerates by stat 4 HealthRegen times this a second (FACT, the f32 0.1 of
+/// Health regenerates by stat 4 HealthRegen times this a second (the f32 0.1 of
 /// `FUN_1408c2810`).
 const REGEN_SCALE: f32 = 0.1;
-/// A player with HealthRegen above 0 also regenerates this share of its most a second (FACT, the
+/// A player with HealthRegen above 0 also regenerates this share of its most a second (the
 /// f32 0.005 of `FUN_1408c2810`).
 const REGEN_MOST_SCALE: f32 = 0.005;
 
 /// The health of what can be hit, 0x02 f22 and 0x0E stat 2: now and most; alive while `now` is
-/// above 0. `now` is written only here: a birth sets it (`full`, `arriving`, `fixed`), a hit lowers
-/// it, as does a minion's drain (`Sim::drain_minion`), the death tails (`Sim::mob_dies`,
-/// `Sim::wound`, `Sim::prop_hit`, `Sim::minion_falls`) write 0, a knockout and a respawn make it
-/// the most, `restore`, `regen` and `regenerate` raise it (`regenerate` lowers it too, for a
-/// HealthRegen below 0) and `follow` clamps it. `max` is written by the birth, `follow` and the
-/// respawn alone.
+/// above 0.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Vitals {
     now: f64,
@@ -267,7 +232,6 @@ impl Vitals {
         }
     }
 
-    /// Its health now.
     pub(crate) fn now(&self) -> f64 {
         self.now
     }
@@ -311,15 +275,8 @@ impl Vitals {
         self.now
     }
 
-    /// `seconds` of a player's regeneration, as the client predicts it (FACT `FUN_1408c2810`, the
-    /// health tick every side runs each frame while health is above 0): `now` gains `seconds` ×
-    /// (`regen` × 0.1), `regen` its stat 4 HealthRegen, and while `regen` is above 0 also
-    /// `seconds` × (its most truncated × 0.005), each product an f32 as the exe's; below 1 it is
-    /// then 1, above its most its most. The exe's player kind alone gets the second term (its
-    /// entity's slot 14 returns 0; every other kind's a number above 0). A `regen` at 0, an
-    /// effect's HealthRegen × 0 for one, stops it; one below 0 wears it down to 1. Its most is
-    /// stat 2 itself where the exe's is truncated (ours: the client shows the whole number either
-    /// way). Whether `now` changed; nothing while it is dead.
+    /// Applies `seconds` of a player's regeneration, as the client predicts it (`FUN_1408c2810`,
+    /// the health tick every side runs each frame while health is above 0).
     pub(crate) fn regenerate(&mut self, seconds: f64, regen: f32) -> bool {
         if !self.alive() {
             return false;
@@ -375,24 +332,23 @@ pub(crate) struct Hit<'a> {
     pub(crate) dealer: Dealer,
     /// What it deals, before its dealer's rules ([`Dealer::deals`]).
     pub(crate) damage: DamageInfo,
-    /// Its form in the events.
     pub(crate) form: HitForm,
-    /// An effect's hit's: its prefab's tags ([`Heard::Dealt`]).
+    /// For an effect's hit: its prefab's tags ([`Heard::Dealt`]).
     pub(crate) tags: &'a [String],
-    /// A spike's ([`Sim::spiked`]), which its target's triggers do not hear taken (ours: the
-    /// exe's record kind 2, which only the spike sets, FACT `FUN_14056c2c0`).
+    /// A spike's ([`Sim::spiked`]), which its target's triggers do not hear taken (the
+    /// exe's record kind 2, which only the spike sets, `FUN_14056c2c0`).
     pub(crate) spike: bool,
 }
 
 impl Hit<'_> {
-    /// Whether its target's 0x12C hears it, f0 and f3 alike: not a fall's (type 2), a spike's or
-    /// one of flag 2 (FACT `FUN_1406554e0`, the exe's `KDamageType`).
+    /// Whether its target's 0x12C hears it, f0 and f3 alike: not for a fall (type 2), a spike, or a
+    /// hit of flag 2 (`FUN_1406554e0`, the exe's `KDamageType`).
     fn heard(&self) -> bool {
         !self.spike && self.damage.damage_type != 2 && self.damage.flags & 2 == 0
     }
 }
 
-/// Whose dice a hit's critical and double rolls come from (module docs).
+/// Whose dice a hit's critical and double rolls come from.
 pub(crate) enum Rolls<'a> {
     /// These: a strike's, the registry's.
     With(&'a mut Dice),
@@ -416,7 +372,8 @@ impl Rolls<'_> {
 /// What one hit did ([`Sim::land`]).
 #[derive(Debug, Default)]
 pub(crate) struct Landing {
-    /// What every player present, and the dealer's player for what took nothing, is told.
+    /// What every player present is sent, along with the dealer's player for a hit that took
+    /// nothing.
     pub(crate) events: Vec<Outgoing>,
     /// The damage each of its dealer's landings dealt, before the target's health capped it, in
     /// order, which a leech hears ([`crate::effects`]).
@@ -435,12 +392,13 @@ pub(crate) struct MobDeath {
     pub(crate) tags: Vec<String>,
     /// Where it fell.
     pub(crate) at: [f32; 3],
-    /// The player whose hit killed it, a minion's, an ally's or a summon's owner; `None` for a
-    /// trap's or a mob's.
+    /// The player whose hit killed it, including the owner of a minion, an ally or a summon; `None`
+    /// for a trap's or a mob's hit.
     pub(crate) killer: Option<SessionId>,
     /// The class of the run's kit whose boss it was ([`crate::mobs::Mind::boss_of`]).
     pub(crate) boss: Option<KitClass>,
-    /// A thrown piñata's: its loot is [`Sim::broken_pinatas`]', and its kill its breaker's alone.
+    /// Whether it is a thrown piñata: its loot comes from [`Sim::broken_pinatas`], and the kill is
+    /// its breaker's alone.
     pub(crate) pinata: bool,
 }
 
@@ -507,7 +465,8 @@ fn tell(sessions: &[SessionId], hurt: WorldEvent, died: Option<WorldEvent>) -> V
         .collect()
 }
 
-/// The unit vector on the ground plane from `from` to `to`; +z when they stand on one spot.
+/// Returns the unit vector on the ground plane from `from` to `to`; +z when both are on the same
+/// spot.
 fn away(from: [f32; 3], to: [f32; 3]) -> [f32; 3] {
     let (dx, dz) = (to[0] - from[0], to[2] - from[2]);
     let length = (dx * dx + dz * dz).sqrt();
@@ -519,27 +478,21 @@ fn away(from: [f32; 3], to: [f32; 3]) -> [f32; 3] {
 }
 
 impl Sim {
-    /// The dealer of an engine's hit by `caster` at `now`, through `by`, the ability entity whose
-    /// hit it is, if any (module docs): a player's or a mob's of the instance, dead or not, a
-    /// shot's through an entity. Else, through an entity only: `by`'s inherited stats (a mob's
-    /// neutral ones without; a minion's bullet keeps its minion's, [`Sim::spawn_at`]), type 4
-    /// from its chain's player (FACT `FUN_140931d80`; ours further back) and no player to tell.
-    /// Its chain is `by`'s where there is one, which stays its player's once its caster is gone.
-    /// `None` skips an effect's hit whose caster is neither.
+    /// Returns the dealer of an engine hit by `caster` at `now`, through `by`, the ability entity
+    /// whose hit it is, if any.
     pub(crate) fn dealer_of(
         &self,
         caster: EntityId,
         by: Option<EntityId>,
         now: Instant,
     ) -> Option<Dealer> {
-        // A Shadow Tower member's class bonus, its chain's player's at the hit.
+        // A Shadow Tower member's class bonus, from its chain's player at the hit.
         let root = root_of(&self.ents, by.unwrap_or(caster));
         let chain = self.player_of(root);
         let bonus = chain.map_or(1.0, |(_, player)| self.class_bonus(player.class));
-        // An owned mob's hit takes its owner's stats while its owner is in the world (FACT
-        // `FUN_140765e60`), but its own stat 12, which the target's half
-        // reads of the hitting entity (INFERRED `FUN_1408bfb90`; OBSERVED 103-463 capture:
-        // 8 of 8 eye bolts at 2 × 12 × 600, 15 of 15 Pinata minion hits at × 1,100).
+        // An owned mob's hit takes its owner's stats while its owner is in the world
+        // (`FUN_140765e60`). The exception is its own stat 12, which the target's half reads from
+        // the hitting entity (`FUN_1408bfb90`).
         let owner = (self.ents.brain.get(&caster)).and_then(|mind| mind.view.owner);
         let source = owner.filter(|owner| self.ents.brain.contains_key(owner));
         let stats = self.combat_stats(source.unwrap_or(caster)).map(|stats| {
@@ -555,7 +508,7 @@ impl Sim {
                     HitKind::Ability,
                     preferred_type(&self.content, player.class),
                 ),
-                // A minion's type 4 is its chain's player's (FACT `FUN_140931d80`).
+                // A minion's type 4 is its chain's player's (`FUN_140931d80`).
                 None => (
                     HitKind::Mob,
                     chain.map_or(PreferredType::Classless, |(_, player)| {
@@ -595,9 +548,9 @@ impl Sim {
         })
     }
 
-    /// Who takes the f20 of `hit` by `caster` on `target` (module docs), asked before it lands:
-    /// the root of the caster's chain while it lives, when `target` is a live mob, player or
-    /// minion; `None` for a chest or a totem, a dead target, or a hit with no f20.
+    /// Who takes the f20 of `hit` by `caster` on `target`, asked before it lands. It is the
+    /// root of the caster's chain while it lives, when `target` is a live mob, player or
+    /// minion. It is `None` for a chest or a totem, a dead target, or a hit with no f20.
     pub(crate) fn second_holder(
         &self,
         hit: &DamageParameters,
@@ -615,9 +568,9 @@ impl Sim {
         (creature && !ents.dead(target) && self.live(owner)).then_some(owner)
     }
 
-    /// The hit `holder`'s newest held hit override of `slot_type` deals in place of `own`, a
-    /// strike's (module docs): its own `DamageParameters`, keeping `own`'s damage type where its
-    /// is 4 (FACT `FUN_1406f51d0`); `None` when it holds none.
+    /// Returns the hit that `holder`'s newest held hit override of `slot_type` deals in place of
+    /// `own`, a strike's hit: its own `DamageParameters`, keeping `own`'s damage type where the
+    /// override's is 4 (`FUN_1406f51d0`). `None` when it holds none.
     pub(crate) fn hit_override(
         &self,
         holder: EntityId,
@@ -656,17 +609,7 @@ impl Sim {
             .collect()
     }
 
-    /// `hit` on `target` at `now`, its rolls from `rolls` (module docs). It lands on anything with
-    /// vitals: a chest takes its fixed loss ([`Sim::prop_hit`]), else a mob by its id or a player
-    /// by its session takes the formula's. A dead target takes nothing, nor does a chest a hit no
-    /// player's chain dealt, nor a player in its hit window, though all answer `Some`. `None` for
-    /// a target with no vitals, a minion or a fuse but for a hit dealt by no one (or on a fuse on
-    /// the mob side, by a player's chain, on a minion the mobs fight, by a mob's or in a PvP world
-    /// another player's, or on a creature minion, by itself), a creature on the players' side, or
-    /// a hit its dealer deals nothing of; each lands nothing, f16 and spawns included. A Cursed
-    /// Skulls totem, which has none, is noted as struck by a player's chain
-    /// ([`Sim::struck_totems`]). Its holder's triggers hear a death it deals, and its dealer's the
-    /// death of a mob.
+    /// `hit` on `target` at `now`, its rolls from `rolls`.
     pub(crate) fn land(
         &mut self,
         target: EntityId,
@@ -677,10 +620,8 @@ impl Sim {
         self.landing(target, hit, now, rolls, None)
     }
 
-    /// [`Sim::land`], or with `moved` the share of `hit` a damage share moved to `target`, its
-    /// caster ([`Sim::share_out`]): dealt as it is, whatever the target's hit window, opening none,
-    /// with no push, no fuel, no share of its own and no dealing heard (ours: the blow is heard
-    /// dealt once).
+    /// Runs [`Sim::land`], or with `moved`, lands the share of `hit` that a damage share moved to
+    /// `target`, its caster ([`Sim::share_out`]).
     fn landing(
         &mut self,
         target: EntityId,
@@ -709,8 +650,8 @@ impl Sim {
                 at: now,
             });
         }
-        // A creature on the players' side, a delve's NPC, takes no one's hit (FACT its prefab's
-        // 0x0C f1 1 and 0x02 f6 0, Pell's; [`crate::entities::Entities::players_side`]).
+        // A creature on the players' side, such as a delve's NPC, takes no one's hit (its prefab's
+        // 0x0C f1 1 and 0x02 f6 0, as for Pell; [`crate::entities::Entities::players_side`]).
         if self.ents.players_side(target) {
             return None;
         }
@@ -723,20 +664,20 @@ impl Sim {
         if !vitals.alive() {
             return Some(landing);
         }
-        // A chest's tail comes before the formula: it takes its one loss whatever the hit deals,
-        // and the formula's rolls give only the critical its number shows (OBSERVED: the
-        // official chest numbers all read 1, 44 of 52 of them critical; the roll INFERRED).
+        // A chest's tail comes before the formula. It takes its one loss whatever the hit deals,
+        // and the formula's rolls give only the critical its number shows. The official chest
+        // numbers all read 1, most of them critical. The roll is a guess.
         if let Some(loss) = vitals.per_hit {
             let roll = &mut || rolls.unit(&mut self.dice);
             let critical = damage_dealt(Some(&dealer.stats), damage, 0, roll).critical;
             landing.events = self.prop_hit(target, dealer, (loss, critical, damage.text), now);
             return Some(landing);
         }
-        // A minion or a fuse, the cast with vitals, takes nothing (OBSERVED,
-        // `crate::ability_entities`), its f16 neither, but a hit dealt by no one, its own death's,
-        // a player's chain's on a fuse on the mob side (ours), a foe's on a minion the mobs fight
-        // and a creature minion's own effect's, as no one's.
-        // Nor does a zone spawn's mob yet unhurt.
+        // A minion or a fuse (the cast entities with vitals) takes nothing
+        // (`crate::ability_entities`), not even its f16. The exceptions are a hit dealt by no one,
+        // its own death's hit, and a player chain's hit on a fuse on the mob side. So are a foe's
+        // hit on a minion the mobs fight, and a creature minion's own effect's hit, which counts
+        // as no one's.
         let unhurt = self
             .ents
             .brain
@@ -745,7 +686,7 @@ impl Sim {
         if unhurt.is_some_and(|until| now < until) {
             return Some(landing);
         }
-        // Nor does a player in its hit window, and no one is told (`Sim::wound`).
+        // Nor does a player in its hit window, and no one is sent anything (`Sim::wound`).
         let window = (self.ents.session.get(&target))
             .and_then(|session| self.players.get(session)?.hit_window);
         if moved.is_none() && window.is_some_and(|until| now < until) {
@@ -753,9 +694,8 @@ impl Sim {
         }
         let minion = self.ents.owner.contains_key(&target);
         let sided = self.ents.sided.contains_key(&target) && self.player_of(root).is_some();
-        // The mobs fight a player's minion of 0x02 f6, and in a PvP world so do the other players
-        // (INFERRED: f6 lets a hostile hit in, and the sides are the roots', FACT
-        // `FUN_140784200`).
+        // The mobs fight a player's minion of 0x02 f6, and in a PvP world so do the other
+        // players. f6 lets a hostile hit in, and the sides are the roots' (`FUN_140784200`).
         let foe = self.ents.brain.contains_key(&root)
             || (self.ents.session.contains_key(&root)
                 && root != root_of(&self.ents, target)
@@ -767,8 +707,8 @@ impl Sim {
         if minion && dealer.entity != NO_CASTER && !own && !sided && !fought {
             return None;
         }
-        // Nor does one its clamp takes to 0, and no one is told (FACT `FUN_1408bfb90`: no
-        // `DamageReceived` under 1; OBSERVED: a plant's 41 swings).
+        // Nor does one that its clamp takes to 0, and no one is sent anything (`FUN_1408bfb90`: no
+        // `DamageReceived` under 1). The official server sent none for a plant's swings.
         if minion
             && self
                 .minion_clamp(target, hit)
@@ -793,8 +733,8 @@ impl Sim {
         };
         // The hit through the client's formula with the dealer's stats and the target's.
         let attacker = Some(&dealer.stats);
-        // A share is the copy's: all of it unscaled by the attacker, no roll (FACT
-        // `FUN_14069ae20`).
+        // A share is the copy's: all of it unscaled by the attacker, no roll
+        // (`FUN_14069ae20`).
         let dealt = match moved {
             Some(amount) => Dealt {
                 share: amount,
@@ -820,7 +760,7 @@ impl Sim {
         };
         let mut spent = Vec::new();
         // A kill of one with a brain (0x56) is its dealer's (`Heard::Killed`): a mob, or a minion,
-        // all of which hold one in the install (FACT `FUN_140655a20`), asked before its death
+        // all of which hold one in the install (`FUN_140655a20`), asked before its death
         // changes it.
         let brained = self.ents.brain.contains_key(&target)
             || (minion
@@ -889,7 +829,7 @@ impl Sim {
                     landing.events.extend(healed);
                 }
                 self.hear(dealer.entity, dealt);
-                // A minion's or an ability entity's is its chain's player's too.
+                // A minion's or an ability entity's hit also counts as its chain's player's.
                 let root = dealer.root;
                 if root != dealer.entity && self.player_of(root).is_some() {
                     self.hear(root, dealt);
@@ -920,7 +860,7 @@ impl Sim {
                             killer: dealer.entity,
                         },
                     );
-                    // The killing hit's dealer alone, no chain's player (FACT `FUN_140655a20`).
+                    // The killing hit's dealer alone, no chain's player (`FUN_140655a20`).
                     if brained && moved.is_none() && !own {
                         self.hear(dealer.entity, Heard::Killed { dead: target });
                     }
@@ -941,9 +881,10 @@ impl Sim {
     }
 
     /// A spike's hit of `share` of its most health on the player `target` at `now`
-    /// ([`crate::traps`]): physical, from no one as a trap, so with no stat part, critical, double
-    /// or mob's extras (FACT exe 103-457, `FUN_14056c2c0`: the share alone, the record of type 2
-    /// whose source is the player), its incoming-damage factor applied as on every hit (ours).
+    /// ([`crate::traps`]). It is physical, from no one as a trap, so with no stat part, critical,
+    /// double or mob's extras. In exe 103-457 (`FUN_14056c2c0`) it is the share alone, the record
+    /// of type 2 whose source is the player. Its incoming-damage factor is applied as on every
+    /// hit.
     pub(crate) fn spiked(&mut self, target: EntityId, share: f32, now: Instant) -> Vec<Outgoing> {
         let hit = Hit {
             dealer: Dealer {
@@ -967,11 +908,10 @@ impl Sim {
     }
 
     /// The hits `holder`'s damage reflects (0x2A0) deal `attacker` at `now` for its landing of
-    /// `amount` of `damage` ([`libretrv_content::tables::Reflect`]): each one's share of it,
-    /// truncated, from the holder, of the damage type taken, dealt as it is as a share's is
-    /// ([`Sim::landing`] with `moved`), so a reflected hit is never reflected (FACT
-    /// `FUN_140733eb0`: the event's +0x8C, which the hit it makes sets; INFERRED the same flag).
-    /// None on itself, from no one, or on an attacker holding a tag the reflect spares.
+    /// `amount` of `damage` ([`libretrv_content::tables::Reflect`]). Each reflect deals its share
+    /// of it, truncated, from the holder, of the damage type taken. It's dealt as it is, as a
+    /// share's is ([`Sim::landing`] with `moved`). So a reflected hit is never reflected. In
+    /// `FUN_140733eb0` that's the event's +0x8C, assumed to be the flag the hit it makes sets.
     fn reflect(
         &mut self,
         holder: EntityId,
@@ -1020,10 +960,9 @@ impl Sim {
     }
 
     /// What a landing of `amount` of `struck` leaves its target after the damage shares `shares` it
-    /// holds (0x32C), in id order, the shield pass's (module docs; FACT `FUN_14069ae20`): each
-    /// moves round(what is left × its share) to its caster's root, present, alive and not the
-    /// target, a mob or a player, as a fresh landing of that, whose events come first
-    /// ([`Sim::landing`]).
+    /// holds (0x32C), in id order, the shield pass's (`FUN_14069ae20`). Each moves round(what is
+    /// left * its share) to its caster's root, present, alive and not the target, a mob or a
+    /// player. It goes as a fresh landing of that, whose events come first ([`Sim::landing`]).
     fn share_out(
         &mut self,
         struck: &Struck<'_>,
@@ -1050,11 +989,7 @@ impl Sim {
         kept
     }
 
-    /// The hit of `dealer` on the dungeon chest `target` at `now` (module docs): it takes `loss`,
-    /// whatever the hit deals, and at 0 the chest breaks, its loot queued on [`Sim::broken`] for
-    /// the player whose chain broke it. Every player present is told ([`WorldEvent::PropHit`]),
-    /// its number `critical` or not of the kind `text`. A hit no player's chain dealt takes
-    /// nothing.
+    /// Lands the hit of `dealer` on the dungeon chest `target` at `now`.
     fn prop_hit(
         &mut self,
         target: EntityId,
@@ -1100,13 +1035,13 @@ impl Sim {
         })
     }
 
-    /// A landing of `amount` of `struck` on its mob, those shown it told: it loses health
-    /// and chases the dealer, or dies ([`Sim::mob_dies`]), heard by the f9 triggers near it
-    /// ([`Sim::hear_near_death`]). Whether the hit ends there.
+    /// Lands `amount` of `struck` on its mob, and sends it to the players shown the mob. The mob
+    /// loses health and chases the dealer, or dies ([`Sim::mob_dies`]), heard by the f9 triggers
+    /// near it ([`Sim::hear_near_death`]). Returns whether the hit ends there.
     fn mob_hurt(&mut self, struck: &Struck<'_>, amount: f64, out: &mut Landing) -> bool {
         let (target, now, dealer) = (struck.target, struck.now, &struck.hit.dealer);
-        // A minion's hit, or its effect's, names its owner and provokes nobody (ours: the official
-        // mobs aggro a plant and swing at it for nothing, OBSERVED, which is left out).
+        // A minion's hit, or its effect's, names its owner and provokes nobody (the official mobs
+        // aggro a plant and swing at it for nothing, seen; we leave that out).
         let minion =
             |entity: Option<EntityId>| entity.is_some_and(|e| self.ents.minion.contains_key(&e));
         // A minion gone since its bullet's birth: the bullet stays stamped a summon's.
@@ -1122,7 +1057,7 @@ impl Sim {
             return true;
         };
         let (before, max) = (vitals.now(), vitals.max);
-        // Its clamp, but on a hit of flag 2 (FACT `FUN_1408c1350`).
+        // Its clamp, but on a hit of flag 2 (`FUN_1408c1350`).
         let clamp = mind.clamp.filter(|_| struck.hit.damage.flags & 2 == 0);
         let amount = clamp.map_or(amount, |clamp| clamp.taken(amount, max));
         let (health_after, died, provoked) = match vitals.lower(amount, MOB_LEAST) {
@@ -1181,13 +1116,8 @@ impl Sim {
         died
     }
 
-    /// The knockback of `struck`, a hit that took `taken` of `most` off the mob it struck, which
-    /// lives on: a player's chain's hit pushes it away from its dealer by the exe's formula
-    /// ([`knockback`], FACT `FUN_1408bfb90`), on from its own velocity, unless a stun, a drive or a
-    /// leap locks it ([`crate::mobs::Brain::knockable`]). It flies off at once, its course gone,
-    /// until it lands; its client hears the push alone, `AddExternalVelocityLocal` after the hit
-    /// (OBSERVED na: 773 on mobs, each right after its `DamageReceived`; 723 the formula's, 41 of
-    /// them with the mob's last velocity added), not the move.
+    /// Returns the knockback of `struck`, a hit that took `taken` of `most` off the mob it struck,
+    /// which survives.
     fn knock_mob(&mut self, struck: &Struck<'_>, (taken, most): (f64, f64)) -> Vec<Outgoing> {
         let (target, dealer) = (struck.target, &struck.hit.dealer);
         if dealer.session.is_none() || struck.moved {
@@ -1211,11 +1141,9 @@ impl Sim {
         })
     }
 
-    /// The 0x02 clamp of the minion or fuse `id` that `hit` goes through, as a mob's, but on a hit
-    /// of flag 2 (FACT `FUN_1408c1350`: every hit but one of record bit 4; trvd reads f18 & 2,
-    /// not checked): a fuse on the mob side's, or a minion's prefab's on a hit someone else
-    /// deals (ours, as the Solarion's egg dies of its own hit cast by no one
-    /// past its f24 0, how in the exe UNKNOWN).
+    /// Returns the 0x02 clamp of the minion or fuse `id` that `hit` goes through, as for a mob, but
+    /// on a hit of flag 2. In `FUN_1408c1350` that is every hit except one with record bit 4. trvd
+    /// reads f18 & 2, unchecked.
     fn minion_clamp(&self, id: EntityId, hit: &Hit<'_>) -> Option<HitClamp> {
         let dealt = ![NO_CASTER, id].contains(&hit.dealer.entity);
         let clamp = match self.ents.sided.get(&id) {
@@ -1226,10 +1154,7 @@ impl Sim {
         clamp.filter(|_| hit.damage.flags & 2 == 0)
     }
 
-    /// A landing of `amount` of `struck` on its minion, those who see it told: it loses health,
-    /// within its clamp ([`Sim::minion_clamp`]), or at 0 dies with a mob's death tail, unprovoked
-    /// and no kill, and goes at the first tick past [`DEATH_LINGER`] on (OBSERVED S1: the bloom's
-    /// removal 0.08 s after its death). Whether the hit ends there.
+    /// Lands `amount` of `struck` on its minion, and sends it to the players who see the minion.
     fn minion_hurt(&mut self, struck: &Struck<'_>, amount: f64, out: &mut Landing) -> bool {
         let (target, now, dealer) = (struck.target, struck.now, &struck.hit.dealer);
         let clamp = self.minion_clamp(target, struck.hit);
@@ -1261,11 +1186,8 @@ impl Sim {
         left.is_none()
     }
 
-    /// A drain's tick of `amount` on the minion or body `target` at `now` ([`crate::effects`]): it
-    /// loses it, its health told to those who see it, or, left under 1, it dies a minion's death,
-    /// heard by its triggers and told as its own death's hit, the kill of no one, a creature's
-    /// for a minion alone (FACT `FUN_140674200`; how the exe's kill of cause 4/7 shows is
-    /// UNKNOWN).
+    /// Applies a drain's tick of `amount` to the minion or body `target` at `now`
+    /// ([`crate::effects`]).
     pub(crate) fn drain_minion(
         &mut self,
         target: EntityId,
@@ -1318,11 +1240,7 @@ impl Sim {
         self.ents.remove_by(target, now + DEATH_LINGER);
     }
 
-    /// The death tail of the hit of `killer`'s player that took the mob `id` to 0 at `now`, the
-    /// only writer of its 0 vitals and its dead state: it stops where it fell, its body goes after
-    /// tuning.yaml's `combat.remove_after_death_ms`, and its death waits on [`Sim::mob_deaths`]
-    /// for its kill and its loot; a piñata's loot waits on [`Sim::broken_pinatas`], a Titan's live
-    /// summons on [`Sim::summons_leave`].
+    /// Runs the death tail of the hit of `killer`'s player that took the mob `id` to 0 at `now`.
     fn mob_dies(&mut self, id: EntityId, killer: Option<SessionId>, now: Instant) {
         let tuning = self.content.data.tuning();
         let found = (self.ents.vitals.get_mut(&id), self.ents.brain.get_mut(&id));
@@ -1354,10 +1272,10 @@ impl Sim {
         });
     }
 
-    /// An admin's kill of the live mob `id` at `now`, credited to the player of `killer`
-    /// (`trvctl mob kill`): the death of a hit that takes it to 0 ([`Sim::mob_dies`]), heard by
-    /// the triggers near it, told to those shown it as that hit, and then everything a death
-    /// brings, a boss's dungeon cleared among it. Nothing for a mob dead or gone.
+    /// Kills the live mob `id` at `now` for an admin, credited to the player of `killer` (`trvctl
+    /// mob kill`). It is the death of a hit that takes it to 0 ([`Sim::mob_dies`]). The triggers
+    /// near it hear it, and the players shown it are sent it as that hit. Everything a death brings
+    /// follows, including a boss's dungeon being cleared.
     pub(crate) fn admin_kill(
         &mut self,
         id: EntityId,
@@ -1399,19 +1317,18 @@ impl Sim {
         self.to_all(&event)
     }
 
-    /// The kills `death` counts for its killer: none with [`NO_KILL_CREDIT`] (INFERRED from its
-    /// name: the client has no reader of it, FACT), which also pays no experience, else one, a
-    /// boss's too.
+    /// The kills `death` counts for its killer: none with [`NO_KILL_CREDIT`], which also pays
+    /// no experience, else one, a boss's too. The flag's meaning comes from its name alone; the
+    /// client never reads it.
     pub(crate) fn kills_of(death: &MobDeath) -> u32 {
         let credit = !(death.tags.iter()).any(|tag| tag.eq_ignore_ascii_case(NO_KILL_CREDIT));
         u32::from(credit)
     }
 
     /// The live mobs each Titan dead by `now` less shadow_tower.yaml's `summons_leave_after` owns
-    /// go with what they cast ([`Sim::take_away`]), with no death or kill; until then they act,
-    /// and what they cast flies on (OBSERVED 103-463 capture: 5 of 5
-    /// live summons removed alive 0.60 to 1.18 s after their Titan's death, a bolt hitting at
-    /// +0.48 s and the Sawblade twice).
+    /// go with what they cast ([`Sim::take_away`]), with no death or kill. Until then they act,
+    /// and what they cast flies on. Officially, live summons go 0.60 to 1.18 s after their
+    /// Titan's death.
     pub(crate) fn summons_leave(&mut self, now: Instant) -> Vec<Outgoing> {
         let (due, later): (Vec<_>, Vec<_>) = std::mem::take(&mut self.leaving)
             .into_iter()
@@ -1429,10 +1346,7 @@ impl Sim {
         self.take_away(owned, now)
     }
 
-    /// A landing of `amount` of `struck` on the player of `session`, every player present told:
-    /// it loses health ([`Sim::wound`]), and a death or a knockout follows ([`Sim::fell`]); a save
-    /// is heard by its triggers. A mob's push on it takes `guard`, its damage modifiers' push
-    /// factors ([`crate::effects`]'s shield). Whether the hit ends there.
+    /// Lands `amount` of `struck` on the player of `session`, and sends it to every player present.
     fn player_hurt(
         &mut self,
         session: SessionId,
@@ -1452,8 +1366,8 @@ impl Sim {
         if ended && !matches!(dealer.kind, HitKind::Mob | HitKind::Trap) {
             debug!(attacker = %dealer.entity, victim = %struck.target, ?wounded, "a player's hit to 0");
         }
-        // A mob's chain's hit on a player who lives on pushes it, on from its own velocity
-        // (module docs of crate::combat).
+        // A hit from a mob's chain on a player who survives pushes the player, added to its own
+        // velocity (module docs of crate::combat).
         let away = (dealer.at).map(|from| std::array::from_fn(|k| struck.feet[k] - from[k]));
         let velocity = self.players.get(&session).map_or([0.0; 3], |p| p.velocity);
         let mut pushed = struck.hit.damage;
@@ -1480,7 +1394,7 @@ impl Sim {
             attacker: dealer.entity,
             kind: dealer.kind,
             health_after: after,
-            // A save tells the whole blow (OBSERVED: above the last told health, 6 of 6).
+            // A save sends the whole blow, above the last sent health.
             amount: if saved { amount } else { before - after },
             critical: struck.critical,
             text: struck.hit.damage.text,
@@ -1488,8 +1402,8 @@ impl Sim {
             form: struck.hit.form,
             push,
         };
-        // The hit's own `CancelFishing` resets its client: its cast ends at the next look, told
-        // nothing more (`crate::fishing`).
+        // The hit's own `CancelFishing` resets its client: its cast ends at the next look, with
+        // nothing more sent (`crate::fishing`).
         if let Some(cast) = (self.players.get_mut(&session)).and_then(|p| p.cast.as_mut()) {
             cast.hit = true;
         }
@@ -1499,7 +1413,7 @@ impl Sim {
         if saved {
             self.hear(struck.target, Heard::Saved);
         }
-        // Its 0x12C's f3 hears a hit of at least 1 it lives through, a save's too, as a mob's.
+        // Its 0x12C's f3 hears a hit of at least 1 that it survives, a save included, as for a mob.
         let max = self
             .ents
             .vitals
@@ -1518,18 +1432,9 @@ impl Sim {
         ended
     }
 
-    /// `amount` off the player of `session` at `now` ([`crate::combat`]): its health before and
-    /// after as the hit shows it, and what the hit did. It is the only maker of a player's save,
-    /// death and knockout. Below 1 it is left at 1 when [`SAVE_GAP`] passed since its last save or
-    /// it had at least [`SAVE_SHARE`] of its most, every player alike, and holds no death-save
-    /// block (FACT `FUN_1408c2750`, whose 0x02 f12 world entry clears and a 0x2C4 sets). Else it
-    /// dies (0, its regeneration stopped, its death begun), or with the deaths switch off it is
-    /// knocked out, whole again and shown at 1; either forgets its last save (FACT `FUN_1408bfb90`:
-    /// f11 back to −10). Its regeneration goes on through a hurt or a save, as the client's does
-    /// (`Instance::regenerate`), and one that took 1 or more opens its hit window for
-    /// `combat.hit_window_ms` (module docs), unless a damage share `moved` it. A hit `saveless`, a
-    /// mob's chain's with f24 set, is never saved (FACT `FUN_1408bfb90`: rec+0x8C; a player's
-    /// chain's stays as it was). `None` for one not here.
+    /// Takes `amount` off the player of `session` at `now` ([`crate::combat`]). Returns its health
+    /// before and after as the hit shows it, and what the hit did. This is the only place that
+    /// makes a player's save, death and knockout.
     fn wound(
         &mut self,
         session: SessionId,
@@ -1550,7 +1455,7 @@ impl Sim {
                     || player
                         .last_save
                         .is_none_or(|at| now.duration_since(at) >= SAVE_GAP);
-                // A held death-save block is the exe's 0x02 f12 bit 4 (FACT `FUN_14066f780`).
+                // A held death-save block is the exe's 0x02 f12 bit 4 (`FUN_14066f780`).
                 let blocked = (self.effects.on(player.entity))
                     .any(|held| held.component == SAVE_BLOCK_COMPONENT);
                 // So is an explorer's 0x02 f12 (crate::geode::explorer).
@@ -1579,19 +1484,19 @@ impl Sim {
         Some((before, 0.0, Wounded::Killed))
     }
 
-    /// The fall of the living player of `session` out of its minigame's map at `now`
-    /// ([`crate::void_rescue`]): all its health taken by no one's hit, never saved, then its death
-    /// or knockout as a hit's ([`Sim::fell`]), every player present told. Nothing for one gone.
+    /// Drops the living player of `session` out of its minigame's map at `now`
+    /// ([`crate::void_rescue`]): all its health is taken by a hit from no one, never saved,
+    /// followed by its death or knockout as for a hit ([`Sim::fell`]).
     pub(crate) fn fall_out(&mut self, session: SessionId, now: Instant) -> Vec<Outgoing> {
         self.fall_dead(session, now, HitForm::Direct, None)
     }
 
     /// The fall of the living player of `session` below its world's kill plane at `now`
-    /// ([`crate::void_rescue`]): as [`Sim::fall_out`], but its hit an effect's named by no one
-    /// whose flags are `cause`, which shows as `DamageReceived (0, 0, 0, cause)` with its hit
-    /// window, and its dying effects facing nowhere (OBSERVED, notes/sky/timeline.md section 6.6:
+    /// ([`crate::void_rescue`]). It goes as [`Sim::fall_out`], but its hit is an effect's named
+    /// by no one whose flags are `cause`. That shows as `DamageReceived (0, 0, 0, cause)` with
+    /// its hit window. Its dying effects face nowhere. Seen in the Cursed Skylands capture:
     /// `DamageReceived (0, 0, 0, 4)`, `SetHitInvincibility (2)`, `PlayDyingEffects (2, (0, 0, 0),
-    /// 1.0, 4.0)`; the effect path's form FACT, [`HitForm::Effect`]).
+    /// 1.0, 4.0)`. That is the effect path's form [`HitForm::Effect`].
     pub(crate) fn fall_into_void(
         &mut self,
         session: SessionId,
@@ -1646,11 +1551,10 @@ impl Sim {
         tell(&sessions, hurt, died)
     }
 
-    /// What follows a hurt of the player of `session` by `killer` from `from`, as `wounded` says:
-    /// its death, which leaves a tombstone where it fell that `told` are told of (none for a
-    /// Pinnacle's dead, whom the server raises, or in a minigame; ours), or its knockout to the
-    /// spawn ([`Sim::comeback`]). A cave's death whose hook handles it tells nothing here: it is
-    /// noted, and the cave's tick answers it (`crate::geode::hooks::on_tick`).
+    /// Handles what follows a hurt of the player of `session` by `killer` from `from`, as `wounded`
+    /// says. It is its death, which leaves a tombstone where it fell that the players in `told` are
+    /// sent. There is none for a Pinnacle's dead, whom the server raises, or in a minigame. Or it
+    /// is its knockout to the spawn ([`Sim::comeback`]).
     fn fell(
         &mut self,
         wounded: Wounded,
@@ -1663,7 +1567,7 @@ impl Sim {
             Wounded::Hurt | Wounded::Saved => None,
             Wounded::Killed => {
                 let fell_at = player.position.to_array();
-                // A cave's death is its own: no tombstone, no respawn (crate::geode::hooks).
+                // A cave handles its own deaths: no tombstone, no respawn (crate::geode::hooks).
                 let cave = crate::geode::hooks::on_player_death(self, session, fell_at);
                 if cave == crate::geode::hooks::DeathHandling::Handled {
                     self.player_deaths.push((session, fell_at));
@@ -1700,10 +1604,10 @@ impl Sim {
         }
     }
 
-    /// The experience of a kill at `zone` for the player of `session`, `kills` of them its own:
-    /// tuning.yaml's `xp.kill` of the zone level its class counts ([`Xp::counted`] with
-    /// `level_cap`), times `xp.boss`'s kills for the boss of a lair or a dungeon (`boss`), told to
-    /// every player present ([`Sim::experience`]).
+    /// Grants the experience of `kills` kills at `zone` that count for the player of `session`. It
+    /// is `xp.kill` from tuning.yaml at the zone level its class counts ([`Xp::counted`] with
+    /// `level_cap`). For the boss of a lair or a dungeon (`boss`) it is times `xp.boss`'s kills.
+    /// It is sent to every player present ([`Sim::experience`]).
     pub(crate) fn kill_experience(
         &mut self,
         session: SessionId,
@@ -1721,11 +1625,11 @@ impl Sim {
         self.experience(session, (Row::Kill, capped), zone, times, kills)
     }
 
-    /// The experience of clearing a lair or a dungeon of `class` at `zone` for the player of
-    /// `session`: tuning.yaml's `xp.lair` of the zone level its class counts, or `per_kill` times
-    /// its `xp.kill` where the world's file gives that (`Instance::lair_per_kill`), capped as a
-    /// kill's while `cap_clears`, a large dungeon's `dungeon_factor` times that, told to every
-    /// player present ([`Sim::experience`]).
+    /// Grants the experience of clearing a lair or a dungeon of `class` at `zone` to the player of
+    /// `session`. It is `xp.lair` from tuning.yaml at the zone level its class counts. Or it is
+    /// `per_kill` times its `xp.kill` where the world's file gives that
+    /// (`Instance::lair_per_kill`). It is capped as a kill's while `cap_clears`, and
+    /// `dungeon_factor` times that for a large dungeon.
     pub(crate) fn clear_experience(
         &mut self,
         session: SessionId,
@@ -1749,9 +1653,9 @@ impl Sim {
     }
 
     /// `times` lair clears' experience for the player of `session` at `zone`, counted, capped,
-    /// boosted and slowed as a clear's ([`Sim::clear_experience`]); at the highest zone its class
-    /// level is recommended for where `zone` is none (an adventure's completion in a hub or a
-    /// club world, ours).
+    /// boosted and slowed as a clear's ([`Sim::clear_experience`]). Where `zone` is none, it is
+    /// at the highest zone its class level is recommended for. That is an adventure's completion
+    /// in a hub or a club world.
     pub(crate) fn lair_experience(
         &mut self,
         session: SessionId,
@@ -1774,9 +1678,9 @@ impl Sim {
         self.fixed_experience(session, official, 0)
     }
 
-    /// `official` experience of `kills` for the player of `session`, a fixed mob's kill's or a
-    /// quest end's: times its ExperienceBoost modifiers' factor, slowed ([`Xp::slowed`]), told to
-    /// every player present; nothing when it is not here, or for none of either.
+    /// Grants `official` experience for `kills` to the player of `session`, for a fixed mob's kill
+    /// or a quest's end: multiplied by its ExperienceBoost modifiers' factor, slowed
+    /// ([`Xp::slowed`]), and sent to every player present.
     pub(crate) fn fixed_experience(
         &mut self,
         session: SessionId,
@@ -1797,12 +1701,11 @@ impl Sim {
             .unwrap_or_default()
     }
 
-    /// `times` the amount of `row` at the zone level the player of `session` counts at `zone`
-    /// ([`Xp::counted`], at most its active class's while `capped`), times the difficulty pay of
-    /// `zone` over that level ([`crate::data::Above::factor`]) and its ExperienceBoost modifiers'
-    /// factor ([`crate::stats::StatSheet::experience_factor`]), slowed ([`Xp::slowed`]): its grant
-    /// of `kills`, told to every player present; nothing when it is not here, or for none of
-    /// either.
+    /// Grants `times` the amount of `row` at the zone level the player of `session` counts at
+    /// `zone`. That level is [`Xp::counted`], at most its active class's level while `capped`.
+    /// The amount is times the difficulty pay of `zone` over that level
+    /// ([`crate::data::Above::factor`]). It is also times its ExperienceBoost modifiers' factor
+    /// ([`crate::stats::StatSheet::experience_factor`]), slowed ([`Xp::slowed`]).
     fn experience(
         &mut self,
         session: SessionId,
@@ -1862,9 +1765,9 @@ impl Sim {
         })
     }
 
-    /// A heal's s1.f8 on `holder`, a player's or nothing: its last death save forgotten, as a
-    /// death forgets it, so that its next lethal hit is saved (FACT `FUN_1408c1be0`, health f11 to
-    /// −10), its owner told.
+    /// Applies a heal's s1.f8 to `holder` (a player, or nothing for others): its last death save is
+    /// forgotten, as a death forgets it, so that its next lethal hit is saved (`FUN_1408c1be0`,
+    /// health f11 to -10). Its owner is sent the change.
     pub(crate) fn rearm_save(&mut self, holder: EntityId) -> Option<Outgoing> {
         let session = *self.ents.session.get(&holder)?;
         self.players.get_mut(&session)?.last_save = None;
@@ -1874,11 +1777,9 @@ impl Sim {
         ))
     }
 
-    /// `heal` by `healer` on `target` at `now` (module docs): f1 of the target's most and f7
-    /// restored up to the most, those who see the target told when it restored any
-    /// ([`Sim::to_viewers`]); on a player f3 of its most energy and f2 too, as a whole number
-    /// (ours: the restore `FUN_1408c05b0` was not read), the player told. Its effects are its
-    /// caller's to put on, before it.
+    /// Applies `heal` by `healer` to `target` at `now`: f1 of the target's maximum and f7 are
+    /// restored, up to the maximum, and the players who see the target are sent it when it restored
+    /// any ([`Sim::to_viewers`]).
     pub(crate) fn heal(
         &mut self,
         target: EntityId,
@@ -1938,9 +1839,9 @@ impl Sim {
         events
     }
 
-    /// The player `target` loses `amount` energy at `now`, an effect hit's
-    /// ([`libretrv_content::tables::DamageInfo::energy`]), down to 0 at most (ours): what it is
-    /// told.
+    /// Takes `amount` energy from the player `target` at `now`, for an effect hit
+    /// ([`libretrv_content::tables::DamageInfo::energy`]), down to 0 at most. Returns what the
+    /// player is sent.
     fn lose_energy(&mut self, target: EntityId, amount: i64, now: Instant) -> Vec<Outgoing> {
         let session = self.ents.session.get(&target).copied();
         let player = session.and_then(|session| Some((session, self.players.get_mut(&session)?)));
@@ -1951,7 +1852,7 @@ impl Sim {
         let energy = player.energy(now);
         let whole = energy.integer();
         // A hit's loss stops at 0, or where a debt already stood; N-Charge's goes on into debt down
-        // to the set's −75 (FACT `FUN_1408c2470`, the int path a cloud's f19 takes, ncharge-fuel §6).
+        // to the set's -75 (`FUN_1408c2470`, the int path a cloud's f19 takes).
         let floor = match stats.pool {
             crate::energy::Pool::NCharge => i64::from(crate::energy::MIN_ENERGY),
             crate::energy::Pool::Energy => i64::from(whole.min(0)),
@@ -1968,9 +1869,9 @@ impl Sim {
         vec![Outgoing::new(session, set)]
     }
 
-    /// Lands every effect hit waiting in the store at `now`, in order, those their landings queue
-    /// after them, at most [`MAX_EFFECT_HITS`] (module docs): what the players are told and the
-    /// spawns their f16 asked for.
+    /// Lands every effect hit waiting in the store at `now`, in order, including those their
+    /// landings queue after them, at most [`MAX_EFFECT_HITS`]. Returns what the players are sent
+    /// and the spawns their f16 asked for.
     pub(crate) fn land_effect_hits(&mut self, now: Instant) -> Landed {
         let mut landed = Landed::default();
         let (mut count, mut dropped) = (0usize, 0usize);
@@ -2014,7 +1915,7 @@ impl Sim {
             debug!(effect = %hit.effect, part = ?hit.part, "an effect's hit without its caster; skipped");
             return landed;
         };
-        // One whose effect a minion's effect applied, the lasher's aura's, is the minion's (ours).
+        // A hit whose effect a minion's effect applied (the lasher's aura's) belongs to the minion.
         let parent = self
             .effects
             .get(hit.effect)
@@ -2023,13 +1924,13 @@ impl Sim {
             .and_then(|parent| self.effects.get(parent))
             .map(|parent| parent.holder)
             .filter(|holder| self.ents.minion.contains_key(holder));
-        // The effect path (`FUN_1406699a0`): flags | 1, the attacker in +0x38 on its own holder
-        // alone.
+        // The effect path (`FUN_1406699a0`): flags | 1, with the attacker in +0x38 only on its own
+        // holder.
         let mut info = params.hit;
         info.flags |= EFFECT_HIT_FLAG;
-        // A player's own cost is no critical hit at any chance and rolls no dice, as a trap's, so
-        // it doubles only at a double chance of 100 % or more (ours, INFERRED from the fixed shares
-        // every text gives).
+        // A player's own cost is no critical hit at any chance and rolls no dice, as a trap's. So
+        // it doubles only at a double chance of 100 % or more, since every text gives fixed
+        // shares.
         let own_cost = player && hit.caster == hit.holder;
         if own_cost {
             info.critical = 0.0;
@@ -2083,7 +1984,7 @@ impl Sim {
 impl Sim {
     /// The critical chance the 0x2DA effects `dealer` holds add to its hit on `target`: each whose
     /// dealer tags `dealer` holds and target tags `target` holds
-    /// ([`libretrv_content::tables::CritOnTags`]; FACT
+    /// ([`libretrv_content::tables::CritOnTags`];
     /// `FUN_140696a30`, `FUN_140696820`).
     fn crit_on_tags(&self, dealer: EntityId, target: EntityId) -> f32 {
         let holds = |who: EntityId, tags: &[String], all: bool| {

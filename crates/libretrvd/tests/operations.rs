@@ -57,7 +57,7 @@ async fn pings(player: &mut Player) {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_changed_data_file_is_picked_up_by_reload_without_dropping_a_session() {
+async fn reload_keeps_sessions() {
     let data = tempfile::tempdir().unwrap();
     let tuning_path = data.path().join("tuning.yaml");
     let tuning = Data::builtin_text("tuning.yaml").unwrap();

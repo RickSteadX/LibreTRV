@@ -1,6 +1,6 @@
-//! The spires' own tests (design wg2 sections 6.3 and 9): the capture's measures its fixture keeps
-//! (tests/fixtures/biome_acceptance/spires.yaml; the survey's checkers, notes/wg2/spires-tools
-//! summary.py, peaks.py, caps.py and grad.py, in Rust), and no water by another path's ground.
+//! The spires' own tests: the capture's measures its fixture keeps
+//! (tests/fixtures/biome_acceptance/spires.yaml; the capture study's checkers in Rust), and no
+//! water by another path's ground.
 
 use std::collections::{HashMap, HashSet, VecDeque};
 
@@ -28,7 +28,7 @@ const N8: [[i32; 2]; 8] = [
     [-1, -1],
 ];
 
-/// The upland: over this a column is the high ground's (survey 6).
+/// The upland: over this a column is the high ground's.
 const UPLAND: i32 = 70;
 
 /// Peaks and caps stand at or over this (spires02's checkers' floor), the gradient is read from
@@ -40,7 +40,7 @@ const GRADIENT_FLOOR: i32 = 85;
 const PEAK_RADIUS: i32 = 8;
 
 /// The floor of a path: spires01's plain and the family's own recipes' at the sea's level,
-/// spires02's basins one higher (survey 5.1).
+/// spires02's basins one higher.
 fn floor_of(path: &str) -> i32 {
     if path == "spires02" { 61 } else { 60 }
 }
@@ -50,7 +50,6 @@ fn floor_of(path: &str) -> i32 {
 struct Col {
     top: i32,
     water: Option<i32>,
-    /// The top cell's kind and value.
     top_cell: (u16, u32),
 }
 
@@ -486,14 +485,14 @@ fn the_forbidden_spires_match_the_capture() {
 }
 
 /// How near another path's ground no water lies, in blocks: the shape's fade starts 8 out along
-/// the warped outline, which this reads in straight lines (ours, with slack for the outline).
+/// the warped outline, which this reads in straight lines (with slack for the outline).
 const DRY_BY_OTHERS: i32 = 5;
 
-/// The water keeps off other paths' ground: no water column has another path's within
-/// [`DRY_BY_OTHERS`] (OBSERVED: none in the last 16 blocks before a border, survey 5.2), though
-/// the plain at the water's level runs up to it, so no river runs into a neighbour's hill.
+/// The water keeps off other paths' ground. No water column has another path's within
+/// [`DRY_BY_OTHERS`] (none in the last 16 blocks before a border). The plain at the
+/// water's level still runs up to it, so no river runs into a neighbour's hill.
 #[test]
-fn the_water_keeps_off_other_paths_ground() {
+fn water_avoids_other_paths() {
     let g = ground(7, 11);
     let (layout, zones) = (g.layout(), &g.recipe().zones);
     let row = |x: i32, z: i32| g.zone_at(x, z).map(|zone| zones[zone].row_name());

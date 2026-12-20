@@ -87,7 +87,6 @@ pub struct ChestRow {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CapRow {
-    /// The stars.
     pub stars: u32,
     /// The stars each chest gives once the day's `stars` are given.
     #[serde(default)]
@@ -166,10 +165,6 @@ impl FiveStarRow {
 
 impl RewardsData {
     /// The data file built into the binary.
-    ///
-    /// # Panics
-    ///
-    /// If the built-in file does not parse; the claims' tests read it.
     pub fn builtin() -> &'static Self {
         static BUILTIN: LazyLock<RewardsData> =
             LazyLock::new(|| RewardsData::parse(REWARDS_YAML).expect("built-in rewards data"));
@@ -178,10 +173,6 @@ impl RewardsData {
 
     /// The rewards of `text`; an unknown role, a negative number, or a group without a cap
     /// refuses it.
-    ///
-    /// # Errors
-    ///
-    /// What is wrong, in words.
     pub fn parse(text: &str) -> Result<Self, String> {
         let data: Self = serde_norway::from_str(text).map_err(|error| error.to_string())?;
         if data.paragon.rollover == 0 {

@@ -1,88 +1,81 @@
-# The delve tier plan and its births (D2), read by libretrv-world's delves::plan and delves::births. One owner (D2).
-# A tier's plan (biome, creatures, rooms, counts, objective, modifiers, boss) is a pure draw of the run's seed, the
-# tier index, the gateway's forced entries and the earlier tiers' plans; a birth's numbers are its zone level's row
-# (data/mob_tiers.yaml) times its prefab's delve tags and its mods. No install file or exe table holds any of it (FACT:
-# the client has no selection logic, gap-1-7 §0), so pools, weights and counts are ours, anchored on the capture.
-# Marks per value: FACT (exe, install) | OBSERVED (capture 20261208T181912Z, client 103-475, runs 1-4) | WIKI |
-# INFERRED | ours.
-src: plan.md D2; gap-1-7; mobs.md §1-§10; modifiers.md §1-§4; gap-2-10 §4.1; gap-2-1 C1 C2 C47; gap-2-5 §4.2
+# The delve tier plan and its births, read by libretrv-world's delves::plan and delves::births.
+src: chosen here, fitted to the delve capture
 
-# Zone level of a depth: floor(a·√depth − b), clamped to 0..max. INFERRED: fits the 10 observed points (23-26 → 1,
-# 63-66 → 7, 114-116 → 12, 117 126 127 → 13); b is pinned to (8.54066, 8.59166]. max 20: lang has $DelveZAD_13..20 (FACT).
+# Zone level of a depth: floor(a * sqrt depth - b), clamped to 0..max. It's fitted to the official
+# depths (23-26 -> 1, 63-66 -> 7, 114-116 -> 12, 117 126 127 -> 13); b is pinned to (8.54066,
+# 8.59166]. max 20: lang has $DelveZAD_13..20.
 levels: {a: 2.0, b: 8.56, max: 20}
 
-# The zone label 0x3ac f6 sends: below `delve_from` the adventure table's $ZoneLevel_* (FACT exe names; OBSERVED Adept,
-# Uber_4, Uber_9), from it $DelveZAD_<L> (OBSERVED $DelveZAD_13 at 117, 126, 127).
+# The zone label 0x3ac f6 sends: below `delve_from` the adventure table's $ZoneLevel_* (exe names; seen Adept,
+# Uber_4, Uber_9), from it $DelveZAD_<L>.
 zone_keys: {delve_from: 13, prefix: $DelveZAD_}
 
-# The health curve: levels 0-15 are mob_tiers.yaml's rows unchanged (OBSERVED 3,794 / 93,000 / 13,000,000 /
-# 19,500,000 at 1 / 7 / 12 / 13 match them exactly); above 15 health and outgoing grow ×1.5 a level from row 15
-# (ours: mob_tiers' own ×1.5 a level from 12 to 15 carried on). Stability stays row 15's.
+# The health curve: levels 0-15 are mob_tiers.yaml's rows unchanged (3,794 / 93,000 / 13,000,000 /
+# 19,500,000 at 1 / 7 / 12 / 13 match them exactly). Above 15 health and outgoing grow * 1.5 a level
+# from row 15 (mob_tiers' own * 1.5 a level from 12 to 15 carried on). Stability stays row 15's.
 curve: {from: 15, step: 1.5}
 
-# Stats every delve birth holds beside its row's 2, 6 and 12 (OBSERVED, 1,300+ births: 0 = 1 = 12, 8 = 68, 11 = 1,
-# 18 = 100, 24 = 27 = 45 = 46 = 1). 0x0E f5 is 102, context 51 (OBSERVED). The wire's 0x0E f0 is these over the
-# prefab's own stats (gap-2-10 §4.1).
+# Stats every delve birth holds beside its row's 2, 6 and 12 (1,300+ births: 0 = 1 = 12, 8 = 68, 11 = 1,
+# 18 = 100, 24 = 27 = 45 = 46 = 1). 0x0E f5 is 102, context 51. The wire's 0x0E f0 is these over the
+# prefab's own stats.
 fixed_stats:
   stats: {0: 12.0, 1: 12.0, 8: 68.0, 11: 1.0, 18: 100.0, 24: 1.0, 27: 1.0, 45: 1.0, 46: 1.0}
   context: 51
 
-# A prefab's own delve tags (FACT, its 0xD4 f0) scale its birth. INFERRED from every birth, no exception (mobs.md §2):
-# weak and shooter stack; a shooter without delveWeak keeps health ×1 (not mob_tiers' shooterBasic 0.75).
+# A prefab's own delve tags (its 0xD4 f0) scale its birth. Weak and shooter stack; a shooter without
+# delveWeak keeps health * 1 (not mob_tiers' shooterBasic 0.75).
 prefab_tags:
-  - {tag: delveWeak, health: 0.5}                              # OBSERVED 1,897 at L1, 46,500 at L7, 6.5e6 at L12
-  - {tag: delveShooter, outgoing: 0.5, set: {0: 36.0, 1: 36.0}}  # OBSERVED physical 36, outgoing 65 at L7
-  - {tag: delveThrower, outgoing: 0.5, set: {0: 36.0, 1: 36.0}}  # OBSERVED floateye_pumpkin, crab_lava as shooters
-  - {tag: delveTank, set: {11: 0.65}}                          # OBSERVED stat 11 0.65 (fragile on top: 1.65)
+  - {tag: delveWeak, health: 0.5}                              # Seen 1,897 at L1, 46,500 at L7, 6.5e6 at L12
+  - {tag: delveShooter, outgoing: 0.5, set: {0: 36.0, 1: 36.0}}  # Seen physical 36, outgoing 65 at L7
+  - {tag: delveThrower, outgoing: 0.5, set: {0: 36.0, 1: 36.0}}  # Seen floateye_pumpkin, crab_lava as shooters
+  - {tag: delveTank, set: {11: 0.65}}                          # Seen stat 11 0.65 (fragile on top: 1.65)
 
-# Creature mods: the f0 spawn-list id (= the 0xD4 tag), its f17 label $DelveCreatureMod_<label> (FACT lang, case kept;
-# OBSERVED id → label pairs), its HUD deco placeable/deco/delve/<deco> (OBSERVED f9 spelling), its count factor (ours,
-# gap-1-7 §4.3 4-class fit: antumbral 1.8, tenebrous 0.7, fragile/weak/buffOnDeath 1.1, any other 0.85, placebo 1),
-# its birth factors (OBSERVED mobs.md §2), its draw weight (ours: seen 1, placebo 2, unseen 0.25) and whether the
-# per-type draw takes it (`pool`; the Dark mods and miniBoss are placed by rule).
+# Creature mods: the f0 spawn-list id (= the 0xD4 tag), and its f17 label $DelveCreatureMod_<label>
+# (lang, case kept; Seen id -> label pairs). Its HUD deco placeable/deco/delve/<deco>. Its count
+# factor (a 4-class fit to the capture: antumbral 1.8, tenebrous 0.7, fragile/weak/buffOnDeath 1.1,
+# any other 0.85, placebo 1). Its birth factors, its draw weight and whether the per-type draw takes
+# it (`pool`; the Dark mods and miniBoss are placed by rule).
 creature_mods:
-  - {id: placebo, label: Placebo, count: 1.0, weight: 2.0}                       # OBSERVED T23 T24 T63 T64 T65 T116
-  - {id: berserker, label: berserker, deco: berserker, count: 0.85}              # OBSERVED T23
-  - {id: berserkerHard, label: berserkerHard, deco: berserkerstacking, count: 0.85}  # OBSERVED T114
-  - {id: spitsFire, label: SummonTurret, deco: spawnturret, count: 0.85}         # OBSERVED T23 T126 T114
-  - {id: buffOnDeath, label: buffOnDeath, deco: buffondeath, count: 1.1}         # OBSERVED T23 T25 T64 T126 T115 T116
-  - {id: spellResistant, label: SpellResistant, deco: spellresistant, count: 0.85}  # OBSERVED T24 T25
-  - {id: physicalResistant, label: PhysicalResistant, deco: physicalresistant, count: 0.85}  # OBSERVED T25 T63
-  - {id: rangedProtection, label: RangedProtection, deco: rangedimmune, count: 0.85}  # OBSERVED T63 T115 T116
-  - {id: spawnShadowChickens, label: ShadowChickens, deco: spawnshadowchickens, count: 0.85}  # OBSERVED T25 T65 T115 T116
-  - {id: spawnClone, label: SpawnClone, deco: spawnclone, count: 0.85}           # OBSERVED T64 T65 T114 T116
-  - {id: spawnMushrooms, label: SpawnMushrooms, deco: spawnmushrooms, count: 0.85}  # OBSERVED T65 T114
-  - {id: fragile, label: Fragile, deco: fragile, count: 1.1, health: 0.75, add: {11: 1.0}}  # OBSERVED 2,845.5 at L1, stat 11 2.0
-  - {id: weak, label: Weak, deco: weak, count: 1.1, health: 0.75, outgoing: 0.5}  # OBSERVED 69,750 and 65 at L7
-  # OBSERVED speed 102 and outgoing 162.5 at L7; the agile boss's outgoing 810 over 660 (one sample) is its own factor.
+  - {id: placebo, label: Placebo, count: 1.0, weight: 2.0}                       # Seen T23 T24 T63 T64 T65 T116
+  - {id: berserker, label: berserker, deco: berserker, count: 0.85}              # Seen T23
+  - {id: berserkerHard, label: berserkerHard, deco: berserkerstacking, count: 0.85}  # Seen T114
+  - {id: spitsFire, label: SummonTurret, deco: spawnturret, count: 0.85}         # Seen T23 T126 T114
+  - {id: buffOnDeath, label: buffOnDeath, deco: buffondeath, count: 1.1}         # Seen T23 T25 T64 T126 T115 T116
+  - {id: spellResistant, label: SpellResistant, deco: spellresistant, count: 0.85}  # Seen T24 T25
+  - {id: physicalResistant, label: PhysicalResistant, deco: physicalresistant, count: 0.85}  # Seen T25 T63
+  - {id: rangedProtection, label: RangedProtection, deco: rangedimmune, count: 0.85}  # Seen T63 T115 T116
+  - {id: spawnShadowChickens, label: ShadowChickens, deco: spawnshadowchickens, count: 0.85}  # Seen T25 T65 T115 T116
+  - {id: spawnClone, label: SpawnClone, deco: spawnclone, count: 0.85}           # Seen T64 T65 T114 T116
+  - {id: spawnMushrooms, label: SpawnMushrooms, deco: spawnmushrooms, count: 0.85}  # Seen T65 T114
+  - {id: fragile, label: Fragile, deco: fragile, count: 1.1, health: 0.75, add: {11: 1.0}}  # Seen 2,845.5 at L1, stat 11 2.0
+  - {id: weak, label: Weak, deco: weak, count: 1.1, health: 0.75, outgoing: 0.5}  # Seen 69,750 and 65 at L7
+  # Seen speed 102 and outgoing 162.5 at L7; the agile boss's outgoing 810 over 660 (one sample) is its own factor.
   - {id: agile, label: Agile, deco: agile, count: 0.85, speed: 1.5, outgoing: 1.25, boss_outgoing: 1.2272727}
-  - {id: delveAntumbral, label: Antumbral, deco: antumbral, count: 1.8, dark: less, pool: false}   # OBSERVED zones 12-13
-  - {id: delveTenebrous, label: Tenebrous, deco: tenebrous, count: 0.7, dark: great, pool: false}  # OBSERVED T115 T116
-  # OBSERVED T115 fae_wildfae_mwarrior: MaxHealth 1.5534e9 (f32 1,553,400,064) of 13e6, outgoing 8,500 of 6,000, scale 1.2,
-  # tag delveMiniBoss12.
+  - {id: delveAntumbral, label: Antumbral, deco: antumbral, count: 1.8, dark: less, pool: false}   # Seen zones 12-13
+  - {id: delveTenebrous, label: Tenebrous, deco: tenebrous, count: 0.7, dark: great, pool: false}  # Seen T115 T116
+  # On the official server a T115 fae_wildfae_mwarrior had MaxHealth 1.5534e9 (f32 1,553,400,064) of
+  # 13e6, outgoing 8,500 of 6,000, scale 1.2 and tag delveMiniBoss12.
   - {id: miniBoss, label: MiniBoss, deco: deltalith_miniBoss, count: 1.0, health: 119.49231, outgoing: 1.4166667, scale: 1.2, tag: delveMiniBoss, pool: false}
-  # Never seen (FACT lang and decos): ids UNKNOWN, the label's suffix taken (ours); weight 0.25 (ours).
+  # Never seen (lang and decos): ids unknown, the label's suffix taken; weight 0.25.
   - {id: Arena, label: Arena, deco: arena, count: 0.85, weight: 0.25}
   - {id: icyGround, label: icyGround, deco: icyground_onaggro, count: 0.85, weight: 0.25}
   - {id: antiSolo2, label: antiSolo2, deco: antisolo2, count: 0.85, weight: 0.25}
-  - {id: slowPlayersOnHit, label: slowPlayersOnHit, deco: slowplayersonhit, count: 0.85, weight: 0.25, challenge: true}  # WIKI Challenge-only
+  - {id: slowPlayersOnHit, label: slowPlayersOnHit, deco: slowplayersonhit, count: 0.85, weight: 0.25, challenge: true}  # Wiki Challenge-only
   - {id: debuffOnRangedDamage, label: debuffOnRangedDamage, deco: debuffonranged, count: 0.85, weight: 0.25}
   - {id: SpellImmune, label: SpellImmune, deco: spellimmune, count: 0.85, weight: 0.25}
   - {id: PhysicalImmune, label: PhysicalImmune, deco: physicalimmune, count: 0.85, weight: 0.25}
 
-# Mods per path type (ours, gap-1-7 §7.3 on the 10 tiers): from level `high_from` 1 or 2 (P(2) `high_two`); below it a
+# Mods per path type (fitted to the capture's 10 tiers): from level `high_from` 1 or 2 (P(2) `high_two`); below it a
 # vault tier 0-2 uniform, any other exactly 1. A type never takes a mod twice.
 mods_per_type: {high_from: 12, high_two: 0.75, vault: [0, 2], normal: 1}
 
-# The Dark mods (ours on OBSERVED zones 12-13: every tier had ≥ 1 antumbral type, 2 of 4 a tenebrous one; none below
-# 12): from `from_level` one type always takes antumbral and each other with P `antumbral_more`; another type takes
-# tenebrous with P `tenebrous_chance`. Each fills one of its type's mod slots, at a drawn place in its list.
+# The Dark mods are a guess fitted to official zones 12-13. There every tier had >= 1 antumbral type
+# and half had a tenebrous one; zones below 12 had none. From `from_level` one type always takes
+# antumbral, and each other with P `antumbral_more`. Another type takes tenebrous with P
+# `tenebrous_chance`. Each fills one of its type's mod slots, at a drawn place in its list.
 dark_mods: {from_level: 12, antumbral: delveAntumbral, tenebrous: delveTenebrous, antumbral_more: 0.2, tenebrous_chance: 0.5}
 
-# Dark, stat 40: the placeholder (owner: a hook, no gameplay). Computed for every birth and kept on its record; sent
-# and set only when `apply` is true (then combat's light_factor, FUN_140931e50, uses it). OBSERVED: none and the tag
-# delvePreDark below 12; delveDark12 6,000, Less 5,000, Great 6,667; delveDark13 8,000, Less 7,333. Ours: +2,000 a level
-# above the last listed, Less and Great ∓667 where the table has none.
+# Dark, stat 40: a placeholder: a hook with no gameplay.
 dark:
   apply: false
   from_level: 12
@@ -94,7 +87,7 @@ dark:
   great: {12: 6667.0}
   step_less_great: 667.0
 
-# Mob-wide tags, in the order a birth's 0xD4 f1 lists them (OBSERVED, plan D2 "Tags"; gap-2-1 C1, C47).
+# Mob-wide tags, in the order a birth's 0xD4 f1 lists them.
 tags:
   affixes: taggedaffixes
   decor: delveDecorLoot_
@@ -108,55 +101,54 @@ tags:
   clone: clone
   no_loot: noloot
 
-# Room ids depth·256 + k, k 0-11 the path, 12 the lair (OBSERVED 23 → 5888..5900); T.f9, the lair cell's centre, is the
-# lair room's least corner + `lair_centre` on each axis (OBSERVED T25 (1952, 32, 160) of (1920, 0, 128)).
+# Room ids depth * 256 + k, k 0-11 the path, 12 the lair (23 -> 5888..5900). T.f9, the lair cell's
+# centre, is the lair room's least corner + `lair_centre` on each axis (seen T25 (1952, 32, 160) of
+# (1920, 0, 128)).
 rooms: {per_depth: 256, path: 12, lair_centre: 32}
 
-# Counts (ours on gap-1-7 §4.3): a tier's base B uniform in `base`, ×`mini_boss_tier` on a mini-boss tier; a type's count
-# round(B·Π its mods' count factors) within `clamp`; 4 types, 3 rooms each.
+# Counts: a tier's base B uniform in `base`, * `mini_boss_tier` on a mini-boss tier; a type's count
+# round(B * Π its mods' count factors) within `clamp`; 4 types, 3 rooms each.
 counts: {base: [8, 15], mini_boss_tier: 0.5, clamp: [3, 25], types: 4, rooms_each: 3}
 
-# Objective X (ours on gap-1-7 §6; FACT the npckills target (int)(f1·Σ path counts + 0.5)). setall is [X, crowd]. X is
-# drawn from npckills, checkpoints and monoliths but the previous tier's, the one the two tiers before did not use
-# weighing `prefer_unused` against 1 (ours).
+# Objective X, a guess fitted to the official runs. The npckills target is (int)(f1 * Σ path
+# counts + 0.5). setall is [X, crowd]. X is drawn from npckills, checkpoints and monoliths, except
+# the previous tier's. The one the two tiers before didn't use weighs `prefer_unused` against 1.
 objectives:
   prefer_unused: 2.0
-  npckills: {f0: 2, f4: 1, f1: 0.5, f1_vault: 0.75}       # OBSERVED f1 0.75 → 86 (T25), 0.5 → 54, 99, 83
-  checkpoints: {rooms: 5, high_from: 12, high_rooms: 2}  # OBSERVED 5 at zones 1 and 7, 2 at 12 (driver UNKNOWN)
-  monoliths: {count: 4, rooms: [2, 5, 8, 11]}            # OBSERVED T24 T64: rooms 2/5/8/11, one type each
-  crowd: {fraction: 0.25, radius: 30.0}                  # OBSERVED every path tier
-  # The loot objective, "Collect {0}: {1}/{2}" (FACT its class DelveLoot and fields, gap-2-11 §5; its key `loot`
-  # INFERRED). Never OBSERVED in the 4 runs' path tiers, so `weight` 0 keeps it out of the draw; ours its goals: each
-  # coin a player claims in the tier credits its goal's `items` (their counts, delves/coins.yaml), and the goal wants
-  # per_player × max(1, the players' presence) of them.
+  npckills: {f0: 2, f4: 1, f1: 0.5, f1_vault: 0.75}       # Seen f1 0.75 -> 86 (T25), 0.5 -> 54, 99, 83
+  checkpoints: {rooms: 5, high_from: 12, high_rooms: 2}  # Seen 5 at zones 1 and 7, 2 at 12 (driver unknown)
+  monoliths: {count: 4, rooms: [2, 5, 8, 11]}            # Seen T24 T64: rooms 2/5/8/11, one type each
+  crowd: {fraction: 0.25, radius: 30.0}                  # Seen every path tier
+  # The loot objective, "Collect {0}: {1}/{2}" (its class DelveLoot and fields). Its key
+  # `loot` is a guess.
   loot:
     weight: 0.0
     goals:
       - {key: crystals, name: "$DelveRequirement_Goal_Crystals", per_player: 15,
          items: [item/crafting/crystal, item/currency/delve_crystal_catastrophe]}
 
-# Path mods (ours on gap-1-7 §7.3): P by zone level (0 to 3: 0; 4-11: 0.33; 12+: 0.75), then a weighted draw. id is the
-# $DelvePathMod_ suffix (FACT lang); `mob_tag` goes on every path mob (OBSERVED flaskRefiller only); `marker` is how the
-# ground marks the tier's exits: chevrons (default), chroma or no_chevrons (gap-2-7 §2).
+# Path mods: P by zone level (0 to 3: 0; 4-11: 0.33; 12+: 0.75), then a weighted draw. id is the
+# $DelvePathMod_ suffix (lang). `mob_tag` goes on every path mob. `marker` is how the ground
+# marks the tier's exits: chevrons (default), chroma or no_chevrons.
 path_mods:
   chance: [[0, 0.0], [4, 0.33], [12, 0.75]]
   rows:
-    - {id: FlaskRefiller, deco: flaskrefiller, weight: 2.0, mob_tag: flaskRefiller}  # OBSERVED T65 T126 T115
-    - {id: SpeedBlocks, deco: deltalith_speedblocks, weight: 1.0, marker: chroma}    # OBSERVED T114 (chevrons painted, gap-2-7 §2)
-    - {id: noChevrons, deco: pathnochevrons, weight: 1.0, marker: no_chevrons}       # FACT deco; not seen (gap-2-7 §2)
-    - {id: explosions, deco: pathexplosions, weight: 1.0}                            # FACT deco; not seen
-    - {id: smokey, weight: 0.0}                                                      # FACT lang; no deco found
-    - {id: spikeCovered, weight: 0.0}                                                # FACT lang; no deco found
+    - {id: FlaskRefiller, deco: flaskrefiller, weight: 2.0, mob_tag: flaskRefiller}  # Seen T65 T126 T115
+    - {id: SpeedBlocks, deco: deltalith_speedblocks, weight: 1.0, marker: chroma}    # Seen T114 (chevrons painted)
+    - {id: noChevrons, deco: pathnochevrons, weight: 1.0, marker: no_chevrons}       # Deco; not seen
+    - {id: explosions, deco: pathexplosions, weight: 1.0}                            # Deco; not seen
+    - {id: smokey, weight: 0.0}                                                      # Lang; no deco found
+    - {id: spikeCovered, weight: 0.0}                                                # Lang; no deco found
 
-# Lair mods (ours on gap-1-7 §7.3): none below `from_depth` (OBSERVED none at 23, 24; one at every other tier); Vulnerable
-# I-III and Trigger Finger weight 1, others 0.25. `tag` goes on the boss (OBSERVED; UNKNOWN for the unseen ones).
+# Lair mods: none below `from_depth`; Vulnerable
+# I-III and Trigger Finger weight 1, others 0.25. `tag` goes on the boss (unknown for the unseen ones).
 lair_mods:
   from_depth: 25
   rows:
-    - {id: increaseIncDmg_15, deco: deltalith_bossIncreaseDamage_15, tag: dlv_lair_incdmg_up_15, weight: 1.0}  # OBSERVED ×3
-    - {id: increaseIncDmg_30, deco: deltalith_bossIncreaseDamage_30, tag: dlv_lair_incdmg_up_30, weight: 1.0}  # OBSERVED ×2
-    - {id: increaseIncDmg_45, deco: deltalith_bossIncreaseDamage_45, tag: dlv_lair_incdmg_up_45, weight: 1.0}  # OBSERVED ×2
-    - {id: stopDpsStun, deco: deltalith_stopDpsStun, tag: dlv_lair_stopdps_stun, weight: 1.0}                 # OBSERVED T65
+    - {id: increaseIncDmg_15, deco: deltalith_bossIncreaseDamage_15, tag: dlv_lair_incdmg_up_15, weight: 1.0}  # Seen * 3
+    - {id: increaseIncDmg_30, deco: deltalith_bossIncreaseDamage_30, tag: dlv_lair_incdmg_up_30, weight: 1.0}  # Seen * 2
+    - {id: increaseIncDmg_45, deco: deltalith_bossIncreaseDamage_45, tag: dlv_lair_incdmg_up_45, weight: 1.0}  # Seen * 2
+    - {id: stopDpsStun, deco: deltalith_stopDpsStun, tag: dlv_lair_stopdps_stun, weight: 1.0}                 # Seen T65
     - {id: reduceIncDmg_15, deco: deltalith_bossreduceincdmg_15, weight: 0.25}
     - {id: reduceIncDmg_30, deco: deltalith_bossreduceincdmg_30, weight: 0.25}
     - {id: reduceIncDmg_45, deco: deltalith_bossreduceincdmg_45, weight: 0.25}
@@ -169,36 +161,37 @@ lair_mods:
     - {id: Gravity, deco: deltalith_bossantigrav, weight: 0.25}
     - {id: graveyardAoeRoot, deco: deltalith_graveyard_creaturaoeroot, weight: 0.25}
 
-# Tier mutators (ours on gap-1-7 §7.3): P `chance`, then a weighted draw; a row's deco by zone level (`by_level`, the
-# largest `from` at or below the level) or drawn uniformly (`decos`). OBSERVED Terror I at zone 1, II at 12, III at 13.
+# Tier mutators: P `chance`, then a weighted draw; a row's deco by zone level (`by_level`, the
+# largest `from` at or below the level) or drawn uniformly (`decos`). Seen Terror I at zone 1, II at 12, III at 13.
 mutators:
   chance: 0.9
   rows:
-    - {id: vampirism, weight: 0.4, decos: [vampirism]}                       # OBSERVED ×4
+    - {id: vampirism, weight: 0.4, decos: [vampirism]}                       # Seen * 4
     - {id: terror, weight: 0.4, by_level: [[0, increaseplayerdamage_01], [12, increaseplayerdamage_02], [13, increaseplayerdamage_03]]}
-    - {id: thirsty, weight: 0.2, decos: [flasks_n01, flasks_n02, flasks_n03]}  # OBSERVED flasks_n02 at T25; FACT decos
+    - {id: thirsty, weight: 0.2, decos: [flasks_n01, flasks_n02, flasks_n03]}  # Seen flasks_n02 at T25; decos
 
-# The vault (Shadowy Soul Vault, loot tag `lootlevel`): every `every`th consecutive boss of a run, tier index 2, 5, 8 …
-# (OBSERVED T25 T65 T116; WIKI "every 3rd consecutive Delve Boss"); its births carry tier2, the others tier1 (OBSERVED).
+# The vault (Shadowy Soul Vault, loot tag `lootlevel`): every `every`th consecutive boss of a run, tier index 2, 5, 8 ...;
+# its births carry tier2, the others tier1.
 vault: {every: 3, deco: lootlevel, tier_tag: 2, plain_tag: 1}
 
-# Biome rules (ours on gap-1-7 §2.3): no repeat of the previous biome; none of the run's last `exclude_last` while another
-# is left; the Trovian family ×`family_weight` from depth `family_from`.
+# Biome rules: no repeat of the previous biome; none of the run's last `exclude_last` while another
+# is left; the Trovian family * `family_weight` from depth `family_from`.
 biome_rules: {exclude_last: 3, family_weight: 2.0, family_from: 112}
 
-# Biomes. key: $DelveTier_<key> (FACT lang); decor: the TierDecor name and delveDecorLoot_<decor> (OBSERVED where seen);
-# random/stepper: the least depth of a random pick (WIKI) and of a stepper (FACT); enabled: in the random rotation (§3
-# Q1: the 8 dressed biomes plus Trovian and Extreme); stepper_only: kept out of random picks (a switch); music: T.f11
-# (OBSERVED where marked, else gap-2-5 §4.2 picks, ours); pool: [path prefab under npc/delve/path/, its
-# $DelvePathCreature_ suffix (FACT lang), grade O observed here | W wiki | T family tag | N name]; themed: its guardians;
-# mini_boss: the creature a killMiniBoss tier puts in room 0. A forced entry (gateway) may pick a row that is not enabled.
+# Biomes. key: $DelveTier_<key> (lang). decor: the TierDecor name and delveDecorLoot_<decor>.
+# random/stepper: the least depth of a random pick (wiki) and of a stepper. enabled: in the random
+# rotation (the 8 dressed biomes plus Trovian and Extreme). stepper_only: kept out of random picks
+# (a switch). music: T.f11. pool: [path prefab under npc/delve/path/, its $DelvePathCreature_ suffix
+# (lang), grade O observed here | W wiki | T family tag | N name]. themed: its guardians. mini_boss:
+# the creature a killMiniBoss tier puts in room 0. A forced entry (gateway) may pick a row that is
+# not enabled.
 biomes:
   - key: Graveyard
     decor: graveyard
     random: 15
     stepper: 23
     enabled: true
-    music: Set_State_mus_biome_05   # OBSERVED T23, T116
+    music: Set_State_mus_biome_05   # Seen T23, T116
     pool: [[bat_brown, BatBrown, O], [bat_dragonwhelp, BatDragonwhelp, O], [floateye_pumpkin, FloateyePumpkin, O], [wraith_boneblade, WraithBoneblade, O]]
     themed: [graveyard_wraith_boneblade_boss]
   - key: Pirate
@@ -206,7 +199,7 @@ biomes:
     random: 5
     stepper: 23
     enabled: true
-    music: Set_State_mus_biome_00   # OBSERVED T24
+    music: Set_State_mus_biome_00   # Seen T24
     pool: [[biped_pirate_cannoneer, pirate_cannoneer, O], [biped_pirate_undead_cannoneer, pirate_undead_cannoneer, O], [crab_blue, CrabBlue, O], [crab_coralshell, CrabCoralshell, O], [biped_pirate_melee, pirate_melee, N], [biped_pirate_undead_melee, pirate_undead_melee, N], [biped_crabwarrior, Crabwarrior, N]]
     themed: [dragon_pirate]
   - key: Volcano
@@ -214,21 +207,21 @@ biomes:
     random: 25
     stepper: 25
     enabled: true
-    music: Set_State_mus_biome_06   # OBSERVED T25
+    music: Set_State_mus_biome_06   # Seen T25
     pool: [[bee_magmito, BeeMagmito, O], [crab_lava, CrabLava, O], [biped_lavaman, BipedLavaman, O], [dragon_red, DragonRed, O], [beetle_firebug, BeetleFirebug, N], [blastflower_orangecave, BlastflowerOrangecave, N]]
   - key: Neon
     decor: neonUnderground
     random: 45
     stepper: 45
     enabled: true
-    music: Set_State_mus_biome_07   # OBSERVED T63, T114
+    music: Set_State_mus_biome_07   # Seen T63, T114
     pool: [[spider_robot, SpiderRobot, O], [biped_robot, BipedRobot, O], [robot_cannon_biped, RobotCannonBiped, O], [robowraith, Robowraith, O], [bee_taseroid, BeeTaseroid, O], [bee_decompiler, BeeDecompiler, O], [robot_cannon_flying, RobotCannonFlying, O], [bee_cyberdrone, BeeCyberdrone, T]]
   - key: SaurianSwamp
     decor: saurianSwamp
-    random: 55   # WIKI; the stepper's 45 does not gate random picks (gap-1-7 §2.1)
+    random: 55   # Wiki; the stepper's 45 does not gate random picks
     stepper: 45
     enabled: true
-    music: Set_State_mus_biome_10   # OBSERVED T64
+    music: Set_State_mus_biome_10   # Seen T64
     pool: [[trog_bird, TrogBird, O], [trog_ape, TrogApe, O], [dimetrodon, Dimetrodon, O], [trog_dino, TrogDino, O], [trog_frog, TrogFrog, N], [archeoceratops, Archeoceratops, N], [dragonfly_jade, Dragonfly_jade, N]]
     themed: [saurianSwamp_diatryma, saurianSwamp_quetzalcoatlus, saurianSwamp_scissorhand, saurianSwamp_trex, saurianSwamp_triceratops]
   - key: Candoria
@@ -236,52 +229,52 @@ biomes:
     random: 65
     stepper: 65
     enabled: true
-    music: Set_State_mus_dungeon_shadow_arena   # OBSERVED T65
+    music: Set_State_mus_dungeon_shadow_arena   # Seen T65
     pool: [[biped_candy_ginger_man, BipedCandyGingerMan, O], [biped_candy_lollipop_red, BipedCandyLollipopRed, O], [biped_candy_muffin_man, BipedCandyMuffinMan, O], [bee_candy, BeeCandy, O], [punchbot_candy_cake, PunchbotCandyCake, T]]
   - key: FaeWild
     decor: faeWild
-    random: 1    # WIKI crafted biome
+    random: 1    # Wiki crafted biome
     stepper: 23
-    weight: 0.5  # WIKI "Crack the Court frequency was reduced"
+    weight: 0.5  # Wiki "Crack the Court frequency was reduced"
     enabled: true
-    music: Set_State_mus_biome_04   # OBSERVED T115
+    music: Set_State_mus_biome_04   # Seen T115
     pool: [[fae_wildfae_fwarrior, wildfae_fwarrior, O], [fae_wildfae_fcaster, wildfae_fcaster, O], [fae_wildfae_mrogue, wildfae_mrogue, O], [fae_wildfae_mwarrior, wildfae_mwarrior, O], [fae_wildfae_faewing, wildfae_faewing, T], [fae_wildfae_pitcher_plant, wildfae_pitcherplant, T]]
     themed: [fae_wildfae_king, fae_wildfae_queen, fae_wildfae_spider]
-    mini_boss: fae_wildfae_mwarrior   # OBSERVED T115; killMiniBoss only here (INFERRED, 1 sample)
+    mini_boss: fae_wildfae_mwarrior   # Seen T115; killMiniBoss only here
   - key: Outrageous
-    decor: colorful   # OBSERVED T126
+    decor: colorful   # Seen T126
     random: 124
     enabled: true
     family: true
-    music: Set_State_mus_dungeon_shadow_arena   # OBSERVED T126 at join
-    pool: [[iguana_green, IguanaGreen, O]]       # OBSERVED T126, no other home seen
+    music: Set_State_mus_dungeon_shadow_arena   # Seen T126 at join
+    pool: [[iguana_green, IguanaGreen, O]]       # Seen T126, no other home seen
   - key: Trovian
-    decor: colorful   # ours: on Outrageous' dressing (§3 Q1); its own decor key UNKNOWN
+    decor: colorful   # on Outrageous' dressing ; its own decor key unknown
     random: 100
     enabled: true
     family: true
-    music: Set_State_mus_dungeon_shadow_arena   # OBSERVED the prepared record 117
+    music: Set_State_mus_dungeon_shadow_arena   # Seen the prepared record 117
     pool: [[iguana_green, IguanaGreen, O]]
   - key: Extreme
-    decor: colorful   # ours, as Trovian
+    decor: colorful   # as Trovian
     random: 112
     enabled: true
     family: true
-    music: Set_State_mus_dungeon_shadow_arena   # OBSERVED the prepared record 127
+    music: Set_State_mus_dungeon_shadow_arena   # Seen the prepared record 127
     pool: [[iguana_green, IguanaGreen, O]]
-  # Placeholder rows: off in the rotation, a forced entry's only (dressing UNKNOWN).
+  # Placeholder rows: off in the rotation, a forced entry's only (dressing unknown).
   - key: BeeHive
     decor: beeHive
     random: 5
     stepper: 23
-    music: Set_State_mus_biome_01   # OBSERVED the prepared record 26
+    music: Set_State_mus_biome_01   # Seen the prepared record 26
     pool: [[bee_vesracna, BeeVesracna, W], [bee, Bee, N], [bee_firefly, BeeFirefly, N], [bee_stingdrake, BeeStingdrake, N], [spider_brown, SpiderBrown, N], [beetle_cave, BeetleCave, N]]
     themed: [beehive_bee_waspspider]
   - key: Library
     decor: library
     random: 55
     stepper: 55
-    music: Set_State_mus_dungeon_shadow_arena   # OBSERVED the prepared record 66
+    music: Set_State_mus_dungeon_shadow_arena   # Seen the prepared record 66
     pool: [[bat_book, BatBook, W], [golem_ice, GolemIce, W], [stiltstitcher_undertow, Stiltstitcher, W], [biped_yeti, Yeti, N]]
   - key: Amperium
     decor: amperium
@@ -329,7 +322,7 @@ biomes:
     stepper: 165
     stepper_only: true
     music: Set_State_mus_ocean_00
-    # FACT: the depths_* prefabs have no $DelvePathCreature_ key; ours, the unresolved key of the prefab's name.
+    # The depths_* prefabs have no $DelvePathCreature_ key, the unresolved key of the prefab's name.
     pool: [[biped_tail_depths_air, biped_tail_depths_air, T], [biped_tail_depths_fire, biped_tail_depths_fire, T], [biped_tail_depths_water, biped_tail_depths_water, T], [blastflower_depths_fire, blastflower_depths_fire, T], [clam_depths_air, clam_depths_air, T], [crab_depths_water, crab_depths_water, T], [dragonfly_depths_fire, dragonfly_depths_fire, T], [fae_depths_water, fae_depths_water, T], [floateye_depths_water, floateye_depths_water, T], [iguana_depths_air, iguana_depths_air, T], [observer_depths_air, observer_depths_air, T], [pentapod_depths_fire, pentapod_depths_fire, T], [soulthief_depths_fire, soulthief_depths_fire, T]]
     themed: [depths_kraken]
   # Event biomes: only while their event's switch turns them on (none is live).
@@ -364,13 +357,9 @@ biomes:
     music: Set_State_mus_biome_05
     pool: [[events/biped_tail_werewolf_basic, events_biped_tail_werewolf_basic, N], [events/biped_tail_werewolf_caster, events_biped_tail_werewolf_caster, N], [events/biped_tail_werewolf_spear, events_biped_tail_werewolf_spear, N], [events/wolf_brown, events_wolf_brown, N], [events/wolf_grey, events_wolf_Grey, N], [events/wolf_white, events_wolf_White, N], [events/quetzalcoatlus_owl, events_quetzalcoatlus_owl, N], [events/quetzalcoatlus_crow, events_quetzalcoatlus_crow, N]]
 
-# Bosses: the lair entry delve_boss_<name> (FACT, the gateways' 0x3da names, case kept), its prefab under npc/delve/boss/
-# (FACT install; INFERRED for castle_catastrophe_fiona and depths_kraken), its class (FACT gateway frequency: 7/9
-# generic, 7/8 guardian). Event bosses are left out. Picks (ours on gap-1-7 §5): a vault tier draws the biome's themed
-# guardians at `vault_themed` in all and the neutral ones (no theme) for the rest; another tier the generics at
-# `generic`, the biome's themed at `themed` (all non-event guardians for the Trovian family); never the previous boss.
-# Mods (ours on OBSERVED): 1, a vault's 2, from the creature mods' pool; from the Dark level one of them is antumbral
-# (OBSERVED T114 T115 T126 antumbral alone, the vault T116 antumbral and chickens).
+# Bosses: the lair entry delve_boss_<name> (the gateways' 0x3da names, case kept) and its prefab
+# under npc/delve/boss/. Then its class (gateway frequency: 7/9 generic, 7/8 guardian). The prefabs
+# of castle_catastrophe_fiona and depths_kraken are guesses.
 bosses:
   vault_themed: 0.5
   generic: 0.6
@@ -381,78 +370,69 @@ bosses:
     - [generic_dragon_balefire, generic/dragon_balefire, generic]
     - [generic_dragon_ice, generic/dragon_ice, generic]
     - [generic_dragon_red, generic/dragon_red, generic]
-    - [generic_giant_ice_king, generic/giant_ice_king, generic]          # OBSERVED T63
+    - [generic_giant_ice_king, generic/giant_ice_king, generic]          # Seen T63
     - [generic_lavaman_boss, generic/lavaman_boss, generic]
-    - [generic_plasmablack_boss, generic/plasmablack_boss, generic]    # OBSERVED T24
+    - [generic_plasmablack_boss, generic/plasmablack_boss, generic]    # Seen T24
     - [generic_plasmablue_boss, generic/plasmablue_boss, generic]
-    - [generic_plasmagreen_boss, generic/plasmagreen_boss, generic]    # OBSERVED T114
+    - [generic_plasmagreen_boss, generic/plasmagreen_boss, generic]    # Seen T114
     - [generic_plasmared_boss, generic/plasmared_boss, generic]
     - [generic_shadowshroom_king, generic/shadowshroom_king, generic]
-    - [generic_wight_king_boss, generic/wight_king_boss, generic]      # OBSERVED T23
+    - [generic_wight_king_boss, generic/wight_king_boss, generic]      # Seen T23
     - [beehive_bee_waspspider, beehive_bee_waspspider, guardian]
     - [castle_catastrophe_fiona, castle_catastra_generic_biped_tail_cat_caster, guardian]
     - [depths_kraken, hydra_depths, guardian]
     - [dragon_pirate, dragon_pirate, guardian]
     - [dreadnought, dreadnought, guardian]
     - [fae_wildfae_king, fae_wildfae_king, guardian]
-    - [fae_wildfae_queen, fae_wildfae_queen, guardian]                 # OBSERVED T115
+    - [fae_wildfae_queen, fae_wildfae_queen, guardian]                 # Seen T115
     - [fae_wildfae_spider, fae_wildfae_spider, guardian]
     - [generic_baleking_boss_shadowseve, generic/baleking_boss_shadowseve, guardian]
     - [golem_ampcannon, golem_ampcannon, guardian]
-    - [graveyard_wraith_boneblade_boss, graveyard_wraith_boneblade_boss, guardian]  # OBSERVED T126, T116
+    - [graveyard_wraith_boneblade_boss, graveyard_wraith_boneblade_boss, guardian]  # Seen T126, T116
     - [hydra, hydra, guardian]
     - [jellyfish, jellyfish, guardian]
     - [lobster, lobster, guardian]
     - [luna, luna, guardian]
     - [manta, manta, guardian]
     - [pinatagod, pinatagod, guardian]
-    - [prophet, prophet, guardian]                                     # OBSERVED T25, T65
+    - [prophet, prophet, guardian]                                     # Seen T25, T65
     - [saurianSwamp_diatryma, saurianswamp_diatryma, guardian]
-    - [saurianSwamp_quetzalcoatlus, saurianswamp_quetzalcoatlus, guardian]  # OBSERVED T64
+    - [saurianSwamp_quetzalcoatlus, saurianswamp_quetzalcoatlus, guardian]  # Seen T64
     - [saurianSwamp_scissorhand, saurianswamp_scissorhand, guardian]
     - [saurianSwamp_trex, saurianswamp_trex, guardian]
     - [saurianSwamp_triceratops, saurianswamp_triceratops, guardian]
     - [spikewalker, spikewalker, guardian]
 
-# Boss numbers: their own table, not the level row (OBSERVED, mobs.md §4: ×261 / ×1,075 / ×600 / ×638 of it).
-# Between and beyond the anchors health, outgoing and stability go geometric (ours); from `row_from` outgoing is
-# `row_factor` × the level's row (OBSERVED ×2.2 at 12 and 13). Stats in `untold` stay out of the birth's 0x0E (OBSERVED:
-# stat 11 left to the prefab's 1.0; a Vulnerable lair mod sets it). A boss whose prefab holds a tag of `tag_factors`
-# takes its factors (INFERRED: the fae queen, tag `ranged`, had 11/12 of 7.8e9).
+# Boss numbers: their own table, not the level row ( * 261 / * 1,075 / * 600 / * 638 of it).
 boss:
   anchors:
-    - {level: 1, health: 990990.0, outgoing: 21.01, stability: 10199.99, speed: 64.0}  # OBSERVED T23 T24 T25
-    - {level: 7, health: 1.0e8, outgoing: 660.0, stability: 21409.88, speed: 68.0}    # OBSERVED T63 T64 T65
-    - {level: 12, health: 7.8e9, outgoing: 13200.0, stability: 21409.88, speed: 68.0}  # OBSERVED T114 T116
-    - {level: 13, health: 1.245e10, outgoing: 19800.0, stability: 21409.88, speed: 68.0}  # OBSERVED T126
+    - {level: 1, health: 990990.0, outgoing: 21.01, stability: 10199.99, speed: 64.0}  # Seen T23 T24 T25
+    - {level: 7, health: 1.0e8, outgoing: 660.0, stability: 21409.88, speed: 68.0}    # Seen T63 T64 T65
+    - {level: 12, health: 7.8e9, outgoing: 13200.0, stability: 21409.88, speed: 68.0}  # Seen T114 T116
+    - {level: 13, health: 1.245e10, outgoing: 19800.0, stability: 21409.88, speed: 68.0}  # Seen T126
   row_from: 12
   row_factor: 2.2
   untold: [11]
   tag_factors: [{tag: ranged, health: 0.9166667}]
 
-# A delve prefab outside mobs.yaml's roster takes these for its kind (ours: mobs.yaml's defaults, OBSERVED; a shooter's
-# and a thrower's attack state by its brain, FACT FUN_14074f380): its ability is its brain's first, else `ability`.
+# A delve prefab outside mobs.yaml's roster takes these for its kind (mobs.yaml's defaults, seen; a shooter's
+# and a thrower's attack state by its brain, FUN_14074f380): its ability is its brain's first, else `ability`.
 kind: {ability: abilities/npc/basic_attack_melee, melee_state: meleeattack, shoot_state: shootattack, throw_state: throwattack}
 
-# How far a birth rises out of the blocks its body meets: none, a delve birth stands where it is born (OBSERVED all
-# path births of the 4 runs, gap-1-8 §5.1: the first position is the home cell 0x56 f15, inside its block, and that
-# cell holds decor or liquid in 15 %, the mob left in it). A zone spawn's rise (tuning.yaml `ai.birth_rise`, 64) takes
-# such a body up through the cave's rock, out of its room, where no player reaches it or it stands in another's.
+# How far a birth rises out of the blocks its body meets: none, a delve birth stands where it is
+# born. Seen in all path births of the 4 runs: the first position is the home cell 0x56 f15, inside
+# its block. That cell holds decor or liquid in 15 %, the mob left in it.
 birth_rise: 0.0
 
-# Effects a prefab's birth takes in its spawn frame (OBSERVED gap-2-10 §4.1, modifiers §7: the dino prefabs; no prefab
-# names it, FACT). OBSERVED delves conn 10: in the activation of every asset birth of the four path prefabs, 7
-# dimetrodon, 8 trog_ape, 7 trog_bird and 10 trog_dino.
+# Effects a prefab's birth takes in its spawn frame, such as the dino prefabs'; no prefab names it.
+# In official delves the activation of every asset birth of the four path prefabs (dimetrodon,
+# trog_ape, trog_bird, trog_dino) carries it.
 spawn_effects:
   - effect: effects/viking_dino_delve_chancetoapply
     prefabs: [npc/delve/path/dimetrodon, npc/delve/path/trog_ape, npc/delve/path/trog_bird, npc/delve/path/trog_dino,
       npc/delve/boss/saurianswamp_quetzalcoatlus]
 
-# A gateway's forced entries (0x3da f1 {name, location, frequency}; gap-1-7 §8). Locations that steer the plan: 1
-# TierDecor (the biome by its decor), 7 LairMonsterPrefab (the boss by delve_boss_<name>) (FACT). Frequencies (FACT
-# names; meanings ours): 2 Always, 3 Once, 4 LessOften (weight ×less), 5 MoreOften (weight ×more), 6 OnceButAlreadySeen,
-# 7 OnceALootLevel, 8 ManyALootLevel, 9 ManyAfterALootLevel, 10-12 the 1st-3rd vault. A Many* entry is forced at its
-# first vault, then with P `many` until a roll fails; that tier sends its expiry line (FACT keys; timing ours).
+# A gateway's forced entries (0x3da f1 {name, location, frequency}).
 forced:
   decor_location: 1
   lair_location: 7

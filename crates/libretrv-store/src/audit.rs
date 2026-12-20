@@ -1,10 +1,4 @@
 //! Append-only audit log.
-//!
-//! Every admin-initiated mutation and every import transition writes one row in the same
-//! transaction as the change it describes. SQLite triggers reject `UPDATE`, `DELETE` and inserts
-//! that reuse an existing id (`INSERT OR REPLACE`), so rows can only be appended. Targets name
-//! local ids (`account:3`, `world:1`); notes may carry a masked Glyph id but never a full one, an
-//! email, a ticket or a token.
 
 use std::fmt;
 
@@ -314,7 +308,7 @@ mod tests {
     }
 
     #[test]
-    fn tail_orders_oldest_first_and_filters_by_prefix() {
+    fn tail_orders_and_filters() {
         let mut store = Store::open_in_memory().unwrap();
         for action in [
             "world.create",

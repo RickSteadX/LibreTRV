@@ -1,13 +1,5 @@
 //! End-to-end support: libretrv-client sessions against the [`Harness`], and a [`Tap`] that sits
 //! between a client and trvd.
-//!
-//! The tap terminates the frame layer on both sides with the test keys (it is a test of our own
-//! pair, so it knows them), records every frame and message of the AS, world and map-data
-//! connections, and passes them on, re-sealed for the other side. It rewrites the world
-//! assignment so that the world and map-data connections come through it too, and a test may
-//! rewrite any other message: an unmodified client only ever presents the tokens trvd gave
-//! it, so a wrong token has to be made on the way. Everything listens and connects on
-//! 127.0.0.1 only.
 
 use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};

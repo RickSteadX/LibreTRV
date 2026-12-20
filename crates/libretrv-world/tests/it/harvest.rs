@@ -107,7 +107,7 @@ fn drops(events: &[Outgoing], prefab: &str) -> u32 {
 }
 
 #[test]
-fn a_wild_plant_is_harvested_once_by_its_interactive_and_a_resource_plant_breaks_for_its_tag() {
+fn wild_plant_harvests_once() {
     let tier = ZoneLevel::new(7).unwrap();
     let resource: Vec<String> = (HarvestTable::builtin().layers())
         .flat_map(|layer| layer.plants())

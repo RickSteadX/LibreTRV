@@ -1,7 +1,7 @@
 //! The install's flasks (libretrv_world::flask): their uses load as consuming self-casts with their
-//! charges and worn lists, each drinkable, the random emblem effects' vials whole, and a data row
-//! sets a use cooldown; and the census of every ownable vial and emblem, the floating eyes' shots
-//! read.
+//! charges and worn lists, each drinkable. The random emblem effects' vials are whole, and a data
+//! row sets a use cooldown. Also the census of every ownable vial and emblem, the floating eyes'
+//! shots read.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -12,7 +12,7 @@ use libretrv_content::tables::{
 use crate::common::install_root;
 
 #[test]
-fn the_flasks_load_with_their_charges_and_each_is_drinkable() {
+fn flasks_load_and_drink() {
     let Some(root) = install_root() else {
         return;
     };
@@ -42,8 +42,8 @@ fn the_flasks_load_with_their_charges_and_each_is_drinkable() {
         );
         let charges = flask.charges.as_ref().expect(path);
         assert_eq!((charges.fuel, charges.capacity_stat), (3, 16), "{path}");
-        // The 15 vials of the collection wear the 5 s equip cooldown; of the 8 retired flasks
-        // only `basic` does (FACT, the install).
+        // The 15 vials of the collection wear the 5 s equip cooldown. Of the 8 retired flasks
+        // only `basic` does.
         let worn = flask.worn_effects().expect(path);
         let five = "abilities/equipment/equip_flask_cooldown_5".to_owned();
         let vial = path.starts_with("collections/flask/vial_");
@@ -68,11 +68,11 @@ const NOT_YET: [(&str, &str); 1] = [(
 )];
 
 /// The random emblem effects' entry that names no prefab, the install's typo of
-/// `use_flask_berserk`: drawn, it gives nothing (FACT `FUN_140797620`).
+/// `use_flask_berserk`: drawn, it gives nothing (`FUN_140797620`).
 const TYPO: &str = "abilities/equipment/use_flask_beserk";
 
 #[test]
-fn every_ownable_vial_and_emblem_runs_whole() {
+fn vials_and_emblems_run_whole() {
     let Some(root) = install_root() else {
         return;
     };

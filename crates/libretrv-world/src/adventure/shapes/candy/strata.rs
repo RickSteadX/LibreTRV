@@ -1,29 +1,24 @@
-//! Candoria's strata (survey-candy 1.2, EXACT on 99.2 to 99.8 % of the official cells under the
-//! soil): every cell between the floor and the soil is a colour block (kind 21) whose colour
-//! follows from the column's ground height `H` and its own `y` alone. Bands 6 thick, red, plum,
-//! mauve, each with 2 of white over it, repeating every 24 blocks; one plum band is skipped where
-//! the rule changes phase. The bands sit one block higher for every `divisor` blocks of `H`: 2 in
-//! the Sugar Steppes (candy01), so they tilt with the ground at half its slope; 10 in the Cupcake
-//! Canyon and the Cocoa Craters, so they lie flat and step once in 10.
+//! Candoria's strata, exact on 99.2 to 99.8 % of the official cells under the soil. Every
+//! cell between the floor and the soil is a colour block (kind 21). Its colour follows from
+//! the column's ground height `H` and its own `y` alone.
 
 use libretrv_content::kiwi::Cell;
 
 use crate::adventure::shapes::Strata;
 use crate::columns::SOLID_LIGHT;
 
-/// The colours (kind 21, value the RGB; OBSERVED).
+/// The colours (kind 21, value the RGB), as the official worlds have them.
 const RED: u32 = 0xFF_6089;
 const WHITE: u32 = 0xED_EDED;
 const PLUM: u32 = 0xDD_64E1;
 const MAUVE: u32 = 0xD5_8CB7;
 
-/// The sequence the bands repeat (OBSERVED): 6 red, 2 white, 6 plum, 2 white, 6 mauve, 2 white.
+/// The sequence the bands repeat: 6 red, 2 white, 6 plum, 2 white, 6 mauve, 2 white.
 const SEQUENCE: [u32; 24] = [
     RED, RED, RED, RED, RED, RED, WHITE, WHITE, PLUM, PLUM, PLUM, PLUM, PLUM, PLUM, WHITE, WHITE,
     MAUVE, MAUVE, MAUVE, MAUVE, MAUVE, MAUVE, WHITE, WHITE,
 ];
 
-/// The kind of colour blocks.
 pub(super) const COLOUR_KIND: u16 = 21;
 
 /// A colour block of `rgb`.
@@ -35,9 +30,9 @@ pub(super) const fn colour(rgb: u32) -> Cell {
     }
 }
 
-/// The colour at `y` under a ground whose height `H` gives `q = floor(H / divisor)`: with
-/// `s = y - (q - 11)`, the sequence at `s - 20` from `s = 12` up and at `s - 4` under it, so the
-/// plum band at `s = 12` is skipped.
+/// The colour at `y` under a ground whose height `H` gives `q = floor(H / divisor)`. With `s =
+/// y - (q - 11)`, it is the sequence at `s - 20` from `s = 12` up, and at `s - 4` under it. So
+/// the plum band at `s = 12` is skipped.
 pub(super) fn rgb(q: i32, y: i32) -> u32 {
     let s = y - (q - 11);
     let t = if s >= 12 { s - 20 } else { s - 4 };
@@ -86,10 +81,6 @@ impl TryFrom<i32> for Divisor {
 
 /// The strata of a column whose ground's height lies `offset` blocks over its top (in
 /// [`OFFSETS`]).
-///
-/// # Panics
-///
-/// For an offset outside [`OFFSETS`]: the shape keeps its offsets in that range.
 pub(super) fn of(divisor: Divisor, offset: i32) -> &'static Strata {
     let table = match divisor {
         Divisor::Halves => &HALVES,
@@ -105,7 +96,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_bands_repeat_every_24_skip_one_plum_band_and_step_with_the_ground() {
+    fn bands_repeat_every_24() {
         // q = 10 (H 100 to 109 by tenths): s = y + 1. From y 19 (s 20) a whole period from the
         // sequence's start: 6 red, 2 white, 6 plum, 2 white, 6 mauve, 2 white.
         let period: Vec<u32> = (19..43).map(|y| rgb(10, y)).collect();

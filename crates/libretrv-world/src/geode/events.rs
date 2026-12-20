@@ -1,48 +1,47 @@
-//! What happens in a cave that others count (plan §1.2): the outbox of [`super::Cave`]
+//! Records what happens in a cave that others count: the outbox of [`super::Cave`]
 //! (`Cave::tell`, `Cave::take_events`), each event with its player, read by the guild, the
-//! threads and the metrics (G12) alone.
+//! threads and the metrics alone.
 
 use crate::events::SessionId;
 
 /// One thing that happened to a player in a cave; each variant's doc names its fields.
 #[derive(Debug, Clone, PartialEq)]
-#[allow(missing_docs)]
 pub enum CaveEvent {
-    /// The player entered cave `letter`, `fresh` when the cave was made for it (G1).
+    /// The player entered cave `letter`, `fresh` when the cave was made for it.
     Entered { letter: char, fresh: bool },
-    /// The player reached tier `tier` (G2b).
+    /// The player reached tier `tier`.
     TierReached { tier: u8 },
-    /// The player gathered `count` of `item` from `source`, a block's or an object's key (G5).
+    /// The player gathered `count` of `item` from `source`, a block's or an object's key.
     Gathered {
         item: String,
         count: u32,
         source: String,
     },
-    /// A critter of `species` died by `cause`, `by`'s doing (G7b).
+    /// A critter of `species` died by `cause`, `by`'s doing.
     CritterDied {
         species: String,
         cause: CareCause,
         by: SessionId,
     },
-    /// A cache spawned for the player (G5).
+    /// A cache spawned for the player.
     CacheSpawned,
-    /// The player found the egg `prefab` (G7b).
+    /// The player found the egg `prefab`.
     EggFound { prefab: String },
-    /// The player used the tool `prefab` (G10a, G10b).
+    /// The player used the tool `prefab`.
     ToolUsed { prefab: String },
-    /// The player died of `cause`, its owner's key (`gas`, `fall`, `hit`, ...) (G2a).
+    /// The player died of `cause`, the killing module's key (`gas`, `fall`, `hit`, ...).
     Died { cause: String },
-    /// The player left the cave by `exit` (G1).
+    /// The player left the cave by `exit`.
     Left { exit: CaveExit },
-    /// The player upgraded `module` to `level` (G9a).
+    /// The player upgraded `module` to `level`.
     ModuleUpgraded { module: String, level: u32 },
-    /// The player trained companion `key` to `level` (G9a).
+    /// The player trained companion `key` to `level`.
     CompanionTrained { key: String, level: u32 },
-    /// The player's reliquary filled (G9b).
+    /// The player's reliquary filled.
     ReliquaryFull,
 }
 
-/// How a critter's care ended (G7b).
+/// How a critter's care ended.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CareCause {
     /// Tended to its end.
@@ -51,12 +50,11 @@ pub enum CareCause {
     Treasure,
 }
 
-/// How a player left a cave (G1).
+/// How a player left a cave.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CaveExit {
-    /// Its recall.
     Recall,
-    /// Its death (G2a's death frames).
+    /// Its death (the explorer's death frames).
     Death,
     /// A portal or a world change it asked for.
     Portal,
@@ -64,8 +62,8 @@ pub enum CaveExit {
     Disconnect,
 }
 
-/// Tells `event` of `session`'s player to the outbox of cave `world`, as its owner would: the
-/// guild's tests' door (G12); `false` outside a cave.
+/// Puts `event` of `session`'s player in the outbox of cave `world`, as its module would: the
+/// guild's tests' door; `false` outside a cave.
 pub fn tell_in(
     registry: &mut crate::Registry,
     world: libretrv_store::WorldId,

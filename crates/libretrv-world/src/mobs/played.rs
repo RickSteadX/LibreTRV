@@ -1,42 +1,7 @@
-//! What a mob plays: from a use's begin on the engine its 0x6C's state,
-//! its first animation once, and while it walks its set's [`MOVE_STATE`], looping from the tick it
-//! set off (ours), whose events are its walk's (FACT, the set: `move_forward` picks walk or run by
-//! `Aggro` and hands on the walk's events). Both play at once (FACT, the set mixes their events).
-//! After its think, what they reached fires; the use's state's end, or the next use's begin, frees
-//! both (ours). The sources of the rules:
-//! - A 0x122 key applies its effect to the mob, cast by it (FACT `FUN_1405f38c0`); `rotate_off` and
-//!   `rotate_on` set and clear [`super::ROTATE_OFF`], which holds its yaw (FACT `FUN_14077ae10`);
-//!   `movespeed_N` sets its walking to N % (INFERRED), told as a key's slow on its sheet (OBSERVED
-//!   103-463 capture, every Titan's uses).
-//! - A use a Titan's draw began fires none of the mob's keys at 0 s; a drawn sequence's next move
-//!   and a summon's every use do (OBSERVED; INFERRED the rule, and the Dreadnought's exceptions are
-//!   UNKNOWN, held by its `ability_keys` rows). The use's own cues fire at 0 s still (OBSERVED).
-//! - A `Bone` spawn it holds stands at the bone in the use's state while that plays (FACT
-//!   `FUN_1405fa2f0`: the playing pose), facing the bone's heading (FACT `FUN_14086c100`); its
-//!   body's shapes, gates and bones stand in the pose of what it plays ([`Sim::pose`]; FACT
-//!   `FUN_14053b880`, `FUN_1408c7cb0`). Standing, a Titan plays its set's [`IDLE_STATE`], its keys
-//!   unfired (ours; its client may show its `idle_aggro`, and which the server posed is UNKNOWN).
-//! - A 0x164's use plays its begin state's chain, then its end state's first animation once, an
-//!   end its set lacks or that holds no key nothing (FACT `FUN_14063b1b0`), and puts its mods and
-//!   held effect on the mob from its `hit_begin` to its `hit_end` (FACT `FUN_14063b9f0`,
-//!   `FUN_14063bb00`, `FUN_14063bba0`; [`libretrv_content::tables::TimedUse::held`]).
-//! - Walking (OBSERVED 103-463 capture, the Spike Walker): its walk's clock runs at
-//!   shadow_tower.yaml's `walk_rates` × its chase speed (FACT the 0.6, its set's walk on its
-//!   `Movement Rate`; INFERRED that the rate is the chase speed); while it only walks a `Bone`
-//!   spawn stands at the bone's rest pose (INFERRED: the server poses no walk); root motion
-//!   ([`libretrv_content::tables::Clip::drift`]) moves it one block a second for each model unit,
-//!   and of a drive only its place is told (INFERRED: its client plays the root motion itself).
-//! - An ability shadow_tower.yaml's `ability_keys` names plays its keys by its row ([`KeyRule`];
-//!   OBSERVED 103-463 capture).
-//! - A 0x72's use plays its state's chain to its `interruptible` after its `throw` (FACT
-//!   `LAB_1407aa750`), and throws once, at its `throw`, from the posed throw bone on its f23 lob,
-//!   else at a random heading and a rise of [`NO_TARGET_RISE`] (FACT `FUN_1407a9b70`,
-//!   `FUN_1407aa350`, `FUN_1408865d0`); its f22 sets its projectile's life to the time its aim
-//!   meets its target in, [`NO_TARGET_LIFE`] with none (FACT `FUN_140786320`; OBSERVED aw, 5 of
-//!   5 air mines' lives told, one of them 10). Its f10 slows the mob from its begin to its throw,
-//!   its state's end or the next use's begin, under the label `thrown` with the ability as its
-//!   source (FACT `FUN_1407aab30`, `FUN_1407a9b70`, `FUN_1407aa770`; OBSERVED aw 26 of 26 and na
-//!   16 of 16 bomb throws).
+//! What a mob plays. From a use's begin on the engine, its 0x6C's state and its first animation,
+//! once. While it walks, its set's [`MOVE_STATE`], looping from the tick it set off, whose events
+//! are its walk's. In the set, `move_forward` picks walk or run by `Aggro` and hands on the walk's
+//! events.
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -63,27 +28,27 @@ use crate::tower::{KeyRule, TowerData};
 use crate::traps::lob;
 use crate::walks::{self, Query};
 
-/// How many events one state fires at one tick at most (ours, as a minion's keys).
+/// How many events one state fires at one tick at most (as a minion's keys).
 const MAX_EVENTS: usize = 8;
 
-/// The range of a target-less mob's throw's rise against its level unit way (FACT
-/// `FUN_1407aa350`'s draws: its heading in [0, 2π), its rise in [0.25, 1]).
+/// The range of a target-less mob's throw's rise against its level unit way
+/// (`FUN_1407aa350`'s draws: its heading in [0, 2π), its rise in [0.25, 1]).
 const NO_TARGET_RISE: [f32; 2] = [0.25, 1.0];
 
 /// The time a target-less mob's throw meets its target in, its projectile's life where its 0x72
-/// f22 sets it (FACT `FUN_1407aa350`: 10.0).
+/// f22 sets it (`FUN_1407aa350`: 10.0).
 const NO_TARGET_LIFE: f32 = 10.0;
 
 /// The group and the mask of a `Shoot` gate's line test: it meets the bodies of the groups the
-/// mask holds, but its mob's and its target's (FACT `FUN_140700920`'s call `FUN_140885b40(world,
+/// mask holds, but its mob's and its target's (`FUN_140700920`'s call `FUN_140885b40(world,
 /// muzzle, target, 0x40, 0x40F, self, target, 1)`).
 const SIGHT_LINE: (i64, i64) = (0x40, 0x40F);
 
-/// A brain's 0x56 f23 line test's group and mask (FACT `FUN_140779bb0`'s call `FUN_140885b40(..,
+/// A brain's 0x56 f23 line test's group and mask (`FUN_140779bb0`'s call `FUN_140885b40(..,
 /// 0xC0, 0x40F, ..)`).
 const TAKE_LINE: (i64, i64) = (0xC0, 0x40F);
 
-/// How long a brain keeps its walk's answer (FACT `FUN_140779bb0` stamps its tried set now + 0.2;
+/// How long a brain keeps its walk's answer (`FUN_140779bb0` stamps its tried set now + 0.2;
 /// `FUN_14077b3f0` erases each entry once past, and the found entry of its target with it).
 const TAKEN_FOR: Duration = Duration::from_millis(200);
 
@@ -97,7 +62,7 @@ pub(crate) struct Waited;
 pub(crate) struct Playing {
     state: String,
     started: Instant,
-    /// How fast it plays: its walk's shadow_tower.yaml `walk_rates` × its chase speed, else 1.
+    /// How fast it plays: its walk's shadow_tower.yaml `walk_rates` * its chase speed, else 1.
     rate: f32,
     fired: usize,
     /// How long its chain plays, in seconds; `None`, its first animation once.
@@ -214,7 +179,7 @@ pub(crate) struct Played {
     idle: Option<Playing>,
     /// The slots whose effect and mods a new use's begin is to take off.
     closing: Vec<usize>,
-    /// The slot of the throw whose slow is on it, until it throws (module docs).
+    /// The slot of the throw whose slow is on it, until it throws.
     throwing: Option<usize>,
 }
 
@@ -240,8 +205,8 @@ fn frame(at: [f32; 3], yaw: f32, scale: f32, pose: SwingSample) -> ([f32; 3], f3
 }
 
 /// The heading of the turn `[x, y, z, w]`: the yaw of its +x axis on the ground less a quarter
-/// turn, so that an unturned bone heads ahead (FACT the exe's Euler heading, `FUN_1409068f0`),
-/// and where +x stands upright its turn about the up axis (ours, for the exe's pole case).
+/// turn. That way an unturned bone heads ahead (the exe's Euler heading, `FUN_1409068f0`).
+/// Where +x stands upright, it is its turn about the up axis (for the exe's pole case).
 pub(crate) fn heading([x, y, z, w]: [f32; 4]) -> f32 {
     let (across, ahead) = (2.0 * (w * y - x * z), 1.0 - 2.0 * (y * y + z * z));
     if across.hypot(ahead) < f32::EPSILON.sqrt() {
@@ -290,7 +255,7 @@ impl Sim {
             };
             let prefab = content.prefabs.get(creature);
             // It walks by its own course: a crowd's push alone leaves it standing, as its
-            // clients are told (ours).
+            // clients are told.
             let (played, [vx, _, vz]) = (&mut mind.played, mind.ai.own());
             for slot in played.closing.drain(..) {
                 channels.push((id, slot, Channel::Close));
@@ -597,9 +562,9 @@ impl Sim {
     }
 
     /// Whether the 0x11E gate of `ability` of the creature `id`, a mob or a walker, finds its
-    /// brain's target, else its minion's, at `now` (FACT `FUN_140702120`): its shape meets the
-    /// target's body ([`crate::ability_entities::Target::reached`]) at its bone ([`Sim::anchor`]),
-    /// else as [`Sim::aim_gate`] over `blocks`.
+    /// brain's target, else its minion's, at `now` (`FUN_140702120`). Its shape meets the target's
+    /// body ([`crate::ability_entities::Target::reached`]) at its bone ([`Sim::anchor`]), else as
+    /// [`Sim::aim_gate`] over `blocks`.
     pub(crate) fn gate(&self, blocks: &Blocks, id: EntityId, ability: &str, now: Instant) -> bool {
         let Some(used) = self.content.prefabs.get(ability) else {
             return true;
@@ -644,10 +609,10 @@ impl Sim {
     }
 
     /// Whether the 0x11E gate of `used`, of no shape, of the creature `id` finds at `now` over
-    /// `blocks`: a `finder` gate's finder someone about it ([`finder::finds`]), a `Shoot` gate its
-    /// target ([`Sim::sights`]), a `Throw` gate's lob its target ([`Sim::throws`]), by its
-    /// spawner's `ThrowTarget`, or where it names none by `used`'s own 0x72 (FACT
-    /// `FUN_140702450`); a gate of another class, or none, passes.
+    /// `blocks`. A `finder` gate's finder finds someone about it ([`finder::finds`]), and a
+    /// `Shoot` gate its target ([`Sim::sights`]). A `Throw` gate's lob finds its target
+    /// ([`Sim::throws`]), by its spawner's `ThrowTarget`, or where it names none by `used`'s own
+    /// 0x72 (`FUN_140702450`). A gate of another class, or none, passes.
     pub(crate) fn aim_gate(
         &self,
         blocks: &Blocks,
@@ -685,7 +650,7 @@ impl Sim {
     }
 
     /// Where `bone` of the creature `id` stands at `now`: a mob's posed in what it plays
-    /// ([`Sim::posed`]), a minion's at its skeleton's rest pose (ours); `None` for one it lacks.
+    /// ([`Sim::posed`]), a minion's at its skeleton's rest pose; `None` for one it lacks.
     fn muzzle(&self, id: EntityId, bone: &str, now: Instant) -> Option<[f32; 3]> {
         if self.ents.brain.contains_key(&id) {
             return self.posed(id, bone, now).map(|(at, ..)| at);
@@ -695,7 +660,7 @@ impl Sim {
     }
 
     /// The first of `candidates`, in turn, that `brain` may take at `now` ([`Sim::valid_target`];
-    /// FACT `FUN_14077a140`), `None` for none.
+    /// `FUN_14077a140`), `None` for none.
     pub(crate) fn first_valid(
         &mut self,
         blocks: &Blocks,
@@ -711,11 +676,11 @@ impl Sim {
         Ok(None)
     }
 
-    /// Whether the brain of `id` may take `target` at `now` over `blocks` (FACT `FUN_140779bb0`):
-    /// one alive and without `noaggro`; with its prefab's 0x56 f22, one it
-    /// can walk to by [`Query::VALIDITY`] from its own cell to the target's [`walks::dropped`], an
-    /// answer it keeps [`TAKEN_FOR`]; else with f23, one whose box centre is within its f6 of its
-    /// own with a clear line of [`TAKE_LINE`]; else any. One of no place is not.
+    /// Whether the brain of `id` may take `target` at `now` over `blocks` (`FUN_140779bb0`): one
+    /// alive and without `noaggro`. With its prefab's 0x56 f22, one it can walk to by
+    /// [`Query::VALIDITY`] from its own cell to the target's [`walks::dropped`], an answer it
+    /// keeps [`TAKEN_FOR`]. Else with f23, one whose box centre is within its f6 of its own with a
+    /// clear line of [`TAKE_LINE`]. Else any. One of no place is not.
     pub(crate) fn valid_target(
         &mut self,
         blocks: &Blocks,
@@ -751,10 +716,11 @@ impl Sim {
         Ok(valid)
     }
 
-    /// The chase walk over `blocks` of the brain `id` at `from` to its target at `at` (FACT
-    /// `FUN_140704b20`): by [`Query::chase`] from its cell to the target's
-    /// [`walks::dropped`], of drop 1 when that is not the target's own (ours: the exe walks a
-    /// found one again of drop 5); none walked, and its cells empty, where they are one.
+    /// The chase walk over `blocks` of the brain `id` at `from` to its target at `at`
+    /// (`FUN_140704b20`). It goes by [`Query::chase`] from its cell to the target's
+    /// [`walks::dropped`]. It is of drop 1 when that is not the target's own (the exe
+    /// walks a found one again of drop 5). None is walked, and its cells are empty,
+    /// where they are one.
     pub(crate) fn chase_walk(
         &mut self,
         blocks: &Blocks,
@@ -773,9 +739,9 @@ impl Sim {
     }
 
     /// Asks the chase walk of each brain of `ids` whose path is due at `now`
-    /// ([`crate::mobs::Brain::route_due`]), a mob's or a walker's, and gives it its path, its walk
-    /// home on its way back ([`crate::mobs::Brain::home_due`]), and its back-off's next spot
-    /// ([`crate::mobs::Brain::flee_due`]); one whose walk waits keeps its last.
+    /// ([`crate::mobs::Brain::route_due`]), a mob's or a walker's, and gives it its path. It also
+    /// gives its walk home on its way back ([`crate::mobs::Brain::home_due`]) and its back-off's
+    /// next spot ([`crate::mobs::Brain::flee_due`]). One whose walk waits keeps its last.
     pub(crate) fn route(&mut self, blocks: &Blocks, ids: &[EntityId], now: Instant) {
         for &id in ids {
             let Some(brain) = self.any_brain(id) else {
@@ -819,9 +785,9 @@ impl Sim {
     }
 
     /// Whether a `Shoot` gate of `shooter` of the ability `path` of the creature `id` finds its
-    /// target at `now` over `blocks` (FACT `FUN_140700920`): the target's box centre within its
-    /// f0 × f1 of its muzzle, its f24 bone ([`Sim::muzzle`]), else a minion's where its first shot
-    /// event leaves, as its volley's (ours), else its middle, with no block bullets meet between
+    /// target at `now` over `blocks` (`FUN_140700920`). The target's box centre is within its f0 *
+    /// f1 of its muzzle. That is its f24 bone ([`Sim::muzzle`]), else a minion's where its first
+    /// shot event leaves, as its volley's, else its middle. No block bullets meet stands between,
     /// and no body of [`SIGHT_LINE`]'s groups but theirs.
     pub(crate) fn sights(
         &self,
@@ -888,10 +854,10 @@ impl Sim {
         !met.any(|other| other.cores().any(between))
     }
 
-    /// Whether a `Throw` gate of the creature `id` finds its target at `now` over `blocks` (FACT
-    /// `FUN_140702450`, `FUN_140886900`): a lob at `speed` under `gravity` that its rule `arc`
-    /// takes ([`lob::finds`]) from its throw bone ([`Sim::muzzle`]), else its feet, to the
-    /// target's box centre led by `lead` times its velocity passes the blocks.
+    /// Whether a `Throw` gate of the creature `id` finds its target at `now` over `blocks`
+    /// (`FUN_140702450`, `FUN_140886900`). A lob at `speed` under `gravity` that its rule `arc`
+    /// takes ([`lob::finds`]) goes from its throw bone ([`Sim::muzzle`]), else its feet. It
+    /// goes to the target's box centre led by `lead` times its velocity, and passes the blocks.
     pub(crate) fn throws(
         &self,
         blocks: &Blocks,
@@ -934,9 +900,9 @@ impl Sim {
     }
 
     /// What the mob `id`'s thrown move of `slot` off the engine fires at `now` over `blocks`, at
-    /// its delay ([`super::Act::Fire`]; ours, where its creature does not play its use): its
+    /// its delay ([`super::Act::Fire`], where its creature does not play its use). That is its
     /// shooter's bullet from its posed bone, else its box centre, led at its target, else its
-    /// thrower's throw; each lands and hits where it meets, as on the engine.
+    /// thrower's throw. Each lands and hits where it meets, as on the engine.
     pub(crate) fn fallback_fire(
         &mut self,
         blocks: &Blocks,
@@ -968,7 +934,7 @@ impl Sim {
     }
 
     /// The throw of `thrown` by `id`, a mob or a turret, at `target` at `now` over `blocks`
-    /// (one path for both, FACT `FUN_1407aa6b0`): from `from`,
+    /// (one path for both, `FUN_1407aa6b0`): from `from`,
     /// its throw bone, pulled out of a wall towards `here`, its feet, facing `yaw`.
     pub(crate) fn brain_throw(
         &mut self,
@@ -983,7 +949,7 @@ impl Sim {
         let aimed =
             target.and_then(|target| Some((self.aim_at(target, now)?, self.at(target, now)?)));
         let ways = (throw.speed, throw.gravity);
-        // Its way and the time it meets its target in (FACT `FUN_1407aa350`).
+        // Its way and the time it meets its target in (`FUN_1407aa350`).
         let (way, meets) = if let Some(((aim, moving), feet)) = aimed {
             let led = moving.map(|axis| axis * thrown.lead);
             let lobs = lob::lobs(from, aim, led, throw.speed, throw.gravity);
@@ -991,7 +957,7 @@ impl Sim {
                 0 => lob::cycled(blocks, from, &lobs, ways, self.dice.unit()),
                 arc => lob::pick(blocks, from, &lobs, ways, arc),
             };
-            // None clear: along the line from its feet to the target's (FACT).
+            // None clear: along the line from its feet to the target's.
             let line = [0, 1, 2].map(|k| feet[k] - here[k]);
             let along = line.iter().map(|axis| axis * axis).sum::<f32>().sqrt() / throw.speed;
             picked.map_or((unit(line), along), |(t, _, way)| (Some(way), t))
@@ -1004,7 +970,7 @@ impl Sim {
         let Some(way) = way else {
             return Vec::new();
         };
-        // Out of a block between its axis, at the bone's height, and the bone (FACT).
+        // Out of a block between its axis, at the bone's height, and the bone.
         let origin = pulled_back(blocks, [here[0], from[1], here[2]], from);
         let spawn = EntitySpawn {
             yaw: Some(yaw),
@@ -1019,12 +985,12 @@ impl Sim {
     }
 
     /// Where a throw at `id` aims at `now`, its box centre, and how it moves, [`Sim::velocity_of`]
-    /// (FACT `FUN_14086cc20`: led by its velocity × 1.0).
+    /// (`FUN_14086cc20`: led by its velocity * 1.0).
     pub(crate) fn aim_at(&self, id: EntityId, now: Instant) -> Option<([f32; 3], [f32; 3])> {
         Some((self.box_centre(id, now)?, self.velocity_of(id)))
     }
 
-    /// How `id` moves, which a non-player's throw or shot leads by (FACT `FUN_140886900`,
+    /// How `id` moves, which a non-player's throw or shot leads by (`FUN_140886900`,
     /// `FUN_14078d860`: any target's own velocity): a player's, a mob's or a walker's, else none.
     pub(crate) fn velocity_of(&self, id: EntityId) -> [f32; 3] {
         if let Some((_, player)) = self.player_of(id) {
@@ -1037,7 +1003,7 @@ impl Sim {
         walker.map_or([0.0; 3], |walker| walker.brain().velocity())
     }
 
-    /// The middle of the box of `id`, a player, a mob or a walker, at `now` (FACT `FUN_14078d860`:
+    /// The middle of the box of `id`, a player, a mob or a walker, at `now` (`FUN_14078d860`:
     /// the box's (min + max) / 2): a player's of [`PLAYER_BOUNDS`] at its size.
     pub(crate) fn box_centre(&self, id: EntityId, now: Instant) -> Option<[f32; 3]> {
         if let Some(mind) = self.ents.brain.get(&id) {
@@ -1050,12 +1016,12 @@ impl Sim {
         Some([x, y + PLAYER_BOUNDS[1] * self.size_factor(id) / 2.0, z])
     }
 
-    /// Where each sequence's gate of the `meleeBoss` `id` stands at `now`, in its frame (FACT the
-    /// finder base's slots 11 to 13, `FUN_1406c6fb0`, `FUN_1406c7050`, `FUN_1406c70e0`): at its
-    /// bone posed in the state it plays, its use's else its walk else its idle, or standing in its
-    /// skeleton's rest pose (ours, where none poses it), times its 0x2E f4, its offset in the bone's
-    /// frame, turned with the bone; `None` for a gate of no bone, or of one its skeleton lacks
-    /// (ours), which stands at its feet.
+    /// Where each sequence's gate of the `meleeBoss` `id` stands at `now`, in its frame (the
+    /// finder base's slots 11 to 13, `FUN_1406c6fb0`, `FUN_1406c7050`, `FUN_1406c70e0`). It stands
+    /// at its bone posed in the state it plays: its use's, else its walk, else its idle. Or it
+    /// stands in its skeleton's rest pose (where none poses it). Times its 0x2E f4, its offset is
+    /// in the bone's frame, turned with the bone. `None` for a gate of no bone, or of one its
+    /// skeleton lacks, which stands at its feet.
     pub(crate) fn gate_anchors(&self, id: EntityId, now: Instant) -> Vec<Option<Anchor>> {
         let Some(plan) = self.ents.brain.get(&id).and_then(|mind| mind.ai.plan()) else {
             return Vec::new();
@@ -1066,8 +1032,8 @@ impl Sim {
     }
 
     /// The middle of `id` at `now`: of its box ([`Sim::box_centre`]), else of its prefab's 0x2A
-    /// box over its feet, as a brain's, else of its body over its feet, else its feet (FACT
-    /// `FUN_14078d860`: any entity's box).
+    /// box over its feet, as a brain's, else of its body over its feet, else its feet
+    /// (`FUN_14078d860`: any entity's box).
     pub(crate) fn aim_centre(&self, id: EntityId, now: Instant) -> Option<[f32; 3]> {
         self.box_centre(id, now).or_else(|| {
             let [x, y, z] = self.at(id, now)?;
@@ -1110,7 +1076,7 @@ mod tests {
         [x * sin, y * sin, z * sin, cos]
     }
 
-    /// `a` then `b`: the turn `b × a`.
+    /// `a` then `b`: the turn `b * a`.
     fn then(a: [f32; 4], b: [f32; 4]) -> [f32; 4] {
         let ([ax, ay, az, aw], [bx, by, bz, bw]) = (a, b);
         [
@@ -1122,7 +1088,7 @@ mod tests {
     }
 
     #[test]
-    fn a_bones_heading_is_its_x_axis_yaw_whatever_its_pitch() {
+    fn bone_heading_ignores_pitch() {
         let yawed = about([0.0, 1.0, 0.0], 0.5);
         assert!((heading(yawed) - 0.5).abs() < 1e-5);
         // Pitched over about its own +x, a bone heads as it did; by its +z it would head back.

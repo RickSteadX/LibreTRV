@@ -1,15 +1,6 @@
-//! Map columns as a model ([`ColumnData`], [`ColumnSet`]) and the terrain read from them
-//! ([`ColumnTerrain`]): the cells of the columns a world entry sends where there are some, and one
-//! generated column everywhere else.
-//!
-//! A map column is the 16 × 256 × 16 block body of `WORLD_MAP_DATA` field 2, a `kiwid` container
-//! ([`libretrv_content::kiwi`]; docs/research/s9-map-columns.md). The model keeps its cells, a
-//! captured column's overrides applied as the client applies them (FACT,
-//! docs/research/protocol-map/world.md section 2.2), and its shell ([`KiwiShell`]), the rest of the
-//! `kiwid` verbatim. [`ColumnData::encode`] puts the two back together with the world's edits baked
-//! in, and [`ColumnTerrain::cell_at`] is the one source of the cells the client is shown. A column
-//! that came from no capture is a [`ColumnData`] too ([`ColumnData::generated`],
-//! [`ShellTemplate`]).
+//! Map columns ([`ColumnData`], [`ColumnSet`]) and the terrain read from them ([`ColumnTerrain`]):
+//! the cells of the columns a world entry sends where it has them, and a generated column
+//! everywhere else.
 
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -35,36 +26,34 @@ use crate::provisional;
 use crate::terrain::TerrainGenerator;
 use crate::worldgen::{GenSettings, Generator, PlazaSummary, TintField, plaza};
 
-/// Blocks along each horizontal edge of a map column (FACT: 16, the chunk edge of `kiwic`).
+/// Blocks along each horizontal edge of a map column (16, the chunk edge of `kiwic`).
 pub const COLUMN_EDGE: i32 = kiwi::CHUNK_EDGE as i32;
 
-/// Height of a map column, from y 0 (FACT: 16 chunks of 16).
+/// Height of a map column, from y 0 (16 chunks of 16).
 pub const COLUMN_HEIGHT: i32 = kiwi::COLUMN_HEIGHT as i32;
 
-/// Cells of one map column.
 pub(crate) const COLUMN_CELLS: usize = (COLUMN_EDGE * COLUMN_EDGE * COLUMN_HEIGHT) as usize;
 
 /// Chunks of one map column, bottom first.
 const CHUNKS: usize = kiwi::COLUMN_CHUNKS;
 
-/// Cells of one chunk.
 const CHUNK_CELLS: usize = kiwi::CHUNK_CELLS;
 
 /// A block entity on a column's cell: the cell's column index and the entity's binfab body.
 pub(crate) type CellBody = (u32, Arc<[u8]>);
 
-/// Wire bit 30 of a cell's data word: the client damages no cell that has it (FACT,
-/// docs/research/protocol-map/mining.md section 2.2, the third gate). Only map data sets it; the
-/// hub's plaza holds it (INFERRED: a per-cell protection).
+/// Wire bit 30 of a cell's data word: the client damages no cell that has it
+/// (the third gate). Only map data sets it; the
+/// hub's plaza holds it.
 pub const PROTECTED_CELL_BIT: u32 = 0x4000_0000;
 
 /// Wire bit 29 of a cell's data word: the cell gives no item when it breaks. The client's drop
-/// stops at it and throws no cube (FACT, `FUN_140584cd0`, stored bit 0; world.md section 2.1 for
-/// the bit order), and the official server gives nothing (OBSERVED, docs/research/drops.md).
+/// stops at it and throws no cube (`FUN_140584cd0`, stored bit 0.1 for the bit order), and the
+/// official server gives nothing.
 pub const NO_ITEM_CELL_BIT: u32 = 0x2000_0000;
 
-/// The kinds whose every cell in the official worlds carries [`NO_ITEM_CELL_BIT`] (OBSERVED,
-/// docs/research/drops.md section 1); dirt, grass, stone, sand, the trees' kind 21, ore and plants
+/// The kinds whose every cell in the official worlds carries [`NO_ITEM_CELL_BIT`];
+/// dirt, grass, stone, sand, the trees' kind 21, ore and plants
 /// are none of them.
 pub const MARKED_KINDS: [u16; 30] = [
     4, 7, 10, 11, 18, 23, 29, 50, 51, 54, 55, 56, 59, 76, 79, 82, 92, 94, 105, 121, 150, 151, 152,
@@ -86,11 +75,9 @@ pub fn marked_cell(cell: Cell) -> Cell {
 }
 
 /// The marks among `marks` ([`NO_ITEM_CELL_BIT`], [`PROTECTED_CELL_BIT`]) that a structure's
-/// stamp (a dungeon's, a shrine's, a point of interest's) gives its cell of `kind`: all of them,
-/// but none to the ore ([`block_kinds::RESOURCE_KIND`]), which stays breakable and gives its ore
-/// as the ground's does. OBSERVED: within 8 blocks of the new-account capture's 35 mining signs
-/// and carts, 124 ore cells carry neither bit and 4,464 rock cells (kind 23) both; no ore cell of
-/// aw's 57,763 columns carries either (92,741).
+/// stamp gives its cell of `kind`. The stamp is a dungeon's, a shrine's or a point of
+/// interest's. It gives all of them, but none to the ore ([`block_kinds::RESOURCE_KIND`]). The
+/// ore stays breakable and gives its ore as the ground's does.
 #[must_use]
 pub(crate) fn stamp_marks(kind: u16, marks: u32) -> u32 {
     if kind == block_kinds::RESOURCE_KIND {
@@ -100,29 +87,28 @@ pub(crate) fn stamp_marks(kind: u16, marks: u32) -> u32 {
     }
 }
 
-/// The block kind of the hub's plaza: hardness 500, above the block tool's power of 300 (FACT,
-/// mining.md section 2.1).
+/// The block kind of the hub's plaza: hardness 500, above the block tool's power of
+/// 300.
 pub const HARD_PLAZA_KIND: u16 = 23;
 
 /// Whether the client damages a cell no tool can: wire bit 30 in its data word or the plaza's
-/// kind 23 (FACT, docs/research/protocol-map/mining.md section 2.2).
+/// kind 23.
 pub(crate) fn is_protected_cell(cell: Cell) -> bool {
     cell.kind == HARD_PLAZA_KIND || cell.data & PROTECTED_CELL_BIT != 0
 }
 
-/// What the open variant makes of [`HARD_PLAZA_KIND`]: the player colour block, hardness 200
-/// (FACT, mining.md section 2.1); it takes its colour from data bits 0 to 23, as kind 23 does.
+/// What the open variant makes of [`HARD_PLAZA_KIND`]: the player colour block, hardness
+/// 200; it takes its colour from data bits 0 to 23, as kind 23 does.
 pub const OPEN_PLAZA_KIND: u16 = 24;
 
-/// The light of open air: sky light 15 in the low nibble (OBSERVED in most air cells,
-/// docs/research/s9-map-columns.md section 3).
+/// The light of open air: sky light 15 in the low nibble (seen in most air
+/// cells).
 pub const SKY_LIGHT: u16 = 0x0F;
 
-/// The light of a cell that holds a block: 0 (OBSERVED in almost every solid cell, s9 section 3).
+/// The light of a cell that holds a block: 0.
 pub const SOLID_LIGHT: u16 = 0;
 
-/// Air as a map cell: kind 0 with sky light. A chunk without cells holds it everywhere
-/// (INFERRED, s9 section 3).
+/// Air as a map cell: kind 0 with sky light. A chunk without cells holds it everywhere.
 pub const AIR_CELL: Cell = Cell {
     kind: 0,
     data: 0,
@@ -130,7 +116,7 @@ pub const AIR_CELL: Cell = Cell {
 };
 
 /// Offset of a chunk's cell count in its fixed part, which is not 0 exactly when the chunk has
-/// cells (FACT, docs/research/protocol-map/world.md section 2.1).
+/// cells.
 const CELL_COUNT: usize = kiwi::FIXED_CELLS_WORD;
 
 /// The minimum corner `(x, z)` of the map column holding the block column at `(x, z)`.
@@ -142,8 +128,8 @@ pub fn column_origin(x: i32, z: i32) -> [i32; 2] {
 }
 
 /// A cell as the open variant of the protection switch holds it: wire bit 30 cleared, kind 23
-/// turned into kind 24, the rest as it was (FACT for what each gate tests, mining.md section 2.2;
-/// the open variant is trvd's own).
+/// turned into kind 24, the rest as it was (for what each gate tests; the open variant is
+/// trvd's own).
 #[must_use]
 pub fn open_cell(cell: Cell) -> Cell {
     Cell {
@@ -165,17 +151,6 @@ fn open_kind(kind: u16) -> u16 {
 
 /// The map cell a block of `material` is; the one place of this guess. `None` when the block
 /// type does not fit a cell kind.
-///
-/// - kind: the material's block type. OBSERVED: in 22 kinds of the captured maps (dirt, grass,
-///   stone and 19 more), solid cells hold data words that equal a value of a block item or palette
-///   entry of the same type.
-/// - data: the material's value (`0xRRGGBB`, or a variant index) as it is, in bits 0-23, and 0
-///   above (the rotation and the other small fields the building tool writes there). OBSERVED with
-///   the client's chunk grammar: every solid cell of kinds 1, 2 and 3 of the s1b entry holds its
-///   material's value unchanged (docs/research/protocol-map/world.md section 2.3). UNKNOWN for
-///   the colour kinds (18 glass, 24 placeable colour, 55 glowing): no captured colour cell holds a
-///   palette or item colour. The flags go nowhere here.
-/// - light: [`SOLID_LIGHT`].
 #[must_use]
 pub fn material_cell(material: PlacementMaterial) -> Option<Cell> {
     let kind = u16::try_from(material.block_type)
@@ -200,7 +175,7 @@ pub fn block_cell(blocks: &BlockCatalog, block: Block) -> Option<Cell> {
 }
 
 /// The index of the cell at column-local `(x, y, z)`: `y * 256 + z * 16 + x`, the order of the
-/// column's chunks one after the other (OBSERVED order, s9 section 7). `None` outside the column.
+/// column's chunks one after the other. `None` outside the column.
 #[must_use]
 pub fn column_index(x: usize, y: usize, z: usize) -> Option<u32> {
     let edge = kiwi::CHUNK_EDGE;
@@ -230,7 +205,7 @@ pub(crate) fn pos_in_column(origin: [i32; 2], index: u32) -> BlockPos {
 
 /// One cell a captured column's field 3 sets: in chunk `chunk` (its override struct's place in
 /// field 3, from the bottom), the cell `index` (`y * 256 + z * 16 + x` inside the chunk) holds
-/// `cell` (FACT, docs/research/protocol-map/world.md section 2.2).
+/// `cell`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ColumnOverride {
     /// The chunk, 0 at the bottom.
@@ -301,7 +276,7 @@ impl KiwiShell {
         &self.anchors
     }
 
-    /// The header's stamp (meaning UNKNOWN, docs/research/s9-map-columns.md section 1).
+    /// The header's stamp (meaning unknown).
     pub fn stamp(&self) -> u32 {
         self.stamp
     }
@@ -660,14 +635,7 @@ fn check_origin(origin: [i32; 2]) -> Result<(), WorldError> {
 impl ColumnData {
     /// The column at `origin` (its minimum corner, a multiple of 16 on both axes) from a decoded
     /// `kiwid` and the field-3 `overrides` it came with, which are applied over its cells as the
-    /// client applies them (module docs). An override in a chunk without cells fills the chunk
-    /// with [`AIR_CELL`] around it (INFERRED). `owner` and `apply_owner` are its fields 4 and 5
-    /// as captured.
-    ///
-    /// # Errors
-    ///
-    /// [`WorldError::InvalidContent`] when `origin` is not a multiple of 16, the column has other
-    /// than 16 chunks, or an override names a chunk or cell outside the column.
+    /// client applies them.
     pub fn from_kiwi(
         origin: [i32; 2],
         column: &KiwiColumn,
@@ -726,11 +694,6 @@ impl ColumnData {
     /// A column that came from no capture, at `origin`, whose cell at column-local `(x, y, z)` is
     /// `cell(x, y, z)`, with a shell from `template`, its corners from `tint`
     /// ([`TintField::chunk_floats`]) when given; it has no owner.
-    ///
-    /// # Errors
-    ///
-    /// [`WorldError::InvalidContent`] when `origin` is not a multiple of 16, or `template` has no
-    /// fixed part of the sort a chunk needs.
     pub fn generated(
         origin: [i32; 2],
         template: &ShellTemplate,
@@ -748,15 +711,11 @@ impl ColumnData {
         )
     }
 
-    /// [`ColumnData::generated`] for a delve's ground (`crate::delves::ground`): each chunk's
-    /// sixteen floats and colour varint as `kept.chunk` gives them, and a chunk without a solid
-    /// cell sent with its cells when one of them is not `kept.blank` (kind and data), its cell
-    /// count at least 1 so that the client reads them (ours; a cell-less chunk shows the void's
-    /// air, data 1, where the cave's is 0).
-    ///
-    /// # Errors
-    ///
-    /// As [`ColumnData::generated`].
+    /// [`ColumnData::generated`] for a delve's ground (`crate::delves::ground`). Each chunk's
+    /// sixteen floats and colour varint are as `kept.chunk` gives them. A chunk without a solid
+    /// cell is sent with its cells when one of them is not `kept.blank` (kind and data). Its
+    /// cell count is at least 1 so that the client reads them. A cell-less chunk shows the
+    /// void's air, data 1, where the cave's is 0.
     pub(crate) fn generated_kept(
         origin: [i32; 2],
         template: &ShellTemplate,
@@ -775,9 +734,9 @@ impl ColumnData {
         )
     }
 
-    /// [`ColumnData::generated`] for a column encoded once and dropped: its chunks' cells kept as
-    /// made, unpacked, and every cell above `top` air (kind 0), as `cell` gives it, so that the
-    /// chunks wholly above `top` are not read and hold no cells, as such a chunk does.
+    /// [`ColumnData::generated`] for a column encoded once and dropped. Its chunks' cells are
+    /// kept as made, unpacked. Every cell above `top` is air (kind 0), as `cell` gives it. So the
+    /// chunks wholly above `top` aren't read and hold no cells, as such a chunk does.
     pub(crate) fn generated_below(
         origin: [i32; 2],
         template: &ShellTemplate,
@@ -882,10 +841,6 @@ impl ColumnData {
 
     /// Gives chunk `k` (0 at the bottom) the records `records` (its block entities and entities,
     /// [`kiwi::ChunkRecords::encode`]) in place of its own.
-    ///
-    /// # Errors
-    ///
-    /// [`WorldError::InvalidContent`] past the column's 16 chunks.
     pub fn set_records(
         &mut self,
         k: usize,
@@ -899,13 +854,9 @@ impl ColumnData {
         Ok(())
     }
 
-    /// Gives the column the block entities `bodies`, each at its cell `(x, z, y)` in the column
-    /// (x and z 0 to 15, y its height), by chunk, in the order of their cells ([`Self::set_records`]);
-    /// a chunk without one keeps its records.
-    ///
-    /// # Errors
-    ///
-    /// [`WorldError::InvalidContent`] for a cell past the column's height.
+    /// Gives the column the block entities `bodies`, each at its cell `(x, z, y)` in the column (x
+    /// and z 0 to 15, y its height). They go by chunk, in the order of their cells
+    /// ([`Self::set_records`]). A chunk without one keeps its records.
     pub(crate) fn set_block_entities(
         &mut self,
         bodies: impl IntoIterator<Item = ((usize, usize, i32), Vec<u8>)>,
@@ -939,7 +890,7 @@ impl ColumnData {
     }
 
     /// The records of chunk `k`, its block entities and entities, as the column holds them;
-    /// `None` past the column or when they do not read.
+    /// `None` past the column or when they don't read.
     #[must_use]
     pub fn records(&self, k: usize) -> Option<kiwi::ChunkRecords> {
         let chunk = self.shell.chunks.get(k)?;
@@ -967,21 +918,21 @@ impl ColumnData {
         }))
     }
 
-    /// Field 4 as captured: the column's owner, an entity id (FACT, mining.md section 2.3).
+    /// Field 4: the column's owner, an entity id.
     pub fn owner(&self) -> Option<u64> {
         self.owner
     }
 
     /// Writes `owner` into its `kiwid` header ([`KiwiColumn::stamp`] and
     /// [`KiwiColumn::reserved`], the low and the high half), the owner the client keeps for the
-    /// column where `WORLD_MAP_DATA` carries no field 4 or 5 (FACT, world.md section 2.4).
+    /// column where `WORLD_MAP_DATA` carries no field 4 or 5.
     pub(crate) fn set_header_owner(&mut self, owner: u64) {
         // The halves of a u64: the conversions are exact.
         self.shell.stamp = owner as u32;
         self.shell.reserved = (owner >> 32) as u32;
     }
 
-    /// Field 5 as captured: whether the client applies field 4 (FACT, mining.md section 2.3).
+    /// Field 5: whether the client applies field 4.
     pub fn applies_owner(&self) -> bool {
         self.apply_owner
     }
@@ -992,7 +943,6 @@ impl ColumnData {
         self.captured
     }
 
-    /// The shell.
     pub fn shell(&self) -> &KiwiShell {
         &self.shell
     }
@@ -1008,10 +958,10 @@ impl ColumnData {
         }
     }
 
-    /// Makes the column an empty lot with its floor at height `floor`: the cornerstone base
-    /// ([`LOT_BASE`]) in the [`LOT_DEPTH`] cells under the floor and [`AIR_CELL`] from the floor
-    /// up, as every free lot of the goldens holds it; a chunk keeps its fixed part, as for baked
-    /// cells ([`ColumnData::to_kiwi`]).
+    /// Makes the column an empty lot with its floor at height `floor`. The cornerstone base
+    /// ([`LOT_BASE`]) fills the [`LOT_DEPTH`] cells under the floor, and [`AIR_CELL`] runs from
+    /// the floor up. Every free lot of the captures holds it so. A chunk keeps its fixed part, as
+    /// for baked cells ([`ColumnData::to_kiwi`]).
     fn empty_lot(&mut self, floor: i32) {
         let edge = kiwi::CHUNK_EDGE;
         let base = floor - LOT_DEPTH;
@@ -1044,9 +994,9 @@ impl ColumnData {
     }
 
     /// Writes `stamp`'s cells over the column's own where it writes them
-    /// ([`crate::hub_plaza::PlazaStamp::cell`]), each block column's open air the air at its top
-    /// (sky air when that holds a block), and gives each chunk it wrote the stamp's block entities
-    /// in place of its own on the cells it wrote. A chunk keeps its fixed part, as for an empty lot.
+    /// ([`crate::hub_plaza::PlazaStamp::cell`]). Each block column's open air is the air at its top
+    /// (sky air when that holds a block). Each chunk it wrote gets the stamp's block entities in
+    /// place of its own on the cells it wrote. A chunk keeps its fixed part, as for an empty lot.
     pub(crate) fn stamp_plaza(&mut self, stamp: &crate::hub_plaza::PlazaStamp) {
         let edge = kiwi::CHUNK_EDGE;
         let [ox, oz] = self.origin;
@@ -1174,8 +1124,7 @@ impl ColumnData {
 
     /// The cells of the chunks `chunks` through `f`, chunk after chunk, each in index order
     /// ([`ChunkCells::index`]): the cell at column-local `x`, `z` and height `y` is at
-    /// `((y - 16 chunks.start) 16 + z) 16 + x`. `f` is called once a distinct cell where a chunk
-    /// keeps a palette, and for a chunk without cells once, with [`AIR_CELL`].
+    /// `((y - 16 chunks.start) 16 + z) 16 + x`.
     pub(crate) fn map_chunks<T: Copy>(
         &self,
         chunks: std::ops::Range<usize>,
@@ -1191,10 +1140,9 @@ impl ColumnData {
         out
     }
 
-    /// Whether the client protects the column (docs/worldgen.md section 1, rule 1): it applies an
-    /// owner other than 0 (fields 4 and 5, FACT, docs/research/protocol-map/mining.md section 2.3)
-    /// or holds a cell with wire bit 30 or of kind 23 (section 2.2). The cells decide where a
-    /// captured file lacks field 4.
+    /// Whether the client protects the column (rule 1): it applies an owner
+    /// other than 0 (fields 4 and 5) or holds a cell with wire bit 30 or of
+    /// kind 23.
     pub fn is_protected(&self) -> bool {
         (self.apply_owner && self.owner.is_some_and(|owner| owner != 0))
             || self.any_cell(|cell| {
@@ -1217,14 +1165,11 @@ impl ColumnData {
             .collect()
     }
 
-    /// The column as the client is sent it, decoded: the shell with the cells, every cell opened
-    /// when `open` ([`open_cell`]), then the cells of `baked` (column index, as
-    /// [`column_index`] gives it, and cell) put over them as they are, one of another kind than
-    /// the block under it taking that block's entity away (ours: what the client draws for a
-    /// record on another block or on air is UNKNOWN). A chunk without cells that gets a block this
-    /// way holds cells, its cell count set to its blocks; a chunk read with cells keeps its fixed
-    /// part as read (the client reads the cells when the count is not 0, FACT; what else reads the
-    /// count is UNKNOWN).
+    /// The column as the client is sent it, decoded. First the shell with the cells, every cell
+    /// opened when `open` ([`open_cell`]). Then the cells of `baked` (column index, as
+    /// [`column_index`] gives it, and cell) are put over them as they are. One of another kind
+    /// than the block under it takes that block's entity away. What the client draws for a
+    /// record on another block or on air is unknown.
     pub fn to_kiwi(&self, open: bool, baked: &[(u32, Cell)]) -> KiwiColumn {
         self.to_kiwi_with(open, baked, &[])
     }
@@ -1332,10 +1277,6 @@ impl ColumnData {
     /// [`ColumnData::to_kiwi`] as the blob of `WORLD_MAP_DATA` field 2: encoded
     /// ([`KiwiColumn::encode`]) and compressed as the official server sends columns
     /// ([`kiwi::deflate_column`]).
-    ///
-    /// # Errors
-    ///
-    /// [`WorldError::InvalidContent`] when the column does not encode (kiwi's reason, no values).
     pub fn encode(&self, open: bool, baked: &[(u32, Cell)]) -> Result<Vec<u8>, WorldError> {
         self.encode_at(open, baked, &[], kiwi::COLUMN_DEFLATE_LEVEL)
     }
@@ -1461,9 +1402,9 @@ impl fmt::Debug for ShellTemplate {
 }
 
 impl ShellTemplate {
-    /// The fixed parts of `preference`'s chunks: for each height and sort (with or without cells),
-    /// that of the first shell with a chunk of that sort at that height, a chunk without records
-    /// first; of any height when none has one there.
+    /// The fixed parts of `preference`'s chunks. For each height and sort (with or without cells),
+    /// it is that of the first shell with a chunk of that sort at that height. A chunk without
+    /// records comes first. When none has one there, it is of any height.
     pub fn from_shells(preference: &[&KiwiShell]) -> Self {
         let pick = |k: usize, with_cells: bool| {
             let fits = |chunk: &&ShellChunk| chunk.cells == with_cells;
@@ -1488,8 +1429,8 @@ impl ShellTemplate {
     }
 
     /// Fixed parts without a capture: the blank one ([`kiwi::BLANK_FIXED`], its tint all zeros)
-    /// for every chunk of either sort, for ground generated where no captured column gives its
-    /// fixed parts (trvd's tests, a world served without the hub's map columns).
+    /// for every chunk of either sort. This is for ground generated where no captured column
+    /// gives its fixed parts (trvd's tests, a world served without the hub's map columns).
     pub fn blank() -> Self {
         Self {
             chunks: vec![[Some(kiwi::BLANK_FIXED); 2]; CHUNKS],
@@ -1694,8 +1635,8 @@ struct FlatProfile {
 
 impl FlatProfile {
     /// The layers of the entry's columns `map` (module docs of trvd's columns, "The flat
-    /// column"): among the cell columns of its edge columns, the most common one, cell for cell,
-    /// the first seen on a tie.
+    /// column"). Among the cell columns of its edge columns, it's the most common one, cell for
+    /// cell, the first seen on a tie.
     fn of(map: &HashMap<[i32; 2], Arc<ColumnData>>) -> Result<Self, WorldError> {
         let mut origins: Vec<[i32; 2]> = map.keys().copied().collect();
         origins.sort_unstable();
@@ -1771,10 +1712,10 @@ impl FlatProfile {
     }
 }
 
-/// The map columns of a world as the model holds them: a world entry's columns and captured
-/// columns past them, and beyond them a flat column generated from the entry's edge
-/// ([`ColumnSet::from_entry`]); or a world entry's plaza and the generated ground behind it
-/// ([`ColumnSet::with_plaza`], docs/worldgen.md).
+/// The map columns of a world as the model holds them. One form is a world entry's columns
+/// and captured columns past them, and beyond them a flat column generated from the entry's
+/// edge ([`ColumnSet::from_entry`]). The other is a world entry's plaza and the generated
+/// ground behind it ([`ColumnSet::with_plaza`]).
 #[derive(Clone)]
 pub struct ColumnSet {
     columns: HashMap<[i32; 2], Arc<ColumnData>>,
@@ -1800,10 +1741,6 @@ impl fmt::Debug for ColumnSet {
 impl ColumnSet {
     /// The set of a world entry's `columns`; when two lie at one origin the later counts, as for
     /// the client.
-    ///
-    /// # Errors
-    ///
-    /// [`WorldError::InvalidContent`] without columns, or when the flat column cannot be made.
     pub fn from_entry(columns: impl IntoIterator<Item = ColumnData>) -> Result<Self, WorldError> {
         let mut map: HashMap<[i32; 2], Arc<ColumnData>> = HashMap::new();
         for column in columns {
@@ -1834,13 +1771,8 @@ impl ColumnSet {
     }
 
     /// The plaza of `entry`'s columns about `spawn` ([`plaza`]), `captured` past it and a
-    /// [`Generator`] of `settings` behind it (docs/worldgen.md); [`ColumnSet::plaza`] says what was
+    /// [`Generator`] of `settings` behind it; [`ColumnSet::plaza`] says what was
     /// kept.
-    ///
-    /// # Errors
-    ///
-    /// [`WorldError::InvalidContent`] without entry columns, for a stub off the grid, or when the
-    /// generated columns cannot be made (no captured chunk to copy a fixed part from).
     pub fn with_plaza(
         entry: impl IntoIterator<Item = ColumnData>,
         stubs: impl IntoIterator<Item = [i32; 2]>,
@@ -1852,13 +1784,9 @@ impl ColumnSet {
     }
 
     /// [`ColumnSet::with_plaza`] whose plaza is `stamp`, the hub's plaza blueprint
-    /// ([`crate::hub_plaza`]): the columns its box covers, the entry's or `captured`'s, each with
-    /// the blueprint written over it, and a covered origin no captured column holds made of the
-    /// generated ground first; the generated ground behind meets the captured columns' edge.
-    ///
-    /// # Errors
-    ///
-    /// As [`ColumnSet::with_plaza`].
+    /// ([`crate::hub_plaza`]). Each column its box covers, the entry's or `captured`'s, has the
+    /// blueprint written over it. A covered origin no captured column holds is made of the
+    /// generated ground first. The generated ground behind meets the captured columns' edge.
     pub fn with_stamped_plaza(
         entry: impl IntoIterator<Item = ColumnData>,
         stubs: impl IntoIterator<Item = [i32; 2]>,
@@ -2002,10 +1930,6 @@ impl ColumnSet {
 
     /// The columns of an adventure world: none of its own, every origin its `ground`'s
     /// ([`AdventureGround`]), and the origins `entry` the entry sends ([`ColumnSet::entry_origins`]).
-    ///
-    /// # Errors
-    ///
-    /// [`WorldError::InvalidContent`] for an entry origin off the grid.
     pub fn adventure(
         ground: AdventureGround,
         entry: impl IntoIterator<Item = [i32; 2]>,
@@ -2028,10 +1952,6 @@ impl ColumnSet {
 
     /// The columns of a run's world: none of its own, every origin `pads`' ([`Pads`]), their chunks'
     /// fixed parts from `template`, and the origins `entry` the entry sends.
-    ///
-    /// # Errors
-    ///
-    /// [`WorldError::InvalidContent`] for an entry origin off the grid.
     pub fn pads(
         pads: Arc<Pads>,
         entry: impl IntoIterator<Item = [i32; 2]>,
@@ -2055,10 +1975,6 @@ impl ColumnSet {
     /// The columns of a delve's world: none of its own, every origin `ground`'s ([`DelveGround`],
     /// which keeps its chunks' fixed parts), `template` the set's, and the origins `entry` the
     /// entry sends.
-    ///
-    /// # Errors
-    ///
-    /// [`WorldError::InvalidContent`] for an entry origin off the grid.
     pub fn delve(
         ground: Arc<DelveGround>,
         entry: impl IntoIterator<Item = [i32; 2]>,
@@ -2081,10 +1997,6 @@ impl ColumnSet {
 
     /// The columns of a cave's world: none of its own, every origin `ground`'s ([`CaveGround`]),
     /// `template` the set's, and the origins `entry` the entry sends.
-    ///
-    /// # Errors
-    ///
-    /// [`WorldError::InvalidContent`] for an entry origin off the grid.
     pub fn geode(
         ground: Arc<CaveGround>,
         entry: impl IntoIterator<Item = [i32; 2]>,
@@ -2108,10 +2020,6 @@ impl ColumnSet {
     /// The columns of a world of flat ground: none of its own, `flat` at every origin, their
     /// chunks' fixed parts from `template`, and the origins `entry` the entry sends (a club's
     /// world, [`crate::club_world`]).
-    ///
-    /// # Errors
-    ///
-    /// [`WorldError::InvalidContent`] for an entry origin off the grid.
     pub fn flat_ground(
         flat: ColumnData,
         entry: impl IntoIterator<Item = [i32; 2]>,
@@ -2209,7 +2117,7 @@ impl ColumnSet {
     }
 
     /// The set with its generated ground growing its row's decorations of `decorations`
-    /// ([`Generator::with_decorations`]); as before when the beyond is not generated.
+    /// ([`Generator::with_decorations`]); unchanged when the beyond is not generated.
     #[must_use]
     pub fn with_hub_decorations(
         mut self,
@@ -2267,8 +2175,7 @@ impl ColumnSet {
     }
 }
 
-/// A cell change a column's blob lists to come ([`with_scheduled`]): a temporary block's restore
-/// (OBSERVED gap-2-4 §5: every entry of the caves' blobs was one).
+/// A cell change a column's blob lists to come ([`with_scheduled`]): a temporary block's restore.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Scheduled {
     /// When, on the world's clock in seconds.
@@ -2280,10 +2187,9 @@ pub struct Scheduled {
 }
 
 /// `bytes`, the encoded kiwi of a column whose anchors are `anchors`, with `scheduled` in its
-/// scheduled list: the u32 count after the anchors (the shell's `anchor_pad`, FACT, 0 in every
-/// column trvd keeps), then each entry `{f64 time, zz x, zz y, zz z, u16 kind, u32 data, u16
-/// light}`, in time order (FACT `FUN_1408af240`, a map ordered by time; docs/research/protocol-map/
-/// world.md §2.1).
+/// scheduled list. The u32 count comes after the anchors (the shell's `anchor_pad`, 0 in
+/// every column trvd keeps). Then each entry `{f64 time, zz x, zz y, zz z, u16 kind, u32
+/// data, u16 light}` follows, in time order (`FUN_1408af240`, a map ordered by time).
 fn with_scheduled(bytes: &mut Vec<u8>, anchors: &[Anchor], scheduled: &[Scheduled]) {
     use libretrv_content::varint;
     let zz_len = |v: i32| {
@@ -2327,8 +2233,7 @@ pub struct EncodedColumn {
     pub column: Arc<[u8]>,
     /// Field 4, the column's owner, an entity id; `None` leaves the field out.
     pub owner: Option<u64>,
-    /// Field 5: whether the client applies field 4, owner 0 without it (FACT, mining.md section
-    /// 2.3).
+    /// Field 5: whether the client applies field 4, owner 0 without it.
     pub apply_owner: bool,
 }
 
@@ -2364,11 +2269,7 @@ impl fmt::Debug for BaseColumn {
 
 impl BaseColumn {
     /// The column at `origin` (its minimum corner, a multiple of 16 on both axes) from a decoded
-    /// `kiwid`. A chunk without cells is read as air (INFERRED, s9 section 3).
-    ///
-    /// # Errors
-    ///
-    /// [`WorldError::InvalidContent`] when `origin` is not a multiple of 16.
+    /// `kiwid`. A chunk without cells is read as air.
     pub fn from_kiwi(origin: [i32; 2], column: &KiwiColumn) -> Result<Self, WorldError> {
         let mut base = Self::empty(origin)?;
         for (k, chunk) in column.chunks.iter().enumerate().take(kiwi::COLUMN_CHUNKS) {
@@ -2385,10 +2286,6 @@ impl BaseColumn {
     }
 
     /// The column at `origin` whose cells are solid where `solid(y)` says, at every `(x, z)`.
-    ///
-    /// # Errors
-    ///
-    /// As [`BaseColumn::from_kiwi`].
     #[cfg(test)]
     pub(crate) fn layered(
         origin: [i32; 2],
@@ -2458,11 +2355,10 @@ pub(crate) fn fnv(hash: &mut u64, bytes: &[u8]) {
 /// The FNV-1a offset basis.
 pub(crate) const FNV_START: u64 = 0xCBF2_9CE4_8422_2325;
 
-/// The memo of encoded columns: one per origin, variant and whether edits are baked in, kept
-/// while the baked cells stay the same, the least recently used dropped past its budget,
-/// tuning.yaml's `caches.column_memo_mib`: by default some thousands of columns of 2 to 20 KB,
-/// every column of the hub capture in both variants (OBSERVED sizes,
-/// docs/research/s9-map-columns.md section 1).
+/// The memo of encoded columns: one per origin, variant and whether edits are baked. Each is
+/// kept while the baked cells stay the same. The least recently used is dropped past its
+/// budget, tuning.yaml's `caches.column_memo_mib`. By default that is some thousands of
+/// columns of 2 to 20 KB, every column of the hub capture in both variants (seen sizes).
 struct Memo {
     entries: HashMap<MemoKey, MemoEntry>,
     bytes: usize,
@@ -2607,7 +2503,7 @@ struct Warming {
 }
 
 /// How long the stream may leave a column it asked the pool for unasked before the pool drops it
-/// unmade (ours): the stream asks again at each think while a player wants it.
+/// unmade: the stream asks again at each think while a player wants it.
 const STALE_AFTER: Duration = Duration::from_secs(2);
 
 /// Takes a column out of [`Warming::making`] when the pool's job ends, panic or not, into
@@ -2658,13 +2554,7 @@ impl fmt::Debug for ColumnTerrain {
 impl ColumnTerrain {
     /// The terrain of `columns`, `beyond` elsewhere (`beyond[y]` for height `y`; heights past its
     /// end are air), with every block shown as the palette's ground block (picked as
-    /// [`crate::FlatTerrain::plain`] picks it) and the spawn on the column `spawn_column`. This
-    /// older form keeps no cells: [`ColumnTerrain::cell_at`] gives none and
-    /// [`ColumnTerrain::encode_column`] encodes nothing.
-    ///
-    /// # Errors
-    ///
-    /// [`WorldError::InvalidContent`] for an empty palette or two columns at the same origin.
+    /// [`crate::FlatTerrain::plain`] picks it) and the spawn on the column `spawn_column`.
     pub fn new(
         columns: impl IntoIterator<Item = BaseColumn>,
         beyond: &[bool],
@@ -2699,10 +2589,6 @@ impl ColumnTerrain {
 
     /// The terrain of the model `set`, with every block shown as the palette's ground block (picked
     /// as [`crate::FlatTerrain::plain`] picks it) and the spawn on the column `spawn_column`.
-    ///
-    /// # Errors
-    ///
-    /// [`WorldError::InvalidContent`] for an empty palette.
     pub fn from_set(
         set: ColumnSet,
         blocks: &BlockCatalog,
@@ -2714,10 +2600,6 @@ impl ColumnTerrain {
     /// [`ColumnTerrain::from_set`] with the spawn at `spawn` itself rather than on its column's
     /// top block: a captured hub under a roof, whose top block is no floor, where its capture
     /// names the point its players stand on.
-    ///
-    /// # Errors
-    ///
-    /// As [`ColumnTerrain::from_set`].
     pub fn from_set_at(
         set: ColumnSet,
         blocks: &BlockCatalog,
@@ -2801,12 +2683,12 @@ impl ColumnTerrain {
             settled: Condvar::new(),
             level: OnceLock::new(),
         };
-        // On the top block of the spawn's column. Over an adventure world's spawn shrine that is
-        // its beam (kind 59), which stops no player: the arrival falls onto the shrine's floor,
-        // as the official one did (OBSERVED, s1's first move at the shrine's centre falling;
-        // INFERRED the beam's height, `libretrv_world::adventure::shrines`). The respawn and the
-        // void's rescue go to the same spawn, the recall to the hub.
-        // The column is read only for a spawn not given: a delve's region is not made here.
+        // On the top block of the spawn's column. Over an adventure world's spawn shrine that's
+        // its beam (kind 59), which stops no player. The arrival falls onto the shrine's floor,
+        // as the official one does. The beam's height is a guess
+        // (`libretrv_world::adventure::shrines`). The respawn and the void's rescue go to the
+        // same spawn, the recall to the hub. The column is read only for a spawn not given: a
+        // delve's region isn't made here.
         let [sx, sz] = spawn_column;
         let spawn = match at {
             Some(at) => at,
@@ -2853,10 +2735,10 @@ impl ColumnTerrain {
     }
 
     /// The class of the cell [`ColumnTerrain::shown_cell`] gives at `pos` in either variant
-    /// ([`CellClass`]; opening keeps every kind's class), from the classes the terrain keeps of its
-    /// column: a map's columns from the start, generated ground's once it is made
-    /// ([`ColumnTerrain::encode_column`]), by the pool or at send, else at this first read. `None`
-    /// where [`ColumnTerrain::cell_at`] gives no cell.
+    /// ([`CellClass`]; opening keeps every kind's class). It comes from the classes the terrain
+    /// keeps of its column. A map's columns have them from the start. Generated ground's have them
+    /// once it is made ([`ColumnTerrain::encode_column`]), by the pool or at send, else at this
+    /// first read.
     pub fn class_at(&self, pos: BlockPos) -> Option<CellClass> {
         let origin = column_origin(pos.x, pos.z);
         self.classes(origin)?.at(origin, pos)
@@ -2968,7 +2850,7 @@ impl ColumnTerrain {
     }
 
     /// The cell the client holds at `pos` as the model has it: the column's there, the flat
-    /// column's or the generated ground's beyond the columns (module docs). `None` above or below
+    /// column's or the generated ground's beyond the columns. `None` above or below
     /// the columns and for the older form.
     pub fn cell_at(&self, pos: BlockPos) -> Option<Cell> {
         self.inner.cell_at(pos)
@@ -3004,11 +2886,6 @@ impl ColumnTerrain {
 
     /// The map column at `origin` as the client is sent it, opened when `open`, `baked` (sorted by
     /// index) over it ([`ColumnData::to_kiwi`]); the blob is kept per origin, variant and `baked`.
-    ///
-    /// # Errors
-    ///
-    /// [`WorldError::InvalidContent`] when `origin` is not a multiple of 16, the terrain is of
-    /// the older form, or the column does not encode.
     pub fn encode_column(
         &self,
         origin: [i32; 2],
@@ -3123,16 +3000,14 @@ impl ColumnTerrain {
 
     /// Compresses the columns of generated ground this terrain encodes at deflate level `level`,
     /// 1 to 9, from now on (`world.column_deflate_level`): higher sends fewer bytes for more work
-    /// once per column. [`kiwi::COLUMN_DEFLATE_LEVEL`], the official one, until set and for the
-    /// model's own columns; every clone shares it, and a second level is ignored.
+    /// once per column.
     pub fn set_deflate_level(&self, level: u32) {
         let _ = self.inner.level.set(level.clamp(1, 9));
     }
 
     /// Whether the stream may send the column at `origin` without making it now: always without a
     /// pool, for the columns of the model, once the pool made it ([`ColumnTerrain::warm`]) and
-    /// once it failed to. A column with edits is made anew when sent
-    /// ([`ColumnTerrain::encode_column`]).
+    /// once it failed to.
     pub fn is_ready(&self, origin: [i32; 2]) -> bool {
         if self.inner.pool.get().is_none() || self.warming().failed.contains(&origin) {
             return true;
@@ -3159,8 +3034,7 @@ impl ColumnTerrain {
 
     /// Has the pool make the columns at `origins` that are not ready and not already being made
     /// ([`ColumnTerrain::is_ready`]), ahead of the stream, the first first ([`Need::Ahead`]);
-    /// nothing without a pool. The pool drops a column the stream stopped asking for 2 s
-    /// before, and every column of a world that is gone.
+    /// nothing without a pool.
     pub fn warm(&self, origins: &[[i32; 2]]) {
         let Some(pool) = self.inner.pool.get() else {
             return;
@@ -3462,9 +3336,9 @@ mod tests {
     ];
 
     /// A column of everything the shell keeps: anchors, a stamp, fixed parts of their own per
-    /// chunk, records in chunks with and without cells; its cells stone up to `top` with varied
-    /// data and light, sky above, a plaza layer at `top` (kind 23 with bit 30 at x below 8,
-    /// grass with bits 30 and 29 elsewhere), and many distinct cells in chunk 1.
+    /// chunk, records in chunks with and without cells. Its cells are stone up to `top` with
+    /// varied data and light, sky above. A plaza layer lies at `top` (kind 23 with bit 30 at x
+    /// below 8, grass with bits 30 and 29 elsewhere). There are many distinct cells in chunk 1.
     fn rich_column(top: usize) -> KiwiColumn {
         let chunks = (0..kiwi::COLUMN_CHUNKS)
             .map(|k| {
@@ -3551,11 +3425,11 @@ mod tests {
         KiwiColumn::decode(&kiwi::inflate_column(blob).unwrap()).unwrap()
     }
 
-    /// A cave column's restores to come follow its anchors (FACT `FUN_1408af240`): their count
+    /// A cave column's restores to come follow its anchors (`FUN_1408af240`). Their count comes
     /// where the shell keeps 0, then each `{f64 time, zz x, zz y, zz z, u16 kind, u32 data, u16
-    /// light}`, earliest first; the rest of the column unchanged.
+    /// light}`, earliest first. The rest of the column is unchanged.
     #[test]
-    fn a_columns_restores_to_come_follow_its_anchors_earliest_first() {
+    fn restores_follow_anchors_earliest_first() {
         let column = rich_column(40);
         let data = ColumnData::from_kiwi([16, 32], &column, &[], Some(1), true).unwrap();
         let plain = kiwi::inflate_column(&data.encode(false, &[]).unwrap()).unwrap();
@@ -3586,7 +3460,7 @@ mod tests {
     }
 
     #[test]
-    fn a_column_round_trips_through_the_model() {
+    fn column_round_trips_model() {
         let column = rich_column(40);
         let encoded = column.encode().unwrap();
         // Read back and encoded again, unchanged: byte for byte, its fixed parts, records,
@@ -3674,7 +3548,7 @@ mod tests {
     }
 
     #[test]
-    fn opening_changes_only_bit_30_and_kind_23() {
+    fn opening_flips_only_bit_30() {
         let column = rich_column(40);
         let data = ColumnData::from_kiwi([48, 64], &column, &[], Some(1), true).unwrap();
         let protected = data.to_kiwi(false, &[]);
@@ -3732,7 +3606,8 @@ mod tests {
             }
         );
 
-        // On the terrain: the owner as captured, or released in the open variant.
+        // On the terrain: the owner as the official server sends it, or released
+        // in the open variant.
         let set = ColumnSet::from_entry([data]).unwrap();
         let terrain = ColumnTerrain::from_set(set, &catalog(), [63, 64]).unwrap();
         let captured = terrain.encode_column([48, 64], false, &[]).unwrap();
@@ -3805,7 +3680,7 @@ mod tests {
         assert_eq!(flat.edge_columns, 4);
         assert_eq!(flat.profile_of, 4 * 256);
         // The data words of the stone vary with x + z, so the most common cell column is one of
-        // a third of them, the first seen on a tie: local (0, 0) of (48, 48).
+        // a third of them. It's the first seen on a tie: local (0, 0) of (48, 48).
         assert!(flat.profile_count > 1, "{flat:?}");
         assert_eq!(flat.top, Some(40));
         assert_eq!(flat.full_chunks, 3);
@@ -3857,7 +3732,7 @@ mod tests {
     }
 
     #[test]
-    fn a_generated_column_takes_the_templates_fixed_parts() {
+    fn generated_column_takes_template_parts() {
         let column = rich_column(40);
         let data = ColumnData::from_kiwi([0, 0], &column, &[], None, false).unwrap();
         let template = ShellTemplate::from_shells(&[data.shell()]);
@@ -3895,7 +3770,7 @@ mod tests {
     }
 
     #[test]
-    fn the_terrain_reads_the_cells_and_keeps_what_it_encoded() {
+    fn terrain_keeps_encoded_cells() {
         let entry: Vec<ColumnData> = [(48, 48), (64, 48), (48, 64), (64, 64)]
             .into_iter()
             .map(|(x, z)| ColumnData::from_kiwi([x, z], &rich_column(40), &[], Some(1), true))
@@ -3979,7 +3854,7 @@ mod tests {
     }
 
     #[test]
-    fn materials_become_cells_with_their_values_as_they_are() {
+    fn materials_become_cells_verbatim() {
         let blue = PlacementMaterial {
             block_type: 24,
             flags: 0,
@@ -4097,7 +3972,7 @@ mod tests {
     }
 
     #[test]
-    fn the_hub_s_ground_at_the_plaza_is_the_blueprint_s_cells() {
+    fn hub_plaza_matches_blueprint() {
         use std::path::PathBuf;
 
         use libretrv_content::blueprint::BoundingBox;
@@ -4210,11 +4085,9 @@ mod tests {
         );
     }
 
-    /// The set of the plaza tests (docs/worldgen.md section 4): an entry of 3 x 3 columns around
-    /// the spawn's column (48, 64), ground at 40, of which (48, 64) and (48, 80) have plaza floors
-    /// (kind 23 with bit 30) and (64, 64) an owner; the others carry an owner not applied. Past
-    /// them a file with a plaza column beside the plaza (80, 64), a plain one, one at an entry
-    /// origin and a protected island; and one entry origin without a column, (32, 96).
+    /// The set of the plaza tests: an entry of 3 x 3 columns around the spawn's column (48, 64),
+    /// ground at 40. Of these, (48, 64) and (48, 80) have plaza floors (kind 23 with bit 30) and
+    /// (64, 64) an owner. The others carry an owner not applied.
     fn plaza_set(seed: u64) -> ColumnSet {
         use crate::worldgen::tests::{captured, layered, plaza_floor};
         let mut entry = Vec::new();
@@ -4240,7 +4113,7 @@ mod tests {
     }
 
     #[test]
-    fn the_set_keeps_the_plaza_and_generates_the_rest() {
+    fn set_keeps_plaza_generates_rest() {
         use crate::worldgen::tests::{captured, layered, plaza_floor};
         let set = plaza_set(0);
         let summary = *set.plaza().unwrap();
@@ -4376,7 +4249,7 @@ mod tests {
     }
 
     #[test]
-    fn one_blob_in_both_variants_without_an_owner() {
+    fn ownerless_blob_in_both_variants() {
         let terrain = ColumnTerrain::from_set(plaza_set(0), &catalog(), [63, 64]).unwrap();
         for origin in [[32, 48], [-512, 96]] {
             let protected = terrain.encode_column(origin, false, &[]).unwrap();
@@ -4414,7 +4287,7 @@ mod tests {
     }
 
     #[test]
-    fn edits_in_generated_ground_are_baked_in() {
+    fn generated_ground_bakes_edits() {
         let terrain = ColumnTerrain::from_set(plaza_set(0), &catalog(), [63, 64]).unwrap();
         let origin = [-64, 160];
         let (lx, lz) = (3usize, 9usize);
@@ -4496,7 +4369,7 @@ mod tests {
     }
 
     #[test]
-    fn an_adventure_world_streams_its_own_ground() {
+    fn adventure_world_streams_own_ground() {
         let (terrain, ground) = adventure_terrain();
         // The spawn stands on the plateau.
         let plateau = ground.plateau();
@@ -4550,7 +4423,7 @@ mod tests {
     }
 
     #[test]
-    fn an_adventure_worlds_caves_are_air_and_its_ore_a_block() {
+    fn adventure_caves_air_ore_block() {
         // A world whose caves open some hillsides near the spawn: tier 3's of trvd's first recipe,
         // whose Radiant Ruins keep the legacy shape and its tunnels.
         use crate::worlds::{TierWorld, ZoneLevel};
@@ -4607,7 +4480,7 @@ mod tests {
     }
 
     #[test]
-    fn a_terrain_compresses_its_generated_columns_at_its_level() {
+    fn terrain_compresses_at_its_level() {
         let (terrain, ground) = adventure_terrain();
         terrain.set_deflate_level(9);
         let raw = ground
@@ -4623,7 +4496,7 @@ mod tests {
     }
 
     #[test]
-    fn the_pool_makes_an_entry_now_and_drops_a_column_no_longer_asked_for() {
+    fn pool_drops_unrequested_columns() {
         let (terrain, _) = adventure_terrain();
         let pool = GroundPool::new(2).unwrap();
         terrain.attach_pool(&pool);
@@ -4646,7 +4519,7 @@ mod tests {
     }
 
     #[test]
-    fn an_adventure_worlds_memo_stays_within_its_budget() {
+    fn adventure_memo_within_budget() {
         let (terrain, _) = adventure_terrain();
         let first = terrain.encode_column([1_024, 1_024], false, &[]).unwrap();
         let budget = first.column.len() * 6;
@@ -4705,10 +4578,10 @@ mod tests {
     }
 
     /// A delve's column keeps a chunk of cave air (data 0) with its cells, its count 1, where
-    /// `generated` drops it as before; a column no chunk of which differs from the blank is the
-    /// same bytes either way, so other worlds' columns are as they were.
+    /// `generated` drops it as before. A column no chunk of which differs from the blank is the
+    /// same bytes either way. So other worlds' columns are as they were.
     #[test]
-    fn a_kept_cave_chunk_leaves_other_columns_as_they_were() {
+    fn kept_cave_chunk_spares_others() {
         let shell = ShellTemplate::blank();
         let cell = |kind: u16, data: u32| Cell {
             kind,

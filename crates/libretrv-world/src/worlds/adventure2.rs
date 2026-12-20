@@ -1,12 +1,6 @@
-//! The adventure2 worlds, one file each, `data/adventure2/<key>.yaml`: the official world's scenario
-//! and zones, its levels, where players arrive and the blocks the later parts of its generation
-//! read. The Shores of the Everdark (`everdark`: OBSERVED, c1101b conn 8, level 12), the Drowned
-//! World (`drowned`: OBSERVED, the 2026-12-16 capture, levels 6 and 12) and the Cursed Skylands
-//! (`skylands`: OBSERVED, the 2026-12-16 capture, level 8). A world's recipe is
-//! [`super::Recipe::adventure2`], its key in its realm ([`super::Realm::Adventure2`]); its ground
-//! the shapes of the file's `ground` block, one per biome (`crate::adventure::shapes::shadow` for
-//! the Everdark's, `crate::adventure::shapes::flood` for the Drowned World's), or the sky's where
-//! it says `kind: sky` (`crate::adventure::sky::land`, the Skylands').
+//! Loads the adventure2 worlds, one file each (`data/adventure2/<key>.yaml`): the official world's
+//! scenario and zones, its levels, where players arrive, and the blocks the later parts of its
+//! generation read.
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -38,7 +32,7 @@ pub const DROWNED: &str = "drowned";
 /// The Cursed Skylands' key.
 pub const SKYLANDS: &str = "skylands";
 
-/// The built-in files: each its key, its text and the biomes its zones may name (ours: no prime
+/// The built-in files: each its key, its text and the biomes its zones may name (no prime
 /// biome's row reaches an adventure2 zone through its name).
 const FILES: [(&str, &str, &[Biome]); 3] = [
     (EVERDARK, EVERDARK_YAML, &Biome::EVERDARK),
@@ -71,10 +65,6 @@ impl WorldKey {
     }
 
     /// The Shores of the Everdark's.
-    ///
-    /// # Panics
-    ///
-    /// Never: the Everdark's file is built in.
     #[must_use]
     pub fn everdark() -> Self {
         Self::of(EVERDARK).expect("the Everdark's file is built in")
@@ -97,7 +87,6 @@ impl WorldKey {
         &self.0.key
     }
 
-    /// Its file.
     #[must_use]
     pub fn file(self) -> &'static Adventure2 {
         self.0
@@ -150,7 +139,7 @@ pub struct Scenario {
     pub jitter: f32,
     /// f3.
     pub ring_random: bool,
-    /// f13, meaning UNKNOWN.
+    /// f13, meaning unknown.
     pub f13: bool,
     /// f1.
     pub loot: Vec<String>,
@@ -164,7 +153,7 @@ pub struct Scenario {
     /// Whether its entry holds the prime worlds' Crystal gear service.
     #[serde(default)]
     pub crystal_gear: bool,
-    /// What its info's f6 reads (the Drowned World's `level`; meaning UNKNOWN).
+    /// What its info's f6 reads (the Drowned World's `level`; meaning unknown).
     #[serde(default)]
     pub info_f6: Option<String>,
     /// World f28, which [`Adventure2::world`] holds once read.
@@ -175,7 +164,7 @@ pub struct Scenario {
 }
 
 /// World f15: a fixed column, or the centre of the `square`-block square that holds hex (0, 0)'s
-/// site at `y` (OBSERVED in 43 of 43 laid-out worlds, notes/sky/gap-1-8.md section 2).
+/// site at `y`.
 #[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
 #[serde(untagged)]
 pub enum SpawnField {
@@ -202,12 +191,11 @@ pub struct SquareField {
 pub struct NpcTags {
     /// The share of mobs that draw a tag.
     pub share: f32,
-    /// The tags.
     pub tags: Vec<String>,
 }
 
-/// World f28 (`class_140934340`, meaning UNKNOWN): every value the schema's default in the
-/// official adventure2 worlds, its f1 and f3 empty (OBSERVED, notes/sky/gap-1-8.md section 1).
+/// World f28 (`class_140934340`, meaning unknown): every value the schema's default in the
+/// official adventure2 worlds, its f1 and f3 empty.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct WorldF28 {
@@ -250,7 +238,7 @@ impl WorldF28 {
     }
 }
 
-/// The world definition's own fields a file sets (`world`; notes/sky/gap-1-8.md section 1), each
+/// The world definition's own fields a file sets (`world`), each
 /// written as given.
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -258,10 +246,10 @@ pub struct WorldFields {
     /// f13, the integer cell seed: true, as every adventure2 world takes it.
     #[serde(default)]
     pub f13: Option<bool>,
-    /// f19, meaning UNKNOWN.
+    /// f19, meaning unknown.
     #[serde(default)]
     pub f19: Option<i32>,
-    /// f24, meaning UNKNOWN.
+    /// f24, meaning unknown.
     #[serde(default)]
     pub f24: Option<[i32; 3]>,
     /// f27, a `timepoint`.
@@ -280,7 +268,7 @@ pub struct Timepoint {
     pub f0: u64,
 }
 
-/// The day clock, world f9 (notes/sky/gap-1-8.md section 1).
+/// The day clock, world f9.
 #[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Clock {
@@ -299,8 +287,8 @@ pub struct Starts {
     pub pick: Option<StartPick>,
 }
 
-/// The start of a world's age: index = floor(age / `slot_s`) mod the starts (INFERRED, each of 25
-/// joins OBSERVED; notes/sky/gap-1-8.md section 4).
+/// The start of a world's age: index = floor(age / `slot_s`) mod the starts. The formula is a
+/// guess.
 #[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct StartPick {
@@ -343,8 +331,8 @@ pub struct Arrival {
     _src: Option<String>,
 }
 
-/// What a player's entry into the world sends otherwise than the hub's entry (`entry`;
-/// notes/gems/build.md C7, C8); the hub's form where not given.
+/// What a player's entry into the world sends otherwise than the hub's entry (`entry`); the hub's
+/// form where not given.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct EntryRules {
@@ -629,7 +617,6 @@ pub struct Adventure2 {
     /// Whether an odd-odd hex of a zone with alternates takes one (`sub_biomes`;
     /// [`super::Recipe::zone_of_hex`]): off unless the file says so.
     pub sub_biomes: bool,
-    /// The scenario.
     pub scenario: Scenario,
     /// Where its block columns are tested for their zone (`layout.zone_test`).
     pub zone_test: ZoneTest,
@@ -644,8 +631,8 @@ pub struct Adventure2 {
     /// What a player's entry sends otherwise than the hub's (`entry`).
     pub entry: EntryRules,
     /// The dungeon lists (zone f8) and lair layers (f9) only its zones name, by their path under
-    /// `biome/gen/`, each what stands for it as written (`lists`; `none` until the kits' part):
-    /// a zone's list is looked up here, then in data/kits.yaml.
+    /// `biome/gen/`. Each holds what stands for it as written (`lists`; `none` until the kits'
+    /// part). A zone's list is looked up here, then in data/kits.yaml.
     pub lists: BTreeMap<String, serde_norway::Value>,
     /// Where its kits stand, a gem world's (`crate::adventure::dungeons::gem`); `None` keeps
     /// the adventure rules (the Everdark's).
@@ -675,8 +662,8 @@ pub struct Adventure2 {
     /// The Shadow Colosseum's quest and vault, where the world has it (the Everdark's).
     pub colosseum: Option<Colosseum>,
     /// What a lair clear pays in kills of the zone's `xp.kill` (`xp.lair_per_kill`), in place of
-    /// tuning.yaml's `xp.lair` row, where the file gives it (gems/build.md C20: the Skylands'
-    /// 3,276 at L8 is 34.85 kills, the DW's 2,520 at L12 20, and no one row holds both).
+    /// tuning.yaml's `xp.lair` row, where the file gives it. Captured: the Skylands' 3,276 at L8
+    /// is 34.85 kills, and the DW's 2,520 at L12 is 20. No one row holds both.
     pub lair_per_kill: Option<f64>,
     /// The chunk tint per ground family (`tint`), where the file gives it
     /// ([`crate::TintField`]).
@@ -691,13 +678,6 @@ pub struct Adventure2 {
 
 impl Adventure2 {
     /// The file `key`'s text `text`, its zones' biomes among `own`.
-    ///
-    /// # Errors
-    ///
-    /// A [`DataError`] for a text that does not parse, another `key`, a level that is none, a
-    /// zone whose role, place or biome do not fit (a start a fixed hex, an edge a ring, any other
-    /// weighted or scattered), not one edge or no start, a world f28 given twice or of a form not
-    /// known, or a `tint` table that does not read.
     pub fn parse(key: &str, text: &str, own: &[Biome]) -> Result<Self, DataError> {
         let refuse = |why: String| DataError(format!("adventure2/{key}.yaml: {why}"));
         let mut file: File = serde_norway::from_str(text).map_err(|e| refuse(e.to_string()))?;
@@ -875,7 +855,7 @@ pub fn colosseum() -> Option<&'static Colosseum> {
     builtin().iter().find_map(|file| file.colosseum.as_ref())
 }
 
-/// The store name of the world of `key` at `level`, `<key>-<level>` (ours), before
+/// The store name of the world of `key` at `level`, `<key>-<level>`, before
 /// [`crate::Registry`]'s number.
 #[must_use]
 pub fn world_name(key: WorldKey, level: ZoneLevel) -> String {
@@ -903,13 +883,13 @@ mod tests {
 
     use crate::zones::{Hex, Slot, ZoneOf, ground_slot};
 
-    /// The captured world's seed (OBSERVED, c1101b conn 8 world f4).
+    /// The captured world's seed (world f4).
     const SEED: u32 = 1_543_350_857;
 
     /// The zones, the start's site and the arrival of the captured world's seed, and each zone's
-    /// ground by its own biome's study (notes/geodes/everdark-ground.md).
+    /// ground by its own biome's study.
     #[test]
-    fn the_everdark_lays_out_and_grounds_each_zone_by_its_biome() {
+    fn everdark_grounds_zones_by_biome() {
         let level = ZoneLevel::new(12).unwrap();
         let world = TierWorld::adventure2(WorldKey::everdark(), level, SEED);
         let recipe = world.recipe().unwrap();
@@ -921,7 +901,7 @@ mod tests {
             "adventure2/shadow/shadow_startingarea_groundclutter"
         );
         assert_eq!(keys[3], "adventure2/shadow/shadow_sea");
-        // OBSERVED: the start hex (-4, 0)'s site at (-1229.3, 11.4), the spawn at (-1215.5, 64.5).
+        // The start hex (-4, 0)'s site at (-1229.3, 11.4), the spawn at (-1215.5, 64.5).
         let layout = world.layout().unwrap();
         let site = layout.site(Hex::new(-4, 0));
         assert!(
@@ -930,7 +910,7 @@ mod tests {
         );
         assert_eq!(recipe.spawn(SEED), [-1215.5, 64.5]);
         assert_eq!(recipe.spawn_hex(SEED), Hex::new(-4, 0));
-        // OBSERVED: the zone under the player's track, the start then shadow_01 and the sea.
+        // The zone under the player's track, the start then shadow_01 and the sea.
         assert_eq!(layout.warped_zone_at(-1215.5, 64.5), Some(0));
         let level_10 = ZoneLevel::new(10).unwrap();
         let version = ADVENTURE2_RECIPE_VERSION;
@@ -1023,7 +1003,7 @@ mod tests {
         };
         assert!(spikes(&by_zone[0]) > 0 && spikes(&by_zone[1]) > 0 && spikes(&by_zone[2]) == 0);
         // Each a model cell the client draws from the empty block entity on it, of light 11
-        // (OBSERVED: 6,379 of 6,379 with the record; FACT the chunk reader draws from it).
+        // (the chunk reader draws from it).
         let mut drawn = 0;
         for &[x, z] in by_zone[0].iter().chain(&by_zone[1]) {
             let (top, .., over) = column(&[x, z]);
@@ -1044,7 +1024,7 @@ mod tests {
             drawn += 1;
         }
         assert_eq!(drawn, 40);
-        // Bombplants on shadow_01 alone (OBSERVED: none in the start biome or the sea).
+        // Bombplants on shadow_01 alone (none in the start biome or the sea).
         let bombplants = |zone: usize| {
             let origins: std::collections::BTreeSet<[i32; 2]> = by_zone[zone]
                 .iter()
@@ -1066,11 +1046,11 @@ mod tests {
     }
 
     /// With the dungeon archive (`TRV_DUNGEON_ARCHIVE`, its `poi` folder): the start's pad is the
-    /// archive's `spawn_pad_ruins_01` on the start hex with the four stations seen spawn
-    /// (OBSERVED), and shadow_01's hexes near the spawn hold the archive's Colosseum and obelisk
-    /// lairs, no other zone a dungeon.
+    /// archive's `spawn_pad_ruins_01` on the start hex, with the four stations the capture
+    /// spawns. shadow_01's hexes near the spawn hold the archive's Colosseum and obelisk lairs,
+    /// and no other zone a dungeon.
     #[test]
-    fn private_the_everdark_stands_its_pad_and_its_shadow_kits() {
+    fn private_everdark_pad_and_kits() {
         use std::path::Path;
 
         use libretrv_content::dungeon::{KitLimits, load_archive};
@@ -1130,17 +1110,17 @@ mod tests {
         assert!(colosseums > 0 && obelisks > 0);
     }
 
-    /// The Drowned World's seeds (OBSERVED, world f4 read plain, notes/water/gap-2-4.md section
-    /// 3.1, gap-2-10.md section 1): the 2026-12-16 capture's level 6 and level 12, c1101a's.
+    /// The Drowned World's seeds (world f4 read plain.md section
+    /// 3.1): the capture's level 6 and level 12, c1101a's.
     const DROWNED_SEEDS: [u32; 3] = [2_058_216_969, 2_832_657_604, 865_423_899];
 
-    /// The Drowned World (notes/water/plan.md D1b tests 2 and 4, the world's part): every level
-    /// validates; the start hex's site, world f15 and the scattered lair zones of each captured
-    /// seed are the official ones; zone 4's list is the one of the events at its making; the
-    /// Drowned biomes have both rows and its paths name them, the adventure worlds' Sea of Regret
-    /// unchanged; and its ground stands on the placeholder, a floor at 67 under water to 100.
+    /// The Drowned World (the world's part): every level validates. The start hex's site, world
+    /// f15 and the scattered lair zones of each captured seed are the official ones. Zone 4's
+    /// list is the one of the events at its making. The Drowned biomes have both rows and its
+    /// paths name them, the adventure worlds' Sea of Regret unchanged. Its ground stands on the
+    /// placeholder, a floor at 67 under water to 100.
     #[test]
-    fn the_drowned_world_lays_out_as_the_official_one() {
+    fn drowned_world_matches_official() {
         let drowned = WorldKey::of(DROWNED).unwrap();
         for level in (6..=15).map(|level| ZoneLevel::new(level).unwrap()) {
             let recipe = Recipe::adventure2(drowned, level, ADVENTURE2_RECIPE_VERSION).unwrap();
@@ -1149,8 +1129,8 @@ mod tests {
         }
         let level = ZoneLevel::new(12).unwrap();
         assert!(Recipe::adventure2(drowned, ZoneLevel::new(5).unwrap(), 1).is_err());
-        // OBSERVED: the start hex's site (gap-2-10 section 2), f15 (each the 128-square centre of
-        // hex (0, 0)'s site), and the scattered zones' hexes (gap-1-6 section 2.3, gap-2-10).
+        // The start hex's site, f15 (each the 128-square centre of
+        // hex (0, 0)'s site), and the scattered zones' hexes.
         let sites = [[-1142.5, -6.0], [-1161.6, -89.1], [-1214.8, 10.6]];
         let fields = [[-64, -1, -64], [-64, -1, 64], [64, -1, -64]];
         let scattered: [[[i32; 2]; 4]; 3] = [
@@ -1237,14 +1217,14 @@ mod tests {
             };
             seen.insert(zone);
             if i == 0 {
-                // The start's plateau, level with the sea (notes/water/plan.md D4a).
+                // The start's plateau, level with the sea.
                 assert_eq!((ground.height(x, z), ground.plateau()), (100, 100));
                 continue;
             }
             let height = ground.height(x, z);
             assert!((2..=195).contains(&height), "{x} {z}: {height}");
             if zone == 6 {
-                // The Sea of Regret: painwater to 60 (D9b), the sea over it only at its rim.
+                // The Sea of Regret: painwater to 60, the sea over it only at its rim.
                 if height < 60 {
                     assert_eq!(ground.cell(x, 60, z).kind, 68, "{x} {z}");
                 }
@@ -1256,16 +1236,16 @@ mod tests {
         assert!(seen.len() >= 3, "{seen:?}");
     }
 
-    /// The Cursed Skylands' captured seed (OBSERVED, conn 4 world f4 read plain).
+    /// The Cursed Skylands' captured seed (world f4 read plain).
     const SKYLANDS_SEED: u32 = 676_893_758;
 
-    /// The Cursed Skylands (notes/sky/plan.md U1 tests 1 and 3): every level validates and a
-    /// second fixed zone on a start's hex fails; at the captured seed and level 8 the starts, the
-    /// site and arrival of (-4, 0), world f15, the zone-11 clump, (-5, 3)'s alternate and the Abyss
-    /// are the official ones (notes/sky/layout.md sections 3 and 4); the start by the world's age;
-    /// its own biomes reach no prime row; and its ground is the sky's, each start on its ground.
+    /// The Cursed Skylands: every level validates, and a second fixed zone on a start's hex fails.
+    /// At the captured seed and level 8 the starts and the site and arrival of (-4, 0) are the
+    /// official ones. So are world f15, the zone-11 clump, (-5, 3)'s alternate and the Abyss. The
+    /// start goes by the world's age. Its own biomes reach no prime row. Its ground is the sky's,
+    /// each start on its ground.
     #[test]
-    fn the_cursed_skylands_lay_out_as_the_official_one() {
+    fn cursed_skylands_match_official() {
         let skylands = WorldKey::of(SKYLANDS).unwrap();
         for level in (8..=15).map(|level| ZoneLevel::new(level).unwrap()) {
             let recipe = Recipe::adventure2(skylands, level, ADVENTURE2_RECIPE_VERSION).unwrap();
@@ -1343,14 +1323,14 @@ mod tests {
         assert_eq!((land.zone_at(x, z), land.column(x, z).len()), (Some(13), 0));
     }
 
-    /// The corner zone test on the Skylands (notes/sky/plan.md U1 test 2): on every column within
-    /// 16 of three warped borders, one an alternate's edge ((-5, 3) | (-5, 4)), the land's zone
-    /// and ground, the ground's and the land's biome are those of the layout's corner hex
-    /// ([`crate::zones::ZoneLayout::column_hex`], the decorations' footprint test too), and the
-    /// land's inside measure is near 0 at each corner-tested border; some of those columns lie in
+    /// The corner zone test on the Skylands, on every column within 16 of three warped borders,
+    /// one an alternate's edge ((-5, 3) | (-5, 4)). There the land's zone and ground, the
+    /// ground's and the land's biome are those of the layout's corner hex
+    /// ([`crate::zones::ZoneLayout::column_hex`], the decorations' footprint test too). The
+    /// land's inside measure is near 0 at each corner-tested border. Some of those columns lie in
     /// another hex than their centres.
     #[test]
-    fn the_skylands_test_each_column_at_its_corner() {
+    fn skylands_test_column_corners() {
         let skylands = WorldKey::of(SKYLANDS).unwrap();
         let world = TierWorld::adventure2(skylands, ZoneLevel::new(8).unwrap(), SKYLANDS_SEED);
         let (recipe, layout) = (world.recipe().unwrap(), world.layout().unwrap());
@@ -1407,16 +1387,16 @@ mod tests {
             moved > 0 && moved < columns && edges > 0,
             "{moved} {edges} of {columns}"
         );
-        // The inside measure un-warps its test point in one step: off by some blocks (ours).
+        // The inside measure un-warps its test point in one step: off by some blocks.
         assert!(worst < 6.0, "{worst}");
     }
 
-    /// Joins of the Skylands (notes/sky/plan.md U4 tests 1 and 2, the world's part): its 27
-    /// entry services the Drowned World's order; a player joining a fresh world stands on the
-    /// first start's arrival, a second joining at 215 s on the second's, each coming back 0.1
-    /// over its own; the second, dead in a third start's slot, comes back at its own.
+    /// Joins of the Skylands (the world's part): its 27 entry services the Drowned World's
+    /// order. A player joining a fresh world stands on the first start's arrival, and a
+    /// second joining at 215 s on the second's. Each comes back 0.1 over its own. The second,
+    /// dead in a third start's slot, comes back at its own.
     #[test]
-    fn a_skylands_player_arrives_and_comes_back_at_its_own_start() {
+    fn skylands_player_keeps_start() {
         use crate::test_rig::{account, flat_hub, palette, registry};
         use crate::{
             BlockCatalog, ClassCatalog, ColumnSet, ColumnTerrain, PlayerSeed, WorldContent,
@@ -1509,12 +1489,12 @@ mod tests {
         hex.q.rem_euclid(2) == 1 && hex.r.rem_euclid(2) == 1
     }
 
-    /// The corner zone test (notes/sky/plan.md U1 test 2, on the made-up file that asks for it):
-    /// the ground's zone of a column and the land's are the zone of the layout's corner hex on
-    /// every column within 16 of three borders, one of them an alternate's edge, and some of those
-    /// columns lie in another hex than their centres.
+    /// The corner zone test (on the made-up file that asks for it). The ground's zone of a column
+    /// and the land's are the zone of the layout's corner hex. That holds on every column within
+    /// 16 of three borders, one of them an alternate's edge. Some of those columns lie in another
+    /// hex than their centres.
     #[test]
-    fn a_corner_file_tests_each_column_at_its_corner() {
+    fn corner_file_tests_column_corners() {
         let world = TierWorld::adventure2(synthetic(), ZoneLevel::new(12).unwrap(), SEED);
         let recipe = world.recipe().unwrap();
         let layout = world.layout().unwrap();
@@ -1568,11 +1548,11 @@ mod tests {
         assert!(moved > 0 && moved < columns, "{moved} of {columns}");
     }
 
-    /// The ground slot (notes/water/plan.md D1b test 5): with f21 2 an odd-odd hex takes its
-    /// zone's f20 ground and every other hex the main one; with f21 0, or in a file without
-    /// `sub_biomes` (the Everdark, whose shadow_01 has f21 2), every hex the main ground.
+    /// The ground slot: with f21 2 an odd-odd hex takes its zone's f20 ground and every
+    /// other hex the main one. With f21 0, or in a file without `sub_biomes` (the Everdark,
+    /// whose shadow_01 has f21 2), every hex takes the main ground.
     #[test]
-    fn an_odd_odd_hex_takes_its_zones_alternate() {
+    fn odd_odd_hex_alternates_zones() {
         for hex in hexes(6) {
             let slot = if odd(hex) {
                 Slot::Alternate(0)
@@ -1608,12 +1588,11 @@ mod tests {
         assert!(hexes(8).all(|hex| !recipe.zone_of_hex(&layout, hex).unwrap().alt));
     }
 
-    /// A file's starts (notes/sky/plan.md U1 tests 1 and 3, on the made-up file): its two fixed
-    /// starts in its order, each one's arrival in its site's square, the first the spawn; the
-    /// start by the world's age (notes/sky/gap-1-8.md section 4); and a file with two fixed zones
-    /// on one hex fails.
+    /// A file's starts (on the made-up file): its two fixed starts in its order, each one's
+    /// arrival in its site's square, the first the spawn. The start goes by the world's age.
+    /// A file with two fixed zones on one hex fails.
     #[test]
-    fn a_file_validates_its_starts_and_picks_one_by_age() {
+    fn file_picks_start_by_age() {
         let level = ZoneLevel::new(12).unwrap();
         let world = TierWorld::adventure2(synthetic(), level, SEED);
         let (recipe, layout) = (world.recipe().unwrap(), world.layout().unwrap());

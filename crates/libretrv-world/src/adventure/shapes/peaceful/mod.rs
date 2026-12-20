@@ -1,18 +1,4 @@
-//! The peaceful family's shape: the Peaceful Hills (biome/peacefulhills_falltrees_caves; design
-//! wg2 section 5, survey-peaceful section 4). Gentle hills from one simplex octave at scale 100 in
-//! a narrow band (y 75 to 90), no cliffs, peaks or water of their own; under them one flat cave
-//! lens ([`lens`]) whose floor is clamped at y 58/59 and whose ceiling follows the surface, opening
-//! to the sky as dells where it reaches it. The soil is the tree, and the peaceful stone turns to
-//! plain stone in a wedge along hex borders. No void runs near the spawn (the Novice arrival
-//! stands here), as far as the legacy caves keep off it.
-//!
-//! The tutorial's start zone (biome/peacefulhills_falltrees) is the same surface with no lens
-//! (`simplex`), and its spawn's plateau stands where the official start village's floor does: the
-//! official spawn takes the ground where it stands, a place the official peaceful surface holds in
-//! every world, while this surface takes a world's own offset (data/shapes/peaceful.yaml).
-//!
-//! A closed void's floor and ceiling are kept in the column's `extra`, so compose need not work the
-//! lens out again; a dell is the column's height.
+//! The peaceful family's shape: the Peaceful Hills (biome/peacefulhills_falltrees_caves).
 
 mod lens;
 #[cfg(test)]
@@ -34,7 +20,7 @@ use lens::{Lens, Void};
 /// Its version in the profile id: a change of this module's code bumps it.
 pub(crate) const VERSION: u32 = 1;
 
-/// The salt of the surface's offset (ours).
+/// The salt of the surface's offset.
 const SURFACE: u64 = 0x9EAC_E000_0001;
 
 /// How far from the spawn no void runs, in blocks: as far as the legacy caves keep off it, the
@@ -143,7 +129,7 @@ impl Peaceful {
 
 impl Shape for Peaceful {
     /// The surface before its floor, less a half: the foundation rounds the blend, so a column
-    /// inside the zone stands at the floor of the surface (OBSERVED: 75 to 90, the floor of a
+    /// inside the zone stands at the floor of the surface (75 to 90, the floor of a
     /// linear map to 75..90.5).
     fn field(&self, x: i32, z: i32, _: f64) -> f64 {
         let Surface { scale, low, high } = self.surface;
@@ -155,7 +141,7 @@ impl Shape for Peaceful {
     }
 
     /// The lens under the blended surface: a closed void into `extra`, or a dell as the height,
-    /// faded toward other zones and the plateau (design wg2 3.11). No void near the spawn, so the
+    /// faded toward other zones and the plateau. No void near the spawn, so the
     /// arrivals stand on solid ground.
     fn settle(&self, at: &SettleAt<'_>) -> Settled {
         let plain = Settled::plain(at.blended);
@@ -212,7 +198,7 @@ impl Shape for Peaceful {
         self.plateau
     }
 
-    /// One cell of grass may roof a void (OBSERVED: roofs from 1 cell, the mouths' 1 to 5).
+    /// One cell of grass may roof a void (roofs from 1 cell, the mouths' 1 to 5).
     fn min_roof(&self) -> i32 {
         1
     }
@@ -221,7 +207,7 @@ impl Shape for Peaceful {
         VERSION
     }
 
-    /// No water of its own (OBSERVED: none in 47 k dell columns, none inside the zone).
+    /// No water of its own (none in 47 k dell columns, none inside the zone).
     fn floods(&self) -> bool {
         false
     }

@@ -1,7 +1,7 @@
-//! `server.metrics` end to end: the hub's world thread counts a client's movement ticks with
-//! their waits and its thinks with their lateness, labels each job by the function it was written
-//! in, and reading its numbers queues no job, while `world.list` queues one a call; each world
-//! counts what its players were sent and holds in their outboxes. Every value is made up.
+//! `server.metrics` end to end. The hub's world thread counts a client's movement ticks with
+//! their waits and its thinks with their lateness. It labels each job by the function it was
+//! written in. Reading its numbers queues no job, while `world.list` queues one a call. Each
+//! world counts what its players were sent and holds in their outboxes. Every value is made up.
 
 mod support;
 
@@ -65,7 +65,7 @@ fn hub_thread(metrics: &Metrics) -> &StoreMetrics {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn the_store_thread_times_its_work_and_reading_it_queues_nothing() {
+async fn store_thread_times_work() {
     let harness = Harness::start().await;
     harness.allow_and_skip(GLYPH, "Zq Meter").await;
     let mut admin = harness.admin().await;
@@ -151,7 +151,7 @@ fn novice(metrics: &Metrics) -> &WorldMetrics {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn each_world_counts_what_its_players_were_sent() {
+async fn world_counts_player_sends() {
     let harness = Harness::start_with(Options {
         adventure_stream: Some(MapStreamSettings { radius: 32 }),
         ..Options::default()

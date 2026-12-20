@@ -1,20 +1,5 @@
 //! Component deltas: the bodies of `WORLD_ENTITY_UPDATE`, which change parts of a component the
-//! client already holds (docs/research/s7-net-events.md section 3.3).
-//!
-//! A delta body is the grammar of [`super::parse_sections`] with three differences:
-//!
-//! - a vector carries its element tag `H` but no header varint `X`, and only the elements that
-//!   change, each behind its index token `(i << 4) | 4`, in rising order, then `08`;
-//! - a kind-6 or kind-7 map may carry no header varints, adds entries as `01 <key> <value>` and
-//!   removes them as `03 <key>`, then `04 00`;
-//! - a field left out is unchanged.
-//!
-//! A vector or map written whole (with its header varints) reads as in a full body: after the
-//! element tag, a token that is an index token, a map entry token or a terminator means a delta,
-//! anything else is the header varint of a whole one (INFERRED: the header varints seen are small
-//! numbers that are never such tokens).
-//!
-//! [`read_delta_pointer`] reads the payload of a delta's kind-5 pointer.
+//! client already holds.
 
 use std::ops::Range;
 
@@ -31,12 +16,10 @@ pub enum DeltaPointer<'a> {
     /// `01 01` and an entity in the framing of [`super::parse_entity`], as full bodies write it.
     Entity(super::Entity<&'a [u8]>),
     /// `00`, a uleb-length prefab path, the entity's zigzag id, then what the entity changes
-    /// against its prefab (`rest`), as updates and mob spawns write it (OBSERVED,
-    /// docs/research/s7-spawn-and-chat.md section 3.2).
+    /// against its prefab (`rest`), as updates and mob spawns write it.
     Prefab {
         /// The prefab path, relative to `prefabs/` without extension.
         path: &'a [u8],
-        /// The entity id.
         id: i64,
         /// Where the id's varint is in the payload.
         id_at: Range<usize>,
@@ -81,7 +64,7 @@ mod tests {
     use crate::binfab::{Entity, Pointer, assemble_entity};
 
     #[test]
-    fn read_delta_pointer_tells_null_entity_prefab_and_other() {
+    fn reads_delta_pointer_kinds() {
         // A prefab pointer as updates write it: 00, the path, the id, then the rest.
         let mut prefab = vec![0x00, 0x10];
         prefab.extend_from_slice(b"abilities/zq/two");

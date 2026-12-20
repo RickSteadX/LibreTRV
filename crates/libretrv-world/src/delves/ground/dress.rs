@@ -1,24 +1,6 @@
-//! Biome dressing (D1b; plan §D1b, gap-2-5, gap-2-12 §1, worldgen-biomes §6): what a tier's
-//! region holds over its rooms, chosen by its biome's own row (`data/delves/biomes/<key>.yaml`)
-//! and the rules every row shares (data/delves/dressing.yaml). Each biome is its own: its chunk
-//! colour and tint range, its tag lights and hangers, its liquid pair and value bits, its ore
-//! extras, its decor and its own passes (Neon's recoloured dirt, FaeWild's vine curtains). A
-//! region is dressed once, when it is made, from the run's seed and its number alone:
-//! 1. the kept spans of each block ([`spans`]);
-//! 2. the slots: a tag-11 cell a tag light or a particle, a tag-10 cell its still liquid, a
-//!    tag-9 cell a hanger grown down from it (the row's colours; ours the shape), or one of the
-//!    archive's stalactites where the biome has them (D1c), and a castle room's plugin slot one
-//!    of the archive's set pieces;
-//! 3. the liquid flowed from its sources ([`liquid`]);
-//! 4. the ores in the dirt ([`ores`]) and the row's passes;
-//! 5. the coins on span ends ([`coins`]), then the row's decor on span ends by its mount;
-//! 6. the light: each emitter's word (a colour's R, G, B nibbles over the sky's), the sky's 15
-//!    straight down an open shaft, and less 1 a nibble a step through open cells (OBSERVED: the
-//!    word R<<12 | G<<8 | B<<4 | sky; 53-73 % of cave air 0).
-//!
-//! The chevron markers stand over the dressing. Every column of the region carries the colour
-//! and a tint of the row's ranges, value noise over the chunks' corners (ours the noise; OBSERVED
-//! the ranges, each height level drawn on its own).
+//! Dresses a tier's region by biome: what the region holds over its rooms, chosen by the biome's
+//! row (`data/delves/biomes/<key>.yaml`) and the rules every row shares
+//! (data/delves/dressing.yaml).
 
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
@@ -39,7 +21,6 @@ use crate::delves::plan::{PlanData, Plans, Run};
 /// source.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
-#[allow(missing_docs)]
 pub struct DressingData {
     pub src: String,
     pub spans: SpanRules,
@@ -56,7 +37,6 @@ pub struct DressingData {
 /// dressing.yaml `taglights`: their kind, prefab stem and colour by name.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
-#[allow(missing_docs)]
 pub struct Taglights {
     pub kind: u16,
     pub prefab: String,
@@ -66,7 +46,6 @@ pub struct Taglights {
 /// dressing.yaml `light`.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
-#[allow(missing_docs)]
 pub struct LightRules {
     pub through: Vec<u16>,
     pub sky: u16,
@@ -75,7 +54,6 @@ pub struct LightRules {
 /// One biome's dressing, `data/delves/biomes/<key>.yaml`. Its file holds each value's source.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
-#[allow(missing_docs)]
 pub struct BiomeRow {
     pub src: String,
     pub key: String,
@@ -98,20 +76,19 @@ pub struct BiomeRow {
     pub coins: Option<CoinRow>,
 }
 
-/// Whether a row is the capture's or ours.
+/// Whether a row was observed or is a placeholder.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Dressed {
     /// Read off the capture's tiers.
     Observed,
-    /// Ours, on its `twin`'s ranges (gap-2-5 §3-4).
+    /// A placeholder on its `twin`'s ranges.
     Placeholder,
 }
 
 /// A row's `ornaments`: the tag-9 hangers.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
-#[allow(missing_docs)]
 pub struct Ornaments {
     pub fill: f64,
     pub size: [u32; 2],
@@ -122,7 +99,6 @@ pub struct Ornaments {
 /// A hanger: its cells drawn from its parts.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
-#[allow(missing_docs)]
 pub struct Hanger {
     pub weight: f64,
     pub parts: Vec<Part>,
@@ -131,7 +107,6 @@ pub struct Hanger {
 /// A hanger's part: a kind, its colours, rotation and high bits.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
-#[allow(missing_docs)]
 pub struct Part {
     pub kind: u16,
     pub colours: Vec<u32>,
@@ -144,7 +119,6 @@ pub struct Part {
 /// A row's `lights`: the tag-11 picks.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
-#[allow(missing_docs)]
 pub struct Lights {
     pub fill: f64,
     pub pick: Vec<LightPick>,
@@ -153,7 +127,6 @@ pub struct Lights {
 /// A tag-11 pick: a tag light by colour name, or a particle (its kind and prefab).
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
-#[allow(missing_docs)]
 pub struct LightPick {
     #[serde(default)]
     pub taglight: Option<String>,
@@ -181,7 +154,6 @@ pub enum Mount {
 /// A decor item of a row: `n` cells (stacks for a stack) a tier, each at a span end of its mount.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
-#[allow(missing_docs)]
 pub struct Item {
     pub at: Mount,
     pub kind: u16,
@@ -208,14 +180,13 @@ pub struct Item {
 
 /// A row's own pass.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
-#[allow(missing_docs)]
 #[serde(tag = "pass", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Pass {
     /// `share` of the cells of `kind` take the data `value` (Neon's dirt value 7).
     Recolour { kind: u16, value: u32, share: f64 },
-    /// `chains` chains of `kind` hang down a wall, `length` cells each at most, a `ceiling` share of
-    /// them from the wall's top under the ceiling, each facing away from its wall and each cell a
-    /// value drawn by weight (FaeWild's vines, kind 34 224/225).
+    /// `chains` chains of `kind` hang down a wall, `length` cells each at most. A `ceiling` share
+    /// of them hang from the wall's top under the ceiling. Each faces away from its wall, and each
+    /// cell is a value drawn by weight (FaeWild's vines, kind 34 224/225).
     Curtain {
         kind: u16,
         values: Vec<(u32, f64)>,
@@ -247,7 +218,7 @@ pub struct TierLook {
     pub vault: bool,
 }
 
-/// Region n's tier look (D2 plugs its plans in; [`DelveGround::with_tiers`]).
+/// Region n's tier look (the tier plans plug in here; [`DelveGround::with_tiers`]).
 pub type Tiers = Arc<dyn Fn(u32) -> TierLook + Send + Sync>;
 
 /// Region n's tier look from tier n's plan (plan.yaml): the ground's [`Tiers`] of `run`, its
@@ -319,7 +290,7 @@ fn local([x, y, z]: [i32; 3]) -> u16 {
     (y.clamp(0, 255) as u16) << 8 | (z.rem_euclid(16) as u16) << 4 | x.rem_euclid(16) as u16
 }
 
-/// A game object a stamp stands (D1c: a castle plugin's chest, workbench or merchant): its prefab,
+/// A game object a stamp stands (a castle plugin's chest, workbench or merchant): its prefab,
 /// its cell, and its quarter turns as a blueprint anchor holds them
 /// ([`libretrv_content::blueprint::anchor_object_turns`] gives its facing).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -409,7 +380,7 @@ impl Region {
 /// The cells per block.
 const BLOCK: usize = (EDGE * EDGE * EDGE) as usize;
 
-/// The cell past face `d` (+x, −x, +y, −y, +z, −z) of `p`.
+/// The cell past face `d` (+x, -x, +y, -y, +z, -z) of `p`.
 fn step([x, y, z]: [i32; 3], d: usize) -> [i32; 3] {
     match d {
         0 => [x + 1, y, z],
@@ -421,9 +392,9 @@ fn step([x, y, z]: [i32; 3], d: usize) -> [i32; 3] {
     }
 }
 
-/// The quarter turn (wire bits 27-28) of a cell that faces away from its wall `wall` (OBSERVED,
-/// every wall decor of the capture's 10 tiers: a wall at +x turns it 3, at −x 1, at +z 2, at −z 0,
-/// the turn of the face it looks to, [`Face::dir`]).
+/// The quarter turn (wire bits 27-28) of a cell that faces away from its wall `wall`. That holds
+/// for every wall decor of the capture's 10 tiers. A wall at +x turns it 3, at -x 1, at +z 2, at -z
+/// 0, the turn of the face it looks to ([`Face::dir`]).
 fn facing(wall: Face) -> u32 {
     wall.opposite().dir().unwrap_or(0)
 }
@@ -542,7 +513,7 @@ impl Grid {
         ]
     }
 
-    /// The block and index of the cell past face `d` (+x, −x, +y, −y, +z, −z) of block `b`'s cell
+    /// The block and index of the cell past face `d` (+x, -x, +y, -y, +z, -z) of block `b`'s cell
     /// `i`: within the block by index, else by the grid; `None` outside the blocks.
     fn next(&self, b: usize, i: usize, d: usize) -> Option<(usize, usize)> {
         let e = EDGE as usize;
@@ -718,9 +689,10 @@ impl Laying<'_> {
     }
 
     /// `stamp` turned `turns` quarters (the client's turn, [`crate::dungeons::turn`]) about the
-    /// cell `at`, never mirrored: its blocks over air, dirt and the void but never over a kind
-    /// stamps keep, its carves as air, every cell's bits 27-28 turned with it (as a kit's stamp
-    /// turns them), bit 29 on the kinds `high`; its objects pushed to `objects`, turned with it.
+    /// cell `at`, never mirrored. Its blocks go over air, dirt and the void but never over a
+    /// kind stamps keep. Its carves go as air. Every cell's bits 27-28 turn with it (as a kit's
+    /// stamp turns them), and bit 29 is on the kinds `high`. Its objects are pushed to
+    /// `objects`, turned with it.
     fn stamp(
         &mut self,
         stamp: &Stamp,
@@ -827,12 +799,7 @@ impl Laying<'_> {
     }
 
     /// Item `item` at the span end `end` of mount `mount` (floor rises, the rest hang), `wall` the
-    /// wall past a wall end: `true` when its first cell was laid. An item against a wall (at a wall
-    /// end, or a wall model, rotation `wall_rotation`, beside one) faces away from it; a wall model
-    /// with no wall beside it stands elsewhere (OBSERVED: every rotation-1 decor of the capture
-    /// stands against a wall). One object, one turn: a stack of distinct pieces and a ring share
-    /// theirs, a pile of one piece is a pile of objects (OBSERVED, every stack). No cell of it
-    /// takes a cell of `slotted`.
+    /// wall past a wall end: `true` when its first cell was laid.
     fn item(
         &mut self,
         item: &Item,
@@ -908,8 +875,8 @@ impl Laying<'_> {
     }
 }
 
-/// A ring layer's cells: (dx, dz, part), the centre, then the edges and corners by number (ours
-/// the numbering).
+/// A ring layer's cells: (dx, dz, part), the centre, then the edges and corners by number
+/// (the numbering).
 const RING: [(i32, i32, &str); 9] = [
     (0, 0, "center"),
     (1, 0, "edge_0"),
@@ -1003,7 +970,7 @@ pub(crate) fn dress(
         }
     }
     // The biome's stalactites from the archive in place of the grown hangers, where it has them;
-    // each turned a random quarter (ours).
+    // each turned a random quarter.
     let rooms = ground.rooms();
     let stalactites = rooms.stamps(&look.biome, Slot::Hanger);
     let high = rooms.high_kinds(&look.biome, Slot::Hanger);
@@ -1050,7 +1017,7 @@ pub(crate) fn dress(
         }
     }
     // 4. Ores. A node starts in the dirt a few cells from the cave, at a depth drawn by the rule's
-    // weights (OBSERVED), and grows from there.
+    // weights, and grows from there.
     let host = data.ores.host;
     let dirt = lay.grid.count(host);
     let mut dice = Dice::new(hash(&[seed, 6]));
@@ -1076,7 +1043,7 @@ pub(crate) fn dress(
         lay.put(p, data.ores.kind, value, None, 0);
     }
     // 5. Coins on the 13 coined blocks' spans, then the decor on every block's.
-    // A slot cell left empty stays so (OBSERVED: no coin or decor on a slot).
+    // A slot cell left empty stays so (no coin or decor on a slot).
     let slotted: HashSet<[i32; 3]> = slots.iter().map(|&(_, p)| p).collect();
     let blocks: Vec<Vec<Span>> = kept.iter().skip(1).map(|(v, _)| v.clone()).collect();
     let free = |p: [i32; 3]| lay.grid.air(p) && !slotted.contains(&p);
@@ -1104,7 +1071,7 @@ pub(crate) fn dress(
     }
     decorate(&mut lay, row, &kept, &slotted);
     // The row's passes last, around the coins and decor: no vine cuts a stack short or takes a
-    // coin's end (OBSERVED: FaeWild's tier carries its whole row of decor, every stack whole, among
+    // coin's end (FaeWild's tier carries its whole row of decor, every stack whole, among
     // its 18,000 vine cells).
     for pass in &row.passes {
         run_pass(&mut lay, pass);
@@ -1163,8 +1130,8 @@ fn run_pass(lay: &mut Laying<'_>, pass: &Pass) {
             ceiling,
         } => {
             // Chain tops: cave cells against a wall, under a ceiling or not, with the walls beside
-            // each as bits of Face::SIDES (OBSERVED: FaeWild's vines hang down the walls, 2,378 of
-            // 2,393 chains, 1,752 from under a ceiling, every chain facing away from its wall).
+            // each as bits of Face::SIDES. FaeWild's vines almost all hang down the walls, each
+            // chain facing away from its wall.
             let sides = [(0, Face::E), (4, Face::S), (1, Face::W), (5, Face::N)];
             let kind_past = |lay: &Laying<'_>, b: usize, i: usize, d: usize| {
                 (lay.grid.next(b, i, d)).map_or_else(
@@ -1291,7 +1258,7 @@ fn light(lay: &Laying<'_>, row: &BiomeRow) -> HashMap<[i32; 2], Vec<(u16, u16)>>
     }
     let through = |kind: u16| pass[usize::from(kind)];
     let e = EDGE as usize;
-    // Block b's cell i at b·BLOCK + i.
+    // Block b's cell i at b * BLOCK + i.
     let kinds: Vec<u16> = grid.kinds.concat();
     let mut words = vec![0u16; kinds.len()];
     let mut buckets: Vec<Vec<usize>> = vec![Vec::new(); 16];
@@ -1478,7 +1445,6 @@ fn nibble_less(word: u16) -> u16 {
     word - ((word | word >> 1 | word >> 2 | word >> 3) & 0x1111)
 }
 
-/// The largest nibble.
 fn nibble_top(word: u16) -> u16 {
     (word & 0xF)
         .max(word >> 4 & 0xF)
@@ -1488,10 +1454,8 @@ fn nibble_top(word: u16) -> u16 {
 
 #[cfg(test)]
 mod tests {
-    //! D1b's behaviour (plan §D1b tests): each dressed biome's tier lays its own slots, liquid,
-    //! colour, tint, passes and ores; the coins keep their totals, types and span ends.
-    //! `TRV_DELVE_ROOMS`, the owner's archive folder, runs them on its rooms; `TRV_DUNGEON_ARCHIVE`
-    //! measures the archive's tiers against the capture's.
+    //! The dressing's behaviour: each dressed biome's tier lays its own slots, liquid, colour,
+    //! tint, passes and ores; the coins keep their totals, types and span ends.
 
     use std::collections::{HashMap, HashSet};
     use std::sync::{Arc, LazyLock};
@@ -1558,13 +1522,12 @@ mod tests {
     }
 
     /// A tier on the archive's rooms as the client reads its columns, against the capture's tier
-    /// of its biome and depth: its ores show to the cave as many as the capture's, its plants and
-    /// stacked decor are the capture's, none of its decor stands by the void, every wall model
-    /// faces away from a wall beside it, and its liquid pools hold the capture's flowing cells and
-    /// are full (the owner's "barely any ore, plant and decoration", "decorations sometimes have
-    /// incorrect rotation" and "liquid pools are not filled with full blocks").
+    /// of its biome and depth. Its ores show to the cave as many as the capture's. Its plants and
+    /// stacked decor are the capture's, and none of its decor stands by the void. Every wall model
+    /// faces away from a wall beside it. Its liquid pools hold the capture's flowing cells and are
+    /// full.
     #[test]
-    fn archive_tiers_show_the_captures_ores_plants_decor_and_pools() {
+    fn archive_tiers_match_capture() {
         let Some(root) = std::env::var_os("TRV_DUNGEON_ARCHIVE") else {
             return eprintln!("TRV_DUNGEON_ARCHIVE is not set: skipped");
         };
@@ -1576,7 +1539,7 @@ mod tests {
         );
         let rooms = Arc::new(read.unwrap().rooms);
         let through = &all.dressing.light.through;
-        // The capture's tiers (OBSERVED, the first copy of each column): biome, depth, vault, ore
+        // The capture's tiers (the first copy of each column): biome, depth, vault, ore
         // cells, those beside a cave cell, plants (kind 63), cells of kind 59, flowing cells.
         let tiers = [
             ("Graveyard", 23, false, 906, 234, 40, 61, 1059),
@@ -1592,8 +1555,7 @@ mod tests {
         ];
         let mut sums = [[0usize; 5]; 2];
         // Sheet cells (flowing, not falling) and those of level 2 or more beside dry cave air at
-        // their height while on a floor: a pool not filled (OBSERVED 12 of 9,705; Pirate 24 laid
-        // 151 of 1,004 when the flow stopped at a budget).
+        // their height while on a floor. Such a pool isn't filled.
         let mut sheet = [0usize; 2];
         for (biome, depth, vault, ores, showing, plants, k59, flowing) in tiers {
             let ground = ground_on(Arc::clone(&rooms), biome, depth, vault, 0xF0 + depth as u64);
@@ -1644,7 +1606,7 @@ mod tests {
                         !near.iter().any(|&n| void(n)),
                         "{biome}{depth}: by the void {p:?}"
                     );
-                    // +x, −x, +z, −z: a wall model looks away from one of the walls beside it.
+                    // +x, -x, +z, -z: a wall model looks away from one of the walls beside it.
                     let walls: Vec<Face> =
                         ([(0, Face::E), (1, Face::W), (4, Face::S), (5, Face::N)])
                             .into_iter()
@@ -1689,7 +1651,7 @@ mod tests {
     }
 
     #[test]
-    fn each_dressed_biome_lays_its_own_slots_liquid_colour_tint_passes_and_ores() {
+    fn biomes_dress_their_own_slots() {
         let data = &DelveData::builtin().dressing;
         let tiers = [
             ("Graveyard", 23),
@@ -1718,7 +1680,7 @@ mod tests {
             let colours: Vec<u32> = (row.lights.pick.iter())
                 .filter_map(|pick| data.taglight(pick.taglight.as_deref()?))
                 .collect();
-            // A pass's cells may fall on an empty slot (OBSERVED: a FaeWild vine on a tag-9 cell).
+            // A pass's cells may fall on an empty slot (a FaeWild vine on a tag-9 cell).
             let passes: Vec<u16> = (row.passes.iter())
                 .filter_map(|pass| match pass {
                     Pass::Curtain { kind, .. } => Some(*kind),
@@ -1833,7 +1795,7 @@ mod tests {
     }
 
     #[test]
-    fn coins_keep_their_totals_types_and_span_ends() {
+    fn coins_keep_totals_and_spans() {
         let rules = &DelveData::builtin().dressing.coins;
         for (depth, vault) in [
             (23, false),

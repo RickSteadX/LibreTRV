@@ -1,75 +1,23 @@
-//! The block converter 0x1F4 in its `Destroyer` mode: what a conveyance's 0xA0 f3 effect (the
-//! harvester on 1,275 conveyances, the bulldozer's and the drill's destroyers) wears away around
-//! its rider (OBSERVED the install; FACT: the exe has no `Destroyer` class and these prefabs are
-//! tagged `UseServerPrefab`, so the client predicts nothing of them).
-//!
-//! | Section | Field | What |
-//! |---:|---|---|
-//! | 1 | 0 | the target, class `Shape`, whose object holds the filter, class `All` |
-//! | 1 | 0 again | its `KShape` ([`super::melee`]; a box's f3 is its whole size, as the trampled plants fit, docs/research/strikes.md section 9) |
-//! | 1 | 1 | its offset from the rider's feet |
-//! | 3 | 1, 2 | the action, class `Destroyer` (its two numbers UNKNOWN, not read), and its period |
-//! | 3 | 3 | the world types it never acts in (FACT `FUN_140623930`, the 0x1F4 as it enters a world): 11 and 17 for the harvester, 0, 1, 10, 12, 13, 14, 20, 100 and 17 for the bulldozer's, the steampunk bull's and the rocket drill's destroyers (OBSERVED the install), so those break blocks only in club worlds (11) and vault clubs' (15) |
-//! | 3 | 5 | the world types it acts in, any when empty (FACT, the same; empty in every `Destroyer` of the install, OBSERVED) |
-//!
-//! `All`'s second f0 lists its clauses, each the sections of a class object whose fields follow
-//! its class name and parameters: `Hardness` (f0 to f1) and `Flags` (f0 the flags a cell must
-//! hold, always empty; f1 those it must not). A converter with any other clause or mode, such as
-//! the withered garden's `Metadata`, is not read, so it does not run. A shaped
-//! hit's block part (in its s1 or s2, [`BlockPart`]) is the same target, its selector numbered 2
-//! (FACT: the same selector holder, vtable `0x14110b0e8`, in `FUN_1408de400` and `FUN_140622a20`).
-//!
-//! In its `TransformerPrefab` mode ([`BlockTransformer`]; FACT, exe 103-457 `FUN_140623930`,
-//! `FUN_1406237b0`, `FUN_1406279d0`) it acts at its start and each action f2 while held, in a world
-//! type its f5 lets in (any when empty) and f3 does not refuse, on the cells its Shape's `KShape`
-//! meets about its holder plus its offset, air too with the Shape's f2: f0's block, flags f1 set and
-//! f2 cleared, for f3 seconds or, negative, for good. The Shape's fields follow its class name and
-//! parameters or the selector; the action is in section 2 or 3 (FACT, the install). Read, in any
-//! of the modes below too, with a bare filter, `Supported` (the Spike Walker's four, FACT),
-//! `BlockType` (the chosen block's mounts) or `Flags`, or with an `All`, which takes a cell every
-//! clause takes, of `Supported`, one `BlockType` (f0 the kinds it lets in, any when empty or left
-//! out, f1 those it refuses; FACT `FUN_140623ee0`, `FUN_140624200`; the Hydrakken's acid) and one
-//! `Flags` as the `Destroyer`'s (Fireborn's ice, without `Supported`),
-//! each class name in any case (28 other transformers write `blocktype` or `Blocktype`, FACT the
-//! install; INFERRED that the exe's factory ignores case). Not one that lets in kind 179, which the
-//! exe judges by an inner kind trvd does not keep, nor with what the engine does not run: f4, f5
-//! false, f6 true. The Shape's f3, above 0, caps an act at its first cells in (y, x, z) order
-//! (OBSERVED the caves' pathpainter and critter milk, gap-2-8; [`BlockTransformer::cap`]).
-//!
-//! Its `Transformer` mode ([`PutBlock::Kind`]; FACT 457 `FUN_140627750`, its fields 0x30 apart from
-//! +0x68) is the same act with a block kind in f0 (`DAT_1413cff30`'s type of it): the cell gets
-//! that kind, value 0, flags f1 set and f2 cleared, and keeps its quarter turn (bits 3 and 4 of the
-//! exe's word); f4 set spares the cells its holder's box meets (`FUN_1408b94c0`). The ice and
-//! shadow mounts' ground, the ice raptor's water and the Ice Comet affix's frost (OBSERVED the
-//! install). A let-in kind 179 is dropped from its list (ours, as above), the transformer kept
-//! while the list keeps another kind.
-//!
-//! Its `transformerprefabequipped` mode ([`PutBlock::Chosen`]; FACT 457 `FUN_140627e50`) puts the
-//! block of the item in its holder's equipment slot of type f0 (9, the block chosen in build mode;
-//! read with 9 alone), when that block's kind is one f5's `BlockType` lets in, through the block
-//! placement tool, so from the build bag; f4 spares its holder. The Bovine Buildmaster's and the
-//! Seed Sower's, which take its cells from a `groundpath` selector ([`Cells::GroundPath`]; FACT
-//! `FUN_140628870`): its filter a bare `BlockType`, the section's f0 the levels it looks down and
-//! f1 the row's width, the row 1.5 blocks behind its holder along its velocity, across it, nothing
-//! while it stands. Their period and world types come in the section after the action's (OBSERVED
-//! the install).
+//! The block converter 0x1F4 in its `Destroyer` mode: what a conveyance's 0xA0 f3 effect wears
+//! away around its rider. That effect is the harvester on 1,275 conveyances, and the
+//! bulldozer's and the drill's destroyers. The exe has no `Destroyer` class and these prefabs
+//! are tagged `UseServerPrefab`, so the client predicts nothing of them.
 
 use super::catalog::{float, text};
 use super::effects::{whole, wholes};
 use super::melee::{MeleeShape, shape};
 use crate::binfab::{Document, Object, Value};
 
-/// The block converter's component (FACT, the install).
+/// The block converter's component.
 pub const BLOCK_CONVERTER: u64 = 0x1F4;
 
-/// A block converter in its `Destroyer` mode (module docs).
+/// A block converter in its `Destroyer` mode.
 #[derive(Debug, Clone, PartialEq)]
 pub struct BlockConverter {
     /// The block hardness it takes, lowest and highest, both included.
     pub hardness: [u32; 2],
     /// The flags a cell it takes must not hold.
     pub refused_flags: u32,
-    /// Its shape.
     pub shape: MeleeShape,
     /// The shape's offset from the rider's feet.
     pub offset: [f32; 3],
@@ -81,7 +29,7 @@ pub struct BlockConverter {
     pub allowed: Vec<i64>,
 }
 
-/// A `Shape` target's block part (module docs): a `Destroyer`'s, or a shaped hit's
+/// A `Shape` target's block part: a `Destroyer`'s, or a shaped hit's
 /// ([`super::ShapedHit::blocks`]).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct BlockPart {
@@ -89,13 +37,12 @@ pub struct BlockPart {
     pub hardness: [u32; 2],
     /// The flags a cell it takes must not hold.
     pub refused_flags: u32,
-    /// Its shape.
     pub shape: MeleeShape,
     /// The shape's offset from its holder's feet, turned with it.
     pub offset: [f32; 3],
 }
 
-/// The cells a transformer looks at (module docs).
+/// The cells a transformer looks at.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Cells {
     /// A `Shape`: the cells its `KShape` meets about its holder plus its offset, turned with it,
@@ -115,10 +62,9 @@ pub enum Cells {
     },
 }
 
-/// A block converter in its `TransformerPrefab` mode (module docs).
+/// A block converter in its `TransformerPrefab` mode.
 #[derive(Debug, Clone, PartialEq)]
 pub struct BlockTransformer {
-    /// The cells it looks at.
     pub cells: Cells,
     /// Its `BlockType`'s f0 and f1: the kinds a cell it takes holds, any when empty, and not.
     pub kinds: [Vec<u16>; 2],
@@ -145,7 +91,7 @@ pub struct BlockTransformer {
     pub allowed: Vec<i64>,
 }
 
-/// What a transformer puts in a cell (module docs).
+/// What a transformer puts in a cell.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PutBlock {
     /// `TransformerPrefab`'s f0: the placeable whose block it puts, turned to its holder's facing.
@@ -157,7 +103,7 @@ pub enum PutBlock {
     Chosen { kinds: Vec<u16> },
 }
 
-/// The value of field `number` of `object` after its class name and parameters (module docs).
+/// The value of field `number` of `object` after its class name and parameters.
 fn after_class<'a, 'b>(object: &'a Object<'b>, number: u64) -> Option<&'a Value<'b>> {
     let mut fields = object.fields.iter().skip(2);
     fields
@@ -220,9 +166,9 @@ pub(super) fn block_part(target: &Object<'_>) -> Option<BlockPart> {
 }
 
 /// A shaped hit's block part ([`super::ShapedHit::blocks`]): its field 2 of class `Shape` and
-/// the fields after it, in s1 or s2 of `sections`, where the binfab puts a class object's later
-/// fields after its finder's (FACT, the install), up to the first that is not one of its own 0 to
-/// 3 or repeats one; `None` with the `Shape`'s f2 or f3 set.
+/// the fields after it, in s1 or s2 of `sections`. The binfab puts a class object's later
+/// fields there, after its finder's. They run up to the first that is not one of its own 0 to
+/// 3 or repeats one. `None` with the `Shape`'s f2 or f3 set.
 pub(super) fn shaped_part(sections: [&Object<'_>; 2]) -> Option<BlockPart> {
     let target = sections.iter().find_map(|section| {
         let fields = &section.fields;
@@ -252,7 +198,7 @@ pub(super) fn shaped_part(sections: [&Object<'_>; 2]) -> Option<BlockPart> {
     block_part(&target).filter(|_| !set(2) && !set(3))
 }
 
-/// The flags a `Flags` clause of fields `low` and `high` refuses (module docs); `None` for one
+/// The flags a `Flags` clause of fields `low` and `high` refuses; `None` for one
 /// that asks for a flag.
 fn refused(low: &Value<'_>, high: &Value<'_>) -> Option<u32> {
     if !low.as_items()?.is_empty() {
@@ -263,8 +209,8 @@ fn refused(low: &Value<'_>, high: &Value<'_>) -> Option<u32> {
     })
 }
 
-/// What a transformer's `filter` takes (module docs): the kinds it lets in and refuses, whether it
-/// holds `Supported`, and the flags it refuses; `None` for a filter not read.
+/// What a transformer's `filter` takes: the kinds it lets in and refuses, whether it
+/// holds `Supported`, and the flags it refuses. `None` for a filter not read.
 fn filter_of(filter: &Object<'_>) -> Option<([Vec<u16>; 2], bool, u32)> {
     let class = |object: &Object<'_>| text(object, 0).to_ascii_lowercase();
     let clauses = match class(filter).as_str() {
@@ -297,7 +243,7 @@ fn filter_of(filter: &Object<'_>) -> Option<([Vec<u16>; 2], bool, u32)> {
     Some((kinds, supported, flags.unwrap_or(0)))
 }
 
-/// The transformer a prefab's 0x1F4 sections hold (module docs); `None` for another mode or
+/// The transformer a prefab's 0x1F4 sections hold; `None` for another mode or
 /// filter, or a field the engine does not run.
 pub(super) fn transformer(doc: &Document<'_>) -> Option<BlockTransformer> {
     let target = doc.sections.get(1)?;
@@ -325,7 +271,7 @@ pub(super) fn transformer(doc: &Document<'_>) -> Option<BlockTransformer> {
         .position(|s| s.get(1).is_some())?;
     let section = &doc.sections[at];
     // Its period and world types follow the action, in the next section where a parameter is an
-    // object of two sections (the chosen block's filter; OBSERVED the install).
+    // object of two sections (the chosen block's filter; seen in the install).
     let tail = match section.get(2) {
         Some(_) => section,
         None => doc.sections.get(at + 1)?,
@@ -412,11 +358,11 @@ mod tests {
     use crate::tables::{EffectDetail, Prefab};
 
     /// The install's mount converters of the `Transformer` and `transformerprefabequipped` modes
-    /// read whole (OBSERVED, the 103-475 install): the ice raptor's water turned to ice, and the
-    /// Bovine Buildmaster's chosen block and the Seed Sower's seeds laid over a `groundpath`
-    /// whose filter is a bare `BlockType`, in club worlds alone.
+    /// read whole (the 103-475 install). One is the ice raptor's water turned to ice. The others
+    /// are the Bovine Buildmaster's chosen block and the Seed Sower's seeds, laid over a
+    /// `groundpath` whose filter is a bare `BlockType`, in club worlds alone.
     #[test]
-    fn the_ice_raptors_buildmasters_and_sowers_converters_read_from_the_install() {
+    fn reads_install_converters() {
         let Some(root) = std::env::var_os("TRV_INSTALL") else {
             return;
         };

@@ -1,6 +1,6 @@
 # Acceptance statistics of the dragon lairs' ground (biome/adventure2/flood/flood_dragonlair: the Drowned World's zones
-# 7 and 8; notes/water/plan.md D9a test 2). OBSERVED values of the capture of 2026-12-16: c6's zone-8 hex (-4,-9) at
-# level 12 (notes/water/gen-flood-dragonlair.md section 4; notes/water/gap-1-5.md section 5); no zone-7 hex and no
+# 7 and 8): captured values, c6's zone-8 hex (-4,-9) at
+# level 12; no zone-7 hex and no
 # capped world's hex was captured, so c4's world (capped) samples both zones against the same rows. Metric names the
 # toolkit's or the family's own (adventure::shapes::flood::dragonlair::tests). Statistics only.
 #
@@ -10,12 +10,12 @@ flood_dragonlair:
   status: active
   tiers: [6, 12]
   adventure2: {key: drowned, seeds: [2058216969, 2832657604], floor_capped: [true, false]}
-  # The capture's one hex held about 280 (80,343 block columns in 347 map columns, c7); ours 4,500, so that each world's
-  # quota (a quarter) takes its two zone-7 and two zone-8 hexes whole.
+  # The capture's one hex held about 280 (80,343 block columns in 347 map columns, c7); trvd's 4,500, so that each
+  # world's quota (a quarter) takes its two zone-7 and two zone-8 hexes whole.
   official_pure: 4500
   exclude: [band]
   quick:
-    # Sand two deep, dirt 1:9 to the soil tree's depth (the sand counts), then stone (OBSERVED 67,019 of 67,019).
+    # Sand two deep, dirt 1:9 to the soil tree's depth (the sand counts), then stone (67,019 of 67,019).
     stack_rule_pct: {official: 100, min: 99}
     sea_top_pct:    {official: 100, min: 99.9}          # the water from the bed to y 100 in every column
     dry_pct:        {official: 0, max: 0}               # no land

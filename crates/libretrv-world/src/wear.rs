@@ -1,17 +1,5 @@
 //! The wear of damaged blocks, per world,
 //! and the hits of the block tool that cause it.
-//!
-//! The registry decides every hit of the block tool as the client does (FACT,
-//! docs/research/protocol-map/mining.md sections 1 and 2; [`crate::Registry::hit_blocks`]): it
-//! takes no hit the client's gates refuse, does at most what the block has left of its kind's
-//! maximum ([`crate::block_kinds::max_health`], scaled by a delve's block tier as the client
-//! scales it, `crate::delves::ground`), and a block worn out goes; a placed object wears
-//! against `wear.object_max_health` ([`crate::Registry::hit_objects`]). A block still standing
-//! heals in steps ([`crate::WorldEvent::BlockRegrown`]): the first `wear.regrow_after_ms` after
-//! its last hit, then one every `regrow_after_ms`, each `min(damage left, max × regrow_share)`
-//! (OBSERVED, the Radiant Ruins capture: 1,269 of 1,269 heals, a fifth of the kind's maximum
-//! every 5.0 s; docs/research/s1-gameplay-messages.md section 6.2 for the delay). A hit in between
-//! starts the wait again. Wear is kept in memory, at most `wear.max_worn_blocks` blocks per world.
 
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
@@ -23,14 +11,14 @@ use crate::geom::BlockPos;
 /// [`crate::Registry::hit_objects`], [`crate::Registry::break_block`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct BlockTool {
-    /// The tool's power: a block whose kind is harder takes no damage (FACT, mining.md section
-    /// 2.2; trvd: 300, OBSERVED in the tool's prefab).
+    /// The tool's power: a block whose kind is harder takes no damage (trvd: 300, seen
+    /// in the tool's prefab).
     pub power: u32,
-    /// What one hit does (trvd: the client's amount from the hitter's stat 14, mining.md section
-    /// 1.1, 100 at trvd's base stats). A hit of 0 does nothing.
+    /// What one hit does (trvd: the client's amount from the hitter's stat 14, 100 at trvd's
+    /// base stats). A hit of 0 does nothing.
     pub damage: u32,
     /// The hit's damage type (`DamageParameters` f11), which a plot's policy reads
-    /// ([`crate::EditCause::Damage`]; trvd: the block tool's 3, FACT, mining.md).
+    /// ([`crate::EditCause::Damage`]; trvd: the block tool's 3).
     pub damage_type: i64,
 }
 
@@ -44,12 +32,12 @@ struct Wear {
     last: Instant,
 }
 
-/// The damaged blocks of one world (module docs).
+/// The damaged blocks of one world.
 #[derive(Debug)]
 pub(crate) struct BlockWear {
     blocks: HashMap<BlockPos, Wear>,
-    /// The most blocks it keeps (tuning.yaml's `wear.max_worn_blocks`): a hit on another block
-    /// beyond them does its damage but is not kept, so that block does not regrow; one that wears
+    /// The most blocks it keeps (tuning.yaml's `wear.max_worn_blocks`). A hit on another block
+    /// beyond them does its damage but is not kept, so that block does not regrow. One that wears
     /// the block out is kept for its break to find.
     max_blocks: usize,
 }
@@ -63,9 +51,9 @@ impl BlockWear {
         }
     }
 
-    /// A hit of `damage` at `now` on the block at `pos`, whose maximum health is `max`: the damage
-    /// it does, at most what the block has left (0 when it is worn out already, or `damage` is 0,
-    /// and then nothing is kept).
+    /// A hit of `damage` at `now` on the block at `pos`, whose maximum health is `max`. The damage
+    /// it does is at most what the block has left. It is 0 when the block is worn out already, or
+    /// `damage` is 0, and then nothing is kept.
     pub(crate) fn hit(&mut self, pos: BlockPos, max: u32, damage: u32, now: Instant) -> u32 {
         if damage == 0 {
             return 0;
@@ -89,8 +77,8 @@ impl BlockWear {
     }
 
     /// A hit of `tool` by `hitter` at `now` on the block at `pos` of maximum health `max`, the
-    /// block tool's or a projectile's: what every player is told, and whether it
-    /// wore the block out; `None` for a hit of 0, which the client takes as the end of the block's
+    /// block tool's or a projectile's. The result is what every player is told, and whether it
+    /// wore the block out. `None` for a hit of 0, which the client takes as the end of the block's
     /// crack. Neither meets a placed object's cell: objects stand in air, and no edit fills one.
     pub(crate) fn strike(
         &mut self,
@@ -121,7 +109,7 @@ impl BlockWear {
         self.blocks.remove(&pos);
     }
 
-    /// The heals due at `now` (module docs): each block whose last hit or heal was `after` before
+    /// The heals due at `now`: each block whose last hit or heal was `after` before
     /// `now` heals `share` of its maximum, at least 1 and at most its damage left, in position
     /// order; a block healed whole is forgotten.
     pub(crate) fn regrown(
@@ -170,11 +158,11 @@ mod tests {
     }
 
     #[test]
-    fn worn_blocks_heal_in_fifths_from_their_last_hit() {
+    fn worn_blocks_heal_in_fifths() {
         let start = Instant::now();
         let mut wear = BlockWear::new(KEPT);
         let pos = BlockPos::new(1, 2, 3);
-        // Dirt: 150 (mining.md section 2.1), 60 a hit.
+        // Dirt: 150, 60 a hit.
         let (max, hit) = (150, 60);
         assert_eq!(wear.hit(pos, max, hit, start), hit);
         let later = start + Duration::from_secs(3);

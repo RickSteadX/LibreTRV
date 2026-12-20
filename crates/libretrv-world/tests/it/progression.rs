@@ -1,6 +1,6 @@
-//! A progression system's rules on a made-up chart: a root held from creation, a major star its
-//! keys unlock, and two minor stars in a chain that open with it and are upgraded by spheres, each
-//! after its tree parent.
+//! A progression system's rules on a made-up chart: a root held from creation and a major star its
+//! keys unlock. Two minor stars in a chain open with it and are upgraded by spheres, each after
+//! its tree parent.
 
 use std::collections::BTreeMap;
 
@@ -114,7 +114,7 @@ fn ids(ids: &[&str]) -> Vec<String> {
 }
 
 #[test]
-fn a_chart_unlocks_by_keys_upgrades_by_spheres_and_refunds_with_its_paths_and_roots_kept() {
+fn chart_unlocks_upgrades_refunds() {
     let chart = chart();
     let rich = bag(20, 10);
     let status = Status::new(&chart);
@@ -188,7 +188,7 @@ fn a_chart_unlocks_by_keys_upgrades_by_spheres_and_refunds_with_its_paths_and_ro
     );
 }
 
-/// The exe's gate of a refund (FACT `FUN_1405e3430` through `FUN_1405e35f0`): a status that holds
+/// The exe's gate of a refund (`FUN_1405e3430` through `FUN_1405e35f0`): a status that holds
 /// an upgrade, the system's reset mode 0 and the reset cost held. The roots alone pass and pay
 /// the cost; a system of another mode refuses it whatever is held.
 #[test]
@@ -216,12 +216,12 @@ fn a_refund_follows_the_exe_gate() {
     }
 }
 
-/// A client's `Downgrade` follows the system's f7 and a `ResetSystem` its reset mode f8 (FACT,
-/// the sysdef reader `FUN_1408192d0` and the gates `FUN_140817780`, `FUN_1405e3430`): with f7
-/// off a downgrade is refused, with it on it is the authority's; a reset asks mode 1, takes the
-/// reset cost, gives nothing back and holds the creation roots again, the unlocks kept.
+/// A client's `Downgrade` follows the system's f7 and a `ResetSystem` its reset mode f8 (the
+/// sysdef reader `FUN_1408192d0` and the gates `FUN_140817780`, `FUN_1405e3430`). With f7 off a
+/// downgrade is refused, and with it on it is the authority's. A reset asks mode 1, takes the
+/// reset cost and gives nothing back. It holds the creation roots again, the unlocks kept.
 #[test]
-fn downgrade_and_reset_follow_the_sysdef_fields() {
+fn downgrade_and_reset_follow_sysdef() {
     let chart = chart();
     let rich = bag(20, 10);
     let mut status = Status::new(&chart);

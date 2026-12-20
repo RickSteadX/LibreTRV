@@ -11,10 +11,11 @@
 //! pad16 = p ++ [0x00; n-1] ++ [n]                      n = 16 - len(p) % 16, so 1..=16 bytes
 //! ```
 //!
-//! Each direction owns one CFB register, seeded with the fixed IV and carried across its frames,
-//! and one zlib stream (RFC 1950 header, sent once) from its first non-empty flag-1 frame, so
-//! frames are sealed and opened strictly in wire order. An "empty lead", a frame holding only
-//! padding, never touches the zlib stream. Receivers strip the padding strictly before inflating.
+//! Each direction owns one CFB register, seeded with the fixed IV and carried across its frames.
+//! It also owns one zlib stream (RFC 1950 header, sent once) from its first non-empty flag-1
+//! frame. So frames are sealed and opened strictly in wire order. An "empty lead", a frame
+//! holding only padding, never touches the zlib stream. Receivers strip the padding strictly
+//! before inflating.
 //!
 //! The core is sans-IO: [`FrameSplitter`] cuts a byte stream into [`RawFrame`]s,
 //! [`RecvDirection::open`] turns each into a [`Segment`], [`SendDirection::seal`] builds frames,
@@ -23,19 +24,18 @@
 //!
 //! # Provenance
 //!
-//! Re-implemented from the specification in `docs/research/p1-frame-layer.md` (its sections 8
-//! and 9 supersede P1's quirks). P1 is NepoOwen/trove-network-client at commit
-//! `aa286acc11c8436e4ac7015558404b04848be644` (MIT, Copyright (c) 2026 NepoOwen; see
-//! `THIRD_PARTY_NOTICES.md`). No P1 source is copied, and the crate holds no key material (see
-//! [`FramingKeys`]).
+//! Re-implemented from the specification (its sections 8 and 9 supersede P1's quirks). P1 is
+//! NepoOwen/trove-network-client at commit `aa286acc11c8436e4ac7015558404b04848be644` (MIT,
+//! Copyright (c) 2026 NepoOwen; see `THIRD_PARTY_NOTICES.md`). No P1 source is copied, and the
+//! crate holds no key material (see [`FramingKeys`]).
 //!
 //! Unverified points and how they are handled:
 //!
-//! - The 103-455 client has an optional RSA key exchange that would replace the fixed key and IV
-//!   (UNVERIFIED, believed off by default). Not implemented: every direction starts at the fixed IV.
-//! - That senders sync-flush every chunk and never finish their zlib stream is INFERRED. A
-//!   finished stream is reported as [`Anomaly::ZlibStreamEnded`]; later compressed data is an
-//!   error in strict mode and starts a new stream in lenient mode.
+//! - The 103-455 client has an optional RSA key exchange that would replace the fixed key and IV,
+//!   probably off by default. It's not implemented: every direction starts at the fixed IV.
+//! - Senders probably sync-flush every chunk and never finish their zlib stream. A finished
+//!   stream is reported as [`Anomaly::ZlibStreamEnded`]. Later compressed data is an error in
+//!   strict mode and starts a new stream in lenient mode.
 //! - [`MAX_BODY_LEN`] is P1's 16 MiB cap, not measured on real traffic;
 //!   [`FrameConfig::max_body_len`] can only tighten it.
 //! - The official server's zlib level is unknown; [`FrameConfig::deflate_level`] defaults to

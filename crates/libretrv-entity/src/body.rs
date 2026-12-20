@@ -1,13 +1,4 @@
 //! Component bodies built field by field and checked against the [`Schema`].
-//!
-//! A [`Body`] holds the fields a builder sets; every other field keeps the client's constructor
-//! default, because the reader leaves a field the stream lacks as it is (FACT,
-//! docs/research/protocol-map/encoding.md section 3). [`Body::set`] refuses a field the component
-//! does not have, a field that never travels and a value the field's type cannot take, so a wrong
-//! field is a build error here rather than a silent misreading in the client.
-//!
-//! A full body's containers start with the reset (vectors) or clear (maps) and their entries are
-//! written whole (encoding.md section 3.1).
 
 use libretrv_content::binfab::{self, DeltaEntry, Element, Field, Object, Pointer, Value};
 use libretrv_content::varint::{unzigzag, write_uleb, zigzag};
@@ -44,18 +35,17 @@ pub enum Val {
     List(Vec<Val>),
     /// `array` and `objectarray` fields inside a changed object (a map entry patched in place):
     /// only the elements named, read into the ones the client holds after resizing to `count`
-    /// (FACT, the vector readers' sparse form, encoding.md section 3.1). [`Val::List`] there
-    /// resets every element first.
+    /// (the vector readers' sparse form).
     Elements {
         /// The vector's count after the change.
         count: u64,
         /// Index and element, in rising index order, each below `count`.
         items: Vec<(u64, Val)>,
     },
-    /// `array` and `objectarray` fields, in a delta: the elements from index `from` on, after a
-    /// reset of the vector from `from` (the token `from<<4`, 1 <= from <= count): the official
-    /// server's appends to a delve's 0x3AC f0 and f1 (OBSERVED, the delve captures; plan D0b).
-    /// [`Val::List`] is the same at 0.
+    /// `array` and `objectarray` fields, in a delta: the elements from index `from` on. They
+    /// follow a reset of the vector from `from` (the token `from<<4`, 1 <= from <= count). The
+    /// official server's appends to a delve's 0x3AC f0 and f1 take this form (the delve
+    /// captures).
     Appended {
         /// The vector's count after the change.
         count: u64,
@@ -68,12 +58,11 @@ pub enum Val {
     Map(Vec<(u64, Val)>),
     /// `map` and `bigmap` fields inside a changed object: only the entries named, each read into
     /// the entry the client holds, created if missing (op 2), a `bigmap`'s in the op-byte form
-    /// (FACT, the map readers' ops, encoding.md section 3.1). [`Val::Map`] there clears the map
-    /// first.
+    /// (the map readers' ops).
     Entries(Vec<(u64, Val)>),
-    /// `map` and `bigmap` fields inside a changed object: only the entries named, each made fresh at
-    /// the client's defaults and then read (op 1), a `bigmap`'s in the op-byte form (FACT, the map
-    /// readers' ops, encoding.md section 3.1; OBSERVED, a delve tier's 0x3AC f1 element f6).
+    /// `map` and `bigmap` fields inside a changed object: only the entries named, each made fresh
+    /// at the client's defaults and then read (op 1). A `bigmap`'s are in the op-byte form (the map
+    /// readers' ops). A delve tier's 0x3AC f1 element f6 is one.
     Inserted(Vec<(u64, Val)>),
     /// `stringmap` fields.
     StrMap(Vec<(String, Val)>),
@@ -83,20 +72,18 @@ pub enum Val {
     Entity(EmbeddedEntity),
     /// `custom` fields: an entity the client builds from its own prefab, gives this id and then
     /// reads the overrides over, as an update's components; the payload `00 [uleb len][path]
-    /// [zigzag id][component*]` (FACT, the pointer reader `FUN_140762660`,
-    /// docs/research/protocol-map/player-build.md section 2.2; [`Val::prefab_with`]).
+    /// [zigzag id][component*]` (the pointer reader `FUN_140762660`,
+    /// [`Val::prefab_with`]).
     Prefab {
         /// The prefab's path in the short form class files write: `abilities/knight/basic_melee`.
         path: String,
-        /// The entity's id.
         id: i64,
         /// Component wire ids and bodies, read as deltas over the prefab's components, in order.
         overrides: Vec<(u64, Vec<u8>)>,
     },
     /// `custom` fields, in a delta: a change of the entity the client already holds there, which
     /// keeps the entity and its id; the payload `01 00 [component*]`, the components read as an
-    /// update's (FACT, the pointer reader `FUN_140762660` → `FUN_1408c5f30`,
-    /// docs/research/protocol-map/player-build.md section 2.2).
+    /// update's (the pointer reader `FUN_140762660` -> `FUN_1408c5f30`).
     Patch {
         /// Component wire ids and bodies, read as deltas over the entity's, in order.
         changes: Vec<(u64, Vec<u8>)>,
@@ -105,17 +92,14 @@ pub enum Val {
 
 impl Val {
     /// A `custom` value the client fills by building the prefab at `path` (the short form, as
-    /// class files write it: `abilities/knight/basic_melee`) and giving it `id` (FACT, the pointer
-    /// reader `FUN_140762660`; docs/research/protocol-map/player-build.md section 2.2).
+    /// class files write it: `abilities/knight/basic_melee`) and giving it `id` (the pointer
+    /// reader `FUN_140762660`).
     pub fn prefab(path: &str, id: i64) -> Self {
         Self::prefab_with(path, id, Vec::new())
     }
 
     /// As [`Val::prefab`], with component bodies the client then reads over the prefab's as
-    /// deltas (FACT, the same reader; OBSERVED in the ability slots of mob spawns,
-    /// docs/research/s7-spawn-and-chat.md section 3.2). An override is taken as given, not checked
-    /// against the schema: build it with [`crate::Body`] where the schema has its fields, as the
-    /// mobs' 0x62 override is built.
+    /// deltas (the same reader; seen in the ability slots of mob spawns).
     pub fn prefab_with(path: &str, id: i64, overrides: Vec<(u64, Vec<u8>)>) -> Self {
         Self::Prefab {
             path: path.to_owned(),
@@ -141,9 +125,10 @@ fn patch_payload(changes: &[(u64, Vec<u8>)]) -> Vec<u8> {
     payload
 }
 
-/// The payload of a [`Val::Prefab`]: `00`, the path's uleb length and bytes, the zigzag id, then
-/// the overrides framed as an update's components, `[uleb wire][uleb length][body]`; public for a
-/// pointer written outside a schema body (a loot cube's item, trvd's `protocol::loot`).
+/// The payload of a [`Val::Prefab`]: `00`, the path's uleb length and bytes, and the zigzag id.
+/// Then come the overrides framed as an update's components, `[uleb wire][uleb length][body]`. It
+/// is public for a pointer written outside a schema body (a loot cube's item, trvd's
+/// `protocol::loot`).
 #[must_use]
 pub fn prefab_payload(path: &str, id: i64, overrides: &[(u64, Vec<u8>)]) -> Vec<u8> {
     let mut payload = vec![0x00];
@@ -159,7 +144,6 @@ pub fn prefab_payload(path: &str, id: i64, overrides: &[(u64, Vec<u8>)]) -> Vec<
 pub struct EmbeddedEntity {
     /// The entity kind byte.
     pub kind: u8,
-    /// The entity id.
     pub id: i64,
     /// Component wire ids and encoded bodies, in order.
     pub components: Vec<(u64, Vec<u8>)>,
@@ -228,7 +212,6 @@ pub enum BuildError {
     NoSuchField {
         /// Where: component and path.
         at: String,
-        /// The section.
         section: usize,
         /// The field number.
         num: u64,
@@ -261,9 +244,9 @@ pub enum BuildError {
         /// The value's kind.
         got: &'static str,
     },
-    /// An empty plain array whose element type the schema does not know: the client's array
-    /// reader takes it only under its element type's tag (FACT, `FUN_14091d010`), which nothing
-    /// here can tell, where a list with elements takes its tag from the first.
+    /// An empty plain array whose element type the schema does not know. The client's array
+    /// reader takes it only under its element type's tag (`FUN_14091d010`), which nothing
+    /// here can tell. A list with elements takes its tag from the first.
     #[error("{at}: field {num} is an empty array of an element type the schema does not know")]
     UnknownElement {
         /// Where.
@@ -300,7 +283,6 @@ pub enum BuildError {
     NotObserved {
         /// Where.
         at: String,
-        /// The section.
         section: usize,
         /// The field number.
         num: u64,
@@ -538,8 +520,8 @@ pub(crate) fn check_elements<'v>(
                 }
                 (FieldType::Objectarray, Val::List(_)) => true,
                 // A map's vector element travels as an object holding the vector at field 0, the
-                // map reader taking only objects (FACT, encoding.md section 3.1; OBSERVED, the
-                // official 0xEE s1 f11 of the 103-459 boom capture).
+                // map reader taking only objects (seen in the official 0xEE s1 f11 of the
+                // 103-459 boom capture).
                 (FieldType::Objectarray, Val::Obj(obj)) => {
                     matches!(obj.get(0, 0), Some(Val::List(_) | Val::Elements { .. }))
                 }
@@ -578,7 +560,7 @@ fn scalar_fits(kind: FieldType, value: &Val) -> bool {
 
 /// The never-sent fields (flag 0x1) an object takes all the same, by class and number
 /// ([`crate::ObjectBuilder::set_read`]): an `MTXProduct`'s f26, its kind, whose "Bundle / Pack"
-/// the store window draws on a pack's tile (FACT, `FUN_1403818c0`; OBSERVED in every official
+/// the store window draws on a pack's tile (`FUN_1403818c0`; seen in every official
 /// book).
 pub(crate) const READ_UNSENT: [(&str, u64); 1] = [("MTXProduct", 26)];
 
@@ -695,9 +677,9 @@ impl<'v> Payloads<'v> {
     }
 }
 
-/// An object section as the binfab tree: its set fields in ascending number, each as its field in
-/// `defs` (the class's section) has it. In a polymorphicobject's section, `held` is the class f1's
-/// object has ([`POLYMORPHIC`]).
+/// Builds the binfab tree of an object section: its set fields in ascending number, each in the
+/// form its definition in `defs` (the class's section) gives. In a polymorphicobject's section,
+/// `held` is the class of the object in f1 ([`POLYMORPHIC`]).
 fn object<'a>(
     fields: &'a [(u64, Val)],
     defs: Option<&[FieldDef]>,
@@ -727,13 +709,7 @@ fn object<'a>(
 
 /// A value as the binfab tree, as `expect` has it: a container takes its element tag and an
 /// object its class's field types from there; a uint, field or element, goes on wire 1 as a plain
-/// varint. The client's array reader takes uint elements on that wire and no other (FACT
-/// `FUN_14091d010` against `FUN_14091c4e0`, encoding.md section 3.1); its field reader takes a
-/// uint on either wire, and the official server wrote every uint field seen plain (OBSERVED: the
-/// world seed, the delve service's `DelvePlayerData` f7-f9 and its members' f1, gap-1-12 §7).
-/// A uint is 32 bits, as the client's readers keep (FACT `FUN_1409f9c90`): the low 32 bits of its
-/// value travel, so a signed number of the same bits gives the same varint. A prefab's payload
-/// comes from `payloads`.
+/// varint.
 pub(crate) fn tree<'a>(
     value: &'a Val,
     expect: Expect<'_>,
@@ -915,8 +891,8 @@ mod tests {
     }
 
     #[test]
-    fn an_empty_body_is_one_end_per_section() {
-        // Locomotion (0x58) has two sections (components.md).
+    fn empty_body_ends_each_section() {
+        // Locomotion (0x58) has two sections.
         let body = Body::new(0x58).unwrap();
         assert_eq!(body.encode(), [0x1e, 0x1e]);
         assert_eq!(
@@ -926,7 +902,7 @@ mod tests {
     }
 
     #[test]
-    fn scalars_are_written_as_their_types_travel() {
+    fn scalars_use_wire_types() {
         let mut health = Body::new(0x02).unwrap();
         health.set(22, Val::F64(250.0)).unwrap();
         health.set(5, Val::F32(100.0)).unwrap();
@@ -984,7 +960,7 @@ mod tests {
     }
 
     #[test]
-    fn an_empty_array_of_an_unknown_element_is_refused() {
+    fn refuses_empty_untyped_array() {
         // A plain array the schema gives no element type, as the export listed 319 before the
         // element tags were read out of the exe (the protocol-map pipeline's arraytags.py).
         let array = |element: FieldType, kind: FieldType| FieldDef {
@@ -1015,7 +991,7 @@ mod tests {
         assert_eq!(check(&unknown, &Val::List(vec![Val::Int(3)]), "zq"), Ok(()));
         let ints = array(FieldType::Int, FieldType::Array);
         assert_eq!(check(&ints, &Val::List(Vec::new()), "zq"), Ok(()));
-        // A format string without an element type is an array too (FACT, its constructor calls the
+        // A format string without an element type is an array too (its constructor calls the
         // array's); a container of objects always takes an object's tag.
         let mut format = array(FieldType::Unknown, FieldType::Formatstring);
         format.element = None;
@@ -1032,7 +1008,7 @@ mod tests {
     }
 
     #[test]
-    fn containers_and_nested_objects_follow_their_classes() {
+    fn nested_objects_follow_classes() {
         // The model rig: a skeleton and a map of PartAttachment {0 model, 1 attach point, 3 scale}.
         let part = |model: &str, point: &str| {
             Val::Obj(
@@ -1088,7 +1064,7 @@ mod tests {
 
     #[test]
     fn pointers_carry_embedded_entities() {
-        // The ability bar's slots are objects (s1-gameplay-messages section 12.2); an item or ability
+        // The ability bar's slots are objects; an item or ability
         // rides in a pointer as an embedded entity, `01 01` and the entity framing.
         let bar = Schema::get().component(0x194).unwrap();
         assert_eq!(bar.field(0, 0).unwrap().kind, FieldType::Objectarray);
@@ -1136,7 +1112,7 @@ mod tests {
     }
 
     #[test]
-    fn prefabs_anywhere_in_a_body_get_their_own_payloads() {
+    fn nested_prefabs_get_payloads() {
         // Three prefabs in the bar's slots, a null slot between them: each pointer carries its own
         // path and id, in its own slot.
         let slot = |path: &str, id| {

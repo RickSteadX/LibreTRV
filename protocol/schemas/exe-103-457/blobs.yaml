@@ -7,7 +7,7 @@ LeaderboardRecords:
     lit_rank (zigzag varint), name ([u8 len 1..64][printable ASCII]). Must consume the whole blob.'
   notes: 'P1''s comment calls the score word-swapped, but its code assembles a plain little-endian f64. P1 does not tie it to
     a field number. S1: WORLD_LEADERBOARD_ENTRIES field 5 holds a records blob, kept as personal bytes since it holds names
-    (INFERRED); whether it follows this layout was not checked.'
+    (inferred); whether it follows this layout was not checked.'
   cite: P1/src/utils/proto/proto.hpp:320-403
 MarketRecords:
   layout: 'u32 LE count (must be 1..100000 but does not bound the loop), then records until the blob ends: qty (zigzag varint),
@@ -19,28 +19,27 @@ NetEventParams:
   enum: net_event_param_kind
   notes: 'P1''s parser gives up on kinds 2, 9, 10, 12 and up and on negative kinds (an odd first byte); it also rejects an empty
     blob, which its own encoder writes for an event without params. Example: SetClass with (int 11, uint 0) is 00 16 02
-    00. S1: kind 9, a quaternion, occurs in SetRotationLocal (OBSERVED).'
-  cite: 'P1/src/utils/proto/proto.hpp:210-318, P1/src/api/api_messages.cpp:60-94; S1: docs/research/s1-gameplay-messages.md
-    section 3.3'
+    00. S1: kind 9, a quaternion, occurs in SetRotationLocal (seen in a capture).'
+  cite: 'P1/src/utils/proto/proto.hpp:210-318, P1/src/api/api_messages.cpp:60-94; S1'
 ReflectionBody:
   layout: '[u8 version][zigzag varint entity_id][varint body_len][body]. body = consecutive structs; each struct is a list of
     fields ending at the key whose zigzag value is 15 (byte 0x1E). Key = varint, zigzag-decoded, field = value >> 3, type
     = value & 7. Types: 0 zigzag varint; 1 varint; 2 f32, 4 bytes LE; 3 a varint in P1''s code (its comment says 8-byte
     int64); 4 varint length + bytes, a string when printable, else a nested struct; 6 varint length + opaque bytes; 7 8
     bytes LE in P1''s code (its comment says nested struct). Type 5 and a negative key make P1 give up.'
-  notes: 'P1 has this decoder but never calls it. INFERRED: the serializer behind .binfab files. P4''s reader (key = uleb128,
-    field = key >> 4, wt = key & 0xF) agrees on P1 types 2 and 4, swaps the signedness of types 0 and 1, and reads P1 types
-    5 and 6 as payload-less markers. S1: the entities of WORLD_PLAYER_FULL_DATA and WORLD_LOCAL_PLAYER_LOADED follow P4''s
-    component framing with three more composite kinds (docs/research/s1-gameplay-messages.md section 12.2).'
+  notes: 'P1 has this decoder but never calls it. Inferred: the serializer behind.binfab files. P4''s reader (key = uleb128,
+    field = key >> 4, wt = key & 0xF) agrees on P1 types 2 and 4, swaps the signedness of types 0 and 1, and reads P1 types 5
+    and 6 as payload-less markers. S1: the entities of WORLD_PLAYER_FULL_DATA and WORLD_LOCAL_PLAYER_LOADED follow P4''s
+    component framing with three more composite kinds.'
   marks:
     - part: entity_name
       sensitive: personal
       notes: 'the player''s name: in S1 component 0 comes first in every entity of WORLD_PLAYER_FULL_DATA (138) and WORLD_LOCAL_PLAYER_LOADED
-        (3), and its second section holds the name as field 2, a string (OBSERVED, structure only)'
+        (3), and its second section holds the name as field 2, a string (structure seen in a capture only)'
   cite: P1/src/utils/proto/proto.hpp:532-627; P4/utils/binfab_reader.py:6-12 (AallynReed/BetterTroveTools @ 2f9e1a853dc3392aca22ee8a6c75b05c16f340fb,
     MIT)
 ZlibReflectionBody:
-  layout: a zlib stream (RFC 1950 framing INFERRED; P1 only says zlib) whose inflated bytes are a ReflectionBody
+  layout: a zlib stream (RFC 1950 framing inferred; P1 only says zlib) whose inflated bytes are a ReflectionBody
   wraps: ReflectionBody
   transform: zlib
   notes: WORLD_PLAYER_FULL_DATA field 1.

@@ -1,7 +1,7 @@
-//! The Chaos Factor through the world host: a Chaos Chest claim for each of the day's first
-//! dungeons up to the factor, its notice, none past it, the count back at 11:00 UTC, twice in the
-//! calendar's Chaos Factor week, each chest's Credit Pouch roll; and the Chaos Forge's event in the
-//! Second Stat Reroll week.
+//! The Chaos Factor through the world host. A Chaos Chest claim for each of the day's first
+//! dungeons up to the factor, its notice, and none past it. The count is back at 11:00 UTC, and the
+//! claims come twice in the calendar's Chaos Factor week. Each chest's Credit Pouch roll. Also the
+//! Chaos Forge's event in the Second Stat Reroll week.
 
 use std::collections::BTreeSet;
 
@@ -50,11 +50,10 @@ fn notices(told: &[RawMessage]) -> Vec<(String, Option<Vec<String>>)> {
 }
 
 /// A new player, of data/store.yaml's base factor 1, uses a Chaos Coin, its factor 2, and clears
-/// dungeons: two claims and their notices, the last `$ChaosFactorGrantFinal`, then nothing until
-/// 11:00 UTC; the next day's first claim, and in a Chaos Factor week two claims for one clear. The
-/// Second Stat Reroll week 2026-12-07 to 12-14 has the Chaos Forge's event on, the week after not.
+/// dungeons. Two claims and their notices, the last `$ChaosFactorGrantFinal`, then nothing until
+/// 11:00 UTC. The next day's first claim, and in a Chaos Factor week two claims for one clear.
 #[test]
-fn the_days_first_dungeons_up_to_the_chaos_factor_each_give_a_chaos_chest() {
+fn first_dungeons_give_chaos_chests() {
     let chest = ItemDef {
         category: "Items".into(),
         stackable: true,
@@ -187,12 +186,12 @@ fn the_days_first_dungeons_up_to_the_chaos_factor_each_give_a_chaos_chest() {
     assert!(!f.host.chaos_forge_on());
 }
 
-/// Each chest the Chaos Factor gives rolls data/store.yaml's pouch once: at a chance of 100 a
+/// Each chest the Chaos Factor gives rolls data/store.yaml's pouch once. At a chance of 100, a
 /// Chaos Factor week's two chests for a new player's clear each bring an ad-hoc claim of one Credit
-/// Pouch, waiting beside them with their claim's text, in the same frame; at 0 the next day's
+/// Pouch. It waits beside them with their claim's text, in the same frame. At 0 the next day's
 /// bring none.
 #[test]
-fn each_daily_chaos_chest_rolls_a_credit_pouch() {
+fn chaos_chest_rolls_credit_pouch() {
     use crate::world::host::claims::AdHoc;
     let stack = |path| ItemDef {
         category: "Items".into(),

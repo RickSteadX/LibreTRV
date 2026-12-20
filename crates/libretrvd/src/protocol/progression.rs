@@ -1,9 +1,9 @@
-//! The progression systems on the wire: the own
-//! entity's 0x7E8, f1 a string map of each system's `ProgressionStatus` by name, owner only
-//! (FACT form, `protocol/components/p1-103-457.yaml`; the order of its four lists INFERRED from
-//! the authority's offsets: f0 the upgrades held, f1 the open nodes, f2 and f3 the (upgrade,
-//! claim) and (node, claim) pairs paid), and the window's one event, `ClientRefreshProgressionUI
-//! ()` (FACT, `FUN_1405e29b0`; the client's handler redraws the window).
+//! The progression systems on the wire: the own entity's 0x7E8, f1 a string map of each system's
+//! `ProgressionStatus` by name, owner only (form: `protocol/components/p1-103-457.yaml`). The
+//! order of its four lists is read off the authority's offsets. f0 is the upgrades held, f1 the
+//! open nodes, f2 and f3 the (upgrade, claim) and (node, claim) pairs paid. The window has one
+//! event, `ClientRefreshProgressionUI ()` (`FUN_1405e29b0`; the client's handler redraws the
+//! window).
 
 use libretrv_codec::RawMessage;
 use libretrv_entity::{Body, BuildError, Delta, Obj, Val};
@@ -11,10 +11,10 @@ use libretrv_entity::{Body, BuildError, Delta, Obj, Val};
 use super::events::action_event;
 use crate::world::net_event::{CLIENT_REFRESH_PROGRESSION_UI, PROGRESSION_COMPONENT_ID};
 
-/// The own entity's progression systems (FACT, component 0x7E8, index 1012).
+/// The own entity's progression systems (component 0x7E8, index 1012).
 pub const PROGRESSION_COMPONENT: u64 = 0x7E8;
 
-/// A player's status in one system as 0x7E8 shows it (module docs).
+/// A player's status in one system as 0x7E8 shows it.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ProgressionShown {
     /// f0: the upgrades held, in the order taken.
@@ -59,10 +59,6 @@ fn systems_map(systems: &[(String, ProgressionShown)]) -> Val {
 }
 
 /// The own entity's 0x7E8 at its entry, with `systems`.
-///
-/// # Errors
-///
-/// [`BuildError`] when a field does not fit the client's class, a bug here.
 pub fn progression_body(systems: &[(String, ProgressionShown)]) -> Result<Body, BuildError> {
     let mut body = Body::new(PROGRESSION_COMPONENT)?;
     body.set(1, systems_map(systems))?;
@@ -70,10 +66,6 @@ pub fn progression_body(systems: &[(String, ProgressionShown)]) -> Result<Body, 
 }
 
 /// The own entity's 0x7E8 delta that shows `systems`: f1 whole.
-///
-/// # Errors
-///
-/// [`BuildError`] when a field does not fit the client's class, a bug here.
 pub fn progression_delta(systems: &[(String, ProgressionShown)]) -> Result<Delta, BuildError> {
     let mut delta = Delta::new(PROGRESSION_COMPONENT)?;
     delta.set(1, systems_map(systems))?;
@@ -81,7 +73,7 @@ pub fn progression_delta(systems: &[(String, ProgressionShown)]) -> Result<Delta
 }
 
 /// `ClientRefreshProgressionUI {0: own, 1: (), 4: 1012}`: the window redraws from 0x7E8 and shows
-/// its action button again (module docs).
+/// its action button again.
 #[must_use]
 pub fn refresh_progression(own: u64) -> RawMessage {
     action_event(

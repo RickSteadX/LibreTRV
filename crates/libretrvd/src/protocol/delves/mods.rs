@@ -1,7 +1,8 @@
-//! Delve modifiers on the wire (D5b): a deltalith's components, each its prefab's values
-//! (OBSERVED run 1 frame 7: 0x2E f0, f4 0.5, f6 (0, 1, 0, ~0); 0x60 empty; 0x4A f0 the
-//! blueprint, f1 0.166666, f2 1; 0xCE f0 the title key, f1 the content key, f2 0; 0x2C f0 the
-//! particle, f8 1.0). The trigger marker is an effect change (`EffectChange::Marked`).
+//! Delve modifiers on the wire: a deltalith's components, each its prefab's values. In run 1
+//! frame 7, 0x2E has f0, f4 0.5 and f6 (0, 1, 0, ~0), and 0x60 is empty. 0x4A has f0 the
+//! blueprint, f1 0.166666 and f2 1. 0xCE has f0 the title key, f1 the content key and f2 0.
+//! 0x2C has f0 the particle and f8 1.0. The trigger marker is an effect change
+//! (`EffectChange::Marked`).
 
 use libretrv_codec::RawMessage;
 use libretrv_entity::{Delta, Val, wires};

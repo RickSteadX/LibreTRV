@@ -1,6 +1,6 @@
-//! The Jurassic Jungle's own tests (design wg2 sections 6.3 and 9): the capture's rules and
-//! distributions its fixture keeps (tests/fixtures/biome_acceptance/dino.yaml), measured as
-//! survey-dino's dino_accept.py measures them, and the canopy's edges.
+//! The Jurassic Jungle's own tests: the capture's rules and
+//! distributions its fixture keeps (tests/fixtures/biome_acceptance/dino.yaml), measured as the
+//! capture study measured them, and the canopy's edges.
 
 use std::collections::{HashMap, VecDeque};
 
@@ -23,7 +23,6 @@ use crate::zones::Hex;
 /// stone, dirt, grass, hard dirt and stone, ore, sand, a lot's base.
 const GROUND: [u16; 10] = [15, 35, 3, 1, 2, 50, 51, 4, 20, 6];
 
-/// The canopy's kind.
 const CANOPY: u16 = 30;
 
 /// The four neighbours of a block column.
@@ -313,7 +312,7 @@ impl Extra for Jungle {
 
         // The floor.
         // The interior: 32 or more from another zone's outline, past the border ramps, whose
-        // heights follow the zones beside (survey 2.1's interior row).
+        // heights follow the zones beside.
         floor_measures(&mut m, "", &all().collect::<Vec<_>>(), base);
         let interior: Vec<&Col> = all().filter(|c| c.border >= 32.0).collect();
         floor_measures(&mut m, "interior_", &interior, base);
@@ -399,7 +398,7 @@ impl Extra for Jungle {
 
 #[test]
 fn the_jurassic_jungle_matches_the_capture() {
-    // Quick rows with every cargo test, all rows under TRV_BIOME_FULL=1 (design wg2 6.1).
+    // Quick rows with every cargo test, all rows under TRV_BIOME_FULL=1.
     harness::check("dino", &Jungle);
 }
 
@@ -420,8 +419,8 @@ fn dino_of(g: &AdventureGround, zone: usize) -> Dino {
 }
 
 #[test]
-fn the_swamp_and_the_forest_step_alike_five_blocks_apart() {
-    // Uber 4 holds both (OBSERVED, its zone list): the two paths' fields are one, over their bases.
+fn swamp_and_forest_step_alike() {
+    // Uber 4 holds both (its zone list): the two paths' fields are one, over their bases.
     let g = ground(7, 11);
     let zone = |path: &str| {
         (g.recipe().zones.iter())
@@ -451,8 +450,8 @@ fn map_column(g: &AdventureGround, origin: [i32; 2]) -> MapColumn {
 }
 
 #[test]
-fn the_canopy_stands_over_the_forest_floor_to_its_zone_line_and_off_dungeons() {
-    // Uber 4's Primal Preserve (survey 4.6): the canopy 31 to 40 over the floor of every forest
+fn canopy_covers_forest_floor() {
+    // Uber 4's Primal Preserve: the canopy 31 to 40 over the floor of every forest
     // column nothing clears, none in another zone's column, none over a dungeon's ground. The map
     // columns around its first lair and across its first zone line going east.
     let g = ground(7, 11).with_dungeons(made_up_kits());

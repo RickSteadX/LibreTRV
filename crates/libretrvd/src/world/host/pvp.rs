@@ -1,35 +1,4 @@
-//! The PvP matches an admin opens (data/minigames.yaml's `pvp:`; docs/flows.md, "PvP match").
-//!
-//! `trvctl pvp open <mode>` makes a match's world ([`WorldHost::serve_pvp`]): a world of type 14
-//! on its own thread, a PvP map of the dungeon archive stamped as a coin game's map is, with the
-//! coin game's game and scoreboard services and the mode's teams (`crate::travel::open_pvp`).
-//! While its lobby takes players the hub stands the mode's portal
-//! ([`WorldHost::follow_pvp_portal`]), whose use takes a player of the data's TRV mastery in
-//! (`crate::travel`'s `Destination::Pvp`); an admin's `world tp` and a puppet's world move do too.
-//!
-//! A match runs as a coin game does (OBSERVED there; its use here ours): the lobby takes players
-//! for `lobby_s` from the first, ends at once when full and waits on while fewer than
-//! `min_players` are in; then [1], "GET READY" [2] with the mode's header on the announcer
-//! (`SendInfo`), the players at their side's spawns with their team and the countdown [4],
-//! "BEGIN!" [5] with PvP on, a warning `warning_s` before the time is up, and the end [7] once a
-//! player (each for itself) or a team reaches the match's kills, the time is up or fewer than
-//! `min_players` are left: the victory, the scoreboard's end and PvP off. `exit_s` later the
-//! players go back to the hub; the world goes `linger_s` after its last player left.
-//!
-//! A kill counts for the player whose chain dealt the killing hit (a turret's its player's), a
-//! death for the dead; the rows carry them in f4 and f5 and the kills as the score, f10, the
-//! teams' scores their kills (INFERRED, the fields' order; a capture of a match confirms them). A
-//! knockout or a respawn takes the player to its side's spawn farthest from where it fell, and its
-//! team's players do not hurt it ([`libretrv_world::minigame::Side`]). The death effects go as in
-//! the captured coin game: `SetDyingVFX` off at the join and the lobby's end, on from the spawn,
-//! off at the end, and `ShowDeathUI` with them to the own player. The map's ride tags allow
-//! their kinds, every other kind is barred while in the match's world (0xA2 f6,
-//! [`libretrv_world::minigame::barred_rides`]); its class tag (48) is not played, as no map says
-//! which class it forces.
-//!
-//! A kill and a death count as they come while the match plays, a hit's health taken from
-//! another player too (`super::tally`'s pvp feeds). At the end, each player still in is placed
-//! ([`Placing`]) and paid at the next tick, when the store is at hand (`super::battle`).
+//! The PvP matches an admin opens (data/minigames.yaml's `pvp:`, "PvP match").
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, PoisonError};
@@ -53,13 +22,13 @@ use crate::protocol;
 use crate::protocol::minigames::{self as wire, Board, Row, State, Team};
 use crate::world::content::{PvpData, PvpMode};
 
-/// The label of a match's world, its name's stem (ours).
+/// The label of a match's world, its name's stem.
 const LABEL: &str = "pvp";
 
-/// The first team id of a player on a team of its own (ours).
+/// The first team id of a player on a team of its own.
 const LONE_TEAMS: i64 = 100;
 
-/// The scoreboard row's kills, deaths and score (INFERRED, module docs).
+/// The scoreboard row's kills, deaths and score.
 const KILLS_FIELD: u64 = 4;
 const DEATHS_FIELD: u64 = 5;
 const SCORE_FIELD: u64 = 10;
@@ -67,7 +36,6 @@ const SCORE_FIELD: u64 = 10;
 /// The match whose lobby the hub's portal leads to.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct OpenMatch {
-    /// Its world.
     pub(crate) world: WorldId,
     /// The hub's portal of its mode.
     pub(crate) portal: String,
@@ -76,11 +44,9 @@ pub(crate) struct OpenMatch {
 /// What an admin's `pvp.open` asks for, its defaults filled in.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct MatchSetup {
-    /// The mode's key.
     pub(crate) mode: String,
     /// The map, an archive file's stem.
     pub(crate) map: String,
-    /// The kills that win.
     pub(crate) kills: u32,
     /// The longest play, in seconds.
     pub(crate) play_s: f64,
@@ -101,7 +67,7 @@ pub(crate) enum PvpRefusal {
     Unserved(i32),
 }
 
-/// What comes next in a match's course, after its lobby (module docs).
+/// What comes next in a match's course, after its lobby.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Beat {
     Close,
@@ -214,7 +180,6 @@ pub(super) struct Match {
     arrivals: usize,
     /// When its play began.
     began: Option<Instant>,
-    /// The player of its first kill.
     first_kill: Option<SessionId>,
     /// Its players as its end placed them, until paid.
     placings: Vec<Placing>,
@@ -261,7 +226,7 @@ impl Match {
     }
 
     /// The team of the next player, whose PvP team mates are `mates`: a mate's team while it has
-    /// room (ours), else the team with fewest players, the lower id first; a team of its own in a
+    /// room, else the team with fewest players, the lower id first; a team of its own in a
     /// free-for-all.
     fn team_for_next(&self, mates: &[AccountId]) -> i64 {
         let taken = |team: i64| (self.players.values()).filter(|f| f.team == team).count();
@@ -309,7 +274,7 @@ impl Match {
         }
     }
 
-    /// Each player's place at the end `now` ([`Placing`]; ours): the winners first; in a
+    /// Each player's place at the end `now` ([`Placing`]): the winners first; in a
     /// free-for-all the most kills of the rest second, the earlier player first on a tie.
     fn placings(&self, now: Instant) -> Vec<Placing> {
         let (team, winner) = self.winner();
@@ -348,7 +313,7 @@ impl Match {
     }
 
     /// The winning team, and in a free-for-all its one player's entity: the most kills, the
-    /// earlier player or lower team first on a tie (ours).
+    /// earlier player or lower team first on a tie.
     fn winner(&self) -> (i64, Option<u64>) {
         if self.look.teams == 0 {
             let best = (self.players.values()).fold(None::<&Fighter>, |best, fighter| match best {
@@ -419,16 +384,11 @@ impl WorldHost {
         Duration::from_secs_f64(every)
     }
 
-    /// A world for one match of `setup`: its map read from the archive and stamped as a coin
-    /// game's ([`WorldHost::serve_minigame`]), the lobby at its free-for-all spawn tags (else the
-    /// team spawns, else on top of its centre), each team's side at its team's spawn tags (else
-    /// the free-for-all's), the rides its rule tags allow, loaded with the game and scoreboard
-    /// services and the mode's teams.
-    ///
-    /// # Errors
-    ///
-    /// [`WorldError::InvalidConfig`] for a mode or a map trvd lacks, or a map that does not read;
-    /// the registry's refusal to make the world.
+    /// A world for one match of `setup`. Its map is read from the archive and stamped as a coin
+    /// game's ([`WorldHost::serve_minigame`]). The lobby is at its free-for-all spawn tags (else
+    /// the team spawns, else on top of its centre). Each team's side is at its team's spawn tags
+    /// (else the free-for-all's). It has the rides its rule tags allow, and is loaded with the
+    /// game and scoreboard services and the mode's teams.
     pub(crate) fn serve_pvp(
         &mut self,
         store: &mut Store,
@@ -525,9 +485,7 @@ impl WorldHost {
     }
 
     /// A seat in the match of `world` for `account`'s player on its way in through the hub's
-    /// portal, held for `hold`, while its lobby has one; whether it was given. A promise not kept
-    /// is given back, and an account's new one takes the place of its old. `mates`, its PvP team
-    /// mates, pick its side ([`Match::team_for_next`]).
+    /// portal, held for `hold`, while its lobby has one; whether it was given.
     pub(crate) fn pvp_seat(
         &mut self,
         world: WorldId,
@@ -547,10 +505,11 @@ impl WorldHost {
         open
     }
 
-    /// `session`'s player is in a match's world (its client loaded it, or a puppet joined): its
-    /// team and row, the PvP stat ranges, the death effects off, the rides the map bars, at a
-    /// lobby spawn with the lobby's line; at its side's spawn with its team when the match has
-    /// begun. The first arrival starts the lobby; a full lobby ends now.
+    /// `session`'s player is in a match's world (its client loaded it, or a puppet joined). It
+    /// gets its team and row, the PvP stat ranges, the death effects off and the rides the map
+    /// bars. It stands at a lobby spawn with the lobby's line. When the match has begun, it
+    /// stands at its side's spawn with its team. The first arrival starts the lobby. A full
+    /// lobby ends now.
     pub(super) fn pvp_joined(&mut self, session: SessionId) {
         let world = self.registry.world_of(session);
         let Some(world) = world.filter(|world| self.matches.contains_key(world)) else {
@@ -707,9 +666,9 @@ impl WorldHost {
         }
     }
 
-    /// The player of `session` died, `killer` dealing the hit: in a match that plays, its death
-    /// and its killer's kill counted, the scoreboard told, and the match ended once the killer
-    /// (each for itself) or its team reaches the kills.
+    /// The player of `session` died, `killer` dealing the hit. In a match that plays, its death
+    /// and its killer's kill are counted and the scoreboard told. The match ends once the
+    /// killer (each for itself) or its team reaches the kills.
     pub(super) fn pvp_died(&mut self, session: SessionId, killer: EntityId) {
         let Some(world) = self.registry.world_of(session) else {
             return;
@@ -734,7 +693,7 @@ impl WorldHost {
             victim.key(),
             Row::default().with(DEATHS_FIELD, Val::Int(deaths.into())),
         );
-        // A fall's, a mob's or its own hit counts no kill (ours).
+        // A fall's, a mob's or its own hit counts no kill.
         let scorer =
             (game.players.iter_mut()).find(|(_, f)| f.entity == hitter && f.entity != dead);
         let mut won = false;
@@ -824,7 +783,7 @@ impl WorldHost {
         (self.matches.values()).any(|game| game.starts.is_some() && game.next != Beat::Done)
     }
 
-    /// The hub's portal and each match here, at `now` (module docs); the players of a match that
+    /// The hub's portal and each match here, at `now`; the players of a match that
     /// ended paid.
     pub(super) fn follow_matches(&mut self, store: &mut Store, now: Instant) {
         self.follow_pvp_portal(store);
@@ -870,7 +829,7 @@ impl WorldHost {
     }
 
     /// The match the placed object shown as `subject` in `session`'s player's hub leads to: the
-    /// open match's portal, for a player of the data's TRV mastery (FACT: the portals' 0x1DE
+    /// open match's portal, for a player of the data's TRV mastery (the portals' 0x1DE
     /// asks for `MetaLevel` 10).
     pub(super) fn pvp_portal_use(&self, session: SessionId, subject: i64) -> Option<WorldId> {
         let data = self.pvp_data()?;
@@ -903,7 +862,7 @@ impl WorldHost {
         let Some(mut starts) = game.starts else {
             return;
         };
-        // The lobby waits on for its players (ours).
+        // The lobby waits on for its players.
         if game.state == State::Lobby && now >= starts && game.players.len() < data.min_players {
             starts = now + Duration::from_secs_f64(data.waiting_every_s);
             game.starts = Some(starts);
@@ -944,7 +903,7 @@ impl WorldHost {
         }
     }
 
-    /// The beat `beat` of the match of `world`, due at `due` (module docs).
+    /// The beat `beat` of the match of `world`, due at `due`.
     fn match_beat(
         &mut self,
         world: WorldId,
@@ -1075,7 +1034,7 @@ impl WorldHost {
         game.state = State::Over;
         game.next = Beat::Home;
         game.home = Some(now + Duration::from_secs_f64(exit_s));
-        // Only a match that played pays (ours: a lobby or countdown left is no match).
+        // Only a match that played pays (a lobby or countdown left is no match).
         if played {
             game.placings = game.placings(now);
         }

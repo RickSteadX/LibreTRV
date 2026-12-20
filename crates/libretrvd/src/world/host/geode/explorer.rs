@@ -1,5 +1,5 @@
-//! The explorer on the wire (G2a; `libretrv_world::geode::explorer` keeps its state): `SetMode`
-//! in a cave, the own entity's explorer parts ([`dress`] and [`dress_items`], for
+//! The explorer on the wire (`libretrv_world::geode::explorer` keeps its state): `SetMode`
+//! in a cave, the player's own entity's explorer parts ([`dress`] and [`dress_items`], for
 //! `content/built.rs`), what it goes without ([`WorldHost::stripped`]) and the frames of its
 //! events ([`frames`]).
 
@@ -19,20 +19,20 @@ use crate::world::actions::{Answer, Context};
 use crate::world::host::{Delivery, Via, WorldHost};
 use crate::world::net_event::Param;
 
-/// The character motion, whose f2 2 turns the fall check off (FACT exe.md §2.2).
+/// The character motion, whose f2 2 turns the fall check off.
 const MOTION: u64 = 0x22;
 /// The part attachments, f1 a map ([`OwnUpdate::detached`]).
 const ATTACHMENTS: u64 = 0x50;
 /// The suit's module slots (index 430).
 const LOADOUT: u64 = 0x35C;
-/// The G.A.S. battery's tiers (G2b's).
+/// The G.A.S. battery's tiers (`super::drain`'s).
 const TIERS: u64 = 0x37C;
 /// The mode SetMode keeps in a cave (explorer.yaml `setmode.mode`).
 const DISCOVERY_MODE: i64 = 3;
 
 /// `SetMode (int mode)` in a cave: 3 goes to the player's inbox, whose world answers it
 /// (`libretrv_world::geode::explorer::tick`); any other is refused, nothing told, for mode 3 cannot
-/// be left there (FACT exe.md §2.1).
+/// be left there.
 pub(in crate::world) fn set_mode(context: &Context<'_>, params: &[Param]) -> Route<Answer> {
     let _ = context;
     let asked = params.first().and_then(Param::as_i64);
@@ -67,14 +67,10 @@ impl WorldHost {
     }
 }
 
-/// `body`, the own entity's container, with an explorer's items as its entry shows them over their
-/// prefabs: in 0x374 the bound modules' 0x82 and 0x382 (G8a, `super::loadout::module_changes`), in
-/// 0x3AA the companion's 0x378 f1 its follower (G8b, `super::companion::named`); OBSERVED entry.md
-/// §7.2 and companions-eggs §2. Any other container is left as it is.
-///
-/// # Errors
-///
-/// [`BuildError`] when a body does not fit the client's class, a bug here.
+/// `body`, the player's own entity's container, with an explorer's items as its entry shows them
+/// over their prefabs. In 0x374, the bound modules' 0x82 and 0x382
+/// (`super::loadout::module_changes`). In 0x3AA, the companion's 0x378 f1 its follower
+/// (`super::companion::named`). Seen in the entries of the captures.
 pub(in crate::world) fn dress_items(parts: &OwnParts, body: &mut Body) -> Result<(), BuildError> {
     let wire = body.wire();
     let mut more: BTreeMap<usize, Vec<(u64, Vec<u8>)>> = BTreeMap::new();
@@ -129,10 +125,6 @@ pub(in crate::world) fn dress_items(parts: &OwnParts, body: &mut Body) -> Result
 /// The body of component `wire` of an explorer's own entity with `parts` on it, its health
 /// `health`, taking the class's body of `by_class` it dresses; `None` for a component it leaves to
 /// the builder.
-///
-/// # Errors
-///
-/// [`BuildError`] when a body does not fit the client's class, a bug here.
 pub(in crate::world) fn dress(
     parts: &OwnParts,
     wire: u64,
@@ -193,14 +185,15 @@ pub(in crate::world) fn dress(
     Ok(Some(body))
 }
 
-/// The frames of `event`: the net events to every player present, an own update to its player.
+/// The frames of `event`: the net events to every player present, an update of the player's own
+/// entity to its player.
 pub(in crate::world::host) fn frames(event: &ExplorerEvent) -> Vec<(Vec<RawMessage>, Via)> {
     let messages = match event {
         ExplorerEvent::Health { player, health } => {
             vec![protocol::set_health_local(player.0, *health)]
         }
         // DamageReceived (0, 0, the player or 0 for the drain's, kind), the drain's
-        // SetHitInvincibility, CancelFishing (OBSERVED gap-1-3 §2, §5).
+        // SetHitInvincibility, CancelFishing.
         ExplorerEvent::Hit {
             player,
             kind,

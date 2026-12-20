@@ -1,38 +1,4 @@
-//! The server's slash commands. The client runs most `/` lines itself; a line whose command it has
-//! none of its own for goes to the world server as `SLASH_COMMAND {0: the name, lowercased, 1: the
-//! rest of the line, trimmed}`, on the world connection (FACT, its wildcard command
-//! `FUN_14043f280`). The chat's autocomplete asks once for the server's names with
-//! `SLASH_COMMAND_LIST_REQUEST {0: 0}` and adds those of `SLASH_COMMAND_LIST {0: names}` to its own
-//! (FACT, `FUN_1403077f0`, `FUN_1403076f0`). Both arrive on the world connection
-//! (crate::world::game); no capture holds either.
-//!
-//! [`COMMANDS`] is the table: a row's names (the first is listed, the others are aliases) and its
-//! handler. A module joins by adding one row whose handler takes the [`Ask`] and returns a boxed
-//! future of the [`Answer`]; the list and `/apropos` take it up. Unknown names get [`UNKNOWN`].
-//!
-//! | Command | What trvd does | Source |
-//! |---|---|---|
-//! | `/say <text>`, `/s` | relays the text on the say channel of the player's world, as a chat line there ([`crate::chat::spread`]) | WIKI: to players within 40 blocks |
-//! | `/reply <text>`, `/r` | whispers the text to the last player who whispered to this one ([`crate::chat::reply`]) | WIKI |
-//! | `/joinworld <id or club>`, `/gotoworld` | a world change to the world of that id as `/getworldid` gives it, where a player may go: the hub, a tier's world (its rank gate), the tower lobby, the Sky Realm, the geode hub, a club's world the club admits (`crate::clubs::admits`: a visitor too, unless blocked, `$WorldAccessDenied_Blocked`, or the world is full, `$WorldFullError`); else to the world of the club of that name, then of that world text ID (`SetWorldTextId`), its case ignored; `$WorldNotFound` for any other, `$WorldAccessDenied` for a run, a coin game, a tutorial, a cornerstone world or a delve ([`crate::travel`]) | WIKI (patches 08/26/14 and 05/05/15: `/joinworld [clubname]`); the refusals FACT |
-//! | `/clubworld <club>` | as `/joinworld` of a club's name; with none, `$PlayerCommand_Clubworld_HowTo` | the install's key, unused by the exe; ours that it is `/joinworld`'s |
-//! | `/respawn` | a dead player respawns; a living one goes to its world's spawn; in a run or a coin game `$Respawn_NotAllowed` | WIKI "forces your character to respawn"; the key is the install's, unused by the exe |
-//! | `/kick <name>` | in a Shadow Tower run, by the player who opened it: the player of that name there leaves the run for the lobby and is no longer one of its members (it enters again only while the run has room); `$SlashCommand_Kick_KickedPlayer` to the opener, `_KickedFromWorld` to the player; in a club's world, by a member whose rank holds Kick, of a player of a lower rank: the player goes to the hub (ours, `/club kick`'s rule), the same lines, else `_Error_NotOfficer` for a rank without Kick or a visitor, `_Error_InsufficientRank` for a member not below; elsewhere `_Error_Generic`, and `_Error_PlayerNotFound`, `_Error_Self`, `_Error_GM` | WIKI; the keys are the install's, unused by the exe |
-//! | `/region` | answers the line `libretrv` | WIKI shows live-us or live-eu; the answer is ours |
-//! | `apropos_server <part>` | one line `- <name>` per listed name holding `part` | FACT, `/apropos` sends it after its own matches, which it prints so |
-//! | `wadd <prefab> [count]` | for an account of `admin.chat_accounts`, `!give`'s grant; refused for any other | FACT, `/sadd`, `/waddpath` and `/geodeloot` send it |
-//! | `/buycoins` | refused: real money | the install's `$BuyCoinsUsage` |
-//! | `clear<tab>inventorynoconfirm` (tab `adventure`, `build`, `currency`, `geode`, `discovery` or `all`) | for an account of `admin.chat_accounts`, every stack of that inventory tab (all five with `all`) taken for good, audited `inventory.clear`; refused for any other | FACT: the client's `/clear<tab>inventory` (privilege over 999, `trvctl account privilege <account> developer`) asks `$ClearInventoryConfirm`, then runs the line `clear{0}inventorynoconfirm` (`FUN_140468000`); INFERRED that it comes as `SLASH_COMMAND`, no command of that name being registered |
-//! | `/redeem <code>` | a live redeem code (`trvctl redeem create`) the account has not redeemed puts its claim in the player's Claims window ([`crate::world::host::WorldHost::redeem_code`]); one try in data/rewards.yaml's `codes.redeem_every_ms`; the answers are ours | ours: the 475 client has no redeem path (FACT, no redeem string in the exe); WIKI the official codes were redeemed on the publisher's site and landed as claims |
-//! | `delve <depth> [public]` | for an account of `admin.chat_accounts`, a delve of that depth, private or public, made now with no stepper and the player taken in ([`crate::delves`]); refused for any other, counted as `delves::Refusal::Admin` | ours (plan D0a): the official server had no such command |
-//! | `/chaosfactor` | `$ChaosFactorFormat` with the player's Chaos Factor, the rewards earned today and those left (`crate::world::host`'s `chaos_factor`) | FACT, `$Stat_ChaosFactor_Description` names it; the exe has no command of that name |
-//! | `/delve rating <private\|public> <path> <boss> [class]` | for an account of `admin.chat_accounts`, sets its own delve rating pair, the private one or the public one of the class (wire number; the active class without one), in its delve record (`libretrv_world::delves::store`), and answers the pair's score and depth; refused for any other | ours (the delve plan's seed of the owner's captured ratings) |
-//! | `/cave <a\|b\|c>` | for an account of `admin.chat_accounts`, a world change into cave a, b or c as its portal makes it (the newest open world of the cave with room, else one made now; `crate::world::host::geode::travel`); refused for any other | ours (plan G1) |
-//!
-//! Answers go on the world connection as system lines ([`protocol::world_line`]), which the
-//! client shows in its language when they are keys (INFERRED, as the quest notice; no capture
-//! holds an answer); chat lines and whispers go on the AS as every chat line does. A line's text
-//! is never logged.
+//! The server's slash commands.
 
 use std::future::Future;
 use std::pin::Pin;
@@ -79,7 +45,6 @@ pub(crate) struct Row {
     pub(crate) run: Handler,
 }
 
-/// The server's commands (module docs).
 pub(crate) const COMMANDS: &[Row] = &[
     Row {
         names: &["say", "s"],
@@ -192,16 +157,16 @@ const CLEAR_ALL: [ContainerKind; 5] = [
     ContainerKind::Discovery,
 ];
 
-/// The answer to a name no row holds (ours).
+/// The answer to a name no row holds.
 pub(crate) const UNKNOWN: &str = "Unknown command.";
 
-/// `/region`'s answer (ours).
+/// `/region`'s answer.
 pub(crate) const REGION: &str = "libretrv";
 
-/// `/buycoins`'s answer (ours): trvd takes no real money.
+/// `/buycoins`'s answer: trvd takes no real money.
 pub(crate) const NO_COINS: &str = "Coins cannot be bought on this server.";
 
-/// `wadd`'s answer to an account outside `admin.chat_accounts` (ours).
+/// `wadd`'s answer to an account outside `admin.chat_accounts`.
 pub(crate) const ADMINS_ONLY: &str = "Only an admin may do that.";
 
 /// The key `/respawn` is refused with, "Respawning is not allowed in this location." (the
@@ -241,7 +206,7 @@ pub(crate) enum SlashRefusal {
 }
 
 /// `SLASH_COMMAND_LIST {0: the listed names}`, the answer to `SLASH_COMMAND_LIST_REQUEST`. The
-/// official list was never captured: these are trvd's (ours), each name the wiki's.
+/// official list was never captured: these are trvd's, each name the wiki's.
 #[must_use]
 pub(crate) fn list() -> RawMessage {
     let names = COMMANDS
@@ -255,7 +220,7 @@ pub(crate) fn list() -> RawMessage {
     .to_raw()
 }
 
-/// Runs `command`, typed by `session`'s player in `world` (module docs), and returns its answer.
+/// Runs `command`, typed by `session`'s player in `world`, and returns its answer.
 pub(crate) async fn run(
     shared: &Arc<Shared>,
     session: &Arc<Session>,
@@ -393,7 +358,7 @@ pub(crate) fn club_named(
         .map(|club| club.id)
 }
 
-/// Where `/joinworld` of the world with wire id `id` goes (module docs), or the refusal's code.
+/// Where `/joinworld` of the world with wire id `id` goes, or the refusal's code.
 fn destination(shared: &Shared, id: i64) -> Result<Destination, i32> {
     if let Some(club) = travel::club_of_wire_world(shared, id) {
         return Ok(Destination::Club(club));
@@ -539,9 +504,9 @@ async fn kick(ask: &Ask<'_>) -> Answer {
     )]
 }
 
-/// Whether `kicker` may kick `target` out of `club`'s world, the club's kick rule (ours, as
-/// `/club kick`'s: the kicker's rank holds Kick and the target's, a member's, is lower; a
-/// visitor's always is, WIKI): the world's shown name when it may, else the refusal's key,
+/// Whether `kicker` may kick `target` out of `club`'s world, the club's kick rule. As
+/// `/club kick`'s: the kicker's rank holds Kick and the target's, a member's, is lower. A
+/// visitor's always is (wiki). The world's shown name when it may, else the refusal's key:
 /// [`KICK_NOT_OFFICER`] for a kicker without Kick, [`KICK_RANK`] for a target not below.
 fn club_kick_allowed(
     book: &libretrv_world::clubs::Book,
@@ -583,14 +548,14 @@ async fn wadd(ask: &Ask<'_>) -> Answer {
     line(&answer)
 }
 
-/// `delve`'s answer to a line it cannot read (ours).
+/// `delve`'s answer to a line it cannot read.
 pub(crate) const DELVE_USAGE: &str = "Usage: /delve <depth> [public]";
 
-/// `delve`'s answer when the delve could not be made (ours).
+/// `delve`'s answer when the delve could not be made.
 pub(crate) const DELVE_NOT_MADE: &str = "The delve could not be made.";
 
-/// An admin's `delve <depth> [public]` (module docs): the desk launches it and takes the player in.
-/// `delve rating …` goes to [`delve_rating`].
+/// An admin's `delve <depth> [public]`: the desk launches it and takes the player in.
+/// `delve rating ...` goes to [`delve_rating`].
 async fn delve(ask: &Ask<'_>) -> Answer {
     use libretrv_world::DelveKind;
     use libretrv_world::delves::{DelveOrder, Refusal};
@@ -640,10 +605,10 @@ async fn delve(ask: &Ask<'_>) -> Answer {
     }
 }
 
-/// `cave`'s answer to a line it cannot read (ours).
+/// `cave`'s answer to a line it cannot read.
 pub(crate) const CAVE_USAGE: &str = "Usage: /cave <a|b|c>";
 
-/// An admin's `cave <a|b|c>` (module docs): the world change a cave portal makes, from anywhere.
+/// An admin's `cave <a|b|c>`: the world change a cave portal makes, from anywhere.
 async fn cave(ask: &Ask<'_>) -> Answer {
     let account = ask.session.account.id;
     if !ask.shared.chat_accounts.contains(account) {
@@ -668,7 +633,7 @@ async fn cave(ask: &Ask<'_>) -> Answer {
     }
 }
 
-/// A GM's `clear<tab>inventorynoconfirm` (module docs): a chat admin's alone (ours, as `wadd`).
+/// A GM's `clear<tab>inventorynoconfirm`: a chat admin's alone (as `wadd`).
 async fn clear_inventory(ask: &Ask<'_>, kinds: &'static [ContainerKind]) -> Answer {
     let account = ask.session.account.id;
     if !ask.shared.chat_accounts.contains(account) {
@@ -685,10 +650,10 @@ async fn clear_inventory(ask: &Ask<'_>, kinds: &'static [ContainerKind]) -> Answ
     }
 }
 
-/// `/redeem`'s answer without a code (ours).
+/// `/redeem`'s answer without a code.
 const REDEEM_HOW_TO: &str = "Format: /redeem CODE";
 
-/// `/redeem <code>` (module docs): the code is never logged.
+/// `/redeem <code>`: the code is never logged.
 async fn redeem(ask: &Ask<'_>) -> Answer {
     if ask.args.is_empty() {
         return line(REDEEM_HOW_TO);
@@ -718,10 +683,10 @@ async fn buy_coins(ask: &Ask<'_>) -> Answer {
     refused(ask.shared, SlashRefusal::RealMoney, NO_COINS)
 }
 
-/// `/delve`'s answer to a line it does not take (ours).
+/// `/delve`'s answer to a line it does not take.
 const DELVE_HOW_TO: &str = "Format: /delve rating <private|public> <path> <boss> [class]";
 
-/// `/delve rating` (module docs): a chat admin's own delve rating pair, as the store keeps it.
+/// `/delve rating`: a chat admin's own delve rating pair, as the store keeps it.
 async fn delve_rating(ask: &Ask<'_>) -> Answer {
     let account = ask.session.account.id;
     if !ask.shared.chat_accounts.contains(account) {
@@ -817,7 +782,7 @@ mod tests {
     /// A club world's `/kick`: a rank holding Kick, of a lower member or a visitor; never by a
     /// rank without it, of a higher rank, or by a visitor.
     #[test]
-    fn a_club_world_kick_follows_the_club_kick_rule() {
+    fn club_world_kick_follows_rule() {
         use libretrv_store::{Actor, ClubChange, MemberRow, NewClub, Store};
         use libretrv_world::clubs::Book;
 

@@ -1,33 +1,5 @@
 //! The server's own changes of a player's items: an admin's grants and removals, and what an
 //! account holds.
-//!
-//! Each goes through the inventory's rules ([`crate::inventory`]) wherever the account's items are.
-//! For a player in a world, its live inventory changes: the player is told every slot that changed
-//! and the other players of its world the slots of the containers they are shown
-//! ([`WorldEvent::InventoryChanged`]), its stats follow a change of its class's gear
-//! ([`crate::stats`]), and the change is written at the next flush. For an account in no world, its
-//! stored items are loaded as a join loads them, a new account's starter items placed first
-//! ([`crate::PlayerSeed::starter_items`]), and the change is written at once, or at the next flush
-//! when that fails. Who asked, and the audit row, are the caller's. Items that decay go the same
-//! way ([`Registry::decay`]).
-//!
-//! A change that its caller stores at once beside something else (a purchase's credits, a used
-//! pouch's claim, a progression status, an NPC purchase count, a used item's unlocks, a Club
-//! Card's club) gets the account's whole unsaved slots with its own over them, to write in that
-//! commit ([`Saved::AtCommit`]): else an unflushed move of a spent item would leave it in its old
-//! stored slot after a crash, the price paid.
-//!
-//! [`Registry::commit_held`] is the one commit for every move that crosses owners: a trade's swap,
-//! and the Marketplace's listings, buys, cancels and claims. Play's own moves reach the store
-//! lazily, at the flush (which writes each world's players and chests in one transaction,
-//! [`Registry::write_world_items`]), so a commit of only the changed rows would duplicate an item
-//! after a crash in two ways: a move noted but not flushed, then a trade of the moved item, leaves
-//! it in its old slot in the store and with the partner too; and an item taken from a community
-//! chest, unflushed, then traded away, stays in the chest's stored slot and with the partner (or,
-//! the other way round, an item put into a chest stays in its giver's stored bag). So
-//! `commit_held` writes the world's whole unsaved item state, every member's unsaved rows and every
-//! unsaved chest slot of its chests, with the change over them, in the one transaction its
-//! caller's store call opens ([`libretrv_store::Held`]); memory changes only after that commits.
 
 use std::sync::Arc;
 use std::time::Instant;
@@ -66,7 +38,7 @@ pub type Given<'a> = (
     Option<usize>,
 );
 
-/// When a change of an account's items reaches the store (module docs).
+/// When a change of an account's items reaches the store.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Saved {
     /// In its commit, which writes the rows it is given: the account's whole unsaved slots with
@@ -166,13 +138,7 @@ pub(crate) fn put_empty(
 impl Registry {
     /// Gives `stacks` to `account`'s player, each stack all of it or nothing and the whole grant
     /// all or nothing ([`Inventory::add`]: into the container its category names, onto a stack
-    /// of the same item first). A fish given without catch data comes as a fresh one
-    /// ([`crate::fishing::given`]). `starter` is what a new account holds (module docs).
-    ///
-    /// # Errors
-    ///
-    /// [`GrantError::Refused`] with the first stack's reason (an unknown prefab, no room), and
-    /// [`GrantError::World`] when the store fails; nothing changes then.
+    /// of the same item first).
     pub fn grant_items(
         &mut self,
         store: &mut Store,
@@ -197,17 +163,11 @@ impl Registry {
     }
 
     /// Gives `stacks` as [`Registry::grant_items`] does once `commit` has stored the rows it is
-    /// given, the account's whole unsaved slots with the change's over them (module docs), first
-    /// taking one of the item `spent` names (a Credit Pouch's use) and putting each of `placed` in
-    /// its slot when that is empty (the starter weapon of a class a product grants, as
-    /// [`Registry::grant_class`] puts it; a filled slot keeps what it holds); returns `commit`'s
-    /// result beside the change.
-    ///
-    /// # Errors
-    ///
-    /// As [`Registry::grant_items`], [`InventoryRefusal::NoItem`] when the account holds no item
-    /// `spent` where a use may take it ([`Inventory::usable`]), and `commit`'s error; nothing
-    /// changes then.
+    /// given. Those are the account's whole unsaved slots with the change's over them. First it
+    /// takes one of the item `spent` names (a Credit Pouch's use). It puts each of `placed` in its
+    /// slot when that is empty. That is the starter weapon of a class a product grants, as
+    /// [`Registry::grant_class`] puts it, and a filled slot keeps what it holds. Returns
+    /// `commit`'s result beside the change.
     pub fn grant_items_with<T>(
         &mut self,
         store: &mut Store,
@@ -253,11 +213,7 @@ impl Registry {
     }
 
     /// Takes `count` of the item in slot `at` of `kind` from `account`'s player for good
-    /// ([`Inventory::take`]). `starter` is what a new account holds (module docs).
-    ///
-    /// # Errors
-    ///
-    /// As [`Registry::grant_items`]: no such container, no item there, a count above its stack.
+    /// ([`Inventory::take`]). `starter` is what a new account holds.
     pub fn take_items(
         &mut self,
         store: &mut Store,
@@ -275,12 +231,8 @@ impl Registry {
     }
 
     /// [`Registry::take_items`] once `commit` has stored what the take pays for and the rows it
-    /// is given, the account's whole unsaved slots with the take's over them (module docs): a used
+    /// is given, the account's whole unsaved slots with the take's over them: a used
     /// item's unlocks, a Club Card's club. Returns `commit`'s result beside the change.
-    ///
-    /// # Errors
-    ///
-    /// As [`Registry::take_items`], and `commit`'s error; nothing changes then.
     pub fn take_items_with<T>(
         &mut self,
         store: &mut Store,
@@ -295,11 +247,7 @@ impl Registry {
 
     /// Takes `count` of the prefab `prefab` from `account`'s player as a craft takes an
     /// ingredient ([`Inventory::take_prefab`]): a fee of the game's, such as the Shadow Tower's
-    /// flux. `starter` is what a new account holds (module docs).
-    ///
-    /// # Errors
-    ///
-    /// As [`Registry::grant_items`]: fewer held.
+    /// flux. `starter` is what a new account holds.
     pub fn take_prefab(
         &mut self,
         store: &mut Store,
@@ -318,14 +266,9 @@ impl Registry {
 
     /// Takes `take` from `account`'s player as a craft takes its ingredients
     /// ([`Inventory::take_prefab`]), then gives it `give` ([`Inventory::add`]), all of it or
-    /// nothing, once `commit` has stored what goes with it and the rows it is given, the account's
-    /// whole unsaved slots with the change's over them (module docs): a progression request's cost
-    /// and refund ([`crate::progression`]), an NPC purchase. `starter` is what a new account holds.
-    ///
-    /// # Errors
-    ///
-    /// As [`Registry::grant_items`]: fewer held, no room; and `commit`'s error. Nothing changes
-    /// then.
+    /// nothing. This happens once `commit` has stored what goes with it and the rows it is given.
+    /// Those are the account's whole unsaved slots with the change's over them. It serves a
+    /// progression request's cost and refund ([`crate::progression`]), and an NPC purchase.
     pub fn exchange_items<T>(
         &mut self,
         store: &mut Store,
@@ -352,19 +295,10 @@ impl Registry {
     }
 
     /// Applies `change` to the live inventories of `sessions` (players in one world), one update
-    /// per session in their order, then calls `commit` with the world's held state: every member's
-    /// unsaved rows (but an unchanged member's the store refused at the last flush) and every
-    /// unsaved chest slot of the world, with the updates' rows over the changed sessions' (module
-    /// docs). Only when `commit` succeeds are the changed inventories assigned, the written
-    /// accounts' unsaved slots (their quick slots stay noted) and the written chest slots cleared,
-    /// and each changed player told ([`Registry::grant_items`]). Nothing between the commit and the
-    /// assignment may panic.
-    ///
-    /// # Errors
-    ///
-    /// [`WorldError::UnknownSession`] for a session in no world, or in another world than the
-    /// first's, or named twice; [`WorldError::InvalidContent`] when `change` gives another count
-    /// of updates; `change`'s and `commit`'s errors. Nothing changes then.
+    /// per session in their order. Then it calls `commit` with the world's held state. That is
+    /// every member's unsaved rows (but an unchanged member's the store refused at the last flush)
+    /// and every unsaved chest slot of the world. The updates' rows go over the changed sessions'
+    /// (module docs).
     pub fn commit_held<T>(
         &mut self,
         store: &mut Store,
@@ -447,10 +381,7 @@ impl Registry {
 
     /// The flush's write of `world`'s items: its players' unsaved slots and its chests' in one
     /// transaction, as [`Registry::commit_held`] writes them, so that a move between a player and
-    /// a chest is stored whole or not at all. Returns how many player slots it wrote and the
-    /// error, if it failed. Then, as before one transaction: each player's slots alone (a refusal
-    /// noted, so that the next flush leaves that player out of its world's transaction), and its
-    /// chests only when every one of those was stored; else they wait for the next flush.
+    /// a chest is stored whole or not at all.
     pub(crate) fn write_world_items(
         &mut self,
         store: &mut Store,
@@ -500,9 +431,7 @@ impl Registry {
     }
 
     /// The rows [`Registry::commit_held`] writes: each of `members`' unsaved slots, with each
-    /// `changed` account's update over its own. An unchanged member whose slots the store refused
-    /// at the last flush is left to the flush, logged, so that one bad row does not fail every
-    /// move between owners of its world.
+    /// `changed` account's update over its own.
     fn held_rows(
         &self,
         members: &[AccountId],
@@ -554,10 +483,6 @@ impl Registry {
     /// What `account`'s player holds: its live inventory in a world, else its stored items as a
     /// join would load them, a new account's starter items included (written then, as a join
     /// writes them). `starter` is what a new account holds.
-    ///
-    /// # Errors
-    ///
-    /// [`WorldError`] when the store fails.
     pub fn held_items(
         &mut self,
         store: &mut Store,
@@ -572,7 +497,7 @@ impl Registry {
         Ok(inventory)
     }
 
-    /// Applies `change` to `account`'s items, live or stored (module docs), once `commit` took
+    /// Applies `change` to `account`'s items, live or stored, once `commit` took
     /// it, the change `saved` as it says; nothing changes when either refuses.
     fn change_items<T>(
         &mut self,
@@ -660,8 +585,8 @@ impl Registry {
     }
 
     /// Takes from each player in a world what decayed by `now` ([`Inventory::decay`], the tick's
-    /// sweep), once a second of the wall clock, the rules' least unit: it is told the slots as of
-    /// a grant, and the change is written at the next flush.
+    /// sweep). This runs once a second of the wall clock, the rules' least unit. The player is
+    /// told the slots as of a grant, and the change is written at the next flush.
     pub fn decay(&mut self, now: Instant) -> Vec<Outgoing> {
         let wall = self.wall_ms(now);
         let second = wall.div_euclid(1000);

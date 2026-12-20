@@ -100,7 +100,7 @@ fn items() -> ItemCatalog {
 }
 
 /// A harness whose content has [`items`] and the community chest's prefab, 16 slots as the
-/// install's (FACT, its FlatInventory).
+/// install's (its FlatInventory).
 fn harness() -> Harness {
     let chest = libretrv_content::tables::Prefab {
         path: libretrv_world::chests::COMMUNITY_CHESTS[0].to_owned(),
@@ -127,7 +127,7 @@ fn hub(registry: &Registry) -> WorldId {
 }
 
 #[test]
-fn loot_goes_into_its_owners_inventory_and_others_see_the_bag() {
+fn loot_goes_to_owner_inventory() {
     let mut t = harness();
     let (alice, bob) = (t.account("Alice"), t.account("Bob"));
     let alice_entity = joined_entity(&t.join(1, alice), 1);
@@ -198,7 +198,7 @@ fn loot_goes_into_its_owners_inventory_and_others_see_the_bag() {
 }
 
 #[test]
-fn loot_falls_as_cubes_that_fly_to_their_owner_go_and_are_noticed() {
+fn loot_cubes_fly_to_owner() {
     let mut t = harness();
     let (alice, bob) = (t.account("Alice"), t.account("Bob"));
     let alice_entity = joined_entity(&t.join(1, alice), 1);
@@ -298,7 +298,7 @@ fn loot_falls_as_cubes_that_fly_to_their_owner_go_and_are_noticed() {
 }
 
 #[test]
-fn loot_without_room_waits_as_a_cube_until_there_is_room() {
+fn loot_waits_for_room() {
     let mut t = harness();
     let alice = t.account("Alice");
     let full = Inventory::empty().with(libretrv_world::inventory::Container::new(
@@ -346,7 +346,7 @@ fn loot_without_room_waits_as_a_cube_until_there_is_room() {
 }
 
 #[test]
-fn a_cube_looted_with_a_full_bag_still_goes_at_the_end_of_its_lifetime() {
+fn full_bag_cube_expires() {
     let mut t = harness();
     let alice = t.account("Alice");
     let full = Inventory::empty().with(libretrv_world::inventory::Container::new(
@@ -401,7 +401,7 @@ fn standing(t: &Harness, session: u64) -> Position {
 }
 
 #[test]
-fn gear_waits_for_its_owners_loot_within_reach_and_then_flies_to_it() {
+fn gear_waits_for_owner_reach() {
     let mut t = harness();
     let (alice, bob) = (t.account("Alice"), t.account("Bob"));
     let alice_entity = joined_entity(&t.join(1, alice), 1);
@@ -517,7 +517,7 @@ fn gear_waits_for_its_owners_loot_within_reach_and_then_flies_to_it() {
 /// A drop's stacks are play (`Act::Gained`), now or when its waiting cubes are looted; an admin's
 /// grant of the same, through `grant_loot`, is not.
 #[test]
-fn a_drop_counts_as_play_and_an_admins_grant_does_not() {
+fn drop_counts_as_play() {
     let mut t = harness();
     let alice = t.account("Alice");
     t.join(1, alice);
@@ -561,7 +561,7 @@ fn a_drop_counts_as_play_and_an_admins_grant_does_not() {
 }
 
 #[test]
-fn loot_all_takes_gear_from_the_loot_all_rarity_up_and_waiting_cubes_go_in_time() {
+fn loot_all_respects_rarity() {
     let mut t = harness();
     let (alice, bob) = (t.account("Alice"), t.account("Bob"));
     t.join(1, alice);
@@ -638,7 +638,7 @@ fn loot_all_takes_gear_from_the_loot_all_rarity_up_and_waiting_cubes_go_in_time(
 }
 
 #[test]
-fn loot_needs_its_owner_in_its_world() {
+fn loot_needs_owner_in_world() {
     let mut t = harness();
     let alice = t.account("Alice");
     t.join(1, alice);
@@ -665,7 +665,7 @@ fn loot_needs_its_owner_in_its_world() {
 /// The power rank is the base's and the class level's, 15 at level 1, with no class records,
 /// item or bonus in this content.
 #[test]
-fn the_power_rank_is_the_base_and_the_class_level_s() {
+fn power_rank_sums_base_class() {
     let mut t = harness();
     let (alice, bob) = (t.account("Alice"), t.account("Bob"));
     t.registry
@@ -686,7 +686,7 @@ fn the_power_rank_is_the_base_and_the_class_level_s() {
 }
 
 #[test]
-fn the_inventory_and_power_rank_go_with_the_player_to_another_world() {
+fn inventory_follows_player_across_worlds() {
     let mut t = harness();
     let alice = t.account("Alice");
     t.registry
@@ -724,7 +724,7 @@ fn the_inventory_and_power_rank_go_with_the_player_to_another_world() {
 /// With the install's item catalog, an item of each category goes to its container, and the
 /// knight's starter weapon to the bag.
 #[test]
-fn the_installs_items_go_where_their_category_says() {
+fn items_sort_by_category() {
     let Some(root) = crate::common::install_root() else {
         return;
     };
@@ -782,7 +782,7 @@ fn reopen(path: &std::path::Path) -> Harness {
 }
 
 #[test]
-fn held_items_are_stored_and_come_back_after_a_restart() {
+fn held_items_survive_restart() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("trvd.db");
     let alice;
@@ -838,7 +838,7 @@ fn held_items_are_stored_and_come_back_after_a_restart() {
 }
 
 #[test]
-fn a_stored_item_the_layout_does_not_hold_stays_in_the_store() {
+fn unplaced_stored_item_stays_stored() {
     let mut t = harness();
     let alice = t.account("Alice");
     let row = |slot| libretrv_store::ItemRow {
@@ -867,7 +867,7 @@ fn a_stored_item_the_layout_does_not_hold_stays_in_the_store() {
 }
 
 #[test]
-fn unsaved_changes_discarded_before_a_reset_are_not_written() {
+fn discarded_changes_not_written() {
     let mut t = harness();
     let alice = t.account("Alice");
     t.join(1, alice);
@@ -887,7 +887,7 @@ fn unsaved_changes_discarded_before_a_reset_are_not_written() {
 }
 
 #[test]
-fn a_new_player_gets_its_starter_items_once() {
+fn starter_items_granted_once() {
     let mut t = harness();
     let alice = t.account("Alice");
     let starter = vec![
@@ -962,7 +962,7 @@ fn held(
 }
 
 #[test]
-fn a_players_moves_tell_it_every_slot_and_the_others_the_bags() {
+fn moves_tell_slots_and_bags() {
     let mut t = harness();
     let (alice, bob) = (t.account("Alice"), t.account("Bob"));
     t.join(1, alice);
@@ -1066,13 +1066,13 @@ fn a_players_moves_tell_it_every_slot_and_the_others_the_bags() {
     );
 }
 
-/// A quick slot takes only what its mode takes (FACT, `FUN_140788f10`): the adventure mode's the
-/// potion, never the hat, which the authority refuses with nothing changed and no answer (FACT,
-/// `FUN_1407896f0`), nor the build mode the potion; and a quick slot a store kept naming the hat
-/// clears at the next world entry, as the authority's entry check clears it (FACT,
-/// `FUN_140789b50`).
+/// A quick slot takes only what its mode takes (`FUN_140788f10`). The adventure mode's takes the
+/// potion, never the hat, which the authority refuses with nothing changed and no answer
+/// (`FUN_1407896f0`). Nor does the build mode take the potion. A quick slot a store kept naming
+/// the hat clears at the next world entry, as the authority's entry check clears it
+/// (`FUN_140789b50`).
 #[test]
-fn a_quick_slot_refuses_equipment_and_a_world_entry_clears_one_naming_it() {
+fn quick_slot_refuses_equipment() {
     use libretrv_world::inventory::QUICK_SLOTS_KEY;
     let mut t = harness();
     let alice = t.account("Alice");
@@ -1127,12 +1127,13 @@ fn a_quick_slot_refuses_equipment_and_a_world_entry_clears_one_naming_it() {
 }
 
 /// An item that comes into a bag slot fills the current mode's first empty quick slot when the
-/// mode takes it (FACT: the authority's 0x5E hears it, `FUN_140789010`, and fills the index,
-/// `FUN_1407887e0`), told to its player in the same update as the bag's change: a potion picked
-/// up takes the adventure mode's first index; a sword none; more potions onto the stack, a count
-/// change alone, nothing; a drink the second index; a scroll, with both taken, none.
+/// mode takes it. The authority's 0x5E hears it (`FUN_140789010`) and fills the index
+/// (`FUN_1407887e0`). Its player is told in the same update as the bag's change. A potion picked
+/// up takes the adventure mode's first index, and a sword none. More potions onto the stack, a
+/// count change alone, take nothing. A drink takes the second index, and a scroll, with both
+/// taken, none.
 #[test]
-fn a_potion_picked_up_fills_the_first_empty_adventure_slot_and_a_sword_or_a_full_bar_none() {
+fn picked_potion_fills_quick_slot() {
     let mut t = harness();
     let alice = t.account("Alice");
     t.join(1, alice);
@@ -1168,10 +1169,10 @@ fn a_potion_picked_up_fills_the_first_empty_adventure_slot_and_a_sword_or_a_full
 }
 
 /// The current mode is the one the player's last `SetMode` named, the adventure mode at its join
-/// (FACT, `FUN_140789550`; 0x5E field 1's default 0): in the build mode a block picked up fills
-/// the build mode's first quick slot and a potion none.
+/// (`FUN_140789550`; 0x5E field 1's default 0). In the build mode a block picked up fills the
+/// build mode's first quick slot, and a potion none.
 #[test]
-fn in_the_build_mode_a_block_picked_up_fills_the_build_bar_and_a_potion_none() {
+fn picked_block_fills_build_bar() {
     use libretrv_world::abilities::AbilityInput;
     let mut t = harness();
     let alice = t.account("Alice");
@@ -1194,13 +1195,13 @@ fn in_the_build_mode_a_block_picked_up_fills_the_build_bar_and_a_potion_none() {
     assert_eq!(quick.of(QuickSlotMode::Adventure), [-1, -1]);
 }
 
-/// A quick slot names a bag slot, not an item: when its item leaves the slot the quick slot
-/// clears, as the authority's (FACT: `FUN_14074ca90` tells the PlayerInventory's listeners an item
-/// left a slot, and the 0x5E's clears every index naming it, `FUN_140789050`, `FUN_140788960`), so
+/// A quick slot names a bag slot, not an item. When its item leaves the slot the quick slot
+/// clears, as the authority's does. `FUN_14074ca90` tells the PlayerInventory's listeners an item
+/// left a slot, and the 0x5E's clears every index naming it (`FUN_140789050`, `FUN_140788960`). So
 /// a sword that drops into the slot of a potion drunk to its last, or of one trashed, is in no
 /// quick slot.
 #[test]
-fn a_quick_slot_clears_when_its_potion_is_used_up_or_trashed_and_names_no_sword_dropped_there() {
+fn quick_slot_clears_when_emptied() {
     let mut t = harness();
     let alice = t.account("Alice");
     t.join(1, alice);
@@ -1257,11 +1258,11 @@ fn a_quick_slot_clears_when_its_potion_is_used_up_or_trashed_and_names_no_sword_
 }
 
 /// A swap of a potion with a sword: the potion leaves its slot, so the quick slot naming it
-/// clears, and the authority puts the potion, come into the sword's slot, in its mode's first
-/// empty index that takes it (FACT, `FUN_140789010`, `FUN_1407887e0`): the quick slot goes with
-/// the potion and never names the sword.
+/// clears. The authority puts the potion, come into the sword's slot, in its mode's first
+/// empty index that takes it (`FUN_140789010`, `FUN_1407887e0`). The quick slot goes with the
+/// potion and never names the sword.
 #[test]
-fn a_potions_quick_slot_goes_with_it_in_a_swap_and_never_names_the_sword() {
+fn quick_slot_follows_swapped_potion() {
     let mut t = harness();
     let alice = t.account("Alice");
     t.join(1, alice);
@@ -1297,7 +1298,7 @@ fn a_potions_quick_slot_goes_with_it_in_a_swap_and_never_names_the_sword() {
 }
 
 #[test]
-fn moves_trashes_chests_and_quick_slots_stay_after_a_rejoin() {
+fn bag_changes_survive_rejoin() {
     let mut t = harness();
     let alice = t.account("Alice");
     t.join(1, alice);
@@ -1382,7 +1383,7 @@ fn moves_trashes_chests_and_quick_slots_stay_after_a_rejoin() {
 }
 
 #[test]
-fn a_sort_follows_the_clients_order_and_merges_the_stacks() {
+fn sort_follows_client_and_merges() {
     let mut t = harness();
     let alice = t.account("Alice");
     t.join(1, alice);
@@ -1454,7 +1455,7 @@ fn a_sort_follows_the_clients_order_and_merges_the_stacks() {
 }
 
 #[test]
-fn a_grant_reaches_a_player_in_a_world_at_once_and_all_or_nothing() {
+fn grant_is_immediate_and_atomic() {
     let mut t = harness();
     let (alice, bob) = (t.account("Alice"), t.account("Bob"));
     t.join(1, alice);
@@ -1516,7 +1517,7 @@ fn a_grant_reaches_a_player_in_a_world_at_once_and_all_or_nothing() {
 }
 
 #[test]
-fn a_grant_to_an_account_in_no_world_is_stored_beside_its_starter_items() {
+fn offline_grant_stored_with_starters() {
     let mut t = harness();
     let alice = t.account("Alice");
     let starter = vec![(ContainerKind::Build, 0, ItemStack::new(BLOCK, 100))];
@@ -1569,7 +1570,7 @@ fn a_grant_to_an_account_in_no_world_is_stored_beside_its_starter_items() {
 
 /// A community chest is shared, stored at the flush, and kept while it holds items.
 #[test]
-fn a_community_chest_is_shared_stored_and_kept_while_it_holds_items() {
+fn community_chest_shared_and_kept() {
     use libretrv_world::chests::{COMMUNITY_CHESTS, ChestError, ChestMove};
     use libretrv_world::{BlockPos, Rotation};
 
@@ -1679,12 +1680,12 @@ fn a_community_chest_is_shared_stored_and_kept_while_it_holds_items() {
         .unwrap();
 }
 
-/// The Ego Potion's use (FACT, the install: `item/consumable/head_big` spawns
-/// `effects/effect_head_big`, a unique 0x156 of factor 3 with s1 f6 for 60 s): it takes one and
-/// scales its player's head, not its body, until its time runs out; a second use while it runs is
-/// answered `OnBlocked (true, "")` and takes nothing (FACT `FUN_140675090`, `FUN_140138e00`).
+/// The Ego Potion's use (the install: `item/consumable/head_big` spawns
+/// `effects/effect_head_big`, a unique 0x156 of factor 3 with s1 f6 for 60 s). It takes one and
+/// scales its player's head, not its body, until its time runs out. A second use while it runs is
+/// answered `OnBlocked (true, "")` and takes nothing (`FUN_140675090`, `FUN_140138e00`).
 #[test]
-fn an_ego_potion_scales_the_head_for_its_time_and_a_second_use_while_it_runs_is_blocked() {
+fn ego_potion_scales_head_once() {
     use libretrv_content::tables::{Effect, EffectBase, EffectDetail, Prefab, Prefabs, prefab_key};
     const EGO: &str = "item/consumable/zq_head_big";
     const BIG_HEAD: &str = "effects/zq_effect_head_big";
@@ -1775,13 +1776,9 @@ fn an_ego_potion_scales_the_head_for_its_time_and_a_second_use_while_it_runs_is_
     );
 }
 
-/// The Inert Geode's cap and Monday Delve Day (U38). A Volatile Geode at the Loot Collector
-/// yields its Inert Geodes up to the cap (0x3C2 f0, 600) and no further: one whose yield would
-/// pass it stays whole and the window is told the bag is full, until a wallet's expansion (0x3C4,
-/// +200) makes room. On a Monday the day's `LootTable_Global_Mon` doubles a kill's Inert Geodes,
-/// Crystals and Shadow Shards, a Patron's three times; on a Tuesday they come as rolled.
+/// The Inert Geode's cap and Monday Delve Day.
 #[test]
-fn an_inert_geode_stack_stops_at_its_cap_and_a_monday_sets_the_delve_multipliers() {
+fn inert_geode_stack_caps() {
     use libretrv_content::tables::{DeconstructBook, Material, YieldRule, upgrade_station};
     use libretrv_world::deconstruct::UNLOCKED_TAG;
     use libretrv_world::inventory::global_slot;
@@ -1815,7 +1812,7 @@ fn an_inert_geode_stack_stops_at_its_cap_and_a_monday_sets_the_delve_multipliers
     };
     let kind = upgrade_station::DECONSTRUCTOR;
     content.deconstruct = DeconstructBook::default().with_table(0, kind, "items", vec![rule]);
-    // The install names Monday's global table (FACT, prefabs/loot/dailybonus f4).
+    // The install names Monday's global table (prefabs/loot/dailybonus f4).
     content.daily_bonus.tables = [(0, vec!["LootTable_Global_Mon".to_owned()])].into();
     let content = Arc::new(content);
     let factory = flat_worlds(&content.blocks);

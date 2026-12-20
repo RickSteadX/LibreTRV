@@ -1,6 +1,6 @@
-//! Every refusal of the Delves, in both crates (plan §1.6): one type, so that data/telemetry.yaml
-//! classes each variant under `delves::Refusal`. The keys are the install's language rows (FACT,
-//! their English in the doc of each variant); none of them names a player.
+//! Lists every refusal of the Delves, in both crates: one type, so that data/telemetry.yaml
+//! classes each variant under `delves::Refusal`. The keys are the install's language rows
+//! (their English in the doc of each variant); none of them names a player.
 
 /// Why a delve request was refused.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, thiserror::Error)]
@@ -47,7 +47,7 @@ pub enum Refusal {
     /// "{0} has created too many worlds recently. ...": the world-creation throttle.
     #[error("the owner made too many worlds recently")]
     Throttled,
-    /// A placement in a delve world: refused with no text (OBSERVED none).
+    /// A placement in a delve world: refused with no text (captures show none).
     #[error("nothing is placed in a delve")]
     PlaceInDelve,
     /// A mount in a delve world: the item's own "Mounts Delve Restricted" line.
@@ -60,7 +60,7 @@ pub enum Refusal {
 
 impl Refusal {
     /// The language key the client shows for it, `None` for one shown by the client itself or
-    /// not at all (plan §1.6). [`Refusal::Admin`]'s is trvd's own line.
+    /// not at all. [`Refusal::Admin`]'s is trvd's own line.
     #[must_use]
     pub const fn key(self) -> Option<&'static str> {
         Some(match self {
@@ -83,10 +83,10 @@ impl Refusal {
         })
     }
 
-    /// The reason of `OnRequestDenied (int reason, bool invite)` on the own 0x2F0 that shows it,
-    /// `$EnterWorldFail_<reason>` for a join and `$WorldInviteFail_<reason>` for an invite (FACT,
-    /// the client's table `FUN_140259310`: 4 ClosedDelve, 7 PlayerAlreadyInDelve); `None` for the
-    /// others, which that event cannot show.
+    /// The reason of `OnRequestDenied (int reason, bool invite)` on the own 0x2F0 that shows it.
+    /// It is `$EnterWorldFail_<reason>` for a join and `$WorldInviteFail_<reason>` for an invite
+    /// (the client's table `FUN_140259310`: 4 ClosedDelve, 7 PlayerAlreadyInDelve). It is `None`
+    /// for the others, which that event cannot show.
     #[must_use]
     pub const fn denied_reason(self) -> Option<i64> {
         match self {

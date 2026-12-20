@@ -1,21 +1,5 @@
-//! The border band of the flood grounds (notes/water/gap-1-5.md section 3, gap-2-7.md section 5;
-//! plan rule R2): a wet column near another hex whose soil's dirt is missing. A land ground lays
-//! its sand straight on its stone there, the ocean bare stone down to kind 35. The family file's
-//! `shared.band` sets its reach and fade.
-//!
-//! A column is band when all of these hold:
-//!
-//! - its natural ground is wet (OBSERVED: 0.0 to 1.9 % of the dry columns band on land, cause
-//!   UNKNOWN; none here);
-//! - its warped hex X is not its home hex G, the plain hex at its map column's centre ([`home`]):
-//!   OBSERVED, 8 of 122,196 home columns band, so a side switches at the 16-block map column
-//!   edges where G changes;
-//! - it lies within the reach of another hex, thinning past it as `fade` (OBSERVED shares 62 % at
-//!   7.5, 42 at 8, 17 at 8.5, 4 at 9, none from 10; here relative to the share at the reach);
-//! - X's ground (zone and slot, its generator) is not G's (OBSERVED 89 % of such sides band), or,
-//!   on a side of one generator, the column's blended top lies under X's own unblended top
-//!   (OBSERVED 71 % band a block under, 7 % level; INFERRED: the dirt is laid against the
-//!   column's own surface, and the blend cuts it away where it lowers the column).
+//! The border band of the flood grounds: a wet column near another hex whose soil's dirt is
+//! missing.
 
 use serde::Deserialize;
 
@@ -26,7 +10,7 @@ use crate::columns::{COLUMN_EDGE, column_origin};
 use crate::worldgen::mix;
 use crate::zones::Hex;
 
-/// The salt of a column's draw in the fade (ours).
+/// The salt of a column's draw in the fade.
 const FADE_SALT: u64 = 0xBA2D_FADE;
 
 /// A family file's `shared.band`.
@@ -52,11 +36,6 @@ pub(crate) struct Band {
 
 impl Band {
     /// The band of `row` in the world whose family seed is `seed`.
-    ///
-    /// # Errors
-    ///
-    /// When the fade does not start at the reach with a share over 0, its distances rising and
-    /// its shares not, down to 0.
     pub(crate) fn new(row: &BandRow, seed: u64) -> Result<Self, String> {
         let fade = &row.fade;
         let starts = fade
@@ -102,7 +81,7 @@ impl Band {
         if ground.ground_of(hex) == ground.ground_of(home) && top >= own {
             return false;
         }
-        // INFERRED: the outline runs between columns, half a block from the nearest one across.
+        // The outline probably runs between columns, half a block from the nearest one across.
         let chance = self.chance(ctx.borders(x, z).warped_hex + 0.5);
         let column = mix(FADE_SALT ^ mix((x as u64) ^ mix(z as u64)));
         chance >= 1.0 || unit(mix(self.seed ^ column)) < chance
@@ -110,7 +89,7 @@ impl Band {
 }
 
 /// The home hex of the block column `(x, z)`: the plain hex, neither jittered nor warped, at its
-/// map column's centre (OBSERVED: `hex_round((x0 + 8) / 170, (z0 + 8) / 170)` decides the
+/// map column's centre (`hex_round((x0 + 8) / 170, (z0 + 8) / 170)` decides the
 /// band's side).
 pub(crate) fn home(ground: &AdventureGround, x: i32, z: i32) -> Hex {
     let [x0, z0] = column_origin(x, z);

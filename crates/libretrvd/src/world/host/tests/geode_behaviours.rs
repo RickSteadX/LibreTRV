@@ -1,7 +1,6 @@
-//! The Geode caves' host tests of G7c (plan §2 G7c): the critters' brains and their species
+//! Host tests for the Geode caves: the critters' brains and their species
 //! behaviours, run on the 103-475 install's own critters (their brains, paces, auras, shots and
-//! converters are the prefabs', so this reads them and is gated on `TRV_INSTALL`). The world ticks
-//! at the store's 40 ms; a time below is from the births.
+//! converters are the prefabs', so this reads them and is gated on `TRV_INSTALL`).
 
 use std::sync::OnceLock;
 
@@ -66,22 +65,10 @@ fn told_state(run: &[u8]) -> (Vec<u8>, Option<f32>) {
 }
 
 /// A froleek, a qubrik, a jelotl, a gleemur, a cragglepod and a howlug born about Alice at the
-/// cave's arrival; she walks up to the froleek at 3 s and back home at 4 s, then stands among the
+/// cave's arrival. She walks up to the froleek at 3 s and back home at 4 s, then stands among the
 /// rest for 30 s.
-///
-/// - The brains' numbers are the prefabs': the froleek runs at 2.5, the qubrik at 0.5, the jelotl
-///   wanders by {8, 0.25, 0}.
-/// - The froleek runs (state 9 on 0x21A, `npcmovement` 2.5) and stops again (state 1, 0.3); its
-///   death sends no dying state.
-/// - The jelotl wanders on 0x21A at its walking pace, never taking a target.
-/// - The gleemur's knock aoe hits her for nothing: the frame `OnDamageDealt` (0),
-///   `AddExternalVelocityLocal` (0.5 along the ground away from it, 2.5 up), `CancelFishing`,
-///   with the knock's vfx on her.
-/// - The cragglepod's shot puts milk under her, which the converter takes back 10 s later.
-/// - The qubrik's aura puts anti-gravity cells (kind 174) about it, held by itself, back 8 s later.
-/// - No critter ever hurts her.
 #[test]
-fn critters_flee_wander_knock_shoot_milk_and_lift_and_never_hurt() {
+fn critters_never_hurt() {
     let Some(content) = content() else {
         eprintln!("TRV_INSTALL is not set: skipped");
         return;
@@ -175,12 +162,12 @@ fn critters_flee_wander_knock_shoot_milk_and_lift_and_never_hurt() {
         let frames = f.host.encode(&event, ALICE, &Default::default(), None);
         told_state(&update_of(&frames[0].0))
     };
-    // The escape's 0x21A is the capture's own bytes (gap-1-9 §5): state 9, entry 9 touched.
+    // The escape's 0x21A is the capture's own bytes: state 9, entry 9 touched.
     let escaped = hex::decode("00121e4eae039401ae011e1e081e").unwrap();
     assert_eq!(wire(escape), (escaped, Some(2.5)));
     let (calmed, pace) = wire(calm);
     assert_eq!((&calmed[..2], pace), (&[0x00, 0x02][..], Some(0.3)));
-    // Its death sends no dying state on 0x21A (gap-1-9 §5).
+    // Its death sends no dying state on 0x21A.
     let dead = WorldEvent::MobState {
         mob: froleek,
         state: MobState::Dead,
@@ -270,7 +257,7 @@ fn critters_flee_wander_knock_shoot_milk_and_lift_and_never_hurt() {
         "{put_at} {back}"
     );
 
-    // The qubrik's anti-gravity: the 3 × 3 columns about its feet, held by itself, back 8 s later.
+    // The qubrik's anti-gravity: the 3 * 3 columns about its feet, held by itself, back 8 s later.
     // (Its first act goes with its birth; the next follow its aura's fires.)
     let home = spot(-8.0, 4.0);
     let lift = changes

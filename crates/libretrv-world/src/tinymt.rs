@@ -1,39 +1,25 @@
-//! TinyMT64, the generator of the owner's predicted shots
-//! (docs/research/abilities-icemage.md section 3.7).
-//!
-//! A shot of the own client is predicted: its shooter spawns the bullet at once with the next
-//! draw of a TinyMT64 as its id, and the authority draws from its own copy for the bullet it
-//! fires, whose spawn carries the draw (field 7) so that the client matches it with its own
-//! (FACT, note section 3.7; that the draw becomes field 7 is INFERRED there). The generator sits
-//! in the combat input (0x6A +0x108), made at its first draw and seeded with the owner's entity
-//! id (`FUN_140767360`), and the client's `ResyncRNG (i64 seed)` seeds it again
-//! (`FUN_140767070`); trvd keeps one per player ([`crate::abilities::Prediction`]). The exe's is
-//! the reference TinyMT64 with its own parameters, FACT: `mat1`, `mat2`, `tmat` 0x8F7011EE,
-//! 0xFC78FF1F, 0x58D02FFEFFBFFFBC (`FUN_1408321d0`, `FUN_140832590`); seeding `FUN_140537bc0`, as
-//! `tinymt64_init`; a draw `FUN_1408323d0`; a seed again `FUN_140767070` → `FUN_140832590`.
-//! [`TinyMt64Of`] takes the parameters as const generics, so the tests run the reference's;
-//! [`TinyMt64`] is the exe's, checked on the rig (gdb at `FUN_140767240`).
+//! TinyMT64, the generator of the owner's predicted shots.
 
-/// The exe's `mat1` (FACT, `FUN_1408321d0`).
+/// The exe's `mat1` (`FUN_1408321d0`).
 pub(crate) const MAT1: u32 = 0x8F70_11EE;
 
-/// The exe's `mat2` (FACT, `FUN_1408321d0`).
+/// The exe's `mat2` (`FUN_1408321d0`).
 pub(crate) const MAT2: u32 = 0xFC78_FF1F;
 
-/// The exe's `tmat` (FACT, `FUN_1408321d0`).
+/// The exe's `tmat` (`FUN_1408321d0`).
 pub(crate) const TMAT: u64 = 0x58D0_2FFE_FFBF_FFBC;
 
-/// The seeding's multiplier (FACT, `FUN_140537bc0`, the reference's 6364136223846793005).
+/// The seeding's multiplier (`FUN_140537bc0`, the reference's 6364136223846793005).
 pub(crate) const SEED_MULTIPLIER: u64 = 0x5851_F42D_4C95_7F2D;
 
-/// The seeding's rounds run 1 to this, less one (FACT, `FUN_140537bc0`: rounds 1 to 7, the
+/// The seeding's rounds run 1 to this, less one (`FUN_140537bc0`: rounds 1 to 7, the
 /// reference's `MIN_LOOP`).
 pub(crate) const MIN_LOOP: u64 = 8;
 
-/// Status 0's bits the generator uses (FACT, `FUN_1408323d0`, `FUN_140537bc0`).
+/// Status 0's bits the generator uses (`FUN_1408323d0`, `FUN_140537bc0`).
 pub(crate) const MASK: u64 = 0x7FFF_FFFF_FFFF_FFFF;
 
-/// The shifts of the next state and the tempering (FACT, `FUN_1408323d0`: the reference's `SH0`,
+/// The shifts of the next state and the tempering (`FUN_1408323d0`: the reference's `SH0`,
 /// `SH1` and `SH8`).
 pub(crate) const SH0: u32 = 12;
 /// See [`SH0`].
@@ -41,10 +27,10 @@ pub(crate) const SH1: u32 = 11;
 /// See [`SH0`].
 pub(crate) const SH8: u32 = 8;
 
-/// The period certification's state, 'T' and 'M' (FACT, `FUN_140537bc0`).
+/// The period certification's state, 'T' and 'M' (`FUN_140537bc0`).
 pub(crate) const CERTIFIED: [u64; 2] = [b'T' as u64, b'M' as u64];
 
-/// A TinyMT64 with the parameters `M1` (`mat1`), `M2` (`mat2`) and `T` (`tmat`) (module docs).
+/// A TinyMT64 with the parameters `M1` (`mat1`), `M2` (`mat2`) and `T` (`tmat`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TinyMt64Of<const M1: u32, const M2: u32, const T: u64> {
     status: [u64; 2],
@@ -66,7 +52,7 @@ impl<const M1: u32, const M2: u32, const T: u64> TinyMt64Of<M1, M2, T> {
     pub fn reseed(&mut self, seed: u64) {
         let mut status = [seed ^ (u64::from(M1) << 32), u64::from(M2) ^ T];
         for i in 1..MIN_LOOP {
-            // status[i & 1] from status[(i − 1) & 1].
+            // status[i & 1] from status[(i - 1) & 1].
             let (to, from) = if i % 2 == 1 { (1, 0) } else { (0, 1) };
             let before = status[from];
             status[to] ^= i.wrapping_add(SEED_MULTIPLIER.wrapping_mul(before ^ (before >> 62)));
@@ -94,7 +80,7 @@ impl<const M1: u32, const M2: u32, const T: u64> TinyMt64Of<M1, M2, T> {
 }
 
 /// The period certification: a state whose bits are all zero, status 0's top bit aside, would
-/// never leave zero, so it becomes 'T', 'M' (FACT, `FUN_140537bc0`).
+/// never leave zero, so it becomes 'T', 'M' (`FUN_140537bc0`).
 fn certify(status: &mut [u64; 2]) {
     if status[0] & MASK == 0 && status[1] == 0 {
         *status = CERTIFIED;
@@ -180,14 +166,14 @@ mod tests {
     }
 
     #[test]
-    fn the_reference_parameters_give_the_reference_programs_published_output() {
+    fn matches_reference_output() {
         let mut generator = Reference::new(1);
         let drawn: Vec<u64> = (0..10).map(|_| generator.next_u64()).collect();
         assert_eq!(drawn, REFERENCE_SEED_1);
     }
 
     #[test]
-    fn the_exes_parameters_draw_as_a_plain_implementation_of_the_reference() {
+    fn exe_parameters_match_reference() {
         for seed in [0, 1, 7, 0x1234_5678, 0xDEAD_BEEF_0042, u64::MAX] {
             let mut ours = TinyMt64::new(seed);
             let mut plain = Plain::new(seed, MAT1, MAT2, TMAT);
@@ -206,7 +192,7 @@ mod tests {
     }
 
     #[test]
-    fn a_seed_draws_the_same_sequence_every_time_and_a_reseed_starts_it_again() {
+    fn seeded_sequence_repeats() {
         let draws = |generator: &mut TinyMt64| (0..32).map(|_| generator.next_u64()).collect();
         let mut first = TinyMt64::new(1_000_007);
         let sequence: Vec<u64> = draws(&mut first);
@@ -221,7 +207,7 @@ mod tests {
     }
 
     #[test]
-    fn the_period_certification_replaces_a_state_that_would_stay_zero() {
+    fn period_certification_fixes_zero() {
         let mut zero = [0, 0];
         certify(&mut zero);
         assert_eq!(zero, CERTIFIED);

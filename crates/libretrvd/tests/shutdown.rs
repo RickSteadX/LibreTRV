@@ -12,7 +12,7 @@ use libretrvd::Notification;
 use support::*;
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn ready_only_after_binding_and_a_graceful_stop() {
+async fn ready_after_bind_graceful_stop() {
     let mut harness = Harness::start().await;
     let seen = harness.notifier.seen();
     let ready = seen
@@ -98,7 +98,7 @@ async fn ready_only_after_binding_and_a_graceful_stop() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_restart_reuses_the_hub_and_its_slot() {
+async fn restart_reuses_hub_slot() {
     let dir = tempfile::tempdir().unwrap();
     let db = dir.path().join("trvd.db");
     for round in 0..2 {

@@ -1,14 +1,5 @@
 //! trvd as its own identity provider (`auth.mode: libre`): sign-up, the password check, and the
 //! tickets trvd signs for the game's own login window.
-//!
-//! A player signs up by its first login (docs/flows.md section 1c): a login name and password the
-//! login window posts that trvd does not know begin a provisional login ([`may_begin_sign_up`],
-//! `libretrv_store::Auth::begin_sign_up`), and the AS then asks for its code in the game's name
-//! box (`crate::signup`). trvd's web page can still sign up ([`finish_sign_up`],
-//! `auth.web_signup`). A login check looks the name up ([`look_up`]), verifies the password off
-//! the store thread (the same work for an unknown name) and [`conclude`]s: a wrong password counts
-//! toward a lock of [`LOCK_FOR`] after [`MAX_FAILURES`], a right one clears the count. Login names
-//! are private: they never reach a log, an audit row or another player.
 
 pub(crate) mod codes;
 pub mod kit;
@@ -88,10 +79,6 @@ impl AuthSettings {
 
     /// These settings with the key exchange `mode`, under the private key `pem` (PKCS#8), for
     /// tests.
-    ///
-    /// # Errors
-    ///
-    /// Why `pem` is not an RSA key.
     pub fn with_key_exchange(mut self, mode: KeyExchangeMode, pem: &str) -> Result<Self, String> {
         use rsa::pkcs8::DecodePrivateKey;
         let key = rsa::PrivateKey::from_pkcs8_pem(pem).map_err(|error| error.to_string())?;
@@ -119,10 +106,6 @@ impl AuthSettings {
     }
 
     /// `config` with the ticket key read from its `secrets_dir` in libre mode.
-    ///
-    /// # Errors
-    ///
-    /// Why the key could not be used, naming the file and `trvd auth init`.
     pub fn load(config: &AuthConfig) -> Result<Self, String> {
         let key = match config.mode {
             AuthMode::Glyph => None,
@@ -146,10 +129,7 @@ impl AuthSettings {
 
 /// `trvd auth init`: writes into `dir` (made with mode 0700 when missing) the ticket signing key
 /// ([`TICKET_KEY_FILE`], random) and the key exchange's RSA key (`kx.key`),
-/// both mode 0600, with its public PEM (`kx-public.pem`, 0644) for the launch kit. Existing
-/// keys are kept unless `force`, which replaces them: every ticket issued under the old key stops
-/// logging in, and every kit needs the new `server.pem`. Prints what it did to `out`; returns
-/// whether it succeeded.
+/// both mode 0600, with its public PEM (`kx-public.pem`, 0644) for the launch kit.
 pub fn init_secrets(dir: &Path, force: bool, out: &mut dyn std::io::Write) -> bool {
     let mut public = None;
     let steps: [(&str, MakeSecret<'_>); 2] = [

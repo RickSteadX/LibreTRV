@@ -1,17 +1,12 @@
-# The Geode caves (plan §1.3), G3's file: Moonglow Grotto's ground. Its kits, airlocks, walk, tier rule, spokes,
-# branches, ends, roles, markers and per-room and per-tier dressing (plan §2 G3; gap-1-2, gap-1-5, gap-2-2, gap-2-5,
-# gap-2-7, gen-a). One owner (G3); read by libretrv-world's geode::ground. Marks per value: FACT (exe, install, wire
-# bytes) | OBSERVED (the 2026-12 cave captures) | WIKI | ARCHIVE | INFERRED | ours. Prefab facts are named, never
-# copied: the materials of the prefabs named here are read from the install at load (CaveKits::with_materials).
-# A row's `src` marks every value in it; `pooled A+B+C` is a rate counted over all three caves.
+# The Geode caves: Moonglow Grotto's ground.
 letter: a
 kits:
   folder: geode/cave_a     # under world.dungeon_archive (the archive's poi folder)
   anchor: 38               # the marker cells' kind, its code the blue byte, never written
-  fake_air: [39]           # kinds a kit cell is written as air: OBSERVED A1 the blueprint's kind 39 (fake air) became air 4 of 4 (gen-a cmp07); the client draws no such cell
+  fake_air: [39]           # kinds a kit cell is written as air: seen A1 the blueprint's kind 39 (fake air) became air 4 of 4; the client draws no such cell
   shift: [32, 0, 32]       # kit frame to slot frame
   entrance: north_east_south_west_entrance
-  src: "ARCHIVE folder and names; FACT anchor kind (dungeon.rs TAG); OBSERVED shift (gen-c, gap-1-2 §2)"
+  src: "the dungeon archive: folder and names; anchor kind (dungeon.rs TAG); seen: shift"
 blocks:
   dirt: placeable/block/natural/geodecaveadirt
   shell: placeable/block/natural/geodecaveaindestructible
@@ -19,52 +14,52 @@ blocks:
   room_kinds: [1, 26, 21]     # the cells that close the air rule's column (ore 27 and turrets 155 do not)
   air: {void: 1, sky: 15}     # the void's air: data 1, light 15 under open sky (0 covered); the cave's: data 0, light 0
   protect: 0x60               # bits 29-30 as the high byte holds them: every shell cell, every entrance cell
-  src: "FACT the prefabs (kits' dirt and shell, tested against their 0x64); OBSERVED stone, room kinds and air words (gen-a §6, gap-2-2 §3, A1 map light)"
-entrance: {slot: [0, 3, 0], src: "OBSERVED every visit: slot (0, 3, 0), o0, bits 0, every cell protected (gen-a)"}
-rooms_cy: {range: [0, 3], src: "OBSERVED gap-2-5"}
+  src: "the prefabs (kits' dirt and shell, tested against their 0x64); seen: stone, room kinds and air words (A1 map light)"
+entrance: {slot: [0, 3, 0], src: "seen every visit: slot (0, 3, 0), o0, bits 0, every cell protected"}
+rooms_cy: {range: [0, 3], src: capture}
 walk:
-  # First-order steps on the main path, airlock steps included (gap-2-5 §8); `n` the steps counted.
+  # First-order steps on the main path, airlock steps included; `n` the steps counted.
   rows:
-    "+z": {to: {"+z": 0.24, "-x": 0.35, "+x": 0.12, "-y": 0.21, "+y": 0.09}, n: 34, src: OBSERVED A}
-    "-x": {to: {"+z": 0.55, "-x": 0.41, "+y": 0.05}, n: 22, src: OBSERVED A}
-    "+x": {to: {"+z": 0.74, "+x": 0.26}, n: 23, src: "OBSERVED pooled A+B+C (A alone n 7)"}
-    "-y": {to: {"+z": 0.81, "-y": 0.06, "-x": 0.06, "+x": 0.06}, n: 16, src: "OBSERVED pooled A+B+C (A alone n 8)"}
-    "+y": {to: {"+z": 0.67, "-x": 0.33}, n: 9, src: "OBSERVED pooled A+B+C (A alone n 4)"}
-  airlock_scale: 0.94    # the +z share of the non-+z rows × 0.59 / 0.63: the forced airlock step is not counted twice
+    "+z": {to: {"+z": 0.24, "-x": 0.35, "+x": 0.12, "-y": 0.21, "+y": 0.09}, n: 34, src: seen A}
+    "-x": {to: {"+z": 0.55, "-x": 0.41, "+y": 0.05}, n: 22, src: seen A}
+    "+x": {to: {"+z": 0.74, "+x": 0.26}, n: 23, src: "seen: pooled A+B+C (A alone n 7)"}
+    "-y": {to: {"+z": 0.81, "-y": 0.06, "-x": 0.06, "+x": 0.06}, n: 16, src: "seen: pooled A+B+C (A alone n 8)"}
+    "+y": {to: {"+z": 0.67, "-x": 0.33}, n: 9, src: "seen: pooled A+B+C (A alone n 4)"}
+  airlock_scale: 0.94    # the +z share of the non-+z rows * 0.59 / 0.63: the forced airlock step is not counted twice
   targets: {z_after_z: 0.24, z_after_other: 0.63}   # with the airlocks: the share test's
-  src: "OBSERVED gap-2-5 §8; INFERRED the scale (plan §2 G3)"
+  src: "seen; inferred the scale"
 tier:
   rooms: 15              # walk 15 rooms; the airlock on the step out of room 15 when it is +z
   force_at: 16           # else +z is forced out of room 16
   last: 5                # tier 5 has no airlock out
   end: [south_deadend_01, south_deadend_02]   # the last tier's last room
-  src: "OBSERVED 12 tiers of 15 or 16 rooms (gap-2-2 §1, gap-1-5 §10); INFERRED the forced step and tier 5's end"
+  src: "seen 12 tiers of 15 or 16 rooms; inferred the forced step and tier 5's end"
 airlocks:
   tier: e_cave_a_airlock_tier      # + the far tier, 2 to 5
   branch: e_cave_a_airlock_branch
   bits: 0x40               # a stamped cell's bits 29-31 as its data word's high byte holds them (bit 30)
   tier_at: {origin: [32, 24, 63], turns: 3}   # in the near room, on its +z step
   branch_at: {origin: [0, 24, 32], turns: 0}  # in the first branch room, on a +x step; the others turn with the slot
-  src: "FACT the install blueprints; OBSERVED the places and bits (gen-a §5: 1152/1152 tier cells, the sign cells, A1 map)"
+  src: "the install blueprints; seen in the places and bits (1152/1152 tier cells, the sign cells, A1 map)"
 spokes:
   headings: ["-x", "-z", "+x"]
   length: [10, 16]       # rooms, the end included
   fork: 0.1              # a spoke's one unsigned fork
   branches: 0.44         # signed branches a spoke
-  src: "OBSERVED headings and 0.44 (pooled A+B+C: 8 in 18 spokes); ours the length (O at least 10, every spoke clipped) and the fork (O one in B2)"
+  src: "seen: headings and 0.44 (pooled A+B+C: 8 in 18 spokes); chosen here: the length (O at least 10, every spoke clipped) and the fork (O one in B2)"
 branches:
   per_tier: [3, 5]
   junction: [2, 13]      # the junction's room in its tier
   double: 0.12           # a junction with two
   faces: {"+x": 22, "-x": 16, "+z": 12, "-z": 6}
   length: {1: 6, 2: 4, 3: 5, 4: 4, 5: 23}   # rooms, the end included
-  src: "OBSERVED pooled A+B+C (gap-2-7 §4: 7 of 57 junctions double)"
+  src: "seen: pooled A+B+C (7 of 57 junctions double)"
 ends:
   kits: {up: 9, south: 7, down: 1, deadend: 8, lair: 17}
   lairs: [south_lair_orb, south_lair_crystaltree_00, south_lair_magiclotus_00, up_lair_gazebo, down_lair_tunnelbridges_00]
   hoards: {ore: 5, crystals: 5, plants: 8}
   egg: {prefab: placeable/block/gameplay/pickup_egg_bronze, from_tier: 2, chance: 0.4}
-  src: "OBSERVED pooled A+B+C kit classes, A's 18 hoards, A's lair kits (gap-2-7 §5-6); INFERRED the egg rule (T2 7/18, T3 6/14, T1 0/28)"
+  src: "seen: pooled A+B+C kit classes, A's 18 hoards, A's lair kits; inferred the egg rule (T2 7/18, T3 6/14, T1 0/28)"
 hoard:
   crystals:              # coins a crystal hoard lays, by prefab share
     count: [209, 302]
@@ -74,39 +69,39 @@ hoard:
               placeable/block/gameplay/pickup_coin_geode_crystal_large: 0.01}
   ore: [300, 693]        # ore cells, the tier's mix
   plants: [60, 106, 106, 106, 106]   # plants by tier, the tier's mix
-  src: "OBSERVED gap-2-7 §5 (crystals small 95-202, small_hidden 67-147, large_hidden 13-23, large 0-8; plants A T1 58-63, T2-T3 102-111); ours T4-T5 plants"
+  src: "seen (crystals small 95-202, small_hidden 67-147, large_hidden 13-23, large 0-8; plants A T1 58-63, T2-T3 102-111); T4-T5 plants chosen here"
 roles:                     # value: the map's light colour (the prefabs' 0x64 value is 0xF00)
   main: {marker: 0x49, prefab: placeable/deco/taglight_white, value: 0xEEE}
   branch: {marker: 0x4A, prefab: placeable/deco/taglight_red, value: 0xE11, trail: {kind: 34, value: 56, count: 10}}
-  src: "OBSERVED per room, no crossover, and the values (gap-2-7 §7, A1 map); INFERRED marker to light"
+  src: "seen: per room, no crossover, and the values (A1 map); inferred marker to light"
 markers:
   glow: {marker: 0x45, share: 0.58, bits: 0x20, stamps: [e_geode_cave_a_rock_green_001, e_geode_cave_a_rock_green_002, e_geode_cave_a_rock_green_003, e_geode_cave_a_rock_green_004]}
   milk: {marker: 0x46, still: 95, flowing: 96}
   hoard: 0x4B            # the end's hoard and egg spots
-  src: "OBSERVED marker outcomes (gen-b §5.2, gap-2-7 §8: milk sources 100 %) and the rocks' bit 29 (A1 map); INFERRED the rocks on 0x45 (gen-a §5)"
+  src: "seen: marker outcomes (milk sources 100 %) and the rocks' bit 29 (A1 map); inferred the rocks on 0x45"
 coins:
   small: {prefab: placeable/block/gameplay/pickup_coin_geode_crystal_small, n: 13}
   hidden: {prefab: placeable/block/gameplay/pickup_coin_geode_crystal_small_hidden, n: 6}
   tail: 1e6e2e000004001e   # a coin's and an egg's body after its prefab record
   bits: 0x40               # bit 30 as the high byte holds it, with a drawn quarter in bits 27-28
   hidden_bits: 0xC00000    # the value bits of a hidden coin (the _hidden prefabs' 0x64 values)
-  src: "OBSERVED per normal room, every tier (gap-2-7 §8); OBSERVED the body and bits (A1 map: hi 0x40-0x58)"
+  src: "seen: per normal room, every tier; seen in the body and bits (A1 map: hi 0x40-0x58)"
 turrets:
   prefab: placeable/block/gameplay/geode_aimed_flat_turret_wallpurple
   by_tier: [0, 2, 3, 4, 5]
-  src: "FACT the prefab (gap-2-7 §8); OBSERVED counts T1-T4 and bits; INFERRED T5"
+  src: "the prefab; seen: counts T1-T4 and bits; inferred T5"
 # A decoration on a wall (turrets, wall plants, the branch trail): bits 24-26 = 1, bits 27-28 facing out of its wall.
 walls:
   bits: 1
-  src: "FACT bits 24-26 the building tool's rotation (457 FUN_14077f260); OBSERVED 1 with the wall behind on every wall decoration of the six visits and the delves: turrets 135, trail 34/0x38-0x3a 802, wallflowers 158 (kind 63), wall pebbles and trophies"
+  src: "bits 24-26 the building tool's rotation (457 FUN_14077f260); seen 1 with the wall behind on every wall decoration of the six visits and the delves: turrets 135, trail 34/0x38-0x3a 802, wallflowers 158 (kind 63), wall pebbles and trophies"
 spawners:
   flowers: {prefab: npc/discovery/blastflower_purplecave, n: 40}
   critters: {prefix: npc/discovery/critter_, n: 12, species: {howlug: 40, froleek: 30, hoppet: 20, zepperay: 10}}
-  src: "OBSERVED 40 + 12 a room (gap-2-7 §8) and species (gap-1-6 §0); INFERRED species weights"
+  src: "seen 40 + 12 a room and species; inferred species weights"
 plants:
   at: {daydrop: ceiling, dreamdew: floor, moonlitmoss: floor, acrobatbark: ceiling, wallflowers: wall, queentrumpets: floor}
   prefix: plant/geode_cave_
-  src: "OBSERVED daydrop 1,656 and acrobatbark 162 hang (ceiling above every one), wallflowers 158 on walls (A1, the delves); dreamdew 221, moss 241, queentrumpets 25 on floors"
+  src: "seen: daydrop 1,656 and acrobatbark 162 hang (ceiling above every one), wallflowers 158 on walls (A1, the delves); dreamdew 221, moss 241, queentrumpets 25 on floors"
 ore:
   kind: 27
   ids: {gleamstone: 11, builderite: 12, ancientgears: 13, moonstone: 14, quirkstone: 15, lunarium: 16,
@@ -114,13 +109,13 @@ ore:
   single: [buildersbox, builderschest, buildersvault]
   node: [1, 20]            # a node's cells
   near_air: 3              # a seed's reach to the cave's air
-  src: "OBSERVED values and 26-connected nodes (gap-1-2, gap-2-7 §13); ours node size and reach (gap-1-2: 1-20, about 3)"
+  src: "seen: values and 26-connected nodes; chosen here: node size and reach (1-20, about 3)"
 tiers:
-  - {plants: {daydrop: 8, dreamdew: 2}, ore: {gleamstone: 30, moonstone: 23, buildersbox: 0.5}, src: "OBSERVED A T1 (gap-2-7 §8)"}
-  - {plants: {daydrop: 5, dreamdew: 1, moonlitmoss: 3, acrobatbark: 2}, ore: {gleamstone: 34, moonstone: 25, buildersbox: 0.5}, src: "OBSERVED A T2"}
+  - {plants: {daydrop: 8, dreamdew: 2}, ore: {gleamstone: 30, moonstone: 23, buildersbox: 0.5}, src: "seen A T1"}
+  - {plants: {daydrop: 5, dreamdew: 1, moonlitmoss: 3, acrobatbark: 2}, ore: {gleamstone: 34, moonstone: 25, buildersbox: 0.5}, src: "seen A T2"}
   - {plants: {daydrop: 4, dreamdew: 1, moonlitmoss: 4, acrobatbark: 2},
-     ore: {gleamstone: 22, moonstone: 15, quirkstone: 11, builderite: 13.5, buildersbox: 0.1, builderschest: 0.4}, src: "OBSERVED A T3"}
-  - {plants: {moonlitmoss: 5, acrobatbark: 3, wallflowers: 5, queentrumpets: 1}, ore: {builderite: 62, builderschest: 0.7}, src: "OBSERVED A T4 (3 rooms)"}
+     ore: {gleamstone: 22, moonstone: 15, quirkstone: 11, builderite: 13.5, buildersbox: 0.1, builderschest: 0.4}, src: "seen A T3"}
+  - {plants: {moonlitmoss: 5, acrobatbark: 3, wallflowers: 5, queentrumpets: 1}, ore: {builderite: 62, builderschest: 0.7}, src: "seen A T4 (3 rooms)"}
   - {plants: {wallflowers: 5, queentrumpets: 1}, ore: {builderite: 30, quirkstone: 12, ancientgears: 10, lunarium: 16, builderschest: 0.7, buildersvault: 0.3},
-     src: "INFERRED A T5 kinds (gap-2-7 §1 tooltips); ours the counts"}
-fixed: {layer: biome/gen/geode_cave_a_fixed, src: "UNKNOWN: named in WORLD_DATA; content server-only; not built"}
+     src: "inferred A T5 kinds; the counts chosen here"}
+fixed: {layer: biome/gen/geode_cave_a_fixed, src: "unknown: named in WORLD_DATA; content server-only; not built"}

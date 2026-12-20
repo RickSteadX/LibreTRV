@@ -1,13 +1,7 @@
 //! Moderation (migrations 0037 and 0041): bans, chat mutes, trade blocks and kicks of accounts,
-//! the spam reports players file, the server switches an admin sets at run time (the maintenance
-//! lock and the message of the day), the notes admins keep on an account, the addresses accounts
-//! log in from and the addresses no one may connect from. Every change an admin makes is one
-//! transaction with its audit row; a report's audit row names both accounts and never the
-//! reported line, which is not kept, and no audit row holds a note's text or an address.
-//!
-//! A ban, a mute or a trade block holds from when it is made until its end, or for good without
-//! one, unless an admin lifts it first ([`Moderation::lift`]). A kick is a row of the history
-//! only. So is an address ban ([`Moderation::deny`], [`Moderation::undeny`]).
+//! and the spam reports players file. It also holds the server switches an admin sets at run
+//! time (the maintenance lock and the message of the day). It holds the notes admins keep on an
+//! account, the addresses accounts log in from and the addresses no one may connect from.
 
 use std::fmt;
 
@@ -105,7 +99,6 @@ pub enum MuteChannel {
     Global,
     /// The clubs' channels.
     Club,
-    /// Whispers.
     Whisper,
 }
 
@@ -154,9 +147,7 @@ pub struct NewSanction<'a> {
 /// One sanction of an account's history.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SanctionRow {
-    /// Its id.
     pub id: i64,
-    /// The account.
     pub account: AccountId,
     /// What it does.
     pub kind: SanctionKind,
@@ -185,7 +176,6 @@ impl SanctionRow {
 /// One spam report.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ReportRow {
-    /// Its id.
     pub id: i64,
     /// Who reported.
     pub reporter: AccountId,
@@ -202,9 +192,7 @@ pub struct ReportRow {
 /// A note an admin or a moderator wrote on an account.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct NoteRow {
-    /// Its id.
     pub id: i64,
-    /// The account.
     pub account: AccountId,
     /// Who wrote it (`uid 1000`, `account 3`).
     pub author: String,
@@ -228,7 +216,6 @@ pub struct AltRow {
 /// A network no connection is taken from ([`Moderation::deny`]).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AddressBanRow {
-    /// Its id.
     pub id: i64,
     /// The network, as `192.0.2.0/24` or one address.
     pub network: String,
@@ -439,11 +426,6 @@ pub struct Moderation<'s> {
 impl Moderation<'_> {
     /// Makes a sanction of `account`, audited as `account.ban`, `account.mute` or
     /// `session.kick` with its id, end and channel (never its reason, which the row keeps).
-    ///
-    /// # Errors
-    ///
-    /// [`StoreError::InvalidInput`] for a bad reason or an end not after now;
-    /// [`StoreError::AccountNotFound`].
     pub fn sanction(
         &mut self,
         actor: Actor,
@@ -607,11 +589,6 @@ impl Moderation<'_> {
 
     /// Resolves report `id` with `outcome` (what the admin did), audited as `reports.resolve`
     /// with the outcome.
-    ///
-    /// # Errors
-    ///
-    /// [`StoreError::ReportNotFound`], [`StoreError::ReportResolved`];
-    /// [`StoreError::InvalidInput`] for a bad outcome.
     pub fn resolve(&mut self, actor: Actor, id: i64, outcome: &str) -> Result<ReportRow> {
         check_text("an outcome", outcome, OUTCOME_MAX)?;
         let tx = self.store.conn.transaction()?;
@@ -638,11 +615,6 @@ impl Moderation<'_> {
 
     /// Writes a note on `account` by `author`, audited as `account.note` with its id (never its
     /// text).
-    ///
-    /// # Errors
-    ///
-    /// [`StoreError::InvalidInput`] for a text that is blank, longer than [`NOTE_MAX`] or holds
-    /// control characters; [`StoreError::AccountNotFound`].
     pub fn note(
         &mut self,
         actor: Actor,
@@ -739,10 +711,6 @@ impl Moderation<'_> {
 
     /// Bans the address or network `network` (the caller parsed it), audited as `access.deny`
     /// with the ban's id and end (never the address).
-    ///
-    /// # Errors
-    ///
-    /// [`StoreError::InvalidInput`] for a bad reason, network text or an end not after now.
     pub fn deny(
         &mut self,
         actor: Actor,
@@ -757,10 +725,6 @@ impl Moderation<'_> {
     }
 
     /// Bans every address `account` logged in from, as kept, each audited as [`Self::deny`]'s.
-    ///
-    /// # Errors
-    ///
-    /// [`StoreError::InvalidInput`] when none is kept, for a bad reason or an end not after now.
     pub fn deny_account(
         &mut self,
         actor: Actor,
@@ -785,10 +749,6 @@ impl Moderation<'_> {
     }
 
     /// Lifts address ban `id`, audited as `access.undeny`.
-    ///
-    /// # Errors
-    ///
-    /// [`StoreError::AddressBanNotFound`]; [`StoreError::InvalidInput`] when it does not hold.
     pub fn undeny(&mut self, actor: Actor, id: i64) -> Result<AddressBanRow> {
         let now = ts::now();
         let tx = self.store.conn.transaction()?;
@@ -844,11 +804,6 @@ impl Moderation<'_> {
 
     /// Sets a server switch to `value`, or clears it with `None`, audited as `server.lock` or
     /// `server.motd` (the note says on or off, set or cleared, never the text).
-    ///
-    /// # Errors
-    ///
-    /// [`StoreError::InvalidInput`] for a message of the day that is blank, longer than
-    /// [`MOTD_MAX`] or holds control characters.
     pub fn set_setting(
         &mut self,
         actor: Actor,
@@ -889,7 +844,7 @@ mod tests {
     /// Trade blocks join the sanctions; notes, shared addresses and address bans are kept, and
     /// only the bans in force are listed.
     #[test]
-    fn trade_blocks_notes_alts_and_address_bans() {
+    fn trade_blocks_notes_and_bans() {
         let mut store = Store::open_in_memory().unwrap();
         let admin = Actor::Admin { uid: 1, pid: 1 };
         let mut allow = |glyph: &str| store.accounts().allow(admin, glyph, None).unwrap().id;

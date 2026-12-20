@@ -1,27 +1,6 @@
 //! The harvest layers' live entities (data/harvest.yaml `live`; the Everdark's bomb plants): the
 //! ability engine's entity of the row's prefab, run from that prefab alone, its effects at spawn,
-//! its health and its death's spawns. The bomb plant's (FACT, the install): a pulse every 0.5 s
-//! whose sphere of radius 3 finds a hostile, then a hit of all its one health, whose death spawns
-//! the open bomb at its feet, which blasts 1.5 s later in a capsule of radius 5.7; no brain and
-//! no movement, so it never chases.
-//!
-//! - It is born, the world's own (a trap's spawn cast by no one, its prefab's team), at its harvest
-//!   object's cell once a player in play stands within tuning.yaml's `world.mob_view_enter` of it
-//!   on the ground plane, and taken away once none is within `world.mob_view_leave` (OBSERVED,
-//!   c1101b: 125 full spawns of 53 bomb plants as the player went, none placed as an object).
-//! - Every player present is told of its birth, as of a trap's spawn; one who comes later is told
-//!   of it once within the enter radius.
-//! - A player's hit takes it as a mob's would (`crate::entities`' sided bodies; OWNER 2026-12-15:
-//!   "turning such when player approaches or attacks them").
-//! - One that died is not born again while the world is loaded (ours, as the wild plants that
-//!   never grow back; OBSERVED of the Drowned World's buoys, notes/water/gap-2-2.md: none back
-//!   within the visit).
-//! - One whose prefab is no body stands with its row's `health` (data/harvest.yaml; a buoy's 1,
-//!   FACT its 0x2 f22) on the side the players' hits take, its prefab's rigid body met.
-//! - At its death its prefab's loot (0x4E, its tags' rows of data/loot_tags.yaml) falls for each
-//!   player within its reach as a mob's (`crate::Registry::settle_deaths`), with no kill and no
-//!   experience (OBSERVED: a buoy's one cube of five, 24 of 24 kills,
-//!   notes/water/resources-loot.md; no experience ours).
+//! its health and its death's spawns.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::f32::consts::FRAC_PI_2;
@@ -40,13 +19,13 @@ use crate::events::{EntityId, Outgoing, SessionId, WorldEvent};
 use crate::instance::{Instance, MobDeath, Sim, Vitals};
 use crate::stats::{MAX_HEALTH, STAT_COUNT};
 
-/// How often the cells are swept (ours: the bomb plant's pulse, FACT 0.5 s).
+/// How often the cells are swept (the bomb plant's pulse, 0.5 s).
 const SWEEP: Duration = Duration::from_millis(500);
 
-/// The map columns whose live entities are kept at most before the memo starts anew (ours).
+/// The map columns whose live entities are kept at most before the memo starts anew.
 const MEMO: usize = 4096;
 
-/// The live entities a world bore and those spent (module docs).
+/// The live entities a world bore and those spent.
 #[derive(Debug, Default)]
 pub(crate) struct LivePlants {
     /// Each one standing, by its cell: its entity and its birth, for a player who comes later.
@@ -67,7 +46,7 @@ impl LivePlants {
     }
 }
 
-/// The sweep at `now` (module docs): the dead spent, the far taken away, the near born, the
+/// The sweep at `now`: the dead spent, the far taken away, the near born, the
 /// newcomers told.
 pub(crate) fn tick(instance: &mut Instance, now: Instant) -> Vec<Outgoing> {
     if instance.live_plants.next.is_some_and(|next| now < next) {
@@ -168,7 +147,7 @@ pub(crate) fn tick(instance: &mut Instance, now: Instant) -> Vec<Outgoing> {
     events
 }
 
-/// The birth of the live entity `object` at `now` (module docs), noted as standing.
+/// The birth of the live entity `object` at `now`, noted as standing.
 fn bear(instance: &mut Instance, object: &HarvestObject, now: Instant) -> Vec<Outgoing> {
     let [x, y, z] = object.cell;
     let team = (instance.content().prefabs.get(&object.path)).and_then(|prefab| prefab.team);
@@ -214,7 +193,7 @@ fn prefab_of(birth: &WorldEvent) -> &str {
     }
 }
 
-/// The death of the live entity `id` of `prefab` at `cell`, for its loot alone (module docs);
+/// The death of the live entity `id` of `prefab` at `cell`, for its loot alone;
 /// `None` for one whose prefab holds none.
 fn loot_of(prefab: Option<&Prefab>, id: EntityId, cell: [i32; 3]) -> Option<MobDeath> {
     let prefab = prefab.filter(|prefab| prefab.loot.is_some())?;
@@ -233,7 +212,7 @@ fn loot_of(prefab: Option<&Prefab>, id: EntityId, cell: [i32; 3]) -> Option<MobD
 
 impl Sim {
     /// `id` of `prefab`, no body, standing with `health` on the side the players' hits take, as
-    /// a sided fuse (module docs), its damage factors 1 (ours, as the bomb plant's 0x0E); one
+    /// a sided fuse, its damage factors 1 (as the bomb plant's 0x0E); one
     /// with vitals of its own is left as it is.
     fn stand_hittable(&mut self, id: EntityId, prefab: &Prefab, health: u32) {
         let ents = &mut self.ents;
@@ -268,7 +247,7 @@ mod tests {
         WorldContent, WorldFactory, WorldSpec,
     };
 
-    /// The captured Everdark's seed (OBSERVED, c1101b conn 8 world f4).
+    /// The captured Everdark's seed (its world entry's f4).
     const SEED: u32 = 1_543_350_857;
     const PLANT: &str = "gameplay/bombplant/bombplant";
     const BOMB: &str = "gameplay/bombplant/bombplant_effect_bomb";
@@ -373,12 +352,9 @@ mod tests {
     }
 
     /// With the install (`TRV_INSTALL`; skipped without): the Everdark's bomb plants run the
-    /// install's chain (crate::live_plants). One stands a plant for a player 20 blocks off, is
-    /// born only once a player is within 86 and taken away past 92; a player within its radius of
-    /// 3 or a player's shot turns it into the open bomb at its feet, which blasts 1.5 s later and
-    /// hurts the player near; a spent one is not born again.
+    /// install's chain (crate::live_plants).
     #[test]
-    fn an_everdark_bomb_plant_stands_till_a_player_nears_or_hits_it_then_blasts() {
+    fn bomb_plant_blasts_when_triggered() {
         let Some(root) = std::env::var_os("TRV_INSTALL") else {
             return eprintln!("TRV_INSTALL is not set: skipped");
         };
@@ -477,18 +453,18 @@ mod tests {
         assert!(gone(&woke, plant[0].1));
     }
 
-    /// D13b test 2 (install, `TRV_INSTALL`; skipped without): a Drowned World buoy stands for a
-    /// player near, a player's shot takes its one health, one cube of five of its item falls for
-    /// the player, and it is not born again (OBSERVED, notes/water/resources-loot.md, Buoys).
+    /// With the install (`TRV_INSTALL`; skipped without): a Drowned World buoy stands for a
+    /// player near, and a player's shot takes its one health. One cube of five of its item falls
+    /// for the player, and it is not born again (Buoys).
     #[test]
-    fn a_drowned_world_buoy_falls_to_a_shot_drops_five_and_stays_gone() {
+    fn buoy_drops_five_when_shot() {
         let Some(root) = std::env::var_os("TRV_INSTALL") else {
             return eprintln!("TRV_INSTALL is not set: skipped");
         };
         let install = libretrv_content::Install::open(root).unwrap();
         let content = WorldContent::from_install(&install, "en").unwrap();
         let drowned = crate::worlds::WorldKey::of("drowned").unwrap();
-        // The captured c4 seed (notes/water/gap-2-10.md section 1).
+        // The captured c4 seed.
         let mut rig = Rig::of(content, drowned, 2_058_216_969);
         let instance = rig.registry.instance(rig.world).unwrap();
         let ground = instance.adventure_ground().unwrap();

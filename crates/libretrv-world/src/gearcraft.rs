@@ -1,58 +1,5 @@
 //! Gearcrafting's completion effects: what a gearcraft gives, rolled at each item made for the
 //! player making it.
-//!
-//! FACT, the 103-457 install: each `recipe_gearcrafting_<slot>_<tier>` names three effects in its
-//! field 19 ([`libretrv_content::tables::Recipe::completion`]): the plain chooser
-//! `crafted/<slot>/chooser_<tier>` (it needs `setnone(tags(gearcrafting_enhancer))`), its enhancer
-//! twin (it needs that tag) and `progression/gearcraft_<tier>`. A chooser is a 0x5C list of
-//! power-rank bands, a band a list of class nodes (`ActiveClass`), a class node a 0x226 weighted
-//! pick of leaves, and a leaf a 0x1D4 with its 0x4E and a tag.
-//!
-//! [`resolve`] walks them as the exe walks a 0x5C and a 0x226 (FACT `FUN_140792c10`,
-//! `FUN_140832690`): every child of a list whose requirements [`Subject`] meets, one entry of a
-//! pick by weight. At a leaf:
-//! - a tag `item_lootbox_gearcrafting_vault_<slot>_<rarity>` with a 0x4E f25 of
-//!   `gearcrafting_crafted_*` or `gearcrafting_vault_*` and an item type in f27 is one piece
-//!   ([`Outcome::Piece`]): that rarity (INFERRED: the leaves differ only there), at loot.yaml's
-//!   crafted or vault stars;
-//! - any other tag is rolled from loot_tags.yaml ([`Outcome::Tag`]): the `progression` tree's
-//!   `gearcrafting_lootbox_oncraft_default`, a Gearcrafter's Vault at times (FACT text).
-//!
-//! A piece is a loot piece of the leaf's item type that the player's active class wears
-//! ([`crate::gear::check`], its level aside), made by [`crate::drops::piece`].
-//!
-//! The Gearcrafter's Vault's Lucky! piece (`vault_piece`) runs
-//! `effects/gearcrafting/vault/<slot>_chooser_splitter` the same way: its six choosers each pass at
-//! one Gearcrafting tier, `Profession(6, n, n, 2)`, and list power-rank bands up to that tier's
-//! (FACT).
-//!
-//! A gearcraft item used from the bag ([`Registry::use_gearcraft_item`]) runs the effects
-//! [`item_roots`] names: a Pureforged item (`item/consumable/gearcrafting/vault/<slot>`) its slot's
-//! splitter, a crafted gearcraft consumable its recipe's field 19 (FACT: its own use is
-//! `effects/emptyeffect`, so the tree is trvd's, ours); a crafted item whose own use runs an
-//! effect is none of them (a mysticism potion's field 19 is its crafting payout). A Pureforged
-//! item's use runs `effects/gearcrafting/progression/vault_bonus` too (FACT). The item goes and its
-//! pieces come together, or nothing
-//! changes: a 0x31C item is then answered `OnBlocked` (ours: officially it was probably used up for
-//! nothing, INFERRED), a 0x10E item refused.
-//!
-//! The Gearcrafting progression's vault chances (FACT, the install's trees and their texts):
-//! - a craft's `progression/gearcraft_anyrecipe` lists `lootbox_prog_01` to `_03`, each a leaf
-//!   that needs its upgrade's tag `gearcrafting_lootbox_oncraft_<n>` (held upgrades' tags are the
-//!   subject's, [`crate::progression::Held`]), whose own tag loot_tags.yaml rolls: +2 %, +1 % and
-//!   +0.5 % a Vault (FACT text);
-//! - a Lucky! open of a Vault (the Rare tier's piece, `vault_piece`) and a Pureforged item's use
-//!   run `progression/vault_bonus` ([`VAULT_BONUS`]): its leaves need `gearcrafting_lootbox_lootbox_<n>`
-//!   and give 1, 1 more and 2 more Vaults (FACT text);
-//! - the upgrade `lootbox_dungeon_1` grants `progression/dungeon_listener`, whose 0x814 lists, for
-//!   a chest tagged `lairchest` or `dungeonchest`, `lootbox_dungeon_01` to `_03` (FACT, its
-//!   strings); the engine does not run a 0x814, so a broken chest's looter that holds it runs them
-//!   (`dungeon_bonus`), the last two needing `gearcrafting_lootbox_dungeon_<n>`: +2 %, +1 % and
-//!   +0.5 % for "1 or more" Vaults (FACT text; ours 1 or 2).
-//!
-//! The Gearcrafting level the trees test is the vault route's ([`VaultRoute`], loot.yaml's
-//! `vault.route`), so a route's cap holds for the vault, its items and every enhancer twin alike.
-//! A recipe's own requirement goes through `crate::requirements` as any recipe's, untouched.
 
 use std::collections::BTreeSet;
 use std::sync::Arc;
@@ -76,29 +23,29 @@ use crate::loot::ItemStack;
 use crate::moves::{InventoryError, inventory_events, owner_and_others};
 use crate::registry::Registry;
 
-/// The Gearcrafting tier Shadeweaver, the third (FACT, `prefabs/professions/gearcrafting`; the
-/// number INFERRED, as [`libretrv_content::tables::Professions::level`] counts the tiers reached).
+/// The Gearcrafting tier Shadeweaver, the third (`prefabs/professions/gearcrafting`). The number
+/// assumes [`libretrv_content::tables::Professions::level`] counts the tiers reached.
 pub const SHADEWEAVER: usize = 3;
 
-/// The tag of a leaf that gives a piece, before its slot and rarity (FACT, the install's leaves).
+/// The tag of a leaf that gives a piece, before its slot and rarity (the install's leaves).
 const PIECE_TAG: &str = "item_lootbox_gearcrafting_vault_";
 
-/// The field 25 of a crafted leaf, and of a vault leaf (FACT, the install's leaves).
+/// The field 25 of a crafted leaf, and of a vault leaf (the install's leaves).
 const CRAFTED_TABLE: &str = "gearcrafting_crafted_";
 const VAULT_TABLE: &str = "gearcrafting_vault_";
 
-/// A Pureforged item's path before its slot's `KItemType` name (FACT, the install's eight
+/// A Pureforged item's path before its slot's `KItemType` name (the install's eight
 /// `item/consumable/gearcrafting/vault/<slot>`, whose use applies that slot's splitter).
 const PUREFORGED: &str = "item/consumable/gearcrafting/vault/";
 
 /// The tree a Lucky! Vault and a Pureforged item's use run for the Vaunted Vaulter upgrades
-/// (FACT, the Pureforged items' use lists).
+/// (the Pureforged items' use lists).
 pub const VAULT_BONUS: &str = "effects/gearcrafting/progression/vault_bonus";
 
-/// The effect the upgrade `lootbox_dungeon_1` grants (FACT, the gearcrafting progression).
+/// The effect the upgrade `lootbox_dungeon_1` grants (the gearcrafting progression).
 pub const DUNGEON_LISTENER: &str = "effects/gearcrafting/progression/dungeon_listener";
 
-/// The chest tags the dungeon listener hears and what it runs at one (FACT, its 0x814's
+/// The chest tags the dungeon listener hears and what it runs at one (its 0x814's
 /// strings: three entries, each `lairchest` or `dungeonchest` and one effect).
 const LISTENED: [&str; 2] = ["lairchest", "dungeonchest"];
 const DUNGEON_ROOTS: [&str; 3] = [
@@ -107,16 +54,16 @@ const DUNGEON_ROOTS: [&str; 3] = [
     "effects/gearcrafting/progression/lootbox_dungeon_03",
 ];
 
-/// The effect that does nothing: a crafted gearcraft consumable's own use (FACT, the install).
+/// The effect that does nothing: a crafted gearcraft consumable's own use.
 pub(crate) const EMPTY_EFFECT: &str = "effects/emptyeffect";
 
-/// A leaf's field 27 before its `KItemType` name (FACT, the install's leaves).
+/// A leaf's field 27 before its `KItemType` name (the install's leaves).
 const TYPE_TABLE: &str = "LootTable_";
 
-/// The most lists and picks a walk goes down (ours: the install's trees are four deep).
+/// The most lists and picks a walk goes down (the install's trees are four deep).
 const DEPTH: usize = 12;
 
-/// The weapon types a vault's splitter is named after, its slots beside hat and face (FACT, the
+/// The weapon types a vault's splitter is named after, its slots beside hat and face (the
 /// install's `effects/gearcrafting/vault/weapon_*_chooser_splitter`).
 const VAULT_WEAPONS: [i64; 6] = [
     item_type::WEAPON_PISTOL,
@@ -173,13 +120,13 @@ pub(crate) fn in_level_band(mode: i64, low: f32, high: f32, level: usize) -> boo
     )
 }
 
-/// Who a gearcraft's effects are rolled for (module docs). `Subject::of` builds it through the
+/// Who a gearcraft's effects are rolled for. `Subject::of` builds it through the
 /// vault route; one built by hand, as the tests' are, takes its Gearcrafting level as written.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Subject {
     /// Its active class, the client's number of it (knight 0 to solarion 17).
     pub class: i64,
-    /// Its power rank, stat 25 (FACT `FUN_1408146d0`).
+    /// Its power rank, stat 25 (`FUN_1408146d0`).
     pub power_rank: i64,
     /// Its level in each profession, by [`profession`] value from 0.
     pub professions: [usize; PROFESSIONS],
@@ -248,7 +195,7 @@ impl Subject {
     }
 }
 
-/// What a gearcraft's effects give (module docs).
+/// What a gearcraft's effects give.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Outcome {
     /// One piece of `item_type` at `rarity` and `stars`.
@@ -264,7 +211,7 @@ pub enum Outcome {
     Tag(String),
 }
 
-/// What the effects `roots` give `subject`, their picks drawn from `seed` (module docs).
+/// What the effects `roots` give `subject`, their picks drawn from `seed`.
 #[must_use]
 pub fn resolve(
     roots: &[String],
@@ -340,7 +287,7 @@ fn named_type(name: &str) -> Option<i64> {
         .map(|(value, _)| *value)
 }
 
-/// The rarity a piece tag names (module docs): its last word, or its last two run together
+/// The rarity a piece tag names: its last word, or its last two run together
 /// (`radiant_5` for Radiant5), as a `KItemRarity` from Uncommon to Crystal5.
 fn piece_rarity(tag: &str) -> Option<i64> {
     let head = tag.get(..PIECE_TAG.len())?;
@@ -446,11 +393,11 @@ pub(crate) fn splitters() -> impl Iterator<Item = String> {
     vault_slots().filter_map(splitter)
 }
 
-/// The effects a use of the item at `path` runs (module docs): a Pureforged item's, its slot's
-/// vault splitter; a crafted gearcraft consumable's, the field 19 of the recipe that makes it;
-/// `None` for any other item, and for an item of `items` whose own use runs an effect
-/// (`EMPTY_EFFECT` aside), which that use does instead: a mysticism potion's recipe completes
-/// with its crafting payout (FACT, the install).
+/// The effects a use of the item at `path` runs. A Pureforged item's are its slot's vault
+/// splitter. A crafted gearcraft consumable's are the field 19 of the recipe that makes it.
+/// It's `None` for any other item, and for an item of `items` whose own use runs an effect
+/// (`EMPTY_EFFECT` aside). That use does it instead: a mysticism potion's recipe completes
+/// with its crafting payout.
 #[must_use]
 pub fn item_roots(recipes: &RecipeBook, items: &ItemCatalog, path: &str) -> Option<Vec<String>> {
     let lower = path.to_ascii_lowercase();
@@ -469,9 +416,9 @@ pub fn item_roots(recipes: &RecipeBook, items: &ItemCatalog, path: &str) -> Opti
 }
 
 /// A Gearcrafter's Vault's Lucky! piece for `subject`, whose active class wears by `gear`, drawn
-/// from `seed`: a slot evenly among hat, face and the class's weapon types (ours), then the first
-/// piece its splitter gives ([`made`]), the next slot's when it gives none, and so round; `None`
-/// when no slot's gives one.
+/// from `seed`. A slot is drawn evenly among hat, face and the class's weapon types. Then it is
+/// the first piece its splitter gives ([`made`]), the next slot's when it gives none, and so
+/// round. It is `None` when no slot's gives one.
 pub(crate) fn vault_piece(
     content: &WorldContent,
     (subject, gear): (&Subject, Option<&ClassGear>),
@@ -520,14 +467,9 @@ impl Registry {
         item_roots(&content.recipes, &content.items, &slot.item.prefab)
     }
 
-    /// `session`'s player's use at `now` of its gearcraft item `item` (module docs), its pieces
+    /// `session`'s player's use at `now` of its gearcraft item `item`, its pieces
     /// drawn from `seed` for the player as it stands, through the vault route
     /// (`Subject::of`): one item taken and every piece added, or nothing changed.
-    ///
-    /// # Errors
-    ///
-    /// [`InventoryError::NotInWorld`]; [`InventoryRefusal::NoItem`] when it holds no such item, or
-    /// a use of an item without 0x31C gives nothing.
     pub fn use_gearcraft_item(
         &mut self,
         session: SessionId,
@@ -557,7 +499,7 @@ impl Registry {
             .items
             .get(&path)
             .is_some_and(|def| def.has(CONSUMABLE_COMPONENT));
-        // The tags a craft's tree rolls are the craft's, rolled when it was made (ours); a
+        // The tags a craft's tree rolls are the craft's, rolled when it was made; a
         // Pureforged item's Vault bonus comes with its pieces.
         let pureforged = path.to_ascii_lowercase().starts_with(PUREFORGED);
         if pureforged && !pieces.is_empty() {

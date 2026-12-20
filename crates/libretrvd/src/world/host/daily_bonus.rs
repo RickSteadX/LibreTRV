@@ -1,18 +1,6 @@
 //! The weekday Daily Bonus: the day's `stats` rows of the install's
 //! `prefabs/loot/dailybonus` given to every player as [`Granted::DailyBonus`], labelled
-//! [`DAILY_BONUS_LABEL`], twice for a Patron. A player gets the day's at its join; one in a world
-//! at 11:00 UTC gets the new day's at the tick, [`TURNS_PER_TICK`] players a tick, since each
-//! restat goes to everyone in its world (docs/research/client-crashes.md). The entry's Daily Bonus
-//! service shows the day (`EntryContext::weekday`) at each world entry only.
-//!
-//! The calendar's bonuses ride the same rows (`calendar`): a Bonus Week every day's rows (the
-//! most of each stat and operation, ours), every day's claim factor and bite factor, and 0x228 f3
-//! true (OBSERVED cl, tf: the rows together under the one label, not doubled); an Extra Jump
-//! week +10 Jump (FACT "EXTRA JUMP +10"; its form UNKNOWN, ours a row); a Fast Fishing week the
-//! fastest day's bite factor (ours). A Bonus XP week tells no row (OBSERVED tf): the worlds add
-//! its +100 % themselves (`libretrv_world::Bonuses::bonus_xp`). A player's bonus day
-//! ([`WorldHost::bonus_day`]) is the weekday with a bit for each of the first two, so that a
-//! change of them gives the new rows at the tick.
+//! [`DAILY_BONUS_LABEL`], twice for a Patron.
 
 use std::time::Instant;
 
@@ -24,30 +12,30 @@ use tracing::debug;
 use super::WorldHost;
 use crate::world::content::Bonus;
 
-/// The context name the day's rows go under (FACT, `FUN_140662a30`).
+/// The context name the day's rows go under (`FUN_140662a30`).
 const DAILY_BONUS_LABEL: &str = "dailybonusstats";
 
-/// What a Patron's rows are multiplied by: the service's 0x228 f4 (OBSERVED 2.0 at each Patron
-/// level; FACT text "Double your Daily Bonuses with PATRON!").
+/// What a Patron's rows are multiplied by: the service's 0x228 f4 (2.0 at each Patron
+/// level; text "Double your Daily Bonuses with PATRON!").
 const PATRON_FACTOR: f32 = 2.0;
 
-/// The most copies a day's claim factor gives (ours; a Patron's Friday, 3, is the most the files
+/// The most copies a day's claim factor gives (a Patron's Friday, 3, is the most the files
 /// make).
 const MOST_COPIES: f32 = 10.0;
 
-/// The most players a tick gives a new day's Daily Bonus (ours, outbox safety: 64 players of a
+/// The most players a tick gives a new day's Daily Bonus (outbox safety: 64 players of a
 /// world at 11:00 UTC send each of their clients 64 stats updates over eight ticks, not in one).
 const TURNS_PER_TICK: usize = 8;
 
-/// A bonus day's weekday, and its bits (module docs).
+/// A bonus day's weekday, and its bits.
 const WEEKDAY: i64 = 7;
 const EVERY_DAY: i64 = 1 << 3;
 const EXTRA_JUMP: i64 = 1 << 4;
 
-/// The modifiers' Add operation (FACT, `ModData` f1).
+/// The modifiers' Add operation (`ModData` f1).
 const ADD: i64 = 1;
 
-/// A modifier's context flags when the files give none (the class default, FACT).
+/// A modifier's context flags when the files give none (the class default).
 const CLASS_FLAGS: i64 = 3;
 
 impl WorldHost {
@@ -56,7 +44,7 @@ impl WorldHost {
         libretrv_world::crafting::weekday(self.registry.wall_ms(Instant::now()))
     }
 
-    /// Today's bonus day: the weekday with the bits of the calendar's bonuses on (module docs).
+    /// Today's bonus day: the weekday with the bits of the calendar's bonuses on.
     pub(crate) fn bonus_day(&self) -> i64 {
         let bits = [
             (Bonus::BonusWeek, EVERY_DAY),
@@ -82,7 +70,7 @@ impl WorldHost {
         }
     }
 
-    /// The Daily Bonus modifiers of the bonus day `day` (module docs), a Patron's for `patron`.
+    /// The Daily Bonus modifiers of the bonus day `day`, a Patron's for `patron`.
     pub(super) fn daily_bonus_stats(&self, day: i64, patron: bool) -> Vec<Modifier> {
         let factor = if patron { PATRON_FACTOR } else { 1.0 };
         let bonus = &self.registry.content().daily_bonus;
@@ -120,10 +108,9 @@ impl WorldHost {
         rows
     }
 
-    /// How many times the claim `key` is given today, a Patron's for `patron`: the day's factor `f`
-    /// of the key (FACT, Friday's `claim` effects of 2.0), or `1 + (f - 1) × PATRON_FACTOR` for a
-    /// Patron (FACT text "2x, 3x for a Patron"), rounded and at least once. Each copy is its own
-    /// receipt: the grant is server-only (the client's claims grant slot is a `return 0`).
+    /// How many times the claim `key` is given today, a Patron's for `patron`. It is the day's
+    /// factor `f` of the key (Friday's `claim` effects of 2.0), or `1 + (f - 1) * PATRON_FACTOR`
+    /// for a Patron (text "2x, 3x for a Patron"). It is rounded and at least once.
     pub(super) fn claim_copies(&self, key: &str, patron: bool) -> usize {
         let bonus = &self.registry.content().daily_bonus;
         let days = Self::bonus_weekdays(self.bonus_day()).into_iter();
@@ -172,8 +159,7 @@ impl WorldHost {
         }
     }
 
-    /// The players in a world whose Daily Bonus is of a day gone, each given the new day's
-    /// (module docs).
+    /// The players in a world whose Daily Bonus is of a day gone, each given the new day's.
     pub(super) fn new_bonus_days(&mut self, now: Instant) {
         let weekday = libretrv_world::crafting::weekday(self.registry.wall_ms(now));
         let weekday = (self.bonus_day() & !WEEKDAY) | weekday;

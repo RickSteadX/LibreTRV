@@ -1,20 +1,6 @@
 //! What a melee attack whose ability has a melee volume reaches ([`MeleeReach`]): the shape its
-//! prefab's melee component holds (FACT, `libretrv_content::tables::MeleeVolume`, read per class
+//! prefab's melee component holds (`libretrv_content::tables::MeleeVolume`, read per class
 //! from the install), placed as the client's melee component places it.
-//!
-//! - A shape on the attacker stands at its feet turned by its facing (FACT, `FUN_14076ebe0`) and
-//!   hits a body it meets ([`MeleeReach::reaches_capsule`], a box's [`MeleeReach::reaches_box`];
-//!   a player's place on its feet INFERRED); no block stands between (FACT, the client's melee
-//!   tests no ray).
-//! - A shape on a bone with a read animation ([`Sweep`]) sweeps the bone's place at every moment of
-//!   the hit windows (FACT, docs/research/w13c-granny-swings.md section 4), one window a sweep
-//!   ([`Sweep::of_window`], [`Sweep::of_hit`]).
-//! - Without a read animation it sweeps S1's arc ([`HAND_REACH`], [`TARGET_RADIUS`],
-//!   [`super::SWING_ARC`]; s8-combat section 3.3: hits to 3.03 blocks and 56° at p90, OBSERVED);
-//!   without a facing, only what stands close ([`super::swing_hits`]).
-//!
-//! The attacker frame is the model's (OBSERVED, w13c section 5): y up, +z the facing, +x what a yaw
-//! turns to (cos yaw, 0, −sin yaw), one unit a block.
 
 use std::sync::Arc;
 
@@ -23,24 +9,24 @@ use libretrv_content::tables::{MeleeShape, MeleeVolume, SwingPath};
 use super::{SWING_ARC, SWING_CLOSE, SWING_HEIGHT};
 use crate::mobs;
 
-/// How far from the attacker's axis the bone of its weapon hangs, on the ground plane, in blocks.
-/// Ours: a hand's reach; with it, the boomeranger's swing reaches 3.15 blocks plus the target's
-/// width, where S1's hits reached 3.03 (s8-combat section 3.3).
+/// How far from the attacker's axis the bone of its weapon hangs, on the ground plane, in blocks:
+/// a hand's reach. With it, the boomeranger's swing reaches 3.15 blocks plus the target's width,
+/// where S1's hits reached 3.03.
 const HAND_REACH: f32 = 0.5;
 
-/// Half the width of a target's body, in blocks (ours, from the mobs' hitbox 0x2A f0 =
-/// [0.5, 1.5, 0.5], s7-spawn-and-chat section 3.4, read as half extents).
+/// Half the width of a target's body, in blocks (from the mobs' hitbox 0x2A f0 =
+/// [0.5, 1.5, 0.5], read as half extents).
 pub const TARGET_RADIUS: f32 = 0.5;
 
-/// The most anchors one [`Sweep`] keeps (ours: the knight's two swings hold 14, the lancer's
+/// The most anchors one [`Sweep`] keeps (the knight's two swings hold 14, the lancer's
 /// four 22).
 pub const MAX_ANCHORS: usize = 256;
 
 /// The points of a target's body a shape without a closed form (a box, a wedge) is met at, from
-/// its feet to its top (ours: 0.3 blocks apart on a mob's 2.5).
+/// its feet to its top (0.3 blocks apart on a mob's 2.5).
 const BODY_POINTS: usize = 9;
 
-/// One place of a bone during a swing, in the attacker frame (module docs).
+/// One place of a bone during a swing, in the attacker frame.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Anchor {
     /// The bone's place, in blocks from the attacker's feet.
@@ -49,7 +35,7 @@ pub struct Anchor {
     pub turn: [f32; 4],
 }
 
-/// The places a shape on a bone takes during a swing (module docs): every sample of each hit
+/// The places a shape on a bone takes during a swing: every sample of each hit
 /// window of each of the ability's animations, and each single hit.
 #[derive(Clone, PartialEq)]
 pub struct Sweep {
@@ -147,18 +133,17 @@ impl Sweep {
         }))
     }
 
-    /// Its anchors.
     #[must_use]
     pub fn anchors(&self) -> &[Anchor] {
         &self.anchors
     }
 }
 
-/// The reach of a melee volume (module docs): its shape, whether it hangs on a bone, and the
+/// The reach of a melee volume: its shape, whether it hangs on a bone, and the
 /// bone's sweep when the animation was read.
 #[derive(Debug, Clone, PartialEq)]
 pub struct MeleeReach {
-    /// The shape (FACT, the install).
+    /// The shape.
     pub shape: MeleeShape,
     /// Whether it hangs on a bone, which moves with the animation.
     pub on_bone: bool,
@@ -187,7 +172,7 @@ impl MeleeReach {
     }
 
     /// The reach of an attacker drawn at `scale` (0x2E f4): its bone's places scaled, its turns
-    /// and its shape not (FACT `FUN_14076ebe0`, `FUN_1405fa2f0`, `FUN_14090bf70`).
+    /// and its shape not (`FUN_14076ebe0`, `FUN_1405fa2f0`, `FUN_14090bf70`).
     #[must_use]
     pub fn scaled(mut self, scale: f32) -> Self {
         if let Some(sweep) = self.sweep.as_deref() {
@@ -262,7 +247,7 @@ impl MeleeReach {
             return away <= 2.0 * SWING_CLOSE && dy.abs() <= SWING_HEIGHT;
         };
         if let Some(sweep) = self.sweep.as_deref() {
-            // The body's axis in the attacker frame (module docs).
+            // The body's axis in the attacker frame.
             let (sin, cos) = yaw.sin_cos();
             let foot = [dx * cos - dz * sin, dy, dx * sin + dz * cos];
             let head = [foot[0], dy + height.max(0.0), foot[2]];
@@ -322,9 +307,9 @@ impl MeleeReach {
     }
 
     /// Whether a melee hit from feet at `at`, facing `yaw`, meets a capsule of a compound body,
-    /// every point within `radius` of the segment `core`: the shape placed as for a
-    /// column, met by the capsule; without a facing or a read swing of a shape on a bone, the
-    /// column's rule at the capsule's point nearest `at`.
+    /// every point within `radius` of the segment `core`. The shape is placed as for a column
+    /// and met by the capsule. Without a facing or a read swing of a shape on a bone, the
+    /// column's rule applies at the capsule's point nearest `at`.
     #[must_use]
     pub(crate) fn reaches_capsule(
         &self,
@@ -333,7 +318,7 @@ impl MeleeReach {
         core: ([f32; 3], [f32; 3]),
         radius: f32,
     ) -> bool {
-        // Into the attacker frame (module docs).
+        // Into the attacker frame.
         let frame = |yaw: f32, point: [f32; 3]| {
             let (sin, cos) = yaw.sin_cos();
             let [dx, dy, dz] = sub(point, at);
@@ -354,11 +339,10 @@ impl MeleeReach {
     }
 
     /// Whether a melee hit from feet at `at`, facing `yaw`, meets an upright box centred at
-    /// `centre` with half sizes `half` (a chest's body, `crate::ability_entities::sweep::Aabb`):
-    /// the shape placed as for a column, overlapping the box (FACT, the client's melee is a
-    /// Bullet overlap of the shape with the bodies, `FUN_14076f060`, and a box body is a
-    /// `btBoxShape` of half its size, `FUN_14090fe00`). Without a facing, or for a shape on a
-    /// bone with no read swing, the column rule applies at the box's point nearest `at`.
+    /// `centre` with half sizes `half` (a chest's body, `crate::ability_entities::sweep::Aabb`).
+    /// The shape is placed as for a column and overlaps the box. The client's melee is a Bullet
+    /// overlap of the shape with the bodies (`FUN_14076f060`). A box body is a `btBoxShape` of
+    /// half its size (`FUN_14090fe00`).
     #[must_use]
     pub(crate) fn reaches_box(
         &self,
@@ -367,7 +351,7 @@ impl MeleeReach {
         centre: [f32; 3],
         half: [f32; 3],
     ) -> bool {
-        // The box in the attacker frame (module docs): its axes turn with the facing.
+        // The box in the attacker frame: its axes turn with the facing.
         let placed = |yaw: f32| {
             let (sin, cos) = yaw.sin_cos();
             let [dx, dy, dz] = sub(centre, at);
@@ -495,7 +479,7 @@ impl Hull {
             let side = if k & 1 == 0 { -wide } else { wide };
             [side, if k & 2 == 0 { 0.0 } else { height }, ahead]
         };
-        // The edges of its two slanted sides, on +x and on −x.
+        // The edges of its two slanted sides, on +x and on -x.
         let (plus, minus) = ([far - near, 0.0, length], [near - far, 0.0, length]);
         let up = [0.0, 1.0, 0.0];
         Self {
@@ -670,7 +654,7 @@ fn nearest(a: [f32; 3], b: [f32; 3], p: [f32; 3]) -> [f32; 3] {
     [0, 1, 2].map(|i| a[i] + ab[i] * t)
 }
 
-/// The distance between the segments `p1`–`q1` and `p2`–`q2` ([`closest`]).
+/// The distance between the segments `p1` to `q1` and `p2` to `q2` ([`closest`]).
 pub(crate) fn segment_segment(p1: [f32; 3], q1: [f32; 3], p2: [f32; 3], q2: [f32; 3]) -> f32 {
     let (s, t) = closest(p1, q1, p2, q2);
     let c1 = [0, 1, 2].map(|i| p1[i] + (q1[i] - p1[i]) * s);
@@ -678,7 +662,7 @@ pub(crate) fn segment_segment(p1: [f32; 3], q1: [f32; 3], p2: [f32; 3], q2: [f32
     dot(sub(c1, c2), sub(c1, c2)).sqrt()
 }
 
-/// Where along the segments `p1`–`q1` and `p2`–`q2` their closest points lie, each a share of
+/// Where along the segments `p1` to `q1` and `p2` to `q2` their closest points lie, each a share of
 /// its segment (after Ericson's Real-Time Collision Detection 5.1.9).
 pub(crate) fn closest(p1: [f32; 3], q1: [f32; 3], p2: [f32; 3], q2: [f32; 3]) -> (f32, f32) {
     let (d1, d2, r) = (sub(q1, p1), sub(q2, p2), sub(p1, p2));
@@ -721,7 +705,7 @@ mod tests {
     const AT: [f32; 3] = [0.0, 85.0, 0.0];
 
     #[test]
-    fn a_chests_box_is_met_at_its_corners_and_missed_over_its_top_where_a_column_errs() {
+    fn chest_box_hit_at_corners() {
         let (east, half, upright) = (Some(EAST), [0.5; 3], [0.0, 0.0, 0.0, 1.0]);
         let centre = |feet: [f32; 3]| [feet[0], feet[1] + 0.5, feet[2]];
         let column = |reach: &MeleeReach, feet| {
@@ -781,7 +765,7 @@ mod tests {
     }
 
     #[test]
-    fn a_bone_s_shape_sweeps_the_arc_to_its_reach() {
+    fn bone_shape_sweeps_arc() {
         // The knight's capsule: 0.4 wide, 2.45 long, on the hand: 0.5 + 2.85 + 0.5.
         let knight = MeleeReach {
             shape: MeleeShape::Lengthwise {
@@ -820,7 +804,7 @@ mod tests {
     }
 
     #[test]
-    fn a_wedge_on_the_attacker_reaches_its_own_length_and_width() {
+    fn wedge_reaches_length_and_width() {
         // The bard's: half 0.5 wide at the feet, 1.4 at 2 ahead, 1.9 tall.
         let bard = MeleeReach {
             shape: MeleeShape::Wedge {
@@ -903,7 +887,7 @@ mod tests {
     }
 
     #[test]
-    fn a_sweep_hits_where_its_bone_takes_the_shape_and_nowhere_else() {
+    fn sweep_hits_only_bone_shape() {
         let blade = MeleeShape::Lengthwise {
             radius: 0.2,
             length: 3.0,
@@ -951,7 +935,7 @@ mod tests {
     }
 
     #[test]
-    fn a_sweep_takes_the_hit_windows_and_the_single_hits_of_every_variant() {
+    fn sweep_takes_variant_windows() {
         use libretrv_content::tables::{SwingPath, SwingSample};
         let sample = |time: f32| SwingSample {
             time,

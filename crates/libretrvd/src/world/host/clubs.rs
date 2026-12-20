@@ -1,17 +1,11 @@
-//! The world host's part of clubs: a club's making, the Club Card the player uses, or the first of
-//! its bag for `/club new`, taken in the commit that stores the club (`crate::clubs::create`); a
-//! club's world's zone records, which its `worldpermissions` service shows at each entry and
-//! each changed one after; the club answers that are world notices; and its services
+//! The world host's part of clubs. A club's making: the Club Card the player uses, or the first of
+//! its bag for `/club new`, taken in the commit that stores the club (`crate::clubs::create`). A
+//! club's world's zone records, which its `worldpermissions` service shows at each entry and each
+//! changed one after. The club answers that are world notices. Its services
 //! (`crate::protocol::clubs::ClubWorldServices`): the `clubchest` and `officerchest` of its chests
-//! (`libretrv_world::chests`), which each player's entry shows filled, a move's change to every
-//! player of the world, and the moves name; in a club's world a new club's vault, fixtures,
+//! (`libretrv_world::chests`). Each player's entry shows them filled. Also a move's change to
+//! every player of the world, and the moves name. In a club's world, a new club's vault, fixtures,
 //! fixture places and adventure board.
-//!
-//! A used Club Card waits on the bar while its name is judged, as the official server shows it
-//! (OBSERVED 3): its client is sent the card out of the bag and on bar slot
-//! [`CARD_ESCROW_SLOT`] under a fresh id, then, once answered, the bar slot empty and, for a
-//! refusal, the card back where it was. Only the client sees this; the card stays in the bag
-//! until the commit that makes the club takes it.
 
 use std::sync::PoisonError;
 use std::time::Instant;
@@ -33,7 +27,7 @@ use crate::protocol::clubs::{
 };
 use crate::world::content::ServiceEntity;
 
-/// The bar slot a used Club Card waits on while its name is judged (OBSERVED 3; the capture's bar
+/// The bar slot a used Club Card waits on while its name is judged (3; the capture's bar
 /// holds nothing else there).
 pub(crate) const CARD_ESCROW_SLOT: usize = 29;
 
@@ -43,7 +37,6 @@ struct HeldCard {
     entity: u64,
     kind: ContainerKind,
     at: usize,
-    /// Its container's size.
     size: usize,
     /// What its slot holds.
     slot: Slot,
@@ -82,7 +75,7 @@ pub(crate) enum CardTake {
 impl WorldHost {
     /// The Club Card `item` that `account`'s player holds where a use may take it
     /// ([`libretrv_world::inventory::Inventory::usable`]), or with `None` the first Club Card or
-    /// Vault Club Card of its bag, and the type of club it makes (0x19E s1 f0, FACT).
+    /// Vault Club Card of its bag, and the type of club it makes (0x19E s1 f0).
     pub(crate) fn club_card(
         &self,
         account: AccountId,
@@ -190,7 +183,7 @@ impl WorldHost {
         }
     }
 
-    /// Shows `account`'s client its used Club Card `item` waiting on the bar (module docs): one
+    /// Shows `account`'s client its used Club Card `item` waiting on the bar: one
     /// update, the card's bag slot without it, then bar slot [`CARD_ESCROW_SLOT`] holding it under
     /// a fresh id. Nothing when the player holds the card no more.
     pub(crate) fn club_card_to_escrow(&mut self, account: AccountId, item: i64) {
@@ -208,7 +201,7 @@ impl WorldHost {
         self.send_card_changes(held.session, held.entity, changes);
     }
 
-    /// Ends the wait of `account`'s Club Card `item` (module docs): one update, bar slot
+    /// Ends the wait of `account`'s Club Card `item`: one update, bar slot
     /// [`CARD_ESCROW_SLOT`] empty and, when `returned`, the card's bag slot as the player holds it.
     pub(crate) fn club_card_from_escrow(&mut self, account: AccountId, item: i64, returned: bool) {
         let Some(session) = self.session_of_account(account) else {
@@ -274,12 +267,11 @@ impl WorldHost {
     }
 
     /// The services the entry of the club's world `world` adds to the hub's
-    /// ([`crate::protocol::clubs::ClubWorldServices`]): its `clubchest` and `officerchest`, each
+    /// ([`crate::protocol::clubs::ClubWorldServices`]). Its `clubchest` and `officerchest`, each
     /// empty at the club's chest size (each player's entry fills them,
-    /// [`WorldHost::club_entry_bodies`]), and in a club's world, not a vault club's, a new club's
-    /// `clubvault`, `clubfixtures`, `fixtureservice` and `adventureservice`; all built on the hub
-    /// entry's `gmworldinventory` service's 0x0. None for any other world, or when the hub entry
-    /// holds no such service (the chests then open nothing).
+    /// [`WorldHost::club_entry_bodies`]). In a club's world, not a vault club's, a new club's
+    /// `clubvault`, `clubfixtures`, `fixtureservice` and `adventureservice`. All are built on the
+    /// hub entry's `gmworldinventory` service's 0x0.
     pub(crate) fn club_services(&self, world: WorldId) -> Vec<ServiceEntity> {
         let Some(instance) = self.registry.instance(world) else {
             return Vec::new();
@@ -318,10 +310,10 @@ impl WorldHost {
     }
 
     /// What `session`'s player's entry of its world shows in the club services' place
-    /// ([`crate::protocol::clubs::club_entry_bodies`]): the club's two chests as the club holds
-    /// them, whatever the player's rank (OBSERVED: a member of two minutes was sent both filled),
-    /// and its vault, fixtures and fixture places as it holds them now (`club_fixtures`); nothing
-    /// outside a club's world, or when its services were left out (`WorldHost::club_services`).
+    /// ([`crate::protocol::clubs::club_entry_bodies`]). The club's two chests as the club holds
+    /// them, whatever the player's rank (a member of two minutes was sent both filled). Its
+    /// vault, fixtures and fixture places as it holds them now (`club_fixtures`). Nothing outside
+    /// a club's world, or when its services were left out (`WorldHost::club_services`).
     pub(crate) fn club_entry_bodies(
         &mut self,
         store: &mut Store,

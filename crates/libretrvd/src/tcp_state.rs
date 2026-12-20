@@ -1,9 +1,5 @@
 //! What the kernel knows of one of trvd's TCP connections: the bytes trvd wrote that the peer has
-//! not acknowledged yet, and the smoothed round trip. Read through the kernel's socket
-//! diagnostics (`NETLINK_SOCK_DIAG`, `inet_diag`, what `ss` reads), one exact lookup by the
-//! connection's addresses, over socket2's safe API. Linux only: elsewhere, or where the kernel
-//! refuses (no `inet_diag`, a sandbox without netlink sockets), [`Probe::open`] or
-//! [`Probe::state`] give `None` and the callers keep their fixed timings.
+//! not acknowledged yet, and the smoothed round trip.
 
 use std::io::Read;
 use std::net::SocketAddr;
@@ -20,7 +16,7 @@ pub(crate) struct TcpState {
     pub(crate) rtt: Duration,
 }
 
-/// Asks the kernel for the state of the connection between `local` and `peer` (module docs).
+/// Asks the kernel for the state of the connection between `local` and `peer`.
 pub(crate) struct Probe {
     socket: Socket,
     local: SocketAddr,
@@ -149,7 +145,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_kernel_tells_the_unacknowledged_bytes_and_the_round_trip() {
+    fn kernel_reports_unacked_and_rtt() {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         // A reader with a small window, which reads nothing at first.
         let reader = Socket::new(Domain::IPV4, Type::STREAM, None).unwrap();
@@ -204,7 +200,7 @@ mod tests {
     }
 
     #[test]
-    fn a_short_or_foreign_answer_gives_nothing() {
+    fn short_answer_gives_nothing() {
         assert_eq!(parse(&[], 1), None);
         let mut answer = vec![0u8; HEADER + DIAG_MSG + 4 + 104];
         let len = answer.len() as u32;

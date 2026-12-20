@@ -1,31 +1,5 @@
-//! Tether groups: players near each other join one by invite (each player's 0x33A, FACT; the
-//! exe keeps the groups on the world's 0x338, trvd per world here). The rules are the exe's
-//! authority code (FACT, `FUN_1407a60e0` to `FUN_1407a8710`); the numbers are data/tuning.yaml's
-//! `tether`.
-//!
-//! - `Invite (i64 target)`: the inviter has no invite of its own pending; the target is a player
-//!   of its world within `reach`, in no group and with no invite pending, else nothing happens.
-//!   A target that refused this inviter `declines` times within `declines_s` holds it back with
-//!   `OnError (5)`. Else the inviter's group hears `$Tether_PlayerInvitedFormat` and the target
-//!   gets `OnInvited (group, inviter)`, -1 for a group its accept makes.
-//! - `OnAcceptInvitation ()`: a group made for an inviter in none (the inviter first, its leader),
-//!   then the join: past `size` members `OnError (1)`, a group gone `2`. A member's 0x33A f0 is
-//!   its group and f1 true, the HUD's tether icon (FACT: the creator's set, a joiner's the
-//!   negation of the 0x338 flag, false by default), shown to the world and, after the others'
-//!   spawns, to a player who comes in later (ours); each join is told the group as
-//!   `$Tether_PlayerJoinedFormat`. A player in a group holds no invite: its join drops any sent
-//!   to it (ours). An inviter leaving the world takes its invites with it, and their accept does
-//!   nothing, as the exe's does (FACT `FUN_1407a64d0`).
-//! - `OnDeclineInvitation ()`: `OnError (4)` to the inviter, a refusal counted.
-//! - `Leave (i64 player)`, or `Leave ()`: the player itself, or a member its leader kicks, as
-//!   `Kick (i64 player)` does (FACT the name, its handler a stub; ours the leader's alone). The
-//!   leader's leave, or any leave of a group of two, disbands it: `$Tether_Disbanded`, every f0
-//!   -1 and f1 false. Else `$Tether_PlayerLeftFormat`, the player's f0 -1. A player leaving its
-//!   world leaves too, its refusals there forgotten; a world's state goes with its last player.
-//!
-//! The group's lines go to its members as system lines (`WORLD_LOC_NOTIFICATION`, ours: the exe
-//! says them on the group's chat channel). The 0x33A f2 timepoint, the out-of-range warning's,
-//! is not sent.
+//! Tether groups: players near each other join one by invite (each player's 0x33A; the
+//! exe keeps the groups on the world's 0x338, trvd per world here).
 
 use std::collections::{BTreeMap, HashMap};
 use std::time::{Duration, Instant};
@@ -41,10 +15,10 @@ use super::{Delivery, WorldHost, id64};
 use crate::protocol;
 use crate::world::net_event::{self, Param};
 
-/// The tether's component, 0x33A (FACT).
+/// The tether's component, 0x33A.
 const TETHER_COMPONENT: u64 = 0x33A;
 
-/// `OnError`'s codes (FACT `FUN_1401630e0`); 3, InvalidTarget, is the exe's joiner not found
+/// `OnError`'s codes (`FUN_1401630e0`); 3, InvalidTarget, is the exe's joiner not found
 /// (`FUN_1407a85e0`), never trvd's: its accepter is in the world.
 const MAX_CAPACITY: i64 = 1;
 const INVALID_GROUP: i64 = 2;
@@ -78,7 +52,7 @@ impl Tethers {
 }
 
 impl WorldHost {
-    /// A tether request of `session`'s player (module docs): `name` with `params` at `now`.
+    /// A tether request of `session`'s player: `name` with `params` at `now`.
     pub(crate) fn tether_event(
         &mut self,
         session: SessionId,
@@ -412,7 +386,7 @@ fn tether_event(entity: EntityId, event: &str, params: &[Param]) -> RawMessage {
 }
 
 /// `entity`'s 0x33A: f0 its group, -1 for none, and f1 whether it is in one, the tether icon
-/// (FACT the fields and their values while the 0x338 flag is false, as trvd keeps it).
+/// (the fields and their values while the 0x338 flag is false, as trvd keeps it).
 fn tether_update(entity: EntityId, group: Option<i32>) -> Result<RawMessage, BuildError> {
     let mut delta = Delta::new(TETHER_COMPONENT)?;
     delta.set_in(0, 0, Val::Int(group.map_or(-1, i64::from)))?;

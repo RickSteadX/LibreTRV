@@ -66,7 +66,7 @@ fn held(t: &Harness, session: u64, prefab: &str) -> Option<(u32, i64)> {
 /// Each box opens, by its key where its rule takes one, to an item of its drawn tier's own
 /// table, and the key is taken.
 #[test]
-fn each_box_opens_to_an_item_of_its_own_table_and_its_key_is_taken() {
+fn box_opens_from_own_table() {
     let Some(root) = install_root() else {
         return;
     };
@@ -134,7 +134,7 @@ fn each_box_opens_to_an_item_of_its_own_table_and_its_key_is_taken() {
 /// The Lustrous Gem Box falls from a chest on Wednesday alone (or every day of a Bonus Week),
 /// up to three a game day, six for a Patron, and only where the finder's day is counted.
 #[test]
-fn the_lustrous_gem_box_falls_on_gem_day_up_to_the_days_most() {
+fn lustrous_gem_box_daily_cap() {
     const BOX: &str = "item/lootbox/gems/foci";
     const WEDNESDAY: u8 = 1 << 2;
     let content = content();

@@ -1,5 +1,6 @@
-//! `trv-bench check`: whether a run could start here. [`Facts::read`] reads the machine and
-//! bind-probes the bench's ports; [`judge`] decides from what it read. Neither starts anything.
+//! `trv-bench check`: decides whether a run could start on this machine. [`Facts::read`] reads
+//! the machine and test-binds the bench's ports, and [`judge`] decides from those facts.
+//! Neither starts anything.
 
 use std::net::{IpAddr, TcpListener};
 use std::path::{Path, PathBuf};
@@ -49,7 +50,6 @@ pub struct Facts {
     /// The temp folder (`TMPDIR`, else /tmp), absolute through any link; none when it is set
     /// empty.
     pub temp: Option<PathBuf>,
-    /// Bytes free there.
     pub disk_free: u64,
     /// `MemAvailable`, in bytes.
     pub memory_available: u64,
@@ -58,11 +58,9 @@ pub struct Facts {
     /// The bench's ports that do not bind on [`ADDRESS`]. The live server's, which [`judge`] refuses
     /// anyway, are never probed.
     pub ports_taken: Vec<u16>,
-    /// The logical CPUs online.
     pub cpus_online: Vec<u32>,
     /// The `trv-bench-*` units active or failed, or why systemctl could not say.
     pub units: Result<Vec<String>, String>,
-    /// Whether the bench's lock is held.
     pub lock_held: bool,
     /// The build profile trvd picks for the install, or why there is none.
     pub install: Result<String, String>,
@@ -169,7 +167,7 @@ pub fn judge(facts: &Facts, ports: Ports, split: Split, refuse_if_busy: bool) ->
         .find(|port| *port == live_as || *port >= live_worlds)
     {
         refuse.push(format!(
-            "port {port} is the owner's trvd's ({live_as}, {live_worlds} up)"
+            "port {port} is a running trvd's ({live_as}, {live_worlds} up)"
         ));
     }
     if !facts.ports_taken.is_empty() {

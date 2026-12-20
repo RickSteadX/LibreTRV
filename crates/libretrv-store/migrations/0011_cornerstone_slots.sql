@@ -1,6 +1,6 @@
--- Schema version 11: cornerstone slots (cornerstones step 5). A player keeps up to 4 builds, one per
--- slot (FACT, the client's component 0x96), each with its own revisions; those saved before are
--- slot 0's. A slot without a name row has the client's default name.
+-- Schema version 11: cornerstone slots. A player keeps up to 4 builds, one per slot (the client's
+-- component 0x96), each with its own revisions; those saved before are slot 0's. A slot without a
+-- name row has the client's default name.
 
 ALTER TABLE cornerstones ADD COLUMN slot INTEGER NOT NULL DEFAULT 0 CHECK (slot BETWEEN 0 AND 3);
 

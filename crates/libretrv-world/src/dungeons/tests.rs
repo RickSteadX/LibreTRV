@@ -76,7 +76,7 @@ fn kit(kind: KitKind, pieces: Vec<(Arc<PieceShape>, u32, f32)>) -> Kit {
 }
 
 #[test]
-fn a_quarter_turn_is_the_client_s() {
+fn quarter_turn_matches_client() {
     assert_eq!(turn([1, 2, 3], 0), [1, 2, 3]);
     assert_eq!(turn([1, 2, 3], 1), [3, 2, -1]);
     assert_eq!(turn([1, 2, 3], 2), [-1, 2, -3]);
@@ -87,12 +87,12 @@ fn a_quarter_turn_is_the_client_s() {
     }
 }
 
-/// A piece's objects face as the official server's: an anchor's turns are quarters of +90° from
-/// a yaw of 180°, turned with the piece (OBSERVED, the spawn shrines: the wall sign, unturned on
-/// its anchor, faced 0° on a pad turned 180°; on a pad turned a quarter, turn-1 and turn-3
-/// stations faced 180° and 0°). An object's rotation counts quarters of −90°.
+/// A piece's objects face as the official server's. An anchor's turns are quarters of +90 degrees from
+/// a yaw of 180 degrees, turned with the piece. In the spawn shrines, the wall sign, unturned on its
+/// anchor, faced 0 degrees on a pad turned 180 degrees. On a pad turned a quarter, turn-1 and turn-3 stations
+/// faced 180 degrees and 0 degrees. An object's rotation counts quarters of -90 degrees.
 #[test]
-fn objects_face_as_their_anchors_say_turned_with_their_piece() {
+fn objects_turn_with_piece() {
     use libretrv_content::dungeon::PieceObject;
     let mut source = MemoryPieces::new();
     let shape = piece("pad", joint(0, 0, [0; 3]), 1, vec![], vec![], &mut source);
@@ -120,15 +120,15 @@ fn objects_face_as_their_anchors_say_turned_with_their_piece() {
         let objects = dungeon.objects(&source).unwrap();
         objects.iter().map(|o| o.rotation).collect::<Vec<_>>()
     };
-    // Unturned: 180°, 270°, 0° and 90°. Turned 180°: 0°, 90°, 180° and 270°. Turned (x, z) to
-    // (-z, x): 90°, 180°, 270° and 0°.
+    // Unturned: 180 degrees, 270 degrees, 0 degrees and 90 degrees. Turned 180 degrees: 0 degrees, 90 degrees, 180 degrees and 270 degrees. Turned (x, z) to
+    // (-z, x): 90 degrees, 180 degrees, 270 degrees and 0 degrees.
     assert_eq!(facing(0), [2, 1, 0, 3]);
     assert_eq!(facing(2), [0, 3, 2, 1]);
     assert_eq!(facing(3), [3, 2, 1, 0]);
 }
 
 #[test]
-fn a_child_s_plug_lies_on_its_socket_facing_its_way() {
+fn child_plug_meets_socket() {
     let mut source = MemoryPieces::new();
     let root = piece(
         "root",
@@ -168,10 +168,10 @@ fn a_child_s_plug_lies_on_its_socket_facing_its_way() {
 }
 
 #[test]
-fn a_later_piece_s_carve_cuts_an_earlier_piece_s_blocks_but_no_indestructible_one() {
+fn carve_spares_indestructible_blocks() {
     // The root: a row of blocks at x 1 to 4, the last indestructible (26), and a carve over its
-    // middle; a cave plugs in on top and carves down into the row (as a spire lair's boss room
-    // cuts its spire), with a block on the root's carve.
+    // middle. A cave plugs in on top and carves down into the row (as a spire lair's boss room
+    // cuts its spire). It has a block on the root's carve.
     let mut source = MemoryPieces::new();
     let root = piece(
         "root",
@@ -237,7 +237,7 @@ fn a_later_piece_s_carve_cuts_an_earlier_piece_s_blocks_but_no_indestructible_on
 }
 
 #[test]
-fn a_piece_used_up_gives_way_and_the_used_up_come_back_when_none_is_left() {
+fn used_up_pieces_return() {
     let mut source = MemoryPieces::new();
     let root = piece(
         "root",
@@ -276,10 +276,10 @@ fn with_volumes(shape: &Arc<PieceShape>, volumes: Vec<([i32; 3], i32)>) -> Arc<P
 }
 
 #[test]
-fn a_candidate_whose_volume_meets_a_placed_one_gives_way_to_the_next() {
+fn overlapping_candidate_gives_way() {
     let mut source = MemoryPieces::new();
     // The root's volume, radius 2, stands 10 blocks along its socket; a long piece's volume lands
-    // on it, a short one's does not. Cells do not collide, only volumes (FACT).
+    // on it, a short one's does not. Cells do not collide, only volumes.
     let root = piece(
         "root",
         joint(0, 0, [0, 0, 0]),
@@ -322,7 +322,7 @@ fn a_candidate_whose_volume_meets_a_placed_one_gives_way_to_the_next() {
 }
 
 #[test]
-fn a_piece_past_a_lair_s_bounds_does_not_fit_and_an_empty_socket_fails() {
+fn out_of_bounds_piece_fails() {
     let mut source = MemoryPieces::new();
     let root = piece(
         "root",
@@ -363,7 +363,7 @@ fn a_piece_past_a_lair_s_bounds_does_not_fit_and_an_empty_socket_fails() {
 }
 
 #[test]
-fn the_same_seed_gives_the_same_layout_and_the_query_cap_holds() {
+fn layout_is_seed_stable() {
     let mut source = MemoryPieces::new();
     // A chain that always ends in a socket nothing fills: every branch fails, so the cap ends it.
     let root = piece(
@@ -410,7 +410,7 @@ fn the_same_seed_gives_the_same_layout_and_the_query_cap_holds() {
 }
 
 #[test]
-fn an_own_lair_stands_on_its_lowest_layer_with_its_spots_around_it() {
+fn own_lair_on_lowest_layer() {
     use libretrv_content::blueprint::{Blueprint, Colour, Voxel};
     let voxels = (0..10)
         .flat_map(|x| (0..6).map(move |z| (x, z)))
@@ -453,7 +453,7 @@ fn an_own_lair_stands_on_its_lowest_layer_with_its_spots_around_it() {
 }
 
 #[test]
-fn a_kit_no_layout_can_be_assembled_from_stands_in_no_draw() {
+fn unassemblable_kit_never_drawn() {
     // Frontier kits by name: one whole, one whose root holds a socket no plug answers, one whose
     // root leaves the dungeon's bounds.
     let mut source = MemoryPieces::new();
@@ -492,7 +492,7 @@ fn a_kit_no_layout_can_be_assembled_from_stands_in_no_draw() {
 /// its kind's, and its placed dungeon says so for the world map's record; a kit without the tag
 /// is not.
 #[test]
-fn a_five_star_kit_stands_in_no_draw_and_its_dungeon_says_it_is_one() {
+fn five_star_kit_never_drawn() {
     let mut source = MemoryPieces::new();
     let mut root = |name: &str, tags: Vec<Joint>| {
         let shape = piece(name, joint(0, 0, [0, 0, 0]), 2, vec![], tags, &mut source);
@@ -524,12 +524,13 @@ fn a_five_star_kit_stands_in_no_draw_and_its_dungeon_says_it_is_one() {
 }
 
 /// A world.dungeons kit stands in its official land by its exact name (data/kits.yaml
-/// `kit_biomes`), whatever words its name holds: the Forbidden Spires' Dragon Keep in the Spires,
-/// not the Dragonfire Peaks; the Arcanium Museum in the Desert Frontier, not Neon City; the Cloud
-/// Dungeon in Permafrost, not the Peaceful Hills; the Hydrotech Lab, which no word named, in Neon
-/// City. A kit the table lacks goes by its words, and one neither names stands in no draw.
+/// `kit_biomes`), whatever words its name holds. The Forbidden Spires' Dragon Keep stands in the
+/// Spires, not the Dragonfire Peaks. The Arcanium Museum stands in the Desert Frontier, not Neon
+/// City. The Cloud Dungeon stands in Permafrost, not the Peaceful Hills. The Hydrotech Lab, which
+/// no word named, stands in Neon City. A kit the table lacks goes by its words, and one neither
+/// names stands in no draw.
 #[test]
-fn a_kit_stands_in_its_official_biome_by_its_name_before_its_words() {
+fn kit_biome_by_name_first() {
     let mut source = MemoryPieces::new();
     let names = [
         "arcanium",
@@ -569,7 +570,7 @@ fn a_kit_stands_in_its_official_biome_by_its_name_before_its_words() {
 }
 
 #[test]
-fn a_kit_takes_the_pieces_kits_yaml_adds_to_its_manifest_and_assembles_with_them() {
+fn kit_takes_yaml_pieces() {
     use libretrv_content::blueprint::{self, Blueprint, Colour, Voxel};
     use libretrv_content::dungeon::{CARVE, PLUG, SOCKET, TAG, load_kits};
     // darktemple's manifest names its root, whose socket 16 takes only the fake roof, a piece it
@@ -615,7 +616,7 @@ fn a_kit_takes_the_pieces_kits_yaml_adds_to_its_manifest_and_assembles_with_them
 }
 
 #[test]
-fn a_kit_the_shadow_tower_places_stands_in_no_draw_and_stays_listed() {
+fn shadow_tower_kit_never_drawn() {
     let tower = [
         "shadowdungeon_frozencavern",
         "shadowdungeon_cityofbones",
@@ -656,7 +657,7 @@ fn a_kit_the_shadow_tower_places_stands_in_no_draw_and_stays_listed() {
 }
 
 #[test]
-fn the_piece_cache_drops_the_least_recently_read_past_its_budget() {
+fn piece_cache_evicts_lru() {
     let cells = |n: usize| {
         Arc::new(PieceCells {
             carves: vec![[0; 3]; n],

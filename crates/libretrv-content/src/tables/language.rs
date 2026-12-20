@@ -1,9 +1,4 @@
 //! Language tables (`languages/<locale>/*.binfab`): localisation key to text.
-//!
-//! Structural reading (LOCAL, review of doc §6; all 2,033 language binfabs of 103-455 parse to the
-//! last byte): a header-less file whose root field 0 is a vector of objects `{f0 key, f1 value,
-//! f3 vector}`; keys keep their `$` (`$DisplayName_Gunslinger`). P4 scans for `$` keys followed by
-//! `0x18` instead (`P4/models/trv/prefab_ally.py:453-491`).
 
 use std::borrow::Cow;
 use std::collections::HashMap;
@@ -156,7 +151,6 @@ impl LanguageTable {
         self.entries.is_empty()
     }
 
-    /// Files read.
     pub fn files(&self) -> usize {
         self.files
     }
@@ -230,7 +224,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn loads_a_locale_with_one_inflation_per_archive() {
+    fn locale_inflates_archive_once() {
         let dir = tempfile::tempdir().expect("tempdir");
         let files = vec![
             (

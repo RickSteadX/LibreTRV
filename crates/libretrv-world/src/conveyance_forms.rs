@@ -1,36 +1,7 @@
-//! Conveyances that put their rider in a form on foot (data/conveyance_forms.yaml): a mount whose
-//! ride gives a polymorph and a no-ride rather than a saddle, the mount's ground speed or the
-//! row's, and a throw on the left mouse button ([`BASIC_ABILITY`]), its cooldown started at the
-//! mount.
-//!
-//! - At load ([`ConveyanceForms::apply`]) the row's polymorph takes the whole look of its
-//!   `look_of` prefab, as the client's copy of a 0x1AA f16 takes it (FACT `FUN_14072add0`;
-//!   [`Polymorph::copying`]), its scale effect its factor, and the throw its bullet, speed,
-//!   gravity and cooldown. [`ConveyanceForms::roots`] names the prefabs the content must load for
-//!   them.
-//! - The throw is a 0x72's, whose client draws its aim arc from its user, the rider, in the world
-//!   on foot: its arc and its throw leave the user's `VFX_spawn` bone, else its feet (FACT
-//!   `FUN_14029e0a0`, `FUN_140765830`, `FUN_14053b880`), so the arc drawn is the flight. Its client
-//!   predicts nothing (f12 false): its owner is told of the bullet as anyone's, which carries the
-//!   flight's pitch and 0xAE f14 so that the client turns its nose along the arc at each step
-//!   (FACT `FUN_140786630`), and the throw draws nothing (`crate::ability_entities`,
-//!   `crate::abilities`). Its use ends at the throw, as the client waits for a key of its look's
-//!   animations that no form's look plays (FACT `FUN_1407aa970`, `FUN_1407aa750`). While it
-//!   flies, the row's `marker` stands where it will land ([`MARKER_RISE`]) until its end.
-//! - The left button shows no cooldown, so while the throw cools down, from the mount and from
-//!   each throw, its rider wears the row's `cooldown_shown` effect, display-only, for exactly the
-//!   time left ([`ConveyanceForms::cooldown_effect_of`], `crate::Registry::force_cooldown`): its
-//!   prefab's duration is set to the longer of the two cooldowns, and a shorter one starts it as
-//!   much before now, so that its end, the client's from the start it is told, is the cooldown's
-//!   end. It goes at the form's end too.
-//! - A look whose skeleton has no `AP_flag` has nowhere to hang its rider's banner, which the
-//!   client would leave at the model's origin, so its polymorph hides the banner's slot while it
-//!   holds ([`ConveyanceForms::hide_banners`],
-//!   [`libretrv_content::tables::POLYMORPH_BANNER_HIDE`]); every player polymorph's skeleton has
-//!   the bone (FACT, the install).
-//! - The host (`libretrvd`'s world host) starts and ends the form; the engine holds its effects
-//!   ([`crate::Registry::form_effects`]) and its forced cooldown
-//!   ([`crate::Registry::force_cooldown`]).
+//! Conveyances that put their rider in a form on foot (data/conveyance_forms.yaml). Such a
+//! mount's ride gives a polymorph and a no-ride rather than a saddle. It has the mount's ground
+//! speed or the row's, and a throw on the left mouse button ([`BASIC_ABILITY`]). The throw's
+//! cooldown starts at the mount.
 
 use std::sync::LazyLock;
 
@@ -45,29 +16,26 @@ use crate::data::DataError;
 
 const CONVEYANCE_FORMS_YAML: &str = include_str!("../../../data/conveyance_forms.yaml");
 
-/// The steps' kind (0xB8 f0) of a form whose steps make no sound: with no step name of its own
-/// (f7 f5) a step plays its kind's generic set, and 0 has none (FACT `FUN_140274e00`,
-/// `FUN_140274c80`; 651 install prefabs hold it, `npc/crab_mana_opal` among them, whose
-/// `crab.gsf` walks with `step` keys). Its jumps and landings keep their own names (f3, f4).
+/// The steps' kind (0xB8 f0) of a form whose steps make no sound. With no step name of its own
+/// (f7 f5), a step plays its kind's generic set, and 0 has none (`FUN_140274e00`,
+/// `FUN_140274c80`). 651 install prefabs hold it, `npc/crab_mana_opal` among them, whose
+/// `crab.gsf` walks with `step` keys. Its jumps and landings keep their own names (f3, f4).
 pub const SILENT_STEPS: i64 = 0;
 
 /// The slot type a form's throw is bound at while it holds: BasicAbility, which the client's left
-/// mouse button begins (FACT `FUN_1401ff4d0`: input 0x1C to 17). A ridden dragon's breath takes it
-/// through its mount's 0xA0 f4 accessory, which maps 17 to its own 29 while the client rides (FACT
-/// `FUN_140770ff0`, `FUN_140773250`); a form's client is on foot, so the binding of 17 itself goes
-/// to the throw, the class's basic attack back at the form's end.
+/// mouse button begins (`FUN_1401ff4d0`: input 0x1C to 17).
 pub const BASIC_ABILITY: usize = 17;
 
-/// The stat a form's `ground_speed` sets, MovementSpeed (FACT, the 0x0E stat list).
+/// The stat a form's `ground_speed` sets, MovementSpeed (the 0x0E stat list).
 pub const MOVEMENT_SPEED: i64 = 8;
 
-/// The bone a player's banner hangs at (FACT `FUN_1407c0df0`), which a form's look lacking it
+/// The bone a player's banner hangs at (`FUN_1407c0df0`), which a form's look lacking it
 /// hides ([`ConveyanceForms::hide_banners`]).
 pub const BANNER_BONE: &str = "AP_flag";
 
-/// How far over where a form's bullet will land its marker stands: the Worldender's reticle
-/// draws 0.95 below its entity (FACT, its 0x2C f3), and the Shadow Tower's stood 1 over the floor
-/// (OBSERVED 103-463 capture, 3 of 3).
+/// How far over where a form's bullet will land its marker stands. The Worldender's reticle
+/// draws 0.95 below its entity (its 0x2C f3), and the Shadow Tower's stands 1 over the
+/// floor.
 pub const MARKER_RISE: f32 = 1.0;
 
 /// data/conveyance_forms.yaml, read.
@@ -78,7 +46,6 @@ pub struct ConveyanceForms {
     pub forms: Vec<ConveyanceForm>,
 }
 
-/// One conveyance form (module docs).
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ConveyanceForm {
@@ -141,10 +108,10 @@ pub struct FormThrow {
     pub gravity: f32,
     /// f16, seconds.
     pub cooldown: f64,
-    /// The ability entity that stands where its bullet will land while it flies (module docs).
+    /// The ability entity that stands where its bullet will land while it flies.
     #[serde(default)]
     pub marker: Option<String>,
-    /// What shows its cooldown while it runs (module docs).
+    /// What shows its cooldown while it runs.
     #[serde(default)]
     pub cooldown_shown: Option<CooldownShown>,
 }
@@ -163,10 +130,6 @@ pub struct CooldownShown {
 
 impl ConveyanceForms {
     /// The data file built into the binary.
-    ///
-    /// # Panics
-    ///
-    /// Never: its test reads it.
     pub fn builtin() -> &'static Self {
         static BUILTIN: LazyLock<ConveyanceForms> = LazyLock::new(|| {
             ConveyanceForms::parse(CONVEYANCE_FORMS_YAML).expect("built-in conveyance forms")
@@ -175,11 +138,6 @@ impl ConveyanceForms {
     }
 
     /// The data of the file's text, its paths as [`prefab_key`]s.
-    ///
-    /// # Errors
-    ///
-    /// A [`DataError`] for a text that does not parse, an empty key or path, two rows of one key,
-    /// mount, polymorph or throw, or a cooldown or speed of 0 or below.
     pub fn parse(text: &str) -> Result<Self, DataError> {
         let mut data: Self = serde_norway::from_str(text)
             .map_err(|error| DataError(format!("conveyance_forms.yaml: {error}")))?;
@@ -284,7 +242,7 @@ impl ConveyanceForms {
         self.throws().any(|throw| throw == path)
     }
 
-    /// The marker of the row whose throw is at `path` (module docs).
+    /// The marker of the row whose throw is at `path`.
     #[must_use]
     pub fn marker_of(&self, path: &str) -> Option<&str> {
         let path = prefab_key(path);
@@ -292,7 +250,7 @@ impl ConveyanceForms {
         row.throw.marker.as_deref()
     }
 
-    /// The effect that shows the cooldown of the throw at `path` (module docs).
+    /// The effect that shows the cooldown of the throw at `path`.
     #[must_use]
     pub fn cooldown_effect_of(&self, path: &str) -> Option<&str> {
         let path = prefab_key(path);
@@ -318,8 +276,7 @@ impl ConveyanceForms {
 
     /// `points` with each row's look's throw bone, read from `install` through the rig of its
     /// prefab in `prefabs` ([`ThrowPoints::of_rig`]): a look with no such bone throws from its
-    /// feet (FACT `FUN_14053b880` gives a bone it lacks the model's origin). A look whose rig
-    /// cannot be read is left out with a warning, its rider throwing from its class's bone.
+    /// feet (`FUN_14053b880` gives a bone it lacks the model's origin).
     pub fn throw_points(
         &self,
         install: &libretrv_content::Install,
@@ -345,11 +302,10 @@ impl ConveyanceForms {
         }
     }
 
-    /// Each row's polymorph in `prefabs`, as [`ConveyanceForms::apply`] wrote it, hiding its
-    /// rider's banner when its look's skeleton, read from `install`, has no [`BANNER_BONE`]: the
-    /// client hangs a banner there and, without it, leaves it at the model's origin (FACT
-    /// `FUN_1407c0df0`, `FUN_14053afe0`; [`libretrv_content::tables::POLYMORPH_BANNER_HIDE`]).
-    /// A skeleton that cannot be read leaves the banner as it is, with a warning.
+    /// Each row's polymorph in `prefabs`, as [`ConveyanceForms::apply`] wrote it. It hides its
+    /// rider's banner when its look's skeleton, read from `install`, has no [`BANNER_BONE`]. The
+    /// client hangs a banner there and, without it, leaves it at the model's origin
+    /// (`FUN_1407c0df0`, `FUN_14053afe0`; [`libretrv_content::tables::POLYMORPH_BANNER_HIDE`]).
     pub fn hide_banners(&self, install: &libretrv_content::Install, prefabs: &mut Prefabs) {
         for row in &self.forms {
             let detail = (prefabs.get_mut(&row.form.polymorph))
@@ -388,8 +344,8 @@ impl ConveyanceForms {
         })
     }
 
-    /// The rows written into `abilities` and `prefabs` at load (module docs): the throw thrown at
-    /// once, its user unslowed, at no cost and from no stack (ours). A row whose polymorph, look,
+    /// The rows written into `abilities` and `prefabs` at load: the throw thrown at
+    /// once, its user unslowed, at no cost and from no stack. A row whose polymorph, look,
     /// scale or throw the content lacks, or of another kind, is left as it is with a warning.
     pub fn apply(&self, abilities: &mut AbilityUses, prefabs: &mut Prefabs) {
         for row in &self.forms {
@@ -434,7 +390,7 @@ impl ConveyanceForms {
             if !changed {
                 warn!(form = %row.key, throw = %throw.prefab, "a conveyance form's throw is no 0x72 of the content; left as it is");
             }
-            // The cooldown's effect lasts the longer cooldown (module docs).
+            // The cooldown's effect lasts the longer cooldown.
             if let Some(shown) = &throw.cooldown_shown {
                 let longer = row.cooldown_at_mount.max(throw.cooldown) as f32;
                 let effect = prefabs
@@ -466,7 +422,7 @@ fn has_bone(
 impl ConveyanceForm {
     /// The ground modifiers of a ride of its mount, `mount`'s kind-0 ones, with its
     /// `ground_speed` as the amount of their Set of [`MOVEMENT_SPEED`], one added when they hold
-    /// none (ours).
+    /// none.
     #[must_use]
     pub fn ground_modifiers(&self, mut mount: Vec<Modifier>) -> Vec<Modifier> {
         const SET: i64 = 2;
@@ -496,7 +452,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_dreadnought_mk4_rides_as_the_dreadnought_with_the_worldender() {
+    fn mk4_rides_as_dreadnought() {
         let forms = ConveyanceForms::builtin();
         let row = forms.of_mount("collections/mount/mechquad_alien").unwrap();
         assert_eq!(row.key, "dreadnought_mk4");

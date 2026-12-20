@@ -1,12 +1,5 @@
 //! World operations trvd can carry out without a wire message for them: block edits, plus a few
-//! reads of the live world state. The world change the client takes is `crate::travel`'s
-//! (docs/flows.md section 7).
-//!
-//! Each operation runs libretrv-world's own path through the world host, with the same checks,
-//! persistence and replication events a client message triggers (events without a wire form are
-//! dropped, as `world::host::WorldHost::encode` lists). Tests and tools use them through
-//! [`crate::RunningServer::world_ops`]. Players are named by local account id, worlds by local
-//! world id.
+//! reads of the live world state. The world change the client takes is `crate::travel`'s.
 
 use libretrv_codec::RawMessage;
 use libretrv_store::{AccountId, Store, WorldId};
@@ -103,10 +96,6 @@ impl WorldOps {
     /// Sends `message` on the map-data connection of the player of `account`, after its entry's
     /// map data and anything queued before it (for tests and tools, ahead of the world's own map
     /// messages).
-    ///
-    /// # Errors
-    ///
-    /// [`WorldOpError`] when the account has no player in a world.
     pub async fn send_map(&self, account: i64, message: RawMessage) -> Result<(), WorldOpError> {
         self.as_player(account, move |_, host, session| {
             host.send_map(session, vec![message], Delivery::Reliable);
@@ -118,10 +107,6 @@ impl WorldOps {
     /// A block edit by the player of `account` in its world (refused outside the bounds, in a
     /// protected area, in a plot's column outside its owner's band, or for a block not in the
     /// palette).
-    ///
-    /// # Errors
-    ///
-    /// [`WorldOpError`]; a refused edit is [`WorldError::EditRejected`].
     pub async fn edit_block(
         &self,
         account: i64,
@@ -135,10 +120,6 @@ impl WorldOps {
     }
 
     /// The block visible at `pos` in a loaded world; `None` when the world is not loaded.
-    ///
-    /// # Errors
-    ///
-    /// [`WorldOpError::Gone`].
     pub async fn block_at(&self, world: i64, pos: BlockPos) -> Result<Option<Block>, WorldOpError> {
         self.world(world, move |_, host| {
             Ok(host
@@ -150,10 +131,6 @@ impl WorldOps {
     }
 
     /// The protected areas a loaded world enforces right now; `None` when it is not loaded.
-    ///
-    /// # Errors
-    ///
-    /// [`WorldOpError::Gone`].
     pub async fn protected_areas(
         &self,
         world: i64,
@@ -163,20 +140,12 @@ impl WorldOps {
     }
 
     /// The players of a loaded world.
-    ///
-    /// # Errors
-    ///
-    /// [`WorldOpError::Gone`].
     pub async fn players(&self, world: i64) -> Result<Vec<PlayerView>, WorldOpError> {
         self.world(world, move |_, host| Ok(host.players(WorldId(world))))
             .await
     }
 
     /// The current class of the player of `account`.
-    ///
-    /// # Errors
-    ///
-    /// [`WorldOpError::NotInWorld`] or [`WorldOpError::Gone`].
     pub async fn class_of(&self, account: i64) -> Result<PlayerClass, WorldOpError> {
         let host = self.shared.host_of(AccountId(account));
         Self::on(host, move |_, host| {
@@ -206,10 +175,6 @@ impl WorldOps {
     }
 
     /// Writes every unsaved world change now (edits, placed cornerstones), as shutdown does.
-    ///
-    /// # Errors
-    ///
-    /// [`WorldOpError`].
     pub async fn flush(&self) -> Result<FlushReport, WorldOpError> {
         let mut total = FlushReport::default();
         let mut hosts = self.shared.worlds.hosts();

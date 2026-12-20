@@ -1,56 +1,4 @@
 //! The store's class page, built from trvd's class table, and the store's other answers.
-//!
-//! The official server answers `RequestProductList(category)` with `HandleProductBookResponse`,
-//! whose text parameter is one binfab `MTXMetadataBook` (FACT, the handler `FUN_1407bf0c0`,
-//! docs/research/showcase-store.md section 8): f0 the category, f1 the products (`MTXProduct`),
-//! f2 the entitlements (`MTXEntitlement`), what each product grants. [`ClassPage::build`] makes
-//! the class page from trvd's class table: one product and one entitlement per class with a wire
-//! number, each object checked against its class in the component schema
-//! ([`libretrv_entity::ObjectBuilder`]), at the prices and in the order of data/store.yaml's
-//! `class_page` row ([`ClassOffer`]). A class product holds, in the forms of S1's class book
-//! (OBSERVED, read in place; the store's constants, the same for every player, not the account's):
-//!
-//! | Field | Value |
-//! |---|---|
-//! | f0 | the product id: `PLAYERCLASS_` and the product's name ([`product_name`]: the class file stem in capitals, but for the four classes of [`PRODUCT_NAMES`]) |
-//! | f1, f2 | the name and description keys: `$StoreProduct_playerclass_`, the product's name in small letters, then `_name` or `_description` |
-//! | f3 | one image: `ui/classes/ui_class_<image>.dds`, `<image>` the stem but for the four classes of [`IMAGE_NAMES`] |
-//! | f8 | the grant keys: one, the product id, which is its entitlement's id |
-//! | f9 | the row's prices, `MTXPrice {f0 TWC, f1 credits, f2 false}` then `{f0 TWP, f1 cubits, f2 false}`, as a data product of both lists them (ours: S1's class products list one, in TWC) |
-//! | f20 | the category |
-//! | f28 | 0, Active (INFERRED: the exe's `KProductStatus`, 0 Active, 1 Inactive, 2 VisibleOnly) |
-//! | f33 | `USD` |
-//! | f42 | the text `-1` |
-//! | f44 | -1, the field's default (INFERRED: no limit) |
-//!
-//! Every other field keeps the client's default: the book is read with the binfab reader, which
-//! leaves a field the stream lacks as it is (FACT, docs/research/protocol-map/encoding.md section
-//! 3). What else S1's class products held the page leaves out: the fields that are the same in
-//! every product of S1's page or empty in its class products (showcase-store.md section 3); the
-//! env-gated comparison of `crates/libretrvd/tests/private_store.rs` prints that they hold the
-//! client's default anyway. Without f8 the client showed the buy dialog with "Don't buy" alone and
-//! the class window empty (OBSERVED), and the store UI takes, per product, whether it is owned and
-//! whether it can be bought (KiwiAPI's notes on the store SWF; not read here), which the client
-//! works out from what a product grants (INFERRED: f8 names the entitlements; S1's class packs list
-//! each one they grant).
-//!
-//! A class's entitlement is `MTXEntitlement {f0 the product id, f1 false, f2 [MTXGrant {f0 6
-//! PlayerClass, f1 the class's name in the exe's class enum (`IceMage`), f2 1.0, f3 ""}]}`
-//! (OBSERVED; that 6 is PlayerClass is FACT, the enum table at `0x141352330`). Whether the client
-//! matches the name against its class enum is UNKNOWN; S1's names are the enum's
-//! ([`crate::world::classes::CLASS_ENUM_NAMES`]).
-//!
-//! The page is the same for every player and marks nothing as owned: S1's seven class books did
-//! not change across the class coin's grant (OBSERVED, showcase-store.md section 4), and the
-//! client learns what it owns from its own entity (INFERRED). Another category
-//! gets an empty book ([`empty_book`]). A purchase is answered with an `MTXPurchaseUpdate` in one
-//! of S1's two forms ([`purchase_granted`], [`purchase_refused`] with its [`PurchaseRefusal`]).
-//!
-//! The class window sorts the page's tiles itself, by "release date", level or power rank (FACT,
-//! the store SWF and `FUN_140304a00`, showcase-store.md section 11). Its "release date" is the
-//! tile's place in the book, the first product taken as the newest, and its default sort shows
-//! the book's first product first; so the row's order `reversed` lists the classes newest first,
-//! as S1's book does (OBSERVED).
 
 use std::fmt;
 
@@ -61,14 +9,13 @@ use super::catalog::{CREDITS, CUBITS};
 use crate::world::classes;
 
 /// A product's kind, its f26, that the store window draws on a pack's tile, 262 by 469 pixels of
-/// art, where a product's tile has 189 by 164 (FACT: `FUN_1403818c0` calls the window's
-/// `addStarterPack` for a product of this kind, or one of a book or a home of [`PACK_CATEGORIES`],
-/// and `addProduct` for any other; the art's sizes, the install's images). OBSERVED: S1's books
-/// draw 359 of their 361 pictured products on the tile of their art's size this way.
+/// art, where a product's tile has 189 by 164. `FUN_1403818c0` calls the window's `addStarterPack`
+/// for a product of this kind, or one of a book or a home of [`PACK_CATEGORIES`]. It calls
+/// `addProduct` for any other. The art's sizes come from the install's images.
 pub const PACK_KIND: &str = "Bundle / Pack";
 
 /// The categories whose book, or a product's home among them, the store window draws on packs'
-/// tiles (FACT, `FUN_1403811b0`).
+/// tiles (`FUN_1403811b0`).
 #[cfg(test)]
 pub(crate) const PACK_CATEGORIES: [&str; 5] = [
     "DAILY_DEALS",
@@ -79,18 +26,18 @@ pub(crate) const PACK_CATEGORIES: [&str; 5] = [
 ];
 
 /// Whether the store window draws a product of the book `book`, its home `home` (f20) and its
-/// kind `kind` (f26) on a pack's tile (FACT, `FUN_1403818c0`; [`PACK_KIND`]).
+/// kind `kind` (f26) on a pack's tile (`FUN_1403818c0`; [`PACK_KIND`]).
 #[cfg(test)]
 pub(crate) fn drawn_as_pack(book: &str, home: &str, kind: &str) -> bool {
     PACK_CATEGORIES.contains(&book) || PACK_CATEGORIES.contains(&home) || kind == PACK_KIND
 }
 
-/// The class page's category (OBSERVED: the category of S1's class books, their f0).
+/// The class page's category (the category of S1's class books, their f0).
 pub const CLASS_PAGE: &str = "PLAYERCLASS";
 
-/// The `HandlePaymentMethods` blob: an object holding an empty vector of objects (OBSERVED, all
-/// six answers of S1 were these five bytes; docs/research/s7-net-events.md section 11). Its class
-/// is UNKNOWN, so it stays the observed bytes.
+/// The `HandlePaymentMethods` blob: an object holding an empty vector of objects (all
+/// six answers of S1 were these five bytes). Its class
+/// is unknown, so it stays the observed bytes.
 pub const PAYMENT_METHODS: [u8; 5] = [0x3e, 0x2e, 0x00, 0x08, 0x1e];
 
 /// data/store.yaml's `class_page` row: what the class page sells every class for, and in which
@@ -116,7 +63,7 @@ impl ClassOffer {
     }
 }
 
-/// The order of the class page's products (module docs).
+/// The order of the class page's products.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ClassOrder {
@@ -127,7 +74,7 @@ pub enum ClassOrder {
 }
 
 /// The classes whose product is not named by their file stem: the store gives them the game's
-/// names (OBSERVED, S1's class book). Every other class's product name is its stem in capitals.
+/// names (S1's class book). Every other class's product name is its stem in capitals.
 pub const PRODUCT_NAMES: [(&str, &str); 4] = [
     ("faetrickster", "TRICKSTER"),
     ("icemage", "ICESAGE"),
@@ -135,8 +82,8 @@ pub const PRODUCT_NAMES: [(&str, &str); 4] = [
     ("adventurer", "BOOMERANGER"),
 ];
 
-/// The classes whose image is not named by their file stem (OBSERVED, S1's class book). The 18
-/// images are in the 103-457 install (FACT, the install's index).
+/// The classes whose image is not named by their file stem (S1's class book). The 18
+/// images are in the 103-457 install (the install's index).
 pub const IMAGE_NAMES: [(&str, &str); 4] = [
     ("neonninja", "ninja"),
     ("piratelord", "pirate"),
@@ -144,36 +91,36 @@ pub const IMAGE_NAMES: [(&str, &str); 4] = [
     ("crimefighter", "vanguardian"),
 ];
 
-/// A class product's id: this, then the product's name (OBSERVED).
+/// A class product's id: this, then the product's name.
 const PRODUCT_PREFIX: &str = "PLAYERCLASS_";
 /// A class product's name and description keys: this, the product's name in small letters, then
-/// `_name` or `_description` (OBSERVED).
+/// `_name` or `_description`.
 const KEY_PREFIX: &str = "$StoreProduct_playerclass_";
-/// A class product's image: this, the image's name, then `.dds` (OBSERVED).
+/// A class product's image: this, the image's name, then `.dds`.
 const IMAGE_PREFIX: &str = "ui/classes/ui_class_";
-/// f33 of a class product (OBSERVED: the same in every product of S1's class book).
+/// f33 of a class product (the same in every product of S1's class book).
 const PRODUCT_CURRENCY: &str = "USD";
-/// f42 of a class product (OBSERVED: the text `-1` in every product of S1's class book).
+/// f42 of a class product (the text `-1` in every product of S1's class book).
 const PRODUCT_F42: &str = "-1";
-/// f44 of a class product (OBSERVED: -1 in every product of S1's class book, the field's default).
+/// f44 of a class product (-1 in every product of S1's class book, the field's default).
 const PRODUCT_F44: i64 = -1;
-/// f28 of a class product: Active (INFERRED `KProductStatus`; OBSERVED 0 in 25 of S1's 28).
+/// f28 of a class product: Active.
 const ACTIVE: i64 = 0;
-/// f28 of a grant-only product: Inactive (OBSERVED, 19 of S1's 20 class conveyances).
+/// f28 of a grant-only product: Inactive (19 of S1's 20 class conveyances).
 const INACTIVE: i64 = 1;
-/// The currencies of a grant-only product's prices, each 0 (OBSERVED, every class conveyance of
+/// The currencies of a grant-only product's prices, each 0 (every class conveyance of
 /// S1 and the mana unlocker's product).
 const CONVEYANCE_CURRENCIES: [&str; 3] = ["USD", "GBP", "EUR"];
-/// `KGrantType` PlayerClass (FACT, the enum table at `0x141352330`).
+/// `KGrantType` PlayerClass (the enum table at `0x141352330`).
 pub const GRANT_PLAYER_CLASS: i64 = 6;
-/// f2 of a class's grant (OBSERVED: 1.0 in S1's class book, the field's default).
+/// f2 of a class's grant (1.0 in S1's class book, the field's default).
 const GRANT_AMOUNT: f32 = 1.0;
-/// f2 of S1's refusal form (OBSERVED: the varint 2, zigzag 1), `KPurchaseStatus` failed: the client
-/// shows f3's text (FACT, `FUN_1402a2f60`).
+/// f2 of S1's refusal form (the varint 2, zigzag 1), `KPurchaseStatus` failed: the client
+/// shows f3's text (`FUN_1402a2f60`).
 const REFUSED_STATUS: i64 = 1;
 
 /// Why a purchase is refused, f3 of the refusal (`KPurchaseFailureReason`): the number whose text
-/// the client shows (FACT, `FUN_1402a2f60`, `FUN_14040dc00`; the names INFERRED from the texts).
+/// the client shows (`FUN_1402a2f60`, `FUN_14040dc00`). The names follow the texts.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PurchaseRefusal {
     /// The balance does not hold the price; the text names f1's currency.
@@ -225,7 +172,7 @@ pub fn class_of_grant(grant: &str) -> Option<&'static str> {
 }
 
 /// The class file stem the entitlement `name` names: a class product's, or `PLAYERCLASS_` and the
-/// stem in capitals, as the badges spell the Vanguardian's (`PLAYERCLASS_CRIMEFIGHTER`, FACT);
+/// stem in capitals, as the badges spell the Vanguardian's (`PLAYERCLASS_CRIMEFIGHTER`);
 /// `None` for any other.
 #[must_use]
 pub fn class_of_entitlement(name: &str) -> Option<&'static str> {
@@ -244,7 +191,7 @@ pub fn image_name(stem: &str) -> &str {
         .map_or(stem, |(_, image)| image)
 }
 
-/// One class product of the page (module docs).
+/// One class product of the page.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct ClassProduct {
@@ -298,9 +245,9 @@ impl ClassProduct {
     }
 }
 
-/// A listed product of `category`, an `MTXProduct` of the class products' fields (module docs):
-/// `keys` its id, name key and description key, its image (none when empty), `prices`, and f8 its
-/// own id, which its entitlement carries, or f11 its `grants`, if any; f14 its buy-once key `once`.
+/// A listed product of `category`, an `MTXProduct` of the class products' fields. `keys` is its id,
+/// name key and description key. Then its image (none when empty) and `prices`. f8 is its own id,
+/// which its entitlement carries, or f11 its `grants`, if any. f14 is its buy-once key `once`.
 pub(super) fn listed(
     [id, name_key, description_key]: [&str; 3],
     image: &str,
@@ -338,7 +285,7 @@ pub(super) fn listed(
 }
 
 /// A grant-only product of `category`, an `MTXProduct` in the form of S1's class conveyances and
-/// the mana unlocker's `OnProductLoaded` (OBSERVED), Inactive.
+/// the mana unlocker's `OnProductLoaded`, Inactive.
 pub(super) fn conveyance(
     [id, name_key, description_key]: [&str; 3],
     category: &str,
@@ -391,7 +338,7 @@ pub(super) fn grant(kind: i64, target: &str, amount: f32) -> Result<Val, BuildEr
     Ok(grant.into_val())
 }
 
-/// The store's class page (module docs): built once, the same for every player.
+/// The store's class page: built once, the same for every player.
 #[derive(Clone)]
 pub struct ClassPage {
     category: String,
@@ -414,11 +361,6 @@ impl ClassPage {
     /// The page of `category` selling the classes of `classes`, `(wire number, class file stem)`
     /// pairs in the class table's order, one product per class the exe's class enum names, at the
     /// prices and in the order of `offer`.
-    ///
-    /// # Errors
-    ///
-    /// [`BuildError`] when the component schema refuses a field of the page, which a unit test
-    /// rules out for the committed schema.
     pub fn build<'a>(
         classes: impl IntoIterator<Item = (i64, &'a str)>,
         category: &str,
@@ -493,8 +435,8 @@ impl ClassPage {
     }
 }
 
-/// A book with no products: `MTXMetadataBook {f0 category, f1 [], f2 []}` (INFERRED: S1 shows no
-/// empty book; the empty lists are written as `HandlePaymentMethods` writes its own).
+/// A book with no products: `MTXMetadataBook {f0 category, f1 [], f2 []}`, its empty lists
+/// written as `HandlePaymentMethods` writes its own. S1 shows no empty book, so this is a guess.
 #[must_use]
 pub fn empty_book(category: &[u8]) -> Vec<u8> {
     book_of(&String::from_utf8_lossy(category), Vec::new(), Vec::new()).expect(FORMS)
@@ -502,7 +444,7 @@ pub fn empty_book(category: &[u8]) -> Vec<u8> {
 
 /// The `HandlePurchaseUpdate` of a purchase that went through, in S1's form: `MTXPurchaseUpdate
 /// {f0 product, f1 MTXPrice {f0 currency, f1 the amount `paid`, f2 false}, f2 0, f3 0, f5 the
-/// transaction id}` (OBSERVED, docs/research/showcase-store.md section 5).
+/// transaction id}`.
 #[must_use]
 pub fn purchase_granted(product: &[u8], currency: &[u8], paid: u32, transaction: &str) -> Vec<u8> {
     purchase_update(
@@ -517,9 +459,7 @@ pub fn purchase_granted(product: &[u8], currency: &[u8], paid: u32, transaction:
 
 /// The `HandlePurchaseUpdate` that refuses a purchase of `product` for `reason`, in S1's refusal
 /// form: `MTXPurchaseUpdate {f0 product, f1 MTXPrice {f0 "", f1 0, f2 false}, f2 1, f3 reason, f5
-/// ""}` (OBSERVED form, with reason 3, docs/research/showcase-store.md section 5), f1 naming
-/// `currency` for [`PurchaseRefusal::InsufficientFunds`], whose text names it (FACT). Texts that
-/// are not UTF-8 are written with their invalid bytes replaced.
+/// ""}`. f1 names `currency` for [`PurchaseRefusal::InsufficientFunds`], whose text names it.
 #[must_use]
 pub fn purchase_refused(product: &[u8], currency: &[u8], reason: PurchaseRefusal) -> Vec<u8> {
     let currency = if reason == PurchaseRefusal::InsufficientFunds {
@@ -639,7 +579,7 @@ mod tests {
     }
 
     #[test]
-    fn the_class_page_sells_every_class_newest_first_at_the_rows_prices() {
+    fn class_page_lists_newest_first() {
         let page = page();
         assert_eq!(page.category(), CLASS_PAGE);
         assert_eq!(page.products().len(), 18);
@@ -712,7 +652,7 @@ mod tests {
             // A purchase of the product names the class.
             assert_eq!(page.class_of(class.id.as_bytes()), Some(stem));
         }
-        // The game's names of four classes, and four images of other names (OBSERVED).
+        // The game's names of four classes, and four images of other names.
         let ids: Vec<&str> = page.products().iter().map(|p| p.id.as_str()).collect();
         for id in [
             "PLAYERCLASS_KNIGHT",
@@ -750,7 +690,7 @@ mod tests {
     }
 
     #[test]
-    fn classes_the_enum_does_not_name_get_no_product() {
+    fn unnamed_classes_get_no_product() {
         // In the table's order, at a price in credits alone.
         let offer = ClassOffer {
             credits: Some(9),
@@ -863,7 +803,7 @@ mod tests {
     }
 
     #[test]
-    fn purchases_are_answered_in_the_s1_forms() {
+    fn purchases_answer_in_s1_forms() {
         let transaction = transaction_id();
         assert_eq!(transaction.len(), 36);
         assert_eq!(&transaction[14..15], "4");
@@ -916,7 +856,7 @@ mod tests {
     }
 
     #[test]
-    fn the_install_holds_every_class_products_keys_and_image() {
+    fn install_has_every_class_product() {
         let Some(install) = install() else { return };
         let english = LanguageTable::load(&install, "en").expect("the English table");
         let exact: HashSet<&str> = english.iter().map(|(key, _)| key).collect();

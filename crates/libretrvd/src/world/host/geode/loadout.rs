@@ -1,6 +1,6 @@
-//! The suit loadout's calls (G8a; `libretrv_world::geode::loadout`): `SelectModuleForSlot (int
+//! The suit loadout's calls (`libretrv_world::geode::loadout`): `SelectModuleForSlot (int
 //! global slot, int slot type)` in any world, `UnlockNextSlot (int global slot)` on 0x35C, and the
-//! loadout's own updates. A refusal tells nothing and is counted.
+//! loadout's own updates. A refusal sends nothing and is counted.
 use std::time::Instant;
 
 use libretrv_codec::RawMessage;
@@ -18,13 +18,13 @@ use crate::protocol;
 use crate::world::host::{Delivery, Via};
 use crate::world::net_event::Param;
 
-/// The item component holding a module's slot type, wire 0x82 (FACT).
+/// The item component holding a module's slot type, wire 0x82.
 const EQUIP_WIRE: u64 = 0x82;
-/// The upgradable values component, wire 0x382 (FACT, index 449).
+/// The upgradable values component, wire 0x382 (index 449).
 const VALUES_WIRE: u64 = 0x382;
-/// The loadout component, wire 0x35C (FACT, index 430).
+/// The loadout component, wire 0x35C (index 430).
 const LOADOUT_WIRE: u64 = 0x35C;
-/// 0x84 field 0's count, one global slot per equipment slot (OBSERVED, as `protocol`'s hide masks).
+/// 0x84 field 0's count, one global slot per equipment slot (as `protocol`'s hide masks).
 const EQUIPMENT_SLOTS: u64 = 53;
 
 /// The two ints of a call, `None` for another form.
@@ -36,7 +36,7 @@ fn ints(params: &[Param]) -> Option<(i64, Option<i64>)> {
     }
 }
 
-/// `SelectModuleForSlot (int global slot, int slot type)` of `session` (module docs).
+/// `SelectModuleForSlot (int global slot, int slot type)` of `session`.
 pub(crate) fn select(
     world: &mut WorldHost,
     store: &mut Store,
@@ -83,7 +83,7 @@ pub(crate) fn unlock_next_slot(
     Route::Handled(())
 }
 
-/// The frames of `event`: one own update to its player.
+/// The frames of `event`: one update of the player's own entity to its player.
 pub(in crate::world::host) fn frames(
     event: &LoadoutEvent,
     items: &ItemCatalog,
@@ -137,8 +137,8 @@ fn own_update(event: &LoadoutEvent, items: &ItemCatalog) -> Result<Option<RawMes
     }
 }
 
-/// The DiscoveryInventory's delta patching `modules`' 0x82 and 0x382 in place (OBSERVED, gap-2-11
-/// §5: slot 8's 0x82 = 42, slot 1's 0x382 keys deleted).
+/// The DiscoveryInventory's delta patching `modules`' 0x82 and 0x382 in place. An official
+/// one sets slot 8's 0x82 to 42 and deletes slot 1's 0x382 keys.
 fn modules_delta(size: usize, modules: &[ModulePatch]) -> Result<Delta, BuildError> {
     let mut delta = Delta::new(protocol::container_wire(ContainerKind::Discovery))?;
     let count = u64::try_from(size).unwrap_or(0);
@@ -154,10 +154,6 @@ fn modules_delta(size: usize, modules: &[ModulePatch]) -> Result<Delta, BuildErr
 /// `patch`'s components of its item: 0x82 f0 when it changed, then its 0x382 keys removed and
 /// entries set, each entry's f3 the item; in place, or over its prefab at the entry
 /// (`super::explorer::dress_items`).
-///
-/// # Errors
-///
-/// [`BuildError`] when a body does not fit its component, a bug here.
 pub(in crate::world::host) fn module_changes(
     patch: &ModulePatch,
 ) -> Result<Vec<(u64, Vec<u8>)>, BuildError> {

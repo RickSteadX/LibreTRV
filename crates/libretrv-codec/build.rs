@@ -1,11 +1,5 @@
 //! Generates the message types of `src/generated/mod.rs` from their schema sets into `OUT_DIR`: each
 //! set's items in `<module>.rs` and its module text in `<module>.md`.
-//!
-//! The list of sets is fixed, the same one mod.rs names. Each set is loaded on its own with
-//! `SchemaSet::load`, so a half-written profile or a new set folder under `protocol/schemas/` can neither
-//! break nor change the build. Cargo is given every file of a set as well as its folders, so the
-//! build's record of its sources (the dep-info file next to each binary, such as `trvcap.d`) lists
-//! the YAML files.
 
 use std::path::{Path, PathBuf};
 use std::{env, fs};

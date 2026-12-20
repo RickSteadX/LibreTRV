@@ -1,16 +1,5 @@
 //! What the server sends while a player enters a world, and what trvd builds for the world
 //! besides: the hub entry, the players, the mobs and the store's class page.
-//!
-//! A real entry (S1, docs/research/s2b-s7a-login-anatomy.md sections 4 and 5) holds a world object
-//! in `WORLD_DATA`, about 350 spawns, 26 to 28 world services, 64 map columns and an own entity of
-//! about 500 KB in `WORLD_LOCAL_PLAYER_LOADED` field 2. `trvcap world-entry
-//! --without-own-entity` cuts one out of a redacted capture (format `trv-world-entry/2`, read
-//! by [`CapturedEntryContent`]). [`HubEntry`] holds its parts as a world model and gives every
-//! player the entry with trvd's values put in and an own entity built by [`PlayerBuilder`]
-//! ([`PlayerProfile`], [`OwnIds`]). Tests use [`HubEntry::synthetic`], which needs no install.
-//!
-//! The hub entry's atlas is trvd's own ([`atlas_body`]). [`MobCatalog`] builds the births of the
-//! mobs an admin's `!spawn` brings into being, and [`ClassPage`] and [`Catalog`] are the store.
 
 mod atlas;
 mod built;
@@ -137,7 +126,7 @@ pub struct EntryContext {
     /// The player's local account id.
     pub account_id: i64,
     /// The player's Glyph account id, as its world login named it. The official server sends it
-    /// back to the player in `WORLD_PERMISSION_STATE` (S1); it is never logged unmasked.
+    /// back to the player in `WORLD_PERMISSION_STATE`; it's never logged unmasked.
     pub glyph_account_id: u64,
     /// The entity id trvd gave the player in this world.
     pub entity_id: u64,
@@ -147,14 +136,13 @@ pub struct EntryContext {
     /// trvd fills it in at `WORLD_READY`, before [`HubEntry::player_loaded_messages`]; `None`
     /// before.
     pub profile: Option<PlayerProfile>,
-    /// Fresh entity ids for the entities the own entity's ability bar embeds (its abilities and
-    /// chosen collectables), [`HubEntry::embedded_entities`] of them, from trvd's entity
-    /// counter; filled in with [`EntryContext::profile`].
+    /// Fresh entity ids for the entities the player's own entity's ability bar embeds (its
+    /// abilities and chosen collectables), [`HubEntry::embedded_entities`] of them, from trvd's
+    /// entity counter; filled in with [`EntryContext::profile`].
     pub embedded_ids: Vec<u64>,
     /// Today's weekday, Monday 0, plus 7 in a Bonus Week (its f3), which the entry's Daily Bonus
-    /// service shows, with the
-    /// `OnLoginBonus` that opens the Welcome screen on it after the own line; `None`, neither, for
-    /// an entry rendered outside a world host.
+    /// service shows. It comes with the `OnLoginBonus` that opens the Welcome screen on it after
+    /// the own line. `None`, neither, for an entry rendered outside a world host.
     pub weekday: Option<i64>,
     /// The `leaderboardcontest` service's 0x2E6, built at the entry; `None`, the captured one, for
     /// an entry rendered outside a world host.
@@ -283,7 +271,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn debug_masks_the_glyph_account_id_and_leaves_the_name_out() {
+    fn debug_masks_glyph_account_id() {
         let entry = EntryContext::new(
             1,
             "hub",

@@ -1,19 +1,12 @@
-//! The Permafrost's cave lens (survey-tundra 2.4 and 4.3): a flat-floored void at a fixed height,
-//! not tunnels. Where a region noise switches it on, a steep-walled footprint noise opens blobs
-//! and networks about 16 blocks wide; inside them the air grows to an inner height of its own. A
-//! thin lens is centred on a fixed `y`; as it thickens its floor and ceiling part evenly until the
-//! floor reaches the lowest floor, then only the ceiling rises (tundra01, tundra02), or both stay
-//! even about the centre (tundra03). The centre and the lowest floor follow the surface by a
-//! share of its rise over a middle top: a little in tundra02 (OBSERVED: floors 73 to 77 under
-//! tops 94 to 111), more in tundra01 (the lens's middle 89 to 102 under tops 97 to 118), none in
-//! tundra03.
+//! The Permafrost's cave lens: a flat-floored void at a fixed height,
+//! not tunnels.
 
 use serde::Deserialize;
 
 use crate::adventure::shapes::toolbox::fbm::fbm;
 use crate::worldgen::{mix, smoothstep};
 
-/// The salts of its noises (ours).
+/// The salts of its noises.
 const REGION: u64 = 0x7D_2A00_0001;
 const FOOTPRINT: u64 = 0x7D_2A00_0002;
 const INNER: u64 = 0x7D_2A00_0003;
@@ -44,7 +37,7 @@ struct Region {
     lift: f64,
 }
 
-/// The lens's footprint: air `steep · (m − level)` blocks high at most, `m` the noise; steep walls.
+/// The lens's footprint: air `steep * (m - level)` blocks high at most, `m` the noise; steep walls.
 #[derive(Debug, Clone, Copy, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Footprint {
@@ -53,7 +46,7 @@ struct Footprint {
     steep: f64,
 }
 
-/// The air's height inside the footprint: `least + span · (v + 1) / 2`, `v` the noise.
+/// The air's height inside the footprint: `least + span * (v + 1) / 2`, `v` the noise.
 #[derive(Debug, Clone, Copy, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Inner {
@@ -73,7 +66,7 @@ pub(super) struct Lens {
     centre: f64,
     /// The lowest air: a thick lens's floor.
     floor: i32,
-    /// Air from `centre − k` to `centre + k` (an odd height), not floor and ceiling parting from
+    /// Air from `centre - k` to `centre + k` (an odd height), not floor and ceiling parting from
     /// the centre down to `floor` and then the ceiling alone rising.
     #[serde(default)]
     symmetric: bool,

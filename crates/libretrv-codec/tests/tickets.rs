@@ -1,9 +1,9 @@
-//! Glyph ticket parsing: the research note's placeholder sample and our own minted tickets.
+//! Glyph ticket parsing: the research note's placeholder sample and locally minted tickets.
 
 use libretrv_codec::ticket::PLACEHOLDER_SIGNATURE;
 use libretrv_codec::{GlyphTicket, TicketError, mint_local_ticket};
 
-/// docs/research/glyph-ticket-and-handoff.md section 2.5, verbatim (placeholders only).
+/// verbatim (placeholders only).
 const DOC_SAMPLE: &str = r#"Signature: U0lHTkFUVVJFX1BMQUNFSE9MREVSX0RPX05PVF9VU0VfQU5ZX1JFQUxfVkFMVUU=
 <?xml version="1.0" encoding="utf-8"?>
 <authTicket>
@@ -31,7 +31,7 @@ const DOC_SAMPLE: &str = r#"Signature: U0lHTkFUVVJFX1BMQUNFSE9MREVSX0RPX05PVF9VU
 </authTicket>
 "#;
 
-/// Elements the real client requires (section 8.2), as `parent/child` paths.
+/// Elements the real client requires, as `parent/child` paths.
 const REQUIRED: &[&str] = &[
     "ticket/channelId",
     "ticket/token",

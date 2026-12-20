@@ -1,16 +1,5 @@
-//! The hourly challenges, `prefabs/challenge/challenge.binfab` (FACT, 103-457; the exe loads
+//! The hourly challenges, `prefabs/challenge/challenge.binfab` (103-457; the exe loads
 //! `prefabs/challenge/challenge`).
-//!
-//! The root holds `{0: the challenges, 1: the default daily claim, 2: a string map from a challenge
-//! key to `{0: its own daily claim}`}`. A challenge is an element of three sections: the first
-//! `{0: key, 1: a map from level (1 up) to `{0: name key, 1: description key, 2: goal, 3: claim}`,
-//! 2: the goal}`, the second `{3: what the world shows}`, the third empty. The goal and the show
-//! are polymorphic objects, `{0: kind, 1: {}}` and then the kind's own fields numbered from 0 again,
-//! as a claim's are ([`super::Claims`]): a `quest` lists biome paths in its own field 0 (and an
-//! empty list in field 1), a `kill` the NPC tags in field 2, a `minigame` maps each level to `{0:
-//! score type, 1: threshold}`; a `rampage` show names its scenario service and its alert's title
-//! and text, a `minigameportal` its portal placeable and POI map. Kinds this module does not know
-//! are kept by name ([`ChallengeGoal::Other`], [`ChallengeShow::Other`]).
 
 use std::collections::BTreeMap;
 
@@ -40,15 +29,9 @@ pub struct ChallengeLevel {
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub enum ChallengeGoal {
     /// Clear dungeons in a zone of these biome paths (`biome/highlands01`, ...); none means any.
-    Quest {
-        /// The biome paths.
-        biomes: Vec<String>,
-    },
+    Quest { biomes: Vec<String> },
     /// Kill NPCs of these tags.
-    Kill {
-        /// The tags.
-        tags: Vec<String>,
-    },
+    Kill { tags: Vec<String> },
     /// Score in a minigame map: by level, the score type (0 points, 1 time) and the threshold.
     Minigame {
         /// The score type and threshold by level.
@@ -65,7 +48,6 @@ pub enum ChallengeShow {
     None,
     /// A Rampage: its scenario service and its alert's title and text keys.
     Rampage {
-        /// The scenario service.
         service: String,
         /// The alert's title key, empty for none.
         title: String,
@@ -74,7 +56,6 @@ pub enum ChallengeShow {
     },
     /// A portal (`minigameportal`): the placeable and the POI map it leads to.
     Portal {
-        /// The portal placeable.
         placeable: String,
         /// The POI map, empty for none.
         map: String,
@@ -83,7 +64,6 @@ pub enum ChallengeShow {
     Other(String),
 }
 
-/// One challenge.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Challenge {
     /// Its key (`highlands_quest`, ...).
@@ -248,10 +228,6 @@ impl Challenges {
     }
 
     /// Reads [`CHALLENGE_PATH`]; none when the install lacks it.
-    ///
-    /// # Errors
-    ///
-    /// [`Error`] when it cannot be read.
     pub fn load(install: &Install) -> Result<Self, Error> {
         if install.entry(CHALLENGE_PATH).is_none() {
             return Ok(Self::default());
@@ -329,7 +305,7 @@ mod tests {
     }
 
     #[test]
-    fn a_challenge_file_reads_its_kinds_tiers_and_claims() {
+    fn reads_kinds_tiers_and_claims() {
         let quest = element(
             "zq_quest",
             &[(5, "zq_level_1"), (40, "zq_level_2"), (99, "zq_level_3")],
@@ -423,13 +399,13 @@ mod tests {
     }
 
     #[test]
-    fn the_installs_challenges_and_fridays_claim_factors() {
+    fn install_challenges_and_friday_factors() {
         let Some(root) = std::env::var_os("TRV_INSTALL") else {
             return;
         };
         let install = Install::open(root).unwrap();
         let table = Challenges::load(&install).unwrap();
-        // FACT, 103-457: 41 challenges, 10 quests, 3 kills, 28 minigames.
+        // 103-457: 41 challenges, 10 quests, 3 kills, 28 minigames.
         let count =
             |kind: fn(&ChallengeGoal) -> bool| table.list.iter().filter(|c| kind(&c.goal)).count();
         assert_eq!(table.list.len(), 41);

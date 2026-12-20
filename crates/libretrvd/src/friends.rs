@@ -1,43 +1,4 @@
-//! Friends, ignores, world invites and joins (docs/flows.md, "Friends").
-//!
-//! The store keeps each account's list, one row per side ([`libretrv_store::friends`]); a session
-//! keeps whom its player ignores, the invites it got and whom it reported
-//! ([`crate::sessions::Social`]). Everything goes on the AS ([`crate::protocol::social_entry`] and
-//! the rest), but an invite's and a join's answers on the world's own 0x2F0.
-//!
-//! - **The list.** `NM_SOCIAL_LIST` once per login, in a frame of its own after the world's
-//!   (OBSERVED). A friend's entry shows it online, with its world, Mastery Rank and whether it
-//!   may be joined, while it is in a world and not hidden; every other entry is offline (ours: a
-//!   request or an ignore shows no presence, as the client prints a log-on line for any entry
-//!   turning online, FACT `FUN_14024f7b0`).
-//! - **Presence.** A friend's entry goes to each friend in a world when the player enters a world,
-//!   hides or shows itself, and logs out: its turn online prints `$FriendLoggedOnFormat`, offline
-//!   `$FriendLoggedOffFormat` (FACT); a hidden player shows as logged off (WIKI).
-//! - **Requests** (`FRIEND_ADD`): refused with `FRIEND_ERROR` 1 for no such player, 6 for itself,
-//!   3 for a friend, 4 for a request already sent, 2 for an ignore of either side (INFERRED for
-//!   the sender's, ours for the target's), 0 for a target in do not disturb, and by a line past
-//!   [`MOST_ENTRIES`] (ours). A request to a player who asked first accepts its request (ours).
-//!   Otherwise the asker's entry turns outgoing and the target's incoming, which prompts it.
-//! - **Answers** (`FRIEND_SET_STATE`): 3 accepts, 4 declines (the asker's entry turns declined,
-//!   its line) or cancels, 5 removes a friend or an ignore; both sides' entries follow. An accept
-//!   marks both players' badges due (the Friends Added badge).
-//! - **Ignores** (`IGNORE_BY_NAME`): answered `FRIEND_ERROR` 5 and an ignored entry; a friendship
-//!   or request with the player ends (its side's entry removed). An ignored player's whispers are
-//!   refused as offline (`crate::chat`), its invites and joins as no such player.
-//! - **Spam reports** (`REPORT_SPAM`): an audit row `chat.report_spam` once per reported account
-//!   and session, no text kept (ours); answered `CHAT_ERROR` 5 `$ChatError_SpamReported` (FACT).
-//! - **Invites** (`InvitePlayer`): at most one per data/chat_spam.yaml's `invites.gap_s` (WIKI,
-//!   the 3 ours; `WORLD_JOIN_RESULT` 3 with the seconds left); refused from a run, a coin game, a
-//!   cornerstone or a tutorial (`OnRequestDenied` 9), for a player not online, hidden or ignoring
-//!   the inviter (3), one in do not disturb (`WORLD_JOIN_RESULT` 4), one below the world's Power
-//!   Rank or Light (1, 8).
-//!   Otherwise the target gets `WORLD_INVITE`, which it may answer with a join within
-//!   [`INVITE_LIFETIME`] (ours), and the inviter `NotifyIniviteSent`.
-//! - **Joins** (`JoinPlayer`): of a friend or of a player whose invite the joiner holds, else
-//!   `WORLD_JOIN_RESULT` 12; refused as an invite is (`OnRequestDenied` with invite false, 19 for
-//!   a tutorial), a club's world by its admission. The joiner arrives where the other stands: a
-//!   teleport within its world, else a world change with the arrival set (as an admin's
-//!   `world.tp`). Do not disturb does not refuse a join (ours).
+//! Friends, ignores, world invites and joins ("Friends").
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -54,20 +15,20 @@ use crate::sessions::Session;
 use crate::travel::{self, Destination};
 use crate::world::Instance;
 
-/// Most entries a list holds, friends, requests and ignores together (ours: no official limit
+/// Most entries a list holds, friends, requests and ignores together (no official limit
 /// was found).
 pub(crate) const MOST_ENTRIES: usize = 200;
 
-/// How long an invite may be answered with a join (ours).
+/// How long an invite may be answered with a join.
 pub(crate) const INVITE_LIFETIME: Duration = Duration::from_secs(300);
 
-/// The line a request past [`MOST_ENTRIES`] gets (ours: the client has no key for it).
+/// The line a request past [`MOST_ENTRIES`] gets (the client has no key for it).
 const LIST_FULL: &str = "That friends list is full.";
 
 /// The profile `extra` key of the TRV mastery (`crate::world::host::progress`).
 const MASTERY_KEY: &str = "mastery";
 
-/// The geode hub's name in a list: the Geode collection's (FACT, the language's "Geode").
+/// The geode hub's name in a list: the Geode collection's (the language's "Geode").
 const GEODE_DISPLAY: &str = "$CollectionName_Geode";
 
 fn now_secs() -> i64 {
@@ -115,7 +76,7 @@ fn world_shown(shared: &Shared, instance: &Instance) -> String {
         },
         WorldKind::TowerLobby | WorldKind::Run => protocol::TOWER_DISPLAY.to_owned(),
         WorldKind::SkyRealm => protocol::SKY_DISPLAY.to_owned(),
-        // A cave shows as the geode hub until G1 names it (ours, placeholder).
+        // A cave shows as the geode hub (a placeholder until caves get a name of their own).
         WorldKind::GeodeHub | WorldKind::GeodeCave => GEODE_DISPLAY.to_owned(),
         WorldKind::Tutorial => protocol::TUTORIAL_DISPLAY.to_owned(),
         WorldKind::Delve => crate::world::host::delves::data().world.display.clone(),
@@ -202,7 +163,7 @@ fn post_to(shared: &Shared, account: AccountId, message: impl FnOnce(u64) -> Raw
     }
 }
 
-/// The login's list of `session`'s player (module docs), and its ignores kept on the session.
+/// The login's list of `session`'s player, and its ignores kept on the session.
 pub(crate) async fn login_list(shared: &Arc<Shared>, session: &Arc<Session>) -> RawMessage {
     let account = session.account.id;
     let read = shared
@@ -246,7 +207,7 @@ pub(crate) async fn login_list(shared: &Arc<Shared>, session: &Arc<Session>) -> 
 }
 
 /// Tells `session`'s player's friends in a world where it is now, or that it went offline when
-/// `online` is false or it hides itself (module docs).
+/// `online` is false or it hides itself.
 pub(crate) fn announce(shared: &Arc<Shared>, session: &Arc<Session>, online: bool) {
     let shared = Arc::clone(shared);
     let session = Arc::clone(session);
@@ -356,7 +317,7 @@ pub(crate) enum FriendRefusal {
     ListFull,
 }
 
-/// `FRIEND_ADD {0: name}` of `session`'s player (module docs): the asker's answers.
+/// `FRIEND_ADD {0: name}` of `session`'s player: the asker's answers.
 pub(crate) async fn add(
     shared: &Arc<Shared>,
     session: &Arc<Session>,
@@ -499,7 +460,7 @@ async fn accepted(
     vec![protocol::social_entry(session.id, &theirs)]
 }
 
-/// `FRIEND_SET_STATE {0: account, 1: state}` of `session`'s player (module docs).
+/// `FRIEND_SET_STATE {0: account, 1: state}` of `session`'s player.
 pub(crate) async fn set_state(
     shared: &Arc<Shared>,
     session: &Arc<Session>,
@@ -579,7 +540,7 @@ pub(crate) async fn set_state(
     }
 }
 
-/// `IGNORE_BY_NAME {0: name}` of `session`'s player (module docs).
+/// `IGNORE_BY_NAME {0: name}` of `session`'s player.
 pub(crate) async fn ignore(
     shared: &Arc<Shared>,
     session: &Arc<Session>,
@@ -640,7 +601,7 @@ pub(crate) fn ignores(addressee: &Session, account: AccountId) -> bool {
     lock(&addressee.social).ignored.contains(&account)
 }
 
-/// `REPORT_SPAM {0: name, 1: line}` of `session`'s player (module docs): `CHAT_ERROR` 5 whatever
+/// `REPORT_SPAM {0: name, 1: line}` of `session`'s player: `CHAT_ERROR` 5 whatever
 /// the name, an audit row the first time per reported account and session.
 pub(crate) async fn report_spam(
     shared: &Arc<Shared>,
@@ -666,7 +627,7 @@ pub(crate) async fn report_spam(
                 report = report.id,
                 "a spam report written"
             );
-            // The chat admins online hear of it (crate::moderation; ours): the accounts by id.
+            // The chat admins online hear of it (crate::moderation): the accounts by id.
             let line = format!(
                 "Spam report {}: account {} reported account {} (trvctl mod reports).",
                 report.id, reporter, reported
@@ -705,7 +666,7 @@ pub(crate) enum JoinRefusal {
 }
 
 /// `OnRequestDenied` f0 of a join or an invite into a cave: `$EnterWorldFail_DiscoveryWorld`,
-/// `$WorldInviteFail_DiscoveryWorld` (FACT, gap-2-6; the client has no other check).
+/// `$WorldInviteFail_DiscoveryWorld` (the client has no other check).
 const DENIED_CAVE: i64 = 6;
 
 /// What a refused invite or join answers: on the world connection (the 0x2F0 event), or on the AS.
@@ -792,7 +753,7 @@ async fn admitted(
 }
 
 /// `InvitePlayer (string name, int)` of `session`'s player, `entity` its own entity, in
-/// `instance` (module docs).
+/// `instance`.
 pub(crate) async fn invite(
     shared: &Arc<Shared>,
     session: &Arc<Session>,
@@ -847,7 +808,7 @@ pub(crate) async fn invite(
     Answer::World(vec![protocol::invite_sent(entity, &shown)])
 }
 
-/// `JoinPlayer (string name)` of `session`'s player, `entity` its own entity (module docs).
+/// `JoinPlayer (string name)` of `session`'s player, `entity` its own entity.
 pub(crate) async fn join(
     shared: &Arc<Shared>,
     session: &Arc<Session>,

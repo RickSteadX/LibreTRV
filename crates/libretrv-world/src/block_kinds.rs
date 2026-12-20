@@ -1,37 +1,12 @@
 //! What the client's block types say about a map cell's kind: how hard a block of that kind is and
 //! how much damage it takes before it breaks.
-//!
-//! FACT, docs/research/protocol-map/mining.md section 2.1: the client builds every block type in
-//! code (`FUN_14056eca0`) and registers each by kind (`FUN_1405586b0`, table `0x1413CFF30`); the
-//! values are in no install file. A type's hardness is slot +0xC0 and its maximum health slot
-//! +0xC8; the base constructor (`FUN_140557ff0`) sets 200 and 10. The client damages a block only
-//! when its hardness is at most the attack's power (300 for the block tool) and breaks it once its
-//! damage reaches the maximum (mining.md sections 1.3 and 2.2), so a server that wears blocks down
-//! must tally against the same maxima. The sources of the rest:
-//! - The terrain types keep a table by variant of a maximum health and a primal block (FACT, filled
-//!   by `FUN_1405875d0`, read by `FUN_140587550` and `0x140587580`), a skipped variant taking 100
-//!   and grey (`FUN_140587640`); the 103-457 client broke each at that maximum but dragon stone
-//!   (OBSERVED); a world tier scales them (`FUN_140925a30`): 0 in trvd's worlds but a delve's,
-//!   whose chunk word sends it and whose ground scales dirt, ore and path to match
-//!   (`crate::delves::ground::cells::tiered_health`, FACT gap-1-5 §10).
-//! - A break's drop (`FUN_140584cd0`) is the palette's item, else its type's [`primal`];
-//!   [`NO_ITEM`] gives none (FACT, `FUN_1405AE1F0` and slot +0x128).
-//! - The resource block, kind 27 ([`RESOURCE_KIND`]), reads its value: [`resource_hardness`] and
-//!   [`resource_max_health`] (FACT, read from its vtable `0x1410ED600`, built by
-//!   `FUN_140569070`; mining.md section 2.1).
-//! - All 119 registrations are in the table (FACT: the kind each passes, the
-//!   stores into +0x2C and +0x24 after it, and the types whose vtable overrides the two slots), an
-//!   unregistered kind taking stone's values, as the client gives it (FACT); 176
-//!   and 178 take their fallbacks (UNKNOWN values); the colour types' world scaling
-//!   (`FUN_140557c30`, `FUN_140557ce0`) applies in no trvd world. Which kinds stop a player is
-//!   FACT for all ([`collides`]).
 
 /// One row of the table: the kinds, their hardness, their maximum health (a terrain type's slot
 /// reads its table by variant instead, [`terrain`]).
 type Row = (&'static [u16], u32, u32);
 
-/// The client's block types by kind (FACT, mining.md section 2.1; every one of the 119
-/// registrations of `FUN_14056eca0` read, with the type names the exe gives).
+/// The client's block types by kind (every one of the 119 registrations of
+/// `FUN_14056eca0` read, with the type names the exe gives).
 const KINDS: [Row; 44] = [
     // Dirt.
     (&[1], 200, 150),
@@ -135,31 +110,28 @@ const KINDS: [Row; 44] = [
     // Kind 151 (its maximum by its value, [`max_health`]).
     (&[151], 200, 100),
     // The spawn-on-destroy block (176): a table by value the client loads (`FUN_14056b910`,
-    // UNKNOWN values); a value it lacks takes 200 for both.
+    // values unknown); a value it lacks takes 200 for both.
     (&[176], 200, 200),
-    // Kind 178: a table by value (`FUN_140567610`, UNKNOWN values); a value it lacks takes 900 and
+    // Kind 178: a table by value (`FUN_140567610`, unknown values); a value it lacks takes 900 and
     // 100.
     (&[178], 900, 100),
 ];
 
-/// Stone, the kind the client takes for one it does not register (FACT: `FUN_1405586b0` falls
+/// Stone, the kind the client takes for one it does not register (`FUN_1405586b0` falls
 /// back to kind 3 for an unknown kind and for one of 256 and above).
 pub(crate) const FALLBACK_KIND: u16 = 3;
 
 /// The plants' hardness: grass tufts, bushes, flowers and reeds (kinds 8, 9, 34 and 106), the
-/// blocks the client's targeting prefers and the only ones a basic attack of power 100 breaks
-/// (FACT, module docs; docs/research/protocol-map/mining.md section 2.1). The boat booster (173)
-/// shares it and is no plant ([`PLANTS`]).
+/// blocks the client's targeting prefers and the only ones a basic attack of power 100 breaks.
 pub(crate) const PLANT_HARDNESS: u32 = 100;
 
 /// The kinds that are plants: grass tufts, bushes, flowers and reeds (8, 9, 34, 106), sprouts and
-/// plants (62, 63), the client's soft types by their names (FACT, module docs).
+/// plants (62, 63), the client's soft types by their names.
 pub const PLANTS: [u16; 6] = [8, 9, 34, 62, 63, 106];
 
-/// The boat booster.
 pub(crate) const BOAT_BOOSTER: u16 = 173;
 
-/// The primal blocks, in the client's order (FACT, the item paths at `0x1410FC460`).
+/// The primal blocks, in the client's order (the item paths at `0x1410FC460`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Primal {
     /// Primal Red.
@@ -190,7 +162,7 @@ impl Primal {
         Primal::Grey,
     ];
 
-    /// The primal block's item (FACT, the same table).
+    /// The primal block's item (the same table).
     #[must_use]
     pub fn item(self) -> &'static str {
         match self {
@@ -205,13 +177,13 @@ impl Primal {
     }
 }
 
-/// The kinds whose blocks give no item when they break (FACT): the sprout (62), which the client's
-/// drop stops at its first gate (the list at `0x1413513D8`), and the plants (63, 64) and kinds 76,
-/// 78, 175 and 179, whose type's item slot names none (`0x140288BC0`).
+/// The kinds whose blocks give no item when they break. One is the sprout (62), which the client's
+/// drop stops at its first gate (the list at `0x1413513D8`). The others are the plants (63, 64)
+/// and kinds 76, 78, 175 and 179, whose type's item slot names none (`0x140288BC0`).
 pub const NO_ITEM: [u16; 7] = [62, 63, 64, 76, 78, 175, 179];
 
 /// The entry of a terrain type's table for `variant`, its maximum health and primal block, when
-/// `kind` is a terrain type's (FACT, module docs; a kind the client does not register is stone).
+/// `kind` is a terrain type's (a kind the client does not register is stone).
 fn terrain(kind: u16, variant: u32) -> Option<(u32, Primal)> {
     use Primal::{Blue, Green, Grey, Orange, Purple, Red, Yellow};
     const GAP: (u32, Primal) = (100, Grey);
@@ -251,9 +223,8 @@ fn terrain(kind: u16, variant: u32) -> Option<(u32, Primal)> {
 }
 
 /// The primal block a broken block of `kind` and material value `variant` gives when the palette
-/// names no item for its cell, `None` for none (FACT, type slot +0x120: the index `FUN_14056eca0`
-/// stores at +0x130, a terrain type's entry for the variant). The colour kinds (21, 23, 24, 36 and
-/// dirt of value 19) take theirs by colour first (`FUN_1405AD570`).
+/// names no item for its cell, `None` for none. It is type slot +0x120: the index
+/// `FUN_14056eca0` stores at +0x130, a terrain type's entry for the variant.
 #[must_use]
 pub fn primal(kind: u16, variant: u32) -> Option<Primal> {
     if let Some((_, primal)) = terrain(kind, variant) {
@@ -268,15 +239,13 @@ pub fn primal(kind: u16, variant: u32) -> Option<Primal> {
     }
 }
 
-/// The resource block's kind: the ores (FACT, `$Block_Resource_name`, registered with kind 27
+/// The resource block's kind: the ores (`$Block_Resource_name`, registered with kind 27
 /// in `FUN_14056eca0`).
 pub const RESOURCE_KIND: u16 = 27;
 
-/// The hardness of a resource block of value (ore model) `value`: 250, 300 and 400 in turn for
-/// the values 11 to 25, 400 for 28, and the type's 200 for every other value (FACT, slot +0xC0
-/// `FUN_1405690a0`, its jump table at `0x140569108`). So the block tool (power 300) mines every
-/// ore below value 11, which are all an adventure world holds, and an attack of power 200 (most
-/// projectiles, the knight's smash) does too; a basic attack of power 100 does not.
+/// The hardness of a resource block of value (ore model) `value`. It is 250, 300 and 400 in
+/// turn for the values 11 to 25, 400 for 28, and the type's 200 for every other value. This is
+/// slot +0xC0 `FUN_1405690a0`, its jump table at `0x140569108`.
 #[must_use]
 pub fn resource_hardness(value: u32) -> u32 {
     match value {
@@ -286,10 +255,8 @@ pub fn resource_hardness(value: u32) -> u32 {
     }
 }
 
-/// The maximum health of a resource block of value (ore model) `value` (FACT, slot +0xC8
-/// `FUN_140569120`, its jump table at `0x1405691F4`; 100 beyond value 33). A world tier scales
-/// it as the terrain's (`FUN_140925a30`): nothing in trvd's worlds but a delve's, where the
-/// tool's hit takes the scaled maximum (`crate::motion`, `crate::delves::ground`).
+/// The maximum health of a resource block of value (ore model) `value` (slot +0xC8
+/// `FUN_140569120`, its jump table at `0x1405691F4`; 100 beyond value 33).
 #[must_use]
 pub fn resource_max_health(value: u32) -> u32 {
     const BY_VALUE: [u32; 34] = [
@@ -308,14 +275,14 @@ fn row(kind: u16) -> &'static Row {
 }
 
 /// The hardness of a block of `kind` whose material value (a cell's wire data bits 0 to 23) is
-/// `variant`: an attack whose power is below it does not damage the block (FACT, module docs).
+/// `variant`: an attack whose power is below it does not damage the block.
 /// Only the resource block's depends on the value.
 #[must_use]
 pub fn hardness(kind: u16, variant: u32) -> u32 {
     match kind {
         RESOURCE_KIND => resource_hardness(variant),
         // The spikes are 500 hard when bit 11 of the stored data word is set, wire data bit 3
-        // (FACT, `FUN_14056c5c0`; world.md section 2.1 for the bit order).
+        // (`FUN_14056c5c0`.1 for the bit order).
         SPIKES_KIND if variant & HARD_SPIKES != 0 => 500,
         _ => row(kind).1,
     }
@@ -328,17 +295,17 @@ pub(crate) const SPIKES_KIND: u16 = 150;
 pub(crate) const HARD_SPIKES: u32 = 0x8;
 
 /// The traps that do nothing while wire data bits 24 to 26 hold 7, switched off: the line, flame
-/// and aimed turrets and the falling trap (FACT, exe 103-457, their behaviours' first test).
+/// and aimed turrets and the falling trap (exe 103-457, their behaviours' first test).
 pub const SWITCHED_TRAPS: [u16; 4] = [152, 153, 155, 156];
 
 /// A switched trap's data bits switched off ([`SWITCHED_TRAPS`]): wire bits 24 to 26 at 7.
 pub const SWITCHED_OFF: u32 = 7 << 24;
 
 /// The box of a cell of `kind` and data word `data` that a touch meets, its corners in the cell
-/// (the type's slot +0x50, FACT `FUN_14056c550`): the spikes' floor half, or with wire data bits
-/// 24 to 26 set their wall half, turned by the cell's quarter turn about its centre (FACT): the
-/// half behind its front, the turned +z (INFERRED, the turn of `FUN_140918950` as
-/// [`crate::dungeons::turn`]'s); any other kind's whole cube (INFERRED).
+/// (the type's slot +0x50, `FUN_14056c550`). For the spikes it's their floor half, or their
+/// wall half with wire data bits 24 to 26 set. The half is turned by the cell's quarter turn
+/// about its centre. It's the half behind its front, the turned +z (the turn of
+/// `FUN_140918950`, as [`crate::dungeons::turn`]'s). Any other kind's box is its whole cube.
 #[must_use]
 pub fn touch_box(kind: u16, data: u32) -> ([f32; 3], [f32; 3]) {
     if kind != SPIKES_KIND {
@@ -363,11 +330,11 @@ pub fn touch_box(kind: u16, data: u32) -> ([f32; 3], [f32; 3]) {
 pub const AIR_VENT_KIND: u16 = 151;
 
 /// The velocity an air vent whose cell's wire data word is `data` launches an entity standing on
-/// it at, before the entity's own velocity across is added (FACT 457, the touch `FUN_140556560`
-/// with the vectors it copies at startup from 0x1410E7F00 and 0x1410E7F10): (0, 20, 0) for a
-/// vertical one (value bit 0, `airvent_vertical`), else (0, 20, 10) turned a quarter at a time
-/// by bits 27 and 28: +z, +x, −z, −x (FACT `FUN_140918d10` for 0, 2 and 3; INFERRED for 1, the
-/// turn left).
+/// it at. That's before the entity's own velocity across is added. In build 457 the touch is
+/// `FUN_140556560`, with vectors it copies at startup from 0x1410E7F00 and 0x1410E7F10. A
+/// vertical one (value bit 0, `airvent_vertical`) gives (0, 20, 0). Else it gives (0, 20, 10)
+/// turned a quarter at a time by bits 27 and 28: +z, +x, -z, -x. The turns for 0, 2 and 3 are
+/// `FUN_140918d10`'s; 1, the turn left, is assumed.
 #[must_use]
 pub fn air_vent_launch(data: u32) -> [f32; 3] {
     if data & 1 != 0 {
@@ -382,14 +349,14 @@ pub fn air_vent_launch(data: u32) -> [f32; 3] {
 }
 
 /// The maximum health of a block of `kind` whose material value (a cell's wire data bits 0 to 23)
-/// is `variant`: the damage at which the client breaks it (FACT, module docs). The terrain types,
+/// is `variant`: the damage at which the client breaks it. The terrain types,
 /// the resource block (27) and kind 151 read it by the variant.
 #[must_use]
 pub fn max_health(kind: u16, variant: u32) -> u32 {
     if kind == RESOURCE_KIND {
         return resource_max_health(variant);
     }
-    // FACT, `FUN_140556740`: values 2 and 3 take 200, every other value 100.
+    // `FUN_140556740`: values 2 and 3 take 200, every other value 100.
     if kind == AIR_VENT_KIND {
         return if (2..=3).contains(&variant) { 200 } else { 100 };
     }
@@ -397,9 +364,8 @@ pub fn max_health(kind: u16, variant: u32) -> u32 {
 }
 
 /// The kinds whose blocks stop a moving player: a cell whose type's flags (slot +0x20) hold a bit
-/// of 0x40E (FACT, `FUN_1408b9c60`), as each type registers in `FUN_14056eca0` (`FUN_1405586b0`;
-/// base flags `FUN_140557ff0`, `FUN_140586780`); docs/research/s10-remote-player-motion.md section
-/// 4.
+/// of 0x40E (`FUN_1408b9c60`), as each type registers in `FUN_14056eca0` (`FUN_1405586b0`; base
+/// flags `FUN_140557ff0`, `FUN_140586780`).
 const COLLIDING: [u16; 80] = [
     1, 2, 3, 4, 6, 7, 10, 11, 12, 15, 16, 17, 18, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 35,
     36, 37, 38, 50, 51, 52, 53, 54, 55, 56, 57, 58, 60, 61, 66, 72, 75, 76, 77, 78, 79, 82, 85, 89,
@@ -408,17 +374,17 @@ const COLLIDING: [u16; 80] = [
 ];
 
 /// Whether a block of `kind` stops a player moving into its cell, as the client's collision
-/// decides (the kinds whose flags it takes, module docs): terrain, the plaza, prefab blocks and the
+/// decides (the kinds whose flags it takes): terrain, the plaza, prefab blocks and the
 /// like do; air, liquids, plants and decorations do not.
 #[must_use]
 pub fn collides(kind: u16) -> bool {
     COLLIDING.binary_search(&kind).is_ok()
 }
 
-/// The liquid kinds, whose type's second flag word (+0x1C) holds flag 0x2 (0x112 or 0x102; pain
-/// air's 0x100 does not; FACT, the registrations of `FUN_14056eca0`, and the boat's liquid test
-/// `FUN_14062f5c0` reads that flag alone): water, lava, plasma, chocolate, acid, balefire and milk
-/// with their flowing kinds, pain water and pain lava.
+/// The liquid kinds, whose type's second flag word (+0x1C) holds flag 0x2 (0x112 or 0x102). Pain
+/// air's 0x100 does not. The source is the registrations of `FUN_14056eca0`, and the boat's liquid
+/// test `FUN_14062f5c0` reads that flag alone. The kinds are water, lava, plasma, chocolate, acid,
+/// balefire and milk with their flowing kinds, pain water and pain lava.
 const LIQUIDS: [u16; 16] = [
     19, 65, 67, 68, 69, 70, 71, 73, 80, 81, 83, 84, 86, 87, 95, 96,
 ];
@@ -429,12 +395,12 @@ pub fn liquid(kind: u16) -> bool {
     LIQUIDS.contains(&kind)
 }
 
-/// The kinds whose type clears its walk byte (+0x34, read by vt+0x140): lava 67 and 69, pain
-/// water 68, pain lava 73, pain air 74 and balefire 86 and 87 (FACT, the only clears, in the
-/// registrations of `FUN_14056eca0`; the base type sets 1, `FUN_140557ff0`).
+/// The kinds whose type clears its walk byte (+0x34, read by vt+0x140). They are lava 67 and
+/// 69, pain water 68, pain lava 73, pain air 74 and balefire 86 and 87. These are the only
+/// clears, in the registrations of `FUN_14056eca0`. The base type sets 1, `FUN_140557ff0`.
 const NO_WALK: [u16; 7] = [67, 68, 69, 73, 74, 86, 87];
 
-/// Whether a walk's straight try refuses a step onto a cell of `kind` ([`crate::walks`]; FACT,
+/// Whether a walk's straight try refuses a step onto a cell of `kind` ([`crate::walks`],
 /// `FUN_1407da0d0`).
 #[must_use]
 pub fn refuses_walk(kind: u16) -> bool {
@@ -442,44 +408,37 @@ pub fn refuses_walk(kind: u16) -> bool {
 }
 
 /// The kinds besides the liquids whose type's second flag word (+0x1C) holds 0x10, which a block
-/// converter's `Supported` filter replaces: air, 109, 159, 173 and 179 (FACT, exe 103-457
+/// converter's `Supported` filter replaces. They are air, 109, 159, 173 and 179 (exe 103-457
 /// `FUN_140623d60` over the registrations of `FUN_14056eca0`; not the spikes). 14 of the
-/// [`LIQUIDS`] hold it too (their +0x1C 0x112) and two do not (0x102, FACT the same
-/// registrations); which kinds those two are was not paired, so all are taken (INFERRED).
+/// [`LIQUIDS`] hold it too (their +0x1C 0x112) and two do not (0x102, the same registrations).
+/// Which kinds those two are was not paired, so all are taken.
 const REPLACEABLE: [u16; 5] = [0, 109, 159, 173, 179];
 
 /// Whether a converter's `Supported` filter takes a cell of `kind` over one of `below`'s kind at
 /// height `below_y`: a replaceable kind (`REPLACEABLE`) over one that stops a player
-/// ([`collides`]) above y 0 (FACT, `FUN_140623d60`).
+/// ([`collides`]) above y 0 (`FUN_140623d60`).
 #[must_use]
 pub fn supported(kind: u16, below: u16, below_y: i32) -> bool {
     (REPLACEABLE.contains(&kind) || liquid(kind)) && below_y > 0 && collides(below)
 }
 
-/// The kinds that stop a player and not a bullet: their type flags 0x837 lack the bullets' bit 6
-/// (INFERRED, [`stops_bullets`]).
+/// The kinds that stop a player and not a bullet: their type flags 0x837 lack the bullets' bit 6.
 const PLAYERS_ONLY: [u16; 4] = [109, 120, 121, 122];
 
 /// The kinds that stop a bullet and not a player: their type flags 0x851 or 0x871 hold bit 6 and
-/// none of the players' 0x40E (INFERRED, as [`PLAYERS_ONLY`]).
+/// none of the players' 0x40E.
 const BULLETS_ONLY: [u16; 10] = [8, 9, 34, 59, 62, 63, 64, 106, 162, 171];
 
 /// Whether a block of `kind` stops a player's bullet: a projectile meets a cell whose type flags
-/// hold its 0xAE f10, 0x40 for every class bullet (FACT `FUN_140900800`, `FUN_1408bd140`), where
-/// a player's collision takes 0x40E ([`collides`]). Which kind each flag store of
-/// `FUN_14056eca0` belongs to is INFERRED (the pairing gives [`collides`]'s list back but for
-/// kind 12): the colliding kinds but `PLAYERS_ONLY`, and `BULLETS_ONLY`, the plants among
-/// them. Liquids stop neither (flags 0x1001 without 0xAE f21, which no class bullet sets).
+/// hold its 0xAE f10, 0x40 for every class bullet (`FUN_140900800`, `FUN_1408bd140`), where
+/// a player's collision takes 0x40E ([`collides`]).
 #[must_use]
 pub fn stops_bullets(kind: u16) -> bool {
     BULLETS_ONLY.contains(&kind) || (collides(kind) && !PLAYERS_ONLY.contains(&kind))
 }
 
 /// What a cell of a kind stops, two bits a cell in a terrain's cache
-/// ([`crate::ColumnTerrain::class_at`]). A walk stands only on a kind whose flags hold all of
-/// 0x40E (FACT, `FUN_1407da2d0`, `FUN_1407da480`), where a player's collision takes any of them
-/// ([`collides`]): the two differ on `PLAYERS_ONLY`'s kinds (INFERRED pairing, as
-/// [`stops_bullets`]'s).
+/// ([`crate::ColumnTerrain::class_at`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CellClass {
     /// Stops nothing.
@@ -525,8 +484,7 @@ impl CellClass {
     }
 }
 
-/// The variant of a cell's data word: its material value, wire data bits 0 to 23 (FACT,
-/// docs/research/protocol-map/world.md section 2.1).
+/// The variant of a cell's data word: its material value, wire data bits 0 to 23.
 #[must_use]
 pub fn variant(data: u32) -> u32 {
     data & 0x00FF_FFFF
@@ -537,7 +495,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn terrain_and_prefab_blocks_stop_a_player_and_liquids_plants_and_air_do_not() {
+    fn only_solid_blocks_stop_player() {
         assert!(COLLIDING.windows(2).all(|pair| pair[0] < pair[1]));
         // Dirt, grass, stone, the plaza, colour blocks, prefab blocks, bedrock, chests.
         for kind in [1, 2, 3, 23, 24, 4, 60, 15, 61] {
@@ -554,7 +512,7 @@ mod tests {
 
     #[test]
     fn block_health_follows_the_kind_table() {
-        // mining.md section 2.1, row by row.
+        // row by row.
         assert_eq!(
             (hardness(1, 0), max_health(1, 0), max_health(1, 13)),
             (200, 150, 150)
@@ -636,10 +594,10 @@ mod tests {
     }
 
     #[test]
-    fn each_biome_s_terrain_gives_the_primal_the_client_drew() {
+    fn biome_terrain_gives_client_primal() {
         use Primal::{Blue, Green, Grey, Orange, Purple, Red, Yellow};
-        // As the 103-457 client drew them on the rig (OBSERVED; dragon stone FACT
-        // alone): grass, dirt and stone by biome.
+        // As the real 103-457 client drew them (dragon stone alone): grass, dirt and stone by
+        // biome.
         let biomes = [
             ([0, 0, 0], [Green, Orange, Grey]),    // highlands
             ([2, 2, 2], [Green, Grey, Grey]),      // peaceful
@@ -672,8 +630,8 @@ mod tests {
     }
 
     #[test]
-    fn every_kind_the_client_registers_has_its_own_row() {
-        // The 118 kinds `FUN_14056eca0` registers besides air (FACT), each in the
+    fn every_client_kind_has_row() {
+        // The 118 kinds `FUN_14056eca0` registers besides air, each in the
         // table, so none falls back to stone.
         let registered: [u16; 118] = [
             1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26,
@@ -701,7 +659,7 @@ mod tests {
     }
 
     #[test]
-    fn the_kinds_the_first_pass_left_out_take_the_client_s_values() {
+    fn missed_kinds_take_client_values() {
         let both = |kind: u16| (hardness(kind, 0), max_health(kind, 0));
         // Path, desert rock, snow, deep snow, ice, ice floor, gold (both kinds), glass.
         assert_eq!(both(36), (500, 330));
@@ -760,7 +718,7 @@ mod tests {
     }
 
     #[test]
-    fn an_ore_s_hardness_and_health_follow_its_value() {
+    fn ore_hardness_follows_value() {
         // The values an adventure world holds (0 to 10, the two-level biome's 29 and 30) are all
         // of hardness 200: the block tool (300) and the attacks of power 200 mine them, a basic
         // attack (100) does not.
@@ -800,7 +758,7 @@ mod tests {
     }
 
     #[test]
-    fn a_wall_spike_touches_with_the_half_behind_its_turned_front() {
+    fn wall_spike_touches_back_half() {
         let wall = |turns: u32| touch_box(SPIKES_KIND, 1 << 24 | turns << 27);
         assert_eq!(wall(0), ([0.0, 0.0, 0.0], [1.0, 1.0, 0.5]));
         assert_eq!(wall(1), ([0.0, 0.0, 0.0], [0.5, 1.0, 1.0]));

@@ -1,17 +1,5 @@
-//! The Haunted Isles' ground (`flood_undead_01`, zone 2 but its odd-odd hexes;
-//! notes/water/plan.md D8, notes/water/gen-flood-undead.md section 14): islands on the sea, one
-//! cave band under both.
-//!
-//! - **Field.** A seeded simplex at the row's `land.wave` mapped onto the capture's tops, wet and
-//!   dry pooled ([`Land`]); under it the world's floor ([`super::Pieces`]) through the row's open
-//!   or capped quantiles, piled at 69 in both (OBSERVED). The shelf, the mounds, the beach flat at
-//!   100 to 101 and the land's spread are the table's (OBSERVED shares; INFERRED one field).
-//! - **Caves.** One band of air following the top, under the sea as under land, on a blob mask
-//!   whose share goes by the top, a 3:1 cell under it; under the sea a roof thinner than two
-//!   cells opens the column down to the cave's floor, which the sea fills ([`Caves`]).
-//! - **Caps** as the highlands' ([`Caps`]): sand two cells under 102.5, stone 3:0 two under 118,
-//!   grass 2:1 one above, wet tops sand; dirt 1:1 to the soil tree's depth, stone 3:0 below.
-//! - **Plants** by the top's cap: undead grass 8:1 and pirate pebbles 34:32.
+//! The Haunted Isles' ground (`flood_undead_01`, zone 2 but its odd-odd hexes): islands on the
+//! sea, one cave band under both.
 
 use std::sync::Arc;
 
@@ -34,17 +22,17 @@ pub(super) const BAND: u32 = 1;
 /// A breached column's bit: its cave opened to the sea, its top the cave's floor.
 const BREACH: u32 = 2;
 
-/// The salts of the noises' offsets (ours).
+/// The salts of the noises' offsets.
 const FIELD: u64 = 0xF1_0D21;
 const DETAIL: u64 = 0xF1_0D22;
 const MASK: u64 = 0xF1_0D23;
 const ROOF: u64 = 0xF1_0D24;
 const FLOOR: u64 = 0xF1_0D25;
 
-/// How far inside its zone a column's cave may breach, in blocks (ours: past the blend's half).
+/// How far inside its zone a column's cave may breach, in blocks (past the blend's half).
 const INSIDE: f64 = 11.0;
 
-/// The lowest cave floor cell (ours: over the bedrock and its kind 35).
+/// The lowest cave floor cell (over the bedrock and its kind 35).
 const LOWEST: i32 = 5;
 
 /// The row's `params` block.
@@ -306,9 +294,9 @@ impl Caves {
     }
 }
 
-/// The layers of a flood land ground's block column, `row` its row: its cap by its top
-/// ([`Caps`]), a wet border band column's sand straight on its stone, and under a natural top the
-/// cave of `caves`, none where it breached.
+/// The layers of a flood land ground's block column, `row` its row. Its cap goes by its top
+/// ([`Caps`]). A wet border band column's sand lies straight on its stone. Under a natural top is
+/// the cave of `caves`, none where it breached.
 pub(super) fn compose(
     at: &mut ComposeAt<'_, '_>,
     row: &ShapeRow,
@@ -422,7 +410,7 @@ impl Shape for Undead {
     }
 }
 
-/// The flood land grounds' harness metrics (notes/water/plan.md D8 tests): each visit's interior
+/// The flood land grounds' harness metrics: each visit's interior
 /// spread of block columns read for its tops, caps, plants, soil and caves.
 #[cfg(test)]
 pub(super) mod tests {
@@ -436,10 +424,10 @@ pub(super) mod tests {
     use crate::adventure::shapes::harness::{self, Extra};
     use crate::adventure::shapes::toolbox::soil;
 
-    /// The quantiles the notes' height tables give: q 1, 5, 10, 25, 50, 75, 90, 95 and 99.
+    /// The quantiles the capture's height tables give: q 1, 5, 10, 25, 50, 75, 90, 95 and 99.
     pub(in super::super) const QS: [f64; 9] = [0.01, 0.05, 0.1, 0.25, 0.5, 0.75, 0.9, 0.95, 0.99];
 
-    /// The tops whose sand share the notes give.
+    /// The tops whose sand share the capture gives.
     const SAND_YS: [i32; 4] = [101, 102, 103, 104];
 
     /// A land ground's metrics: its cap cells (`[kind, value]`: sand, stone, grass), the
@@ -611,8 +599,8 @@ pub(super) mod tests {
     }
 
     #[test]
-    fn the_haunted_isles_and_their_shallows_match_the_capture() {
-        // notes/water/plan.md D8 tests 1 and 2: the quantiles, the land share, the floor's pile at
+    fn haunted_isles_match_capture() {
+        // The quantiles, the land share, the floor's pile at
         // 69 in both states, the caps by height, the cave band; the shallows' 98/99 bed and caves.
         let undead = Flooded {
             caps: [(20, 1), (3, 0), (2, 1)],

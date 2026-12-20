@@ -1,20 +1,7 @@
-//! What a class's Paragon levels pay (U02): each Paragon level gained past level 30 pays the
-//! class's claims of its level modulo the rollover ([`ParagonRewards::claims_at`], data/rewards.yaml
-//! `paragon`): a Trovian Loop at every level and the class's Primal Loop at a prime one (FACT the
-//! claims, `prefabs/claim/levelup`). The claims are paid at once (FACT, their f11) and each level
-//! once: `profile_meta`'s `extra` keeps the levels paid by class ([`PARAGON_KEY`]), and a class
-//! that held Paragon levels before its first gain is paid only those it gains (ours).
-//!
-//! A claim's item that its use spends at once (`item/consumable/prestige_*_level`: FACT 0x62 f23,
-//! 0x10E) is given as what its use effects give: an effect's drop item (a Primal Paragon Piñata, a
-//! Patron's second one by the effect's 0x1DE `patron`; FACT, WIKI "with an additional one for
-//! active Patrons"), else the rolls of its tag (data/lootboxes.yaml `rolls`). While Prime Time is on
-//! (data/events.yaml `prime_time`) each level rolls a loop of the active class too, a Mystic Loop
-//! in a world of zone level 15.
-//!
-//! The class's past-service claims (field 26) wait in the Claims window as its experience reaches
-//! each: WIKI one grant at the patch that brought Paragon levels; ours that a class earns them as
-//! it gets there.
+//! What a class's Paragon levels pay. Each Paragon level gained past level 30 pays the class's
+//! claims of its level modulo the rollover ([`ParagonRewards::claims_at`], data/rewards.yaml
+//! `paragon`). That is a Trovian Loop at every level and the class's Primal Loop at a prime one
+//! (the claims, `prefabs/claim/levelup`).
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -75,7 +62,7 @@ struct User<'a> {
     seed: u64,
 }
 
-/// What a use of `item` gives `user` (module docs): each effect's drop item whose requirements it
+/// What a use of `item` gives `user`: each effect's drop item whose requirements it
 /// meets, else its tags' rolls.
 fn use_gives(content: &WorldContent, item: &str, user: &User<'_>) -> Vec<ItemStack> {
     let Some(def) = content.items.get(item) else {
@@ -115,7 +102,7 @@ fn use_gives(content: &WorldContent, item: &str, user: &User<'_>) -> Vec<ItemSta
 
 impl WorldHost {
     /// `session`'s player's class `class` gained experience from Paragon level `before` to
-    /// `after` (module docs): its new levels' claims paid at once, and the past-service claims it
+    /// `after`: its new levels' claims paid at once, and the past-service claims it
     /// reached left waiting.
     pub(super) fn pay_paragon(
         &mut self,
@@ -143,7 +130,7 @@ impl WorldHost {
         };
         let paid = record.get(&key).copied().unwrap_or_default();
         let data = &RewardsData::builtin().paragon;
-        // At most one rollover's levels at once, each reward once (ours).
+        // At most one rollover's levels at once, each reward once.
         let from = before
             .max(paid.levels)
             .max(after.paragon.saturating_sub(data.rollover));
@@ -177,7 +164,7 @@ impl WorldHost {
     }
 
     /// Pays `levels` of `rewards` to `account`'s player of `session`, a Patron or not, at once with
-    /// the mark `record` (module docs); whether they were paid.
+    /// the mark `record`; whether they were paid.
     fn pay_levels(
         &mut self,
         store: &mut Store,

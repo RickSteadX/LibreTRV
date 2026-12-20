@@ -21,7 +21,7 @@ pub(super) struct Made {
     pub(super) note: String,
 }
 
-/// The piece `params` asks for (module docs), what it leaves out rolled from `seed`: the prefab
+/// The piece `params` asks for, what it leaves out rolled from `seed`: the prefab
 /// given, or a random loot piece of the item type given or of any, and its look from `looks`.
 pub(super) fn piece(
     content: &WorldContent,
@@ -124,7 +124,7 @@ pub(super) fn piece(
     })
 }
 
-/// The gem `params` asks for (module docs), what it leaves out rolled from `seed`: the prefab
+/// The gem `params` asks for, what it leaves out rolled from `seed`: the prefab
 /// given, at its own tier or the one given, or the gem of the element, size, ability and tier
 /// given, the rest drawn.
 pub(super) fn gem(

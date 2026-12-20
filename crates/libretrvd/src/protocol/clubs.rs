@@ -1,24 +1,4 @@
-//! Clubs on the wire. The client learns everything about a
-//! club from one message, `CLUB_STATE` (0x0FCCE279): the whole [`CLUB_CLASS`] object, or that the
-//! local player is out of it. It builds the club window, the roster, the invite prompt and its
-//! `$ClubLog_*` lines from its cache itself (FACT `FUN_1402357c0`). A player's own 0x188 holds its
-//! primary club and its club order; the others' view of it the primary club alone.
-//!
-//! | What | Form | Basis |
-//! |---|---|---|
-//! | [`club_state`] | `NET_NM {0: session, 1: CLUB_STATE {0: id, 1: Club, 2: false}}` on the AS | FACT the fields and their reading; INFERRED the carrier (the handler is registered with `NM_ACCOUNT_ID`'s); ours when |
-//! | the `Club` object | f0 id, f1 name, f2 MOTD, f3 `[the club's world]`, f4 the members keyed by the social id of 0x00 s1 f3 (`{0: name, 1: rank, 2: social id, 4: 1 when online, 5: last online as a FILETIME, 8: join chat, 12: power rank, 14: Clubits donated}`), f5 and f12 the member and rank events of the club's last change, f6 the members online, f7 the log, f10 custom rank names, f11 the permissions of ranks 0 to 8, always nine, f13 the club type (0 a world club, 1 a vault club), f15 the experience within the level, f16 the level, f21 the day's experience, f23 the vault's Clubits, f24 the fixture places, f25 the daily cap, f27 auto-pay (part E, OBSERVED forms); every other field left out, its default (the reader resets the object first, FACT `FUN_140591870`) | FACT fields; OBSERVED f5, f6, f12, f13, f16, f21, f25, member f4 bit 0, f5, f12 and f14 (research3 §2); INFERRED f15; ours the whole object every time, member f2 and the key |
-//! | the log, Club f7 | `{0: {sequence: entry}, 3: {account: {0: name}}, 4: {key: {0: string}}}`, each entry `{1: type, 2: time as a FILETIME, 3: actor, 4: target, 5: count, 7: its string's key, 8: detail}` written whole; f3 the names of the accounts the entries name that are not members, f4 their strings keyed from 1 | FACT the classes (`FUN_14059e0b0`); OBSERVED the forms (research3 §3); ours the string keys (any unique key reads, INFERRED) and raw keys for zigzag ones (the client reads both, FACT) |
-//! | [`club_removed`] | `CLUB_STATE {0: id, 2: true}` | FACT |
-//! | [`badge_body`], [`badge_delta`] | 0x188 f0 the primary club's name, f1 its id, f2 a timepoint of the last primary change (ms), f3 the club ids in order | FACT f0, f3; OBSERVED f0 with f1; ours f2 and f0's value |
-//! | [`club_line`] | a `#INFO` system line on the AS, its text whole | ours |
-//! | [`club_answer`] | `NET_NM {CHAT_MESSAGE {0: -65536, 7: key, 9: "#INFO", 11: [arguments]}}` on the AS | OBSERVED 1, the invite's accept (f7 the key by its length, `11: [""]`); ours for the other answers |
-//! | [`club_notice`] | `WORLD_LOC_NOTIFICATION {1: key, 3: -65536, 4: [arguments]}` on the world connection, `4: []` with none | OBSERVED 30: a Club Card's, the permission grid's and `RestrictZone`'s answers |
-//! | [`world_permissions_delta`] | the `worldpermissions` service's 0xE4 delta of one zone: f4 op 1 `{zone key: the record}`, the map's count after it, the record's fields at their defaults left out | OBSERVED 2, `RestrictZone`'s `{1: mask}`; INFERRED for the other zone changes |
-//! | [`world_permissions_body`] | a club's world's `worldpermissions` service 0xE4: f4 `{zone key: ZonePermissionRecord {0: 1 ByRank or 0 ByAccount, 1: the mask, 2: {account: {0: account, 1: 1}} its builders, 3: damageable}}`, f0 and f1 always written (a record without f1 reads as mask 0, nobody); f0 and f3 empty, as every golden's | FACT the schema and the policy's reading (`FUN_1407ce160`, `FUN_1407ce680`, `FUN_1407ce7f0`; the builder record `FUN_14053ace0`); ours f1 the mask as `RestrictZone` sends it, and the builder record's f0 |
-//! | [`ClubWorldServices`], [`club_entry_bodies`] | a club's world's services, each an entity of kind 0x36 holding the `gmworldinventory` service's 0x0: `clubchest` and `officerchest` (0x1A6 {s0 f0 the slots, s1 f0 [`STORAGE_TAG`], s2 f0 true for the officer chest, s2 f1 the slot count}, 0x34C {}), filled at each player's entry with the club's slots, whatever its rank, a move's change then the slots' delta to every player of the world (`crate::world::host`) and nothing at a chest's use; in a club's world, not a vault club's, a new club's `clubvault` (0x32E, 40 empty slots, s2 {0: 40, 1: 3,000}), `clubfixtures` (0x330, 100 slots holding the Rally of Heroes and the Trovian Clubit Union, s2 {0: 100}), `fixtureservice` (0x334, five groups of empty places, the fixture period) and `adventureservice` (0x344, five rows at their defaults; 0x340 empty); each player's entry shows the vault, fixtures and places as its club holds them ([`FixtureServices`]: the Clubits in vault slot 0 and the Union's cap, each fixture over its prefab with its 0x332 tier and paid-until time, each placed fixture's slot, origin, turns, tier blueprint and placer, the period from the last 11:00 UTC to the next Monday 11:00 UTC), and each change the three whole; [`hub_services_left_out`] | FACT the names, the components and the officer flag the window reads (`FUN_14073bdd0`, `FUN_14073bcf0`); OBSERVED the sets, the forms, the contents at entry (a member of two minutes was sent both chests filled), the deltas (4, none of the player's own move; none at the 2 uses) and the values of a new and a mature club (one vault club's and three club's worlds, 2026-12-05); INFERRED the lock and the period's start; ours the fixtures over their prefabs (the official sends them whole) and the whole bodies of a change |
-//! | [`adventure_board_body`], [`adventure_row_delta`], `Club` f20 | the club's heroes (`libretrv_world::club_heroes`): the `adventureservice` 0x344 f0 row per Hero Rally Point `{0: hero entity, 1: prefab, 2: its batch's roll, 3: its coming, 4: 0, 5: 0, 6: its stay in s, 7: true, 8: its cell's floor centre, 9: yaw, 10: the summoner}`, a point with none at the defaults, f1 and f2 empty, at entry and as a row's delta after a change; `Club` f20 one `NpcInfo {0: prefab, 1: its coming, 2: 0, 3: 0, 4: its batch's roll, 5: its stay in s}` per hero in point order | OBSERVED 1 (a mature club's five rows and its f20, research3); INFERRED row n is point n and f10 the summoner; ours f1 empty (the mature world's held 103 earlier heroes' ids) |
-//! | [`club_channel_joined`], [`club_channel_left`] | `CHANNEL_JOIN {0: "\|club<id>", 1: the club's name}`, `NM_CHANNEL_LEFT {0: "\|club<id>"}` in `NET_NM` on the AS | FACT the `\|club` prefix makes a class-3 channel, tied to its club by its display string as a club name (`FUN_1403011c0`, `FUN_140233970`); ours the id after the prefix and f1 the name |
+//! Clubs on the wire.
 
 use libretrv_codec::RawMessage;
 use libretrv_codec::generated::exe_103_457 as wire;
@@ -31,7 +11,7 @@ use libretrv_world::clubs::{Badge, Club, ClubData, ClubId, ClubType, Rank, Recen
 
 use super::{account_name, entity_update, net_nm, system_line};
 
-/// The club object's class in the component schema (FACT, the exe's class "Club").
+/// The club object's class in the component schema (the exe's class "Club").
 pub const CLUB_CLASS: &str = "Club";
 
 /// A member's class, Club f4's element.
@@ -40,23 +20,23 @@ pub const MEMBER_CLASS: &str = "ClubMember";
 /// A custom rank name's class, Club f10's element.
 pub const RANK_NAME_CLASS: &str = "ClubRankName";
 
-/// A rank's permissions' class, Club f11's element (FACT, the exe's name).
+/// A rank's permissions' class, Club f11's element (the exe's name).
 pub const RANK_PERMISSIONS_CLASS: &str = "RankPermissions";
 
-/// The player's club membership component (FACT, index 196).
+/// The player's club membership component (index 196).
 pub const CLUB_COMPONENT: u64 = 0x188;
 
-/// Member f4's online bit (FACT, `/club list`).
+/// Member f4's online bit (`/club list`).
 pub const ONLINE: i64 = 1;
 
-/// Club f13 of a vault club (INFERRED the club type; the window shows the name otherwise when
-/// it is 1, FACT).
+/// Club f13 of a vault club, probably the club type. The window shows the name otherwise when
+/// it's 1.
 pub const VAULT_CLUB: i64 = 1;
 
-/// The log's class, Club f7 (FACT, visitor `FUN_1405990f0`).
+/// The log's class, Club f7 (visitor `FUN_1405990f0`).
 pub const LOG_CLASS: &str = "class_140597910";
 
-/// A log entry's class, Club f7.f0's element (FACT, visitor `FUN_14059e0b0`).
+/// A log entry's class, Club f7.f0's element (visitor `FUN_14059e0b0`).
 pub const LOG_ENTRY_CLASS: &str = "class_14059ab70";
 
 /// A log name's class, Club f7.f3's element.
@@ -71,14 +51,13 @@ pub const MEMBER_EVENT_CLASS: &str = "class_14058cad0";
 /// A rank permission event's class, Club f12's element.
 pub const RANK_EVENT_CLASS: &str = "class_14058cc60";
 
-/// Club f13 of a world club (OBSERVED, three clubs).
+/// Club f13 of a world club (three clubs).
 pub const WORLD_CLUB: i64 = 0;
 
 /// The milliseconds from 1601-01-01 to the Unix epoch.
 const FILETIME_EPOCH_MS: i64 = 11_644_473_600_000;
 
-/// A Unix time in ms as a Windows FILETIME, the log's times and a member's last time online
-/// (OBSERVED, research3 §3).
+/// A Unix time in ms as a Windows FILETIME, the log's times and a member's last time online.
 #[must_use]
 pub const fn filetime(unix_ms: i64) -> i64 {
     unix_ms
@@ -87,14 +66,13 @@ pub const fn filetime(unix_ms: i64) -> i64 {
 }
 
 /// The ranks Club f11 holds, 0 to 8: the client indexes it by a member's rank without a bounds
-/// check (FACT `FUN_140590ac0`), so it always holds all nine.
+/// check (`FUN_140590ac0`), so it always holds all nine.
 pub const RANKS: u8 = 9;
 
 const IN_SCHEMA: &str = "the club classes are in the component schema";
 
 /// The club object `club` as `CLUB_STATE` f1 carries it: `data` gives the ranks' default
-/// permissions, `online` whether a member is in a world, and `world` is the club world's wire id
-/// (module docs).
+/// permissions, `online` whether a member is in a world, and `world` is the club world's wire id.
 #[must_use]
 pub fn club_object(
     club: &Club,
@@ -102,7 +80,7 @@ pub fn club_object(
     online: impl Fn(AccountId) -> bool,
     world: i64,
 ) -> Vec<u8> {
-    // Ours: the key is the local account id, the social id trvd sends in 0x00 s1 f3.
+    // The key is the local account id, the social id trvd sends in 0x00 s1 f3.
     let members = club.members.iter().map(|(&account, member)| {
         let key = u64::try_from(account.0).unwrap_or_default();
         let name = account_name(member.name.as_deref(), account.0);
@@ -141,7 +119,7 @@ pub fn club_object(
         entry.set(0, Val::Str(name)).expect(IN_SCHEMA);
         Some((u64::from(rank), entry.into_val()))
     });
-    // Each rank's list in its order (OBSERVED, `ClubData::permission_order`).
+    // Each rank's list in its order (`ClubData::permission_order`).
     let ranks = (0..RANKS).map(|rank| {
         let held = Rank::new(rank).map(|rank| club.permission_ids(data, rank));
         let ids = held
@@ -165,8 +143,8 @@ pub fn club_object(
         .expect(IN_SCHEMA)
         .set(4, Val::Map(members.collect()))
         .expect(IN_SCHEMA)
-        // f8 beside f3: its world's text ID, which `/club list` shows (FACT the client reads at most
-        // five, `FUN_140590860`; INFERRED that each is f3's world's).
+        // f8 beside f3: its world's text ID, which `/club list` shows. The client reads at most
+        // five (`FUN_140590860`). Each is probably f3's world's.
         .set(
             8,
             Val::List(club.world_text_id.iter().cloned().map(Val::Str).collect()),
@@ -206,14 +184,14 @@ pub fn club_object(
         .expect(IN_SCHEMA)
         .set(25, Val::Bool(data.experience.capped))
         .expect(IN_SCHEMA);
-    // Part E: a club world's vault, fixture places and auto-pay (`fixture_fields`); a vault
+    // A club world's vault, fixture places and auto-pay (`fixture_fields`); a vault
     // club has no fixtures.
     if club.kind != ClubType::Storage {
         for (num, value) in fixture_fields(club, unix_ms()) {
             object.set(num, value).expect(IN_SCHEMA);
         }
     }
-    // f20, the heroes at its Rally (module docs).
+    // f20, the heroes at its Rally.
     if !club.heroes.is_empty() {
         let heroes = club.heroes.values().map(|hero| {
             let mut info = ObjectBuilder::new(NPC_INFO_CLASS).expect(IN_SCHEMA);
@@ -230,7 +208,7 @@ pub fn club_object(
             .set(20, Val::List(heroes.collect()))
             .expect(IN_SCHEMA);
     }
-    // f19: the blocked accounts (INFERRED the blocklist: none is a member, OBSERVED 1 club of 11).
+    // f19: the blocked accounts.
     if !club.blocked.is_empty() {
         let blocked = club.blocked.iter().map(|account| Val::I64(account.0));
         object
@@ -246,10 +224,10 @@ fn unix_ms() -> i64 {
     now.map_or(0, |now| i64::try_from(now.as_millis()).unwrap_or(i64::MAX))
 }
 
-/// The record's fixture fields of `club` at `now` (Unix ms; OBSERVED forms, research3): f23 the
-/// vault's Clubits; f24 per `KFixtureType` the places its level opens, each `{0: tier, 1: paid
-/// until (ms), 2: the fixture's prefab, 3: its type's rent multiplier}`, an empty one `{0: 0, 1:
-/// 0, 2: "", 3: 1.0}`; f27 auto-pay.
+/// The record's fixture fields of `club` at `now` (Unix ms; seen forms). f23 is the vault's
+/// Clubits. f24 holds per `KFixtureType` the places its level opens, each `{0: tier, 1: paid
+/// until (ms), 2: the fixture's prefab, 3: its type's rent multiplier}`. An empty one is `{0: 0,
+/// 1: 0, 2: "", 3: 1.0}`. f27 is auto-pay.
 fn fixture_fields(club: &Club, now: i64) -> [(u64, Val); 3] {
     use libretrv_world::club_fixtures::{self, kind};
     let fixtures = &club.fixtures;
@@ -306,7 +284,7 @@ fn recent_events(recent: &Recent) -> (Entries, Entries) {
     (members.collect(), ranks.collect())
 }
 
-/// Club f7, the log (module docs): the newest `log.shown` entries, the names of the accounts
+/// Club f7, the log: the newest `log.shown` entries, the names of the accounts
 /// they name that are not members, and their strings.
 fn log_object(club: &Club, data: &ClubData) -> Val {
     let mut strings: Vec<&str> = Vec::new();
@@ -359,7 +337,7 @@ fn log_object(club: &Club, data: &ClubData) -> Val {
     log.into_val()
 }
 
-/// `club`'s state for the client of the AS connection `connection` (module docs).
+/// `club`'s state for the client of the AS connection `connection`.
 #[must_use]
 pub fn club_state(
     connection: u64,
@@ -377,7 +355,7 @@ pub fn club_state(
     net_nm(connection, state)
 }
 
-/// That the local player is out of `club`: `CLUB_STATE {0: club, 2: true}` (FACT: the client
+/// That the local player is out of `club`: `CLUB_STATE {0: club, 2: true}` (the client
 /// drops the club and its chat and prints `$Club_LocalPlayerRemoved`).
 #[must_use]
 pub fn club_removed(connection: u64, club: ClubId) -> RawMessage {
@@ -389,19 +367,19 @@ pub fn club_removed(connection: u64, club: ClubId) -> RawMessage {
     net_nm(connection, state)
 }
 
-/// A club request's answer: one `#INFO` line (the official server's reply form is UNKNOWN; the
-/// install's own `$ClubCommand_*` text, which the exe does not hold, FACT).
+/// A club request's answer: one `#INFO` line (the official server's reply form is unknown; the
+/// install's own `$ClubCommand_*` text, which the exe does not hold).
 #[must_use]
 pub fn club_line(connection: u64, text: &str) -> RawMessage {
     system_line(connection, text)
 }
 
 /// What a club chat channel's name starts with: the client takes every channel so named for a
-/// club's, class 3 (FACT `FUN_1403011c0`).
+/// club's, class 3 (`FUN_1403011c0`).
 pub const CLUB_CHANNEL_PREFIX: &str = "|club";
 
 /// A club request's answer as an `#INFO` line: the install key `key` in f7, which the client
-/// shows in its language, and `args` in f11, `[""]` for none (OBSERVED, the invite's accept).
+/// shows in its language, and `args` in f11, `[""]` for none (the invite's accept).
 #[must_use]
 pub fn club_answer(connection: u64, key: &str, args: &[String]) -> RawMessage {
     let args = if args.is_empty() {
@@ -422,10 +400,11 @@ pub fn club_answer(connection: u64, key: &str, args: &[String]) -> RawMessage {
     net_nm(connection, line)
 }
 
-/// The answer of a `/renameworld` (`WORLD_RENAME`), on the world connection: `{0: 0, 1: the
-/// name}` for a renamed world, which the client shows as `$SlashCommand_RenameWorld_SuccessFormat`
-/// with the name, else `{0: 1, 2: a text key}`, which it shows as that text (FACT the handler
-/// `FUN_140441550`: f0 0 the success line with f1, any other f0 the text of f2; ours the code 1).
+/// The answer of a `/renameworld` (`WORLD_RENAME`), on the world connection. `{0: 0, 1: the name}`
+/// is for a renamed world, which the client shows as `$SlashCommand_RenameWorld_SuccessFormat`
+/// with the name. Else `{0: 1, 2: a text key}`, which it shows as that text. The handler
+/// `FUN_140441550` gives the success line with f1 for f0 0, and the text of f2 for any other f0.
+/// trvd picks the code 1.
 #[must_use]
 pub fn rename_world_result(renamed: Result<&str, &str>) -> RawMessage {
     use libretrv_codec::Message;
@@ -446,8 +425,8 @@ pub fn rename_world_result(renamed: Result<&str, &str>) -> RawMessage {
 }
 
 /// A club request's answer as a world notice: `WORLD_LOC_NOTIFICATION {1: key, 3: -65536, 4:
-/// args}`, f3 the system line's kind and f4 present when empty (OBSERVED,
-/// `$SlashCommand_ZoneRestrict_RankPermissionsNeeded_*`).
+/// args}`, f3 the system line's kind and f4 present when empty
+/// (`$SlashCommand_ZoneRestrict_RankPermissionsNeeded_*`).
 #[must_use]
 pub fn club_notice(key: &str, args: &[String]) -> RawMessage {
     use libretrv_codec::Message;
@@ -461,9 +440,9 @@ pub fn club_notice(key: &str, args: &[String]) -> RawMessage {
 }
 
 /// A fixture event's answer to `actor`, the entity the event came on, on the fixture service
-/// component (field 4 419): `StartedPlacement (bool)`, `Remove (int code)`, `LevelUp (int code)`
-/// or `PayUpkeep ()` (FACT the client's handlers' layouts; ours that each request is answered,
-/// and with whom).
+/// component (field 4 419). It's `StartedPlacement (bool)`, `Remove (int code)`, `LevelUp (int
+/// code)` or `PayUpkeep ()`, in the client's handlers' layouts. That each request gets an
+/// answer, and which one, is trvd's choice.
 #[must_use]
 pub fn fixture_answer(
     actor: u64,
@@ -474,7 +453,7 @@ pub fn fixture_answer(
     super::events::action_event(actor, name, params, component)
 }
 
-/// The name of `club`'s chat channel, `|club<club id>` (ours: the official suffix is UNKNOWN).
+/// The name of `club`'s chat channel, `|club<club id>` (the official suffix is unknown).
 #[must_use]
 pub fn club_channel_name(club: ClubId) -> String {
     format!("{CLUB_CHANNEL_PREFIX}{}", club.0)
@@ -488,7 +467,7 @@ pub fn club_of_channel(name: &str) -> Option<ClubId> {
 }
 
 /// The client of `connection` joined to `club`'s chat channel under the club's name `shown`:
-/// `CHANNEL_JOIN {0: "|club<id>", 1: name}`, f1 carrying the display string as `$Channel_World`
+/// `CHANNEL_JOIN {0: "|club<id>", 1: name}`. f1 carries the display string as `$Channel_World`
 /// does for a world's channel, which the client looks up as a club name.
 #[must_use]
 pub fn club_channel_joined(connection: u64, club: ClubId, shown: &str) -> RawMessage {
@@ -501,7 +480,7 @@ pub fn club_channel_joined(connection: u64, club: ClubId, shown: &str) -> RawMes
 }
 
 /// The client of `connection` taken out of `club`'s chat channel: `NM_CHANNEL_LEFT {0:
-/// "|club<id>"}`, as a world change leaves a world's channel (OBSERVED the form).
+/// "|club<id>"}`, as a world change leaves a world's channel (the form).
 #[must_use]
 pub fn club_channel_left(connection: u64, club: ClubId) -> RawMessage {
     let left = wire::NmChannelLeft {
@@ -511,12 +490,12 @@ pub fn club_channel_left(connection: u64, club: ClubId) -> RawMessage {
     net_nm(connection, left)
 }
 
-/// A timepoint `{0: Unix ms}` (OBSERVED, the clubless 0x188 f2 of the goldens).
+/// A timepoint `{0: Unix ms}` (the clubless 0x188 f2 of the captures).
 fn timepoint(ms: i64) -> Val {
     Val::Obj(Obj::new().with(0, Val::I64(ms)))
 }
 
-/// 0x188's fields of `badge`: f0 and f1 for every view, f2 and f3 the owner's (module docs).
+/// 0x188's fields of `badge`: f0 and f1 for every view, f2 and f3 the owner's.
 fn badge_fields(badge: &Badge) -> Vec<(u64, Val)> {
     let (id, name) = badge
         .primary
@@ -535,10 +514,6 @@ fn badge_fields(badge: &Badge) -> Vec<(u64, Val)> {
 
 /// The own entity's 0x188 at its entry; `None` for a player in no club and with no primary club
 /// change, whose 0x188 stays at the client's defaults.
-///
-/// # Errors
-///
-/// [`BuildError`] when a field does not fit the client's class, a bug here.
 pub fn badge_body(badge: &Badge) -> Result<Option<Body>, BuildError> {
     if *badge == Badge::default() {
         return Ok(None);
@@ -550,12 +525,8 @@ pub fn badge_body(badge: &Badge) -> Result<Option<Body>, BuildError> {
     Ok(Some(body))
 }
 
-/// The 0x188 change to `badge`: every field for the own entity, f0 and f1 for the others' view of
-/// it (f2 and f3 are owner only, FACT flags 0x102).
-///
-/// # Errors
-///
-/// [`BuildError`] when a field does not fit the client's class, a bug here.
+/// The 0x188 change to `badge`: every field for the player's own entity, f0 and f1 for the others'
+/// view of it (f2 and f3 are owner only, flags 0x102).
 pub fn badge_delta(badge: &Badge, own: bool) -> Result<Delta, BuildError> {
     let mut delta = Delta::new(CLUB_COMPONENT)?;
     for (num, value) in badge_fields(badge) {
@@ -566,8 +537,8 @@ pub fn badge_delta(badge: &Badge, own: bool) -> Result<Delta, BuildError> {
     Ok(delta)
 }
 
-/// The world service entities of a club's world (module docs), by their names: the two chests'
-/// ([`ChestKind::service`]), then these (OBSERVED: a club's world's entry, not a vault club's).
+/// The world service entities of a club's world, by their names: the two chests'
+/// ([`ChestKind::service`]), then these (a club's world's entry, not a vault club's).
 pub const CLUB_WORLD_SERVICES: [&str; 4] = [
     "clubvault",
     "clubfixtures",
@@ -575,29 +546,29 @@ pub const CLUB_WORLD_SERVICES: [&str; 4] = [
     "adventureservice",
 ];
 
-/// What section 1 field 0 of every club service's storage holds (OBSERVED: 591,498,632 in each of
-/// the 15 club storages of the capture, and in the hub's `gmworldinventory`; its meaning UNKNOWN).
+/// What section 1 field 0 of every club service's storage holds (591,498,632 in each of
+/// the 15 club storages of the capture, and in the hub's `gmworldinventory`; its meaning unknown).
 pub const STORAGE_TAG: i64 = 591_498_632;
 
-/// The club chests' storage, the `clubchest` and `officerchest` services' (FACT, index 211).
+/// The club chests' storage, the `clubchest` and `officerchest` services' (index 211).
 pub const CLUB_CHEST: u64 = 0x1A6;
 
-/// The Clubit vault's storage, the `clubvault` service's (FACT, the schema's ClubVault, index 407).
+/// The Clubit vault's storage, the `clubvault` service's (the schema's ClubVault, index 407).
 pub const CLUB_VAULT: u64 = 0x32E;
 
-/// The fixtures the club holds, the `clubfixtures` service's (FACT, ClubFixtures, index 408).
+/// The fixtures the club holds, the `clubfixtures` service's (ClubFixtures, index 408).
 pub const CLUB_FIXTURES: u64 = 0x330;
 
-/// The fixtures' placements in the world, the `fixtureservice`'s (FACT, index 410).
+/// The fixtures' placements in the world, the `fixtureservice`'s (index 410).
 pub const FIXTURE_PLACEMENTS: u64 = 0x334;
 
-/// The adventures of the club's adventure board, the `adventureservice`'s (FACT, index 418), and
-/// their state (FACT, index 416).
+/// The adventures of the club's adventure board, the `adventureservice`'s (index 418), and
+/// their state (index 416).
 pub const ADVENTURES: u64 = 0x344;
 const ADVENTURE_STATE: u64 = 0x340;
 
-/// The empty component each club service ends with but the fixture service (OBSERVED, index 422):
-/// one section of no field, its END alone (OBSERVED 15 of 15; the schema names no section).
+/// The empty component each club service ends with but the fixture service (index 422):
+/// one section of no field, its END alone. The schema names no section.
 const SERVICE_TAIL: u64 = 0x34C;
 
 /// [`SERVICE_TAIL`]'s body.
@@ -606,34 +577,30 @@ fn service_tail() -> Vec<u8> {
     vec![end]
 }
 
-/// The Clubit vault's slots (OBSERVED 40 in a new club's world and a mature one's).
+/// The Clubit vault's slots (40 in a new club's world and a mature one's).
 const VAULT_SLOTS: usize = 40;
 
-/// The fixtures' slots (OBSERVED 100).
+/// The fixtures' slots (100).
 const FIXTURE_SLOTS: usize = 100;
 
-/// The fixture placements' group sizes by `KFixtureType` (OBSERVED: 2, 4, 3, 2 and 1).
+/// The fixture placements' group sizes by `KFixtureType` (2, 4, 3, 2 and 1).
 const FIXTURE_GROUPS: [usize; 5] = [2, 4, 3, 2, 1];
 
-/// The fixture component (FACT, index 409): s0 f2 the tier, f3 the paid-until timepoint.
+/// The fixture component (index 409): s0 f2 the tier, f3 the paid-until timepoint.
 const FIXTURE: u64 = 0x332;
 
 /// The adventure board's rows, one per Hero Rally Point, each at its class's defaults without a
-/// hero (OBSERVED: 5 in a new club's world, the mature club's five heroes there).
+/// hero (5 in a new club's world, the mature club's five heroes there).
 pub const ADVENTURE_ROWS: usize = libretrv_world::club_heroes::MAX_POINTS;
 
-/// The adventure row's class (FACT, the schema's unnamed `class_1405f3ca0`).
+/// The adventure row's class (the schema's unnamed `class_1405f3ca0`).
 const ADVENTURE_ROW_CLASS: &str = "class_1405f3ca0";
 
-/// The class of `Club` f20's heroes (FACT, the exe's `NpcInfo`).
+/// The class of `Club` f20's heroes (the exe's `NpcInfo`).
 const NPC_INFO_CLASS: &str = "NpcInfo";
 
 /// A club service's storage of component `wire`, a ServiceInventory's layout: `held`'s slots
-/// (s0 f0), [`STORAGE_TAG`] (s1 f0) and `tail`, its section 2 (OBSERVED each).
-///
-/// # Errors
-///
-/// [`BuildError`] when the body does not fit the client's class, a bug here.
+/// (s0 f0), [`STORAGE_TAG`] (s1 f0) and `tail`, its section 2.
 pub fn club_storage_body(
     wire: u64,
     held: &libretrv_world::inventory::Container,
@@ -650,12 +617,8 @@ pub fn club_storage_body(
 }
 
 /// The club chest `held`'s 0x1A6: its slots (s0 f0), [`STORAGE_TAG`], s2 f0 true for the officer
-/// chest (FACT: the window asks OfficerChest for the flag, `FUN_14073bcf0`) and s2 f1 its slot
-/// count (OBSERVED: 40 and 55).
-///
-/// # Errors
-///
-/// [`BuildError`] when the body does not fit the client's class, a bug here.
+/// chest (the window asks OfficerChest for the flag, `FUN_14073bcf0`) and s2 f1 its slot
+/// count (40 and 55).
 pub fn club_chest_body(
     held: &libretrv_world::inventory::Container,
     officer: bool,
@@ -686,10 +649,10 @@ fn club_service(
     }
 }
 
-/// The entity kind byte of a world service (OBSERVED: 27 of the hub's 28).
+/// The entity kind byte of a world service (27 of the hub's 28).
 const SERVICE_KIND: u8 = 0x36;
 
-/// The world services of a club's world (module docs).
+/// The world services of a club's world.
 pub struct ClubWorldServices<'a> {
     /// The `clubchest` and `officerchest` entities.
     pub chests: [(ChestKind, u64); 2],
@@ -706,11 +669,7 @@ pub struct ClubWorldServices<'a> {
 impl ClubWorldServices<'_> {
     /// The services as the world's entry adds them to the hub's: the chests empty (each player's
     /// entry fills them, [`club_entry_bodies`]), then a new club's vault, fixtures, placements
-    /// at `now_ms` and adventure board (OBSERVED, module docs).
-    ///
-    /// # Errors
-    ///
-    /// [`BuildError`] when a body does not fit the client's class, a bug here.
+    /// at `now_ms` and adventure board.
     pub fn build(
         &self,
         now_ms: i64,
@@ -760,8 +719,8 @@ impl ClubWorldServices<'_> {
     }
 }
 
-/// The Clubit vault of `fixtures`: its Clubits in slot 0, its slots and cap in s2 (OBSERVED: a new
-/// club's 40 empty slots and 3,000; a mature club's 40,221 Clubits in slot 0 and −1).
+/// The Clubit vault of `fixtures`: its Clubits in slot 0, its slots and cap in s2 (a new
+/// club's 40 empty slots and 3,000; a mature club's 40,221 Clubits in slot 0 and -1).
 fn club_vault_body(
     fixtures: &Fixtures,
     next_id: &mut dyn FnMut() -> u64,
@@ -790,8 +749,9 @@ fn club_vault_body(
 }
 
 /// The fixtures `fixtures` owns at `now`, each in its slot over its prefab with its 0x332 tier
-/// (f2) and paid-until time (f3), and the slot count in s2 f0 (OBSERVED, the tier and time on
-/// every fixture of a mature club's; ours the prefab form, the official sends each whole).
+/// (f2) and paid-until time (f3). The slot count goes in s2 f0. The tier and time are on every
+/// fixture of a mature club's. trvd uses the prefab form, where the official server sends each
+/// whole.
 fn club_fixtures_body(
     fixtures: &Fixtures,
     now: i64,
@@ -817,16 +777,11 @@ fn club_fixtures_body(
     Ok(body)
 }
 
-/// The fixture places of `fixtures` at `level` and `now` (Unix ms): per `KFixtureType` its group's
-/// places, each `{0: the fixture's slot (−1 none), 1: its blueprint's origin (i32::MAX thrice
-/// none), 2: its quarter turns, 3: the placed tier's blueprint ("" none), 4: locked at the level,
-/// 5: its placer (0 none)}`, f2 empty, f3 and f4 the period's start and end (OBSERVED a new
-/// club's and a mature club's; INFERRED the turns and the lock; module docs of
-/// `libretrv_world::club_fixtures`).
-///
-/// # Errors
-///
-/// [`BuildError`] when the body does not fit the client's class, a bug here.
+/// The fixture places of `fixtures` at `level` and `now` (Unix ms). Per `KFixtureType`, its
+/// group's places, each `{0: the fixture's slot (-1 none), 1: its blueprint's origin (i32::MAX
+/// thrice none), 2: its quarter turns, 3: the placed tier's blueprint ("" none), 4: locked at the
+/// level, 5: its placer (0 none)}`. f2 is empty, and f3 and f4 are the period's start and end (a
+/// new club's and a mature club's; module docs of `libretrv_world::club_fixtures`).
 pub fn fixture_placements_body(
     fixtures: &Fixtures,
     level: u32,
@@ -885,10 +840,6 @@ pub struct FixtureServices<'a> {
 
 impl FixtureServices<'_> {
     /// Each service's entity, component and body at `now`, `next_id` giving the items' ids.
-    ///
-    /// # Errors
-    ///
-    /// [`BuildError`] when a body does not fit the client's class, a bug here.
     pub fn bodies(
         &self,
         now: i64,
@@ -915,12 +866,8 @@ impl FixtureServices<'_> {
         ])
     }
 
-    /// The services' updates at `now`, each body whole (`WORLD_ENTITY_UPDATE`, ours: the
-    /// official deltas are UNKNOWN).
-    ///
-    /// # Errors
-    ///
-    /// [`BuildError`] when a body does not fit the client's class, a bug here.
+    /// The services' updates at `now`, each body whole (`WORLD_ENTITY_UPDATE`, the
+    /// official deltas are unknown).
     pub fn updates(
         &self,
         now: i64,
@@ -938,18 +885,17 @@ impl FixtureServices<'_> {
 }
 
 /// A new club's adventure board: [`ADVENTURE_ROWS`] rows at their defaults, written whole, no
-/// ids and no names, and an empty state (OBSERVED, module docs).
+/// ids and no names, and an empty state.
 fn adventure_bodies() -> Result<Vec<(u64, Vec<u8>)>, BuildError> {
     let board = adventure_board_body(&Default::default())?;
-    // The map form of the empty bigmap, which the client reads as the official's (FACT, both
+    // The map form of the empty bigmap, which the client reads as the official's (both
     // forms, `FUN_14091c730`, `FUN_14091c600`).
     let mut state = Body::new(ADVENTURE_STATE)?;
     state.set(0, Val::Map(Vec::new()))?;
     Ok(vec![(ADVENTURES, board), (ADVENTURE_STATE, state.encode())])
 }
 
-/// One row of the adventure board: `hero`'s, or with `None` the class's defaults written whole
-/// (module docs).
+/// One row of the adventure board: `hero`'s, or with `None` the class's defaults written whole.
 fn adventure_row(hero: Option<&BoardRow>) -> Result<Val, BuildError> {
     let mut row = ObjectBuilder::new(ADVENTURE_ROW_CLASS)?;
     let Some(hero) = hero else {
@@ -981,11 +927,7 @@ fn adventure_row(hero: Option<&BoardRow>) -> Result<Val, BuildError> {
     Ok(row.into_val())
 }
 
-/// The club's adventure board 0x344 with `heroes` at their points, f1 and f2 empty (module docs).
-///
-/// # Errors
-///
-/// [`BuildError`] when the body does not fit the client's class, a bug here.
+/// The club's adventure board 0x344 with `heroes` at their points, f1 and f2 empty.
 pub fn adventure_board_body(
     heroes: &[Option<BoardRow>; ADVENTURE_ROWS],
 ) -> Result<Vec<u8>, BuildError> {
@@ -999,11 +941,7 @@ pub fn adventure_board_body(
 }
 
 /// The adventure board's row of point `slot` changed to `hero`, on the club's world's
-/// `adventureservice` `service` (module docs).
-///
-/// # Errors
-///
-/// [`BuildError`] when the row does not fit the client's class, a bug here.
+/// `adventureservice` `service`.
 pub fn adventure_row_delta(
     service: u64,
     slot: u8,
@@ -1017,15 +955,10 @@ pub fn adventure_row_delta(
     Ok(entity_update(service, &[update.bytes()]))
 }
 
-/// What a player's entry of a club's world shows in place of the services' own: each chest
-/// service of `chests` with its club's slots ([`club_chest_body`]), and with `fixtures` the
-/// club's vault, fixtures and fixture places at `now_ms` ([`FixtureServices::bodies`], `next_id`
-/// giving the items' ids). Each is a service's entity id, its component and the component's
-/// body.
-///
-/// # Errors
-///
-/// [`BuildError`] when a body does not fit the client's class, a bug here.
+/// What a player's entry of a club's world shows in place of the services' own. Each chest
+/// service of `chests` shows with its club's slots ([`club_chest_body`]). With `fixtures`, the
+/// club's vault, fixtures and fixture places show at `now_ms` ([`FixtureServices::bodies`],
+/// `next_id` giving the items' ids).
 pub fn club_entry_bodies(
     chests: &[(ChestKind, u64, libretrv_world::inventory::Container)],
     fixtures: Option<&FixtureServices<'_>>,
@@ -1045,9 +978,9 @@ pub fn club_entry_bodies(
 }
 
 /// The hub's services the entry of a club's world of `kind` leaves out, besides those an
-/// adventure world's does (`crate::world::content::HUB_ONLY_SERVICES`): a vault club's world its
-/// community chest service, a club's world its fishing service (OBSERVED: one vault club's and two
-/// club's worlds' entries); none for any other world.
+/// adventure world's does (`crate::world::content::HUB_ONLY_SERVICES`). A vault club's world
+/// leaves out its community chest service, and a club's world its fishing service (one vault
+/// club's and two club's worlds' entries). None for any other world.
 #[must_use]
 pub fn hub_services_left_out(kind: libretrv_store::WorldKind) -> &'static [&'static str] {
     match kind {
@@ -1057,19 +990,19 @@ pub fn hub_services_left_out(kind: libretrv_store::WorldKind) -> &'static [&'sta
     }
 }
 
-/// The world permissions component a world's `worldpermissions` service holds (FACT, index 114).
+/// The world permissions component a world's `worldpermissions` service holds (index 114).
 pub const WORLD_PERMISSIONS: u64 = 0xE4;
 
-/// `ZonePermissionRecord` f0 ByRank (FACT `KClubZoneRestrictionType` 1, the record's default).
+/// `ZonePermissionRecord` f0 ByRank (`KClubZoneRestrictionType` 1, the record's default).
 const BY_RANK: i64 = 1;
 
-/// `ZonePermissionRecord` f0 ByAccount (FACT `KClubZoneRestrictionType` 0, `FUN_1405a1d30`).
+/// `ZonePermissionRecord` f0 ByAccount (`KClubZoneRestrictionType` 0, `FUN_1405a1d30`).
 const BY_ACCOUNT: i64 = 0;
 
-/// `ZoneAccountPermissionRecord` f1 of a builder: bit 0, may build there (FACT `FUN_1407ce160`).
+/// `ZoneAccountPermissionRecord` f1 of a builder: bit 0, may build there (`FUN_1407ce160`).
 const BUILDER: i64 = 1;
 
-/// A club's world's 0xE4 with the zone records `zones` (module docs).
+/// A club's world's 0xE4 with the zone records `zones`.
 #[must_use]
 pub fn world_permissions_body(zones: &[(u32, Zone)]) -> Vec<u8> {
     let builder = builder_entry;
@@ -1098,11 +1031,11 @@ pub fn world_permissions_body(zones: &[(u32, Zone)]) -> Vec<u8> {
     body.encode()
 }
 
-/// The `worldpermissions` service entity `service`'s update of one zone record, `key` now `zone`,
-/// its world holding `count` records: `WORLD_ENTITY_UPDATE` with the 0xE4 delta of f4, op 1 (a
-/// fresh record at the client's defaults, f0 1, f1 0, no builder, f3 true, then the fields read
-/// into it), so only the fields off those defaults go (OBSERVED 2, `RestrictZone`: `{1: mask}`
-/// and the map's count after it).
+/// The `worldpermissions` service entity `service`'s update of one zone record, `key` now
+/// `zone`, its world holding `count` records. It is `WORLD_ENTITY_UPDATE` with the 0xE4 delta of
+/// f4, op 1. That is a fresh record at the client's defaults (f0 1, f1 0, no builder, f3 true),
+/// then the fields read into it. So only the fields off those defaults go (2, `RestrictZone`:
+/// `{1: mask}` and the map's count after it).
 #[must_use]
 pub fn world_permissions_delta(service: u64, key: u32, zone: &Zone, count: usize) -> RawMessage {
     let mut record = Obj::new();
@@ -1146,7 +1079,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_club_state_reads_back_with_nine_ranks() {
+    fn club_state_has_nine_ranks() {
         let data = Data::builtin().clubs();
         let (master, invited) = (AccountId(7), AccountId(12));
         let member = |rank, name: &str| Member {
@@ -1188,8 +1121,8 @@ mod tests {
         let bytes = club_object(&club, data, |account| account == master, -1_000_005);
         let view = ObjectView::parse(CLUB_CLASS, &bytes).unwrap();
         // Every part as the client's readers take it: f11's permission arrays are uint arrays,
-        // which the client reads only on wire 1 (FACT, `RankPermissions`' constructor). On wire 0
-        // it read every rank as holding nothing, and refused every build by rank (the rig).
+        // which the client reads only on wire 1 (`RankPermissions`' constructor). On wire 0
+        // the real client read every rank as holding nothing, and refused every build by rank.
         assert_eq!(view.notes(), []);
         assert_eq!(view.get(0, 0), Some(Val::I64(3)));
         assert_eq!(view.get(0, 3), Some(Val::List(vec![Val::I64(-1_000_005)])));
@@ -1209,7 +1142,7 @@ mod tests {
         assert_eq!(first.get(0, 1), Some(&Val::Int(8)));
         assert_eq!(first.get(0, 2), Some(&Val::I64(7)));
         assert_eq!(first.get(0, 4), Some(&Val::Int(ONLINE)));
-        // f11: ranks 0 to 8 in the official lists' order (OBSERVED), the Master's every named
+        // f11: ranks 0 to 8 in the official lists' order, the Master's every named
         // permission and the deprecated 1, a non-member's none.
         let Some(Val::List(ranks)) = view.get(0, 11) else {
             panic!("the ranks");

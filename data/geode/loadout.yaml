@@ -1,21 +1,19 @@
-# The Geode caves (plan §1.3), G8a's file: the suit loadout's masks, Pell's rule, the answer's delay, the tool list,
-# the second reliquary slot, the Space Expander list and the store key. One owner (G8a); read by libretrv-world's
-# geode::loadout and trvd's world/host/geode/loadout.rs. Marks per value: FACT (exe, install, wire bytes) | OBSERVED
-# (the 2026-12 cave captures) | WIKI | ARCHIVE | INFERRED | ours. Prefab facts are named, never copied: each module's
-# upgrades are the install's prefabs/upgrade/upgrades, and the Space Expanders the `unlockers` list, read at load.
-src: plan.md G8a; gap-2-11 §0-§5, §10; modules-suit §1-§2
+# The Geode caves: the suit loadout's masks, Pell's rule, the answer's delay, the tool list, the second reliquary slot,
+# the Space Expander list and the store key, read by libretrv-world's geode::loadout and trvd's
+# world/host/geode/loadout.rs.
+src: the Geode cave captures; the rest chosen here
 
-selectable: [-1, 42, 43, 44, 46, 48, 49]  # FACT FUN_140671910: mask 0x6b80000000001 on type + 1
-fixed: [40, 41, 45, 47]                   # FACT the same: mask 0xa30000000000; a request for one is refused
-forced: 40                                # FACT an item of this type is asked for it, whatever the request
-omni: 41                                  # FACT 41 ModuleBasicAbility, the omni tool's; its values feed the gathering
-tools: [42, 43, 44]                       # FACT 0x35C f2 SelectedModule holds these types alone
-tool_list_len: 2                          # FACT FUN_140671700: the oldest goes past two
-auto_fill: [42, 43]                       # FACT FUN_140670480: each empty one at explorer on; 44 never
-holder_r: 30.0                            # FACT FUN_1406707d0: a 0x396 (Pell's alone) this near gates the rebind
-answer_ms: 91                             # OBSERVED five choices answered +91 to +129 ms (gap-2-11 §5)
-reliquary2: {slot_type: 49, needs: 2}     # FACT 49 needs 0x35C f5 at least this
-equipped: {46: 0, 48: 1, 49: 2}           # OBSERVED 46 -> 2100, 48 -> 2101; ours: 49 -> 2102
-slots: 1                                  # OBSERVED 0x35C f5 in every connection, none unlocked
-unlockers: prefabs/incubator_unlockers_reliquary.binfab   # FACT the Space Expanders UnlockNextSlot takes
-store_key: geode_loadout                  # ours: profile extra {selected: [{type, item}], reliquary_slots}
+selectable: [-1, 42, 43, 44, 46, 48, 49]  # FUN_140671910: mask 0x6b80000000001 on type + 1
+fixed: [40, 41, 45, 47]                   # The same: mask 0xa30000000000; a request for one is refused
+forced: 40                                # An item of this type is asked for it, whatever the request
+omni: 41                                  # 41 ModuleBasicAbility, the omni tool's; its values feed the gathering
+tools: [42, 43, 44]                       # 0x35C f2 SelectedModule holds these types alone
+tool_list_len: 2                          # FUN_140671700: the oldest goes past two
+auto_fill: [42, 43]                       # FUN_140670480: each empty one at explorer on; 44 never
+holder_r: 30.0                            # FUN_1406707d0: a 0x396 (Pell's alone) this near gates the rebind
+answer_ms: 91                             # Seen five choices answered +91 to +129 ms
+reliquary2: {slot_type: 49, needs: 2}     # 49 needs 0x35C f5 at least this
+equipped: {46: 0, 48: 1, 49: 2}           # Seen 46 -> 2100, 48 -> 2101; 49 -> 2102
+slots: 1                                  # Seen 0x35C f5 in every connection, none unlocked
+unlockers: prefabs/incubator_unlockers_reliquary.binfab   # The Space Expanders UnlockNextSlot takes
+store_key: geode_loadout                  # profile extra {selected: [{type, item}], reliquary_slots}

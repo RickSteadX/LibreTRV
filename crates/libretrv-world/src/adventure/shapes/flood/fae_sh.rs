@@ -1,13 +1,5 @@
-//! The Magical Atoll's shallows, its zone's odd-odd hexes (`flood_fae_shallow_01`;
-//! notes/water/plan.md D8, notes/water/gen-flood-fae-shallow.md section 14): a lagoon at 98 and 99
-//! under grassed fae hills.
-//!
-//! - **Field.** A seeded simplex at the row's `land.wave` (ours: about 150 to 200 blocks across)
-//!   mapped onto the capture's interior tops, never under 98 ([`Land`]). No deep floor: the
-//!   world's floor field is the deep grounds'.
-//! - **Caves** rare, under tops of 116 or more, never under water ([`Caves`]).
-//! - **Caps** as the main ground's ([`Caps`]), the grass line at 120. No fishing pools (the
-//!   path's rate 0 in data/tuning.yaml `land_pools`).
+//! The Magical Atoll's shallows, its zone's odd-odd hexes (`flood_fae_shallow_01`): a lagoon at
+//! 98 and 99 under grassed fae hills.
 
 use std::sync::Arc;
 
@@ -35,7 +27,6 @@ pub(super) fn build(build: &Build) -> Result<Arc<dyn Shape>, String> {
     Ok(Arc::new(Shallows::new(build)?))
 }
 
-/// The shallows.
 #[derive(Debug)]
 struct Shallows {
     row: &'static ShapeRow,

@@ -1,14 +1,6 @@
-//! A player's tome bars: the charge its quest chests give the tome on
-//! its bar, kept in its profile's `extra` ([`TOMES_KEY`]), written with its Star Bar's, cached on
-//! its member from the join and shown in its own 0x66 ([`protocol::Tomes`]). A chest gives
-//! data/rewards.yaml's charge for its role under the cap its Star Bar keeps
-//! ([`WorldHost::chest_rewards`]), to a tome of the install's 0x284 ([`TomeDef`]) whose fill's
-//! claim the install holds and which is not asleep, until it is full, and the same to the
-//! auto-use item its class wears, a leaflet, on f4. A full tome pays that claim at its chest, the
-//! charge past its cap kept, and a legendary one then sleeps; a full leaflet's claim waits a day,
-//! and the leaflet is used up. A chest's charge for a tome asleep is lost, with `TomeXPNag`. The
-//! tomes asleep wake at the week's turn, Monday 11:00 UTC, read at the join, at a chest and by an
-//! admin, as the client clears its own copy (FACT), so the turn is not told.
+//! A player's tome bars: the charge its quest chests give the tome on its bar. It is kept in its
+//! profile's `extra` ([`TOMES_KEY`]) and written with its Star Bar's. It is cached on its member
+//! from the join and shown in its own 0x66 ([`protocol::Tomes`]).
 
 use std::time::Instant;
 
@@ -83,7 +75,7 @@ impl OnBar {
     }
 
     /// Its fill once its bar in `tomes` reaches its cap: the cap's
-    /// charge gone, the rest kept (OBSERVED), a legendary tome asleep, an auto-use item used up.
+    /// charge gone, the rest kept, a legendary tome asleep, an auto-use item used up.
     pub(super) fn filled(&self, tomes: &Tomes) -> Option<TomeFill> {
         let mut after = tomes.clone();
         let bar = self.bar(&mut after);
@@ -110,7 +102,7 @@ impl WorldHost {
     }
 
     /// `account`'s tome bars for its player entering a world, in this week; `None`, its chests
-    /// then charging nothing, when the stored ones do not read.
+    /// then charging nothing, when the stored ones don't read.
     pub(super) fn tomes_at_join(&self, store: &mut Store, account: AccountId) -> Option<Tomes> {
         let tomes: Option<Tomes> = self.read_extra(store, account, TOMES_KEY);
         if tomes.is_none() {
@@ -119,8 +111,8 @@ impl WorldHost {
         Some(tomes?.on(self.tome_week()))
     }
 
-    /// The tome on `session`'s player's bar (module docs), when its tome bars read and its fill
-    /// pays a claim of the install: none for the test tome (ours).
+    /// The tome on `session`'s player's bar, when its tome bars read and its fill
+    /// pays a claim of the install: none for the test tome.
     pub(super) fn tome_on_bar(&self, session: SessionId) -> Option<OnBar> {
         let member = self.members.get(&session)?;
         let tomes = member.tomes.clone()?.on(self.tome_week());
@@ -143,7 +135,7 @@ impl WorldHost {
     }
 
     /// The auto-use item `session`'s player's active class wears in its Edible slot, a leaflet
-    /// (FACT `FUN_1407af110`), when its tome bars read and its fill pays a claim of the install.
+    /// (`FUN_1407af110`), when its tome bars read and its fill pays a claim of the install.
     pub(super) fn auto_use_worn(&self, session: SessionId) -> Option<OnBar> {
         self.members.get(&session)?.tomes.as_ref()?;
         let worn = self.registry.worn(session, slot_type::EDIBLE)?;
@@ -214,11 +206,9 @@ impl WorldHost {
         Some(def)
     }
 
-    /// `charge` of tome charge from a cave claim of `session`'s player (G5, `geode::gather`): to
-    /// the tome on its bar unless it sleeps, which costs the charge and tells `TomeXPNag`; a full
-    /// tome pays its claim (`ApplyLootEffects (false)` first), the charge past its cap kept.
-    /// Returns the frame's messages before the claim's own update and the deltas that update
-    /// carries (0x66, then the fill's 0x2E8).
+    /// `charge` of tome charge from a cave claim of `session`'s player (`geode::gather`). It goes
+    /// to the tome on its bar unless it sleeps, which costs the charge and tells `TomeXPNag`. A
+    /// full tome pays its claim (`ApplyLootEffects (false)` first), the charge past its cap kept.
     pub(super) fn cave_tome(
         &mut self,
         store: &mut Store,

@@ -1,19 +1,7 @@
 //! The sweep's Shadow Tower mode (`trv-dungeon-sweep --tower`): every room kit of the tower's
-//! pool, at every difficulty, played through in a real trvd as a run of its room then a floor's
-//! Pinnacle (`tower.run`, the floors in turn so that each floor's Pinnacle comes at each
-//! difficulty). The player, in the run's world:
-//! - arrives where the room's plan says;
-//! - in each room, takes each teleporter (the Loot key at it) and checks that the server's
-//!   `TeleportTo` leads to its partner's place;
-//! - at each totem of its Cursed Skulls, its quest spots' then its boss spot's, starts the waves
-//!   (the Loot key) and kills them (`mob.kill`) until the quest's chest falls;
-//! - once the room is clear, checks that its chest (the Pinnacle's vault) and the portals of its
-//!   clear were sent at their places, takes each and checks where it leads, then takes the open
-//!   next portal to the Pinnacle's arrival.
-//!
-//! A row a run (`sweep.tsv`): the kit, floor, difficulty and seed, each check's count of its
-//! planned, and why one failed, trvd's walk of each room's plan (`libretrv_world::pads::RoomCheck`)
-//! among them.
+//! pool, at every difficulty, played through in a real trvd. Each is a run of its room then a
+//! floor's Pinnacle (`tower.run`). The floors come in turn, so that each floor's Pinnacle comes
+//! at each difficulty.
 
 use std::fmt::Write as _;
 use std::time::{Duration, Instant};
@@ -38,22 +26,19 @@ const WAVES: Duration = Duration::from_secs(120);
 const TELEPORT: Duration = Duration::from_secs(3);
 /// How far round the player `mob.kill` reaches at a totem.
 const WAVE_REACH: f32 = 40.0;
-/// How near its planned place an object or chest is sent: a prop stands at its place, an
-/// object at its cell's corner.
+/// How close to its planned position an object or chest must be sent. A prop is at its planned
+/// position, and an object at the corner of its cell.
 const NEAR: f32 = 1.5;
-/// How near its planned place a portal's `TeleportTo` leads.
+/// How close to its planned destination a portal's `TeleportTo` must lead.
 const SAME_PLACE: f32 = 0.05;
 
 /// The sweep's row of a run.
 #[derive(Debug, Clone, Default)]
 pub struct Row {
-    /// The room's kit.
     pub kit: String,
     /// The floor, whose Pinnacle follows.
     pub floor: u8,
-    /// The difficulty.
     pub difficulty: String,
-    /// The draw's seed.
     pub seed: u64,
     /// Whether the player arrived at the room's arrival.
     pub arrived: bool,
@@ -115,9 +100,9 @@ impl Row {
 pub const HEADER: &str = "kit\tfloor\tdifficulty\tseed\tarrived\tteleporters led\ttotems ended\t\
                           chests sent\tclear portals led\tnext portal led\tresult\twalk\twhy";
 
-/// The runs: each kit of the pool at each difficulty, kit `k` at difficulty `d` on floor
-/// `(k + d) % floors + 1`, so that each floor's Pinnacle comes at each difficulty once the pool
-/// holds as many kits as the tower has floors.
+/// The runs: each kit of the pool at each difficulty, kit `k` at difficulty `d` on floor `(k +
+/// d) % floors + 1`. Each floor's Pinnacle then comes at each difficulty once the pool holds as
+/// many kits as the tower has floors.
 fn plan(options: &Options) -> Vec<(String, u8, TowerDifficulty)> {
     let data = TowerData::builtin();
     let floors = u8::try_from(data.floors.len()).unwrap_or(u8::MAX).max(1);
@@ -143,11 +128,7 @@ fn plan(options: &Options) -> Vec<(String, u8, TowerDifficulty)> {
     runs
 }
 
-/// Runs the tower sweep (module docs); returns its rows, also written to `sweep.tsv`.
-///
-/// # Errors
-///
-/// A folder, trvd or its admin socket failing; a run's own failure is its row's.
+/// Runs the tower sweep; returns its rows, also written to `sweep.tsv`.
 pub async fn sweep(options: &Options) -> Result<Vec<Row>> {
     private_dir(&options.out, true)?;
     if std::fs::read_dir(&options.out)?.next().is_some() {
@@ -230,7 +211,7 @@ pub async fn sweep(options: &Options) -> Result<Vec<Row>> {
     Ok(rows)
 }
 
-/// One run of `row`'s kit, floor, difficulty and seed (module docs).
+/// One run of `row`'s kit, floor, difficulty and seed.
 async fn run(
     admin: &mut AdminClient,
     session: &mut Session,
@@ -311,7 +292,7 @@ struct Visit {
 }
 
 impl Visit {
-    /// The player's checks of `room`, which it entered at `from` (module docs); where the room's
+    /// The player's checks of `room`, which it entered at `from`; where the room's
     /// next portal took it.
     #[allow(clippy::too_many_arguments)]
     async fn room(
@@ -427,9 +408,9 @@ impl Visit {
         Ok(next.to)
     }
 
-    /// The player takes `portal`: sent at its place (where it goes to be sent it, as a column
-    /// it then holds brings it), the Loot key at it, and the `TeleportTo` it is sent leads to its
-    /// planned place; why not otherwise.
+    /// The player takes `portal`, sent at its place. It goes there to be sent it, as a column it
+    /// then holds brings it. The Loot key is at it, and the `TeleportTo` it is sent leads to its
+    /// planned place. Otherwise, why not.
     async fn take(
         &self,
         admin: &mut AdminClient,

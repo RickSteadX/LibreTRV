@@ -1,6 +1,6 @@
-//! The Dragonfire Peaks' own tests (design wg2 sections 6.3 and 9): the capture's rules and
+//! The Dragonfire Peaks' own tests: the capture's rules and
 //! distributions its fixture keeps (tests/fixtures/biome_acceptance/dragon.yaml), measured as the
-//! unit's dragon_check.py measures them (notes/wg2/tools/units/dragon), the cavern floor of the
+//! unit's dragon_check.py measures them, the cavern floor of the
 //! Volcanic Fields as a level, and where the Dragon's Teeth's cover starts.
 
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -27,7 +27,7 @@ const OFF_SOIL: [u16; 7] = [6, 21, 23, 50, 51, 67, 69];
 const COLOUR: u16 = 21;
 const LAVA: [u16; 2] = [67, 69];
 
-/// The pillar lattice's slots and hexagon (survey-dragon 3.3; ember.rs keeps the same).
+/// The pillar lattice's slots and hexagon (ember.rs keeps the same).
 const SLOTS: [[f64; 2]; 6] = [
     [20.75, 25.0],
     [20.75, 58.333],
@@ -190,7 +190,7 @@ fn in_slot(x: i32, z: i32) -> bool {
     })
 }
 
-/// The Dragonfire Peaks' metrics: survey-dragon section 8's, over the sample's columns.
+/// The Dragonfire Peaks' metrics, over the sample's columns.
 struct Dragon;
 
 impl Extra for Dragon {
@@ -360,12 +360,12 @@ fn volcanic(m: &mut Metrics, worlds: &[HashMap<[i32; 2], Col>], n: usize) {
 
 #[test]
 fn the_dragonfire_peaks_match_the_capture() {
-    // Quick rows with every cargo test, all rows under TRV_BIOME_FULL=1 (design wg2 6.1).
+    // Quick rows with every cargo test, all rows under TRV_BIOME_FULL=1.
     harness::check("dragon", &Dragon);
 }
 
 #[test]
-fn the_volcanic_fields_cavern_floor_is_a_level_and_its_lava_groove_none() {
+fn volcanic_cavern_floor_is_level() {
     // The spawner stands bodies on a lower level's floor without a look at its liquid: the
     // cavern's floor is one, a column over the lava groove has none.
     let g: AdventureGround = ground(8, 7);
@@ -403,11 +403,11 @@ fn the_volcanic_fields_cavern_floor_is_a_level_and_its_lava_groove_none() {
     );
 }
 
-/// The Dragon's Teeth's cover takes the natural top's own cell first (OBSERVED at the cover's
-/// edges, notes wg2 f.md): a skin one thick leaves its column at the natural height the planners
-/// read, one two thick a block over it.
+/// The Dragon's Teeth's cover takes the natural top's own cell first, as at the official cover's
+/// edges. A skin one thick leaves its column at the natural height the planners read, one two
+/// thick a block over it.
 #[test]
-fn the_dragons_teeth_cover_starts_in_the_natural_tops_cell() {
+fn teeth_cover_starts_at_top() {
     let g: AdventureGround = ground(8, 7);
     let teeth: Vec<usize> = (g.recipe().zones.iter().enumerate())
         .filter(|(_, zone)| zone.biome_path() == "biome/dragon02")
@@ -447,7 +447,7 @@ fn the_dragons_teeth_cover_starts_in_the_natural_tops_cell() {
 }
 
 #[test]
-fn a_ranked_noise_lies_under_a_share_on_that_share_of_the_plane() {
+fn ranked_noise_matches_share() {
     let ranked = Ranked::new(Term {
         amp: 1.0,
         wave: 48.0,

@@ -16,8 +16,9 @@ const VISION: &str = "abilities/equipment/catastrophe_vision_banner";
 const GRAVESIGHT: &str = "visibility_catastrophe";
 
 /// The placeholder content with Fiona gated on [`GRAVESIGHT`], an item placing her, and the
-/// banner, whose effect list holds the effect carrying the tag, one the engine runs when `runs`
-/// (else it holds a made-up kind, as the install's holds a grave the engine does not run yet).
+/// banner. The banner's effect list holds the effect carrying the tag, one the engine runs when
+/// `runs`. Else it holds a made-up kind, as the install's holds a grave the engine does not run
+/// yet.
 fn gravesight_content(runs: bool) -> WorldContent {
     let mut content = (*tables::placeholder()).clone();
     let gate = Requirement {
@@ -89,11 +90,11 @@ fn flags(messages: &[RawMessage], fiona: u64) -> Vec<Vec<u8>> {
     )
 }
 
-/// Fiona, placed beside Alice, comes with Alice's own entry false; the banner equipped gives
-/// her the tag, worn when the engine runs its effect and listed when not, and within a second her
-/// entry turns true in place; unequipped, false again.
+/// Fiona, placed beside Alice, comes with Alice's own entry false. The banner equipped gives her
+/// the tag, worn when the engine runs its effect and listed when not. Within a second her entry
+/// turns true in place. Unequipped, false again.
 #[test]
-fn with_the_catastrophe_banner_equipped_the_player_sees_fiona_without_it_not() {
+fn catastrophe_banner_reveals_fiona() {
     sees_fiona_with_the_banner(true);
     sees_fiona_with_the_banner(false);
 }
@@ -113,7 +114,7 @@ fn sees_fiona_with_the_banner(runs: bool) {
         .unwrap();
     let placed = drain(&mut to_alice);
     let fiona = objects_in(&placed).0[0].entity;
-    // Alice's own entry, false (op 1, f0 written, as the goldens' spawns hold it).
+    // Alice's own entry, false (op 1, f0 written, as the captures' spawns hold it).
     let entry = |op: u8, sees: u8| vec![op, 0x52, 0x00, sees, 0x1e];
     let holds = |deltas: &[Vec<u8>], entry: Vec<u8>| {
         deltas
@@ -152,11 +153,11 @@ fn sees_fiona_with_the_banner(runs: bool) {
     assert!(holds(&flags(&drain(&mut to_alice), fiona), entry(2, 0)));
 }
 
-/// The October hub entry `TRV_PRIVATE_ENTRY` names, read with the install `TRV_INSTALL` names: the
-/// capture's players' flags its spawns hold (OBSERVED: 64 spawns, all form B) are left out of nearly every
-/// one, each spawn otherwise as captured, and the gated spawns it sends are found.
+/// The October hub entry `TRV_PRIVATE_ENTRY` names, read with the install `TRV_INSTALL` names. The
+/// flags its spawns (all form B) hold for the recorded players are left out of nearly every one.
+/// Each spawn is otherwise as captured, and the gated spawns it sends are found.
 #[test]
-fn the_hub_entrys_spawns_leave_the_captures_flags_out() {
+fn hub_spawns_drop_capture_flags() {
     use crate::world::content::{
         CapturedEntryContent, HubEntry, PlayerBuilder, spawn_components, spawn_prefab,
     };

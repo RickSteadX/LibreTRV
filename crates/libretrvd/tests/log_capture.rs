@@ -1,36 +1,11 @@
 //! A full login with distinctive marker values in the ticket, the email, the account id, the client
-//! constant, a chat channel name, chat lines (admin commands among them), the tokens, the made-up
-//! class body trvd builds its players from (a string of it) and the display name the own entity
-//! carries, and a visible puppet's name, which the client gets in the puppet's full entity beside
-//! the class body's string, and a line the puppet says, then the profile's reset, logged at trace
-//! level in both formats without the redaction writer, plus the refusal paths that see the same
-//! markers (unknown account, wrong token, replayed map-data token, an oversized login frame). None
-//! of the markers may appear:
-//!
-//! - in any log line (the display name included);
-//! - in the `Debug` output of the server, its world endpoints or its lifecycle notifications (the
-//!   display name included);
-//! - in what the admin endpoint returns (`status`, `account.list`, `account.pending`,
-//!   `audit.tail`, `puppet.add`, `puppet.act`, `puppet.list`; display names aside, which
-//!   `account.list` shows);
-//! - in the telemetry: its files, the callsite layer's table and `telemetry.export`, where the
-//!   display names, the loopback address the test connects from, the player's entity id, the
-//!   home directory and the user name are markers too;
-//! - in the database: neither in the raw bytes of its files (tokens as decimal text and as
-//!   little- and big-endian integers) nor in a dump of every table, where the Glyph account id
-//!   may appear in `accounts.glyph_account_id` only (libretrv-store looks accounts up by it, by
-//!   design), the class body's string only in the prefab paths of the items the player holds
-//!   (kept by design too), and no integer column holds a token or the nonce.
-//!
-//! Before it, the headless client (libretrv-client) walks the same paths with markers of its own: a
-//! full login through a recording tap with movement, a class switch, an unhandled net event and
-//! inventory requests (a trash, a split and a split the rules refuse, its count a marker) while a
-//! second player comes in, so each is shown the other in `WORLD_PLAYER_FULL_DATA`, then a login of
-//! an unknown account and a world login with a token changed on the way. Its markers (the tokens
-//! and the nonce as they crossed the wire, read off a [`Tap`]) must not appear in any of the above
-//! either, nor in what the client hands out (its stage trace, events, errors and `Debug` output).
-//!
-//! This test installs the process-wide tracing subscriber, so it lives in its own test binary.
+//! constant, a chat channel name and chat lines (admin commands among them). Markers are also in
+//! the tokens, the made-up class body trvd builds its players from (a string of it) and the display
+//! name the player's own entity carries. A visible puppet's name has one too, which the client gets
+//! in the puppet's full entity beside the class body's string. So does a line the puppet says. Then
+//! the profile's reset. All is logged at trace level in both formats without the redaction writer.
+//! Plus the refusal paths that see the same markers (unknown account, wrong token, replayed
+//! map-data token, an oversized login frame).
 
 mod support;
 
@@ -60,10 +35,10 @@ const SIGNATURE: &str = "SIGMARKERc2lnbmF0dXJlLW1hcmtlci1vbmx5LWZvci10ZXN0cw0K8v
 const NONCE: i64 = 1_987_654_321;
 const CHANNEL: &str = "Global_ChanMarkerQ5x#en";
 const CHAT: &str = "ChatMarkerK4v";
-/// The mark every string of the made-up class bodies carries, which the own entity and the others'
-/// entity of a player carry.
+/// The mark every string of the made-up class bodies carries, which the player's own entity and the
+/// others' entity of a player carry.
 const CLASS_MARKER: &str = libretrvd::world::content::SYNTHETIC_MARK;
-/// The display name, which the own entity carries (the admin may see it, the logs never).
+/// The display name, which the player's own entity carries (the admin may see it, the logs never).
 const NAME: &str = "Zqnamemarker4";
 /// A second account, played by a visible puppet whose `puppet.add` name is a marker: the client
 /// is shown it in the puppet's full entity, and nothing else ever holds it.
@@ -374,7 +349,7 @@ async fn client_walk(harness: &Harness) -> (String, [i64; 8]) {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn no_secret_reaches_the_logs_debug_output_admin_results_or_the_database() {
+async fn secrets_never_leak() {
     let captured = Captured::default();
     let text_sink = captured.clone();
     let json_sink = captured.clone();
@@ -837,8 +812,6 @@ async fn no_secret_reaches_the_logs_debug_output_admin_results_or_the_database()
 
     // The telemetry: its files, the layer's table and the export, with the display names, the
     // address the test connects from, the home directory and the user name as markers too.
-    // The entity id is small, so it is looked for as a word of the texts and keys, never as a
-    // count's digits; the layer's sites end in a line number and a count, left out of it.
     assert!(
         telemetry_files.contains("\"calls\"") && telemetry_files.contains("WORLD_READY"),
         "the telemetry wrote its record: {telemetry_files}"

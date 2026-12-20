@@ -132,7 +132,7 @@ fn ms(millis: u64) -> Duration {
 }
 
 #[test]
-fn a_batch_makes_an_item_each_time_one_is_due_and_an_interrupt_keeps_the_rest() {
+fn interrupt_keeps_batch_rest() {
     let mut t = harness();
     let (alice, bob) = (t.account("Alice"), t.account("Bob"));
     // A crafting speed of 200: an item of 1 s takes half of one.
@@ -196,7 +196,7 @@ fn a_batch_makes_an_item_each_time_one_is_due_and_an_interrupt_keeps_the_rest() 
 }
 
 #[test]
-fn a_batch_of_no_time_finishes_in_one_tick_and_a_refused_one_changes_nothing() {
+fn instant_batch_takes_one_tick() {
     // A recipe of a live event, which no world holds.
     let festive = Recipe {
         id: "recipe_zq_festive_dust".into(),
@@ -274,7 +274,7 @@ fn a_batch_of_no_time_finishes_in_one_tick_and_a_refused_one_changes_nothing() {
 /// A recipe's completion effect (field 19 f0) goes on its crafter once for each item made, and
 /// the items count in the all-time history (0x7A f11), a recipe first crafted at its end.
 #[test]
-fn a_completion_effect_goes_on_at_each_item_and_the_craft_counts_in_the_all_time_history() {
+fn completion_effect_per_item() {
     const CHARM: &str = "effects/zq/charm";
     let stats = libretrv_content::tables::StatEffect {
         modifiers: Vec::new(),
@@ -354,12 +354,12 @@ fn a_completion_effect_goes_on_at_each_item_and_the_craft_counts_in_the_all_time
     assert_eq!(counts, [(dust_id, 1), (charm_id, 3)]);
 }
 
-/// A grand Clubit mint, its auto-use item `auto_clubit_create_02` beside the Clubit (FACT, the
-/// recipe), used on grant (data/used_on_grant.yaml): never in the bag, its bag's report has each
-/// to use, and each use rolls its pick (data/adventures.yaml: 1 in 20, 9 Clubit piñatas), so 100
-/// made at once give piñatas in nines, some items and not most.
+/// A grand Clubit mint, its auto-use item `auto_clubit_create_02` beside the Clubit (the
+/// recipe), used on grant (data/used_on_grant.yaml). It is never in the bag, and its bag's
+/// report has each to use. Each use rolls its pick (data/adventures.yaml: 1 in 20, 9 Clubit
+/// piñatas). So 100 made at once give piñatas in nines, some items and not most.
 #[test]
-fn a_grand_clubit_mint_gives_clubit_pinatas_in_nines() {
+fn clubit_mint_gives_nine_pinatas() {
     const AUTO: &str = "item/consumable/donation/auto_clubit_create_02";
     let mint = Recipe {
         id: "recipe_zq_grand_mint".into(),
@@ -425,7 +425,7 @@ fn a_grand_clubit_mint_gives_clubit_pinatas_in_nines() {
 /// A recipe whose result is used on grant with a use trvd does not serve (here an effect the
 /// install lacks) is refused, its materials kept; one whose use is nothing crafts.
 #[test]
-fn a_recipe_whose_used_on_grant_result_is_unserved_is_refused() {
+fn refuses_unserved_grant_recipe() {
     const UNSERVED: &str = "item/consumable/donation/auto_zq_unserved";
     const GONE: &str = "item/consumable/donation/auto_zq_gone";
     let recipe = |id: &str, made: &str| Recipe {
@@ -512,7 +512,7 @@ fn daily(next: i64, crafts: &[(&str, u32)]) -> BTreeMap<i64, History> {
 }
 
 #[test]
-fn a_daily_recipe_crafts_its_limit_until_eleven_utc_and_a_requirement_is_tested() {
+fn daily_recipe_resets_at_eleven() {
     // At class level 1 or more and with no tag "zq_tag", once a day; one at level 30; and one
     // that needs a fish, which the host gives none of.
     let level = |low| node("classlevel", &[(0, Param::Int(low))], &[]);
@@ -598,10 +598,10 @@ fn a_daily_recipe_crafts_its_limit_until_eleven_utc_and_a_requirement_is_tested(
 
 /// A recipe that asks a `personalobjective`, as the tutorial's feed trough's asks
 /// `golden_thread_adventureworld_harvest_feed`, crafts once the host says the player completed
-/// it, and is refused before; one whose `recipe` node asks its station's tag, as the Luxion
-/// benches' do, only at a station holding it.
+/// it. It is refused before. One whose `recipe` node asks its station's tag, as the Luxion
+/// benches' do, crafts only at a station holding it.
 #[test]
-fn a_recipe_asking_an_objective_or_its_stations_tag_crafts_once_it_holds() {
+fn gated_recipe_crafts_once_met() {
     const STEP: &str = "golden_thread_adventureworld_harvest_feed";
     let asked = [
         (0, Param::Text(STEP.into())),
@@ -781,10 +781,10 @@ fn equipment(path: &str, kind: i64, slot: i64) -> ItemDef {
     }
 }
 
-/// A made-up gearcraft's tree, as the install's (`libretrv_world::gearcraft`): a chooser that needs
-/// no `gearcrafting_enhancer` tag, a band from power rank 1,200, a pick of three Radiant staff
-/// leaves at 100, 10 and 1, and an enhancer twin that needs the tag, with one Shadow5 leaf. Every
-/// leaf is the ice mage's (6) and a crafted one.
+/// A made-up gearcraft's tree, as the install's (`libretrv_world::gearcraft`). It has a chooser
+/// that needs no `gearcrafting_enhancer` tag, a band from power rank 1,200, and a pick of three
+/// Radiant staff leaves at 100, 10 and 1. It also has an enhancer twin that needs the tag, with one
+/// Shadow5 leaf.
 fn gearcraft_tree() -> Vec<Prefab> {
     let staff = ("weapon_staff", "Weapon_Staff");
     let leaf = |rarity: &str| {
@@ -819,7 +819,7 @@ fn gearcraft_tree() -> Vec<Prefab> {
 }
 
 #[test]
-fn a_gearcraft_gives_the_staff_its_tree_rolls_by_power_rank_class_and_tags_in_place_of_its_box() {
+fn gearcraft_rolls_staff_by_rank() {
     let base = content();
     let icemage = base.classes.by_key("icemage").unwrap().id;
     let wears = ClassGear {
@@ -944,7 +944,7 @@ fn a_gearcraft_gives_the_staff_its_tree_rolls_by_power_rank_class_and_tags_in_pl
 /// The install's Radiant hat gearcraft at power rank 2,000 and Brightforge gives an ice mage a
 /// Radiant 3, 4 or 5 hat at the crafted stars, and a made hat one of the Gearcrafting styles.
 #[test]
-fn the_installs_radiant_hat_gearcraft_gives_a_radiant_3_to_5_hat() {
+fn radiant_hat_gearcraft_tiers() {
     let Some(root) = crate::common::install_root() else {
         return;
     };
@@ -1022,9 +1022,9 @@ const VAULT_SLOTS: [(&str, i64, i64, (&str, &str)); 3] = [
 ];
 
 /// A made-up vault splitter for each of the ice mage's slots, as the install's
-/// (`libretrv_world::gearcraft`): choosers that each pass at one Gearcrafting tier, Novice (1) Epic
-/// from power rank 100, Shadeweaver (3) Shadow 3 to 5 from 700 and Brightforge (4) Radiant 3 to 5
-/// from 1,850, each leaf the ice mage's and a vault one.
+/// (`libretrv_world::gearcraft`). Its choosers each pass at one Gearcrafting tier. Novice (1) gives
+/// Epic from power rank 100. Shadeweaver (3) gives Shadow 3 to 5 from 700, and Brightforge (4)
+/// Radiant 3 to 5 from 1,850. Each leaf is the ice mage's and a vault one.
 fn vault_trees() -> Vec<Prefab> {
     let mut trees = Vec::new();
     for (_, _, _, (slot, kind)) in VAULT_SLOTS {
@@ -1101,9 +1101,9 @@ fn vault_bonus_tree() -> Vec<Prefab> {
 }
 
 /// What an ice mage at a base power rank of 2,000 and Gearcrafting `skill` gets from a
-/// Gearcrafter's Vault whose dice land on the rare tier, its world's vault `route`: the piece's
-/// rarity and stars and whether the mage wears it, if it got one; the vaults left; the Block
-/// Elements it got.
+/// Gearcrafter's Vault whose dice land on the rare tier, its world's vault `route`. That is the
+/// piece's rarity and stars and whether the mage wears it, if it got one. Also the vaults left,
+/// and the Block Elements it got.
 fn vault_open(route: VaultRoute, skill: u32) -> (Option<(i64, i64, bool)>, u64, u64) {
     let (piece, left, elements, _) = vault_open_holding(route, skill, &[]);
     (piece, left, elements)
@@ -1158,7 +1158,7 @@ fn vault_open_holding(
         vault: LootVault { route },
         ..data.loot().clone()
     };
-    // Gearcrafting's tiers at 0, 50, 100, 150 and 200 (FACT, the install's).
+    // Gearcrafting's tiers at 0, 50, 100, 150 and 200 (the install's).
     let tier = |skill| ProfessionTier {
         skill,
         ..ProfessionTier::default()
@@ -1232,11 +1232,11 @@ fn vault_open_holding(
 }
 
 /// The Gearcrafter's Vault's Lucky! piece follows the opener's Gearcrafting tier and power rank
-/// through loot.yaml's route: official, Brightforge at 2,000 gives a Radiant 3 to 5 hat, face or
-/// staff at the vault stars; souls caps the same opener at Shadow 3 to 5; Novice gives Epic. A
-/// tier no chooser passes gets no piece, and the open gives the uncommon's draw instead.
+/// through loot.yaml's route. On the official route, Brightforge at 2,000 gives a Radiant 3 to 5
+/// hat, face or staff at the vault stars. The souls route caps the same opener at Shadow 3 to 5.
+/// Novice gives Epic.
 #[test]
-fn a_gearcrafters_vaults_lucky_piece_follows_gearcrafting_and_power_rank_through_its_route() {
+fn lucky_piece_follows_route() {
     let stars = Data::builtin().loot().gear.vault_stars;
     let cases: [(VaultRoute, u32, &[i64]); 3] = [
         (VaultRoute::Official, 150, &RADIANT_3_TO_5),
@@ -1269,16 +1269,13 @@ fn a_gearcrafters_vaults_lucky_piece_follows_gearcrafting_and_power_rank_through
     assert_eq!((piece, bonus), (None, 0));
 }
 
-/// The Shadowy Market, the Shadow Tower lobby's soul vendor (FACT, the lobby kit's records).
+/// The Shadowy Market, the Shadow Tower lobby's soul vendor (the lobby kit's records).
 pub const SHADOWY_MARKET: &str = "placeable/vendor/shadowshard_01_interactive";
 
 /// The two routes on the install: an ice mage at power rank 2,000 and Brightforge gets a Radiant
-/// 3 to 5 piece from the vault's hat splitter, a Shadow 3 to 5 one through route B's cap. Route
-/// B's only Radiant source is then the Shadowy Market in the Shadow Tower lobby: it lists both
-/// soul trades with no unlock (field 5 0, FACT), and a craft there turns 8 Penta-Forged Shadow
-/// Souls into a Forged Radiant Soul and 8 of those into a Forged Stellar Soul.
+/// 3 to 5 piece from the vault's hat splitter, a Shadow 3 to 5 one through route B's cap.
 #[test]
-fn the_installs_vault_caps_at_shadow_on_route_b_and_its_shadowy_market_trades_up_souls() {
+fn route_b_caps_at_shadow() {
     let Some(root) = crate::common::install_root() else {
         return;
     };
@@ -1378,10 +1375,10 @@ fn the_installs_vault_caps_at_shadow_on_route_b_and_its_shadowy_market_trades_up
 }
 
 /// The Gearcrafting Enhancer used from the bag puts on its effect, as the install's: bare, unique,
-/// 180 s, with the tag `gearcrafting_enhancer`; a gearcraft made then rolls the enhancer twin's
+/// 180 s, with the tag `gearcrafting_enhancer`. A gearcraft made then rolls the enhancer twin's
 /// Shadow5 staff in place of the plain chooser's Radiant one.
 #[test]
-fn the_enhancer_puts_the_gearcraft_tag_on() {
+fn enhancer_adds_gearcraft_tag() {
     const ITEM: &str = "item/consumable/zq_gearcrafting_enhancer";
     const TAGGED: &str = "effects/zq/gearcrafting_enhancer";
     let base = content();
@@ -1477,10 +1474,10 @@ fn the_enhancer_puts_the_gearcraft_tag_on() {
 }
 
 /// The Adventurine Boost used from the bag (the T slot uses the same item): a boost, its unique
-/// hour of AdventurineGainBoost +50 put on its player, one taken; a mysticism potion with the same
+/// hour of AdventurineGainBoost +50 put on its player, one taken. A mysticism potion with the same
 /// kind of effect stays a potion.
 #[test]
-fn the_adventurine_boost_raises_the_adventurine_gain() {
+fn adventurine_boost_raises_gain() {
     use libretrv_content::tables::{Modifier, StatEffect};
     const ITEM: &str = "item/consumable/zq_adventurine_50";
     const BOOST: &str = "effects/zq/effect_adventurine_50";
@@ -1554,11 +1551,9 @@ fn the_adventurine_boost_raises_the_adventurine_gain() {
 }
 
 /// A mysticism potion drunk from the bag: one of the stack taken and its use's effect put on its
-/// player, cast by itself; an item not tagged a potion is none. Its recipe's completion, the
-/// crafting payout as in the install, does not make it a gearcraft item, which the bag would
-/// answer `OnBlocked` (the real client's "You cannot use this item at this time").
+/// player, cast by itself; an item not tagged a potion is none.
 #[test]
-fn a_mysticism_potion_drunk_from_the_bag_puts_its_effect_on() {
+fn mysticism_potion_applies_effect() {
     const POTION: &str = "item/consumable/mysticism/potion/zq_brew";
     const BREW: &str = "effects/mysticism/potion/zq_brew_apply";
     let potion = ItemDef {
@@ -1624,9 +1619,9 @@ fn a_mysticism_potion_drunk_from_the_bag_puts_its_effect_on() {
 
 /// A tier-3 bait used from the bag puts on the variant of its 0x5C list whose 0x1DE its player
 /// meets, with that variant's uses: the plain one, asking for no recipe tag, as the install's
-/// `bait_trophy_03_splitter` lists it (FACT).
+/// `bait_trophy_03_splitter` lists it.
 #[test]
-fn a_tier_three_bait_puts_on_the_variant_its_player_meets() {
+fn tier_3_bait_sets_variant() {
     use libretrv_content::tables::{BAIT_COMPONENT, Bait};
     const ITEM: &str = "item/consumable/fishingbait/zq_trophy_03";
     const SPLITTER: &str = "effects/fishingbait/zq_trophy_03_splitter";
@@ -1689,10 +1684,10 @@ fn a_tier_three_bait_puts_on_the_variant_its_player_meets() {
 }
 
 /// A trophy fish collected at a Loot Collector yields its `fish/fish` row's wall trophy of its
-/// size class beside its rules' yield, an average one none (FACT `FUN_1405ad700`,
+/// size class beside its rules' yield, an average one none (`FUN_1405ad700`,
 /// `FUN_1407db2d0`).
 #[test]
-fn a_trophy_fish_yields_its_wall_trophy() {
+fn trophy_fish_yields_trophy() {
     use libretrv_content::tables::{DeconstructBook, Fish, Material, YieldRule, upgrade_station};
     use libretrv_world::inventory::global_slot;
     use libretrv_world::{FishData, Registry};

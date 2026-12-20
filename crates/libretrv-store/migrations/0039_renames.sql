@@ -1,4 +1,4 @@
--- Schema version 39 (renames and overflow worlds).
+-- Schema version 39: renames and overflow worlds.
 --
 -- When each account last logged in, and whether its player chooses a new name at its next login (an admin's forced
 -- rename, a reclaimed name). Accounts that exist now count as seen at this migration, so no name is reclaimed for the

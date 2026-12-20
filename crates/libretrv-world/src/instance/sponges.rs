@@ -1,15 +1,4 @@
-//! A thrown sponge's pick-up (gardening design D16). Its impact holds a 0x1A0 ([`Sponge`]); at
-//! its first tick the entity asks the world to take each cell within f0 that holds one of its
-//! liquids. Where the thrower may edit and the cell is not protected ([`PROTECTED_CELL_BIT`]),
-//! the cell becomes air in one block change (which wakes the flow there) and the thrower gets one
-//! block of the liquid's item per cell into its build bag, with no cube: the palette's item of
-//! the liquid's kind at value 0 (`placeable/block/gameplay/water` for 19, FACT the install). Its
-//! shell stops on a liquid's top (0xAE f21), so it takes the top.
-//!
-//! WIKI: a sponge yields "only in an area the player is allowed to edit"; the protected bit, the
-//! radius and one block per cell are INFERRED (U18). On dry ground, or where the thrower may not
-//! edit, it is used up for nothing (the wiki's sponge returning from a restricted zone is not
-//! built: its 0x4E's use is UNKNOWN).
+//! A thrown sponge's pick-up.
 
 use libretrv_content::kiwi::Cell;
 use libretrv_content::tables::{MeleeShape, Sponge};

@@ -1,5 +1,5 @@
--- Schema version 46 (gaps2 rf1): a contest board's standing kept at a period's end, and a disbanded club's world text
--- ID freed.
+-- Schema version 46: a contest board's standing kept at a period's end, and a disbanded club's world
+-- text ID freed.
 
 -- The boards that rank what stands now (Club Power Rank, a board that never resets) pay a weekly contest from their
 -- standing as the first host to pay it found it after the week's end: each account that earned a tier, with its rank

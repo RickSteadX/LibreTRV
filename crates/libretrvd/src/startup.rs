@@ -1,35 +1,4 @@
 //! The binary's startup path and `trvd check-config`.
-//!
-//! 1. Fingerprint the install (`manifest.txt` version and the sha256 of `Trove_x64.exe`,
-//!    libretrv-content).
-//! 2. Load the protocol profiles and schema sets (libretrv-schema) and select the profile of the
-//!    manifest version; trvd refuses to start when that profile lists another exe digest. A
-//!    build without a profile (a client patch) gets the newest profile, with the version check
-//!    derived from its manifest version, and a warning that says how to add a profile
-//!    (protocol/README.md, "Migrating after a client patch").
-//! 3. Read the framing key and IV from the install at the profile's offsets, both digests
-//!    checked (libretrv_codec::load_framing_keys). If the bytes moved, find them in the install by
-//!    their digests (libretrv_codec::find_framing_keys). Only if that fails too, try the `*.yaml`
-//!    key files in `protocol.secrets_dir` and keep the first whose digests match the profile.
-//! 4. Read the block palette and the class table the worlds need, from the install unless
-//!    `world.content` names the placeholder ([`crate::world::tables`]).
-//! 5. Read the hub entry `world.entry_content` names ([`CapturedEntryContent`]) into trvd's model
-//!    of it with the players trvd builds ([`load_hub_entry`], [`HubEntry`]); the placeholder
-//!    content builds no player, so the binary does not start ([`Prepared::world_entry`]).
-//! 6. Read the prefabs of the mobs `!spawn` brings into being ([`load_mobs`], [`MobCatalog`]) and
-//!    the install's environment blueprints ([`load_decorations`]).
-//! 7. Read the store file `world.store` names, over data/store.yaml's rows ([`load_store`]).
-//! 8. Read the captured map columns `world.map_columns` names, if any ([`CapturedColumns`]):
-//!    streaming sends them past the entry's columns instead of the flat one, where they have one.
-//! 9. Read the geode hub's entry and columns `world.geode_hub` names, if any, its entry with the
-//!    hub entry's players ([`load_geode_hub`]); without it, name the quests whose givers or
-//!    targets stand only there (`crate::reach`).
-//! 10. Read the delve data and the dungeon archive's delve rooms (`world.dungeon_archive`), with
-//!     the shapes a capture cut (`world.delve_rooms`) adds, else carve trvd's own
-//!     ([`load_delves`]).
-//!
-//! Nothing here prints or logs key bytes, ticket data or account identifiers; the entry content,
-//! which comes from a private capture, is described by counts only.
 
 use std::cell::OnceCell;
 use std::collections::{BTreeMap, HashSet};
@@ -145,11 +114,6 @@ pub struct Prepared {
 
 impl Prepared {
     /// What players get when they enter a world: the hub entry with the players trvd builds.
-    ///
-    /// # Errors
-    ///
-    /// [`StartupError::Placeholder`] on the placeholder content, which builds no player: trvd
-    /// does not play on it.
     pub fn world_entry(&self) -> Result<Arc<HubEntry>, StartupError> {
         self.hub_entry.clone().ok_or(StartupError::Placeholder)
     }
@@ -305,10 +269,6 @@ pub enum StartupError {
 }
 
 /// Fingerprints the configured install.
-///
-/// # Errors
-///
-/// [`StartupError::Install`].
 pub fn fingerprint(config: &Config) -> Result<BuildFingerprint, StartupError> {
     BuildFingerprint::from_install(&config.install.path).map_err(|source| StartupError::Install {
         path: config.install.path.clone(),
@@ -358,11 +318,6 @@ fn load_profiles(config: &Config) -> Result<(Vec<Profile>, Option<Catalog>), Sta
 
 /// Selects the profile of the install's manifest version, which must list the install's exe
 /// digest, else the newest profile, and checks that its schema set loads and is this build's.
-///
-/// # Errors
-///
-/// [`StartupError::Protocol`], [`StartupError::NoProfile`], [`StartupError::ExeMismatch`] or
-/// [`StartupError::SchemaSet`].
 pub fn select_profile(
     config: &Config,
     fingerprint: &BuildFingerprint,
@@ -436,10 +391,6 @@ fn build_numbers(manifest_version: &str) -> Vec<u64> {
 
 /// Reads the framing key and IV: from the install at the profile's offsets, else from the
 /// first key file in `protocol.secrets_dir` whose digests match the profile.
-///
-/// # Errors
-///
-/// [`StartupError::Keys`] naming why each source failed.
 pub fn load_keys(
     config: &Config,
     profile: &Profile,
@@ -534,10 +485,6 @@ impl<'a> SharedInstall<'a> {
     }
 
     /// The install, opened on the first call, or why it could not be.
-    ///
-    /// # Errors
-    ///
-    /// The open's error, as text.
     pub fn get(&self) -> Result<&Install, &str> {
         let opened = self
             .opened
@@ -547,10 +494,6 @@ impl<'a> SharedInstall<'a> {
 }
 
 /// Step 4: the world content `world.content` names.
-///
-/// # Errors
-///
-/// [`StartupError::Content`].
 pub(crate) fn load_world_content(
     config: &Config,
     install: &SharedInstall<'_>,
@@ -567,10 +510,6 @@ pub(crate) fn load_world_content(
 }
 
 /// Step 5: the hub entry `world.entry_content` names, as the file holds it.
-///
-/// # Errors
-///
-/// [`StartupError::EntryContent`].
 pub(crate) fn load_entry_content(
     config: &Config,
 ) -> Result<Arc<CapturedEntryContent>, StartupError> {
@@ -590,14 +529,6 @@ fn base_stats_source(config: &Config) -> String {
 
 /// Step 5: the hub entry of the file `shared` as trvd serves it ([`HubEntry`]), with the
 /// players trvd builds from the install's class and skin files and the world `content`.
-///
-/// # Errors
-///
-/// [`StartupError::HubEntry`] for a `trv-world-entry/1` file; then
-/// [`StartupError::Placeholder`] on the placeholder content, before the install is read;
-/// [`StartupError::BaseStats`] when the file of `world.base_stats` cannot be used;
-/// [`StartupError::PlayerBuilder`] when the install lacks a class or skin file;
-/// [`StartupError::HubEntry`] when the file's own line is one trvd cannot build into.
 pub fn load_hub_entry(
     config: &Config,
     shared: &CapturedEntryContent,
@@ -658,11 +589,6 @@ const MAX_CORNERSTONE_FILE: u64 = 4 << 20;
 
 /// The build of the cornerstone file at `path` (`world.starter_cornerstone`), in `content`'s
 /// terms, as `trvctl cornerstone import` makes it.
-///
-/// # Errors
-///
-/// [`StartupError::StarterCornerstone`] when the file cannot be read, is larger than 4 MiB, is no
-/// cornerstone file or its build does not fit the install.
 fn starter_cornerstone(path: &Path, content: &WorldContent) -> Result<LotBuild, StartupError> {
     let failed =
         |why: String| StartupError::StarterCornerstone(format!("{}: {why}", path.display()));
@@ -700,10 +626,6 @@ pub fn load_mobs(config: &Config, content: &WorldContent) -> Option<Arc<MobCatal
 /// Step 6: the decorations the adventure worlds' ground grows, read from the install's
 /// environment blueprints, and the props of `world.props`; `None` on the placeholder content,
 /// which has none.
-///
-/// # Errors
-///
-/// [`StartupError::Decorations`] when the install cannot be opened or a blueprint does not read.
 pub fn load_decorations(
     config: &Config,
     install: &SharedInstall<'_>,
@@ -739,12 +661,6 @@ pub fn load_decorations(
 /// Step 6 too: the dungeon kits the adventure worlds place: those of the folder `world.dungeons`
 /// names, of the archive `world.dungeon_archive` names or trvd's own lairs, and of `world.lairs`;
 /// `None` on the placeholder content.
-///
-/// # Errors
-///
-/// [`StartupError::Dungeons`], [`StartupError::DungeonArchive`] or [`StartupError::Lairs`] when a
-/// folder is missing or cannot be listed; [`StartupError::Decorations`] when the install cannot
-/// be opened.
 pub fn load_dungeons(
     config: &Config,
     install: &SharedInstall<'_>,
@@ -821,8 +737,8 @@ pub fn load_dungeons(
 
 /// Step 6 too: the Sky Realm's arrival island, the blueprint
 /// [`libretrv_world::adventure::sky::ARRIVAL_BLUEPRINT`] of the archive `world.dungeon_archive`
-/// names, read in place as a one-piece kit; `None`, with a warning, without the archive or when
-/// the blueprint does not read: the Sky Realm then stands on a stand-in island with no station.
+/// names, read in place as a one-piece kit. `None`, with a warning, without the archive or when
+/// the blueprint does not read. The Sky Realm then stands on a stand-in island with no station.
 pub fn load_sky_arrival(config: &Config) -> Option<Arc<Kit>> {
     use libretrv_world::adventure::sky::ARRIVAL_BLUEPRINT;
     if config.world.content == ContentSource::Placeholder {
@@ -855,9 +771,9 @@ pub fn load_sky_arrival(config: &Config) -> Option<Arc<Kit>> {
 
 /// Step 6 too: the hub's plaza blueprint, [`libretrv_world::hub_plaza::HUB_PLAZA_BLUEPRINT`] of
 /// the archive `world.dungeon_archive` names, read in place as a one-piece kit rooted at its
-/// origin ([`load_poi`]); `None`, with a log line, for `world.hub_plaza: captured`, without the
-/// archive or generated ground (`world.map_beyond: captured`), and, with a warning, when the
-/// blueprint does not read: the hub's plaza is then the captured one.
+/// origin ([`load_poi`]). `None`, with a log line, for `world.hub_plaza: captured`, without the
+/// archive or generated ground (`world.map_beyond: captured`). The same, with a warning, when
+/// the blueprint does not read. The hub's plaza is then the captured one.
 pub fn load_hub_plaza(config: &Config, install: &SharedInstall<'_>) -> Option<HubPlaza> {
     use libretrv_world::hub_plaza::HUB_PLAZA_BLUEPRINT;
     if config.world.content == ContentSource::Placeholder {
@@ -922,8 +838,8 @@ pub fn load_hub_plaza(config: &Config, install: &SharedInstall<'_>) -> Option<Hu
 
 /// Step 6 too: the spawn pads data/kits.yaml's `spawn_shrines` names, read in place from the
 /// archive `world.dungeon_archive` names as one-piece kits
-/// ([`libretrv_world::adventure::shrines`]); `None` without the archive or when none reads, and
-/// then the adventure worlds' starting zones hold no shrine; a pad that does not read is warned of
+/// ([`libretrv_world::adventure::shrines`]). `None` without the archive or when none reads, and
+/// then the adventure worlds' starting zones hold no shrine. A pad that does not read is warned of
 /// and its zones hold none.
 pub fn load_spawn_shrines(config: &Config) -> Option<Arc<ShrinePads>> {
     if config.world.content == ContentSource::Placeholder {
@@ -953,10 +869,10 @@ pub fn load_spawn_shrines(config: &Config) -> Option<Arc<ShrinePads>> {
 }
 
 /// Step 6 too: the blueprint [`libretrv_world::adventure::sky::QUEST_MARKER_BLUEPRINT`] of the
-/// archive `world.dungeon_archive` names, read in place, which a Sky Realm lair's quest end stamps
-/// over it and a gem world Large's on its quest box (its file's `end_mark`); `None` without the
-/// archive (then neither world has those dungeons either), and, with a warning, when it does not
-/// read.
+/// archive `world.dungeon_archive` names, read in place. A Sky Realm lair's quest end stamps it
+/// over the lair, and a gem world Large's on its quest box (its file's `end_mark`). `None` without
+/// the archive (then neither world has those dungeons either), and, with a warning, when it does
+/// not read.
 pub fn load_sky_marker(config: &Config) -> Option<Arc<libretrv_content::blueprint::Blueprint>> {
     use libretrv_world::adventure::sky::QUEST_MARKER_BLUEPRINT;
     if config.world.content == ContentSource::Placeholder {
@@ -1156,10 +1072,6 @@ fn mob_names(mobs: &MobCatalog) -> String {
 
 /// Step 7: data/store.yaml's rows with those of the file `world.store` names over them, if it
 /// names one ([`StoreData::with_file`]).
-///
-/// # Errors
-///
-/// [`StartupError::Store`].
 pub fn load_store(config: &Config) -> Result<Option<Arc<StoreData>>, StartupError> {
     let Some(path) = &config.world.store else {
         return Ok(None);
@@ -1174,10 +1086,6 @@ pub fn load_store(config: &Config) -> Result<Option<Arc<StoreData>>, StartupErro
 }
 
 /// Step 8: the captured map columns `world.map_columns` names, if any.
-///
-/// # Errors
-///
-/// [`StartupError::MapColumns`].
 pub(crate) fn load_map_columns(
     config: &Config,
 ) -> Result<Option<Arc<CapturedColumns>>, StartupError> {
@@ -1196,10 +1104,6 @@ pub(crate) fn load_map_columns(
 /// The caves' kits: with `world.geode_caves` on, the dungeon archive's `geode/cave_<x>` kits
 /// and the install's airlock blueprints ([`libretrv_world::geode::ground::CaveKits::read`]);
 /// `None` with the switch off, or with a warning without an archive. Logged by counts only.
-///
-/// # Errors
-///
-/// [`StartupError::DungeonArchive`] for kits that do not read.
 pub fn load_cave_kits(
     config: &Config,
 ) -> Result<Option<Arc<libretrv_world::geode::ground::CaveKits>>, StartupError> {
@@ -1214,7 +1118,7 @@ pub fn load_cave_kits(
     };
     let blueprints = crate::world::stamp::Blueprints::from_install(&config.install.path);
     let airlock = |name: &str| blueprints.load(name).ok();
-    // The block materials of the prefabs the caves' data names (G3: their component 0x64).
+    // The block materials of the prefabs the caves' data names (their component 0x64).
     let install = Install::open(&config.install.path).ok();
     let prefab = |path: &str| {
         let bytes = install
@@ -1236,15 +1140,11 @@ pub fn load_cave_kits(
 }
 
 /// Step 10: the delve data (data/delves/, [`libretrv_world::delves::DelveData`]) read, and the
-/// delves' rooms: the dungeon archive's (`world.dungeon_archive`, its `geode/delve` folder, a set
-/// per biome; [`libretrv_world::delves::ground::archive::read`]), with the shapes it lacks from
-/// the capture cut `world.delve_rooms` names (D1t's form); the cut alone without the archive;
-/// `None` and a warning without either, the delves then on trvd's own box rooms
-/// (data/delves/fallback_rooms.yaml). Logged by counts only.
-///
-/// # Errors
-///
-/// [`StartupError::Delves`] for data, an archive folder or a cut that does not read.
+/// delves' rooms. The rooms are the dungeon archive's (`world.dungeon_archive`, its `geode/delve`
+/// folder, a set per biome; [`libretrv_world::delves::ground::archive::read`]). The shapes it
+/// lacks come from the capture cut `world.delve_rooms` names (D1t's form). Without the archive,
+/// the cut alone. `None` and a warning without either, the delves then on trvd's own box rooms
+/// (data/delves/fallback_rooms.yaml).
 pub fn load_delves(
     config: &Config,
 ) -> Result<Option<Arc<libretrv_world::delves::ground::templates::Rooms>>, StartupError> {
@@ -1320,14 +1220,10 @@ pub fn load_delves(
     Ok(Some(Arc::new(read.rooms)))
 }
 
-/// Step 9: the geode hub `world.geode_hub` names, if any: its entry file, with its column manifest
-/// filled from its map-column file as the hub's is, and the hub entry's players built into it
-/// ([`HubEntry::sibling`]); `None` without the key, or without `hub` (the placeholder content).
-/// Logged by counts only.
-///
-/// # Errors
-///
-/// [`StartupError::GeodeHub`] for a file that cannot be read or an entry trvd cannot build into.
+/// Step 9: the geode hub `world.geode_hub` names, if any. It is its entry file, with its column
+/// manifest filled from its map-column file as the hub's is. The hub entry's players are built
+/// into it ([`HubEntry::sibling`]). `None` without the key, or without `hub` (the placeholder
+/// content).
 pub fn load_geode_hub(
     config: &Config,
     hub: Option<&HubEntry>,
@@ -1439,14 +1335,9 @@ fn content_mode_warnings(key: &str, path: &Path, holds: &str) -> Vec<String> {
     warnings
 }
 
-/// Raises the soft limit of open files to the hard one: every connection and world port holds a
-/// descriptor, about 3 a player and 23 for the rest, and a soft limit of 1024, systemd's
-/// default, would stop new players near 330. Gives the soft limit after the raise, `None` when
-/// unlimited.
-///
-/// # Errors
-///
-/// The `setrlimit` error, the limit left as it was.
+/// Raises the soft limit of open files to the hard one. Every connection and world port holds a
+/// descriptor, about 3 a player and 23 for the rest. A soft limit of 1024, systemd's default,
+/// would stop new players near 330.
 pub fn raise_open_files() -> std::io::Result<Option<u64>> {
     use rustix::process::{Resource, Rlimit, getrlimit, setrlimit};
     let limit = getrlimit(Resource::Nofile);
@@ -1462,10 +1353,6 @@ pub fn raise_open_files() -> std::io::Result<Option<u64>> {
 
 /// Steps 1 to 8 of the module docs. On the placeholder content the players are left unbuilt
 /// ([`Prepared::hub_entry`]), for a dry run.
-///
-/// # Errors
-///
-/// [`StartupError`] for the first step that fails.
 pub fn prepare(config: &Config) -> Result<Prepared, StartupError> {
     let fingerprint = fingerprint(config)?;
     info!(
@@ -1555,7 +1442,7 @@ pub fn prepare(config: &Config) -> Result<Prepared, StartupError> {
         );
         for (mob, refusal) in mobs.refused() {
             warn!(mob = mob.name.as_str(), %refusal, "a mob !spawn cannot bring into being");
-            // The world spawns every mob of a kind (`libretrv_world::MobKind::all`), seen or not.
+            // The world spawns every mob of a kind (`libretrv_world::MobKind::all`).
             let kind = content.data.find(&mob.name);
             if kind.is_some_and(|id| content.mob_kinds.contains_key(&id)) {
                 warn!(
@@ -1630,9 +1517,8 @@ pub fn prepare(config: &Config) -> Result<Prepared, StartupError> {
     })
 }
 
-/// What `check-config` warns of about the plaza cut of the hub's model (docs/worldgen.md
-/// section 1): a spawn whose column is not protected, and origins next to the plaza the capture
-/// lacks.
+/// What `check-config` warns of about the plaza cut of the hub's model: a spawn whose column is
+/// not protected, and origins next to the plaza the capture lacks.
 fn plaza_warnings(summary: &ColumnsSummary) -> Vec<String> {
     let Some(plaza) = &summary.plaza else {
         return Vec::new();
@@ -1689,7 +1575,6 @@ fn check_store_path(path: &Path) -> Result<String, String> {
 /// `trvd check-config`: validates the configuration, the install fingerprint, the profile
 /// match, the key digests, the content startup reads (the adventure worlds' folders included)
 /// and the store path, and prints a summary without secrets to `out`.
-/// Returns whether everything checked out.
 pub fn check_config(path: &Path, out: &mut dyn Write) -> bool {
     let mut report = String::new();
     let mut problems = 0usize;
@@ -2258,7 +2143,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_soft_open_file_limit_is_raised_to_the_hard_one() {
+    fn raises_soft_file_limit() {
         use rustix::process::{Resource, Rlimit, getrlimit, setrlimit};
         let limit = getrlimit(Resource::Nofile);
         // One under the hard limit, so that there is something to raise (and nothing the other
@@ -2295,7 +2180,7 @@ mod tests {
     }
 
     #[test]
-    fn entry_content_mode_warnings_name_open_files_and_directories() {
+    fn entry_mode_warnings_name_paths() {
         let dir = tempfile::tempdir().unwrap();
         std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
         let file = dir.path().join("entry.jsonl");

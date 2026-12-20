@@ -1,37 +1,4 @@
-//! The map-data connection, the client's third connection of a world login
-//! (docs/research/s2b-s7a-login-anatomy.md sections 4 and 5).
-//!
-//! It opens with `WORLD_POST_LOGIN_ACK {account, nonce, login-finished token}` and no handshake,
-//! parsed within the strict pre-authentication limits ([`crate::protocol::PRE_AUTH_LIMITS`]).
-//! trvd checks the three values against the session (the token and nonce of the world login,
-//! single use, compared in constant time) and answers `WORLD_POST_LOGIN_ACK_ACK {0: 1}` at once.
-//! The hub entry's map data ([`super::content::HubEntry::map_data_messages`]) follows
-//! [`crate::protocol::MAP_DATA_AFTER_WORLD_DATA`] after the world connection has sent
-//! `WORLD_DATA` ([`crate::sessions::WorldGrant::world_data_sent`]), as the official server did:
-//! ack-ack at once, `WORLD_DATA` 0.1 to 0.2 s later, the first map batch 1.2 to 1.4 s after that
-//! (OBSERVED, docs/research/s2b-s7a-login-anatomy.md section 4.1).
-//!
-//! For a hub with columns of its own the world host encodes the entry's columns in the variant
-//! its protection switch puts in force ([`super::host::WorldHost::entry_map_data`]); the
-//! connection waits for it however busy the world's thread is, so that the entry's columns go
-//! out once, from the model, and never as captured first and again at the join (the client allows
-//! its world login 120 s, FACT: FUN_14043bda0).
-//!
-//! After the entry's map data, every frame goes out compressed (flag 1, one zlib stream) unless
-//! `world.map_deflate` is off: the official server sent its map-data frames flag 1, all but its
-//! `WORLD_MAP_DATA` (OBSERVED, s2b-s7a-login-anatomy.md section 8); the client inflates by the
-//! flag, whatever the frame holds, as it takes trvd's flag-1 `WORLD_PLAYER_FULL_DATA` on the world
-//! connection, which the official server sent flag 0. Whatever the world host has queued goes out
-//! in one write and shares a frame, so that a batch of streamed columns is one frame, as the
-//! official server sent them.
-//!
-//! The connection lives as long as the player's world connection
-//! ([`crate::protocol::MAP_DATA_LIFETIME`], OBSERVED). No keepalive, as the official server sends
-//! none; it pings with [`crate::protocol::mapdata_ping`] (first after
-//! `timeouts.mapdata_first_ping`, then every `timeouts.mapdata_ping`) and the client echoes each
-//! ping (OBSERVED, docs/research/s1-capture-results.md section 4.2). The client only echoes, with
-//! no watchdog (FACT), so a longer period saves bytes; trvd reads the echoes for the map round trip
-//! of `trvctl` and the telemetry only.
+//! The map-data connection, the client's third connection of a world login.
 
 use std::collections::VecDeque;
 use std::sync::Arc;
@@ -100,7 +67,7 @@ pub(super) async fn serve(
         log_end(&error);
         return;
     }
-    // The map data follows the world connection's WORLD_DATA (module docs). The client sends
+    // The map data follows the world connection's WORLD_DATA. The client sends
     // nothing here meanwhile.
     let world_data = async {
         grant.world_data_sent.cancelled().await;
@@ -121,8 +88,7 @@ pub(super) async fn serve(
     let entry = instance.entry(&grant.session, grant.entity);
     let mut map_data = instance.current_entry().map_data_messages(&entry);
     // The hub's columns go out in the variant its protection switch puts in force, which the
-    // world host knows and records for the player's join; an adventure world's are its model's
-    // (module docs).
+    // world host knows and records for the player's join; an adventure world's are its model's.
     if instance.columns {
         let entity = EntityId(grant.entity);
         let made = entry_map_data(&instance.host, instance.world.id, entity, map_data);
@@ -147,7 +113,7 @@ pub(super) async fn serve(
         };
     }
     // A stub the world's model did not fill (the world has no map columns, or the column does not
-    // encode) is no column the client could take: it goes, and the client, whose manifest lists
+    // encode) is no column the client could take. It goes, and the client, whose manifest lists
     // it, waits for it at "Entering World".
     let unfilled = columns::drop_stubs(&mut map_data);
     if unfilled > 0 {
@@ -247,7 +213,7 @@ async fn next_frame(inbox: &mut Option<OutboxReader>) -> Option<Vec<RawMessage>>
 }
 
 /// `messages`, the hub entry's map data, as the world host makes it of the entry's columns of
-/// `world` for `entity`'s player, waited for however long the world's thread takes (module docs).
+/// `world` for `entity`'s player, waited for however long the world's thread takes.
 pub(super) async fn entry_map_data(
     host: &WorldHandle,
     world: WorldId,
@@ -258,18 +224,18 @@ pub(super) async fn entry_map_data(
         .await
 }
 
-/// Most frames of the map-data outbox one write takes (ours): a full stream batch and the block
+/// Most frames of the map-data outbox one write takes: a full stream batch and the block
 /// changes beside it, without holding the pings up behind a long queue.
 const FRAMES_PER_WRITE: usize = 64;
 
-/// Most message bytes the frames of one write share a wire frame up to (ours, well under the
-/// official 459 KB frame of 64 columns, OBSERVED, s2b-s7a-login-anatomy.md section 4.1).
+/// Most message bytes the frames of one write share a wire frame up to (well under the
+/// official 459 KB frame of 64 columns, seen).
 const SHARED_FRAME_BYTES: usize = 256 * 1024;
 
-/// `first` and the frames queued behind it in `inbox`, at most [`FRAMES_PER_WRITE`], for one write
-/// (module docs), joined into as few wire frames as [`SHARED_FRAME_BYTES`] allows, in order: a
-/// batch of streamed columns goes as one frame, as the official server sent 12 to 25 columns a
-/// frame (OBSERVED, docs/flows.md section 3, step 5).
+/// `first` and the frames queued behind it in `inbox`, at most [`FRAMES_PER_WRITE`], for one write.
+/// They are joined into as few wire frames as [`SHARED_FRAME_BYTES`] allows, in order. A batch of
+/// streamed columns goes as one frame, as the official server sent 12 to 25 columns a frame (step
+/// 5).
 fn ready_frames(first: Vec<RawMessage>, inbox: Option<&mut OutboxReader>) -> Vec<Vec<RawMessage>> {
     let bytes = |frame: &[RawMessage]| frame.iter().map(RawMessage::encoded_len).sum::<usize>();
     let mut size = bytes(&first);
@@ -350,7 +316,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn pings_carry_the_round_trip_of_the_last_echo() {
+    fn ping_carries_last_round_trip() {
         let mut pings = Pings::default();
         let first = wire::MapdataPing::from_raw(&pings.next()).unwrap();
         assert_eq!(first.seconds, None, "the first ping is empty");
@@ -367,7 +333,7 @@ mod tests {
     }
 
     #[test]
-    fn a_round_trip_longer_than_the_ping_period_is_timed_against_its_own_ping() {
+    fn slow_echo_matches_own_ping() {
         // A 1.0 s round trip with pings every 0.527 s: two pings are out when the first echo
         // comes back, and each echo answers the oldest.
         let start = Instant::now();

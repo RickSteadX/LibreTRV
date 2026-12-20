@@ -1,15 +1,5 @@
 //! Imported and locally played profile data: characters (one per class), inventory, collections,
-//! account-level profile metadata, and pre-import snapshots. The held items of [`crate::items`]
-//! belong to the profile too (its loads, snapshots, hashes and reset), as do the wallet and
-//! entitlements of [`crate::shop`], the claims of [`crate::claims`] and the counters and scores of
-//! [`crate::metrics`] to its snapshots, hashes and reset.
-//!
-//! Every live profile row carries `modified_locally`. Gameplay writes go through the
-//! `upsert_*_local` functions, which set it; rows written by an import have it cleared. The
-//! admin re-import merge policy ([`crate::import`]) reads it to decide which rows local play owns.
-//!
-//! Rows hold decoded game state only. The free-form JSON fields must never carry anything from the
-//! login (ticket, signature, token, email or Glyph account id); they end up in snapshots too.
+//! account-level profile metadata, and pre-import snapshots.
 
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
@@ -30,10 +20,10 @@ use crate::metrics;
 use crate::shop;
 use crate::ts::{self, Ts};
 
-/// Version of the canonical profile JSON used for snapshots and profile hashes: 2 since it holds
-/// the held items, 3 since its cornerstone names its slot, 4 since it holds the wallet and the
-/// account's entitlements, 5 since it holds its claims, 6 since it holds its counters and scores, 7
-/// since it holds its market listings.
+/// Version of the canonical profile JSON used for snapshots and profile hashes. It is 2 since it
+/// holds the held items, 3 since its cornerstone names its slot, and 4 since it holds the wallet
+/// and the account's entitlements. It is 5 since it holds its claims, 6 since it holds its counters
+/// and scores, and 7 since it holds its market listings.
 pub(crate) const CANONICAL_FORMAT: u32 = 7;
 
 /// Progress of one class.
@@ -742,8 +732,7 @@ impl Profiles<'_> {
 
     /// Does what the marker `name` asks, in one transaction with its removal: holds each
     /// collection row of `work` (a row held already is kept), sets each of its extras and
-    /// appends its audit rows. Returns whether the marker was there; nothing is written when it
-    /// was not.
+    /// appends its audit rows.
     pub fn take_marker(&mut self, name: &str, work: &MarkerWork<'_>) -> Result<bool> {
         let tx = self.store.conn.transaction()?;
         if tx.execute("DELETE FROM lb_state WHERE name = ?1", [name])? == 0 {
@@ -812,15 +801,10 @@ impl Profiles<'_> {
     }
 
     /// Gameplay grants of `granted` (each a collection kind and key, as
-    /// [`Profiles::grant_collection_local`] writes one) with a gameplay write of `account`'s
-    /// slots ([`crate::Items::write`]: `filled` and `emptied`) in the same transaction, all or
-    /// none: what a used item unlocks, stored with the item's take. Returns, for each of
-    /// `granted`, whether the account did not have it before.
-    ///
-    /// # Errors
-    ///
-    /// As [`Profiles::grant_collection_local`] and [`crate::Items::write`]; nothing is written
-    /// then.
+    /// [`Profiles::grant_collection_local`] writes one). They come with a gameplay write of
+    /// `account`'s slots ([`crate::Items::write`]: `filled` and `emptied`) in the same
+    /// transaction, all or none. This is what a used item unlocks, stored with the item's
+    /// take.
     pub fn grant_collections_with_items(
         &mut self,
         account: AccountId,
@@ -836,14 +820,9 @@ impl Profiles<'_> {
     }
 
     /// Gameplay grants of `granted` (each a collection kind and key, as
-    /// [`Profiles::grant_collection_local`] writes one) with `actor`'s audit row of `action` and
-    /// `note` on `account`, in one transaction, all or none: what trvd settles at its start (a
-    /// store costume's pieces). Returns how many of `granted` the account did not have before.
-    ///
-    /// # Errors
-    ///
-    /// As [`Profiles::grant_collection_local`], and [`StoreError::InvalidInput`] for an empty
-    /// action; nothing is written then.
+    /// [`Profiles::grant_collection_local`] writes one). They come with `actor`'s audit row of
+    /// `action` and `note` on `account`, in one transaction, all or none. This is what trvd
+    /// settles at its start (a store costume's pieces).
     pub fn grant_collections_audited(
         &mut self,
         actor: Actor,
@@ -883,15 +862,12 @@ impl Profiles<'_> {
         Ok(removed > 0)
     }
 
-    /// Wipes the account's profile in one transaction: snapshots it into `profile_snapshots`
-    /// (reason `before account.reset_profile`), deletes its characters, inventory, collections
-    /// (owned classes included), profile metadata, held items, wallet (each balance closed by a
-    /// ledger row), entitlements, claims, counters, scores and market listings, and writes an
-    /// `account.reset_profile` audit row with the hashes before and after. Cornerstones, the
-    /// import state, the ledger and the trade and market logs are kept.
-    ///
-    /// The store cannot tell whether the account is playing; trvd refuses the reset while it
-    /// has a live session, so that no in-memory state is written back over it.
+    /// Wipes the account's profile in one transaction. It snapshots it into `profile_snapshots`
+    /// (reason `before account.reset_profile`). It deletes its characters, inventory,
+    /// collections (owned classes included), profile metadata and held items. It deletes its
+    /// wallet (each balance closed by a ledger row), entitlements, claims, counters, scores and
+    /// market listings. It writes an `account.reset_profile` audit row with the hashes before
+    /// and after.
     pub fn reset(&mut self, actor: Actor, account: AccountId) -> Result<ResetReport> {
         let tx = self.store.conn.transaction()?;
         accounts::ensure_exists(&tx, account)?;
@@ -966,10 +942,6 @@ impl Profiles<'_> {
     /// [`Profiles::set_extras`] with a gameplay write of `account`'s slots
     /// ([`crate::Items::write`]: `filled` and `emptied`) in the same transaction, all or none: a
     /// change its items pay for, stored with them.
-    ///
-    /// # Errors
-    ///
-    /// As [`Profiles::set_extras`] and [`crate::Items::write`].
     pub fn set_extras_with_items(
         &mut self,
         account: AccountId,

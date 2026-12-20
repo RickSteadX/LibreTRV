@@ -1,15 +1,5 @@
 //! Player trades: the held item state every move between owners writes, and the log of finished
 //! trades.
-//!
-//! A trade or a Marketplace action moves items between owners, and the world has noted moves of
-//! its own that the flush has not written yet. So every such call takes a [`Held`]: the slots of
-//! any number of accounts ([`HeldRows`], as [`crate::Items::write`] takes them) and of chests'
-//! storage ([`HeldChest`]: a placed object's, as [`crate::ChestItems::write`] takes it, or a
-//! club's, as [`crate::ClubChestItems::write`] does), written in the call's one transaction with
-//! its log rows, all or none. A crash before the commit leaves every
-//! item where the store last had it; after it, where the trade put it. [`Trades::commit`] writes a
-//! finished trade: its held state, one `trade_log` row naming the two accounts and what each gave
-//! ([`MovedStack`]), and one audit row. `trade_log` is append-only and outlives a profile reset.
 
 use rusqlite::{Connection, params};
 use serde::{Deserialize, Serialize};
@@ -31,7 +21,6 @@ pub const TRADE_ACTION: &str = "trade.done";
 /// Some of an account's slots, as [`crate::Items::write`] takes them.
 #[derive(Clone, Copy, Debug)]
 pub struct HeldRows<'a> {
-    /// The account.
     pub account: AccountId,
     /// What the filled slots hold now.
     pub filled: &'a [ItemRow],
@@ -46,7 +35,6 @@ pub enum ChestStorage {
     Placed(ObjectId),
     /// A club's Club Chest, or its officer chest with `officer` ([`crate::ClubChestItems`]).
     Club {
-        /// The club.
         club: ClubId,
         /// Whether it is the officer chest.
         officer: bool,
@@ -57,7 +45,6 @@ pub enum ChestStorage {
 /// take them.
 #[derive(Clone, Copy, Debug)]
 pub struct HeldChest<'a> {
-    /// Whose storage.
     pub storage: ChestStorage,
     /// What the filled slots hold now.
     pub filled: &'a [ChestRow],
@@ -146,16 +133,10 @@ pub struct Trades<'s> {
 }
 
 impl Trades<'_> {
-    /// A finished trade between `between[0]` (the initiator) and `between[1]`, in one
-    /// transaction: `held` (both traders' rows among it), the `trade_log` row of what each gave,
-    /// and an audit row ([`TRADE_ACTION`], target the initiator, a note naming the partner and the
-    /// stack counts only). Returns the `trade_log` row's id.
-    ///
-    /// # Errors
-    ///
-    /// [`StoreError::AccountNotFound`], [`StoreError::ObjectNotFound`],
-    /// [`StoreError::InvalidInput`] for one account on both sides or a row out of range; nothing
-    /// is written then.
+    /// A finished trade between `between[0]` (the initiator) and `between[1]`, in one transaction.
+    /// It writes `held` (both traders' rows among it) and the `trade_log` row of what each gave.
+    /// It adds an audit row ([`TRADE_ACTION`], target the initiator, a note naming the partner and
+    /// the stack counts only).
     pub fn commit(
         &mut self,
         held: &Held<'_>,

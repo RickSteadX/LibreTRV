@@ -1,14 +1,5 @@
-//! What a Delve Gateway (a private depth stepper, plan §D7) needs of the world: trvd's hub host
+//! What a Delve Gateway (a private depth stepper) needs of the world: trvd's hub host
 //! keeps its state and its timing (`world::host::delves::gateway`), the world only its object.
-//!
-//! - A gateway stands as a fixture of its owner's Cornerstone lot that is never saved
-//!   ([`Registry::live_fixture`]): the lot's next load leaves it out (OBSERVED, gap-1-9 §3.2, the
-//!   used gateway's cell set to air at the next lot load). Taken away by its owner before its rush
-//!   it gives its item back, as any fixture; after, nothing.
-//! - At its rush its cell gets the used bit (`objects::ANCHOR_USED`) ([`Registry::mark_used`]): data 0x28000000.
-//! - Its members wear `abilities/delve/player_queued` while queued ([`Registry::put_system_effect`],
-//!   [`Registry::end_system_effect`]); its placement puts tuning.yaml's place effects on the placer
-//!   (`stopenergyregen`, [`Registry::placed_object_effects`]), as a placed block does.
 
 use std::time::Instant;
 
@@ -43,7 +34,7 @@ impl Registry {
 
     /// Puts the effect prefab `path` on `session`'s player at `now`, through the server's own
     /// effects ([`Via::System`]), cast by itself: its id when it is held, and what the players are
-    /// told. Nothing for a player not here, or an effect the content does not hold.
+    /// sent. Nothing for a player not here, or an effect the content does not hold.
     pub fn put_system_effect(
         &mut self,
         session: SessionId,
@@ -66,7 +57,7 @@ impl Registry {
         (id, events)
     }
 
-    /// Ends the effect `id` on `session`'s player, told.
+    /// Ends the effect `id` on `session`'s player, and sends the change.
     pub fn end_system_effect(&mut self, session: SessionId, id: EntityId) -> Vec<Outgoing> {
         (self.located_mut(session))
             .map(|instance| instance.sim.end_effects(vec![id], true))
@@ -74,7 +65,7 @@ impl Registry {
     }
 
     /// What placing an object puts on `session`'s player at `now`: tuning.yaml's
-    /// `player.place_effects`, as a placed block does (OBSERVED `stopenergyregen` in each gateway's
+    /// `player.place_effects`, as a placed block does (`stopenergyregen` in each gateway's
     /// placement frame).
     pub fn placed_object_effects(&mut self, session: SessionId, now: Instant) -> Vec<Outgoing> {
         (self.located_mut(session))

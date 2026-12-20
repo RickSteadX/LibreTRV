@@ -1,16 +1,6 @@
 //! The hub's critters (data/mobs.yaml `hub_critters`): the ladybugs and shrikes that wander the
-//! official hub and never take a target (FACT: `npc/beetle_ladybug_noaggro` and
-//! `npc/bat_shrike_noaggro`, meleeBasic with a search, 0x56 f6, of 0). OBSERVED cl and tf, the
-//! winter hub of 2026-12-05: the same 7 ladybugs and 5 shrikes in both, 80 to 150 blocks from the
-//! spawn. They live in the hub of the data's season: the one whose generated ground follows that
-//! row of data/hub_ground.yaml ([`Instance::hub_ground`]); a hub of another terrain has none.
-//!
-//! Each home bears its critter at zone level 0 as an open ground's resident wakes and sleeps
-//! (data/tuning.yaml `spawner`, [`crate::spawner`]): born when a living player comes within
-//! `wake_radius` of its home, removed (not killed) once none has been within `sleep_radius` on the
-//! ground plane for `sleep_after`. A killed one's home bears none for the data's `respawn_ms`
-//! (ours). A home stands on the hub's blocks, on the first floor within [`SETTLE`] blocks of its
-//! height; one with no floor there bears none.
+//! official hub and never take a target (`npc/beetle_ladybug_noaggro` and
+//! `npc/bat_shrike_noaggro`, meleeBasic with a search, 0x56 f6, of 0).
 
 use std::sync::Arc;
 use std::time::Instant;
@@ -22,7 +12,7 @@ use crate::geom::BlockPos;
 use crate::instance::Instance;
 use crate::mobs::MobRole;
 
-/// How far above or below its height a home looks for its floor, in blocks (ours).
+/// How far above or below its height a home looks for its floor, in blocks.
 const SETTLE: i32 = 3;
 
 /// One home's state.
@@ -125,7 +115,7 @@ mod tests {
     /// The data's homes are the twelve seen, each a roster mob that never takes a target, in the
     /// winter hub, a row of data/hub_ground.yaml.
     #[test]
-    fn the_hubs_critters_are_the_twelve_seen() {
+    fn hub_has_twelve_critters() {
         let data = Data::builtin();
         let season = &data.hub_critters().season;
         assert!(crate::hub_ground::HubGround::rows().contains_key(season));

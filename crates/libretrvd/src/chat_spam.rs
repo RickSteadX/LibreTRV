@@ -1,8 +1,5 @@
-//! Chat anti-spam (data/chat_spam.yaml; docs/flows.md "Chat anti-spam"), the plan's decision 9:
-//! the repeat filter of channel lines ([`Recent`], `crate::chat::spread`), the invite gap `crate::friends` paces `/joinme` by, and the
-//! channel cap the AS answers a join past with `$ChatError_TooManyChannels`. The pace and length
-//! of every line are `crate::chat::refusal`'s, the phones' cooldown data/broadcasts.yaml's.
-//! Mastery gates are off: trvd serves no custom channel.
+//! Chat anti-spam (data/chat_spam.yaml "Chat anti-spam"): the repeat filter of channel lines ([`Recent`], `crate::chat::spread`), the
+//! invite gap `crate::friends` paces `/joinme`, and the channel cap the AS answers a join past with `$ChatError_TooManyChannels`.
 
 use std::collections::VecDeque;
 use std::hash::{DefaultHasher, Hash, Hasher};

@@ -1,15 +1,5 @@
 //! The fae family's shape: the Fae Forest (biome/faewilds01 Bewitching Wood, faewilds02
-//! Spellbound Thicket, faewilds03 Uncanny Valley; design wg2 section 5, survey-fae section 4).
-//! Shape `fae`: one smooth surface for all three paths, y 76 to 116 with a broad flat shelf at
-//! exactly 96 and low spiral curls on it ([`Surface`], the file's `shared:` block, the family's
-//! seed), so fae zones meet with no seam; grass over the soil tree's dirt over fae stone, plain
-//! stone in a wedge along hex borders; and under it each path's own void layer ([`voids`]):
-//! fae03's caverns at y 50 under a water film, fae01's hall and the scoops cut into its surface,
-//! fae02's hall and the gorges cut down to water at y 76, a film of which lies on the hall's
-//! floor near them.
-//!
-//! A void is kept in the column's `extra` (its lowest and highest cell), so compose need not
-//! work it out again; a cut is the column's height, and a gorge's water its liquid.
+//! Spellbound Thicket, faewilds03 Uncanny Valley).
 
 mod stamps;
 #[cfg(test)]
@@ -35,7 +25,7 @@ use voids::{Caverns, CavernsRow, Cuts, CutsRow, Hall, HallRow, Void};
 /// Its version in the profile id: a change of this module's code bumps it.
 pub(crate) const VERSION: u32 = 1;
 
-/// The salts of the surface's and its curls' offsets (ours).
+/// The salts of the surface's and its curls' offsets.
 const SURFACE: u64 = 0xFAE0_0000_0000_0001;
 const CURLS: u64 = 0xFAE0_0000_0000_0002;
 
@@ -43,15 +33,15 @@ const CURLS: u64 = 0xFAE0_0000_0000_0002;
 /// plateau, its ramp and 16 more (the arrival stands over solid ground).
 const SPAWN_CLEAR: f64 = PLATEAU_RADIUS + PLATEAU_RAMP + 16.0;
 
-/// A column's `extra`: bit 16 says it holds a void, its lowest cell in bits 0 to 7 and its
-/// highest in bits 8 to 15; bit 17 that water fills the void to the path's level; bit 18 that the
-/// void's floor is dirt; bit 19 that the column's top is a gorge's dirt bed.
+/// A column's `extra`. Bit 16 says it holds a void, its lowest cell in bits 0 to 7 and its
+/// highest in bits 8 to 15. Bit 17 says water fills the void to the path's level. Bit 18 says the
+/// void's floor is dirt. Bit 19 says the column's top is a gorge's dirt bed.
 const VOID: u32 = 1 << 16;
 const WET: u32 = 1 << 17;
 const DIRT_FLOOR: u32 = 1 << 18;
 const GORGE: u32 = 1 << 19;
 
-/// The dirt of fae02's gorge beds and some of its hall's floor (OBSERVED: kind 1, value 1, not the
+/// The dirt of fae02's gorge beds and some of its hall's floor (kind 1, value 1, not the
 /// fae dirt's 3).
 const BED: Cell = solid(1, 1);
 
@@ -62,10 +52,9 @@ struct Shared {
     surface: SurfaceRow,
 }
 
-/// The surface (survey 2.1, 4.A): `floor(low + (high − low) · R(t))`, `t` one simplex octave at
-/// `scale` mapped to 0..1 and `R` the exe's `smoothtwostep2x`, whose flat middle is the shelf;
-/// on the shelf (`t` within `shelf` of 0.5) the curls' stamp field lifts it a block past each of
-/// `steps`.
+/// The surface: `floor(low + (high - low) * R(t))`. `t` is one simplex octave at `scale` mapped
+/// to 0..1, and `R` the exe's `smoothtwostep2x`, whose flat middle is the shelf. On the shelf
+/// (`t` within `shelf` of 0.5) the curls' stamp field lifts it a block past each of `steps`.
 #[derive(Debug, Clone, Copy, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct SurfaceRow {
@@ -113,9 +102,10 @@ impl Surface {
     }
 }
 
-/// The water of a path: its top; near cuts whose field passes `fringe`, a film of it over a hall
-/// floor raised or lowered to `floor` (fae02, OBSERVED: under a roof on 5.8 % of the columns, 85
-/// % of the hall within 2 blocks of open water and 6 % past 20, its floor at 75).
+/// The water of a path: its top. Near cuts whose field passes `fringe`, a film of it lies over
+/// a hall floor raised or lowered to `floor`. Captured in fae02, it lies under a roof on 5.8 %
+/// of the columns. 85 % of the hall is within 2 blocks of open water and 6 % past 20, its floor
+/// at 75.
 #[derive(Debug, Clone, Copy, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Water {
@@ -240,7 +230,7 @@ impl Fae {
         Ok(Self {
             row: build.row,
             // The family's seed: every fae zone of a world shares one surface, so two of them
-            // meet with no seam (survey A.4: 99.5 % of steps across fae borders 0 or 1).
+            // meet with no seam (99.5 % of steps across fae borders 0 or 1).
             surface: Surface::new(shared.surface, build.seeds.family),
             under,
             fade: params.fade,
@@ -280,11 +270,10 @@ impl Shape for Fae {
         self.surface.at(x, z) - 0.5
     }
 
-    /// The path's cut and void under the blended surface (design wg2 3.11): a cut lowers the
-    /// height, faded toward other zones and the plateau, and where it cuts through the void's roof
-    /// the ground under it stays, so the void opens into its side (OBSERVED: fae01's scoops bottom
-    /// out at 81-90, beside the hall); a void under a roof goes into `extra`. No void near the
-    /// spawn, so the arrivals stand over solid ground.
+    /// The path's cut and void under the blended surface. A cut lowers the height, faded toward
+    /// other zones and the plateau. Where it cuts through the void's roof the ground under it
+    /// stays, so the void opens into its side. fae01's scoops bottom out at 81-90, beside the
+    /// hall. A void under a roof goes into `extra`.
     fn settle(&self, at: &SettleAt<'_>) -> Settled {
         let plain = Settled::plain(at.blended);
         let top = plain.height;
@@ -414,7 +403,7 @@ impl Shape for Fae {
         VERSION
     }
 
-    /// No sea of its own (OBSERVED: its only natural water is fae02's and fae03's).
+    /// No sea of its own (its only natural water is fae02's and fae03's).
     fn floods(&self) -> bool {
         false
     }

@@ -35,7 +35,7 @@ fn teleport_of(sent: &[RawMessage]) -> Option<[f32; 3]> {
 /// guide; a kiosk trvd has no answer for is cancelled. The geode hub's linked portals lead each
 /// to the next of its colour, the last to the first; one alone of its colour leads nowhere.
 #[test]
-fn a_guide_kiosk_opens_its_guide_and_linked_portals_lead_to_their_partners() {
+fn kiosk_opens_guide_portals_link() {
     let (blue_a, blue_b, green) = ([10.5, 85.0, 12.5], [60.5, 117.0, 62.5], [30.5, 9.0, 40.5]);
     let entry = HubEntry::synthetic(None)
         .unwrap()
@@ -79,7 +79,7 @@ fn a_guide_kiosk_opens_its_guide_and_linked_portals_lead_to_their_partners() {
 /// The entry's creatures of the `wanderer` brain walk, each from where it stands; the others
 /// stand.
 #[test]
-fn the_entrys_wanderers_walk_from_where_they_stand() {
+fn wanderers_walk_from_their_spot() {
     let penguin = [40.5, 85.0, 30.5];
     let entry = HubEntry::synthetic(None)
         .unwrap()

@@ -1,21 +1,4 @@
-//! The dragon family's shapes: the Dragonfire Peaks' three paths (design wg2 section 5,
-//! survey-dragon section 7). None is a rolling heightfield:
-//! - `ember`, the Blazing Emberlands (biome/dragon01): a near-flat grass plain cut by a network of
-//!   lava channels at a fixed level, and hexagonal stone pillars on a lattice that repeats every
-//!   100 blocks ([`ember`]);
-//! - `teeth`, Dragon's Teeth (biome/dragon02, and trvd's own recipes' dragon zones): a faceted
-//!   plain with stone hills, a dark colour-block cover by height with spikes on it, single lava
-//!   springs on the hills and cave lenses under the plain ([`teeth`]);
-//! - `volcanic`, the Volcanic Fields (biome/dragon03): a faceted crust with ridges over a cavern
-//!   whose flat floor carries the same lava channels as a groove at a fixed height, a tunnel
-//!   where it runs through solid ground; where the floor rises the crust ends in an overhang
-//!   ([`volcanic`]).
-//!
-//! The soil is the tree's, grass one cell over dirt, and the dragon stone turns to plain stone
-//! in the hex-border wedge (design wg2 2.1, 2.2). No tunnels and no water of their own: their
-//! liquid is lava, still at its fixed levels; S's load settle (flow.rs) runs it over lower
-//! ground as the official's arrives already flowed. Every number is fitted to the capture's
-//! statistics (OBSERVED), not to the official node trees, which are unknown.
+//! The dragon family's shapes: the Dragonfire Peaks' three paths. None is a rolling heightfield.
 
 mod ember;
 mod relief;
@@ -83,8 +66,8 @@ impl Ground {
     }
 
     /// The cells of the column `at` under a top at its height: grass over the tree's dirt over
-    /// the dragon stone, plain stone in the wedge; dirt where a liquid lies on it (OBSERVED:
-    /// grass becomes dirt under anything, survey 2).
+    /// the dragon stone, plain stone in the wedge. Dirt where a liquid lies on it. In captures
+    /// grass becomes dirt under anything.
     fn layers(&self, at: &mut ComposeAt<'_, '_>) -> Layers {
         let depth = self.depth(at.x, at.z);
         let surface = if at.height < at.water {

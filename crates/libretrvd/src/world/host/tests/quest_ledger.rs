@@ -1,7 +1,7 @@
-//! A player's quest record through its one owner (`quest_ledger`): what a completion raises
-//! applied to the record it completes on, the record written by its checkpoint and kept through a
-//! leave that cannot write, repaired at a join, a count of 0 counting 1, a claim the catalog
-//! refuses waiting while its step completes, and a refused request answered.
+//! A player's quest record through its one owner (`quest_ledger`). What a completion raises is
+//! applied to the record it completes on. The record is written by its checkpoint, kept through a
+//! leave that cannot write, and repaired at a join. A count of 0 counts 1, and a claim the
+//! catalog refuses waits while its step completes. A refused request is answered.
 
 use std::time::Duration;
 
@@ -37,16 +37,16 @@ fn uncatalogued(content: libretrv_world::WorldContent) -> (Fixture, AccountId) {
     (f, alice)
 }
 
-/// `account`'s stored record, `None` when it does not read.
+/// `account`'s stored record, `None` when it doesn't read.
 fn stored(host: &WorldHost, store: &mut Store, account: AccountId) -> Option<Adventurer> {
     host.read_extra::<Adventurer>(store, account, ADVENTURES_KEY)
 }
 
-/// D3: the class experience of Qubesly 01's step levels the player past 2 inside its completion;
-/// the `classlevel` step held at its level at the join moves with it and completes in the same
-/// change, where the completion's own record used to put it back.
+/// The class experience of Qubesly 01's step levels the player past 2 inside its completion.
+/// The `classlevel` step held at its level at the join moves with it and completes in the same
+/// change. The completion's own record does not put it back.
 #[test]
-fn a_completions_level_up_moves_and_completes_the_step_it_reaches() {
+fn completion_level_up_moves_step() {
     const STEP: &str = "expertise_martialarts_reach";
     let mut content = threads();
     let mut book = Arc::unwrap_or_clone(Arc::clone(&content.activities));
@@ -92,10 +92,10 @@ fn a_completions_level_up_moves_and_completes_the_step_it_reaches() {
 }
 
 /// L4: a step that waits in memory is written by its 30 s checkpoint, so a host dropped without
-/// a leave keeps it; a leave that cannot write hands the record over with the account's seat,
-/// which goes back once the store thread wrote it.
+/// a leave keeps it. A leave that cannot write hands the record over with the account's seat.
+/// The seat goes back once the store thread wrote it.
 #[test]
-fn a_record_outlives_a_dropped_host_and_a_leave_that_cannot_write() {
+fn record_outlives_dropped_host() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("trvd.db");
     let (mut a_store, mut a, hub) = host_on(&path, true);
@@ -146,7 +146,7 @@ fn a_record_outlives_a_dropped_host_and_a_leave_that_cannot_write() {
 /// L5, L6: a stored record that does not read is kept aside and what reads of it taken; its held
 /// step the book lacks goes, and the golden thread, holding nothing, holds its next step again.
 #[test]
-fn a_join_keeps_an_unread_record_aside_and_repairs_its_threads() {
+fn join_repairs_unread_record() {
     let (mut f, alice) = new_player(threads());
     let session = SessionId(1);
     f.join(1, alice, 41);
@@ -185,7 +185,7 @@ fn a_join_keeps_an_unread_record_aside_and_repairs_its_threads() {
 /// F8: a set's part of count 0 counts 1 (Corrupted Memories' memento): not met when held, met by
 /// its first kill.
 #[test]
-fn a_part_of_count_0_waits_for_one() {
+fn zero_count_part_waits() {
     const SET: &str = "qf2_memento";
     let mut content = pebbles();
     let mut book = Arc::unwrap_or_clone(Arc::clone(&content.activities));
@@ -230,10 +230,10 @@ fn a_part_of_count_0_waits_for_one() {
     assert!(done(&f), "met by one");
 }
 
-/// W2: a completion whose claim the catalog refuses (none is loaded) completes; its claim waits
+/// A completion whose claim the catalog refuses (none is loaded) completes; its claim waits
 /// in the Claims window, the record its mark.
 #[test]
-fn an_unpaid_claim_waits_and_its_adventure_completes() {
+fn unpaid_claim_waits() {
     let content = pebbles();
     let claim = content.activities.get(ID).unwrap().claim.clone();
     let (mut f, alice) = uncatalogued(content);
@@ -265,7 +265,7 @@ fn an_unpaid_claim_waits_and_its_adventure_completes() {
     assert!(stored(&f.host, &mut f.store, alice).unwrap().reached(ID));
 }
 
-/// G4: a request of nothing the book defines is answered with a line the player sees.
+/// A request of nothing the book defines is answered with a line the player sees.
 #[test]
 fn a_refused_request_is_answered() {
     let (mut f, alice) = uncatalogued(pebbles());

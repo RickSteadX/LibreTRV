@@ -1,6 +1,5 @@
-# Acceptance statistics of the Haunted Isles' grounds (notes/water/plan.md D8 tests 1 and 2; notes/water/gen-flood-undead.md,
-# gen-flood-undead-shallow.md). OBSERVED values of the 2026-12-16 capture: conn 4 the level 6 visit, its floor capped,
-# conn 6 the level 12 visit, open. The metrics are the flood land grounds' own (adventure::shapes::flood::undead::tests):
+# Acceptance statistics of the Haunted Isles' grounds. Captured values: the level 6 visit, its floor capped,
+# and the level 12 visit, open. The metrics are the flood land grounds' own (adventure::shapes::flood::undead::tests):
 # both visits' interior block columns (24 or more from another ground, off the border bands) on a 12-block grid; cells
 # read without decorations. Statistics only.
 flood_undead_01:
@@ -10,23 +9,23 @@ flood_undead_01:
   exclude: [band]
   adventure2: {key: drowned, seeds: [2058216969, 2832657604], floor_capped: [true, false]}
   quick:
-    # Tops, wet and dry, q 1, 5, 10, 25, 50, 75, 90, 95, 99: conn 6's bed and land tables pooled at 60 % wet (sections 3
-    # and 4; the pooling INFERRED).
+    # Tops, wet and dry, q 1, 5, 10, 25, 50, 75, 90, 95, 99: the level 12 visit's bed and land tables pooled at 60 %
+    # wet (the pooling inferred).
     top_q: {official: [58, 66, 69, 69, 84, 109, 121, 127, 147], tol: [6, 4, 3, 2, 8, 6, 6, 8, 10]}
     dry_pct: {official: 40, range: [28, 52]}                       # 42 % conn 6, 36.9 % both (sections 1 and 4)
     land_q: {official: [100, 101, 101, 106, 112, 121, 133, 138, 156], tol: [1, 1, 2, 3, 4, 5, 6, 8, 10]}   # all land, conn 6
     bed_q: {official: [56, 65, 67, 69, 69, 78, 92, 96, 99], tol: [6, 3, 3, 2, 2, 6, 6, 3, "<= 99"]}       # all water, conn 6
-    # The floor's shares of 63 to 69 (plan D8, section 3): L6 capped, L12 open, both piled at 69.
+    # The floor's shares of 63 to 69: L6 capped, L12 open, both piled at 69.
     floor_pct_63_69.0: {official: [29.4, 14.0, 8.3, 8.3, 8.2, 7.8, 24.0], tol: 12, note: "c4, capped"}
     floor_pct_63_69.1: {official: [1.2, 1.9, 4.2, 6.7, 7.1, 17.3, 61.5], tol: [3, 3, 4, 5, 5, 8, 12], note: "c6, open"}
     steps_dry_0_1_2_3up: {official: [63.1, 29.2, 5.9, 1.8], tol: [8, 6, 3, 2]}                           # section 4
-    # Caps by height (section 6): sand at 101-104, grass at 113-125 every other block.
+    # Caps by height: sand at 101-104, grass at 113-125 every other block.
     sand_pct_101_104: {official: [99, 80.5, 20.2, 1.2], tol: [3, 12, 12, 5]}
     grass_pct_ys: {official: [2.3, 15, 35, 55, 80, 94, 96], tol: 15}
     plant_pct_sand_stone_grass: {official: [0.14, 1.0, 2.17], tol: [0.3, 0.6, 1.0]}                      # section 9
     soil_tree_pct_dry: {official: 98, min: 95}                                                           # section 6
-    # The cave band (section 7): 19-22 % of the seabed, 6.8 % of the land; roof 5 and floor 16-17 under the top; 3:1
-    # under 95 %; 3 % of the water columns breached to 50-62.
+    # The cave band: 19-22 % of the seabed, 6.8 % of the land; roof 5 and floor 16-17 under the top; 3:1 under 95 %;
+    # 3 % of the water columns breached to 50-62.
     cave_pct_wet_dry: {official: [19.2, 6.8], tol: [6, 4]}
     cave_roof_floor_q50: {official: [5, 16.5], tol: 1.5}
     cave_cell_pct: {official: 95, min: 90}
@@ -38,7 +37,7 @@ flood_undead_shallow_01:
   exclude: [band]
   adventure2: {key: drowned, seeds: [2058216969, 2832657604], floor_capped: [true, false]}
   quick:
-    # Interior tops, conn 4 (section 2): q 1, 5, 10, 25, 50, 75, 90, 95, 99.
+    # Interior tops, the level 6 visit: q 1, 5, 10, 25, 50, 75, 90, 95, 99.
     top_q: {official: [98, 98, 99, 101, 109, 123, 136, 140, 150], tol: [1, 1, 1, 2, 4, 6, 6, 6, 8]}
     dry_pct: {official: 81.3, range: [55, 95]}                     # O4a 96.4, O4b 54.2 %
     bed_99_pct: {official: 60, tol: 12}                             # 60-63 % at 99, else 98 (section 5)
@@ -47,7 +46,7 @@ flood_undead_shallow_01:
     grass_pct_ys: {official: [2, 15, 30, 50, 80, 92, 96], tol: 15}
     plant_pct_sand_stone_grass: {official: [0.12, 0.83, 1.62], tol: [0.3, 0.6, 1.0], note: "INFERRED shares of their caps, section 9"}
     soil_tree_pct_dry: {official: 99.8, min: 97}
-    # Caves (section 7): 13-23 % of the wet columns, 39-41 % of the dry; roof 5, floor 15 under the top; 3:1 under them.
+    # Caves: 13-23 % of the wet columns, 39-41 % of the dry; roof 5, floor 15 under the top; 3:1 under them.
     cave_pct_wet_dry: {official: [18, 40], tol: 8}
     cave_roof_floor_q50: {official: [5, 15], tol: 1}
     cave_cell_pct: {official: 95, min: 90}

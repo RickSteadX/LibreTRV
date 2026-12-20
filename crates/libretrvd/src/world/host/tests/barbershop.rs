@@ -15,11 +15,11 @@ fn head_of(messages: &[RawMessage], entity: u64) -> Option<Vec<u8>> {
 }
 
 /// Alice previews another race and hair with the official hair colour (`d2 1e 00 ff`) and applies
-/// it: she and Bob each get one 0xDC update, f3 false, f5's element of her class and f6 the head,
-/// f10 −1; a discarded preview after it changes nothing; the head is stored and her next entry's
+/// it. She and Bob each get one 0xDC update: f3 false, f5's element of her class and f6 the head,
+/// f10 -1. A discarded preview after it changes nothing. The head is stored and her next entry's
 /// own entity shows it in f6.
 #[test]
-fn apply_preview_keeps_the_chosen_look_and_others_see_it() {
+fn apply_preview_keeps_look() {
     let mut f = Fixture::start(None);
     let (alice, bob) = (f.account("Alice"), f.account("Bob"));
     let (mut to_alice, _) = f.join(1, alice, 41);
@@ -92,13 +92,13 @@ fn apply_preview_keeps_the_chosen_look_and_others_see_it() {
     assert_eq!(current.get(0, 1), Some(&Val::Str(HAIR.into())));
 }
 
-/// The placed barbershop's spawn as the official one (D5, na 08:35.869: placed on the cell
-/// (-101, 84, -119) at one quarter turn): its transform alone, the cell's floor centre byte for
-/// byte and the turn's quaternion, which the official server wrote 3e-6 off the exact one; the
-/// cell's kind 61 and turn bits come from its item's material (`libretrv_world::ObjectCatalog`,
+/// The placed barbershop's spawn as the official one, placed on the cell (-101, 84, -119) at
+/// one quarter turn. It holds its transform alone: the cell's floor centre byte for byte and
+/// the turn's quaternion, which the official server wrote 3e-6 off the exact one. The cell's
+/// kind 61 and turn bits come from its item's material (`libretrv_world::ObjectCatalog`,
 /// checked against the install).
 #[test]
-fn a_placed_barbershop_spawns_as_the_capture_shows() {
+fn placed_barbershop_matches_capture() {
     const OFFICIAL: &str = "2e210c340000c9c20000a8420000edc26c44000000000a05353f00000000dd0435bf1e";
     let official: Vec<u8> = (0..OFFICIAL.len())
         .step_by(2)

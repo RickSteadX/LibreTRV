@@ -1,4 +1,4 @@
-//! Generated liquids settled at load (design wg2 3.10, backlog CS5 G10): in an adventure world of
+//! Generated liquids settled at load: in an adventure world of
 //! generated ground (`AdventureGround`), streamed, the sea that pours over a step near the spawn.
 
 use std::time::Instant;
@@ -105,10 +105,10 @@ fn settled(t: &mut Harness) -> Settled {
 }
 
 /// A map column of generated ground goes out with its world-gen liquid flowed, with no player's
-/// change near it: the sea's water laid over the open cells beside and under it, flowing or still
-/// between still sides, as the official server's flows run on its load (OBSERVED aw).
+/// change near it. The sea's water is laid over the open cells beside and under it, flowing or
+/// still between still sides. The official server's flows run so on its load.
 #[test]
-fn world_gen_flows_settle_at_load_as_aw() {
+fn generated_flows_settle_at_load() {
     let mut t = generated();
     let Settled {
         world,
@@ -128,10 +128,10 @@ fn world_gen_flows_settle_at_load_as_aw() {
     }
 }
 
-/// A generated spill stays when a block beside it changes (design wg2 3.10): its flowed cells are
+/// A generated spill stays when a block beside it changes: its flowed cells are
 /// fed by the still cells the ground holds, which the flow never lowers.
 #[test]
-fn a_generated_spill_stays_when_a_block_beside_it_changes() {
+fn generated_spill_survives_edits() {
     let mut t = generated();
     let Settled { world, flowed, .. } = settled(&mut t);
     let shown = |t: &Harness, pos| t.instance(world).cell_at(pos, false).unwrap();
@@ -161,12 +161,12 @@ fn a_generated_spill_stays_when_a_block_beside_it_changes() {
     }
 }
 
-/// The land worlds' fishing pools (`libretrv_world::adventure::pools`, tuning.yaml `land_pools`):
+/// The land worlds' fishing pools (`libretrv_world::adventure::pools`, tuning.yaml `land_pools`).
 /// Uber 12's world of seed 0, whose catalog holds a made-up `normal_mix` pool item of each liquid
-/// but lava, lays pools no two within the spacing; each stands at its liquid's surface with air
-/// over it, its column holding the pool's cell and body there as a cell read alone does.
+/// but lava, lays pools no two within the spacing. Each stands at its liquid's surface with air
+/// over it. Its column holds the pool's cell and body there, as a cell read alone does.
 #[test]
-fn land_worlds_lay_fishing_pools_at_their_liquids_surfaces() {
+fn fishing_pools_on_liquid_surfaces() {
     use libretrv_content::tables::{PlaceableItem, PlaceableItems, PlacementMaterial};
     use libretrv_world::adventure::pools::LandPools;
     use libretrv_world::worlds::TierWorld;

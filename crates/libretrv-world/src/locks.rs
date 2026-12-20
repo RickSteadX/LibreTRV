@@ -1,33 +1,5 @@
-//! A Shadow Tower floor's vault and its lock (WIKI ST: after the Titan, a vault the
-//! difficulty's key opens). A floor's run's last room leaves it at its clear where a room leaves its
-//! chest ([`Prop::Vault`]), locked for the players present then, its members. The lock is the
-//! client's own interaction (FACT, `LockComponent` 0x172, exe read 9; OBSERVED once, an Everdark
-//! vault):
-//!
-//! - It takes its prefab's key, the Delve Shadowkey, and its difficulty's old key
-//!   (shadow_tower.yaml's `keys`), and shows its difficulty's sign. The client offers a key it holds
-//!   to a lock within the data's `reach` that lists the key and the player ([`Lock`]).
-//! - A member uses the key from the bag or the hotbar ([`crate::Registry::use_key`]). trvd shows
-//!   them opening it `answer_ms` later. Once the key's channel is over (its 0x170, FACT 2.0 s from
-//!   the begin), it takes the key, shows them through, and spawns the run's loot item at the vault,
-//!   theirs, its tags' loot at its difficulty dropped for them ([`crate::loot_tags`]). A player
-//!   gone, the key no longer held, or the client's end of the use before then (its cancel, FACT,
-//!   exe read 8: the lock's end at completion or cancel, [`crate::Registry::end_key`]) ends the
-//!   opening with nothing, the key kept.
-//! - Each member opens it once; nobody else can. Members are accounts: one who comes back to the
-//!   world is shown by its new entity (ours).
-//! - Through, the member is told its floor's souls, which the host gives at the vault on
-//!   their first `souls_per_week` openings of the week for the floor and difficulty ([`Souls`]).
-//!
-//! A delve's Shadowy Soul Vault is such a lock (`Instance::lock_delve_vault`, D6a): its kit is the
-//! delve data's, it takes the key and shows its member through at once at the answer (OBSERVED one
-//! 0x172 update, the key out of the bag, +0.22 s), and its loot is the delve's
-//! (`crate::delves::vault`), which spawns the key loot itself.
-//!
-//! The Everdark Vault the Shadow Colosseum's quest leaves (`Instance::lock_invasion_vault`,
-//! [`crate::invasions`]) is such a lock for the players in the Colosseum at its end, each of its
-//! keys opening it to its own loot item ([`Lock::loots`]; OBSERVED once, a Class Gem Key's
-//! `classgemkey_01_loot`), with no souls.
+//! A Shadow Tower floor's vault and its lock (wiki ST: after the Titan, a vault the
+//! difficulty's key opens).
 
 use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
@@ -45,14 +17,14 @@ use crate::loot::ItemStack;
 use crate::mobs::TICK;
 use crate::tower::{Difficulty, TowerData};
 
-/// The text of a vault's weekly reward (FACT: "You earned a reward: {0} ({1})"; INFERRED: {0} an
-/// item's name, {1} its count, shown for the souls).
+/// The text of a vault's weekly reward, "You earned a reward: {0} ({1})". {0} is taken to
+/// be an item's name and {1} its count, shown for the souls.
 pub const EARNED: &str = "$ShadowTower_EarnedRewardFormat";
 
-/// The souls a player was given at floors' vaults (WIKI, the Titans' pages: "for the first time
-/// each week"; how many times a week is shadow_tower.yaml's `souls_per_week`): by floor, from 1,
-/// and difficulty, when the week of the last ends ([`crate::tower::week_end`]) and how many times
-/// they came that week.
+/// The souls a player was given at floors' vaults (wiki, the Titans' pages: "for the first time
+/// each week"). How many times a week is shadow_tower.yaml's `souls_per_week`. They are kept by
+/// floor, from 1, and difficulty: when the week of the last ends ([`crate::tower::week_end`]) and
+/// how many times they came that week.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Souls(BTreeMap<usize, [Given; 3]>);
 
@@ -104,7 +76,7 @@ pub struct Lock {
     /// The loot item.
     pub loot: String,
     /// Each key's own loot item, by its place in `keys`, in place of `loot`: the Everdark Vault's
-    /// (FACT, `chest_shadow_animated`'s 0x172 f12); a key past its end gives `loot`.
+    /// (`chest_shadow_animated`'s 0x172 f12); a key past its end gives `loot`.
     pub loots: Vec<String>,
     /// Its sign's title and text (0xCE f0 and f1).
     pub sign: [String; 2],
@@ -117,12 +89,11 @@ pub struct Lock {
 }
 
 /// What a floor's run's vault is at its difficulty (shadow_tower.yaml;
-/// [`crate::pads::Pads::of_floor`]): its lock but its prefab's key and its members, its floor's
-/// weekly souls and how many times a week they come, how near its player the client offers a key
-/// to it, and how long after a begin trvd shows the opening.
+/// [`crate::pads::Pads::of_floor`]): its lock but its prefab's key, and its members. Then its
+/// floor's weekly souls and how many times a week they come. Then how near its player the client
+/// offers a key to it, and how long after a begin trvd shows the opening.
 #[derive(Debug, Clone, PartialEq)]
 pub struct VaultKit {
-    /// The lock.
     pub lock: Lock,
     /// The floor, from 1.
     pub floor: usize,
@@ -134,7 +105,6 @@ pub struct VaultKit {
     pub souls_per_week: u32,
     /// The reach, in blocks.
     pub reach: f32,
-    /// The answer.
     pub answer: Duration,
 }
 
@@ -181,7 +151,7 @@ pub(crate) fn keys(content: &WorldContent) -> Vec<String> {
         .collect()
 }
 
-/// The longest channel a key's use is taken to have (ours: against a bad item file).
+/// The longest channel a key's use is taken to have (against a bad item file).
 const MAX_CHANNEL: f64 = 60.0;
 
 /// A vault standing: its kit, the lock in it as it is now, its members by account with the entity
@@ -191,7 +161,6 @@ pub(crate) struct Vault {
     kit: VaultKit,
     members: Vec<(AccountId, EntityId)>,
     openings: Vec<Opening>,
-    /// A delve's (module docs).
     delve: bool,
     /// The power rank a member needs to use a key on it: a delve's zone's, 0 for none.
     rank: i64,
@@ -228,7 +197,7 @@ struct Opening {
 /// slots as the store keeps them, when they changed) its to note, the souls its to tell.
 pub(crate) struct Opened {
     pub(crate) vault: EntityId,
-    /// A delve's vault's (module docs): its loot is the delve's.
+    /// A delve's vault's: its loot is the delve's.
     pub(crate) delve: bool,
     pub(crate) session: SessionId,
     pub(crate) owner: EntityId,
@@ -314,9 +283,9 @@ impl Instance {
     }
 
     /// Locks the Everdark Vault `vault`, just spawned by the Shadow Colosseum woken at `origin`,
-    /// for the players in it (module docs; [`crate::invasions`]): each key of the data's `lock`
-    /// opens it to its own loot item, its sign its prefab's, its reach and answer the tower vault's
-    /// (the same lock, OBSERVED on this vault).
+    /// for the players in it ([`crate::invasions`]). Each key of the data's `lock` opens it to its
+    /// own loot item. Its sign is its prefab's, and its reach and answer are the tower vault's, as
+    /// it's the same lock.
     pub(crate) fn lock_invasion_vault(&mut self, vault: EntityId, origin: [i32; 3]) {
         let Some(colosseum) = crate::worlds::adventure2::colosseum() else {
             return;
@@ -383,8 +352,8 @@ impl Instance {
     }
 
     /// The living player of `session` uses its item `item` at `now` with its interaction `counter`
-    /// ([`crate::Registry::use_key`]): the first vault within its reach that takes the item and
-    /// still holds the player among its members, not opening it, begins to open; `false` when none
+    /// ([`crate::Registry::use_key`]). The first vault within its reach that takes the item and
+    /// still holds the player among its members, not opening it, begins to open. `false` when none
     /// does.
     pub(crate) fn use_key(
         &mut self,
@@ -438,9 +407,9 @@ impl Instance {
     }
 
     /// The client of `session` ended its interaction `counter` at `now`
-    /// ([`crate::Registry::end_key`]): an opening it began with it ends at the next tick, unless
-    /// its channel is over within a tick (ours: a client that ends a use it completed); `false`
-    /// when none does.
+    /// ([`crate::Registry::end_key`]). An opening it began with it ends at the next tick, unless
+    /// its channel is over within a tick (a client that ends a use it completed). `false` when
+    /// none does.
     pub(crate) fn end_key(&mut self, session: SessionId, counter: i64, now: Instant) -> bool {
         let openings = self.runs.vaults.values_mut();
         let mut openings = openings.flat_map(|held| &mut held.openings);
@@ -471,7 +440,7 @@ impl Instance {
                     lock.opening.retain(|&(opener, _)| opener != member);
                     continue;
                 };
-                // A delve's goes through at the answer (module docs).
+                // A delve's goes through at the answer.
                 let hold = if held.delve {
                     held.kit.answer
                 } else {

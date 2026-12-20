@@ -1,6 +1,6 @@
-//! The Desert Frontier's own tests (design wg2 sections 6.3 and 9): the capture's rules and
+//! The Desert Frontier's own tests: the capture's rules and
 //! distributions its fixture keeps (tests/fixtures/biome_acceptance/frontier.yaml; the measures of
-//! the survey's checker, notes/wg2/frontier-probe/frontier_metrics.py, in Rust), and no mesa by a
+//! the survey's checker, in Rust), and no mesa by a
 //! dungeon.
 
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -23,11 +23,10 @@ const TERRAIN: [u16; 9] = [1, 2, 3, 15, 35, 22, 20, 50, 51];
 /// A rock top at or over this is a mesa's.
 const MESA_TOP: i32 = 90;
 
-/// The cave layer's floors: a gap of 3 or more whose floor's top lies within it is a cave
-/// (survey 2.5, 3.3).
+/// The cave layer's floors: a gap of 3 or more whose floor's top lies within it is a cave.
 const LAYER: [i32; 2] = [50, 72];
 
-/// Where every gap of 3 or more has its floor: the layer and its chambers' rims (OBSERVED: 98.3
+/// Where every gap of 3 or more has its floor: the layer and its chambers' rims (98.3
 /// and 96.7 % of the natural columns' gaps; no tunnels).
 const RIMS: [i32; 2] = [50, 79];
 
@@ -618,11 +617,11 @@ fn the_desert_frontier_matches_the_capture() {
     harness::check("frontier", &Frontier);
 }
 
-/// How far from a structure no mesa stands, in blocks (ours, design wg2 3.9).
+/// How far from a structure no mesa stands, in blocks.
 const KEEP_OUT: i32 = 8;
 
 /// No mesa stands within [`KEEP_OUT`] of a dungeon: the floors there ease from the plain under
-/// it, not from the mesa's top (OBSERVED: no mesa on a structure).
+/// it, not from the mesa's top (no mesa on a structure).
 #[test]
 fn no_mesa_stands_by_a_dungeon() {
     let mut by = 0;

@@ -1,51 +1,49 @@
 # The dungeons' trap blocks (libretrv_world::traps): a row per cell kind, which names its behaviour,
-# the code one per behaviour. The comment beside a value says what it does where its key does not,
-# then its source: FACT (exe 103-457, at the address beside it), OBSERVED or ours. Durations are in
-# milliseconds.
-shared:                       # every trap that shoots or drops; FACT, FUN_14055cf30, FUN_140555740, FUN_1405589b0
+# the code one per behaviour.
+shared:                       # every trap that shoots or drops; FUN_14055cf30, FUN_140555740, FUN_1405589b0
   reach: 30                   # a player this near its centre, dead or not, lets it act
   idle_look_ms: 10000         # with none, it looks again this later, off the grid
   muzzle: 0.6                 # its shot starts this far out along its front from its centre
   mask: 11                    # its shot's collision mask, 0xB: blocks and players, no mob
 kinds:
-  83:                         # acid: its type's touch hooks run FUN_140554ae0, on a player alone (FACT)
+  83:                         # acid: its type's touch hooks run FUN_140554ae0, on a player alone
     behaviour: touch
-    on_touch: effect          # by no one, unless the player holds it: ours, one copy at a time, as lava's were OBSERVED
-    value_mask: 96            # the value's bits that pick the effect, 5 and 6; FACT FUN_140554ae0
-    effects:                  # by those bits; FACT, the hook's strings
+    on_touch: effect          # by no one, unless the player holds it
+    value_mask: 96            # the value's bits that pick the effect, 5 and 6; FUN_140554ae0
+    effects:                  # by those bits; the hook's strings
       0: abilities/environment/acid_damage
       32: abilities/environment/acid_toxic_damage
       64: abilities/environment/acid_death_damage
       96: abilities/environment/acid_curse_damage
-    repeat_ms: 1000           # again while it touches; FACT DAT_141364100
+    repeat_ms: 1000           # again while it touches; DAT_141364100
   150:                        # spikes
-    behaviour: touch          # a player whose box meets the cell; FACT, component 0x26's touch
+    behaviour: touch          # a player whose box meets the cell; component 0x26's touch
     on_touch: hit
-    share: [0.05, 0.1]        # of its most health, by the value & 7: small, large; FACT, the type's +0x3B0
-    repeat_ms: 1000           # again while it touches; FACT DAT_141364100; ours: at most one hit a repeat
+    share: [0.05, 0.1]        # of its most health, by the value & 7: small, large; the type's +0x3B0
+    repeat_ms: 1000           # again while it touches; DAT_141364100; at most one hit a repeat
   152:                        # line turret
-    behaviour: line           # shoots out of its front; FACT, the class FUN_14055cd30
+    behaviour: line           # shoots out of its front; the class FUN_14055cd30
     prefab: abilities/environment/trap_fireball_bullet
-    period_ms: 3000           # FACT, the class's +0x28
-    step_ms: 1500             # its value's slot in the period, value × step; FACT +0x2C
-    speed: 10                 # along its front, blocks a second; FACT DAT_1413500f0
-    life: 3.0                 # seconds; FACT DAT_1413500f4
-  153:                        # flame turret: its flame stands, no speed, its 0x158 burning players
-    behaviour: line           # FACT, the line turret's class
+    period_ms: 3000           # The class's +0x28
+    step_ms: 1500             # its value's slot in the period, value * step; +0x2C
+    speed: 10                 # along its front, blocks a second; DAT_1413500f0
+    life: 3.0                 # seconds; DAT_1413500f4
+  153:                        # flame turret: its flame stays put, no speed, its 0x158 burning players
+    behaviour: line           # The line turret's class
     prefab: abilities/environment/trap_flamethrower
     period_ms: 4500
     step_ms: 1500
-  154:                        # vanishing block; the client runs nothing for it (FACT)
+  154:                        # vanishing block; the client runs nothing for it
     behaviour: touch
-    on_touch: vanish          # to air, keeping its value; OBSERVED
-    after_ms: 3700            # from a player's first touch; OBSERVED, 35 of 37 at 3.6 to 3.8 s
+    on_touch: vanish          # to air, keeping its value
+    after_ms: 3700            # from a player's first touch; seen, 35 of 37 at 3.6 to 3.8 s
   155:                        # aimed turret: the mortars, the flat turrets, the geode wall turrets and the spider web turrets
-    behaviour: aimed          # shoots at the nearest living player; FACT, the class FUN_140554ef0, its pick FUN_140554fd0
-    step_ms: 2000             # its value's slot, (value & 3) × step; FACT, the class's +0x28
-    speed: 10                 # FACT, every entry's +0x20
-    life: 4.0                 # seconds; FACT DAT_14134f0b4
-    near: 1.4142135           # a lob whose path passes this near where its target will be; FACT FUN_1405a7410, √2
-    shots:                    # by the cell's value, FACT FUN_1401ebd30's table (0x30 bytes an entry; +0x10 prefab, +0x24 gravity, +0x28 period); values 2, 3 and past 16 shoot nothing (ours: the exe's default entry, DAT_14134f0b8, not read)
+    behaviour: aimed          # shoots at the nearest living player; the class FUN_140554ef0, its pick FUN_140554fd0
+    step_ms: 2000             # its value's slot, (value & 3) * step; the class's +0x28
+    speed: 10                 # Every entry's +0x20
+    life: 4.0                 # seconds; DAT_14134f0b4
+    near: 1.4142135           # a lob whose path passes this near where its target will be; FUN_1405a7410, sqrt(2)
+    shots:                    # by the cell's value, FUN_1401ebd30's table (0x30 bytes an entry; +0x10 prefab, +0x24 gravity, +0x28 period); values 2, 3 and past 16 shoot nothing (the exe's default entry, DAT_14134f0b8, not read)
       - values: [0, 1]        # aimed_lobbed_turret_blue, _red: the mortars
         prefab: abilities/environment/trap_aimed_bomb_projectile
         gravity: -10          # lobbed (FUN_1408861f0)
@@ -54,8 +52,8 @@ kinds:
         prefab: abilities/environment/trap_aimed_bomb_projectile
         gravity: 0            # straight at where its target will be (FUN_1408860d0)
         period_ms: 4000
-      # The geode wall turrets: the exe's table says 12000 and speed 10; the caves' server shoots every 15 s at 7.0
-      # (OBSERVED gap-2-3, every cave turret shot of the 2026-12 captures), which these rows take.
+      # The geode wall turrets: the exe's table says 12000 and speed 10; the caves' server shoots every 15 s at 7.0,
+      # which these rows take.
       - values: [6]           # geode_aimed_flat_turret_wallpurple
         prefab: abilities/environment/geode_trap_aimed_bomb_projectile_green
         gravity: 0
@@ -84,12 +82,12 @@ kinds:
         gravity: 0
         period_ms: 2000
   156:                        # falling trap
-    behaviour: falling        # drops on a player under it; FACT, the class FUN_140558790, its tick FUN_1405589b0
+    behaviour: falling        # drops on a player under it; the class FUN_140558790, its tick FUN_1405589b0
     prefab: abilities/environment/trap_falling
-    look_ms: 3                # with a player near but none under it, it looks again this later, as first; FACT FUN_1405588e0
-    drop_after_ms: 1000       # from its warning, value 1, to its drop; FACT, the class's +0x28
+    look_ms: 3                # with a player near but none under it, it looks again this later, as first; FUN_1405588e0
+    drop_after_ms: 1000       # from its warning, value 1, to its drop; the class's +0x28
     side: 3                   # its box: its cell grown this far in x and z
-    below: 10                 # and this far down; FACT FUN_1405589b0
-    drift: 0.1                # its bomb's speed along its front, from its bottom face's middle; FACT FUN_140558cd0
-  157:                        # barricade; FACT: the exe runs nothing for it
-    behaviour: gate           # air when its dungeon is cleared (ours), or earlier when its part's quests end, in any dungeon (WEB BIO26)
+    below: 10                 # and this far down; FUN_1405589b0
+    drift: 0.1                # its bomb's speed along its front, from its bottom face's middle; FUN_140558cd0
+  157:                        # barricade; the exe runs nothing for it
+    behaviour: gate           # air when its dungeon is cleared, or earlier when its part's quests end, in any dungeon (WEB BIO26)

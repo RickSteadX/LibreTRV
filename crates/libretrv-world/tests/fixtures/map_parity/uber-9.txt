@@ -1,5 +1,5 @@
 # The zone the 103-457 client gave each cell it asked FUN_140947320 for, in a world trvd made:
-# logged with gdb on rig 2 while the map was open at seven places.
+# logged with gdb on the real client while the map was open at seven places.
 # Only trvd's own values: its recipe, its seed. One q row a line: q, its first r, then each
 # cell's zone index as a base-36 digit, r counting up; `.` is a cell the client was not asked.
 world tier 12 recipe 3 seed 42 zones 17

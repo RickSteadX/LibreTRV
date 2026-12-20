@@ -1,9 +1,10 @@
-//! The generator's fixture schema (`tests/fixtures/gen-fixture/`), generated at build time by `build.rs`
-//! into `OUT_DIR`: every field kind and modifier compiles and round-trips (nested structs, repeated
-//! fields, bools, enums, keyword field names, field names equal to the generated code's own locals,
-//! optional envelope payloads, forced zigzag, doubles, floats, bytes and results, defaults, embedded
-//! structs named and unnamed, lists of every kind, lists of lists, an envelope carrying a top-level
-//! type), the set's `HINTS` and its net events.
+//! The generator's fixture schema (`tests/fixtures/gen-fixture/`), generated at build time by
+//! `build.rs` into `OUT_DIR`. Every field kind and modifier compiles and round-trips. Those are
+//! nested structs, repeated fields, bools, enums, keyword field names and field names equal to the
+//! generated code's own locals. They also include optional envelope payloads, forced zigzag,
+//! doubles, floats, bytes and results, and defaults. Embedded structs named and unnamed, lists of
+//! every kind, lists of lists and an envelope carrying a top-level type are in it too. The fixture
+//! also covers the set's `HINTS` and its net events.
 
 // Included as a private module, so the generated API the tests do not call would count as dead code.
 #[allow(dead_code)]
@@ -313,7 +314,7 @@ fn embedded_struct_errors() {
 }
 
 #[test]
-fn embedded_structs_and_lists_respect_the_depth_limit() {
+fn nested_structs_respect_depth_limit() {
     let raw = sample().to_raw();
     let limits = |max_depth| libretrv_codec::ParseLimits {
         max_depth,
@@ -565,11 +566,12 @@ fn empty_example() {
     );
 }
 
-/// Floats, bytes and results on the wire: a float is four bytes on wire 5, a byte one on wire 4, a result its code,
-/// length and text on wire 6; 0 and 1 of a float, a double or a byte go as wires 0 and 1 (the exe's
-/// rule, bit for bit: negative zero stays wire 5). Only a parse with the set's hints reads them back.
+/// Floats, bytes and results on the wire. A float is four bytes on wire 5, a byte one on wire 4, a
+/// result its code, length and text on wire 6. The values 0 and 1 of a float, a double or a byte go
+/// as wires 0 and 1. That is the exe's rule, bit for bit: negative zero stays wire 5. Only a parse
+/// with the set's hints reads them back.
 #[test]
-fn floats_bytes_and_results_take_their_wires() {
+fn floats_bytes_results_take_wires() {
     let e = sample();
     let raw = e.to_raw();
     let value = |raw: &RawMessage, num: u32| raw.field(num).map(|f| f.value.clone());
@@ -635,7 +637,7 @@ fn floats_bytes_and_results_take_their_wires() {
 /// On receipt, wires 0 and 1 are 0 and 1 for floats, doubles and bytes, as a sender that follows the
 /// exe's rule writes them; a result has no such form.
 #[test]
-fn wires_0_and_1_read_as_zero_and_one() {
+fn constant_wires_read_zero_one() {
     let mut raw = sample().to_raw();
     for (num, value) in [
         (27, RawValue::One),
@@ -753,11 +755,10 @@ fn envelope_payloads_parse_with_hints() {
 }
 
 /// Schema decoding and redaction read an envelope's payload as the inner type its type field names,
-/// under the set's hints: BOX_A's float and result decode with no anomaly and come out of redaction with
-/// their bits and code, its secret text replaced and nothing dropped. `EnvelopePayload::parse_hinted`
-/// reads the payload the same way, by the set's hints and by the generated table.
+/// under the set's hints. BOX_A's float and result decode with no anomaly and come out of redaction
+/// with their bits and code. Its secret text is replaced and nothing is dropped.
 #[test]
-fn decode_and_redaction_read_an_envelopes_floats_and_results() {
+fn decode_redact_envelope_floats() {
     let set = fixture_set();
     let inner = BoxA {
         secret_text: "not-a-real-secret".into(),

@@ -1,21 +1,5 @@
-//! The Sea of Regret's ground, the world's edge (`endoftheworld`, zone 6 from ring 16 out;
-//! notes/water/plan.md D9b, notes/water/gen-endoftheworld.md section 10): bare stone under
-//! painwater.
-//!
-//! - **Floor.** One seeded simplex over the whole world at the row's `floor.wave`, mapped onto the
-//!   row's quantiles (OBSERVED the d >= 32 quantiles; INFERRED the one octave at 350, which fits
-//!   the steps and the autocorrelation). The blend at its border is the family's (D4b).
-//! - **Cells.** Its biome row's: 3:0 from the top down, no sand or soil (OBSERVED 123,795 of
-//!   123,795 interior columns); the bedrock and kind 35 the foundation's.
-//! - **Painwater** over every column to the row's `painwater.top` ([`LiquidKind::Painwater`]): 68:0
-//!   on top, 68:16 under it, light 0 (OBSERVED). It lies under the neighbours' liquids
-//!   `painwater.out` blocks past the border ([`Spill`]), and within `water_in` blocks inside, the
-//!   neighbours' sea lies on it to the family's sea level ([`Shape::under`]): a face of water at
-//!   about d 9, which the flow spills as its columns load (OBSERVED; [`crate::flow`]). The
-//!   W columns' rule (water to the floor in about a third of the band) is UNKNOWN and not made.
-//! - Nothing stands, grows or lies in it, and its zone's one layer, `unmodifiable`, makes its
-//!   map columns' owner 1 and refuses every edit there (the foundation's,
-//!   [`crate::AdventureGround::unmodifiable`]).
+//! The Sea of Regret's ground, the world's edge (`endoftheworld`, zone 6 from ring 16 out): bare
+//! stone under painwater.
 
 use std::sync::Arc;
 
@@ -30,7 +14,7 @@ use super::super::{
 };
 use super::Pieces;
 
-/// The salt of the floor noise's offset (ours).
+/// The salt of the floor noise's offset.
 const FLOOR: u64 = 0xF1_0E01;
 
 /// The row's `params` block.
@@ -103,7 +87,7 @@ impl Regret {
         let ground = &build.biome.ground;
         Ok(Self {
             row: build.row,
-            // One field over the world, not per hex (INFERRED: continuous across its own hexes).
+            // One field over the world, not per hex.
             noise: noise.offset(super::undead::offset(build.seeds.key, FLOOR)),
             floor,
             // From 1 to 8 by the check: the conversion is exact after the rounding.
@@ -194,8 +178,8 @@ impl Shape for Regret {
 
 #[cfg(test)]
 mod tests {
-    //! The Sea of Regret against the capture (D9b test 1; the fixture
-    //! tests/fixtures/biome_acceptance/flood-regret.yaml) and the flow at its face (D9b test 3).
+    //! The Sea of Regret against the capture (the fixture
+    //! tests/fixtures/biome_acceptance/flood-regret.yaml) and the flow at its face.
 
     use std::sync::Arc;
 
@@ -223,18 +207,18 @@ mod tests {
     const PAINWATER: u16 = 68;
     const WATER: u16 = 19;
 
-    /// The painwater's top and the sea's (OBSERVED).
+    /// The painwater's top and the sea's.
     const TOP: i32 = 60;
     const SEA: i32 = 100;
 
-    /// The interior: this far inside the border (the notes' field-alone sample, section 3.2).
+    /// The interior: this far inside the border (the capture's field-alone sample).
     const INTERIOR: f64 = 32.0;
 
-    /// The quantiles of the floor's table (section 3.2).
+    /// The quantiles of the floor's table.
     const QS: [f64; 11] = [0.0, 0.01, 0.05, 0.1, 0.25, 0.5, 0.75, 0.9, 0.95, 0.99, 1.0];
 
-    /// The rim's floor profile's distances (section 4.1), between the neighbours' far floor at
-    /// -20 and the Sea of Regret's at 16.
+    /// The rim's floor profile's distances, between the neighbours' far floor at -20 and the
+    /// Sea of Regret's at 16.
     const PROFILE: [i32; 6] = [-8, -4, 0, 4, 8, 12];
     const FAR: [i32; 2] = [-20, 16];
 
@@ -300,7 +284,7 @@ mod tests {
     }
 
     /// Whether `p`'s column is the interior's: air from y 61, painwater 68:0 at 60 and 68:16 under
-    /// it down to the floor, light 0, then stone 3:0 down to the foundation's floor (section 3.1).
+    /// it down to the floor, light 0, then stone 3:0 down to the foundation's floor.
     fn interior_column(g: &AdventureGround, p: &Point) -> (bool, bool) {
         let profile = g.profile_alone(p.x, p.z);
         let pain = |depth: i32| LiquidKind::Painwater.cell(depth);
@@ -349,7 +333,7 @@ mod tests {
             m.set("steps_0_1_2up", steps.map(|s| pct(s, pairs)));
             m.set("painwater_pct", [pct(painwater, read)]);
             m.set("stone_pct", [pct(stone, read)]);
-            // The rim (sections 4.1 and 4.2): the floor's median by distance, then the liquids.
+            // The rim: the floor's median by distance, then the liquids.
             let at = |d: i32| {
                 let floors: Vec<i32> = (rims.iter())
                     .filter(|c| c.d.round() as i32 == d)
@@ -390,14 +374,14 @@ mod tests {
     }
 
     #[test]
-    fn the_sea_of_regret_matches_the_capture() {
-        // notes/water/plan.md D9b test 1: the floor, the painwater, water over painwater at the rim.
+    fn sea_of_regret_matches_capture() {
+        // The floor, the painwater, water over painwater at the rim.
         harness::check("flood-regret", &Regret);
     }
 
     #[test]
-    fn the_flow_spills_the_face_onto_the_painwater_and_never_moves_it() {
-        // notes/water/plan.md D9b test 3: c6's world (OBSERVED seed, level 12) in an instance.
+    fn flow_never_moves_painwater() {
+        // c6's world (captured seed, level 12) in an instance.
         let blocks = BlockCatalog::from_palette(&palette()).unwrap();
         let classes = ClassCatalog::from_classes(&[crate::test_rig::class("knight")]).unwrap();
         let content = Arc::new(WorldContent::new(blocks, classes));

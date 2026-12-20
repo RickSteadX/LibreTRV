@@ -1,7 +1,5 @@
-//! The Sundered Uplands' slab (survey-giantlands-layers 2.2, 4.1, 4.2): thin plates floating some
-//! 60 blocks over the floor. A plate's thickness is a sum of warped elliptical domes, one per cell
-//! of a jittered lattice, cut back along every hex border; its cells follow the capture's exact
-//! vertical rule, a third of the thickness under the mid-plane and two thirds over it.
+//! The Sundered Uplands' slab: thin plates floating some
+//! 60 blocks over the floor.
 
 use serde::Deserialize;
 
@@ -9,7 +7,7 @@ use crate::adventure::shapes::toolbox::borders::Borders;
 use crate::adventure::shapes::toolbox::{detmath, fbm::fbm_at};
 use crate::worldgen::mix;
 
-/// The salts of the slab's draws and noises (ours).
+/// The salts of the slab's draws and noises.
 const DOMES: u64 = 0x5_1AB0_D0E5;
 const WARP_X: u64 = 0x5_1AB0_3A9A;
 const WARP_Z: u64 = 0x5_1AB0_3A9B;
@@ -22,18 +20,17 @@ pub(super) struct Slab {
     pub(super) mid: i32,
     /// The thickest a plate grows, in cells.
     pub(super) most: i32,
-    /// The thickness of the plate an arrival stands on (ours: the spawn's plate, forced).
+    /// The thickness of the plate an arrival stands on (the spawn's plate, forced).
     pub(super) arrival: i32,
 }
 
 impl Slab {
     /// The lowest cell of a plate `thickness` cells thick: a third of it hangs under the
-    /// mid-plane (OBSERVED, exact on the capture's slab columns).
+    /// mid-plane (exact on the capture's slab columns).
     pub(super) fn bottom(&self, thickness: i32) -> i32 {
         self.mid - thickness / 3
     }
 
-    /// Its top cell.
     pub(super) fn top(&self, thickness: i32) -> i32 {
         self.bottom(thickness) + thickness - 1
     }
@@ -46,7 +43,7 @@ impl Slab {
     }
 }
 
-/// The domes the plates are summed from (survey 4.1).
+/// The domes the plates are summed from.
 #[derive(Debug, Clone, Copy, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Domes {
@@ -55,12 +52,12 @@ pub(super) struct Domes {
     /// The mean radius, in blocks, and its spread either way as a share of it.
     pub(super) radius: f64,
     pub(super) radius_spread: f64,
-    /// How elongated a dome may be: its axes `radius·√a` and `radius/√a`, `a` up to 1 + this.
+    /// How elongated a dome may be: its axes `radius * sqrt a` and `radius/sqrt a`, `a` up to 1 + this.
     pub(super) aspect: f64,
     /// The mean peak thickness, in cells, and its spread either way as a share of it.
     pub(super) height: f64,
     pub(super) height_spread: f64,
-    /// The profile's power: `height·(1 − ρ^shape)` at the normalised distance `ρ`.
+    /// The profile's power: `height * (1 - ρ^shape)` at the normalised distance `ρ`.
     pub(super) shape: f64,
     /// The domain warp's reach, in blocks, and its longest wavelength.
     pub(super) warp: f64,
@@ -68,7 +65,7 @@ pub(super) struct Domes {
 }
 
 /// How far a border cuts the plates back: no plate at all within `core` blocks of it, `cut`
-/// within `within`, then `cut·exp(−(d − within)/fade)`.
+/// within `within`, then `cut * exp(-(d - within)/fade)`.
 #[derive(Debug, Clone, Copy, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Cut {
@@ -159,7 +156,7 @@ impl Plates {
                     continue;
                 }
                 let peak = d.height * (1.0 + d.height_spread * (2.0 * draws.at(5) - 1.0));
-                // ρ^shape as (ρ²)^(shape/2); a dome's very centre has none.
+                // ρ^shape as (ρ^2)^(shape/2); a dome's very centre has none.
                 let fall = if rho2 > 0.0 {
                     detmath::pow(rho2, d.shape / 2.0)
                 } else {
@@ -193,13 +190,13 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_vertical_rule_hangs_a_third_under_the_mid_plane() {
+    fn vertical_rule_hangs_third_below() {
         let slab = Slab {
             mid: 127,
             most: 14,
             arrival: 8,
         };
-        // OBSERVED, survey 2.2: the median bottom and top by thickness 1 to 12.
+        // Survey 2.2: the median bottom and top by thickness 1 to 12.
         let bottoms = [127, 127, 126, 126, 126, 125, 125, 125, 124, 124, 124, 123];
         let tops = [127, 128, 128, 129, 130, 130, 131, 132, 132, 133, 134, 134];
         for t in 1..=12 {

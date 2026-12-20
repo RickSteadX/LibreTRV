@@ -1,20 +1,4 @@
-//! Dragon's Teeth (biome/dragon02, and trvd's own recipes' dragon zones; survey-dragon 4 and
-//! 7.2), shape `teeth`:
-//! - a faceted plain at 72 ± 3, flat polygons with 1-block steps, and stone hills on ridges, in
-//!   the blend ([`Shape::field`]);
-//! - a dark cover of colour blocks from the natural top up: a skin 1 to 3 thick in patches, on a
-//!   few of the low columns and all from 78 up, and spikes, mounds 8 to 24 high along short
-//!   crests, standing on any ground and thicker on the hills. Its first cell is the natural top's
-//!   own, so a skin one thick lies level with the bare ground beside it (OBSERVED, notes wg2
-//!   f.md: at the cover's edges 73 % of the one-thick columns stand level with their bare
-//!   neighbours, 59 % of the two-thick one higher). The cover is its columns' height
-//!   ([`Shape::settle`]), its thickness kept in their `extra` so the planners read the ground
-//!   under it; within [`Shape::keep_out`] blocks of a footprint the floors ease from that ground;
-//! - lava springs on the hills, one still cell or a few side by side, each on a dirt bed raised
-//!   level with the cover around it (S's settle at load runs them down the slopes, as the
-//!   official's arrive flowed);
-//! - cave lenses under the plain, floor about 47 and roof about 58, rounded at their ends, with
-//!   a few support pillars.
+//! Dragon's Teeth (biome/dragon02, and trvd's recipes' dragon zones), shape `teeth`.
 
 use libretrv_content::kiwi::Cell;
 use serde::Deserialize;
@@ -30,10 +14,10 @@ use crate::adventure::shapes::{
 };
 use crate::worldgen::{mix, smoothstep};
 
-/// The colour blocks' kind (FACT, block_kinds: 21).
+/// The colour blocks' kind (block_kinds: 21).
 const COLOUR: u16 = 21;
 
-/// The salts of its noises and draws (ours).
+/// The salts of its noises and draws.
 const COVER: u64 = 0xD2_0002_0000;
 const SPRINGS: u64 = 0xD2_0002_0001;
 const LENS: u64 = 0xD2_0002_0002;
@@ -61,10 +45,9 @@ struct Params {
     keep_out: i32,
 }
 
-/// The cover (survey 4.2, 7.2): a skin 1 to 3 thick in patches, its share and thickness by the
-/// natural top's height (`levels`); spikes standing on any ground, and more on the hills, from a
-/// natural top of `hills_from` up (smoothed over `hills_span`). Its colours: near-black, brown or
-/// #262021 by `colours`' shares.
+/// The cover: a skin 1 to 3 thick in patches, its share and thickness by the natural top's
+/// height (`levels`). Spikes stand on any ground. More stand on the hills, from a natural top of
+/// `hills_from` up (smoothed over `hills_span`).
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Cover {
@@ -76,7 +59,7 @@ struct Cover {
     hills_from: f64,
     hills_span: f64,
     colours: [f64; 2],
-    /// The ground's dirt skin under the cover, in cells, from this natural top up (OBSERVED: the
+    /// The ground's dirt skin under the cover, in cells, from this natural top up (the
     /// hills are stone mounds under 1 to 2 cells of dirt).
     skin_from: i32,
 }
@@ -92,8 +75,9 @@ struct Level {
 }
 
 /// The springs: one at the point of a lattice cell of `cell` blocks at the rate `rate`, where
-/// the natural top stands at `above` or higher, its still cells the first of [`SPRING_CELLS`]
-/// round the point, as many as a draw by `sizes`' shares of 1, 2, ... cells gives.
+/// the natural top stands at `above` or higher. Its still cells are the first of
+/// [`SPRING_CELLS`] round the point. There are as many as a draw by `sizes`' shares of 1, 2,
+/// ... cells gives.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Springs {
@@ -104,7 +88,7 @@ struct Springs {
 }
 
 /// A spring's cells from its point, as its size takes them: a block of 4 x 4 at most, grown
-/// round the point (ours; OBSERVED clusters of 7 or more span 2 to 7 blocks a side).
+/// round the point (captured clusters of 7 or more span 2 to 7 blocks a side).
 const SPRING_CELLS: [[i32; 2]; 16] = [
     [0, 0],
     [1, 0],
@@ -124,12 +108,12 @@ const SPRING_CELLS: [[i32; 2]; 16] = [
     [2, -1],
 ];
 
-/// The lenses (survey 4.4, 7.2): a roof's underside at `roof`, following `follow` of the ground's
-/// rise over the plain's base and raised in domes up to `dome` blocks, by the cube of a ranked
-/// noise's share (OBSERVED: the roof's median 55 under ground at 68, 64 under 84, its tenth
-/// percentile 3 under the median, its ninetieth 9 to 20 over); a floor at `floor` that rises
-/// `rise` blocks outside the share `share` of the plane the `region` ranks lowest (smoothed over
-/// `width`); a void between where the floor lies under the roof.
+/// The lenses. A roof's underside lies at `roof`. It follows `follow` of the ground's rise over
+/// the plain's base. It is raised in domes up to `dome` blocks, by the cube of a ranked noise's
+/// share. The roof's median is 55 under ground at 68 and 64 under 84. Its tenth percentile is 3
+/// under the median, and its ninetieth 9 to 20 over. A floor lies at `floor`. It rises `rise`
+/// blocks outside the share `share` of the plane the `region` ranks lowest (smoothed over
+/// `width`). A void lies between where the floor lies under the roof.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Lens {
@@ -270,7 +254,7 @@ impl Teeth {
     }
 
     /// The cover's colour at `(x, z)`, its `k`th cell: near-black with its red jittered, brown
-    /// with its three channels jittered together, or #262021 (OBSERVED, survey 4.2).
+    /// with its three channels jittered together, or #262021.
     fn colour(&self, x: i32, z: i32, k: u64) -> Cell {
         let pick = self.draw(COVER ^ 2, x, z);
         let jitter = mix(self.seed ^ COVER ^ 3 ^ k ^ mix(x as u64 ^ mix(z as u64)));
@@ -312,7 +296,7 @@ impl Shape for Teeth {
         }
         let (skin, stack) = self.cover_at(at.x, at.z, settled.height);
         // A spring rises from the skin, not from a spike or a hill's crest: its bed stands level
-        // with its neighbours (OBSERVED on 74 %, survey 4.3).
+        // with its neighbours (on 74 % in captures).
         let spring = stack <= skin && at.blended >= self.springs.above && self.spring(at.x, at.z);
         let thickness = skin.max(stack);
         if thickness > 0 && settled.height + thickness < 255 {
@@ -361,8 +345,8 @@ impl Shape for Teeth {
                 layers.plantless = true;
                 layers
             }
-            // A spring's bed is the dirt under its lava (OBSERVED: dirt or stone, level with
-            // its neighbours on 74 %, survey 4.3).
+            // A spring's bed is the dirt under its lava (dirt or stone, level with
+            // its neighbours on 74 %).
             None => self.ground.layers(at),
         };
         if !at.cleared
@@ -410,7 +394,7 @@ impl Shape for Teeth {
         super::VERSION
     }
 
-    /// No water of its own: its liquid is the springs' lava (OBSERVED, survey 2).
+    /// No water of its own: its liquid is the springs' lava.
     fn floods(&self) -> bool {
         false
     }

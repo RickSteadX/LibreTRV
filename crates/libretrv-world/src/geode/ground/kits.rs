@@ -1,9 +1,9 @@
-//! The cave kits (G3): the archive's `geode/cave_<x>` rooms by `world.dungeon_archive`, each a
-//! [`Kit`] in its slot frame (the archive's frame shifted by the cave data's `kits.shift`), its
-//! faces from its name (ARCHIVE: north +z, south −z, east −x, west +x), its marker cells kept
-//! aside and never written; the install's blueprints the cave data names (airlocks, rock stamps)
-//! as [`Stamp`]s; and the materials of the prefabs it names, read from the install
-//! ([`CaveKits::with_materials`]).
+//! The cave kits: the archive's `geode/cave_<x>` rooms by `world.dungeon_archive`. Each is a
+//! [`Kit`] in its slot frame (the archive's frame shifted by the cave data's `kits.shift`). Its
+//! faces come from its name (ARCHIVE: north +z, south -z, east -x, west +x). Its marker cells
+//! are kept aside and never written. The install's blueprints the cave data names (airlocks,
+//! rock stamps) come as [`Stamp`]s. Then the materials of the prefabs it names, read from the
+//! install ([`CaveKits::with_materials`]).
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -67,7 +67,7 @@ pub struct Stamp {
     pub cells: Vec<StampCell>,
 }
 
-/// The bit of `p` (slot frame, 0 to 63) in a 64³ bit set.
+/// The bit of `p` (slot frame, 0 to 63) in a 64^3 bit set.
 fn bit(p: [i32; 3]) -> Option<usize> {
     p.iter()
         .all(|v| (0..EDGE).contains(v))
@@ -81,10 +81,6 @@ fn has(set: &[u64], p: [i32; 3]) -> bool {
 
 impl Kit {
     /// Kit `name` of `file`, read by `data`.
-    ///
-    /// # Errors
-    ///
-    /// A cell outside the slot's margin, or too many kinds of cell.
     pub fn new(name: &str, file: &Blueprint, data: &CaveData) -> Result<Self, String> {
         let [sx, sy, sz] = data.kits.shift;
         let mut grid = Grid::new();
@@ -221,7 +217,7 @@ impl Kit {
     }
 }
 
-/// The trvd faces a kit's name opens: its leading face words (ARCHIVE gap-1-2 C10).
+/// The trvd faces a kit's name opens: its leading face words (the archive's naming).
 #[must_use]
 pub fn faces(name: &str) -> Vec<Face> {
     let face = |word: &str| {
@@ -260,10 +256,6 @@ impl Stamp {
 impl CaveKits {
     /// The kits of the archive whose `poi` folder is `root` for each cave whose data names a
     /// folder, and the stamps its data names by `airlock`'s lookup of a blueprint name.
-    ///
-    /// # Errors
-    ///
-    /// A folder or a kit that does not read.
     pub fn read(
         root: &Path,
         airlock: &dyn Fn(&str) -> Option<Arc<Blueprint>>,

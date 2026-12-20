@@ -1,5 +1,5 @@
--- Schema version 37 (moderation): what an admin did to an account, the spam reports players
--- filed, and the server switches an admin set at run time. Times are RFC 3339 UTC text.
+-- Schema version 37: what an admin did to an account, the spam reports players filed, and the server
+-- switches an admin set at run time. Times are RFC 3339 UTC text.
 
 -- A ban, a chat mute or a kick of an account. A ban or a mute holds until `ends_at` (NULL:
 -- for good) or until an admin lifts it; a kick is over when it is made (`ends_at` = `created_at`).

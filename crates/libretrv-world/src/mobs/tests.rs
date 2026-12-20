@@ -1,5 +1,5 @@
 #[test]
-fn a_mobs_role_and_prefab_scale_its_levels_health_and_stat_12_and_its_birth_tells_them() {
+fn role_and_prefab_scale_mob() {
     use crate::combat::{OUTGOING_DAMAGE, PHYSICAL_DAMAGE, SPELL_DAMAGE, STABILITY};
     use crate::dungeons::KitClass;
     let data = Data::builtin();
@@ -41,9 +41,9 @@ fn a_mobs_role_and_prefab_scale_its_levels_health_and_stat_12_and_its_birth_tell
 }
 
 #[test]
-fn a_level_12_mobs_basic_swing_deals_72000_before_the_players_side_and_no_share() {
+fn level_12_swing_deals_72000() {
     // Its attack's stat 0 (12) times 1, times its stat 12 (6,000), then a target of incoming 1
-    // with no Light or Dark (FACT `FUN_1408bfb90`): the same at any of the target's health.
+    // with no Light or Dark (`FUN_1408bfb90`): the same at any of the target's health.
     let mob = TierStats::of(Data::builtin(), 12, MobRole::Normal, None).stats;
     let target = base_stats();
     let hit = |most| {
@@ -53,13 +53,13 @@ fn a_level_12_mobs_basic_swing_deals_72000_before_the_players_side_and_no_share(
     assert_eq!((hit(1_000), hit(1_000_000)), (72_000, 72_000));
 }
 
-/// gems D2b 1 and 3 (OBSERVED DW, L12; water/mobs-bosses.md 6 and 9): a large dungeon boss's add,
-/// a boss-minion pirate_cannoneer (a shooter at 1), is born at 3.0 times the level's health and
-/// hits for 72,000 × 0.6 (43,199 seen); a tank adds 2.0 and 0.15 to a quest elite's 2.8 and 0.85, a
-/// speedy 0.25 to its damage, both at its level's row; a moray shoots at a health factor of 1,
-/// another shooter at 0.75.
+/// Seen in the Drowned World at level 12: a large dungeon boss's add, a boss-minion
+/// pirate_cannoneer (a shooter at 1), is born at 3.0 times the level's health. It hits for 72,000 *
+/// 0.6 (43,199 seen). A tank adds 2.0 and 0.15 to a quest elite's 2.8 and 0.85, and a speedy 0.25
+/// to its damage, both at its level's row. A moray shoots at a health factor of 1, another shooter
+/// at 0.75.
 #[test]
-fn a_boss_minion_hits_for_72000_by_0_6_a_tank_adds_2_and_a_moray_is_a_shooter_at_1() {
+fn minion_tank_moray_damage() {
     use crate::combat::OUTGOING_DAMAGE;
     let data = Data::builtin();
     let row = data.mob_tier(crate::worlds::ZoneLevel::new(12).unwrap());
@@ -102,10 +102,10 @@ fn a_boss_minion_hits_for_72000_by_0_6_a_tank_adds_2_and_a_moray_is_a_shooter_at
 }
 
 #[test]
-fn a_level_13_boss_carries_its_roles_dark() {
-    // Its level's Dark over its prefab's 0 times its role's, told at its birth (mob_tiers.yaml;
-    // OBSERVED aw: 7,620 on ordinary births, ×1.07 on quest bosses, ×1.08 with one more tag);
-    // below, none.
+fn level_13_boss_carries_dark() {
+    // Its level's Dark over its prefab's 0 times its role's, sent at its birth
+    // (mob_tiers.yaml). That's 7,620 on ordinary births, times 1.07 on quest bosses and 1.08
+    // with one more tag. Below, none.
     let data = Data::builtin();
     let prefab = libretrv_content::tables::Prefab {
         stats: Some(vec![0.0; crate::stats::STAT_COUNT]),
@@ -185,7 +185,7 @@ fn brain(at: [f32; 3], start: Instant) -> Brain {
 }
 
 #[test]
-fn the_mobs_after_one_player_get_places_of_their_own_around_it() {
+fn chasers_get_own_places() {
     let radius = ai().surround_radius;
     let surround_offset = |index, count| surround_offset(index, count, radius);
     assert_eq!(surround_offset(0, 1), None, "alone: straight at it");
@@ -207,7 +207,7 @@ fn the_mobs_after_one_player_get_places_of_their_own_around_it() {
 }
 
 #[test]
-fn a_mob_with_a_place_stops_there_facing_the_player() {
+fn placed_mob_stops_facing_player() {
     let start = Instant::now();
     let player = [4.5, 85.0, 0.5];
     let mut brain = brain([0.5, 85.0, 0.5], start);
@@ -226,7 +226,7 @@ fn a_mob_with_a_place_stops_there_facing_the_player() {
 }
 
 #[test]
-fn mobs_stand_on_block_centres_facing_the_player() {
+fn mobs_stand_on_block_centres() {
     let (position, home, yaw) = mob_place(Position::new(63.5, 85.0, 64.5), [3.0, 0.0, 0.0]);
     assert_eq!(position, [66.5, 85.0, 64.5]);
     assert_eq!(home, [66, 85, 64]);
@@ -238,7 +238,7 @@ fn mobs_stand_on_block_centres_facing_the_player() {
 }
 
 #[test]
-fn a_newborn_mob_keeps_still_until_it_wakes() {
+fn newborn_mob_waits_to_wake() {
     let start = Instant::now();
     let mut brain = Brain::new(MOB, [0.5, 85.0, 0.5], 0.0, &seed(), start);
     let near = [(PLAYER, [2.5, 85.0, 0.5])];
@@ -257,8 +257,8 @@ fn run(
 }
 
 /// [`Brain::think`] at `now`, offered the nearest of `players` it looks for, as `Sim` offers the
-/// first valid one, its back-off's next spot over `terrain`, as `Sim::route` finds it, and its
-/// shot's gate open, as `Sim` finds it over open ground.
+/// first valid one. It is offered its back-off's next spot over `terrain`, as `Sim::route` finds
+/// it. Its shot's gate is open, as `Sim` finds it over open ground.
 fn think(
     brain: &mut Brain,
     now: Instant,
@@ -359,7 +359,7 @@ impl Terrain for Ledge {
 }
 
 #[test]
-fn a_mob_walks_off_a_ledge_falls_by_its_gravity_and_lands() {
+fn mob_falls_off_ledge() {
     let start = Instant::now();
     let mut brain = brain([1.5, 85.0, 0.5], start);
     walk_east(&mut brain, start);
@@ -400,7 +400,7 @@ fn a_mob_walks_off_a_ledge_falls_by_its_gravity_and_lands() {
 }
 
 #[test]
-fn a_mob_climbs_a_step_and_steps_down_one_telling_where_it_is() {
+fn mob_climbs_and_descends_steps() {
     let start = Instant::now();
     // A row of blocks one high at x 3 across the mob's way.
     let step = Ground {
@@ -419,7 +419,7 @@ fn a_mob_climbs_a_step_and_steps_down_one_telling_where_it_is() {
 }
 
 #[test]
-fn a_wall_stops_a_chaser_until_its_target_moves_aside() {
+fn wall_stops_chaser() {
     let start = Instant::now();
     // A wall two high at x 3, too high to climb.
     let wall = Ground {
@@ -456,7 +456,7 @@ fn shooter(at: [f32; 3], start: Instant) -> Brain {
 }
 
 #[test]
-fn a_shooter_runs_into_range_and_shoots_on_its_period() {
+fn shooter_closes_and_shoots() {
     let start = Instant::now();
     let mut brain = shooter([0.5, 85.0, 0.5], start);
     // Aggro at 13 blocks, out of its range of 12: it runs at the player first.
@@ -496,7 +496,7 @@ fn a_shooter_runs_into_range_and_shoots_on_its_period() {
 }
 
 #[test]
-fn a_shooter_in_range_never_runs_at_a_target_that_stands_still() {
+fn shooter_in_range_holds() {
     // Circling all the time would drift it out of its range and back in, again and again.
     let start = Instant::now();
     let mut brain = shooter([0.5, 85.0, 0.5], start);
@@ -581,9 +581,9 @@ fn a_shooter_in_range_never_runs_at_a_target_that_stands_still() {
 }
 
 #[test]
-fn each_shot_slows_a_shooter_for_a_while_and_its_slows_go_out_as_they_stand() {
-    // The official firefly: from each shot (`UseItemInSlot`) its ability's slow, ×0.6, for
-    // 0.85 s, beside its walking slow of ×0.4; it moved at 1.63 blocks/s in it, 2.72 out of it.
+fn shot_slows_shooter() {
+    // The official firefly: from each shot (`UseItemInSlot`) its ability's slow, * 0.6, for
+    // 0.85 s, beside its walking slow of * 0.4; it moved at 1.63 blocks/s in it, 2.72 out of it.
     let start = Instant::now();
     let mut brain = shooter([0.5, 85.0, 0.5], start);
     let acts = run(&mut brain, start, 30.0, &[(PLAYER, [10.5, 85.0, 0.5])]);
@@ -664,11 +664,10 @@ fn each_shot_slows_a_shooter_for_a_while_and_its_slows_go_out_as_they_stand() {
 }
 
 #[test]
-fn a_shooter_keeps_its_course_a_moment_after_its_chase_begins() {
+fn shooter_keeps_course_briefly() {
     // The client turns a shooter's model and upper body to its target only at a locomotion
     // change it receives once its `shootattack` state is on; a move in its aggro's frame flies it
-    // sideways until the next change. So its first move waits `engage`, in range or out of it,
-    // aggro or provoked.
+    // sideways until the next change.
     for player in [[10.5, 85.0, 0.5], [13.0, 85.0, 0.5]] {
         let start = Instant::now();
         let mut brain = shooter([0.5, 85.0, 0.5], start);
@@ -712,7 +711,7 @@ fn a_shooter_keeps_its_course_a_moment_after_its_chase_begins() {
 }
 
 #[test]
-fn a_shooter_runs_into_range_facing_its_target_then_walks() {
+fn shooter_runs_facing_then_walks() {
     let start = Instant::now();
     let mut brain = shooter([0.5, 85.0, 0.5], start);
     // Out of range, then in: it runs at the player, then, circling or backing away, it is
@@ -749,13 +748,13 @@ fn a_shooter_runs_into_range_facing_its_target_then_walks() {
 }
 
 #[test]
-fn a_near_target_is_backed_away_from_now_and_then() {
+fn mob_backs_from_near_target() {
     let start = Instant::now();
     let player = [5.5, 85.0, 0.5];
     let mut backed = 0;
     let mut other = 0;
     // Many fireflies, each its own way: a pick with the target nearer than 8 backs away one
-    // time in five (FACT, shooterBasic field 3); the others stand or circle.
+    // time in five (shooterBasic field 3); the others stand or circle.
     for n in 0..200 {
         let seed = seed().with_attack(MobAttack::Ranged(firefly_attack()));
         let mut brain = Brain::new(EntityId(MOB.0 + n), [0.5, 85.0, 0.5], 0.0, &seed, start);
@@ -795,11 +794,11 @@ fn a_near_target_is_backed_away_from_now_and_then() {
 }
 
 #[test]
-fn a_backing_firefly_faces_its_target_while_it_shoots() {
-    // A firefly sure to back off (shooterBasic f3 at 1) from a player 4 blocks away: it heads
+fn backing_firefly_faces_target() {
+    // A firefly sure to back off (shooterBasic f3 at 1) from a player 4 blocks away. It heads
     // away facing its way, told at locomotion 6 (it looks behind it), so the client turns its
-    // model round to the player (FACT `FUN_140778750`), and its walking slow is told negated, as
-    // the official server's ×−0.4 (FACT `FUN_14077af10` mode 4; OBSERVED aw).
+    // model round to the player (`FUN_140778750`). Its walking slow is told negated, as the
+    // official server's x -0.4 (`FUN_14077af10` mode 4).
     let start = Instant::now();
     let ranged = Ranged {
         back_away: 1.0,
@@ -837,9 +836,9 @@ fn a_backing_firefly_faces_its_target_while_it_shoots() {
 }
 
 /// A mob that backs off with a wall at its back heads for a spot it can walk to, along the
-/// wall, and never into it (FACT `FUN_14080a4e0`: a straight cell walk to each spot it tries).
+/// wall, and never into it (`FUN_14080a4e0`: a straight cell walk to each spot it tries).
 #[test]
-fn a_backing_mob_against_a_wall_walks_along_it_not_into_it() {
+fn backing_mob_slides_along_wall() {
     let start = Instant::now();
     let ranged = Ranged {
         back_away: 1.0,
@@ -868,9 +867,9 @@ fn a_backing_mob_against_a_wall_walks_along_it_not_into_it() {
 }
 
 /// A thrower's back-off lasts 2 s at most while its target stays near,
-/// then it picks again (FACT `FUN_14061b180`).
+/// then it picks again (`FUN_14061b180`).
 #[test]
-fn a_throwers_back_off_ends_after_two_seconds_and_it_picks_again() {
+fn thrower_backoff_lasts_two_seconds() {
     let (start, two) = (Instant::now(), Duration::from_secs(2));
     let mut brain = brain([0.5, 85.0, 0.5], start);
     brain.near = 12.0;
@@ -881,7 +880,7 @@ fn a_throwers_back_off_ends_after_two_seconds_and_it_picks_again() {
 }
 
 #[test]
-fn a_birth_stands_on_the_ground_under_its_spot() {
+fn birth_stands_on_ground() {
     let ground = flat();
     // In the air: set down on the ground.
     assert_eq!(
@@ -934,14 +933,14 @@ fn moves(acts: &[(Duration, Act)]) -> Vec<([f32; 3], [f32; 3])> {
 }
 
 #[test]
-fn an_idle_mob_wanders_about_its_home_at_the_walking_speed() {
+fn idle_mob_wanders_home() {
     let start = Instant::now();
     let home = [10.5, 85.0, 20.5];
     let mut brain = brain(home, start);
     let acts = run(&mut brain, start, 300.0, &[]);
     let moves = moves(&acts);
     assert!(moves.len() >= 20, "{} moves in five minutes", moves.len());
-    // No tether (OBSERVED): its legs keep no bound about its home.
+    // No tether: its legs keep no bound about its home.
     assert!(ai().wander_tether.is_infinite());
     for (position, velocity) in &moves {
         assert_eq!(position[1], home[1]);
@@ -964,7 +963,7 @@ fn an_idle_mob_wanders_about_its_home_at_the_walking_speed() {
 }
 
 #[test]
-fn a_near_player_is_chased_swung_at_and_hit() {
+fn mob_chases_and_hits_player() {
     let start = Instant::now();
     let mut brain = brain([0.5, 85.0, 0.5], start);
     let player = [8.5, 86.0, 0.5];
@@ -1119,9 +1118,9 @@ fn titan_draws(lasts: Duration, seconds: f32) -> Vec<Duration> {
 }
 
 #[test]
-fn a_titans_draw_timer_runs_on_through_its_uses() {
+fn titan_draw_timer_runs_on() {
     // A use of 5.4 s outlasts two periods: the timer came due at 2 and 4 with it running, and the
-    // draw waits for the third, 6 s after the last (OBSERVED 103-463 capture).
+    // draw waits for the third, 6 s after the last (103-463 capture).
     let long = titan_draws(Duration::from_millis(5_400), 13.0);
     let gaps: Vec<Duration> = long.windows(2).map(|two| two[1] - two[0]).collect();
     assert_eq!(gaps, [Duration::from_secs(6); 2], "{long:?}");
@@ -1132,7 +1131,7 @@ fn a_titans_draw_timer_runs_on_through_its_uses() {
 }
 
 #[test]
-fn a_boss_makes_its_moves_by_their_weights_and_reach() {
+fn boss_picks_moves_by_weight() {
     let start = Instant::now();
     // Close by: every move reaches; the basic attack is drawn most, each move lands with its
     // power after its delay, but the thrown one, which fires its projectile then, and the boss
@@ -1179,7 +1178,7 @@ fn a_boss_makes_its_moves_by_their_weights_and_reach() {
 }
 
 #[test]
-fn a_boss_neither_wanders_nor_walks_home() {
+fn boss_never_wanders() {
     let start = Instant::now();
     let mut brain = boss([0.5, 85.0, 0.5], start);
     let idle = run(&mut brain, start, 20.0, &[]);
@@ -1229,7 +1228,7 @@ fn a_dodged_swing_does_not_hit() {
 }
 
 #[test]
-fn an_unreached_player_is_given_up_after_five_seconds_and_the_mob_walks_home() {
+fn unreachable_player_given_up() {
     let start = Instant::now();
     let home = [0.5, 85.0, 0.5];
     let mut brain = brain(home, start);
@@ -1266,7 +1265,7 @@ fn an_unreached_player_is_given_up_after_five_seconds_and_the_mob_walks_home() {
 }
 
 #[test]
-fn a_hit_provokes_a_mob_and_a_dead_one_thinks_no_more() {
+fn hit_provokes_mob() {
     let start = Instant::now();
     let mut brain = brain([0.5, 85.0, 0.5], start);
     let far = [20.5, 85.0, 0.5];
@@ -1283,7 +1282,7 @@ fn a_hit_provokes_a_mob_and_a_dead_one_thinks_no_more() {
 }
 
 #[test]
-fn a_late_tick_does_not_let_a_returning_mob_walk_past_home() {
+fn late_tick_stops_at_home() {
     let start = Instant::now();
     let home = [0.5, 85.0, 0.5];
     let mut brain = brain(home, start);
@@ -1357,7 +1356,7 @@ fn courses(acts: &[(Duration, Act)]) -> Vec<[f32; 3]> {
 }
 
 #[test]
-fn a_stun_holds_a_mobs_next_swing_and_the_swing_on_its_way_so_they_resume_where_they_stood() {
+fn stun_pauses_mob_swings() {
     let start = Instant::now();
     let mut brain = brain([0.5, 85.0, 0.5], start);
     // A player within reach: the mob swings at its first think.
@@ -1393,7 +1392,7 @@ fn a_stun_holds_a_mobs_next_swing_and_the_swing_on_its_way_so_they_resume_where_
 }
 
 #[test]
-fn a_stun_holds_a_shooters_bullet_and_its_shots_slow_so_they_resume_where_they_stood() {
+fn stun_pauses_shooter_bullet() {
     let start = Instant::now();
     let mut brain = shooter([0.5, 85.0, 0.5], start);
     let player = [(PLAYER, [10.5, 85.0, 0.5])];
@@ -1461,7 +1460,7 @@ fn a_stun_holds_a_shooters_bullet_and_its_shots_slow_so_they_resume_where_they_s
 }
 
 #[test]
-fn a_stunned_mob_stops_whatever_its_mods_and_takes_its_course_up_again_after() {
+fn stunned_mob_resumes_course() {
     let start = Instant::now();
     let mut brain = brain([0.5, 85.0, 0.5], start);
     // Chasing a far player along +x.
@@ -1487,7 +1486,7 @@ fn a_stunned_mob_stops_whatever_its_mods_and_takes_its_course_up_again_after() {
 }
 
 #[test]
-fn a_rooted_mob_stops_once_heads_nowhere_and_walks_the_course_it_meant_after() {
+fn rooted_mob_resumes_course() {
     let start = Instant::now();
     let mut brain = brain([0.5, 85.0, 0.5], start);
     let mut far = [(PLAYER, [12.5, 85.0, 0.5])];
@@ -1508,10 +1507,10 @@ fn a_rooted_mob_stops_once_heads_nowhere_and_walks_the_course_it_meant_after() {
 }
 
 /// With tuning.yaml's `ai.transform_on_steer` off, a chasing mob's steers leave its transform to
-/// its own timer, which goes on every `transform_period` through them (OBSERVED, the official
-/// chases' 1.05 s); with it on, each steer restarts the timer, as each carried a transform.
+/// its own timer. That timer goes on every `transform_period` through them (the official chases'
+/// 1.05 s). With it on, each steer restarts the timer, as each carried a transform.
 #[test]
-fn a_chasers_transform_keeps_its_period_through_its_steers() {
+fn chaser_transform_keeps_period() {
     let period = ai().transform_period.as_secs_f32();
     let chase = |transform_on_steer: bool| {
         let start = Instant::now();
@@ -1550,7 +1549,7 @@ fn a_chasers_transform_keeps_its_period_through_its_steers() {
 }
 
 #[test]
-fn a_crowd_read_by_its_squares_pushes_as_one_read_whole() {
+fn crowd_push_matches_whole_read() {
     // Mobs on a lattice dense enough to crowd, at uneven heights, with some on square edges.
     let mut x = 0x2545_f491_u32;
     let mut unit = || {
@@ -1583,7 +1582,7 @@ fn a_crowd_read_by_its_squares_pushes_as_one_read_whole() {
 }
 
 #[test]
-fn a_leg_swept_on_from_where_it_was_ends_as_one_swept_whole_each_tick() {
+fn split_sweep_matches_whole() {
     // Walking east into a wall two high at x 10, and north-east over open ground: the same acts
     // and course with the sweep carried on from tick to tick as with each tick's sweep from the
     // leg's start.
@@ -1668,7 +1667,7 @@ fn lair_boss_draws(
 }
 
 #[test]
-fn a_lair_boss_uses_its_slots_at_the_observed_cadence() {
+fn lair_boss_slot_cadence() {
     use libretrv_content::tables::Sequence;
     // Each keyed as the table reads it, so that its 0x72 makes its move thrown.
     let ability = |path: &str, thrown: bool| Prefab {
@@ -1688,8 +1687,8 @@ fn a_lair_boss_uses_its_slots_at_the_observed_cadence() {
             .collect()
     };
     // The mushroom cave boss, a `throwerBasic` (f0 12, f1 18) of 0x56 f3 2.0, throws its bomb or
-    // its cloud every 2.0 s from draw to draw (OBSERVED na: 2.022 and 2.028 s), not after each
-    // throw's delay and a recovery (2.1 s), as trvd's undrawn bosses did.
+    // its cloud every 2.0 s from draw to draw. That is not after each throw's delay and a
+    // recovery (2.1 s), as trvd's undrawn bosses did.
     let mushroom = Prefab {
         path: "npc/biped_mushroom_cave_boss".into(),
         behaviour: Some(Behaviour {
@@ -1717,9 +1716,9 @@ fn a_lair_boss_uses_its_slots_at_the_observed_cadence() {
         assert!((gap - 2.0).abs() <= TICK.as_secs_f32(), "{draws:?}");
     }
     // The wight king, a `meleeBasic` of f3 1.3: its basic attack (5) and its slam (1), every
-    // 1.3 s from draw to draw (OBSERVED: 1.325 to 1.339 s, 13 gaps), and a draw due while the
-    // slam's 1.6 s run is skipped, the next coming two periods after the slam's (OBSERVED: 2.667
-    // to 2.678 s, 5 gaps).
+    // 1.3 s from draw to draw (1.325 to 1.339 s, 13 gaps). A draw due while the slam's 1.6 s
+    // run is skipped, the next coming two periods after the slam's (2.667 to 2.678 s, 5
+    // gaps).
     let wight = Prefab {
         path: "npc/biped_wight_king_boss".into(),
         behaviour: Some(Behaviour {
@@ -1771,11 +1770,11 @@ fn two_chasers(crowds: bool) -> [[f32; 3]; 2] {
 }
 
 #[test]
-fn two_f16_walkers_chasing_one_player_end_apart() {
+fn f16_walkers_end_apart() {
     // Two mobs of 0x56 f16 after one player: each pushes the other off along the line between
-    // them, the unit direction over the distance within 2 blocks, at most 3 blocks/s (FACT
-    // `FUN_14077b610`), so they stand apart at the player rather than in one spot; without f16
-    // they end where they would stack.
+    // them. The push is the unit direction over the distance within 2 blocks, at most 3
+    // blocks/s (`FUN_14077b610`). So they stand apart at the player rather than in one spot.
+    // Without f16 they end where they would stack.
     let apart = |[a, b]: [[f32; 3]; 2]| (a[0] - b[0]).hypot(a[2] - b[2]);
     let crowded = apart(two_chasers(true));
     let stacked = apart(two_chasers(false));

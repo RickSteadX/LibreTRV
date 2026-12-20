@@ -1,8 +1,4 @@
 //! Text or JSON-lines output on stdout.
-//!
-//! Nothing printed holds a key, a ticket, a session token, an account id or an email: stage
-//! records carry type names, lengths and timings, events carry entity ids and positions, and the
-//! start line names the build and where the keys came from.
 
 use std::fmt::{Arguments, Display};
 use std::io::Write;
@@ -92,7 +88,6 @@ impl Out {
         }
     }
 
-    /// One stage record.
     pub fn stage(&self, record: &StageRecord) {
         if self.json {
             self.tagged_line("stage", record);
@@ -174,7 +169,6 @@ impl Out {
         }
     }
 
-    /// An event.
     pub fn event(&self, at_ms: u64, event: &Event) {
         if self.json {
             self.line(&json!({ "kind": "event", "at_ms": at_ms, "event": event }));
@@ -230,7 +224,6 @@ impl Out {
         }
     }
 
-    /// The session was closed.
     pub fn closed(&self, summary: &CloseSummary) {
         if self.json {
             self.tagged_line("closed", summary);

@@ -1,55 +1,6 @@
-//! The hub's map columns: what the entry's map data and map streaming send, read once at
-//! startup into libretrv-world's model of them ([`libretrv_world::ColumnSet`],
+//! The hub's map columns: what the entry's map data and map streaming send. They are read once at
+//! startup into the libretrv-world model ([`libretrv_world::ColumnSet`],
 //! [`libretrv_world::ColumnTerrain`]).
-//!
-//! The hub's model reads the entry's columns ([`super::content::HubEntry::map_columns`]) in memory
-//! only: each column's cells with its field-3 overrides applied as the client applies them (FACT,
-//! docs/research/protocol-map/world.md section 2.2), its shell (header, fixed parts, records) as
-//! captured, and its owner, fields 4 and 5. What lies past them is `world.map_beyond`
-//! ([`MapBeyond`]): by default the captured plaza with generated ground behind it
-//! (`HubModel::with_plaza`); with `captured`, the entry's columns, the captured columns of
-//! `world.map_columns` and one flat column beyond (`HubModel::from_entry`). The model is the one
-//! source of every column trvd sends and of the cells a refused block edit puts back
-//! (`crate::world::build`).
-//!
-//! # The ground behind the plaza
-//!
-//! With `world.map_beyond: generated` (the default; docs/worldgen.md), `HubModel::with_plaza`
-//! builds the model with [`libretrv_world::ColumnSet::with_plaza`] from the entry's columns and, with
-//! `world.map_columns`, the captured ones:
-//!
-//! - **The plaza**, the 8-connected block of protected columns around the spawn's column
-//!   ([`libretrv_world::ColumnData::is_protected`]), goes out as captured, its records with it.
-//! - **Every other origin is generated** ([`libretrv_world::worldgen`]), meeting the plaza's ground.
-//!
-//! # Column owners and the protection switch
-//!
-//! `WORLD_MAP_DATA` field 4 is the column's owner, an entity id, and field 5 tells the client to
-//! apply it; field 5 without field 4 sets the owner to 0 (FACT,
-//! docs/research/protocol-map/mining.md section 2.3). The client damages no block of a column
-//! owned by another id, no cell whose data word has wire bit 30 ([`PROTECTED_CELL_BIT`]) and no
-//! block harder than the tool's power, 300 (section 2.2); the plaza's kind 23 has hardness 500.
-//! The captured entry's columns carry owner 1 with field 5, which protects the hub's centre
-//! (OBSERVED in 49 of the 62 columns of the hub capture's entry, each of them also
-//! holding cells with bit 30 or of kind 23; mining.md section 2.4).
-//!
-//! Every column goes out in one of two variants, which the hub's switch picks
-//! ([`libretrv_world::Registry::set_protection`]): **protected**, as captured, or **open**
-//! ([`libretrv_world::open_cell`]): bit 30 cleared, kind 23 turned into 24, field 4 dropped and field
-//! 5 set. A plot's lot is served empty, the cornerstone base under its floor
-//! (`HubModel::clear_lots`).
-//!
-//! # The flat column
-//!
-//! With `world.map_beyond: captured`, [`libretrv_world::ColumnSet::from_entry`] makes it, and the
-//! generated ground's chunks follow its rules: its layers are the most common cell column of the
-//! entry's edge columns, cell for cell; a chunk whose 16 layers hold no block has no cells
-//! (INFERRED all air, as in the captured columns above the ground), and every chunk copies the
-//! 78-byte fixed part of a captured chunk at the same height (docs/research/s9-map-columns.md).
-//!
-//! Nothing read from the entry is logged or kept on disk: [`ColumnsSummary`] holds counts, sizes
-//! and heights only, [`CapturedColumnsSummary`] counts, sizes and the bounds of the column
-//! origins, [`ProtectionSummary`] counts.
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fmt;
@@ -85,16 +36,16 @@ pub use libretrv_world::stream::STREAM_RADIUS;
 /// of the hub's streaming ([`libretrv_world::InstanceConfig::stream`]).
 pub use libretrv_world::StreamSettings as MapStreamSettings;
 
-/// The smallest and largest streaming radius the configuration takes, in blocks; ours.
+/// The smallest and largest streaming radius the configuration takes, in blocks.
 pub const STREAM_RADIUS_RANGE: std::ops::RangeInclusive<u32> = 16..=512;
 
-/// Columns sent to one player per movement tick, at most; ours (the official server sent 1 to 25
-/// per frame, OBSERVED).
+/// Columns sent to one player per movement tick, at most. The official server sends 1 to 25 per
+/// frame.
 pub const COLUMNS_PER_FRAME: usize = 16;
 
-/// How map streaming paces the columns past a player's entry (the world host's `send_streamed`):
-/// none for `hold` after the player joins, then at most `batch` columns once every `period`, each
-/// still in a frame of its own unless the map-data outbox is past half.
+/// How map streaming paces the columns past a player's entry (the world host's `send_streamed`).
+/// None for `hold` after the player joins, then at most `batch` columns once every `period`. Each
+/// is still in a frame of its own unless the map-data outbox is past half.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct StreamPacing {
     /// How long after the join no column streams.
@@ -106,7 +57,7 @@ pub struct StreamPacing {
 }
 
 impl StreamPacing {
-    /// The official server's (OBSERVED, a capture's five world entries, the
+    /// The official server's (a capture's five world entries, the
     /// hub's and the adventure worlds' alike): the first column 6.1 to 6.7 s after `WORLD_READY`,
     /// then a frame of columns about every 0.53 s.
     pub const OFFICIAL: Self = Self {
@@ -129,22 +80,21 @@ impl Default for StreamPacing {
     }
 }
 
-/// The hub's bounds while streaming is on, inclusive: wide enough to walk out; ours.
+/// The hub's bounds while streaming is on, inclusive: wide enough to walk out.
 pub const HUB_STREAM_BOUNDS: ([i32; 3], [i32; 3]) = ([-4096, 0, -4096], [4095, 255, 4095]);
 
-/// An adventure world's bounds, inclusive: libretrv-world's, ±8,192 around the official worlds'
+/// An adventure world's bounds, inclusive: libretrv-world's, +/-8,192 around the official worlds'
 /// land, which reaches some 5,900 blocks from the origin before the Sea of Regret.
 pub const ADVENTURE_STREAM_BOUNDS: ([i32; 3], [i32; 3]) =
     libretrv_world::provisional::ADVENTURE_BOUNDS;
 
-/// The Sky Realm's bounds, inclusive: ±8,192, the client's clamp of its seed warm-up box (FACT,
-/// w2 section 1). Its layout has no edge, and the official server streamed columns past ±4,096
-/// (OBSERVED: to z 4,256, the player 4,066 out with land still going).
+/// The Sky Realm's bounds, inclusive: +/-8,192, the client's clamp of its seed warm-up box. Its
+/// layout has no edge, and the official server streamed columns past +/-4,096 (to z 4,256, the
+/// player 4,066 out with land still going).
 pub const SKY_STREAM_BOUNDS: ([i32; 3], [i32; 3]) = ([-8192, 0, -8192], [8191, 255, 8191]);
 
-/// How many map columns along each axis an adventure world's entry sends around its spawn: 8 by
-/// 8, the 64 columns of the official adventure worlds' first map data (OBSERVED in a
-/// capture).
+/// How many map columns along each axis an adventure world's entry sends around its spawn: 8
+/// by 8. That's the 64 columns of the official adventure worlds' first map data.
 pub const ADVENTURE_ENTRY_EDGE: i32 = 8;
 
 /// The origins of the columns an adventure world's entry sends, for its spawn at the block
@@ -199,11 +149,11 @@ impl From<ColumnsError> for WorldError {
     }
 }
 
-/// What lies past the hub's plaza (`world.map_beyond` and `world.map_seed`; module docs).
+/// What lies past the hub's plaza (`world.map_beyond` and `world.map_seed`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MapBeyond {
     /// The plaza's columns as captured and the ground behind it generated with these settings
-    /// (`generated`, the default; docs/worldgen.md).
+    /// (`generated`, the default).
     Generated(GenSettings),
     /// The entry's columns, the captured ones of `world.map_columns` past them and the flat column
     /// beyond (`captured`).
@@ -309,7 +259,7 @@ impl fmt::Display for ColumnsSummary {
 }
 
 /// What the official protection of the hub's columns is made of, and so what their open
-/// variants change, by counts (module docs; safe to log).
+/// variants change, by counts (safe to log).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct ProtectionSummary {
@@ -350,17 +300,16 @@ impl fmt::Display for ProtectionSummary {
     }
 }
 
-/// The owner of the hub's centre's columns (OBSERVED: 49 of the 62 columns of the hub
-/// capture's entry). Every other owner of the goldens names one column, a lot's, its plot's id
-/// (OBSERVED, every plot of the goldens).
+/// The owner of the hub's centre's columns (49 of the 62 columns of the hub
+/// capture's entry). Every other owner of the captures names one column, a lot's, its plot's id
+/// (every plot of the captures).
 pub(crate) const CENTRE_OWNER: u64 = 1;
 
-/// `WORLD_MAP_DATA` field 4: the column's owner, an entity id (FACT,
-/// docs/research/protocol-map/mining.md section 2.3).
+/// `WORLD_MAP_DATA` field 4: the column's owner, an entity id.
 pub(crate) const OWNER_FIELD: u32 = 4;
 
-/// `WORLD_MAP_DATA` field 5: the client sets the column's owner to field 4, 0 without it (FACT,
-/// mining.md section 2.3).
+/// `WORLD_MAP_DATA` field 5: the client sets the column's owner to field 4, 0 without
+/// it.
 pub(crate) const SET_OWNER_FIELD: u32 = 5;
 
 /// Whether the client applies an owner other than 0 to the column `message` carries, and whether
@@ -419,8 +368,8 @@ impl OverrideCounts {
 pub(crate) type BlockEntities = HashMap<(i32, i32), Arc<[wire::MapdataChunkOverrides]>>;
 
 /// The block-entity updates of `data`'s field 3: its structs in their order, each with list 4
-/// (and any field the schema does not name) as captured; the client applies them after the cells
-/// (FACT, docs/research/protocol-map/world.md section 2.2; OBSERVED 1 in the entry's 62 columns).
+/// (and any field the schema does not name) as captured. The client applies them after the
+/// cells.
 pub(crate) fn block_entity_overrides(
     data: &wire::WorldMapData,
 ) -> Option<Arc<[wire::MapdataChunkOverrides]>> {
@@ -446,8 +395,8 @@ pub(crate) fn block_entity_overrides(
     )
 }
 
-/// The cells `data`'s field 3 sets, for the model ([`ColumnOverride`]), and what it leaves out.
-/// FACT (docs/research/protocol-map/world.md section 2.2): lists 0 to 3 hold each cell's index,
+/// The cells `data`'s field 3 sets, for the model ([`ColumnOverride`]), and what it leaves out.:
+/// lists 0 to 3 hold each cell's index,
 /// kind, data word and light; list 4 updates block entities.
 pub(crate) fn column_overrides(data: &wire::WorldMapData) -> (Vec<ColumnOverride>, OverrideCounts) {
     let mut counts = OverrideCounts::default();
@@ -494,7 +443,7 @@ pub(crate) fn column_overrides(data: &wire::WorldMapData) -> (Vec<ColumnOverride
 }
 
 /// The column of the `WORLD_MAP_DATA` `message` (`data` its typed view) at `origin` as the model
-/// holds it (module docs), what of the official protection it carries, and what of its field 3
+/// holds it, what of the official protection it carries, and what of its field 3
 /// the model took. Errors hold kiwi's reasons, no values.
 fn model_column(
     message: &RawMessage,
@@ -553,7 +502,7 @@ pub fn open_overrides(overrides: &mut wire::MapdataChunkOverrides) -> usize {
 pub const MAP_COLUMNS_FORMAT: &str = "trv-map-columns/1";
 
 /// Largest captured map-column file read: a walk around the official hub is some thousands of
-/// columns of 1.4 to 20 KB each (OBSERVED sizes, docs/research/s9-map-columns.md section 1).
+/// columns of 1.4 to 20 KB each.
 const MAX_COLUMNS_FILE: u64 = 512 << 20;
 
 /// Most captured columns read: 2,048 by 2,048 blocks, far more than the official hub streamed
@@ -625,12 +574,11 @@ impl fmt::Display for CapturedColumnsSummary {
     }
 }
 
-/// One captured column.
 struct CapturedColumn {
     origin: (i32, i32),
     /// The `WORLD_MAP_DATA` as the file holds it, its owner included when the file keeps it.
     message: RawMessage,
-    /// The column as the model holds it (module docs).
+    /// The column as the model holds it.
     data: Arc<ColumnData>,
     /// What of the official protection it carries.
     protection: ProtectionSummary,
@@ -702,14 +650,6 @@ struct ReadColumn {
 
 impl CapturedColumns {
     /// Reads a file written by `trvcap map-columns`, strictly: every column must decode.
-    ///
-    /// # Errors
-    ///
-    /// [`CapturedColumnsError::Io`] when the file cannot be read; [`CapturedColumnsError::Format`]
-    /// when it is not a complete `trv-map-columns/1` file within the size limits, a column is
-    /// not a `WORLD_MAP_DATA` at its line's 16-aligned origin that decodes into the model, two
-    /// columns share an origin, or a plot line is not a plot's `WORLD_SPAWN_ENTITY`. The reason
-    /// names the line. A misplaced plot is left out and logged rather than refused.
     pub fn load(path: &Path) -> Result<Self, CapturedColumnsError> {
         let bad = |reason: String| CapturedColumnsError::Format {
             path: path.to_path_buf(),
@@ -931,7 +871,7 @@ fn worker_threads() -> usize {
         .clamp(1, 8)
 }
 
-/// The hub's map columns as libretrv-world's model (module docs): the entry's, the captured ones past
+/// The hub's map columns as libretrv-world's model: the entry's, the captured ones past
 /// them and the flat column beyond, read once at startup.
 pub(crate) struct HubModel {
     set: ColumnSet,
@@ -994,7 +934,7 @@ fn updates_in(updates: Option<&Arc<[wire::MapdataChunkOverrides]>>) -> usize {
 
 impl HubModel {
     /// Reads the entry's columns (`WORLD_MAP_DATA` messages) into the model, with the flat column
-    /// beyond them (module docs): `world.map_beyond: captured`. When the entry sends a column
+    /// beyond them: `world.map_beyond: captured`. When the entry sends a column
     /// twice, the later one counts, as for the client.
     pub(crate) fn from_entry(columns: &[RawMessage]) -> Result<Self, ColumnsError> {
         let decoded = decode_entry(columns)?;
@@ -1044,9 +984,7 @@ impl HubModel {
 
     /// Reads the entry's columns (`WORLD_MAP_DATA` messages) and the captured ones of `captured`
     /// into the model of the hub's plaza and the ground generated with `settings` behind it (module
-    /// docs, "The ground behind the plaza"); `stubs` are generated too. Its plaza is `stamp`'s
-    /// when given: the hub's plaza blueprint written over the columns its box covers
-    /// ([`ColumnSet::with_stamped_plaza`]).
+    /// docs, "The ground behind the plaza"); `stubs` are generated too.
     pub(crate) fn with_plaza(
         columns: &[RawMessage],
         stubs: &[[i32; 2]],
@@ -1143,7 +1081,7 @@ impl HubModel {
         self
     }
 
-    /// Adds the captured columns past the entry's (module docs): streamed instead of the flat
+    /// Adds the captured columns past the entry's: streamed instead of the flat
     /// column, and in the terrain. A captured column at an origin of the entry's is left out, and
     /// counted in the summary.
     pub(crate) fn add_captured(&mut self, columns: &CapturedColumns) {
@@ -1178,12 +1116,12 @@ impl HubModel {
     }
 
     /// The block-entity updates the columns carry, by origin, for the messages trvd sends of
-    /// them (module docs).
+    /// them.
     pub(crate) fn block_entities(&self) -> BlockEntities {
         self.block_entities.clone()
     }
 
-    /// Clears the captured lots (module docs): every owner but the centre's
+    /// Clears the captured lots: every owner but the centre's
     /// ([`CENTRE_OWNER`]) goes, and the lot of each of the entry's `plots` is an empty lot.
     pub(crate) fn clear_lots(&mut self, plots: &[CapturedPlot]) -> usize {
         let lots: Vec<([i32; 2], i32)> = plots
@@ -1202,10 +1140,10 @@ impl HubModel {
         ColumnTerrain::from_set(self.set, blocks, provisional::HUB_SPAWN_COLUMN)
     }
 
-    /// Another hub's terrain (the geode hub's): the model, the spawn at `spawn`, where its entry's
-    /// respawn rule puts a player (`HubEntry::respawn_point`), else on the top block at the
-    /// middle of its entry's columns (INFERRED: an entry's columns lie around its spawn, as an
-    /// adventure world's do, [`adventure_entry`]).
+    /// Another hub's terrain (the geode hub's): the model, the spawn at `spawn`. The spawn is
+    /// where its entry's respawn rule puts a player (`HubEntry::respawn_point`), else on the top
+    /// block at the middle of its entry's columns. An entry's columns are assumed to lie around
+    /// its spawn, as an adventure world's do ([`adventure_entry`]).
     pub(crate) fn terrain_at(
         self,
         blocks: &BlockCatalog,
@@ -1251,7 +1189,7 @@ pub(crate) fn extent(terrain: &ColumnTerrain) -> Option<libretrv_store::Aabb> {
     ))
 }
 
-/// Still water's kind (FACT, the exe's block 19): no floor to stand on.
+/// Still water's kind (the exe's block 19): no floor to stand on.
 const WATER_KIND: u16 = 19;
 
 /// The hub's plaza blueprint as startup reads it from the dungeon archive
@@ -1284,8 +1222,8 @@ impl HubPlaza {
     }
 }
 
-/// `entry`'s spawns stood on the plaza `stamp` wrote over `terrain` ([`HubEntry::on_plaza`]): a
-/// body stands in a cell of air with air over it and a block other than water under it, and a
+/// `entry`'s spawns stood on the plaza `stamp` wrote over `terrain` ([`HubEntry::on_plaza`]). A
+/// body stands in a cell of air with air over it and a block other than water under it. A
 /// marker of a prefab `known` lacks is left out.
 pub(crate) fn stand_on_plaza(
     entry: &HubEntry,
@@ -1306,14 +1244,9 @@ pub(crate) fn stand_on_plaza(
     entry.on_plaza(stamp.objects(), covers, stands, stamp.ground(), known)
 }
 
-/// Where a hub NPC put at a place stands on `terrain`, and the block it stands on: on the floor
-/// nearest the place's block in its column (up out of the ground, else down to the first floor,
-/// 32 blocks at most each way), 0.001 over the block above it. OBSERVED, the Qubeslys: so in the
-/// October and November hubs' spawns, and where the official server stood them in December's,
-/// whose spawns put each in its floor's block and whose transform a second later stood it on
-/// the block above (Qubesly 04 at y 81 over the floor block 81, then 82; 01, 02 and 05 alike;
-/// session 20261205T162956Z conn 2). Where no floor is in reach, the place as it is
-/// ([`as_placed`]).
+/// Where a hub NPC put at a place stands on `terrain`, and the block it stands on. It stands on
+/// the floor nearest the place's block in its column (up out of the ground, else down to the
+/// first floor, 32 blocks at most each way). It is 0.001 over the block above it.
 pub(crate) fn npc_stand(terrain: &ColumnTerrain) -> impl Fn([f32; 3]) -> ([f32; 3], [i32; 3]) + '_ {
     const REACH: i32 = 32;
     const RISE: f32 = 0.001;
@@ -1422,15 +1355,11 @@ pub(crate) fn block_entities_at(
         .map(|updates| &updates[..])
 }
 
-/// `messages`, the entry's map data, in the variant `open` names (module docs): each entry
+/// `messages`, the entry's map data, in the variant `open` names: each entry
 /// `WORLD_MAP_DATA` replaced by its column as `encode` gives it from `terrain` (e.g.
 /// [`libretrv_world::Instance::entry_column`]), with its `block_entities` and without the world's
 /// edits, which follow at the join; each `MAPDATA_BLOCK_CHANGE` opened in the open variant; the
-/// rest as it is. A stub ([`map_stub`]) always comes from the model, whatever its ground: the
-/// entry lists its origin for the model to fill (a club's world's flat ground among them). With
-/// generated ground every captured entry column comes from the model too and a block change in
-/// generated ground is left out; otherwise a captured column the model lacks, or one that does
-/// not encode, goes out as captured.
+/// rest as it is.
 pub(crate) fn entry_map_data(
     terrain: &ColumnTerrain,
     encode: impl Fn([i32; 2]) -> Option<Result<EncodedColumn, WorldError>>,
@@ -1500,9 +1429,7 @@ pub(crate) fn entry_map_data(
 
 /// `WORLD_MAP_DATA {0: x, 1: z}` without a column: the stub
 /// `crate::world::content::CapturedEntryContent::fill_manifest` adds to the entry's map data for
-/// an origin its column manifest lists and no source holds, with generated ground. Fields 0 and 1
-/// are always there, 0 too, so that it never reads as the empty `WORLD_MAP_DATA` an entry
-/// without columns ends with; [`entry_map_data`] fills it from the model.
+/// an origin its column manifest lists and no source holds, with generated ground.
 pub(crate) fn map_stub(x: i32, z: i32) -> RawMessage {
     let mut message = wire::WorldMapData {
         x: Some(x),
@@ -1534,9 +1461,7 @@ pub(crate) fn stub_origin(message: &RawMessage) -> Option<[i32; 2]> {
 }
 
 /// `messages` without the stubs ([`map_stub`]) that nothing filled: the map-data connection's
-/// last step, so that the client never gets a `WORLD_MAP_DATA` without its column. Map data left
-/// without a `WORLD_MAP_DATA` ends with an empty one, as an entry without columns does
-/// ([`super::content::HubEntry::map_data_messages`]). Returns how many it took out.
+/// last step, so that the client never gets a `WORLD_MAP_DATA` without its column.
 pub(crate) fn drop_stubs(messages: &mut Vec<RawMessage>) -> usize {
     let before = messages.len();
     messages.retain(|message| stub_origin(message).is_none());
@@ -1690,7 +1615,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn an_adventure_entry_sends_the_eight_by_eight_columns_around_its_spawn() {
+    fn adventure_entry_sends_8x8() {
         for spawn in [[0, 0], [37, -5], [-200, 1_000]] {
             let origins = adventure_entry(spawn);
             assert_eq!(origins.len(), 64, "{spawn:?}");
@@ -1756,7 +1681,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn captured_columns_load_with_counts_and_bounds() {
+    fn captured_columns_load() {
         // A file written before the rename names the format troveps-map-columns/1 and reads alike.
         let mut old = sample_captured();
         old[0] = old[0].replace("trv-map-columns/1", "troveps-map-columns/1");
@@ -1782,7 +1707,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn captured_column_files_are_refused_by_line() {
+    fn bad_column_files_name_line() {
         let refused = |lines: Vec<String>, wanted: &str| {
             let error = load_captured(&lines).map(|_| ()).unwrap_err().to_string();
             assert!(error.contains(wanted), "{wanted:?} not in {error:?}");
@@ -1880,9 +1805,9 @@ pub(crate) mod tests {
         refused(lines, "more than 16384 columns");
     }
 
-    /// The base of the client's rule for overrides (FACT, docs/research/protocol-map/world.md
-    /// section 2.2), applied to a decoded column by hand: each cell set in its chunk, a chunk
-    /// without cells filled with air around it, which counts its blocks then.
+    /// The base of the client's rule for overrides, applied to a decoded column by hand: each
+    /// cell set in its chunk, a chunk without cells filled with air around it, which counts
+    /// its blocks then.
     fn apply_overrides(column: &mut KiwiColumn, overrides: &[ColumnOverride]) {
         let had: Vec<bool> = column.chunks.iter().map(|c| c.cells.is_some()).collect();
         for o in overrides {
@@ -2049,7 +1974,7 @@ pub(crate) mod tests {
     /// The private map-column file `TRV_PRIVATE_MAP_COLUMNS` names round-trips through the
     /// model; counts only.
     #[test]
-    fn private_map_columns_round_trip_through_the_model() {
+    fn private_map_columns_round_trip() {
         let Some(path) = std::env::var_os("TRV_PRIVATE_MAP_COLUMNS") else {
             return;
         };
@@ -2065,7 +1990,7 @@ pub(crate) mod tests {
     /// The private entry `TRV_PRIVATE_ENTRY` names decodes into the model as at startup; counts
     /// only.
     #[test]
-    fn private_entry_columns_round_trip_through_the_model() {
+    fn private_entry_columns_round_trip() {
         let Some(path) = std::env::var_os("TRV_PRIVATE_ENTRY") else {
             return;
         };
@@ -2156,7 +2081,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn the_entry_goes_out_from_the_model_in_the_variant_named() {
+    fn entry_uses_named_variant() {
         let mut entry = sample_entry();
         entry[2] = plaza_message(48, 64);
         let terrain = model_terrain(&entry);
@@ -2247,7 +2172,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn block_entity_updates_go_out_with_their_column() {
+    fn block_updates_ride_with_column() {
         // The plaza column with a made-up block-entity update in chunk 2's struct, beside its
         // cells: the cells go into the model, the update alone into field 3 of every message of
         // the column.
@@ -2299,7 +2224,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_hub_column_streams_from_the_encoded_store_alone() {
+    fn hub_column_streams_from_store() {
         // The hub's model of the entry: every column streamed, in either variant, and every cell a
         // refused edit puts back come from its decoded columns; the captured messages are gone.
         let mut entry = sample_entry();
@@ -2379,7 +2304,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn the_model_takes_captured_columns_past_the_entry() {
+    fn model_takes_columns_past_entry() {
         let mut model = HubModel::from_entry(&sample_entry()).unwrap();
         let mut owned = captured(80, 48, 40);
         owned
@@ -2430,7 +2355,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn the_model_refuses_entries_without_usable_columns() {
+    fn refuses_entry_without_columns() {
         assert!(matches!(
             HubModel::from_entry(&[]),
             Err(ColumnsError::NoColumns)
@@ -2452,7 +2377,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn field_3_reaches_the_model_as_the_client_reads_it() {
+    fn field_3_read_like_client() {
         let message = plaza_message(48, 64);
         let data = typed_column(&message).unwrap();
         let (cells, counts) = column_overrides(&data);
@@ -2540,10 +2465,10 @@ pub(crate) mod tests {
         hash
     }
 
-    /// What the captured path sends and shows for the synthetic hub of these tests: the entry's
+    /// What the captured path sends and shows for the synthetic hub of these tests. The entry's
     /// map data in both variants, each column streamed at the entry's, a file's and the flat
-    /// origins in both variants, with and without an edit, and the cells a refused edit puts back;
-    /// with the model's summaries, the terrain's profile id and the spawn.
+    /// origins in both variants, with and without an edit. Also the cells a refused edit puts
+    /// back, with the model's summaries, the terrain's profile id and the spawn.
     fn captured_path(model: HubModel) -> (u64, String) {
         let summary = model.summary();
         let protection = model.protection();
@@ -2651,7 +2576,7 @@ pub(crate) mod tests {
         .unwrap()
     }
 
-    /// The text [`captured_path`] gave before world generation (commit 79e6875).
+    /// The text [`captured_path`] gave before world generation existed.
     const PINNED_TEXT: &str = "4 entry columns, flat layers from 766 of 1024 cell columns of 4 \
         edge columns, flat top 40, 3 chunks with cells, 538 bytes; 2 captured columns past the \
         entry's (1 at the entry's origins left out) | 1 owned columns (3 more with an owner not \
@@ -2664,7 +2589,7 @@ pub(crate) mod tests {
         light: 15 }), Some(Cell { kind: 0, data: 0, light: 15 })]";
 
     #[test]
-    fn the_captured_path_sends_what_it_sent_before_world_generation() {
+    fn captured_path_unchanged() {
         // world.map_beyond: captured: the entry's columns, the file's past them, the flat column.
         let mut model = HubModel::from_entry(&pinned_entry()).unwrap();
         model.add_captured(&pinned_file());
@@ -2677,8 +2602,8 @@ pub(crate) mod tests {
     }
 
     /// The model of the generated-ground tests: [`sample_entry`] with the plaza of
-    /// [`plaza_message`] at the spawn's (48, 64), which carries a block-entity update, and one at
-    /// (64, 48) too, generated over; a stub at (96, 96); and the file of [`pinned_file`], whose
+    /// [`plaza_message`] at the spawn's (48, 64), which carries a block-entity update. One at
+    /// (64, 48) too, generated over. A stub at (96, 96), and the file of [`pinned_file`], whose
     /// columns lie outside the plaza.
     fn generated_model() -> (Vec<RawMessage>, HubModel) {
         let mut entry = sample_entry();
@@ -2717,7 +2642,7 @@ pub(crate) mod tests {
     /// A hub NPC stands on the floor nearest its place, from over it or from in the ground: 0.001
     /// over the block above it, whose floor block it is told.
     #[test]
-    fn a_hub_npc_stands_on_the_served_floor() {
+    fn hub_npc_stands_on_floor() {
         let (_, model) = generated_model();
         let blocks = crate::world::tables::placeholder();
         let terrain = model.terrain(&blocks.blocks).unwrap();
@@ -2743,7 +2668,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn the_model_keeps_the_plaza_and_generates_behind_it() {
+    fn model_generates_behind_plaza() {
         let (_, model) = generated_model();
         let summary = model.summary();
         let plaza = summary.plaza.unwrap();
@@ -2818,10 +2743,10 @@ pub(crate) mod tests {
         ));
     }
 
-    /// A pads world's entry goes out as its ground's column (OBSERVED on rig 2, the
-    /// client waited).
+    /// A pads world's entry goes out as its ground's column (seen with the real client, which
+    /// waited for it).
     #[test]
-    fn a_pads_worlds_entry_goes_out_from_its_ground() {
+    fn pad_world_entry_from_ground() {
         use libretrv_world::ShellTemplate;
         use libretrv_world::pads::Pads;
 
@@ -2843,7 +2768,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn the_entry_goes_out_generated_behind_the_plaza() {
+    fn entry_generated_behind_plaza() {
         let (entry, model) = generated_model();
         let block_entities = model.block_entities();
         let blocks = crate::world::tables::placeholder();
@@ -2911,7 +2836,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn warm_covers_the_generated_ring_around_the_spawn() {
+    fn warm_covers_spawn_ring() {
         let (_, model) = generated_model();
         let blocks = crate::world::tables::placeholder();
         let terrain = model.terrain(&blocks.blocks).unwrap();
@@ -2923,7 +2848,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn stubs_carry_their_origin_and_no_column() {
+    fn stubs_carry_origin_only() {
         for (x, z) in [(0, 0), (-16, 4096), (32, 0)] {
             let stub = map_stub(x, z);
             assert_eq!(stub.type_id, wire::WorldMapData::TYPE_ID);

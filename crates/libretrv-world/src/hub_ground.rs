@@ -1,7 +1,5 @@
-//! The ground behind the hub's plaza by the season its plaza shows (docs/worldgen.md section 2):
-//! data/hub_ground.yaml's rows, its header the rules. [`HubGround::of`] picks the row by the plaza
-//! edge's ground cell; [`crate::worldgen::Generator`] reads its relief, soil, decorations, lots
-//! and tint's noise from it, placed here.
+//! The ground behind the hub's plaza by the season its plaza shows:
+//! data/hub_ground.yaml's rows, its header the rules.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::{Arc, LazyLock};
@@ -30,13 +28,12 @@ const GROWTH_MARGIN: i32 = crate::adventure::DECOR_MARGIN;
 /// block: its roots' depth, up to this (the adventure ground's).
 const ROOTS_SLACK: i32 = 4;
 
-/// The spots a decoration tries in its grid square before it stands nowhere (ours): with the
+/// The spots a decoration tries in its grid square before it stands nowhere: with the
 /// fitted weights of data/hub_ground.yaml, the big ones stand as often on the hub's slopes as the
 /// capture holds them.
 const SPOT_TRIES: u64 = 12;
 
 /// The relief (the file's header).
-#[allow(missing_docs)] // the file's keys
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Relief {
@@ -61,7 +58,6 @@ pub enum SoilRule {
 }
 
 /// Decorations (the file's header).
-#[allow(missing_docs)] // the file's keys
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct GrowthRow {
@@ -70,7 +66,6 @@ pub struct GrowthRow {
 }
 
 /// Empty cornerstone lots (the file's header).
-#[allow(missing_docs)] // the file's keys
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct LotRow {
@@ -79,7 +74,6 @@ pub struct LotRow {
 }
 
 /// The tint fields' noise (the file's header).
-#[allow(missing_docs)] // the file's keys
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct TintRow {
@@ -89,7 +83,6 @@ pub struct TintRow {
 }
 
 /// A row of data/hub_ground.yaml.
-#[allow(missing_docs)] // the file's keys
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct HubGround {
@@ -141,7 +134,6 @@ impl HubGround {
             .unwrap_or_else(|| &rows[DEFAULT_ROW])
     }
 
-    /// The default row.
     pub fn default_row() -> &'static Self {
         &Self::rows()[DEFAULT_ROW]
     }
@@ -207,12 +199,12 @@ const FACINGS: [u8; 4] = [1, 3, 0, 2];
 /// Where a lot's ground just outside is read, along each side: its quarters and middle.
 const SAMPLES: [i32; 3] = [4, 8, 11];
 
-/// The lots of `row` around the plaza `plaza` (map column origins) of ground `height`, by origin:
-/// a map column within the row's reach of the plaza and outside it is one by a draw of `seed`
-/// under the row's share's threshold, the lower of two that share an edge alone
-/// ([`threshold`]); its base's top the median of the ground just outside it, at most a block over
-/// its lowest side (OBSERVED: the top less the median is 0 at 33 of the 2026-12-05 hub's 74 lots,
-/// -1 to -7 at the rest; less the lowest side's, 0 or 1 at 55), its plot facing that side.
+/// The lots of `row` around the plaza `plaza` (map column origins) of ground `height`, by origin.
+/// A map column within the row's reach of the plaza and outside it is one by a draw of `seed`
+/// under the row's share's threshold. Of two that share an edge, the lower alone is one
+/// ([`threshold`]). Its base's top is the median of the ground just outside it, at most a block
+/// over its lowest side. The top less the median is 0 at 33 of the hub's 74 lots, and -1 to -7 at
+/// the rest. Less the lowest side's, it is 0 or 1 at 55. Its plot faces that side.
 pub(crate) fn lots(
     row: &HubGround,
     seed: u64,
@@ -315,10 +307,11 @@ impl HubGrowth {
         self.kinds.len()
     }
 
-    /// The decorations standing from the grid square `(gx, gz)`: its candidates, as many as its
-    /// mean rounded up, each drawing whether it stands at the mean's share, a blueprint by weight
-    /// and its turns, then up to [`SPOT_TRIES`] spots, the first it may stand on taken: `stand`
-    /// gives its origin's `y` where it may, and none within [`GROWTH_MARGIN`] of an earlier one.
+    /// The decorations standing from the grid square `(gx, gz)`. Its candidates are as many as
+    /// its mean rounded up. Each draws whether it stands at the mean's share, a blueprint by
+    /// weight and its turns. Then it draws up to [`SPOT_TRIES`] spots and takes the first it may
+    /// stand on. `stand` gives its origin's `y` where it may, and none stands within
+    /// [`GROWTH_MARGIN`] of an earlier one.
     pub(crate) fn square(
         &self,
         seed: u64,
@@ -373,10 +366,10 @@ impl HubGrowth {
     }
 
     /// The `y` its decoration `chosen` turned `turns` stands its origin at on the block column
-    /// `(x, z)` of ground `height`, if it may: a block over the ground there, none of its base's
-    /// ground more than a block higher or lower, its roots' depth lower for one with roots
-    /// (OBSERVED: the 2026-12-05 hub's ice spikes stand on ground within a block or two under
-    /// their lowest layer, 69 % of the 243-cell one within one).
+    /// `(x, z)` of ground `height`, if it may. It is a block over the ground there, with none of
+    /// its base's ground more than a block higher or lower. For one with roots it is its roots'
+    /// depth lower. The hub's ice spikes stand on ground within a block or two under their
+    /// lowest layer, 69 % of the 243-cell one within one.
     pub(crate) fn origin_y(
         x: i32,
         z: i32,
@@ -484,7 +477,7 @@ impl TintNoise {
     /// The two values at the corner `(x, y, z)`: the first's noise of its height alone, the
     /// second's between lattice heights two apart.
     pub(crate) fn at(&self, x: i64, y: usize, z: i64) -> [f64; 2] {
-        // Corners of a world within ±2^40: exact in an f64.
+        // Corners of a world within +/-2^40: exact in an f64.
         let (fx, fz) = (x as f64, z as f64);
         // Heights 0 to 16: the conversions are exact.
         let layer = |field: u32, at: usize| {

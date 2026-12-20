@@ -1,27 +1,5 @@
 //! trvd's login endpoint and account page (`listen.auth`, `auth.mode: libre`), plain HTTP behind
-//! Caddy or `tailscale serve` (docs/flows.md section 1a):
-//!
-//! - `POST /auth/v1_2` speaks the client's own login window: `username`, `password` and `channel`
-//!   form-encoded (OBSERVED, spike S0). The right password of an account that may log in gets 200
-//!   and a ticket trvd signed (`crate::identity::tickets`), bound to the asker's address; its AS
-//!   login holds it at a gate while its sign-up is not finished or waits for approval
-//!   (`crate::signup`). A name trvd does not know begins a sign-up by first login when sign-up
-//!   takes one ([`identity::may_begin_sign_up`]): a provisional login, and its ticket. A wrong
-//!   password of an account with a live setup code gets a reset ticket that carries the new
-//!   password, set once the code is typed in the game's name box. An unknown name that begins no
-//!   sign-up, a wrong password, a locked login and an address past its limit all get the same
-//!   401, which the client shows as "Failed to connect to auth server" whatever it says
-//!   (OBSERVED). The right password of a denied account gets 200 and a ticket that is not
-//!   `ACTIVE`, which the client refuses itself with "You are not authorized to play this game",
-//!   its form left filled (OBSERVED).
-//! - `GET /` is the account page; `POST /password` changes a password, which revokes the
-//!   account's tickets; `POST /register` signs up or sets a login with a setup code, only with
-//!   `auth.web_signup`.
-//!
-//! An address may fail [`FAILURES_PER_MINUTE`] password checks a minute; past that it is refused
-//! without hashing. It may begin [`SIGN_UPS_PER_HOUR`] sign-ups an hour. At most [`HASHING`]
-//! argon2 hashes run at once (19 MiB each), off the runtime's threads. `X-Forwarded-For` is read
-//! only from `auth.trusted_proxies`. Nothing here logs a login name, a password or a ticket.
+//! Caddy or `tailscale serve`.
 
 mod form;
 mod page;
@@ -166,7 +144,7 @@ async fn route(shared: &Arc<Shared>, web: &Web, client: IpAddr, request: &Reques
     }
 }
 
-/// The answer to a refused login: the same for every reason (module docs).
+/// The answer to a refused login: the same for every reason.
 fn refused() -> Response {
     Response::text(401, "").with_header("X-trionworlds-error", "LOGIN_FAILED")
 }
@@ -332,9 +310,9 @@ async fn issue(
     }
 }
 
-/// A login name trvd does not know: a sign-up by first login when sign-up takes one, the name
-/// and the password fit the rules and the address has sign-ups left this hour; else the 401 of an
-/// unknown name, counted as a failure.
+/// A login name trvd does not know. It is a sign-up by first login when sign-up takes one, the
+/// name and the password fit the rules and the address has sign-ups left this hour. Else the 401
+/// of an unknown name, counted as a failure.
 async fn begin_sign_up(
     shared: &Arc<Shared>,
     web: &Web,

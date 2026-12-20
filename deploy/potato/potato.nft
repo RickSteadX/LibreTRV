@@ -4,7 +4,7 @@
 # tunnel and loopback. The players' own addresses arrive unchanged through the VPS, so there is
 # no source list: accounts gate who plays. Nothing else is touched (policy accept).
 #
-# The nat chain is for an owner who plays on the potato itself: the client is handed the VPS's
+# The nat chain is for an operator who plays on the potato itself: the client is handed the VPS's
 # address, and without this rule its traffic would go out over the café link to the VPS and back
 # through the tunnel, counting twice against the meter. It sends that traffic to trvd directly.
 #

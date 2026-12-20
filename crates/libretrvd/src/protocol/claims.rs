@@ -1,6 +1,6 @@
-//! The Claims window: 0x2E8 f0 holds each claim by its
-//! `seq`, a `polymorphicobject` of f0 its class in lower case and f1 the claim, base section first
-//! (FACT, `FUN_1401910d0`; OBSERVED form); a change names its base fields in f1's first section.
+//! The Claims window: 0x2E8 f0 holds each claim by its `seq`, a `polymorphicobject` of f0 its
+//! class in lower case and f1 the claim. The base section comes first (`FUN_1401910d0`; seen
+//! form). A change names its base fields in f1's first section.
 
 use libretrv_codec::{RawMessage, Secret};
 use libretrv_content::tables::Claim;
@@ -17,17 +17,17 @@ use crate::world::net_event::{
     Param,
 };
 
-/// The own entity's claims (FACT, component 0x2E8, index 372).
+/// The own entity's claims (component 0x2E8, index 372).
 pub const CLAIMS_COMPONENT: u64 = 0x2e8;
 
-/// A timepoint `{0: Unix ms}` (OBSERVED, the claims' f9).
+/// A timepoint `{0: Unix ms}` (the claims' f9).
 fn time(ms: i64) -> Val {
     Val::Obj(Obj::new().with(0, Val::I64(ms)))
 }
 
 /// The 0x2E8 element of `row`, a claim of `template`: the template's object with f1 its id, f2
-/// its state and its times, the template's key and its text, with its class; `None` when the
-/// template has no object or it does not fit.
+/// its state and its times. It has the template's key and its text, with its class. `None`
+/// when the template has no object or it does not fit.
 #[must_use]
 pub fn claim_element(row: &ClaimRow, key: &str, template: &Claim) -> Option<(&'static str, Val)> {
     if template.object.is_empty() {
@@ -62,10 +62,6 @@ pub fn claim_element(row: &ClaimRow, key: &str, template: &Claim) -> Option<(&'s
 }
 
 /// The own entity's 0x2E8 listing `claims`, each `(seq, element)` ([`claim_element`]).
-///
-/// # Errors
-///
-/// [`BuildError`] when an element does not fit the client's class, a bug here.
 pub fn claims_body(claims: &[(u64, Val)]) -> Result<Body, BuildError> {
     crate::telemetry::lists::listed(crate::telemetry::lists::List::Claims, claims.len(), None);
     let mut body = Body::new(CLAIMS_COMPONENT)?;
@@ -98,7 +94,7 @@ pub fn adhoc_element(row: &ClaimRow, items: &[(String, u32)], text: &str) -> Opt
     for (num, value) in base {
         claim.set_in(0, num, value).ok()?;
     }
-    // An admin's gift to every account ends (`claims.grant_all`; ours, as a template's f8).
+    // An admin's gift to every account ends (`claims.grant_all`, as a template's f8).
     if let Some(expires) = row.expires_at {
         claim.set_in(0, 8, time(expires)).ok()?;
     }
@@ -108,7 +104,7 @@ pub fn adhoc_element(row: &ClaimRow, items: &[(String, u32)], text: &str) -> Opt
     Some(element)
 }
 
-/// The ends of the `$AdHocClaim_` texts of an admin's gift (FACT texts; INFERRED use).
+/// The ends of the `$AdHocClaim_` texts, probably for an admin's gift.
 pub const GIFT_TEXTS: [&str; 6] = [
     "GiftFromTrove",
     "ThankYouForYourPatience",
@@ -118,20 +114,16 @@ pub const GIFT_TEXTS: [&str; 6] = [
     "SpecialCampaignItem",
 ];
 
-/// The text of a purchase's receipt (OBSERVED).
+/// The text of a purchase's receipt.
 pub const PURCHASE_TEXT: &str = "$Claims_PurchaseDescription";
 
-/// The class of an ad-hoc claim (OBSERVED).
+/// The class of an ad-hoc claim.
 pub const ADHOC_CLASS: &str = "claimprefab";
 
 /// A claim's change: its `seq`, its class and the base fields set.
 pub type ClaimChange<'a> = (u64, &'a str, Vec<(u64, Val)>);
 
 /// The own entity's update of its 0x2E8 map of `count`, as [`claims_delta`] changes it.
-///
-/// # Errors
-///
-/// [`BuildError`] when a class is not the schema's, a bug here.
 pub fn claims_update(
     own: u64,
     (added, changed, removed): (&[(u64, Val)], &[ClaimChange<'_>], &[u64]),
@@ -152,10 +144,6 @@ pub fn delta_update(own: u64, delta: &Delta) -> RawMessage {
 /// The delta of a 0x2E8 map of `count`: each `(seq, element)` of `added` added, then each
 /// `(seq, class, fields)` of `changed` with its base `fields` set, then each `seq` of `removed`
 /// removed.
-///
-/// # Errors
-///
-/// [`BuildError`] when a class is not the schema's, a bug here.
 pub fn claims_delta(
     (added, changed, removed): (&[(u64, Val)], &[ClaimChange<'_>], &[u64]),
     count: u64,
@@ -180,13 +168,9 @@ pub fn claims_delta(
     Ok(delta)
 }
 
-/// The answers to `looks` of the window's `ClientSeenAll`: as many `ClaimsSeenCompleted ()`,
-/// then, when `seen` names any, the own entity's update setting f13 on each `(seq, class)` of a
-/// map of `count` (OBSERVED: all in one frame, one delta for every unseen claim).
-///
-/// # Errors
-///
-/// [`BuildError`] when a class is not the schema's, a bug here.
+/// The answers to `looks` of the window's `ClientSeenAll`: as many `ClaimsSeenCompleted ()`. Then,
+/// when `seen` names any, the player's own entity's update setting f13 on each `(seq, class)` of a
+/// map of `count`. All go in one frame, one delta for every unseen claim.
 pub fn seen_answer(
     own: u64,
     looks: u64,
@@ -205,7 +189,7 @@ pub fn seen_answer(
     Ok(frame)
 }
 
-/// `ClaimSucceeded (id)`, or `ClaimFailed (id, code)` with a `code` (FACT: 1 "requires 2 or more
+/// `ClaimSucceeded (id)`, or `ClaimFailed (id, code)` with a `code` (1 "requires 2 or more
 /// empty inventory slots", the others "inventory full").
 #[must_use]
 pub fn claim_answer(own: u64, id: &str, failed: Option<i64>) -> RawMessage {
@@ -219,7 +203,7 @@ pub fn claim_answer(own: u64, id: &str, failed: Option<i64>) -> RawMessage {
     }
 }
 
-/// `ClaimAllCompleted (claimed ids, failed ids, codes)` (FACT, `FUN_1402155c0`).
+/// `ClaimAllCompleted (claimed ids, failed ids, codes)` (`FUN_1402155c0`).
 #[must_use]
 pub fn claim_all_answer(own: u64, claimed: &[String], failed: &[(String, i64)]) -> RawMessage {
     let text = |id: &String| Param::Text(Secret::new(id.as_bytes().to_vec()));

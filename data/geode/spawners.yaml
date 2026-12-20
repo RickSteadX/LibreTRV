@@ -1,21 +1,20 @@
-# The Geode caves (plan §1.3), G7a's file: activation, exclusion, day stamp, chances, placement, critter births.
-# One owner (G7a); read by libretrv-world's geode::spawners. Marks per value: FACT (exe, install, wire bytes) |
-# OBSERVED (the 2026-12 cave captures) | WIKI | ARCHIVE | INFERRED | ours. Prefab facts are named, never copied: a
-# critter's stats, brain and own effects (0x140: its need and polymorph picks, the fuel splitter) are its prefab's.
-src: plan.md G7a; gap-2-1 §0-§6; gap-1-6 §1-§2; gap-1-9 §0, §5; mobs-critters §1-§2
+# The Geode caves: activation, exclusion, day stamp, chances, placement, critter births, read by libretrv-world's
+# geode::spawners. Prefab facts are named, never copied: a critter's stats, brain and own effects (0x140: its need and
+# polymorph picks, the fuel splitter) are its prefab's.
+src: the Geode cave captures; the rest chosen here
 
-activation_r: 64.0        # OBSERVED gap-2-1 §2: 3D from the player's feet
-exclusion_r: 20.0         # OBSERVED gap-2-1 §4: no live creature within, 3D from the spawner, both families
-creature_prefix: npc/discovery/   # OBSERVED gap-2-1 §0: any npc/discovery creature blocks, in or out of view
-check_ms: 1000            # OBSERVED gap-2-1 §6: a check every 1-2 s
-day: {s: 480, offset_s: 240, lag_ms: 1500}   # OBSERVED gap-2-1 §0-§1 (480 s days from noon); a change applies 1.5-2 s late
-place: {chebyshev: 5, dy: [-5, 5], y_above_top: 0.001, clearance: 1}   # OBSERVED gap-1-6 §2.3; ours the clearance
-chance:                   # OBSERVED fits gap-2-1 §5; INFERRED the flowers' lower re-roll (§5.3)
+activation_r: 64.0        # Seen: 3D from the player's feet
+exclusion_r: 20.0         # Seen: no live creature within, 3D from the spawner, both families
+creature_prefix: npc/discovery/   # Seen: any npc/discovery creature blocks, in or out of view
+check_ms: 1000            # Seen: a check every 1-2 s
+day: {s: 480, offset_s: 240, lag_ms: 1500}   # Seen (480 s days from noon); a change applies 1.5-2 s late
+place: {chebyshev: 5, dy: [-5, 5], y_above_top: 0.001, clearance: 1}   # Seen; the clearance chosen here
+chance:                   # Seen fits
   first: {flower: 0.185, critter: 0.28}
   reroll: {flower: 0.05, critter: 0.28}
 critter:
-  born_hp: 1              # OBSERVED form-A births 0x02 f22 1.0 (gap-1-9); its need's gameplay_maxhealth_tN gives the most 100 (FACT)
-  max_health: 1100        # OBSERVED 0x0E f0 [2] of every critter birth (mobs-critters §2)
-  max_health_of: {npc/discovery/critter_cragglepod: 825}   # OBSERVED the one exception
-  tier_tag: tier          # FACT gameplay_maxhealth_tN's 0x1DE needs the tag tierN; OBSERVED 0xD4 f1 tier1-tier4
-  need: abilities/npc/discovery/gameplay_chooser   # FACT the 0x226 among the critters' 0x140 that draws the need
+  born_hp: 1              # Seen form-A births 0x02 f22 1.0; its need's gameplay_maxhealth_tN gives the most 100
+  max_health: 1100        # Seen 0x0E f0 [2] of every critter birth
+  max_health_of: {npc/discovery/critter_cragglepod: 825}   # Seen the one exception
+  tier_tag: tier          # gameplay_maxhealth_tN's 0x1DE needs the tag tierN
+  need: abilities/npc/discovery/gameplay_chooser   # The 0x226 among the critters' 0x140 that draws the need

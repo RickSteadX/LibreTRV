@@ -1,6 +1,6 @@
-# Acceptance statistics of the Peaceful Hills (design wg2 section 6.3; the peaceful unit). OBSERVED values of the capture
-# of 2026-11-26 (biome/peacefulhills_falltrees_caves, eight worlds; survey-peaceful sections 1 and 5, and pk_check.py
-# beside the survey's model), metric names as the wg2 toolkit's or the family's own (adventure::shapes::peaceful::tests).
+# Acceptance statistics of the Peaceful Hills (the peaceful family): captured values
+# (biome/peacefulhills_falltrees_caves, eight worlds), metric names as the capture toolkit's or the family's own
+# (adventure::shapes::peaceful::tests).
 # Statistics only: no column, map or position. "Interior" is 24 blocks or more from another zone's warped outline.
 #
 # quick: per-column rules that hold on any sample, checked by the default `cargo test`.
@@ -19,7 +19,7 @@ peacefulhills_falltrees_caves:
     liquid_interior_pct:     {official: 0.02, max: 0.1}          # no water of its own (1.5)
   full:
     # q5 by the sample's coasts: 4.66 % of the capture's columns lie within 16 blocks of the Lost Isles, 1.83 % of the
-    # sample's; more than 16 blocks from them q5 is 76 in both (toolkit, wave 3 blend unit).
+    # sample's; more than 16 blocks from them q5 is 76 in both (toolkit).
     surface_q_5_10_50_90:  {official: [74, 77, 82, 87], tol: [2, 1, 1, 1]}
     interior_top_q:        {official: [66, 76, 77, 79, 82, 85, 87, 88, 89], tol: [3, 1, 1, 1, 1, 1, 1, 1, 1], note: "q1 5 10 25 50 75 90 95 99"}
     surface_sd:            {official: 4.83, tol: 1.0}

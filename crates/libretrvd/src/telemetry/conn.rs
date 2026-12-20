@@ -1,23 +1,6 @@
-//! What one connection counts on its own task ([`ConnTally`]): every call the client makes, by its
-//! key, with how trvd met it and its field shape, and the requests the client waits on, from
-//! their arrival until trvd's answer goes out. The tally goes to the book every
-//! `merge_every_s` and at the connection's end, so that no packet takes the book's lock.
-//!
-//! A call counts when `Conn::recv` gives its message to the dispatch, one message a call, never
-//! at the frame's split. A top-level message counts there by its type, `handled` unless the
-//! dispatch says otherwise ([`ConnTally::outcome`]). The envelopes `WORLD_NET_EVENT` and
-//! `AUTH_SESSION_DATA` get no key of their own: the dispatch counts the net event and the inner
-//! it handles, with the key it holds ([`ConnTally::event`], [`ConnTally::count`]). Names count as
-//! the game's own only (the catalogue, [`super::catalog`]); any other client string is
-//! `<unlisted:len>`. A shape is the kinds of the fields, never a value, and only after the login.
-//!
-//! The tally also sees how its connection runs and ends: the frames it sends (the largest by
-//! the message that made it, those past `big_frame_bytes`), the gaps between the frames a
-//! joined client sends (a stall past `stall_ms`, unless next to a frame that sets the draw
-//! distance: the client's settings pause, [`ConnTally::frame_in`]), a world change, and the end's reason
-//! ([`ConnTally::ended`], `disconnect`). A world connection the client dropped while in its world
-//! is handed to the book as a possible crash ([`Telemetry::world_dropped`]) with its flight: the
-//! kinds it last received and sent, never a value.
+//! What one connection counts on its own task ([`ConnTally`]): every call the client makes, by key,
+//! with how trvd handled it and its field shape. Also the requests the client waits on, from their
+//! arrival until trvd's answer goes out.
 
 use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap, VecDeque};
@@ -43,7 +26,7 @@ const OPEN_MAX: usize = 64;
 /// Interaction begins a connection remembers for their cancels.
 const BEGINS_MAX: usize = 32;
 /// How long a begin is remembered for its cancel: trvd cancels by default at once, so a cancel
-/// later than this is the end of a use, not a default (ours).
+/// later than this is the end of a use, not a default.
 const BEGIN_KEPT: Duration = Duration::from_secs(5);
 /// Call keys a connection keeps between two merges; the rest count under `<overflow>`.
 const KEYS_MAX: usize = 512;
@@ -55,7 +38,7 @@ const UNLISTED_LEN_MAX: usize = 64;
 const FLIGHT_MAX: usize = 16;
 /// How long a frame stays the recent largest of a crash suspect's flight.
 const RECENT: Duration = Duration::from_secs(5);
-/// Frames from this size on are kept by the message that made them (`frame_max`), ours.
+/// Frames from this size on are kept by the message that made them (`frame_max`).
 const FRAME_FLOOR: usize = 16 << 10;
 /// A gap between a joined client's frames from this long on goes into `rx_gap_ms`.
 const GAP_FLOOR: Duration = Duration::from_secs(1);
@@ -493,10 +476,7 @@ impl ConnTally {
     }
 
     /// A frame came `gap` after the one before: a joined client's gap over `stall_ms` is a
-    /// stall, kept with the last frame sent before it. A gap next to a frame that sets the draw
-    /// distance, the one before it or the one that closes it, is the client's settings pause
-    /// instead: accepting Settings > Video stops the client for 7.7 to 7.9 s around its
-    /// `WORLD_CHANNEL_JOIN2` (OBSERVED, R0 rig n=2, 103-457).
+    /// stall, kept with the last frame sent before it.
     pub(crate) fn frame_in(&mut self, gap: Duration) {
         self.settle_stall();
         let after_draw = std::mem::take(&mut self.sets_draw);
@@ -762,8 +742,8 @@ impl ConnTally {
         }
     }
 
-    /// `LogBandwidth (int, int)`: its first number, a figure of the client's (INFERRED a byte
-    /// rate, s7-net-events.md), goes into the `bandwidth` histogram; any other shape is not read.
+    /// `LogBandwidth (int, int)`: its first number, a figure of the client's (probably a byte
+    /// rate), goes into the `bandwidth` histogram; any other shape isn't read.
     fn bandwidth(&mut self, blob: &[u8]) {
         if let Ok([Param::Int(figure), Param::Int(_)]) = net_event::parse_params(blob).as_deref() {
             self.delta
@@ -771,8 +751,8 @@ impl ConnTally {
         }
     }
 
-    /// `LogMemory`'s figure (FACT: one string parameter), into the `memory` histogram when it is
-    /// a whole number, its unit the client's (INFERRED: MB); any other text is not kept.
+    /// `LogMemory`'s figure (one string parameter), into the `memory` histogram when it is
+    /// a whole number, its unit the client's; any other text is not kept.
     fn memory(&mut self, blob: &[u8]) {
         let params = net_event::parse_params(blob).unwrap_or_default();
         let figure = match params.as_slice() {
@@ -969,10 +949,8 @@ impl ConnTally {
         }
     }
 
-    /// A `CancelInteractionRPC (counter)` of the own entity: the begin it cancels counts by its
-    /// path (`data_miss`/`cancelled:<path>`) and as a `cancelled` call. One counted already moves
-    /// a `handled` to it; one whose period was merged counts the outcome alone, the call having
-    /// counted then.
+    /// A `CancelInteractionRPC (counter)` of the player's own entity: the begin it cancels counts
+    /// by its path (`data_miss`/`cancelled:<path>`) and as a `cancelled` call.
     fn cancelled(&mut self, message: &RawMessage) {
         let params = message
             .field(1)
@@ -1129,7 +1107,7 @@ struct Begin {
 }
 
 /// A begin's `path` as `content` names it, an item's or a prefab's key ([`Prefabs::get`] folds
-/// the case and drops `prefabs/` and the extension); `<world interactive>` for none, `<other>`
+/// the case and drops `prefabs/` and the extension). `<world interactive>` for none, `<other>`
 /// for anything not a game key, which may be a client string.
 ///
 /// [`Prefabs::get`]: libretrv_content::tables::Prefabs::get
@@ -1224,9 +1202,7 @@ const RPC_EFFECT: &str = "ReceiveEffectRPCFromClient";
 const RPC_BEHAVIOUR: &str = "ReceiveBehaviorRPCFromClient";
 
 /// The RPC inside wrapper `wrapper`'s `params`, counted from 0: its name, its component (the
-/// key's field 4) and its payload. The item and effect wrappers are `(i64 item, string rpc, int
-/// component, i64 counter, string payload)`, the behaviour wrapper `(int, string rpc, string
-/// payload)` with no component (calls.md 4.0).
+/// key's field 4) and its payload.
 fn rpc_of<'a>(wrapper: &str, params: &'a [Param]) -> Option<(CallName, Option<i64>, &'a [u8])> {
     match wrapper {
         RPC_ITEM | RPC_EFFECT => {
@@ -1372,10 +1348,11 @@ mod tests {
     use super::*;
 
     /// An answer trvd holds back (`timeouts.hold_answer`) counts as never given at the client's
-    /// own clock for its step: 120 s for a login step, 240 s for the world's data, since the map
-    /// load asks for the hub at 120 s and fails only at its second expiry (FACT, 103-457).
+    /// own clock for its step. That is 120 s for a login step, 240 s for the world's data. The
+    /// world's data gets more since the map load asks for the hub at 120 s and fails only at its
+    /// second expiry (103-457).
     #[test]
-    fn a_held_answer_times_out_at_the_clock_the_exe_reads() {
+    fn held_answer_times_out() {
         let mut tally = ConnTally::new(Arc::clone(Telemetry::off()), Role::World, Duration::MAX);
         for asked in [wire::WorldChannelJoin::TYPE_ID, wire::WorldReady::TYPE_ID] {
             tally.received(&RawMessage::empty(asked));
@@ -1409,7 +1386,7 @@ mod tests {
     }
 
     #[test]
-    fn a_begins_path_counts_by_its_game_key_and_any_other_text_as_other() {
+    fn begin_path_counts_game_key() {
         let content = Arc::unwrap_or_clone(crate::world::tables::placeholder());
         let ability = Prefab {
             path: "abilities/zqprobe/use".to_owned(),

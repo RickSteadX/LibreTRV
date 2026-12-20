@@ -1,43 +1,4 @@
 //! Crafting: a player's craft, checked and run by the server on its tick.
-//!
-//! The client's `BeginCrafting (recipe, count, station)` ([`Registry::begin_craft`]) is checked as
-//! the client's own CanCraft checks it (FACT, `FUN_140757520`), the station as its usable check
-//! does (`FUN_140759cb0`, `FUN_140758490`), and a refusal names the client's reason
-//! ([`CraftRefusal`]). The sources of the rules:
-//! - An item takes its recipe's seconds over CraftingSpeed × 0.01, at least 1 ([`CRAFTING_SPEED`],
-//!   FACT `FUN_1407578d0`; all 8 golden crafts fit it), and its ingredients when it is made, not at
-//!   the start (OBSERVED 8 of 8), from [`ContainerKind::CRAFTING`].
-//! - The batch ends at an item it cannot make (INFERRED), at `Interrupt` and at a leave, the
-//!   items made kept and nothing refunded; each profession item adds 1 to its skill (OBSERVED once;
-//!   [`Crafting::skills`]), and the tiers a skill passes pay mastery
-//!   ([`CraftProgress::tiers`]).
-//! - A gearcraft's item runs its recipe's completion effects for the player as it stands
-//!   ([`crate::gearcraft`]): a piece they give goes into the bag in place of the recipe's results
-//!   (ours), and what their other tags roll beside them; with no piece the results
-//!   are as any recipe's.
-//! - Every other completion effect (field 19 f0, `RecipeCompletionEffects`; 538 of the 103-475
-//!   install's recipes) goes on the crafter at each item, cast by it, as an item's use puts its
-//!   effects on: a mysticism buff's ends the last and puts on its own, whose tag the potion
-//!   recipes' requirement tests, a Luxion boost or access token's, a removal, a rune's, an event's
-//!   objective, spawns. A drop among them (0x1D4 with its 0x4E, most of them: donations,
-//!   payouts, the title chance) gives what its tags roll in data/loot_tags.yaml, as a gearcraft's
-//!   do; the official tables are the server's (UNKNOWN), so a tag the file lacks gives nothing. No random among them mixes drops with other effects (FACT, the install), so the
-//!   walk's draw and the engine's never disagree on what was picked.
-//! - Field 19 f1 goes on the craft's station, cast by the crafter (INFERRED, module docs of
-//!   `libretrv_content::tables::recipes`): when the station is an effect holder of the world (a
-//!   creature station), else nothing; a placed or entry station holds no effects (ours).
-//! - Each item counts in the player's all-time history ([`Crafting::crafted`], 0x7A field 11):
-//!   a recipe first crafted goes at its end (OBSERVED, the goldens' 71 to 78 entries, one more at
-//!   each recipe first crafted; the client never reads it, FACT).
-//! - What trvd delivers: prefab results, into the bag (an item used on grant takes no slot and is
-//!   used as it comes, [`crate::used_on_grant`]: a donation, a ring box, a tutorial goal); and what
-//!   the host gives (a collectable, a recipe, a claim of classes or recipes), which the request
-//!   says the player lacks ([`CraftRequest::lacks`]), one it has giving nothing. A recipe with a
-//!   result the host does not give is refused.
-//! - A recipe's reset kind counts its history ([`History`]), which resets at its timepoint
-//!   ([`next_reset`]: 11:00 UTC daily, Monday weekly, the quarter's month for a season; OBSERVED,
-//!   the s1 and c1 logins' timepoints) on the server alone (FACT), told as
-//!   [`WorldEvent::CraftingReset`].
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
@@ -63,18 +24,18 @@ use crate::requirements::{StationSubject, Subject};
 use crate::stats::CRAFTING_SPEED;
 
 /// The professions a player has a skill in: the crafting component's field 13, one per
-/// [`profession`] value from 0 (FACT, `FUN_140758020`).
+/// [`profession`] value from 0 (`FUN_140758020`).
 pub const PROFESSIONS: usize = profession::ALL.len() - 1;
 
-/// Why a craft was refused; nothing changed. Each names the client's own reason (FACT, the
-/// tooltip's list in `FUN_14026df60`), but for the three of ours.
+/// Why a craft was refused; nothing changed. Each names the client's own reason (the
+/// tooltip's list in `FUN_14026df60`), except the three trvd adds.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]
 pub enum CraftRefusal {
-    /// The player is in no world (ours).
+    /// The player is in no world.
     #[error("the player is in no world")]
     NotInWorld,
-    /// A craft of the player's runs (ours: the client sends none while one does).
+    /// A craft of the player's runs (the client sends none while one does).
     #[error("a craft runs")]
     Busy,
     /// No recipe of that id.
@@ -100,7 +61,7 @@ pub enum CraftRefusal {
     /// A requirement of the recipe or the station the player does not meet.
     #[error("RequirementsNotMet")]
     RequirementsNotMet,
-    /// The crafts the recipe allows in its period, all made (ours: the client hides the recipe).
+    /// The crafts the recipe allows in its period, all made (the client hides the recipe).
     #[error("the period's limit is reached")]
     LimitReached,
     /// Not the ingredients of one item.
@@ -131,9 +92,9 @@ pub struct CraftRequest<'a> {
     /// Whether the player holds this tag (trvd: its held progression upgrades' tags), which a
     /// `tags` requirement tests (`crate::requirements`).
     pub tagged: &'a dyn Fn(&str) -> bool,
-    /// Whether the world's event schedule holds the event of this id: on now when the flag is
-    /// set (the recipe's [`Recipe::live_only`]), on now or past otherwise, as the client lists the
-    /// recipe (FACT, `FUN_1407586d0`; trvd: its schedule at the craft's wall time).
+    /// Whether the world's event schedule holds the event of this id. It must be on now when the
+    /// flag is set (the recipe's [`Recipe::live_only`]), on now or past otherwise. That is as the
+    /// client lists the recipe (`FUN_1407586d0`; trvd: its schedule at the craft's wall time).
     pub scheduled: &'a dyn Fn(&str, bool) -> bool,
     /// What the host tests of a requirement node `crate::requirements` leaves to it, as
     /// [`Registry::meets_with`]'s (a `personalobjective` with a mode).
@@ -217,16 +178,16 @@ pub enum CraftEnd {
 #[serde(default)]
 pub struct Crafting {
     skills: [u32; PROFESSIONS],
-    /// Its histories by reset kind (module docs).
+    /// Its histories by reset kind.
     histories: BTreeMap<i64, History>,
-    /// Its all-time history, in the order it first crafted each recipe (module docs).
+    /// Its all-time history, in the order it first crafted each recipe.
     crafted: Vec<Crafted>,
     #[serde(skip)]
     batch: Option<Batch>,
 }
 
 /// The crafts of a reset kind counted until its next reset (0x7A field 18's entries): the
-/// client's history counts and steps, which trvd counts alike, one per item (INFERRED).
+/// client's history counts and steps, which trvd counts alike, one per item.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct History {
     /// When it resets next, Unix milliseconds; 0 for never.
@@ -300,7 +261,7 @@ impl Crafting {
     }
 
     /// Its all-time history: every recipe it crafted with its count of items, in the order it
-    /// first crafted each (0x7A field 11, module docs).
+    /// first crafted each (0x7A field 11).
     #[must_use]
     pub fn crafted(&self) -> &[Crafted] {
         &self.crafted
@@ -361,7 +322,6 @@ struct Batch {
     started: Instant,
     /// The seconds an item takes, after the crafting speed.
     seconds: f64,
-    /// The profession of a profession recipe.
     profession: Option<usize>,
     /// Whether its start went out.
     announced: bool,
@@ -395,7 +355,7 @@ struct Gearcraft {
     seed: u64,
 }
 
-/// What trvd does with a result (module docs).
+/// What trvd does with a result.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Delivery {
     /// A prefab, into the container its category names.
@@ -432,13 +392,13 @@ fn row_count(item: &RecipeItem) -> u32 {
 
 const HOUR: i64 = 3_600_000;
 const DAY: i64 = 24 * HOUR;
-/// The resets' time of day, 11:00 UTC (OBSERVED, module docs).
+/// The resets' time of day, 11:00 UTC.
 const RESET_TIME: i64 = 11 * HOUR;
 
-/// When a history of reset kind `kind` counting at `now` (Unix milliseconds) resets next; `None`
-/// for one that never does (FACT the kinds, `FUN_140758d60`: 1 daily, 2 weekly, 3 monthly, 4 a
-/// season, 5 never, 6 hourly, 7 every three hours, 8 every six; the times OBSERVED, module docs:
-/// hourly on the hour, three and six hours from 11:00).
+/// When a history of reset kind `kind` counting at `now` (Unix milliseconds) resets next. It is
+/// `None` for one that never does. The kinds (`FUN_140758d60`) are 1 daily, 2 weekly, 3 monthly,
+/// 4 a season, 5 never, 6 hourly, 7 every three hours, 8 every six. The times seen (module docs)
+/// are hourly on the hour, and three and six hours from 11:00.
 #[must_use]
 pub fn next_reset(kind: i64, now: i64) -> Option<i64> {
     let every = |period: i64, from: i64| now - (now - from).rem_euclid(period) + period;
@@ -463,7 +423,7 @@ pub fn game_day(now: i64) -> i64 {
 }
 
 /// The weekday of the game day counting at `now` (Unix milliseconds), Monday 0: the days since
-/// Monday 1970-01-05 11:00 UTC, mod 7 (FACT that 0x228 f0 counts Monday as 0).
+/// Monday 1970-01-05 11:00 UTC, mod 7 (that 0x228 f0 counts Monday as 0).
 #[must_use]
 pub fn weekday(now: i64) -> i64 {
     (now - 4 * DAY - RESET_TIME).div_euclid(DAY).rem_euclid(7)
@@ -492,13 +452,9 @@ fn days_from_civil(year: i64, month: i64) -> i64 {
 }
 
 impl Registry {
-    /// `session`'s player asks to craft (`BeginCrafting`, module docs) at `now`, checked as the
-    /// client checks it; returns the count it makes, within the recipe's field 17 (FACT,
-    /// `FUN_140757290`). A refusal answers nothing (FACT); trvd logs it.
-    ///
-    /// # Errors
-    ///
-    /// The [`CraftRefusal`] of the first check that fails.
+    /// `session`'s player asks to craft (`BeginCrafting`) at `now`, checked as the
+    /// client checks it; returns the count it makes, within the recipe's field 17
+    /// (`FUN_140757290`). A refusal answers nothing; trvd logs it.
     pub fn begin_craft(
         &mut self,
         session: SessionId,
@@ -539,9 +495,9 @@ impl Registry {
     }
 
     /// Whether `session`'s player meets every one of `requirements` (`crate::requirements`;
-    /// trvd: a tome's), at TRV mastery level `mastery`, with `lacks` saying what of the
-    /// collectables it lacks and `completed` which objectives it completed, as
-    /// [`CraftRequest::lacks`] and [`CraftRequest::completed`] do; false when it is in no world.
+    /// trvd: a tome's), at TRV mastery level `mastery`. `lacks` says what of the collectables it
+    /// lacks and `completed` which objectives it completed, as [`CraftRequest::lacks`] and
+    /// [`CraftRequest::completed`] do. It is false when it is in no world.
     #[must_use]
     pub fn meets(
         &self,
@@ -803,7 +759,7 @@ impl Registry {
             histories.insert(recipe.reset, history.clone());
         }
         let all_time = (made > 0).then(|| crafting.count_crafted(&recipe_id, made));
-        // What each item made runs on the crafter and on its station (module docs).
+        // What each item made runs on the crafter and on its station.
         let (own, its): (Vec<String>, Vec<String>) =
             recipe.map_or_else(Default::default, |recipe| {
                 let own = recipe.completion.iter().filter(|path| !gearcrafts(path));
@@ -842,7 +798,7 @@ impl Registry {
         events
     }
 
-    /// A craft's completion effects `paths` (module docs) on `holder`, cast by `crafter`, in
+    /// A craft's completion effects `paths` on `holder`, cast by `crafter`, in
     /// `session`'s player's world at `now`: what each tells, the spawns it asks for run. Nothing
     /// for a holder that is not one of the world's effect holders (a placed or entry station).
     fn complete(
@@ -868,7 +824,7 @@ impl Registry {
     }
 }
 
-/// The start of a gearcraft's own completion effects (FACT, the 72 gear recipes' choosers,
+/// The start of a gearcraft's own completion effects (the 72 gear recipes' choosers,
 /// enhancer and progression trees), which [`crate::gearcraft`] runs alone.
 const GEARCRAFT_EFFECTS: &str = "effects/gearcrafting/";
 
@@ -878,7 +834,7 @@ fn gearcrafts(path: &str) -> bool {
 }
 
 /// The craft `request` of `subject`'s player would run from `now`, `wall` on the host's clock,
-/// checked (section 3.2).
+/// checked.
 fn check(
     subject: &Subject<'_>,
     request: &CraftRequest<'_>,
@@ -937,7 +893,7 @@ fn check(
         1
     };
     let count = u32::try_from(request.count.clamp(1, most.min(remaining))).unwrap_or(1);
-    // The ingredients of one item, as the client checks (FACT, `FUN_1407582a0`).
+    // The ingredients of one item, as the client checks (`FUN_1407582a0`).
     let mut needed: BTreeMap<String, u64> = BTreeMap::new();
     for input in &recipe.inputs {
         *needed.entry(input.prefab.to_ascii_lowercase()).or_default() +=
@@ -950,7 +906,7 @@ fn check(
         return Err(CraftRefusal::InsufficientMaterials);
     }
     // Every result one trvd delivers, one the player lacks among them, and room for one of
-    // each prefab (FACT, `FUN_140757390`, `FUN_140758150`).
+    // each prefab (`FUN_140757390`, `FUN_140758150`).
     let lacks = |result: &RecipeItem| {
         (request.lacks)(result).map(|lacks| {
             if lacks {
@@ -1007,10 +963,11 @@ fn check(
     })
 }
 
-/// Whether the request's station lets `player` craft `recipe` (FACT, `FUN_140759cb0`,
-/// `FUN_140758490`): within reach, twice tuning.yaml's `crafting.station_reach` and logged
-/// beyond it (the client's own range is U9), its interaction requirement met, and listing it: a
-/// station of a profession's tiers lists its profession's recipes, any other its own categories'.
+/// Whether the request's station lets `player` craft `recipe` (`FUN_140759cb0`, `FUN_140758490`).
+/// It must be within reach, twice tuning.yaml's `crafting.station_reach`, and logged beyond it
+/// (the client's own range is U9). Its interaction requirement must be met, and it must list the
+/// recipe. A station of a profession's tiers lists its profession's recipes, any other its own
+/// categories'.
 fn station_allows(
     subject: &Subject<'_>,
     recipe: &Recipe,
@@ -1088,7 +1045,7 @@ fn make(
 
 /// One item of `recipe` in `inventory`, `steps` counted before it: its ingredients taken, then
 /// a gearcraft's pieces, drawn from the step's seed and `steps`, else its prefab results, and
-/// what the gearcraft's tags roll where the bag has room (module docs).
+/// what the gearcraft's tags roll where the bag has room.
 fn make_one(
     inventory: &mut Inventory,
     recipe: &Recipe,
@@ -1116,7 +1073,7 @@ fn make_one(
     for stack in pieces.into_iter().chain(results) {
         update.merge(inventory.add(&stack, items, ids, now)?);
     }
-    // A full bag loses what the tags rolled, as it loses a block's item (ours).
+    // A full bag loses what the tags rolled, as it loses a block's item.
     for stack in extras {
         if let Ok(change) = inventory.add(&stack, items, ids, now) {
             update.merge(change);

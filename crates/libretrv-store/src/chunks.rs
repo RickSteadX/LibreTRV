@@ -1,8 +1,4 @@
 //! Persisted block edits, one row per edited chunk.
-//!
-//! The edit blob format and chunk size belong to trvd; the store keeps the latest blob per
-//! chunk and a revision that increases by one with every upsert (it restarts at 1 after
-//! [`crate::worlds::Worlds::reset`]). Protected areas are enforced by trvd before it writes.
 
 use rusqlite::params;
 use time::OffsetDateTime;

@@ -1,4 +1,4 @@
-//! The Peaceful Hills' own tests (design wg2 sections 6.3 and 9): the capture's rules and
+//! The Peaceful Hills' own tests: the capture's rules and
 //! distributions its fixture keeps (tests/fixtures/biome_acceptance/peaceful.yaml), and the
 //! Novice arrival over solid ground.
 
@@ -20,7 +20,7 @@ use crate::worlds::{Biome, TierWorld};
 /// The kinds the toolkit leaves out of the ground: glass, trees, prefabs, glows, updrafts.
 const DROP: [u16; 7] = [18, 21, 23, 54, 55, 56, 159];
 
-/// The heights the official gaps lie in (OBSERVED: 99.8 % of them).
+/// The heights the official gaps lie in (99.8 % of them).
 const BAND: [i32; 2] = [45, 95];
 
 /// The soil's kinds: dirt and grass.
@@ -112,7 +112,6 @@ impl Col {
         })
     }
 
-    /// Its gap's thickness.
     fn thickness(&self) -> Option<i32> {
         self.gap.map(|[low, high]| high - low + 1)
     }
@@ -347,12 +346,12 @@ fn slope(pairs: &[(f64, f64)]) -> Option<f64> {
 
 #[test]
 fn the_peaceful_hills_match_the_capture() {
-    // Quick rows with every cargo test, all rows under TRV_BIOME_FULL=1 (design wg2 6.1).
+    // Quick rows with every cargo test, all rows under TRV_BIOME_FULL=1.
     harness::check("peaceful", &Hills);
 }
 
 #[test]
-fn the_novice_arrival_stands_over_solid_ground() {
+fn novice_arrival_over_solid_ground() {
     // Novice worlds start in the peaceful outpost, and the lens is the same at the same place in
     // every world. Where it runs near the spawn it stays shut: no void opens under the arrival,
     // its shrine, the plateau or its ramp.
@@ -393,7 +392,7 @@ fn the_novice_arrival_stands_over_solid_ground() {
 }
 
 #[test]
-fn the_tutorials_start_village_stands_at_the_official_height() {
+fn tutorial_village_at_official_height() {
     // The start zone's plateau, under the start village, is the official 87 in every world: the
     // village's plug one over it, its floor one over the plug, the Origin Portal Potion's exit on
     // that floor. Its hills hold no lens.

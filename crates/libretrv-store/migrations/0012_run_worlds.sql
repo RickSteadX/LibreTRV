@@ -1,7 +1,7 @@
--- Schema version 12: two kinds of world for the Shadow Tower (Shadow Tower step T2): a world made for one run,
--- deleted with its rows when the run ends, and the tower's lobby, which is kept. SQLite cannot widen a CHECK, so
--- the table is made anew with the same rows; the foreign keys that name it are checked at the commit, once its
--- rows are back. Since a run's world goes, a deleted world's id is not given again.
+-- Schema version 12: two kinds of world for the Shadow Tower: a world made for one run, deleted with
+-- its rows when the run ends, and the tower's lobby, which is kept. SQLite cannot widen a CHECK, so
+-- the table is made anew with the same rows; the foreign keys that name it are checked at the commit,
+-- once its rows are back. Since a run's world goes, a deleted world's id is not given again.
 
 PRAGMA defer_foreign_keys = ON;
 

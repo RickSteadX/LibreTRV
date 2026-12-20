@@ -1,13 +1,5 @@
-//! Captured lairs and the kits they were cut from (docs/worldgen.md section 9; OBSERVED to link
-//! each of the cut lairs to its kit). A lair of `world.lairs` holds pieces of its kit,
-//! each turned a quarter turn and moved, among the ground cut with it. A cell's key is its kind's
-//! class (data/kits.yaml `cut_lairs.same`) and its colour; a piece's plugs, sockets, tags and
-//! carves are none of its cells. A piece of `piece_cells` cells whose keys the lair could hold at
-//! `share` is looked for: up to `samples` of its cells, those of the keys the lair holds fewest of
-//! first while their votes stay within `votes`, vote, for each quarter turn, for the offsets that
-//! lay them on a lair cell of their key; at the offset most voted for, its share is that of its
-//! cells the lair holds there with their keys, and 0 where no cell may vote. A kit's share is its
-//! best piece's.
+//! Captured lairs and the kits they were cut from (seen to link
+//! each of the cut lairs to its kit).
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -21,8 +13,8 @@ use crate::worlds::Biome;
 /// A cell's key: its kind's class and its colour.
 type Key = (u16, u32);
 
-/// The most cells a side a lair's or piece's cells are taken over, from their lowest corner (ours,
-/// far past the 256 a read allows, so that no offset overflows).
+/// The most cells a side a lair's or piece's cells are taken over, from their lowest corner
+/// (far past the 256 a read allows, so that no offset overflows).
 const SIDE: i32 = 1 << 16;
 
 /// `cell`'s key: its kind as the first of the `same` list that holds it.
@@ -56,7 +48,7 @@ pub(super) enum Found {
     Kit(usize, f64),
     /// No kit's piece at `share`.
     Nothing,
-    /// It gave up: a piece of the lair did not read, its box holds more than `box_cells` cells,
+    /// It gave up: a piece of the lair didn't read, its box holds more than `box_cells` cells,
     /// or its votes passed `work`.
     GaveUp,
 }
@@ -80,7 +72,7 @@ pub(super) fn links(lairs: &Kits, kits: &Kits, rules: &CutLairs) -> Vec<(usize, 
     found
 }
 
-/// A piece's keys, each with how many of its cells hold it; `None` for a piece that does not read.
+/// A piece's keys, each with how many of its cells hold it; `None` for a piece that doesn't read.
 type Palettes = HashMap<PathBuf, Option<Vec<(Key, usize)>>>;
 
 /// A captured lair's cells, from their lowest corner, by place and by key.
@@ -94,7 +86,7 @@ struct Lair {
 }
 
 impl Lair {
-    /// The cells of `kit`'s pieces, each at its own place; `None` where one does not read or its
+    /// The cells of `kit`'s pieces, each at its own place; `None` where one doesn't read or its
     /// box holds more than `rules.box_cells` cells.
     fn of(kit: &Kit, source: &dyn PieceSource, rules: &CutLairs) -> Option<Self> {
         let mut cells = Vec::new();
@@ -140,7 +132,7 @@ impl Lair {
         self.grid[index].checked_sub(1)
     }
 
-    /// The kit of `kits` this lair of `biome` was cut from (module docs, [`links`]).
+    /// The kit of `kits` this lair of `biome` was cut from ([`links`]).
     fn cut_from(
         &self,
         kits: &Kits,

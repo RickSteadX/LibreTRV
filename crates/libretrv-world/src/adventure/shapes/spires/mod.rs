@@ -1,18 +1,6 @@
-//! The spires family's shape (design wg2 section 5, survey-spires section 5): `levels`, for both
+//! The spires family's shape: `levels`, for both
 //! paths with their own parameters. Neither is rolling ground: a few exactly flat levels joined by
 //! short ramps and steep walls, with cone domes on the highest ([`levels`]).
-//! - The Forbidden Spires (biome/spires01, and trvd's own recipes' spires): half the land a flat
-//!   plain at 60, flush with the sea's level, cut by rivers and a net of shallow channels
-//!   ([`water`]); a terrace at 66 over an 8-block ramp; lens-shaped mesas at about 74 to 80 over
-//!   a 5-block wall, with cone domes to 95-107.
-//! - The Forbidden Mountains (biome/spires02): the same turned upside down, an upland of cone
-//!   domes at about 92 to 126 cut by a few flat basins at 61 and 66; the tallest cut flat at
-//!   138; no water.
-//!
-//! Grass over dirt (the soil tree's offset variant, design wg2 2.1) over stone; no caves, no
-//! stone tops, no 3:0 wedge (the stone is 3:0 already). The spires themselves are decorations.
-//! The install has no spires terrain beyond the palette: every number is fitted to the capture
-//! (OBSERVED statistics, not the official node trees).
 
 mod levels;
 #[cfg(test)]
@@ -129,9 +117,7 @@ impl Shape for LevelGround {
     }
 
     /// Where the blend leaves a column on the floor, the water carves it: a river's or a
-    /// channel's bed under water to the floor's level, or a bank. None on the plateau, nor near
-    /// another path's zone, as the official leaves the last 16 blocks before a border dry (the
-    /// carve narrows to nothing toward them).
+    /// channel's bed under water to the floor's level, or a bank.
     fn settle(&self, at: &SettleAt<'_>) -> Settled {
         let plain = Settled::plain(at.blended);
         let Some(water) = &self.water else {
@@ -196,7 +182,7 @@ impl Shape for LevelGround {
         VERSION
     }
 
-    /// Water only in its carves (OBSERVED: none past them, and none in spires02).
+    /// Water only in its carves (none past them, and none in spires02).
     fn floods(&self) -> bool {
         false
     }

@@ -1,10 +1,4 @@
-//! The Enchanted Forge's auras. Change Aura moves a piece to the aura after its own in the rotation
-//! of its slot type, the weapons' or the hats' of data/forge.yaml, among those its player owns, and
-//! to none after the last. A piece wears an aura as its 0x100 field 10, the aura's collectable, and
-//! field 9, its particles, set together (OBSERVED, 133 pieces); a weapon the particle file of its
-//! kind, else of the fallback kind. The order is ours (the data file says why); an entry stays only
-//! while the install holds its collectable and its particle file (FACT, checked at load), so a
-//! misnamed row never reaches a client.
+//! The Enchanted Forge's auras.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -15,7 +9,7 @@ use tracing::warn;
 
 use crate::inventory::GearData;
 
-/// data/forge.yaml's `auras` (module docs).
+/// data/forge.yaml's `auras`.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct AuraLists {
@@ -39,12 +33,7 @@ pub enum AuraEntry {
     /// A name that names its file too.
     Name(String),
     /// A name and its file.
-    Named {
-        /// The name.
-        name: String,
-        /// The file.
-        file: String,
-    },
+    Named { name: String, file: String },
 }
 
 impl AuraEntry {
@@ -94,7 +83,7 @@ impl WeaponAura {
     }
 }
 
-/// The rotations as the install holds them (module docs); empty unless read or given.
+/// The rotations as the install holds them; empty unless read or given.
 #[derive(Debug, Clone, Default)]
 pub struct AuraBook {
     none: Aura,
@@ -104,9 +93,9 @@ pub struct AuraBook {
 
 impl AuraBook {
     /// The book of `lists`, where `holds` tells whether the install holds what a piece would name,
-    /// a `collections/...` collectable or a `particles/...` file: each entry kept when it holds its
-    /// collectable and its particles (a weapon's of the fallback kind), and a name listed again
-    /// dropped, as it would end the rotation's walk to none; a warning names each left out.
+    /// a `collections/...` collectable or a `particles/...` file. Each entry is kept when it holds
+    /// its collectable and its particles (a weapon's of the fallback kind). A name listed again is
+    /// dropped, as it would end the rotation's walk to none. A warning names each left out.
     #[must_use]
     pub fn from_lists(lists: &AuraLists, holds: impl Fn(&str) -> bool) -> Self {
         let particles = |file: &str| format!("particles/{file}.pkfx");
@@ -187,8 +176,8 @@ impl AuraBook {
     }
 
     /// The aura after the one `piece` of `def` wears (its 0x100 field 10; none when it has none of
-    /// its rotation) among those of the rotation of its slot type its player owns (`owns`, by the
-    /// aura's collectable), and none after the last (module docs); `None` for a piece neither a
+    /// its rotation). It is among those of the rotation of its slot type its player owns (`owns`,
+    /// by the aura's collectable), and none after the last. It is `None` for a piece neither a
     /// weapon nor a hat, one whose rotation is empty, and one that wears none with no aura owned
     /// after it.
     #[must_use]

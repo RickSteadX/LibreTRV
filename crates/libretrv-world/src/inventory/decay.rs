@@ -1,22 +1,6 @@
 //! Items that decay: the rules of an item's prefab, 0x3B0 ([`DecayRule`]), and the status each
-//! keeps on a stack, which the server sweeps at the join, on the tick and at the leave (FACT
-//! the exe's clocks).
-//!
-//! | Kind | Its clock, in the rule's unit | Fires |
-//! |---|---|---|
-//! | Offline 0 | the elapsed and the wall seconds since the stamp | at the join and on the tick |
-//! | Online 1 | the same, the stamp moved to the join and the elapsed banked at the leave | on the tick |
-//! | LastLogin 2 | the seconds from the stamp the leave wrote to the join | at the join |
-//! | DailyReset 4, WeeklyReset 5 | the elapsed and the 11:00 UTC or Monday 11:00 UTC resets crossed since the stamp | at the join and on the tick |
-//! | Equipped 3 | as Online while the stack sits in the class inventory, banked when an equip moves it out and stamped anew when one moves it in ([`Inventory::follow_equipped`]); held still elsewhere | on the tick |
-//!
-//! The Equipped clock is the Angler's Grill foods' (FACT: every `item/food` prefab's one rule, 60 s
-//! to 82,800 s a unit); that it runs only while the food is equipped and its player online is
-//! INFERRED from the kind's name. Event 6 never fires (ours). A stack's first due rule takes its
-//! quantity, the rest a new entity whose period of that rule begins again (ours; "Decay will
-//! periodically destroy {0} from this stack", FACT). A new item joining a stack keeps the
-//! stack's statuses ([`Item::same_as`] does not compare them). A stamp of 0 begins at the next
-//! join or leave, as the client's own refresh begins it (FACT `FUN_1406e9a20`).
+//! keeps on a stack, which the server sweeps at the join, on the tick and at the leave
+//! (the exe's clocks).
 
 use libretrv_content::tables::{DecayRule, ItemCatalog, ItemDef};
 use serde::{Deserialize, Serialize};
@@ -24,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use super::{ContainerKind, Inventory, InventoryUpdate, Item, Slot, Touched};
 use crate::events::EntityIds;
 
-/// The kinds, `KDecayableType` (FACT, the exe's table `0x1413588b0`).
+/// The kinds, `KDecayableType` (the exe's table `0x1413588b0`).
 const OFFLINE: i64 = 0;
 const ONLINE: i64 = 1;
 const LAST_LOGIN: i64 = 2;
@@ -35,7 +19,7 @@ const EVENT: i64 = 6;
 
 const DAY_MS: i64 = 86_400_000;
 
-/// One rule's status on a stack, `ItemDecayStatus` (FACT, `FUN_1406ea510`), which the client's
+/// One rule's status on a stack, `ItemDecayStatus` (`FUN_1406ea510`), which the client's
 /// tooltip counts the time left from.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct DecayStatus {
@@ -88,11 +72,7 @@ fn run(rule: &DecayRule, status: &DecayStatus, now: i64, worn: bool) -> Option<f
 }
 
 /// Whether the decay of a stack of `def` with `statuses` runs at `now` (Unix milliseconds): one of
-/// its rules' clocks ran above 0. A running decay keeps the stack out of trades and the market
-/// ([`crate::trade::transferable`]). FACT the client's test (`FUN_1406e98f0`, trading design F2):
-/// a status whose field 0 is above 0. INFERRED: the client's refresh (`FUN_1406e9a20`) raises
-/// field 0 as the clock runs, so a clock that ran by now counts though only Online clocks bank
-/// field 0 here. Without a wall clock (`now` 0) only a banked field 0 counts.
+/// its rules' clocks ran above 0.
 pub fn decay_runs(def: &ItemDef, statuses: &[DecayStatus], now: i64) -> bool {
     def.decay.iter().zip(statuses).any(|(rule, status)| {
         let ran = (now > 0).then(|| run(rule, status, now, false)).flatten();
@@ -117,9 +97,9 @@ fn settle(rule: &DecayRule, status: &mut DecayStatus, ran: Option<f64>, now: i64
 }
 
 impl Inventory {
-    /// The Equipped clocks of the stack at `at` before an equip moves it at `now` (Unix ms):
-    /// banked when it leaves the class inventory (`entering` false), stamped anew when it enters
-    /// it; nothing for an empty slot or one without such a clock.
+    /// The Equipped clocks of the stack at `at` before an equip moves it at `now` (Unix ms).
+    /// They are banked when it leaves the class inventory (`entering` false), and stamped anew
+    /// when it enters it. Nothing for an empty slot or one without such a clock.
     pub(crate) fn follow_equipped(&mut self, at: (ContainerKind, usize), now: i64, entering: bool) {
         let Some(item) = (self.containers.get_mut(&at.0)).and_then(|c| c.item_mut(at.1)) else {
             return;
@@ -136,12 +116,10 @@ impl Inventory {
         }
     }
 
-    /// Brings its decaying stacks up to `now`, Unix milliseconds, as the sweep `sweep` does:
-    /// at the join a stack without its prefab's statuses (`items`) gets them, the
-    /// Online stamps move to now and the LastLogin rules fire; at the leave the Online clocks bank;
-    /// a stack's first due rule takes its quantity, the rest under a new id from `ids`. A slot
-    /// emptied so leaves the quick slots, as every slot an item leaves. Nothing without a wall clock (`now` 0), nor in the
-    /// Deleted list, nor on the tick for an inventory of no stack with statuses.
+    /// Brings its decaying stacks up to `now`, Unix milliseconds, as the sweep `sweep` does. At the
+    /// join a stack without its prefab's statuses (`items`) gets them. The Online stamps move to
+    /// now and the LastLogin rules fire. At the leave the Online clocks bank. A stack's first due
+    /// rule takes its quantity, the rest under a new id from `ids`.
     pub fn decay(
         &mut self,
         items: &ItemCatalog,
@@ -221,10 +199,10 @@ impl Inventory {
         touched.finish(self)
     }
 
-    /// Takes away every stack, out of the Deleted list, that `expired` names by its prefab, or
-    /// whose prefab's Event rule (kind 6) names an event id `expired` holds as ended: the
-    /// schedule's `expireitem` lists and the ended events (ours; module docs of trvd's
-    /// calendar). A slot emptied so leaves the quick slots.
+    /// Takes away every stack, out of the Deleted list, that `expired` names by its prefab. It
+    /// also takes those whose prefab's Event rule (kind 6) names an event id `expired` holds
+    /// as ended. That set is the schedule's `expireitem` lists and the ended events (module
+    /// docs of trvd's calendar). A slot emptied so leaves the quick slots.
     pub fn expire(&mut self, items: &ItemCatalog, expired: &Expired) -> InventoryUpdate {
         if expired.is_empty() {
             return InventoryUpdate::default();
@@ -285,12 +263,12 @@ mod tests {
 
     const FOOD: &str = "item/food/baked_fish";
 
-    /// An Angler's Grill food (one Equipped rule of 60 s, FACT the `item/food` prefabs' form): its
-    /// clock runs while it sits in the class inventory and holds still in the bag; an equip banks
-    /// what it ran as it leaves and stamps it anew as it comes back, so 30 s worn, an hour in the
+    /// An Angler's Grill food (one Equipped rule of 60 s, the `item/food` prefabs' form). Its
+    /// clock runs while it sits in the class inventory and holds still in the bag. An equip banks
+    /// what it ran as it leaves and stamps it anew as it comes back. So 30 s worn, an hour in the
     /// bag and 31 s worn again use it up, and the bag's stack is still whole.
     #[test]
-    fn an_equipped_food_decays_only_while_worn() {
+    fn food_decays_only_while_worn() {
         let rule = DecayRule {
             kind: EQUIPPED,
             duration: 60.0,

@@ -1,7 +1,7 @@
-//! The level field the two dino paths share (survey-dino 4.1, 4.2): a fine noise and broad swells
-//! over a mean, and rare domes, whose floor is the column's steps over its path's base; and the
-//! channels, thin curved cuts a block under the base (two in their middles) where the ground lies
-//! at it. At the family's seed, so the swamp and the forest step alike across their borders.
+//! The level field the two dino paths share: a fine noise and broad swells over a mean, and rare
+//! domes. Its floor is the column's steps over its path's base. Then come the channels, thin
+//! curved cuts a block under the base (two in their middles) where the ground lies at it. It is
+//! at the family's seed, so the swamp and the forest step alike across their borders.
 
 use serde::Deserialize;
 
@@ -9,15 +9,15 @@ use super::super::toolbox::lattice::Lattice;
 use super::super::toolbox::noise::simplex2;
 use crate::worldgen::{mix, smoothstep};
 
-/// The salts of the noises' offsets and of the domes' lattice (ours).
+/// The salts of the noises' offsets and of the domes' lattice.
 const FINE: u64 = 0xD140_0000_0000_0001;
 const SWELLS: u64 = 0xD140_0000_0000_0002;
 const CHANNELS: u64 = 0xD140_0000_0000_0003;
 const DOMES: u64 = 0xD140_0000_0000_0004;
 
-/// A world's offset of a noise, `salt` its own: two whole numbers of blocks within ±32,768, so two
-/// worlds' fields differ and one world's fields do not line up (ours: the official offsets are
-/// UNKNOWN, survey 2.3).
+/// A world's offset of a noise, `salt` its own: two whole numbers of blocks within +/-32,768, so two
+/// worlds' fields differ and one world's fields do not line up (the official offsets are
+/// unknown).
 fn offset(seed: u64, salt: u64) -> [f64; 2] {
     let word = mix(seed ^ salt);
     // 16 bits each: the conversions are exact.
@@ -44,9 +44,10 @@ pub(super) struct Swells {
     amp: f64,
 }
 
-/// The domes: on a lattice of `cell` blocks a dome in a share `chance` of its squares, its centre
-/// in the middle `jitter` of its square, its radius and height between the pairs' values; it
-/// rises `height · smoothstep((radius − r) / (flank · radius))` at `r` from its centre.
+/// The domes: on a lattice of `cell` blocks, a dome in a share `chance` of its squares. Its
+/// centre lies in the middle `jitter` of its square, and its radius and height between the pairs'
+/// values. It rises `height * smoothstep((radius - r) / (flank * radius))` at `r` from its
+/// centre.
 #[derive(Debug, Clone, Copy, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct DomesRow {
@@ -166,8 +167,8 @@ impl Level {
         f.floor().max(0.0) as i32
     }
 
-    /// How deep a channel cuts the block column `(x, z)` under its base: 0, 1 or 2 (survey 4.2:
-    /// on base-level ground only, where the field stays under its `below`).
+    /// How deep a channel cuts the block column `(x, z)` under its base: 0, 1 or 2 (on
+    /// base-level ground only, where the field stays under its `below`).
     pub(super) fn channel(&self, x: i32, z: i32) -> i32 {
         let c = self.row.channels;
         let [ox, oz] = self.channels;

@@ -1,5 +1,5 @@
-//! Neon City's own tests (design wg2 sections 6.3 and 9): the capture's measures its fixture keeps
-//! (tests/fixtures/biome_acceptance/neon.yaml; survey-neoncity's neonmetrics.py in Rust, its
+//! Neon City's own tests: the capture's measures its fixture keeps
+//! (tests/fixtures/biome_acceptance/neon.yaml; the capture study's metrics in Rust, its
 //! definitions kept, pooled over the sample's worlds), and the plasma a floor takes.
 
 use std::collections::HashMap;
@@ -15,7 +15,6 @@ use crate::data::Data;
 /// The kinds neonmetrics.py leaves out of the ground: decorations and prefabs.
 const DECOR: [u16; 8] = [18, 21, 23, 24, 54, 55, 56, 159];
 
-/// The plots' levels (OBSERVED, survey 2.2).
 const LEVELS: [i32; 10] = [61, 62, 64, 65, 67, 68, 69, 71, 72, 74];
 
 /// The quantiles neonmetrics.py prints.
@@ -75,7 +74,7 @@ impl Col {
     }
 }
 
-/// Whether the coordinate `c` lies on the channels' lattice (survey 2.4).
+/// Whether the coordinate `c` lies on the channels' lattice.
 fn on_lattice(c: i32) -> bool {
     (80..=132).contains(&(16 * i64::from(c)).rem_euclid(425))
 }
@@ -396,16 +395,14 @@ impl Extra for NeonCity {
 
 #[test]
 fn neon_city_matches_the_capture() {
-    // Quick rows with every cargo test, all rows under TRV_BIOME_FULL=1 (design wg2 6.1).
+    // Quick rows with every cargo test, all rows under TRV_BIOME_FULL=1.
     harness::check("neon", &NeonCity);
 }
 
 /// A lot's floor or a dungeon's ramp that moves a channel's column takes its plasma: none in the
-/// floor's top cell or over it, as the official's lots and dungeons replace channel cells. A
-/// channel's column no floor moves keeps its plasma flush, under a lot's base or an ore node
-/// neither.
+/// floor's top cell or over it, as the official's lots and dungeons replace channel cells.
 #[test]
-fn a_floor_that_moves_a_channel_takes_its_plasma() {
+fn channel_floor_takes_plasma() {
     let (mut moved, mut kept) = (0, 0);
     for (tier, seed) in [(6, 3), (8, 5)] {
         let g = ground(tier, seed)

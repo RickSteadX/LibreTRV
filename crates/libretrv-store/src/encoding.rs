@@ -45,8 +45,6 @@ pub(crate) fn json_column(
 }
 
 /// Canonical JSON text: object keys sorted bytewise at every level, no insignificant whitespace.
-///
-/// Independent of whether serde_json's `preserve_order` feature is enabled somewhere in the build.
 pub(crate) fn canonical_json(value: &Value) -> String {
     sorted(value).to_string()
 }
@@ -130,7 +128,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn canonical_json_sorts_keys_at_every_level() {
+    fn canonical_json_sorts_nested_keys() {
         let value = json!({"b": 1, "a": {"z": [ {"y": 2, "x": 1} ], "c": null}});
         assert_eq!(
             canonical_json(&value),

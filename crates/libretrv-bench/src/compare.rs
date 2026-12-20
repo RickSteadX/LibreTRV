@@ -1,5 +1,6 @@
-//! `trv-bench compare A B`: run B against run A of the same setup, step by step:
-//! each summary column's change and whether it counts, and each column's limit in both runs.
+//! `trv-bench compare A B`: compares run B with run A of the same setup, step by step. It shows
+//! the change in each summary column and whether it is significant, and each column's limit in
+//! both runs.
 
 use std::collections::BTreeMap;
 
@@ -146,7 +147,8 @@ pub fn compare(a: &Run, b: &Run, force: bool) -> Result<Comparison> {
     })
 }
 
-/// How far apart each column's value was in a step's `thirds`, a count's on the window's scale.
+/// Returns how far apart each column's values were across a step's `thirds`, with count columns
+/// on the window's scale.
 fn spreads(thirds: &[Summary]) -> BTreeMap<&'static str, f64> {
     let mut ranges: BTreeMap<&str, (f64, f64)> = BTreeMap::new();
     for third in thirds {
@@ -171,8 +173,8 @@ fn spreads(thirds: &[Summary]) -> BTreeMap<&'static str, f64> {
 }
 
 /// A change of `column` from `a` to `b` counts when it is over 10 % and over twice `spread`, the
-/// larger spread of the two steps' thirds, or, for a count that should be 0, when it leaves or
-/// reaches 0.
+/// larger spread of the two steps' thirds. For a count that should be 0, it counts when it
+/// leaves or reaches 0.
 fn verdict(column: &str, a: f64, b: f64, spread: f64) -> Verdict {
     let change = (b - a).abs();
     let from_zero = ZERO.contains(&column) && (a == 0.0) != (b == 0.0);

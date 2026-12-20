@@ -72,8 +72,8 @@ impl Rider {
         self.send(f, net_event::SET_CLIENT_MOUNTED, &params)
     }
 
-    /// A press of the mount key, as the real client sends it in one frame (OBSERVED, R0 rig run
-    /// 2026-12-03): the begin of the mount item `item` (counter `counter`), the hide of the weapon
+    /// A press of the mount key, as the real client sends it in one frame: the begin of the
+    /// mount item `item` (counter `counter`), the hide of the weapon
     /// and the mount's state. The relays for the others, in order.
     fn press(
         &mut self,
@@ -109,12 +109,13 @@ fn held(f: &Fixture) -> Vec<String> {
     held
 }
 
-/// The client dismounts a mounted player at its death and says so (FACT `FUN_140771e20`: health
-/// 0 sets the mount state off, which the own client tells as `SetClientMounted (0, slot)`;
-/// OBSERVED, R0 rig run 2026-12-03): the death ends the riding ability's effect, the dead
-/// player's dismount is taken, and the same mount ridden after the respawn puts it on again.
+/// The client dismounts a mounted player at its death and says so. In `FUN_140771e20`,
+/// health 0 sets the mount state off, which the own client tells as `SetClientMounted (0,
+/// slot)`, seen with the real client. The death ends the riding ability's effect, and the
+/// dead player's dismount is taken. The same mount ridden after the respawn puts it on
+/// again.
 #[test]
-fn riding_abilities_come_back_after_a_mounted_death() {
+fn mounted_death_restores_abilities() {
     let (mut f, mut to_alice, mut to_bob, _) = mounted_kit();
     let mut alice = Rider::new(&f);
     let harvester = [prefab_key(HARVESTER)];
@@ -150,13 +151,13 @@ fn riding_abilities_come_back_after_a_mounted_death() {
     drain(&mut to_alice);
 }
 
-/// The copy of a rider a newcomer's client spawns holds what it rides (OBSERVED: the official
-/// others' entity carried 0xA2 f0 to f2 for every player, S1), since that copy sets f0 only at its
-/// spawn and toggles it at each relayed begin of the mount (FACT `FUN_1404ec3a0` skips f0 in
-/// another entity's update, `FUN_140773730` toggles): a newcomer sees a riding player mounted, and
-/// every later mount and dismount, each one relayed begin, shows as the rider's own.
+/// The copy of a rider a newcomer's client spawns holds what it rides (the official others' entity
+/// carried 0xA2 f0 to f2 for every player, S1). The copy needs it: it sets f0 only at its spawn
+/// and toggles it at each relayed begin of the mount. `FUN_1404ec3a0` skips f0 in another entity's
+/// update, and `FUN_140773730` toggles. So a newcomer sees a riding player mounted. Every later
+/// mount and dismount, each one relayed begin, shows as the rider's own.
 #[test]
-fn a_newcomer_sees_a_riding_player_mounted_and_later_toggles_match() {
+fn newcomer_sees_rider_mounted() {
     let (mut f, _, _, mount) = mounted_kit();
     let mut alice = Rider::new(&f);
     let item = bar_id(&f, &mount);
@@ -220,11 +221,11 @@ fn a_newcomer_sees_a_riding_player_mounted_and_later_toggles_match() {
     assert_eq!(daves, Some(true));
 }
 
-/// D13b test 3: the boat (slot 14) of a sailing player: `SetClientMounted (2, 14)` rides the boat
+/// The boat (slot 14) of a sailing player: `SetClientMounted (2, 14)` rides the boat
 /// kind with its slot, `(0, 14)` steps off it, and moves of 14.05 blocks a second between them
-/// are no strike (OBSERVED, notes/water/plan.md D13b; FACT, the enum's `Boat`).
+/// are no strike (the enum's `Boat`).
 #[test]
-fn a_boat_mounted_by_its_slot_sails_and_steps_off() {
+fn boat_sails_and_steps_off() {
     let (mut f, _, _, _) = mounted_kit();
     let mut alice = Rider::new(&f);
     let mounted = |state| [Param::Uint(state), Param::Int(14)];

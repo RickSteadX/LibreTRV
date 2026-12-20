@@ -29,7 +29,7 @@ fn changes(events: &[libretrv_world::Outgoing], session: u64) -> Vec<BlockChange
 }
 
 #[test]
-fn every_block_of_a_stamp_goes_through_the_guard_and_one_row_audits_it() {
+fn stamp_is_guarded_and_audited() {
     let mut t = Harness::plotted();
     let (alice, bob) = (t.account("Alice"), t.account("Bob"));
     t.join(1, alice);
@@ -124,7 +124,7 @@ fn every_block_of_a_stamp_goes_through_the_guard_and_one_row_audits_it() {
 }
 
 #[test]
-fn taking_a_stamp_back_restores_what_was_there_and_keeps_later_edits() {
+fn unstamp_keeps_later_edits() {
     let mut t = Harness::new();
     let alice = t.account("Alice");
     t.join(1, alice);
@@ -183,7 +183,7 @@ fn taking_a_stamp_back_restores_what_was_there_and_keeps_later_edits() {
 }
 
 #[test]
-fn an_area_protected_since_the_stamp_keeps_the_earlier_block_out() {
+fn unstamp_respects_new_protection() {
     let mut t = Harness::new();
     let alice = t.account("Alice");
     t.join(1, alice);
@@ -214,7 +214,7 @@ fn an_area_protected_since_the_stamp_keeps_the_earlier_block_out() {
 }
 
 #[test]
-fn a_stamp_and_its_take_back_survive_restarts() {
+fn stamps_survive_restart() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("world.db");
     let (edited, fresh) = (spot(100, 100), spot(101, 100));

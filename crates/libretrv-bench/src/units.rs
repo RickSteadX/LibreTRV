@@ -1,7 +1,4 @@
-//! The systemd user units a run makes, all named `trv-bench-...` and all in the
-//! `trv_bench.slice` slice at idle CPU weight: trvd's service, bound to the driver's scope,
-//! after its check-config; their caps read back from their cgroups and /proc before any login;
-//! and their stop by recorded name only, never by pid or pattern.
+//! The systemd user units a run creates.
 
 use std::ffi::OsStr;
 use std::fmt;
@@ -24,9 +21,10 @@ pub const SLICE: &str = "trv_bench.slice";
 /// trvd's nice value, absolute.
 pub const NICE: i32 = 19;
 
-/// How trvd and the players share the bench's 6 logical CPUs, cores 5, 6 and 7 with their SMT
-/// siblings n + 8, the other 10 untouched; or the whole machine's 16; or on a potato, a 4-core
-/// board (a Raspberry Pi 4) or a dual-core laptop, all of its CPUs.
+/// How trvd and the players share the bench's 6 logical CPUs: cores 5, 6 and 7 with their SMT
+/// siblings n + 8, the other 10 untouched. Or they share the whole machine's 16. Or, on a
+/// potato, a 4-core board (a Raspberry Pi 4) or a dual-core laptop, they share all of its
+/// CPUs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Split {
     /// trvd on cores 6 and 7, the players on core 5.
@@ -196,8 +194,8 @@ impl TrvdUnit<'_> {
     }
 
     /// The `systemd-run` command line that starts trvd, bound to the driver's scope so it stops
-    /// when the driver dies, with room for 65,536 files, its output in the column's log, 40 s to
-    /// stop before SIGKILL, and an end of its own 10 minutes past the cap.
+    /// when the driver dies. It has room for 65,536 files, and its output goes in the column's
+    /// log. It gets 40 s to stop before SIGKILL, and an end of its own 10 minutes past the cap.
     pub fn command(&self) -> Vec<String> {
         let driver = driver_unit(self.stamp);
         let log = self.column.log().display().to_string();
@@ -468,8 +466,8 @@ pub fn read_back_process(process: &Path, cpus: &[u32], nice: i32) -> Vec<String>
 }
 
 /// `unit` when it is a name the bench makes: the prefix, then only letters, digits, `-`, `_` and
-/// `.`, so no pattern ever reaches systemctl, and a service or a scope, never a slice whose stop
-/// would stop everything in it.
+/// `.`, so no pattern ever reaches systemctl. It is a service or a scope, never a slice whose
+/// stop would stop everything in it.
 pub fn checked(unit: &str) -> Result<&str> {
     let plain = unit
         .chars()

@@ -111,7 +111,7 @@ fn perform(store: &mut Store, account: AccountId, action: ImportAction) -> Resul
 }
 
 #[test]
-fn every_state_action_pair_behaves_as_documented() {
+fn state_action_pairs_documented() {
     let mut checked = 0;
     for from in STATES {
         for action in ACTIONS {
@@ -192,7 +192,7 @@ fn every_state_action_pair_behaves_as_documented() {
 }
 
 #[test]
-fn re_import_actions_require_an_admin_actor() {
+fn reimport_needs_admin() {
     for from in STATES {
         for action in [
             ImportAction::Arm,
@@ -223,7 +223,7 @@ fn re_import_actions_require_an_admin_actor() {
 }
 
 #[test]
-fn dry_run_is_allowed_only_where_apply_is_and_never_moves_the_state() {
+fn dry_run_never_moves_state() {
     for from in STATES {
         let (mut store, account) = store_with_account();
         drive_to(&mut store, account, from);
@@ -319,7 +319,7 @@ fn applies_record_kind_time_and_build() {
 }
 
 #[test]
-fn staging_is_validated_before_anything_is_written() {
+fn staging_validated_before_write() {
     let (mut store, account) = store_with_account();
     let empty = store
         .import()
@@ -353,7 +353,7 @@ fn staging_is_validated_before_anything_is_written() {
 /// `staged(first)` has no exit but `apply_first`, so `stage` must refuse anything that could not
 /// be applied or read back later.
 #[test]
-fn rows_that_could_not_be_stored_or_read_back_are_refused_at_stage() {
+fn stage_refuses_unstorable_rows() {
     let (mut store, account) = store_with_account();
     let unreadable = [
         CollectionEntry {
@@ -445,7 +445,7 @@ fn transition_errors_name_local_ids_only() {
 /// import later goes through the admin re-import path, and the merge policy keeps what was
 /// played locally in between.
 #[test]
-fn skip_then_a_real_import_through_arm_and_apply() {
+fn skip_then_arm_and_apply() {
     let (mut store, account) = store_with_account();
     store.import().skip(admin(), account).unwrap();
 
@@ -521,7 +521,7 @@ fn skip_then_a_real_import_through_arm_and_apply() {
 }
 
 #[test]
-fn skip_discards_leftover_staging_and_reports_kept_rows() {
+fn skip_discards_leftover_staging() {
     let (mut store, account) = store_with_account();
     store
         .profile()

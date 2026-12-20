@@ -1,16 +1,5 @@
-//! The Leafy Archipelago's shallows, its zone's odd-odd hexes (`flood_highlands_shallow_01`;
-//! notes/water/plan.md D7, notes/water/gen-flood-highlands-shallow.md section 14): low land on a
-//! shallow bed.
-//!
-//! - **Field.** One seeded simplex at the row's `wave` (OBSERVED: a wavelength of 100 to 250
-//!   blocks) mapped onto the capture's height quantiles ([`Field`]): the bed at 97 to 99 under
-//!   1 to 3 cells of water, 99 by the shore where the field rises through it, the beach flat at
-//!   100 to 102 and the cap at 150 to 152 are the quantiles' (OBSERVED). No deep floor: the
-//!   world's floor field is the deep grounds'.
-//! - **Caves.** One lens under tops of 128 or more, floors 117 to 126, roofs at most 135
-//!   ([`Void`]).
-//! - **Caps** as the main ground's ([`Caps`]), and a dirt top on a share of the slopes (OBSERVED:
-//!   dirt tops on 16 to 37 % of the slopes of 2 to 5).
+//! The Leafy Archipelago's shallows, its zone's odd-odd hexes (`flood_highlands_shallow_01`): low
+//! land on a shallow bed.
 
 use std::sync::Arc;
 
@@ -27,7 +16,7 @@ use crate::worldgen::mix;
 /// A band column's bit in its `Natural`'s `extra`.
 const BAND: u32 = 1;
 
-/// The salt of the slopes' dirt draw (ours).
+/// The salt of the slopes' dirt draw.
 const SLOPES: u64 = 0xF1_0D11;
 
 /// The row's `params` block.
@@ -59,7 +48,6 @@ pub(super) fn build(build: &Build) -> Result<Arc<dyn Shape>, String> {
     Ok(Arc::new(Shallows::new(build)?))
 }
 
-/// The shallows.
 #[derive(Debug)]
 struct Shallows {
     row: &'static ShapeRow,

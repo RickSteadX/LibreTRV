@@ -1,30 +1,4 @@
-//! The way into the Shadow Tower (`libretrv_world::tower`). The
-//! atlas's `stlobby` item leads to its lobby, a world made on its first visit and kept
-//! (`crate::travel`). Each of its stations is a switchable portal's cell under its closed object,
-//! where the client opens its own tower window; its OPEN sends `OpenPortal` (FACT). The asks are
-//! answered one at a time ([`Ask`]), and an admin's `!floor` beside them from the AS connection's
-//! task: libretrv-world's mark of a station opening ([`libretrv_world::Registry::begin_portal`]) keeps
-//! two openings of one station apart:
-//!
-//! - an opening: the station's difficulty and a floor set and difficulty in range, the floor open
-//!   to the player ([`Clears::opens`]) and floor_sets' Power Rank of its loot level met (both but
-//!   for an account of `admin.chat_accounts`), the station neither open nor opening, then
-//!   floor_sets' flux of the floor and difficulty, taken as a craft takes an ingredient. The
-//!   floor's run is planned and served at its zone level ([`crate::travel::serve_run`]) and the
-//!   station stands open on it (libretrv-world's table, `libretrv_world::tower::Portal`); the opener
-//!   stays in the lobby. The flux comes back when the run cannot be made. A refusal is a system
-//!   line: [`NO_FLUX`] short of the flux, else [`NO_FLOOR`];
-//! - an entry: the Loot key or an interaction at an open station's object within the dungeons'
-//!   interact reach, or `InteractWithBlock` at its cell, takes the player into its run free, a
-//!   member or while it has fewer than `party` members (WIKI: one pays, at most 8 go in).
-//!
-//! A station stands open until its run's world ends: `linger` after its last
-//! player left, or after its opening when nobody went in. `!floor N` of an admin opens floor N at
-//! the nearest closed station within reach at its difficulty, past the floor and rank checks
-//! (the window shows a floor above the player's Power Rank locked, FACT); any other player's is
-//! refused. The checks' order and the texts' use are ours. A run's Pinnacle stands a station
-//! too, whose opening takes any difficulty; the window's LOBBY there is the atlas's
-//! join of `stlobby` (FACT).
+//! The way into the Shadow Tower (`libretrv_world::tower`).
 
 use std::collections::BTreeSet;
 use std::sync::Arc;
@@ -96,7 +70,7 @@ pub(crate) fn serve(shared: &Arc<Shared>, mut asks: UnboundedReceiver<Ask>) {
     });
 }
 
-/// Takes `account`'s player into the run of the open station at `cell` (module docs); a full run
+/// Takes `account`'s player into the run of the open station at `cell`; a full run
 /// refuses it as a world change is.
 async fn enter(shared: &Arc<Shared>, account: AccountId, cell: BlockPos) {
     let (Some(desk), Some(session)) = (&shared.tower, shared.registry.in_world(account)) else {
@@ -122,7 +96,7 @@ async fn enter(shared: &Arc<Shared>, account: AccountId, cell: BlockPos) {
 }
 
 /// Opens floor set `set` at `difficulty`, as the client sent them, at the station at `cell` for
-/// `account`'s player (module docs); `Err` holds the refusal's text.
+/// `account`'s player; `Err` holds the refusal's text.
 async fn open(
     shared: &Arc<Shared>,
     account: AccountId,
@@ -143,7 +117,7 @@ async fn open(
     let station = station.await.ok().flatten().ok_or_else(no_floor)?;
     let at = usize::try_from(difficulty).ok();
     let at = at.and_then(|at| Difficulty::ALL.get(at).copied());
-    // A Pinnacle's open prefab names none: it takes any (FACT, the window leaves it free).
+    // A Pinnacle's open prefab names none: it takes any (the window leaves it free).
     let at = at.filter(|&at| tower.portal(&station.open).is_none_or(|own| own == at));
     let floor = usize::try_from(set).ok().map(|set| set + 1);
     let level = at.zip(floor).and_then(|(at, floor)| tower.level(floor, at));
@@ -220,7 +194,7 @@ async fn open(
 }
 
 /// The run `plan` makes of the store's arrivals ([`stored_arrivals`]) and `seed`, else a seed of
-/// the clock (ours), off the async runtime, served at the zone level `zone` and named `label`.
+/// the clock, off the async runtime, served at the zone level `zone` and named `label`.
 /// `Err` holds the refusal's code.
 async fn open_run(
     shared: &Arc<Shared>,
@@ -300,8 +274,7 @@ pub(crate) async fn dungeon_line(
 
 /// `tower.run` of an admin (the dungeon sweep, `libretrv-bench`): `account`'s player into a run
 /// of the pool's kit `kit`, then floor `floor`'s Pinnacle, at `difficulty`, drawn by `seed`
-/// ([`Tower::kit_floor_run`]), free and past every lock. The run's world and each room's plan and
-/// walk ([`Pads::check`]), or why there is none.
+/// ([`Tower::kit_floor_run`]), free and past every lock.
 pub(crate) async fn sweep_run(
     shared: &Arc<Shared>,
     account: AccountId,
@@ -511,7 +484,7 @@ fn marked(mark: &TowerArrival) -> (&'static str, String) {
 }
 
 /// `!floor N`: an admin's opens floor N, 1 to the tower's floors, at the nearest closed station
-/// within reach at its difficulty (module docs); any other player's is refused with
+/// within reach at its difficulty; any other player's is refused with
 /// [`NO_FLOOR`]. The system line that answers it, `None` for another line or no tower.
 pub(crate) async fn floor_line(
     shared: &Arc<Shared>,

@@ -1,64 +1,6 @@
-//! The spawn shrines of an adventure world (docs/worldgen.md section 6, "The spawn shrines"):
-//! the official server's outposts, one in each starting zone (INFERRED: every official adventure
-//! world's 8 starting zones each name a `target_outpost_<word>` list, OBSERVED in 12 of 12 worlds
-//! and 6 of 6 goldens, and s1 shows two whole shrines).
-//!
-//! - **The pads** are the dungeon archive's `shrine/<folder>/spawn_pad_01` blueprints, read in
-//!   place as one-piece kits ([`ShrinePads::load`]), a zone's pad its outpost's by data/kits.yaml's
-//!   `spawn_shrines` ([`SpawnShrines::pad_of`]); a starting zone of trvd's own recipes takes its
-//!   tier's official outpost ([`crate::worlds::official::AdventureWorlds::outpost`]). The install
-//!   ships none (FACT): like a lair, a shrine is the server's.
-//! - **Where it stands**: the world spawn's shrine with its plug on the spawn's column, turned so
-//!   that its plug faces the data's `turns` (OBSERVED: the Highlands pads, plug facing 0, turned
-//!   180°; the tutorial's start village, plug facing 2, unturned, its anchors where the capture's
-//!   objects stood; INFERRED the rule), its floor the spawn's plateau; each other starting hex's on
-//!   its site (else its centre), turned by a draw (ours; OBSERVED, another world's second shrine
-//!   turned a quarter), its floor and ramp as a land dungeon's
-//!   (`AdventureGround::on_ground`), inside its hex's cell. A pad's plug stands one cell above
-//!   its floor, as every kit's: its stone steps rise three cells over the ground and its walking
-//!   floor is four over it (FACT, the pads' layers).
-//! - **Its ground**: flat at its floor within its footprint and easing back around it, nothing
-//!   growing there, as a dungeon's ([`crate::adventure::dungeons`]); its cells take the place of whatever
-//!   they meet, every one protected and with the no-item bit but its ore, which stays breakable
-//!   and gives its ore (`columns::stamp_marks`; OBSERVED, the tutorial's mining pits:
-//!   their rock with both bits, their ore with neither), its colours made structure; an upward
-//!   updraft source lifts its air current as the Sky Realm's do ([`crate::adventure::sky::lift`]).
-//! - **Its objects**: every anchor that names a prefab ([`crate::dungeons::PlacedDungeon::objects`]), but those
-//!   the data leaves out, each turned with the pad, where the official server's stand
-//!   (`settled`): a station or a sign in its anchor's cell; an NPC creature risen out of the
-//!   pad's blocks it is born in, else dropped onto the first under it.
-//! - **What trvd serves of them** (trvd's world host): the adventure giver
-//!   (`npc/outpost/<biome>_adventure`, an `AdventureSourceComponent` holder, FACT), the biome's
-//!   workbench and the donation bench (crafting stations), the Loot Collector, the Rejuvenation
-//!   Station, the personal chest, and the Outpost Merchant, the catastrophe pentapod and the armor
-//!   forge as NPC stores, their catalogs data/merchants.yaml's. The Rally Blade, the how-to sign
-//!   and the Qubesly stand as decoration: their interaction is cancelled.
-//! - **The arrival**: the spawn's column tops out at the beam (kind 59, which stops no player),
-//!   so a player arrives standing on it and falls some 24 blocks onto the floor
-//!   ([`crate::ColumnTerrain`]'s spawn; OBSERVED, s1's first move at the shrine's centre about a
-//!   block under its beam, falling; INFERRED that it began on the beam).
-//! - **What a zone's dungeon list stands** is data/kits.yaml's `spawn_shrines.lists` row of it
-//!   ([`crate::data::ListUse`]); every list a recipe names has one, or the recipe does not load.
-//! - **Points of interest**: a biome zone whose list's row names `targets` stands those pads,
-//!   each its count of times, in each of its hexes within the map's rings of the spawn
-//!   (`MAP_RINGS`): the first on the hex's site as a starting hex's shrine other than the spawn's,
-//!   the others at points drawn `AROUND` it, clear of those before (OBSERVED: the tutorial's
-//!   peaceful zone, its `target_peaceful_tutorial_sebastian`, held Sebastian and his horse and
-//!   mining pits with their carts in each of the three hexes of the village's ring the capture
-//!   saw; the archive's `tutorial/peaceful_sebastian` and `tutorial/mining_pit`; the points ours).
-//! - **Outposts**: the zones whose list's row names `outposts` stand that pad its count of times
-//!   in the world, each on the site of a hex of its own within the map's rings, the hexes nearest
-//!   the spawn first, a ring's in a drawn order, a hex where it does not fit passed over (OBSERVED:
-//!   the tutorial's highlands zones, `lair_highlands_outpost_plugsocket`, held 3 outposts with the
-//!   Highlands pad's objects, its Qubesly and adventure giver among them; the hexes ours).
-//! - **Without the archive**, or a pad that does not read, the zone holds no shrine and the
-//!   spawn stays on its plateau (ours).
-//! - **An island world** (the Cursed Skylands; notes/sky/plan.md U9): each start's pad, its row's
-//!   turn, its plug on the centre of the 128-square holding its hex's site (OBSERVED at (-4, 0),
-//!   its record at (4, 0); INFERRED for the other four starts, notes/sky/gap-1-6.md section 3.8),
-//!   its blueprint's origin (its lowest cell) one over the natural top there (ours, from one pad),
-//!   none over the void; the ground over that top within its footprints carved
-//!   (`super::sky::carve`; OBSERVED at (-4, 0): origin y 89 over a ground carved to 88).
+//! Places the spawn shrines of an adventure world ("The spawn shrines"): the official server's
+//! outposts, one in each starting zone. Every official adventure world's 8 starting zones each
+//! name a `target_outpost_<word>` list.
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -115,8 +57,8 @@ impl ShrinePads {
     }
 
     /// Every pad `data` names, read in place from the archive's `poi` folder `root` within
-    /// `limits` (one without a plug rooted at its origin, a UGC prop's), and those that did not
-    /// read with why.
+    /// `limits`, and those that didn't read with why. One without a plug is rooted at its
+    /// origin, a UGC prop's.
     #[must_use]
     pub fn load(
         root: &Path,
@@ -168,7 +110,6 @@ impl ShrinePads {
 /// A shrine standing in a starting hex.
 #[derive(Debug, Clone)]
 pub struct Shrine {
-    /// Its hex.
     pub hex: Hex,
     /// Its pad's data path.
     pub pad: String,
@@ -176,7 +117,6 @@ pub struct Shrine {
     pub dungeon: Arc<PlacedDungeon>,
     /// The level its floor stands on ([`super::shapes::Shape::pad_level`]).
     pub(crate) level: Level,
-    /// Its cells, protected.
     cells: Arc<DungeonCells>,
     /// How far its beam stands over its plug: its blueprint's highest kind-59 cell where its pad
     /// has a row of its own, else [`BEAM_RISE`].
@@ -187,7 +127,7 @@ pub struct Shrine {
 
 impl Shrine {
     /// Where the world map shows it: its union box's centre for a pad whose row says so
-    /// (data/kits.yaml `record: box_centre`), else its beam's cell over its plug (ours).
+    /// (data/kits.yaml `record: box_centre`), else its beam's cell over its plug.
     #[must_use]
     pub fn record_spot(&self) -> [i32; 3] {
         if self.record == PadRecord::BoxCentre {
@@ -199,15 +139,15 @@ impl Shrine {
 }
 
 /// How far a pad's beam (`placeable/deco/tutorial_tower_beam`, kind 59) stands over its plug where
-/// its blueprint holds none (FACT, the Highlands pad: local y 32 over the plug's 5).
+/// its blueprint holds none (the Highlands pad: local y 32 over the plug's 5).
 pub const BEAM_RISE: i32 = 27;
 
-/// The block kind of a pad's beam (FACT, `placeable/deco/tutorial_tower_beam`'s cell).
+/// The block kind of a pad's beam (`placeable/deco/tutorial_tower_beam`'s cell).
 pub const BEAM_KIND: u16 = 59;
 
-/// How far `kit`'s beam stands over its plug: its highest kind-59 cell's local y less its plug's
-/// (FACT, the blueprints: the Highlands pad 32 − 5, the islands pad 30 − 5 = 25, OBSERVED the
-/// Skylands' arrival at that beam, notes/sky/install.md section 6), [`BEAM_RISE`] without one.
+/// How far `kit`'s beam stands over its plug: its highest kind-59 cell's local y less its
+/// plug's. The blueprints: the Highlands pad 32 - 5, the islands pad 30 - 5 = 25, the captured
+/// Skylands' arrival at that beam. Without one it is [`BEAM_RISE`].
 pub(crate) fn beam_rise(kit: &Kit, source: &dyn PieceSource) -> i32 {
     let Some(shape) = kit.pieces.first().map(|piece| &piece.shape) else {
         return BEAM_RISE;
@@ -221,7 +161,7 @@ pub(crate) fn beam_rise(kit: &Kit, source: &dyn PieceSource) -> i32 {
     top.map_or(BEAM_RISE, |top| top - shape.plug.pos[1])
 }
 
-/// The prefab folder of the creatures, whose brains run (FACT, the install's `prefabs/npc`).
+/// The prefab folder of the creatures, whose brains run (the install's `prefabs/npc`).
 const CREATURES: &str = "npc/";
 
 /// A ground's shrines, their objects and a digest of what they are made of.
@@ -248,13 +188,13 @@ impl Shrines {
 pub(super) type ShrineColumn = (Vec<(i32, Option<Cell>)>, Vec<(i32, Vec<u8>)>);
 
 /// How far from its hex's site a later point of interest of the hex stands, least and most, in
-/// blocks (ours: the capture's mining pits stood some 20 to 50 blocks from Sebastian).
+/// blocks (the capture's mining pits stood some 20 to 50 blocks from Sebastian).
 const AROUND: [i32; 2] = [20, 52];
 
-/// The points drawn for a later point of interest before the hex holds no more of it (ours).
+/// The points drawn for a later point of interest before the hex holds no more of it.
 const AROUND_TRIES: u64 = 12;
 
-/// A cell of a shrine: protected and with the no-item bit, but its ore (module docs).
+/// A cell of a shrine: protected and with the no-item bit, but its ore.
 fn protected(cell: Cell) -> Cell {
     Cell {
         data: cell.data | stamp_marks(cell.kind, NO_ITEM_CELL_BIT | PROTECTED_CELL_BIT),
@@ -263,7 +203,7 @@ fn protected(cell: Cell) -> Cell {
 }
 
 impl AdventureGround {
-    /// The ground with a shrine of `pads` in each of its starting hexes (module docs); the Sky
+    /// The ground with a shrine of `pads` in each of its starting hexes; the Sky
     /// Realm's ground as it is.
     #[must_use]
     pub fn with_shrines(mut self, pads: &ShrinePads) -> Self {
@@ -289,7 +229,7 @@ impl AdventureGround {
             })
             .collect();
         // A biome zone's points of interest in each of its hexes near the spawn, and the hexes
-        // near it whose list stands outposts, nearest first (module docs).
+        // near it whose list stands outposts, nearest first.
         let near: Vec<(Hex, ListUse)> = (1..=MAP_RINGS)
             .flat_map(|ring| self.spawn_hex.ring(ring))
             .filter_map(|hex| {
@@ -342,10 +282,10 @@ impl AdventureGround {
     }
 
     /// The pads of `pads` that the lists of this world's zones stand as outposts on the sea
-    /// ([`KitList::Outposts`]) or as trader ships ([`KitList::Ships`], the kits it names by a
-    /// pad's path), and the props its file's `placement.props` or top layer's UGC rows stand for
-    /// their layers, as kits
-    /// placed by name ([`crate::dungeons::Kits::outposts`]); `None` where none is or none read.
+    /// ([`KitList::Outposts`]) or as trader ships. Ships come from [`KitList::Ships`], the kits
+    /// it names by a pad's path. It also gives the props its file's `placement.props` or top
+    /// layer's UGC rows stand for their layers. All are kits placed by name
+    /// ([`crate::dungeons::Kits::outposts`]). It is `None` where none is or none read.
     fn outpost_pads(&self, pads: &ShrinePads) -> Option<crate::dungeons::Kits> {
         let lists = (self.recipe.zones.iter()).flat_map(|zone| {
             let lists = zone.layers.iter().copied().chain([zone.dungeon_list]);
@@ -377,7 +317,7 @@ impl AdventureGround {
         (!kits.is_empty()).then(|| crate::dungeons::Kits::outposts(kits, Arc::clone(&pads.source)))
     }
 
-    /// Stands `pads`' pad `pad` in `hex` among `shrines` (module docs): the hex's first on its
+    /// Stands `pads`' pad `pad` in `hex` among `shrines`: the hex's first on its
     /// site, the others around it, clear of those before; whether it stood.
     fn stand_pad(&self, shrines: &mut Shrines, pads: &ShrinePads, hex: Hex, pad: &str) -> bool {
         let Some(kit) = pads.kit(pad) else {
@@ -462,11 +402,9 @@ impl AdventureGround {
         true
     }
 
-    /// `kit` placed as the shrine of the starting hex `hex` (module docs), if it fits there: the
-    /// hex's first (`before` empty) on its site, else its centre; a later one at a point drawn
-    /// around the site, clear of `before`, the hex's shrines so far. Its quarter turns are its
-    /// pad's own where its row gives them (`own_turn`), else the world spawn's plug faces
-    /// `spawn_turns` and any other's are drawn.
+    /// `kit` placed as the shrine of the starting hex `hex`, if it fits there. The hex's first
+    /// (`before` empty) goes on its site, else its centre. A later one goes at a point drawn
+    /// around the site, clear of `before`, the hex's shrines so far.
     fn shrine_at(
         &self,
         hex: Hex,
@@ -479,7 +417,7 @@ impl AdventureGround {
         let nth = before.len() as u64;
         let draw = mix(self.seed ^ mix(0x5A_1E00 ^ mix(hex.q as u64 ^ mix(hex.r as u64 ^ nth))));
         // Two bits: the conversion is exact. The spawn's pad is turned so that its plug faces
-        // `spawn_turns` (module docs).
+        // `spawn_turns`.
         let turns = match own_turn {
             Some(turns) => turns & 3,
             None if spawn => spawn_turns.wrapping_sub(shape.plug.turns) & 3,
@@ -499,7 +437,7 @@ impl AdventureGround {
                 .with_class(KitClass::Outpost)
         };
         if let Some(sky) = self.sky.as_ref() {
-            // An island world's start pad on its land (module docs).
+            // An island world's start pad on its land.
             let [x, z] = super::dungeons::gem::square_centre(self.layout.site(hex));
             let (top, _) = sky.land().natural_top(x, z)?;
             let lowest = shape.plug.pos[1] - shape.bounds.min[1];
@@ -507,7 +445,7 @@ impl AdventureGround {
         }
         if spawn && self.gem_rules().is_some() {
             // A gem world's start pad floats on its sea, its plug on the arrival's square's
-            // centre (OBSERVED, notes/water/gap-2-10.md section 2: y 101 on 3 of 3 seeds).
+            // centre (at y 101).
             return Some(at(self.spawn_column()).on_sea(self.plateau()));
         }
         if spawn {
@@ -601,7 +539,7 @@ impl AdventureGround {
     }
 
     /// The cell under the lowest of the shrine whose footprints cover the block column `(x, z)`,
-    /// where one does: an island world's pad carves its ground to it (module docs).
+    /// where one does: an island world's pad carves its ground to it.
     pub(super) fn shrine_floor(&self, x: i32, z: i32) -> Option<i32> {
         let mut meeting = self.shrines.meeting([x, z], [x, z], 0);
         meeting
@@ -630,7 +568,7 @@ impl AdventureGround {
     }
 }
 
-/// `cells` with every block protected (module docs) and each upward updraft source's air current
+/// `cells` with every block protected and each upward updraft source's air current
 /// lifted over it in the air the shrine leaves ([`sky::lift`]).
 fn protected_and_lifted(cells: DungeonCells) -> DungeonCells {
     cells.map_columns(|column| {
@@ -654,20 +592,7 @@ fn protected_and_lifted(cells: DungeonCells) -> DungeonCells {
 }
 
 /// Where `object` of a shrine whose cells are `cells` stands, as the official server's do, the
-/// pad's other objects in `held` (a cell holds one object):
-/// - a station or a sign in the cell it is born in
-///   ([`libretrv_content::dungeon::PieceObject::pos`]), its anchor's;
-/// - an NPC creature born there and settled: risen out of the blocks it is born in, else dropped
-///   onto the first block under it, short of another object's cell.
-///
-/// OBSERVED (the new-account capture's spawns over its map columns): the tutorial village's 11
-/// stations and signs, Sebastian and his two idle copies, and the three Highlands outposts' 33
-/// stations, signs and NPCs at their anchors' heights (the how-to sign a cell over the floor), the
-/// mining signs on their rocks' tops; the two village Qubesly born over their kind-76 anchors, in
-/// the floor, standing on it, and the rooster on its own (a cell trvd leaves out, so here it drops
-/// onto the floor); the Highlands' Qubesly on the steps over its own in one outpost and in them,
-/// unsettled, in two. Sebastian's second, anchored over his first, dropped to his feet (here it
-/// stays over him).
+/// pad's other objects in `held` (a cell holds one object).
 fn settled(object: ObjectSpec, cells: &DungeonCells, held: &[BlockPos]) -> ObjectSpec {
     if !object.path.starts_with(CREATURES) {
         return object;
@@ -693,7 +618,7 @@ fn settled(object: ObjectSpec, cells: &DungeonCells, held: &[BlockPos]) -> Objec
 
 /// The lists among `near` (the hexes near the spawn hex `spawn`, with their zones' lists) that
 /// stand outposts: each one's pad word, count and hexes, nearest the spawn first, a ring's in an
-/// order drawn from `seed` (ours).
+/// order drawn from `seed`.
 fn outpost_hexes(near: &[(Hex, ListUse)], spawn: Hex, seed: u64) -> Vec<(&str, u32, Vec<Hex>)> {
     let mut lists: Vec<(&str, u32, Vec<Hex>)> = Vec::new();
     for (hex, uses) in near {

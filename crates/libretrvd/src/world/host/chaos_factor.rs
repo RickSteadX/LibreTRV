@@ -1,34 +1,7 @@
 //! The Chaos Factor: each day from 11:00 UTC, the first dungeons a player clears each give it a
-//! Chaos Chest, up to its Chaos Factor (FACT `$Stat_ChaosFactor_Description`, "Rewards one Chaos
-//! Chest for the first dungeons completed each day, up to the current amount of Chaos Factor.
-//! Patron rewards an extra Chaos Chests per trigger."; WIKI "Chaos Factor").
-//!
-//! - **The factor.** Its base, data/store.yaml `chaos_factor.base` (the owner's 1) plus the Chaos
-//!   Coins the account used (0xDA f1), plus a Patron's `patron.chaos_factor.add` while it lasts
-//!   (0xDA f4, the bonus the stats window adds last, FACT `FUN_140665dc0`; OBSERVED the Patron's
-//!   ChaosFactor grant of 4). The window adds f1 and f4 itself, so the base rides f1. Its other
-//!   terms (0xA6 f9 / 1000, the Loyalty points; a bonus past 499 of another component's) are 0 in
-//!   trvd, which keeps neither.
-//! - **A reward.** A dungeon cleared with the player in it, a lair too (OBSERVED aw 1), while the
-//!   day's count is below the factor: the claim `bonus_chaos_factor`, the day's last
-//!   `bonus_chaos_factor_last_reward` (FACT templates: one bound Chaos Chest each, waiting in the
-//!   Claims window a day). A Patron's comes `patron.chaos_factor.times` times (FACT "doubles your
-//!   Chaos Factor rewards!"), and twice that while the calendar's `chaos_factor` week is on (FACT
-//!   "2x daily Chaos Chests from Chaos Factor!"; ours that the two multiply).
-//! - **Its upgrade.** Each chest given rolls `chaos_factor.pouch` once: its `chance` in 100 gives
-//!   also an ad-hoc claim of a Credit Pouch, waiting beside the chest with its claim's text, in the
-//!   same commit (the owner's 5 %; ours the delivery).
-//! - **The notice.** After each reward `$ChaosFactorGrantNag` with the rewards left, after the
-//!   last `$ChaosFactorGrantFinal` ([`protocol::chaos_factor_notice`]; OBSERVED the final's, aw 1).
-//!   Officially it comes before the dungeon's chest spawns; trvd spawns the chest first.
-//! - **The count** is kept in the profile's `extra` ([`CHAOS_FACTOR_KEY`]) in the commit that
-//!   gives the claims; it is the day's until the next 11:00 UTC (ours, the game's daily reset).
-//! - **A Chaos Coin** used (`Consume` on its own component 0x212, INFERRED: no capture holds one)
-//!   is taken and adds one to the base in the same commit: `OnConsumed ()` on that component, the
-//!   own 0xDA, then `$ChaosCoinUsedFormat` with the factor (FACT text "Increases your Chaos Factor
-//!   by one.", "Your Chaos Factor has increased to {0}!").
-//! - **`/chaosfactor`** answers `$ChaosFactorFormat` with the factor, the rewards earned today and
-//!   those left (FACT text; ours the arguments' order, the format's).
+//! Chaos Chest, up to its Chaos Factor. `$Stat_ChaosFactor_Description` reads "Rewards one
+//! Chaos Chest for the first dungeons completed each day, up to the current amount of Chaos
+//! Factor. Patron rewards an extra Chaos Chests per trigger." (wiki "Chaos Factor").
 
 use std::sync::Arc;
 use std::time::Instant;
@@ -47,7 +20,7 @@ use crate::world::content::{Bonus, ChaosFactorShown, Claiming, splitmix64};
 /// The key of `profile_meta`'s `extra` under which trvd keeps an account's Chaos Factor.
 pub(super) const CHAOS_FACTOR_KEY: &str = "chaos_factor";
 
-/// The claim of a reward, and of the day's last (FACT, prefabs/claim/bonus), each with its text.
+/// The claim of a reward, and of the day's last (prefabs/claim/bonus), each with its text.
 const REWARD: (&str, &str) = ("bonus_chaos_factor", "$Claims_ChaosFactorDescription");
 const LAST_REWARD: (&str, &str) = (
     "bonus_chaos_factor_last_reward",
@@ -55,10 +28,10 @@ const LAST_REWARD: (&str, &str) = (
 );
 
 /// `/chaosfactor`'s answer, "Chaos Factor: {0}\nRewards Earned: {1}\nRewards Remaining: {2}"
-/// (FACT, ui.binfab).
+/// (ui.binfab).
 pub(crate) const CHAOS_FACTOR_FORMAT: &str = "$ChaosFactorFormat";
 
-/// The Chaos Coin's component (FACT, the install's two coins alone hold it).
+/// The Chaos Coin's component (the install's two coins alone hold it).
 const CHAOS_COIN_COMPONENT: u64 = 0x212;
 
 const DAY_MS: i64 = 86_400_000;
@@ -108,7 +81,7 @@ impl WorldHost {
         catalog.map_or((0, 1), |catalog| catalog.patron_chaos_factor())
     }
 
-    /// `session`'s player's Chaos Factor as its own 0xDA shows it (module docs).
+    /// `session`'s player's Chaos Factor as its own 0xDA shows it.
     pub(super) fn chaos_factor_shown(&self, session: SessionId) -> ChaosFactorShown {
         let coins = self
             .members
@@ -120,7 +93,7 @@ impl WorldHost {
         ChaosFactorShown { base, bonus }
     }
 
-    /// The Credit Pouches of `chests` daily Chaos Chests, each rolled once (module docs): an
+    /// The Credit Pouches of `chests` daily Chaos Chests, each rolled once: an
     /// ad-hoc claim of one each, its text `text`; none when the content lacks the item.
     fn chaos_pouches(&self, chests: usize, text: &str) -> Vec<AdHoc> {
         let pouch = self
@@ -167,7 +140,7 @@ impl WorldHost {
         Some(protocol::keyed_world_line(CHAOS_FACTOR_FORMAT, &args))
     }
 
-    /// Pays the Chaos Factor of each player whose dungeon `events` tell cleared (module docs).
+    /// Pays the Chaos Factor of each player whose dungeon `events` tell cleared.
     pub(super) fn chaos_factor_rewards(&mut self, store: &mut Store, events: &[Outgoing]) {
         for outgoing in events {
             let WorldEvent::DungeonCompleted { player } = outgoing.event else {
@@ -181,7 +154,7 @@ impl WorldHost {
     }
 
     /// One dungeon's reward to `session`'s player while today's count is below its factor: the
-    /// claims, the count kept with them, then the notice (module docs).
+    /// claims, the count kept with them, then the notice.
     fn chaos_factor_reward(&mut self, store: &mut Store, session: SessionId) {
         let wall = self.registry.wall_ms(Instant::now());
         let Some(status) = self.chaos_status(session, wall) else {
@@ -242,7 +215,7 @@ impl WorldHost {
     }
 
     /// `session`'s player uses `item`, a Chaos Coin it holds: taken, its base one more in the same
-    /// commit, then told (module docs); nothing for an item it does not hold or no coin.
+    /// commit, then told; nothing for an item it does not hold or no coin.
     pub(crate) fn use_chaos_coin(&mut self, store: &mut Store, session: SessionId, item: i64) {
         let content = Arc::clone(self.registry.content());
         let held = u64::try_from(item)
@@ -320,7 +293,7 @@ impl WorldHost {
 const FEATURED_TABLE: &str = "chaos_featured_current";
 
 /// The item a featured week's `collectable` comes as: the one that unlocks it, a tradable one
-/// first (ours: a Chaos Chest's goods trade).
+/// first (a Chaos Chest's goods trade).
 fn featured_item(
     items: &libretrv_content::tables::ItemCatalog,
     collectable: &str,

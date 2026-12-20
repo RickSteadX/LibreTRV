@@ -34,7 +34,6 @@ pub enum ClientError {
         .after.as_secs_f64()
     )]
     Timeout {
-        /// The stage.
         stage: Stage,
         /// What the client was waiting for.
         waiting_for: &'static str,
@@ -57,7 +56,7 @@ pub enum ClientError {
         /// How the refusal showed.
         detail: &'static str,
     },
-    /// The server sent `WORLD_XC_CHALLENGE`, which our trvd never does.
+    /// The server sent `WORLD_XC_CHALLENGE`, which trvd never does.
     #[error(
         "the server sent WORLD_XC_CHALLENGE on the {conn} connection; trvd never challenges, so \
          this is not our server, and the test client does not answer challenges"
@@ -96,7 +95,6 @@ pub enum ClientError {
     Closed {
         /// The connection.
         conn: Conn,
-        /// The stage.
         stage: Stage,
     },
     /// Reading or writing failed.
@@ -134,12 +132,7 @@ pub enum ClientError {
     Identity(#[from] IdentityError),
     /// The call does not fit the session's stage.
     #[error("not possible in stage {stage}: {what}")]
-    WrongStage {
-        /// The current stage.
-        stage: Stage,
-        /// What was attempted.
-        what: &'static str,
-    },
+    WrongStage { stage: Stage, what: &'static str },
     /// The session has ended (closed by the server, or an earlier error).
     #[error("the session has ended")]
     Ended,

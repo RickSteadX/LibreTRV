@@ -1,7 +1,6 @@
-//! Schema set exe-103-457 against the FACT record it was written from: every type and field of the
+//! Schema set exe-103-457 against the record it was written from: every type and field of the
 //! exe seed with the exe's kind, every net event of it, and the types and kinds it adds to or changes
-//! from p1-103-455. The seed, protocol/seeds/exe-103-457/kinds.txt, is cut from messages.json and
-//! netevents.json (`git show b002672c:protocol/seeds/exe-103-457/<file>`).
+//! from p1-103-455.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
@@ -122,8 +121,7 @@ fn type_with_id(set: &SchemaSet, id: u32) -> &TypeDef {
 
 /// Whether `kind` reads the exe kind `exe` (Int32 and Int64 an `int`, Float `f32`, Double `f64`, Byte
 /// `byte`, Bool `bool`, String `string`, Vector<Byte> `bytes`, `blob` or `envelope_payload`, Result
-/// `result`, Class `struct`, Vector<X> a `list` of X). `Result?` is the Result writer without a
-/// descriptor.
+/// `result`, Class `struct`, Vector<X> a `list` of X).
 fn fits(kind: &FieldKind, exe: &str) -> bool {
     match (exe, kind) {
         ("Int32" | "Int64", FieldKind::Int { .. })
@@ -188,11 +186,11 @@ fn set_loads_with_every_registered_type() {
     assert_eq!(set.name(), SET);
 }
 
-/// Every field of the seed is in its type's message with a kind that reads the exe's kind, but one:
-/// SD_ATLAS_JOIN 9, a String in the exe, keeps p1-103-455's bytes, since the one value S1 shows is not
-/// UTF-8, which a typed string refuses (OBSERVED).
+/// Every field of the seed is in its type's message with a kind that reads the exe's kind, but one.
+/// SD_ATLAS_JOIN 9, a String in the exe, keeps p1-103-455's bytes. The one value S1 shows is not
+/// UTF-8, which a typed string refuses.
 #[test]
-fn every_seed_field_has_the_exe_kind() {
+fn seed_fields_have_exe_kind() {
     let catalog = catalog();
     let set = set(&catalog);
     let mut checked = 0;
@@ -206,8 +204,8 @@ fn every_seed_field_has_the_exe_kind() {
             let fd = msg
                 .field(*num)
                 .unwrap_or_else(|| panic!("{name} lacks field {num} ({exe})"));
-            // p1-103-455 reads the overrides' block-entity updates as a list of any (encoding.md section
-            // 2.1 names their type INFERRED only); a list still reads a Vector.
+            // p1-103-455 reads the overrides' block-entity updates as a list of any, their type
+            // guessed from names only. A list still reads a Vector.
             let kept_any = (name.as_str(), *num) == ("MAPDATA_CHUNK_OVERRIDES", 4)
                 && fd.kind == list(FieldKind::Any);
             if (name.as_str(), *num, exe.as_str(), &fd.kind)
@@ -231,7 +229,7 @@ fn every_seed_field_has_the_exe_kind() {
 /// The marks of the types p1-103-455 does not name follow one policy: text, raw bytes and results
 /// personal, everything else none, except the column bytes of WORLD_ZONE_STATE's elements.
 #[test]
-fn the_new_types_are_marked_by_the_policy() {
+fn policy_marks_new_types() {
     let catalog = catalog();
     let set = set(&catalog);
     let base = base(&catalog);
@@ -275,9 +273,9 @@ fn the_new_types_are_marked_by_the_policy() {
     assert_eq!(counts.get(&("bytes", "none")), Some(&1));
 }
 
-/// No `EXE_` name collides with another name, in the set or in the code generated from it: every
-/// `EXE_` name is its own id, p1-103-455 and the proposals use none, and no two message names give one
-/// Rust type name (which ignores case and underscores).
+/// No `EXE_` name collides with another name, in the set or in the code generated from it. Every
+/// `EXE_` name is its own id, and p1-103-455 and the proposals use none. No two message names give
+/// one Rust type name (which ignores case and underscores).
 #[test]
 fn no_exe_name_collides() {
     let catalog = catalog();
@@ -308,7 +306,7 @@ fn no_exe_name_collides() {
     assert_eq!(rust_names.len(), 429);
 }
 
-/// The kinds of schema-proposal.md Part B that exe-103-457 decides.
+/// The kinds of Part B that exe-103-457 decides.
 #[test]
 fn part_b_kinds() {
     let catalog = catalog();
@@ -324,7 +322,7 @@ fn part_b_kinds() {
             FieldKind::Result,
             Sensitivity::None,
         ),
-        // The client's builder leaves it empty (FACT); the rest of the message is secret.
+        // The client's builder leaves it empty; the rest of the message is secret.
         ("SD_LOGIN_FOLLOWUP", 3, structure(None), Sensitivity::Secret),
     ] {
         let fd = field(set, message, num);
@@ -339,8 +337,8 @@ fn part_b_kinds() {
 }
 
 /// SD_ATLAS_JOIN, the request to change world, has the exe's nineteen fields: p1-103-455's five and
-/// fourteen added, the Int64 ids among them secret (the Part B questions at their defaults), and field
-/// 9 bytes as in p1-103-455 (the one exception of `every_seed_field_has_the_exe_kind`).
+/// fourteen added. The Int64 ids among them are secret (the Part B questions at their defaults).
+/// Field 9 is bytes as in p1-103-455 (the one exception of `seed_fields_have_exe_kind`).
 #[test]
 fn sd_atlas_join_fields() {
     let catalog = catalog();
@@ -396,11 +394,11 @@ fn sd_atlas_join_fields() {
     );
 }
 
-/// Where p1-103-455 reads a field otherwise than the exe, the set takes the exe's kind and keeps the
-/// mark: the six tightenings of schema-proposal.md Part A, two of the three fields the exe export
-/// found (the third, SD_ATLAS_JOIN 9, keeps p1-103-455's bytes), and the integer widths of
-/// WORLD_LEADERBOARD_ENTRIES 0 to 4, so that its 64-bit request and board ids read, and of
-/// WORLD_MARKET_LISTINGS 0 and 1, its 64-bit request and account ids.
+/// Where p1-103-455 reads a field otherwise than the exe, the set takes the exe's kind and keeps
+/// the mark. That covers the six tightenings of Part A, and two of the three fields the exe export
+/// found (the third, SD_ATLAS_JOIN 9, keeps p1-103-455's bytes). It covers the integer widths of
+/// WORLD_LEADERBOARD_ENTRIES 0 to 4, so that its 64-bit request and board ids read. It covers those
+/// of WORLD_MARKET_LISTINGS 0 and 1 too, its 64-bit request and account ids.
 #[test]
 fn kinds_follow_the_exe() {
     let catalog = catalog();
@@ -448,7 +446,7 @@ fn kinds_follow_the_exe() {
 /// The fields added to the types p1-103-455 names: 75 in all, of which 25 carry a mark (13 personal, 12
 /// secret, the Part B questions at their defaults), the rest none.
 #[test]
-fn marks_of_the_fields_added_to_named_types() {
+fn added_field_marks() {
     let catalog = catalog();
     let set = set(&catalog);
     let base = base(&catalog);
@@ -500,10 +498,10 @@ fn marks_of_the_fields_added_to_named_types() {
     assert_eq!(field(set, "CHAT_MESSAGE", 11).kind, list(FieldKind::String));
 }
 
-/// A struct field names its type only where docs/research/protocol-map/encoding.md section 2.1 gives it
-/// as FACT or OBSERVED, plus p1-103-455's social list (INFERRED there from the names, and kept).
+/// A struct field names its type only where that type is known or seen, plus p1-103-455's
+/// social list.
 #[test]
-fn struct_fields_name_their_type_only_where_known() {
+fn struct_fields_name_known_types() {
     let catalog = catalog();
     let set = set(&catalog);
     let mut named = BTreeSet::new();
@@ -576,19 +574,12 @@ fn param_word(word: &str) -> &'static str {
     }
 }
 
-/// `netevents.yaml` holds every name of the net-event seed, 437 (the unnamed senders give no name),
-/// `OnFloorSetCompleted` and `OnCompletedBadge`, which the seed lacks (OBSERVED from the server, the
-/// 103-463 capture and the goldens), with the parameter lists of its handlers and senders;
-/// `component` where one component handles the event (its wire id halved, the registry index) or,
-/// for an event the client only sends, where the S7 catalogue shows field 4 (OBSERVED); the owners
-/// of the others in the notes. Three have the exe's own read (the protocol-map pipeline's
-/// `export_schema.py`): `DetachPart` two strings where the seed has one and no handler,
-/// `SetPositionTarget` two vec3f where the seed has one, and `OnDeconstructFailed` an int and two
-/// bools where the seed's handler has none; the four leaderboard requests are sent on 0x2D4 (362)
-/// as their senders write them. Three trade and market events were read again by hand
-/// (docs/research/protocol-map/net-events.md): `GetSpecificListingDetailsInternal` sends three
-/// parameters where the seed has two, `InitiateTrade` two int64 where it has one, and
-/// `TradeTerminated` is the server's (int key, int reason), which the client never sends.
+/// `netevents.yaml` holds every name of the net-event seed, 437 (the unnamed senders give no name).
+/// It also holds `OnFloorSetCompleted` and `OnCompletedBadge`, which the seed lacks (sent by the
+/// server in the 103-463 capture and others). Each comes with the parameter lists of its handlers
+/// and senders. `component` is set where one component handles the event (its wire id halved, the
+/// registry index). For an event the client only sends, it is set where the S7 catalogue shows
+/// field 4. The owners of the others are in the notes.
 #[test]
 fn net_events() {
     let catalog = catalog();
@@ -602,10 +593,10 @@ fn net_events() {
         use libretrv_schema::ParamKind::{Float, Int, ListInt, String};
         let read = vec![vec![Int, Int, Float, ListInt]];
         assert_eq!((clear.component, &clear.params_handled), (Some(313), &read));
-        assert!(clear.params_sent.is_empty() && clear.notes.contains("OBSERVED"));
+        assert!(clear.params_sent.is_empty() && clear.notes.contains("Seen from the server"));
         let read = vec![vec![String, Int]];
         assert_eq!((badge.component, &badge.params_handled), (Some(297), &read));
-        assert!(badge.params_sent.is_empty() && badge.notes.contains("OBSERVED"));
+        assert!(badge.params_sent.is_empty() && badge.notes.contains("Seen from the server"));
     }
     let mut counts: BTreeMap<&str, usize> = BTreeMap::new();
     let mut from_s7 = BTreeMap::new();

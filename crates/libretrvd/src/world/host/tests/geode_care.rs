@@ -1,7 +1,6 @@
-//! The Geode caves' host tests of G7b (plan §2 G7b): a tend, a treasure critter and a subdue, run
-//! on the 103-475 install's own chains (the cures, the needs, the killself delays and the fuel
-//! managers are the prefabs', so these read them and are gated on `TRV_INSTALL`). The world ticks
-//! at the store's 40 ms; a time below is from the event that starts it.
+//! Host tests for the Geode caves: a tend, a treasure critter and a subdue, run on the 103-475
+//! install's own chains. The cures, the needs, the killself delays and the fuel managers are
+//! the prefabs', so these read them and are gated on `TRV_INSTALL`.
 
 use std::sync::OnceLock;
 
@@ -161,7 +160,7 @@ fn cave_events(f: &Fixture, cave: WorldId) -> Vec<(SessionId, CaveEvent)> {
 }
 
 #[test]
-fn a_tend_heals_to_full_then_dances_drops_its_cache_charges_and_dies() {
+fn tend_heals_then_drops_cache() {
     let Some(content) = content() else {
         eprintln!("TRV_INSTALL is not set: skipped");
         return;
@@ -174,7 +173,7 @@ fn a_tend_heals_to_full_then_dances_drops_its_cache_charges_and_dies() {
     spawn_in(&mut f.host.registry, cave, HEALER, cured, ALICE, t0);
     let told = run(&mut f, t0, 6_500, |_, _| Vec::new());
 
-    // The cure's heal: +50 from 1, then to the most one period later (FACT 0x1D6 50, 0x13C 0.5 s).
+    // The cure's heal: +50 from 1, then to the most one period later (0x1D6 50, 0x13C 0.5 s).
     let healed = |(ms, event): &(u64, WorldEvent)| match event {
         WorldEvent::Healed {
             target,
@@ -191,7 +190,7 @@ fn a_tend_heals_to_full_then_dances_drops_its_cache_charges_and_dies() {
     );
     let t100 = heals[1].0;
     assert!((480..=560).contains(&(t100 - heals[0].0)), "{heals:?}");
-    // The heal goes on again each period until the death (OBSERVED every 0.527 s).
+    // The heal goes on again each period until the death.
     let again = added(&told, hungry, "cave_food_heal");
     assert!(again.len() >= 8, "{again:?}");
     assert!(
@@ -201,7 +200,7 @@ fn a_tend_heals_to_full_then_dances_drops_its_cache_charges_and_dies() {
         "{again:?}"
     );
 
-    // The on-heal list at the next tick: killself and the dance (OBSERVED + 0.017-0.045).
+    // The on-heal list at the next tick: killself and the dance.
     let killself = added(&told, hungry, "/killself_delay_effect");
     assert_eq!(killself.len(), 1, "{killself:?}");
     assert!(
@@ -209,7 +208,7 @@ fn a_tend_heals_to_full_then_dances_drops_its_cache_charges_and_dies() {
         "{killself:?} after {t100}"
     );
 
-    // The loot frame (OBSERVED T100 + 0.302-0.327): 1-2 caches, 1 karma, maybe the egg, Alice's,
+    // The loot frame: 1-2 caches, 1 karma, maybe the egg, Alice's,
     // and +5 of charge (gathering.yaml reliquaryxplegendary) beside it.
     let loot = cubes(&told, fed);
     assert!(!loot.is_empty());
@@ -231,7 +230,7 @@ fn a_tend_heals_to_full_then_dances_drops_its_cache_charges_and_dies() {
     let tome = points * GeodeData::builtin().gathering.charge.tome_per_point;
     assert_eq!(charges(&told), [(loot[0].0, tome)]);
 
-    // Its death 4 s after the killself (FACT), the cave told who tended it.
+    // Its death 4 s after the killself, the cave told who tended it.
     let died = death(&told, hungry).expect("the tended critter dies");
     assert!(
         (4_040..=4_120).contains(&(died - t100)),
@@ -256,7 +255,7 @@ fn a_tend_heals_to_full_then_dances_drops_its_cache_charges_and_dies() {
         .filter(|(_, event)| matches!(event, CaveEvent::EggFound { .. }));
     assert_eq!(found.count(), eggs);
 
-    // The healer's cure on a hungry critter: nothing (its periodic's tag, FACT).
+    // The healer's cure on a hungry critter: nothing (its periodic's tag).
     let on_other = |(_, event): &&(u64, WorldEvent)| match event {
         WorldEvent::EffectAdded { holder, .. } => *holder == other,
         WorldEvent::Healed { target, .. } => *target == other,
@@ -267,7 +266,7 @@ fn a_tend_heals_to_full_then_dances_drops_its_cache_charges_and_dies() {
 }
 
 #[test]
-fn a_treasure_critter_drops_a_batch_each_fuel_cycle_then_its_cache_and_dies() {
+fn treasure_critter_drops_per_cycle() {
     let Some(content) = content() else {
         eprintln!("TRV_INSTALL is not set: skipped");
         return;
@@ -276,7 +275,7 @@ fn a_treasure_critter_drops_a_batch_each_fuel_cycle_then_its_cache_and_dies() {
     let (rich, poor) = (spot(2.0, 0.0), spot(-2.0, 0.0));
     let plentiful = hoppet(&mut f, cave, (rich, 1), "_plentiful", t0);
     let hungry = hoppet(&mut f, cave, (poor, 1), "_hungry", t0);
-    // The omni held on both, a pulse every 0.25 s (OBSERVED, FACT 0x36A f9).
+    // The omni held on both, a pulse every 0.25 s (0x36A f9).
     let told = run(&mut f, t0, 7_000, |f, at| {
         let mut events = omni_hit(&mut f.host.registry, ALICE, plentiful, at).unwrap_or_default();
         events.extend(omni_hit(&mut f.host.registry, ALICE, hungry, at).unwrap_or_default());
@@ -285,9 +284,9 @@ fn a_treasure_critter_drops_a_batch_each_fuel_cycle_then_its_cache_and_dies() {
     let dealt = |(_, event): &&(u64, WorldEvent)| matches!(event, WorldEvent::NothingDealt { target, .. } if *target == plentiful);
     assert!(told.iter().filter(dealt).count() >= 20);
 
-    // Fuel 12 rises 0.5 s after the pulse that started it (FACT; OBSERVED 0.506-0.618 s), here at
+    // Fuel 12 rises 0.5 s after the pulse that started it (0.506-0.618 s), here at
     // the first tick after, no second waiting while one does; so the cycles take 0.72-0.76 s
-    // (OBSERVED 0.728-0.774).
+    // (0.728-0.774).
     let fuel = |mob: EntityId| {
         let changed = |(ms, event): &(u64, WorldEvent)| match event {
             WorldEvent::FuelChanged {
@@ -314,7 +313,7 @@ fn a_treasure_critter_drops_a_batch_each_fuel_cycle_then_its_cache_and_dies() {
         "{rises:?}"
     );
 
-    // A batch of 3 × 1 crystal at each rise, at the next tick (G5's queue), until the death.
+    // A batch of 3 * 1 crystal at each rise, at the next tick (the gather queue), until the death.
     let loot = cubes(&told, rich);
     let died = death(&told, plentiful).expect("the treasure critter dies");
     let batches: Vec<u64> = rises.iter().copied().filter(|rise| *rise <= died).collect();
@@ -328,7 +327,7 @@ fn a_treasure_critter_drops_a_batch_each_fuel_cycle_then_its_cache_and_dies() {
     }
     assert!((7..=8).contains(&batches.len()), "{batches:?}");
 
-    // The cache 4.75 s after the first batch's list (FACT), with its charge; the death 5 s after.
+    // The cache 4.75 s after the first batch's list, with its charge; the death 5 s after.
     let cache: Vec<u64> = (loot.iter())
         .filter(|cube| cube.1 == CACHE)
         .map(|cube| cube.0)
@@ -359,7 +358,7 @@ fn a_treasure_critter_drops_a_batch_each_fuel_cycle_then_its_cache_and_dies() {
         1
     );
 
-    // The hungry one: fuel 0 → 1, then 1 → 1 at each cycle, nothing else.
+    // The hungry one: fuel 0 -> 1, then 1 -> 1 at each cycle, nothing else.
     let cycles = fuel(hungry);
     assert_eq!((cycles[0].1, cycles[0].2), (0.0, 1.0), "{cycles:?}");
     assert!(
@@ -389,7 +388,7 @@ fn a_treasure_critter_drops_a_batch_each_fuel_cycle_then_its_cache_and_dies() {
 }
 
 #[test]
-fn a_subdue_past_its_tier_level_stuns_and_kills_nothing() {
+fn overlevel_subdue_does_nothing() {
     let Some(content) = content() else {
         eprintln!("TRV_INSTALL is not set: skipped");
         return;
@@ -397,7 +396,7 @@ fn a_subdue_past_its_tier_level_stuns_and_kills_nothing() {
     let (mut f, cave, t0) = cave(content);
     let low = hoppet(&mut f, cave, (spot(3.0, 3.0), 1), "", t0);
     let high = hoppet(&mut f, cave, (spot(-3.0, 3.0), 3), "", t0);
-    // The barrier's smallest, fuel 11 +5: past tier 1's level 5, under tier 3's 99 (FACT).
+    // The barrier's smallest, fuel 11 +5: past tier 1's level 5, under tier 3's 99.
     let mut told = Vec::new();
     for mob in [low, high] {
         let events = apply_in(&mut f.host.registry, cave, STUN_MINOR, (mob, ALICE), t0);
@@ -424,7 +423,7 @@ fn a_subdue_past_its_tier_level_stuns_and_kills_nothing() {
 /// (flower, 0)` and the pulse's N-Charge, with no care and no fuel put on it; an id no creature
 /// has is not care's.
 #[test]
-fn an_omni_pulse_on_a_flower_deals_nothing_and_costs_its_use() {
+fn flower_pulse_costs_use() {
     let Some(content) = content() else {
         eprintln!("TRV_INSTALL is not set: skipped");
         return;

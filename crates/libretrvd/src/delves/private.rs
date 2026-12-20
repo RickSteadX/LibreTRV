@@ -1,18 +1,4 @@
-//! The private Delve Gateways, the depth steppers, on the desk (D7, plan §D7).
-//!
-//! A gateway lives on its hub's world host (`crate::world::host::delves::gateway`), which keeps its
-//! 0x3b4, its group and its timing; the desk keeps what crosses the hubs: the one membership index
-//! (`super::Members`, an account in one queue at most), which gateways there are
-//! ([`GatewayKinds`], read from the install) and the launch. A rush comes here as [`Ask::Rush`]:
-//! every member is told `$Delve_WorldGenerating` on its AS connection, the delve of the gateway's
-//! order is made, and the members still in a world go in at the order's time, about 2 s after
-//! the rush (OBSERVED 2.00-2.36 s, gap-1-9 §3).
-//!
-//! [`GatewayKinds`] reads the item's 0x3da (min depth, forced entries, tier, cap) and the placed
-//! prefab's 0x3b4 s1 f13 (the depth selector) through libretrv-content's delve readers
-//! ([`libretrv_content::tables::DelveDefaults`]).
-//!
-//! [`Ask::Rush`]: super::Ask::Rush
+//! The private Delve Gateways, the depth steppers, on the desk.
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
@@ -28,16 +14,15 @@ use tracing::{info, warn};
 
 use crate::server::Shared;
 
-/// `data/delves/gateways.yaml`, D7's own.
+/// `data/delves/gateways.yaml`, the private gateways' data.
 const GATEWAYS_YAML: &str = include_str!("../../../../data/delves/gateways.yaml");
 
-/// The #INFO line every member of a rushed gateway is told (OBSERVED on the AS, 3 of 3).
+/// The #INFO line every member of a rushed gateway is told.
 pub(crate) const GENERATING: &str = "$Delve_WorldGenerating";
 
-/// gateways.yaml (module docs; each value's mark is the file's).
+/// gateways.yaml (each value's mark is the file's).
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
-#[allow(missing_docs)]
 pub(crate) struct GatewayData {
     #[serde(rename = "src")]
     _src: String,
@@ -53,7 +38,6 @@ pub(crate) struct GatewayData {
 /// Each answer's delay, `[low, high]` ms ([`Replies::wait`]).
 #[derive(Debug, Clone, Copy, Deserialize)]
 #[serde(deny_unknown_fields)]
-#[allow(missing_docs)]
 pub(crate) struct Replies {
     pub(crate) queued: [u64; 2],
     pub(crate) depth_success: [u64; 2],
@@ -66,7 +50,7 @@ pub(crate) struct Replies {
 }
 
 impl Replies {
-    /// The middle of `range` (ours), as a duration.
+    /// The middle of `range`, as a duration.
     pub(crate) fn wait(range: [u64; 2]) -> std::time::Duration {
         std::time::Duration::from_millis(range[0].midpoint(range[1]))
     }
@@ -75,14 +59,12 @@ impl Replies {
 /// The throttle's bucket as the file writes it.
 #[derive(Debug, Clone, Copy, Deserialize)]
 #[serde(deny_unknown_fields)]
-#[allow(missing_docs)]
 pub(crate) struct ThrottleRow {
     pub(crate) cap: f32,
     pub(crate) period_s: f32,
 }
 
 impl ThrottleRow {
-    /// D0c's bucket of it.
     pub(crate) fn bucket(self) -> Bucket {
         Bucket {
             cap: self.cap,
@@ -94,7 +76,6 @@ impl ThrottleRow {
 /// One kind of gateway served.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
-#[allow(missing_docs)]
 pub(crate) struct KindRow {
     pub(crate) name: String,
     pub(crate) enabled: bool,
@@ -106,7 +87,6 @@ pub(crate) struct KindRow {
 /// The refund's keys.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
-#[allow(missing_docs)]
 pub(crate) struct RefundRow {
     pub(crate) t2: String,
     pub(crate) other: String,
@@ -122,10 +102,6 @@ impl GatewayData {
     }
 
     /// Reads a gateways file.
-    ///
-    /// # Errors
-    ///
-    /// The YAML's error, or a range whose low end is past its high end.
     pub(crate) fn parse(text: &str) -> Result<Self, String> {
         let data: Self = serde_norway::from_str(text).map_err(|error| error.to_string())?;
         let r = data.replies;
@@ -178,7 +154,7 @@ impl GatewayData {
     }
 }
 
-/// One gateway item: what its prefab and the one it places say (FACT, read from the install).
+/// One gateway item: what its prefab and the one it places say (read from the install).
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct GatewayKind {
     /// The data's kind ([`KindRow::name`]).
@@ -194,7 +170,7 @@ pub(crate) struct GatewayKind {
     /// Its 0x3da f3: Max Floors (s18, f28.f7).
     pub(crate) cap: u32,
     /// The placed prefab's 0x3b4 s1 f13: whether its owner steps the depth in a selector; without
-    /// one, the owner's Loot is Ready, then Rush (FACT the sign's texts, gap-1-9 §3.2).
+    /// one, the owner's Loot is Ready, then Rush (the sign's texts).
     pub(crate) selector: bool,
 }
 
@@ -203,7 +179,7 @@ pub(crate) struct GatewayKind {
 #[derive(Debug, Clone, Default)]
 pub(crate) struct GatewayKinds {
     by_item: HashMap<String, GatewayKind>,
-    /// The sign's 0x3B4 s1.18, Max Floors of a public delve (FACT, the install's prefab); `None`
+    /// The sign's 0x3B4 s1.18, Max Floors of a public delve (the install's prefab); `None`
     /// without the install, where world.yaml's `cap` stands.
     sign_cap: Option<u32>,
 }
@@ -257,10 +233,6 @@ impl GatewayKinds {
 
     /// Every item under the data's kinds' paths with a 0x3da that one of them takes, the prefab
     /// its placement names read for its selector.
-    ///
-    /// # Errors
-    ///
-    /// An archive entry that cannot be read.
     pub(crate) fn read(
         install: &Install,
         data: &GatewayData,
@@ -332,7 +304,7 @@ pub(crate) struct Rush {
     pub(crate) transfer_at: tokio::time::Instant,
 }
 
-/// A gateway's rush (module docs): every member told it generates, the delve made, the members
+/// A gateway's rush: every member told it generates, the delve made, the members
 /// still in a world taken in at `rush.transfer_at`. The world, or the refusal's code.
 pub(crate) async fn rush(shared: &Arc<Shared>, rush: Rush) -> Result<WorldId, i32> {
     for &member in &rush.order.members {

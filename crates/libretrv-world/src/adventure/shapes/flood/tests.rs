@@ -1,4 +1,4 @@
-//! The flood grounds' shared rules (notes/water/plan.md D4d tests 1 to 3): the bedrock's top, the
+//! The flood grounds' shared rules: the bedrock's top, the
 //! border band and the world's floor, on Drowned World grounds of the captures' seeds.
 
 use super::super::toolbox::band::{Band, BandRow, home};
@@ -12,7 +12,7 @@ use crate::worldgen::mix;
 use crate::worlds::{TierWorld, WorldKey, ZoneLevel};
 use crate::zones::Hex;
 
-/// The 2026-12-16 capture's level 6 seed (OBSERVED, world f4).
+/// The Drowned World capture's level 6 seed (world f4).
 const SEED: u32 = 2_058_216_969;
 
 /// The Drowned World of `seed` at level 6.
@@ -28,15 +28,15 @@ fn shared<T: serde::de::DeserializeOwned>(key: &str) -> T {
     serde_norway::from_value(shared.get(key).unwrap().clone()).unwrap()
 }
 
-/// A 64 × 64 sample of block columns over 2,600 blocks.
+/// A 64 * 64 sample of block columns over 2,600 blocks.
 fn sample() -> impl Iterator<Item = (i32, i32)> {
     (0..64).flat_map(|i| (0..64).map(move |j| (i * 41 - 1_300, j * 43 - 1_350)))
 }
 
 #[test]
-fn the_bedrock_reaches_y_2_by_the_simplex_on_every_seed() {
+fn bedrock_reaches_y2_every_seed() {
     // y 2 is bedrock where the bilinear simplex is 0 or more, on 46.9 to 51.5 % of the columns
-    // (OBSERVED per ground), the same under two seeds; kind 35 lies on the top bedrock cell.
+    // (captured per ground), the same under two seeds; kind 35 lies on the top bedrock cell.
     let (a, b) = (drowned(SEED), drowned(7));
     let (mut deep, mut all) = (0, 0);
     for (x, z) in sample() {
@@ -97,11 +97,11 @@ fn side(
 }
 
 #[test]
-fn the_band_holds_where_r2_says_and_never_on_dry_ground() {
+fn band_follows_r2_mask() {
     let g = drowned(SEED);
     let band = Band::new(&shared::<BandRow>("band"), 1).unwrap();
     let ctx = GroundCtx::new(&g, None);
-    // A highlands | highlands_sh side bands at d 5 (OBSERVED: 89 % of the sides of two
+    // A highlands | highlands_sh side bands at d 5 (89 % of the sides of two
     // generators), on the main side and the shallow one alike; never dry.
     let (main, shallow) = highlands(&g);
     let pair = |a: Option<usize>, b: Option<usize>| {
@@ -137,7 +137,7 @@ fn the_band_holds_where_r2_says_and_never_on_dry_ground() {
 }
 
 #[test]
-fn the_floor_is_one_seeded_world_field_capped_in_two_worlds_of_three() {
+fn floor_is_one_seeded_field() {
     let row: FloorRow = shared("floor");
     let g = drowned(SEED);
     let family = mix(17);
@@ -166,7 +166,7 @@ fn the_floor_is_one_seeded_world_field_capped_in_two_worlds_of_three() {
         .filter(|&(x, z)| other.value(x as f32, z as f32) != field.value(x as f32, z as f32))
         .count();
     assert!(differ > 4_000, "{differ} differ");
-    // About two worlds in three cap theirs (INFERRED p 0.667).
+    // About two worlds in three cap theirs.
     let capped = (0..300u64)
         .filter(|&seed| floor::drawn(Family::Flood, mix(seed)) == Some(true))
         .count();

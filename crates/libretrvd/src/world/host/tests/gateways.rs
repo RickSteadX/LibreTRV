@@ -1,8 +1,7 @@
-//! The private Delve Gateways on the hub (D7, `delves::gateway`): a t2 stepper placed in its
-//! owner's lot, its depth stepped, made Ready and Rushed with the official answers and their
-//! bytes; a Stable Gateway's Loot as Ready, then Rush; the group's joins and leaves, its cap, the
-//! one index, a class change, the launch, the lot's reload, the refund and the throttle. The
-//! gateway items' values are the install's (FACT, install.md §3.1) but for the made-up deep one.
+//! The private Delve Gateways on the hub (`delves::gateway`). A t2 stepper is placed in its
+//! owner's lot, its depth stepped, and made Ready and Rushed with the official answers and their
+//! bytes. A Stable Gateway's Loot as Ready, then Rush. Then the group's joins and leaves, its
+//! cap, the one index, a class change, the launch, the lot's reload, the refund and the throttle.
 
 use super::*;
 use libretrv_content::binfab::{self, Value};
@@ -31,7 +30,7 @@ const ORIGIN: [i32; 2] = [96, 64];
 const CELL: [i32; 3] = [100, 41, 66];
 const OTHER: [i32; 3] = [102, 41, 66];
 
-/// Run 2's private pair (gap-2-2): Σ about 6319, depths 23 to 126.
+/// Run 2's private pair: Σ about 6319, depths 23 to 126.
 const RATED: Pair = Pair::new(5880.5615, 5955.0957);
 
 fn t2_tag() -> Vec<ForcedEntry> {
@@ -70,7 +69,7 @@ fn gateways() -> (Fixture, Desk, UnboundedReceiver<Ask>) {
     };
     let items = ItemCatalog::from_items([PRIVATE, STABLE, DEEP].map(item).into());
     let mut content = Arc::unwrap_or_clone(tables::placeholder()).with_items(items);
-    // Each places block kind 177 naming its interactable (FACT, the install's 0x64).
+    // Each places block kind 177 naming its interactable (the install's 0x64).
     let placeable = |path: &str, places: &str| PlaceableItem {
         path: path.into(),
         material: PlacementMaterial {
@@ -208,7 +207,7 @@ fn hex(text: &str) -> Vec<u8> {
 }
 
 #[test]
-fn a_t2_stepper_steps_readies_and_rushes_as_the_official_and_a_stable_gateways_loot_readies() {
+fn t2_stepper_matches_official() {
     let (mut f, _desk, mut asked) = gateways();
     let alice = f.account("Alice");
     let mut to_alice = owner(&mut f, alice, RATED);
@@ -400,7 +399,7 @@ fn a_t2_stepper_steps_readies_and_rushes_as_the_official_and_a_stable_gateways_l
     assert!(drain(&mut to_alice).is_empty());
 
     // The order's delve: a world of kind 17 whose f28 carries f0 3150, the forced entry, the
-    // gateway (D0a's record of it).
+    // gateway (the entry's record of it).
     let hosted = (f.host)
         .serve_delve(&mut f.store, &order, 7, crate::tower::now_ms())
         .unwrap();
@@ -456,7 +455,7 @@ fn a_t2_stepper_steps_readies_and_rushes_as_the_official_and_a_stable_gateways_l
 }
 
 #[test]
-fn a_gateways_group_its_cap_its_index_its_launch_its_lot_the_refund_and_the_throttle() {
+fn gateway_group_and_refund_rules() {
     let (mut f, desk, _asked) = gateways();
     let alice = f.account("Alice");
     let mut to_alice = owner(&mut f, alice, RATED);
@@ -582,7 +581,7 @@ fn a_gateways_group_its_cap_its_index_its_launch_its_lot_the_refund_and_the_thro
     assert_eq!(held, 1);
 
     // A full throttle: the gateway stands bricked (s8, s17 1), nobody queued, its owner told the
-    // minutes: (35 + 1 − 35)/(35/6000) s = 171 s, 3 minutes.
+    // minutes: (35 + 1 - 35)/(35/6000) s = 171 s, 3 minutes.
     let mut record = DelveRecord::load(&mut f.store, alice).unwrap();
     record.throttle.at_ms = crate::tower::now_ms();
     record.throttle.level = 35.0;

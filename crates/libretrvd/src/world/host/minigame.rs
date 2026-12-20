@@ -1,34 +1,5 @@
-//! The coin games of the hourly challenge (data/minigames.yaml; docs/flows.md section on the
-//! hourly challenge).
-//!
-//! While the run on in the hub is a coin game trvd plays, the hub stands the game's portal
-//! (OBSERVED: absent before and after, at the hub's spawn while it runs) and takes it away after
-//! ([`WorldHost::follow_minigame_portal`]). Its use takes the player to a game's world
-//! (`crate::travel`'s `Destination::Minigame`): a world of kind 14 made per game on its own
-//! thread, the challenge's POI map of the dungeon archive stamped unturned at data's `offset`
-//! ([`WorldHost::serve_minigame`]), with its game and scoreboard services.
-//!
-//! A game runs on the world's own clock, from its first player's arrival (OBSERVED, the captured
-//! FountainIsland game; the service's state in brackets): the lobby [0] takes players for
-//! `lobby_s`, each told every `waiting_every_s` how many more it waits for and when it starts;
-//! then [1], "GET READY" [2], the coins counted [3], the players at the map's spawn tags with
-//! their team and the countdown [4], "BEGIN!" [5] and `play_s` of play with its timer, a warning
-//! `warning_s` before the end, and the end [7]: the victory, the scoreboard's end and each
-//! player's levels paid at once. The players still there `exit_s` later go back to the hub; the
-//! world goes `linger_s` after its last player left ([`WorldHost::end_idle_minigames`]).
-//! Left out, as no coin is lost for it: the players' deaths at the lobby's end and the game's,
-//! the start's stun and spawn protection, `SendInfo`'s two lines, the distance and time fields of
-//! the rows and the rules and arena services (`minigame_rules_pickup`, `minigame_arena_pickup`,
-//! new in 103-473 and unread).
-//!
-//! A coin goes to a player whose feet come within data's `reach` of its cell between two of its
-//! movement updates while the game plays ([`libretrv_world::minigame::touches`]): once per player,
-//! never back (OBSERVED: 117 pickups over 94 cells, 23 taken by both players). Its cell's new
-//! block entity goes to every player of the world (the coin goes for its taker alone) and stays
-//! in the world, so every column sent after carries it
-//! ([`libretrv_world::Registry::set_body`]): a client drops the columns past its draw distance
-//! and is sent them again as its player comes back. Its points go to the taker's row and the
-//! team's score.
+//! The coin games of the hourly challenge (data/minigames.yaml section on the hourly
+//! challenge).
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -49,15 +20,14 @@ use crate::protocol::minigames::{self as wire, Board, GAME_TEAM, Row, State};
 use crate::world::build::chunk_cell;
 use crate::world::content::{Minigames, MinigamesData, Run, levels_reached};
 
-/// The label of a coin game's world, its name's stem (ours).
+/// The label of a coin game's world, its name's stem.
 const LABEL: &str = "minigame";
 
-/// The longest move of one movement update swept for coins (ours: a longer one is a teleport or a
+/// The longest move of one movement update swept for coins (a longer one is a teleport or a
 /// fall, which takes only the coins where it ends).
 const LONGEST_SWEEP: f32 = 8.0;
 
-/// How far the hub's portal rises over or sinks under its data's cell to stand on the ground there
-/// (ours).
+/// How far the hub's portal rises over or sinks under its data's cell to stand on the ground there.
 const PORTAL_RISE: i32 = 8;
 
 /// A coin game's player.
@@ -74,7 +44,7 @@ struct Player {
     respawns: Option<Instant>,
 }
 
-/// What comes next in a game's course, after its lobby (module docs).
+/// What comes next in a game's course, after its lobby.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Beat {
     Close,
@@ -169,7 +139,7 @@ impl Game {
     }
 
     /// Whether it takes another player: in its lobby, with a seat left, and more than its
-    /// countdown's length before the lobby ends (ours: a player arriving after would miss it).
+    /// countdown's length before the lobby ends (a player arriving after would miss it).
     fn open(&self, data: &MinigamesData, now: Instant) -> bool {
         let soon = Duration::from_secs(u64::from(data.countdown_s));
         self.state == State::Lobby
@@ -207,16 +177,11 @@ impl WorldHost {
         self.minigames = minigames;
     }
 
-    /// A world for one game of the coin game `key` for the run `run`: its map read from the archive
-    /// ([`load_poi`]) and stamped at data's `offset`, lower for a map too tall to stand there
-    /// ([`minigame::fitted_offset`], [`Pads::poi`]), its players appearing at its
-    /// first spawn tag, else on top of its centre (ours: two maps have no spawn tag), loaded with
-    /// its game and scoreboard services.
-    ///
-    /// # Errors
-    ///
-    /// [`WorldError::InvalidConfig`] for a key trvd does not play or a map that does not read;
-    /// the registry's refusal to make the world.
+    /// A world for one game of the coin game `key` for the run `run`. Its map is read from the
+    /// archive ([`load_poi`]) and stamped at data's `offset`, lower for a map too tall to stand
+    /// there ([`minigame::fitted_offset`], [`Pads::poi`]). Its players appear at its first spawn
+    /// tag, else on top of its centre (two maps have no spawn tag). It is loaded with its game and
+    /// scoreboard services.
     pub(crate) fn serve_minigame(
         &mut self,
         store: &mut Store,
@@ -323,10 +288,11 @@ impl WorldHost {
         self.clocks.get(&world).map_or(0.0, |clock| clock.at(now))
     }
 
-    /// `session`'s player has loaded a coin game's world: its row on the scoreboard, the
-    /// scoreboard's flags hidden, the minigame's stats, its rides barred and data's
-    /// `locked_slots` locked (OBSERVED at the join), at a spawn tag, and the lobby's line; the
-    /// first arrival starts the lobby. Its row's key is its social id ([`wire::row_key`]).
+    /// `session`'s player has loaded a coin game's world. It gets its row on the
+    /// scoreboard, the scoreboard's flags hidden, the minigame's stats, its rides barred
+    /// and data's `locked_slots` locked. It stands at a spawn tag and gets the lobby's
+    /// line. The first arrival starts the lobby. Its row's key is its social id
+    /// ([`wire::row_key`]).
     pub(super) fn minigame_joined(&mut self, session: SessionId) {
         let world = self.registry.world_of(session);
         let Some(world) = world.filter(|world| self.games.contains_key(world)) else {
@@ -398,7 +364,7 @@ impl WorldHost {
         debug!(session = %session, world = %world, "a player is in a coin game");
     }
 
-    /// `session`'s player leaves its coin game: its row stays, out of the game (OBSERVED f3
+    /// `session`'s player leaves its coin game: its row stays, out of the game (seen f3
     /// false).
     pub(super) fn minigame_left(&mut self, session: SessionId) {
         let Some(world) = self.registry.world_of(session) else {
@@ -449,10 +415,10 @@ impl WorldHost {
     }
 
     /// `session`'s player died in its coin game (a fall out of the map, `libretrv_world`'s
-    /// `void_rescue`): its death shows no respawn screen, and the server brings it back at the
+    /// `void_rescue`). Its death shows no respawn screen. The server brings it back at the
     /// world's spawn, a spawn tag, after the respawn rule's wait (data's `respawn_s`)
-    /// ([`WorldHost::follow_game`]; OBSERVED, the captured game's deaths: `ShowDeathUI (false)`,
-    /// then `PlayerSpawned`, `TeleportTo` a spawn tag and `OnPlayerResurrect`).
+    /// ([`WorldHost::follow_game`]). Seen, the captured game's deaths: `ShowDeathUI (false)`,
+    /// then `PlayerSpawned`, `TeleportTo` a spawn tag and `OnPlayerResurrect`.
     pub(super) fn minigame_died(&mut self, session: SessionId) {
         let Some(world) = self.registry.world_of(session) else {
             return;
@@ -475,7 +441,7 @@ impl WorldHost {
     }
 
     /// `session`'s player moved to `at`: in a coin game that plays, the coins it touched on the
-    /// way are its own (module docs).
+    /// way are its own.
     pub(super) fn minigame_moved(&mut self, session: SessionId, at: [f32; 3]) {
         if self.games.is_empty() {
             return;
@@ -536,7 +502,7 @@ impl WorldHost {
             .update(game.board);
         let sessions: Vec<SessionId> = game.players.keys().copied().collect();
         let changes = coin_changes(&bodies);
-        // Kept in the world, so a column sent again shows it taken (module docs).
+        // Kept in the world, so a column sent again shows it taken.
         for ([x, y, z], body) in bodies {
             self.registry
                 .set_body(world, BlockPos::new(x, y, z), body.into());
@@ -551,7 +517,7 @@ impl WorldHost {
 
     /// Whether the placed object shown as `subject` in `session`'s player's world is the hub's
     /// coin game portal, its run on and the player of TRV mastery
-    /// [`crate::world::content::Schedule::min_mastery`] (FACT: its 0x1DE asks for `MetaLevel` 10).
+    /// [`crate::world::content::Schedule::min_mastery`] (its 0x1DE asks for `MetaLevel` 10).
     pub(super) fn minigame_portal_use(&self, session: SessionId, subject: i64) -> bool {
         let Some(minigames) = &self.minigames else {
             return false;
@@ -576,8 +542,8 @@ impl WorldHost {
         portal && mastery >= self.schedule.min_mastery()
     }
 
-    /// The hub here stands the portal of the coin game its run is, and only that
-    /// (module docs); the first call also takes away a portal a stop left standing.
+    /// The hub here stands the portal of the coin game its run is, and only that;
+    /// the first call also takes away a portal a stop left standing.
     fn follow_minigame_portal(&mut self, store: &mut Store) {
         let Some(minigames) = self.minigames.clone() else {
             return;
@@ -612,7 +578,7 @@ impl WorldHost {
 
     /// Where a hub portal of the cell `cell` of `hub` stands: on the ground there, a hub whose
     /// ground stands higher lifting it, one whose ground stands lower, as the plaza blueprint's,
-    /// lowering it (ours).
+    /// lowering it.
     pub(super) fn on_ground(&self, hub: WorldId, [x, y, z]: [i32; 3]) -> BlockPos {
         let solid = |y: i32| {
             let instance = self.registry.instance(hub);
@@ -634,7 +600,7 @@ impl WorldHost {
         (self.games.values()).any(|game| game.starts.is_some() && game.next != Beat::Done)
     }
 
-    /// The hub's portal and each coin game here, at `now` (module docs).
+    /// The hub's portal and each coin game here, at `now`.
     pub(super) fn follow_minigames(&mut self, store: &mut Store, now: Instant) {
         self.follow_minigame_portal(store);
         let worlds: Vec<WorldId> = self.games.keys().copied().collect();
@@ -706,7 +672,7 @@ impl WorldHost {
         }
     }
 
-    /// The beat `beat` of the game of `world` (module docs).
+    /// The beat `beat` of the game of `world`.
     fn beat(
         &mut self,
         store: &mut Store,
@@ -885,7 +851,7 @@ impl WorldHost {
 }
 
 /// Where a player stands on top of a map with no spawn tag: over the highest block of the
-/// column at its origin `offset`, else the origin itself (ours).
+/// column at its origin `offset`, else the origin itself.
 pub(super) fn centre_top(pads: &Pads, offset: [i32; 3]) -> [f32; 3] {
     let [x, oy, z] = offset;
     let top = (oy..256).rev().find(|&y| pads.cell(x, y, z).is_solid());
@@ -915,7 +881,7 @@ mod tests {
     /// A game's seats: ten promises fill it and a repeat takes none; promises not kept and players
     /// who left give theirs back.
     #[test]
-    fn a_games_seats_come_back_from_no_shows_and_leavers() {
+    fn seats_freed_by_no_shows() {
         let data = MinigamesData::builtin();
         let run = Run {
             key: "minigame_collect_zq".into(),

@@ -1,9 +1,4 @@
 //! Session tokens: random, compared in constant time, wiped on drop, never printed.
-//!
-//! The AS issues the token the client echoes in `WORLD_LOGIN` (`AUTH_RESP1`), a second one it
-//! may echo in `SD_LOGIN_FOLLOWUP` (`AUTH_RESP2`), and the world login issues the token the
-//! map-data connection presents (`WORLD_LOGIN_FINISHED`). They live in memory only, inside the
-//! session registry, and die with the session.
 
 use std::fmt;
 
@@ -20,14 +15,10 @@ pub(crate) fn fill_random(buf: &mut [u8]) -> Result<(), RandomError> {
 }
 
 /// A 64-bit session token.
-///
-/// `Debug` prints `<token>`; there is no `Display`. The bytes are wiped when the value is
-/// dropped. Equality is only through [`Token::matches`], which runs in constant time.
 pub(crate) struct Token([u8; 8]);
 
 impl Token {
-    /// A token in `1..2^63`: positive as an i64, as P1 stores `AUTH_RESP1` field 0
-    /// (docs/research/p1-message-layer.md section 3.1).
+    /// A token in `1..2^63`: positive as an i64, as P1 stores `AUTH_RESP1` field 0.
     pub(crate) fn positive_i63() -> Result<Self, RandomError> {
         loop {
             let mut bytes = [0u8; 8];
@@ -40,8 +31,8 @@ impl Token {
         }
     }
 
-    /// A token in `1..2^31`: positive as an i32, for `WORLD_LOGIN_FINISHED` field 1. INFERRED: the
-    /// client keeps that token in a 32-bit slot (static reading of the 103-457 client).
+    /// A token in `1..2^31`: positive as an i32, for `WORLD_LOGIN_FINISHED` field 1. The client
+    /// appears to keep that token in a 32-bit slot.
     pub(crate) fn positive_i31() -> Result<Self, RandomError> {
         loop {
             let mut bytes = [0u8; 4];

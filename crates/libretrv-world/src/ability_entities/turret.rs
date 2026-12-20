@@ -1,20 +1,6 @@
 //! A turret minion's brain (0xDE f0 [`TURRET`], the chloromancer's gatling): its attack state
-//! `shootattackimmobile` as the authority runs it (FACT `FUN_140619360`, `FUN_1406126c0`; the
+//! `shootattackimmobile` as the authority runs it (`FUN_140619360`, `FUN_1406126c0`; the
 //! client runs none of it).
-//!
-//! Once active, at each tick it picks the nearest valid target within 0xDE f1 field 1 that holds
-//! no [`NO_AGGRO`], never a dungeon's prop (FACT `FUN_14077a140`; the reach INFERRED, the exe's
-//! brain field + 10 unread; the prop ours), anew every 0xDE f1 field 2 seconds or once its target
-//! is no longer valid (FACT; with none, at every tick, ours). It uses its first sequence's ability
-//! while its condition holds and its 0x11E gate finds the target (`Sim::gate`), then rests its
-//! action time (INFERRED, one burst a gatling, OBSERVED 6 of 6), else [`RETRY_SHARE`] of it (FACT
-//! the time; INFERRED that it holds the next try).
-//!
-//! A use fires [`VOLLEY`] bullets at each shot event ([`libretrv_content::tables::CreatureShots`]) at
-//! its target's box centre, led by its velocity × 0xBA f26 (FACT `FUN_14078d860`; `Sim::shot_aim`),
-//! at the shooter's speed × stat 27 (FACT `FUN_14078e3e0`). A use of its own 0x72
-//! ([`libretrv_content::tables::Prefabs::turret_throw`]) throws as a mob's (`Sim::brain_throw`; FACT
-//! `FUN_1407aa6b0`), ending at the later of `throw` and `interruptible` (FACT `LAB_1407aa750`).
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -27,23 +13,23 @@ use crate::instance::Sim;
 use crate::mobs::{angle_between, yaw_to};
 use crate::motion::Blocks;
 
-/// A turret's brain class (FACT `FUN_140751020`).
+/// A turret's brain class (`FUN_140751020`).
 const TURRET: &str = "turret";
 
-/// The tag of what a brain takes for no target, a turret's, a walker's or a mob's (FACT
-/// `FUN_14077a140`, `FUN_14077a7c0`).
+/// The tag of what a brain takes for no target, a turret's, a walker's or a mob's
+/// (`FUN_14077a140`, `FUN_14077a7c0`).
 pub(crate) const NO_AGGRO: &str = "noaggro";
 
-/// The bullets one shot event of a turret fires (OBSERVED: 11 volleys of 2 from one origin at one
-/// velocity in each of the 6 bursts of the chloromancer golden; why two, where a firefly's shot
-/// event fires one, is UNKNOWN).
+/// The bullets one shot event of a turret fires. There are 11 volleys of 2 from one origin at
+/// one velocity in each of the 6 bursts of the chloromancer capture. Why two, where a firefly's
+/// shot event fires one, is unknown.
 const VOLLEY: usize = 2;
 
-/// The share of its action time a turret leaves its attack be after one it could not make (FACT
-/// `FUN_1406126c0`: its timer to now + this × 0x56 f3 × stat 24).
+/// The share of its action time a turret leaves its attack be after one it could not make
+/// (`FUN_1406126c0`: its timer to now + this * 0x56 f3 * stat 24).
 pub(crate) const RETRY_SHARE: f32 = 0.25;
 
-/// `ActionTimeMod`, the stat a brain's action time is multiplied by (FACT `FUN_14077a410`).
+/// `ActionTimeMod`, the stat a brain's action time is multiplied by (`FUN_14077a410`).
 pub(crate) const ACTION_TIME_MOD: usize = 24;
 
 /// A turret's use under way: when it began and how many of its shot events fired.
@@ -202,10 +188,7 @@ impl Sim {
         events
     }
 
-    /// The shot events of the turret `id`'s use due at `now`, each a volley. The use ends with its
-    /// animation, or for its own 0x72 at the later of `throw` and `interruptible`
-    /// ([`libretrv_content::tables::Prefabs::turret_throw`]), or at once without a shooter, a throw
-    /// or its animation.
+    /// The shot events of the turret `id`'s use due at `now`, each a volley.
     fn volleys(&mut self, blocks: &Blocks, id: EntityId, now: Instant) -> Vec<Outgoing> {
         let Some(burst) = self.ents.minion.get(&id).and_then(|minion| minion.burst) else {
             return Vec::new();
@@ -279,10 +262,10 @@ impl Sim {
         self.brain_throw(blocks, (id, thrown), (here, from, yaw), target, now)
     }
 
-    /// Which way a shot of `id`, a mob or a minion, leaves `origin` at `now` at `speed`: at its
-    /// target, its brain's else its minion's, at that one's middle
-    /// ([`Sim::aim_centre`]), led by its velocity × `lead` (FACT `FUN_14078d860`, the
-    /// gravity-free intercept of `FUN_1408860d0`); `None` without a live target.
+    /// Which way a shot of `id`, a mob or a minion, leaves `origin` at `now` at `speed`. It
+    /// goes at its target, its brain's else its minion's, at that one's middle
+    /// ([`Sim::aim_centre`]). It is led by its velocity * `lead` (`FUN_14078d860`, the
+    /// gravity-free intercept of `FUN_1408860d0`). `None` without a live target.
     pub(crate) fn shot_aim(
         &self,
         id: EntityId,
@@ -294,7 +277,7 @@ impl Sim {
         let centre = self.aim_centre(target, now)?;
         let velocity = self.velocity_of(target).map(|axis| axis * lead);
         // The time t > 0 at which |d + velocity t| = speed t, where the shot outruns it; else aim
-        // at its centre (ours).
+        // at its centre.
         let d: [f32; 3] = std::array::from_fn(|k| centre[k] - origin[k]);
         let dot = |a: [f32; 3], b: [f32; 3]| (0..3).map(|k| a[k] * b[k]).sum::<f32>();
         let (a, b) = (speed * speed - dot(velocity, velocity), dot(d, velocity));

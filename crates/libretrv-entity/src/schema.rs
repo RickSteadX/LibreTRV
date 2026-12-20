@@ -1,17 +1,5 @@
 //! The component schema: `protocol/components/p1-103-457.yaml`, read once from the copy built into
 //! this crate.
-//!
-//! Each component is a reflected class of the client. Its body is one section per class in the
-//! visitor chain, each closed by END, and each section lists fields by number with a serializer type
-//! tag (docs/research/protocol-map/encoding.md section 3). The flag word marks fields that never
-//! travel (bit 0x1) and fields only the owner gets (bit 0x2). A field a body leaves out keeps the
-//! constructor's default (FACT, the reader in encoding.md section 3), so a body built here carries
-//! only the fields its builder sets.
-//!
-//! One entry is not a registered component: wire 0, an entity's own reflected fields (FACT,
-//! encoding.md section 3). It describes a player's (entity kind 0) only, hand-written from
-//! docs/research/protocol-map/player-build.md section 1, and has no registry index or
-//! registration ([`ComponentDef::index`]).
 
 use std::collections::BTreeMap;
 use std::sync::LazyLock;
@@ -27,10 +15,10 @@ const SCHEMA_YAML: &str = include_str!("../../../protocol/components/p1-103-457.
 /// The format line the schema file must carry.
 pub const FORMAT: &str = "trv-components/1";
 
-/// Flag bit: the field is never written (FACT).
+/// Flag bit: the field is never written.
 pub(crate) const FLAG_NEVER_SENT: u32 = 0x1;
-/// Flag bit: only the owner gets the field (INFERRED, the reader mask; OBSERVED on the own entity
-/// against other players').
+/// Flag bit: only the owner gets the field (the reader mask). The player's own entity carries
+/// such fields; other players' copies don't.
 pub(crate) const FLAG_OWNER_ONLY: u32 = 0x2;
 
 static SCHEMA: LazyLock<Schema> =
@@ -51,7 +39,7 @@ pub struct ComponentDef {
     /// The wire id: twice the registry index; 0 for a player entity's own sections.
     pub wire: u64,
     /// The registry index; `None` for wire 0, the entity's own fields, which are not a registered
-    /// component (FACT, docs/research/protocol-map/encoding.md section 3).
+    /// component.
     #[serde(default)]
     pub index: Option<u64>,
     /// The registration the client uses: `client`, `shared` or `third`; `None` for wire 0.
@@ -81,12 +69,10 @@ pub struct FieldDef {
     /// The serializer type.
     #[serde(rename = "type")]
     pub kind: FieldType,
-    /// The flag word.
     pub flags: u32,
     /// The constructor's default, where the code writes a plain one.
     #[serde(default)]
     pub default: Option<serde_norway::Value>,
-    /// A container's element.
     #[serde(default)]
     pub element: Option<ElementDef>,
     /// An object field's class.
@@ -108,10 +94,10 @@ impl FieldDef {
         self.flags & FLAG_OWNER_ONLY != 0
     }
 
-    /// The value the client holds for the field when a body or object leaves it out: the
-    /// constructor's default where the schema writes one, else the empty value of a string,
-    /// container or object (FACT, their constructors start empty); `None` otherwise, and for a
-    /// default that does not fit the field's type.
+    /// The value the client holds for the field when a body or object leaves it out. It is
+    /// the constructor's default where the schema writes one. Else it is the empty value of
+    /// a string, container or object (their constructors start empty). `None` otherwise,
+    /// and for a default that does not fit the field's type.
     pub fn default_val(&self) -> Option<Val> {
         use FieldType as T;
         let Some(value) = &self.default else {
@@ -159,7 +145,7 @@ impl FieldDef {
 #[serde(deny_unknown_fields)]
 pub struct ElementDef {
     /// The element's serializer type: a plain array's the tag its constructor passes to the array
-    /// property's (FACT, the protocol-map pipeline's `arraytags.py`), `object` in an objectarray or a map;
+    /// property's (the protocol-map pipeline's `arraytags.py`), `object` in an objectarray or a map;
     /// `unknown` where the exe did not tell.
     #[serde(rename = "type")]
     pub kind: FieldType,
@@ -173,10 +159,7 @@ pub struct ElementDef {
     /// is.
     #[serde(default)]
     pub vtable: Option<String>,
-    /// A polymorphicobject element's category: the client's registry keeps each category's class
-    /// names apart (FACT, `ChallengeStatus` registers `quest` as 0x23A's objectives do another), so
-    /// f0 names the class `<category>.<name>` of the schema first
-    /// ([`Schema::polymorphic_class_in`]).
+    /// The category of a polymorphicobject element.
     #[serde(default)]
     pub category: Option<String>,
 }
@@ -187,9 +170,7 @@ pub struct ElementDef {
 pub(crate) struct Expect<'s> {
     /// The type, `None` where the schema has none: the value is read by its wire type.
     pub(crate) kind: Option<FieldType>,
-    /// A container's element.
     pub(crate) element: Option<&'s ElementDef>,
-    /// An object's class.
     pub(crate) class: Option<&'s str>,
     /// A polymorphicobject's category, from its container's element ([`ElementDef::category`]).
     pub(crate) category: Option<&'s str>,
@@ -232,11 +213,11 @@ fn known(kind: FieldType) -> Option<FieldType> {
 }
 
 /// The class whose objects carry an object of another class: f0 names that class and f1 holds the
-/// object (FACT, its constructor 0x14088cfb0 and the setter `FUN_14088d190`, which makes f1's
-/// object once the name is in). f1's object has every section of the class f0 names, base first.
+/// object. Its constructor is 0x14088cfb0, and the setter `FUN_14088d190` makes f1's object once
+/// the name is in. f1's object has every section of the class f0 names, base first.
 pub const POLYMORPHIC: &str = "polymorphicobject";
 
-/// The element tag of elements of type `kind` (FACT, `FUN_14091c4e0`, the wire each type tag
+/// The element tag of elements of type `kind` (`FUN_14091c4e0`, the wire each type tag
 /// travels in); `None` for a type the schema does not know.
 pub(crate) fn element_of(kind: FieldType) -> Option<binfab::Element> {
     use FieldType as T;
@@ -261,10 +242,7 @@ pub(crate) fn element_of(kind: FieldType) -> Option<binfab::Element> {
 }
 
 /// The element tag the client's reader takes in a container field of type `kind` whose element is
-/// `element`; `None` where the schema does not say. The array reader `FUN_14091d010` fails the
-/// field unless the tag is its element type's ([`element_of`]); the objectarray and map readers
-/// take elements only under wire 23, an object's, whatever the element class (FACT, `FUN_14091c9b0`,
-/// `FUN_14091c850` and docs/research/protocol-map/encoding.md section 3.1).
+/// `element`; `None` where the schema does not say.
 pub(crate) fn container_element(
     kind: Option<FieldType>,
     element: Option<&ElementDef>,
@@ -278,7 +256,7 @@ pub(crate) fn container_element(
     }
 }
 
-/// A serializer type tag (encoding.md section 3), by the name the exe's type table gives it.
+/// A serializer type tag, by the name the exe's type table gives it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum FieldType {
@@ -350,7 +328,6 @@ pub enum SchemaError {
     /// (wire 0 only does) or with them (wire 0 never does).
     #[error("component schema: component {wire:#x} is listed wrongly ({why})")]
     Component {
-        /// The wire id.
         wire: u64,
         /// What is wrong.
         why: &'static str,
@@ -449,10 +426,10 @@ impl Schema {
         self.classes.get(name)
     }
 
-    /// The class a polymorphicobject's f0 names ([`POLYMORPHIC`]), with its name in the schema:
-    /// the name itself, or the name in lower case, as the client registers its classes (FACT,
-    /// `FUN_140019450` lowers the name it registers `claimprefab` under; the install's claim
-    /// files name it `ClaimPrefab`).
+    /// The class a polymorphicobject's f0 names ([`POLYMORPHIC`]), with its name in the schema.
+    /// That is the name itself, or the name in lower case, as the client registers its classes.
+    /// `FUN_140019450` lowers the name it registers `claimprefab` under. The install's claim
+    /// files name it `ClaimPrefab`.
     pub fn polymorphic_class(&self, name: &str) -> Option<(&str, &ClassDef)> {
         self.classes
             .get_key_value(name)
@@ -508,7 +485,7 @@ mod tests {
             schema.components().filter(|c| c.index.is_some()).count(),
             665
         );
-        // Health (FACT, symptom.md section 3): field 22 is the current health, a double.
+        // Health: field 22 is the current health, a double.
         let health = schema.component(0x02).expect("health");
         assert_eq!(health.index, Some(1));
         assert_eq!(health.registration.as_deref(), Some("client"));
@@ -529,7 +506,7 @@ mod tests {
     }
 
     #[test]
-    fn defaults_read_as_their_fields_take_them() {
+    fn defaults_read_as_fields() {
         let schema = Schema::get();
         let field = |class: &str, section: usize, num: u64| {
             schema
@@ -537,7 +514,7 @@ mod tests {
                 .and_then(|c| c.field(section, num))
                 .and_then(FieldDef::default_val)
         };
-        // FACT, the constructors of the world definition, the scenario and a zone.
+        // The constructors of the world definition, the scenario and a zone.
         assert_eq!(field("class_14094d980", 0, 14), Some(Val::Int(-1)));
         assert_eq!(field("class_14094d980", 0, 13), Some(Val::Bool(false)));
         assert_eq!(
@@ -595,7 +572,7 @@ mod tests {
     #[test]
     fn every_container_has_its_element_type() {
         // Every plain array and format string of the committed schema has the element type its
-        // constructor gives (FACT, the protocol-map pipeline's arraytags.py), every objectarray and map holds
+        // constructor gives (the protocol-map pipeline's arraytags.py), every objectarray and map holds
         // objects, so no empty container needs a guessed tag (BuildError::UnknownElement).
         let schema = Schema::get();
         let mut arrays = 0;

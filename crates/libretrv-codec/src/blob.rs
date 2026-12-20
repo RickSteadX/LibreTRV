@@ -1,21 +1,4 @@
 //! Marked parts of typed blobs.
-//!
-//! A blob layout in `blobs.yaml` may mark parts of itself (`marks`, [`libretrv_schema::BlobMark`]): an entity's
-//! name inside `ReflectionBody`, say. [`marked_parts`] finds them in one blob value, after the blob's
-//! transform (a zlib blob is inflated first), so that the decoder can seal them and the redactor can learn
-//! and overwrite them. [`MarkedParts::overwritten`] gives the blob back with every part overwritten in place
-//! (same length, `x` for personal and `A` for secret parts) and transformed again.
-//!
-//! A blob whose layout marks parts but in which they cannot be found (a stream that does not inflate, an
-//! entity laid out otherwise) is an error: the caller cannot tell what it holds, so the decoder seals it
-//! whole and the redactor drops it.
-//!
-//! The entity layout ([`BlobPart::EntityName`], OBSERVED in S1, docs/research/s1-gameplay-messages.md
-//! section 12.2): `[kind u8][zigzag uleb id][uleb length][component*]`, a component being
-//! `[uleb type][uleb body length][body]`. The first component has type 0. Its body is an object in the
-//! binfab grammar of docs/research/p4-content-formats.md section 4.5, written as END-terminated sections; the
-//! second section holds the name as field 2, a string. Only the scalar tokens and scalar fixed arrays that
-//! S1 shows before the name are read; anything else stops the search.
 
 use std::fmt;
 use std::ops::Range;
@@ -50,7 +33,6 @@ pub enum BlobError {
     /// The part is not where the layout puts it.
     #[error("part {part} not found: {why}")]
     NotFound {
-        /// Which part.
         part: BlobPart,
         /// What did not fit (offsets and sizes only).
         why: String,
@@ -127,10 +109,6 @@ impl MarkedParts {
     /// The blob with every part overwritten in place with the same length (`x` for personal parts, `A` for
     /// secret ones) and its transforms redone. A recompressed stream differs from the original in its
     /// compressed bytes; a stream that was never finished is again sync-flushed and left open.
-    ///
-    /// # Errors
-    ///
-    /// [`BlobError::Deflate`] when a stream cannot be compressed again.
     pub fn overwritten(&self) -> Result<Vec<u8>, BlobError> {
         let mut data = Zeroizing::new(self.data.to_vec());
         for (_, class, range) in &self.parts {
@@ -164,10 +142,6 @@ fn fill_byte(class: Sensitivity) -> u8 {
 
 /// The marked parts of `bytes`, a value of blob codec `codec`: `Ok(None)` when the codec (or the layout it
 /// wraps) marks nothing.
-///
-/// # Errors
-///
-/// A [`BlobError`] when the layout marks parts that cannot be found in `bytes`.
 pub fn marked_parts(
     schema: &SchemaSet,
     codec: &str,

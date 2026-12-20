@@ -1,24 +1,4 @@
 //! The crafting stations and the professions.
-//!
-//! FACT, the 103-457 exe: a station is an entity with the crafting station component 0x98 (field
-//! 2, the profession whose tiers it lists, −1 for none) and the crafting component 0x7A, whose
-//! field 14 lists its categories `{0 name, 1 recipe ids}` and field 16 holds its
-//! `KFeaturedCraftingType`: a station with a profession whose field 16 is 0 lists that
-//! profession's tiers, any other its own categories (`FUN_140758490`). The client checks the
-//! station's interaction requirement, component 0x1DE, before the player may use it
-//! (`FUN_140759cb0`). The seven professions load from `prefabs/professions/{name}`, each with
-//! tiers of a required skill and recipe ids (`FUN_140815940`).
-//!
-//! OBSERVED, the 103-457 install: 214 prefabs carry 0x98 (213 in 103-475, which drops
-//! `forever_home_interactive`), all with 0x7A, 0x98's fields in its
-//! second section; two vendors carry a 0x7A with no categories, which is no station. A profession
-//! file's root field 0 lists its tiers `{0 name key, 1 skill, 2 recipe ids}`, the skill a zigzag
-//! int as the format's ints are (INFERRED). The 15 upgrade stations, forges and deconstructors,
-//! carry 0x124 and neither ([`UpgradeStation`]). The Rejuvenation Station
-//! (`placeable/refiller_healthflask_interactive`) is the one prefab with a refiller 0x176
-//! ([`Refiller`]). The five progression benches, the Grand Orrery among them, carry 0x7EC `{s1: {0:
-//! title, 1: system}}` and none of those (FACT, the install): the system their window opens is
-//! [`Station::progression`].
 
 use std::collections::BTreeMap;
 
@@ -32,13 +12,11 @@ use super::upgrades::{UPGRADE_STATION_COMPONENT, UpgradeStation};
 use crate::binfab::{self, Entity};
 use crate::{Error, Install};
 
-/// The crafting station component.
 pub const STATION_COMPONENT: u64 = 0x98;
 
 /// The crafting component: a station's categories, a player's crafting state.
 pub const CRAFTING_COMPONENT: u64 = 0x7A;
 
-/// The interaction requirement component.
 pub const INTERACTION_REQUIREMENT_COMPONENT: u64 = 0x1DE;
 
 /// The refiller component, the Rejuvenation Station's ([`Refiller`]).
@@ -59,15 +37,15 @@ pub struct Category {
     pub recipes: Vec<String>,
 }
 
-/// A crafting station (module docs).
+/// A crafting station.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 pub struct Station {
-    /// 0x98 field 2, [`profession`]: the profession whose tiers it lists; −1 for none, and
+    /// 0x98 field 2, [`profession`]: the profession whose tiers it lists; -1 for none, and
     /// without 0x98.
     pub profession: i64,
     /// 0x7A field 14: its categories.
     pub categories: Vec<Category>,
-    /// 0x7A field 16: its `KFeaturedCraftingType` (−1 None, 0 MostRecent, 1 AllCurrent).
+    /// 0x7A field 16: its `KFeaturedCraftingType` (-1 None, 0 MostRecent, 1 AllCurrent).
     pub featured: i64,
     /// Its interaction requirement, component 0x1DE's body as written; empty without one.
     pub requirement: Vec<u8>,
@@ -78,11 +56,11 @@ pub struct Station {
     /// Component 0x7EC's f1, the progression system a bench's window opens; `None` without one.
     pub progression: Option<String>,
     /// 0xD4: its base tags (f0), then its added tags (f1), which a `recipe` requirement with field
-    /// 1 tests of it (FACT `FUN_140758870`; the Luxion benches' `luxions_lair_access_bench`).
+    /// 1 tests of it (`FUN_140758870`; the Luxion benches' `luxions_lair_access_bench`).
     pub tags: Vec<String>,
 }
 
-/// The refiller 0x176 (s1; FACT `FUN_140733640`): a use of it fills every item at its slot types
+/// The refiller 0x176 (s1; `FUN_140733640`): a use of it fills every item at its slot types
 /// that holds charges to its capacity (`libretrv_world::flask`), and its user's health to full with
 /// f1 and its energy with f2. Its f0 and f3 to f5 are what the client plays.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
@@ -108,8 +86,8 @@ impl Refiller {
 
 impl Station {
     /// The station an entity is from its own components (an install prefab, or a spawn that
-    /// carries them inline): one with 0x98, 0x124, 0x176, 0x7EC, or a 0x7A that lists
-    /// categories; `None` for any other, a vendor's empty 0x7A among them.
+    /// carries them inline). It is one with 0x98, 0x124, 0x176, 0x7EC, or a 0x7A that lists
+    /// categories. `None` for any other, a vendor's empty 0x7A among them.
     #[must_use]
     pub fn of<B: AsRef<[u8]>>(entity: &Entity<B>) -> Option<Self> {
         let station = entity.component(STATION_COMPONENT);
@@ -163,13 +141,8 @@ impl Station {
 }
 
 /// The interaction requirements (component 0x1DE) of the entity prefab at `path`, relative to
-/// `prefabs/` without extension: what its user must meet, as the client tests it (FACT
-/// `FUN_1407354b0`); empty when the install lacks the prefab, it does not parse or has none. The
-/// trading post's, which is no item and no station, is read so.
-///
-/// # Errors
-///
-/// [`Error`] when the prefab is there but cannot be read.
+/// `prefabs/` without extension. They are what its user must meet, as the client tests it
+/// (`FUN_1407354b0`). Empty when the install lacks the prefab, it does not parse or has none.
 pub fn interaction_requirements(install: &Install, path: &str) -> Result<Vec<Requirement>, Error> {
     let file = format!("prefabs/{path}.binfab");
     if install.entry(&file).is_none() {
@@ -183,7 +156,7 @@ pub fn interaction_requirements(install: &Install, path: &str) -> Result<Vec<Req
     Ok(body.map(Requirement::list).unwrap_or_default())
 }
 
-/// The stations of the install by prefab path (module docs).
+/// The stations of the install by prefab path.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 pub struct StationBook {
     /// The stations by lower-cased path, relative to `prefabs/` without extension.
@@ -192,10 +165,6 @@ pub struct StationBook {
 
 impl StationBook {
     /// Reads every entity prefab under `prefabs/` that is a station ([`Station::of`]).
-    ///
-    /// # Errors
-    ///
-    /// [`Error`] when an archive entry cannot be read.
     pub fn load(install: &Install) -> Result<Self, Error> {
         let mut stations = BTreeMap::new();
         for (entry, data) in install.scan(install.entries("prefabs/**.binfab")?) {
@@ -259,7 +228,7 @@ pub struct ProfessionTier {
     pub recipes: Vec<String>,
 }
 
-/// The professions' tiers (module docs).
+/// The professions' tiers.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 pub struct Professions {
     /// Each profession's tiers, by [`profession`] value from 0.
@@ -270,10 +239,6 @@ pub struct Professions {
 
 impl Professions {
     /// Reads the file of each [`profession`] from [`PROFESSION_DIR`].
-    ///
-    /// # Errors
-    ///
-    /// [`Error`] when a file is missing or cannot be read.
     pub fn load(install: &Install) -> Result<Self, Error> {
         let names = profession::ALL.iter().filter(|(value, _)| *value >= 0);
         let tiers = names
@@ -303,9 +268,9 @@ impl Professions {
         Self { tiers, by_recipe }
     }
 
-    /// The level of a player of skill `skill` in `profession`: the tiers it reached (INFERRED: the
-    /// client calls a profession requirement's value a level, "{1} level {2}+", and each such
-    /// value of the install is within its profession's tiers).
+    /// The level of a player of skill `skill` in `profession`: the tiers it reached. The client
+    /// calls a profession requirement's value a level ("{1} level {2}+"). Each such value in the
+    /// install is within its profession's tiers.
     #[must_use]
     pub fn level(&self, profession: i64, skill: u32) -> usize {
         let tiers = usize::try_from(profession)

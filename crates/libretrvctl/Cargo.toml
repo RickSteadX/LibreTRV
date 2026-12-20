@@ -12,7 +12,6 @@ workspace = true
 [[bin]]
 name = "trvctl"
 path = "src/main.rs"
-# The library carries the documentation.
 doc = false
 
 [dependencies]

@@ -1,18 +1,4 @@
-//! Clouds, temporary blocks and milk in a cave (G6, plan §2).
-//!
-//! - **Clouds.** A turret shot's impact (the engine's 0x146, on a hit alone) bears a cloud of the
-//!   file's `cloud.prefabs`; in a cave the engine holds back its effects at spawn
-//!   (`EffectStore::held_births`, set at the cave's first tick) and this file runs them: from its
-//!   birth, every `tick_ms` while it lives (its 0x142), on everything its pulse's sphere (its
-//!   0x140) meets: an explorer takes the damage effect's flat health (`explorer::gas_damage`, kind
-//!   `hit_kind`) and its f19 of N-Charge (`ncharge::nc_change`), and holds the effect for
-//!   `shown_ms` (none while it dodges, an immunity held, as a blast's: INFERRED); a blastflower takes the flat health as an effect's hit and the f19 of its energy;
-//!   any other creature the f19 of its energy, never below `energy_floor`, never lethal.
-//! - **Temporary blocks.** The converters' cells go back as `crate::converters` says; in a world
-//!   type `restores.world_types` names, the converters put their cells in (y, x, z) order and
-//!   a column sent while a cell is to go back lists it in its blob's scheduled list.
-//! - **Milk.** A player in milk holds `milk_effect_player` (data/liquids.yaml's contact, the
-//!   engine's 0x25E: +5 N-Charge a pulse); a flower gains health a pulse ([`super::flowers`]).
+//! Runs clouds, temporary blocks and milk in a cave.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -56,7 +42,7 @@ pub struct RestoreData {
 }
 
 /// Whether the converters of a world of type `world_type` order their cells and its columns list
-/// their restores (module docs).
+/// their restores.
 #[must_use]
 pub fn restores_listed(world_type: i64) -> bool {
     data().restores.world_types.contains(&world_type)
@@ -80,7 +66,7 @@ struct Cloud {
     next: Instant,
 }
 
-/// The radius of the pulse a cloud's prefab holds at its spawn (FACT its 0x140's 0x108).
+/// The radius of the pulse a cloud's prefab holds at its spawn (its 0x140's 0x108).
 fn radius_of(prefab: Option<&Prefab>) -> f32 {
     let inline = prefab
         .and_then(|p| p.at_spawn.as_ref())
@@ -94,7 +80,7 @@ fn radius_of(prefab: Option<&Prefab>) -> f32 {
     pulse.unwrap_or(0.0)
 }
 
-/// The damage effect's flat health and energy (FACT its 0x138's start hit, f32 and f19).
+/// The damage effect's flat health and energy (its 0x138's start hit, f32 and f19).
 fn damage_of(prefab: Option<&Prefab>) -> Option<(u64, f64, i64)> {
     let effect = prefab?.effect.as_ref()?;
     let EffectDetail::Damage(dot) = &effect.detail else {
@@ -116,7 +102,7 @@ pub(crate) fn hold_births(instance: &mut Instance) {
     instance.sim.effects.held_births = held;
 }
 
-/// The clouds' clock at `now` (module docs).
+/// The clouds' clock at `now`.
 pub fn tick(instance: &mut Instance, now: Instant) -> Vec<Outgoing> {
     if instance.geode.is_none() {
         return Vec::new();
@@ -124,7 +110,7 @@ pub fn tick(instance: &mut Instance, now: Instant) -> Vec<Outgoing> {
     let data = &data().cloud;
     hold_births(instance);
     let content = Arc::clone(instance.content());
-    // All but G10b's totems, which stay for it (`super::reveal`).
+    // All but the Thumper's totems, which stay for it (`super::reveal`).
     let totem = super::reveal::totem_path(instance);
     let ents = &instance.sim.ents;
     let own = |id: &EntityId| {
@@ -194,7 +180,7 @@ pub fn tick(instance: &mut Instance, now: Instant) -> Vec<Outgoing> {
     events
 }
 
-/// One pulse of `cloud` at `now` on everything inside it (module docs).
+/// One pulse of `cloud` at `now` on everything inside it.
 fn pulse(instance: &mut Instance, cloud: &Cloud, now: Instant) -> Vec<Outgoing> {
     let data = &data().cloud;
     let content = Arc::clone(instance.content());

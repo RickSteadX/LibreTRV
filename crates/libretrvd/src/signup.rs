@@ -1,25 +1,6 @@
-//! Sign-up by first login, on the AS (docs/flows.md section 1c). In libre mode an AS login is held
+//! Sign-up by first login, on the AS. In libre mode an AS login is held
 //! at a gate, its `AUTH_RESP1` and `AUTH_RESP2` sent and its follow-up in but its session not yet
-//! made, while:
-//!
-//! - its login is provisional ([`Gate::SignUp`], begun by the login window's post of a name trvd
-//!   did not know): the client's name window opens as a box for its code. By invite, or with
-//!   sign-up off, each entry is read as a code ([`crate::identity::codes`]). An invite completes
-//!   the sign-up and the box stays open for the name (`crate::auth`'s name stage); a setup code
-//!   moves the login onto the account it names, which goes on with its profile and is not asked
-//!   for a name; a wrong code is told in the box, and the [`TRIES`]th wrong one ends the login.
-//!   In open sign-up the box is the name window from the start: a setup code still moves the
-//!   login, and anything else is the name, which completes the sign-up.
-//! - its ticket is a reset ticket ([`Gate::Reset`], a new password posted while the account had a
-//!   live setup code): the box takes that code, which sets the new password.
-//! - its account waits for an admin's approval ([`Gate::Approval`]), or a code just made it wait:
-//!   the loading screen shows the pending queue until an admin approves.
-//!
-//! The box is the client's name window (window 0x376): at most 19 characters of `A-Za-z0-9_`, and
-//! its title stays the client's own "What would you like to be called?" (FACT `FUN_1400fbe70`).
-//! trvd speaks to the player there only through a result's text, which the client shows in a
-//! dialog over the box, the box staying open (`crate::protocol::name_answer`). What a player types
-//! there is personal: it is never logged.
+//! made, while.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -40,16 +21,16 @@ use crate::server::Shared;
 use crate::sessions::{AccountInfo, Reserved};
 use crate::{protocol, type_name};
 
-/// Wrong codes a login may type before it is ended (the owner's rule).
+/// Wrong codes a login may type before it is ended.
 pub(crate) const TRIES: u32 = 5;
 
-/// How long the box waits for each entry (ours: the captured player named itself in 14.3 s).
+/// How long the box waits for each entry (the captured player named itself in 14.3 s).
 pub(crate) const ENTRY_WAIT: Duration = Duration::from_secs(300);
 
-/// How long a sign-up waits in the pending queue for an admin's approval (ours).
+/// How long a sign-up waits in the pending queue for an admin's approval.
 const APPROVAL_WAIT: Duration = Duration::from_secs(30 * 60);
 
-/// How often a sign-up in the pending queue asks the store whether it was approved (ours).
+/// How often a sign-up in the pending queue asks the store whether it was approved.
 const APPROVAL_POLL: Duration = Duration::from_secs(2);
 
 /// How long an ended gate keeps the connection, so the client shows the last text rather than a
@@ -374,10 +355,9 @@ enum Approval {
     Refused,
 }
 
-/// Shows the pending queue (OBSERVED on the rig: "Waiting for Session" under the loading screen,
-/// the box closed) until `account` is approved: the store is asked every [`APPROVAL_POLL`], and
-/// once it is the name box can open again (OBSERVED). A denial, the wait's end or the client's
-/// close end the login.
+/// Shows the pending queue (seen with the real client: "Waiting for Session" under the loading
+/// screen, the box closed) until `account` is approved: the store is asked every [`APPROVAL_POLL`],
+/// and once it is the name box can open again.
 async fn await_approval(
     shared: &Arc<Shared>,
     conn: &mut Conn,

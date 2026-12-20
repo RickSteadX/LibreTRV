@@ -1,17 +1,4 @@
-//! The Blazing Emberlands (biome/dragon01; survey-dragon 3 and 7.1), shape `ember`:
-//! - a near-flat grass plain at 69 ± 1.5, one-block terraces hundreds of blocks wide, in the
-//!   blend ([`Shape::field`]);
-//! - a meandering network of lava channels whose still lava stands at a fixed y 69 over a bed at
-//!   68, whatever the plain's height there: flush where it lies at 69, a block or three under the
-//!   banks where it lies higher, and running over the banks where they lie at 68 (S's settle at
-//!   load flows it, as the official's arrives flowed);
-//! - hexagonal pillars of plain stone on a fixed lattice that repeats every 100 blocks, six to a
-//!   100 x 100 tile, each from the ground (or the lava) up to a tilted top at 77 to 81. A pillar is
-//!   its columns' height ([`Shape::settle`]), the ground under it kept in their `extra` for the
-//!   planners; within [`Shape::keep_out`] blocks of a dungeon, a shrine or a lot the floors ease
-//!   from that ground, so no pillar stands there (OBSERVED: the only empty slots are on pads).
-//!
-//! No caves.
+//! The Blazing Emberlands (biome/dragon01), shape `ember`.
 
 use libretrv_content::kiwi::Cell;
 use serde::Deserialize;
@@ -27,13 +14,13 @@ use crate::adventure::shapes::{
 use crate::adventure::solid;
 use crate::worldgen::{mix, smoothstep};
 
-/// The pillars' cell: plain stone (OBSERVED, survey 3.3).
+/// The pillars' cell: plain stone.
 const PILLAR_STONE: Cell = solid(3, 0);
 
-/// The lattice's tile, in blocks (OBSERVED: the slots repeat every 100 blocks along x and z).
+/// The lattice's tile, in blocks (the slots repeat every 100 blocks along x and z).
 const TILE: i32 = 100;
 
-/// The slots' centres within a tile, `x` and `z` (OBSERVED, survey 3.3: lattice cells (0,0),
+/// The slots' centres within a tile, `x` and `z` (lattice cells (0,0),
 /// (0,2), (2,-2), (3,0), (4,-3), (4,-1) of `x = 20.75 + 12.5 i`, `z = 25 + 25/3 i + 50/3 j`).
 const SLOTS: [[f64; 2]; 6] = [
     [20.75, 25.0],
@@ -45,10 +32,10 @@ const SLOTS: [[f64; 2]; 6] = [
 ];
 
 /// A pillar's footprint: `max(|dz|, |dx| + |dz| / 2) <= 25 / 3`, so the lattice's hexagons tile
-/// the plane (OBSERVED, IoU 0.977 over 58 pillars).
+/// the plane (IoU 0.977 over 58 pillars).
 const HEX: f64 = 25.0 / 3.0;
 
-/// The salts of its noises and draws (ours).
+/// The salts of its noises and draws.
 const PLAIN: u64 = 0xD1_0001_0000;
 const LAVA: u64 = 0xD1_0001_0001;
 const PILLARS: u64 = 0xD1_0001_0002;
@@ -80,9 +67,9 @@ struct Plain {
     terms: Vec<Term>,
 }
 
-/// The channels' levels: the bed's top and the lava's (OBSERVED: lava top 69 in 85 % of lava
-/// columns, the bed 68 whatever the plain's height), and the plain they run in: none where the
-/// blended ground stands outside `range` (a neighbour's slope).
+/// The channels' levels: the bed's top and the lava's (lava top 69 in 85 % of lava columns,
+/// the bed 68 whatever the plain's height). Also the plain they run in. None where the blended
+/// ground stands outside `range` (a neighbour's slope).
 #[derive(Debug, Clone, Copy, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Lava {
@@ -91,7 +78,7 @@ struct Lava {
     range: [f64; 2],
 }
 
-/// The pillars' tops: `tops` the levels and their weights (OBSERVED: 77 13 %, 78 24 %, 79 32 %,
+/// The pillars' tops: `tops` the levels and their weights (77 13 %, 78 24 %, 79 32 %,
 /// 80 15 %, 81 9 %), tilted along a drawn direction by up to `slope` a block.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -181,7 +168,7 @@ impl Ember {
         let soil = self.ground.depth(at.x, at.z);
         let over = at.height - under;
         let mut layers = Layers::plain(PILLAR_STONE, PILLAR_STONE, over, self.ground.stone);
-        // The ground's top: grass kept under a pillar, dirt under lava (OBSERVED, survey 2, 3.3).
+        // The ground's top: grass kept under a pillar, dirt under lava.
         let top = if lava {
             self.ground.dirt
         } else {
@@ -240,7 +227,7 @@ impl Shape for Ember {
     }
 
     /// The channels cut to their bed under the lava's level, narrowing to nothing toward other
-    /// zones and the plateau (design wg2 3.11); the pillars over the ground or the lava, none on
+    /// zones and the plateau; the pillars over the ground or the lava, none on
     /// the plateau.
     fn settle(&self, at: &SettleAt<'_>) -> Settled {
         let mut settled = Settled::plain(at.blended);
@@ -316,8 +303,8 @@ impl Shape for Ember {
         super::VERSION
     }
 
-    /// No water of its own: its liquid is the channels' lava (OBSERVED: water under 0.3 % of
-    /// the liquid, survey 2).
+    /// No water of its own: its liquid is the channels' lava (water under 0.3 % of
+    /// the liquid).
     fn floods(&self) -> bool {
         false
     }

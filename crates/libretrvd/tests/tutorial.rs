@@ -1,6 +1,6 @@
-//! The official tutorial for new accounts (`world.tutorial`): a brand-new account names itself at
+//! The official tutorial for new accounts (`world.tutorial`). A brand-new account names itself at
 //! its first login and is sent to a tutorial world, `$Tutorial`, world kind 0, until its tutorial
-//! is done; an account made before goes where it always went.
+//! is done. An account made before goes where it always went.
 
 mod support;
 
@@ -67,7 +67,7 @@ fn naming(glyph: u64, names: &[&str]) -> ClientConfig {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_new_account_begins_in_the_tutorial_and_an_older_one_in_the_hub() {
+async fn new_account_starts_in_tutorial() {
     let (newcomer, veteran) = (900_000_000_000_901, 900_000_000_000_902);
     // The veteran was made before the tutorial: it holds an item, so it is no fresh account.
     let prepare: Prepare = Box::new(move |store: &mut Store| {
@@ -94,7 +94,7 @@ async fn a_new_account_begins_in_the_tutorial_and_an_older_one_in_the_hub() {
     .await;
 
     // The newcomer holds nothing: its login goes to a tutorial world, no kind on the assignment,
-    // kind 0 (OBSERVED).
+    // kind 0.
     allow_unnamed(&harness, newcomer).await;
     let player = login_with(harness.as_addr(), naming(newcomer, &["Newbie"])).await;
     assert_eq!(player.world_kind(), None, "a tutorial world");
@@ -120,7 +120,7 @@ async fn a_new_account_begins_in_the_tutorial_and_an_older_one_in_the_hub() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_new_account_names_itself_and_enters_the_tutorial() {
+async fn new_account_names_itself() {
     let newcomer = 900_000_000_000_903;
     let prepare: Prepare = Box::new(|store: &mut Store| {
         let admin = Actor::Admin { uid: 1, pid: 1 };
@@ -137,7 +137,7 @@ async fn a_new_account_names_itself_and_enters_the_tutorial() {
     .await;
 
     // A name another account holds is refused, letter case aside; the next is taken, and the login
-    // goes on to the tutorial world (OBSERVED: the name prompt before the world assignment).
+    // goes on to the tutorial world (the name prompt before the world assignment).
     let id = allow_unnamed(&harness, newcomer).await;
     let mut player = login_with(harness.as_addr(), naming(newcomer, &["veteran", "Newbie"])).await;
     let events = held(&mut player).await;
@@ -162,7 +162,7 @@ async fn a_new_account_names_itself_and_enters_the_tutorial() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_first_login_takes_its_code_in_the_name_box_then_its_name() {
+async fn name_box_takes_code_first() {
     // An invite, and a Glyph-era account with a setup code that holds an item (no fresh account).
     let veteran = 900_000_000_000_905;
     let prepare: Prepare = Box::new(move |store: &mut Store| {

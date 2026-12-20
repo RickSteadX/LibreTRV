@@ -1,23 +1,7 @@
-//! The flask (`libretrv_world::flask`): its charges are kept between sessions in
-//! `profile_meta`'s `extra` under [`FLASK_KEY`], seeded at the join and stored at the leave, which
-//! covers a change of world, and the count its bar slot shows goes with each change of its pool
-//! (`WorldHost::route`). Each entry's own entity shows the pool in its 0x1CC and the count in its
-//! vial's 0x174 f0, as the others' spawn of it does (`WorldHost::player_profile`): the client's
-//! 0x174 counts from its holder's pool, so an own entity without it showed 0 after every world
-//! change (FACT `FUN_140732ac0`, `FUN_140732a00`). OBSERVED: the count carried across worlds,
-//! logins and days (every own entry of the goldens, na's 10 and aw's 16 equal to the last count
-//! before it, in both places); a respawn, a class switch and time refill nothing, the Rejuvenation
-//! Station does (`WorldHost::world_interaction`).
-//!
-//! The flask's two emblem slots, slot types 30 and 31, are kept there too ([`Kept::emblems`]),
-//! one pair for every class as trvd's players choose every collectable for all classes at once
-//! (docs/research/client-crashes.md section 6). The collections window puts an emblem in with
-//! 0x22E's `Equip (key, index)` and takes it out with `Unequip (index)`
-//! ([`WorldHost::place_emblem`]; FACT `FUN_140197430`, `FUN_1406da3b0`), and an emblem the
-//! account newly earns goes into the first empty slot ([`fill_emblems`]; FACT `FUN_140651920`).
-//! What the player owns of the pair shows on the bar, counts for power rank and fills 0x22E
-//! alike (`crate::world::content::PlayerBuilder::emblems`), and the emblems' worn lists go on
-//! as the vial's do.
+//! The flask (`libretrv_world::flask`): its charges are kept between sessions in `profile_meta`'s
+//! `extra` under [`FLASK_KEY`]. They are seeded at the join and stored at the leave, which covers
+//! a change of world. The count its bar slot shows goes with each change of its pool
+//! (`WorldHost::route`).
 
 use libretrv_store::{AccountId, Store};
 use libretrv_world::EntityId;
@@ -31,12 +15,12 @@ use crate::world::content::EMBLEM_KIND;
 pub(crate) const FLASK_KEY: &str = "flask";
 
 /// What trvd keeps of a player's flask ([`FLASK_KEY`]), one value for every class as the pool
-/// is (FACT, fuel type 3 is kept at a class switch). Each write keeps the field it does not
+/// is (fuel type 3 is kept at a class switch). Each write keeps the field it does not
 /// change.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct Kept {
     /// Its charges, the pool's whole number at the last leave; `None` before any, and a player
-    /// trvd kept none of starts with a full flask (ours).
+    /// trvd kept none of starts with a full flask.
     #[serde(default)]
     pub(crate) charges: Option<i64>,
     /// The emblems in its two slots, 30 and 31, "" for none.
@@ -44,10 +28,10 @@ pub(crate) struct Kept {
     pub(crate) emblems: [String; 2],
 }
 
-/// The emblems of `new` (each kind and key) put into the empty slots of `emblems` in order, a
-/// slot being empty when it holds none `owned` says the account owns (FACT `FUN_140651920` →
-/// `FUN_140650e80`: a newly granted emblem goes into an empty slot); one already in a slot stays
-/// there. Whether any went in.
+/// The emblems of `new` (each kind and key) put into the empty slots of `emblems` in order. A
+/// slot is empty when it holds none `owned` says the account owns. A newly granted emblem goes
+/// into an empty slot (`FUN_140651920` -> `FUN_140650e80`). One already in a slot stays there.
+/// Whether any went in.
 fn fill_emblems(
     emblems: &mut [String; 2],
     new: &[(i64, String)],
@@ -75,11 +59,7 @@ impl WorldHost {
     }
 
     /// `session`'s player put the emblem `key` into the flask's slot `index`, or with `None` took
-    /// out what that slot holds (0x22E's `Equip (key, index)` and `Unequip (index)`). Checked as
-    /// the authority checks, in order (FACT `FUN_1406d9840`): the index is 0 or 1, the key is an
-    /// emblem, the account owns it, and it is in no other slot; a refusal answers nothing. The
-    /// pair is stored, then shown as [`WorldHost::choose`] shows a choice; the wear's 0x322
-    /// greys the vial for 5 s (FACT `FUN_1406d9c70`; OBSERVED).
+    /// out what that slot holds (0x22E's `Equip (key, index)` and `Unequip (index)`).
     pub(crate) fn place_emblem(
         &mut self,
         store: &mut Store,
@@ -118,7 +98,7 @@ impl WorldHost {
     }
 
     /// A puppet's choice of the emblem `key` (`on`) or its removal: into the flask's first empty
-    /// slot, else the first, as the collections window picks (FACT `FUN_140197030`), or out of
+    /// slot, else the first, as the collections window picks (`FUN_140197030`), or out of
     /// the slot holding it ([`WorldHost::place_emblem`]).
     pub(crate) fn choose_emblem(
         &mut self,
@@ -189,7 +169,7 @@ impl WorldHost {
     }
 
     /// Stores `emblems` as `account`'s flask pair, its charges as they were; refused, writing
-    /// nothing, when the store's flask does not read.
+    /// nothing, when the store's flask doesn't read.
     fn keep_emblems(
         &self,
         store: &mut Store,

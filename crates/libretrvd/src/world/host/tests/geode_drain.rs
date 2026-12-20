@@ -1,7 +1,6 @@
-//! The Geode caves' host tests of G2b (plan §2): the battery's managers walk the tiers and their
+//! Host tests for the Geode caves: the battery's managers walk the tiers and their
 //! drains take G.A.S. in the tier frame, an upgrade's intercept blocks its list, and the omni
-//! tool's mining boost holds while its gate does. The prefabs mirror the 103-475 install's under
-//! its paths (the content's gated test reads the real ones).
+//! tool's mining boost holds while its gate does.
 
 use std::collections::BTreeMap;
 
@@ -70,9 +69,10 @@ fn in_caves(mut prefab: Prefab) -> Prefab {
     prefab
 }
 
-/// The battery item, its delay, its two managers, their drains (`cave_damage_*`: the quarters
-/// {4 s, 1}, the halves {2 s, 1}, tier N {1 s, 4, 9, 14, 19}), the upgrade intercept of tier 3,
-/// the omni tool's boost, the spawn protection, and the test's energy sink.
+/// The battery item, its delay and its two managers. Their drains are `cave_damage_*`: the
+/// quarters {4 s, 1}, the halves {2 s, 1}, tier N {1 s, 4, 9, 14, 19}. Also the upgrade
+/// intercept of tier 3, the omni tool's boost, the spawn protection, and the test's energy
+/// sink.
 fn prefabs() -> Prefabs {
     let drain = |path: &str, period: f32, health: i64| {
         let drain = Drain {
@@ -295,14 +295,13 @@ fn tiers(new: i64, old: i64) -> (u64, Vec<u8>) {
     (0x37C, body.encode())
 }
 
-/// The battery goes on at the first tick: its managers 2.0 s on, in 0x102 f1, consecutive, lower
-/// first, in the frame of the first takes (1199, 1198 with the tier-3 upgrade's quarter blocked);
-/// tier 1 takes 1 and 2 by turns every 2.0 s; a room of tier 2 is checked within 1.3 s, its frame
-/// two quarters then 0x37C {2, 1}; tier 4 takes 14 a second; a walk back follows the room; a lethal
-/// tier change puts 0x37C in the death's own update. The upgrade blocks its three alone; no drain
-/// is ever in 0x102.
+/// The battery goes on at the first tick. Its managers come 2.0 s on, in 0x102 f1, consecutive,
+/// lower first. They come in the frame of the first takes (1199, 1198 with the tier-3 upgrade's
+/// quarter blocked). Tier 1 takes 1 and 2 by turns every 2.0 s. A room of tier 2 is checked within
+/// 1.3 s, its frame two quarters then 0x37C {2, 1}. Tier 4 takes 14 a second. A walk back follows
+/// the room. A lethal tier change puts 0x37C in the death's own update.
 #[test]
-fn the_battery_drains_by_tier_in_the_tier_frame() {
+fn battery_drains_by_tier() {
     let (mut f, cave) = cave_fixture();
     let alice = f.account("Alice");
     let row = ItemRow {
@@ -469,10 +468,11 @@ fn resets(messages: &[RawMessage]) -> Vec<i64> {
     messages.iter().filter_map(index).collect()
 }
 
-/// The mining boost put on as the server's own: its row 1.0 s on in 0x0E alone, then index 136
-/// every 1.0 s while the gate holds; below it no reset, the row gone when its 2 s run out.
+/// The mining boost put on as the server's own. Its row comes 1.0 s on in 0x0E alone, then
+/// index 136 every 1.0 s while the gate holds. Below it there is no reset, and the row is gone
+/// when its 2 s run out.
 #[test]
-fn the_mining_boost_resets_while_its_gate_holds() {
+fn mining_boost_resets_while_gated() {
     let (mut f, cave) = cave_fixture();
     let alice = f.account("Alice");
     let mut to_alice = join_in(&mut f, cave, 1, alice);

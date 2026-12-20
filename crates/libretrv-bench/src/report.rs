@@ -1,7 +1,4 @@
-//! What a run comes to: summary.csv, a row per judged step, and report.md in
-//! plain words: each column's limit and what ran out first, the steps, what worlds cost idle and
-//! ground to make, the unit costs at the largest passing step, tier against flat, and the steps
-//! to read with care.
+//! The run's output: summary.csv with one row per judged step, and report.md in plain words.
 
 use std::path::{Path, PathBuf};
 

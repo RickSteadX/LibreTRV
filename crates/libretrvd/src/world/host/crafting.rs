@@ -1,26 +1,5 @@
 //! A player's craft: the crafting window's requests, the station they name, and what the player
-//! is told and the store keeps.
-//!
-//! The client opens a station's window itself (FACT `FUN_14026e5a0`) and the official server
-//! answered the interaction with nothing (OBSERVED), so a station's interaction stays unanswered,
-//! as a chest's does ([`WorldHost::world_interaction`]). Its `BeginCrafting (recipe, count,
-//! station)` names the station by its entity id, which [`WorldHost::station_at`] resolves in the
-//! player's world: a placed object, by its prefab in the install's stations, or a spawn of the
-//! hub entry, by its own 0x98 and 0x7A where it carries them inline (the entry's form B, whose
-//! lists can differ from the install's: the featured bench) and by its prefab otherwise (form A).
-//! A forge or a Loot Collector is found alike by its 0x124, and the client opens its window too
-//! (FACT `FUN_140252690`), where trvd serves it ([`serves`]).
-//! libretrv-world checks the craft and runs it on its tick ([`libretrv_world::Registry::begin_craft`]);
-//! a refusal answers nothing, as the client has no message for one (FACT), and is logged by its
-//! reason.
-//!
-//! The player alone is told, at its tick, through the encode table ([`frame`]): its start, each
-//! tick that made items (their containers' deltas with 0x7A's), and its end, a completed craft's
-//! led by `$Crafting_Complete` ([`protocol::crafting_update`]). `Interrupt ()` ends the craft
-//! after the items due ([`libretrv_world::Registry::interrupt_craft`]). `PurchaseFeaturedCraftable`
-//! buys nothing, its price and the official answer being UNKNOWN, and is answered with
-//! 0x7A's field 17 cleared, which the client set itself and would otherwise wait on (FACT
-//! `FUN_1407576e0`).
+//! is sent and the store keeps.
 
 use std::sync::Arc;
 
@@ -43,9 +22,7 @@ pub(crate) const CRAFTING_KEY: &str = "crafting";
 
 /// The forges whose windows trvd serves, besides the [`DECONSTRUCTORS`]: the Forge, Chaos Forge,
 /// Enchanted Forge and Gem Forge, and the geode hub's Companion Trainer and Module Forge, whose
-/// upgrades are `super::upgrades`' (OBSERVED: the Module Forge's interaction got no answer). Any
-/// other upgrade station's interaction stays cancelled (ours: the Ring Polisher's operations are
-/// another system).
+/// upgrades are `super::upgrades`' (the Module Forge's interaction got no answer).
 const FORGES: [i64; 6] = [
     upgrade_station::FORGE,
     upgrade_station::CHAOS_FORGE,
@@ -56,7 +33,7 @@ const FORGES: [i64; 6] = [
 ];
 
 /// The stations whose window is the Loot Collector's: the Loot Collector, the Forever Home Finder
-/// and the compost bins (FACT, `FUN_140252690` opens UI 0x35C for each).
+/// and the compost bins (`FUN_140252690` opens UI 0x35C for each).
 pub(super) const DECONSTRUCTORS: [i64; 3] = [
     upgrade_station::DECONSTRUCTOR,
     upgrade_station::FOREVER_HOME_FINDER,
@@ -73,7 +50,7 @@ pub(super) fn serves(station: &Station, content: &libretrv_world::WorldContent) 
 
 impl WorldHost {
     /// The station `subject` names in `session`'s player's world, where it stands and what it
-    /// lists (module docs); `None` for anything else.
+    /// lists; `None` for anything else.
     pub(super) fn station_at(
         &self,
         session: SessionId,
@@ -99,7 +76,7 @@ impl WorldHost {
         entry_station(spawn, stations)
     }
 
-    /// `session`'s player's `BeginCrafting (recipe, count, station)` at `now` (module docs),
+    /// `session`'s player's `BeginCrafting (recipe, count, station)` at `now`,
     /// checked with the recipes it unlocked and what it lacks of the grants
     /// (`super::unlocks`); its start goes out at the next tick.
     pub(crate) fn begin_craft(
@@ -156,8 +133,8 @@ impl WorldHost {
     }
 
     /// The `scheduledeventservice`'s 0x2FA at `now`, the entry's events brought up to it, with
-    /// the Chaos Forge's event while it is on ([`WorldHost::chaos_forge_on`]); `None` without
-    /// them, when the entry's goes as captured.
+    /// the Chaos Forge's event while it's on ([`WorldHost::chaos_forge_on`]). `None` without
+    /// them, when the entry's goes unchanged.
     pub(crate) fn live_events_body(&self, now: std::time::Instant) -> Option<Vec<u8>> {
         let events = self.live_events.as_deref()?;
         let wall = self.registry.wall_ms(now);
@@ -171,8 +148,8 @@ impl WorldHost {
     }
 
     /// Turns the Chaos Forge's weekly event on or off (`world.chaos_forge_event`; the hook a
-    /// calendar turns by the week): each entry from then shows it live or not
-    /// ([`WorldHost::live_events_body`]), and a Chaos Forge forging changes the second stat too
+    /// calendar turns by the week). Each entry from then shows it live or not
+    /// ([`WorldHost::live_events_body`]). A Chaos Forge forging changes the second stat too
     /// while it is on ([`WorldHost::chaos_event`]).
     pub(crate) fn set_chaos_forge_event(&mut self, on: bool) {
         self.chaos_forge_event = on;
@@ -186,9 +163,7 @@ impl WorldHost {
 
     /// The field 0 of the Chaos Forge's event a forging goes by: its value while the event is on
     /// ([`WorldHost::chaos_forge_on`]) and the entries carry the event list ([`EventSchedule`]);
-    /// `None` otherwise, as an entry without the list shows no event. A player in a world when the
-    /// event turns is told at its next entry (module docs of `live_events`), its forging following
-    /// it at once (ours).
+    /// `None` otherwise, as an entry without the list shows no event.
     pub(crate) fn chaos_event(&self) -> Option<i64> {
         (self.chaos_forge_on() && self.live_events.is_some())
             .then_some(crate::world::content::CHAOS_FORGE_X)
@@ -206,8 +181,7 @@ impl WorldHost {
         self.route_with_progress(store, events);
     }
 
-    /// `session`'s player's `PurchaseFeaturedCraftable`: nothing bought, 0x7A's field 17 cleared
-    /// (module docs).
+    /// `session`'s player's `PurchaseFeaturedCraftable`: nothing bought, 0x7A's field 17 cleared.
     pub(crate) fn refuse_featured(&mut self, session: SessionId) {
         let Some(entity) = self.members.get(&session).map(|member| member.entity) else {
             return;
@@ -223,15 +197,15 @@ impl WorldHost {
         }
     }
 
-    /// The crafting the store keeps for `account` (module docs).
+    /// The crafting the store keeps for `account`.
     pub(super) fn stored_crafting(&self, store: &mut Store, account: AccountId) -> Crafting {
         self.stored_extra(store, account, CRAFTING_KEY)
     }
 
     /// Writes the crafting of each player whose craft among `events` ended or passed a profession
-    /// tier, so a tier pays once, grants what the items made grant ([`WorldHost::grant_crafted`]),
-    /// and returns the mastery of the tiers passed ([`WorldHost::tier_mastery`]), for the host to
-    /// pay once the crafts are shown.
+    /// tier, so a tier pays once. Grants what the items made grant ([`WorldHost::grant_crafted`]).
+    /// Returns the mastery of the tiers passed ([`WorldHost::tier_mastery`]), for the host to pay
+    /// once the crafts are shown.
     pub(super) fn keep_crafts(
         &mut self,
         store: &mut Store,
@@ -364,7 +338,7 @@ impl WorldHost {
     }
 }
 
-/// The station a spawn of the hub entry is, and where it stands (module docs): a spawn with a path
+/// The station a spawn of the hub entry is, and where it stands: a spawn with a path
 /// (form A) is its prefab over a bare component list, one without (form B) a whole entity.
 fn entry_station(
     spawn: &wire::WorldSpawnEntity,
@@ -394,7 +368,7 @@ fn entry_station(
 }
 
 /// The frame that tells a player's own client of its craft's `event` (the encode table's
-/// `CraftStarted`, `Crafted` and `CraftingReset` rows, module docs); `None` for any other event.
+/// `CraftStarted`, `Crafted` and `CraftingReset` rows); `None` for any other event.
 pub(super) fn frame(event: &WorldEvent, items: &ItemCatalog) -> Option<Vec<RawMessage>> {
     let none = InventoryUpdate::default();
     let (player, update, change, completed) = match event {

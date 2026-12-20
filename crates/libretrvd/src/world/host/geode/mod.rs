@@ -1,25 +1,5 @@
-//! The Geode caves on trvd's side (plan §1.1): every route from the shared files to its owner.
-//!
-//! Each route goes to a stub in its owner's file, which answers [`Route::NotHandled`] until the
-//! owner fills it, so today's path runs:
-//!
-//! | from | call | owner |
-//! |---|---|---|
-//! | `actions.rs` `SetMode` in a cave | [`explorer::set_mode`] | G2a |
-//! | `game.rs` the recall | [`exits::recall_target`] | G1 |
-//! | `actions.rs` `BeginOrQueueInteraction`, `EndOrQueueInteraction` of `abilities/discovery/*` and `item/crafting/geode/*` in a cave | [`tools::begin`], [`tools::end`]: omni G5, module tools G10a, Thumper and throws G10b | G0 |
-//! | `actions.rs` `BeginJumpWithId`, `EndJumpWithId` in a cave | [`ncharge::jump_begin`], [`ncharge::jump_end`] | G2c |
-//! | `WorldHost::build` `ConfirmBlockDestruction` in a cave | [`gather::confirm`] | G5 |
-//! | `game.rs` item RPCs on 437 in a cave (the omni's pulses and its `ConfirmBlockDestruction (list[vec3])`) | [`gather::omni_rpc`], then [`care::omni_on_critter`] | G5, G7b |
-//! | `game.rs` item RPCs on 318 and 57 in a cave | [`module_tools::claw_rpc`], [`throws::fire`] | G10a, G10b |
-//! | `game.rs` `SelectModuleForSlot` (430) | [`loadout::select`] | G8a |
-//! | `game.rs` `UnlockNextSlot` on 430, on 435 or 454 | [`loadout::unlock_next_slot`], [`timed_loot::unlock_next_slot`] | G8a, G9b |
-//! | `game.rs` `SetSlot`, `ApplyInfluencer`, `ConsumeTimeReductionItem`, `GenerateLoot` | [`timed_loot`] | G9b |
-//! | `game.rs` `UpgradeItem` of four parameters | [`upgrades::module_upgrade`] | G9a |
-//! | `game.rs` `ResetUpgradeSlot` | [`upgrades::reset_slot`] | G9a |
-//! | `content/built.rs` the own entity | [`explorer::dress`] of `libretrv_world::geode::explorer::own_parts` | G2a |
-//! | `Actions::landed` in a cave | [`Ask::Landed`] to `Registry::geode_landed` | G2c |
-//! | the factory's cave line | [`world::setup`] | G1 (G0's chain) |
+//! The Geode caves on trvd's side: every route from the shared files to the module that handles
+//! it.
 
 pub(crate) mod behaviours;
 pub(crate) mod care;
@@ -50,35 +30,35 @@ use tracing::debug;
 use super::WorldHost;
 use crate::world::net_event::Param;
 
-/// The omni tool's component, index 437 (wire 0x36A; FACT exe.md §7.2, §9).
+/// The omni tool's component, index 437 (wire 0x36A).
 pub(crate) const OMNI_COMPONENT: u32 = 437;
-/// The Climbing Claw's, index 318 (wire 0x27C; FACT exe.md §7.2).
+/// The Climbing Claw's, index 318 (wire 0x27C).
 pub(crate) const CLAW_COMPONENT: u32 = 318;
-/// The Thumper's and the thrown consumables', index 57 (wire 0x72; FACT exe.md §7.2).
+/// The Thumper's and the thrown consumables', index 57 (wire 0x72).
 pub(crate) const THROW_COMPONENT: u32 = 57;
-/// The suit's module slots, index 430 (wire 0x35C; FACT exe.md §9).
+/// The suit's module slots, index 430 (wire 0x35C).
 pub(crate) const LOADOUT_COMPONENT: u32 = 430;
-/// The Egg Incubator, index 435 (wire 0x366; FACT companions-eggs.md §7).
+/// The Egg Incubator, index 435 (wire 0x366).
 pub(crate) const INCUBATOR_COMPONENT: u32 = 435;
-/// The Reliquary Revealer's slots, index 454 (wire 0x38C; FACT exe.md §8).
+/// The Reliquary Revealer's slots, index 454 (wire 0x38C).
 pub(crate) const REVEALER_COMPONENT: u32 = 454;
 
-/// `SelectModuleForSlot (int global slot, int slot type)` (OBSERVED gap-2-11 §3).
+/// `SelectModuleForSlot (int global slot, int slot type)`.
 pub(crate) const SELECT_MODULE_FOR_SLOT: &str = "SelectModuleForSlot";
-/// `UnlockNextSlot (int global slot)` (FACT companions-eggs.md §7, gap-2-11 §4).
+/// `UnlockNextSlot (int global slot)`.
 pub(crate) const UNLOCK_NEXT_SLOT: &str = "UnlockNextSlot";
-/// The timed loot's own events (FACT companions-eggs.md §7).
+/// The timed loot's own events.
 pub(crate) const SET_SLOT: &str = "SetSlot";
 pub(crate) const APPLY_INFLUENCER: &str = "ApplyInfluencer";
 pub(crate) const CONSUME_TIME_REDUCTION_ITEM: &str = "ConsumeTimeReductionItem";
 pub(crate) const GENERATE_LOOT: &str = "GenerateLoot";
 
-/// What a route's owner did with a call it was offered.
+/// What the module a route goes to did with a call it was offered.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum Route<T> {
-    /// The owner served it, with what it answers.
+    /// The module served it, with what it answers.
     Handled(T),
-    /// Not the owner's: today's path runs.
+    /// The module left it alone: the ordinary path runs.
     NotHandled,
 }
 
@@ -87,7 +67,7 @@ pub(crate) enum Route<T> {
 pub(crate) enum Ask {
     /// The player landed after being in the air (`Actions::landed`).
     Landed,
-    /// The player's jump began or ended: its thrust's (G2c, [`ncharge::jump_begin`]).
+    /// The player's jump began or ended: its thrust's ([`ncharge::jump_begin`]).
     Jump {
         /// Whether `BeginJumpWithId`, not `EndJumpWithId`.
         began: bool,
@@ -130,7 +110,7 @@ impl WorldHost {
         }
     }
 
-    /// `session`'s `call`, to its owner by name and component (module docs): whether one
+    /// `session`'s `call`, to its owner by name and component: whether one
     /// served it.
     pub(crate) fn geode_call(
         &mut self,

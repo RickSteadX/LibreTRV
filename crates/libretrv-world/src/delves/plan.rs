@@ -1,11 +1,4 @@
-//! Tier selection: `TierPlan(n)`, the records and the forced entries (D2).
-//!
-//! A tier's plan is a pure draw of the run's seed, the tier's index, the gateway's forced entries
-//! and the earlier tiers' plans ([`TierPlan::of`]; plan §1.2): the ground (D1a) and the world
-//! compute the same plan apart. [`Plans`] keeps a run's plans made so far. The plan's wire is the
-//! 0x3AC model's: [`announce`] writes the next tier's record and top-level fields, [`start_tier`]
-//! its spawn rows, rooms and decos, [`requirement`] its objective (D3a sends it). Its numbers and
-//! rules are data/delves/plan.yaml's ([`PlanData`]).
+//! Tier selection: `TierPlan(n)`, the records and the forced entries.
 
 use std::collections::BTreeMap;
 
@@ -142,7 +135,6 @@ pub enum Objective {
     Monoliths,
     /// Kill the mini boss of `prefab`, shown by `label`.
     KillMiniBoss {
-        /// Its prefab.
         prefab: String,
         /// Its `$DelvePathCreature_` key.
         label: String,
@@ -181,7 +173,7 @@ pub enum ForcedState {
     Spent,
 }
 
-/// One tier's plan (plan D2).
+/// One tier's plan.
 #[derive(Debug, Clone, PartialEq)]
 pub struct TierPlan {
     /// Its index in the run.
@@ -198,7 +190,6 @@ pub struct TierPlan {
     pub types: Vec<PathType>,
     /// The type of each path room, by room (0 the first).
     pub rooms: Vec<usize>,
-    /// Its objective.
     pub objective: Objective,
     /// Its boss's row name.
     pub boss: String,
@@ -219,7 +210,7 @@ pub struct TierPlan {
 }
 
 impl TierPlan {
-    /// Tier `n`'s plan of `run`, `earlier` its tiers 0 to n − 1 (at least the last three).
+    /// Tier `n`'s plan of `run`, `earlier` its tiers 0 to n - 1 (at least the last three).
     #[must_use]
     pub fn of(data: &PlanData, run: &Run, n: u32, earlier: &[TierPlan]) -> Self {
         let mut draw = Draw::new(run.seed, n);
@@ -306,8 +297,8 @@ impl TierPlan {
             .sum()
     }
 
-    /// Its lair's spawn-row name and its quest's, `delve_boss_<boss row>` (OBSERVED
-    /// `delve_boss_generic_plasmagreen_boss`, `delve_boss_prophet`; FACT plan.yaml's rows are the
+    /// Its lair's spawn-row name and its quest's, `delve_boss_<boss row>`
+    /// (`delve_boss_generic_plasmagreen_boss`, `delve_boss_prophet`; plan.yaml's rows are the
     /// gateways' names, and the objectives name the Depths kraken and Catastrophe Fiona so, not by
     /// their prefabs).
     #[must_use]
@@ -354,7 +345,6 @@ impl Plans {
         }
     }
 
-    /// Its run.
     #[must_use]
     pub fn run(&self) -> &Run {
         &self.run
@@ -376,8 +366,8 @@ impl Plans {
         self.made.get(n as usize)
     }
 
-    /// Tier `plan.n`'s plan is `plan` from now on (D3a's tier start with a hand-built one), those
-    /// before it made first and those after it dropped.
+    /// Tier `plan.n`'s plan is `plan` from now on (the path's tier start with a hand-built one),
+    /// those before it made first and those after it dropped.
     pub fn set(&mut self, data: &PlanData, plan: TierPlan) {
         if let Some(before) = plan.n.checked_sub(1) {
             self.get(data, before);
@@ -401,7 +391,7 @@ struct Forced {
     weights: Vec<(String, f64)>,
 }
 
-/// The forced entries at a tier (plan.yaml `forced`; FACT names, meanings ours).
+/// The forced entries at a tier (plan.yaml `forced`). The names and meanings are trvd's own.
 fn forced_now(
     data: &PlanData,
     run: &Run,
@@ -547,7 +537,7 @@ fn path_type(row: &PoolRow, mini_boss: bool) -> PathType {
 }
 
 /// The tier's creature types: its biome's mini boss first where it has one, then from its pool;
-/// a family biome's from four sources, its own pool and three other biomes' (ours, gap-1-7 §3.2).
+/// a family biome's from four sources, its own pool and three other biomes'.
 fn choose_types(data: &PlanData, biome: &BiomeRow, draw: &mut Draw) -> Vec<PathType> {
     let want = data.counts.types;
     if biome.family {
@@ -695,7 +685,7 @@ fn put(kind: &mut PathType, id: &str, draw: &mut Draw) {
     }
 }
 
-/// Each type's count: B uniform in `base`, × `mini_boss_tier` on a mini boss's tier, × its mods'
+/// Each type's count: B uniform in `base`, * `mini_boss_tier` on a mini boss's tier, * its mods'
 /// count factors, rounded within `clamp`; the mini boss 1.
 fn counts(data: &PlanData, types: &mut [PathType], draw: &mut Draw) {
     let rules = &data.counts;
@@ -716,9 +706,9 @@ fn counts(data: &PlanData, types: &mut [PathType], draw: &mut Draw) {
     }
 }
 
-/// The type of each path room: a mini boss's tier in blocks (room 0 the mini boss, then 3, 5 and
-/// 3 rooms; OBSERVED T115), a monolith tier one type in each monolith room and two more rooms each,
-/// any other each type in `rooms_each` rooms; the order drawn.
+/// The type of each path room. A mini boss's tier goes in blocks (room 0 the mini boss, then 3, 5
+/// and 3 rooms). A monolith tier has one type in each monolith room and two more rooms each. Any
+/// other has each type in `rooms_each` rooms. The order is drawn.
 fn layout(data: &PlanData, objective: u8, types: &[PathType], draw: &mut Draw) -> Vec<usize> {
     let path = data.rooms.path;
     if types.iter().any(|kind| kind.mini_boss) {
@@ -923,7 +913,7 @@ fn creature_key(creature: &str) -> String {
     format!("$DelvePathCreature_{creature}")
 }
 
-/// A deco's prefab (OBSERVED `placeable/deco/delve/flaskrefiller`).
+/// A deco's prefab (`placeable/deco/delve/flaskrefiller`).
 pub(crate) fn deco_path(deco: &str) -> String {
     format!("placeable/deco/delve/{deco}")
 }
@@ -938,7 +928,7 @@ fn labels(data: &PlanData, mods: &[String]) -> (String, String) {
     (label(0), label(1))
 }
 
-/// A path room's box from the ground (D1a's index): its least and greatest cells.
+/// A path room's box from the ground's index: its least and greatest cells.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct RoomBox {
     /// Its least corner.
@@ -947,7 +937,7 @@ pub struct RoomBox {
     pub max: [i32; 3],
 }
 
-/// f0's 13 rows of `plan`: one per path room, then the lair's (plan D2; OBSERVED dsvc).
+/// f0's 13 rows of `plan`: one per path room, then the lair's.
 #[must_use]
 pub fn spawn_rows(plan: &TierPlan) -> Vec<SpawnRow> {
     let tier = i64::from(plan.n);
@@ -1001,7 +991,7 @@ pub fn rooms(data: &PlanData, plan: &TierPlan, boxes: &[RoomBox]) -> Rooms {
 }
 
 /// f9 at the tier's start: a deco per distinct creature mod of its path, then its path mod's,
-/// its mutator's and a vault's `lootlevel` (modifiers §4).
+/// its mutator's and a vault's `lootlevel`.
 #[must_use]
 pub fn decos(data: &PlanData, plan: &TierPlan) -> Vec<String> {
     let mut decos: Vec<String> = Vec::new();
@@ -1023,7 +1013,7 @@ pub fn decos(data: &PlanData, plan: &TierPlan) -> Vec<String> {
     decos
 }
 
-/// f3 of `plan`: `setall` [X, crowd] (exe.md "Objectives"; OBSERVED npckills {f0 2, f1, f2 [],
+/// f3 of `plan`: `setall` [X, crowd] (captured npckills {f0 2, f1, f2 [],
 /// f3 [], f4 1, f5 target}, killMiniBoss {f0 prefab, f1 label}).
 #[must_use]
 pub fn requirement(data: &PlanData, plan: &TierPlan) -> Requirement {
@@ -1065,9 +1055,10 @@ pub fn plan_of(instance: &mut Instance, n: u32) -> Option<TierPlan> {
     Some(instance.delve.as_mut()?.plans.get(data, n).clone())
 }
 
-/// Tier `n` is announced: its record appended to f1 (in place for a record the entry made), its
-/// music T.f11 and the top-level f2 index, f5 `$DelveTier_<key>`, f6 zone label and f7 depth;
-/// the players' sheets take the depth ([`set_depth`]). The next flush tells what changed.
+/// Tier `n` is announced. Its record is appended to f1 (in place for a record the entry made).
+/// It gets its music T.f11 and the top-level f2 index, f5 `$DelveTier_<key>`, f6 zone label and
+/// f7 depth. The players' sheets take the depth ([`set_depth`]). The next flush tells what
+/// changed.
 pub fn announce(instance: &mut Instance, n: u32) {
     let data = &super::DelveData::builtin().plan;
     let Some(plan) = plan_of(instance, n) else {
@@ -1099,9 +1090,10 @@ pub fn announce(instance: &mut Instance, n: u32) {
 }
 
 /// Tier `n` starts at Unix ms `now_ms` over the ground's 13 room boxes `boxes` (the lair's
-/// last): f20 its origin, its 13 spawn rows appended to f0, f17 and f9 replaced, its record's f0
-/// and f9 (the lair cell's centre); the forced entries it spent told (`#INFO`); the players'
-/// sheets at its depth. D3a's `path::start_tier` calls it beside f3 ([`requirement`]).
+/// last). Its f20 is its origin, its 13 spawn rows are appended to f0, and f17 and f9 are
+/// replaced. Its record gets f0 and f9 (the lair cell's centre). The forced entries it spent are
+/// sent (`#INFO`), and the players' sheets are set at its depth. `path::start_tier` calls it
+/// beside f3 ([`requirement`]).
 pub fn start_tier(
     instance: &mut Instance,
     n: u32,
@@ -1156,10 +1148,9 @@ pub fn set_depth(instance: &mut Instance, depth: i64) {
 
 // the data
 
-/// data/delves/plan.yaml (D2). Its file holds each value's source.
+/// data/delves/plan.yaml. Its file holds each value's source.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
-#[allow(missing_docs)]
 pub struct PlanData {
     pub src: String,
     pub levels: Levels,
@@ -1253,7 +1244,6 @@ fn yes() -> bool {
 
 #[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
-#[allow(missing_docs)]
 pub struct Levels {
     pub a: f64,
     pub b: f64,
@@ -1262,7 +1252,6 @@ pub struct Levels {
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
-#[allow(missing_docs)]
 pub struct ZoneKeys {
     pub delve_from: u32,
     pub prefix: String,
@@ -1270,7 +1259,6 @@ pub struct ZoneKeys {
 
 #[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
-#[allow(missing_docs)]
 pub struct Curve {
     pub from: u32,
     pub step: f64,
@@ -1278,7 +1266,6 @@ pub struct Curve {
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
-#[allow(missing_docs)]
 pub struct FixedStats {
     pub stats: BTreeMap<usize, f32>,
     pub context: i64,
@@ -1286,7 +1273,6 @@ pub struct FixedStats {
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
-#[allow(missing_docs)]
 pub struct PrefabTag {
     pub tag: String,
     #[serde(default = "one")]
@@ -1299,7 +1285,6 @@ pub struct PrefabTag {
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
-#[allow(missing_docs)]
 pub struct CreatureMod {
     pub id: String,
     pub label: String,
@@ -1310,7 +1295,7 @@ pub struct CreatureMod {
     pub health: f64,
     #[serde(default = "one")]
     pub outgoing: f64,
-    /// A boss's outgoing factor where it differs (OBSERVED agile 810 of 660).
+    /// A boss's outgoing factor where it differs.
     #[serde(default)]
     pub boss_outgoing: Option<f64>,
     #[serde(default = "one_f32")]
@@ -1335,7 +1320,6 @@ pub struct CreatureMod {
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
-#[allow(missing_docs)]
 pub struct ModsPerType {
     pub high_from: u32,
     pub high_two: f64,
@@ -1345,7 +1329,6 @@ pub struct ModsPerType {
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
-#[allow(missing_docs)]
 pub struct DarkMods {
     pub from_level: u32,
     pub antumbral: String,
@@ -1356,9 +1339,8 @@ pub struct DarkMods {
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
-#[allow(missing_docs)]
 pub struct Dark {
-    /// Whether a birth's Dark is sent and set (stat 40); else only kept (§3 Q8).
+    /// Whether a birth's Dark is sent and set (stat 40); else only kept.
     pub apply: bool,
     pub from_level: u32,
     pub pre_tag: String,
@@ -1372,7 +1354,6 @@ pub struct Dark {
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
-#[allow(missing_docs)]
 pub struct Tags {
     pub affixes: String,
     pub decor: String,
@@ -1389,7 +1370,6 @@ pub struct Tags {
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
-#[allow(missing_docs)]
 pub struct RoomIds {
     pub per_depth: i64,
     pub path: usize,
@@ -1398,7 +1378,6 @@ pub struct RoomIds {
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
-#[allow(missing_docs)]
 pub struct Counts {
     pub base: [u32; 2],
     pub mini_boss_tier: f64,
@@ -1409,7 +1388,6 @@ pub struct Counts {
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
-#[allow(missing_docs)]
 pub struct Objectives {
     pub prefer_unused: f64,
     pub npckills: NpcKills,
@@ -1423,7 +1401,6 @@ pub struct Objectives {
 /// `objectives.loot`: the loot objective's draw weight and goals.
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
-#[allow(missing_docs)]
 pub struct Loot {
     pub weight: f64,
     pub goals: Vec<LootGoal>,
@@ -1432,7 +1409,6 @@ pub struct Loot {
 /// A goal of the loot objective.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
-#[allow(missing_docs)]
 pub struct LootGoal {
     pub key: String,
     pub name: String,
@@ -1442,7 +1418,6 @@ pub struct LootGoal {
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
-#[allow(missing_docs)]
 pub struct NpcKills {
     pub f0: i64,
     pub f4: i64,
@@ -1452,7 +1427,6 @@ pub struct NpcKills {
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
-#[allow(missing_docs)]
 pub struct Checkpoints {
     pub rooms: i64,
     pub high_from: u32,
@@ -1461,7 +1435,6 @@ pub struct Checkpoints {
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
-#[allow(missing_docs)]
 pub struct Monoliths {
     pub count: i64,
     pub rooms: Vec<usize>,
@@ -1469,7 +1442,6 @@ pub struct Monoliths {
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
-#[allow(missing_docs)]
 pub struct Crowd {
     pub fraction: f32,
     pub radius: f32,
@@ -1477,7 +1449,6 @@ pub struct Crowd {
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
-#[allow(missing_docs)]
 pub struct PathMods {
     pub chance: Vec<(u32, f64)>,
     pub rows: Vec<PathMod>,
@@ -1485,7 +1456,6 @@ pub struct PathMods {
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
-#[allow(missing_docs)]
 pub struct PathMod {
     pub id: String,
     #[serde(default)]
@@ -1500,7 +1470,6 @@ pub struct PathMod {
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
-#[allow(missing_docs)]
 pub struct LairMods {
     pub from_depth: u32,
     pub rows: Vec<LairMod>,
@@ -1508,7 +1477,6 @@ pub struct LairMods {
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
-#[allow(missing_docs)]
 pub struct LairMod {
     pub id: String,
     pub deco: String,
@@ -1519,7 +1487,6 @@ pub struct LairMod {
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
-#[allow(missing_docs)]
 pub struct Mutators {
     pub chance: f64,
     pub rows: Vec<Mutator>,
@@ -1527,7 +1494,6 @@ pub struct Mutators {
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
-#[allow(missing_docs)]
 pub struct Mutator {
     pub id: String,
     pub weight: f64,
@@ -1554,7 +1520,6 @@ impl Mutator {
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
-#[allow(missing_docs)]
 pub struct Vault {
     pub every: u32,
     pub deco: String,
@@ -1564,7 +1529,6 @@ pub struct Vault {
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
-#[allow(missing_docs)]
 pub struct BiomeRules {
     pub exclude_last: usize,
     pub family_weight: f64,
@@ -1577,7 +1541,6 @@ pub type PoolRow = (String, String, String);
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
-#[allow(missing_docs)]
 pub struct BiomeRow {
     pub key: String,
     pub decor: String,
@@ -1608,7 +1571,6 @@ pub type BossRow = (String, String, String);
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
-#[allow(missing_docs)]
 pub struct Bosses {
     pub vault_themed: f64,
     pub generic: f64,
@@ -1619,7 +1581,6 @@ pub struct Bosses {
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
-#[allow(missing_docs)]
 pub struct BossMods {
     pub normal: u32,
     pub vault: u32,
@@ -1627,7 +1588,6 @@ pub struct BossMods {
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
-#[allow(missing_docs)]
 pub struct BossNumbers {
     pub anchors: Vec<BossAnchor>,
     pub row_from: u32,
@@ -1638,7 +1598,6 @@ pub struct BossNumbers {
 
 #[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
-#[allow(missing_docs)]
 pub struct BossAnchor {
     pub level: u32,
     pub health: f64,
@@ -1649,7 +1608,6 @@ pub struct BossAnchor {
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
-#[allow(missing_docs)]
 pub struct TagFactor {
     pub tag: String,
     pub health: f64,
@@ -1657,7 +1615,6 @@ pub struct TagFactor {
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
-#[allow(missing_docs)]
 pub struct KindDefaults {
     pub ability: String,
     pub melee_state: String,
@@ -1667,7 +1624,6 @@ pub struct KindDefaults {
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
-#[allow(missing_docs)]
 pub struct SpawnEffect {
     pub effect: String,
     pub prefabs: Vec<String>,
@@ -1675,7 +1631,6 @@ pub struct SpawnEffect {
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
-#[allow(missing_docs)]
 pub struct ForcedRules {
     pub decor_location: i64,
     pub lair_location: i64,
@@ -1727,13 +1682,13 @@ mod tests {
             .collect()
     }
 
-    /// A seeded private run from 23: the vault every third tier, the objective rotation, the mods
-    /// per zone, 4 types × 3 rooms; its tier starts append f0 (`reset@13n`), replace f17 (f1 12)
-    /// and f9, tell f2, f5, f6, f7 and f20 beside the record's music and lair cell, and move the
-    /// players' depth; a plan is the same however it is reached; a path creature is born through
-    /// `births::spawn`.
+    /// A seeded private run from 23: the vault every third tier, the objective rotation, the
+    /// mods per zone, 4 types * 3 rooms. Its tier starts append f0 (`reset@13n`) and replace f17
+    /// (f1 12) and f9. They tell f2, f5, f6, f7 and f20 beside the record's music and lair cell,
+    /// and move the players' depth. A plan is the same however it is reached. A path creature is
+    /// born through `births::spawn`.
     #[test]
-    fn a_seeded_run_plans_its_tiers_and_writes_them_to_its_service() {
+    fn seeded_run_plans_tiers() {
         let data = &DelveData::builtin().plan;
         let run = Run {
             seed: 7,

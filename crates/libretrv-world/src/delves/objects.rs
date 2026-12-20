@@ -1,15 +1,5 @@
-//! The castle plugins' game objects (D1c's `Dressing::objects`; rooms.yaml `objects`, which holds
-//! each value's source and what stands nowhere, and why). At its tier's start each object the file
-//! names stands as a delve device in its cell, at its floor's centre (the cell plus (0.5, 0, 0.5),
-//! as the official server placed a crafting station, OBSERVED S1), faced as its anchor turns it
-//! (`anchor_object_turns`, OBSERVED on the goldens' blueprint objects). The column view sends it
-//! as its column comes into a player's view, as it does the path rooms' checkpoints (ours: no
-//! capture holds a Castle Catastra tier).
-//!
-//! - A station ([`DeviceKind::PluginStation`]) is served by the host's crafting stations, by its
-//!   prefab (trvd's `hosted_device`, as D10's lair stations are).
-//! - A chest ([`DeviceKind::PluginChest`]) breaks at its prefab's MaxHealth in hits, as a dungeon
-//!   chest, and pays as one of its prefab (`Registry::drop_broken_chests`).
+//! Places the castle plugins' game objects (`Dressing::objects`; rooms.yaml `objects`, which holds
+//! each value's source and what stands nowhere, and why).
 
 use std::sync::Arc;
 
@@ -29,8 +19,8 @@ use crate::instance::Instance;
 pub struct PluginState {}
 
 /// The parts the column view's sends of the device `entity` carry: a plugin chest's hits left in
-/// 0x02 f22, without which the client takes a chest for dead (FACT, as a dungeon chest's spawn
-/// carries them, trvd's `prop_spawn`). Ours: no tags, as it is no tier's objective.
+/// 0x02 f22. Without them the client takes a chest for dead (as a dungeon chest's spawn carries
+/// them, trvd's `prop_spawn`). trvd sends no tags, as it is no tier's objective.
 pub fn view_parts(instance: &Instance, entity: EntityId) -> Vec<Part> {
     let device = instance.sim.ents.device.get(&entity);
     if device.is_none_or(|device| device.kind != DeviceKind::PluginChest) {
@@ -42,7 +32,7 @@ pub fn view_parts(instance: &Instance, entity: EntityId) -> Vec<Part> {
         .collect()
 }
 
-/// Tier `n`'s plugin objects stand (module docs), from the ground's dressing: nothing without
+/// Tier `n`'s plugin objects stand, from the ground's dressing: nothing without
 /// the ground (a hand-built tier), nor once they stand.
 pub(crate) fn stand(instance: &mut Instance, n: u32) {
     let ground = (instance.column_terrain())
@@ -52,7 +42,7 @@ pub(crate) fn stand(instance: &mut Instance, n: u32) {
     stand_objects(instance, n, &objects.unwrap_or_default());
 }
 
-/// `objects` stand in tier `n` (module docs), those rooms.yaml names, telling nobody: the column
+/// `objects` stand in tier `n`, those rooms.yaml names, telling nobody: the column
 /// view sends them. Nothing once the tier's stand.
 pub(crate) fn stand_objects(instance: &mut Instance, n: u32, objects: &[GroundObject]) {
     let plugin = |kind| matches!(kind, DeviceKind::PluginStation | DeviceKind::PluginChest);
@@ -104,15 +94,9 @@ mod tests {
     const STATION: &str = "placeable/crafting/delve/catastrophe_workbench_mini_interactive";
     const CHEST: &str = "gameplay/chest_delve_castle_catastra_small";
 
-    /// A castle tier's plugin objects (module docs):
-    /// - the workbench and the small chest stand at their cells' floor centres, faced as their
-    ///   anchors turn them (0 faces 180°, 1 faces 270°), the station the host's, the chest with its
-    ///   prefab's 3 hits; the keyed chest and the merchant stand nowhere; a second start adds none;
-    /// - shown by the view, broken, the chest pays as a dungeon chest of its prefab: its tags' rolls
-    ///   (lairchest's three warpseeds at zone 1) to each player within its f19, the breaker first,
-    ///   none past it; it goes `break_removal` later, told to those shown it alone.
+    /// A castle tier's plugin objects.
     #[test]
-    fn a_castle_tiers_plugin_objects_stand_and_its_chest_pays_as_a_dungeon_chest() {
+    fn castle_chest_pays_like_dungeon() {
         let warpseed = "item/crafting/warpseed";
         let chest = Prefab {
             path: CHEST.to_owned(),
@@ -168,7 +152,7 @@ mod tests {
         assert_eq!(sent, health, "its sends carry its hits");
 
         // Alice breaks it with bob 44 blocks off, in reach and view, and carol 96 off, in neither
-        // (six columns: d² 36 over view.yaml's 29).
+        // (six columns: d^2 36 over view.yaml's 29).
         let offset = |dz: f32| [at[0], at[1], at[2] + dz];
         put(&mut registry, world, ALICE, offset(1.0));
         put(&mut registry, world, BOB, offset(44.0));
@@ -194,7 +178,7 @@ mod tests {
         let three = |owner| ((owner, warpseed.to_owned()), 3);
         assert_eq!(paid, [three(alice), three(bob)].into_iter().collect());
 
-        // It goes tuning.yaml's break_removal later, as the delve's devices go: told to those
+        // It goes tuning.yaml's break_removal later, as the delve's devices go: sent to those
         // shown it.
         let removal = registry.content().data.tuning().dungeons.break_removal;
         let later = registry.tick(now + removal);

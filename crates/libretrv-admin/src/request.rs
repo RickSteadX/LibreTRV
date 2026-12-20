@@ -17,7 +17,7 @@ use crate::wire::AdminError;
 /// Largest `n` accepted by `audit.tail`.
 pub const AUDIT_TAIL_MAX: u32 = 10_000;
 
-/// Most matches `item.search` returns; ours.
+/// Most matches `item.search` returns.
 pub const ITEM_SEARCH_MAX: u32 = 500;
 
 /// Largest distance from 0, in blocks, of a point in `puppet.act` (`goto`, `teleport`).
@@ -35,27 +35,25 @@ pub const PUPPET_SPAWN_MAX: u32 = 5;
 /// Most mobs one `mob.spawn` brings, as `!spawn` (one per spawn offset beside the player).
 pub const MOB_SPAWN_MAX: u32 = 5;
 
-/// Largest radius of `puppet.act` `wander`, in blocks; ours.
+/// Largest radius of `puppet.act` `wander`, in blocks.
 pub const PUPPET_WANDER_MAX: f32 = 32.0;
 
-/// Most items one `inventory.grant` gives; ours.
+/// Most items one `inventory.grant` gives.
 pub const GRANT_MAX: u32 = 1_000_000;
 
-/// The highest rarity `gear.grant` takes: 31, Mystic5, the last of the exe's `KItemRarity`
-/// (FACT, docs/research/gear-items.md section 2.2).
+/// The highest rarity `gear.grant` takes: 31, Mystic5, the last of the exe's `KItemRarity`.
 pub const RARITY_MAX: u32 = 31;
 
-/// The highest level `gear.grant` takes: 5, the last a piece's upgrades reach (FACT,
-/// docs/research/gear-items.md section 2.1).
+/// The highest level `gear.grant` takes: 5, the last a piece's upgrades reach.
 pub const GEAR_LEVEL_MAX: u32 = 5;
 
-/// The highest tier `gem.grant` takes: 999, the empowered slots' top (FACT, the install's
-/// `gem_gemuserinfo`, docs/research/gear-items.md section 5.1). trvd takes only the tiers the
+/// The highest tier `gem.grant` takes: 999, the empowered slots' top (the install's
+/// `gem_gemuserinfo`). trvd takes only the tiers the
 /// game has, 27 in 103-457.
 pub const GEM_TIER_MAX: u32 = 999;
 
-/// The highest level `gem.grant` takes; ours. trvd takes only up to the tier's highest, 3 to 35
-/// in 103-457 (FACT, the install's `gem_upgradedata`).
+/// The highest level `gem.grant` takes. trvd takes only up to the tier's highest, 3 to 35
+/// in 103-457 (the install's `gem_upgradedata`).
 pub const GEM_LEVEL_MAX: u32 = 100;
 
 /// Most stats one `gear.grant` or `gem.grant` gives: a piece's primary, light and three
@@ -63,43 +61,43 @@ pub const GEM_LEVEL_MAX: u32 = 100;
 pub const GIVEN_STATS_MAX: usize = 5;
 
 /// Most experience one `xp.grant` gives: more than takes a class from level 1 to the top
-/// (12,119,650 in 103-457, libretrv-world's progress table); ours.
+/// (12,119,650 in 103-457, libretrv-world's progress table).
 pub const XP_GRANT_MAX: u32 = 100_000_000;
 
-/// The highest class level `level.set` takes: 30, the game's (FACT, the client's experience
+/// The highest class level `level.set` takes: 30, the game's (the client's experience
 /// table, libretrv-world's `progress::MAX_LEVEL`).
 pub const CLASS_LEVEL_MAX: u32 = 30;
 
-/// Most mastery experience one `mastery.grant` gives; ours.
+/// Most mastery experience one `mastery.grant` gives.
 pub const MASTERY_GRANT_MAX: u32 = 100_000_000;
 
 /// The highest mastery level `mastery.set` takes: 1,000, the last of the 103-457 install's TRV
-/// mastery track (FACT, `prefabs/meta/meta.binfab`); trvd takes only up to its track's.
+/// mastery track (`prefabs/meta/meta.binfab`); trvd takes only up to its track's.
 pub const MASTERY_LEVEL_MAX: u32 = 1_000;
 
 /// Most of a currency one `wallet.grant` gives or takes: a balance's top, the client's int that
-/// holds it (FACT, the 0xA6 fields; libretrv-store's `BALANCE_MAX`).
+/// holds it (the 0xA6 fields; libretrv-store's `BALANCE_MAX`).
 pub const WALLET_GRANT_MAX: i64 = 2_147_483_647;
 
 /// Most hours `garden.age` moves a garden back: a year.
 pub const GARDEN_AGE_MAX: u32 = 8_760;
 
 /// The stars and fills `daily.set` takes at most: the bar's goal, 0x148 f2's default, and the
-/// day's five fills (FACT, the client and `prefabs/quest/questhistory`).
+/// day's five fills (the client and `prefabs/quest/questhistory`).
 pub const DAILY_STARS_MAX: u32 = 50;
 /// See [`DAILY_STARS_MAX`].
 pub const DAILY_FILLS_MAX: u32 = 5;
-/// The New Player day `daily.set` takes at most: the schedule's seven (FACT,
-/// `prefabs/dailylogin/newplayer`).
+/// The New Player day `daily.set` takes at most: the schedule's seven
+/// (`prefabs/dailylogin/newplayer`).
 pub const LOGIN_DAY_MAX: u32 = 7;
 
-/// The charge `tome.set` takes at most: the largest tome's fill (FACT, the Nekonomicon's 0x284).
+/// The charge `tome.set` takes at most: the largest tome's fill (the Nekonomicon's 0x284).
 pub const TOME_CHARGE_MAX: u32 = 100_000;
 
-/// The minutes `rested.set` takes at most (ours); trvd holds a pool to its full size.
+/// The minutes `rested.set` takes at most; trvd holds a pool to its full size.
 pub const RESTED_MINUTES_MAX: u32 = 1_440;
 
-/// The minutes a `challenge.start` run lasts at most: two hours (ours); trvd refuses more.
+/// The minutes a `challenge.start` run lasts at most: two hours; trvd refuses more.
 pub const CHALLENGE_MINUTES_MAX: u32 = 120;
 
 /// The most kills a `pvp.open` match is played to.
@@ -282,10 +280,6 @@ const PARAMLESS: [&str; 20] = [
 ];
 
 /// One admin request.
-///
-/// Serialized adjacently tagged, e.g. `{"method": "account.deny", "params": {"account": 3}}`;
-/// methods without parameters omit `params`. Each variant names the result type the backend
-/// returns (see [`crate::results`]). Not `Eq`: `puppet.act` carries coordinates.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "method", content = "params")]
 pub enum Request {
@@ -293,21 +287,21 @@ pub enum Request {
     /// [`ServerStatus`](crate::results::ServerStatus).
     #[serde(rename = "status")]
     Status,
-    /// `server.metrics`: what trvd measured of its own work, read without queueing any work;
+    /// `server.metrics`: read trvd's measurements of its own work, without queueing any work;
     /// returns [`Metrics`](crate::results::Metrics).
     #[serde(rename = "server.metrics")]
     ServerMetrics,
-    /// `server.net`: the bytes trvd's connections moved, per player and in all, their round
-    /// trips and the budget, read only; returns [`NetReport`](crate::results::NetReport).
+    /// `server.net`: read the bytes trvd's connections moved, per player and in total, the round
+    /// trips and the budget; read-only. Returns [`NetReport`](crate::results::NetReport).
     #[serde(rename = "server.net")]
     ServerNet,
-    /// `telemetry.report`: trvd's telemetry over a window (client calls it left unanswered,
-    /// potential issues, use counts), read only; returns
+    /// `telemetry.report`: read trvd's telemetry over a time window (client calls trvd left
+    /// unanswered, potential issues, use counts); read-only. Returns
     /// [`TelemetryReport`](crate::results::TelemetryReport).
     #[serde(rename = "telemetry.report")]
     TelemetryReport(TelemetryReportParams),
-    /// `telemetry.export`: the whole telemetry of a window as one JSON document to hand on,
-    /// times to the hour and runs numbered, read only; returns
+    /// `telemetry.export`: export all telemetry of a time window as one JSON document that can
+    /// be shared, with times rounded to the hour and runs numbered; read-only. Returns
     /// [`TelemetryExport`](crate::results::TelemetryExport).
     #[serde(rename = "telemetry.export")]
     TelemetryExport(TelemetryExportParams),
@@ -332,10 +326,9 @@ pub enum Request {
     #[serde(rename = "account.allow_pending")]
     AccountAllowPending(AllowPendingParams),
     /// `account.reset_profile`: wipe an account's profile (characters, inventory, collections
-    /// with its owned classes, profile metadata, held items) after snapshotting it, so that its
-    /// next login starts from the generic profile and the starter class (requires `confirm:
-    /// true`; refused while the account is online). Cornerstones are kept. Returns
-    /// [`ProfileResetReport`](crate::results::ProfileResetReport).
+    /// with its owned classes, profile metadata, held items) after snapshotting it. Its next
+    /// login then starts from the generic profile and the starter class. Requires `confirm:
+    /// true`, and is refused while the account is online.
     #[serde(rename = "account.reset_profile")]
     AccountResetProfile(AccountResetProfileParams),
     /// `import.status`: an account's import state; returns
@@ -356,9 +349,7 @@ pub enum Request {
     ImportApply(ImportApplyParams),
     /// `import.skip`: mark an account that was never imported as imported, with an empty
     /// profile, so that its next login is local without the first-entrance import (requires
-    /// `confirm: true`). For test accounts; a real import can follow with `import.arm` and
-    /// `import.apply`. Returns
-    /// [`ImportStatus`](crate::results::ImportStatus).
+    /// `confirm: true`).
     #[serde(rename = "import.skip")]
     ImportSkip(ImportSkipParams),
     /// `world.list`: every world; returns a list of
@@ -417,9 +408,7 @@ pub enum Request {
     WorldDungeonPlace(WorldDungeonPlaceParams),
     /// `world.place_object`: place an object in a loaded world at a block cell, as the server's:
     /// a placeable item's object or the object itself, through the guard a stamp passes, audited
-    /// (`world.place_objects`). For what the game's own placement rules refuse a player (a
-    /// community chest is not placed on public worlds, FACT the item's 0x64 field 4). Returns
-    /// [`ObjectPlaced`](crate::results::ObjectPlaced).
+    /// (`world.place_objects`).
     #[serde(rename = "world.place_object")]
     WorldPlaceObject(WorldPlaceObjectParams),
     /// `world.regen`: make an adventure world's ground anew from its recipe, with another seed
@@ -449,9 +438,9 @@ pub enum Request {
     #[serde(rename = "puppet.remove")]
     PuppetRemove(PuppetParams),
     /// `inventory.grant`: give an account's player `count` of the item `prefab`, into the
-    /// container its category names, onto a stack of it first, all of it or nothing; a player in
-    /// a world sees it at once, an account in no world finds it at its next login. Returns the
-    /// slots that changed as an [`InventoryReport`](crate::results::InventoryReport).
+    /// container its category names and onto a stack of it first. It gives all of it or nothing.
+    /// A player in a world sees it at once, and an account in no world finds it at its next
+    /// login.
     #[serde(rename = "inventory.grant")]
     InventoryGrant(InventoryGrantParams),
     /// `inventory.remove`: take `count` of the item in a slot of an account's player away for
@@ -464,10 +453,9 @@ pub enum Request {
     #[serde(rename = "inventory.list")]
     InventoryList(AccountParams),
     /// `gear.grant`: give an account's player one piece of the equipment `prefab`, or of a
-    /// random loot piece (of `item_type` when given), as `inventory.grant` gives; its rarity,
-    /// level, stats and style as given, the rest rolled by the game's rules, which trvd checks
-    /// what is given against. Returns an [`InventoryReport`](crate::results::InventoryReport)
-    /// with the piece made.
+    /// random loot piece (of `item_type` when given), as `inventory.grant` gives. Its rarity,
+    /// level, stats and style are as given, and the rest is rolled by the game's rules. trvd
+    /// checks what is given against those rules.
     #[serde(rename = "gear.grant")]
     GearGrant(GearGrantParams),
     /// `gear.restat`: every stored piece from Radiant up whose rolls lie below
@@ -476,201 +464,181 @@ pub enum Request {
     #[serde(rename = "gear.restat")]
     GearRestat(GearRestatParams),
     /// `gem.grant`: give an account's player one gem, the `prefab` or the one of `element`,
-    /// `size`, `ability` and `tier`, as `inventory.grant` gives; its level and stats as given,
-    /// the rest rolled by the game's rules, which trvd checks what is given against. Returns an
-    /// [`InventoryReport`](crate::results::InventoryReport) with the gem made.
+    /// `size`, `ability` and `tier`, as `inventory.grant` gives. Its level and stats are as
+    /// given, and the rest is rolled by the game's rules. trvd checks what is given against
+    /// those rules.
     #[serde(rename = "gem.grant")]
     GemGrant(GemGrantParams),
     /// `xp.grant`: give a class of an account's player `amount` experience, its active class
-    /// without `class`, levels gained as a kill's are: a player in a world sees it at once as it
-    /// sees a kill's experience and level up, an account in no world has it stored. Returns a
-    /// [`ClassProgressReport`](crate::results::ClassProgressReport).
+    /// without `class`. Levels are gained as a kill's are. A player in a world sees it at once,
+    /// as it sees a kill's experience and level up. An account in no world has it stored.
     #[serde(rename = "xp.grant")]
     XpGrant(XpGrantParams),
-    /// `level.set`: set a class of an account's player to `level` with no experience into it, its
-    /// active class without `class`, up or down; told and stored as `xp.grant`. Returns a
-    /// [`ClassProgressReport`](crate::results::ClassProgressReport).
+    /// `level.set`: set a class of an account's player (the active class when `class` is not
+    /// given) to `level`, up or down, with no experience towards the next level; the player is
+    /// notified and the change stored as for `xp.grant`.
     #[serde(rename = "level.set")]
     LevelSet(LevelSetParams),
     /// `subclass.set`: give a class of an account's player another class it owns as its subclass,
-    /// or none; checked only for both owned and the subclass not the class itself, nothing paid;
-    /// stored, audited, and seen at once by a player in a world. Returns a
-    /// [`SubclassReport`](crate::results::SubclassReport).
+    /// or none. The only checks are that both are owned and the subclass is not the class itself.
+    /// Nothing is paid. The change is stored, audited, and seen at once by a player in a world.
     #[serde(rename = "subclass.set")]
     SubclassSet(SubclassSetParams),
-    /// `progression.show`: an account's progression statuses (the star chart's among them), each
-    /// system's upgrades held, nodes unlocked and claims paid; a
+    /// `progression.show`: show an account's progression statuses (including the star chart's),
+    /// and for each system the upgrades held, nodes unlocked and claims paid; returns a
     /// [`ProgressionReport`](crate::results::ProgressionReport).
     #[serde(rename = "progression.show")]
     ProgressionShow(AccountParams),
-    /// `progression.set`: one node of a system trvd serves unlocked, upgraded or cleared (with
-    /// the upgrades held under it), the status made with its roots first; nothing taken, given
-    /// back or paid; stored, audited, and seen at once by a player in a world. Returns a
-    /// [`ProgressionReport`](crate::results::ProgressionReport).
+    /// `progression.set`: unlock, upgrade or clear one node of a system trvd serves (clearing
+    /// also removes the upgrades held under it), creating the status with its root nodes first.
     #[serde(rename = "progression.set")]
     ProgressionSet(ProgressionSetParams),
-    /// `mastery.grant`: give an account's player `amount` TRV mastery experience, levels gained
-    /// in turn by the game's mastery track, its power rank with them; told and stored as
-    /// `xp.grant`. Returns a [`MasteryReport`](crate::results::MasteryReport).
+    /// `mastery.grant`: give an account's player `amount` TRV mastery experience.
     #[serde(rename = "mastery.grant")]
     MasteryGrant(MasteryGrantParams),
-    /// `mastery.set`: set an account's player's TRV mastery to `level` with no experience into
-    /// it, up or down (0: no mastery); told and stored as `xp.grant`. Returns a
-    /// [`MasteryReport`](crate::results::MasteryReport).
+    /// `mastery.set`: set the TRV mastery of an account's player to `level`, up or down, with no
+    /// experience towards the next level (0 means no mastery); the player is notified and the
+    /// change stored as for `xp.grant`. Returns a [`MasteryReport`](crate::results::MasteryReport).
     #[serde(rename = "mastery.set")]
     MasterySet(MasterySetParams),
-    /// `account.privilege`: an account's player as staff (privilege 400, which the client needs
-    /// to open a community chest) or a player again (100); stored, audited, and told at once to a
-    /// player in a world. Returns a [`PrivilegeReport`](crate::results::PrivilegeReport).
+    /// `account.privilege`: make an account's player staff (privilege 400, which the client needs
+    /// to open a community chest) or a regular player again (100).
     #[serde(rename = "account.privilege")]
     AccountPrivilege(AccountPrivilegeParams),
-    /// `account.collections`: an account's all-collections test switch, `all` owning every
-    /// collectable but the recipes and the badges play earns, `earned` what it owns of its own
-    /// (the default); stored, audited, and seen at once by a player in a world, its rows kept
-    /// either way. Returns a [`CollectionsModeReport`](crate::results::CollectionsModeReport).
+    /// `account.collections`: set an account's all-collections test switch.
     #[serde(rename = "account.collections")]
     AccountCollections(AccountCollectionsParams),
     /// `wallet.grant`: give an account `amount` credits or cubits, or take them back with an
     /// amount below 0, never past 0; kept in its wallet's ledger, audited, and shown at once to a
-    /// player in a world. Returns a [`WalletReport`](crate::results::WalletReport), which names no
-    /// balance.
+    /// player in a world.
     #[serde(rename = "wallet.grant")]
     WalletGrant(WalletGrantParams),
-    /// `store.grant`: give an account a store product, one no tab lists included, or a named list,
-    /// as a purchase gives it (the classes it lacks without switching, the items, the credits), all
-    /// or nothing, audited, and shown at once to a player in a world. Returns a
-    /// [`StoreGrantReport`](crate::results::StoreGrantReport).
+    /// `store.grant`: give an account a store product (including one no tab lists) or a named
+    /// list, the way a purchase delivers it: the classes it lacks (without switching to them),
+    /// the items and the credits.
     #[serde(rename = "store.grant")]
     StoreGrant(StoreGrantParams),
-    /// `claims.list`: an account's claims, each its template's key, state, whether seen and
-    /// listed, and its times, nothing of what it holds; returns
+    /// `claims.list`: list an account's claims, each with its template key, state, whether it
+    /// was seen and listed, and its times, but not its contents; returns
     /// [`ClaimsReport`](crate::results::ClaimsReport).
     #[serde(rename = "claims.list")]
     ClaimsList(AccountParams),
-    /// `claims.grant`: a claim that waits in an account's Claims window, of a template's key or
-    /// of an item, told at once to a player in a world; returns
+    /// `claims.grant`: add a claim to an account's Claims window, from a template key or an item,
+    /// and notify a player in a world at once; returns
     /// [`ClaimGranted`](crate::results::ClaimGranted).
     #[serde(rename = "claims.grant")]
     ClaimsGrant(ClaimsGrantParams),
-    /// `metrics.show`: an account's counters that are not 0, by name;
+    /// `metrics.show`: show an account's non-zero counters by name; returns
     /// [`MetricsReport`](crate::results::MetricsReport).
     #[serde(rename = "metrics.show")]
     MetricsShow(AccountParams),
-    /// `metrics.set`: one of an account's counters set, shown at once to a player in a world;
-    /// [`MetricsReport`](crate::results::MetricsReport).
+    /// `metrics.set`: set one of an account's counters, shown at once to a player in a world;
+    /// returns [`MetricsReport`](crate::results::MetricsReport).
     #[serde(rename = "metrics.set")]
     MetricsSet(MetricsSetParams),
-    /// `badges.list`: an account's badge groups, the tiers paid and the next goal;
-    /// [`BadgesReport`](crate::results::BadgesReport).
+    /// `badges.list`: list an account's badge groups, with the tiers paid and the next goal;
+    /// returns [`BadgesReport`](crate::results::BadgesReport).
     #[serde(rename = "badges.list")]
     BadgesList(AccountParams),
-    /// `badges.grant`: one badge tier paid and marked as play would pay it, refused when it is not
-    /// its group's next; [`BadgesReport`](crate::results::BadgesReport).
+    /// `badges.grant`: pay out and mark one badge tier as play would. Refused when the tier is
+    /// not the next one in its group. Returns [`BadgesReport`](crate::results::BadgesReport).
     #[serde(rename = "badges.grant")]
     BadgesGrant(BadgesGrantParams),
-    /// `titles.list`: the titles an account owns, where each is worn, and its name colours;
-    /// [`TitlesReport`](crate::results::TitlesReport).
+    /// `titles.list`: list the titles an account owns, where each is worn, and the account's
+    /// name colours; returns [`TitlesReport`](crate::results::TitlesReport).
     #[serde(rename = "titles.list")]
     TitlesList(AccountParams),
-    /// `titles.grant`: a title of the world's `TitleService` (or `all`) given or taken, a name
-    /// colour given for some days or taken, shown at once to a player in a world;
-    /// [`TitlesReport`](crate::results::TitlesReport).
+    /// `titles.grant`: give or take a title from the world's `TitleService` (or `all` of them),
+    /// or give a name colour for some days or take it away. Shown at once to a player in a
+    /// world. Returns [`TitlesReport`](crate::results::TitlesReport).
     #[serde(rename = "titles.grant")]
     TitlesGrant(TitlesGrantParams),
-    /// `adventures.show`: an account's adventures, held and done, and today's counts;
-    /// [`AdventuresReport`](crate::results::AdventuresReport).
+    /// `adventures.show`: show an account's adventures, held and completed, and today's counts;
+    /// returns [`AdventuresReport`](crate::results::AdventuresReport).
     #[serde(rename = "adventures.show")]
     AdventuresShow(AccountParams),
-    /// `adventures.grant`: an adventure given to a player in a world as its giver would, past the
-    /// giver's offer but under the client's limits; [`AdventuresReport`](crate::results::AdventuresReport).
+    /// `adventures.grant`: give an adventure to a player in a world as its giver would, bypassing
+    /// the giver's offer but within the client's limits; returns
+    /// [`AdventuresReport`](crate::results::AdventuresReport).
     #[serde(rename = "adventures.grant")]
     AdventuresGrant(AdventureParams),
-    /// `adventures.complete`: a held adventure of a player in a world completed and paid as play
-    /// would; [`AdventuresReport`](crate::results::AdventuresReport).
+    /// `adventures.complete`: complete and pay out an adventure held by a player in a world, as
+    /// play would; returns [`AdventuresReport`](crate::results::AdventuresReport).
     #[serde(rename = "adventures.complete")]
     AdventuresComplete(AdventureParams),
-    /// `goldenthread.show`: an account's golden thread, the step it holds and those done;
-    /// [`GoldenThreadReport`](crate::results::GoldenThreadReport).
+    /// `goldenthread.show`: show an account's golden thread, with the current step and the
+    /// completed ones; returns [`GoldenThreadReport`](crate::results::GoldenThreadReport).
     #[serde(rename = "goldenthread.show")]
     GoldenThreadShow(AccountParams),
-    /// `goldenthread.set`: an account's golden thread done up to a step and the next held, or done
-    /// whole at its last; [`GoldenThreadReport`](crate::results::GoldenThreadReport).
+    /// `goldenthread.set`: complete an account's golden thread up to a step and make the next
+    /// step current, or complete all of it when the step is the last; returns
+    /// [`GoldenThreadReport`](crate::results::GoldenThreadReport).
     #[serde(rename = "goldenthread.set")]
     GoldenThreadSet(GoldenThreadParams),
-    /// `goldenthread.reset`: an account's golden thread given back from its start step, as a new
-    /// account begins it; [`GoldenThreadReport`](crate::results::GoldenThreadReport).
+    /// `goldenthread.reset`: restart an account's golden thread from its first step, as a new
+    /// account begins it; returns [`GoldenThreadReport`](crate::results::GoldenThreadReport).
     #[serde(rename = "goldenthread.reset")]
     GoldenThreadReset(AccountParams),
-    /// `boards.show`: a leaderboard's rows in its current period, or the one before;
-    /// [`BoardReport`](crate::results::BoardReport).
+    /// `boards.show`: show a leaderboard's rows for the current period or the previous one;
+    /// returns [`BoardReport`](crate::results::BoardReport).
     #[serde(rename = "boards.show")]
     BoardsShow(BoardsShowParams),
-    /// `boards.clear`: a leaderboard's scores of its current period removed, every account's or
-    /// one's; [`BoardReport`](crate::results::BoardReport) of what is left.
+    /// `boards.clear`: remove a leaderboard's scores for the current period, for every account
+    /// or for one; returns a [`BoardReport`](crate::results::BoardReport) of what is left.
     #[serde(rename = "boards.clear")]
     BoardsClear(BoardsClearParams),
-    /// `daily.set`: an account's Star Bar on today, its stars or fills set or its day started
-    /// anew, shown at once to a player in a world; with nothing to set, only shown; returns
-    /// [`DailyReport`](crate::results::DailyReport).
+    /// `daily.set`: change an account's Star Bar for today by setting its stars or fills or
+    /// restarting the day, shown at once to a player in a world. With nothing to set it only
+    /// shows the bar. Returns [`DailyReport`](crate::results::DailyReport).
     #[serde(rename = "daily.set")]
     DailySet(DailySetParams),
-    /// `tome.set`: an account's tome bars in this week, their charges set or the tomes asleep
-    /// woken, shown at once to a player in a world; with nothing to set, only shown; returns
-    /// [`TomeReport`](crate::results::TomeReport).
+    /// `tome.set`: change an account's tome bars for this week by setting their charges or
+    /// waking sleeping tomes, shown at once to a player in a world. With nothing to set it only
+    /// shows the bars. Returns [`TomeReport`](crate::results::TomeReport).
     #[serde(rename = "tome.set")]
     TomeSet(TomeSetParams),
-    /// `rested.set`: an account's rested pool, its minutes set, shown at once to a player in a
-    /// world; with nothing to set, only shown; returns
+    /// `rested.set`: set the minutes in an account's rested pool, shown at once to a player in a
+    /// world. With nothing to set it only shows the pool. Returns
     /// [`RestedReport`](crate::results::RestedReport).
     #[serde(rename = "rested.set")]
     RestedSet(RestedSetParams),
-    /// `challenge.show`: the hourly challenge's runs now, the next scheduled start and the
-    /// rotation; returns [`ChallengeReport`](crate::results::ChallengeReport).
+    /// `challenge.show`: show the hourly challenge runs in progress, the next scheduled start
+    /// and the rotation; returns [`ChallengeReport`](crate::results::ChallengeReport).
     #[serde(rename = "challenge.show")]
     ChallengeShow,
-    /// `challenge.start`: a challenge of the rotation run now in every hub and adventure world,
-    /// those made later too, for its minutes; refused for a key not in the rotation and for
-    /// minutes outside 1 to [`CHALLENGE_MINUTES_MAX`]. Returns
-    /// [`ChallengeReport`](crate::results::ChallengeReport).
+    /// `challenge.start`: start a challenge from the rotation now, for its minutes, in every hub
+    /// and adventure world, including worlds created later.
     #[serde(rename = "challenge.start")]
     ChallengeStart(ChallengeStartParams),
-    /// `challenge.stop`: the run on now ended in every world, a scheduled one kept off until its
-    /// own end; returns [`ChallengeReport`](crate::results::ChallengeReport).
+    /// `challenge.stop`: end the current run in every world. A scheduled run stays off until its
+    /// scheduled end. Returns [`ChallengeReport`](crate::results::ChallengeReport).
     #[serde(rename = "challenge.stop")]
     ChallengeStop,
-    /// `pvp.open`: a PvP match of a mode (data/minigames.yaml's `pvp.modes`) in a world of its own
-    /// on a PvP map of the dungeon archive, its lobby taking players through the hub's portal of
-    /// the mode until it starts; refused without the archive, for a mode or map it lacks, and for
-    /// kills or minutes outside 1 to [`PVP_KILLS_MAX`] and [`PVP_MINUTES_MAX`]. Returns
-    /// [`PvpReport`](crate::results::PvpReport).
+    /// `pvp.open`: open a PvP match of a mode (`pvp.modes` in data/minigames.yaml) in a dedicated
+    /// world on a PvP map from the dungeon archive.
     #[serde(rename = "pvp.open")]
     PvpOpen(PvpOpenParams),
-    /// `pvp.show`: the PvP matches now; returns a list of
+    /// `pvp.show`: list the current PvP matches; returns a list of
     /// [`PvpReport`](crate::results::PvpReport).
     #[serde(rename = "pvp.show")]
     PvpShow,
-    /// `collection.grant`: give an account collectables, stored as its own: one by its key, or
-    /// every one of a kind; a player in a world sees its collections, bar and power rank change
-    /// at once, an account in no world finds it at its next login. Of kind recipe it unlocks
-    /// recipes, and `collection.remove` locks them again, a recipe every player knows refused,
-    /// as is removing a collectable the game gives every player. Returns a
-    /// [`CollectionReport`](crate::results::CollectionReport).
+    /// `collection.grant`: give an account collectables as earned ones, either one by key or
+    /// every collectable of a kind.
     #[serde(rename = "collection.grant")]
     CollectionGrant(CollectionParams),
-    /// `collection.remove`: take collectables away from an account, as `collection.grant`
-    /// names them; one that stands on its bar leaves its bar slot empty. Returns a
-    /// [`CollectionReport`](crate::results::CollectionReport).
+    /// `collection.remove`: take collectables away from an account, named as for
+    /// `collection.grant`. Removing one that is on the account's bar leaves that bar slot empty.
+    /// Returns a [`CollectionReport`](crate::results::CollectionReport).
     #[serde(rename = "collection.remove")]
     CollectionRemove(CollectionParams),
-    /// `collection.list`: an account's all-collections switch and, of each kind or of one, how
-    /// many it owns and those it owns of its own, the game's defaults marked. Returns a
-    /// [`CollectionListReport`](crate::results::CollectionListReport).
+    /// `collection.list`: show an account's all-collections switch and, for each kind or for one
+    /// kind, how many collectables it owns and which ones it has earned, with the game's
+    /// defaults marked.
     #[serde(rename = "collection.list")]
     CollectionList(CollectionListParams),
-    /// `item.search`: the items whose display name or prefab holds every word of `query`, case
-    /// aside, exact matches first, at most `limit`; returns
-    /// [`ItemMatches`](crate::results::ItemMatches). For the grants that take a partial name
-    /// (`trvctl item grant`, `gear grant`, `gem grant`, `puppet act equip`).
+    /// `item.search`: find the items whose display name or prefab contains every word of
+    /// `query`, ignoring case, with exact matches first and at most `limit` results; returns
+    /// [`ItemMatches`](crate::results::ItemMatches).
     #[serde(rename = "item.search")]
     ItemSearch(ItemSearchParams),
     /// `audit.tail`: the last `n` audit rows, oldest first; returns a list of
@@ -681,280 +649,279 @@ pub enum Request {
     /// [`MobList`](crate::results::MobList).
     #[serde(rename = "mob.list")]
     MobList,
-    /// `mob.spawn`: bring `count` mobs of `mob` into being beside an account's player in its
-    /// world, as its `!spawn <mob> <count>` would; returns
+    /// `mob.spawn`: spawn `count` mobs of type `mob` next to an account's player in its world,
+    /// as `!spawn <mob> <count>` would; returns
     /// [`MobSpawnReport`](crate::results::MobSpawnReport).
     #[serde(rename = "mob.spawn")]
     MobSpawn(MobSpawnParams),
-    /// `mob.titan`: bring the Titan of a Shadow Tower floor into being beside an account's player
-    /// in its world, as its `!titan <floor> <difficulty>` would; returns
+    /// `mob.titan`: spawn the Titan of a Shadow Tower floor next to an account's player in its
+    /// world, as `!titan <floor> <difficulty>` would; returns
     /// [`MobSpawnReport`](crate::results::MobSpawnReport).
     #[serde(rename = "mob.titan")]
     MobTitan(MobTitanParams),
-    /// `mob.despawn`: take every spawned mob of an account's player's world away, as its
+    /// `mob.despawn`: remove every spawned mob from the world an account's player is in, as
     /// `!despawn` would; returns [`MobDespawnReport`](crate::results::MobDespawnReport).
     #[serde(rename = "mob.despawn")]
     MobDespawn(AccountParams),
-    /// `mob.kill`: kill the live mobs near an account's player, or a dungeon's bosses alone, each
-    /// as a hit of the player's would, its kill the player's; returns
+    /// `mob.kill`: kill the live mobs near an account's player, or only a dungeon's bosses, each
+    /// as if by a hit from the player, so the kills count as the player's; returns
     /// [`MobKillReport`](crate::results::MobKillReport).
     #[serde(rename = "mob.kill")]
     MobKill(MobKillParams),
-    /// `tower.run`: take an account's player into a Shadow Tower run of one room of a kit, then
-    /// its floor's Pinnacle, drawn by a seed, as the dungeon sweep's; returns
-    /// [`TowerRunReport`](crate::results::TowerRunReport), each room's plan and checks.
+    /// `tower.run`: take an account's player into a Shadow Tower run with one room of a kit and
+    /// then the floor's Pinnacle, drawn from a seed as the dungeon sweep does; returns
+    /// [`TowerRunReport`](crate::results::TowerRunReport) with each room's plan and checks.
     #[serde(rename = "tower.run")]
     TowerRun(TowerRunParams),
-    /// `player.where`: the world and the point an account's player stands at, as its `!where`
-    /// tells it; returns [`PlayerWhereabouts`](crate::results::PlayerWhereabouts).
+    /// `player.where`: report the world and position of an account's player, as `!where` shows
+    /// them; returns [`PlayerWhereabouts`](crate::results::PlayerWhereabouts).
     #[serde(rename = "player.where")]
     PlayerWhere(AccountParams),
     /// `cornerstone.import`: trvd reads the text of a `trv-cornerstone/1` file (`trvcap
-    /// cornerstone`) and saves it as a new revision of an account's cornerstone slot, which the
-    /// slot's next claim raises; refused while that slot's cornerstone stands in a world. Returns
-    /// a [`CornerstoneImported`](crate::results::CornerstoneImported).
+    /// cornerstone`) and saves it as a new revision of an account's cornerstone slot, which is
+    /// built the next time the slot is claimed.
     #[serde(rename = "cornerstone.import")]
     CornerstoneImport(CornerstoneImportParams),
-    /// `garden.list`: how many plants of each kind and state an account's garden holds, its
-    /// standing cornerstone's or else its selected slot's; returns
+    /// `garden.list`: count the plants of each kind and state in an account's garden, taken from
+    /// the placed cornerstone or else from the selected slot; returns
     /// [`GardenReport`](crate::results::GardenReport).
     #[serde(rename = "garden.list")]
     GardenList(AccountParams),
-    /// `garden.age`: every time of an account's standing garden moved back, so that it grows at
-    /// once; returns [`GardenAged`](crate::results::GardenAged).
+    /// `garden.age`: move every timestamp of an account's placed garden back, so that it grows
+    /// at once; returns [`GardenAged`](crate::results::GardenAged).
     #[serde(rename = "garden.age")]
     GardenAge(GardenAgeParams),
-    /// `crafting.skill`: an account's skill in one profession set; returns
+    /// `crafting.skill`: set an account's skill in one profession; returns
     /// [`SkillSet`](crate::results::SkillSet).
     #[serde(rename = "crafting.skill")]
     CraftingSkill(CraftingSkillParams),
-    /// `trade.list`: each trading post in use in a served world, with its listed players and its
-    /// trades; returns a list of [`TradePostReport`](crate::results::TradePostReport).
+    /// `trade.list`: list each trading post in use in a served world, with its listed players and
+    /// its trades; returns a list of [`TradePostReport`](crate::results::TradePostReport).
     #[serde(rename = "trade.list")]
     TradeList,
-    /// `market.list`: the Marketplace's listings, of one seller or in one state or all, by
-    /// seller, then slot; returns a list of [`ListingReport`](crate::results::ListingReport).
+    /// `market.list`: list the Marketplace listings, for one seller, in one state, or all,
+    /// ordered by seller and then slot; returns a list of
+    /// [`ListingReport`](crate::results::ListingReport).
     #[serde(rename = "market.list")]
     MarketList(MarketListParams),
-    /// `market.cancel`: an open listing revoked, so that its seller claims its stack back with
-    /// the fee; refused for a sold or revoked one. Returns a
+    /// `market.cancel`: revoke an open listing, so that the seller can claim the stack and the
+    /// fee back. Refused for a listing that is sold or already revoked. Returns a
     /// [`ListingCancelled`](crate::results::ListingCancelled).
     #[serde(rename = "market.cancel")]
     MarketCancel(MarketCancelParams),
-    /// `server.reload`: trvd.yaml read again, its keys that may change live applied, the data
-    /// files of `world.data_dir` read again for the worlds made from now on, and a patched client
-    /// build let in; returns [`ReloadReport`](crate::operations::ReloadReport).
+    /// `server.reload`: read trvd.yaml again and apply the keys that may change live, read the
+    /// data files of `world.data_dir` again for worlds created from now on, and accept a patched
+    /// client build; returns [`ReloadReport`](crate::operations::ReloadReport).
     #[serde(rename = "server.reload")]
     ServerReload,
-    /// `account.snapshots`: the copies of an account's profile the store took before an import,
-    /// a reset or a restore; returns a list of [`SnapshotInfo`](crate::operations::SnapshotInfo).
+    /// `account.snapshots`: list the copies of an account's profile that the store took before
+    /// an import, a reset or a restore; returns a list of
+    /// [`SnapshotInfo`](crate::operations::SnapshotInfo).
     #[serde(rename = "account.snapshots")]
     AccountSnapshots(AccountParams),
-    /// `account.restore`: an account's profile put back as a snapshot holds it (requires
-    /// `confirm: true`; refused while the account is online); returns
+    /// `account.restore`: restore an account's profile from a snapshot (requires `confirm:
+    /// true`; refused while the account is online); returns
     /// [`RestoreResult`](crate::operations::RestoreResult).
     #[serde(rename = "account.restore")]
     AccountRestore(crate::operations::RestoreParams),
-    /// `account.export`: everything the store holds of an account, as JSON, but its login secrets.
+    /// `account.export`: export everything the store holds about an account as JSON, except its
+    /// login secrets.
     #[serde(rename = "account.export")]
     AccountExport(AccountParams),
-    /// `account.delete`: an account erased on request (requires `confirm: true`; refused while it
-    /// is online): its rows deleted, the ledgers and the clubs' records kept under its id, its
-    /// name gone and its logins refused; returns [`DeleteResult`](crate::operations::DeleteResult).
+    /// `account.delete`: erase an account on request (requires `confirm: true`; refused while it
+    /// is online).
     #[serde(rename = "account.delete")]
     AccountDelete(crate::operations::DeleteParams),
-    /// `economy.flow`: an account's newest item and currency moves; returns
+    /// `economy.flow`: list an account's most recent item and currency movements; returns
     /// [`EconomyFlow`](crate::operations::EconomyFlow).
     #[serde(rename = "economy.flow")]
     EconomyFlow(crate::operations::FlowParams),
-    /// `trade.history`: the newest finished trades, of one account or all; returns a list of
-    /// [`TradeHistoryRow`](crate::operations::TradeHistoryRow).
+    /// `trade.history`: list the most recent finished trades, for one account or all; returns a
+    /// list of [`TradeHistoryRow`](crate::operations::TradeHistoryRow).
     #[serde(rename = "trade.history")]
     TradeHistory(crate::operations::TradeHistoryParams),
-    /// `claims.grant_all`: an ad-hoc claim of several stacks given to every allowed account, which
+    /// `claims.grant_all`: give every allowed account an ad-hoc claim of several stacks, which
     /// expires after some days; returns [`GrantedAll`](crate::operations::GrantedAll).
     #[serde(rename = "claims.grant_all")]
     ClaimsGrantAll(crate::operations::GrantAllParams),
-    /// `club.list`: every live club; returns a list of
+    /// `club.list`: list every live club; returns a list of
     /// [`ClubSummary`](crate::results::ClubSummary).
     #[serde(rename = "club.list")]
     ClubList,
-    /// `club.show`: a club's members by account and rank and its ranks' permissions; returns a
-    /// [`ClubReport`](crate::results::ClubReport).
+    /// `club.show`: show a club's members by account and rank, and the permissions of each rank;
+    /// returns a [`ClubReport`](crate::results::ClubReport).
     #[serde(rename = "club.show")]
     ClubShow(ClubParams),
-    /// `club.disband`: a club disbanded as its Master would, its members told, its rows and world
-    /// kept in the store; returns the [`ClubSummary`](crate::results::ClubSummary) it had.
+    /// `club.disband`: disband a club as its Master would, notifying its members and keeping its
+    /// rows and world in the store; returns the club's last
+    /// [`ClubSummary`](crate::results::ClubSummary).
     #[serde(rename = "club.disband")]
     ClubDisband(ClubParams),
-    /// `club.detached`: every disbanded club the store keeps, with its world and what its
-    /// storage holds; returns a list of [`DetachedClub`](crate::results::DetachedClub).
+    /// `club.detached`: list every disbanded club the store keeps, with its world and the
+    /// contents of its storage; returns a list of [`DetachedClub`](crate::results::DetachedClub).
     #[serde(rename = "club.detached")]
     ClubDetached,
-    /// `club.restore`: a disbanded club live again under a Master, its world, chests and name as
-    /// they were; refused while a live club holds the name; returns the
-    /// [`ClubSummary`](crate::results::ClubSummary) it has now.
+    /// `club.restore`: bring a disbanded club back under a Master, with its world, chests and
+    /// name as they were. Refused while a live club has the name. Returns the club's new
+    /// [`ClubSummary`](crate::results::ClubSummary).
     #[serde(rename = "club.restore")]
     ClubRestore(ClubRestoreParams),
-    /// `club.purge`: a disbanded club and its world deleted for good, refused while its chests or
-    /// a chest in its world hold an item or its world is loaded; returns
+    /// `club.purge`: permanently delete a disbanded club and its world. Refused while the club's
+    /// chests or any chest in its world hold an item, or while its world is loaded. Returns
     /// [`PurgedClub`](crate::results::PurgedClub).
     #[serde(rename = "club.purge")]
     ClubPurge(ClubIdParams),
-    /// `auth.ticket`: a ticket trvd signs for an account, as its login endpoint issues one but
-    /// bound to no address, for tests and a rig's `-T` file; libre mode only; returns
-    /// [`IssuedTicket`](crate::results::IssuedTicket).
+    /// `auth.ticket`: have trvd sign a ticket for an account, like the login endpoint issues but
+    /// not bound to an address, for tests and the real client's `-T` file. Libre mode only.
+    /// Returns [`IssuedTicket`](crate::results::IssuedTicket).
     #[serde(rename = "auth.ticket")]
     AuthTicket(AccountParams),
-    /// `auth.revoke`: every live ticket of an account revoked and its session ended, so it logs
-    /// in again with its password; returns [`RevokedTickets`](crate::results::RevokedTickets).
+    /// `auth.revoke`: revoke every live ticket of an account and end its session, so that it has
+    /// to log in again with its password; returns
+    /// [`RevokedTickets`](crate::results::RevokedTickets).
     #[serde(rename = "auth.revoke")]
     AuthRevoke(AccountParams),
-    /// `auth.status`: the auth mode, the sign-up rules in force and where they come from, the key
-    /// exchange and counts of logins, waiting sign-ups and live tickets; returns
+    /// `auth.status`: show the auth mode, the sign-up rules in force and where they come from,
+    /// the key exchange, and counts of logins, waiting sign-ups and live tickets; returns
     /// [`AuthStatus`](crate::results::AuthStatus).
     #[serde(rename = "auth.status")]
     AuthStatus,
-    /// `auth.signup`: switch sign-up to open or by invite and approval on or off, kept over
-    /// trvd.yaml's `auth.signup` and `auth.approval`; returns
+    /// `auth.signup`: switch sign-up between open and invite-only, and approval on or off. The
+    /// setting is persisted and overrides `auth.signup` and `auth.approval` in trvd.yaml. Returns
     /// [`AuthStatus`](crate::results::AuthStatus).
     #[serde(rename = "auth.signup")]
     AuthSignup(AuthSignupParams),
-    /// `auth.sessions`: the live tickets, of one account or all, newest first; returns a list of
-    /// [`TicketInfo`](crate::results::TicketInfo).
+    /// `auth.sessions`: list the live tickets, for one account or all, newest first; returns a
+    /// list of [`TicketInfo`](crate::results::TicketInfo).
     #[serde(rename = "auth.sessions")]
     AuthSessions(AuthSessionsParams),
-    /// `invite.create`: an invite code for `uses` sign-ups, ending after `days` (none: never);
-    /// the code is shown this once; returns [`CodeIssued`](crate::results::CodeIssued).
+    /// `invite.create`: create an invite code for `uses` sign-ups that expires after `days`
+    /// (never when absent). The code is shown only this once. Returns
+    /// [`CodeIssued`](crate::results::CodeIssued).
     #[serde(rename = "invite.create")]
     InviteCreate(InviteCreateParams),
-    /// `invite.list`: every invite and setup code, newest first, without the codes; returns a
+    /// `invite.list`: list every invite and setup code, newest first, without the codes; returns a
     /// list of [`CodeInfo`](crate::results::CodeInfo).
     #[serde(rename = "invite.list")]
     InviteList,
-    /// `invite.revoke`: an invite or setup code stops working; returns
+    /// `invite.revoke`: revoke an invite or setup code so it stops working; returns
     /// [`CodeInfo`](crate::results::CodeInfo).
     #[serde(rename = "invite.revoke")]
     InviteRevoke(InviteRevokeParams),
-    /// `redeem.create`: a redeem code each of `uses` accounts may redeem once with `/redeem`,
-    /// for a claim of a template or of items, ending after `days` (none: never); `invite.list` and
-    /// `invite.revoke` take it too; returns [`CodeIssued`](crate::results::CodeIssued).
+    /// `redeem.create`: create a redeem code that up to `uses` accounts may each redeem once with
+    /// `/redeem`, for a claim from a template or of items.
     #[serde(rename = "redeem.create")]
     RedeemCreate(crate::operations::RedeemCreateParams),
-    /// `account.setup_code`: a one-use code that sets an existing account's login name and
-    /// password on the sign-up page (a Glyph-era account's first, or a forgotten password's new
-    /// one), ending after `days`; returns [`CodeIssued`](crate::results::CodeIssued).
+    /// `account.setup_code`: create a single-use code that sets an existing account's login name
+    /// and password on the sign-up page (the first one for a Glyph-era account, or a new one
+    /// after a forgotten password).
     #[serde(rename = "account.setup_code")]
     AccountSetupCode(SetupCodeParams),
-    /// `account.ban`: the account may not log in until the ban ends (`minutes`; for good
-    /// without), a player online leaving at once; kept with its reason in the account's
-    /// history; returns [`Sanctioned`](crate::results::Sanctioned).
+    /// `account.ban`: stop the account from logging in until the ban ends (after `minutes`, or
+    /// never when absent).
     #[serde(rename = "account.ban")]
     AccountBan(BanParams),
-    /// `account.unban`: every ban of the account in force lifted; returns
+    /// `account.unban`: lift every active ban on the account; returns
     /// [`Lifted`](crate::results::Lifted).
     #[serde(rename = "account.unban")]
     AccountUnban(AccountParams),
-    /// `account.mute`: the account may read chat but not speak, in every kind of chat or one,
-    /// until the mute ends (`minutes`; for good without); returns
+    /// `account.mute`: let the account read chat but not speak, in every kind of chat or in one,
+    /// until the mute ends (after `minutes`, or never when absent); returns
     /// [`Sanctioned`](crate::results::Sanctioned).
     #[serde(rename = "account.mute")]
     AccountMute(MuteParams),
-    /// `account.unmute`: every mute of the account in force lifted; returns
+    /// `account.unmute`: lift every active mute on the account; returns
     /// [`Lifted`](crate::results::Lifted).
     #[serde(rename = "account.unmute")]
     AccountUnmute(AccountParams),
-    /// `account.sanctions`: an account's bans, mutes and kicks, newest first, and the spam
+    /// `account.sanctions`: list an account's bans, mutes and kicks, newest first, and the spam
     /// reports against it; returns [`AccountSanctions`](crate::results::AccountSanctions).
     #[serde(rename = "account.sanctions")]
     AccountSanctions(AccountParams),
-    /// `session.kick`: a player online told a line, then logged off or sent to the hub; it may
-    /// come back at once; returns [`Kicked`](crate::results::Kicked).
+    /// `session.kick`: send an online player a message, then log it off or send it to the hub.
+    /// The player may come back at once. Returns [`Kicked`](crate::results::Kicked).
     #[serde(rename = "session.kick")]
     SessionKick(KickParams),
-    /// `reports.list`: the spam reports players filed, open ones or all, newest first; returns a
-    /// list of [`ReportInfo`](crate::results::ReportInfo).
+    /// `reports.list`: list the spam reports players filed, open ones or all, newest first;
+    /// returns a list of [`ReportInfo`](crate::results::ReportInfo).
     #[serde(rename = "reports.list")]
     ReportsList(ReportsListParams),
-    /// `reports.resolve`: an open spam report closed with an outcome; returns
+    /// `reports.resolve`: close an open spam report with an outcome; returns
     /// [`ReportInfo`](crate::results::ReportInfo).
     #[serde(rename = "reports.resolve")]
     ReportsResolve(ReportResolveParams),
-    /// `server.say`: a line in every player's chat, or in one world's; returns
+    /// `server.say`: post a line in every player's chat, or in one world's chat; returns
     /// [`Announced`](crate::results::Announced).
     #[serde(rename = "server.say")]
     ServerSay(ServerSayParams),
-    /// `server.motd`: the line every player reads at login, set or (without `text`) cleared;
-    /// returns [`ServerState`](crate::results::ServerState).
+    /// `server.motd`: set the line every player sees at login, or clear it when `text` is
+    /// absent; returns [`ServerState`](crate::results::ServerState).
     #[serde(rename = "server.motd")]
     ServerMotd(MotdParams),
-    /// `server.lock`: logins kept to staff and chat admins (on) or open again (off), kept over a
-    /// restart; returns [`ServerState`](crate::results::ServerState).
+    /// `server.lock`: restrict logins to staff and chat admins (on) or open them again (off).
+    /// The setting survives a restart. Returns [`ServerState`](crate::results::ServerState).
     #[serde(rename = "server.lock")]
     ServerLock(LockParams),
-    /// `server.shutdown`: the official countdown in chat, logins locked at its last minute,
-    /// then trvd stops (and, with `restart`, exits for its service to start it again); or a
-    /// countdown called off; returns [`ServerState`](crate::results::ServerState).
+    /// `server.shutdown`: run the official countdown in chat, lock logins in its last minute,
+    /// then stop trvd (with `restart`, trvd exits so that its service starts it again). It can
+    /// also cancel a countdown. Returns [`ServerState`](crate::results::ServerState).
     #[serde(rename = "server.shutdown")]
     ServerShutdown(ShutdownParams),
-    /// `server.state`: the lock, the message of the day, a countdown and the open spam reports;
-    /// returns [`ServerState`](crate::results::ServerState).
+    /// `server.state`: show the lock, the message of the day, any countdown and the open spam
+    /// reports; returns [`ServerState`](crate::results::ServerState).
     #[serde(rename = "server.state")]
     ServerState,
-    /// `server.backup`: a copy of the database written and checked while trvd runs, the oldest
-    /// copies past `store.backup_keep` removed; returns
+    /// `server.backup`: write and check a copy of the database while trvd runs, and remove the
+    /// oldest copies beyond `store.backup_keep`; returns
     /// [`BackupReport`](crate::results::BackupReport).
     #[serde(rename = "server.backup")]
     ServerBackup,
-    /// `account.rename`: the account's in-game name set to `name` by the game's name rules, or
-    /// with `next_login` freed for its player to choose at its next login; a player online logs
-    /// off to come back under it; returns [`Renamed`](crate::results::Renamed).
+    /// `account.rename`: set the account's in-game name to `name` under the game's name rules,
+    /// or with `next_login` free the name so the player chooses a new one at the next login.
     #[serde(rename = "account.rename")]
     AccountRename(RenameParams),
-    /// `account.reclaim_names`: the names of accounts not logged in for `days` listed, and with
-    /// `apply` freed for their players to choose again; returns
+    /// `account.reclaim_names`: list the names of accounts that have not logged in for `days`,
+    /// and with `apply` free those names so the players choose again; returns
     /// [`Reclaimed`](crate::results::Reclaimed).
     #[serde(rename = "account.reclaim_names")]
     AccountReclaimNames(ReclaimParams),
-    /// `admin.role`: what this connection may do, answered by the endpoint itself; returns
+    /// `admin.role`: report what this connection may do, answered by the endpoint itself; returns
     /// [`RoleInfo`](crate::results::RoleInfo).
     #[serde(rename = "admin.role")]
     AdminRole,
-    /// `account.record`: what moderation knows of an account: its last login, the world its
-    /// player is in, its sanctions, the spam reports against it, the notes on it and the accounts
-    /// that logged in from one of its addresses; returns
+    /// `account.record`: show what moderation knows about an account. That is its last login,
+    /// the world its player is in, its sanctions, the spam reports against it and the notes on
+    /// it. It also lists the accounts that logged in from one of its addresses. Returns
     /// [`AccountRecord`](crate::results::AccountRecord).
     #[serde(rename = "account.record")]
     AccountRecord(AccountParams),
-    /// `account.note`: a note on an account, kept in its record; returns
+    /// `account.note`: add a note to an account's record; returns
     /// [`NoteInfo`](crate::results::NoteInfo).
     #[serde(rename = "account.note")]
     AccountNote(NoteParams),
-    /// `account.trade_block`: the account may not trade at a trading post or in the
-    /// Marketplace until the block ends (`minutes`; for good without), told the official "blocked
-    /// from trading" text when it tries; a trade under way ends; returns
-    /// [`Sanctioned`](crate::results::Sanctioned).
+    /// `account.trade_block`: stop the account from trading at a trading post or in the
+    /// Marketplace until the block ends (after `minutes`, or never when absent).
     #[serde(rename = "account.trade_block")]
     AccountTradeBlock(BanParams),
-    /// `account.trade_unblock`: every trade block of the account in force lifted; returns
+    /// `account.trade_unblock`: lift every active trade block on the account; returns
     /// [`Lifted`](crate::results::Lifted).
     #[serde(rename = "account.trade_unblock")]
     AccountTradeUnblock(AccountParams),
-    /// `access.deny`: no connection is taken from an address or network (or from each address
-    /// an account logged in from, as kept) until the ban ends, players online from it logged
-    /// off; returns [`Denied`](crate::results::Denied).
+    /// `access.deny`: refuse connections from an address or network (or from every recorded
+    /// address an account logged in from) until the ban ends, and log off players online from
+    /// there; returns [`Denied`](crate::results::Denied).
     #[serde(rename = "access.deny")]
     AccessDeny(DenyParams),
-    /// `access.undeny`: an address ban lifted; returns
+    /// `access.undeny`: lift an address ban; returns
     /// [`AddressBanInfo`](crate::results::AddressBanInfo).
     #[serde(rename = "access.undeny")]
     AccessUndeny(UndenyParams),
-    /// `access.denied`: the address bans in force, or all, oldest first; returns a list of
-    /// [`AddressBanInfo`](crate::results::AddressBanInfo).
+    /// `access.denied`: list the active address bans, or all of them, oldest first; returns a
+    /// list of [`AddressBanInfo`](crate::results::AddressBanInfo).
     #[serde(rename = "access.denied")]
     AccessDenied(DeniedListParams),
-    /// `player.command`: a chat command (`!stamp`, `!drop`, `!pickup` ...) run as an online
-    /// account's player, as its `!` line would be; returns
+    /// `player.command`: run a chat command (`!stamp`, `!drop`, `!pickup` ...) as an online
+    /// account's player, as if the player typed the `!` line; returns
     /// [`CommandReply`](crate::results::CommandReply).
     #[serde(rename = "player.command")]
     PlayerCommand(PlayerCommandParams),
@@ -1018,10 +985,6 @@ pub struct PlayerCommandParams {
 }
 
 /// Checks a network's text: an IPv4 or IPv6 address, with or without a prefix in its range.
-///
-/// # Errors
-///
-/// The rule it breaks.
 pub fn check_network(text: &str) -> Result<(), InvalidValue> {
     let bad = || {
         InvalidValue::new("network must be an address, or an address and a prefix (192.0.2.0/24)")
@@ -1039,11 +1002,11 @@ pub fn check_network(text: &str) -> Result<(), InvalidValue> {
     }
 }
 
-/// The days an unused name is kept by `account.reclaim_names` when not given: a year (WIKI,
+/// The days an unused name is kept by `account.reclaim_names` when not given: a year (wiki,
 /// "Name Reclaim", 2018-01: names unused for over a year were freed).
 pub const RECLAIM_DAYS_DEFAULT: u32 = 365;
 
-/// The fewest days `account.reclaim_names` takes (ours: a month, so an active player's name
+/// The fewest days `account.reclaim_names` takes (a month, so an active player's name
 /// is never taken by a slip).
 pub const RECLAIM_DAYS_MIN: u32 = 30;
 
@@ -1076,13 +1039,13 @@ pub struct ReclaimParams {
 /// The longest reason of a ban, a mute or a kick and outcome of a spam report, in characters.
 pub const SANCTION_REASON_MAX: usize = 200;
 
-/// The longest a timed ban or mute lasts, in minutes: a year (ours); longer is for good.
+/// The longest a timed ban or mute lasts, in minutes: a year; longer is for good.
 pub const SANCTION_MINUTES_MAX: u32 = 525_600;
 
-/// The latest a `server.shutdown` lands, in seconds: a day (ours).
+/// The latest a `server.shutdown` lands, in seconds: a day.
 pub const SHUTDOWN_SECONDS_MAX: u32 = 86_400;
 
-/// `server.shutdown`'s delay without `seconds`: five minutes (ours).
+/// `server.shutdown`'s delay without `seconds`: five minutes.
 pub const SHUTDOWN_SECONDS_DEFAULT: u32 = 300;
 
 /// Parameters of `account.ban`.
@@ -1276,10 +1239,10 @@ pub struct ClubRestoreParams {
     pub master: AccountRef,
 }
 
-/// Most sign-ups one invite takes; ours.
+/// Most sign-ups one invite takes.
 pub const INVITE_USES_MAX: u32 = 1_000;
 
-/// Most days an invite or a setup code lives; ours.
+/// Most days an invite or a setup code lives.
 pub const CODE_DAYS_MAX: u32 = 365;
 
 /// Longest note on an invite; libretrv-store's `CODE_NOTE_MAX`.
@@ -1434,7 +1397,7 @@ pub struct CornerstoneImportParams {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct MobSpawnParams {
-    /// The account whose player the mobs stand beside.
+    /// The account whose player the mobs spawn next to.
     pub account: AccountRef,
     /// The mob, by its `!spawn` name (`mob.list`).
     pub mob: MobName,
@@ -1452,7 +1415,7 @@ pub const MOB_KILL_REACH: f32 = 32.0;
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct MobKillParams {
-    /// The account whose player the mobs stand near, and whose kill they are.
+    /// The account whose player the mobs are near. The kills count as that player's.
     pub account: AccountRef,
     /// How near, in blocks; [`MOB_KILL_REACH`] when absent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1484,7 +1447,7 @@ pub struct TowerRunParams {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct MobTitanParams {
-    /// The account whose player the Titan stands beside.
+    /// The account whose player the Titan spawns next to.
     pub account: AccountRef,
     /// The floor, from 1.
     pub floor: u8,
@@ -1557,8 +1520,8 @@ pub struct ImportSkipParams {
     pub confirm: bool,
 }
 
-/// The highest tier `world.create` takes: 15, the zone level of Uber 12 (FACT, the client's zone
-/// levels, docs/research/w1-world-change-and-atlas.md section 4).
+/// The highest tier `world.create` takes: 15, the zone level of Uber 12 (the client's zone
+/// levels).
 pub const WORLD_TIER_MAX: u8 = 15;
 
 /// Parameters of `world.create`.
@@ -1699,7 +1662,7 @@ pub struct WorldProtectParams {
     pub world: WorldRef,
     /// The protected box.
     pub aabb: Aabb,
-    /// Free-text label (1–64 characters, no control characters).
+    /// Free-text label (1 to 64 characters, no control characters).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub label: Option<String>,
 }
@@ -1969,12 +1932,12 @@ pub struct AccountPrivilegeParams {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum PrivilegeName {
-    /// A player's, 100 (OBSERVED, the official entry).
+    /// A player's, 100 (the official entry).
     Player,
-    /// Staff, 400 (FACT, the client's gates).
+    /// Staff, 400 (the client's gates).
     Staff,
     /// A developer, 1000: the client sends the extended `/club` commands (`setrankname`,
-    /// `setzonerestricttype`, `setzonerestrictplayer`) only from 1000 up (FACT `FUN_140485b90`).
+    /// `setzonerestricttype`, `setzonerestrictplayer`) only from 1000 up (`FUN_140485b90`).
     Developer,
 }
 
@@ -2193,7 +2156,7 @@ pub struct TitlesGrantParams {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct BoardsShowParams {
-    /// The board's id in the install's leaderboards; the Shadow Tower's are negative.
+    /// The board id from the install's leaderboards. Shadow Tower boards have negative ids.
     pub board: i64,
     /// Whether the period shown is the one that ended last.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -2227,9 +2190,9 @@ pub struct MetricsSetParams {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum CurrencyName {
-    /// Credits, the store's `TWC` (OBSERVED).
+    /// Credits, the store's `TWC`.
     Credits,
-    /// Cubits, the store's `TWP` (OBSERVED).
+    /// Cubits, the store's `TWP`.
     Cubits,
 }
 
@@ -2365,12 +2328,8 @@ pub struct PuppetActParams {
     pub action: PuppetAction,
 }
 
-/// What a puppet is told to do (`puppet.act`), tagged by `kind`: `{"kind": "goto", "x": 10.5,
+/// An instruction for a puppet (`puppet.act`), tagged by `kind`: `{"kind": "goto", "x": 10.5,
 /// "y": 0, "z": -3}`, `{"kind": "stop"}`.
-///
-/// Points are in blocks, each coordinate within [`PUPPET_COORDINATE_MAX`] of 0. Angles are in
-/// degrees, yaw 0 facing +z and 90 facing +x, as the client's `SetInput` yaw. `Display` gives the
-/// bare name ([`PuppetAction::name`]), which is all that trvd logs of an action.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", from = "ActionWire")]
 pub enum PuppetAction {
@@ -2416,7 +2375,8 @@ pub enum PuppetAction {
     },
     /// Shoot once where it faces.
     Shoot,
-    /// Seek the nearest living mob it was shown and fight it, then the next, until told to stop.
+    /// Find the nearest living mob the puppet has seen and fight it, then the next one, until
+    /// stopped.
     Fight,
     /// Walk after an entity (a player or a mob), or a player by name.
     Follow {
@@ -2447,9 +2407,9 @@ pub enum PuppetAction {
         #[serde(default)]
         channel: ChatChannel,
     },
-    /// Jump where it stands.
+    /// Jump in place.
     Jump,
-    /// Play an emote where it stands.
+    /// Play an emote in place.
     Emote {
         /// The emote.
         emote: Emote,
@@ -2460,7 +2420,8 @@ pub enum PuppetAction {
         /// The class.
         class: ClassName,
     },
-    /// Walk about at random within a radius of where it stands, until told otherwise.
+    /// Walk around at random within a radius of the current position, until given another
+    /// action.
     Wander {
         /// The radius, in blocks, above 0 and at most [`PUPPET_WANDER_MAX`].
         radius: f32,
@@ -2666,15 +2627,11 @@ impl PuppetAction {
         }
     }
 
-    /// Checks the ranges the types cannot express: finite coordinates within
-    /// [`PUPPET_COORDINATE_MAX`] of 0, a finite yaw, an attack of [`PUPPET_ATTACK_MIN_SECONDS`]
-    /// to [`PUPPET_ATTACK_MAX_SECONDS`], a spawn of 1 to [`PUPPET_SPAWN_MAX`] mobs, a Titan's
-    /// floor from 1, a wander radius above 0 and at most [`PUPPET_WANDER_MAX`], an ability's aim
-    /// only with its path.
-    ///
-    /// # Errors
-    ///
-    /// The violated rule, without the value.
+    /// Checks the ranges the types cannot express. Coordinates are finite and within
+    /// [`PUPPET_COORDINATE_MAX`] of 0, and the yaw is finite. An attack is
+    /// [`PUPPET_ATTACK_MIN_SECONDS`] to [`PUPPET_ATTACK_MAX_SECONDS`], and a spawn is of 1 to
+    /// [`PUPPET_SPAWN_MAX`] mobs. A Titan's floor counts from 1. A wander radius is above 0 and
+    /// at most [`PUPPET_WANDER_MAX`]. An ability's aim comes only with its path.
     pub fn check(&self) -> Result<(), InvalidValue> {
         match self {
             Self::Ability {
@@ -3146,10 +3103,6 @@ impl Request {
     /// Checks the rules the parameter types cannot express: the `confirm: true` guards, the
     /// ranges of counts, levels, tiers and amounts (the `*_MAX` constants), short printable
     /// labels, and [`PuppetAction::check`].
-    ///
-    /// # Errors
-    ///
-    /// An [`AdminError::INVALID_PARAMS`] error naming the rule.
     pub fn validate(&self) -> Result<(), AdminError> {
         let checked = match self {
             Self::AccountRename(params) if params.name.is_some() == params.next_login => Err(
@@ -3485,14 +3438,6 @@ impl Request {
     }
 
     /// Builds a request from a method name and its raw `params`.
-    ///
-    /// For methods without parameters, `params` may be absent, `null` or an empty object.
-    ///
-    /// # Errors
-    ///
-    /// [`AdminError::UNKNOWN_METHOD`] for a method not in [`METHODS`], otherwise
-    /// [`AdminError::INVALID_PARAMS`] when `params` do not fit the method. Does not run
-    /// [`Request::validate`].
     pub fn from_method_params(method: &str, params: Option<Value>) -> Result<Self, AdminError> {
         if !METHODS.contains(&method) {
             return Err(AdminError::unknown_method(format!(
@@ -3547,7 +3492,7 @@ const ECHOED_VALUES: [(&str, &str, ValueEnd); 6] = [
 ];
 
 /// Drops the values serde repeats in its messages ("invalid type: integer \`12345678\`, expected
-/// a string") and keeps only their kind: the value may be a Glyph account id or an email sent
+/// a string") and keeps only their kind. The value may be a Glyph account id or an email sent
 /// with the wrong JSON type, and error messages travel and get displayed.
 fn redact_values(message: &str) -> String {
     let mut out = String::with_capacity(message.len());
@@ -4640,7 +4585,7 @@ mod tests {
     }
 
     #[test]
-    fn every_variant_round_trips_with_its_exact_method_string() {
+    fn variants_round_trip_method_strings() {
         let samples = samples();
         let mut seen = BTreeSet::new();
         for (request, expected) in &samples {
@@ -4681,7 +4626,7 @@ mod tests {
     }
 
     #[test]
-    fn a_world_of_a_tier_and_an_assignment_to_the_hub_leave_out_what_they_lack() {
+    fn omits_absent_world_fields() {
         let cases = [
             (
                 Request::WorldCreate(WorldCreateParams {
@@ -4754,7 +4699,7 @@ mod tests {
     }
 
     #[test]
-    fn a_gem_grant_without_a_tier_leaves_it_out() {
+    fn gem_grant_omits_missing_tier() {
         let request = Request::GemGrant(GemGrantParams {
             account: AccountRef::Id(AccountId(3)),
             prefab: Some(PrefabPath::new("item/gem/zq_gem").unwrap()),
@@ -4894,7 +4839,7 @@ mod tests {
     }
 
     #[test]
-    fn paramless_methods_accept_absent_null_or_empty_params() {
+    fn paramless_methods_accept_empty_params() {
         for params in [None, Some(Value::Null), Some(json!({}))] {
             assert_eq!(
                 Request::from_method_params("world.list", params).unwrap(),
@@ -4907,7 +4852,7 @@ mod tests {
     }
 
     #[test]
-    fn methods_with_params_reject_missing_or_unknown_fields() {
+    fn params_reject_missing_or_unknown() {
         for params in [
             None,
             Some(Value::Null),
@@ -4927,7 +4872,7 @@ mod tests {
     }
 
     #[test]
-    fn unknown_methods_are_reported_with_a_short_quote() {
+    fn unknown_method_short_quote() {
         let err = Request::from_method_params("world.nuke", None).unwrap_err();
         assert_eq!(err.code, AdminError::UNKNOWN_METHOD);
         assert!(err.message.contains("\"world.nuke\""));
@@ -5450,7 +5395,7 @@ mod tests {
     }
 
     #[test]
-    fn every_puppet_action_round_trips_and_displays_its_bare_name() {
+    fn puppet_actions_round_trip() {
         let actions = actions();
         let mut names = BTreeSet::new();
         for (action, expected) in &actions {
@@ -5494,7 +5439,7 @@ mod tests {
             }
         );
 
-        // A line goes on the say channel unless told otherwise, and its Debug keeps the text out.
+        // A line goes on the say channel unless another is given, and Debug omits the text.
         let said =
             serde_json::from_value::<PuppetAction>(json!({"kind": "say", "text": " hi "})).unwrap();
         assert_eq!(
@@ -5523,7 +5468,7 @@ mod tests {
     }
 
     #[test]
-    fn puppet_params_reject_unknown_or_missing_members() {
+    fn puppet_params_reject_bad_members() {
         for (method, params) in [
             ("puppet.add", json!({})),
             ("puppet.add", json!({"account": 3, "visble": true})),
@@ -5626,7 +5571,7 @@ mod tests {
     }
 
     #[test]
-    fn an_objects_rotation_is_a_quarter_turn_count() {
+    fn object_rotation_counts_quarter_turns() {
         let request = |rotation| {
             Request::from_method_params(
                 "world.place_object",
@@ -5727,7 +5672,7 @@ mod tests {
     }
 
     #[test]
-    fn redaction_keeps_the_kind_and_drops_the_value() {
+    fn redaction_keeps_kind_drops_value() {
         for (message, expected) in [
             (
                 "invalid type: integer `12345678`, expected a string",

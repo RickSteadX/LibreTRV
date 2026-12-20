@@ -1,26 +1,27 @@
-# Bunfest: its delve tier dressing (D1b), its own row; the rules every row shares are data/delves/dressing.yaml.
-# A placeholder (gap-2-5 §3-4): the capture never entered this biome. Its ranges are its twin's, its colours and
-# sets from the install (F) or ours; every value is ours unless marked.
-src: gap-2-5 §3-4 (ours on the twin Candoria)
+# Bunfest: its delve tier dressing, its own row; the rules every row shares are
+# data/delves/dressing.yaml. A placeholder: the official dressing of this biome is unknown. Its
+# ranges are its twin's. Its colours and sets come from the install where marked F. Every unmarked
+# value is a guess.
+src: chosen here on its twin Candoria; the capture never entered this biome
 key: Bunfest
 dressing: placeholder
 twin: Candoria
-colour: 0xD20554          # ours: the memento's darkest theme colour (gap-2-5 §3)
-tint: [[0.857, 0.940], [0.087, 0.183]]   # ours: the twin's
-liquid: {still: 80, flowing: 81, bits: 0, flowed: 860}   # ours: chocolate (the chocolate stalactites)
-ornaments:            # tag 9: a hanger of a set, grown down from the slot (the shape ours)
-  fill: 0.46             # ours: the twin's fill and size; the set's colours (F)
+colour: 0xD20554          # the memento's darkest theme colour
+tint: [[0.857, 0.940], [0.087, 0.183]]   # the twin's
+liquid: {still: 80, flowing: 81, bits: 0, flowed: 860}   # chocolate (the chocolate stalactites)
+ornaments:            # tag 9: a hanger of a set, grown down from the slot
+  fill: 0.46             # the twin's fill and size; the set's colours (F)
   size: [16, 56]
   hangers:
     - {weight: 0.5, parts: [{kind: 21, colours: [0x4F371B, 0x292015, 0x793F14]}]}   # bunfest_chocolate
     - {weight: 0.5, parts: [{kind: 21, colours: [0xF18F01, 0xD20554, 0x0B5296, 0x104577]}]}   # bunfest_egg
-sources: 0.81            # tag 10: ours: the twin's
+sources: 0.81            # tag 10: the twin's
 lights:               # tag 11
-  fill: 0.95             # ours: the twin's fill; the picks gap-2-5 §4.2
+  fill: 0.95             # the twin's fill; the picks chosen here
   pick:
     - {taglight: pink, weight: 1}
     - {taglight: yellow, weight: 1}
-# decor: ours: its plants, its kind-34 range less its props (gap-2-5 §2.2, §4), a particle by name
+# decor: its plants, its kind-34 range less its props, a particle by name
 decor:
   - {at: floor, kind: 63, plant: geode_cave_dreamdew, n: 13}
   - {at: ceiling, kind: 63, plant: geode_cave_daydrop, n: 13}

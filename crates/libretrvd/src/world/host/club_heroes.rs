@@ -1,14 +1,9 @@
 //! The world host's part of the Rally of Heroes (`libretrv_world::club_heroes`): a Hero Rally
-//! Point's use, `BanishNpc`, the heroes' departures at the think, and what each
-//! shows: the spawns, the `adventureservice` row of each changed point to every player of the
-//! club's world ([`crate::protocol::clubs::adventure_row_delta`]), the club's state again to its
-//! online members (`Club` f20, through `crate::clubs::ClubPost::State`), and the board at each
-//! entry. A refusal is the `$ClubUI_FixtureFailure_*` notice of its kind (ours, as part A's world
-//! notices).
-//!
-//! The club parts meet here: each [`HeroLog`] goes to the club log (part D, [`log_entry`]), a
-//! banish is paid from the Clubit vault (part E, [`club_pay`]), and a hero's adventure gives its
-//! club experience as any club adventure taken in the club's world (part D, `club_progress`).
+//! Point's use, `BanishNpc`, the heroes' departures at the think, and what each shows. That is
+//! the spawns, and the `adventureservice` row of each changed point to every player of the
+//! club's world ([`crate::protocol::clubs::adventure_row_delta`]). Also the club's state again
+//! to its online members (`Club` f20, through `crate::clubs::ClubPost::State`), and the board at
+//! each entry.
 
 use std::sync::PoisonError;
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
@@ -24,7 +19,7 @@ use crate::protocol::clubs::{ADVENTURES, adventure_board_body, adventure_row_del
 
 /// `entry` as a club log entry at `now` (Unix ms): types 33 and 35, f3 the actor (0 for a hero
 /// that came by itself), f5 a banish's Clubits, f7 the hero's name key
-/// `$prefabs_npc_fixtures_adventure_*_name` (research3).
+/// `$prefabs_npc_fixtures_adventure_*_name`.
 fn log_entry(entry: &HeroLog, now: i64) -> LogEntry {
     let kind = if entry.kind == 35 {
         LogKind::NpcChanged
@@ -79,14 +74,14 @@ fn club_pay(store: &mut Store, book: Option<&SharedClubs>, club: ClubId, amount:
     true
 }
 
-/// The `$prefabs_…_name` key of `prefab`, as the club log's f7 names a hero (research3).
+/// The `$prefabs_..._name` key of `prefab`, as the club log's f7 names a hero.
 pub(crate) fn hero_name_key(prefab: &str) -> String {
     format!("$prefabs_{}_name", prefab.replace('/', "_"))
 }
 
 impl WorldHost {
     /// `session`'s player's use of `subject` (its interaction `counter`): when it is a Hero Rally
-    /// Point, heroes summoned (module docs); whether it was one.
+    /// Point, heroes summoned; whether it was one.
     pub(super) fn use_rally_point(
         &mut self,
         store: &mut Store,
@@ -113,7 +108,7 @@ impl WorldHost {
         true
     }
 
-    /// `BanishNpc (slot, …)` of `session`'s player: the hero at its club's point `slot` banished,
+    /// `BanishNpc (slot, ...)` of `session`'s player: the hero at its club's point `slot` banished,
     /// its Clubits paid ([`club_pay`]).
     pub(crate) fn banish_hero(&mut self, store: &mut Store, session: SessionId, slot: u8) {
         let book = self.clubs.clone();

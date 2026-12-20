@@ -1,31 +1,5 @@
 //! Net events: the `WORLD_NET_EVENT`s trvd sends, the answers to movement and to a class
 //! switch, and those of the game actions and of mobs and combat.
-//!
-//! # Game actions
-//!
-//! What trvd sends when a player acts in game, to the player and to the others
-//! (docs/research/s7-net-events.md for the wire forms, sections 5 to 8 and 15;
-//! docs/research/s7-action-content.md for the game data behind them). `crate::world::actions`
-//! decides when each goes out, and its module docs list what answers what.
-//!
-//! Every event is `WORLD_NET_EVENT {0: actor (wire 3), 1: params, 2: name, 4: component id}`, where
-//! field 4 is the id of the actor's component that handles the event, the component's type halved,
-//! and is left out when the event acts on the entity itself (OBSERVED, s7-net-events section 3.2).
-//! A component delta travels in `WORLD_ENTITY_UPDATE {0: entity, 1: components}`, each component
-//! `[uleb type][uleb body length][body ending 1e]` in the binfab grammar, a field missing from a
-//! delta being unchanged (OBSERVED, section 3.3). The tests of these builders are in
-//! `crate::world::actions`.
-//!
-//! # Mobs and combat
-//!
-//! What trvd sends while a spawned mob moves and fights, and when players and mobs hit each other
-//! (libretrv-world decides what happens and when, `Registry::tick` and `Registry::strike`;
-//! `crate::world::host` encodes its events, to whom and with which
-//! delivery). The forms are those the official server used: docs/research/s8-mob-motion.md for
-//! motion and AI state, docs/research/s8-combat.md for hits on mobs and their deaths, and
-//! docs/research/s8-mob-attacks.md for hits on players and their health. In every official frame
-//! the net events come before the entity updates (OBSERVED, 46,732 of 46,732 frames), and the
-//! frames these builders make keep that order.
 
 use std::time::Duration;
 
@@ -44,7 +18,7 @@ use libretrv_world::progress::Track;
 use crate::world::net_event::{self, Param};
 
 /// A `WORLD_NET_EVENT {0: actor, 1: params, 2: name, 4: constant}` from the server, the actor
-/// as a wire-3 varint whatever its value (the only form P1 reads there, section 3.2).
+/// as a wire-3 varint whatever its value (the only form P1 reads there).
 #[must_use]
 pub fn net_event_message(actor: u64, name: &str, params: &[Param], constant: u32) -> RawMessage {
     let event = wire::WorldNetEvent {
@@ -64,7 +38,7 @@ pub fn net_event_message(actor: u64, name: &str, params: &[Param], constant: u32
 }
 
 /// `OnSwapFavoriteFail (int kind)` on the player `entity`'s collections 0x1BC (index 222): its
-/// favourites of `kind` did not trade places (FACT, `FUN_1406511a0`).
+/// favourites of `kind` did not trade places (`FUN_1406511a0`).
 #[must_use]
 pub(crate) fn swap_favorite_failed(entity: u64, kind: i64) -> RawMessage {
     let kind = Param::Int(kind);
@@ -79,10 +53,6 @@ pub(crate) fn swap_favorite_failed(entity: u64, kind: i64) -> RawMessage {
 /// The update of the player `entity`'s collections 0x1BC that gives its kind `kind`'s favourites,
 /// `keys` by position, whole: the kind object's f2 alone
 /// ([`crate::world::content::favorites_map`]).
-///
-/// # Errors
-///
-/// When `kind` has no field or the schema refuses the delta, a bug.
 pub(crate) fn favorites_update(
     entity: u64,
     kind: i64,
@@ -101,11 +71,11 @@ pub(crate) fn favorites_update(
 /// The collections component, 0x1BC.
 const COLLECTIONS: u64 = 0x1bc;
 
-/// The collections component's index, a net event's field 4 there (FACT, the component table).
+/// The collections component's index, a net event's field 4 there (the component table).
 const COLLECTIONS_INDEX: u32 = 222;
 
-/// `SetEffectivePrivilegeLevel (int)` on the player `entity`, without field 4 (OBSERVED: the
-/// official entry's, s7-net-events.md); the client sets the effective privilege level from it.
+/// `SetEffectivePrivilegeLevel (int)` on the player `entity`, without field 4 (the
+/// official entry's); the client sets the effective privilege level from it.
 #[must_use]
 pub fn privilege_event(entity: u64, privilege: i64) -> RawMessage {
     let event = wire::WorldNetEvent {
@@ -129,8 +99,7 @@ pub fn privilege_event(entity: u64, privilege: i64) -> RawMessage {
 
 /// `Confirm`, the server's answer to each `MovementUpdate`, to the mover only:
 /// `WORLD_NET_EVENT {0: mover, 1: (f64 time), 2: "Confirm", 4: 28}`, repeating the
-/// `MovementUpdate`'s time (OBSERVED: all 11,561 of S1, 35 bytes each; s1-gameplay-messages
-/// section 3.1).
+/// `MovementUpdate`'s time (all 11,561 of S1, 35 bytes each).
 #[must_use]
 pub fn confirm_event(mover: u64, time: f64) -> RawMessage {
     net_event_message(
@@ -141,11 +110,11 @@ pub fn confirm_event(mover: u64, time: f64) -> RawMessage {
     )
 }
 
-/// The server's answer to a class switch, to the switcher only, all on its own entity with field
-/// 4 = 10: `PlayInitSound(int class)`, `OnClassChangeComplete()`, then
-/// [`subclass_reply`] of the new class's subclass, -1 for none (OBSERVED: 90 to 160 ms after each
-/// `SetClass`, 34, 40 and 45 bytes, s1-gameplay-messages section 4.3; the subclass int f8[new
-/// class] in 11 of 11 switches of the goldens, FACT `FUN_1406469c0`).
+/// The server's answer to a class switch goes to the switcher only, all on its own entity with
+/// field 4 = 10. It's `PlayInitSound(int class)`, `OnClassChangeComplete()`, then
+/// [`subclass_reply`] of the new class's subclass, -1 for none. They come 90 to 160 ms after
+/// each `SetClass`, at 34, 40 and 45 bytes. The subclass is the int f8[new class]
+/// (`FUN_1406469c0`).
 #[must_use]
 pub fn class_switch_reply(entity: u64, class: i64, subclass: i64) -> Vec<RawMessage> {
     let constant = net_event::SET_CLASS_CONSTANT;
@@ -162,9 +131,9 @@ pub fn class_switch_reply(entity: u64, class: i64, subclass: i64) -> Vec<RawMess
 }
 
 /// `OnSubclassChangeComplete (int subclass)` on `entity`, field 4 = 10: the client plays the named
-/// class's subclass particle and sound, none for -1, and clears the input bit it set when it sent
-/// `SetSubclass` (FACT, `FUN_14021c460`). trvd answers a refused `SetSubclass` with -1 (ours: the
-/// official server sends nothing, its client's own checks stopping most refusals first).
+/// class's subclass particle and sound, none for -1. It also clears the input bit it set when it
+/// sent `SetSubclass` (`FUN_14021c460`). trvd answers a refused `SetSubclass` with -1. The
+/// official server sends nothing: its client's own checks stop most refusals first.
 #[must_use]
 pub fn subclass_reply(entity: u64, subclass: i64) -> RawMessage {
     net_event_message(
@@ -176,7 +145,7 @@ pub fn subclass_reply(entity: u64, subclass: i64) -> RawMessage {
 }
 
 /// A server net event with field 4 = `component`, the field left out when it is 0, as the official
-/// encoder leaves out every zero (OBSERVED, s7-net-events section 3.2).
+/// encoder leaves out every zero.
 pub(super) fn action_event(actor: u64, name: &str, params: &[Param], component: u32) -> RawMessage {
     let mut message = net_event_message(actor, name, params, component);
     if component == 0 {
@@ -188,12 +157,6 @@ pub(super) fn action_event(actor: u64, name: &str, params: &[Param], component: 
 /// The answer to the client's world `Ping (f64 client time, f64 0.0)`: `{0: own, 1: (f64 client
 /// time, f64 world time), 2: "Ping", 4: 84}`, 41 B with a three-byte entity id, which the client
 /// closes with `FinishPing`.
-///
-/// OBSERVED form, one answer per ping about 109 ms after it (s7-net-events section 5.1). The
-/// official first value is the client's time minus 15 to 22 ms, for a reason UNKNOWN; trvd
-/// echoes the client's time and answers at once (INFERRED, section 15 item 2). The second value is
-/// the world clock of the player's instance (`crate::world::actions`); the official one runs at
-/// the same rate on an epoch the capture cannot tell.
 #[must_use]
 pub fn ping_answer(own: u64, client_time: f64, world_time: f64) -> RawMessage {
     action_event(
@@ -205,15 +168,15 @@ pub fn ping_answer(own: u64, client_time: f64, world_time: f64) -> RawMessage {
 }
 
 /// The actor of `ReceiveWorldTimeSynchronization`: entity 12, the world service the official
-/// `WORLD_SERVICE_STATE` names `worldhealthservice` (OBSERVED, s7-net-events section 5.2).
+/// `WORLD_SERVICE_STATE` names `worldhealthservice`.
 const WORLD_SERVICE_ENTITY: u64 = 12;
 
-/// How often the world clock is sent again: every 60.0 s (OBSERVED, p10 59.98 s, p90 61.51 s;
-/// s7-net-events section 5.2). The default of `timeouts.world_time_sync`.
+/// How often the world clock is sent again: every 60.0 s (p10 59.98 s, p90 61.51
+/// s). The default of `timeouts.world_time_sync`.
 pub const WORLD_TIME_SYNC_PERIOD: Duration = Duration::from_secs(60);
 
 /// `ReceiveWorldTimeSynchronization {0: 12, 1: (f64 world seconds), 4: 359}`, 58 B: the world
-/// clock that `MovementUpdate` and `Confirm` carry (OBSERVED, s7-net-events section 5.2).
+/// clock that `MovementUpdate` and `Confirm` carry.
 #[must_use]
 pub fn world_time_sync(world_time: f64) -> RawMessage {
     action_event(
@@ -225,10 +188,9 @@ pub fn world_time_sync(world_time: f64) -> RawMessage {
 }
 
 /// `CooldownComplete {0: own, 1: (string path, string vfx, string sound), 4: 137}`: the item's
-/// cooldown ended, the path being the one its `BeginOrQueueInteraction` named, to the owner
-/// alone; its handler plays the VFX and sound the strings name (FACT, `FUN_14065c810` →
-/// `FUN_14065c340`; OBSERVED, both empty but for iceward's, s7-net-events section 8 and
-/// abilities-icemage.md section 3.5).
+/// cooldown ended, to the owner alone. The path is the one its `BeginOrQueueInteraction`
+/// named. Its handler plays the VFX and sound the strings name (`FUN_14065c810` ->
+/// `FUN_14065c340`). The official server leaves both empty except for iceward's.
 #[must_use]
 pub fn cooldown_complete(own: u64, path: Bytes, vfx: &str, sound: &str) -> RawMessage {
     action_event(
@@ -239,10 +201,10 @@ pub fn cooldown_complete(own: u64, path: Bytes, vfx: &str, sound: &str) -> RawMe
     )
 }
 
-/// `ReceiveItemRPC {0: shooter, 1: (i64 item, "SetAimDirection", int 273, string (vec3f
-/// aim)·00), 4: 202}`: a launcher's shot as the others see it, in its projectile's frame, the aim
-/// the shooter's `SetProjectileOrigin` sent, the bar 0x194 handling it (OBSERVED 2 of 2,
-/// docs/research/strikes.md section 7; FACT `FUN_14065a870` relays it unlifted).
+/// `ReceiveItemRPC {0: shooter, 1: (i64 item, "SetAimDirection", int 273, string (vec3f aim) * 00),
+/// 4: 202}`: a launcher's shot as the others see it, in its projectile's frame. It carries the aim
+/// the shooter's `SetProjectileOrigin` sent, and the bar 0x194 handles it (`FUN_14065a870` relays
+/// it unlifted).
 #[must_use]
 pub fn aim_direction(shooter: u64, item: i64, aim: [f32; 3]) -> RawMessage {
     let mut payload = net_event::encode_params(&[Param::Vec3f(aim)]);
@@ -258,9 +220,9 @@ pub fn aim_direction(shooter: u64, item: i64, aim: [f32; 3]) -> RawMessage {
 }
 
 /// `ReceiveItemRPC {0: own, 1: (i64 picker, "SetActiveInteractable", int 232, string (string
-/// path)·00), 4: 202}`: the tier item, by `path`, that the fuel picker `picker` on the bar 0x194
-/// plays, "" for none, to its owner (FACT `FUN_1406dd2c0` sends it in mode 1; ours the form, a
-/// launcher's ([`aim_direction`])).
+/// path) * 00), 4: 202}`: the tier item, by `path`, that the fuel picker `picker` on the bar
+/// 0x194 plays, "" for none, to its owner. `FUN_1406dd2c0` sends it in mode 1. Its form is
+/// borrowed from a launcher's ([`aim_direction`]).
 #[must_use]
 pub fn active_interactable(own: u64, picker: u64, path: &str) -> RawMessage {
     let mut payload = net_event::encode_params(&[Param::text(path.as_bytes().to_vec())]);
@@ -277,9 +239,9 @@ pub fn active_interactable(own: u64, picker: u64, path: &str) -> RawMessage {
 }
 
 /// `ReceiveItemRPC {0: player, 1: (i64 item, "SetPositionTarget", int 60, string (vec3f target,
-/// vec3f position)·00), 4: 202}`: a player's teleport 0x78 on its ability `item` as the others see
-/// it, the two as its client sent them, field 4 the bar 0x194 (FACT `FUN_14075cb10` relays them in
-/// mode 2; OBSERVED 10 in the goldens; ours the field 4, a launcher's ([`aim_direction`])).
+/// vec3f position) * 00), 4: 202}`: a player's teleport 0x78 on its ability `item` as the others
+/// see it. The two are as its client sent them. Field 4 is the bar 0x194, taken from a launcher's
+/// ([`aim_direction`]). `FUN_14075cb10` relays them in mode 2.
 #[must_use]
 pub fn dash_aim(player: u64, item: u64, target: [f32; 3], position: [f32; 3]) -> RawMessage {
     let aim = [Param::Vec3f(target), Param::Vec3f(position)];
@@ -288,8 +250,8 @@ pub fn dash_aim(player: u64, item: u64, target: [f32; 3], position: [f32; 3]) ->
 }
 
 /// `ReceiveItemRPC {0: player, 1: (i64 item, "SetLeapVelocity", int 60, string (vec3f
-/// velocity)·00), 4: 202}`: a player's leap 0x78 on its ability `item` as the others see it jump,
-/// field 4 the bar 0x194, as [`dash_aim`]'s (FACT `FUN_14075c980` sends it in mode 2).
+/// velocity) * 00), 4: 202}`: a player's leap 0x78 on its ability `item` as the others see it jump.
+/// Field 4 is the bar 0x194, as [`dash_aim`]'s (`FUN_14075c980` sends it in mode 2).
 #[must_use]
 pub fn dash_leap(player: u64, item: u64, velocity: [f32; 3]) -> RawMessage {
     let bar = libretrv_world::inventory::ContainerKind::Bar.index();
@@ -297,10 +259,9 @@ pub fn dash_leap(player: u64, item: u64, velocity: [f32; 3]) -> RawMessage {
     leap_rpc((player, bar), item, net_event::SET_LEAP_VELOCITY, &velocity)
 }
 
-/// `ReceiveItemRPC {0: mob, 1: (i64 item, "SetLeapVelocity", int 60, string (vec3f velocity)·00),
+/// `ReceiveItemRPC {0: mob, 1: (i64 item, "SetLeapVelocity", int 60, string (vec3f velocity) * 00),
 /// 4: 11}`: the item RPC of a mob's leap 0x78 on its ability `item`, which its ability slots 0x16
-/// hold (FACT the RPC; OBSERVED 103-463 capture, the Dreadnought's 4 of 4 jumps in this
-/// form).
+/// hold. The Dreadnought's jumps use this form.
 #[must_use]
 pub fn leap_velocity(mob: u64, item: u64, velocity: [f32; 3]) -> RawMessage {
     leap_rpc(
@@ -330,8 +291,8 @@ fn leap_rpc((actor, container): (u64, u32), item: u64, rpc: &str, params: &[Para
 }
 
 /// `CancelInteractionRPC {0: player, 1: (i64 counter)}`, no field 4, 46 B: the server ends the
-/// interaction the counter names, to the player and the others (OBSERVED, s7-net-events section
-/// 7.2); trvd sends it for every subject it does not serve (INFERRED a refusal).
+/// interaction the counter names, to the player and the others; trvd sends it for every
+/// subject it does not serve.
 #[must_use]
 pub fn cancel_interaction(player: u64, counter: i64) -> RawMessage {
     action_event(
@@ -343,9 +304,8 @@ pub fn cancel_interaction(player: u64, counter: i64) -> RawMessage {
 }
 
 /// `OnDeconstructFailed {0: own, 1: (int collected, bool unknown, bool full), 4: 266}`: items of a
-/// `Deconstruct` were not collected; the window rebuilds its list and says "full", else
-/// "unknown", else "does not Loot Collect into anything" (FACT, `FUN_140249380`,
-/// `FUN_1402495c0`; no refusal OBSERVED).
+/// `Deconstruct` were not collected. The window rebuilds its list and says "full", else "unknown",
+/// else "does not Loot Collect into anything" (`FUN_140249380`, `FUN_1402495c0`). No refusal seen.
 #[must_use]
 pub fn deconstruct_failed(own: u64, collected: i64, unknown: bool, full: bool) -> RawMessage {
     let flag = |set: bool| Param::Uint(u64::from(set));
@@ -358,7 +318,7 @@ pub fn deconstruct_failed(own: u64, collected: i64, unknown: bool, full: bool) -
 }
 
 /// `OnBuyBackFailed {0: own, 1: (int bought), 4: 266}`: records of a `BuyBack` were not bought
-/// back; the window rebuilds its list and says so (FACT, `FUN_1402494b0`; none OBSERVED).
+/// back; the window rebuilds its list and says so (`FUN_1402494b0`; none seen).
 #[must_use]
 pub fn buy_back_failed(own: u64, bought: i64) -> RawMessage {
     action_event(
@@ -370,8 +330,8 @@ pub fn buy_back_failed(own: u64, bought: i64) -> RawMessage {
 }
 
 /// `ReceiveItemRPC (gem, "OnUpgradeFinished", 361, (int result))` on the container holding the gem
-/// ([`super::store::item_rpc_reply`]): what came of its upgrade, which the gem windows show (FACT,
-/// 0x2D2's handler; OBSERVED S1, `(int 2)` with field 4 364, before the upgrade's update).
+/// ([`super::store::item_rpc_reply`]): what came of its upgrade, which the gem windows show
+/// (0x2D2's handler; seen S1, `(int 2)` with field 4 364, before the upgrade's update).
 #[must_use]
 pub fn upgrade_finished(own: u64, container: u32, item: u64, result: i64) -> RawMessage {
     super::store::item_rpc_reply(
@@ -385,9 +345,8 @@ pub fn upgrade_finished(own: u64, container: u32, item: u64, result: i64) -> Raw
 }
 
 /// `ReceiveItemRPC (box, "OnUpgradeFinished", 241, (uint 0, "", 0, 0, 0, 0))` on the container
-/// holding the box ([`super::store::item_rpc_reply`]): a LOOT BOX window's open refused (FACT,
-/// `FUN_1406ef820`; FACT the message it shows; its 0 INFERRED against the 2 of every open
-/// OBSERVED).
+/// holding the box ([`super::store::item_rpc_reply`]): a LOOT BOX window's open refused, with
+/// the message it shows (`FUN_1406ef820`). Its 0 is a guess; a successful open carries 2.
 #[must_use]
 pub fn lockbox_refused(own: u64, container: u32, item: u64) -> RawMessage {
     let zeros = [0; 4].map(Param::Int);
@@ -397,8 +356,7 @@ pub fn lockbox_refused(own: u64, container: u32, item: u64) -> RawMessage {
 
 /// `ReceiveItemRPC (box, "OnUpgradeFinished", 241, (uint 2, prefab, count, tier, rarity,
 /// quality))` on the container that held the box ([`lockbox_refused`]): what a LOOT BOX window's
-/// open gave, which the window shows, its words by the tier (OBSERVED 44 of 44 with
-/// [`super::GRANT_COMPLETE_STATUS`]).
+/// open gave. The window shows it, its words by the tier, with [`super::GRANT_COMPLETE_STATUS`].
 #[must_use]
 pub fn lockbox_opened(own: u64, container: u32, item: u64, reward: &Reward) -> RawMessage {
     let opened = [
@@ -423,8 +381,8 @@ fn lockbox_finished(own: u64, container: u32, item: u64, values: &[Param]) -> Ra
     )
 }
 
-/// `ReceiveItemRPC (box, "OnConsumed", 398, ()·00)` on the container that held the box
-/// ([`super::store::item_rpc_reply`]): a ring box used up (OBSERVED 5 of 5, S1).
+/// `ReceiveItemRPC (box, "OnConsumed", 398, () * 00)` on the container that held the box
+/// ([`super::store::item_rpc_reply`]): a ring box used up.
 #[must_use]
 pub fn box_consumed(own: u64, container: u32, item: u64) -> RawMessage {
     super::store::item_rpc_reply(
@@ -437,12 +395,12 @@ pub fn box_consumed(own: u64, container: u32, item: u64) -> RawMessage {
     )
 }
 
-/// The registry index of an experience coin's component 0x2E0 (FACT, the registry).
+/// The registry index of an experience coin's component 0x2E0 (the registry).
 const EXPERIENCE_COIN_COMPONENT_ID: u32 = 368;
 
 /// `ReceiveItemRPC (coin, "OnConsumed", 368, ())` on the container that held an experience coin
-/// ([`super::store::item_rpc_reply`]): its 0x2E0 handles `OnConsumed` (FACT `FUN_140676670`); the
-/// form is the ring box's (INFERRED, no capture used a coin).
+/// ([`super::store::item_rpc_reply`]): its 0x2E0 handles `OnConsumed` (`FUN_140676670`); the
+/// form is the ring box's.
 #[must_use]
 pub fn experience_coin_consumed(own: u64, container: u32, item: u64) -> RawMessage {
     super::store::item_rpc_reply(
@@ -455,14 +413,14 @@ pub fn experience_coin_consumed(own: u64, container: u32, item: u64) -> RawMessa
     )
 }
 
-/// The registry index of a title item's component 0x812 (FACT, the registry).
+/// The registry index of a title item's component 0x812 (the registry).
 const TITLE_ITEM_COMPONENT_ID: u32 = 1033;
 
 /// `ReceiveItemRPC (item, "OnSuccess", 1033, (i64 own, list[string] titles,
-/// "$Title_Consumable_Complete"))` on the container that held the title item `item`: the titles
-/// its use gave the own entity `own` (FACT the server's use `FUN_1405e81a0` sends it on the item's
-/// component after the take, the client's `FUN_1401646d0` reads the three; the item RPC's form a
-/// coin's, INFERRED).
+/// "$Title_Consumable_Complete"))` on the container that held the title item `item`: the titles its
+/// use gave the player's own entity `own`. The server's use `FUN_1405e81a0` sends it on the item's
+/// component after the take. The client's `FUN_1401646d0` reads the three. The item RPC's form is
+/// assumed to be a coin's.
 #[must_use]
 pub fn title_item_used(own: u64, (container, item): (u32, i64), titles: &[String]) -> RawMessage {
     let titles = titles.iter().map(|title| Param::text(title.as_str()));
@@ -481,7 +439,7 @@ pub fn title_item_used(own: u64, (container, item): (u32, i64), titles: &[String
 }
 
 /// `ReceiveItemRPC (item, "OnFailure", 1033, (i64 own, "$Title_Consumable_Has_All"))`: a title
-/// item's use refused, the item kept, its player owning what it gives (FACT `FUN_1405e81a0`; the
+/// item's use refused, the item kept, its player owning what it gives (`FUN_1405e81a0`; the
 /// form as [`title_item_used`]'s).
 #[must_use]
 pub fn title_item_refused(own: u64, (container, item): (u32, i64)) -> RawMessage {
@@ -498,17 +456,13 @@ pub fn title_item_refused(own: u64, (container, item): (u32, i64)) -> RawMessage
     )
 }
 
-/// The text of a title item's [`title_item_used`] (FACT, the exe).
+/// The text of a title item's [`title_item_used`].
 const TITLE_ITEM_DONE: &str = "$Title_Consumable_Complete";
-/// The text of a title item's [`title_item_refused`] (FACT, the exe).
+/// The text of a title item's [`title_item_refused`].
 const TITLE_ITEM_HAS_ALL: &str = "$Title_Consumable_Has_All";
 
 /// `ReceiveItemRPC (item, "OnBlocked", 398, (bool applied, reason))` on the container that holds
-/// a 0x31C item ([`super::store::item_rpc_reply`]): its use refused, kept. The client shows a
-/// reason that is not empty as it is, else `$Effect_Consumable_Already_Applied` for a true and
-/// `$Effect_Consumable_Blocked` ("You cannot use this item at this time.") for a false (FACT,
-/// `FUN_140674630`, `FUN_140138e00`); a true travels as `uint` 2 (OBSERVED tf, 2 of 2 Lucky Clover
-/// uses again).
+/// a 0x31C item ([`super::store::item_rpc_reply`]): its use refused, kept.
 #[must_use]
 pub fn consumable_blocked(
     own: u64,
@@ -530,12 +484,12 @@ pub fn consumable_blocked(
     )
 }
 
-/// The sound of a ring box's `CooldownComplete`, the one the exe's cooldown start gives an item
-/// without the tag `silentcooldown` (FACT, `FUN_14065ccf0`; OBSERVED 5 of 5, S1).
+/// The sound of a ring box's `CooldownComplete`, the one the game's cooldown start gives an
+/// item without the tag `silentcooldown` (`FUN_14065ccf0`).
 pub const COOLDOWN_SOUND: &str = "$SFX_COOLDOWN";
 
 /// `BeginInteraction {0: player, 1: (i64 subject)}`, no field 4, 42 B: how the others see a
-/// `BeginOrQueueInteraction`, without its counter and path (OBSERVED, s7-net-events section 7.4).
+/// `BeginOrQueueInteraction`, without its counter and path.
 #[must_use]
 pub fn begin_interaction(player: u64, subject: i64) -> RawMessage {
     action_event(
@@ -547,15 +501,14 @@ pub fn begin_interaction(player: u64, subject: i64) -> RawMessage {
 }
 
 /// `EndInteraction {0: player, 1: ()}`, no field 4, 31 B: how the others see an
-/// `EndOrQueueInteraction` (OBSERVED, s7-net-events section 7.4).
+/// `EndOrQueueInteraction`.
 #[must_use]
 pub fn end_interaction(player: u64) -> RawMessage {
     action_event(player, net_event::END_INTERACTION, &[], 0)
 }
 
 /// `DisableWingsMovement {}` (294, 40 B) and `BeginJumpWithId (i64 jump)` (no field 4, 41 B), to
-/// share one frame: how the others see a jump, with the jumper's own counter (OBSERVED in 3,059 of
-/// 3,060 relayed jumps; s7-net-events section 6).
+/// share one frame: how the others see a jump, with the jumper's own counter.
 #[must_use]
 pub fn jump_begin_relay(jumper: u64, jump: i64) -> Vec<RawMessage> {
     vec![
@@ -569,8 +522,8 @@ pub fn jump_begin_relay(jumper: u64, jump: i64) -> Vec<RawMessage> {
     ]
 }
 
-/// `EndJumpWithId (i64 jump)`, no field 4, 39 B, relayed to the others (OBSERVED, a median of
-/// 160 ms after the begin; s7-net-events section 6).
+/// `EndJumpWithId (i64 jump)`, no field 4, 39 B, relayed to the others (a median of
+/// 160 ms after the begin).
 #[must_use]
 pub fn jump_end_relay(jumper: u64, jump: i64) -> RawMessage {
     action_event(
@@ -582,7 +535,7 @@ pub fn jump_end_relay(jumper: u64, jump: i64) -> RawMessage {
 }
 
 /// `EnableWingsMovement {}` (39 B) or `DisableWingsMovement {}` (40 B), field 4 = 294, relayed to
-/// the others under the player's id (OBSERVED, s7-net-events section 6).
+/// the others under the player's id.
 #[must_use]
 pub fn wings_movement(player: u64, enabled: bool) -> RawMessage {
     let name = if enabled {
@@ -594,7 +547,7 @@ pub fn wings_movement(player: u64, enabled: bool) -> RawMessage {
 }
 
 /// `LandedJumpWithId (i64 jump)`, no field 4, to the jumper and the others: the jump `jump`, not
-/// ended, came down (OBSERVED 87: aw, na, cl; INFERRED when, [`net_event::LANDED_JUMP_WITH_ID`]).
+/// ended, came down. When it goes out is a guess ([`net_event::LANDED_JUMP_WITH_ID`]).
 #[must_use]
 pub fn jump_landed(jumper: u64, jump: i64) -> RawMessage {
     action_event(
@@ -606,7 +559,7 @@ pub fn jump_landed(jumper: u64, jump: i64) -> RawMessage {
 }
 
 /// `Deactivate {}` on the player's gliding 0x1EA, field 4 = 245, to the others: its glide ended
-/// (OBSERVED 58, each at a glide's end: about 25 beside the jump's relay, the others beside a
+/// (58, each at a glide's end: about 25 beside the jump's relay, the others beside a
 /// landing, an interaction, or alone).
 #[must_use]
 pub fn glide_off(player: u64) -> RawMessage {
@@ -619,7 +572,7 @@ pub fn glide_off(player: u64) -> RawMessage {
 }
 
 /// `StartClientSpecial (string anim, bool) {4: 44}`: how the others see a player's special
-/// animation, its `StartSpecial` as it was (FACT, the authority's sender; no capture).
+/// animation, its `StartSpecial` as it was (the authority's sender; no capture).
 #[must_use]
 pub fn start_client_special(player: u64, anim: &[u8], on: bool) -> RawMessage {
     action_event(
@@ -633,9 +586,9 @@ pub fn start_client_special(player: u64, anim: &[u8], on: bool) -> RawMessage {
     )
 }
 
-/// `Correct (f64 client time, vec3f position, vec3f velocity) {4: 28}` on the own entity: the
-/// authority puts its player back at `position` as of its `MovementUpdate` of `time` (OBSERVED aw
-/// 2, a 35-byte blob; FACT the sender's first two).
+/// `Correct (f64 client time, vec3f position, vec3f velocity) {4: 28}` on the player's own entity:
+/// the authority puts its player back at `position` as of its `MovementUpdate` of `time`. It's a
+/// 35-byte blob in the official data (the sender's first two).
 #[must_use]
 pub fn correct(own: u64, time: f64, position: [f32; 3], velocity: [f32; 3]) -> RawMessage {
     net_event_message(
@@ -650,8 +603,7 @@ pub fn correct(own: u64, time: f64, position: [f32; 3], velocity: [f32; 3]) -> R
     )
 }
 
-/// `SetRotationLocal {0: player, 1: (quaternion), 4: 23}`: how the others see a player's facing
-/// (OBSERVED form, a median of 0.25 s apart; s7-net-events section 5.3).
+/// `SetRotationLocal {0: player, 1: (quaternion), 4: 23}`: how the others see a player's facing.
 #[must_use]
 pub fn rotation_local(player: u64, yaw: f32) -> RawMessage {
     action_event(
@@ -662,7 +614,7 @@ pub fn rotation_local(player: u64, yaw: f32) -> RawMessage {
     )
 }
 
-/// The emotes the client plays, by `StartEmote`'s number (FACT, the name table `FUN_1405c0c50`;
+/// The emotes the client plays, by `StartEmote`'s number (the name table `FUN_1405c0c50`;
 /// 11 is `sleep` too): `(number, name)`, in number order.
 pub const EMOTES: [(i64, &str); 10] = [
     (1, "sit"),
@@ -678,8 +630,8 @@ pub const EMOTES: [(i64, &str); 10] = [
 ];
 
 /// `StartEmote {0: player, 1: (int emote), 4: 44}`: how the others see a player emote, the
-/// animation [`EMOTES`] names (OBSERVED event on other players, s7-net-events section 14; the
-/// handler and the numbers FACT, [`net_event::START_EMOTE`]).
+/// animation [`EMOTES`] names (seen event on other players; the
+/// handler and the numbers [`net_event::START_EMOTE`]).
 #[must_use]
 pub fn start_emote(player: u64, emote: i64) -> RawMessage {
     action_event(
@@ -691,8 +643,8 @@ pub fn start_emote(player: u64, emote: i64) -> RawMessage {
 }
 
 /// `TeleportTo {0: own, 1: (vec3f position, f32 0.0)}`, no field 4, 45 B, which the client
-/// confirms with `FinishTeleport (vec3f position)` (OBSERVED: 2.115 and 2.128 s after an
-/// `ability_homeworld` begin, to the hub's spawn; s7-net-events section 7.3).
+/// confirms with `FinishTeleport (vec3f position)` (2.115 and 2.128 s after an
+/// `ability_homeworld` begin, to the hub's spawn).
 #[must_use]
 pub fn teleport_to(own: u64, position: [f32; 3]) -> RawMessage {
     action_event(
@@ -714,8 +666,8 @@ const DYING_EFFECTS_COMPONENT_ID: u32 = 32;
 pub const FISHING_COMPONENT_ID: u32 = 257;
 
 /// `SetVelocity {0: entity, 1: (vec3f velocity), 4: 23}`: the entity moves at `velocity` from
-/// where it is, until told otherwise; the client carries it along (OBSERVED form and dead
-/// reckoning, s8-mob-motion sections 3.1 and 8).
+/// where it is, until told otherwise; the client carries it along (seen form and dead
+/// reckoning).
 #[must_use]
 pub fn set_velocity(entity: u64, velocity: [f32; 3]) -> RawMessage {
     action_event(
@@ -727,8 +679,7 @@ pub fn set_velocity(entity: u64, velocity: [f32; 3]) -> RawMessage {
 }
 
 /// `AddExternalVelocityLocal {0: entity, 1: (vec3f velocity), 4: 23}`: a knockback, which the
-/// client adds to the entity's velocity (FACT `FUN_1408f8e60`; OBSERVED form, s8-mob-attacks
-/// section 4.1).
+/// client adds to the entity's velocity (`FUN_1408f8e60`; seen form).
 #[must_use]
 pub fn add_external_velocity(entity: u64, velocity: [f32; 3]) -> RawMessage {
     action_event(
@@ -741,7 +692,7 @@ pub fn add_external_velocity(entity: u64, velocity: [f32; 3]) -> RawMessage {
 
 /// A mob sets off from `position` facing `yaw` at `velocity`, or stops there (a zero velocity), in
 /// one frame: `SetRotationLocal`, `SetVelocity`, the locomotion state ([`mob_locomotion`]) and its
-/// transform, at once where the official server spread them (OBSERVED, s8-mob-motion section 4.1).
+/// transform, at once where the official server spread them.
 #[must_use]
 pub fn mob_motion(
     entity: u64,
@@ -763,7 +714,7 @@ pub fn mob_motion(
 
 /// An ally sets off from `position` facing `yaw` at `velocity`, turns, changes its pace from `was`
 /// to `pace` or stops there, in one frame: a mob's motion with the pace's change ([`ally_pace`])
-/// after the net events (OBSERVED, docs/research/gear-items.md section 6.3).
+/// after the net events.
 #[must_use]
 pub fn ally_motion(
     ally: u64,
@@ -780,15 +731,14 @@ pub fn ally_motion(
 }
 
 /// `UseItemInSlot {0: mob, 1: (uint slot)}`, no field 4: the mob uses the ability of its slot
-/// `slot` (0, the basic attack), which shows its swing (OBSERVED, 16 in S1; s8-mob-attacks section
-/// 2.1).
+/// `slot` (0, the basic attack), which shows its swing (16 in S1).
 #[must_use]
 pub fn mob_attack(mob: u64, slot: u64) -> RawMessage {
     action_event(mob, net_event::USE_ITEM_IN_SLOT, &[Param::Uint(slot)], 0)
 }
 
-/// `SetHealthLocal {0: entity, 1: (i64 health), 4: 1}`: the health after a hit, whole (OBSERVED on
-/// mobs and players, s8-combat section 4.1, s8-mob-attacks section 4.1).
+/// `SetHealthLocal {0: entity, 1: (i64 health), 4: 1}`: the health after a hit, whole, on mobs
+/// and players.
 #[must_use]
 pub fn set_health_local(entity: u64, health: i64) -> RawMessage {
     action_event(
@@ -799,8 +749,8 @@ pub fn set_health_local(entity: u64, health: i64) -> RawMessage {
     )
 }
 
-/// How a hit came, as `DamageReceived`'s two ints show it (OBSERVED: a melee hit on a mob
-/// `(1, 0)`, a projectile's or a mob's hit `(0, 0)`; meanings UNKNOWN, s8-combat section 4.2).
+/// How a hit came, as `DamageReceived`'s two ints show it (a melee hit on a mob
+/// `(1, 0)`, a projectile's or a mob's hit `(0, 0)`; meanings unknown).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HitKind {
     /// A player's melee swing.
@@ -810,7 +760,7 @@ pub enum HitKind {
 }
 
 /// `DamageReceived {0: entity, 1: (int a, i64 attacker, i64 source, int b), 4: 1}`, with the
-/// attacker as source (OBSERVED, s8-combat section 8.3, s8-mob-attacks section 4.1).
+/// attacker as source.
 #[must_use]
 pub fn damage_received(entity: u64, attacker: u64, kind: HitKind) -> RawMessage {
     let a = match kind {
@@ -832,8 +782,8 @@ pub fn damage_received(entity: u64, attacker: u64, kind: HitKind) -> RawMessage 
 }
 
 /// `PlayDyingEffects {0: mob, 1: (uint 2, vec3f facing, f32 1.0, f32 4.0), 4: 32}`, after the
-/// killing blow's `DamageReceived`; the facing is the dying mob's forward vector (OBSERVED form,
-/// 44 deaths; the meaning of 2, 1.0 and 4.0 UNKNOWN; s8-combat section 5).
+/// killing blow's `DamageReceived`; the facing is the dying mob's forward vector (seen form,
+/// 44 deaths; the meaning of 2, 1.0 and 4.0 unknown).
 #[must_use]
 pub fn play_dying_effects(mob: u64, yaw: f32) -> RawMessage {
     action_event(
@@ -849,19 +799,14 @@ pub fn play_dying_effects(mob: u64, yaw: f32) -> RawMessage {
     )
 }
 
-/// The part loss component (FACT, the schema).
+/// The part loss component (the schema).
 const PARTS_WIRE: u64 = 0x1B2;
-/// The model rig (FACT, the schema).
+/// The model rig (the schema).
 const RIG_WIRE: u64 = 0x50;
 
-/// Parts of `mob` came off: `parts` by their index in its 0x1B2 list of
-/// `entries`: per part `DetachPart` as it comes off (FACT `FUN_1407046d0`, `FUN_140262000`), then
-/// one update of the entries' f1 and 0x50 f1 (FACT `FUN_1407043a0`; OBSERVED on the shadow knight,
-/// 75 of 75).
-///
-/// # Panics
-///
-/// Never: the components are the schema's.
+/// Parts of `mob` came off: `parts` by their index in its 0x1B2 list of `entries`. Per part,
+/// `DetachPart` as it comes off (`FUN_1407046d0`, `FUN_140262000`). Then one update of the
+/// entries' f1 and 0x50 f1 (`FUN_1407043a0`).
 #[must_use]
 pub fn parts_lost(
     mob: u64,
@@ -901,9 +846,8 @@ pub fn parts_lost(
 }
 
 /// `PlayDyingEffects {0: player, 1: (uint 2, vec3f away, f32 1.0, f32 4.0), 4: 32}` of a dying
-/// player: `away` the unit vector from its killer to it on the ground plane (the PS4 stub's;
-/// OBSERVED PC 0 for a death in lava), and 4.0 (OBSERVED PC: the club world's death 1 of 1, the
-/// minigame's 2 of 2 and the Pinnacle's 2 of 2; the PS4 stub's 2.0 not seen on PC).
+/// player. `away` is the unit vector from its killer to it on the ground plane, 0 for a death
+/// in lava. Then 4.0, where the PS4 code has 2.0.
 #[must_use]
 pub fn player_dying_effects(player: u64, away: [f32; 3]) -> RawMessage {
     let last = 4.0;
@@ -920,10 +864,10 @@ pub fn player_dying_effects(player: u64, away: [f32; 3]) -> RawMessage {
     )
 }
 
-/// `OnFloorSetCompleted {0: own, 1: (int floor − 1, int difficulty, f32 seconds, list[int]), 4:
-/// 313}`: the player's run cleared floor `floor` (from 1) at `difficulty` in the run's `seconds`,
-/// with the floor's list (OBSERVED 103-463 capture, 6 of 6; the list's meaning
-/// UNKNOWN). The client's 0x272 handler shows the boss's defeat (INFERRED, the protocol map).
+/// `OnFloorSetCompleted {0: own, 1: (int floor - 1, int difficulty, f32 seconds, list[int]), 4:
+/// 313}`: the player's run cleared floor `floor` (from 1) at `difficulty` in the run's `seconds`.
+/// It carries the floor's list, whose meaning is unknown. The client's 0x272 handler shows the
+/// boss's defeat.
 #[must_use]
 pub fn floor_set_completed(
     own: u64,
@@ -948,7 +892,7 @@ pub fn floor_set_completed(
 }
 
 /// `GrantExperience {0: own, 1: (int amount), 4: 10}`: experience the player's active class gained,
-/// to its own client, which shows "+n XP" (OBSERVED form in S1's kill frames, 36 B; FACT what the
+/// to its own client, which shows "+n XP" (seen form in S1's kill frames, 36 B; what the
 /// client does, `FUN_14021bf00`).
 #[must_use]
 pub fn grant_experience(own: u64, amount: u32) -> RawMessage {
@@ -961,9 +905,9 @@ pub fn grant_experience(own: u64, amount: u32) -> RawMessage {
 }
 
 /// `ApplyEffects {0: own, 1: (string particles, string sound, string text), 4: 399}`: the player
-/// found loot whose roll tells it so, to its own client, which plays the particles and the sound
-/// and shows the text (OBSERVED: c1's and hub-world's Chaos Chest drops, in the frame of the
-/// chest's death after its cubes; FACT the handler, `FUN_140145540`).
+/// found loot whose roll tells it so, to its own client. The client plays the particles and the
+/// sound and shows the text. Seen with c1's and hub-world's Chaos Chest drops, in the frame of
+/// the chest's death after its cubes. The handler is `FUN_140145540`.
 #[must_use]
 pub fn apply_effects(own: u64, found: &Found) -> RawMessage {
     let Found {
@@ -984,8 +928,8 @@ pub fn apply_effects(own: u64, found: &Found) -> RawMessage {
 }
 
 /// `ApplyLevelUpEffects {0: player, 1: (int level, uint 0), 4: 10}`: the player's class reached
-/// `level`, not by prestige; every client that sees the player plays the level-up particles (FACT,
-/// `FUN_14021b220`; the form OBSERVED on other players in S1).
+/// `level`, not by prestige; every client that sees the player plays the level-up particles
+/// (`FUN_14021b220`).
 #[must_use]
 pub fn apply_level_up_effects(player: u64, level: u32) -> RawMessage {
     action_event(
@@ -996,14 +940,14 @@ pub fn apply_level_up_effects(player: u64, level: u32) -> RawMessage {
     )
 }
 
-/// The source of an admin's mastery grant (ours): none the client names, so that it shows the
-/// mastery gain without a source's message (FACT: the client's handler `FUN_14025efa0` shows one
-/// for the sources 0 to 5, 7 to 19, 21, 22 and 29, nothing for any other).
+/// The source of an admin's mastery grant: none the client names, so that it shows the
+/// mastery gain without a source's message. The client's handler `FUN_14025efa0` shows one
+/// for the sources 0 to 5, 7 to 19, 21, 22 and 29, nothing for any other.
 pub const MASTERY_NO_SOURCE: i64 = -1;
 
 /// `GrantExperience {0: own, 1: (int points, int source, int detail, string name), 4: 226}`:
-/// TRV mastery experience the player gained, to its own client (OBSERVED form, the goldens'
-/// mastery grants; FACT the client's reading, `FUN_14013e2d0`).
+/// TRV mastery experience the player gained, to its own client (seen form, the captures'
+/// mastery grants; the client's reading, `FUN_14013e2d0`).
 #[must_use]
 pub fn mastery_experience(
     own: u64,
@@ -1015,10 +959,8 @@ pub fn mastery_experience(
     track_grant(own, index, points, source, (detail, name))
 }
 
-/// [`mastery_experience`] of `track`: on the Geode mastery's 432 for its track (OBSERVED form,
-/// na: 11 grants, each of 0 points beside a class level's TRV grant). `None` for Battle Level,
-/// whose component (0x2C2, index 353) the client builds from no class of its own to take a net
-/// event (FACT: its only factory is the shared one, `FUN_1408e5fb0`).
+/// [`mastery_experience`] of `track`: on the Geode mastery's 432 for its track (seen form,
+/// na: 11 grants, each of 0 points beside a class level's TRV grant).
 #[must_use]
 pub fn track_experience(
     own: u64,
@@ -1069,10 +1011,8 @@ pub fn completed_badge(own: u64, group: &str, rank: i64) -> RawMessage {
 }
 
 /// `ApplyLevelUpEffects {0: player, 1: (int level, uint 0), 4: 226}`: the player's TRV mastery
-/// reached `level`; every client that sees the player plays the mastery's level-up (OBSERVED form
-/// on other players in the goldens; FACT the client's handler, `FUN_14025f9a0`). The Geode track's
-/// goes on 432 (INFERRED from the shared class; the exe holds `$GeodeMasteryRankUp`); Battle
-/// Level's on none ([`track_experience`]).
+/// reached `level`; every client that sees the player plays the mastery's level-up (seen form
+/// on other players in the captures; the client's handler, `FUN_14025f9a0`).
 #[must_use]
 pub fn track_level_up(player: u64, track: Track, level: u32) -> Option<RawMessage> {
     Some(action_event(
@@ -1083,37 +1023,37 @@ pub fn track_level_up(player: u64, track: Track, level: u32) -> Option<RawMessag
     ))
 }
 
-/// `OnDeathSave {0: own, 1: (), 4: 1}`: a lethal hit left the player at 1, to its own client
-/// (OBSERVED 7 of 7 with survival, 0 with a real death; the PS4 stub's lead does not hold on PC).
+/// `OnDeathSave {0: own, 1: (), 4: 1}`: a lethal hit left the player at 1, to its own
+/// client. It never comes with a real death.
 #[must_use]
 pub fn on_death_save(own: u64) -> RawMessage {
     action_event(own, net_event::ON_DEATH_SAVE, &[], HEALTH_COMPONENT_ID)
 }
 
 /// `OnPlayerDeath {0: player, 1: ()}`, no field 4: the player died; its own client turns the
-/// respawn keys on (FACT, `FUN_140491270`).
+/// respawn keys on (`FUN_140491270`).
 #[must_use]
 pub fn on_player_death(player: u64) -> RawMessage {
     action_event(player, net_event::ON_PLAYER_DEATH, &[], 0)
 }
 
-/// `OnPlayerResurrect {0: player, 1: ()}`, no field 4: the dead player lives again (FACT,
-/// `FUN_1404912e0`).
+/// `OnPlayerResurrect {0: player, 1: ()}`, no field 4: the dead player lives again
+/// (`FUN_1404912e0`).
 #[must_use]
 pub fn on_player_resurrect(player: u64) -> RawMessage {
     action_event(player, net_event::ON_PLAYER_RESURRECT, &[], 0)
 }
 
-/// What a number over a target shows, `QueueCombatText`'s int (OBSERVED, s8-combat sections 4.1
-/// and 4.2; the chloromancer golden).
+/// What a number over a target shows, `QueueCombatText`'s int (the chloromancer
+/// capture).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CombatText {
-    /// A hit's kind, its `DamageParameters` f22 (INFERRED; OBSERVED it fits every kind seen: 1 a
-    /// bullet's, 2 an explosion's, 0 a cyclone's, 4 a minion's and a plant's).
+    /// A hit's kind, probably its `DamageParameters` f22: 1 a bullet's, 2 an explosion's, 0
+    /// a cyclone's, 4 a minion's and a plant's.
     Hit(i64),
-    /// 3, on about a fifth of the hits: a critical hit (INFERRED).
+    /// 3, on about a fifth of the hits: a critical hit.
     Critical,
-    /// 5: a heal (72 of 72).
+    /// 5: a heal.
     Heal,
 }
 
@@ -1156,8 +1096,7 @@ pub fn queue_combat_text(attacker: u64, target: u64, amount: i64, kind: CombatTe
 }
 
 /// `OnDamageDealt {0: dealer, 1: (i64 target, i64 amount), 4: 1}`, to the dealer's player only: a
-/// player that hit a mob, or a mob's hit to the player it hit (OBSERVED, s8-combat section 4.1,
-/// s8-mob-attacks section 4.1).
+/// player that hit a mob, or a mob's hit to the player it hit.
 #[must_use]
 pub fn on_damage_dealt(dealer: u64, target: u64, amount: i64) -> RawMessage {
     action_event(
@@ -1171,9 +1110,9 @@ pub fn on_damage_dealt(dealer: u64, target: u64, amount: i64) -> RawMessage {
     )
 }
 
-/// `SpawnedLure {0: player, 1: (int64 bobber), 4: 257}`: the fisher's bobber floats (FACT the
-/// handler `FUN_1406d4640`, which takes it in state 1 alone; OBSERVED on an observer, in the
-/// bobber's frame; ours to the owner).
+/// `SpawnedLure {0: player, 1: (int64 bobber), 4: 257}`: the fisher's bobber floats, in
+/// the bobber's frame. The handler `FUN_1406d4640` takes it in state 1 alone. Observers
+/// get it; trvd also sends it to the owner.
 #[must_use]
 pub fn spawned_lure(player: u64, bobber: u64) -> RawMessage {
     // The id's eight bytes as they are.
@@ -1187,8 +1126,7 @@ pub fn spawned_lure(player: u64, bobber: u64) -> RawMessage {
 }
 
 /// `SpawnedLoot {0: player, 1: (int rarity), 4: 257}`, to the fisher alone after its catch's drop:
-/// its client plays `Play_fishing_catch_<KItemRarity>` (FACT `FUN_1406d43e0`, which does nothing
-/// else; ours the frame).
+/// its client plays `Play_fishing_catch_<KItemRarity>` (`FUN_1406d43e0`, which does nothing else).
 #[must_use]
 pub fn spawned_loot(player: u64, rarity: i64) -> RawMessage {
     action_event(
@@ -1199,15 +1137,15 @@ pub fn spawned_loot(player: u64, rarity: i64) -> RawMessage {
     )
 }
 
-/// `CancelFishing {0: player, 1: (), 4: 257}`, with every hit on a player, fishing or not
-/// (OBSERVED, 46 of 46; s8-mob-attacks section 4.1).
+/// `CancelFishing {0: player, 1: (), 4: 257}`, with every hit on a player, fishing or
+/// not.
 #[must_use]
 pub fn cancel_fishing(player: u64) -> RawMessage {
     action_event(player, net_event::CANCEL_FISHING, &[], FISHING_COMPONENT_ID)
 }
 
 /// The fishing service `service`'s nibble chance `chance`: `WORLD_ENTITY_UPDATE {0: service, 1:
-/// its whole 0x7F4, f0 the chance}` (OBSERVED aw, na: `f40f 06 04 <f32> 1e`).
+/// its whole 0x7F4, f0 the chance}`.
 #[must_use]
 pub fn fishing_nibble(service: u64, chance: f32) -> RawMessage {
     let mut body =
@@ -1218,7 +1156,7 @@ pub fn fishing_nibble(service: u64, chance: f32) -> RawMessage {
     super::entities::entity_update(service, &[update.bytes()])
 }
 
-/// `WORLD_AREA_TAG {0: "FishingPoolGroup"}`, to the others at a cast's end (OBSERVED S1, 9 in the
+/// `WORLD_AREA_TAG {0: "FishingPoolGroup"}`, to the others at a cast's end (S1, 9 in the
 /// hub).
 #[must_use]
 pub fn fishing_area_tag() -> RawMessage {

@@ -1,13 +1,8 @@
-//! A room's dressing (G3; gap-2-7 §7-8, gen-a §6, gen-b §5): what the kit's markers become (the
-//! role's taglights on 0x49 and 0x4A, rock stamps on 0x45, still milk flowed on 0x46, the hoard
-//! and the egg on 0x4B), and the per-room quotas over the kit's span ends: the branch trail, wall
-//! turrets by tier, plants by tier, crystal coins, the hoard of an end, ore nodes grown through the
-//! dirt by tier, and the spawner sites. Every cell is worked in the kit's frame and placed by the
-//! room's orientation; a cell's bits 27-28 take a facing placed with it, else a drawn quarter. A
-//! cell on a wall (a turret, a wall plant, the trail) carries `walls.bits` in bits 24-26 and faces
-//! out of its wall: without them the client stands it on the cell's floor, off its wall.
-//! The materials are the install prefabs' ([`super::CaveKits::materials`]); an item whose
-//! prefab has none is left out.
+//! Dresses a room. It sets what the kit's markers become. The role's taglights go on 0x49 and 0x4A,
+//! rock stamps on 0x45, still milk flowed on 0x46, and the hoard and the egg on 0x4B. It fills the
+//! per-room quotas over the kit's span ends. Those are the branch trail, wall turrets by tier,
+//! plants by tier, crystal coins and the hoard of an end. Then ore nodes grown through the dirt by
+//! tier, and the spawner sites.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
@@ -28,7 +23,6 @@ use crate::geode::tiers::SLOT_EDGE;
 /// cave_x.yaml `roles`.
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
-#[allow(missing_docs)]
 pub struct RolesData {
     pub main: Light,
     pub branch: Light,
@@ -38,7 +32,6 @@ pub struct RolesData {
 /// A role's light: the marker it stands on, its prefab, and a branch's trail.
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
-#[allow(missing_docs)]
 pub struct Light {
     pub marker: u8,
     pub prefab: String,
@@ -52,7 +45,6 @@ pub struct Light {
 /// The trail deco of branch rooms, on their walls.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
-#[allow(missing_docs)]
 pub struct Trail {
     pub kind: u16,
     pub value: u32,
@@ -62,7 +54,6 @@ pub struct Trail {
 /// cave_x.yaml `markers`.
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
-#[allow(missing_docs)]
 pub struct MarkersData {
     pub glow: Glow,
     pub milk: Milk,
@@ -73,7 +64,6 @@ pub struct MarkersData {
 /// The 0x45 rocks.
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
-#[allow(missing_docs)]
 pub struct Glow {
     pub marker: u8,
     pub share: f64,
@@ -84,7 +74,6 @@ pub struct Glow {
 /// The 0x46 milk.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
-#[allow(missing_docs)]
 pub struct Milk {
     pub marker: u8,
     pub still: u16,
@@ -94,7 +83,6 @@ pub struct Milk {
 /// cave_x.yaml `coins`.
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
-#[allow(missing_docs)]
 pub struct CoinsData {
     pub small: Quota,
     pub hidden: Quota,
@@ -107,7 +95,6 @@ pub struct CoinsData {
 /// A prefab and its count a room: `n`, or by tier where `by_tier` gives one (C's hidden coins).
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
-#[allow(missing_docs)]
 pub struct Quota {
     pub prefab: String,
     pub n: u32,
@@ -127,7 +114,6 @@ impl Quota {
 /// cave_x.yaml `turrets`.
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
-#[allow(missing_docs)]
 pub struct TurretsData {
     pub prefab: String,
     pub by_tier: Vec<u32>,
@@ -137,7 +123,6 @@ pub struct TurretsData {
 /// cave_x.yaml `walls`: what a decoration on a wall carries.
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
-#[allow(missing_docs)]
 pub struct WallsData {
     /// Bits 24-26, the building tool's rotation that stands a cell on its wall.
     pub bits: u32,
@@ -147,7 +132,6 @@ pub struct WallsData {
 /// cave_x.yaml `spawners`.
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
-#[allow(missing_docs)]
 pub struct SpawnersData {
     pub flowers: Quota,
     pub critters: Critters,
@@ -157,7 +141,6 @@ pub struct SpawnersData {
 /// The critters' sites a room.
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
-#[allow(missing_docs)]
 pub struct Critters {
     pub prefix: String,
     pub n: u32,
@@ -168,7 +151,6 @@ pub struct Critters {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Mount {
-    /// On a floor.
     #[default]
     Floor,
     /// Under a ceiling.
@@ -180,7 +162,6 @@ pub enum Mount {
 /// cave_x.yaml `plants`.
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
-#[allow(missing_docs)]
 pub struct PlantsData {
     pub at: BTreeMap<String, Mount>,
     pub prefix: String,
@@ -190,7 +171,6 @@ pub struct PlantsData {
 /// cave_x.yaml `ore`.
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
-#[allow(missing_docs)]
 pub struct OreData {
     pub kind: u16,
     pub ids: BTreeMap<String, u32>,
@@ -203,14 +183,13 @@ pub struct OreData {
 /// A tier's row: its plants and ore cells a room (means).
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
-#[allow(missing_docs)]
 pub struct TierRow {
     pub plants: BTreeMap<String, f64>,
     pub ore: BTreeMap<String, f64>,
     pub src: String,
 }
 
-/// The block-entity body that names `prefab` (`68`, its length, its bytes; OBSERVED).
+/// The block-entity body that names `prefab` (`68`, its length, its bytes).
 fn record(prefab: &str) -> Vec<u8> {
     crate::delves::ground::dress::record(0x68, prefab)
 }
@@ -274,7 +253,6 @@ impl Dresser<'_> {
         self.kits.materials.get(prefab).copied()
     }
 
-    /// A drawn quarter.
     fn quarter(&mut self) -> u32 {
         self.dice.below(4) as u32
     }
@@ -392,7 +370,7 @@ impl Dresser<'_> {
         let [low, high] = self.data.ore.node;
         let mut left = cells;
         let mut draws = 0;
-        // A seed is drawn over the slot until it lands on dirt near the air (ours: 4096 draws).
+        // A seed is drawn over the slot until it lands on dirt near the air (4096 draws).
         while left > 0 && draws < 4096 {
             draws += 1;
             let seed = [0; 3].map(|_| self.dice.below(EDGE as u64) as i32);

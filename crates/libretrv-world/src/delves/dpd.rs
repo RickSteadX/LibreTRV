@@ -1,21 +1,4 @@
-//! DelvePlayerData, a player's entry in each tier record's 0x3AC T.f6, and the rating writes
-//! (D3c; plan D3c "DPD and rating", gap-2-2 §1.5, §2-§3, gap-2-11 §1.2).
-//!
-//! - **Its seat** ([`Seed`], [`seat`], trvd's host at the join): op 1 of {f0, f3 Rp, f4 Rb, f5
-//!   Minor, f6 Major, f7/f8, f9 = Major + 3, f13 power rank}, f2 never (presence stamps it), f14
-//!   when not 0. The pair is the mode's (the private pair, or the class's public one, D0c), the
-//!   counts the karma `DelveCompletionMinor`/`Major`; f7/f8 0/1 in a private delve, the two karma
-//!   entries' own indices in a public one (u32::MAX for one absent). The first heartbeat after a
-//!   seat on tier 0's path writes f4 = W0 + P anew from the record's ratings (`beat`; the
-//!   capture's +0.049 s shift of W0 left out).
-//! - **The path** (`postpath`, `hooks::on_postpath`, T.f8 set): f3 = Rp + K(S − E) where the
-//!   f32 changed, f14 +1. **The boss** (`boss_died`, `hooks::on_boss_death`): f4 likewise with
-//!   S of the fight's seconds to now (a late kill's too), f9 +1, f14 +3. The lair's deadline
-//!   writes nothing. K is the mode's (25 private, 50 public), a Challenge delve's none. Each
-//!   player present is told its pair as a records fact, which its host keeps in its
-//!   `DelveRecord` (`RecordsPart::Rated`).
-//! - **The next record** ([`carried`], `record::append`): each entry copied without f2, f5 and f6
-//!   +1 (the karma the boss death counted).
+//! Writes DelvePlayerData, a player's entry in each tier record's 0x3AC T.f6, and the ratings.
 
 use std::collections::BTreeMap;
 use std::time::Instant;
@@ -33,13 +16,12 @@ use crate::events::{EntityId, Outgoing, SessionId, WorldEvent};
 use crate::instance::Instance;
 use crate::lootbox::Karma;
 
-/// data/delves/run.yaml: a run's players (D3c).
+/// data/delves/run.yaml: a run's players.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RunData {
     /// Where its values come from.
     pub src: String,
-    /// A death.
     pub death: super::death::DeathData,
     /// The world's shutdown.
     pub shutdown: super::shutdown::ShutdownData,
@@ -68,13 +50,13 @@ fn data() -> &'static DpdData {
 }
 
 /// DelvePlayerData f9 of a player whose `DelveCompletionMajor` count is `major` (Major + 3,
-/// OBSERVED 4 of 4 entries); D8's queue row takes it too.
+/// in all 4 captured entries); the public queue's row takes it too.
 #[must_use]
 pub fn f9(major: i64) -> i64 {
     major + data().major_offset
 }
 
-/// What a player's seat writes (module docs), which its host reads from its account.
+/// What a player's seat writes, which its host reads from its account.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Seed {
     /// f3 and f4; `None` (the defaults kept) in a Challenge delve.
@@ -129,7 +111,7 @@ pub struct DpdState {
     retime: bool,
 }
 
-/// The player `player`'s entry in the current tier's record takes `seed` (module docs), once:
+/// The player `player`'s entry in the current tier's record takes `seed`, once:
 /// an entry carried from an earlier tier, or seated before, keeps what it holds. The next flush
 /// tells it.
 pub fn seat(delve: &mut Delve, player: EntityId, seed: &Seed) {
@@ -152,8 +134,8 @@ pub fn seat(delve: &mut Delve, player: EntityId, seed: &Seed) {
     delve.dpd.retime = true;
 }
 
-/// The heartbeat after a seat: on tier 0's path, f4 = W0 + P of its record's ratings (module
-/// docs).
+/// The heartbeat after a seat: on tier 0's path, f4 = W0 + P of its record's ratings (see the
+/// module docs).
 pub(crate) fn beat(instance: &mut Instance) {
     let Some(delve) = instance.delve.as_mut() else {
         return;
@@ -172,18 +154,18 @@ pub(crate) fn beat(instance: &mut Instance) {
     }
 }
 
-/// Tier `n`'s path ended, T.f8 its score: each present player's path rating (module docs).
+/// Tier `n`'s path ended, T.f8 its score: each present player's path rating.
 pub(crate) fn postpath(instance: &mut Instance, n: u32) -> Vec<Outgoing> {
     rate(instance, n, rating::Part::Path, None)
 }
 
-/// Tier `n`'s boss died at `now`: each present player's boss rating (module docs).
+/// Tier `n`'s boss died at `now`: each present player's boss rating.
 pub(crate) fn boss_died(instance: &mut Instance, n: u32, now: Instant) -> Vec<Outgoing> {
     rate(instance, n, rating::Part::Boss, Some(now))
 }
 
 /// Tier `n`'s `part` rated for each player present, the boss's to `now`: the writes and the
-/// steps of f9 and f14, and each changed pair told to its player.
+/// steps of f9 and f14, and each changed pair sent to its player.
 fn rate(
     instance: &mut Instance,
     n: u32,
@@ -247,7 +229,7 @@ fn rate(
         .collect()
 }
 
-/// `pd` as the next tier's record copies it (module docs).
+/// `pd` as the next tier's record copies it.
 #[must_use]
 pub fn carried(pd: PlayerData) -> PlayerData {
     let step = |count: i64| if count < 0 { count } else { count + 1 };
@@ -282,7 +264,7 @@ mod tests {
 
     const ALICE: SessionId = SessionId(1);
     const BOB: SessionId = SessionId(2);
-    /// A path mob's prefab, its 0x4E f11 0.2 (FACT the delve creatures').
+    /// A path mob's prefab, its 0x4E f11 0.2 (the delve creatures').
     const MOB: &str = "npc/zq_path";
 
     /// A depth-126 private delve's world on flat ground, alice and bob in it at the level cap,
@@ -453,15 +435,15 @@ mod tests {
         grants
     }
 
-    /// Plan D3c test 2. The seats' op 1 (private 0/1, f9 = Major + 3, no f2, no f14 at 0; a
-    /// public seat's class pair and karma indices) and the heartbeat's f4 = W0 + P; run 3's tier
-    /// 126 to the bit: the path's f3 5871.9336 → 5880.5615 with f14 +1 and the path end's 3 % of
-    /// the Paragon step at zone 13, the late kill's f4 5968.936 → 5955.0957 with f9 +1 and f14 +3,
-    /// each pair told; the next record's copy with f5/f6 +1 and no f2; a boss death with S 1
-    /// writes no f4 but f9 and f14, and tells nothing; no path end at zone 7; path kills within
-    /// the zone's pair, the boss's experience by zone.
+    /// The seats' op 1 (private 0/1, f9 = Major + 3, no f2, no f14 at 0; a public seat's class
+    /// pair and karma indices). And the heartbeat's f4 = W0 + P. Run 3's tier 126 matches to the
+    /// bit. The path's f3 goes 5871.9336 -> 5880.5615 with f14 +1 and the path end's 3 % of the
+    /// Paragon step at zone 13. The late kill's f4 goes 5968.936 -> 5955.0957 with f9 +1 and f14
+    /// +3, each pair told. The next record's copy has f5/f6 +1 and no f2. A boss death with S 1
+    /// writes no f4 but f9 and f14, and tells nothing. There is no path end at zone 7. Path kills
+    /// stay within the zone's pair, and the boss's experience goes by zone.
     #[test]
-    fn seats_ratings_and_experience_write_as_observed() {
+    fn seats_ratings_xp_write_observed() {
         let (_store, mut registry, world) = world();
         let mut now = Instant::now();
         let instance = registry.instance_mut(world).unwrap();
@@ -590,7 +572,7 @@ mod tests {
         // No path end below zone 12.
         assert!(xp::path_end(instance, 1).is_empty());
 
-        // Path kills: floor(0.2 × xp.kill) and its bonus, each at about its observed share.
+        // Path kills: floor(0.2 * xp.kill) and its bonus, each at about its observed share.
         let shares: [(u8, &[(u32, f64)]); 4] = [
             (1, &[(2, 0.04), (4, 0.87), (5, 0.09)]),
             (7, &[(16, 0.42), (18, 0.58)]),

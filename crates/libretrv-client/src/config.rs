@@ -1,6 +1,4 @@
 //! Settings of a session: identity, version string, timeouts, limits and policies.
-//!
-//! Nothing here can widen the destination guard: the guard has no setting at all.
 
 use std::time::Duration;
 
@@ -55,7 +53,7 @@ impl Timeouts {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Limits {
     /// Largest frame body accepted (clamped to `16..=`[`libretrv_frame::MAX_BODY_LEN`], P1's 16 MiB
-    /// cap; frame §1).
+    /// cap).
     pub max_body_len: u32,
     /// Most bytes one compressed frame may inflate to, and one player's entity in
     /// `WORLD_PLAYER_FULL_DATA` ([`crate::choices::player_position`]).
@@ -63,10 +61,7 @@ pub struct Limits {
     /// Most messages one frame may carry.
     pub max_messages_per_frame: usize,
     /// Most fields one server message may hold, its nested sequences included; parsing counts
-    /// before it allocates. A message whose body alone is over the limit costs no memory and ends
-    /// the session with [`ClientError::Limit`]; a nested sequence that does not fit is left
-    /// unparsed (see [`MAX_FIELDS_PER_MESSAGE`]). Default [`MAX_FIELDS_PER_MESSAGE`] (INFERRED, see
-    /// there).
+    /// before it allocates.
     pub max_fields_per_message: usize,
     /// Most levels of nested field sequences read below a server message's body. Default
     /// [`MAX_NESTING_DEPTH`].
@@ -131,19 +126,15 @@ pub struct ClientConfig {
     pub names: Vec<String>,
 }
 
-/// The public key of trvd's key exchange (`auth.key_exchange`, the launch kit's `server.pem`):
-/// each connection seals a fresh AES key and IV to it with PKCS#1 v1.5, sends them as
-/// `KEY_EXCHANGE_DATA` under the static key, re-keys both directions and waits for the server's
-/// `KEY_EXCHANGE` (FACT, the real client's `FUN_1404e41a0` and `FUN_1404e4b50`).
+/// The public key of trvd's key exchange (`auth.key_exchange`, the launch kit's `server.pem`).
+/// Each connection seals a fresh AES key and IV to it with PKCS#1 v1.5 and sends them as
+/// `KEY_EXCHANGE_DATA` under the static key. It then re-keys both directions and waits for the
+/// server's `KEY_EXCHANGE` (the real client's `FUN_1404e41a0` and `FUN_1404e4b50`).
 #[derive(Clone)]
 pub struct KeyExchange(pub(crate) rsa::PublicKey);
 
 impl KeyExchange {
     /// The key of a SubjectPublicKeyInfo PEM (`-----BEGIN PUBLIC KEY-----`).
-    ///
-    /// # Errors
-    ///
-    /// [`ClientError::Config`] when `pem` is not an RSA public key.
     pub fn from_pem(pem: &str) -> Result<Self, ClientError> {
         use rsa::pkcs8::DecodePublicKey;
         rsa::PublicKey::from_public_key_pem(pem)
@@ -174,10 +165,6 @@ impl ClientConfig {
     }
 
     /// Checks the settings.
-    ///
-    /// # Errors
-    ///
-    /// [`ClientError::Config`] naming the problem.
     pub fn validate(&self) -> Result<(), ClientError> {
         let version = self.version.as_bytes();
         if version.is_empty() || version.len() > MAX_VERSION_LEN {

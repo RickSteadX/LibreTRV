@@ -1,11 +1,6 @@
 //! The telemetry's counts: [`Sum`], the rows of a period or a window merged by one set of rules,
 //! and [`Delta`], what a connection ([`super::conn::ConnTally`]) or a world host counts on its own
 //! between two merges.
-//!
-//! The merge rules, the same in the book, across records and in a window: counts sum, a peak
-//! takes the larger, `first` the earlier and `last` the later, histograms merge bucket by
-//! bucket, shapes keep a union of at most [`MAX_SHAPES`], samples the newest of their ring, and
-//! each table keeps at most [`MAX_KEYS`] keys, the rest counted under `<overflow>`.
 
 use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap, VecDeque};
@@ -203,7 +198,7 @@ impl Sum {
         later(&mut merged.last, &row.last);
     }
 
-    /// Counts `n` of issue `class`/`key`, seen from `first` to `last`.
+    /// Counts `n` of issue `class`/`key`.
     pub(crate) fn issue(&mut self, class: &str, key: &str, n: u64, first: Minute, last: Minute) {
         if n == 0 {
             return;
@@ -520,8 +515,6 @@ impl HostTally {
 
 /// A refusal's key, `module::Type::Variant`: the last two segments of its type's path, so that
 /// same-named types of two modules stay apart, and the variant as its `Debug` writes it first.
-/// Formatting stops at that first write, before any field: a refusal's fields may hold an
-/// account, a name or a position, and its `Display` text is never read.
 pub(crate) fn refusal_key<T: fmt::Debug>(refusal: &T) -> String {
     let path = std::any::type_name::<T>();
     let path = path.split('<').next().unwrap_or(path);
@@ -585,7 +578,7 @@ mod tests {
     }
 
     #[test]
-    fn a_refusal_is_named_by_its_module_type_and_variant_and_never_by_its_fields() {
+    fn refusal_name_omits_fields() {
         let marker = "MARKER-ACCOUNT-1234".to_owned();
         let one = refusal_key(&first::Refusal::Taken(marker.clone()));
         let two = refusal_key(&second::Refusal::Taken { by: marker });

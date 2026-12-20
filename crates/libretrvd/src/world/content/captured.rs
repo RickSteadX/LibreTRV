@@ -1,7 +1,5 @@
 //! A world entry as the official server sent it ([`CapturedEntryContent`]), read from the file
-//! `trvcap world-entry` cut it into: with the own entity (format `trv-world-entry/1`), which
-//! trvd does not serve, or without it (`/2`), which [`super::HubEntry`] holds as trvd's model
-//! of the hub entry.
+//! `trvcap world-entry` cut it into.
 
 use std::collections::HashSet;
 use std::fmt;
@@ -30,7 +28,7 @@ pub const SHARED_FORMAT: &str = "trv-world-entry/2";
 /// each player's own entity ([`super::HubEntry`]).
 const OWN_ENTITY_BUILT: &str = "built";
 
-/// The field of `WORLD_LOCAL_PLAYER_LOADED` that holds the own entity.
+/// The field of `WORLD_LOCAL_PLAYER_LOADED` that holds the player's own entity.
 pub(super) const OWN_ENTITY_FIELD: u32 = 2;
 
 /// Largest content file read (S1's hub entries are about 3 MiB, and their map columns, had
@@ -38,8 +36,8 @@ pub(super) const OWN_ENTITY_FIELD: u32 = 2;
 const MAX_FILE: u64 = 16 << 20;
 
 /// How each message of the file is parsed. S1's hub entry holds at most 6 fields per message and
-/// nothing nested; the 2026-12-05 hub's a column whose overrides take 8,266 field slots, its other
-/// messages at most 190 (OBSERVED); these bounds leave room for other entries.
+/// nothing nested; the hub's a column whose overrides take 8,266 field slots, its other
+/// messages at most 190; these bounds leave room for other entries.
 const MESSAGE_LIMITS: ParseLimits = ParseLimits {
     max_fields: 1 << 14,
     max_depth: 8,
@@ -64,7 +62,6 @@ pub struct CapturedSummary {
     pub world_data: usize,
     /// See [`CapturedSummary::map_data`].
     pub player_loaded: usize,
-    /// Their bytes.
     pub bytes: u64,
     /// Map-data columns taken from later in the capture for ones redaction dropped.
     pub filled: usize,
@@ -72,8 +69,8 @@ pub struct CapturedSummary {
     pub complete: bool,
     /// Messages of the entry that redaction dropped, as trvcap counted them.
     pub dropped: u64,
-    /// Whether the file is a shared entry without the own entity (`trv-world-entry/2`) whose
-    /// own entity trvd builds (`trvcap world-entry --without-own-entity`).
+    /// Whether the file is a shared entry without the player's own entity (`trv-world-entry/2`)
+    /// whose own entity trvd builds (`trvcap world-entry --without-own-entity`).
     pub own_entity_built: bool,
 }
 
@@ -172,14 +169,6 @@ pub(super) const WORLD_DATA: usize = 1;
 pub(super) const PLAYER_LOADED: usize = 2;
 
 /// A world entry as the official server sent it, and the fields trvd fills in per entry.
-///
-/// [`CapturedEntryContent::load`] reads a file `trvcap world-entry` cut from a redacted capture,
-/// and every entry gets a copy with the entity ids, the world id and the account ids filled in
-/// ([`super::HubEntry`]). The account ids of `WORLD_PERMISSION_STATE` become the player's social
-/// id: the client XORs each access level with both and opens the marketplace, trading and the
-/// chests at 1 to 3 (FACT, `FUN_1404ec930`, `FUN_140935800`, `FUN_140935760`; OBSERVED the same id
-/// in both). trvd refuses a `/1` file, which holds the captured player's whole profile, and
-/// describes a file by counts only.
 pub struct CapturedEntryContent {
     phases: [Vec<Captured>; 3],
     /// In a `/2` file, the position in the `player_loaded` phase of the own
@@ -261,22 +250,12 @@ struct EndLine {
 impl CapturedEntryContent {
     /// Reads a content file written by `trvcap world-entry` (`/1`, or `/2` with
     /// `--without-own-entity`).
-    ///
-    /// # Errors
-    ///
-    /// [`CapturedError::Io`] when the file cannot be read; [`CapturedError::Format`] when it is
-    /// not a complete, well-formed `trv-world-entry/1` or `/2` file within the size and field
-    /// limits, or a `/2` file's own entity is not marked `"built"` exactly once without field 2.
     pub fn load(path: &Path) -> Result<Self, CapturedError> {
         Self::read(open(path, MAX_FILE)?, path)
     }
 
     /// Reads the records of a content file from `reader`, as [`CapturedEntryContent::load`] reads
     /// them from the file at `path`, which names it in errors.
-    ///
-    /// # Errors
-    ///
-    /// As [`CapturedEntryContent::load`].
     pub(super) fn read(reader: impl BufRead, path: &Path) -> Result<Self, CapturedError> {
         let bad = |reason: String| CapturedError::Format {
             path: path.to_path_buf(),
@@ -477,9 +456,9 @@ impl CapturedEntryContent {
     }
 
     /// Adds to the map-data phase every column the entry's column manifest
-    /// (`MAPDATA_COLUMN_MANIFEST`) lists but the phase does not carry, from `columns`, or with
-    /// `stub` a stub the hub's model fills (`crate::world::columns::map_stub`), and says how many;
-    /// the client waits for every listed column (OBSERVED: with two of 64 missing it stayed at 96
+    /// (`MAPDATA_COLUMN_MANIFEST`) lists but the phase does not carry. They come from `columns`,
+    /// or with `stub` a stub the hub's model fills (`crate::world::columns::map_stub`). It says
+    /// how many. The client waits for every listed column (with two of 64 missing it stayed at 96
     /// %).
     pub(crate) fn fill_manifest(
         &mut self,
@@ -558,9 +537,9 @@ impl CapturedEntryContent {
             .collect()
     }
 
-    /// Whether the file is a shared entry without the own entity (`trv-world-entry/2`), which
-    /// trvd completes per player with its builder ([`super::HubEntry`]): a file whose meta
-    /// record names `"built"` as the own entity's source.
+    /// Whether the file is a shared entry without the player's own entity (`trv-world-entry/2`),
+    /// which trvd completes per player with its builder ([`super::HubEntry`]): a file whose meta
+    /// record names `"built"` as the player's own entity's source.
     #[must_use]
     pub fn is_shared(&self) -> bool {
         self.summary.own_entity_built
@@ -658,7 +637,7 @@ impl Ids {
         self.world
     }
 
-    /// The player's social id, its local account id (module docs, account ids).
+    /// The player's social id, its local account id (account ids).
     pub(super) fn account(&self) -> u64 {
         self.account
     }
@@ -895,7 +874,7 @@ mod tests {
     }
 
     /// A small entry in the file format: a map column, the world object, a service with id 1, a
-    /// permission message with an account id, and the own entity.
+    /// permission message with an account id, and the player's own entity.
     fn sample() -> Vec<String> {
         let column = RawMessage {
             type_id: wire::WorldMapData::TYPE_ID,
@@ -979,7 +958,7 @@ mod tests {
     }
 
     #[test]
-    fn columns_the_manifest_lists_but_the_entry_lacks_come_from_the_captured_columns() {
+    fn missing_columns_from_capture() {
         use crate::world::columns::CapturedColumns;
         use libretrv_content::kiwi;
         // The entry: a manifest of (16, 0), (32, 0) and (48, 0), and the column at (16, 0) only,
@@ -1085,7 +1064,7 @@ mod tests {
     }
 
     #[test]
-    fn entries_get_their_own_ids_and_the_world_id() {
+    fn entries_get_own_ids() {
         let content = load(&sample()).unwrap();
         let summary = content.summary();
         assert_eq!(
@@ -1116,8 +1095,8 @@ mod tests {
                 wire::WorldLocalPlayerLoaded::TYPE_ID
             ]
         );
-        // The permission message is keyed by the own entity's social id, the local account id
-        // (module docs), in the captured wire.
+        // The permission message is keyed by the player's own entity's social id, the local account
+        // id, in the captured wire.
         let account = loaded[1].field(0).unwrap();
         assert_eq!(account.value, RawValue::Varint(7));
         assert_eq!(loaded[1].field(1).unwrap().value.as_int(), Some(3));
@@ -1138,7 +1117,7 @@ mod tests {
     }
 
     #[test]
-    fn a_colliding_entity_takes_the_captured_own_id() {
+    fn collision_takes_captured_id() {
         let content = load(&sample()).unwrap();
         // A player with entity id 1, which the capture gave a service.
         let loaded = render(&content, PLAYER_LOADED, &entry(1));
@@ -1151,8 +1130,8 @@ mod tests {
         assert_eq!(header_parts(own).unwrap().1, 1);
     }
 
-    /// [`sample`] as a shared entry (`trv-world-entry/2`): the meta record names `source` as
-    /// the own entity's, and the own `WORLD_LOCAL_PLAYER_LOADED` goes without field 2 and its
+    /// [`sample`] as a shared entry (`trv-world-entry/2`): the meta record names `source` as the
+    /// player's own entity's, and the own `WORLD_LOCAL_PLAYER_LOADED` goes without field 2 and its
     /// substitutions, marked `marking`.
     fn shared_sample(source: &str, marking: &str) -> Vec<String> {
         let mut lines = sample();
@@ -1174,7 +1153,7 @@ mod tests {
     }
 
     #[test]
-    fn a_shared_entry_marks_its_own_line_for_the_builder() {
+    fn shared_entry_marks_own_line() {
         // `trvcap world-entry --without-own-entity` writes "built".
         let content = load(&shared_sample("built", "built")).unwrap();
         assert!(content.is_shared());
@@ -1227,7 +1206,7 @@ mod tests {
     }
 
     #[test]
-    fn an_entry_without_map_data_has_no_columns() {
+    fn no_map_data_no_columns() {
         // The hub entry's map data then is the empty WORLD_MAP_DATA (super::super::HubEntry).
         let mut lines = sample();
         lines.remove(1);

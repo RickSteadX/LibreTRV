@@ -1,6 +1,6 @@
-//! The geode data files (`data/geode/`, plan §1.3), built into the binary: one field of
-//! [`GeodeData`] per file, each typed by its owner. A file with no value yet (comments only)
-//! gives its type's `Default`.
+//! Reads the geode data files (`data/geode/`), built into the binary: one field of
+//! [`GeodeData`] per file, each typed by the module that uses it. A file with no value yet
+//! (comments only) gives its type's `Default`.
 
 use std::sync::LazyLock;
 
@@ -11,35 +11,35 @@ use crate::data::DataError;
 /// Every geode data file, each unit's under its own field.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct GeodeData {
-    /// world.yaml (G1).
+    /// world.yaml.
     pub world: super::visits::WorldData,
-    /// explorer.yaml (G2a).
+    /// explorer.yaml.
     pub explorer: super::explorer::ExplorerData,
-    /// drain.yaml (G2b).
+    /// drain.yaml.
     pub drain: super::drain::DrainData,
-    /// ncharge.yaml (G2c).
+    /// ncharge.yaml.
     pub ncharge: super::ncharge::NchargeData,
-    /// caves/cave_a.yaml (G3), cave_b.yaml and cave_c.yaml (G4), in letter order.
+    /// caves/cave_a.yaml, cave_b.yaml and cave_c.yaml, in letter order.
     pub caves: [super::ground::CaveData; 3],
-    /// gathering.yaml (G5).
+    /// gathering.yaml.
     pub gathering: super::gather::GatheringData,
-    /// hazards.yaml (G6).
+    /// hazards.yaml.
     pub hazards: super::flowers::HazardsData,
-    /// spawners.yaml (G7a).
+    /// spawners.yaml.
     pub spawners: super::spawners::SpawnersData,
-    /// care.yaml (G7b).
+    /// care.yaml.
     pub care: super::care::CareData,
-    /// loadout.yaml (G8a).
+    /// loadout.yaml.
     pub loadout: super::loadout::LoadoutData,
-    /// companion.yaml (G8b).
+    /// companion.yaml.
     pub companion: super::companion::CompanionData,
-    /// stations.yaml (G9a).
+    /// stations.yaml.
     pub stations: super::stations::StationsData,
-    /// timed_loot.yaml (G9b).
+    /// timed_loot.yaml.
     pub timed_loot: super::timed_loot::TimedLootData,
-    /// tools.yaml (G10a).
+    /// tools.yaml.
     pub tools: super::tools::ToolsData,
-    /// reveal.yaml (G10b).
+    /// reveal.yaml.
     pub reveal: super::reveal::RevealData,
 }
 
@@ -102,10 +102,6 @@ const FILES: [(&str, &str); 17] = [
 
 impl GeodeData {
     /// The data files built into the binary.
-    ///
-    /// # Panics
-    ///
-    /// Never: [`GeodeData::parse`] of them is tested.
     pub fn builtin() -> &'static Self {
         static BUILTIN: LazyLock<GeodeData> =
             LazyLock::new(|| GeodeData::parse().expect("built-in geode data"));
@@ -113,10 +109,6 @@ impl GeodeData {
     }
 
     /// The built-in files read.
-    ///
-    /// # Errors
-    ///
-    /// A [`DataError`] naming the file that does not parse.
     pub fn parse() -> Result<Self, DataError> {
         let text = |name: &str| {
             FILES

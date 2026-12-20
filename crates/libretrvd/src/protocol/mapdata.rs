@@ -10,32 +10,26 @@ use libretrv_codec::{F64Bits, Message, RawField, RawMessage, RawValue, Secret};
 /// What trvd does with the map-data connection once the map data went out.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MapDataLifetime {
-    /// Close it right after the map data (the message doc's INFERRED reading of P1's
-    /// "short-lived").
+    /// Close it right after the map data, on a reading of P1's "short-lived".
     CloseAfterMapData,
     /// Keep it open, with [`mapdata_ping`]s, until the player's world connection ends.
     FollowWorldConnection,
 }
 
 /// How long the map data waits after the world connection has sent `WORLD_DATA`.
-///
-/// OBSERVED order: `WORLD_DATA` first, the first map batch 1.2 to 1.4 s later (s2b-s7a section
-/// 4.1). INFERRED delay, enough to keep `WORLD_DATA` first.
 pub const MAP_DATA_AFTER_WORLD_DATA: Duration = Duration::from_millis(100);
 
-/// OBSERVED: map data lives exactly as long as its world connection (s1-capture-results
-/// section 4.1).
+/// Map data lives exactly as long as its world connection.
 pub const MAP_DATA_LIFETIME: MapDataLifetime = MapDataLifetime::FollowWorldConnection;
 
-/// How long after `WORLD_POST_LOGIN_ACK` the first map-data ping goes out: 6.9 to 7.5 s in S1
-/// (OBSERVED, s1-capture-results section 4.2).
+/// How long after `WORLD_POST_LOGIN_ACK` the first map-data ping goes out: 6.9 to 7.5 s in S1.
 pub const MAPDATA_FIRST_PING: Duration = Duration::from_secs(7);
 
-/// The map-data ping cadence: every 0.527 s (OBSERVED).
+/// The map-data ping cadence: every 0.527 s.
 pub const MAPDATA_PING_PERIOD: Duration = Duration::from_millis(527);
 
 /// `MAPDATA_PING`, the server's ping on the map-data connection, which the client echoes byte for
-/// byte: empty the first time, then `{0: f64}` (OBSERVED), INFERRED to be the round trip; trvd
+/// byte: empty the first time, then `{0: f64}`; trvd
 /// sends its previous ping's.
 #[must_use]
 pub fn mapdata_ping(round_trip: Option<Duration>) -> RawMessage {
@@ -46,11 +40,11 @@ pub fn mapdata_ping(round_trip: Option<Duration>) -> RawMessage {
     .to_raw()
 }
 
-/// One changed cell of a 16³ chunk, as `MAPDATA_CHUNK_OVERRIDES` carries it: the cell's index
-/// `y·256 + z·16 + x` inside the chunk (OBSERVED order), its block kind, data word and light.
+/// One changed cell of a 16^3 chunk, as `MAPDATA_CHUNK_OVERRIDES` carries it: the cell's index
+/// `y * 256 + z * 16 + x` inside the chunk, its block kind, data word and light.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CellOverride {
-    /// `y·256 + z·16 + x` inside the chunk.
+    /// `y * 256 + z * 16 + x` inside the chunk.
     pub cell: u16,
     /// The block kind; 0 is air.
     pub kind: u16,
@@ -61,10 +55,8 @@ pub struct CellOverride {
 }
 
 /// The `MAPDATA_CHUNK_OVERRIDES` of `cells`: list 0 the cells, list 1 their kinds, list 2 their
-/// whole data words (the schema's name `data_high` is older than this), list 3 their light, list 4
-/// empty. FACT for 103-457: the client's override code reads them so
-/// (docs/research/protocol-map/world.md section 2.2). No cells give the form most column overrides
-/// take, list 4 alone (OBSERVED).
+/// whole data words. The schema's name `data_high` is older than this. List 3 is their light, list
+/// 4 empty. For 103-457, the client's override code reads them so.
 #[must_use]
 pub fn override_lists(cells: &[CellOverride]) -> wire::MapdataChunkOverrides {
     let list = |part: fn(&CellOverride) -> u32| -> Option<Vec<u32>> {
@@ -86,17 +78,17 @@ fn unless_zero(value: i32) -> Option<i32> {
 }
 
 /// `MAPDATA_BLOCK_CHANGE {0, 1, 2: the chunk's minimum corner, 3: its changed cells}` on the
-/// map-data connection, 85 to 125 ms after the edit request, to the editor too (OBSERVED,
-/// s1-gameplay-messages section 6). `chunk` is in blocks, a multiple of 16 on each axis.
+/// map-data connection, 85 to 125 ms after the edit request, to the editor too.
+/// `chunk` is in blocks, a multiple of 16 on each axis.
 #[must_use]
 pub fn block_change(chunk: [i32; 3], cells: &[CellOverride]) -> RawMessage {
     block_change_with(chunk, cells, &[])
 }
 
 /// [`block_change`] whose list 4 sets the block entities `bodies` of its cells, each the struct
-/// `0x0E356D17 {0: the cell's index, 1: its binfab body}` (FACT, the 103-457 exe's override
-/// reader `0x140966cd0`; OBSERVED form, all 891 list-4 entries of the hub capture's
-/// columns), which the client applies after the cells.
+/// `0x0E356D17 {0: the cell's index, 1: its binfab body}` (the 103-457 exe's override reader
+/// `0x140966cd0`). Seen form: all 891 list-4 entries of the hub capture's columns. The client
+/// applies them after the cells.
 #[must_use]
 pub fn block_change_with(
     chunk: [i32; 3],
@@ -124,10 +116,9 @@ pub fn block_change_with(
     .to_raw()
 }
 
-/// `WORLD_MAP_DATA`: the 256-tall column at (`x`, `z`), its zlib `kiwid` base `column`, and, when
+/// `WORLD_MAP_DATA`: the 256-tall column at (`x`, `z`), its zlib `kiwid` base `column`,, when
 /// given, the 16 chunks' overrides bottom first with field 5 set; `entry` writes field 4 = 1, the
-/// owner the official hub entry's columns carry (FACT, docs/research/protocol-map/mining.md section
-/// 2.3).
+/// owner the official hub entry's columns carry.
 #[must_use]
 pub fn map_column(
     x: i32,
@@ -149,13 +140,12 @@ pub fn map_column(
     .to_raw()
 }
 
-/// `WORLD_MAP_DATA` field 4, the column's owner (FACT, docs/research/protocol-map/mining.md section
-/// 2.3).
+/// `WORLD_MAP_DATA` field 4, the column's owner.
 const MAP_COLUMN_OWNER: u32 = 4;
 
 /// `WORLD_MAP_DATA` of a map column as libretrv-world's model encodes it
-/// ([`libretrv_world::EncodedColumn`]): fields 0 and 1 its origin, 2 its blob, 4 its owner by the
-/// value rule and 5 when the client is to apply it (FACT, mining.md section 2.3); no field 3
+/// ([`libretrv_world::EncodedColumn`]). Fields 0 and 1 are its origin, 2 its blob, 4 its owner by
+/// the value rule and 5 when the client is to apply it. There is no field 3
 /// ([`encoded_column_with`]).
 #[must_use]
 pub fn encoded_column(column: &libretrv_world::EncodedColumn) -> RawMessage {
@@ -164,7 +154,7 @@ pub fn encoded_column(column: &libretrv_world::EncodedColumn) -> RawMessage {
 
 /// [`encoded_column`] with field 3 when `block_entities` names one: a captured column's
 /// block-entity updates, one `MAPDATA_CHUNK_OVERRIDES` per chunk with its list 4 as captured, which
-/// the client applies after the cells (FACT, docs/research/protocol-map/world.md section 2.2).
+/// the client applies after the cells.
 #[must_use]
 pub fn encoded_column_with(
     column: &libretrv_world::EncodedColumn,
@@ -194,7 +184,7 @@ pub fn encoded_column_with(
 }
 
 /// `MAPDATA_COLUMN_MANIFEST`: the (x, z) of the columns that follow, in the order they are sent,
-/// once per map-data connection before the first `WORLD_MAP_DATA` (OBSERVED).
+/// once per map-data connection before the first `WORLD_MAP_DATA`.
 #[must_use]
 pub fn column_manifest(columns: &[(i32, i32)]) -> RawMessage {
     wire::MapdataColumnManifest {
@@ -212,13 +202,10 @@ pub fn column_manifest(columns: &[(i32, i32)]) -> RawMessage {
     .to_raw()
 }
 
-/// `WORLD_ZONE_STATE {0: [{0: MAPDATA_COLUMN_REF {0: x, 2: z}, 1: the region's 32 bytes}]}` on
-/// the world connection: what the players of an adventure world have seen of it, the regions given
-/// whole (`libretrv_world::explored`; FACT the client's reading, OBSERVED the form: each corner
-/// coordinate left out when 0, the hub's entry holding the message empty). Sent from the world's
-/// `WorldEvent::Explored`: at a player's join every region the world has seen, to it alone, and
-/// the regions a player's move changed, to every player in the world (OBSERVED, notes/sky
-/// travel-entry.md section 7).
+/// `WORLD_ZONE_STATE {0: [{0: MAPDATA_COLUMN_REF {0: x, 2: z}, 1: the region's 32 bytes}]}` on the
+/// world connection: what the players of an adventure world have seen of it, the regions given
+/// whole (`libretrv_world::explored`; the client's reading). Seen the form: each corner coordinate
+/// is left out when 0, and the hub's entry holds the message empty.
 #[must_use]
 pub fn zone_state(regions: &[libretrv_world::explored::Region]) -> RawMessage {
     wire::WorldZoneState {
@@ -249,8 +236,8 @@ pub fn zone_state(regions: &[libretrv_world::explored::Region]) -> RawMessage {
 }
 
 /// `MAPDATA_COLUMN_NOTICE {0: x, 1: z, 2: owner}`: the column at (`x`, `z`) that the client holds
-/// takes `owner` (FACT, the client's handler, docs/research/protocol-map/world.md section 2.4;
-/// OBSERVED without field 2); trvd sends none yet.
+/// takes `owner` (the client's handler;
+/// Seen without field 2); trvd sends none yet.
 #[must_use]
 pub fn column_owner(x: i32, z: i32, owner: Option<u64>) -> RawMessage {
     wire::MapdataColumnNotice {
@@ -265,8 +252,8 @@ pub fn column_owner(x: i32, z: i32, owner: Option<u64>) -> RawMessage {
 }
 
 /// `MAPDATA_PLANT_STAGE {0, 1, 2: the cell, 3: the state}` of a garden plant at `pos`, its state
-/// left out at 0 (OBSERVED, the goldens' 709), which the client writes
-/// into the cell's state bits (FACT `FUN_14055c030`).
+/// left out at 0, which the client writes
+/// into the cell's state bits (`FUN_14055c030`).
 #[must_use]
 pub fn plant_stage(pos: [i32; 3], state: u32) -> RawMessage {
     let [x, y, z] = pos.map(unless_zero);
@@ -284,9 +271,7 @@ pub fn plant_stage(pos: [i32; 3], state: u32) -> RawMessage {
 
 /// `MAPDATA_BLOCK_DAMAGE` for the block at `pos`: a hit (positive `amount`) carries `hit`, field 4
 /// and the acting entity, a regrowth (negative, about 5 s after the last hit) neither; field 5 is 1
-/// in all of them (OBSERVED, s1-gameplay-messages section 6.2). The schema calls field 4
-/// `max_health`, but the client never reads it (FACT, docs/research/protocol-map/mining.md section
-/// 1.4), and the official server put the attack's power there (OBSERVED, section 1.5).
+/// in all of them.
 #[must_use]
 pub fn block_damage(pos: [i32; 3], amount: i32, hit: Option<(u32, u64)>) -> RawMessage {
     let [x, y, z] = pos;

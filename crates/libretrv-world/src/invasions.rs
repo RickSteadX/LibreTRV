@@ -1,38 +1,9 @@
-//! Invasions (trvd's event calendar, data/events.yaml `invasions`): while one is on in an Elite or
+//! Invasions (trvd's event calendar, data/events.yaml `invasions`). One may be on in an Elite or
 //! higher adventure world (an event's, or in an Uber world made while none is, the standard one's
-//! Shadow Giant, WIKI), its invader comes for each living player every `every`
-//! ([`Invasion`]): the world is warned of a point 27 to 42 blocks from the player
-//! (`WillSpawnInvader`, which the host tells), and 4 s later the invader is born there, at the
-//! zone level, tagged [`INVADER_TAG`], fighting.
-//!
-//! OBSERVED (aw, 2026-11-26, Turkeytopia): 8 warnings at 5 moments in Elite to U10 worlds, one
-//! point per player 27 to 42 blocks away, the invader born 4.0 to 4.05 s after it, an ordinary
-//! tiered mob of its prefab, born fighting; the kill moves `InvadersKilled`. INFERRED: the
-//! service's 300 s the period (6 of 11 stays of 138 to 280 s saw none) and its 0x142 360 s
-//! the invader's lifetime, after which it goes. Ours: the first warning one period after the
-//! world's invasion begins, the point at the player's height (its birth sets it on the ground),
-//! the tag's name, no `invasion_explosion` spawn.
-//!
-//! The Shores of the Everdark's Shadow Colosseum runs an invasion as its quest
-//! (data/adventure2/everdark.yaml `colosseum`; OBSERVED c1101b conn 8, one run): its one Cursed
-//! Skull ([`crate::skulls`]) stands
-//! at its kit's quest spot, which is its boss spot, on the cell the official holds under it
-//! (`SKULL_CELL` and its record, `skull_record`; shown before the skull, gone with it), and a
-//! player's interaction starts it. Its quest is the official invasion form, not the Cursed
-//! Skulls' assault ([`InvasionQuest`], [`InvasionChange`]; trvd's 0x2DC): the client shows
-//! "Survive" with the time left and the golems' count, and takes the skull out of sight at the
-//! start and shows it again at a wipe itself, finding it through its cell. From then the world is
-//! warned of a point every `every_ms` ([`InvasionEvent::Warned`], told on the world's `invasion`
-//! service), on the arena's circle at `ring` of its radius from the skull, on its floor
-//! (`Instance::arena`; OWNER 2026-12-15, the official points 8 to 47 blocks off), and
-//! `warning_ms` later an invader of the quest is born there, fighting, with an `invasion_explosion`
-//! ([`InvasionEvent::Exploded`]); each wave's first a Darknik Warbot while they are due. Once
-//! `golems` of them died and `survive_s` passed since the start (WIKI), the quest has ended as a
-//! boss's: the Colosseum is cleared, the Everdark Vault ([`crate::dungeon_runs::Prop::InvasionVault`])
-//! stands at the quest's rewards point, locked for the players in it ([`crate::locks`]), and the
-//! tiny quest offer beside it; no portal stands (OBSERVED). The invaders still alive stay and leave
-//! the quest's count (OBSERVED); ours: a wipe takes them away and arms the skull again, as the
-//! Cursed Skulls' does.
+//! Shadow Giant, wiki). While it is on, its invader comes for each living player every `every`
+//! ([`Invasion`]). The world is warned of a point 27 to 42 blocks from the player
+//! (`WillSpawnInvader`, which the host sends). The invader is born there 4 s later, at the zone
+//! level, tagged [`INVADER_TAG`], fighting.
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -52,17 +23,17 @@ use crate::worlds::adventure2::Colosseum;
 use libretrv_content::kiwi::Cell;
 use libretrv_store::WorldId;
 
-/// The tag an invader carries beside its seed's (INFERRED: a 7-byte tag on the 6 invaders seen,
-/// masked; ours its text), by which its kill moves `InvadersKilled`.
+/// The tag an invader carries beside its seed's, by which its kill moves `InvadersKilled`. The
+/// official tag has 7 bytes but its text is unknown, so this one is trvd's own.
 pub const INVADER_TAG: &str = "invader";
 
-/// From the warning to the birth (OBSERVED, 4.01 to 4.05 s at 5 of 5 moments).
+/// From the warning to the birth (officially 4.01 to 4.05 s).
 const WARNING: Duration = Duration::from_secs(4);
 
-/// How long an invader lives unkilled (INFERRED: its 0x142 f0 360.0).
+/// How long an invader lives unkilled.
 const LIFETIME: Duration = Duration::from_secs(360);
 
-/// How far from its player an invader comes, horizontally (OBSERVED: 27.3 to 41.9 blocks).
+/// How far from its player an invader comes, horizontally (27.3 to 41.9 blocks).
 const NEAREST: f32 = 27.0;
 const FARTHEST: f32 = 42.0;
 
@@ -115,7 +86,7 @@ impl Registry {
             .is_some_and(|instance| instance.invading.is_some())
     }
 
-    /// `world`'s invasion brought up to `now` (module docs): its old invaders gone, the invaders
+    /// `world`'s invasion brought up to `now`: its old invaders gone, the invaders
     /// warned of born, and new points warned of when its time came.
     pub fn tick_invasion(&mut self, world: WorldId, now: Instant) -> InvasionTick {
         self.instance_mut(world)
@@ -213,31 +184,26 @@ impl Instance {
     }
 }
 
-/// The Shadow Colosseum's data when `dungeon` is it (module docs).
+/// The Shadow Colosseum's data when `dungeon` is it.
 pub(crate) fn colosseum_of(dungeon: &PlacedDungeon) -> Option<&'static Colosseum> {
     crate::worlds::adventure2::colosseum().filter(|colosseum| dungeon.kit.name == colosseum.kit)
 }
 
-/// The Shadow Colosseum's invasion quest's own wire items (module docs).
+/// The Shadow Colosseum's invasion quest's own wire items.
 #[derive(Debug, Clone, PartialEq)]
 pub enum InvasionEvent {
     /// `WillSpawnInvader` of `point` on the world's `invasion` service.
-    Warned {
-        /// The point.
-        point: [f32; 3],
-    },
+    Warned { point: [f32; 3] },
     /// An `invasion_explosion` born with an invader.
     Exploded {
-        /// Its entity.
         entity: EntityId,
-        /// Its prefab.
         prefab: String,
         /// Where.
         at: [f32; 3],
     },
 }
 
-/// What the Colosseum's quest names, as its 0x2DC's spawn tells it (module docs): the invaders
+/// What the Colosseum's quest names, as its 0x2DC's spawn tells it: the invaders
 /// that come besides its golem, the golem, how many golems must die and how long it lasts.
 #[derive(Debug, Clone, PartialEq)]
 pub struct InvasionQuest {
@@ -263,12 +229,11 @@ impl InvasionQuest {
     }
 }
 
-/// A change of the Colosseum's quest, told as its 0x2DC's (module docs; OBSERVED c1101b conn 8,
-/// every change of the one run).
+/// A change of the Colosseum's quest, sent as its 0x2DC's.
 #[derive(Debug, Clone, PartialEq)]
 pub enum InvasionChange {
     /// It started at `at`: its skull passes hits and shows its sign; the client takes the skull
-    /// out of sight itself (FACT, `FUN_1403c66d0` at the quest's start).
+    /// out of sight itself (`FUN_1403c66d0` at the quest's start).
     Started {
         /// When.
         at: Instant,
@@ -281,22 +246,16 @@ pub enum InvasionChange {
         golem: bool,
     },
     /// An invader was born.
-    Born {
-        /// The invader.
-        invader: EntityId,
-        /// Its prefab.
-        prefab: String,
-    },
+    Born { invader: EntityId, prefab: String },
     /// Invaders died, or went at its end; `golems`, when one of them was a golem, the golems dead
     /// since its start.
     Gone {
-        /// The invaders.
         invaders: Vec<EntityId>,
         /// The golems dead.
         golems: Option<usize>,
     },
-    /// A wipe or its dungeon's sleep: it waits again, its skull armed and back in sight (FACT,
-    /// `FUN_1403c6d50` at the quest's stop).
+    /// A wipe or its dungeon's sleep: it waits again, its skull armed and back in sight
+    /// (`FUN_1403c6d50` at the quest's stop).
     Waiting,
     /// As it runs, for a player who comes.
     Running(InvasionState),
@@ -328,10 +287,7 @@ pub struct Arena {
 }
 
 /// The cell the Colosseum's skull stands on while it stands: kind 5, the client's "With Game
-/// Object", protected (data bit 30), with its record ([`skull_record`]). OBSERVED c1101b conn 9,
-/// the skull's cell in its column; FACT: the client finds a quest's trigger through such a cell at
-/// the quest's s0 f2 (`FUN_14082ff80`), and hides it at the quest's start and shows it again at
-/// its stop itself (module docs).
+/// Object", protected (data bit 30), with its record ([`skull_record`]).
 pub(crate) const SKULL_CELL: Cell = Cell {
     kind: 5,
     data: 0x4000_0000,
@@ -339,9 +295,8 @@ pub(crate) const SKULL_CELL: Cell = Cell {
 };
 
 /// The record the Colosseum's skull's cell carries in its column: `{0: the skull's prefab, 1: its
-/// entity id, 2: ""}` (OBSERVED c1101b conn 9, the record on the skull's cell beside the skull's
-/// and its quest's entities; FACT, the client takes a cell's game object from its record,
-/// `FUN_14082ff80`).
+/// entity id, 2: ""}`. It comes with the skull's and its quest's entities. The client takes a
+/// cell's game object from its record (`FUN_14082ff80`).
 pub(crate) fn skull_record(prefab: &str, skull: EntityId) -> Vec<u8> {
     use libretrv_content::binfab::{Field, Object, Value, encode_sections};
     let fields = vec![
@@ -364,16 +319,16 @@ pub(crate) fn skull_record(prefab: &str, skull: EntityId) -> Vec<u8> {
 /// The rays the arena is measured along ([`Instance::arena`]).
 const RAYS: usize = 32;
 
-/// How far a ray runs at most, in blocks (ours: past the official kit's 56-block half width).
+/// How far a ray runs at most, in blocks (past the official kit's 56-block half width).
 const LONGEST_RAY: f32 = 80.0;
 
-/// How far under the skull's feet a ray looks for the floor (ours: the official kit's floor is 4
+/// How far under the skull's feet a ray looks for the floor (the official kit's floor is 4
 /// under them).
 const FLOOR_DEPTH: i32 = 12;
 
-/// What the Colosseum's quest called while it runs: its next call, the points warned of with
-/// their births' times and their invaders, how many invaders it called and the golems among them,
-/// the invaders born and the golems among them, and its arena.
+/// What the Colosseum's quest called while it runs. It holds its next call, and the points warned
+/// of with their births' times and their invaders. It holds how many invaders it called and the
+/// golems among them. Then the invaders born and the golems among them, and its arena.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Called {
     next: Instant,
@@ -389,7 +344,7 @@ pub(crate) struct Called {
 }
 
 impl Called {
-    /// Whether the quest is won by `now` (module docs): its golems dead among `mobs`, the wave's
+    /// Whether the quest is won by `now`: its golems dead among `mobs`, the wave's
     /// mobs with whether each died, and its `survive_s` passed since `since`.
     pub(crate) fn won(
         &self,
@@ -433,8 +388,8 @@ impl Called {
 }
 
 impl Instance {
-    /// The Colosseum's skull `prop`, in the dungeon woken at `origin`, starts its quest at `now`
-    /// (module docs), with its first call.
+    /// The Colosseum's skull `prop`, in the dungeon woken at `origin`, starts its quest at `now`,
+    /// with its first call.
     pub(crate) fn begin_invasion_quest(
         &mut self,
         origin: [i32; 3],
@@ -485,8 +440,8 @@ impl Instance {
         told
     }
 
-    /// The Colosseum's quest in the dungeon woken at `origin`, if it runs, brought up to `now`
-    /// (module docs): the invaders warned of born, then a new point warned of when its time came.
+    /// The Colosseum's quest in the dungeon woken at `origin`, if it runs, brought up to `now`:
+    /// the invaders warned of born, then a new point warned of when its time came.
     pub(crate) fn call_invaders(&mut self, origin: [i32; 3], now: Instant) -> Vec<Outgoing> {
         let run = self.runs.runs.get(&origin);
         let found = run.and_then(|run| {
@@ -596,12 +551,10 @@ impl Instance {
         told
     }
 
-    /// The arena round the Colosseum's skull at `at` (module docs), from the world's cells: each
-    /// of [`RAYS`] rays from the middle of the skull's cell runs over cells a player stands on, at
-    /// most [`FLOOR_DEPTH`] under the skull's feet and not above them, and ends at the first other
-    /// or at a rise of more than a step (the wall; through a gate it runs on). The radius is the rays' median, so the gates' do not
-    /// count; the floor the most common top the rays crossed in the circle's outer half, past the
-    /// skull's dais. `None` where no ray leaves the skull.
+    /// The arena round the Colosseum's skull at `at`, from the world's cells. Each of [`RAYS`]
+    /// rays from the middle of the skull's cell runs over cells a player stands on. Those are at
+    /// most [`FLOOR_DEPTH`] under the skull's feet and not above them. A ray ends at the first
+    /// other or at a rise of more than a step (the wall; through a gate it runs on).
     pub(crate) fn arena(&self, at: [i32; 3]) -> Option<Arena> {
         let open = self.is_open();
         let solid = |x, y, z| {
@@ -660,10 +613,10 @@ impl Instance {
         })
     }
 
-    /// A point warned of round the Colosseum's skull at `at` (module docs): on the floor of its
-    /// `arena`, `ring` of its radius from the middle of the skull's cell, in the direction `dice`
-    /// draws or the next of [`RAYS`] where a player stands there; a cell's middle at the feet.
-    /// Without an arena, the skull's cell.
+    /// A point warned of round the Colosseum's skull at `at`. It lies on the floor of its
+    /// `arena`, `ring` of its radius from the middle of the skull's cell. It is in the direction
+    /// `dice` draws, or the next of [`RAYS`] where a player stands there. It is a cell's middle
+    /// at the feet.
     fn ring_point(&self, at: [i32; 3], arena: Option<Arena>, ring: f32, dice: u64) -> [f32; 3] {
         let Some(arena) = arena else {
             return stand(at);
@@ -688,10 +641,9 @@ impl Instance {
         stand(found.unwrap_or_else(|| cell(0)))
     }
 
-    /// The Colosseum's quest of the totem `prop` ended (module docs): its invaders still alive
-    /// among `mobs`, its wave's, leave its count, told to its column's holders; they stay in the
-    /// world (OBSERVED c1101b conn 8: the last one left the quest's f10 with its end and was not
-    /// removed).
+    /// The Colosseum's quest of the totem `prop` ended: its invaders still alive
+    /// among `mobs`, its wave's, leave its count, sent to its column's holders; they stay in the
+    /// world.
     pub(crate) fn end_invasion(
         &self,
         origin: [i32; 3],
@@ -715,10 +667,10 @@ impl Instance {
         self.quest_told(origin, at, &gone)
     }
 
-    /// The Colosseum's skull `skull` stands on the cell `at` (module docs): the cell shown there
-    /// [`SKULL_CELL`] with the record that names it ([`skull_record`]), told to every player
-    /// present that holds its column, before the skull's spawn; `None`, it went and the world's
-    /// cell is shown again.
+    /// The Colosseum's skull `skull` stands on the cell `at`. The cell shown there is
+    /// [`SKULL_CELL`] with the record that names it ([`skull_record`]). It is told to every
+    /// player present that holds its column, before the skull's spawn. With `None`, it went and
+    /// the world's cell is shown again.
     pub(crate) fn stand_skull_cell(
         &mut self,
         at: [i32; 3],
@@ -739,8 +691,8 @@ impl Instance {
         }
     }
 
-    /// The Colosseum woken at `origin` leaves its tiny quest offer beside its vault at `vault`
-    /// (module docs), shown to every player present.
+    /// The Colosseum woken at `origin` leaves its tiny quest offer beside its vault at `vault`,
+    /// shown to every player present.
     pub(crate) fn stand_offer(&mut self, origin: [i32; 3], vault: [f32; 3]) -> Vec<Outgoing> {
         let Some(colosseum) = crate::worlds::adventure2::colosseum() else {
             return Vec::new();

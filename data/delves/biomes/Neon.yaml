@@ -1,27 +1,27 @@
-# Neon: its delve tier dressing (D1b), its own row; the rules every row shares are data/delves/dressing.yaml.
-# Read off the capture tier T63 (T114 alike). Marks per value: OBSERVED (the 2026-12-08 capture) | FACT | INFERRED | ours.
-src: worldgen-biomes §6, gap-2-5 §2, gap-2-12 §1.2, gap-1-8 §5.3-5.5
+# Neon: its delve tier dressing, its own row; the rules every row shares are data/delves/dressing.yaml.
+# Read off the capture tier T63 (T114 alike); the comment beside a value says where it comes from.
+src: the delve capture, tiers T63 and T114
 key: Neon
 dressing: observed
-colour: 0x1E5E73          # OBSERVED the chunk colour (its varint is RGB << 8)
-tint: [[0.926, 0.987], [0.935, 0.995]]   # OBSERVED the two fields' ranges
-liquid: {still: 70, flowing: 71, bits: 0, flowed: 1026}   # OBSERVED plasma 70/71: 51/50 still, 1,040/1,012 flowing
-ornaments:            # tag 9: a hanger of a set, grown down from the slot (the shape ours)
-  fill: 0.16             # OBSERVED 16 of 100; ~29 cells a stamp; no blueprint matched (U)
+colour: 0x1E5E73          # Seen the chunk colour (its varint is RGB << 8)
+tint: [[0.926, 0.987], [0.935, 0.995]]   # Seen the two fields' ranges
+liquid: {still: 70, flowing: 71, bits: 0, flowed: 1026}   # Seen plasma 70/71: 51/50 still, 1,040/1,012 flowing
+ornaments:            # tag 9: a hanger of a set, grown down from the slot
+  fill: 0.16             # Seen 16 of 100; ~29 cells a stamp; no blueprint matched (U)
   size: [12, 46]
   hangers:
-    - {weight: 0.95, parts: [{kind: 55, colours: [0x00D7CA, 0x00D7CA, 0x00D7CA, 0x0, 0x0, 0x6C1AFF, 0xFF1A70], high: 1}]}   # OBSERVED colours: glowing 55
-    - {weight: 0.05, parts: [{kind: 24, colours: [0xFF1A70], high: 1}]}   # OBSERVED colours: kind 24
-sources: 0.96            # tag 10: OBSERVED 51 of 53
+    - {weight: 0.95, parts: [{kind: 55, colours: [0x00D7CA, 0x00D7CA, 0x00D7CA, 0x0, 0x0, 0x6C1AFF, 0xFF1A70], high: 1}]}   # Seen colours: glowing 55
+    - {weight: 0.05, parts: [{kind: 24, colours: [0xFF1A70], high: 1}]}   # Seen colours: kind 24
+sources: 0.96            # tag 10: seen 51 of 53
 lights:               # tag 11
-  fill: 0.6             # OBSERVED 105 of 175
+  fill: 0.6             # Seen 105 of 175
   pick:
     - {taglight: green, weight: 105}
-# decor: OBSERVED cells (stacks) a tier, mount, rotation and high bits
+# decor: seen cells (stacks) a tier, mount, rotation and high bits
 decor:
   - {at: end, kind: 79, n: 159}
   - {at: floor, kind: 63, plant: geode_cave_cogwine, n: 13}
   - {at: floor, kind: 63, plant: geode_cave_buildersblossom, n: 12}
   - {at: floor, kind: 63, plant: geode_cave_moonlitmoss, n: 12}
 passes:
-  - {pass: recolour, kind: 1, value: 7, share: 0.0102}   # OBSERVED dirt value 7: 9,101 and 8,608 cells a tier, about 1 % of the dirt
+  - {pass: recolour, kind: 1, value: 7, share: 0.0102}   # Seen dirt value 7: 9,101 and 8,608 cells a tier, about 1 % of the dirt

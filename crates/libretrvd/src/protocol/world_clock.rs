@@ -1,15 +1,5 @@
-//! The world's clock as an entry tells it: the world's age in seconds, and the day and the hour
+//! The world's clock as an entry sends it: the world's age in seconds, and the day and the hour
 //! the client's sky shows from it.
-//!
-//! Every official entry told the world's own age twice (OBSERVED, the new-account capture's 10
-//! entries): in `WORLD_DATA`'s world definition f9, `{0: age, 1: 480.0, 2: day, 3: hour, 4: 1.0}`
-//! (the class `class_14094e240`, FACT; the hub capture's and S1's descriptors hold it too), and in
-//! `WORLD_004DBA16 {0: the world id, 1: {0: age, 1: 480.0, 2: day, 3: hour}}`, sent after the own
-//! `SetEffectivePrivilegeLevel` and before the services. A world day is 480 s; the hour is
-//! (12 + 24·frac(age/480)) mod 24 and the day floor(age/480 + 0.5) (OBSERVED, 10 of 10). The
-//! client's clock starts there: its first `MovementUpdate` carries the age it was told plus about
-//! 0.01 s (OBSERVED, 7 of 7), so the world clock `ReceiveWorldTimeSynchronization`, `Ping` and the
-//! effects' starts carry needs no anchoring on a client.
 
 use libretrv_codec::{F32Bits, F64Bits, Message, RawMessage};
 use libretrv_content::binfab::{self, Field};
@@ -18,14 +8,14 @@ use libretrv_entity::{ObjectBuilder, Val};
 use super::wire;
 use super::world_data::WORLD_DEFINITION_CLASS;
 
-/// The seconds of a world day: f1 of both forms (OBSERVED 480.0 in every entry; FACT the
+/// The seconds of a world day: f1 of both forms (480.0 in every entry; the
 /// constructor's default, the static int at `0x1413663a4`).
 pub const WORLD_DAY_SECONDS: f64 = 480.0;
 
-/// The world definition's field that holds the clock (FACT, the definition's visitor).
+/// The world definition's field that holds the clock (the definition's visitor).
 const CLOCK_FIELD: u64 = 9;
 
-/// The clock's class in the world definition (FACT, constructor `0x14094e240`).
+/// The clock's class in the world definition (constructor `0x14094e240`).
 const CLOCK_CLASS: &str = "class_14094e240";
 
 /// Why a body here is never refused.
@@ -39,13 +29,13 @@ pub struct WorldTime {
 }
 
 impl WorldTime {
-    /// The world day the sky shows: floor(age/480 + 0.5) (module docs).
+    /// The world day the sky shows: floor(age/480 + 0.5).
     #[must_use]
     pub fn day(self) -> i32 {
         (self.age / WORLD_DAY_SECONDS + 0.5).floor() as i32
     }
 
-    /// The hour the sky shows, 0 to 24: (12 + 24·frac(age/480)) mod 24, noon at age 0 (module
+    /// The hour the sky shows, 0 to 24: (12 + 24 * frac(age/480)) mod 24, noon at age 0 (module
     /// docs).
     #[must_use]
     pub fn hour(self) -> f64 {
@@ -68,7 +58,7 @@ impl WorldTime {
     }
 }
 
-/// `WORLD_004DBA16 {0: world, 1: {0: age, 1: 480.0, 2: day, 3: hour}}` (module docs), `world`
+/// `WORLD_004DBA16 {0: world, 1: {0: age, 1: 480.0, 2: day, 3: hour}}`, `world`
 /// the world's id on the wire; the day left out at 0, as the official encoder did.
 #[must_use]
 pub fn world_clock(world: i64, time: WorldTime) -> RawMessage {
@@ -87,7 +77,7 @@ pub fn world_clock(world: i64, time: WorldTime) -> RawMessage {
     .to_raw()
 }
 
-/// The world definition `world` with its clock, f9, at `time` (module docs): the captured hub's
+/// The world definition `world` with its clock, f9, at `time`: the captured hub's
 /// replaced, a definition without one given one; every other field as it was. `None` when the
 /// definition does not read as a binfab object.
 #[must_use]
@@ -124,7 +114,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_day_and_hour_follow_the_age_as_the_official_entries_did() {
+    fn day_and_hour_follow_age() {
         // Three entries of the new-account capture: age, day, hour.
         for (age, day, hour) in [
             (2_606.072_855, 5, 22.303_643),
@@ -138,7 +128,7 @@ mod tests {
     }
 
     #[test]
-    fn a_definitions_clock_is_replaced_and_the_rest_kept() {
+    fn replaces_only_clock_definition() {
         let mut world = ObjectBuilder::new(WORLD_DEFINITION_CLASS).unwrap();
         world.set(0, Val::I64(-42)).unwrap();
         world.set(10, Val::Str("hub".into())).unwrap();

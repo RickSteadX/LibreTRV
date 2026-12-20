@@ -1,7 +1,7 @@
-//! The spokes (G3, gap-2-7 §3): three tier-1 arms out of the entrance by −x, −z and +x that never
-//! step against their heading, `length` rooms long (ours: the capture saw at least 10, every one
-//! clipped), each with one unsigned fork at `fork` (ours: one seen) and signed branches at the
-//! pooled rate.
+//! The spokes: three tier-1 arms out of the entrance by -x, -z and +x that never step against
+//! their heading. Each is `length` rooms long (the capture saw at least 10, every one clipped).
+//! Each has one unsigned fork at `fork` (one in the capture) and signed branches at the pooled
+//! rate.
 
 use serde::Deserialize;
 
@@ -13,7 +13,6 @@ use crate::delves::ground::Dice;
 /// cave_x.yaml `spokes`.
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
-#[allow(missing_docs)]
 pub struct SpokeData {
     pub headings: Vec<String>,
     pub length: [u32; 2],

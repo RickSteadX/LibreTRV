@@ -1,25 +1,6 @@
-//! A model of the client's reader of the objectives component 0x23A, for tests: every form trvd
-//! writes must read whole through it, and it reads every official body and delta of the captures
+//! A model of the client's reader of the objectives component 0x23A, for tests. Every form trvd
+//! writes must read whole through it. It reads every official body and delta of the captures
 //! whole (the gated tests in this module and in [`super`]).
-//!
-//! What it follows (FACT, 103-457; docs/research/protocol-map/encoding.md section 3):
-//! - A key is a zigzag varint: wire `k & 7` and field `k >> 3`; wire 7 extends to `k & 0x3F`, field
-//!   `k >> 6`; wire 15 is END. Wire 0 holds a zigzag int, 1 a varint, 2 four bytes, 3 eight, 4 a
-//!   length and bytes, 6 a fixed array; 23 an object, 31 a vector, 39 a map, 47 a pointer, 55 an
-//!   int map, 63 a string map.
-//! - A polymorphic value is an object `{0: its class's name, 1: an object of that class}`: the
-//!   object holds one END-closed section per class of the chain from the base down ([`sections`]),
-//!   and the container's END follows. A wrong count shifts every later byte.
-//! - A string map is its element tag, then entries `op key [element]`: op 0 clears, 1 inserts the
-//!   element, 2 reads the element into the entry held, 3 removes, 4 ends. Any op above 4 stops the
-//!   map (`FUN_14091d260`), and the component read fails ([`Broken`]).
-//! - An op-2 element of a map of states is read into the state held, so its sections are that
-//!   state's class's: the model keeps each held state's class from the bodies and inserts it read
-//!   ([`Model`]).
-//!
-//! The captures' redacted states name no class (their names are all `x`): for those the model
-//! takes the count after which the container closes and a map op follows, and marks the status
-//! [`Status::inferred`].
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -27,10 +8,10 @@ use std::fmt;
 use libretrv_content::varint::{read_uleb, unzigzag};
 
 /// The sections a state of the objective class `kind` has, its base's among them: one per class
-/// of its chain (FACT 103-457, each registered status class's visitor, slot 4 of its vtable, writes
-/// its section after its parent's from the base's `FUN_1407081c0`: `objectivesetall`'s
-/// `FUN_140709040` after `objectivesetany`'s `FUN_140707430`, and eight classes are the base
-/// itself). `None` for a name the client registers no objective class for.
+/// of its chain. In 103-457, each registered status class's visitor (slot 4 of its vtable)
+/// writes its section after its parent's, from the base's `FUN_1407081c0`. `objectivesetall`'s
+/// `FUN_140709040` writes after `objectivesetany`'s `FUN_140707430`, and eight classes are the
+/// base itself. `None` for a name the client registers no objective class for.
 #[must_use]
 pub fn sections(kind: &str) -> Option<usize> {
     let kind = kind.to_ascii_lowercase();
@@ -84,7 +65,6 @@ pub fn sections(kind: &str) -> Option<usize> {
 pub struct Broken {
     /// The byte it stopped at.
     pub at: usize,
-    /// Why.
     pub why: String,
 }
 
@@ -99,11 +79,8 @@ impl std::error::Error for Broken {}
 /// A field read: its number, its wire and its value.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Field {
-    /// Its number.
     pub number: u64,
-    /// Its wire (module docs).
     pub wire: u64,
-    /// Its value.
     pub value: Value,
 }
 
@@ -138,7 +115,7 @@ pub struct Status {
     /// Its sections, the base's first.
     pub sections: Vec<Vec<Field>>,
     /// Whether the count of its sections was taken from where the container closes, the class
-    /// being unknown (module docs).
+    /// being unknown.
     pub inferred: bool,
 }
 
@@ -169,7 +146,6 @@ impl Status {
 /// An entry of a map: its op, its key and its element.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Entry {
-    /// Its op (module docs).
     pub op: u8,
     /// Its key: the string of a string map, the varint of an int map as text.
     pub key: String,
@@ -237,10 +213,6 @@ impl Model {
 
     /// Reads a whole 0x23A or a delta of it, `bytes`: its root section to its END, which must end
     /// the bytes. The states it inserts, removes and clears change what the model holds.
-    ///
-    /// # Errors
-    ///
-    /// [`Broken`] where the client's read would fail or end early.
     pub fn read(&mut self, bytes: &[u8]) -> Result<Read, Broken> {
         let mut cursor = Cursor {
             bytes,
@@ -326,7 +298,7 @@ impl Cursor<'_, '_> {
         Ok(self.take(1)?[0])
     }
 
-    /// A key: its field and wire (module docs).
+    /// A key: its field and wire.
     fn key(&mut self) -> Result<(u64, u64), Broken> {
         let value = unzigzag(self.uleb()?);
         let value = u64::try_from(value).map_err(|_| self.broken("a negative key"))?;
@@ -355,9 +327,9 @@ impl Cursor<'_, '_> {
         self.section_of(root, &Head::Field)
     }
 
-    /// A section's fields to its END, the section being `head`: a field 1 object after a lone
-    /// string field 0 is read as a polymorphic value's object, and one first in an op-2 element of
-    /// a map of states as a state of the class held (module docs).
+    /// A section's fields to its END, the section being `head`. A field 1 object after a lone
+    /// string field 0 is read as a polymorphic value's object. One first in an op-2 element of a
+    /// map of states is read as a state of the class held.
     fn section_of(&mut self, root: Root, head: &Head) -> Result<Vec<Field>, Broken> {
         let mut fields: Vec<Field> = Vec::new();
         loop {
@@ -394,7 +366,7 @@ impl Cursor<'_, '_> {
         }
     }
 
-    /// A polymorphic value's object of the class `kind`, its sections (module docs); `element`
+    /// A polymorphic value's object of the class `kind`, its sections; `element`
     /// when it is a map's element, which a map op follows.
     fn status(&mut self, kind: Option<String>, element: bool) -> Result<Status, Broken> {
         let known = kind.as_deref().filter(|kind| !redacted(kind));
@@ -497,7 +469,6 @@ impl Cursor<'_, '_> {
         }
     }
 
-    /// An element tag's element wire.
     fn element_wire(&mut self) -> Result<u64, Broken> {
         let tag = unzigzag(self.uleb()?);
         let tag = u64::try_from(tag).map_err(|_| self.broken("a negative element tag"))?;
@@ -630,11 +601,11 @@ mod tests {
             .collect()
     }
 
-    /// The c1 golden's accept (made-up id and times) reads whole, its quest with its two sections;
-    /// the same state with its own section left out does not: its container's END is read as the
-    /// own section's, and the map's next bytes as the container's fields.
+    /// An official accept (made-up id and times) reads whole, its quest with its two sections. The
+    /// same state with its own section left out doesn't. Its container's END is read as the own
+    /// section's, and the map's next bytes as the container's fields.
     #[test]
-    fn a_state_one_section_short_does_not_read() {
+    fn short_state_fails_to_read() {
         let state = concat!(
             "08057175657374ae01",
             "0803616476662c00000000000000700a",

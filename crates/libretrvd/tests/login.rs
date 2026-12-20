@@ -21,7 +21,7 @@ use support::*;
 const EMAIL: &str = "tester@example.invalid";
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn connections_from_outside_allowed_cidrs_are_closed_unread() {
+async fn closes_disallowed_cidrs_unread() {
     let harness = Harness::start_with(Options {
         allowed_cidrs: Some(vec!["10.0.0.0/8".parse().unwrap()]),
         ..Options::default()
@@ -36,7 +36,7 @@ async fn connections_from_outside_allowed_cidrs_are_closed_unread() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_wrong_version_gets_a_refusing_ack_and_the_connection_closes() {
+async fn wrong_version_is_refused() {
     let harness = Harness::start().await;
     let mut conn = Client::connect(harness.as_addr()).await;
     assert!(!as_handshake(&mut conn, "STABLE-103-453").await);
@@ -49,7 +49,7 @@ async fn a_wrong_version_gets_a_refusing_ack_and_the_connection_closes() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn unknown_then_pending_then_allowed_then_import_needed_then_skipped_then_local() {
+async fn login_states_in_order() {
     let mut harness = Harness::start().await;
     let glyph = 900_000_000_000_101;
     let mut admin = harness.admin().await;
@@ -123,7 +123,7 @@ async fn unknown_then_pending_then_allowed_then_import_needed_then_skipped_then_
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn an_armed_reimport_also_needs_the_relay() {
+async fn armed_reimport_needs_relay() {
     let harness = Harness::start().await;
     let glyph = 900_000_000_000_102;
     let account = harness.allow_and_skip(glyph, "Armed").await;
@@ -170,7 +170,7 @@ async fn denied_accounts_are_refused() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn the_ticket_account_must_match_the_message_account() {
+async fn ticket_account_must_match() {
     let harness = Harness::start().await;
     let glyph = 900_000_000_000_104;
     harness.allow_and_skip(glyph, "Mismatch").await;
@@ -332,7 +332,7 @@ fn padded_with_keepalives(first: &RawMessage, count: usize) -> Vec<u8> {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn before_login_only_login_sized_payloads_are_read() {
+async fn pre_login_reads_small_payloads() {
     let harness = Harness::start().await;
     let limit = usize::try_from(Limits::default().max_login_frame).unwrap();
     assert!(limit < usize::try_from(Limits::default().max_client_frame).unwrap());
@@ -402,7 +402,7 @@ async fn before_login_only_login_sized_payloads_are_read() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn malformed_messages_are_counted_and_close_the_connection_past_the_limit() {
+async fn malformed_messages_close_connection() {
     let harness = Harness::start_with(Options {
         limits: Limits {
             max_anomalies: 2,
@@ -425,7 +425,7 @@ async fn malformed_messages_are_counted_and_close_the_connection_past_the_limit(
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn before_login_messages_are_parsed_within_the_strict_limits() {
+async fn pre_login_uses_strict_limits() {
     let harness = Harness::start_with(Options {
         limits: Limits {
             max_anomalies: 3,
@@ -454,7 +454,7 @@ async fn before_login_messages_are_parsed_within_the_strict_limits() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn the_first_message_must_be_the_handshake() {
+async fn first_message_is_handshake() {
     let harness = Harness::start().await;
     let mut conn = Client::connect(harness.as_addr()).await;
     conn.send(&auth_login(1, &ticket(1, EMAIL))).await;
@@ -467,7 +467,7 @@ async fn the_first_message_must_be_the_handshake() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn ipv6_loopback_peers_are_checked_against_ipv6_networks() {
+async fn ipv6_loopback_checks_ipv6_nets() {
     if std::net::TcpListener::bind("[::1]:0").is_err() {
         eprintln!("skipped: no IPv6 loopback on this host");
         return;
@@ -521,7 +521,7 @@ fn server_side_timer(server: SocketAddr, client: SocketAddr) -> Option<(u8, u64)
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn accepted_connections_get_the_dead_peer_settings() {
+async fn accepted_get_dead_peer_settings() {
     if !Path::new("/proc/net/tcp").exists() {
         eprintln!("skipped: no /proc/net/tcp to read trvd's socket timers from");
         return;
@@ -562,7 +562,7 @@ async fn accepted_connections_get_the_dead_peer_settings() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn after_login_messages_are_parsed_within_the_in_game_limits() {
+async fn post_login_uses_game_limits() {
     let harness = Harness::start_with(Options {
         limits: Limits {
             max_anomalies: 2,
@@ -634,7 +634,7 @@ async fn libre_harness() -> Harness {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_forged_ticket_is_refused_and_an_issued_one_logs_in() {
+async fn forged_ticket_is_refused() {
     use libretrv_admin::results::{IssuedTicket, RevokedTickets};
     use libretrv_client::TestIdentity;
     use support::e2e::{config_for, is_as_refusal, login_error_with, login_with};

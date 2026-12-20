@@ -1,29 +1,27 @@
-# Schema set p1-103-455: metadata.
-# A copy of p1-103-453 with the edits of docs/research/s1-gameplay-messages.md section 11, from the S1 capture
-# of STABLE-103-455-A-339046 (golden 20261019T153155Z_s1).
-# Derived from NepoOwen/trove-network-client @ aa286acc11c8436e4ac7015558404b04848be644
-# (MIT, Copyright (c) 2026 NepoOwen) via protocol/seeds/p1-messages.yaml; see THIRD_PARTY_NOTICES.md.
+# Schema set p1-103-455: metadata. A copy of p1-103-453 with the edits, from the S1 capture of
+# STABLE-103-455-A-339046. Derived from NepoOwen/trove-network-client @
+# aa286acc11c8436e4ac7015558404b04848be644 (MIT, Copyright (c) 2026 NepoOwen) via
+# protocol/seeds/p1-messages.yaml; see THIRD_PARTY_NOTICES.md.
 name: p1-103-455
 description: 'Message layer of build STABLE-103-455-A-339046 as the S1 capture shows it: p1-103-453 with S1''s renames, added types,
   field maps, constants and privacy marks. 52 top-level types, 16 inner types.'
 status: provisional
-source: p1-103-453 (prior art P1, see its schema.yaml), edited from the S1 golden 20261019T153155Z_s1 as docs/research/s1-gameplay-messages.md
-  sections 8, 9 and 11 and docs/research/s2b-s7a-login-anatomy.md propose; exe_hits from docs/research/s2-static-exe-check.md
-  and the exe_registry of profiles/STABLE-103-455-A-339046.yaml.
+source: p1-103-453 (prior art P1, see its schema.yaml), edited from the S1 golden 20261019T153155Z_s1 as, 9 and 11 propose; exe_hits and the
+  exe_registry of profiles/STABLE-103-455-A-339046.yaml.
 notes: 'verified_on names STABLE-103-455-A-339046 on every type S1 carried; SD_JOIN_WORLD, which S1 did not show, keeps an empty
-  list. Notes mark facts OBSERVED (seen in S1), INFERRED or UNKNOWN as the research notes do. Wire 5 is an 8-byte f64, wire
-  23 an embedded typed struct and wire 31 a list (OBSERVED); wire 4 never occurred. The official encoders never write wire
-  0: they omit zero integers and false booleans (OBSERVED), so every integer and boolean field this set adds or changes
+  list. Notes say what was seen in S1, what is inferred and what is unknown, as the research notes do. Wire 5 is an 8-byte f64, wire
+  23 an embedded typed struct and wire 31 a list (seen in a capture); wire 4 never occurred. The official encoders never write wire
+  0: they omit zero integers and false booleans (seen in a capture), so every integer and boolean field this set adds or changes
   is optional, except the constants their senders always wrote (WORLD_CHANNEL_JOIN2 192, WORLD_POST_LOGIN_ACK_ACK true).
   Fields kept from p1-103-453 keep their required ones (such as WORLD_NET_EVENT.entity_id and the challenge ids), which
   S1 never showed zero; a sender that omits one of them as zero fails a typed decode. libretrv-codec still writes by the value
   rule (0 -> wire 0, 1 -> wire 1, negative -> wire 2, else wire 3) unless force_wire says otherwise; whether the real client
-  accepts wire 0 is UNKNOWN. Privacy marks: chat sender names and texts (the text as free text), social-list names, loot-announcement
+  accepts wire 0 is unknown. Privacy marks: chat sender names and texts (the text as free text), social-list names, loot-announcement
   names, other players'' names inside their entities (the entity_name part of ReflectionBody, which WORLD_PLAYER_FULL_DATA''s
   zlib blob wraps and WORLD_LOCAL_PLAYER_LOADED''s own entity is) and the leaderboard records are personal; the account
   id is marked account_id wherever S1 shows it; the client constant, the follow-up token, the social-list ids and the loot
   announcer''s id are secret. The leaderboard records are binary, so redaction overwrites them whole. The own entity keeps
   everything but its name, since the client needs it to enter a world (S4) and S5a reads the profile from it, so a golden
-  stays private (docs/research/s1-gameplay-messages.md section 12, docs/research/s4-real-client-results.md). The layouts
+  stays private. The layouts
   of MAPDATA_0F1C50FA, MAPDATA_0688C5F2, WORLD_004DBA16 and WORLD_ZONE_STATE are unknown, so their fields are treated as
   personal.'

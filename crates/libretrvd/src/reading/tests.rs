@@ -9,10 +9,10 @@ use crate::protocol::{
     object_spawn, player_full_data_of, player_removed, transform_update, yaw_quaternion,
 };
 
-// Two of the fixtures of protocol's tests, the same bytes: OBSERVED forms of the official server
-// already in the repository (s8-mob-motion section 3.3), not goldens.
+// Two of the fixtures of protocol's tests, the same bytes: seen forms of the official server
+// already in the repository, not captures.
 
-/// 0x0E field 1: modifier 0 added, the `npcmovement` slow (×0.3 on stat 8).
+/// 0x0E field 1: modifier 0 added, the `npcmovement` slow ( * 0.3 on stat 8).
 const SLOW_ON: [u8; 41] = [
     0xce, 0x01, 0xae, 0x01, 0x02, 0x00, 0x10, 0x10, 0x08, 0x24, 0x9a, 0x99, 0x99, 0x3e, 0x38, 0x0b,
     b'n', b'p', b'c', b'm', b'o', b'v', b'e', b'm', b'e', b'n', b't', 0x46, 0xff, 0xff, 0xff, 0xff,
@@ -34,7 +34,7 @@ fn framed_as_before(kind: u64, body: &[u8]) -> Vec<u8> {
 }
 
 #[test]
-fn class_updates_read_in_the_official_form_and_beside_the_ability_bar() {
+fn class_updates_read_official_form() {
     // `20 <zigzag 6>`: the official form of field 2 (wire type 0, zigzag value), after
     // another component, as a class switch's update has the ability bar first.
     let mut components = vec![0x10, 0x03, 0x00, 0x01, 0x1e];
@@ -50,8 +50,8 @@ fn class_updates_read_in_the_official_form_and_beside_the_ability_bar() {
 }
 
 #[test]
-fn class_updates_carry_the_active_class_in_component_0x14() {
-    // s1-gameplay-messages section 12.3: active_class_id = unzig(0x14.f2), `20 <zigzag>` in
+fn class_updates_carry_active_class() {
+    // active_class_id = unzig(0x14.f2), `20 <zigzag>`
     // the official form.
     let update = round_trip(&entity_update(
         70_000,
@@ -97,8 +97,8 @@ fn class_updates_carry_the_active_class_in_component_0x14() {
 
 #[test]
 fn parsers_accept_the_official_delta_forms() {
-    // The forms the official server sent, as docs/research quotes them byte for byte
-    // (OBSERVED), with made-up values. Each parser reads its fields wherever the body holds
+    // The forms the official server sent, byte for byte,
+    // with made-up values. Each parser reads its fields wherever the body holds
     // them, and none takes another's form.
     let le = |values: &[f32]| -> Vec<u8> { values.iter().flat_map(|v| v.to_le_bytes()).collect() };
     let update = |components: &[Vec<u8>]| round_trip(&entity_update(70_000, components));
@@ -109,7 +109,7 @@ fn parsers_accept_the_official_delta_forms() {
     );
     let turned = |yaw: Option<f32>| yaw.is_some_and(|yaw| (yaw - 1.25).abs() < 1e-5);
 
-    // 0x2E as moving and turning mobs got it (s8-mob-motion section 3.2): position, velocity
+    // 0x2E as moving and turning mobs got it: position, velocity
     // and rotation (49 B), the rotation alone (21 B), the position or the velocity alone
     // (17 B), both (31 B), the velocity and the rotation (35 B).
     let moving = [
@@ -160,9 +160,9 @@ fn parsers_accept_the_official_delta_forms() {
     assert_eq!(read(&walk), (31, Some((70_000, p, Some(v))), None, false));
     assert_eq!(read(&veer), (35, None, None, true));
 
-    // A whole transform as entities hold it (form B, s7-spawn-and-chat section 3.4, 59 B: f0,
-    // f1, f3 −29, f4 0.6, f5 true, f6): in another player's entity beside a stranger's class
-    // component (f2 and f6, protocol-map/entities.md section 2), and leading an update.
+    // A whole transform as entities hold it (form B, 59 B: f0,
+    // f1, f3 -29, f4 0.6, f5 true, f6): in another player's entity beside a stranger's class
+    // component (f2 and f6), and leading an update.
     let whole = [
         &[0x0c, 0x34][..],
         &le(&p),
@@ -196,7 +196,7 @@ fn parsers_accept_the_official_delta_forms() {
     );
     assert!(turned(parse_transform_yaw(&run)));
 
-    // 0x02 as the own health travelled (s8-mob-attacks section 5): f22 alone, after the
+    // 0x02 as the own health travelled: f22 alone, after the
     // energy (f5), and the energy alone.
     let health = 250.5f64.to_le_bytes();
     let energy = le(&[80.0]);
@@ -220,7 +220,7 @@ fn parsers_accept_the_official_delta_forms() {
     );
     assert_eq!(parse_health_update(&update(&[neither])), None);
 
-    // 0xA2 and 0x84 as a conveyance's answer carried them (s7-net-events section 8): the
+    // 0xA2 and 0x84 as a conveyance's answer carried them: the
     // others' wings with their slot beside the hide mask's vector delta, a dismount alone.
     let wings = vec![0xa2, 0x01, 0x05, 0x10, 0x1a, 0x20, 0x04, 0x1e];
     let mask = vec![0xbe, 0x02, 0xd0, 0x06, 0x04, 0x02, 0x08, 0x1e];
@@ -244,10 +244,10 @@ fn parsers_accept_the_official_delta_forms() {
         })
     );
 
-    // A form-A mob birth (s7-spawn-and-chat section 3.2: 241 B with the template's varint
-    // widths), every body a delta that reads to its end: the transform, one ability slot
-    // built from its prefab with an override, the home block and yaw, the biome tag, eight
-    // base stats, the health, the behaviour host and the four AI states.
+    // A form-A mob birth (241 B with the template's varint widths), every body a delta
+    // that reads to its end. The bodies are the transform, one ability slot built from its
+    // prefab with an override, the home block and yaw and the biome tag. Then eight base
+    // stats, the health, the behaviour host and the four AI states.
     let mut pointer = Writer::with_capacity(43);
     pointer
         .bytes(&[0x00, 0x20])
@@ -344,7 +344,8 @@ fn parsers_accept_the_official_delta_forms() {
             overrides: 241,
         })
     );
-    // Turned, as 34 of 97 births were: the rotation before the transform's END.
+    // Turned, as some official births are: the rotation before the transform's
+    // END.
     let faced = [
         &[0x2e, 0x21, 0x0c, 0x34][..],
         &le(&p),
@@ -357,8 +358,8 @@ fn parsers_accept_the_official_delta_forms() {
     assert_eq!((shown.position, shown.overrides), (Some(p), 259));
     assert!(turned(shown.yaw), "{shown:?}");
 
-    // The activation after the birth (s7-spawn-and-chat section 4.1, s8-mob-motion section
-    // 3.3; 60 B): 0x58 standing, 0x26 f1 = 0, the slow on, 0x76 idle.
+    // The activation after the birth (60 B): 0x58 standing, 0x26 f1 = 0, the
+    // slow on, 0x76 idle.
     let activation = [
         &[0x58, 0x04, 0x00, 0x10, 0x1e, 0x1e][..],
         &[0x26, 0x03, 0x10, 0x00, 0x1e],
@@ -404,7 +405,7 @@ fn parsers_accept_the_official_delta_forms() {
 }
 
 #[test]
-fn local_player_loaded_names_its_entity_in_a_wire_3_varint() {
+fn local_player_loaded_entity_varint() {
     let message = round_trip(
         &wire::WorldLocalPlayerLoaded {
             entity_id: 1,

@@ -1,7 +1,6 @@
-//! A thrown sponge's pick-up: made-up forms of the Water Sponge's at the
-//! install's paths, its shell stopping on liquids and its pop's 0x1A0 taking water, flowing water
-//! and kind 179 as water, in an adventure world of generated ground (`AdventureGround`), with its
-//! sea.
+//! A thrown sponge's pick-up: made-up forms of the Water Sponge's at the install's paths. Its
+//! shell stops on liquids, and its pop's 0x1A0 takes water, flowing water and kind 179 as water.
+//! It is in an adventure world of generated ground (`AdventureGround`), with its sea.
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -102,8 +101,8 @@ pub(crate) fn sponge_content() -> Arc<WorldContent> {
 }
 
 /// A harness whose adventure worlds stand on their generated ground, their bounds widened to
-/// [`WIDE`] to reach the sea past the edge of their zones (trvd's own stop short of it, at
-/// `provisional::ADVENTURE_BOUNDS`, so that its worlds hold no generated water a player reaches).
+/// [`WIDE`] to reach the sea past the edge of their zones. trvd's own stop short of it, at
+/// `provisional::ADVENTURE_BOUNDS`, so that its worlds hold no generated water a player reaches.
 fn generated(content: Arc<WorldContent>) -> Harness {
     let flat = flat_worlds(&content.blocks);
     let blocks = content.blocks.clone();
@@ -128,7 +127,7 @@ const WIDE: i32 = 2_560;
 
 /// A sponge thrown into water takes its top block into the build bag, and at dry ground nothing.
 #[test]
-fn a_sponge_thrown_into_water_takes_its_top_block_into_the_build_bag_and_at_dry_ground_nothing() {
+fn sponge_soaks_water_into_bag() {
     let mut t = generated(sponge_content());
     let world = t
         .registry

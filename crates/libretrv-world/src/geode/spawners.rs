@@ -1,33 +1,5 @@
-//! A cave's spawners and the creatures they bear (G7a; plan §2 G7a, gap-2-1 §0-§6, gap-1-6 §1-§2,
-//! gap-1-9 §0, §5). data/geode/spawners.yaml holds the numbers ([`SpawnersData`]).
-//!
-//! - Each of the cave's spawner sites (G3's `CaveSites::spawners`) keeps a day stamp, 0 until a
-//!   player first comes within `activation_r` of it (3D, from the feet). Today is 1 + the world
-//!   day, `floor((w + offset_s) / s)`, w the cave's clock (`now − Cave::created`) less `lag_ms`.
-//! - Every `check_ms`, and at once from a joining player's arrival ([`first_check`]), each
-//!   spawner within reach of a player and stamped before today takes today's stamp; then, where no
-//!   live creature (`creature_prefix`) stands within `exclusion_r` of it (3D), it rolls its
-//!   family's chance, `first` for a spawner never stamped, else `reroll`. A blocked or failed roll
-//!   waits for the next day. There is no cap.
-//! - A birth stands on a random standable cell (a walkable block under `clearance` open cells)
-//!   within `place.chebyshev` (x, z) and `place.dy` of the spawner's cell, at x + 0.5, the block's
-//!   top + `y_above_top`, z + 0.5. A flower is born through G6's `flowers::spawn`, a critter by
-//!   [`bear_critter`].
-//! - A critter's birth: its prefab's stats with the data's birth stats over them (those that differ
-//!   told), its most `critter.max_health`, the tag `tierN` of its place's tier (which the
-//!   `gameplay_maxhealth_tN` requirements read), and its own effects (its prefab's 0x140) on it
-//!   before its spawn: those the engine runs whole go on as they are; a random pick the engine
-//!   does not run (its need, its polymorph) is drawn here and a list is opened, the draws kept
-//!   ([`Critter`]). It is then at `critter.born_hp` (or what its effects healed it to), and the
-//!   players who see it are shown it as a newcomer is (`Instance::shown_mob`): its own-prefab
-//!   spawn, its activation and its effects. A joining player is shown the births of its arrival
-//!   with the other live mobs (trvd's `show_mobs`), not twice.
-//! - Creatures never despawn: the column view removes them at view exit and sends them whole again
-//!   at entry (`Instance::shown_mob`), so [`first_sent`] and [`view_parts`] add nothing.
-//!
-//! Cost: the sites are indexed by 64-block slot at the first check; a check looks at the 27 slots
-//! around each player and tests the stamp of each site there, and grids the live creatures once
-//! only when some site is due.
+//! Runs a cave's spawners and the creatures they bear. data/geode/spawners.yaml holds the
+//! numbers ([`SpawnersData`]).
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
@@ -51,10 +23,9 @@ use crate::mobs::MobSeed;
 use crate::mobs::sheet::FIRST_EFFECT_KEY;
 use crate::stats::{MAX_HEALTH, STAT_COUNT};
 
-/// data/geode/spawners.yaml (G7a). Its file holds each value's source.
+/// data/geode/spawners.yaml. Its file holds each value's source.
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
-#[allow(missing_docs)]
 pub struct SpawnersData {
     pub src: String,
     pub activation_r: f32,
@@ -70,7 +41,6 @@ pub struct SpawnersData {
 /// spawners.yaml `day`: the world day and how late its change applies.
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
-#[allow(missing_docs)]
 pub struct Day {
     pub s: f64,
     pub offset_s: f64,
@@ -80,7 +50,6 @@ pub struct Day {
 /// spawners.yaml `place`: where a birth stands.
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
-#[allow(missing_docs)]
 pub struct Place {
     pub chebyshev: i32,
     pub dy: [i32; 2],
@@ -91,7 +60,6 @@ pub struct Place {
 /// spawners.yaml `chance`: a family's chance at its first roll and at a later day's.
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
-#[allow(missing_docs)]
 pub struct Chances {
     pub first: Family,
     pub reroll: Family,
@@ -100,7 +68,6 @@ pub struct Chances {
 /// A chance by family.
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
-#[allow(missing_docs)]
 pub struct Family {
     pub flower: f64,
     pub critter: f64,
@@ -109,7 +76,6 @@ pub struct Family {
 /// spawners.yaml `critter`: a critter's birth.
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
-#[allow(missing_docs)]
 pub struct CritterData {
     pub born_hp: f64,
     pub max_health: f64,
@@ -123,10 +89,9 @@ fn data() -> &'static SpawnersData {
     &super::GeodeData::builtin().spawners
 }
 
-/// A critter a spawner bore, for the care and the loot that follow (G7b).
+/// A critter a spawner bore, for the care and the loot that follow.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Critter {
-    /// Its prefab.
     pub prefab: String,
     /// Its place's tier at its birth, its `tierN` tag.
     pub tier: u8,
@@ -152,7 +117,7 @@ impl Critter {
     }
 }
 
-/// A cave's spawners at run time (module docs).
+/// A cave's spawners at run time.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Spawners {
     /// Each site's day stamp, as `CaveSites::spawners` lists them; empty before the first check.
@@ -235,7 +200,7 @@ pub fn creature_prefabs() -> Vec<String> {
 }
 
 /// `session`'s player joined at `now`: the spawners near its arrival, before it moves. Its own
-/// births go to it with the other live mobs (module docs).
+/// births go to it with the other live mobs.
 pub fn first_check(instance: &mut Instance, session: SessionId, now: Instant) -> Vec<Outgoing> {
     let Some(player) = instance.sim.players.get(&session) else {
         return Vec::new();
@@ -257,13 +222,13 @@ pub fn moved(
     Vec::new()
 }
 
-/// `entity` first sent to `session`: nothing, a creature's send being whole (module docs).
+/// `entity` first sent to `session`: nothing, a creature's send being whole.
 pub fn first_sent(instance: &mut Instance, entity: EntityId, session: SessionId) -> Vec<Outgoing> {
     let _ = (instance, entity, session);
     Vec::new()
 }
 
-/// The parts of a creature's device send: none (module docs).
+/// The parts of a creature's device send: none.
 #[must_use]
 pub fn view_parts(instance: &Instance, entity: EntityId, awake: bool, woke: bool) -> Vec<Part> {
     let _ = (instance, entity, awake, woke);
@@ -305,7 +270,7 @@ struct Due {
     tier: u8,
 }
 
-/// The check from the feet `from` at `now` (module docs): the stamps, then each due site's roll.
+/// The check from the feet `from` at `now`: the stamps, then each due site's roll.
 fn check(instance: &mut Instance, from: &[[f32; 3]], now: Instant) -> Vec<Outgoing> {
     let data = data();
     let Some(cave) = instance.geode.as_mut() else {
@@ -468,7 +433,7 @@ impl Creatures {
     }
 }
 
-/// The draws: splitmix64 of a counter (ours).
+/// The draws: splitmix64 of a counter.
 struct Draws(u64);
 
 impl Draws {
@@ -499,7 +464,7 @@ impl Draws {
     }
 }
 
-/// A random standable place near the spawner at `site` (module docs); `None` for none.
+/// A random standable place near the spawner at `site`; `None` for none.
 fn place(instance: &Instance, site: [f32; 3], place: &Place, dice: &mut Draws) -> Option<[f32; 3]> {
     let [x, y, z] = site.map(|v| v.floor() as i32);
     let blocks = instance.blocks();
@@ -532,7 +497,7 @@ fn place(instance: &Instance, site: [f32; 3], place: &Place, dice: &mut Draws) -
 }
 
 /// A critter of `prefab` born at `at` facing `yaw` (radians) in `instance`, a cave's world, its
-/// place's tier `tier`, at `now` (module docs): its entity and what the players who see it are
+/// place's tier `tier`, at `now`: its entity and what the players who see it are
 /// told. `None` outside a cave or for a prefab the content lacks.
 pub fn bear_critter(
     instance: &mut Instance,
@@ -600,7 +565,7 @@ fn bear(
     seed.health = Some(critter.born_hp.min(most));
     seed.tags = vec![format!("{}{tier}", critter.tier_tag)];
     seed.delve = Some(Box::new(own_prefab_birth()));
-    // It stands where it is placed, the block's top + `y_above_top` (gap-1-6 §2.3).
+    // It stands where it is placed, the block's top + `y_above_top`.
     (seed.ai.birth_rise, seed.ai.birth_drop) = (0.0, 0.0);
     let home = at.map(|v| v.floor() as i32);
     let view = instance.born(&seed, at, home, yaw, now);
@@ -653,7 +618,7 @@ pub fn own_prefab_birth() -> DelveBirth {
     }
 }
 
-/// The mob `id`'s own effects, its prefab `own`'s 0x140, on it before its spawn (module docs):
+/// The mob `id`'s own effects, its prefab `own`'s 0x140, on it before its spawn:
 /// the picks drawn and the spawns they asked for.
 fn own_effects(
     instance: &mut Instance,

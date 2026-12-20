@@ -1,21 +1,5 @@
-//! The Shores of the Everdark's shapes (data/adventure2/everdark.yaml `ground`;
-//! notes/geodes/everdark-ground.md): one per biome, each fitted to its own study, none a model of
-//! another.
-//!
-//! - **`plateau`**, the start (`shadow_01_groundclutter`): a raised plateau of short features
-//!   whose heights are the capture's quantiles, never under 105 nor over 125; grass its whole soil.
-//! - **`flats`**, `shadow_01`: one broad field over the biome stepped onto its three flats (93,
-//!   108, 123) with ramps between; grass one cell over dirt.
-//! - **`seafloor`**, `flood_ocean_02`: a floor at 76 give or take 3, grass over dirt 1:7.
-//! - **`lava`**, `flood_ocean_lava_01`: never seen; a stone floor under lava (INFERRED).
-//!
-//! Each field maps a one-octave noise through its own distribution onto the biome's observed
-//! height quantiles ([`Quantiles`]), so its shares are the capture's whatever the noise's form; the
-//! noise's wave sets how wide its features run. The zone blend makes the borders: the start falls
-//! to its neighbours over its last 18 blocks, the sea shelves from the shore.
-//!
-//! Shared by all four (the file's `shared`): one sea level for the world, water filling every
-//! natural column under it ([`Sea`]), and in the two land biomes the spike trenches, one field across their border ([`Trenches`]).
+//! The Shores of the Everdark's shapes (data/adventure2/everdark.yaml `ground`): one per biome,
+//! each fitted to its own study, none a model of another.
 
 use std::sync::Arc;
 
@@ -34,7 +18,7 @@ use crate::worldgen::mix;
 /// digest joins it ([`version`]).
 const VERSION: u32 = 1;
 
-/// The salts of the noises' offsets (ours).
+/// The salts of the noises' offsets.
 const FIELD: u64 = 0x5AD0_0001;
 const TRENCH: u64 = 0x5AD0_0002;
 const DEEP: u64 = 0x5AD0_0003;
@@ -300,12 +284,12 @@ impl Shape for Shadow {
         if at.natural.extra & IN_TRENCH != 0
             && let Some(trenches) = &self.trenches
         {
-            // The grass cut away over the dirt in shadow_01 (OBSERVED: dirt under 4,255 spikes),
+            // The grass cut away over the dirt in shadow_01 (dirt under 4,255 spikes),
             // the start's soil grass all through (grass under 1,925).
             if self.kind == Kind::Flats {
                 layers.surface = self.soil;
             }
-            // A model cell, with its block entity (OBSERVED: 6,379 of 6,379 carry the empty one).
+            // A model cell, with its block entity (always the empty one).
             if let Some(spike) = Add::of(at.height + 1, at.height + 1, trenches.spike, false) {
                 layers.push_add(spike.of_models());
             }

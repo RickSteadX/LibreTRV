@@ -1,12 +1,6 @@
-//! A delve's devices on the wire over their life, on the install's content (the owner's 103-475
-//! report: an invisible checkpoint, deltaliths at twice their size, monoliths that do nothing).
-//! A full-form send is the device's whole prefab (gap-1-2 §2-3; FACT the client builds such an
-//! entity from its bytes alone), which holds what the client draws (0x50, 0x4A, the prefab's 0x2E
-//! scale) and the 0x68 its `BeginOrQueueInteraction` needs (FACT `FUN_1408cc970` sends none for an
-//! entity without it).
-//!
-//! Install-gated: `TRV_INSTALL=<a 103-457 install> cargo test -p libretrvd --lib delve_devices`;
-//! without it the test prints that it skipped.
+//! A delve's devices on the wire over their life, on the install's content, so that with the
+//! 103-475 client no checkpoint is invisible, no deltalith is twice its size and no monolith
+//! does nothing.
 
 use std::path::PathBuf;
 
@@ -20,19 +14,18 @@ use super::*;
 use crate::protocol::delves::{forms, full};
 use crate::world::actions::Actions;
 
-/// The checkpoint's components in the capture's full-form sends, in order (OBSERVED gap-1-2 §5
-/// D2, 25 of 25).
+/// The checkpoint's components in the official full-form sends, in order.
 const CHECKPOINT: [u64; 9] = [0x00, 0x2E, 0x60, 0x3BC, 0x68, 0x50, 0x52, 0x1DE, 0xCE];
-/// The monolith's (D3, 24 of 24).
+/// The monolith's.
 const MONOLITH: [u64; 10] = [0x00, 0x2E, 0x60, 0x3C0, 0x68, 0x50, 0x52, 0x1DE, 0x2C, 0xCE];
-/// A deltalith's (D1, 198 of 200; `deltalith_speedblocks` has no 0x2C).
+/// A deltalith's (`deltalith_speedblocks` has no 0x2C).
 const DELTALITH: [u64; 6] = [0x00, 0x2E, 0x60, 0x4A, 0xCE, 0x2C];
-/// Trigger #1's: its prefab and 0x33C (C2, 10 of 10).
+/// Trigger #1's: its prefab and 0x33C.
 const TRIGGER: [u64; 14] = [
     0x00, 0x2E, 0x60, 0x68, 0x166, 0x0E, 0x02, 0x40, 0x0A, 0x50, 0x52, 0xCE, 0x2A, 0x33C,
 ];
-/// A use's reply on the monolith, 0x3C0 s1 {f0 true} + 0x2C {f0 ""} (OBSERVED conn 6, its bytes,
-/// in the frame of its pack's asset spawns).
+/// A use's reply on the monolith, 0x3C0 s1 {f0 true} + 0x2C {f0 ""}, sent in the frame
+/// of its pack's asset spawns.
 const WOKEN: [u8; 12] = [
     0xc0, 0x07, 0x04, 0x1e, 0x00, 0x02, 0x1e, 0x2c, 0x03, 0x08, 0x00, 0x1e,
 ];
@@ -167,21 +160,9 @@ impl Run {
 }
 
 /// On the install's content: every prefab a delve stands a device or prop as is in the content
-/// and its file kept, and its full form is the whole prefab (0x33C after trigger #1's). In a
-/// served delve, each send of the checkpoint, a monolith and the start room's deltaliths is the
-/// capture's full form: its components in prefab order, 0x68 on the two the client uses, the
-/// deltalith at its prefab's half size (0x2E f4 0.5, 0x4A f1 1/6), the monolith's beam at
-/// (0, 1.5, 0). Its life: the checkpoint's use before a clear tells `NotSet`; the monolith's use
-/// through the client's route wakes it in one frame, its pack's asset spawns and then the
-/// capture's reply bytes; the pack's death clears the room, which activates the checkpoint
-/// (0x3BC f0 true), whose next use moves her (`TeleportTo`); the woken monolith's later sends
-/// are its whole prefab still, 0x3C0 f0 true, the awake one in her arrival column with 0x00 f1
-/// and 0x52 f2, the woken one once its column slept without them (OBSERVED, every send of each
-/// form). The fields of these sends equal the capture's sends of the same prefab and form but
-/// those of the device's state (0x3BC, 0x3C0, the beam's f0). (The lair's signs' full form:
-/// `delves::mods`' test.)
+/// and its file kept, and its full form is the whole prefab (0x33C after trigger #1's).
 #[test]
-fn a_delve_device_is_sent_as_its_whole_prefab_over_its_life() {
+fn delve_device_sent_as_prefab() {
     let Some(root) = install() else {
         println!("skipped: TRV_INSTALL names no install");
         return;
@@ -326,9 +307,9 @@ fn a_delve_device_is_sent_as_its_whole_prefab_over_its_life() {
         .any(|event| event.entity_id == 41 && event.event_name == net_event::TELEPORT_TO);
     assert!(teleported);
 
-    // The woken monolith out of her view and back, awake in her arrival column, then once its
-    // column slept, woken in a column beside hers: its whole prefab each time, 0x3C0 f0 true; the
-    // woken one without 0x00 f1 and 0x52 f2.
+    // The woken monolith out of her view and back, awake in her arrival column. Then, once its
+    // column slept, it is woken in a column beside hers. Its whole prefab comes each time, with
+    // 0x3C0 f0 true. The woken one comes without 0x00 f1 and 0x52 f2.
     let [x, y, z] = monolith.1;
     for slept in [false, true] {
         run.go([x + 400.0, y, z]);

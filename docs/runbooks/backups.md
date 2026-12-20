@@ -6,17 +6,18 @@ stopped.
 
 ## Backups
 
-- `trvctl server backup` writes one now. trvd copies the database with `VACUUM INTO` on a
-  read-only connection of its own (one consistent snapshot; players go on playing), into
-  `store.backup_dir` (by default `backups` beside the database), as `trvd-<UTC time>.db` with
-  mode 0600, and checks the copy with `PRAGMA quick_check`. It then removes all but the newest
-  `store.backup_keep` copies (7 by default). Other files in the folder are left alone. The
-  command prints the copy's path and size; the audit log has a `server.backup` row.
+- `trvctl server backup` writes a copy now. trvd copies the database with `VACUUM INTO` on a
+  separate read-only connection, which gives one consistent snapshot while players go on playing.
+  The copy goes into `store.backup_dir` (by default `backups` beside the database) as
+  `trvd-<UTC time>.db` with mode 0600, and trvd checks it with `PRAGMA quick_check`. It then
+  removes all but the newest `store.backup_keep` copies (7 by default) and leaves other files in
+  the folder alone. The command prints the copy's path and size, and the audit log gets a
+  `server.backup` row.
 - `store.backup_every_h: N` in trvd.yaml writes one every N hours (0, the default, writes none).
   A failure is logged and audited; trvd goes on.
 - A copy holds the accounts, profiles, worlds, clubs, market, sanctions and the audit log. It
   does not hold the files beside the database: `traffic.json`, the telemetry folder and
-  `auth.secrets_dir` (the login keys). Copy those apart if you need them; a lost key folder means
+  `auth.secrets_dir` (the login keys). Copy those separately if you need them; a lost key folder means
   new keys and new launch kits for every player.
 - Take copies off the machine now and then (`rsync`, `scp`): a copy on the same disk does not
   survive the disk.

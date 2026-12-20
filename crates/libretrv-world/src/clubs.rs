@@ -1,65 +1,4 @@
-//! Clubs' rules: who may do what in a club, and
-//! what each request changes. Pure: trvd's club service asks [`Book::plan`], writes the plan's
-//! [`ClubChange`]s to the store in one transaction, then [`Book::apply`]s it and tells the clients.
-//! The clock comes in as an argument (Unix seconds).
-//!
-//! Ranks are the exe's `KClubRank` ([`Rank`], FACT `0x141351E20`) and permissions its
-//! `KClubRankPermissions` ([`Permission`], FACT `0x141361E00`). The client counts a rank above
-//! Initiate (2) as a member (FACT `FUN_140590c70`) and an invite is a member of rank 1 (FACT
-//! `FUN_140232c70`). Each rank's default permissions are data/clubs.yaml's ([`ClubData`]; the files
-//! hold none), the official lists and their order (OBSERVED, 4 clubs of the 2026-12-05 capture).
-//!
-//! Members are keyed by trvd's local [`AccountId`], the very id trvd sends as the entity's
-//! social id (0x00 s1 f3), never the Glyph account id: the client drops every club whose members
-//! hold no key equal to its own player's id (FACT `FUN_1402357c0`; which id the client keeps
-//! there is INFERRED).
-//!
-//! The rules trvd makes (ours unless marked), as [`Book::plan`] applies them:
-//!
-//! | Request | Needs | Refused with |
-//! |---|---|---|
-//! | create | a card of the type (`/club new` takes the bag's first), a name of 1 to `name_most` of `[A-Za-z0-9 ]` (FACT the card's prompt), free without case (no other club's name or world text ID); at most `clubs_most` clubs, a primary one for the last (FACT the install's text) | `NoCard`, `BadName`, `NameTaken`, `TooManyClubs`, `NeedPrimary` |
-//! | invite | Invite; the player online, not in the club, not blocked; room in the club; the player under `clubs_most` (a primary one for its last); `invite_cooldown_s` since the last invite | `NoPermission`, `TargetNotFound`, `TargetOffline`, `AlreadyMember`, `AlreadyInvited`, `Blocked`, `ClubFull`, `TargetTooManyClubs`, `TargetNeedsPrimary`, `Cooldown` |
-//! | accept, decline | an invite; a primary club to accept the last | `NotInvited`, `NeedPrimary` |
-//! | leave | a place in the club; a Master's goes to the highest member holding PresidentialCandidate, else the highest member, the earliest joined first; the last member's disbands | `NotMember` |
-//! | kick | Kick (an invite: Invite or Kick), the target below the actor | `NoPermission`, `RankTooLow`, `TargetNotMember` |
-//! | promote, demote, set rank | Promote or Demote, the target and its new rank below the actor (a Master's promotion to Master hands the club over, the old Master Leader), a demotion to `demote_floor` at the lowest | `NoPermission`, `RankTooLow`, `BadRank`, `AlreadyRank` |
-//! | disband, rename | the Master | `NoPermission`, `BadName`, `NameTaken` |
-//! | MOTD | EditMOTD; cut to `motd_most` characters | `NoPermission` |
-//! | rank permissions, rank names | EditPermissions, a rank below the actor's (a reset by the Master its own too, OBSERVED), a named permission | `NoPermission`, `RankTooLow`, `BadRank`, `BadPermission`, `BadName` |
-//! | primary | a member's own club; none only below `clubs_most`; `primary_cooldown_s` between changes (WIKI 24 h, kept over a restart) | `NotMember`, `AlreadyPrimary`, `NeedPrimary`, `PrimaryCooldown` |
-//! | order, join chat | a place in the club | `NotMember` |
-//! | block, unblock | Blocklist; never a player in the club (FACT the install's text), not twice; an unblock only of a blocked player | `NoPermission`, `CantBlockMember`, `AlreadyBlocked`, `NotBlocked` |
-//! | Club HQ opt-out, in | AccessControl (FACT the install's text) | `NoPermission` |
-//! | Club HQ status | a place in the club | `NotMember` |
-//! | rename the world (`/renameworld`) | Terraform (FACT the install's text), standing in the club's world, a name by the club name's rule | `NoPermission`, `NotClubWorld`, `BadName` |
-//! | world text ID (`SetWorldTextId`) | Terraform; a name by the club name's rule, free as a club's name is; an empty one takes it away | `NoPermission`, `BadName`, `NameTaken` |
-//! | AWOL President ([`Book::plan_awol`], no request) | the Master offline `president_awol_s` (WIKI 30 days); a member holding PresidentialCandidate seen within that time, the highest rank, then the earliest joined, takes over, the old Master Leader | - |
-//! | restrict a zone, make it damageable or not | AccessControl; never in a vault club's world; a zone of its world's ([`crate::club_world::holds_zone`]), a restriction one of the client's four masks ([`zone_masks`]) | `NoPermission`, `BadPermission` |
-//! | restrict a zone by account or by rank, name a builder of it | as a zone above; a builder holds a place in the club | `NoPermission`, `BadPermission`, `TargetNotMember` |
-//! | fixture auto-pay | FixturePurchaseUpgrade (INFERRED) | `NoPermission` |
-//! | enter its world ([`Book::admits`]) | not blocked (FACT the install's Blocklist tooltip); in a vault club's world, a member; room: `world.capacity` players, `members_over` more for a member (WIKI 60 and ten) | `Blocked`, `NotMember`, `WorldFull` |
-//!
-//! A visitor, an account with no place in the club, enters a club's world, not a vault club's,
-//! under rank 0 and holds no permission there: the client counts it no member, gives it rank 0
-//! and no permission (FACT `FUN_140590540`, `FUN_140590ac0`) and drops the record of a club its
-//! account is not in (FACT `FUN_1402357c0`), so it builds, bombs, terraforms and opens a club
-//! chest nowhere in that world (WIKI: visitors visit, but neither build nor open Club Chests).
-//! Invites and Initiates enter likewise, under their ranks' permissions.
-//!
-//! A plan's answers ([`Plan::lines`]) are install keys with their arguments, which the client
-//! fills in itself. [`Ask::in_world`] says where they go: world notices for a Club Card's, the
-//! permission grid's and a zone's (OBSERVED, the 2026-12-05 capture), `#INFO` lines on the AS for
-//! the rest.
-//!
-//! Building in a club's world ([`Book::builds`]) is the client's own policy
-//! (FACT `FUN_1407ce160`, `FUN_14058f510`): in a zone restricted by rank the rank's [`build_mask`]
-//! AND the zone's mask must not be 0, in one restricted by account the account must be a builder
-//! the club named, and any damage but mining's (3) and a placement's (31) also needs Bomb and a
-//! damageable zone (INFERRED that trvd's destroyers' hits are such damage). A zone is a hex of the
-//! world's zone grid ([`crate::zones::Hex::key`]); one the club never changed is open to standard
-//! ranks and damageable ([`Zone::DEFAULT`]). A vault club's world takes no edit: each of its zones
-//! is [`zone_masks::NOBODY`].
+//! Club rules: who may do what in a club, and what each request changes.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, RwLock};
@@ -87,7 +26,7 @@ use crate::worlds::Biome;
 /// the read lock only for a lookup).
 pub type SharedClubs = Arc<RwLock<Book>>;
 
-/// A club rank, `KClubRank` 0 to 8 (FACT `0x141351E20`).
+/// A club rank, `KClubRank` 0 to 8 (`0x141351E20`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Rank(u8);
 
@@ -123,14 +62,14 @@ impl Rank {
         self.0
     }
 
-    /// Whether the client counts it a member: above Initiate (FACT `FUN_140590c70`).
+    /// Whether the client counts it a member: above Initiate (`FUN_140590c70`).
     #[must_use]
     pub const fn is_member(self) -> bool {
         self.0 > Self::INITIATE.0
     }
 
-    /// The install key of its name, `$ClubRank_<name>`, as a notice's argument (OBSERVED 6, ranks
-    /// 3 to 8, `$ClubZone_ResetRank_Success`; the names `KClubRank`'s, FACT).
+    /// The install key of its name, `$ClubRank_<name>`, as a notice's argument (6, ranks
+    /// 3 to 8, `$ClubZone_ResetRank_Success`; the names `KClubRank`'s).
     #[must_use]
     pub fn key(self) -> String {
         const NAMES: [&str; 9] = [
@@ -148,7 +87,7 @@ impl Rank {
     }
 }
 
-/// A club permission, `KClubRankPermissions` (FACT `0x141361E00`; the ids 1, 20, 22 and 24 are
+/// A club permission, `KClubRankPermissions` (`0x141361E00`; the ids 1, 20, 22 and 24 are
 /// deprecated and have no variant).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(u8)]
@@ -232,7 +171,6 @@ impl Permission {
         Self::Gardening,
     ];
 
-    /// Its id.
     #[must_use]
     pub const fn id(self) -> u8 {
         self as u8
@@ -244,7 +182,7 @@ impl Permission {
         Self::ALL.into_iter().find(|p| p.id() == id)
     }
 
-    /// Its enum name (FACT, the exe's table).
+    /// Its enum name (the exe's table).
     #[must_use]
     pub const fn name(self) -> &'static str {
         match self {
@@ -275,8 +213,8 @@ impl Permission {
         }
     }
 
-    /// The name the install shows where it differs from the enum name (OBSERVED,
-    /// `$ClubRankPermissions_*`).
+    /// The name the install shows where it differs from the enum name
+    /// (`$ClubRankPermissions_*`).
     const fn shown(self) -> Option<&'static str> {
         match self {
             Self::ClubChatSpeak => Some("Speak"),
@@ -297,7 +235,7 @@ impl Permission {
     }
 
     /// The install key of its name, `$ClubRankPermissions_<name>`, as a notice's argument: the enum
-    /// name, Speak and Listen for the chat's two (OBSERVED 13, Invite and FixtureInteract; the
+    /// name, Speak and Listen for the chat's two (13, Invite and FixtureInteract; the
     /// install holds a key for each of the 24).
     #[must_use]
     pub fn key(self) -> String {
@@ -319,8 +257,8 @@ impl Permission {
     }
 }
 
-/// The deprecated `KClubRankPermissions` ids and their enum names (FACT `0x141361E00`): no rule
-/// reads them, but a rank's list may hold one (the official defaults hold 1, OBSERVED 4 clubs).
+/// The deprecated `KClubRankPermissions` ids and their enum names (`0x141361E00`): no rule
+/// reads them, but a rank's list may hold one (the official defaults hold 1, seen 4 clubs).
 const DEPRECATED: [(u8, &str); 4] = [
     (1, "DEPRECATED_Interact"),
     (20, "DEPRECATED_SeniorModify"),
@@ -342,7 +280,6 @@ fn permission_id(name: &str) -> Option<u8> {
 pub struct Permissions(u32);
 
 impl Permissions {
-    /// None.
     pub const NONE: Self = Self(0);
 
     /// Every named permission (the deprecated ids never).
@@ -371,7 +308,6 @@ impl Permissions {
         id < 28 && self.0 & (1 << id) != 0
     }
 
-    /// Its bits.
     #[must_use]
     pub const fn bits(self) -> u32 {
         self.0
@@ -405,7 +341,7 @@ impl Permissions {
     }
 }
 
-/// A rank's build mask, which the client ANDs with a zone's required mask (FACT `FUN_14058f510`):
+/// A rank's build mask, which the client ANDs with a zone's required mask (`FUN_14058f510`):
 /// 0x40 with ZoneRestrictLow, 0x41 with Modify as well, 0xC1 with ZoneRestrictHigh too; 0 without
 /// ZoneRestrictLow, so Modify alone builds nowhere.
 #[must_use]
@@ -424,12 +360,12 @@ pub fn build_mask(permissions: Permissions) -> u32 {
 }
 
 /// The masks a zone may require, as the client's `/zonerestrict` sends them in `RestrictZone`
-/// (FACT `FUN_14022d220`: `member`, `architect`, `officer` and `nobody`, the install's ModifyLow,
+/// (`FUN_14022d220`: `member`, `architect`, `officer` and `nobody`, the install's ModifyLow,
 /// ModifyStandard, ModifyHigh and Unobtainable).
 pub mod zone_masks {
     /// Ranks with ZoneRestrictLow.
     pub const BASIC: u32 = 0x40;
-    /// Ranks with Modify as well: a zone's own mask until a club changes it (FACT `FUN_1407ce160`'s
+    /// Ranks with Modify as well: a zone's own mask until a club changes it (`FUN_1407ce160`'s
     /// no-record default).
     pub const STANDARD: u32 = 0x01;
     /// Ranks with ZoneRestrictHigh as well.
@@ -448,14 +384,14 @@ pub struct Zone {
     /// Whether casual damage reaches it (`SetZoneDamageable`).
     pub damageable: bool,
     /// Whether it restricts by account (`SetZoneRestrictType` 0, the client's ByAccount): then
-    /// only its builders may build there, whatever their rank (FACT `FUN_1407ce160`).
+    /// only its builders may build there, whatever their rank (`FUN_1407ce160`).
     pub by_account: bool,
     /// The accounts the club named its builders (`SetZoneRestrictPlayer` Modify).
     pub builders: BTreeSet<AccountId>,
 }
 
 impl Zone {
-    /// A zone the club never changed (FACT, the client's policy without a record).
+    /// A zone the club never changed (the client's policy without a record).
     pub const DEFAULT: Self = Self {
         mask: zone_masks::STANDARD,
         damageable: true,
@@ -463,7 +399,7 @@ impl Zone {
         builders: BTreeSet::new(),
     };
 
-    /// A vault club's zones (WIKI: a vault club's world is not modifiable).
+    /// A vault club's zones (wiki: a vault club's world is not modifiable).
     pub const VAULT: Self = Self {
         mask: zone_masks::NOBODY,
         damageable: false,
@@ -476,7 +412,6 @@ impl Zone {
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct VaultObject {
-    /// Its prefab.
     pub prefab: String,
     /// Its offset in blocks from the spawn column.
     pub at: [i32; 3],
@@ -485,7 +420,8 @@ pub struct VaultObject {
     pub turns: u8,
 }
 
-/// What makes a club's world (data/clubs.yaml `world`; every value ours).
+/// What makes a club's world (data/clubs.yaml `world`). Every value is trvd's
+/// own.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ClubWorld {
     /// The look of every zone.
@@ -496,11 +432,11 @@ pub struct ClubWorld {
     pub linger_s: u32,
     /// The template version a new club world is made with.
     pub template: u32,
-    /// The players it holds (WIKI 60; OBSERVED its `NM_WORLD_INFO` f7 60).
+    /// The players it holds (wiki 60; seen its `NM_WORLD_INFO` f7 60).
     pub capacity: u32,
-    /// How many members may come in past [`ClubWorld::capacity`] (WIKI ten).
+    /// How many members may come in past [`ClubWorld::capacity`] (wiki ten).
     pub members_over: u32,
-    /// The most planted cells its garden holds (OBSERVED 500, the worlds' `gardeningservice`
+    /// The most planted cells its garden holds (500, the worlds' `gardeningservice`
     /// f2; crate::club_garden).
     pub garden_cap: usize,
 }
@@ -508,33 +444,33 @@ pub struct ClubWorld {
 /// data/clubs.yaml, read and checked ([`crate::data::Data::clubs`]).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ClubData {
-    /// The most clubs a player holds, invites counted (FACT five tiles).
+    /// The most clubs a player holds, invites counted (five tiles).
     pub clubs_most: usize,
-    /// The most members and invites a club holds (ours).
+    /// The most members and invites a club holds.
     pub members_most: usize,
-    /// The longest club or rank name (FACT 30).
+    /// The longest club or rank name (30).
     pub name_most: usize,
-    /// The longest MOTD (ours).
+    /// The longest MOTD.
     pub motd_most: usize,
-    /// Seconds between two invites of one player to one club (ours).
+    /// Seconds between two invites of one player to one club.
     pub invite_cooldown_s: i64,
-    /// Seconds between two changes of the primary club (ours).
+    /// Seconds between two changes of the primary club.
     pub primary_cooldown_s: i64,
-    /// The rank an accepted invite gives (ours).
+    /// The rank an accepted invite gives.
     pub joined_rank: Rank,
-    /// The lowest rank a demotion reaches (ours).
+    /// The lowest rank a demotion reaches.
     pub demote_floor: Rank,
-    /// Seconds a Master may stay offline before a PresidentialCandidate takes the club over (WIKI
+    /// Seconds a Master may stay offline before a PresidentialCandidate takes the club over (wiki
     /// 30 days).
     pub president_awol_s: i64,
     /// Each rank's default permission ids, ranks 0 to 8, in the official list order.
     defaults: [Vec<u8>; 9],
-    /// How many members' power ranks a club's Club Power Rank (board 1100) sums, the best (WIKI
+    /// How many members' power ranks a club's Club Power Rank (board 1100) sums, the best (wiki
     /// 50).
     pub power_rank_members: usize,
-    /// A club chest's slots (WIKI).
+    /// A club chest's slots (wiki).
     pub chest_slots: u32,
-    /// The slots a vault club's chests add (WIKI).
+    /// The slots a vault club's chests add (wiki).
     pub vault_chest_bonus: u32,
     /// What makes a club's world.
     pub world: ClubWorld,
@@ -595,13 +531,6 @@ struct WorldFile {
 
 impl ClubData {
     /// Reads and checks data/clubs.yaml's `text`.
-    ///
-    /// # Errors
-    ///
-    /// A [`DataError`] naming clubs.yaml: a text that does not parse, a rank missing or past 8, a
-    /// permission name that names none or twice in a rank, a joined rank or a demotion floor that is
-    /// not Initiate to Leader, a name length past 30, no clubs, a template version 0, a club world
-    /// of no room or a biome that is none.
     pub(crate) fn parse(text: &str) -> Result<Self, DataError> {
         let fault = |what: String| DataError(format!("clubs.yaml: {what}"));
         let file: ClubsFile = serde_norway::from_str(text).map_err(|e| fault(e.to_string()))?;
@@ -682,7 +611,7 @@ impl ClubData {
     }
 
     /// How many slots each chest of a club of `kind` holds, its club chest's and its officer
-    /// chest's alike: `chest_slots`, and `vault_chest_bonus` more for a vault club (WIKI).
+    /// chest's alike: `chest_slots`, and `vault_chest_bonus` more for a vault club (wiki).
     #[must_use]
     pub fn chest_size(&self, kind: ClubType) -> usize {
         let bonus = if kind == ClubType::Storage {
@@ -701,7 +630,7 @@ impl ClubData {
     }
 
     /// A club's Club Power Rank (board 1100) of its members' power ranks `ranks`: the sum of the
-    /// best `power_rank_members` (WIKI).
+    /// best `power_rank_members` (wiki).
     #[must_use]
     pub fn club_power_rank(&self, mut ranks: Vec<f64>) -> f64 {
         ranks.sort_by(|a, b| b.total_cmp(a));
@@ -710,9 +639,6 @@ impl ClubData {
 
     /// The ids of `held` as `rank`'s list shows them (CLUB_STATE f11): the ones its default
     /// holds in the default's order, then the others in the Master's default order, then by id.
-    /// OBSERVED: an added permission goes on the end and a removed one closes the gap, and a reset
-    /// gives the default order back; ours: a rank's later additions keep this order, not the
-    /// order they were added in, which no store row keeps.
     #[must_use]
     pub fn permission_order(&self, rank: Rank, held: Permissions) -> Vec<u8> {
         let own = self.defaults[usize::from(rank.get())].iter().copied();
@@ -763,17 +689,14 @@ pub struct RankSetting {
 /// A live club.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Club {
-    /// Its id.
     pub id: ClubId,
-    /// Its name.
     pub name: String,
     /// Its type.
     pub kind: ClubType,
     /// The message of the day, empty for none.
     pub motd: String,
-    /// Its world.
     pub world: WorldId,
-    /// Its members and invites, by local account id (module docs).
+    /// Its members and invites, by local account id.
     pub members: BTreeMap<AccountId, Member>,
     /// What it changed of ranks 0 to 8.
     pub ranks: [RankSetting; 9],
@@ -791,7 +714,7 @@ pub struct Club {
     /// The member and rank events of its last change (the record's f5 and f12), which only the
     /// states of that change show.
     pub recent: Recent,
-    /// Its fixtures, Clubit vault and donations (part E, [`crate::club_fixtures`]).
+    /// Its fixtures, Clubit vault and donations ([`crate::club_fixtures`]).
     pub fixtures: crate::club_fixtures::Fixtures,
     /// The heroes at its Rally of Heroes, by point (f20, crate::club_heroes).
     pub heroes: crate::club_heroes::Heroes,
@@ -856,7 +779,7 @@ impl Club {
         }
     }
 
-    /// What its world requires in the zone `key` (module docs).
+    /// What its world requires in the zone `key`.
     #[must_use]
     pub fn zone(&self, key: u32) -> Zone {
         if self.kind == ClubType::Storage {
@@ -880,8 +803,7 @@ impl Club {
         data.permission_order(rank, self.permissions(data, rank))
     }
 
-    /// The name its world shows (WORLD_DATA f7): its own (`/renameworld`), else the club's
-    /// (OBSERVED).
+    /// The name its world shows (WORLD_DATA f7): its own (`/renameworld`), else the club's.
     #[must_use]
     pub fn world_name(&self) -> &str {
         self.world_name.as_deref().unwrap_or(&self.name)
@@ -930,7 +852,6 @@ fn member_of_row(row: &MemberRow) -> Option<Member> {
 /// An account's place in a club.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Standing {
-    /// Its rank.
     pub rank: Rank,
     /// What its rank may do there.
     pub permissions: Permissions,
@@ -944,7 +865,7 @@ impl Standing {
     }
 }
 
-/// What an account's 0x188 shows of its clubs (FACT `FUN_1403976d0`, `FUN_140649bf0`).
+/// What an account's 0x188 shows of its clubs (`FUN_1403976d0`, `FUN_140649bf0`).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Badge {
     /// Its primary club and the club's name (f1, f0).
@@ -961,7 +882,6 @@ pub struct Badge {
 pub enum Invitee {
     /// An online account, with its display name.
     Online {
-        /// Its account.
         account: AccountId,
         /// Its display name.
         name: Option<String>,
@@ -990,7 +910,7 @@ pub enum ListWay {
     Add,
     /// Takes the listed permissions away.
     Remove,
-    /// Leaves the rank none (ours: the list is not read).
+    /// Leaves the rank none; the list is ignored.
     Clear,
 }
 
@@ -1009,36 +929,24 @@ pub enum Command {
     },
     /// Invites a player.
     Invite {
-        /// The club.
         club: ClubId,
         /// The player.
         target: Invitee,
     },
     /// Accepts an invite.
-    Accept {
-        /// The club.
-        club: ClubId,
-    },
+    Accept { club: ClubId },
     /// Declines an invite.
-    Decline {
-        /// The club.
-        club: ClubId,
-    },
+    Decline { club: ClubId },
     /// Leaves a club.
-    Leave {
-        /// The club.
-        club: ClubId,
-    },
+    Leave { club: ClubId },
     /// Removes a member or takes an invite back.
     Kick {
-        /// The club.
         club: ClubId,
         /// The member.
         target: AccountId,
     },
     /// Changes a member's rank: to `rank`, or one step `way` without one.
     SetRank {
-        /// The club.
         club: ClubId,
         /// The member.
         target: AccountId,
@@ -1048,13 +956,9 @@ pub enum Command {
         way: RankWay,
     },
     /// Disbands a club.
-    Disband {
-        /// The club.
-        club: ClubId,
-    },
+    Disband { club: ClubId },
     /// Renames a club.
     Rename {
-        /// The club.
         club: ClubId,
         /// The new name.
         name: String,
@@ -1065,32 +969,23 @@ pub enum Command {
         club: Option<ClubId>,
     },
     /// Puts a club last in the player's order (`AddToDisplayPriorityList`).
-    ShowLast {
-        /// The club.
-        club: ClubId,
-    },
+    ShowLast { club: ClubId },
     /// Moves a club one place up in the player's order (`IncreaseClubDisplayPriority`).
-    ShowEarlier {
-        /// The club.
-        club: ClubId,
-    },
+    ShowEarlier { club: ClubId },
     /// Sets the message of the day.
     SetMotd {
-        /// The club.
         club: ClubId,
         /// The message.
         text: String,
     },
     /// Sets whether the player joins the club chat.
     SetJoinChat {
-        /// The club.
         club: ClubId,
         /// Joins.
         on: bool,
     },
     /// Grants or takes one permission of a rank (the window's grid).
     SetRankPermission {
-        /// The club.
         club: ClubId,
         /// The rank as asked.
         rank: u8,
@@ -1101,14 +996,12 @@ pub enum Command {
     },
     /// Gives a rank its default permissions again.
     ResetRankPermissions {
-        /// The club.
         club: ClubId,
         /// The rank as asked.
         rank: u8,
     },
     /// Changes a rank's permissions by a list (`/club add|remove|clearrankpermissions`).
     RankPermissions {
-        /// The club.
         club: ClubId,
         /// The rank as asked.
         rank: u8,
@@ -1119,7 +1012,6 @@ pub enum Command {
     },
     /// Names a rank, or gives it its own name again.
     SetRankName {
-        /// The club.
         club: ClubId,
         /// The rank as asked.
         rank: u8,
@@ -1128,14 +1020,12 @@ pub enum Command {
     },
     /// Blocks a player.
     Block {
-        /// The club.
         club: ClubId,
         /// The player.
         target: AccountId,
     },
     /// Lifts a block.
     Unblock {
-        /// The club.
         club: ClubId,
         /// The player.
         target: AccountId,
@@ -1143,34 +1033,27 @@ pub enum Command {
     /// Opts the club out of the hub's Club HQ portals, or back in (`SetAllowInClubHQ`,
     /// `/club portalsoptout`, `/club portalsoptin`).
     SetHqAllowed {
-        /// The club.
         club: ClubId,
         /// Allowed: opted in.
         allowed: bool,
     },
     /// Asks whether the club is in the Club HQ portals (`RequestClubHQOptOutStatus`).
-    HqStatus {
-        /// The club.
-        club: ClubId,
-    },
+    HqStatus { club: ClubId },
     /// Names the club's world (`/renameworld`, `WORLD_RENAME`), asked from within it.
     RenameWorld {
         /// The club whose world the asker stands in, `None` for a world of no club.
         club: Option<ClubId>,
-        /// The name.
         name: String,
     },
     /// Gives the club's world a text ID, or takes it away with an empty one (`SetWorldTextId`,
     /// `/club setworldtextid`).
     SetWorldTextId {
-        /// The club.
         club: ClubId,
         /// The text ID, as sent.
         text: String,
     },
     /// Sets the mask a zone of the club's world requires (`RestrictZone`, `/zonerestrict`).
     RestrictZone {
-        /// The club.
         club: ClubId,
         /// The zone's key, as the client sent it.
         zone: u32,
@@ -1181,7 +1064,6 @@ pub enum Command {
     },
     /// Sets whether casual damage reaches a zone (`SetZoneDamageable`, `/club setzonedamageable`).
     SetZoneDamageable {
-        /// The club.
         club: ClubId,
         /// The zone's key, as the client sent it.
         zone: u32,
@@ -1191,17 +1073,14 @@ pub enum Command {
     /// Sets whether a zone restricts by account or by rank (`SetZoneRestrictType`,
     /// `/club setzonerestricttype`).
     SetZoneRestrictType {
-        /// The club.
         club: ClubId,
         /// The zone's key, as the client sent it.
         zone: u32,
-        /// By account.
         by_account: bool,
     },
     /// Names a member a builder of a zone, or no longer (`SetZoneRestrictPlayer`,
     /// `/club setzonerestrictplayer`).
     SetZoneBuilder {
-        /// The club.
         club: ClubId,
         /// The zone's key, as the client sent it.
         zone: u32,
@@ -1212,7 +1091,6 @@ pub enum Command {
     },
     /// Sets whether the club pays its fixtures' upkeep itself (`SetFixtureAutoPayEnabled`).
     SetFixtureAutoPay {
-        /// The club.
         club: ClubId,
         /// Pays.
         on: bool,
@@ -1226,19 +1104,14 @@ pub enum Ask {
     CreateByCard,
     /// `/club new`.
     Create,
-    /// An invite.
     Invite,
     /// An accept or a decline.
     Accept,
-    /// A leave.
     Leave,
-    /// A kick.
     Kick,
     /// A rank change.
     SetRank(RankWay),
-    /// A disband.
     Disband,
-    /// A rename.
     Rename,
     /// A primary club change; `true` for none.
     Primary(bool),
@@ -1285,9 +1158,9 @@ impl Ask {
     ];
 
     /// Whether its answers are world notices on the world connection, `WORLD_LOC_NOTIFICATION`,
-    /// rather than `#INFO` lines on the AS: a Club Card's (OBSERVED 3, success and name taken),
-    /// the grid's (OBSERVED 19, its successes) and a zone's (OBSERVED 2, `RestrictZone`'s
-    /// successes); their refusals and the other zone requests' answers INFERRED alike.
+    /// rather than `#INFO` lines on the AS. They are for a Club Card's (3, success and name
+    /// taken), the grid's (19, its successes) and a zone's (2, `RestrictZone`'s successes).
+    /// Their refusals and the other zone requests' answers are assumed to be the same.
     #[must_use]
     pub const fn in_world(self) -> bool {
         matches!(self, Self::CreateByCard | Self::RankGrid | Self::Zone)
@@ -1404,11 +1277,11 @@ pub enum ClubRefusal {
     /// A request trvd does not serve.
     #[error("not served")]
     Unsupported,
-    /// A zone request from outside the club's world (the client refuses those itself, FACT
+    /// A zone request from outside the club's world (the client refuses those itself,
     /// `FUN_14022d220`).
     #[error("not in the club's world")]
     NotClubWorld,
-    /// A block of a member or an invite (FACT the install's text).
+    /// A block of a member or an invite (the install's text).
     #[error("a member is not blocked")]
     CantBlockMember,
     /// A block of a blocked player.
@@ -1422,14 +1295,13 @@ pub enum ClubRefusal {
     WorldFull,
 }
 
-/// The install keys of the success lines (FACT the install's text; OBSERVED that the server sends
-/// the card's, the grid's and `RestrictZone`'s, the 2026-12-05 capture; INFERRED the rest).
+/// The text keys of the success lines. The server sends the card's, the grid's and
+/// `RestrictZone`'s; the rest are assumed.
 pub mod lines {
     /// A Club Card's club made: "Successfully created club: {0}".
     pub const CREATED_BY_CARD: &str = "$Club_Create_Response_Success";
     /// `/club new`'s club made.
     pub const CREATED: &str = "$ClubCommand_CreatedClub";
-    /// An invite sent.
     pub const INVITE_SENT: &str = "$ClubCommand_InviteSent";
     /// An invite accepted.
     pub const ACCEPTED: &str = "$ClubCommand_AcceptInvite_Success";
@@ -1457,7 +1329,7 @@ pub mod lines {
     /// A rank's permissions reset: "Permissions for club rank {0} have been reset", the rank's key
     /// ([`super::Rank::key`]).
     pub const RESET: &str = "$ClubZone_ResetRank_Success";
-    /// A zone's level set: its text is "{0}" alone, the level's word as sent (OBSERVED 2).
+    /// A zone's level set: its text is "{0}" alone, the level's word as sent (2).
     pub const LEVEL_SET: &str = "$SlashCommand_ZoneRestrict_PrivilegeLevelSet";
     /// A zone made damageable.
     pub const DAMAGEABLE: &str = "$ClubZone_SetDamageable_SuccessDamageable";
@@ -1475,8 +1347,8 @@ pub mod lines {
     /// The club opted out: "This club is not allowed for portals in Club HQ. ...".
     pub const HQ_NOT_ALLOWED: &str = "$CmdClub_GetPortalOptOut_NotAllow";
 
-    /// What a zone's new mask asks of a rank, after [`LEVEL_SET`], with no argument (OBSERVED
-    /// ModifyHigh for 0x80 and ModifyLow for 0x40; the install's other two by their texts).
+    /// What a zone's new mask asks of a rank, after [`LEVEL_SET`], with no argument
+    /// (ModifyHigh for 0x80 and ModifyLow for 0x40; the install's other two by their texts).
     #[must_use]
     pub fn level_needs(mask: u32) -> &'static str {
         use super::zone_masks;
@@ -1517,7 +1389,7 @@ pub mod lines {
         }
     }
 
-    /// The line of a request the book allowed but the store could not write (ours: the install's
+    /// The line of a request the book allowed but the store could not write (the install's
     /// failure line of the request, `$ClubCommand_InsufficientPrivileges` where it has none).
     #[must_use]
     pub fn failed(ask: super::Ask) -> &'static str {
@@ -1572,7 +1444,7 @@ impl ClubRefusal {
         Self::WorldFull,
     ];
 
-    /// The install key it answers `ask` with (FACT the keys, ours the pairing).
+    /// The install key it answers `ask` with (the keys are the install's; the pairing is trvd's).
     #[must_use]
     pub fn key(self, ask: Ask) -> &'static str {
         use Ask as A;
@@ -1687,7 +1559,7 @@ impl Plan {
     }
 }
 
-/// The clubs and their rules (module docs).
+/// The clubs and their rules.
 #[derive(Clone, Debug)]
 pub struct Book {
     clubs: BTreeMap<ClubId, Club>,
@@ -1716,10 +1588,6 @@ impl Book {
     }
 
     /// The book of `store`'s live clubs.
-    ///
-    /// # Errors
-    ///
-    /// The store's.
     pub fn load(store: &mut Store, data: ClubData) -> Result<Self, StoreError> {
         let mut book = Self::new(data);
         for record in store.clubs().live()? {
@@ -1770,15 +1638,8 @@ impl Book {
     }
 
     /// Whether `account` may enter `club`'s world while `present` players are in it or on their
-    /// way (module docs): the rank it enters under, its own, or [`Rank::NONMEMBER`] for a visitor,
-    /// who holds no permission there (FACT `FUN_140590540`, `FUN_140590ac0`). An admin's visit is
-    /// trvd's to allow.
-    ///
-    /// # Errors
-    ///
-    /// [`ClubRefusal::NoSuchClub`] for no live club, [`ClubRefusal::Blocked`] for a blocked
-    /// account, [`ClubRefusal::NotMember`] for one below Member in a vault club's world,
-    /// [`ClubRefusal::WorldFull`] for no room.
+    /// way: the rank it enters under, its own, or [`Rank::NONMEMBER`] for a visitor,
+    /// who holds no permission there (`FUN_140590540`, `FUN_140590ac0`).
     pub fn admits(
         &self,
         club: ClubId,
@@ -1832,11 +1693,7 @@ impl Book {
     }
 
     /// Whether `account` may make a change of `damage_type` (31 a placement, 3 mining) in the zone
-    /// `zone` of `club`'s world: the client's policy (module docs). Refused for no live club, and,
-    /// in a zone restricted by rank, for a visitor, which holds no place in the club, whatever its
-    /// rank 0 holds (FACT `FUN_1407ce160`: the client holds no record of a club it is not in,
-    /// `FUN_1402357c0`); in one restricted by account, for an account the club did not name its
-    /// builder.
+    /// `zone` of `club`'s world: the client's policy.
     #[must_use]
     pub fn builds(&self, club: ClubId, account: AccountId, zone: u32, damage_type: i64) -> bool {
         let Some(found) = self.club(club) else {
@@ -2048,7 +1905,7 @@ impl Book {
     }
 
     /// Whether `name` passes the name rule: 1 to `name_most` of `[A-Za-z0-9 ]`, a letter or digit
-    /// among them (FACT the card prompt's rule, `0x141351bd0`).
+    /// among them (the card prompt's rule, `0x141351bd0`).
     fn named(&self, name: &str) -> Ruled<String> {
         let name = name.trim();
         let fits = name.chars().all(|c| c.is_ascii_alphanumeric() || c == ' ');
@@ -2069,11 +1926,7 @@ impl Book {
         })
     }
 
-    /// What `command` by `actor` at `now` changes, or why it is refused (module docs).
-    ///
-    /// # Errors
-    ///
-    /// The [`ClubRefusal`] its rule gives.
+    /// What `command` by `actor` at `now` changes, or why it is refused.
     pub fn plan(&self, actor: AccountId, command: Command, now: i64) -> Ruled<Plan> {
         let mut plan = Plan {
             by: Some(actor),
@@ -2450,7 +2303,7 @@ impl Book {
             }
             Command::ResetRankPermissions { club, rank } => {
                 let (found, standing) = self.holding(club, actor, Permission::EditPermissions)?;
-                // The Master resets its own rank too (OBSERVED: ranks 3 to 8 by a Master), to
+                // The Master resets its own rank too (ranks 3 to 8 by a Master), to
                 // the default, which keeps every permission.
                 let rank = match Rank::new(rank) {
                     Some(Rank::MASTER) if standing.rank == Rank::MASTER => Rank::MASTER,
@@ -2520,7 +2373,7 @@ impl Book {
                 self.log(&mut plan, club, named.detail(rank.get().into()));
                 plan.say(lines::RANK_NAME);
             }
-            // The blocklist is the record's f19 (INFERRED), so its members are sent the club.
+            // The blocklist is the record's f19, so its members are sent the club.
             Command::Block { club, target } => {
                 let (found, _) = self.holding(club, actor, Permission::Blocklist)?;
                 if found.members.contains_key(&target) {
@@ -2548,8 +2401,8 @@ impl Book {
                 plan.touched.insert(club);
                 plan.say(lines::UNBLOCKED);
             }
-            // No answer: the client confirmed the opt-out itself (FACT
-            // `$CmdClub_PortalsOptOut_Confirmation`); log 37 or 38.
+            // No answer: the client confirmed the opt-out itself
+            // (`$CmdClub_PortalsOptOut_Confirmation`); log 37 or 38.
             Command::SetHqAllowed { club, allowed } => {
                 self.holding(club, actor, Permission::AccessControl)?;
                 plan.changes.push(ClubChange::HqOptOut {
@@ -2575,7 +2428,7 @@ impl Book {
                 let club = club.ok_or(ClubRefusal::NotClubWorld)?;
                 let (found, _) = self.holding(club, actor, Permission::Terraform)?;
                 let name = self.named(&name)?;
-                // Log 3 names the world's new name, the club's when cleared (ours).
+                // Log 3 names the world's new name, the club's when cleared.
                 let renamed = LogKind::WorldNameChanged
                     .at(at)
                     .by(actor)
@@ -2584,7 +2437,7 @@ impl Book {
                 plan.changes.push(ClubChange::WorldName { club, name });
                 self.log(&mut plan, club, renamed);
             }
-            // As `/renameworld` (ours); an empty one takes it away. No other club may hold it as
+            // As `/renameworld`; an empty one takes it away. No other club may hold it as
             // its text ID or its name ([`Book::taken`]).
             Command::SetWorldTextId { club, text } => {
                 let (found, _) = self.holding(club, actor, Permission::Terraform)?;
@@ -2654,7 +2507,7 @@ impl Book {
                 };
                 plan.changes.push(Self::zone_change(club, zone, &changed));
                 plan.zoned.insert((club, zone));
-                // The detail is `KClubZoneRestrictionType`: 0 by account, 1 by rank (FACT).
+                // The detail is `KClubZoneRestrictionType`: 0 by account, 1 by rank.
                 let typed = LogKind::ZoneRestrictionTypeChanged.at(at).by(actor);
                 let typed = typed
                     .text(log::zone_text(zone))
@@ -2688,13 +2541,13 @@ impl Book {
                 plan.touched.insert(club);
                 plan.say(lines::BUILDER);
             }
-            // No answer but the club's state (OBSERVED 1); FixturePurchaseUpgrade, the rank that
-            // pays the fixtures' upkeep, may set it (INFERRED).
+            // No answer but the club's state (1); FixturePurchaseUpgrade, the rank that
+            // pays the fixtures' upkeep, may set it.
             Command::SetFixtureAutoPay { club, on } => {
                 self.holding(club, actor, Permission::FixturePurchaseUpgrade)?;
                 plan.changes.push(ClubChange::FixtureAutoPay { club, on });
                 plan.touched.insert(club);
-                // Logs 44 and 45, the actor in f3 (OBSERVED 44).
+                // Logs 44 and 45, the actor in f3 (44).
                 let kind = if on {
                     LogKind::FixtureAutopayEnabled
                 } else {
@@ -2707,10 +2560,6 @@ impl Book {
     }
 
     /// What an admin's disband of `club` at `now` changes: a Master's disband, asked by no member.
-    ///
-    /// # Errors
-    ///
-    /// [`ClubRefusal::NoSuchClub`] for no live club.
     pub fn plan_disband(&self, club: ClubId, now: i64) -> Ruled<Plan> {
         let found = self.live(club)?;
         let plan = Plan {
@@ -2722,10 +2571,7 @@ impl Book {
 
     /// The hand-over of `club` from an absent Master at `now` (Unix seconds), asked by no one;
     /// `None` when its Master is `online`, was online within `president_awol_s` (its roster's last
-    /// time online, [`Member::last_online`]), or no member may take over (module docs). The old
-    /// Master becomes a Leader (WIKI); a member with no last time online counts from `now`. Logs
-    /// the heir's 9 MemberPromoted and the old Master's 10 MemberDemoted, by no actor (ours: which
-    /// lines the official server writes is UNKNOWN).
+    /// time online, [`Member::last_online`]), or no member may take over.
     #[must_use]
     pub fn plan_awol(
         &self,
@@ -2814,7 +2660,7 @@ impl Book {
 
     /// Logs a rank's permissions going from `before` to `after`, one entry and one f12 event for
     /// each permission granted (21) or taken (22), the permission in the count and the rank in
-    /// the detail (OBSERVED, research3 §3).
+    /// the detail.
     fn log_permissions(
         &self,
         plan: &mut Plan,
@@ -3056,11 +2902,11 @@ mod tests {
         }
     }
 
-    /// A Master away `president_awol_s` by its roster's last time online (part D's) hands the
-    /// club to a candidate online within that time, the old Master a Leader, logged 9 and 10 by no
-    /// one; a Master online or seen within the time keeps it.
+    /// A Master away `president_awol_s` by its roster's last time online hands the club to a
+    /// candidate online within that time. The old Master becomes a Leader, logged 9 and 10 by no
+    /// one. A Master online or seen within the time keeps it.
     #[test]
-    fn an_absent_master_hands_the_club_to_a_candidate() {
+    fn absent_master_hands_over_club() {
         let mut store = Store::open_in_memory().unwrap();
         let operator = Actor::Admin { uid: 1, pid: 1 };
         let mut allow = |glyph: &str| store.accounts().allow(operator, glyph, None).unwrap().id;
@@ -3093,11 +2939,10 @@ mod tests {
     }
 
     /// `SetWorldTextId`: a rank with Terraform gives the club's world a text ID, logged 18 with
-    /// it and kept over a reload; a rank without, a bad name and one another club holds as its
-    /// name are refused; an empty one takes it away. No club is made or renamed onto a text ID,
-    /// and a disbanded club's is free.
+    /// it and kept over a reload. A rank without, a bad name and one another club holds as its
+    /// name are refused. An empty one takes it away.
     #[test]
-    fn a_club_world_takes_a_text_id_by_its_rules() {
+    fn club_world_text_id_rules() {
         let mut store = Store::open_in_memory().unwrap();
         let operator = Actor::Admin { uid: 1, pid: 1 };
         let mut allow = |glyph: &str| store.accounts().allow(operator, glyph, None).unwrap().id;
@@ -3172,7 +3017,7 @@ mod tests {
     }
 
     #[test]
-    fn a_club_is_made_joined_ranked_and_left_by_its_rules() {
+    fn club_membership_rules() {
         let mut store = Store::open_in_memory().unwrap();
         let operator = Actor::Admin { uid: 1, pid: 1 };
         let mut allow = |glyph: &str| store.accounts().allow(operator, glyph, None).unwrap().id;
@@ -3217,7 +3062,7 @@ mod tests {
             ask(store, book, d, create("Zq D5")),
             Err(ClubRefusal::NeedPrimary)
         );
-        // A primary club again only a day after the last change (WIKI 24 h).
+        // A primary club again only a day after the last change (wiki 24 h).
         let first = book.clubs_of(d)[0];
         let primary = Command::MakePrimary { club: Some(first) };
         let early = ask_at(store, book, d, primary.clone(), 1_000 + 86_399);

@@ -34,7 +34,7 @@ pub struct PlayerProfile {
     /// ([`PlayerProfile::starter_pending`]).
     pub owned_classes: Vec<i64>,
     /// Whether it waits to pick its starter class (the tutorial's class picker): it owns no class
-    /// yet and shows its active class at level 0, 0x14 f3 true (OBSERVED, the tutorial's entry).
+    /// yet and shows its active class at level 0, 0x14 f3 true (the tutorial's entry).
     pub starter_pending: bool,
     /// Its class list's sort, 0x14 f13 (`SetClassSortOption`; 0 the client's default).
     pub class_sort: i64,
@@ -85,7 +85,7 @@ pub struct PlayerProfile {
     /// its model.
     pub weapon_hidden: i64,
     /// The model of the fishing pole in its hand while it fishes, "" for none: a part at the
-    /// rig's `AP_pole` (`libretrv_world::fishing`; FACT `FUN_1406d36c0`). Its weapon is off its
+    /// rig's `AP_pole` (`libretrv_world::fishing`; `FUN_1406d36c0`). Its weapon is off its
     /// model then, as `weapon_hidden` holds [`super::POLE_HIDES_WEAPON`].
     pub pole: String,
     /// The costume it chose for each class, by wire number: a skin's stem (0x1AC field 1,
@@ -113,8 +113,8 @@ pub struct PlayerProfile {
     /// default, every rarity).
     pub loot_all_rarity: i64,
     /// Its privilege level, the own section's field 4 and the entry's `SetEffectivePrivilegeLevel`
-    /// (docs/research/protocol-map/player-build.md section 1: 400 or more is staff); 0 leaves
-    /// both as the entry has them, a player's (OBSERVED: 100).
+    /// (400 or more is staff); 0 leaves
+    /// both as the entry has them, a player's (100).
     pub privilege: i64,
     /// Its Patron level, the own section's field 26; 0 when it is no Patron.
     pub patron: i64,
@@ -140,6 +140,7 @@ pub struct PlayerProfile {
     pub cornerstones: HeldCornerstones,
     /// The launchers its conveyance puts on its bar while it rides it, each at the slot type the
     /// conveyance gives it (`crate::world::host::WorldHost::ride`), at most
+    ///
     /// [`super::MOST_LAUNCHERS`]: a two-headed dragon's two heads; on foot, its conveyance form's
     /// throw at BasicAbility ([`PlayerProfile::form_throw`]).
     pub launchers: Vec<super::Equippable>,
@@ -163,8 +164,7 @@ pub struct PlayerProfile {
     /// What its account owns of the store, 0xA6 f8: its classes' products, its buy-once keys and
     /// its Patron while it lasts.
     pub entitlements: BTreeSet<String>,
-    /// Whether a flash deal is live, 0xA6 f14, which plays the store button's deal animation
-    /// (FACT).
+    /// Whether a flash deal is live, 0xA6 f14, which plays the store button's deal animation.
     pub flash: bool,
     /// Its account's referrals counted, 0xA6 f11 (`crate::protocol::REFERRALS_FIELD`).
     pub referrals: u32,
@@ -233,8 +233,8 @@ pub struct ClientFlags {
 }
 
 /// What an account earned of the collectables: its rows, each kind's keys as the builder spells
-/// them (`KCollectionType` to keys), and its all-collections switch, an admin's test setting that
-/// owns every collectable the switch covers without writing a row
+/// them (`KCollectionType` to keys). Also its all-collections switch, an admin's test setting
+/// that owns every collectable the switch covers without writing a row
 /// ([`super::PlayerBuilder::owns`]).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Collected {
@@ -262,11 +262,10 @@ impl Collected {
     }
 }
 
-/// The looks a player put on its ally in one class, each a collectable's key, "" for none: the
-/// pet appearance (`EquipPetAppearance`, kind 3) and the geode companion appearance
-/// (`EquipGeodeCompanionAppearance`, kind 16), which its class's element of 0x1B6 holds in f1 and
-/// f2 (FACT, the handlers `FUN_1406cdcf0` and `FUN_1406ce720`; their unequips write ""). The
-/// store keeps them by class (`profile_meta`'s `extra`).
+/// The looks a player put on its ally in one class, each a collectable's key, "" for none. They
+/// are the pet appearance (`EquipPetAppearance`, kind 3) and the geode companion appearance
+/// (`EquipGeodeCompanionAppearance`, kind 16). Its class's element of 0x1B6 holds them in f1 and
+/// f2 (the handlers `FUN_1406cdcf0` and `FUN_1406ce720`; their unequips write "").
 #[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct AllyLook {
     /// The pet appearance.
@@ -278,9 +277,9 @@ pub struct AllyLook {
 }
 
 /// A player's Recently Acquired or Recently Equipped list, 0x1BC f20 or f19: a map from a running
-/// number of the list's own to `{0: kind, 1: key}`, at most [`Recent::CAP`] entries, each new one
-/// past it dropping the oldest (OBSERVED aw, na: both at 50, each add removing the key 50 below
-/// it, f19's numbers apart from f20's).
+/// number of the list's own to `{0: kind, 1: key}`. It holds at most [`Recent::CAP`] entries,
+/// each new one past it dropping the oldest. Seen aw, na: both at 50, each add removing the key
+/// 50 below it, f19's numbers apart from f20's.
 #[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Recent {
     /// The number the next entry takes.
@@ -290,11 +289,11 @@ pub struct Recent {
 }
 
 impl Recent {
-    /// How many entries a list keeps (OBSERVED).
+    /// How many entries a list keeps.
     pub const CAP: usize = 50;
 
     /// Adds `key` of kind `kind` under the next number, the oldest going past [`Recent::CAP`];
-    /// with `once`, an entry it already lists goes first (f19, OBSERVED aw: a re-equip removes
+    /// with `once`, an entry it already lists goes first (f19, seen aw: a re-equip removes
     /// its key and adds a new one).
     pub fn push(&mut self, kind: i64, key: &str, once: bool) {
         if once {
@@ -317,27 +316,27 @@ impl Recent {
 /// A player's two recent lists ([`Recent`]), which the store keeps (`profile_meta`'s `extra`).
 #[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct RecentLists {
-    /// Recently Acquired, 0x1BC f20: each collectable earned, recipes aside (OBSERVED: styles,
-    /// wings, badges and pets in aw, na and the goldens, no recipe).
+    /// Recently Acquired, 0x1BC f20: each collectable earned, recipes aside (styles,
+    /// wings, badges and pets in aw, na and the captures, no recipe).
     #[serde(default)]
     pub acquired: Recent,
-    /// Recently Equipped, 0x1BC f19: each collectable put on the bar by `Equip` (OBSERVED aw, na:
+    /// Recently Equipped, 0x1BC f19: each collectable put on the bar by `Equip` (seen aw, na:
     /// mounts, pets, wings and the like; a style's `Equip` added none).
     #[serde(default)]
     pub equipped: Recent,
 }
 
-/// The collectables a player starred in its collections window, by `KCollectionType`: each kind's
-/// keys by position, which its 0x1BC kind object holds in f2, a map of position to `{0: key}`; the
-/// HUD's badge tracker reads it in rising position (FACT, element `FUN_14058c810`, reader
+/// The collectables a player starred in its collections window, by `KCollectionType`. Each kind's
+/// keys by position, which its 0x1BC kind object holds in f2, a map of position to `{0: key}`. The
+/// HUD's badge tracker reads it in rising position (element `FUN_14058c810`, reader
 /// `FUN_1402090b0`). The store keeps it as it is (`profile_meta`'s `extra`).
 #[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(transparent)]
 pub struct Favorites(BTreeMap<i64, BTreeMap<u64, String>>);
 
 impl Favorites {
-    /// How many favourites a kind keeps: a star past it drops the lowest position (FACT,
-    /// `FUN_140650c20`).
+    /// How many favourites a kind keeps: a star past it drops the lowest position
+    /// (`FUN_140650c20`).
     pub const CAP: usize = 200;
 
     /// Each kind with a favourite, and its keys by position.
@@ -351,9 +350,9 @@ impl Favorites {
         self.0.get(&kind).cloned().unwrap_or_default()
     }
 
-    /// Stars (`on`) or unstars `key` of kind `kind` as the exe's authority does (FACT,
-    /// `FUN_140650c20`): a new star takes the position after the highest (0 for the first), then
-    /// the lowest positions go while more than [`Favorites::CAP`] are left; an unstar erases its
+    /// Stars (`on`) or unstars `key` of kind `kind` as the exe's authority does
+    /// (`FUN_140650c20`). A new star takes the position after the highest (0 for the first). Then
+    /// the lowest positions go while more than [`Favorites::CAP`] are left. An unstar erases its
     /// entry. Positions are never closed up. Whether anything changed.
     pub fn star(&mut self, kind: i64, key: &str, on: bool) -> bool {
         let keys = self.0.entry(kind).or_default();
@@ -379,7 +378,7 @@ impl Favorites {
         changed
     }
 
-    /// Trades the positions of `a` and `b` of kind `kind` (FACT, `FUN_140651020`); `false`, and
+    /// Trades the positions of `a` and `b` of kind `kind` (`FUN_140651020`); `false`, and
     /// nothing changed, when either is no favourite.
     pub fn swap(&mut self, kind: i64, a: &str, b: &str) -> bool {
         let Some(keys) = self.0.get_mut(&kind) else {
@@ -1058,7 +1057,7 @@ impl fmt::Debug for PlayerProfile {
     }
 }
 
-/// A player's Chaos Factor as its own 0xDA shows it (FACT `FUN_140665dc0`: the stats window adds
+/// A player's Chaos Factor as its own 0xDA shows it (`FUN_140665dc0`: the stats window adds
 /// field 1, one thousandth of 0xA6 field 9, a bonus of another component's and field 4).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct ChaosFactorShown {
@@ -1084,7 +1083,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn debug_of_a_profile_leaves_the_name_out() {
+    fn profile_debug_hides_name() {
         let text = format!("{:?}", PlayerProfile::new("Zqnamemarker", 3, [0.0; 3]));
         assert!(!text.contains("Zqnamemarker"), "{text}");
         assert!(text.contains("name_chars: 12"), "{text}");

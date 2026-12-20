@@ -1,18 +1,7 @@
-//! The quest framework's walk (C5, target/agents/notes/quests2/plan.md): a new account, with the
-//! tutorial on, walks the golden thread on the install's content (`TRV_INSTALL`), the archive's
-//! pads (`TRV_DUNGEON_ARCHIVE`) and a captured hub (`TRV_PRIVATE_ENTRY`), from its starter class
-//! to `golden_thread_23_interact`, then the first step of each thread 22 opens. Each step is met
-//! the way a client's request or the world's tick meets it, on the objects and NPCs the worlds
-//! stand; the client is a model of its 0x23A reader (`protocol::objectives::reader`) fed the entry
-//! body and every delta after it, and after each step it holds the next step whole in f6 and
-//! tracks it in f9. Mid-thread the player relogs and changes worlds with its progress kept, and
-//! the experience step 22's completion pays levels it into the gems thread's `classlevel` step
-//! that 22 opens, which completes in the same change.
-//!
-//! What the fixture cannot run whole goes through the host's own entry for the world's event,
-//! never a made-up objective event: a dungeon's end is the world's `QuestCompleted`
-//! (`world_quests_done`), a harvest's or a mine's loot the registry's `credit_loot`, a dungeon
-//! drop an admin's grant (no play).
+//! The quest framework's walk. A new account, with the tutorial on, walks the golden thread on
+//! the install's content (`TRV_INSTALL`), the archive's pads (`TRV_DUNGEON_ARCHIVE`) and a
+//! captured hub (`TRV_PRIVATE_ENTRY`). It walks from its starter class to
+//! `golden_thread_23_interact`, then the first step of each thread 22 opens.
 
 use std::path::Path;
 
@@ -35,7 +24,7 @@ use crate::world::content::{
 };
 
 const S: SessionId = SessionId(1);
-/// The ring's slot type (FACT, the golden thread's step 19 `equipped` names it).
+/// The ring's slot type (the golden thread's step 19 `equipped` names it).
 const RING: i64 = 6;
 const OWN: u64 = 41;
 const ADMIN: Actor = Actor::Admin { uid: 1, pid: 1 };
@@ -251,7 +240,7 @@ impl Walk {
     fn interact(&mut self, path: &str) -> bool {
         let subject = self.entity_of(path);
         // The client hides a gated NPC or object whose gate its player fails, and refuses its
-        // interaction (FACT 0x1DE, 0x316): what the step asks for must be shown.
+        // interaction (0x1DE, 0x316): what the step asks for must be shown.
         let sees = self.f.host.decide_gates(S, &[(path, None)]);
         assert_ne!(sees[0], Some(false), "{path} is hidden from the player");
         let frames = drain(&mut self.to);
@@ -431,9 +420,8 @@ impl Walk {
     }
 }
 
-/// C5: the walk (module docs).
 #[test]
-fn private_a_new_account_walks_the_golden_thread_on_the_installs_content() {
+fn private_new_account_golden_thread() {
     let Some((content, grounds, hub)) = real() else {
         eprintln!("TRV_INSTALL, TRV_DUNGEON_ARCHIVE or TRV_PRIVATE_ENTRY is not set: skipped");
         return;
@@ -558,7 +546,7 @@ fn private_a_new_account_walks_the_golden_thread_on_the_installs_content() {
     w.craft("recipe_barbershop", novice);
     w.holds("golden_thread_adventureworld_interact_barbershop");
     w.interact("placeable/barbershop_interactive");
-    // The owner's case: Qubesly in the tutorial's own Medieval Highlands (QF4's outposts).
+    // Qubesly in the tutorial's own Medieval Highlands (its outposts).
     let highlands = "golden_thread_adventureworld_interact_qubesly_highlands";
     w.holds(highlands);
     assert!(!w.interact("npc/tutorial/highlands_qubesly_scriptable_01"));
@@ -659,8 +647,8 @@ fn private_a_new_account_walks_the_golden_thread_on_the_installs_content() {
     w.enter("hub");
     w.interact("npc/hub/qubesly_scriptable_04");
 
-    // Ringcrafting's first rank, which every player holds, completes 18 at its hold (QF2's
-    // standing). A ring a dungeon dropped, worn.
+    // Ringcrafting's first rank, which every player holds, completes 18 at its hold. A ring a
+    // dungeon dropped, worn.
     assert!(w.record().reached("golden_thread_18_professionRank"));
     w.holds("golden_thread_19_equipped");
     let ring = w.wearable(&[RING], false);
@@ -685,10 +673,7 @@ fn private_a_new_account_walks_the_golden_thread_on_the_installs_content() {
     w.holds("golden_thread_21_interact");
     w.interact("placeable/matchmaker_delve_public_interactive");
 
-    // A delve's first floor: its boss's quest, as its world ends it. Its completion opens the
-    // expertise threads, the gems thread's first step a class level of 10; the player stands at
-    // level 9, and the experience the completion pays (22's and its gates') levels it into that
-    // step, which completes in the same change.
+    // A delve's first floor: its boss's quest, as its world ends it.
     w.holds("golden_thread_22_quest");
     let gems = "expertise_gems_01";
     assert_eq!(w.level(), 9, "{:?}", w.class_progress());

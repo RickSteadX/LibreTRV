@@ -1,12 +1,6 @@
-//! The Drowned World's shapes (data/adventure2/drowned.yaml `ground`; notes/water/plan.md D1b,
-//! D4b): one module a ground, each D1b's placeholder until its study lands (D7 to D9b), every path
-//! a sea floor at its row's `floor` under the water to the file's sea level. A row names its
-//! ground's module as its `shape` once that module builds its own.
-//!
-//! Shared by every ground (the file's `shared`): the sea level, the sea filling every natural
-//! column under it ([`Sea`]), the linear blend at every border ([`super::Blend::Linear`]), the
-//! bedrock's top ([`super::toolbox::bedrock`]), and the pieces a ground's module calls
-//! ([`Pieces`]): the border band, the world's floor and the caps' noisy lines.
+//! The Drowned World's shapes (data/adventure2/drowned.yaml `ground`): one module a ground, each
+//! a placeholder until its study lands, every path
+//! a sea floor at its row's `floor` under the water to the file's sea level.
 
 mod dragonlair;
 mod fae;
@@ -50,7 +44,7 @@ struct Shared {
     _src: String,
 }
 
-/// What every flood ground shares (notes/water/plan.md D4d), built for one ground's row: the sea,
+/// What every flood ground shares, built for one ground's row: the sea,
 /// the border band, the world's floor field and cap, and the caps' noisy lines, all of one seed
 /// across the world's grounds.
 #[derive(Debug, Clone)]
@@ -107,7 +101,7 @@ pub(super) fn build(build: &Build) -> Result<Arc<dyn Shape>, String> {
     }
 }
 
-/// D1b's placeholder of the row `build.row`.
+/// The placeholder ground of the row `build.row`.
 fn placeholder(build: &Build) -> Result<Arc<dyn Shape>, String> {
     Ok(Arc::new(Placeholder::new(build)?))
 }

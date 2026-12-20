@@ -1,8 +1,8 @@
-//! The players against trvd in-process: two of them log in to the hub, walk for about 4 s at
-//! the real client's cadence and see each other, and what they count adds up, as it does in the
-//! sampler's window over the walk, each of whose seconds goes to samples.jsonl as it comes.
-//! trvd has made-up keys and its default timeouts, and keeps its data and admin socket under
-//! CARGO_TARGET_TMPDIR. Every value is made up.
+//! The players against trvd in-process. Two of them log in to the hub, walk for about 4 s at
+//! the real client's cadence and see each other. What they count adds up, as it does in the
+//! sampler's window over the walk. Each second of that window goes to samples.jsonl as it
+//! comes. trvd has made-up keys and its default timeouts, and keeps its data and admin socket
+//! under CARGO_TARGET_TMPDIR. Every value is made up.
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -54,7 +54,7 @@ async fn allow(admin: &mut AdminClient, index: usize) {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn two_players_walk_the_hub_and_see_each_other() {
+async fn two_players_see_each_other() {
     let scratch =
         PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("bs{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&scratch);

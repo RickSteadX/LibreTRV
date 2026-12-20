@@ -1,5 +1,5 @@
-//! trv-dungeon-sweep: every overworld dungeon kit spawned in a trvd of its own, its boss killed
-//! and its portals checked as a test-client player is sent them (`libretrv_bench::dungeons`).
+//! trv-dungeon-sweep: spawns every overworld dungeon kit in a dedicated trvd, kills its boss and
+//! checks the portals that a test-client player is sent (`libretrv_bench::dungeons`).
 
 use std::path::PathBuf;
 use std::process::ExitCode;

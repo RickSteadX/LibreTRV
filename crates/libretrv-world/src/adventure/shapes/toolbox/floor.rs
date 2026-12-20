@@ -1,17 +1,6 @@
-//! A flood world's deep floor (notes/water/gap-1-5.md section 5, gap-2-7.md section 3): one seeded
+//! A flood world's deep floor: one seeded
 //! world field, continuous across every hex and ground border, which each ground maps onto its
-//! own floor heights through quantiles (D7, D8), and the world's cap, which picks the map.
-//!
-//! - OBSERVED: two hexes' floors agree within 2 at their border, any two grounds, while their far
-//!   floors differ; the same block of two seeds differs (a seeded field); the features are 300
-//!   to 500 blocks across (autocorrelation 0.83 at lag 16, 0.42 at 128).
-//! - INFERRED substitute (the noise UNKNOWN): the waves of the family's `floor.waves`, each a
-//!   simplex at its scale with seed-drawn offsets, weighing the square root of its share of the
-//!   variance (74 % at 420 blocks, 26 % at 38, which match the autocorrelation within 0.05 from
-//!   lag 16 up).
-//! - The cap: some worlds pile their floor at a ground's top level (the ocean at 68, undead at
-//!   69), others not, and not by the level (OBSERVED, levels 6, 12, 13). INFERRED: drawn per world
-//!   from its seed, `capped.p` of them; whether the seed or the local field decides is UNKNOWN.
+//! own floor heights through quantiles, and the world's cap, which picks the map.
 
 use serde::Deserialize;
 
@@ -21,11 +10,11 @@ use crate::adventure::shapes::{Family, data};
 use crate::adventure::underground::unit;
 use crate::worldgen::mix;
 
-/// The salts of the cap's draw and of the waves' offsets (ours).
+/// The salts of the cap's draw and of the waves' offsets.
 const CAP_SALT: u64 = 0xF100_D0CA;
 const OFFSET_SALT: u64 = 0xF100_D0FF;
 
-/// The span the seeded offsets are drawn in, in blocks (ours: wider than any wave).
+/// The span the seeded offsets are drawn in, in blocks (wider than any wave).
 const OFFSET_SPAN: u64 = 1 << 16;
 
 /// A family file's `shared.floor`.
@@ -68,10 +57,6 @@ pub(crate) struct Floor {
 impl Floor {
     /// The field of `row` in the world whose family seed is `seed` (its flood grounds share it),
     /// `capped` the world's cap ([`drawn`]).
-    ///
-    /// # Errors
-    ///
-    /// When a wave's scale or share is not positive.
     pub(crate) fn new(row: &FloorRow, seed: u64, capped: bool) -> Result<Self, String> {
         let mut waves = Vec::new();
         for (at, &(scale, share)) in row.waves.iter().enumerate() {
@@ -114,10 +99,6 @@ impl Floor {
 
     /// A ground's map of the field onto its floor heights: `capped`, `(q, height)` rows from `q`
     /// 0 to 1, in a capped world, else `open`.
-    ///
-    /// # Errors
-    ///
-    /// As [`Quantiles::new`].
     pub(crate) fn map(
         &self,
         open: Vec<(f64, f64)>,

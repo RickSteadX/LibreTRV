@@ -1,32 +1,6 @@
-//! The Sky Realm's natural ground (docs/worldgen.md section 11): floating islands in the islands'
-//! zones and one slab filling each clump of the big island's hexes, over the void. Each zone's
-//! biome row says which, with its numbers ([`SkyLand`], data/biomes.yaml).
-//!
-//! An adventure2 file whose ground is the sky's (`ground.kind: sky`, the Cursed Skylands') has one
-//! ground per zone and per zone's alternate (`crate::zones::ZoneOf`; notes/sky/plan.md U1), each
-//! its biome's model in its own file (`Shape`: `slabs`, `isles_highlands`, `isles_undead`,
-//! `isles_radiant`), its start zones' grounds too.
-//!
-//! The official ground matches no noise of the exe's library (OBSERVED, the Radiant Ruins
-//! capture: island presence scores no better than chance for every node and scale tested), and
-//! no natural island repeats, so this model is statistical: its shapes are ours, its numbers the
-//! capture's (the table of docs/worldgen.md section 11).
-//!
-//! - **Islands.** Candidate centres fall on a grid of squares, a Poisson count of them in each;
-//!   one within [`Islands::spacing`] of a candidate of higher priority in the squares around it
-//!   is dropped, so the result depends on no order. A centre in a zone of another biome makes no
-//!   island. Each island draws its area and its level from the official deciles; its outline is
-//!   a disc bent by three harmonics and a noise. Its top is its level with a gentle relief, the
-//!   rim [`Islands::rim`] lower; its thickness rises by its distance from the edge and carries
-//!   lumps; grass lies on stone, with dirt patches on top. Its cells stand only in its own zone's
-//!   block columns. Two islands over one column keep the higher one's cells where they meet.
-//! - **The slab.** A flat top with a slow relief right up to the zone's warped border, and a bowl
-//!   under it: [`Slab::edge`] thick at the border, deepening by a block per block for
-//!   [`Slab::steep`] blocks, then by [`Slab::slope`] to [`Slab::deepest`]; its underside swells
-//!   slowly and is ragged.
-//!
-//! Every noise is the adventure ground's own value noise and every draw an
-//! integer hash, with no trigonometry, so the ground is the same on every machine.
+//! Grows the Sky Realm's natural ground: floating islands in the
+//! islands' zones and one slab filling each clump of the big island's hexes, over the void. Each
+//! zone's biome row says which, with its numbers ([`SkyLand`], data/biomes.yaml).
 
 use std::collections::HashMap;
 use std::ops::Range;
@@ -55,7 +29,7 @@ pub struct SkyLand {
     pub slab: Option<Slab>,
 }
 
-/// The numbers of a zone of floating islands (module docs).
+/// The numbers of a zone of floating islands.
 #[derive(Debug, Clone, PartialEq, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Islands {
@@ -93,7 +67,7 @@ pub struct Islands {
     pub floor: i32,
 }
 
-/// The numbers of a slab (module docs).
+/// The numbers of a slab.
 #[derive(Debug, Clone, PartialEq, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Slab {
@@ -171,7 +145,7 @@ pub(super) enum ZoneLand {
     Shaped(Arc<dyn Shape>, Cells),
 }
 
-/// A Skylands ground's model (notes/sky/plan.md U5 to U7), each in its own file: the natural
+/// A Skylands ground's model, each in its own file: the natural
 /// cells of every block column of its ground.
 pub(super) trait Shape: std::fmt::Debug + Send + Sync {
     /// The natural cells of the block column `(x, z)` of `land`'s ground `ground`, not air,
@@ -179,7 +153,7 @@ pub(super) trait Shape: std::fmt::Debug + Send + Sync {
     fn column(&self, land: &Land, ground: usize, x: i32, z: i32) -> Vec<(i32, Cell)>;
 
     /// Whether a pond plate covers the block column `(x, z)`: its top is the plate's, and no
-    /// ore, tree, rock or lot stands on it (OBSERVED, notes/sky/gen-highlands_lakes.md §7).
+    /// ore, tree, rock or lot stands on it.
     fn plated(&self, _land: &Land, _ground: usize, _x: i32, _z: i32) -> bool {
         false
     }
@@ -189,13 +163,12 @@ pub(super) trait Shape: std::fmt::Debug + Send + Sync {
 /// `fields`, `ramps` and `rows`).
 #[derive(Debug, Clone, Copy)]
 pub(super) struct Spec<'a> {
-    /// The ground's biome.
     pub(super) biome: Biome,
     /// The file's `ground` block.
     pub(super) ground: &'a serde_norway::Value,
 }
 
-/// The ground dispatch of an adventure2 file whose ground is the sky's (module docs): each ground
+/// The ground dispatch of an adventure2 file whose ground is the sky's: each ground
 /// of the Skylands its own file's model, one arm a line; the Abyss bare.
 fn skylands(spec: Spec<'_>) -> ZoneLand {
     let shape = match spec.biome {
@@ -212,10 +185,8 @@ fn skylands(spec: Spec<'_>) -> ZoneLand {
     ZoneLand::Shaped(shape, Cells::of(&spec.biome.row().ground))
 }
 
-/// One island (module docs).
 #[derive(Debug, Clone)]
 struct Island {
-    /// The zone it stands in.
     zone: usize,
     centre: [f64; 2],
     /// The radius of the disc its outline bends.
@@ -256,10 +227,10 @@ impl Piece {
 type Islanded = Arc<[Island]>;
 
 /// The squares' islands and the hexes' zones kept so far: some thousands of each around the
-/// players before they start anew (ours).
+/// players before they start anew.
 const MEMO: usize = 4_096;
 
-/// The Sky Realm's natural ground (module docs): a pure function of its recipe, its layout and
+/// The Sky Realm's natural ground: a pure function of its recipe, its layout and
 /// its seed.
 #[derive(Debug)]
 pub struct Land {
@@ -284,9 +255,10 @@ pub struct Land {
 }
 
 impl Land {
-    /// The natural ground of `recipe`'s zones laid out by `layout`, its noise seeded by `seed`:
-    /// the Sky Realm's by its zones' biome rows, but its arrival's; an adventure2 file's whose
-    /// ground is the sky's by the dispatch, one per zone and alternate, its starts' too.
+    /// The natural ground of `recipe`'s zones laid out by `layout`, its noise seeded by `seed`.
+    /// The Sky Realm's goes by its zones' biome rows, but its arrival's. An adventure2 file's
+    /// whose ground is the sky's by the dispatch is one per zone and alternate, its starts'
+    /// too.
     #[must_use]
     pub fn new(recipe: &Recipe, layout: ZoneLayout, seed: u64) -> Self {
         let file = match recipe.realm {
@@ -428,7 +400,7 @@ impl Land {
     }
 
     /// Whether a pond plate covers the block column `(x, z)`: no ore, tree, rock or lot stands
-    /// on its top (OBSERVED, notes/sky/gen-highlands_lakes.md §7).
+    /// on its top.
     #[must_use]
     pub fn plated(&self, x: i32, z: i32) -> bool {
         match self
@@ -554,9 +526,9 @@ impl Land {
         kept
     }
 
-    /// How far inside its ground the block column `(x, z)` lies, in blocks: its test point moved
-    /// back by the borders' warp there, then its distance to the nearest straight border with a
-    /// cell of another ground (an alternate's hex its own ground).
+    /// How far inside its ground the block column `(x, z)` lies, in blocks. Its test point is
+    /// moved back by the borders' warp there. Then it is its distance to the nearest straight
+    /// border with a cell of another ground (an alternate's hex its own ground).
     #[must_use]
     pub fn inside_at(&self, x: i32, z: i32) -> f64 {
         self.ground_at(x, z)
@@ -591,10 +563,10 @@ impl Land {
         }
     }
 
-    /// How far inside `ground` the block column `(x, z)` lies, in blocks: its test point
-    /// ([`ZoneLayout::column_point`]) moved back by the borders' warp there, then its distance to
-    /// the nearest straight bisector between its cell's site and the site of a cell of another
-    /// ground. 0 where the two disagree.
+    /// How far inside `ground` the block column `(x, z)` lies, in blocks. Its test point
+    /// ([`ZoneLayout::column_point`]) is moved back by the borders' warp there. Then it is its
+    /// distance to the nearest straight bisector between its cell's site and the site of a cell
+    /// of another ground. It is 0 where the two disagree.
     fn inside(&self, ground: usize, x: i32, z: i32) -> f64 {
         let [cx, cz] = self.layout.column_point(x, z);
         let [wx, wz] = crate::zones::warp(cx, cz);
@@ -638,7 +610,7 @@ impl OreGround for Land {
     }
 
     /// A surface seed on a column's top natural cell where it is grass or dirt: no other seed
-    /// stands on the islands (OBSERVED, every node on a top surface).
+    /// stands on the islands (every node on a top surface).
     fn anchor(&self, kind: &NodeKind, _draw: u64, x: i32, z: i32) -> Option<i32> {
         if kind.place != Place::Surface {
             return None;
@@ -679,9 +651,9 @@ fn unit(seed: u64) -> f64 {
     (seed >> 11) as f64 / (1u64 << 53) as f64
 }
 
-/// The slots a square's candidates are drawn in (ours): each holds one with the chance
-/// `grid² / per / SLOTS`, so a square holds a binomial count, near enough a Poisson one, of mean
-/// `grid² / per`.
+/// The slots a square's candidates are drawn in: each holds one with the chance
+/// `grid^2 / per / SLOTS`, so a square holds a binomial count, near enough a Poisson one, of mean
+/// `grid^2 / per`.
 const SLOTS: u64 = 64;
 
 /// The candidate centres of the square `(gx, gz)`, each anywhere in it.
@@ -729,7 +701,7 @@ fn island(islands: &Islands, zone: usize, c: Candidate) -> Island {
         let weight = |salt: u64| (2.0 * draw(salt) - 1.0) * islands.lobes;
         [weight(20 + k as u64), weight(30 + k as u64)]
     });
-    // The bent disc's area is π r² (1 + half the harmonics' squares): its radius for the area.
+    // The bent disc's area is π r^2 (1 + half the harmonics' squares): its radius for the area.
     let squares: f64 = harmonics
         .iter()
         .map(|[c, s]: &[f64; 2]| c * c + s * s)

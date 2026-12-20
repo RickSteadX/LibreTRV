@@ -1,6 +1,6 @@
 //! What a leave could not write goes with the account's seat to the store thread's host
-//! (`unsaved`): hosts on their own connections to one database file, as world threads have them,
-//! and writes made to fail by a lock another connection holds.
+//! (`unsaved`). Hosts sit on their own connections to one database file, as world threads have
+//! them. Writes are made to fail by a lock another connection holds.
 
 use std::path::Path;
 
@@ -106,7 +106,7 @@ impl Drop for Blocked {
 /// thread at first. The seat waits until the store thread wrote the rows; world B then loads the
 /// moved stack, and world A's later flushes write nothing of P's over B's.
 #[test]
-fn a_leave_that_cannot_write_hands_its_rows_and_its_seat_to_the_store_thread() {
+fn failed_leave_hands_off_rows() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("trvd.db");
     let (mut a_store, mut a, hub) = host_on(&path, true);
@@ -160,7 +160,7 @@ fn a_leave_that_cannot_write_hands_its_rows_and_its_seat_to_the_store_thread() {
 /// A reset of the profile forgets what a leave left unsaved on the store thread, its class
 /// progress too, and gives the seat back: nothing comes back over the wipe.
 #[test]
-fn a_profile_reset_discards_the_unsaved_rows_and_progress_a_leave_handed_over() {
+fn reset_discards_handed_rows() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("trvd.db");
     let (mut a_store, mut a, hub) = host_on(&path, true);
@@ -197,7 +197,7 @@ fn a_profile_reset_discards_the_unsaved_rows_and_progress_a_leave_handed_over() 
 /// Class progress whose write failed keeps a host with no player flushing, and a join reads it
 /// over the store's older level.
 #[test]
-fn waiting_class_progress_keeps_the_host_flushing_and_reaches_the_next_join() {
+fn pending_progress_reaches_next_join() {
     let mut f = Fixture::new();
     let alice = f.account("Alice");
     f.host.flush_all(&mut f.store).unwrap();

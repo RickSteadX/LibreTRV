@@ -1,9 +1,10 @@
-//! A player's wallet: its account's credits and cubits, which libretrv-store keeps with their ledger
-//! ([`libretrv_store::Wallets`]) and its own entity's 0xA6 shows ([`protocol::wallet_body`]), each
-//! change at once to a player in a world; and what it buys, an admin grants it, an item gives it
-//! ([`WorldHost::grant_product`], [`WorldHost::grant_from_item`]) or play earns
-//! (`WorldHost::pay_mastery`, `WorldHost::chest_rewards`); and its Patron, which lasts as long as
-//! the days given ([`WorldHost::expire_patrons`]).
+//! A player's wallet: its account's credits and cubits. They are kept by libretrv-store with their
+//! ledger ([`libretrv_store::Wallets`]) and shown by its own entity's 0xA6
+//! ([`protocol::wallet_body`]), each change at once to a player in a world. It also covers what it
+//! buys, an admin grants it, an item gives it ([`WorldHost::grant_product`],
+//! [`WorldHost::grant_from_item`]) or play earns (`WorldHost::pay_mastery`,
+//! `WorldHost::chest_rewards`). Its Patron lasts as long as the days given
+//! ([`WorldHost::expire_patrons`]).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -37,11 +38,11 @@ use crate::world::content::{
     GRANT_PLAYER_CLASS, GRANT_RECIPE, Product, PurchaseRefusal, granted_collectable,
 };
 
-/// The reset kind of a day (FACT, `FUN_140758d60`: 1, daily; [`libretrv_world::crafting::next_reset`]).
+/// The reset kind of a day (`FUN_140758d60`: 1, daily; [`libretrv_world::crafting::next_reset`]).
 pub(super) const DAILY: i64 = 1;
 
-/// The reset kind of a week (FACT, `FUN_140758d60`: 2, weekly), turning Monday 11:00 UTC (FACT
-/// `FUN_140588a40`).
+/// The reset kind of a week (`FUN_140758d60`: 2, weekly), turning Monday 11:00 UTC
+/// (`FUN_140588a40`).
 pub(super) const WEEKLY: i64 = 2;
 
 /// What [`WorldHost::grant_product`] did.
@@ -77,7 +78,6 @@ pub(crate) struct ItemGiven {
 
 /// What [`WorldHost::buy_class`] did.
 pub(crate) struct ClassBought {
-    /// The price paid.
     pub(crate) paid: u32,
     /// What the grant told the buyer (the update of its unlocks: the class owned, the old one
     /// still active), held for its connection to send before the switch's.
@@ -89,8 +89,8 @@ pub(crate) struct ClassBought {
 }
 
 impl WorldHost {
-    /// Shows `account`'s player in a world its `wallet`, an own update of 0xA6; whether it is in
-    /// one (else its next entry shows it).
+    /// Shows `account`'s player in a world its `wallet`, an update of the player's own entity of
+    /// 0xA6; whether it is in one (else its next entry shows it).
     pub(crate) fn show_wallet(&mut self, account: AccountId, wallet: &Wallet) -> bool {
         let session = self
             .session_of_account(account)
@@ -108,19 +108,11 @@ impl WorldHost {
         true
     }
 
-    /// Gives `account` what of `product` it lacks for `cost`: the items,
-    /// each prefab's counts summed, the recipes, classes (each new one with its starter weapon in
-    /// its empty weapon slot, `Registry::grant_class`), collectables (`super::collections`),
-    /// credits and Patron days, in one store transaction or not at all; a player in a world is
-    /// told, an account in no world finds it at its next entry.
-    ///
-    /// # Errors
-    ///
-    /// The [`PurchaseRefusal`] the purchase gets: `AlreadyOwn` for a buy-once key held or when it
-    /// gives nothing, `CurrentlyActive` for a boost bought while one of its kind runs,
-    /// `NotAllowed` when the buyer is not the account's player in a world, the items
-    /// do not fit, the credits it gives would pass the balance's top or the store fails,
-    /// `InsufficientFunds` when the balance does not hold the price.
+    /// Gives `account` what of `product` it lacks for `cost`. That is the items, each prefab's
+    /// counts summed, and the recipes and classes (each new one with its starter weapon in its
+    /// empty weapon slot, `Registry::grant_class`). Also collectables (`super::collections`),
+    /// credits and Patron days. All go in one store transaction or not at all. A player in a
+    /// world is told, and an account in no world finds it at its next entry.
     pub(crate) fn grant_product(
         &mut self,
         store: &mut Store,
@@ -133,10 +125,6 @@ impl WorldHost {
 
     /// [`WorldHost::grant_product`], with the profile `extra` keys and values `marks` written in
     /// its commit: a deal's claim ([`WorldHost::buy`]).
-    ///
-    /// # Errors
-    ///
-    /// As [`WorldHost::grant_product`].
     pub(super) fn grant_marked(
         &mut self,
         store: &mut Store,
@@ -154,10 +142,6 @@ impl WorldHost {
 
     /// [`WorldHost::grant_marked`], which also writes the claims `claims` in its commit, told
     /// [`GiveError::NoRoom`] apart.
-    ///
-    /// # Errors
-    ///
-    /// [`GiveError::NoRoom`] when the items do not fit, else as [`WorldHost::grant_product`].
     pub(super) fn grant_inner(
         &mut self,
         store: &mut Store,
@@ -317,7 +301,7 @@ impl WorldHost {
             .chain(limit_marks)
             .chain(doubled_marks.map(|(key, value)| (*key, value)))
             .collect();
-        // A boost bought while one of its kind runs (FACT reason 12).
+        // A boost bought while one of its kind runs (reason 12).
         if let Cost::Paid(session, ..) = cost
             && items
                 .keys()
@@ -361,7 +345,7 @@ impl WorldHost {
             .map(|(p, n)| ItemStack::new(p, n))
             .collect();
         // A purchase's buy-once key passes a pending stage: 0xA6 f12 in its answer's frame, then f8
-        // in the next, f12 emptied (OBSERVED, na's free class coin deal). The unlocks' update
+        // in the next, f12 emptied (na's free class coin deal). The unlocks' update
         // leaves it out.
         let pending: BTreeSet<String> = (product.once.clone())
             .filter(|_| matches!(cost, Cost::Paid(..)))
@@ -558,19 +542,9 @@ impl WorldHost {
     }
 
     /// `session`'s player's purchase of the class product `id` of the class page in the currency
-    /// `code`: its price there taken and the class given as an item gives it
+    /// `code`. Its price there is taken and the class given as an item gives it
     /// ([`WorldHost::grant_product`]: in one store transaction, the starter weapon in its empty
-    /// slot), then made active as a switch makes it ([`WorldHost::switch_class`]). What the grant
-    /// tells the buyer is held for its connection ([`ClassBought::told`]), which sends it before
-    /// the switch's own update: it shows the old class still active, and after the switch's
-    /// update it would undo it. `None`, nothing taken, when the account owns the class already.
-    ///
-    /// # Errors
-    ///
-    /// The [`PurchaseRefusal`] the purchase gets, nothing taken and nothing given:
-    /// `ProductNotFound` for a product that is no class of the page, `InvalidCurrency` for a
-    /// currency it has no price in, [`WorldHost::grant_product`]'s (`InsufficientFunds` when the
-    /// balance does not hold the price).
+    /// slot). Then it is made active as a switch makes it ([`WorldHost::switch_class`]).
     pub(crate) fn buy_class(
         &mut self,
         store: &mut Store,
@@ -668,8 +642,8 @@ impl WorldHost {
         catalog.map(Catalog::patron_stats).unwrap_or_default()
     }
 
-    /// Tells `session`'s player its Patron level is now `level`, after the own update of its 0x00
-    /// f26: `HandlePatronLevelChange`, then its stats and Daily Bonus.
+    /// Tells `session`'s player its Patron level is now `level`, after the update of the player's
+    /// own entity of its 0x00 f26: `HandlePatronLevelChange`, then its stats and Daily Bonus.
     fn tell_patron(&mut self, session: SessionId, level: i64) {
         let Some(entity) = self.members.get(&session).map(|member| member.entity.0) else {
             return;

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# libre-launch.sh: starts TRV against a LibreTRV server, under Steam's Proton, with the game's own
+# Starts TRV against a LibreTRV server, under Steam's Proton, with the game's own
 # login window: no Glyph, no ticket file and no hosts edit (docs/runbooks/players.md).
 #
 #   libre-launch.sh [--dry-run | --print-args]

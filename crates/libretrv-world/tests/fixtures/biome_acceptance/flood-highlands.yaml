@@ -1,6 +1,5 @@
-# Acceptance statistics of the Leafy Archipelago's grounds (notes/water/plan.md D7 tests 2 and 3;
-# notes/water/gen-flood-highlands.md, gen-flood-highlands-shallow.md). OBSERVED values of the 2026-12-16 capture: conn 4
-# the level 6 visit, its floor capped, conn 6 the level 12 visit, open. The metrics are the flood grounds' own
+# Acceptance statistics of the Leafy Archipelago's grounds. Captured values: the level 6 visit, its floor
+# capped, and the level 12 visit, open. The metrics are the flood grounds' own
 # (adventure::shapes::flood::highlands::tests): both visits' interior block columns (24 or more from another ground, off
 # the border bands) on a 12-block grid; cells read without decorations. Statistics only.
 flood_highlands_01:
@@ -10,22 +9,22 @@ flood_highlands_01:
   exclude: [band]
   adventure2: {key: drowned, seeds: [2058216969, 2832657604], floor_capped: [true, false]}
   quick:
-    # Interior tops, both visits (section 3.1): q 5, 10, 20, 30, 40, 50, 60, 70, 80, 90, 95, 99.
+    # Interior tops, both visits: q 5, 10, 20, 30, 40, 50, 60, 70, 80, 90, 95, 99.
     top_q: {official: [63, 64, 66, 68, 72, 87, 100, 102, 113, 125, 141, 150], tol: [2, 2, 3, 3, 4, 6, 4, 3, 5, 6, 8, 6]}
     dry_pct: {official: 42, range: [37, 47]}                       # 37.3 / 46.8 % (section 3.1)
     bed_q_0_50_90_100: {official: [62, 68, 93, 99], tol: [2, 3, 6, "<= 99"], note: "wet tops, all distances (section 3.1)"}
-    # Caps by height (section 5): sand at 101-104, grass at 113-125.
+    # Caps by height: sand at 101-104, grass at 113-125.
     sand_pct_101_104: {official: [99.3, 82.2, 22.1, 1.2], tol: [3, 12, 12, 5]}
     grass_pct_113_125: {official: [2.8, 16.2, 24.8, 50.2, 78.0, 94.2, 97.4], tol: 15}
-    # Plants (models) on sand, 3:2 and grass tops (section 6: 0.86, 1.0 and 2.2 %, harvest plants aside).
+    # Plants (models) on sand, 3:2 and grass tops (0.86, 1.0 and 2.2 %, harvest plants aside).
     plant_pct_sand_stone_grass: {official: [0.83, 1.01, 2.18], tol: [0.6, 0.6, 1.0]}
     soil_tree_pct_sand_stone: {official: 99.1, min: 97}           # section 5: 98-100 % of sand and 3:2 tops
-    # The void under the slabs (section 3.4): 2.6 / 5.1 % of the columns, floor 119, roof 132.
+    # The void under the slabs: 2.6 / 5.1 % of the columns, floor 119, roof 132.
     void_pct: {official: 3.9, range: [1.5, 8]}
     void_floor_roof_q50: {official: [119, 132], tol: 2}
     # The coast: the columns whose nearest other ground is a sea's (the open sea, a dragon lair's, the Sea of Regret's),
-    # under 24 from its warped outline, both visits. Their dry share 0-4, 4-8, 8-12, 12-16 and 16-24 blocks in (OBSERVED
-    # conn 4 0 / 0.4 / 3.9 / 8.1 / 28.9 %, conn 6 0 / 1.8 / 11.7 / 25.4 / 42.8 %, pooled; the tolerances the visits'
+    # under 24 from its warped outline, both visits. Their dry share 0-4, 4-8, 8-12, 12-16 and 16-24 blocks in
+    # (level 6 0 / 0.4 / 3.9 / 8.1 / 28.9 %, level 12 0 / 1.8 / 11.7 / 25.4 / 42.8 %, pooled; the tolerances the visits'
     # spread), and the share of their dry columns' steps down to the water of 3 or more (0 of 429 and 44 of 459).
     coast_dry_pct: {official: [0, 1.0, 7.2, 15.2, 34.4], tol: [1, 2, 5, 10, 9]}
     coast_steep_pct: {official: 5.0, max: 10}
@@ -36,12 +35,12 @@ flood_highlands_shallow_01:
   exclude: [band]
   adventure2: {key: drowned, seeds: [2058216969, 2832657604], floor_capped: [true, false]}
   quick:
-    # Interior tops, wet and dry, both visits (section 2).
+    # Interior tops, wet and dry, both visits.
     top_q: {official: [98, 98, 99, 100, 101, 106, 113, 118, 122, 135, 146, 152], tol: [1, 1, 1, 2, 2, 4, 6, 6, 6, 8, 8, 4]}
-    # The bed (section 4, 5): 97 to 99, 99 within 4 of land in 96-100 % of the wet columns.
+    # The bed: 97 to 99, 99 within 4 of land in 96-100 % of the wet columns.
     bed_q_0_50_90_100: {official: [97, 98, 99, 99], tol: [">= 97", 1, 1, "<= 99"]}
     bed_99_by_land_pct: {official: 98, min: 90}
-    # Caps by height (section 6): sand at 101-104, grass at 113-125.
+    # Caps by height: sand at 101-104, grass at 113-125.
     sand_pct_101_104: {official: [98, 83, 22, 0], tol: [3, 12, 12, 5]}
     grass_pct_113_125: {official: [3, 10, 25, 54, 78, 94, 97], tol: 15}
     plant_pct_sand_stone_grass: {official: [0.93, 1.06, 2.6], tol: [0.6, 0.6, 1.2], note: "INFERRED shares of their caps, section 7"}

@@ -1,15 +1,4 @@
-//! The exit markers and the god strike (D1a; gap-2-7 §2, gap-2-12 §4).
-//!
-//! A marker is a 5×5 square of path (kind 36) at the room point's y − 1, centred under the tag-15
-//! cell: shade 15, bits 27-28 the exit's code. A side exit gets a 5-cell chevron pointing at it in
-//! the family's shades; a down exit gets 4 dark corners instead. Every placement is repainted but
-//! the lair's, which keeps its own square. On a Chromacycled tier the chevron and corner cells are
-//! painted path (kind 175); on a NoChevrons tier the square takes ordinary path shades.
-//!
-//! Arms: the tuple is (apex, left inner, right inner, left outer, right outer), left being the
-//! side on the exit's left looking along it from above (north for an exit east). It is read and
-//! painted in the family's frame, so a mirrored placement swaps the arms as the capture shows
-//! (gap-2-7 §2.2: 6 of 46 families differ only by a left/right swap).
+//! The exit markers and the god strike.
 
 use std::sync::Arc;
 
@@ -22,7 +11,7 @@ use crate::events::{BlockChange, Outgoing};
 use crate::geom::BlockPos;
 use crate::instance::Instance;
 
-/// The square's half edge: dx and dz −2..=2.
+/// The square's half edge: dx and dz -2..=2.
 const HALF: i32 = 2;
 /// The dark corners of a down exit's square.
 const CORNERS: [[i32; 2]; 4] = [[-2, -2], [2, -2], [-2, 2], [2, 2]];
@@ -34,7 +23,7 @@ fn axes(face: Face) -> Option<([i32; 2], [i32; 2])> {
 }
 
 /// The chevron's cells for an exit through `face`, (dx, dz) from the centre: apex, left inner,
-/// right inner, left outer, right outer (gap-2-7 §2.2's table, by side).
+/// right inner, left outer, right outer (the captured table, by side).
 #[must_use]
 pub fn chevron(face: Face) -> Option<[[i32; 2]; 5]> {
     let ([ux, uz], [lx, lz]) = axes(face)?;
@@ -54,8 +43,9 @@ fn shade(data: u32) -> Option<u8> {
 }
 
 /// The chevron tuple `template`'s own square shows: the one side exit whose 5 chevron cells are
-/// path of a shade other than 15, their shades by arm; `None` when no exit, or more than one,
-/// shows one (the fallback rooms, down exits, and the families whose capture left it unclear).
+/// path of a shade other than 15, their shades by arm. It is `None` when no exit, or more than
+/// one, shows one. That is so for the fallback rooms, down exits, and the families whose
+/// capture left it unclear.
 pub(crate) fn tuple_of(template: &Template) -> Option<[u8; 5]> {
     let [x, y, z] = template.anchors_of(15).next()?;
     let at = |[dx, dz]: [i32; 2]| match template.cell([x + dx, y - 1, z + dz]) {
@@ -71,7 +61,7 @@ pub(crate) fn tuple_of(template: &Template) -> Option<[u8; 5]> {
     found.next().is_none().then_some(first)
 }
 
-/// A painted path cell's block-entity body: section {6: its prefab} (ours, the god strike's form).
+/// A painted path cell's block-entity body: section {6: its prefab} (the god strike's form).
 #[must_use]
 pub fn prefab_body(prefab: &str) -> Vec<u8> {
     binfab::encode_sections(&[Object {
@@ -177,16 +167,15 @@ fn ring_shades(template: &Template, [cx, y, cz]: [i32; 3], [near, far]: [i32; 2]
     shades
 }
 
-/// The cell a god strike over the monolith at `pos` stands in: floor(pos + 0.5) (gap-2-12 §4).
+/// The cell a god strike over the monolith at `pos` stands in: floor(pos + 0.5).
 #[must_use]
 pub fn strike_cell(pos: [f32; 3]) -> [i32; 3] {
     pos.map(|v| (v + 0.5).floor() as i32)
 }
 
-/// Puts a god strike at `at` (a room's tag-15 cell, or [`strike_cell`] of a monolith) and tells
-/// the players (gap-2-12 §4, OBSERVED): one change of kind 105, data bit 30, the light the cell had,
-/// and the strike's block entity. It stays while the world is loaded (never removed, OBSERVED);
-/// D3a calls it.
+/// Puts a god strike at `at` (a room's tag-15 cell, or [`strike_cell`] of a monolith). It goes
+/// to the players as the official server sends it. It's one change of kind 105, data bit 30,
+/// the light the cell had, and the strike's block entity.
 pub fn god_strike(instance: &mut Instance, at: [i32; 3], data: &GodStrikeData) -> Vec<Outgoing> {
     let pos = BlockPos::new(at[0], at[1], at[2]);
     let light = instance

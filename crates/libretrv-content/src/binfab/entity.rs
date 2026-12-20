@@ -1,5 +1,4 @@
-//! The entity framing (this project's analysis; docs/research/p4-content-formats.md §4.5 and
-//! docs/research/s1-gameplay-messages.md §12.2):
+//! The entity framing (this project's analysis):
 //!
 //! ```text
 //! entity    = kind:u8  id:uleb (zigzag)  length:uleb  component*    // length == the bytes after it
@@ -7,13 +6,13 @@
 //! ```
 //!
 //! The same framing carries an entity prefab (id 0, so its header reads `kind 00 length`, see
-//! [`super::entity_header`]), the own entity in `WORLD_LOCAL_PLAYER_LOADED` field 2 (kind `0x00`),
-//! the other players and mobs of the world messages, and the items and abilities embedded in kind-5
-//! pointers ([`super::Pointer`]) (OBSERVED in S1 and in 103-455). Bodies are kept as bytes; parse
-//! them with [`super::parse_sections`].
+//! [`super::entity_header`]). It carries the player's own entity in `WORLD_LOCAL_PLAYER_LOADED`
+//! field 2 (kind `0x00`) and the other players and mobs of the world messages. It also carries the
+//! items and abilities embedded in kind-5 pointers ([`super::Pointer`]). Bodies are kept as bytes;
+//! parse them with [`super::parse_sections`].
 //!
 //! [`parse_entity`] refuses varints longer than their shortest form (none occurs in 103-455's
-//! binfabs or in the own entity of the s1b capture, OBSERVED), so for every `x` it accepts,
+//! binfabs or in the player's entity of the s1b capture), so for every `x` it accepts,
 //! `assemble_entity(&parse_entity(x)?) == x`.
 
 use bytes::Bytes;
@@ -24,8 +23,8 @@ use crate::varint;
 /// An entity: its kind byte, its id and its components in order, `B` its body's bytes.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Entity<B = Bytes> {
-    /// The first byte. Entity prefabs have `0x36`, `0x4E`, `0x58` or `0x3C` (doc §4.4), the own
-    /// entity `0x00` (meaning unknown).
+    /// The first byte. Entity prefabs have `0x36`, `0x4E`, `0x58` or `0x3C`, and the player's
+    /// own entity has `0x00` (meaning unknown).
     pub kind: u8,
     /// The entity id, zigzag-decoded; 0 in content prefabs.
     pub id: i64,

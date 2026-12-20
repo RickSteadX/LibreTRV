@@ -1,10 +1,4 @@
 //! What the telemetry knows of the client's calls: data/telemetry.yaml, read once.
-//!
-//! Every name of the file is checked against the names trvd knows: the schema set's net events
-//! (`net_events::SIGNATURES`), trvd's own event names that the set lacks, the file's
-//! `observed_names:` and the message types, whose ids the file gives and the set confirms. A row
-//! naming anything else is skipped with a warning. The known names are interned once, so that a
-//! connection's tally keys a call by a small [`CallId`].
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::LazyLock;
@@ -74,7 +68,6 @@ struct MessageRow {
 pub(crate) struct ReplyRule {
     /// The request.
     pub(crate) ask: String,
-    /// What answers it.
     pub(crate) answers: Vec<String>,
     /// What trvd sends when it refuses it.
     #[serde(default)]
@@ -207,7 +200,6 @@ pub(crate) struct Catalog {
     areas: BTreeMap<u32, String>,
     named_areas: HashMap<String, String>,
     client_events: Vec<String>,
-    /// Each client message with its connection.
     client_messages: Vec<(String, String)>,
     replies: Vec<ReplyRule>,
     /// Each of `replies` interned, by the same index.
@@ -387,7 +379,6 @@ impl Catalog {
         self.message_ids.get(&type_id).copied()
     }
 
-    /// The name of an id.
     pub(crate) fn name(&self, id: CallId) -> &'static str {
         names_of(&self.names, id)
     }
@@ -499,7 +490,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_data_file_loads_and_names_only_known_calls() {
+    fn data_file_names_known_calls() {
         let (catalog, skipped) = Catalog::load(TELEMETRY_YAML).unwrap();
         assert_eq!(skipped, Vec::<String>::new(), "rows naming unknown calls");
         assert_eq!(catalog.schema_set, "exe-103-457");
@@ -550,7 +541,7 @@ mod tests {
         assert_eq!(catalog.expects("NoSuchCall"), Expects::Unknown);
     }
 
-    /// The slowest delay in ms a row's `src` names ("OBSERVED 96-134 ms" gives 134).
+    /// The slowest delay in ms a row's `src` names ("seen 96-134 ms" gives 134).
     fn slowest_ms(src: &str) -> Option<u64> {
         let words: Vec<&str> = src.split([' ', ',', ';', '(', ')']).collect();
         let at = words.iter().rposition(|word| *word == "ms")?;
@@ -558,11 +549,11 @@ mod tests {
         range.rsplit('-').next()?.parse().ok()
     }
 
-    /// The rows the aw and na captures timed are OBSERVED, and every OBSERVED row calls an answer
-    /// late only past twice the slowest official one, so an answer as quick as the official
+    /// The rows timed against the official server are seen. Every seen row calls an answer
+    /// late only past twice the slowest official one. So an answer as quick as the official
     /// server's never counts late. The key exchange starts every connection.
     #[test]
-    fn observed_rows_count_late_only_past_twice_the_official_delay() {
+    fn late_only_past_twice_delay() {
         let (catalog, _) = Catalog::load(TELEMETRY_YAML).unwrap();
         let timed = [
             ("ClientClaimed", 134),
@@ -574,13 +565,13 @@ mod tests {
         ];
         for (ask, slowest) in timed {
             let rule = catalog.reply(ask).unwrap();
-            assert!(rule.src.starts_with("OBSERVED"), "{ask}");
+            assert!(rule.src.starts_with("seen "), "{ask}");
             assert_eq!(slowest_ms(&rule.src), Some(slowest), "{ask}");
         }
         let mut checked = 0;
         for rule in &catalog.replies {
             if let Some(slowest) = slowest_ms(&rule.src)
-                && rule.src.starts_with("OBSERVED")
+                && rule.src.starts_with("seen ")
             {
                 assert!(rule.late_ms >= 2 * slowest, "{}: {}", rule.ask, rule.src);
                 checked += 1;

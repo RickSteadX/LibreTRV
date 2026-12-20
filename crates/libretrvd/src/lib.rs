@@ -1,45 +1,5 @@
-//! trvd: the TRV server daemon, up to the hub world, plus the admin endpoint.
-//!
-//! One process with these roles:
-//!
-//! - **AS** (`listen.as`, port 6560): version check, login with the Glyph ticket's `accountId`
-//!   against the allow-list, world assignment, and the admin chat commands of the accounts in
-//!   `admin.chat_accounts` (`!help`, `!where`, `!spawn`, `!despawn`), answered with system lines.
-//! - **world**: one instance per world in the store, on `world.port_base` plus its slot; each
-//!   port takes the game connection and the map-data connection ([`world`] module docs). The game
-//!   side of every world (players, movement, classes, protected areas, block edits, cornerstones)
-//!   is crates/libretrv-world's registry, run with the store on one thread. The hub is created on
-//!   first start with a protected centre, defined once and audited.
-//! - **admin**: every `libretrv-admin` method over the store, on the admin socket; the world methods
-//!   go through libretrv-world's registry so they act on the live worlds.
-//!
-//! # What is verified
-//!
-//! The forms are the official server's, from the S1 capture and the field kinds of the 103-457 exe;
-//! every choice S1 does not settle lives in [`protocol`], marked INFERRED or PROVISIONAL. Of
-//! cornerstones only the plots and the claim are on the wire: libretrv-world handles the rest
-//! (docs/flows.md section 8). The world change is `travel`'s (docs/flows.md section 7).
-//!
-//! # Secrets
-//!
-//! With `auth.mode: libre` trvd keeps its own accounts (`identity`): a password is held only
-//! while it is hashed (argon2id) or checked, and only its hash is stored. Glyph tickets,
-//! signatures and session tokens are never logged, stored or written anywhere (of the tickets
-//! trvd issues, the store keeps a digest of the token): the ticket is read once for its account id and wiped
-//! ([`libretrv_codec::Secret`]); tokens live in the in-memory session registry, are compared in
-//! constant time and wiped on drop. Emails are never kept. Glyph account ids appear in logs only
-//! masked ([`libretrv_store::mask_glyph_id`]) or as local ids, and `Debug` of everything holding
-//! one is redacted. [`logging::redact`] is a last line of defence on every formatted log event.
-//!
-//! # Network
-//!
-//! trvd only listens: it never opens an outbound connection. Every accepted connection is
-//! checked against `access.allowed_cidrs` (IPv4-mapped peers as IPv4) and a per-address
-//! connection cap before a byte is read; the frame, message and silence limits are `net`'s. The
-//! byte accounting (`traffic`) reads its connections' TCP state from the local kernel over a
-//! netlink socket, no network connection.
-
-#![warn(missing_docs)]
+//! trvd, the TRV server daemon. One process runs the login server (AS), the world servers and
+//! the admin endpoint.
 
 pub(crate) mod admin;
 pub(crate) mod auth;
@@ -92,7 +52,7 @@ pub use config::{
 };
 pub use identity::kit::write_kit as write_launch_kit;
 pub use identity::{AuthSettings, TICKET_KEY_FILE, init_secrets as identity_init};
-/// The world logic trvd hosts; its types appear in [`WorldOps`].
+/// The world logic crate that trvd hosts. Its types appear in [`WorldOps`].
 pub use libretrv_world;
 pub use moderation::{BackupPlan, EXIT_RESTART};
 pub use net::canonical_ip;
@@ -110,7 +70,7 @@ pub use world::content::{EntryContext, HubEntry};
 pub use world::ops::{PlayerClass, WorldOpError, WorldOps};
 pub use world::stamp::Blueprints;
 
-/// A message type id with its schema name, for logs: `WORLD_READY (0x01FD6115)`.
+/// Formats a message type id with its schema name for logs: `WORLD_READY (0x01FD6115)`.
 pub(crate) fn type_name(type_id: u32) -> String {
     let id = libretrv_schema::format_type_id(type_id);
     match libretrv_codec::generated::exe_103_457::type_name(type_id) {
@@ -119,8 +79,8 @@ pub(crate) fn type_name(type_id: u32) -> String {
     }
 }
 
-/// Client-supplied text made safe for a log line: control characters escaped, at most 64
-/// characters.
+/// Makes client-supplied text safe for a log line: escapes control characters and keeps at most
+/// 64 characters.
 pub(crate) fn printable(text: &str) -> String {
     const MAX: usize = 64;
     let mut out = String::with_capacity(text.len().min(MAX + 3));

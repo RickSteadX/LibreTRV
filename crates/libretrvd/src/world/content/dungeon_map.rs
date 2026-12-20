@@ -1,13 +1,6 @@
 //! The world map's dungeons: the world service component
 //! `worldmapdungeon` (0x264) trvd builds for an adventure world from the dungeons its ground
 //! places (`libretrv_world::AdventureGround::mapped_dungeons`).
-//!
-//! The form is the client's (FACT, docs/research/w2-zone-layout-and-map.md section 6): f0 a map
-//! from a cell key `(r << 16) | (q & 0xFFFF)` to an object whose f0 holds the cell's dungeon
-//! records, each its `KWorldMapDungeonType` (f0) and its block position (f1). trvd writes each
-//! by its kit's class ([`map_type`]) where `PlacedDungeon::record_spot` says, f6 set where it
-//! stands on its ground's upper level ([`MapRecord::upper`]), and leaves the other fields at their
-//! defaults, as S1's records hold them (OBSERVED).
 
 use std::sync::Arc;
 
@@ -19,22 +12,22 @@ use libretrv_world::zones::Hex;
 /// The component's wire id.
 pub const DUNGEON_MAP: u64 = 0x264;
 
-/// `KWorldMapDungeonType` of a large dungeon (FACT).
+/// `KWorldMapDungeonType` of a large dungeon.
 pub const DUNGEON_LARGE: i64 = 1;
-/// `KWorldMapDungeonType` of a lair (FACT).
+/// `KWorldMapDungeonType` of a lair.
 pub const DUNGEON_LAIR: i64 = 2;
-/// `KWorldMapDungeonType` of a recipe lair (FACT, `Dungeon_RecipeLair`).
+/// `KWorldMapDungeonType` of a recipe lair (`Dungeon_RecipeLair`).
 pub const DUNGEON_RECIPE: i64 = 3;
-/// `KWorldMapDungeonType` of a crowd lair (FACT, `Dungeon_CrowdLair`).
+/// `KWorldMapDungeonType` of a crowd lair (`Dungeon_CrowdLair`).
 pub const DUNGEON_CROWD: i64 = 5;
-/// `KWorldMapDungeonType` of an outpost (FACT, `Dungeon_OutpostLair`).
+/// `KWorldMapDungeonType` of an outpost (`Dungeon_OutpostLair`).
 pub const DUNGEON_OUTPOST: i64 = 6;
-/// `KWorldMapDungeonType` of a five-star dungeon (FACT, `Dungeon_Master`; compass.swf `MEGA = 7`,
+/// `KWorldMapDungeonType` of a five-star dungeon (`Dungeon_Master`; compass.swf `MEGA = 7`,
 /// its icons `MegaDungeon`, `MegaDungeon_Up` and `MegaDungeon_Down`).
 pub const DUNGEON_MASTER: i64 = 7;
 
-/// The map type of a dungeon of `class` (FACT, the enum); a shrine of no known use shows as a
-/// lair, and a trader ship or a prop, which the map never lists, would too (ours).
+/// The map type of a dungeon of `class` (the enum); a shrine of no known use shows as a
+/// lair, and a trader ship or a prop, which the map never lists, would too.
 #[must_use]
 pub fn map_type(class: KitClass) -> i64 {
     match class {
@@ -60,13 +53,13 @@ pub struct MapRecord {
     /// The dungeon's origin, which its run and so its cleared mark go by.
     pub origin: [i32; 3],
     /// Whether it stands on its ground's upper level (`PlacedDungeon::upper`, the Sundered
-    /// Uplands' plates): the record's f6, which picks the map's upper-level marker in a zone of
-    /// two levels (FACT, `FUN_14052cf50`; OBSERVED, the aw capture: the 11 of the Uplands' 21
-    /// records that set it stood over y 100, the other 10 under it).
+    /// Uplands' plates). This is the record's f6, which picks the map's upper-level marker in a
+    /// zone of two levels (`FUN_14052cf50`). In the official Uplands, records that set it stand
+    /// over y 100, the others under it.
     pub upper: bool,
     /// Whether its type is left out (f0), the client reading 1: a gem world's large dungeons'
-    /// and dragon lairs', at their box's centre (OBSERVED, notes/sky/gap-1-1.md section 2: all 11
-    /// Skylands records, f0 omitted; notes/water/plan.md D10).
+    /// and dragon lairs', at their box's centre (all 11
+    /// Skylands records, f0 omitted).
     pub bare: bool,
 }
 
@@ -103,12 +96,9 @@ pub fn map_records_found(
     map_records(ground).into_iter().chain(found).collect()
 }
 
-/// The world map's records of `ground`: the Sky Realm's arrival first, as an outpost (OBSERVED,
-/// its type-6 record), or the spawn shrines, outposts too (INFERRED: s1's map listed two type-6
-/// records and s1 shows two shrines; each at its beam, ours; the Skylands' pads at their box's
-/// centre, OBSERVED), then every mapped dungeon. The entry's body and every later update of it go
-/// by this one list, so an update never drops an outpost. The Skylands stand on the sky's ground
-/// with no arrival island.
+/// The world map's records of `ground`: the Sky Realm's arrival first, as an outpost (its type-6
+/// record), or the spawn shrines, outposts too. Listing shrines as outposts is a guess. Each is
+/// at its beam, the Skylands' pads at their box's centre. Then every mapped dungeon.
 #[must_use]
 pub fn map_records(ground: &AdventureGround) -> Vec<MapRecord> {
     let realm = ground.recipe().realm;
@@ -138,7 +128,7 @@ pub fn map_records(ground: &AdventureGround) -> Vec<MapRecord> {
         .collect()
 }
 
-/// The map key of `hex` (FACT, `FUN_140952c30`).
+/// The map key of `hex` (`FUN_140952c30`).
 #[must_use]
 pub fn cell_key(hex: Hex) -> u64 {
     // The bits of the two halves, as the client packs them into an int.
@@ -148,23 +138,14 @@ pub fn cell_key(hex: Hex) -> u64 {
 
 /// The component's body: `dungeons`' records by cell, in the order given within a cell, the cells
 /// in the order they first come.
-///
-/// # Panics
-///
-/// Never: every class and field is the schema's (the tests build it).
 #[must_use]
 pub fn dungeon_map_body(dungeons: &[MapRecord]) -> Vec<u8> {
     dungeon_map_body_with(dungeons, &[])
 }
 
 /// [`dungeon_map_body`] with the dungeons whose origins are `cleared` marked cleared: their
-/// record's f2 true (INFERRED: S1's map took f2 true on the record of the lair the player
-/// cleared, in an update of the service, OBSERVED; the map's legend has a "Cleared" marker,
-/// OBSERVED on rig 2).
-///
-/// # Panics
-///
-/// Never: every class and field is the schema's (the tests build it).
+/// record's f2 true. f2 probably means cleared: the official server set it on a cleared lair's
+/// record, in an update of the service. The map's legend has a "Cleared" marker.
 #[must_use]
 pub fn dungeon_map_body_with(dungeons: &[MapRecord], cleared: &[[i32; 3]]) -> Vec<u8> {
     let mut body = Body::new(DUNGEON_MAP).expect("in the schema");
@@ -175,14 +156,7 @@ pub fn dungeon_map_body_with(dungeons: &[MapRecord], cleared: &[[i32; 3]]) -> Ve
 
 /// The change of the component that puts the cells of `hexes` again, each whole with its records
 /// among `dungeons` ([`dungeon_map_body_with`]'s, `cleared` marked): an insert of each (op 1), the
-/// map's count its size after it. OBSERVED, the official server's updates as its players walked:
-/// a new cell an insert with its records, a record more in a cell a patch of its list (aw and
-/// na: 759 records in inserts, 467 in patches); an insert of the whole cell leaves the client the same list
-/// (ours).
-///
-/// # Panics
-///
-/// Never: every class and field is the schema's (the tests build it).
+/// map's count its size after it.
 #[must_use]
 pub fn dungeon_map_cells(dungeons: &[MapRecord], cleared: &[[i32; 3]], hexes: &[Hex]) -> Delta {
     let cells = map_cells(dungeons, cleared);
@@ -292,10 +266,10 @@ mod tests {
         records.iter().map(flag).collect()
     }
 
-    /// D10 test 5: a gem world's large dungeon's record leaves its type out (the client reads 1),
+    /// A gem world's large dungeon's record leaves its type out (the client reads 1),
     /// a lair's keeps it.
     #[test]
-    fn a_gem_worlds_large_record_leaves_its_type_out() {
+    fn gem_large_record_omits_type() {
         let large = MapRecord {
             bare: true,
             ..record(Hex::new(-3, -1), KitClass::Large, [-960, 107, -192])
@@ -320,7 +294,7 @@ mod tests {
     }
 
     #[test]
-    fn a_dungeon_on_the_upper_level_sets_its_records_f6() {
+    fn upper_level_dungeon_sets_f6() {
         let on_plate = MapRecord {
             upper: true,
             ..record(Hex::new(1, 0), KitClass::Lair, [10, 131, -5])
@@ -333,7 +307,7 @@ mod tests {
     }
 
     #[test]
-    fn the_map_holds_each_dungeon_under_its_cell() {
+    fn map_keys_dungeons_by_cell() {
         assert_eq!(cell_key(Hex::new(3, 2)), 0x0002_0003);
         assert_eq!(cell_key(Hex::new(-1, -2)), 0xFFFE_FFFF);
         let body = dungeon_map_body(&[

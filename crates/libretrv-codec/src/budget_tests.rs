@@ -1,9 +1,6 @@
 //! Property tests of the parse limits. Whatever the input, the limits and the hints, no parser allocates
 //! more field slots than `crate::limits` promises. A parse that fits the limits gives the same result as
 //! one without limits. Slots are counted where parsing allocates them (`limits::field_vec`), per thread.
-//!
-//! These live inside the crate because the counter is test-only; the generator's fixture types (nested
-//! structs, repeated nested structs, an optional envelope) are compiled in here for the same reason.
 
 // The generated fixture, as `tests/gen_fixture.rs` includes it; `::libretrv_codec` paths resolve to this crate.
 #[allow(dead_code)]
@@ -509,9 +506,10 @@ proptest! {
         }
     }
 
-    /// Whatever hints make of the bytes (a Float's four bytes, a Result's code and text, or a misread),
-    /// a hinted parse allocates within the limits as a plain one does: as a flat sequence, through a
-    /// budget and as a message body, and a hinted parse that fits equals the unlimited hinted parse.
+    /// Hints may make anything of the bytes: a Float's four bytes, a Result's code and text, or a
+    /// misread. Whatever they make, a hinted parse allocates within the limits as a plain one does.
+    /// That holds as a flat sequence, through a budget and as a message body. A hinted parse that
+    /// fits equals the unlimited hinted parse.
     #[test]
     fn hinted_parsing_allocates_within_the_limits(
         hints in hints(),
@@ -628,7 +626,7 @@ proptest! {
 
     /// An envelope's inner message is decoded within the budget left by the envelope's own fields.
     #[test]
-    fn envelope_inner_messages_allocate_within_the_limits(
+    fn envelope_inner_allocs_within_limits(
         inner in proptest::collection::vec((1u32..40, tree()), 0..20),
         known in any::<bool>(),
         limits in limits(),

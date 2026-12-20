@@ -1,15 +1,9 @@
 //! Frameworks: an item whose 0x324 names a blueprint (`frameworks/FW_*.blueprint`,
-//! `libretrv_content::tables::ItemDef::framework`) builds it where its player places it
-//! (FACT 457: the framework tool `FUN_1401330b0` sends `SetPlacement (vec3 cell, int rotation)`;
-//! WIKI: frameworks build themselves). trvd builds the whole blueprint at once, its blocks only
-//! (ours: the official build takes time, `$BlueprintPlaceableFail_Scheduled` one at a time, which no
-//! capture shows). The cells come from trvd's stamp plan (`crate::world::stamp` there).
-//!
-//! A framework is refused whole when a cell of it lies where its player may not place a block
-//! (the edit's own rules), on a placed object, or past the world's bounds. Its blocks take the
-//! place of those they meet, as the items' descriptions say they destroy what they intersect
-//! (FACT, the install's texts), but for a garden plant, which stays (ours). The item goes from the
-//! build bag only when a block was placed.
+//! `libretrv_content::tables::ItemDef::framework`) builds it where its player places it. In build
+//! 457 the framework tool `FUN_1401330b0` sends `SetPlacement (vec3 cell, int rotation)`. The
+//! wiki says frameworks build themselves. trvd builds the whole blueprint at once, its blocks
+//! only. The official build takes time, `$BlueprintPlaceableFail_Scheduled` one at a time, which
+//! no capture shows.
 
 use std::collections::BTreeMap;
 
@@ -21,13 +15,8 @@ use crate::guard::{self, EditCause};
 use crate::instance::Instance;
 
 impl Instance {
-    /// `session`'s player builds a framework whose blocks are `cells` (module docs): every player
+    /// `session`'s player builds a framework whose blocks are `cells`: every player
     /// present is told the blocks placed. What they are told, and the cells that changed.
-    ///
-    /// # Errors
-    ///
-    /// [`WorldError::EditRejected`] at the first cell refused, nothing placed;
-    /// [`WorldError::UnknownSession`] for a player not here.
     pub(crate) fn build_framework(
         &mut self,
         session: SessionId,

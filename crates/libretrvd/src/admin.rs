@@ -1,21 +1,5 @@
-//! The admin endpoint's backend: every `libretrv-admin` method over the store, the world host, the
-//! session registry and the pending-login list.
-//!
-//! Every store call runs on the store thread, so admin requests never block the runtime;
-//! `server.metrics` makes none, reading the copy that thread keeps of its numbers. The
-//! actor of every audit row is the kernel-reported peer of the admin socket (`SO_PEERCRED`),
-//! never anything the request says. Two rules the store leaves to trvd are enforced here:
-//! an account must be allowed before any import step that touches its profile (`arm`, `apply`,
-//! `skip`), checked in the same store job as the step; and `account deny` also ends the
-//! account's live session and revokes a login of it that is past its store check
-//! ([`crate::sessions::Registry::deny`]). `account.reset_profile` is refused while the account has
-//! a session or a player in a world, so that nothing in memory is saved over the wipe.
-//!
-//! The world, item, progress, cornerstone and puppet methods go through the world host, so a live
-//! world or a player in one sees the change at once, and an account in no world has it stored for
-//! its next login; each change is audited, naming the account. `trade.list` asks every world
-//! thread for its trading posts in use; `market.list` and `market.cancel` work on the store, and a
-//! cancel shows the seller its slots at once when it is in a world.
+//! The admin endpoint's backend: every `libretrv-admin` method over the store, the world host,
+//! the session registry and the pending-login list.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -170,9 +154,7 @@ impl Backend {
 
     /// Runs `job` on the thread of the world `target` names: the one serving it, else the one
     /// serving it now when trvd serves it on demand, a club's world or one stopped idle
-    /// ([`crate::travel::serve_named`]), else the store thread's host. One stopped idle that has
-    /// expired since is refused ([`Backend::served_for`]). No idle stop lands until the job has
-    /// run, so the world stays served for it.
+    /// ([`crate::travel::serve_named`]), else the store thread's host.
     async fn on_world<T, F>(&self, target: WorldRef, job: F) -> Result<T, AdminError>
     where
         F: FnOnce(&mut Store, &mut WorldHost) -> Result<T, JobError> + Send + 'static,
@@ -233,8 +215,7 @@ impl Backend {
 
     /// The instance serving `world` for an admin's command, served now when trvd serves it on
     /// demand ([`crate::travel::serve_named`]); `None` for a world it does not serve
-    /// ([`Backend::unserved`]). One stopped idle and expired since is refused, so that no command
-    /// loads it where no port serves it. The caller holds the idle lock to read.
+    /// ([`Backend::unserved`]).
     async fn served_for(
         &self,
         world: &World,
@@ -284,8 +265,8 @@ impl Backend {
         hosts
     }
 
-    /// `gear.restat` (`libretrv_world::gear::restat`): a dry run reads the store as it is; a run
-    /// is refused while any player or puppet is in a world, whose items live in memory, and
+    /// `gear.restat` (`libretrv_world::gear::restat`): a dry run reads the store as it is. A run
+    /// is refused while any player or puppet is in a world, whose items live in memory. It
     /// writes every host's unsaved state first, then reads each host's chests again.
     async fn restat_gear(
         &self,
@@ -344,9 +325,9 @@ impl Backend {
         )
     }
 
-    /// Runs `job` about account `id`: on its player's world thread while it is in a world, else
-    /// on the store thread's host with the account's seat taken, so that no join of it reads
-    /// what the job writes before it is written (`crate::world_threads`).
+    /// Runs `job` about account `id`. While its player is in a world it runs on that world's
+    /// thread. Else it runs on the store thread's host with the account's seat taken, so that
+    /// no join of it reads what the job writes before it is written (`crate::world_threads`).
     async fn for_account<T, F>(&self, id: AccountId, job: F) -> Result<T, AdminError>
     where
         F: FnOnce(&mut Store, &mut WorldHost) -> Result<T, JobError> + Send + 'static,
@@ -3142,7 +3123,7 @@ impl Backend {
     }
 
     /// `account.reset_profile`: refused while the account has a session (a login, a player in a
-    /// world or a puppet), whose in-memory state could be written back over the wipe; the world
+    /// world or a puppet). Its in-memory state could be written back over the wipe. The world
     /// host's check and the wipe run in one job on the store thread, where players join.
     async fn reset_profile(
         &self,
@@ -3418,7 +3399,7 @@ impl Backend {
     }
 }
 
-/// How long an admin's `world.tp` waits for the client to load its world ([`wait_loaded`]); ours.
+/// How long an admin's `world.tp` waits for the client to load its world ([`wait_loaded`]).
 pub(crate) const TP_LOAD_WAIT: std::time::Duration = std::time::Duration::from_secs(30);
 
 /// Waits until `session`'s client has loaded its world ([`crate::sessions::Session::set_loaded`]),
@@ -3638,7 +3619,7 @@ mod tests {
     }
 
     #[test]
-    fn a_refusal_is_told_to_the_admin_and_only_a_failure_is_internal() {
+    fn refusal_is_not_internal() {
         // world.regen of a world a player is in: a refusal, with the reason.
         let busy = world_error(WorldError::WorldBusy {
             world: WorldId(2),
@@ -3684,7 +3665,7 @@ mod tests {
     }
 
     #[test]
-    fn a_puppets_audit_note_names_its_local_ids_and_never_its_name() {
+    fn puppet_audit_omits_name() {
         let status = PuppetStatus {
             id: 2,
             account: libretrv_admin::AccountId(3),

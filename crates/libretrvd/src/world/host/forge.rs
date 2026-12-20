@@ -1,11 +1,4 @@
-//! A player's upgrade at a forge. The forge window's `UpgradeItem` names its station by entity
-//! id, resolved by [`WorldHost::station_at`] and kept only where trvd serves its window
-//! ([`crafting::serves`]); libretrv-world checks and does the upgrade
-//! ([`libretrv_world::Registry::upgrade_item`]). The world sees an item changed in place; a refusal
-//! answers nothing, and a preview goes to the player alone. Change Aura puts on only the auras
-//! the player owns (`super::collections`). A gem's upgrade counts toward GemUpgradeAttempts, a
-//! piece of gear's at a station toward ItemsForged (data/metrics.yaml), and each moves the
-//! `itemUpgrade` and `upgradematerial` objectives by its type and the materials it took.
+//! A player's upgrade at a forge.
 
 use libretrv_content::tables::collection_type;
 use libretrv_world::{ForgeRefusal, UpgradeRequest, WorldEvent};
@@ -14,7 +7,7 @@ use super::{SessionId, WorldHost, crafting};
 use crate::world::content::Collected;
 
 /// A forge window's `UpgradeItem`, as the client sends it (`libretrv_world::forge`), or its
-/// `PreviewUpgradeItem`, station 0 and arg −1.
+/// `PreviewUpgradeItem`, station 0 and arg -1.
 #[derive(Debug, Clone)]
 pub(crate) struct UpgradeItem {
     pub(crate) slot: i64,
@@ -26,16 +19,12 @@ pub(crate) struct UpgradeItem {
     pub(crate) station: i64,
     /// The booster's prefab, or empty.
     pub(crate) booster: String,
-    /// The gem roll, or −1.
+    /// The gem roll, or -1.
     pub(crate) arg: i64,
 }
 
 impl WorldHost {
     /// `session`'s player's `UpgradeItem`, its rolls seeded from the clock.
-    ///
-    /// # Errors
-    ///
-    /// The [`ForgeRefusal`] why nothing changed.
     pub(crate) fn upgrade_item(
         &mut self,
         session: SessionId,
@@ -81,10 +70,6 @@ impl WorldHost {
 
     /// `session`'s player's `PreviewUpgradeItem`, answered with its own 0x126; the window names
     /// no station.
-    ///
-    /// # Errors
-    ///
-    /// The [`ForgeRefusal`] why nothing is sent.
     pub(crate) fn preview_upgrade(
         &mut self,
         session: SessionId,

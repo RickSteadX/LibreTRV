@@ -1,11 +1,8 @@
 //! The named world quests of trvd's worlds, data/world_quests.yaml: the assault quest a spot's
-//! Cursed Skulls run in each biome ([`crate::skulls`]), a dungeon boss's kill quest by its role
-//! and boss, with the adds its boss is born with ([`crate::kill_quests`]), the swarms a gem
-//! world's lairs run, the events' quests, and the named quests trvd does not produce yet with what
-//! each waits for. A quest's name is
-//! its 0xC0 f21 and what a `quest` objective's targets name (FACT); the official server credits
-//! a quest at its end, to each player its `$Quest_Complete` goes to (OBSERVED;
-//! [`crate::WorldEvent::QuestCompleted`]).
+//! Cursed Skulls run in each biome ([`crate::skulls`]). Then a dungeon boss's kill quest by its
+//! role and boss, with the adds its boss is born with ([`crate::kill_quests`]). Then the swarms a
+//! gem world's lairs run, the events' quests, and the named quests trvd does not produce yet with
+//! what each waits for.
 
 use std::collections::BTreeMap;
 use std::sync::LazyLock;
@@ -48,7 +45,6 @@ pub struct WorldQuests {
 pub struct Assault {
     /// Its name.
     pub quest: Option<String>,
-    /// Its waves.
     pub waves: Vec<BTreeMap<String, u8>>,
 }
 
@@ -86,11 +82,9 @@ pub enum KillRole {
 pub struct Kill {
     /// Whose it is.
     pub role: KillRole,
-    /// Its boss.
     pub boss: String,
     /// Its name.
     pub quest: String,
-    /// Its adds.
     #[serde(default)]
     pub adds: BTreeMap<String, u8>,
     /// Its chest's prefab, 0xC0 f14, where it is not its role's.
@@ -108,16 +102,14 @@ impl Kill {
     }
 }
 
-/// A swarm quest, 0x2AC s1 (FACT the fields, OBSERVED the values, water/gap-1-2 §7): its mob's
-/// prefab under `npc/` (f0), how many must die (f1), and the two counts no client function reads
-/// (f2, f3), INFERRED how many stand alive at most and how many come at one call
-/// ([`crate::kill_quests`]).
+/// A swarm quest, 0x2AC s1. It holds its mob's prefab under `npc/` (f0), how many must die (f1),
+/// and the two counts no client function reads (f2, f3). Those are taken to be how many stand
+/// alive at most and how many come at one call ([`crate::kill_quests`]).
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Swarm {
     /// Its name.
     pub quest: String,
-    /// Its mob.
     pub mob: String,
     /// How many must die, f1.
     pub kills: u32,
@@ -142,7 +134,6 @@ pub struct EventQuests {
     /// Its kill quests.
     #[serde(default)]
     pub kills: Vec<Kill>,
-    /// Its assaults.
     #[serde(default)]
     pub assaults: Vec<Assault>,
 }
@@ -153,16 +144,11 @@ pub struct EventQuests {
 pub struct Blocked {
     /// What they wait for.
     pub waits: String,
-    /// Their names.
     pub names: Vec<String>,
 }
 
 impl WorldQuests {
     /// The built-in file.
-    ///
-    /// # Panics
-    ///
-    /// When data/world_quests.yaml does not read, which its test catches.
     #[must_use]
     pub fn builtin() -> &'static Self {
         static DATA: LazyLock<WorldQuests> = LazyLock::new(|| {
@@ -258,11 +244,11 @@ mod tests {
     use crate::data::Data;
     use std::collections::BTreeSet;
 
-    /// The file reads; every wave and swarm mob is a roster mob, which a wave can bear; every
-    /// quest has two waves; no name is both run and blocked, nor blocked twice; a kill row's adds
+    /// The file reads. Every wave and swarm mob is a roster mob, which a wave can bear. Every
+    /// quest has two waves. No name is both run and blocked, nor blocked twice. A kill row's adds
     /// are roster mobs where its boss is one, and a boss has one row of each role.
     #[test]
-    fn the_world_quests_read_and_their_mobs_are_the_rosters() {
+    fn quest_mobs_are_rosters() {
         let quests = WorldQuests::builtin();
         let data = Data::builtin();
         let events = quests.events.values();
@@ -317,13 +303,12 @@ mod tests {
         );
     }
 
-    /// A boss's kill quest and its adds go by its role (D3a 3; OBSERVED DW, water/gap-2-4
-    /// §3.10, gap-2-1 §5): biped_mushroom_boss runs `quest_kill_biped_mushroom` with
-    /// biped_mushroom ×2 in a lair or a room, `quest_kill_biped_mushroom_dungeon` with spider_brown
-    /// ×2 as a large dungeon's boss; the fae bosses take their minion pairs; a goldens' row of
-    /// either role serves both.
+    /// A boss's kill quest and its adds go by its role. biped_mushroom_boss runs
+    /// `quest_kill_biped_mushroom` with biped_mushroom * 2 in a lair or a room, and
+    /// `quest_kill_biped_mushroom_dungeon` with spider_brown * 2 as a large dungeon's boss. The fae
+    /// bosses take their minion pairs. A captures' row of either role serves both.
     #[test]
-    fn a_bosss_kill_quest_and_its_adds_go_by_its_role() {
+    fn boss_quest_follows_role() {
         let quests = WorldQuests::builtin();
         let kill = |large, boss: &str| {
             let row = quests.kill(large, &format!("npc/{boss}")).unwrap();

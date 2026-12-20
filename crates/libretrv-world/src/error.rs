@@ -1,7 +1,4 @@
 //! Errors and refusals.
-//!
-//! Messages name local ids only: accounts by their local [`AccountId`] (never a Glyph id or an
-//! email), worlds, areas, sessions and positions. This crate handles no ticket, token or password.
 
 use libretrv_store::{AccountId, Actor, AreaId, ErrorClass, StoreError, WorldId, WorldKind};
 
@@ -135,19 +132,13 @@ pub enum WorldError {
     UnknownWorldName(String),
     /// The world exists but its kind cannot be instanced here.
     #[error("world {world} is a {kind} world, which does not run as an instance")]
-    UnsupportedKind {
-        /// The world.
-        world: WorldId,
-        /// Its kind.
-        kind: WorldKind,
-    },
+    UnsupportedKind { world: WorldId, kind: WorldKind },
     /// No hub world has been set up ([`crate::Registry::ensure_hub`]).
     #[error("no hub world is set up")]
     NoHub,
     /// The world still has players.
     #[error("world {world} still has {players} player(s)")]
     WorldBusy {
-        /// The world.
         world: WorldId,
         /// Players present.
         players: usize,
@@ -158,7 +149,6 @@ pub enum WorldError {
     /// The session is already in a world.
     #[error("session {session} is already in world {world}")]
     SessionInUse {
-        /// The session.
         session: SessionId,
         /// Where it is.
         world: WorldId,
@@ -166,7 +156,6 @@ pub enum WorldError {
     /// The account is already in a world through another session.
     #[error("account {account} is already in world {world}")]
     AccountOnline {
-        /// The account.
         account: AccountId,
         /// Where it is.
         world: WorldId,
@@ -190,7 +179,6 @@ pub enum WorldError {
     /// was spawned.
     #[error("world {world} keeps {held} spawned mobs, the most it keeps")]
     TooManyMobs {
-        /// The world.
         world: WorldId,
         /// The mobs it keeps.
         held: usize,
@@ -201,7 +189,6 @@ pub enum WorldError {
     /// A transfer decision no longer matches the player's world.
     #[error("transfer decision is stale: session {session} is no longer in world {expected}")]
     StaleTransfer {
-        /// The session.
         session: SessionId,
         /// The world the decision started from.
         expected: WorldId,
@@ -227,7 +214,6 @@ pub enum WorldError {
     /// Persisted edits of a world could not be read; the instance is not loaded.
     #[error("stored edits of world {world}, cell {cell:?}, are unreadable: {source}")]
     CorruptChunkEdits {
-        /// The world.
         world: WorldId,
         /// The `chunk_edits` row's `(cx, cy, cz)`.
         cell: [i32; 3],
@@ -239,7 +225,6 @@ pub enum WorldError {
     /// is not loaded.
     #[error("stored edits of world {world}, cell {cell:?}, lie outside the coordinate range")]
     EditCellOutOfRange {
-        /// The world.
         world: WorldId,
         /// The row's `(cx, cy, cz)`.
         cell: [i32; 3],
@@ -265,7 +250,6 @@ pub enum WorldError {
     /// A host-chosen entity id ([`crate::PlayerSeed::entity`]) is 0 or held by a player present.
     #[error("entity id {entity} cannot be used in world {world}: it is 0 or already in use")]
     EntityInUse {
-        /// The world.
         world: WorldId,
         /// The refused id.
         entity: EntityId,

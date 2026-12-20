@@ -1,37 +1,6 @@
-//! The Cursed Skylands' top layer (notes/sky/plan.md section 3.2, stages 4 and 5; U8, gems G37):
-//! each ground's plants, then the decoration layers its zones list, by the file's `plants`,
-//! `decor` and `layers` rows (data/adventure2/skylands.yaml). A file without a `decor` block keeps
-//! the Sky Realm's plants and growth.
-//!
-//! - **Plants**: a share of each ground's tops (its `on`: grass, else dirt or stone too) grows a
-//!   plant of its rows, one cell over the top with a random turn (OBSERVED per ground, the gen
-//!   notes, as shares of open-sky tops). A decoration cell over its ground takes it.
-//! - **Decorations** (OBSERVED, notes/sky/gap-1-3.md): one rule for every family. A pivot draws
-//!   its blueprint from its host zone's f9 decoration layer (an alternate hex its host's), stands
-//!   one cell over its column's natural grass top, its blueprint turned a uniform quarter turn
-//!   ([`WordRule`]: the file's words). A pivot keeps its tier's radius ([`TIERS`]: S, L, XL) from
-//!   every other hex and the larger radius of two from every other pivot; a lot one column west
-//!   of it, a pond plate under it (gen-highlands_lakes section 7) or, with `avoid_kits`, a kit on
-//!   the ground whose footprints hold the pivot refuses it, its footprint free to meet the kit,
-//!   whose cells take their place (OBSERVED, the gap-1-3 placements: 1 of 852 pivots on a kit's
-//!   column and 82 footprints meeting kit columns, 23 of the 106 on zone 8's alternates); a spawn
-//!   pad or a kit in the air near its footprint refuses it too (ours; OBSERVED none of the start's
-//!   77 footprints meets its pad, none of zone 12's 30 its lairs). Its every voxel takes the
-//!   place of whatever its cell held; nothing is cleared or clipped.
-//!   - The tiers stand in turn, the largest first (ours, INFERRED from the pair minima S–S 6,
-//!     S–L 12, L–XL 30). A tier's candidates are drawn at its ground's rate; those within a larger
-//!     tier's radius of a standing pivot drop out; of the rest, one within the tier's radius of
-//!     one of higher priority drops out (Matérn's hard core); the rest stand where their own tests
-//!     pass. Each rate is the one that leaves the tier's share of its ground's density (OBSERVED
-//!     per 10,000 grass tops 6 or more from another hex), its losses at the hex edge and under the
-//!     larger tiers allowed for ([`candidate_rate`]).
-//! - **UGC props**: a zone's `*_ugc_props` layer's prop (the archive's lone blueprint, read as a
-//!   pad, [`AdventureGround::ugc_prop`]) at its rate per land column, its pivot over the least of
-//!   its column's axis neighbours' tops (OBSERVED 2 of 2), every cell with the no-item bit; the
-//!   decorations keep off its footprint (ours).
-//!
-//! Every draw is an integer hash and every rate an `f64` operation exact under IEEE 754, so the
-//! layer is the same on every machine.
+//! Grows the Cursed Skylands' top layer (pipeline stages 4 and 5): each ground's plants, then the
+//! decoration layers its zones list, by the file's `plants`, `decor` and `layers` rows
+//! (data/adventure2/skylands.yaml).
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
@@ -55,8 +24,8 @@ const WARP_MARGIN: f64 = 16.0;
 /// The tiers, the largest first: their names in the file's `decor.tiers` and `decor.members`.
 pub(in crate::adventure) const TIERS: [&str; 3] = ["XL", "L", "S"];
 
-/// The tier of a blueprint the file's `decor.members` does not list (FACT, the plan: every other
-/// blueprint is S).
+/// The tier of a blueprint the file's `decor.members` does not list (every other blueprint is
+/// S).
 const SMALL: usize = 2;
 
 /// The edge of the squares candidates are drawn in, in blocks: at least the largest radius, so a
@@ -67,7 +36,7 @@ const SQUARE: i32 = 64;
 /// count near enough a Poisson one.
 const SLOTS: u64 = 256;
 
-/// The square-and-tier entries [`Memo`] keeps a generation (ours: some hundred squares around
+/// The square-and-tier entries [`Memo`] keeps a generation (some hundred squares around
 /// the players).
 const PIVOT_MEMO: usize = 4_096;
 
@@ -257,13 +226,13 @@ fn exp(x: f64) -> f64 {
     sum
 }
 
-/// The most a hard-core draw of radius `r` keeps of the disc's area (ours: short of the draw's
+/// The most a hard-core draw of radius `r` keeps of the disc's area (short of the draw's
 /// limit, where the candidates it needs grow without bound).
 const KEPT_MOST: f64 = 0.95;
 
 /// The candidates per block column a hard-core draw of radius `radius` needs to keep `kept` per
-/// block column: `(1 - e^(-λA)) / A = kept` for `A` the disc's area (Matérn's first kind), solved by
-/// bisection; at most [`KEPT_MOST`] of the disc.
+/// block column. The equation is `(1 - e^(-λA)) / A = kept` for `A` the disc's area (Matérn's first
+/// kind), solved by bisection. It is at most [`KEPT_MOST`] of the disc.
 fn candidate_rate(kept: f64, radius: f64) -> f64 {
     let area = std::f64::consts::PI * radius * radius;
     if area <= 0.0 || kept <= 0.0 {
@@ -285,10 +254,6 @@ fn candidate_rate(kept: f64, radius: f64) -> f64 {
 impl TopLayer {
     /// The top layer of `file`'s `plants`, `decor` and `layers` blocks; none where its `decor`
     /// block is empty.
-    ///
-    /// # Panics
-    ///
-    /// When a row does not read: the built-in file's tests read it.
     fn of(file: &Adventure2) -> Option<Self> {
         if file
             .decor
@@ -501,8 +466,8 @@ fn meets(a: ([i32; 2], [i32; 2]), b: ([i32; 2], [i32; 2])) -> bool {
     (0..2).all(|axis| a.1[axis] >= b.0[axis] && a.0[axis] <= b.1[axis])
 }
 
-/// Whether every block column within `radius` of the block column `(x, z)` lies in its hex
-/// (module docs): far inside its straight cell no warp reaches, else each column of the disc.
+/// Whether every block column within `radius` of the block column `(x, z)` lies in its hex:
+/// far inside its straight cell no warp reaches, else each column of the disc.
 fn clear_of_hexes(land: &Land, x: i32, z: i32, radius: f64) -> bool {
     let layout = land.layout();
     let hex = layout.column_hex(x, z);
@@ -540,7 +505,7 @@ impl AdventureGround {
     }
 
     /// Stages 4 and 5 of the Skylands' block column `(x, z)`, whose natural cells and ore are
-    /// `cells`: its plant, then its decorations and props (module docs); the plant left on it,
+    /// `cells`: its plant, then its decorations and props; the plant left on it,
     /// with its height.
     pub(in crate::adventure) fn decorated(
         &self,
@@ -587,8 +552,7 @@ impl AdventureGround {
 
     /// The Skylands' decorations and props whose footprints reach the box from `low` to `high`
     /// (block columns, both inclusive): the props first, then the tiers, the largest first, each
-    /// in square order. What [`AdventureGround::decorated`] stands, the springs of the water's
-    /// pour.
+    /// in square order.
     pub(in crate::adventure) fn decor_in(
         &self,
         sky: &SkyGround,
@@ -691,10 +655,10 @@ impl AdventureGround {
         })
     }
 
-    /// The UGC prop of the archive's lone blueprint `path` (a pad's, data/kits.yaml), read once:
-    /// a decoration of that name where the ground's decorations hold one, else the kits' or the
-    /// pads' blueprint of that name, every cell with the no-item bit ([`Decoration::from_piece`]);
-    /// none where neither holds it.
+    /// The UGC prop of the archive's lone blueprint `path` (a pad's, data/kits.yaml), read once.
+    /// It is a decoration of that name where the ground's decorations hold one. Else it is the
+    /// kits' or the pads' blueprint of that name, every cell with the no-item bit
+    /// ([`Decoration::from_piece`]). There is none where neither holds it.
     pub(in crate::adventure) fn ugc_prop(&self, path: &str) -> Option<Arc<Decoration>> {
         let lock = || (self.isles.decor.props.lock()).unwrap_or_else(PoisonError::into_inner);
         if let Some(found) = lock().get(path) {
@@ -845,7 +809,7 @@ impl AdventureGround {
             .collect()
     }
 
-    /// The UGC props standing from the square `(gx, gz)` (module docs).
+    /// The UGC props standing from the square `(gx, gz)`.
     fn props_of(&self, sky: &SkyGround, top: &TopLayer, gx: i32, gz: i32) -> Arc<[Pivot]> {
         memoized(&self.isles.decor.pivots, (gx, gz), Stage::Props, 0, || {
             if top.ugc_most <= 0.0 {
@@ -860,7 +824,7 @@ impl AdventureGround {
         })
     }
 
-    /// The UGC prop the candidate `c` stands, if one does (module docs).
+    /// The UGC prop the candidate `c` stands, if one does.
     fn prop(&self, sky: &SkyGround, top: &TopLayer, c: Candidate) -> Option<Pivot> {
         let land = sky.land();
         let [x, z] = c.at;
@@ -905,8 +869,7 @@ impl AdventureGround {
         Some(Pivot { placed, tier: 0 })
     }
 
-    /// The decoration of `tier` the candidate `c` stands, if every test of its own passes it
-    /// (module docs).
+    /// The decoration of `tier` the candidate `c` stands, if every test of its own passes it.
     fn pivot(
         &self,
         sky: &SkyGround,
@@ -976,8 +939,8 @@ impl AdventureGround {
     }
 
     /// Whether a kit refuses a pivot at `(x, z)` whose footprint runs from `low` to `high` (module
-    /// docs): a kit on the ground whose footprints hold the pivot, a spawn pad or a kit in the air
-    /// near the footprint.
+    /// docs). A kit on the ground whose footprints hold the pivot refuses it. So does a spawn pad
+    /// or a kit in the air near the footprint.
     fn kit_refuses(&self, [x, z]: [i32; 2], (low, high): ([i32; 2], [i32; 2])) -> bool {
         self.meets_shrine(low, high)
             || !self.dungeons_covering(x, z, 0).is_empty()
@@ -1080,10 +1043,10 @@ mod tests {
     /// The UGC prop of zone 7.
     const PROP: &str = "shrine/highlands/e_higlands_updrafthouse_succoz";
 
-    /// Made-up blueprints of every name the file's layers weigh: a trunk of kind 21 from a cell
-    /// under the pivot under a crown as wide as its tier's (S 3, L 5, XL 9), each turn of word
-    /// `b` 0; a tower an updraft source on its crown (`b` 1), a water rock a still water cell on
-    /// it. And the UGC prop, a 5 × 5 hut read as a pad.
+    /// Made-up blueprints of every name the file's layers weigh. Each is a trunk of kind 21 from
+    /// a cell under the pivot, under a crown as wide as its tier's (S 3, L 5, XL 9). Each turn
+    /// of word `b` is 0. A tower has an updraft source on its crown (`b` 1), and a water rock a
+    /// still water cell on it. And the UGC prop, a 5 * 5 hut read as a pad.
     fn made_up(top: &TopLayer) -> Arc<Decorations> {
         let wood = |y| {
             (
@@ -1150,8 +1113,8 @@ mod tests {
         Arc::new(Decorations::new(made))
     }
 
-    /// Made-up lairs: a Radiant air lair of the radiant islands, a 7 × 7 deck about its plug, and
-    /// an undead land lair, a 25 × 25 one.
+    /// Made-up lairs: a Radiant air lair of the radiant islands, a 7 * 7 deck about its plug, and
+    /// an undead land lair, a 25 * 25 one.
     fn lairs() -> crate::dungeons::Kits {
         use libretrv_content::blueprint::BoundingBox;
         use libretrv_content::dungeon::{Joint, Kit, KitKind, KitPiece, PieceShape};
@@ -1355,17 +1318,15 @@ mod tests {
     /// The seeds the checks read: the capture's and two more.
     const SEEDS: [u32; 3] = [676_893_758, 0x5eed, 31];
 
-    /// U8 test 1 (gems G37): on the highland start slabs, zone 8's alternates (the undead big
-    /// island) and the radiant big island, the decorations stand at the capture's density per
-    /// clean grass top (± 15 %, gap-1-3 section 6.1); no two pivots nearer than the larger of their
-    /// tiers' radii, none nearer its tier's radius to another hex, none in a land kit's footprint
-    /// and some footprints meeting one; each lone one's cells with the file's words (kind 21 its
-    /// turn `(4 - t) mod 4` and no bit over 28, an updraft source `(1 - t) mod 4` with bits 29 and
-    /// 30) and a prop's with the no-item bit; and on the radiant islands no footprint meets a lair
-    /// that stands, some refused for one, and no lair's cells or air meet an island's ground. The
-    /// Radiant Ruins keep theirs (`the_radiant_ruins_columns_stay_byte_identical`).
+    /// The grounds: the highland start slabs, zone 8's alternates (the undead big island) and the
+    /// radiant big island. On them the decorations stand at the capture's density per clean grass
+    /// top (+/- 15 %). No two pivots are nearer than the larger of their tiers' radii. None is
+    /// nearer its tier's radius to another hex. None is in a land kit's footprint, and some
+    /// footprints meet one. Each lone one's cells carry the file's words (kind 21 its turn
+    /// `(4 - t) mod 4` and no bit over 28, an updraft source `(1 - t) mod 4` with bits 29 and
+    /// 30), and a prop's cells carry the no-item bit.
     #[test]
-    fn decorations_keep_the_capture_density_tiers_words_and_kits() {
+    fn decor_keeps_capture_density() {
         let key = WorldKey::of(SKYLANDS).unwrap();
         let top = TopLayer::of_file(key.file()).unwrap();
         let wanted = [
@@ -1437,8 +1398,8 @@ mod tests {
             }
         }
         assert!(props > 0);
-        // The radiant islands' lairs: no footprint meets one, and none meets an island (gems G40's
-        // portals into island stone).
+        // The radiant islands' lairs: no footprint meets one, and none meets an island (so no
+        // portal opens into island stone).
         for seed in SEEDS {
             let g = skylands(seed);
             let sky = Arc::clone(g.sky.as_ref().unwrap());
@@ -1480,7 +1441,7 @@ mod tests {
     }
 
     /// How many of `pivots` meet no other footprint, a lot or a kit; each one's cells hold the
-    /// file's words (U8 test 1).
+    /// file's words.
     fn words_hold(g: &AdventureGround, sky: &SkyGround, pivots: &[super::Pivot]) -> usize {
         let mut lone = 0;
         for p in pivots {
@@ -1519,10 +1480,10 @@ mod tests {
         lone
     }
 
-    /// U8 test 2 (gems G37): on the highland start slabs and zone 7's islands each plant row
-    /// grows on its share of the open tops it grows on (± 15 %).
+    /// On the highland start slabs and zone 7's islands each plant row
+    /// grows on its share of the open tops it grows on (+/- 15 %).
     #[test]
-    fn plants_grow_at_the_capture_rates_on_the_slab_and_zone_seven() {
+    fn plants_grow_at_capture_rates() {
         let key = WorldKey::of(SKYLANDS).unwrap();
         let top = TopLayer::of_file(key.file()).unwrap();
         for biome in [Biome::IslandsHighlandsBig, Biome::IslandsHighlands] {

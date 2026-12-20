@@ -1,10 +1,9 @@
-//! Worley's cellular noise as the client runs it for weighted zones (FACT, `FUN_140808c80` and
-//! `FUN_140808440`; docs/research/w2-zone-layout-and-map.md section 4.4): Worley's 1996 sample
-//! code with a seed added to each cube's hash. The layout takes only the id of the nearest
-//! feature point, so that is all this module gives.
+//! Worley's cellular noise as the client runs it for weighted zones (`FUN_140808c80` and
+//! `FUN_140808440`): Worley's 1996 sample
+//! code with a seed added to each cube's hash.
 
 /// The feature count of a unit cube by the top byte of its hash, the exe's table at
-/// `DAT_14135ECB0` (FACT; Worley's Poisson table, 256 entries summing to 665).
+/// `DAT_14135ECB0` (Worley's Poisson table, 256 entries summing to 665).
 const POISSON: [u8; 256] = [
     4, 3, 1, 1, 1, 2, 4, 2, 2, 2, 5, 1, 0, 2, 1, 2, 2, 0, 4, 3, 2, 1, 2, 1, 3, 2, 2, 4, 2, 2, 5, 1,
     2, 3, 2, 2, 2, 2, 2, 3, 2, 4, 2, 5, 3, 2, 2, 2, 5, 3, 3, 5, 2, 1, 3, 3, 4, 4, 2, 3, 0, 4, 2, 2,
@@ -26,7 +25,7 @@ const HASH: [u32; 3] = [702_395_077, 915_488_749, 2_120_969_693];
 const STEP_MUL: u32 = 1_402_024_253;
 const STEP_ADD: u32 = 586_950_981;
 
-/// Half a step of 2⁻³²: a feature coordinate is `(s + 0.5) / 2³²`.
+/// Half a step of 2^-32: a feature coordinate is `(s + 0.5) / 2^32`.
 const HALF: f64 = 1.164_153_218_269_348_1e-10;
 const UNIT: f64 = 2.328_306_436_538_696_3e-10;
 
@@ -167,7 +166,7 @@ mod tests {
     }
 
     #[test]
-    fn the_pruned_search_finds_the_nearest_feature() {
+    fn pruned_search_finds_nearest() {
         for i in -60..60 {
             for j in -60..60 {
                 let point = [f64::from(i) * 0.731 + 0.05, 1.0, f64::from(j) * 0.613 - 0.4];
@@ -183,7 +182,7 @@ mod tests {
     }
 
     #[test]
-    fn nearby_points_share_their_feature_and_seeds_differ() {
+    fn nearby_points_share_feature() {
         let a = nearest_id([10.0, 1.0, 10.0], 77);
         assert_eq!(nearest_id([10.01, 1.0, 10.0], 77), a);
         let different = (0..20)
@@ -193,7 +192,7 @@ mod tests {
     }
 
     #[test]
-    fn a_negative_whole_coordinate_drops_one_more() {
+    fn negative_whole_drops_one_more() {
         assert_eq!(cube(-2.0), -3);
         assert_eq!(cube(-1.5), -2);
         assert_eq!(cube(1.5), 1);

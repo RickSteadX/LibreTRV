@@ -1,13 +1,12 @@
-# Acceptance statistics of the neon family (design wg2 section 6.3; the neon unit). OBSERVED values of the capture of
-# 2026-11-26 (survey-neoncity section 6; notes/wg2 neon-probe neonmetrics.py, pooled over the worlds by neon-tools
-# neonpool.py as adventure::shapes::neon::tests measures them, and the toolkit's metrics.py). Statistics only: no
+# Acceptance statistics of the neon family: captured values, pooled over the worlds
+# as adventure::shapes::neon::tests measures them, and the toolkit's metrics.py. Statistics only: no
 # column, map or position.
 #
 # The official values are the pure map columns' block columns as the capture holds them, decorations, dungeons, lots and
 # spills included; the sample is the ground alone. Tolerances are the survey's bands; a band that is not symmetric about
 # the official value is given by its wider side. `pending: S` rows count the spills, which are the world's liquid flow
-# as a column first goes out (adventure::overlay), never the ground: build/neon.md has them measured with the flow.
-# Decorations are the toolkit's to measure (notes/wg2/d-tools): no row here counts their cells.
+# as a column first goes out (adventure::overlay), never the ground; they are measured with the flow.
+# Decorations are the toolkit's to measure: no row here counts their cells.
 #
 # quick: per-column rules that hold on any sample, checked by the default `cargo test`.
 # full: distributions over the full sample, 4 seeds (TRV_BIOME_FULL=1).

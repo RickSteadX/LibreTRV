@@ -1,4 +1,4 @@
-//! Critter care on the wire (G7b): the omni tool's `OnPulseDamage` on an entity (a critter's, or
+//! Critter care on the wire: the omni tool's `OnPulseDamage` on an entity (a critter's, or
 //! another creature's of the cave), carried out by `libretrv_world::geode::care::omni_hit`. Care's
 //! other frames are the engine's events.
 use std::time::Instant;
@@ -12,7 +12,7 @@ use super::{Call, Route};
 
 use crate::world::net_event::Param;
 
-/// The omni tool's hit RPC (FACT exe.md §7.2).
+/// The omni tool's hit RPC.
 const ON_PULSE_DAMAGE: &str = "OnPulseDamage";
 
 /// An omni tool RPC on 437 aimed at an entity (`call`, `([v3f hit], i64 entity)`): a pulse on a

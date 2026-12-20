@@ -1,12 +1,8 @@
 //! The spaced sampler the ore nodes ([`super::ore`]) and the harvest layers ([`super::harvest`])
-//! share: per 64-block square, candidate points at random block columns, a count of a mean set so
-//! that, once a candidate within the spacing of one of higher priority is dropped, the wanted
-//! number of points stand per block column (OBSERVED: no two official ore nodes' centres within
-//! 11, no two plants of one harvest layer within 6). The result depends on no order, and a
-//! square's points are the same whichever square asks, so the spacing holds across squares.
-//!
-//! Every draw is an integer hash and every number an `f64` operation exact under IEEE 754, so the
-//! points are the same on every machine.
+//! share. Per 64-block square it draws candidate points at random block columns. A candidate
+//! within the spacing of one of higher priority is dropped. The count's mean is set so that the
+//! wanted number of points then stand per block column. No two official ore nodes' centres lie
+//! within 11, and no two plants of one harvest layer within 6.
 
 use super::underground::unit;
 use crate::worldgen::mix;
@@ -30,7 +26,6 @@ pub struct Candidate {
     pub at: [i32; 2],
     /// Its priority: of two within the spacing, the higher stays.
     pub priority: u64,
-    /// Its own seed.
     pub seed: u64,
 }
 
@@ -108,9 +103,10 @@ fn candidates(salt: u64, density: f64, gx: i32, gz: i32) -> Vec<Candidate> {
 }
 
 /// The candidates' density per block column that leaves `kept` per block column once a candidate
-/// within `spacing` of one of higher priority is dropped: `(1 - e^(-λA)) / A = kept` for `A` the
-/// disc of `spacing`, solved by bisection with a series for the exponential, so every machine
-/// gets the same density. Past the most a spacing leaves, the most.
+/// within `spacing` of one of higher priority is dropped. The equation is `(1 - e^(-λA)) / A =
+/// kept` for `A` the disc of `spacing`. It is solved by bisection with a series for the
+/// exponential, so every machine gets the same density. Past the most a spacing leaves, the
+/// most.
 fn candidate_density(kept: f64, spacing: f64) -> f64 {
     let area = std::f64::consts::PI * spacing * spacing;
     if area <= 0.0 || kept <= 0.0 {

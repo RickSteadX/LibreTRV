@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# ops-selftest.sh: hermetic tests for tools/redirect.sh, tools/crash-sink.py,
+# Hermetic tests for tools/redirect.sh, tools/crash-sink.py,
 # tools/libre-launch.sh, ./libretrv and deploy/proxy/setup.sh, and consistency checks of dns/ and
 # deploy/.
 #
@@ -85,7 +85,6 @@ cleanup() {
 	fi
 }
 
-# ---------------------------------------------------------------------------------------------
 # Fixture: fakes, a hosts file, fake DNS answers.
 
 write_fakes() {
@@ -199,7 +198,6 @@ setup() {
 	: >"$FAKE_LOG"
 }
 
-# ---------------------------------------------------------------------------------------------
 # Static checks: scripts, dns/ templates, deploy/ files.
 
 names_sorted() { printf '%s\n' "${HOSTNAMES[@]}" | LC_ALL=C sort; }
@@ -374,7 +372,7 @@ test_user_tmpfiles() {
 	check "user-tmpfiles rule keeps recently modified files" test -e "$d/meta.yaml"
 }
 
-# What the VPS's forward table lets through, in throwaway namespaces: the outer one is the VPS,
+# What the VPS's forward table lets through, in throwaway namespaces. The outer one is the VPS,
 # A the internet on pub0, P the potato behind wg0 and D a container behind docker0. trvd's ports
 # reach the potato and nothing else crosses the tunnel, while the VPS's other forwarding passes.
 test_forward_behaviour() {
@@ -527,7 +525,6 @@ EOF
 	done
 }
 
-# ---------------------------------------------------------------------------------------------
 # redirect.sh
 
 block_lines_with() { grep -cE "^$1 [a-z0-9.-]+$" "$T/hosts" || true; }
@@ -636,7 +633,6 @@ test_redirect() {
 	cp "$T/hosts.orig" "$T/hosts"
 }
 
-# ---------------------------------------------------------------------------------------------
 # crash-sink.py
 
 # tools/crash-sink.py on a high port as this user: uploads of both framings are answered 200 and
@@ -705,7 +701,6 @@ test_libre_launch() {
 	check "libre-launch.bat has CRLF line ends" bash -c "! grep -q \$'[^\r]\$' '$REPO/tools/libre-launch.bat'"
 }
 
-# ---------------------------------------------------------------------------------------------
 # ./libretrv
 
 # A made-up content file: its trvcap meta line, then a world-data message naming WORLD.
@@ -716,9 +711,10 @@ fake_content() { # FILE FORMAT CREATED SESSION CONN-KEY CONN [WORLD]
 	fi
 }
 
-# ./libretrv import on made-up sources: each kind is told by what it holds, the newest capture of a
-# kind wins and the map columns of its world connection follow it, the game install is linked and
-# the rest copied private, a zip is unpacked without leftovers, and a second run changes nothing.
+# ./libretrv import on made-up sources. Each kind is recognised by its contents. The newest capture
+# of a kind wins, and the map columns of its world connection follow it. The game install is linked
+# and the rest copied privately. A zip is unpacked without leftovers, and a second run changes
+# nothing.
 test_libretrv_import() {
 	local src=$T/lsrc srv=$T/lsrv game c state1
 	printf '\n## libretrv import\n'
@@ -818,10 +814,10 @@ EOF
 	chmod 0755 "$fb"/* "$rel"/*
 }
 
-# ./libretrv run with stand-in binaries, on the import test's server folder: no cargo is a clear
-# message; the first run builds, writes trvd.yaml with the public-server defaults, makes the keys
-# once, checks, writes the kit and its zip, names the first invite and ends in trvd; --public
-# rewrites an unedited trvd.yaml, while an edited one stays and gets trvd.yaml.new; ctl and service
+# ./libretrv run with stand-in binaries, on the import test's server folder. No cargo is a clear
+# message. The first run builds, writes trvd.yaml with the public-server defaults, makes the keys
+# once and checks. It writes the kit and its zip, names the first invite and ends in trvd. --public
+# rewrites an unedited trvd.yaml, while an edited one stays and gets trvd.yaml.new. ctl and service
 # reach trvctl and systemd.
 test_libretrv_run() {
 	local srv=$T/lsrv fb=$T/lbin rel=$T/ltarget/release nocargo=$T/nocargo dir before i
@@ -901,12 +897,12 @@ assert "0.0.0.0/0" not in d["access"]["allowed_cidrs"]
 	check "service enables and starts it" grep -qxF 'systemctl --user enable --now libretrv.service' "$FAKE_LOG"
 }
 
-# ./libretrv proxy on the run test's server folder: X25519 key pairs that a separate RFC 7748
-# implementation agrees with, both ends naming each other's public key and one preshared key, the
-# secrets 0600, the potato's forward with the tunnel address in, Caddy terminating HTTPS for an IP
-# (its own CA) or a domain (ACME), the trvd change for proxy mode (into trvd.yaml.new, since the
-# run test edited trvd.yaml), keys kept on a second run, setup.sh placing the files under a test
-# root with nft accepting its table, run refusing while the tunnel is down, and --off.
+# ./libretrv proxy on the run test's server folder. X25519 key pairs that a separate RFC 7748
+# implementation agrees with, both ends naming each other's public key and one preshared key. The
+# secrets 0600, and the potato's forward with the tunnel address in. Caddy terminating HTTPS for
+# an IP (its own CA) or a domain (ACME). The trvd change for proxy mode (into trvd.yaml.new, since
+# the run test edited trvd.yaml), and keys kept on a second run. setup.sh placing the files under
+# a test root with nft accepting its table, run refusing while the tunnel is down, and --off.
 test_libretrv_proxy() {
 	local srv=$T/lsrv p=$T/lsrv/proxy key1
 	printf '\n## libretrv proxy\n'

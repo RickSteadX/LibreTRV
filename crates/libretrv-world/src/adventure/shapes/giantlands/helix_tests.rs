@@ -1,4 +1,4 @@
-//! The ramps' tests (design wg2 section 4 and 6.4), against
+//! The ramps' tests, against
 //! tests/fixtures/biome_acceptance/giantlands-connectors.yaml. They read the ground as players get
 //! it, the ramps standing in the layers' shaft and meeting their plates.
 
@@ -165,7 +165,7 @@ fn walked(cell: Cell) -> bool {
 }
 
 #[test]
-fn each_giantlands_cell_holds_one_ramp_from_its_floor_to_its_slab() {
+fn one_ramp_per_cell() {
     let quick = fixture().quick;
     let g = ground(quick.world.tier, quick.world.seed);
     let ctx = GroundCtx::new(&g, None);
@@ -215,8 +215,8 @@ fn each_giantlands_cell_holds_one_ramp_from_its_floor_to_its_slab() {
         }
     }
     assert!(clear.len() >= 3, "{} clear giantlands cells", clear.len());
-    // The nearest such cell's columns: outside the disc nothing is solid from the floor to the
-    // slab; inside the shaft the only ground over the floor is the treads, and they climb from
+    // The nearest such cell's columns. Outside the disc nothing is solid from the floor to the
+    // slab. Inside the shaft the only ground over the floor is the treads, and they climb from
     // the floor to the head, one piece.
     let (_, cell, helix) = *clear.iter().min_by(|a, b| a.0.total_cmp(&b.0)).unwrap();
     let inside = helix.radius - quick.slab_free_within;
@@ -502,7 +502,7 @@ impl Connectors {
 
 #[test]
 fn the_ramps_match_the_official_ones() {
-    // Full mode only (design wg2 6.1): a few thousand map columns' worth of ramps.
+    // Full mode only: a few thousand map columns' worth of ramps.
     if std::env::var_os("TRV_BIOME_FULL").is_none() {
         return;
     }

@@ -1,18 +1,5 @@
-//! The follower NPC of a player's companion in a cave on the wire (G8b;
-//! `libretrv_world::geode::companion` keeps its state): the frames of [`CompanionEvent`]. Its
-//! moves are the allies' (`AllyMoved`, `protocol::ally_motion`), its removal an ally's
-//! (`AllyGone`, `WORLD_ENTITY_POSITION` with its cell), its children's effects the engine's.
-//!
-//! - **Spawn** (OBSERVED companions-eggs §3, the entry and four swaps byte for byte but ids):
-//!   `WORLD_SPAWN_ENTITY` in the asset form, its NPC prefab, over it 0x2E f0 its place (none at
-//!   the entry), 0x56 f15 its home's block (0 at the entry) and f26 0, 0x0C f0 its player, 0xD4
-//!   `playerally`, 0x0E f0 companion.yaml's `base_stats`, 0x0A f11 `rigid`, 0xDE f1 0x9E's index
-//!   and 0x9E's `states`; the cell of its place (none at the entry).
-//! - **First update**, in the spawn's frame: 0x58 f0 8, 0x26 f1 its ground, the npcmovement slow
-//!   of an ally's activation (tuning.yaml `ai.walk_slow`), 0x9E f0 its state.
-//! - **State**: 0x9E f0; **place**: 0x2E f0.
-//! - **Its item's NPC**: the player's 0x3AA item patched in place, 0x378 f1 the NPC; at the entry
-//!   the own entity's item carries it ([`named`]).
+//! The follower NPC of a player's companion in a cave on the wire
+//! (`libretrv_world::geode::companion` keeps its state): the frames of [`CompanionEvent`].
 
 use libretrv_codec::RawMessage;
 use libretrv_entity::{Body, BuildError, Delta, Obj, UpdateBuilder, Val, wires};
@@ -27,9 +14,9 @@ use tracing::error;
 use crate::protocol;
 use crate::world::host::{Delivery, Via};
 
-/// The item component naming a companion's NPC: f1 its entity (FACT, index 444).
+/// The item component naming a companion's NPC: f1 its entity (index 444).
 const NPC_COMPONENT: u64 = 0x378;
-/// The locomotion state of a standing NPC (OBSERVED, a mob's and an ally's activation).
+/// The locomotion state of a standing NPC (a mob's and an ally's activation).
 const STANDING: i64 = 8;
 
 fn data() -> &'static CompanionData {
@@ -52,7 +39,7 @@ pub(in crate::world::host) fn frames(
     }
 }
 
-/// The message of `event` (module docs).
+/// The message of `event`.
 fn message(event: &CompanionEvent, world: &Data) -> Result<RawMessage, BuildError> {
     match event {
         CompanionEvent::Spawned {
@@ -105,10 +92,6 @@ fn message(event: &CompanionEvent, world: &Data) -> Result<RawMessage, BuildErro
 
 /// The companion item's 0x378 f1 `npc`, its follower: in place, or over its prefab at the entry
 /// (`super::explorer::dress_items`).
-///
-/// # Errors
-///
-/// [`BuildError`] when the schema lacks the field, a bug here.
 pub(in crate::world::host) fn named(npc: EntityId) -> Result<(u64, Vec<u8>), BuildError> {
     let mut named = Delta::new(NPC_COMPONENT)?;
     // The id's eight bytes as they are.
@@ -130,7 +113,7 @@ fn place(at: [f32; 3]) -> Result<Delta, BuildError> {
     Ok(moved)
 }
 
-/// The follower `follower` of the player `owner`, of the NPC prefab `npc`, in `form` (module docs).
+/// The follower `follower` of the player `owner`, of the NPC prefab `npc`, in `form`.
 fn spawn(follower: u64, owner: u64, npc: &str, form: Form) -> Result<RawMessage, BuildError> {
     let data = data();
     let (at, home) = match form {

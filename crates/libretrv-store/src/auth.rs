@@ -1,26 +1,5 @@
 //! trvd's own accounts (`auth.mode: libre`): logins with a password hash, the tickets trvd issued,
 //! the invite and setup codes an admin gives out, and the sign-up settings an admin switched.
-//!
-//! Nothing secret is stored: a password only as the argon2id PHC string trvd made of it, a
-//! ticket's token and a code only as their SHA-256 digests ([`digest`]). Hashing and the rules
-//! around it (same work for an unknown name, limits) are trvd's; this module keeps the rows and
-//! the transitions, each audited with the account's local id and never a login name.
-//!
-//! A sign-up by first login ([`Auth::begin_sign_up`]) makes a provisional login: an account row,
-//! its login and its tickets, nothing in the profile tables. A code typed in the game's name box,
-//! or in open sign-up the name chosen there, completes it ([`Auth::complete_sign_up`],
-//! [`Auth::name_open_sign_up`]); a setup code instead moves the login onto the account it names
-//! and drops the provisional one. One not completed by its `provisional_until` is deleted
-//! ([`Auth::purge_provisional`]), which frees its name.
-//!
-//! A redeem code drops its claim in the Claims window of each account that redeems it, once an
-//! account ([`Auth::redeem`]). An invite may name its inviter: each account it signs up is that
-//! account's referral ([`Auth::count_referral`], [`Auth::referrals_counted`]).
-//!
-//! An account made by a sign-up takes the client account id [`LIBRE_ID_BASE`] + its local id
-//! (kept in `accounts.glyph_account_id`), which no Glyph id reaches (INFERRED from Glyph's ids,
-//! all below 2^52; the client carries 2^52 + 1 intact, OBSERVED in spike S0). A Glyph-era account
-//! converted by a setup code keeps its Glyph id, so its client-side settings stay its own.
 
 use std::fmt;
 
@@ -131,7 +110,6 @@ text_enum! {
 /// An account's login, with what the login check needs of its account.
 #[derive(Clone, PartialEq, Eq)]
 pub struct Login {
-    /// The account.
     pub account: AccountId,
     /// The login name as it was chosen.
     pub login_name: String,
@@ -212,10 +190,7 @@ pub enum SignedUp {
         approved: bool,
     },
     /// A setup code set the login of an existing account (and revoked its tickets).
-    SetUp {
-        /// The account.
-        account: AccountId,
-    },
+    SetUp { account: AccountId },
 }
 
 impl SignedUp {
@@ -233,7 +208,6 @@ impl SignedUp {
 pub struct TicketRow {
     /// The SHA-256 of its token.
     pub token_hash: [u8; 32],
-    /// The account.
     pub account: AccountId,
     /// The address it was asked from; its AS login must come from there.
     pub address: Option<String>,
@@ -339,7 +313,6 @@ impl CodeRow {
 /// A sign-up waiting for an admin's approval.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Awaiting {
-    /// The account.
     pub account: AccountId,
     /// Its login name (shown to admins only).
     pub login_name: String,
@@ -592,16 +565,10 @@ pub struct Auth<'s> {
 }
 
 impl Auth<'_> {
-    /// Signs up: with an invite (or none while `open`), a new account with the login, the client
-    /// account id [`LIBRE_ID_BASE`] + its id, its first import skipped (nothing to import) and
-    /// approved unless `approval`; with a setup code, the login of the code's account, whose
-    /// tickets are then revoked. A code is spent by one use. Audited as `auth.signup` or
-    /// `auth.setup`, by the account's id.
-    ///
-    /// # Errors
-    ///
-    /// [`StoreError::InvalidInput`] for a bad name or hash; [`StoreError::Auth`] when the name is
-    /// taken, a code is needed and none came, or the code is not valid.
+    /// Signs up. With an invite (or none while `open`), it makes a new account with the login,
+    /// the client account id [`LIBRE_ID_BASE`] + its id. Its first import is skipped (nothing to
+    /// import), and it is approved unless `approval`. With a setup code, it is the login of the
+    /// code's account, whose tickets are then revoked.
     pub fn sign_up(&mut self, actor: Actor, sign_up: &SignUp<'_>) -> Result<SignedUp> {
         check_login_name(sign_up.login_name)?;
         check_password_hash(sign_up.password_hash)?;
@@ -672,10 +639,6 @@ impl Auth<'_> {
     /// Begins a sign-up by first login: a new account (as [`Auth::sign_up`] makes one) whose
     /// login is provisional until `until`, after the expired ones are dropped
     /// ([`Auth::purge_provisional`]). Not audited until it completes; logged by account id.
-    ///
-    /// # Errors
-    ///
-    /// [`StoreError::InvalidInput`] for a bad name or hash; [`AuthRefusal::NameTaken`].
     pub fn begin_sign_up(
         &mut self,
         login_name: &str,
@@ -730,16 +693,7 @@ impl Auth<'_> {
     }
 
     /// Completes `account`'s provisional login with the code typed in the name box (its
-    /// [`digest`]), or without one in open sign-up. An invite makes it a whole account, approved
-    /// unless `admission.approval`; a setup code moves its login (name and password) onto the
-    /// account the code names, replacing that account's login, revokes that account's tickets and
-    /// drops the provisional account (`drop_account`). The code is spent. Audited as
-    /// `auth.signup` or `auth.setup`.
-    ///
-    /// # Errors
-    ///
-    /// [`AuthRefusal::Lapsed`] when the login is no provisional one live at `now`;
-    /// [`AuthRefusal::CodeRefused`] or [`AuthRefusal::CodeRequired`].
+    /// [`digest`]), or without one in open sign-up.
     pub fn complete_sign_up(
         &mut self,
         actor: Actor,
@@ -802,10 +756,6 @@ impl Auth<'_> {
     /// Completes `account`'s provisional login in open sign-up with the name its player chose in
     /// the name box ([`crate::Accounts::choose_name`]'s rules), in one step: named and whole, or
     /// neither. The inner `Err` is the name's refusal. Returns whether the account is approved.
-    ///
-    /// # Errors
-    ///
-    /// [`AuthRefusal::Lapsed`]; [`AuthRefusal::CodeRequired`] when sign-up is not open.
     pub fn name_open_sign_up(
         &mut self,
         actor: Actor,
@@ -838,13 +788,7 @@ impl Auth<'_> {
 
     /// Resets `account`'s password with the setup code typed in the name box: the password its
     /// reset ticket (`token_hash`, [`Auth::issue_ticket`]) was asked with becomes its own, its
-    /// failed checks clear, its other tickets are revoked and the code is spent. Audited as
-    /// `auth.password`.
-    ///
-    /// # Errors
-    ///
-    /// [`AuthRefusal::CodeRefused`] when the code is no live setup code of `account`;
-    /// [`AuthRefusal::Lapsed`] when the ticket is not a live reset ticket of `account`.
+    /// failed checks clear, its other tickets are revoked and the code is spent.
     pub fn reset_password(
         &mut self,
         actor: Actor,
@@ -1134,13 +1078,6 @@ impl Auth<'_> {
     }
 
     /// Makes a code. Audited as `invite.create`, `account.setup_code` or `redeem.create`.
-    ///
-    /// # Errors
-    ///
-    /// [`StoreError::InvalidInput`] for an invite or a redeem code naming an account, a setup code
-    /// naming none or with more than one use, an inviter on another than an invite, a redeem code
-    /// without its claim or a claim on another, no uses, a long note, or a code already made;
-    /// [`StoreError::AccountNotFound`].
     pub fn create_code(&mut self, actor: Actor, code: &NewCode<'_>) -> Result<CodeRow> {
         match (code.kind, code.account) {
             (CodeKind::Invite | CodeKind::Redeem, None) | (CodeKind::Setup, Some(_)) => {}
@@ -1234,10 +1171,6 @@ impl Auth<'_> {
     }
 
     /// Revokes code `id`. Audited as `invite.revoke`.
-    ///
-    /// # Errors
-    ///
-    /// [`StoreError::InvalidInput`] when no code has that id.
     pub fn revoke_code(&mut self, actor: Actor, id: i64) -> Result<CodeRow> {
         let tx = self.store.conn.transaction()?;
         let before = code_by_id(&tx, id)?
@@ -1261,11 +1194,6 @@ impl Auth<'_> {
 
     /// The redeem code of digest `code` that `account` may redeem at `now`: live and not
     /// redeemed by it before.
-    ///
-    /// # Errors
-    ///
-    /// [`AuthRefusal::CodeRefused`] for no live redeem code of that digest;
-    /// [`AuthRefusal::Redeemed`] when the account redeemed it before.
     pub fn redeemable(
         &self,
         account: AccountId,
@@ -1278,10 +1206,6 @@ impl Auth<'_> {
     /// Redeems the code of digest `code` for `account` at `now` in one transaction: a use spent,
     /// the redemption kept, and `claim` stored in its Claims window as [`crate::Claims::add`]
     /// stores it. Audited as `redeem.use`, by the account's id. Returns the claim's `seq`.
-    ///
-    /// # Errors
-    ///
-    /// As [`Auth::redeemable`]; [`StoreError::AccountNotFound`].
     pub fn redeem(
         &mut self,
         actor: Actor,
@@ -1385,7 +1309,7 @@ mod tests {
     }
 
     #[test]
-    fn login_names_are_never_emails_or_blank() {
+    fn login_name_rejects_email_blank() {
         for good in [
             "abc",
             "Rick_Stead",
@@ -1409,7 +1333,7 @@ mod tests {
     }
 
     #[test]
-    fn a_setup_code_sets_an_existing_accounts_login_and_a_spent_invite_is_refused() {
+    fn setup_code_sets_existing_login() {
         let mut store = Store::open_in_memory().unwrap();
         let glyph = store.accounts().allow(admin(), "123456789", None).unwrap();
         let setup = NewCode {
@@ -1493,7 +1417,7 @@ mod tests {
     }
 
     #[test]
-    fn a_redeem_code_gives_each_account_once_and_an_invite_counts_its_referrals() {
+    fn redeem_code_pays_account_once() {
         let mut store = Store::open_in_memory().unwrap();
         let admission = Admission {
             open: false,

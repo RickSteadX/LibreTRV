@@ -1,14 +1,4 @@
-//! Delve mob births, the health curve and the Dark placeholder (D2).
-//!
-//! A birth's numbers are its zone level's row times its prefab's delve tags and its creature
-//! mods' factors (mobs.md §2): the level of the depth by [`level`], the row data/mob_tiers.yaml's
-//! up to 15 and ×1.5 a level past it ([`row`]); a boss's from its own anchors ([`boss_numbers`]).
-//! Its Dark ([`dark`]) is computed always and kept on its view ([`DelveBirth`]); it is sent and set
-//! (stat 40) only with plan.yaml's `dark.apply` (§3 Q8). Its tags follow the official order
-//! ([`tags`]), and its wire stats are the delta over its prefab's own (0x0E f0, [`MobView::told`]).
-//! D3a, D3b and D5b bear their mobs through [`spawn`].
-//!
-//! [`MobView::told`]: crate::mobs::MobView::told
+//! Delve mob births, the health curve and the Dark placeholder.
 
 use std::collections::BTreeMap;
 use std::time::Instant;
@@ -36,9 +26,9 @@ const OUTGOING: usize = crate::combat::OUTGOING_DAMAGE;
 /// Dark (stat 40).
 const DARK: usize = crate::combat::DARK;
 
-/// What a delve birth adds to its mob's view (plan D2): its spawn's form, its tier, its Dark and
+/// What a delve birth adds to its mob's view: its spawn's form, its tier, its Dark and
 /// its context, and its spawn-frame effects. Its 0x0E f0 is the view's `told`, the stats that
-/// differ from its prefab's own (a sparse vector of 47, no reset; gap-2-10 §4.1).
+/// differ from its prefab's own (a sparse vector of 47, no reset).
 #[derive(Debug, Clone, PartialEq)]
 pub struct DelveBirth {
     /// The form its spawn goes out in.
@@ -47,7 +37,7 @@ pub struct DelveBirth {
     pub tier: u32,
     /// Its Dark, stat 40, whether set or not ([`plan::Dark::apply`](super::plan::Dark)).
     pub dark: f32,
-    /// 0x0E f5's context (OBSERVED 51).
+    /// 0x0E f5's context (51).
     pub context: i64,
     /// The effects its spawn frame adds (plan.yaml `spawn_effects`), removed the next frame.
     pub effects: Vec<String>,
@@ -64,15 +54,14 @@ pub enum Role {
     Boss,
     /// A non-path NPC (the discovery NPC, the cannot-advance NPC): the adventure row.
     Npc,
-    /// A creature mod's summon, a chicken, a turret or a mushroom (D5b, [`super::mods`]): a path
-    /// creature's numbers, a clone's tags but `clone` (OBSERVED gap-2-10 §4).
+    /// A creature mod's summon, a chicken, a turret or a mushroom ([`super::mods`]): a path
+    /// creature's numbers, and a clone's tags without `clone`.
     Summon,
 }
 
 /// One delve birth: what, where in the run, and with which mods.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Birth {
-    /// Its prefab.
     pub prefab: String,
     /// What it is born as.
     pub role: Role,
@@ -88,7 +77,7 @@ pub struct Birth {
     pub mods: Vec<String>,
     /// Its biome's decor key (`delveDecorLoot_<decor>`).
     pub decor: String,
-    /// Its room's id, depth·256 + k.
+    /// Its room's id, depth * 256 + k.
     pub room: Option<i64>,
     /// Its path mod's mob tag (`flaskRefiller`).
     pub path_tag: Option<String>,
@@ -178,8 +167,8 @@ pub fn level(depth: u32) -> u32 {
     level_of(&DelveData::builtin().plan, depth)
 }
 
-/// The zone level at `depth`: floor(a·√depth − b) within 0 and `max` (plan.yaml `levels`;
-/// INFERRED, 10 of 10 observed depths).
+/// The zone level at `depth`: floor(a * sqrt depth - b) within 0 and `max` (plan.yaml
+/// `levels`).
 #[must_use]
 pub fn level_of(data: &PlanData, depth: u32) -> u32 {
     let levels = &data.levels;
@@ -199,7 +188,7 @@ pub fn zone_key(data: &PlanData, level: u32) -> String {
 }
 
 /// A path creature's row at `level`: health, outgoing and stability, mob_tiers.yaml's up to its
-/// last row and `curve.step` times a level past `curve.from` for health and outgoing (ours).
+/// last row and `curve.step` times a level past `curve.from` for health and outgoing.
 #[must_use]
 pub fn row(data: &PlanData, tiers: &MobTiers, level: u32) -> (f64, f64, f32) {
     let top = level.min(data.curve.from);
@@ -216,9 +205,10 @@ pub fn row(data: &PlanData, tiers: &MobTiers, level: u32) -> (f64, f64, f32) {
     )
 }
 
-/// The Dark of a birth at `level` with `mods`, and its tag: none and `delvePreDark` below the
-/// Dark level; `delveDark<L>`, `Less` with an antumbral mod, `Great` with a tenebrous one
-/// (plan.yaml `dark`; OBSERVED 12 and 13, ours past them).
+/// The Dark of a birth at `level` with `mods`, and its tag. Below the Dark level it's none
+/// and `delvePreDark`. Else it's `delveDark<L>`, `Less` with an antumbral mod, `Great` with
+/// a tenebrous one (plan.yaml `dark`). 12 and 13 match the official values, and the levels
+/// past them are trvd's own.
 #[must_use]
 pub fn dark(data: &PlanData, level: u32, mods: &[String]) -> (f32, String) {
     let rules = &data.dark;
@@ -260,14 +250,12 @@ pub struct Numbers {
     pub sheet: BTreeMap<usize, f32>,
     /// Its Dark ([`dark`]), in `sheet` only when applied.
     pub dark: f32,
-    /// Its Dark tag.
     pub dark_tag: String,
     /// How much larger than its prefab it is drawn.
     pub scale: f32,
 }
 
-/// A boss's value at `level` from `anchors`: geometric between two, a row ratio beyond them
-/// (ours).
+/// A boss's value at `level` from `anchors`: geometric between two, a row ratio beyond them.
 fn anchored(
     anchors: &[BossAnchor],
     level: u32,
@@ -305,7 +293,7 @@ pub fn boss_numbers(data: &PlanData, tiers: &MobTiers, level: u32) -> (f64, f64,
     (health, outgoing, stability, speed)
 }
 
-/// `birth`'s numbers with `prefab`, its prefab's delve tags and own stats (plan D2 "Births").
+/// `birth`'s numbers with `prefab`, its prefab's delve tags and own stats.
 #[must_use]
 pub fn numbers(data: &PlanData, mobs: &Data, prefab: Option<&Prefab>, birth: &Birth) -> Numbers {
     let tiers = mobs.mob_tiers();
@@ -321,7 +309,7 @@ pub fn numbers(data: &PlanData, mobs: &Data, prefab: Option<&Prefab>, birth: &Bi
     let mut sheet = data.fixed_stats.stats.clone();
     let mut scale = 1.0;
     let (mut health, mut outgoing) = match birth.role {
-        // The adventure row, its Dark mob_tiers' (OBSERVED 7,620 at 13).
+        // The adventure row, its Dark mob_tiers' (7,620 at 13).
         Role::Npc => {
             let zone = u8::try_from(level).unwrap_or(u8::MAX);
             let tier = TierStats::of(mobs, zone, MobRole::Normal, prefab);
@@ -343,7 +331,7 @@ pub fn numbers(data: &PlanData, mobs: &Data, prefab: Option<&Prefab>, birth: &Bi
             for &stat in &data.boss.untold {
                 sheet.remove(&stat);
             }
-            // Its lair mod's Vulnerable (D5b, mods.yaml).
+            // Its lair mod's Vulnerable (mods.yaml).
             let lair = (birth.lair_tag.as_deref()).and_then(|tag| {
                 data.lair_mods
                     .rows
@@ -406,7 +394,7 @@ pub fn numbers(data: &PlanData, mobs: &Data, prefab: Option<&Prefab>, birth: &Bi
     }
 }
 
-/// `birth`'s 0xD4 f1 tags, in the official order (plan D2 "Tags"; OBSERVED conn 6 fr 5710).
+/// `birth`'s 0xD4 f1 tags, in the official order.
 #[must_use]
 pub fn tags(data: &PlanData, birth: &Birth, numbers: &Numbers) -> Vec<String> {
     let names = &data.tags;
@@ -450,7 +438,7 @@ pub fn tags(data: &PlanData, birth: &Birth, numbers: &Numbers) -> Vec<String> {
 
 /// The roster row an off-roster delve prefab stands as: its brain's first ability (plan.yaml
 /// `kind.ability` for none) and its attack state by its brain (`shooterBasic`, `throwerBasic`,
-/// else melee). trvd's birth of a delve mob reads the same (D3a).
+/// else melee). trvd's birth of a delve mob reads the same.
 #[must_use]
 pub fn mob_of(prefab: &Prefab) -> crate::data::Mob {
     let defaults = &DelveData::builtin().plan.kind;
@@ -492,12 +480,9 @@ pub fn kind(content: &WorldContent, prefab: &Prefab) -> MobKind {
     MobKind::of(&mob, prefab, &content.prefabs, tables, &content.data)
 }
 
-/// The seed of `birth` spawned in `form`, of `kind` where its prefab is known: its numbers on its
-/// sheet over its prefab's own stats, those that differ told (its 0x0E f0), its tags, its level
-/// (past 15 too), its side, and its [`DelveBirth`]. A prefab on the players' side, an NPC's,
-/// keeps it (FACT: the 15 `npc/delve` creatures of team 1 are its NPCs, every one `immobile` and
-/// `noaggro`; OBSERVED: Pell's and the cannot-advance NPC's births carry no 0x0C); any other is on
-/// the mobs' (MobSeed::team).
+/// The seed of `birth` spawned in `form`, of `kind` where its prefab is known. Its numbers go on
+/// its sheet over its prefab's own stats, and those that differ are told (its 0x0E f0). It
+/// carries its tags, its level (past 15 too), its side, and its [`DelveBirth`].
 #[must_use]
 pub fn seed(
     content: &WorldContent,
@@ -570,8 +555,8 @@ pub fn seed(
 }
 
 /// `birth` born in `instance`, a delve's world, at `at` facing `yaw` (radians) at `now`, its
-/// spawn in `form`: its entity and what its birth tells. The one way D3a, D3b and D5b bear a
-/// delve mob; its kind is made once per prefab and kept on the run.
+/// spawn in `form`: its entity and what its birth sends. The path, the lair and the mods spawn
+/// every delve mob this way; its kind is made once per prefab and kept on the run.
 pub fn spawn(
     instance: &mut Instance,
     birth: &Birth,
@@ -589,9 +574,9 @@ pub fn spawn(
     )
 }
 
-/// [`spawn`] of a summon (D5b): owned by `summoned`'s owner, thrown at its velocity, its
-/// effects cast by the owner on it in its birth's frame; then its mods' effects (D5b,
-/// [`super::mods::born`]).
+/// [`spawn`] of a summon: owned by `summoned`'s owner, thrown at its velocity, its
+/// effects cast by the owner on it in its birth's frame; then its mods' effects
+/// ([`super::mods::born`]).
 pub(crate) fn spawn_as(
     instance: &mut Instance,
     birth: &Birth,
@@ -617,10 +602,10 @@ pub(crate) fn spawn_as(
         let _ = mind.ai.launch(now, velocity);
         view.velocity = velocity;
     }
-    // A summon's own effects (D5b) go on with its birth, cast by its owner; then its mods; then
-    // its spawn frame's effects (plan.yaml `spawn_effects`) through the effects engine, cast by
-    // itself, as a zone spawn's attached ones (D3a): the mods' ids come first (OBSERVED delves
-    // conn 10, each monolith pack mob's mutator the id before its chancetoapply).
+    // A summon's own effects go on with its birth, cast by its owner. Then its mods go on. Then
+    // its spawn frame's effects (plan.yaml `spawn_effects`) go through the effects engine, cast
+    // by itself, as a zone spawn's attached ones. The mods' ids come first. In the delve
+    // captures, each monolith pack mob's mutator has the id before its chancetoapply.
     let spawned = (view.delve.as_ref()).map_or_else(Vec::new, |birth| birth.effects.clone());
     let caster = summoned.owner.unwrap_or(view.entity);
     let (sim, blocks) = instance.sim_and_blocks();
@@ -638,9 +623,9 @@ mod tests {
     use super::*;
     use crate::combat::{Dealt, damage_taken};
 
-    /// A made-up prefab at `path` holding `tags` (FACT: the install's delve tags of the prefab
-    /// of that name, mobs.md §2) and, for a boss, the boss prefabs' 0x0E f0 (11, 12, 24, 45 and
-    /// 46 at 1; FACT).
+    /// A made-up prefab at `path` holding `tags` (the install's delve tags of the prefab
+    /// of that name) and, for a boss, the boss prefabs' 0x0E f0 (11, 12, 24, 45 and
+    /// 46 at 1).
     fn prefab(path: &str, tags: &[&str]) -> Prefab {
         let boss = path.starts_with("npc/delve/boss/");
         let stats = boss.then(|| {
@@ -674,11 +659,11 @@ mod tests {
         }
     }
 
-    /// The observed births (mobs.md §2, §4, §7; capture 20261208T181912Z) come out of the level fit,
-    /// the curve, the prefab tags and the mod factors; a level past 15 grows ×1.5 a level; the tags
-    /// go in the official order; and with `dark.apply` off no Dark reaches the sheet or the hit.
+    /// The observed births come out of the level fit, the curve, the prefab tags and the mod
+    /// factors. A level past 15 grows * 1.5 a level. The tags go in the official order. With
+    /// `dark.apply` off, no Dark reaches the sheet or the hit.
     #[test]
-    fn delve_births_match_the_capture_and_keep_their_dark_aside() {
+    fn delve_births_match_capture() {
         let data = &DelveData::builtin().plan;
         let mobs = Data::builtin();
         let melee = prefab("npc/delve/path/biped_candy_lollipop_red", &["delveMelee"]);
@@ -701,7 +686,7 @@ mod tests {
         };
         let stat = |numbers: &Numbers, stat: usize| numbers.sheet.get(&stat).copied();
 
-        // The level: floor(2·√depth − 8.56), b pinned to (8.54066, 8.59166] by the observed depths.
+        // The level: floor(2 * sqrt depth - 8.56), b pinned to (8.54066, 8.59166] by the observed depths.
         let seen = [
             (23, 1),
             (24, 1),
@@ -728,7 +713,7 @@ mod tests {
         assert_eq!(zone_key(data, 12), "$ZoneLevel_Uber_9");
         assert_eq!(zone_key(data, 13), "$DelveZAD_13");
 
-        // Path rows at 23, 63, 114 and 126 (OBSERVED MaxHealth 3,794 / 93,000 / 13e6 / 19.5e6).
+        // Path rows at 23, 63, 114 and 126 (captured MaxHealth 3,794 / 93,000 / 13e6 / 19.5e6).
         for (depth, health, outgoing, stability) in [
             (23, 3_794.0, 1.5, 26.0),
             (63, 93_000.0, 130.0, 123.0),
@@ -746,7 +731,7 @@ mod tests {
                 assert_eq!(stat(&plain, index), Some(1.0));
             }
         }
-        // Prefab tags: weak ×0.5, shooter 36 and outgoing ×0.5, the two stacked, tank 0.65.
+        // Prefab tags: weak * 0.5, shooter 36 and outgoing * 0.5, the two stacked, tank 0.65.
         assert_eq!(born(&weak, Role::Path, 23, &[]).health, 1_897.0);
         assert_eq!(born(&weak, Role::Path, 65, &[]).health, 46_500.0);
         let cannoneer = born(&shooter, Role::Path, 63, &[]);
@@ -783,12 +768,12 @@ mod tests {
             Some(1_553_400_064f32.to_bits())
         );
         assert_eq!((stat(&mini, OUTGOING), mini.scale), (Some(8_500.0), 1.2));
-        // Past level 15 ×1.5 a level: level 17 at depth 164.
+        // Past level 15 * 1.5 a level: level 17 at depth 164.
         let deep = born(&melee, Role::Path, 164, &[]);
         assert_eq!(deep.health, 43_875_000.0 * 2.25);
         assert_eq!(stat(&deep, OUTGOING), Some(45_562.5));
 
-        // Bosses: their anchors (OBSERVED), the fae queen's ranged 11/12, the agile one's 810.
+        // Bosses: their anchors, the fae queen's ranged 11/12, the agile one's 810.
         for (depth, health, outgoing, stability, speed) in [
             (23, 990_990.0f32, 21.01, 10_199.99, 64.0),
             (63, 1e8, 660.0, 21_409.88, 68.0),
@@ -832,7 +817,7 @@ mod tests {
             assert_eq!(dark(data, level, &mods), (value, tag.to_owned()));
         }
 
-        // Tags in order: a path mob, a vault's, a mini boss, the run 1 boss (conn 6 fr 5710), a clone.
+        // Tags in order: a path mob, a vault's, a mini boss, the first run's boss, a clone.
         let tags_of = |birth: &Birth, prefab: &Prefab| {
             tags(data, birth, &numbers(data, mobs, Some(prefab), birth))
         };

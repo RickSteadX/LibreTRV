@@ -1,4 +1,4 @@
-//! Thin CLI over libretrv-client for manual and scripted runs against our own server.
+//! Thin CLI over libretrv-client for manual and scripted runs against trvd.
 //!
 //! ```text
 //! trv-hc login --as <addr:port> --account-id <n> [--install DIR] [--protocol DIR]
@@ -16,12 +16,11 @@
 //! client's 5 Hz by default. `class` sends `SetClass` with a class number or file stem (the exe's
 //! class enum in `libretrv_client::choices`) and prints the replies and the other players' events.
 //!
-//! The `--as` address passes the destination guard of `libretrv_client::guard` before the catalog is
-//! read, a key loaded or a socket opened, as does the world address the server sends: trv-hc
-//! never talks to the official servers. The identity is a test account id
-//! with a placeholder email and a locally minted ticket, never a real one; the framing keys come
-//! from the install or a secrets directory, checked against the build profile, and are never
-//! printed.
+//! The `--as` address passes the destination guard of `libretrv_client::guard` before the catalog
+//! is read, a key loaded or a socket opened. The world address the server sends does too: trv-hc
+//! never talks to the official servers. The identity is a test account id with a placeholder email
+//! and a locally minted ticket, never a real one. The framing keys come from the install or a
+//! secrets directory, checked against the build profile, and are never printed.
 //!
 //! Output: the stage trace, then events while in game; `--json` prints one JSON object per line
 //! with a `kind` of `start`, `stage`, `in_game`, `event`, `moved`, `class`, `error` or `closed`.
@@ -71,7 +70,7 @@ enum Command {
 
 #[derive(Args)]
 struct Common {
-    /// Auth server of our trvd, as an address the destination guard allows.
+    /// Auth server of trvd, as an address the destination guard allows.
     #[arg(
         long = "as",
         value_name = "ADDR:PORT",

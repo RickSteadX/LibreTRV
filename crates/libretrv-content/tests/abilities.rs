@@ -1,7 +1,5 @@
 //! The class abilities' uses and the prefabs they reach, read from the user's own install and
-//! skipped when it is absent (CI has none), as `tests/install.rs` does. The ice mage's figures are
-//! those of docs/research/abilities-icemage.md ("the note"), sections 2 and 4; the tests run only
-//! on the builds of [`BUILDS`].
+//! skipped when it is absent (CI has none), as `tests/install.rs` does.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -13,7 +11,7 @@ use libretrv_content::tables::{
 };
 use libretrv_content::{Install, tables};
 
-/// The builds these tests run on: the note's 103-457, whose figures they hold, and 103-455 and
+/// The builds these tests run on: 103-457, whose figures they hold, and 103-455 and
 /// 103-459, which they were checked on.
 const BUILDS: [&str; 3] = [
     "STABLE-103-455-A-339046",
@@ -79,7 +77,7 @@ fn icemage<'a>(effects: &'a Prefabs, name: &str) -> &'a Prefab {
         .unwrap_or_else(|| panic!("{name} is not reached"))
 }
 
-/// The bar abilities and the passive of the ice mage (the note's section 2).
+/// The bar abilities and the passive of the ice mage.
 const ICE_MAGE_BAR: [&str; 6] = [
     "basic_attack",
     "iceshards",
@@ -90,7 +88,7 @@ const ICE_MAGE_BAR: [&str; 6] = [
 ];
 
 #[test]
-fn the_ice_mage_abilities_hold_the_notes_numbers() {
+fn ice_mage_abilities_match_notes() {
     let (_, uses, _) = require_tables!();
     let ability = |name: &str| {
         uses.get(&format!("abilities/icemage/{name}"))
@@ -110,7 +108,7 @@ fn the_ice_mage_abilities_hold_the_notes_numbers() {
         assert_eq!(shooter.bone, "VFX_shoot");
     }
     // Ice Crash: 0x16E f4 15, f10 0.6, f1 5, f15 4.5, on release; it aims at the target (f17)
-    // and spreads nothing (f3 0): the note's open question 21.
+    // and spreads nothing (f3 0).
     let icicledrop = ability("icicledrop");
     let UseKind::Summon(summon) = &icicledrop.kind else {
         panic!("icicledrop is no summon")
@@ -162,7 +160,7 @@ fn the_ice_mage_abilities_hold_the_notes_numbers() {
     };
     assert_eq!((ward.cost, ward.cooldown), (55, 30.0));
     // Both self-casts take the caster's 0x0C (f20), finish at their animation's event 3 (f11
-    // false) and apply at once (f9 false): the note's open question 21.
+    // false) and apply at once (f9 false).
     for (name, fields) in [("freezeblast", cast), ("iceward", ward)] {
         assert!(fields.field_20, "{name}");
         assert!(!fields.field_11 && !fields.deferred, "{name}");
@@ -188,7 +186,7 @@ fn the_ice_mage_abilities_hold_the_notes_numbers() {
 }
 
 #[test]
-fn the_ice_mage_chains_reach_the_notes_prefabs_in_order() {
+fn ice_mage_chains_match_notes() {
     let (_, uses, effects) = require_tables!();
     let reached = |name: &str| -> Vec<String> {
         let ability = uses.get(&format!("abilities/icemage/{name}")).unwrap();
@@ -246,10 +244,10 @@ fn the_ice_mage_chains_reach_the_notes_prefabs_in_order() {
 }
 
 #[test]
-fn the_ice_mage_bullets_and_snares_hold_the_notes_numbers() {
+fn ice_mage_bullets_and_snares() {
     let (_, _, effects) = require_tables!();
-    // The bullets: 350 + 2.25 × spell, power 200 and 20 a block, a sphere of 0.5; the basic one
-    // pushes (0.5 × 1, at least 0.1) and snares, the shard puts the spawner on.
+    // The bullets: 350 + 2.25 * spell, power 200 and 20 a block, a sphere of 0.5; the basic one
+    // pushes (0.5 * 1, at least 0.1) and snares, the shard puts the spawner on.
     let bullet = icemage(effects, "basic_attack_effect_bullet");
     let projectile = bullet.projectile.as_deref().unwrap();
     let hit = projectile.hit.hit;
@@ -282,7 +280,7 @@ fn the_ice_mage_bullets_and_snares_hold_the_notes_numbers() {
             "$SFX_ICEMAGE_GEM_ABLTY_ICICLE_HIT_SNARE"
         )
     );
-    // The snares: 3.5 s, MovementSpeed × 0.36 labelled `icemagebasic`, the holder as source.
+    // The snares: 3.5 s, MovementSpeed * 0.36 labelled `icemagebasic`, the holder as source.
     for name in ["basic_attack_effect_snare", "icicledrop_effect_snare"] {
         let snare = icemage(effects, name);
         let effect = snare.effect.as_ref().unwrap();
@@ -304,7 +302,7 @@ fn the_ice_mage_bullets_and_snares_hold_the_notes_numbers() {
 }
 
 #[test]
-fn the_iceshards_chain_stuns_once_counts_and_explodes() {
+fn iceshards_stun_count_explode() {
     let (_, _, effects) = require_tables!();
     // The spawner applies four effects, in order.
     let spawner = icemage(effects, "iceshards_npc_effect_spawner");
@@ -320,7 +318,7 @@ fn the_iceshards_chain_stuns_once_counts_and_explodes() {
             "abilities/icemage/basic_attack_effect_snare"
         ]
     );
-    // The stuns: 1 s and 3.5 s, × 0.7 on a player, unique, immune with `nostun`, freezing the
+    // The stuns: 1 s and 3.5 s, * 0.7 on a player, unique, immune with `nostun`, freezing the
     // holder's animation.
     for (name, seconds) in [
         ("iceshards_npc_effect_stun", 1.0),
@@ -387,7 +385,7 @@ fn the_iceshards_chain_stuns_once_counts_and_explodes() {
 }
 
 #[test]
-fn the_ice_mage_explosions_and_their_spawners_hold_the_notes_numbers() {
+fn ice_mage_explosions_and_spawners() {
     let (_, _, effects) = require_tables!();
     // The spawners hand on stats 45, 46, 1, 7 and 22.
     for (name, boom) in [
@@ -439,7 +437,7 @@ fn the_ice_mage_explosions_and_their_spawners_hold_the_notes_numbers() {
 }
 
 #[test]
-fn ice_crash_drops_an_icicle_whose_impact_spawns_the_explosion() {
+fn ice_crash_icicle_spawns_explosion() {
     let (_, uses, effects) = require_tables!();
     let summoned = uses
         .get("abilities/icemage/icicledrop")
@@ -447,7 +445,7 @@ fn ice_crash_drops_an_icicle_whose_impact_spawns_the_explosion() {
         .unwrap();
     assert_eq!((summoned.spawn_type, summoned.rank), (1, -1));
     assert_eq!(summoned.stats, [45, 46, 1, 7, 22]);
-    // The icicle: no hit, gravity −24, no hit shape, the ice chunk, no 0x0E; its impact the
+    // The icicle: no hit, gravity -24, no hit shape, the ice chunk, no 0x0E; its impact the
     // spawner, handing on the same five.
     let icicle = icemage(effects, "icicledrop_effect_icicle");
     assert!(icicle.stats.is_none());
@@ -489,7 +487,7 @@ fn ice_crash_drops_an_icicle_whose_impact_spawns_the_explosion() {
 }
 
 #[test]
-fn the_conveyances_block_converters_read_their_filters_shapes_and_periods() {
+fn conveyance_converters_read() {
     let (_, _, prefabs) = require_tables!();
     let converter = |name: &str| {
         let path = format!("abilities/equipment/{name}");
@@ -530,10 +528,10 @@ fn the_conveyances_block_converters_read_their_filters_shapes_and_periods() {
 }
 
 #[test]
-fn the_big_chill_ticks_and_frozen_ward_shields_with_the_notes_numbers() {
+fn big_chill_and_frozen_ward() {
     let (_, _, effects) = require_tables!();
-    // The damage: 3.5 s; 4.0 × spell at the start with the stun, 0.69 × the class's type every
-    // 0.5 s, critical × 0.5; a hit of nothing at the end.
+    // The damage: 3.5 s; 4.0 * spell at the start with the stun, 0.69 * the class's type every
+    // 0.5 s, critical * 0.5; a hit of nothing at the end.
     let damage = icemage(effects, "freezeblast_effect_damage")
         .effect
         .as_ref()
@@ -558,7 +556,7 @@ fn the_big_chill_ticks_and_frozen_ward_shields_with_the_notes_numbers() {
     assert_eq!(end.factor, 0.0);
     assert_eq!(over_time.interval, 0.5);
     // The ward: 6 s; its four mods; every hit clamped to 0, without limit, kept when used, and no
-    // distance gate (s2.f14 and f15 0: the note's open question 21).
+    // distance gate (s2.f14 and f15 0:).
     let shield = icemage(effects, "iceward_effect_shield");
     let effect = shield.effect.as_ref().unwrap();
     assert_eq!(effect.base.duration, 6.0);
@@ -604,14 +602,14 @@ fn the_big_chill_ticks_and_frozen_ward_shields_with_the_notes_numbers() {
 }
 
 #[test]
-fn the_ice_mage_class_prefers_spell_damage() {
+fn ice_mage_prefers_spell_damage() {
     let (install, _, _) = require_tables!();
     let gear = tables::load_class_gear(install).expect("class gear");
     assert_eq!(gear["icemage"].preferred_damage_type, Some(1));
 }
 
 #[test]
-fn the_knights_redirect_spawner_finds_its_friends_within_eight_blocks() {
+fn knight_redirect_finds_friends() {
     let (_, _, effects) = require_tables!();
     let spawner = effects
         .get("abilities/knight/shield_heal_redirect_spawner")
@@ -652,10 +650,10 @@ fn three_ice_mage_prefabs_are_dead() {
 }
 
 /// The engine-ready abilities: the listed ones and the ready use items and gems no class lists add
-/// up to the ready count, the ice mage's bar runs, and the Gunslinger's, the Lunar Lancer's and the
+/// up to the ready count. The ice mage's bar runs. The Gunslinger's, the Lunar Lancer's and the
 /// Dracolyte's uses read the fields trvd plays.
 #[test]
-fn the_ready_count_adds_up_and_the_class_uses_read_their_fields() {
+fn ready_count_adds_up() {
     let (install, uses, effects) = require_tables!();
     // The ready use items and gems no class lists.
     let listed: BTreeSet<&str> = uses
@@ -743,9 +741,7 @@ fn the_ready_count_adds_up_and_the_class_uses_read_their_fields() {
         .collect();
     assert_eq!(speeds, [95.0, 97.0, 100.0, 105.0, 110.0, 120.0, 125.0]);
     // The 18 `Basic` places with a start velocity all run, and the one ready item reaching one is
-    // the Pirate Lord's passive. The others are the lucky pets', two crafting items', and mobs'
-    // (the mantas' own and the Amperium Punchbot's key), which are no item's; Flakbeard's and the
-    // briefcase thrower's stay out on their auras' class.
+    // the Pirate Lord's passive.
     let started = |prefab: &&Prefab| match prefab.effect.as_ref().map(|e| &e.detail) {
         Some(EffectDetail::Spawn(spawn)) => {
             spawn.place.eq_ignore_ascii_case(tables::BASIC) && spawn.launch.is_some()
@@ -770,8 +766,7 @@ fn the_ready_count_adds_up_and_the_class_uses_read_their_fields() {
     assert_eq!(sp2_items, [subclass("pirate_lord/pirate_lord")]);
     // The ready items whose chain holds a trigger of f17, or of f22 beside a hit event, are the
     // Tomb Raiser's passive and the 24 all-class Explosive Epilogue and Pyrodisc large gems, worn
-    // when socketed (`Registry::class_gems`). The puppy pets' bone procs stay out on their ally
-    // effect.
+    // when socketed (`Registry::class_gems`).
     let reads_sp3 = |prefab: &&Prefab| match prefab.effect.as_ref().map(|e| &e.detail) {
         Some(EffectDetail::Trigger(t)) => {
             let hits = t.on_taken
@@ -819,8 +814,9 @@ fn the_ready_count_adds_up_and_the_class_uses_read_their_fields() {
     };
     assert_eq!(effects.iter().filter(near_blocked).count(), 0);
     // The ready items whose chain reaches a `minionShooter` are the Tomb Raiser's passive (pet3)
-    // and the Fae Trickster's prestige Mobilize, a swap-in that only a prestige root swaps onto the
-    // bar, which no held item reaches; the Pirate Lord's prestige cannoneer is no item's.
+    // and the Fae Trickster's prestige Mobilize. Mobilize is a swap-in that only a prestige root
+    // swaps onto the bar, which no held item reaches. The Pirate Lord's prestige cannoneer is no
+    // item's.
     let shoots = |prefab: &&Prefab| {
         (prefab.behaviour.as_ref()).is_some_and(|b| b.is(tables::Behaviour::MINION_SHOOTER))
     };
@@ -1011,11 +1007,11 @@ fn the_ready_count_adds_up_and_the_class_uses_read_their_fields() {
         .filter(|path| uses.engine_ready(path))
         .collect();
     // Spit Fire and the prestige ring's copy, which only that ring's swap puts on a bar, the
-    // install's breaths; the Tomb Raiser's beams and their prestige copy too, whose leeches
-    // `setnone` gates by zone; the Revenant's stab, Bash and gem Bash, whose leeches of every hit
-    // are gated so, and its passive, whose spawner `setnone` gates by its cooldown's tag; the
-    // unlisted Shadow Hunter's passive, its drop personal; and the unlisted First Mate and its
-    // gem's, whose upgrades tag the owner unless `setnone` finds the turret's own
+    // install's breaths. The Tomb Raiser's beams and their prestige copy too, whose leeches
+    // `setnone` gates by zone. The Revenant's stab, Bash and gem Bash, whose leeches of every hit
+    // are gated so. Its passive too, whose spawner `setnone` gates by its cooldown's tag. The
+    // unlisted Shadow Hunter's passive, its drop personal. The unlisted First Mate and its gem's
+    // too, whose upgrades tag the owner unless `setnone` finds the turret's own
     // `cannon_track_upgrades`.
     let nova = "abilities/mods_02/dracolyte/primaryability_nova_ability";
     let setnone_gated = [
@@ -1039,8 +1035,8 @@ fn the_ready_count_adds_up_and_the_class_uses_read_their_fields() {
         .map(|held| held.path.as_str())
         .collect();
     assert_eq!(breaths, ready[..2]);
-    // Avatar of Flame: its polymorph reads, so it is ready; of the install's polymorphs the engine
-    // runs, its own, the dino tamer's mount's and the Lunar Lancer's two.
+    // Avatar of Flame: its polymorph reads, so it is ready. Of the install's polymorphs, the
+    // engine runs this one, the dino tamer's mount and the Lunar Lancer's two.
     let avatar = "abilities/dracolyte/dragonman";
     assert!(uses.engine_ready(avatar), "{:?}", uses.readiness(avatar));
     let runs = |prefab: &&Prefab| prefab.polymorph().is_some_and(|form| !form.unread);
@@ -1087,7 +1083,7 @@ fn the_ready_count_adds_up_and_the_class_uses_read_their_fields() {
     );
 }
 
-/// The 0x5C of `prefab`, if it is one, and its life, f4 × f25 seconds, `None` for one that never
+/// The 0x5C of `prefab`, if it is one, and its life, f4 * f25 seconds, `None` for one that never
 /// ends.
 fn list_of(prefab: &Prefab) -> Option<(&tables::ApplyEffects, Option<f32>)> {
     let effect = prefab.effect.as_ref()?;
@@ -1148,7 +1144,7 @@ fn the_chain_conditions_read() {
 /// The Tomb Raiser's ghost form ends by its s1.f7 and Bonetourage's splitter waits its s1.f10; no
 /// ready brain use reaches a held list, whose refresh would apply it again.
 #[test]
-fn delays_and_f7_ends_read_and_no_ready_brain_use_holds_a_list() {
+fn delays_and_f7_ends_read() {
     let (_, _, effects) = require_tables!();
     let raiser = |name: &str| {
         let found = effects.get(&format!("abilities/tombraiser/{name}"));
@@ -1173,7 +1169,7 @@ fn delays_and_f7_ends_read_and_no_ready_brain_use_holds_a_list() {
 /// The Tomb Raiser's ghost form's drain takes 5 energy each 0.1 s and ends at under 1, and
 /// readiness lets it and keeps no drain off.
 #[test]
-fn energy_drains_read_and_readiness_keeps_no_drain_off() {
+fn energy_drains_read() {
     let (_, uses, effects) = require_tables!();
     let drain_of = |path: &str| match &effects.get(path)?.effect.as_ref()?.detail {
         EffectDetail::Drain(drain) => Some(*drain),
@@ -1200,7 +1196,7 @@ fn energy_drains_read_and_readiness_keeps_no_drain_off() {
 /// its find-owner finders take the players anywhere, and a 0x108 reads s2.f4. No ready brain use's
 /// 0x108 finds a friend.
 #[test]
-fn finder_trees_and_the_holders_s2_f4_read() {
+fn finder_trees_and_holders_read() {
     let (_, _, effects) = require_tables!();
     let raiser = |name: &str| {
         let prefab = effects
@@ -1281,7 +1277,7 @@ fn finder_trees_and_the_holders_s2_f4_read() {
 /// The Solarion: the sort `EntityType` is read with its list, and the Solarion gem's finder's alone
 /// holds it.
 #[test]
-fn the_entity_type_sort_reads_its_list() {
+fn entity_type_sort_reads_list() {
     let (_, _, effects) = require_tables!();
     let sorted = |finder: &tables::Finder| finder.sort == "EntityType";
     let holders: Vec<&Prefab> = (effects.iter())
@@ -1332,12 +1328,12 @@ fn the_taunts_with_a_finder_read() {
 }
 
 /// A minion whose 0x02 f6 is set is fought by the mobs unless it or its at-spawn effects hold
-/// `noaggro` or `nottargetable`, as trvd's `Sim::fought` reads it: the neon ninja's decoy, the
-/// Dracolyte's gem minion and the Tomb Raiser's skeleton are; the Chloromancer's plant, the
-/// Boomeranger's phoenix, the golem and the banshee are not (as lures the golem and the banshee are
-/// fought anyway).
+/// `noaggro` or `nottargetable`, as trvd's `Sim::fought` reads it. The neon ninja's decoy, the
+/// Dracolyte's gem minion and the Tomb Raiser's skeleton are fought. The Chloromancer's plant, the
+/// Boomeranger's phoenix, the golem and the banshee are not. As lures, the golem and the banshee
+/// are fought anyway.
 #[test]
-fn the_minions_of_0x02_f6_are_fought_unless_their_tags_say_not() {
+fn f6_minions_fought_unless_tagged() {
     let (_, _, effects) = require_tables!();
     // Its tags and its at-spawn effects', as trvd's `Sim::fought` reads them on it.
     let fought = |prefab: &Prefab| {
@@ -1375,7 +1371,7 @@ fn the_minions_of_0x02_f6_are_fought_unless_their_tags_say_not() {
 /// Read from the install: the minions only a player's 0x11A of f9 false spawns are born `noloot`,
 /// and the phoenix is one.
 #[test]
-fn the_minions_of_f9_false_drop_nothing() {
+fn f9_false_minions_drop_nothing() {
     let (_, uses, effects) = require_tables!();
     fn detail(prefab: &Prefab) -> Option<&EffectDetail> {
         prefab.effect.as_ref().map(|e| &e.detail)
@@ -1446,10 +1442,10 @@ fn the_multishot_reads_its_rows() {
 }
 
 /// Read from the install: the toggles (0x10E f17) are the dinotamer's two, whose off press waits 2
-/// s (f18), the Solarion's two and the spirit tank's, so no class listed before the Solarion holds
-/// one; the Solarion's two run, the spirit tank's, and the Dino Tamer's.
+/// s (f18), the Solarion's two and the spirit tank's. So no class listed before the Solarion holds
+/// one. The Solarion's two run, as do the spirit tank's and the Dino Tamer's.
 #[test]
-fn the_toggles_are_the_five_self_casts_and_all_five_run() {
+fn toggles_are_five_self_casts() {
     let (_, uses, _) = require_tables!();
     let toggles: Vec<(&str, f64)> = (uses.iter())
         .filter_map(|held| match &held.kind {
@@ -1480,11 +1476,11 @@ fn the_toggles_are_the_five_self_casts_and_all_five_run() {
     assert_eq!(ready, want);
 }
 
-/// The Solarion, read from the install: a damage over time a player's chain casts takes its
-/// s1.f8 mods and s1.f11 growth, and the Solarion's three, its minions' among them, each give their
-/// holder ×0.975 PhysicalDamage and grow 2 % a refresh.
+/// The Solarion, read from the install: a damage over time a player's chain casts takes its s1.f8
+/// mods and s1.f11 growth. The Solarion's three, its minions' among them, each give their holder *
+/// 0.975 PhysicalDamage and grow 2 % a refresh.
 #[test]
-fn a_players_damage_over_time_takes_its_mods_and_the_solarions_three_lower_damage() {
+fn player_dot_takes_mods() {
     let (_, uses, effects) = require_tables!();
     type Ruled = (Vec<(i64, i64, f32)>, f32);
     let mut solarion: BTreeMap<&str, Ruled> = BTreeMap::new();
@@ -1541,7 +1537,7 @@ fn the_trap_blocks_prefabs_run_whole() {
 /// The fuses run by their data: a bag's big bomb on the engine, and the Boomeranger's bomb, whose
 /// chain runs while its own f24 keeps it off.
 #[test]
-fn the_big_bomb_and_the_boomerangers_bomb_are_fuses_by_their_data() {
+fn bombs_are_fuses_by_data() {
     let (install, uses, prefabs) = require_tables!();
     let explosion_of = |path: &str| {
         let fuse = prefabs.get(path).expect("held");
@@ -1640,7 +1636,7 @@ fn the_big_bomb_and_the_boomerangers_bomb_are_fuses_by_their_data() {
 
 /// The Boomeranger's two bullets are 0x22A by their data.
 #[test]
-fn the_boomerangs_are_returners_with_a_second_hit_and_a_turn_at_their_distance() {
+fn boomerangs_return_and_hit_twice() {
     let (install, uses, _) = require_tables!();
     for name in ["boomerang_bow", "boomerang_melee"] {
         assert!(uses.engine_ready(&format!("abilities/adventurer/revamp/{name}")));
@@ -1720,7 +1716,7 @@ fn the_boomerangs_are_returners_with_a_second_hit_and_a_turn_at_their_distance()
 /// `boomeranger_ability`, a bar item's alone, is the only tag of a bar item a gate asks for: the
 /// bar's tags in a requirement's `Tags` reach this one cut and no other.
 #[test]
-fn the_bow_triples_cuts_read_their_fields_and_their_gates_tag_alone_sits_on_a_bar() {
+fn bow_triple_cuts_read() {
     let (install, uses, _) = require_tables!();
     let read = |path: &str| {
         let data = install
@@ -1766,7 +1762,7 @@ fn the_bow_triples_cuts_read_their_fields_and_their_gates_tag_alone_sits_on_a_ba
 /// The Boomeranger, read from the install: the third swing's key throws one cyclone from a
 /// ring, its pulses and cap as the prefabs write them.
 #[test]
-fn the_cyclone_reads_and_the_passive_no_longer_waits_on_it() {
+fn cyclone_reads_passive_unblocked() {
     let (_, uses, prefabs) = require_tables!();
     let revamp = |name: &str| format!("abilities/adventurer/revamp/{name}");
     let summon = prefabs.get(&revamp("basic_melee_cyclone_summon")).unwrap();
@@ -1798,10 +1794,10 @@ fn the_cyclone_reads_and_the_passive_no_longer_waits_on_it() {
 }
 
 /// The Boomeranger, read from the install: Final Fairy's trigger, its payload's hide and the
-/// familiar on the bar; the passive and the familiar run whole; a minion's 0x216 runs, so
+/// familiar on the bar. The passive and the familiar run whole. A minion's 0x216 runs, so
 /// First Mate's turret does not keep it from the engine.
 #[test]
-fn final_fairy_and_the_familiar_read_and_run_whole() {
+fn final_fairy_and_familiar_run() {
     let (_, uses, prefabs) = require_tables!();
     let revamp = |name: &str| format!("abilities/adventurer/revamp/{name}");
     let detail = |name: &str| {
@@ -1834,10 +1830,10 @@ fn final_fairy_and_the_familiar_read_and_run_whole() {
 }
 
 /// The Boomeranger, read from the install: a bow hold's shots play the state's cycle, which
-/// closes on the key its cuts wear; the third swing alone holds the key the cyclone wears, at
-/// 0.5 s; and both weapons' slows read.
+/// closes on the key its cuts wear. The third swing alone holds the key the cyclone wears, at
+/// 0.5 s. Both weapons' slows read.
 #[test]
-fn the_boomerangers_keys_are_its_animations_and_its_weapons_slow() {
+fn boomeranger_keys_are_animations() {
     let (install, uses, _) = require_tables!();
     let keys = tables::ShotKeys::load(install, uses);
     let path = "abilities/adventurer/revamp/basic_attack_bow";
@@ -1907,13 +1903,13 @@ fn the_boomerangers_keys_are_its_animations_and_its_weapons_slow() {
 
 /// The catalog's throwers and launchers, wherever they sit, are use items.
 #[test]
-fn the_catalogs_throwers_and_launchers_are_use_items() {
+fn throwers_and_launchers_are_uses() {
     let (install, uses, _) = require_tables!();
     let holders = |kind: u64| {
         uses.iter()
             .filter(move |held| held.components.contains(&kind))
     };
-    // OBSERVED, the install: 293 prefabs hold 0x72 and 127 hold 0x222, all of them items.
+    // The install: 293 prefabs hold 0x72 and 127 hold 0x222, all of them items.
     assert_eq!(holders(tables::THROWER_USE).count(), 293);
     assert_eq!(holders(tables::LAUNCHER_USE).count(), 127);
     assert!(holders(tables::THROWER_USE).all(|held| matches!(held.kind, UseKind::Thrower(_))));
@@ -1937,7 +1933,8 @@ fn the_catalogs_throwers_and_launchers_are_use_items() {
             charge: None,
         })
     );
-    // Its own 0x1DE is its client's to check; the trickster's glitterbomb's 25 energy runs.
+    // The bomb's own 0x1DE is left to the client to check. The engine also handles the 25 energy
+    // cost of the trickster's glitterbomb.
     assert!(uses.engine_ready("item/bomb"));
     let glitter = uses
         .readiness("abilities/trickster/glitterbomb")
@@ -1980,7 +1977,7 @@ fn the_catalogs_throwers_and_launchers_are_use_items() {
 }
 
 #[test]
-fn an_ability_whose_chain_swaps_abilities_in_combat_runs_and_the_class_gems_are_worn() {
+fn combat_swap_chain_runs() {
     let (_, uses, effects) = require_tables!();
     for (ability, swap) in [
         (
@@ -2022,7 +2019,7 @@ fn an_ability_whose_chain_swaps_abilities_in_combat_runs_and_the_class_gems_are_
 }
 
 #[test]
-fn the_chloromancers_plants_heal_on_timers_by_power_rank_bands_and_hold_their_full_spawners() {
+fn chloromancer_plants_heal_by_band() {
     let (install, _, _) = require_tables!();
     let read = |path: &str| {
         let data = install.read(&format!("prefabs/{path}.binfab")).unwrap();
@@ -2079,7 +2076,7 @@ fn the_chloromancers_plants_heal_on_timers_by_power_rank_bands_and_hold_their_fu
         (1.0, vec![tags])
     );
     // The gatling's full spawner is held, silent and tagged, and has the plant go 5.5 s later;
-    // Empowered Growth's is held, told and takes its swap with it at its end.
+    // Empowered Growth's is held, sent to the client, and takes its swap with it when it ends.
     let full = "abilities/chloromancer/chloromancer_gatling_effect_fullhealth_spawner";
     let spawner = apply(full);
     let flags =
@@ -2098,7 +2095,7 @@ fn the_chloromancers_plants_heal_on_timers_by_power_rank_bands_and_hold_their_fu
 }
 
 #[test]
-fn the_chloromancers_triggers_fire_on_full_hits_and_begins_and_its_auras_pick_by_finder() {
+fn chloromancer_triggers_and_auras() {
     let (install, _, _) = require_tables!();
     let read = |path: &str| {
         let path = format!("abilities/chloromancer/{path}");
@@ -2130,7 +2127,7 @@ fn the_chloromancers_triggers_fire_on_full_hits_and_begins_and_its_auras_pick_by
         (dealt, bloom.chance, bloom.cooldown),
         ((true, "basicattack", false), 0.15, 2.5)
     );
-    // Its seed goes from 2 above the holder at (0, 2.75, 1.75), turned by 0 to 360° and times 1
+    // Its seed goes from 2 above the holder at (0, 2.75, 1.75), turned by 0 to 360 degrees and times 1
     // to 1.5.
     let EffectDetail::Spawn(seed) = read("minibloom_spawn_seed").effect.unwrap().detail else {
         panic!("not a spawner")
@@ -2176,8 +2173,7 @@ fn the_chloromancers_triggers_fire_on_full_hits_and_begins_and_its_auras_pick_by
 }
 
 #[test]
-fn the_chloromancers_plants_are_creatures_that_start_at_1_of_100_and_grow_and_cap_by_their_prefabs()
-{
+fn chloromancer_plants_grow_and_cap() {
     let (install, _, prefabs) = require_tables!();
     let read = |path: &str| {
         let path = format!("abilities/chloromancer/{path}");
@@ -2284,7 +2280,7 @@ fn the_chloromancers_plants_are_creatures_that_start_at_1_of_100_and_grow_and_ca
 /// The bard's three swings, read as trvd reads a listed class's swapped swings, each play the
 /// three animations, whose hit falls with the `melee_0N` key of Bardsong's basic window.
 #[test]
-fn the_bards_swings_carry_their_hits_and_their_melee_keys() {
+fn bard_swings_carry_melee_keys() {
     let (install, _, _) = require_tables!();
     let paths: Vec<String> = (1..=3)
         .map(|n| format!("abilities/bard/basic_attack_0{n}"))
@@ -2304,10 +2300,10 @@ fn the_bards_swings_carry_their_hits_and_their_melee_keys() {
 }
 
 /// Read from the install: the Lunar Lancer's transform is the one skin body whose head parts draw
-/// at another scale than their own (FACT `FUN_14073e820`: a part at a head point takes its body's
+/// at another scale than their own (`FUN_14073e820`: a part at a head point takes its body's
 /// head scale).
 #[test]
-fn the_lunar_lancers_transform_alone_draws_its_head_at_another_scale() {
+fn lunar_lancer_transform_scales_head() {
     let (install, ..) = require_tables!();
     let head = |part: &&tables::SkinPart| {
         let point = &part.attach_point;
@@ -2333,11 +2329,11 @@ fn the_lunar_lancers_transform_alone_draws_its_head_at_another_scale() {
     assert_eq!(redrawn.keys().collect::<Vec<_>>(), [transform]);
 }
 
-/// Read from the install: every skin that dresses the Pirate Captain's decoy skeleton, the level
-/// skins and the costumes, hangs a part at each attach point of both decoys' 0x1B2, so trvd finds
+/// Read from the install. Every skin that dresses the Pirate Captain's decoy skeleton, the level
+/// skins and the costumes, hangs a part at each attach point of both decoys' 0x1B2. So trvd finds
 /// each lost part's piece in the dressing of its birth.
 #[test]
-fn every_skin_dressing_the_pirate_decoys_hangs_a_piece_on_each_of_their_parts() {
+fn pirate_decoy_skins_dress_parts() {
     let (install, _, prefabs) = require_tables!();
     const SKELETON: &str = "pirate_decoy.skeleton.gr2";
     let decoys = [

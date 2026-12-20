@@ -1,72 +1,5 @@
-//! The quests of an adventure world's dungeon bosses: a lair's boss, a large dungeon's boss and each
-//! of its lesser bosses has one, an entity no prefab holds (OBSERVED, the aw and na captures of
-//! 2026-11-26, 363 spawns: 263 of lairs' quests, 45 of large dungeons' boss quests, 55 of their
-//! lesser bosses'; FACT the components). The client lists a quest on its HUD while its player
-//! stands in its region (FACT: the quest controller's tick, `FUN_1403c7490`, shows it through
-//! `FUN_1403c70b0` and the HUD's `updateQuest`, `FUN_1403679c0`), with its objective's text:
-//! `$Quest_KillDescription` filled with its boss's name key (FACT `FUN_1408274e0`),
-//! `$ObjectiveComplete` once it ended (FACT `FUN_1408299f0`). Without the quest, nothing shows in
-//! a dungeon (the owner's item 6).
-//!
-//! The name key is one the install's English holds ([`crate::WorldContent::mob_name`]): the client
-//! shows a key its language lacks as it is, "Slay the $fae_darkfae_mwarrior!" (FACT 103-475: the
-//! description `FUN_14085b270` fills in what its lookup `FUN_140829480` gives, the key itself
-//! where neither it nor its lower case is in the table). The old captures' keys matched the
-//! prefab's brain's name, else `$` and its file's name, in 362 of 456 quests (OBSERVED); but a
-//! brain's name is often an editor's label no language holds (`Yeti` on the four trog chiefs),
-//! and the names the wiki gives the bosses are the file keys' texts (WIKI: Frozen Soulstealer,
-//! Viking Bonejarl, Smoldering Dragon), so the file's key goes first.
-//!
-//! Its life (OBSERVED, the na capture's 4 ends, the forms on all 363 spawns):
-//! - It comes with its dungeon's first waking ([`crate::dungeon_runs`]): its cell its boss's spot,
-//!   its region a lair's 35.2-block cylinder round it, a large dungeon's boss's the dungeon's box,
-//!   a lesser boss's a box round its spot (INFERRED: the part of the dungeon its spot stands in, a
-//!   box lopsided round it, OBSERVED); its boss born a moment later.
-//! - It stands, with its id, until the world goes, and goes to a player with its map column, as
-//!   a dungeon's portals do (OBSERVED: 64 of the 363 quests spawned again in their connection with
-//!   their id, 103 times, each ended).
-//! - At its boss's death, in one frame (OBSERVED, the DW's four ends, water/gap-1-2 §9.3): its
-//!   quest portals, where its kit has them; `$Quest_Complete` and the quest's experience to each
-//!   player it credits ([`WorldEvent::QuestCompleted`]); its chest at its rewards point, its
-//!   cell plus (0.5, 0, −0.5) ([`REWARDS`]); `QuestRewardsGranted` there and the controller's
-//!   end; no `OnCompletedObjective`. A lair's and a large dungeon's boss's end is the dungeon's
-//!   clear (`Instance::clear_if_won`), in its kill's frame after the kill's experience and loot
-//!   (OBSERVED fr9713, the sea dragon's); a lesser boss's, a room's, leaves
-//!   `chest_quest_standard_small`, the lair chest (OBSERVED: all 55 lesser kill quests name it in
-//!   0xC0 f14, and the one end seen stood it), whose loot its prefab's tags give (FACT), and
-//!   credits a room's stars ([`ChestRole::Room`]), not a lair's (OBSERVED, 10 of 10 room ends +2,
-//!   gap-2-9 §2). A boss whose kill row names a chest of its own leaves that one in its class's
-//!   place (`own_chest`: the sea dragon's egg chest).
-//! - Its boss bears its quest's adds (world_quests.yaml `kills`, by its role and boss; OBSERVED
-//!   the 0xC2 s0 f2 pairs), which its quest names, at its engage: a moment after its first
-//!   ability's use ([`ADDS_AFTER`]), beside it, none once it fell (`Instance::bear_adds`;
-//!   OBSERVED DW, the adds born in the frame of 0xC2 s1 f2, gap-1-2 §5; the Skylands' 2
-//!   spider_brown 0.12 s after the boss's slot 0, none from a boss dead 44 ms after its first).
-//!   A small boss's are of its role [`MobRole::Wave`] (1.0 / 0.5) and tagged [`MINION_TAGS`], a
-//!   large dungeon boss's [`MobRole::BossMinion`] and [`BOSS_MINION_TAGS`] (OBSERVED DW 0xD4 f1).
-//!   Neither's kill pays experience ([`pays`]). The client reads none of 0xC2 s1 (FACT), so the
-//!   adds go in it at the quest's next showing, not in a frame of their own (ours).
-//!
-//! A spot may hold Cursed Skulls in place of its boss ([`crate::skulls`]): its quest is the same
-//! but for its objective, an assault in place of the kill ([`Objective::Skulls`]; OBSERVED, all 122
-//! skull quests: the components, 0xC0 and the tag of the kill quests of their role, 0xEE in place
-//! of 0xC2), and it ends at its last wave's end as the boss's death would end it.
-//!
-//! A gem world's lair controller may run a swarm in place of its boss ([`Objective::Swarm`];
-//! OBSERVED DW: 33 swarm controllers, 0x2AC in place of 0xC2 and the tag [`SWARM_TAG`], their
-//! totems as an assault's; FACT the fields, water/gap-1-2 §7). No swarm was fought, so its runtime
-//! is INFERRED (gems GQ3, data/world_quests.yaml `swarms`): its totem's start calls its mobs
-//! beside the totem, at most `call` at a call and `live` alive at once, born tagged as their quest
-//! and paying nothing (as an assault's), and each look after a death calls more until as many came
-//! as must die (`kills`); once that many died it ends as the boss's death would, the client's own
-//! test of its end its count at `kills` and no trigger cell (FACT `FUN_140825d60`).
-//!
-//! A quest is named as the official one is, its 0xC0 f21 ([`crate::world_quests`]): a kill quest
-//! by its boss's prefab, a spot's skulls by the assault they run; its end credits it to the
-//! players in its dungeon ([`WorldEvent::QuestCompleted`]).
-//!
-//! Ours: a cleared dungeon's boss quest and a lesser boss's ended quest stand ended, their boss not
-//! born again at a later waking (a lesser boss's end is its spot's quest's end, `Runs::ended`).
+//! The quests of an adventure world's dungeon bosses. A lair's boss, a large dungeon's boss and
+//! each of its lesser bosses has one, an entity no prefab holds.
 
 use std::time::{Duration, Instant};
 
@@ -81,47 +14,46 @@ use crate::mobs::{MobRole, MobSeed};
 use crate::skulls::{Running, Stage, changed};
 use crate::world_quests::Swarm;
 
-/// The tags a small boss's quest add is born with beside its prefab's (OBSERVED DW 0xD4 f1
+/// The tags a small boss's quest add is born with beside its prefab's (DW 0xD4 f1
 /// `quest minion` on pirate_melee; the Skylands' adds `minion`).
 pub const MINION_TAGS: [&str; 2] = ["quest", "minion"];
 
-/// The tags a large dungeon boss's quest add is born with (OBSERVED DW 0xD4 f1 `quest boss minion`
-/// on pirate_cannoneer ×2).
+/// The tags a large dungeon boss's quest add is born with (DW 0xD4 f1 `quest boss minion`
+/// on pirate_cannoneer * 2).
 pub const BOSS_MINION_TAGS: [&str; 3] = ["quest", "boss", "minion"];
 
-/// The tag whose bearer's kill pays no experience (OBSERVED: no GrantExperience for the DW's
+/// The tag whose bearer's kill pays no experience (no GrantExperience for the DW's
 /// quest minions and boss-minions nor the Skylands' 2 minions).
 pub const MINION_TAG: &str = "minion";
 
 /// The tag a gem world's assault wave mob is born with, whose kill pays no experience either
-/// (OBSERVED DW, water/gap-1-2 §3: a room assault's crab_coralshell [assaultquest, dungeon,
-/// quest]; gems D2b: no grant; `crate::skulls`).
+/// (seen in the Drowned World: a room assault's crab_coralshell [assaultquest, dungeon, quest],
+/// granting nothing; `crate::skulls`).
 pub const ASSAULT_TAG: &str = "assaultquest";
 
-/// A swarm quest's tag, 0xD4 f0 (OBSERVED DW, every swarm controller), and its mobs' first, whose
-/// kill pays nothing (INFERRED, as an assault's mobs carry its quest's tag, [`ASSAULT_TAG`]).
+/// A swarm quest's tag, 0xD4 f0, and its mobs' first, whose kill pays nothing. This is
+/// modelled on an assault, whose mobs carry its quest's tag ([`ASSAULT_TAG`]).
 pub const SWARM_TAG: &str = "swarmer";
 
-/// The tag a Large's quest mobs and residents carry (OBSERVED DW, water/gap-1-2 §3, gap-2-6 §7).
+/// The tag a Large's quest mobs and residents carry.
 pub const DUNGEON_TAG: &str = "dungeon";
 
-/// How long after its boss's engage is seen its quest's adds are born (ours, at the tick that sees
-/// it: OBSERVED 121 ms after the use in the Skylands' lair 2, none 44 ms after it in lair 1).
+/// How long after its boss's engage is seen its quest's adds are born (at the tick that sees
+/// it: seen 121 ms after the use in the Skylands' lair 2, none 44 ms after it in lair 1).
 pub const ADDS_AFTER: Duration = Duration::from_millis(80);
 
-/// How far beside its boss a kill quest's add is born, on either side in turn, in blocks (ours;
-/// OBSERVED 3 to 4.5 in the Skylands' lair 2, ours nearer, inside a lair's walls).
+/// How far beside its boss a kill quest's add is born, on either side in turn, in blocks.
 const ADD_STEP: f32 = 1.5;
 
-/// Where a quest grants its rewards and its chest stands, from its cell (OBSERVED, the na
-/// capture's 4 ends: 3 lairs' and a lesser boss's; as the Cursed Skulls' and the Dark Hearts').
+/// Where a quest grants its rewards and places its chest, from its cell. The Cursed Skulls and the
+/// Dark Hearts do the same.
 pub const REWARDS: [f32; 3] = [0.5, 0.0, -0.5];
 
-/// Whose quest it is (OBSERVED, 0xC0 f10: 6 a lair's, 2 a large dungeon's lesser boss's, 10 its
+/// Whose quest it is (0xC0 f10: 6 for a lair's, 2 for a large dungeon's lesser boss's, 10 for its
 /// boss's).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum QuestRole {
-    /// A lair's boss's, any dungeon but a large one's.
+    /// The quest of a lair's boss, in any dungeon except a large one.
     Lair,
     /// A large dungeon's lesser boss's, at a quest spot (tag 3).
     Lesser,
@@ -140,30 +72,29 @@ pub struct KillQuest {
     pub name: Option<String>,
     /// Its boss's spot: the quest's cell.
     pub at: [i32; 3],
-    /// Its box, its lowest and highest cells (module docs).
+    /// Its box, its lowest and highest cells.
     pub region: ([i32; 3], [i32; 3]),
     /// What it asks.
     pub objective: Objective,
     /// The chest its end leaves.
     pub chest: Prop,
-    /// The chest its controller names (0xC0 f14) where its kill row names its own
-    /// (world_quests.yaml `chest`: the sea dragon's egg chest, the Snowfest quests'
-    /// `chest_quest_snowfest`, OBSERVED DW), else `chest`'s prefab. Its end leaves `chest`, that
-    /// one where biomes.yaml lists it ([`Prop::OwnChest`]).
+    /// The chest its controller names (0xC0 f14) where its kill row names its own (`chest` in
+    /// world_quests.yaml: the sea dragon's egg chest, the Snowfest quests' `chest_quest_snowfest`,
+    /// seen in the Drowned World), otherwise `chest`'s prefab.
     pub chest_prefab: Option<String>,
     /// The dungeon's world map record ([`PlacedDungeon::record_spot`]).
     pub record: [i32; 3],
-    /// The dungeon's completion and exit spots, where its end stands the quest portals: a lair's
-    /// and a large dungeon's boss's quest's alone.
+    /// The dungeon's completion and exit spots, where its end places the quest portals: only for a
+    /// lair's quest and a large dungeon boss's quest.
     pub portals: Vec<(Spot, [i32; 3])>,
-    /// A lair's switched traps' cells, which its end switches off (0x1A8 f0; OBSERVED, every
-    /// lair's, the archive's kits matched; none for a large dungeon's quests, gap-1-2 §4).
+    /// The cells of a lair's switched traps, which its end switches off (0x1A8 f0; seen for every
+    /// lair, matched with the archive's kits; none for a large dungeon's quests).
     pub traps: Vec<[i32; 3]>,
     /// Whether it ended.
     pub ended: bool,
 }
 
-/// What a dungeon's quest asks (module docs).
+/// What a dungeon's quest asks.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Objective {
     /// Its boss's death.
@@ -179,33 +110,30 @@ pub enum Objective {
     },
     /// Its Cursed Skulls' waves fought off: their mobs' prefabs.
     Skulls(Vec<Vec<String>>),
-    /// A swarm's mobs killed, as many as it needs (module docs).
+    /// A swarm's mobs killed, as many as it needs.
     Swarm(Swarm),
-    /// The Shadow Colosseum's invasion survived ([`crate::invasions`]), its own form (0x2DC) in
-    /// place of the Cursed Skulls' (OBSERVED c1101b conn 8).
+    /// The Shadow Colosseum's invasion survived ([`crate::invasions`]), in its own form (0x2DC) in
+    /// place of the Cursed Skulls'.
     Invasion(crate::invasions::InvasionQuest),
 }
 
-/// A kill quest's boss and its adds as born (0xC2 s1 f0 and f1, OBSERVED; read by no client path,
-/// FACT).
+/// A kill quest's boss and its adds as born (0xC2 s1 f0 and f1, seen; read by no client path).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Born {
-    /// The boss.
     pub boss: EntityId,
-    /// Its adds.
     pub adds: Vec<EntityId>,
 }
 
 impl KillQuest {
-    /// Where its rewards are granted and its chest stands ([`REWARDS`]).
+    /// Returns where its rewards are granted and its chest is placed ([`REWARDS`]).
     #[must_use]
     pub fn rewards(&self) -> [f32; 3] {
         let [x, y, z] = self.at.map(|v| v as f32);
         [x + REWARDS[0], y + REWARDS[1], z + REWARDS[2]]
     }
 
-    /// Its 0xC0 f9 f5, a uuid string the same at each of its sends (OBSERVED, a lair's; ours its
-    /// value, from its id and cell).
+    /// Its 0xC0 f9 f5, a uuid string the same at each of its sends. trvd derives the value
+    /// from its id and cell.
     #[must_use]
     pub fn uuid(&self) -> String {
         let [x, y, z] = self.at.map(|v| u64::from(v.cast_unsigned()));
@@ -230,11 +158,11 @@ pub(crate) struct Kill {
     pub(crate) target: Option<EntityId>,
 }
 
-/// A dungeon's boss quest's end ([`Instance::end_boss_quest`]): its name, where its rewards are
-/// granted, and its end told.
+/// The end of a dungeon's boss quest ([`Instance::end_boss_quest`]): its name, where its rewards
+/// are granted, and the messages sending its end.
 pub(crate) type BossEnd = (Option<String>, [f32; 3], Vec<Outgoing>);
 
-/// What stands at a woken dungeon's quest spot, which its quest names.
+/// What is placed at a woken dungeon's quest spot, which its quest names.
 pub(crate) struct Quarry {
     pub(crate) at: [i32; 3],
     pub(crate) foe: Foe,
@@ -258,8 +186,8 @@ impl Quarry {
     }
 }
 
-/// The adds of the boss of `prefab` in a large dungeon's boss's role (`large`) or a small one's,
-/// as its kill quest names them ([`crate::world_quests::WorldQuests::kill`]).
+/// Returns the adds of the boss of `prefab` in the role of a large dungeon's boss (`large`) or a
+/// small one's, as its kill quest names them ([`crate::world_quests::WorldQuests::kill`]).
 pub(crate) fn adds_of(prefab: &str, large: bool) -> Vec<String> {
     let quests = crate::world_quests::WorldQuests::builtin();
     quests
@@ -269,7 +197,7 @@ pub(crate) fn adds_of(prefab: &str, large: bool) -> Vec<String> {
 }
 
 /// The seeds of the adds of a boss of `kind` at zone level `level` in a large dungeon's boss's
-/// role (`large`) or a small one's (module docs): of the role and tags their kind takes.
+/// role (`large`) or a small one's: of the role and tags their kind takes.
 pub(crate) fn add_seeds(
     content: &crate::WorldContent,
     kind: MobId,
@@ -296,9 +224,9 @@ pub(crate) fn add_seeds(
         .collect()
 }
 
-/// The chest a boss of `kind` in a large dungeon's boss's role (`large`) or a small one's leaves in
-/// place of its class's `chest`: its kill row's own (world_quests.yaml `chest`) where biomes.yaml
-/// lists it ([`Prop::OwnChest`]), else `chest`.
+/// Returns the chest that a boss of `kind` leaves in place of its class's `chest`, in the role
+/// of a large dungeon's boss (`large`) or a small one's. That is its kill row's own (`chest` in
+/// world_quests.yaml) where biomes.yaml lists it ([`Prop::OwnChest`]), otherwise `chest`.
 pub(crate) fn own_chest(data: &crate::data::Data, kind: MobId, large: bool, chest: Prop) -> Prop {
     let Prop::Chest(biome, class) = chest else {
         return chest;
@@ -310,9 +238,7 @@ pub(crate) fn own_chest(data: &crate::data::Data, kind: MobId, large: bool, ches
 }
 
 /// Whether the kill of a mob of the roster row `row` with the tags `tags` (its prefab's and its
-/// birth's) pays experience (OBSERVED, gems D2b): not a minion's ([`MINION_TAG`]) nor a gem
-/// world's assault wave mob's ([`ASSAULT_TAG`]) or swarm mob's ([`SWARM_TAG`], INFERRED) nor a
-/// row's that says `xp: false` (mobs.yaml).
+/// birth's) pays experience.
 #[must_use]
 pub fn pays(row: Option<&Mob>, tags: &[String]) -> bool {
     let quiet = |tag: &String| {
@@ -324,10 +250,10 @@ pub fn pays(row: Option<&Mob>, tags: &[String]) -> bool {
 }
 
 impl Instance {
-    /// The kill-quest adds of the woken dungeon at `origin`'s bosses (module docs): a boss that
-    /// used an ability has them due [`ADDS_AFTER`] later, and bears them then beside it, within
-    /// the world's `max_mobs`, activated a moment after and its quest's 0xC2 s1 holding them; a
-    /// boss dead first bears none.
+    /// The kill-quest adds of the woken dungeon at `origin`'s bosses. A boss that used an
+    /// ability has them due [`ADDS_AFTER`] later, and bears them then beside it, within the
+    /// world's `max_mobs`. They are activated a moment after, and its quest's 0xC2 s1 holds
+    /// them. A boss dead first bears none.
     pub(crate) fn bear_adds(&mut self, origin: [i32; 3], now: Instant) -> Vec<Outgoing> {
         let Some(run) = self.runs.runs.get(&origin) else {
             return Vec::new();
@@ -381,11 +307,9 @@ impl Instance {
         events
     }
 
-    /// The quests of `dungeon` at its waking with its clear's chest `chest` and its switched
-    /// traps' cells `traps` (module docs): its boss's, `boss`, and a large dungeon's lesser
-    /// bosses', `lesser`, of those born or whose quest ended. At its first waking they stand, a
-    /// cleared dungeon's boss quest and a lesser spot's whose quest ended ended, shown to the
-    /// players who hold their columns; at a later one the standing ones take the bosses born.
+    /// Sets up the quests of `dungeon` at its waking, with its clear's chest `chest` and its
+    /// switched traps' cells `traps`: its boss's, `boss`, and a large dungeon's lesser bosses',
+    /// `lesser`, of those born or whose quest ended.
     pub(crate) fn stand_kills(
         &mut self,
         dungeon: &PlacedDungeon,
@@ -451,7 +375,7 @@ impl Instance {
         shown
     }
 
-    /// The quest of `role` of `dungeon`'s boss `quarry` (module docs).
+    /// The quest of `role` of `dungeon`'s boss `quarry`.
     fn kill(
         &mut self,
         dungeon: &PlacedDungeon,
@@ -463,8 +387,8 @@ impl Instance {
     ) -> Kill {
         let region = match role {
             QuestRole::Lesser => dungeon.part_box(quarry.at),
-            // A gem world's Large: its union box (OBSERVED, notes/sky/gap-1-1.md §4: the death
-            // knight dungeon's quest box exactly that union; gap-2-6 §3).
+            // A gem world's Large: its union box (the death
+            // knight dungeon's quest box exactly that union).
             QuestRole::Boss if dungeon.box_record() => Some(dungeon.union_box()),
             QuestRole::Lair | QuestRole::Boss => None,
         };
@@ -493,7 +417,7 @@ impl Instance {
                     let invasion = crate::invasions::InvasionQuest::of(colosseum);
                     (Objective::Invasion(invasion), name)
                 }
-                // A swarm's totem names its swarm (module docs).
+                // A swarm's totem names its swarm.
                 None => match name.as_deref().and_then(|name| quests.swarm_named(name)) {
                     Some(swarm) => (Objective::Swarm(swarm.clone()), name),
                     None => (Objective::Skulls(waves), name),
@@ -531,8 +455,9 @@ impl Instance {
         Outgoing::each(holders, event).collect()
     }
 
-    /// The dungeons' quests standing in the map columns `due`, as they stand, a running wave
-    /// after its quest ([`Instance::wave_shown`]): what a player is shown with its columns.
+    /// Returns the dungeons' quests in the map columns `due`, in their current state, with a
+    /// running wave after its quest ([`Instance::wave_shown`]): what a player is shown with its
+    /// columns.
     pub(crate) fn kills_in(&self, due: impl Fn([i32; 2]) -> bool) -> Vec<WorldEvent> {
         let kills = self.runs.quests.iter();
         let kills = kills.flat_map(|(&origin, kills)| kills.iter().map(move |kill| (origin, kill)));
@@ -547,9 +472,9 @@ impl Instance {
         shown.collect()
     }
 
-    /// The boss quest of the dungeon at `origin` ended with its clear: its name, where its chest
-    /// stands, and its end to tell its column's holders, after the chest; `None` for a dungeon with
-    /// no such quest.
+    /// Ends the boss quest of the dungeon at `origin` with its clear. Returns its name, where its
+    /// chest is placed, and its end to send to its column's holders, after the chest; `None` for a
+    /// dungeon with no such quest.
     pub(crate) fn end_boss_quest(&mut self, origin: [i32; 3]) -> Option<BossEnd> {
         let kills = self.runs.quests.get_mut(&origin)?;
         let boss = |kill: &&mut Kill| kill.quest.role != QuestRole::Lesser;
@@ -568,11 +493,11 @@ impl Instance {
         Some((quest.name, granted, told))
     }
 
-    /// The lesser bosses of the dungeon woken at `origin` that fell since its last look, and its
-    /// lesser spots whose Cursed Skulls ended, end their quests, rooms' (module docs): each its
-    /// quest complete for each player in the dungeon with a lair's clear's experience (OBSERVED
-    /// DW: `$Quest_Complete`, then 2,520 at level 12, a lair's), its chest at its rewards point to
-    /// every player present, then its end to its column's holders.
+    /// The lesser bosses of the dungeon woken at `origin` that fell since its last look end their
+    /// quests, rooms'. So do its lesser spots whose Cursed Skulls ended. Each sends its quest
+    /// complete for each player in the dungeon with a lair's clear's experience (DW:
+    /// `$Quest_Complete`, then 2,520 at level 12, a lair's). Its chest goes at its rewards point to
+    /// every player present. Then its end goes to its column's holders.
     pub(crate) fn end_lesser_quests(&mut self, origin: [i32; 3], now: Instant) -> Vec<Outgoing> {
         let Some(kills) = self.runs.quests.get(&origin) else {
             return Vec::new();
@@ -633,8 +558,8 @@ impl Instance {
     }
 }
 
-/// How many mobs the swarm `swarm` calls at a call, `born` of it born and `alive` of them alive
-/// (module docs): at most `call`, `live` alive and `kills` born.
+/// How many mobs the swarm `swarm` calls at a call, `born` of it born and `alive` of them alive:
+/// at most `call`, `live` alive and `kills` born.
 fn swarm_due(swarm: &Swarm, born: usize, alive: usize) -> usize {
     let at_most = |count: u32| usize::try_from(count).unwrap_or(usize::MAX);
     let room = at_most(swarm.live).saturating_sub(alive);
@@ -643,7 +568,7 @@ fn swarm_due(swarm: &Swarm, born: usize, alive: usize) -> usize {
 }
 
 /// Whether the swarm `swarm`, its mobs born `mobs` each with whether it died, is won: as many died
-/// as must (module docs).
+/// as must.
 pub(crate) fn swarm_won(swarm: &Swarm, mobs: &[(EntityId, bool)]) -> bool {
     let killed = mobs.iter().filter(|&&(_, died)| died).count();
     killed >= usize::try_from(swarm.kills).unwrap_or(usize::MAX)
@@ -661,11 +586,8 @@ pub(crate) fn swarm_stage(mobs: &[(EntityId, bool)], running: bool) -> Stage {
 }
 
 impl Instance {
-    /// The swarm of the totem `prop` of the dungeon woken at `origin` calls its mobs at `now`
-    /// (module docs): at its start, or at a look after deaths (`died`) or while it lacks some, as
-    /// many as it may within the world's `max_mobs`, around its totem as an assault's wave; its
-    /// quest told its mobs alive and its count when any came or died. A start that finds no room
-    /// leaves its totem armed.
+    /// Calls the mobs of the swarm of the totem `prop` of the dungeon woken at `origin`, at `now`:
+    /// at its start, or at a look after deaths (`died`) or while it lacks some.
     pub(crate) fn call_swarm(
         &mut self,
         origin: [i32; 3],
@@ -752,12 +674,12 @@ impl Instance {
 mod tests {
     use super::*;
 
-    /// gems D2b 2 and C19, C20 at a slowdown of 1 (OBSERVED DW and Skylands): a kill pays 66 at L6,
-    /// 94 at L8 and 126 at L12; a lair or room quest 2,520 and a Large one 11,340 at L12; a file's
-    /// `xp.lair_per_kill` of 34.85 (the Skylands') pays 3,276 at L8 in place of the row; a quest
-    /// minion's, a boss-minion's and an `xp: false` row's kill (krampus_angry's, D14) none.
+    /// Official experience at a slowdown of 1 (Drowned World and Skylands). A kill pays 66 at L6,
+    /// 94 at L8 and 126 at L12. A lair or room quest pays 2,520 and a Large one 11,340 at L12. A
+    /// file's `xp.lair_per_kill` of 34.85 (the Skylands') pays 3,276 at L8 in place of the row. The
+    /// kill of a quest minion, a boss minion or an `xp: false` row (krampus_angry's) pays nothing.
     #[test]
-    fn official_experience_at_a_slowdown_of_1_and_none_for_minions() {
+    fn official_xp_none_for_minions() {
         let data = crate::data::Data::builtin();
         let xp = crate::data::Xp {
             slowdown: 1.0,

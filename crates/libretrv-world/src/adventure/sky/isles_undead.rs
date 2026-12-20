@@ -1,24 +1,6 @@
-//! The Cursed Skylands' undead islands (notes/sky/plan.md U7, gems G33): the Fractured Land
-//! (zone 8) and the Cursed Islands (zones 9 and 10). Their numbers are skylands.yaml's
-//! `ground.rows`, their top the world's undead field H (`ground.fields.undead_h`,
-//! [`fields::undead`]).
-//!
-//! - **The Fractured Land** ([`Undead`]; OBSERVED gen-undead §1-§6, its form INFERRED §17): one
-//!   thin holed sheet. A mask of two noises, stretched along x, is cut at its uniform rank: void,
-//!   then the stone rim S (top H − 2), the terrace G1 (H − 1 over one dirt) and the ground G2 (H
-//!   over two dirt). Stone runs down to H − 2 − s, s 1 to 5 by a field of its own. Towards a
-//!   border with another zone-8 cell (a zone-8 hex, or the zone's slab) the land's share fades by
-//!   the distance (OBSERVED, gap-1-4 §2's tables; the notes' cellularisland reading INFERRED, so
-//!   ours is the tables themselves). Other borders clip flat. No caves.
-//! - **The Cursed Islands** ([`Small`]; gen-undead_small §3, gap-1-5 §3), two forms, both the
-//!   biome. Discs: the world's list of tilted ellipses ([`Discs`]), soil down to a flat plane P,
-//!   stone under it, their hill and depth ramped towards another (zone, alternate)'s columns and
-//!   pinched at their own hex borders unless their map column is bridged (INFERRED, gap-1-5 §2,
-//!   §3.2). Zone 12 renders the same list ([`super::isles_radiant`]). Sheets: a thresholded noise,
-//!   their top H, 1 to 5 thick by the distance to their edge, clipped at every border; written
-//!   after the discs, a sheet's dirt kept inside a disc's body.
-//!
-//! The hexes' edges by what lies across them ([`Edges`]) are measured here, kept per hex.
+//! Grows the Cursed Skylands' undead islands: the Fractured Land (zone 8) and the Cursed Islands
+//! (zones 9 and 10). Their numbers are skylands.yaml's `ground.rows`, their top the world's
+//! undead field H (`ground.fields.undead_h`, [`fields::undead`]).
 
 use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -35,19 +17,11 @@ use crate::worldgen::mix;
 use crate::zones::Hex;
 
 /// `islands_undead_01`'s model (zone 8).
-///
-/// # Panics
-///
-/// When skylands.yaml's field or row does not parse (the worlds' tests).
 pub(super) fn undead(spec: Spec<'_>) -> Arc<dyn Shape> {
     Arc::new(Undead::new(spec.ground))
 }
 
 /// `islands_undead_small_01`'s model (zones 9 and 10).
-///
-/// # Panics
-///
-/// As [`undead`].
 pub(super) fn small(spec: Spec<'_>) -> Arc<dyn Shape> {
     Arc::new(Small::new(spec.ground))
 }
@@ -61,11 +35,11 @@ fn undead_field(ground: &serde_norway::Value) -> Field {
     serde_norway::from_value(value.clone()).expect("skylands.yaml ground.fields.undead_h")
 }
 
-/// The block columns' corner offset to the nearest foreign column's, on average (ours): a column
+/// The block columns' corner offset to the nearest foreign column's, on average: a column
 /// δ from a border's line lies about δ + 1/2 from the nearest column labelled across it.
 const LATTICE: f64 = 0.5;
 
-/// Zone 8's numbers (module docs).
+/// Zone 8's numbers.
 #[derive(Debug, Clone, PartialEq, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 struct UndeadRow {
@@ -84,9 +58,9 @@ struct UndeadRow {
     _src: String,
 }
 
-/// The land's share near a border with another zone-8 cell: by the distance in blocks to it, a
-/// line through the points of `hex` (another zone-8 hex across) or of `slab` (the zone's slab
-/// across), the nearer border's, then on to the row's `land` at `reach`.
+/// The land's share near a border with another zone-8 cell, by the distance in blocks to it.
+/// It is a line through the points of `hex` (another zone-8 hex across) or of `slab` (the
+/// zone's slab across), the nearer border's. Then it runs on to the row's `land` at `reach`.
 #[derive(Debug, Clone, PartialEq, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Fade {
@@ -104,11 +78,11 @@ struct Under {
     ranks: Vec<f64>,
 }
 
-/// The salts of zone 8's noises (ours).
+/// The salts of zone 8's noises.
 const MASK_SALTS: [u64; 2] = [0x5544_4D31, 0x5544_4D32];
 const UNDER_SALT: u64 = 0x5544_5331;
 
-/// Zone 8's model (module docs).
+/// Zone 8's model.
 struct Undead {
     row: UndeadRow,
     field: Field,
@@ -126,8 +100,8 @@ impl std::fmt::Debug for Undead {
     }
 }
 
-/// The mask's sample: 128 × 128 points at these strides, farther apart than its wavelengths, so
-/// near independent, of one seed (its values' spread is every seed's; ours).
+/// The mask's sample: 128 * 128 points at these strides, farther apart than its wavelengths, so
+/// near independent, of one seed (its values' spread is every seed's).
 const SAMPLE: (i32, [i32; 2], u64) = (128, [67, 41], 0x5A4D);
 
 impl Undead {
@@ -232,7 +206,7 @@ impl Shape for Undead {
     }
 }
 
-/// Zones 9-10's numbers (module docs).
+/// Zones 9-10's numbers.
 #[derive(Debug, Clone, PartialEq, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 struct SmallRow {
@@ -243,12 +217,12 @@ struct SmallRow {
     _src: String,
 }
 
-/// The discs' numbers (OBSERVED gen-undead_small §3.1 and gap-1-5 §3.2 unless the file says
-/// ours).
+/// The discs' numbers, measured from official worlds unless the file marks them
+/// as guesses.
 #[derive(Debug, Clone, PartialEq, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 struct DiscRow {
-    /// Their sites' scatter: the spacing the least seen between two centres.
+    /// Their sites' scatter: the least captured spacing between two centres.
     scatter: Scatter,
     /// Their area in block columns at the 0th, 10th, ..., 100th percentile.
     area: [f64; 11],
@@ -274,13 +248,14 @@ struct DiscRow {
     /// beyond, drawn from a field of `rim_wave` so the ring runs on.
     rim: Vec<f64>,
     rim_wave: f64,
-    /// The ramp towards a foreign column: clamp((d − start)/width, 0, 1).
+    /// The ramp towards a foreign column: clamp((d - start)/width, 0, 1).
     ramp: [f64; 2],
     /// How far from every foreign column a map column lies for its hex borders not to ramp.
     bridge: f64,
 }
 
-/// The sheets' numbers (OBSERVED gen-undead_small §3.2 unless the file says ours).
+/// The sheets' numbers, measured from official worlds unless the file marks
+/// them as guesses.
 #[derive(Debug, Clone, PartialEq, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 struct SheetRow {
@@ -301,14 +276,14 @@ struct SheetRow {
     bare: [f64; 2],
 }
 
-/// The salts of the discs' list and the sheets' noises (ours).
+/// The salts of the discs' list and the sheets' noises.
 const DISC_SALT: u64 = 0x5553_4431;
 const SHEET_SALTS: [u64; 4] = [0x5553_5331, 0x5553_5332, 0x5553_5333, 0x5553_5334];
 const DEEP_SALT: u64 = 0x5553_4432;
 const RIM_SALT: u64 = 0x5553_4433;
 
 /// The world's discs: one list of sites, world-wide, that zones 9-10 render as discs and zone 12
-/// as radiant islands (module docs).
+/// as radiant islands.
 pub(super) struct Discs {
     row: DiscRow,
     sites: Sites<DiscSite>,
@@ -334,16 +309,11 @@ pub(super) struct DiscSite {
     pub(super) plane: i32,
     /// Its top's rise per block along x and along z.
     tilt: [f64; 2],
-    /// The seed of its draws.
     pub(super) seed: u64,
 }
 
 impl Discs {
     /// The discs of the file's `ground` block (`rows.islands_undead_small_01.discs`).
-    ///
-    /// # Panics
-    ///
-    /// When the row does not parse (the worlds' tests).
     pub(super) fn of(ground: &serde_norway::Value) -> Self {
         let row = row::<SmallRow>(ground, "islands_undead_small_01").discs;
         let reach = (row.area[10] * row.ratio[10] / std::f64::consts::PI).sqrt() + 1.0;
@@ -392,12 +362,12 @@ impl Discs {
     }
 }
 
-/// Zones 9-10's model (module docs).
+/// Zones 9-10's model.
 struct Small {
     sheets: SheetRow,
     discs: Discs,
     field: Field,
-    /// The sheets' mask's value above which a column is a sheet's: its rank 1 − cover.
+    /// The sheets' mask's value above which a column is a sheet's: its rank 1 - cover.
     threshold: f64,
     edges: Edges,
 }
@@ -415,7 +385,7 @@ impl std::fmt::Debug for Small {
 impl Small {
     fn new(ground: &serde_norway::Value) -> Self {
         let sheets = row::<SmallRow>(ground, "islands_undead_small_01").sheets;
-        // The value of the fractal's rank 1 − cover, by halving.
+        // The value of the fractal's rank 1 - cover, by halving.
         let (mut low, mut high) = (-1.0, 1.0);
         for _ in 0..60 {
             let middle = (low + high) / 2.0;
@@ -435,8 +405,7 @@ impl Small {
     }
 
     /// The discs' ramp at the block column (x, z) of `land`: by the distance to the nearest
-    /// foreign column, or to another hex's where that is nearer and its map column not bridged
-    /// (module docs).
+    /// foreign column, or to another hex's where that is nearer and its map column not bridged.
     fn ramp(&self, land: &Land, x: i32, z: i32) -> f64 {
         let row = &self.discs.row;
         let edges = self.edges.of(land, land.layout().column_hex(x, z));
@@ -490,7 +459,7 @@ impl Small {
             let field = fractal(mix(seed ^ DEEP_SALT), x, z, row.deep_wave);
             percentile(&row.deep, fractal_rank(field)).round()
         };
-        // Its bottom at least 4 under its top on its edge (gen-undead_small §7 step 3).
+        // Its bottom at least 4 under its top on its edge.
         let deep = if d == 0 {
             deep.max(f64::from(4 - (top - p)))
         } else {
@@ -553,7 +522,7 @@ impl Small {
         }
         let stone = rank(2, row.stone_wave);
         let (g, s, soil) = (cells.grass, cells.stone, cells.dirt);
-        // Top down: one grass, soil, one stone at the bottom (gen-undead_small §3.2).
+        // Top down: one grass, soil, one stone at the bottom.
         let mut down = match t {
             1 => vec![s],
             2 if stone < row.stone[0] => vec![s, s],
@@ -624,7 +593,7 @@ struct HexEdges {
 }
 
 /// The hexes' edges by what lies across them, each hex's made once and kept (some thousands,
-/// then anew; ours).
+/// then anew).
 #[derive(Default)]
 struct Edges {
     memo: Mutex<HashMap<Hex, Arc<HexEdges>>>,
@@ -757,7 +726,7 @@ mod tests {
     use crate::worlds::{TierWorld, WorldKey, ZoneLevel};
     use crate::zones::ZoneLayout;
 
-    /// The Cursed Skylands' captured seed (OBSERVED, conn 4 world f4).
+    /// The Cursed Skylands' captured seed (world f4).
     const SEED: u32 = 676_893_758;
 
     /// The Skylands' land at level 8 of the captured seed, and its layout.
@@ -835,13 +804,13 @@ mod tests {
         pairs
     }
 
-    /// Sky plan U7 test 1, the Fractured Land (zone 8) at the captured seed: its land share 0.618
-    /// ± 0.03; by the straight distance to a border with another zone-8 cell (the bands 0-3 /
-    /// 4-7 / 8-15 / 16-25 / 26-40) its share within 0.08 of gap-1-4 §2's tables, next to a zone-8
-    /// hex and next to the zone's slab; the top across from it in zones 9-10 a median 0 off its
-    /// base H (OBSERVED, gap-1-4 §9.3; the slab's −2 is the slabs' unit's, G32).
+    /// The Fractured Land (zone 8) at the captured seed: its land share is 0.618 +/- 0.03. The
+    /// bands go by the straight distance to a border with another zone-8 cell: 0-3 / 4-7 / 8-15 /
+    /// 16-25 / 26-40. In each its share is within 0.08 of the captured tables, next to a zone-8
+    /// hex and next to the zone's slab. The top across from it in zones 9-10 is a median 0 off
+    /// its base H (the slab's -2 is tested with the slabs).
     #[test]
-    fn the_fractured_land_fades_at_its_own_borders() {
+    fn fractured_land_fades_at_borders() {
         let (land, layout) = world();
         let bands = [4.0, 8.0, 16.0, 26.0, 41.0];
         let want = [
@@ -883,8 +852,8 @@ mod tests {
                 "fade {kind}: {shares:?}"
             );
         }
-        // Zone 8's base H at a column: its top, + 2 on the rim S, + 1 on the terrace G1 (gen-undead
-        // §4), told by its soil's depth.
+        // Zone 8's base H at a column: its top, + 2 on the rim S, + 1 on the terrace G1, read off
+        // its soil's depth.
         let stone = land.cells(8).stone;
         let base = |column: &[(i32, Cell)]| {
             let &(top, _) = column.last()?;
@@ -909,8 +878,8 @@ mod tests {
         steps.sort_unstable();
         assert!(steps.len() >= 200, "{} pairs", steps.len());
         assert_eq!(steps[steps.len() / 2], 0, "{} pairs", steps.len());
-        // The undead slab's top across from it a median 2 under its base H (OBSERVED UDALT10,
-        // gap-1-4 §9.3).
+        // The undead slab's top across from it, a median 2 under its base H, as in the
+        // official worlds.
         let mut steps: Vec<i32> = Vec::new();
         for hex in hexes(&land, &[8]) {
             let slab =
@@ -928,11 +897,11 @@ mod tests {
         assert_eq!(steps[steps.len() / 2], -2, "{} slab pairs", steps.len());
     }
 
-    /// Sky plan U7 test 2, the Cursed Islands (zones 9-10) at the captured seed: ground on 43.6
-    /// %, discs on 10.8 % and sheets on 35.7 % of their columns, ± 3 points; a disc's depth under
-    /// its plane by the distance to the nearest column of another (zone, alternate), its share of
-    /// the depth from 22 on, within 0.05 of .07/.17/.39/.60/.80/.97 at d 2/4/8/12/16/20
-    /// (OBSERVED, gap-1-5 §3.2), over discs with no other hex of their ground near.
+    /// The Cursed Islands (zones 9-10) at the captured seed: ground on 43.6 %, discs on 10.8 %
+    /// and sheets on 35.7 % of their columns, +/- 3 points. A disc's depth under its plane goes by
+    /// the distance to the nearest column of another (zone, alternate). Its share of the depth
+    /// from 22 on is within 0.05 of .07/.17/.39/.60/.80/.97 at d 2/4/8/12/16/20. This is over
+    /// discs with no other hex of their ground near.
     #[test]
     fn the_cursed_islands_taper_their_discs() {
         let (land, layout) = world();
@@ -1037,13 +1006,12 @@ mod tests {
         );
     }
 
-    /// Sky plan U7 test 3 at the captured seed: along the borders of zone 12 with zones 9-10,
-    /// each disc of a zone-10 or zone-9 column that runs on across stands at its plane P there,
-    /// and the column across holds the same body at P, its cap's soil from P and no grass under
-    /// it (OBSERVED 121 of 121 border disc columns with a body across at their plane, gap-1-5
-    /// §3.3).
+    /// This is at the official seed, along the borders of zone 12 with zones 9-10. Each disc of
+    /// a zone-10 or zone-9 column that runs on across stands at its plane P there. The column
+    /// across holds the same body at P, its cap's soil from P and no grass under it. That
+    /// matches every official border disc column.
     #[test]
-    fn a_body_across_10_12_keeps_one_plane() {
+    fn straddling_body_keeps_plane() {
         let (land, _) = world();
         let small = Small::new(&WorldKey::of(SKYLANDS).unwrap().file().ground);
         let radiant = land.cells(12);

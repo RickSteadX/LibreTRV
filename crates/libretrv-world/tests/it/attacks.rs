@@ -1,8 +1,6 @@
-//! Attacks and mounts on blocks (`libretrv_world::attack`, `Registry::attack_blocks`): a basic
-//! attack breaks the plants it reaches and not the stone, a shot wears the first block on its
-//! line, and a broken block's primal reaches the breaker's build bag
-//! with no cube. The columns are the made-up ones of `columns.rs` (stone up to height 20, every
-//! column owned by entity 1, Alice), with a grass tuft and a dirt block of their own.
+//! Attacks and mounts on blocks (`libretrv_world::attack`, `Registry::attack_blocks`). A basic
+//! attack breaks the plants it reaches and not the stone, and a shot wears the first block on
+//! its line. A broken block's primal reaches the breaker's build bag with no cube.
 
 use std::sync::Arc;
 use std::time::Instant;
@@ -40,7 +38,7 @@ const TUFT: BlockPos = BlockPos::new(36, 21, 37);
 /// A highlands dirt block (kind 1, variant 0, 150 to wear) in the ground under the tuft's
 /// neighbour.
 const DIRT: BlockPos = BlockPos::new(40, 20, 36);
-/// The dirt block's primal (mining.md section 2.1).
+/// The dirt block's primal.
 const DIRT_ITEM: &str = "placeable/block/primal/orange";
 
 fn harness() -> Harness {
@@ -95,7 +93,7 @@ fn hits(events: &[libretrv_world::Outgoing]) -> Vec<(BlockPos, u32, u32)> {
 }
 
 #[test]
-fn a_swing_breaks_the_plants_it_reaches_and_not_the_stone() {
+fn swing_breaks_plants_not_stone() {
     let mut t = harness();
     stand(&mut t, [36.5, 21.0, 36.5]);
     let now = Instant::now();
@@ -139,7 +137,7 @@ fn a_swing_breaks_the_plants_it_reaches_and_not_the_stone() {
 }
 
 #[test]
-fn a_shot_wears_the_first_block_and_a_broken_block_goes_to_the_build_bag() {
+fn shot_breaks_block_into_bag() {
     let mut t = harness();
     stand(&mut t, [40.5, 21.0, 35.5]);
     let now = Instant::now();
@@ -214,7 +212,7 @@ fn a_shot_wears_the_first_block_and_a_broken_block_goes_to_the_build_bag() {
 
 /// The install's terrain gives its primals, and every palette entry gives itself.
 #[test]
-fn the_installs_terrain_gives_primals_and_its_palette_blocks_themselves() {
+fn terrain_drops_primals_and_blocks() {
     let Some(root) = install_root() else {
         return;
     };

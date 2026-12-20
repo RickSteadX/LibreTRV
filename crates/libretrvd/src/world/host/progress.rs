@@ -1,73 +1,4 @@
 //! An admin's change of a class's progress (`xp.grant`, `level.set`).
-//!
-//! [`WorldHost::change_progress`] gives a class of an account's player experience
-//! ([`ProgressChange::Gain`], levels gained as a kill's are) or sets its level
-//! ([`ProgressChange::SetLevel`], up or down, no experience into it). A player in a world sees it
-//! as it sees a kill's, in a kill's forms (OBSERVED, s8-combat section 4): `GrantExperience`, then
-//! `ApplyLevelUpEffects` after a level up, then what the new level changes in place
-//! ([`HubEntry::changes`]), every other item kept with its id; a level going down is ours.
-//!
-//! # TRV mastery
-//!
-//! [`WorldHost::change_mastery`] gives an account's player TRV mastery experience or sets its
-//! mastery level against the install's track (`libretrv_world::progress::Mastery`). The store keeps
-//! it in `profile_meta`'s `extra` ([`MASTERY_KEY`]); a player joins with it in its own entity's
-//! 0x1C4 (`crate::world::content::MASTERY`, the others' view its level) and its power rank in its
-//! stats (`libretrv_world::stats::Source::Mastery`). A player in a world gets, as the official
-//! mastery grants came (OBSERVED forms): `GrantExperience` on 0x1C4's
-//! index 226 ([`protocol::mastery_experience`]) when it gained, `ApplyLevelUpEffects` on 226
-//! after a level up ([`protocol::track_level_up`], to the others too), then 0x1C4 whole (the
-//! others its level when it changed), then the new stats and power rank. A player enters a world at
-//! mastery 1 at least, as the official authority raises a 0 at the entry (FACT `FUN_1406f7120`;
-//! [`WorldHost::stored_mastery`]); an admin's level 0 lasts until the next entry, 0x1C4 at the
-//! client's defaults and no power rank meanwhile.
-//!
-//! Play pays mastery as the files do: each collectable a player earns
-//! in play ([`WorldHost::collected_mastery`]), a badge's through `super::badges` alone, each class
-//! level gained in play with its milestones and new level skins ([`WorldHost::class_mastery`]) and
-//! each profession tier a craft passes ([`WorldHost::tier_mastery`]), each told with its source,
-//! detail and name. An admin's grant is told under [`protocol::MASTERY_NO_SOURCE`]; its class
-//! levels and skills pay nothing.
-//!
-//! A level reached for the first time pays its rewards' claims of credits and cubits
-//! ([`WorldHost::pay_mastery`]); a player's levels before are paid at its next entry. Level 20's
-//! `TROVE_REFERRAL_TRIGGER` counts the player's referral (`super::referrals`).
-//!
-//! # Geode mastery
-//!
-//! The Geode track ([`Track::Geode`], 0x360 and its index 432) runs the same way over
-//! `geodemeta.binfab` and its own multipliers, kept under [`GEODE_MASTERY_KEY`]: +5 power rank and
-//! +10 Light a level to 100 (FACT, the track), paid by the collectables its multipliers list
-//! (companions 50, 100 and 250; crystal piñata styles, geode mounts and pets, delve pets and tomes,
-//! FACT), each told on 432. A class level also tells a 0-point grant on 432 (OBSERVED, na: 11
-//! class levels, each with its 0-point Geode grant beside the TRV one). A level reached pays its
-//! `geodemeta_rewardId_<id>` claims whole, items and all (ours: they hold nothing but items), into
-//! the Claims window when they do not fit. Points from geode activities (caves, crystallogy,
-//! companions' levels, reliquaries) wait for the Geode world. The entry raises a Geode level 0 to 1
-//! as it does the TRV one (FACT: `FUN_1406f7120` sits at slot 0x88 of the TRV, Geode and PvP
-//! mastery classes' tables alike, beside their labels).
-//!
-//! # Battle Level
-//!
-//! The PvP track ([`Track::Pvp`], 0x2C2) runs the same way over `pvpmeta.binfab`, kept under
-//! [`BATTLE_MASTERY_KEY`]: levels 1 to 50, +2 BattleFactor at six of them (FACT, the track). A
-//! PvP match pays it at its end (`super::battle`). Its changes go as 0x2C2 whole alone (the others
-//! its level when it changed): no `GrantExperience` nor `ApplyLevelUpEffects`, as the client builds
-//! 0x2C2 from no class of its own to take them (FACT, its shared factory alone;
-//! [`protocol::track_experience`]). A level reached pays the claims its rewards name in their
-//! field 4 whole (FACT: `pvpmeta_rewardId_<20|30|40|50>_revival`, auras and at 50 the
-//! `rocket_pvp_plane` mount in 457), as the Geode track's. No board scores it: the install has
-//! none (FACT, 103-475's leaderboards name no PvP track).
-//!
-//! # Class trials and the class list's sort
-//!
-//! A switch to a class the player does not own is a trial (`libretrv_world::class`): its own
-//! 0x14 f4 leaves the class unowned, so the HUD shows it as a trial; experience stops at level 4,
-//! told as `GrantExperience (0)`; no experience coin or Class Boost takes; its stats lose the owned
-//! class's bit. Its first play gives the class's starter weapon and level 1, kept at once
-//! ([`WorldHost::keep_trial`]). A grant of the class (the store, a coin) ends it. The class list's
-//! sort (`SetClassSortOption (int)` on 0x14, no answer: OBSERVED, aw and na) is kept under
-//! [`CLASS_SORT_KEY`] and shown in 0x14 f13 at the next entry ([`WorldHost::set_class_sort`]).
 
 use libretrv_content::tables::{MasteryGrant, appearance_type, collection_type};
 use libretrv_store::{AccountId, Actor, Store, StoreError};
@@ -121,31 +52,30 @@ fn track_keys(track: Track) -> (&'static str, &'static str) {
 }
 
 /// The key under which `profile_meta`'s `extra` keeps an account's privilege level, which an
-/// admin sets (`account.privilege`); absent or 0, a player's (the entry's 100, OBSERVED).
+/// admin sets (`account.privilege`); absent or 0, a player's (the entry's 100, seen).
 pub(crate) const PRIVILEGE_KEY: &str = "privilege";
 
-/// The privilege level of staff (FACT, docs/research/protocol-map/player-build.md section 1:
-/// 400 or more); what `account.privilege staff` gives.
+/// The privilege level of staff (400 or more); what `account.privilege staff` gives.
 pub(crate) const STAFF_PRIVILEGE: i64 = 400;
 
-/// The privilege level from which the client sends the extended `/club` commands (FACT
-/// `FUN_140485b90`: above 999); what `account.privilege developer` gives.
+/// The privilege level from which the client sends the extended `/club` commands
+/// (`FUN_140485b90`: above 999); what `account.privilege developer` gives.
 pub(crate) const DEVELOPER_PRIVILEGE: i64 = 1000;
 
-/// A player's privilege level, as the official entry gave it (OBSERVED: 100 in the hub and the
+/// A player's privilege level, as the official entry gave it (100 in the hub and the
 /// adventure worlds): what `account.privilege player` gives back.
 pub(crate) const PLAYER_PRIVILEGE: i64 = 100;
 
-/// The mastery source (`KMetaExperienceType`) of a class level gained: ClassLevel (FACT, the
+/// The mastery source (`KMetaExperienceType`) of a class level gained: ClassLevel (the
 /// client's name), detail the new level.
 const CLASS_LEVEL_SOURCE: i64 = 8;
 
-/// A class's milestones, each its level and source: ClassLevel20Milestone and ClassLevelMax (FACT,
-/// the client's names), detail the level (ours).
+/// A class's milestones, each its level and source: ClassLevel20Milestone and ClassLevelMax
+/// (the client's names), detail the level.
 const CLASS_MILESTONES: [(u32, i64); 2] = [(20, 9), (MAX_LEVEL, 10)];
 
-/// The mastery source of a profession tier passed: ProfessionTier (FACT, the client's name), detail
-/// the profession (ours).
+/// The mastery source of a profession tier passed: ProfessionTier (the client's name), detail
+/// the profession.
 const PROFESSION_TIER_SOURCE: i64 = 11;
 
 /// A player's TRV mastery as the store keeps it ([`MASTERY_KEY`]), made sound when read
@@ -219,7 +149,7 @@ pub(crate) enum ProgressRefusal {
 
 impl WorldHost {
     /// `change` of the progress of `account`'s player in the class of file stem `class`, its
-    /// active class without one (module docs), audited as `action` by `actor`.
+    /// active class without one, audited as `action` by `actor`.
     pub(crate) fn change_progress(
         &mut self,
         store: &mut Store,
@@ -296,8 +226,7 @@ impl WorldHost {
 
     /// `session`'s player's class `class` (wire number `wire`) went from `before` to `after`,
     /// `gained` experience: libretrv-world and the store keep it and the clients are told (module
-    /// docs). Only a `gain` scores the boards and pays Paragon levels ([`WorldHost::pay_paragon`]);
-    /// a level set starts the boards' Paragon count anew.
+    /// docs).
     fn progress_told(
         &mut self,
         store: &mut Store,
@@ -387,10 +316,10 @@ impl WorldHost {
 
 impl WorldHost {
     /// `session`'s player's use of its experience coin `item` with its interaction `counter`
-    /// ([`libretrv_world::Registry::use_experience_coin`]): `OnConsumed` on the coin's container,
-    /// then the slot it left and its experience as a kill's ([`WorldHost::route_with_progress`]:
-    /// `GrantExperience`, a level up's frames and the mastery its levels pay); a refused use
-    /// cancels the interaction.
+    /// ([`libretrv_world::Registry::use_experience_coin`]). First `OnConsumed` on the coin's
+    /// container. Then the slot it left and its experience as a kill's
+    /// ([`WorldHost::route_with_progress`]: `GrantExperience`, a level up's frames and the
+    /// mastery its levels pay). A refused use cancels the interaction.
     pub(crate) fn use_experience_coin(
         &mut self,
         store: &mut Store,
@@ -419,11 +348,7 @@ impl WorldHost {
 
     /// `session`'s player's class list's sort (`SetClassSortOption`): kept in the store
     /// ([`CLASS_SORT_KEY`]) and shown in its 0x14 f13 from its next entry. The client keeps it
-    /// itself, and the official server answered nothing (OBSERVED, aw and na), so nothing is sent.
-    ///
-    /// # Errors
-    ///
-    /// [`StoreError`] when the store refuses the write; the member keeps the sort anyway.
+    /// itself, and the official server answers nothing, so nothing is sent.
     pub(crate) fn set_class_sort(
         &mut self,
         store: &mut Store,
@@ -459,8 +384,7 @@ impl WorldHost {
 
     /// `account`'s `track` mastery as its next world entry finds it: as the store keeps it
     /// ([`track_keys`]), made sound against the track; a level 0 raised to 1
-    /// ([`Mastery::entered`], the official entry's floor, both tracks'). A store that holds none
-    /// or cannot be read gives level 0, raised so.
+    /// ([`Mastery::entered`], the official entry's floor, both tracks').
     pub(super) fn stored_track(
         &self,
         store: &mut Store,
@@ -489,7 +413,7 @@ impl WorldHost {
         })
     }
 
-    /// `change` of the `track` mastery of `account`'s player (module docs), audited as `action`
+    /// `change` of the `track` mastery of `account`'s player, audited as `action`
     /// by `actor`.
     pub(crate) fn change_mastery(
         &mut self,
@@ -554,8 +478,8 @@ impl WorldHost {
     }
 
     /// The grants of `track` mastery the collectables `new` (each `KCollectionType` and key) pay
-    /// their player in play (module docs): a style under the helmet's source when the look of gear
-    /// holds it as of the Helmet appearance type (INFERRED); a badge pays nothing here.
+    /// their player in play. A style pays under the helmet's source when the look of gear holds
+    /// it as of the Helmet appearance type. A badge pays nothing here.
     pub(super) fn collected_mastery(
         &self,
         track: Track,
@@ -580,9 +504,9 @@ impl WorldHost {
     }
 
     /// The grants of TRV mastery its active class's `levels` up to `progress` pay `profile`'s
-    /// player in play (module docs): each level gained, the milestones among them, then each level
-    /// skin of the class's that the levels reach and the player had not earned (INFERRED), as a
-    /// costume of its multiplier.
+    /// player in play. Each level gained, the milestones among them. Then each level skin of
+    /// the class's that the levels reach and the player had not earned, as a costume of its
+    /// multiplier.
     pub(super) fn class_mastery(
         &self,
         profile: &PlayerProfile,
@@ -615,7 +539,7 @@ impl WorldHost {
         grants
     }
 
-    /// What a class's `levels` up to `progress` tell of Geode mastery (module docs): a grant of
+    /// What a class's `levels` up to `progress` tell of Geode mastery: a grant of
     /// 0 points a level, under the TRV track's source and detail, when the Geode track is read.
     pub(super) fn class_geode_told(&self, progress: Progress, levels: u32) -> Vec<MasteryGrant> {
         if self.registry.content().geode_mastery.is_empty() {
@@ -632,7 +556,7 @@ impl WorldHost {
     }
 
     /// The grants of TRV mastery the profession tiers `tiers` (each its profession) pay their
-    /// player in play (module docs).
+    /// player in play.
     pub(super) fn tier_mastery(&self, tiers: &[i64]) -> Vec<MasteryGrant> {
         let content = self.registry.content();
         let slowdown = content.data.tuning().mastery.slowdown;
@@ -655,7 +579,7 @@ impl WorldHost {
 
     /// The `track` mastery `grants` that `session`'s player earned in play: their sum kept and
     /// each told as an admin's gain is ([`WorldHost::change_mastery`]), with no audit row; grants
-    /// of 0 points in all are told alone (module docs), and none tell nothing.
+    /// of 0 points in all are told alone, and none tell nothing.
     pub(super) fn earn_track(
         &mut self,
         store: &mut Store,
@@ -700,9 +624,9 @@ impl WorldHost {
     }
 
     /// Pays `account` the rewards of the `track` mastery levels above the highest paid
-    /// ([`track_keys`]) up to `level`, each claim paid whole, at a level gained and at join: the
-    /// TRV track's cubits and credits alone, the Geode track's and Battle Level's items too
-    /// (module docs). A TRV level counts the account's referral (`super::referrals`).
+    /// ([`track_keys`]) up to `level`, each claim paid whole. It pays at a level gained and at
+    /// join. It pays the TRV track's cubits and credits alone, and the Geode track's and Battle
+    /// Level's items too.
     pub(super) fn pay_mastery(
         &mut self,
         store: &mut Store,
@@ -717,7 +641,7 @@ impl WorldHost {
             return;
         };
         let paid_key = track_keys(track).1;
-        // A mark that does not read pays nothing.
+        // A mark that doesn't read pays nothing.
         let paid: Option<u32> = self.read_extra(store, account, paid_key);
         let Some(paid) = paid.filter(|p| level > *p) else {
             return;
@@ -755,14 +679,9 @@ impl WorldHost {
         }
     }
 
-    /// `account`'s privilege level set to `privilege` by `actor` (`account.privilege`; ours, for
-    /// tests that need staff): kept in the store ([`PRIVILEGE_KEY`]), audited and told at once with
-    /// `SetEffectivePrivilegeLevel (int)` (FACT, docs/research/protocol-map/player-build.md section
-    /// 1). Returns whether the player was in a world.
-    ///
-    /// # Errors
-    ///
-    /// [`ProgressRefusal::Store`] when the store fails; nothing changed then.
+    /// `account`'s privilege level set to `privilege` by `actor` (`account.privilege`, for tests
+    /// that need staff): kept in the store ([`PRIVILEGE_KEY`]), audited and told at once with
+    /// `SetEffectivePrivilegeLevel (int)`.
     pub(crate) fn change_privilege(
         &mut self,
         store: &mut Store,
@@ -803,7 +722,7 @@ impl WorldHost {
     }
 
     /// `session`'s player's `track` mastery went from `before` to `after` by `told`, each grant
-    /// told with its source: its member and stats keep it and the clients are told (module docs).
+    /// told with its source: its member and stats keep it and the clients are told.
     /// The TRV and Geode tracks score their boards; only the TRV track opens the Marketplace.
     pub(super) fn mastery_told(
         &mut self,
@@ -884,7 +803,7 @@ impl WorldHost {
     }
 }
 
-/// `GrantExperience` of each of `told` on `track`'s component, to the own entity `entity`.
+/// `GrantExperience` of each of `told` on `track`'s component, to the player's own entity `entity`.
 fn grants_told(
     entity: u64,
     track: Track,

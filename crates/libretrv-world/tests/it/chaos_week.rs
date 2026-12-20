@@ -90,7 +90,7 @@ fn opened(featured: Option<(&str, &str)>) -> Vec<String> {
 
 /// The week's item replaces the featured table; another table's name, or none, leaves the file's.
 #[test]
-fn the_chaos_chests_featured_table_gives_the_weeks_item() {
+fn chaos_chest_gives_weekly_item() {
     assert_eq!(opened(None), [FILED]);
     assert_eq!(opened(Some(("chaos_featured_current", WEEKS))), [WEEKS]);
     assert_eq!(opened(Some(("chaos_featured_previous", WEEKS))), [FILED]);

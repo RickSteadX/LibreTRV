@@ -1,4 +1,4 @@
-//! The gem worlds' stores through the world host (D5): a trader ship's Flux merchant's spawn,
+//! The gem worlds' stores through the world host: a trader ship's Flux merchant's spawn,
 //! turns, store session and purchase, and the placed stores' resets, as the Drowned World capture
 //! showed them.
 
@@ -14,9 +14,9 @@ const PINZO: &str = "npc/goodkarma/giant_chuckp_mma_store";
 const FLUX: &str = "item/crafting/flux";
 const JELLY_KNIGHT: &str = "item/mount/ball_slimeknight";
 
-/// A Novice world whose spawn pads stand the Flux merchant, the armor forge and the Pinzo store,
-/// joined by Alice (session 1, entity 41), her client still loading: the fixture, her outbox,
-/// what her join sent, and the entity of each store near her arrival.
+/// A Novice world whose spawn pads stand the Flux merchant, the armor forge and the Pinzo store.
+/// Alice (session 1, entity 41) joins it, her client still loading. Returns the fixture, her
+/// outbox, what her join sent, and the entity of each store near her arrival.
 fn trader_world() -> (Fixture, OutboxReader, Vec<RawMessage>, [u64; 3]) {
     use libretrv_world::worlds::ZoneLevel;
     let item = |path: &str, category: &str| ItemDef {
@@ -117,12 +117,12 @@ fn keys_of(catalogs: &[Val]) -> (Vec<String>, Vec<String>) {
     (counted.collect(), limits)
 }
 
-/// The Flux merchant: its activation follows its spawn in the spawn's frame, it turns every 3 s
-/// and never walks; a begin holds it on the next tick (0x21A 7) and its turns stop; Purchase (0, 0)
-/// is answered `OnPurchaseCompleted (0, 2)`, then one own update of the bag and the materials,
-/// 7,000 Flux taken; `NotifyFinished` lets it wander (0x21A 1) and turn again.
+/// The Flux merchant. Its activation follows its spawn in the spawn's frame. It turns every 3 s and
+/// never walks. A begin holds it on the next tick (0x21A 7) and its turns stop. Purchase (0, 0) is
+/// answered `OnPurchaseCompleted (0, 2)`, then one own update of the bag and the materials, 7,000
+/// Flux taken. `NotifyFinished` lets it wander (0x21A 1) and turn again.
 #[test]
-fn a_flux_merchant_turns_holds_for_its_store_and_sells_the_jelly_knight() {
+fn flux_merchant_sells_jelly_knight() {
     let (mut f, mut to_alice, joined, [merchant, ..]) = trader_world();
     let at = spawn_at(&joined, merchant);
     assert_eq!(
@@ -218,12 +218,12 @@ fn a_flux_merchant_turns_holds_for_its_store_and_sells_the_jelly_knight() {
     assert!(turns(&frames) >= 1);
 }
 
-/// The resets: an NPC store (the Flux merchant, the Pinzo store) is told its reset in its spawn's
-/// frame, a placeable one shown before the entry (the forge) with the entry, each once; the Pinzo
-/// store's spawn is pre-reset and its `OnDailyReset` comes before the update that sets its monthly
-/// keys.
+/// The resets. An NPC store (the Flux merchant, the Pinzo store) is told its reset in its spawn's
+/// frame. A placeable one shown before the entry (the forge) is told with the entry, each once.
+/// The Pinzo store's spawn is pre-reset, and its `OnDailyReset` comes before the update that sets
+/// its monthly keys.
 #[test]
-fn the_placed_stores_get_one_reset_each_the_pinzo_stores_before_its_keys() {
+fn placed_stores_reset_once() {
     let (mut f, mut to_alice, joined, [merchant, forge, pinzo]) = trader_world();
     let resets = |messages: &[RawMessage], entity| {
         let reset = |m: &&RawMessage| event_on(m, entity, "OnDailyReset");

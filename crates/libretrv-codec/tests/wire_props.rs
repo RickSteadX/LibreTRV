@@ -1,6 +1,6 @@
-//! Property tests: wire primitives round-trip, field sequences mixing every wire (bytes, doubles, byte
-//! strings, embedded structs and lists, nested in each other, and floats and results under hints)
-//! re-encode byte for byte, hints change only the fields they name, and nothing in the raw, decode or
+//! Property tests: wire primitives round-trip. Field sequences mixing every wire re-encode byte for
+//! byte: bytes, doubles, byte strings, embedded structs and lists, nested in each other, and floats
+//! and results under hints. Hints change only the fields they name. Nothing in the raw, decode or
 //! redact layers panics on adversarial input.
 
 mod common;
@@ -130,9 +130,9 @@ fn unchanged_value(value: &RawValue, hints: &HintMap) -> RawValue {
     }
 }
 
-/// `fields` of type `type_id` as a writer under `hints` sends them: a double under a Float hint is a
-/// float (its low 32 bits), bytes under a Result hint the text of a result with the next of `codes`; in
-/// structs as their own type says, in lists as the list's field does.
+/// `fields` of type `type_id` as a writer under `hints` sends them. A double under a Float hint is
+/// a float (its low 32 bits). Bytes under a Result hint are the text of a result with the next of
+/// `codes`. In structs they go as their own type says, in lists as the list's field does.
 fn conform(
     type_id: u32,
     fields: &[RawField],
@@ -260,10 +260,10 @@ proptest! {
     }
 
     /// A hint map is drawn first, and the message is stripped of every field the hints would read
-    /// differently: what is left parses the same with the hints as without, as a message, as a bare
+    /// differently. What is left parses the same with the hints as without: as a message, as a bare
     /// sequence of its type and in a split payload.
     #[test]
-    fn hints_change_only_the_fields_they_name(hints in hint_map(), message in hinted_message()) {
+    fn hints_change_only_named_fields(hints in hint_map(), message in hinted_message()) {
         let message = RawMessage {
             type_id: message.type_id,
             fields: unchanged(message.type_id, &message.fields, &hints),

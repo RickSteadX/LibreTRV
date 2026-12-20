@@ -1,4 +1,4 @@
-//! Cutting one direction of a TCP byte stream into frames (p1-frame-layer.md section 1).
+//! Cutting one direction of a TCP byte stream into frames.
 
 use std::fmt;
 
@@ -8,8 +8,6 @@ use crate::error::FrameError;
 use crate::header::{BLOCK, HEADER_LEN, MAX_BODY_LEN, RawHeader};
 
 /// One frame cut from the byte stream, body still encrypted.
-///
-/// `Debug` shows lengths and the offset, never body bytes.
 #[derive(Clone, PartialEq, Eq)]
 pub struct RawFrame {
     /// The header as sent (flag not yet validated).
@@ -39,10 +37,6 @@ impl fmt::Debug for RawFrame {
 }
 
 /// Splits one direction of a TCP stream into [`RawFrame`]s.
-///
-/// Push received bytes in any pieces, then call [`next_raw`](Self::next_raw) until it returns
-/// `Ok(None)`. Frames come out whole and in order; nothing is decrypted here, so the frames
-/// must reach a [`RecvDirection`](crate::RecvDirection) in that order.
 pub struct FrameSplitter {
     buf: BytesMut,
     offset: u64,
@@ -72,11 +66,6 @@ impl FrameSplitter {
     }
 
     /// The next whole frame, or `None` until more bytes arrive.
-    ///
-    /// # Errors
-    ///
-    /// [`FrameError::Oversized`] when the next header announces a body above the limit. The
-    /// header stays buffered, so every later call fails the same way: close the connection.
     pub fn next_raw(&mut self) -> Result<Option<RawFrame>, FrameError> {
         let Some((header, body)) = split_frame(&mut self.buf, self.max_body_len)? else {
             return Ok(None);
@@ -109,10 +98,6 @@ impl FrameSplitter {
     }
 
     /// Checks that the stream ended on a frame boundary.
-    ///
-    /// # Errors
-    ///
-    /// [`FrameError::Truncated`] when bytes of an incomplete frame remain.
     pub fn finish(&self) -> Result<(), FrameError> {
         if self.buf.is_empty() {
             Ok(())
@@ -255,7 +240,7 @@ mod tests {
     }
 
     #[test]
-    fn a_header_alone_does_not_reserve_its_body() {
+    fn header_alone_reserves_nothing() {
         // Five bytes announcing the largest legal body must not cost 16 MiB.
         let mut buf = BytesMut::new();
         buf.extend_from_slice(&MAX_BODY_LEN.to_le_bytes());

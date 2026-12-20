@@ -1,4 +1,4 @@
-//! What stands on each level of a column of two (design wg2 3.5): mobs, plants, ore and dungeons.
+//! What stands on each level of a column of two: mobs, plants, ore and dungeons.
 
 use std::sync::Arc;
 
@@ -14,7 +14,7 @@ use crate::adventure::{Natural, ore};
 use crate::spawner::{Ground, OpenGround, Place};
 use crate::worlds::Biome;
 
-/// A made-up crust over a cavern, the form of dragon03's (design wg2 section 5): ground to
+/// A made-up crust over a cavern, the form of dragon03's: ground to
 /// [`CRUST`] everywhere over a void band whose floor, its lower level, lies at [`CAVERN`].
 #[derive(Debug)]
 struct Crust;
@@ -74,7 +74,7 @@ fn bounds() -> libretrv_store::Aabb {
 }
 
 #[test]
-fn a_draw_picks_among_the_levels_that_suit_and_one_alone_whatever_it_is() {
+fn draw_picks_suitable_level() {
     let levels = Levels {
         base: 60,
         upper: Some(130),
@@ -93,7 +93,7 @@ fn a_draw_picks_among_the_levels_that_suit_and_one_alone_whatever_it_is() {
 }
 
 #[test]
-fn mobs_stand_on_the_level_their_band_names_and_an_unbanded_one_on_either() {
+fn mobs_stand_on_band_level() {
     let bounds = bounds();
     let two = two_level_ground(15, 0xdead_beef);
     let open = OpenGround {
@@ -150,7 +150,7 @@ fn mobs_stand_on_the_level_their_band_names_and_an_unbanded_one_on_either() {
 }
 
 #[test]
-fn plants_and_ore_stand_on_the_level_their_heights_name() {
+fn plants_and_ore_by_height() {
     // Long Shade starts in the Sundered Uplands: its plates are its upper level, its floor its
     // lower one (data/harvest.yaml: the powercell's heights 100 to 256, the fern's none;
     // data/ore_layers.yaml: Irradium (29) from 100, the floor's ores under it).
@@ -212,7 +212,7 @@ fn plants_and_ore_stand_on_the_level_their_heights_name() {
 }
 
 #[test]
-fn two_level_zones_stand_lairs_on_both_levels_and_upper_ones_on_their_plates() {
+fn two_level_zone_lairs() {
     let g = ground(15, 0xdead_beef)
         .with_dungeons(made_up_kits_named(&["giantlands"]))
         .with_shrines(&made_up_pads());
@@ -226,7 +226,7 @@ fn two_level_zones_stand_lairs_on_both_levels_and_upper_ones_on_their_plates() {
         for dungeon in g.dungeons_of(hex).iter() {
             let [x, y, z] = dungeon.origin;
             // Its level flat at its floor over its footprints, whatever other floors reach them;
-            // a ramp's shaft opens a plate under a lair (ramps ignore dungeons, design wg2 3.9).
+            // a ramp's shaft opens a plate under a lair (ramps ignore dungeons).
             let level = |x: i32, z: i32| match dungeon.upper() {
                 true => g.levels(x, z).upper,
                 false => Some(g.height(x, z)),

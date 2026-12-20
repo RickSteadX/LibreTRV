@@ -1,11 +1,4 @@
-//! Clubs end to end. A player's clubs come on its AS connection
-//! once its local player exists, keyed by the social id its own entity carries; an invite reaches
-//! the invited player as the club's state, and its accept makes it a member for both. A Club Card's
-//! name makes a club, and the club window's events rank, kick and disband; the card's and the
-//! permission grid's answers are world notices, the others `#INFO` lines. A club's chat channel
-//! carries a member's line to every member whose rank holds Listen. The club window's ENTER CLUB
-//! takes a member into its club's own world, and a visitor into any club's world but a vault
-//! club's or one whose club blocked it.
+//! Clubs end to end.
 
 mod support;
 
@@ -170,7 +163,7 @@ async fn an_invite_joins_a_club() {
     a.as_conn.send(&session_data(invite)).await;
     let (_, invited) = club_state(&mut b.as_conn).await;
     assert_eq!(invited[1], (2, Val::Int(1)));
-    // The answer goes before the state (OBSERVED, the accept's).
+    // The answer goes before the state (the accept's).
     assert_eq!(line(&mut a.as_conn).await, "$ClubCommand_InviteSent");
     assert_eq!(club_state(&mut a.as_conn).await.1.len(), 2);
 
@@ -201,11 +194,11 @@ fn inner_types(notices: &[Vec<RawMessage>]) -> Vec<Vec<u32>> {
     notices.iter().map(frame).collect()
 }
 
-/// A's club goes in A's login frames, a frame of its own before `NM_ACCOUNT_ID`'s (OBSERVED, aw),
-/// so the club window is filled before the first world loads; B, only invited, gets none there:
-/// its invite comes after its world entry, where the client prompts (FACT `FUN_1402357c0`).
+/// A's club goes in A's login frames, a frame of its own before `NM_ACCOUNT_ID`'s (aw), so the
+/// club window is filled before the first world loads. B, only invited, gets none there. Its
+/// invite comes after its world entry, where the client prompts (`FUN_1402357c0`).
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn club_state_goes_in_the_login_frames() {
+async fn club_state_in_login() {
     let prepare = |store: &mut Store| {
         seed(store);
         let invite = libretrv_store::MemberRow {
@@ -250,12 +243,12 @@ async fn club_state_goes_in_the_login_frames() {
     );
 }
 
-/// A disbanded club stays in the store detached: `club.detached` lists it with its chests' filled
-/// slots, `club.restore` brings it back under a Master, who is sent it (the club window shows it
-/// again), and `club.purge` deletes an empty one with its world but refuses one whose chest holds
-/// an item.
+/// A disbanded club stays in the store detached. `club.detached` lists it with its chests' filled
+/// slots. `club.restore` brings it back under a Master, who is sent it (the club window shows it
+/// again). `club.purge` deletes an empty one with its world but refuses one whose chest holds an
+/// item.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_detached_club_comes_back_and_an_empty_one_purges() {
+async fn empty_club_purges() {
     use libretrv_admin::results::{DetachedClub, PurgedClub};
     use libretrv_admin::{AccountRef, ClubIdParams, ClubParams, ClubRestoreParams};
 
@@ -370,9 +363,9 @@ async fn rank_names(conn: &mut Client) -> Vec<(u64, String)> {
 }
 
 /// `/club setrankname "Zq Crew" Member "Crew"` comes as `CLUB_COMMAND` 14 with the rank's number
-/// (FACT `FUN_140484a20`): the club's state names rank 3 so, and the Master is told it took.
+/// (`FUN_140484a20`): the club's state names rank 3 so, and the Master is told it took.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn setrankname_renames_the_rank_in_the_club_state() {
+async fn setrankname_renames_rank() {
     let harness = Harness::start_with(Options {
         prepare: Some(Box::new(seed)),
         ..Options::default()
@@ -406,13 +399,13 @@ fn client_event(actor: u64, name: &str, params: &[Param], component: Option<u32>
     .to_raw()
 }
 
-/// A club window event of the own 0x188.
+/// A club window event of the player's own 0x188.
 fn window(own: u64, name: &str, params: &[Param]) -> RawMessage {
     client_event(own, name, params, Some(net_event::CLUB_COMPONENT_ID))
 }
 
 /// The card's name prompt answered: `Consume (name, i64, i64)` on its 0x19E, in
-/// `ReceiveItemRPCFromClient`'s wrapping in the bag (INFERRED).
+/// `ReceiveItemRPCFromClient`'s wrapping in the bag.
 fn card_named(own: u64, card: i64, name: &str) -> RawMessage {
     let consume = [Param::text(name), Param::Int64(0), Param::Int64(0)];
     let mut payload = net_event::encode_params(&consume);
@@ -527,11 +520,11 @@ async fn the_window_ranks_kicks_and_disbands() {
     assert!(clubs.is_empty());
 }
 
-/// The permission grid's box answers as the official server does (OBSERVED, the 2026-12-05
-/// capture): a world notice naming the permission's install key, then the club's state, and no
+/// The permission grid's box answers as the official server does (the club capture): a world
+/// notice naming the permission's install key, then the club's state, and no
 /// `#INFO` line.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn rank_permission_change_answers_with_a_world_notice() {
+async fn rank_permission_sends_notice() {
     let harness = Harness::start_with(Options {
         prepare: Some(Box::new(seed)),
         ..Options::default()
@@ -610,7 +603,7 @@ async fn member_permission(a: &mut Player, b: &mut Player, club: i64, (p, on): (
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_club_line_reaches_members_with_listen() {
+async fn club_line_reaches_listeners() {
     let harness = Harness::start_with(Options {
         prepare: Some(Box::new(seed)),
         ..Options::default()
@@ -746,7 +739,7 @@ async fn into_club_world(player: &mut Session, from: u32, to: u32) -> WorldDefin
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_club_world_is_entered_from_the_window() {
+async fn club_world_entered_from_window() {
     let harness = Harness::start_with(Options {
         prepare: Some(Box::new(two_clubs)),
         ..Options::default()
@@ -836,7 +829,7 @@ fn liked_club(store: &mut Store) {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_liked_club_world_is_requested_by_its_id_and_shows_its_like() {
+async fn liked_club_world_shows_like() {
     let harness = Harness::start_with(Options {
         prepare: Some(Box::new(liked_club)),
         ..Options::default()

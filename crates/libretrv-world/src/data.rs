@@ -1,15 +1,11 @@
-//! The game data that is ours or seen on the wire, read from the repository's `data/` files:
-//! mobs.yaml (who), biomes.yaml (where), tuning.yaml (how strong and how quick), mob_tiers.yaml
-//! (a tiered mob's strength by zone level, role and prefab, [`MobTiers`]), traps.yaml (the trap
-//! blocks), loot.yaml (what loot gives, [`LootRules`]), liquids.yaml (how each liquid flows,
-//! [`crate::flow::Liquids`]), fishing.yaml (what fishing needs beyond the install,
-//! [`crate::fishing::FishingData`]), clubs.yaml (clubs' numbers, rank defaults and world,
-//! [`crate::clubs::ClubData`]) and kits.yaml (what a dungeon kit is, [`KitData`]). Each value's
-//! source is the comment beside it there, not here.
-//!
-//! [`Data::builtin`] is the copy built into the binary, the one the server and the tests read;
-//! [`Data::parse`] reads any other. Mob names are resolved to [`MobId`]s as the files are read,
-//! and data whose names do not resolve or whose numbers are not above 0 is refused.
+//! Game data read from the repository's `data/` files, either trvd's own choices or values from the
+//! official server. The files are mobs.yaml (which mobs), biomes.yaml (where) and tuning.yaml (how
+//! strong and how fast). Then mob_tiers.yaml (a tiered mob's strength by zone level, role and
+//! prefab, [`MobTiers`]) and traps.yaml (the trap blocks). Then loot.yaml (what loot gives,
+//! [`LootRules`]) and liquids.yaml (how each liquid flows, [`crate::flow::Liquids`]). Then
+//! fishing.yaml (what fishing needs beyond the game files, [`crate::fishing::FishingData`]) and
+//! clubs.yaml (club numbers, rank defaults and world, [`crate::clubs::ClubData`]). Last, kits.yaml
+//! (what a dungeon kit is, [`KitData`]).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, LazyLock};
@@ -32,7 +28,6 @@ use crate::worlds::{Biome, ZoneLevel};
 pub struct MobId(usize);
 
 /// A mob of the roster, with mobs.yaml's defaults filled in.
-#[allow(missing_docs)] // mobs.yaml's keys
 #[derive(Debug, Clone, PartialEq)]
 pub struct Mob {
     pub name: String,
@@ -55,7 +50,6 @@ pub struct Mob {
 
 /// A Good Karma NPC (mobs.yaml's `good_karma`): a noaggro collectible born like the open ground's
 /// mobs, which a player does not fight; not a mob of the roster.
-#[allow(missing_docs)] // mobs.yaml's keys
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct GoodKarma {
@@ -80,7 +74,6 @@ pub struct HubCritters {
 }
 
 /// One critter of the hub: its mob, a roster name, and where it lives.
-#[allow(missing_docs)] // mobs.yaml's keys
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CritterHome {
@@ -90,7 +83,6 @@ pub struct CritterHome {
 
 /// How a mob that shoots fires (mobs.yaml); its bullet and life are its ability's shooter's
 /// ([`crate::Ranged::of`]).
-#[allow(missing_docs)] // mobs.yaml's keys
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Shot {
@@ -158,10 +150,6 @@ impl MobDraw {
 
     /// The draw of `names`' weights, each name a mob of the roster (`find`), in the roster's
     /// order; `key` of `file` names the list in a fault.
-    ///
-    /// # Errors
-    ///
-    /// A [`DataError`]: a name that is no mob, or a weight that is not above 0.
     pub(crate) fn from_weights(
         file: &str,
         key: &str,
@@ -249,9 +237,9 @@ pub struct DungeonRow {
     pub air: Option<[f64; 11]>,
     /// Whether mobs stand at its dungeons' spots: its boss, elites and enemies.
     pub mobs: bool,
-    /// How many times the weights' and the chance's dungeons a hex draws: its lair sites are this
-    /// many draws by `lairs`, the last one at the factor's fraction, its large dungeon's chance and
-    /// its most recipe lairs this many times theirs.
+    /// How many times the weights' and the chance's dungeons a hex draws. Its lair sites are this
+    /// many draws by `lairs`, the last one at the factor's fraction. Its large dungeon's chance and
+    /// its most recipe lairs are this many times theirs.
     pub density: f64,
     /// The shares of its dungeons' spots that hold Cursed Skulls in place of a boss
     /// ([`crate::skulls`]).
@@ -290,8 +278,7 @@ impl OutpostRow {
 
 /// The shares of a biome's dungeon spots that hold Cursed Skulls in place of a boss
 /// (biomes.yaml's `dungeons.skulls`, [`crate::skulls`]): each spot draws once, with a seed of its
-/// own, so a dungeon keeps them for its world's life. A recipe lair's boss and a large dungeon's
-/// never hold them (OBSERVED, 0 of 45 each).
+/// own, so a dungeon keeps them for its world's life.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct SkullShares {
     /// Of its lairs' boss spots.
@@ -373,7 +360,7 @@ impl DungeonsRow {
             return Err(DataError(what));
         }
         let share = |value: f64| (0.0..=1.0).contains(&value);
-        // 0 to 5 sites: no official hex held more (OBSERVED).
+        // 0 to 5 sites: no official hex held more.
         let weights = row.lairs.len() <= 6 && row.lairs.iter().all(|&w| w >= 0.0 && w.is_finite());
         if !weights || row.lairs.iter().sum::<f64>() <= 0.0 {
             let what = format!("biomes.yaml: {biome} dungeons.lairs are no weights");
@@ -427,7 +414,8 @@ pub struct MobTier {
     pub physical: f32,
     /// Its stat 40, Dark, 0 for none.
     pub dark: f32,
-    /// Where the values come from (FACT, OBSERVED, WIKI, INFERRED or ours).
+    /// Where the values come from, in words: the client, a capture ("seen"), the wiki, an
+    /// inference or a choice made here.
     pub source: String,
 }
 
@@ -453,7 +441,6 @@ fn no_factor() -> f32 {
 }
 
 /// The roles' factors (mob_tiers.yaml's `roles`), one for each [`crate::mobs::MobRole`].
-#[allow(missing_docs)] // mob_tiers.yaml's keys, MobRole's variants
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct MobRoles {
@@ -593,7 +580,7 @@ impl FixedMob {
     }
 }
 
-/// The most slots a [`BossMod`] fills (ours: a mob's 16 less its slot 0).
+/// The most slots a [`BossMod`] fills (a mob's 16 less its slot 0).
 const MOD_SLOTS: usize = 15;
 
 /// A boss modification (mob_tiers.yaml's `mods`; [`crate::mobs::affixes`]): what an affixed
@@ -601,7 +588,7 @@ const MOD_SLOTS: usize = 15;
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct BossMod {
-    /// Its name, the WIKI's in lower case.
+    /// Its name, the wiki's in lower case.
     pub name: String,
     /// Its weight in the draw (1 by default).
     #[serde(default = "one")]
@@ -647,7 +634,6 @@ pub struct BossMod {
 
 /// What sets a [`BossMod`]'s `struck` off, as its entry's 0x12C s2 holds it: a hit it takes or
 /// deals, at `chance`, no sooner than `cooldown` seconds after the last.
-#[allow(missing_docs)] // mob_tiers.yaml's keys
 #[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ModTrigger {
@@ -657,10 +643,9 @@ pub struct ModTrigger {
 }
 
 /// One 0x102 entry a [`BossMod`] puts in its boss's spawn: an effect of prefab
-/// `abilities/npc/affixes/affix` with its trigger component `comp` and its 0x14C, the
-/// `particle` at `at` or a pulse's `tint` (its four bytes), and section 2 doubles of the trigger
-/// component by field (`crate::mobs::affixes`).
-#[allow(missing_docs)] // mob_tiers.yaml's keys
+/// `abilities/npc/affixes/affix`. It has its trigger component `comp` and its 0x14C, the
+/// `particle` at `at` or a pulse's `tint` (its four bytes). It also has section 2 doubles of the
+/// trigger component by field (`crate::mobs::affixes`).
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ModEntry {
@@ -737,10 +722,10 @@ impl MobTiers {
         &self.mods
     }
 
-    /// The table of `text`, refused unless its levels are the 16 zone levels in order, and every
-    /// row has a source and numbers in range: health, outgoing, physical and every factor above 0,
-    /// stability, Dark and a role's `health_add` 0 or more; each prefab row fits by path or by
-    /// host, not both.
+    /// The table of `text`, refused unless its levels are the 16 zone levels in order. Every row
+    /// must have a source and numbers in range. Health, outgoing, physical and every factor must
+    /// be above 0. Stability, Dark and a role's `health_add` must be 0 or more. Each prefab row
+    /// fits by path or by host, not both.
     fn parse(text: &str) -> Result<Self, DataError> {
         let tiers: Self = read("mob_tiers.yaml", text)?;
         let fault = |what: String| DataError(format!("mob_tiers.yaml: {what}"));
@@ -861,7 +846,6 @@ impl MobTiers {
 }
 
 /// A boss's move beside its basic attack (mobs.yaml's `boss_moves`).
-#[allow(missing_docs)] // mobs.yaml's keys
 #[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct MoveTuning {
@@ -873,7 +857,6 @@ pub struct MoveTuning {
 }
 
 /// A boss's moves beside its basic attack (mobs.yaml's `boss_moves`).
-#[allow(missing_docs)] // mobs.yaml's keys
 #[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct BossMoves {
@@ -882,7 +865,6 @@ pub struct BossMoves {
 }
 
 /// A mob's mind (tuning.yaml's `ai`), which each mob's seed carries ([`crate::mobs::MobSeed`]).
-#[allow(missing_docs)] // tuning.yaml's keys
 #[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Ai {
@@ -938,7 +920,7 @@ pub struct Ai {
 
 impl Ai {
     /// A mob's running speed in a chase, in blocks a second: its MovementSpeed times 0.1, the
-    /// client's blocks a second for one point of it (INFERRED, mobs/sheet.rs's module docs).
+    /// client's blocks a second for one point of it.
     #[must_use]
     pub fn chase_speed(&self) -> f32 {
         self.speed * 0.1
@@ -965,7 +947,6 @@ impl Ai {
 }
 
 /// An admin's `!spawn` (tuning.yaml's `admin_spawn`).
-#[allow(missing_docs)] // tuning.yaml's keys
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct AdminSpawn {
@@ -974,7 +955,6 @@ pub struct AdminSpawn {
 }
 
 /// Every world's mobs (tuning.yaml's `world`).
-#[allow(missing_docs)] // tuning.yaml's keys
 #[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct WorldMobs {
@@ -985,7 +965,6 @@ pub struct WorldMobs {
 }
 
 /// The columns' residents (tuning.yaml's `spawner`).
-#[allow(missing_docs)] // tuning.yaml's keys
 #[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Spawner {
@@ -1002,7 +981,6 @@ pub struct Spawner {
 
 /// The dungeons' runs, where a hex's lairs may stand and the cells of them a ground keeps
 /// (tuning.yaml's `dungeons`).
-#[allow(missing_docs)] // tuning.yaml's keys
 #[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Dungeons {
@@ -1035,7 +1013,6 @@ pub struct Dungeons {
 }
 
 /// Hits and health (tuning.yaml's `combat`).
-#[allow(missing_docs)] // tuning.yaml's keys
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Combat {
@@ -1053,7 +1030,6 @@ pub struct Combat {
 }
 
 /// A player's allies (tuning.yaml's `allies`).
-#[allow(missing_docs)] // tuning.yaml's keys
 #[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Allies {
@@ -1071,7 +1047,6 @@ pub struct Allies {
 }
 
 /// Loot cubes and the community chests (tuning.yaml's `loot`).
-#[allow(missing_docs)] // tuning.yaml's keys
 #[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Loot {
@@ -1092,7 +1067,6 @@ pub struct Loot {
 /// Magic Find's trigger on a dropped gear piece (tuning.yaml's `loot.magic_find`,
 /// [`crate::drops`]): each step's chance is the looter's MagicFind times `per_point`,
 /// at most `most_chance`.
-#[allow(missing_docs)] // tuning.yaml's keys
 #[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct MagicFind {
@@ -1110,7 +1084,6 @@ impl MagicFind {
 
 /// Experience (tuning.yaml's `xp`): `kill` and `lair` hold one amount
 /// for each zone level.
-#[allow(missing_docs)] // tuning.yaml's keys
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Xp {
@@ -1125,11 +1098,10 @@ pub struct Xp {
     pub rested: crate::rested::Rested,
 }
 
-/// Difficulty pay (tuning.yaml's `xp.above`, ours): a grant counted at a zone level below its
-/// world's, as a capped kill's or clear's, is multiplied by (the ordinary mob's health at the
-/// world's level ÷ at the counted one) ^ `exponent` (mob_tiers.yaml), the world's level taken at
-/// most `tiers` above the counted one, the factor at most `most`.
-#[allow(missing_docs)] // tuning.yaml's keys
+/// Difficulty pay (tuning.yaml's `xp.above`). A grant counted at a zone level below its world's,
+/// as a capped kill's or clear's, is multiplied by a factor. The factor is (the ordinary mob's
+/// health at the world's level / at the counted one) ^ `exponent` (mob_tiers.yaml). The world's
+/// level is taken at most `tiers` above the counted one, and the factor is at most `most`.
 #[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Above {
@@ -1154,7 +1126,6 @@ impl Above {
 }
 
 /// What a boss's death pays, in kills (tuning.yaml's `xp.boss`).
-#[allow(missing_docs)] // tuning.yaml's keys
 #[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct BossKills {
@@ -1189,7 +1160,6 @@ impl Xp {
 
 /// TRV mastery (tuning.yaml's `mastery`): every grant of play is the
 /// files' points divided by `slowdown` (`libretrv_content::tables::MasteryTable::grant`).
-#[allow(missing_docs)] // tuning.yaml's keys
 #[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct MasteryPace {
@@ -1253,7 +1223,6 @@ impl TryFrom<GearFile> for Gear {
 }
 
 /// Worn blocks and placed objects (tuning.yaml's `wear`).
-#[allow(missing_docs)] // tuning.yaml's keys
 #[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Wear {
@@ -1266,7 +1235,6 @@ pub struct Wear {
 }
 
 /// Crafting at a station (tuning.yaml's `crafting`, [`crate::crafting`]).
-#[allow(missing_docs)] // tuning.yaml's keys
 #[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Crafting {
@@ -1274,7 +1242,6 @@ pub struct Crafting {
 }
 
 /// A cornerstone's claim (tuning.yaml's `cornerstones`, crate::cornerstone).
-#[allow(missing_docs)] // tuning.yaml's keys
 #[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Cornerstones {
@@ -1287,7 +1254,6 @@ pub struct Cornerstones {
 }
 
 /// Gardening on a cornerstone (tuning.yaml's `gardening`, [`crate::garden`]).
-#[allow(missing_docs)] // tuning.yaml's keys
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Gardening {
@@ -1319,8 +1285,7 @@ pub enum Trap {
 }
 
 /// A line row's shot (traps.yaml): its `prefab` out of its cell's front once a `period`, in its
-/// value's slot, value × `step`, at `speed` along its front and for `life` seconds when it flies.
-#[allow(missing_docs)] // traps.yaml's keys
+/// value's slot, value * `step`, at `speed` along its front and for `life` seconds when it flies.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Line {
@@ -1334,11 +1299,11 @@ pub struct Line {
     pub life: Option<f32>,
 }
 
-/// An aimed row's shots (traps.yaml): the entry of `shots` that names its cell's value, its
-/// `prefab` once its `period`, in its value's slot, (value & 3) × `step`, at `speed` under the
-/// entry's `gravity` for `life` seconds: lobbed when its path comes within `near` of where its
-/// target will be, or with no gravity shot straight at where its target will be.
-#[allow(missing_docs)] // traps.yaml's keys
+/// An aimed row's shots (traps.yaml): the entry of `shots` that names its cell's value. It
+/// fires its `prefab` once its `period`, in its value's slot, (value & 3) * `step`. Each shot
+/// flies at `speed` under the entry's `gravity` for `life` seconds. It is lobbed when its path
+/// comes within `near` of where its target will be. With no gravity it is shot straight at
+/// where its target will be.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Aimed {
@@ -1360,7 +1325,6 @@ impl Aimed {
 
 /// One of an aimed row's entries (traps.yaml): the cell values it is for, its `prefab`, its
 /// `gravity` (0 a straight shot), its `period` and its `speed` over the row's.
-#[allow(missing_docs)] // traps.yaml's keys
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct AimedShot {
@@ -1381,11 +1345,10 @@ impl AimedShot {
     }
 }
 
-/// A falling row's drop (traps.yaml): with a player in its cell's box grown `side` in x and z and
-/// `below` down, its value goes to 1, and `drop_after` later its cell to air as its `prefab` drops
-/// drifting `drift` along its front; with a player near but none in it, it looks again `look`
-/// later.
-#[allow(missing_docs)] // traps.yaml's keys
+/// A falling row's drop (traps.yaml). With a player in its cell's box grown `side` in x and z and
+/// `below` down, its value goes to 1. `drop_after` later its cell goes to air as its `prefab`
+/// drops drifting `drift` along its front. With a player near but none in it, it looks again
+/// `look` later.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Falling {
@@ -1400,7 +1363,6 @@ pub struct Falling {
 }
 
 /// What every trap that shoots or drops shares (traps.yaml's `shared`, [`crate::traps`]).
-#[allow(missing_docs)] // traps.yaml's keys
 #[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct TrapShared {
@@ -1412,7 +1374,6 @@ pub struct TrapShared {
 }
 
 /// What a touch trap does to a player whose box meets its cell (traps.yaml's `on_touch`).
-#[allow(missing_docs)] // traps.yaml's keys
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(tag = "on_touch", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Touch {
@@ -1447,7 +1408,6 @@ struct TrapsFile {
 }
 
 /// tuning.yaml, read and checked ([`Data::tuning`]).
-#[allow(missing_docs)] // tuning.yaml's sections
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Tuning {
@@ -1482,7 +1442,6 @@ pub struct Tuning {
 
 /// Flakbeard, the Drowned World's open-isles world boss, a mini-boss in dragon form (tuning.yaml's
 /// `flakbeard`; [`crate::spawner::flakbeard`]).
-#[allow(missing_docs)] // tuning.yaml's keys
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct FlakbeardTuning {
@@ -1534,7 +1493,6 @@ impl Caches {
 
 /// The Sky Realm's water at generation (tuning.yaml's `sky_water`,
 /// [`crate::adventure::sky::water`]).
-#[allow(missing_docs)] // tuning.yaml's keys
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SkyWaterTuning {
@@ -1547,7 +1505,6 @@ pub struct SkyWaterTuning {
 
 /// The land worlds' fishing pools at generation (tuning.yaml's `land_pools`,
 /// [`crate::adventure::pools`]).
-#[allow(missing_docs)] // tuning.yaml's keys
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct LandPoolsTuning {
@@ -1559,7 +1516,6 @@ pub struct LandPoolsTuning {
 }
 
 /// One `fishingpools_*` layer of tuning.yaml's `land_pools`.
-#[allow(missing_docs)] // tuning.yaml's keys
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PoolLayerRow {
@@ -1584,9 +1540,9 @@ pub struct PoolLayerRow {
 }
 
 /// A biome path's own pools in a layer of tuning.yaml's `land_pools`: its rate per 10,000 surface
-/// columns (0 for none), and in place of the layer's, its spacing, its families and the least
-/// distance of a pool from any column that does not hold the surface (none when left out).
-#[allow(missing_docs)] // tuning.yaml's keys
+/// columns (0 for none). In place of the layer's, it has its spacing and its families. It also
+/// has the least distance of a pool from any column that does not hold the surface (none when
+/// left out).
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PathPoolsRow {
@@ -1613,7 +1569,6 @@ pub enum PoolSurface {
 }
 
 /// A player below the world (tuning.yaml's `void`, [`crate::void_rescue`]).
-#[allow(missing_docs)] // tuning.yaml's keys
 #[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct VoidTuning {
@@ -1625,7 +1580,6 @@ pub struct VoidTuning {
 }
 
 /// The grass and dirt tick around the players (tuning.yaml's `turf`, `libretrv_world::grow`).
-#[allow(missing_docs)] // tuning.yaml's keys
 #[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct TurfTuning {
@@ -1638,7 +1592,6 @@ pub struct TurfTuning {
 }
 
 /// A Sky Realm lair's Dark Heart (tuning.yaml's `dark_heart`, [`crate::dark_hearts`]).
-#[allow(missing_docs)] // tuning.yaml's keys
 #[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct DarkHeart {
@@ -1663,12 +1616,11 @@ pub struct OreTuning {
 #[serde(deny_unknown_fields)]
 pub struct Flask {
     /// A vial's use cooldown in seconds by its key, in place of its 0x10E f3: by Q and by its own
-    /// trigger alike. A vial with no row keeps its file's (0 on every vial, FACT).
+    /// trigger alike. A vial with no row keeps its file's (0 on every vial).
     pub use_cooldowns: BTreeMap<String, f64>,
 }
 
 /// The walks brains ask of the terrain (tuning.yaml's `walks`, [`crate::walks`]).
-#[allow(missing_docs)] // tuning.yaml's keys
 #[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Walks {
@@ -1728,8 +1680,9 @@ pub struct LootRules {
 
 impl LootRules {
     /// The gem box a `gem_box` roll gives at zone level `zone` in the world of the adventure2 file
-    /// `world` (its key): its tier, in the world's colour where `gem_box_colours` names one (the
-    /// Drowned World's `tier9_blue` at level 12), else the generic box; `None` at a level of none.
+    /// `world` (its key). It is its tier, in the world's colour where `gem_box_colours` names one
+    /// (the Drowned World's `tier9_blue` at level 12). Else it is the generic box. It is `None` at
+    /// a level of none.
     #[must_use]
     pub fn gem_box(&self, zone: u8, world: Option<&str>) -> Option<String> {
         let generic = self.gem_boxes.get(&zone)?;
@@ -1797,22 +1750,28 @@ pub struct LootNear {
     pub reach: f32,
 }
 
-/// Where a row of loot.yaml comes from: an evidence marker, one of the wiki's two sources, or ours.
-#[allow(missing_docs)] // the markers
+/// Where a row of loot.yaml comes from. Each also reads under its older spelling (`FACT`,
+/// `OBSERVED`, `WIKI-x`, `WIKI-pn`, `INFERRED`, `ours`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "kebab-case")]
 pub enum Marker {
-    #[serde(rename = "FACT")]
-    Fact,
-    #[serde(rename = "OBSERVED")]
-    Observed,
-    #[serde(rename = "WIKI-x")]
+    /// The install or the exe.
+    #[serde(alias = "FACT")]
+    Client,
+    #[serde(alias = "OBSERVED")]
+    Capture,
+    /// One of the wiki's two sources.
+    #[serde(alias = "WIKI-x")]
     WikiX,
-    #[serde(rename = "WIKI-pn")]
+    /// The wiki's other source.
+    #[serde(alias = "WIKI-pn")]
     WikiPn,
-    #[serde(rename = "INFERRED")]
+    /// Inferred from the other sources.
+    #[serde(alias = "INFERRED")]
     Inferred,
-    #[serde(rename = "ours")]
-    Ours,
+    /// Chosen by trvd.
+    #[serde(alias = "ours")]
+    Chosen,
 }
 
 /// A weighted draw of loot.yaml: each key's weight, beside its row's `src`.
@@ -2104,10 +2063,10 @@ impl LootGear {
         }
     }
 
-    /// The first fault of its rarities and stars: a row past the highest zone level, a zone level
-    /// with no row or with two, a `most` that is no rarity, a world row of no world kind, a
-    /// `shadow` key that is no Shadow tier, a star count off a piece's levels, weights that sum
-    /// to 0.
+    /// The first fault of its rarities and stars. A fault is a row past the highest zone level, a
+    /// zone level with no row or with two, or a `most` that is no rarity. It is also a world row
+    /// of no world kind, or a `shadow` key that is no Shadow tier. Or it is a star count off a
+    /// piece's levels, or weights that sum to 0.
     fn fault(&self) -> Option<String> {
         let kinds = self.worlds.keys();
         if let Some(kind) = kinds
@@ -2322,10 +2281,6 @@ impl Data {
     ];
 
     /// The data files built into the binary.
-    ///
-    /// # Panics
-    ///
-    /// Never: they are checked by this module's test.
     pub fn builtin() -> &'static Arc<Self> {
         static BUILTIN: LazyLock<Arc<Data>> = LazyLock::new(|| {
             let data = Data::parse(MOBS_YAML, BIOMES_YAML, TUNING_YAML, TRAPS_YAML);
@@ -2336,11 +2291,6 @@ impl Data {
 
     /// The data of the four files' texts, with the built-in loot.yaml, mob_tiers.yaml,
     /// liquids.yaml, fishing.yaml and clubs.yaml.
-    ///
-    /// # Errors
-    ///
-    /// A [`DataError`] naming the file: a text that does not parse, a name that resolves to
-    /// nothing, or a number that is not above 0.
     pub fn parse(mobs: &str, biomes: &str, tuning: &str, traps: &str) -> Result<Self, DataError> {
         Self::parse_files(&|file| match file {
             "mobs.yaml" => mobs,
@@ -2370,10 +2320,6 @@ impl Data {
     }
 
     /// The data of each of [`Data::FILES`]' texts as `text` gives it.
-    ///
-    /// # Errors
-    ///
-    /// As [`Data::parse`].
     pub fn parse_files<'t>(text: &dyn Fn(&str) -> &'t str) -> Result<Self, DataError> {
         let (mobs, biomes, tuning, traps) = (
             text("mobs.yaml"),
@@ -2475,13 +2421,14 @@ impl Data {
         Ok(data)
     }
 
-    /// The first problem: a mob name `!spawn` could not take or that comes twice, a Good Karma
-    /// NPC's name that comes twice or is a mob's, a number not above 0, a birth stat the client
-    /// lacks or that is the health, a player's base stat the client lacks, a walk speed that is
-    /// not the chase speed times the walking slow, an aggro that reaches past the spawn's clear
-    /// ground, no `!spawn` offset, a lots share out of 0 to 1, a gearcraft's stars out of a
-    /// piece's levels, or loot.yaml's gear rarities and stars
-    /// ([`LootGear`]'s faults) or a gem box of no zone level.
+    /// The first problem. It may be a mob name `!spawn` could not take or that comes twice, or
+    /// a Good Karma NPC's name that comes twice or is a mob's. It may be a number not above 0,
+    /// a birth stat the client lacks or that is the health, or a player's base stat the client
+    /// lacks. It may be a walk speed that is not the chase speed times the walking slow, or an
+    /// aggro that reaches past the spawn's clear ground. It may be no `!spawn` offset, a lots
+    /// share out of 0 to 1, or a gearcraft's stars out of a piece's levels. Or it is
+    /// loot.yaml's gear rarities and stars ([`LootGear`]'s faults) or a gem box of no zone
+    /// level.
     fn check(&self) -> Result<(), DataError> {
         let fits = |b: u8| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_';
         for (index, mob) in self.mobs.iter().enumerate() {
@@ -2635,10 +2582,6 @@ impl Data {
     }
 
     /// The mob `id` of this data's roster.
-    ///
-    /// # Panics
-    ///
-    /// For an id of other data with a longer roster.
     #[must_use]
     pub fn mob(&self, id: MobId) -> &Mob {
         &self.mobs[id.0]
@@ -2740,7 +2683,7 @@ impl Data {
         match prop {
             Prop::Chest(_, KitClass::Recipe) => &self.props.chests.recipe,
             Prop::Chest(_, KitClass::Large) => &self.props.chests.large,
-            // A crowd lair's, an outpost's and a shrine's: a lair's (ours).
+            // A crowd lair's, an outpost's and a shrine's: a lair's.
             Prop::Chest(..) => &self.props.chests.lair,
             Prop::OwnChest(.., n) => self
                 .props
@@ -2794,10 +2737,6 @@ impl Data {
     }
 
     /// This data with `text` as its mob_tiers.yaml.
-    ///
-    /// # Errors
-    ///
-    /// A [`DataError`] naming mob_tiers.yaml, as the built-in one is checked.
     pub fn with_mob_tiers(mut self, text: &str) -> Result<Self, DataError> {
         self.mob_tiers = MobTiers::parse(text)?;
         Ok(self)
@@ -2810,10 +2749,6 @@ impl Data {
     }
 
     /// This data with `text` as its liquids.yaml.
-    ///
-    /// # Errors
-    ///
-    /// A [`DataError`] naming liquids.yaml, as the built-in one is checked.
     pub fn with_liquids(mut self, text: &str) -> Result<Self, DataError> {
         self.liquids = crate::flow::Liquids::parse(text)?;
         Ok(self)
@@ -2843,11 +2778,6 @@ impl Data {
     }
 
     /// This data with `loot` in place of loot.yaml's, for a test of another route.
-    ///
-    /// # Errors
-    ///
-    /// What a load of the data files refuses of the result, as a gearcraft's stars out of a
-    /// piece's levels.
     pub fn with_loot(mut self, loot: LootRules) -> Result<Self, DataError> {
         self.loot = loot;
         self.check()?;
@@ -2855,10 +2785,6 @@ impl Data {
     }
 
     /// This data with `xp` in place of tuning.yaml's, for a test of another pace.
-    ///
-    /// # Errors
-    ///
-    /// What a load of the data files refuses of the result, as a slowdown under 1.
     pub fn with_xp(mut self, xp: Xp) -> Result<Self, DataError> {
         self.tuning.xp = xp;
         self.check()?;
@@ -2896,21 +2822,21 @@ impl Data {
         base
     }
 
-    /// A player's scale: the transform's (0x2E) field 4, at which the client draws it (FACT,
-    /// `FUN_14027c260` takes it for the model's node); the client's default is 1.
+    /// A player's scale: the transform's (0x2E) field 4, at which the client draws it
+    /// (`FUN_14027c260` takes it for the model's node); the client's default is 1.
     #[must_use]
     pub fn player_scale(&self) -> f32 {
         self.tuning.player.scale
     }
 
-    /// The effects the server puts on a jumping player, its own caster (FACT `FUN_140687230`).
+    /// The effects the server puts on a jumping player, its own caster (`FUN_140687230`).
     #[must_use]
     pub fn player_jump_effects(&self) -> &[String] {
         &self.tuning.player.jump_effects
     }
 
-    /// The effects the server puts on a player for each block or seed it places (FACT
-    /// `FUN_14077f560`; INFERRED that the tool's `+0xA8` is the placer).
+    /// The effects the server puts on a player for each block or seed it places
+    /// (`FUN_14077f560`, taking the tool's `+0xA8` as the placer).
     #[must_use]
     pub fn player_place_effects(&self) -> &[String] {
         &self.tuning.player.place_effects
@@ -2939,10 +2865,10 @@ impl Data {
     }
 }
 
-/// The first number of a file's `value`, at `key`, that is not above 0, but for the places
-/// (tuning.yaml's `admin_spawn.offsets` and `allies.beside`), which may be any, the player's
-/// base stats, which may be 0 as the client's constructor array's are, the garden hold's slack,
-/// a Pinnacle's Titan's wake and the respawn delay, which are 0 as the official server's are, the
+/// The first number of a file's `value`, at `key`, that is not above 0, with some exceptions. The
+/// places (tuning.yaml's `admin_spawn.offsets` and `allies.beside`) may be any. The player's base
+/// stats may be 0, as the client's constructor array's are. The garden hold's slack, a Pinnacle's
+/// Titan's wake and the respawn delay are 0, as the official server's are. Also exempt are the
 /// void's floor, a height, and an aimed trap's entries' cell values and gravity (traps.yaml).
 fn above_zero_all(file: &str, key: &str, value: &serde_norway::Value) -> Result<(), DataError> {
     use serde_norway::Value;
@@ -3040,7 +2966,7 @@ pub struct KitData {
     pub layer_pools: BTreeMap<String, BTreeMap<String, f64>>,
 }
 
-/// Where a zone's dungeon list lies that names no folder of its own (OBSERVED, the official zones'
+/// Where a zone's dungeon list lies that names no folder of its own (the official zones'
 /// f8): data/kits.yaml's `spawn_shrines.lists` names those under it by the rest.
 const GEN_LISTS: &str = "biome/gen/";
 
@@ -3058,9 +2984,9 @@ pub struct SpawnShrines {
     /// folder, without `.blueprint`, and its own turn and record where it has them.
     pub pads: BTreeMap<String, PadRow>,
     /// A biome zone's points of interest, by the word its dungeon list's row names
-    /// ([`ListUse::Targets`]): their pads, as `pads`, each `count` times in each of the zone's
-    /// hexes near the spawn, the first on the hex's site (the tutorial's Sebastian and mining pits
-    /// in the peaceful tutorial zone).
+    /// ([`ListUse::Targets`]). Their pads, as `pads`, stand `count` times in each of the zone's
+    /// hexes near the spawn, the first on the hex's site. That is how the tutorial's Sebastian and
+    /// mining pits stand in the peaceful tutorial zone.
     #[serde(default)]
     pub targets: BTreeMap<String, Vec<TargetPad>>,
     /// What stands for each dungeon list (zone f8) of the world recipes, by the list's path under
@@ -3315,7 +3241,6 @@ pub enum EventBiome {
 }
 
 /// A row of data/kits.yaml's `classes`.
-#[allow(missing_docs)] // kits.yaml's keys
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ClassRow {
@@ -3342,10 +3267,6 @@ const KITS_YAML: &str = include_str!("../../../data/kits.yaml");
 
 impl KitData {
     /// The data file built into the binary.
-    ///
-    /// # Panics
-    ///
-    /// Never: the data's test reads it.
     pub fn builtin() -> &'static Self {
         static BUILTIN: LazyLock<KitData> =
             LazyLock::new(|| KitData::parse(KITS_YAML).expect("built-in kits data"));
@@ -3353,11 +3274,6 @@ impl KitData {
     }
 
     /// The data of the file's text.
-    ///
-    /// # Errors
-    ///
-    /// A [`DataError`] for a text that does not parse, a kit left out for another reason, an
-    /// `event_biomes` kit of no event or a `cut_lairs.share` that is no share.
     pub fn parse(text: &str) -> Result<Self, DataError> {
         let data: Self = read("kits.yaml", text)?;
         if !(data.cut_lairs.share > 0.0 && data.cut_lairs.share <= 1.0) {
@@ -3546,7 +3462,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_draw_takes_each_mob_by_its_share_of_the_weights() {
+    fn draw_follows_mob_weights() {
         let draw = MobDraw(vec![(MobId(0), 3), (MobId(1), 1)]);
         let picks = [0.0, 0.74, 0.75, 0.999].map(|unit| draw.pick(unit));
         assert_eq!(picks, [0, 0, 1, 1].map(|id| Some(MobId(id))));
@@ -3554,9 +3470,9 @@ mod tests {
     }
 
     #[test]
-    fn the_built_in_data_reads_and_a_broken_name_is_refused() {
+    fn builtin_data_refuses_broken_name() {
         let data = Data::builtin();
-        // Every prefab an `npc/` one but the Sawblade's, a creature filed among abilities (FACT).
+        // Every prefab an `npc/` one but the Sawblade's, a creature filed among abilities.
         let filed = |mob: &Mob| mob.prefab.starts_with("npc/") || mob.name == "moon_disk";
         assert!(data.roster().all(|(_, mob)| filed(mob)));
         assert_eq!(data.find("Fae"), None, "names are exact");
@@ -3658,7 +3574,7 @@ mod tests {
             .for_each(|weight| *weight = 0);
         let refused = Data::clone(data).with_loot(none).unwrap_err();
         assert_eq!(refused.0, "loot.yaml: gear.stars: weights that sum to 0");
-        // clubs.yaml: the official lists (OBSERVED), the Master's the 24 named permissions and the
+        // clubs.yaml: the official lists, the Master's the 24 named permissions and the
         // deprecated 1, in the official order.
         use crate::clubs::{ClubData, Permissions, Rank};
         let clubs = data.clubs();
@@ -3675,7 +3591,7 @@ mod tests {
             clubs.permission_order(Rank::MEMBER, member),
             [1, 25, 2, 5, 10, 13, 26, 27, 17]
         );
-        // An added permission goes on the end, a removed one closes the gap (OBSERVED).
+        // An added permission goes on the end, a removed one closes the gap.
         let edited = member
             .with(crate::clubs::Permission::Invite, true)
             .with(crate::clubs::Permission::Craft, false);

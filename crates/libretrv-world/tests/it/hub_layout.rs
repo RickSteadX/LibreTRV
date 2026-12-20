@@ -1,6 +1,6 @@
 //! The default hub's layout: its spawn on the official hub's spawn point, its plaza and protected
-//! centre around it (`provisional::HUB_SPAWN_COLUMN`, docs/research/s1-gameplay-messages.md
-//! section 3.4). The other tests use the origin layout of `common::flat_worlds`.
+//! centre around it (`provisional::HUB_SPAWN_COLUMN`). The other tests use the origin layout of
+//! `common::flat_worlds`.
 
 use libretrv_store::Store;
 use libretrv_world::{
@@ -10,7 +10,7 @@ use libretrv_world::{
 use crate::common::{RED, admin, content, ids, options};
 
 #[test]
-fn the_default_hub_spawns_players_where_the_official_one_does() {
+fn default_hub_spawn_matches_official() {
     let mut store = Store::open_in_memory().unwrap();
     let content = content();
     let factory = FlatWorlds::new(&content.blocks).unwrap();

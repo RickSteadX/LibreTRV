@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# trim-install.sh: removes from a copy of the game install what trvd never reads, about 1.6 GB down
+# Removes from a copy of the game install what trvd never reads, about 1.6 GB down
 # to 0.9 GB, for a potato without a content pack (`trvd content-pack` makes a far smaller one).
 #
 #   deploy/potato/trim-install.sh DIR           lists what would go, and its size
@@ -9,10 +9,11 @@
 # install Steam or Glyph keeps up to date: the script refuses a path through steamapps or Glyph.
 #
 # What stays is what trvd reads (checked against every read of a whole start; docs/runbooks/
-# potato.md): prefabs, blueprints, models, languages/en, and ui and particles, whose names trvd
-# lists and whose archives its index check wants on disk; manifest.txt and Trove_x64.exe for the
-# build fingerprint and the framing key. Everything else goes: textures, audio, movies, fonts,
-# shaders, the anti-cheat, the other languages, the client's DLLs and programs.
+# potato.md). That is prefabs, blueprints, models and languages/en. Also ui and particles, whose
+# names trvd lists and whose archives its index check wants on disk. manifest.txt and
+# Trove_x64.exe stay for the build fingerprint and the framing key. Everything else goes:
+# textures, audio, movies, fonts, shaders, the anti-cheat, the other languages, the client's
+# DLLs and programs.
 set -euo pipefail
 
 usage() {

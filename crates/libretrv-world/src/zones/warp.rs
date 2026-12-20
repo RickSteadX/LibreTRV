@@ -1,18 +1,7 @@
-//! The client's warp of zone borders (FACT, the 103-457 exe; ported and checked bit for bit
+//! The client's warp of zone borders (the 103-457 exe; ported and checked bit for bit
 //! against the exe's own code in the worldgen probe, 250,000 inputs).
-//!
-//! A hex cell's outline is its Voronoi cell (`FUN_140951bc0`), whose every edge the client cuts
-//! into points at most 20 blocks apart (`FUN_140952f00`) and moves each point by a seed-free
-//! simplex warp of up to 10 blocks along x and along z, with features of about 70 blocks
-//! (`FUN_140952c40`). The warped outline is the polygon the client tests a position against
-//! (`FUN_140953170`), so every zone border is a wavy line, in every world. Two neighbours cut
-//! their shared edge at the same points, so their outlines meet.
-//!
-//! Not ported: the exe's f32 Voronoi clip (`FUN_1408ad050`), which this module does in f64; the
-//! points it warps can then differ in the last bits, which moves a border by a hair at most
-//! (INFERRED).
 
-/// Perlin's permutation, which the exe's simplex reads twice over (FACT, `0x141364580`).
+/// Perlin's permutation, which the exe's simplex reads twice over (`0x141364580`).
 const PERM: [u8; 256] = [
     151, 160, 137, 91, 90, 15, 131, 13, 201, 95, 96, 53, 194, 233, 7, 225, 140, 36, 103, 30, 69,
     142, 8, 99, 37, 240, 21, 10, 23, 190, 6, 148, 247, 120, 234, 75, 0, 26, 197, 62, 94, 252, 219,
@@ -29,7 +18,7 @@ const PERM: [u8; 256] = [
     128, 195, 78, 66, 215, 61, 156, 180,
 ];
 
-/// The x and z of the simplex's twelve gradients (FACT, `0x1413642f0`).
+/// The x and z of the simplex's twelve gradients (`0x1413642f0`).
 const GRAD: [(f64, f64); 12] = [
     (1.0, 1.0),
     (-1.0, 1.0),
@@ -45,21 +34,21 @@ const GRAD: [(f64, f64); 12] = [
     (0.0, -1.0),
 ];
 
-/// The skew `(√3 − 1)/2`, the unskew `(3 − √3)/6`, the third corner's `1 − 2·unskew` and the
-/// scale 70 (FACT, `0x141164f78`, `0x141164f70`, `0x141164f88`, `0x141164f90`).
+/// The skew `(sqrt(3) - 1)/2`, the unskew `(3 - sqrt(3))/6`, the third corner's `1 - 2 * unskew` and the
+/// scale 70 (`0x141164f78`, `0x141164f70`, `0x141164f88`, `0x141164f90`).
 const F2: f64 = f64::from_bits(0x3FD7_6CF5_D0B0_9954);
 const G2: f64 = f64::from_bits(0x3FCB_0CB1_74DF_99C8);
 const X2: f64 = f64::from_bits(0x3FE2_79A7_4590_331C);
 const SCALE: f64 = 70.0;
 
-/// The warp's frequency, 1/70 as an f32 (FACT, `0x141169130`), its two offsets (FACT,
-/// `0x1413664b0` to `0x1413664bc`) and its reach in blocks along each axis (FACT, `0x141235120`).
+/// The warp's frequency, 1/70 as an f32 (`0x141169130`), its two offsets
+/// (`0x1413664b0` to `0x1413664bc`) and its reach in blocks along each axis (`0x141235120`).
 const WARP_K: f32 = f32::from_bits(0x3C6A_0EA1);
 const WARP_A: [f32; 2] = [-127.0, -57.0];
 const WARP_B: [f32; 2] = [127.0, 57.0];
 const WARP_REACH: f64 = 10.0;
 
-/// The longest piece an outline's edge is cut into (FACT, `FUN_140951bc0` passes 20.0).
+/// The longest piece an outline's edge is cut into (`FUN_140951bc0` passes 20.0).
 const STEP: f32 = 20.0;
 
 /// How far a warped border may lie from the straight one, in blocks: the reach along x and along
@@ -121,8 +110,8 @@ pub fn warp(x: f32, z: f32) -> [f32; 2] {
     [along(WARP_A) + x, along(WARP_B) + z]
 }
 
-/// The points an edge from `a` to `b` is cut into, `FUN_140952f00`: `n = ceil(|b − a| / 20)`
-/// points `a + (b − a)·i/n` for `i` in `0..n`, `b` left out.
+/// The points an edge from `a` to `b` is cut into, `FUN_140952f00`: `n = ceil(|b - a| / 20)`
+/// points `a + (b - a) * i/n` for `i` in `0..n`, `b` left out.
 fn subdivide(a: [f32; 2], b: [f32; 2]) -> impl Iterator<Item = [f32; 2]> {
     let (dx, dz) = (b[0] - a[0], b[1] - a[1]);
     let length = (dx * dx + dz * dz).sqrt();
@@ -166,7 +155,7 @@ pub(crate) fn edges(
     let s = [f64::from(site[0]), f64::from(site[1])];
     for (index, other) in others.iter().enumerate() {
         let o = [f64::from(other[0]), f64::from(other[1])];
-        // Kept: the side of the bisector nearer the site, (p − m)·(o − s) <= 0.
+        // Kept: the side of the bisector nearer the site, (p - m) * (o - s) <= 0.
         let normal = [o[0] - s[0], o[1] - s[1]];
         let middle = [(o[0] + s[0]) * 0.5, (o[1] + s[1]) * 0.5];
         let side = |p: [f64; 2]| (p[0] - middle[0]) * normal[0] + (p[1] - middle[1]) * normal[1];

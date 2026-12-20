@@ -1,10 +1,10 @@
-# The giantlands family's ground shapes (libretrv_world::adventure::shapes, docs/worldgen.md section 6). A row's key is a
+# The giantlands family's ground shapes (libretrv_world::adventure::shapes). A row's key is a
 # biome path's last part or the family's biome name; a zone takes its path's row, else its family's, else its
 # data/biomes.yaml `ground` row (the legacy shape). Keys: shape, blend, tunnels, soil, wedge, plants, params.
 rows:
   # The Sundered Uplands (biome/giantlands_01): a rolling stone floor about y 66 and a slab of thin domed plates about
-  # y 124 to 134 over it, open along every hex border. Fitted to the capture of 2026-11-26 (worlds 30 and 32, 1.5 M
-  # block columns; survey-giantlands-layers section 4), OBSERVED unless marked.
+  # y 124 to 134 over it, open along every hex border. Fitted to the capture (worlds 30 and 32, 1.5 M
+  # block columns; survey-giantlands-layers section 4).
   giantlands_01: &giantlands_01
     shape: giantlands
     # The floor comes back to its own level 20 to 25 blocks in from a neighbour's ground.
@@ -20,12 +20,12 @@ rows:
       # with the neighbours' blend and splits the gaps under the slab at 64 as the capture does.
       floor: {base: 65.5, relief: 24.9, wavelength: 256, octaves: 5, gain: 0.65}
       # Floor stone: 3:0 down the whole column on 2.1 % of floor columns; 51:17 on 6.5 %, from the top down a median 9
-      # blocks (90th percentile 57). `level` is the noise's quantile for the share (ours).
+      # blocks (90th percentile 57). `level` is the noise's quantile for the share.
       patches:
         - {cell: [3, 0], wavelength: 64, level: 0.58}
         - {cell: [51, 17], wavelength: 96, level: 0.46, depth: {median: 9, spread: 4.3}}
       # Bottom = mid - floor(T/3), top = bottom + T - 1 (exact on the capture's slab columns); T up to 14. The arrival's
-      # plate (ours) is 8 thick: its top, the spawn's floor, at y 132.
+      # plate is 8 thick: its top, the spawn's floor, at y 132.
       slab: {mid: 127, most: 14, arrival: 8}
       # The plates as a sum of warped elliptical domes, one per 35-block cell, peaked (shape 0.7) so plates are thin
       # at saddles and thick far from their rims. Fitted against the capture with the toolkit (official in brackets):
@@ -34,10 +34,11 @@ rows:
       # noise's match of the survey's simplex warp at 64 (the same spread and gradient).
       domes: {cell: 35, radius: 21.1, radius_spread: 0.45, aspect: 1.6, height: 11.0, height_spread: 0.35, shape: 0.7,
         warp: 12, warp_wavelength: 27}
-      # No plate within 4 blocks of another zone (warped border), a leaky corridor between a zone's own hexes (cover
-      # 24-29 % at the border, 58 % at 8, 79 % past 20). The leaky corridor keeps an open line 3 blocks wide (ours), so
-      # the open floor is one network as the capture's is (its largest piece 76 % of the open floor; 73-89 % here, the
-      # survey's prototype without the line 34 %).
+      # No plate within 4 blocks of another zone (warped border). A leaky corridor between a zone's
+      # own hexes (cover 24-29 % at the border, 58 % at 8, 79 % past 20). The leaky corridor keeps
+      # an open line 3 blocks wide, so the open floor is one network as the capture's is. Its
+      # largest piece is 76 % of the open floor (73-89 % here, the survey's prototype without the
+      # line 34 %).
       borders:
         zone: {core: 4, within: 4, cut: 9, fade: 4.5}
         hex: {core: 1.5, within: 4, cut: 5, fade: 4.5}

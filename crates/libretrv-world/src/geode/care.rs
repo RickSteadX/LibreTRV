@@ -1,36 +1,6 @@
-//! Critter care (G7b; plan §2 G7b, gap-1-9 §2-§4, gap-2-9 §6): what a cave critter does after its
-//! birth (G7a) that the engine does not run whole. data/geode/care.yaml holds the omni tool's hit
+//! Runs critter care: what a cave critter does after its birth that the engine does not run
+//! whole. data/geode/care.yaml holds the omni tool's hit
 //! and the server's loot tables ([`CareData`]).
-//!
-//! The engine runs every chain it can ([`Readiness::chain_ready`]): the cures' aoe, periodic,
-//! splitter and heal, the killself delays, the dance, the omni tool's fuel delays. At a critter's
-//! first tick care walks its own effects (its prefab's 0x140, the picks G7a drew, the lists in
-//! them) for what G7a left off ([`CritterCare`]):
-//! - an on-heal trigger (0x12C f15, the need's `gameplay_eventspawner_<need>`): when a heal takes
-//!   its health from below f7 × its most to at least that, its list opens at the next tick
-//!   (OBSERVED its killself 0.017-0.045 s after the heal); the tend;
-//! - fuel tiers (0x1CE) whose chain drops from a server table (`plentiful_fuel_manager_tN`, fuel
-//!   12): a level the pool's amount crossed up since the last tick opens its list (the last such
-//!   level, or each with s1 f2; FACT `FUN_1406dea80`); the treasure. A fall puts nothing back;
-//! - other fuel tiers (`gameplay_subduable_fuel_tN`, fuel 11) go on the engine, which follows each
-//!   change of the pool, a rise and its fall in one frame too (OBSERVED B2 0→99→10000→0); their
-//!   sound and the recovery the install lacks do nothing. The subdue stuns and kills nothing.
-//!
-//! Opening a list: each entry whose 0x1DE the critter meets, a ready chain through the engine
-//! (cast by the critter, at the list's time), a 0x5C list in place or after its f10 (one running
-//! delay of a path at a time, as the engine's held delay), and a drop naming no item (a 0x1D4 +
-//! 0x4E, the server's table, FACT) rolled from care.yaml by its 0xD4 tags. Its cubes go to the
-//! carer through G5's queue (`gather::drop_untagged`) at the list's time, its value tags'
-//! `charge.points` (gathering.yaml) with them (`timed_loot::reliquary_xp`); a drop at once lands
-//! at the next tick (the queue's). The rest is skipped (debug). The carer is the player whose chain
-//! cast the critter's latest held effect (a cure's periodic, the omni's delay) or last pulsed it.
-//!
-//! The omni tool's pulse on a critter ([`omni_hit`]): `OnDamageDealt (critter, 0)` to its player,
-//! care.yaml `omni_hit` on the critter as the player's hit (the engine adds no second while one is
-//! pending), and the pulse's N-Charge cost. On another creature of the cave (a blastflower) the
-//! pulse is the same `OnDamageDealt (0)` and cost, with no care (OBSERVED A1: a flower's 10 pulses
-//! each answered with 0 damage and no health change; FACT the exe's entity hit, then the use's
-//! cost). A critter that dies after its care began tells `CritterDied` to its carer ([`died`]).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -49,7 +19,7 @@ use crate::events::{EntityId, Outgoing, SessionId, WorldEvent};
 use crate::instance::Instance;
 use crate::registry::Registry;
 
-/// care.yaml (module docs).
+/// care.yaml.
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CareData {
@@ -67,7 +37,6 @@ pub struct CareData {
 pub struct Table {
     /// Where its values come from.
     pub src: String,
-    /// Its drops.
     #[serde(default)]
     pub drops: Vec<Row>,
     /// Its drops by the tier its tag's `*` names, in place of `drops`.
@@ -90,12 +59,12 @@ pub struct Row {
     /// The chance it drops at all.
     #[serde(default = "always")]
     pub chance: f64,
-    /// What the cave is told of each cube.
+    /// What the cave is sent of each cube.
     #[serde(default)]
     pub event: Option<Told>,
 }
 
-/// What the cave is told of a drop's cube.
+/// What the cave is sent of a drop's cube.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Told {
@@ -153,10 +122,9 @@ struct Tiers {
     amount: f32,
 }
 
-/// What care holds of one critter (`Ents::critter_care`; module docs).
+/// What care holds of one critter (`Ents::critter_care`).
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct CritterCare {
-    /// Its prefab.
     prefab: String,
     heals: Vec<Heal>,
     tiers: Vec<Tiers>,
@@ -170,7 +138,6 @@ pub struct CritterCare {
     by: Option<SessionId>,
     /// How its care began.
     cause: Option<CareCause>,
-    /// The rolls drawn for it.
     rolls: u64,
 }
 
@@ -214,7 +181,7 @@ pub fn died(
     Vec::new()
 }
 
-/// The cave's care at `now` (module docs): a newborn critter's first look, then each cared
+/// The cave's care at `now`: a newborn critter's first look, then each cared
 /// critter's heals, tiers and due lists.
 pub fn tick(instance: &mut Instance, now: Instant) -> Vec<Outgoing> {
     let Some(cave) = instance.geode.as_ref() else {
@@ -242,7 +209,7 @@ pub fn tick(instance: &mut Instance, now: Instant) -> Vec<Outgoing> {
     events
 }
 
-/// The critter `id`'s first look (module docs): what care holds of its own effects.
+/// The critter `id`'s first look: what care holds of its own effects.
 fn look(instance: &mut Instance, id: EntityId, now: Instant) -> Vec<Outgoing> {
     let content = Arc::clone(instance.content());
     let Some(critter) = instance
@@ -267,7 +234,7 @@ fn look(instance: &mut Instance, id: EntityId, now: Instant) -> Vec<Outgoing> {
         if steps > 256 {
             break;
         }
-        // G7a put on what the engine runs whole.
+        // The spawners put on what the engine runs whole.
         if Readiness::of_chain(&path, &content.prefabs).chain_ready() {
             continue;
         }
@@ -335,7 +302,7 @@ fn meets(instance: &Instance, id: EntityId, prefab: &Prefab, now: Instant) -> bo
     (prefab.requirements.as_ref()).is_none_or(|needs| instance.sim.meets_all(id, needs, now))
 }
 
-/// One cared critter at `now` (module docs).
+/// One cared critter at `now`.
 fn follow(
     instance: &mut Instance,
     (id, care): (EntityId, &mut CritterCare),
@@ -403,7 +370,7 @@ fn carer(instance: &Instance, id: EntityId) -> Option<SessionId> {
         .map(|(_, session)| session)
 }
 
-/// Opens `paths` on the critter `id` at `now`, as of `due` (module docs).
+/// Opens `paths` on the critter `id` at `now`, as of `due`.
 fn open(
     instance: &mut Instance,
     (id, care): (EntityId, &mut CritterCare),
@@ -461,7 +428,7 @@ fn open(
     }
 }
 
-/// The lootspawn `prefab`'s table rolled for the critter `id`, given at `due` (module docs).
+/// The lootspawn `prefab`'s table rolled for the critter `id`, given at `due`.
 fn drop_table(
     instance: &mut Instance,
     (id, care): (EntityId, &mut CritterCare),
@@ -555,7 +522,7 @@ impl Dice {
     }
 }
 
-/// `session`'s omni pulse on the entity `target` at `now` (module docs): `None` when it is no
+/// `session`'s omni pulse on the entity `target` at `now`: `None` when it is no
 /// creature of its cave; nothing more for a dead one, one out of the tool's reach or a player
 /// below 0 N-Charge. Only a critter takes care.
 pub fn omni_hit(
@@ -599,8 +566,8 @@ pub fn omni_hit(
     Some(events)
 }
 
-/// What the cave `world`'s players are told when `by`'s player throws `prefab` at `at` at `now`:
-/// its spawn as that player's (a cure's aoe spawner, for G10b's throws and the tests).
+/// What the cave `world`'s players are sent when `by`'s player throws `prefab` at `at` at `now`:
+/// its spawn as that player's (a cure's aoe spawner, for the throws and the tests).
 pub fn spawn_in(
     registry: &mut Registry,
     world: WorldId,
@@ -620,7 +587,7 @@ pub fn spawn_in(
 }
 
 /// The effect `prefab` on the creature `holder` of the cave `world` as `by`'s player's hit at
-/// `now` (a module tool's, for G10a and the tests): what the players are told.
+/// `now` (a module tool's, for the tools and the tests): what the players are sent.
 pub fn apply_in(
     registry: &mut Registry,
     world: WorldId,
@@ -642,7 +609,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn care_yaml_names_its_tables_by_tag() {
+    fn care_tables_named_by_tag() {
         let care = data();
         assert!(care.omni_hit.ends_with("omni_tool_fuel_apply_delay"));
         let (tend, wild) = care.table("geodecritterloot_T1").unwrap();

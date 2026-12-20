@@ -1,20 +1,5 @@
 //! An account's delve record, kept in its profile's `extra` under [`DELVES_KEY`]. Every field the
-//! delve units keep per account is declared here; each unit reads and writes its own:
-//!
-//! | field | what | written by |
-//! |---|---|---|
-//! | `private` | the private pair, one an account (OBSERVED) | tier updates, `/delve rating` |
-//! | `public` | a public pair per class, by wire number (FACT) | tier updates, `/delve rating` |
-//! | `deepest` | the deepest depth per kind | the tier's end |
-//! | `completions` | DelvePlayerData f5 Minor, f6 Major (f9 = Major + 3, OBSERVED) | boss deaths |
-//! | `boards` | the DelveDepth boards' best per board id and period | the boards' post |
-//! | `vault` | the week's 0x272 f2 vault entries | the heavy chest, the vault key |
-//! | `records` | the week's 0x272 f3, f4 and f5 records | the tier's end (D6c) |
-//! | `throttle` | own 0x2f0 f1, the world-creation throttle | the gateway, the delve entry |
-//! | `worlds` | own 0x2f0 f0, the delve worlds entered last | the delve entry |
-//!
-//! A pair never rated reads the data's default (data/delves/rating.yaml), so a new default reaches
-//! every account that has none of its own.
+//! delve modules keep per account is declared here; each module reads and writes its own.
 
 use std::collections::BTreeMap;
 
@@ -28,7 +13,7 @@ use crate::DelveKind;
 /// The key of an account's [`DelveRecord`] in its profile's `extra` (trvd's structure).
 pub const DELVES_KEY: &str = "delves";
 
-/// An account's delve record (module docs).
+/// An account's delve record.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct DelveRecord {
@@ -47,7 +32,7 @@ pub struct DelveRecord {
     pub boards: BTreeMap<i64, BoardBest>,
     /// The week's vault entries.
     pub vault: VaultWeek,
-    /// The week's own 0x272 records (D6c).
+    /// The week's own 0x272 records.
     pub records: RecordsWeek,
     /// The world-creation throttle.
     pub throttle: Throttle,
@@ -58,11 +43,6 @@ pub struct DelveRecord {
 
 impl DelveRecord {
     /// `account`'s record; the default when it has none.
-    ///
-    /// # Errors
-    ///
-    /// The store's error, or [`StoreError::Corrupt`] for a record that does not read: it is never
-    /// taken for the default, which a save would write over it.
     pub fn load(store: &mut Store, account: AccountId) -> Result<Self, StoreError> {
         let Some(stored) = store.profile().extra(account, DELVES_KEY)? else {
             return Ok(Self::default());
@@ -73,10 +53,6 @@ impl DelveRecord {
     }
 
     /// Writes the record as `account`'s, keeping the rest of its `extra`.
-    ///
-    /// # Errors
-    ///
-    /// The store's error.
     pub fn save(&self, store: &mut Store, account: AccountId) -> Result<(), StoreError> {
         let value = self.value()?;
         store.profile().set_extras(account, &[(DELVES_KEY, &value)])
@@ -84,10 +60,6 @@ impl DelveRecord {
 
     /// The record as `extra` keeps it, for a commit that writes it with other changes
     /// (`Profiles::set_extras_with_items`).
-    ///
-    /// # Errors
-    ///
-    /// [`StoreError::Corrupt`] for a record serde cannot write (none: its maps have number keys).
     pub fn value(&self) -> Result<Value, StoreError> {
         serde_json::to_value(self)
             .map_err(|error| StoreError::Corrupt(format!("{DELVES_KEY}: {error}")))
@@ -149,14 +121,14 @@ impl DelveRecord {
     }
 
     /// Board `board`'s best in the period of `now` (Unix ms); `None` without one (the client's
-    /// −1.0).
+    /// -1.0).
     #[must_use]
     pub fn best(&self, board: i64, now: i64) -> Option<f64> {
         let best = self.boards.get(&board)?;
         (best.ends > now).then_some(best.value)
     }
 
-    /// Adds world `world` to the list, dropping the oldest past `keep` (0x2f0 f0; OBSERVED 21).
+    /// Adds world `world` to the list, dropping the oldest past `keep` (0x2f0 f0; 21 in captures).
     pub fn remember_world(&mut self, world: i64, keep: usize) {
         self.worlds.push(world);
         let over = self.worlds.len().saturating_sub(keep);
@@ -195,7 +167,7 @@ impl<T> ByKind<T> {
     }
 }
 
-/// The completion counts DelvePlayerData f5 and f6 show (OBSERVED: each +1 a boss, sent with the
+/// The completion counts DelvePlayerData f5 and f6 show (each +1 a boss, sent with the
 /// next record). The karma slots `DelveCompletionMinor` and `DelveCompletionMajor` count the same.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -271,7 +243,7 @@ impl VaultWeek {
 }
 
 /// A record of the own 0x272's f3, f4 and f5 maps: {f0 seconds, f1 depth, f2 the boss frame's
-/// Unix ms} (OBSERVED; the class's f0 default 10800.0 the boards' horizon).
+/// Unix ms} (the class's f0 default 10800.0 the boards' horizon).
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Best {
     /// f0, the seconds, as the client's f32.
@@ -296,9 +268,8 @@ impl Best {
     }
 }
 
-/// The own 0x272's delve records of one week, by their keys, which end with it (D6c; INFERRED the
-/// week: the capture's first private record of its week came as a new entry though the account had
-/// delved before).
+/// The own 0x272's delve records of one week, by their keys, which end with it. The week is a
+/// guess.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct RecordsWeek {
@@ -353,13 +324,12 @@ pub fn keep(
 /// full (f1).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Bucket {
-    /// The cap.
     pub cap: f32,
     /// The seconds to drain the cap.
     pub period_s: f32,
 }
 
-/// Own 0x2f0 f1, the world-creation throttle: a leaky bucket (FACT `FUN_140685fd0`,
+/// Own 0x2f0 f1, the world-creation throttle: a leaky bucket (`FUN_140685fd0`,
 /// `FUN_140258c80`, `FUN_140258f20`). The cap and period are the caller's data unless the record
 /// holds its own.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -402,7 +372,7 @@ impl Throttle {
         self.bucket(data).cap >= self.level_at(now, data) + 1.0
     }
 
-    /// Seconds until a world may be made: (level + 1 − cap)/(cap/period), 0 when it may now. The
+    /// Seconds until a world may be made: (level + 1 - cap)/(cap/period), 0 when it may now. The
     /// throttled sign shows the minutes rounded up.
     #[must_use]
     pub fn wait_s(&self, now: i64, data: Bucket) -> f32 {
@@ -410,14 +380,14 @@ impl Throttle {
         ((self.level_at(now, data) + 1.0 - cap) / (cap / period_s)).max(0.0)
     }
 
-    /// The gateway placement's write: f3 the level at `now`, f2 `now` (OBSERVED: f3 0.0, f2 the
+    /// The gateway placement's write: f3 the level at `now`, f2 `now` (f3 0.0, f2 the
     /// placement).
     pub fn settle(&mut self, now: i64, data: Bucket) {
         self.level = self.level_at(now, data);
         self.at_ms = now;
     }
 
-    /// A delve entry's write: one world more, f3 the level at `now` + 1, f2 `now` (OBSERVED: f3 1.0
+    /// A delve entry's write: one world more, f3 the level at `now` + 1, f2 `now` (f3 1.0
     /// after a placement).
     pub fn touch(&mut self, now: i64, data: Bucket) {
         self.level = self.level_at(now, data) + 1.0;

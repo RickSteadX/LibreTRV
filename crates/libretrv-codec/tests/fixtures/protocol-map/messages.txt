@@ -1,7 +1,7 @@
 # Synthetic mockups of every top-level message type the 103-457 exe registers (429), one per line:
 # <type id> <1 if the codec reads every wire in it, else 0> <hex of the whole message>.
 # Field numbers and kinds come from each type's reader and descriptors in the exe
-# (docs/research/protocol-map/messages.md); every value is made up (7, 4242, "Zq Mock", 10.5, ...).
+# every value is made up (7, 4242, "Zq Mock", 10.5, ...).
 # A 0 marks Float (wire 5 with 4 bytes), Byte (wire 4) or Result fields, which the codec does not read yet.
 0x00234EE2 0 34000000e24e23000392210b922113071e075a71204d6f636b26075a71204d6f636b2b922135000028413d000028414392214d000028410f
 0x00292A4A 1 0c0000004a2a290003070b071392210f

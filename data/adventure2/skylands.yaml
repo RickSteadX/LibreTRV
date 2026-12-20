@@ -1,29 +1,23 @@
-# The Cursed Skylands (libretrv_world::worlds::adventure2; notes/sky/plan.md U1 and U4, notes/gems/build.md G30): the
-# adventure world of the atlas's `h8` node, levels 8 to 15, behind the config switch world.skylands. Its scenario, zones
-# and world fields are the official WORLD_DATA's (OBSERVED, the 2026-12-16 capture's conn 4 at level 8, 9,773 B decoded
-# whole, notes/sky/travel-entry.md section 5); the other levels INFERRED as the same with their own level (gems GQ16). Its
-# ground is the sky's (`ground.kind: sky`, libretrv_world::adventure::sky::land), each ground in its own file under
-# adventure/sky/, all of them the Sky Realm's radiant islands and big island for now (notes/sky/trvd-fit.md section 8,
-# step 1) until each ground's unit fills its row. Every value carries its source in `src`: OBSERVED, FACT, INFERRED or
-# ours.
+# The Cursed Skylands (libretrv_world::worlds::adventure2): the adventure world of the atlas's `h8` node, levels 8 to
+# 15, behind the config switch world.skylands.
 
 # The atlas's items of this node, ids -29 - (L - 8) and the Light of levels 13 to 15 (2,125, 6,100, 10,000), are the
-# atlas's (FACT; notes/gems C4).
+# atlas's.
 atlas_node: h8
 
 # The levels served: world f14 = f25 = every zone's f2 = the level.
 levels:
-  8: {src: "OBSERVED conn 4: f14 8, f25 8, every zone's f2 8"}
-  9: {src: "INFERRED: as 8 with its own level (gems GQ16)"}
-  10: {src: INFERRED}
-  11: {src: INFERRED}
-  12: {src: INFERRED}
-  13: {src: INFERRED}
-  14: {src: INFERRED}
-  15: {src: "INFERRED; rank 15 is the atlas's alone"}
+  8: {src: "seen in conn 4: f14 8, f25 8, every zone's f2 8"}
+  9: {src: "inferred: as 8 with its own level"}
+  10: {src: inferred}
+  11: {src: inferred}
+  12: {src: inferred}
+  13: {src: inferred}
+  14: {src: inferred}
+  15: {src: "inferred; rank 15 is the atlas's alone"}
 
-# An odd-odd hex of a zone with f21 2 takes its f20 ground (FACT `FUN_140946b00`; OBSERVED, zones 6 to 10's big island
-# alternates, notes/sky/layout.md section 3).
+# An odd-odd hex of a zone with f21 2 takes its f20 ground (`FUN_140946b00`; seen, zones 6 to 10's big island
+# alternates).
 sub_biomes: true
 
 scenario:
@@ -35,112 +29,106 @@ scenario:
   noise_scale: [300, 300]                       # scenario f7
   jitter: 0.85                                  # scenario f12
   ring_random: true                             # scenario f3
-  f13: false                                    # scenario f13, meaning UNKNOWN
+  f13: false                                    # scenario f13, meaning unknown
   loot: [LootTable_GlobalDrops, LootTable_World_Curselands, LootTable_Cubits, LootTable_NPCType, LootTable_GlobalHarvesting,
     LootTable_GlobalHoliday]                    # scenario f1, this order
   services: [[respawn_controller, respawn_releasable], [worldnpctags, worldnpctags_boss_random]]   # scenario f6
   npc_tags: {share: 0.025, tags: [affixes, elite, worldboss, raredrop, smallchest, lairchest, bindingdarkness,
-    constellation_dragon_fragment]}             # the worldnpctags service's 0x3FE body (travel-entry section 8)
+    constellation_dragon_fragment]}             # the worldnpctags service's 0x3FE body
   crystal_gear: false
-  info_f6: level                                # NM_WORLD_INFO f6 8, the level (travel-entry section 2)
-  # World f15, meaning UNKNOWN: the centre of the 128-square holding hex (0, 0)'s site, y -1 (OBSERVED [64, -1, -64];
-  # the rule notes/sky/gap-1-8.md section 2).
+  info_f6: level                                # NM_WORLD_INFO f6 8, the level
+  # World f15, meaning unknown: the centre of the 128-square holding hex (0, 0)'s site, y -1 ([64, -1, -64]).
   spawn_field: {square: 128, y: -1}
-  src: "OBSERVED conn 4 (travel-entry sections 5 and 8)"
+  src: "seen in conn 4"
 
 # Its open ground's births are promoted to world bosses alone, none to kill-quest elites (data/spawn_layers.yaml
-# `ranks.quest_elite`), at the worldnpctags service's share above (`npc_tags.share`). OBSERVED conn 4: each of the 32
-# kill-quest births stood exactly on a quest controller, its quest's boss; none of the 223 open form-A births was one,
-# and 8 of them were world bosses (notes/gems G36).
+# `ranks.quest_elite`), at the worldnpctags service's share above (`npc_tags.share`).
 quest_elites: false
 
-# A lair clear pays this many of its zone's kills (libretrv_world::kill_quests; OBSERVED 3,276 at L8 against the kill's
-# 94, notes/sky/mobs-bosses.md section 8). The builder's default of gems GQ13 (unanswered): the DW's 20 stays the global
-# row's.
-xp: {lair_per_kill: 34.85, src: "OBSERVED: 3,276 for each of two lair clears at L8 (34.85 x 94); gems C20, GQ13 default"}
+# A lair clear pays this many of its zone's kills (libretrv_world::kill_quests; seen 3,276 at L8 against the kill's
+# 94). The global row keeps the Drowned World's 20.
+xp: {lair_per_kill: 34.85, src: "seen: 3,276 for each of two lair clears at L8 (34.85 x 94)"}
 
-# What its kits stand (libretrv_world::dungeon_runs::KitPlan; notes/sky/plan.md U10, gems G36), as the Drowned World's:
-# a lair's controller runs a quest of its zone's pool (data/world_quests.yaml `pools`: OBSERVED the boss follows the
-# family, not the kit), its residents its kit's row's or its biome's `dungeon_mobs` (data/biomes.yaml); a Large its row's
-# boss, rooms and a resident on every NPC cell, one of no row its zone's Larges' rows; no mini boss of its biome's.
+# What its kits place (libretrv_world::dungeon_runs::KitPlan), as the Drowned World's. A lair's
+# controller runs a quest of its zone's pool (data/world_quests.yaml `pools`: seen the boss follows
+# the family, not the kit). Its residents are its kit's row's or its biome's `dungeon_mobs`
+# (data/biomes.yaml). A Large places its row's boss, rooms and a resident on every NPC cell, and one
+# of no row its zone's Larges' rows. No mini boss of its biome's.
 kits:
-  lair_residents: 5    # OBSERVED: 5 a lair (mean 4.6 and 4.7, 1 to 5 in view; mobs-bosses section 2)
-  rooms: 2             # OBSERVED: the death knight dungeon's two lesser bosses (mobs-bosses section 5)
-  promote: 0.0405      # OBSERVED: 9 of 222 lair and dungeon residents world bosses
-  src: "OBSERVED conn 4 (notes/sky/mobs-bosses.md sections 2 and 5, gap-1-6.md sections 2 and 4) unless marked"
+  lair_residents: 5    # 5 a lair (mean 4.6 and 4.7, 1 to 5 in view)
+  rooms: 2             # The death knight dungeon's two lesser bosses
+  promote: 0.0405      # 9 of 222 lair and dungeon residents world bosses
+  src: "seen in conn 4 unless marked"
   rows:
     thorvianmound: {residents: {biped_skeleton_viking: 6, beetle_cave: 5, biped_skeleton_knight: 5, biped_wight_king: 4, wraith: 4},
       bosses: {quest_kill_death_knight_dungeon: 1}, rooms: {quest_kill_wraith_boneblade: 1, quest_kill_wraith_rimetalon: 1},
-      src: "OBSERVED: the death knight dungeon at (-1090, 107, 703), not entered: its residents seen and its three quests"}
+      src: "seen: the death knight dungeon at (-1090, 107, 703), not entered: its residents seen and its three quests"}
     mansion: {residents: {spider_brown: 11, biped_mushroom: 9, biped_mushroom_cave: 5, shadow_knight: 3, bee: 2},
       bosses: {quest_kill_biped_mushroom_dungeon: 1}, rooms: {quest_assault_bees: 1, quest_assault_gloomwings: 1},
-      src: "INFERRED: the Drowned World's row of the kit (OBSERVED there); the unentered mansion at (-1089, 106, 1856) showed its five kinds, no quest"}
+      src: "inferred: the Drowned World's row of the kit (seen there); the unentered mansion at (-1089, 106, 1856) showed its five kinds, no quest"}
     lair/highlands/beehive: {residents: {bee: 29, bee_firefly: 4, shadow_knight: 1},
-      src: "OBSERVED: the caterpillar's beehive lair here (bee 4, bee_firefly 1) and the Drowned World's 6 (bee 25, bee_firefly 3, shadow_knight 1)"}
-    lair/undead/mushroom: {residents: {biped_mushroom_cave: 4, beetle_cave: 1}, src: "OBSERVED: 1 lair, a viking king's"}
+      src: "seen: the caterpillar's beehive lair here (bee 4, bee_firefly 1) and the Drowned World's 6 (bee 25, bee_firefly 3, shadow_knight 1)"}
+    lair/undead/mushroom: {residents: {biped_mushroom_cave: 4, beetle_cave: 1}, src: "seen: 1 lair, a viking king's"}
   zones:
-    islands_highlands_islandlakes_01: {larges: [mansion], src: "INFERRED: the highland Large held (domeofcreation, medievalcastle and the zone-6 alternates' unseen)"}
-    islands_highlands_01: {larges: [mansion], src: INFERRED}
-    islands_undead_01: {larges: [thorvianmound], src: "INFERRED: the undead Large held (kingtomb2, hauntedmansion2 unseen)"}
-    islands_undead_small_01: {larges: [thorvianmound], src: INFERRED}
+    islands_highlands_islandlakes_01: {larges: [mansion], src: "inferred: the highland Large held (domeofcreation, medievalcastle and the zone-6 alternates' unseen)"}
+    islands_highlands_01: {larges: [mansion], src: inferred}
+    islands_undead_01: {larges: [thorvianmound], src: "inferred: the undead Large held (kingtomb2, hauntedmansion2 unseen)"}
+    islands_undead_small_01: {larges: [thorvianmound], src: inferred}
 
-# Where its kits and lots stand (libretrv_world::adventure::dungeons::gem, ::lots; notes/sky/plan.md U9, gems G38): the
-# Drowned World's rules on the sky's land, from the 04 capture's census (notes/sky/gap-1-6.md section 3). The starts' pads
-# are data/kits.yaml's `islands` pad (libretrv_world::adventure::shrines); no outpost else (OBSERVED: none off the starts).
+# Where its kits and lots are placed (libretrv_world::adventure::dungeons::gem, ::lots): the
+# Drowned World's rules on the sky's land, from the 04 capture's census. The starts' pads
+# are data/kits.yaml's `islands` pad (libretrv_world::adventure::shrines); no outpost else (none off the starts).
 placement:
   lairs:
-    ring: {radius: 32, slack: 2, span: [30, 93]}   # OBSERVED: 76 of 76 anchors within 2 of a 128-square's local 32 or 96, the other axis 30-93
-    inset: 26                                       # OBSERVED: every anchor 26.2 or more inside its hex's straight cell
-    spacing: 35                                     # OBSERVED: records 35.0 or more apart
-    anchor_spacing: 31                              # OBSERVED: anchors 31 or more apart, the larger of x and z
-    large_clear: 94                                 # OBSERVED: anchors and records 94 or more from a Large's square's centre
-    tries: 24                                       # ours, as the Drowned World's
-    # A lair stands on its land: its anchor over land (ours, the owner's playtest of the Drowned World) and a quarter of
-    # its ring (INFERRED: the least share of 74 land lairs' ring 2 on land 0.27, the two radiant water lairs' 0 and 0.17).
+    ring: {radius: 32, slack: 2, span: [30, 93]}   # 76 of 76 anchors within 2 of a 128-square's local 32 or 96, the other axis 30-93
+    inset: 26                                       # Every anchor 26.2 or more inside its hex's straight cell
+    spacing: 35                                     # Records 35.0 or more apart
+    anchor_spacing: 31                              # Anchors 31 or more apart, the larger of x and z
+    large_clear: 94                                 # Anchors and records 94 or more from a Large's square's centre
+    tries: 24                                       # as the Drowned World's
+    # A lair stands on its land: its anchor over land (from a Drowned World playtest) and a quarter of
+    # its ring.
     land_ring: 0.25
     layers:
-      biome/gen/adventure2/lair_highlands: {per_hex: [1, 4], alt: [2, 8], src: "INFERRED from the complete hexes: 1-4 (mean 2.0), alternates 2 and 8 or more (gap-1-6 section 3.2)"}
-      biome/gen/adventure2/lair_undead: {per_hex: [3, 5], alt: [3, 9], src: "INFERRED from the complete hexes: undead_small 3-5 (mean 3.5), undead 3, the alternate 9 (gap-1-6 section 3.2)"}
+      biome/gen/adventure2/lair_highlands: {per_hex: [1, 4], alt: [2, 8], src: "inferred from the complete hexes: 1-4 (mean 2.0), alternates 2 and 8 or more"}
+      biome/gen/adventure2/lair_undead: {per_hex: [3, 5], alt: [3, 9], src: "inferred from the complete hexes: undead_small 3-5 (mean 3.5), undead 3, the alternate 9"}
       biome/gen/adventure2/lair_radiant: {per_hex: [1, 2], air: [54, 77, 97, 109, 122, 133, 144, 151, 156, 164, 181],
-        src: "INFERRED: 4 records in zone 12's one hex seen in part; the heights the Sky Realm's 70 lair records' deciles (data/biomes.yaml radiant01), OBSERVED here at 119 in the air and 106 under an island"}
-    src: "OBSERVED gap-1-6 sections 3.1-3.5 unless marked; the lair y rule section 3.3 (the median top of the natural segment nearest, rings 1-2, + 1)"
-  large_plug: {least: 82, most: 95, src: "OBSERVED: the 9 fitted plugs at 82 to 95 (gap-1-6 section 3.7); the rule UNKNOWN, the slab's natural top at the plug INFERRED (plan U9), clamped to the range (ours)"}
-  # Each cornerstone layer's rows by its ground's biome, an alternate's under `alt` (gen notes; plan U9). `share` the chance a
-  # map column is a lot (a lattice point on a lattice): tuned (ours) so that the lots a hex stands, those over the void or
-  # too near an outline refused, come to the capture's rate in `src`; `margin` the land around it; its base's top the
-  # ring's `stat` (0.5 the median) plus an offset by weights.
+        src: "inferred: 4 records in zone 12's one hex seen in part; the heights the Sky Realm's 70 lair records' deciles (data/biomes.yaml radiant01), seen here at 119 in the air and 106 under an island"}
+    src: "seen unless marked; the lair y rule (the median top of the natural segment nearest, rings 1-2, + 1)"
+  large_plug: {least: 82, most: 95, src: "seen: the 9 fitted plugs at 82 to 95; the rule unknown, the slab's natural top at the plug inferred, clamped to the range (chosen here)"}
+  # Each cornerstone layer's rows by its ground's biome, an alternate's under `alt`.
   island_lots:
     layers:
       biome/gen/cornerstones08:
         rows:
           islands_highlands_bigisland_01: {share: 0.53, lattice: true, margin: 9, ring: 4, stat: 0.5,
             offsets: {0: 13, -1: 8, -2: 6, -3: 2, -4: 3, -6: 1, 1: 1},
-            src: "OBSERVED (-4,0): 34 lots on 11.3 % of its map columns (ours 0.113 of its 309 whole at the capture seed), 9 or more from the outline, clear of the pad, top - the median ground 4 around by the offsets; the lattice INFERRED (nearest 32 x17, 35.8 x14), gen-highlands_bigisland section 11"}
+            src: "seen at (-4,0): 34 lots on 11.3 % of its map columns (trvd 0.113 of its 309 whole at the capture seed), 9 or more from the outline, clear of the pad, top - the median ground 4 around by the offsets; the lattice inferred (nearest 32 x17, 35.8 x14)"}
           islands_undead_bigisland_01: {share: 0.53, lattice: true, margin: 9, ring: 4, stat: 0.5,
-            offsets: {0: 13, -1: 8, -2: 6, -3: 2, -4: 3, -6: 1, 1: 1}, src: "INFERRED: the highland starts' (the undead starts unseen)"}
+            offsets: {0: 13, -1: 8, -2: 6, -3: 2, -4: 3, -6: 1, 1: 1}, src: "inferred: the highland starts' (the undead starts unseen)"}
           radiant_bigisland: {share: 0.107, margin: 8, ring: 1, stat: 0.25, offsets: {0: 1},
-            src: "OBSERVED zone 11: 34 lots on 10.7 % of its columns (ours 0.105 of (-6,3)), none sharing an edge, 7.7 or more from the outline, top the 25th percentile of the 1-block ring (21 of 34 exact), gen-radiant_bigisland section 6"}
+            src: "seen in zone 11: 34 lots on 10.7 % of its columns (trvd 0.105 of (-6,3)), none sharing an edge, 7.7 or more from the outline, top the 25th percentile of the 1-block ring (21 of 34 exact)"}
       biome/gen/cornerstones01:
         rows:
-          islands_highlands_01: {share: 0.019, ring: 4, stat: 0.5, ring_land: 0.8, offsets: {-1: 1}, src: "OBSERVED zone 7: 7 lots of 1,476 map columns (1.6 a hex; ours 1.4), their ring land 0.8 or more, top median - 1"}
+          islands_highlands_01: {share: 0.019, ring: 4, stat: 0.5, ring_land: 0.8, offsets: {-1: 1}, src: "seen in zone 7: 7 lots of 1,476 map columns (1.6 a hex; trvd 1.4), their ring land 0.8 or more, top median - 1"}
           islands_highlands_islandlakes_01: {share: 0.05, ring: 4, stat: 0.5, through_plates: true, offsets: {0: 1, -2: 1},
-            src: "OBSERVED zone 6: 2 lots, 0.65 a 10,000 block columns (5.7 a hex; ours 5.7), on the low ground under the plates (gen-highlands_lakes section 16)"}
-          islands_undead_01: {share: 0.017, ring: 4, stat: 0.5, offsets: {-1: 1}, src: "OBSERVED zone 8: 5 lots, 1 to 3 a hex (ours 2.0), top median - 1"}
+            src: "seen in zone 6: 2 lots, 0.65 a 10,000 block columns (5.7 a hex; trvd 5.7), on the low ground under the plates"}
+          islands_undead_01: {share: 0.017, ring: 4, stat: 0.5, offsets: {-1: 1}, src: "seen in zone 8: 5 lots, 1 to 3 a hex (trvd 2.0), top median - 1"}
           islands_undead_small_01: {share: 0.018, ring: 4, stat: 0.5, offsets: {0: 3, -1: 3, -2: 2, -3: 1, -4: 1},
-            src: "OBSERVED zones 9-10: 10 lots, 1.8 a 100,000 block columns (1.6 a hex; ours 1.3 and 1.9), top median 0 to -4"}
+            src: "seen in zones 9-10: 10 lots, 1.8 a 100,000 block columns (1.6 a hex; trvd 1.3 and 1.9), top median 0 to -4"}
         alt:
-          islands_highlands_bigisland_01: {share: 0.0122, ring: 4, stat: 0.5, offsets: {-1: 1}, src: "OBSERVED: 3 a hex on zones 6-7's alternates (ours 3.2 and 2.7), top median - 1"}
-          islands_undead_bigisland_01: {share: 0.0084, ring: 4, stat: 0.5, offsets: {0: 2, -1: 2, -2: 2}, src: "OBSERVED: 1 to 3 a hex on zones 8-10's alternates (ours 2.1 to 2.2), top median 0 to -2"}
-    src: "gen-highlands_bigisland section 11, gen-radiant_bigisland section 6, gen-highlands, gen-highlands_lakes, gen-undead, gen-undead_small, gen-undead_bigisland; plan U9"
+          islands_highlands_bigisland_01: {share: 0.0122, ring: 4, stat: 0.5, offsets: {-1: 1}, src: "seen: 3 a hex on zones 6-7's alternates (trvd 3.2 and 2.7), top median - 1"}
+          islands_undead_bigisland_01: {share: 0.0084, ring: 4, stat: 0.5, offsets: {0: 2, -1: 2, -2: 2}, src: "seen: 1 to 3 a hex on zones 8-10's alternates (trvd 2.1 to 2.2), top median 0 to -2"}
+    src: "seen in the capture, ground by ground; each row's src gives the figures"
 
 # Its open ground's creatures are data/spawn_layers.yaml's points-model rows on its grounds: the zones' spawn layers,
-# the mana points of `islands_aircurrents` (this file's `layers` `mana` key stays empty: gems C22) and `radiant_spawns`'
-# giants (notes/gems G36).
+# the mana points of `islands_aircurrents` (this file's `layers` `mana` key stays empty) and `radiant_spawns`'
+# giants.
 
-# Where a block column's zone is tested: at its corner, as the client tests it (notes/sky/gap-1-4.md section 1; gems GQ10).
+# Where a block column's zone is tested: at its corner, as the client tests it.
 layout: {zone_test: corner}
 
-# The world definition's own fields (OBSERVED conn 4, as the Drowned World's).
+# The world definition's own fields, as the Drowned World's.
 world:
   f13: true
   f19: -1
@@ -149,24 +137,22 @@ world:
   # f3 an empty bigmap, written in the op-byte form, as the Drowned World's.
   f28: {f0: 1501.0, f1: [], f2: -1, f3: bigmap_clear, f4: 0.5, f5: -1, f6: -1, f7: 77, f8: -1, f9: -1, f10: 0}
 
-# The day clock, world f9 (OBSERVED: f1 480, f4 1.0).
+# The day clock, world f9 (f1 480, f4 1.0).
 clock: {day_s: 480.0, rate: 1.0}
 
-# Which of the six starts a joining player gets: floor(world age / 210 s) mod 6 (INFERRED, each of 25 joins OBSERVED,
-# notes/sky/gap-1-8.md section 4).
+# Which of the six starts a joining player gets: floor(world age / 210 s) mod 6.
 starts:
   pick: {slot_s: 210}
 
-# Where players arrive: the start hex's site's 128-square, this far into it (OBSERVED 30 of 30 first entries, gap-1-8
-# section 2: (-1087.5, 64.5) for (-4, 0)); on the islands pad's beam cell + 1 (OBSERVED 120.0) once the pads stand (G38),
-# the column's top until then; a respawn 0.1 over it with s1 y -1 (OBSERVED).
+# Where players arrive: the start hex's site's 128-square, this far into it. They arrive on the
+# islands pad's beam cell + 1 (120.0) once the pads stand, and on the column's top until then. A
+# respawn is 0.1 over it with s1 y -1.
 arrival: {square: 128, at: [64.5, 64.5], y: {above: beam, plus: 1.0}, respawn_plus: 0.1, s1_y: -1,
-  src: "OBSERVED gap-1-8 sections 2 and 4, travel-entry section 6"}
+  src: "seen in the capture"}
 
-# The entry (OBSERVED conn 4, notes/sky/travel-entry.md sections 4, 8 and 9): its 27 services in the Drowned World's
-# order; the 16 notices before the permission state, as the hub's; OnLoginBonus after the own line; the own 0x36 the frame
-# after it, the recent worlds unchanged on joining a running world (gems C7, C8). The LPL's fall (f0 y 0.621 under the
-# arrival, its velocity -5.72725, f3 -29.0, f4 0.5, f5 true, f6 [0, 0, 0, 1]; OBSERVED section 9) is the entry's own.
+# The entry: its 27 services in the Drowned World's order. The 16 notices come before the
+# permission state, as the hub's. OnLoginBonus comes after the own line. The own 0x36 comes the
+# frame after it, the recent worlds unchanged on joining a running world.
 entry:
   services: [towerleaderboard, gmworldinventory, CommunityLeaderboardService, scheduledeventservice, auctionservice,
     TitleService, ~, LinkedPortalService, PersonalObjectiveService, worldhealthservice, MTXMetadataService, BadgeService,
@@ -176,12 +162,11 @@ entry:
   notices: before
   welcome: true
   touch: true
-  src: "OBSERVED conn 4"
+  src: "seen in conn 4"
 
-# The zones in the client's order (OBSERVED conn 4, travel-entry section 5), each as WORLD_DATA holds it: `place` f4 and
-# f3, `look` f0, f5, f6, f11, f13, f15 and f18, `dungeons` f8, `layers` f9, `loot` f10, `tags` f17, `sub_biomes` f20
-# and `f21`, `f22`, `f26`, `on_map` f14, `key` f24. Every zone: f19 1, f12 0, f23 [], f25 0, f27 [], f28 [], f29 0,
-# f30 "", f31 -1, f32 0, f33 []. The undead starts name the highland starts' list (OBSERVED, sic).
+# The zones in the client's order, each as WORLD_DATA holds it: `place` f4 and f3, `look` f0, f5,
+# f6, f11, f13, f15 and f18. Then `dungeons` f8, `layers` f9, `loot` f10, `tags` f17, `sub_biomes`
+# f20 and `f21`, `f22`, `f26`, `on_map` f14, `key` f24.
 zones:
   - key: adventure2/islands/islands_highlands_start
     path: biome/adventure2/islands/islands_highlands_bigisland_01
@@ -197,7 +182,7 @@ zones:
     tags: [highlands, startingzone]
     f22: 1
     f26: 1.0
-    src: OBSERVED
+    src: capture
   - key: adventure2/islands/islands_highlands_start
     path: biome/adventure2/islands/islands_highlands_bigisland_01
     biome: islands_highlands_bigisland_01
@@ -210,7 +195,7 @@ zones:
     tags: [highlands, startingzone]
     f22: 1
     f26: 1.0
-    src: OBSERVED
+    src: capture
   - key: adventure2/islands/islands_highlands_start
     path: biome/adventure2/islands/islands_highlands_bigisland_01
     biome: islands_highlands_bigisland_01
@@ -223,7 +208,7 @@ zones:
     tags: [highlands, startingzone]
     f22: 1
     f26: 1.0
-    src: OBSERVED
+    src: capture
   - key: adventure2/islands/islands_undead_start
     path: biome/adventure2/islands/islands_undead_bigisland_01
     biome: islands_undead_bigisland_01
@@ -238,7 +223,7 @@ zones:
     tags: [undead, startingzone]
     f22: 1
     f26: 1.0
-    src: OBSERVED
+    src: capture
   - key: adventure2/islands/islands_undead_start
     path: biome/adventure2/islands/islands_undead_bigisland_01
     biome: islands_undead_bigisland_01
@@ -251,7 +236,7 @@ zones:
     tags: [undead, startingzone]
     f22: 1
     f26: 1.0
-    src: OBSERVED
+    src: capture
   - key: adventure2/islands/islands_undead_start
     path: biome/adventure2/islands/islands_undead_bigisland_01
     biome: islands_undead_bigisland_01
@@ -264,7 +249,7 @@ zones:
     tags: [undead, startingzone]
     f22: 1
     f26: 1.0
-    src: OBSERVED
+    src: capture
   - key: adventure2/islands/islands_highlands_lakes
     path: biome/adventure2/islands/islands_highlands_islandlakes_01
     biome: islands_highlands_islandlakes_01
@@ -281,7 +266,7 @@ zones:
     sub_biomes: [biome/adventure2/islands/islands_highlands_bigisland_01]
     f21: 2
     f22: 2
-    src: OBSERVED
+    src: capture
   - key: adventure2/islands/islands_highlands
     path: biome/adventure2/islands/islands_highlands_01
     biome: islands_highlands_01
@@ -297,7 +282,7 @@ zones:
     sub_biomes: [biome/adventure2/islands/islands_highlands_bigisland_01]
     f21: 2
     f22: 2
-    src: OBSERVED
+    src: capture
   - key: adventure2/islands/islands_undead
     path: biome/adventure2/islands/islands_undead_01
     biome: islands_undead_01
@@ -313,7 +298,7 @@ zones:
     sub_biomes: [biome/adventure2/islands/islands_undead_bigisland_01]
     f21: 2
     f22: 2
-    src: OBSERVED
+    src: capture
   - key: adventure2/islands/islands_undead_small
     path: biome/adventure2/islands/islands_undead_small_01
     biome: islands_undead_small_01
@@ -330,7 +315,7 @@ zones:
     sub_biomes: [biome/adventure2/islands/islands_undead_bigisland_01]
     f21: 2
     f22: 2
-    src: OBSERVED
+    src: capture
   - key: adventure2/islands/islands_undead_small
     path: biome/adventure2/islands/islands_undead_small_01
     biome: islands_undead_small_01
@@ -344,7 +329,7 @@ zones:
     sub_biomes: [biome/adventure2/islands/islands_undead_bigisland_01]
     f21: 2
     f22: 2
-    src: OBSERVED
+    src: capture
   - key: adventure2/islands/islands_radiant_homeisland
     path: biome/radiant_bigisland
     biome: radiant_bigisland
@@ -356,7 +341,7 @@ zones:
       biome/gen/fishingpools_water_levelbanded]
     tags: [radiant, skylands]
     f22: 2
-    src: OBSERVED
+    src: capture
   - key: adventure2/islands/islands_radiant
     path: biome/radiant01
     biome: radiant01
@@ -367,7 +352,7 @@ zones:
       biome/gen/adventure2/islands/islands_aircurrents, biome/gen/radiant01_harvesting, biome/gen/fishingpools_water_levelbanded]
     tags: [radiant, skylands]
     f22: 2
-    src: OBSERVED
+    src: capture
   # The Abyss, rings 16 and beyond: no ground, no f9, off the map.
   - key: adventure2/islands/islands_empty
     path: biome/empty
@@ -380,50 +365,37 @@ zones:
     on_map: false
     f21: 2
     f22: 2
-    src: OBSERVED
+    src: capture
 
 # The ground: the sky's (libretrv_world::adventure::sky::land), each ground's model in its own file under adventure/sky/
-# (slabs.rs, isles_highlands.rs, isles_undead.rs, isles_radiant.rs), its row here under `rows` (notes/sky/plan.md U5 to
-# U7); `layer_services` U14's.
+# (slabs.rs, isles_highlands.rs, isles_undead.rs, isles_radiant.rs), its row here under `rows`, and `layer_services`.
 ground:
   kind: sky
-  # The layers' harvest plants and fishing pools on the final surface, laid as a land world lays them (ours;
-  # libretrv_world::adventure::sky::islands, notes/sky/plan.md U14); false or none lays none.
+  # The layers' harvest plants and fishing pools on the final surface, laid as a land world lays them
+  # (libretrv_world::adventure::sky::islands); false or none lays none.
   layer_services: true
   # The family fields (libretrv_world::adventure::sky::fields): the highland stone top S and the undead top H, tuned
-  # with trvd's fractal to gap-1-4 section 5's pooled targets (G3; the plan's values miss them).
+  # with trvd's fractal to the capture's pooled targets.
   fields:
     highland_s: {mean: 85.15, amp: 21.3, wave: 64, clamp: [79, 92]}
     undead_h: {mean: 95.5, amp: 24, wave: 168, clamp: [85, 104]}
-  # The rims (libretrv_world::adventure::sky::slabs::Ramps): the big islands' smooth-min rim, full 20 in from the warped
-  # outline, its knee 0.135 of the full thickness (OBSERVED, gap-1-4 section 3, one curve for both slabs); the discs'
-  # ramp, 0.5 to 20.5 on the foreign-column distance (OBSERVED, gap-1-5 section 3.2); no ramp in a map column more than
-  # 44 from a foreign zone's column (INFERRED, gap-1-5 section 2).
+  # The rims (libretrv_world::adventure::sky::slabs::Ramps). The big islands' smooth-min rim is full
+  # 20 in from the warped outline, its knee 0.135 of the full thickness (one curve for both slabs).
+  # The discs' ramp is 0.5 to 20.5 on the foreign-column distance. There is no ramp in a map column
+  # more than 44 from a foreign zone's column.
   ramps:
     slab: {width: 20, smin_k: 0.135}
     disc: {start: 0.5, width: 20}
     bridge_box: 44
-  # Each ground's row (U5 to U7), by its biome.
+  # Each ground's row, by its biome.
   rows:
-    # The highland big island, zones 0-2's starts and zones 6-7's alternates (sky::slabs; gen-highlands_bigisland
-    # sections 3 and 6, gap-1-4 section 3). The stone top is the highland field; T_full = S_in + D_in + 1. S_in: 68 on
-    # 50.6 %, 69 on 46.9 %, 70 on 2.0 % of the interior (OBSERVED), in patches (wave ours, from its autocorrelation .55
-    # at 8). D_in: the INFERRED fit of section 6. The dirt: none up to 2.4 in, D_in 18 further (OBSERVED fit).
+    # The highland big island, zones 0-2's starts and zones 6-7's alternates (sky::slabs).
     islands_highlands_bigisland_01:
       field: highland_s
       stone_in: {wave: 24, from: 68, shares: [50.6, 46.9, 2.0]}
       dirt_in: {mean: 2.4, amp: 4, wave: 128, clamp: [1, 6]}
       dirt_ramp: [2.4, 18.0]
-    # Zone 7, the High Lands (gems G34; libretrv_world::adventure::sky::isles_highlands; gen-highlands sections 3-6,
-    # gap-1-4 sections 2 and 9.1). The mask the exe's simplex, two octaves at scale 92 (INFERRED form; its autocorrelation
-    # OBSERVED .92/.85/.71/.45/.04 at 2/4/8/16/32), cut at the rank that leaves the land's share. The share by the
-    # distance to the nearest hex border: the points the bands' (OBSERVED gap-1-4 section 2, the same fall at every
-    # border), on to `land` at `reach` (ours, for the zone's 0.497). Parts under 150 columns dropped (OBSERVED none of
-    # 100-999). The stone top the highland field; s = T - S 1 to 6 and the stone's depth k (6 for "6 or less") to 12 each
-    # a smooth field's rank through their shares (OBSERVED sections 5-6; the waves ours, from their autocorrelation).
-    # Within 8 of the edge the thickness at most the rim's medians by d (OBSERVED section 5), +-2 by a field (ours); a
-    # thin column stone through by its thickness's share (OBSERVED section 6) in patches (wave ours), its top one down on
-    # 0.4 (OBSERVED 35 % against 52 % level). Nothing under 68 (OBSERVED).
+    # Zone 7, the High Lands (libretrv_world::adventure::sky::isles_highlands).
     islands_highlands_01:
       field: highland_s
       mask: {scale: 92, octaves: 2, divisor: 1.88, lacunarity: 2.1379}
@@ -435,20 +407,8 @@ ground:
       jitter: [2, 8]
       stone: {shares: [0.19, 0.71, 0.95, 0.64, 0.46, 0.22, 0.08, 0.02], wave: 10, drop: 0.4}
       floor: 68
-      src: "OBSERVED gen-highlands sections 3-6, gap-1-4 sections 2 and 9.1; the mask's form INFERRED; ours as said"
-    # Zone 6, the High Lands' lakes (gems G34; gen-highlands_lakes, gap-1-5 sections 4-5). The mask the layout port's
-    # simplex, two octaves at 112, gain and lacunarity 2 (INFERRED fit, gap-1-5 section 5.1), on 53.4 % (OBSERVED). The
-    # stone top the highland field; the soil T - S 2 to 6 inside by its counts (OBSERVED), at most floor(2 (d - 1.75)) at
-    # the Euclidean distance d to the nearest void column (INFERRED fit, section 5.2); the stone fills up to a top that
-    # keeps 0.53 of the soil lost (OBSERVED: an edge column stone to its top, stone tops 93-95 at d 1-2, the top rising
-    # 2.17 from the edge to 10 in against the interior's soil 4.64, steps of 2 or more 1-4 %; the share's form INFERRED).
-    # k from P(k | S) (OBSERVED section 5.3, S 79 to 92) through a short field (wave ours, for its autocorrelation .61 at
-    # 8); U = S - B = (k - 1) min(1, 0.4 + 0.6 d / 8) (INFERRED fit). Plates: 1.31 per 10,000 columns (OBSERVED, 4 plates) as a hard core of 48 (ours, under
-    # the 63 seen); long semi-axis 25 to 41 and a/b 1.5 to 1.75 (OBSERVED moments), bent by a noise (ours); level 125 to
-    # 175 (OBSERVED 4, uniform ours), at least 32 over the low ground (OBSERVED); the rim's width 2, 3, 4, 5 on 30.7 /
-    # 27.9 / 11.6 / 5.8 %, bays to 12 on 18 % (OBSERVED, counted along x and z), pi/4 of it across the rim (INFERRED fit:
-    # water on 79 % of a plate, OBSERVED 74-84 %, and the widths' shares back); stone 2 / 3 / 4 under the water on 44 / 55
-    # / 1 % in patches (OBSERVED; waves ours).
+      src: "seen on the highland ground; the mask's form inferred; the rest chosen here, as said"
+    # Zone 6, the High Lands' lakes.
     islands_highlands_islandlakes_01:
       field: highland_s
       mask: {scale: 112, octaves: 2, divisor: 2, lacunarity: 2}
@@ -476,10 +436,10 @@ ground:
         rim: {wave: 10, from: 2, shares: [30.7, 27.9, 11.6, 5.8, 4, 3.5, 3, 2.5, 2, 1.5, 1.5]}
         slant: 0.785
         under: {wave: 12, from: 2, shares: [44, 55, 1]}
-      src: "OBSERVED gen-highlands_lakes sections 5-7, gap-1-5 sections 4-5; INFERRED fits; ours as said"
-    # The undead big island, zones 3-5's starts (INFERRED) and zones 8-10's alternates (gap-1-4 sections 3 and 9.4): its
-    # stone top H - 3, T_full 37 (OBSERVED). The share of columns with a first and a second dirt cell by d, the half-block
-    # bins' middles (OBSERVED), drawn against a noise (INFERRED; its wave ours).
+      src: "seen on the highland lakes ground; fits inferred; the rest chosen here, as said"
+    # The undead big island, zones 3-5's starts and zones 8-10's alternates: its
+    # stone top H - 3, T_full 37. The share of columns with a first and a second dirt cell by d, the half-block
+    # bins' middles, drawn against a noise.
     islands_undead_bigisland_01:
       field: undead_h
       thickness: 37
@@ -488,21 +448,22 @@ ground:
         - [[6.25, 0], [6.75, 0.11], [7.25, 0.45], [7.75, 0.67], [8.25, 0.76], [9.25, 0.90], [9.75, 0.97], [10.25, 1]]
         - [[13.25, 0], [13.75, 0.17], [14.25, 0.40], [14.75, 0.53], [15.25, 0.66], [16.25, 0.75], [17.25, 0.83],
           [18.25, 0.90], [20.25, 0.96], [21.75, 1]]
-    # The radiant home island, zone 11 (gen-radiant_bigisland sections 4 and 10): the interior's histograms of the stone
-    # level S (from 92; the 131 columns under it folded in), the grass G over it (from 0) and the underside A under the
-    # core of 21 (from 0), column counts (OBSERVED); each field's wave ours, tuned to section 4.2's mean differences.
+    # The radiant home island, zone 11: the interior's histograms of the stone level S (from 92; the
+    # 131 columns under it folded in). Then the grass G over it (from 0) and the underside A under
+    # the core of 21 (from 0), column counts. Each field's wave is a guess, tuned to the official
+    # island's mean differences.
     radiant_bigisland:
       stone: {wave: 36, from: 92, shares: [22586, 1802, 1064, 766, 682, 568, 777, 1057, 1681, 17724, 1946]}
       grass: {wave: 40, from: 0, shares: [369, 2072, 6867, 7626, 6163, 5540, 5297, 4615, 4626, 3920, 1872, 1327, 359]}
       under: {wave: 24, from: 0, shares: [7767, 2245, 1694, 1445, 1369, 1313, 1259, 1133, 1027, 974, 940, 933, 788, 692,
         714, 669, 679, 661, 744, 811, 799, 831, 875, 893, 972, 993, 1044, 1222, 1408, 1673, 1993, 2626, 6470, 997]}
       core: 21
-    # Zone 8, the Fractured Land (gems G33; libretrv_world::adventure::sky::isles_undead): one holed sheet on H. The mask
-    # two noises (wavelengths along x and z, weight; INFERRED form, gen-undead section 17); its share of land and the
-    # terraces by its rank (OBSERVED 61.8 %, S 19.8 / G1 26.3 / G2 53.9 % of the land, gen-undead sections 2 and 4);
-    # `land` the share away from a zone-8|zone-8 border, ours, so that the zone holds 0.618. The fade's points
-    # [distance, share] at the bands' middles (OBSERVED, gap-1-4 section 2: 0-3 / 4-7 / 8-15 / 16-25 / 26-40), on to
-    # `land` at `reach` (ours). s 1 to 5 by the ranks of its field (OBSERVED 37.4 / 13.6 / 13.0 / 33.6 / 2.4 %).
+    # Zone 8, the Fractured Land (libretrv_world::adventure::sky::isles_undead): one holed sheet on
+    # H. The mask is two noises (wavelengths along x and z, weight); its form is a guess. Its share
+    # of land and the terraces go by its rank (61.8 %, S 19.8 / G1 26.3 / G2 53.9 % of the land).
+    # `land` is the share away from a zone-8|zone-8 border, so that the zone holds 0.618. The fade's
+    # points [distance, share] at the bands' middles (0-3 / 4-7 / 8-15 / 16-25 / 26-40), on to
+    # `land` at `reach`. s 1 to 5 by the ranks of its field (37.4 / 13.6 / 13.0 / 33.6 / 2.4 %).
     islands_undead_01:
       mask: [[60, 30, 0.75], [14, 14, 0.25]]
       land: 0.675
@@ -512,14 +473,8 @@ ground:
         hex: [[2, 0.10], [6, 0.13], [12, 0.19], [21, 0.29], [33, 0.48]]
         slab: [[2, 0.30], [6, 0.34], [12, 0.53], [21, 0.79], [30, 0.90], [40, 0.90]]
       under: {wave: 25, ranks: [0.374, 0.510, 0.640, 0.976]}
-      src: "OBSERVED gen-undead sections 2-6, gap-1-4 sections 2 and 9.3; the mask's form INFERRED; land, reach ours"
-    # Zones 9 and 10, the Cursed Islands: discs and sheets (gen-undead_small section 3, gap-1-5 section 3). The discs'
-    # sites one world list, zone 12's too. Scatter: the least spacing seen, `per` ours for 7.1 kept a 100,000 columns
-    # (Matern thinning). Area, a/b and level the whole discs' deciles (OBSERVED; a/b's ends ours); P = level - 5; the
-    # top a tilted plane 1 to 9 over P, dropping 3 and 1 on the rim; the bottom P - 3, 7, 11, 13 in from the rim, then
-    # P - 12 to 16 (OBSERVED p10 12, p90 15); rim stone through by the chances by column in. The ramp towards a foreign
-    # column and the bridge INFERRED (gap-1-5 sections 2 and 3.2). Sheets: a thresholded noise (ours, its wavelength
-    # ours) on 35.7 % of the columns; thickness by edge distance, 5 on 30 % inside, the stone and bare shares OBSERVED.
+      src: "seen on the undead ground; the mask's form inferred; land, reach chosen here"
+    # Zones 9 and 10, the Cursed Islands: discs and sheets.
     islands_undead_small_01:
       discs:
         scatter: {grid: 128, per: 10760, spacing: 44}
@@ -545,12 +500,13 @@ ground:
         stone: [0.22, 0.41]
         stone_wave: 8
         bare: [0.08, 12]
-      src: "OBSERVED gen-undead_small sections 3.1-3.3, gap-1-5 section 3; INFERRED ramp and bridge; ours as said"
-    # Zone 12, the radiant islands: the Sky Realm's (data/biomes.yaml radiant01 sky.islands, placement, sizes, levels,
-    # outlines) and the world's discs, by the plane rule (OBSERVED, gen-radiant sections 6 and 7): P = level - 2; the cap
-    # hill = clamp(round(A s(d) m + n), 0, A), A drawn by the weights (the per-island maxima seen), s by column in, m a
-    # slow swell from 0.4, n a wobble of 1 (ours, fitted to the medians); the keel K by column in plus lumps (ours,
-    # fitted to p10 3, p90 13), 18 at most; whole columns dirt by the keel's depth and the cap's hill.
+      src: "seen on the small undead ground; ramp and bridge inferred; the rest chosen here, as said"
+    # Zone 12, the radiant islands: the Sky Realm's (data/biomes.yaml radiant01 sky.islands,
+    # placement, sizes, levels, outlines) and the world's discs, by the plane rule. P = level - 2.
+    # The cap hill = clamp(round(A s(d) m + n), 0, A), A drawn by the weights (the per-island maxima
+    # seen). s goes by column in, m is a slow swell from 0.4, n a wobble of 1 (fitted to the
+    # medians). The keel K goes by column in plus lumps (fitted to p10 3, p90 13), 18 at most. Whole
+    # columns are dirt by the keel's depth and the cap's hill.
     radiant01:
       plane: 2
       amps: [[2, 2], [4, 4], [5, 1], [6, 3], [7, 4]]
@@ -564,83 +520,75 @@ ground:
       dirt_cap: [0.861, 0.622, 0.601, 0.187]
       dirt_bare: [0.992, 0.562, 0.394, 0.143]
       dirt_wave: 6
-      src: "OBSERVED gen-radiant sections 5-8 and 19; ours as said"
+      src: "seen on the radiant ground; the rest chosen here, as said"
 
-# The later units' blocks (notes/sky/plan.md U8 to U12), each its own keys.
-# The ore (libretrv_world::adventure::ore::GroundOre; notes/sky/plan.md U12): by a ground's biome and the layer its zone
-# lists (f9), the share of the layer's nodes (data/ore_layers.yaml, every world's) that stand on it, tuned so that trvd's
-# nodes per 1,000 land columns, the layer's every kind, meet the capture's (`src`), and the cells mixed into its big
-# nodes beside the layer's. The starts and zone 11 list no ore layer (OBSERVED: none in 76,997 start columns); radiant01
-# keeps ore_sky's row (1.37 per 1,000 here against the Sky Realm's 1.34). Shares measured at seed 676,893,758, level 8.
+# The ore (libretrv_world::adventure::ore::GroundOre). By a ground's biome and the layer its zone
+# lists (f9): the share of the layer's nodes (data/ore_layers.yaml, every world's) that stand on it.
+# It is tuned so that trvd's nodes per 1,000 land columns, the layer's every kind, meet the
+# capture's (`src`). Also the cells mixed into its big nodes beside the layer's.
 ore:
-  # Zones 6-7's alternates (its starts list no ore): 0.204 per 1,000 natural columns, 44 nodes merged within 4 blocks,
+  # Zones 6-7's alternates (its starts list no ore): officially 0.204 per 1,000 natural columns,
   # fire 0.023 of it. trvd's 0.39 at share 1 (fire 0.09 of 0.415 in the layer's row).
   islands_highlands_bigisland_01:
-    ore_standard: {scale: 0.52, src: "OBSERVED gen-highlands_bigisland section 8; the share tuned"}
-  # Zone 7: 0.21 (14 cells or more) to 0.25 (5 or more) big nodes and 0.06 fire per 1,000 land columns; the recipe ore
-  # (value 5) one cell in 2 of 39 big nodes (OBSERVED, gen-highlands; its item resources-loot section 3), 3 % by gems
-  # GQ19's default. Measured on G34's placeholder islands (0.42 at share 1): tune again on its own ground.
+    ore_standard: {scale: 0.52, src: "seen on the highland big island; the share tuned"}
+  # Zone 7: officially 0.21 (14 cells or more) to 0.25 (5 or more) big nodes and 0.06 fire per 1,000
+  # land columns. The recipe ore (value 5) is one cell in a few big nodes, 3 % by default. trvd
+  # gives 0.42 at share 1 on placeholder islands. TODO: tune it again on its own ground.
   islands_highlands_01:
-    ore_standard: {scale: 0.7, mix_add: [{value: 5, chance: 0.03}], src: "OBSERVED gen-highlands; share INFERRED"}
-  # Zone 6: 2 nodes seen on 14,800 grass or dirt columns, too few to tell from zone 7 (OBSERVED gen-highlands_lakes).
+    ore_standard: {scale: 0.7, mix_add: [{value: 5, chance: 0.03}], src: "seen on the highland ground; share inferred"}
+  # Zone 6: too few official nodes to tell it from zone 7.
   islands_highlands_islandlakes_01:
-    ore_standard: {scale: 0.7, src: "INFERRED: zone 7's share"}
+    ore_standard: {scale: 0.7, src: "inferred: zone 7's share"}
   # Zones 8-10's alternates: 0.264 (zone 8's) and 0.334 (zone 10's) per 1,000 natural columns. trvd's 0.42 at share 1.
   islands_undead_bigisland_01:
-    ore_dark: {scale: 0.72, src: "OBSERVED gen-undead_bigisland section 8; the share tuned to 0.30"}
-  # Zone 8: 0.40 per 1,000 ground columns, a floor (bombed nodes; OBSERVED gen-undead section 10); the row's 0.42. trvd's
+    ore_dark: {scale: 0.72, src: "seen on the undead big island; the share tuned to 0.30"}
+  # Zone 8: 0.40 per 1,000 ground columns, a floor (bombed nodes; seen); the row's 0.42. trvd's
   # 0.35 at share 1.
   islands_undead_01:
-    ore_dark: {scale: 1.2, src: "OBSERVED gen-undead section 10; the share tuned to 0.42"}
-  # Zones 9-10: 0.26 per 1,000 natural tops, 0.32 per 1,000 grass or dirt tops, a floor (mined; 0.35 ours), so 0.28 per
-  # land column; the recipe ore one cell in 2 of 62 nodes, 3 % (OBSERVED gen-undead_small section 4.4).
+    ore_dark: {scale: 1.2, src: "seen on the undead ground; the share tuned to 0.42"}
+  # Zones 9-10: officially 0.26 per 1,000 natural tops and 0.32 per 1,000 grass or dirt tops. Those
+  # are floors, as some was mined; trvd takes 0.35, a guess, so 0.28 per land column. The recipe ore
+  # is one cell in a few nodes, 3 %.
   islands_undead_small_01:
     ore_dark: {scale: 0.75, mix_add: [{value: 5, chance: 0.03}],
-      src: "OBSERVED gen-undead_small section 4.4; the share tuned to 0.28"}
-# The top layer (gems G37, notes/sky/plan.md U8; module docs of crates/libretrv-world/src/adventure/sky/decor.rs).
+      src: "seen on the small undead ground; the share tuned to 0.28"}
+# The top layer (crates/libretrv-world/src/adventure/sky/decor.rs).
 # Plants: per ground, its rows `[kind, value, share]` drawn on a share of its tops of `on` (grass by default), one cell
 # over the top, a random turn; a decoration over the top takes it. Shares are of open-sky tops.
 plants:
   # Starts 1.562 / 0.784 %, zones 6-7 alternates 1.448 / 0.694 %.
-  islands_highlands_bigisland_01: {rows: [[8, 0, 0.0148], [34, 0, 0.0072]], src: "OBSERVED gen-highlands_bigisland, pooled"}
-  islands_highlands_01: {rows: [[8, 0, 0.0165], [34, 0, 0.0077]], src: "OBSERVED gen-highlands"}
+  islands_highlands_bigisland_01: {rows: [[8, 0, 0.0148], [34, 0, 0.0072]], src: "seen on the highland big island, pooled"}
+  islands_highlands_01: {rows: [[8, 0, 0.0165], [34, 0, 0.0077]], src: "seen on the highland ground"}
   # The pond plates' rim grass 1.14 / 0.97 % (small n): the ground's.
-  islands_highlands_islandlakes_01: {rows: [[8, 0, 0.0154], [34, 0, 0.0054]], src: "OBSERVED gen-highlands_lakes"}
+  islands_highlands_islandlakes_01: {rows: [[8, 0, 0.0154], [34, 0, 0.0054]], src: "seen on the highland lakes ground"}
   # Zone 8 alternates 2.10 %, zone 10 alternates 2.30 %.
-  islands_undead_bigisland_01: {rows: [[8, 1, 0.0216]], src: "OBSERVED gen-undead_bigisland, pooled"}
-  islands_undead_01: {rows: [[8, 1, 0.0211]], on: [grass, stone], src: "OBSERVED gen-undead"}
-  islands_undead_small_01: {rows: [[8, 1, 0.0225]], on: [grass, stone], src: "OBSERVED gen-undead_small"}
-  radiant_bigisland: {rows: [[8, 11, 0.0158], [8, 12, 0.0046], [8, 13, 0.0024]], src: "OBSERVED gen-radiant_bigisland 8.1"}
+  islands_undead_bigisland_01: {rows: [[8, 1, 0.0216]], src: "seen on the undead big island, pooled"}
+  islands_undead_01: {rows: [[8, 1, 0.0211]], on: [grass, stone], src: "seen on the undead ground"}
+  islands_undead_small_01: {rows: [[8, 1, 0.0225]], on: [grass, stone], src: "seen on the small undead ground"}
+  radiant_bigisland: {rows: [[8, 11, 0.0158], [8, 12, 0.0046], [8, 13, 0.0024]], src: "seen on the radiant big island"}
   # Per land column 1.38 / 0.39 / 0.19 %, on grass 346, dirt 59 and ore 11: per grass or dirt top.
   radiant01: {rows: [[8, 11, 0.0141], [8, 12, 0.0040], [8, 13, 0.0019]], on: [grass, dirt],
-    src: "OBSERVED gen-radiant 12; per grass or dirt top INFERRED"}
-# Decorations: `words` the cells' words (official: notes/sky/gap-1-3.md section 4); `avoid_kits` whether kits refuse a
-# pivot: a land kit's footprints holding it (OBSERVED gap-1-3: 1 of 852 pivots on a kit column, 82 footprints meeting
-# kit columns), a pad's or an air kit's near its footprint (ours); each tier's radius, a pivot keeping it from every other
-# hex and the larger of two from every other pivot; the blueprints of the tiers L and XL, every other one S.
+    src: "seen on the radiant ground; per grass or dirt top inferred"}
+# Decorations. `words` is the cells' words (the official worlds'). `avoid_kits` is whether kits
+# refuse a pivot: a land kit's footprints holding it. A pad's or an air kit's refuses one near its
+# footprint. Each tier's radius: a pivot keeps it from every other hex and the larger of two from
+# every other pivot. The blueprints of the tiers L and XL, every other one S.
 decor:
   words: official
   avoid_kits: true
   tiers: {S: 6, L: 12, XL: 30}
-  # The share of clean tops 12 and 30 or more from another hex (ours: 0.977-0.986 and 0.888-0.908 on every ground).
+  # The share of clean tops 12 and 30 or more from another hex (0.977-0.986 and 0.888-0.908 on every ground).
   edge: {L: 0.98, XL: 0.9}
   members:
     L: [e_f_tree_02, e_f_tree_03, e_f_tree_04, e_a2_u_tree_04, e_radiant_tree_04, e_radiant_tree_05, e_radiant_tower_boost_03]
     XL: [e_f_tree_05, e_a2_u_tree_05]
-  src: "OBSERVED gap-1-3 sections 4 and 6.2 (852 placements); L-L 13 seen, 12 kept"
-# Each f9 layer's own rows. `decor`: placements per 10,000 clean grass tops (no lot or kit, 6 or more from another hex),
-# a ground's own, and the blueprints' weights (gap-1-3 sections 5.2 and 6.1); `tune` what a ground's is drawn at for it
-# to come out so (ours: on scattered islands the larger tiers' discs take fewer tops). `ugc`: a prop per 10,000 land
-# columns. `shafts`: per world-aligned `square`, `lambda` candidates (a mean; ours, tuned to the kept 1.13 per 10,000
-# non-Abyss columns), each a 2 x 2 whose corner lies `offset` into the square, kept with no other ground (zone or
-# alternate) within `zone_margin`, no column holding an `objects` kind (kits, pads, props, lots) nor a decoration's
-# trunk, roots or body within `object_margin`, and no kept shaft within `spacing` (Chebyshev); its seeds at y 0 hold
-# `value` (libretrv_world::adventure::sky::shafts).
+  src: "seen: 852 placements; L-L 13 seen, 12 kept"
+# Each f9 layer's own rows.
 layers:
   biome/gen/adventure2/islands/islands_aircurrents:
     shafts: {square: 128, lambda: 2.66, offset: [10, 116], zone_margin: 6, object_margin: 2, spacing: 13,
       objects: [6, 18, 23, 24, 25, 50, 51, 55, 56], value: 110,
-      src: "OBSERVED gap-1-7 sections 2-5 (199 shafts; margins, spacing, objects, value 110); offset uniform INFERRED; lambda ours"}
+      src: "seen: 199 shafts (margins, spacing, objects, value 110); offset uniform inferred; lambda chosen here"}
     mana: {}
   biome/gen/adventure2/islands/islands_highlands:
     decor:
@@ -650,19 +598,19 @@ layers:
       tune: {islands_highlands_islandlakes_01: 0.8}
       weights: {e_f_tree_02: 127, e_f_tree_03: 57, e_f_rock_01: 48, e_f_tree_01: 45, e_f_pinetree_01: 39,
         e_f_pinetree_02: 31, e_f_rock_03: 26, e_f_rock_02: 24, e_f_tree_04: 22, e_f_tree_05: 20}
-      src: OBSERVED gap-1-3
+      src: seen in the capture
   biome/gen/adventure2/islands/islands_undead:
     decor:
       per_10k: 14.3
       grounds: {islands_undead_01: 15.1, islands_undead_bigisland_01: 13.03}
       tune: {islands_undead_01: 0.885}
-      # The lone e_u_tree_05's layer UNKNOWN: this one's.
+      # The lone e_u_tree_05's layer unknown: this one's.
       weights: {e_a2_u_tree_04: 131, e_a2_u_tree_01: 23, e_a2_u_tree_03: 15, e_a2_u_tree_02: 14, e_a2_u_tree_05: 9,
         e_u_tree_05: 1}
-      src: OBSERVED gap-1-3
+      src: seen in the capture
   biome/gen/adventure2/islands/islands_undead_small:
     # Zone 10 normal 1.30, alternates 1.39; zone 9 none in about 6,500.
-    decor: {per_10k: 1.4, weights: {e_a2_u_tree_02: 13, e_a2_u_tree_03: 10, e_a2_u_tree_01: 7}, src: OBSERVED gap-1-3}
+    decor: {per_10k: 1.4, weights: {e_a2_u_tree_02: 13, e_a2_u_tree_03: 10, e_a2_u_tree_01: 7}, src: seen in the capture}
   biome/gen/radiant01:
     decor:
       per_10k: 25.0
@@ -670,14 +618,14 @@ layers:
       weights: {e_radiant_tree_01: 36, e_radiant_tree_05: 25, e_radiant_tree_02: 24, e_radiant_rock_01: 18,
         e_radiant_tree_04: 18, e_radiant_rock_water_02: 18, e_radiant_tower_boost_01: 16, e_radiant_tree_03: 12,
         e_radiant_rock_water_01: 11, e_radiant_tower_boost_03: 8, e_radiant_tower_boost_02: 4}
-      src: OBSERVED gap-1-3
+      src: seen in the capture
   # The archive's lone blueprint, read as a pad (data/kits.yaml); 2 in about 362,000 zone-7 land columns. `margin` how
-  # far its pivot keeps from another hex (ours; one copy 39.8).
+  # far its pivot keeps from another hex (one copy 39.8).
   biome/gen/highlands_ugc_props:
     ugc: {per_10k_land: 0.055, props: [shrine/highlands/e_higlands_updrafthouse_succoz], margin: 8,
-      src: "OBSERVED gap-1-3 section 8; margin ours"}
+      src: "seen in the capture; margin chosen here"}
   biome/gen/highlands_undead_ugc_props:
-    ugc: {per_10k_land: 0, src: "UNKNOWN: none in about 185,000 zone-8 land columns"}
-# Below `below` a player dies, its DamageReceived's fourth int `cause` (OBSERVED: the death 0.044 s after the first
-# report below -50, DamageReceived (0, 0, 0, 4); notes/sky/timeline.md section 6.6); no rescue here.
-void: {rule: kill, below: -50.0, cause: 4, src: "OBSERVED timeline 6.6; the plane's height INFERRED from one death"}
+    ugc: {per_10k_land: 0, src: "unknown: none in about 185,000 zone-8 land columns"}
+# Below `below` a player dies, its DamageReceived's fourth int `cause` (the death 0.044 s after the first
+# report below -50, DamageReceived (0, 0, 0, 4)); no rescue here.
+void: {rule: kill, below: -50.0, cause: 4, src: "seen in the capture; the plane's height inferred from one death"}

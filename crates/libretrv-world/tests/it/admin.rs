@@ -12,7 +12,7 @@ use libretrv_world::{
 use crate::common::{EAST, GLASS, Harness, RED, STONE, SURFACE, admin, server};
 
 #[test]
-fn the_hub_is_created_once_with_its_protected_centre() {
+fn hub_created_once_with_centre() {
     let mut t = Harness::new();
     let worlds = t.store.worlds().list().unwrap();
     assert_eq!(worlds.len(), 1);
@@ -64,7 +64,7 @@ fn fresh_registry() -> libretrv_world::Registry {
 }
 
 #[test]
-fn a_hub_created_without_its_centre_gets_it_once() {
+fn centreless_hub_gets_centre() {
     // A hub stored without a protected area, as an older trvd created it.
     let mut store = libretrv_store::Store::open_in_memory().unwrap();
     let hub = store
@@ -117,7 +117,7 @@ fn a_hub_created_without_its_centre_gets_it_once() {
 }
 
 #[test]
-fn a_hub_with_an_admin_area_gets_no_second_centre() {
+fn admin_area_blocks_second_centre() {
     let mut store = libretrv_store::Store::open_in_memory().unwrap();
     let hub = store
         .worlds()
@@ -140,7 +140,7 @@ fn a_hub_with_an_admin_area_gets_no_second_centre() {
 }
 
 #[test]
-fn a_world_named_like_the_hub_leaves_the_hub_a_numbered_name() {
+fn hub_name_clash_gets_number() {
     let mut store = libretrv_store::Store::open_in_memory().unwrap();
     store
         .worlds()
@@ -162,7 +162,7 @@ fn a_world_named_like_the_hub_leaves_the_hub_a_numbered_name() {
 }
 
 #[test]
-fn admin_protect_and_unprotect_take_effect_on_a_live_instance() {
+fn protect_applies_to_live_world() {
     let mut t = Harness::new();
     let (alice, bob) = (t.account("Alice"), t.account("Bob"));
     t.join(1, alice);
@@ -283,7 +283,7 @@ fn admin_reset_reverts_a_live_instance() {
 }
 
 #[test]
-fn admin_operations_need_an_admin_and_work_on_unloaded_worlds() {
+fn admin_ops_need_admin() {
     let mut t = Harness::new();
     let bounds = Aabb::new([0, 0, 0], [1, 1, 1]).unwrap();
     assert!(matches!(
@@ -382,7 +382,7 @@ fn admin_operations_need_an_admin_and_work_on_unloaded_worlds() {
 }
 
 #[test]
-fn unloading_writes_edits_and_waits_for_players_to_leave() {
+fn unload_waits_for_players() {
     let mut t = Harness::new();
     let alice = t.account("Alice");
     t.join(1, alice);
@@ -403,7 +403,7 @@ fn unloading_writes_edits_and_waits_for_players_to_leave() {
 }
 
 #[test]
-fn a_world_opened_with_other_terrain_settings_keeps_the_new_ones() {
+fn reopen_keeps_new_terrain() {
     // A hub whose stored settings an older build wrote (another ground version, say).
     let mut store = libretrv_store::Store::open_in_memory().unwrap();
     let hub = store

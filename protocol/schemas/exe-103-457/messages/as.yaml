@@ -1,7 +1,7 @@
-# Copied from p1-103-455 and extended from the 103-457 exe by the protocol map's export_schema.py.
+# Copied from p1-103-455 and extended from the 103-457 exe.
 # Messages of the auth server (AS) connection, which also carries the lobby stage.
 # One message per key, sorted by name; fields in ascending number. Example values are fake.
-# S1 means the golden 20261019T153155Z_s1 of STABLE-103-455-A-339046; OBSERVED notes come from it.
+# S1 means the capture of STABLE-103-455-A-339046; what the notes say was seen comes from it.
 # Derived from NepoOwen/trove-network-client @ aa286acc11c8436e4ac7015558404b04848be644
 # (MIT, Copyright (c) 2026 NepoOwen) via protocol/seeds/p1-messages.yaml; see THIRD_PARTY_NOTICES.md.
 AUTH_HANDSHAKE:
@@ -10,16 +10,15 @@ AUTH_HANDSHAKE:
       name: version
       kind: string
       notes: version-check string; P1 sends STABLE-103-453, and all five handshakes of S1 sent STABLE-103-455 in upper case
-        (H11, OBSERVED)
+        (H11, seen in a capture)
     - {num: 1, name: unknown_1, kind: string, const: '1', notes: always the one-character string 1; meaning unknown}
     - {num: 2, name: unknown_2, kind: int, int: u32, const: 1, notes: always 1 (tag 0x11); meaning unknown}
   examples:
     - hex: 19 00 00 00 e0 c1 09 06 06 0e 53 54 41 42 4c 45 2d 31 30 33 2d 34 35 35 0e 01 31 11 0f
       note: version STABLE-103-455 with P1's fixed tail 0e 01 31 11 0f
   notes: 'First message on the AS connection, one flag-0 segment. P1 appends fields 1 and 2 and the terminator as the fixed
-    bytes 0e 01 31 11 0f. S1: byte-identical to the example in both logins (OBSERVED).'
-  cite: 'P1/src/auth/auth_messages.cpp:30-39, P1/src/auth/auth_handler.cpp:182-184; S1: docs/research/s2b-s7a-login-anatomy.md
-    section 2.1'
+    bytes 0e 01 31 11 0f. S1: byte-identical to the example in both logins (seen in a capture).'
+  cite: 'P1/src/auth/auth_messages.cpp:30-39, P1/src/auth/auth_handler.cpp:182-184; S1'
 AUTH_HANDSHAKE_ACK:
   fields:
     - num: 0
@@ -27,11 +26,10 @@ AUTH_HANDSHAKE_ACK:
       kind: bool
       optional: true
       notes: 'P1 only tests that a field 0 exists, whatever its wire; optional here because its absence is the rejection. S1:
-        {0: wire 1} in both logins (OBSERVED)'
+        {0: wire 1} in both logins (seen in a capture)'
   notes: On receipt P1 sends AUTH_LOGIN. Without field 0 P1 logs VersionRejected and exits without trying the other AS hosts.
     How the official AS refuses a version was not seen in S1.
-  cite: 'P1/src/auth/auth_handler.cpp:57-72, P1/src/auth/auth_handler.cpp:224, P1/src/auth/auth_handler.cpp:230-231; S1: docs/research/s2b-s7a-login-anatomy.md
-    section 2.1'
+  cite: 'P1/src/auth/auth_handler.cpp:57-72, P1/src/auth/auth_handler.cpp:224, P1/src/auth/auth_handler.cpp:230-231; S1'
 AUTH_LOGIN:
   fields:
     - num: 0
@@ -57,15 +55,15 @@ AUTH_LOGIN:
       int: u64
       optional: true
       sensitive: secret
-      notes: 'OBSERVED in S1, which P1 never sends: one value in all five logins, repeated as SD_LOGIN_FOLLOWUP field 2 and
-        WORLD_LOGIN field 4. INFERRED: a client-side constant; meaning UNKNOWN. Its original wire and width were lost to
+      notes: 'Seen in S1, which P1 never sends: one value in all five logins, repeated as SD_LOGIN_FOLLOWUP field 2 and
+        WORLD_LOGIN field 4. Inferred: a client-side constant; meaning unknown. Its original wire and width were lost to
         redaction, so u64 is a guess'
     - {num: 4, name: unknown_4, kind: int, int: u32, const: 1, notes: always 1 (tag 0x21); meaning unknown}
   notes: 'The whole message, header included, is zlib-compressed (sync flush) and goes out as a 16-byte flag-0 lead segment
     plus a flag-1 segment, once AUTH_HANDSHAKE_ACK is accepted. S1: fields 0 to 4 in both logins, 1 to 32 ms after the ack
-    (OBSERVED).'
+    (seen in a capture).'
   cite: 'P1/src/auth/auth_messages.cpp:41-61, P1/src/utils/frame/frame.cpp:51-62, P1/src/utils/zlib/zlib.cpp:291-324, P1/src/login/login.cpp:208-225,
-    P1/src/login/login.cpp:343, P1/src/app/session.cpp:43; S1: docs/research/s2b-s7a-login-anatomy.md section 2.2'
+    P1/src/login/login.cpp:343, P1/src/app/session.cpp:43; S1.2'
 AUTH_LOGOUT:
   fields:
     - num: 0
@@ -73,22 +71,22 @@ AUTH_LOGOUT:
       kind: int
       int: u32
       optional: true
-      notes: 'OBSERVED: 1 at the game exit and 2 at a log off to the menu, one sample each, so that reading is INFERRED'
+      notes: 'Seen: 1 at the game exit and 2 at a log off to the menu, one sample each, so that reading is inferred'
   examples: [{hex: 07 00 00 00 8d 77 fa 0d 03 03 0f, note: fake reason 3}]
-  notes: The client's logout notice, P1's AUTH_VERSION_ERROR (OBSERVED in S1). Within 300 ms the client resets the world connection
+  notes: The client's logout notice, P1's AUTH_VERSION_ERROR (seen in S1). Within 300 ms the client resets the world connection
     and closes map data and the AS. Nothing is sent on world or map data first.
-  cite: 'P1/src/utils/proto/type_names.hpp:28; S1: docs/research/s2b-s7a-login-anatomy.md section 3.4'
+  cite: 'P1/src/utils/proto/type_names.hpp:28; S1'
 AUTH_PING:
   fields:
     - num: 0
       name: clock
       kind: f64
       notes: the client's clock in seconds (the clock of the world Ping event); the server echoes the client's value plus 0.0099
-        to 0.0107 s (OBSERVED)
+        to 0.0107 s (seen in a capture)
   examples: [{hex: 0e 00 00 00 5e b6 0c 0e 05 00 00 00 00 00 00 f8 3f 0f, note: clock 1.5}]
-  notes: The AS clock ping, P1's WORLD_ROTATION_UPDATE (OBSERVED in S1). The client sends one 4 to 53 ms after each NET_KEEPALIVE;
+  notes: The AS clock ping, P1's WORLD_ROTATION_UPDATE (seen in S1). The client sends one 4 to 53 ms after each NET_KEEPALIVE;
     the server answers it about 110 ms later. All 18 bytes, f64 in wire 5. A server must never count these as anomalies.
-  cite: 'P1/src/utils/proto/type_names.hpp:57; S1: docs/research/s2b-s7a-login-anatomy.md section 3.5'
+  cite: 'P1/src/utils/proto/type_names.hpp:57; S1'
 AUTH_RESP1:
   fields:
     - num: 0
@@ -96,12 +94,12 @@ AUTH_RESP1:
       kind: int
       int: i64
       sensitive: secret
-      notes: 'session token echoed as WORLD_LOGIN field 1; P1 takes the first field 0 whatever its wire. INFERRED: issue values
+      notes: 'session token echoed as WORLD_LOGIN field 1; P1 takes the first field 0 whatever its wire. Inferred: issue values
         below 2^63 (P1 stores an i64). S1: reused by every world login of the AS session'
   notes: P1 logs LS_RecvLogin. P1 copies the token into the world connection when it finds the world address, so RESP1 must
     be parsed before the segment that carries the address.
   cite: 'P1/src/auth/auth_handler.cpp:74-77, P1/src/auth/auth_handler.cpp:141-160, P1/src/utils/proto/type_names.hpp:23, P1/src/world/world_messages.cpp:87;
-    S1: docs/research/s2b-s7a-login-anatomy.md sections 2.3 and 7'
+    S1: '
 AUTH_RESP2:
   fields:
     - num: 0
@@ -109,28 +107,27 @@ AUTH_RESP2:
       kind: result
       optional: true
       sensitive: secret
-      notes: 'Result (FACT, protocol/seeds/exe-103-457/messages.json): the login''s outcome; 0 or absent goes on, 4 shows $CSOpenedCharacter,
-        14 $LoginBanned, any other $LoginAccessDenied, as "text\n(#code)", and ends the login; the text is not shown (FACT FUN_1400fb800)'
+      notes: 'Result (protocol/seeds/exe-103-457/messages.json): the login''s outcome; 0 or absent goes on, 4 shows $CSOpenedCharacter,
+        14 $LoginBanned, any other $LoginAccessDenied, as "text\n(#code)", and ends the login; the text is not shown (FUN_1400fb800)'
     - num: 1
       name: followup_token
       kind: int
       int: u64
       optional: true
       sensitive: secret
-      notes: 'OBSERVED: a new value per login, which the client re-encodes as SD_LOGIN_FOLLOWUP field 1'
+      notes: 'Seen: a new value per login, which the client re-encodes as SD_LOGIN_FOLLOWUP field 1'
     - num: 2
       name: unknown_2
       kind: int
       int: u64
       optional: true
       sensitive: secret
-      notes: 'OBSERVED: equal in both logins, on two AS hosts; echoed nowhere'
+      notes: 'Seen: equal in both logins, on two AS hosts; echoed nowhere'
   unknown_fields_sensitive: secret
   examples: [{hex: 09 00 00 00 f6 70 c6 07 0b 4d 13 63 0f, note: fake tokens 77 and 99}]
   notes: S1 shows two integer fields. P1 instead copies the 10 bytes after the header and echoes them inside SD_LOGIN_FOLLOWUP;
     the official client does not. Fields this entry does not name are still treated as a session secret.
-  cite: 'P1/src/auth/auth_handler.cpp:79-86, P1/src/utils/proto/type_names.hpp:24; S1: docs/research/s2b-s7a-login-anatomy.md
-    section 2.3'
+  cite: 'P1/src/auth/auth_handler.cpp:79-86, P1/src/utils/proto/type_names.hpp:24; S1'
 AUTH_SESSION_DATA:
   envelope:
     payload_field: 1
@@ -177,7 +174,6 @@ AUTH_SESSION_DATA:
       note: 'SD_SEND_CHAT with a wire-23 CHAT_MESSAGE {7: "hello", 9: "Global_Example#en", 10: true}'
   notes: 'Client-to-server envelope on the AS connection, which stays open for the whole session. P1 sends the login followup
     as a 16-byte flag-1 lead segment plus a flag-0 segment, later SessionData as one flag-0 segment. S1: the same, client
-    to server only, fields 1 and 2 (OBSERVED). NM_USERNAME is listed for P1''s disabled naming code, which sends that id
+    to server only, fields 1 and 2 (seen in a capture). NM_USERNAME is listed for P1''s disabled naming code, which sends that id
     here (UNVERIFIED).'
-  cite: 'P1/src/api/api_messages.cpp:125-141, P1/src/auth/auth_messages.cpp:63-85, P1/src/auth/auth_handler.cpp:163-167; S1:
-    docs/research/s2b-s7a-login-anatomy.md sections 2.4 and 2.6'
+  cite: 'P1/src/api/api_messages.cpp:125-141, P1/src/auth/auth_messages.cpp:63-85, P1/src/auth/auth_handler.cpp:163-167; S1'

@@ -1,18 +1,8 @@
 // Message-layer format knowledge from NepoOwen/trove-network-client (MIT, Copyright (c) 2026 NepoOwen,
-// commit aa286acc11c8436e4ac7015558404b04848be644) via docs/research/p1-message-layer.md; no code copied.
+// commit aa286acc11c8436e4ac7015558404b04848be644); no code copied.
 // See THIRD_PARTY_NOTICES.md.
 
 //! Wire primitives: unsigned LEB128 varints, zigzag, field tags, length-delimited payloads.
-//!
-//! Every reader function checks bounds and returns an error instead of panicking, whatever the input.
-//!
-//! Field tags (docs/research/p1-message-layer.md section 1.3):
-//!
-//! - normal form, `tag & 7` in `0..=6`: `wire = tag & 7`, `field = tag >> 3`;
-//! - extended form, `tag & 7 == 7`: `wire = tag & 0x3F`, `field = tag >> 6`.
-//!
-//! The byte `0x0F` (extended form, field 0, wire 15) ends a field sequence. The payload of each wire is
-//! listed in [`wires`]; `crate::raw` parses them.
 
 use std::fmt;
 
@@ -22,14 +12,9 @@ pub const MAX_VARINT_LEN: usize = 10;
 /// The byte that ends a field sequence: extended form, field 0, wire 15.
 pub const END_MARKER: u8 = 0x0F;
 
-/// The wire number of the end marker.
 pub const WIRE_END: u8 = 15;
 
-/// Wire numbers and their payloads (docs/research/s1-gameplay-messages.md section 8 for 5, 23 and 31;
-/// docs/research/protocol-map/encoding.md section 2 for the exe's own readers and writers).
-///
-/// Every other wire (the extended wires 7, 39, 47, 55 and 63) has no known payload; parsing stops at it,
-/// since a wrong guess would desynchronize the rest of the sequence.
+/// Wire numbers and their payloads.
 pub mod wires {
     /// No payload; the value is 0.
     pub const ZERO: u8 = 0;
@@ -37,24 +22,23 @@ pub mod wires {
     pub const ONE: u8 = 1;
     /// Zigzag-encoded varint.
     pub const ZIGZAG: u8 = 2;
-    /// Unsigned varint.
     pub const VARINT: u8 = 3;
-    /// Exactly one byte: a Byte other than 0 and 1, which travel as wires 0 and 1 (FACT,
-    /// `FUN_1409fa110`).
+    /// Exactly one byte: a Byte other than 0 and 1, which travel as wires 0 and 1
+    /// (`FUN_1409fa110`).
     pub const BYTE: u8 = 4;
-    /// Exactly eight bytes, a little-endian IEEE-754 double (OBSERVED in S1), or four, a float (FACT: the
+    /// Exactly eight bytes, a little-endian IEEE-754 double, or four, a float (the
     /// writers `FUN_1409fa130` and `FUN_1409fa160`, the readers `FUN_1409f4fb0` and `FUN_1409f5000`).
     /// The wire does not tell which; only the schema does (`crate::raw::Hint::Float`).
     pub const F64: u8 = 5;
     /// Varint length, then that many bytes. A Result field instead carries a zigzag code, a varint length
-    /// and the text, with no length in front of the whole (FACT, `FUN_1409fa050`); only the schema tells
+    /// and the text, with no length in front of the whole (`FUN_1409fa050`); only the schema tells
     /// it apart (`crate::raw::Hint::Result`).
     pub const BYTES: u8 = 6;
     /// Extended form: an embedded typed message, a varint type id and then that type's field sequence
-    /// closed by its own `0x0F`, with no length prefix (OBSERVED in S1).
+    /// closed by its own `0x0F`, with no length prefix.
     pub const STRUCT: u8 = 23;
     /// Extended form: a list, a varint count and then exactly that many tagged values, each with field
-    /// number 0, with no terminator (OBSERVED in S1).
+    /// number 0, with no terminator.
     pub const LIST: u8 = 31;
 }
 
@@ -115,7 +99,6 @@ pub fn put_varint(out: &mut Vec<u8>, mut value: u64) {
 /// A decoded field tag.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Tag {
-    /// Field number.
     pub field: u64,
     /// Wire number: 0 to 6 in the normal form; 7, 15, 23, ..., 63 in the extended form.
     pub wire: u8,
@@ -216,7 +199,6 @@ impl<'a> Reader<'a> {
         self.buf.get(self.pos..).unwrap_or_default()
     }
 
-    /// Reads one byte.
     pub fn read_u8(&mut self) -> Result<u8, WireError> {
         let byte = *self
             .buf
@@ -264,12 +246,10 @@ impl<'a> Reader<'a> {
         Err(WireError::VarintOverflow { offset: start })
     }
 
-    /// Reads a zigzag varint.
     pub fn read_zigzag(&mut self) -> Result<i64, WireError> {
         self.read_varint().map(zigzag_decode)
     }
 
-    /// Reads a field tag.
     pub fn read_tag(&mut self) -> Result<Tag, WireError> {
         self.read_varint().map(Tag::from_raw)
     }

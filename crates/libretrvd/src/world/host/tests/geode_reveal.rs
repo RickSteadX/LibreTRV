@@ -1,9 +1,6 @@
-//! The Geode caves' host tests of G10b (plan §2): the Thumper's reveal and a thrown consumable, over
+//! Host tests for the Geode caves: the Thumper's reveal and a thrown consumable, over
 //! the install's prefabs and the world's own content (no extra roots: the cure items reach their
 //! aoe spawners themselves). The world ticks at the store's 40 ms; times are from the begin.
-//!
-//! Install-gated: `TRV_INSTALL=<a 103-475 install> cargo test -p libretrvd --lib geode_reveal`;
-//! without it each test prints that it skipped.
 
 use std::path::{Path, PathBuf};
 
@@ -106,12 +103,13 @@ fn cave_events(f: &Fixture, cave: WorldId) -> Vec<(SessionId, CaveEvent)> {
     instance.geode().unwrap().events().to_vec()
 }
 
-/// The Thumper: two players, the second far off; its throw down lands its totem at the thrower's
-/// feet, which reveals the hidden coin 7 blocks off (base radius 10) to both in one body change,
-/// its glow's 0x316 true for both, and not the one 13 off; the thrower's take turns its own entry
-/// false and gives 2 crystals; the second can still take it; the glow goes with the totem 20 s on.
+/// The Thumper: two players, the second far off. Its throw down lands its totem at the thrower's
+/// feet. That reveals the hidden coin 7 blocks off (base radius 10) to both in one body change,
+/// its glow's 0x316 true for both. It does not reveal the one 13 off. The thrower's take turns its
+/// own entry false and gives 2 crystals. The second can still take it. The glow goes with the
+/// totem 20 s on.
 #[test]
-fn the_thumper_reveals_to_every_player_and_its_glow_follows_their_takes() {
+fn thumper_reveals_to_all() {
     let Some(root) = install() else {
         eprintln!("skipped: TRV_INSTALL unset");
         return;
@@ -260,11 +258,12 @@ fn the_thumper_reveals_to_every_player_and_its_glow_follows_their_takes() {
     assert_eq!(entry(&f, near, 42), Some((false, false)));
 }
 
-/// `cave_food` thrown at a hungry hoppet: one taken from the stack at the fire, the 'thrown' row
-/// (×0.5, f5 51) until the throw 95 ms after the fire, the aoe spawner at its impact, the tend done
-/// (the hoppet dies tended), CooldownComplete about 1.1 s after the fire, `ToolUsed` once.
+/// `cave_food` thrown at a hungry hoppet. One is taken from the stack at the fire. The 'thrown' row
+/// ( * 0.5, f5 51) holds until the throw 95 ms after the fire. The aoe spawner comes at its impact,
+/// and the tend is done (the hoppet dies tended). CooldownComplete comes about 1.1 s after the
+/// fire, `ToolUsed` once.
 #[test]
-fn a_thrown_cave_food_tends_a_hungry_critter_and_cools_about_1_1_s_after_its_fire() {
+fn cave_food_tends_critter() {
     let Some(root) = install() else {
         eprintln!("skipped: TRV_INSTALL unset");
         return;

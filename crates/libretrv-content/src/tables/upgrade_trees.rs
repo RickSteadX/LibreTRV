@@ -1,15 +1,5 @@
 //! The upgrade trees of the upgradable items: the Geode suit's modules and the geode companions,
 //! whose 0x370 names its tree (field 0) and holds the nodes unlocked (field 1).
-//!
-//! FACT, the 475 install: `prefabs/upgrade/trees/<name>.binfab`, its root's field 0 a string map of
-//! one tree by its name (`vacuum_upgrade_tree`, `qubrik_common_upgrade_tree`), which an item's
-//! 0x370 field 0 names. A node is `{0: id, 1: cost [{0: prefab, 1: count}], 2: [node], 3:
-//! [children], 4, 5}`, the progression trees' form (`super::progression`); the tree's own object is
-//! its root, which costs nothing and is never listed in an item's field 1: `none` atop a module's
-//! chain (`vacuum_01` … `_09`, `battery_02` … `_10`), `<key>_level_01` atop a companion's
-//! (`_level_02` … `_05`). Every module and companion tree is one chain (companions-eggs §2,
-//! modules-suit §9). Field 2 repeats an earlier node on some module nodes (meaning UNKNOWN) and is
-//! not read, nor are 4 and 5.
 
 use std::collections::BTreeMap;
 
@@ -21,7 +11,7 @@ use super::upgrades::{Material, materials};
 use crate::binfab::{self, Object, Value};
 use crate::{Error, Install};
 
-/// The upgradable item component, wire 0x370 (registry index 440; FACT exe.md §9).
+/// The upgradable item component, wire 0x370 (registry index 440).
 pub const UPGRADABLE_COMPONENT: u64 = 0x370;
 
 /// One node of a tree below its root.
@@ -33,7 +23,6 @@ pub struct TreeNode {
     pub cost: Vec<Material>,
 }
 
-/// One upgrade tree (module docs).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 pub struct UpgradeTree {
     /// The root's id, held by every item of the tree.
@@ -105,7 +94,7 @@ impl UpgradeTree {
     }
 }
 
-/// Every upgrade tree of an install by name (module docs).
+/// Every upgrade tree of an install by name.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 pub struct UpgradeTrees {
     trees: BTreeMap<String, UpgradeTree>,
@@ -114,10 +103,6 @@ pub struct UpgradeTrees {
 impl UpgradeTrees {
     /// Reads every tree of [`UPGRADE_TREES_DIR`] but the progression systems' (`progression_*`,
     /// `super::progression`'s).
-    ///
-    /// # Errors
-    ///
-    /// [`Error`] when a file cannot be read.
     pub fn load(install: &Install) -> Result<Self, Error> {
         let pattern = format!("{UPGRADE_TREES_DIR}/*.binfab");
         let entries = install.entries(&pattern)?;
@@ -161,12 +146,12 @@ mod tests {
     use super::*;
     use crate::tables::{MasteryTable, item_def};
 
-    /// FACT, the install's trees as the modules and companions name them: the Vaca-matic's fourth
-    /// node costs what the hub's upgrade took (OBSERVED, modules-suit §8), a companion's level 2
-    /// to 5 the plan's costs, both tracks pay 50 for DiscoveryUpgradableLevel (28; OBSERVED
-    /// GrantExperience (50, 28, 4, "") on 226 and 432), and the item names its tree.
+    /// The install's trees as the modules and companions name them. The Vaca-matic's fourth node
+    /// costs what the hub's upgrade took. A companion's levels 2 to 5 cost 1 to 4 bond crystalizers
+    /// and 300 to 750 crystal. Both tracks pay 50 for DiscoveryUpgradableLevel (28; seen as
+    /// GrantExperience (50, 28, 4, "") on 226 and 432). The item names its tree.
     #[test]
-    fn the_installs_module_and_companion_trees_when_one_is_named() {
+    fn install_module_companion_trees() {
         let Some(root) = std::env::var_os("TRV_INSTALL") else {
             return;
         };

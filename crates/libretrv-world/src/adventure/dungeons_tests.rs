@@ -1,4 +1,5 @@
-//! How many dungeons a hex draws, and how far apart they stand (the owner's 2026-12-04 rule).
+//! Tests how many dungeons a hex draws, and how far apart they are (a design rule, not a
+//! capture's).
 
 use std::sync::Arc;
 
@@ -67,7 +68,7 @@ fn standing(g: &AdventureGround) -> Vec<(Hex, Arc<PlacedDungeon>)> {
 }
 
 #[test]
-fn no_two_dungeons_stand_within_the_gap_in_one_hex_or_two() {
+fn dungeons_keep_their_gap() {
     let gap = Data::builtin().tuning().dungeons.gap;
     // Hexes drawing five lair sites twice and a large dungeon at 0.6: more than fit.
     let g = ground(1, 77).with_dungeons(crowded());
@@ -110,7 +111,7 @@ fn no_two_dungeons_stand_within_the_gap_in_one_hex_or_two() {
 }
 
 #[test]
-fn a_hex_draws_its_rows_sites_density_times() {
+fn hex_draws_density_sites() {
     let lairs = vec![0.5, 0.25, 0.25];
     let draws = |hex: u64| move |salt: u64| mix(hex ^ mix(salt));
     // Density 1 draws as the row alone does (the Sky Realm's count).
@@ -127,10 +128,10 @@ fn a_hex_draws_its_rows_sites_density_times() {
     assert!(sites.iter().all(|&n| n <= 6));
 }
 
-/// Luminopolis' kami outposts (G6) stand in the Luminopolis zones of the worlds that hold them
+/// Luminopolis' kami outposts stand in the Luminopolis zones of the worlds that hold them
 /// and in no Data Spires zone of the same biome: a row's `lists` keeps them to its zones.
 #[test]
-fn the_kami_outposts_stand_in_luminopolis_alone() {
+fn kami_outposts_only_in_luminopolis() {
     // A Neon City lair by its name's word (kits.yaml `name_words`).
     let rooms = made_up_kits_named(&["luminopolis"]);
     let row = &Data::builtin().dungeon_row(Biome::NeonCity);
@@ -176,7 +177,7 @@ fn the_kami_outposts_stand_in_luminopolis_alone() {
 }
 
 #[test]
-fn an_uplands_hex_stands_its_shroom_outposts_on_their_levels() {
+fn uplands_shroom_outposts_on_levels() {
     // The made-up room as the giantlands' lair and as its two outposts, the outposts' plug two
     // cells over their blueprints' origin.
     let rooms = made_up_kits_named(&["giantlands"]);
@@ -210,7 +211,7 @@ fn an_uplands_hex_stands_its_shroom_outposts_on_their_levels() {
             // Each on its own level: the plates over 100, the floor under them.
             assert_eq!(dungeon.upper(), top, "{}", dungeon.kit.name);
             assert_eq!(dungeon.floor() > 100, top, "{:?}", dungeon.origin);
-            // Its map record at its blueprint's origin (OBSERVED, 42 of 42).
+            // Its map record at its blueprint's origin.
             let [x, y, z] = dungeon.origin;
             let turned = dungeon.layout.placed[0].offset;
             assert_eq!(dungeon.record_spot(), [x + turned[0], y - 2, z + turned[2]]);
@@ -230,17 +231,17 @@ fn an_uplands_hex_stands_its_shroom_outposts_on_their_levels() {
     );
 }
 
-/// U3 test 3: a hex holds a Large by its zone's flags and its parity alone, on its square's centre.
+/// A hex holds a Large by its zone's flags and its parity alone, on its square's centre.
 #[test]
-fn the_large_rule_reads_the_zones_flags() {
+fn large_rule_reads_zone_flags() {
     use super::gem::{LargeFlags, holds_large, square_centre};
     let flags = |weighted, f22, listed| LargeFlags {
         weighted,
         f22,
         listed,
     };
-    // Six zones a band of q: two that hold Larges (the second of f21 0, which the rule does not
-    // read), one of f22 1, a fixed one, one whose list has no Large row, and a ring's.
+    // Six zones a band of q. Two hold Larges (the second of f21 0, which the rule doesn't
+    // read). Then one of f22 1, a fixed one, one whose list has no Large row, and a ring's.
     let zones = [
         flags(true, 2, true),
         flags(true, 2, true),
@@ -262,7 +263,7 @@ fn the_large_rule_reads_the_zones_flags() {
         .filter(|&r| holds_large(Hex::new(-1, r), zones[0]))
         .collect();
     assert_eq!(more, [-3, -1, 1]);
-    // OBSERVED: the c4 seed's (-3,-1) and (-3,1), their sites' squares' centres.
+    // The c4 seed's (-3,-1) and (-3,1), their sites' squares' centres.
     assert_eq!(square_centre([-1001.3, -170.9]), [-960, -192]);
     assert_eq!(square_centre([-801.0, 255.9]), [-832, 192]);
 }
@@ -274,15 +275,15 @@ fn drowned(seed: u32) -> AdventureGround {
     AdventureGround::new(world, crate::adventure::tests::template()).unwrap()
 }
 
-/// The three seeds captured: c6, c4 and c1101a (notes/water/gap-2-10.md section 1).
+/// The three seeds captured: c6, c4 and c1101a.
 const C6: u32 = 2_832_657_604;
 const C4: u32 = 2_058_216_969;
 const C1101A: u32 = 865_423_899;
 
-/// D10 test 1: the seed alone sets the Larges' and the dragon lair's columns, the start pad's
-/// plug, and the lairs' anchors (OBSERVED, notes/water/gap-1-4.md section 5, gap-2-10 section 2).
+/// The seed alone sets the Larges' and the dragon lair's columns, the start pad's
+/// plug, and the lairs' anchors.
 #[test]
-fn a_drowned_worlds_structures_stand_where_its_seed_says() {
+fn drowned_structures_follow_seed() {
     type Larges = &'static [((i32, i32), [i32; 2])];
     let observed: [(u32, Larges); 2] = [
         (
@@ -379,11 +380,10 @@ fn gem_kits() -> Option<(Kits, super::super::shrines::ShrinePads)> {
     Some((kits, pads))
 }
 
-/// U3 tests 1, 2 and 4 (archive): thorvianmound's record and quest box, thor_crypt's boss room,
-/// the pads' records and beams (OBSERVED, notes/sky/gap-1-1.md sections 2 and 7, gap-1-6 section
-/// 3.8; FACT, the blueprints).
+/// With the archive: thorvianmound's record and quest box, thor_crypt's boss room, the pads'
+/// records and beams, as the official server and the blueprints have them.
 #[test]
-fn an_adventure2_kits_record_box_and_beam_are_its_blueprints() {
+fn adventure2_record_box_is_blueprint() {
     use super::super::shrines::beam_rise;
     use crate::dungeons::assemble;
     let Some((kits, pads)) = gem_kits() else {
@@ -420,16 +420,16 @@ fn an_adventure2_kits_record_box_and_beam_are_its_blueprints() {
     assert_eq!(beam_rise(highlands, pads.source().as_ref()), 27);
 }
 
-/// D10 tests 2 to 5 (archive): the Larges and lairs on the sea at 101 (on land over it, at their
-/// ground's middle top), lairs' records apart and the isles' at their pins, the outposts' rules,
+/// With the archive: the Larges and lairs on the sea at 101 (on land over it, at their ground's
+/// middle top). Lairs' records are apart and the isles' at their pins. Also the outposts' rules,
 /// the start pad's fake air, and the entry's records.
 #[test]
-fn a_drowned_worlds_structures_keep_its_rules() {
+fn drowned_structures_keep_rules() {
     use crate::dungeons::FAKE_AIR;
     let Some((kits, pads)) = gem_kits() else {
         return;
     };
-    // OBSERVED record heights of the isles' lairs on the sea (notes/water/gap-1-4.md section 6).
+    // Captured record heights of the isles' lairs on the sea.
     let pins: [(&str, [i32; 2]); 11] = [
         ("qbthulhu_shrine", [78, 78]),
         ("lighthouse", [78, 78]),
@@ -485,7 +485,7 @@ fn a_drowned_worlds_structures_keep_its_rules() {
         assert!(counts[0] >= 8 && counts[1] >= 60, "{counts:?}");
         if seed == C6 {
             // The sea dragon's lair: `_base_pinzo` alone, its record the box's centre, 23 under
-            // its plug (OBSERVED: plug y 64, record (-2496, 41, -2370); the blueprint 91 x 51 x
+            // its plug (plug y 64, record (-2496, 41, -2370); the blueprint 91 x 51 x
             // 91).
             let found = g.dungeons_of(Hex::new(-4, -9));
             let [lair] = &found[..] else {
@@ -498,12 +498,12 @@ fn a_drowned_worlds_structures_keep_its_rules() {
             assert_eq!(size, [91, 51, 91]);
             let ([x, y, z], record) = (lair.origin, lair.record_spot());
             assert_eq!(([x, z], record[1] - y), ([-2496, -2368], -23));
-            // On the map as a Large once a player comes near (OBSERVED: its record 250 away).
+            // On the map as a Large once a player comes near (its record 250 away).
             let near = g.dungeons_near(x, z);
             assert!(near.iter().any(|(_, d)| d.kit.name == lair.kit.name));
         }
-        // Flakbeard has no lair (the owner, 2026-12-17): the zone named for him, on the sea
-        // dragon's ground, stands no Large, its isle layers' lairs and ships alone.
+        // Flakbeard has no lair (a design rule): the zone named for him, on the sea
+        // dragon's ground, has no Large, only its isle layers' lairs and ships.
         let mut flakbeards = 0;
         for hex in (0..=15).flat_map(|ring| Hex::ORIGIN.ring(ring)) {
             let zone = g.zone_of(hex).map(|zone| &g.recipe().zones[zone]);
@@ -522,7 +522,7 @@ fn a_drowned_worlds_structures_keep_its_rules() {
             );
         }
         assert!(flakbeards > 0, "{seed}");
-        // A hex's outposts a Poisson draw of its zone's rate: two at times (OBSERVED (-8,9)).
+        // A hex's outposts a Poisson draw of its zone's rate: two at times (captured at (-8,9)).
         assert_eq!(super::gem::poisson(0.67, 0.95), 2);
         // The start pad: its record the box's centre, its carves fake air in one plane.
         let start = &g.shrines()[0];
@@ -548,12 +548,11 @@ fn a_drowned_worlds_structures_keep_its_rules() {
     }
 }
 
-/// D13b test 1 (archive): the c4 seed's trader ships, each on its ring anchor at the sea (101),
-/// apart, in an isle hex but the odd/odd ones, its merchants at their pinned offsets, and none on
-/// the map; ship_vendor's hulls in thirds, a base_03 holding its capacitor (OBSERVED,
-/// notes/water/ships-traders.md section 4, gap-2-5 section 3).
+/// With the archive: the c4 seed's trader ships, each on its ring anchor at the sea (101), apart,
+/// in an isle hex but the odd/odd ones. Its merchants stand at their pinned offsets, and none is
+/// on the map. ship_vendor's hulls come in thirds, a base_03 holding its capacitor.
 #[test]
-fn a_drowned_worlds_trader_ships_stand_on_the_ring_with_their_merchants() {
+fn drowned_trader_ships_on_ring() {
     use crate::dungeons::{assemble, turn};
     let g = drowned(C4);
     let rules = g
@@ -664,12 +663,12 @@ fn a_drowned_worlds_trader_ships_stand_on_the_ring_with_their_merchants() {
     );
 }
 
-/// D13a test 2 (archive): the c4 and c6 seeds' UGC props, each of its zone's props layer, on a
-/// ring anchor 26 or more inside its hex's cell, 106 or more from a Large's square's centre and 32
-/// or more from any record, its lowest layer at the median top around it, and none on the map
-/// (OBSERVED, notes/water/gap-2-5.md section 6).
+/// With the archive: the c4 and c6 seeds' UGC props, each of its zone's props layer. Each stands
+/// on a ring anchor 26 or more inside its hex's cell, 106 or more from a Large's square's centre
+/// and 32 or more from any record. Its lowest layer is at the median top around it, and none is on
+/// the map.
 #[test]
-fn a_drowned_worlds_props_keep_off_the_larges_and_the_records() {
+fn drowned_props_avoid_larges() {
     let Some((kits, pads)) = gem_kits() else {
         return;
     };
@@ -734,16 +733,15 @@ fn a_drowned_worlds_props_keep_off_the_larges_and_the_records() {
     );
 }
 
-/// D17's real-ground checks, deferred from D10 (archive): on the c4 and c6 grounds a Large's plug
-/// is its square's median top + 1 clamped to 101..105 and a lair's its ring-2 median top + 1 (the
-/// sea's 100 where it covers), many of them on land; the Larges of the squares OBSERVED as land
-/// (medians 115 to 137) plug at 105 and those OBSERVED as sea (59 to 90) at 101; and c6's sea
-/// dragon lair is buried at the seabed + 1, 64 (OBSERVED, notes/water/gap-1-4.md sections 3, 5
-/// and 6). c6's (-5,-7), frogpond at 105 over an OBSERVED median of 108, is no pin: the ground
-/// is a statistical fit, and ours lies lower there.
+/// The real-ground checks, with the archive. On the c4 and c6 grounds a Large's plug is its
+/// square's median top + 1 clamped to 101..105. A lair's is its ring-2 median top + 1 (the sea's
+/// 100 where it covers), many of them on land. The Larges of the squares captured as land
+/// (medians 115 to 137) plug at 105, and those captured as sea (59 to 90) at 101. c6's sea dragon
+/// lair is buried at the seabed + 1, 64 (5 and 6). c6's (-5,-7), frogpond at 105 over a captured
+/// median of 108, is no pin: the ground is a statistical fit, and trvd's lies lower there.
 #[test]
-fn a_drowned_worlds_plugs_sit_on_its_real_ground() {
-    /// A Large's hex and its OBSERVED plug.
+fn drowned_plugs_sit_on_ground() {
+    /// A Large's hex and its captured plug.
     type Pin = ((i32, i32), i32);
     let Some((kits, pads)) = gem_kits() else {
         return;
@@ -821,7 +819,7 @@ fn a_drowned_worlds_plugs_sit_on_its_real_ground() {
     assert_eq!(found[0].origin, [-2496, 64, -2368], "the sea dragon's lair");
 }
 
-/// The Cursed Skylands' capture seed (notes/sky/plan.md, L8).
+/// The Cursed Skylands' capture seed.
 const SKY: u32 = 676_893_758;
 
 /// A level-8 Cursed Skylands of `seed`, its kits and lots not yet placed.
@@ -831,13 +829,13 @@ fn skylands(seed: u32) -> AdventureGround {
     AdventureGround::new(world, crate::adventure::tests::template()).unwrap()
 }
 
-/// U9 test 1 and the lairs' part of test 3 (archive; OBSERVED notes/sky/gap-1-6.md section 3):
-/// in the capture's seed, every odd-odd hex of zones 6-10 holds one Large on its square's centre,
-/// its plug 82 to 95 over land; lairs of their host layer's pool alone, none in zones 0-5, 11 or
-/// 13, their anchors 31 or more apart (the larger of x and z), a land lair's anchor over land
-/// and an air lair's record within the deciles' 54 to 181; no outpost but the pads; lots only
-/// where a cornerstones row is; each start's islands pad turned 180°, its record its origin +
-/// (-1, 22, -1) and its seven stations 8 over its origin.
+/// With the archive, against the capture. In the capture's seed, every odd-odd hex of zones 6-10
+/// holds one Large on its square's centre, its plug 82 to 95 over land. Lairs come from their
+/// host layer's pool alone, none in zones 0-5, 11 or 13. Their anchors are 31 or more apart (the
+/// larger of x and z). A land lair's anchor is over land, and an air lair's record within the
+/// deciles' 54 to 181. There is no outpost but the pads, and lots only where a cornerstones row
+/// is. Each start's islands pad is turned 180 degrees, its record its origin + (-1, 22, -1) and its
+/// seven stations 8 over its origin.
 #[test]
 fn the_skylands_structures_keep_its_rules() {
     use super::gem::square_centre;
@@ -850,7 +848,7 @@ fn the_skylands_structures_keep_its_rules() {
         .with_dungeons(kits)
         .with_lots(Data::builtin());
     let land = g.sky().unwrap().land();
-    // Zone 7's UGC prop reads from the pads (G37's top layer; data/kits.yaml `ugc_updrafthouse`).
+    // Zone 7's UGC prop reads from the pads (its top layer; data/kits.yaml `ugc_updrafthouse`).
     let prop = "shrine/highlands/e_higlands_updrafthouse_succoz";
     assert!(g.ugc_prop(prop).is_some(), "{prop} unread");
     let zones = &g.recipe().zones;
@@ -937,7 +935,7 @@ fn the_skylands_structures_keep_its_rules() {
             "{zone}"
         );
     }
-    // The pads: one a start, its stations' local spots (blueprint, turn 0) turned 180°.
+    // The pads: one a start, its stations' local spots (blueprint, turn 0) turned 180 degrees.
     let stations = [
         [7, 7],
         [-9, -9],
@@ -972,13 +970,12 @@ fn the_skylands_structures_keep_its_rules() {
     }
 }
 
-/// U9 test 2: the capture seed's lots, one 16-aligned map column each: the highland start (-4,
-/// 0) holds 0.113 ± 0.02 of its whole map columns (OBSERVED 34 of 301), the starts' nearest-lot
-/// distances most often 32 and 35.8 (OBSERVED 17 and 14 of 34: the lattice), zone 11's lots
-/// share no edge (OBSERVED 0 of 34); each carved: kind 6 under its floor, none of the natural
-/// ground over it.
+/// The official seed's lots, one 16-aligned map column each. The highland start (-4, 0) holds
+/// 0.113 +/- 0.02 of its whole map columns. The starts' nearest-lot distances are most often 32
+/// and 35.8 (the lattice), and zone 11's lots share no edge. Each lot is carved: kind 6 under its
+/// floor, none of the natural ground over it.
 #[test]
-fn the_skylands_lots_stand_on_their_lattice_and_carve_their_ground() {
+fn skylands_lots_on_lattice() {
     use std::collections::{BTreeMap, BTreeSet};
     let g = skylands(SKY).with_lots(Data::builtin());
     let plots = g.plots();
@@ -1049,10 +1046,10 @@ fn the_skylands_lots_stand_on_their_lattice_and_carve_their_ground() {
     }
 }
 
-/// U9 test 3's rule: a lair's ground under stacked islands is the natural segment nearest its
-/// anchor's top, water no segment, a tie the higher (notes/sky/gap-1-6.md section 3.3).
+/// A lair's ground under stacked islands is the natural segment nearest its
+/// anchor's top, water no segment, a tie the higher.
 #[test]
-fn a_lair_reads_the_island_nearest_its_anchor() {
+fn lair_reads_nearest_island() {
     use super::gem::nearest_top;
     use libretrv_content::kiwi::Cell;
     let cell = |kind| Cell {

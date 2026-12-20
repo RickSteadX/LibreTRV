@@ -1,7 +1,7 @@
-//! Synthetic map columns: flat ground columns built with libretrv-content's kiwi codec, a shared hub
-//! entry file (`trv-world-entry/2`, without the own entity, which trvd builds) that sends
-//! some of them, and a captured map-column file (`trv-map-columns/1`) in the form `trvcap
-//! map-columns` writes. Every value is made up; nothing comes from a capture.
+//! Synthetic map columns: flat ground columns built with libretrv-content's kiwi codec. A shared
+//! hub entry file (`trv-world-entry/2`, without the player's own entity, which trvd builds) sends
+//! some of them. Also a captured map-column file (`trv-map-columns/1`) in the form `trvcap
+//! map-columns` writes. Every value is made up, and nothing comes from a capture.
 
 use std::path::Path;
 
@@ -144,8 +144,8 @@ pub fn write_shared_entry_spawns(path: &Path, columns: &[RawMessage], spawns: &[
     write_lines(path, &entry_lines(columns, spawns, &[]));
 }
 
-/// [`write_shared_entry`] with the `WORLD_SERVICE_STATE`s `services` after the own entity's
-/// `WORLD_LOCAL_PLAYER_LOADED`, their ids kept.
+/// [`write_shared_entry`] with the `WORLD_SERVICE_STATE`s `services` after the player's own
+/// entity's `WORLD_LOCAL_PLAYER_LOADED`, their ids kept.
 pub fn write_shared_entry_services(
     path: &Path,
     origins: &[(i32, i32)],

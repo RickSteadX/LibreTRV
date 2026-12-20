@@ -1,10 +1,6 @@
 //! A box moving over a world's blocks as the client's motion step moves one: swept against the
-//! blocks one axis at a time, climbing a step of a block and stepping down one (FACT, the client's
-//! character motion, docs/research/s10-remote-player-motion.md sections 3 and 4).
-//!
-//! trvd's walker moves its puppets by these rules with the players' box, and a mob's body moves
-//! by them with its own ([`crate::mobs`]), both over the cells a world shows its players
-//! ([`crate::Instance::blocks`]).
+//! blocks one axis at a time, climbing a step of a block and stepping down one (the client's
+//! character motion).
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -25,30 +21,30 @@ use crate::traps::Transient;
 use crate::wear::BlockTool;
 
 /// How high a step a box climbs as it moves into it, in blocks: the client lifts the box by
-/// 1.00001, moves it on and sets it down on what it finds (FACT, `FUN_1408d8420`).
+/// 1.00001, moves it on and sets it down on what it finds (`FUN_1408d8420`).
 pub const STEP_UP: f32 = 1.000_01;
 
-/// How far a box that moves off an edge is set down instead of falling, in blocks (FACT,
-/// `FUN_1408d82b0`).
+/// How far a box that moves off an edge is set down instead of falling, in blocks
+/// (`FUN_1408d82b0`).
 pub const STEP_DOWN: f32 = 1.01;
 
-/// The client climbs only a move whose slope is below 30° (FACT, `FUN_1408d8420`): tan 30°.
+/// The client climbs only a move whose slope is below 30 degrees (`FUN_1408d8420`): tan 30 degrees.
 pub const STEP_SLOPE: f32 = 0.577_350_3;
 
-/// The least blocked move the client climbs for, in blocks (FACT, `FUN_1408d8420`'s 1e-6 squared).
+/// The least blocked move the client climbs for, in blocks (`FUN_1408d8420`'s 1e-6 squared).
 pub const STEP_REST: f32 = 0.001;
 
-/// The fastest fall, in blocks per second (FACT, `FUN_140775ce0`'s default, -30; OBSERVED as the
+/// The fastest fall, in blocks per second (`FUN_140775ce0`'s default, -30; seen as the
 /// fastest players' `SetVelocity`, 16 times exactly).
 pub const FALL_LIMIT: f32 = -30.0;
 
 /// A player's gravity, in blocks per second squared: the transform's field 3, which the client's
-/// motion step pulls the player down with (FACT, `FUN_1408d7930`, `FUN_1408fb860`). -29 in every
-/// player entity of the goldens and in the official relay's falls (OBSERVED, s10 section 5); the
-/// client's default, -10, would make players fall at a third of that speed.
+/// motion step pulls the player down with (`FUN_1408d7930`, `FUN_1408fb860`). It is -29 in every
+/// player entity of the captures and in the official relay's falls (s10 section 5). The client's
+/// default, -10, would make players fall at a third of that speed.
 pub const PLAYER_GRAVITY: f32 = -29.0;
 
-/// A little play at a block's face, in blocks; ours: a box resting on a face does not count the
+/// A little play at a block's face, in blocks; a box resting on a face does not count the
 /// cell beyond it as one it is in.
 const SKIN: f32 = 1e-4;
 
@@ -63,14 +59,12 @@ pub trait Terrain {
 pub type Aabb = ([f32; 3], [f32; 3]);
 
 /// A player's collision box, its width, height and depth in blocks, standing on its position:
-/// component 0x2A field 0, the box the client's movement sweeps against the blocks (FACT,
-/// `FUN_1408fb7b0`, `FUN_1405f28e0`). (0.43, 1.1, 0.43) in every player entity of the goldens but
-/// the one of scale 0.75, whose box was 1.5 times as large (OBSERVED); the client's default is
-/// (1, 1, 1).
+/// component 0x2A field 0, the box the client's movement sweeps against the blocks
+/// (`FUN_1408fb7b0`, `FUN_1405f28e0`).
 pub const PLAYER_BOUNDS: [f32; 3] = [0.43, 1.1, 0.43];
 
 /// The box of `bounds` (width, height, depth) standing on `feet`, as the client puts a body's box
-/// on its position (FACT, `FUN_1405f28e0`, the bounds of component 0x2A).
+/// on its position (`FUN_1405f28e0`, the bounds of component 0x2A).
 #[must_use]
 pub fn body_box(feet: [f32; 3], bounds: [f32; 3]) -> Aabb {
     let [width, height, depth] = bounds;
@@ -140,16 +134,16 @@ pub fn sweep((low, high): Aabb, axis: usize, delta: f32, terrain: &impl Terrain)
     (delta, false)
 }
 
-/// The longest step [`sweep_line`] tests a box at, in blocks (ours).
+/// The longest step [`sweep_line`] tests a box at, in blocks.
 const LINE_STEP: f32 = 0.25;
 
-/// How often [`sweep_line`] halves the step it found a block in (ours: 1/4096 of a step).
+/// How often [`sweep_line`] halves the step it found a block in (1/4096 of a step).
 const LINE_HALVINGS: u32 = 12;
 
-/// How far the box moves along `delta` before a block stops it, and whether one did: tested at
-/// steps of at most a quarter block, then between the last free one and the first blocked one, as a
-/// blink's move (FACT `FUN_140885d60`, which sweeps its holder's box shrunk to 0.99 about its
-/// centre, the caller's to shrink). A box that starts in a block does not move.
+/// How far the box moves along `delta` before a block stops it, and whether one did. It is tested
+/// at steps of at most a quarter block, then between the last free one and the first blocked one,
+/// as a blink's move (`FUN_140885d60`). That one sweeps its holder's box shrunk to 0.99 about its
+/// centre. Here the shrink is the caller's. A box that starts in a block does not move.
 #[must_use]
 pub fn sweep_line((low, high): Aabb, delta: [f32; 3], terrain: &impl Terrain) -> ([f32; 3], bool) {
     let blocked_at = |t: f32| {
@@ -182,17 +176,17 @@ pub fn sweep_line((low, high): Aabb, delta: [f32; 3], terrain: &impl Terrain) ->
     (delta.map(|k| k * free), true)
 }
 
-/// What a blink shrinks its holder's box by about its centre before its sweep (FACT
-/// `FUN_140885d60`).
+/// What a blink shrinks its holder's box by about its centre before its sweep
+/// (`FUN_140885d60`).
 const BLINK_SHRINK: f32 = 0.99;
 
-/// A blink's move no longer than this, in blocks, keeps its holder where it was (FACT
-/// `FUN_140885d60`).
+/// A blink's move no longer than this, in blocks, keeps its holder where it was
+/// (`FUN_140885d60`).
 const BLINK_REST: f32 = 0.001;
 
 /// Where a blink of `delta` takes a body `bounds` wide and tall standing on `feet`: its box, shrunk
 /// to [`BLINK_SHRINK`] about its centre, swept along `delta` to the first block ([`sweep_line`]), a
-/// move under [`BLINK_REST`] keeping `feet` (FACT `FUN_140885d60`).
+/// move under [`BLINK_REST`] keeping `feet` (`FUN_140885d60`).
 #[must_use]
 pub(crate) fn blink_stop(
     feet: [f32; 3],
@@ -214,10 +208,10 @@ pub(crate) fn blink_stop(
     }
 }
 
-/// Where a box of `bounds` stopped at `at` by a block ends up when it climbs onto it, moving on by
-/// `rest` on the ground plane, as the client climbs (FACT, `FUN_1408d8420`): lifted by [`STEP_UP`]
-/// where nothing is above it, moved on without touching a block, and set down on one; `None` when
-/// it cannot.
+/// Where a box of `bounds` stopped at `at` by a block ends up when it climbs onto it. It moves on
+/// by `rest` on the ground plane, as the client climbs (`FUN_1408d8420`). It is lifted by
+/// [`STEP_UP`] where nothing is above it, moved on without touching a block, and set down on one.
+/// `None` when it cannot.
 #[must_use]
 pub fn climb(
     at: [f32; 3],
@@ -262,10 +256,10 @@ pub struct Blocks<'a> {
 }
 
 impl<'a> Blocks<'a> {
-    /// The blocks of the world within `bounds` that `generator` makes and `placed`, its edits,
-    /// the cornerstones on its plots, the cells the server changed and the flowed cells of
-    /// `liquids`, change, with the cells its players' objects hold, `anchors`, over them, their
-    /// cells from `catalog`, the open variant when `open`.
+    /// The blocks of the world within `bounds` that `generator` makes. These change by
+    /// `placed`, its edits, the cornerstones on its plots, the cells the server changed and the
+    /// flowed cells of `liquids`. The cells its players' objects hold, `anchors`, go over them.
+    /// Their cells come from `catalog`, the open variant when `open`.
     pub(crate) fn new(
         bounds: &'a libretrv_store::Aabb,
         generator: &'a dyn TerrainGenerator,
@@ -393,9 +387,9 @@ impl<'a> Blocks<'a> {
             .map_or(CellClass::Free, |cell| CellClass::of(cell.kind))
     }
 
-    /// A reader of [`Blocks::class_at`] for many reads, a walk's, which holds the classes of the
-    /// column it last read and whether a cornerstone or a server change stands in it, so that a
-    /// read in the same column asks only the edits and the kept classes.
+    /// A reader of [`Blocks::class_at`] for many reads, a walk's. It holds the classes of the
+    /// column it last read, and whether a cornerstone or a server change stands in it. So a read
+    /// in the same column asks only the edits and the kept classes.
     #[must_use]
     pub fn class_reader(&self) -> ClassReader<'_, 'a> {
         ClassReader {
@@ -404,10 +398,10 @@ impl<'a> Blocks<'a> {
         }
     }
 
-    /// The hardness of the block at `pos` when it is one a player's bullet meets: one the client
-    /// is shown, in the variant in force, of a kind whose type holds the bullets' flag
-    /// ([`block_kinds::stops_bullets`]); `None` for any other, and outside the world's bounds
-    /// (`crate::ability_entities`).
+    /// The hardness of the block at `pos` when it is one a player's bullet meets. That is one
+    /// the client is shown, in the variant in force, of a kind whose type holds the bullets'
+    /// flag ([`block_kinds::stops_bullets`]). `None` for any other, and outside the world's
+    /// bounds (`crate::ability_entities`).
     pub(crate) fn bullet_block(&self, pos: BlockPos) -> Option<u32> {
         if !pos.is_in(self.bounds) {
             return None;
@@ -429,9 +423,9 @@ impl<'a> Blocks<'a> {
     }
 
     /// The maximum health of the block at `pos` when the client's gates let a hit of `tool` by
-    /// `hitter` damage it, else `None` (FACT, docs/research/protocol-map/mining.md section 2.2):
-    /// the tool's power, [`PROTECTED_CELL_BIT`] and the column's policy ([`guard::plot_allows`]);
-    /// in a delve, scaled by its block tier as the client scales it (FACT, gap-1-5 §10).
+    /// `hitter` damage it, else `None`. The gates are the tool's power, [`PROTECTED_CELL_BIT`]
+    /// and the column's policy ([`guard::plot_allows`]). In a delve it is scaled by its block
+    /// tier, as the client scales it.
     pub(crate) fn tool_max_health(
         &self,
         pos: BlockPos,
@@ -523,7 +517,7 @@ impl ClassReader<'_, '_> {
 
 impl crate::walks::WalkCells for ClassReader<'_, '_> {
     /// A cell outside the world's bounds, whose columns the client is never sent, is the exe's
-    /// unsent cell (INFERRED).
+    /// unsent cell.
     fn walk_solid(&mut self, [x, y, z]: [i32; 3]) -> Option<bool> {
         let pos = BlockPos::new(x, y, z);
         pos.is_in(self.blocks.bounds)
@@ -568,7 +562,7 @@ mod tests {
     const BOUNDS: [f32; 3] = [0.5, 1.5, 0.5];
 
     #[test]
-    fn a_box_falls_onto_the_floor_and_slides_along_a_wall() {
+    fn box_falls_and_slides() {
         let ground = Ground {
             floor: 10,
             walls: vec![[3, 10, 0]],
@@ -586,7 +580,7 @@ mod tests {
     }
 
     #[test]
-    fn a_box_climbs_a_step_of_one_block_and_not_of_two() {
+    fn box_climbs_one_block_step() {
         let step = Ground {
             floor: 10,
             walls: vec![[3, 10, 0]],

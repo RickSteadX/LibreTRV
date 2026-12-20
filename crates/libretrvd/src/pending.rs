@@ -1,10 +1,5 @@
 //! Logins refused because their Glyph account is unknown, kept in memory for
 //! `trvctl account pending` and `account allow-pending`.
-//!
-//! The list is bounded (`limits.pending_logins`); when it is full, the entry seen least
-//! recently is dropped. Entries hold the full Glyph account id, since allowing one needs it, but
-//! it never leaves trvd: results carry the masked form and a random token stands for the
-//! entry. Nothing here is persisted.
 
 use std::fmt;
 use std::sync::Mutex;
@@ -166,7 +161,7 @@ mod tests {
     }
 
     #[test]
-    fn the_least_recently_seen_entry_makes_room() {
+    fn evicts_least_recently_seen() {
         let pending = PendingLogins::new(2);
         pending.record(1).unwrap();
         std::thread::sleep(std::time::Duration::from_millis(5));

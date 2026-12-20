@@ -1,19 +1,5 @@
 //! Component bodies and entities read back against the [`Schema`]: the reader beside [`Body`].
 //!
-//! [`ComponentView`] reads one body, whole or as a delta, and gives a field as the [`Val`] its type
-//! makes of it ([`ComponentView::get`]), a container changed in part as a [`Patch`]. [`EntityView`]
-//! frames an entity, [`UpdateView`] a bare run of delta components (FACT,
-//! docs/research/protocol-map/entities.md sections 4 and 8), [`ObjectView`] one object of a nested
-//! class; [`plot_lot`] reads a plot's lot.
-//!
-//! The reader takes what came and says what it did not expect ([`Note`]): a component the schema
-//! does not have, a section or field the class does not have and a value the field's type does
-//! not take are read by their wire types, and a field the client never writes (flag 0x1, some of
-//! which trvd sends) by its type. Only bytes the grammar cannot read are
-//! an error ([`ReadError`]). A reader that needs only some components of an entity or a run takes
-//! [`EntityView::parse_lenient`] or [`UpdateView::parse_lenient`]: the framing must still parse,
-//! but a body the grammar cannot read fails only itself ([`Note::Unread`]).
-//!
 //! [`Body`]: crate::Body
 
 use libretrv_content::binfab::{
@@ -64,35 +50,30 @@ pub enum Note {
     ExtraSection(usize),
     /// A field the section does not have, read by its wire type.
     UnknownField {
-        /// The section.
         section: usize,
         /// The field number.
         num: u64,
     },
     /// A field the client never writes (flag 0x1), read by its type: whether the client's reader
-    /// takes it is UNKNOWN.
+    /// takes it is unknown.
     NeverSent {
-        /// The section.
         section: usize,
         /// The field number.
         num: u64,
     },
-    /// A field whose value, or a part of it, does not fit the field's type or a nested class, a
-    /// container's element tag among them where the client's reader takes only one (FACT, the
-    /// array, objectarray and map readers of docs/research/protocol-map/encoding.md section 3):
-    /// that part is read by its wire type.
+    /// A field whose value, or a part of it, does not fit the field's type or a nested class. A
+    /// container's element tag is among them where the client's reader takes only one (the
+    /// array, objectarray and map readers). That part is read by its wire type.
     Mistyped {
-        /// The section.
         section: usize,
         /// The field number.
         num: u64,
     },
-    /// A field whose value, or a part of it, no [`Val`] holds: a class-tagged value, bytes that
-    /// are not UTF-8 where text is due, a pointer payload that is neither null, an entity nor a
-    /// prefab, a fixed array of other than floats or ints, a delta inside a value.
-    /// [`ComponentView::get`] gives `None` for it.
+    /// A field whose value, or a part of it, no [`Val`] holds. That is a class-tagged value,
+    /// bytes that are not UTF-8 where text is due, or a pointer payload that is neither null,
+    /// an entity nor a prefab. It is also a fixed array of other than floats or ints, or a
+    /// delta inside a value.
     Unreadable {
-        /// The section.
         section: usize,
         /// The field number.
         num: u64,
@@ -106,9 +87,9 @@ pub enum Note {
 /// A container a delta changes in part ([`ComponentView::patch`]).
 #[derive(Debug, Clone, PartialEq)]
 pub struct Patch {
-    /// The element tag's count: a vector's length after the change (FACT, the client resizes it
-    /// to the count, so a smaller one truncates); a map's count after the change (OBSERVED in the
-    /// AI state patches, INFERRED meaning).
+    /// The element tag's count. For a vector it's the length after the change; the client
+    /// resizes it to the count, so a smaller one truncates. For a map it's probably the count
+    /// after the change, as in the AI state patches.
     pub count: u64,
     /// The elements and entries that change, by index or key, in order.
     pub entries: Vec<(u64, Change)>,
@@ -120,8 +101,8 @@ pub struct Patch {
 /// keys are names.
 #[derive(Debug, Clone, PartialEq)]
 pub struct NamedPatch {
-    /// The element tag's count: the map's count after the change (OBSERVED in the cooldown
-    /// updates of 0x112, docs/research/abilities-icemage.md section 3.5; INFERRED meaning).
+    /// The element tag's count: probably the map's count after the change, as in the
+    /// cooldown updates of 0x112.
     pub count: u64,
     /// The entries that change, by name, in order.
     pub entries: Vec<(String, Change)>,
@@ -129,8 +110,7 @@ pub struct NamedPatch {
     pub removed: Vec<String>,
 }
 
-/// How a [`Patch`] changes an element or entry (FACT, docs/research/protocol-map/encoding.md
-/// section 3.1).
+/// How a [`Patch`] changes an element or entry.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Change {
     /// Map op 1: a fresh entry at the client's defaults, then the value read into it; and a
@@ -153,20 +133,12 @@ pub struct ComponentView<'a> {
 
 impl<'a> ComponentView<'a> {
     /// Reads a whole body of component `wire`, as entities carry it.
-    ///
-    /// # Errors
-    ///
-    /// [`ReadError::Body`] where the grammar of [`binfab::parse_sections`] stops.
     pub fn parse(wire: u64, body: &'a [u8]) -> Result<Self, ReadError> {
         Self::read(wire, body, binfab::parse_sections(body))
     }
 
     /// Reads a delta of component `wire`, as `WORLD_ENTITY_UPDATE` and form-A spawns carry it:
     /// a container may name only what changes ([`ComponentView::patch`]).
-    ///
-    /// # Errors
-    ///
-    /// [`ReadError::Body`] where the grammar of [`binfab::parse_sections_delta`] stops.
     pub fn parse_delta(wire: u64, body: &'a [u8]) -> Result<Self, ReadError> {
         Self::read(wire, body, binfab::parse_sections_delta(body))
     }
@@ -208,7 +180,6 @@ impl<'a> ComponentView<'a> {
         self.wire
     }
 
-    /// The body as it came.
     pub fn body(&self) -> &'a [u8] {
         self.body
     }
@@ -229,10 +200,10 @@ impl<'a> ComponentView<'a> {
         field_numbers(&self.sections, section)
     }
 
-    /// Field `num` of section `section` as its type reads it (by its wire type when the schema
-    /// does not know it or its type does not fit, [`Note`]); `None` when the body does not hold
-    /// it, when it is a container in delta form ([`ComponentView::patch`]) or when no [`Val`]
-    /// holds it ([`Note::Unreadable`]).
+    /// Field `num` of section `section` as its type reads it. It is read by its wire type when
+    /// the schema does not know it or its type does not fit ([`Note`]). `None` when the body
+    /// does not hold it, when it is a container in delta form ([`ComponentView::patch`]) or
+    /// when no [`Val`] holds it ([`Note::Unreadable`]).
     pub fn get(&self, section: usize, num: u64) -> Option<Val> {
         let (value, expect) = self.lookup(section, num)?;
         if value.is_delta() {
@@ -294,8 +265,7 @@ impl<'a> ComponentView<'a> {
 
 /// One object of a nested class read against the schema: the reader beside
 /// [`crate::ObjectBuilder`], for objects no component holds, such as the world definition
-/// `WORLD_DATA` field 1 carries (docs/research/w2-zone-layout-and-map.md section 2). It notes what
-/// it does not expect as [`ComponentView`] does.
+/// `WORLD_DATA` field 1 carries.
 #[derive(Debug, Clone)]
 pub struct ObjectView<'a> {
     class: String,
@@ -308,10 +278,6 @@ pub struct ObjectView<'a> {
 impl<'a> ObjectView<'a> {
     /// Reads `bytes` as one object of the schema's class `class`: its sections, each closed by
     /// END.
-    ///
-    /// # Errors
-    ///
-    /// [`ReadError::Object`] where the grammar of [`binfab::parse_sections`] stops.
     pub fn parse(class: &str, bytes: &'a [u8]) -> Result<Self, ReadError> {
         let doc = binfab::parse_sections(bytes);
         if let Some(failure) = doc.failure {
@@ -442,8 +408,8 @@ fn section_of(defs: Option<&[Vec<FieldDef>]>, sections: &[Object<'_>], num: u64)
 fn check_sections(defs: Option<&'static [Vec<FieldDef>]>, sections: &[Object<'_>]) -> Vec<Note> {
     let mut notes = Vec::new();
     for (section, object) in sections.iter().enumerate() {
-        // A class that reflects no field (no section in the schema) writes one END (FACT,
-        // docs/research/protocol-map/entities.md section 2), so its first section is its own.
+        // A class that reflects no field (no section in the schema) writes one END,
+        // so its first section is its own.
         let extra = defs.is_some_and(|defs| section >= defs.len().max(1));
         if extra {
             notes.push(Note::ExtraSection(section));
@@ -480,7 +446,7 @@ fn check_sections(defs: Option<&'static [Vec<FieldDef>]>, sections: &[Object<'_>
 }
 
 /// An entity read against the schema, its bodies whole: `[kind][zigzag id][uleb length]` and the
-/// components (FACT, docs/research/protocol-map/entities.md section 1).
+/// components.
 #[derive(Debug, Clone)]
 pub struct EntityView<'a> {
     kind: u8,
@@ -490,11 +456,6 @@ pub struct EntityView<'a> {
 
 impl<'a> EntityView<'a> {
     /// Frames an entity that fills all of `blob` ([`binfab::parse_entity`]) and reads every body.
-    ///
-    /// # Errors
-    ///
-    /// [`ReadError::Framing`] when the framing does not parse, [`ReadError::Body`] for the first
-    /// body that does not.
     pub fn parse(blob: &'a [u8]) -> Result<Self, ReadError> {
         let entity = binfab::parse_entity(blob).map_err(ReadError::Framing)?;
         let components = entity
@@ -509,13 +470,9 @@ impl<'a> EntityView<'a> {
         })
     }
 
-    /// Frames an entity as [`EntityView::parse`] does and reads each body on its own: a body the
+    /// Frames an entity as [`EntityView::parse`] does and reads each body on its own. A body the
     /// grammar cannot read is kept with no fields and noted ([`Note::Unread`]) instead of failing
-    /// the entity, for a reader that needs only some of its components.
-    ///
-    /// # Errors
-    ///
-    /// [`ReadError::Framing`] when the framing does not parse.
+    /// the entity. This is for a reader that needs only some of its components.
     pub fn parse_lenient(blob: &'a [u8]) -> Result<Self, ReadError> {
         let entity = binfab::parse_entity(blob).map_err(ReadError::Framing)?;
         let components = entity
@@ -532,12 +489,10 @@ impl<'a> EntityView<'a> {
         })
     }
 
-    /// The kind byte.
     pub fn kind(&self) -> u8 {
         self.kind
     }
 
-    /// The entity id.
     pub fn id(&self) -> i64 {
         self.id
     }
@@ -547,7 +502,6 @@ impl<'a> EntityView<'a> {
         self.components.iter().find(|c| c.wire == wire)
     }
 
-    /// Every component, in order.
     pub fn components(&self) -> &[ComponentView<'a>] {
         &self.components
     }
@@ -559,8 +513,7 @@ impl<'a> EntityView<'a> {
 }
 
 /// A bare run of components read as deltas against the schema: `WORLD_ENTITY_UPDATE` field 1, a
-/// form-A spawn's field 1, `{[zigzag type][uleb length][body]}*` (FACT, `FUN_1408c5f30`,
-/// docs/research/protocol-map/entities.md sections 4 and 8).
+/// form-A spawn's field 1, `{[zigzag type][uleb length][body]}*` (`FUN_1408c5f30`).
 #[derive(Debug, Clone)]
 pub struct UpdateView<'a> {
     components: Vec<ComponentView<'a>>,
@@ -568,11 +521,6 @@ pub struct UpdateView<'a> {
 
 impl<'a> UpdateView<'a> {
     /// Frames a run that fills all of `run` and reads every body as a delta.
-    ///
-    /// # Errors
-    ///
-    /// [`ReadError::Framing`] when the run does not frame, [`ReadError::Body`] for the first body
-    /// that does not parse.
     pub fn parse(run: &'a [u8]) -> Result<Self, ReadError> {
         let components = frame_run(run)
             .map_err(ReadError::Framing)?
@@ -582,13 +530,9 @@ impl<'a> UpdateView<'a> {
         Ok(Self { components })
     }
 
-    /// Frames a run as [`UpdateView::parse`] does and reads each body as a delta on its own: a body
+    /// Frames a run as [`UpdateView::parse`] does and reads each body as a delta on its own. A body
     /// the grammar cannot read is kept with no fields and noted ([`Note::Unread`]) instead of
-    /// failing the run, for a reader that needs only some of its components.
-    ///
-    /// # Errors
-    ///
-    /// [`ReadError::Framing`] when the run does not frame.
+    /// failing the run. This is for a reader that needs only some of its components.
     pub fn parse_lenient(run: &'a [u8]) -> Result<Self, ReadError> {
         let components = frame_run(run)
             .map_err(ReadError::Framing)?
@@ -605,7 +549,6 @@ impl<'a> UpdateView<'a> {
         self.components.iter().find(|c| c.wire == wire)
     }
 
-    /// Every component, in order.
     pub fn components(&self) -> &[ComponentView<'a>] {
         &self.components
     }
@@ -617,13 +560,9 @@ impl<'a> UpdateView<'a> {
 }
 
 /// The lot a plot's cornerstone component (0x92) puts it on, as its origin `(x, z)`, floor and
-/// facing: its `CornerstoneInfo` (s1 f0) f1 `(x, 0, z)`, f2 and f3, a number it lacks 0
-/// (OBSERVED, the official plot spawns). trvd's captured plots and `trvcap cornerstone` read
-/// plots with it.
-///
-/// # Errors
-///
-/// Why `plot` gives no lot: it holds no `CornerstoneInfo`, or no origin, floor and facing in range.
+/// facing. These are its `CornerstoneInfo` (s1 f0) f1 `(x, 0, z)`, f2 and f3, a number it
+/// lacks 0 (as in the official plot spawns). trvd's captured plots and `trvcap cornerstone`
+/// read plots with it.
 pub fn plot_lot(plot: &ComponentView<'_>) -> Result<([i32; 2], i32, u8), &'static str> {
     let Some(Val::Obj(info)) = plot.get(1, 0) else {
         return Err("its 0x92 holds no CornerstoneInfo");
@@ -713,7 +652,7 @@ fn read(value: &Value<'_>, expect: Expect<'_>, flags: &mut Flags) -> Option<Val>
     let val = match value {
         Value::Varint(raw) if kind == Some(T::Bool) => Val::Bool(*raw != 0),
         Value::Varint(raw) => Val::Int(unzigzag(*raw)),
-        // A uint on wire 1 is a plain varint (encoding.md section 3); the tree unzigzags it.
+        // A uint on wire 1 is a plain varint; the tree unzigzags it.
         Value::Signed(v) if kind == Some(T::Uint) => Val::Int(zigzag(*v) as i64),
         Value::Signed(v) => Val::Int(*v),
         Value::Fixed32(bits) if kind == Some(T::Color) => Val::Color(*bits),
@@ -824,8 +763,8 @@ fn unreadable<T>(flags: &mut Flags) -> Option<T> {
     None
 }
 
-/// Whether a value of this wire form is what a field of type `kind` reads (encoding.md section
-/// 3: the wire each serializer type expects).
+/// Whether a value of this wire form is what a field of type `kind` reads (the wire each
+/// serializer type expects).
 fn fits(kind: FieldType, value: &Value<'_>) -> bool {
     use FieldType as T;
     // A fixed array of `n` elements of this wire type: floats (4) or zigzag ints (0).
@@ -892,9 +831,6 @@ fn element_fits(expect: Expect<'_>, value: &Value<'_>) -> bool {
 /// An object's sections, read by its class where the schema has the class's layout (a class the
 /// export did not resolve has none); every field is kept, a repeated number too ([`nth_field`]),
 /// and [`Obj::get`] gives the first.
-///
-/// A polymorphicobject whose f0 names a class of the schema in `category` has f1 read as that
-/// class ([`polymorphic`]).
 fn obj(
     sections: &[Object<'_>],
     class: Option<&str>,
@@ -950,13 +886,7 @@ struct Held<'v, 'a> {
 }
 
 /// A polymorphicobject's f1 as the client reads it, from the sections the tree reader makes of the
-/// polymorphicobject. The client reads f1 as every section of the class f0 names (FACT,
-/// [`POLYMORPHIC`]); the tree reader, which knows no class, ends f1 at its first END, so the fields
-/// of the named class's second section land in the polymorphicobject's first section after f1,
-/// those of each further section in a section of the polymorphicobject's own, and its own END
-/// closes one more, empty (OBSERVED: the requirements of the atlas, docs/research/
-/// w1-world-change-and-atlas.md section 5). `None` when the sections are not of that form or f0
-/// names no class of the schema in `category`.
+/// polymorphicobject.
 fn polymorphic<'v, 'a>(sections: &'v [Object<'a>], category: Option<&str>) -> Option<Held<'v, 'a>> {
     let (first, later) = sections.split_first()?;
     let [f0, f1, rest @ ..] = first.fields.as_slice() else {
@@ -981,10 +911,7 @@ fn polymorphic<'v, 'a>(sections: &'v [Object<'a>], category: Option<&str>) -> Op
     (parts.len() <= def.sections.len().max(1)).then_some(Held { name, class, parts })
 }
 
-/// The `rank`-th field numbered `num` of section `section` (0 the first). A class may list a
-/// number more than once (0x836's section 1 has three field 0; entities.md section 6), and the
-/// client's reader takes a body's fields against its descriptors in order (FACT, encoding.md
-/// section 3), so the `rank`-th of a body's fields of that number is that one.
+/// The `rank`-th field numbered `num` of section `section` (0 the first).
 fn nth_field(
     sections: &[Vec<FieldDef>],
     section: usize,
@@ -1109,8 +1036,8 @@ fn named_patch(value: &Value<'_>, expect: Expect<'_>, flags: &mut Flags) -> Opti
     Some(out)
 }
 
-/// A kind-6 map's key as the client reads it: zigzag on the wire (FACT, encoding.md section 3.1),
-/// as `u64` like a kind-4 key.
+/// A kind-6 map's key as the client reads it: zigzag on the wire, as `u64` like a kind-4
+/// key.
 fn int_key(raw: u64) -> u64 {
     unzigzag(raw) as u64
 }
@@ -1123,8 +1050,7 @@ fn text(bytes: &[u8], flags: &mut Flags) -> Option<String> {
     }
 }
 
-/// A pointer payload in the prefab form, `00 [uleb len][path][zigzag id][component*]` (FACT,
-/// docs/research/protocol-map/player-build.md section 2.2).
+/// A pointer payload in the prefab form, `00 [uleb len][path][zigzag id][component*]`.
 fn prefab(payload: &[u8]) -> Option<Val> {
     let binfab::DeltaPointer::Prefab { path, id, rest, .. } = binfab::read_delta_pointer(payload)
     else {
@@ -1158,13 +1084,13 @@ mod tests {
     use super::*;
     use crate::{Body, BuildError, EntityBuilder, ObjectBuilder, wires};
 
-    // Delta forms trvd sends: OBSERVED forms of the official server
-    // (docs/research/s8-mob-motion.md section 3.3, s7-net-events.md section 3.3), not goldens.
+    // Delta forms trvd sends: seen forms of the official server,
+    // not captures.
 
     /// 0x84 f2, a vector of 53 varints, index 0; `hide_mask_component` adds the zigzag mask, `08`
     /// and END.
     const HIDE_MASK_VECTOR: [u8; 5] = [0xbe, 0x02, 0xd0, 0x06, 0x04];
-    /// 0x0E f1, modifier 0 added, the `npcmovement` slow (×0.3 on stat 8).
+    /// 0x0E f1, modifier 0 added, the `npcmovement` slow ( * 0.3 on stat 8).
     const SLOW_ON: [u8; 41] = [
         0xce, 0x01, 0xae, 0x01, 0x02, 0x00, 0x10, 0x10, 0x08, 0x24, 0x9a, 0x99, 0x99, 0x3e, 0x38,
         0x0b, b'n', b'p', b'c', b'm', b'o', b'v', b'e', b'm', b'e', b'n', b't', 0x46, 0xff, 0xff,
@@ -1492,7 +1418,7 @@ mod tests {
         );
 
         // As updates frame them: a chase (target, slow off, state) and the activation that
-        // follows a mob's birth (s7-spawn-and-chat.md section 4.1: 0x58, 0x26, 0x0E, 0x76).
+        // follows a mob's birth (0x58, 0x26, 0x0E, 0x76).
         let mut target = vec![0x86, 0x01];
         target.extend(4242u64.to_le_bytes());
         target.extend([0xa0, 0x02, 0x02, 0x1e]);
@@ -1541,9 +1467,8 @@ mod tests {
             Some(Val::Int(0))
         );
 
-        // A form-A spawn's deltas (made-up values, the forms of s7-spawn-and-chat.md section
-        // 3.2): base stats 0 to 2 of 47 over the prefab's, and ability slot 0 of 16 built from
-        // the prefab with an override.
+        // A form-A spawn's deltas (made-up values, the forms): base stats 0 to 2 of 47 over
+        // the prefab's. Also ability slot 0 of 16, built from the prefab with an override.
         let mut stats = vec![0x3e, 0xf4, 0x05];
         for (index, value) in [(0u8, 6.0f32), (1, 6.0), (2, 500.0)] {
             stats.push((index << 4) | 4);
@@ -1596,7 +1521,7 @@ mod tests {
     }
 
     #[test]
-    fn unknown_components_and_never_sent_fields_are_reported() {
+    fn reports_unknown_and_unsent() {
         // The locomotion state and the AI state's key are never written by the client (flag 0x1),
         // and trvd sends both: Body refuses them, the reader reads and reports them.
         let motion =
@@ -1688,8 +1613,8 @@ mod tests {
             )]))
         );
 
-        // In an entity: the component the schema lacks is reported, the own sections and health
-        // are not.
+        // In an entity, the component the schema lacks is reported, but the entity's own
+        // sections and health are not.
         let mut entity = EntityBuilder::new(0, 77);
         entity
             .push_raw(wires::ENTITY, own.clone())
@@ -1735,7 +1660,7 @@ mod tests {
     }
 
     #[test]
-    fn lenient_views_keep_a_body_that_does_not_read() {
+    fn lenient_view_keeps_bad_body() {
         // An entity whose transform stops inside its position, between two bodies that read:
         // the strict view fails, the lenient one keeps the transform's bytes and no fields.
         let mut health = Body::new(wires::HEALTH).unwrap();
@@ -1868,7 +1793,7 @@ mod tests {
     }
 
     #[test]
-    fn every_component_mockup_reads_as_its_class() {
+    fn component_mockups_read_back() {
         // The protocol map's mockups: a made-up body for every component class the exe
         // registers, from its field visitor (owner-only fields in, never-sent ones out).
         let fixtures =
@@ -1952,7 +1877,7 @@ mod tests {
     }
 
     #[test]
-    fn objects_of_nested_classes_read_back_as_built() {
+    fn nested_classes_read_back() {
         let world = world_definition();
         let bytes = world.encode();
         let view = ObjectView::parse("class_14094d980", &bytes).unwrap();
@@ -1975,7 +1900,7 @@ mod tests {
     }
 
     #[test]
-    fn element_tags_the_client_refuses_are_noted() {
+    fn notes_refused_element_tags() {
         let vector = |number: u64, element: Element| Field {
             number,
             value: Value::Vector {
@@ -1993,7 +1918,7 @@ mod tests {
             },
         };
         // Scenario f31 holds enums, f24 strings, f2 zones and f28 a map of objects: the client's
-        // readers fail each under another tag (FACT, container_element).
+        // readers fail each under another tag (container_element).
         let wrong = Object {
             fields: vec![
                 vector(2, Element::Scalar(0x0)),
@@ -2022,11 +1947,9 @@ mod tests {
     }
 
     #[test]
-    fn a_polymorphic_object_reads_as_the_class_its_f0_names() {
-        // portaldata f29 with one requirement in the form the tree reader makes of the official
-        // bytes: f0 the class's name, f1 the requirement's base section (empty), then its own
-        // section's fields, f0 3 and f1 false, in the holder's first section, and the holder's
-        // END closing an empty second one.
+    fn polymorphic_object_reads_by_f0() {
+        // portaldata f29 with one requirement, in the form the tree reader produces from the
+        // official bytes: f0 is the class name and f1 the requirement's base section (empty).
         let holder = |name: &'static [u8]| {
             Value::Sections(vec![
                 Object {
@@ -2094,7 +2017,7 @@ mod tests {
     }
 
     #[test]
-    fn an_object_of_no_class_reads_by_its_wire_types() {
+    fn classless_object_reads_by_wire() {
         let bytes = world_definition().encode();
         let view = ObjectView::parse("ZqNoSuchClass", &bytes).unwrap();
         assert_eq!(view.notes(), [Note::UnknownClass]);

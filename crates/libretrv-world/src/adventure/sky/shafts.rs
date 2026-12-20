@@ -1,24 +1,6 @@
-//! The Cursed Skylands' air-current shafts (notes/sky/plan.md U11, stage 10; gems G39), by the
-//! file's `islands_aircurrents` row `shafts` (OBSERVED, notes/sky/gap-1-7.md sections 2 to 5: 199
-//! shafts, 1.13 per 10,000 non-Abyss block columns, one world-level process):
-//!
-//! - **Candidates.** Each world-aligned square of `square` blocks draws its own, [`SLOTS`] slots
-//!   each holding one by a chance (a binomial count near a Poisson one of mean `lambda`; OBSERVED
-//!   Poisson per square, the mean ours, tuned to the kept rate). A candidate is a 2 × 2 whose
-//!   corner lies `offset` into the square on both axes (OBSERVED 13-116 × 11-115; uniform INFERRED,
-//!   the capture's hot offsets UNKNOWN and not drawn), turned a uniform quarter turn (OBSERVED
-//!   56/47/47/50).
-//! - **Kept**, in slot order, where its zone lists the layer (none in the Abyss, OBSERVED 0 in
-//!   463,340 columns); no column of another ground, another zone or a zone's alternate, lies within
-//!   `zone_margin` of the 2 × 2 (OBSERVED 0 within 6 against 21.4 expected; a push inward instead
-//!   UNKNOWN); no column holding a kind of `objects` (trees, kits, lots) through the lots and kits
-//!   (`islands_dry`) lies within `object_margin` (INFERRED, m 2 the model's fit); and no kept shaft
-//!   lies within `spacing`, the larger of x and z (OBSERVED minimum 13).
-//! - **Stamped** at `y` 0 (FACT, `blueprints/e_a2_pit_aircurrent`: 2 × 1 × 2 cells of value 110):
-//!   four [`AIR_CURRENT`] seeds with the no-item bit, the turn and `value`, which [`super::lift`]
-//!   lifts as a source of that value: 110 − y up to `y` 110 or under the first cell that is not
-//!   air (OBSERVED 430 of 430 stopped under the lowest solid; water INFERRED to stop it). Every cell
-//!   carries the empty block entity, as every current (OBSERVED 68,721 of 68,721).
+//! Places the Cursed Skylands' air-current shafts (pipeline stage 10), by the file's
+//! `islands_aircurrents` row `shafts` (199 captured shafts, 1.13 per 10,000 non-Abyss block
+//! columns, one world-level process).
 
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
@@ -31,14 +13,14 @@ use crate::worldgen::mix;
 use crate::worlds::Realm;
 use crate::worlds::adventure2::Adventure2;
 
-/// The slots a square's candidates are drawn in (ours): each holds one by `lambda / SLOTS`.
+/// The slots a square's candidates are drawn in: each holds one by `lambda / SLOTS`.
 const SLOTS: u64 = 64;
 
-/// The squares whose shafts [`Memo`] keeps a generation (ours: some hundred squares around the
+/// The squares whose shafts [`Memo`] keeps a generation (some hundred squares around the
 /// players).
 const SHAFT_MEMO: usize = 1_024;
 
-/// A kept shaft: the min corner of its 2 × 2 and its quarter turn.
+/// A kept shaft: the min corner of its 2 * 2 and its quarter turn.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(in crate::adventure) struct Shaft {
     corner: [i32; 2],
@@ -46,7 +28,7 @@ pub(in crate::adventure) struct Shaft {
 }
 
 impl Shaft {
-    /// Whether its 2 × 2 holds the block column `(x, z)`.
+    /// Whether its 2 * 2 holds the block column `(x, z)`.
     fn covers(self, x: i32, z: i32) -> bool {
         let [cx, cz] = self.corner;
         (cx..=cx + 1).contains(&x) && (cz..=cz + 1).contains(&z)
@@ -63,7 +45,7 @@ impl Default for Memo {
     }
 }
 
-/// The file's `shafts` row (module docs).
+/// The file's `shafts` row.
 #[derive(Debug, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ShaftRow {
@@ -88,10 +70,6 @@ pub(in crate::adventure) struct ShaftRule {
 
 impl ShaftRule {
     /// The rule of `file`'s layers, where a row of them has a `shafts` block that is not empty.
-    ///
-    /// # Panics
-    ///
-    /// On a `shafts` block that does not read: the files are built in.
     fn of(file: &Adventure2) -> Option<Self> {
         (file.layers.as_mapping()?.iter()).find_map(|(path, row)| {
             let shafts = row.get("shafts")?;
@@ -123,7 +101,7 @@ impl ShaftRule {
         rule
     }
 
-    /// A seed of a shaft turned `turn` (module docs).
+    /// A seed of a shaft turned `turn`.
     fn seed(&self, turn: u8) -> Cell {
         Cell {
             kind: AIR_CURRENT,
@@ -161,7 +139,7 @@ impl Made {
 
 impl AdventureGround {
     /// Stage 10 of the Skylands' block column `(x, z)`, `made` through its water and layer
-    /// services: its shaft's seed and run, where a kept shaft covers it (module docs).
+    /// services: its shaft's seed and run, where a kept shaft covers it.
     pub(in crate::adventure) fn shafts(&self, made: Made, x: i32, z: i32) -> Made {
         let (Some(rule), Some(sky)) = (self.shaft_rule(), self.sky.as_ref()) else {
             return made;
@@ -175,7 +153,7 @@ impl AdventureGround {
     }
 
     /// The shafts whose corners lie in the box from `low` to `high` (block columns, both
-    /// inclusive), each its 2 × 2's min corner and its quarter turn; none in a world without them.
+    /// inclusive), each its 2 * 2's min corner and its quarter turn; none in a world without them.
     #[must_use]
     pub fn air_shafts_in(&self, low: [i32; 2], high: [i32; 2]) -> Vec<([i32; 2], u8)> {
         let (Some(rule), Some(sky)) = (self.shaft_rule(), self.sky.as_ref()) else {
@@ -214,7 +192,7 @@ impl AdventureGround {
         kept
     }
 
-    /// [`AdventureGround::kept_shafts`], worked out (module docs).
+    /// [`AdventureGround::kept_shafts`], worked out.
     fn draw_shafts(&self, sky: &SkyGround, rule: &ShaftRule, (gx, gz): (i32, i32)) -> Vec<Shaft> {
         let row = &rule.row;
         let seed = mix(sky.land().seed() ^ mix(0x5AF7 ^ mix(gx as u64 ^ mix(gz as u64))));
@@ -246,7 +224,7 @@ impl AdventureGround {
         kept
     }
 
-    /// Whether the 2 × 2 at `corner` lies in a zone that lists the layer, with no column of
+    /// Whether the 2 * 2 at `corner` lies in a zone that lists the layer, with no column of
     /// another ground within the margin.
     fn shaft_zone_clear(&self, sky: &SkyGround, rule: &ShaftRule, [cx, cz]: [i32; 2]) -> bool {
         let land = sky.land();
@@ -259,11 +237,11 @@ impl AdventureGround {
                 .all(|x| (cz - m..=cz + 1 + m).all(|z| land.ground_at(x, z) == Some(ground)))
     }
 
-    /// Whether no object lies within the margin of the 2 × 2 at `corner`: no column holding a cell
-    /// of `objects` (a kit's, a pad's, a prop's or a lot's) through its lots and kits, and no
-    /// decoration's rooted column, one with a cell at or under its origin (its trunk, roots or
-    /// body: a canopy over a shaft does not block one, OBSERVED 2 of 199; INFERRED, the blocking
-    /// footprint smaller than the canopy, notes/sky/gap-1-7.md section 4.4).
+    /// Whether no object lies within the margin of the 2 * 2 at `corner`. There's no column
+    /// holding a cell of `objects` (a kit's, a pad's, a prop's or a lot's) through its lots and
+    /// kits. There's no decoration's rooted column either, one with a cell at or under its origin
+    /// (its trunk, roots or body). A canopy over a shaft doesn't block one, as a few official
+    /// shafts show. The blocking footprint is probably smaller than the canopy.
     fn shaft_objects_clear(&self, sky: &SkyGround, rule: &ShaftRule, [cx, cz]: [i32; 2]) -> bool {
         let m = rule.row.object_margin;
         let (low, high) = ([cx - m, cz - m], [cx + 1 + m, cz + 1 + m]);
@@ -303,13 +281,12 @@ mod tests {
         }
     }
 
-    /// The lift (U11 test 1's run; OBSERVED notes/sky/gap-1-7.md section 5 and the updraft
-    /// house's columns there): a seed's run holds 110 − y with its turn and no stamp bit, up to
-    /// `y` 110 or under the first cell, water too; the house's stamped stack keeps its bit and
-    /// stops its source's run, while its other source lifts as before; lifting twice changes
-    /// nothing.
+    /// The lift, as the capture's seeds and updraft house's columns show it. A seed's run holds
+    /// 110 - y with its turn and no stamp bit, up to `y` 110 or under the first cell, water too.
+    /// The house's stamped stack keeps its bit and stops its source's run. Its other source
+    /// lifts as before. Lifting twice changes nothing.
     #[test]
-    fn a_lift_keeps_stamped_currents_and_lifts_over_them_to_the_first_cell() {
+    fn lift_keeps_stamped_currents() {
         let seed = cell(AIR_CURRENT, NO_ITEM_CELL_BIT | 2 << 27 | 110);
         let run = |cells: &[(i32, Cell)], low: i32, high: i32| {
             (low..=high).all(|y| {
@@ -345,7 +322,7 @@ mod tests {
         assert_eq!(wet, once);
     }
 
-    /// The Cursed Skylands' capture seed (notes/sky/plan.md, L8).
+    /// The Cursed Skylands' capture seed.
     const SKY: u32 = 676_893_758;
 
     /// The Skylands of `seed` as trvd stands them (`libretrvd`'s world host): the archive's pads
@@ -385,15 +362,12 @@ mod tests {
         )
     }
 
-    /// U11 test 1 (archive and install; OBSERVED notes/sky/gap-1-7.md sections 2 to 5): over the
-    /// capture seed's 16 × 16 squares about the origin, the kept shafts come at 1.13 ± 0.2 per
-    /// 10,000 non-Abyss block columns, none in the Abyss, none within 6 of another ground's column
-    /// or 13 (the larger of x and z) of another shaft. Of a sample, as sent: no kit, pad, prop or
-    /// lot cell within 2 nor a tree's on its ground, and each column's seed and run as the
-    /// capture's: the seed's word and block entity, then 110 − y with its turn up to `y` 110 or one
-    /// under the first cell over it, air between.
+    /// With the archive and install, against the capture. Over the capture seed's 16 * 16 squares
+    /// about the origin, the kept shafts come at 1.13 +/- 0.2 per 10,000 non-Abyss block columns.
+    /// None is in the Abyss. None is within 6 of another ground's column, or within 13 (the larger
+    /// of x and z) of another shaft.
     #[test]
-    fn the_skylands_shafts_keep_the_capture_rate_and_margins_and_run_to_the_first_cell() {
+    fn shafts_keep_capture_rate() {
         let Some(g) = skylands(SKY) else {
             return;
         };

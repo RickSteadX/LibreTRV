@@ -1,20 +1,6 @@
-//! The way into a cave (G1; hub-flow §2-5, gap-2-6 §3, §11): a cave portal's begin in the geode
+//! The way into a cave: a cave portal's begin in the geode
 //! hub, the throttle's settle, which cave world a player goes to, and the despawns after a
 //! transfer.
-//!
-//! - A begin on one of the geode hub's cave portals (type 22, `DISCOVERY_PORTAL`; its cave the
-//!   world.yaml row of its entity) asks for the trip ([`portal_begin`]) with `world.geode_caves`
-//!   on and the caves' kits read; without the switch it is cancelled as before, and with the
-//!   switch but no archive (owner question 13's default) it is cancelled too and counted
-//!   `NoArchive`.
-//! - `crate::travel` settles the account's world-creation throttle (the delves' bucket) 75-128 ms
-//!   after the begin, the own 0x2F0 f1 {f2 the stamp 26-73 ms after the begin, f3 the level when
-//!   it changed} sent at once ([`WorldHost::cave_settle`]); picks the newest cave world of the
-//!   letter younger than `join_window_s` with room, never the one the account left last
-//!   ([`CaveBook::open`]); else makes one when the throttle allows ([`WorldHost::cave_may_make`]),
-//!   charging it +1 and its made-worlds list the new world ([`WorldHost::cave_charge`]).
-//! - The transfer's next frame takes away what the player held: the geode hub's entry spawns
-//!   leaving it, Pell leaving a cave ([`drop_burst`]), beside the column view's own.
 
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Mutex;
@@ -32,11 +18,11 @@ use super::Route;
 use super::entry;
 use crate::protocol;
 
-/// The cave portals' type, their placed object data's f0 (OBSERVED 22 on the geode hub's three;
-/// FACT the exe's discovery portal).
+/// The cave portals' type, their placed object data's f0 (22 on the geode hub's three;
+/// The exe's discovery portal).
 pub(crate) const DISCOVERY_PORTAL: i64 = 22;
 
-/// The caves' doors, as the host was set up (module docs).
+/// The caves' doors, as the host was set up.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) struct Doors {
     /// `world.geode_caves`.
@@ -54,7 +40,7 @@ pub(crate) struct CaveTrip {
     pub(crate) asked: Instant,
 }
 
-/// What trvd keeps of its cave worlds beside their instances (module docs): when each was made
+/// What trvd keeps of its cave worlds beside their instances: when each was made
 /// and for whom, and the cave each account left last.
 #[derive(Debug, Default)]
 pub(crate) struct CaveBook {
@@ -156,7 +142,7 @@ pub(crate) fn drawn(span: [u64; 2]) -> Duration {
     Duration::from_millis(libretrv_world::geode::visits::within(span, roll))
 }
 
-/// `session`'s begin on `subject` (module docs): `Handled(true)` when its trip went, `Handled(false)`
+/// `session`'s begin on `subject`: `Handled(true)` when its trip went, `Handled(false)`
 /// when it is cancelled (the switch off, no archive, no trip to take), `NotHandled` for anything
 /// but a cave portal of the geode hub.
 pub(crate) fn portal_begin(host: &mut WorldHost, session: SessionId, subject: i64) -> Route<bool> {
@@ -195,8 +181,8 @@ fn cave_portal(host: &WorldHost, session: SessionId, subject: i64) -> Option<cha
     entry::data().cave_of_portal(id)
 }
 
-/// What the frame after `session`'s transfer out of its world takes away beside the column view's
-/// (module docs): the geode hub's entry spawns, a cave's Pell; nothing elsewhere.
+/// What the frame after `session`'s transfer out of its world takes away beside the column view's:
+/// the geode hub's entry spawns, a cave's Pell; nothing elsewhere.
 pub(crate) fn drop_burst(host: &WorldHost, session: SessionId) -> Vec<RawMessage> {
     let Some(kind) = (host.registry.world_of(session))
         .and_then(|world| host.registry.instance(world))
@@ -228,7 +214,7 @@ pub(crate) fn drop_burst(host: &WorldHost, session: SessionId) -> Vec<RawMessage
 
 impl WorldHost {
     /// Settles `account`'s world-creation throttle at `stamp_ms` (Unix ms) and sends its player's
-    /// own 0x2F0 f1 {f2 the stamp, f3 the level when it changed} (module docs).
+    /// own 0x2F0 f1 {f2 the stamp, f3 the level when it changed}.
     pub(crate) fn cave_settle(&mut self, store: &mut Store, account: AccountId, stamp_ms: i64) {
         let bucket = crate::delves::private::GatewayData::builtin()
             .throttle

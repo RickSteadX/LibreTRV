@@ -1,41 +1,4 @@
 //! Watering, growing and harvesting by hand and by riding.
-//!
-//! A watering can's or the Insta-Grower's use is a hold, begun as a key's is
-//! (`crate::world::actions`): trvd answers its begin with nothing,
-//! and once its item's hold time (0x3AE or 0x1C6 s1 f0) and tuning.yaml's
-//! `gardening.hold_slack_ms` have passed, or its client ends it after the hold time, the item does
-//! its work ([`libretrv_world::Registry::finish_hold`]) and one is taken when the can is used up
-//! (0x3AE s2 f6) or an Insta-Grower was used (ours: only when it watered or grew something, as the
-//! client begins a can's use only with a plant to water, FACT `FUN_140680440`; an Insta-Grower
-//! only when a sprout grew). OBSERVED once for a golden can (the 103-463 water capture): no
-//! answer to the begin, the water and the can taken about 3.0 s after the begin reached the
-//! server, and no End after the full hold, so the due timer is what finishes a completed hold.
-//! An End more than a tick ([`TICK`]) before the hold time calls it off (OBSERVED: one at 0.89 s
-//! watered nothing and took no can); one within it counts as done, as a vault key's does (ours).
-//! tuning.yaml puts the slack at 0, as the capture's timing gives (one sample): the client began
-//! half a round trip before trvd hears of it, so its own channel is done first. The item's
-//! work goes out joined ([`WorldHost::route_joined`]), an Insta-Grower's upkeep entities with it.
-//!
-//! A ridden conveyance's riding abilities that hold a 0x3A4 water (s1 f4 false) or harvest (true)
-//! as their rider moves: each at most once its period (s1 f3, 0.5 s on the waterer and harvester
-//! mounts, FACT), its finder's box (0x1B0, whole size, the offset turned by the rider's facing,
-//! the box not) swept from where it last acted to where the rider is ([`Reach::swept`], at most
-//! tuning.yaml's `gardening.max_sweep_steps` boxes), so a fast rider skips no plant.
-//!
-//! A chosen ally whose effects list one the same way acts as the player moves, ridden or not: the
-//! Harvester's `pet_garden_harvester` (FACT, the install: 0x3A4 harvests every 0.1 s, its finder a
-//! sphere of radius 2 about its wearer, raised 0.5), its sphere taken as the box about it (ours).
-//!
-//! The Loot key on a ready plant of the player's own lot names its upkeep entity in a
-//! `BeginOrQueueInteraction` (INFERRED), which harvests it
-//! ([`libretrv_world::Registry::harvest`]) with no answer but the plant's change and its loot.
-//!
-//! A club's world's garden (libretrv_world::club_garden) tells more: each think, its log
-//! entries go to the club, its `gardeningservice` lists to every player of the world and a
-//! player's changed records to its own 0x3A0, all written whole (`crate::protocol::garden`); the
-//! entry carries the service in the hub's service's place, and a player's records follow its
-//! load. `TouchGardening (int64 interactive)` on the own 0x3A0 makes or rolls the record
-//! (FACT `FUN_140681310`).
 
 use std::time::{Duration, Instant};
 
@@ -51,10 +14,10 @@ use crate::protocol::garden::{
     GARDEN_RECORDS, GARDEN_SERVICE, garden_records_body, garden_service_body, whole_update,
 };
 
-/// The world service a club's world's garden is listed in (FACT, the hub entry's).
+/// The world service a club's world's garden is listed in (the hub entry's).
 const GARDEN_SERVICE_NAME: &str = "gardeningservice";
 
-/// A watering can's or the Insta-Grower's hold under way (module docs).
+/// A watering can's or the Insta-Grower's hold under way.
 #[derive(Debug, Clone, Copy)]
 pub(super) struct Hold {
     /// The item held, as its begin named it.
@@ -83,7 +46,7 @@ pub(super) struct Tender {
     last: Option<(Instant, [f32; 3])>,
 }
 
-/// The tenders of `conveyance`'s riding abilities (module docs).
+/// The tenders of `conveyance`'s riding abilities.
 pub(super) fn tenders(conveyance: Option<&ItemDef>, prefabs: &Prefabs) -> Vec<Tender> {
     tenders_of(
         conveyance.into_iter().flat_map(|c| &c.riding_abilities),
@@ -91,7 +54,7 @@ pub(super) fn tenders(conveyance: Option<&ItemDef>, prefabs: &Prefabs) -> Vec<Te
     )
 }
 
-/// The tenders of the effects the ally collectable `ally` lists (module docs).
+/// The tenders of the effects the ally collectable `ally` lists.
 pub(super) fn ally_tenders(ally: &str, content: &WorldContent) -> Vec<Tender> {
     let listed = content
         .abilities
@@ -104,7 +67,7 @@ pub(super) fn ally_tenders(ally: &str, content: &WorldContent) -> Vec<Tender> {
 }
 
 /// The tenders of the prefabs at `paths` that water or harvest, a box finder's box, a sphere's
-/// the box about it (module docs).
+/// the box about it.
 fn tenders_of<'a>(paths: impl Iterator<Item = &'a String>, prefabs: &Prefabs) -> Vec<Tender> {
     let tender = |path: &String| {
         let prefab = prefabs.get(path)?;
@@ -129,7 +92,7 @@ fn tenders_of<'a>(paths: impl Iterator<Item = &'a String>, prefabs: &Prefabs) ->
 
 impl WorldHost {
     /// `session`'s player began at `now` the interaction `counter` with its item `item`: a hold
-    /// when the item is a watering can or the Insta-Grower it holds (module docs), which replaces
+    /// when the item is a watering can or the Insta-Grower it holds, which replaces
     /// one under way. `false` for any other item.
     pub(super) fn begin_hold(
         &mut self,
@@ -162,7 +125,7 @@ impl WorldHost {
     }
 
     /// `session`'s player's client ended the interaction `counter`: a hold it names ends, done
-    /// when its hold time is over within a tick, else called off (module docs).
+    /// when its hold time is over within a tick, else called off.
     pub(super) fn end_hold(&mut self, store: &mut Store, session: SessionId, counter: i64) {
         let Some(member) = self.members.get_mut(&session) else {
             return;
@@ -176,7 +139,7 @@ impl WorldHost {
         }
     }
 
-    /// The holds due by `now` done (module docs).
+    /// The holds due by `now` done.
     pub(super) fn finish_holds(&mut self, store: &mut Store, now: Instant) {
         let due: Vec<(SessionId, EntityId)> = (self.members.iter_mut())
             .filter_map(|(&session, member)| {
@@ -190,7 +153,7 @@ impl WorldHost {
     }
 
     /// `session`'s player's hold of its item `item` done at `now`: the item's work, then one
-    /// taken when it is used up (module docs). Nothing for an item it no longer holds.
+    /// taken when it is used up. Nothing for an item it no longer holds.
     fn finish_hold(&mut self, store: &mut Store, session: SessionId, item: EntityId, now: Instant) {
         let held = (self.registry.inventory(session)).and_then(|held| held.usable(item));
         let Some((bag, at, slot)) = held else {
@@ -225,14 +188,14 @@ impl WorldHost {
     }
 
     /// What the entry of `world`, a club's, shows in the gardening service's place: its
-    /// listing (module docs); `None` for any other world.
+    /// listing; `None` for any other world.
     pub(super) fn garden_entry_body(&self, world: WorldId) -> Option<(u64, u64, Vec<u8>)> {
         let listing = self.registry.instance(world)?.club_garden_listing()?;
         let service = self.garden_service()?;
         Some((service, GARDEN_SERVICE, garden_service_body(&listing)))
     }
 
-    /// What the club gardens did since the last think, told (module docs).
+    /// What the club gardens did since the last think, told.
     pub(super) fn follow_club_gardens(&mut self) {
         let news = self.registry.take_garden_news();
         if news.is_empty() {
@@ -268,7 +231,7 @@ impl WorldHost {
     }
 
     /// `session`'s player's records of its club's world's plants that are not shared, to its own
-    /// 0x3A0 (module docs); nothing outside a club's world or with no record.
+    /// 0x3A0; nothing outside a club's world or with no record.
     pub(super) fn garden_records_told(&mut self, session: SessionId) {
         let Some(member) = self.members.get(&session) else {
             return;
@@ -289,8 +252,8 @@ impl WorldHost {
         self.deliver_frame(session, vec![update], Delivery::Reliable);
     }
 
-    /// `TouchGardening` of `session`'s player naming the plant interactive `interactive`
-    /// (module docs): its record told when it changed.
+    /// `TouchGardening` of `session`'s player naming the plant interactive `interactive`:
+    /// its record told when it changed.
     pub(crate) fn touch_gardening(&mut self, session: SessionId, interactive: i64) {
         let Ok(entity) = u64::try_from(interactive) else {
             return;
@@ -304,7 +267,7 @@ impl WorldHost {
     }
 
     /// `session`'s player stands at `at` facing `yaw` at `now`: each of its conveyance's tenders
-    /// while it rides and its ally's due acts, over its way since it last acted (module docs).
+    /// while it rides and its ally's due acts, over its way since it last acted.
     pub(super) fn tend_by_riding(
         &mut self,
         session: SessionId,

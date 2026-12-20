@@ -1,5 +1,5 @@
-//! A run's players on the world host (D3c, `delves::run`): the join's seat of the
-//! DelvePlayerData from the account, a rating fact kept in the record, a frame's experience told
+//! A run's players on the world host (`delves::run`): the join's seat of the
+//! DelvePlayerData from the account, a rating fact kept in the record, a frame's experience sent
 //! in one class progression.
 
 use libretrv_world::delves::events::{DelveEvent, Part};
@@ -11,15 +11,12 @@ use libretrv_world::{DelveKind, EntityId};
 
 use super::*;
 
-/// Run 3's pair at its entry (OBSERVED, gap-2-6).
+/// Run 3's pair at its entry.
 const RUN3: (f32, f32) = (5871.9336, 5968.936);
 
-/// Plan D3c test 2, the host's part. The join seats alice's row from her karma (Minor 290,
-/// Major 298: f9 301) and her record's private pair, slots 0/1; the postpath's fact keeps the
-/// new pair; three grants in one batch go each with its GrantExperience and one 0x14 after the
-/// last (OBSERVED run 2: 18 + 16 + 18, one 0x14 of +52).
+/// The host's part of a run's seating.
 #[test]
-fn a_delve_join_seats_its_row_and_the_run_keeps_its_pair_and_tells_progress_once() {
+fn delve_join_seats_row() {
     let mut f = Fixture::start_with(None, synthetic(), None, FIRST_ID);
     let alice = f.account("Alice");
     let karma = serde_json::json!({"DelveCompletionMinor": 290, "DelveCompletionMajor": 298});

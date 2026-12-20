@@ -1,18 +1,13 @@
-//! Oodle 1, Granny's compression type 2: an LZ coder over an adaptive arithmetic coder
-//! (docs/research/w13c-granny-swings.md section 2).
+//! Oodle 1, Granny's compression type 2: an LZ coder over an adaptive arithmetic coder.
 //!
 //! Ported from nwn2mdk's `nwn2mdk-lib/gr2_decompress.cpp` (Arbos, commit
 //! `2e11e0d2a765d0e60f974f31846efdd220fd48ef`; the file is under the Boost Software License 1.0
 //! and names its origin, Beren Minor's Granny decoder for xoreos-tools; see
-//! `THIRD_PARTY_NOTICES.md`), and checked against the 103-457 exe (FACT, `FUN_1400dbf40`,
-//! `granny_oodle1_compression.cpp`): the input is padded with zeros to a multiple of 4, three
-//! 12-byte parameter blocks come first (nine words), and the coder starts at byte 36 with the
-//! numerator `byte >> 1` and the denominator `0x80`. Every read and copy here is bounded; reads
-//! past the input see zeros, as the exe's padding gives, up to 8 bytes.
+//! `THIRD_PARTY_NOTICES.md`), and checked against the 103-457 exe.
 
 use super::GrannyError;
 
-/// How far past the input the coder may read (zeros); ours: the exe pads to a multiple of 4 and
+/// How far past the input the coder may read (zeros); the exe pads to a multiple of 4 and
 /// the coder looks one byte ahead.
 const OVERRUN: usize = 8;
 /// The coder's range for symbol weights.
@@ -358,11 +353,6 @@ impl Dictionary {
 }
 
 /// Decompresses a section of `len` bytes whose three parts end at `first16`, `first8` and `len`.
-///
-/// # Errors
-///
-/// [`GrannyError::Oodle`] for an input too short, a read past it beyond the padding, or a
-/// literal or back-reference that leaves the output.
 pub fn decode(
     input: &[u8],
     first16: usize,

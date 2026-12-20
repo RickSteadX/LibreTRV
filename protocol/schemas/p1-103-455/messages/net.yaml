@@ -1,16 +1,16 @@
 # Messages that are not tied to one connection's login: the keepalive and the NM envelope.
 # One message per key, sorted by name; fields in ascending number. Example values are fake.
-# S1 means the golden 20261019T153155Z_s1 of STABLE-103-455-A-339046; OBSERVED notes come from it.
+# S1 means the capture of STABLE-103-455-A-339046; what the notes say was seen comes from it.
 # Derived from NepoOwen/trove-network-client @ aa286acc11c8436e4ac7015558404b04848be644
 # (MIT, Copyright (c) 2026 NepoOwen) via protocol/seeds/p1-messages.yaml; see THIRD_PARTY_NOTICES.md.
 NET_KEEPALIVE:
   fields: []
   notes: 'Type only. P1 receives it on all three connections, ignores it, never sends one and treats 60 s without received bytes
     as a lost connection. S1: the official server sends it on the AS only, every 2.0 s (median 2.018 s), and the client
-    answers each one with an AUTH_PING (OBSERVED).'
+    answers each one with an AUTH_PING (seen in a capture).'
   cite: 'P1/src/auth/auth_handler.cpp:188, P1/src/auth/auth_handler.cpp:212, P1/src/world/world_handler.cpp:121, P1/src/world/world_handler.cpp:145,
     P1/src/world/post_login_handler.cpp:44, P1/src/world/post_login_handler.cpp:66, P1/src/utils/net/net.cpp:91-101; S1:
-    docs/research/s2b-s7a-login-anatomy.md section 3.5'
+    '
 NET_NM:
   envelope:
     payload_field: 1
@@ -35,8 +35,8 @@ NET_NM:
       kind: int
       int: u64
       optional: true
-      notes: 'OBSERVED in all 61 copies of S1, one value per AS connection, different on the two. INFERRED: a server-side session
-        or connection number; meaning UNKNOWN'
+      notes: 'Seen in all 61 copies of S1, one value per AS connection, different on the two. Inferred: a server-side session
+        or connection number; meaning unknown'
     - num: 1
       name: body
       kind: envelope_payload
@@ -57,6 +57,5 @@ NET_NM:
   notes: 'Server-to-client envelope. P1 parses it on the AS connection and ignores it on world and mapdata, and it finds the
     world address and ''$Channel_World#<n>'' by scanning whole AS segments. S1: on the AS only, fields 0, 1 and 2 in that
     wire order; about 13 per login after the client''s follow-up, and later the chat lines, loot announcements and the channel
-    changes of a world change (OBSERVED).'
-  cite: 'P1/src/auth/auth_handler.cpp:21-47, P1/src/auth/auth_handler.cpp:88-161, P1/readme.md:99-102; S1: docs/research/s2b-s7a-login-anatomy.md
-    sections 1.1, 2.4 and 2.5'
+    changes of a world change (seen in a capture).'
+  cite: 'P1/src/auth/auth_handler.cpp:21-47, P1/src/auth/auth_handler.cpp:88-161, P1/readme.md:99-102; S1'

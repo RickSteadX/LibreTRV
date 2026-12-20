@@ -48,7 +48,7 @@ fn harness() -> Harness {
 }
 
 #[test]
-fn a_player_crossing_spikes_is_hurt_once_then_once_a_second_while_it_stands_on_them() {
+fn spikes_hurt_once_per_second() {
     let mut t = harness();
     let world = t
         .registry
@@ -130,7 +130,7 @@ fn a_player_crossing_spikes_is_hurt_once_then_once_a_second_while_it_stands_on_t
 /// A mob born on an air vent a player placed is launched at the vent's velocity, up 20 and 10
 /// along +z, once.
 #[test]
-fn a_mob_on_a_placed_air_vent_is_launched() {
+fn air_vent_launches_mob() {
     let mut t = harness();
     let world = t
         .registry
@@ -169,7 +169,7 @@ fn a_mob_on_a_placed_air_vent_is_launched() {
 
 /// The install's acid hurts a player a copy at a time outside the hub.
 #[test]
-fn the_installs_acid_hurts_a_player_a_copy_at_a_time_outside_the_hub() {
+fn acid_hurts_outside_hub() {
     let Some(root) = install_root() else {
         return;
     };

@@ -1,4 +1,4 @@
-//! The Sundered Uplands' floor (survey-giantlands-layers 2.4, 4.3): a smooth rolling field F0
+//! The Sundered Uplands' floor: a smooth rolling field F0
 //! about y 66 that the blend takes, dipped under each plate by the plate's thickness; bare
 //! giantlands stone with blobs of other stone in it.
 
@@ -9,12 +9,12 @@ use crate::adventure::shapes::Layers;
 use crate::adventure::shapes::toolbox::{detmath, fbm::fbm};
 use crate::worldgen::mix;
 
-/// The salts of the floor's noises (ours).
+/// The salts of the floor's noises.
 const FIELD: u64 = 0xF_100A;
 const PATCH: u64 = 0xF_100B_0000;
 const DEPTH: u64 = 0xF_100C_0000;
 
-/// The floor's field: `base + relief·fbm`, octaves of value noise from `wavelength` down.
+/// The floor's field: `base + relief * fbm`, octaves of value noise from `wavelength` down.
 #[derive(Debug, Clone, Copy, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Field {
@@ -38,8 +38,8 @@ pub(super) struct Patch {
     pub(super) depth: Option<Depth>,
 }
 
-/// How deep a patch runs: `median·exp(spread·n)`, `n` a noise of the patch's wavelength, so most
-/// run a few blocks and a few run far down (OBSERVED: median 9, 90th percentile 57).
+/// How deep a patch runs: `median * exp(spread * n)`, `n` a noise of the patch's wavelength, so most
+/// run a few blocks and a few run far down (median 9, 90th percentile 57).
 #[derive(Debug, Clone, Copy, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Depth {

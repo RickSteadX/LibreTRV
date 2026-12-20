@@ -1,26 +1,5 @@
 //! Placeable items and their placement material: component 0x64 of the item prefabs under
 //! `prefabs/placeable/`.
-//!
-//! OBSERVED on 103-455 (docs/research/s9-map-columns.md section 12): 6,790 item prefabs lie under
-//! `prefabs/placeable/`, and 5,704 of them carry component 0x64, the placement component that
-//! `SetPlacement`'s int 50 names (docs/research/s7-action-content.md section 2.3). Its sections are
-//! an empty one and one whose field 0 is an object `{0: block type, 1: value, 2: {}, 3: flags}`,
-//! the material the item places, in the same raw encoding as the block palette's fields 0, 2 and 1
-//! ([`super::palette`]). Every palette entry has an item prefab at `prefabs/<path>.binfab` with a
-//! 0x64 material, equal to the entry's own fields in 294 of 329.
-//!
-//! Most block items in a player's inventory are not palette entries: the S1 capture's player entity
-//! names 9 `placeable/block/` paths and none is a palette path, and the material of the 7 with a
-//! colour-block material matches no palette entry (OBSERVED, counts only). A server that places a
-//! held block therefore takes the material from the item prefab, not from the palette.
-//!
-//! Materials of the blueprint anchor types ([`ANCHOR_TYPES`]) stand for placed objects (an entity
-//! on an anchor voxel), not blocks: banners, NPC figures, decorations, crafting stations. Their
-//! material's field 2, empty for blocks, is then the anchor's sub-message of the blueprints' entity
-//! records and names the object's prefab ([`PlaceableItem::places`],
-//! [`crate::blueprint::anchor_prefab`]; OBSERVED on 103-455, docs/research/s9-map-columns.md
-//! section 14): the item itself for 3,048 of the 4,412 anchor items, another prefab (a world
-//! entity such as `<item>_interactive`, or a creature) for 1,092, nothing for 272.
 
 use crate::binfab::{self, Value};
 use crate::{Error, Install};
@@ -31,12 +10,12 @@ pub const PLACEABLE_PREFABS: &str = "prefabs/placeable/";
 /// The item prefab component that places the item (`SetPlacement`'s component, 0x64 = id 50).
 pub const PLACEMENT_COMPONENT: u64 = 0x64;
 
-/// The voxel types that carry an entity in the blueprints (LOCAL, docs/research/p4-content-formats.md
-/// section 2.7): an item with one of these materials places an object, not a block.
+/// The voxel types that carry an entity in the blueprints: an item with one of
+/// these materials places an object, not a block.
 pub const ANCHOR_TYPES: [i64; 12] = [4, 5, 8, 34, 59, 66, 76, 94, 105, 121, 159, 174];
 
 /// What a placeable item places: the fields of its component 0x64 material, zigzag-decoded, in the
-/// block palette's terms (module docs).
+/// block palette's terms.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize)]
 pub struct PlacementMaterial {
     /// The voxel block type (the palette's field 0; 24 placeable colour, 18 glass, ...).
@@ -72,14 +51,14 @@ pub struct PlaceableItem {
     /// What it places.
     pub material: PlacementMaterial,
     /// The prefab the material's field 2 names ([`crate::blueprint::anchor_prefab`]), as the
-    /// file spells it: for an anchor item the placed object's prefab (module docs). `None` when
+    /// file spells it: for an anchor item the placed object's prefab. `None` when
     /// field 2 names none, as for every block.
     pub places: Option<String>,
 }
 
 impl PlaceableItem {
     /// The prefab a placed object of this item is spawned from: [`PlaceableItem::places`], else
-    /// the item's own path (docs/research/s9-map-columns.md section 14).
+    /// the item's own path.
     #[must_use]
     pub fn spawn_path(&self) -> &str {
         self.places.as_deref().unwrap_or(&self.path)
@@ -158,10 +137,6 @@ pub fn placement(prefab: &[u8]) -> Option<(PlacementMaterial, Option<String>)> {
 
 /// Reads every item prefab under [`PLACEABLE_PREFABS`] with a placement material (about 30 ms on
 /// 103-455). Prefabs that do not parse or place nothing are skipped.
-///
-/// # Errors
-///
-/// [`Error`] when an archive entry cannot be read.
 pub fn load_placeable_items(install: &Install) -> Result<PlaceableItems, Error> {
     let mut items = Vec::new();
     for entry in install.entries(&format!("{PLACEABLE_PREFABS}**.binfab"))? {
@@ -191,9 +166,9 @@ mod tests {
     use super::*;
     use crate::varint::write_uleb;
 
-    /// An item prefab like `placeable/block/color/blue_01` (103-455: 0x64 body
-    /// `1e 2e 00 30 10 f0 58 ae 02 1e 30 00 1e 30 02 40 00 50 00 1e`): components 0 and 0x64, the
-    /// latter an empty section and one whose field 0 is the material `{0: t, 1: v, 2: {}, 3: f}`.
+    /// An item prefab like `placeable/block/color/blue_01` (103-455: 0x64 body `1e 2e 00 30 10 f0
+    /// 58 ae 02 1e 30 00 1e 30 02 40 00 50 00 1e`). It has components 0 and 0x64. The latter is
+    /// an empty section and one whose field 0 is the material `{0: t, 1: v, 2: {}, 3: f}`.
     fn prefab(material: Option<(u64, u64, Option<u64>)>) -> Vec<u8> {
         prefab_placing(material, &[])
     }
@@ -253,7 +228,7 @@ mod tests {
     }
 
     #[test]
-    fn an_anchor_material_names_the_placed_object() {
+    fn anchor_material_names_placed_object() {
         // A decoration: field 6 names the item itself.
         let deco = b"\x68\x11placeable/deco/xy";
         let (material, places) = placement(&prefab_placing(Some((8, 0, None)), deco)).unwrap();

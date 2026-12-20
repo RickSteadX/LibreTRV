@@ -1,12 +1,7 @@
-//! The visibility gates of the install: every NPC and placeable prefab whose interaction
-//! requirement (0x1DE) also decides whether a player sees it, through its per-player flag 0x316
-//! (FACT, 103-475: 402 of the 407 gated prefabs hold one; f0 a map of player entity id to an entry
-//! whose f0 is the flag, f1 the flag of a player with no entry, true in every prefab).
-//!
-//! The authority tests each player against the 0x1DE and writes the flag (FACT `FUN_140767ab0`
-//! through the shared evaluator); the client hides the entity and refuses its interaction where
-//! its own player's flag is false. A prefab holding the flag driver 0x808 (`biped_fluxion`, the
-//! turtle leaderboards) has its flags written by that driver instead and is left out.
+//! The visibility gates: every NPC and placeable prefab whose interaction requirement (0x1DE)
+//! also decides whether a player sees it. It does so through its per-player flag 0x316, which
+//! almost every gated prefab holds. Its f0 is a map of player entity id to an entry whose f0 is
+//! the flag. f1 is the flag of a player with no entry, true in every prefab.
 
 use std::collections::BTreeMap;
 
@@ -15,10 +10,10 @@ use super::stations::INTERACTION_REQUIREMENT_COMPONENT;
 use crate::binfab;
 use crate::{Error, Install};
 
-/// The per-player flag component (FACT, index 395).
+/// The per-player flag component (index 395).
 pub const VISIBILITY_FLAG_COMPONENT: u64 = 0x316;
 
-/// The flag driver component, whose holder's flags its own logic writes (FACT).
+/// The flag driver component, whose holder's flags its own logic writes.
 const FLAG_DRIVER_COMPONENT: u64 = 0x808;
 
 /// The prefab folders whose entities may be gated: the NPCs and the placeables.
@@ -33,10 +28,6 @@ pub struct VisibilityGates {
 
 impl VisibilityGates {
     /// Reads every NPC and placeable prefab's gate; empty where the install has none.
-    ///
-    /// # Errors
-    ///
-    /// [`Error`] when a file cannot be read.
     pub fn load(install: &Install) -> Result<Self, Error> {
         let mut by_path = BTreeMap::new();
         for pattern in GATED_PREFABS {
@@ -103,12 +94,12 @@ fn gate_of(data: &[u8]) -> Option<Vec<Requirement>> {
 mod tests {
     use super::*;
 
-    /// The install's gates, where `TRV_INSTALL` names one: Fiona's asks `tags
-    /// visibility_catastrophe`, the driven flags of `biped_fluxion` are left out; and the
+    /// The install's gates, where `TRV_INSTALL` names one. Fiona's asks `tags
+    /// visibility_catastrophe`, and the driven flags of `biped_fluxion` are left out. The
     /// Catastrophe banner is equipment whose worn list holds `catastrophe_vision_banner`, which
-    /// carries that tag (its kill trigger's grave, `gameplay/catastrophe_grave`, is not run yet).
+    /// carries that tag. Its kill trigger's grave, `gameplay/catastrophe_grave`, is not run yet.
     #[test]
-    fn the_install_gates_fiona_by_gravesight_which_the_banner_gives() {
+    fn gravesight_banner_reveals_fiona() {
         use super::super::{AbilityUses, ItemCatalog, Param};
         let Some(root) = std::env::var_os("TRV_INSTALL") else {
             return;

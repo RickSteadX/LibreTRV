@@ -1,206 +1,201 @@
 # How strong and how quick things are. The comment beside a value says what it does where its key
-# does not, then its source: OBSERVED (the captures), INFERRED, STUB (the PS4 server stub), FACT or
-# ours. Durations are in milliseconds, distances in blocks.
+# doesn't. Then it says where the value comes from: seen (on the official server), inferred, STUB
+# (the PS4 server stub), or chosen here. Durations are in milliseconds, distances in blocks.
 
 # A mob's mind (libretrv_world::mobs), copied into each mob at its birth. Its chase speed is
 # mobs.yaml's birth stat 8, MovementSpeed, x 0.1 (68: 6.8 blocks a second).
 ai:
-  wake_ms: 40                 # does nothing this long after its birth; OBSERVED: its activation update 31 to 46 ms after its birth (s7-spawn-and-chat 4.1, s8-mob-motion 8)
-  titan_wake_ms: 0            # a Pinnacle's Titan's; OBSERVED 103-463 capture 2026-11-14: it took its target in its birth frame and its first use came 0.0 to 0.054 s after, 7 of 8 births
-  summon_wake_ms: 80          # a Titan's summon's: it takes its target here and draws at the next tick; OBSERVED 103-463 capture 2026-11-14: activated at 40 ms, target at 73 to 80 ms, first use 0.11 to 0.12 s, eyes 14 of 14, the Pinata God's 47 of the 84 that attacked
-  wander_think_ms: 1335       # a wanderer decides anew this often; OBSERVED, s8-mob-motion 4.2
-  p_start: 0.2                # a think's chance that an idle mob sets off; OBSERVED 0.2
-  p_turn: 0.1                 # that it only turns; OBSERVED 0.103
-  p_continue: 0.2             # that a walking mob goes on; OBSERVED 0.18
-  walk_speed: 2.04            # wandering, going home; OBSERVED; the chase speed x walk_slow, in step
-  walk_slow: 0.3              # the npcmovement slow of its activation and a give-up; OBSERVED
-  wander_tether: .inf         # a wanderer this far from home heads back; OBSERVED none: legs never lean home, critters 76 and 91 blocks out (s8-mob-motion 4.3)
-  give_up_ms: 5000            # a chase ends this after the aggro; OBSERVED 5.03 to 5.36 s; from a swing ours
-  return_held_ms: 5000        # one walking back from its leash that a block holds this long makes its home there; ours, as give_up_ms for a walk home
-  leash_radius: 30.0          # a chase also ends this far from home; ours, and FACT for a meleeBoss, meleeBasic or shooterBasic: its attack state's default, from where it took its target (FUN_140613620)
-  close_in: 1.3               # a lone chaser stops this near; OBSERVED: the official melee swings came at 0.6 and 1.3 (s8-mob-motion 5.3), the farthest here; a mob that draws (a roster meleeBasic, a Titan) holds at its plan's hold instead (FUN_140613750)
-  attack_period_ms: 1330      # between two swings; OBSERVED 1.29 to 1.42 s
-  hit_reach: 3.0              # a swing hits a target still this near on the ground plane, its body overlapping the mob's height, when it lands; ours, for a mob that draws nothing or a move the engine does not run
-  transform_period_ms: 1050   # a moving mob's position goes out this often; OBSERVED, s8-mob-motion 9
-  steer_period_ms: 40         # a chase is steered at most this often; OBSERVED every tick: SetVelocity a median 0.041 to 0.043 s apart while chasing (s8-mob-motion 5.2)
-  titan_steer_period_ms: 526  # a Titan's chase (a meleeBoss's); OBSERVED 103-463 capture 2026-11-14: every walking Titan re-headed 0.526 to 0.529 s apart while it chased
-  steer_angle: 0.15           # and only when off by more, in radians; ours
-  surround_radius: 1.3        # how far from a player its chasers stand round it; ours
-  place_reached: 0.3          # a chaser this near its place there stops; ours
-  muzzle_height: 0.669        # a bullet leaves this far above the shooter's feet; OBSERVED, s8-mob-attacks 3
-  aim_height: 0.55            # and is aimed this far above the target's where Sim::shot_aim finds no middle; ours: about a player's middle
-  engage_ms: 81               # a shooter holds its course this long into a chase; OBSERVED 0.081 s, two ticks, which puts its first state after the client's AI tick took the look flag (s8-mob-attacks: a first state in the aggro's own frame kept its aim at 0)
-  birth_rise: 64.0            # most a birth is lifted out of the blocks; ours: Coliseum spots lay 53 under
-  birth_drop: 16.0            # most a birth is set down onto the ground under it; ours
-  boss_recovery_ms: 900       # a boss rests this long after a move's hit; ours
-  crowd_step: 0.2             # a crowd's push is told anew when it changes by more, in blocks a second; ours
-  transform_on_steer: true    # whether a mob's every start and steer carries where it is (0x2E) and restarts its transform_period, as ours did; false: they leave it to the transform's own timer, its stops alone carry it, as the official server sent them (OBSERVED aw capture 2026-11-26: 525 of 16,034 mob SetVelocity frames held a 0x2E; s8-mob-motion 3.2, 4.1)
+  wake_ms: 40                 # does nothing this long after its birth; seen: its activation update 31 to 46 ms after its birth
+  titan_wake_ms: 0            # a Pinnacle's Titan's
+  summon_wake_ms: 80          # a Titan's summon's: it takes its target here and draws at the next tick
+  wander_think_ms: 1335       # a wanderer decides anew this often; seen
+  p_start: 0.2                # a think's chance that an idle mob sets off
+  p_turn: 0.1                 # that it only turns
+  p_continue: 0.2             # that a walking mob goes on
+  walk_speed: 2.04            # wandering, going home; seen; the chase speed x walk_slow, in step
+  walk_slow: 0.3              # the npcmovement slow of its activation and a give-up
+  wander_tether: .inf         # a wanderer this far from home heads back; seen none: legs never lean home, critters 76 and 91 blocks out
+  give_up_ms: 5000            # a chase ends this after the aggro; from a swing
+  return_held_ms: 5000        # one walking back from its leash that a block holds this long makes its home there, as give_up_ms for a walk home
+  leash_radius: 30.0          # a chase also ends this far from home, and for a meleeBoss, meleeBasic or shooterBasic: its attack state's default, from where it took its target (FUN_140613620)
+  close_in: 1.3               # a lone chaser stops this near; seen: the official melee swings came at 0.6 and 1.3, the farthest here; a mob that draws (a roster meleeBasic, a Titan) holds at its plan's hold instead (FUN_140613750)
+  attack_period_ms: 1330      # between two swings
+  hit_reach: 3.0              # a swing hits a target still this near on the ground plane, its body overlapping the mob's height, when it lands, for a mob that draws nothing or a move the engine does not run
+  transform_period_ms: 1050   # a moving mob's position goes out this often
+  steer_period_ms: 40         # a chase is steered at most this often
+  titan_steer_period_ms: 526  # a Titan's chase (a meleeBoss's)
+  steer_angle: 0.15           # and only when off by more, in radians
+  surround_radius: 1.3        # how far from a player its chasers stand round it
+  place_reached: 0.3          # a chaser this near its place there stops
+  muzzle_height: 0.669        # a bullet leaves this far above the shooter's feet
+  aim_height: 0.55            # and is aimed this far above the target's where Sim::shot_aim finds no middle; about a player's middle
+  engage_ms: 81               # a shooter holds its course this long into a chase
+  birth_rise: 64.0            # most a birth is lifted out of the blocks; Coliseum spots lay 53 under
+  birth_drop: 16.0            # most a birth is set down onto the ground under it
+  boss_recovery_ms: 900       # a boss rests this long after a move's hit
+  crowd_step: 0.2             # a crowd's push is sent anew when it changes by more, in blocks a second
+  transform_on_steer: true    # whether a mob's every start and steer carries where it is (0x2E) and restarts its transform_period, as trvd used to; false: they leave it to the transform's own timer, its stops alone carry it, as the official server sent them (aw capture: 525 of 16,034 mob SetVelocity frames held a 0x2E)
 
 # An admin's !spawn: where its mobs stand beside the player, one to an offset.
 admin_spawn:
-  offsets: [[3.0, 0.0, 0.0], [3.0, 0.0, 2.0], [3.0, 0.0, -2.0], [5.0, 0.0, 1.0], [5.0, 0.0, -1.0]]  # ours
-  ahead: 15.0                 # a mob that never walks stands alone this far along the player's facing; ours
+  offsets: [[3.0, 0.0, 0.0], [3.0, 0.0, 2.0], [3.0, 0.0, -2.0], [5.0, 0.0, 1.0], [5.0, 0.0, -1.0]]
+  ahead: 15.0                 # a mob that never walks stands alone this far along the player's facing
 
 # Every world's mobs: the spawner's, the dungeons' and !spawn's together.
 world:
-  max_mobs: 160               # the most one world keeps; ours: the spawner's awake_cap and the dungeons' woken mobs
-  titan_summons: 100          # and of the mobs a Titan's zone spawns bear, counted apart; ours
-  mob_view_enter: 86.0        # a player is shown a mob once it is this near on the ground plane (libretrv_world::instance's sight); OBSERVED aw capture 2026-11-26: 8,100 mob spawns 66 to 99 blocks out, median 86, q90 92
-  mob_view_leave: 92.0        # and told it is gone once it is farther; 0 shows every mob to every player; OBSERVED: 7,975 drops 64 to 111 blocks out, median 92, q90 99
+  max_mobs: 160               # the most one world keeps; the spawner's awake_cap and the dungeons' woken mobs
+  titan_summons: 100          # and of the mobs a Titan's zone spawns bear, counted apart
+  mob_view_enter: 86.0        # a player is shown a mob once it is this near on the ground plane (libretrv_world::instance's sight)
+  mob_view_leave: 92.0        # and sent that it is gone once it is farther; 0 shows every mob to every player
 
 # The columns' residents (libretrv_world::spawner); where they live is data/spawn_layers.yaml's and biomes.yaml's.
 spawner:
-  check_ms: 2000              # the players are looked at this often; ours
-  wake_radius: 64.0           # a resident wakes with a player this near its home (3D); OBSERVED: births q90 63, q95 65, q99 67 blocks from the player
-  sleep_radius: 88.0          # and sleeps with none this near on the ground plane; OBSERVED: mobs left view at 80 to 120, median 92
-  sleep_after_ms: 15000       # for this long; ours
-  awake_per_player: 24        # the most awake a living player, the nearest first; ours: a lone player in the densest zones (0.42 to 0.49 points a column) has about 24 points within the wake radius
-  awake_cap: 128              # the most awake in one world; ours: a few players in the densest zones, the mobs' AI cost bounded
-  populate_per_tick: 32       # columns of the stream circles laid ahead a tick, nearest first; each check lays the waking reach whole; ours
+  check_ms: 2000              # the players are looked at this often
+  wake_radius: 64.0           # a resident wakes with a player this near its home (3D)
+  sleep_radius: 88.0          # and sleeps with none this near on the ground plane
+  sleep_after_ms: 15000       # for this long
+  awake_per_player: 24        # the most awake a living player, the nearest first; a lone player in the densest zones (0.42 to 0.49 points a column) has about 24 points within the wake radius
+  awake_cap: 128              # the most awake in one world; a few players in the densest zones, the mobs' AI cost bounded
+  populate_per_tick: 32       # columns of the stream circles laid ahead a tick, nearest first; each check lays the waking reach whole
 
 # Where a hex's lairs may stand (libretrv_world::adventure::dungeons), the dungeons' runs
 # (libretrv_world::dungeon_runs), and the cells of them a ground keeps.
 dungeons:
-  site_tries: 64              # the points a lair site on the ground tries before it holds none; ours: enough that the lairs fill the room the gap leaves
-  gap: 50                     # the least blocks between two dungeons' footprints on the ground, along the line between their nearest cells, their hexes' or not; ours (the owner, 2026-12-04)
-  air_tries: 8                # the points a lair site in the air (the Sky Realm's) tries before it holds none; ours
-  air_gap: 6                  # the blocks between a lair's footprint in the air and another's of its hex; ours
-  large_gap: 92               # the blocks from a lair's boss spot to a large dungeon's plug, its hex's or a neighbour's; OBSERVED: the least from a large dungeon's map record to another's
-  site_spread: 16             # the most the natural ground may rise and fall under a lair and in the ring around it; ours
-  recipe_most: 2              # the most recipe lairs in a hex; OBSERVED: no official hex held more
-  wake_reach: 32              # a player this near a dungeon's pieces wakes it; ours
-  # A gem world's kit (data/adventure2 `kits`) wakes this near, its crew standing before a player gets there. OBSERVED
-  # DW (water/gap-2-6 boxes, gap-1-3 births): its 24 lair quest bosses born with the player 47 to 76 blocks from the
-  # lair's box (median 62), its residents sent with their map columns; ours the most a ground looks (NEAR_MARGIN).
+  site_tries: 64              # the points a lair site on the ground tries before it holds none; enough that the lairs fill the room the gap leaves
+  gap: 50                     # the least blocks between two dungeons' footprints on the ground, along the line between their nearest cells, their hexes' or not
+  air_tries: 8                # the points a lair site in the air (the Sky Realm's) tries before it holds none
+  air_gap: 6                  # the blocks between a lair's footprint in the air and another's of its hex
+  large_gap: 92               # the blocks from a lair's boss spot to a large dungeon's plug, its hex's or a neighbour's
+  site_spread: 16             # the most the natural ground may rise and fall under a lair and in the ring around it
+  recipe_most: 2              # the most recipe lairs in a hex
+  wake_reach: 32              # a player this near a dungeon's pieces wakes it
+  # A gem world's kit (data/adventure2 `kits`) wakes this near, its crew standing before a player
+  # gets there. In the official Drowned World, lair quest bosses are born with the player 47 to 76
+  # blocks from the lair's box (median 62). A kit's residents are sent with their map columns. The
+  # most a ground looks (NEAR_MARGIN) is a guess.
   kit_wake_reach: 64
-  standing_reach: 64          # a dungeon's teleporters stand once a player comes this near, and one whose spots stand no mob (the Sky Realm's lairs) wakes; ours, at most 64 (adventure::dungeons::NEAR_MARGIN)
-  sleep_after_ms: 60000       # an awake dungeon with no player near sleeps after this; ours
-  check_ms: 500               # the dungeons are looked at this often; ours
-  enemies: 6                  # the most mobs at its enemy spots; OBSERVED fit: the captured lairs held a mean 7, median 5 spawner records (notes lairs/map-captures 4, dgarchive/map-goldens 5); ours the cap between
-  elites: 2                   # the most elites at its other quest spots; ours, kept: no capture tells a quest spot's birth from an enemy spot's
-  break_removal_ms: 80        # a broken chest goes this long after its last hit; OBSERVED: 74 ms in S1
-  portal_reach: 5.0           # a player this near a dungeon's portal uses it; FACT the portal's CanInteract, distance squared under 25 (FUN_140783140)
-  teleporter_delay_ms: 118    # a teleporter's TeleportTo follows its use by this; OBSERVED the sea dragon's lair (DW c6): down its top portal 118 ms after the BeginOrQueueInteraction; INFERRED every teleporter's
-  quest_portal_delay_ms: 101  # a quest portal's the same; OBSERVED the lair's portal_questoutside, 101 ms; INFERRED every quest portal's
-  interact_reach: 6.0         # a player this near a Cursed Skulls totem, a Dark Heart, a Shadow Tower station or a tombstone it revives uses it; ours: about a loot cube's 7 (the Loot key); FACT their client checks no range (of the 64 CanInteract overrides only the portal's, the NPC store's and the adventure giver's test one, 5)
-  cells_budget: 4000000       # the cells of its placed dungeons a ground keeps, and always the one being read; ours
-  skull_reach: 3              # a wave's mobs stand on the free cells this many blocks or fewer around its totem; ours, as shadow_tower.yaml's wave_reach
+  standing_reach: 64          # a dungeon's teleporters stand once a player comes this near, and one whose spots hold no mob (the Sky Realm's lairs) wakes, at most 64 (adventure::dungeons::NEAR_MARGIN)
+  sleep_after_ms: 60000       # an awake dungeon with no player near sleeps after this
+  check_ms: 500               # the dungeons are looked at this often
+  enemies: 6                  # the most mobs at its enemy spots; the cap between is chosen here
+  elites: 2                   # the most elites at its other quest spots, kept: no capture tells a quest spot's birth from an enemy spot's
+  break_removal_ms: 80        # a broken chest goes this long after its last hit
+  portal_reach: 5.0           # a player this near a dungeon's portal uses it; the portal's CanInteract, distance squared under 25 (FUN_140783140)
+  teleporter_delay_ms: 118    # a teleporter's TeleportTo follows its use by this; seen the sea dragon's lair (DW c6): down its top portal 118 ms after the BeginOrQueueInteraction
+  quest_portal_delay_ms: 101  # a quest portal's the same
+  interact_reach: 6.0         # a player this near a Cursed Skulls totem, a Dark Heart, a Shadow Tower station or a tombstone it revives uses it; about a loot cube's 7 (the Loot key); their client checks no range (of the 64 CanInteract overrides only the portal's, the NPC store's and the adventure giver's test one, 5)
+  cells_budget: 4000000       # the cells of its placed dungeons a ground keeps, and always the one being read
+  skull_reach: 3              # a wave's mobs stand on the free cells this many blocks or fewer around its totem, as shadow_tower.yaml's wave_reach
 
 # A Sky Realm lair's Dark Heart (libretrv_world::dark_hearts): the prism quest the Loot key or a hit starts.
 dark_heart:
-  last_ms: 45000              # its prisms stand this long, then it ends; OBSERVED 44.98 and 45.00 s, FACT its 0x1EE f2 45.0
-  removal_ms: 40              # the unbroken prisms go this long after the end; OBSERVED 40 ms, 2 of 2
-  experience: 46              # each player its end credits gains this, before xp.slowdown; OBSERVED 46, 2 of 2
-  reach: 64.0                 # the players within this of its trigger share its end; ours (the one player present was 0 to 60 away)
+  last_ms: 45000              # its prisms stand this long, then it ends
+  removal_ms: 40              # the unbroken prisms go this long after the end
+  experience: 46              # each player its end credits gains this, before xp.slowdown
+  reach: 64.0                 # the players within this of its trigger share its end; chosen here (the one player present was 0 to 60 away)
 
 # Hits and health (libretrv_world::combat).
 combat:
-  player_damage: 230.0        # the flat damage of an attack trvd knows none of; ours: 5 hits for 1,100
-  ability_factor: 2.0         # a class ability's such attack hits this many times as hard; ours
-  remove_after_death_ms: 80   # a dead mob goes this long after its killing blow; OBSERVED median 77
-  regen_period_ms: 1054       # a player's regeneration is told this often; OBSERVED (its amount is the client's formula, FACT)
-  respawn_delay_ms: 0         # a dead player may respawn this long after its death; OBSERVED 0 (PC: its gate stays open, the respawn asked 1.9 s after the death came at once)
-  hit_window_ms: 300          # a player a hit took 1 or more from takes nothing this long; ours, inside the OBSERVED (240, 324] (103-463 capture 2026-11-14)
-  respawn_protection: effects/effect_spawn_protection  # what a respawn puts on its player; OBSERVED 1 of 1
+  player_damage: 230.0        # the flat damage of an attack trvd knows none of; 5 hits for 1,100
+  ability_factor: 2.0         # a class ability's such attack hits this many times as hard
+  remove_after_death_ms: 80   # a dead mob goes this long after its killing blow
+  regen_period_ms: 1054       # a player's regeneration is sent this often; seen (its amount is the client's formula)
+  respawn_delay_ms: 0         # a dead player may respawn this long after its death; seen 0 (PC: its gate stays open, the respawn asked 1.9 s after the death came at once)
+  hit_window_ms: 300          # a player a hit took 1 or more from takes nothing this long, inside the seen (240, 324] (103-463 capture)
+  respawn_protection: effects/effect_spawn_protection  # what a respawn puts on its player
 
-# A player's scale, and trvd's base stats of a player without a base-stats file (the file wins),
-# by stat index; the stats not here keep the client's constructor array's (11, 12, 24, 45 and 46 at
-# 1, the rest 0; FACT).
+# A player's scale, and trvd's base stats of a player without a base-stats file (the file wins), by
+# stat index. The stats not here keep the client's constructor array's (11, 12, 24, 45 and 46 at 1,
+# the rest 0).
 player:
-  scale: 0.5                  # the client draws it at this size (0x2E field 4); OBSERVED: every player of the goldens but one (0.75)
+  scale: 0.5                  # the client draws it at this size (0x2E field 4); seen: every player of the captures but one (0.75)
   base_stats:
-    0: 100.0                  # PhysicalDamage; ours, player-build.md section 3
-    1: 100.0                  # SpellDamage; ours
-    2: 1000.0                 # MaxHealth; ours, also libretrv-world's player when its host names none
-    3: 100.0                  # MaxEnergy; ours
-    4: 25.0                   # HealthRegen; OBSERVED, a new account in the na capture (2 regen stretches); the owner chose it 2026-12-05
-    5: 50.0                   # EnergyRegen; ours
-    8: 40.0                   # MovementSpeed; OBSERVED, the hub-world golden's base (4 blocks a second on foot)
-    9: 2.0                    # Jump; OBSERVED, the golden's
-    13: 100.0                 # MagicFind; OBSERVED, the golden's (every player's)
-    14: 1000.0                # Lasermancy; ours: at 0 the block tool broke no block
-    15: 100.0                 # AttackSpeed; ours
-    17: 100.0                 # CraftingSpeed; ours: crafts at their recipes' time, a Patron's +100 at twice the speed
-    18: 100.0                 # CooldownSpeed; ours
-    19: 40.0                  # Acceleration, of wing flight; OBSERVED, the golden's
-    20: 1.0                   # TurningRate, of wing flight; OBSERVED, the golden's
-    26: 100.0                 # Glide; OBSERVED, the golden's
-    27: 1.0                   # ShootProjectileSpeedMultiplier; ours
-    37: 1.0                   # a multiplier; ours
-  jump_effects: [abilities/stop_energy_regen]   # put on the jumper at each jump; FACT FUN_140687230, OBSERVED 176 of 178 jumps
-  place_effects: [abilities/stop_energy_regen]  # put on the placer at each placed block or seed; FACT FUN_14077f560, the placer INFERRED
+    0: 100.0                  # PhysicalDamage
+    1: 100.0                  # SpellDamage
+    2: 1000.0                 # MaxHealth, also libretrv-world's player when its host names none
+    3: 100.0                  # MaxEnergy
+    4: 25.0                   # HealthRegen; seen, a new account in the new-account capture (2 regen stretches)
+    5: 50.0                   # EnergyRegen
+    8: 40.0                   # MovementSpeed; seen, the hub-world capture's base (4 blocks a second on foot)
+    9: 2.0                    # Jump
+    13: 100.0                 # MagicFind; seen, the capture's (every player's)
+    14: 1000.0                # Lasermancy; at 0 the block tool broke no block
+    15: 100.0                 # AttackSpeed
+    17: 100.0                 # CraftingSpeed; crafts at their recipes' time, a Patron's +100 at twice the speed
+    18: 100.0                 # CooldownSpeed
+    19: 40.0                  # Acceleration, of wing flight
+    20: 1.0                   # TurningRate, of wing flight
+    26: 100.0                 # Glide
+    27: 1.0                   # ShootProjectileSpeedMultiplier
+    37: 1.0                   # a multiplier
+  jump_effects: [abilities/stop_energy_regen]   # put on the jumper at each jump; FUN_140687230
+  place_effects: [abilities/stop_energy_regen]  # put on the placer at each placed block or seed; FUN_14077f560, the placer inferred
 
 # A player's allies (libretrv_world::allies).
 allies:
-  health: 1000.0              # their stat 2 and health at the spawn; ours
-  keep_near: 1.0              # one this near its player stops; OBSERVED p50 0.93 and 1.04, gear-items.md 6.3
-  start_after: 1.5            # one farther than this sets off; OBSERVED p50 1.46 and 1.81
-  speed_step: 0.5             # blocks a second: a slower player counts as standing, a bigger change starts a new leg; ours
-  follow_margin: 0.5          # a walking minion standing within its 0xDE f5 sets off past f5 by this; ours, as start_after over keep_near
-  catch_up: 24.0              # one farther than this is put back beside its standing player, or made anew beside one in the air; OBSERVED p50 24
-  beside: [1.0, 0.0]          # where it is put, off its player on the ground plane, inside start_after; ours
-  behind: 1.0                 # an attached familiar is born this far behind its player's facing, at its height; OBSERVED 4 of 4
-  turn: 0.35                  # a smaller turn keeps its heading, in radians; ours
-  ground_drop: 64.0           # how far below an ally its ground is looked for; ours
-  grounded_within: 1.5        # a player this near the ground under it stands on it, so its ally may be put beside it; ours
+  health: 1000.0              # their stat 2 and health at the spawn
+  keep_near: 1.0              # one this near its player stops
+  start_after: 1.5            # one farther than this sets off
+  speed_step: 0.5             # blocks a second: a slower player counts as standing, a bigger change starts a new leg
+  follow_margin: 0.5          # a walking minion standing within its 0xDE f5 sets off past f5 by this, as start_after over keep_near
+  catch_up: 24.0              # one farther than this is put back beside its standing player, or made anew beside one in the air
+  beside: [1.0, 0.0]          # where it is put, off its player on the ground plane, inside start_after
+  behind: 1.0                 # an attached familiar is born this far behind its player's facing, at its height
+  turn: 0.35                  # a smaller turn keeps its heading, in radians
+  ground_drop: 64.0           # how far below an ally its ground is looked for
+  grounded_within: 1.5        # a player this near the ground under it stands on it, so its ally may be put beside it
 
 # Loot cubes and the community chests (libretrv_world::loot, libretrv_world::chests).
 loot:
-  notice_after_ms: 1000       # the "+n" notice goes this after the first item; OBSERVED 0.2 to 2 s; ours
-  notice_items: 5             # the most items a notice names; OBSERVED: 1 to 5 entries
-  notice_every_ms: 2025       # the hub's and a cave's notices, a fixed per-player cadence; OBSERVED 22 gaps of 2.021-2.029 s
-  lifetime_ms: 300000         # a cube waits this long for its owner; ours: the official one is UNKNOWN
-  chest_reach: 12.0           # a player this near a chest uses it; ours (FACT the chest's CanInteract tests no range: see dungeons' interact_reach)
-  pickup_after_ms: 527        # a drop's cube flies to its player this after its birth; OBSERVED 1 set of 5, why UNKNOWN
-  pickup_toss_out: 2.56       # the most a drop's cube is tossed to the side; OBSERVED 417 tossed of 425 cubes
-  # Magic Find on a dropped gear piece (libretrv_world::drops::magic_find): a step's chance is the looter's MagicFind
-  # (stat 13) times per_point, at most most_chance; each step raises the piece one rarity and the next step may follow,
-  # up to its zone row's `most` (loot.yaml). WIKI: a chance on every drop, several triggers stack.
+  notice_after_ms: 1000       # the "+n" notice goes this after the first item
+  notice_items: 5             # the most items a notice names
+  notice_every_ms: 2025       # the hub's and a cave's notices, a fixed per-player cadence
+  lifetime_ms: 300000         # a cube waits this long for its owner; the official one is unknown
+  chest_reach: 12.0           # a player this near a chest uses it; chosen here (the chest's CanInteract tests no range: see dungeons' interact_reach)
+  pickup_after_ms: 527        # a drop's cube flies to its player this after its birth
+  pickup_toss_out: 2.56       # the most a drop's cube is tossed to the side
+  # Magic Find on a dropped gear piece (libretrv_world::drops::magic_find): a step's chance is the
+  # looter's MagicFind (stat 13) times per_point, at most most_chance. Each step raises the piece
+  # one rarity and the next step may follow, up to its zone row's `most` (loot.yaml). wiki: a chance
+  # on every drop, several triggers stack.
   magic_find:
-    per_point: 0.00025        # INFERRED: na's 1 trigger in 30 dropped pieces at about 125 (the base 100 OBSERVED, WIKI's kill bonus up to 50); aw's 29 in 108 then put that account near 1,100
-    most_chance: 0.75         # ours
+    per_point: 0.00025        # Inferred: na's 1 trigger in 30 dropped pieces at about 125 (the base 100 seen, wiki's kill bonus up to 50); aw's 29 in 108 then put that account near 1,100
+    most_chance: 0.75
 
-# Experience (libretrv_world::progress). A kill pays its zone level's `kill` to the killer
-# and to each player near (loot.yaml's near), a lair's or dungeon's boss `boss` kills; a cleared lair pays its zone
-# level's `lair` to every player standing in it, a dungeon `dungeon_factor` times that. Each grant is the player's
-# own: times its experience boosts, divided by `slowdown`, rounded, at least 1. The 3x stays the regular rate and
-# `above` and `rested` were added (owner 2026-12-11: leveling too sluggish, harder dungeons repulsive, a tame pace
-# with bursts in short sessions; target/agents/notes/progression/xp-revamp.md option R).
+# Experience (libretrv_world::progress). A kill pays its zone level's `kill` to the killer and to
+# each player near (loot.yaml's near), a lair's or dungeon's boss `boss` kills. A cleared lair pays
+# its zone level's `lair` to every player standing in it, a dungeon `dungeon_factor` times that.
+# Each grant is the player's own: times its experience boosts, divided by `slowdown`, rounded, at
+# least 1. The 3x stays the regular rate. `above` pays more for harder worlds and `rested` gives
+# short sessions a burst, so leveling is not sluggish and harder dungeons are worth the risk.
 xp:
-  slowdown: 3     # ours: every kill and clear grant is divided by this; 1 is the official fit
-  # By zone level (0x56 f10). kill: OBSERVED at 0 to 3 (aw), 5, 6 (66, DW), 8 (94, Skylands) and 12 (126, DW), linear
-  # between (INFERRED) and past 12 on the last step (ours). lair: OBSERVED at 0 to 3 and 5, 12 (2,520, DW: a lair or
-  # room quest); 6 to 11 the kill times a lair-to-kill ratio going from 14 at 5 (756 / 54) to 20 at 12, 20 past it
-  # (ours). Official rules everywhere (notes/gems GQ6). The Skylands' lair paid 34.85 kills at 8 (3,276), which no one
-  # row holds beside the DW's 20 at 12 (GQ13, unanswered): this row is the DW's fit, and a world file's own
-  # `xp.lair_per_kill` pays that many of its zone's kills in its place (skylands.yaml is to set 34.85, gems G36).
+  slowdown: 3     # every kill and clear grant is divided by this; 1 is the official fit
+  # By zone level (0x56 f10). kill: seen at 0 to 3 (aw), 5, 6 (66, DW), 8 (94, Skylands) and 12
+  # (126, DW), linear between and past 12 on the last step. lair: seen at 0 to 3 and 5, 12 (2,520,
+  # DW: a lair or room quest). 6 to 11 is the kill times a lair-to-kill ratio going from 14 at 5
+  # (756 / 54) to 20 at 12, 20 past it.
   kill: [6, 12, 19, 28, 41, 54, 66, 80, 94, 102, 110, 118, 126, 134, 142, 150]
   lair: [24, 68, 73, 276, 516, 756, 981, 1257, 1558, 1778, 2011, 2259, 2520, 2680, 2840, 3000]
   # (zones 0 to 2 the new-account capture's 10 clears, its Daily Bonus +50 taken off: the tutorial's 24, zone 0 34
   # twice, zone 1 102 four times and 51 twice in Treasure Isles, zone 2 109)
-  dungeon_factor: 4.5   # a dungeon clear is this many lair clears; OBSERVED DW 11,340 / 2,520 at 12 (a Large quest)
-  boss: {lair: 1, dungeon: 1}   # a boss's kill experience, in kills; OBSERVED: lair bosses, the DW's Large captain boss and dragon paid the plain kill
-  level_cap: true       # kills count at most the zone the class level is recommended for (INFERRED)
-  cap_clears: true      # lair and dungeon clears count the same capped zone, so the 3x holds on any tier (ours);
-                        # false is the OBSERVED uncapped quest experience
-  # Difficulty pay (libretrv_world::data::Above, ours): a capped kill, clear or adventure in a world above the
-  # class's zone pays x (mob_tiers.yaml health there / at the class's zone) ^ exponent, the world taken at most
-  # `tiers` zones up, at most `most`. Gear that fits a tier clears its lair in at most 2 times the recommended
-  # tier's time (2.25 a dungeon), so a square root makes each reachable harder tier pay more per hour, never less
-  # (the note's table 3.2: 1.00 to 1.9 at classes 5 to 25); `tiers` and `most` stop a new class leveling on Uber 9.
+  dungeon_factor: 4.5   # a dungeon clear is this many lair clears; seen DW 11,340 / 2,520 at 12 (a Large quest)
+  boss: {lair: 1, dungeon: 1}   # a boss's kill experience, in kills
+  level_cap: true       # kills count at most the zone the class level is recommended for
+  cap_clears: true      # lair and dungeon clears count the same capped zone, so the 3x holds on any tier;
+                        # false is the seen uncapped quest experience Difficulty pay
+                        # (libretrv_world::data::Above). A capped kill, clear or adventure in a
+                        # world above the class's zone pays x (mob_tiers.yaml health there / at the
+                        # class's zone) ^ exponent. The world is taken at most `tiers` zones up, at
+                        # most `most`.
   above: {exponent: 0.5, tiers: 3, most: 3.0}
-  # The rested pool (libretrv_world::rested, ours): per account, a burst of Experience Gain at the start of play
-  # that steps down to the regular rate. It holds steps x step_minutes of play (60 minutes), drains only in a world
-  # of no `paused` kind, refills refill_per_hour minutes for each hour away (full after 12 h, two sessions a day
-  # both start full), not while online; a new account starts full. Its step adds to every other Experience Gain
-  # (Patron, potions, XP Day) on every grant but coins and admin grants. It shows as `effect`, unused outside
-  # Snowfest (FACT, the install), renamed by `name` and `description` ({percent} the step's).
+  # The rested pool (libretrv_world::rested): per account, a burst of Experience Gain at the start of play
+  # that steps down to the regular rate.
   rested:
-    steps: [200, 167, 133, 100, 67, 33]   # +% Experience Gain, x3 down to x1.33 in even steps, mean +117 %; ours
-    step_minutes: 10                      # ours: six stat updates a session
-    refill_per_hour: 5                    # minutes back for each hour away; ours
-    paused: [hub, geode_hub, tower_lobby, cornerstone, club, vault_club, minigame]   # worlds that pay no play XP; ours
-    effect: effects/event/xmas_club_donation_buff_exp   # FACT: a 0x110 of 7,200 s, the green present icon, stat 21 MultiplySum 0.015
+    steps: [200, 167, 133, 100, 67, 33]   # +% Experience Gain, x3 down to x1.33 in even steps, mean +117 %
+    step_minutes: 10                      # six stat updates a session
+    refill_per_hour: 5                    # minutes back for each hour away
+    paused: [hub, geode_hub, tower_lobby, cornerstone, club, vault_club, minigame]   # worlds that pay no play XP
+    effect: effects/event/xmas_club_donation_buff_exp   # A 0x110 of 7,200 s, the green present icon, stat 21 MultiplySum 0.015
     name: {en: "Rested"}
     description: {en: "Bonus experience from time away: +{percent}% Experience Gain now, stepping down every 10 minutes to the regular rate."}
 
@@ -208,164 +203,152 @@ xp:
 # times the collectable's multiplier), divided by `slowdown`, rounded, at least 1. An admin's `mastery.grant` is
 # not divided; other admin grants pay nothing.
 mastery:
-  slowdown: 1     # ours: divides every mastery grant of play, like xp.slowdown; 1 is the files' points
+  slowdown: 1     # divides every mastery grant of play, like xp.slowdown; 1 is the files' points
 
-# A rolled stat's value at its rarity's tier 1, by trvd's stat name, and where a roll lands, where data/gear_values.yaml
-# has no official row for it (fallback only): Shadow 3 to 5, Mystic 2 to 5, and a stat no capture showed at that
-# rarity.
+# A rolled stat's value at its rarity's tier 1, by trvd's stat name, and where a roll lands, where
+# data/gear_values.yaml has no official row for it (fallback only). That covers Shadow 3 to 5,
+# Mystic 2 to 5, and a stat no capture showed at that rarity.
 gear:
   ranges:
-    physical_damage: 60.0           # ours: a Shadow 3 weapon's 540..600 stays above the official Shadow 2's 506..612
-    magic_damage: 60.0              # ours: as physical_damage
-    maximum_health: 105.0           # ours: a Shadow 2 hat's 850..945 stays above the official Shadow 1's 826..1126
-    maximum_health_percent: 0.01    # ours
-    health_regen: 5.0               # ours
-    energy_regen: 1.0               # ours
-    stability: 2.0                  # ours
-    critical_hit: 0.2               # ours
-    movement_speed: 0.5             # ours
-    jump: 0.2                       # ours
-    magic_find: 5.0                 # ours
-    lasermancy: 1.0                 # ours
-    attack_speed: 1.0               # ours
-    critical_damage: 1.0            # ours
-    light: 5.0                      # ours: only where data/gear_values.yaml has no row (Mystic 2 to 5); without it Light falls to 1.0 a tier
-  roll_floor: 0.9                   # ours: the top tenth of the range
-  level_gain: 0.1                   # ours: a level adds a tenth of a new roll's 0-star value where forge.yaml's star_gain has none
+    physical_damage: 60.0           # a Shadow 3 weapon's 540..600 stays above the official Shadow 2's 506..612
+    magic_damage: 60.0              # as physical_damage
+    maximum_health: 105.0           # a Shadow 2 hat's 850..945 stays above the official Shadow 1's 826..1126
+    maximum_health_percent: 0.01
+    health_regen: 5.0
+    energy_regen: 1.0
+    stability: 2.0
+    critical_hit: 0.2
+    movement_speed: 0.5
+    jump: 0.2
+    magic_find: 5.0
+    lasermancy: 1.0
+    attack_speed: 1.0
+    critical_damage: 1.0
+    light: 5.0                      # only where data/gear_values.yaml has no row (Mystic 2 to 5); without it Light falls to 1.0 a tier
+  roll_floor: 0.9                   # the top tenth of the range
+  level_gain: 0.1                   # a level adds a tenth of a new roll's 0-star value where forge.yaml's star_gain has none
 
 # Worn blocks and placed objects (libretrv_world::wear).
 wear:
-  regrow_after_ms: 5000       # a worn block heals this long after its last hit, then again as often; OBSERVED 5.0 s (the Radiant Ruins capture, 1,269 heals)
-  regrow_share: 0.2           # each heal, of the kind's maximum health, at most the damage left; OBSERVED a fifth, 1,269 of 1,269 heals over four kinds
-  object_max_health: 200      # a placed object's health against the block tool; ours, until a capture shows it
-  max_worn_blocks: 4096       # most worn blocks a world keeps; past them only a hit that wears a block out is kept, until its break; ours
-  trample_power: 1000         # the power of a rider's block converter's hits, in 0xA0 f3; OBSERVED
+  regrow_after_ms: 5000       # a worn block heals this long after its last hit, then again as often
+  regrow_share: 0.2           # each heal, of the kind's maximum health, at most the damage left
+  object_max_health: 200      # a placed object's health against the block tool, until a capture shows it
+  max_worn_blocks: 4096       # most worn blocks a world keeps; past them only a hit that wears a block out is kept, until its break
+  trample_power: 1000         # the power of a rider's block converter's hits, in 0xA0 f3
 
 # Crafting at a station (libretrv_world::crafting).
 crafting:
-  station_reach: 12.0         # a player this near a station crafts at it, trvd's build reach; at up to twice it the craft is still made, and logged; ours (FACT the station's CanInteract tests no range: see dungeons' interact_reach)
+  station_reach: 12.0         # a player this near a station crafts at it, trvd's build reach; at up to twice it the craft is still made, and logged; chosen here (the station's CanInteract tests no range: see dungeons' interact_reach)
 
 # A cornerstone's claim (libretrv_world::cornerstone).
 cornerstones:
-  layer_step_ms: 122          # a claim's build rises a pair of layers this often; OBSERVED 0.117 to 0.124 s
-  ready_after_ms: 6000        # its plot turns ready no sooner than this after the claim; OBSERVED 5.99 to 6.22 s
-  light_step_ms: 122          # then the lot's chunks are relit one this often; OBSERVED
+  layer_step_ms: 122          # a claim's build rises a pair of layers this often
+  ready_after_ms: 6000        # its plot turns ready no sooner than this after the claim
+  light_step_ms: 122          # then the lot's chunks are relit one this often
 
 # Gardening on a cornerstone (libretrv_world::garden).
 gardening:
-  sweep_ms: 1000              # a standing garden grows to the wall clock this often; ours
-  see_through: [18, 39, 54, 56]  # kinds over a sprout that let the sky through besides air, liquids and plants: glass, fake air, stained and glowing glass; FACT kinds, ours the rule
-  max_plants_per_lot: 1024    # most planted cells a cornerstone keeps, more refused; ours
-  facing: 2                   # the facing a garden plant sprouts with, 0 to 3: 2 spawns its upkeep entity unturned (OBSERVED); ours
-  hold_slack_ms: 0            # a watering can's or the Insta-Grower's hold ends this long after its own hold time unless its client ends it first; OBSERVED about 0 (a golden can's water 3.085 s after its begin, round trip 0.11 s)
-  max_sweep_steps: 64         # most boxes past its start a waterer or harvester mount's act sweeps along its rider's way, so that a stalled client's long way costs no more; ours
-  badge_recipe: recipe_crafting_seed_tome_gardening_random  # the Evolving seed's, the "Gardening Recipes" badge's claim for consuming every recipe item of badge_tag, whose tier trvd pays as garden_recipe_badge (data/metrics.yaml): taught when a recipe item leaves its player knowing every recipe those items teach; FACT the claim's recipe and condition, ours the rule
-  badge_tag: recipe_crafting_seed_tome_gardening  # the 17 alchemy recipe items' tag; FACT
+  sweep_ms: 1000              # a standing garden grows to the wall clock this often
+  see_through: [18, 39, 54, 56]  # kinds over a sprout that let the sky through besides air, liquids and plants: glass, fake air, stained and glowing glass; the kinds from the install, the rule chosen here
+  max_plants_per_lot: 1024    # most planted cells a cornerstone keeps, more refused
+  facing: 2                   # the facing a garden plant sprouts with, 0 to 3: 2 spawns its upkeep entity unturned
+  hold_slack_ms: 0            # a watering can's or the Insta-Grower's hold ends this long after its own hold time unless its client ends it first; seen about 0 (a golden can's water 3.085 s after its begin, round trip 0.11 s)
+  max_sweep_steps: 64         # most boxes past its start a waterer or harvester mount's act sweeps along its rider's way, so that a stalled client's long way costs no more
+  badge_recipe: recipe_crafting_seed_tome_gardening_random  # the Evolving seed's, the "Gardening Recipes" badge's claim for consuming every recipe item of badge_tag, whose tier trvd pays as garden_recipe_badge (data/metrics.yaml): taught when a recipe item leaves its player knowing every recipe those items teach; the claim's recipe and condition from the install, the rule chosen here
+  badge_tag: recipe_crafting_seed_tome_gardening  # the 17 alchemy recipe items' tag;
 
 # The walks brains ask of the terrain (libretrv_world::walks).
 walks:
-  pops_per_tick: 2048         # most A* pops a world's walks take a tick, a walk past them waiting for the next, where the longest waiting go first; ours, about 3.3 ms of a 40 ms tick at about 1.6 us a pop (INFERRED)
+  pops_per_tick: 2048         # most A* pops a world's walks take a tick, a walk past them waiting for the next, where the longest waiting go first, about 3.3 ms of a 40 ms tick at about 1.6 us a pop
 
 # The flask (libretrv_world::flask): a vial's use, by Q or by its own trigger (the Death-Defying Vial's at a death
 # save), waits this many seconds before the next, shown on Q; the official value beside each. While a row is set,
 # the 5 s after a vial or emblem change or a class switch also holds the automatic drink (the save still comes).
 flask:
   use_cooldowns:
-    collections/flask/vial_auto: 60   # ours, a trial; official 0 (FACT 0x10E s1.f3 = 0, flask_auto_use s2.f4 = 0; OBSERVED 7 saves 1.7 to 137 s apart)
+    collections/flask/vial_auto: 60   # a trial; official 0 (0x10E s1.f3 = 0, flask_auto_use s2.f4 = 0.7 to 137 s apart)
 
 # The ore (libretrv_world::adventure::ore). A world's config may give its own (world.ore_node_scale).
 ore:
-  node_scale: 1.0             # the size of every ore node against the official one, 0.25 to 8: a cap of 35 cells becomes 35 x this, a mean this times as large, the node's walks, band and spacing the cube root of it; nodes stand as often as at 1, so ore per column grows with it; 1 is the official size (OBSERVED for the Sky Realm, INFERRED for the land)
+  node_scale: 1.0             # the size of every ore node against the official one, 0.25 to 8: a cap of 35 cells becomes 35 x this, a mean this times as large, the node's walks, band and spacing the cube root of it; nodes stand as often as at 1, so ore per column grows with it; 1 is the official size
 
 # The Sky Realm's water at generation (libretrv_world::adventure::sky::water): the still water of its water rocks and
-# lairs pours by the run-time flow's rules (data/liquids.yaml's water). OBSERVED, the Radiant Ruins capture: 313 pours
-# fed by still water hold 97 % of its 110,568 flowing cells; one cell's farthest from its still water 36 blocks; the largest
-# pour 3,264 cells.
+# lairs pours by the run-time flow's rules (data/liquids.yaml's water).
 sky_water:
-  reach: 40                   # blocks from its still water (the box of a rock's or lair's cells) a pour lays cells within; ours, past the 36 seen
-  seek: 4                     # blocks a resting cell looks for a drop: it flows only toward the nearest within them, else every way; INFERRED from the levels 1 to 7 a cell deep on the ground in like numbers (a channel's, not a sheet's)
-  cells_most: 4096            # cells one rock's or lair's pour lays at most; ours, past the 3,264 seen
-  pool_share: 0.001           # of the still cells, those that are a fishing pool instead; OBSERVED 6 pools in rocks' water among 6,335 still cells
-  pool: placeable/fishingpools/water/normal_mix   # the pool's item; ours (the capture masks the pools' bodies); a name the install lacks lays none
+  reach: 40                   # blocks from its still water (the box of a rock's or lair's cells) a pour lays cells within, past the 36 seen
+  seek: 4                     # blocks a resting cell looks for a drop: it flows only toward the nearest within them, else every way; inferred from the levels 1 to 7 a cell deep on the ground in like numbers (a channel's, not a sheet's)
+  cells_most: 4096            # cells one rock's or lair's pour lays at most, past the 3,264 seen
+  pool_share: 0.001           # of the still cells, those that are a fishing pool instead
+  pool: placeable/fishingpools/water/normal_mix   # the pool's item; chosen here (the capture masks the pools' bodies); a name the install lacks lays none
 
 # The land worlds' fishing pools (libretrv_world::adventure::pools): each `fishingpools_*` layer a zone lists turns a
-# share of its liquid's surface cells into a pool item's cell with its body. OBSERVED (aw and na, 103-473, 28 worlds,
-# 1,483 pools): every pool at a liquid's surface; water and chocolate pools in bodies of 100 surface cells or more
-# (98 %), plasma ones in any; pools per 10,000 surface cells of such bodies below. `reach`: every column within it
-# holds the same surface (ours, standing in for the body's size); `spacing`: no two pools nearer (ours, under the
-# nearest pools' tenth percentiles of 9 to 21 blocks); `pools`: the families under placeable/fishingpools/<liquid>/
-# and their weights (ours: the capture masks the pools' bodies). Long Shade's maxuber water families wait for a capture.
-# A layer's `rates` give a biome path (its last part) its own rate, and in place of the layer's its `spacing`,
-# `families` and `shore`, the least distance of its pools from a column without the surface; a rate of 0 lays none.
-# A layer's `families` stand for `pools` in its paths that name none; `on: sea_top` keeps its pools on the sea's top.
+# share of its liquid's surface cells into a pool item's cell with its body.
 land_pools:
   spacing: 10
   reach: 3
   layers:
-    fishingpools_water_levelbanded: {liquid: water, rate: 3.4, rates: {pirate01: {rate: 6.0}}}   # OBSERVED 104 pools over 309,071 cells in 10 biome paths; pirate01's sea 1,145 over 1,891,857
-    # The Drowned World's (notes/water/plan.md D4d): rates per 10,000 water columns of each ground, a shallow ground's
-    # by its own path; kind 179 data 0 light 0 in place of the sea's top water cell (OBSERVED).
+    fishingpools_water_levelbanded: {liquid: water, rate: 3.4, rates: {pirate01: {rate: 6.0}}}   # Seen 104 pools over 309,071 cells in 10 biome paths; pirate01's sea 1,145 over 1,891,857
+    # The Drowned World's: rates per 10,000 water columns of each ground, a shallow ground's
+    # by its own path; kind 179 data 0 light 0 in place of the sea's top water cell.
     fishingpools_water_open_levelbanded:
       liquid: water
       on: sea_top
       families: {normal_slug: 54, normal_frog: 32, normal_coral: 13, normal_shark_rare: 2}
-      src: "OBSERVED the ocean's families, gen-flood-ocean section 5.1, 108 pools; the other grounds' INFERRED as the ocean's"
+      src: "seen in the ocean's families, 108 pools; the other grounds' inferred as the ocean's"
       rates:
-        flood_ocean_01:             {rate: 1.6, spacing: 20, src: "OBSERVED gen-flood-ocean section 5.1, 108 pools"}
-        flood_highlands_01:         {rate: 1.25, spacing: 20, src: "OBSERVED 1-1.5, gen-flood-highlands section 13"}
-        flood_highlands_shallow_01: {rate: 1.25, spacing: 20, src: "INFERRED as highlands_01"}
-        flood_undead_01:            {rate: 1.4, spacing: 22, src: "OBSERVED 1.3-1.5, gen-flood-undead section 14"}
-        flood_undead_shallow_01:    {rate: 1.7, spacing: 22, src: "OBSERVED gen-flood-undead-shallow section 15"}
-        flood_fae_01:               {rate: 2.0, spacing: 26, shore: 8, src: "OBSERVED gen-flood-fae section 16"}
-        flood_fae_shallow_01:       {rate: 0, src: "OBSERVED none, gen-flood-fae-shallow section 14"}
-        flood_isletreasure:         {rate: 1.3, spacing: 20, families: {normal_slug: 59, normal_frog: 56, normal_coral: 21, normal_shark_rare: 1}, src: "OBSERVED gen-flood-isletreasure section 15"}
-        flood_dragonlair:           {rate: 1.3, spacing: 20, src: "INFERRED: zone 7 lists the layer (as the isles); zone 8 lists no layer, so none there"}
-    fishingpools_chocolate: {liquid: chocolate, rate: 5.7}                                # OBSERVED candy01-03: 37 over 64,631
-    fishingpools_plasma: {liquid: plasma, rate: 11.8, reach: 1}                           # OBSERVED neoncity01: 130 over 110,263, in bodies of any size
-    fishingpools_lava: {liquid: lava, rate: 0.45}                                         # OBSERVED dragon03: 6 over 134,948, all in covered lava
+        flood_ocean_01:             {rate: 1.6, spacing: 20, src: "seen: 108 pools"}
+        flood_highlands_01:         {rate: 1.25, spacing: 20, src: "seen 1-1.5"}
+        flood_highlands_shallow_01: {rate: 1.25, spacing: 20, src: "inferred as highlands_01"}
+        flood_undead_01:            {rate: 1.4, spacing: 22, src: "seen 1.3-1.5"}
+        flood_undead_shallow_01:    {rate: 1.7, spacing: 22, src: capture}
+        flood_fae_01:               {rate: 2.0, spacing: 26, shore: 8, src: capture}
+        flood_fae_shallow_01:       {rate: 0, src: "seen: none"}
+        flood_isletreasure:         {rate: 1.3, spacing: 20, families: {normal_slug: 59, normal_frog: 56, normal_coral: 21, normal_shark_rare: 1}, src: capture}
+        flood_dragonlair:           {rate: 1.3, spacing: 20, src: "inferred: zone 7 lists the layer (as the isles); zone 8 lists no layer, so none there"}
+    fishingpools_chocolate: {liquid: chocolate, rate: 5.7}                                # Seen candy01-03: 37 over 64,631
+    fishingpools_plasma: {liquid: plasma, rate: 11.8, reach: 1}                           # Seen neoncity01: 130 over 110,263, in bodies of any size
+    fishingpools_lava: {liquid: lava, rate: 0.45}                                         # Seen dragon03: 6 over 134,948, all in covered lava
   pools: [[normal_mix, 2], [normal_coral, 2], [normal_frog, 2], [normal_slug, 2], [normal_shark_rare, 1]]
 
 # A player below the world (libretrv_world::void_rescue; trvd's world.void_rescue turns it off). The official rule is
-# UNKNOWN: the Radiant Ruins capture holds no fall out of the world (its lowest solid cell is at y 20).
+# Unknown: the Radiant Ruins capture holds no fall out of the world (its lowest solid cell is at y 20).
 void:
-  below: 0.0                  # a move reported below this height is put back where the player last stood; ours
-  below_map: 8.0              # in a minigame's world, a move this far below its map's lowest cell dies there; ours (WIKI: the maps float; the official height UNKNOWN)
-  stand_slack: 0.05           # a player stands when its feet are this near a whole block height over a solid cell; OBSERVED every standing sample at a whole height
-  again_after_ms: 2000        # the next rescue waits this long, while the client takes the first; ours
+  below: 0.0                  # a move reported below this height is put back where the player last stood
+  below_map: 8.0              # in a minigame's world, a move this far below its map's lowest cell dies there; chosen here (wiki: the maps float; the official height unknown)
+  stand_slack: 0.05           # a player stands when its feet are this near a whole block height over a solid cell
+  again_after_ms: 2000        # the next rescue waits this long, while the client takes the first
 
-# The grass and dirt tick around the players (libretrv_world::grow), in the hub, adventure worlds and the Sky Realm. OBSERVED, the Radiant Ruins capture:
+# The grass and dirt tick around the players (libretrv_world::grow), in the hub, adventure worlds and the Sky Realm. Seen, the Radiant Ruins capture:
 # 5,431 grass cells to dirt and 117 dirt cells to grass, all within 33 blocks of the player and 18 below to 16 above it.
 turf:
-  every_ms: 250               # a tick this often; INFERRED from 4,277 block changes of one or two cells over 17 minutes
-  reach: 32                   # blocks from a player, a radius (64 across); OBSERVED the farthest change 33 blocks away
-  height: 16                  # blocks up and down around a player; OBSERVED 18 below to 16 above
-  to_dirt: 0.087              # a minute, each grass cell under a solid one; OBSERVED 5,345 changes over 61,514 cell-minutes
-  to_grass: 0.13              # a minute, each dirt cell under air; OBSERVED 110 changes over 850 cell-minutes
+  every_ms: 250               # a tick this often
+  reach: 32                   # blocks from a player, a radius (64 across)
+  height: 16                  # blocks up and down around a player
+  to_dirt: 0.087              # a minute, each grass cell under a solid one
+  to_grass: 0.13              # a minute, each dirt cell under air
 
 # The most trvd's caches keep; what one drops it remakes, the same, when it is read again. A small
 # machine sets these lower and spends the remaking's CPU instead.
 caches:
-  piece_cells: 16000000       # cells of dungeon pieces read from their files, 16 bytes each, every kit source's together, the least recently read dropped past it, and none kept from startup's lair links; ours, as the source the placements read through before the sources shared one
-  column_memo_mib: 64         # encoded map columns a world keeps, the least recently read dropped past it; ours
-  kept_class_columns: null    # map columns whose cell classes a world keeps for walks and stands, the least recently read dropped past it; null keeps every one (ours)
+  piece_cells: 16000000       # cells of dungeon pieces read from their files, 16 bytes each, every kit source's together, the least recently read dropped past it, and none kept from startup's lair links, as the source the placements read through before the sources shared one
+  column_memo_mib: 64         # encoded map columns a world keeps, the least recently read dropped past it
+  kept_class_columns: null    # map columns whose cell classes a world keeps for walks and stands, the least recently read dropped past it; null keeps every one
 
 # The tether groups (libretrvd's world/host/tether.rs): players near each other join one by invite.
 tether:
-  size: 8                     # players a group holds; FACT FUN_1407a8420 (a ninth gets $Tether_MaxCapacity)
-  reach: 30.0                 # blocks between an inviter and its target; FACT DAT_14135b834, 900 the square
-  declines: 2                 # refusals of one inviter that hold its next invites back ($Tether_InvitationCooldown); FACT FUN_1407a62f0
-  declines_s: 300             # how long those refusals count; ours (the exe keeps a time beside them, its span unread)
+  size: 8                     # players a group holds; FUN_1407a8420 (a ninth gets $Tether_MaxCapacity)
+  reach: 30.0                 # blocks between an inviter and its target; DAT_14135b834, 900 the square
+  declines: 2                 # refusals of one inviter that hold its next invites back ($Tether_InvitationCooldown); FUN_1407a62f0
+  declines_s: 300             # how long those refusals count; chosen here (the exe keeps a time beside them, its span unread)
 
 # Flakbeard, the Drowned World's open-isles world boss (libretrv-world's spawner::flakbeard): a mini-boss in dragon form
-# with no lair, on the Treasure Isles' land where a moderately open area allows (the owner, 2026-12-17). OBSERVED once
-# (c5, notes/water/gap-2-2.md section 6.3): npc/dragonboss_eggkeeper_pirate_world on zone 4's sand at y 101, 93 blocks
-# from the nearest lair, no spawn point; his layer and rate UNKNOWN.
+# with no lair, on the Treasure Isles' land where a moderately open area allows.
 flakbeard:
-  world_rate: 0.5             # the share of worlds he stands in, at most once; ours (GQ4): seen in 1 of 2 isle visits
-  mob: dragonboss_eggkeeper_pirate_world   # mobs.yaml's row; FACT the _world prefab
-  ground: flood_isletreasure  # the ground of the zone he stands in (OBSERVED zone 4's)
-  lair_gap: 90.0              # no nearer than this to any dungeon's record of his hex or the hexes around it; ours (GQ4), OBSERVED 93
+  world_rate: 0.5             # the share of worlds he stands in, at most once
+  mob: dragonboss_eggkeeper_pirate_world   # mobs.yaml's row; the _world prefab
+  ground: flood_isletreasure  # the ground of the zone he stands in
+  lair_gap: 90.0              # no nearer than this to any dungeon's record of his hex or the hexes around it
   rings: 15                   # the hexes from the map's centre looked at: inside the Sea of Regret's ring (drowned.yaml)
-  open_radius: 8              # every column this near him dry, bare (no decoration) and of no dungeon: OBSERVED c5 so to 8 blocks, not to 10
-  open_rise: 2                # and its top within this of his: OBSERVED c5 within 1; 2 INFERRED (one sample), 32 % of the isles' land columns pass (22 % at 1)
-  tries: 64                   # the spots drawn about a hex's site; ours
+  open_radius: 8              # every column this near him dry, bare (no decoration) and of no dungeon: seen c5 so to 8 blocks, not to 10
+  open_rise: 2                # and its top within this of his: seen c5 within 1; 2 inferred (one sample), 32 % of the isles' land columns pass (22 % at 1)
+  tries: 64                   # the spots drawn about a hex's site

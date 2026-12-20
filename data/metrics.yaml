@@ -1,63 +1,60 @@
-# Which play moves which player counter,
-# built into trvd. A counter is a KPlayerMetric name (FACT, the exe's reflected table); a feed is
-# one of trvd's hooks. src per row: FACT | OBSERVED | INFERRED | ours.
-# Each world writes its players' counters this often: ours, OBSERVED official writes within ~15 s.
+# Which play moves which player counter, built into trvd.
 flush_every_s: 15
 metrics:
-  EnemyKills:      {feed: kill, src: "FACT: the kills of a strike's experience"}
+  EnemyKills:      {feed: kill, src: "the kills of a strike's experience"}
   # An invader's kill (libretrv_world::invasions, its tag).
-  InvadersKilled:  {feed: invader_killed, src: "OBSERVED aw: index 34 moved by 1 at the one invader kill"}
+  InvadersKilled:  {feed: invader_killed, src: "seen in aw: index 34 moved by 1 at the one invader kill"}
   # A world boss's kill (libretrv_world::spawner's worldboss tag), the killer's as an invader's.
-  WorldBossesKilled: {feed: world_boss_killed, src: "INFERRED: the kill's; board 21004 its week's"}
+  WorldBossesKilled: {feed: world_boss_killed, src: "inferred: the kill's; board 21004 its week's"}
   Deaths:          {feed: death}
   # Every block a player takes away, worn out by an attack too.
-  BlocksDestroyed: {feed: block_broken, src: ours}
+  BlocksDestroyed: {feed: block_broken, src: chosen here}
   BlocksPlaced:    {feed: block_placed}
-  BoxesOpened:     {feed: lockbox_opened, src: "ours: every lockbox open"}
-  # One per quest that ended for the player, at its end, by the role of the chest it left (OBSERVED: na c6 fr1274, in the
-  # end's QuestRewardsGranted frame); a vault is not a quest's; a delve tier's end, which leaves none, as its role.
-  QuestsCompleted: {feed: quest_chest, roles: [lair, room, large, quest_chest, recipe, shadow_chest, delve_tier], src: "ours; OBSERVED +1 a delve tier, +1 a room (DW, gap-2-9 §1)"}
-  DungeonsRank1Completed: {feed: quest_chest, roles: [lair], src: "INFERRED: rank 1 a lair; OBSERVED not a room (DW, 21001 stayed at -1 through 2 room ends, gap-2-9 §4)"}
-  DungeonsRank3Completed: {feed: quest_chest, roles: [large, delve_tier], src: "INFERRED: rank 3 a large dungeon; OBSERVED +1 a delve tier (board 21002)"}
-  ItemsDeconstructed: {feed: deconstructed, src: "ours: each item a Loot Collector collects"}
-  ItemsComposted:  {feed: composted, src: "ours: each item a compost bin collects"}
+  BoxesOpened:     {feed: lockbox_opened, src: "chosen here: every lockbox open"}
+  # One per quest that ended for the player, at its end, by the role of the chest it left (na c6
+  # fr1274, in the end's QuestRewardsGranted frame). A vault is not a quest's. A delve tier's end,
+  # which leaves none, as its role.
+  QuestsCompleted: {feed: quest_chest, roles: [lair, room, large, quest_chest, recipe, shadow_chest, delve_tier], src: "chosen here; seen +1 a delve tier, +1 a room (DW)"}
+  DungeonsRank1Completed: {feed: quest_chest, roles: [lair], src: "inferred: rank 1 a lair; seen: not a room (DW, 21001 stayed at -1 through 2 room ends)"}
+  DungeonsRank3Completed: {feed: quest_chest, roles: [large, delve_tier], src: "inferred: rank 3 a large dungeon; seen +1 a delve tier (board 21002)"}
+  ItemsDeconstructed: {feed: deconstructed, src: "chosen here: each item a Loot Collector collects"}
+  ItemsComposted:  {feed: composted, src: "chosen here: each item a compost bin collects"}
   # The game day ends at 11:00 UTC; a streak runs while each day after the last is counted.
   DaysLoggedIn:    {feed: login_day}
   ConsecutiveDaysLoggedIn:    {feed: login_streak}
   MaxConsecutiveDaysLoggedIn: {feed: login_best}
   # The Forge's step asks to "use it to upgrade your equipment", the gem steps to upgrade a gem, "any
-  # attempts ... will count, even if they do not succeed" (FACT, the language of goldenthread forge and
+  # attempts ... will count, even if they do not succeed" (the language of goldenthread forge and
   # event_june2019_05).
-  ItemsForged:     {feed: forged, src: "INFERRED: each upgrade of a piece of gear at a station"}
-  GemUpgradeAttempts: {feed: gem_upgraded, src: "INFERRED: each upgrade of a gem"}
-  MagicFindTriggers: {feed: magic_find, src: "INFERRED: each piece Magic Find raised, one line each (the titles' \"triggering MAGIC FIND\")"}
-  # The pieces dealt since Magic Find last raised one ("Drops Since Magic Find Trigger", FACT): each piece it tried adds
+  ItemsForged:     {feed: forged, src: "inferred: each upgrade of a piece of gear at a station"}
+  GemUpgradeAttempts: {feed: gem_upgraded, src: "inferred: each upgrade of a gem"}
+  MagicFindTriggers: {feed: magic_find, src: "inferred: each piece Magic Find raised, one line each (the titles' \"triggering MAGIC FIND\")"}
+  # The pieces dealt since Magic Find last raised one ("Drops Since Magic Find Trigger"): each piece it tried adds
   # one, a raise sets it to those dealt after it in the same drop.
-  LootDropsSinceMagicFindTrigger: {feed: pieces_since_magic_find, src: "INFERRED: the counter's name"}
-  Purchases:       {feed: purchase, src: "OBSERVED: index 17 moved with purchases"}
+  LootDropsSinceMagicFindTrigger: {feed: pieces_since_magic_find, src: "inferred: the counter's name"}
+  Purchases:       {feed: purchase, src: "seen: index 17 moved with purchases"}
   SecondsLoggedIn: {feed: seconds_in_world}
   PinatasThrown:   {feed: pinata_thrown}
-  PinatasLooted:   {feed: pinata_looted, src: "WIKI: each drop roll"}
-  ItemsFished:     {feed: fished, src: "FACT: boots count (Catch Fish (or Boots!))"}
+  PinatasLooted:   {feed: pinata_looted, src: "the wiki: each drop roll"}
+  ItemsFished:     {feed: fished, src: "boots count (Catch Fish (or Boots!))"}
   # Only what loot and the Loot Collector put in the bag; purchases, claims and grants do not count.
-  InfiniumMined:   {feed: item_gained, item: item/crafting/ore_rare, src: "FACT: trvd's Infinium"}
-  ShapestoneMined: {feed: item_gained, item: item/crafting/ore_common, src: "FACT: Shapestone Ore (the language); the golden thread's step 16 counts 10"}
-  GlimCollected:   {feed: item_gained, item: item/crafting/warpseed, src: "FACT: trvd's Glim"}
-  FluxCollected:   {feed: item_gained, item: item/crafting/flux, src: "OBSERVED: moved with Deconstruct"}
+  InfiniumMined:   {feed: item_gained, item: item/crafting/ore_rare, src: "trvd's Infinium"}
+  ShapestoneMined: {feed: item_gained, item: item/crafting/ore_common, src: "Shapestone Ore (the language); the golden thread's step 16 counts 10"}
+  GlimCollected:   {feed: item_gained, item: item/crafting/warpseed, src: "trvd's Glim"}
+  FluxCollected:   {feed: item_gained, item: item/crafting/flux, src: "seen: moved with Deconstruct"}
   # Each ore's item, as its cube falls (libretrv_world::drops); the install's name of each item.
-  FormiciteMined:  {feed: item_gained, item: item/crafting/ore_uncommon, src: "FACT: Formicite Ore; OBSERVED aw: 6672 to 6723 over a run that mined it"}
-  CinnabarMined:   {feed: item_gained, item: item/crafting/ore_cinnabar, src: "FACT: Cinnabar"}
-  PrimordialFlameMined: {feed: item_gained, item: item/crafting/ore_fire, src: "FACT: Primordial Flame"}
-  GlacialShardMined: {feed: item_gained, item: item/crafting/ore_ice, src: "FACT: Glacial Shard; OBSERVED na: 0 to 19, aw: 1260 to 1280"}
-  CrystallizedCloudMined: {feed: item_gained, item: item/crafting/ore_sky, src: "FACT: Crystallized Cloud"}
-  DarkSoulMined:   {feed: item_gained, item: item/crafting/darksoul, src: "FACT: Somber Soul"}
-  GoldenSoulMined: {feed: item_gained, item: item/crafting/goldensoul, src: "FACT: Golden Soul"}
-  GlUpperMined:    {feed: item_gained, item: item/crafting/ore_gl_upper, src: "INFERRED: Irradium Ore, the ore model gl_upper"}
-  GlLowerMined:    {feed: item_gained, item: item/crafting/ore_gl_lower, src: "INFERRED: Emberslag Ore, the ore model gl_lower"}
-  # The Geode caves, all from the caves' events (libretrv_world::geode::CaveEvent, trvd's world host `adventures`): an
-# ore's item gathered from an ore cell (Gathered from a block of kind 27), an egg found, a reliquary charged to full,
-# a module's upgrade at the Module Forge. OBSERVED gap-1-11 §2.3: 87, 90, 96, 97, 99, 100 stepped with the ore mined
-# (the name-to-item pairs INFERRED from the names), 82 at the egg; 71 never moved (INFERRED: a reliquary charged full).
+  FormiciteMined:  {feed: item_gained, item: item/crafting/ore_uncommon, src: "Formicite Ore; seen in aw: 6672 to 6723 over a run that mined it"}
+  CinnabarMined:   {feed: item_gained, item: item/crafting/ore_cinnabar, src: "Cinnabar"}
+  PrimordialFlameMined: {feed: item_gained, item: item/crafting/ore_fire, src: "Primordial Flame"}
+  GlacialShardMined: {feed: item_gained, item: item/crafting/ore_ice, src: "Glacial Shard; seen in na: 0 to 19, aw: 1260 to 1280"}
+  CrystallizedCloudMined: {feed: item_gained, item: item/crafting/ore_sky, src: "Crystallized Cloud"}
+  DarkSoulMined:   {feed: item_gained, item: item/crafting/darksoul, src: "Somber Soul"}
+  GoldenSoulMined: {feed: item_gained, item: item/crafting/goldensoul, src: "Golden Soul"}
+  GlUpperMined:    {feed: item_gained, item: item/crafting/ore_gl_upper, src: "inferred: Irradium Ore, the ore model gl_upper"}
+  GlLowerMined:    {feed: item_gained, item: item/crafting/ore_gl_lower, src: "inferred: Emberslag Ore, the ore model gl_lower"}
+  # The Geode caves, all from the caves' events (libretrv_world::geode::CaveEvent, trvd's world host
+  # `adventures`). An ore's item gathered from an ore cell (Gathered from a block of kind 27), an
+  # egg found, a reliquary charged to full, a module's upgrade at the Module Forge.
   MoonstoneMined: {feed: cave_mined, item: item/crafting/moonstone}
   QuirkstoneMined: {feed: cave_mined, item: item/crafting/quirkstone}
   LunariumMined: {feed: cave_mined, item: item/crafting/lunarium}
@@ -73,39 +70,38 @@ metrics:
   BuildersBoxMined: {feed: cave_mined, item: item/lootbox/geode/builders_box}
   BuildersChestMined: {feed: cave_mined, item: item/lootbox/geode/builders_chest}
   BuildersVaultMined: {feed: cave_mined, item: item/lootbox/geode/builders_vault}
-  CompanionEggsFound: {feed: egg_found, src: "OBSERVED A1: 83 to 84 at the egg found"}
-  ReliquaryCharged: {feed: reliquary_full, src: "INFERRED: each reliquary charged to full (gap-1-10)"}
-  GeodeGASModuleUpgrades: {feed: module_upgraded, item: abilities/discovery/battery, src: "INFERRED: the name, each G.A.S. module upgrade"}
+  CompanionEggsFound: {feed: egg_found, src: "seen A1: 83 to 84 at the egg found"}
+  ReliquaryCharged: {feed: reliquary_full, src: "inferred: each reliquary charged to full"}
+  GeodeGASModuleUpgrades: {feed: module_upgraded, item: abilities/discovery/battery, src: "inferred: the name, each G.A.S. module upgrade"}
 # Each completed adventure of these categories (activity_category): +1 per Agency (5) and auto (8)
-  # one, none per quest step (1) or tutorial step (4); the rest INFERRED, tiny quests left out.
-  AdventuresCompleted: {feed: adventure_completed, categories: [0, 2, 3, 5, 6, 7, 8], src: "OBSERVED: aw 3, na 1; about 30 golden-thread steps in na moved nothing"}
-  # The Star Chart's and the Depths of the Angler's requests that went through (FACT, the
+  # one, none per quest step (1) or tutorial step (4); the other categories are guesses, and
+  # tiny quests are left out.
+  AdventuresCompleted: {feed: adventure_completed, categories: [0, 2, 3, 5, 6, 7, 8], src: "seen: aw 3, na 1; about 30 golden-thread steps in na moved nothing"}
+  # The Star Chart's and the Depths of the Angler's requests that went through (the
   # language: "Unlock a Big Bubble" with a key, "Upgrade a Minor Star", "Reset the Star Chart").
-  # The experience each club adventure earned the player's club, after the club's daily cap (WIKI: board 21012,
-  # the week's club experience, reads it; ours that the cap applies).
   ClubXPGained: {feed: club_experience}
   ProgressionNodeUnlocked: {feed: node_unlocked}
   ProgressionNodeUpgraded: {feed: node_upgraded}
-  ProgressionNodeReset:    {feed: node_reset, src: "INFERRED: a reset counts as a refund does"}
-  GardeningUpkeeps:  {feed: garden_watered, src: "ours: each plant watered"}
-  GardeningHarvests: {feed: garden_harvested, src: "ours: each plant harvested"}
-  TotalPrestigeLevels: {feed: paragon_total, src: "ours: every class's Paragon levels"}
-  ChallengesCompleted: {feed: challenge_level, src: "FACT: +1 at each level reached, FUN_1406363f0"}
+  ProgressionNodeReset:    {feed: node_reset, src: "inferred: a reset counts as a refund does"}
+  GardeningUpkeeps:  {feed: garden_watered, src: "chosen here: each plant watered"}
+  GardeningHarvests: {feed: garden_harvested, src: "chosen here: each plant harvested"}
+  TotalPrestigeLevels: {feed: paragon_total, src: "chosen here: every class's Paragon levels"}
+  ChallengesCompleted: {feed: challenge_level, src: "+1 at each level reached, FUN_1406363f0"}
   # The Marketplace: a buy counts for the buyer; a sale at its claim, where
   # the seller's counters are, for the seller. Neither moves item_gained.
-  MarketplacePurchases: {feed: market_purchase, src: "FACT: KMetric 20"}
-  MarketplaceSales: {feed: market_sale, src: "ours: at the claim of a sale"}
-  # A Titan floor cleared, for every player of the run: the boss is the floor's set, the quest
-  # prefab's stem that the STBossKilled goals name; difficulty 0 Normal to 2 Ultra (FACT, the exe's
-  # metric choice; INFERRED that a clear is the kill).
+  MarketplacePurchases: {feed: market_purchase, src: "KMetric 20"}
+  MarketplaceSales: {feed: market_sale, src: "chosen here: at the claim of a sale"}
+  # A Titan floor cleared, for every player of the run. The boss is the floor's set, the quest
+  # prefab's stem that the STBossKilled goals name. difficulty: 0 Normal to 2 Ultra (the exe's
+  # metric choice). That a clear counts as the kill is a guess.
   DreadnoughtNormalKills: {feed: tower_boss, boss: shadow_tower_boss_dreadnought, difficulty: 0}
   DreadnoughtHardKills:   {feed: tower_boss, boss: shadow_tower_boss_dreadnought, difficulty: 1}
   DreadnoughtUltraKills:  {feed: tower_boss, boss: shadow_tower_boss_dreadnought, difficulty: 2}
   HydraNormalKills: {feed: tower_boss, boss: shadow_tower_boss_hydra, difficulty: 0}
   HydraHardKills:   {feed: tower_boss, boss: shadow_tower_boss_hydra, difficulty: 1}
   HydraUltraKills:  {feed: tower_boss, boss: shadow_tower_boss_hydra, difficulty: 2}
-  # An Ultra clear the player made without dying since the run's clock started (INFERRED
-  # "flawless"); boards 21006-21011 their week's (FACT).
+  # An Ultra clear the player made without dying since the run's clock started, a guess
+  # at "flawless". Boards 21006-21011 are their week's.
   FlawlessSpikewalkerUltraKills: {feed: tower_boss, boss: shadow_tower_boss_spikewalker, difficulty: 2, flawless: true}
   FlawlessProphetUltraKills:     {feed: tower_boss, boss: shadow_tower_boss_prophet, difficulty: 2, flawless: true}
   FlawlessPinataGodUltraKills:   {feed: tower_boss, boss: shadow_tower_boss_pinatagod, difficulty: 2, flawless: true}
@@ -114,45 +110,45 @@ metrics:
   FlawlessLunaUltraKills:        {feed: tower_boss, boss: shadow_tower_boss_moon, difficulty: 2, flawless: true}
   # The Gem Forge: the stats an upgrade took to 100 % on an empowered Stellar gem (or a later
   # tier's) at its highest level, and the gems whose last stat it took there
-  # (libretrv_world::gems::counts_full). The Gem Forger and Builder's Focus badges read them (FACT).
-  GemStatsFullyUpgraded: {feed: gem_stats_full, src: "FACT: Empowered Gem Stats Fully Upgraded; INFERRED: each as it crosses"}
-  GemsFullyUpgraded:     {feed: gems_full, src: "FACT: Empowered Gems Fully Upgraded"}
-  PrestigeLevels:  {feed: paragon_class, src: "FACT: Paragon Levels (Current Class)"}
+  # (libretrv_world::gems::counts_full). The Gem Forger and Builder's Focus badges read them.
+  GemStatsFullyUpgraded: {feed: gem_stats_full, src: "Empowered Gem Stats Fully Upgraded; inferred: each as it crosses"}
+  GemsFullyUpgraded:     {feed: gems_full, src: "Empowered Gems Fully Upgraded"}
+  PrestigeLevels:  {feed: paragon_class, src: "Paragon Levels (Current Class)"}
   # The delves' and five-star dungeons' clears, which their worlds note (libretrv_world::Act); none
-  # before trvd serves them. A delve's floor is a delve completed (INFERRED), the deepest a best.
+  # before trvd serves them. A delve's floor is a delve completed, the deepest a best.
   PublicDelvesCompleted:   {feed: delve_cleared, delve: public}
   PrivateDelvesCompleted:  {feed: delve_cleared, delve: private}
   ChallengeDelveCompleted: {feed: delve_cleared, delve: challenge}
-  DelvesCompleted:         {feed: delve_cleared, src: "INFERRED: every kind's"}
+  DelvesCompleted:         {feed: delve_cleared, src: "inferred: every kind's"}
   DeepestPublicDelve:      {feed: delve_depth, delve: public}
   DeepestPrivateDelve:     {feed: delve_depth, delve: private}
   DeepestChallengeDelve:   {feed: delve_depth, delve: challenge}
   DungeonsRank5Completed:  {feed: five_star_cleared}
-  DungeonsRank5Bonus:      {feed: five_star_in_time, src: "FACT: Rank 5 Dungeons Completed in Time Limit"}
+  DungeonsRank5Bonus:      {feed: five_star_in_time, src: "Rank 5 Dungeons Completed in Time Limit"}
   DungeonsRank5WaveCompleted: {feed: five_star_wave}
   DungeonsHighestRank5Wave:   {feed: five_star_best_wave}
   # The PvP matches (world/host/pvp.rs): a kill and a death as they come while a match plays, a hit's
   # health taken from another player, the rest at a match's end for each player still in. `team`
   # takes a team match's alone (true) or a free-for-all's (false), none either.
-  PVPGamesPlayed:   {feed: pvp_played, src: "ours: each match a player is still in at its end"}
-  PVPGamesWon:      {feed: pvp_won, src: "ours: the winner, or each player of the winning team; boards 6 and 10006 (FACT)"}
-  PVPEnemyKills:    {feed: pvp_kill, src: "ours: the kills the scoreboard counts"}
+  PVPGamesPlayed:   {feed: pvp_played, src: "chosen here: each match a player is still in at its end"}
+  PVPGamesWon:      {feed: pvp_won, src: "chosen here: the winner, or each player of the winning team; boards 6 and 10006"}
+  PVPEnemyKills:    {feed: pvp_kill, src: "chosen here: the kills the scoreboard counts"}
   PVPDeaths:        {feed: pvp_death}
-  PVPSecondsPlayed: {feed: pvp_seconds, src: "ours: from the match's begin, or the player's arrival, to its end"}
-  PVPDeathmatchGamesWon:       {feed: pvp_won, team: false, src: "FACT: board 30012"}
-  PVPDeathmatchEnemyKills:     {feed: pvp_kill, team: false, src: "FACT: board 30013"}
-  PVPDeathmatchDamage:         {feed: pvp_damage, team: false, src: "FACT: board 30015"}
-  PVPTeamDeathmatchGamesWon:   {feed: pvp_won, team: true, src: "FACT: board 30022"}
-  PVPTeamDeathmatchEnemyKills: {feed: pvp_kill, team: true, src: "FACT: board 30023"}
-  PVPTeamDeathmatchDamage:     {feed: pvp_damage, team: true, src: "FACT: board 30025"}
+  PVPSecondsPlayed: {feed: pvp_seconds, src: "chosen here: from the match's begin, or the player's arrival, to its end"}
+  PVPDeathmatchGamesWon:       {feed: pvp_won, team: false, src: "board 30012"}
+  PVPDeathmatchEnemyKills:     {feed: pvp_kill, team: false, src: "board 30013"}
+  PVPDeathmatchDamage:         {feed: pvp_damage, team: false, src: "board 30015"}
+  PVPTeamDeathmatchGamesWon:   {feed: pvp_won, team: true, src: "board 30022"}
+  PVPTeamDeathmatchEnemyKills: {feed: pvp_kill, team: true, src: "board 30023"}
+  PVPTeamDeathmatchDamage:     {feed: pvp_damage, team: true, src: "board 30025"}
 # What meets a badge tier of no counter (status none), by group: owning a collectable, knowing
 # every recipe the recipe items of data/tuning.yaml's gardening badge_tag teach, or consuming an
 # item.
 badges:
-  # FACT collections/unlocks: owning the mount unlocks the badge.
+  # Collections/unlocks: owning the mount unlocks the badge.
   dragon_newyear_badge: {owns: collections/mount/dragon_newyear}
-  # FACT the hidden badge thread: the 17 recipe items of the tag consumed; ours: their recipes known.
+  # The hidden badge thread: the 17 recipe items of the tag consumed; their recipes known.
   garden_recipe_badge: {knows_badge_recipes: true}
-  # FACT the hidden badge thread: the unlocker consumed and the unlimited can acquired; trvd
+  # The hidden badge thread: the unlocker consumed and the unlimited can acquired; trvd
   # asks the consume alone.
   garden_water_badge: {consumes: item/unlocker/badge_garden_water_diamond}

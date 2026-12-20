@@ -1,16 +1,5 @@
-//! The plasma channels (survey-neoncity 2.4 and 4.3): a lattice of lines in world coordinates,
+//! The plasma channels: a lattice of lines in world coordinates,
 //! the same in every world, whose edges are on or off whole.
-//!
-//! - A block column lies on a line of `x` where `16 x mod 425` is in 80 to 132 (OBSERVED: the
-//!   fitted period 26.55 to 26.58 blocks and centre phase 6.0 to 7.2 in all four worlds, both
-//!   axes, negative coordinates alike; 99 % of the still plasma on it), so the lines are 3 or 4
-//!   wide, and alike for `z`.
-//! - An edge, a line's run between two crossings, is on at a chance of about a half, each by an
-//!   unseeded draw of its own (OBSERVED: P(on) 0.48 to 0.54, the next edge on a line independent,
-//!   the edges shared by two worlds agreeing 90 to 100 %). A crossing none of whose four edges
-//!   drew on takes one of them, so few crossings stand alone (OBSERVED: 1 % of them against 7 %
-//!   at independent edges).
-//! - A crossing's square is wet where any of its edges is on: a dead end holds it.
 
 use serde::Deserialize;
 

@@ -1,10 +1,10 @@
-//! Delve contracts shared by every unit: tier regions, phases and spawn records (D0b).
+//! Delve contracts shared by every unit: tier regions, phases and spawn records.
 
 use super::devices::DeviceKind;
 use super::events::Part;
 
 /// A tier's region's width along x in blocks: tier n's columns lie at x in [832 n, 832 (n + 1))
-/// (plan §1.2; OBSERVED the tier origins 0, 832, 1664, exe.md f20).
+/// (the captured tier origins in f20 are 0, 832 and 1664).
 pub const REGION_WIDTH: f32 = 832.0;
 
 /// The tier region holding `x`, floor(x / 832): 0 west of the first tier's origin too.
@@ -14,7 +14,7 @@ pub fn region_of(x: f32) -> u32 {
     (x / REGION_WIDTH).floor().max(0.0) as u32
 }
 
-/// A tier's phase, in the order of its requirement tree (exe.md "Objectives": setall,
+/// A tier's phase, in the order of its requirement tree (setall,
 /// interphasepostpath, bossphase, interphasepostbosscontinue or interphasepostbossstopped).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Phase {
@@ -31,7 +31,7 @@ pub enum Phase {
     Stopped,
 }
 
-/// How an entity's spawn goes out (gap-1-2 §1-§3; plan D0b).
+/// How an entity's spawn goes out.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum SpawnForm {
     /// The asset-path form, for an entity with a prefab created while the player sees it:
@@ -39,21 +39,21 @@ pub enum SpawnForm {
     Asset,
     /// The full form, for everything else (no prefab, already standing when it came into view,
     /// every re-send): f1 the whole entity, its kind byte first. The column view sends it as the
-    /// woken (create) form, its defaults left out (D9; gap-2-9 §5.1).
+    /// woken (create) form, its defaults left out.
     Full {
-        /// The entity kind on the wire (39 a device, 44 an NPC, 46 a drop; OBSERVED).
+        /// The entity kind on the wire (39 a device, 44 an NPC, 46 a drop).
         kind: u8,
     },
-    /// The full form as the column view sends an awake column's entity (D9; gap-2-9 §5.1, §5.3):
-    /// [`SpawnForm::Full`] with the awake-only fields, 0x00 f1 FLT_MAX and those its owner's parts
-    /// add.
+    /// The full form as the column view sends an awake column's entity:
+    /// [`SpawnForm::Full`] with the awake-only fields, 0x00 f1 FLT_MAX and those its kind's module
+    /// adds.
     Awake {
         /// The entity kind on the wire, as [`SpawnForm::Full`]'s.
         kind: u8,
     },
 }
 
-/// One spawn a unit asks for (plan §1.7, D0b): what it is, where, in which form, and the parts
+/// One spawn a delve module asks for: what it is, where, in which form, and the parts
 /// its components carry over the prefab's. The caller draws its id ([`crate::EntityIds`]).
 #[derive(Debug, Clone, PartialEq)]
 pub struct SpawnRecord {
@@ -61,13 +61,11 @@ pub struct SpawnRecord {
     pub kind: Option<DeviceKind>,
     /// The prefab path, as `WORLD_SPAWN_ENTITY` f2 names it; empty for none (the controller).
     pub prefab: String,
-    /// The tier.
     pub tier: u32,
     /// Where it stands (0x2E f0).
     pub at: [f32; 3],
     /// Its yaw in degrees (0x2E f6), `None` for the prefab's.
     pub yaw: Option<f32>,
-    /// Its form.
     pub form: SpawnForm,
     /// Its components' parts, in wire order, each its group's.
     pub parts: Vec<Part>,

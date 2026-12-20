@@ -1,17 +1,5 @@
-//! The frontier family's shapes: the Desert Frontier (design wg2 section 5, survey-frontier
-//! section 6). Two paths that share a palette, a cave layer and the 3:0 hex-border wedge:
-//! - `mesa_plain` ([`mesa`]), Alkali Flats and the Abandoned Boneyard (biome/frontier01): a
-//!   near-flat plain at y 73 to 86 with shallow closed bowls, studded with flat-topped mesas of
-//!   desert rock whose tops stand at an absolute 100 to 108, over a patchy desert-rock stratum
-//!   that shows where the ground dips to it, at the coast most.
-//! - `ridge_plateau` ([`ridge`]), the Desert of Secrets (biome/frontier02, the Master starting
-//!   zone, and trvd's own recipes' frontier): a plateau at 87 to 96 with sharp straight-flanked
-//!   ridges up to 150 that keep off the zone's borders, and steep coasts.
-//!
-//! Under both lies a flat-floored cave layer ([`caves`]). The soil is the tree, grass one cell
-//! over dirt; the frontier stone turns to plain stone in a wedge along hex borders. No tunnels,
-//! no water of their own. The install has no frontier terrain beyond the palette: every shape
-//! number is fitted to the capture (OBSERVED statistics, not the official node trees).
+//! The frontier family's shapes: the Desert Frontier. Two paths that share a palette, a cave
+//! layer and the 3:0 hex-border wedge.
 
 mod caves;
 mod mesa;
@@ -33,12 +21,12 @@ use crate::adventure::{AdventureGround, PLATEAU_RADIUS, PLATEAU_RAMP, Sites, sol
 /// Its version in the profile id: a change of this module's code bumps it.
 pub(crate) const VERSION: u32 = 1;
 
-/// Desert rock, the mesas' and the stratum's cell (FACT: kind 22 value 0, the exe's "desert
-/// rock"; OBSERVED, survey 2.2 and 2.3).
+/// Desert rock, the mesas' and the stratum's cell (kind 22 value 0, the exe's "desert
+/// rock").
 const ROCK: Cell = solid(22, 0);
 
 /// How far from the spawn no mesa stands and no cave runs, in blocks: the plateau, its ramp and
-/// 16 more, as far as the legacy caves keep off it (ours).
+/// 16 more, as far as the legacy caves keep off it.
 const SPAWN_CLEAR: f64 = PLATEAU_RADIUS + PLATEAU_RAMP + 16.0;
 
 /// The shape its row `build.row` names.
@@ -50,7 +38,7 @@ pub(super) fn build(build: &Build) -> Result<Arc<dyn Shape>, String> {
     }
 }
 
-/// A level: `base` plus each term's `amp` times its fractal (survey 6.1.1, 6.2.1).
+/// A level: `base` plus each term's `amp` times its fractal.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Plain {
@@ -144,8 +132,8 @@ fn clear_of_spawn(ctx: &GroundCtx<'_>, x: f64, z: f64, more: f64) -> bool {
 }
 
 /// The distance from the block column `(x, z)` to its nearest straight border with the sea, in
-/// blocks: with a site of no zone (the ring past the world) or of a zone whose ground floods;
-/// infinite where none of its map column's `sites` is one.
+/// blocks. That border is with a site of no zone (the ring past the world) or of a zone whose
+/// ground floods. Infinite where none of its map column's `sites` is one.
 fn sea_distance(ground: &AdventureGround, sites: &Sites, x: i32, z: i32) -> f64 {
     let sea = |zone: Option<usize>| zone.is_none_or(|zone| ground.shapes[zone].floods);
     let p = [f64::from(x) + 0.5, f64::from(z) + 0.5];

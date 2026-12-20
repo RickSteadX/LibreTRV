@@ -1,14 +1,4 @@
-//! The forges' tables (FACT, the 103-457 exe and install).
-//!
-//! An upgrade station's 0x124 field 0 is its [`upgrade_station`] kind, which names the window the
-//! client opens (`FUN_140252690`), and field 1 a list by [`upgrade_type`] of `MaterialCost {0
-//! materials, 1 icon, 2 offered}`. It offers a type whose flag is set and whose cost is not empty,
-//! PickNewStats only at a Chaos Forge (`FUN_1406eaf30`). AddQuality and IncreaseRarity cost what
-//! `prefabs/crafting/upgrade` says, other gear types the station's materials (`FUN_1406eb030`).
-//! That table's root field 0 holds a record per rarity, `{0 rarity, 1 map of key → {0 materials}}`:
-//! key k from 1 the cost of reaching level k, key 0 that of reaching the rarity (Common's the
-//! client's test for listing both). Its root field 1 (Crystal5) is the one rarity IncreaseRarity
-//! starts from (`FUN_1405af770`).
+//! The forges' tables (the 103-457 exe and install).
 
 use std::collections::BTreeMap;
 
@@ -20,7 +10,6 @@ use super::gems::int_map;
 use crate::binfab::{self, Object};
 use crate::{Error, Install};
 
-/// The upgrade station component.
 pub const UPGRADE_STATION_COMPONENT: u64 = 0x124;
 
 /// Where the gear upgrade costs live.
@@ -44,7 +33,6 @@ pub struct Offer {
     pub offered: bool,
 }
 
-/// An upgrade station (module docs).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 pub struct UpgradeStation {
     /// Field 0, [`upgrade_station`].
@@ -66,7 +54,7 @@ impl UpgradeStation {
     }
 
     /// Its offer of `upgrade`, an [`upgrade_type`], when its flag is set; PickNewStats only at a
-    /// Chaos Forge. Whether its cost is empty is the caller's (module docs).
+    /// Chaos Forge. Whether its cost is empty is the caller's.
     #[must_use]
     pub fn offer(&self, upgrade: i64) -> Option<&Offer> {
         let chaos =
@@ -76,7 +64,7 @@ impl UpgradeStation {
     }
 }
 
-/// The gear upgrade costs (module docs).
+/// The gear upgrade costs.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct ItemUpgrades {
     /// Each rarity's costs by key.
@@ -114,15 +102,11 @@ impl ItemUpgrades {
     }
 
     /// Reads [`ITEM_UPGRADES_PATH`]; no costs when the file does not parse.
-    ///
-    /// # Errors
-    ///
-    /// [`Error`] when the file is missing or cannot be read.
     pub fn load(install: &Install) -> Result<Self, Error> {
         Ok(Self::parse(&install.read(ITEM_UPGRADES_PATH)?).unwrap_or_default())
     }
 
-    /// The cost under `key` of `rarity`'s record (module docs); empty when it has none.
+    /// The cost under `key` of `rarity`'s record; empty when it has none.
     #[must_use]
     pub fn cost(&self, rarity: i64, key: i64) -> &[Material] {
         let cost = self.costs.get(&rarity).and_then(|keys| keys.get(&key));

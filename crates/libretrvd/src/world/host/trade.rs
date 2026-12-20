@@ -1,40 +1,6 @@
 //! Trading at a trading post, on the wire: the host finds the post a player uses, hands each trade
-//! request to libretrv-world (`libretrv_world::trade`) and tells the players what changed, in the
+//! request to libretrv-world (`libretrv_world::trade`) and sends the players what changed, in the
 //! order the client reads it.
-//!
-//! - **A post** is a hub entry's spawn of [`TRADING_POST`] (`!` before its path, OBSERVED; a whole
-//!   entity in the October hub, OBSERVED; none in an adventure world's entry) or a placed object of that prefab, which a placed
-//!   `placeable/tradingpost` spawns ([`WorldHost::trading_post_at`]). Its use lists the player
-//!   (`Registry::use_post`); the interaction stands, as a chest's does, and a refusal cancels it.
-//! - **The post's 0x3C** (FACT) changes only by map deltas, never whole: s1.0 the listed
-//!   players, `{0: entity}` under their keys; s1.1 the trades, `{0: [{0: entity, 2: state}; 2],
-//!   2: the last change}` under the initiator's key, the time in the recipient's world clock as an
-//!   f32. A listing comes with `PendingPlayerAdded (player)` and a removal with
-//!   `PendingPlayerRemoved (player)` on the post, field 4 30, ahead of its delta. A placed post's
-//!   changes go to the players shown it (its column held); its spawn carries its state then, as a
-//!   hub post's goes to a joiner ([`WorldHost::posts_at_join`]).
-//! - **A trade's end** is `TradeTerminated (key, reason)` on the post, to each side libretrv-world
-//!   names, ahead of the entry's removal; a cancel or a leave sends none, the entry's removal
-//!   closing the partner's window (FACT `FUN_1407b2f30`). Every end a removal of a post or a
-//!   player made goes out before anything else of the call that made it
-//!   ([`WorldHost::send_trade_ends`]): the client's trade window reads its post with no null
-//!   check.
-//! - **The Escrow's post**, its own 0xE2 s1.0 int64, goes to its player alone (FACT, flag 0x2).
-//!
-//! | Request | Done | Answer |
-//! |---|---|---|
-//! | the post's interaction, or `PendingPlayerAdded (own)` on it | at once | the listing; a refusal cancels the interaction |
-//! | `InitiateTrade (post, other)`, or `(other)` at the player's post | at once | the two removals and the trade's insertion; a refusal ends the player's listing, as the exe does |
-//! | `GiveTo` and `TakeFrom` of the Escrow | after `EQUIP_ANSWER_DELAY` | the containers' change, then the trade's patch: the changer's state 0, a partner's 2 back to 1 (FACT `FUN_1407b4250`) |
-//! | `LockInventory ()` | at once | the trade's patch |
-//! | `AcceptOffer ()` | after `EQUIP_ANSWER_DELAY` | the trade's patch, or when both accepted the swap and the end |
-//! | `CancelTrade ()` | at once | the end with no `TradeTerminated`, the partner listed again; or the listing's removal |
-//!
-//! **A trade block** (`account.trade_block`, a sanction of kind `trade`) refuses the account's
-//! use of a post, its `InitiateTrade` and its Marketplace listings and buys, each with
-//! [`trade_blocked_notice`] (`$PleaseContactCSForSupport`); a block made while its player trades
-//! ends that trade or listing
-//! ([`WorldHost::trade_block_made`]).
 
 use std::time::Instant;
 
@@ -57,9 +23,9 @@ use crate::world::content::spawn_prefab;
 use crate::world::inventory::EscrowMove;
 use crate::world::net_event::{self, Param};
 
-/// The trading post's trade session, 0x3C (FACT).
+/// The trading post's trade session, 0x3C.
 const POST_COMPONENT: u64 = 0x3C;
-/// The Escrow, 0xE2 (FACT).
+/// The Escrow, 0xE2.
 const ESCROW_COMPONENT: u64 = 0xE2;
 /// 0x3C s1.0, the listed players.
 const PENDING: u64 = 0;
@@ -82,7 +48,7 @@ pub(crate) enum TradeBlockRefusal {
 impl WorldHost {
     /// Whether `session`'s account is blocked from trading now (`account.trade_block`); when it
     /// is, `refusal` is counted and the player told ([`trade_blocked_notice`]). A store that
-    /// cannot be read lets the trade go (ours), logged.
+    /// cannot be read lets the trade go, logged.
     pub(super) fn trade_blocked(
         &mut self,
         store: &mut Store,
@@ -146,13 +112,13 @@ impl WorldHost {
             return is_post(&object.path).then_some(subject);
         }
         // Form A names the prefab in its asset path, a whole entity (form B, the October hub's
-        // posts, OBSERVED) in its own 0x0 f0.
+        // posts, seen) in its own 0x0 f0.
         let spawn = self.entry_spawn(session, subject.0)?;
         spawn_prefab(spawn).filter(|path| is_post(path))?;
         Some(subject)
     }
 
-    /// `session`'s player uses the post `post` (module docs): listed, at its TRV mastery;
+    /// `session`'s player uses the post `post`: listed, at its TRV mastery;
     /// `false` when refused, counted.
     pub(super) fn use_post(
         &mut self,
@@ -198,9 +164,7 @@ impl WorldHost {
     }
 
     /// `session`'s player's `InitiateTrade` with the player `other`, at `post` or, when the
-    /// request names none, at the post it is listed at. A refusal is counted and ends its
-    /// listing, as the authority does (FACT `FUN_1406d01b0`), but not a trade it is in already
-    /// (ours: the partner may have picked it first).
+    /// request names none, at the post it is listed at.
     pub(crate) fn initiate_trade(
         &mut self,
         store: &mut Store,
@@ -249,10 +213,6 @@ impl WorldHost {
     }
 
     /// `session`'s player's offer changes by `request` at `now`.
-    ///
-    /// # Errors
-    ///
-    /// The refusal ([`TradeRefusal`]); nothing changed.
     pub(crate) fn escrow_move(
         &mut self,
         session: SessionId,
@@ -284,10 +244,6 @@ impl WorldHost {
 
     /// `session`'s player's `AcceptOffer` at `now`; a failed swap's cause is counted as a
     /// refusal of its own.
-    ///
-    /// # Errors
-    ///
-    /// The refusal ([`TradeRefusal`]); nothing changed.
     pub(crate) fn accept_trade(
         &mut self,
         store: &mut Store,
@@ -385,7 +341,7 @@ impl WorldHost {
                 post, key, reason, ..
             } => {
                 // A nonzero reason makes the client read the post with no null check; a
-                // client without it is told 0, which ends its trade alone (ours).
+                // client without it is told 0, which ends its trade alone.
                 let shown = self.post_shown(to, *post);
                 let reason = if shown { *reason } else { Reason::Done };
                 Ok(vec![post_event(
@@ -475,7 +431,7 @@ impl WorldHost {
             .is_none_or(|object| instance.has_column(to, object.cell))
     }
 
-    /// The messages of one change of `post`'s 0x3C, for `to` (module docs).
+    /// The messages of one change of `post`'s 0x3C, for `to`.
     fn post_change(
         &self,
         to: SessionId,
@@ -532,8 +488,8 @@ fn pending(entity: EntityId) -> Val {
     Val::Obj(Obj::new().with(0, Val::I64(id64(entity))))
 }
 
-/// s1.1's element, `class_1407b2680 {0: [{0: entity, 2: state}; 2], 2: the last change}` (FACT
-/// schema; `at` the world clock's seconds).
+/// s1.1's element, `class_1407b2680 {0: [{0: entity, 2: state}; 2], 2: the last change}`
+/// (schema; `at` the world clock's seconds).
 fn trade_entry(sides: &[SideState; 2], at: f64) -> Val {
     let side = |side: &SideState| {
         let state = Val::Int(side.state as i64);
@@ -558,15 +514,10 @@ fn post_update(post: EntityId, delta: &Delta) -> RawMessage {
     protocol::entity_update(post.0, &[run.bytes()])
 }
 
-/// What a player whose offer a full bag kept in its Escrow sees at a refused post use:
+/// What a player whose offer a full bag kept in its Escrow sees at a refused post use. It's
 /// `WORLD_LOC_NOTIFICATION {1: "$TradingPost_InsufficientSpace", 3: -65536}`, "You do not have
-/// enough room in your inventory to receive these items." (the key FACT, the client's own accept
-/// check; its use here and the crafting notice's form ours).
-/// What a trade-blocked account is told: `TradeLimitChanged (1, 0, code)` on its own player
-/// `own`'s 0x7FE, which the client shows as `$PleaseContactCSForSupport`, "Error {0} ... your
-/// account has been blocked from trading", in a notice and a chat line (FACT
-/// [`net_event::TRADE_LIMIT_CHANGED`]). `SendBlockedMessage ()` shows the same from the
-/// component's own fields, which trvd does not keep.
+/// enough room in your inventory to receive these items." The key is the client's own accept
+/// check's. Its use for trades and the crafting notice's form are guesses.
 pub(crate) fn trade_blocked_notice(own: EntityId) -> RawMessage {
     let params = [
         Param::Int(TRADE_BLOCKED_KIND),
@@ -581,10 +532,10 @@ pub(crate) fn trade_blocked_notice(own: EntityId) -> RawMessage {
     )
 }
 
-/// [`net_event::TRADE_LIMIT_CHANGED`]'s kind that shows the block (FACT).
+/// [`net_event::TRADE_LIMIT_CHANGED`]'s kind that shows the block.
 pub(crate) const TRADE_BLOCKED_KIND: i64 = 1;
 
-/// The error number its `{0}` shows; ours.
+/// The error number its `{0}` shows.
 pub(crate) const TRADE_BLOCKED_CODE: i64 = 1;
 
 fn no_room_notice() -> RawMessage {
@@ -597,7 +548,7 @@ fn no_room_notice() -> RawMessage {
     .to_raw()
 }
 
-/// A net event of the post's 0x3C, field 4 30 (FACT; OBSERVED for the pending events).
+/// A net event of the post's 0x3C, field 4 30.
 fn post_event(post: EntityId, name: &str, params: &[Param]) -> RawMessage {
     protocol::net_event_message(post.0, name, params, net_event::TRADE_POST_COMPONENT_ID)
 }
@@ -607,7 +558,7 @@ fn player_event(post: EntityId, name: &str, player: EntityId) -> RawMessage {
     post_event(post, name, &[Param::Int64(id64(player))])
 }
 
-/// The player's own 0xE2 s1.0: the post its Escrow names, 0 for none (FACT).
+/// The player's own 0xE2 s1.0: the post its Escrow names, 0 for none.
 fn escrow_post(player: EntityId, post: Option<EntityId>) -> Result<RawMessage, BuildError> {
     let mut delta = Delta::new(ESCROW_COMPONENT)?;
     delta.set_in(1, 0, Val::I64(post.map_or(0, id64)))?;

@@ -1,47 +1,6 @@
 //! What a player holds of a progression system (component 0x7E8's `ProgressionStatus`), and the
 //! authority's rules for its requests, over the install's systems ([`ProgressionSystem`], one model
-//! for every system by name: the Star Chart is `standard`). Pure: each request gives the status
-//! after it and what the caller takes, gives back, puts on, ends and pays, or a [`Refusal`]; the
-//! wire and the inventory are the host's.
-//!
-//! - **Creation** (FACT `FUN_1405e29b0`): a new status holds the roots flagged to be upgraded at
-//!   creation, at no cost (their upgrades cost nothing and put nothing on in the install).
-//! - **Open**: a node the status unlocked, a root, or one that costs nothing, carries the
-//!   auto-unlock flag and whose requirement holds, taken to a fixed point (the exe auto-unlocks
-//!   such children at each unlock, FACT; the derived closure is INFERRED the same while
-//!   requirements only grow, and needs no stored auto unlocks).
-//! - **Requirements**: `progression {0: system, 1: node, 2: tree}` holds when the node is open and
-//!   the tree's upgrade (a root) is held, an empty one always; a system other than its own fails
-//!   (the install names none). The sets test their children; every other class is the
-//!   [`Holder`]'s: for a player in a world ([`InWorld`]) the requirements module's, an unread
-//!   class failing.
-//! - **Unlock** (FACT `FUN_1405e36f0`): a known node not open, below the unlock cap, its
-//!   requirement met, its cost held. It takes the cost and pays its unlock claims not yet paid.
-//! - **Upgrade** (FACT `FUN_1405e3840`, its helpers INFERRED): a known upgrade not held, below the
-//!   upgrade cap, its node open, the node's second requirement met, its root held (unless it is
-//!   the root), its tree parent held, its cost held. It takes the cost, puts its grant on and pays
-//!   its node's upgrade claims not yet paid.
-//! - **Downgrade** (FACT `FUN_1405e4ea0`, `FUN_1405e3c10`): a held upgrade ends with every held one
-//!   under it, children first, each one's cost given back. A client's `Downgrade` is taken only
-//!   when the system's f7 allows it (sysdef +0x218, FACT `FUN_140817780`), which no file of the
-//!   install sets: the refund downgrades, the client does not.
-//! - **Refund and reset gate** (FACT `FUN_1405e3430`, a refund asking it through
-//!   `FUN_1405e35f0`): the status holds an upgrade, and the system's reset mode (f8) is the
-//!   request's (0 a refund, 1 a reset) and the player holds the reset cost. The Star Chart refunds
-//!   and never resets; gearcrafting and runecrafting reset and never refund; fishing (2) does
-//!   neither. A status with its creation roots alone passes, and the refund then takes its cost.
-//! - **Refund** (FACT `FUN_1405e4c40`): every root downgraded, the reset cost taken, then the
-//!   creation roots held again; the unlocks and the claim records stay. A root held before and
-//!   after is neither ended nor put on again.
-//! - **Reset** (FACT `FUN_1405e5350`): the reset cost taken, every held upgrade cleared with
-//!   nothing given back, then the creation roots held again; the unlocks and the claim records
-//!   stay.
-//!
-//! A held upgrade that grants something is worn under [`crate::abilities::PROGRESSION_WORN`] and
-//! its [`worn_path`] until its upgrade ends (`Registry::wear`): its effects go on as the class's
-//! own, its stats under [`crate::stats::Source::Progression`] (the Depths of the Angler's boat
-//! acceleration and turn rate, ours: the client reads the sheet), and its tags are the world's to
-//! read ([`worn_tags`]: the Depths' catch procs, `crate::angler`).
+//! for every system by name: the Star Chart is `standard`).
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -60,12 +19,11 @@ pub fn worn_path(system: &str, node: &str) -> String {
 }
 
 /// What a player's held upgrades grant that the world reads besides their worn effects
-/// ([`Registry::hold`]): their tags, in small letters, which the gearcraft trees test
-/// ([`crate::gearcraft::Subject`]), and the paths of every effect they grant, ready or not, such as
-/// the dungeon listener the engine does not run ([`crate::gearcraft::DUNGEON_LISTENER`]).
+/// ([`Registry::hold`]). That is their tags, in small letters, which the gearcraft trees test
+/// ([`crate::gearcraft::Subject`]). It is also the paths of every effect they grant, ready or not,
+/// such as the dungeon listener the engine does not run ([`crate::gearcraft::DUNGEON_LISTENER`]).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Held {
-    /// The tags.
     pub tags: BTreeSet<String>,
     /// The effects' paths.
     pub effects: BTreeSet<String>,
@@ -172,7 +130,6 @@ pub trait Holder {
 /// requirements module's test at TRV mastery level `mastery`, `lacks` saying what of the
 /// collectables it lacks ([`Registry::meets`]). A player in no world holds and meets nothing.
 pub struct InWorld<'a> {
-    /// The registry.
     pub registry: &'a Registry,
     /// The player's session.
     pub session: SessionId,
@@ -201,9 +158,9 @@ impl Holder for InWorld<'_> {
     }
 }
 
-/// A player's status in one system, as 0x7E8 f1 holds it by system name (FACT form; the field
-/// order INFERRED from the offsets): f0 the upgrades, f1 the unlocked nodes, f2 and f3 the
-/// (upgrade, claim) and (node, claim) pairs paid.
+/// A player's status in one system, as 0x7E8 f1 holds it by system name. The field order
+/// is a guess from the offsets. f0 is the upgrades, f1 the unlocked nodes, and f2 and f3
+/// the (upgrade, claim) and (node, claim) pairs paid.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Status {
@@ -336,10 +293,6 @@ impl Status {
     }
 
     /// An `UnlockNode` of `id`.
-    ///
-    /// # Errors
-    ///
-    /// The [`Refusal`] when it is refused.
     pub fn unlock(
         &self,
         system: &ProgressionSystem,
@@ -372,10 +325,6 @@ impl Status {
     }
 
     /// An `Upgrade` of `id`.
-    ///
-    /// # Errors
-    ///
-    /// The [`Refusal`] when it is refused.
     pub fn upgrade(
         &self,
         system: &ProgressionSystem,
@@ -422,10 +371,6 @@ impl Status {
 
     /// The authority's forced downgrade of `id`: it and every held upgrade under it end, their
     /// costs given back.
-    ///
-    /// # Errors
-    ///
-    /// [`Refusal::NotHeld`] when it does not hold `id`.
     pub fn downgrade(&self, system: &ProgressionSystem, id: &str) -> Result<Change, Refusal> {
         if !self.holds(id) {
             return Err(Refusal::NotHeld);
@@ -438,11 +383,7 @@ impl Status {
     }
 
     /// A client's `Downgrade` of `id`: the authority's ([`Status::downgrade`]) when the system's
-    /// f7 allows it (module docs).
-    ///
-    /// # Errors
-    ///
-    /// [`Refusal::Downgrade`] when the system does not allow it, else as [`Status::downgrade`].
+    /// f7 allows it.
     pub fn client_downgrade(
         &self,
         system: &ProgressionSystem,
@@ -454,14 +395,8 @@ impl Status {
         self.downgrade(system, id)
     }
 
-    /// A `ResetSystem` (module docs): the held upgrades cleared with nothing given back, the
+    /// A `ResetSystem`: the held upgrades cleared with nothing given back, the
     /// creation roots held again.
-    ///
-    /// # Errors
-    ///
-    /// [`Refusal::Reset`] when the system's reset mode is not [`reset_mode::RESET`],
-    /// [`Refusal::Nothing`] when the status holds no upgrade, [`Refusal::Cost`] when the player
-    /// lacks the reset cost.
     pub fn reset(
         &self,
         system: &ProgressionSystem,
@@ -489,13 +424,7 @@ impl Status {
         Ok(Change { status, ..change })
     }
 
-    /// A `RefundSystem` (module docs); the request's `free` flag is not the client's to set.
-    ///
-    /// # Errors
-    ///
-    /// [`Refusal::Reset`] when the system's reset mode is not [`reset_mode::REFUND`],
-    /// [`Refusal::Nothing`] when the status holds no upgrade, [`Refusal::Cost`] when the player
-    /// lacks the reset cost.
+    /// A `RefundSystem`; the request's `free` flag is not the client's to set.
     pub fn refund(
         &self,
         system: &ProgressionSystem,
@@ -522,12 +451,7 @@ impl Status {
         Ok(change)
     }
 
-    /// The gate of a refund or a reset, `mode` the request's (module docs; FACT `FUN_1405e3430`).
-    ///
-    /// # Errors
-    ///
-    /// [`Refusal::Reset`] when the system's reset mode is another, [`Refusal::Nothing`] when the
-    /// status holds no upgrade, [`Refusal::Cost`] when the player lacks the reset cost.
+    /// The gate of a refund or a reset, `mode` the request's (`FUN_1405e3430`).
     fn gate(
         &self,
         system: &ProgressionSystem,

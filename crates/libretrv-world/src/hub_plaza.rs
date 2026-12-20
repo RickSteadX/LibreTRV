@@ -1,26 +1,7 @@
-//! The hub's plaza as a blueprint (docs/worldgen.md section 1, "The plaza blueprint"): the
+//! The hub's plaza as a blueprint ("The plaza blueprint"): the
 //! dungeon archive's [`HUB_PLAZA_BLUEPRINT`], read in place as a one-piece kit and stamped with
 //! its origin at [`HUB_PLAZA_ORIGIN`] over the map columns its box covers
 //! ([`crate::ColumnSet::with_stamped_plaza`]).
-//!
-//! - **Where.** The blueprint's box is x −63 to 63, y −10 to 28 and z −64 to 63 about its origin
-//!   (FACT, the archive's file), so at [`HUB_PLAZA_ORIGIN`], unturned, it fills the 8 × 8 map
-//!   columns from (0, 0) to (112, 112) but the strip x 127: the captured plaza's columns (OBSERVED,
-//!   the October hub entry: its kind-23 cells lie in x 2 to 126 and z 2 to 126). Its ground, the
-//!   top of its slab at its own y 0, stands at y 83, the hub's ground height `H0` (OBSERVED: the
-//!   edge's median and the generated ground's), and its raised square at the origin's column at
-//!   84, under the hub's spawn (63.5, 85.1, 64.5) (OBSERVED, the entries' spawn). The turn is ours:
-//!   only unturned does the box fit the columns.
-//! - **What it writes** ([`PlazaStamp::cell`]). Inside the box, from its bottom up, its own cells
-//!   as a kit's stamp writes them, colour voxels as the plaza's kind 23 ([`crate::HARD_PLAZA_KIND`],
-//!   [`crate::dungeons::PlacedDungeon::cells`]), every one protected and with the no-item bit as
-//!   the captured plaza's (bits 29 and 30, OBSERVED); open air where the blueprint holds nothing.
-//!   Outside the box, in a covered column, air above the ground and the column's own cells at
-//!   and under it. Their block entities go with the cells; a captured one on a cell the stamp
-//!   writes goes.
-//! - **Its markers** ([`PlazaStamp::objects`]): the anchors that name a prefab, each the object
-//!   a kit places, its NPC or station; trvd stands the hub entry's spawns of those prefabs on
-//!   them and places the rest.
 
 use std::sync::Arc;
 
@@ -32,11 +13,11 @@ use crate::dungeons::{DungeonCells, Layout, PieceSource, Placed, PlacedDungeon};
 use crate::error::WorldError;
 use crate::objects::ObjectSpec;
 
-/// The plaza's blueprint in the dungeon archive's `poi` folder, without `.blueprint`: the owner's
-/// pick, 2026-12-04 (the hub's layout with every station of the game).
+/// The plaza's blueprint in the dungeon archive's `poi` folder, without `.blueprint`, chosen
+/// because it lays out the hub with every station of the game.
 pub const HUB_PLAZA_BLUEPRINT: &str = "e_g_start_cs";
 
-/// Where the blueprint's own origin stands in the hub (module docs).
+/// Where the blueprint's own origin stands in the hub.
 pub const HUB_PLAZA_ORIGIN: [i32; 3] = [63, 83, 64];
 
 /// The hub's plaza blueprint placed at its origin: its cells, its box and its objects (module
@@ -56,11 +37,6 @@ pub struct PlazaStamp {
 impl PlazaStamp {
     /// The one-piece `kit` (`libretrv_content::dungeon::load_poi`, rooted at the blueprint's
     /// origin), its cells from `source`, unturned with its root at `origin`.
-    ///
-    /// # Errors
-    ///
-    /// [`WorldError::InvalidContent`] for a kit of other than one piece, one that leaves the
-    /// world's height, or when its cells cannot be read.
     pub fn new(
         kit: Arc<Kit>,
         source: &dyn PieceSource,
@@ -161,7 +137,7 @@ impl PlazaStamp {
         }
     }
 
-    /// Its markers: the objects its anchors place, each on its cell (module docs).
+    /// Its markers: the objects its anchors place, each on its cell.
     pub fn objects(&self) -> &[ObjectSpec] {
         &self.objects
     }

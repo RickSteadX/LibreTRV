@@ -1,5 +1,5 @@
-//! The cave ground's tests (G3, plan §2 G3 "Tests"; G4 for caves B and C): the tree on each cave's
-//! data and the cells on G0's fixture archive; the real kits and the install's prefabs when
+//! Tests the cave ground: the tree on each cave's data and the cells on the fixture archive
+//! ([`super::fixture`]); the real kits and the install's prefabs when
 //! `TRV_DUNGEON_ARCHIVE` and `TRV_INSTALL` are set.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -13,7 +13,6 @@ use super::walk::{self, Layout, Role};
 use super::*;
 use crate::delves::ground::templates::{Face, Orient};
 
-/// Cave A's data.
 fn data() -> &'static CaveData {
     GeodeData::builtin().cave('a').unwrap()
 }
@@ -38,7 +37,7 @@ fn fixture_kits(dir: &Path, letter: char) -> CaveKits {
     kits
 }
 
-/// The structure every tree keeps (plan §2 G3, test 1).
+/// The structure every tree keeps.
 fn check_tree(layout: &Layout, data: &CaveData) {
     assert_eq!(layout.steps.first(), Some(&Face::S), "the first step is +z");
     assert!(
@@ -145,7 +144,7 @@ fn check_walk(data: &CaveData) {
 }
 
 #[test]
-fn the_tree_walks_tiers_spokes_and_branches_by_the_caves_data() {
+fn tree_walks_tiers_and_branches() {
     let data = data();
     check_walk(data);
 
@@ -200,7 +199,7 @@ fn the_tree_walks_tiers_spokes_and_branches_by_the_caves_data() {
 }
 
 /// The air rule in the columns of some of `sites`' spawners: no stone between room cells, cave
-/// air only between them; no spawner in any column's cells or records (plan §2 G3, test 2).
+/// air only between them; no spawner in any column's cells or records.
 fn check_air(ground: &CaveGround, sites: &CaveSites, data: &CaveData) {
     let room_kind = |c: Cell| data.blocks.room_kinds.contains(&c.kind) || c.kind == data.ore.kind;
     let mut origins = BTreeSet::new();
@@ -260,7 +259,7 @@ fn open_faces(kit: &kits::Kit, orient: Orient) -> BTreeSet<Face> {
 }
 
 #[test]
-fn rooms_are_turned_aired_protected_and_dressed_on_the_fixture() {
+fn fixture_rooms_are_dressed() {
     let dir = tempfile::tempdir().unwrap();
     let kits = fixture_kits(dir.path(), 'a');
     let data = data();
@@ -322,7 +321,7 @@ fn rooms_are_turned_aired_protected_and_dressed_on_the_fixture() {
 /// A decoration on a wall (the branch trail, a wall plant, a turret) carries the walls' bits
 /// 24-26 and faces out of the wall behind it, as the official cells do; a kit's fake air is air.
 #[test]
-fn wall_decorations_stand_on_their_walls_and_fake_air_is_air() {
+fn wall_decor_and_fake_air() {
     let dir = tempfile::tempdir().unwrap();
     let kits = fixture_kits(dir.path(), 'a');
     let data = data();
@@ -415,7 +414,7 @@ fn archive_kits() -> Option<CaveKits> {
 
 /// Cave A on the archive's kits and the install's airlocks and prefabs.
 #[test]
-fn cave_a_on_the_archive_and_the_install() {
+fn cave_a_archive_and_install() {
     let Some(kits) = archive_kits() else {
         return;
     };
@@ -476,10 +475,11 @@ fn names(body: Option<&Arc<[u8]>>, prefab: &str) -> bool {
     body.is_some_and(|body| body.starts_with(&crate::delves::ground::dress::record(0x68, prefab)))
 }
 
-/// Cave `letter` (B or C, plan §2 G4 "Tests") on its own data and G0's fixture: its own prefabs and
-/// stamps; its walk's +z shares, tiers and air; its lights by role; its coins and turrets by tier;
-/// over 500 ends its hoard shares within 0.07 of its weights, its plant hoards' own counts and
-/// lairs from its own list; over 200 rooms its critter species within 0.05 of its weights.
+/// Cave `letter` (B or C) on its own data and the fixture archive. It checks its own prefabs and
+/// stamps, its walk's +z shares, tiers and air, its lights by role, and its coins and turrets by
+/// tier. Over 500 ends its hoard shares are within 0.07 of its weights. Its plant hoards' own
+/// counts and lairs come from its own list. Over 200 rooms its critter species are within 0.05 of
+/// its weights.
 fn own_terms(letter: char) {
     let data = GeodeData::builtin().cave(letter).unwrap();
     assert_eq!(data.letter, letter.to_string());
@@ -644,12 +644,12 @@ fn own_terms(letter: char) {
 }
 
 #[test]
-fn sunken_sunvault_grows_on_its_own_terms() {
+fn sunken_sunvault_grows() {
     own_terms('b');
 }
 
 #[test]
-fn verdant_veins_grows_on_its_own_terms() {
+fn verdant_veins_grows() {
     own_terms('c');
     // C's main and spoke rooms are lit by the dim white taglight; it names no plain white one.
     let data = GeodeData::builtin().cave('c').unwrap();
@@ -663,11 +663,11 @@ fn verdant_veins_grows_on_its_own_terms() {
 
 /// Caves B and C on the archive's kits and the install's airlocks and prefabs.
 #[test]
-fn caves_b_and_c_on_the_archive_and_the_install() {
+fn caves_b_and_c() {
     let Some(kits) = archive_kits() else {
         return;
     };
-    // FACT install.md §5: dirt kind 1 variant 14 / 15, shell kind 26, turret kind 155 variant 8 / 7.
+    // Install.: dirt kind 1 variant 14 / 15, shell kind 26, turret kind 155 variant 8 / 7.
     let caves = [
         ('b', 47, (1, 14), (26, 0x4E_1727), (155, 8)),
         ('c', 45, (1, 15), (26, 0x13_404F), (155, 7)),

@@ -35,7 +35,7 @@ WORLD_ENTITY_UPDATE:
     - num: 1
       name: state
       kind: bytes
-      notes: 'P1 comment: serialized state. INFERRED: may use the ReflectionBody serializer'
+      notes: 'P1 comment: serialized state. Inferred: may use the ReflectionBody serializer'
   notes: Named only in P1.
   cite: P1/src/utils/proto/type_names.hpp:54
 WORLD_HANDSHAKE:
@@ -188,7 +188,7 @@ WORLD_XC_CHALLENGE:
     - num: 1
       name: challenge
       kind: string
-      notes: 8 hex characters, then a Z85 blob P1 decodes to at least 932 bytes (about 1,173 characters in all, INFERRED)
+      notes: 8 hex characters, then a Z85 blob P1 decodes to at least 932 bytes (about 1,173 characters in all, inferred)
   notes: The official server's challenge on the world and mapdata connections; knowledge only, our server never sends it. P1
     ignores a challenge without a non-empty wire-6 field 1.
   cite: P1/src/world/world_handler.cpp:82-98, P1/src/world/post_login_handler.cpp:15-30, P1/src/utils/xigncode/challenge.hpp:327-330,

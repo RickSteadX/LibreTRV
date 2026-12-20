@@ -1,14 +1,5 @@
 //! The binary's startup path against a fake install: profile selection by manifest version and
 //! exe digest, key loading with its secrets fallback, and `trvd check-config`.
-//!
-//! The fake install is a made-up `Trove_x64.exe` with made-up key and IV bytes at fixed
-//! offsets, and a profile written for it; the real install and `secrets/` are never touched. It
-//! has no archives, so the configurations take the placeholder world content
-//! (`world.content: placeholder`), and a synthetic hub entry (`trv-world-entry/2`). The
-//! placeholder has no class or skin files, so no player is built: startup reads the rest, for a
-//! dry run, `check-config` reports that the player builder needs the install, and the binary does
-//! not start. The binary's own run ([`the_binary_serves_and_stops_on_sigterm`]) takes a 103-457
-//! install from `TRV_INSTALL` instead, and reads its game files only.
 
 use std::io::Read as _;
 use std::path::{Path, PathBuf};
@@ -188,7 +179,7 @@ protocol:
 }
 
 #[test]
-fn the_matching_profile_and_the_install_keys_are_selected() {
+fn selects_matching_profile_and_keys() {
     let fixture = Fixture::new();
     let prepared = startup::prepare(&fixture.config()).unwrap();
     assert_eq!(prepared.fingerprint.manifest_version, BUILD);
@@ -199,7 +190,7 @@ fn the_matching_profile_and_the_install_keys_are_selected() {
 }
 
 #[test]
-fn world_content_comes_from_the_install_unless_the_placeholder_is_named() {
+fn content_comes_from_install() {
     let fixture = Fixture::new();
     let prepared = startup::prepare(&fixture.config()).unwrap();
     assert_eq!(prepared.content.classes.len(), 20);
@@ -235,7 +226,7 @@ fn profiles_and_schemas_may_live_apart() {
 }
 
 #[test]
-fn a_patched_client_gets_the_newest_profile() {
+fn patched_client_gets_newest_profile() {
     let fixture = Fixture::new();
     // Another manifest version: no profile names it, so the newest serves, with the version
     // check derived from the manifest version.
@@ -274,7 +265,7 @@ fn a_patched_client_gets_the_newest_profile() {
 }
 
 #[test]
-fn keys_fall_back_to_a_matching_secrets_file() {
+fn keys_fall_back_to_secrets() {
     let fixture = Fixture::new();
     // A patched build whose exe holds no key: neither the profile's offsets nor a search find it.
     std::fs::write(
@@ -315,7 +306,7 @@ fn keys_fall_back_to_a_matching_secrets_file() {
 }
 
 #[test]
-fn check_config_prints_a_summary_and_its_verdict() {
+fn check_config_prints_verdict() {
     let fixture = Fixture::new();
     let output = Command::new(env!("CARGO_BIN_EXE_trvd"))
         .args(["check-config", "--config"])
@@ -471,10 +462,8 @@ fn b64(bytes: &[u8]) -> String {
     out
 }
 
-/// A synthetic world-entry content file: `WORLD_DATA` and the own entity 4242, three messages
-/// dropped by redaction, mode 0600. `shared`, a `trv-world-entry/2` file whose own entity
-/// trvd builds, as `trvcap world-entry --without-own-entity` writes it; otherwise a `/1`
-/// file, which carries its owner's.
+/// A synthetic world-entry content file: `WORLD_DATA` and the player's own entity 4242, three
+/// messages dropped by redaction, mode 0600.
 fn write_entry_content(path: &Path, shared: bool, complete_file: bool) {
     let line = |phase: &str, message: RawMessage, subst: &str, marking: &str| {
         format!(
@@ -522,7 +511,7 @@ fn write_entry_content(path: &Path, shared: bool, complete_file: bool) {
 }
 
 #[test]
-fn captured_entry_content_is_loaded_and_reported_by_counts() {
+fn loads_captured_entry_content() {
     use std::os::unix::fs::PermissionsExt;
 
     let fixture = Fixture::new();
@@ -620,7 +609,7 @@ fn captured_entry_content_is_loaded_and_reported_by_counts() {
 }
 
 #[test]
-fn captured_map_columns_are_loaded_and_reported_by_counts() {
+fn loads_captured_map_columns() {
     use std::os::unix::fs::PermissionsExt;
 
     let fixture = Fixture::new();
@@ -754,7 +743,7 @@ fn captured_map_columns_are_loaded_and_reported_by_counts() {
 }
 
 #[test]
-fn running_with_an_invalid_config_exits_with_a_usage_error() {
+fn invalid_config_exits_with_usage() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("trvd.yaml");
     std::fs::write(&path, "install: {path: /x}\nnope: 1\n").unwrap();
@@ -779,7 +768,7 @@ fn free_port() -> u16 {
 /// The binary serves on the install `TRV_INSTALL` names, with that build's profile, and stops
 /// cleanly on SIGTERM.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn the_binary_serves_and_stops_on_sigterm() {
+async fn binary_stops_on_sigterm() {
     let Some(install) = std::env::var_os("TRV_INSTALL").map(PathBuf::from) else {
         eprintln!(
             "TRV_INSTALL is not set: skipped (the binary builds its players from a 103-457 \
@@ -879,7 +868,7 @@ protocol:
     let pid = child.id();
 
     // Ready once the admin socket answers. A debug build loads the install's content in about
-    // 30 s alone (2026-12-04), longer beside the other tests.
+    // 30 s alone, longer beside the other tests.
     let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(120);
     let mut admin = loop {
         if let Ok(client) = libretrv_admin::AdminClient::connect(&socket).await {
@@ -941,7 +930,7 @@ protocol:
 /// The binary on the fake install: the placeholder content builds no player, so trvd stops
 /// before it opens the store or binds anything, and says why.
 #[test]
-fn the_binary_does_not_play_on_the_placeholder_content() {
+fn refuses_placeholder_content() {
     let fixture = Fixture::new();
     let mut child = Command::new(env!("CARGO_BIN_EXE_trvd"))
         .arg("--config")
@@ -981,7 +970,7 @@ fn the_binary_does_not_play_on_the_placeholder_content() {
 
 /// A dungeon archive startup cannot read fails `check-config` by its key, as it fails startup.
 #[test]
-fn check_config_reads_the_dungeon_folders_as_startup_does() {
+fn check_config_reads_dungeons() {
     let fixture = Fixture::new();
     let missing = fixture.dir.path().join("no-archive");
     let text = fixture
@@ -1027,7 +1016,7 @@ fn only_the_builder_problem(code: Option<i32>, stdout: &str) {
 
 /// An old config with player or template keys is refused by name at startup and by `check-config`.
 #[test]
-fn an_old_config_with_player_or_template_keys_is_refused_by_name() {
+fn refuses_old_config_keys() {
     let fixture = Fixture::new();
     let with = |keys: &str| {
         fixture.config_text().replace(

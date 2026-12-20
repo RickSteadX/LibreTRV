@@ -1,26 +1,4 @@
 //! Destination guard: every TCP connection this crate opens goes to a loopback or private address.
-//!
-//! `trv-hc` never talks to the official servers. This module keeps that promise in code. It is
-//! hard-coded on purpose: there is no flag, environment variable, configuration field or feature
-//! that widens it.
-//!
-//! Allowed, judged on the address itself:
-//!
-//! - IPv4 loopback `127.0.0.0/8`;
-//! - RFC 1918 private `10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`;
-//! - CGNAT shared address space `100.64.0.0/10` (WireGuard and Tailscale style overlays);
-//! - IPv6 loopback `::1` and IPv6 unique local `fc00::/7`.
-//!
-//! Everything else is refused: unspecified, "this network", link-local, multicast, broadcast,
-//! documentation and other reserved ranges get a rule of their own, and any remaining address is
-//! refused as a public address. An IPv4-mapped IPv6 address (`::ffff:a.b.c.d`) is judged by its
-//! IPv4 address and connected to as IPv4. Port 0 is refused.
-//!
-//! Host names are resolved once, every address must pass, and the connection goes to one of exactly
-//! those addresses. The only way to connect is the crate-private `connect`, which takes a
-//! [`CheckedTarget`] only this module builds; `tests/no_bypass.rs` fails if any other source file
-//! opens sockets. Refusals name the rule and quote the address cut to a bounded length, since a
-//! world address can come from a hostile server.
 
 use std::fmt;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
@@ -232,7 +210,6 @@ const V6_RULES: &[V6Rule] = &[
 pub struct Verdict {
     /// Whether a connection may go there.
     pub allowed: bool,
-    /// The rule that decided.
     pub rule: &'static str,
     /// The address the rules were applied to: the IPv4 address of an IPv4-mapped IPv6 address,
     /// otherwise the address itself.
@@ -273,7 +250,6 @@ pub enum GuardError {
         addr: IpAddr,
         /// The address the rules were applied to (differs for IPv4-mapped IPv6).
         judged: IpAddr,
-        /// The rule that refused it.
         rule: &'static str,
     },
     /// The port is 0.
@@ -356,10 +332,6 @@ fn quote(text: &str) -> String {
 }
 
 /// Applies the guard to one IP address.
-///
-/// # Errors
-///
-/// [`GuardError::Refused`] naming the rule.
 pub fn check_ip(ip: IpAddr) -> Result<Verdict, GuardError> {
     let verdict = judge(ip);
     if verdict.allowed {
@@ -388,7 +360,6 @@ impl CheckedAddr {
         self.addr
     }
 
-    /// The rule that allowed it.
     #[must_use]
     pub fn rule(&self) -> &'static str {
         self.rule
@@ -402,10 +373,6 @@ impl fmt::Display for CheckedAddr {
 }
 
 /// Applies the guard to a socket address.
-///
-/// # Errors
-///
-/// [`GuardError::Refused`] naming the rule, or [`GuardError::PortZero`].
 pub fn check_socket_addr(addr: SocketAddr) -> Result<CheckedAddr, GuardError> {
     check_one(&addr.to_string(), addr)
 }
@@ -469,14 +436,6 @@ impl From<CheckedAddr> for CheckedTarget {
 }
 
 /// Applies the guard to the result of resolving `target`: every address must pass.
-///
-/// This is the pure half of [`resolve`], public so that the rule "all resolved addresses must
-/// pass" can be tested without a resolver.
-///
-/// # Errors
-///
-/// [`GuardError::NoAddresses`] for an empty list, otherwise the error for the first address
-/// that fails.
 pub fn check_resolved(
     target: &str,
     addrs: impl IntoIterator<Item = SocketAddr>,
@@ -520,8 +479,9 @@ impl fmt::Display for Host {
 }
 
 /// Whether `name` is a plausible DNS host name: 1 to 253 bytes of dot-separated labels of 1 to
-/// 63 letters, digits and hyphens, not starting or ending with a hyphen, and not all digits (an
-/// all-numeric name looks like IPv4 shorthand such as `127.1`, which resolvers expand).
+/// 63 letters, digits and hyphens. A label does not start or end with a hyphen. The name is not
+/// all digits: an all-numeric name looks like IPv4 shorthand such as `127.1`, which resolvers
+/// expand.
 #[must_use]
 pub fn is_host_name(name: &str) -> bool {
     let name = name.strip_suffix('.').unwrap_or(name);
@@ -541,10 +501,6 @@ pub fn is_host_name(name: &str) -> bool {
 }
 
 /// Parses `ip:port`, `[ipv6]:port` or `host:port`. Never resolves anything.
-///
-/// # Errors
-///
-/// [`GuardError::Malformed`].
 pub fn parse_target(text: &str) -> Result<(Host, u16), GuardError> {
     let text = text.trim();
     if let Ok(addr) = text.parse::<SocketAddr>() {
@@ -574,23 +530,12 @@ pub fn parse_target(text: &str) -> Result<(Host, u16), GuardError> {
 }
 
 /// Parses and checks a destination, resolving a host name once.
-///
-/// IP literals are checked without any lookup. A host name goes to the system resolver once,
-/// with `timeout`; every address it returns must pass.
-///
-/// # Errors
-///
-/// Any [`GuardError`].
 pub async fn resolve(text: &str, timeout: Duration) -> Result<CheckedTarget, GuardError> {
     let (host, port) = parse_target(text)?;
     resolve_host(&host, port, timeout).await
 }
 
 /// Checks `host:port`, resolving a host name once.
-///
-/// # Errors
-///
-/// Any [`GuardError`].
 pub async fn resolve_host(
     host: &Host,
     port: u16,
@@ -776,7 +721,7 @@ mod tests {
     }
 
     #[test]
-    fn ipv4_mapped_addresses_are_judged_and_connected_as_ipv4() {
+    fn mapped_ipv4_treated_as_ipv4() {
         let checked =
             check_socket_addr("[::ffff:127.0.0.1]:6560".parse().expect("addr")).expect("loopback");
         assert_eq!(

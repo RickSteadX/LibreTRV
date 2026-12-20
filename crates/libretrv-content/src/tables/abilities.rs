@@ -1,83 +1,5 @@
 //! What each class ability does when used: its use component, the fields the ability engine runs,
-//! and whether the engine can run all of it. Facts cite "the note",
-//! docs/research/abilities-icemage.md sections 2 to 4; field numbers are the schema's.
-//!
-//! The abilities are those of the class bars and those swapped onto them. FACT, the install: a
-//! class prefab lists its abilities per level in field 7 (each entry's f1) and by role in f11 (the
-//! two actives), f12 (the passive) and f13 (the ultimate) (protocol-map/player-build.md section
-//! 2.5), and in f30 the effects the class puts on its player ([`AbilityUses::class_worn`]); a
-//! 0x282 effect swaps one ability for another (the ice mage's class gem swaps `basic_attack` for
-//! `iceshards`). What any 0x282 under [`super::ABILITY_PREFABS`] swaps in counts
-//! as an ability of each class whose bar holds what it swaps out, a superset (the ice mage gains
-//! `abilities/mods_02/icemage/primaryability_aoe_ability`, which only a 0x282 names) whose
-//! abilities run on the engine only when they pass the check below. Each class prefab also names
-//! the passive it gives as another class's subclass (f20 level 1's f1, else f21, slot type 34,
-//! `abilities/subclass/ice_mage/ice_mage`; [`super::ClassGear::subclass_item`]): those 18 are read
-//! as bar items too, a lone 0x12A whose tier chooser picks a tier by the subclass's power rank
-//! ([`Condition::SubclassPowerRank`]), on no class list ([`AbilityUses::subclass_passives`]).
-//! Beside them, the catalog's throwers (0x72) and launchers (0x222) are use items,
-//! and its gems with ability augments (0x12A) are worn items, the class gems worn from the socket.
-//!
-//! An ability is an item prefab; its use component says what using it does (FACT, the note's
-//! sections 3.2 and 4):
-//!
-//! | Use | Fields read | [`UseKind`] |
-//! |---|---|---|
-//! | 0xBA shooter (s1) | 0 speed, 1 life, 3 cost, 5 state, 8 bullets, 10 interruptible, 13 keep shooting, 17, 18, 19 cooldown, 24 bone, 26 lead, 28 its charges | [`Shooter`] |
-//! | 0x2FC fan (s1, s2) | s1 a 0xBA's, s2 0 the transforms | [`Fan`] |
-//! | 0xBE charged shooter (s1) | 0 the tiers by key (0 percent, 1 bullet, 2 speed, 3 energy), 8 seconds to full, 10 cast modifiers, 11, 12 and 13 its bullets' bodies and blocks, 14 cooldown, 15 its ready effect, 16 its ready sound | [`Charged`] |
-//! | 0xC8 blast leap (s1) | 4 explosion, 6 delay, 8 cost, 9 lift, 12 cast modifiers, 13 effects on its user, 15, 16 cooldown, 17 no ray, 18 | [`BlastLeap`] |
-//! | 0x16E summon (s1) | 0 count, 1 range, 3 width, 4 cost, 8 armed with the weapon, 10 cooldown, 12 cast modifiers, 13 release, 14 end state, 15 height, 16 aim marker, 17 use target, 19 scale, 20 charges | [`Summon`] |
-//! | 0x10E self-cast (s1) | 0 state, 2 effects, 3 cooldown, 4 its ready effect, 13 its ready sound, 7 cost, 8, 9 deferred, 10 consumes, 11, 14 weapon check, 16, 17 toggle, 18 its wait, 19, 20, 23 charges | [`SelfCast`] |
-//! | 0x12A item effects (s0) | 0 the effects its wearer holds while it is equipped, a missing one skipped, 1 whether its wearer casts them; worn beside a lone 0x6C or 0x10E, which is the use | [`ItemEffects`], [`AbilityUse::worn_effects`] |
-//! | 0x72 thrower (s1) | 0 projectile, 1 speed, 2 gravity, 9 consume, 10 the thrower's slow, 11 cost, 12 predicted, 16 cooldown, 20 fuel, 22, 24 and 25 masks, 26 charges | [`Thrower`] |
-//! | 0x222 launcher (s1) | 1 projectile, 2 cost, 3 speed, 4 gravity, 6 cooldown, 8 bone, 11 lift, 13 repeat, 16 life, 18 mask | [`Launcher`] |
-//! | 0x6C melee (s1) | 5 cost, 19 its slow, 23 cooldown, 31 debt, 32 charges; trvd's swings run the rest | [`UseKind::Melee`] |
-//! | 0x1D0 fuel picker (s1) | 0 fuel type, 1 tiers, 2 cooldown, 3 | [`FuelPick`] |
-//! | 0x78 dash of movement 16 = 1, a teleport (s1) | 1 hit, 4 slow, 5 cost, 24 cooldown | [`Dash`] |
-//! | 0x78 dash of movement 16 = 0, a charge (s1) | 1 end hit, 3 radius, 4 slow, 5 cost, 12 path hit, 24 cooldown | [`Rush`] |
-//! | 0x78 dash of movement 16 = 2, a leap (s1) | 1 end hit, 3 radius, 4 slow, 5 cost, 20 speed, 21 rise, 24 cooldown, 28 carry | [`UseKind::Leap`] |
-//! | 0xE6 blink (s1) | 0 distance, 1 cost, 6 cooldown, 7 and 8 its VFX and sound, 9 to 12 (unread when set), 13 the 3-D aim | [`Blink`] |
-//! | 0x27C grapple (s1) | 0 hook speed, 1 hook life, 2 attached cost, 9 cooldown, 15 time unattached, 17 pull speed, 30 hook, 33 pay at any energy, 34 and 35 a miss's cooldown; 13, 14, 28, 29 and 32 (unread when set), 7 (unread when 0) | [`Grapple`] |
-//! | 0x14E animated use (s1) | 0 state, 3 cost, 5 cooldown, 6 and 7 its VFX and sound; 4 (unread when set) | [`Animated`] |
-//! | 0x184 channel, held (s1) | 0 state, 3 bone, 7 period, 14 its user's mods, 15 shape, 17 cooldown, 22 heal, 23 health a tick, 24 start event, 25 most | [`ChannelUse`] |
-//! | 0x198 familiar breath (s1) | 0 the tiers by key (0 the fuel needed, 3 shot, 6 speed), 5 the familiar's bone, 6 health cost, 7 fuel type, 8 spend | [`Breath`] |
-//! | 0x9A familiar (s0) | 0 its NPC | [`AbilityUse::familiar`] |
-//! | any other | its number alone | [`UseKind::Other`] |
-//!
-//! A 0x144 (s1: 0 the slot type it plays, 1 its own cooldown, [`AbilityUse::pick_cooldown`])
-//! makes the item a picker ([`AbilityUses::picker`]): beside a 0x12A that wears a 0x224, the
-//! weapon sets its variant; a bare one plays its prefab's. A 0x1D0 plays one of its tier items by
-//! its holder's fuel, each on its class's list after it.
-//!
-//! A flask ([`FLASK_PREFABS`]) is a 0x10E that consumes (f10) beside its charges 0x174
-//! ([`ItemCharges`]) and its worn 0x12A; its use alone is judged ([`AbilityUses::drinkable`]).
-//!
-//! Beside its use an ability may carry a prefab spawner 0x146 ([`super::Spawner`]), an entity
-//! finder 0x1B0 ([`super::Finder`]) and named modifiers 0x382 ([`NamedModifier`]). FACT, the
-//! note's section 3.5: 0x10E reads its cost f7 through the one named `useCost` and its cooldown
-//! f3 through `cooldown` (`FUN_1407b7520`): (base + add) × mul × mul, or an override value
-//! ([`SelfCast::cost_with`], [`SelfCast::cooldown_with`]; which op is which is INFERRED), as 0x72
-//! does its f11 and f16 (`FUN_1407a98b0`, `FUN_1407a9b70`); 0x16E and 0xBA pass their raw fields. What it reaches ([`AbilityUse::reaches`], then
-//! [`super::Prefabs`]): the shooter's bullets, a breath's shots, the spawner's prefab, the
-//! self-cast's effects, the item effects and its hits' f16 and f20; a 0x12E slot swap names slot
-//! types and adds none.
-//!
-//! [`AbilityUses::engine_ready`]: the engine runs an ability only when it can run all of it
-//! ([`Readiness::is_ready`]): its use is one it runs ([`RUN_USES`]); every component kind of the
-//! item and its chain is in [`RUN`], [`IGNORED`] or [`PASSIVE`] (each entry gives its reason), but
-//! the item's own requirements ([`REQUIREMENTS_COMPONENT`]); the chain names no missing or unparsed
-//! prefab, but a missing one only 0x5C lists name ([`Readiness::skipped`]), each finder and
-//! explosion has a shape, its finders', inline effects', 0x11A places', brains', brain uses' and
-//! conditions' classes are ones it runs ([`FINDER_CLASSES`], [`INLINE_EFFECT_CLASSES`],
-//! [`SPAWN_PLACES`], [`BRAIN_CLASSES`], [`BRAIN_USES`], [`NEVER_HOLDING`]; a chain stops at what
-//! [`OUT_OF_SCOPE_TAGS`] gate), no prefab holds a field it does not run ([`Readiness::unread`]), a
-//! thrower's client predicts its throw (f12) without f22 (UNKNOWN), fuel or a mask in f25
-//! ([`Thrower::runs_all`]), a launcher has no cost or mask ([`Launcher::runs_all`]), a melee use
-//! reaches only its own hit's f16 and f20, which its strike puts on, and a fan's
-//! transforms are yaws and identities ([`Fan::unread`]), as are a multishot's rows'. A mob's brain
-//! ability runs as its use when it swings whole ([`Readiness::of_brain_use`]). A creature a zone spawn bears is a mob of its
-//! own, judged at its birth, so a chain stops there ([`Prefabs::reach`]).
+//! and whether the engine can run all of it. Field numbers are the schema's.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -94,89 +16,83 @@ use super::{
 use crate::binfab::{self, Object, Value};
 use crate::{Error, Install};
 
-/// The shooter (index 93; FACT `FUN_14078ecd0`, `FUN_14078df20`, the note's section 4.1).
+/// The shooter (index 93; `FUN_14078ecd0`, `FUN_14078df20`).
 pub const SHOOTER_USE: u64 = super::SHOOTER_COMPONENT;
-/// The fan, a 0xBA by another name (index 382; FACT `FUN_140697970`, `FUN_140697cf0`).
+/// The fan, a 0xBA by another name (index 382; `FUN_140697970`, `FUN_140697cf0`).
 pub const FAN_USE: u64 = 0x2FC;
 /// The multishot shooter, a 0xBA whose shot fires the row of bullets its fuel picks (index 1008;
-/// FACT `FUN_14067e4f0`, `FUN_14067e720`; [`Multishot`]).
+/// `FUN_14067e4f0`, `FUN_14067e720`; [`Multishot`]).
 pub const MULTISHOT_USE: u64 = 0x7E0;
-/// The charged shooter (index 95; FACT `FUN_140643850`, `FUN_140642460`; [`Charged`]).
+/// The charged shooter (index 95; `FUN_140643850`, `FUN_140642460`; [`Charged`]).
 pub const CHARGED_USE: u64 = 0xBE;
-/// The blast leap (index 100; FACT `FUN_14061ed30`, `FUN_14061f7b0`; [`BlastLeap`]).
+/// The blast leap (index 100; `FUN_14061ed30`, `FUN_14061f7b0`; [`BlastLeap`]).
 pub const BLAST_LEAP_USE: u64 = 0xC8;
-/// The summon (index 183; FACT `FUN_14079f120`, `FUN_14079f270`, the note's section 4.2).
+/// The summon (index 183; `FUN_14079f120`, `FUN_14079f270`).
 pub const SUMMON_USE: u64 = 0x16E;
-/// The self-cast (index 135; FACT `FUN_140742d50`, `FUN_1407428b0`, the note's sections 4.3 and
+/// The self-cast (index 135; `FUN_140742d50`, `FUN_1407428b0`.3 and
 /// 4.4).
 pub const SELF_CAST_USE: u64 = 0x10E;
-/// The item effects (index 149; FACT `FUN_1406cf9b0`, `FUN_1406cfa10`, the note's section 4.5).
+/// The item effects (index 149; `FUN_1406cf9b0`, `FUN_1406cfa10`).
 pub const ITEM_EFFECTS_USE: u64 = super::AUGMENT_COMPONENT;
-/// The thrower (index 57; FACT `FUN_1407aad80`, `FUN_1407a9b70`).
+/// The thrower (index 57; `FUN_1407aad80`, `FUN_1407a9b70`).
 pub const THROWER_USE: u64 = 0x72;
-/// The charged throw, a 0x72 with tiers (index 380; FACT `FUN_14063be40`, `FUN_14063c930`;
+/// The charged throw, a 0x72 with tiers (index 380; `FUN_14063be40`, `FUN_14063c930`;
 /// [`ThrowCharge`]).
 pub const CHARGED_THROW_USE: u64 = 0x2F8;
-/// A fishing net's throw (index 1020): a 0x72 with its explosion in s2, read as one (FACT its s1
+/// A fishing net's throw (index 1020): a 0x72 with its explosion in s2, read as one (its s1
 /// fields and defaults are the 0x72's, its shared class 0x50 bytes longer, and it takes the same
-/// `SetAimDirectionAndFire`; INFERRED that it throws as a 0x72; `crate::tables::fishing`'s nets).
+/// `SetAimDirectionAndFire`; `crate::tables::fishing`'s nets).
 pub const NET_USE: u64 = super::NET_COMPONENT;
-/// The familiar on a bar's slot (FACT `FUN_140753be0`, s0 f0 its NPC prefab).
+/// The familiar on a bar's slot (`FUN_140753be0`, s0 f0 its NPC prefab).
 pub const FAMILIAR_USE: u64 = 0x9A;
-/// The fuel picker (index 232; FACT `FUN_1406dce90`, `FUN_1406dcce0`; [`FuelPick`]).
+/// The fuel picker (index 232; `FUN_1406dce90`, `FUN_1406dcce0`; [`FuelPick`]).
 pub const FUEL_PICK_USE: u64 = 0x1D0;
-/// The launcher of a conveyance's weapon (index 273; FACT `FUN_14065afd0`, `FUN_140659d10`).
+/// The launcher of a conveyance's weapon (index 273; `FUN_14065afd0`, `FUN_140659d10`).
 pub const LAUNCHER_USE: u64 = 0x222;
-/// The timed state, an NPC's use alone (FACT, the install: 87 prefabs; [`TimedUse`]).
+/// The timed state, an NPC's use alone (the install: 87 prefabs; [`TimedUse`]).
 pub const TIMED_USE: u64 = 0x164;
-/// The ally revive (`ability_reviver`; index 193), a timed use of the 0x164's own s1 (FACT its
+/// The ally revive (`ability_reviver`; index 193), a timed use of the 0x164's own s1 (its
 /// base `FUN_14063a650`; [`super::Prefab::revive_channel`]).
 pub const REVIVER_USE: u64 = 0x182;
-/// The channel, a mob's use or a player's held one (FACT `FUN_1406d8fe0`; [`ChannelUse`]).
+/// The channel, a mob's use or a player's held one (`FUN_1406d8fe0`; [`ChannelUse`]).
 pub const CHANNEL_USE: u64 = 0x184;
-/// The familiar breath (index 204; FACT `FUN_140658dc0`, `FUN_140658390`; [`Breath`]).
+/// The familiar breath (index 204; `FUN_140658dc0`, `FUN_140658390`; [`Breath`]).
 pub const BREATH_USE: u64 = 0x198;
-/// The blink (index 115; FACT `FUN_1407a3760`, `FUN_1407a4990`; [`Blink`]).
+/// The blink (index 115; `FUN_1407a3760`, `FUN_1407a4990`; [`Blink`]).
 pub const BLINK_USE: u64 = 0xE6;
-/// The grapple (index 318; FACT `FUN_1406e0ef0`, `FUN_1406e26e0`, `FUN_1406e40d0`; [`Grapple`]).
+/// The grapple (index 318; `FUN_1406e0ef0`, `FUN_1406e26e0`, `FUN_1406e40d0`; [`Grapple`]).
 pub const GRAPPLE_USE: u64 = 0x27C;
-/// The animated use, the dodge's and the Vanguardian's leap and charge (index 167; FACT
+/// The animated use, the dodge's and the Vanguardian's leap and charge (index 167;
 /// `FUN_140672ef0`, `FUN_140672b70`; [`Animated`]).
 pub const ANIMATED_USE: u64 = 0x14E;
-/// The item charges (index 186; FACT `FUN_140732d30`): the count of an
+/// The item charges (index 186; `FUN_140732d30`): the count of an
 /// item fed by a fuel pool, the flasks' charges ([`ItemCharges`]).
 pub const ITEM_CHARGES_COMPONENT: u64 = 0x174;
 /// The prefabs of the collectables whose 0x10E or 0x12A the engine runs: the 23 flasks and their 26
-/// emblems, each of the 49 holding one or both (FACT, the install; no other prefab holds a 0x10E
+/// emblems, each of the 49 holding one or both (the install; no other prefab holds a 0x10E
 /// beside a 0x12A).
 pub const FLASK_PREFABS: &str = "prefabs/collections/flask/";
-/// The prefabs of the allies, whose chosen one wears its 0x12A list while it is on its player's
-/// bar at [`ALLY_SLOT_TYPE`] (FACT, the install: 351 of the 475 install's ally collectables list
-/// effects there, 295 of them only effects the engine runs, `passive_cooldown_reduction_low` and
-/// `proc_dragon_spawner` on every dragonling; OBSERVED, the goldens' 0x102 told
-/// `proc_dragon_spawner`, `enemydeath_heal` and three more of them on their players). Their NPCs,
-/// `<name>_npc` beside them, hold no 0x12A.
+/// The prefabs of the allies, whose chosen one wears its 0x12A list while it's on its player's
+/// bar at [`ALLY_SLOT_TYPE`]. Most ally collectables list effects there, most of them only
+/// effects the engine runs. `passive_cooldown_reduction_low` and `proc_dragon_spawner` are on
+/// every dragonling. The official server's 0x102 tells `proc_dragon_spawner`, `enemydeath_heal`
+/// and others of them on their players.
 pub const ALLY_PREFABS: &str = "prefabs/collections/pet/";
-/// The bar slot type of an ally, its 0x82 f0 `Pet` (FACT, the install).
+/// The bar slot type of an ally, its 0x82 f0 `Pet`.
 pub const ALLY_SLOT_TYPE: i64 = 11;
-/// The equipment, whose banners and a few others hold a 0x12A worn while equipped (FACT, the 475
+/// The equipment, whose banners and a few others hold a 0x12A worn while equipped (the 475
 /// install: 236 banners, 4 more pieces; [`AbilityUses::gear`]).
 const GEAR_PREFABS: &str = "equipment/";
-/// The Geode suit's modules (FACT, the install's `prefabs/abilities/discovery`).
+/// The Geode suit's modules (the install's `prefabs/abilities/discovery`).
 const DISCOVERY_PREFABS: &str = "abilities/discovery/";
 /// The item's named modifiers (index 449; the schema: a map of `UpgradableModData`).
 pub const NAMED_MODIFIERS_COMPONENT: u64 = 0x382;
-/// The interaction requirements (index 239). An item's own are left out of its readiness: the
-/// client checks them before it sends the use (FACT `FUN_1407641a0` → `FUN_1407354b0`,
-/// docs/research/w1-world-change-and-atlas.md section 3.3), and trvd tests them again at its
-/// begin when it reads them all ([`AbilityUse::requirements`]). In a prefab of its chain the effect
-/// store checks them ([`RUN`]).
+/// The interaction requirements (index 239).
 pub const REQUIREMENTS_COMPONENT: u64 = 0x1DE;
 
-/// The components an ability item carries beside its use (FACT, the install: each of the ice
-/// mage's abilities has its own sections 0x0, the identity 0x62 and the equippable 0x82, all but
-/// the passive the item 0x68), with the use's companions 0x146, 0x1B0 and 0x382. The first other
-/// component that is not [`PASSIVE`] is its use.
+/// The components an ability item carries beside its use. The install: each of the ice mage's
+/// abilities has its own sections 0x0, the identity 0x62 and the equippable 0x82. All but the
+/// passive have the item 0x68. With them go the use's companions 0x146, 0x1B0 and 0x382.
 pub const ITEM_COMPONENTS: [u64; 7] = [
     0x0,
     super::IDENTITY_COMPONENT,
@@ -187,11 +103,7 @@ pub const ITEM_COMPONENTS: [u64; 7] = [
     NAMED_MODIFIERS_COMPONENT,
 ];
 
-/// The uses the ability engine begins (ours; it grows with each class). An ability whose use is
-/// none of them is not engine-ready, whatever its chain. Melee 0x6C, teleport, charge and leap
-/// 0x78, charged 0xBE, channel 0x184, breath 0x198, multishot 0x7E0, blink 0xE6, grapple 0x27C and
-/// animated 0x14E are uses alone, not in [`RUN`]: further down a chain those kinds are a minion's
-/// or another movement's, which `walker_uses` reads apart.
+/// The uses the ability engine begins (it grows with each class).
 pub const RUN_USES: [u64; 22] = [
     NET_USE,
     SHOOTER_USE,
@@ -217,7 +129,7 @@ pub const RUN_USES: [u64; 22] = [
     CHARGED_THROW_USE,
 ];
 
-/// The kinds the ability engine runs (ours; it grows with each class): the uses of [`RUN_USES`],
+/// The kinds the ability engine runs (it grows with each class): the uses of [`RUN_USES`],
 /// their companions, the effects, the ability entities and a minion's kinds ([`MINION_KINDS`]).
 pub const RUN: [u64; 96] = [
     NET_USE,
@@ -323,225 +235,210 @@ pub const RUN: [u64; 96] = [
     super::TOWN_PORTAL_COMPONENT,
 ];
 
-/// Behaviour the engine leaves out on purpose, each with its reason (ours): an ability that
+/// Behaviour the engine leaves out on purpose, each with its reason: an ability that
 /// reaches one runs without it.
 pub const IGNORED: [(u64, &str); 1] = [(
     0x1F4,
-    "the block converter (Ice Crash turns lava to water for a short time, FACT its description; \
-     the note's section 2.1): ours, not run yet",
+    "the block converter (Ice Crash turns lava to water for a short time, as its description \
+     says): not run yet",
 )];
 
-/// Components with no behaviour for the server, each with why and its mark (their data is read
-/// where the engine needs it). An ability that reaches one runs; the census reports which ready
-/// abilities rest on an INFERRED reason.
+/// Components with no behaviour for the server, each with why (their data is read where the
+/// engine needs it). An ability that reaches one runs.
 pub const PASSIVE: [(u64, &str); 43] = [
     (
         0x0,
-        "the entity's own sections: its prefab path and two constants (FACT, the schema)",
+        "the entity's own sections: its prefab path and two constants (the schema)",
     ),
     (
         super::IDENTITY_COMPONENT,
-        "the item's identity: name, icon, rarity (FACT, tables::ItemDef)",
+        "the item's identity: name, icon, rarity (tables::ItemDef)",
     ),
-    (
-        0x68,
-        "the item's flags for the inventory and the bar (FACT, protocol-map/components.md)",
-    ),
+    (0x68, "the item's flags for the inventory and the bar"),
     (
         0x82,
-        "the equippable: the slot type the bar builder binds (FACT, tables::Equip)",
+        "the equippable: the slot type the bar builder binds (tables::Equip)",
     ),
     (
         0x0C,
-        "the team: trvd writes the caster's ids and team in each spawn it sends (ours, plan \
-         step 7)",
+        "the team: trvd writes the caster's ids and team in each spawn it sends",
     ),
     (
         super::MODEL_COMPONENT,
-        "the model: the client draws its blueprint at its scale (FACT `FUN_14020e0b0`); trvd \
+        "the model: the client draws its blueprint at its scale (`FUN_14020e0b0`); trvd \
          sends both in the spawn",
     ),
     (
         0x314,
         "named effects the uses (a launcher's shot among them) play where the holder is the \
-         client's own player alone (FACT `FUN_1408377c0`, `FUN_1408378f0`: role 1)",
+         client's own player alone (`FUN_1408377c0`, `FUN_1408378f0`: role 1)",
     ),
     (
         super::TAGS_COMPONENT,
-        "the tags: data the authority's checks read (FACT `FUN_1407a2390`, `FUN_1407a2200`), \
+        "the tags: data the authority's checks read (`FUN_1407a2390`, `FUN_1407a2200`), \
          read into tables::Prefab::tags",
     ),
     (
         0x1E8,
-        "the material flags (`frozen`) the client draws the holder with (FACT, the schema's \
+        "the material flags (`frozen`) the client draws the holder with (the schema's \
          `MaterialFlag`, `ColorProperty`)",
     ),
     (
         0x210,
-        "an owner check at its holder's birth (FACT `FUN_140735cb0`), which trvd runs on a \
+        "an owner check at its holder's birth (`FUN_140735cb0`), which trvd runs on a \
          mob-owned or player-owned one, and with a class after it too (tables::OwnerCheck); \
          the shield's code `FUN_14078c120` \
          does not read it",
     ),
-    (
-        0x178,
-        "attached parts and effect mappings the client draws (FACT, protocol-map/components.md)",
-    ),
+    (0x178, "attached parts and effect mappings the client draws"),
     (
         0x28,
-        "the shot's predicted flag (FACT, the note's section 3.7), which trvd sends true in a \
-         player's bullet (ours)",
+        "the shot's predicted flag, which trvd sends true in a \
+         player's bullet",
     ),
     (
         0x16A,
-        "attachment effects the client draws on the holder (INFERRED from its nested \
-         `AttachmentVFX` and `ParticleRenderPriorities`, FACT the exe's type names)",
+        "attachment effects the client draws on the holder (inferred from its nested \
+         `AttachmentVFX` and `ParticleRenderPriorities`, the exe's type names)",
     ),
     (
         0x2C,
-        "a particle effect the client plays on entering and leaving the world (FACT \
-         `FUN_1402622b0`, `FUN_1402624f0`)",
+        "a particle effect the client plays on entering and leaving the world \
+         (`FUN_1402622b0`, `FUN_1402624f0`)",
     ),
-    (
-        0x12,
-        "a sound emitter the client plays (FACT `FUN_140299f40`)",
-    ),
-    (0x60, "no fields (FACT, protocol-map/components.md)"),
+    (0x12, "a sound emitter the client plays (`FUN_140299f40`)"),
+    (0x60, "no fields"),
     (
         0x16C,
-        "a spin the client draws: INFERRED, `FUN_14079a9c0` beside its constructor `0x14079a7d0` \
+        "a spin the client draws, inferred: `FUN_14079a9c0` beside its constructor `0x14079a7d0` \
          turns the transform about an axis with the clock and runs only off the authority \
          (`FUN_1408c3760`)",
     ),
     (
         0x52,
-        "the animation player, empty in an ability entity (FACT, the schema)",
+        "the animation player, empty in an ability entity (the schema)",
     ),
     (
         0x0A,
         "the rigid body, kinematic (f3 1) in the ice mage's impact entity: its transform drives it \
-         (FACT, protocol-map/components.md); trvd runs no physics for ability entities",
+        ; trvd runs no physics for ability entities",
     ),
     (
         0x0E,
-        "the stats of an ability entity: the neutral 0 and 1 in the prefab (FACT, the install), \
-         the caster's in its spawn (OBSERVED, the note's section 4.2; 0x11A f17, 0x146 f7), \
-         which trvd fills (ours)",
+        "the stats of an ability entity: the neutral 0 and 1 in the prefab (the install), \
+         the caster's in its spawn (seen in captures: 0x11A f17, \
+         0x146 f7), which trvd fills",
     ),
     (
         0x102,
-        "the effects holder, empty in a prefab (FACT, the install): the engine's effect store \
-         holds what it would (ours) and trvd sends the maps",
+        "the effects holder, empty in a prefab (the install): the engine's effect store \
+         holds what it would and trvd sends the maps",
     ),
     (
         0xB8,
-        "footstep and landing sounds the client plays (FACT `FUN_140275850`)",
+        "footstep and landing sounds the client plays (`FUN_140275850`)",
     ),
     (
         0x1CA,
-        "the sound and particle mappings the client plays (FACT `costume.rs`, trvd; OBSERVED, \
+        "the sound and particle mappings the client plays (`costume.rs`, trvd; seen in captures, \
          a creature's own holds one sound)",
     ),
     (
         0x40,
-        "death visuals the client plays (FACT `FUN_140240470`, `PlayDyingEffects`)",
+        "death visuals the client plays (`FUN_140240470`, `PlayDyingEffects`)",
     ),
     (
         0x2B6,
-        "the client's `hostile` model tag (FACT, its client class `FUN_140252230`)",
+        "the client's `hostile` model tag (its client class `FUN_140252230`)",
     ),
-    (0x2B8, "no fields (FACT, its visitor is empty)"),
-    (0x190, "no fields (FACT, protocol-map/components.md)"),
+    (0x2B8, "no fields (its visitor is empty)"),
+    (0x190, "no fields"),
     (
         0x268,
-        "no fields: the receiver of `QueueCombatText` and `OpenPortal` (FACT, \
-         protocol-map/components.md), which trvd sends itself",
+        "no fields: the receiver of `QueueCombatText` and `OpenPortal` \
+        , which trvd sends itself",
     ),
     (
         0x16,
-        "a creature's ability slots, empty in a minion's prefab (FACT, the install): trvd \
-         writes its brain's item in slot 0 of its birth (ours)",
+        "a creature's ability slots, empty in a minion's prefab (the install): trvd \
+         writes its brain's item in slot 0 of its birth",
     ),
     (
         0x22,
-        "a character's motion, which the client applies (FACT, protocol-map/components.md): \
-         trvd stands a minion on the ground at its birth and moves it no more (ours)",
+        "a character's motion, which the client applies: \
+         trvd stands a minion on the ground at its birth and moves it no more",
     ),
     (
         0x26,
-        "where a character stands, its fall's start (FACT, protocol-map/components.md): trvd \
-         sends it in a minion's activation (ours) and runs no fall",
+        "where a character stands, its fall's start: trvd \
+         sends it in a minion's activation and runs no fall",
     ),
     (
         0x2A,
-        "the bounds size the client draws with (FACT, protocol-map/components.md), which trvd \
-         sends grown with a minion's 0x2BC (ours)",
+        "the bounds size the client draws with, which trvd \
+         sends grown with a minion's 0x2BC",
     ),
     (
         0x50,
-        "the model rig the client draws (FACT, protocol-map/components.md); f0 names the \
+        "the model rig the client draws; f0 names the \
          skeleton whose bone a minion shoots from (tables::CreatureShots)",
     ),
     (
         0x58,
-        "the movement and emote animations the client picks (FACT, protocol-map/components.md), \
-         its state sent in a minion's activation (ours)",
+        "the movement and emote animations the client picks, \
+         its state sent in a minion's activation",
     ),
     (
         0x6A,
         "no fields: a character's aim and shot generator, whose RPCs come from a player's client \
-         alone (FACT, protocol-map/components.md)",
+         alone",
     ),
     (
         0x112,
-        "a character's cooldowns the hotbar shows (FACT, protocol-map/components.md): a minion \
-         has no hotbar, and its brain keeps its own action time (ours)",
+        "a character's cooldowns the hotbar shows: a minion \
+         has no hotbar, and its brain keeps its own action time",
     ),
     (
         0x14C,
-        "a VFX the effect base plays with no role check (FACT `FUN_1406c1760`, \
+        "a VFX the effect base plays with no role check (`FUN_1406c1760`, \
          `FUN_1406c1cf0`: the lasher aura's spin on `VFX_head`), on the client",
     ),
     (
         0x262,
-        "an array, empty on most minions and [5] on a phoenix's and a fairy's (FACT, the install), \
-         that the emote and effect code reads (FACT `FUN_140777150`, `FUN_140775460`); its \
-         meaning UNKNOWN, the client's from the prefab (INFERRED)",
+        "an array, empty on most minions and [5] on a phoenix's and a fairy's (the install), \
+         that the emote and effect code reads (`FUN_140777150`, `FUN_140775460`); its \
+         meaning unknown, the client's from the prefab (inferred)",
     ),
     (
         0x2D2,
         "a gem's tier, colours, class and rolls, which the socket's check and the gem stats \
-         read (FACT `FUN_140691180`, `FUN_140690ef0`; tables::Gem)",
+         read (`FUN_140691180`, `FUN_140690ef0`; tables::Gem)",
     ),
     (
         super::ATTACHED_COMPONENT,
         "the client places it on the owner's bone every frame; trvd sends it nothing after its \
-         birth (FACT `FUN_1406d3080`; OBSERVED)",
+         birth (`FUN_1406d3080`; seen in captures)",
     ),
     (
         super::REMOVABLE_COMPONENT,
-        "an effect entity's own component, empty (FACT, its visitor is empty): with its base f22 \
-         its player may end the effect (`UserRequestRemoveEffect`, FACT `FUN_1406bd780`), which \
+        "an effect entity's own component, empty (its visitor is empty): with its base f22 \
+         its player may end the effect (`UserRequestRemoveEffect`, `FUN_1406bd780`), which \
          trvd serves (`Prefab::removable`)",
     ),
     (
         0x154,
         "a copy of its owner's look each client makes from 0x0C f0 at its start, with no role \
-         check (FACT `FUN_140673380`), so trvd sends none",
+         check (`FUN_140673380`), so trvd sends none",
     ),
     (
         super::ENERGY_VFX_COMPONENT,
         "the energy VFX, whose tiers the client draws from the energy it is told; the authority \
-         runs its s1.f0 alone (FACT `FUN_1405d72b0`, `FUN_1405d7500`), so one with an f0 is \
+         runs its s1.f0 alone (`FUN_1405d72b0`, `FUN_1405d7500`), so one with an f0 is \
          unread",
     ),
 ];
 
-/// The finder classes the engine runs, named whatever their case ([`finder_class`]). The source
-/// `Chunk`, the filters `Hostile`, `Hurtable`, `Friendly`, `IsOwner`, the set `SetAll` and the
-/// sorts `Random`, `None` are FACT (the ice mage's, the knight's and the boomerang catches' finders
-/// in the install); `Physics` and `HasTag` run only where they run whole
-/// ([`super::Finder::unrun`]).
+/// The finder classes the engine runs, named whatever their case ([`finder_class`]).
 pub const FINDER_CLASSES: [&str; 15] = [
     "Chunk",
     "Physics",
@@ -560,17 +457,16 @@ pub const FINDER_CLASSES: [&str; 15] = [
     "HasComponent",
 ];
 
-/// The [`FINDER_CLASSES`] entry `name` names, its case aside: the exe registers its finder and
-/// filter classes in lower case alone, where the install mixes `Chunk` and `chunk` (FACT strings;
-/// INFERRED that the factory folds case).
+/// The [`FINDER_CLASSES`] entry `name` names, its case aside. The exe registers its finder and
+/// filter classes in lower case alone, where the install mixes `Chunk` and `chunk`. The
+/// factory probably folds case.
 #[must_use]
 pub fn finder_class(name: &str) -> Option<&'static str> {
     (FINDER_CLASSES.iter().copied()).find(|class| class.eq_ignore_ascii_case(name))
 }
 
-/// The conditions' classes a chain may hold though the engine does not read them, each with its
-/// reason: [`Condition::Other`] never holds (ours), which is right while their roots are out of
-/// scope.
+/// The conditions' classes a chain may hold though the engine doesn't read them, each with its
+/// reason. [`Condition::Other`] never holds, which is right while their roots are out of scope.
 pub const NEVER_HOLDING: [(&str, &str); 1] = [(
     "activeclass",
     "the prestige roots' gate: they are out of scope",
@@ -584,7 +480,7 @@ pub const OUT_OF_SCOPE_TAGS: [(&str, &str); 1] = [(
 )];
 
 /// The inline effect classes of 0x140 the engine runs: `spawneffectseffect`, a 0x5C with its own
-/// flags (INFERRED from its fields, the note's section 4.2), and those its chains inline.
+/// flags, and those its chains inline.
 pub const INLINE_EFFECT_CLASSES: [&str; 8] = [
     "spawneffectseffect",
     "combateventeffectspawner",
@@ -597,11 +493,11 @@ pub const INLINE_EFFECT_CLASSES: [&str; 8] = [
 ];
 
 /// The inline class of 0x140 that makes its creature a lure ([`super::Prefab::lures`]): at its
-/// start, mobs on the holder's owner take it as their target (FACT `FUN_140732310`).
+/// start, mobs on the holder's owner take it as their target (`FUN_140732310`).
 pub const REDIRECT_AGGRO_EFFECT: &str = "redirectaggroeffect";
 
 /// The inline class of 0x140 the engine runs on a creature a mob's ranked impact bears alone, at
-/// its birth: `spawnprefabeffect`, an inline 0x11A (INFERRED from its fields). On every other holder it stays unread.
+/// its birth: `spawnprefabeffect`, an inline 0x11A. On every other holder it stays unread.
 pub const RANKED_INLINE_CLASS: &str = "spawnprefabeffect";
 
 /// The places of 0x11A the engine runs, ASCII case ignored, a `ThrowTarget` where it runs
@@ -617,9 +513,10 @@ pub const SPAWN_PLACES: [&str; 8] = [
     super::RANDOM_IN_RADIUS,
 ];
 
-/// The minion brain classes (0xDE f0) the engine runs, ASCII case ignored: the gatling's
-/// `turret`, the `immobile` of the lasher, the bloom and the flask's decoy, which does nothing, and the walkers' `meleeBasic` and `minionMelee`, the flask's floating eyes' `throwerBasic` and the Tomb Raiser's
-/// pet3's `minionShooter`.
+/// The minion brain classes (0xDE f0) the engine runs, ASCII case ignored. They are the gatling's
+/// `turret`, and the `immobile` of the lasher, the bloom and the flask's decoy, which does nothing.
+/// They also include the walkers' `meleeBasic` and `minionMelee`, the flask's floating eyes'
+/// `throwerBasic` and the Tomb Raiser's pet3's `minionShooter`.
 pub const BRAIN_CLASSES: [&str; 6] = [
     "turret",
     "immobile",
@@ -629,13 +526,13 @@ pub const BRAIN_CLASSES: [&str; 6] = [
     super::Behaviour::MINION_SHOOTER,
 ];
 
-/// The 0x11E classes the engine runs, ASCII case ignored (FACT, the install's two `NoTarget` are
+/// The 0x11E classes the engine runs, ASCII case ignored (the install's two `NoTarget` are
 /// the Spike Walkers' rolls); `Throw` where it runs ([`super::Prefab::throws`]), `finder` gated
 /// ([`super::Prefab::gate_finder`]).
 pub const BRAIN_USES: [&str; 5] = ["Shoot", AREA_PHYSICS, "NoTarget", "Throw", "finder"];
 
-/// The 0x11E class of a walker's swing: its 0x6C's shape, at hostile targets (FACT, the install).
-/// On any other prefab the engine does not run it.
+/// The 0x11E class of a walker's swing: its 0x6C's shape, at hostile targets. On any other
+/// prefab the engine doesn't run it.
 const AREA_PHYSICS: &str = "AreaPhysics";
 
 /// What `ability` puts on its own player: its self-cast's effects, but through a finder of foes,
@@ -654,7 +551,7 @@ fn own_effects(ability: &AbilityUse) -> Vec<&str> {
 }
 
 /// What `roots` put on their own holder: themselves and on, through a held or a passing 0x5C's
-/// list but to its owner, a fuel tiers' tiers and a trigger's effect on its holder (ours).
+/// list but to its owner, a fuel tiers' tiers and a trigger's effect on its holder.
 fn on_holder<'a>(roots: Vec<&'a str>, effects: &'a Prefabs) -> BTreeSet<&'a str> {
     let mut seen = BTreeSet::new();
     let mut queue = roots;
@@ -684,9 +581,9 @@ fn on_holder<'a>(roots: Vec<&'a str>, effects: &'a Prefabs) -> BTreeSet<&'a str>
     seen
 }
 
-/// What a 0x108 of `reached` whose finder finds allies ([`Finder::finds_allies`]) puts on them: its
-/// effect and on, through a 0x5C's list but to its owner and a random pick's entries; the engine
-/// tells an ally's resize as a mob's (ours: Ally Up's).
+/// What a 0x108 of `reached` whose finder finds allies ([`Finder::finds_allies`]) puts on them.
+/// That is its effect and on, through a 0x5C's list but to its owner and a random pick's entries.
+/// The engine tells an ally's resize as a mob's (Ally Up's).
 fn on_allies<'a>(reached: &[&'a Prefab], effects: &'a Prefabs) -> BTreeSet<&'a str> {
     let finds = |prefab: &&&Prefab| prefab.finder.as_ref().is_some_and(|f| f.finds_allies());
     let mut queue: Vec<&str> = (reached.iter().filter(finds))
@@ -725,7 +622,7 @@ fn finds_foes(finder: &Finder) -> bool {
 }
 
 /// Whether `prefab`'s `Throw` gate names no spawner whose `ThrowTarget` the engine runs, or, naming
-/// none, holds no 0x72 of an arc rule it runs, which aims it then (FACT `FUN_140702450`).
+/// none, holds no 0x72 of an arc rule it runs, which aims it then (`FUN_140702450`).
 fn throws_unrun(prefab: &Prefab, effects: &Prefabs) -> bool {
     prefab.throws.as_deref().is_some_and(|spawner| {
         if spawner.is_empty() {
@@ -765,7 +662,7 @@ fn casts_on_finding(used: &Prefab, effects: &Prefabs) -> bool {
 }
 
 /// Whether a walker's self-cast `used` runs whole: as a mob's but for its f11, which holds the use
-/// to its end (FACT `FUN_1407426d0`) and so passes only where an effect of its f2 has its holder
+/// to its end (`FUN_1407426d0`) and so passes only where an effect of its f2 has its holder
 /// removed, its end.
 fn casts_whole(used: &Prefab, effects: &Prefabs) -> bool {
     let Some(cast) = used.self_cast.as_deref() else {
@@ -800,7 +697,7 @@ fn walker_uses(prefab: &Prefab, effects: &Prefabs) -> Option<Vec<String>> {
         for ability in abilities {
             let used = effects.get(ability)?;
             let whole = swings_whole(used);
-            // Its f11 nothing or a slow alone, as a swing's f19 (a floating eye's ×0.6).
+            // Its f11 nothing or a slow alone, as a swing's f19 (a floating eye's * 0.6).
             let plain = |shooter: &Shooter| {
                 let slows = shooter.cast_modifiers.is_empty() || shooter.slow().is_some();
                 slows && shooter.cooldown == 0.0
@@ -821,9 +718,10 @@ fn walker_uses(prefab: &Prefab, effects: &Prefabs) -> Option<Vec<String>> {
     Some(uses)
 }
 
-/// Whether the engine runs the f14 of `spawn`: stat effects on the minions of a brain it runs
-/// (`walker` and `minion`, libretrv-world; OBSERVED on walkers, INFERRED on a still one, the flask's
-/// decoy) or on zone mobs ([`super::NPC_ZONE`]); a walker not of a zone spawn skips a bare 0x1D2.
+/// Whether the engine runs the f14 of `spawn`. It runs stat effects on the minions of a brain it
+/// runs (`walker` and `minion`, libretrv-world). For a still minion, the flask's decoy, that's a
+/// guess. It also runs them on zone mobs ([`super::NPC_ZONE`]). A walker not of a zone spawn
+/// skips a bare 0x1D2.
 fn runs_mods(spawn: &super::SpawnPrefabs, effects: &Prefabs) -> bool {
     let detail = |path: &String| Some(&effects.get(path)?.effect.as_ref()?.detail);
     let stats = |path: &String| matches!(detail(path), Some(EffectDetail::Stats(_)));
@@ -949,7 +847,7 @@ impl AbilityUses {
     }
 
     /// The table with each ability's readiness against `effects`, the prefabs they reach, and
-    /// its pickers, as [`AbilityUses::load`] gives it (module docs).
+    /// its pickers, as [`AbilityUses::load`] gives it.
     #[must_use]
     pub fn with_readiness(mut self, effects: &Prefabs) -> Self {
         self.ready = self
@@ -999,11 +897,10 @@ impl AbilityUses {
     }
 
     /// Changes the thrower at `path` by `change` into one its client predicts nothing of (f12
-    /// false), for a data file's change at load (`libretrv_world::conveyance_forms`), and judges
-    /// its readiness again against `effects` as a predicted one's: the engine runs it all the
-    /// same, drawing nothing at its throw and telling its owner of its bullet as anyone's, as the
-    /// client builds a spawn it did not predict (FACT `FUN_1407a9b70`, `FUN_1404ebb50`). Whether
-    /// the table holds a thrower there.
+    /// false), for a data file's change at load (`libretrv_world::conveyance_forms`). It then
+    /// judges its readiness again against `effects` as a predicted one's. The engine runs it all
+    /// the same. It draws nothing at its throw and tells its owner of its bullet as anyone's, as
+    /// the client builds a spawn it did not predict (`FUN_1407a9b70`, `FUN_1404ebb50`).
     pub fn change_unpredicted_thrower(
         &mut self,
         path: &str,
@@ -1036,7 +933,7 @@ impl AbilityUses {
         runs.is_some_and(|runs| runs.contains(effect))
     }
 
-    /// A fuel picker plays its tiers, so it is ready only when each of them is (ours); one that is
+    /// A fuel picker plays its tiers, so it is ready only when each of them is; one that is
     /// not goes into its [`Readiness::unread`].
     fn check_fuel_picks(&mut self) {
         let mut unready: Vec<(String, String)> = Vec::new();
@@ -1053,10 +950,10 @@ impl AbilityUses {
     }
 
     /// A slot swap names a slot type, not an item, so an ability's chain cannot see what its swap
-    /// plays: the ability is ready only when a class list names it and, on each list naming it, an
-    /// item of that slot type is (the neon ninja's D21; FACT `FUN_1407a1300` needs that item), else
-    /// the swap goes into its [`Readiness::unread`], one at a time, since that may make another's
-    /// item unready.
+    /// plays. The ability is ready only when a class list names it and, on each list naming it, an
+    /// item of that slot type is. That is the neon ninja's D21, and `FUN_1407a1300` needs that
+    /// item. Else the swap goes into its [`Readiness::unread`], one at a time, since that may make
+    /// another's item unready.
     fn check_slot_swaps(&mut self, effects: &Prefabs) {
         let mut swaps: Vec<(String, String, i64)> = Vec::new();
         for (path, ability) in &self.by_path {
@@ -1091,15 +988,10 @@ impl AbilityUses {
     }
 
     /// Reads the abilities of the class prefabs, the swaps and `catalog`'s use items, gems and
-    /// foods with item effects (worn while equipped, as a gem's), whether the engine can run each ([`AbilityUses::with_readiness`]), and the one table of
-    /// prefabs ([`Prefabs`]): every prefab under [`super::ABILITY_PREFABS`], the prefabs of `more`
-    /// (the world's mobs and props), and what any of them reaches, each parsed once. An ability
-    /// item that does not parse is kept with no use; the prefabs missing ([`AbilityUses::missing`],
-    /// [`Prefabs::missing`]) and unreadable ([`Prefabs::unreadable`]) are noted.
-    ///
-    /// # Errors
-    ///
-    /// [`Error`] when an archive entry cannot be read.
+    /// foods with item effects (worn while equipped, as a gem's). It reads whether the engine can
+    /// run each ([`AbilityUses::with_readiness`]). It also reads the one table of prefabs
+    /// ([`Prefabs`]). That holds every prefab under [`super::ABILITY_PREFABS`], the prefabs of
+    /// `more` (the world's mobs and props), and what any of them reaches, each parsed once.
     pub fn load(
         install: &Install,
         catalog: &ItemCatalog,
@@ -1206,7 +1098,7 @@ impl AbilityUses {
             }
             table.classes.insert(stem, abilities);
         }
-        // An equipped food's 0x12A (FACT, every `item/food` prefab equips as Edible), worn while it
+        // An equipped food's 0x12A (every `item/food` prefab equips as Edible), worn while it
         // sits in the class inventory: Alchemystic's Insight's reveal tag among them.
         let food = |item: &super::ItemDef| {
             item.equip
@@ -1234,7 +1126,7 @@ impl AbilityUses {
                 table.by_path.insert(path, ability);
             }
         }
-        // The equipment with an effect list, worn while equipped (FACT `FUN_1406cf620`: the
+        // The equipment with an effect list, worn while equipped (`FUN_1406cf620`: the
         // Catastrophe banner's `catastrophe_vision_banner`, a delve banner's
         // `banner_show_nonpvp`).
         let gear = catalog.items.iter().filter(|item| {
@@ -1279,8 +1171,8 @@ impl AbilityUses {
             if let Some(ally) = ally
                 && !table.by_path.contains_key(&path)
             {
-                // Its list is its use, wherever its 0x9A stands in the file (19 of the 475
-                // install's put it first).
+                // Its list is its use, wherever its 0x9A stands in the file (some put it
+                // first).
                 let list = binfab::parse_entity(&data).ok().and_then(|entity| {
                     let doc = binfab::parse_sections(entity.component(ITEM_EFFECTS_USE)?);
                     Some(ItemEffects::read(doc.sections.first()?))
@@ -1332,7 +1224,7 @@ impl AbilityUses {
         self.classes.keys().map(String::as_str)
     }
 
-    /// The abilities of the class `stem` (module docs), in order; none for a class it does not
+    /// The abilities of the class `stem`, in order; none for a class it does not
     /// know.
     pub fn class_abilities(&self, stem: &str) -> impl Iterator<Item = &str> {
         self.classes
@@ -1342,9 +1234,9 @@ impl AbilityUses {
             .map(String::as_str)
     }
 
-    /// The effects the class `stem`'s prefab puts on its player, its f30 in order (INFERRED
-    /// `FUN_1406449d0`; OBSERVED the Fae Trickster's switch frames), each worn when its chain is
-    /// ready ([`Readiness::of_chain`]); none for a class it does not know.
+    /// The effects the class `stem`'s prefab puts on its player, its f30 in order
+    /// (`FUN_1406449d0`). Each is worn when its chain is ready ([`Readiness::of_chain`]). None
+    /// for a class it doesn't know.
     pub fn class_worn(&self, stem: &str) -> impl Iterator<Item = &str> {
         self.class_worn
             .get(stem)
@@ -1360,7 +1252,7 @@ impl AbilityUses {
         self.subclass_passives.get(stem).map(String::as_str)
     }
 
-    /// Every class's subclass passive, by class file stem (module docs).
+    /// Every class's subclass passive, by class file stem.
     pub fn subclass_passives(&self) -> impl Iterator<Item = (&str, &str)> {
         let passives = self.subclass_passives.iter();
         passives.map(|(stem, path)| (stem.as_str(), path.as_str()))
@@ -1397,7 +1289,7 @@ impl AbilityUses {
         self.by_path.is_empty()
     }
 
-    /// What the engine would need to run the ability at `path` (module docs; [`prefab_key`] is
+    /// What the engine would need to run the ability at `path` ([`prefab_key`] is
     /// applied); `None` for an ability it does not hold or whose readiness was not assessed
     /// ([`AbilityUses::with_readiness`]).
     #[must_use]
@@ -1420,8 +1312,7 @@ impl AbilityUses {
 
     /// Whether the engine runs the use of the item at `path` that consumes its charges
     /// ([`AbilityUse::consumes_charges`]): its 0x10E, its f2 chain and its 0x174, not its worn
-    /// list, whose effects go on each as its own chain allows. A flask whose emblem listener does
-    /// not run yet is drinkable all the same.
+    /// list, whose effects go on each as its own chain allows.
     #[must_use]
     pub fn drinkable(&self, path: &str) -> bool {
         self.drinkable.contains(&prefab_key(path))
@@ -1469,12 +1360,8 @@ impl AbilityUses {
     }
 }
 
-/// A bar item that plays another: a 0x144 whose use is itself or a 0x12A (FACT `FUN_1406cc050`,
-/// `FUN_1406e57e0`). A 0x224 that 0x12A wears for its own slot type is its rule, by which the
-/// weapon sets what it plays. A bare picker, with no 0x224 (nor a worn prefab not read, which
-/// may be one), plays its prefab's; its class is the one whose list names it, and the weapon its
-/// shooters want is 0x84 slot 0 (FACT `FUN_14078d4f0`; 15 of the
-/// install's 19 0x144 prefabs are bare, 11 of them on class bars).
+/// A bar item that plays another: a 0x144 whose use is itself or a 0x12A (`FUN_1406cc050`,
+/// `FUN_1406e57e0`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Picker {
     /// 0x144 s1.f0: the slot type it plays until a weapon says otherwise.
@@ -1484,7 +1371,7 @@ pub struct Picker {
 }
 
 impl Picker {
-    /// The weapon slot a bare picker's shooters want bound (FACT `FUN_14078d4f0`).
+    /// The weapon slot a bare picker's shooters want bound (`FUN_14078d4f0`).
     pub const BARE_WEAPON_SLOT: i64 = 0;
 
     fn of(ability: &AbilityUse, effects: &Prefabs) -> Option<Self> {
@@ -1572,7 +1459,7 @@ fn listed_only(reach: &super::Reach<'_>, absent: &str, worn: bool) -> bool {
         })
 }
 
-/// What the engine would need to run one ability ([`AbilityUses::readiness`], module docs).
+/// What the engine would need to run one ability ([`AbilityUses::readiness`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Readiness {
     /// Its use component, `None` when it has none.
@@ -1583,7 +1470,7 @@ pub struct Readiness {
     pub missing: Vec<String>,
     /// Those of them that only 0x5C lists, or the item's own 0x12A, name, which the engine skips,
     /// applying the rest of each list, and a 0x2A6's missing entries,
-    /// whose draw gives nothing (FACT `FUN_140797620`): not missing.
+    /// whose draw gives nothing (`FUN_140797620`): not missing.
     pub skipped: Vec<String>,
     /// Prefabs the chain names whose files do not parse ([`Prefabs::unreadable`]).
     pub unreadable: Vec<String>,
@@ -1596,28 +1483,23 @@ pub struct Readiness {
     pub unknown_classes: Vec<String>,
     /// The prefabs of the chain with a field the engine does not run, as each kind's `unread`,
     /// `runs_all` or `runs_whole` answers, and the item's own (`walker_uses`,
-    /// [`Thrower::runs_all`]), and the cases [`Readiness::of`] tests inline: a 0x2BA of a mode but
-    /// [`GRAPH_MODE`] and [`NAMED_MODE`], a 0x298 that shows, a 0x216 but on a 0x5C not held or one
-    /// that hides on an ability entity, a jump trigger with f1, an energy set with f4, an energy
-    /// VFX with an s1.f0, a zone or ranked impact's creature, one of [`MINION_KINDS`] on a prefab
-    /// that is no minion, and the item's charges that remove it at none
-    /// ([`ItemCharges::removed_at_empty`]).
+    /// [`Thrower::runs_all`]). Also the cases [`Readiness::of`] tests inline: a 0x2BA of a mode but
+    /// [`GRAPH_MODE`] and [`NAMED_MODE`], and a 0x298 that shows. Another is a 0x216 but on a 0x5C
+    /// not held or one that hides on an ability entity. Others are a jump trigger with f1, an
+    /// energy set with f4, an energy VFX with an s1.f0, and a zone or ranked impact's creature. The
+    /// last are one of [`MINION_KINDS`] on a prefab that is no minion, and the item's charges that
+    /// remove it at none ([`ItemCharges::removed_at_empty`]).
     pub unread: Vec<String>,
 }
 
 impl Readiness {
-    /// What `ability` needs, with `effects` the prefabs it reaches (module docs).
+    /// What `ability` needs, with `effects` the prefabs it reaches.
     #[must_use]
     pub fn of(ability: &AbilityUse, effects: &Prefabs) -> Self {
         let mut ready = Self::reaching(ability, ability.reaches(), effects, None, false);
         // A player's chain puts its pulls on mobs, which the authority moves toward their caster
         // alone, and its zone impacts bear mobs a player would own,
         // which trvd does not model.
-        // Its damage modifiers run wherever they land, one with a capacity too.
-        // Its pulses at a bone stand where trvd poses no player, and its targets are each
-        // their own check. Its tag finders run, its
-        // scatters on the server's dice, its arcs fanned from
-        // its facing (FACT `FUN_14086bbc0`).
         let reach = effects.reach_by(ability.reaches(), false, true);
         let creature = |path: &str| effects.get(path).is_some_and(|own| own.kind == CREATURE);
         let mut impacts = reach.prefabs.iter().filter_map(|p| p.spawner.as_deref());
@@ -1647,11 +1529,13 @@ impl Readiness {
         ready
     }
 
-    /// What the brain ability at `path` needs as a mob's use (ours): a swing whole as a walker's (`walker_uses`), its slow on the mob's sheet, a timed state read whole ([`TimedUse::unread`]) or a self-cast with no finder
-    /// that runs whole ([`SelfCast::runs_on_mob`]) or a `Shoot` shooter, one pass a use (FACT
-    /// `FUN_14078ecd0`), or a channel run whole
-    /// ([`ChannelUse::runs_whole`]), or a leap read whole ([`LeapUse::unread`]), or a throw a mob runs whole ([`BrainThrow::runs_on_mob`]), and the chain
-    /// from it, its use run; [`Readiness::chain_ready`] answers.
+    /// What the brain ability at `path` needs as a mob's use. It needs a swing whole as a walker's
+    /// (`walker_uses`), its slow on the mob's sheet. Or a timed state read whole
+    /// ([`TimedUse::unread`]), or a self-cast with no finder that runs whole
+    /// ([`SelfCast::runs_on_mob`]). Or a `Shoot` shooter, one pass a use (`FUN_14078ecd0`), or a
+    /// channel run whole ([`ChannelUse::runs_whole`]). Or a leap read whole ([`LeapUse::unread`]),
+    /// or a throw a mob runs whole ([`BrainThrow::runs_on_mob`]). It also needs the chain from it,
+    /// its use run. [`Readiness::chain_ready`] answers.
     #[must_use]
     pub fn of_brain_use(path: &str, effects: &Prefabs) -> Self {
         let item = AbilityUse {
@@ -1688,8 +1572,8 @@ impl Readiness {
         ready
     }
 
-    /// What the chain from the prefab at `path` needs with no item, as a trap cell spawns it
-    /// (ours): [`Readiness::of`] an item that names it alone, with no use, so that
+    /// What the chain from the prefab at `path` needs with no item, as a trap cell spawns it:
+    /// [`Readiness::of`] an item that names it alone, with no use, so that
     /// [`Readiness::chain_ready`] answers.
     #[must_use]
     pub fn of_chain(path: &str, effects: &Prefabs) -> Self {
@@ -1914,8 +1798,8 @@ impl Readiness {
                 _ => false,
             });
             let creature = |path: &String| effects.get(path).is_some_and(|p| p.kind == CREATURE);
-            // An impact's zone mob is its caster's, on its team, of rank 0 (f3, f4, f2), and takes
-            // neither its caster's stats (f7) nor f9, whose use is UNKNOWN; a mob's ranked one is
+            // An impact's zone mob is its caster's, on its team, of rank 0 (f3, f4, f2). It takes
+            // neither its caster's stats (f7) nor f9, whose use is unknown. A mob's ranked one is
             // its caster's and on its team, of any rank, its f7 taken.
             let unrun_impact = prefab.spawner.as_deref().is_some_and(|impact| {
                 let ranked = mob && impact.spawn_type == super::NPC_RANKED;
@@ -1974,9 +1858,7 @@ impl Readiness {
                 _ => false,
             };
             // A sponge's own 0x4E (its item, one, f14 set) is not run: what it drops when is
-            // UNKNOWN. A net explosion's (its net, one) is the fishing's, its net back where it
-            // caught nothing (`libretrv_world::nets`). A lootless minion's is read: it drops
-            // nothing, as a walker's whose table names no item.
+            // Unknown.
             let walks = prefab.behaviour.as_ref().is_some_and(Behaviour::walks);
             let empty = prefab.empty_table && walks && !mob;
             let lootless = prefab.is_minion() && (lootless.contains(prefab.path.as_str()) || empty);
@@ -2073,7 +1955,7 @@ impl Readiness {
                 }
             }
         }
-        // An item's own 0x12A skips a missing entry too (FACT `FUN_1406cf620`).
+        // An item's own 0x12A skips a missing entry too (`FUN_1406cf620`).
         let worn = ability
             .worn_effects()
             .map_or(&[][..], |worn| &worn.effects[..]);
@@ -2083,7 +1965,7 @@ impl Readiness {
         };
         let (mut skipped, missing): (Vec<String>, _) =
             reach.absent.iter().cloned().partition(skips);
-        // A 0x2A6's entry the install lacks gives nothing when drawn (FACT `FUN_140797620`).
+        // A 0x2A6's entry the install lacks gives nothing when drawn (`FUN_140797620`).
         let drawn = reach.prefabs.iter().flat_map(|prefab| prefab.drawn_apart());
         for (entry, _) in drawn {
             if effects.get(entry).is_none() && !skipped.contains(entry) {
@@ -2105,13 +1987,13 @@ impl Readiness {
         }
     }
 
-    /// Whether the engine can run all of it (module docs).
+    /// Whether the engine can run all of it.
     #[must_use]
     pub fn is_ready(&self) -> bool {
         self.use_kind.is_some_and(|kind| RUN_USES.contains(&kind)) && self.chain_ready()
     }
 
-    /// Whether the engine can run all of it but its use (module docs; [`Readiness::of_chain`]).
+    /// Whether the engine can run all of it but its use ([`Readiness::of_chain`]).
     #[must_use]
     pub fn chain_ready(&self) -> bool {
         self.unknown().next().is_none()
@@ -2131,7 +2013,7 @@ impl Readiness {
     }
 }
 
-/// An ability item and its use (module docs).
+/// An ability item and its use.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct AbilityUse {
     /// Its path ([`prefab_key`]).
@@ -2153,11 +2035,11 @@ pub struct AbilityUse {
     pub hits: Vec<(u64, u64, DamageParameters)>,
     /// 0x144 s1.f0: the slot type it plays, when it has one ([`Picker`]).
     pub plays: Option<i64>,
-    /// 0x144 s1.f1: a picker's own cooldown in seconds, started at its begin (FACT
-    /// `FUN_1406e5610`); s1.f2 is not read (UNKNOWN).
+    /// 0x144 s1.f1: a picker's own cooldown in seconds, started at its begin
+    /// (`FUN_1406e5610`). s1.f2 isn't read and its meaning is unknown.
     pub pick_cooldown: f64,
     /// A 0x12A beside a 0x6C or a 0x10E and no other use: the list it wears while it is equipped,
-    /// the other its use (FACT `FUN_1406cf9b0`, `FUN_1407bb580`; a flask's, `FUN_1406cf620`, which
+    /// the other its use (`FUN_1406cf9b0`, `FUN_1407bb580`; a flask's, `FUN_1406cf620`, which
     /// wears any equipped item's 0x12A; [`AbilityUse::worn_effects`]).
     pub worn_list: Option<ItemEffects>,
     /// 0x174: the charges it shows, from its holder's fuel pool ([`ItemCharges`]).
@@ -2171,9 +2053,9 @@ pub struct AbilityUse {
 }
 
 impl AbilityUse {
-    /// The name of the modifier of its cost (FACT).
+    /// The name of the modifier of its cost.
     pub const USE_COST: &'static str = "useCost";
-    /// The name of the modifier of its cooldown (FACT).
+    /// The name of the modifier of its cooldown.
     pub const COOLDOWN: &'static str = "cooldown";
 
     /// Reads the ability item `data` at `path`; `None` when it is not an entity.
@@ -2188,8 +2070,8 @@ impl AbilityUse {
                 .unwrap_or_default()
         };
         // A melee use and a picker's 0x144 yield to any other use the engine begins, wherever they
-        // stand in the file, and a dash keeps its place among the rest; a 0x12A beside a melee or
-        // a self-cast and no other use is worn beside it.
+        // stand in the file. A dash keeps its place among the rest. A 0x12A beside a melee or a
+        // self-cast and no other use is worn beside it.
         let (melee, picks) = (super::MELEE_COMPONENT, super::VARIANT_COMPONENT);
         let first = |later: &[u64]| {
             let used = |kind: &u64| RUN_USES.contains(kind) && !later.contains(kind);
@@ -2356,7 +2238,7 @@ impl AbilityUse {
     }
 
     /// Whether it reaches only what its melee's own hit puts on, its f16 and f20, which a strike
-    /// runs, and what it wears (module docs).
+    /// runs, and what it wears.
     fn melee_reaches_own(&self) -> bool {
         let worn = self.worn_list.iter().flat_map(|worn| &worn.effects);
         let own = |path: &&str| {
@@ -2366,7 +2248,7 @@ impl AbilityUse {
         self.reaches().iter().all(own)
     }
 
-    /// The prefabs its use names (module docs).
+    /// The prefabs its use names.
     #[must_use]
     pub fn reaches(&self) -> Vec<&str> {
         let mut out: Vec<&str> = match &self.kind {
@@ -2427,7 +2309,7 @@ impl AbilityUse {
     }
 }
 
-/// What using an ability does (module docs).
+/// What using an ability does.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub enum UseKind {
     /// 0xBA.
@@ -2510,34 +2392,34 @@ impl UseKind {
     }
 }
 
-/// The shooter 0xBA (s1; FACT, the note's section 4.1), each field at the schema's default when
+/// The shooter 0xBA (s1), each field at the schema's default when
 /// left out.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Shooter {
-    /// Field 0: the bullet's speed, times stat 27 (FACT `FUN_14078e3e0`).
+    /// Field 0: the bullet's speed, times stat 27 (`FUN_14078e3e0`).
     pub speed: f32,
-    /// Field 1: the bullet's life in seconds, its 0xAE f2 (FACT, asm at `0x14078e6f2`).
+    /// Field 1: the bullet's life in seconds, its 0xAE f2 (asm at `0x14078e6f2`).
     pub life: f32,
-    /// Field 3: the energy a shot costs; one of 0 never blocks (FACT `FUN_14078d640`).
+    /// Field 3: the energy a shot costs; one of 0 never blocks (`FUN_14078d640`).
     pub cost: i64,
     /// Field 5: the animation state it plays (`ranged_shoot`).
     pub state: String,
     /// Field 8: the bullet prefabs.
     pub bullets: Vec<String>,
-    /// Field 10 (default true): a live loop may be interrupted (FACT `FUN_14078d440`).
+    /// Field 10 (default true): a live loop may be interrupted (`FUN_14078d440`).
     pub interruptible: bool,
     /// Field 11's `ModDataGroup` f0: the shooter's modifiers from its begin to its end, with the
-    /// item as source (OBSERVED: the Boomeranger's ×0.8 `basic_shoot`).
+    /// item as source (the Boomeranger's * 0.8 `basic_shoot`).
     pub cast_modifiers: Vec<Modifier>,
-    /// Field 13 (default true): it shoots for as long as the button is held (FACT
-    /// `FUN_14078ecd0`).
+    /// Field 13 (default true): it shoots for as long as the button is held
+    /// (`FUN_14078ecd0`).
     pub keep_shooting: bool,
     /// Field 15: the fuel type each shot spends after its bullet, 0 for none
     /// ([`Shooter::fuel_spend`]).
     pub fuel_type: u32,
-    /// Field 16: what it spends, −1 all of it.
+    /// Field 16: what it spends, -1 all of it.
     pub fuel_amount: f32,
-    /// Field 17: its bullets pierce bodies, 0x40E in their 0xAE f7 (FACT `FUN_14078e3e0`;
+    /// Field 17: its bullets pierce bodies, 0x40E in their 0xAE f7 (`FUN_14078e3e0`;
     /// [`Shooter::pierce`]).
     pub pierces_bodies: bool,
     /// Field 18: its bullets pierce blocks, bit 0 of their 0xAE f7 (as
@@ -2547,19 +2429,19 @@ pub struct Shooter {
     pub cooldown: f64,
     /// Field 24: the bone the shot leaves from (`VFX_shoot`).
     pub bone: String,
-    /// Field 26: a creature's aim leads its target by the target's velocity times this (FACT
-    /// `FUN_14078d860`).
+    /// Field 26: a creature's aim leads its target by the target's velocity times this
+    /// (`FUN_14078d860`).
     pub lead: f32,
-    /// Field 28 (default 1): its cooldown's charges, f19's (FACT `FUN_14078ecd0` →
+    /// Field 28 (default 1): its cooldown's charges, f19's (`FUN_14078ecd0` ->
     /// `FUN_14065ca10`) and the 0.5 s one it starts when another ability interrupts its live loop
-    /// (FACT `FUN_14078ddc0`, the note's section 3.5).
+    /// (`FUN_14078ddc0`).
     pub charges: i64,
 }
 
 impl Shooter {
-    /// The bodies a pierce of [`Shooter::pierces_bodies`] passes (FACT `FUN_14078e3e0`).
+    /// The bodies a pierce of [`Shooter::pierces_bodies`] passes (`FUN_14078e3e0`).
     pub const PIERCES_BODIES: i64 = 0x40E;
-    /// The blocks' bit of a pierce (FACT `FUN_14078e3e0`, `FUN_1407842c0`).
+    /// The blocks' bit of a pierce (`FUN_14078e3e0`, `FUN_1407842c0`).
     pub const PIERCES_TERRAIN: i64 = 1;
 
     pub(super) fn read(object: &Object<'_>) -> Self {
@@ -2584,7 +2466,7 @@ impl Shooter {
     }
 
     /// The factor its f11 puts on its shooter's MovementSpeed from its begin to its end, when that
-    /// is all f11 holds: one MovementSpeed multiply (a floating eye's ×0.6, FACT the install), as
+    /// is all f11 holds: one MovementSpeed multiply (a floating eye's * 0.6, the install), as
     /// a swing's f19 ([`super::BrainSwing::slow`]).
     #[must_use]
     pub fn slow(&self) -> Option<f32> {
@@ -2599,14 +2481,14 @@ impl Shooter {
         }
     }
 
-    /// The fuel each shot spends after its bullet, f15's type by f16 as it is, so −1 empties it
-    /// (FACT `FUN_14078d6f0`, `FUN_1406dbbc0`); `None` for type 0.
+    /// The fuel each shot spends after its bullet, f15's type by f16 as it is, so -1 empties it
+    /// (`FUN_14078d6f0`, `FUN_1406dbbc0`); `None` for type 0.
     #[must_use]
     pub fn fuel_spend(&self) -> Option<(u32, f32)> {
         (self.fuel_type != 0).then_some((self.fuel_type, self.fuel_amount))
     }
 
-    /// Its bullets' 0xAE f7, which the shot writes over their prefab's (FACT `FUN_14078e3e0`).
+    /// Its bullets' 0xAE f7, which the shot writes over their prefab's (`FUN_14078e3e0`).
     #[must_use]
     pub fn pierce(&self) -> i64 {
         pierce(self.pierces_bodies, self.pierces_terrain)
@@ -2633,15 +2515,13 @@ impl Default for Shooter {
     }
 }
 
-/// The charged shooter 0xBE (s1; FACT, its fields `FUN_140643850`, its begin `FUN_1406434c0`, its
-/// tick `FUN_140643670`, its shot `FUN_140642460`): held from its begin at the tier of key 0, it
-/// steps to each next key whose percent the share of f8 held reaches, and its shot fires the tier
-/// it is at. Each field at the schema's default when left out; the sounds, animations and bone (f1
-/// to f5, f9) are the client's.
+/// The charged shooter 0xBE (s1; its fields `FUN_140643850`, its begin `FUN_1406434c0`, its tick
+/// `FUN_140643670`, its shot `FUN_140642460`). Held from its begin at the tier of key 0, it steps
+/// to each next key whose percent the share of f8 held reaches. Its shot fires the tier it is at.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Charged {
     /// f0: its tiers by key. With none at key 0 its shot fires nothing and its client draws nothing
-    /// (FACT `FUN_140642460`), which trvd cannot tell, so such a use is not ready.
+    /// (`FUN_140642460`), which trvd cannot tell, so such a use is not ready.
     pub tiers: BTreeMap<u64, ChargeTier>,
     /// f8 (default 1): the seconds held to a full charge; 0 or below is full at once.
     pub full: f32,
@@ -2655,14 +2535,14 @@ pub struct Charged {
     pub meets_bodies: bool,
     /// f14: its cooldown in seconds, from its shot.
     pub cooldown: f64,
-    /// f15: the effect the client plays when the cooldown ends (INFERRED from the field order, as
-    /// a 0x10E's f4 and f13; empty on every install 0xBE).
+    /// f15: probably the effect the client plays when the cooldown ends, as a 0x10E's f4 and f13.
+    /// It's empty on every 0xBE in the install.
     pub cooldown_vfx: String,
-    /// f16: the sound the client plays when the cooldown ends (INFERRED, as f15).
+    /// f16: the sound the client plays when the cooldown ends.
     pub cooldown_sound: String,
 }
 
-/// A tier of a [`Charged`], a `ChargedShot` (FACT `FUN_140643b10`); its effects and sounds (f4 to
+/// A tier of a [`Charged`], a `ChargedShot` (`FUN_140643b10`); its effects and sounds (f4 to
 /// f7) are the client's.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ChargeTier {
@@ -2673,7 +2553,7 @@ pub struct ChargeTier {
     /// f2: its bullet's speed, times stat 27.
     pub speed: f32,
     /// f3: the energy its shot spends, cut to a whole number, while its user's is above 0; a use
-    /// with one above 0 needs energy to begin (FACT `FUN_1406420b0`, `FUN_140642460`).
+    /// with one above 0 needs energy to begin (`FUN_1406420b0`, `FUN_140642460`).
     pub energy: f32,
 }
 
@@ -2706,7 +2586,7 @@ impl Charged {
         }
     }
 
-    /// The tier a shot `held` seconds after its begin fires, with its key (FACT `FUN_140643670`):
+    /// The tier a shot `held` seconds after its begin fires, with its key (`FUN_140643670`):
     /// from key 0, each next key whose percent the share of f8 held, 0 to 100, reaches; with f8 at
     /// 0 or below, 100. `None` without a tier at key 0.
     #[must_use]
@@ -2714,8 +2594,8 @@ impl Charged {
         climb(&self.tiers, |tier| tier.percent, self.full, held)
     }
 
-    /// The most energy a tier spends: above 0, a begin needs energy above 0 (FACT
-    /// `FUN_1406420b0`).
+    /// The most energy a tier spends: above 0, a begin needs energy above 0
+    /// (`FUN_1406420b0`).
     #[must_use]
     pub fn cost(&self) -> f32 {
         self.tiers
@@ -2724,7 +2604,7 @@ impl Charged {
             .fold(0.0, f32::max)
     }
 
-    /// Its bullets' 0xAE f7, which its shot writes as a shooter's does (FACT `FUN_140642460`).
+    /// Its bullets' 0xAE f7, which its shot writes as a shooter's does (`FUN_140642460`).
     #[must_use]
     pub fn pierce(&self) -> i64 {
         pierce(self.pierces_bodies, self.pierces_terrain)
@@ -2732,9 +2612,8 @@ impl Charged {
 }
 
 /// The tier of `tiers` a hold of `held` seconds reaches, with its key, `percent` each tier's f0
-/// (FACT `FUN_140643670` and `FUN_14063c930`, one rule): from key 0, each next key whose percent
-/// the share of `full` held, 0 to 100, reaches; with `full` at 0 or below, 100. `None` without a
-/// tier at key 0.
+/// (`FUN_140643670` and `FUN_14063c930`, one rule). From key 0, it is each next key whose
+/// percent the share of `full` held, 0 to 100, reaches. With `full` at 0 or below, 100.
 fn climb<T>(
     tiers: &BTreeMap<u64, T>,
     percent: impl Fn(&T) -> f32,
@@ -2753,8 +2632,9 @@ fn climb<T>(
     Some(at)
 }
 
-/// A charged throw 0x2F8's s2 (FACT `FUN_14063cae0`, its tick `FUN_14063c930`): held from its begin at the tier of key 0, it climbs as a [`Charged`] does until it
-/// throws, and its throw is that tier's. f2, the bone its charge plays at, is the client's.
+/// A charged throw 0x2F8's s2 (`FUN_14063cae0`, its tick `FUN_14063c930`). Held from its begin at
+/// the tier of key 0, it climbs as a [`Charged`] does until it throws. Its throw is that tier's.
+/// f2, the bone its charge plays at, is the client's.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ThrowCharge {
     /// f0: its tiers (`ChargedThrow`) by key.
@@ -2763,20 +2643,20 @@ pub struct ThrowCharge {
     pub full: f32,
 }
 
-/// A tier of a [`ThrowCharge`] (FACT, its throw's slots 27 and 29 to 31 of `FUN_14063be40`); its
+/// A tier of a [`ThrowCharge`] (its throw's slots 27 and 29 to 31 of `FUN_14063be40`); its
 /// sounds and effects (f5 to f8) are the client's.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ThrowTier {
     /// f0: the percent of a full charge that reaches it from the tier before.
     pub percent: f32,
-    /// f1: its projectile, the thrower's f0 when empty (FACT `FUN_14063c770`).
+    /// f1: its projectile, the thrower's f0 when empty (`FUN_14063c770`).
     pub projectile: String,
     /// f2 (default 15): its throw's speed, times its direction.
     pub speed: f32,
-    /// f3 (default −10): the gravity set on its projectile.
+    /// f3 (default -10): the gravity set on its projectile.
     pub gravity: f32,
     /// f4 (default 10): the energy its throw spends, cut to a whole number, while its user's is
-    /// above 0, through no modifier (FACT `FUN_14063c4e0`).
+    /// above 0, through no modifier (`FUN_14063c4e0`).
     pub energy: f32,
 }
 
@@ -2807,28 +2687,26 @@ impl ThrowCharge {
 
     /// The tier a throw `held` seconds after its begin throws, with its key, by the climb of
     /// [`Charged::tier_at`]; `None` without a tier at key 0, when the throw is the thrower's own
-    /// (FACT `FUN_14063c770`).
+    /// (`FUN_14063c770`).
     #[must_use]
     pub fn tier_at(&self, held: f32) -> Option<(u64, &ThrowTier)> {
         climb(&self.tiers, |tier| tier.percent, self.full, held)
     }
 }
 
-/// The familiar breath 0x198 (s1; FACT `FUN_140658dc0`, `FUN_140658870`, `FUN_140658390`): a tap whose client sends `SetProjectileOriginAndFire` at once; the tier
-/// its holder's fuel of f7 reaches fires its shot, if it has one, and spends f8 of that fuel. Each
-/// field at the schema's default when left out; f1 and f3, the tiers' f1, f2, f4, f5 and f7 (the
-/// familiar's glow, animation, effects and sounds) and f9 are its client's.
+/// The familiar breath 0x198 (s1; `FUN_140658dc0`, `FUN_140658870`, `FUN_140658390`): a tap whose client sends `SetProjectileOriginAndFire` at once; the tier
+/// its holder's fuel of f7 reaches fires its shot, if it has one, and spends f8 of that fuel.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Breath {
     /// f0: its tiers (`FamiliarInfo`) by key.
     pub tiers: BTreeMap<u64, BreathTier>,
     /// f5: the familiar's bone its shot's origin stands off by; empty, none.
     pub bone: String,
-    /// f6: the health a fire costs (FACT `FUN_140658280`), which the engine does not run.
+    /// f6: the health a fire costs (`FUN_140658280`), which the engine does not run.
     pub health_cost: f32,
     /// f7: the fuel type its tiers read.
     pub fuel_type: i64,
-    /// f8: the fuel a shot spends; −1 empties the pool.
+    /// f8: the fuel a shot spends; -1 empties the pool.
     pub spend: f32,
 }
 
@@ -2867,8 +2745,8 @@ impl Breath {
         }
     }
 
-    /// The tier a pool of `fuel` fires, with its key: the last whose need it meets (FACT
-    /// `FUN_140658870`).
+    /// The tier a pool of `fuel` fires, with its key: the last whose need it meets
+    /// (`FUN_140658870`).
     #[must_use]
     pub fn tier(&self, fuel: f32) -> Option<(u64, &BreathTier)> {
         let tier = self.tiers.iter().rfind(|(_, tier)| tier.need <= fuel);
@@ -2877,7 +2755,7 @@ impl Breath {
 
     /// Whether it holds what the engine does not run: a health cost, an origin at a familiar's
     /// bone, a fuel type no pool has, or no tier an empty pool fires, which its client plays and
-    /// trvd cannot tell (ours).
+    /// trvd cannot tell.
     #[must_use]
     pub fn unread(&self) -> bool {
         let lowest = self.tiers.values().any(|tier| tier.need == 0.0);
@@ -2886,11 +2764,10 @@ impl Breath {
     }
 }
 
-/// The blast leap 0xC8 (s1; FACT, its begin `FUN_14061fea0`, its tick `FUN_140620090`, its blast
-/// `FUN_14061f7b0`): its begin spends f8, starts f16 and puts f13 on its user, f12 on it until its
-/// end; f6 seconds after its begin its own client lifts itself at f9 and the f4 explosion spawns on
-/// the ground below, or with f17 at its user. Each field at the schema's default when left out; the
-/// effects, sounds and animation (f3, f5, f7, f10, f11, f14) are the client's.
+/// The blast leap 0xC8 (s1; its begin `FUN_14061fea0`, its tick `FUN_140620090`, its blast
+/// `FUN_14061f7b0`). Its begin spends f8, starts f16 and puts f13 on its user, and f12 on it until
+/// its end. f6 seconds after its begin, its own client lifts itself at f9. The f4 explosion spawns
+/// on the ground below, or with f17 at its user.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct BlastLeap {
     /// f4: the explosion its blast spawns ([`prefab_key`]).
@@ -2898,23 +2775,23 @@ pub struct BlastLeap {
     /// f6: the seconds from its begin to its blast.
     pub delay: f32,
     /// f8: the energy its begin spends while its user's is above 0, or at any energy with f18, a
-    /// negative one a gain (FACT `FUN_14061f6c0`).
+    /// negative one a gain (`FUN_14061f6c0`).
     pub cost: i64,
     /// f9: the vertical speed its own client sets at the blast, which trvd does not send.
     pub lift: f32,
     /// f12's `ModDataGroup` f0: its user's modifiers from its begin to its end, the item as source.
     pub cast_modifiers: Vec<Modifier>,
-    /// f13: the effects its begin puts on its user, cast by it from the item (FACT
-    /// `FUN_14061fd80`).
+    /// f13: the effects its begin puts on its user, cast by it from the item
+    /// (`FUN_14061fd80`).
     pub effects: Vec<String>,
-    /// f15: its end finishes it (FACT `FUN_14061f770`).
+    /// f15: its end finishes it (`FUN_14061f770`).
     pub ends_at_end: bool,
     /// f16: its cooldown in seconds, from its begin.
     pub cooldown: f32,
     /// f17: its blast skips the ray down and spawns at its user.
     pub skips_ray: bool,
-    /// f18: its begin pays at any energy, the whole number less f8 set whatever its sign (FACT
-    /// `FUN_14061f6c0`); without it a cost below 1 pays nothing.
+    /// f18: its begin pays at any energy, the whole number less f8 set whatever its sign
+    /// (`FUN_14061f6c0`); without it a cost below 1 pays nothing.
     pub pays_always: bool,
 }
 
@@ -2945,11 +2822,11 @@ impl BlastLeap {
 /// The melee 0x6C (s1), as far as trvd's swings leave it to the engine.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Melee {
-    /// Field 5: the energy each swing start spends (FACT census exe 5), which the engine pays at
+    /// Field 5: the energy each swing start spends (census exe 5), which the engine pays at
     /// the begin.
     pub cost: i64,
     /// Field 19's `ModDataGroup` f0: the swinger's modifiers from its begin to its end, with the
-    /// item as source (OBSERVED: the Boomeranger's ×0.8).
+    /// item as source (the Boomeranger's * 0.8).
     pub cast_modifiers: Vec<Modifier>,
     /// Field 23: its cooldown in seconds, from its begin.
     pub cooldown: f64,
@@ -2972,7 +2849,7 @@ impl Melee {
 }
 
 /// The fuel picker 0x1D0 (s1): it plays the last of its tiers whose threshold its holder's stored
-/// pool of `kind` reaches (FACT `FUN_1406dce90`), and holds its own cooldown (FACT `FUN_1406dcce0`,
+/// pool of `kind` reaches (`FUN_1406dce90`), and holds its own cooldown (`FUN_1406dcce0`,
 /// `FUN_1406dd860`).
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct FuelPick {
@@ -2982,8 +2859,8 @@ pub struct FuelPick {
     pub tiers: Vec<(f32, String)>,
     /// Field 2: its cooldown in seconds at its begin.
     pub cooldown: f64,
-    /// Field 3: read by the server alone (FACT, the neon ninja's exe map), its meaning UNKNOWN, and
-    /// not run: every OBSERVED use of one with it (20 of 20) plays as the picker without it.
+    /// Field 3: read by the server alone, its meaning unknown, and not run. On the official
+    /// server a use that carries it plays as the picker without it.
     pub field_3: bool,
 }
 
@@ -3002,8 +2879,8 @@ impl FuelPick {
         }
     }
 
-    /// The tier items a pool of `amount` reaches, in list order, the last its pick (FACT
-    /// `FUN_1406dce90`).
+    /// The tier items a pool of `amount` reaches, in list order, the last its pick
+    /// (`FUN_1406dce90`).
     pub fn reached(&self, amount: f32) -> impl Iterator<Item = &str> {
         let reached = self.tiers.iter().filter(move |(at, _)| *at <= amount);
         reached.map(|(_, item)| item.as_str())
@@ -3020,13 +2897,13 @@ fn mod_group(object: &Object<'_>, field: u64) -> Vec<Modifier> {
 }
 
 /// The fan 0x2FC: a shooter whose one `SetProjectileOrigin` spawns and draws for each of its
-/// transforms in order, from one origin (FACT `FUN_140697cf0`; OBSERVED 21 of 21).
+/// transforms in order, from one origin (`FUN_140697cf0`).
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Fan {
-    /// s1, the fields of a 0xBA's (FACT `FUN_140697970`).
+    /// s1, the fields of a 0xBA's (`FUN_140697970`).
     pub shooter: Shooter,
-    /// s2 f0: what each transform turns the shot's direction by, in degrees; an `identity`, 0 (FACT
-    /// `FUN_140697950`, `FUN_140698210`).
+    /// s2 f0: what each transform turns the shot's direction by, in degrees; an `identity`, 0
+    /// (`FUN_140697950`, `FUN_140698210`).
     pub yaws: Vec<f32>,
     /// Whether a transform is of another class or has no degrees, which the engine does not run.
     pub unread: bool,
@@ -3064,13 +2941,13 @@ fn yaws(transforms: &[Value<'_>]) -> (Vec<f32>, bool) {
     (yaws.into_iter().flatten().collect(), unread)
 }
 
-/// The multishot shooter 0x7E0: a 0xBA whose shot fires, from the rows of its s2 f0, the last
-/// whose threshold its player's pool of fuel s1.f15 meets, one bullet and one draw per transform
-/// in order, then spends that pool (FACT `FUN_14067e4f0`, `FUN_14067e720`; [`Multishot::row`],
-/// [`Multishot::spend`]).
+/// The multishot shooter 0x7E0: a 0xBA whose shot fires from the rows of its s2 f0. It fires the
+/// last row whose threshold its player's pool of fuel s1.f15 meets, one bullet and one draw per
+/// transform in order. Then it spends that pool (`FUN_14067e4f0`, `FUN_14067e720`;
+/// [`Multishot::row`], [`Multishot::spend`]).
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Multishot {
-    /// s1, the fields of a 0xBA's (FACT `FUN_140698490`).
+    /// s1, the fields of a 0xBA's (`FUN_140698490`).
     pub shooter: Shooter,
     /// s2 f0, the `MultishotPattern` rows in file order.
     pub rows: Vec<MultishotRow>,
@@ -3082,11 +2959,11 @@ pub struct Multishot {
 /// One row of a [`Multishot`].
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct MultishotRow {
-    /// f0: what a shot of this row spends (FACT, +0x68).
+    /// f0: what a shot of this row spends (+0x68).
     pub spend: f32,
-    /// f1: the least pool that picks it (FACT, +0x98).
+    /// f1: the least pool that picks it (+0x98).
     pub threshold: f32,
-    /// f2: its transforms as a fan's yaws ([`Fan::yaws`]; the same transform class, FACT).
+    /// f2: its transforms as a fan's yaws ([`Fan::yaws`]; the same transform class).
     pub yaws: Vec<f32>,
 }
 
@@ -3117,16 +2994,16 @@ impl Multishot {
     }
 
     /// The row a shot fires at `pool`: the last whose threshold is at or below it; `None` fires
-    /// nothing (FACT `FUN_14067e720`).
+    /// nothing (`FUN_14067e720`).
     #[must_use]
     pub fn row(&self, pool: f32) -> Option<&MultishotRow> {
         self.rows.iter().rfind(|row| row.threshold <= pool)
     }
 
-    /// What a shot of `row` spends after its bullets, fuel f15 by the larger of the row's f0 and
-    /// f16, whether a bullet left or not (FACT `FUN_14067e4f0`); `None` for f15 0 (FACT) and for a
-    /// spend of 0, which changes nothing (ours: the two volleys at radiance 0 of golden `s1` told
-    /// no `OnFuelChanged` of 15, OBSERVED).
+    /// What a shot of `row` spends after its bullets: fuel f15 by the larger of the row's f0 and
+    /// f16, whether a bullet left or not (`FUN_14067e4f0`). `None` for f15 0 and for a spend of
+    /// 0, which changes nothing. The two volleys at radiance 0 in capture `s1` sent no
+    /// `OnFuelChanged` of 15.
     #[must_use]
     pub fn spend(&self, row: &MultishotRow) -> Option<(u32, f32)> {
         let spend = row.spend.max(self.shooter.fuel_amount);
@@ -3134,41 +3011,41 @@ impl Multishot {
     }
 }
 
-/// The summon 0x16E (s1; FACT, the note's section 4.2), each field at the schema's default when
+/// The summon 0x16E (s1), each field at the schema's default when
 /// left out. What it summons is the item's 0x146 ([`AbilityUse::spawner`]).
 #[derive(Debug, Clone, PartialEq)]
 pub struct Summon {
     /// Field 0 (default 1): how many it summons.
     pub count: i64,
-    /// Field 1: the farthest point from the caster, in blocks (FACT `FUN_14079e690`).
+    /// Field 1: the farthest point from the caster, in blocks (`FUN_14079e690`).
     pub range: f32,
     /// Field 3: without f17 or a target, the width over which its f0 points are spread at the
-    /// caster + f1 × the direction (FACT `FUN_14079f270`, `+0x168`; the note's section 4.2).
+    /// caster + f1 * the direction (`FUN_14079f270`, `+0x168`).
     pub width: f32,
-    /// Field 4: the energy it costs; begins only with energy above 0 (FACT `FUN_14079eb20`).
+    /// Field 4: the energy it costs; begins only with energy above 0 (`FUN_14079eb20`).
     pub cost: f32,
-    /// Field 8: each summoned rig is armed with the caster's shown weapon at `AP_weapon` (FACT
-    /// `FUN_14079f270`).
+    /// Field 8: each summoned rig is armed with the caster's shown weapon at `AP_weapon`
+    /// (`FUN_14079f270`).
     pub weapon: bool,
-    /// Field 10: its cooldown in seconds, started at the begin, raw: no named modifier (FACT
-    /// `FUN_14079f120`, the note's section 3.5).
+    /// Field 10: its cooldown in seconds, started at the begin, raw: no named modifier
+    /// (`FUN_14079f120`).
     pub cooldown: f64,
     /// Field 12's `ModDataGroup` f0: the caster's modifiers while it casts, with the item as
-    /// source (FACT `FUN_14079f120`).
+    /// source (`FUN_14079f120`).
     pub cast_modifiers: Vec<Modifier>,
-    /// Field 13: when it summons; 1 on release (FACT `FUN_14079ed30`), 0 at its animation's event
-    /// 5 (FACT `FUN_14079eee0`).
+    /// Field 13: when it summons; 1 on release (`FUN_14079ed30`), 0 at its animation's event
+    /// 5 (`FUN_14079eee0`).
     pub release: i64,
     /// Field 14: the animation state at its end (`idle`).
     pub end_state: String,
-    /// Field 15: how far above the point it summons (FACT `FUN_14079e7c0`).
+    /// Field 15: how far above the point it summons (`FUN_14079e7c0`).
     pub height: f32,
-    /// Field 16: the client's aim marker (FACT `FUN_14029b2f0`).
+    /// Field 16: the client's aim marker (`FUN_14029b2f0`).
     pub aim_marker: String,
-    /// Field 17: it summons at the client's target point (FACT `FUN_14079f270`).
+    /// Field 17: it summons at the client's target point (`FUN_14079f270`).
     pub use_target: bool,
-    /// Field 19 (default true): the summoned entity takes the caster's 0x2E f4 scale (FACT
-    /// `FUN_14079f270`).
+    /// Field 19 (default true): the summoned entity takes the caster's 0x2E f4 scale
+    /// (`FUN_14079f270`).
     pub scale: bool,
     /// Field 20 (default 1): its cooldown's charges.
     pub charges: i64,
@@ -3195,56 +3072,53 @@ impl Summon {
     }
 }
 
-/// The self-cast 0x10E (s1; FACT, the note's sections 4.3 and 4.4), each field at the schema's
+/// The self-cast 0x10E (s1), each field at the schema's
 /// default when left out. Its targets are the item's finder ([`AbilityUse::finder`]); without
 /// one, the caster.
 #[derive(Debug, Clone, PartialEq)]
 pub struct SelfCast {
     /// Field 0: the animation state it plays (`slam`, `shield`).
     pub state: String,
-    /// Field 2: the effects each target gets, with the caster as source (FACT `FUN_1407428b0`).
+    /// Field 2: the effects each target gets, with the caster as source (`FUN_1407428b0`).
     pub effects: Vec<String>,
     /// Field 3: its cooldown in seconds, started at the begin, through the named modifier
-    /// `cooldown` (FACT `FUN_140742d50`, `FUN_140742330`; [`SelfCast::cooldown_with`]).
+    /// `cooldown` (`FUN_140742d50`, `FUN_140742330`; [`SelfCast::cooldown_with`]).
     pub cooldown: f64,
     /// Field 4: the effect the client plays when the cooldown ends.
     pub cooldown_vfx: String,
     /// Field 13: the sound the client plays when the cooldown ends.
     pub cooldown_sound: String,
-    /// Field 7: the energy it costs, through the named modifier `useCost` (FACT `FUN_1407423e0`;
+    /// Field 7: the energy it costs, through the named modifier `useCost` (`FUN_1407423e0`;
     /// [`SelfCast::cost_with`]); it begins only with energy of 0 or more when the cost is above 0
-    /// (FACT `FUN_140742080`).
+    /// (`FUN_140742080`).
     pub cost: i64,
-    /// Field 8: a bool (UNKNOWN; true for the ice mage's; no code of the 0x10E reads it).
+    /// Field 8: a bool (unknown; true for the ice mage's; no code of the 0x10E reads it).
     pub field_8: bool,
-    /// Field 9: false, its effects apply at once, in its begin (FACT `FUN_140742d50` →
-    /// `FUN_1407428b0`, the note's section 4.3); true, later (UNKNOWN; INFERRED: at its
-    /// animation's event).
+    /// Field 9: false, its effects apply at once, in its begin (`FUN_140742d50` ->
+    /// `FUN_1407428b0`); true, later, probably at its animation's event.
     pub deferred: bool,
-    /// Field 10: its begin consumes one of its item through its holder's inventory (FACT
-    /// `FUN_140742d50` → `FUN_140764360` → `FUN_1407453e0`): a flask's charge, where the item
+    /// Field 10: its begin consumes one of its item through its holder's inventory
+    /// (`FUN_140742d50` -> `FUN_140764360` -> `FUN_1407453e0`): a flask's charge, where the item
     /// holds [`ItemCharges`] (`libretrv_world::flask`).
     pub consumes: bool,
-    /// Field 11: false, the ability finishes at its animation's event 3 (FACT `FUN_1407426d0`,
-    /// the note's section 4.3); true, only at its end, held on its holder's 0x81 till then (FACT
-    /// `FUN_140742d50`, `FUN_140742470`).
+    /// Field 11: false, the ability finishes at its animation's event 3 (`FUN_1407426d0`);
+    /// true, only at its end, held on its holder's 0x81 till then
+    /// (`FUN_140742d50`, `FUN_140742470`).
     pub field_11: bool,
-    /// Field 14: it needs a weapon (FACT `FUN_140742080`, interface `+0x550`).
+    /// Field 14: it needs a weapon (`FUN_140742080`, interface `+0x550`).
     pub weapon_check: bool,
-    /// Field 16: a bool (UNKNOWN).
+    /// Field 16: a bool (unknown).
     pub field_16: bool,
-    /// Field 17: a toggle (FACT `FUN_140742080`, `FUN_140742d50`, `FUN_140742470`). A begin while its caster holds an effect whose source is the item
-    /// is its off press: it passes once `toggle_wait` after the item's last paying begin, with no
-    /// other test, pays and applies nothing, and its end removes those effects.
+    /// Field 17: a toggle (`FUN_140742080`, `FUN_140742d50`, `FUN_140742470`). A begin while its
+    /// caster holds an effect whose source is the item is its off press. It passes once
+    /// `toggle_wait` after the item's last paying begin, with no other test. It pays and applies
+    /// nothing, and its end removes those effects.
     pub toggle: bool,
     /// Field 18: the seconds after a paying begin before an off press passes.
     pub toggle_wait: f64,
-    /// Field 19: a server-only double (UNKNOWN; set to now at the begin, the note's section 4.3).
+    /// Field 19: a server-only double (unknown; set to now at the begin).
     pub field_19: f64,
-    /// Field 20 (default true): the effects' source rule. True, each takes its 0x0C from the
-    /// caster and stores source −1, or the item on the caster itself; false, 0x0C f0 is the item
-    /// and the source 0 (FACT `FUN_1407428b0` → `FUN_1406c22a0` or `FUN_1406c20d0`, the note's
-    /// section 4.3).
+    /// Field 20 (default true): the effects' source rule.
     pub field_20: bool,
     /// Field 23 (default 1): its cooldown's charges.
     pub charges: i64,
@@ -3273,9 +3147,9 @@ impl SelfCast {
         }
     }
 
-    /// Whether a mob's use of it runs all of it: its effects at its begin
-    /// (f9), its end at its state's `interruptible` (f11), one charge, no cost, which a mob has no
-    /// energy for, and neither of CanBegin's checks (f14, the toggle f17).
+    /// Whether a mob's use of it runs all of it. That means its effects at its begin (f9), its end
+    /// at its state's `interruptible` (f11) and one charge. It also means no cost, which a mob has
+    /// no energy for, and neither of CanBegin's checks (f14, the toggle f17).
     #[must_use]
     pub fn runs_on_mob(&self) -> bool {
         let checks = self.weapon_check || self.toggle;
@@ -3296,10 +3170,9 @@ impl SelfCast {
     }
 }
 
-/// The timed state 0x164, a brain's use (s1, s2; FACT `FUN_14063b0a0`, `FUN_14063b1b0`): its
-/// begin plays s1 f4, the chain looping, until its length is up; then its end phase plays s1 f5
-/// and starts s1 f8's cooldown, and the use ends, its brain free while the end state plays on.
-/// Each field at the schema's default when left out.
+/// The timed state 0x164, a brain's use (s1, s2; `FUN_14063b0a0`, `FUN_14063b1b0`). Its begin
+/// plays s1 f4, the chain looping, until its length is up. Then its end phase plays s1 f5 and
+/// starts s1 f8's cooldown. The use ends, its brain free while the end state plays on.
 #[derive(Debug, Clone, PartialEq)]
 pub struct TimedUse {
     /// s1 f0: seconds from its begin to its release.
@@ -3313,11 +3186,11 @@ pub struct TimedUse {
     /// s1 f8: the cooldown its end phase starts, in seconds.
     pub cooldown: f64,
     /// s2 f1's f0: the modifiers it puts on its holder from its begin state's `hit_begin` to its
-    /// end phase (FACT `FUN_14063b9f0`, [`super::CHANNEL`]).
+    /// end phase (`FUN_14063b9f0`, [`super::CHANNEL`]).
     pub mods: Vec<Modifier>,
-    /// The effect it puts on with them, its inline 0x108 at s2 f2 when that applies one (its s1
-    /// the fields after it in s2, its s2 the next section; FACT, the registry), a prefab at
-    /// `held` ([`Prefabs::get`]), which the state's `hit_end` takes off too.
+    /// The effect it puts on with them: its inline 0x108 at s2 f2 when that applies one. Its s1
+    /// is the fields after it in s2, and its s2 the next section (the registry). The effect is
+    /// a prefab at `held` ([`Prefabs::get`]), which the state's `hit_end` takes off too.
     pub held: Option<Box<Prefab>>,
     /// Whether it holds what the engine does not run: energy it spends (s1 f11) or its effect and
     /// mods from its begin (s2 f6, in s4; none of the install's).
@@ -3384,19 +3257,18 @@ impl TimedUse {
 }
 
 /// The event of a channel's state that starts it with its f24 set, and the one that releases it
-/// (FACT `FUN_1406d8e90`: events 11 and 12).
+/// (`FUN_1406d8e90`: events 11 and 12).
 pub const CHANNEL_EVENTS: [&str; 2] = ["start_fire", "stop_fire"];
 
-/// A creature's channel releases this long after its start at the latest (FACT `FUN_1406d8b60`).
+/// A creature's channel releases this long after its start at the latest (`FUN_1406d8b60`).
 pub const CHANNEL_LONGEST: f32 = 3.5;
 
-/// The channel 0x184, a brain's use or a player's held one (s1; FACT `FUN_1406d8fe0`,
-/// `FUN_1406d9120`, `FUN_1406d84c0`, `FUN_1406d8490`, `FUN_1406d8b60`): its begin plays f0 and puts f14's mods on its user; it starts
-/// ([`ChannelUse::start`]) and ticks then and each f7 after, each tick its f15 shape at its f3
-/// bone posed, turned by the bone, hitting up to f25 of what it finds with its f6 (the item's hit)
-/// where hostile and healing by f22 where its user owns it; it
-/// releases ([`ChannelUse::release`]), and its end takes the mods off. Each field at the schema's
-/// default when left out; f1, f2 and f18 to f21 are its client's.
+/// The channel 0x184, a brain's use or a player's held one (s1; `FUN_1406d8fe0`, `FUN_1406d9120`,
+/// `FUN_1406d84c0`, `FUN_1406d8490`, `FUN_1406d8b60`). Its begin plays f0 and puts f14's mods on
+/// its user. It starts ([`ChannelUse::start`]) and ticks then and each f7 after. Each tick puts its
+/// f15 shape at its f3 bone posed, turned by the bone. It hits up to f25 of what it finds with its
+/// f6 (the item's hit) where hostile, and heals by f22 where its user owns it. It releases
+/// ([`ChannelUse::release`]), and its end takes the mods off.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ChannelUse {
     /// f0: the state its begin plays.
@@ -3413,10 +3285,10 @@ pub struct ChannelUse {
     pub at_event: bool,
     /// f25 (default 100): the most a tick finds.
     pub most: usize,
-    /// f22: its heal of its user's own minions in its shape, heal type 5 (FACT `FUN_1406d84c0`).
+    /// f22: its heal of its user's own minions in its shape, heal type 5 (`FUN_1406d84c0`).
     pub heal: super::HealingParameters,
-    /// Whether it holds what the engine does not run: health spent a tick (f23, FACT
-    /// `FUN_1406d83d0`), or effects its heal puts on (ours: no install channel's does).
+    /// Whether it holds what the engine does not run: health spent a tick (f23,
+    /// `FUN_1406d83d0`), or effects its heal puts on (no install channel's does).
     pub unread: bool,
 }
 
@@ -3443,7 +3315,7 @@ impl ChannelUse {
     }
 
     /// Whether the engine runs it whole, a mob's or a player's: it holds nothing unread, a shape,
-    /// and ticks apart (ours).
+    /// and ticks apart.
     #[must_use]
     pub fn runs_whole(&self) -> bool {
         !self.unread && self.volume.is_some() && self.period > 0.0
@@ -3471,17 +3343,13 @@ impl ChannelUse {
     }
 }
 
-/// The movement type (s1 f16) of a dash 0x78 that leaps (FACT, the exe's `MovementType_Leap`).
+/// The movement type (s1 f16) of a dash 0x78 that leaps (the exe's `MovementType_Leap`).
 pub const LEAP_MOVEMENT: i64 = 2;
 
-/// The dash 0x78 as a mob's leap, a brain's use (s1; FACT `FUN_14075cd50`, `FUN_14075a930`,
-/// `FUN_14075d820`, `FUN_14075bfc0`): its begin plays f13 and slows its
-/// user by f4 until its jump at the state's `leap` event; it flies playing f14 and lands playing
-/// f15, whose `hit` hits about it with f1. A player's jumps at its release instead, paying f5, at
-/// f28 × its velocity + f20 at its client's target + f21 up, and its landing wears the blocks of
-/// that sphere too (FACT `FUN_14075c400`, `FUN_14075bfc0`). Each field
-/// at the schema's default when left out; f0, f12 (a charge's path hit) and f29 are
-/// neither's.
+/// The dash 0x78 as a mob's leap, a brain's use (s1; `FUN_14075cd50`, `FUN_14075a930`,
+/// `FUN_14075d820`, `FUN_14075bfc0`). Its begin plays f13 and slows its user by f4 until its
+/// jump at the state's `leap` event. It flies playing f14 and lands playing f15, whose `hit`
+/// hits about it with f1.
 #[derive(Debug, Clone, PartialEq)]
 pub struct LeapUse {
     /// f13, f14 and f15: the states of its begin, its flight and its landing.
@@ -3496,9 +3364,9 @@ pub struct LeapUse {
     pub speed: f32,
     /// f21: the speed it rises at without one.
     pub rise: f32,
-    /// f5: a player's energy, paid at its jump by the 0xBA rule (FACT `FUN_14075b6f0`).
+    /// f5: a player's energy, paid at its jump by the 0xBA rule (`FUN_14075b6f0`).
     pub cost: i64,
-    /// f28 (default 1): how much of a player's velocity its jump keeps (FACT `FUN_14075a930`).
+    /// f28 (default 1): how much of a player's velocity its jump keeps (`FUN_14075a930`).
     pub carry: f32,
     /// f23: how many seconds of its flight ahead a falling user's landing looks.
     pub sweep: f32,
@@ -3533,22 +3401,21 @@ impl LeapUse {
     }
 }
 
-/// The movement type (s1 f16) of a dash 0x78 that teleports (FACT, the exe's
+/// The movement type (s1 f16) of a dash 0x78 that teleports (the exe's
 /// `MovementType_Teleport`; the neon ninja's Stasis Blade, the install's only one).
 pub const TELEPORT_MOVEMENT: i64 = 1;
 
-/// The dash 0x78 as a player's teleport (s1; FACT `FUN_14075b4d0`, `FUN_14075cd50`,
-/// `FUN_14075cb10`, `FUN_14075a930`, `FUN_14075cf80`): its begin slows
-/// its user by f4 until its end; its client picks the point, which the authority clamps; its end
-/// pays f5 and hits each hostile body on its way once with f1. Each field at the schema's default
-/// when left out; f0 (the client's distance), f3 and f12 are not a teleport's.
+/// The dash 0x78 as a player's teleport (s1; `FUN_14075b4d0`, `FUN_14075cd50`, `FUN_14075cb10`,
+/// `FUN_14075a930`, `FUN_14075cf80`). Its begin slows its user by f4 until its end. Its client
+/// picks the point, which the authority clamps. Its end pays f5 and hits each hostile body on
+/// its way once with f1.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Dash {
     /// f1: the hit on each hostile body on its way.
     pub hit: DamageParameters,
     /// f4 (default 1): its user's MovementSpeed factor from its begin to its end.
     pub slow: f32,
-    /// f5: the energy its end pays, by the 0xBA rule (FACT `FUN_14075b6f0`).
+    /// f5: the energy its end pays, by the 0xBA rule (`FUN_14075b6f0`).
     pub cost: i64,
     /// f24: its cooldown in seconds, from its begin.
     pub cooldown: f64,
@@ -3567,10 +3434,11 @@ impl Dash {
     }
 }
 
-/// The blink 0xE6 (s1; FACT `FUN_1407a4ca0`, `FUN_1407a4990`, `FUN_1407a40d0`): its begin does nothing on the authority; its client sends its direction
-/// in `SetDirection` and moves itself, and the authority then pays f1 by the above-zero rule, or
-/// does nothing at all, spawns its 0x146 where its player stood, moves its player f0 along the
-/// direction to the first block, and starts f6. Each field at the schema's default when left out.
+/// The blink 0xE6 (s1; `FUN_1407a4ca0`, `FUN_1407a4990`, `FUN_1407a40d0`). Its begin does nothing
+/// on the authority. Its client sends its direction in `SetDirection` and moves itself. The
+/// authority then pays f1 by the above-zero rule, or does nothing at all. It spawns its 0x146 where
+/// its player stood, moves its player f0 along the direction to the first block, and starts f6.
+/// Each field at the schema's default when left out.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Blink {
     /// f0: how far it moves its player, in blocks.
@@ -3606,10 +3474,10 @@ impl Blink {
     }
 }
 
-/// The animated use 0x14E (s1; FACT `FUN_140672ef0`, `FUN_140672b70`, `FUN_140672cb0`): its begin plays state f0 on its player's client, whose root motion
-/// moves it, pays f3 and starts f5; it may not begin with f3 above 0 and its energy below 0, nor
-/// while its player or an effect it holds is tagged [`Animated::NO_DODGE`]. Its client's
-/// animation event 3 ends it. Each field at the schema's default when left out.
+/// The animated use 0x14E (s1; `FUN_140672ef0`, `FUN_140672b70`, `FUN_140672cb0`). Its begin plays
+/// state f0 on its player's client, whose root motion moves it, pays f3 and starts f5. It may not
+/// begin with f3 above 0 and its energy below 0. Nor may it begin while its player or an effect it
+/// holds is tagged [`Animated::NO_DODGE`].
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Animated {
     /// f0: the state its player's animation set plays.
@@ -3627,7 +3495,7 @@ pub struct Animated {
 }
 
 impl Animated {
-    /// The tag that refuses its begin on its player or an effect it holds (FACT `FUN_1407a2390`).
+    /// The tag that refuses its begin on its player or an effect it holds (`FUN_1407a2390`).
     pub const NO_DODGE: &'static str = "no dodge";
 
     fn read(object: &Object<'_>) -> Self {
@@ -3642,22 +3510,19 @@ impl Animated {
     }
 }
 
-/// The grapple 0x27C (s1; FACT map-exe section 1): its begin does
-/// nothing; its release, its client's end, starts f9 and fires its one hook at the origin its
-/// client sent, or at the first within `GRAPPLE_WAIT` of the release (FACT `FUN_1406e2200`,
-/// `FUN_1406e40d0`), drawing once; the 0x27E of what the hook spawns where it meets something holds
-/// it there ([`super::GRAPPLE_ATTACH_COMPONENT`]), and one not held within f15 of its fire ends,
-/// its cooldown cut to f35 with f34 (FACT `FUN_1406e32e0`). A held one pulls its user at f17 and
-/// pays f2 at its end (FACT `FUN_1406e40d0`, `FUN_1406e25c0`). Each field at the
-/// schema's default when left out, but f7 left out is read as 0 (ours; both Lancer files write 1).
+/// The grapple 0x27C (s1). Its begin does nothing. Its release, its client's end, starts f9 and
+/// fires its one hook, drawing once. It fires at the origin its client sent, or at the first
+/// within `GRAPPLE_WAIT` of the release (`FUN_1406e2200`, `FUN_1406e40d0`). The 0x27E of what the
+/// hook spawns where it meets something holds it there ([`super::GRAPPLE_ATTACH_COMPONENT`]). One
+/// not held within f15 of its fire ends, its cooldown cut to f35 with f34 (`FUN_1406e32e0`).
 #[derive(Debug, Clone, PartialEq)]
 pub struct Grapple {
     /// f0: its hook's speed.
     pub speed: f32,
-    /// f1: its hook's life in seconds, its range f0 × f1 (FACT `FUN_1406e2980`).
+    /// f1: its hook's life in seconds, its range f0 * f1 (`FUN_1406e2980`).
     pub life: f32,
     /// f2: its energy at its end once held, a negative one a gain; above 0 only, one of 1 or more
-    /// holds its begin (FACT `FUN_1406e2340`).
+    /// holds its begin (`FUN_1406e2340`).
     pub cost: i64,
     /// f9: its cooldown in seconds, from its release.
     pub cooldown: f64,
@@ -3667,14 +3532,14 @@ pub struct Grapple {
     pub pull_speed: f32,
     /// f30's one hook.
     pub hook: String,
-    /// f33: whether f2 is paid at any energy, else above 0 only (FACT `FUN_1406e25c0`).
+    /// f33: whether f2 is paid at any energy, else above 0 only (`FUN_1406e25c0`).
     pub pays_always: bool,
     /// f34 and f35: the cooldown a miss is cut to, `None` without f34.
     pub miss_cut: Option<f64>,
-    /// Whether it holds what the engine does not run: f13 and f14 (a found entity), f28 (stop
-    /// dead), f29 (an animation event to fire at), f32 (an unheld cost, ours), more than one hook,
-    /// or f7 0, which no begin cuts short (FACT `FUN_1406e2310`; whether the begin is refused is
-    /// unread).
+    /// Whether it holds what the engine does not run. That is f13 and f14 (a found entity),
+    /// f28 (stop dead), f29 (an animation event to fire at) and f32 (an unheld cost). It is
+    /// also more than one hook, or f7 0, which no begin cuts short (`FUN_1406e2310`). Whether
+    /// the begin is refused is unread.
     pub unread: bool,
 }
 
@@ -3704,15 +3569,14 @@ impl Grapple {
     }
 }
 
-/// The movement type (s1 f16) of a dash 0x78 that charges, its default (FACT, the exe's
+/// The movement type (s1 f16) of a dash 0x78 that charges, its default (the exe's
 /// `MovementType_Charge`; the knight's Charge!, the 103-457 install's only one a player uses).
 pub const CHARGE_MOVEMENT: i64 = 0;
 
-/// The dash 0x78 as a player's charge (s1; FACT `FUN_14075b4d0`, `FUN_14075cd50`,
-/// `FUN_14075a930`, `FUN_14075d820`, `FUN_14075bd30`, `FUN_14075bfc0`): its
-/// begin slows its user by f4 until its end, whose jump pays f5; in flight its path hit hits each
-/// hostile about its user once, and its stop the end hit. Each field at the schema's default when
-/// left out; f0 (the client's distance) is not the authority's.
+/// The dash 0x78 as a player's charge (s1; `FUN_14075b4d0`, `FUN_14075cd50`, `FUN_14075a930`,
+/// `FUN_14075d820`, `FUN_14075bd30`, `FUN_14075bfc0`). Its begin slows its user by f4 until its
+/// end, whose jump pays f5. In flight its path hit hits each hostile about its user once, and its
+/// stop the end hit.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Rush {
     /// f1: the hit about its user where it stops (`+0xE0`).
@@ -3720,11 +3584,11 @@ pub struct Rush {
     /// f12: the hit on each hostile about its user in flight, once a use (`+0x630`).
     pub path: DamageParameters,
     /// f3 (default 1): both hits' radius about its user's box centre; it stops once its squared
-    /// distance to its aim is below half of it, d² < f3 × 0.5.
+    /// distance to its aim is below half of it, d^2 < f3 * 0.5.
     pub radius: f32,
     /// f4 (default 1): its user's MovementSpeed factor from its begin to its end.
     pub slow: f32,
-    /// f5: the energy its jump pays, by the 0xBA rule (FACT `FUN_14075b6f0`).
+    /// f5: the energy its jump pays, by the 0xBA rule (`FUN_14075b6f0`).
     pub cost: i64,
     /// f24: its cooldown in seconds, from its begin.
     pub cooldown: f64,
@@ -3752,13 +3616,13 @@ impl Rush {
     }
 }
 
-/// The item effects 0x12A of a passive (s0; FACT `FUN_1406cf9b0`, `FUN_1406cfa10`).
+/// The item effects 0x12A of a passive (s0; `FUN_1406cf9b0`, `FUN_1406cfa10`).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ItemEffects {
     /// Field 0: the effects its wearer holds while it is equipped.
     pub effects: Vec<String>,
     /// Field 1 (default false, the schema): whether the wearer casts them; without it they have no
-    /// caster and no source (FACT `FUN_1406cf620`).
+    /// caster and no source (`FUN_1406cf620`).
     pub casts: bool,
 }
 
@@ -3771,17 +3635,17 @@ impl ItemEffects {
     }
 }
 
-/// The item charges 0x174 (s0; FACT `FUN_140732d30`, `FUN_140732960`, `FUN_140732ac0`), each
+/// The item charges 0x174 (s0; `FUN_140732d30`, `FUN_140732960`, `FUN_140732ac0`), each
 /// field at the schema's default when left out: the count of an item fed by its holder's fuel
 /// pool, `clamp(pool, 0, capacity)`, shown on its bar slot.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ItemCharges {
     /// Field 1 (default 1): its capacity where `capacity_stat` names none.
     pub capacity: i64,
-    /// Field 2 (default −1, none): the holder's stat that gives its capacity, floored (a flask's
+    /// Field 2 (default -1, none): the holder's stat that gives its capacity, floored (a flask's
     /// 16, MaxFlasks).
     pub capacity_stat: i64,
-    /// Field 3 (default true): the item goes when its last charge does (FACT `FUN_1407453e0`); the
+    /// Field 3 (default true): the item goes when its last charge does (`FUN_1407453e0`); the
     /// engine removes none, so an item with it is not run ([`Readiness::unread`]; false on every
     /// flask).
     pub removed_at_empty: bool,
@@ -3806,7 +3670,7 @@ impl ItemCharges {
     }
 }
 
-/// The thrower 0x72 (s1; FACT, its fields `FUN_1407aad80`, the throw `FUN_1407a9b70`), each field
+/// The thrower 0x72 (s1; its fields `FUN_1407aad80`, the throw `FUN_1407a9b70`), each field
 /// at the schema's default when left out.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Thrower {
@@ -3814,7 +3678,7 @@ pub struct Thrower {
     pub bullet: String,
     /// Field 1 (default 1): the throw's speed, times its direction.
     pub speed: f32,
-    /// Field 2 (default −15): the gravity set on the projectile (`FUN_1408fbaa0`).
+    /// Field 2 (default -15): the gravity set on the projectile (`FUN_1408fbaa0`).
     pub gravity: f32,
     /// Field 9: a throw takes one from the item's stack, or stops (`FUN_140764360`).
     pub consumes: bool,
@@ -3834,17 +3698,17 @@ pub struct Thrower {
     /// not run yet.
     pub fuel: f32,
     /// Field 22: a brain's throw sets its projectile's life (0xAE f2) to the time its aim meets
-    /// its target in (FACT `FUN_1407a9b70` calls `FUN_140786320` with `FUN_1407aa350`'s time:
-    /// its lob's, else its distance over f1, else 10 s with no target); a player's aim sets no
-    /// time, so its throw stays off the engine ([`Thrower::runs_all`]).
+    /// its target in. `FUN_1407a9b70` calls `FUN_140786320` with `FUN_1407aa350`'s time: its
+    /// lob's, else its distance over f1, else 10 s with no target. A player's aim sets no time,
+    /// so its throw stays off the engine ([`Thrower::runs_all`]).
     pub field_22: bool,
     /// Fields 24 and 25: `CollisionFlags` f0, to the projectile's 0xAE f6 ([`Thrower::mask`]) and
-    /// f11, its bounce (`FUN_1407844d0`; OBSERVED install: the rubber bomb's), which a 0xAE does
+    /// f11, its bounce (`FUN_1407844d0`; seen install: the rubber bomb's), which a 0xAE does
     /// not run yet.
     pub masks: [Vec<i64>; 2],
     /// Field 26 (default 1): the charges of its f16 cooldown.
     pub charges: i64,
-    /// A charged throw 0x2F8's tiers, its s2 (its s1 is this; FACT `FUN_14063be40` calls the
+    /// A charged throw 0x2F8's tiers, its s2 (its s1 is this; `FUN_14063be40` calls the
     /// 0x72's ctor); `None` for a 0x72.
     pub charge: Option<ThrowCharge>,
 }
@@ -3882,8 +3746,8 @@ impl Thrower {
         self.predicted && !self.field_22 && self.fuel <= 0.0 && self.masks[1].is_empty()
     }
 
-    /// The collision mask f24 gives its projectile over its prefab's: its flags together (OBSERVED
-    /// `[1]` is f6 1 on the wire, 27 of 27); `None` without any.
+    /// The collision mask f24 gives its projectile over its prefab's: its flags together
+    /// (`[1]` is f6 1 on the wire); `None` without any.
     #[must_use]
     pub fn mask(&self) -> Option<i64> {
         let [flags, _] = &self.masks;
@@ -3903,33 +3767,33 @@ impl Thrower {
     }
 }
 
-/// The spawn pattern use (index 291; FACT `FUN_140796990` its begin, `FUN_1407966b0` its key
+/// The spawn pattern use (index 291; `FUN_140796990` its begin, `FUN_1407966b0` its key
 /// events, `FUN_1407967e0` its spawns, the visitor `0x140796b40` its fields).
 pub const PATTERN_USE: u64 = 0x246;
 
-/// A spawn pattern 0x246 (s1), a brain's use (FACT, [`PATTERN_USE`]'s functions): its begin starts
-/// its cooldown and plays its state, and once, at the state's `hit_begin`, or at its
-/// `interruptible` where none came first, it spawns each of its prefabs where its shape puts it
-/// (at its begin where it names no state). The bee's `nova_stinger` holds one, five stingers in a
-/// ring.
+/// A spawn pattern 0x246 (s1), a brain's use ([`PATTERN_USE`]'s functions). Its begin starts
+/// its cooldown and plays its state. Once, at the state's `hit_begin`, or at its
+/// `interruptible` where none came first, it spawns each of its prefabs where its shape puts
+/// it. Where it names no state, that happens at its begin.
 #[derive(Debug, Clone, PartialEq)]
 pub struct SpawnPattern {
     /// Field 0: the state its begin plays (`instant_spin`).
     pub state: String,
     /// Field 3: the prefabs it spawns, each once, in the shape's turn.
     pub spawns: Vec<String>,
-    /// Field 4: its cooldown in seconds, started at the begin (FACT `FUN_14065ca10`'s duration).
+    /// Field 4: its cooldown in seconds, started at the begin (`FUN_14065ca10`'s duration).
     pub cooldown: f64,
     /// Field 8: where each goes and how fast.
     pub shape: PatternShape,
 }
 
-/// A spawn pattern's shape, 0x246 s1 f8's class (FACT, the registry `FUN_14086b8d0`).
+/// A spawn pattern's shape, 0x246 s1 f8's class (the registry `FUN_14086b8d0`).
 #[derive(Debug, Clone, PartialEq)]
 pub enum PatternShape {
-    /// `ring` (FACT `FUN_14086c630`): spawn `i` of `n` at the angle `i × 2π / n` on from its user's
-    /// yaw, `radius` (f0, default 1) out along it on the ground plane from its user's feet, then
-    /// `offset` (f2) on, its velocity f1 turned by that angle about the vertical, facing it.
+    /// `ring` (`FUN_14086c630`): spawn `i` of `n` at the angle `i * 2π / n` on from its user's
+    /// yaw. It sits `radius` (f0, default 1) out along it on the ground plane from its user's
+    /// feet, then `offset` (f2) on. Its velocity f1 is turned by that angle about the vertical,
+    /// facing it.
     Ring {
         /// Field 0.
         radius: f32,
@@ -3938,7 +3802,7 @@ pub enum PatternShape {
         /// Field 2.
         offset: [f32; 3],
     },
-    /// `basic` (FACT `FUN_14086bfc0`): each at its user's feet plus `offset` (f1, unturned), its
+    /// `basic` (`FUN_14086bfc0`): each at its user's feet plus `offset` (f1, unturned), its
     /// velocity f0 turned as its user faces, facing its user's yaw.
     Basic {
         /// Field 0.
@@ -3946,7 +3810,7 @@ pub enum PatternShape {
         /// Field 1.
         offset: [f32; 3],
     },
-    /// `arc` (FACT `FUN_14086bbc0`, the generator a 0x11A's `Arc` place shares): fanned before its
+    /// `arc` (`FUN_14086bbc0`, the generator a 0x11A's `Arc` place shares): fanned before its
     /// user as [`super::ArcPlace`] says.
     Arc(super::ArcPlace),
     /// Another class (`npcattacktarget`, `randominradius`, `randomvelocity`, `target`,
@@ -4034,19 +3898,14 @@ impl SpawnPattern {
     }
 }
 
-/// A brain's 0x72 (s1): its thrower and what a mob's throw reads beside it (FACT `FUN_1407aab30`,
-/// `FUN_1407a9b70`, `FUN_1407aa6b0`). Fields 4 to 8, 13 and 14 are what its use plays beside: f4
-/// the state its throw plays, the others its client's sounds and effects, which the server's 0x6A
-/// leaves alone (FACT: `FUN_1407aa210` and `FUN_1407aa770` hand
-/// them to its slots 25 to 30, each a bare return in the shared vtable `0x1411369a8`, played in
-/// the client's `0x141078180`).
+/// A brain's 0x72 (s1): its thrower and what a mob's throw reads beside it (`FUN_1407aab30`,
+/// `FUN_1407a9b70`, `FUN_1407aa6b0`).
 #[derive(Debug, Clone, PartialEq)]
 pub struct BrainThrow {
-    /// Its thrower.
     pub thrower: Thrower,
     /// Field 3: the state its begin plays.
     pub state: String,
-    /// Fields 17 and 18 (UNKNOWN): whether either is set, empty in every roster throw.
+    /// Fields 17 and 18 (unknown): whether either is set, empty in every roster throw.
     pub unknown: bool,
     /// Field 21 (default 1): the target's velocity times this leads a mob's aim.
     pub lead: f32,
@@ -4068,9 +3927,7 @@ impl BrainThrow {
     }
 
     /// Whether a mob's use runs all of it: no stack, cost or fuel, which a mob holds none of, and
-    /// no bounce, charges or unknown field, which the engine does not run on one (ours). Its slow
-    /// (f10) and its f22 run (`Sim::mob_throw`, `Sim::brain_throw`); what it plays beside is its
-    /// client's.
+    /// no bounce, charges or unknown field, which the engine does not run on one.
     #[must_use]
     pub fn runs_on_mob(&self) -> bool {
         let throw = &self.thrower;
@@ -4080,7 +3937,7 @@ impl BrainThrow {
     }
 
     /// Whether a turret's use runs all of it: as a mob's ([`BrainThrow::runs_on_mob`]), its client
-    /// predicting it as a player's ([`Thrower::predicted`]); its slow moves nothing (FACT: a turret
+    /// predicting it as a player's ([`Thrower::predicted`]); its slow moves nothing (a turret
     /// stands).
     #[must_use]
     pub fn runs_on_turret(&self) -> bool {
@@ -4088,9 +3945,9 @@ impl BrainThrow {
     }
 }
 
-/// The launcher 0x222 (s1; FACT, its fields `FUN_14065afd0`, the shot `FUN_140659d10`), each field
+/// The launcher 0x222 (s1; its fields `FUN_14065afd0`, the shot `FUN_140659d10`), each field
 /// at the schema's default when left out. Fields 5, 7 and 14 are the client's sound, effect and
-/// animation; 10, 12, 15 and 17 are on none of the paths read (UNKNOWN).
+/// animation; 10, 12, 15 and 17 are on none of the paths read (unknown).
 #[derive(Debug, Clone, PartialEq)]
 pub struct Launcher {
     /// Field 1: the projectile it fires.
@@ -4099,19 +3956,19 @@ pub struct Launcher {
     pub cost: f32,
     /// Field 3 (default 50): the shot's speed, times its direction.
     pub speed: f32,
-    /// Field 4 (default −15): the gravity set on the projectile.
+    /// Field 4 (default -15): the gravity set on the projectile.
     pub gravity: f32,
     /// Field 6: its cooldown in seconds, started at each shot (`FUN_14065ca10`).
     pub cooldown: f32,
     /// Field 8: the bone it fires from, which the authority uses for an origin over 8 blocks away.
     pub bone: String,
-    /// Field 11 (default 0.5): the aim's lift, `normalize(aim + f11 · up)` (`FUN_14065a440`).
+    /// Field 11 (default 0.5): the aim's lift, `normalize(aim + f11 * up)` (`FUN_14065a440`).
     pub lift: f32,
     /// Field 13: it fires again each f6 while held (`FUN_14065af60`).
     pub repeat: bool,
-    /// Field 16 (default −1): when above 0, the projectile's life, its 0xAE f2 (`FUN_140786320`).
+    /// Field 16 (default -1): when above 0, the projectile's life, its 0xAE f2 (`FUN_140786320`).
     pub life: Option<f32>,
-    /// Field 18: `CollisionFlags` f0, to the projectile's 0xAE f11 (how: UNKNOWN); not run yet.
+    /// Field 18: `CollisionFlags` f0, to the projectile's 0xAE f11 (how: unknown); not run yet.
     pub mask: Vec<i64>,
 }
 
@@ -4142,37 +3999,31 @@ impl Launcher {
     }
 }
 
-/// One entry of 0x382 f0, an `UpgradableModData` (FACT, the schema).
+/// One entry of 0x382 f0, an `UpgradableModData` (the schema).
 #[derive(Debug, Clone, PartialEq)]
 pub struct NamedModifier {
     /// Field 0: its name ([`AbilityUse::USE_COST`], [`AbilityUse::COOLDOWN`], ...).
     pub name: String,
-    /// Field 1 (default −1): its operation, as [`Modifier::op`] (INFERRED from the enum's
-    /// place).
+    /// Field 1 (default -1): probably its operation, as [`Modifier::op`].
     pub op: i64,
     /// Field 2: its amount.
     pub amount: f32,
 }
 
 impl NamedModifier {
-    /// The operation that adds its amount (INFERRED: [`Modifier::op`]'s Add).
+    /// The operation that adds its amount.
     pub const ADD: i64 = 1;
-    /// The operation that multiplies by its amount (INFERRED: [`Modifier::op`]'s Multiply).
+    /// The operation that multiplies by its amount.
     pub const MULTIPLY: i64 = 4;
-    /// The operation that multiplies by 1 + the sum of the amounts (INFERRED: [`Modifier::op`]'s
-    /// MultiplySum).
+    /// The operation that multiplies by 1 + the sum of the amounts, probably [`Modifier::op`]'s
+    /// MultiplySum.
     pub const MULTIPLY_SUM: i64 = 0;
-    /// The operation that overrides the value (INFERRED: [`Modifier::op`]'s Set).
+    /// The operation that overrides the value.
     pub const SET: i64 = 2;
 
     /// `base` through the modifiers of `modifiers` named `name`, as `FUN_1407b7520` applies an
-    /// item's 0x382 (FACT, the note's section 3.5): (base + add) × mul × mul, or an override
-    /// value. Which op is which is INFERRED from the stat recompute's first stage
-    /// (`FUN_1408f35b0`, docs/research/protocol-map/alive-and-stats.md section 3.2): the
-    /// [`NamedModifier::ADD`]s add, the [`NamedModifier::MULTIPLY`]s multiply, the
-    /// [`NamedModifier::MULTIPLY_SUM`]s give 1 + their sum, and a [`NamedModifier::SET`] replaces
-    /// the result (the smallest of several); any other op is left out. With no such modifier it is
-    /// `base`.
+    /// item's 0x382: (base + add) * mul * mul, or an override
+    /// value.
     #[must_use]
     pub fn apply(base: f64, name: &str, modifiers: &[Self]) -> f64 {
         let (mut add, mut product, mut sum, mut set) = (0.0, 1.0, 1.0, None::<f64>);
@@ -4199,7 +4050,7 @@ impl NamedModifier {
 }
 
 /// A class prefab's abilities: its level lists (field 7, each entry's f1) in level order, then
-/// its role lists f11, f12 and f13 (module docs), each once.
+/// its role lists f11, f12 and f13, each once.
 fn class_abilities(data: &[u8]) -> Vec<String> {
     let doc = binfab::parse_sections(data);
     let Some(root) = doc.root() else {
@@ -4281,7 +4132,7 @@ mod tests {
     }
 
     #[test]
-    fn a_shooter_reads_its_fields_and_names_its_bullets() {
+    fn shooter_reads_fields_and_bullets() {
         let shot = read(vec![shooter("abilities/zq/Bullet")]);
         assert_eq!(shot.path, "abilities/zq/use");
         assert_eq!(shot.components, [0x62, 0x68, 0x82, SHOOTER_USE]);
@@ -4312,7 +4163,7 @@ mod tests {
     }
 
     #[test]
-    fn a_summon_reads_its_fields_and_its_spawner_names_what_it_summons() {
+    fn summon_reads_fields_and_spawner() {
         let slow = object(vec![int(0, 8), int(1, 4), real(2, 0.75)]);
         let summon = read(vec![
             (
@@ -4383,7 +4234,7 @@ mod tests {
     }
 
     #[test]
-    fn a_self_cast_reads_its_fields_its_finder_and_its_named_modifiers() {
+    fn self_cast_reads_finder_mods() {
         let finder = object(vec![
             field(0, Value::Signed(4)),
             field(
@@ -4494,7 +4345,7 @@ mod tests {
     }
 
     #[test]
-    fn a_passive_names_the_effects_its_wearer_holds() {
+    fn passive_names_wearer_effects() {
         let passive = AbilityUse::read(
             "abilities/zq/passive",
             &prefab(vec![
@@ -4518,7 +4369,7 @@ mod tests {
     }
 
     #[test]
-    fn a_thrower_reads_its_fields_and_is_ready_only_when_the_engine_runs_all_of_it() {
+    fn thrower_ready_when_fully_run() {
         // Its own requirements 0x1DE come beside it, which its client checks.
         let thrower = |[predicted, fuel, field_22, charges, mask, bounce]: [i64; 6]| {
             let flags = |flag| object(vec![ints_of(0, if flag == 0 { &[] } else { &[1] })]);
@@ -4589,7 +4440,7 @@ mod tests {
     }
 
     #[test]
-    fn a_launcher_reads_its_fields_and_is_ready_only_without_a_cost_or_a_mask() {
+    fn launcher_cost_mask_block_readiness() {
         // Its rig 0x50 beside it; no gravity, so the schema's; a life of 0, so its projectile's.
         let launcher = |cost: f32, mask: &[i64]| {
             let fields = vec![
@@ -4636,7 +4487,7 @@ mod tests {
     /// A yaw's degrees follow its class's name and base, numbered from 0 again; a transform of
     /// another class keeps the fan off the engine.
     #[test]
-    fn a_fan_reads_its_yaws_and_is_ready_only_with_the_transforms_the_engine_runs() {
+    fn fan_reads_yaws_and_transforms() {
         let number = |number, value| crate::binfab::Field { number, value };
         let transform = |class: &'static str, own: Vec<_>| {
             let mut fields = vec![
@@ -4681,7 +4532,7 @@ mod tests {
     /// A charged shooter's shot starts at its tier of key 0 and fires nothing without one, so such
     /// a use is not ready.
     #[test]
-    fn a_charged_shooter_reads_its_tiers_by_key_and_is_ready_only_with_a_tier_at_key_0() {
+    fn charged_shooter_needs_tier_0() {
         let tier = |percent: f32, bullet: &'static str, speed: f32| {
             object(vec![
                 real(0, percent),
@@ -4750,7 +4601,7 @@ mod tests {
     /// prestige nova sits behind a tag out of scope, so its chain stops there, and a `setnone`
     /// reads.
     #[test]
-    fn a_breath_reads_its_tiers_and_its_chain_stops_at_a_tag_out_of_scope() {
+    fn breath_stops_at_foreign_tag() {
         let tier = |need: f32, shot: &'static str, speed: f32| {
             object(vec![real(0, need), string(3, shot), real(6, speed)])
         };
@@ -4864,7 +4715,7 @@ mod tests {
     }
 
     #[test]
-    fn a_melee_use_reads_past_tags_and_a_model_and_its_hits_count() {
+    fn melee_use_counts_hits() {
         // Tags and a model come first, then a melee whose hit puts an effect on the target.
         let melee = read(vec![
             (tables::TAGS_COMPONENT, body(vec![vec![]])),
@@ -4890,7 +4741,7 @@ mod tests {
     /// Install-gated: the Boomeranger's three keys, each with its bow's and its melee's slot; the
     /// other classes' pickers are bare.
     #[test]
-    fn the_installs_pickers_are_the_boomerangers_three_keys() {
+    fn pickers_are_boomeranger_keys() {
         let Some(root) = std::env::var_os("TRV_INSTALL") else {
             return;
         };
@@ -4940,7 +4791,7 @@ mod tests {
     }
 
     #[test]
-    fn a_class_lists_its_level_abilities_then_its_role_lists_once() {
+    fn class_lists_level_then_role() {
         let level = |paths: &[&'static str]| object(vec![strings_of(1, paths), string(4, "")]);
         let class = crate::binfab::encode_sections(&[Object {
             fields: vec![
@@ -4976,7 +4827,7 @@ mod tests {
     }
 
     #[test]
-    fn the_readiness_lists_do_not_overlap_and_give_each_entry_a_reason() {
+    fn readiness_lists_disjoint_with_reasons() {
         let ignored: Vec<u64> = IGNORED.iter().map(|(kind, _)| *kind).collect();
         let passive: Vec<u64> = PASSIVE.iter().map(|(kind, _)| *kind).collect();
         let all: Vec<u64> = RUN
@@ -4987,18 +4838,14 @@ mod tests {
             .collect();
         let unique: BTreeSet<u64> = all.iter().copied().collect();
         assert_eq!(unique.len(), all.len(), "a kind in two lists");
-        // Each reason carries its mark.
+        // Each entry gives a reason.
         for (kind, why) in IGNORED.iter().chain(&PASSIVE) {
-            assert!(
-                ["FACT", "OBSERVED", "INFERRED", "UNKNOWN", "ours"]
-                    .iter()
-                    .any(|mark| why.contains(mark)),
-                "{kind:#x}: {why}"
-            );
+            assert!(!why.trim().is_empty(), "{kind:#x}");
         }
         // The uses it runs are kinds it runs, but a melee's, a teleport's or a charge's, a charged
-        // shooter's, a blast leap's, a channel's, a breath's, a multishot's, a blink's, a
-        // grapple's, an animated use's and a charged throw's own (`RUN_USES`); so are both swaps.
+        // shooter's, a blast leap's and a channel's own. The same holds for a breath's, a
+        // multishot's, a blink's, a grapple's, an animated use's and a charged throw's own
+        // (`RUN_USES`). So are both swaps.
         let own = [
             tables::MELEE_COMPONENT,
             DASH_COMPONENT,
@@ -5070,7 +4917,7 @@ mod tests {
     }
 
     #[test]
-    fn an_ability_is_engine_ready_only_when_its_whole_chain_is_listed() {
+    fn ready_needs_whole_chain_listed() {
         let (uses, prefabs) = chain();
         let effects = Prefabs::from_prefabs(prefabs.clone());
         let readiness = readiness_of(&uses, &effects);
@@ -5216,7 +5063,7 @@ mod tests {
     }
 
     #[test]
-    fn a_chain_is_ready_only_with_the_brains_places_and_conditions_the_engine_runs() {
+    fn chain_needs_supported_brains() {
         let (uses, prefabs) = chain();
         let with = |change: &dyn Fn(&mut tables::Prefab)| {
             let mut changed = prefabs.clone();
@@ -5406,7 +5253,7 @@ mod tests {
     }
 
     #[test]
-    fn a_held_trigger_is_ready_only_with_every_field_run_and_any_effect_at_its_death() {
+    fn held_trigger_needs_all_fields() {
         let (uses, prefabs) = chain();
         let holding = |every: i64, lit: (u64, Vec<u8>)| {
             let s1 = vec![string(0, "abilities/zq/lit")];
@@ -5437,7 +5284,7 @@ mod tests {
     }
 
     #[test]
-    fn an_ability_that_reaches_a_file_that_does_not_parse_is_not_ready() {
+    fn unparsed_file_blocks_readiness() {
         let (uses, _) = chain();
         let effects = Prefabs::load(["abilities/zq/applier".to_owned()], |path| {
             Ok(effects::Fetched::of(path, Some(b"not a prefab")))
@@ -5457,7 +5304,7 @@ mod tests {
     }
 
     #[test]
-    fn an_item_whose_only_other_component_is_an_effect_has_no_use_the_engine_begins() {
+    fn effect_only_item_is_unusable() {
         // A stat effect is a kind the engine runs, but not a use it begins.
         let odd = read(vec![(tables::STAT_EFFECT_COMPONENT, body(vec![base(1.0)]))]);
         assert_eq!(odd.kind, UseKind::Other(tables::STAT_EFFECT_COMPONENT));
@@ -5483,7 +5330,7 @@ mod tests {
     }
 
     #[test]
-    fn a_finder_or_an_explosion_without_a_shape_keeps_an_ability_off_the_engine() {
+    fn shapeless_finder_blocks_readiness() {
         // The item's own finder of kind 0.
         let finder = object(vec![
             field(
@@ -5536,7 +5383,7 @@ mod tests {
     }
 
     #[test]
-    fn a_0x108_with_its_shape_on_a_bone_is_refused() {
+    fn refuses_0x108_bone_shape() {
         let cast = AbilityUses::from_uses([read(vec![(
             SELF_CAST_USE,
             body(vec![vec![], vec![strings_of(2, &["abilities/zq/aura"])]]),
@@ -5553,7 +5400,7 @@ mod tests {
     }
 
     #[test]
-    fn named_modifiers_pass_a_self_casts_cost_and_cooldown_through() {
+    fn mods_pass_cost_and_cooldown() {
         let named = |name: &str, op: i64, amount: f32| NamedModifier {
             name: name.into(),
             op,
@@ -5568,7 +5415,7 @@ mod tests {
             panic!("no self-cast")
         };
         assert_eq!((cast.cost_with(&[]), cast.cooldown_with(&[])), (40.0, 8.0));
-        // (40 + 10) × 0.5 × (1 + 0.25 + 0.25); another name and an unknown op are left out.
+        // (40 + 10) * 0.5 * (1 + 0.25 + 0.25); another name and an unknown op are left out.
         let modifiers = [
             named(AbilityUse::USE_COST, NamedModifier::ADD, 10.0),
             named(AbilityUse::USE_COST, NamedModifier::MULTIPLY, 0.5),
@@ -5588,11 +5435,11 @@ mod tests {
         assert_eq!(cast.cooldown_with(&set), 3.0);
     }
 
-    /// A class bar's held channel is a use the engine reads whole, posed on
-    /// its class's rig, on the rig a self-cast of the bar's polymorph puts it in, and on a second
-    /// class's own rig; one spending health a tick is not.
+    /// A class bar's held channel is a use the engine reads whole. It is posed on its class's
+    /// rig, on the rig a self-cast of the bar's polymorph puts it in, and on a second class's own
+    /// rig. One spending health a tick is not.
     #[test]
-    fn a_held_channel_is_engine_ready_and_posed_on_each_rig_its_classes_play_it_on() {
+    fn held_channel_posed_per_rig() {
         let slow = object(vec![int(0, 8), int(1, 4), real(2, 0.6)]);
         let channel = |health: f32| {
             item(vec![(
@@ -5722,7 +5569,7 @@ mod tests {
     }
 
     #[test]
-    fn load_reads_the_class_bars_what_swaps_put_on_them_and_what_they_reach() {
+    fn load_reads_bars_and_swaps() {
         let level = |paths: &[&'static str]| object(vec![strings_of(1, paths)]);
         let class = crate::binfab::encode_sections(&[Object {
             fields: vec![

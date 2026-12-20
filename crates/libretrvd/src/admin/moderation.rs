@@ -1,8 +1,9 @@
-//! The admin methods of moderation and server operations (`crate::moderation`): bans, mutes,
-//! trade blocks and kicks of accounts and their history, notes and alt links (`account.record`),
-//! the address deny list (`access.*`), the spam reports, announcements, the message of the
-//! day, the maintenance lock, the scheduled shutdown, backups, and an online player's `!`
-//! command line (`player.command`). Each change is audited, by the store with its row or here.
+//! The admin methods of moderation and server operations (`crate::moderation`). They cover bans,
+//! mutes, trade blocks and kicks of accounts and their history, notes and alt links
+//! (`account.record`), and the address deny list (`access.*`). They also cover the spam reports,
+//! announcements, the message of the day, the maintenance lock, the scheduled shutdown, backups,
+//! and an online player's `!` command line (`player.command`). Each change is audited, by the
+//! store with its row or here.
 
 use std::sync::Arc;
 
@@ -29,7 +30,7 @@ use super::{Backend, JobError, audit, existing, label, resolve_world, timestamp}
 use crate::moderation::{self as moderation, muted_line};
 use crate::protocol;
 
-/// How long a kicked player's client has to show its line before its session ends; ours.
+/// How long a kicked player's client has to show its line before its session ends.
 const KICK_LINE_WAIT: std::time::Duration = std::time::Duration::from_secs(1);
 
 fn mute_channel(name: MuteChannelName) -> MuteChannel {
@@ -202,7 +203,7 @@ impl Backend {
     }
 
     /// `account.unban` and `account.unmute`: every one in force lifted; an unmuted player
-    /// online is told (ours).
+    /// online is told.
     pub(super) async fn lift(
         &self,
         actor: Actor,

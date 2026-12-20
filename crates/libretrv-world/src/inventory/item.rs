@@ -7,9 +7,9 @@ use super::DecayStatus;
 use crate::events::EntityId;
 use crate::gear::LEVEL_MAX;
 
-/// An item a player holds: an entity of its own, made from its prefab with its own values
-/// (docs/research/gear-inventory.md section 2.2). It keeps its id while it stays in its container;
-/// a move to another container, a split and a pick-up make a new one (section 3.1).
+/// An item a player holds: an entity of its own, made from its prefab with its own values.
+/// It keeps its id while it stays in its container; a move to another container, a split
+/// and a pick-up make a new one.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Item {
     /// Its entity id, from the registry's counter ([`crate::EntityIds`]).
@@ -29,7 +29,7 @@ pub struct Item {
 
 impl Item {
     /// Whether `other` is the same item, so that their stacks may merge: the same prefab, not
-    /// empty, as the client compares them (FACT, `FUN_140768410`), and the same values; never a
+    /// empty, as the client compares them (`FUN_140768410`), and the same values; never a
     /// caught fish ([`FishData`]).
     #[must_use]
     pub fn same_as(&self, prefab: &str, data: &ItemData) -> bool {
@@ -38,7 +38,7 @@ impl Item {
     }
 
     /// The same item under the id `id`: the clone a move between containers or a split makes
-    /// (FACT, `FUN_1408c5e00`).
+    /// (`FUN_1408c5e00`).
     #[must_use]
     pub fn clone_as(&self, id: EntityId) -> Self {
         Self { id, ..self.clone() }
@@ -68,7 +68,7 @@ pub enum ItemData {
 }
 
 /// A reliquary's charge, 0x386 section 1 field 1, which a cave's tagged loot fills up to its
-/// prefab's field 0 (`crate::geode::gather`; FACT the field, OBSERVED its rise, gap-1-10).
+/// prefab's field 0 (`crate::geode::gather`; the field, seen its rise).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ReliquaryData {
     /// The charge it holds.
@@ -76,8 +76,8 @@ pub struct ReliquaryData {
 }
 
 /// The upgrades a module or a geode companion unlocked at the Module Forge or the Companion
-/// Trainer: 0x370 field 1, in the order unlocked, its tree being its prefab's field 0 (FACT the
-/// item prefabs; OBSERVED the hub's upgrade put the node in the item's field 1;
+/// Trainer: 0x370 field 1, in the order unlocked, its tree being its prefab's field 0 (the
+/// item prefabs;
 /// `crate::geode::stations`).
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Upgrades {
@@ -85,12 +85,12 @@ pub struct Upgrades {
     pub nodes: Vec<String>,
 }
 
-/// A caught fish's catch data, 0x26E (FACT, the 103-457 exe: visitor `0x1408f0d70`, tooltip
+/// A caught fish's catch data, 0x26E (the 103-457 exe: visitor `0x1408f0d70`, tooltip
 /// `FUN_140389520`; `crate::fishing`). A fish holding it never stacks with another
-/// ([`Item::same_as`]): each catch took a slot of its own (OBSERVED).
+/// ([`Item::same_as`]): each catch took a slot of its own.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FishData {
-    /// Field 0: the weight in hundredths of a pound (`$FishWeightFormat`, × 0.01).
+    /// Field 0: the weight in hundredths of a pound (`$FishWeightFormat`, * 0.01).
     pub weight: i32,
     /// Field 1: the size class, 0 average, 1 trophy, 2 silver, 3 gold (`FUN_1407da9b0`).
     pub size: i32,
@@ -98,7 +98,7 @@ pub struct FishData {
     pub version: u32,
 }
 
-/// A rolled piece of gear (docs/research/gear-items.md section 2.1).
+/// A rolled piece of gear.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct GearData {
     /// Its rarity, 0x62 field 9 (`libretrv_content::tables::item_rarity`).
@@ -129,15 +129,15 @@ pub struct GearData {
     /// Its own 0x100 field 10, its aura's collectable; `None` for its prefab's.
     #[serde(default)]
     pub aura: Option<String>,
-    /// The rarity it was drawn at before Magic Find raised it, 0x62 field 17 (OBSERVED DW: 3 of
-    /// 24 pieces, f17 below f9, water/gap-2-9 §7); `None` for a piece Magic Find did not raise,
-    /// and one stored before it was kept, which send `rarity` there.
+    /// The rarity it was drawn at before Magic Find raised it, 0x62 field 17, below f9. `None`
+    /// for a piece Magic Find didn't raise, and for one stored before it was kept, which send
+    /// `rarity` there.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub base_rarity: Option<i64>,
 }
 
 /// The value a level added to a roll of gear stored before the official form: a tenth of its
-/// 0-star value (trvd's rule then, a value at level L its 0-star value × (10 + L)/10).
+/// 0-star value (trvd's rule then, a value at level L its 0-star value * (10 + L)/10).
 const LEGACY_LEVEL_GAIN: f64 = 0.1;
 
 impl ItemData {
@@ -209,7 +209,7 @@ impl ItemData {
     }
 }
 
-/// A rolled gem (docs/research/gear-items.md section 5.2).
+/// A rolled gem.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct GemData {
     /// Its tier, 0x2D2 field 0.
@@ -226,7 +226,7 @@ pub struct GemData {
     /// ones), which [`ItemData::settle`] turns into rolls.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub steps: Vec<i64>,
-    /// Its level-up karma, the int of its 0x2A4 entry "success" (FACT, `FUN_1406ec090`), once a
+    /// Its level-up karma, the int of its 0x2A4 entry "success" (`FUN_1406ec090`), once a
     /// try at its next level failed (`crate::forge`); `None` before, when it has no 0x2A4.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub karma: Option<i64>,
@@ -236,8 +236,7 @@ pub struct GemData {
     pub rarity: Option<i64>,
     /// Its Gem Gain, 0x2D2 field 10, by which its power rank is multiplied plus 1: what its
     /// owner's stats give it while it sits in the active class's slots, 0 elsewhere
-    /// ([`crate::sockets::gem_gain`]). Derived at each rebuild of the gems' stats, never
-    /// stored.
+    /// ([`crate::sockets::gem_gain`]).
     #[serde(skip)]
     pub gain: f32,
 }
@@ -251,12 +250,11 @@ impl GemData {
             .find(|roll| roll.stat == stat && roll.op == op)
     }
 
-    /// Rolls for a gem stored without them (ours): each stat with a range at its
-    /// tier a fraction and its stored steps, more steps when its amount lies above that, no more
-    /// than the tier's levels give ([`libretrv_content::tables::GemTier::most_steps`]), and the
-    /// fraction that gives its amount, at least 0 and at most 1; an amount below its range rises
-    /// to it, every other stays as stored. A stat whose amount lies past what those steps reach,
-    /// or is not a number, stays an override with no roll, as one without a range.
+    /// Rolls for a gem stored without them. Each stat with a range at its tier gets a fraction
+    /// and its stored steps. It gets more steps when its amount lies above that, no more than
+    /// the tier's levels give ([`libretrv_content::tables::GemTier::most_steps`]). The fraction
+    /// is the one that gives its amount, at least 0 and at most 1. An amount below its range
+    /// rises to it, and every other stays as stored.
     fn settle(&mut self, tiers: &GemTiers) {
         let Some(tier) = tiers.get(self.tier).filter(|_| self.rolls.is_empty()) else {
             return;
@@ -281,13 +279,11 @@ impl GemData {
     }
 }
 
-/// One stat of a gem in the official form (OBSERVED, every gem of the five goldens):
-/// a fraction from 0 to 1 for each random roll of the stat, a range of the tier
-/// each, and −1 for each level step, the tier's step each. Its value lies from `low` to `high`
-/// as the fractions' mean.
+/// One stat of a gem in the official form (every gem of the five captures). It
+/// has a fraction from 0 to 1 for each random roll of the stat, a range of the
+/// tier each. It has -1 for each level step, the tier's step each.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct GemRoll {
-    /// The stat.
     pub stat: i64,
     /// The operation of its modifier.
     pub op: i64,
@@ -314,13 +310,12 @@ impl GemRoll {
         }
     }
 
-    /// How many fractions it has, the entry's field 5 (OBSERVED, 269 of 269 rolls).
+    /// How many fractions it has, the entry's field 5.
     #[must_use]
     pub fn fractions(&self) -> usize {
         self.ups.iter().filter(|up| **up >= 0.0).count()
     }
 
-    /// Its value.
     #[must_use]
     pub fn value(&self) -> f32 {
         let sum: f32 = self.ups.iter().filter(|up| **up >= 0.0).sum();
@@ -328,9 +323,9 @@ impl GemRoll {
         self.low + mean * (self.high - self.low)
     }
 
-    /// This roll of `range` with the value `amount`: steps added while it lies above the range, no
-    /// more than `most` in all, then each fraction set to give it, at least 0 and at most 1; `None`
-    /// for an amount not finite or past what `most` steps reach.
+    /// This roll of `range` with the value `amount`. Steps are added while it lies above the range,
+    /// no more than `most` in all. Then each fraction is set to give it, at least 0 and at most 1.
+    /// `None` for an amount not finite or past what `most` steps reach.
     #[must_use]
     pub fn fit(mut self, range: &GemStatRange, amount: f32, most: usize) -> Option<Self> {
         if !amount.is_finite() {
@@ -359,11 +354,10 @@ impl GemRoll {
     }
 }
 
-/// A filled slot: an item and how many of it, at least 1 (FACT, `{f0: the item, f1: count}`,
-/// docs/research/gear-inventory.md section 2.2).
+/// A filled slot: an item and how many of it, at least 1 (`{f0: the item, f1:
+/// count}`).
 #[derive(Clone, Debug, PartialEq)]
 pub struct Slot {
-    /// The item.
     pub item: Item,
     /// How many.
     pub count: u32,

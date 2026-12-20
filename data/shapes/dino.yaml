@@ -1,16 +1,17 @@
-# The dino family's ground shapes (libretrv_world::adventure::shapes, docs/worldgen.md section 6). A row's key is a
+# The dino family's ground shapes (libretrv_world::adventure::shapes). A row's key is a
 # biome path's last part or the family's biome name; a zone takes its path's row, else its family's, else its
 # data/biomes.yaml `ground` row (the legacy shape). Keys: shape, blend, tunnels, soil, wedge, plants, params.
 #
-# The Jurassic Jungle, fitted to the capture of 2026-11-26 (the swamp in two worlds, 274 k natural block columns; the
-# Primal Preserve in two, 110 k; survey-dino sections 2 and 4) with the wg2 toolkit, OBSERVED unless marked. Natural
+# The Jurassic Jungle, fitted to the capture (the swamp in two worlds, 274 k natural block columns; the
+# Primal Preserve in two, 110 k; survey-dino sections 2 and 4) with the wg2 toolkit. Natural
 # columns: no dungeon, lot or edit in their map column. The noises are the exe's 2D and 3D simplex; the fits are
-# statistical, not the official node trees, and every offset is a world's own (the official ones are UNKNOWN).
+# statistical, not the official node trees, and every offset is a world's own (the official ones are unknown).
 
-# The level field both paths share, at the family's seed, so the swamp and the forest step alike across their borders:
-# F = mean + amp (fine octaves' weighted mean) + amp max(0, swell - level) + domes, the column max(0, floor F) blocks
-# over its path's base. The floor is a patchwork of blobs at the base and a block over it in near-equal shares (39 / 39
-# % of the swamp, 41 / 37 % of the forest), swells to +2 / +3 on 9-13 %, 4 % at +4 or more with the border ramps, steps
+# The level field both paths share, at the family's seed, so the swamp and the forest step alike
+# across their borders. F = mean + amp (fine octaves' weighted mean) + amp max(0, swell - level) +
+# domes. The column is max(0, floor F) blocks over its path's base. The floor is a patchwork of
+# blobs at the base and a block over it in near-equal shares. That is 39 / 39 % of the swamp, 41 /
+# 37 % of the forest. It swells to +2 / +3 on 9-13 %, 4 % at +4 or more with the border ramps. Steps
 # of 0 between 86-87 % of neighbours and of 2 or more between under 1 %.
 shared:
   level:
@@ -30,7 +31,7 @@ rows:
     shape: dino
     params:
       base: 60
-      # Channels reach their full depth 4 blocks from another zone's warped outline (ours, design wg2 3.11).
+      # Channels reach their full depth 4 blocks from another zone's warped outline.
       fade: 4
       water: 60
   # The Primal Preserve: dirt (1, 10) over the soil tree's dirt, a median floor of 66, its channels dry at 64; the
@@ -45,9 +46,9 @@ rows:
     params:
       base: 65
       fade: 4
-      # The canopy (kind 30, value 0): floor + 31 to floor + 40 in 86-88 % of its columns, 30 cells of air under it,
-      # carved where a 3D simplex at 20 across and 10 up passes 0.55 (89.4 % of its cells filled, 59.4 % of its
-      # columns full).
+      # The canopy (kind 30, value 0): floor + 31 to floor + 40 in 86-88 % of its columns, 30 cells
+      # of air under it. It is carved where a 3D simplex at 20 across and 10 up passes 0.55 (89.4 %
+      # of its cells filled, 59.4 % of its columns full).
       canopy: {cell: [30, 0], over: [31, 40], scale: [20, 10], level: 0.55}
   # trvd's own recipes' dino zones.
   dino: *swamp

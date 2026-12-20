@@ -1,9 +1,7 @@
 //! The block tool's hits as the registry decides them: the client's gates, the maximum health of
-//! a block's kind, what a hit wears out, a placed object's wear for its owner or an admin, the
-//! last hit of a block taken away, and an explosion's falloff through the same gates and tally.
-//! The columns are the made-up ones of `columns.rs`: stone up to height 20, of variant 2 (600 to
-//! wear, mining.md section 2.1), with a plaza cell of kind 23 and wire bit 30 at local (1, 20, 1)
-//! of each, every column owned by entity 1.
+//! a block's kind, and what a hit wears out. Also a placed object's wear for its owner or an
+//! admin, the last hit of a block taken away, and an explosion's falloff through the same gates
+//! and tally.
 
 use std::sync::Arc;
 use std::time::Instant;
@@ -91,7 +89,7 @@ fn damaged(hits: &[(BlockPos, u32)], hitter: EntityId) -> Vec<Outgoing> {
 }
 
 #[test]
-fn the_tool_hits_what_the_clients_gates_let_it_and_wears_it_out_at_its_kinds_maximum() {
+fn tool_follows_client_gates() {
     let mut t = harness();
     let (alice, bob) = alice_and_bob(&mut t);
     let hub = t.hub;
@@ -154,8 +152,8 @@ fn the_tool_hits_what_the_clients_gates_let_it_and_wears_it_out_at_its_kinds_max
             WorldEvent::BlocksChanged(vec![air(PLAZA)])
         )]
     );
-    // The stone the client confirms broken goes with the rest of its health, 400 of 600, as one
-    // last hit to every player before the change.
+    // The stone the client confirms broken goes with the rest of its health, 400 of 600. That
+    // goes as one last hit to every player before the change.
     let gone = t
         .registry
         .break_block(SessionId(2), STONE, TOOL, Instant::now())
@@ -188,7 +186,7 @@ fn the_tool_hits_what_the_clients_gates_let_it_and_wears_it_out_at_its_kinds_max
 }
 
 #[test]
-fn a_block_one_hit_takes_breaks_once_with_the_wear_table_full() {
+fn one_hit_block_breaks_once() {
     let mut t = harness();
     let (alice, _) = alice_and_bob(&mut t);
     let now = Instant::now();
@@ -229,10 +227,10 @@ fn a_block_one_hit_takes_breaks_once_with_the_wear_table_full() {
 }
 
 #[test]
-fn terrain_wears_out_at_its_variant_s_maximum() {
+fn terrain_wears_to_variant_max() {
     // Tundra stone (3/6) and dragon grass, dirt and stone (2/5, 1/4, 3/4) fall in gaps of the
-    // client's terrain tables, 100 to wear; giantlands stone (3/17) takes 600 (mining.md section
-    // 2.1). They stand at local (6 to 10, 20, 6) of each made-up column.
+    // client's terrain tables, 100 to wear; giantlands stone (3/17) takes 600. They stand at
+    // local (6 to 10, 20, 6) of each made-up column.
     let cells = [(3, 6), (2, 5), (1, 4), (3, 4), (3, 17)].map(|(kind, data)| Cell {
         kind,
         data,
@@ -264,10 +262,10 @@ fn terrain_wears_out_at_its_variant_s_maximum() {
     }
 }
 
-/// A hub of the made-up columns with dirt at heights 19 and 20 but for their plaza cells and a
-/// bedrock cell (kind 15, hardness 900) beside each, and the made-up item `abilities/zq/cast`
-/// whose self-cast spawns at its player an explosion of a sphere of 2.5, power 500, 350 at its
-/// centre.
+/// A hub of the made-up columns with dirt at heights 19 and 20 but for their plaza cells, and
+/// a bedrock cell (kind 15, hardness 900) beside each. The made-up item `abilities/zq/cast`
+/// has a self-cast that spawns at its player an explosion of a sphere of 2.5, power 500, 350
+/// at its centre.
 fn blast_harness() -> Harness {
     let cell = |kind| Cell {
         kind,
@@ -366,7 +364,7 @@ fn blast_harness() -> Harness {
 }
 
 #[test]
-fn an_explosion_wears_its_spheres_cells_by_the_exes_falloff_in_f32_with_the_table_full() {
+fn explosion_wear_uses_exe_falloff() {
     let mut t = blast_harness();
     let (alice, _) = alice_and_bob(&mut t);
     // Alice on the dirt beside the plaza cell of the column (48, 48).
@@ -400,10 +398,10 @@ fn an_explosion_wears_its_spheres_cells_by_the_exes_falloff_in_f32_with_the_tabl
     };
     t.registry.ability_input(SessionId(1), begin, now);
     let blast = t.registry.tick(now + TICK);
-    // (1 − (1/R)·d)·f31 in f32, truncated (FACT `FUN_1407d9720`), walked y, x, z over the
-    // ground's cells but the two the gates refuse, each capped at what it has left, to every
-    // player; the worn out, tracked or not, to Alice alone: 280 and 193 take a fresh cell's 150,
-    // 61 the tracked one's 50, and the boundary's 139 leaves 1.
+    // (1 - (1/R) * d) * f31 in f32, truncated (`FUN_1407d9720`), walked y, x, z over the ground's
+    // cells but the two the gates refuse. Each is capped at what it has left, to every player.
+    // The worn out, tracked or not, go to Alice alone. 280 and 193 take a fresh cell's 150, 61
+    // the tracked one's 50, and the boundary's 139 leaves 1.
     let falloff = |pos: BlockPos| {
         let cell = [pos.x, pos.y, pos.z];
         let [dx, dy, dz] = [0, 1, 2].map(|i| cell[i] as f32 + 0.5 - AT[i]);
@@ -473,7 +471,7 @@ fn an_explosion_wears_its_spheres_cells_by_the_exes_falloff_in_f32_with_the_tabl
 }
 
 #[test]
-fn a_block_the_world_keeps_stays_worn_and_a_player_in_no_world_hits_nothing() {
+fn kept_block_stays_worn() {
     let mut t = harness();
     let (alice, _) = alice_and_bob(&mut t);
     let hub = t.hub;
@@ -528,7 +526,7 @@ fn a_block_the_world_keeps_stays_worn_and_a_player_in_no_world_hits_nothing() {
 }
 
 #[test]
-fn placed_objects_wear_for_their_owner_or_an_admin_and_wear_out() {
+fn placed_objects_wear_for_owner() {
     let mut t = harness();
     let (alice, bob) = alice_and_bob(&mut t);
     let now = Instant::now();
@@ -587,7 +585,7 @@ const ORE: BlockPos = BlockPos::new(38, 20, 38);
 const ORE_ITEM: &str = "item/crafting/ore_common";
 
 #[test]
-fn ore_broken_gives_its_item_to_who_broke_it() {
+fn broken_ore_goes_to_breaker() {
     // The resource block, kind 27, with the common ore's model, value 0.
     let ore = Cell {
         kind: 27,
@@ -657,18 +655,18 @@ fn ore_broken_gives_its_item_to_who_broke_it() {
     )));
 }
 
-/// The recipe ore (value 5) gives the Glowing Block Recipe as an item (OBSERVED, the one cell
-/// mined in the Cursed Skylands, notes/sky/resources-loot.md section 3; data/loot.yaml
+/// The recipe ore (value 5) gives the Glowing Block Recipe as an item (the one cell
+/// mined in the Cursed Skylands; data/loot.yaml
 /// `ore_items`).
 #[test]
-fn a_recipe_ore_cell_gives_the_glowing_block_recipe() {
+fn recipe_ore_gives_glowing_recipe() {
     const RECIPE: &str = "item/unlocker/recipe_block_glow";
     let ore = Cell {
         kind: 27,
         data: 5,
         light: 0,
     };
-    // It went to the adventure bag (OBSERVED, 0x196 slot 46).
+    // It went to the adventure bag (0x196 slot 46).
     let items = ItemCatalog::from_items(vec![ItemDef {
         category: "Adventure".into(),
         stackable: true,
@@ -687,8 +685,8 @@ fn a_recipe_ore_cell_gives_the_glowing_block_recipe() {
 }
 
 #[test]
-fn an_ore_wears_out_at_its_model_s_maximum_and_a_basic_attack_does_not_touch_it() {
-    // Formicite, the resource block of value 1: hardness 200, 80 to wear (mining.md section 2.1).
+fn ore_ignores_basic_attack() {
+    // Formicite, the resource block of value 1: hardness 200, 80 to wear.
     let ore = Cell {
         kind: 27,
         data: 1,
@@ -750,8 +748,8 @@ fn an_ore_wears_out_at_its_model_s_maximum_and_a_basic_attack_does_not_touch_it(
 /// A palette colour block.
 const BLUE_ITEM: &str = "placeable/block/color/blue_01";
 
-/// The content of [`a_broken_block_gives_the_client_s_item_into_the_build_bag_with_no_cube`]: a
-/// palette of [`BLUE_ITEM`], the primal blocks in the install's colours (OBSERVED, their item
+/// The content of [`broken_block_fills_build_bag`]: a
+/// palette of [`BLUE_ITEM`], the primal blocks in the install's colours (their item
 /// prefabs' materials), and their items and the common ore's, each named by its path.
 fn drop_content() -> Arc<WorldContent> {
     let colour = |value| PlacementMaterial {
@@ -791,11 +789,11 @@ fn drop_content() -> Arc<WorldContent> {
 }
 
 #[test]
-fn a_broken_block_gives_the_client_s_item_into_the_build_bag_with_no_cube() {
+fn broken_block_fills_build_bag() {
     // At local (6 to 13, 20, 6) of each made-up column: highlands grass, glass and a dungeon wall
-    // with the no-item bit, a sprout, voxels of hue 80° and 20° (an RGB match would give yellow
-    // and orange), a common ore and a voxel of Primal Blue's hue; twelve grass at local (2 to 13,
-    // 20, 10).
+    // with the no-item bit, and a sprout. Then voxels of hue 80 degrees and 20 degrees (an RGB match would give
+    // yellow and orange), a common ore and a voxel of Primal Blue's hue. Twelve grass sit at
+    // local (2 to 13, 20, 10).
     let cell = |kind, data| Cell {
         kind,
         data,

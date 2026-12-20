@@ -113,12 +113,9 @@ pub(super) fn thread_delta(body: &[u8]) -> (Vec<String>, Vec<String>, Option<Str
 }
 
 /// A new player arrives in the hub holding the hub step: its first move there completes it and
-/// holds Qubesly 01's step, tracked, in the completion's own delta. Its begin on Qubesly 01 stands
-/// (no `CancelInteractionRPC`), and the next tick tells the step's experience, then
-/// `OnCompletedObjective` with one 0x23A delta that completes the step and holds and tracks the
-/// Highlands world's.
+/// holds Qubesly 01's step, tracked, in the completion's own delta.
 #[test]
-fn a_new_player_completes_the_hub_step_and_qubesly_01s() {
+fn new_player_finishes_qubesly_01() {
     let (mut f, alice) = new_player();
     let session = SessionId(1);
     let (mut to_alice, _) = f.join(1, alice, 41);
@@ -184,11 +181,9 @@ fn entry_objectives(body: &[u8]) -> (Vec<String>, Vec<String>, Option<String>) {
 }
 
 /// A new-start account enters holding the hub step tracked, the tutorial's steps done; an older
-/// account enters with the whole thread done and nothing held. An admin's `set 00` gives the older
-/// one Qubesly 01's step done and the Highlands world's held and tracked, told in one update and
-/// kept; a `reset` gives the new one back the hub step, which its hub completes at the next tick.
+/// account enters with the whole thread done and nothing held.
 #[test]
-fn a_new_account_starts_at_the_hub_step_and_an_admin_moves_a_thread() {
+fn admin_moves_new_thread() {
     use crate::world::host::GoldenThreadChange;
     let (mut f, alice) = new_player();
     let bob = f.account("Bob");
@@ -262,7 +257,7 @@ fn a_new_account_starts_at_the_hub_step_and_an_admin_moves_a_thread() {
 /// Novice world's entry does not complete that step, the hub's does, holding Qubesly 01's step,
 /// after which its tutorial is done. An older account's is never pending.
 #[test]
-fn the_hub_arrival_ends_a_new_accounts_tutorial() {
+fn hub_arrival_ends_tutorial() {
     use crate::world::host::golden_thread::tutorial_pending;
     use libretrv_world::worlds::ZoneLevel;
     let (mut f, alice) = new_player();
@@ -317,14 +312,11 @@ fn base_f1(body: &[u8]) -> Vec<(String, i64)> {
 }
 
 /// A hidden badge tip's step, as the install writes it, holds no name, no description and no
-/// place in the Quests window: a new player's entry shows it with base f1 = 1 beside the hub step
-/// without it, so the client draws no card for it and never tracks it (FACT `FUN_1401ac750`,
-/// `FUN_1402dd740`). Before, it went without f1 and showed as a card with no title and "OBJECTIVE
-/// COMPLETED!" over its reward. A track of it answers f9 "" (FACT `FUN_140726ba0`, not hidden), and
-/// a record left tracking it (written before that rule) enters tracking the golden thread's step
-/// again.
+/// place in the Quests window. A new player's entry shows it with base f1 = 1 beside the hub step
+/// without it. So the client draws no card for it and never tracks it (`FUN_1401ac750`,
+/// `FUN_1402dd740`).
 #[test]
-fn a_hidden_threads_step_stays_out_of_the_quests_window_and_the_tracker() {
+fn hidden_thread_stays_hidden() {
     const SHOES: &str = "golden_thread_hidden_craft_shoes";
     let mut content = content();
     let mut book = Arc::unwrap_or_clone(content.activities);
@@ -364,14 +356,8 @@ fn a_hidden_threads_step_stays_out_of_the_quests_window_and_the_tracker() {
 }
 
 /// Doing an expertise thread's first objective moves it to step 2 and shows the step-gated NPC.
-/// An older account, its golden thread done, is given the thread at its nameless gate, which the
-/// first tick completes (the golden-thread step it waits for was done before), holding the first
-/// named step; the begin on that step's NPC completes it at the next tick, in one delta that
-/// holds step 2 and lists step 1 done, and from then on the hub NPC whose `personalobjective`
-/// gate names step 1 (as the install gates the Tomes cat, `setall [step, setnone [last]]`) is
-/// shown.
 #[test]
-fn an_expertise_threads_first_objective_holds_step_2_and_shows_its_gated_npc() {
+fn expertise_thread_gates_step_2() {
     use libretrv_content::tables::{Param, Requirement};
     const GATE: &str = "expertise_mysticism_00_adventurecompleted";
     const FIRST: &str = "expertise_mysticism_01";
@@ -495,13 +481,13 @@ fn an_expertise_threads_first_objective_holds_step_2_and_shows_its_gated_npc() {
     assert!(shown(&f));
 }
 
-/// Gemsly, whom a hub entry lacks, stands in it (data/golden_thread.yaml `hub_npcs`), and the
-/// player's own entry of him is told as the client tests his gate (FACT, the install's:
-/// `setall [personalobjective golden_thread_22_quest, setnone [personalobjective
-/// expertise_gems_01b_objectivesetany]]`, both with field 3 set): hidden before the Delve step is
-/// done, shown once it is (the day after too), hidden again once his talk is done.
+/// Gemsly, whom a hub entry lacks, stands in it (data/golden_thread.yaml `hub_npcs`). The
+/// player's own entry of him is told as the client tests his gate (the install's: `setall
+/// [personalobjective golden_thread_22_quest, setnone [personalobjective
+/// expertise_gems_01b_objectivesetany]]`, both with field 3 set). It is hidden before the Delve
+/// step is done, shown once it is (the day after too), and hidden again once his talk is done.
 #[test]
-fn gemsly_stands_in_the_hub_and_shows_from_the_delve_step_until_his_talk() {
+fn gemsly_shows_from_delve_step() {
     use libretrv_content::tables::{
         Param, Requirement, VISIBILITY_FLAG_COMPONENT, VisibilityGates,
     };
@@ -568,11 +554,11 @@ fn gemsly_stands_in_the_hub_and_shows_from_the_delve_step_until_his_talk() {
 }
 
 /// A `personalobjective` with field 3 asks for a completion the objective's category does not
-/// make available again (FACT 475 `0x1407569a0`): a repeating one (category 8, or 5 with a
-/// duration) is available again from the game day after its completion, and any other never is,
-/// so a one-shot step done yesterday still holds mode 0 and fails mode 2.
+/// make available again (build 475 `0x1407569a0`). A repeating one (category 8, or 5 with a
+/// duration) is available again from the game day after its completion. Any other never is. So
+/// a one-shot step done yesterday still holds mode 0 and fails mode 2.
 #[test]
-fn a_repeating_objective_is_available_again_the_day_after_and_a_one_shot_one_never() {
+fn repeating_objective_resets_daily() {
     use crate::world::host::golden_thread::objective_node;
     use libretrv_content::tables::{Param, Requirement};
     const DAY_MS: i64 = 86_400_000;
@@ -631,11 +617,11 @@ fn a_repeating_objective_is_available_again_the_day_after_and_a_one_shot_one_nev
 }
 
 /// A made thread (data/golden_thread.yaml `made_threads`, the Corruxion intro) runs as an
-/// install's: held at the join from its first step, its next step held at each completion; a
-/// cyclic objective (`cyclic`, the Celestial's) is held at the join with its cycle in 0x23A f13,
-/// stays done for the rest of its cycle and is held again in the next.
+/// install's. It is held at the join from its first step, and its next step is held at each
+/// completion. A cyclic objective (`cyclic`, the Celestial's) is held at the join with its cycle
+/// in 0x23A f13. It stays done for the rest of its cycle and is held again in the next.
 #[test]
-fn a_made_thread_advances_and_a_cyclic_objective_comes_back_each_year() {
+fn cyclic_objective_returns_yearly() {
     use libretrv_world::adventures::Event;
     use libretrv_world::golden_thread::ThreadData;
 
@@ -713,11 +699,11 @@ fn a_made_thread_advances_and_a_cyclic_objective_comes_back_each_year() {
     assert_eq!(adventurer.cycles.get(CYCLIC), Some(&2027));
 }
 
-/// A stand-in (data/golden_thread.yaml `stand_ins`): Qubesly 01, hidden by his own gate once the
-/// thread is past him, is shown to a player holding step 17, and his talk completes it, the talk
-/// with Qubesly 04 it asks; once it is done he is hidden again.
+/// A stand-in (data/golden_thread.yaml `stand_ins`). Qubesly 01, hidden by his own gate once the
+/// thread is past him, is shown to a player holding step 17. His talk completes it, the talk
+/// with Qubesly 04 it asks. Once it is done he is hidden again.
 #[test]
-fn qubesly_01_stands_in_for_qubesly_04_at_step_17() {
+fn qubesly_01_replaces_04() {
     use crate::world::host::GoldenThreadChange;
     use libretrv_content::tables::{
         Param, Requirement, VISIBILITY_FLAG_COMPONENT, VisibilityGates,

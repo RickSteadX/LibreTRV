@@ -1,25 +1,18 @@
-//! The timed loot of the Geode hub (G9b): an egg's hatch timer 0x364, a reliquary's reveal timer
+//! The timed loot of the Geode hub: an egg's hatch timer 0x364, a reliquary's reveal timer
 //! (0x386 section 0, the same fields), the Accelerite's 0x37A and the slot unlockers' lists.
-//!
-//! FACT, the 475 install: `item/egg/*` carry 0x364 `{0 hours, 1 loot table, 2 entry, 3 {0 the
-//! influenced entry, 1 the influencer's prefab, 2 its count}}` (bronze 10 h, silver and gold 2 h,
-//! the tutorial's and the heckbugs' 0.00325 h), `item/reliquary/*` the same in 0x386 section 0
-//! (2 to 6 h); `item/hastener/geode` 0x37A `{0: 2, 1: ["2hr_reducable"]}`; the header-less
-//! `incubator_unlockers_egg` and `incubator_unlockers_reliquary` list `item/unlocker/
-//! geode_slot_unlocker` and its `_notrade` in section 0 field 0 (companions-eggs §7).
 
 use serde::Serialize;
 
 use super::catalog::{float, int, strings, text};
 use crate::binfab::{self, Object, Value};
 
-/// An egg's hatch timer (wire 0x364, index 434; FACT exe.md §9).
+/// An egg's hatch timer (wire 0x364, index 434).
 pub const EGG_TIMER_COMPONENT: u64 = 0x364;
-/// An Accelerite's time reduction (wire 0x37A; FACT).
+/// An Accelerite's time reduction (wire 0x37A).
 pub const HASTENER_COMPONENT: u64 = 0x37A;
 
-/// Which station a timer's item goes to: an egg's 0x364 the Egg Incubator, a reliquary's 0x386
-/// the Reliquary Revealer.
+/// The station a timed item goes in: an egg (0x364) goes in the Egg Incubator, and a reliquary
+/// (0x386) in the Reliquary Revealer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 pub enum TimerKind {
     /// An egg (0x364).
@@ -122,9 +115,9 @@ mod tests {
     use crate::Install;
     use crate::tables::item_def;
 
-    /// The install's bronze egg, Glowing Reliquary, Accelerite and egg unlocker list (FACT 475).
+    /// The install's bronze egg, Glowing Reliquary, Accelerite and egg unlocker list (build 475).
     #[test]
-    fn the_installs_timers_hastener_and_unlockers_read() {
+    fn reads_install_timers() {
         let Some(root) = std::env::var_os("TRV_INSTALL") else {
             return;
         };

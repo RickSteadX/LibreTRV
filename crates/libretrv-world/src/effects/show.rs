@@ -1,15 +1,6 @@
-//! What a player who comes later is shown of the effects held:
-//! every player present and every mob were told of each
-//! effect as it came, and the one who enters after it came is told it now, alone, before anything
-//! that counts the entries it put on its holder's 0x0E.
-//!
-//! A player present's effects are shown at its join (`Instance::join`), a live mob's in
-//! `Instance::show_mobs`: each held effect's [`WorldEvent::EffectAdded`] in id order, then its mods
-//! ([`WorldEvent::EffectStatsChanged`], or one [`WorldEvent::MobSheetChanged`] sized by
-//! `MobSheet::size_with`). Each add is as the players present were told it, as it stands now
-//! (ours), and a `SERVER_ONLY` one shows a player's mods alone. A player's
-//! [`WorldEvent::EffectStatsChanged`] carries its whole sheet's size, which is not what a viewer's
-//! client holds of it.
+//! What a player who comes later is shown of the effects held. Every player present and every mob
+//! were sent each effect as it came. The one who enters after it came is sent it now, alone,
+//! before anything that counts the entries it put on its holder's 0x0E.
 
 use libretrv_content::tables::Modifier;
 
@@ -22,7 +13,7 @@ use crate::stats::{Source, StatChange};
 
 use super::{Effect, EffectStore, mods_source, stat_effect};
 
-/// The add of the held `effect` as a newcomer is told it (module docs).
+/// The add of the held `effect` as a newcomer is told it.
 fn added(ents: &Entities, effect: &Effect) -> WorldEvent {
     // A player's or a mob's effect came from its caster, as its own add said; an ability
     // entity's go with its spawn.
@@ -49,7 +40,7 @@ fn told(store: &EffectStore, holder: EntityId) -> impl Iterator<Item = &Effect> 
 
 impl Instance {
     /// What a player who comes later is shown of the effects the mob `entity` of `mind` holds,
-    /// after its birth and its activation (module docs): each add, then the effects' entries of its
+    /// after its birth and its activation: each add, then the effects' entries of its
     /// sheet with their count. Nothing for a mob that holds none.
     pub(crate) fn shown_mob_effects(&self, entity: EntityId, mind: &Mind) -> Vec<WorldEvent> {
         let sim = &self.sim;
@@ -75,8 +66,8 @@ impl Instance {
         shown
     }
 
-    /// What `to`, a player who comes later, is shown of the effects the players present hold
-    /// (module docs): per player in session order and per effect in id order, its add if told and
+    /// What `to`, a player who comes later, is shown of the effects the players present hold:
+    /// per player in session order and per effect in id order, its add if told and
     /// its mods. `to`'s own player is left out.
     pub(crate) fn shown_player_effects(&self, to: SessionId) -> Vec<Outgoing> {
         let sim = &self.sim;
@@ -115,7 +106,7 @@ impl Instance {
                         removed: Vec::new(),
                         added: entries,
                         context: None,
-                        // The whole sheet's count, as every stats change's (module docs).
+                        // The whole sheet's count, as every stats change's.
                         size: sheet.modifiers().len(),
                     },
                 };

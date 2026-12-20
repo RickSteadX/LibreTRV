@@ -1,17 +1,6 @@
-//! Each fae path's own void layer under the shared surface (survey-fae 2.5-2.7 and 4.E-4.G): a 2D
-//! plan extruded between a floor and a roof, so its walls stand vertical (OBSERVED: 95-99 % of
+//! Each fae path's own void layer under the shared surface: a 2D
+//! plan extruded between a floor and a roof, so its walls stand vertical (95-99 % of
 //! the air at one height is air lower down too).
-//!
-//! - fae03 (Uncanny Valley), [`Caverns`]: spiral caverns floored at exactly y 50 under a water
-//!   film at 51, tall ones whose roof rises to 72 inward and low ones 3 to 5 high.
-//! - fae01 (Bewitching Wood) and fae02 (Spellbound Thicket), [`Hall`]: a hall whose roof follows
-//!   the ground a few cells under it and whose floor lies some ten cells lower, flat under high
-//!   ground (fae01: rounded corridors round pillars, floor near y 78, roof rising with the ground
-//!   to 97; fae02: thin meandering walls under half the zone, floor 73 to 76, roof near 87). Into
-//!   it cut fae01's scoops and fae02's gorges ([`Cuts`]).
-//!
-//! Every plan is a world's own (seeded offsets), drawn at the column alone: nothing here reads a
-//! neighbour, a zone or a plan.
 
 use serde::Deserialize;
 
@@ -24,7 +13,7 @@ pub(super) struct Void {
     pub(super) high: i32,
 }
 
-/// The salts of the fae fields' offsets (ours).
+/// The salts of the fae fields' offsets.
 const TALL: u64 = 0xFAE0_0000_0003_0001;
 const LOW: u64 = 0xFAE0_0000_0003_0002;
 const PLAN: u64 = 0xFAE0_0000_0001_0001;
@@ -36,9 +25,9 @@ const LIFT: u64 = 0xFAE0_0000_0001_0007;
 pub(super) const SCOOPS: u64 = 0xFAE0_0000_0001_0006;
 pub(super) const GORGES: u64 = 0xFAE0_0000_0002_0001;
 
-/// A stamp layer of the caverns: where its field runs over `level`, the void is `profile`'s
-/// height at the field's rise over the level (points of rise and height, linear between them,
-/// rounded; the last height past the last point).
+/// A stamp layer of the caverns. Where its field runs over `level`, the void is `profile`'s
+/// height at the field's rise over the level. The profile is points of rise and height,
+/// linear between them and rounded. Past the last point it keeps the last height.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct LayerRow {
@@ -68,11 +57,11 @@ impl LayerRow {
     }
 }
 
-/// fae03's caverns (survey 2.5, 4.E): two stamp layers over one floor, the taller holding.
+/// fae03's caverns: two stamp layers over one floor, the taller holding.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct CavernsRow {
-    /// The floor's top cell, stone (OBSERVED: exactly y 50 on 98.8 % of world 12's voids).
+    /// The floor's top cell, stone (exactly y 50 on 98.8 % of world 12's voids).
     floor: i32,
     tall: LayerRow,
     low: LayerRow,
@@ -110,7 +99,7 @@ impl Caverns {
     }
 }
 
-/// A line of the column's top: `base + slope · top`.
+/// A line of the column's top: `base + slope * top`.
 #[derive(Debug, Clone, Copy, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Line {
@@ -200,14 +189,12 @@ impl Plan {
     }
 }
 
-/// A hall (survey 2.6, 2.7, 4.F, 4.G; the floors and roofs by the top measured again): where the
-/// plan holds (its level raised by `fall` a block of top under `below`, as less of the low ground
-/// holds the hall), the roof's lowest cell at `roof` of the top (give or take its wobble,
-/// rounded), at most `cap` and `under` cells under the top; the floor's top cell at `floor` of
-/// the top, at most `air` under the roof, give or take its wobble (rounded); none where the roof
-/// lies fewer than `least` over the floor. Where `lift` runs over its level the roof lies at its
-/// `roof` instead (fae02's halls up to 97); the floor is dirt where `dirt` runs over its level
-/// (fae02).
+/// A hall (the floors and roofs by the top measured again). It stands where the plan holds. The
+/// plan's level is raised by `fall` a block of top under `below`, as less of the low ground holds
+/// the hall. The roof's lowest cell lies at `roof` of the top (give or take its wobble, rounded),
+/// at most `cap` and `under` cells under the top. The floor's top cell lies at `floor` of the
+/// top, at most `air` under the roof, give or take its wobble (rounded). None where the roof lies
+/// fewer than `least` over the floor.
 #[derive(Debug, Clone, Copy, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct HallRow {
@@ -306,8 +293,8 @@ impl Hall {
     }
 }
 
-/// Cuts into the surface where a stamp field runs over `level` (survey 4.F.3, 4.G.3): fae01's
-/// scoops, `depth · (b − level) / (1 − level)` blocks deep; fae02's gorges, down to `floor`.
+/// Cuts into the surface where a stamp field runs over `level`: fae01's
+/// scoops, `depth * (b - level) / (1 - level)` blocks deep; fae02's gorges, down to `floor`.
 #[derive(Debug, Clone, Copy, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct CutsRow {

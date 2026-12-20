@@ -1,23 +1,5 @@
-//! The Delves end to end (plan D10, outcome 4): puppets in a running trvd on the install's
+//! The Delves end to end (outcome 4): puppets in a running trvd on the install's
 //! content, every step through the code a client's message reaches.
-//!
-//! 1. A private run: a puppet places a t2 Depth Stepper in its lot, readies and rushes 23, goes
-//!    in, walks each tier's chain (a teleport room to room, admin kills clearing them, its
-//!    monoliths woken), meets X and the crowd, Loots the skulls, kills the boss, breaks the
-//!    chest, finds the start room's and the lair's deltaliths and the lair's props served as the
-//!    host's stations, uses the station and the portal, reaches tier 2's vault, opens it with a
-//!    Delve Shadowkey, is counted in its metrics and goes home.
-//! 2. A public launch: two puppets on the sign launch into one public delve; one dies (an
-//!    admin's kill) in an uncleared room and comes back at the cleared one.
-//!
-//! Install-gated: `TRV_INSTALL=<a 103-457 install> TRV_PRIVATE_ENTRY=<a captured hub's shared
-//! entry> cargo test -p libretrvd --lib delves_e2e` (the hub's ground and lots are the entry's);
-//! without them they print that they skipped.
-//!
-//! The worlds run on their own clock, so every step waits on what the world did, never on the
-//! wall clock: a request goes once the one before it was answered, mobs die in the job that finds
-//! them born (a puppet left among them dies on a loaded machine, and its respawn takes it off its
-//! step), and a wait fails only after [`PATIENCE`] of the host's thinks.
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -48,7 +30,7 @@ use crate::world::puppets::PuppetSpec;
 const STEPPER: &str = "placeable/matchmaker/t2/private";
 const KEY: &str = "item/key/delvekey_01";
 const SIGN: u64 = 900_201;
-/// Run 2's private pair (gap-2-2): depths 23 to 126.
+/// Run 2's private pair: depths 23 to 126.
 const RATED: Pair = Pair::new(5880.5615, 5955.0957);
 /// The most of the host's thinks a wait lasts: a minute of an idle machine's, one every 40 ms. A
 /// loaded machine thinks less often, so a wait stretches with the worlds it waits on.
@@ -188,9 +170,7 @@ type Bounds = ([i32; 3], [i32; 3]);
 
 /// Tier `n`'s ground in the delve `world`.
 struct Ground {
-    /// Its room points.
     rooms: Vec<[f32; 3]>,
-    /// Its lair's P.
     p: [f32; 3],
     /// Its start's box and its lair's.
     start: Bounds,
@@ -269,9 +249,10 @@ fn beside(at: [f32; 3]) -> [f32; 3] {
     [at[0] + 1.5, at[1], at[2] + 0.5]
 }
 
-/// Tier `n` of the delve `account`'s puppet `id` is in, from its start to its boss's death: its
-/// start room's deltaliths; each room visited and cleared, its monoliths woken, until X is met;
-/// the crowd at the skull pile, the lair's deltaliths; the skulls Looted; the boss killed.
+/// Tier `n` of the delve `account`'s puppet `id` is in, from its start to its boss's death.
+/// First come its start room's deltaliths. Each room is visited and cleared and its monoliths
+/// woken, until X is met. Then the crowd at the skull pile and the lair's deltaliths. The
+/// skulls are Looted and the boss killed.
 async fn clear_tier(shared: &Shared, account: AccountId, id: u32, n: u32) {
     let session = session_of(id);
     let world = world_of(shared, account).unwrap().world.id;
@@ -438,9 +419,8 @@ fn metric(host: &WorldHost, account: AccountId, name: &'static str) -> i64 {
     tally.unwrap_or(0)
 }
 
-/// The private run (module docs).
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_puppet_runs_its_private_delve_from_the_stepper_to_the_vault_and_home() {
+async fn puppet_runs_private_delve() {
     let Some(root) = install() else {
         return eprintln!("TRV_INSTALL or TRV_PRIVATE_ENTRY is not set: skipped");
     };
@@ -598,9 +578,9 @@ async fn a_puppet_runs_its_private_delve_from_the_stepper_to_the_vault_and_home(
     server.shutdown().await;
 }
 
-/// The public launch, a death and the respawn (module docs).
+/// The public launch, a death and the respawn.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn two_puppets_launch_into_one_public_delve_and_one_comes_back_at_the_cleared_room() {
+async fn puppets_share_public_delve() {
     let Some(root) = install() else {
         return eprintln!("TRV_INSTALL or TRV_PRIVATE_ENTRY is not set: skipped");
     };

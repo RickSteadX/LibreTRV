@@ -12,7 +12,6 @@ workspace = true
 [[bin]]
 name = "trvd"
 path = "src/main.rs"
-# The library carries the documentation.
 doc = false
 
 [dependencies]

@@ -1,43 +1,5 @@
-//! The dungeons' trap blocks the server runs (FACT, exe 103-457: each trap's code returns at once
+//! The dungeons' trap blocks the server runs (exe 103-457: each trap's code returns at once
 //! off the authority), by their rows of data/traps.yaml ([`Trap`]).
-//!
-//! Only a living player in an adventure world or a Shadow Tower run's touches a trap (ours), and
-//! a living mob a hit row's cell or an air vent a player placed (a world edit or a cornerstone's),
-//! in any world: "spikes and horizontal jump pads keep enemies away and can kill shadow giants"
-//! (WIKI, the Cornerstone page). A spike hurts it by the row's share at most once a `repeat`; an
-//! air vent it stands on launches it ([`block_kinds::air_vent_launch`] plus its velocity across,
-//! FACT 457 `FUN_140556560`, which the authority runs for any entity but a remote one and spares
-//! a holder of the `noairvent` tag), at most once a [`MOB_LAUNCH_GAP`]; its box is looked at every
-//! [`MOB_LOOK`] (ours, both). The sources of the rules:
-//! - A player touches a cell when its box, grown by [`TOUCH_SKIN`], meets the cell's box
-//!   ([`block_kinds::touch_box`]), at each move and tick (FACT, component 0x26: `FUN_1408f7070` at
-//!   each update, the cells met again every second by `FUN_1408f6da0`); a hit row hurts by its
-//!   share of its most health at most once a `repeat` (ours: the client's hit window is UNKNOWN;
-//!   OBSERVED two hits 0.98 s apart while crossing a spike field for 1.2 s).
-//! - Acid gives its effect at the first meeting and every `repeat` while met (FACT `FUN_140554ae0`;
-//!   ours the hold test, as lava's copies were OBSERVED one at a time, 3 s apart); no bounce is
-//!   sent (INFERRED, the exe's code path); a vanish row's cell goes to air `after` its first touch
-//!   (OBSERVED; FACT that the client runs nothing for it).
-//! - A woken dungeon's line and aimed rows shoot (FACT, exe 103-457 `FUN_14055cf30`,
-//!   `FUN_14055ce00`; `FUN_140555740`, `FUN_1405555f0`) on the clock's slots, at players within
-//!   `reach`; an aimed row's entry for its cell's value (FACT `FUN_1401ebd30`'s table) lobs,
-//!   passing within `near` of its target or not shooting, or with no gravity shoots straight at
-//!   where its target will be (FACT `FUN_140554fd0`, `lob`, `FUN_1408860d0`): the mortars, the
-//!   flat turrets, the geode wall turrets and the spider web turrets. A shot hurts players alone, as a trap (OBSERVED the form (0, 0, 0,
-//!   0), and a `SetVelocity` before its removal on a block alone), as do a flame (OBSERVED the form
-//!   (0, 0, the player, 1)) and a bomb's blast (OBSERVED (0, the blast, the blast, 0) and its 0x0C
-//!   f1 2).
-//! - A falling row looks `look` after its dungeon wakes (FACT `FUN_1405588e0`, `FUN_1405589b0`); at
-//!   value 1 its cell goes to air, keeping that value (OBSERVED), and drops its bomb; a player
-//!   warns it to value 1 first; an edit that takes such a cell away drops it too (FACT
-//!   `FUN_140558cd0`). The exe's splash at the warning is not sent (UNKNOWN how it reaches the
-//!   client).
-//! - A cleared dungeon's switched traps go off ([`block_kinds::SWITCHED_OFF`]; FACT, they then do
-//!   nothing) and its gates open in one block change (OBSERVED: the official batches came 0 to 80
-//!   ms after the quest's rewards), never saved; a part opens its gates once its quest spots'
-//!   quests end, in every dungeon (`Instance::gates_of`; [`crate::skulls`], the lesser
-//!   bosses' kill quests); one whose lesser bosses were all left unborn, the world's mobs full,
-//!   stands open from the wake (ours).
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::f32::consts::FRAC_PI_2;
@@ -103,19 +65,19 @@ impl Transient {
     }
 }
 
-/// How far beyond a player's box a touch reaches, in blocks (FACT, `FUN_1408f7070`).
+/// How far beyond a player's box a touch reaches, in blocks (`FUN_1408f7070`).
 pub const TOUCH_SKIN: f32 = 0.01;
 
-/// How often the mobs' boxes are looked at for the spikes players placed (module docs; ours).
+/// How often the mobs' boxes are looked at for the spikes players placed.
 pub const MOB_LOOK: Duration = Duration::from_millis(250);
 
-/// The least time between two launches of a mob by air vents (module docs; ours).
+/// The least time between two launches of a mob by air vents.
 pub const MOB_LAUNCH_GAP: Duration = Duration::from_millis(1000);
 
-/// The tag that spares its holder the air vents' launch (FACT 457 `FUN_140556560`).
+/// The tag that spares its holder the air vents' launch (build 457 `FUN_140556560`).
 pub const NO_AIR_VENT: &str = "noairvent";
 
-/// The mobs' meetings with the spikes players placed (module docs).
+/// The mobs' meetings with the spikes players placed.
 #[derive(Debug, Default)]
 pub(crate) struct MobSpikes {
     /// When the mobs' boxes are next looked at.
@@ -126,7 +88,7 @@ pub(crate) struct MobSpikes {
     launch_after: HashMap<EntityId, Instant>,
 }
 
-/// What a player touches (module docs).
+/// What a player touches.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Touching {
     /// Whether its box met a hit row's cell at its last look.
@@ -201,7 +163,7 @@ pub fn gated(
     parts.collect()
 }
 
-/// What a player's box meets of the touch rows (module docs).
+/// What a player's box meets of the touch rows.
 #[derive(Default)]
 struct Met {
     /// The largest share a hit row's cell hurts it by, and that row's repeat.
@@ -215,7 +177,7 @@ struct Met {
 }
 
 impl Instance {
-    /// What the player of `session` touches at `now` (module docs): the hit it takes, if one is
+    /// What the player of `session` touches at `now`: the hit it takes, if one is
     /// due, and the effects it is given, to every player present, and the vanish rows' cells it
     /// first touches.
     pub(crate) fn follow_touches(&mut self, session: SessionId, now: Instant) -> Vec<Outgoing> {
@@ -305,7 +267,7 @@ impl Instance {
     }
 
     /// The touches of the players whose box met a hit row's cell and who may be hurt again by
-    /// `now`, or whose effect rows' cells give theirs again (module docs).
+    /// `now`, or whose effect rows' cells give theirs again.
     pub(crate) fn tick_touches(&mut self, now: Instant) -> Vec<Outgoing> {
         let players = self.sim.players.iter();
         let due = players.filter(|(_, player)| {
@@ -319,8 +281,8 @@ impl Instance {
     }
 
     /// The living mobs whose box meets a hit row's cell a player placed, each hurt by its share
-    /// once a `repeat`, and those standing on an air vent a player placed, each launched (module
-    /// docs): what the players are told.
+    /// once a `repeat`. Also those standing on an air vent a player placed, each launched
+    /// (module docs): what the players are told.
     pub(crate) fn tick_mob_spikes(&mut self, now: Instant) -> Vec<Outgoing> {
         let spikes = &mut self.mob_spikes;
         if spikes.look_after.is_some_and(|at| at > now) {
@@ -362,7 +324,7 @@ impl Instance {
     }
 
     /// The touched vanish rows' cells due by `now` go to air keeping their value, where the
-    /// ground still holds them (module docs): one block change, to every player present.
+    /// ground still holds them: one block change, to every player present.
     pub(crate) fn tick_vanishing(&mut self, now: Instant) -> Vec<Outgoing> {
         let due = self.runs.vanishing.extract_if(.., |_, at| *at <= now);
         let due: Vec<BlockPos> = due.map(|(pos, _)| pos).collect();
@@ -385,7 +347,7 @@ impl Instance {
     }
 
     /// When each shooting or falling row among the trap cells at `traps` of a dungeon woken at
-    /// `now` first looks, one whose chain the engine runs whole (module docs).
+    /// `now` first looks, one whose chain the engine runs whole.
     pub(crate) fn schedule_shots(
         &mut self,
         traps: &[BlockPos],
@@ -422,7 +384,7 @@ impl Instance {
         shots
     }
 
-    /// The looks of the woken dungeons' shooting traps due at `now` (module docs): their shots,
+    /// The looks of the woken dungeons' shooting traps due at `now`: their shots,
     /// to every player present.
     pub(crate) fn tick_traps(&mut self, now: Instant) -> Vec<Outgoing> {
         let clock = self.trap_clock(now);
@@ -449,7 +411,7 @@ impl Instance {
         events
     }
 
-    /// The look at `now` of the shooting or falling trap at `pos` (module docs), its events into
+    /// The look at `now` of the shooting or falling trap at `pos`, its events into
     /// `events`: when it looks next, `None` once it is off or gone.
     fn look(
         &mut self,
@@ -516,7 +478,7 @@ impl Instance {
     }
 
     /// The look at `now` of the falling trap of `falling`'s row at `pos`, of `cell`, `anyone` within
-    /// reach or not (module docs), its block change and bomb into `events`: when it looks next,
+    /// reach or not, its block change and bomb into `events`: when it looks next,
     /// `None` once it fell.
     fn fall(
         &mut self,
@@ -533,7 +495,7 @@ impl Instance {
             _ if !self.anyone_under(pos, falling) => return Some(now + falling.look),
             _ => Some(now + falling.drop_after),
         };
-        // Its warning, value 1, or air keeping that value (OBSERVED).
+        // Its warning, value 1, or air keeping that value.
         let mut after = if next.is_some() { cell } else { AIR_CELL };
         after.data = (after.data & !0x00FF_FFFF) | 1;
         self.transient.set(pos, after);
@@ -546,8 +508,8 @@ impl Instance {
     }
 
     /// The bomb of the falling trap whose cell `cell` at `pos` goes at `now`, as its look drops it
-    /// or a player's edit takes it away (module docs): none for another cell, or for one whose
-    /// chain the engine cannot run whole.
+    /// or a player's edit takes it away. None for another cell, or for one whose chain the engine
+    /// cannot run whole.
     pub(crate) fn drop_bomb(&mut self, pos: BlockPos, cell: Cell, now: Instant) -> Vec<Outgoing> {
         let content = Arc::clone(self.content());
         let Some(Trap::Falling(falling)) = content.data.trap(cell.kind) else {
@@ -586,10 +548,10 @@ impl Instance {
     }
 
     /// The velocity of `aimed`'s `shot` from `from` at the nearest living player within reach of
-    /// `centre` holding no [`NO_AGGRO`] (FACT `FUN_140554fd0`), at its box's middle: a lob under
-    /// the entry's gravity that passes near, the next nearest tried when none does, or with no
-    /// gravity the straight shot at where it will be (FACT `FUN_1408860d0`, [`lob::lead`]); `None`
-    /// with none.
+    /// `centre` holding no [`NO_AGGRO`] (`FUN_140554fd0`), at its box's middle. It is a lob
+    /// under the entry's gravity that passes near, the next nearest tried when none does. With
+    /// no gravity it is the straight shot at where it will be (`FUN_1408860d0`, [`lob::lead`]).
+    /// `None` with none.
     pub(crate) fn aim(
         &self,
         aimed: &Aimed,
@@ -632,13 +594,13 @@ impl Instance {
         })
     }
 
-    /// The traps' clock at `now`, in milliseconds from the first tick (module docs).
+    /// The traps' clock at `now`, in milliseconds from the first tick.
     fn trap_clock(&mut self, now: Instant) -> u128 {
         let epoch = *self.runs.epoch.get_or_insert(now);
         now.saturating_duration_since(epoch).as_millis()
     }
 
-    /// A cleared dungeon's trap cells at `traps` switch off or go (module docs): one block change
+    /// A cleared dungeon's trap cells at `traps` switch off or go: one block change
     /// for those still standing as placed, to every player present.
     pub(crate) fn clear_traps(&mut self, traps: &[BlockPos]) -> Vec<Outgoing> {
         let mut changes = Vec::new();
@@ -669,16 +631,13 @@ impl Instance {
     }
 
     /// The gated parts of `dungeon` ([`gated`]) that wait, and the gate cells of those that stand
-    /// open from its wake: of the run's room `room`, on their quest spots, whose Cursed Skulls end
-    /// them; without one, of any adventure dungeon, a shadow dungeon or a large one alike, on
-    /// those of their quest spots that hold one of its `elites` (a lesser boss or Cursed Skulls),
-    /// or on all its elites for a part whose spots hold none (WEB BIO26: "minor quests are usually
-    /// tied to 'Barricade 0', which blocks the way to the main boss; completing the minor quest
-    /// removes it"; FACT, its text: "You shall not pass (until you've completed the quest)!").
-    /// Such a part waits only on the spots whose quest `stands` (a lesser boss born, Cursed
-    /// Skulls, or a quest already ended), and one left with none, every lesser boss of its spots
-    /// unborn for want of room in the world's mobs, stands open (ours, as their quests are left
-    /// out: else it could never open before the clear, the boss behind it).
+    /// open from its wake. In the run's room `room` they wait on their quest spots, whose Cursed
+    /// Skulls end them. Without one, they are any adventure dungeon's, a shadow dungeon's or a
+    /// large one's alike. They wait on those of their quest spots that hold one of its `elites` (a
+    /// lesser boss or Cursed Skulls). For a part whose spots hold none, they wait on all its
+    /// elites. WEB BIO26: "minor quests are usually tied to 'Barricade 0', which blocks the way to
+    /// the main boss; completing the minor quest removes it". Its text: "You shall not pass (until
+    /// you've completed the quest)!"
     pub(crate) fn gates_of(
         &self,
         dungeon: &PlacedDungeon,
@@ -731,7 +690,7 @@ impl Instance {
         self.clear_traps(&cells)
     }
 
-    /// What the box of the player `entity` on `feet` meets of the touch rows (module docs).
+    /// What the box of the player `entity` on `feet` meets of the touch rows.
     fn touches(&self, entity: EntityId, feet: [f32; 3]) -> Met {
         let factor = self.sim.size_factor(entity);
         let (low, high) = body_box(feet, PLAYER_BOUNDS.map(|side| side * factor));
@@ -739,7 +698,7 @@ impl Instance {
     }
 
     /// What the box from `low` to `high`, grown by [`TOUCH_SKIN`], meets of the touch rows: of the
-    /// cells a player placed alone when `placed` (module docs).
+    /// cells a player placed alone when `placed`.
     fn met(&self, low: [f32; 3], high: [f32; 3], placed: bool) -> Met {
         let [low, high] = [
             low.map(|at| at - TOUCH_SKIN),
@@ -760,8 +719,8 @@ impl Instance {
             let Some(cell) = blocks.cell_at(pos, open) else {
                 continue;
             };
-            // An air vent launches a box that meets it standing at or above its top (FACT
-            // `FUN_140556560`, 0.001 below).
+            // An air vent launches a box that meets it standing at or above its top
+            // (`FUN_140556560`, 0.001 below).
             if cell.kind == block_kinds::AIR_VENT_KIND {
                 let top = pos.y as f32 + 1.0;
                 let across = |i: usize| {
@@ -809,7 +768,7 @@ impl Instance {
     }
 }
 
-/// What a cell of data `data` of the shooting row `trap` shoots (module docs): its prefab, the
+/// What a cell of data `data` of the shooting row `trap` shoots: its prefab, the
 /// period and its value's slot in it; `None` for a row or a value that shoots nothing.
 pub(crate) fn shot_of(trap: &Trap, data: u32) -> Option<(&str, Duration, Duration)> {
     let value = block_kinds::variant(data);
@@ -835,11 +794,11 @@ pub(crate) fn next_slot((_, period, slot): (&str, Duration, Duration), clock: u1
 mod tests {
     use super::*;
 
-    /// The aimed turret's entries by cell value (FACT `FUN_1401ebd30`'s table): the mortars lob,
+    /// The aimed turret's entries by cell value (`FUN_1401ebd30`'s table): the mortars lob,
     /// the flat, geode and spider turrets shoot straight, each in its value's slot; values 2 and 3
     /// shoot nothing. A straight shot meets a target that walks across where it will be.
     #[test]
-    fn an_aimed_turret_shoots_by_its_value_and_a_flat_shot_leads_its_target() {
+    fn flat_shot_leads_target() {
         let data = crate::data::Data::builtin();
         let Some(trap @ Trap::Aimed(aimed)) = data.trap(155) else {
             panic!("no aimed row");
@@ -863,7 +822,7 @@ mod tests {
         assert_eq!(entry(7), row(geode, 0.0, 15_000, 6_000));
         assert_eq!(entry(8), row(&format!("{geode}_blue"), 0.0, 15_000, 0));
         assert_eq!(entry(9), row(geode, 0.0, 12_000, 2_000));
-        // The cave rows shoot at 7.0 (OBSERVED), every other at its row's 10.
+        // The cave rows shoot at 7.0, every other at its row's 10.
         let speed = |value: u32| aimed.shot(value).map(|shot| shot.speed_in(aimed));
         assert_eq!([6, 7, 8].map(speed), [Some(7.0); 3]);
         assert_eq!([0, 1, 4, 5, 9, 16].map(speed), [Some(10.0); 6]);

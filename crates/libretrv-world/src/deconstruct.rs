@@ -1,21 +1,7 @@
 //! The Loot Collector: the tag set and level an item's yield is looked
 //! up by ([`subject`], the yield itself `libretrv_content::tables::DeconstructBook::yields`), whether
 //! its window shows the item locked until its player unlocks it ([`lock_default`]), and the
-//! collect ([`Registry::deconstruct`]). They read the item as the client sees it: trvd's own
-//! values over its prefab's.
-//!
-//! The window sends its whole queue in one
-//! `Deconstruct (list<int> global slot, list<int> count, i64 station)` (FACT, `FUN_140326870`).
-//! Each item is checked and collected on its own, all or nothing, as a trash keeping a copy noted
-//! [`DECONSTRUCT_REASON`]; failures are answered with [`WorldEvent::DeconstructFailed`], and a
-//! locked item ([`Registry::set_lock`]) fails as a blacklisted one. An item whose yield would pass
-//! a carry limit ([`crate::item_limits`], a Volatile Geode's Inert Geodes) stays whole and fails
-//! as one the bag has no room for (ours). Each collect leaves a 0x214
-//! record that `BuyBack` turns back into the item ([`Registry::buy_back`]), kept in memory within
-//! data/forge.yaml's limits. A fish is looked up by its version and trophy class
-//! ([`subject`]), and a trophy fish yields its wall trophy too (`wall_trophy`); the fish
-//! data/fishing.yaml holds back are refused, as their rules pay what waits for a world trvd does
-//! not serve.
+//! collect ([`Registry::deconstruct`]).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex};
@@ -38,7 +24,7 @@ use crate::loot::ItemStack;
 use crate::moves::{InventoryError, inventory_events};
 use crate::registry::Registry;
 
-/// The bags the window lists, global ranges 0, 1, 4 and 5 (FACT `FUN_140326b20`).
+/// The bags the window lists, global ranges 0, 1, 4 and 5 (`FUN_140326b20`).
 const LISTED: [ContainerKind; 4] = [
     ContainerKind::Adventure,
     ContainerKind::Build,
@@ -46,18 +32,18 @@ const LISTED: [ContainerKind; 4] = [
     ContainerKind::Geode,
 ];
 
-/// A collected item's record, 0x214's `DeconstructRecord` (FACT; the form OBSERVED).
+/// A collected item's record, 0x214's `DeconstructRecord` (the form seen).
 #[derive(Clone, Debug, PartialEq)]
 pub struct DeconstructRecord {
-    /// The item as it was, under a new id (OBSERVED 22 of 22).
+    /// The item as it was, under a new id.
     pub item: Item,
     /// How many went.
     pub count: u32,
     /// When, the wall clock's Unix milliseconds.
     pub at: u64,
-    /// What one gave, in rule order: what buying it back costs per unit (FACT, the window's cost).
+    /// What one gave, in rule order: what buying it back costs per unit (the window's cost).
     pub yields: Vec<Material>,
-    /// The kind of station that collected it, which alone buys it back (ours).
+    /// The kind of station that collected it, which alone buys it back.
     pub kind: i64,
 }
 
@@ -79,7 +65,7 @@ impl SharedLogs {
 }
 
 /// An account's records by key, the keys counting up while trvd runs, so a row the window still
-/// shows never names another record (ours).
+/// shows never names another record.
 #[derive(Debug, Default)]
 pub(crate) struct Records {
     next: u64,
@@ -115,7 +101,7 @@ impl Records {
 }
 
 /// Why an item was not collected: which of `OnDeconstructFailed`'s flags it sets, unknown, none or
-/// full (FACT, `FUN_1402495c0` says "full" first, then "unknown", then "does not Loot Collect into
+/// full (`FUN_1402495c0` says "full" first, then "unknown", then "does not Loot Collect into
 /// anything").
 enum Failure {
     Unknown,
@@ -123,18 +109,18 @@ enum Failure {
     Full,
 }
 
-/// The tag that leaves an item other than gear, a gem, a fish or a mod unlocked (FACT
-/// `FUN_140768d80`; the install's flux rocks, rune blocks and some crafting items carry it).
+/// The tag that leaves an item other than gear, a gem, a fish or a mod unlocked
+/// (`FUN_140768d80`; the install's flux rocks, rune blocks and some crafting items carry it).
 pub const UNLOCKED_TAG: &str = "deconstructUnlocked";
 
-/// The gear, gem, fish and mod item components the lock default tells items apart by (FACT
-/// `FUN_140768d80`).
+/// The gear, gem, fish and mod item components the lock default tells items apart by
+/// (`FUN_140768d80`).
 const GEAR: u64 = 0x100;
 const GEM: u64 = 0x2d2;
 const FISH: u64 = 0x26e;
 const MOD: u64 = 0x2be;
 
-/// The key of a gem colour (0x2D2 field 1) in the rules' tags (FACT `FUN_1407e1380`).
+/// The key of a gem colour (0x2D2 field 1) in the rules' tags (`FUN_1407e1380`).
 fn colour_key(colour: i64) -> Option<&'static str> {
     Some(match colour {
         0 => "$GemElementRed",
@@ -147,9 +133,9 @@ fn colour_key(colour: i64) -> Option<&'static str> {
 }
 
 /// Whether the Loot Collector shows `data` of the `def` item locked by default, 0x62 field 22
-/// (FACT `FUN_140768d80`): gear and gems from Crystal 1 on, by 0x62 field 20 when the prefab sets
-/// it, else by the field 9 trvd sends; never fish or mod items; any other item unless it has
-/// [`UNLOCKED_TAG`].
+/// (`FUN_140768d80`). Gear and gems are, from Crystal 1 on, by 0x62 field 20 when the prefab
+/// sets it, else by the field 9 trvd sends. Fish or mod items never are. Any other item is
+/// unless it has [`UNLOCKED_TAG`].
 #[must_use]
 pub fn lock_default(def: Option<&ItemDef>, data: &ItemData) -> bool {
     let has = |component| def.is_some_and(|def| def.has(component));
@@ -164,10 +150,11 @@ pub fn lock_default(def: Option<&ItemDef>, data: &ItemData) -> bool {
     !(has(FISH) || has(MOD) || unlocked)
 }
 
-/// A fish's tags as the Loot Collector reads them (FACT `FUN_1405ad700`, `FUN_1407db3c0`): each
-/// 0xD4 tag as `{tag}_ver{version}`, the version its 0x26E field 2 (the prefab's 0 for a fish
-/// without [`ItemData::Fish`], "Fermented"), and for a version-1 trophy `<Rarity>_Basic`,
-/// `_Silver` or `_Gold` by its size class; `None` for an item without 0x26E.
+/// A fish's tags as the Loot Collector reads them (`FUN_1405ad700`, `FUN_1407db3c0`). Each
+/// 0xD4 tag reads as `{tag}_ver{version}`, the version its 0x26E field 2 (the prefab's 0 for
+/// a fish without [`ItemData::Fish`], "Fermented"). A version-1 trophy also has
+/// `<Rarity>_Basic`, `_Silver` or `_Gold` by its size class. It is `None` for an item without
+/// 0x26E.
 fn fish_tags(def: &ItemDef, data: &ItemData) -> Option<Vec<String>> {
     let fish = match data {
         ItemData::Fish(fish) => *fish,
@@ -193,7 +180,7 @@ fn fish_tags(def: &ItemDef, data: &ItemData) -> Option<Vec<String>> {
 }
 
 /// The wall trophy a trophy fish yields at the Loot Collector beside its rules' yield, one of it
-/// where the rules give none (FACT `FUN_1405ad700`, `FUN_1407db2d0`): its `fish/fish` row's for
+/// where the rules give none (`FUN_1405ad700`, `FUN_1407db2d0`): its `fish/fish` row's for
 /// its size class ([`libretrv_content::tables::Fish::trophy`]), whatever its version.
 fn wall_trophy<'c>(content: &'c WorldContent, def: &ItemDef, data: &ItemData) -> Option<&'c str> {
     let ItemData::Fish(fish) = data else {
@@ -209,12 +196,12 @@ fn rarity(def: Option<&ItemDef>, data: &ItemData) -> i64 {
     data.rarity().unwrap_or_else(prefab)
 }
 
-/// What the Loot Collector looks `data` of the `def` item up by (FACT `FUN_1405ad700`): its tags
-/// with trvd's [`server_tag`] (a fish's each as `{tag}_ver{version}`, a version-1 trophy's
-/// `<Rarity>_<Basic|Silver|Gold>` beside them), its rarity's tag, a piece's
-/// `stat bonus <its boosts>` and stars, a gem's `tier <n>`, first colour and level, and the slot
-/// count of an item with 0x370 as level: its own nodes' (a module's or a companion's upgrades,
-/// `crate::geode::stations`; the Forever Home Finder's level), else its prefab's.
+/// What the Loot Collector looks `data` of the `def` item up by (`FUN_1405ad700`). They are its
+/// tags with trvd's [`server_tag`] (a fish's each as `{tag}_ver{version}`, a version-1 trophy's
+/// `<Rarity>_<Basic|Silver|Gold>` beside them). Also its rarity's tag, a piece's `stat bonus
+/// <its boosts>` and stars, and a gem's `tier <n>`, first colour and level. Also the slot count
+/// of an item with 0x370 as level. That count is its own nodes' (a module's or a companion's
+/// upgrades, `crate::geode::stations`; the Forever Home Finder's level), else its prefab's.
 #[must_use]
 pub fn subject<'a>(def: &'a ItemDef, data: &ItemData) -> Deconstructable<'a> {
     let mut tags = fish_tags(def, data).unwrap_or_else(|| def.tags.clone());
@@ -257,13 +244,9 @@ pub fn subject<'a>(def: &'a ItemDef, data: &ItemData) -> Deconstructable<'a> {
 }
 
 impl Registry {
-    /// `Deconstruct` of `session`'s player (module docs): each of `items`, a global slot and a
+    /// `Deconstruct` of `session`'s player: each of `items`, a global slot and a
     /// count, collected at the station the host found, or failed for `None`; `now` the wall clock's
     /// Unix milliseconds.
-    ///
-    /// # Errors
-    ///
-    /// [`InventoryError::NotInWorld`].
     pub fn deconstruct(
         &mut self,
         session: SessionId,
@@ -317,14 +300,9 @@ impl Registry {
         Ok(events)
     }
 
-    /// `BuyBack` of `session`'s player (module docs): each of `picks`, a record's key and a count
-    /// at least the record's (the client asks 1000 for one piece), bought back whole or not at
-    /// all at the station the host found; `now` the wall clock's Unix
-    /// milliseconds.
-    ///
-    /// # Errors
-    ///
-    /// [`InventoryError::NotInWorld`].
+    /// `BuyBack` of `session`'s player. Each of `picks` is a record's key and a count at least
+    /// the record's (the client asks 1000 for one piece). Each is bought back whole or not at
+    /// all at the station the host found. `now` is the wall clock's Unix milliseconds.
     pub fn buy_back(
         &mut self,
         session: SessionId,
@@ -343,8 +321,9 @@ impl Registry {
         debug!(?picks, ?station, held = log.held.len(), "a Buy Back asked");
         for &(key, count) in picks {
             let key = u64::try_from(key).unwrap_or(u64::MAX);
-            // The client's count is not the record's: it asks 1000 for a record of one piece
-            // (OBSERVED on the rig); a record is bought back whole, for any count that covers it.
+            // The client's count is not the record's: it asks 1000 for a record of one piece;
+            // a record is bought back whole, for any count that covers
+            // it.
             let record = log.held.get(&key).filter(|record| {
                 station.is_some_and(|(_, kind)| kind == record.kind)
                     && i64::from(record.count) <= count
@@ -432,12 +411,7 @@ impl Registry {
 
     /// `SetDeconstructLocked` of `session`'s player: the item `item`, which it holds in a bag the
     /// window lists, locked or unlocked ([`Inventory::set_locked`]), the players present told as of
-    /// any inventory change (OBSERVED: the slot patched in place).
-    ///
-    /// # Errors
-    ///
-    /// [`InventoryError::NotInWorld`], and [`InventoryRefusal::NoItem`] for an item the player
-    /// does not hold there.
+    /// any inventory change (the slot patched in place).
     pub fn set_lock(
         &mut self,
         session: SessionId,
@@ -458,8 +432,8 @@ impl Registry {
     }
 }
 
-/// Collects the item `(slot, count)` of `inventory` at a station of `kind` (module docs): the
-/// count goes ([`Inventory::destroy`]) and its yield × count comes ([`Inventory::add`]), with its
+/// Collects the item `(slot, count)` of `inventory` at a station of `kind`: the
+/// count goes ([`Inventory::destroy`]) and its yield * count comes ([`Inventory::add`]), with its
 /// record.
 fn collect(
     inventory: &mut Inventory,
@@ -499,7 +473,7 @@ fn collect(
         return Err(Failure::Nothing);
     }
     // A yield past its carry limit (an Inert Geode's from a Volatile Geode) keeps the item
-    // whole: it fails as a full bag's (ours; the Collector's carry check is UNKNOWN).
+    // whole: it fails as a full bag's (the Collector's carry check is unknown).
     let mut owed: BTreeMap<String, u64> = BTreeMap::new();
     for material in &yields {
         let total = u64::try_from(material.count).unwrap_or(0) * u64::from(count);
@@ -544,7 +518,7 @@ fn collect(
 /// ([`crate::item_limits`]); `None` for no limit.
 type Room<'a> = dyn Fn(&Inventory, &str) -> Option<u64> + 'a;
 
-/// Logs, the first time for each prefab, a yield the item catalog lacks (section 2.3).
+/// Logs, the first time for each prefab, a yield the item catalog lacks.
 fn lacking(prefab: &str) {
     static LOGGED: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
     if LOGGED
@@ -555,7 +529,7 @@ fn lacking(prefab: &str) {
     }
 }
 
-/// Buys `record` back into `inventory` (module docs): its yield × its count goes ([`take`]) and
+/// Buys `record` back into `inventory`: its yield * its count goes ([`take`]) and
 /// its item comes ([`Inventory::add`] at `now`), its decay statuses as they were.
 fn restore(
     inventory: &mut Inventory,

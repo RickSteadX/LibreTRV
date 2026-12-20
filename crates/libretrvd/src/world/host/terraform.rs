@@ -1,21 +1,5 @@
-//! The world host's part of terraforming (`libretrv_world::terraform`; docs/flows.md
-//! "Terraforming"), as the official server answered the owner's two (OBSERVED 2):
-//!
-//! - `SetZoneId (key)`: nothing on the world connection; the area's map columns, as they stand,
-//!   in one burst on the map connection ([`WorldHost::set_zone_id`]).
-//! - `StartZoneChange ()`, in one tick: `Cancel` on the terraformer to its player, then the whole
-//!   world definition with the zone appended (`WORLD_004DBA16 {0 world, 2 definition}`) to every
-//!   player of the world, then the terraformer used up; then the despawns of what stood in the
-//!   zone, and the area's map columns made anew to whoever holds them
-//!   ([`WorldHost::start_zone_change`]). No cost but the item, and no notice.
-//!
-//! Not served (ours): the zone's linked portal's `LinkedPortalService` delta (trvd serves no
-//! linked portals), the item's take in two steps (trvd sends its usual take), and the official
-//! delays (0.4 s before the despawns, 1.4 to 1.8 s before the columns): trvd sends each at once,
-//! the columns as its ground pool makes them.
-//!
-//! A refusal ends the client's terraform mode with `Cancel` too (INFERRED), with its notice when
-//! it has one ([`TerraformRefusal::notice`]).
+//! The world host's part of terraforming (`libretrv_world::terraform`
+//! "Terraforming"), as the official server answered the two terraformer uses in a capture.
 
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
@@ -33,10 +17,10 @@ use crate::protocol::{self, messages as wire};
 use crate::world::net_event;
 
 /// How long a terraform's map columns the ground pool has not made yet still go to a player
-/// ([`WorldHost::send_terraform_areas`]); ours. The official ones came within 4.3 s.
+/// ([`WorldHost::send_terraform_areas`]). The official ones came within 4.3 s.
 const AREA_WAIT: Duration = Duration::from_secs(30);
 
-/// The most map columns of a terraform's area that go to a player at once (ours: a typical area,
+/// The most map columns of a terraform's area that go to a player at once (a typical area,
 /// 160 to 170 columns, in one burst as the official 132 came, within the map-data outbox at the
 /// largest columns).
 const AREA_BURST: usize = 200;
@@ -83,12 +67,8 @@ pub(crate) fn terraformed_of(registry: &Registry, world: WorldId) -> Vec<ClubZon
 
 impl WorldHost {
     /// The player of `session` picked the zone `key` with its terraformer `item` of the container
-    /// `container` (`SetZoneId`, module docs): the pick is kept for its `StartZoneChange`, and the
+    /// `container` (`SetZoneId`): the pick is kept for its `StartZoneChange`, and the
     /// area's map columns go to it.
-    ///
-    /// # Errors
-    ///
-    /// The refusal of the pick ([`Registry::terraform_site`]), its client told.
     pub(crate) fn set_zone_id(
         &mut self,
         session: SessionId,
@@ -111,14 +91,8 @@ impl WorldHost {
     }
 
     /// The countdown of `session`'s player's terraform with its terraformer `item` of the
-    /// container `container` ended (`StartZoneChange`, module docs): its pick is made, stored with
-    /// the item's take in one commit. `None` when the store failed, the client told as for a
-    /// refusal.
-    ///
-    /// # Errors
-    ///
-    /// The refusal of the terraform ([`Registry::terraform_site`]), its client told; a
-    /// `StartZoneChange` without a pick of the item is `NoZone`.
+    /// container `container` ended (`StartZoneChange`): its pick is made, stored with
+    /// the item's take in one commit.
     pub(crate) fn start_zone_change(
         &mut self,
         store: &mut Store,
@@ -202,7 +176,7 @@ impl WorldHost {
         let libretrv_world::zones::Hex { q, r } = site.area.hex;
         let (edits, objects) = made.removed;
         info!(world = %site.world, account = %site.account, q, r, objective = %site.objective, edits, objects, "a club's zone terraformed");
-        // Its club's log: 11 WorldTerraformed by the player (OBSERVED 2: CLUB_STATE's entry
+        // Its club's log: 11 WorldTerraformed by the player (2: CLUB_STATE's entry
         // `{1: 11, 2: time, 3: the actor}`, 62 and 82 ms after the tick).
         let logged = LogKind::WorldTerraformed.at(self.registry.wall_ms(now));
         self.club_log(site.club, vec![logged.by(site.account)]);
@@ -237,7 +211,7 @@ impl WorldHost {
     }
 
     /// `WORLD_004DBA16 {0: the world, 2: its whole definition}` with its terraformed zones `zones`,
-    /// its like count `likes` (`likes`) and its clock at `now` (module docs); none when the world
+    /// its like count `likes` (`likes`) and its clock at `now`; none when the world
     /// is no live club's.
     pub(super) fn terraformed_definition(
         &self,
@@ -284,7 +258,7 @@ impl WorldHost {
     }
 
     /// `ReceiveItemRPC [item, "Cancel", 169, ""]` on `session`'s player's terraformer `item` of the
-    /// container `container`: the end of its client's terraform mode (OBSERVED 2).
+    /// container `container`: the end of its client's terraform mode (2).
     fn cancel(&self, session: SessionId, item: i64, container: u32) -> RawMessage {
         let own = self
             .members
@@ -294,7 +268,7 @@ impl WorldHost {
         protocol::item_rpc_reply(own, container, item, net_event::CANCEL, component, &[])
     }
 
-    /// A terraform refused (module docs): `Cancel`, then the refusal's notice when it has one.
+    /// A terraform refused: `Cancel`, then the refusal's notice when it has one.
     fn refuse_terraform(
         &mut self,
         session: SessionId,
@@ -337,10 +311,9 @@ impl WorldHost {
         self.send_terraform_areas(now);
     }
 
-    /// At a think, the map columns of terraforms' areas still to send (module docs): to each
-    /// player with room in its map-data outbox, the columns its world's ground pool has made, at
-    /// most [`AREA_BURST`], in one frame, then what stands in them. A player gone from the world, or past the wait, is
-    /// sent no more of them.
+    /// At a think, the map columns of terraforms' areas still to send. Each player with room in
+    /// its map-data outbox gets the columns its world's ground pool has made, at most
+    /// [`AREA_BURST`], in one frame. Then what stands in them.
     pub(super) fn send_terraform_areas(&mut self, now: Instant) {
         self.terraforms
             .picked

@@ -1,18 +1,6 @@
-//! The Loot Collector's yields (FACT, the 103-457 exe and install). The client previews them from
+//! The Loot Collector's yields (the 103-457 exe and install). The client previews them from
 //! these tables and never asks the server, so trvd reads the same ones and gives what the window
 //! showed.
-//!
-//! `prefabs/crafting/deconstruct` routes an item to a rule table by station kind
-//! ([`upgrade_station`]): its root field 0 by item type, field 1 by collection type and field 2 by
-//! prefab path, each entry `{0 key, 1 table, 2 kind}` (loader `FUN_1405af8e0`). An item without a
-//! collectable (0x1BE) goes by its path at the kind, else by its type at the kind, else by its
-//! type at AnyDeconstructor, where the first entry of its type counts; a collectable by its path,
-//! else by its collection type (`FUN_1405ad700`, `FUN_1405af0e0`). A route counts only when its
-//! table loaded. A table's root field 0 lists rules `{0 tags, 1 materials, 2 map of level → {0
-//! materials}}`: each rule whose tags the item holds all of adds its materials and those of the
-//! item's level, in rule order, skipping a count ≤ 0 or an empty path (`FUN_1405ad3d0`); a prefab
-//! given twice is summed (INFERRED). No chance is involved. `prefabs/crafting/blacklist` names the
-//! items the window never lists (`FUN_14066d490`).
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -31,7 +19,7 @@ pub const DECONSTRUCT_PATH: &str = "prefabs/crafting/deconstruct";
 /// Where the items the window never lists live.
 pub const BLACKLIST_PATH: &str = "prefabs/crafting/blacklist";
 
-/// One rule of a table (module docs).
+/// One rule of a table.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 pub struct YieldRule {
     /// Field 0: every tag the item must hold; none matches every item.
@@ -51,14 +39,14 @@ pub struct Deconstructable<'a> {
     pub item_type: i64,
     /// Its collection type when it is a collectable (`ItemDef::collection`).
     pub collection: Option<i64>,
-    /// Its tag set: its tags, its rarity's ([`rarity_tag`]), a piece's stat bonus, a gem's tier and
-    /// colour.
+    /// The item's tag set: its own tags, its rarity tag ([`rarity_tag`]), a gear piece's stat
+    /// bonus, and a gem's tier and colour.
     pub tags: Vec<String>,
-    /// Its level: a piece's stars, a gem's level, else −1.
+    /// Its level: a piece's stars, a gem's level, else -1.
     pub level: i64,
 }
 
-/// The routes, the rule tables and the blacklist (module docs).
+/// The routes, the rule tables and the blacklist.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 pub struct DeconstructBook {
     /// Root field 0, in file order: (item type, kind, table).
@@ -76,10 +64,6 @@ pub struct DeconstructBook {
 impl DeconstructBook {
     /// Reads [`DECONSTRUCT_PATH`], each table it names and [`BLACKLIST_PATH`]; an empty book when
     /// the install lacks the routes, a table or blacklist it lacks left out.
-    ///
-    /// # Errors
-    ///
-    /// [`Error`] when a file the install lists cannot be read.
     pub fn load(install: &Install) -> Result<Self, Error> {
         let read = |path: &str| -> Result<Option<_>, Error> {
             let path = format!("{path}.binfab");
@@ -159,7 +143,7 @@ impl DeconstructBook {
         self.blacklist.contains(path)
     }
 
-    /// What `item` gives at a station of `kind`, per unit, in rule order (module docs).
+    /// What `item` gives at a station of `kind`, per unit, in rule order.
     #[must_use]
     pub fn yields(&self, item: &Deconstructable<'_>, kind: i64) -> Vec<Material> {
         let rules = self.table(item, kind).unwrap_or_default();
@@ -185,7 +169,7 @@ impl DeconstructBook {
         out
     }
 
-    /// The rules `item` is looked up in at `kind` (module docs).
+    /// The rules `item` is looked up in at `kind`.
     fn table(&self, item: &Deconstructable<'_>, kind: i64) -> Option<&[YieldRule]> {
         let loaded = |table: &str| self.tables.get(table).map(Vec::as_slice);
         let at = |routes: &[(i64, i64, String)], key, kind| {
@@ -241,9 +225,9 @@ fn rules(data: &[u8]) -> Vec<YieldRule> {
     objects(root, 0).map(rule).collect()
 }
 
-/// The tag of a rarity the rules match (FACT `FUN_1407eee40`): `Shadow Level n` for Shadow1 to 5,
-/// `Radiant` and `Stellar Level n` for their alternating values, `Crystal` and `Mystic Level n`,
-/// else the exe's name of the rarity ("Invalid" for none it names).
+/// The tag of a rarity the rules match (`FUN_1407eee40`): `Shadow Level n` for Shadow1 to 5, and
+/// `Radiant` and `Stellar Level n` for their alternating values. Then come `Crystal` and `Mystic
+/// Level n`. Else the exe's name of the rarity ("Invalid" for none it names).
 #[must_use]
 pub fn rarity_tag(rarity: i64) -> String {
     use item_rarity::{CRYSTAL1, MYSTIC1, RADIANT1, SHADOW1, STELLAR1};

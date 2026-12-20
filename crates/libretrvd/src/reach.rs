@@ -1,10 +1,7 @@
-//! Where the quests' givers and targets stand (data/reach.yaml; the quest framework's C4): a
-//! quest trvd serves holds a step a player can reach, each of its givers (an NPC whose adventure
-//! source pool holds it, `crate::world::host::adventures`) standing somewhere and each of its
-//! `interacted` parts with a target that stands. What stands only in a world a config switch
-//! serves is a [`SwitchRow`]: with the switch off, startup names the quests that then wait
-//! ([`warn_switches`]). What stands nowhere trvd serves is a [`LeftOut`], with why. The census
-//! test holds every served quest of the install to the hub, the adventure worlds and the delves.
+//! Where the quests' givers and targets are placed (data/reach.yaml). A quest trvd serves holds
+//! a step a player can reach. Each of its givers (an NPC whose adventure source pool holds it,
+//! `crate::world::host::adventures`) is placed somewhere. Each of its `interacted` parts has a
+//! placed target.
 
 use std::collections::BTreeMap;
 use std::sync::LazyLock;
@@ -73,7 +70,7 @@ pub(crate) fn data() -> &'static ReachData {
     &DATA
 }
 
-/// The install's activity files whose adventures no yearly event gives (FACT, the files'
+/// The install's activity files whose adventures no yearly event gives (the files'
 /// names: their adventures' givers stand all year): beside them a thread's steps and the
 /// expertise files' are none of an event's.
 const NON_EVENT_FILES: [&str; 15] = [
@@ -121,10 +118,10 @@ pub(crate) fn interacted(activity: &Activity) -> impl Iterator<Item = &Objective
 }
 
 impl ReachData {
-    /// The adventures of `book` that wait while `switch` is off, in id order: those of no yearly
-    /// event ([`non_event`]) all of whose givers, or all the targets of one of whose
-    /// `interacted` parts, stand only in its world, but the thread steps that then complete at
-    /// once (data/golden_thread.yaml `auto_complete`).
+    /// The adventures of `book` that wait while `switch` is off, in id order. These are those of
+    /// no yearly event ([`non_event`]) all of whose givers, or all the targets of one of whose
+    /// `interacted` parts, stand only in its world. The thread steps that then complete at once
+    /// are left out (data/golden_thread.yaml `auto_complete`).
     pub(crate) fn needing(&self, book: &Activities, switch: Switch) -> Vec<String> {
         let only = |prefab: &str| {
             (self.switches.iter())
@@ -147,8 +144,7 @@ impl ReachData {
     }
 }
 
-/// At startup: for each switch `config` leaves off, warns of the adventures that then wait
-/// (module docs).
+/// At startup: for each switch `config` leaves off, warns of the adventures that then wait.
 pub(crate) fn warn_switches(config: &Config, book: &Activities) {
     for switch in Switch::ALL
         .into_iter()
@@ -196,7 +192,7 @@ mod tests {
     }
 
     #[test]
-    fn the_built_in_data_reads_with_a_source_on_every_row() {
+    fn builtin_rows_have_sources() {
         let data = data();
         let rows = (data.switches.iter())
             .map(|row| (&row.prefab, &row.src))
@@ -210,7 +206,7 @@ mod tests {
     /// Startup's names: the Geodian Guild's adventures wait without the geode hub, the hub's
     /// pebble adventure among them, an adventure of a giver beside it does not.
     #[test]
-    fn a_switch_off_names_the_adventures_only_its_world_gives() {
+    fn switch_off_names_lost_adventures() {
         let mut book = Activities::default();
         for id in ["gabbro", "both"] {
             let activity = Activity {
@@ -231,11 +227,11 @@ mod tests {
         assert_eq!(data().needing(&book, Switch::GeodeHub), ["gabbro"]);
     }
 
-    /// Where trvd stands prefabs for every player: the hub (its entry's spawns and the golden
-    /// thread's hub NPCs), the adventure worlds of every zone level (their pads and outposts), the
-    /// Good Karma NPCs and the delves' NPCs; and, apart, the tutorial world's pads and the
-    /// Shadow Tower's lobby, which `world.dungeons` serves (its kit's entity records, which the
-    /// lobby places: `libretrv_world::tower::Tower::lobby_objects`).
+    /// Where trvd stands prefabs for every player: the hub (its entry's spawns and the capture
+    /// thread's hub NPCs) and the adventure worlds of every zone level (their pads and outposts).
+    /// Also the Good Karma NPCs and the delves' NPCs. Apart from these, the tutorial world's pads
+    /// and the Shadow Tower's lobby, which `world.dungeons` serves. The lobby places its kit's
+    /// entity records (`libretrv_world::tower::Tower::lobby_objects`).
     struct Standing {
         always: BTreeSet<String>,
         tutorial: BTreeSet<String>,
@@ -352,7 +348,7 @@ mod tests {
                 .chain(left_out)
                 .any(|row| row.eq_ignore_ascii_case(prefab))
         };
-        // The bag's: an item or ability the player holds and uses (ours).
+        // The bag's: an item or ability the player holds and uses.
         let own = |prefab: &str| prefab.starts_with("item/") || prefab.starts_with("abilities/");
         // The steps that complete at once whatever the config serves.
         let auto: BTreeSet<&str> = (threads.auto_complete.iter())
@@ -433,13 +429,12 @@ mod tests {
         gaps.into_iter().collect()
     }
 
-    /// The census (C4): over the install `TRV_INSTALL`, the hub entry `TRV_PRIVATE_ENTRY` and the
-    /// archive `TRV_DUNGEON_ARCHIVE`, every quest trvd serves has each giver and a target of each
-    /// `interacted` part standing, or a row of data/reach.yaml says why not; with the tutorial on,
-    /// its steps find their targets in the tutorial world itself. The `world.dungeons` rows stand
-    /// in the Shadow Tower's lobby.
+    /// The census runs over the install `TRV_INSTALL`, the hub entry `TRV_PRIVATE_ENTRY` and the
+    /// archive `TRV_DUNGEON_ARCHIVE`. Every quest trvd serves has each giver and a target of each
+    /// `interacted` part standing, or a row of data/reach.yaml says why not. With the tutorial on,
+    /// its steps find their targets in the tutorial world itself.
     #[test]
-    fn private_every_served_quest_has_its_givers_and_targets_standing() {
+    fn private_quest_givers_standing() {
         let (Some(root), Some(entry), Some(archive)) = (
             std::env::var_os("TRV_INSTALL"),
             std::env::var_os("TRV_PRIVATE_ENTRY"),

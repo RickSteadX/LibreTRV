@@ -1,64 +1,5 @@
 //! An account's collections: what it owns, what it chose for its bar, and what that adds to its
 //! stats and power rank.
-//!
-//! An account owns a collectable when the game gives it every player (the install's
-//! `collections/unlocks` defaults, with the default mount and magrider), when it is a level skin of
-//! a class it owns at that level, when it earned it (a `collections` row of the kind's admin name,
-//! which survives restarts), or when an admin turned its all-collections test switch on
-//! ([`COLLECTIONS_ALL_KEY`], `account.collections`), which owns every collectable but the recipes
-//! and the badges play earns and writes no row ([`crate::world::content::PlayerBuilder::owns`],
-//! [`WorldHost::switch_collections`]). `collection.grant` writes rows, with what each collectable
-//! brings (the unlocks' child rules), and `collection.remove` deletes them; a default cannot be
-//! removed. Play writes them the same way ([`WorldHost::collect`]): an unlocker or a stash used, a
-//! craft, a claim, a store product and the Loot Collector's styles. A class's level skin writes no
-//! row; a class that first reaches it in play pays its mastery ([`WorldHost::class_mastery`]). What
-//! it owns makes its collection bonuses (`libretrv_world::stats::Source::Bonuses`, each collectable's
-//! 0x2E2 with no special case, FACT `FUN_14064dfe0`); the collectables on its bar their own
-//! modifiers and power rank under their slot types' names (`Source::Chosen`, gear-items.md section
-//! 6.1). A change goes the way every other does: 0x1BC and the bar in place
-//! ([`crate::world::content::HubEntry::changes`]), the stats and power rank through libretrv-world
-//! ([`libretrv_world::Registry::set_granted`]). Removing the collectable that stands on the bar clears
-//! its kind's choice, so its bar slot empties in place, and a slot whose collectable changes takes
-//! a fresh id; the kind of a conveyance its player rides keeps what it shows until the ride ends
-//! (docs/research/client-crashes.md).
-//!
-//! The badges with a group and rank are owned only as the store's [`libretrv_store::BADGE_COLLECTION`]
-//! rows, which a tier's claim and an admin's change add and
-//! delete (`super::badges`).
-//!
-//! The first start after store migration 18 ([`MIGRATION_MARKER`]) replays what the rewards
-//! already paid gave each account (its claims, its badge tiers paid, its mastery rewards paid),
-//! since those once paid no collectable, and turns the switch on for the accounts of
-//! `admin.chat_accounts`, the admin's own test accounts ([`WorldHost::settle_collections`]). Each
-//! start gives every account that owns a store costume the styles its products list with it that
-//! the account lacks ([`WorldHost::settle_costume_pieces`]).
-//!
-//! A player's favourites, the collectables it starred (`SetFavorite`) and reordered
-//! (`SwapFavoritePositions`), are kept per kind by position ([`FAVORITES_KEY`],
-//! [`crate::world::content::Favorites`]) and shown in each kind object's f2; a change answers
-//! with the kind's f2 whole, and a swap of a key that is no favourite with `OnSwapFavoriteFail`
-//! (FACT, `FUN_140651020`). The client waits for the answer (FACT).
-//!
-//! The geode companions (kind 16) and the mementos (kind 18) are owned like the fish: by rows,
-//! keyed as their collection tables list them (`collection_geodecompanion`, `collection_memento`;
-//! FACT). A memento comes from its unlocker or its craft; a companion joins once its item reaches
-//! the player's bags (FACT `$Collections_Category_GeodeCompanion_Description`, "Unlocked when you
-//! obtain a companion from Geode"; [`WorldHost::collect_companions`]), and pays its Geode mastery.
-//!
-//! A player's ally looks (`EquipPetAppearance (key)`, `EquipGeodeCompanionAppearance (key)` and
-//! their unequips on 0x1B6, which the collections window sends for an owned pet or companion,
-//! FACT `FUN_140195120`) are kept per class ([`ALLY_LOOKS_KEY`]) and shown in 0x1B6 f1 and f2 of
-//! the active class's element, to the player and the others ([`WorldHost::ally_look`]). The pet
-//! look puts its pet's NPC beside the player in place of the ally on its bar's, which keeps its
-//! stats and effects (ours: no capture shows the official ally); a look with no ally on the bar
-//! shows nothing. Its Recently Acquired (0x1BC f20: each collectable earned, recipes aside) and
-//! Recently Equipped (f19: each `Equip` of the bar) lists are kept ([`RECENT_KEY`],
-//! [`crate::world::content::RecentLists`]).
-//!
-//! Recipes are kind 1: every player knows those that need no unlocking, which the builder lists,
-//! and those it unlocked are the store's [`RECIPE_COLLECTION`] rows, which an admin's
-//! `collection.grant` and `collection.remove` of kind recipe add and delete. A player in a world
-//! gets its list whole at once, in 0x1BC field 1, which goes only when its recipes change.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -84,7 +25,7 @@ use crate::world::content::{AllyLook, Collected, Favorites, HubEntry, PlayerProf
 pub(crate) const FAVORITES_KEY: &str = "favorites";
 
 /// The key of `profile_meta`'s `extra` under which trvd keeps an account's all-collections
-/// switch (module docs): `true` on, absent or `false` off.
+/// switch: `true` on, absent or `false` off.
 pub(crate) const COLLECTIONS_ALL_KEY: &str = "collections_all";
 
 /// The key of `profile_meta`'s `extra` under which trvd keeps a player's ally looks, by class
@@ -95,7 +36,7 @@ pub(crate) const ALLY_LOOKS_KEY: &str = "ally_looks";
 /// ([`crate::world::content::RecentLists`]).
 pub(crate) const RECENT_KEY: &str = "recent";
 
-/// Which of its ally's looks a player sets (module docs): 0x1B6 f1 or f2.
+/// Which of its ally's looks a player sets: 0x1B6 f1 or f2.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum AllyLookKind {
     /// The pet look (`EquipPetAppearance`), of a pet (kind 3).
@@ -114,7 +55,7 @@ impl AllyLookKind {
     }
 }
 
-/// The marker store migration 18 leaves for trvd's next start (module docs).
+/// The marker store migration 18 leaves for trvd's next start.
 pub(crate) const MIGRATION_MARKER: &str = "migration18_collections_earned";
 
 /// The audit action of a change of the all-collections switch.
@@ -189,7 +130,7 @@ fn audit_change(store: &mut Store, actor: Actor, account: AccountId, grant: bool
     }
 }
 
-/// The slot type of an ally on the bar (FACT, the install's allies' 0x82 field 0).
+/// The slot type of an ally on the bar (the install's allies' 0x82 field 0).
 const ALLY_SLOT_TYPE: usize = 11;
 
 /// An NPC prefab as the ally's 0x9A names it, below `prefabs/` without the extension, as a
@@ -258,8 +199,6 @@ impl WorldHost {
     /// `session`'s player starred (`on`) or unstarred the collectable `key` of kind `kind` in its
     /// collections window (`SetFavorite (int kind, string key, bool)`, `crate::world::game`), as
     /// [`Favorites::star`] changes them; the store keeps them and its client gets the kind's f2.
-    /// A star of a key the window does not list is refused; one that changes nothing answers
-    /// nothing.
     pub(crate) fn set_favorite(
         &mut self,
         store: &mut Store,
@@ -280,9 +219,9 @@ impl WorldHost {
 
     /// `session`'s player moved its favourite `a` of kind `kind` to `b`'s place in its
     /// collections window, and `b` to `a`'s (`SwapFavoritePositions (int kind, string a, string
-    /// b)`, `crate::world::game`): kept and answered as [`WorldHost::set_favorite`]; when either
-    /// is no favourite, nothing changes and its client gets `OnSwapFavoriteFail (int kind)`
-    /// (FACT, `FUN_140651020`, `FUN_1406511a0`).
+    /// b)`, `crate::world::game`). It is kept and answered as [`WorldHost::set_favorite`]. When
+    /// either is no favourite, nothing changes and its client gets `OnSwapFavoriteFail (int
+    /// kind)` (`FUN_140651020`, `FUN_1406511a0`).
     pub(crate) fn swap_favorites(
         &mut self,
         store: &mut Store,
@@ -300,9 +239,9 @@ impl WorldHost {
         self.keep_favorites(store, session, kind, favorites)
     }
 
-    /// `session`'s player's favourites become `favorites`, changed in kind `kind`: stored, held,
-    /// and its kind object's f2 sent whole to its own client, a map the client clears first
-    /// (FACT, the map reader's ops; ours the form, which no capture shows).
+    /// `session`'s player's favourites become `favorites`, changed in kind `kind`. They're
+    /// stored and held, and its kind object's f2 is sent whole to its own client, a map the
+    /// client clears first. The form is a guess, as the official one is unknown.
     fn keep_favorites(
         &mut self,
         store: &mut Store,
@@ -336,7 +275,7 @@ impl WorldHost {
             .unwrap_or_default()
     }
 
-    /// What `account` earned of the collectables and its all-collections switch (module docs):
+    /// What `account` earned of the collectables and its all-collections switch:
     /// its rows of every kind but recipes and classes, each as the builder spells it, and whether
     /// it goes without the stand-ins ([`WorldHost::begins_in_tutorial`]).
     pub(super) fn stored_collected(&self, store: &mut Store, account: AccountId) -> Collected {
@@ -363,13 +302,8 @@ impl WorldHost {
     }
 
     /// Turns `account`'s all-collections switch on (`all`) or off, as an admin does
-    /// (`account.collections`; module docs): stored, audited, and shown at once to its player in
-    /// a world ([`WorldHost::show_collections`]); its rows stay as they are. Returns whether its
-    /// player was in a world, and its power rank and Light then.
-    ///
-    /// # Errors
-    ///
-    /// [`StoreError`] when the store refuses the write; nothing changed then.
+    /// (`account.collections`): stored, audited, and shown at once to its player in
+    /// a world ([`WorldHost::show_collections`]); its rows stay as they are.
     pub(crate) fn switch_collections(
         &mut self,
         store: &mut Store,
@@ -402,10 +336,9 @@ impl WorldHost {
     }
 
     /// The collectables an admin's change names among what the builder may give, each with its
-    /// `KCollectionType`: one key (`kind` its kind, else the one the builder finds it of), or
-    /// with `kind` alone every collectable of that kind, the defaults left out of a
-    /// removal. Refused, with why, for a key or kind the builder does not have, and for removing a
-    /// default, which the game gives every player back (FACT, `0x140651ef0`).
+    /// `KCollectionType`. One key (`kind` its kind, else the one the builder finds it of), or
+    /// with `kind` alone every collectable of that kind. The defaults are left out of a
+    /// removal.
     pub(crate) fn collectables_named(
         &self,
         key: Option<&str>,
@@ -435,13 +368,8 @@ impl WorldHost {
     }
 
     /// Gives `account` the collectables of `given` (each `KCollectionType` and key) it has not
-    /// earned, with what each brings, as its rows (module docs): the one grant of play and of an
-    /// admin. Returns the new ones as the builder spells them, for the caller to show and, for
-    /// play, to pay their mastery ([`WorldHost::show_unlocked`]).
-    ///
-    /// # Errors
-    ///
-    /// [`StoreError`] when the store refuses a write; the rows written before it stay.
+    /// earned, with what each brings, as its rows: the one grant of play and of an
+    /// admin.
     pub(super) fn collect<'a>(
         &self,
         store: &mut Store,
@@ -480,11 +408,7 @@ impl WorldHost {
 
     /// Gives `account` the collectables `keys` (`grant`), with what they bring, as rows
     /// ([`WorldHost::collect`]), or takes their rows away, as an admin does (`collection.grant`,
-    /// `collection.remove`; module docs), shown at once and audited.
-    ///
-    /// # Errors
-    ///
-    /// [`StoreError`] when the store refuses a write; the rows written before it stay.
+    /// `collection.remove`), shown at once and audited.
     pub(crate) fn change_collections(
         &mut self,
         store: &mut Store,
@@ -589,8 +513,8 @@ impl WorldHost {
     }
 
     /// `session`'s player's account now holds `collected`, and the kinds of `cleared` have
-    /// nothing chosen: its collections and bar change in place for it and the others
-    /// ([`WorldHost::show_change`]), then its stats ([`WorldHost::regrant`]), what it wears
+    /// nothing chosen. Its collections and bar change in place for it and the others
+    /// ([`WorldHost::show_change`]). Then its stats ([`WorldHost::regrant`]), what it wears
     /// ([`WorldHost::rewear`]: a vial or an emblem taken away stops working) and its ally.
     pub(super) fn show_collections(
         &mut self,
@@ -610,10 +534,9 @@ impl WorldHost {
         self.sync_ally(store, session);
     }
 
-    /// `session`'s player as `change` leaves its member: its own entity and the others' view of
-    /// it change in place ([`HubEntry::changes`]), each bar slot whose item changed under a fresh
-    /// id, so that the client never takes a new prefab under an old one
-    /// (docs/research/client-crashes.md).
+    /// `session`'s player as `change` leaves its member. Its own entity and the others' view of
+    /// it change in place ([`HubEntry::changes`]). Each bar slot whose item changed goes under a
+    /// fresh id, so that the client never takes a new prefab under an old one.
     fn show_change(
         &mut self,
         store: &mut Store,
@@ -657,9 +580,7 @@ impl WorldHost {
     }
 
     /// The recipes an admin's change names: the one `prefab` names (`recipes/<id>`, case
-    /// ignored), or every one that needs unlocking, as the registry spells them. Refused, with
-    /// why, for a recipe the registry lacks and for one every player knows, which the official
-    /// authority gives every player back (FACT, `FUN_1407599d0`).
+    /// ignored), or every one that needs unlocking, as the registry spells them.
     pub(crate) fn recipes_named(&self, prefab: Option<&str>) -> Result<Vec<String>, String> {
         let book = &self.registry.content().recipes;
         let Some(prefab) = prefab else {
@@ -685,12 +606,8 @@ impl WorldHost {
         Ok(vec![recipe.id.clone()])
     }
 
-    /// Unlocks the recipes `keys` for `account` (`grant`) or locks them again, as an admin does
-    /// (module docs), stored, shown at once and audited.
-    ///
-    /// # Errors
-    ///
-    /// [`StoreError`] when the store refuses a write; the rows written before it stay.
+    /// Unlocks the recipes `keys` for `account` (`grant`) or locks them again, as an admin does,
+    /// stored, shown at once and audited.
     pub(crate) fn change_recipes(
         &mut self,
         store: &mut Store,
@@ -740,8 +657,8 @@ impl WorldHost {
     }
 
     /// Brings `session`'s player's ally in line with the ally on its bar
-    /// ([`libretrv_world::Registry::set_ally`]): the NPC prefab its 0x9A names (FACT, the install)
-    /// comes beside it.
+    /// ([`libretrv_world::Registry::set_ally`]): the NPC prefab its 0x9A names comes beside
+    /// it.
     pub(super) fn sync_ally(&mut self, store: &mut Store, session: SessionId) {
         let events = self.ally_events(store, session);
         self.route(events, None);
@@ -756,7 +673,7 @@ impl WorldHost {
         let players = self.entry.players();
         let mut chosen = players.chosen_on_bar(&profile).into_iter();
         let chosen = chosen.find(|(_, slot_type)| *slot_type == ALLY_SLOT_TYPE);
-        // The active class's pet look, which the profile holds while it owns it (module docs).
+        // The active class's pet look, which the profile holds while it owns it.
         let look = (profile.ally_looks.get(&profile.active_class))
             .map(|look| look.pet.as_str())
             .filter(|pet| !pet.is_empty());
@@ -784,11 +701,10 @@ impl WorldHost {
     }
 
     /// `session`'s player put the look `key` of kind `which` on its ally in its active class, or
-    /// took it off (`None`), as the authority does (FACT `FUN_1406ce270`, `FUN_1406cdcf0`,
-    /// `FUN_1406ce720`; module docs): stored ([`ALLY_LOOKS_KEY`]), 0x1B6's class element changed in
+    /// took it off (`None`), as the authority does (`FUN_1406ce270`, `FUN_1406cdcf0`,
+    /// `FUN_1406ce720`). It is stored ([`ALLY_LOOKS_KEY`]). 0x1B6's class element is changed in
     /// place for the player and the others of its world, and a pet look's NPC beside it
-    /// ([`WorldHost::sync_ally`]). A look already on, or not on, changes nothing. Refused: a key of
-    /// no collectable of the kind, or one the player does not own.
+    /// ([`WorldHost::sync_ally`]).
     pub(crate) fn ally_look(
         &mut self,
         store: &mut Store,
@@ -849,7 +765,7 @@ impl WorldHost {
     }
 
     /// Adds the collectables `collected` to `session`'s player's Recently Acquired list, its
-    /// recipes aside (module docs), and stores its lists; the caller shows them.
+    /// recipes aside, and stores its lists; the caller shows them.
     pub(super) fn recently_acquired(
         &mut self,
         store: &mut Store,
@@ -867,7 +783,7 @@ impl WorldHost {
     }
 
     /// Adds the collectable `key` of kind `kind` that `session`'s player put on its bar to its
-    /// Recently Equipped list, once (module docs), and stores its lists; the caller shows them.
+    /// Recently Equipped list, once, and stores its lists; the caller shows them.
     pub(super) fn recently_equipped(
         &mut self,
         store: &mut Store,
@@ -932,7 +848,7 @@ impl WorldHost {
     }
 
     /// Each player whose bags took a geode companion its account had not earned
-    /// ([`WorldHost::note_companions`]) earns it (module docs): kept as its row, shown, its
+    /// ([`WorldHost::note_companions`]) earns it: kept as its row, shown, its
     /// mastery paid.
     pub(super) fn collect_companions(&mut self, store: &mut Store) {
         let due = self
@@ -1029,11 +945,11 @@ impl WorldHost {
         })
     }
 
-    /// Store migration 18's work at the first start after it (module docs), once and before any
-    /// player joins: for every account the collectables its rewards already paid, as rows, with
-    /// no mastery paid and nothing shown, and for each account of `admin.chat_accounts` the store
-    /// holds, the all-collections switch on, audited; in one transaction with the marker's
-    /// removal. A store that fails is tried again at the next start.
+    /// Store migration 18's work at the first start after it, once and before any player joins.
+    /// For every account, the collectables its rewards already paid, as rows, with no mastery
+    /// paid and nothing shown. For each account of `admin.chat_accounts` the store holds, the
+    /// all-collections switch on, audited. All in one transaction with the marker's removal. A
+    /// store that fails is tried again at the next start.
     pub(crate) fn settle_collections(&mut self, store: &mut Store) {
         match store.profile().has_marker(MIGRATION_MARKER) {
             Ok(true) => {}
@@ -1078,13 +994,11 @@ impl WorldHost {
         }
     }
 
-    /// Gives every account that owns a store costume, as a row of its own (whatever gave it: a
-    /// purchase, an unlocker, an admin's grant), the styles the store's products list with it
-    /// that it lacks ([`crate::world::content::Catalog::costume_pieces`]), with what they bring,
-    /// at each start before anyone joins (the owner, 2026-12-05: earlier buyers get the pieces).
-    /// Owning a costume owns its pieces, so a second start grants nothing. One store
-    /// transaction per account, audited as the server's [`GRANT_ACTION`]; an account the store
-    /// fails is left for the next start. Logs the accounts and the styles granted.
+    /// Gives every account that owns a store costume the styles the store's products list with
+    /// it that it lacks ([`crate::world::content::Catalog::costume_pieces`]). It owns the
+    /// costume as a row of its own, whatever gave it: a purchase, an unlocker, an admin's grant.
+    /// The styles come with what they bring. This runs at each start before anyone joins, so
+    /// that earlier buyers get the pieces too.
     pub(crate) fn settle_costume_pieces(&self, store: &mut Store) {
         use collection_type::{EQUIPMENT_APPEARANCE, SKIN};
         let players = self.entry.players();

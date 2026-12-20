@@ -1,23 +1,4 @@
-//! The path phase: a tier's start and its objectives (D3a; plan D3a).
-//!
-//! - **Tier start** ([`start_tier`], [`begin`]): D2's [`plan::start_tier`] (f20, f0's rows, f17,
-//!   f9, T.f0, T.f9), then f3 `setall` [X, crowd] ([`plan::requirement`]), f16 true, f15 false,
-//!   f10 0, f11 the monoliths left, and past the first tier f13 = W + 3600, f14 = W + 450 and
-//!   f4 = W + P (P the path's rating target, [`RatingData::target_at`]) with its players' records
-//!   copied without f2 (gap-1-10 §4). Then its path: each room's mobs on its homes but a monolith
-//!   room's ([`super::rooms`]), the checkpoint on the start's tag-14 cell
-//!   ([`super::checkpoint`]), a monolith on a tag-16 slot of each monolith room
-//!   ([`super::monolith`]); then `on_tier_start`.
-//! - **Objectives** ([`objective_met`]): npckills Σ f3 of the tier's path rows at the target;
-//!   checkpoints f10 ≥ f0; monoliths f11 at 0; killMiniBoss the mini boss's row f3 > 0. The crowd
-//!   ([`super::crowd`]) is sampled on the heartbeat ([`heartbeat`]), after the presence stamps
-//!   ([`super::presence`]). D3b's postpath asks [`path_met`] on its heartbeat.
-//! - The world crate has no clock of its own: W0's instant is the first tier start's `now`, from
-//!   which a delve's world age (0x3ac f13, f14, f4) and Unix ms (T.f0, pd.f2) count.
-//!
-//! Delayed steps ([`PathStep`]) run on the world's `later`: the monolith's reply and its pack's
-//! next frame, the checkpoint's activation, its restore after a woken send, and its use's
-//! teleport.
+//! The path phase: a tier's start and its objectives.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::{Duration, Instant};
@@ -66,7 +47,7 @@ pub enum PathPart {
     },
     /// 0x2C f0: the beam's particle, empty for none.
     Beam(String),
-    /// 0x52 s0 f2: the awake re-sends' value (gap-2-9 §5.3).
+    /// 0x52 s0 f2: the awake re-sends' value.
     Animation(i64),
     /// `TeleportTo` of the recipient's own entity: [(7, `at`), (5, `yaw` radians)].
     TeleportTo {
@@ -82,7 +63,6 @@ pub enum PathPart {
 pub enum PathStep {
     /// The monolith `monolith`'s reply to `session`'s use: its pack's frame.
     Wake {
-        /// The monolith.
         monolith: EntityId,
         /// Who used it.
         session: SessionId,
@@ -95,13 +75,9 @@ pub enum PathStep {
         target: EntityId,
     },
     /// The checkpoint `checkpoint` activates (its tier's first clear).
-    Activate {
-        /// The checkpoint.
-        checkpoint: EntityId,
-    },
+    Activate { checkpoint: EntityId },
     /// The checkpoint `checkpoint`'s f1 and text back for `session` after a woken send.
     Restore {
-        /// The checkpoint.
         checkpoint: EntityId,
         /// The client.
         session: SessionId,
@@ -110,7 +86,6 @@ pub enum PathStep {
     Teleport {
         /// The user.
         session: SessionId,
-        /// The tier.
         tier: u32,
     },
 }
@@ -120,7 +95,6 @@ pub enum PathStep {
 pub struct PathState {
     /// W0's instant: the first tier start's `now`.
     pub(crate) origin: Option<Instant>,
-    /// The next heartbeat.
     pub(crate) next_beat: Option<Instant>,
     /// Each started tier's path.
     pub(crate) tiers: BTreeMap<u32, TierPath>,
@@ -137,17 +111,15 @@ pub struct PathState {
 pub struct TierPath {
     /// Its 12 path rooms, k 0 to 11.
     pub(crate) rooms: Vec<super::rooms::RoomPath>,
-    /// Its checkpoint.
     pub(crate) checkpoint: Option<EntityId>,
     /// P, the lair controller's point.
     pub(crate) lair: [f32; 3],
-    /// Its crowd.
     pub(crate) crowd: super::crowd::Crowd,
 }
 
 /// Tier `n` begins at `now` over the delve's ground ([`begin`] with its plan and the ground's
-/// index of region n; D4 calls it for n > 0, the world's creation for n = 0). Nothing without a
-/// delve's ground.
+/// index of region n; the station calls it for n > 0, the world's creation for n = 0). Nothing
+/// without a delve's ground.
 pub fn start_tier(instance: &mut Instance, n: u32, now: Instant) -> Vec<Outgoing> {
     let Some(plan) = plan::plan_of(instance, n) else {
         return Vec::new();
@@ -162,7 +134,7 @@ pub fn start_tier(instance: &mut Instance, n: u32, now: Instant) -> Vec<Outgoing
     begin(instance, &plan, &index, now)
 }
 
-/// Tier `plan.n` begins at `now` on the ground `index` (module docs), `plan` the delve's plan
+/// Tier `plan.n` begins at `now` on the ground `index`, `plan` the delve's plan
 /// from now on.
 pub fn begin(
     instance: &mut Instance,
@@ -275,7 +247,7 @@ pub fn begin(
     events
 }
 
-/// Whether tier `n`'s objective X is met now (module docs); `false` outside a delve or before
+/// Whether tier `n`'s objective X is met now; `false` outside a delve or before
 /// the tier began.
 #[must_use]
 pub fn objective_met(instance: &Instance, n: u32) -> bool {
@@ -301,8 +273,8 @@ pub fn objective_met(instance: &Instance, n: u32) -> bool {
 }
 
 /// Whether tier `n`'s path is done at `now`: X met ([`objective_met`]) and the crowd too
-/// ([`super::crowd::met`]). D3b's postpath asks it on its heartbeat, after [`heartbeat`] sampled
-/// the crowd.
+/// ([`super::crowd::met`]). The lair's postpath asks it on its heartbeat, after [`heartbeat`]
+/// sampled the crowd.
 #[must_use]
 pub fn path_met(instance: &Instance, n: u32, now: Instant) -> bool {
     objective_met(instance, n) && super::crowd::met(instance, n, now)
@@ -428,7 +400,7 @@ pub(crate) fn delay(draw: u64, [low, high]: [u64; 2]) -> Duration {
     Duration::from_millis(low + draw % span)
 }
 
-/// A yaw in radians, −π to π, from `draw` (ours: the official ones spread over the circle).
+/// A yaw in radians, -π to π, from `draw` (the official ones spread over the circle).
 pub(crate) fn yaw_of(draw: u64) -> f32 {
     let unit = (draw >> 11) as f64 / (1_u64 << 53) as f64;
     ((unit * 2.0 - 1.0) * std::f64::consts::PI) as f32
@@ -453,10 +425,9 @@ impl crate::Registry {
 
 // the data
 
-/// data/delves/path.yaml (D3a). Its file holds each value's source.
+/// data/delves/path.yaml. Its file holds each value's source.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
-#[allow(missing_docs)]
 pub struct PathData {
     pub src: String,
     pub crowd: CrowdData,
@@ -469,7 +440,6 @@ pub struct PathData {
 /// path.yaml `crowd`.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
-#[allow(missing_docs)]
 pub struct CrowdData {
     pub min: u32,
     pub max: u32,
@@ -491,7 +461,6 @@ pub enum CrowdRule {
 /// path.yaml `rooms`.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
-#[allow(missing_docs)]
 pub struct RoomsData {
     pub mob_kind: u8,
 }
@@ -499,7 +468,6 @@ pub struct RoomsData {
 /// path.yaml `monolith`.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
-#[allow(missing_docs)]
 pub struct MonolithData {
     pub prefab: String,
     pub beam: String,
@@ -511,7 +479,6 @@ pub struct MonolithData {
 /// path.yaml `checkpoint`.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
-#[allow(missing_docs)]
 pub struct CheckpointData {
     pub prefab: String,
     pub offset: [f32; 3],
@@ -530,7 +497,6 @@ pub struct CheckpointData {
 /// path.yaml `presence`.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
-#[allow(missing_docs)]
 pub struct PresenceData {
     pub move_block: f32,
     pub postpath_ms: i64,
@@ -592,7 +558,7 @@ mod tests {
     const Y: i32 = 32;
 
     /// A depth-23 delve's world on flat ground, alice, bob and carol in it, its service named and
-    /// told.
+    /// sent.
     fn world() -> (Store, Registry, WorldId) {
         let mut store = Store::open_in_memory().unwrap();
         let blocks = BlockCatalog::from_palette(&palette()).unwrap();
@@ -622,8 +588,8 @@ mod tests {
     }
 
     /// Tier n's ground by hand: twelve rooms 6 blocks apart along x from x0 + 20, each with 4
-    /// homes, 2 prop slots and its room point; the start's checkpoint cell at x0 + (46, 0, 20);
-    /// the lair's P at x0 + (50, 0, 80).
+    /// homes, 2 prop slots and its room point. The start's checkpoint cell is at x0 + (46, 0,
+    /// 20). The lair's P is at x0 + (50, 0, 80).
     fn ground(n: u32) -> GroundIndex {
         let x0 = 832 * n as i32;
         let block = |k: i32| BlockIndex {
@@ -762,20 +728,9 @@ mod tests {
             if changes.iter().any(|change| [change.pos.x, change.pos.y, change.pos.z] == at))
     }
 
-    /// Each objective of the capture on a synthetic tier of its own (plan D3a test 1):
-    /// - checkpoints: f3 `setall` [checkpoints, crowd]; a room's last death clears it in its
-    ///   tick, after the kill (MobHit), the god strike at its room point, then the 0x3ac delta
-    ///   with f10 and f17; done at f0;
-    /// - npckills: credit by prefab to the first open row of the tier, `nokillcredit` none, done
-    ///   at the target;
-    /// - monoliths: f11 4; a use's reply 85-129 ms on, one frame of the pack's asset births, their
-    ///   activations and the monolith's 0x3C0 f0 + empty beam; the next frame each takes the
-    ///   user; the pack's last death strikes the monolith's cell; f11 4 → 0;
-    /// - killMiniBoss: its row credited and room 0 cleared;
-    /// - the crowd: a player 33.4 from P counts on the heartbeat, one 33.6 does not; the dead
-    ///   stay counted.
+    /// Each objective of the capture on a synthetic tier of its own.
     #[test]
-    fn each_path_objective_counts_shows_and_finishes_as_observed() {
+    fn path_objectives_match_observed() {
         let (_store, mut registry, world) = world();
         let mut now = Instant::now();
         let crowd = Requirement::crowd(0.25, 30.0);
@@ -1030,18 +985,8 @@ mod tests {
         assert!(!crate::delves::crowd::within([p[0], p[1], p[2] + 33.6], p));
     }
 
-    /// The checkpoint and presence (plan D3a test 2):
-    /// - the checkpoint's woken first send: 0x3BC {f0 false, f1 false} and the Text key, then its
-    ///   restore to that client, {f1 true} and `_Inactive`;
-    /// - a use before any clear: `$DelveCheckpoint_NotSet` as a system LOC to the user alone;
-    /// - the tier's first clear activates it 0.24-1.25 s on: {f0 true} and `_Active`;
-    /// - a use after clears: the next frame `TeleportTo` the highest cleared room's tag-15 cell +
-    ///   (0.5, 0, 0.5) facing π/2, the player moved there;
-    /// - presence: no stamp for half a block, a stamp on the heartbeat after a block's move; a
-    ///   teleport within the tier keeps it; a death adds its time to f1, the heartbeat after the
-    ///   next FinishTeleport stamps anew; postpath stamps T.f1 + 16; bossphase does not.
     #[test]
-    fn the_checkpoint_takes_players_back_and_presence_stamps_on_heartbeats() {
+    fn checkpoint_and_heartbeat_presence() {
         let (_store, mut registry, world) = world();
         let mut now = Instant::now();
         // Everyone away until the tier's columns sleep.

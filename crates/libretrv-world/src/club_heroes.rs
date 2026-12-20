@@ -1,32 +1,5 @@
-//! The Rally of Heroes (club part F): the heroes a club's Rally holds at its Hero Rally Points,
+//! The Rally of Heroes: the heroes a club's Rally holds at its Hero Rally Points,
 //! summoned, staying, banished, and where they stand.
-//!
-//! - **Points.** The Rally of Heroes (`placeable/fixture/adventure`) gives 3, 4 or 5 Hero Rally
-//!   Points by its tier (WIKI 87344; FACT the blueprints' `adventure_npc_slot_N_interactive`
-//!   blocks, 0x342 s1 f0 N, permission 21 ControlNPC). data/clubs.yaml `heroes.points` holds each
-//!   tier's cells (FACT, the blueprints).
-//! - **Summon.** A member whose rank holds ControlNPC who uses an empty point summons a hero into
-//!   every empty point (FACT the text `$Clubs_Adventures_Message_NoHeroes`; INFERRED the batch:
-//!   four heroes of the mature club came at one ms, OBSERVED 1). Each is drawn by weight from
-//!   `club/adventure_npcs` (FACT, [`libretrv_content::tables::Activities::heroes`]): the sum of
-//!   the weights of the club's fixtures at their tiers (INFERRED the sum), none twice (INFERRED).
-//!   The batch is rolled at the use; each hero comes `heroes.arrival_s` later (OBSERVED 1: 8 to
-//!   30 s between the rows' f2 and f3).
-//! - **Stay.** A hero stays its prefab's 0x336 s1.2 seconds from its coming (FACT the field;
-//!   INFERRED from then), then leaves; with `heroes.refill_after_stay` (ours) a new one is drawn
-//!   into its point at once.
-//! - **Banish.** A member with ControlNPC banishes a hero for its 0x336 s1.6 Clubits (INFERRED;
-//!   the log line "paid {1} Clubits to banish {2}", FACT). Heroes never sleep (FACT: every hero's
-//!   0x336 s1.3 and s1.4 are 0), so nothing wakes them (log 34 stays unused).
-//! - **Where.** A hero stands on its point's cell, turned with the Rally: a blueprint cell
-//!   (x, y, z) is (z, y, −x) from the Rally's anchor at one quarter turn, the hero's yaw π/2
-//!   (OBSERVED 1: five of five heroes). A placed Rally of Heroes fixture (part E) stands at its
-//!   blueprint's origin and turns, at its tier; a club that placed none has its Rally at
-//!   `heroes.rally`, from the spawn (ours), at its tier there. The draw weighs the club's placed
-//!   fixtures at their tiers, the Rally's among them.
-//!
-//! The club keeps its heroes ([`crate::clubs::Club::heroes`], stored as `club_heroes` rows); a
-//! loaded club world shows them and its points as server objects (`Registry::raise_rally`).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Instant;
@@ -41,14 +14,14 @@ use crate::geom::BlockPos;
 use crate::objects::ObjectView;
 use crate::registry::Registry;
 
-/// The most Hero Rally Points a Rally has, its tier 3's (FACT), the rows of the club's adventure
+/// The most Hero Rally Points a Rally has, its tier 3's, the rows of the club's adventure
 /// board.
 pub const MAX_POINTS: usize = 5;
 
-/// The Rally of Heroes fixture (FACT).
+/// The Rally of Heroes fixture.
 pub const RALLY: &str = "placeable/fixture/adventure";
 
-/// A Hero Rally Point's prefab is this, its number, then [`POINT_SUFFIX`] (FACT).
+/// A Hero Rally Point's prefab is this, its number, then [`POINT_SUFFIX`].
 const POINT_PREFIX: &str = "placeable/block/fixture/adventure_npc_slot_";
 const POINT_SUFFIX: &str = "_interactive";
 
@@ -67,7 +40,7 @@ pub struct HeroData {
     pub refill_after_stay: bool,
 }
 
-/// Where a club world's Rally stands until fixtures are placed (ours).
+/// Where a club world's Rally stands until fixtures are placed.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RallySpot {
@@ -188,8 +161,8 @@ pub enum HeroRefusal {
 }
 
 impl HeroRefusal {
-    /// The `$ClubUI_FixtureFailure_*` key the client shows for it (FACT the keys and texts; ours
-    /// which one each refusal takes).
+    /// The `$ClubUI_FixtureFailure_*` key the client shows for it (the keys and texts are the
+    /// install's; which one each refusal takes is trvd's).
     #[must_use]
     pub fn notice(self) -> &'static str {
         match self {
@@ -270,15 +243,15 @@ pub fn point_path(slot: u8) -> String {
     format!("{POINT_PREFIX}{slot}{POINT_SUFFIX}")
 }
 
-/// The blueprint cell `cell` turned `turns` quarter turns about the anchor: (z, y, −x) a turn
-/// (OBSERVED 1, module docs).
+/// The blueprint cell `cell` turned `turns` quarter turns about the anchor: (z, y, -x) a turn
+/// (1).
 #[must_use]
 pub fn turned(cell: [i32; 3], turns: u8) -> [i32; 3] {
     (0..turns % 4).fold(cell, |[x, y, z], _| [z, y, -x])
 }
 
-/// A hero's yaw at a Rally turned `turns` quarter turns: π/2 a turn (OBSERVED 1 at one turn,
-/// INFERRED the others).
+/// Returns a hero's yaw at a Rally turned `turns` quarter turns: pi/2 per turn. Only a single
+/// turn is confirmed.
 #[must_use]
 pub fn yaw(turns: u8) -> f32 {
     f32::from(turns % 4) * std::f32::consts::FRAC_PI_2
@@ -291,7 +264,6 @@ pub(crate) struct Rally {
     anchor: BlockPos,
     turns: u8,
     tier: u8,
-    /// Its points' objects, by number.
     points: BTreeMap<u8, ObjectId>,
     /// The heroes' objects, by point.
     heroes: BTreeMap<u8, ObjectId>,
@@ -307,7 +279,7 @@ impl Rally {
     }
 
     /// The quarter turns its objects are placed with, so that they face as the Rally does: a
-    /// placed object's turn is −π/2 (crate::objects).
+    /// placed object's turn is -π/2 (crate::objects).
     fn object_turns(&self) -> u8 {
         (4 - self.turns % 4) % 4
     }
@@ -318,7 +290,6 @@ impl Rally {
 pub struct BoardRow {
     /// The hero's entity.
     pub entity: EntityId,
-    /// Its prefab.
     pub prefab: String,
     /// When its batch was rolled, Unix ms.
     pub rolled_ms: i64,
@@ -334,7 +305,7 @@ pub struct BoardRow {
     pub summoner: Option<AccountId>,
 }
 
-/// A club log entry of a hero change, for trvd's club log (types 33 to 35, FACT
+/// A club log entry of a hero change, for trvd's club log (types 33 to 35,
 /// `$ClubLogLine_NpcAdded`, `_NpcChanged`, `_NpcRemoved`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct HeroLog {
@@ -342,7 +313,7 @@ pub struct HeroLog {
     pub kind: u32,
     /// The member; `None` for a hero that came by itself.
     pub actor: Option<AccountId>,
-    /// The hero's prefab, whose name key is `$prefabs_<path with _>_name` (research3: f7).
+    /// The hero's prefab, whose name key is `$prefabs_<path with _>_name`.
     pub prefab: String,
     /// The Clubits paid.
     pub cost: i64,
@@ -352,9 +323,7 @@ pub struct HeroLog {
 /// and despawns, the log entries.
 #[derive(Debug)]
 pub struct RallyChange {
-    /// The club.
     pub club: ClubId,
-    /// Its world.
     pub world: WorldId,
     /// The points whose heroes changed.
     pub slots: Vec<u8>,
@@ -393,14 +362,13 @@ fn fixture_tiers(placed: &[(String, u8)], tier: u8) -> Vec<(String, u8)> {
 impl Registry {
     /// Raises the Rally of Heroes of the club world `world`, just loaded: its points, and the heroes
     /// its club holds there; those whose stay ended meanwhile leave at the next
-    /// [`Registry::heroes_leave`], told as any departure. Nothing in a vault club's world or one
-    /// with no live club.
+    /// [`Registry::heroes_leave`], told as any departure.
     pub(crate) fn raise_rally(&mut self, world: WorldId) {
         let _ = self.raise(world);
     }
 
     /// Moves `world`'s Rally to where its club's fixtures put it now, after its Rally of Heroes
-    /// fixture was placed, taken up or upgraded (part E): its points and heroes taken away and
+    /// fixture was placed, taken up or upgraded: its points and heroes taken away and
     /// raised again there, every point's row in the change. `None` for a world with no Rally.
     pub fn move_rally(&mut self, world: WorldId) -> Option<RallyChange> {
         let old = self.rallies.remove(&world)?;
@@ -471,7 +439,7 @@ impl Registry {
         events
     }
 
-    /// Where `club`'s placed Rally of Heroes stands and its tier from 0 (part E's fixtures); `None`
+    /// Where `club`'s placed Rally of Heroes stands and its tier from 0 (from its fixtures); `None`
     /// when it placed none.
     fn placed_rally(&self, club: ClubId) -> Option<(libretrv_store::FixturePlace, u8)> {
         let book = self.clubs.as_ref()?;
@@ -484,7 +452,7 @@ impl Registry {
             .find_map(|owned| Some((owned.place?, owned.tier)))
     }
 
-    /// The fixtures `club` placed and their tiers from 0 (part E's).
+    /// The fixtures `club` placed and their tiers from 0.
     fn placed_fixtures(&self, club: ClubId) -> Vec<(String, u8)> {
         let Some(book) = self.clubs.as_ref() else {
             return Vec::new();
@@ -502,7 +470,7 @@ impl Registry {
     }
 
     /// The use of `subject` by `session`'s player at `now`: when it is a Hero Rally Point of its
-    /// club's world, a hero summoned into each empty point of the Rally (module docs). `None` when
+    /// club's world, a hero summoned into each empty point of the Rally. `None` when
     /// `subject` is no Hero Rally Point.
     pub fn use_rally_point(
         &mut self,
@@ -522,7 +490,7 @@ impl Registry {
     }
 
     /// `session`'s player summons heroes into the empty points of its club's Rally, the point
-    /// `slot` among them (module docs).
+    /// `slot` among them.
     fn summon(
         &mut self,
         store: &mut Store,
@@ -614,11 +582,7 @@ impl Registry {
     }
 
     /// `session`'s player banishes the hero at its club's point `slot`, which its club pays the
-    /// hero's 0x336 s1.6 Clubits for with `pay` (module docs), refused when it does not.
-    ///
-    /// # Errors
-    ///
-    /// The [`HeroRefusal`]; nothing changed then.
+    /// hero's 0x336 s1.6 Clubits for with `pay`, refused when it does not.
     pub fn banish_hero(
         &mut self,
         store: &mut Store,
@@ -646,7 +610,7 @@ impl Registry {
     }
 
     /// The heroes of every loaded club world whose stay ended by `now`, gone, and with
-    /// `refill_after_stay` new ones in their points (module docs).
+    /// `refill_after_stay` new ones in their points.
     pub fn heroes_leave(&mut self, store: &mut Store, now: Instant) -> Vec<RallyChange> {
         let wall = self.wall_ms(now);
         let worlds: Vec<WorldId> = self.rallies.keys().copied().collect();
@@ -712,7 +676,7 @@ impl Registry {
             if let Some((_, events)) = hero.and_then(|hero| instance.take_object(hero)) {
                 change.events.extend(events);
             }
-            // The hero stood on its point's cell (module docs).
+            // The hero stood on its point's cell.
             if let Some(point) = point {
                 instance.reclaim_cell(point);
             }
@@ -752,7 +716,7 @@ impl Registry {
         if let Some(rally) = self.rallies.get_mut(&world) {
             rally.heroes.insert(slot, id);
         }
-        // The hero stands on its point's cell (module docs).
+        // The hero stands on its point's cell.
         let point = rally.points.get(&slot).copied();
         if let (Some(point), Some(instance)) = (point, self.instance_mut(world)) {
             instance.reclaim_cell(point);
@@ -837,8 +801,8 @@ impl Registry {
         Some(rows)
     }
 
-    /// Whether `world`'s Rally holds a hero: it cannot be upgraded or removed then (FACT, the
-    /// exe's code 6 HasAdventureNpc; part E's).
+    /// Whether `world`'s Rally holds a hero: it cannot be upgraded or removed then (the
+    /// exe's code 6 HasAdventureNpc, a fixture refusal).
     #[must_use]
     pub fn rally_has_heroes(&self, world: WorldId) -> bool {
         self.rallies

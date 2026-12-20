@@ -1,8 +1,6 @@
 //! Lockboxes end to end: libretrv-client sends what the real client sends for a box in its bag, its
 //! use (`BeginOrQueueInteraction`) and the LOOT BOX window's OPEN (`Upgrade (0)` on the box's
-//! 0x1E2). The boxes and their tags are made up, and so are the tables ([`TABLES`]) but in the
-//! first test, whose are data/lootboxes.yaml's, and the two install-gated ones, which open and
-//! use the install's own boxes. A recipe stash's and a dragon soul's `Consume` are sent too.
+//! 0x1E2).
 
 mod support;
 
@@ -48,7 +46,7 @@ tables:
   zq_rare: {src: ours, rows: [{p: 1, item: item/crafting/zq_ore, n: [4, 4]}]}
 ";
 
-/// An item RPC's `payload·00` of `values`.
+/// An item RPC's `payload * 00` of `values`.
 fn payload(values: &[NetParam]) -> NetParam {
     let mut payload = encode_params(values);
     payload.push(0x00);
@@ -119,9 +117,9 @@ fn row(kind: ContainerKind, slot: u32, prefab: &str, count: u32) -> ItemRow {
     }
 }
 
-/// A libretrv-client of a player holding `rows` and its profile's `extra`, logged in through a tap to
-/// a trvd whose items are `items`, whose gem tiers are [`GEM_TIER`] and [`PLAIN_TIER`] and whose
-/// lockbox tables are `data`'s; its own entity id.
+/// A libretrv-client of a player holding `rows` and its profile's `extra`, logged in through a tap
+/// to a trvd whose items are `items`. The trvd's gem tiers are [`GEM_TIER`] and [`PLAIN_TIER`], and
+/// its lockbox tables are `data`'s. With its own entity id.
 async fn start(
     items: Vec<ItemDef>,
     data: &LootboxData,
@@ -198,7 +196,7 @@ async fn start_with_hub(
     (harness, tap, session, own)
 }
 
-/// Field 0 of the own entity's component `component` at the login.
+/// Field 0 of the player's own entity's component `component` at the login.
 fn at_login(tap: &Tap, component: u64) -> Option<Val> {
     let loaded = tap.first(
         Leg::World,
@@ -256,7 +254,7 @@ fn unlock(chest: i64, kind: i64) -> NetEvent {
     }
 }
 
-/// `OnUpgradeFinished (values)` on 241 of `chest` in the bag, to the own entity `own`.
+/// `OnUpgradeFinished (values)` on 241 of `chest` in the bag, to the player's own entity `own`.
 fn finished(own: u64, chest: i64, values: &[NetParam]) -> Told {
     let named = NetParam::text("OnUpgradeFinished");
     let params = vec![
@@ -276,16 +274,16 @@ fn refused(own: u64, chest: i64) -> Told {
     finished(own, chest, &refused)
 }
 
-/// What the own client is told: a net event to the own entity but a ping, field 4 and the event,
-/// or an update of its containers, quick slots or karma (0x196, 0x120, 0x368, 0x5E, 0x2A4), its
-/// run.
+/// What the player's own client is told. A net event to the player's own entity but a ping gives
+/// field 4 and the event. An update of its containers, quick slots or karma (0x196, 0x120, 0x368,
+/// 0x5E, 0x2A4) gives its run.
 #[derive(Debug, PartialEq)]
 enum Told {
     Event(Option<u32>, (u64, String, Vec<NetParam>)),
     Update(Vec<u8>),
 }
 
-/// What the own client `own` was told since the world's message `before`, in order.
+/// What the player's own client `own` was told since the world's message `before`, in order.
 fn told(tap: &Tap, own: u64, before: usize) -> Vec<Told> {
     let mut since = tap.messages(Leg::World, Dir::ToClient);
     let told = since.split_off(before).into_iter().filter_map(|message| {
@@ -310,7 +308,7 @@ fn told(tap: &Tap, own: u64, before: usize) -> Vec<Told> {
 
 /// A lockbox opens its window, and each open no table names is refused with nothing changed.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_lockbox_opens_its_window_and_each_open_is_refused_with_nothing_changed() {
+async fn lockbox_open_is_refused() {
     let rows = vec![row(ContainerKind::Adventure, 0, CHEST, 1)];
     let (mut harness, tap, mut session, own) =
         start(vec![chest()], LootboxData::builtin(), rows, json!({})).await;
@@ -337,12 +335,12 @@ async fn a_lockbox_opens_its_window_and_each_open_is_refused_with_nothing_change
     harness.stop().await;
 }
 
-/// The Trove of Wonders (FACT, the install's 0x1E2: Normal Unlock, Free over every tier, and Karma
-/// Unlock the rare) opens to a row of data/lootboxes.yaml's tables of its tags, the 20 opens of
-/// the Drowned World capture: 4 to 10 Wonder Shards common, 50 Wonder Shards or 5 more boxes
-/// uncommon, the rare the uncommon's.
+/// The Trove of Wonders (the install's 0x1E2: Normal Unlock, Free over every tier, and Karma
+/// Unlock the rare) opens to a row of data/lootboxes.yaml's tables of its tags. From the 20
+/// opens of the Drowned World capture: 4 to 10 Wonder Shards common, 50 Wonder Shards or 5 more
+/// boxes uncommon, the rare the uncommon's.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn the_trove_of_wonders_opens_to_a_row_of_its_tables() {
+async fn trove_of_wonders_opens() {
     const WONDER: &str = "item/lootbox/wonder";
     const SHARD: &str = "item/wondershard";
     let rule = |kind, tiers, step| UnlockRule {
@@ -400,7 +398,7 @@ async fn the_trove_of_wonders_opens_to_a_row_of_its_tables() {
 
 /// A chest gives a row of its drawn tier and is refused without room.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_chest_gives_a_row_of_its_drawn_tier_and_is_refused_without_room() {
+async fn chest_needs_bag_room() {
     const JUNK: &str = "item/crafting/zq_junk";
     let items = vec![chest(), crafting(ORE, true), crafting(JUNK, false)];
     let mut rows = vec![row(ContainerKind::Adventure, 0, CHEST, 2)];
@@ -471,7 +469,7 @@ async fn a_chest_gives_a_row_of_its_drawn_tier_and_is_refused_without_room() {
     );
 
     // The box quick-slotted, adventure mode's first naming global slot 0: the second open empties
-    // the box's slot, adds to the stack and clears the quick slot, 0x5E f2 [0] = −1.
+    // the box's slot, adds to the stack and clears the quick slot, 0x5E f2 [0] = -1.
     let before = sent();
     let params = [0, 0, 0].map(NetParam::Int).to_vec();
     let (name, constant) = ("SetQuickSlot".into(), Some(47));
@@ -503,7 +501,7 @@ async fn a_chest_gives_a_row_of_its_drawn_tier_and_is_refused_without_room() {
 
 /// A free open that fills the karma bar gives a rare and empties the bar.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_free_open_that_fills_the_karma_bar_gives_a_rare_and_empties_the_bar() {
+async fn full_karma_bar_gives_rare() {
     let mut pity = chest();
     let karma = UnlockRule {
         kind: lockbox_rule::KARMA,
@@ -545,7 +543,7 @@ async fn a_free_open_that_fills_the_karma_bar_gives_a_rare_and_empties_the_bar()
 
 /// An empowered gem reward arrives whole in the lowest free bag slot.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn an_empowered_gem_reward_arrives_whole_in_the_lowest_free_bag_slot() {
+async fn empowered_gem_lands_whole() {
     const RADIANT: &str = "item/gem/large/red_zq_t109";
     const JUNK: &str = "item/zq_junk";
     const GEMS: &str = "
@@ -623,7 +621,7 @@ tables:
 
 /// A key open of a gem box gives its rare tier's gem and takes the key.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_key_open_of_a_gem_box_gives_its_rare_tier_gem_and_takes_the_key() {
+async fn gem_box_key_gives_rare() {
     const KEY: &str = "item/crafting/zq_gemkey";
     const GEM: &str = "item/gem/small/blue_t10";
     const RULE: &str = "
@@ -703,7 +701,7 @@ gem_tiers:
 /// A Golden Key opens the install's Cookiephant chest for one of its two mounts, whose item,
 /// used, makes the mount the player's own.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_golden_key_opens_the_installs_cookiephant_chest_for_one_of_its_two_mounts() {
+async fn golden_key_opens_cookiephant() {
     const COOKIEPHANT: &str = "item/lootbox/adventure/cookiephant";
     const KEY: &str = "item/crafting/goldenkey_notrade";
     use libretrv_content::fingerprint::{MANIFEST_FILE_NAME, read_manifest_version};
@@ -807,9 +805,9 @@ fn consume(item: i64) -> NetEvent {
     }
 }
 
-/// A Stellar ring box is used up for a Stellar ring as the official server answered (S1, 5 of 5).
+/// A Stellar ring box is used up for a Stellar ring as the official server answers.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_stellar_ring_box_is_used_up_for_a_stellar_ring_as_officially() {
+async fn stellar_ring_box_gives_ring() {
     const RING_BOX: &str = "item/lootbox/newrings/stellar_magic";
     use libretrv_content::fingerprint::{MANIFEST_FILE_NAME, read_manifest_version};
 
@@ -939,7 +937,7 @@ async fn a_stellar_ring_box_is_used_up_for_a_stellar_ring_as_officially() {
 
 /// A recipe stash teaches the one recipe of its group the player lacks.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_recipe_stash_teaches_the_one_recipe_of_its_groups_the_player_lacks() {
+async fn recipe_stash_teaches_missing() {
     const STASH: &str = "item/unlocker/zq_stash";
     const GROUP: &str = "Zq Biome";
     let ids = ["recipe_zq_a", "recipe_zq_b", "recipe_zq_c"];
@@ -1014,13 +1012,13 @@ async fn a_recipe_stash_teaches_the_one_recipe_of_its_groups_the_player_lacks() 
     harness.stop().await;
 }
 
-/// A dragon soul used from the bag as the client uses it (OBSERVED 4 of 4, the hub golden): its
-/// `BeginOrQueueInteraction` goes unanswered; its `Consume` on 0x25A uses it up for its souls,
-/// answered `OnConsumed (i64 own)` on 0x25A, the own 0x258 then holding the dragon's souls; its
-/// badge tier pays at a think, and the tier's bonus adds its modifiers and the `Dragon` power rank
-/// to the stats, with no owned-class flag (FACT `FUN_14064ded0`).
+/// A dragon soul used from the bag as the client uses it. Its `BeginOrQueueInteraction` goes
+/// unanswered. Its `Consume` on 0x25A uses it up for its souls, answered `OnConsumed (i64 own)` on
+/// 0x25A. The player's own 0x258 then holds the dragon's souls. Its badge tier pays at a think.
+/// The tier's bonus adds its modifiers and the `Dragon` power rank to the stats, with no
+/// owned-class flag (`FUN_14064ded0`).
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_dragon_soul_used_from_the_bag_counts_its_souls_and_its_tier_adds_its_stats() {
+async fn dragon_soul_adds_tier_stats() {
     const SOUL: &str = "item/dragon/soul_zq";
     const TOP: &str = "collections/badge/dragon_zq_trovium";
     const GROUP: &str = "dragon_zq_badge";

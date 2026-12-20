@@ -1,4 +1,5 @@
--- 0001_initial: trvd schema v1 (docs/03-investigation-answers.md §2.7).
+-- Schema version 1: accounts and their import state, imported profiles (characters, inventory,
+-- collections, cornerstones), worlds, protected areas, chunk edits, profile snapshots and the audit log.
 --
 -- Conventions, enforced by libretrv-store:
 --   * timestamps are RFC 3339 UTC text with a fixed six-digit fraction, so text order is time order;

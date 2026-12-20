@@ -1,24 +1,5 @@
-//! Gear (docs/research/gear-items.md sections 2.1 and 2.4): rolled pieces, and equipping them as
+//! Gear: rolled pieces, and equipping them as
 //! the authority does.
-//!
-//! A made piece ([`make`], module `rolls`) is its equipment prefab with a rarity, a level, a look
-//! and rolled stats (0x100 field 8), each also a modifier of its 0x82 field 1, by the rules the
-//! official pieces showed; its values are the captures' where data/gear_values.yaml holds a row
-//! (module `values`: Common to Shadow 2, Radiant and up), else trvd's own (tuning.yaml's
-//! `gear.ranges`).
-//!
-//! The equip requests are 0x84's (field 4 = 66; FACT, its vtable `0x141140DC0`), each by global
-//! slot (FACT the functions named):
-//! - `EquipItem` ([`crate::Registry::equip`], [`check`]; `FUN_1407c13f0`, `FUN_1407c2400`,
-//!   `FUN_1407c1910`) moves the item into its slot type's slot, binds 0x84 field 0 there, adds its
-//!   modifiers under the slot type's name and refreshes `ArmorMods`;
-//! - `UnequipItem` ([`crate::Registry::unequip`]; `FUN_1407c37f0`, `FUN_1407c3990`) unbinds the
-//!   bound item and removes its modifiers, the item staying;
-//! - `UnequipAndRemove` ([`crate::Registry::unequip_and_remove`]; `FUN_1407c33e0`) also moves it to
-//!   the bag when the bag can take it.
-//!
-//! Only the class inventory's six slot types equip here ([`EquipRefusal::NoPlace`]); a refused
-//! request changes and tells nothing (FACT, the client branch of `FUN_1407c13f0`).
 
 use std::collections::BTreeSet;
 
@@ -34,7 +15,7 @@ use crate::moves::inventory_events;
 use crate::registry::Registry;
 use crate::stats::{Restat, StatChange, rank_event};
 
-/// The item types every class may equip (FACT, the list at `0x14110F360`: none, Face, Hat, the
+/// The item types every class may equip (the list at `0x14110F360`: none, Face, Hat, the
 /// four rings, PVPBanner, GeodeCompanion, Reliquary, Food).
 pub const ANY_CLASS_TYPES: [i64; 11] = [
     -1,
@@ -50,10 +31,10 @@ pub const ANY_CLASS_TYPES: [i64; 11] = [
     item_type::FOOD,
 ];
 
-/// A class's own item types count below this one (FACT, `FUN_140646110`).
+/// A class's own item types count below this one (`FUN_140646110`).
 const CLASS_TYPES_BELOW: i64 = 19;
 
-/// The class level a rarity asks for (FACT, `FUN_1407eedb0`): 0 for Common and Uncommon, 4 Rare,
+/// The class level a rarity asks for (`FUN_1407eedb0`): 0 for Common and Uncommon, 4 Rare,
 /// 6 Epic, 8 Legendary, 10 Relic to Stellar5, 20 Crystal, 30 Mystic, 1 for a value outside them.
 #[must_use]
 pub fn rarity_level(rarity: i64) -> i64 {
@@ -69,8 +50,8 @@ pub fn rarity_level(rarity: i64) -> i64 {
     }
 }
 
-/// The rarity that counts for an item: its prefab's 0x62 field 17 when that is not −1, else its
-/// field 9, the item's own when it has one (FACT, `FUN_140768630`; [`ItemData::rarity`]).
+/// The rarity that counts for an item: its prefab's 0x62 field 17 when that is not -1, else its
+/// field 9, the item's own when it has one (`FUN_140768630`; [`ItemData::rarity`]).
 #[must_use]
 pub fn effective_rarity(def: &ItemDef, data: &ItemData) -> i64 {
     if def.rarity_override != -1 {
@@ -79,7 +60,7 @@ pub fn effective_rarity(def: &ItemDef, data: &ItemData) -> i64 {
     data.rarity().unwrap_or(def.rarity)
 }
 
-/// The class level an item asks for (FACT, `FUN_140760c50`): its rarity's
+/// The class level an item asks for (`FUN_140760c50`): its rarity's
 /// ([`rarity_level`]) and its 0x100 field 1, a rolled piece's own when it has one; 0 for a block
 /// (slot type 9) or an item without 0x82.
 #[must_use]
@@ -103,10 +84,9 @@ pub(crate) fn level_offset(def: &ItemDef, own: Option<i64>) -> i64 {
 }
 
 /// The tag trvd adds to a rolled piece of Uncommon or better, 0xD4 field 1's `Gear <slot>` by its
-/// item type, which earns a mold at the Loot Collector from 3 stars: each a rule's tag (FACT,
-/// `deconstruct_equipment`); OBSERVED on 10 of 10 Uncommon and Legendary loot pieces, none in the
-/// install's prefabs (so the server added it). Common pieces get none (ours: the Common captures
-/// had no 0xD4).
+/// item type. It earns a mold at the Loot Collector from 3 stars, each a rule's tag
+/// (`deconstruct_equipment`). It's on official loot pieces but in no prefab, so the official
+/// server adds it.
 #[must_use]
 pub fn server_tag(def: &ItemDef, data: &ItemData) -> Option<&'static str> {
     let ItemData::Gear(gear) = data else {
@@ -128,8 +108,8 @@ pub fn server_tag(def: &ItemDef, data: &ItemData) -> Option<&'static str> {
     })
 }
 
-/// Why an equip request changed nothing (module docs). The equip check's own reasons carry the
-/// codes it gives them (FACT, `FUN_1407c1910`, [`EquipRefusal::code`]).
+/// Why an equip request changed nothing. The equip check's own reasons carry the
+/// codes it gives them (`FUN_1407c1910`, [`EquipRefusal::code`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum EquipRefusal {
     /// The player is in no world.
@@ -138,7 +118,7 @@ pub enum EquipRefusal {
     /// The slot holds nothing.
     #[error("that slot holds nothing")]
     NoItem,
-    /// The item is not one trvd equips here (module docs).
+    /// The item is not one trvd equips here.
     #[error("trvd equips no such item here")]
     NoPlace,
     /// The active class may not equip the item's type (code 0).
@@ -165,7 +145,7 @@ pub enum EquipRefusal {
 }
 
 impl EquipRefusal {
-    /// The equip check's code (FACT, `FUN_1407c1910`): 0 for a type or class the class may not
+    /// The equip check's code (`FUN_1407c1910`): 0 for a type or class the class may not
     /// equip, 1 for the level, 3 for a geode item; `None` for the others.
     #[must_use]
     pub fn code(self) -> Option<u32> {
@@ -179,12 +159,8 @@ impl EquipRefusal {
 }
 
 /// Whether the active class, numbered `class` on the wire, at `level`, with the gear table `gear`,
-/// may equip the item of `def` and `data` (FACT, `FUN_1407c1910`; [`ANY_CLASS_TYPES`],
+/// may equip the item of `def` and `data` (`FUN_1407c1910`; [`ANY_CLASS_TYPES`],
 /// [`required_level`]); geode items never.
-///
-/// # Errors
-///
-/// The first [`EquipRefusal`] that applies.
 pub fn check(
     def: &ItemDef,
     data: &ItemData,
@@ -267,12 +243,8 @@ impl Registry {
         })
     }
 
-    /// `EquipItem` of the item in global inventory slot `global` (module docs): checked, moved
+    /// `EquipItem` of the item in global inventory slot `global`: checked, moved
     /// into the active class's slot of its slot type, bound, its stats added.
-    ///
-    /// # Errors
-    ///
-    /// The [`EquipRefusal`] why nothing changed.
     pub fn equip(
         &mut self,
         session: SessionId,
@@ -329,13 +301,8 @@ impl Registry {
         Ok(self.gear_outcome(session, update, &[slot_type]))
     }
 
-    /// `UnequipItem` of the item in global inventory slot `global` (module docs): when it is the
+    /// `UnequipItem` of the item in global inventory slot `global`: when it is the
     /// piece bound at its slot type, unbound, its stats removed; it stays where it is.
-    ///
-    /// # Errors
-    ///
-    /// [`EquipRefusal::NotBound`] for an item not bound, and the others of
-    /// [`Registry::equip`]'s that apply.
     pub fn unequip(
         &mut self,
         session: SessionId,
@@ -348,14 +315,8 @@ impl Registry {
         Ok(self.gear_outcome(session, InventoryUpdate::default(), &[slot_type]))
     }
 
-    /// `UnequipAndRemove` of the item in global inventory slot `global` (module docs): when the
+    /// `UnequipAndRemove` of the item in global inventory slot `global`: when the
     /// bag can take it, the piece of the active class's slot is unbound and goes to the bag.
-    ///
-    /// # Errors
-    ///
-    /// [`EquipRefusal::NoPlace`] for an item outside the active class's slots,
-    /// [`EquipRefusal::Inventory`] with [`InventoryRefusal::NoRoom`] when the bag is full, and the
-    /// others of [`Registry::equip`]'s that apply.
     pub fn unequip_and_remove(
         &mut self,
         session: SessionId,
@@ -431,9 +392,7 @@ impl Registry {
     }
 
     /// The slot types of `class`'s gear in `inventory` whose piece the class may not wear at
-    /// `level` ([`check`]). The authority unbinds a worn piece that fails the check after an
-    /// upgrade (FACT, `FUN_14078a8c0` → `FUN_1407c0fe0`), so a join and a class switch leave these
-    /// unbound too.
+    /// `level` ([`check`]).
     pub(crate) fn unwearable(
         &self,
         class: ClassId,
@@ -496,12 +455,12 @@ impl Registry {
             .map(crate::inventory::Inventory::quick_slots_json)
     }
 
-    /// What a change of `session`'s player's inventory, `update`, tells the players present: when
-    /// it touched the active class's gear slots, or `rebound` names slot types whose binding
-    /// changed, one [`WorldEvent::EquipmentChanged`] each, with the bindings of those slot types
-    /// and the stats the gear now gives ([`Registry::restat`]), then the player's power rank when
-    /// it changed; when it touched the gems, what a gem's removal tells
-    /// (`Registry::gem_outcome`); else [`WorldEvent::InventoryChanged`]
+    /// What a change of `session`'s player's inventory, `update`, tells the players present. It
+    /// may touch the active class's gear slots, or `rebound` may name slot types whose binding
+    /// changed. Then each gets one [`WorldEvent::EquipmentChanged`], with the bindings of those
+    /// slot types and the stats the gear now gives ([`Registry::restat`]). Then comes the
+    /// player's power rank when it changed. When it touched the gems, it tells what a gem's
+    /// removal tells (`Registry::gem_outcome`). Else it is [`WorldEvent::InventoryChanged`]
     /// (`moves::inventory_events`).
     pub(crate) fn gear_outcome(
         &mut self,
@@ -569,9 +528,9 @@ impl Registry {
 }
 
 /// What the players present are told of `update`, a change of `owner`'s equipment, whose player
-/// entity is `entity`: [`WorldEvent::EquipmentChanged`] with every slot to the owner and with the
-/// slots they are shown ([`InventoryUpdate::for_others`]) to each of `others`, each with
-/// `bindings` and `stats`, then the owner its `power_rank` when it changed
+/// entity is `entity`. The owner gets [`WorldEvent::EquipmentChanged`] with every slot. Each of
+/// `others` gets it with the slots they are shown ([`InventoryUpdate::for_others`]). Each comes
+/// with `bindings` and `stats`. Then the owner gets its `power_rank` when it changed
 /// ([`crate::stats::rank_event`]).
 pub(crate) fn equipment_events(
     owner: SessionId,
@@ -595,7 +554,7 @@ pub(crate) fn equipment_events(
     events
 }
 
-/// The slot types of the class inventory's six slots (FACT, `FUN_1406492a0`): hat, face, ring,
+/// The slot types of the class inventory's six slots (`FUN_1406492a0`): hat, face, ring,
 /// weapon, banner and food.
 pub const GEAR_TYPES: [i64; 6] = [
     slot_type::HAT,

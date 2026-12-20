@@ -1,19 +1,4 @@
 //! An instance's block edits: held in memory, written to libretrv-store in batches.
-//!
-//! Edits are grouped in 32-block cubic cells, one `chunk_edits` row per cell holding a
-//! [`crate::voxels`] blob of every edited position in the cell (the store keeps the latest blob
-//! per cell). The cell size is this crate's own storage choice, independent of the streaming chunk
-//! geometry, so a change of [`crate::InstanceConfig::chunk`] needs no data migration.
-//! Each blob records the box it was written with, so if this crate's cell size ever changes, rows
-//! written with the old size are read back position by position and rewritten in the current
-//! cells at the next flush (the old rows stay, older than the rewrite, and loading applies rows
-//! oldest first, so the newest value of a position wins).
-//!
-//! An accepted edit only marks its cell unsaved. Unsaved cells are written by
-//! [`EditLayer::flush`] (on leave, on shutdown, before an instance unloads) and by
-//! [`EditLayer::flush_due`], which trvd calls on a timer: it writes once the oldest unsaved
-//! change has waited [`FlushPolicy::delay`], or at once when [`FlushPolicy::max_dirty_cells`]
-//! cells are unsaved. A failed write leaves its cell unsaved for the next attempt.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::time::{Duration, Instant};

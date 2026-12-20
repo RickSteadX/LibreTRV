@@ -1,11 +1,7 @@
-//! Server-facing tables read from binfabs with the doc §4.5 grammar: classes, the block palette,
-//! language strings, items and gear, crafting, forges, loot, fuel, gardening, fishing, badges,
+//! Server-facing tables read from binfabs with the grammar: classes, the block palette, language
+//! strings, items and gear, crafting, forges, loot, fuel, gardening, fishing, badges,
 //! leaderboards, the Marketplace, challenges, progression systems, collectables and the
 //! activities (adventures).
-//!
-//! P4 reads these by byte and string scanning; the structural readings here are this project's own
-//! (docs/research/p4-content-formats.md §4.4-§6, docs/research/s6-content-census.md §4-§5),
-//! checked against build 103-455 by the install tests.
 
 mod abilities;
 mod activities;

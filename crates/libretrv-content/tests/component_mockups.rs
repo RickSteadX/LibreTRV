@@ -1,6 +1,6 @@
-//! The component mockups of tests/fixtures/protocol-map/components.txt (layouts in
-//! docs/research/protocol-map/components.md and protocol/components/p1-103-457.yaml): every body parses to
-//! its end with the binfab grammar and is written back byte for byte.
+//! The component mockups of tests/fixtures/protocol-map/components.txt (layouts and
+//! protocol/components/p1-103-457.yaml): every body parses to its end with the binfab grammar and is
+//! written back byte for byte.
 
 use libretrv_content::binfab::{encode_document, parse_sections};
 

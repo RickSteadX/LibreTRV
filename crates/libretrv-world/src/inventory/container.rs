@@ -1,8 +1,4 @@
 //! A player's containers: what each is, and the slot moves the client's inventory class makes.
-//!
-//! FACT for the kinds, registry indices, global slots and stack limits (docs/research/gear-inventory.md
-//! section 2.1, the component YAML); the sizes are OBSERVED or ours
-//! ([`ContainerKind::default_size`]).
 
 use std::time::Instant;
 
@@ -12,11 +8,11 @@ use super::InventoryRefusal;
 use super::item::{Item, ItemData, Slot};
 use crate::events::EntityIds;
 
-/// The Escrow's slots, the stacks a side the trade window shows (FACT, `FUN_140394840` opens it
+/// The Escrow's slots, the stacks a side the trade window shows (`FUN_140394840` opens it
 /// with 16 a side; data/trading.yaml's `trade.escrow_slots`, client-fixed).
 pub const ESCROW_SLOTS: usize = 16;
 
-/// A container of a player's (docs/research/gear-inventory.md section 2.1).
+/// A container of a player's.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum ContainerKind {
     /// `AdventureInventory`, the bag: gear, gems, consumables, most items.
@@ -54,25 +50,18 @@ pub enum ContainerKind {
     PersonalChest6,
     /// `Deleted`: the items trashed last ([`super::Inventory::trash`]).
     Deleted,
-    /// `OverflowInventory` (INFERRED: items that did not fit).
+    /// `OverflowInventory`.
     Overflow,
-    /// `Escrow` (0xE2, index 113): what the player offers in a trade, 16 stacks (FACT the
-    /// component and its 9,999 stack limit). Others are shown it, as the partner's
-    /// window reads it. Only the trade's moves fill and empty it
-    /// ([`super::Inventory::into_escrow`], [`super::Inventory::out_of_escrow`],
-    /// [`super::Inventory::pour_escrow`]); every other operation refuses it. Kept compact from
-    /// slot 0 (ours; the official deltas named one element of a 16-slot vector, OBSERVED).
+    /// `Escrow` (0xE2, index 113): what the player offers in a trade, 16 stacks (the
+    /// component and its 9,999 stack limit).
     Escrow,
     /// `ServiceInventory` (0x822): a community chest's storage, which the chest window shows and
-    /// its `GiveTo` and `TakeFrom` name (registry index 1041, OBSERVED on the rig; FACT the
-    /// component). The chest prefab's own `FlatInventory` (0x16) is not what the window uses.
-    /// Never a player's: [`ContainerKind::ALL`] leaves it out, and the chests keep it
-    /// (`crate::chests`).
+    /// its `GiveTo` and `TakeFrom` name (registry index 1041; the
+    /// component).
     Service,
-    /// The club chests' `ServiceInventory` (0x1A6, registry index 211; FACT `FUN_14073bdd0`, its
+    /// The club chests' `ServiceInventory` (0x1A6, registry index 211; `FUN_14073bdd0`, its
     /// slots in section 0 field 0 as 0x822's, the component schema): the `clubchest` and
     /// `officerchest` world services' storage, which the window shows and the moves name.
-    /// Never a player's, as [`ContainerKind::Service`].
     ClubService,
 }
 
@@ -109,13 +98,12 @@ impl ContainerKind {
         Self::PersonalChest6,
     ];
 
-    /// The containers a craft counts and takes its ingredients from: the client counts its
-    /// PlayerInventory and the six personal chests (FACT, `FUN_1407ec9c0`), and PlayerInventory
-    /// is taken to be the currency bag, the build bag, the bag and the Geode bag (INFERRED; the
-    /// Geode bag holds the Geode category's materials, crystal among them, which the Module
-    /// Workbench's recipes, Thundros' prices and the hub's upgrades take: OBSERVED an upgrade took
-    /// crystal and Ancient Gears from 0x368). The Deleted list, the overflow, the class inventory,
-    /// the gems and the module bags are left out (INFERRED).
+    /// The containers a craft counts and takes its ingredients from. The client counts its
+    /// PlayerInventory and the six personal chests (`FUN_1407ec9c0`). PlayerInventory is taken
+    /// to be the currency bag, the build bag, the bag and the Geode bag. The Geode bag holds
+    /// the Geode category's materials, crystal among them. The Module Workbench's recipes,
+    /// Thundros' prices and the hub's upgrades take them. An upgrade takes crystal and Ancient
+    /// Gears from 0x368.
     pub const CRAFTING: [Self; 10] = [
         Self::Currency,
         Self::Build,
@@ -130,7 +118,7 @@ impl ContainerKind {
     ];
 
     /// The component's registry index, by which the client's requests name a container
-    /// (`SwapItemsWithinInventory`'s and `GiveTo`'s container index; FACT). Its wire id is twice
+    /// (`SwapItemsWithinInventory`'s and `GiveTo`'s container index). Its wire id is twice
     /// it.
     #[must_use]
     pub const fn index(self) -> u32 {
@@ -164,7 +152,7 @@ impl ContainerKind {
         Self::ALL.into_iter().find(|kind| kind.index() == index)
     }
 
-    /// Its global slots, when it has any: the first and the end, exclusive (FACT, the table of
+    /// Its global slots, when it has any: the first and the end, exclusive (the table of
     /// `FUN_1408d3cc0` and `FUN_1408d5060` at `0x14115BCA0`). Requests that name an item in more
     /// than one container take a global slot ([`super::global_slot`]).
     #[must_use]
@@ -183,7 +171,7 @@ impl ContainerKind {
     }
 
     /// How many of an item one slot holds: 1,000,000,000 in the currency bag, 9,999 elsewhere
-    /// (FACT, each class's vtable slot 25; the auction's 2^31 − 1 is not modelled).
+    /// (each class's vtable slot 25; the auction's 2^31 - 1 is not modelled).
     #[must_use]
     pub const fn stack_limit(self) -> u32 {
         match self {
@@ -192,10 +180,9 @@ impl ContainerKind {
         }
     }
 
-    /// Whether other players are shown its slots: the bag, the bar, the class inventory, the
-    /// geode bag, the discovery bag and the modules (FACT, each class's predicate at vtable +0x218;
-    /// OBSERVED on the strangers of S1), and the Escrow (FACT, its public section 0; OBSERVED, a
-    /// bystander was sent a trader's Escrow).
+    /// Whether other players are shown its slots. They are shown the bag, the bar, the class
+    /// inventory, the geode bag, the discovery bag and the modules. Each class's predicate is
+    /// at vtable +0x218. They are also shown the Escrow, its public section 0.
     #[must_use]
     pub const fn shown_to_others(self) -> bool {
         matches!(
@@ -211,10 +198,10 @@ impl ContainerKind {
     }
 
     /// Whether the plain moves (`SwapItemsWithinInventory`, `GiveTo` and `TakeFrom`,
-    /// `ReorderAndCleanUp`, a chest's deposit and withdrawal, an offer) may fill or empty it: not
-    /// the Escrow, which only the trade's own moves change, nor the class gear and the gems, which
-    /// only the equip and socket paths change, after their checks (`crate::gear::check`,
-    /// `crate::sockets::check`).
+    /// `ReorderAndCleanUp`, a chest's deposit and withdrawal, an offer) may fill or empty it. They
+    /// may not for the Escrow, which only the trade's own moves change. Nor may they for the class
+    /// gear and the gems, which only the equip and socket paths change, after their checks
+    /// (`crate::gear::check`, `crate::sockets::check`).
     #[must_use]
     pub const fn takes_plain_moves(self) -> bool {
         !matches!(self, Self::Escrow | Self::Class | Self::Gems)
@@ -234,11 +221,11 @@ impl ContainerKind {
         )
     }
 
-    /// Its size in [`super::Inventory::new`]: the bag 150 and the geode bag the same (ours;
-    /// the geode bag is the bag's size in every player of the goldens, OBSERVED), the
-    /// build bag 55, the class inventory 18 classes × 6, the currency bag 500, the discovery bag
-    /// and the modules 25, each personal chest 50, the Deleted list 100, the overflow 1 (OBSERVED
-    /// in the goldens), the gems 18 classes × 12 ([`super::GEM_SLOTS`]), the bar 60 (FACT, its
+    /// Its size in [`super::Inventory::new`]. The bag is 150 and the geode bag the same (the
+    /// geode bag is the bag's size in every player of the captures, seen). The build bag is 55,
+    /// the class inventory 18 classes * 6 and the currency bag 500. The discovery bag and the
+    /// modules are 25, each personal chest 50 and the Deleted list 100. The overflow is 1 (in
+    /// the captures), and the gems 18 classes * 12 ([`super::GEM_SLOTS`]). The bar is 60 (its
     /// constructor) and the Escrow [`ESCROW_SLOTS`].
     #[must_use]
     pub const fn default_size(self) -> usize {
@@ -265,9 +252,9 @@ impl ContainerKind {
     }
 
     /// The container an item of the display category `category` (0x62 field 2) goes to when it
-    /// is added by path: Adventure, Equipment, Items, Style and Gems to the bag; Building,
-    /// Decoration and Blocks to the build bag; Currency and Crafting to the currency bag; Geode
-    /// and Discovery to theirs; anything else to the bar (FACT, `FUN_1408d4bd0`).
+    /// is added by path. Adventure, Equipment, Items, Style and Gems go to the bag. Building,
+    /// Decoration and Blocks go to the build bag. Currency and Crafting go to the currency bag.
+    /// Geode and Discovery go to theirs. Anything else goes to the bar (`FUN_1408d4bd0`).
     #[must_use]
     pub fn for_category(category: &str) -> Self {
         match category {
@@ -281,7 +268,7 @@ impl ContainerKind {
     }
 }
 
-/// When an item went into the Deleted list, and why (its second section; FACT, `FUN_140706860`
+/// When an item went into the Deleted list, and why (its second section; `FUN_140706860`
 /// writes reason 2 for a trash).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Trashed {
@@ -298,11 +285,11 @@ pub struct Container {
     /// A pointer a slot, each item boxed: a player's 1,646 slots are mostly empty.
     slots: Vec<Option<Box<Slot>>>,
     /// Whether its owner may put into it and take from it: field 1, which gives the owner the
-    /// access mask 7 (FACT, `FUN_1405f3330`); without it requests that need access 2 fail.
+    /// access mask 7 (`FUN_1405f3330`); without it requests that need access 2 fail.
     open: bool,
     /// Per slot of the Deleted list, when its item came.
     trashed: Vec<Option<Trashed>>,
-    /// When its last sort ran (the client's gate of one a second, FACT, `FUN_140746080`).
+    /// When its last sort ran (the client's gate of one a second, `FUN_140746080`).
     pub(super) last_sort: Option<Instant>,
 }
 
@@ -331,7 +318,6 @@ impl Container {
         empty
     }
 
-    /// Its kind.
     #[must_use]
     pub fn kind(&self) -> ContainerKind {
         self.kind
@@ -393,10 +379,6 @@ impl Container {
     }
 
     /// Puts `slot` at `at`, replacing what was there (a store's load, a test's setup).
-    ///
-    /// # Panics
-    ///
-    /// When `at` lies outside the container.
     pub fn put(&mut self, at: usize, slot: Option<Slot>) {
         self.slots[at] = slot.map(Box::new);
     }
@@ -419,7 +401,7 @@ impl Container {
     }
 
     /// Whether `count` of the item may go to `at`: an empty slot, or a stack of the same item
-    /// that stacks and has room within the stack limit (FACT, `FUN_140744a60`, vtable +0x100).
+    /// that stacks and has room within the stack limit (`FUN_140744a60`, vtable +0x100).
     pub(super) fn can_place(
         &self,
         at: usize,
@@ -443,8 +425,8 @@ impl Container {
         }
     }
 
-    /// The first stack of the same item, when it stacks, with room for `count` more (FACT,
-    /// `FUN_140745600`).
+    /// The first stack of the same item, when it stacks, with room for `count` more
+    /// (`FUN_140745600`).
     fn stack_with_room(
         &self,
         prefab: &str,
@@ -463,9 +445,9 @@ impl Container {
         })
     }
 
-    /// How [`Container::add_anywhere`] places `count` of the item: the part below a whole stack
-    /// onto the first stack of the same item with room for it, and each whole stack, with that
-    /// part when no stack takes it, into a slot of its own (FACT, `FUN_140744710`).
+    /// How [`Container::add_anywhere`] places `count` of the item. The part below a whole stack
+    /// goes onto the first stack of the same item with room for it. Each whole stack, with that
+    /// part when no stack takes it, goes into a slot of its own (`FUN_140744710`).
     fn plan(
         &self,
         prefab: &str,
@@ -485,7 +467,7 @@ impl Container {
     }
 
     /// Whether `count` of the item fits ([`Container::add_anywhere`]): no room is
-    /// [`InventoryRefusal::NoRoom`] (FACT, `FUN_140744710`, `FUN_140745ce0`).
+    /// [`InventoryRefusal::NoRoom`] (`FUN_140744710`, `FUN_140745ce0`).
     pub(super) fn fits(
         &self,
         prefab: &str,
@@ -502,11 +484,10 @@ impl Container {
         }
     }
 
-    /// Adds `count` of `item` wherever it goes, which [`Container::fits`] allowed (FACT,
-    /// `FUN_140744150`, vtable +0xD8): the part below a whole stack onto the first stack of the
-    /// same item with room for it, which keeps its entity, then each whole stack into the first
-    /// empty slot. The last stack placed in a slot of its own is `item`, the ones before it clones
-    /// under ids from `ids`. Returns the slots it changed, in order.
+    /// Adds `count` of `item` wherever it goes, which [`Container::fits`] allowed
+    /// (`FUN_140744150`, vtable +0xD8). The part below a whole stack goes onto the first stack
+    /// of the same item with room for it, which keeps its entity. Then each whole stack goes
+    /// into the first empty slot.
     pub(super) fn add_anywhere(
         &mut self,
         item: Item,
@@ -547,8 +528,8 @@ impl Container {
     }
 
     /// Adds `count` of `item` at `at`, which [`Container::can_place`] allowed: the item itself in
-    /// an empty slot, or the count onto the stack there, which keeps its entity (FACT,
-    /// `FUN_1407444c0`, vtable +0xF8).
+    /// an empty slot, or the count onto the stack there, which keeps its entity
+    /// (`FUN_1407444c0`, vtable +0xF8).
     pub(super) fn add_at(&mut self, at: usize, item: Item, count: u32) {
         match &mut self.slots[at] {
             Some(held) => held.count += count,
@@ -563,8 +544,8 @@ impl Container {
         }
     }
 
-    /// Takes `count` from the stack at `at`, which empties the slot when nothing is left (FACT,
-    /// `FUN_140745f60`, vtable +0x128). `false` for an empty slot, a count of 0 or more than the
+    /// Takes `count` from the stack at `at`, which empties the slot when nothing is left
+    /// (`FUN_140745f60`, vtable +0x128). `false` for an empty slot, a count of 0 or more than the
     /// stack.
     pub(super) fn remove(&mut self, at: usize, count: u32) -> bool {
         let Some(Some(held)) = self.slots.get_mut(at) else {
@@ -583,7 +564,7 @@ impl Container {
         true
     }
 
-    /// Swaps two slots, each stack keeping its entity (FACT, `FUN_1407468c0`, vtable +0x138).
+    /// Swaps two slots, each stack keeping its entity (`FUN_1407468c0`, vtable +0x138).
     pub(super) fn swap(&mut self, a: usize, b: usize) {
         self.slots.swap(a, b);
         if !self.trashed.is_empty() {
@@ -609,8 +590,8 @@ impl Container {
     }
 
     /// Whether the Deleted list notes the slots `a` and `b` for the same reason (any other
-    /// container notes none): part of a stack joins another only then, so that a collected copy
-    /// ([`super::DECONSTRUCT_REASON`]) never joins a trashed one and leaves with it (ours).
+    /// container notes none). Part of a stack joins another only then. So a collected copy
+    /// ([`super::DECONSTRUCT_REASON`]) never joins a trashed one and leaves with it.
     pub(super) fn same_reason(&self, a: usize, b: usize) -> bool {
         let reason = |at| self.trashed(at).map(|note| note.reason);
         reason(a) == reason(b)

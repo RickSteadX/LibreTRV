@@ -1,10 +1,10 @@
-//! The random number generators of the client's zone layout (FACT,
-//! docs/research/w2-zone-layout-and-map.md section 4.3): the LCG that jitters a hex's site,
+//! The random number generators of the client's zone layout:
+//!the LCG that jitters a hex's site,
 //! Marsaglia's xorshift128 that ring and weighted zones draw from, and TinyMT32, which places
 //! scattered zones. All three are the published algorithms with the exe's constants.
 
-/// One step of the LCG `u ← 1103515245 u + 12345` (32-bit) that jitters a site (FACT,
-/// `FUN_140951bc0`, `FUN_140952d70`).
+/// One step of the LCG `u <- 1103515245 u + 12345` (32-bit) that jitters a site
+/// (`FUN_140951bc0`, `FUN_140952d70`).
 #[must_use]
 pub(crate) fn lcg(u: u32) -> u32 {
     u.wrapping_mul(1_103_515_245).wrapping_add(12_345)
@@ -16,7 +16,7 @@ pub(crate) trait Draw {
     fn next_u32(&mut self) -> u32;
 
     /// A value in `lo..hi` as `FUN_140832520` draws it: `lo` itself when the bounds are equal,
-    /// without a draw; the bounds swapped when `hi < lo`; else `lo + next mod (hi − lo)`.
+    /// without a draw; the bounds swapped when `hi < lo`; else `lo + next mod (hi - lo)`.
     fn range(&mut self, lo: i32, hi: i32) -> i32 {
         if lo == hi {
             return lo;
@@ -28,7 +28,7 @@ pub(crate) trait Draw {
 }
 
 /// Marsaglia's xorshift128 with the client's start values: x 123456789, y 362436069 and
-/// z 521288629, and w the seed (FACT, vtable `0x141147060`, step `FUN_140554670`).
+/// z 521288629, and w the seed (vtable `0x141147060`, step `FUN_140554670`).
 #[derive(Debug, Clone)]
 pub(crate) struct XorShift128 {
     x: u32,
@@ -62,7 +62,7 @@ impl Draw for XorShift128 {
 }
 
 /// TinyMT32 (Saito and Matsumoto) with mat1 0x8F7011EE, mat2 0xFC78FF1F and tmat 0x3793FDFF
-/// (FACT, `FUN_140832110` and its seeding `FUN_140537a60`, draw `FUN_140832280`), the reference
+/// (`FUN_140832110` and its seeding `FUN_140537a60`, draw `FUN_140832280`), the reference
 /// generator's parameters.
 #[derive(Debug, Clone)]
 pub(crate) struct TinyMt32 {
@@ -173,7 +173,7 @@ mod tests {
     }
 
     #[test]
-    fn the_jitter_lcg_is_the_ansi_one() {
+    fn jitter_lcg_is_ansi() {
         assert_eq!(lcg(0), 12_345);
         assert_eq!(lcg(1), 1_103_527_590);
         assert_eq!(lcg(u32::MAX), 12_345u32.wrapping_sub(1_103_515_245));

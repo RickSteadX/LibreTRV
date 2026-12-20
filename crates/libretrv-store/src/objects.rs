@@ -1,19 +1,5 @@
 //! Placed objects: decorations, crafting stations and the other placeables that are entities
 //! rather than blocks.
-//!
-//! One row per object: the prefab path it is spawned from (owned by trvd; the store only checks
-//! its length and that it holds no control character), the block cell it stands on, its turn about
-//! the vertical axis in quarter turns, the account that placed it, `None` when the server did, and
-//! the item a player placed it from, which its owner gets back.
-//! A cell of a world holds at most one object ([`StoreError::ObjectCellTaken`]); whether the cell
-//! is free of blocks, inside a protected area or a cornerstone is enforced by libretrv-world before
-//! it writes.
-//!
-//! A player's own placements and removals are gameplay writes and are not audited
-//! ([`PlacedObjects::place`], [`PlacedObjects::remove`]). An admin action passes its audit row to
-//! [`PlacedObjects::place_all`] or [`PlacedObjects::remove_all`], which write it in the same
-//! transaction as the objects. [`crate::worlds::Worlds::reset`] discards a world's objects along
-//! with its edits.
 
 use rusqlite::{Connection, OptionalExtension, params};
 use time::OffsetDateTime;
@@ -159,12 +145,6 @@ pub struct PlacedObjects<'s> {
 
 impl PlacedObjects<'_> {
     /// Places one object for a player (a gameplay write, not audited) and returns it.
-    ///
-    /// # Errors
-    ///
-    /// [`StoreError::ObjectCellTaken`] when an object stands on the cell,
-    /// [`StoreError::WorldNotFound`], [`StoreError::AccountNotFound`] for an unknown owner,
-    /// [`StoreError::InvalidInput`] for a path, item or rotation out of range.
     pub fn place(&mut self, world: WorldId, object: &NewObject) -> Result<PlacedObject> {
         insert(&self.store.conn, world, object)
     }
@@ -191,10 +171,6 @@ impl PlacedObjects<'_> {
     }
 
     /// Removes one object for a player (a gameplay write, not audited) and returns it.
-    ///
-    /// # Errors
-    ///
-    /// [`StoreError::ObjectNotFound`], [`StoreError::ObjectHoldsItems`].
     pub fn remove(&mut self, id: ObjectId) -> Result<PlacedObject> {
         self.remove_all(&[id], None)?
             .pop()
@@ -203,12 +179,6 @@ impl PlacedObjects<'_> {
 
     /// Removes `ids` in one transaction, all or none, with `audit`'s row when it is an admin
     /// action, and returns them in order.
-    ///
-    /// # Errors
-    ///
-    /// [`StoreError::ObjectNotFound`] for an id that is not stored (or named twice),
-    /// [`StoreError::ObjectHoldsItems`] for one whose own storage holds items; nothing is removed
-    /// then.
     pub fn remove_all(
         &mut self,
         ids: &[ObjectId],
@@ -238,10 +208,6 @@ impl PlacedObjects<'_> {
 
     /// Turns one object to `rotation` quarter turns in place, its id and storage kept (a gameplay
     /// write, not audited), and returns it.
-    ///
-    /// # Errors
-    ///
-    /// [`StoreError::ObjectNotFound`], [`StoreError::InvalidInput`] for a rotation out of range.
     pub fn turn(&mut self, id: ObjectId, rotation: u8) -> Result<PlacedObject> {
         if rotation >= OBJECT_ROTATIONS {
             return Err(StoreError::InvalidInput(format!(
@@ -262,10 +228,6 @@ impl PlacedObjects<'_> {
     }
 
     /// Every object of a world, ordered by id.
-    ///
-    /// # Errors
-    ///
-    /// [`StoreError::WorldNotFound`].
     pub fn list(&self, world: WorldId) -> Result<Vec<PlacedObject>> {
         worlds::load_world(&self.store.conn, world)?;
         let mut stmt = self.store.conn.prepare(&format!(

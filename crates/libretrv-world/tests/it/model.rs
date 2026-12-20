@@ -1,14 +1,8 @@
-//! Reference-model property tests for the invariants that span operations: protected areas on
-//! every mutation path, cornerstone ownership, persistence across leave, flush, crash and restart
-//! (including a store that fails), the completeness of `BlocksChanged` events, exact presence
-//! within the interest radius, and events staying inside their instance.
-//!
-//! The model encodes this crate's documented semantics (see `libretrv_world::provisional`): a
-//! plot's column takes only the edits of the owner of the cornerstone standing on it, which holds
-//! them, shows the ground under the floor and air over it where they hold nothing, and is picked
-//! up on leave; a plot an area touches when the world loads is left out; an
-//! edit that changes nothing is not recorded; unsaved data is lost on a crash. If a capture
-//! changes one of those choices, change the model with it.
+//! Reference-model property tests for the invariants that span operations. They cover protected
+//! areas on every mutation path, cornerstone ownership, and persistence across leave, flush,
+//! crash and restart (including a store that fails). They also cover the completeness of
+//! `BlocksChanged` events, exact presence within the interest radius, and events staying inside
+//! their instance.
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -614,7 +608,7 @@ mod presence {
         /// Within the interest radius every player sees every other exactly where it is, and
         /// nobody keeps an entity that left.
         #[test]
-        fn views_are_exact_within_the_interest_radius(ops in proptest::collection::vec(op(), 1..60)) {
+        fn views_exact_within_radius(ops in proptest::collection::vec(op(), 1..60)) {
             let mut t = Harness::new();
             let accounts: Vec<_> = (0..3).map(|n| t.account(&format!("P{n}"))).collect();
             let mut views = Views::default();

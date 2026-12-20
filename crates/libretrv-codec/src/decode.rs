@@ -1,28 +1,4 @@
 //! Schema-driven decoding for tools and logs.
-//!
-//! [`decode`] never fails: what does not fit the schema is kept and described in
-//! [`DecodedMessage::anomalies`]. Values of fields marked sensitive (and of fields that look like tickets or
-//! emails) are held in [`Sensitive`], which prints as `<secret N bytes>`, `<account_id>` or
-//! `<personal N bytes>` in [`fmt::Display`], [`fmt::Debug`] and JSON alike.
-//!
-//! Doubles (wire 5) decode as numbers, and in a field of kind `f32`, `f64` or `byte` wires 0 and 1
-//! are the numbers 0 and 1 (FACT, docs/research/protocol-map/encoding.md section 2). A field of
-//! kind `result` decodes as its code and text ([`DecodedValue::Result`]), the whole value sealed
-//! under a mark; without a schema kind, a result prints its code and the size of its text, never
-//! the text. Nested sequences laid out by a type id are parsed under the set's hints
-//! ([`crate::WireHints`] for [`SchemaSet`]). Embedded structs (wire 23, [`DecodedValue::Embedded`])
-//! and lists (wire 31, [`DecodedValue::List`]) are masked as anywhere else; a marked struct or list
-//! keeps its shape with every value inside masked, and a struct of another type id than its field
-//! names is masked by the strongest mark that type carries.
-//!
-//! A blob whose layout marks parts of itself ([`crate::blob`]) is sealed whole with the strongest of those
-//! marks, and the parts are kept in it as sealed values ([`Sensitive::parts`]), so that code such as a
-//! redaction post-scan can learn them. A blob whose marked parts cannot be found is sealed whole too, with an
-//! anomaly.
-//!
-//! [`decode_with`] also enforces [`ParseLimits`]: what lies beyond is an anomaly, and a nested
-//! sequence, struct or list the limits stopped is kept sealed, since read whole it could hide a
-//! value the field-by-field decode seals.
 
 use std::collections::BTreeMap;
 use std::fmt::{self, Write as _};
@@ -55,7 +31,6 @@ const DISPLAY_BYTES_LIMIT: usize = 48;
 pub struct DecodedMessage {
     /// Schema name, `None` when the type id is not in the set.
     pub name: Option<String>,
-    /// Type id.
     pub type_id: u32,
     /// Fields the schema names, in wire order (repeats included).
     pub fields: Vec<DecodedField>,
@@ -70,9 +45,7 @@ pub struct DecodedMessage {
 pub struct DecodedField {
     /// Field number.
     pub num: u32,
-    /// Field name.
     pub name: String,
-    /// The value.
     pub value: DecodedValue,
 }
 
@@ -81,20 +54,17 @@ pub struct DecodedField {
 pub struct UnknownField {
     /// Field number.
     pub num: u32,
-    /// Wire.
     pub wire: u8,
     /// The value, as far as it can be guessed.
     pub value: DecodedValue,
 }
 
-/// A decoded value.
 #[derive(Clone, Debug)]
 pub enum DecodedValue {
     /// An integer.
     Int(i128),
     /// An integer with an enum.
     Enum {
-        /// The value.
         value: i128,
         /// Its name, if the enum has one.
         name: Option<String>,
@@ -106,12 +76,7 @@ pub enum DecodedValue {
     /// Opaque bytes.
     Bytes(Bytes),
     /// A typed blob (kept as bytes).
-    Blob {
-        /// Codec name.
-        codec: String,
-        /// The bytes.
-        bytes: Bytes,
-    },
+    Blob { codec: String, bytes: Bytes },
     /// A float, a field of kind `f32`: four bytes on wire 5 (parsed under [`crate::Hint::Float`]), or
     /// 0.0 and 1.0 on wires 0 and 1.
     F32(f32),
@@ -122,7 +87,6 @@ pub enum DecodedValue {
     /// A result, a field of kind `result` (wire 6 parsed under [`crate::Hint::Result`]): its code and its
     /// text. A field marked secret or personal seals the whole value, its code too.
     Result {
-        /// The code.
         code: i64,
         /// The text as it travelled, not checked to be UTF-8.
         text: Bytes,
@@ -130,11 +94,8 @@ pub enum DecodedValue {
     /// A nested field sequence (wire 6) laid out by a `message` field; JSON calls it `struct`. An embedded
     /// struct (wire 23) is [`DecodedValue::Embedded`].
     Struct {
-        /// Struct name.
         name: String,
-        /// Its named fields.
         fields: Vec<DecodedField>,
-        /// Its unknown fields.
         unknown: Vec<UnknownField>,
     },
     /// An envelope's inner message.
@@ -220,7 +181,6 @@ impl Sensitive {
         }
     }
 
-    /// The text, if it is text.
     pub fn expose_text(&self) -> Option<&str> {
         match &self.value {
             SensitiveValue::Text(t) => Some(t.expose()),
@@ -413,9 +373,10 @@ fn has_email(bytes: &[u8]) -> bool {
     })
 }
 
-/// Sensitivity for bytes that should follow `def` but were not parsed, `error` saying why: secret
-/// when the layout can carry a sensitive value or a parse limit stopped them, since judged whole a
-/// field's neighbours can hide what it holds; otherwise whatever the bytes look like.
+/// Sensitivity for bytes that should follow `def` but were not parsed, `error` saying why. They
+/// are secret when the layout can carry a sensitive value or a parse limit stopped them. Judged
+/// whole, a field's neighbours can hide what it holds. Otherwise they are whatever the bytes look
+/// like.
 fn undecoded_class(
     schema: &SchemaSet,
     def: Option<&MessageDef>,
@@ -448,9 +409,7 @@ pub fn decode(schema: &SchemaSet, raw: &RawMessage) -> DecodedMessage {
 
 /// Decodes `raw` with `schema` within `limits`: at most [`ParseLimits::max_fields`] fields are decoded,
 /// top level, structs, lists and nested sequences together, and nested sequences, structs and lists are
-/// decoded down to [`ParseLimits::max_depth`] levels below the body. Top-level fields beyond the limit are
-/// left out; nested sequences that do not fit are kept as bytes and sealed, and structs and lists below
-/// the depth limit are sealed. Each case is an anomaly.
+/// decoded down to [`ParseLimits::max_depth`] levels below the body.
 pub fn decode_with(schema: &SchemaSet, raw: &RawMessage, limits: ParseLimits) -> DecodedMessage {
     let mut decoder = Decoder {
         schema,
@@ -513,9 +472,9 @@ impl<'s> Decoder<'s> {
         kept
     }
 
-    /// Parses a nested sequence one level below the current one, within the budget: laid out as type
-    /// `layout` when the schema gives it one, its Floats and Results read under the set's hints, and
-    /// without hints when it has none (a sequence guessed in an unknown field).
+    /// Parses a nested sequence one level below the current one, within the budget. It is laid out
+    /// as type `layout` when the schema gives it one, its Floats and Results read under the set's
+    /// hints. It is read without hints when it has none (a sequence guessed in an unknown field).
     fn parse_nested(
         &mut self,
         bytes: &Bytes,

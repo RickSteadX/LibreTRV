@@ -1,22 +1,4 @@
-//! The vault tier (D6a; plan D6a "Vault", rewards.md §3, gap-2-8 §6, §8).
-//!
-//! - At a vault tier's boss death (`boss_died`, from [`super::chests::boss_died`]) the Shadowy
-//!   Soul Vault stands on D3b's first ring about the chest, the storage chest and the shadowkey
-//!   station on its second, turned 180° (OBSERVED gap-2-6 §4.3), each unless the lair stood one
-//!   already. The vault is a lock of the players present ([`crate::locks`]), told in the same frame;
-//!   each of them takes its vault index of the week, the count of distinct indices its week holds
-//!   ([`week_index`]; the store's at its join, `joined`, then this world's), and the records'
-//!   [`super::records::vault_entry`] runs (D6c).
-//! - A member's Delve Shadowkey ([`crate::Registry::use_key`]) takes the key and shows it through at
-//!   the answer; its pay (`crate::Registry::delve_vault_opened`) waits for its frame, +2.08-2.11 s
-//!   from the use (OBSERVED), then every drop falls at once with the key loot, theirs, which goes
-//!   34-40 ms later, and [`super::records::vault_opened`] runs (D6c). A member below the zone's
-//!   power rank uses no key on it, so keeps the key (ours); one below it by its pay gets nothing
-//!   and `$Requirement_LootLevelDetailed` says why.
-//! - The pay (`vault_items`): the week index's row of the install's floor sets f1 (FACT; none
-//!   past its last), 5 pieces (the key loot's 0x4E f7) of the vault's rarity row, a Crystal piece
-//!   by its rows (the player's Light its band, its karma its pity; INFERRED), Shadow Caches,
-//!   Astral Echoes, gearcrafting boxes and warpseeds (ours on OBSERVED, loot.yaml `vault`).
+//! The vault tier.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -65,7 +47,6 @@ pub struct ShadowkeyState {}
 /// loot.yaml `vault`.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
-#[allow(missing_docs)]
 pub struct VaultData {
     pub key_loot: String,
     pub reach: f32,
@@ -81,10 +62,9 @@ pub struct VaultData {
     pub ring: Ring,
 }
 
-/// loot.yaml `vault.shadow_cache`: round(`per_zone` · zone − `less`) from zone `from`.
+/// loot.yaml `vault.shadow_cache`: round(`per_zone` * zone - `less`) from zone `from`.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
-#[allow(missing_docs)]
 pub struct ShadowCache {
     pub item: String,
     pub from: u8,
@@ -95,7 +75,6 @@ pub struct ShadowCache {
 /// loot.yaml `vault.astral`.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
-#[allow(missing_docs)]
 pub struct Astral {
     pub item: String,
     pub chance: f32,
@@ -106,7 +85,6 @@ pub struct Astral {
 /// loot.yaml `vault.gearcrafting`.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
-#[allow(missing_docs)]
 pub struct Gearcrafting {
     pub item: String,
     pub from: u8,
@@ -116,7 +94,6 @@ pub struct Gearcrafting {
 /// loot.yaml `vault.ring`.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
-#[allow(missing_docs)]
 pub struct Ring {
     pub first: [f32; 2],
     pub second: [f32; 2],
@@ -127,7 +104,6 @@ pub struct Ring {
 /// loot.yaml `crystal`.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
-#[allow(missing_docs)]
 pub struct CrystalData {
     pub bands: [f32; 2],
     pub rows: Vec<CrystalRow>,
@@ -136,7 +112,6 @@ pub struct CrystalData {
 /// A Crystal rarity's row: its chance by band, its least zone level and its pity.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
-#[allow(missing_docs)]
 pub struct CrystalRow {
     pub chance: [f64; 3],
     pub from: u8,
@@ -152,7 +127,6 @@ pub struct Due {
     pub(crate) session: SessionId,
     /// Its player's entity, the key loot's owner.
     pub(crate) owner: EntityId,
-    /// The vault's tier.
     pub(crate) tier: u32,
     /// Where the vault stands.
     pub(crate) spot: [f32; 3],
@@ -166,7 +140,7 @@ fn data() -> &'static VaultData {
 }
 
 /// The vault index the next vault of `week` takes at Unix ms `now`: how many distinct indices the
-/// week holds (gap-2-8 §6.3, ours), 0 once it ended.
+/// week holds, 0 once it ended.
 #[must_use]
 pub fn week_index(week: &VaultWeek, now: i64) -> i64 {
     let indices: BTreeSet<i64> = week.entries(now).iter().map(|entry| entry.index).collect();
@@ -200,8 +174,7 @@ pub(crate) fn joined(instance: &mut Instance, store: &mut Store, session: Sessio
     delve.loot.weeks.insert(account, week);
 }
 
-/// The vault tier `plan`'s devices at its boss's death at `now`, about the chest at `chest_at`
-/// (module docs).
+/// The vault tier `plan`'s devices at its boss's death at `now`, about the chest at `chest_at`.
 pub(crate) fn boss_died(
     instance: &mut Instance,
     plan: &TierPlan,
@@ -239,8 +212,8 @@ pub(crate) fn boss_died(
     events
 }
 
-/// `plan`'s tier's vault at `at` (its first ring spot, D3b's lair or [`boss_died`]'s), locked for
-/// the players present at the zone's power rank, each with its week's index (module docs).
+/// `plan`'s tier's vault at `at` (its first ring spot, the lair's or [`boss_died`]'s), locked for
+/// the players present at the zone's power rank, each with its week's index.
 pub(crate) fn spawn_vault(
     instance: &mut Instance,
     plan: &TierPlan,
@@ -258,7 +231,7 @@ pub(crate) fn spawn_vault(
     };
     let now_ms = super::path::unix_ms(delve, now);
     let ends = crate::tower::week_end(now_ms);
-    // 0x272 f2 f1, KDelveCreationType (INFERRED gap-2-8 §6.3).
+    // 0x272 f2 f1, KDelveCreationType.
     let mode = match delve.order().mode {
         DelveKind::Public => 0,
         DelveKind::Private => 1,
@@ -308,10 +281,10 @@ pub(crate) fn spawn_vault(
     instance.show_created(id, record)
 }
 
-/// A spot on the ring `[start, end]` about `centre` in tier `n` (D3b's rule, loot.yaml `ring`): a
-/// uniform angle drawn of the run and `salt`; the radius from `start` up by the ring's step until
-/// the rounded offset is at least `start` out and every device of the tier stands the ring's
-/// `apart` away, or `end`.
+/// A spot on the ring `[start, end]` about `centre` in tier `n` (the lair's rule, loot.yaml
+/// `ring`). It takes a uniform angle drawn of the run and `salt`. The radius goes from `start` up
+/// by the ring's step until the rounded offset is at least `start` out. Every device of the tier
+/// must also stand the ring's `apart` away. Else the radius is `end`.
 fn ring_spot(
     instance: &Instance,
     n: u32,
@@ -352,13 +325,12 @@ pub(crate) struct VaultRoll<'a> {
     pub(crate) light: f32,
     /// The member's wear, none for an unknown class.
     pub(crate) wearer: Option<&'a Wearer>,
-    /// The member's Magic Find.
     pub(crate) magic_find: f32,
 }
 
-/// What `roll` pays, drawn from `seed` with the member's Crystal `karma` (module docs): the fixed
-/// part, the pieces (each Magic Find raised in `raised`), the Crystal piece, then the rest; with how
-/// many items lead that the Daily Bonus leaves (the fixed part and the gear).
+/// What `roll` pays, drawn from `seed` with the member's Crystal `karma`. First the fixed part,
+/// then the pieces (each Magic Find raised in `raised`), the Crystal piece, then the rest. It also
+/// gives how many items lead that the Daily Bonus leaves (the fixed part and the gear).
 pub(crate) fn vault_items(
     content: &WorldContent,
     roll: &VaultRoll<'_>,
@@ -429,9 +401,9 @@ pub(crate) fn vault_items(
 }
 
 /// The Crystal piece a member at zone level `zone` with `light` gets, drawn from `seed` with its
-/// `karma` (module docs): the rows from Crystal5 down, each at its band's chance where the zone
-/// holds it, a hit at once when its karma reached its pity; a miss adds to its karma, a hit clears
-/// it and gives a piece of a slot `wearer` wears, evenly.
+/// `karma`. The rows go from Crystal5 down, each at its band's chance where the zone holds it. A
+/// row hits at once when its karma reached its pity. A miss adds to its karma. A hit clears it and
+/// gives a piece of a slot `wearer` wears, evenly.
 pub(crate) fn crystal(
     content: &WorldContent,
     (zone, light): (u8, f32),
@@ -472,7 +444,7 @@ pub(crate) fn crystal(
     drops::piece(content, def, (rarity, stars), from, seed.rotate_left(7))
 }
 
-/// The key loot of `due` at its vault, its player's, in the asset form (OBSERVED: yaw 90°, 0x0C
+/// The key loot of `due` at its vault, its player's, in the asset form (yaw 90 degrees, 0x0C
 /// {f0 = f1 = the player}, 0xD4 [dark tag, `taggedaffixes`, `Delve Objective`, `tier2`]), gone
 /// 34-40 ms later.
 fn key_loot(instance: &mut Instance, due: &Due, now: Instant) -> Vec<Outgoing> {
@@ -518,7 +490,7 @@ fn key_loot(instance: &mut Instance, due: &Due, now: Instant) -> Vec<Outgoing> {
 
 impl Registry {
     /// The member `owner` of `session` is through the delve vault `vault` of `world` at `now`
-    /// (`Registry::open_vaults`; module docs): its pay drawn with one roll of the registry's dice,
+    /// (`Registry::open_vaults`): its pay drawn with one roll of the registry's dice,
     /// waiting for its frame; or, below the zone's power rank, its refusal.
     pub(crate) fn delve_vault_opened(
         &mut self,
@@ -650,9 +622,9 @@ mod tests {
 
     const KEY: &str = "item/key/delvekey_01";
 
-    /// The install's fixed part, rows 0-2 of the floor sets' f1 (rewards.md §3: titansoul 17/18/19,
-    /// moonsoul 3, divinesoul 0/1/1, the t2 private stepper 1, delve_freerange 5, mana_expansion
-    /// 1), none past the last row; then 5 pieces, a Crystal piece at most, and zone 12's rest.
+    /// The install's fixed part, rows 0-2 of the floor sets' f1 (titansoul 17/18/19, moonsoul 3,
+    /// divinesoul 0/1/1, the t2 private stepper 1, delve_freerange 5, mana_expansion 1). There
+    /// is none past the last row. Then 5 pieces, a Crystal piece at most, and zone 12's rest.
     fn install_rows(content: &WorldContent) {
         let key = content.prefabs.get(&data().key_loot).and_then(|p| p.loot);
         assert_eq!(key.map(|loot| loot.count), Some(5.0));
@@ -700,20 +672,9 @@ mod tests {
         }
     }
 
-    /// Plan D6a test 2, the vault and the path drops:
-    /// - a vault week's index counts its distinct indices and is 0 again at `tower::week_end`;
-    /// - a vault tier's boss death stands the heavy chest, the vault on the first ring locked for
-    ///   the three present (each at index 0 of its week), the storage chest and shadowkey station
-    ///   on the second turned 180°;
-    /// - alice's Delve Shadowkey goes through at the answer, 220 ms; her pay falls 2.08-2.11 s
-    ///   from the use (7 warpseeds at zone 1), with her key loot, gone 34-40 ms later; bob's and
-    ///   carol's nothing;
-    /// - the install's fixed rows 0-2 ([`install_rows`], with `TRV_INSTALL`);
-    /// - `delveLootCommon`'s geode share of 2,000 seeded path kills at zones 1, 7, 12 and 13 (11,
-    ///   32, 43, 44 %) within 3.5 points;
-    /// - a boss's trophy at 5 % of 2,000 deaths within 1.6 points, a `noloot` path mob's none.
+    /// The vault and the path drops.
     #[test]
-    fn the_vault_opens_by_key_and_the_path_drops_hold_their_rates() {
+    fn vault_opens_by_key() {
         // The week.
         let start = 1_765_000_000_000;
         let ends = crate::tower::week_end(start);

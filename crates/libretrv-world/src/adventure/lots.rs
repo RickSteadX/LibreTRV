@@ -1,61 +1,5 @@
-//! Cornerstone lots in an adventure world's ground (docs/worldgen.md section 10): the map columns
-//! its plots stand on ([`crate::PlotSpec`]), each a pit filled with the cornerstone base. The
-//! counts are the goldens' adventure worlds' (seven worlds, 144 lots, 82 plots on them),
-//! per zone.
-//!
-//! - A map column is a lot by a draw of its own and its zone's share, biomes.yaml's (OBSERVED: each
-//!   zone's `cornerstones` layer fills some 9 % in the starting zones, 0.9 to 2.4 % in the biomes,
-//!   none in Sundered Uplands), only the lower of two that share an edge (`threshold`). The
-//!   starting zones fit that (OBSERVED: another lot within a column of 19 of their 60 lots and
-//!   within two of 56; the rule gives 19 and 50); the biomes' spacing is INFERRED (`cornerstones01`
-//!   lots within two columns 6 of 59, within three 17; the rule 14 and 25). None lies on the
-//!   spawn's plateau, near a dungeon or a spawn shrine or on its ramp.
-//! - Its floor lies at the median of its ground's surface (OBSERVED: the floor less the median
-//!   ground just outside is 0 at 27 of the 82 plots, its median, −19 to −1 at 29, 1 at 24 and 2 at
-//!   2), over [`LOT_DEPTH`] cells of [`LOT_BASE`] (OBSERVED, every lot), air above but for
-//!   decorations beside it (OBSERVED: 25 of the 81 free plots' lots, in at most 64 of their 256
-//!   block columns; 15 of 23 in the highlands, 5 of 46 in the starting zones, 5 of 12 elsewhere).
-//! - On a slope or a cliff's edge the floor sinks to `RISE` over the ground just outside its
-//!   lowest side, so the base never stands out of the ground there; a lot that would sink more
-//!   than `SUNK` under the ground around is none. OBSERVED in the 582 lots of a 12-world
-//!   capture, read as here: the floor stands 1 over its lowest side at 61 %, 2 at 23 %, more at
-//!   10 % (up to 9 over the side's whole edge); under the ground around at 40 %, down to 31.
-//! - Its plot stands on the edge over the lowest ground outside, facing in (OBSERVED: 58 of 79
-//!   plots), a tie going by `FACINGS`.
-//! - In the Sky Realm (docs/worldgen.md section 11) lots lie on the big island alone (OBSERVED:
-//!   only its zone names a `cornerstones` layer, 164 lots on 9.9 % of its columns), the arrival's
-//!   hex none, within the slab row's `lot_reach` of the spawn, each on ground at every column
-//!   read, its floor the slab row's `lot_sink` under its ground's median.
-//! - None lies where its zone's shape keeps the ground clear (`Shape::reserved`: a ramp's disc).
-//!
-//! A gem world whose file gives `placement.lots` ([`LotRules`], the Drowned World's) lays its lots
-//! by those instead (notes/water/plan.md D13a; OBSERVED, notes/water/gap-2-5.md section 8):
-//! - Its lowest side is the edge whose 32 block columns 1 to 2 outside it have the lowest median
-//!   top, the sea's top where it covers them, a tie going by `FACINGS`; the plot stands on it.
-//! - Its base's top is that median clamped to the rules' `top`, the plot's floor one over it; a
-//!   map column whose lowest side lies over the most is none, as is one whose ring (the block
-//!   columns 1 to 2 around it) is all sea.
-//! - A map column is a lot by a draw of its own under its zone's share, the sum of its f9 layers'
-//!   rows: their `dry` share where its ring holds no sea, their `wet` share where it does. Of two
-//!   that touch, corners too, only the lower draw stands, the shares made up for that
-//!   (`kept_threshold` over 8 neighbours).
-//! - Its centre lies the rules' `inset` inside its hex's straight cell, `large_clear` from a
-//!   Large's square's centre (Chebyshev) and `record_clear` from a dungeon's record; none on the
-//!   spawn's plateau, near a dungeon or a spawn shrine.
-//!
-//! An island world whose file gives `placement.island_lots` ([`IslandLots`], the Cursed
-//! Skylands') reads each map column's row from its ground's zone's cornerstone layer, by the
-//! ground's biome, an alternate ground's from the layer's `alt` rows (notes/sky/plan.md U9):
-//! - A map column is a lot by a draw under its row's `share`: a point of the row's lattice, every
-//!   second map column of every second row, each row shifted one (INFERRED, the start's nearest
-//!   lots 32 and 35.8 apart), else only the lower of two that share an edge (`threshold`).
-//! - Its ground is its natural top, the low ground under a pond plate for a row that lays lots
-//!   through plates (OBSERVED, gen-highlands_lakes section 16: none on a plate); its block columns
-//!   and those `margin` around it all land of its own ground (ours: no other ground is read); at
-//!   least `ring_land` of its ring so.
-//! - Its base's top is the row's `stat` of the tops `ring` blocks around it, plus an offset drawn
-//!   by the row's weights (OBSERVED per row); the plot on the side whose ground just outside is the
-//!   lowest, the void lowest of all, a tie going by `FACINGS`.
+//! Cornerstone lots in an adventure world's ground: the map columns
+//! its plots stand on ([`crate::PlotSpec`]), each a pit filled with the cornerstone base.
 
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
@@ -73,46 +17,46 @@ use crate::data::Data;
 use crate::worldgen::mix;
 use crate::worlds::{Realm, ZoneRole};
 
-/// The cells of the cornerstone base under a lot's floor (OBSERVED: 51-cell stacks in every lot
-/// of the goldens).
+/// The cells of the cornerstone base under a lot's floor (51-cell stacks in every lot
+/// of the captures).
 pub const LOT_DEPTH: i32 = 51;
 
 /// The version of where lots lie and stand, in their digest and so in the terrain's profile id:
 /// stored edits sit on them (2: floors sink on slopes).
 const LOTS_VERSION: u32 = 2;
 
-/// The cornerstone base, kind 6 value 0 (OBSERVED: all but 50 of the goldens' 1.6 million).
+/// The cornerstone base, kind 6 value 0 (all but 50 of the captures' 1.6 million).
 pub const LOT_BASE: Cell = solid(6, 0);
 
 /// Where a lot's ground is read, along each axis of its column: its quarters and middle.
 const SAMPLES: [i32; 3] = [4, 8, 11];
 
-/// How far out of a lot's edge the ground outside is read, in blocks (ours).
+/// How far out of a lot's edge the ground outside is read, in blocks.
 const OUTSIDE: i32 = 2;
 
 /// How far a lot's floor may stand over the ground just outside its lowest side, in blocks: the
-/// goldens' bound on the floor less the median ground outside (module docs), held on every side.
+/// captures' bound on the floor less the median ground outside, held on every side.
 const RISE: i32 = 2;
 
 /// How far a sunk lot's floor may lie under the median ground just outside it, in blocks
-/// (OBSERVED: the deepest of the capture's 582 lots, module docs).
+/// (the deepest of the capture's 582 lots).
 const SUNK: i32 = 31;
 
-/// The facings in the order a tie of the ground outside goes, the most common first (OBSERVED:
-/// 40, 25, 18 and 8 of the goldens' 91 adventure plots).
+/// The facings in the order a tie of the ground outside goes, the most common first (captured:
+/// 40, 25, 18 and 8 of the captures' 91 adventure plots).
 const FACINGS: [u8; 4] = [1, 3, 0, 2];
 
 /// The version of where a gem world's lots lie and stand, in their digest ([`LotRules`]).
 const GEM_LOTS_VERSION: u32 = 1;
 
-/// How far out of a gem world's lot its ring and sides are read, in blocks (OBSERVED: the 1 to 2
-/// block ring, notes/water/gap-2-5.md section 8.2).
+/// How far out of a gem world's lot its ring and sides are read, in blocks (the 1 to 2
+/// block ring).
 const GEM_RING: i32 = 2;
 
 /// The neighbours a gem world's lot keeps clear of: none touches another, corners too.
 const GEM_NEIGHBOURS: i32 = 8;
 
-/// Where a gem world's cornerstone lots lie (its file's `placement.lots`; module docs).
+/// Where a gem world's cornerstone lots lie (its file's `placement.lots`).
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct LotRules {
@@ -131,7 +75,7 @@ pub struct LotRules {
     _src: String,
 }
 
-/// The shares of the low map columns a lot layer makes lots of (module docs).
+/// The shares of the low map columns a lot layer makes lots of.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct LotShares {
@@ -148,7 +92,7 @@ pub struct LotShares {
 /// The version of where an island world's lots lie and stand, in their digest ([`IslandLots`]).
 const ISLAND_LOTS_VERSION: u32 = 1;
 
-/// Where an island world's cornerstone lots lie (its file's `placement.island_lots`; module docs).
+/// Where an island world's cornerstone lots lie (its file's `placement.island_lots`).
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct IslandLots {
@@ -170,7 +114,7 @@ pub struct IslandLayer {
     pub alt: BTreeMap<String, IslandRow>,
 }
 
-/// How an island ground's lots lie and stand (module docs).
+/// How an island ground's lots lie and stand.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct IslandRow {
@@ -221,7 +165,7 @@ impl Lots {
 }
 
 impl AdventureGround {
-    /// The ground with its cornerstone lots, by `data`'s shares (module docs). It reads the
+    /// The ground with its cornerstone lots, by `data`'s shares. It reads the
     /// dungeons, so it comes after [`AdventureGround::with_dungeons`] and
     /// [`AdventureGround::with_placed`].
     #[must_use]
@@ -299,7 +243,7 @@ impl AdventureGround {
         self
     }
 
-    /// The ground with a gem world's lots by `rules` (module docs).
+    /// The ground with a gem world's lots by `rules`.
     fn with_gem_lots(mut self, rules: &LotRules) -> Self {
         let shares: Vec<[f64; 2]> = (self.recipe.zones.iter())
             .map(|zone| {
@@ -360,7 +304,7 @@ impl AdventureGround {
         self
     }
 
-    /// The ground with an island world's lots by `rules` (module docs).
+    /// The ground with an island world's lots by `rules`.
     fn with_island_lots(mut self, rules: &IslandLots) -> Self {
         let Some(sky) = self.sky.clone() else {
             return self;
@@ -471,7 +415,7 @@ impl AdventureGround {
         self
     }
 
-    /// The lot of the map column at `origin` in an island world by `row` (module docs).
+    /// The lot of the map column at `origin` in an island world by `row`.
     fn island_lot_at(
         &self,
         sky: &super::sky::SkyGround,
@@ -481,9 +425,9 @@ impl AdventureGround {
         let land = sky.land();
         let (last, middle) = (COLUMN_EDGE - 1, COLUMN_EDGE / 2);
         let own = land.ground_at(x + middle, z + middle);
-        // The ground's top at a block column of its own ground, liquids aside: the low ground's
-        // under a plate where the row lays through plates (the plate's lowest cell over the first
-        // gap down); none over the void, on another ground (ours: a lot stands in its own, and
+        // The ground's top at a block column of its own ground, liquids aside. Where the row lays
+        // through plates, it is the low ground's under a plate (the plate's lowest cell over the
+        // first gap down). None over the void, on another ground (a lot stands in its own, and
         // reads no other's) or on a plate otherwise.
         let ground = |x: i32, z: i32| -> Option<i32> {
             if land.ground_at(x, z) != own {
@@ -522,7 +466,7 @@ impl AdventureGround {
         if !self.lot_site_clear([x, z]) {
             return None;
         }
-        // The ring `margin` out on land, read at its corners and its sides' middles (ours: a
+        // The ring `margin` out on land, read at its corners and its sides' middles (a
         // block column near an outline is the dearest to read).
         let (m0, m1, m) = (-row.margin, last + row.margin, middle);
         let mut margin = [
@@ -694,7 +638,7 @@ impl AdventureGround {
     }
 
     /// The lot of the map column at `origin` in a gem world by `rules`, where `draw` lies under its
-    /// zone's `thresholds` of a dry ring and a wet one, as its ring is (module docs).
+    /// zone's `thresholds` of a dry ring and a wet one, as its ring is.
     fn gem_lot_at(
         &self,
         [x, z]: [i32; 2],
@@ -766,7 +710,7 @@ impl AdventureGround {
     }
 
     /// The lot of the map column at `origin`, drawn as one: none on the spawn's plateau, near a
-    /// dungeon or a spawn shrine, or on the shore or in the sea, nor over the void (module docs).
+    /// dungeon or a spawn shrine, or on the shore or in the sea, nor over the void.
     fn lot_at(&self, [x, z]: [i32; 2]) -> Option<Lot> {
         if !self.lot_site_clear([x, z]) {
             return None;
@@ -826,10 +770,10 @@ impl AdventureGround {
     }
 }
 
-/// The draw under which a map column of a zone of `share` is a candidate: the `t` at which the
-/// columns whose draw lies under `t` and under each of their four neighbours' that does, `(1 - (1 -
-/// t)^5) / 5` of them, are `share` of all (bisection, exact on every machine); 1 past a fifth, 0
-/// for none.
+/// The draw under which a map column of a zone of `share` is a candidate. It is the `t` at which
+/// the columns whose draw lies under `t` and under each of their four neighbours' that does are
+/// `share` of all. Those are `(1 - (1 - t)^5) / 5` of them (bisection, exact on every machine). 1
+/// past a fifth, 0 for none.
 pub(crate) fn threshold(share: f64) -> f64 {
     kept_threshold(share, 4)
 }
@@ -865,12 +809,12 @@ mod tests {
     use super::*;
     use crate::adventure::tests::ground;
 
-    /// D13a test 1: the Drowned World's lots on the c4 seed (notes/water/gap-2-5.md section 8):
-    /// each base's top its lowest side's median top clamped to 100..104, its plot on that side's
-    /// middle 0.1 inside at the top + 1, a tie going low-x, high-x, low-z, high-z; the isles' only
-    /// on dry rings; none touching another; only in the zones listing a lot layer.
+    /// The Drowned World's lots on the c4 seed: each base's top is its lowest side's median top
+    /// clamped to 100..104. Its plot is on that side's middle 0.1 inside at the top + 1, a tie
+    /// going low-x, high-x, low-z, high-z. The isles' are only on dry rings. None touches another,
+    /// and they are only in the zones listing a lot layer.
     #[test]
-    fn a_drowned_worlds_lots_clamp_their_tops_and_stand_their_plots_on_the_lowest_side() {
+    fn drowned_lots_clamp_tops() {
         let key = crate::worlds::WorldKey::of("drowned").unwrap();
         let level = crate::worlds::ZoneLevel::new(12).unwrap();
         let world = crate::worlds::TierWorld::adventure2(key, level, 2_058_216_969);
@@ -942,12 +886,12 @@ mod tests {
         assert!(tops[0] > 0 && tops[1] > 0, "{tops:?}");
     }
 
-    /// A Novice world's lots in its dells, on its highlands' slopes and by its spires' cliffs: the
-    /// base never stands out of the ground just outside its lowest side; on a slope the floor
-    /// sinks instead, never deeper than the official's (wg2 rig, wave 2: grey towers out of
-    /// dells).
+    /// A Novice world's lots in its dells, on its highlands' slopes and by its spires' cliffs. The
+    /// base never stands out of the ground just outside its lowest side. On a slope the floor
+    /// sinks instead, never deeper than the official's. So no grey towers stand out of dells, as
+    /// were seen with the real client.
     #[test]
-    fn a_lot_sinks_into_a_slope_instead_of_standing_out_of_it() {
+    fn lot_sinks_into_slope() {
         let bare = ground(0, 31);
         let g = ground(0, 31).with_lots(Data::builtin());
         let median = |mut heights: Vec<i32>| {

@@ -1,9 +1,7 @@
-//! What trvd logs of the store, at trace level: the product ids (the class page's and made-up
-//! ones), the keys of the page, the currency and the categories asked for never reach a log line,
-//! nor the client's output, while the store answers, a purchase grants its class and classes
-//! switch.
-//!
-//! This test installs the process-wide tracing subscriber, so it lives in its own test binary.
+//! What trvd logs of the store, at trace level. The product ids (the class page's and made-up
+//! ones), the keys of the page, the currency and the categories asked for never reach a log line.
+//! Nor do they reach the client's output. This holds while the store answers, a purchase grants
+//! its class and classes switch.
 
 mod support;
 

@@ -1,42 +1,34 @@
-# The Shadow Tower: what no install file holds (libretrv_world::tower). Each floor's flux, levels and world tags
-# by difficulty are floor_sets.binfab's. Each row's source is the comment beside it: WIKI (saved fandom pages, ST
-# the Shadow Tower's, else the Titan's), FACT (the install or the exe), OBSERVED (the saved kits), INFERRED or
-# ours. Names are in full, since a boss's word differs between items, prefabs
-# and tags. Per difficulty the lists run Normal, Hard, Ultra.
-rooms: 3                       # WIKI ST: 3 sets of arenas or dungeons before the Titan's room; ours: dungeons
-linger: 60                     # ours: a run's world goes this many seconds after its last player leaves, or after its opening if nobody comes, and its station stands open until then
-party: 8                       # WIKI ST: at most 8 players in a Shadow Tower
-flux: item/crafting/flux       # FACT: the entry cost the client's Shadow Tower component names (the exe)
-wave_reach: 3                  # ours: a wave's mobs stand on the free cells this many blocks or fewer around its Cursed Skulls
-rewards: [0.5, 0.0, -0.5]      # OBSERVED, 3 of 3 Cursed Skulls ends (S1, c1): QuestRewardsGranted and the chest at the totem's cell plus this; ours, in the world's axes
-wipe_after: 4.7                # OBSERVED 103-463 capture 2026-11-14 (4.65 and 4.78 s, 2 of 2): a Pinnacle's wipe comes this many seconds after its last death, and the server raises its dead
-# WIKI ST, WEB P831: by difficulty, the percent a member's damage gains when their class is alone in the run, then
+# The Shadow Tower: what no install file holds (libretrv_world::tower).
+rooms: 3                       # Wiki ST: 3 sets of arenas or dungeons before the Titan's room; dungeons
+linger: 60                     # a run's world goes this many seconds after its last player leaves, or after its opening if nobody comes, and its station stays open until then
+party: 8                       # Wiki ST: at most 8 players in a Shadow Tower
+flux: item/crafting/flux       # The entry cost the client's Shadow Tower component names (the exe)
+wave_reach: 3                  # a wave's mobs stand on the free cells this many blocks or fewer around its Cursed Skulls
+rewards: [0.5, 0.0, -0.5]      # 3 of 3 Cursed Skulls ends (S1, c1): QuestRewardsGranted and the chest at the totem's cell plus this, in the world's axes
+wipe_after: 4.7                # Seen 103-463 capture (4.65 and 4.78 s, 2 of 2): a Pinnacle's wipe comes this many seconds after its last death, and the server raises its dead
+# Wiki ST, WEB P831: by difficulty, the percent a member's damage gains when their class is alone in the run, then
 # when it is one of two; none for three or more, nor on Normal.
 class_bonus: [[], [50, 25], [50, 25]]
-lobby: {kit: shadowtower_lobby, root: e_st_lobby_00}   # OBSERVED: the saved lobby kit, one piece
-# FACT: the stations' open portals' prefabs and texts, Normal, Hard, Ultra; OBSERVED: the lobby kit has 5 of each.
-# Ours: a station's difficulty is its open prefab's here (OBSERVED: its record's base item agrees for all 15).
+lobby: {kit: shadowtower_lobby, root: e_st_lobby_00}   # The saved lobby kit, one piece
+# The stations' open portals' prefabs and texts, Normal, Hard, Ultra. The official lobby kit has 5
+# of each. trvd takes a station's difficulty from its open prefab here; its record's base item
+# agrees for all 15.
 portals: [placeable/portal/shadowtower_battlefloors_normal_interactive, placeable/portal/shadowtower_battlefloors_hard_interactive,
           placeable/portal/shadowtower_battlefloors_ultra_interactive]
-# FACT: "Venture deeper" to the next room, closed and open; OBSERVED: every dungeon kit places the open one.
+# "Venture deeper" to the next room, closed and open. Every official dungeon kit places the open
+# one.
 next: {closed: placeable/portal/arena_shadow_tower_next_closed_interactive, open: placeable/portal/arena_shadow_tower_next_interactive}
-left_out: [placeable/quest_resetter_interactive]   # ours: the Pinnacles' Dungeon Reset Switch, of the later tower (WEB S69)
-spawn_height: 62   # WIKI LDC, DC101: "the spawn point of players ... will always be 62 blocks above the red plug"
-# OBSERVED: the 19 saved Shadow Dungeon kits and the Arena of Titan; ours, that they are the pool. They stand in no
-# adventure world's draw (ours); one an admin places by name opens a part's barricades when the elites at its quest
+left_out: [placeable/quest_resetter_interactive]   # the Pinnacles' Dungeon Reset Switch, of the later tower (WEB S69)
+spawn_height: 62   # Wiki LDC, DC101: "the spawn point of players ... will always be 62 blocks above the red plug"
+# The 19 saved Shadow Dungeon kits and the Arena of Titan, that they are the pool. They are in no
+# adventure world's draw; one an admin places by name opens a part's barricades when the elites at its quest
 # spots die, as every adventure dungeon does (libretrv_world::traps).
 kits: [shadowdungeon, shadowdungeon_blackhole, shadowdungeon_caveruins, shadowdungeon_chains, shadowdungeon_chocolate,
        shadowdungeon_cityofbones, shadowdungeon_deeppurple, shadowdungeon_despair, shadowdungeon_fallenkingdom,
        shadowdungeon_frozencavern, shadowdungeon_lightdarkness, shadowdungeon_neonprison, shadowdungeon_nightmare,
        shadowdungeon_riverstyx, shadowdungeon_shadowtemple, shadowdungeon_shadowtemple2, shadowdungeon_train,
        shadowdungeon_tree, shadowdungeon_underthesea, shadowdungeon_titan]
-# WIKI ST: the five "Normal floor types", the first skulls' waves: 6 mobs, then 2 mini bosses. The prefabs are
-# INFERRED from the wiki's names through their trophies' names. quest: the first skulls' quest's name, its 0xC0 f21
-# (FACT the ids, the install's objectives; INFERRED which type's, by its mini boss).
-# Remnant (owner, 2026-12-08): the removed Shadow Arena's other four assaults, FACT quest ids
-# shadow_dungeon_assault_{dragon_ice, giant_shadow_boss, golem_shadow, observer_shadow}, with tower bosses
-# dragon_ice_boss (Dracolich Lord), giant_shadow, golem_shadow_boss and observer_boss. No original blueprint is left
-# to host them, so they are not floor types. They wait here until one surfaces.
+# Wiki ST: the five "Normal floor types", the first skulls' waves: 6 mobs, then 2 mini bosses.
 floor_types:
   - quest: shadow_dungeon_assault_shadow_knight
     mobs: {npc/spider_shadow: 2, npc/biped_shadow: 4}
@@ -47,50 +39,51 @@ floor_types:
   - quest: shadow_dungeon_assault_shadowshroom
     mobs: {npc/biped_shadowshroom_knight_shadowtower: 2, npc/biped_shadowshroom_wizard_shadowtower: 2,
            npc/biped_shadowshroom_rogue_shadowtower: 2}
-    mini_bosses: {npc/biped_shadowshroom_king_shadowtower: 1, npc/biped_shadowshroom_queen_shadowtower: 1}  # INFERRED: blank cells
+    mini_bosses: {npc/biped_shadowshroom_king_shadowtower: 1, npc/biped_shadowshroom_queen_shadowtower: 1}  # Inferred: blank cells
   - quest: shadow_dungeon_assault_punchbot_shadow
     mobs: {npc/wraith_shadow: 2, npc/spider_shadow: 2, npc/bee_shadowshoot: 2}
     mini_bosses: {npc/punchbot_shadow_boss: 2}
   - quest: shadow_dungeon_assault_griffon_shadow
     mobs: {npc/bat_shadow: 2, npc/bee_shadow: 2, npc/bee_shadowshoot: 2}
     mini_bosses: {npc/griffon_shadow_boss: 2}
-dream_monster: npc/dream_monster_boss    # WIKI ST: the second totem's one wave
-# The vault (libretrv_world::locks), its prefab biomes.yaml's. FACT: the client offers a key to a lock within 20 blocks of
-# its player (the exe). OBSERVED: the official server showed a player opening a lock 0.1 s after the begin (boom).
+dream_monster: npc/dream_monster_boss    # Wiki ST: the second totem's one wave
+# The vault (libretrv_world::locks), its prefab biomes.yaml's. The client offers a key to a lock
+# within 20 blocks of its player. The official server shows a player opening a lock 0.1 s after the
+# begin.
 vault: {reach: 20, answer_ms: 100}
-# How many of a member's openings of a floor's vault at a difficulty drop the floor's `souls` (below) in a tower week.
-# WIKI: once ("for the first time each week"), the count when the key is absent. Ours: 3, the owner's playtest setting
-# (2026-12-05).
+# How many of a member's openings of a floor's vault at a difficulty drop the floor's `souls`
+# (below) in a tower week. Wiki: once ("for the first time each week"), the count when the key is
+# absent. The 3 here is a playtest setting.
 souls_per_week: 3
-# By difficulty: the key the vault takes beside its prefab's own Delve Shadowkey (INFERRED from the item names; FACT,
-# the exe: the client takes the list the server sends), and its sign's title and text (FACT keys; INFERRED by name).
+# By difficulty: the key the vault takes beside its prefab's own Delve Shadowkey, and its sign's
+# title and text. The client takes the key list the server sends; the keys and sign texts are
+# guessed from their names.
 keys: [item/shadowkey, item/shadowkey_hard, item/shadowkey_ultra]
 signs:
   - [$prefabs_gameplay_chest_quest_shadow_easy_sign_title, $prefabs_gameplay_chest_quest_shadow_easy_sign_content]
   - [$prefabs_gameplay_chest_quest_shadow_hard_sign_title, $prefabs_gameplay_chest_quest_shadow_hard_sign_content]
   - [$prefabs_gameplay_chest_quest_shadow_ultra_sign_title, $prefabs_gameplay_chest_quest_shadow_ultra_sign_content]
 # WEB BIO26: a run's elites drop its difficulty's key fragments, here what the install's recipe of the key above
-# takes (FACT). Ours: each player in the room at the death of a mini boss or the Dream Monster gets them at this
+# takes. Ours: each player in the room at the death of a mini boss or the Dream Monster gets them at this
 # chance, this many.
 fragments: {chance: 50, counts: [1, 3]}
-# FACT: the key molds the lobby and the kits place (OBSERVED); the client lists a station's sent 0x7A f14 (exe read
+# The key molds the lobby and the kits place; the client lists a station's sent 0x7A f14 (exe read
 # 9). Ours: a placed mold lists the install's recipes of the keys above, which need no station and which no station
 # lists, under the tower's collection name, beside its own.
 molds: {prefabs: [placeable/crafting/shadowtower_shadowkey_interactive, placeable/crafting/shadow_key_mold_interactive],
         category: $CollectionName_ShadowTower}
-# WIKI: one Titan a floor, floors 1 to 6 in order. set: floor_sets' boss scenario. pinnacle: the Titan's room, a
-# kit folder without a .dungeon file and its root piece (OBSERVED: no trap or gate in them; INFERRED from the
-# names which Titan's). loot: the vault's item (FACT names). souls: by difficulty, what a member's first
-# `souls_per_week` openings of the week of the vault drop (WIKI; ours). A Titan's phases are its prefab's 0x270 (FACT).
-# Every Titan walks at mobs.yaml's MovementSpeed 68, 6.8 blocks a second (OBSERVED 103-463 capture 2026-11-14: all
-# six births told 68, and each walking Titan chased at 6.80).
-# search: the Titan's 0x56 f6 in place of its prefab's, which its birth's frame tells; it takes a target within
-# it plus 10 (FACT `FUN_14061de30`). OBSERVED 103-463 capture 2026-11-14, 8 of 8 births: 38.89 on the 55 x 55
-# arenas, 64 at the Altar, none for the Hydrakken (its prefab's 45). INFERRED: max(prefab f6, min(the arena's
-# half-diagonal, 64)).
-# quest: the Pinnacle quest's text while its fight runs (0xEE s1 f8, FACT keys: "Defeat the ...") and the size of
-# its region, a box over the arena (0xC0 f9 shape 5); OBSERVED 103-463 capture 2026-11-14, 6 of 6.
-# clear_list: OnFloorSetCompleted's list at the floor's clear, its meaning UNKNOWN; OBSERVED the same capture, 6 of 6.
+# Wiki: one Titan a floor, floors 1 to 6 in order. set: floor_sets' boss scenario. pinnacle: the
+# Titan's room, a kit folder without a .dungeon file and its root piece (no trap or gate in them).
+# Which Titan each room belongs to is guessed from the names. loot: the vault's item (names). souls:
+# by difficulty, what a member's first `souls_per_week` openings of the week of the vault drop
+# (wiki). A Titan's phases are its prefab's 0x270. Every Titan walks at mobs.yaml's MovementSpeed
+# 68, 6.8 blocks a second, as on the official server. search: the Titan's 0x56 f6 in place of its
+# prefab's, which its birth's frame tells. It takes a target within it plus 10 (`FUN_14061de30`).
+# The official server sends 38.89 on the 55 x 55 arenas, 64 at the Altar, and none for the Hydrakken
+# (its prefab's 45). That fits max(prefab f6, min(the arena's half-diagonal, 64)), which is a guess.
+# quest: the Pinnacle quest's text while its fight runs (0xEE s1 f8, keys: "Defeat the ..."). Also
+# the size of its region, a box over the arena (0xC0 f9 shape 5). clear_list: OnFloorSetCompleted's
+# list at the floor's clear; its meaning is unknown.
 floors:
   - set: shadow_tower_boss_spikewalker
     titan: npc/shadowtitan/spikewalker
@@ -120,7 +113,7 @@ floors:
     titan: npc/shadowtitan/hydra
     quest: {text: $Quest_STHydra, size: [53, 47, 53]}
     clear_list: [1]
-    pinnacle: {kit: shadowtower_drownedchamber, root: boss_01}  # INFERRED: boss_02 adds the direct-to-boss era's key mold
+    pinnacle: {kit: shadowtower_drownedchamber, root: boss_01}  # Inferred: boss_02 adds the direct-to-boss era's key mold
     loot: [item/shadowkey_loot_hydra, item/shadowkey_hard_loot_hydra, item/shadowkey_ultra_loot_hydra]
     souls: {item/crafting/titansoul: [1, 3, 5]}
   - set: shadow_tower_boss_dreadnought
@@ -137,59 +130,60 @@ floors:
     quest: {text: $Quest_DMoon, size: [102, 149, 102]}
     clear_list: [1]
     pinnacle: {kit: shadowdungeon_moonaltar, root: boss}
-    zone: $Objective_AltaroftheMoon   # FACT the key, "Altar of the Moon"; every other Pinnacle's is $Objective_ShadowPinnacle
-    lighting: prefabs/zonelighting/lunar  # OBSERVED 103-463 capture 2026-11-14; FACT the install's; every other Pinnacle's is prefabs/zonelighting/undead
+    zone: $Objective_AltaroftheMoon   # The key, "Altar of the Moon"; every other Pinnacle's is $Objective_ShadowPinnacle
+    lighting: prefabs/zonelighting/lunar  # Seen 103-463 capture; the install's; every other Pinnacle's is prefabs/zonelighting/undead
     loot: [item/shadowkey_loot_luna, item/shadowkey_hard_loot_luna, item/shadowkey_ultra_loot_luna]
-    souls: {item/crafting/moonsoul: [1, 2, 3], item/crafting/divinesoul: [1, 1, 1]}  # WIKI: its table
-# The Titans' and their summons' numbers, which no install file holds (FACT: their prefabs' 0x0E has no MaxHealth).
-# They replace the tiers' for these prefabs, on the mob's sheet and in what its birth tells (0x0E f0, over mobs.yaml's
-# birth_stats). `shared` is every row's, by stat index. A row: the level it was seen at, its floor set's Hard level;
-# health (MaxHealth, as the server holds it); outgoing (stat 12, OutgoingDamageMod); stability (stat 6); more, other
-# stats by index. At another level, Normal's (4 to 8) or Ultra's (11 to 12), health and outgoing grow from the row's
-# level as an ordinary mob's do in data/mob_tiers.yaml: health x health(level) / health(row level), outgoing x
-# outgoing(level) / outgoing(row level), so a Normal Spike Walker of level 4 has about 6 M and an Ultra one of level
-# 12 about 6.2 G (ours, INFERRED) until a Normal or Ultra
-# run is captured. A buff of a prefab's own (the Dreadnought's MaxHealth x 3, the Hydrakken's x 3 at shadowTower12,
-# the snake's x 0.5; FACT, their prefabs) and a summon's stats effect go on top, as built.
+    souls: {item/crafting/moonsoul: [1, 2, 3], item/crafting/divinesoul: [1, 1, 1]}  # Wiki: its table
+# The Titans' and their summons' numbers, which no install file holds (their prefabs' 0x0E has no
+# MaxHealth). They replace the tiers' for these prefabs, on the mob's sheet and in what its birth
+# tells (0x0E f0, over mobs.yaml's birth_stats). `shared` is every row's, by stat index. A row: the
+# level it was seen at, its floor set's Hard level. health (MaxHealth, as the server holds it).
+# outgoing (stat 12, OutgoingDamageMod). stability (stat 6). more, other stats by index. At another
+# level, Normal's (4 to 8) or Ultra's (11 to 12), health and outgoing grow from the row's level as
+# an ordinary mob's do in data/mob_tiers.yaml. The factors: health x health(level) / health(row
+# level), outgoing x outgoing(level) / outgoing(row level). So a Normal Spike Walker of level 4 has
+# about 6 M and an Ultra one of level 12 about 6.2 G until a Normal or Ultra run is captured. A buff
+# of a prefab's own and a summon's stats effect go on top, as built. The buffs: the Dreadnought's
+# MaxHealth x 3, the Hydrakken's x 3 at shadowTower12, the snake's x 0.5 (their prefabs).
 titan_stats:
-  shared: {0: 12.0, 1: 12.0}   # PhysicalDamage, SpellDamage; OBSERVED 103-463 capture 2026-11-14, all rows
+  shared: {0: 12.0, 1: 12.0}   # PhysicalDamage, SpellDamage
   rows:
-    npc/shadowtitan/spikewalker: {level: 9, health: 209925000, outgoing: 907.5, stability: 21621.88}    # OBSERVED 103-463 capture 2026-11-14: 1 birth
-    npc/shadowtitan/prophet: {level: 9, health: 281700000, outgoing: 1140.0, stability: 21621.88}       # OBSERVED 103-463 capture 2026-11-14: 1 birth
-    npc/shadowtitan/pinatagod: {level: 9, health: 579050000, outgoing: 2090.0, stability: 21621.88}     # OBSERVED 103-463 capture 2026-11-14: 1 birth
-    npc/shadowtitan/hydra: {level: 10, health: 880312500, outgoing: 3230.0, stability: 21621.9}         # OBSERVED 103-463 capture 2026-11-14: 1 birth
-    npc/shadowtitan/dreadnought: {level: 10, health: 579050000, outgoing: 2090.0, stability: 21621.9}   # OBSERVED 103-463 capture 2026-11-14: 3 births
-    npc/shadowtitan/luna: {level: 10, health: 2005312500, outgoing: 4080.0, stability: 42819.76}        # OBSERVED 103-463 capture 2026-11-14: 1 birth
-    # The Spikebot's prefab holds 0 at stats 45 and 46, the other summons' 1 (FACT); its birth told 1.
-    npc/shadowtitan/spikewalker_minion_spikebot: {level: 9, health: 8100000, outgoing: 550.0, stability: 21409.88, more: {45: 1.0, 46: 1.0}}  # OBSERVED 103-463 capture 2026-11-14: 4 births
-    npc/shadowtitan/prophet_minion_eye: {level: 9, health: 10800000, outgoing: 600.0, stability: 21409.88}               # OBSERVED 103-463 capture 2026-11-14: 14 births
-    npc/shadowtitan/pinatagod_minion_pinman_basic: {level: 9, health: 22200000, outgoing: 1100.0, stability: 21409.88}   # OBSERVED 103-463 capture 2026-11-14
-    npc/shadowtitan/pinatagod_minion_pinman_halloween: {level: 9, health: 22200000, outgoing: 1100.0, stability: 21409.88}  # OBSERVED 103-463 capture 2026-11-14
-    npc/shadowtitan/pinatagod_minion_pinman_spring: {level: 9, health: 22200000, outgoing: 1100.0, stability: 21409.88}  # OBSERVED 103-463 capture 2026-11-14
-    npc/shadowtitan/pinatagod_minion_pinman_summer: {level: 9, health: 22200000, outgoing: 1100.0, stability: 21409.88}  # OBSERVED 103-463 capture 2026-11-14
-    npc/shadowtitan/pinatagod_minion_pinfae_shadow: {level: 9, health: 21275000, outgoing: 1100.0, stability: 21409.88}  # OBSERVED 103-463 capture 2026-11-14
-    npc/shadowtitan/pinatagod_minion_pinfae_winter: {level: 9, health: 21275000, outgoing: 1100.0, stability: 21409.88}  # OBSERVED 103-463 capture 2026-11-14
-    npc/shadowtitan/hydra_snake: {level: 10, health: 33750000, outgoing: 1700.0, stability: 21409.9}    # OBSERVED 103-463 capture 2026-11-14: 17 births
-summons_leave_after: 1.0   # seconds after a Titan's death that its live summons go, with what they cast, with no death or experience; ours, inside the OBSERVED 0.60 to 1.18 s (103-463 capture 2026-11-14: 5 of 5 live summons of the Prophet, the Hydrakken and the Daughter)
-crowding: [npc/shadowtitan/pinatagod, npc/shadowtitan/luna]   # the Titans that crowd (0x56 f16, FACT), with their summons; ours: the earlier others' fights stay as built
+    npc/shadowtitan/spikewalker: {level: 9, health: 209925000, outgoing: 907.5, stability: 21621.88}    # Seen 103-463 capture: 1 birth
+    npc/shadowtitan/prophet: {level: 9, health: 281700000, outgoing: 1140.0, stability: 21621.88}       # Seen 103-463 capture: 1 birth
+    npc/shadowtitan/pinatagod: {level: 9, health: 579050000, outgoing: 2090.0, stability: 21621.88}     # Seen 103-463 capture: 1 birth
+    npc/shadowtitan/hydra: {level: 10, health: 880312500, outgoing: 3230.0, stability: 21621.9}         # Seen 103-463 capture: 1 birth
+    npc/shadowtitan/dreadnought: {level: 10, health: 579050000, outgoing: 2090.0, stability: 21621.9}   # Seen 103-463 capture: 3 births
+    npc/shadowtitan/luna: {level: 10, health: 2005312500, outgoing: 4080.0, stability: 42819.76}        # Seen 103-463 capture: 1 birth
+    # The Spikebot's prefab holds 0 at stats 45 and 46, the other summons' 1; its birth sent 1.
+    npc/shadowtitan/spikewalker_minion_spikebot: {level: 9, health: 8100000, outgoing: 550.0, stability: 21409.88, more: {45: 1.0, 46: 1.0}}  # Seen 103-463 capture: 4 births
+    npc/shadowtitan/prophet_minion_eye: {level: 9, health: 10800000, outgoing: 600.0, stability: 21409.88}               # Seen 103-463 capture: 14 births
+    npc/shadowtitan/pinatagod_minion_pinman_basic: {level: 9, health: 22200000, outgoing: 1100.0, stability: 21409.88}   # Seen 103-463 capture
+    npc/shadowtitan/pinatagod_minion_pinman_halloween: {level: 9, health: 22200000, outgoing: 1100.0, stability: 21409.88}  # Seen 103-463 capture
+    npc/shadowtitan/pinatagod_minion_pinman_spring: {level: 9, health: 22200000, outgoing: 1100.0, stability: 21409.88}  # Seen 103-463 capture
+    npc/shadowtitan/pinatagod_minion_pinman_summer: {level: 9, health: 22200000, outgoing: 1100.0, stability: 21409.88}  # Seen 103-463 capture
+    npc/shadowtitan/pinatagod_minion_pinfae_shadow: {level: 9, health: 21275000, outgoing: 1100.0, stability: 21409.88}  # Seen 103-463 capture
+    npc/shadowtitan/pinatagod_minion_pinfae_winter: {level: 9, health: 21275000, outgoing: 1100.0, stability: 21409.88}  # Seen 103-463 capture
+    npc/shadowtitan/hydra_snake: {level: 10, health: 33750000, outgoing: 1700.0, stability: 21409.9}    # Seen 103-463 capture: 17 births
+summons_leave_after: 1.0   # seconds after a Titan's death that its live summons go, with what they cast, with no death or experience, inside the seen 0.60 to 1.18 s (103-463 capture: 5 of 5 live summons of the Prophet, the Hydrakken and the Daughter)
+crowding: [npc/shadowtitan/pinatagod, npc/shadowtitan/luna]   # the Titans that crowd (0x56 f16), with their summons; the earlier others' fights stay as built
 # The Titans' abilities whose keys the official server plays otherwise than trvd's rule (libretrv_world::mobs's
 # `played`), by ability prefab: skip, the keys that never fire; fire_at_0, its keys at 0 s fire though a draw began
-# its use. The reason is UNKNOWN for each; the same keys fire in other abilities.
+# its use. The reason is unknown for each; the same keys fire in other abilities.
 ability_keys:
-  abilities/npc/shadowtitan/spikewalker_spawn_spikebots: {skip: [rotate_off]}   # OBSERVED 103-463 capture 2026-11-14: it turned at +0.275 s, no f17 (1 use)
-  abilities/npc/shadowtitan/prophet_eyeshake: {skip: [rotate_off, movespeed_0]}  # OBSERVED 103-463 capture 2026-11-14: no slow and no f17 (2 of 2), and it chased at 6.8 through the whole first
-  # OBSERVED 103-463 capture 2026-11-14: the Dreadnought's drawn uses told their 0 s movespeed_30 in 8 of 12, each a
-  # sequence of one ability, so none chained; these five did, its stomp, blast and autocannon did not.
+  abilities/npc/shadowtitan/spikewalker_spawn_spikebots: {skip: [rotate_off]}   # Seen 103-463 capture: it turned at +0.275 s, no f17 (1 use)
+  abilities/npc/shadowtitan/prophet_eyeshake: {skip: [rotate_off, movespeed_0]}  # Seen 103-463 capture: no slow and no f17 (2 of 2), and it chased at 6.8 through the whole first
+  # Some of the Dreadnought's drawn uses send their movespeed_30 at 0 s. Each is a sequence of one
+  # ability, so this isn't chaining. These five do; its stomp, blast and autocannon don't.
   abilities/npc/shadowtitan/dreadnought_cleave: {fire_at_0: true}       # 1 of 1
   abilities/npc/shadowtitan/dreadnought_skewer: {fire_at_0: true}       # 1 of 1
   abilities/npc/shadowtitan/dreadnought_incinerate: {fire_at_0: true}   # 2 of 2
   abilities/npc/shadowtitan/dreadnought_salvo: {fire_at_0: true}        # 2 of 2
   abilities/npc/shadowtitan/dreadnought_worldender: {fire_at_0: true}   # 2 of 3, taken as all
 # By creature prefab, the factor on its chase speed in blocks a second its walk plays at (libretrv_world::mobs's `played`);
-# any other's walk plays at speed 1 (ours) until its set's factor is read.
+# any other's walk plays at speed 1 until its set's factor is read.
 walk_rates:
-  npc/shadowtitan/spikewalker: 0.6   # FACT, its set: its walk at 0.6 x its Movement Rate; OBSERVED 103-463 capture 2026-11-14: footstep pairs 0.327 s apart at 6.8 (56 keys); INFERRED the rate is the chase speed
-titan_marker: true   # ours: a `!titan` birth's spot takes a stationary target, gone with it; a Pinnacle's come from its kit's tag 63
+  npc/shadowtitan/spikewalker: 0.6   # Its set: its walk at 0.6 x its Movement Rate
+titan_marker: true   # a `!titan` birth's spot takes a stationary target, gone with it; a Pinnacle's come from its kit's tag 63
 # Ours: kits' arrivals, each a cell of one of its pieces in the piece's own frame (libretrv_store::TowerArrival),
 # which win over the teleporter rule. trvd's !arrival marks one where an admin stands and prints its line; a block
 # list (`arrivals:`, then one `  - {kit: ..., piece: ..., cell: [x, y, z]}` line each) takes the place of the [].

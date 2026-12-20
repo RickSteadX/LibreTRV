@@ -1,4 +1,4 @@
-//! The Sundered Uplands' own tests (design wg2 sections 6.3 and 9): the per-column rules of the
+//! The Sundered Uplands' own tests: the per-column rules of the
 //! capture its fixture keeps (tests/fixtures/biome_acceptance/giantlands.yaml, `quick`), its
 //! distributions in full mode, the corridors along zone borders, the arrival's plate, the lower
 //! level in patches, and reads alone.
@@ -17,7 +17,7 @@ use crate::block_kinds;
 use crate::columns::COLUMN_EDGE;
 use crate::worlds::Biome;
 
-/// The layers' acceptance statistics (OBSERVED).
+/// The layers' acceptance statistics.
 const FIXTURE: &str = include_str!("../../../../tests/fixtures/biome_acceptance/giantlands.yaml");
 
 /// The bound `bound` (`max`, `min`, `within`) of the quick row `row`.
@@ -92,11 +92,11 @@ fn interior(g: &AdventureGround, most: usize) -> Vec<[i32; 2]> {
 }
 
 #[test]
-fn the_uplands_keep_the_captures_rules_in_every_column() {
+fn uplands_keep_capture_rules() {
     // Two layers that never touch (no column solid from the floor through the gap, no floor at
-    // the slab's height, no top in between), steps that are flats or plate edges, plates that
-    // keep the capture's vertical rule, and each level's own plants and cells: giantlands stone
-    // and its patches on the floor, grass on the plates.
+    // the slab's height, no top in between). Steps that are flats or plate edges, and plates
+    // that keep the capture's vertical rule. Each level's own plants and cells: giantlands
+    // stone and its patches on the floor, grass on the plates.
     let upper: BTreeSet<(u16, u32)> = [(8, 11), (8, 13), (8, 12)].into();
     let floor_cells: BTreeSet<(u16, u32)> = [(3, 17), (51, 17), (3, 0)].into();
     let (mut columns, mut through, mut high_floor, mut between) = (0u32, 0u32, 0u32, 0u32);
@@ -171,7 +171,7 @@ fn the_uplands_keep_the_captures_rules_in_every_column() {
 }
 
 #[test]
-fn no_plate_comes_within_four_blocks_of_another_zone() {
+fn plates_keep_clear_of_zones() {
     // Along lines through each world: wherever the warped outline of another zone lies within
     // the fixture's reach of an Uplands column, the column holds no plate (an open corridor),
     // off the spawn's plateau.
@@ -205,10 +205,10 @@ fn no_plate_comes_within_four_blocks_of_another_zone() {
 }
 
 #[test]
-fn the_arrival_stands_on_its_own_plate() {
-    // Uber 7 starts in the Uplands: its spawn's shrine is an Upper pad at the arrival plate's top,
-    // the plate levelled there over the shrine's footprint and thinning out over its ramp, sixty
-    // blocks of air under it and the floor left where it lies.
+fn arrival_has_own_plate() {
+    // Uber 7 starts in the Uplands. Its spawn's shrine is an Upper pad at the arrival plate's top.
+    // The plate is levelled there over the shrine's footprint and thins out over its ramp. Sixty
+    // blocks of air lie under it, and the floor is left where it lies.
     let g = ground(10, 7919).with_shrines(&made_up_pads());
     assert_eq!(g.plateau(), 132);
     let shrine = (g.shrines().iter())
@@ -282,8 +282,8 @@ fn the_arrival_stands_on_its_own_plate() {
 #[test]
 fn the_lower_level_shows_in_patches() {
     // Over the Uplands of three worlds, read 8 blocks apart: a third of the columns open to the
-    // sky on the floor, the rest under a plate some sixty blocks over it (OBSERVED 34 % open, a
-    // gap of 64 at the median), the floor's stone never another biome's surface.
+    // sky on the floor. The rest lie under a plate some sixty blocks over it (34 % open, a gap
+    // of 64 at the median). The floor's stone is never another biome's surface.
     let stone = Biome::Giantlands.row().ground.stone;
     for seed in [0, 77, 0xdead_beef] {
         let g = ground(15, seed);
@@ -324,7 +324,7 @@ fn the_lower_level_shows_in_patches() {
 }
 
 #[test]
-fn a_cell_read_alone_matches_its_column_on_the_plates() {
+fn plate_cell_matches_column() {
     // Map columns under plates with plants on both levels: every cell from under the floor to
     // over the plates, read alone on a ground of its own, is its column's.
     let (alone, made) = (ground(10, 7919), ground(10, 7919));
@@ -357,16 +357,16 @@ fn a_cell_read_alone_matches_its_column_on_the_plates() {
     );
 }
 
-/// The fixture's metrics the generic ones leave out (design wg2 6.2), as the layers survey's
-/// scripts measure the capture: the quick rows' per-column rules, the plates' thicknesses and
-/// their mean in from the plate edges (basic.py, quick.py), and the few values of the toolkit's
+/// The fixture's metrics the generic ones leave out, as the layers survey's scripts measure the
+/// capture. They are the quick rows' per-column rules, and the plates' thicknesses and their
+/// mean in from the plate edges (basic.py, quick.py). Last are the few values of the toolkit's
 /// lists the full rows name.
 struct Uplands;
 
 /// Kinds the layers survey leaves out of the ground: glass, trees, prefabs, glows, updrafts.
 const NOT_GROUND: [u16; 7] = [18, 21, 23, 54, 55, 56, 159];
 
-/// Where a plate's bottom lies for its thickness `T`: `MID - floor(T / 3)` (OBSERVED).
+/// Where a plate's bottom lies for its thickness `T`: `MID - floor(T / 3)`.
 const MID: i32 = 127;
 
 /// The distances in from a plate edge the fixture's `edge_profile_t` reads, in blocks.
@@ -677,10 +677,10 @@ impl Extra for Uplands {
 }
 
 #[test]
-fn the_uplands_match_the_capture_in_full() {
-    // Full mode only (design wg2 6.1): every row of the fixture on the full sample, the quick
+fn uplands_match_capture() {
+    // Full mode only: every row of the fixture on the full sample, the quick
     // rows' rules over it too. In quick mode the quick rows are
-    // the_uplands_keep_the_captures_rules_in_every_column's.
+    // uplands_keep_capture_rules's.
     if harness::sample::Mode::from_env() == harness::sample::Mode::Full {
         harness::check("giantlands", &Uplands);
     }

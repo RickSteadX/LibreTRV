@@ -1,9 +1,4 @@
 //! World instances and their protected areas.
-//!
-//! Protected areas are inclusive axis-aligned boxes in block coordinates. The store only records
-//! them; trvd enforces them by refusing block edits inside any area. For per-edit checks trvd
-//! should cache [`Worlds::protected_areas`] in memory and use [`Aabb::contains`];
-//! [`Worlds::is_protected`] is the uncached query.
 
 use std::fmt;
 
@@ -45,16 +40,16 @@ text_enum! {
         /// The geode hub: a captured entry and its captured columns, made on its first visit and
         /// kept, as the Shadow Tower's lobby is.
         GeodeHub => "geode_hub",
-        /// The tutorial world a new account begins in (`$Tutorial`): generated from its seed and
-        /// recipe version as the Sky Realm is, with no tier, shared by up to 32 players and gone
-        /// once it expired and its players left, as an adventure world.
+        /// The tutorial world a new account begins in (`$Tutorial`). It is generated from its
+        /// seed and recipe version as the Sky Realm is, with no tier. It is shared by up to 32
+        /// players and gone once it expired and its players left, as an adventure world.
         Tutorial => "tutorial",
         /// One run of the Delves (world kind 17 on the wire), made for its party or its public
         /// group and gone with its rows when it ends, as a run's world ([`Worlds::delete`]).
         Delve => "delve",
         /// One instance of a Geode cave (world kind 16 on the wire), its letter in its name
-        /// (`geode_cave_<x>-<n>`), made when a cave portal finds none to join and gone with its rows
-        /// once it ends empty, as a delve's world ([`Worlds::delete`]).
+        /// (`geode_cave_<x>-<n>`). It is made when a cave portal finds none to join. It is gone
+        /// with its rows once it ends empty, as a delve's world ([`Worlds::delete`]).
         GeodeCave => "geode_cave",
     }
 }
@@ -84,15 +79,16 @@ pub struct World {
     pub created_at: OffsetDateTime,
     /// Whether every player can damage every other here ([`Worlds::set_pvp`]); off by default.
     pub pvp: bool,
-    /// Whether the world's official protection holds ([`Worlds::set_protection`]): its map data
-    /// goes to the clients as captured, column owners and protected cells included. On by
-    /// default; off, trvd sends the map data opened, so that every block can be mined.
+    /// Whether the world's official protection holds ([`Worlds::set_protection`]). Its map data
+    /// goes to the clients as the official server sent it, column owners and protected cells
+    /// included. On by default; off, trvd sends the map data opened, so that every block can be
+    /// mined.
     pub protection: bool,
     /// For the one adventure world of a zone level, that level: 0 (Novice) to [`MAX_TIER`]
     /// (Uber 12). `None` for every other world.
     pub tier: Option<u8>,
     /// For a world of a tier and the Sky Realm, the version of the built-in recipe it was made with
-    /// ([`Worlds::regenerate`] changes it), so that it stays the same world after an upgrade; for a
+    /// ([`Worlds::regenerate`] changes it). So it stays the same world after an upgrade. For a
     /// club's world, the version of the club world template it was made with, which it keeps.
     pub recipe: Option<u32>,
     /// Whether trvd made it beside a full world of its kind ([`Worlds::mark_overflow`]): it ends
@@ -133,8 +129,7 @@ pub struct GardenRow {
 
 /// Where a Shadow Tower kit's rooms take their players in (libretrv-world's `Pads::mark`): a cell of
 /// its piece `piece` in the piece's own frame, unturned, so it holds in every layout that places
-/// that piece, at any turn. An admin's are stored ([`Worlds::mark_arrival`]), the others are
-/// shadow_tower.yaml's `arrivals`, shown as its lines are written.
+/// that piece, at any turn.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct TowerArrival {
@@ -142,7 +137,6 @@ pub struct TowerArrival {
     pub kit: String,
     /// The piece's name.
     pub piece: String,
-    /// The cell.
     pub cell: [i32; 3],
 }
 
@@ -360,7 +354,7 @@ fn check_world_name(name: &str) -> Result<()> {
 /// of each went.
 fn discard_edits(conn: &Connection, world: WorldId) -> Result<WorldReset> {
     let chunks = conn.execute("DELETE FROM chunk_edits WHERE world_id = ?1", [world])?;
-    // A club's world's garden stands on its edits (libretrv_world::club_garden).
+    // The garden of a club world lives in its edits (libretrv_world::club_garden).
     conn.execute("DELETE FROM world_garden WHERE world_id = ?1", [world])?;
     conn.execute(
         "DELETE FROM chest_items WHERE object_id IN
@@ -568,9 +562,9 @@ impl Worlds<'_> {
         Ok(removed)
     }
 
-    /// Records `profile` as the terrain settings `world`'s stored edits now stand on (the
-    /// generator's profile id, `libretrv_world::TerrainGenerator::profile_id`), once the world has
-    /// been opened with them. Not audited: trvd's own bookkeeping, no admin's change.
+    /// Records `profile` as the terrain settings that the stored edits of `world` now apply to
+    /// (the generator's profile id, `libretrv_world::TerrainGenerator::profile_id`), once the
+    /// world has been opened with them.
     pub fn set_profile(&mut self, world: WorldId, profile: &str) -> Result<()> {
         let changed = self.store.conn.execute(
             "UPDATE worlds SET profile_id = ?1 WHERE id = ?2",
@@ -582,12 +576,10 @@ impl Worlds<'_> {
         Ok(())
     }
 
-    /// Makes `world` anew from `seed`, and a world of a tier from the recipe version `recipe` too:
-    /// every block edit and placed object goes, as [`Worlds::reset`] discards them, since they
-    /// stood on the ground of the old seed, and so do its placed dungeons and its killed residents
-    /// ([`Worlds::dead_residents`]); protected areas stay. Returns what went. Audited as
-    /// `world.regenerate`. A world of a tier needs a recipe version and no other world takes one;
-    /// a club's world keeps its template version, whatever `recipe` says.
+    /// Makes `world` anew from `seed`, and a world of a tier from the recipe version `recipe` too.
+    /// Every block edit and placed object goes, as [`Worlds::reset`] discards them, since they
+    /// stood on the ground of the old seed. So do its placed dungeons and its killed residents
+    /// ([`Worlds::dead_residents`]). Protected areas stay.
     pub fn regenerate(
         &mut self,
         actor: Actor,
@@ -638,11 +630,8 @@ impl Worlds<'_> {
         Ok(removed)
     }
 
-    /// Deletes `world`, a run's, a delve's, a geode cave's or a minigame's world, or a hub, an adventure world, the Sky Realm or a tutorial
-    /// world that has expired (trvd's `world.lifetime`), and every row of its own: its edits, placed objects and what they hold,
-    /// protected areas, placed dungeons and killed residents. Audited as `world.delete`. The
-    /// Shadow Tower's lobby, the geode hub, a cornerstone world and a club's world are refused:
-    /// they never go.
+    /// Deletes `world` and every row that belongs to it: its edits, placed objects and their
+    /// contents, protected areas, placed dungeons and killed residents.
     pub fn delete(&mut self, actor: Actor, world: WorldId) -> Result<()> {
         let tx = self.store.conn.transaction()?;
         let row = load_world(&tx, world)?;
@@ -826,10 +815,8 @@ impl Worlds<'_> {
     }
 
     /// `account`'s terraform of the hex of `row` in `world`, a club's, with the item rows it is
-    /// given in the same transaction (the terraformer's take, `filled` and `emptied` as
-    /// [`crate::Items`] writes them), so that a crash keeps both or neither. A hex terraformed
-    /// before keeps its place. The world's next opening records its new terrain settings without a
-    /// warning (`Worlds::set_profile`). Audited as `world.terraform` by the server.
+    /// given in the same transaction. Those are the terraformer's take, `filled` and `emptied`
+    /// as [`crate::Items`] writes them. A crash keeps both or neither.
     pub fn terraform(
         &mut self,
         world: WorldId,
@@ -1135,7 +1122,7 @@ mod placed_dungeon_tests {
     use crate::{Actor, NewWorld, PlacedDungeonRow, Store, WorldKind};
 
     #[test]
-    fn a_placed_dungeon_is_kept_replaced_and_gone_with_a_regeneration() {
+    fn placed_dungeon_kept_and_replaced() {
         let mut store = Store::open_in_memory().unwrap();
         let world = store
             .worlds()
@@ -1183,7 +1170,7 @@ mod placed_dungeon_tests {
     }
 
     #[test]
-    fn a_regen_or_a_placed_dungeon_drops_the_old_terrain_settings() {
+    fn regen_drops_old_terrain_settings() {
         let mut store = Store::open_in_memory().unwrap();
         let world = store
             .worlds()

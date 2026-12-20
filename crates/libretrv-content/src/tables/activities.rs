@@ -2,80 +2,6 @@
 //! Adventures window lists, the expertise threads and the tiny quests; the limits of
 //! `prefabs/meta/activity.binfab`; and the adventure givers, the NPC prefabs that hold an
 //! `AdventureSourceComponent` (0x336).
-//!
-//! A file's root holds `{1: the activities, 2: the category}` (FACT, 103-457; the category zigzag,
-//! as the player's 0x23A f6 states show it, OBSERVED 5 for an agent adventure and 8 for an auto
-//! adventure). An activity's fields, read with [`binfab::parse_polymorphic_table`]:
-//!
-//! | Field | Reading |
-//! |---|---|
-//! | 0, 1, 2 | its id, name key and long description key (FACT) |
-//! | 3 | the objective: a polymorphic object, its type's name and then its own fields (FACT) |
-//! | 4 | the claim paid at completion, a key of `prefabs/claim` (FACT) |
-//! | 11 | float: 300 on every club adventure, 5 agent, 10 Geodian (INFERRED experience) |
-//! | 12 | float seconds the adventure runs: 64,800 on the dailies, -1 none (FACT; OBSERVED the state's f8 is its start plus this) |
-//! | 14 | bool: true on the agent adventures (UNKNOWN) |
-//! | 15 | the descriptor key the giver's dialog shows (FACT) |
-//!
-//! The objective is written as every polymorphic value of the files is: its type's name, then one
-//! section per class of its chain from the base down, each closed by END (the base's empty in these
-//! files), then the container's END; the requirements inside are polymorphic again. A type's
-//! classes below the base write one section (`objectivesetall` two: its `objectivesetany` parts,
-//! then its own; `starterclass`, `cornerstoneClaimed`, `equipGem`, `challengeCompleted` and `mount`
-//! none), FACT 103-457, each status class's visitor after its parent's, and the same in every
-//! definition of the install (FACT 475). The files are read with [`binfab::parse_polymorphic_table`],
-//! which keeps each polymorphic value's sections apart, and [`Objective::own`] keeps the own
-//! sections as the client's state copies them. The fields read per type (of its first own
-//! section), FACT shape, INFERRED names:
-//!
-//! | Type | Targets | Count | Tags | Zones (a `zonetag` requirement) |
-//! |---|---|---|---|---|
-//! | `itemacquired` | 0 | 1 | 6 | 5 |
-//! | `npckilled` | 0 | 1 | 3 | 5 |
-//! | `itemLooted` | 0 | 1 | 3 | — |
-//! | `itemfished` | 0 | 1 | 3 | 4 |
-//! | `quest` | 0 (quest names) | 2 | — | 1 |
-//! | `interacted` | 0 | 3 | — | 2 |
-//! | `craftingComplete` | 0 (stations) | 3 | — | — |
-//! | `metric` | — (f0 the `KPlayerMetric`) | 1 | — | — |
-//! | `requestWorld` | — (f0 the world kind's name, f1 zigzag the least zone level, −1 any) | — | — | — |
-//! | `adventurecompleted` | 0 (objective ids; f3 the categories) | 1 | — | — |
-//! | `objectivesetany` | — (f0 a string map of objectives) | — | — | — |
-//! | `activeUI` | — (f0 the window's name) | — | — | — |
-//! | `craftingComplete` | 0 (stations; f1 the recipes) | 3 | — | — |
-//! | `itemconsumed` | 0 | 1 | 3 | — |
-//! | `blockplaced` | 0 | 2 (`Build` 25, `Place Blocks` 25) | 1 | — |
-//! | `professionRank` | 1 (professions; f0 the rank, its count) | 0 | — | — |
-//! | `statTotal` | — (f1 the stats, zigzag; f0 the total to reach, its count) | 0 | — | — |
-//! | `equipped` | — (f0 the slot types, f1 the `KCollectionType`s chosen, zigzag) | — | — | — |
-//! | `starterclass`, `cornerstoneClaimed`, `mounttype`, `mount`, `equipGem`, `challengeCompleted` | — | — | — | — |
-//! | `trigger` | 0 (the keys an `ObjectiveTrigger` effect, 0x392, names) | 2 | — | 3 |
-//! | `jump`, `walk`, `classlevel`, `mastery` | — (`classlevel`'s f1 the class, −1 any) | 0 (jumps, blocks, the level) | — | — |
-//! | `upgradematerial` | 0 (materials) | 1 | — | — |
-//! | `itemupgrade` | — (f0 the `KItemUpgradeType`s, zigzag) | 1 | — | — |
-//! | `tomelevel` | — | 1 | — | — |
-//! | `collectionUnlock` | 1 (items; f0 the `KCollectionType`s) | 4 | — | — |
-//! | `subclassequipped` | — | 2 | — | — |
-//! | `objectivesetall` | — (f0 a string map of objectives, every one met) | — | — | — |
-//!
-//! A `requestWorld`'s f2 names a place within the world kind when not empty (`shadowtower_lobby`,
-//! a portal's key); a `quest`'s f1 may be a `zonelevel` requirement, its own f0 the least zone level
-//! (FACT, the install: `expertise_gems_36`'s 10).
-//!
-//! `prefabs/meta/activity.binfab` (FACT): f1 the golden thread's hub step, f3 the active limits
-//! `[{0: max, 1: category}]`, f4 the threads by name `{1: [objective ids]}`, f5 the daily reward
-//! caps `[{0: cap, 1: category}]`.
-//!
-//! `prefabs/meta/goldenthread/goldenthread.binfab` (FACT, [`GOLDEN_THREAD_PATH`]) holds the
-//! personal objectives the threads name, the golden thread's 47 among them, in the activity files'
-//! layout under root f0 and with no category: the official 0x23A states give them category 1,
-//! Quests (OBSERVED, the new-account capture's entries). Field 11 is 1 on the golden thread's
-//! steps from `golden_thread_00_interact` on and 0 on the tutorial's (FACT), and only those paid
-//! experience (OBSERVED).
-//!
-//! `prefabs/club/adventure_npcs.binfab` (FACT, [`HERO_TABLE_PATH`]) weighs the club heroes a Rally
-//! of Heroes summons: root f0 a string map from each hero's prefab to `{0: [{0: fixture prefab,
-//! 1: [weight at tier 1, 2, 3]}]}`, the Repose of Heroes' and the Rally's ([`Activities::heroes`]).
 
 use std::collections::BTreeMap;
 
@@ -91,21 +17,20 @@ pub const ACTIVITIES_DIR: &str = "prefabs/meta/activities";
 /// The limits and threads.
 pub const ACTIVITY_META_PATH: &str = "prefabs/meta/activity.binfab";
 
-/// The personal objectives the threads name (module docs).
+/// The personal objectives the threads name.
 pub const GOLDEN_THREAD_PATH: &str = "prefabs/meta/goldenthread/goldenthread.binfab";
 
 /// The NPC prefabs scanned for adventure givers.
 pub const NPC_PREFABS: &str = "prefabs/npc/**";
 
-/// The club heroes' weights (module docs).
+/// The club heroes' weights.
 pub const HERO_TABLE_PATH: &str = "prefabs/club/adventure_npcs.binfab";
 
-/// The adventure source component (FACT, registry 411, `AdventureSourceComponent`).
+/// The adventure source component (registry 411, `AdventureSourceComponent`).
 pub const ADVENTURE_SOURCE_COMPONENT: u64 = 0x336;
 
-/// The categories (FACT, `FUN_1402dd4a0` names them; 8 and 11 have no title).
+/// The categories (`FUN_1402dd4a0` names them; 8 and 11 have no title).
 pub mod category {
-    /// Events.
     pub const EVENTS: i64 = 0;
     /// Quests, the expertise threads.
     pub const QUESTS: i64 = 1;
@@ -113,19 +38,15 @@ pub mod category {
     pub const CLUB: i64 = 2;
     /// Club adventures for anyone else.
     pub const CLUB_GUEST: i64 = 3;
-    /// Tutorial.
     pub const TUTORIAL: i64 = 4;
     /// The Trove Agency (`$ActivityNPCAdventures`).
     pub const AGENCY: i64 = 5;
-    /// The Geodian Guild.
     pub const GEODIAN: i64 = 6;
-    /// Crystallogy.
     pub const CRYSTALLOGY: i64 = 7;
     /// The 24-hour auto adventures and the event dailies.
     pub const AUTO: i64 = 8;
-    /// The tiny quests.
     pub const TINY: i64 = 11;
-    /// How many the player's 0x23A f11 counts (OBSERVED 12 counters).
+    /// How many the player's 0x23A f11 counts (12 counters).
     pub const COUNT: usize = 12;
 }
 
@@ -133,18 +54,16 @@ pub mod category {
 /// as the file writes them, in file order.
 pub type Section = Vec<(u64, Vec<u8>)>;
 
-/// An objective (module docs).
 #[derive(Debug, Clone, Default, PartialEq, Serialize)]
 pub struct Objective {
     /// Its type's name as written (`itemacquired`, `quest`, `ObjectiveSetAny`, ...).
     pub kind: String,
-    /// Its own sections after the base, one per class of its chain below the base (module docs),
-    /// as the definition writes them: what the state of an accepted objective copies, section by
-    /// section (OBSERVED, the c1 and hub goldens; the captures' `objectivesetall` states hold its
-    /// two).
+    /// Its own sections after the base, one per class of its chain below the base, as the
+    /// definition writes them. The state of an accepted objective copies them, section by
+    /// section (the c1 and hub captures). The captures' `objectivesetall` states hold its two.
     pub own: Vec<Section>,
     /// What it names: prefabs, quest names, stations or an `upgradepath`'s upgrade nodes (its
-    /// f1, FACT `battery_02` in the Geodian thread's step 16).
+    /// f1, `battery_02` in the Geodian thread's step 16).
     pub targets: Vec<String>,
     /// How many it takes; 1 when the file names none.
     pub count: i64,
@@ -156,7 +75,7 @@ pub struct Objective {
     pub metric: Option<i64>,
     /// A `requestWorld`'s world name.
     pub world: Option<String>,
-    /// A `requestWorld`'s least zone level; −1 for any.
+    /// A `requestWorld`'s least zone level; -1 for any.
     pub zone: Option<i64>,
     /// A `requestWorld`'s place within the world kind (its f2), when it names one.
     pub place: Option<String>,
@@ -190,7 +109,7 @@ impl Objective {
     }
 
     /// The objective of a polymorphic value as [`binfab::parse_polymorphic_table`] reads it, `{0:
-    /// its type, 1: its sections}` (module docs); its fields read from its first own section.
+    /// its type, 1: its sections}`; its fields read from its first own section.
     fn read(value: &Value<'_>) -> Self {
         let poly = match value {
             Value::Object(object) => Some(object),
@@ -324,24 +243,19 @@ fn zone_tags(value: &Value<'_>) -> Option<Vec<String>> {
     )
 }
 
-/// One activity (module docs).
 #[derive(Debug, Clone, Default, PartialEq, Serialize)]
 pub struct Activity {
-    /// Its id.
     pub id: String,
-    /// Its name key.
     pub name: String,
     /// Its long description key.
     pub description: String,
     /// Its category ([`category`]), its file's.
     pub category: i64,
-    /// The stem of its file.
     pub file: String,
     /// What it asks.
     pub objective: Objective,
-    /// The claim it pays.
     pub claim: String,
-    /// Field 11 (INFERRED experience).
+    /// Field 11.
     pub experience: f32,
     /// Field 12: the seconds it runs; 0 or less for no end.
     pub duration: f32,
@@ -352,11 +266,11 @@ pub struct Activity {
 }
 
 impl Activity {
-    /// Whether the client counts it available again after its completion, so that a
-    /// `personalobjective` with field 3 set asks for a completion within its period (FACT 475
+    /// Whether the client counts it available again after its completion. If so, a
+    /// `personalobjective` with field 3 set asks for a completion within its period. Build 475
     /// `0x1407569a0`: a value of 2, 3, 4, 6, 7 or 8 at +0x2E8 of the object its definition refers
-    /// to, or 5 with field 12 at 0 or more; INFERRED that value is the category, whose numbers
-    /// these are). A golden-thread or expertise step never is.
+    /// to. Or 5, with field 12 at 0 or more. That value is probably the category, whose numbers
+    /// these are. A golden-thread or expertise step never is.
     #[must_use]
     pub fn repeats(&self) -> bool {
         match self.category {
@@ -369,7 +283,7 @@ impl Activity {
         }
     }
 
-    /// The activity of a vector element of a file of `category` (module docs), read by
+    /// The activity of a vector element of a file of `category`, read by
     /// [`binfab::parse_polymorphic_table`]: one section, its objective in field 3.
     fn read(value: &Value<'_>, category: i64, file: &str) -> Option<Self> {
         let row = match value {
@@ -396,17 +310,17 @@ impl Activity {
     }
 }
 
-/// An adventure giver's 0x336 (FACT, `AdventureSourceComponent`, its second section).
+/// An adventure giver's 0x336 (`AdventureSourceComponent`, its second section).
 #[derive(Debug, Clone, Default, PartialEq, Serialize)]
 pub struct AdventureSource {
     /// s1.0: the adventure on offer now; empty in the prefabs, where the server picks it.
     pub offered: String,
     /// s1.1: the pool, each adventure with its weight (the entry's f2).
     pub pool: Vec<(String, f32)>,
-    /// s1.2: the seconds an offer stands (INFERRED the rotation; 54,000 on the prefabs read), a
-    /// club hero's stay (FACT: 86,400 to 3,600 s from common to legendary, the client's "leaves in").
+    /// s1.2: the seconds an offer stands, a
+    /// club hero's stay (86,400 to 3,600 s from common to legendary, the client's "leaves in").
     pub rotation: f64,
-    /// s1.6: 200 on every club hero (INFERRED the Clubits its banish costs); 0 when absent.
+    /// s1.6: 200 on every club hero; 0 when absent.
     pub cost: i64,
 }
 
@@ -430,13 +344,10 @@ impl AdventureSource {
         }
     }
 
-    /// The adventure this giver puts on offer: its own s1.0 when it holds one, else one of its pool
-    /// drawn by weight with the uniform `draw` (any `u64`), any of it alike when no entry weighs
-    /// anything (the club heroes': their weights are by fixture, every one 0.05 at the Rally's tier
-    /// 1, FACT); `None` for an empty pool. The client
-    /// offers an adventure only from a giver whose s1.0 names one (FACT `FUN_1405f5da0`), and the
-    /// prefabs leave it empty for the server to fill (FACT, the install; OBSERVED, c1's outpost
-    /// giver born with its one pool entry there).
+    /// The adventure this giver puts on offer: its own s1.0 when it holds one. Else it is one of
+    /// its pool drawn by weight with the uniform `draw` (any `u64`). Any of it is alike when no
+    /// entry weighs anything. The club heroes' weights are by fixture, every one 0.05 at the
+    /// Rally's tier 1. `None` for an empty pool.
     #[must_use]
     pub fn drawn(&self, draw: u64) -> Option<&str> {
         if !self.offered.is_empty() {
@@ -492,10 +403,6 @@ pub struct Activities {
 impl Activities {
     /// Reads every file of [`ACTIVITIES_DIR`], [`ACTIVITY_META_PATH`] and the givers of
     /// [`NPC_PREFABS`]; empty parts where the install lacks them.
-    ///
-    /// # Errors
-    ///
-    /// [`Error`] when a file cannot be read.
     pub fn load(install: &Install) -> Result<Self, Error> {
         let mut activities = Self::default();
         for entry in install.entries_in_dir(ACTIVITIES_DIR) {
@@ -522,7 +429,7 @@ impl Activities {
         Ok(activities)
     }
 
-    /// Adds the activities of one file, `stem` its name (module docs).
+    /// Adds the activities of one file, `stem` its name.
     pub fn add_file(&mut self, data: &[u8], stem: &str) {
         let doc = binfab::parse_polymorphic_table(data);
         let Some(root) = doc.root() else {
@@ -537,7 +444,7 @@ impl Activities {
         }
     }
 
-    /// Adds the personal objectives of [`GOLDEN_THREAD_PATH`] (module docs), as category 1; an id
+    /// Adds the personal objectives of [`GOLDEN_THREAD_PATH`], as category 1; an id
     /// an activity file holds keeps that file's.
     pub fn add_personal(&mut self, data: &[u8]) {
         let doc = binfab::parse_polymorphic_table(data);
@@ -565,7 +472,7 @@ impl Activities {
         })
     }
 
-    /// Adds the club heroes' weights of [`HERO_TABLE_PATH`] (module docs).
+    /// Adds the club heroes' weights of [`HERO_TABLE_PATH`].
     pub fn add_heroes(&mut self, data: &[u8]) {
         let doc = binfab::parse_sections(data);
         let Some(Value::StringMap { entries, .. }) = doc.root().and_then(|root| root.get(0)) else {
@@ -589,7 +496,7 @@ impl Activities {
         }
     }
 
-    /// Adds the limits and threads of [`ACTIVITY_META_PATH`] (module docs).
+    /// Adds the limits and threads of [`ACTIVITY_META_PATH`].
     pub fn add_meta(&mut self, data: &[u8]) {
         let doc = binfab::parse_sections(data);
         let Some(root) = doc.root() else {

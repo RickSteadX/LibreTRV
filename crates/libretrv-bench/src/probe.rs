@@ -1,6 +1,6 @@
-//! What the sampler reads besides trvd's own numbers: trvd's and the bench's threads and
-//! trvd's process in /proc, their units' cgroups, the machine, and trvd's log by message.
-//! Each reading is cumulative or a gauge at the moment it was read, and none names a player.
+//! Readers for what the sampler collects besides trvd's own counters: the threads of trvd and
+//! of the bench and trvd's process in /proc, the cgroups of their units, the machine, and trvd's
+//! log grouped by message.
 
 use std::collections::BTreeMap;
 use std::io::{Read, Seek, SeekFrom};
@@ -94,7 +94,6 @@ pub struct Cgroup {
     /// cpu.pressure and memory.pressure, some avg10, in percent.
     pub cpu_pressure: f64,
     pub memory_pressure: f64,
-    /// pids.current: its tasks.
     pub pids: u64,
 }
 
@@ -145,7 +144,6 @@ pub struct Machine {
     pub listen_drops: u64,
 }
 
-/// The machine now.
 pub fn machine() -> Machine {
     let read = |file: &str| std::fs::read_to_string(file).unwrap_or_default();
     let (meminfo, stat, netstat) = (

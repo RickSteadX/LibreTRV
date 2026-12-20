@@ -1,18 +1,11 @@
 //! The client's RSA key exchange (`auth.key_exchange`, the launch kit's `[KeyExchange]
-//! PublicKeyFile`): with a public key configured the client draws a fresh 16-byte AES key and IV
-//! for each connection, seals each to the key with PKCS#1 v1.5, sends them as the connection's
-//! first message, `KEY_EXCHANGE_DATA {0: key, 1: iv}`, still under the static key, and re-keys both
-//! directions (FACT `FUN_1404e41a0`, `FUN_1404e4b50`; OBSERVED as the first AS message in spike
-//! S0). trvd opens them, re-keys its side and answers `KEY_EXCHANGE {}` under the new key, after
-//! which the client goes on with its handshake (the PS4 stub's order,
-//! `captures/source_py/trove_login_server.py`, MIT-0; OBSERVED for PC on the rig, 103-473).
-//! Every connection does it: AS, world and map data.
-//!
-//! Decryption is the `rsa` crate's implicit rejection on constant-time integers: a ciphertext
-//! with bad padding opens to bytes made from the ciphertext and the private key, so neither the
-//! answer nor its timing says whether the padding was valid (no padding oracle); a plaintext of
-//! another length is folded to 16 bytes the same way. Such a client simply cannot read trvd's
-//! answer. An address may run [`EXCHANGES_PER_MINUTE`] exchanges a minute.
+//! PublicKeyFile`). With a public key configured the client draws a fresh 16-byte AES key and IV
+//! for each connection and seals each to the key with PKCS#1 v1.5. It sends them as the
+//! connection's first message, `KEY_EXCHANGE_DATA {0: key, 1: iv}`, still under the static key, and
+//! re-keys both directions (`FUN_1404e41a0`, `FUN_1404e4b50`; seen as the first AS message). trvd
+//! opens them, re-keys its side and answers `KEY_EXCHANGE {}` under the new key. After that the
+//! client goes on with its handshake (the PS4 stub's order,
+//! `captures/source_py/trove_login_server.py`, MIT-0; seen for PC with the real client, 103-473).
 
 use std::net::IpAddr;
 use std::path::Path;
@@ -35,10 +28,10 @@ use crate::server::Shared;
 /// The key exchange's private key in `auth.secrets_dir` (PKCS#8 PEM, mode 0600).
 pub const KX_PRIVATE_FILE: &str = "kx.key";
 
-/// Exchanges an address may run in a minute (a connection each); ours.
+/// Exchanges an address may run in a minute (a connection each).
 pub(crate) const EXCHANGES_PER_MINUTE: usize = 30;
 
-/// Bits of the key `trvd auth init` makes: the client took a 2048-bit key in S0.
+/// Bits of the key `trvd auth init` makes: the real client takes a 2048-bit key.
 const KEY_BITS: usize = 2048;
 
 /// Bytes of the AES key and of the IV.
@@ -82,7 +75,7 @@ impl KxRefusal {
 }
 
 /// The connection's first real message: `first` itself, or, when `first` is
-/// `KEY_EXCHANGE_DATA`, the message after the exchange (module docs).
+/// `KEY_EXCHANGE_DATA`, the message after the exchange.
 pub(crate) async fn exchange(
     shared: &Shared,
     conn: &mut Conn,
@@ -151,7 +144,7 @@ pub(crate) fn read_key(dir: &Path) -> Result<PrivateKey, String> {
 }
 
 /// A new key: its private PEM (PKCS#8) and its public PEM (SubjectPublicKeyInfo, the form the
-/// client read in S0).
+/// real client reads).
 pub(crate) fn new_key() -> Result<(Zeroizing<String>, String), String> {
     let key = PrivateKey::new(&mut getrandom::SysRng, KEY_BITS).map_err(|e| e.to_string())?;
     let private = key

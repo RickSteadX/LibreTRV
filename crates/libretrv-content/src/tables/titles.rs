@@ -1,33 +1,13 @@
 //! The titles a world's `TitleService` lists in its component 0x80C, which the client reads to
-//! name a title by its id (FACT `FUN_1405e9920`, `FUN_140163e80`: a player's titles component
+//! name a title by its id (`FUN_1405e9920`, `FUN_140163e80`: a player's titles component
 //! 0x80A holds ids, looked up there).
-//!
-//! FACT (the 103-457 exe and an October replay of the service, 653 titles): 0x80C's field 0 is an
-//! object whose field 0 lists the titles, each a `class_1405e9aa0`:
-//! - 0 the id;
-//! - 1 `{0: the name's language key}`;
-//! - 2 where it goes, `KTitleLocation` 1 prefix, 2 suffix, 3 either;
-//! - 3 the rule that grants it, a polymorphic requirement node (`null` for none);
-//! - 4 its search tags;
-//! - 5 favourite and 6 new, the player's own flags (false and true in the service);
-//! - 7 the description's key;
-//! - 8 whether its rule grants it: set on 155 titles whose rule is a player's progress
-//!   (counters, mastery, professions, collections, objectives, Patron, entitlements, privilege,
-//!   other titles), clear on the 78 dragon titles of a `setany` rule, on `devgrant_ptshero` and on
-//!   the 419 of no rule (OBSERVED, the hub capture's 653; INFERRED its meaning);
-//! - 9 to 14 more (10 the metric of a number title, -1 for none).
-//!
-//! The polymorphic field 3 holds an END of its own, so the generic reader splits a title in two
-//! sections, fields 0 to 3 and 4 to 14; it still writes every title back byte for byte.
-//! A player's own 0x80A lists the titles it owns in the same form, with its flags in fields 5 and
-//! 6 (FACT `FUN_1401c41d0`, the Titles window, reads them there): [`Title::element`].
 
 use std::collections::HashMap;
 
 use super::recipes::Requirement;
 use crate::binfab::{self, Field, Object, Value};
 
-/// Where a title goes on a name, `KTitleLocation` (FACT, the exe's enum).
+/// Where a title goes on a name, `KTitleLocation` (the exe's enum).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum TitleLocation {
     /// Before the name (1).
@@ -67,7 +47,7 @@ impl TitleLocation {
     }
 }
 
-/// One title of the service (module docs).
+/// One title of the service.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Title {
     /// Its id, field 0.
@@ -78,7 +58,7 @@ pub struct Title {
     pub location: TitleLocation,
     /// The rule that grants it, field 3; `None` for `null`.
     pub requirement: Option<Requirement>,
-    /// Whether its rule grants it, field 8 (module docs).
+    /// Whether its rule grants it, field 8.
     pub earned: bool,
     /// The metric whose count a number title shows, field 10; `None` for -1.
     pub metric: Option<i64>,
@@ -90,7 +70,7 @@ pub struct Title {
 
 impl Title {
     /// The title as an element of a player's 0x80A list, with the player's favourite and new
-    /// flags in fields 5 and 6 (module docs).
+    /// flags in fields 5 and 6.
     #[must_use]
     pub fn element(&self, favorite: bool, new: bool) -> Vec<u8> {
         let mut out = self.head.clone();
@@ -153,7 +133,7 @@ impl Title {
     }
 }
 
-/// The titles of a world's `TitleService`, by id (module docs).
+/// The titles of a world's `TitleService`, by id.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct TitleBook {
     titles: Vec<Title>,
@@ -161,7 +141,7 @@ pub struct TitleBook {
 }
 
 impl TitleBook {
-    /// The titles of the service's 0x80C `body`, in its order; a title that does not read is left
+    /// The titles of the service's 0x80C `body`, in its order. A title that doesn't read is left
     /// out, as is a second one of the same id. Empty when the body holds no list.
     #[must_use]
     pub fn read(body: &[u8]) -> Self {
@@ -305,7 +285,7 @@ mod tests {
     }
 
     #[test]
-    fn the_service_titles_read_and_write_back_byte_for_byte() {
+    fn service_titles_round_trip() {
         let body = service();
         let book = TitleBook::read(&body);
         assert_eq!(book.len(), 2);
@@ -334,7 +314,7 @@ mod tests {
             encode_value(item, &mut original);
             assert_eq!(title.element(false, true), original);
         }
-        // A favourite seen: fields 5 and 6 change, nothing else.
+        // A favourite changes fields 5 and 6, nothing else.
         let element = metric.element(true, false);
         let reread = binfab::parse_sections(&element);
         assert!(reread.is_complete());

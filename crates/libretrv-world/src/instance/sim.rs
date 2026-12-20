@@ -1,10 +1,4 @@
 //! What an instance's hit and effects cascade reads and writes ([`Sim`]).
-//!
-//! A player is its entry in the player store, keyed by session, plus its entity's stores
-//! (`entities.rs`); only [`Sim::add_player`] and [`Sim::take_player`] add or take one. The
-//! cascade's methods live in the modules they belong to (`hits`, [`crate::effects`],
-//! [`crate::ability_entities`], `crate::instance`). Those that reach the world's blocks take a
-//! [`Blocks`], which borrows only the instance's block fields so the sim can change beside them.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -34,7 +28,7 @@ pub(crate) struct Sim {
     /// The registry's entity ids.
     pub(crate) ids: EntityIds,
     /// The dice of the engine's hits, an effect's, a bullet's and an explosion's, and of the
-    /// finder's random sort (ours: one per instance, seeded as the registry's; [`crate::combat`]).
+    /// finder's random sort (one per instance, seeded as the registry's; [`crate::combat`]).
     pub(crate) dice: Dice,
     pub(crate) content: Arc<WorldContent>,
     /// The world's zone level, its adventure ground's tier (0 off one): its spawns' level and its
@@ -226,10 +220,10 @@ impl Sim {
         self.ground.as_deref()?.recipe().zones.get(zone)
     }
 
-    /// Where the player `player` at `at` comes back after a knockout or a death: in a PvP match
-    /// the spawn of its side farthest from `at` ([`crate::minigame::farthest`]), in a run's world
-    /// the arrival of the room it is in ([`crate::pads::RoomRun::arrival`]), in an adventure2
-    /// world its own arrival (`Player::arrival`), else the world's spawn.
+    /// Where the player `player` at `at` comes back after a knockout or a death. In a PvP match
+    /// it is the spawn of its side farthest from `at` ([`crate::minigame::farthest`]). In a run's
+    /// world it is the arrival of the room it is in ([`crate::pads::RoomRun::arrival`]). In an
+    /// adventure2 world it is its own arrival (`Player::arrival`). Else it is the world's spawn.
     pub(crate) fn comeback(&self, player: EntityId, at: Position) -> Position {
         let side = self.sides.get(&player);
         let spawns = side.map_or(&[][..], |side| &side.spawns[..]);
@@ -368,7 +362,7 @@ impl Sim {
 
     /// The scale `id` is drawn at, 0x2E f4, which a summon hands on: a player's from tuning.yaml
     /// ([`crate::data::Data::player_scale`]), a minion's or a mob's its prefab's, each times its
-    /// scales' factor ([`crate::effects`]), 1 for any other (ours).
+    /// scales' factor ([`crate::effects`]), 1 for any other.
     pub(crate) fn scale_of(&self, id: EntityId) -> f32 {
         if self.player_of(id).is_some() {
             return self.content.data.player_scale() * self.size_factor(id);
@@ -460,7 +454,7 @@ impl Sim {
     }
 
     /// The most health of `session`'s player follows stat 2 of its sheet, a rise raising its
-    /// health by as much ([`Vitals::grow`]): a `SetStatRescaler`'s (ours).
+    /// health by as much ([`Vitals::grow`]): a `SetStatRescaler`'s.
     pub(crate) fn grow_max_health(&mut self, session: SessionId) {
         let Some(player) = self.players.get(&session) else {
             return;
@@ -482,9 +476,9 @@ impl Sim {
     }
 
     /// Takes the mobs `mobs` away at `now` as a `!despawn` does, with the mobs they own (0x0C f0),
-    /// theirs too, and first what all of them cast, so nothing in flight lands later: no death
-    /// and no kill, every player present told of each removal (a room's wipe and a
-    /// dead Titan's live summons, one removal per entity).
+    /// theirs too. First goes what all of them cast, so nothing in flight lands later. There is no
+    /// death and no kill. Every player present is told of each removal (a room's wipe and a dead
+    /// Titan's live summons, one removal per entity).
     pub(crate) fn take_away(&mut self, mobs: Vec<EntityId>, now: Instant) -> Vec<Outgoing> {
         let mobs = self.and_owned(mobs);
         let mut events = Vec::new();

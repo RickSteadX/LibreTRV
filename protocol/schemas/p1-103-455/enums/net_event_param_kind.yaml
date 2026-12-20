@@ -14,17 +14,16 @@ net_event_param_kind:
     vec3: {value: 8, notes: 'vec3: 3 zigzag varints; P1 never encodes it (first byte 10)'}
     quaternion:
       value: 9
-      notes: 'quaternion: 4 x f32 little-endian, a unit rotation (first byte 12); OBSERVED in S1 in every SetRotationLocal event
+      notes: 'quaternion: 4 x f32 little-endian, a unit rotation (first byte 12); seen in S1 in every SetRotationLocal event
         and nowhere else; P1 rejects it'
     list:
       value: 11
       notes: 'list: the count as a tagged kind-1 entry (02 <n>), then n tagged entries of any kind, lists included (first byte
-        16). OBSERVED in S1 and s1b: Deconstruct is (list[int], list[int], int64), 16 02 01 00 <slot> 16 02 01 00 <n> 06
+        16). Seen in S1 and s1b: Deconstruct is (list[int], list[int], int64), 16 02 01 00 <slot> 16 02 01 00 <n> 06
         <i64>, and DamageBlocks'' payload is (list[vec3]), 16 02 01 10 <x y z>. P1 reads a varint count of zigzag triples
         instead (a vec3 array), which reads the same bytes into meaningless values; P1 never encodes it'
   notes: 'Kinds of NetEventParams entries; each entry starts with its kind as a zigzag varint. 2, 9, 10, 12 or more, and any
     negative kind (odd first byte) make P1''s parser fail; it also rejects an empty blob, which P1''s own encoder writes
     for an event without params. S1 and s1b: all 337,318 net events parse with kinds 0, 1, 3 to 9 and 11, kind 11 read as
-    a list (OBSERVED).'
-  cite: 'P1/src/utils/proto/proto.hpp:210-318, P1/src/api/api_messages.cpp:60-94; S1: docs/research/s1-gameplay-messages.md
-    sections 3.3 and 6.1, docs/research/s7-net-events.md section 3.1'
+    a list (seen in a capture).'
+  cite: 'P1/src/utils/proto/proto.hpp:210-318, P1/src/api/api_messages.cpp:60-94; S1'

@@ -1,19 +1,5 @@
-//! A player's containers on the wire: their bodies in the own entity and the deltas of their
-//! changes (docs/research/gear-inventory.md sections 2 and 3.1).
-//!
-//! | What | Form | Basis |
-//! |---|---|---|
-//! | a container in the own entity | field 0 a vector of as many slots as the container has, each `{f0: the item, f1: its count}`, an empty one `{f0: 00, f1: 0}`; field 1, the owner's access, only when the container is closed to it | OBSERVED forms and sizes (section 2.1); FACT that the client resizes a container to the vector's count, so one sent empty has no slot |
-//! | an item in a slot | the pointer form the client builds from its own prefab, `00 path id` ([`Val::prefab_with`]), with the item's own values as overrides: every item's Loot Collector lock (0x62 field 22, its player's choice, else its default, `libretrv_world::deconstruct::lock_default`), field 14 where trvd's trade rule differs from the prefab's (`libretrv_world::trade::flag_override`: true for the materials tab and the chance boxes, false for equippable gear), a rolled piece's rarity (0x62 field 9), trvd's tag of an Uncommon or better piece (0xD4 field 1, `libretrv_world::gear::server_tag`), secondary stats, level and rolls (0x100 fields 3, 6 at 5, 7 and 8, each roll's stat, operation, boosts, 0-star and 5-star values and field 4 on the leading ones; fields 1, 9 and 10 when the piece has its own), stats (0x82 field 1) and look (0x1BA field 0's blueprint, name, description and type, 0x4A field 0, 0x62 fields 1 and 5); a gem's tier, level and rolls (0x2D2 fields 0, 4 and 5, each roll's stat, amount, operation, low and high, fractions and steps, and fractions' count), stats, once a level-up failed, karma (0x2A4), and once it went up a tier, its rarity (0x62 field 9); a caught fish's weight, size class and version (0x26E fields 0, 1 and 2); a module's or geode companion's unlocked upgrades (0x370 field 1, the whole list) | FACT the pointer reader `FUN_140762660`, 0x26E's visitor `0x1408f0d70`; the official server sent whole entities (OBSERVED, with field 22 on every own bag item and the tag on 10 of 10 Uncommon and Legendary pieces), and trvd's prefab form OBSERVED to work on the real client for the bar, the weapon and the blocks |
-//! | an adventure crystal's offer | 0x336 s1.0 the adventure its use gives (`libretrv_world::adventures::item_offer`), which the client's prompt needs | FACT `FUN_1405f5da0`; the form ours |
-//! | a decaying item's statuses | 0x3B0 field 6 over the prefab's, one `ItemDecayStatus {f0: elapsed, f1: stamp in Unix ms, f2: kind}` per rule, from which the client's tooltip counts the time left | FACT |
-//! | an item no install prefab holds ([`ItemDef::whole`], a generated ring), and a piece with its own look (a dropped, crafted or vault piece, which trvd rolls over a loot prefab of its type) | the whole entity, kind 0x36 ([`whole_item`]): 0x00 an empty path, 0x4A its look's blueprint (a style's over a class piece), 0x62 its names, category, stacking, rarity (fields 9 and 17), item type, lock and trade flag (field 14), 0x82 its slot type and stats, 0x100 its level offset, secondaries, 6 at 5, level, rolls, effects and aura, 0xD4 trvd's tag, 0x1BA a held piece's look it was made with (`{0: blueprint, 1: name, 2: description, 3: appearance type}`), else empty, every other field at the client's default; so the client draws, lists and collects the look and never the prefab | OBSERVED (S1: 12 of 12 official rings, whose other fields held the defaults, 0x1BA empty; aw and na: 163 of 163 dropped pieces' cubes whole with an empty path, in this order of components, 0x1BA empty on the 148 that were no piñata's; na: the bag's updates of looted pieces carried the look again in 0x1BA, 58 times) |
-//! | the gem inventory | field 0 a map from each of the 18 class numbers to `{f0: its 12 slots}` | OBSERVED (the s1b own entity's 0x2D8) |
-//! | the Deleted list | section 0 its slots; section 1 a timepoint and a `DeletedMetaData` (when, and why: reason 2 for a trash, 1 for a Loot Collector's collect) for each slot, in a change those of the changed slots | the schema's classes; OBSERVED that the official list carried the second section |
-//! | a gem slot's change | a delta of field 0's map: each changed class's entry patched in place (op 2), its `{f0}` the 12 slots' sparse form with the changed slots alone (`Val::Elements`), the map's count 18 | OBSERVED that an upgrade patched one class's entry in place (gear-items.md section 5.3); FACT the sparse form, which keeps the other slots' entities (encoding.md section 3.1) |
-//! | the Loot Collector's records (0x214 field 0) | a map by key of `DeconstructRecord {0: the item, 1: count, 2: timepoint in Unix ms, 3: [{0: material, 1: count per unit}], 4: [] and 5: false whole only, 6: station kind}`; a change inserts (op 1) and removes (op 3) entries, the map's count the records held after it, last in the update | OBSERVED forms, 22 of 22 adds; the removal INFERRED from 0x1BC's |
-//! | the quick slots in the own entity | 0x5E fields 2, 3 and 7, each mode's global slots (−1 for none); the PvP mode, which has none, left out | OBSERVED: fields 2 and 3 in the s1b own entity; FACT the sizes 2, 8, 0 and 3 (inventory section 2.6) |
-//! | a change | a delta of field 0 with the container's size and only the changed slots: a slot that kept its entity `{f1: count}`, one whose item's values changed in place (an upgrade) `{f0: 01 00 [the item's own values]}` with no count, one that holds another entity `{f0: the item, f1: count}`, an emptied one `{f0: 00, f1: 0}`; a quick slot that followed a moved stack as a delta of its element of 0x5E | OBSERVED (sections 2.6 and 3.1; the in-place form S1's gem upgrade, gear-items.md section 5.3, INFERRED the same for gear); FACT that a delta element is read into the element the client holds, so the entity of a slot left out of it stays |
+//! A player's containers on the wire: their bodies in the player's own entity and the deltas of
+//! their changes.
 
 use std::collections::BTreeMap;
 
@@ -37,14 +23,14 @@ use super::entities::entity_update;
 use super::store::wallet_body;
 use libretrv_codec::{Message, RawMessage};
 
-/// The component wire id of a container: twice its registry index (FACT, the component
-/// registry; docs/research/gear-inventory.md section 2.1).
+/// The component wire id of a container: twice its registry index (the component
+/// registry).
 #[must_use]
 pub fn container_wire(kind: ContainerKind) -> u64 {
     u64::from(kind.index()) * 2
 }
 
-/// The quick slots' component, 0x5E, and the field of each mode's array (FACT, component 0x5E:
+/// The quick slots' component, 0x5E, and the field of each mode's array (component 0x5E:
 /// mode 0 field 2, 1 field 3, 2 field 5, 3 field 7).
 const QUICK_SLOTS: u64 = 0x5e;
 
@@ -57,7 +43,7 @@ fn quick_slot_field(mode: QuickSlotMode) -> u64 {
     }
 }
 
-/// An empty slot, `{f0: 00, f1: 0}` (OBSERVED).
+/// An empty slot, `{f0: 00, f1: 0}`.
 #[must_use]
 pub fn empty_slot() -> Val {
     Val::Obj(Obj::new().with(0, Val::Null).with(1, Val::Int(0)))
@@ -77,8 +63,8 @@ fn slot_value_with(
     ))
 }
 
-/// The item, whole or as the client builds it from its prefab with the item's own values over it
-/// (module docs), showing `extra` over its own look; a timed-loot slot's too (`host::timed_loot`).
+/// The item, whole or as the client builds it from its prefab with the item's own values over it,
+/// showing `extra` over its own look; a timed-loot slot's too (`host::timed_loot`).
 pub(crate) fn item_pointer(
     item: &Item,
     extra: Option<&Restyle>,
@@ -89,7 +75,7 @@ pub(crate) fn item_pointer(
         .get(&item.prefab)
         .filter(|def| goes_whole(def, &item.data))
     {
-        // Held, a piece carries the look it was made with in 0x1BA (module docs).
+        // Held, a piece carries the look it was made with in 0x1BA.
         let made_with = item.data.look().filter(|_| !def.whole);
         let whole = whole_item(id, &item.data, item.locked, def, (extra, made_with))?;
         return Ok(Val::Entity(whole));
@@ -108,8 +94,8 @@ pub(crate) fn item_pointer(
         decay.set(6, Val::List(item.decay.iter().map(status).collect()))?;
         overrides.push((DECAY_COMPONENT, decay.encode()));
     }
-    // An adventure crystal shows its offer, which the client's use asks for (FACT
-    // `FUN_1405f5da0`: no prompt while 0x336 s1.0 is empty).
+    // An adventure crystal shows its offer, which the client's use asks for
+    // (`FUN_1405f5da0`: no prompt while 0x336 s1.0 is empty).
     let def = items.get(&item.prefab);
     let offer =
         def.and_then(|def| libretrv_world::adventures::item_offer(def.adventure.as_ref()?, id));
@@ -122,7 +108,7 @@ pub(crate) fn item_pointer(
     Ok(Val::prefab_with(&item.prefab, id, overrides))
 }
 
-/// Whether the item of `def` holding `data` goes whole rather than over its prefab (module docs):
+/// Whether the item of `def` holding `data` goes whole rather than over its prefab:
 /// one no install prefab holds, or a piece with its own look, which is the item to its player.
 #[must_use]
 pub(crate) fn goes_whole(def: &ItemDef, data: &ItemData) -> bool {
@@ -136,12 +122,8 @@ fn offer_body(offer: &str) -> Result<Vec<u8>, BuildError> {
     Ok(source.encode())
 }
 
-/// The components of `data` the client reads over the prefab `def` (module docs): every item's
+/// The components of `data` the client reads over the prefab `def`: every item's
 /// lock, its player's choice or its default, then a piece's or a gem's own values.
-///
-/// # Errors
-///
-/// [`BuildError`] when an override does not fit its component, a bug here.
 pub(crate) fn item_overrides(
     data: &ItemData,
     locked: Option<bool>,
@@ -179,7 +161,7 @@ pub(crate) fn item_overrides(
             ])
         }
         ItemData::Reliquary(reliquary) => {
-            // Its charge, 0x386 section 1 field 1 (FACT; OBSERVED gap-1-10 §2).
+            // Its charge, 0x386 section 1 field 1.
             let mut charge = Delta::new(RELIQUARY_COMPONENT)?;
             charge.set_in(1, 1, Val::Int(i64::from(reliquary.charge)))?;
             Ok(vec![
@@ -200,12 +182,7 @@ pub(crate) fn item_overrides(
 }
 
 /// The item of `def` that goes whole ([`goes_whole`]) under `id` with `data` and its player's
-/// lock `locked`, else its default, showing `shown`, else its own look, with `made_with` in 0x1BA
-/// (module docs).
-///
-/// # Errors
-///
-/// [`BuildError`] when a value does not fit its component, a bug here.
+/// lock `locked`, else its default, showing `shown`, else its own look, with `made_with` in 0x1BA.
 pub(crate) fn whole_item(
     id: i64,
     data: &ItemData,
@@ -232,8 +209,8 @@ pub(crate) fn whole_item(
         (None, None) => (&def.name_key[..], "", ""),
     };
     let rarity = data.rarity().unwrap_or(def.rarity);
-    // Its rarity before Magic Find, else its own (OBSERVED DW, f17 below f9 on the 3 raised
-    // pieces, equal on the 21 others; water/gap-2-9 §7).
+    // Its rarity before Magic Find, else its own (seen DW, f17 below f9 on the 3 raised
+    // pieces, equal on the 21 others).
     let drawn = data.base_rarity().unwrap_or(rarity);
     let locked =
         locked.unwrap_or_else(|| libretrv_world::deconstruct::lock_default(Some(def), data));
@@ -298,9 +275,7 @@ pub(crate) fn whole_item(
 
 /// The `WORLD_LOCALIZED_NOTICE`s that give LibreTRV's own items their names and descriptions on
 /// the client, one per locale and key of their prefabs' own keys in `items`
-/// (`libretrv_world::custom_items`), sent at every world entry ahead of the own line. The client
-/// takes those of its own locale into its string table (FACT `FUN_1407f74d0`) and ignores the
-/// others.
+/// (`libretrv_world::custom_items`), sent at every world entry ahead of the own line.
 #[must_use]
 pub fn custom_item_notices(items: &ItemCatalog) -> Vec<RawMessage> {
     let custom = libretrv_world::custom_items::CustomItems::builtin();
@@ -309,7 +284,7 @@ pub fn custom_item_notices(items: &ItemCatalog) -> Vec<RawMessage> {
 }
 
 /// `WORLD_LOCALIZED_NOTICE {locale, key, text}`: the client takes `text` into its string table as
-/// `key` when `locale` is its own (FACT `FUN_1407f74d0`), as [`custom_item_notices`]' and the
+/// `key` when `locale` is its own (`FUN_1407f74d0`), as [`custom_item_notices`]' and the
 /// rested pool's texts (`libretrv_world::rested`).
 #[must_use]
 pub fn localized_notice(locale: &str, key: &str, text: &str) -> RawMessage {
@@ -322,21 +297,21 @@ pub fn localized_notice(locale: &str, key: &str, text: &str) -> RawMessage {
     .to_raw()
 }
 
-/// The item's Loot Collector lock, 0x62 field 22 (FACT: the getter `FUN_140768f60`; a value the
+/// The item's Loot Collector lock, 0x62 field 22 (the getter `FUN_140768f60`; a value the
 /// client resolves itself it sends back as `SetDeconstructLocked`, `FUN_140769280`).
 const DECONSTRUCT_LOCK: u64 = 22;
 
 /// Whether the item may trade and list, 0x62 field 14, which the client's tests read from the item
-/// (FACT `FUN_1407682e0` at +0x218): trvd's rule over the prefab's where they differ, and always in a
-/// whole item, whose default is true (`libretrv_world::trade::trade_flag`).
+/// (`FUN_1407682e0` at +0x218). trvd's rule wins over the prefab's where they differ. It is always
+/// in a whole item, whose default is true (`libretrv_world::trade::trade_flag`).
 const TRADABLE: u64 = 14;
 
 /// The looks shown over some slots' items, by local slot: a style's over a class inventory piece
 /// (`crate::world::content`'s look of gear).
 pub type SlotOverrides = BTreeMap<usize, Restyle>;
 
-/// An item's look as its components write it: 0x62 fields 1 and 5 and 0x4A field 0 (FACT,
-/// `FUN_1406cca10` rewrites them for a style).
+/// An item's look as its components write it: 0x62 fields 1 and 5 and 0x4A field 0
+/// (`FUN_1406cca10` rewrites them for a style).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Restyle {
     /// 0x4A field 0.
@@ -348,12 +323,7 @@ pub struct Restyle {
 }
 
 impl Restyle {
-    /// The item's components carrying it, as overrides or an in-place change: 0x4A, then 0x62
-    /// (OBSERVED order in the official own update of a style).
-    ///
-    /// # Errors
-    ///
-    /// [`BuildError`] when a body does not fit its component, a bug here.
+    /// The item's components carrying it, as overrides or an in-place change: 0x4A, then 0x62.
     pub fn components(&self) -> Result<Vec<(u64, Vec<u8>)>, BuildError> {
         let mut model = Body::new(0x4a)?;
         model.set(0, Val::Str(self.blueprint.clone()))?;
@@ -377,7 +347,7 @@ fn stats_override(stats: &[libretrv_content::tables::Modifier]) -> Result<Delta,
 }
 
 /// A rolled piece's rolls, 0x100 field 8: each roll's stat, operation, boosts, 0-star and 5-star
-/// values, and field 4 on the leading ones (module docs).
+/// values, and field 4 on the leading ones.
 fn rolls_list(gear: &GearData) -> Val {
     let leading = gear.leading();
     let roll = |(at, roll): (usize, &libretrv_content::tables::StatRoll)| {
@@ -408,7 +378,7 @@ fn appearance_of(look: &Appearance) -> Val {
     )
 }
 
-/// A rolled piece's overrides over `identity` (module docs), with `tag` in 0xD4 field 1. Its
+/// A rolled piece's overrides over `identity`, with `tag` in 0xD4 field 1. Its
 /// look's tags are left as the prefab has them: `EquipmentAppearance` field 4 is an array of an
 /// element type the schema does not yet name.
 fn gear_overrides(
@@ -424,7 +394,7 @@ fn gear_overrides(
         rolls.set(1, Val::Int(offset))?;
     }
     rolls.set(3, Val::Int(gear.secondaries))?;
-    // OBSERVED 5 on 775 of 775 official pieces; what it means is UNKNOWN.
+    // Every official piece has 5 here; what it means is unknown.
     rolls.set(6, Val::Int(5))?;
     rolls.set(7, Val::Int(gear.level))?;
     rolls.set(8, rolls_list(gear))?;
@@ -455,18 +425,8 @@ fn gear_overrides(
     Ok(out)
 }
 
-/// A rolled gem's overrides (module docs): its tier, level and rolls (0x2D2 fields 0, 4 and 5)
-/// and its stats (0x82 field 1). The rolls are what the item's details list (FACT,
-/// `FUN_140327a50` reads field 5's entries), one per stat: its `StatRollInfo` with the stat, the
-/// amount and the operation (fields 0, 2 and 3; OBSERVED on the real client: the details
-/// showed field 2, not 1 or 8 or 9), and for a stat with a roll its low and high (fields 8 and 9),
-/// its fractions and steps (the entry's field 1, which the gem's power rank reads,
-/// `FUN_1407ddde0`) and its fractions' count (field 5), as on every official gem (OBSERVED); and
-/// once it has karma, its 0x2A4 `{0: [{0: "success", 1: karma}]}`, an empty list at 0 (FACT, the
-/// getter `FUN_1406ec090`; OBSERVED forms). Field 10 is its Gem
-/// Gain, which only its power rank reads (FACT, `FUN_140682bd0`; the authority sets it,
-/// `FUN_1406914d0`), always sent so that a patch back to 0 is read too (OBSERVED 0.0 on every
-/// official gem; a gem with it set did not crash the client).
+/// A rolled gem's overrides: its tier, level and rolls (0x2D2 fields 0, 4 and 5)
+/// and its stats (0x82 field 1).
 fn gem_overrides(gem: &GemData) -> Result<Vec<(u64, Vec<u8>)>, BuildError> {
     let mut data = Delta::new(0x2d2)?;
     data.set(0, Val::Int(gem.tier))?;
@@ -527,11 +487,7 @@ fn slots(
         .collect()
 }
 
-/// The body of `container` in the own entity (module docs), its items' prefabs read in `items`.
-///
-/// # Errors
-///
-/// [`BuildError`] when a body does not fit the client's class, a bug here.
+/// The body of `container` in the player's own entity, its items' prefabs read in `items`.
 pub fn container_body(container: &Container, items: &ItemCatalog) -> Result<Body, BuildError> {
     container_body_with(container, &SlotOverrides::new(), items)
 }
@@ -539,19 +495,11 @@ pub fn container_body(container: &Container, items: &ItemCatalog) -> Result<Body
 /// The slots of `container` as a container's field 0 holds them, each filled or empty (module
 /// docs): for a club service's storage, whose component no player holds
 /// (`crate::protocol::clubs::club_storage_body`).
-///
-/// # Errors
-///
-/// [`BuildError`] when an item does not fit the client's class, a bug here.
 pub fn slot_list(container: &Container, items: &ItemCatalog) -> Result<Val, BuildError> {
     Ok(Val::List(slots(container, &SlotOverrides::new(), items)?))
 }
 
 /// [`container_body`] with `extra` read over the items of the slots it names.
-///
-/// # Errors
-///
-/// [`BuildError`] when a body does not fit the client's class, a bug here.
 pub fn container_body_with(
     container: &Container,
     extra: &SlotOverrides,
@@ -600,7 +548,7 @@ pub fn container_body_with(
             )?;
         }
         // The ServiceInventory (0x822, and the club chests' 0x1A6) and the Escrow (0xE2) have a
-        // field 0 in sections 0 and 1: their slots are section 0's (FACT, their visitors and the
+        // field 0 in sections 0 and 1: their slots are section 0's (their visitors and the
         // schema).
         ContainerKind::Service | ContainerKind::ClubService | ContainerKind::Escrow => {
             body.set_in(0, 0, Val::List(slots(container, extra, items)?))?;
@@ -625,12 +573,8 @@ fn deleted_note(at: u64, reason: i64) -> Val {
     Val::Obj(Obj::new().with(0, timepoint(at)).with(1, Val::Int(reason)))
 }
 
-/// The delta of one container's change (module docs), its items' prefabs read in `items`; always
+/// The delta of one container's change, its items' prefabs read in `items`; always
 /// `Some`.
-///
-/// # Errors
-///
-/// [`BuildError`] when a delta does not fit the client's class, a bug here.
 pub fn container_delta(
     change: &InventoryChange,
     items: &ItemCatalog,
@@ -639,10 +583,6 @@ pub fn container_delta(
 }
 
 /// [`container_delta`] with `extra` read over the items it places in the slots it names.
-///
-/// # Errors
-///
-/// [`BuildError`] when a delta does not fit the client's class, a bug here.
 fn container_delta_with(
     change: &InventoryChange,
     extra: &SlotOverrides,
@@ -707,11 +647,7 @@ fn container_delta_with(
     Ok(Some(delta))
 }
 
-/// The quick slots' body (0x5E) of the own entity: each mode's global slots (module docs).
-///
-/// # Errors
-///
-/// [`BuildError`] when the body does not fit the client's class, a bug here.
+/// The quick slots' body (0x5E) of the player's own entity: each mode's global slots.
 pub fn quick_slots_body(quick_slots: &QuickSlots) -> Result<Body, BuildError> {
     let mut body = Body::new(QUICK_SLOTS)?;
     for mode in QuickSlotMode::ALL {
@@ -742,10 +678,6 @@ fn quick_slots_delta(changes: &[QuickSlotChange]) -> Result<Delta, BuildError> {
 
 /// `WORLD_ENTITY_UPDATE` of the player `entity` with the deltas of `update`, in container order,
 /// then the quick slots; `None` when nothing in it goes on the wire.
-///
-/// # Errors
-///
-/// [`BuildError`] when a delta does not fit the client's class, a bug here.
 pub fn inventory_update(
     entity: u64,
     update: &InventoryUpdate,
@@ -757,12 +689,8 @@ pub fn inventory_update(
 }
 
 /// `WORLD_ENTITY_UPDATE` of the player `entity` with the deltas of `update` as
-/// [`inventory_update`] gives them, then `more` (a cave claim's tome bars and claims, G5); `None`
+/// [`inventory_update`] gives them, then `more` (a cave claim's tome bars and claims); `None`
 /// when nothing goes on the wire.
-///
-/// # Errors
-///
-/// [`BuildError`] when a delta does not fit the client's class, a bug here.
 pub fn inventory_update_with(
     entity: u64,
     update: &InventoryUpdate,
@@ -780,10 +708,6 @@ pub fn inventory_update_with(
 /// `WORLD_ENTITY_UPDATE` of the player `entity` after a store purchase: the deltas of `update` as
 /// [`inventory_update`] gives them, then 0xA6 ([`wallet_body`]) with its `pending` entitlements
 /// when there are any (`super::store::set_pending`), and any `claims` delta.
-///
-/// # Errors
-///
-/// [`BuildError`] when a delta does not fit the client's class, a bug here.
 pub fn bought_update(
     entity: u64,
     update: &InventoryUpdate,
@@ -805,12 +729,8 @@ pub fn bought_update(
 }
 
 /// `WORLD_ENTITY_UPDATE` of the player `entity` with the deltas of `update` as
-/// [`inventory_update`] gives them, then its Loot Collector records' `changes`, `held` after them
-/// (module docs); `None` when nothing goes on the wire.
-///
-/// # Errors
-///
-/// [`BuildError`] when a delta does not fit the client's class, a bug here.
+/// [`inventory_update`] gives them, then its Loot Collector records' `changes`, `held` after them;
+/// `None` when nothing goes on the wire.
 pub fn deconstructed_update(
     entity: u64,
     update: &InventoryUpdate,
@@ -834,11 +754,7 @@ pub fn deconstructed_update(
     Ok((any || !changes.is_empty()).then(|| entity_update(entity, &[run.bytes()])))
 }
 
-/// The own entity's 0x214 holding `records` by key (module docs).
-///
-/// # Errors
-///
-/// [`BuildError`] when the body does not fit the client's class, a bug here.
+/// The own entity's 0x214 holding `records` by key.
 pub fn deconstructed_body(
     records: &[(u64, DeconstructRecord)],
     items: &ItemCatalog,
@@ -851,16 +767,16 @@ pub fn deconstructed_body(
     Ok(body)
 }
 
-/// The own entity's Loot Collector records (FACT, component 0x214).
+/// The own entity's Loot Collector records (component 0x214).
 pub const DECONSTRUCTED: u64 = 0x214;
 
-/// The own entity's karma (FACT, component 0x2A4): f0 `[{0: key, 1: count}]`, a lockbox's key its
-/// path, whose count the LOOT BOX window draws (`FUN_1406ec090`; OBSERVED at every login).
+/// The own entity's karma (component 0x2A4): f0 `[{0: key, 1: count}]`, a lockbox's key its
+/// path, whose count the LOOT BOX window draws (`FUN_1406ec090`; seen at every login).
 pub const KARMA: u64 = 0x2a4;
 
-/// The own entity's carry limit expansions (FACT, index 482): f0, an owner-only string map of
-/// the element class 0xA6 f15 holds (FACT, the schema), each item path to `{0: amount}` (INFERRED,
-/// that class's form at 0xA6 f15; `libretrv_world::item_limits`).
+/// The own entity's carry limit expansions (index 482): f0, an owner-only string map of the
+/// element class 0xA6 f15 holds. It maps each item path to `{0: amount}`, assumed from that
+/// class's form at 0xA6 f15 (`libretrv_world::item_limits`).
 pub const ITEM_EXPANSIONS: u64 = 0x3c4;
 
 /// 0x3C4 f0 of `expansions` ([`ITEM_EXPANSIONS`]).
@@ -873,10 +789,6 @@ fn expansion_entries(expansions: &Expansions) -> Val {
 }
 
 /// The own entity's 0x3C4 of its `expansions` ([`ITEM_EXPANSIONS`]).
-///
-/// # Errors
-///
-/// [`BuildError`] when the body does not fit the client's class, a bug here.
 pub fn item_expansions_body(expansions: &Expansions) -> Result<Body, BuildError> {
     let mut body = Body::new(ITEM_EXPANSIONS)?;
     body.set(0, expansion_entries(expansions))?;
@@ -884,10 +796,6 @@ pub fn item_expansions_body(expansions: &Expansions) -> Result<Body, BuildError>
 }
 
 /// The own entity `own`'s update to its `expansions`: 0x3C4 f0 whole ([`ITEM_EXPANSIONS`]).
-///
-/// # Errors
-///
-/// [`BuildError`] when the field does not fit the client's class, a bug here.
 pub fn item_expansions_update(own: u64, expansions: &Expansions) -> Result<RawMessage, BuildError> {
     let mut delta = Delta::new(ITEM_EXPANSIONS)?;
     delta.set(0, expansion_entries(expansions))?;
@@ -895,10 +803,6 @@ pub fn item_expansions_update(own: u64, expansions: &Expansions) -> Result<RawMe
 }
 
 /// The own entity's 0x2A4 of its lockbox `karma` ([`KARMA`]).
-///
-/// # Errors
-///
-/// [`BuildError`] when the body does not fit the client's class, a bug here.
 pub fn karma_body(karma: &Karma) -> Result<Body, BuildError> {
     let mut body = Body::new(KARMA)?;
     body.set(0, karma_entries(karma))?;
@@ -906,13 +810,8 @@ pub fn karma_body(karma: &Karma) -> Result<Body, BuildError> {
 }
 
 /// `WORLD_ENTITY_UPDATE` of the player `entity` with the deltas of a lockbox open's `update` as
-/// [`inventory_update`] gives them, then, when the open changed it, its `karma`, 0x2A4 f0 whole
-/// (ours; the official one patched the entry, OBSERVED); `None` when nothing
-/// goes on the wire.
-///
-/// # Errors
-///
-/// [`BuildError`] when a delta does not fit the client's class, a bug here.
+/// [`inventory_update`] gives them. Then, when the open changed it, its `karma`, 0x2A4 f0 whole
+/// (the official one patched the entry, seen). `None` when nothing goes on the wire.
 pub fn lockbox_update(
     entity: u64,
     update: &InventoryUpdate,
@@ -938,7 +837,7 @@ fn karma_entries(karma: &Karma) -> Val {
     Val::List(karma.iter().map(entry).collect())
 }
 
-/// A `DeconstructRecord` (module docs), `whole` in the entity's body.
+/// A `DeconstructRecord`, `whole` in the entity's body.
 fn record_value(
     record: &DeconstructRecord,
     whole: bool,
@@ -976,11 +875,7 @@ pub(super) fn inventory_update_then(
 }
 
 /// `WORLD_ENTITY_UPDATE` of the player `entity` with its forge window's stored item, the own
-/// 0x126 sent whole as the client clears it whole (FACT).
-///
-/// # Errors
-///
-/// [`BuildError`] when the item's values do not fit, a bug here.
+/// 0x126 sent whole as the client clears it whole.
 pub fn stored_item_update(
     entity: u64,
     preview: Option<&(Item, EntityId)>,
@@ -999,7 +894,7 @@ pub fn stored_item_update(
     Ok(entity_update(entity, &[run.bytes()]))
 }
 
-/// The own entity's stored item of the forge windows (FACT, component 0x126).
+/// The own entity's stored item of the forge windows (component 0x126).
 const STORED_ITEM: u64 = 0x126;
 
 /// Pushes the deltas of `update` onto `run`, in container order, then the quick slots; whether
@@ -1025,10 +920,6 @@ fn push_inventory(
 
 /// `WORLD_ENTITY_UPDATE` of the community chest `chest` with the delta of its ServiceInventory's
 /// changed slots (0x822); `None` when nothing goes on the wire.
-///
-/// # Errors
-///
-/// [`BuildError`] when the delta does not fit the client's class, a bug here.
 pub fn chest_update(
     chest: u64,
     change: &InventoryChange,
@@ -1043,10 +934,6 @@ pub fn chest_update(
 
 /// `WORLD_ENTITY_UPDATE` of the chest service `service` with `held`, a community chest's slots,
 /// as its whole `ServiceInventory` (0x822), what the client's chest window shows.
-///
-/// # Errors
-///
-/// [`BuildError`] when the body does not fit the client's class, a bug here.
 pub fn service_inventory(
     service: u64,
     held: &Container,
@@ -1059,10 +946,6 @@ pub fn service_inventory(
 
 /// A placed community chest's spawn, `placed_object_spawn`'s with its ServiceInventory (0x822) whole
 /// over the prefab's empty one when it holds anything, so that a player shown it sees its slots.
-///
-/// # Errors
-///
-/// [`BuildError`] when the body does not fit the client's class, a bug here.
 pub fn chest_spawn(
     entity: u64,
     path: &str,
@@ -1081,13 +964,13 @@ pub fn chest_spawn(
     ))
 }
 
-/// The equipment component's bindings (0x84 field 0): one per slot type (FACT, the slot type
+/// The equipment component's bindings (0x84 field 0): one per slot type (the slot type
 /// table of 53, `libretrv_content::tables::SLOT_TYPE_COUNT`).
 const BINDINGS: u64 = libretrv_content::tables::SLOT_TYPE_COUNT as u64;
 
 /// What an equip changes of its player's look besides its containers (`crate::world::content`'s
-/// look of gear, docs/research/gear-items.md section 3.4): the rig's delta (0x50), the face's
-/// element of the hide flags (0x84 field 2: 8 under a helmet, else 0) and the head's delta (0xDC).
+/// look of gear). These are the rig's delta (0x50), the face's element of the hide flags (0x84
+/// field 2: 8 under a helmet, else 0) and the head's delta (0xDC).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct LookDelta {
     /// The rig's delta, or `None` for no change.
@@ -1098,18 +981,14 @@ pub struct LookDelta {
     pub head: Option<Vec<u8>>,
 }
 
-/// The equipment slot type of the face, whose element of 0x84 field 2 a helmet sets (FACT,
-/// `FUN_1407c3fb0`).
+/// The equipment slot type of the face, whose element of 0x84 field 2 a helmet sets
+/// (`FUN_1407c3fb0`).
 const FACE_SLOT: u64 = 5;
 
 /// The `WORLD_ENTITY_UPDATE` of the player `entity` that an equip or another change of its active
-/// class's gear makes: the changed containers' slots, the rig, the bindings, the quick slots, the
-/// head and the stats, in the order the others' equips came (OBSERVED, docs/research/gear-items.md
-/// section 3.4); `None` when nothing changed.
-///
-/// # Errors
-///
-/// [`BuildError`] when a delta does not fit the client's class, a bug here.
+/// class's gear makes. It holds the changed containers' slots, the rig, the bindings, the quick
+/// slots, the head and the stats, in the order the others' equips came. `None` when nothing
+/// changed.
 pub fn equipment_change(
     entity: u64,
     update: &InventoryUpdate,
@@ -1206,7 +1085,7 @@ mod tests {
     }
 
     #[test]
-    fn every_container_goes_out_with_its_size_and_items() {
+    fn containers_send_size_and_items() {
         let mut inventory = Inventory::new();
         let bag = inventory.container_mut(ContainerKind::Adventure).unwrap();
         bag.put(3, Some(plain("item/zq_potion", 41, 12)));
@@ -1250,7 +1129,7 @@ mod tests {
     }
 
     #[test]
-    fn an_equip_sends_its_slots_look_bindings_and_stats_in_one_update() {
+    fn equip_sends_one_update() {
         use libretrv_content::tables::slot_type;
         use libretrv_world::gear::GEAR_TYPES;
         use libretrv_world::stats::{
@@ -1366,7 +1245,7 @@ mod tests {
     }
 
     #[test]
-    fn the_gems_go_by_class_and_the_deleted_list_with_its_notes() {
+    fn gems_go_by_class() {
         let mut inventory = Inventory::new();
         inventory
             .container_mut(ContainerKind::Gems)
@@ -1409,7 +1288,7 @@ mod tests {
     }
 
     #[test]
-    fn a_chest_spawns_with_what_it_holds_and_its_change_reads_back() {
+    fn chest_spawns_with_contents() {
         let mut chest = Container::new(ContainerKind::Service, 16);
         // Empty: the plain object spawn.
         let empty = chest_spawn(700, "placeable/zq_chest", [1, 2, 3], 0, &chest, &none()).unwrap();
@@ -1452,7 +1331,7 @@ mod tests {
     }
 
     #[test]
-    fn a_rolled_item_carries_its_values_as_overrides() {
+    fn rolled_item_sends_overrides() {
         let gear = ItemData::Gear(GearData {
             rarity: 13,
             level: 3,
@@ -1543,11 +1422,11 @@ mod tests {
         }
     }
 
-    /// A piece Magic Find raised sends its rarity before the raise as 0x62 f17 and its own as f9,
-    /// after a save and a reload, over its prefab or whole; one stored before the raise was kept
-    /// sends f17 = f9 (D3a 4; OBSERVED DW, f17 below f9 on the 3 raised pieces, water/gap-2-9 §7).
+    /// A piece Magic Find raised sends its rarity before the raise as 0x62 f17 and its own as f9.
+    /// This holds after a save and a reload, over its prefab or whole. One stored before the
+    /// raise was kept sends f17 = f9.
     #[test]
-    fn a_magic_find_raise_keeps_the_rarity_before_it_after_a_reload() {
+    fn magic_find_raise_survives_reload() {
         use libretrv_content::tables::{Equip, item_rarity, slot_type};
 
         let def = ItemDef {
@@ -1591,7 +1470,7 @@ mod tests {
     }
 
     #[test]
-    fn a_trash_sends_the_deleted_lists_note() {
+    fn trash_sends_deleted_note() {
         use libretrv_content::tables::{Equip, ItemCatalog, ItemDef, item_rarity, slot_type};
 
         // A Shadow hat thrown away waits in the Deleted list: its slot and its note there, the
@@ -1634,7 +1513,7 @@ mod tests {
     }
 
     #[test]
-    fn a_change_patches_the_slots_it_changed() {
+    fn change_patches_changed_slots() {
         let catalog = libretrv_content::tables::ItemCatalog::from_items(vec![
             libretrv_content::tables::ItemDef {
                 category: "Items".into(),
@@ -1694,7 +1573,7 @@ mod tests {
     }
 
     #[test]
-    fn an_item_changed_in_place_goes_as_a_patch_of_its_entity() {
+    fn in_place_change_patches_entity() {
         use libretrv_content::binfab::{DeltaEntry, Pointer, Value};
 
         // A bag piece and a gem of class 2 upgraded in place, after a take from the bag: each
@@ -1788,7 +1667,7 @@ mod tests {
     }
 
     #[test]
-    fn a_custom_items_prefab_keys_get_its_texts_at_the_entry() {
+    fn custom_item_texts_at_entry() {
         let crate_def = ItemDef {
             name_key: "$prefabs_zq_crate_name".into(),
             description_key: "$prefabs_zq_crate_description".into(),
@@ -1819,14 +1698,14 @@ mod tests {
     }
 
     #[test]
-    fn every_item_carries_its_loot_collector_lock_rolled_gear_its_tag_and_trvds_trade_flag() {
+    fn item_carries_trade_flag() {
         use libretrv_content::tables::item_type::{NONE, WEAPON_BOW, WEAPON_MELEE};
         use libretrv_world::deconstruct::UNLOCKED_TAG;
 
-        // A flux rock with the tag that unlocks it, an untradable crafting item without (the
-        // materials tab, opened by trading.yaml), and a rolled Uncommon bow and Common sword
-        // (equippable gear, closed by it), in a bag: each body's 0x62 f9, f22 and f14 and 0xD4 f1
-        // (made-up prefabs).
+        // In a bag: a flux rock with the tag that unlocks it, and an untradable crafting item
+        // without (the materials tab, opened by trading.yaml). Also a rolled Uncommon bow and
+        // Common sword (equippable gear, closed by it). For each body: 0x62 f9, f22 and f14 and
+        // 0xD4 f1 (made-up prefabs).
         let def = |path: &str, item_type, tags: &[&str]| ItemDef {
             item_type,
             tags: tags.iter().map(|tag| (*tag).to_owned()).collect(),

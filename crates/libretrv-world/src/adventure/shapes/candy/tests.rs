@@ -1,6 +1,6 @@
-//! Candoria's own tests (design wg2 sections 6.3 and 9): the capture's rules and distributions its
-//! fixture keeps (tests/fixtures/biome_acceptance/candy.yaml), measured as survey-candy's
-//! candy_check.py and strata_rule.py measure them, and the chocolate kept in its lakes.
+//! Candoria's own tests: the capture's rules and distributions its
+//! fixture keeps (tests/fixtures/biome_acceptance/candy.yaml), measured as the capture study
+//! measured them, and the chocolate kept in its lakes.
 
 use std::collections::{HashMap, HashSet, VecDeque};
 
@@ -16,15 +16,14 @@ use crate::adventure::shapes::toolbox::soil;
 use crate::adventure::tests::{ground, made_up_kits};
 use crate::zones::Hex;
 
-/// The strata's colours (survey-candy 1.2).
 const STRATA: [u32; 4] = [0xFF_6089, 0xED_EDED, 0xDD_64E1, 0xD5_8CB7];
 
-/// The chocolate lakes' `y` and the chocolate's kind (OBSERVED).
+/// The chocolate lakes' `y` and the chocolate's kind.
 const LAKE: i32 = 100;
 const CHOCOLATE: u16 = 80;
 
 /// The natural ground's kinds besides colour blocks: dirt, grass, stone, bedrock, ore, the floor's
-/// layer (survey-candy's natural filter).
+/// layer (the capture study's natural filter).
 const NATURAL: [u16; 6] = [1, 2, 3, 15, 27, 35];
 
 /// A block column as candy_check reads it.
@@ -201,7 +200,7 @@ fn columns(ground: &AdventureGround, map: &[MapColumn], divisor: i32) -> HashMap
     cols
 }
 
-/// Candoria's metrics: survey-candy section 5's, over the sample's columns.
+/// Candoria's metrics, over the sample's columns.
 struct Candoria;
 
 impl Extra for Candoria {
@@ -357,7 +356,7 @@ impl Extra for Candoria {
 
 #[test]
 fn candoria_matches_the_capture() {
-    // Quick rows with every cargo test, all rows under TRV_BIOME_FULL=1 (design wg2 6.1).
+    // Quick rows with every cargo test, all rows under TRV_BIOME_FULL=1.
     harness::check("candy", &Candoria);
 }
 

@@ -1,7 +1,7 @@
-//! The ends (G3, gap-2-7 §5-6): an arm's last room takes a one-exit kit whose exit faces back along
-//! the step into it (`south_` after a side step, `up_` after −y, `down_` after +y), its class
-//! drawn by `kits` among the classes with a kit that fits, the kit then uniform; each end holds
-//! one hoard by `hoards`, and from tier `egg.from_tier` a bronze egg at `egg.chance` (INFERRED).
+//! The ends: an arm's last room takes a one-exit kit whose exit faces back along the step into
+//! it. That is `south_` after a side step, `up_` after -y, `down_` after +y. Its class is drawn
+//! by `kits` among the classes with a kit that fits, and the kit then uniform. Each end holds
+//! one hoard by `hoards`, and from tier `egg.from_tier` a bronze egg at `egg.chance`.
 
 use std::collections::BTreeMap;
 
@@ -14,7 +14,6 @@ use crate::delves::ground::templates::Face;
 /// cave_x.yaml `ends`.
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
-#[allow(missing_docs)]
 pub struct EndsData {
     pub kits: BTreeMap<String, f64>,
     pub lairs: Vec<String>,
@@ -26,7 +25,6 @@ pub struct EndsData {
 /// An end's egg.
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
-#[allow(missing_docs)]
 pub struct Egg {
     pub prefab: String,
     pub from_tier: u8,
@@ -38,7 +36,6 @@ pub struct Egg {
 /// tier row's mix.
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
-#[allow(missing_docs)]
 pub struct HoardData {
     pub crystals: Crystals,
     pub ore: [u32; 2],
@@ -52,7 +49,6 @@ pub struct HoardData {
 /// A crystal hoard: its coins and their prefabs' shares.
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
-#[allow(missing_docs)]
 pub struct Crystals {
     pub count: [u32; 2],
     pub prefabs: BTreeMap<String, f64>,
@@ -65,14 +61,12 @@ pub enum Hoard {
     Ore,
     /// Crystal coins.
     Crystals,
-    /// Plants.
     Plants,
 }
 
 /// What an end holds.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct EndDraw {
-    /// Its hoard.
     pub hoard: Option<Hoard>,
     /// Whether it holds an egg.
     pub egg: bool,

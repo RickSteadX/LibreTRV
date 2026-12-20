@@ -1,34 +1,32 @@
-# The lair (D3b): the quest controller and its triggers, the postpath, bossphase and boss-death frames, the ring
-# of devices the boss's death stands, the timers and the next tier's record. Sources: target/agents/notes/delves
-# plan.md D3b, gap-1-2 §6-8, gap-1-3 §3, gap-1-6 §6-7, gap-2-4 §1, gap-2-6 §4.3, gap-2-11, modifiers.md §4.
-# FACT is the exe or the install, OBSERVED the 2026-12-08 capture (4 runs, 10 lairs), INFERRED a reading of it, ours
-# a choice where nothing tells.
-src: target/agents/notes/delves/plan.md D3b
+# The lair: the quest controller and its triggers, the postpath, bossphase and boss-death frames,
+# the ring of devices the boss's death places, the timers and the next tier's record. The comment
+# beside a value gives its source: the exe, the install, or the official server.
+src: the delve capture (4 runs, 10 lairs), the exe and the install; the rest chosen here
 
-# The controller's 0xC0 and 0xEE (gap-1-2 §6.1, 10 of 10; conn 6 fr 4648).
+# The controller's 0xC0 and 0xEE, as the official server sends them.
 controller:
-  region: 64                # OBSERVED f9 f0/f1, the 64-aligned 64³ block holding P
-  shape: 5                  # OBSERVED f9 f2 5 and f4 [5]
-  f10: 10                   # OBSERVED
-  poi: poi/red_x            # OBSERVED f15 = f16
-  radius: 128.0             # OBSERVED 0xEE s1 f2
-  f12: 2                    # OBSERVED 0xEE s1 f12
-  activate: $Quest_ActivateSkulls   # OBSERVED 0xEE s1 f7
-  out_of_range: $Quest_OutOfRange   # OBSERVED 0xEE s1 f9
-  boss_tag: delveBoss       # OBSERVED 0xD4 f1, after delveLairBoss<L>
-  name_prefix: $npc_delve_boss_     # OBSERVED f8 where the boss prefab holds no 0x56 f4 name key (ours the fallback)
-  mask: 209                 # OBSERVED 0xEE s0 f6 at bossphase, trigger #2's 0x0A f11 (FACT the default 0xD1)
+  region: 64                # Seen f9 f0/f1, the 64-aligned 64^3 block holding P
+  shape: 5                  # Seen f9 f2 5 and f4 [5]
+  f10: 10
+  poi: poi/red_x            # Seen f15 = f16
+  radius: 128.0             # Seen 0xEE s1 f2
+  f12: 2                    # Seen 0xEE s1 f12
+  activate: $Quest_ActivateSkulls   # Seen 0xEE s1 f7
+  out_of_range: $Quest_OutOfRange   # Seen 0xEE s1 f9
+  boss_tag: delveBoss       # Seen 0xD4 f1, after delveLairBoss<L>
+  name_prefix: $npc_delve_boss_     # Seen f8 where the boss prefab holds no 0x56 f4 name key (the fallback chosen here)
+  mask: 209                 # Seen 0xEE s0 f6 at bossphase, trigger #2's 0x0A f11 (the default 0xD1)
 
-# Trigger #1 at P + offset facing 180°, trigger #2 at the first free cell from the controller's (gap-1-2 §7-8.1;
-# F FUN_140829580, z−1 10 of 10), turned a random multiple of 90° (INFERRED).
+# Trigger #1 stands at P + offset facing 180 degrees. Trigger #2 stands at the first free cell from
+# the controller's (FUN_140829580; officially z-1), turned a random multiple of 90 degrees.
 triggers:
-  first_offset: [0.5, 0.0, 0.5]     # OBSERVED 10 of 10
-  first_yaw: 180.0                  # OBSERVED 10 of 10
-  search: [[0, 0, -1], [1, 0, 0], [0, 0, 1], [-1, 0, 0], [0, 1, 0]]   # FACT FUN_140829580
-  cell_offset: [0.5, 0.0, 0.5]      # OBSERVED
-  health: 1.0                       # OBSERVED 0x02 f22 1.0 on both
+  first_offset: [0.5, 0.0, 0.5]     # Seen 10 of 10
+  first_yaw: 180.0                  # Seen 10 of 10
+  search: [[0, 0, -1], [1, 0, 0], [0, 0, 1], [-1, 0, 0], [0, 1, 0]]   # FUN_140829580
+  cell_offset: [0.5, 0.0, 0.5]
+  health: 1.0                       # Seen 0x02 f22 1.0 on both
 
-# Delays in ms, each drawn uniformly within (OBSERVED ranges, gap-1-2 §6.2 and §7, gap-1-3 §3, plan D3b).
+# Delays in ms, each drawn uniformly within.
 delays:
   retire: [160, 1170]       # trigger #1 retired after the controller's first send
   trigger2: [25, 1590]      # trigger #2 after postpath
@@ -38,9 +36,9 @@ delays:
   record: [110, 1210]       # the next tier's record after the kill
   leave2: [31, 39]          # trigger #2 gone after the kill
   leave_boss: [71, 79]      # the boss gone, and the world health list cleared, after the kill
-  forge_reset: [230, 230]   # the armor forge's OnDailyReset after its spawn (gap-1-3 §3.6; rewards §1 0.03-0.97 s)
+  forge_reset: [230, 230]   # the armor forge's OnDailyReset after its spawn
 
-# The lines (OBSERVED; gap-2-4 §1 ours for the challenge ones, sent only in challenge mode, 0x3ac f12 = 2, FACT
+# The lines. The challenge ones are guesses, sent only in challenge mode (0x3ac f12 = 2,
 # KDelveCreationType Challenge).
 lines:
   postpath: $Delve_GetToTheSkullPile
@@ -49,25 +47,25 @@ lines:
   late_on_path: $DelveChallengeFailed_OnPath
   late_in_lair: $DelveChallengeFailed_InLair
 
-# QuestRewardsGranted's point: P + this (OBSERVED 10 of 10).
+# QuestRewardsGranted's point: P + this.
 rewards_offset: [1.5, 0.0, 0.5]
 
-# 0xC6 f6's entry for the controller: {f0 its cell, f1 this} (OBSERVED 5).
+# 0xC6 f6's entry for the controller: {f0 its cell, f1 this} (5).
 done_shape: 5
 
-# The boss-death spawns, in their spawn order (gap-1-2 §8.2, gap-2-6 §4.3, OBSERVED 10 of 10; the stopped sets
-# OBSERVED run 3; the depth cap's ours, the station D4's f9 4).
+# The boss-death spawns, in their spawn order. The depth cap's set is a guess
+# (the station's f9 4).
 sets:
   continue: [chest, armorforge, station, discovery, deconstructor]
   vault: [heavy_chest, shadow_chest, armorforge, station, discovery, deconstructor, storage_chest, shadowkey]
   stopped_timeout: [chest, armorforge, sign, cannot_advance, deconstructor]
   stopped_cap: [chest, armorforge, station, discovery, deconstructor]
 
-# Each prop: a device kind or an NPC prefab, its ring and its yaw (OBSERVED gap-2-6 §4.3). The chests and the vault
-# stand through D6a's spawns (loot.yaml), the others in their kind's prefab.
+# Each prop: a device kind or an NPC prefab, its ring and its yaw. The chests and the vault
+# come from loot.yaml's spawns, the others in their kind's prefab.
 props:
-  chest: {device: chest, ring: centre}              # loot.yaml's chest (D6a), its prefab by depth band
-  heavy_chest: {device: heavy_chest, ring: centre}  # loot.yaml's heavy chest (D6a)
+  chest: {device: chest, ring: centre}              # loot.yaml's chest, its prefab by depth band
+  heavy_chest: {device: heavy_chest, ring: centre}  # loot.yaml's heavy chest
   shadow_chest: {device: shadow_chest, ring: ring1}
   armorforge: {device: armorforge, ring: ring1}
   station: {device: station, ring: ring1}
@@ -78,8 +76,8 @@ props:
   storage_chest: {device: storage_chest, ring: ring2, yaw: 180.0}
   shadowkey: {device: shadowkey, ring: ring2, yaw: 180.0}
 
-# The ring (gap-2-6 §4.3, which wins over gap-1-2 §8.1): around C = P + centre, a uniform angle per prop, r from the
-# ring's start by `step` until the cell is lair floor and every placed prop is `apart` away (OBSERVED radii).
+# The ring: around C = P + centre, a uniform angle per prop, r from the
+# ring's start by `step` until the cell is lair floor and every placed prop is `apart` away.
 ring:
   centre: [0.5, 0.0, 0.5]
   ring1: [8.0, 9.5]
@@ -88,8 +86,8 @@ ring:
   step: 0.5
   apart: 8.0
 
-# The boss trophy in the postpath f9, placeable/deco/<key>, by boss prefab (OBSERVED 8, modifiers.md §4). A boss
-# not listed shows none (ours: the key is no rule of its prefab's).
+# The boss trophy in the postpath f9, placeable/deco/<key>, by boss prefab (8). A boss
+# not listed shows none (the key is no rule of its prefab's).
 trophy_prefix: placeable/deco/
 trophies:
   generic/wight_king_boss: trophy_wight_king

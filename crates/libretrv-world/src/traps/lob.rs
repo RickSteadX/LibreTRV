@@ -1,4 +1,4 @@
-//! An aimed trap's lob (FACT, exe 103-457): the ways to throw at a target that moves on
+//! An aimed trap's lob (exe 103-457): the ways to throw at a target that moves on
 //! (`FUN_1408861f0`, with the Graphics Gems quartic and cubic of J. Schwarze, `FUN_14089d580` and
 //! `FUN_14089d230`), and the test of a lob's path against the blocks (`FUN_1405a7410`,
 //! `FUN_1405a7110`); a `ThrowTarget`'s pick among them (`FUN_1408865d0`),
@@ -8,13 +8,13 @@ use crate::ability_entities::sweep::first_block;
 use crate::ability_entities::{STEP_SECONDS, distance, unit};
 use crate::motion::Blocks;
 
-/// How many steps of [`STEP_SECONDS`] the path test flies a lob, 3 s (FACT `FUN_1405a7110`).
+/// How many steps of [`STEP_SECONDS`] the path test flies a lob, 3 s (`FUN_1405a7110`).
 const PATH_STEPS: u16 = 90;
 
-/// Below this either way the solver takes a number for 0 (FACT `FUN_14089d580`).
+/// Below this either way the solver takes a number for 0 (`FUN_14089d580`).
 const ZERO: f64 = 1e-9;
 
-/// How near where its target will be a `ThrowTarget`'s lob must pass, √2 (FACT `FUN_140886900`:
+/// How near where its target will be a `ThrowTarget`'s lob must pass, sqrt(2) (`FUN_140886900`:
 /// a squared distance of 2).
 const THROWN_NEAR: f32 = std::f32::consts::SQRT_2;
 
@@ -23,8 +23,8 @@ const THROWN_NEAR: f32 = std::f32::consts::SQRT_2;
 pub(crate) type Lob = (f32, [f32; 3], [f32; 3]);
 
 /// The lobs at `speed` under `gravity` from `from` that meet a target aimed at `aim` and moving at
-/// `velocity`, in the solver's order: one for each time t ≥ 0 at which
-/// |aim + v t − from + ½ |g| t² up| is s t.
+/// `velocity`, in the solver's order: one for each time t >= 0 at which
+/// |aim + v t - from + 1/2 |g| t^2 up| is s t.
 pub(crate) fn lobs(
     from: [f32; 3],
     aim: [f32; 3],
@@ -63,10 +63,9 @@ pub(crate) fn lobs(
 
 /// The velocity at `speed` from `from` straight at a target aimed at `aim` and moving at
 /// `velocity`, where it will be when the shot gets there: the time t > 0 at which
-/// |aim − from + v t| = s t, or at `aim` when it outruns the shot (FACT `FUN_1408860d0`, a flat
-/// aimed trap's shot); in a cave (`closing`) a target faster than the shot is met too while it
-/// closes in, the earlier root (OBSERVED on the cave turrets, gap-2-3); `None` with `from` at
-/// `aim`.
+/// |aim - from + v t| = s t, or at `aim` when it outruns the shot (`FUN_1408860d0`, a flat
+/// aimed trap's shot). In a cave (`closing`) a target faster than the shot is met too while it
+/// closes in, at the earlier root. `None` with `from` at `aim`.
 pub(crate) fn lead(
     from: [f32; 3],
     aim: [f32; 3],
@@ -81,7 +80,7 @@ pub(crate) fn lead(
     } else if !closing {
         0.0
     } else if a < 0.0 {
-        // Two roots of one sign: this the earlier when they are ≥ 0.
+        // Two roots of one sign: this the earlier when they are >= 0.
         let disc = b * b + a * dot(d, d);
         let t = (b + disc.max(0.0).sqrt()) / a;
         if disc >= 0.0 && t >= 0.0 { t } else { 0.0 }
@@ -95,8 +94,8 @@ pub(crate) fn lead(
 }
 
 /// The lob of `lobs` from `from` at `speed` under `gravity` that a `ThrowTarget`'s rule `arc`
-/// takes over `blocks` (FACT `FUN_1408865d0`): 1 the soonest, 2 of two or more the latest, when
-/// its path passes within √2 of where its target will be; else none.
+/// takes over `blocks` (`FUN_1408865d0`). Rule 1 takes the soonest, and 2 of two or more the
+/// latest, when its path passes within sqrt(2) of where its target will be. Else none.
 pub(crate) fn pick(
     blocks: &Blocks<'_>,
     from: [f32; 3],
@@ -116,7 +115,7 @@ pub(crate) fn pick(
 }
 
 /// Whether `lobs` from `from` at `speed` under `gravity` hold one that the arc rule `arc` takes
-/// over `blocks`, as a `Throw` gate asks (FACT `FUN_1408865d0`): any clear one for 0, else
+/// over `blocks`, as a `Throw` gate asks (`FUN_1408865d0`): any clear one for 0, else
 /// [`pick`]'s.
 pub(crate) fn finds(
     blocks: &Blocks<'_>,
@@ -132,8 +131,8 @@ pub(crate) fn finds(
 }
 
 /// The lob of `lobs` from `from` at `speed` under `gravity` that the arc rule 0 takes over
-/// `blocks` (FACT `FUN_1408865d0`): from the one the share `roll` of them picks, in a cycle, the
-/// last whose path passes within √2 of where its target will be; else none.
+/// `blocks` (`FUN_1408865d0`). From the one the share `roll` of them picks, in a cycle, it
+/// takes the last whose path passes within sqrt(2) of where its target will be. Else none.
 pub(crate) fn cycled(
     blocks: &Blocks<'_>,
     from: [f32; 3],
@@ -150,9 +149,9 @@ pub(crate) fn cycled(
     turn.rev().find(clear)
 }
 
-/// Whether the lob of `velocity` under `gravity` from `from` passes within `near` of `there`: the
-/// start of every other step of its path and the point where a block bullets meet stops it, the
-/// steps as a flight's (`Flight::at`), meeting blocks alone.
+/// Whether the lob of `velocity` under `gravity` from `from` passes within `near` of `there`. It
+/// tests the start of every other step of its path and the point where a block bullets meet stops
+/// it. The steps are a flight's (`Flight::at`), meeting blocks alone.
 pub(super) fn reaches(
     blocks: &Blocks<'_>,
     (from, velocity, gravity): ([f32; 3], [f32; 3], f32),
@@ -181,11 +180,11 @@ pub(super) fn reaches(
     false
 }
 
-/// The real roots of c₄x⁴ + c₃x³ + c₂x² + c₁x + c₀ as the exe's solver gives them, by its resolvent
+/// The real roots of c4x^4 + c3x^3 + c2x^2 + c1x + c0 as the exe's solver gives them, by its resolvent
 /// cubic's first root and two quadrics.
 fn quartic([c0, c1, c2, c3, c4]: [f64; 5]) -> Vec<f64> {
     let [a, b, c, d] = [c3, c2, c1, c0].map(|k| k / c4);
-    // x = y − a/4: y⁴ + p y² + q y + r.
+    // x = y - a/4: y^4 + p y^2 + q y + r.
     let sq = a * a;
     let p = -3.0 / 8.0 * sq + b;
     let q = sq * a / 8.0 - a * b / 2.0 + c;
@@ -208,11 +207,11 @@ fn quartic([c0, c1, c2, c3, c4]: [f64; 5]) -> Vec<f64> {
     roots.into_iter().map(|x| x - a / 4.0).collect()
 }
 
-/// The real roots of c₃x³ + c₂x² + c₁x + c₀ as the exe's solver gives them: with three, the
+/// The real roots of c3x^3 + c2x^2 + c1x + c0 as the exe's solver gives them: with three, the
 /// largest first.
 fn cubic([c0, c1, c2, c3]: [f64; 4]) -> Vec<f64> {
     let [a, b, c] = [c2, c1, c0].map(|k| k / c3);
-    // x = y − a/3: y³ + 3p y + 2q.
+    // x = y - a/3: y^3 + 3p y + 2q.
     let sq = a * a;
     let p = (b - sq / 3.0) / 3.0;
     let q = (2.0 / 27.0 * a * sq - a * b / 3.0 + c) / 2.0;
@@ -242,7 +241,7 @@ fn cubic([c0, c1, c2, c3]: [f64; 4]) -> Vec<f64> {
     roots.into_iter().map(|x| x - a / 3.0).collect()
 }
 
-/// The real roots of x² + b x + c, the larger first.
+/// The real roots of x^2 + b x + c, the larger first.
 fn quadric(b: f64, c: f64) -> Vec<f64> {
     let p = b / 2.0;
     let d = p * p - c;
@@ -255,7 +254,7 @@ fn quadric(b: f64, c: f64) -> Vec<f64> {
     }
 }
 
-/// √x, with 0 for what the solver takes for 0; `None` below that.
+/// sqrt x, with 0 for what the solver takes for 0; `None` below that.
 fn root(x: f64) -> Option<f64> {
     if zero(x) {
         Some(0.0)

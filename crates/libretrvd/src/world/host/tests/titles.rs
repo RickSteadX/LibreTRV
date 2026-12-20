@@ -1,5 +1,5 @@
-//! Titles and name colours through the world host: an admin's title is listed in the own 0x80A,
-//! worn, shown to the others, kept over a relog, and opens a `hastitle` gate; a counter's title is
+//! Titles and name colours through the world host. An admin's title is listed in the own 0x80A,
+//! worn, shown to the others, kept over a relog, and opens a `hastitle` gate. A counter's title is
 //! earned once, a title item's given and the item used up. Every title and id is made up.
 
 use super::*;
@@ -137,11 +137,9 @@ fn gate(kind: &str, title: &str, mode: i64) -> Requirement {
 }
 
 /// Alice gets a title and a name colour from an admin: her own 0x80A lists it new, her colour
-/// reaches her and Bob. She sees it, stars it and wears it as a prefix: Bob is told the prefix
-/// alone, a newcomer is shown it, a title she does not own or a suffix where it may go is refused.
-/// Her gates open, and her next entry holds it all.
+/// reaches her and Bob.
 #[test]
-fn an_admins_title_is_listed_worn_shown_to_others_and_kept_over_a_relog() {
+fn admin_title_survives_relog() {
     let entry = HubEntry::synthetic(None).unwrap();
     let entry = Arc::new(entry.with_sent_service(SERVICE, title_service()));
     let mut f = Fixture::with_hub_entry(entry, None, FIRST_ID);
@@ -242,11 +240,9 @@ fn an_admins_title_is_listed_worn_shown_to_others_and_kept_over_a_relog() {
 }
 
 /// Alice's purchases count toward a title whose rule grants it at two: the first leaves her
-/// without, the second gives it, listed new in her 0x80A, and a third gives nothing more. A title
-/// of the same rule that its rule does not grant stays hers to get. A title item gives its title
-/// and is used up; a second use, the title owned, is refused and the item kept.
+/// without, the second gives it, listed new in her 0x80A, and a third gives nothing more.
 #[test]
-fn a_counters_title_is_earned_once_and_a_title_item_gives_its_title_and_is_used_up() {
+fn counter_title_earned_once() {
     use libretrv_content::tables::{ItemCatalog, ItemDef, TitleItem, player_metric};
 
     const EARNED: &str = "zq_title_buyer";

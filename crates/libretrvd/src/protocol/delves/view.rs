@@ -1,29 +1,20 @@
-//! The column view's own wire items (D9; gap-2-9 §5): the turn a woken send goes after, and the
+//! The column view's own wire items: the turn a woken send goes after, and the
 //! awake form's 0x00.
-//!
-//! - [`turn`]: `SetRotationLocal` of the entity, `WORLD_NET_EVENT {f0 entity, f1 12 + the
-//!   quaternion, f2 "SetRotationLocal", f4 23}`, the quaternion its spawn's 0x2E f6, in the same
-//!   frame just before the woken spawn (OBSERVED 1,075 groups, gap-2-9 §5.2).
-//! - The awake form ([`SpawnForm::Awake`]) is the full form of `forms::spawn` with 0x00 s0 f1 =
-//!   FLT_MAX (bytes `16 000000e0ffffef47`, OBSERVED gap-2-9 §5.1) in its 0x00 ([`awake_entity`]);
-//!   the other awake-only fields are its owner's parts.
-//!
-//! [`SpawnForm::Awake`]: libretrv_world::delves::types::SpawnForm::Awake
 
 use libretrv_codec::RawMessage;
 use libretrv_entity::{Delta, Val, wires};
 use libretrv_world::EntityId;
 
-/// 0x00's f2 on a prefab entity (OBSERVED 2, gap-1-2 §5), as `forms` writes it.
+/// 0x00's f2 on a prefab entity (2), as `forms` writes it.
 const ENTITY_F2: i64 = 2;
 
-/// `SetRotationLocal` of `entity` turned by `yaw` radians (module docs).
+/// `SetRotationLocal` of `entity` turned by `yaw` radians.
 #[must_use]
 pub fn turn(entity: EntityId, yaw: f32) -> RawMessage {
     crate::protocol::rotation_local(entity.0, yaw)
 }
 
-/// The awake form's 0x00 of `path`: {f0 `path`, f1 FLT_MAX, f2 2} (module docs).
+/// The awake form's 0x00 of `path`: {f0 `path`, f1 FLT_MAX, f2 2}.
 #[must_use]
 pub fn awake_entity(path: &str) -> (u64, Vec<u8>) {
     const IN_SCHEMA: &str = "0x00's fields are in the component schema, of their types, f1 \
@@ -48,10 +39,10 @@ mod tests {
     use crate::protocol::delves::forms;
 
     /// The deltalith's woken send turns it first by its spawn's quaternion (`12` + x y z w, f4
-    /// 23); its awake send carries 0x00 f1 FLT_MAX, its woken one leaves it out, and both are the
+    /// 23). Its awake send carries 0x00 f1 FLT_MAX, and its woken one leaves it out. Both are the
     /// full form of its kind with the cell.
     #[test]
-    fn a_woken_send_turns_first_and_an_awake_one_carries_flt_max() {
+    fn woken_send_turns_first() {
         let entity = EntityId(142_102);
         let yaw = 180.0_f32;
         let turned = turn(entity, yaw.to_radians());

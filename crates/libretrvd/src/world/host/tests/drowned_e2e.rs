@@ -1,25 +1,8 @@
-//! The Drowned World end to end (notes/water/plan.md D17, gems G29): a puppet in a running trvd
-//! on the install's content, `world.dungeons` and `world.dungeon_archive` as startup loads them,
-//! the Drowned World served by `world.drowned`'s default, its store on disk so that each world
-//! runs on a thread of its own; every step through the code a client's message or a world's tick
+//! The Drowned World end to end. A puppet is in a running trvd on the install's content, with
+//! `world.dungeons` and `world.dungeon_archive` as startup loads them. The Drowned World is
+//! served by `world.drowned`'s default. Its store is on disk so that each world runs on a thread
+//! of its own. It takes every step through the code a client's message or a world's tick
 //! reaches.
-//!
-//! 1. From the hub, the atlas's level-6 item's trip: the world made on that visit, on its own
-//!    thread while the hub keeps thinking, the puppet arriving on its start ship's beam cell, over
-//!    its deck (107, where the client lands at 108.001, OBSERVED; the beam cell is no floor to it).
-//! 2. It walks the deck, then goes to the nearest lair, which wakes; its mobs die by its hand (an
-//!    admin's kill, each as its hit would kill it) until the lair's quest ends: the lair cleared
-//!    and its stars paid.
-//! 3. A Large's teleporter takes it to its partner.
-//! 4. The level-12 rank portal's trip, then one to each other level, each world arriving over its
-//!    deck.
-//! 5. Home.
-//!
-//! Install-gated: `TRV_INSTALL=<a 103-475 install> TRV_DUNGEONS=<the dungeons folder>
-//! TRV_DUNGEON_ARCHIVE=<the archive's poi folder> cargo test -p libretrvd --lib drowned_e2e`;
-//! without them it prints that it skipped. Each world's making and the hub's thinks meanwhile are
-//! printed (`--nocapture`). The worlds run on their own clocks, so every step waits on what the
-//! world did, and a wait fails only after [`PATIENCE`] of the host's thinks.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -222,10 +205,10 @@ async fn trip(
     (world_of(shared, account), took, thinks(hub).await - before)
 }
 
-/// Checks the Drowned World of `level` that `account`'s puppet `id` arrived in: its name, its
-/// kind, the arrival one over the start ship's beam cell (y 131 over the plug at 101: the OBSERVED
-/// entry snapshots, 128.46 falling at 11.13 and 128.93 at 10.11, fit a drop from 131 at one
-/// gravity, INFERRED) and the deck at 107 under it.
+/// Checks the Drowned World of `level` that `account`'s puppet `id` arrived in: its name,
+/// its kind and the arrival one over the start ship's beam cell. That's y 131 over the plug
+/// at 101: official entries fit a drop from there at one gravity. It also checks the deck at
+/// 107 under it.
 async fn arrived(
     shared: &Arc<Shared>,
     (account, id): (AccountId, u32),
@@ -250,9 +233,9 @@ async fn arrived(
     assert_eq!(deck, Some(107), "{name}: the deck under {at:?}");
 }
 
-/// The run (module docs).
+/// The run.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_puppet_plays_the_drowned_world_from_the_atlas_to_home() {
+async fn puppet_plays_drowned_world() {
     let Some(real) = real() else {
         return eprintln!("TRV_INSTALL, TRV_DUNGEONS or TRV_DUNGEON_ARCHIVE is not set: skipped");
     };
@@ -266,7 +249,7 @@ async fn a_puppet_plays_the_drowned_world_from_the_atlas_to_home() {
     let drowned = WorldKey::of(DROWNED).unwrap();
     let level = |n| ZoneLevel::new(n).unwrap();
 
-    // 1. The atlas's level-6 item (OBSERVED id -19): made on its own thread, the hub thinking on.
+    // 1. The atlas's level-6 item: made on its own thread, the hub thinking on.
     let to = atlas_destination(&[RawField::int(0, -19)], &shared.adventure2);
     assert_eq!(to, Some(Destination::Adventure2(drowned, level(6))));
     let (world, took, thought) = trip(&shared, (alice, id), to.unwrap(), &hub).await;

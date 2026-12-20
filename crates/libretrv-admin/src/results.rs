@@ -1,6 +1,4 @@
-//! Result types, one per method (each [`crate::Request`] variant names its own).
-//!
-//! Accounts appear by local id and display name; Glyph ids only in masked form.
+//! Result types, one per method. Each [`crate::Request`] variant names the type it returns.
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -280,8 +278,8 @@ pub struct HeldItem {
 pub struct InventoryReport {
     /// The account.
     pub account: AccountLabel,
-    /// Whether its player was in a world, so that a change reached it at once; else it finds the
-    /// change at its next login.
+    /// Whether the account's player was in a world and saw the change at once. Otherwise the
+    /// player sees it at the next login.
     pub online: bool,
     /// The slots, in container and slot order.
     pub slots: Vec<HeldItem>,
@@ -290,14 +288,14 @@ pub struct InventoryReport {
     pub made: Option<MadeItem>,
 }
 
-/// A piece of gear or a gem `gear.grant` or `gem.grant` made: every value it got.
+/// A piece of gear or a gem made by `gear.grant` or `gem.grant`, with every value it was given.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct MadeItem {
     /// Its prefab.
     pub prefab: String,
-    /// Its display name: its style's for a piece with a look of its own.
+    /// The display name. For a piece with its own look, this is the style's name.
     pub name: Option<String>,
-    /// A piece's rarity, the game's name of it.
+    /// The rarity of a piece, by the game's name for it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rarity: Option<String>,
     /// A gem's tier.
@@ -305,7 +303,7 @@ pub struct MadeItem {
     pub tier: Option<i64>,
     /// Its level.
     pub level: i64,
-    /// A piece's style, when it has a look of its own: the look's blueprint.
+    /// The style of a piece that has its own look: the look's blueprint.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub style: Option<String>,
     /// Its stats in order, the primary first.
@@ -342,8 +340,8 @@ pub enum Given {
 pub struct ClassProgressReport {
     /// The account.
     pub account: AccountLabel,
-    /// Whether its player was in a world, so that it saw the change at once; else it finds the
-    /// change at its next login.
+    /// Whether the account's player was in a world and saw the change at once. Otherwise the
+    /// player sees it at the next login.
     pub online: bool,
     /// The class, by its file stem.
     pub class: String,
@@ -381,8 +379,8 @@ pub struct ClassProgress {
 pub struct MasteryReport {
     /// The account.
     pub account: AccountLabel,
-    /// Whether its player was in a world, so that it saw the change at once; else it finds the
-    /// change at its next login.
+    /// Whether the account's player was in a world and saw the change at once. Otherwise the
+    /// player sees it at the next login.
     pub online: bool,
     /// Its mastery before.
     pub before: MasteryProgress,
@@ -401,8 +399,8 @@ pub struct MasteryReport {
 pub struct CollectionReport {
     /// The account.
     pub account: AccountLabel,
-    /// Whether its player was in a world, so that it saw the change at once; else it finds the
-    /// change at its next login.
+    /// Whether the account's player was in a world and saw the change at once. Otherwise the
+    /// player sees it at the next login.
     pub online: bool,
     /// The collectables whose ownership changed, by prefab; none when the account already
     /// owned (or lacked) every one named.
@@ -439,20 +437,21 @@ pub struct CollectionListReport {
 pub struct CollectionKindHeld {
     /// The kind.
     pub kind: crate::types::CollectionKindName,
-    /// How many of the kind it owns, the switch's included.
+    /// How many collectables of the kind the account owns, including those from the switch.
     pub owned: usize,
     /// How many the kind has.
     pub total: usize,
-    /// Those of the kind it owns of its own, without the switch, by key; none listed for
-    /// recipes, which `unlocked` lists.
+    /// The collectables of the kind the account has earned, not counting the switch, by key.
+    /// Recipes are not listed here; `unlocked` lists them.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub earned: Vec<HeldCollectable>,
-    /// For recipes, those it unlocked; `owned` counts the ones every player knows as well.
+    /// For recipes, the ones the account unlocked; `owned` also counts the ones every player
+    /// knows.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub unlocked: Vec<String>,
 }
 
-/// A collectable an account owns of its own ([`CollectionKindHeld::earned`]).
+/// A collectable the account has earned ([`CollectionKindHeld::earned`]).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HeldCollectable {
     /// Its key: a prefab path, a style's blueprint name or a skin's stem.
@@ -469,8 +468,8 @@ pub struct CollectionsModeReport {
     pub account: AccountLabel,
     /// The switch now.
     pub mode: crate::request::CollectionsMode,
-    /// Whether its player was in a world, so that it saw the change at once; else at its next
-    /// entry.
+    /// Whether the account's player was in a world and saw the change at once. Otherwise the
+    /// player sees it on entering a world.
     pub online: bool,
     /// Its power rank now, for a player in a world.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -629,7 +628,7 @@ pub struct DungeonSummary {
     pub kit: String,
     /// Its kit's class: `lair`, `recipe`, `crowd`, `outpost` or `dungeon` (a large dungeon).
     pub kind: String,
-    /// The biome it stands in.
+    /// The biome the dungeon is in.
     pub biome: String,
     /// Where its root's plug sits.
     pub origin: [i32; 3],
@@ -694,28 +693,28 @@ pub struct DungeonPlaced {
 /// A dungeon's portals and how a player reaches its boss (`world.dungeon_place`).
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct DungeonPortals {
-    /// Its teleporters, standing once a player comes near.
+    /// The dungeon's teleporters, which appear once a player comes near.
     pub teleporters: Vec<PlannedPortal>,
-    /// The portals its quest's end stands.
+    /// The portals that appear when the dungeon's quest ends.
     pub quest: Vec<PlannedPortal>,
-    /// Whether no walk from the open air around it meets where its boss stands; absent without a
-    /// boss spot.
+    /// Whether no path from the open air around the dungeon reaches the boss spot; absent when
+    /// there is no boss spot.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sealed: Option<bool>,
     /// Whether a linked portal leads into its boss's room; absent without a boss spot.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub linked: Option<bool>,
-    /// Whether its boss's spot lies buried in its blocks, with no room by it.
+    /// Whether the boss spot is buried in the dungeon's blocks with no room next to it.
     #[serde(default)]
     pub buried: bool,
 }
 
-/// A portal a dungeon stands.
+/// A portal that a dungeon places.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PlannedPortal {
     /// Its prefab.
     pub prefab: String,
-    /// Where it stands.
+    /// Its position.
     pub at: [f32; 3],
     /// Where it takes a player.
     pub to: [f32; 3],
@@ -750,8 +749,8 @@ fn protection_default() -> bool {
 pub struct SubclassReport {
     /// The account.
     pub account: AccountLabel,
-    /// Whether its player was in a world, so that it saw the change at once; else at its next
-    /// entry.
+    /// Whether the account's player was in a world and saw the change at once. Otherwise the
+    /// player sees it on entering a world.
     pub online: bool,
     /// The class, by its file stem.
     pub class: String,
@@ -764,8 +763,8 @@ pub struct SubclassReport {
 pub struct ProgressionReport {
     /// The account.
     pub account: AccountLabel,
-    /// Whether its player was in a world, so that it saw a change at once; else at its next
-    /// entry.
+    /// Whether the account's player was in a world and saw the change at once. Otherwise the
+    /// player sees it on entering a world.
     pub online: bool,
     /// Its statuses, by system name.
     pub systems: Vec<ProgressionStatusShown>,
@@ -789,7 +788,8 @@ pub struct ProgressionStatusShown {
 pub struct PrivilegeReport {
     /// The account.
     pub account: AccountLabel,
-    /// Whether its player was in a world, so that it was told at once; else at its next entry.
+    /// Whether the account's player was in a world and was notified at once. Otherwise the
+    /// player is notified on entering a world.
     pub online: bool,
     /// The privilege level now.
     pub privilege: i64,
@@ -800,7 +800,8 @@ pub struct PrivilegeReport {
 pub struct WalletReport {
     /// The account.
     pub account: AccountLabel,
-    /// Whether its player was in a world, so that it was shown at once; else at its next entry.
+    /// Whether the account's player was in a world and saw the change at once. Otherwise the
+    /// player sees it on entering a world.
     pub online: bool,
     /// The currency.
     pub currency: crate::CurrencyName,
@@ -813,7 +814,8 @@ pub struct WalletReport {
 pub struct StoreGrantReport {
     /// The account.
     pub account: AccountLabel,
-    /// Whether its player was in a world, so that it was shown at once; else at its next entry.
+    /// Whether the account's player was in a world and saw the change at once. Otherwise the
+    /// player sees it on entering a world.
     pub online: bool,
     /// The product's id, when it was a product.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -834,7 +836,7 @@ pub struct CornerstoneImported {
     pub revision: u32,
     /// Its cells, air among them.
     pub cells: u32,
-    /// How many cells took a block of another kind, theirs having no blocks of its own.
+    /// How many cells got a block of a different kind because their own kind has no blocks.
     pub stand_ins: u32,
     /// The largest colour distance (redmean) from a cell's colour to its block's, rounded; 0 when
     /// every cell kept its colour.
@@ -860,9 +862,9 @@ pub struct MobList {
 /// Result of `mob.spawn` and `mob.titan`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MobSpawnReport {
-    /// The account the mobs stand beside.
+    /// The account whose player the mobs were spawned next to.
     pub account: AccountLabel,
-    /// The world they were born in.
+    /// The world they were spawned in.
     pub world: WorldId,
     /// The mob.
     pub mob: String,
@@ -892,7 +894,8 @@ pub struct MobKillReport {
     pub killed: Vec<KilledMob>,
 }
 
-/// Result of `tower.run`: the run's world and its rooms, the kit's then the Pinnacle's.
+/// Result of `tower.run`: the run's world and its rooms, first the kit's rooms and then the
+/// Pinnacle.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct TowerRunReport {
     /// The account whose player went in.
@@ -910,18 +913,19 @@ pub struct TowerRoom {
     pub kit: String,
     /// Where its players arrive.
     pub arrival: [f32; 3],
-    /// Its Cursed Skulls' totems: its quest spots', then its boss spot's.
+    /// The Cursed Skulls totems of the room: those at its quest spots, then the one at its boss
+    /// spot.
     pub totems: Vec<TowerTotem>,
     /// The prefab of the chest a totem's quest leaves at its end.
     pub quest_chest: String,
-    /// Its teleporters, each leading to its partner's place.
+    /// The room's teleporters, each leading to its partner.
     pub teleporters: Vec<PlannedPortal>,
-    /// The portals its clear stands.
+    /// The portals that appear when the room is cleared.
     pub completions: Vec<PlannedPortal>,
-    /// Its next portal: where it stands, its open prefab and where it takes a player (the next
-    /// room's arrival); `None` for the run's last room.
+    /// The portal to the next room: its position, its open prefab and its destination (the next
+    /// room's arrival point); `None` for the run's last room.
     pub next: Option<PlannedPortal>,
-    /// Its clear's chest: prefab and place.
+    /// The chest the room's clear leaves: prefab and position.
     pub chest: (String, [f32; 3]),
     /// Why its walk finds it uncompletable; empty when it is not.
     pub why: Vec<String>,
@@ -1133,7 +1137,7 @@ pub struct BoardListed {
 pub struct ClaimGranted {
     /// The account.
     pub account: AccountLabel,
-    /// Whether its player was in a world, and was told at once.
+    /// Whether the account's player was in a world and was notified at once.
     pub online: bool,
 }
 
@@ -1142,7 +1146,7 @@ pub struct ClaimGranted {
 pub struct DailyReport {
     /// The account.
     pub account: AccountLabel,
-    /// Whether its player was in a world, and was shown it at once.
+    /// Whether the account's player was in a world and saw the result at once.
     pub online: bool,
     /// Its stars.
     pub stars: u32,
@@ -1222,7 +1226,7 @@ pub struct PvpPlayer {
 pub struct TomeReport {
     /// The account.
     pub account: AccountLabel,
-    /// Whether its player was in a world, and was shown them at once.
+    /// Whether the account's player was in a world and saw the result at once.
     pub online: bool,
     /// The charge of the tome on its bar.
     pub charge: u32,
@@ -1237,7 +1241,7 @@ pub struct TomeReport {
 pub struct RestedReport {
     /// The account.
     pub account: AccountLabel,
-    /// Whether its player was in a world, and was shown it at once.
+    /// Whether the account's player was in a world and saw the result at once.
     pub online: bool,
     /// The minutes its pool holds: its player's in a world now, else what its next login finds.
     pub minutes: f64,
@@ -1252,7 +1256,8 @@ pub struct RestedReport {
 pub struct GardenReport {
     /// The account.
     pub account: AccountLabel,
-    /// Whether its cornerstone stands in a world; else its selected slot's save is counted.
+    /// Whether the account's cornerstone is placed in a world. Otherwise the save of the
+    /// selected slot is counted.
     pub standing: bool,
     /// The plants, by kind and state, in that order.
     pub plants: Vec<GardenCount>,
@@ -1405,7 +1410,7 @@ pub struct GardenAged {
 pub struct SkillSet {
     /// The account.
     pub account: AccountLabel,
-    /// Whether its player was in a world, and was told at once.
+    /// Whether the account's player was in a world and was notified at once.
     pub online: bool,
     /// The profession, by the game's name.
     pub profession: String,
@@ -1413,10 +1418,10 @@ pub struct SkillSet {
     pub skill: u32,
 }
 
-/// One trading post in use, of `trade.list`.
+/// One trading post in use, as listed by `trade.list`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TradePostReport {
-    /// The world it stands in.
+    /// The world the trading post is in.
     pub world: WorldId,
     /// The world's name.
     pub world_name: String,
@@ -1491,7 +1496,7 @@ pub struct PlayerWhereabouts {
     pub world: WorldId,
     /// The world's name.
     pub world_name: String,
-    /// The point it stands at, in blocks.
+    /// The player's position, in blocks.
     pub position: [f32; 3],
     /// Players in the world, this one included.
     pub players: u32,
@@ -1577,7 +1582,7 @@ pub struct PuppetStatus {
     pub world: WorldId,
     /// Whether the real players of its world see it.
     pub visible: bool,
-    /// Where it stands, in blocks (`[x, y, z]`).
+    /// The puppet's position, in blocks (`[x, y, z]`).
     pub position: [f32; 3],
     /// Where it faces, in degrees: 0 facing +z, 90 facing +x.
     pub yaw_degrees: f32,
@@ -1724,15 +1729,16 @@ pub struct NetBudget {
     pub ends: Timestamp,
 }
 
-/// Result of `server.metrics`: what trvd measured of its own work, cumulative since it
-/// started, so that a window is the difference of two readings. Nothing in it names a player.
+/// Result of `server.metrics`: trvd's measurements of its own work, cumulative since it
+/// started, so that the figures for a time window are the difference of two readings. Nothing
+/// in it names a player.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Metrics {
     /// The store thread: the store jobs, and with the store in memory every world, movement
     /// tick and world job too.
     pub store: StoreMetrics,
-    /// Each world thread (trvd runs each served world on a thread of its own when its store is
-    /// a file): its numbers, of the same kinds as the store thread's.
+    /// The figures for each world thread, of the same kinds as the store thread's. trvd runs
+    /// each served world on its own thread when the store is a file.
     #[serde(default)]
     pub threads: Vec<ThreadMetrics>,
     /// Each loaded world, as its thread last copied it.
@@ -2066,9 +2072,7 @@ mod sparse_buckets {
 }
 
 /// One client call kind in trvd's telemetry (`telemetry.report`): what the client sent, how
-/// trvd met it and where. Names are the game's own (the schema set, trvd's names, the
-/// telemetry data file); anything else is `<unlisted>`. Times are UTC minutes,
-/// `2026-11-24T10:01Z`.
+/// trvd met it and where.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CallRow {
     /// The connection: `as`, `world` or `map`.
@@ -2341,7 +2345,7 @@ mod tests {
     }
 
     #[test]
-    fn results_round_trip_and_tolerate_missing_optionals() {
+    fn results_tolerate_missing_optionals() {
         let status: ServerStatus = serde_json::from_value(json!({
             "version": "0.1.0", "uptime_s": 5, "build_profile": null
         }))
@@ -2375,7 +2379,7 @@ mod tests {
     }
 
     #[test]
-    fn puppet_status_round_trips_and_tolerates_missing_optionals() {
+    fn puppet_status_tolerates_missing() {
         let status = PuppetStatus {
             id: 1,
             account: AccountId(3),
@@ -2472,7 +2476,8 @@ pub struct SanctionInfo {
 pub struct Sanctioned {
     /// The ban or mute made.
     pub sanction: SanctionInfo,
-    /// Whether the player was online: a banned one left, a muted one was told.
+    /// Whether the player was online. A banned player was disconnected, and a muted player was
+    /// notified.
     pub online: bool,
 }
 

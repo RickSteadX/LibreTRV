@@ -1,11 +1,4 @@
-//! The isles family's shape: the Lost Isles (biome/pirate01; design wg2 section 5,
-//! survey-pirate section 4). Three things stacked by `max`: two flat sea floors split by a smooth
-//! mask and joined by steep walls ([`floor`]), elliptical islands with a beach and a flank
-//! ([`islands`]), and coasts made by the zone blend alone.
-//!
-//! Every isles zone of a world takes the family's seed, so two of them meet with one sea floor
-//! and one set of islands. The cells: sand two deep under the water and on the beach, grass on
-//! the land, then the soil tree's dirt and stone.
+//! The isles family's shape: the Lost Isles (biome/pirate01).
 
 pub(super) mod floor;
 pub(super) mod islands;
@@ -28,7 +21,7 @@ use islands::Islands;
 /// Its version in the profile id: a change of this module's code bumps it.
 pub(crate) const VERSION: u32 = 2;
 
-/// The salt of the beach's noise's offset (ours).
+/// The salt of the beach's noise's offset.
 const BEACH: u64 = 0x1_51E5_0020;
 
 /// A row's `params` block (data/shapes/isles.yaml).
@@ -169,7 +162,7 @@ impl Shape for Isles {
         f64::from(self.beach_from + 2)
     }
 
-    /// Two flat floors with walls between (OBSERVED: a block or none between 91.5 % of
+    /// Two flat floors with walls between (a block or none between 91.5 % of
     /// neighbours, nine or more between 1.3 %).
     #[cfg(test)]
     fn stepped(&self) -> bool {

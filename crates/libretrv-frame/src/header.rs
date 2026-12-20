@@ -1,4 +1,4 @@
-//! The five-byte frame header, sent in clear (p1-frame-layer.md section 1).
+//! The five-byte frame header, sent in clear.
 
 use crate::error::FrameError;
 
@@ -9,10 +9,6 @@ pub const HEADER_LEN: usize = 5;
 pub const BLOCK: usize = 16;
 
 /// Largest body length accepted, inclusive: 16 MiB.
-///
-/// P1 refuses `len > 0x0100_0000`, so a body of exactly 16 MiB passes (p1-frame-layer.md section
-/// 1); where P1 stalls, this crate reports [`FrameError::Oversized`].
-/// [`FrameConfig::max_body_len`](crate::FrameConfig::max_body_len) can only tighten it.
 pub const MAX_BODY_LEN: u32 = 0x0100_0000;
 
 /// How the decrypted, unpadded body of a frame is read.
@@ -73,10 +69,6 @@ impl FrameHeader {
 
     /// Decodes a header and validates its flag. The body length is not checked against any
     /// limit here; [`FrameSplitter`](crate::FrameSplitter) does that.
-    ///
-    /// # Errors
-    ///
-    /// [`FrameError::BadFlag`] for a flag byte other than 0 or 1.
     pub fn from_bytes(bytes: [u8; HEADER_LEN]) -> Result<Self, FrameError> {
         RawHeader::from_bytes(bytes).validate()
     }
@@ -111,10 +103,6 @@ impl RawHeader {
     }
 
     /// Validates the flag byte.
-    ///
-    /// # Errors
-    ///
-    /// [`FrameError::BadFlag`] for a flag byte other than 0 or 1.
     pub fn validate(self) -> Result<FrameHeader, FrameError> {
         Ok(FrameHeader {
             body_len: self.body_len,
@@ -137,7 +125,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn header_is_little_endian_length_then_flag() {
+    fn header_length_then_flag() {
         let header = FrameHeader {
             body_len: 0x0001_0230,
             flag: Flag::Deflated,
@@ -147,7 +135,7 @@ mod tests {
     }
 
     #[test]
-    fn only_flags_zero_and_one_are_valid() {
+    fn flag_is_0_or_1() {
         assert_eq!(Flag::try_from(0).unwrap(), Flag::Plain);
         assert_eq!(Flag::try_from(1).unwrap(), Flag::Deflated);
         for value in 2..=u8::MAX {

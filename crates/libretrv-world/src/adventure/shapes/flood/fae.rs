@@ -1,17 +1,5 @@
-//! The Magical Atoll's ground (`flood_fae_01`, zone 3 but its odd-odd hexes;
-//! notes/water/plan.md D8, notes/water/gen-flood-fae.md section 16): islands of stone plateaus on
-//! the sea.
-//!
-//! - **Field.** The exe's simplex, two octaves at the row's `land.wave` (OBSERVED fit: scale about
-//!   400), mapped onto the capture's interior tops, its land over 102 roughened by a simplex at 40
-//!   ([`Land`]); under it the world's floor ([`super::Pieces`]) through the row's quantiles, one
-//!   map in both states (INFERRED).
-//! - **Domes.** Rare round hills on the plateaus, about one a 90,000 land columns ([`Domes`]);
-//!   OBSERVED two, one hollow (not made here).
-//! - **Caps** as the highlands' ([`Caps`]): sand two cells under 102.6, fae stone 3:3 two under
-//!   149.5, grass 2:4 one above, wet tops sand; dirt 1:3 to the soil tree's depth, stone 3:0
-//!   below. No caves but the domes' (OBSERVED).
-//! - **Plants** by the top's cap: the fae grasses 8:6 to 8:8 and the sea anemone 8:9 on sand.
+//! The Magical Atoll's ground (`flood_fae_01`, zone 3 but its odd-odd hexes): islands of stone
+//! plateaus on the sea.
 
 use std::sync::Arc;
 
@@ -27,7 +15,7 @@ use super::undead::{BAND, Land, LandRow, compose};
 use crate::adventure::underground::unit;
 use crate::worldgen::mix;
 
-/// The salt of the domes' draws (ours).
+/// The salt of the domes' draws.
 const DOMES: u64 = 0xF1_0D41;
 
 /// The row's `params` block.
@@ -42,9 +30,10 @@ struct Params {
     _src: String,
 }
 
-/// The domes: in each square of `cell` blocks a spot at random, a dome on it at `chance` where
-/// the land there reaches `least`, `rise` over it at the centre (a draw between the two), its
-/// `profile` `[d, share of the rise]` out to its radius, distances rising.
+/// The domes: in each square of `cell` blocks, a spot at random. A dome stands on it at
+/// `chance` where the land there reaches `least`. It is `rise` over the land at the centre (a
+/// draw between the two). Its `profile` `[d, share of the rise]` runs out to its radius,
+/// distances in rising order.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct DomeRow {
@@ -216,15 +205,14 @@ mod tests {
     use super::super::undead::tests::Flooded;
     use crate::adventure::shapes::harness;
 
-    /// The quantiles the fae notes' height tables share.
+    /// The quantiles the fae capture's height tables share.
     const QS: [f64; 13] = [
         0.01, 0.05, 0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 0.95, 0.99,
     ];
 
     #[test]
-    fn the_magical_atoll_and_its_shallows_match_the_capture() {
-        // notes/water/plan.md D8 tests 3 and 4: the interior tables, the caps by height, no caves
-        // but the shallows' rare ones.
+    fn magical_atoll_matches_capture() {
+        // The interior tables, the caps by height, no caves but the shallows' rare ones.
         let fae = Flooded {
             caps: [(20, 1), (3, 3), (2, 4)],
             qs: &QS,

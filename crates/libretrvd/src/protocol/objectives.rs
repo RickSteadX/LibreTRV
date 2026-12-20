@@ -1,55 +1,6 @@
-//! The player's objectives component 0x23A as its adventures fill it, whole at an entry and in the
-//! deltas of an accept, a track, a step, a completion and a removal, and `OnCompletedObjective`.
-//!
-//! The forms are the official server's (OBSERVED: the c1 golden's accept and track of an Agency
-//! adventure and its quest progress, the hub-world golden's auto adventure from its assignment to
-//! its completion, s1's thread completions):
-//!
-//! | Field | Form |
-//! |---|---|
-//! | f6 | stringmap of polymorphic states, its element tag the count after the change; an accept is op 1, a step or a completion op 2, a removal op 3 |
-//! | f8 | stringmap of `ObjectiveCompletion {0: Unix ms}`; a completion is op 1, an accept of one done before op 3 |
-//! | f9 | the tracked id, a string |
-//! | f11 | 12 ints, today's completions by category: whole as a vector delta of every index at a day's start, one index at a completion |
-//!
-//! A state is its type's name, then `{1: sections}` and the container's END: one section per class
-//! of its status chain, the base first, each closed by END. The client reads as many as the class
-//! it names has (FACT 103-457: each status class's visitor writes its fields and END after its
-//! parent's, from the base's `FUN_1407081c0`), so a state with one too few or too many is read on
-//! into the next entry's bytes, its op is no op (`FUN_14091d260` stops at an op above 4) and every
-//! state after it is lost, its completions and tracked one with it ([`reader`]). The base is `{0:
-//! id, 1: 1 when hidden, 2: 1 once completed, 6: the giver's entity id (fixed64), 7: the category,
-//! 8: {0: the end, Unix ms}, 9: {0: the start}}`; after it come the definition's own sections
-//! ([`libretrv_content::tables::Objective::own`], as many as its classes below the base: none for
-//! `starterclass`, two for `objectivesetall`, one for every other type the install defines),
-//! copied as the file writes them, with what the record holds in place: the progress in its field
-//! ([`progress_field`]), a `metric`'s counter at the hold ([`METRIC_BASELINE`]), a set's parts
-//! ([`Definition`]). A step patches the own sections alone; a completion the base's f2 and the
-//! progress at its goal (OBSERVED, every official completion of a type with a progress field: `2:2`,
-//! `3:10`, `4:2`).
-//!
-//! A set's parts (its first own section's f0) are statuses too, each its base and its own sections:
-//! the base's f2 set once the part is met and the progress in its field (OBSERVED, every set of the
-//! captures: `adventurecompleted`, `interacted`, `itemacquired` ... parts, one of them done). The
-//! client counts an `objectivesetany` by its parts whose base f2 is set, of 1 (FACT `FUN_140708b80`,
-//! its status class's slot 10), and an `objectivesetall` by its own f0, of its parts (FACT slot 10
-//! `[+0x3f8]`, the f0 of its visitor `FUN_140709040`; slot 11 `[+0x348]`; OBSERVED f0 1 with one
-//! part done, 0 with none).
-//!
-//! A hidden state (base f1 = 1) gets no card in the client's Quests window and is never tracked:
-//! the window's fill skips it (FACT `FUN_1401ac750`, called for every f6 state by `FUN_1401af4a0`
-//! and for each changed one by `FUN_1403c2df0`), as the tracker's pick (`FUN_1402dd740`) and its
-//! shown objective (`FUN_140723760`) do. Every other active, uncompleted state whose id the client's
-//! book resolves gets a card: its title and description are the definition's name and description
-//! keys, translated, its progress and goal the status's slots 10 and 11 (FACT `FUN_1401ac750`), and
-//! "OBJECTIVE COMPLETED!" stands in the description's place while the description is empty or the
-//! progress equals the goal (FACT, activitytrackerui.swf `PersonalObjectiveEntry.draw`,
-//! `isObjectiveComplete`). The official server set f1 on the steps of the threads it kept out of
-//! sight, the hidden badge tips among them (OBSERVED, data/golden_thread.yaml `hidden`).
-//!
-//! The completion frame (OBSERVED, the hub-world golden): `OnCompletedObjective (id)` on 285, then
-//! one own update with the bag's slots, 0x23A and the 0x2E8 claim; trvd's world host
-//! frames the claim's goods first (`crate::world::host`'s `adventures`).
+//! The player's objectives component 0x23A as the player's adventures fill it: whole at an entry
+//! and as deltas for an accept, a track, a step, a completion and a removal, and
+//! `OnCompletedObjective`.
 
 pub mod reader;
 
@@ -75,29 +26,21 @@ const OP_PATCH: u8 = 2;
 /// The entry removed (op 3).
 const OP_REMOVE: u8 = 3;
 
-/// Where a state of a type counts its progress: the field the card reads as its progress (FACT,
-/// each status class's slot 10, `FUN_1401ac750` calls it through vtable +0x50), the one its visitor
-/// flags 0x20 (0x22 for `jump` and `walk`; e.g. `quest`'s `FUN_14071d570`, `interacted`'s
-/// `FUN_14071c850`, `walk`'s `FUN_14071dba0`).
+/// Where a state of a type counts its progress: the field the card reads as its progress (each
+/// status class's slot 10, `FUN_1401ac750` calls it through vtable +0x50). It is the one its
+/// visitor flags 0x20, or 0x22 for `jump` and `walk`. Examples: `quest`'s `FUN_14071d570`,
+/// `interacted`'s `FUN_14071c850`, `walk`'s `FUN_14071dba0`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Progress {
     /// Its own section, 0 the first after the base.
     pub section: usize,
-    /// Its field.
     pub field: u64,
-    /// Whether the class keeps it as a float, written as four bytes (FACT: `walk`'s slot 10 reads
+    /// Whether the class keeps it as a float, written as four bytes (`walk`'s slot 10 reads
     /// `CVTTSS2SI [+0x350]`, its f2); else an int.
     pub float: bool,
 }
 
-/// The field in which a state of `kind` counts its progress ([`Progress`]). `None` for a type
-/// whose card counts something else: its base f2, of 1 (FACT: slot 10 `FUN_140708400` and slot 11
-/// 1 for `classlevel`, `classprestigelevel`, `mastery`, `statTotal`, `professionRank`,
-/// `requestWorld`, `equipped`, `activeUI`, `mounttype`, `upgradepath`, `subclassequipped` and the
-/// one-section types), a `metric`'s counter since its hold (slot 10 `FUN_140714040` against own f2,
-/// [`METRIC_BASELINE`]), an `objectivesetany`'s parts met (`FUN_140708b80`) or an
-/// `objectivesetall`'s own f0, which the record's parts give ([`state`]). Nothing of a progress may
-/// be written into such a state, whose own fields mean something else (`mounttype`'s f2).
+/// The field in which a state of `kind` counts its progress ([`Progress`]).
 #[must_use]
 pub fn progress_field(kind: &str) -> Option<Progress> {
     let int = |field| {
@@ -123,13 +66,13 @@ pub fn progress_field(kind: &str) -> Option<Progress> {
     }
 }
 
-/// A `metric`'s own field 2, the counter when it was held, from which the client counts its
-/// progress, 0 while the field is below 0 (FACT `FUN_140714040`); the class starts it at -1 (FACT
-/// `FUN_14070c900`), so a state always says it, 0 too (OBSERVED: the official server set it at
-/// each of 5 metric holds, inline or in an op 2 after, `2:0` among them).
+/// A `metric`'s own field 2, the counter when it was held. The client counts its progress
+/// from it, 0 while the field is below 0 (`FUN_140714040`). The class starts it at -1
+/// (`FUN_14070c900`), so a state always says it, 0 too. The official server set it at each
+/// of 5 metric holds, inline or in an op 2 after, `2:0` among them.
 pub const METRIC_BASELINE: u64 = 2;
 
-/// An `objectivesetall`'s own section and field that count its parts met (module docs).
+/// An `objectivesetall`'s own section and field that count its parts met.
 const SET_ALL_MET: (usize, u64) = (1, 0);
 
 /// Whether `kind` is a set, whose parts are statuses in its first own section's f0.
@@ -146,13 +89,11 @@ fn string(text: &str, out: &mut Vec<u8>) {
     out.extend_from_slice(text.as_bytes());
 }
 
-/// A string field.
 fn string_field(number: u64, text: &str, out: &mut Vec<u8>) {
     uleb(Element::Scalar(8).token(number), out);
     string(text, out);
 }
 
-/// An int field, zigzag.
 fn int_field(number: u64, value: i64, out: &mut Vec<u8>) {
     uleb(Element::Scalar(0).token(number), out);
     uleb(zigzag(value), out);
@@ -164,7 +105,7 @@ fn float_field(number: u64, value: f32, out: &mut Vec<u8>) {
     out.extend_from_slice(&value.to_le_bytes());
 }
 
-/// A timepoint field, `{0: Unix ms}` (OBSERVED).
+/// A timepoint field, `{0: Unix ms}`.
 fn time_field(number: u64, ms: i64, out: &mut Vec<u8>) {
     uleb(Element::Composite(2).token(number), out);
     uleb(Element::Scalar(6).token(0), out);
@@ -201,7 +142,7 @@ fn part_met(part: &Objective, progress: i64) -> bool {
 }
 
 /// A set's parts as `held` holds them: its first own section's f0, each part's status whole
-/// ([`part_state`]), and an `objectivesetall`'s parts met in its own f0 (module docs).
+/// ([`part_state`]), and an `objectivesetall`'s parts met in its own f0.
 fn set_fields(held: &Held, objective: &Objective) -> Vec<Kept> {
     let progress = |name: &str| held.parts.get(name).copied().unwrap_or(0);
     let parts: Vec<(&str, Vec<u8>)> = (objective.any.iter())
@@ -277,7 +218,7 @@ fn own_sections(own: &[Section], kept: &[Kept], out: &mut Vec<u8>) {
 }
 
 /// A held adventure's state as an op-1 element or a whole map's: its type, the base, then the
-/// definition's own sections with what the record holds in place (module docs); hidden as its
+/// definition's own sections with what the record holds in place. It is hidden as its
 /// record's `SetHidden` last set it, else as the definition is.
 #[must_use]
 pub fn state(held: &Held, definition: Definition<'_>) -> Vec<u8> {
@@ -306,8 +247,8 @@ pub fn state(held: &Held, definition: Definition<'_>) -> Vec<u8> {
 }
 
 /// An op-2 element of a state of `objective`: the base's `base` fields and each own section's
-/// `kept` fields alone, every section the client reads closed (OBSERVED: `starterclass`'s
-/// completion `ae 01 20 02 1e 1e`, a quest's step `ae 01 1e 30 02 1e 1e`).
+/// `kept` fields alone. Every section the client reads is closed (`starterclass`'s completion
+/// `ae 01 20 02 1e 1e`, a quest's step `ae 01 1e 30 02 1e 1e`).
 fn patch(base: &[u8], objective: &Objective, kept: &[Kept]) -> Vec<u8> {
     let mut out = Vec::new();
     uleb(Element::Composite(2).token(1), &mut out);
@@ -370,7 +311,7 @@ fn counts_delta(today: &[i64], at: &[usize], out: &mut Vec<u8>) {
     out.push(0x08);
 }
 
-/// What a held state is written from besides its record (module docs).
+/// What a held state is written from besides its record.
 #[derive(Debug, Clone, Copy)]
 pub struct Definition<'a> {
     /// Its objective: its type, its own sections and a set's parts.
@@ -381,7 +322,7 @@ pub struct Definition<'a> {
 
 /// The whole 0x23A of an entry: f6 the active adventures `held` with their definitions, f8
 /// `fixed` (trvd's own completions) and the adventurer's completions, f9 the tracked one, f11
-/// today's counts (module docs).
+/// today's counts.
 #[must_use]
 pub fn body(
     adventurer: &Adventurer,
@@ -421,7 +362,7 @@ pub fn body(
     out
 }
 
-/// f13, each cyclic objective's `{0: cycle}`, and f14, the latest cycle (OBSERVED: f13
+/// f13, each cyclic objective's `{0: cycle}`, and f14, the latest cycle (f13
 /// `{event_celestial_cyclic: {0: 2026}}` and f14 2026 at every December entry); nothing for none.
 fn cycles(cycles: &std::collections::BTreeMap<String, i64>, out: &mut Vec<u8>) {
     let Some(&latest) = cycles.values().max() else {
@@ -439,7 +380,7 @@ fn cycles(cycles: &std::collections::BTreeMap<String, i64>, out: &mut Vec<u8>) {
     int_field(14, latest, out);
 }
 
-/// A 0x23A delta's update of the own entity `own`.
+/// A 0x23A delta's update of the player's own entity `own`.
 fn update(own: u64, body: Vec<u8>) -> RawMessage {
     let mut component = Vec::new();
     uleb(OBJECTIVES_COMPONENT, &mut component);
@@ -448,8 +389,8 @@ fn update(own: u64, body: Vec<u8>) -> RawMessage {
     entity_update(own, &[component])
 }
 
-/// The 0x23A delta of an accept (OBSERVED, the c1 golden): f6 op 1 the state, of `held_count`
-/// states after it; f8 op 3 its old completion when `was_done`, of `done_count` after it.
+/// The 0x23A delta of an accept: f6 op 1 the state, of `held_count` states after it; f8
+/// op 3 its old completion when `was_done`, of `done_count` after it.
 #[must_use]
 pub fn accepted_delta(
     (held, definition): (&Held, Definition<'_>),
@@ -482,7 +423,7 @@ pub fn accepted(
     update(own, accepted_delta(held, held_count, was_done))
 }
 
-/// The own update of a track (OBSERVED, the c1 golden): f9 the tracked id, "" for none.
+/// The own update of a track: f9 the tracked id, "" for none.
 #[must_use]
 pub fn tracked(own: u64, id: &str) -> RawMessage {
     let mut out = Vec::new();
@@ -491,10 +432,10 @@ pub fn tracked(own: u64, id: &str) -> RawMessage {
     update(own, out)
 }
 
-/// The own update of a step of `held` (OBSERVED, the c1 golden's quest): f6 op 2, its own
-/// sections with what the record holds in place of the definition's ([`state`]), the progress in
-/// its field or a set's parts, of `held_count` states; `None` for a type whose card counts nothing
-/// the record holds ([`progress_field`]).
+/// The own update of a step of `held`: f6 op 2, its own sections with what the record holds in
+/// place of the definition's ([`state`]). The progress goes in its field or a set's parts, of
+/// `held_count` states. `None` for a type whose card counts nothing the record holds
+/// ([`progress_field`]).
 #[must_use]
 pub fn stepped(
     own: u64,
@@ -515,9 +456,10 @@ pub fn stepped(
     Some(update(own, out))
 }
 
-/// The own update of a `SetHidden (id, hidden)` of a state of `definition` (INFERRED form: the
-/// authority sets the state's base f1, FACT `FUN_1407268a0`, which replicates as a step does):
-/// f6 op 2, the base's f1 at `hidden` and its own sections empty, of `held_count` states.
+/// The own update of a `SetHidden (id, hidden)` of a state of `definition`. The form is a
+/// guess: the authority sets the state's base f1 (`FUN_1407268a0`), which replicates as a step
+/// does. The update is f6 op 2, the base's f1 at `hidden` and its own sections empty, of
+/// `held_count` states.
 #[must_use]
 pub fn hidden(
     own: u64,
@@ -539,7 +481,6 @@ pub fn hidden(
 pub struct Completed<'a> {
     /// The objective.
     pub id: &'a str,
-    /// Its definition.
     pub definition: Definition<'a>,
     /// Its goal, the count its progress reached.
     pub goal: i64,
@@ -558,19 +499,12 @@ pub struct Completed<'a> {
     pub tracked: Option<&'a str>,
 }
 
-/// The 0x23A delta of a completion (OBSERVED, the hub-world golden's adventure and the new-account
-/// capture's golden-thread steps, 14 of 14): f6 op 2 the base's f2 to 1 and the progress field
-/// at the goal ([`progress_field`]; an `objectivesetall`'s parts met all of them, an
-/// `objectivesetany`'s own sections empty, OBSERVED na), then op 1 the next step's state when one
-/// is held with it, of `held_count`; f8 op 1 `{0: ms}`, of `done_count`; f9 the tracked one when it
-/// changed, "" when the tracked one completed with nothing in its place (OBSERVED aw, 1 of 1); f11
-/// the category's count when it took the completion.
-///
-/// The f9 matters: an op 2 on an entry the client holds changes no entry of its map's change list
-/// (FACT `FUN_140896f70`), so the client's change handler (`FUN_1403c2df0`) never sees that its
-/// tracked objective completed and keeps tracking it, its tracker empty (`FUN_140723760`) and no
-/// `TrackObjective` asked (`FUN_1403c24f0`) until its next entry; a changed f9 makes it pick the
-/// next itself.
+/// The 0x23A delta of a completion. f6 holds op 2 the base's f2 to 1 and the progress field at the
+/// goal ([`progress_field`]). An `objectivesetall`'s parts met all of them, an `objectivesetany`'s
+/// own sections empty. Then f6 holds op 1 the next step's state when one is held with it, of
+/// `held_count`. f8 holds op 1 `{0: ms}`, of `done_count`. f9 is the tracked one when it changed,
+/// "" when the tracked one completed with nothing in its place. f11 is the category's count when it
+/// took the completion.
 #[must_use]
 pub fn completed_delta(completed: &Completed<'_>) -> Vec<u8> {
     let mut base = Vec::new();
@@ -623,9 +557,9 @@ pub struct Changed<'a> {
     pub tracked: Option<&'a str>,
 }
 
-/// The own update of an admin's change of a thread (ours, in the accept's and removal's forms):
-/// f6 op 3 each state taken out and op 1 each put in, f8 op 3 and op 1 likewise, f9 when it
-/// changed; a map nothing changed in is left out.
+/// The own update of an admin's change of a thread, in the accept's and removal's forms. f6
+/// has op 3 for each state taken out and op 1 for each put in. f8 has op 3 and op 1
+/// likewise, and f9 is there when it changed. A map nothing changed in is left out.
 #[must_use]
 pub fn changed(own: u64, change: &Changed<'_>) -> RawMessage {
     let mut out = Vec::new();
@@ -654,10 +588,9 @@ pub fn changed(own: u64, change: &Changed<'_>) -> RawMessage {
     update(own, out)
 }
 
-/// The own update of the removals, give-ups or ends `ids` of one change (INFERRED form: f6 op 3
-/// each), of `held_count` states after them all, and f9 "" when the tracked one was among them.
-/// One map delta carries them all: its element tag is the count after the change, so an update
-/// per removal would tell each the count after the last.
+/// The own update of the removals, give-ups or ends `ids` of one change, of `held_count` states
+/// after them all. It holds f6 op 3 each, a guessed form, and f9 "" when the tracked one was
+/// among them.
 #[must_use]
 pub fn removed(own: u64, ids: &[&str], held_count: usize, was_tracked: bool) -> RawMessage {
     let mut out = Vec::new();
@@ -672,7 +605,7 @@ pub fn removed(own: u64, ids: &[&str], held_count: usize, was_tracked: bool) -> 
     update(own, out)
 }
 
-/// The own update of a new day: f11 whole as a delta of every index (OBSERVED at a login).
+/// The own update of a new day: f11 whole as a delta of every index.
 #[must_use]
 pub fn day_counts(own: u64, today: &[i64]) -> RawMessage {
     let mut out = Vec::new();
@@ -693,14 +626,11 @@ pub fn framed(body: &[u8]) -> Vec<u8> {
     component
 }
 
-/// An adventure giver's `AdventureSourceComponent` (FACT, registry 411).
+/// An adventure giver's `AdventureSourceComponent` (registry 411).
 pub const SOURCE_COMPONENT: u64 = 0x336;
 
 /// A giver's 0x336 over its prefab's with s1.0 the adventure `offer`, framed as an update's
-/// component, for its spawn over the prefab. The client shows the giver's prompt only while s1.0
-/// names an adventure (FACT `FUN_1405f5da0`, with s1.7 true and the player within 5 blocks), and
-/// the prefabs leave it empty (FACT, the install); the official outpost giver was born with it
-/// filled (OBSERVED, c1).
+/// component, for its spawn over the prefab.
 #[must_use]
 pub fn offer_component(offer: &str) -> Vec<u8> {
     const IN_SCHEMA: &str = "0x336 s1.0 is a string of the component schema";
@@ -712,7 +642,7 @@ pub fn offer_component(offer: &str) -> Vec<u8> {
     run.bytes()
 }
 
-/// `OnCompletedObjective (id)` on the own 0x23A (FACT `FUN_140724f90`; OBSERVED first in its
+/// `OnCompletedObjective (id)` on the player's own 0x23A (`FUN_140724f90`; seen first in its
 /// frame).
 #[must_use]
 pub fn completed_event(own: u64, id: &str) -> RawMessage {
@@ -752,7 +682,7 @@ mod tests {
         }
     }
 
-    /// The 0x23A of an own update.
+    /// The 0x23A of an update of the player's own entity.
     fn body_of(update: &RawMessage) -> Vec<u8> {
         let list = update.field(1).unwrap().value.as_bytes().unwrap();
         let components = crate::protocol::delves::full::components(list).unwrap();
@@ -762,10 +692,10 @@ mod tests {
         objectives.next().unwrap().1
     }
 
-    /// An accept, its track and a quest's step are written byte for byte as the c1 golden's
-    /// (made-up ids, times and counts in place of the golden's).
+    /// An accept, its track and a quest's step are written byte for byte as the official
+    /// server writes them, with made-up ids, times and counts.
     #[test]
-    fn an_accept_a_track_and_a_step_are_the_official_bytes() {
+    fn accept_track_step_match_official() {
         let mut held = Held {
             id: "adv".into(),
             category: 5,
@@ -797,7 +727,7 @@ mod tests {
             "0400",
             "1e",
         );
-        // The golden writes the empty filter list in delta form (`3e 08 08`); trvd copies the
+        // The capture writes the empty filter list in delta form (`3e 08 08`); trvd copies the
         // definition's whole form, which the client's reader takes alike (module docs of binfab).
         assert_eq!(delta, hex(golden));
         let track = tracked(1, "adv");
@@ -810,11 +740,11 @@ mod tests {
     }
 
     /// A state of a type whose class writes its base section alone (`starterclass`, the tutorial's
-    /// first step) ends as the new-account capture's: its base's END, then the wrapper's, in its
-    /// entry element, its completion's op 2 (`ae 01 20 02 1e 1e`) and a `SetHidden`'s, so the
-    /// client's map reader finds the next entry's op after it.
+    /// first step) ends as the new-account capture's. That is its base's END, then the wrapper's,
+    /// in its entry element, its completion's op 2 (`ae 01 20 02 1e 1e`) and a `SetHidden`'s. The
+    /// client's map reader then finds the next entry's op after it.
     #[test]
-    fn a_one_section_state_ends_as_the_official_starterclass() {
+    fn one_section_state_matches_official() {
         const ID: &str = "golden_thread_adventureworld_select_starter_class";
         let text = |s: &str| s.bytes().map(|b| format!("{b:02x}")).collect::<String>();
         let held = Held {
@@ -861,7 +791,7 @@ mod tests {
     /// A completion and an entry's whole body read back as the client reads them: the op-2 state,
     /// the completion and the category's count; the entry's twelve counts and its states.
     #[test]
-    fn a_completion_and_an_entry_read_back_as_written() {
+    fn completion_and_entry_round_trip() {
         let today = [0, 0, 0, 0, 0, 0, 2, 0, 0, 0, 0, 0];
         let own = vec![
             (0, hex("3e080008")),
@@ -924,12 +854,12 @@ mod tests {
         assert!(state.windows(2).position(|w| w == [0x10, 0x1e]).unwrap() < at);
     }
 
-    /// An `objectivesetall` (three sections), a `walk` (a float progress) and a `starterclass` (one)
-    /// held together read whole through the client's model in a body and in each delta after it,
-    /// the set's parts as statuses and its parts met in its own f0; two ends of one tick go out in
-    /// one removal that tells the count after both (G11).
+    /// An `objectivesetall` (three sections), a `walk` (a float progress) and a `starterclass`
+    /// (one) held together read whole through the client's model. They do so in a body and in each
+    /// delta after it, the set's parts as statuses and its parts met in its own f0. Two ends of one
+    /// tick go out in one removal that tells the count after both.
     #[test]
-    fn sets_walks_and_two_ends_of_one_tick_read_whole_through_the_client() {
+    fn tick_updates_read_whole() {
         let part = |kind: &str, count: i64| {
             let mut part = objective(kind, vec![vec![(2, hex("2004"))]]);
             part.count = count;
@@ -1016,8 +946,8 @@ mod tests {
     /// Each own section's (field, wire) pairs.
     type Signature = &'static [&'static [(u64, u64)]];
 
-    /// The own (field, wire) pairs of the official states (OBSERVED: every state of the dv and tf
-    /// entry bodies and the hub goldens', read with [`reader`]; wires as it names them).
+    /// The own (field, wire) pairs of the official states (every state of the dv and tf
+    /// entry bodies and the hub captures', read with [`reader`]; wires as it names them).
     const OFFICIAL: &[(&str, Signature)] = &[
         ("activeui", &[&[(0, 4)]]),
         ("adventurecompleted", &[&[(0, 31), (1, 0), (2, 0), (3, 31)]]),
@@ -1079,9 +1009,9 @@ mod tests {
         ("trigger", &[&[(0, 31), (1, 0), (2, 0), (3, 23)]]),
     ];
 
-    /// The types whose card counts the state's base f2, of 1, whatever the definition's count
-    /// (FACT 103-457: their status classes' slot 10 is the base's `FUN_140708400` and slot 11
-    /// returns 1), so a state has no progress of theirs to say ([`progress_field`]).
+    /// The types whose card counts the state's base f2, of 1, whatever the definition's
+    /// count. In 103-457 their status classes' slot 10 is the base's `FUN_140708400` and slot
+    /// 11 returns 1. So a state has no progress of theirs to say ([`progress_field`]).
     const BASE_COUNTED: &[&str] = &[
         "activeui",
         "classlevel",
@@ -1169,12 +1099,12 @@ mod tests {
     }
 
     /// With `TRV_INSTALL`: every activity of the install reads whole through the client's model in
-    /// every form, its state with as many sections as its class has, its own (field, wire) pairs
-    /// the official's where the captures hold its type (a field the definition leaves out is left
-    /// out); and one body of every activity held, the steps of every thread trvd runs among them,
-    /// reads whole with every state in it.
+    /// every form. Its state has as many sections as its class has. Its own (field, wire) pairs
+    /// are the official's where the captures hold its type (a field the definition leaves out is
+    /// left out). One body of every activity held also reads whole with every state in it, the
+    /// steps of every thread trvd runs among them.
     #[test]
-    fn every_install_objective_reads_whole_in_every_form() {
+    fn install_objectives_read_whole() {
         let Some(install) = install() else {
             return;
         };
@@ -1288,7 +1218,7 @@ mod tests {
     /// every official 0x23A whole, each entry's (`WorldLocalPlayerLoaded`) and each delta to the
     /// own entity after it (`WorldEntityUpdate`). Prints counts and type names alone.
     #[test]
-    fn the_model_reads_every_official_body_and_delta_whole() {
+    fn model_reads_official_bodies() {
         use base64ct::Encoding;
         use libretrv_codec::Message;
         use std::collections::BTreeMap;

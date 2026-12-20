@@ -1,8 +1,8 @@
-//! The Geodian Guild, the Geodian thread and the Geode counters, fed by the caves' events (G12,
-//! plan §2 G12 test 1): Gabbro's 15 critter deaths, tends and treasure mixed, complete him in
-//! order with his claim and the Guild's day count; another Guild adventure is taken the same day
-//! until the day's cap; the thread's steps move on a cave entry, a tool's use, an upgrade and a
-//! reliquary charged full; and the ores, the eggs and the reliquaries are counted.
+//! The Geodian Guild, the Geodian thread and the Geode counters, fed by the caves' events.
+//! Gabbro's 15 critter deaths, tends and treasure mixed, complete him in order with his claim
+//! and the Guild's day count. Another Guild adventure is taken the same day until the day's cap.
+//! The thread's steps move on a cave entry, a tool's use, an upgrade and a reliquary charged
+//! full. The ores, the eggs and the reliquaries are counted.
 
 use libretrv_content::tables::{
     Activities, Activity, Claim, Claims, ItemCatalog, ItemDef, Objective, Prefab, Prefabs,
@@ -28,7 +28,7 @@ const GLEAM: &str = "item/crafting/gleamstone";
 const BATTERY: &str = "abilities/discovery/battery";
 const HOPPET: &str = "npc/discovery/critter_hoppet";
 const THREAD: &str = "geodian_thread";
-/// The thread's steps here, in order (FACT, the install's steps 01, 02, 16 and 10).
+/// The thread's steps here, in order (the install's steps 01, 02, 16 and 10).
 const STEPS: [&str; 4] = [
     "request_cavea_geodianthread_01",
     "interact_hookshot_geodianthread_02",
@@ -48,7 +48,7 @@ fn objective(kind: &str, count: i64) -> Objective {
 }
 
 /// The content: the Guild's Gabbro (15 `cavecritter` kills) and Lazul, the thread's four steps,
-/// their claims, the items and the hoppet's prefab with its tag (FACT, the install's).
+/// their claims, the items and the hoppet's prefab with its tag (the install's).
 fn content() -> libretrv_world::WorldContent {
     let item = |path: &str, category: &str| ItemDef {
         category: category.into(),
@@ -197,7 +197,7 @@ fn tell(f: &mut Fixture, cave: WorldId, events: Vec<CaveEvent>) {
 }
 
 #[test]
-fn the_caves_events_move_the_guild_the_thread_and_the_counters() {
+fn cave_events_advance_guild() {
     let mut f = Fixture::start_with_content(None, synthetic(), None, FIRST_ID, Arc::new(content()));
     let (classes, players) = (class_page(), PlayerBuilder::synthetic());
     let world_content = f.host.registry().content();
@@ -299,7 +299,7 @@ fn the_caves_events_move_the_guild_the_thread_and_the_counters() {
     drain(&mut to_alice);
     tell(&mut f, cave, vec![died(CareCause::Treasure, ALICE)]);
     assert!(standing(&f, GABBRO).0);
-    // The class experience (14,688 × f11 10) before OnCompletedObjective, then the claim's
+    // The class experience (14,688 * f11 10) before OnCompletedObjective, then the claim's
     // receipt beside 0x23A in one update.
     let told = drain(&mut to_alice);
     let names = names(&told);

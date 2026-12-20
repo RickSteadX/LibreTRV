@@ -1,9 +1,9 @@
-//! An admin's change of a class's progress and of a player's TRV mastery end to end: `xp.grant`
+//! An admin's change of a class's progress and of a player's TRV mastery end to end. `xp.grant`
 //! over the admin socket reaches a player in the hub as a kill's experience does, its level up with
-//! it, and `level.set` of an account in no world is stored for its next entry; `mastery.set` in no
+//! it. `level.set` of an account in no world is stored for its next entry. `mastery.set` in no
 //! world is in the next entry's 0x1C4, and `mastery.grant` reaches the player at once on the
-//! mastery's component; `boards.show` and `boards.clear` read and clear an experience board; a
-//! `SetSubclass` is answered after the equip delay and a refusal at once. Every value is made up.
+//! mastery's component. `boards.show` and `boards.clear` read and clear an experience board. A
+//! `SetSubclass` is answered after the equip delay, and a refusal at once. Every value is made up.
 
 mod support;
 
@@ -35,7 +35,7 @@ fn active_progress(class: &libretrv_entity::ComponentView<'_>) -> (i64, i64) {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn an_admins_experience_is_seen_at_once_and_a_level_set_at_the_next_entry() {
+async fn level_set_waits_for_entry() {
     let harness = Harness::start().await;
     let id = harness.allow_and_skip(GLYPH, "Zq Levels").await;
     let account = || AccountRef::Id(AccountId(id));
@@ -134,7 +134,7 @@ const MASTERY_GLYPH: u64 = 900_000_000_000_962;
 const MASTERY_EMAIL: &str = "zq.mastery@example.invalid";
 
 /// The placeholder content with a made-up mastery track: levels 0 to 4 taking 0, 0, 25, 25 and
-/// 50, level 2 naming reward 7 (key 200's power rank); every level up to 2 gives key 200's power
+/// 50, level 2 naming reward 7 (key 200's power rank). Every level up to 2 gives key 200's power
 /// rank, 4, each above key 202's, 1.
 fn mastery_content() -> std::sync::Arc<libretrv_world::WorldContent> {
     use libretrv_content::tables::{MasteryReward, MasteryTable, PowerRankTable, reward_kind};
@@ -166,7 +166,7 @@ fn mastery_content() -> std::sync::Arc<libretrv_world::WorldContent> {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn an_admins_mastery_is_in_the_entry_and_a_grant_is_seen_at_once() {
+async fn mastery_grant_shown_at_once() {
     use libretrv_admin::results::MasteryReport;
     use libretrv_admin::{MasteryGrantParams, MasterySetParams};
 
@@ -291,7 +291,7 @@ const GEODE_GLYPH: u64 = 900_000_000_000_968;
 /// The Geode track runs beside the TRV one: an admin's Geode grant is told on the Geode
 /// mastery's 432 (its grant and level up), then 0x360, while 0x1C4 stays as it was.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_geode_mastery_grant_is_told_on_432_and_0x360() {
+async fn geode_mastery_on_432_0x360() {
     use libretrv_admin::results::MasteryReport;
     use libretrv_admin::{MasteryGrantParams, MasteryTrackName};
 
@@ -348,11 +348,11 @@ async fn a_geode_mastery_grant_is_told_on_432_and_0x360() {
 
 const FLOOR_GLYPH: u64 = 900_000_000_000_964;
 
-/// The official authority raises a mastery of 0 to 1 at the world entry (FACT `FUN_1406f7120`): an
+/// The official authority raises a mastery of 0 to 1 at the world entry (`FUN_1406f7120`). An
 /// account that never gained any enters with level 1 in its own 0x1C4, no experience into it, and
 /// level 1's power rank in its sheet.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn an_account_at_mastery_0_enters_at_mastery_1() {
+async fn mastery_0_enters_as_1() {
     let harness = Harness::start_with(Options {
         world_content: Some(mastery_content()),
         ..Options::default()
@@ -401,7 +401,7 @@ const BOARDS_EMAIL: &str = "zq.boards@example.invalid";
 
 /// An admin's experience ranks this week, and a cleared board stays empty.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn an_admins_experience_ranks_this_week_and_a_cleared_board_stays_empty() {
+async fn experience_ranks_this_week() {
     use libretrv_admin::results::BoardReport;
     use libretrv_admin::{BoardsClearParams, BoardsShowParams};
     use libretrv_content::tables::{Board, BoardSource, LeaderboardTable};
@@ -513,13 +513,12 @@ async fn subclass_answer(conn: &mut Client, entity: u64) -> i64 {
     }
 }
 
-/// The Subclasses window's request over a game connection (docs/research/client-crashes.md
-/// section 8): an accepted `SetSubclass` is answered no
-/// sooner than `EQUIP_ANSWER_DELAY`, its reply then the own 0x14 naming it in f8; one in another
-/// field 4 gets nothing, a refused one `-1` at once, and one sent while another waits `-1` before
-/// the waiting one's answer.
+/// The Subclasses window's request over a game connection. An accepted `SetSubclass` is answered
+/// no sooner than `EQUIP_ANSWER_DELAY`, its reply then the player's own 0x14 naming it in f8. One
+/// in another field 4 gets nothing, and a refused one `-1` at once. One sent while another waits
+/// gets `-1` before the waiting one's answer.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_subclass_request_is_answered_after_the_equip_delay_and_a_refusal_at_once() {
+async fn subclass_answer_waits_for_equip() {
     let harness = Harness::start().await;
     let id = harness.allow_and_skip(SUBCLASS_GLYPH, "Zq Subclass").await;
     let mut admin = harness.admin().await;
@@ -548,8 +547,8 @@ async fn a_subclass_request_is_answered_after_the_equip_delay_and_a_refusal_at_o
     };
     assert_eq!((subclasses.len(), &subclasses[9]), (18, &Val::Int(6)));
 
-    // Past the 0.5 s between changes: one in another field 4 is not a subclass request; a class
-    // as its own subclass is refused at once; then one is taken and the next, sent while it
+    // Past the 0.5 s between changes. One in another field 4 is not a subclass request. A class
+    // as its own subclass is refused at once. Then one is taken, and the next, sent while it
     // waits, is refused before its answer.
     tokio::time::sleep(std::time::Duration::from_millis(600)).await;
     player.world.send(&set_subclass(entity, (9, 1), 11)).await;

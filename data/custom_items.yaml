@@ -1,21 +1,9 @@
-# LibreTRV's own items, each served under an install prefab no player can get any more, so that the client's
-# model, icon and behaviour of that prefab carry it (its same-item test compares prefab paths; FACT FUN_140768410).
-# trvd redefines the prefab's own name and description keys (0x62 fields 1 and 5) at every world entry with
-# WORLD_LOCALIZED_NOTICE {locale, key, text}, which the client takes into its string table when the locale is its
-# own (FACT FUN_1407f74d0; OBSERVED: the official server renamed items so). Every screen that names the item, the
-# Marketplace's search and listings too, which read the prefab rather than the item held, then shows the new text.
-#
-# Per item:
-#   prefab        the install prefab it takes over (relative to prefabs/, no extension); its name and description
-#                 keys must be its own, no other item's.
-#   key           a short name of the item for tables and logs.
-#   tradable      whether it trades and lists, over the prefab's flag (absent: the prefab's; data/trading.yaml's
-#                 closed item types still win).
-#   name, description
-#                 its texts by client locale (the install's languages: de en es fr hu pt-br ru zh); en is required.
-#   lootbox       for a lockbox prefab: tables_of, the lockbox whose loot tags (and so data/lootboxes.yaml tables) it
-#                 opens with; karma, the free opens that fill the Karma bar and give its guaranteed rare (the client
-#                 draws a bar of 70, FACT 0x141358b80, so each open adds 70 / karma, rounded up).
+# LibreTRV's own items, each served under an install prefab no player can get any more. So the
+# client's model, icon and behaviour of that prefab carry it (its same-item test compares prefab
+# paths; FUN_140768410). trvd redefines the prefab's own name and description keys (0x62 fields 1
+# and 5) at every world entry with WORLD_LOCALIZED_NOTICE {locale, key, text}. The client takes it
+# into its string table when the locale is its own (FUN_1407f74d0). The official server renamed
+# items the same way.
 items:
   - prefab: item/lootbox/holiday/sunfest_boss_2019
     key: libre_crate
@@ -41,8 +29,8 @@ items:
     lootbox:
       tables_of: item/lootbox/chaoschest
       karma: 10
-  # The owner's Dreadnought Mk IV (2026-12-06): the retired Outlandish Walker Mecha, on the Mk I's 19-part mechquad set
-  # (FACT), so the collection shows a mecha of the Mk I's shape (ours: the closest route, since the client
+  # The Dreadnought Mk IV: the retired Outlandish Walker Mecha, on the Mk I's 19-part mechquad set,
+  # so the collection shows a mecha of the Mk I's shape (the closest route, since the client
   # draws the slot's own prefab). Its ride is a conveyance form (data/conveyance_forms.yaml).
   - prefab: collections/mount/mechquad_alien
     key: dreadnought_mk4

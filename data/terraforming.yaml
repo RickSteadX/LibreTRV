@@ -1,23 +1,4 @@
-# Terraforming a club's world (libretrv_world::terraform; docs/flows.md "Terraforming").
-#
-# A terraformer names an objective, `scenario/objective/home/<key>` (0x152 section 1 field 0; FACT, the 33
-# `item/terraforming/*` of 103-475). Its use turns a zone of a template-2 club world into a fixed zone of that
-# objective on the hex the player picked, appended to the world definition's zones (OBSERVED 2, the owner's
-# recording of 2026-12-05). The install holds no scenario file, so each objective's zone is the server's: these.
-#
-# Each key is an objective's last part. `ground` is the biome of trvd's world-gen its ground is made of (ours).
-# A row with `path` is an observed template and lists its zone's fields: f0 `name`, f1 `path`, f5 `music`, f6
-# `lighting`, f9 `layers`, f10 `loot`, f11 `colour`, f13 `sprite` (default 0), f14 `on_map` (default true), f15
-# `effects`, f18 `clouds`. Every observed zone also holds f2 0, f19 1, f22 2 and f26 0.0, and every row here gets
-# them (OBSERVED: both events and the 320 terraformed zones of a mature club's world, each entry of one objective
-# the same but for its hex).
-# A row without `path` is ours: its ground biome's look of data/biomes.yaml (f0 its `objective` unless `name` is
-# given, f5, f6, f11, f15 its `weather`, f18), f1 `biome/<ground>`, no layers or loot, and f13 0 and f14 true on
-# land, f13 4 and f14 false on the sea, as the observed sea template holds them.
-# Which observed template is which item's: OBSERVED for faewilds and peaceful_plains (the two events); INFERRED for
-# the other seven, by the item's own name (FACT inst: "Sea of Tranquility Terraformer", "Tundra Terraform",
-# "Tabula Rasa Terraformer", "Forbidden Spires Terraformer", "Neon City Luminopolis Terraformer", "Medieval Highlands
-# Terraformer", "Frigga's Fjord Terraformer") and the template's own biome.
+# Terraforming a club's world (libretrv_world::terraform "Terraforming").
 objectives:
   # The nine observed templates.
   faewilds: {ground: fae, name: $Objective_UncannyValley, path: biome/homeworld/faewilds03, music: Set_State_mus_biome_04,
@@ -31,7 +12,7 @@ objectives:
   tundra01: {ground: tundra, name: $Objective_CyberianTundra, path: biome/homeworld/tundra03, music: Set_State_mus_biome_03,
     lighting: prefabs/zonelighting/frost, layers: [biome/homeworld/gen/tundra01], colour: 0xb8cdc800,
     effects: prefabs/zonefx/snow}
-  # The ground is ours: Tabula Rasa's own is a blank lot, which trvd's world-gen has no biome of.
+  # The ground is trvd's own: Tabula Rasa's is a blank lot, which trvd's world-gen has no biome of.
   parkinglot: {ground: peaceful, name: $Objective_TabulaRasa, path: biome/homeworld/parkinglot, music: Set_State_mus_biome_01,
     lighting: prefabs/zonelighting/peaceful, layers: [biome/homeworld/gen/parkinglot]}
   spires: {ground: spires, name: $Objective_ForbiddenSpires, path: biome/homeworld/spires, music: Set_State_mus_biome_11,
@@ -46,7 +27,7 @@ objectives:
     music: Set_State_mus_biome_01, lighting: prefabs/zonelighting/forest, layers: [biome/gen/highlands01], colour: 0xa9ae1c00,
     effects: prefabs/zonefx/rain}
 
-  # The other 24, ours. A `name` is the install's `$Objective_*` key whose text the item's name holds (FACT inst).
+  # The other 24. A `name` is the install's `$Objective_*` key whose text the item's name holds (inst).
   candy: {ground: candy}
   dragon_volcanicfields: {ground: dragon, name: $Objective_VolcanicFields}
   frontier: {ground: frontier}
@@ -55,7 +36,7 @@ objectives:
   geode_skyway: {ground: peaceful, name: $Objective_Skyway}
   geode_weathered_wastelands: {ground: dragon, name: $Objective_WeatheredWastelands}
   giantlands: {ground: giantlands}
-  highlands_tombs: {ground: highlands}           # the item has no name text (FACT inst)
+  highlands_tombs: {ground: highlands}           # the item has no name text (inst)
   isletreasure: {ground: pirate, name: $Objective_TreasureIsles}
   dino_forest: {ground: dino, name: $Objective_PrimalPreserve}
   dino_swamp: {ground: dino}
@@ -72,13 +53,12 @@ objectives:
   tundra: {ground: tundra}
   undead: {ground: undead}
 
-# A placed object whose prefab starts so is a club fixture, which a terraform of its zone refuses to destroy
-# (`$TerraformBlockedByFixture`, FACT inst; INFERRED that the server refuses with it, never seen). The prefix is
-# INFERRED from the two starting fixtures, `placeable/fixture/adventure` and `placeable/fixture/vault` (OBSERVED).
+# A placed object whose prefab starts so is a club fixture, which a terraform of its zone refuses to
+# destroy (`$TerraformBlockedByFixture`). That the server refuses with this text is a guess. The
+# prefix comes from the two starting fixtures, `placeable/fixture/adventure` and
+# `placeable/fixture/vault`.
 fixture_prefix: placeable/fixture/
 
 # The area of a terraform: the block columns of the zone's cell, and every map column within this many blocks of them,
-# which the border blend of the zone's new ground reaches (ours: the widest blend of data/shapes/, 32). Its map columns
-# go to the player when it picks the zone and again, made anew, to every player holding them after the terraform
-# (OBSERVED: 132 and 123 columns for the two zones, the zone and its neighbours' borders).
+# which the border blend of the zone's new ground reaches (the widest blend of data/shapes/, 32).
 area_margin: 32

@@ -1,8 +1,7 @@
-# The Geode caves (plan §2 G2b), G2b's file: the battery's tier check, read by libretrv-world's geode::drain.
-# The battery chain itself (the delay, the two 0x37E managers, the cave_damage drains, the intercepts) and the
-# omni tool's mining boost are the install's prefabs, read at load, never copied. Marks per value: FACT (exe,
-# install, wire bytes) | OBSERVED (the 2026-12 cave captures) | WIKI | ARCHIVE | INFERRED | ours.
-src: plan.md G2b; exe.md §3.2; gap-1-1 §3; gap-1-3 §6.2; entry.md §7.3-§7.5
+# The Geode caves: the battery's tier check, read by libretrv-world's geode::drain. The battery chain itself (the
+# delay, the two 0x37E managers, the cave_damage drains, the intercepts) and the omni tool's mining boost are the
+# install's prefabs, read at load, never copied.
+src: the exe and the Geode cave captures; the rest chosen here
 
-tier_check_ms: 1000   # OBSERVED gap-1-1 §3: the 0x37C update 0.30-1.21 s after a tier plane's crossing
-walk_back: follow_slot   # INFERRED: a walk back across a face follows the slot (unseen; or keep_highest)
+tier_check_ms: 1000   # Seen: the 0x37C update 0.30-1.21 s after a tier plane's crossing
+walk_back: follow_slot   # Inferred: a walk back across a face follows the slot (unseen; or keep_highest)

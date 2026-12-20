@@ -1,16 +1,4 @@
-//! Loot: what falls for a player, and how it reaches the player
-//! (docs/research/gear-inventory.md section 5).
-//!
-//! Worlds' drop tables (`libretrv_world::drops`) decide what a mob, a boss, a chest, an ore or a plant
-//! gives and to whom, as a [`LootDrop`] of [`ItemStack`]s, and hand it to [`Registry::drop_loot`].
-//! Every stack falls as a loot cube (kind 46) at [`LootDrop::at`], owned by the drop's owner, the
-//! one player who may collect it (FACT, `FUN_14076af20`). A stack that collects itself goes into
-//! the inventory at once and its cube flies to the owner (OBSERVED, section 5.5;
-//! [`WorldEvent::LootCollected`]); gear, gems and a stack without room wait
-//! ([`WorldEvent::LootSpawned`]) until looted ([`Registry::loot`] within [`LOOT_REACH`]; FACT
-//! `FUN_1408ce690`; which items wait is INFERRED) or for `lifetime`. A broken block's item comes
-//! with no cube ([`Registry::credit_loot`]), a stack without room lost (FACT,
-//! docs/research/drops.md).
+//! Loot: what falls for a player, and how it reaches the player.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -74,7 +62,7 @@ impl ItemStack {
 #[derive(Clone, Debug, PartialEq)]
 pub struct LootDrop {
     /// The player it is for, who must be in the world it falls in. It is the
-    /// cubes' owner, the one player who may collect them (the cube's field 2, FACT,
+    /// cubes' owner, the one player who may collect them (the cube's field 2,
     /// `FUN_14076af20`).
     pub owner: SessionId,
     /// Where it falls: where its cubes appear.
@@ -84,22 +72,22 @@ pub struct LootDrop {
 }
 
 /// How fast a cube flies to its collector, in blocks a second: its flight time is the distance
-/// over it (FACT: the cube's constructor `0x14076a570` sets 20.0 at +0x4C8, which the collection
+/// over it (the cube's constructor `0x14076a570` sets 20.0 at +0x4C8, which the collection
 /// `FUN_14076b410` divides the distance by).
 pub const CUBE_FLIGHT_SPEED: f32 = 20.0;
 
-/// How fast a cube is tossed up, in blocks a second (FACT `FUN_14076aff0`; OBSERVED on every cube).
+/// How fast a cube is tossed up, in blocks a second (`FUN_14076aff0`).
 pub(crate) const CUBE_TOSS_SPEED: f32 = 11.0;
 
-/// How near a cube must be to the player for `Loot` to collect it, in blocks (FACT: the radius
+/// How near a cube must be to the player for `Loot` to collect it, in blocks (the radius
 /// `0x40E00000` of `FUN_1408ce690`).
 pub const LOOT_REACH: f32 = 7.0;
 
-/// The most cubes one world keeps waiting; the oldest goes first beyond it (ours, a bound on what
+/// The most cubes one world keeps waiting; the oldest goes first beyond it (a bound on what
 /// a drop table or an admin can leave lying).
 pub const MAX_WAITING: usize = 512;
 
-/// A loot cube (entity kind 46, docs/research/gear-inventory.md section 5): it appears at
+/// A loot cube (entity kind 46): it appears at
 /// [`LootCube::at`] holding its item, and flies to its owner at once when it collects itself, or
 /// when the owner loots it.
 #[derive(Clone, Debug, PartialEq)]
@@ -107,7 +95,7 @@ pub struct LootCube {
     /// The cube's entity.
     pub cube: EntityId,
     /// The entity of the item it holds, a copy of what went into the inventory under an id of its
-    /// own (OBSERVED: the bag's item had another id than the cube's).
+    /// own (the bag's item had another id than the cube's).
     pub item: EntityId,
     /// The player entity that owns it and collects it.
     pub owner: EntityId,
@@ -116,8 +104,7 @@ pub struct LootCube {
     /// How many.
     pub count: u32,
     /// What the item holds beyond its prefab (a rolled piece's rarity and rolls, a gem's tier),
-    /// which the client reads off the cube for its rarity's effects and its fit (FACT, section
-    /// 5.1).
+    /// which the client reads off the cube for its rarity's effects and its fit.
     pub data: ItemData,
     /// Whether it collects itself (its own section's field 7); `false` for one that waits for its
     /// owner's `Loot`.
@@ -125,8 +112,8 @@ pub struct LootCube {
     /// Where it appears.
     pub at: Position,
     /// The velocity it is thrown up at: the client's own form for a cube it makes, 11 blocks a
-    /// second along `(dx, 1, dz)` for a horizontal unit `(dx, dz)` (FACT, `FUN_14076aff0`); the
-    /// direction is the cube's own (ours).
+    /// second along `(dx, 1, dz)` for a horizontal unit `(dx, dz)` (`FUN_14076aff0`); the
+    /// direction is the cube's own.
     pub toss: [f32; 3],
     /// Its flight to the owner, in seconds: the distance over [`CUBE_FLIGHT_SPEED`]; 0 for a cube
     /// that waits, until it is looted.
@@ -213,11 +200,10 @@ impl LootClock {
         }
     }
 
-    /// Its notices from now on on the fixed cadence of tuning.yaml's `loot.notice_every`: each
-    /// player's at the ticks of its own clock from its start, when items wait, every one of them
-    /// in one notice in name key order (OBSERVED pinatas §5.1, the hub: `OnQueuedText` 22 gaps of
-    /// 2.021-2.029 s, 1 to 6 entries; gap-1-10 §5 in a cave, about 2.02 s). The hub's and a cave's
-    /// (`Registry::open`).
+    /// Its notices from now on on the fixed cadence of tuning.yaml's `loot.notice_every`. Each
+    /// player's notice comes at the ticks of its own clock from its start, when items wait. Every
+    /// one of them goes in one notice, in name key order. Seen in the hub: `OnQueuedText` 22 gaps
+    /// of 2.021-2.029 s, 1 to 6 entries. In a cave, about 2.02 s.
     pub(crate) fn on_cadence(&mut self) {
         self.cadence.get_or_insert_with(BTreeMap::new);
     }
@@ -278,12 +264,12 @@ impl LootClock {
         self.waiting.iter().map(|waiting| &waiting.cube)
     }
 
-    /// What is due by `now` for the players `present`: each cube whose flight is over goes, to
-    /// every player present ([`WorldEvent::LootGone`]), and so does each waiting cube whose
-    /// lifetime ran out or whose owner is not present; each player's notice once `notice_after`
-    /// has passed since its first item, `notice_items` items a notice, or at its cadence's tick
-    /// ([`LootClock::on_cadence`]) ([`WorldEvent::LootNoticed`], each of `loot`). A player no
-    /// longer present loses its notice.
+    /// What is due by `now` for the players `present`. Each cube whose flight is over goes, to
+    /// every player present ([`WorldEvent::LootGone`]). So does each waiting cube whose
+    /// lifetime ran out or whose owner is not present. Each player's notice goes once
+    /// `notice_after` has passed since its first item, or at `notice_items` items a notice. It
+    /// also goes at its cadence's tick ([`LootClock::on_cadence`])
+    /// ([`WorldEvent::LootNoticed`], each of `loot`).
     pub(crate) fn due(
         &mut self,
         now: Instant,
@@ -356,11 +342,11 @@ pub(crate) fn toss(cube: EntityId) -> [f32; 3] {
 /// What a drop or a pick-up did.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct LootOutcome {
-    /// For the players present: to every one, [`WorldEvent::LootCollected`] for each stack that
-    /// went in at once, [`WorldEvent::LootSpawned`] for each cube that waits and
-    /// [`WorldEvent::LootPickedUp`] for each waiting cube looted; to the owner,
+    /// To every player present: [`WorldEvent::LootCollected`] for each stack that went in at
+    /// once, [`WorldEvent::LootSpawned`] for each cube that waits and
+    /// [`WorldEvent::LootPickedUp`] for each waiting cube looted. To the owner:
     /// [`crate::WorldEvent::InventoryChanged`] (or [`crate::WorldEvent::EquipmentChanged`]) with
-    /// every slot the items filled; to each other player, the same event with the slots of the
+    /// every slot the items filled. To each other player: the same event with the slots of the
     /// containers they are shown ([`InventoryUpdate::for_others`]), when there are any.
     pub events: Vec<Outgoing>,
     /// The stacks that went into the owner's inventory, in order.
@@ -377,8 +363,7 @@ pub struct LootOutcome {
     pub waiting: Vec<LootCube>,
 }
 
-/// Whether the item `def` waits for its owner's `Loot` rather than collect itself: gear and gems
-/// (INFERRED).
+/// Whether the item `def` waits for its owner's `Loot` rather than collect itself: gear and gems.
 fn waits(def: &ItemDef) -> bool {
     def.gear.is_some() || def.gem.is_some()
 }
@@ -394,11 +379,10 @@ pub(crate) fn flight(standing: Position, at: Position) -> f32 {
     (standing.distance_squared(at).sqrt() as f32) / CUBE_FLIGHT_SPEED
 }
 
-/// The entry of the item `prefab` with `data` in its notice: its name key (its own look's, as a
-/// ring's, OBSERVED S1; else its prefab's 0x62 field 1, else the path) and whether it goes to the
-/// build bag, which the entry's field 0 flags (OBSERVED: 1 for a block credit, 0 for an item from
-/// a cube, in four goldens; INFERRED for any other build-bag item, a placed object coming back
-/// among them).
+/// The entry of the item `prefab` with `data` in its notice. Its name key is its own look's, as
+/// a ring's, else its prefab's 0x62 field 1, else the path. The entry's field 0 flags whether
+/// it goes to the build bag: 1 for a block credit, 0 for an item from a cube. For any other
+/// build-bag item, a placed object coming back among them, it's a guess.
 fn notice_entry(items: &ItemCatalog, prefab: &str, data: &ItemData) -> (String, bool) {
     let def = items.get(prefab);
     let bag =
@@ -415,7 +399,7 @@ pub enum LootPick {
     /// `Loot (id)`: the one cube of that entity.
     One(EntityId),
     /// `Loot (0)`: every cube in reach, gear only from the loot-all rarity up (the player's own
-    /// section field 28, which `SetMinLootAllRarity` sets; FACT, section 5.3).
+    /// section field 28, which `SetMinLootAllRarity` sets).
     All {
         /// The lowest rarity of gear it takes.
         min_rarity: i64,
@@ -426,11 +410,6 @@ impl Registry {
     /// Gives `drop` to its owner in `world` at `now`: a stack that collects itself
     /// goes into the inventory, the rest waits as cubes for [`Registry::loot`]; a stack never fails
     /// the call but goes to [`LootOutcome::left`].
-    ///
-    /// # Errors
-    ///
-    /// [`WorldError::UnknownWorld`] when `world` is not loaded, [`WorldError::UnknownSession`]
-    /// when the owner is not in it; nothing changes then.
     pub fn drop_loot(
         &mut self,
         world: WorldId,
@@ -441,13 +420,9 @@ impl Registry {
     }
 
     /// [`Registry::drop_loot`] of a drop whose stacks at the places `raised` are pieces Magic Find
-    /// raised ([`crate::drops`]): each one's cube carries the find's particles and sound, the
-    /// owner is told [`WorldEvent::MagicFindTriggered`] right before it, and the owner's
-    /// player-event listeners hear it ([`crate::effects`]' `listener`).
-    ///
-    /// # Errors
-    ///
-    /// As [`Registry::drop_loot`].
+    /// raised ([`crate::drops`]). Each one's cube carries the find's particles and sound, and the
+    /// owner is told [`WorldEvent::MagicFindTriggered`] right before it. The owner's player-event
+    /// listeners hear it ([`crate::effects`]' `listener`).
     pub(crate) fn drop_found_loot(
         &mut self,
         world: WorldId,
@@ -465,10 +440,6 @@ impl Registry {
 
     /// [`Registry::drop_loot`] of an admin's grant: what it gives, now or when its cubes are
     /// looted, counts as no play.
-    ///
-    /// # Errors
-    ///
-    /// As [`Registry::drop_loot`].
     pub fn grant_loot(
         &mut self,
         world: WorldId,
@@ -484,13 +455,7 @@ impl Registry {
     }
 
     /// Gives `items` to the player of `owner` in `world` at `now` as [`Registry::drop_loot`]
-    /// does, with no cube: a broken block's item, whose cube the client draws. Each
-    /// stack goes into the inventory in turn, all of it or nothing, and joins the owner's notice;
-    /// one without room is lost and logged, reported in [`LootOutcome::left`].
-    ///
-    /// # Errors
-    ///
-    /// As [`Registry::drop_loot`].
+    /// does, with no cube: a broken block's item, whose cube the client draws.
     pub fn credit_loot(
         &mut self,
         world: WorldId,
@@ -507,9 +472,9 @@ impl Registry {
     }
 
     /// `items` cut to what `session`'s player may carry ([`crate::item_limits`], the stacks of its
-    /// inventory counted, its expansions added): of a stack past its item's limit what fits goes
-    /// on and the rest is lost, reported in `outcome`'s [`LootOutcome::left`] (ours), a stack cut
-    /// to nothing kept at 0 in its place.
+    /// inventory counted, its expansions added). Of a stack past its item's limit, what fits goes
+    /// on and the rest is lost, reported in `outcome`'s [`LootOutcome::left`]. A stack cut to
+    /// nothing is kept at 0 in its place.
     fn within_limits(
         &self,
         session: SessionId,
@@ -703,12 +668,8 @@ impl Registry {
     }
 
     /// The player of `session` loots at `now` the waiting cubes `pick` names that it owns within
-    /// [`LOOT_REACH`] (FACT, `FUN_1408ce690`, `FUN_14076af20`); one without room
-    /// stays, and nothing to loot is an empty outcome (FACT, `FUN_140490f80`).
-    ///
-    /// # Errors
-    ///
-    /// [`WorldError::UnknownSession`] for a player in no world.
+    /// [`LOOT_REACH`] (`FUN_1408ce690`, `FUN_14076af20`); one without room
+    /// stays, and nothing to loot is an empty outcome (`FUN_140490f80`).
     pub fn loot(
         &mut self,
         session: SessionId,

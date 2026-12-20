@@ -1,14 +1,6 @@
-//! The loot objective, `loot` {f0 keys, f1 per player, f2 name, f3 done, f4 target, f5 collected}:
-//! "Collect {0}: {1}/{2}" with f2, f5 and f4 (FACT the class DelveLoot, gap-2-11 §5; its key
-//! INFERRED; never OBSERVED). plan.yaml `objectives.loot` holds its draw weight and goals (ours).
-//!
-//! - Each coin a player claims in the tier while its path runs credits the tier's goal with the
-//!   coin's drops of the goal's items (ours: coins.yaml's counts), T.f7's count of its key.
-//! - target = round(f1 × max(1, eff)), eff the players' presence shares, as the crowd's
-//!   (FACT FUN_1405b8930, f32 math, half away from zero); collected = the key's count; f3 is set
-//!   for good once collected ≥ target, and f4 and f5 hold from then on (FACT: the check returns
-//!   at f3). The tier's f3 node carries them, refreshed on each credit and heartbeat.
-//! - T.f7 stays clear on the wire (ours; the client reads f4 and f5 alone).
+//! Runs the loot objective, `loot` {f0 keys, f1 per player, f2 name, f3 done, f4 target, f5
+//! collected}. Its line is "Collect {0}: {1}/{2}" with f2, f5 and f4 (the class DelveLoot).
+//! Its text key is a guess. plan.yaml `objectives.loot` holds its draw weight and goals.
 
 use std::collections::BTreeMap;
 use std::time::Instant;
@@ -52,14 +44,14 @@ pub fn leaf(
     )
 }
 
-/// The target of `per_player` for the presence shares' sum `eff` (module docs).
+/// The target of `per_player` for the presence shares' sum `eff`.
 #[must_use]
 pub fn target(per_player: i64, eff: f64) -> i64 {
     let wanted = per_player as f32 * (eff as f32).max(1.0);
     wanted.round() as i64
 }
 
-/// A player claimed the coin `coin` at `now` (module docs).
+/// A player claimed the coin `coin` at `now`.
 pub(crate) fn credit(instance: &mut Instance, coin: &str, now: Instant) {
     let data = DelveData::builtin();
     let Some(delve) = instance.delve.as_mut() else {
@@ -96,7 +88,7 @@ pub(crate) fn credit(instance: &mut Instance, coin: &str, now: Instant) {
     refresh(instance, n, now);
 }
 
-/// Tier `n`'s loot node at `now` (module docs): its target, count and f3 written to the tier's
+/// Tier `n`'s loot node at `now`: its target, count and f3 written to the tier's
 /// requirement while its path runs. Nothing for another objective or once met.
 pub(crate) fn refresh(instance: &mut Instance, n: u32, now: Instant) {
     let Some(delve) = instance.delve.as_mut() else {

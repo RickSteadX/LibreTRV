@@ -1,14 +1,5 @@
-//! Spans across the ground (D1b; gap-2-12 §1.3 and §1.5): the open runs of a block's cave air,
-//! closed at both ends, that its coins, plants and decor stand at. A vertical span runs from a
-//! floor (its bottom end) to a ceiling (its top end); about 11 % of them are kept (OBSERVED), each
-//! listed in its column as anchor 7 at its top and 6 at its bottom. A horizontal span runs along x
-//! or z from wall to wall; about 217 a block are kept (OBSERVED), both ends anchor 8. A column
-//! lists its slot anchors, then the 7/6 pairs (7 first), then the 8 pairs (the larger x or z
-//! first) (OBSERVED). The client reads no anchor: they keep the column bytes the capture's.
-//!
-//! A span lies in the cave and ends at solid cells: the void no room writes ([`VOID`]) is neither
-//! (OBSERVED: every span end of the capture's 10 tiers stands on path or dirt or under dirt, none
-//! beside void air).
+//! Spans across the ground: the open runs of a block's cave air,
+//! closed at both ends, that its coins, plants and decor stand at.
 
 use std::collections::HashMap;
 
@@ -22,7 +13,6 @@ use super::templates::{EDGE, Face};
 /// dressing.yaml `spans`.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
-#[allow(missing_docs)]
 pub struct SpanRules {
     pub keep_vertical: f64,
     pub horizontal_per_block: u32,
@@ -31,8 +21,9 @@ pub struct SpanRules {
     pub side_tag: u8,
 }
 
-/// What a block's kinds hold where no room writes a cell: the void between the rooms, air to the
-/// client (data 1) but never the cave, so no span, coin or decor stands in it and none ends at it.
+/// What a block's kinds hold where no room writes a cell: the void between the rooms. It is air to
+/// the client (data 1) but never the cave. So no span, coin or decor stands in it, and none ends
+/// at it.
 pub const VOID: u16 = u16::MAX;
 
 /// Whether a cell of `kind` closes a span: neither cave air nor the void.
@@ -52,9 +43,9 @@ pub struct Span {
 }
 
 impl Span {
-    /// The faces of the solid cells past its ends, in `ends`' order: a vertical span's ceiling (U)
-    /// and floor (D); a horizontal one's walls, past the larger end +x (E) or +z (S) and past the
-    /// smaller −x (W) or −z (N).
+    /// The faces of the solid cells past its ends, in `ends`' order. For a vertical span they are
+    /// its ceiling (U) and floor (D). For a horizontal one they are its walls, past the larger end
+    /// +x (E) or +z (S) and past the smaller -x (W) or -z (N).
     #[must_use]
     pub fn walls(&self) -> [Face; 2] {
         if self.vertical {
@@ -67,9 +58,9 @@ impl Span {
     }
 }
 
-/// The kept spans of the block whose 64³ box starts at `origin`, its vertical ones then its
-/// horizontal ones; `cells` gives the block's cell kinds (y, z, x order; 0 cave air, [`VOID`]
-/// unwritten), `outside` the region's anywhere else, `dice` the draws.
+/// The kept spans of the block whose 64^3 box starts at `origin`, its vertical ones then its
+/// horizontal ones. `cells` gives the block's cell kinds (y, z, x order; 0 cave air, [`VOID`]
+/// unwritten). `outside` gives the region's anywhere else, and `dice` the draws.
 #[must_use]
 pub fn find(
     origin: [i32; 3],
@@ -192,8 +183,8 @@ pub fn find(
 }
 
 /// The anchors of `spans` by the origin of the map column each end lies in, every column's in
-/// the order it lists them: the vertical pairs (top first), then the horizontal ends (the larger
-/// first), each in the order of `spans`.
+/// the order it lists them. The vertical pairs come first (top first), then the horizontal ends
+/// (the larger first), each in the order of `spans`.
 #[must_use]
 pub fn anchors(spans: &[Span], rules: &SpanRules) -> HashMap<[i32; 2], Vec<Anchor>> {
     let mut columns: HashMap<[i32; 2], Vec<Anchor>> = HashMap::new();

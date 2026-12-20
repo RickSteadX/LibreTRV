@@ -86,13 +86,14 @@ pub(super) fn content() -> libretrv_world::WorldContent {
     content
 }
 
-/// A pebble's adventure from its giver to its payout: the giver's interaction stands, the
-/// accept answers f6 op 1, a second accept and another Guild adventure are refused (each with
-/// the client's own text), the track f9, each tagged kill a step, the met goal completes at the tick with
-/// `OnCompletedObjective`, the 350 Adventurine (the auto item left out) and one update of 0x23A and
-/// the claim's receipt, and the next entry shows the completion and the day's count.
+/// A pebble's adventure from its giver to its payout. The giver's interaction stands, and the
+/// accept answers f6 op 1. A second accept and another Guild adventure are refused (each with the
+/// client's own text). The track is f9, and each tagged kill is a step. The met goal completes at
+/// the tick with `OnCompletedObjective`, the 350 Adventurine (the auto item left out) and one
+/// update of 0x23A and the claim's receipt. The next entry shows the completion and the day's
+/// count.
 #[test]
-fn a_pebble_adventure_runs_from_its_giver_to_its_payout_and_the_next_entry() {
+fn pebble_adventure_runs_to_payout() {
     use crate::world::content::EntryContext;
     use libretrv_store::WorldKind;
     let giver = 900_010_u64;
@@ -276,13 +277,12 @@ fn objective_entries(frames: &[RawMessage]) -> Vec<ObjectiveEntry> {
     found
 }
 
-/// The tracked adventure completes with nothing in its place: its completion's 0x23A delta says
+/// The tracked adventure completes with nothing in its place. Its completion's 0x23A delta says
 /// the tracker is empty (f9 ""), as the official's did, for the client to pick the next one
-/// itself; an op 2 alone leaves the client tracking a done adventure, its tracker empty until
-/// its next entry (FACT `FUN_140896f70`, `FUN_1403c2df0`, `FUN_1403c24f0`). A completion of one
-/// it does not track leaves f9 alone.
+/// itself. An op 2 alone leaves the client tracking a done adventure, its tracker empty until
+/// its next entry (`FUN_140896f70`, `FUN_1403c2df0`, `FUN_1403c24f0`).
 #[test]
-fn a_tracked_adventure_completed_empties_the_tracker_in_its_completion() {
+fn completion_empties_tracker() {
     use libretrv_content::binfab::{self, Value};
     let giver = 900_010_u64;
     let (mut f, mut to_alice) = pebble_host(giver, content());
@@ -335,13 +335,13 @@ fn a_tracked_adventure_completed_empties_the_tracker_in_its_completion() {
     assert!(doc.root().unwrap().get(9).is_none());
 }
 
-/// What the client counts from: a completion carries the progress at the goal in the type's
-/// progress field (OBSERVED, every official completion of such a type), a one-shot's too, which
-/// no step told; a `metric` held at a counter of 0 says its 0, since the client's metric state
-/// starts at -1 and counts nothing below 0 (FACT `FUN_14070c900`, `FUN_140714040`); a type
-/// without a progress field gets no step.
+/// What the client counts from. A completion carries the progress at the goal in the type's
+/// progress field (every official completion of such a type). So does a one-shot's, which no
+/// step told. A `metric` held at a counter of 0 says its 0, since the client's metric state
+/// starts at -1 and counts nothing below 0 (`FUN_14070c900`, `FUN_140714040`). A type without
+/// a progress field gets no step.
 #[test]
-fn a_completion_says_its_progress_and_a_metric_its_counter_at_the_hold() {
+fn completion_reports_progress() {
     const ONCE: &str = "adv_neon_lumin_kill_rampage_01";
     const DUNGEONS: &str = "adv_delves_unique_01";
     const RANK: &str = "expertise_gearcrafting_02_maxskill";
@@ -445,12 +445,9 @@ fn a_completion_says_its_progress_and_a_metric_its_counter_at_the_hold() {
 }
 
 /// The Friday challenge's crystal: its use from the bag gets no answer, as the client asks the
-/// player; a NO sends nothing and leaves no adventure held. The YES, `RequestAdventure` with the
-/// crystal as giver, accepts its 24-hour adventure and takes the crystal; a second use, the crystal
-/// gone, is cancelled. A challenge level reached (the coin game's tier) completes the adventure at
-/// the next tick.
+/// player; a NO sends nothing and leaves no adventure held.
 #[test]
-fn the_challenge_crystal_adds_its_adventure_and_a_challenge_completes_it() {
+fn challenge_crystal_adds_adventure() {
     const CRYSTAL: &str = "item/consumable/adventurecrystal/auto_24h_challenge_01";
     const CHALLENGE: &str = "adv_auto_24hour_challenge_01";
     let mut content = content();
@@ -678,9 +675,9 @@ fn shrine_world(pool: Vec<(String, f32)>) -> ShrineWorld {
     }
 }
 
-/// What [`shrine_world`] made: the fixture, Alice's outbox and what her join sent, and the giver's
-/// and the merchant's placed objects, each the count in the world and the entity ids of those near
-/// the arrival, and the ids of the unserved store's near it.
+/// What [`shrine_world`] made: the fixture, Alice's outbox and what her join sent. Also the
+/// giver's and the merchant's placed objects, each the count in the world and the entity ids of
+/// those near the arrival. Also the ids of the unserved store's near it.
 struct ShrineWorld {
     f: Fixture,
     to_alice: OutboxReader,
@@ -704,7 +701,7 @@ fn spawn_in(messages: &[RawMessage], id: i64) -> wire::WorldSpawnEntity {
 /// hex: the adventure giver's begin stands for the client's dialog and its `RequestAdventure` is
 /// accepted.
 #[test]
-fn a_spawn_shrines_giver_gives_its_adventure() {
+fn shrine_giver_gives_adventure() {
     let ShrineWorld {
         mut f,
         mut to_alice,
@@ -727,14 +724,13 @@ fn a_spawn_shrines_giver_gives_its_adventure() {
     assert!(body.windows(ID.len()).any(|w| w == ID.as_bytes()));
 }
 
-/// A shrine's NPCs are born as the client interacts with them: each running its brain, its
-/// behaviour host's f1 the component that runs it, there with the brain's states (OBSERVED, c1's
-/// outpost giver and merchant; else an NPC store's begin ends the game, FACT `FUN_1406fe2a0`), and
-/// the giver with the adventure it offers in its 0x336 s1.0, drawn from its prefab's pool, without
-/// which the client shows it no prompt (FACT `FUN_1405f5da0`). The giver's draw stands for the
-/// next player, and its `RequestAdventure` takes the adventure it shows, not the pool's other one.
+/// A shrine's NPCs are born as the client interacts with them. Each runs its brain, its behaviour
+/// host's f1 the component that runs it, there with the brain's states (c1's outpost giver and
+/// merchant). Else an NPC store's begin ends the game (`FUN_1406fe2a0`). The giver is born with
+/// the adventure it offers in its 0x336 s1.0, drawn from its prefab's pool. Without it the client
+/// shows it no prompt (`FUN_1405f5da0`).
 #[test]
-fn a_shrines_npcs_are_born_running_their_brains_and_the_giver_offering_what_it_accepts() {
+fn shrine_npcs_run_brains() {
     let ShrineWorld {
         mut f,
         mut to_alice,
@@ -808,11 +804,11 @@ fn a_shrines_npcs_are_born_running_their_brains_and_the_giver_offering_what_it_a
 }
 
 /// A shrine's Outpost Merchant is born with the official catalog in its 0x218 s1 f0 (the client's
-/// window reads the first catalog unchecked, FACT `FUN_1403537b0`), its begin stands for that
-/// window, a purchase of the Strongbox Key takes 500 Adventurine and gives the key, one it cannot
-/// pay for is refused alone and changes nothing, and a store trvd has no catalog for is not shown.
+/// window reads the first catalog unchecked, `FUN_1403537b0`). Its begin stands for that window. A
+/// purchase of the Strongbox Key takes 500 Adventurine and gives the key. One it cannot pay for is
+/// refused alone and changes nothing. A store trvd has no catalog for is not shown.
 #[test]
-fn a_spawn_shrines_merchant_sells_its_catalog_for_adventurine() {
+fn shrine_merchant_takes_adventurine() {
     let ShrineWorld {
         mut f,
         mut to_alice,
@@ -887,7 +883,7 @@ fn a_spawn_shrines_merchant_sells_its_catalog_for_adventurine() {
 /// (`libretrv_world::npcs::good_karma`): a monkey's begin stands for the client's dialog, and its
 /// `RequestAdventure` takes its adventure with the monkey as the giver.
 #[test]
-fn a_good_karma_monkey_gives_its_adventure() {
+fn karma_monkey_gives_adventure() {
     use libretrv_world::worlds::ZoneLevel;
     const MONKEY: &str = "npc/goodkarma/monkey_martialarts_ore_common";
     const KARMA: &str = "adv_good_karma_ore_common";
@@ -948,14 +944,10 @@ fn a_good_karma_monkey_gives_its_adventure() {
     assert!(accept.windows(8).any(|w| w == monkey.0.to_le_bytes()));
 }
 
-/// The owner's report: mined Formicite never counted toward its Agency adventure, whose `metric`
-/// step watches FormiciteMined (38), a counter nothing fed. Each Formicite ore broken by the block
-/// tool, its cube flying into the bag, now raises it, told in the next 0x1F2 delta for the client
-/// to count from (its progress the counter less the hold's f2); the second one meets the goal at
-/// the same tick, which completes the adventure and raises AdventuresCompleted (70) in the same
-/// delta.
+/// Mined Formicite counts toward its Agency adventure, whose `metric` step watches
+/// FormiciteMined (38), a counter nothing else feeds.
 #[test]
-fn mined_formicite_counts_toward_its_adventure_and_the_completion_counts_too() {
+fn formicite_counts_toward_adventure() {
     use libretrv_content::kiwi::{self, ChunkCells};
     use libretrv_content::tables::{activity_category, player_metric};
     use libretrv_entity::{Change, UpdateView, Val};
@@ -1085,13 +1077,13 @@ fn mined_formicite_counts_toward_its_adventure_and_the_completion_counts_too() {
     assert!(record.reached(FORMICITE));
 }
 
-/// During an event its daily adventure is offered and completing it pays its claim: in Snowfest
-/// (data/adventures.yaml `events`) the player's completions hold the givers' gate, the hub stands
-/// the Candoria giver as the server's object with its adventure in its 0x336, the request takes
-/// it, two snowmen complete it and its 25 Pristine Snow are paid; once Snowfest ended the gate and
+/// During an event its daily adventure is offered and completing it pays its claim. In Snowfest
+/// (data/adventures.yaml `events`) the player's completions hold the givers' gate. The hub stands
+/// the Candoria giver as the server's object with its adventure in its 0x336. The request takes
+/// it, two snowmen complete it and its 25 Pristine Snow are paid. Once Snowfest ended the gate and
 /// the giver go.
 #[test]
-fn during_an_event_its_daily_adventure_is_offered_and_completing_it_pays_its_claim() {
+fn event_daily_adventure_pays() {
     use crate::world::content::calendar_testing::at;
     use crate::world::content::{Calendar, CalendarData};
     const EVENT_GIVER: &str = "npc/events/2024/december_hub_quest_candy";
@@ -1227,13 +1219,13 @@ fn during_an_event_its_daily_adventure_is_offered_and_completing_it_pays_its_cla
     assert!(instance.objects().all(|object| object.path != EVENT_GIVER));
 }
 
-/// The hub's givers as the client is told them once in play and at each turn (QF4, G5, G10): a
-/// giver of a pool shows the offer drawn for its id and its rotation's turn, over the capture's
-/// s1.0, and only that one is taken; at the next turn whose draw differs the tick tells the new
-/// one, and nothing within a turn; a yearly event's giver off its event and a giver of an event
-/// daily no event names stand with an empty s1.0 and refuse their adventure.
+/// The hub's givers as the client is told them once in play and at each turn. A giver of a pool
+/// shows the offer drawn for its id and its rotation's turn, over the capture's s1.0, and only
+/// that one is taken. At the next turn whose draw differs the tick tells the new one, and
+/// nothing within a turn. A yearly event's giver off its event and a giver of an event daily no
+/// event names stand with an empty s1.0. They refuse their adventure.
 #[test]
-fn a_givers_offer_turns_with_its_rotation_and_one_off_its_event_offers_nothing() {
+fn giver_offer_follows_rotation() {
     const EVENT_GIVER: &str = "npc/events/2024/december_hub_quest_candy";
     const EVENT_DAILY: &str = "dec_2024_daily_candy";
     const LOOSE_GIVER: &str = "npc/events/hub_capybara";
@@ -1357,12 +1349,12 @@ fn a_givers_offer_turns_with_its_rotation_and_one_off_its_event_offers_nothing()
 }
 
 /// With the calendar on, a game day's first entry pays the weekday's crystal's claim (a
-/// Wednesday's, the gem upgrades), whose crystal is used on grant: its 24-hour adventure held and
-/// no bag holding it, both in the entry; a second entry that day holds nothing more, and the next
-/// Wednesday's start, the player still in, tells them in one frame, the crystal in the claim's
-/// receipt (0x2E8) and in no bag add (OBSERVED).
+/// Wednesday's, the gem upgrades), whose crystal is used on grant. Its 24-hour adventure is held
+/// and no bag holds it, both in the entry. A second entry that day holds nothing more. The next
+/// Wednesday's start, the player still in, tells them in one frame. The crystal is in the claim's
+/// receipt (0x2E8) and in no bag add.
 #[test]
-fn the_days_first_entry_holds_its_24_hour_adventure_and_pays_its_crystal() {
+fn first_entry_pays_daily_crystal() {
     use crate::world::content::calendar_testing::at;
     use crate::world::content::{Calendar, CalendarData};
     const ADVENTURE: &str = "adv_auto_24hour_gemupgrades_01";
@@ -1497,7 +1489,7 @@ fn told_of(frames: &[Vec<RawMessage>], item: &str) -> (bool, bool) {
 /// adventure the book holds, with a claim, and every day's 24-hour adventure and crystal claim
 /// are the install's.
 #[test]
-fn the_installs_event_givers_and_login_crystals_are_whole() {
+fn event_givers_and_crystals_whole() {
     use libretrv_world::adventures::AdventuresData;
     let Some(root) = std::env::var_os("TRV_INSTALL") else {
         eprintln!("TRV_INSTALL is not set: skipped");
@@ -1526,18 +1518,9 @@ fn the_installs_event_givers_and_login_crystals_are_whole() {
     }
 }
 
-/// The delve's adventures (D10). Its cannot-advance NPC, born in a delve's world, is a giver:
-/// its spawn carries its offer in 0x336, its begin stands for the dialog, and its
-/// `RequestAdventure` for adv_daily_delve_findgeodian is taken; an interaction with it then moves
-/// that adventure, which the tick completes. A boss's death credits its tier's quest
-/// (`delve_boss_<boss>`) to the delve's zone: adv_daily_delve_bosses steps 1/2 and completes on
-/// the third in the death's frame, after the kill's GrantExperience, with its own experience
-/// before its `OnCompletedObjective` (OBSERVED run 4 T115), the lair's QuestRewardsGranted after
-/// them all (OBSERVED conn 18), and Welcome Back's delve step, which
-/// names the quest, with it; neither golden-thread delve row completes at once any longer. With
-/// the install `TRV_INSTALL` names, the definitions mirrored here are its own.
+/// The delve's adventures.
 #[test]
-fn a_delves_giver_npc_and_boss_deaths_move_its_adventures() {
+fn delve_deaths_move_adventures() {
     use libretrv_world::adventures::AdventuresData;
     use libretrv_world::delves::births::DelveBirth;
     use libretrv_world::delves::events::{DelveEvent, Part};
@@ -1762,8 +1745,8 @@ fn a_delves_giver_npc_and_boss_deaths_move_its_adventures() {
                 .find(|(key, ..)| key == id)
                 .map(|(_, op, _)| *op)
         };
-        // Its QuestRewardsGranted after the kill's GrantExperience and any completion (OBSERVED
-        // conn 18).
+        // Its QuestRewardsGranted after the kill's GrantExperience and any
+        // completion.
         let all = names(&messages);
         let rewards = all.iter().position(|name| name == "QuestRewardsGranted");
         let ends = all
@@ -1828,12 +1811,11 @@ fn tracked_told(frames: &[RawMessage]) -> Vec<String> {
     tracked.collect()
 }
 
-/// `SetHidden` sets the held state's base f1 (f6 op 2), kept with the record; a hidden step's
-/// `TrackObjective` gets f9 "" as a done one's does (OBSERVED the reject), shown again it is
-/// tracked; a give-up answers f6 op 3 with f9 "" for the tracked one, and a thread's step is not
-/// given up.
+/// `SetHidden` sets the held state's base f1 (f6 op 2), kept with the record. A hidden step's
+/// `TrackObjective` gets f9 "" as a done one's does (the reject). Shown again, it is tracked. A
+/// give-up answers f6 op 3 with f9 "" for the tracked one, and a thread's step is not given up.
 #[test]
-fn a_hidden_step_refuses_its_track_and_a_give_up_removes_it() {
+fn hidden_step_refuses_tracking() {
     const STEP: &str = "a_thread_step";
     let mut content = content();
     let mut book = Activities::clone(&content.activities);
@@ -1897,11 +1879,11 @@ fn a_hidden_step_refuses_its_track_and_a_give_up_removes_it() {
     );
 }
 
-/// The tick inside a session: a game day's end tells f11 whole, every count 0, and an adventure
-/// past its seconds goes as f6 op 3, f9 "" with it when it was tracked (ours: no capture holds
-/// either in a session).
+/// The tick inside a session. A game day's end tells f11 whole, every count 0. An adventure
+/// past its seconds goes as f6 op 3, f9 "" with it when it was tracked. No capture holds either
+/// in a session.
 #[test]
-fn the_tick_starts_a_new_day_and_takes_away_an_ended_adventure() {
+fn new_day_removes_ended_adventure() {
     use libretrv_content::binfab::{self, Value};
     let giver = 900_010_u64;
     let (mut f, mut to_alice) = pebble_host(giver, content());
@@ -1937,7 +1919,7 @@ fn the_tick_starts_a_new_day_and_takes_away_an_ended_adventure() {
     assert!(record.held.is_empty() && record.day_ends > 1);
 }
 
-/// The tutorial popups' events move their steps (FACT, the authority's shared slots 30 and 29):
+/// The tutorial popups' events move their steps (the authority's shared slots 30 and 29):
 /// the story's popup its `tutorialstory` step alone, which the tick completes.
 #[test]
 fn a_tutorial_popup_moves_its_step() {
@@ -1983,7 +1965,7 @@ fn a_tutorial_popup_moves_its_step() {
 /// A craft's step moves a `craftingComplete` that names stations by its station's prefab, here a
 /// hub entry's spawn (form B, its own 0x0 f0), and none made away from it.
 #[test]
-fn a_craft_at_a_named_station_moves_its_step() {
+fn station_craft_moves_step() {
     use libretrv_world::crafting::CraftProgress;
     const DONATE: &str = "adv_donate_at_the_aide";
     let mut content = content();
@@ -2038,13 +2020,11 @@ fn a_craft_at_a_named_station_moves_its_step() {
 }
 
 /// A completion's claim counts toward the step its thread holds after it, whose op 1 in the
-/// completion's own update carries the progress (OBSERVED g1021 c18: expertise_fluxion_04 held at
-/// 3 of 10 dragon coins as expertise_fluxion_03 completed, its claim 3 dragon coins); fluxion 03,
-/// whose counter nothing feeds, completes as soon as held (data/golden_thread.yaml). An adventure's
-/// donation in the claim is used on grant: counted too, in the receipt (0x2E8) and in no bag,
-/// before and after its use (OBSERVED, data/used_on_grant.yaml).
+/// completion's own update carries the progress. When expertise_fluxion_03 completes with its
+/// claim of 3 dragon coins, expertise_fluxion_04 is held at 3 of 10. Fluxion 03, whose counter
+/// nothing feeds, completes as soon as held (data/golden_thread.yaml).
 #[test]
-fn a_completions_claim_counts_toward_the_next_steps_itemacquired() {
+fn claim_counts_as_itemacquired() {
     const COIN: &str = "item/crafting/dragoncoin";
     const DONATION: &str = "item/consumable/donation/auto_adventure_complete_geodian_topside";
     const VOTE: &str = "expertise_fluxion_03";
@@ -2141,17 +2121,14 @@ fn a_completions_claim_counts_toward_the_next_steps_itemacquired() {
     assert_eq!(record.get(COINS).unwrap().progress, 4);
 }
 
-/// With the install `TRV_INSTALL` names: every non-event objective of the install (each step of a
-/// thread and each adventure of a non-event file, its set's parts too; Crystallogy, which the
-/// client refuses, and the test file left out) asks for what trvd moves or what is blocked: its
-/// type a `progress` hook, its counter fed (data/metrics.yaml), its `requestWorld` a world trvd
-/// serves, a `quest` step a quest a world produces, or else data/adventures.yaml `blocked` (or
-/// data/world_quests.yaml's for a quest). Blockers track serving: no blocker is raised by what it
-/// says is not (a hooked type, a fed counter, a served world), each is still asked for, and each
-/// golden_thread.yaml `auto_complete` step waits as its row says (`blocked` exactly when one of
-/// its parts is).
+/// With the install `TRV_INSTALL` names. Every non-event objective of the install asks for what
+/// trvd moves or what is blocked. That covers each step of a thread and each adventure of a
+/// non-event file, its set's parts too. Crystallogy, which the client refuses, and the test file
+/// are left out. Its type is a `progress` hook, its counter fed (data/metrics.yaml) and its
+/// `requestWorld` a world trvd serves. A `quest` step asks for a quest a world produces. Or else
+/// it is in data/adventures.yaml `blocked` (or data/world_quests.yaml's for a quest).
 #[test]
-fn the_installs_non_event_objectives_map_to_a_hook_or_a_blocker() {
+fn objectives_have_hook_or_blocker() {
     use libretrv_content::tables::PLAYER_METRICS;
     use libretrv_store::WorldKind;
     use libretrv_world::adventures::AdventuresData;
@@ -2308,12 +2285,12 @@ fn the_installs_non_event_objectives_map_to_a_hook_or_a_blocker() {
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
-/// An agency adventure's completion pays class experience by data/adventures.yaml `experience`:
-/// 2 × its field 11 lair clears at the zone the player counts, here the hub's (a level 1 class's
-/// Novice: tuning.yaml `xp.lair[0]`), slowed by `xp.slowdown`; a club adventure (category 2), whose
-/// field 11 is club experience, pays none.
+/// An agency adventure's completion pays class experience by data/adventures.yaml `experience`.
+/// That is 2 * its field 11 lair clears at the zone the player counts, here the hub's (a level 1
+/// class's Novice: tuning.yaml `xp.lair[0]`), slowed by `xp.slowdown`. A club adventure (category
+/// 2), whose field 11 is club experience, pays none.
 #[test]
-fn an_agency_adventure_pays_lair_clears_of_class_experience() {
+fn agency_pays_lair_clear_experience() {
     const AGENCY: &str = "adventure_highlands_any_dungeons_01";
     const CLUB: &str = "adv_club_any_dungeons_01";
     let mut content = content();

@@ -1,8 +1,5 @@
 //! trvd's telemetry end to end: its book reads the worlds' numbers on its own timer and
-//! `telemetry.report` sums a window of it; with telemetry off the method says so. Every client call
-//! counts once by its kind, with how trvd met it, its shape and, for a request the client waits
-//! on, its answer time; and play shows in the usage by feature, world and session. Every value is
-//! made up.
+//! `telemetry.report` sums a window of it; with telemetry off the method says so.
 
 mod support;
 
@@ -117,7 +114,7 @@ fn usage() -> Request {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn the_book_reads_the_worlds_think_times_and_a_report_sums_its_window() {
+async fn book_reads_think_times() {
     // A loaded test machine may take one think past the 40 ms default; this test reads the
     // think times, not slow thinks, so no think counts as slow here.
     let thresholds = Thresholds {
@@ -184,7 +181,7 @@ async fn the_book_reads_the_worlds_think_times_and_a_report_sums_its_window() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn unanswered_calls_count_once_per_kind_with_their_shape_and_an_answered_request_is_timed() {
+async fn unanswered_calls_counted_per_kind() {
     const MARKER: &str = "ZQTELEMETRYMARK GPU 9000";
     let harness = Harness::start_with(merged_at_once()).await;
     let glyph = 900_000_000_000_981;
@@ -292,7 +289,7 @@ fn guard(name: &str) -> Option<u32> {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn every_client_call_is_counted_once_and_none_ends_the_connection() {
+async fn client_calls_counted_once() {
     let harness = Harness::start_with(merged_at_once()).await;
     let glyph = 900_000_000_000_982;
     harness.allow_and_skip(glyph, "Zqprobe").await;
@@ -353,7 +350,7 @@ async fn every_client_call_is_counted_once_and_none_ends_the_connection() {
         .collect();
     assert!(
         unlisted.is_empty(),
-        "unhandled but not in docs/research/unhandled-net-events.md: {unlisted:?}"
+        "unhandled but not in tests/data/unhandled-net-events.md: {unlisted:?}"
     );
     let handled: Vec<&String> = listed
         .iter()
@@ -364,10 +361,10 @@ async fn every_client_call_is_counted_once_and_none_ends_the_connection() {
     }
 }
 
-/// The names docs/research/unhandled-net-events.md lists, in its `text` blocks.
+/// The names tests/data/ lists, in its `text` blocks.
 fn unhandled_in_note() -> std::collections::BTreeSet<String> {
-    let note = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../docs/research/unhandled-net-events.md");
+    let note =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/unhandled-net-events.md");
     let note = std::fs::read_to_string(note).unwrap();
     let mut names = std::collections::BTreeSet::new();
     let mut in_block = false;
@@ -385,7 +382,7 @@ fn unhandled_in_note() -> std::collections::BTreeSet<String> {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_refused_request_is_counted_by_type_and_class_and_closes_as_refused() {
+async fn refused_request_counted_and_closed() {
     let harness = Harness::start_with(merged_at_once()).await;
     let glyph = 900_000_000_000_983;
     harness.allow_and_skip(glyph, "Zqrefused").await;
@@ -465,7 +462,7 @@ async fn a_refused_request_is_counted_by_type_and_class_and_closes_as_refused() 
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_client_that_drops_without_logging_out_is_a_crash_suspect_and_one_that_logs_out_is_not() {
+async fn unclean_drop_is_crash_suspect() {
     let harness = Harness::start_with(Options {
         telemetry: Some(TelemetrySettings {
             thresholds: Thresholds {
@@ -563,11 +560,11 @@ async fn a_client_that_drops_without_logging_out_is_a_crash_suspect_and_one_that
     }
 }
 
-/// A window close's logout is the client's "log off", never the menu's own; a gap next to a frame
+/// A window close's logout is the client's "log off", never the menu's own. A gap next to a frame
 /// that sets the draw distance, the frame before it or the one that closes it, is the client's
-/// settings pause (Settings > Video stops it there), while one between plain frames is a stall.
+/// settings pause. Settings > Video stops it there. One between plain frames is a stall.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_window_close_logs_off_and_a_video_settings_pause_is_no_stall() {
+async fn settings_pause_is_no_stall() {
     let harness = Harness::start_with(Options {
         telemetry: Some(TelemetrySettings {
             thresholds: Thresholds {
@@ -650,7 +647,7 @@ async fn a_window_close_logs_off_and_a_video_settings_pause_is_no_stall() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn play_shows_in_usage_by_feature_and_world_and_a_session_by_its_length() {
+async fn usage_by_feature_and_world() {
     use libretrv_content::tables::{Prefab, Prefabs};
     // A prefab trvd serves no use of: its begin is cancelled.
     const USED: &str = "zqprobe/use";

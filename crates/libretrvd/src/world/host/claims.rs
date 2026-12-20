@@ -1,14 +1,8 @@
-//! A player's Claims window: the claims it lists at its entry
-//! ([`WorldHost::listed_claims`]), the answer to its look at them ([`WorldHost::claims_seen`]),
-//! its CLAIM and CLAIM ALL ([`WorldHost::claim`], [`WorldHost::claim_all`]), an admin's gift
-//! ([`WorldHost::give_gift`]), a redeem code's ([`WorldHost::redeem_code`]) and a reward of play,
-//! paid or waiting ([`WorldHost::give_claim`]). A `ClaimTitleColor` pays its name colour
-//! (`super::titles`).
-//!
-//! A claim whose items would put its player past a carry limit (`Registry::carry_room`) waits:
-//! a reward is stored waiting, a hidden claim is left for later, and a CLAIM gets
-//! `ClaimFailed (id, 3)` with the line `$Claims_ItemCapReached` in its frame (ours the code; the
-//! line's key is the install's, which no client code reads, so INFERRED the server's).
+//! A player's Claims window: the claims it lists at its entry ([`WorldHost::listed_claims`]) and
+//! the answer to its look at them ([`WorldHost::claims_seen`]). It covers its CLAIM and CLAIM ALL
+//! ([`WorldHost::claim`], [`WorldHost::claim_all`]), an admin's gift ([`WorldHost::give_gift`]),
+//! a redeem code's ([`WorldHost::redeem_code`]) and a reward of play, paid or waiting
+//! ([`WorldHost::give_claim`]).
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -29,12 +23,12 @@ use super::{Delivery, WorldHost};
 use crate::protocol;
 use crate::world::content::{Claiming, Cost, GRANT_ITEM, Product, PurchaseRefusal, RewardsData};
 
-/// `ClaimFailed`'s code for a claim past a carry limit (ours: the client shows
-/// `$Claims_InventoryFull` for every code but 1 and 2, FACT `FUN_14058b4e0`), with
+/// `ClaimFailed`'s code for a claim past a carry limit (the client shows
+/// `$Claims_InventoryFull` for every code but 1 and 2, `FUN_14058b4e0`), with
 /// [`ITEM_CAP_REACHED`] in the same frame.
 const CAP_REACHED: i64 = 3;
 
-/// The line that tells a claim waits for a carry limit (the install's key, module docs).
+/// The line that tells a claim waits for a carry limit (the install's key).
 const ITEM_CAP_REACHED: &str = "$Claims_ItemCapReached";
 
 /// An ad-hoc claim's items and text, its row's `adhoc`.
@@ -60,10 +54,10 @@ pub(crate) enum Gift {
 pub(crate) enum GiftRefusal {
     #[error("no claim template of that key")]
     NoTemplate,
-    /// A template whose requirement level the window would hide it by (FACT f12).
+    /// A template whose requirement level the window would hide it by (f12).
     #[error("the window hides that template behind its requirement")]
     Hidden,
-    /// A claim that does not fit the client's class (ours).
+    /// A claim that does not fit the client's class.
     #[error("that claim does not fit the client's class")]
     Guarded,
     #[error("the game has no item with that prefab")]
@@ -88,7 +82,7 @@ pub(crate) enum RedeemRefusal {
 }
 
 impl RedeemRefusal {
-    /// Its answer (ours: the client has no redeem path, FACT, so no text of its own).
+    /// Its answer (the client has no redeem path, so no text of its own).
     pub(crate) fn line(self) -> &'static str {
         match self {
             Self::TooSoon => "Wait a moment before you try a code again.",
@@ -100,7 +94,7 @@ impl RedeemRefusal {
     }
 }
 
-/// The answer to a redeemed code (ours).
+/// The answer to a redeemed code.
 pub(crate) const REDEEMED: &str = "Code redeemed: its reward waits in your Claims window.";
 
 /// A new claim given at `now`: waiting, unseen and shown.
@@ -135,7 +129,6 @@ pub(crate) struct Reward<'a> {
 
 /// What [`WorldHost::give_claim`] gave, for its caller's frame.
 pub(crate) struct Gave {
-    /// The goods' own update.
     pub(crate) update: Option<RawMessage>,
     /// The 0x2E8 delta adding its claims to the window of its player in a world.
     pub(crate) added: Option<Delta>,
@@ -165,10 +158,10 @@ pub(super) struct Listed {
     pub(super) element: Val,
 }
 
-/// Trims `listed`, a window's claims, to the [`CLAIMS_KEPT`] the window lists (FACT 0x15e,
-/// `FUN_1401910d0`) after an addition: the oldest receipt (a claim claimed or expired) goes first,
-/// the oldest waiting claim only when every one waits, which the store keeps for the next entry to
-/// list. Returns the keys removed, for the delta that removes them.
+/// Trims `listed`, a window's claims, to the [`CLAIMS_KEPT`] the window lists (0x15e,
+/// `FUN_1401910d0`) after an addition. The oldest receipt (a claim claimed or expired) goes first.
+/// The oldest waiting claim goes only when every one waits, and the store keeps it for the next
+/// entry to list. Returns the keys removed, for the delta that removes them.
 fn trim_window(listed: &mut Vec<Listed>) -> Vec<u64> {
     let mut removed = Vec::new();
     while listed.len() > CLAIMS_KEPT {
@@ -220,10 +213,6 @@ impl WorldHost {
     /// `session`'s window looked at its claims `looks` times in one burst (`ClientSeenAll`): the
     /// unseen claims it lists are marked seen, and the client is told in one
     /// frame.
-    ///
-    /// # Errors
-    ///
-    /// [`StoreError`] when the store fails; nothing changed or answered then.
     pub(crate) fn claims_seen(
         &mut self,
         store: &mut Store,
@@ -313,10 +302,6 @@ impl WorldHost {
 
     /// A reward of play to `account`: the claims of `keys` as `claiming`
     /// gives them, paid at once or waiting, with `marks`; the caller tells [`Gave`].
-    ///
-    /// # Errors
-    ///
-    /// [`GiveError::Refused`] for any refusal but no room; nothing commits then.
     pub(crate) fn give_claim(
         &mut self,
         store: &mut Store,
@@ -338,10 +323,6 @@ impl WorldHost {
 
     /// [`WorldHost::give_claim`] of `reward`, a row's text kept in its `adhoc` as
     /// `{"text": [...]}`.
-    ///
-    /// # Errors
-    ///
-    /// As [`WorldHost::give_claim`].
     pub(crate) fn give_claim_with(
         &mut self,
         store: &mut Store,
@@ -484,9 +465,7 @@ impl WorldHost {
     }
 
     /// Pays `account`'s hidden waiting claims, oldest first, while they fit,
-    /// each set Claimed in the commit that gives it; none is listed. Returns their goods' updates,
-    /// what the Dragon Coin Boosts added to them, and whether one is left to retry: it did not
-    /// fit, or was refused.
+    /// each set Claimed in the commit that gives it; none is listed.
     pub(super) fn pay_hidden(
         &mut self,
         store: &mut Store,
@@ -532,7 +511,7 @@ impl WorldHost {
         let refused = GiveError::Refused(PurchaseRefusal::NotAllowed);
         let product = self.claim_product(row).ok_or(refused)?;
         // A name colour's (a board's prize, `contests`): given first, so that a claim set Claimed
-        // has always paid it; for the template's seconds (ours), worn as a phone's mark is.
+        // has always paid it; for the template's seconds, worn as a phone's mark is.
         let colour = (row.template.as_ref())
             .and_then(|key| self.registry.content().claims.get(key))
             .and_then(|claim| Some((claim.title_colour?, claim.expires_in)));
@@ -560,10 +539,6 @@ impl WorldHost {
 
     /// An admin's gift to `account`: a claim that waits, listed at
     /// once in the window of its player in a world, with the client's toast; whether it is in one.
-    ///
-    /// # Errors
-    ///
-    /// [`GiftRefusal`]; nothing is stored then.
     pub(crate) fn give_gift(
         &mut self,
         store: &mut Store,
@@ -583,10 +558,6 @@ impl WorldHost {
     }
 
     /// The waiting claim `gift` gives at `now`, its id new and its seq left for the store.
-    ///
-    /// # Errors
-    ///
-    /// [`GiftRefusal::NoTemplate`], [`GiftRefusal::NoItem`], or one of [`Self::gift_listed`]'s.
     pub(crate) fn gift_claim(&self, gift: &Gift, now: i64) -> Result<ClaimRow, GiftRefusal> {
         let row = match gift {
             Gift::Template(key) => self.waiting(key, now).ok_or(GiftRefusal::NoTemplate)?,
@@ -610,15 +581,10 @@ impl WorldHost {
     }
 
     /// `account`'s player's `/redeem` at `at` of the code that reads as the digest `code`
-    /// (`crate::identity::codes::redeem_digest`; `None` for text that is none): a live redeem
+    /// (`crate::identity::codes::redeem_digest`; `None` for text that is none). A live redeem
     /// code it has not redeemed puts the code's claim in its Claims window, with the client's
-    /// toast, as an admin's gift does; one use spent, the redemption kept and the claim stored in
-    /// one transaction. A player tries one code in data/rewards.yaml's `codes.redeem_every_ms`
-    /// (ours), so that guessing is slow.
-    ///
-    /// # Errors
-    ///
-    /// The refusal; nothing is stored then.
+    /// toast, as an admin's gift does. One use is spent, the redemption kept and the claim stored
+    /// in one transaction.
     pub(crate) fn redeem_code(
         &mut self,
         store: &mut Store,
@@ -685,10 +651,6 @@ impl WorldHost {
 
     /// The claim of an admin's gift of `adhoc` to every account (`claims.grant_all`), expiring at
     /// `expires` (Unix ms), its id and seq left for each account's own.
-    ///
-    /// # Errors
-    ///
-    /// [`GiftRefusal::NoItem`], or one of [`Self::gift_listed`]'s.
     pub(crate) fn gift_row(&self, adhoc: &AdHoc, expires: i64) -> Result<ClaimRow, GiftRefusal> {
         let now = self.registry.wall_ms(Instant::now());
         let items = &self.registry.content().items;
@@ -739,9 +701,7 @@ impl WorldHost {
 
     /// `session`'s player's CLAIM of its claim `id` at `at`, answered in one frame:
     /// a waiting claim its window lists is paid, a repeat succeeds again, and any other gets
-    /// `ClaimFailed`. A press within `claims.claim_every_ms` of its last gets `ClaimFailed (id, 0)`
-    /// and touches no row: the client keeps that much between presses itself (FACT), so only a
-    /// modified one presses faster.
+    /// `ClaimFailed`.
     pub(crate) fn claim(&mut self, store: &mut Store, session: SessionId, id: &str, at: Instant) {
         let every = Duration::from_millis(RewardsData::builtin().claims.claim_every_ms);
         let Some(member) = self.members.get_mut(&session) else {

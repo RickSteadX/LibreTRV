@@ -1,18 +1,5 @@
 //! Cornerstones on the wire (`libretrv_world::cornerstone`, the builders of `crate::protocol`'s
-//! `cornerstones` module): a player's claim of a plot and what each player is told of it.
-//!
-//! A claim is the client's `BeginOrQueueInteraction` on the plot ([`WorldHost::world_interaction`],
-//! OBSERVED, every claim of the goldens). One from beyond [`build::BUILD_REACH`] of the plot
-//! (ours), or one libretrv-world refuses, gets no answer at all (OBSERVED: a refused claim got none,
-//! not even a cancel). The plot's events and updates go to the players who hold its lot's column,
-//! and the owner's 0x96 to every player in the world (OBSERVED: the claims of the goldens reached
-//! a watcher who held the plot, other players' 0x96 every player).
-//!
-//! The cornerstone window's slot events ([`WorldHost::slot_event`]) change what the store keeps of
-//! the player's slots, and libretrv-world the cornerstone standing in its world: a choice of slot
-//! claims its plot again with that slot's content, a slot cleared while it stands claims it again
-//! empty, and the damage setting goes to its plot's 0x92 f9. The player's own 0x96 answers each
-//! (INFERRED, no golden holds one).
+//! `cornerstones` module): a player's claim of a plot and what each player is sent of it.
 
 use std::time::Instant;
 
@@ -95,7 +82,7 @@ impl WorldHost {
         true
     }
 
-    /// `session`'s player's slot event `event` at `now` (module docs): what libretrv-world sends
+    /// `session`'s player's slot event `event` at `now`: what libretrv-world sends
     /// goes out, then the 0x96 answer; a refused choice is answered with the setting kept. The
     /// damage switch's (`/cornerstonedamageable`) is followed by its line ([`damageable_line`]).
     pub(crate) fn slot_event(
@@ -240,7 +227,7 @@ impl WorldHost {
     }
 
     /// The sign the entry's plot on the lot of `spec` shows ([`crate::HubEntry::plots`]) to the
-    /// player of `to` in a hub; none in an adventure world (ours).
+    /// player of `to` in a hub; none in an adventure world.
     pub(super) fn plot_sign(&self, to: SessionId, spec: &PlotSpec) -> Option<&str> {
         let world = self.registry.world_of(to)?;
         if self.registry.instance(world)?.kind() != WorldKind::Hub {
@@ -349,7 +336,7 @@ impl WorldHost {
 }
 
 /// The line that tells a player its cornerstone's damage switch as it now stands: the install's
-/// keys, which the exe never names, so the official server's (INFERRED).
+/// keys, which the exe never names, so the official server's.
 fn damageable_line(damageable: bool) -> &'static str {
     if damageable {
         "$SlashCommand_CornerstoneDamageable_CanDamage"

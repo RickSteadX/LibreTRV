@@ -1,10 +1,6 @@
-//! `f32` transcendentals the same on every machine (design wg2 3.14, 3.15) for the port of the
+//! `f32` transcendentals the same on every machine (3.15) for the port of the
 //! exe's noise nodes ([`super::noise`]), which calls `sinf`, `cosf`, `atan2f` and `powf` from the
-//! C runtime. Each is worked out in `f64` from exactly rounded operations (the
-//! `f64` set of [`super::detmath`], and a sine and cosine of our own here) and rounded once to
-//! `f32`: within an `f32` unit in the last place of the true value, and never libm's, whose last
-//! bits differ between platforms. So the nodes that call them are no longer bit-exact with the
-//! exe's (no official seed exists to compare with anyway); a change here changes worlds.
+//! C runtime.
 
 use super::detmath;
 
@@ -37,7 +33,7 @@ const TERMS: [f64; 18] = [
 ];
 
 /// The sine and cosine of `x`: `x` less the nearest multiple `k` of π/2, the Taylor sums on the
-/// rest, swapped and signed by `k`'s quadrant. Accurate where `|x| < 2^20 · π/2`; beyond it still
+/// rest, swapped and signed by `k`'s quadrant. Accurate where `|x| < 2^20 * π/2`; beyond it still
 /// the same on every machine.
 fn sin_cos(x: f64) -> (f64, f64) {
     if !x.is_finite() {
@@ -72,7 +68,7 @@ pub(crate) fn cosf(x: f32) -> f32 {
     sin_cos(f64::from(x)).1 as f32
 }
 
-/// `atan2f(y, x)`: the angle of `(x, y)` from the x axis, in −π to π.
+/// `atan2f(y, x)`: the angle of `(x, y)` from the x axis, in -π to π.
 pub(crate) fn atan2f(y: f32, x: f32) -> f32 {
     detmath::atan2(f64::from(y), f64::from(x)) as f32
 }
@@ -92,7 +88,7 @@ mod tests {
     }
 
     #[test]
-    fn they_match_the_true_values_within_an_f32_ulp() {
+    fn matches_true_values_within_ulp() {
         let spread = (-2_000..=2_000).map(|i| i as f32 * 0.0137 + (i % 11) as f32 * 1e-4);
         for x in spread
             .clone()

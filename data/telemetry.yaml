@@ -1,14 +1,10 @@
 # What trvd's telemetry knows of the 103-457 client's calls (crates/libretrvd/src/telemetry).
-# Built into trvd; every name is checked when it loads against the schema set exe-103-457
-# (SIGNATURES and the message types), trvd's own event names and `observed_names:`, and a row
-# naming none of them is skipped with a warning. Markers: FACT (the exe), OBSERVED (a capture),
-# INFERRED, ours (a rule trvd makes).
 schema_set: exe-103-457
 
-# Client net-event names the schema set lacks (OBSERVED, the S7 catalogue).
+# Client net-event names the schema set lacks (the S7 catalogue).
 observed_names: [Ping, Loot, Equip, LogFps]
 
-# Feature area by WORLD_NET_EVENT field 4, the handling component (docs/research/protocol-map/components.md).
+# Feature area by WORLD_NET_EVENT field 4, the handling component.
 # A component not listed falls back to `named_areas:`, then to `c<n>`.
 areas:
   {8: inventory, 10: classes, 18: movement, 28: movement, 30: trade, 44: emotes, 47: hotbar, 49: loot_collector,
@@ -64,8 +60,8 @@ named_areas:
   CLUB_INVITE_ACCEPT: clubs, CLUB_INVITE_DECLINE: clubs, PVP_INVITE: pvp, PVP_INVITE_RESULT: pvp,
   PLATFORM_SESSION_JOIN: session, LATENCY_REPLY: diagnostics, KEY_EXCHANGE: login, KEY_EXCHANGE_DATA: login}
 
-# The net events the client sends to the server, 263 (FACT: a +0xC0 or +0x108 sender or a
-# from-client handler in the exe; OBSERVED S7: Ping, Loot, Equip, LogFps).
+# The net events the client sends to the server, 263 (a +0xC0 or +0x108 sender or a
+# from-client handler in the exe; seen S7: Ping, Loot, Equip, LogFps).
 client_events:
   [AcceptOffer, AddFavorite, AddListingInternal, AddToDelveUsable, AddToDisplayPriorityList, AddToFavorites,
   ApplyInfluencer, ApplyPreview, AssignToHubWorld, BanishNpc, BeginCrafting, BeginJumpWithId,
@@ -115,12 +111,10 @@ client_events:
   UnequipPetAppearance, UnequipSkin, UnequipTitle, UnlockNextSlot, UnlockNode, UnlockStarterClass,
   UpdateDepth, UpdateFeaturedProduct, Upgrade, UpgradeItem, UserRequestRemoveEffect, VerifySlot, Vote]
 
-# The top-level and session-data types the client builds (FACT, the exe), with their type id
-# and connection (as, world, map; every for the key exchange, which starts each connection; unknown
-# where neither the set nor a capture says), and the answer types the replies name. MAPDATA_PING is
-# the echo of the server's (OBSERVED). The key exchange: FACT, the reset routine every connection
-# object runs (docs/research/p1-frame-layer.md §5); OBSERVED KEY_EXCHANGE_DATA first on the AS, world
-# and map-data connections on the rig (103-473, docs/flows.md).
+# The top-level and session-data types the client builds, with their type id and connection.
+# The connection is as, world or map, or every for the key exchange, which starts each
+# connection. It's unknown where neither the set nor the official traffic says. Also the answer
+# types the replies name.
 client_messages:
   AUTH_HANDSHAKE: {id: '0x0609C1E0', conn: as}
   AUTH_LOGIN: {id: '0x06BC3345', conn: as}
@@ -194,61 +188,54 @@ answer_messages:
   WORLD_LOC_NOTIFICATION: '0x04FD14B3'
   WORLD_TRANSFER: '0x0D1CA89F'
 
-# Requests the client waits on: the answers that close one (net-event names,
-# `ReceiveItemRPC/<inner>` for an item RPC answer by its param 1, or message types), the answers
-# trvd sends on a refusal (`refused:`), and the late and never bounds in ms. A refusal the
-# dispatch records while handling the request closes it as refused too. never_ms is 30000 unless
-# given (ours: the client keeps no deadline in game, FACT); the login stages have the
-# client's 120 s stage clock, on wall time (FACT FUN_1404397c0, FUN_1404393b0). Bounds marked ours only decide what counts as late.
-# `shared: true` where an answer's name also goes to this client about other players (FACT,
-# protocol/events.rs: `ReceiveItemRPC` relays the others' aims, leaps and dashes): such an answer
-# closes a request only when its field 0 is the connection's own entity. Every other answer here
-# goes to the asker alone (FACT, their encoders: `own`, the switcher, the shopper).
+# Requests the client waits on. Each has the answers that close one (net-event names,
+# `ReceiveItemRPC/<inner>` for an item RPC answer by its param 1, or message types). It has the
+# answers trvd sends on a refusal (`refused:`), and the late and never bounds in ms.
 replies:
-  - {ask: Ping, answers: [Ping], late_ms: 400, src: "OBSERVED p99 179 ms (s7 5.1); late ours, x2"}
-  # A delve gateway's Ready and Rush (crate::delves, D7); an unchanged UpdateDepth is never answered (OBSERVED).
-  - {ask: OnReady, answers: [WORLD_LOC_NOTIFICATION], late_ms: 400, src: "OBSERVED 109-126 ms ($DelveMatchmaker_GetReady), n 3; late ours"}
-  - {ask: OnRush, answers: [WORLD_TRANSFER], late_ms: 5000, src: "OBSERVED 2.00-2.36 s, n 3; late ours, x2"}
-  - {ask: AUTH_HANDSHAKE, answers: [AUTH_HANDSHAKE_ACK], late_ms: 10000, never_ms: 120000, src: "FACT 120 s stage clock"}
-  - {ask: AUTH_LOGIN, answers: [AUTH_RESP1], late_ms: 10000, never_ms: 120000, src: "FACT 120 s stage clock"}
-  - {ask: WORLD_HANDSHAKE, answers: [WORLD_HANDSHAKE_ACK], late_ms: 10000, never_ms: 120000, src: "FACT 120 s stage clock"}
-  - {ask: WORLD_HANDSHAKE_DONE, answers: [WORLD_PRE_CHALLENGE], late_ms: 10000, never_ms: 120000, src: "FACT 120 s stage clock"}
-  - {ask: WORLD_LOGIN, answers: [WORLD_LOGIN_FINISHED], late_ms: 10000, never_ms: 120000, src: "FACT 120 s stage clock"}
-  - {ask: WORLD_CHANNEL_JOIN, answers: [WORLD_DATA], late_ms: 10000, never_ms: 240000, src: "FACT the map load's clock: at 120 s it asks the hub (SD_JOIN_WORLD {0: 2}), restarts and fails at 240 s"}
-  - {ask: WORLD_READY, answers: [WORLD_LOCAL_PLAYER_LOADED], late_ms: 10000, never_ms: 120000, src: "FACT 120 s stage clock"}
-  - {ask: WORLD_POST_LOGIN_ACK, answers: [WORLD_POST_LOGIN_ACK_ACK], late_ms: 10000, never_ms: 120000, src: "FACT 120 s stage clock"}
-  - {ask: AUTH_PING, answers: [AUTH_PING], late_ms: 1000, src: ours}
-  - {ask: SLASH_COMMAND_LIST_REQUEST, answers: [SLASH_COMMAND_LIST], late_ms: 1000, src: "ours; FACT the client asks once and waits"}
-  - {ask: RequestProductList, answers: [HandleProductBookResponse], late_ms: 500, src: "OBSERVED 111 ms median"}
-  - {ask: RequestPaymentMethods, answers: [HandlePaymentMethods], late_ms: 600, src: "OBSERVED 218-236 ms"}
-  - {ask: RequestPurchase, answers: [HandlePurchaseUpdate], late_ms: 3500, src: "OBSERVED up to 1.70 s"}
-  - {ask: ClientSeenAll, answers: [ClaimsSeenCompleted], late_ms: 400, src: "OBSERVED 93-116 ms"}
-  - {ask: ClientClaimed, answers: [ClaimSucceeded, ClaimFailed], late_ms: 400, src: "OBSERVED 96-134 ms, n 6 (aw 5, na 1)"}
-  - {ask: ClientClaimedAll, answers: [ClaimAllCompleted], late_ms: 2000, src: ours}
-  - {ask: ReceiveItemRPCFromClient/ResetName, answers: [ReceiveItemRPC/OnNameChangeReponse, ReceiveItemRPC/OnConsumedItem], late_ms: 2000, shared: true, src: "ours; FACT the answers, FUN_1406fc650 and FUN_140231100"}
-  - {ask: Loot, answers: [OnQueuedText], late_ms: 400, src: "OBSERVED 103-153 ms"}
-  - {ask: SetClass, answers: [OnClassChangeComplete], late_ms: 400, src: "OBSERVED 153-196 ms, n 2 (aw, na)"}
-  - {ask: SetSubclass, answers: [OnSubclassChangeComplete], late_ms: 400, src: "OBSERVED 99 ms, n 1 (aw)"}
-  - {ask: SetTemporaryClass, answers: [OnClassChangeComplete], late_ms: 2000, src: "INFERRED, same component"}
-  - {ask: ResetTemporaryClass, answers: [OnClassChangeComplete], late_ms: 2000, src: "INFERRED, same component"}
-  - {ask: UpgradeItem, answers: [ReceiveItemRPC/OnUpgradeFinished], late_ms: 2000, shared: true, src: ours}
-  - {ask: ReceiveItemRPCFromClient/Upgrade, answers: [ReceiveItemRPC/OnUpgradeFinished], late_ms: 400, shared: true, src: "OBSERVED 109 ms, lockbox"}
-  - {ask: ReceiveItemRPCFromClient/Grant, answers: [ReceiveItemRPC/OnGrantComplete], late_ms: 400, shared: true, src: "OBSERVED 162 ms, n 1 (na; both names by their length, the kit blanks them)"}
-  - {ask: GetLeaderboardInternal, answers: [WORLD_LEADERBOARD_ENTRIES], late_ms: 700, src: "INFERRED as the radius request's"}
-  - {ask: GetLeaderboardFriendsInternal, answers: [WORLD_LEADERBOARD_ENTRIES], late_ms: 700, src: "INFERRED as the radius request's"}
-  - {ask: GetLeaderboardRadiusInternal, answers: [WORLD_LEADERBOARD_ENTRIES], late_ms: 700, src: "OBSERVED 315-319 ms, n 2 (na)"}
-  - {ask: GetLeaderboardRadiusFriendsInternal, answers: [WORLD_LEADERBOARD_ENTRIES], late_ms: 700, src: "INFERRED as the radius request's"}
-  - {ask: GetListingsInternal, answers: [WORLD_MARKET_LISTINGS, OnGetListingsFailure], late_ms: 2000, src: "OBSERVED 10 of 10 answered, 211-352 ms"}
-  - {ask: AddListingInternal, answers: [OnAddListingSuccess, OnAddListingFailure], late_ms: 2000, src: ours}
-  - {ask: GetSpecificListingDetailsInternal, answers: [OnGetSpecificListingDetailsSuccess], late_ms: 2000, src: ours}
-  - {ask: PurchaseListingInternal, answers: [OnPurchaseListingSuccess, OnPurchaseListingFailure], late_ms: 2000, src: ours}
-  - {ask: CancelListingInternal, answers: [OnCancelListingSuccess, OnCancelListingFailure], late_ms: 2000, src: ours}
-  - {ask: ClaimListingInternal, answers: [OnClaimListingSuccess, OnClaimListingFailure], late_ms: 2000, src: ours}
-  - {ask: ClaimExpiredListingInternal, answers: [OnClaimExpiredListingSuccess, OnClaimExpiredListingFailure], late_ms: 400, src: "OBSERVED 102-124 ms, n 2 (aw)"}
-  - {ask: CheckChestDepositInternal, answers: [OnChestDepositResponse], late_ms: 2000, src: "ours; FACT the answer, 103-475 0x14016cd80"}
-  - {ask: TransferItemInternal, answers: [OnTransferItemResponse], late_ms: 2000, src: "ours; FACT the answer, 103-475 0x14016bdd0"}
+  - {ask: Ping, answers: [Ping], late_ms: 400, src: "seen p99 179 ms (s7 5.1); late chosen here, x2"}
+  # A delve gateway's Ready and Rush (crate::delves); an unchanged UpdateDepth is never answered.
+  - {ask: OnReady, answers: [WORLD_LOC_NOTIFICATION], late_ms: 400, src: "seen 109-126 ms ($DelveMatchmaker_GetReady), n 3; late chosen here"}
+  - {ask: OnRush, answers: [WORLD_TRANSFER], late_ms: 5000, src: "seen 2.00-2.36 s, n 3; late chosen here, x2"}
+  - {ask: AUTH_HANDSHAKE, answers: [AUTH_HANDSHAKE_ACK], late_ms: 10000, never_ms: 120000, src: "the client's 120 s stage clock"}
+  - {ask: AUTH_LOGIN, answers: [AUTH_RESP1], late_ms: 10000, never_ms: 120000, src: "the client's 120 s stage clock"}
+  - {ask: WORLD_HANDSHAKE, answers: [WORLD_HANDSHAKE_ACK], late_ms: 10000, never_ms: 120000, src: "the client's 120 s stage clock"}
+  - {ask: WORLD_HANDSHAKE_DONE, answers: [WORLD_PRE_CHALLENGE], late_ms: 10000, never_ms: 120000, src: "the client's 120 s stage clock"}
+  - {ask: WORLD_LOGIN, answers: [WORLD_LOGIN_FINISHED], late_ms: 10000, never_ms: 120000, src: "the client's 120 s stage clock"}
+  - {ask: WORLD_CHANNEL_JOIN, answers: [WORLD_DATA], late_ms: 10000, never_ms: 240000, src: "the client's map load clock: at 120 s it asks the hub (SD_JOIN_WORLD {0: 2}), restarts and fails at 240 s"}
+  - {ask: WORLD_READY, answers: [WORLD_LOCAL_PLAYER_LOADED], late_ms: 10000, never_ms: 120000, src: "the client's 120 s stage clock"}
+  - {ask: WORLD_POST_LOGIN_ACK, answers: [WORLD_POST_LOGIN_ACK_ACK], late_ms: 10000, never_ms: 120000, src: "the client's 120 s stage clock"}
+  - {ask: AUTH_PING, answers: [AUTH_PING], late_ms: 1000, src: chosen here}
+  - {ask: SLASH_COMMAND_LIST_REQUEST, answers: [SLASH_COMMAND_LIST], late_ms: 1000, src: "chosen here; the client asks once and waits"}
+  - {ask: RequestProductList, answers: [HandleProductBookResponse], late_ms: 500, src: "seen 111 ms median"}
+  - {ask: RequestPaymentMethods, answers: [HandlePaymentMethods], late_ms: 600, src: "seen 218-236 ms"}
+  - {ask: RequestPurchase, answers: [HandlePurchaseUpdate], late_ms: 3500, src: "seen up to 1.70 s"}
+  - {ask: ClientSeenAll, answers: [ClaimsSeenCompleted], late_ms: 400, src: "seen 93-116 ms"}
+  - {ask: ClientClaimed, answers: [ClaimSucceeded, ClaimFailed], late_ms: 400, src: "seen 96-134 ms, n 6 (aw 5, na 1)"}
+  - {ask: ClientClaimedAll, answers: [ClaimAllCompleted], late_ms: 2000, src: chosen here}
+  - {ask: ReceiveItemRPCFromClient/ResetName, answers: [ReceiveItemRPC/OnNameChangeReponse, ReceiveItemRPC/OnConsumedItem], late_ms: 2000, shared: true, src: "chosen here; the answers are the client's (FUN_1406fc650, FUN_140231100)"}
+  - {ask: Loot, answers: [OnQueuedText], late_ms: 400, src: "seen 103-153 ms"}
+  - {ask: SetClass, answers: [OnClassChangeComplete], late_ms: 400, src: "seen 153-196 ms, n 2 (aw, na)"}
+  - {ask: SetSubclass, answers: [OnSubclassChangeComplete], late_ms: 400, src: "seen 99 ms, n 1 (aw)"}
+  - {ask: SetTemporaryClass, answers: [OnClassChangeComplete], late_ms: 2000, src: "inferred: same component"}
+  - {ask: ResetTemporaryClass, answers: [OnClassChangeComplete], late_ms: 2000, src: "inferred: same component"}
+  - {ask: UpgradeItem, answers: [ReceiveItemRPC/OnUpgradeFinished], late_ms: 2000, shared: true, src: chosen here}
+  - {ask: ReceiveItemRPCFromClient/Upgrade, answers: [ReceiveItemRPC/OnUpgradeFinished], late_ms: 400, shared: true, src: "seen 109 ms, lockbox"}
+  - {ask: ReceiveItemRPCFromClient/Grant, answers: [ReceiveItemRPC/OnGrantComplete], late_ms: 400, shared: true, src: "seen 162 ms, n 1 (na; both names by their length, the kit blanks them)"}
+  - {ask: GetLeaderboardInternal, answers: [WORLD_LEADERBOARD_ENTRIES], late_ms: 700, src: "inferred as the radius request's"}
+  - {ask: GetLeaderboardFriendsInternal, answers: [WORLD_LEADERBOARD_ENTRIES], late_ms: 700, src: "inferred as the radius request's"}
+  - {ask: GetLeaderboardRadiusInternal, answers: [WORLD_LEADERBOARD_ENTRIES], late_ms: 700, src: "seen 315-319 ms, n 2 (na)"}
+  - {ask: GetLeaderboardRadiusFriendsInternal, answers: [WORLD_LEADERBOARD_ENTRIES], late_ms: 700, src: "inferred as the radius request's"}
+  - {ask: GetListingsInternal, answers: [WORLD_MARKET_LISTINGS, OnGetListingsFailure], late_ms: 2000, src: "seen 10 of 10 answered, 211-352 ms"}
+  - {ask: AddListingInternal, answers: [OnAddListingSuccess, OnAddListingFailure], late_ms: 2000, src: chosen here}
+  - {ask: GetSpecificListingDetailsInternal, answers: [OnGetSpecificListingDetailsSuccess], late_ms: 2000, src: chosen here}
+  - {ask: PurchaseListingInternal, answers: [OnPurchaseListingSuccess, OnPurchaseListingFailure], late_ms: 2000, src: chosen here}
+  - {ask: CancelListingInternal, answers: [OnCancelListingSuccess, OnCancelListingFailure], late_ms: 2000, src: chosen here}
+  - {ask: ClaimListingInternal, answers: [OnClaimListingSuccess, OnClaimListingFailure], late_ms: 2000, src: chosen here}
+  - {ask: ClaimExpiredListingInternal, answers: [OnClaimExpiredListingSuccess, OnClaimExpiredListingFailure], late_ms: 400, src: "seen 102-124 ms, n 2 (aw)"}
+  - {ask: CheckChestDepositInternal, answers: [OnChestDepositResponse], late_ms: 2000, src: "chosen here; the answer is the client's (103-475 0x14016cd80)"}
+  - {ask: TransferItemInternal, answers: [OnTransferItemResponse], late_ms: 2000, src: "chosen here; the answer is the client's (103-475 0x14016bdd0)"}
 
-# Calls that need no answer (OBSERVED or FACT: no reply): never counted unanswered
+# Calls that need no answer: never counted unanswered
 # when ignored.
 silent: [RequestBalanceUpdate, UpdateFeaturedProduct, SetUIShownSlots, SetClassSortOption, ClearStoredItem,
   NotifyFinished, SetHasSeenChallengeAlert, LogBandwidth, LogFps, LogMemory, FinishPing, FinishTeleport,
@@ -256,21 +243,22 @@ silent: [RequestBalanceUpdate, UpdateFeaturedProduct, SetUIShownSlots, SetClassS
   WORLD_XC_RESPONSE, MAPDATA_PING, AUTH_LOGOUT, InitiateTrade, LockInventory, AcceptOffer, CancelTrade,
   SetDefaultSearchFilters, SetDefaultSellFilters, IncrementMarketplaceTimeCount, ClientDetectionTouch,
   ClientVirtualKeypress,
-  # The adventures' requests: an accept, a track and a give-up are answered by the own 0x23A alone (OBSERVED), no
-  # event; a SetHidden by it too (ours: f6 op 2, the base's f1); a refused accept by a system line (ours).
+  # The adventures' requests: an accept, a track and a give-up are answered by the own 0x23A alone, no
+  # event; a SetHidden by it too (f6 op 2, the base's f1); a refused accept by a system line.
   RequestAdventure, TrackObjective, RemoveObjective, SetHidden,
   # The favourites are answered on the own 0x114, a specific world by the world change (`likes`, `travel`).
   AddToFavorites, RemoveFromFavorites, RequestSpecificWorld,
-  # The tutorial popups shown (FACT: the authority's handlers raise the tutorialstory and bomberroyale objectives,
-  # whose steps' own 0x23A changes are the answer; OBSERVED na: no answer with none held), a special animation
-  # (relayed to the others alone, FACT), the client's flags (answered by their own update, not an event).
+  # The tutorial popups shown (the authority's handlers raise the tutorialstory and bomberroyale
+  # objectives, whose steps' own 0x23A changes are the answer; seen na: no answer with none held). A
+  # special animation (relayed to the others alone). The client's flags (answered by their own
+  # update, not an event).
   SendTutorialStoryPopupShown, SendTutorialBomberRoyaleShown, StartSpecial, SetTriggeredByIndex,
   SetFlaggedAchievement, SetWeaponsVisible,
   # The real-money store events trvd refuses with no answer (crates/libretrvd/src/world/shop.rs).
   RequestSteamPurchaseCancel, RequestSteamPurchaseFinalize, RequestStoreURL, RequestExternalPurchaseURL,
   RequestEntitlementRefresh]
 
-# Calls the official server answered that trvd does not (OBSERVED S1, S7): listed first. ResetUpgradeSlot and
+# Calls the official server answered that trvd does not (S1, S7): listed first. ResetUpgradeSlot and
 # SD_SET_LANGUAGE are answered now (the own 0x372, the word list).
 officially_answered: []
 
@@ -315,7 +303,7 @@ refusals:
   host::StyleRefusal: ownership
   host::CostumeRefusal: ownership
   # A title not owned, worn where its location does not go, or a name colour not held; a location other
-  # than 1 or 2 the window never sends (FACT FUN_1401c29a0); a title the TitleService lacks.
+  # than 1 or 2 the window never sends (FUN_1401c29a0); a title the TitleService lacks.
   titles::TitleRefusal: ownership
   titles::TitleRefusal::BadLocation: misuse
   titles::TitleRefusal::Unknown: data_miss
@@ -336,7 +324,7 @@ refusals:
   claims::RedeemRefusal::NotNow: admission
   inventory::InventoryRefusal: ownership
   # A quick slot asked for an item its mode does not take, which the client's own hotbar never asks
-  # (FACT, its drop handler checks first).
+  # (its drop handler checks first).
   inventory::InventoryRefusal::NotForQuickSlot: misuse
   rows::RowRefusal: ownership
   error::RejectReason: misuse
@@ -391,7 +379,7 @@ refusals:
   refusal::Refusal::NoInfluencer: cost
   refusal::Refusal::NotReducible: misuse
   # A lockbox open the registry refused (its box or player not found), or one answered
-  # `OnUpgradeFinished (0)`: most often the key or the price the bag lacks (INFERRED).
+  # `OnUpgradeFinished (0)`: most often the key or the price the bag lacks.
   lootbox::OpenRefusal: ownership
   lootbox::OpenRefusal::NotOpened: cost
   # A fishing net's throw (libretrv_world::nets): no bait held, fewer open bag slots than its fish.
@@ -437,11 +425,12 @@ refusals:
   merchants::Refusal::Lacks: admission
   merchants::Refusal::NotDone: admission
   merchants::Refusal::OverLimit: ownership
-  # An adventure's accept the client's own rules refuse first (libretrv_world::adventures): done today, an active
-  # limit, already held, the day's cap; one of no definition or that its giver does not offer; a give-up of one not
-  # held, or a record the store could not read, a give-up of a thread's step (the host's `adventures`); a completion's
-  # claim the store or the catalog refused, which waits in the Claims window, and a stored record that did not read,
-  # kept aside and repaired (the host's `quest_ledger`).
+  # An adventure's accept the client's own rules refuse first (libretrv_world::adventures): done
+  # today, an active limit, already held, the day's cap. One of no definition or that its giver
+  # doesn't offer. A give-up of one not held, or a record the store couldn't read, a give-up of a
+  # thread's step (the host's `adventures`). A completion's claim the store or the catalog refused,
+  # which waits in the Claims window. A stored record that didn't read, kept aside and repaired (the
+  # host's `quest_ledger`).
   adventures::Refusal: admission
   adventures::Refusal::Unknown: data_miss
   adventures::Refusal::NotOffered: misuse
@@ -480,9 +469,9 @@ refusals:
   trade::TradeRefusal::Refused: ownership
   # A trade-blocked account's post use, trade, listing or buy (`account.trade_block`).
   trade::TradeBlockRefusal: admission
-  # The Marketplace: a slot, item, count or price out of turn or range, a
-  # listing gone, taken first or not sold (all misuse), a gate, an item that may not list, a fee or
-  # price not held, no room, a store failure.
+  # The Marketplace: a slot, item, count or price out of turn or range, a listing gone, taken first
+  # or not sold (all misuse). Also a gate, an item that may not list, a fee or price not held, no
+  # room, a store failure.
   market::MarketRefusal: misuse
   market::MarketRefusal::LowMastery: admission
   market::MarketRefusal::Unlistable: ownership
@@ -579,9 +568,9 @@ notes:
   - {phrase: "answered by nothing, as officially", class: by_design}
   - {phrase: "nothing answers it", class: by_design}
 
-# Thresholds (ours): a think over slow_think_ms is slow (40 ms, the think period); a gap over
-# stall_ms between a joined client's messages is a stall; a world dropped with no logout within
-# crash_hold_ms is a crash suspect; a frame over big_frame_bytes is big; connection tallies merge
+# Thresholds: a think over slow_think_ms is slow (40 ms, the think period). A gap over stall_ms
+# between a joined client's messages is a stall. A world dropped with no logout within
+# crash_hold_ms is a crash suspect. A frame over big_frame_bytes is big. Connection tallies merge
 # every merge_every_s and the worlds are sampled every sample_every_s.
 thresholds: {slow_think_ms: 40, stall_ms: 2000, crash_hold_ms: 5000, big_frame_bytes: 262144,
   merge_every_s: 10, sample_every_s: 60}

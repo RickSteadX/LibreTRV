@@ -1,26 +1,5 @@
-//! The rested pool (data/tuning.yaml `xp.rested`, ours: the owner's "xp bursts during shorter
-//! sessions that would scale into regular xp rate later", 2026-12-11): a burst of Experience Gain
-//! each account holds for the start of its play, tapering to the regular rate.
-//!
-//! - It holds `steps.len() × step_minutes` of play, 60 minutes as shipped. While its player is
-//!   in a world of no `paused` kind it drains with the clock, and the player's sheet holds one
-//!   ExperienceBoost Add modifier ([`Source::Rested`](crate::stats::Source::Rested)) of the
-//!   step its spent time falls in: `steps[i]` while `i` to `i + 1` steps of it are gone
-//!   ([`Rested::step_of`]). Every grant through the experience factor counts it, as every
-//!   Experience Gain source adds (FACT `StatSheet::experience_factor`; WIKI): kills, clears,
-//!   adventures, quests, the golden thread, delves and Dark Hearts; coins and admin grants do not.
-//! - Away it refills `refill_per_hour` minutes an hour ([`Rested::refilled`]), from its last leave
-//!   to a new login's first join; never online, nor between the worlds of one login. A new account
-//!   starts full.
-//! - It shows as the install effect `effect` on its player, ending with the pool
-//!   ([`Registry::show_rested`]), under the effect's own name and description keys
-//!   ([`text_keys`]), which the host redefines with `name` and `description` at each step, as it
-//!   does a custom item's (`crate::custom_items`). The effect's own Experience Gain
-//!   ([`share`]) comes off the step's modifier, so the sheet's sum is the step's (ours). That the
-//!   client shows its icon, countdown and new texts is INFERRED: the owner checks it in game.
-//!
-//! The host (trvd's `world/host/rested.rs`) keeps each pool and drains it; this module holds the
-//! rules.
+//! The rested pool (data/tuning.yaml `xp.rested`): a burst of Experience Gain each account holds
+//! for the start of its play, tapering to the regular rate, so shorter sessions still level.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -35,13 +14,12 @@ use crate::instance::Instance;
 use crate::registry::Registry;
 use crate::stats::{EXPERIENCE_BOOST, op};
 
-/// The label of the pool's modifier (ours).
+/// The label of the pool's modifier.
 pub const RESTED_LABEL: &str = "rested";
 
-/// One minute in milliseconds.
 const MINUTE_MS: f64 = 60_000.0;
 
-/// The rested pool's rules (tuning.yaml's `xp.rested`, module docs).
+/// The rested pool's rules (tuning.yaml's `xp.rested`).
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Rested {
@@ -79,7 +57,6 @@ impl Rested {
         self.steps.len() as u64 * self.step_ms()
     }
 
-    /// The milliseconds of one step.
     fn step_ms(&self) -> u64 {
         (self.step_minutes * MINUTE_MS).round() as u64
     }
@@ -120,7 +97,7 @@ impl Rested {
     }
 
     /// The sheet's modifiers for `step` while the effect giving `share` of Experience Gain shows
-    /// it (module docs): one Add of `percent − 100 × share`; none for no step.
+    /// it: one Add of `percent - 100 * share`; none for no step.
     #[must_use]
     pub fn modifiers(&self, step: Option<usize>, share: f64) -> Vec<Modifier> {
         if step.is_none() {
@@ -178,7 +155,7 @@ impl Rested {
 }
 
 /// The name and description keys of the effect at `path`: `$prefabs_` and its path's parts
-/// joined by `_`, then `_name` and `_description` (FACT, the install's 0x110 f23 and f2 of
+/// joined by `_`, then `_name` and `_description` (the install's 0x110 f23 and f2 of
 /// `effects/event/xmas_club_donation_buff_exp`).
 #[must_use]
 pub fn text_keys(path: &str) -> (String, String) {
@@ -186,10 +163,10 @@ pub fn text_keys(path: &str) -> (String, String) {
     (format!("{stem}_name"), format!("{stem}_description"))
 }
 
-/// The Experience Gain factor the effect at `path` adds while held: its 0x110 ExperienceBoost
-/// modifiers, an Add's amount ÷ 100 and a MultiplySum's as it is, as the sheet counts them
-/// (`StatSheet::experience_factor`); 0 for a path that is no such effect (FACT, the shipped one's
-/// one MultiplySum of 0.015).
+/// The Experience Gain factor the effect at `path` adds while held. That is its 0x110
+/// ExperienceBoost modifiers, an Add's amount / 100 and a MultiplySum's as it is, as the
+/// sheet counts them (`StatSheet::experience_factor`). It is 0 for a path that is no such
+/// effect (the shipped one's one MultiplySum of 0.015).
 #[must_use]
 pub fn share(prefabs: &Prefabs, path: &str) -> f64 {
     let effect = prefabs.get(path).and_then(|prefab| prefab.effect.as_ref());

@@ -1,27 +1,4 @@
-//! The Cursed Skylands' highland islands (notes/sky/plan.md U6, gems G34): the High Lands (zone 7)
-//! and their lakes (zone 6). Their numbers are skylands.yaml's `ground.rows`, their stone top the
-//! world's highland field S (`ground.fields.highland_s`, [`fields::highland`]), which the highland
-//! slabs share.
-//!
-//! - **The High Lands** ([`Highlands`]; gen-highlands §3-§6, gap-1-4 §2 and §9.1): a mask of the
-//!   exe's two-octave simplex cut at its uniform rank (INFERRED form, its autocorrelation
-//!   OBSERVED), the land's share by the distance to the nearest hex border (OBSERVED, gap-1-4 §2:
-//!   the same fall in from every border, a zone-7 hex's too); parts under 150 columns dropped.
-//!   A column: grass at T = S + s, dirt under it to S, stone from S down k, s and k each a smooth
-//!   field's rank through the capture's shares; within 8 of the island's edge its thickness capped
-//!   by the rim's medians, a thin column stone through in patches. Clipped at every border, never
-//!   below 68; no caves, no water.
-//! - **The lakes** ([`Lakes`]; gen-highlands_lakes, gap-1-5 §4-§5): the mask cut at 53.4 %; the
-//!   soil min(soil_f, ⌊2(d − 1.75)⌋) at the Euclidean distance d to the nearest void column, the
-//!   stone under it filling up to a top that keeps a share of the soil it lost (the edge stone to
-//!   the top, the top running on to it); k drawn from P(k | S) through a short noise, the
-//!   underside ramped within 9 of the edge. Over them the pond plates ([`Plate`]): flat ellipses
-//!   at one level each, still water on their inner part with a grass rim at the same level, stone
-//!   under both; the low ground under a plate topped with dirt. The fishing pools stand in their
-//!   water through the layer services' hook (U14).
-//!
-//! A mask's verdicts and edge distances are worked out per map column with a margin round it and
-//! kept ([`Isles`]).
+//! Grows the Cursed Skylands' highland islands: the High Lands (zone 7) and their lakes (zone 6).
 
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -39,19 +16,11 @@ use crate::worldgen::mix;
 use crate::zones::Hex;
 
 /// `islands_highlands_01`'s model (zone 7).
-///
-/// # Panics
-///
-/// When skylands.yaml's field or row does not parse (the worlds' tests).
 pub(super) fn highlands(spec: Spec<'_>) -> Arc<dyn Shape> {
     Arc::new(Highlands::new(spec.ground))
 }
 
 /// `islands_highlands_islandlakes_01`'s model (zone 6).
-///
-/// # Panics
-///
-/// As [`highlands`].
 pub(super) fn lakes(spec: Spec<'_>) -> Arc<dyn Shape> {
     Arc::new(Lakes::new(spec.ground))
 }
@@ -76,8 +45,8 @@ struct MaskRow {
     lacunarity: f32,
 }
 
-/// The mask's sample: 128 × 128 points at these strides, many wavelengths apart (its values'
-/// spread is every offset's; ours).
+/// The mask's sample: 128 * 128 points at these strides, many wavelengths apart (its values'
+/// spread is every offset's).
 const SAMPLE: (i32, [i32; 2]) = (128, [97, 61]);
 
 /// A mask: its noise, moved by an offset of the world's seed, and its values over a fixed sample,
@@ -173,7 +142,7 @@ enum Share {
     Fade(Fade),
 }
 
-/// The margin of block columns round a map column its mask's patch reads (ours): the farthest
+/// The margin of block columns round a map column its mask's patch reads: the farthest
 /// edge distance a model asks, 9.
 const MARGIN: i32 = 10;
 
@@ -183,14 +152,14 @@ const SIDE: i32 = COLUMN_EDGE + 2 * MARGIN;
 /// A column beyond [`MARGIN`] from every void column.
 const INTERIOR: f32 = f32::MAX;
 
-/// The step of the lattice the border distance is read on and drawn between (ours): the distance
+/// The step of the lattice the border distance is read on and drawn between: the distance
 /// is smooth, and the warped outline costs tens of segments a point.
 const LATTICE: i32 = 4;
 
-/// The patches and outlines kept before each memo starts anew (ours).
+/// The patches and outlines kept before each memo starts anew.
 const MEMO: usize = 4_096;
 
-/// A model's island mask (module docs) and what it has worked out: each map column's patch, its
+/// A model's island mask and what it has worked out: each map column's patch, its
 /// block columns' edge distances (x-major, negative for void), and the hexes' warped outlines.
 struct Isles {
     mask: Mask,
@@ -239,7 +208,7 @@ impl Isles {
         }
     }
 
-    /// The edge distance of the block column (x, z) of `land`, if its mask holds it (module docs):
+    /// The edge distance of the block column (x, z) of `land`, if its mask holds it:
     /// [`INTERIOR`] past [`MARGIN`].
     fn edge(&self, land: &Land, x: i32, z: i32) -> Option<f32> {
         let origin = column_origin(x, z);
@@ -273,7 +242,7 @@ impl Isles {
         outline.distance(x, z).max(0.0)
     }
 
-    /// The patch of the map column at `origin` (module docs).
+    /// The patch of the map column at `origin`.
     fn patch(&self, land: &Land, origin: [i32; 2]) -> Vec<f32> {
         let low = [origin[0] - MARGIN, origin[1] - MARGIN];
         let mut reader = Reader::new(self, land, low);
@@ -321,7 +290,7 @@ impl Isles {
                 let d = if s == 0 {
                     -1.0
                 } else if s > MARGIN {
-                    // Past the margin by steps; in a line at least s/√2 away.
+                    // Past the margin by steps; in a line at least s/sqrt(2) away.
                     if self.euclid && s * s <= 2 * MARGIN * MARGIN {
                         self.nearest_void(&held, i, j)
                     } else {
@@ -360,9 +329,9 @@ impl Isles {
         }
     }
 
-    /// Drops from `held`, the patch at `low`, every part of fewer than [`Isles::small`] columns:
-    /// one whole in the patch by its count there, one that runs out of it by a fill over the
-    /// world that stops at that count.
+    /// Drops from `held`, the patch at `low`, every part of fewer than [`Isles::small`] columns.
+    /// A part whole in the patch is measured by its count there. One that runs out of it is
+    /// measured by a fill over the world that stops at that count.
     fn drop_small(&self, reader: &mut Reader<'_>, low: [i32; 2], held: &mut [bool]) {
         let n = held.len();
         let mut seen = vec![false; n];
@@ -503,7 +472,7 @@ struct StoneTops {
     drop: f64,
 }
 
-/// Zone 7's numbers (module docs; skylands.yaml says which are OBSERVED).
+/// Zone 7's numbers (skylands.yaml says which are captured).
 #[derive(Debug, Clone, PartialEq, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 struct HighlandsRow {
@@ -513,7 +482,7 @@ struct HighlandsRow {
     fade: Fade,
     /// The least part kept, in columns.
     small: usize,
-    /// s = T − S: the grass and the dirt over the stone.
+    /// s = T - S: the grass and the dirt over the stone.
     soil: Ranked,
     /// k: the stone's cells from S down.
     depth: Ranked,
@@ -529,7 +498,7 @@ struct HighlandsRow {
     _src: String,
 }
 
-/// The salts of the models' masks and fields (ours).
+/// The salts of the models' masks and fields.
 const HIGHLANDS_MASK: u64 = 0x484C_4D31;
 const SOIL_SALT: u64 = 0x484C_5331;
 const DEPTH_SALT: u64 = 0x484C_4B31;
@@ -549,7 +518,7 @@ fn rank(seed: u64, salt: u64, wave: f64, x: i32, z: i32) -> f64 {
     fractal_rank(fractal(mix(seed ^ salt), x, z, wave))
 }
 
-/// Zone 7's model (module docs).
+/// Zone 7's model.
 #[derive(Debug)]
 struct Highlands {
     row: HighlandsRow,
@@ -646,7 +615,7 @@ impl Depths {
     }
 }
 
-/// The pond plates' numbers (module docs; skylands.yaml says which are OBSERVED).
+/// The pond plates' numbers (skylands.yaml says which are captured).
 #[derive(Debug, Clone, PartialEq, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 struct PlateRow {
@@ -670,7 +639,7 @@ struct PlateRow {
     under: Ranked,
 }
 
-/// Zone 6's numbers (module docs; skylands.yaml says which are OBSERVED).
+/// Zone 6's numbers (skylands.yaml says which are captured).
 #[derive(Debug, Clone, PartialEq, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 struct LakesRow {
@@ -679,14 +648,14 @@ struct LakesRow {
     mask: MaskRow,
     /// The mask's share of land.
     land: f64,
-    /// The soil T − S inside, the grass with the dirt.
+    /// The soil T - S inside, the grass with the dirt.
     soil: Ranked,
-    /// The soil at the edge distance d at most ⌊2 (d − `edge_soil`)⌋.
+    /// The soil at the edge distance d at most floor(2 (d - `edge_soil`)).
     edge_soil: f64,
     /// The share of the soil an edge column loses that its top keeps, stone filling up to it.
     edge_top: f64,
     depth: Depths,
-    /// U = S − B within the edge's reach: U_f · min(1, `[0]` + `[1]` · d / `[2]`).
+    /// U = S - B within the edge's reach: U_f * min(1, `[0]` + `[1]` * d / `[2]`).
     edge_under: [f64; 3],
     /// The lowest `y` a cell takes.
     floor: i32,
@@ -696,7 +665,7 @@ struct LakesRow {
     _src: String,
 }
 
-/// A pond plate (module docs): its ellipse, its water's level and the seed of its draws.
+/// A pond plate: its ellipse, its water's level and the seed of its draws.
 #[derive(Debug, Clone, Copy)]
 struct Plate {
     centre: [f64; 2],
@@ -708,7 +677,7 @@ struct Plate {
     seed: u64,
 }
 
-/// Zone 6's model (module docs).
+/// Zone 6's model.
 struct Lakes {
     row: LakesRow,
     field: Field,
@@ -831,7 +800,7 @@ impl Lakes {
         if rho >= edge {
             return None;
         }
-        // Along the ray from the centre the edge lies at away · edge / rho.
+        // Along the ray from the centre the edge lies at away * edge / rho.
         let into = if rho > 0.0 {
             away * (edge / rho - 1.0)
         } else {
@@ -881,7 +850,7 @@ impl Shape for Lakes {
             .collect();
         let mut runs = Vec::with_capacity(plates.len() + 1);
         if let Some(mut low) = self.low(land, &cells, x, z) {
-            // Covered by a plate: no grass grows (OBSERVED dirt on 74 % of covered tops).
+            // Covered by a plate: no grass grows (captured: dirt on 74 % of covered tops).
             if !plates.is_empty()
                 && let Some(top) = low.cells.last_mut()
                 && *top == cells.grass
@@ -919,7 +888,7 @@ mod tests {
     use crate::worlds::{TierWorld, WorldKey, ZoneLevel};
     use crate::zones::ZoneLayout;
 
-    /// The Cursed Skylands' captured seed (OBSERVED, conn 4 world f4).
+    /// The Cursed Skylands' captured seed (world f4).
     const SEED: u32 = 676_893_758;
 
     /// The captured world at level 8.
@@ -979,13 +948,13 @@ mod tests {
         least.fold(f32::INFINITY, f32::min).ceil().max(1.0) as i32
     }
 
-    /// Sky plan U6 test 1, the High Lands (zone 7) at the captured seed: by the 4-neighbour
-    /// steps into the zone from its border, the land's share within 0.05 of gap-1-4 §2's
-    /// 0.59 / 0.61 / 0.61 / 0.57 / 0.55 / 0.49 (+0, +1-3, +4-10, +11-20, +21-30, +31-40); the
-    /// stone top S at its ends 79 and 92 on 19.8 and 17.2 % of the grass-topped columns, ± 3
-    /// points (OBSERVED, gen-highlands §4). Every third map column each way, 16 columns of each.
+    /// The High Lands (zone 7) at the captured seed. By the 4-neighbour steps into the zone
+    /// from its border, the land's share is within 0.05 of the captured values. Those are
+    /// 0.59 / 0.61 / 0.61 / 0.57 / 0.55 / 0.49 (+0, +1-3, +4-10, +11-20, +21-30, +31-40). The
+    /// stone top S sits at its ends 79 and 92 on 19.8 and 17.2 % of the grass-topped columns,
+    /// +/- 3 points. Every third map column each way, 16 columns of each.
     #[test]
-    fn the_high_lands_keep_their_share_in_from_the_border() {
+    fn highlands_keep_share_inland() {
         let (land, layout) = world();
         let cells = land.cells(7);
         let ends = [1, 4, 11, 21, 31, 41];
@@ -1069,12 +1038,11 @@ mod tests {
         cov / (va * vb).sqrt()
     }
 
-    /// Sky plan U6 test 2, the lakes' low ground (zone 6) at the captured seed: on 53.4 % ± 3
-    /// points of the zone's columns, its autocorrelation along x and z within 0.07 of .75 / .54
-    /// / .14 at 8 / 16 / 32 (OBSERVED, gap-1-5 §5.1, one footprint's), over the 16 hexes nearest
-    /// the centre.
+    /// The lakes' low ground (zone 6) at the captured seed lies on 53.4 % +/- 3 points of the
+    /// zone's columns. Its autocorrelation along x and z is within 0.07 of .75, .54 and .14 at 8,
+    /// 16 and 32 (one footprint's). The test reads the 16 hexes nearest the centre.
     #[test]
-    fn the_lakes_low_ground_matches_its_mask() {
+    fn lake_low_ground_matches_mask() {
         let (land, layout) = world();
         let mut lines: Vec<Vec<Option<bool>>> = Vec::new();
         for hex in hexes(&land, 6, 16) {
@@ -1099,12 +1067,12 @@ mod tests {
         );
     }
 
-    /// The lakes' low ground runs on to its edge (OBSERVED, gen-highlands_lakes §5-§6: the edge
-    /// stone to its top, the top rising 2.17 over the ten columns in): within 5 of the edge, steps
-    /// of 2 or more between 4-neighbour tops on 8 % of the pairs at most (the capture's 1-4 %), and
+    /// The lakes' low ground runs on to its edge, as in the official worlds. The edge stone reaches
+    /// its top, and the top rises 2.17 over the ten columns in. Within 5 of the edge, steps of 2 or
+    /// more between 4-neighbour tops come on 8 % of the pairs at most (official: 1-4 %). There's
     /// stone over 92 somewhere at the edge. Every 8th line of the 8 hexes nearest the centre.
     #[test]
-    fn the_lakes_tops_run_on_to_their_edges() {
+    fn lake_tops_reach_edges() {
         let (land, layout) = world();
         let lakes = Lakes::new(&WorldKey::of(SKYLANDS).unwrap().file().ground);
         let cells = land.cells(6);
@@ -1179,13 +1147,13 @@ mod tests {
         blocks.with_bodies(bodied, &items).unwrap()
     }
 
-    /// Sky plan U6 test 3, the lakes' pond plates at the captured seed: one a 7,600 zone-6
-    /// columns ± 30 % (OBSERVED 1.31 a 10,000, 4 plates); still water on 74-84 % of the
-    /// columns of a plate wholly in the zone, the rest its grass rim at the water's level
-    /// (OBSERVED 79 %, gen-highlands_lakes §7), plated (no ore seeds there); and at least one fishing pool in their water,
-    /// at its level with air over it (U14's hook).
+    /// The lakes' pond plates at the captured seed: one a 7,600 zone-6 columns +/- 30 % (1.31 a
+    /// 10,000, 4 plates). Still water lies on 74-84 % of the columns of a plate wholly in the
+    /// zone. The rest is its grass rim at the water's level (79 % in the capture), plated (no ore
+    /// seeds there). At least one fishing pool lies in their water, at its level with air over it
+    /// (the pipeline's layer services).
     #[test]
-    fn the_lakes_hold_pond_plates_with_pools() {
+    fn lakes_hold_pond_plates() {
         let (land, layout) = world();
         let lakes = Lakes::new(&WorldKey::of(SKYLANDS).unwrap().file().ground);
         let hexes = hexes(&land, 6, 16);

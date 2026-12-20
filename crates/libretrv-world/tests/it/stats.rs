@@ -119,7 +119,7 @@ fn seed(account: libretrv_store::AccountId) -> PlayerSeed {
 }
 
 #[test]
-fn a_joining_player_s_stats_hold_its_class_its_gear_and_its_bonuses() {
+fn join_stats_include_gear() {
     let mut t = harness();
     let alice = t.account("Alice");
     t.registry
@@ -128,7 +128,7 @@ fn a_joining_player_s_stats_hold_its_class_its_gear_and_its_bonuses() {
     // 15 for level 1, 1 for the common sword, 30 for the dragon.
     assert_eq!(t.registry.power_rank(SessionId(1)), Some(46));
     let stats = t.registry.stats(SessionId(1)).unwrap();
-    // (1,000 + 500) × 1.3, and the sword's 12.
+    // (1,000 + 500) * 1.3, and the sword's 12.
     let healthy = with_level_one(1500.0);
     assert_eq!((stats.max_health(), stats.integer(2)), (healthy, 1950));
     assert_eq!(stats.value(0), 12.0);
@@ -165,7 +165,7 @@ fn a_joining_player_s_stats_hold_its_class_its_gear_and_its_bonuses() {
 }
 
 #[test]
-fn taking_the_class_s_gear_away_restates_it_for_every_player() {
+fn unequip_restats_for_everyone() {
     let mut t = harness();
     let (alice, bob) = (t.account("Alice"), t.account("Bob"));
     let alice_entity = joined_entity(
@@ -223,7 +223,7 @@ fn taking_the_class_s_gear_away_restates_it_for_every_player() {
 }
 
 #[test]
-fn a_class_switch_restates_the_class_and_its_gear() {
+fn class_switch_restats_gear() {
     let mut t = harness();
     let alice = t.account("Alice");
     let alice_entity = joined_entity(
@@ -276,7 +276,7 @@ fn a_class_switch_restates_the_class_and_its_gear() {
 }
 
 #[test]
-fn a_class_s_gear_is_found_in_the_block_of_its_number() {
+fn class_gear_found_by_number() {
     let mut t = harness();
     let alice = t.account("Alice");
     // The first class is number 9 on the wire: its sword sits in block 9.
@@ -299,7 +299,7 @@ fn a_class_s_gear_is_found_in_the_block_of_its_number() {
 }
 
 #[test]
-fn a_mastery_level_adds_its_power_rank_at_the_join_and_when_set() {
+fn mastery_adds_power_rank() {
     use libretrv_content::tables::{MasteryReward, MasteryTable, reward_kind};
     use libretrv_world::stats::MASTERY_LABEL;
 
@@ -373,7 +373,7 @@ fn a_mastery_level_adds_its_power_rank_at_the_join_and_when_set() {
 /// A mastery level's stat records beside its power rank: from mastery 1 to
 /// 10 a player gains nine levels' health and damage and the flask a named level gives.
 #[test]
-fn a_mastery_level_adds_its_health_damage_and_named_stats() {
+fn mastery_adds_health_and_damage() {
     use libretrv_content::tables::{MasteryReward, MasteryTable, reward_kind};
     use libretrv_world::stats::MASTERY_LABEL;
 
@@ -459,7 +459,7 @@ fn a_mastery_level_adds_its_health_damage_and_named_stats() {
 /// The host's sources: the collectables a player chose and the
 /// collection bonuses of what it owns change its stats and power rank, every player told.
 #[test]
-fn the_hosts_chosen_collectables_and_bonuses_change_the_power_rank() {
+fn collectables_change_power_rank() {
     use libretrv_world::stats::{Granted, power_rank_modifier};
 
     let mut t = Harness::new();
@@ -512,7 +512,7 @@ fn the_hosts_chosen_collectables_and_bonuses_change_the_power_rank() {
 /// `subclassmods`, and 15 power rank for each subclass level with rows, by the Solarion's own
 /// level.
 #[test]
-fn a_solarion_subclass_adds_its_summed_light_and_power_rank_by_its_own_level() {
+fn solarion_subclass_adds_light() {
     use libretrv_world::Progress;
     use libretrv_world::stats::SUBCLASS_LABEL;
 

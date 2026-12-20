@@ -1,75 +1,38 @@
 //! The atlas trvd serves: the hub's `AtlasPortalService` (component 0x7E6), built from trvd's
-//! tiers in place of the captured one (docs/research/w1-world-change-and-atlas.md section 5).
-//!
-//! The client draws the atlas from this service alone and checks each item's requirements itself
-//! (FACT, w1 section 5): the window (`ui/atlas.swf`) shows a node per item key, its items as zone
-//! levels, and an enter button only when the requirements pass. trvd lists the hub and one
-//! type-1 item per zone level, 0 Novice to 15 Uber 12, each requiring its level's power rank and,
-//! from level 13, its Light ([`ZoneLevel::light_gate`]), so the client locks what trvd's own
-//! check refuses ([`libretrv_world::Registry::tier_admission`], `crate::travel`). The Shadow Tower
-//! lobby is the official `stlobby` item with trvd's id ([`LOBBY_ITEM_ID`]; FACT, the client's
-//! lobby join `FUN_14038fda0` looks that key up), locked below [`LOBBY_LEVEL`]'s power rank and
-//! listed even when trvd has no tower (its join is then refused).
-//!
-//! Every node of the window must have items, so the worlds trvd does not serve are listed too
-//! ([`OTHER_WORLDS`], the tutorial and the geode hub): the movie makes every node selectable, and
-//! entering one without items crashes the client, which looks the shown level up without checking
-//! it found an item (FACT, w1 section 7, `FUN_140169bc0`). Those items are the official atlas's,
-//! ids included (OBSERVED, the same 52 in every golden), with trvd's requirements; their joins
-//! are refused with `NM_WORLD_INFO {0: 5}`, `$WorldNotFound` (`crate::travel`), but the Sky
-//! Realm's ([`SKY_ITEM_ID`]), which trvd serves, the geode hub's, which it serves with
-//! `world.geode_hub`, and the adventure2 worlds' whose file names the node (data/adventure2
-//! `atlas_node`), which it serves with each world's switch (`world.everdark`, `world.drowned`,
-//! `world.skylands`; [`adventure2_item`]; listed either way, for the window's sake).
-//!
-//! | Part | trvd's item | Basis |
-//! |---|---|---|
-//! | key, the node | `a0` to `a10` for levels 0 to 10, `a11` for 11 to 14, `rt1` for 15, `hub` | FACT the node names of `ui/atlas.swf`; OBSERVED which level each holds |
-//! | id | [`tier_item_id`], [`HUB_ITEM_ID`]; the official ids for the worlds trvd does not serve | ours; `SD_ATLAS_JOIN` field 0 carries it back (FACT, an Int32 there); OBSERVED |
-//! | f0 type | 1 a tier, 4 the hub, 14 another world | FACT (w1 section 3) |
-//! | f1 level, f21 | the tier | FACT f1, OBSERVED f21 equal to f1 |
-//! | f3 | none for a tier, the world's portal key for another | OBSERVED |
-//! | f14, f27, f28 | true, false, -1 for a tier; false, true, 0 for the hub | OBSERVED; f27 true shows the description in place of the requirement (FACT, `FUN_14016a5f0`) |
-//! | f22, f23 | the install's name and description keys of each level's portal | FACT the keys; OBSERVED which level takes which |
-//! | f29 | `ZoneRankPowerRank {level, false}` for a tier, then from level 13 `Stat {39, the level's Light, 0, 0 Min}`; none for the hub | FACT the classes and their checks, OBSERVED the forms and order |
-//! | every other field | as every official item holds it ([`common`]) | OBSERVED; meanings UNKNOWN |
-//!
-//! The Light requirements are the official atlas's 16 (OBSERVED, 11 copies): the items of levels
-//! 13 to 15 of the tiers, the Drowned worlds, the Cursed Skylands, the Igneous Islands and the
-//! Geode, and the Geode's of level 12 (100). The Shadow Tower's lobby asks for none.
+//! tiers in place of the captured one.
 
 use std::ops::RangeInclusive;
 
 use libretrv_entity::{Body, ObjectBuilder, POLYMORPHIC, Val};
 use libretrv_world::worlds::{WorldKey, ZoneLevel};
 
-/// The atlas's component, `AtlasPortalService` (FACT, the client's registration index 1011).
+/// The atlas's component, `AtlasPortalService` (the client's registration index 1011).
 pub const ATLAS_SERVICE: u64 = 0x7e6;
 
-/// `portaldata` f0 of a tier's item: type 1, which the atlas joins with `SD_ATLAS_JOIN` (FACT,
-/// w1 section 3.1).
+/// `portaldata` f0 of a tier's item: type 1, which the atlas joins with
+/// `SD_ATLAS_JOIN`.
 pub const TIER_ITEM: i64 = 1;
 
-/// `portaldata` f0 of the hub's item: type 4, which the atlas joins with `SD_JOIN_WORLD {0: 2}`
-/// (FACT, w1 section 3.2).
+/// `portaldata` f0 of the hub's item: type 4, which the atlas joins with `SD_JOIN_WORLD {0:
+/// 2}`.
 pub const HUB_ITEM: i64 = 4;
 
-/// The id of the hub's item (ours; its join does not carry it).
+/// The id of the hub's item (its join does not carry it).
 pub const HUB_ITEM_ID: i64 = 1;
 
-/// The id of the Shadow Tower lobby's item (ours).
+/// The id of the Shadow Tower lobby's item.
 pub const LOBBY_ITEM_ID: i64 = 2;
 
-/// The atlas window's node of the lobby's item (OBSERVED, the official `stlobby`, as the lobby's
+/// The atlas window's node of the lobby's item (the official `stlobby`, as the lobby's
 /// other fields).
 const LOBBY_NODE: &str = "stlobby";
 
 /// `portaldata` f0 of the lobby's item and the other worlds': type 14, which the atlas joins with
-/// `SD_ATLAS_JOIN` field 17 set and its key in field 5 (FACT, w1 section 3.1).
+/// `SD_ATLAS_JOIN` field 17 set and its key in field 5.
 const WORLD_ITEM: i64 = 14;
 
 /// `portaldata` f0 of the tutorial's item: type 23, which the atlas joins with
-/// `SD_JOIN_WORLD {0: 5}` (FACT, w1 section 3.2).
+/// `SD_JOIN_WORLD {0: 5}`.
 const TUTORIAL_ITEM: i64 = 23;
 
 /// The lobby item's zone level, Uber 1, whose power rank its requirement asks for.
@@ -83,33 +46,33 @@ const LOBBY_NAME_KEY: &str = "$prefabs_placeable_portal_shadowtower_lobby_name";
 /// See [`LOBBY_NAME_KEY`].
 const LOBBY_DESCRIPTION_KEY: &str = "$prefabs_placeable_portal_shadowtower_lobby_description";
 
-/// The id of the item of tier 0; tier `n` has this plus `n` (ours: positive, where the official
-/// atlas's are small negative numbers, OBSERVED).
+/// The id of the item of tier 0; tier `n` has this plus `n` (positive, where the official
+/// atlas's are small negative numbers, seen).
 const FIRST_TIER_ITEM_ID: i64 = 100;
 
-/// The atlas window's node of the hub (FACT, a node name of `ui/atlas.swf`).
+/// The atlas window's node of the hub (a node name of `ui/atlas.swf`).
 pub const HUB_NODE: &str = "hub";
 
-/// The requirement class of a tier's item (FACT, the schema's `ZoneRankPowerRank`).
+/// The requirement class of a tier's item (the schema's `ZoneRankPowerRank`).
 const POWER_RANK_REQUIREMENT: &str = "ZoneRankPowerRank";
 
-/// The requirement class of a high level's Light (FACT, the schema's `Stat`).
+/// The requirement class of a high level's Light (the schema's `Stat`).
 const STAT_REQUIREMENT: &str = "Stat";
 
-/// The `Stat` requirement's stat: 39, Light (FACT, the stat enum; OBSERVED on all 16).
+/// The `Stat` requirement's stat: 39, Light, from the stat enum.
 const LIGHT_STAT: i64 = 39;
 
-/// The `Stat` requirement's comparison: 0, `Min` (FACT, the enum at `0x141362240`; OBSERVED).
+/// The `Stat` requirement's comparison: 0, `Min` (the enum at `0x141362240`; seen).
 const AT_LEAST: i64 = 0;
 
-/// The tutorial's item's id (OBSERVED, the official atlas).
+/// The tutorial's item's id (the official atlas).
 const TUTORIAL_ITEM_ID: i64 = -2;
 
-/// The Sky Realm's item's id, its `sky` node's one item of level 4 (OBSERVED, the official atlas
+/// The Sky Realm's item's id, its `sky` node's one item of level 4 (the official atlas
 /// and the Radiant Ruins capture's `SD_ATLAS_JOIN` f0), which trvd serves (`crate::travel`).
 pub const SKY_ITEM_ID: i64 = -46;
 
-/// The geode hub's item's id (OBSERVED, the official atlas).
+/// The geode hub's item's id (the official atlas).
 const GEODE_HUB_ITEM_ID: i64 = -47;
 
 /// The ids of every item of the atlas [`atlas_body`] sends, in its order: what an `SD_ATLAS_JOIN`
@@ -124,10 +87,10 @@ pub fn atlas_item_ids() -> impl Iterator<Item = i64> {
         .chain([GEODE_HUB_ITEM_ID])
 }
 
-/// The adventure2 world and level whose item has the id `id`: the `OTHER_WORLDS` row that holds
-/// the id (OBSERVED, ids -19 - (L - 6) for the Drowned World, -43/-44 the Everdark's), its level,
-/// and the built-in file whose `atlas_node` is the row's node and which serves that level, which
-/// trvd serves with that world's switch (`crate::travel`); `None` for any other id.
+/// The adventure2 world and level whose item has the id `id`. It is the `OTHER_WORLDS` row that
+/// holds the id (ids -19 - (L - 6) for the Drowned World, -43/-44 the Everdark's) and its level.
+/// Also the built-in file whose `atlas_node` is the row's node and which serves that level,
+/// which trvd serves with that world's switch (`crate::travel`). `None` for any other id.
 #[must_use]
 pub fn adventure2_item(id: i64) -> Option<(WorldKey, ZoneLevel)> {
     let world = OTHER_WORLDS
@@ -156,8 +119,8 @@ pub fn item_tier(id: i64) -> Option<ZoneLevel> {
 }
 
 /// The atlas window's node of `tier`: `a0` to `a10` for levels 0 to 10, `a11`, the prime world,
-/// for 11 to 14, and `rt1` for 15 (FACT: nodes of `ui/atlas.swf`; OBSERVED: the official atlas's
-/// type-1 items of those levels are keyed so).
+/// for 11 to 14, and `rt1` for 15. These are nodes of `ui/atlas.swf`. The official atlas keys
+/// its type-1 items of those levels the same way.
 #[must_use]
 pub fn node_key(tier: ZoneLevel) -> String {
     match tier.get() {
@@ -167,8 +130,8 @@ pub fn node_key(tier: ZoneLevel) -> String {
     }
 }
 
-/// The name key of `tier`'s item, f22 (FACT: keys of the install's language table; OBSERVED:
-/// the official items' of those levels).
+/// The name key of `tier`'s item, f22: a key of the install's language table, as
+/// on the official items of those levels.
 #[must_use]
 pub fn name_key(tier: ZoneLevel) -> String {
     match tier.get() {
@@ -178,7 +141,7 @@ pub fn name_key(tier: ZoneLevel) -> String {
     }
 }
 
-/// The description key of `tier`'s item, f23 (FACT and OBSERVED, as [`name_key`]).
+/// The description key of `tier`'s item, f23 (and seen, as [`name_key`]).
 #[must_use]
 pub fn description_key(tier: ZoneLevel) -> String {
     match tier.get() {
@@ -187,17 +150,13 @@ pub fn description_key(tier: ZoneLevel) -> String {
     }
 }
 
-/// The hub item's name and description keys (FACT and OBSERVED, as [`name_key`]).
+/// The hub item's name and description keys (and seen, as [`name_key`]).
 pub const HUB_NAME_KEY: &str = "$prefabs_placeable_portal_hub_trove_item_name";
 /// See [`HUB_NAME_KEY`].
 pub const HUB_DESCRIPTION_KEY: &str = "$prefabs_placeable_portal_hub_trove_item_description";
 
 /// The atlas's component body: the hub's item, then one item per zone level, Novice first, then
-/// the Shadow Tower's lobby, then the official worlds trvd does not serve (module docs).
-///
-/// # Panics
-///
-/// Never: every class and field is the schema's (the tests build it).
+/// the Shadow Tower's lobby, then the official worlds trvd does not serve.
 #[must_use]
 pub fn atlas_body() -> Vec<u8> {
     let hub_portal = hub_form(HUB_ITEM, HUB_NAME_KEY, HUB_DESCRIPTION_KEY, 0);
@@ -228,7 +187,7 @@ fn item(key: &str, id: i64, portal: ObjectBuilder) -> Val {
     item.into_val()
 }
 
-/// The `portaldata` of `tier`'s item (module docs).
+/// The `portaldata` of `tier`'s item.
 fn tier_portal(tier: ZoneLevel) -> ObjectBuilder {
     let level = i64::from(tier.get());
     let mut portal = common();
@@ -246,7 +205,7 @@ fn tier_portal(tier: ZoneLevel) -> ObjectBuilder {
     portal
 }
 
-/// The `portaldata` of the lobby's item (module docs): the official `stlobby`, a world's item
+/// The `portaldata` of the lobby's item: the official `stlobby`, a world's item
 /// with f27 true.
 fn lobby_portal() -> ObjectBuilder {
     let mut portal = world_portal(
@@ -259,9 +218,9 @@ fn lobby_portal() -> ObjectBuilder {
     portal
 }
 
-/// The `portaldata` of a type-14 world's item of `tier` (OBSERVED, every such item of the official
-/// atlas): a tier's of that level but for its type, its portal key `portal` (f3), its name and
-/// description keys and the Light it asks for, `light`.
+/// The `portaldata` of a type-14 world's item of `tier` (every such item of the official
+/// atlas). It is a tier's of that level but for its type, its portal key `portal` (f3), its
+/// name and description keys and the Light it asks for, `light`.
 fn world_portal(
     tier: ZoneLevel,
     portal: &str,
@@ -279,13 +238,12 @@ fn world_portal(
 }
 
 /// A world of the official atlas trvd does not serve: its node and the type-14 items the
-/// official atlas lists for it, one per zone level (OBSERVED).
+/// official atlas lists for it, one per zone level.
 struct OtherWorld {
     /// The node, the items' key.
     node: &'static str,
     /// The official id of the item of its first level; each next level's is one less.
     first_id: i64,
-    /// Its zone levels.
     levels: RangeInclusive<u8>,
     /// Its portal key, f3.
     portal: &'static str,
@@ -294,12 +252,13 @@ struct OtherWorld {
     /// Its description key, f23, `{}` standing for the level.
     description: &'static str,
     /// The lowest of its levels whose item asks for the level's Light
-    /// ([`ZoneLevel::light_minimum`]; OBSERVED: 13 for the adventure worlds, 12 for the Geode).
+    /// ([`ZoneLevel::light_minimum`]): officially 13 for the adventure worlds and 12 for
+    /// the Geode.
     light_from: u8,
 }
 
 /// The official atlas's type-14 worlds but the lobby, all of which trvd does not serve
-/// (OBSERVED, the official atlas; module docs).
+/// (the official atlas).
 const OTHER_WORLDS: [OtherWorld; 6] = [
     OtherWorld {
         node: "f6",
@@ -382,8 +341,7 @@ impl OtherWorld {
 }
 
 /// The official atlas's tutorial: its item, type 23, which the atlas joins with
-/// `SD_JOIN_WORLD {0: 5}` (FACT, w1 section 3.2), every field as the official atlas holds it
-/// (OBSERVED).
+/// `SD_JOIN_WORLD {0: 5}`, every field as the official atlas holds it.
 fn tutorial() -> Val {
     let mut portal = hub_form(TUTORIAL_ITEM, "$Tutorial", "$Tutorial_description", -1);
     portal
@@ -397,8 +355,7 @@ fn tutorial() -> Val {
 }
 
 /// The official atlas's geode hub: its item, type 4 as the hub's, f28 1, so the atlas joins it
-/// with `SD_JOIN_WORLD {0: 2, 5: 1}` (FACT, w1 section 3.2), every field as the official atlas
-/// holds it (OBSERVED).
+/// with `SD_JOIN_WORLD {0: 2, 5: 1}`, every field as the official atlas holds it.
 fn geode_hub() -> Val {
     let portal = hub_form(
         HUB_ITEM,
@@ -410,8 +367,8 @@ fn geode_hub() -> Val {
 }
 
 /// The `portaldata` of an item of level 0 of type `kind` with neither requirements nor portal
-/// keys, the description shown in place of a requirement and `f28` its f28: the hub's form
-/// (OBSERVED: the hub's, the geode hub's and the tutorial's).
+/// keys. The description is shown in place of a requirement, and `f28` is its f28. This is
+/// the hub's form (the hub's, the geode hub's and the tutorial's).
 fn hub_form(kind: i64, name: &str, description: &str, f28: i64) -> ObjectBuilder {
     let mut portal = common();
     portal
@@ -428,11 +385,11 @@ fn hub_form(kind: i64, name: &str, description: &str, f28: i64) -> ObjectBuilder
     portal
 }
 
-/// A `portaldata` with the fields every official type-1 and type-4 item holds alike (OBSERVED, the
-/// hub's atlas; meanings UNKNOWN): the floats f2 and f6 -1, no portal keys (f3), empty strings
-/// f4, f11, f25 and f26, the int64s f5 and f10 0, the bools f7, f8, f19 and f24 false (f8 true
-/// would take the level from the player's world, FACT `FUN_14016a5f0`), the ints f9, f15, f16 and
-/// f17 -1, and the intpair f13 (-1, -1).
+/// A `portaldata` with the fields every official type-1 and type-4 item holds alike (the hub's
+/// atlas; meanings unknown). The floats f2 and f6 are -1, there are no portal keys (f3), and
+/// the strings f4, f11, f25 and f26 are empty. The int64s f5 and f10 are 0, and the bools f7,
+/// f8, f19 and f24 false (f8 true would take the level from the player's world,
+/// `FUN_14016a5f0`). The ints f9, f15, f16 and f17 are -1, and the intpair f13 (-1, -1).
 fn common() -> ObjectBuilder {
     let mut portal = ObjectBuilder::new("portaldata").expect("in the schema");
     for num in [2, 6] {
@@ -458,7 +415,7 @@ fn common() -> ObjectBuilder {
 }
 
 /// An item's requirements, f29, at `tier`: its power rank, then, where `light` is given, the
-/// Light it asks for (OBSERVED, the official atlas's order).
+/// Light it asks for (the official atlas's order).
 fn requirements(tier: ZoneLevel, light: Option<i64>) -> Val {
     let light = light.map(light_requirement);
     Val::List(
@@ -469,7 +426,7 @@ fn requirements(tier: ZoneLevel, light: Option<i64>) -> Val {
 }
 
 /// `ZoneRankPowerRank {level: tier, by world: false}` as a `polymorphicobject`, the base's string
-/// empty (OBSERVED, the official form of every tier's requirement).
+/// empty (the official form of every tier's requirement).
 fn power_rank_requirement(tier: ZoneLevel) -> Val {
     let mut requirement = ObjectBuilder::new(POWER_RANK_REQUIREMENT).expect("in the schema");
     requirement
@@ -481,7 +438,7 @@ fn power_rank_requirement(tier: ZoneLevel) -> Val {
 }
 
 /// `Stat {39, minimum, 0, Min}`, Light of `minimum` or more, as a `polymorphicobject`, the base's
-/// string empty (OBSERVED, the official form of all 16 Light requirements; FACT, the check
+/// string empty (the official form of all 16 Light requirements; the check
 /// `FUN_1408596a0` compares the player's computed stat).
 fn light_requirement(minimum: i64) -> Val {
     // At most 10,000, which an f32 holds exactly.
@@ -582,7 +539,7 @@ mod tests {
     }
 
     /// The Light an item asks for: its `Stat` requirement's bound, which must follow its power
-    /// rank's, in the official form (module docs); `None` for an item without requirements.
+    /// rank's, in the official form; `None` for an item without requirements.
     fn light_asked(portal: &Obj) -> Option<f32> {
         let requirements = requirements(portal);
         let (class, power) = requirements.first()?;
@@ -599,8 +556,8 @@ mod tests {
         }
     }
 
-    /// The atlas window's nodes: the keys of the paths of `ui/atlas.swf` (FACT, its class `Atlas`,
-    /// `path0` to `path8`), each of them selectable (module docs).
+    /// The atlas window's nodes: the keys of the paths of `ui/atlas.swf` (its class `Atlas`,
+    /// `path0` to `path8`), each of them selectable.
     const WINDOW_NODES: [&str; 23] = [
         "tutorial01",
         "hub",
@@ -628,9 +585,9 @@ mod tests {
     ];
 
     #[test]
-    fn the_atlas_lists_the_hub_and_a_locked_item_per_tier() {
+    fn atlas_lists_hub_and_tiers() {
         let items = items(&atlas_body());
-        // The official atlas's 52 (OBSERVED).
+        // The official atlas's 52.
         assert_eq!(items.len(), 52);
         let ids: Vec<i64> = items.iter().map(|(_, id, _)| *id).collect();
         assert_eq!(atlas_item_ids().collect::<Vec<_>>(), ids);
@@ -675,7 +632,7 @@ mod tests {
             assert_eq!(int(portal, 9), Some(-1));
         }
         // Every id is another. Every node of the window has an item, and every item is keyed by
-        // a node of the window: a node without one crashes the client on enter (module docs).
+        // a node of the window: a node without one crashes the client on enter.
         let ids: BTreeSet<i64> = items.iter().map(|(_, id, _)| *id).collect();
         assert_eq!(ids.len(), items.len());
         let nodes: BTreeSet<&str> = items.iter().map(|(key, _, _)| key.as_str()).collect();
@@ -711,7 +668,7 @@ mod tests {
     }
 
     #[test]
-    fn an_item_id_names_its_tier_alone() {
+    fn item_id_names_tier() {
         for tier in ZoneLevel::all() {
             assert_eq!(item_tier(tier_item_id(tier)), Some(tier));
         }
@@ -743,7 +700,7 @@ mod tests {
     }
 
     #[test]
-    fn the_install_holds_every_key_and_node_of_the_atlas() {
+    fn install_has_atlas_keys() {
         let Some(install) = install() else { return };
         let english = LanguageTable::load(&install, "en").unwrap();
         let tower = crate::protocol::RUN_SCENARIO.1;

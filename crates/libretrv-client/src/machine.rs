@@ -1,13 +1,4 @@
 //! The login and in-game state machine, without I/O.
-//!
-//! The machine keeps facts ("the handshake was accepted", "`WORLD_POST_LOGIN_ACK_ACK` arrived")
-//! and, after every input, sends whatever those facts make due, limited to the stages the caller
-//! has asked for. Inputs come from the driver in `session.rs`: connections opened and closed,
-//! messages received, the ready timer. Outputs are frames to seal (`OutMsg`), connections to
-//! open (`Connect`), events and trace records. Because the rules are level-triggered, the order
-//! in which messages of different connections arrive does not matter, and a caller can stop
-//! between stages: nothing of a later stage is sent before it is asked for. Every protocol rule
-//! comes from [`crate::choices`].
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::time::Duration;
@@ -28,7 +19,7 @@ use crate::event::Event;
 use crate::identity::TestIdentity;
 use crate::trace::{Conn, FrameKind, MessageRecord, Stage, Trace};
 
-/// `NM_REQUEST_NAME` field 0 the real client shows as "$LoginGenericError" (FACT, its handler
+/// `NM_REQUEST_NAME` field 0 the real client shows as "$LoginGenericError" (its handler
 /// `FUN_1400fbbb0`).
 const LOGIN_GENERIC_ERROR: u32 = 2;
 
@@ -111,10 +102,10 @@ pub(crate) struct Machine {
     world_data: Option<RawMessage>,
     /// The origins the first `MAPDATA_COLUMN_MANIFEST` listed, in order.
     manifest: Option<Vec<(i32, i32)>>,
-    /// Those of them no `WORLD_MAP_DATA` with its column has brought yet: `WORLD_READY` waits until
-    /// none is left, as the real client's loading does (FACT: its manifest's pending set loses each
-    /// column as it arrives, docs/research/protocol-map/world.md section 2.4; OBSERVED: with two of
-    /// 64 missing it stayed at "Entering World: 96%").
+    /// Those of them no `WORLD_MAP_DATA` with its column has brought yet. `WORLD_READY` waits until
+    /// none is left, as the real client's loading does. Its manifest's pending set loses each
+    /// column as it arrives. With two of 64 missing, the real client stays at "Entering World:
+    /// 96%".
     pending_columns: BTreeSet<(i32, i32)>,
     ready_at: Option<Instant>,
     ready_due: bool,
@@ -123,7 +114,7 @@ pub(crate) struct Machine {
     entity: Option<u64>,
     /// Where the player is: from `WORLD_LOCAL_PLAYER_LOADED`, then from its own movement.
     position: Option<Vec3>,
-    /// Where the last `TeleportTo` the server sent the own player takes it.
+    /// Where the last `TeleportTo` the server sent the local player takes it.
     teleported: Option<Vec3>,
     /// The own player's containers, as `WORLD_LOCAL_PLAYER_LOADED` gave them.
     containers: BTreeMap<u64, Vec<HeldSlot>>,
@@ -465,7 +456,7 @@ impl Machine {
     ) -> Result<(), ClientError> {
         let in_game = self.in_game();
         let result = match conn {
-            // A world change closes the old world's connections (docs/flows.md section 7).
+            // A world change closes the old world's connections.
             Conn::World | Conn::MapData if self.changing => {
                 if conn == Conn::World {
                     self.world_up = false;
@@ -482,7 +473,7 @@ impl Machine {
             Conn::MapData => {
                 self.mapdata_up = false;
                 if !self.ack_ack {
-                    // P1 exits when map data ends before its ack (msg §3.3).
+                    // P1 exits when map data ends before its ack.
                     Err(ClientError::Closed {
                         conn,
                         stage: self.current,
@@ -545,7 +536,7 @@ impl Machine {
     ) -> Result<(), ClientError> {
         let entity = self.in_game_entity("movement is sent in game only")?;
         // The interval is the time since the previous MovementUpdate; the first one gets the
-        // nominal interval (INFERRED: S1 does not show what the real client's first one carries).
+        // nominal interval.
         let interval = self
             .last_movement
             .map_or(choices::MOVEMENT_INTERVAL, |last| {
@@ -558,7 +549,7 @@ impl Machine {
         Ok(())
     }
 
-    /// Queues a net event (in game only), the own entity as its actor.
+    /// Queues a net event (in game only), the player's own entity as its actor.
     pub(crate) fn queue_net_event(
         &mut self,
         event: &NetEvent,
@@ -641,8 +632,8 @@ impl Machine {
 
     fn on_as(&mut self, raw: &RawMessage, len: usize, now: Instant) -> Result<(), ClientError> {
         let id = raw.type_id;
-        // The official server challenges on world connections only (login §5); one on the AS
-        // connection is just as foreign to trvd, so it ends the session too.
+        // The official server challenges on world connections only; one on the AS connection
+        // is just as foreign to trvd, so it ends the session too.
         if choices::is_xc_challenge(id) {
             return Err(ClientError::XcChallenge { conn: Conn::As });
         }
@@ -660,7 +651,7 @@ impl Machine {
                 });
             }
         } else if id == msgs::AuthResp1::TYPE_ID {
-            // P1 overwrites the token with every AUTH_RESP1 (msg §3.1).
+            // P1 overwrites the token with every AUTH_RESP1.
             match choices::resp1_token(raw) {
                 Some(token) => self.resp1 = Some(Secret::new(token)),
                 None => self.note("AUTH_RESP1 without an integer field 0 was ignored"),
@@ -742,7 +733,7 @@ impl Machine {
                     .retain(|channel| *channel != left.channel_name);
             }
             msgs::NetNmInner::NmWorldInfo(info) => self.on_world_info(&info)?,
-            // Login status 2 is the real client's "$LoginGenericError" dialog (FACT, its handler
+            // Login status 2 is the real client's "$LoginGenericError" dialog (its handler
             // `FUN_1400fbbb0`): trvd's libre mode tells a refused login so.
             msgs::NetNmInner::NmRequestName(status)
                 if status.unknown_0 == Some(LOGIN_GENERIC_ERROR) && self.assignment.is_none() =>
@@ -752,7 +743,7 @@ impl Machine {
                     detail: "the server answered with login status 2 ($LoginGenericError)",
                 });
             }
-            // Login status 0 opens the real client's name window (FACT `FUN_1400fbbb0`).
+            // Login status 0 opens the real client's name window (`FUN_1400fbbb0`).
             msgs::NetNmInner::NmRequestName(status)
                 if status.unknown_0.unwrap_or(0) == 0 && self.assignment.is_none() =>
             {
@@ -791,8 +782,8 @@ impl Machine {
     }
 
     fn on_world_info(&mut self, info: &msgs::NmWorldInfo) -> Result<(), ClientError> {
-        // A result other than 0 refuses a world change; the client stays (FACT, the real client's
-        // handler, docs/research/w1-world-change-and-atlas.md section 6).
+        // A result other than 0 refuses a world change; the client stays (the real client's
+        // handler).
         if let Some(code) = info.unknown_0.filter(|&code| code != 0)
             && self.assignment.is_some()
         {
@@ -819,7 +810,7 @@ impl Machine {
         match &self.assignment {
             None => {
                 // P1 hands the token to the world connection when it finds the address, so an
-                // AUTH_RESP1 arriving later does not count (msg §3.1).
+                // AUTH_RESP1 arriving later does not count.
                 self.world_token = self.resp1.clone();
                 if self.world_token.is_none() {
                     self.note(
@@ -930,7 +921,7 @@ impl Machine {
     }
 
     /// `WORLD_TRANSFER`: field 0 of 3 or 6 begins a world change, as the real client keeps the
-    /// transfer for its loading screen then (FACT `FUN_140440ed0`); other values are reported only.
+    /// transfer for its loading screen then (`FUN_140440ed0`). Other values are reported only.
     fn on_transfer(&mut self, raw: &RawMessage) {
         let Ok(transfer) = msgs::WorldTransfer::from_raw_with(raw, self.limits.parse_limits())
         else {
@@ -1052,7 +1043,7 @@ impl Machine {
     }
 
     /// A keepalive: on the AS the clock ping answers it, from the login on, as the real client
-    /// does (login §3.5); on the other connections it is only reported.
+    /// does; on the other connections it is only reported.
     fn on_keepalive(&mut self, conn: Conn, now: Instant) {
         let answered = conn == Conn::As && self.keepalive == KeepalivePolicy::Ping;
         if answered {
@@ -1310,7 +1301,7 @@ impl Machine {
         }
         // WORLD_READY needs WORLD_DATA, then the map data: every column its manifest lists, as
         // the real client waits for them, or without a manifest any map data or the timer
-        // WORLD_DATA started. In S1 it always followed both (login §4.1).
+        // WORLD_DATA started. In S1 it always followed both.
         let map_ready = match self.manifest {
             Some(_) => self.pending_columns.is_empty(),
             None => self.map_data_seen || self.ready_due,
@@ -1538,8 +1529,8 @@ mod tests {
         .to_raw()
     }
 
-    /// Runs the login up to `WORLD_LOGIN_FINISHED`, in the order of login §1.1. tests/login.rs
-    /// checks every message on the way against the fake server.
+    /// Runs the login up to `WORLD_LOGIN_FINISHED`, in the order. tests/login.rs checks every
+    /// message on the way against the fake server.
     fn through_world_login(m: &mut Machine) {
         let now = Instant::now();
         m.allow(Stage::InGame, now);
@@ -1590,8 +1581,8 @@ mod tests {
     }
 
     #[test]
-    fn a_stray_logout_notice_is_no_version_rejection() {
-        // P1's AUTH_VERSION_ERROR is the client's logout notice (login §3.4): no rejection.
+    fn stray_logout_is_not_rejection() {
+        // P1's AUTH_VERSION_ERROR is the client's logout notice: no rejection.
         let mut m = machine();
         m.allow(Stage::InGame, Instant::now());
         m.connected(Conn::As, Instant::now());
@@ -1600,7 +1591,7 @@ mod tests {
     }
 
     #[test]
-    fn the_followup_waits_for_resp2_and_omits_a_missing_token() {
+    fn followup_waits_for_resp2() {
         let mut m = machine();
         let now = Instant::now();
         m.allow(Stage::InGame, now);
@@ -1641,7 +1632,7 @@ mod tests {
     }
 
     #[test]
-    fn resp1_after_the_world_assignment_is_not_used() {
+    fn late_resp1_is_ignored() {
         let mut m = machine();
         let now = Instant::now();
         m.allow(Stage::InGame, now);
@@ -1692,8 +1683,8 @@ mod tests {
     }
 
     #[test]
-    fn ready_waits_for_world_data_even_after_map_data() {
-        // S1's client sent WORLD_READY only once it had WORLD_DATA and a map batch (login §4.1).
+    fn ready_waits_for_world_data() {
+        // S1's client sent WORLD_READY only once it had WORLD_DATA and a map batch.
         let mut m = machine();
         through_world_login(&mut m);
         m.connected(Conn::MapData, Instant::now());
@@ -1716,7 +1707,7 @@ mod tests {
     }
 
     #[test]
-    fn the_manifest_is_kept_and_world_ready_waits_for_its_columns() {
+    fn world_ready_waits_for_columns() {
         let mut m = machine();
         through_world_login(&mut m);
         m.connected(Conn::MapData, Instant::now());
@@ -1777,7 +1768,7 @@ mod tests {
     }
 
     #[test]
-    fn liveness_is_answered_on_the_as_and_map_data_only() {
+    fn as_and_map_answer_liveness() {
         let mut m = machine();
         into_game(&mut m);
         feed(&mut m, Conn::As, msgs::NetKeepalive::TYPE_ID, vec![]).expect("keepalive");
@@ -1830,7 +1821,7 @@ mod tests {
     }
 
     #[test]
-    fn map_data_in_game_comes_out_as_map_events() {
+    fn map_data_becomes_map_events() {
         let mut m = machine();
         into_game(&mut m);
         let _ = sent(&mut m);
@@ -1913,7 +1904,7 @@ mod tests {
     }
 
     #[test]
-    fn keepalives_during_the_login_are_answered_too() {
+    fn answers_keepalives_during_login() {
         let mut m = machine();
         m.allow(Stage::InGame, Instant::now());
         m.connected(Conn::As, Instant::now());

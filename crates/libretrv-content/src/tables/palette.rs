@@ -1,50 +1,31 @@
 //! The block palette: `prefabs/blocks/mapping/mapping.binfab`.
-//!
-//! LOCAL (docs/research/s6-content-census.md §5.1): a header-less binfab whose root field 0 is a
-//! vector of 329 objects, each naming a placeable prefab in field 3: 315 `placeable/block/...`, the 8
-//! player signs `placeable/sign/player/...` and 6 `placeable/mechanical/...` (the census's "329
-//! `placeable/block/...` paths" counts these 14 in its categories). The vector position is the
-//! palette index. Paths repeat (302 distinct): the music notes appear twice with different field 1,
-//! and the game-rule blocks once per variant in field 2.
-//!
-//! Fields 0 to 2 are even varints, read here zigzag-decoded (doc §4.4). INFERRED from their values in
-//! 103-455, they describe the voxel material the block stands for, in the terms of doc §5: field 0 is
-//! a block type (24 "placeable colour" on all 70 `color/` blocks, 18 glass on all 36 `glass/`, 55
-//! glowing solid on all 25 `glow/`, 10 on all 54 `textured/`), field 1 the voxel `w` byte (1, the
-//! metal specular, on 31 of the 34 `metal/` blocks; 3 on every `glass/` block), and field 2 a
-//! `0xRRGGBB` colour for colour, glass, glow and metal blocks and a small variant index for the others.
-//! The triple of fields 0 to 2 is unique across the 329 entries, consistent with a material to
-//! placeable mapping.
 
 use serde::Serialize;
 
 use crate::binfab::{self, Value};
 use crate::{Error, Install};
 
-/// Path of the block palette.
 pub const BLOCK_MAPPING_PATH: &str = "prefabs/blocks/mapping/mapping.binfab";
 
-/// One palette entry.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct PaletteEntry {
     /// Position in the palette vector.
     pub index: u32,
     /// The block's placeable prefab, e.g. `placeable/block/color/blue_01`.
     pub path: String,
-    /// Field 0, zigzag-decoded. INFERRED: the voxel block type (see the module notes).
+    /// Field 0, zigzag-decoded: probably the voxel block type (see the module notes).
     pub block_type: Option<i64>,
-    /// Field 1, zigzag-decoded. INFERRED: the voxel `w` byte.
+    /// Field 1, zigzag-decoded: probably the voxel `w` byte.
     pub flags: Option<i64>,
-    /// Field 2, zigzag-decoded. INFERRED: a `0xRRGGBB` colour, or a variant index.
+    /// Field 2, zigzag-decoded: probably a `0xRRGGBB` colour, or a variant index.
     pub value: Option<i64>,
-    /// Fields 0, 1 and 2 as stored, for readings other than the inferred one.
+    /// Fields 0, 1 and 2 as stored, for readings other than the guessed one.
     pub raw: [Option<u64>; 3],
 }
 
 /// The block palette in file order: index to placeable prefab path.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 pub struct BlockPalette {
-    /// Entries by index.
     pub entries: Vec<PaletteEntry>,
 }
 
@@ -92,7 +73,6 @@ impl BlockPalette {
         self.entries.len()
     }
 
-    /// Whether the palette is empty.
     pub fn is_empty(&self) -> bool {
         self.entries.is_empty()
     }
@@ -111,7 +91,7 @@ impl BlockPalette {
             .map(|entry| entry.index)
     }
 
-    /// The entry for a material, by the zigzag-decoded fields 0 to 2 (INFERRED: block type, `w`
+    /// The entry for a material, by the zigzag-decoded fields 0 to 2 (probably block type, `w`
     /// byte and colour or variant; unique in 103-455).
     pub fn by_material(&self, block_type: i64, flags: i64, value: i64) -> Option<&PaletteEntry> {
         self.entries.iter().find(|entry| {

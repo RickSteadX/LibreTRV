@@ -1,7 +1,7 @@
-//! A cave's ways out (G1; gap-2-4 §9, gap-1-12 §7-9): the recall's (`ability_homeworld`, its
-//! 2100 ms channel the game's) and a death's (`libretrv_world::geode::visits::cave_exit`, its
-//! transfer 124-142 ms after the death frame, data/geode/world.yaml `exits.death_ms`) both lead
-//! to the geode hub, `WORLD_TRANSFER {0: 3, 1: 1, 2: 1, 3: 16, 4: 10, 6: "geode_hub"}`.
+//! A cave's ways out: the recall's (`ability_homeworld`, its 2100 ms channel the game's) and a
+//! death's. A death's is `libretrv_world::geode::visits::cave_exit`, its transfer 124-142 ms
+//! after the death frame (data/geode/world.yaml `exits.death_ms`). Both lead to the geode hub,
+//! `WORLD_TRANSFER {0: 3, 1: 1, 2: 1, 3: 16, 4: 10, 6: "geode_hub"}`.
 
 use libretrv_store::{AccountId, WorldId, WorldKind};
 

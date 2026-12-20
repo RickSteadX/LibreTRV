@@ -1,4 +1,4 @@
-//! A delve's world rules on the world host (D10, `delves::rules`): its rides barred, its placing
+//! A delve's world rules on the world host (`delves::rules`): its rides barred, its placing
 //! refused and its digging kept, the ally re-made at a tier start's move, and the Depth Charge
 //! through the generic thrower.
 
@@ -17,15 +17,15 @@ use super::*;
 use crate::world::actions::{Actions, Answer};
 use crate::world::build::{self, BuildRequest};
 
-/// A made-up mount: an item holding 0xA0 that moves as kind 0 (FACT, a mount's 0xA0 s1 f5).
+/// A made-up mount: an item holding 0xA0 that moves as kind 0 (a mount's 0xA0 s1 f5).
 const MOUNT: &str = "collections/mount/zq_rules_mount";
 /// A made-up colour block from the bag.
 const BLUE: &str = "placeable/block/color/zq_rules_blue";
 /// A made-up stone block, kind 3 (hardness 200, maximum 600: no delve tier scales it).
 const STONE: &str = "placeable/block/textured/zq_rules_stone";
-/// The Depth Charge (FACT, gap-1-5 §2).
+/// The Depth Charge.
 const BOMB: &str = "item/delve/bomb";
-/// The Blooming Delevant, a delve-usable mount (its 0x68 f4, FACT).
+/// The Blooming Delevant, a delve-usable mount (its 0x68 f4).
 const DELEVANT: &str = "collections/mount/mammoth_geode_red";
 
 /// The install's Depth Charge and the prefabs its throw reaches, read from their files: its 0x72
@@ -221,22 +221,9 @@ fn to(events: &[Outgoing], session: u64) -> Vec<&WorldEvent> {
         .collect()
 }
 
-/// Plan D10's world rules (kind 17), on Alice and Bob in a depth-23 delve and Carol in the hub:
-/// - **rides**: the join bars Mount, Cart and Boat in Alice's 0xA2 f6 and her inbox, her
-///   `SetClientMounted` of a mount keeps her on foot told to nobody, her mount's begin is
-///   cancelled and told to no one else; wings still glide; Carol in the hub mounts, her begin
-///   told and left standing;
-/// - **placing**: Alice's block from the bag is refused, the cell and her bag as they were;
-///   Carol's is placed; Alice's dig of an unprotected cell of the ground takes it;
-/// - **the Depth Charge** (with `TRV_INSTALL`): the install's chain `item/delve/bomb` →
-///   `abilities/item/delve_bomb_projectile` → `abilities/item/bomb_explosion`, its explosion
-///   power 500, block damage 250 and a sphere of 4 (FACT, gap-1-5 §2); thrown at a stone wall
-///   in the delve, it wears each wall cell within 4 of the blast by trunc(250 (1 − d/4)), power
-///   500, none beyond (OBSERVED rule, gap-1-5 §4);
-/// - **the ally**: Alice's ally, after her server-side move to tier 1's start (the lair
-///   prompt's answer, the portal's own move), is made anew beside her at the next tick.
+/// A delve's world rules (kind 17), on Alice and Bob in a depth-23 delve and Carol in the hub.
 #[test]
-fn a_delve_bars_mounts_and_placing_keeps_digging_and_brings_the_ally_and_the_bomb() {
+fn delve_bars_mounts_and_placing() {
     let chain = bomb_chain();
     let mut f =
         Fixture::start_with_content(None, synthetic(), None, FIRST_ID, content(chain.as_ref()));
@@ -493,18 +480,16 @@ fn a_delve_bars_mounts_and_placing_keeps_digging_and_brings_the_ally_and_the_bom
     assert_eq!(now_at.ally, remade.ally);
 }
 
-/// Plan D3b's merged activation: the adds of an asset-form delve birth's batch ride in its
-/// activation, activated in the same batch, as one `WORLD_ENTITY_UPDATE` of 0x58, 0x26, 0x102
-/// (its f0 map, then its f1), 0x0E and 0x76 (OBSERVED delves conn 10: a monolith pack mob's
-/// mutator in f0 and its `viking_dino_delve_chancetoapply` in f1); a mob of no delve birth, as
-/// every other world's, keeps its adds and its activation apart.
-/// fx2-world's delve-usable rides (0x68 f4; data/delves/rules.yaml) in a private delve: Bob joins with the
-/// Blooming Delevant on his bar, and his 0xA2 f6 and his inbox bar Cart and Boat alone; his
-/// Delevant's begin stands and its `SetClientMounted` rides. Alice joins on a made-up mount,
-/// barred; choosing the Delevant there lifts her mount bar, told once to her client, and the
-/// made-up mount chosen again puts it back. A public delve lets no usable ride through.
+/// The merged activation. The adds of an asset-form delve birth's batch ride in its activation and
+/// are activated in the same batch. They go as one `WORLD_ENTITY_UPDATE` of 0x58, 0x26, 0x102 (its
+/// f0 map, then its f1), 0x0E and 0x76, as the official server sends them. It carries a monolith
+/// pack mob's mutator in f0 and its `viking_dino_delve_chancetoapply` in f1. A mob of no delve
+/// birth, as every other world's, keeps its adds and its activation apart. fx2-world's delve-usable
+/// rides (0x68 f4; data/delves/rules.yaml) in a private delve. Bob joins with the Blooming Delevant
+/// on his bar, and his 0xA2 f6 and his inbox bar Cart and Boat alone. His Delevant's begin stands
+/// and its `SetClientMounted` rides.
 #[test]
-fn a_delve_usable_mount_on_the_bar_rides_in_a_private_delve_alone() {
+fn delve_mount_rides_privately() {
     const BARRED: u8 = 0b1011;
     const PASSED: u8 = 0b1010;
     let mut f = Fixture::start_with_content(None, delevant_entry(), None, FIRST_ID, content(None));
@@ -567,7 +552,7 @@ fn a_delve_usable_mount_on_the_bar_rides_in_a_private_delve_alone() {
 }
 
 #[test]
-fn an_asset_delve_births_adds_ride_in_its_activation() {
+fn birth_adds_ride_in_activation() {
     use libretrv_world::delves::births::DelveBirth;
     use libretrv_world::delves::types::SpawnForm;
     use libretrv_world::effects::EffectMap;
@@ -611,7 +596,7 @@ fn an_asset_delve_births_adds_ride_in_its_activation() {
                 caster: EntityId(entity),
                 team: 2,
                 start: now,
-                // Neither adds `transient`: a hit never does, and the chance's prefab holds it (FACT).
+                // Neither adds `transient`: a hit never does, and the chance's prefab holds it.
                 transient: false,
                 next_tick: None,
                 from: EntityId(entity),

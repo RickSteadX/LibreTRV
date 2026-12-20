@@ -1,15 +1,4 @@
-//! The private Delve Gateway on the wire (D7, plan §D7; gap-1-9 §3, gap-2-2 §1.3).
-//!
-//! | what | form | marks |
-//! |---|---|---|
-//! | the gateway | its 0x3b4 s1 ([`GatewayFields`]): at placement every field off the prefab's default in field order ([`GatewayFields::placed`]), then only what changed ([`gateway_update`]) | FACT the fields; OBSERVED the placement keys `16 24 be04 58 60 70 be0a be0b c001 f401 8402 9002` and the updates `1e 24 00c08f44 70 2e 1e` (depth 23), `1e 24 00e04445 30 02 70 7e 1e` (depth 63 with ready) |
-//! | the queue flag | own 0x7d6 {1: queued} ([`queue_flag`]) | OBSERVED |
-//! | the throttle at placement | own 0x2f0 f1 {f2 the time, f3 the level} ([`throttle_placed`]) | OBSERVED f3 0.0, f2 the placement |
-//! | the answers | `WORLD_LOC_NOTIFICATION {0: true, 1: key, 3: -65536, 4: args}`; GetReady without f0 ([`notice`]) | OBSERVED |
-//! | the requests | `UpdateDepth (int64 gateway, int depth)`, `OnReady (int64, int)`, `OnRush (int64)` on registry index 1003 (0x7d6), c2s only (`crate::world::net_event::gateway_request`) | OBSERVED `06` + 8 bytes, `00` + zigzag (`2e` 23, `7e` 63, `fc01` 126) |
-//!
-//! The requests' names, their component and their parser are the net-event table's
-//! (`crate::world::net_event`), as every other event's.
+//! The private Delve Gateway on the wire.
 
 use libretrv_codec::RawMessage;
 use libretrv_codec::generated::exe_103_457 as wire;
@@ -25,23 +14,22 @@ pub const QUEUE_COMPONENT: u64 = 0x7d6;
 /// The world-join throttle's component (registry 376), own only.
 pub const THROTTLE_COMPONENT: u64 = 0x2f0;
 
-/// "You have been queued to delve." (FACT the key; OBSERVED its form).
+/// "You have been queued to delve." (the key; seen its form).
 pub const QUEUED: &str = "$Matchmaker_Delve_Queued";
 
-/// The queue left (FACT; OBSERVED at each rush).
+/// The queue left.
 pub const REMOVED: &str = "$Matchmaker_Delve_RemovedFromQueue";
 
-/// The rusher's line at its rush (FACT; OBSERVED).
+/// The rusher's line at its rush.
 pub const FORCED: &str = "$Matchmaker_ForcedQueueSuccessful";
 
-/// A depth or a Ready taken (FACT; OBSERVED).
+/// A depth or a Ready taken.
 pub const UPDATE_SUCCESS: &str = "$Matchmaker_UpdateQueue_Success";
 
-/// "Get ready, {0} is going to rush the delve with {1} players." (FACT; OBSERVED without f0).
+/// "Get ready, {0} is going to rush the delve with {1} players.".
 pub const GET_READY: &str = "$DelveMatchmaker_GetReady";
 
-/// The 0x3b4 s1 field numbers (FACT the schema; meanings hub-flow §4).
-#[allow(missing_docs)]
+/// The 0x3b4 s1 field numbers (the schema).
 pub mod field {
     pub const OWNER: u64 = 1;
     pub const SCORE: u64 = 2;
@@ -81,12 +69,12 @@ const WRITTEN: [u64; 16] = [
     field::CAP,
 ];
 
-/// A gateway's 0x3b4 s1 as trvd keeps it (hub-flow §4).
+/// A gateway's 0x3b4 s1 as trvd keeps it.
 #[derive(Debug, Clone, PartialEq)]
 pub struct GatewayFields {
     /// s1: the owner's account.
     pub owner: i64,
-    /// s2: the score launched, 50·depth; Σ until the depth is stepped.
+    /// s2: the score launched, 50 * depth; Σ until the depth is stepped.
     pub score: f32,
     /// s3: Ready sent.
     pub ready: bool,
@@ -110,7 +98,7 @@ pub struct GatewayFields {
     pub rushed: bool,
     /// s15: the group's private score Σ.
     pub max: f32,
-    /// s16: 50·s6.
+    /// s16: 50 * s6.
     pub min: f32,
     /// s17: `KCreateWorldPermission`, 0 Allowed, 1 Denied_Throttled.
     pub permission: i64,
@@ -143,8 +131,8 @@ impl GatewayFields {
         })
     }
 
-    /// Whether field `num` holds the placed prefab's default (FACT, the install's interactables:
-    /// s1 −1, s2 −1, s6 −1, s7 −1, s12 0, s15 5500, s16 50, s17 −1, s18 77, the rest empty).
+    /// Whether field `num` holds the placed prefab's default (the install's interactables:
+    /// s1 -1, s2 -1, s6 -1, s7 -1, s12 0, s15 5500, s16 50, s17 -1, s18 77, the rest empty).
     fn is_default(&self, num: u64) -> bool {
         match num {
             field::OWNER => self.owner == -1,
@@ -168,7 +156,7 @@ impl GatewayFields {
     }
 
     /// The fields of the placement's update and of a later player's spawn: each off the prefab's
-    /// default, in field order (OBSERVED, gap-2-2 §1.3).
+    /// default, in field order.
     #[must_use]
     pub fn placed(&self) -> Vec<u64> {
         (WRITTEN.iter().copied())

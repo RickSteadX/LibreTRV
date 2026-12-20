@@ -1,6 +1,6 @@
-//! PvP team invites end to end (crate::pvp_teams), with three test clients: an invite by name
-//! with its acknowledgement and prompt, a refusal for nobody, the accept and its answer, a busy
-//! player's refusal, and the team, a mate in appear offline too, told of a mate's logout.
+//! PvP team invites end to end (crate::pvp_teams), with three test clients. An invite by name
+//! with its acknowledgement and prompt, a refusal for nobody, the accept and its answer, and a
+//! busy player's refusal. The team, a mate in appear offline too, is sent a mate's logout.
 
 mod support;
 
@@ -15,7 +15,7 @@ const ALPHA: u64 = 900_000_000_000_801;
 const BETA: u64 = 900_000_000_000_802;
 const GAMMA: u64 = 900_000_000_000_803;
 
-/// 0x2F0's index (FACT).
+/// 0x2F0's index.
 const SOCIAL: u32 = 376;
 
 /// The next `NET_NM` inner on the AS.
@@ -57,7 +57,7 @@ async fn world_event(conn: &mut Client, name: &str) -> Vec<Param> {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_pvp_team_forms_by_invite_and_hears_of_a_mates_logout() {
+async fn pvp_team_forms_by_invite() {
     let harness = Harness::start().await;
     let alpha_id = harness.allow_and_skip(ALPHA, "Alpha").await;
     let beta_id = harness.allow_and_skip(BETA, "Beta").await;

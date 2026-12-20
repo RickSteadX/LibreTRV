@@ -42,8 +42,8 @@ fn claim(class: &str, own: &[&[(u64, Val)]]) -> Val {
 }
 
 #[test]
-fn claims_read_as_the_client_reads_them() {
-    // The three forms of the goldens' adds, each read back as built,
+fn claims_read_like_client() {
+    // The three forms of the captures' adds, each read back as built,
     // with no field the schema does not expect.
     let item = Obj::new()
         .with(0, text("item/crafting/flux"))
@@ -75,10 +75,10 @@ fn claims_read_as_the_client_reads_them() {
         );
     }
 
-    // The seen answer, id-free (goldens map section 2.2): key 3 of a map of 4 gets f13 in the
-    // first section of its claim, then an END for the claim's second section and one for the
-    // element: field 0 map `4e`, header 4 `ae 04`, key 3 op 2 `34`, f1 `ae 01`, f13 true
-    // `d0 01 02`, END, END, END, the map's end `08` and the body's END.
+    // The seen answer, id-free. Key 3 of a map of 4 gets f13 in the first section of its
+    // claim. Then come an END for the claim's second section and one for the element. The
+    // bytes: field 0 map `4e`, header 4 `ae 04`, key 3 op 2 `34`, f1 `ae 01` and f13 true `d0
+    // 01 02`. Then END, END, END, the map's end `08` and the body's END.
     let mut seen = ObjectBuilder::new("claimprefab").unwrap();
     seen.set_in(0, 13, Val::Bool(true)).unwrap();
     let mut holder = ObjectBuilder::new(POLYMORPHIC).unwrap();
@@ -112,7 +112,7 @@ fn claims_read_as_the_client_reads_them() {
             let key = String::from_utf8_lossy(key);
             let sections = template.as_sections().unwrap();
             // The template's own fields: f0 the expiry seconds, then f1 the claim, and f2 the
-            // expiry type in its last section (FACT, `FUN_14058bfe0`).
+            // expiry type in its last section (`FUN_14058bfe0`).
             let first: Vec<u64> = sections[0].fields.iter().map(|f| f.number).collect();
             let last = sections
                 .last()
@@ -134,7 +134,7 @@ fn claims_read_as_the_client_reads_them() {
                 failed.push(format!("{key} ({class}): {:?}", view.notes()));
                 continue;
             }
-            // And its element fits the own 0x2E8 body, as trvd lists it.
+            // The element also fits the player's own 0x2E8 body, as trvd lists it.
             let element = Obj::new().with(0, text(class));
             let element = element.with(1, Val::Obj(view.to_obj().unwrap()));
             let mut body = Body::new(CLAIMS).unwrap();

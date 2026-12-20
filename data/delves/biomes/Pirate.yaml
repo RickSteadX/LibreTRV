@@ -1,23 +1,23 @@
-# Pirate: its delve tier dressing (D1b), its own row; the rules every row shares are data/delves/dressing.yaml.
-# Read off the capture tier T24. Marks per value: OBSERVED (the 2026-12-08 capture) | FACT | INFERRED | ours.
-src: worldgen-biomes §6, gap-2-5 §2, gap-2-12 §1.2, gap-1-8 §5.3-5.5
+# Pirate: its delve tier dressing, its own row; the rules every row shares are data/delves/dressing.yaml.
+# Read off the capture tier T24; the comment beside a value says where it comes from.
+src: the delve capture, tier T24
 key: Pirate
 dressing: observed
-colour: 0x241F0D          # OBSERVED the chunk colour (its varint is RGB << 8)
-tint: [[0.778, 0.804], [0.551, 0.578]]   # OBSERVED the two fields' ranges
-liquid: {still: 19, flowing: 65, bits: 32, flowed: 1004}   # OBSERVED water 19/65, bit 5 on every cell (32-40, 56): 50 still, 1,004 flowing
-ornaments:            # tag 9: a hanger of a set, grown down from the slot (the shape ours)
-  fill: 0.32             # OBSERVED 32 of 101; ~18 cells a stamp
+colour: 0x241F0D          # Seen the chunk colour (its varint is RGB << 8)
+tint: [[0.778, 0.804], [0.551, 0.578]]   # Seen the two fields' ranges
+liquid: {still: 19, flowing: 65, bits: 32, flowed: 1004}   # Seen water 19/65, bit 5 on every cell (32-40, 56): 50 still, 1,004 flowing
+ornaments:            # tag 9: a hanger of a set, grown down from the slot
+  fill: 0.32             # Seen 32 of 101; ~18 cells a stamp
   size: [8, 28]
   hangers:
-    - {weight: 0.58, parts: [{kind: 55, colours: [0xF0F0F0, 0xE5E5E5, 0xF9F9F9, 0xFFFFFF, 0xD6D6D6], high: 1}]}   # OBSERVED colours: rock_white
-    - {weight: 0.42, parts: [{kind: 21, colours: [0x344338, 0x657011, 0x576513, 0x4A5B15, 0x2F3E26, 0x635B54, 0x5B544E]}]}   # OBSERVED colours: sea_weeds, dino_branches
-sources: 0.94            # tag 10: OBSERVED 50 of 53
+    - {weight: 0.58, parts: [{kind: 55, colours: [0xF0F0F0, 0xE5E5E5, 0xF9F9F9, 0xFFFFFF, 0xD6D6D6], high: 1}]}   # Seen colours: rock_white
+    - {weight: 0.42, parts: [{kind: 21, colours: [0x344338, 0x657011, 0x576513, 0x4A5B15, 0x2F3E26, 0x635B54, 0x5B544E]}]}   # Seen colours: sea_weeds, dino_branches
+sources: 0.94            # tag 10: seen 50 of 53
 lights:               # tag 11
-  fill: 0.95             # OBSERVED 187 of 196
+  fill: 0.95             # Seen 187 of 196
   pick:
     - {taglight: white_dim, weight: 187}
-# decor: OBSERVED cells (stacks) a tier, mount, rotation and high bits
+# decor: seen cells (stacks) a tier, mount, rotation and high bits
 decor:
   - {at: floor, kind: 4, high: 2, stack: [deco/isletreasure_barrel], mids: [0, 2], n: 120}
   - {at: floor, kind: 4, high: 2, stack: [deco/isletreasure_crate], mids: [0, 2], n: 120}

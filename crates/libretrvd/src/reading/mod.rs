@@ -1,19 +1,5 @@
 //! How trvd's own clients read the messages trvd sends: the puppets (the `world::puppets`
-//! module) and the tests, trvd's and libretrv-tools'. Each reader takes what a builder of
-//! [`crate::protocol`] makes, a message or a part of one, and gives what a client sees in it, so
-//! this module is the counterpart of [`crate::protocol`], which builds the messages and holds
-//! every wire choice trvd makes. Outside the tests only the puppets read with it.
-//!
-//! The readers go through the shared code: a message through libretrv-codec, typed by the schema
-//! set `exe-103-457` wherever a reader decodes it whole, and the entities and component runs
-//! inside it through libretrv-entity's reader, against the component schema: an entity's bodies
-//! whole, an update's and a form-A spawn's as deltas (FACT, docs/research/protocol-map/encoding.md
-//! section 3.1). Each takes the fields it reports wherever their body holds them, and reads only
-//! the components it reports: a body the grammar cannot read fails only itself
-//! (`UpdateView::parse_lenient`, `EntityView::parse_lenient`).
-//!
-//! The readers come in the order of the builders' connection phases: the AS, the world login,
-//! the world data, the map-data connection, entities and their updates, and the store.
+//! module) and the tests, trvd's and libretrv-tools'.
 
 use libretrv_codec::generated::exe_103_457 as wire;
 use libretrv_codec::{Message, RawMessage};
@@ -435,7 +421,7 @@ fn transform_vec3(transform: &ComponentView<'_>, num: u64) -> Option<[f32; 3]> {
     }
 }
 
-/// The yaw of a transform's rotation (f6, a quaternion), `2·atan2(qy, qw)`, the inverse of
+/// The yaw of a transform's rotation (f6, a quaternion), `2 * atan2(qy, qw)`, the inverse of
 /// [`yaw_quaternion`](crate::protocol::yaw_quaternion).
 fn transform_yaw(transform: &ComponentView<'_>) -> Option<f32> {
     match transform.get(0, 6)? {
@@ -490,7 +476,7 @@ pub fn parse_input_update(message: &RawMessage) -> Option<(u64, i64, i64)> {
 }
 
 /// Most bytes [`read_zlib_unfinished`] inflates: 16 MiB, far above any player entity (the
-/// official others' entities are under 200 KB, the own entity about 500 KB).
+/// official others' entities are under 200 KB, the player's own entity about 500 KB).
 pub const MAX_PLAYER_ENTITY: usize = 16 << 20;
 
 /// Reads back a zlib stream that may be unfinished, as
@@ -536,7 +522,7 @@ pub struct ShownPlayer {
     pub entity: u64,
     /// Where it stands, when the entity holds a transform.
     pub position: Option<[f32; 3]>,
-    /// Its facing, `2·atan2(qy, qw)` of the transform's field 6, when the entity holds one.
+    /// Its facing, `2 * atan2(qy, qw)` of the transform's field 6, when the entity holds one.
     pub yaw: Option<f32>,
     /// Its class's wire number, when the entity carries one.
     pub class: Option<i64>,
@@ -581,8 +567,8 @@ pub fn parse_player_full_data(message: &RawMessage) -> Option<ShownPlayer> {
 }
 
 /// Reads an update of another player's class (for test clients): the entity and its class, field
-/// 2 of the class component (OBSERVED: the official server tells the others of a switch only
-/// through such an update, s1-gameplay-messages sections 4.3 and 12.3).
+/// 2 of the class component (the official server tells the others of a switch only
+/// through such an update).
 #[must_use]
 pub fn parse_class_update(message: &RawMessage) -> Option<(u64, i64)> {
     let (entity, update) = read_entity_update(message)?;
@@ -610,7 +596,7 @@ pub struct ShownObject {
     pub cell: [i32; 3],
     /// Where it stands: field 0 of the override list's transform, if it has one that reads.
     pub position: Option<[f32; 3]>,
-    /// The yaw of the transform's facing, `2·atan2(qy, qw)`, when it carries one (a placed
+    /// The yaw of the transform's facing, `2 * atan2(qy, qw)`, when it carries one (a placed
     /// object's turn, [`placed_object_spawn`](crate::protocol::placed_object_spawn)).
     pub yaw: Option<f32>,
     /// The override list's length.
@@ -753,8 +739,8 @@ pub fn parse_respawn_gate(message: &RawMessage) -> Option<bool> {
 // The store
 
 /// Reads an update of a player's class (for test clients): a built player's own update after a
-/// class switch or purchase, or the others' update of a switch: the entity, the active class and
-/// the ability bar's body if the update carries one.
+/// class switch or purchase, or the others' update of a switch. It gives the entity, the active
+/// class and the ability bar's body if the update carries one.
 #[must_use]
 pub fn parse_own_class_update(message: &RawMessage) -> Option<(u64, i64, Option<Vec<u8>>)> {
     let (entity, update) = read_entity_update(message)?;

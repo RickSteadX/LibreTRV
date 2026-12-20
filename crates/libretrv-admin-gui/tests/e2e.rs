@@ -1,8 +1,5 @@
 //! The GUI end to end: trvd in-process with a made-up item and the synthetic mobs, the GUI on
-//! its admin socket, and plain HTTP requests as a browser sends them. The token and the access
-//! checks hold, and the page's calls reach trvd: an account allowed and skipped, the worlds
-//! listed, an item granted, a puppet added and teleported within the hub, mobs spawned beside it,
-//! and trvd's own refusals passed back. Accounts and names are made up.
+//! its admin socket, and plain HTTP requests as a browser sends them.
 
 use std::net::SocketAddr;
 use std::sync::Arc;
@@ -160,7 +157,7 @@ fn short_tempdir() -> tempfile::TempDir {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn the_page_drives_trv_through_the_admin_socket_with_its_token_only() {
+async fn page_drives_admin_socket() {
     let dir = tempfile::tempdir().unwrap();
     let sock_dir = short_tempdir();
     let socket = sock_dir.path().join("admin.sock");
@@ -346,7 +343,7 @@ async fn the_page_drives_trv_through_the_admin_socket_with_its_token_only() {
     let mut player = libretrv_client::Session::new(target, keys, config).unwrap();
     player.login().await.unwrap();
     assert!(player.is_in_game());
-    // It reports where it stands, so trvd knows its client has loaded the hub.
+    // The player reports its position, so trvd knows its client has loaded the hub.
     let standing = player
         .own_position()
         .unwrap_or(libretrv_client::Vec3::new(0.5, 90.0, 0.5));
@@ -368,14 +365,14 @@ async fn the_page_drives_trv_through_the_admin_socket_with_its_token_only() {
                     "params": {"account": id, "world": "hub", "position": [70.5, 90.0, 60.5]}}))
         .await;
     assert_eq!(travel["changed"], json!(false));
-    // Its client is told to stand there.
+    // The player's client is sent the new position.
     let told = player
         .wait_for_event(WAIT, |event| {
             matches!(event, libretrv_client::Event::NetEvent { name: Some(name), .. } if name == "TeleportTo")
         })
         .await;
     assert!(told.is_ok(), "{told:?}");
-    // trvd knows where a player stands from its client's movements.
+    // trvd knows a player's position from its client's movements.
     let at = browser
         .ok(json!({"method": "player.where", "params": {"account": id}}))
         .await;
@@ -466,7 +463,7 @@ async fn the_page_drives_trv_through_the_admin_socket_with_its_token_only() {
 }
 
 #[tokio::test]
-async fn without_trvd_a_call_says_the_socket_cannot_be_reached() {
+async fn call_without_trvd_reports_unreachable() {
     let sock_dir = short_tempdir();
     let gui = Gui::bind(Settings {
         socket: sock_dir.path().join("absent.sock"),

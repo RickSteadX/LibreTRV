@@ -1,57 +1,4 @@
 //! Every wire choice trvd makes, in one place, with where it comes from.
-//!
-//! The message set, type ids and field numbers come from the schema set `exe-103-457` (generated
-//! types in `libretrv_codec::generated::exe_103_457`). Each function says where its form comes from:
-//!
-//! - **OBSERVED**: the official server sent this form in S1 (the cited section).
-//! - **P1**: the form follows directly from what P1 checks (the cited section of
-//!   p1-message-layer.md).
-//! - **INFERRED**: chosen here to fit what S1 and P1 show where they say nothing more.
-//! - **PROVISIONAL**: a placeholder until a capture shows the official form. Change these here,
-//!   and only here.
-//!
-//! A few choices act on behaviour rather than on message content, so they live where they act.
-//! They are listed here so that this module stays the one index of what a capture may change:
-//!
-//! | Choice | Where | Basis |
-//! |---|---|---|
-//! | Server messages go out one per flag-0 frame, except the AS's `NET_NM` groups, which share a frame as in S1 | `net` (`Conn::send`, `Conn::send_frame`), [`login_notices`] | AS: OBSERVED (s2b-s7a section 8, all flag 0); world and map data send flag 1 officially, PROVISIONAL |
-//! | A refused login is closed without a reply | `auth` | PROVISIONAL: S1 shows no refusal |
-//! | The `NET_NM` messages go out once the client's `SD_LOGIN_FOLLOWUP` came | `auth` | OBSERVED (s2b-s7a section 1.1) |
-//! | The client constant of `AUTH_LOGIN` and `WORLD_LOGIN` is left out unread before the login is decoded ([`without_client_constant`]) | `auth`, `world::game` | INFERRED: its wire and width were lost to redaction (s2b-s7a section 2.2) |
-//! | The world handshake answers the version only; whether a login waits for this account and world, and its token, are checked at `WORLD_LOGIN` and refused with [`world_login_refused`] | `world::game` | INFERRED: P1 treats a world ack without field 0 like the AS version refusal (sections 3.2, 4.10); the refusal's form is FACT from the client's handler ([`world_login_refused`]) |
-//! | The AS connection owns a session until the world login; afterwards any open connection keeps it | `sessions` | OBSERVED: the AS stays open for the whole session (s2b-s7a section 3.4) |
-//! | The `AUTH_RESP1` token stays good for every world login of its session | `sessions` | OBSERVED (s2b-s7a section 7) |
-//! | The client's logout notice ([`logout_reason`]) ends the session cleanly | `auth` | OBSERVED (s2b-s7a section 3.4) |
-//! | A world port tells game and map-data connections apart by the first message | `world` | OBSERVED: map data goes to the world connection's IP and port (s1-capture-results section 4.1) |
-//! | `WORLD_DATA` goes out at the first channel join, or at `WORLD_READY` if no join came | `world::game` | OBSERVED order (s2b-s7a section 4.1) |
-//! | A world trvd lays out itself gets its own `WORLD_DATA` ([`world_data`]): the world definition built from the layout libretrv-world generates its ground from, every field trvd does not model at the client's default; the hub keeps the captured one | `protocol::world_data` | FACT classes and layout (w2 sections 1 to 5); OBSERVED forms |
-//! | The map-data connection answers with the ack-ack at once and sends its map data [`MAP_DATA_AFTER_WORLD_DATA`] after the world connection has sent `WORLD_DATA` | `world::mapdata`, `sessions` | OBSERVED order (s2b-s7a section 4.1); the delay is INFERRED |
-//! | The map-data connection stays open until the world connection ends | [`MAP_DATA_LIFETIME`] | OBSERVED (s1-capture-results section 4.1) |
-//! | `NET_KEEPALIVE` every `timeouts.keepalive` (2 s) on the AS only, and an answer to every [`auth_ping_answer`]; none on world or map data; map data gets [`mapdata_ping`] instead | `auth`, `world::mapdata`, config | OBSERVED (s1-capture-results section 4.2) |
-//! | No client-silence limit by default (`timeouts.idle` 0) | config | INFERRED: the real client is never silent for long, but a limit would only add a way to lose it |
-//! | Dead peers are found by the transport: trvd's own writes, `TCP_USER_TIMEOUT` and `SO_KEEPALIVE` after `timeouts.dead_peer` | `net` (`tune_socket`) | INFERRED: what replaces the silence limit (docs/flows.md section 1, step 11) |
-//! | A send the client takes no data of for `timeouts.idle` (60 s when off) closes the connection | `net` (`Conn::send`) | INFERRED: a client that stops reading is as lost as a silent one |
-//! | Before login, a frame above `limits.max_login_frame` ([`DEFAULT_MAX_LOGIN_FRAME`]) closes the connection unparsed | `net` (`Conn::recv`) | INFERRED: what a login holds; the largest client body in S1 was 1,424 bytes |
-//! | Messages are parsed within [`PRE_AUTH_LIMITS`] until the connection's login, within [`IN_GAME_LIMITS`] after; after the login a message whose fields do not parse is skipped, not counted as an anomaly | `net` (`Conn::recv`), typed decoding in `auth` and `world` | INFERRED; S1's client sends messages a codec may not read (s1-gameplay-messages section 8) |
-//! | What the server sends during a world entry: the official entry, cut from a capture without the own entity, its parts held as the schema set's structs where it has them, trvd's ids put in and the player's own entity built | [`crate::HubEntry`] | OBSERVED: S1's entry (s2b-s7a sections 4 and 5), with which the real client enters (s4-real-client-results) |
-//! | Players appear on the world's spawn block as libretrv-world gives it (the hub's: 63, 85, 64) | `world` | OBSERVED for the hub (s1-gameplay-messages section 3.4); libretrv-world's terrain otherwise |
-//! | Entity ids come from libretrv-world's one counter for the whole process ([`libretrv_world::EntityIds`]): a player's and those its own entity embeds handed out at the world login, a placed object's the first time libretrv-world shows it to a player, a mob's and its ability's at its birth, and a class switch's new entities' when the world host makes them | `server`, libretrv-world `PlayerSeed::entity`, `ObjectView::entity`, `Registry::spawn_mobs`, `Registry::next_entity_id` | INFERRED: unique across worlds, known to the entry content |
-//! | The world's id on the wire is negative ([`wire_world_id`]) | `world` | OBSERVED sign; the value is INFERRED |
-//! | `MovementUpdate` ([`crate::world::net_event::movement_update`]) goes through libretrv-world, which applies its interest radius; the mover gets [`confirm_event`], the others [`transform_update`] | `world::game`, `world::host` | OBSERVED forms (s1-gameplay-messages section 3) |
-//! | A player's outbox holds 512 frames and 1 MiB; past half, messages wait and go out joined, and only a client that stopped reading loses movement, then its connection | `world::host` | ours |
-//! | `WORLD_NET_EVENT` `SetClass` switches the class and is answered with [`class_switch_reply`]; `SetSubclass` with [`subclass_reply`]; the game actions (ping, jumps, facing, conveyances, interactions) are answered and relayed with the builders of the section "Game actions" below; any other event is logged by name and parameter kinds and ignored, the connection kept | `world::game`, `world::actions` | OBSERVED (s1-gameplay-messages section 4, s7-net-events) |
-//! | The store's events of component 0xA6 are answered by `crate::world::shop` with the builders of the section "The store": the catalogue's books (`crate::world::content::Catalog`): the class page trvd builds from its class table at the prices and in the order of data/store.yaml's `class_page` row (`crate::world::content::ClassPage`), data/store.yaml's products on the Gems, Crystal, Dragons, More, Style, New and Unlocks tabs, an empty book for other categories; the payment methods, a class purchase paid for at the page's price and answered as the class coin's grant, anything else refused in S1's form; the account's wallet in the own 0xA6 (fields 1 and 2) at the entry and in an own update at each change; the own update after a class switch or purchase is a built player's class rebuilt by the builder | `world::game`, `world::shop` | OBSERVED forms (docs/research/showcase-store.md); the book's classes FACT; the purchase of a class INFERRED from the coin's grant |
-//! | The client's class number names a class through one table, [`crate::world::classes::ClassNumbering`]; a number outside it is refused | `world::classes` | OBSERVED: the exe's class enum, 18 classes |
-//! | Players arrive as [`player_full_data_of`] with the entity the hub entry builds for the others ([`crate::HubEntry::others_entity`]: the player's own entity less what only its owner gets), and leave as [`player_removed`]; the others learn of a class switch through an [`entity_update`] of the components it builds for them ([`crate::HubEntry::class_change_components`]), never a `SetClass` | `world::host` | OBSERVED messages (s1-gameplay-messages sections 4.3 and 5); the entities inside are INFERRED |
-//! | A chat line (`SD_SEND_CHAT`) starting with `!` from an account in `admin.chat_accounts` is an admin command, answered with a [`system_line`] on the AS; every other line, a `!` line of anyone else included, is relayed as a [`player_line`] to the players who hear its channel (its world's say or world channel, a global channel of the same language, or a club's channel to its members with Listen) and echoed to the speaker | `auth`, `chat` | the system line's and the player line's forms OBSERVED (s2b-s7a section 2.5, s7-spawn-and-chat section 6.2); the commands are ours |
-//! | `!spawn` brings a mob of the data's roster (data/mobs.yaml) into being for every player of the admin's world as a form-A [`object_spawn`] whose override list trvd builds over the mob's own prefab ([`crate::world::content::MobCatalog`]), then [`object_activation`] [`ACTIVATION_DELAY`] later; a player who enters later gets both after the players present; `!despawn` sends [`object_despawn`]. Where the mobs stand, their ids, what they do after their birth and every hit, a player's and a mob's, are libretrv-world's decisions, which `world::host` encodes with the builders of "Mobs and combat" below | `chat`, `world::host`, libretrv-world `Registry::spawn_mobs`, `Registry::strike`, `Registry::tick` | OBSERVED forms, values and timing (s7-spawn-and-chat sections 3 to 5, s7-mob-assets section 5.4); that the mobs S1 did not show take the same overrides is INFERRED |
-//!
-//! What this server never does: send `WORLD_XC_CHALLENGE`, invent a type id the
-//! schema does not have. Known gaps, documented instead of filled:
-//!
-//! - **Cornerstones have their plots and the claim on the wire** (the `cornerstones` module).
-//!   The rest, the slots and saving, is libretrv-world's (docs/flows.md section 8).
 
 use libretrv_codec::generated::exe_103_457 as wire;
 use libretrv_codec::{Message, ParseLimits, RawMessage};
@@ -310,19 +257,16 @@ pub use world_login::{
 
 /// Default `limits.max_login_frame`: the largest frame trvd reads before a connection has
 /// logged in, 256 KiB.
-///
-/// INFERRED: the Glyph ticket XML plus a few fields fits with room for some 750 entitlements, and
-/// it bounds what an unauthenticated client can make trvd parse (about 50 times its size).
 pub const DEFAULT_MAX_LOGIN_FRAME: u32 = 256 * 1024;
 
 /// How messages are parsed before a connection has logged in (the AS handshake, login and
 /// follow-up, the world handshake and login, the map-data connection's first message):
-/// libretrv-codec's strict preset (INFERRED, from the schema's login messages).
+/// libretrv-codec's strict preset.
 pub const PRE_AUTH_LIMITS: ParseLimits = ParseLimits::PRE_AUTH;
 
-/// How messages are parsed once a connection has logged in: 1024 fields per message counting
-/// nested ones, 8 levels of nesting and 64 messages per frame (INFERRED: what the real client sends
-/// in game is small, s1-gameplay-messages section 3).
+/// How messages are parsed once a connection has logged in: 1024 fields per message counting nested
+/// ones, 8 levels of nesting and 64 messages per frame. What the real client sends in game is
+/// small.
 pub const IN_GAME_LIMITS: ParseLimits = ParseLimits {
     max_fields: 1024,
     max_depth: 8,
@@ -330,7 +274,7 @@ pub const IN_GAME_LIMITS: ParseLimits = ParseLimits {
 };
 
 /// `AUTH_LOGIN` or `WORLD_LOGIN` without the client constant (field 3 and field 4), which trvd
-/// never reads (OBSERVED: one value in all five S1 logins, s2b-s7a sections 2.2 and 7, its wire
+/// never reads (one value in all five S1 logins, its wire
 /// lost to redaction); any other message unchanged.
 #[must_use]
 pub fn without_client_constant(mut message: RawMessage) -> RawMessage {
@@ -344,29 +288,22 @@ pub fn without_client_constant(mut message: RawMessage) -> RawMessage {
 }
 
 /// Whether a handshake's version string is the profile's version-check string.
-///
-/// S1 shows `STABLE-103-455` in upper case in all five handshakes (H11, OBSERVED, s2b-s7a
-/// section 3.3). Surrounding whitespace and case are ignored all the same, which costs the real
-/// client nothing. INFERRED: a mismatch is refused (see [`auth_handshake_rejected`]).
 #[must_use]
 pub fn version_matches(received: &str, expected: &str) -> bool {
     received.trim().eq_ignore_ascii_case(expected.trim())
 }
 
 /// How far below zero trvd's world ids start on the wire: local world `n` is `-(OFFSET + n)`.
-///
-/// INFERRED. S1's world ids are negative (s2b-s7a section 3.2); the offset keeps trvd's in that
-/// range and away from -1, a marker in `NM_WORLD_INFO` field 6.
 pub const WIRE_WORLD_ID_OFFSET: i64 = 80_000;
 
-/// The id of local world `local` on the wire (module docs, [`WIRE_WORLD_ID_OFFSET`]).
+/// The id of local world `local` on the wire ([`WIRE_WORLD_ID_OFFSET`]).
 #[must_use]
 pub fn wire_world_id(local: i64) -> i64 {
     WIRE_WORLD_ID_OFFSET.saturating_add(local).saturating_neg()
 }
 
 /// The answers of the login and world-entry steps, each the one the client's 120 s stage clock
-/// waits on (FACT, data/telemetry.yaml `replies`), by name: what `timeouts.hold_answer` may hold.
+/// waits on (data/telemetry.yaml `replies`), by name: what `timeouts.hold_answer` may hold.
 pub const LOGIN_ANSWERS: [&str; 8] = [
     "AUTH_HANDSHAKE_ACK",
     "AUTH_RESP1",

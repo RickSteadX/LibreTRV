@@ -1,31 +1,5 @@
 //! A player's progression systems on the wire, the Star Chart among them; libretrv-world's
 //! [`libretrv_world::progression`] keeps the rules.
-//!
-//! The Grand Orrery and the other benches carry 0x7EC (`Station::progression`); their interaction
-//! stays unanswered and the client opens the window: 0x7EC's slot 27 (`FUN_140146000`) has the
-//! acting player's 0x7E8 send `TouchProgressionSystem (system)` with the bench's f1 and open UI
-//! 0x399 (FACT `FUN_140145a80`; INFERRED that slot 27 is the interaction's callback). The
-//! window sends its requests on the own 0x7E8 (field 4 = 1012, [`ProgressionAsk`]); trvd answers
-//! those of the systems data/progression.yaml names ([`served`]) and gives any other the
-//! window's refresh alone, changing nothing (a `TouchProgressionSystem` of one gets nothing).
-//!
-//! - The first request of a served system makes its status (its creation roots held) and keeps it
-//!   ([`PROGRESSION_KEY`]); a `TouchProgressionSystem` then gets the own 0x7E8 update and the
-//!   refresh, as the authority does at a creation (FACT `FUN_1405e29b0`), and any later one
-//!   nothing.
-//! - An accepted `UnlockNode`, `Upgrade` or `RefundSystem` takes its cost and gives its refund in
-//!   one change of the player's items, all or nothing ([`libretrv_world::Registry::exchange_items`]),
-//!   its status kept in the same step; one frame then tells the containers, 0x7E8 f1 whole, the
-//!   effects put on or ended (worn under [`libretrv_world::abilities::PROGRESSION_WORN`], to every
-//!   player of the world), and `ClientRefreshProgressionUI`. The claims it pays follow as a
-//!   reward of play's (`claims`), once each.
-//! - A refused request and one trvd cannot read (a touch excepted) get the refresh alone (ours:
-//!   the client hid its action button at the send, FACT `FUN_1401b2eb0`, and the refresh brings
-//!   it back), with the 0x7E8 update first when the request made the status. A `ResetSystem` of a
-//!   system of reset mode 1 (gearcrafting) is taken as an `UnlockNode` is, its key taken and the
-//!   upgrades' effects ended (libretrv-world's rules).
-//! - The tags of a held upgrade (`upgradeTags`) are what a `tags` requirement tests
-//!   ([`holds_tag`]): gearcrafting's tier upgrades open the Crystal recipes of their tier.
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, LazyLock};
@@ -155,8 +129,8 @@ impl WorldHost {
         shown.collect()
     }
 
-    /// Sends `session`'s player the window's refresh alone: the answer to a request trvd could
-    /// not read, as to a refused one (module docs).
+    /// Sends `session`'s player the window's refresh alone: the answer to a request trvd
+    /// couldn't read, as to a refused one.
     pub(crate) fn refresh_progression(&mut self, session: SessionId) {
         if let Some(member) = self.members.get(&session) {
             let refresh = protocol::refresh_progression(member.entity.0);
@@ -164,7 +138,7 @@ impl WorldHost {
         }
     }
 
-    /// `session`'s player's progression request `ask` of `system` (module docs).
+    /// `session`'s player's progression request `ask` of `system`.
     pub(crate) fn progression(
         &mut self,
         store: &mut Store,
@@ -250,7 +224,7 @@ impl WorldHost {
         }
     }
 
-    /// What the rules make of `ask` on `status` for `session`'s player (module docs).
+    /// What the rules make of `ask` on `status` for `session`'s player.
     fn decide(
         &self,
         store: &mut Store,
@@ -340,13 +314,9 @@ impl WorldHost {
     }
 
     /// An admin's `progression.set` on `account` by `actor`: `node` of `system` unlocked, upgraded
-    /// or cleared, the status made with its roots first, nothing taken, given back or paid;
-    /// stored and audited, and a player in a world shown it at once as a request's change is
-    /// (module docs). Returns whether it was in a world.
-    ///
-    /// # Errors
-    ///
-    /// The [`ProgressionRefused`]; nothing changed then.
+    /// or cleared. The status is made with its roots first, nothing taken, given back or paid. It
+    /// is stored and audited, and a player in a world is shown it at once as a request's change
+    /// is.
     pub(crate) fn admin_set_progression(
         &mut self,
         store: &mut Store,
@@ -453,7 +423,7 @@ fn held_upgrades<'c>(
 }
 
 /// Whether `member`'s player holds `tag`: an upgrade it holds in a system trvd serves gives it
-/// (`upgradeTags`, [`Grant::Tags`]; module docs).
+/// (`upgradeTags`, [`Grant::Tags`]).
 pub(super) fn holds_tag(content: &WorldContent, member: &super::Member, tag: &str) -> bool {
     held_upgrades(content, member).any(|upgrade| match &upgrade.grant {
         Grant::Tags(tags) => tags.iter().any(|held| held.eq_ignore_ascii_case(tag)),

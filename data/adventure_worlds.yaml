@@ -1,32 +1,26 @@
-# The official adventure worlds (libretrv_world::worlds::official; docs/worldgen.md section 6): the grid every
+# The official adventure worlds (libretrv_world::worlds::official): the grid every
 # world of a tier shares, the zone templates by their keys (WORLD_DATA zone f24 `adventure/<key>`) and each zone
-# level's zone list in the client's order. Read from WORLD_DATA: "aw" is the adventure-world capture (client 103-473,
-# November 2026: zone levels 0 to 10 and 13), the goldens S1, c1 and hub-world (October 2026). Each list and template
-# is the base, every event off; `events` holds what a live event (config world.live_events) swaps in.
+# level's zone list in the client's order.
 grid:
-  hex_size: [115, 115]      # OBSERVED: scenario f5, in the 12 aw worlds and the 3 goldens' alike
-  jitter_factor: 0.85       # OBSERVED: scenario f12, the same
-  noise_scale: [300, 300]   # OBSERVED: scenario f7, the same
-  ring_random: true         # OBSERVED: scenario f3, the same
-  arrival_ring: 8           # OBSERVED: players arrived on a starting hex of ring 8, (8, 0) in 9 worlds and (0, -8) in 3; the seeded draw among that ring's starting hexes ours
+  hex_size: [115, 115]      # Scenario f5, in the 12 aw worlds and the 3 captures' alike
+  jitter_factor: 0.85       # Scenario f12, the same
+  noise_scale: [300, 300]   # Scenario f7, the same
+  ring_random: true         # Scenario f3, the same
+  arrival_ring: 8           # Players arrived on a starting hex of ring 8, (8, 0) in 9 worlds and (0, -8) in 3; the seeded draw among that ring's starting hexes chosen here
 # The trvd biome whose ground, mobs and growth a path takes where its family word (worlds::BIOME_WORDS) names no trvd
 # biome, by that word, else by the path's last part; a family trvd has takes its own.
 biomes:
-  endoftheworld: sea        # OBSERVED: the Sea of Regret, the water ring past the land; trvd's sea
+  endoftheworld: sea        # The Sea of Regret, the water ring past the land; trvd's sea
 # A template is a zone as WORLD_DATA holds it: `path` f1, `look` f0, f5, f6, f11, f13, f15, f18 (data/biomes.yaml's
-# form), `dungeons` f8, `loot` f10, `tags` f17, `layers` f9, `f22`, `f26`, `two_levels` f29, `on_map` f14. Left out:
-# on_map true, no dungeons, loot, tags or layers, f22 2, f26 0.0, two_levels false. A `dungeons` or `layers` name
-# without a slash is under biome/gen/. `invaders` is f27 (InvaderData: an npc and its tags) and `player_effects` f28
-# (`playereffects` objects: the effects every player in the zone wears, put on as it enters and ended as it leaves, and
-# an f1 of UNKNOWN role); none when left out. Every value is the template's source's, the comment beside its key.
+# form), `dungeons` f8, `loot` f10, `tags` f17, `layers` f9, `f22`, `f26`, `two_levels` f29, `on_map` f14.
 templates:
-  seaofregret:                                 # OBSERVED (aw)
+  seaofregret:                                 # Seen (aw)
     path: biome/endoftheworld
     look: {objective: $Objective_SeaofRegret, music: Set_State_mus_biome_05, lighting: prefabs/zonelighting/forest, weather: prefabs/zonefx/rain, colour: 0x3b89a200, sprite: 4}
     on_map: false
     loot: [LootTable_Biome_Highlands]
     layers: [biome/homeworld/gen/unmodifiable]
-  isletreasure:                                # OBSERVED (aw)
+  isletreasure:                                # Seen (aw)
     path: biome/pirate01
     look: {objective: $Objective_TheLostIsles, music: Set_State_mus_biome_00, lighting: prefabs/zonelighting/isletreasure, colour: 0x45b7bf00, sprite: 22}
     dungeons: dungeonlist_isletreasure
@@ -37,7 +31,7 @@ templates:
       harvesting_uber12_isletreasure_levelbanded, ore_uber12_isletreasure_levelbanded,
       spawns_uber12_isletreasure_levelbanded, spawns_event_september_inactive, isletreasure_generic_event_empty,
       spawns_event_october_inactive, spawns_fire_horse_ash_inactive]
-  peaceful_outpost:                            # OBSERVED (aw)
+  peaceful_outpost:                            # Seen (aw)
     path: biome/peacefulhills_falltrees_caves
     look: {objective: $Objective_PeacefulHills, music: Set_State_mus_biome_01, lighting: prefabs/zonelighting/peaceful, colour: 0x476100ff, sprite: 25}
     dungeons: target_outpost_highlands
@@ -46,7 +40,7 @@ templates:
     f22: 1
     layers: [empty_event_overland_harvests, ore_commononly, lair_peaceful, cornerstones08, peaceful_harvesting,
       peacefulhills_falltrees, caves01_harvesting, spawns_peacefulhills, peaceful_generic_event_empty]
-  highlands_fireflyparty_novice:               # OBSERVED (aw)
+  highlands_fireflyparty_novice:               # Seen (aw)
     path: biome/highlands02
     look: {objective: $Objective_MedievalHighlands, music: Set_State_mus_biome_01, lighting: prefabs/zonelighting/forest, colour: 0x49ad12ff, sprite: 18}
     loot: [LootTable_Biome_Highlands]
@@ -54,7 +48,7 @@ templates:
     layers: [empty_event_overland_harvests, ore_commononly, cornerstones01, lair_highlands, highlands01_harvesting,
       highlands_firefly_spawns, highlands01, caves01_harvesting, scavenger_hunt_highlands, mana_highlands_inactive,
       highlands_goodkarma_spawns, highlands_generic_event_empty]
-  highlands_deepforest_novice:                 # OBSERVED (aw)
+  highlands_deepforest_novice:                 # Seen (aw)
     path: biome/highlands02
     look: {objective: $Objective_MedievalHighlands, music: Set_State_mus_biome_01, lighting: prefabs/zonelighting/forest, colour: 0x49ad12ff, sprite: 18}
     loot: [LootTable_Biome_Highlands]
@@ -62,14 +56,14 @@ templates:
     layers: [empty_event_overland_harvests, ore_commononly, lair_highlands, cornerstones03, highlands01_harvesting,
       highlands_shroomspider_spawns, highlands_jungle, caves01_harvesting, scavenger_hunt_highlands,
       mana_highlands_inactive, highlands_goodkarma_spawns, highlands_generic_event_empty]
-  peaceful:                                    # OBSERVED (aw)
+  peaceful:                                    # Seen (aw)
     path: biome/peacefulhills_falltrees_caves
     look: {objective: $Objective_PeacefulHills, music: Set_State_mus_biome_01, lighting: prefabs/zonelighting/peaceful, colour: 0x476100ff, sprite: 25}
     loot: [LootTable_Biome_Undead]
     tags: [peaceful]
     layers: [empty_event_overland_harvests, lair_peaceful, cornerstones02, peaceful_harvesting, peaceful_ugc_props,
       peacefulhills_falltrees, caves01_harvesting, spawns_peacefulhills, peaceful_generic_event_empty]
-  spires01_novice:                             # OBSERVED (aw)
+  spires01_novice:                             # Seen (aw)
     path: biome/spires01
     look: {objective: $Objective_ForbiddenSpires, music: Set_State_mus_biome_11, lighting: prefabs/zonelighting/spires, weather: prefabs/zonefx/pollen, colour: 0xefb82f00, sprite: 30}
     loot: [LootTable_Biome_Spires]
@@ -77,7 +71,7 @@ templates:
     layers: [empty_event_overland_harvests, lair_forbidden_spires, ore_commononly, cornerstones01, spires, spires01_props,
       spires01_spawns, spires_harvesting, mana_spires_inactive, spires_goodkarma_spawns, spires_generic_event_empty,
       spires_cny_2025_inactive]
-  spires02_novice:                             # OBSERVED (aw)
+  spires02_novice:                             # Seen (aw)
     path: biome/spires02
     look: {objective: $Objective_ForbiddenMountains, music: Set_State_mus_biome_11, lighting: prefabs/zonelighting/spires, weather: prefabs/zonefx/rain, clouds: prefabs/zoneclouds/spires, colour: 0xefb82f00, sprite: 30}
     loot: [LootTable_Biome_Spires]
@@ -85,7 +79,7 @@ templates:
     layers: [empty_event_overland_harvests, lair_forbidden_spires, ore_spires, cornerstones01, spires02_props,
       spires02_spawns, spires_harvesting, scavenger_hunt_spires, mana_spires_inactive, spires_goodkarma_spawns,
       spires_generic_event_empty, spires_cny_2025_inactive]
-  tundra_deadofwinter_startingzone:            # OBSERVED (aw)
+  tundra_deadofwinter_startingzone:            # Seen (aw)
     path: biome/tundra02
     look: {objective: $Objective_Permafrost, music: Set_State_mus_biome_03, lighting: prefabs/zonelighting/frost, weather: prefabs/zonefx/snow, colour: 0xdae8f0ff, sprite: 24}
     dungeons: target_outpost_tundra
@@ -94,7 +88,7 @@ templates:
     f26: 1.0
     layers: [ore_ice, lair_tundra, cornerstones01, tundra_undead_spawns, tundra01_harvesting, tundra01, caves01_harvesting,
       scavenger_hunt_tundra]
-  tundra_deadofwinter:                         # OBSERVED (aw)
+  tundra_deadofwinter:                         # Seen (aw)
     path: biome/tundra02
     look: {objective: $Objective_Permafrost, music: Set_State_mus_biome_03, lighting: prefabs/zonelighting/frost, weather: prefabs/zonefx/snow, colour: 0xdae8f0ff, sprite: 24}
     dungeons: dungeonlist_tundra
@@ -105,7 +99,7 @@ templates:
       mana_tundra_inactive, tundra_goodkarma_spawns, harvesting_uber12_tundra_levelbanded,
       ore_uber12_tundra_levelbanded, spawns_uber12_tundra_levelbanded, spawns_event_september_inactive,
       tundra_generic_event_empty, spawns_event_october_inactive, spawns_fire_horse_ash_inactive]
-  tundra_icyhills:                             # OBSERVED (aw)
+  tundra_icyhills:                             # Seen (aw)
     path: biome/tundra01
     look: {objective: $Objective_Permafrost, music: Set_State_mus_biome_03, lighting: prefabs/zonelighting/frost, weather: prefabs/zonefx/snow, colour: 0xdae8f0ff, sprite: 24}
     dungeons: dungeonlist_tundra
@@ -116,7 +110,7 @@ templates:
       mana_tundra_inactive, tundra_goodkarma_spawns, harvesting_uber12_tundra_levelbanded,
       ore_uber12_tundra_levelbanded, spawns_uber12_tundra_levelbanded, spawns_event_september_inactive,
       tundra_generic_event_empty, spawns_event_october_inactive, spawns_fire_horse_ash_inactive]
-  tundra_frozenwastes:                         # OBSERVED (aw)
+  tundra_frozenwastes:                         # Seen (aw)
     path: biome/tundra03
     look: {objective: $Objective_Permafrost, music: Set_State_mus_biome_03, lighting: prefabs/zonelighting/frost, weather: prefabs/zonefx/snow, colour: 0xdae8f0ff, sprite: 24}
     dungeons: dungeonlist_tundra
@@ -127,7 +121,7 @@ templates:
       tundra_goodkarma_spawns, harvesting_uber12_tundra_levelbanded, ore_uber12_tundra_levelbanded,
       spawns_uber12_tundra_levelbanded, spawns_event_september_inactive, tundra_generic_event_empty,
       spawns_event_october_inactive, spawns_fire_horse_ash_inactive]
-  spires01:                                    # OBSERVED (aw)
+  spires01:                                    # Seen (aw)
     path: biome/spires01
     look: {objective: $Objective_ForbiddenSpires, music: Set_State_mus_biome_11, lighting: prefabs/zonelighting/spires, weather: prefabs/zonefx/pollen, colour: 0xefb82f00, sprite: 30}
     dungeons: dungeonlist_spires01
@@ -139,7 +133,7 @@ templates:
       harvesting_uber12_spires_levelbanded, ore_uber12_spires_levelbanded, spawns_uber12_spires_levelbanded,
       spawns_event_september_inactive, spires_generic_event_empty, spires_cny_2025_inactive,
       spawns_event_october_inactive, spawns_fire_horse_ash_inactive]
-  spires02:                                    # OBSERVED (aw)
+  spires02:                                    # Seen (aw)
     path: biome/spires02
     look: {objective: $Objective_ForbiddenMountains, music: Set_State_mus_biome_11, lighting: prefabs/zonelighting/spires, weather: prefabs/zonefx/rain, clouds: prefabs/zoneclouds/spires, colour: 0xefb82f00, sprite: 30}
     dungeons: dungeonlist_spires02
@@ -151,7 +145,7 @@ templates:
       harvesting_uber12_spires_levelbanded, ore_uber12_spires_levelbanded, spawns_uber12_spires_levelbanded,
       spawns_event_september_inactive, spires_generic_event_empty, spires_cny_2025_inactive,
       spawns_event_october_inactive, spawns_fire_horse_ash_inactive]
-  highlands_deepforest:                        # OBSERVED (aw)
+  highlands_deepforest:                        # Seen (aw)
     path: biome/highlands02
     look: {objective: $Objective_MedievalHighlands, music: Set_State_mus_biome_01, lighting: prefabs/zonelighting/forest, colour: 0x49ad12ff, sprite: 18}
     dungeons: dungeonlist_highlands
@@ -163,7 +157,7 @@ templates:
       harvesting_uber12_highlands_levelbanded, ore_uber12_highlands_levelbanded, spawns_uber12_highlands_levelbanded,
       spawns_event_september_inactive, highlands_generic_event_empty, spawns_event_october_inactive,
       spawns_fire_horse_ash_inactive]
-  highlands_fireflyparty:                      # OBSERVED (aw)
+  highlands_fireflyparty:                      # Seen (aw)
     path: biome/highlands02
     look: {objective: $Objective_MedievalHighlands, music: Set_State_mus_biome_01, lighting: prefabs/zonelighting/forest, colour: 0x49ad12ff, sprite: 18}
     dungeons: dungeonlist_highlands
@@ -175,7 +169,7 @@ templates:
       harvesting_uber12_highlands_levelbanded, ore_uber12_highlands_levelbanded, spawns_uber12_highlands_levelbanded,
       spawns_event_september_inactive, highlands_generic_event_empty, spawns_event_october_inactive,
       spawns_fire_horse_ash_inactive]
-  highlands_friggasfjord:                      # OBSERVED (aw)
+  highlands_friggasfjord:                      # Seen (aw)
     path: biome/highlands_oxbow
     look: {objective: $Objective_MedievalHighlands, music: Set_State_mus_biome_01, lighting: prefabs/zonelighting/forest, weather: prefabs/zonefx/rain, colour: 0x49ad12ff, sprite: 18}
     dungeons: dungeonlist_highlands
@@ -187,7 +181,7 @@ templates:
       harvesting_uber12_highlands_levelbanded, ore_uber12_highlands_levelbanded, spawns_uber12_highlands_levelbanded,
       spawns_event_september_inactive, highlands_generic_event_empty, spawns_event_october_inactive,
       spawns_fire_horse_ash_inactive]
-  undead_cursedvale_startingzone:              # OBSERVED (aw)
+  undead_cursedvale_startingzone:              # Seen (aw)
     path: biome/highlands_undead
     look: {objective: $Objective_CursedVale, music: Set_State_mus_biome_05, lighting: prefabs/zonelighting/undead, colour: 0x3f4874ff, sprite: 27}
     dungeons: target_outpost_death
@@ -196,7 +190,7 @@ templates:
     f26: 1.0
     layers: [ore_dark, lair_undead, cornerstones01, highlands_undead_harvesting, highlands_skeleton_spawns,
       highlands_undead, caves01_harvesting, fishingpools_water_levelbanded]
-  undead_cursedvale:                           # OBSERVED (aw)
+  undead_cursedvale:                           # Seen (aw)
     path: biome/highlands_undead
     look: {objective: $Objective_CursedVale, music: Set_State_mus_biome_05, lighting: prefabs/zonelighting/undead, colour: 0x3f4874ff, sprite: 27}
     dungeons: dungeonlist_undead
@@ -208,7 +202,7 @@ templates:
       harvesting_uber12_undead_levelbanded, ore_uber12_undead_levelbanded, spawns_uber12_undead_levelbanded,
       event_undead_august_lunar_inactive, spawns_event_september_inactive, spawns_event_october_inactive,
       undead_generic_event_empty, spawns_fire_horse_ash_inactive]
-  undead_vikingburialgrounds:                  # OBSERVED (aw)
+  undead_vikingburialgrounds:                  # Seen (aw)
     path: biome/highlands_undead
     look: {objective: $Objective_CursedVale, music: Set_State_mus_biome_05, lighting: prefabs/zonelighting/undead, colour: 0x3f4874ff, sprite: 27}
     dungeons: dungeonlist_undead
@@ -220,7 +214,7 @@ templates:
       harvesting_uber12_undead_levelbanded, ore_uber12_undead_levelbanded, spawns_uber12_undead_levelbanded,
       event_undead_august_lunar_inactive, spawns_event_september_inactive, undead_generic_event_empty,
       spawns_event_october_inactive, spawns_fire_horse_ash_inactive]
-  frontier_desertofsecrets_startingzone:       # OBSERVED (aw)
+  frontier_desertofsecrets_startingzone:       # Seen (aw)
     path: biome/frontier02
     look: {objective: $Objective_DesertFrontier, music: Set_State_mus_biome_02, lighting: prefabs/zonelighting/desert, colour: 0xff4a24ff, sprite: 21}
     dungeons: target_outpost_frontier
@@ -229,7 +223,7 @@ templates:
     f26: 1.0
     layers: [cornerstones08, ore_standard, lair_frontier, cornerstones01, frontier01, frontier01_harvesting,
       frontier_waspider_spawns, caves01_harvesting]
-  frontier_desertofsecrets:                    # OBSERVED (aw)
+  frontier_desertofsecrets:                    # Seen (aw)
     path: biome/frontier02
     look: {objective: $Objective_DesertFrontier, music: Set_State_mus_biome_02, lighting: prefabs/zonelighting/desert, colour: 0xff4a24ff, sprite: 21}
     dungeons: dungeonlist_frontier
@@ -240,7 +234,7 @@ templates:
       scavenger_hunt_frontier, mana_frontier_inactive, harvesting_uber12_frontier_levelbanded,
       ore_uber12_frontier_levelbanded, spawns_uber12_frontier_levelbanded, spawns_event_september_inactive,
       spawns_event_october_inactive, spawns_fire_horse_ash_inactive]
-  frontier_alkaliflats:                        # OBSERVED (aw)
+  frontier_alkaliflats:                        # Seen (aw)
     path: biome/frontier01
     look: {objective: $Objective_DesertFrontier, music: Set_State_mus_biome_02, lighting: prefabs/zonelighting/desert, colour: 0xff4a24ff, sprite: 21}
     dungeons: dungeonlist_frontier
@@ -251,7 +245,7 @@ templates:
       frontier_generic_event_empty, scavenger_hunt_frontier, mana_frontier_inactive,
       harvesting_uber12_frontier_levelbanded, ore_uber12_frontier_levelbanded, spawns_uber12_frontier_levelbanded,
       spawns_event_september_inactive, spawns_event_october_inactive, spawns_fire_horse_ash_inactive]
-  frontier_abandonedboneyard:                  # OBSERVED (aw)
+  frontier_abandonedboneyard:                  # Seen (aw)
     path: biome/frontier01
     look: {objective: $Objective_DesertFrontier, music: Set_State_mus_biome_02, lighting: prefabs/zonelighting/desert, colour: 0xff4a24ff, sprite: 21}
     dungeons: dungeonlist_frontier
@@ -262,7 +256,7 @@ templates:
       frontier_generic_event_empty, scavenger_hunt_frontier, mana_frontier_inactive,
       harvesting_uber12_frontier_levelbanded, ore_uber12_frontier_levelbanded, spawns_uber12_frontier_levelbanded,
       spawns_event_september_inactive, spawns_event_october_inactive, spawns_fire_horse_ash_inactive]
-  fae_uncannyvalley_startingzone:              # OBSERVED (aw)
+  fae_uncannyvalley_startingzone:              # Seen (aw)
     path: biome/faewilds03
     look: {objective: $Objective_FaeForest, music: Set_State_mus_biome_04, lighting: prefabs/zonelighting/fae, colour: 0x0c3325ff, sprite: 20}
     dungeons: target_outpost_fae
@@ -271,7 +265,7 @@ templates:
     f26: 1.0
     layers: [ore_standard, fae_spawns, lair_fae, cornerstones01, harvesting_fae, fae_default, caves01_harvesting,
       fishingpools_water_levelbanded]
-  fae_uncannyvalley:                           # OBSERVED (aw)
+  fae_uncannyvalley:                           # Seen (aw)
     path: biome/faewilds03
     look: {objective: $Objective_FaeForest, music: Set_State_mus_biome_04, lighting: prefabs/zonelighting/fae, colour: 0x0c3325ff, sprite: 20}
     dungeons: dungeonlist_fae
@@ -282,7 +276,7 @@ templates:
       scavenger_hunt_fae, mana_fae_inactive, harvesting_uber12_fae_levelbanded, ore_uber12_fae_levelbanded,
       spawns_uber12_fae_levelbanded, spawns_event_september_inactive, spawns_event_october_inactive,
       spawns_fire_horse_ash_inactive]
-  fae_spellboundthicket:                       # OBSERVED (aw)
+  fae_spellboundthicket:                       # Seen (aw)
     path: biome/faewilds02
     look: {objective: $Objective_FaeForest, music: Set_State_mus_biome_04, lighting: prefabs/zonelighting/fae, colour: 0x0c3325ff, sprite: 20}
     dungeons: dungeonlist_fae
@@ -293,7 +287,7 @@ templates:
       scavenger_hunt_fae, mana_fae_inactive, harvesting_uber12_fae_levelbanded, ore_uber12_fae_levelbanded,
       spawns_uber12_fae_levelbanded, spawns_event_september_inactive, spawns_event_october_inactive,
       spawns_fire_horse_ash_inactive]
-  fae_bewitchingwood:                          # OBSERVED (aw)
+  fae_bewitchingwood:                          # Seen (aw)
     path: biome/faewilds01
     look: {objective: $Objective_FaeForest, music: Set_State_mus_biome_04, lighting: prefabs/zonelighting/fae, colour: 0x0c3325ff, sprite: 20}
     dungeons: dungeonlist_fae
@@ -304,7 +298,7 @@ templates:
       scavenger_hunt_fae, mana_fae_inactive, harvesting_uber12_fae_levelbanded, ore_uber12_fae_levelbanded,
       spawns_uber12_fae_levelbanded, spawns_event_september_inactive, spawns_event_october_inactive,
       spawns_fire_horse_ash_inactive]
-  giantlands:                                  # OBSERVED (aw)
+  giantlands:                                  # Seen (aw)
     path: biome/giantlands_01
     look: {objective: $Objective_Giantlands, music: Set_State_mus_biome_12, lighting: prefabs/zonelighting/dinosaur, clouds: prefabs/zoneclouds/dinosaur_canopy, colour: 0x289b85ff, sprite: 35}
     dungeons: dungeonlist_giantlands
@@ -320,7 +314,7 @@ templates:
       giantlands_spawns_lower02, giantlands_spawns_upper, scavenger_hunt_giantlands, mana_giantlands_inactive,
       giantlands_lower_goodkarma_spawns, giantlands_upper_goodkarma_spawns, harvesting_uber12_giantlands_levelbanded,
       ore_uber12_giantlands_levelbanded, spawns_uber12_giantlands_levelbanded]
-  candy_cocoacraters_startingzone:             # OBSERVED (aw)
+  candy_cocoacraters_startingzone:             # Seen (aw)
     path: biome/candy03
     look: {objective: $Objective_Candoria, music: Set_State_mus_biome_08, lighting: prefabs/zonelighting/candy, colour: 0xefa7c300, sprite: 19}
     dungeons: target_outpost_candy
@@ -329,7 +323,7 @@ templates:
     f26: 1.0
     layers: [ore_standard, lair_candy, cornerstones01, candy_spawns, candy_world_props, candy_harvesting,
       fishingpools_chocolate]
-  candy_cocoacraters:                          # OBSERVED (aw)
+  candy_cocoacraters:                          # Seen (aw)
     path: biome/candy03
     look: {objective: $Objective_Candoria, music: Set_State_mus_biome_08, lighting: prefabs/zonelighting/candy, colour: 0xefa7c300, sprite: 19}
     dungeons: dungeonlist_candy
@@ -340,7 +334,7 @@ templates:
       mana_candy_inactive, candy_goodkarma_spawns, harvesting_uber12_candy_levelbanded, ore_uber12_candy_levelbanded,
       spawns_uber12_candy_levelbanded, spawns_event_september_inactive, spawns_event_october_inactive,
       spawns_fire_horse_ash_inactive]
-  candy_sugarsteppes:                          # OBSERVED (aw)
+  candy_sugarsteppes:                          # Seen (aw)
     path: biome/candy01
     look: {objective: $Objective_Candoria, music: Set_State_mus_biome_08, lighting: prefabs/zonelighting/candy, colour: 0xefa7c300, sprite: 19}
     dungeons: dungeonlist_candy
@@ -352,7 +346,7 @@ templates:
       spawns_uber12_candy_levelbanded, harvesting_uber12_candy_levelbanded, ore_uber12_candy_levelbanded,
       spawns_uber12_candy_levelbanded, spawns_event_september_inactive, spawns_event_october_inactive,
       spawns_fire_horse_ash_inactive]
-  candy_cupcakecanyon:                         # OBSERVED (aw)
+  candy_cupcakecanyon:                         # Seen (aw)
     path: biome/candy02
     look: {objective: $Objective_Candoria, music: Set_State_mus_biome_08, lighting: prefabs/zonelighting/candy, colour: 0xefa7c300, sprite: 19}
     dungeons: dungeonlist_candy
@@ -364,7 +358,7 @@ templates:
       spawns_uber12_candy_levelbanded, harvesting_uber12_candy_levelbanded, ore_uber12_candy_levelbanded,
       spawns_uber12_candy_levelbanded, spawns_event_september_inactive, spawns_event_october_inactive,
       spawns_fire_horse_ash_inactive]
-  neoncity_luminopolis_startingzone:           # OBSERVED (aw)
+  neoncity_luminopolis_startingzone:           # Seen (aw)
     path: biome/neoncity01
     look: {objective: $Objective_NeonCity_Luminopolis, music: Set_State_mus_biome_07b, lighting: prefabs/zonelighting/neon_subbiome, clouds: prefabs/zoneclouds/neon_subbiome, colour: 0x303741ff, sprite: 23}
     dungeons: target_outpost_neoncity
@@ -373,7 +367,7 @@ templates:
     f26: 1.0
     layers: [ore_fire_cryptic, lair_neoncity_luminopolis, neoncity_luminopolis_spawns, cornerstones01, neon_subbiome_props,
       neon_harvesting, fishingpools_plasma]
-  neoncity_dataspires_startingzone:            # OBSERVED (aw)
+  neoncity_dataspires_startingzone:            # Seen (aw)
     path: biome/neoncity01
     look: {objective: $Objective_NeonCity, music: Set_State_mus_biome_07, lighting: prefabs/zonelighting/neon, colour: 0x303337ff, sprite: 23}
     dungeons: target_outpost_neoncity
@@ -382,7 +376,7 @@ templates:
     f26: 1.0
     layers: [ore_fire_cryptic, neoncity_biped_spawns, lair_neoncity, cornerstones01, neon_default, neon_harvesting,
       fishingpools_plasma]
-  neoncity_dataspires:                         # OBSERVED (aw)
+  neoncity_dataspires:                         # Seen (aw)
     path: biome/neoncity01
     look: {objective: $Objective_NeonCity, music: Set_State_mus_biome_07, lighting: prefabs/zonelighting/neon, weather: prefabs/zonefx/matrix_rain, colour: 0x303337ff, sprite: 23}
     dungeons: dungeonlist_neoncity
@@ -393,7 +387,7 @@ templates:
       neoncity_goodkarma_spawns, harvesting_uber12_neon_levelbanded, ore_uber12_neon_levelbanded,
       spawns_uber12_neon_levelbanded, spawns_event_september_inactive, neon_generic_event_empty,
       spawns_event_october_inactive, spawns_fire_horse_ash_inactive]
-  neoncity_luminopolis:                        # OBSERVED (aw)
+  neoncity_luminopolis:                        # Seen (aw)
     path: biome/neoncity01
     look: {objective: $Objective_NeonCity_Luminopolis, music: Set_State_mus_biome_07b, lighting: prefabs/zonelighting/neon_subbiome, clouds: prefabs/zoneclouds/neon_subbiome, colour: 0x303741ff, sprite: 23}
     dungeons: dungeonlist_neoncity_luminopolis
@@ -404,7 +398,7 @@ templates:
       scavenger_hunt_neon, mana_neon_inactive, neoncity_goodkarma_spawns, harvesting_uber12_neon_levelbanded,
       ore_uber12_neon_levelbanded, spawns_uber12_neon_levelbanded, spawns_event_september_inactive,
       neon_generic_event_empty, spawns_event_october_inactive, spawns_fire_horse_ash_inactive]
-  dinosaur_swamplands_startingzone:            # OBSERVED (aw)
+  dinosaur_swamplands_startingzone:            # Seen (aw)
     path: biome/dinosaur_swamp_01
     look: {objective: $Objective_SaurianSwamp, music: Set_State_mus_biome_10, lighting: prefabs/zonelighting/dinosaur, weather: prefabs/zonefx/rain, clouds: prefabs/zoneclouds/dinosaur, colour: 0x217434ff, sprite: 29}
     dungeons: target_outpost_dino
@@ -413,7 +407,7 @@ templates:
     f26: 1.0
     layers: [lair_dino, cornerstones01, dinosaur_swamp_spawns, dinosaur_swamp01, dinosaur_swamp02,
       fishingpools_water_levelbanded]
-  dinosaur_swamplands:                         # OBSERVED (aw)
+  dinosaur_swamplands:                         # Seen (aw)
     path: biome/dinosaur_swamp_01
     look: {objective: $Objective_SaurianSwamp, music: Set_State_mus_biome_10, lighting: prefabs/zonelighting/dinosaur, weather: prefabs/zonefx/rain, clouds: prefabs/zoneclouds/dinosaur, colour: 0x217434ff, sprite: 29}
     dungeons: dungeonlist_dino
@@ -424,7 +418,7 @@ templates:
       fishingpools_water_levelbanded, scavenger_hunt_dinosaur, mana_dinosaur_inactive,
       harvesting_uber12_dino_levelbanded, ore_uber12_dino_levelbanded, spawns_uber12_dino_levelbanded,
       spawns_event_september_inactive, spawns_event_october_inactive, spawns_fire_horse_ash_inactive]
-  dinosaur_forest:                             # OBSERVED (aw)
+  dinosaur_forest:                             # Seen (aw)
     path: biome/dinosaur_forest_01
     look: {objective: $Objective_PrimalPreserve, music: Set_State_mus_biome_10, lighting: prefabs/zonelighting/dinosaur, clouds: prefabs/zoneclouds/dinosaur_canopy, colour: 0x217434ff, sprite: 29}
     dungeons: dungeonlist_dino_forest
@@ -436,7 +430,7 @@ templates:
       scavenger_hunt_dinosaur, mana_dinosaur_inactive, harvesting_uber12_dino_levelbanded,
       ore_uber12_dino_levelbanded, spawns_uber12_dino_levelbanded, spawns_event_september_inactive,
       spawns_event_october_inactive, spawns_fire_horse_ash_inactive]
-  dragon_volcanicfields_startingzone:          # OBSERVED (aw)
+  dragon_volcanicfields_startingzone:          # Seen (aw)
     path: biome/dragon03
     look: {objective: $Objective_DragonfirePeaks, music: Set_State_mus_biome_06, lighting: prefabs/zonelighting/dragon, weather: prefabs/zonefx/embers, colour: 0x53251000, sprite: 26}
     dungeons: target_outpost_dragon
@@ -445,7 +439,7 @@ templates:
     f26: 1.0
     layers: [ore_fire, dragon_spawns, lair_dragon, cornerstones01, dragon_default, caves01_harvesting, dragon_harvesting,
       fishingpools_lava]
-  spires01_startingzone:                       # OBSERVED (aw)
+  spires01_startingzone:                       # Seen (aw)
     path: biome/spires01
     look: {objective: $Objective_ForbiddenSpires, music: Set_State_mus_biome_11, lighting: prefabs/zonelighting/spires, weather: prefabs/zonefx/pollen, colour: 0xefb82f00, sprite: 30}
     dungeons: target_outpost_spires
@@ -454,7 +448,7 @@ templates:
     f26: 1.0
     layers: [lair_forbidden_spires, ore_spires, cornerstones01, spires, spires01_props, spires01_spawns,
       fishingpools_water_levelbanded]
-  giantlands_startingzone:                     # OBSERVED (aw)
+  giantlands_startingzone:                     # Seen (aw)
     path: biome/giantlands_01
     look: {objective: $Objective_Giantlands, music: Set_State_mus_biome_12, lighting: prefabs/zonelighting/dinosaur, clouds: prefabs/zoneclouds/dinosaur_canopy, colour: 0x289b85ff, sprite: 35}
     dungeons: target_outpost_giantlands
@@ -466,7 +460,7 @@ templates:
     two_levels: true
     layers: [lair_giantlands_underside, lair_giantlands_topside, giantlands_tag_placeable_00, giantlands_tag_placeable_09,
       giantlands_tag_overhang, giantlands_tag_groundclutter]
-  dragon_dragonsteeth:                         # OBSERVED (aw and hub-world): the base both hold, events out
+  dragon_dragonsteeth:                         # Seen (aw and hub-world): the base both hold, events out
     path: biome/dragon02
     look: {objective: $Objective_DragonfirePeaks, music: Set_State_mus_biome_06, lighting: prefabs/zonelighting/dragon, weather: prefabs/zonefx/embers, colour: 0x53251000, sprite: 26}
     dungeons: dungeonlist_dragon
@@ -477,7 +471,7 @@ templates:
       mana_dragon_inactive, dragon_goodkarma_spawns, harvesting_uber12_dragon_levelbanded,
       ore_uber12_dragon_levelbanded, spawns_uber12_dragon_levelbanded, spawns_event_september_inactive,
       spawns_event_october_inactive]
-  dragon_blazingemberlands:                    # OBSERVED (aw and hub-world): the base both hold, events out
+  dragon_blazingemberlands:                    # Seen (aw and hub-world): the base both hold, events out
     path: biome/dragon01
     look: {objective: $Objective_DragonfirePeaks, music: Set_State_mus_biome_06, lighting: prefabs/zonelighting/dragon, weather: prefabs/zonefx/embers, colour: 0x53251000, sprite: 26}
     dungeons: dungeonlist_dragon
@@ -488,7 +482,7 @@ templates:
       mana_dragon_inactive, dragon_goodkarma_spawns, harvesting_uber12_dragon_levelbanded,
       ore_uber12_dragon_levelbanded, spawns_uber12_dragon_levelbanded, spawns_event_september_inactive,
       spawns_event_october_inactive]
-  dragon_volcanicfields:                       # OBSERVED (aw and hub-world): the base both hold, events out
+  dragon_volcanicfields:                       # Seen (aw and hub-world): the base both hold, events out
     path: biome/dragon03
     look: {objective: $Objective_DragonfirePeaks, music: Set_State_mus_biome_06, lighting: prefabs/zonelighting/dragon, weather: prefabs/zonefx/embers, colour: 0x53251000, sprite: 26}
     dungeons: dungeonlist_dragon
@@ -499,7 +493,7 @@ templates:
       mana_dragon_inactive, dragon_goodkarma_spawns, harvesting_uber12_dragon_levelbanded,
       ore_uber12_dragon_levelbanded, spawns_uber12_dragon_levelbanded, spawns_event_september_inactive,
       spawns_event_october_inactive]
-  startingzone_tutorial:                       # OBSERVED (na: the new-account capture's $Tutorial world, conn 2)
+  startingzone_tutorial:                       # Seen (na: the new-account capture's $Tutorial world, conn 2)
     path: biome/peacefulhills_falltrees
     look: {objective: $Objective_PeacefulHills, music: Set_State_mus_biome_01, lighting: prefabs/zonelighting/peaceful, colour: 0x476100ff, sprite: 25}
     dungeons: target_adventure_start_tutorial
@@ -508,7 +502,7 @@ templates:
     f26: 1.0
     layers: [cornerstones02, peaceful_harvesting_tutorial, peacefulhills_falltrees, caves01_harvesting_tutorial,
       spawns_startingzone_tutorial]
-  highlands_fireflyparty_tutorial:             # OBSERVED (na)
+  highlands_fireflyparty_tutorial:             # Seen (na)
     path: biome/highlands02
     look: {objective: $Objective_MedievalHighlands, music: Set_State_mus_biome_01, lighting: prefabs/zonelighting/forest, colour: 0x49ad12ff, sprite: 18}
     dungeons: lair_highlands_outpost_plugsocket
@@ -516,7 +510,7 @@ templates:
     tags: [highlands]
     layers: [ore_commononly, cornerstones01, lair_highlands_tutorial, highlands01_harvesting, highlands_firefly_spawns,
       highlands01, caves01_harvesting, scavenger_hunt_highlands, highlands_generic_event_empty]
-  highlands_deepforest_tutorial:               # OBSERVED (na)
+  highlands_deepforest_tutorial:               # Seen (na)
     path: biome/highlands02
     look: {objective: $Objective_MedievalHighlands, music: Set_State_mus_biome_01, lighting: prefabs/zonelighting/forest, colour: 0x49ad12ff, sprite: 18}
     dungeons: lair_highlands_outpost_plugsocket
@@ -525,7 +519,7 @@ templates:
     layers: [ore_commononly, lair_highlands_tutorial, cornerstones02, highlands01_harvesting,
       highlands_shroomspider_spawns, highlands_jungle, caves01_harvesting, scavenger_hunt_highlands,
       highlands_generic_event_empty]
-  peaceful_tutorial:                           # OBSERVED (na)
+  peaceful_tutorial:                           # Seen (na)
     path: biome/peacefulhills_falltrees_caves_tutorial
     look: {objective: $Objective_PeacefulHills, music: Set_State_mus_biome_01, lighting: prefabs/zonelighting/peaceful, colour: 0x476100ff, sprite: 25}
     dungeons: target_peaceful_tutorial_sebastian
@@ -534,17 +528,15 @@ templates:
     layers: [peaceful_tutorial_pois, lair_peaceful, cornerstones02, peaceful_harvesting_tutorial,
       peacefulhills_falltrees_tutorial, caves01_harvesting_tutorial, spawns_peacefulhills]
 # What a live event changes (config world.live_events names it): `swap` replaces a layer by another (null: drops
-# it) in every zone that holds it, or in `zones` alone; `key` is appended to those zones' keys. The wild_mana_* and
-# scavenger_hunt_* events are the rotations of Wild Mana and the scavenger hunt (OBSERVED: October frontier, fae
-# and undead's mana and dragon's hunt; November dragon, dinosaur and spires' mana and fae's hunt).
+# it) in every zone that holds it, or in `zones` alone; `key` is appended to those zones' keys.
 events:
-  turkeytopia:                   # OBSERVED (aw): the three dragon zones but the starting zone
+  turkeytopia:                   # Seen (aw): the three dragon zones but the starting zone
     zones: [dragon_volcanicfields, dragon_dragonsteeth, dragon_blazingemberlands]
     key: _turkeytopia
     swap:
       dragon_spawns: dragon_turkeytopia_spawns
       fishingpools_lava: null
-  shadowseve:                    # OBSERVED (c1, hub-world); the tundra and undead starting zones INFERRED
+  shadowseve:                    # Seen (c1, hub-world); the tundra and undead starting zones inferred
     swap:
       lair_highlands: lair_highlands_shadowseve_master
       lair_isletreasure: lair_isletreasure_shadowseve_master
@@ -567,10 +559,10 @@ events:
       highlands_skeleton_spawns: highlands_skeleton_spawns_oct2026
       highlands_viking_spawns: highlands_viking_spawns_oct2026
       spawns_event_october_inactive: spawns_event_october2026_active
-      empty_event_overland_harvests: event_shadowseve_harvests    # ours (data/harvest.yaml)
-  lunar_drops:                   # ours: the August event's Lunar Drops (data/harvest.yaml), in every land zone
+      empty_event_overland_harvests: event_shadowseve_harvests    # chosen here (data/harvest.yaml)
+  lunar_drops:                   # the August event's Lunar Drops (data/harvest.yaml), in every land zone
     swap: {empty_event_overland_harvests: event_lunar_harvests}
-  ember_trails:                  # FACT text: all adventure biomes but Dragonfire Peaks and Peaceful Hills
+  ember_trails:                  # Text: all adventure biomes but Dragonfire Peaks and Peaceful Hills
     zones: [highlands_fireflyparty_novice, highlands_deepforest_novice, spires01_novice, spires02_novice, tundra_deadofwinter,
       tundra_icyhills, tundra_frozenwastes, spires01, spires02, highlands_deepforest, highlands_fireflyparty,
       highlands_friggasfjord, undead_cursedvale, undead_vikingburialgrounds, frontier_desertofsecrets, frontier_alkaliflats,
@@ -578,33 +570,33 @@ events:
       candy_cocoacraters, candy_sugarsteppes, candy_cupcakecanyon, neoncity_dataspires, neoncity_luminopolis,
       dinosaur_swamplands, dinosaur_forest]
     swap: {empty_event_overland_harvests: event_ember_harvests}
-  wild_mana_candy: {swap: {mana_candy_inactive: mana_active}}                       # INFERRED (its inactive layer OBSERVED)
-  wild_mana_dinosaur: {swap: {mana_dinosaur_inactive: mana_active}}                 # OBSERVED (aw)
-  wild_mana_dragon: {swap: {mana_dragon_inactive: mana_active}}                     # OBSERVED (aw)
-  wild_mana_fae: {swap: {mana_fae_inactive: mana_active}}                           # OBSERVED (goldens)
-  wild_mana_frontier: {swap: {mana_frontier_inactive: mana_active}}                 # OBSERVED (goldens)
-  wild_mana_giantlands: {swap: {mana_giantlands_inactive: mana_active}}             # INFERRED (its inactive layer OBSERVED)
-  wild_mana_highlands: {swap: {mana_highlands_inactive: mana_active}}               # INFERRED (its inactive layer OBSERVED)
-  wild_mana_neon: {swap: {mana_neon_inactive: mana_active}}                         # INFERRED (its inactive layer OBSERVED)
-  wild_mana_spires: {swap: {mana_spires_inactive: mana_active}}                     # OBSERVED (aw)
-  wild_mana_tundra: {swap: {mana_tundra_inactive: mana_active}}                     # INFERRED (its inactive layer OBSERVED)
-  wild_mana_undead: {swap: {mana_undead_inactive: mana_active}}                     # OBSERVED (goldens)
-  scavenger_hunt_candy: {swap: {scavenger_hunt_candy: scavenger_hunt_active}}       # INFERRED: as fae's and dragon's
-  scavenger_hunt_dinosaur: {swap: {scavenger_hunt_dinosaur: scavenger_hunt_active}} # INFERRED: as fae's and dragon's
-  scavenger_hunt_dragon: {swap: {scavenger_hunt_dragon: scavenger_hunt_active}}     # OBSERVED (goldens)
-  scavenger_hunt_fae: {swap: {scavenger_hunt_fae: scavenger_hunt_active}}           # OBSERVED (aw)
-  scavenger_hunt_frontier: {swap: {scavenger_hunt_frontier: scavenger_hunt_active}} # INFERRED: as fae's and dragon's
-  scavenger_hunt_giantlands: {swap: {scavenger_hunt_giantlands: scavenger_hunt_active}} # INFERRED: as fae's and dragon's
-  scavenger_hunt_highlands: {swap: {scavenger_hunt_highlands: scavenger_hunt_active}} # INFERRED: as fae's and dragon's
-  scavenger_hunt_isletreasure: {swap: {scavenger_hunt_isletreasure: scavenger_hunt_active}} # INFERRED: as fae's and dragon's
-  scavenger_hunt_neon: {swap: {scavenger_hunt_neon: scavenger_hunt_active}}         # INFERRED: as fae's and dragon's
-  scavenger_hunt_spires: {swap: {scavenger_hunt_spires: scavenger_hunt_active}}     # INFERRED: as fae's and dragon's
-  scavenger_hunt_tundra: {swap: {scavenger_hunt_tundra: scavenger_hunt_active}}     # INFERRED: as fae's and dragon's
-  scavenger_hunt_undead: {swap: {scavenger_hunt_undead: scavenger_hunt_active}}     # INFERRED: as fae's and dragon's
+  wild_mana_candy: {swap: {mana_candy_inactive: mana_active}}                       # Inferred (its inactive layer seen)
+  wild_mana_dinosaur: {swap: {mana_dinosaur_inactive: mana_active}}                 # Seen (aw)
+  wild_mana_dragon: {swap: {mana_dragon_inactive: mana_active}}                     # Seen (aw)
+  wild_mana_fae: {swap: {mana_fae_inactive: mana_active}}                           # Seen (captures)
+  wild_mana_frontier: {swap: {mana_frontier_inactive: mana_active}}                 # Seen (captures)
+  wild_mana_giantlands: {swap: {mana_giantlands_inactive: mana_active}}             # Inferred (its inactive layer seen)
+  wild_mana_highlands: {swap: {mana_highlands_inactive: mana_active}}               # Inferred (its inactive layer seen)
+  wild_mana_neon: {swap: {mana_neon_inactive: mana_active}}                         # Inferred (its inactive layer seen)
+  wild_mana_spires: {swap: {mana_spires_inactive: mana_active}}                     # Seen (aw)
+  wild_mana_tundra: {swap: {mana_tundra_inactive: mana_active}}                     # Inferred (its inactive layer seen)
+  wild_mana_undead: {swap: {mana_undead_inactive: mana_active}}                     # Seen (captures)
+  scavenger_hunt_candy: {swap: {scavenger_hunt_candy: scavenger_hunt_active}}       # Inferred: as fae's and dragon's
+  scavenger_hunt_dinosaur: {swap: {scavenger_hunt_dinosaur: scavenger_hunt_active}} # Inferred: as fae's and dragon's
+  scavenger_hunt_dragon: {swap: {scavenger_hunt_dragon: scavenger_hunt_active}}     # Seen (captures)
+  scavenger_hunt_fae: {swap: {scavenger_hunt_fae: scavenger_hunt_active}}           # Seen (aw)
+  scavenger_hunt_frontier: {swap: {scavenger_hunt_frontier: scavenger_hunt_active}} # Inferred: as fae's and dragon's
+  scavenger_hunt_giantlands: {swap: {scavenger_hunt_giantlands: scavenger_hunt_active}} # Inferred: as fae's and dragon's
+  scavenger_hunt_highlands: {swap: {scavenger_hunt_highlands: scavenger_hunt_active}} # Inferred: as fae's and dragon's
+  scavenger_hunt_isletreasure: {swap: {scavenger_hunt_isletreasure: scavenger_hunt_active}} # Inferred: as fae's and dragon's
+  scavenger_hunt_neon: {swap: {scavenger_hunt_neon: scavenger_hunt_active}}         # Inferred: as fae's and dragon's
+  scavenger_hunt_spires: {swap: {scavenger_hunt_spires: scavenger_hunt_active}}     # Inferred: as fae's and dragon's
+  scavenger_hunt_tundra: {swap: {scavenger_hunt_tundra: scavenger_hunt_active}}     # Inferred: as fae's and dragon's
+  scavenger_hunt_undead: {swap: {scavenger_hunt_undead: scavenger_hunt_active}}     # Inferred: as fae's and dragon's
 # Each zone level's zones in the client's order: [template, placement, a, b], placement ring (rings a to b), fixed (the
-# hex q a, r b) or weighted (weight a from ring b on; docs/research/w2-zone-layout-and-map.md section 3).
+# hex q a, r b) or weighted (weight a from ring b on).
 tiers:
-  0:                                      # Novice. OBSERVED (aw; S1, c1 and hub-world alike)
+  0:                                      # Novice. Seen (aw; S1, c1 and hub-world alike)
     - [seaofregret, ring, 30, 30]
     - [isletreasure, weighted, 230, 10]
     - [peaceful_outpost, fixed, 8, 0]
@@ -631,7 +623,7 @@ tiers:
     - [spires02_novice, weighted, 25, 10]
     - [highlands_deepforest_novice, weighted, 100, 10]
     - [highlands_fireflyparty_novice, weighted, 100, 10]
-  1:                                      # Adept. OBSERVED (aw)
+  1:                                      # Adept. Seen (aw)
     - [seaofregret, ring, 30, 30]
     - [isletreasure, weighted, 470, 10]
     - [tundra_deadofwinter_startingzone, fixed, 8, 0]
@@ -668,7 +660,7 @@ tiers:
     - [tundra_deadofwinter, weighted, 50, 10]
     - [tundra_icyhills, weighted, 50, 10]
     - [tundra_frozenwastes, weighted, 50, 10]
-  2:                                      # Elite. OBSERVED (aw)
+  2:                                      # Elite. Seen (aw)
     - [seaofregret, ring, 30, 30]
     - [isletreasure, weighted, 700, 10]
     - [undead_cursedvale_startingzone, fixed, 8, 0]
@@ -707,7 +699,7 @@ tiers:
     - [tundra_frozenwastes, weighted, 70, 10]
     - [undead_cursedvale, weighted, 70, 10]
     - [undead_vikingburialgrounds, weighted, 70, 10]
-  3:                                      # Master. OBSERVED (aw; hub-world alike)
+  3:                                      # Master. Seen (aw; hub-world alike)
     - [seaofregret, ring, 30, 30]
     - [isletreasure, weighted, 860, 10]
     - [frontier_desertofsecrets_startingzone, fixed, 8, 0]
@@ -754,7 +746,7 @@ tiers:
     - [tundra_frozenwastes, weighted, 100, 10]
     - [undead_cursedvale, weighted, 100, 10]
     - [undead_vikingburialgrounds, weighted, 100, 10]
-  4:                                      # Uber. OBSERVED (aw)
+  4:                                      # Uber. Seen (aw)
     - [seaofregret, ring, 30, 30]
     - [isletreasure, weighted, 1100, 10]
     - [fae_uncannyvalley_startingzone, fixed, 8, 0]
@@ -809,7 +801,7 @@ tiers:
     - [fae_uncannyvalley, weighted, 100, 10]
     - [fae_spellboundthicket, weighted, 100, 10]
     - [fae_bewitchingwood, weighted, 100, 10]
-  5:                                      # Uber-2. OBSERVED (aw; c1 alike)
+  5:                                      # Uber-2. Seen (aw; c1 alike)
     - [seaofregret, ring, 30, 30]
     - [isletreasure, weighted, 1300, 10]
     - [candy_cocoacraters_startingzone, fixed, 8, 0]
@@ -870,7 +862,7 @@ tiers:
     - [fae_bewitchingwood, weighted, 100, 10]
     - [fae_spellboundthicket, weighted, 100, 10]
     - [fae_uncannyvalley, weighted, 100, 10]
-  6:                                      # Uber-3. OBSERVED (aw)
+  6:                                      # Uber-3. Seen (aw)
     - [seaofregret, ring, 30, 30]
     - [isletreasure, weighted, 1400, 10]
     - [neoncity_luminopolis_startingzone, fixed, 8, 0]
@@ -933,7 +925,7 @@ tiers:
     - [fae_bewitchingwood, weighted, 100, 10]
     - [fae_spellboundthicket, weighted, 100, 10]
     - [fae_uncannyvalley, weighted, 100, 10]
-  7:                                      # Uber-4. OBSERVED (aw)
+  7:                                      # Uber-4. Seen (aw)
     - [seaofregret, ring, 30, 30]
     - [isletreasure, weighted, 1500, 10]
     - [dinosaur_swamplands_startingzone, fixed, 8, 0]
@@ -1000,7 +992,7 @@ tiers:
     - [fae_bewitchingwood, weighted, 100, 10]
     - [fae_spellboundthicket, weighted, 100, 10]
     - [fae_uncannyvalley, weighted, 100, 10]
-  8:                                      # Uber-5. OBSERVED (aw)
+  8:                                      # Uber-5. Seen (aw)
     - [seaofregret, ring, 30, 30]
     - [isletreasure, weighted, 1600, 10]
     - [dragon_volcanicfields_startingzone, fixed, 8, 0]
@@ -1075,7 +1067,7 @@ tiers:
     - [fae_bewitchingwood, weighted, 100, 10]
     - [fae_spellboundthicket, weighted, 100, 10]
     - [fae_uncannyvalley, weighted, 100, 10]
-  9:                                      # Uber-6. OBSERVED (aw)
+  9:                                      # Uber-6. Seen (aw)
     - [seaofregret, ring, 30, 30]
     - [isletreasure, weighted, 1600, 10]
     - [spires01_startingzone, fixed, 8, 0]
@@ -1148,7 +1140,7 @@ tiers:
     - [fae_bewitchingwood, weighted, 100, 10]
     - [fae_spellboundthicket, weighted, 100, 10]
     - [fae_uncannyvalley, weighted, 100, 10]
-  10:                                     # Uber-7. OBSERVED (aw)
+  10:                                     # Uber-7. Seen (aw)
     - [seaofregret, ring, 30, 30]
     - [isletreasure, weighted, 1600, 10]
     - [giantlands_startingzone, fixed, 8, 0]
@@ -1223,8 +1215,8 @@ tiers:
     - [fae_bewitchingwood, weighted, 100, 10]
     - [fae_spellboundthicket, weighted, 100, 10]
     - [fae_uncannyvalley, weighted, 100, 10]
-  11: {same_as: 13}                       # Uber-8. INFERRED: not captured, zone level 13's list
-  12:                                     # Uber-9. OBSERVED (hub-world golden)
+  11: {same_as: 13}                       # Uber-8. Inferred: not captured, zone level 13's list
+  12:                                     # Uber-9. Seen (the hub-world capture)
     - [seaofregret, ring, 30, 30]
     - [isletreasure, weighted, 1600, 1]
     - [giantlands_startingzone, fixed, 8, 0]
@@ -1264,13 +1256,13 @@ tiers:
     - [fae_bewitchingwood, weighted, 100, 0]
     - [fae_spellboundthicket, weighted, 100, 0]
     - [fae_uncannyvalley, weighted, 100, 0]
-  13: {same_as: 10}                       # Uber-10. OBSERVED (aw): 10's list, zone for zone
-  14: {same_as: 13}                       # Uber-11. INFERRED: not captured, zone level 13's list
-  15: {same_as: 13}                       # Long Shade. INFERRED: not captured, zone level 13's list
-# The tutorial world's zones in the client's order (OBSERVED, na: the $Tutorial WORLD_DATA, conn 2, one world): the sea
-# from ring 6, the start village's hex fixed at the origin, the highlands weighted 10 from ring 6 and 4 from ring 2, the
-# peaceful tutorial zone weighted 1 everywhere. Its grid is the adventure worlds' (OBSERVED: scenario f3, f5, f7, f12 the
-# same); its players arrive at the origin's hex (OBSERVED: WORLD_DATA f15 (64, -1, -64)).
+  13: {same_as: 10}                       # Uber-10. Seen (aw): 10's list, zone for zone
+  14: {same_as: 13}                       # Uber-11. Inferred: not captured, zone level 13's list
+  15: {same_as: 13}                       # Long Shade. Inferred: not captured, zone level 13's list
+# The tutorial world's zones in the client's order, as the official $Tutorial WORLD_DATA lists
+# them. The sea starts at ring 6, and the start village's hex is fixed at the origin. The
+# highlands weigh 10 from ring 6 and 4 from ring 2; the peaceful tutorial zone weighs 1
+# everywhere.
 tutorial:
   - [seaofregret, ring, 6, 100]
   - [startingzone_tutorial, fixed, 0, 0]

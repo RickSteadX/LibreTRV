@@ -1,7 +1,5 @@
 //! Fishing on the install's own content: a cast of the Basic Fishing Pole into water floats its
-//! bobber. The pole's projectile, its impact explosion and the bobber the explosion asks for must
-//! all be among the prefabs the world loads, as no class ability reaches them. The Nautical
-//! Assembler's canned-fish donation gives a Mark of the Angler.
+//! bobber.
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -16,7 +14,7 @@ use crate::common::*;
 const POLE: &str = "collections/fishing/basic_pole";
 
 #[test]
-fn a_cast_of_the_basic_pole_into_water_floats_its_bobber_on_the_installs_content() {
+fn basic_pole_floats_bobber() {
     let Some(root) = install_root() else {
         return;
     };
@@ -92,12 +90,12 @@ fn a_cast_of_the_basic_pole_into_water_floats_its_bobber_on_the_installs_content
     assert_eq!(born[2].0, lure, "SpawnedLure names the bobber");
 }
 
-/// The install's Basic Canned Fish donation (FACT: its use's drop names the tag
+/// The install's Basic Canned Fish donation (its use's drop names the tag
 /// `item_consumable_donation_auto_fishing_progression_coin`) gives one Mark of the Angler
-/// (data/loot_tags.yaml, WIKI), the donation taken; the lures donation, whose tag no source fills,
+/// (data/loot_tags.yaml, wiki), the donation taken; the lures donation, whose tag no source fills,
 /// is refused and kept.
 #[test]
-fn a_canned_fish_donation_gives_a_mark_of_the_angler() {
+fn canned_fish_gives_angler_mark() {
     use libretrv_world::ItemStack;
 
     const COINS: &str = "item/consumable/donation/fishing_progression_coin_donation";
@@ -142,10 +140,10 @@ fn a_canned_fish_donation_gives_a_mark_of_the_angler() {
 }
 
 /// The install's Master Angler's Fishing Net throws on the engine as a 0x72 (one taken from its
-/// stack, s1 f9): with the Lure on, its explosion in a pond lands 5 fish, each a catch that spends a
-/// use of the bait; without a bait its throw is refused ([`libretrv_world::nets`]).
+/// stack, s1 f9). With the Lure on, its explosion in a pond lands 5 fish, each a catch that spends
+/// a use of the bait. Without a bait its throw is refused ([`libretrv_world::nets`]).
 #[test]
-fn a_net_thrown_with_a_lure_on_lands_5_fish_and_without_one_is_refused() {
+fn net_needs_lure_lands_five() {
     use libretrv_content::tables::UseKind;
     use libretrv_world::ItemStack;
     use libretrv_world::abilities::AbilityInput;

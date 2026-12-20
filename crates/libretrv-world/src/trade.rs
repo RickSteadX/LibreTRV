@@ -1,56 +1,5 @@
 //! Player trading: which items may trade, and the trade's
 //! session at a trading post.
-//!
-//! **What may trade.**
-//!
-//! - [`transferable`] is the client's `FUN_1407682e0` (FACT): the item's 0x62 f14, [`trade_flag`]: the
-//!   prefab's, true for an item data/trading.yaml's `trade.open_categories` or `trade.open_items`
-//!   open (ours: the materials tab and the chance boxes), false for one of `trade.closed_item_types`
-//!   (ours: all equippable gear), which trvd sends as the item's own f14 ([`flag_override`]);
-//!   above rarity 12 (Radiant1) only a piece whose 0x100 f11 is false (trvd's Stellar and higher
-//!   gear never trades); no running decay. The Marketplace lists on it ([`crate::market`]).
-//! - [`tradable`] is `FUN_1407683a0` (FACT), the trade window's test: transferable and no
-//!   `chaosLow` or `chaosHigh` tag.
-//! - The trading post, [`TRADING_POST`], needs the TRV mastery its 0x1DE asks
-//!   ([`post_mastery`], `MetaLevel` 20 in 103-457); its prefab is no item, so
-//!   [`crate::WorldContent::trade_post_mastery`] is read from it directly.
-//!
-//! **The session** lives on the post's 0x3C (FACT), kept per world in [`Posts`]:
-//!
-//! - [`Registry::use_post`] lists a player at a post under the post's next key (from 1) and
-//!   names the post in its Escrow's s1.0. [`Registry::initiate_trade`] takes two listed
-//!   players into one trade under the initiator's key, both states 0.
-//! - Each side offers stacks from its bag into its own Escrow ([`Registry::escrow_give`],
-//!   [`Registry::escrow_take`]), locked in or accepted too (FACT: the Escrow's add and remove,
-//!   `FUN_1406cfe90` and `FUN_1406cff60`, ask only that its player is in a trade at its post,
-//!   `FUN_1407b3b00`). A change puts the changer's side to 0 and a partner's ACCEPT back to LOCK
-//!   IN (a partner locked in stays so), and stamps the trade with the world clock (FACT
-//!   `FUN_1407b4250`, the Escrow's change hook).
-//! - [`Registry::lock_trade`] sets a side to LOCK IN, an accepted side too (FACT `FUN_1407b3ba0`);
-//!   [`Registry::accept_trade`] accepts once the offers have stood more than
-//!   `trade.accept_after_s` (FACT 1.5 s, `FUN_1407b2e20`), with no lock test (FACT
-//!   `FUN_1407b2a60`). When both accepted, the two Escrows swap through
-//!   [`Registry::commit_held`] with the trade's log and audit rows in one transaction; an
-//!   untradable stack, a bag without room or a store failure ends the trade with reason 2 and
-//!   changes nothing.
-//! - [`Registry::cancel_trade`], and a leave ([`Registry::leave_posts`]), end the trade with no
-//!   `TradeTerminated` at all; the partner, listed again under a new key, sees the entry go, which
-//!   closes its window (FACT: `FUN_1407b2f30` ends it through `FUN_1407b30b0` with no event; the
-//!   client's `FUN_1402a06f0` drops its trade at the entry's removal).
-//! - The swap's end tells `TradeTerminated (key, 0 or 2)` to both sides first (FACT), then
-//!   removes the trade's entry, clears the Escrows' s1.0
-//!   and pours each Escrow back into its owner's bag. [`Registry::use_post`] and
-//!   [`Registry::initiate_trade`] pour first too, as the client's session start does, and
-//!   refuse with [`TradeRefusal::NoRoom`] while a stack does not fit.
-//!
-//! **The client must not crash**: its trade window reads the post's 0x3C with no null check
-//! when it opens and at every `TradeTerminated` whose reason is not 0. So a post in use is never
-//! taken away: its owner's pickup is refused ([`TradeRefusal::PostInUse`]), and every other
-//! removal (its cornerstone picked up or moved, an admin's removal or reset) ends its trades first
-//! ([`Registry::end_post`]); a world unloads only with no player left. The ends a removal makes
-//! wait in [`Registry::take_trade_ends`], which the host sends as a frame of their own before the
-//! removal's, and so does a leave's before the leaver's despawn. No nonzero `TradeTerminated` is
-//! made for a post that is gone.
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, LazyLock};
@@ -75,17 +24,14 @@ use crate::objects::ObjectView;
 use crate::registry::Registry;
 
 /// The trading post's interactive, the entity a hub post spawns and a placed post spawns from
-/// `placeable/tradingpost` (FACT, the install): the one prefab with the trade
-/// session 0x3C.
+/// `placeable/tradingpost`: the one prefab with the trade session 0x3C.
 pub const TRADING_POST: &str = "placeable/tradingpost_interactive";
 
-/// The tags that keep an item out of a trade though it is transferable (FACT `FUN_14004a6e0`).
+/// The tags that keep an item out of a trade though it is transferable (`FUN_14004a6e0`).
 pub const CHAOS_TAGS: [&str; 2] = ["chaosLow", "chaosHigh"];
 
 /// Whether an item of `def` in `stack` may leave its owner at `wall_ms`, Unix milliseconds: the
-/// client's `FUN_1407682e0` (module docs). The rarity is the instance's 0x62 f9, the one trvd
-/// sends: the rolled gear's or gem's when the stack holds it, else the prefab's; an item without
-/// 0x100 counts as bound. The decay test is [`crate::inventory::decay_runs`].
+/// client's `FUN_1407682e0`.
 #[must_use]
 pub fn transferable(def: &ItemDef, stack: &ItemStack, wall_ms: i64) -> bool {
     let rarity = stack.data.rarity().unwrap_or(def.rarity);
@@ -95,11 +41,11 @@ pub fn transferable(def: &ItemDef, stack: &ItemStack, wall_ms: i64) -> bool {
         && !decay_runs(def, &stack.decay, wall_ms)
 }
 
-/// The 0x62 f14 trvd holds for an item of `def`, whether it may trade and list: false for an item
-/// type of data/trading.yaml's `trade.closed_item_types` (all equippable gear); a custom item's own
-/// `tradable` (data/custom_items.yaml); true for a category of
+/// The 0x62 f14 trvd holds for an item of `def`, whether it may trade and list. It is false for an
+/// item type of data/trading.yaml's `trade.closed_item_types` (all equippable gear). A custom item
+/// has its own `tradable` (data/custom_items.yaml). It is true for a category of
 /// `trade.open_categories` (the materials tab) or a path that fits one of `trade.open_items` (the
-/// chance boxes); else the prefab's.
+/// chance boxes). Else the prefab's.
 #[must_use]
 pub fn trade_flag(def: &ItemDef) -> bool {
     let rules = &TradingData::builtin().trade;
@@ -123,7 +69,7 @@ pub fn flag_override(def: &ItemDef) -> Option<bool> {
 }
 
 /// Whether an item of `def` in `stack` may go into a trade at `wall_ms`: [`transferable`] and no
-/// tag of [`CHAOS_TAGS`] (ASCII case ignored), the client's `FUN_1407683a0` (FACT).
+/// tag of [`CHAOS_TAGS`] (ASCII case ignored), the client's `FUN_1407683a0`.
 #[must_use]
 pub fn tradable(def: &ItemDef, stack: &ItemStack, wall_ms: i64) -> bool {
     let chaos = |tag: &String| CHAOS_TAGS.iter().any(|c| c.eq_ignore_ascii_case(tag));
@@ -131,7 +77,7 @@ pub fn tradable(def: &ItemDef, stack: &ItemStack, wall_ms: i64) -> bool {
 }
 
 /// The TRV mastery a post's interaction requirements `requirements` ask: the least bound of the
-/// first `MetaLevel` node of the at-least mode (FACT, `{0: "MetaLevel", 0: 20}` in 103-457; the
+/// first `MetaLevel` node of the at-least mode (`{0: "MetaLevel", 0: 20}` in 103-457; the
 /// modes are the requirement evaluator's); `None` when they ask none.
 #[must_use]
 pub fn post_mastery(requirements: &[Requirement]) -> Option<u32> {
@@ -177,10 +123,6 @@ const TRADING_YAML: &str = include_str!("../../../data/trading.yaml");
 
 impl TradingData {
     /// The data file built into the binary.
-    ///
-    /// # Panics
-    ///
-    /// Never: the listing fee's test reads it.
     pub fn builtin() -> &'static Self {
         static BUILTIN: LazyLock<TradingData> =
             LazyLock::new(|| TradingData::parse(TRADING_YAML).expect("built-in trading data"));
@@ -188,12 +130,6 @@ impl TradingData {
     }
 
     /// The data of the file's text.
-    ///
-    /// # Errors
-    ///
-    /// A [`DataError`] for a text that does not parse, or a number past what the client holds:
-    /// a negative wait, more listing slots than its 36, a price above 50,000,000, a quantity
-    /// above 9,999, a listing of no days.
     pub fn parse(text: &str) -> Result<Self, DataError> {
         let data: Self = serde_norway::from_str(text)
             .map_err(|error| DataError(format!("trading.yaml: {error}")))?;
@@ -226,7 +162,7 @@ impl TradingData {
 
 // the trade's session at a post
 
-/// A side's state in a trade, `KTradeAcceptState` (FACT enum 0x14135c4b0).
+/// A side's state in a trade, `KTradeAcceptState` (enum 0x14135c4b0).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Accept {
     /// Still offering.
@@ -251,12 +187,12 @@ enum End {
     },
 }
 
-/// Why a trade ended: `TradeTerminated`'s reason (FACT `FUN_140394a10`).
+/// Why a trade ended: `TradeTerminated`'s reason (`FUN_140394a10`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Reason {
     /// The swap was made; the client shows nothing.
     Done = 0,
-    /// `$TradingPost_TradeCanceled`: the post went (ours: a cancel or a leave sends none, FACT).
+    /// `$TradingPost_TradeCanceled`: the post went (a cancel or a leave sends none).
     Canceled = 1,
     /// `$TradingPost_TradeFailed`: the swap could not be made.
     Failed = 2,
@@ -317,18 +253,16 @@ pub enum TradeRefusal {
 /// A player at a post: its session and its entity.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Trader {
-    /// The session.
     pub session: SessionId,
     /// The player's entity.
     pub entity: EntityId,
 }
 
-/// One side of a trade as the post's s1.1 holds it: `{0: entity, 2: state}` (FACT schema).
+/// One side of a trade as the post's s1.1 holds it: `{0: entity, 2: state}` (schema).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SideState {
     /// The player's entity.
     pub entity: EntityId,
-    /// Its state.
     pub state: Accept,
 }
 
@@ -338,21 +272,18 @@ pub struct SideState {
 pub enum PostChange {
     /// s1.0 gained `key`: `PendingPlayerAdded (entity)` and `{0: entity}`.
     Pending {
-        /// The key.
         key: i64,
         /// The player.
         entity: EntityId,
     },
     /// s1.0 lost `key`: `PendingPlayerRemoved (entity)` and the entry's removal.
     Unpending {
-        /// The key.
         key: i64,
         /// The player.
         entity: EntityId,
     },
     /// s1.1 gained the trade `key`, its initiator first, stamped `changed` (f2).
     Started {
-        /// The key.
         key: i64,
         /// Both sides.
         sides: [SideState; 2],
@@ -361,7 +292,6 @@ pub enum PostChange {
     },
     /// The trade `key`'s states or stamp changed (its f0 whole, and f2).
     States {
-        /// The key.
         key: i64,
         /// Both sides.
         sides: [SideState; 2],
@@ -369,13 +299,10 @@ pub enum PostChange {
         changed: Instant,
     },
     /// s1.1 lost the trade `key`, after its `TradeTerminated`.
-    Removed {
-        /// The key.
-        key: i64,
-    },
+    Removed { key: i64 },
 }
 
-/// A world's trading posts in use, by the post's entity (module docs).
+/// A world's trading posts in use, by the post's entity.
 #[derive(Debug, Default)]
 pub struct Posts {
     posts: BTreeMap<EntityId, Post>,
@@ -384,7 +311,7 @@ pub struct Posts {
 /// One post's 0x3C s1: its listed players and its trades, each by its key.
 #[derive(Debug)]
 struct Post {
-    /// The key the next listed player gets: a counter, +1 per add (FACT `FUN_1407b40f0`), from 1
+    /// The key the next listed player gets: a counter, +1 per add (`FUN_1407b40f0`), from 1
     /// (the captured posts' maps are empty).
     next_key: i64,
     pending: BTreeMap<i64, Trader>,
@@ -436,14 +363,12 @@ pub struct PostView {
     pub post: EntityId,
     /// Its listed players by key.
     pub pending: Vec<(i64, Trader)>,
-    /// Its trades.
     pub trades: Vec<TradeView>,
 }
 
 /// A trade as [`PostView`] shows it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct TradeView {
-    /// Its key.
     pub key: i64,
     /// Its sides, the initiator first, with their states.
     pub sides: [(Trader, Accept); 2],
@@ -546,24 +471,16 @@ impl Registry {
         self.posts.get(&world).map_or_else(Vec::new, Posts::views)
     }
 
-    /// Whether the post `post` has a listed player or a trade (module docs).
+    /// Whether the post `post` has a listed player or a trade.
     #[must_use]
     pub fn post_in_use(&self, post: EntityId) -> bool {
         let entry = self.posts.values().find_map(|posts| posts.posts.get(&post));
         entry.is_some_and(Post::in_use)
     }
 
-    /// `session`'s player, at TRV mastery `mastery`, uses the post `post` at `now`: any trade or
-    /// listing of its ends first ([`Registry::cancel_trade`]), its Escrow pours back, and it is
-    /// listed at the post under the post's next key, its Escrow naming the post. The host
-    /// finds the post (a hub entry's spawn or a placed object of [`TRADING_POST`]).
-    ///
-    /// # Errors
-    ///
-    /// [`TradeRefusal::NotAPost`] for a player in no world or a placed object of another prefab,
-    /// [`TradeRefusal::LowMastery`] below [`crate::WorldContent::trade_post_mastery`], and
-    /// [`TradeRefusal::NoRoom`] while a stack of its Escrow does not fit its bag; nothing
-    /// changes then.
+    /// `session`'s player, at TRV mastery `mastery`, uses the post `post` at `now`. Any trade or
+    /// listing of its ends first ([`Registry::cancel_trade`]), and its Escrow pours back. It is
+    /// listed at the post under the post's next key, its Escrow naming the post.
     pub fn use_post(
         &mut self,
         session: SessionId,
@@ -600,12 +517,6 @@ impl Registry {
     /// `session`'s player, listed at `post`, starts a trade at `now` with the player of entity
     /// `other`, listed there too: both Escrows pour back, both leave the list, and the trade
     /// takes the initiator's key, both states 0.
-    ///
-    /// # Errors
-    ///
-    /// [`TradeRefusal::NotPending`] when the player is not listed at `post`,
-    /// [`TradeRefusal::PartnerGone`] when `other` is not (or is the player itself), and
-    /// [`TradeRefusal::NoRoom`] while a stack of either Escrow does not fit; nothing changes then.
     pub fn initiate_trade(
         &mut self,
         session: SessionId,
@@ -658,15 +569,7 @@ impl Registry {
 
     /// `session`'s player, in a trade, offers `count` of the item in slot `at` of `from` at `now`:
     /// into its Escrow ([`Inventory::into_escrow`]), noted as any move of its own; the trade's
-    /// states and stamp change as the module docs say. How the client names `from` and `at` is
-    /// the host's.
-    ///
-    /// # Errors
-    ///
-    /// [`TradeRefusal::NotInTrade`], [`TradeRefusal::NotTradable`] for an item that may not trade
-    /// ([`tradable`]), [`TradeRefusal::EscrowFull`] with its 16 stacks offered, and the
-    /// inventory's own refusals ([`TradeRefusal::Refused`]: no item there, a count of 0, above the
-    /// stack or above 9,999); nothing changes then.
+    /// states and stamp change as the module docs say.
     pub fn escrow_give(
         &mut self,
         session: SessionId,
@@ -704,11 +607,6 @@ impl Registry {
     /// `session`'s player, in a trade, takes `count` of its Escrow's slot `at` back at `now`, into
     /// the container its category names ([`Inventory::out_of_escrow`]); the trade's states and
     /// stamp change as the module docs say. How the client asks it is the host's.
-    ///
-    /// # Errors
-    ///
-    /// [`TradeRefusal::NotInTrade`], [`TradeRefusal::NoRoom`], and the inventory's own refusals
-    /// ([`TradeRefusal::Refused`]); nothing changes then.
     pub fn escrow_take(
         &mut self,
         session: SessionId,
@@ -730,12 +628,8 @@ impl Registry {
         Ok(self.offer_changed(world, post, key, session, update, now))
     }
 
-    /// `session`'s player locks its offer in (`LockInventory`), an accepted side too (FACT
-    /// `FUN_1407b3ba0`); a side locked in already changes nothing.
-    ///
-    /// # Errors
-    ///
-    /// [`TradeRefusal::NotInTrade`].
+    /// `session`'s player locks its offer in (`LockInventory`), an accepted side too
+    /// (`FUN_1407b3ba0`); a side locked in already changes nothing.
     pub fn lock_trade(&mut self, session: SessionId) -> Result<Vec<Outgoing>, TradeRefusal> {
         let (world, post, key, side) = self.trading(session)?;
         let Some(trade) = self.trade_mut(world, post, key) else {
@@ -756,16 +650,7 @@ impl Registry {
     }
 
     /// `session`'s player accepts at `now` (`AcceptOffer`) once the offers have stood more than
-    /// `trade.accept_after_s`, locked in or not (FACT `FUN_1407b2a60`). When both have
-    /// accepted, the two Escrows swap in one commit with the trade's log and audit rows
-    /// ([`libretrv_store::Trades::commit`]), and the trade ends with reason 0; a stack no
-    /// longer tradable, a side past an item's carry limit ([`crate::item_limits`]), a bag
-    /// without room for the other's offer, or a store failure ends it with reason 2, nothing
-    /// moved and each offer poured back. An accepted side's repeat changes nothing.
-    ///
-    /// # Errors
-    ///
-    /// [`TradeRefusal::NotInTrade`] and [`TradeRefusal::TooSoon`]; nothing changes then.
+    /// `trade.accept_after_s`, locked in or not (`FUN_1407b2a60`).
     pub fn accept_trade(
         &mut self,
         store: &mut Store,
@@ -798,7 +683,7 @@ impl Registry {
     }
 
     /// `session`'s player cancels at `now` (`CancelTrade`): in a trade, the trade ends with no
-    /// `TradeTerminated` (FACT `FUN_1407b2f30`), the partner listed again under a new key; only
+    /// `TradeTerminated` (`FUN_1407b2f30`), the partner listed again under a new key; only
     /// listed, it leaves the list. Its Escrow names no post then. Nothing for a player at no post.
     pub fn cancel_trade(&mut self, session: SessionId, now: Instant) -> Vec<Outgoing> {
         let Some(world) = self.world_of(session) else {
@@ -842,10 +727,8 @@ impl Registry {
     }
 
     /// Cancels at `now`, as [`Registry::cancel_trade`], `session`'s trade or listing at a placed
-    /// post whose column its client no longer holds (ours: whether the client closes the
-    /// window by distance first is unread). A nonzero `TradeTerminated` later, the post's
-    /// removal's (1) or a failed swap's (2), would make that client read a post it lacks; its own
-    /// cancel sends it none, and the entry's removal does not reach it.
+    /// post whose column its client no longer holds. Whether the client closes the window by
+    /// distance first is unread.
     pub(crate) fn leave_posts_out_of_view(
         &mut self,
         session: SessionId,
@@ -869,8 +752,7 @@ impl Registry {
 
     /// Ends every trade and listing at the post `post` before it goes at `now`: reason 1 to both
     /// sides of each trade, each listed player's removal, each entry's removal, every Escrow
-    /// naming no post, and each offer poured back. The caller sends these before the post's
-    /// despawn, in a frame of their own. Nothing for a post not in use.
+    /// naming no post, and each offer poured back.
     pub fn end_post(&mut self, post: EntityId, now: Instant) -> Vec<Outgoing> {
         let found = self
             .posts
@@ -1036,10 +918,10 @@ impl Registry {
         self.end_trade(world, post, key, failed, now)
     }
 
-    /// Whether either side of `traders` would hold more of an item the other offers than its
-    /// carry limit once their Escrows, `offers`, swap ([`crate::item_limits`]): its count less its
-    /// own offer of the item, and the other's; a side of a privilege past the limits is not asked.
-    /// A store failure counts as past it.
+    /// Whether either side of `traders` would hold more of an item the other offers than its carry
+    /// limit once their Escrows, `offers`, swap ([`crate::item_limits`]). That is its count less
+    /// its own offer of the item, and the other's. A side of a privilege past the limits is not
+    /// asked.
     fn over_limit(
         &self,
         store: &mut Store,
@@ -1078,10 +960,8 @@ impl Registry {
     }
 
     /// Ends the trade `key` at `post` at `now` as `end` says: a swap's end tells both sides
-    /// `TradeTerminated` first (FACT; the exe broadcasts it, and any other client drops a key not
-    /// its own, `FUN_1402a0620`), a cancel none (FACT `FUN_1407b2f30`). Then the
-    /// entry's removal; the canceller's partner listed again; the Escrows' s1.0 cleared but the
-    /// relisted partner's (ours: it is at the post again); each Escrow poured back.
+    /// `TradeTerminated` first (the exe broadcasts it, and any other client drops a key not
+    /// its own, `FUN_1402a0620`), a cancel none (`FUN_1407b2f30`).
     fn end_trade(
         &mut self,
         world: WorldId,
@@ -1150,8 +1030,8 @@ impl Registry {
     }
 
     /// An offer of `session`'s changed by `update` at `now`: noted as its own move, told as one;
-    /// its side back to 0, the partner's ACCEPT back to LOCK IN, the trade stamped (FACT
-    /// `FUN_1407b4250`).
+    /// its side back to 0, the partner's ACCEPT back to LOCK IN, the trade stamped
+    /// (`FUN_1407b4250`).
     fn offer_changed(
         &mut self,
         world: WorldId,
@@ -1260,7 +1140,7 @@ mod tests {
     use crate::inventory::{ContainerKind, ESCROW_SLOTS};
 
     #[test]
-    fn the_escrow_holds_the_stacks_the_data_names() {
+    fn escrow_holds_named_stacks() {
         let slots = TradingData::builtin().trade.escrow_slots;
         assert_eq!(slots, ESCROW_SLOTS);
         assert_eq!(ContainerKind::Escrow.default_size(), slots);

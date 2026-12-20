@@ -1,6 +1,6 @@
 //! The login against the scripted fake server: the whole way as the official server ran it in
-//! S1, step by step, and with the variations the client tolerates (packed and compressed server
-//! frames, `WORLD_READY` on the timer, IPv6 and host-name world addresses).
+//! S1, step by step. It also runs with the variations the client tolerates (packed and
+//! compressed server frames, `WORLD_READY` on the timer, IPv6 and host-name world addresses).
 
 mod support;
 
@@ -31,7 +31,7 @@ fn strings(items: &[&str]) -> Vec<String> {
 }
 
 #[tokio::test]
-async fn login_reaches_in_game_with_a_full_trace() {
+async fn login_reaches_in_game() {
     let server = FakeServer::bind().await;
     let (as_addr, world_addr) = (server.as_addr(), server.world_addr());
     let script = tokio::spawn(async move {
@@ -288,7 +288,7 @@ async fn login_reaches_in_game_with_a_full_trace() {
 }
 
 #[tokio::test]
-async fn step_by_step_sends_nothing_of_a_later_stage() {
+async fn stepping_holds_later_stages() {
     let server = FakeServer::bind().await;
     let as_addr = server.as_addr();
     let (go_tx, go_rx) = tokio::sync::oneshot::channel::<()>();
@@ -349,10 +349,9 @@ async fn step_by_step_sends_nothing_of_a_later_stage() {
 
 /// A stage whose facts arrive while an earlier stage runs is passed by the next step: here
 /// `WORLD_LOCAL_PLAYER_LOADED` comes with `WORLD_DATA`, before `WORLD_READY` goes out, so the
-/// player is loaded when `JoinWorld` ends. Regression: `step` returned `LoadPlayer` forever
-/// without moving the stage marker, so this loop never ended.
+/// player is loaded when `JoinWorld` ends.
 #[tokio::test]
-async fn step_by_step_passes_a_stage_whose_facts_came_early() {
+async fn stepping_passes_early_facts() {
     let server = FakeServer::bind().await;
     let as_addr = server.as_addr();
     let script = tokio::spawn(async move {
@@ -393,10 +392,10 @@ async fn step_by_step_passes_a_stage_whose_facts_came_early() {
 }
 
 /// Once `WORLD_POST_LOGIN_ACK_ACK` arrived, the map-data connection may end in any way: P1 then
-/// only stops reading it (msg §3.3, frame §7), and a clean close was already tolerated.
-/// Regression: a reset ended the whole login with an i/o error.
+/// only stops reading it, and a clean close was already tolerated. Regression: a reset ended
+/// the whole login with an i/o error.
 #[tokio::test]
-async fn a_map_data_reset_after_its_ack_does_not_end_the_login() {
+async fn map_reset_after_ack_continues() {
     let server = FakeServer::bind().await;
     let as_addr = server.as_addr();
     let script = tokio::spawn(async move {
@@ -435,10 +434,10 @@ async fn a_map_data_reset_after_its_ack_does_not_end_the_login() {
     session.close().await;
 }
 
-/// S1 showed only host names in `NM_WORLD_INFO` (login §3.1). The client resolves one through
-/// the guard, once, and connects to an address it allows.
+/// S1 showed only host names in `NM_WORLD_INFO`. The client resolves one through the guard,
+/// once, and connects to an address it allows.
 #[tokio::test]
-async fn a_host_name_world_address_is_resolved() {
+async fn resolves_world_host_name() {
     let server = FakeServer::bind().await;
     let as_addr = server.as_addr();
     let world_port = server.world_addr().port();
@@ -489,7 +488,7 @@ async fn an_unbracketed_ipv6_world_address_works() {
 }
 
 #[tokio::test]
-async fn packed_and_compressed_server_frames_are_read() {
+async fn reads_packed_compressed_frames() {
     let server = FakeServer::bind().await;
     let as_addr = server.as_addr();
     let script = tokio::spawn(async move {
@@ -582,7 +581,7 @@ async fn packed_and_compressed_server_frames_are_read() {
 }
 
 #[tokio::test]
-async fn world_ready_goes_out_on_the_timer_without_map_data() {
+async fn world_ready_sent_on_timer() {
     let server = FakeServer::bind().await;
     let as_addr = server.as_addr();
     let script = tokio::spawn(async move {
@@ -638,7 +637,7 @@ async fn world_ready_goes_out_on_the_timer_without_map_data() {
 /// The default parse limits admit server messages far beyond libretrv-codec's strict
 /// pre-authentication preset (64 fields): here a world assignment holds two thousand fields.
 #[tokio::test]
-async fn a_large_world_assignment_passes_the_default_limits() {
+async fn large_assignment_within_limits() {
     let server = FakeServer::bind().await;
     let as_addr = server.as_addr();
     let script = tokio::spawn(async move {
@@ -664,7 +663,7 @@ async fn a_large_world_assignment_passes_the_default_limits() {
 /// With limits too tight for the world assignment's inner body, the login ends with a limit
 /// error that names it.
 #[tokio::test]
-async fn a_world_assignment_over_the_field_limit_is_a_limit_error() {
+async fn oversized_assignment_hits_limit() {
     let server = FakeServer::bind().await;
     let as_addr = server.as_addr();
     let script = tokio::spawn(async move {

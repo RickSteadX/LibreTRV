@@ -1,30 +1,4 @@
-//! Allies: the pet a player chose, which follows it about
-//! (docs/research/gear-items.md section 6.3).
-//!
-//! The host chooses a player's ally (trvd: the collections window's `Equip (3, key)`) and names
-//! its NPC prefab, `collections/pet/<name>_npc` (FACT, the ally collectable's 0x9A field 0);
-//! [`crate::Registry::set_ally`] brings it into being beside its player, under a new id, and every
-//! player of the world is told ([`WorldEvent::AllySpawned`]). A new choice, or none, takes the old
-//! one away ([`WorldEvent::AllyGone`]), and so does its player's leaving the world. Allies never
-//! fight or get hit: they follow and give their stats. The sources of the rules:
-//! - A client moves an ally no faster than stat 8 over 10, which every ally NPC prefab holds at 0
-//!   (FACT, `FUN_140775c10`, the install); the official server moved them as mobs at their [`Pace`]
-//!   (OBSERVED in S1 and the hub-world golden), and trvd's follow by data/tuning.yaml's `allies`
-//!   ([`WorldEvent::AllyMoved`]).
-//! - A familiar follows from a 0x9A on its player's bar (FACT `FUN_140753be0`), comes at the tick
-//!   after, its 0.04 s fitting the official 0.1 s (OBSERVED 4 of 4), and hides under a held 0x298
-//!   (INFERRED: the exe's hide flags remove no NPC in what was read; the 200 s fit); an
-//!   attached one ([`FamiliarForm::Attached`]) never moves and stays through its player's death
-//!   (OBSERVED, 9 lives; the death INFERRED).
-//! - An ally lives on its instance's component stores (`entities.rs`), in its players' session
-//!   order, never flown, capped or hit. It holds the tag `playerally` and holds effects a finder of
-//!   allies puts on it (`ability_entities::finder`): Ally Up's resize, told as a mob's
-//!   ([`WorldEvent::Scaled`], also to a player who comes later), which ends with it, a remade one
-//!   coming at its own size (ours).
-//! - A cave companion's follower (`Sim::cave_follower`, `crate::geode::companion`) is an ally
-//!   of the store `companion_follower` that follows its player as the others do, but is never made
-//!   anew (ours: its spawn's forms are its owner's): its owner tells its spawn and its removal, and
-//!   the column view whom it is shown.
+//! Allies: the pet a player chose, which follows it about.
 
 use std::f32::consts::{PI, TAU};
 use std::time::Instant;
@@ -37,7 +11,7 @@ use crate::events::{EntityId, Outgoing, SessionId, WorldEvent};
 use crate::instance::Sim;
 use crate::motion::{STEP_UP, Terrain};
 
-/// How fast an ally's clients let it go from a [`WorldEvent::AllyMoved`] on (module docs).
+/// How fast an ally's clients let it go from a [`WorldEvent::AllyMoved`] on.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Pace {
     /// Its player's speed, in blocks a second.
@@ -84,11 +58,9 @@ pub struct AllyView {
 pub(crate) struct Follow {
     /// Its NPC prefab, below `prefabs/` without the extension.
     pub(crate) npc: String,
-    /// Its velocity on its leg.
     pub(crate) velocity: [f32; 3],
     /// When its leg began.
     pub(crate) since: Instant,
-    /// Its leg's pace.
     pub(crate) pace: Pace,
     /// Whether it follows or rides its player.
     pub(crate) form: FamiliarForm,
@@ -137,8 +109,8 @@ fn behind(at: [f32; 3], yaw: f32, by: f32) -> [f32; 3] {
 }
 
 /// The height of the ground at `at`: the top of the highest block with room above it, from a
-/// step above `at` down to `drop` below it; `None` for none, inside a wall or over a void, where
-/// an ally keeps its height (ours: allies have no body, and pass walls as before).
+/// step above `at` down to `drop` below it. It is `None` for none, inside a wall or over a void.
+/// There an ally keeps its height (allies have no body and pass through walls).
 fn ground(at: [f32; 3], drop: f32, terrain: &impl Terrain) -> Option<f32> {
     let (x, z) = (at[0].floor() as i32, at[2].floor() as i32);
     let high = (at[1] + STEP_UP).floor() as i32 - 1;
@@ -149,7 +121,7 @@ fn ground(at: [f32; 3], drop: f32, terrain: &impl Terrain) -> Option<f32> {
         .map(|y| (y + 1) as f32)
 }
 
-/// A player's familiar (module docs).
+/// A player's familiar.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct Familiar {
     /// The slot type and the NPC prefab its worn bar asks for.
@@ -170,8 +142,7 @@ impl crate::instance::Player {
 impl Sim {
     /// A cave companion's follower of the NPC prefab `npc` comes for `session`'s player at `now`,
     /// under a new id: at `at`, else beside its player (tuning.yaml's `allies.beside`), an ally
-    /// that follows it ([`Sim::follow_allies`]). Its id and where it came; nothing is told, which
-    /// its owner does (`crate::geode::companion`). `None` for a player not here.
+    /// that follows it ([`Sim::follow_allies`]).
     pub(crate) fn cave_follower(
         &mut self,
         session: SessionId,
@@ -230,7 +201,7 @@ impl Sim {
         WorldEvent::AllySpawned(view)
     }
 
-    /// Each player's familiar in line with what its bar asks and its hides at `now` (module docs),
+    /// Each player's familiar in line with what its bar asks and its hides at `now`,
     /// in session order.
     fn keep_familiars(&mut self, now: Instant) -> Vec<WorldEvent> {
         let asked: Vec<SessionId> = self
@@ -351,10 +322,6 @@ impl Sim {
 
     /// Each follower follows its player at `now` over `terrain`, in its player's
     /// session order, its familiar brought in line first; what changed goes to every player present.
-    /// One left farther than `allies.catch_up` behind a player in the air is made anew beside it
-    /// under a new id (OBSERVED, the Radiant Ruins capture: 14 pets in one session, each new one
-    /// 0.6 to 3.4 blocks from its player, 11 of them while it rode its dragon and 2 while it
-    /// glided); one whose player stands is put back beside it.
     pub(crate) fn follow_allies(&mut self, terrain: &impl Terrain, now: Instant) -> Vec<Outgoing> {
         let tuning = self.content.data.tuning().allies;
         let walk = walk_speed(&self.content.data);
@@ -452,10 +419,10 @@ impl Sim {
             .collect()
     }
 
-    /// Each follower standing where `inside` holds at `now` goes, and one of its NPC prefab comes
-    /// beside its player under a new id ([`Sim::remake_follower`]), told to every player present: a
-    /// terraformed zone's (`crate::terraform`; OBSERVED, the pet there despawned and came back
-    /// under a new id).
+    /// Each follower standing where `inside` holds at `now` goes. One of its NPC prefab comes
+    /// beside its player under a new id ([`Sim::remake_follower`]), told to every player present.
+    /// The area is a terraformed zone's (`crate::terraform`; seen, the pet there despawned and came
+    /// back under a new id).
     pub(crate) fn remake_followers_in(
         &mut self,
         inside: impl Fn([f32; 3]) -> bool,
@@ -534,9 +501,9 @@ impl Sim {
         })
     }
 
-    /// Every follower as `to` is shown it at `now`, in its player's session order: its spawn where
-    /// it is, then for one on its way its leg from there, its pace changed from [`SPAWN_PACE`], then
-    /// for one its effects resized its size ([`WorldEvent::Scaled`]).
+    /// Every follower as `to` is shown it at `now`, in its player's session order. First its spawn
+    /// where it is. Then, for one on its way, its leg from there, its pace changed from
+    /// [`SPAWN_PACE`]. Then, for one its effects resized, its size ([`WorldEvent::Scaled`]).
     pub(crate) fn show_allies(&self, to: SessionId, now: Instant) -> Vec<Outgoing> {
         let mut shown = Vec::new();
         let views = self.players.values().flat_map(|player| {
@@ -568,13 +535,9 @@ impl Sim {
 }
 
 impl crate::Registry {
-    /// `session`'s player's ally becomes one of the NPC prefab `npc` (`None`: none) at `now`
-    /// (module docs): the old one goes, the new one comes beside its player under a new id, which
-    /// this returns, and every player of its world is told.
-    ///
-    /// # Errors
-    ///
-    /// [`crate::WorldError::UnknownSession`] for a player in no world.
+    /// `session`'s player's ally becomes one of the NPC prefab `npc` (`None`: none) at `now`.
+    /// The old one goes. The new one comes beside its player under a new id, which this
+    /// returns. Every player of its world is told.
     pub fn set_ally(
         &mut self,
         session: SessionId,
@@ -598,10 +561,6 @@ impl crate::Registry {
     /// The allies of the world of `session`'s player as it is shown them at `now` (trvd: at its
     /// join, after the mobs): each one's [`WorldEvent::AllySpawned`], then for one on its way its
     /// [`WorldEvent::AllyMoved`] from where it is.
-    ///
-    /// # Errors
-    ///
-    /// [`crate::WorldError::UnknownSession`] for a player in no world.
     pub fn show_allies(
         &self,
         session: SessionId,
@@ -619,10 +578,10 @@ impl crate::Registry {
     }
 
     /// At a class switch of `session`'s player, before its update (trvd: in the switch's own
-    /// frame, OBSERVED): what its new bar `worn` asks of a familiar ([`crate::Registry::wear`]'s
-    /// rule), and, when the one that stands or the asked one rides its player, the old one gone
-    /// and the new one born at `now`, told to every player of its world. A follower
-    /// alone waits for the next tick, its OBSERVED delay.
+    /// frame, seen). It does what its new bar `worn` asks of a familiar
+    /// ([`crate::Registry::wear`]'s rule). When the one that stands or the asked one rides its
+    /// player, the old one goes and the new one is born at `now`. Every player of its world is
+    /// told.
     pub fn switch_familiar(
         &mut self,
         session: SessionId,

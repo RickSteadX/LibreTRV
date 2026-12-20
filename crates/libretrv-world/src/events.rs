@@ -1,15 +1,4 @@
 //! Outgoing events, addressed to sessions.
-//!
-//! Every state change returns the events it causes as [`Outgoing`] values, and trvd encodes each
-//! one for the session it names. An event never names a session of another instance, and the code
-//! that makes it decides who receives it. The acting player learns the outcome of its own edit,
-//! move or class switch from the return value, not from an event. An effect's refresh tells its
-//! `ResetActivationTime` to a player holder alone (INFERRED, trvd's host splits it), and alone of
-//! one the server put on a player (OBSERVED).
-//!
-//! Every entity id the registry hands out comes from one counter, [`EntityIds`]: players who join
-//! without an id of the host's, placed objects, spawned mobs and their abilities, and whatever the
-//! host draws itself ([`crate::Registry::next_entity_id`]).
 
 use std::fmt;
 use std::sync::Arc;
@@ -41,8 +30,8 @@ impl fmt::Display for SessionId {
     }
 }
 
-/// An entity id, never 0 ([`crate::provisional::FIRST_ENTITY_ID`]): a player's, a placed
-/// object's, or one the host drew for an entity of its own.
+/// An entity id, never 0 ([`crate::provisional::FIRST_ENTITY_ID`]): a player's, a placed object's,
+/// or one the host drew for an entity it manages itself.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct EntityId(pub u64);
 
@@ -52,12 +41,7 @@ impl fmt::Display for EntityId {
     }
 }
 
-/// The one counter of entity ids a registry hands out ([`crate::Registry::new`]), each once.
-///
-/// A clone shares the counter, so a host can draw ids where the registry does not run: trvd gives
-/// each player its id, and those of the entities its own entity embeds, at the world login, before
-/// the player enters. The counter starts above every id the host gives entities of its own (trvd:
-/// above every id its hub entry uses) and does not run out in practice: it holds 2^64 ids.
+/// The single counter of entity ids a registry hands out ([`crate::Registry::new`]), each id once.
 #[derive(Clone, Debug)]
 pub struct EntityIds(Arc<AtomicU64>);
 
@@ -76,8 +60,7 @@ impl EntityIds {
 
     /// The next id, with the id after it drawn too and handed to nothing: the id + 1 a
     /// projectile's hits and an ability entity's birth effects carry as their source, which names
-    /// no entity (OBSERVED, docs/research/abilities-icemage.md section 3.6;
-    /// [`crate::ability_entities`]).
+    /// no entity ([`crate::ability_entities`]).
     pub(crate) fn next_with_spare(&self) -> EntityId {
         EntityId(self.0.fetch_add(2, Ordering::Relaxed))
     }
@@ -103,7 +86,7 @@ impl EntityIds {
     }
 
     /// `k` ids in a row, drawn at once: no other draw takes one between them (a delve tier's
-    /// devices and rooms, plan §1.3).
+    /// devices and rooms).
     pub fn next_run(&self, k: u64) -> IdRun {
         IdRun {
             first: self.0.fetch_add(k, Ordering::Relaxed),
@@ -164,10 +147,10 @@ pub struct BlockChange {
     pub block: Block,
 }
 
-/// A damage over time's hit a refresh grew, each value where it changed (FACT `FUN_140669c90`).
+/// A damage over time's hit a refresh grew, each value where it changed (`FUN_140669c90`).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct GrownHit {
-    /// Its field of the 0x138's s1: 1 the start's, 2 the end's, 3 the tick's.
+    /// Its field in the 0x138's s1: 1 for the start, 2 for the end, 3 for the tick.
     pub hit: u64,
     /// Its `DamageParameters` f12, the stat's factor.
     pub factor: Option<f32>,
@@ -175,7 +158,7 @@ pub struct GrownHit {
     pub flat: Option<i64>,
 }
 
-/// A player's minion its owner's skin may dress ([`WorldEvent::MobPartsLost`]): trvd finds its
+/// A player's minion that its owner's skin may dress ([`WorldEvent::MobPartsLost`]). trvd finds its
 /// pieces in that dressing, from key 0 as at its birth, where the prefab's rig holds none of them.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Dressed {
@@ -187,13 +170,12 @@ pub struct Dressed {
     pub off: Vec<String>,
 }
 
-/// The tombstone a dead player leaves where it fell, `prefabs/player_tombstone`, until its
-/// respawn (OBSERVED 1/1, cl conn 12): its entity, where it stands and the player's facing.
+/// The tombstone a dead player leaves where it fell, `prefabs/player_tombstone`, until its respawn:
+/// its entity, its position and the player's facing.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Tombstone {
-    /// Its entity.
     pub entity: EntityId,
-    /// Where it stands: where its player fell.
+    /// Its position: where its player fell.
     pub position: [f32; 3],
     /// Its yaw, its player's.
     pub yaw: f32,
@@ -222,9 +204,8 @@ pub struct PlayerView {
 #[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
 pub enum WorldEvent {
-    /// The recipient joined this world: its own entity, where it stands and its class.
+    /// The recipient joined this world: its own entity, its position and its class.
     Joined {
-        /// The world.
         world: WorldId,
         /// Hub or adventure.
         kind: WorldKind,
@@ -234,7 +215,6 @@ pub enum WorldEvent {
         position: Position,
         /// Its facing.
         rotation: Rotation,
-        /// Its class.
         class: ClassId,
     },
     /// Another player is present.
@@ -318,13 +298,12 @@ pub enum WorldEvent {
     /// ([`WorldEvent::ColumnsDue`]); with the entity id it is shown with
     /// ([`ObjectView::entity`]).
     ObjectPlaced(ObjectView),
-    /// A plot is there for the recipient, as it stands: there when the recipient entered
+    /// A plot is there for the recipient, in its current state: present when the recipient entered
     /// ([`crate::Registry::show_objects`]) or in a map column it was just sent
     /// ([`WorldEvent::ColumnsDue`]).
     PlotShown(PlotView),
     /// A placed object went away.
     ObjectRemoved {
-        /// Its id.
         id: ObjectId,
         /// The cell it stood on.
         cell: BlockPos,
@@ -345,7 +324,6 @@ pub enum WorldEvent {
         entity: EntityId,
         /// What it is.
         prop: crate::dungeon_runs::Prop,
-        /// Where it stands.
         position: [f32; 3],
         /// Its facing (0 faces +z, growing towards +x): a prism's turn; `None` for one that
         /// faces as its prefab does.
@@ -363,7 +341,6 @@ pub enum WorldEvent {
     /// A vault's lock changed ([`crate::locks`]): a member is shown opening it, through, or no
     /// longer opening it.
     LockChanged {
-        /// The vault.
         vault: EntityId,
         /// Its lock now.
         lock: crate::locks::Lock,
@@ -373,11 +350,9 @@ pub enum WorldEvent {
     LootItemSpawned {
         /// Its entity id.
         entity: EntityId,
-        /// Its prefab.
         prefab: String,
         /// The member's entity, its owner.
         owner: EntityId,
-        /// Where it stands.
         position: [f32; 3],
     },
     /// The recipient is through a floor's vault ([`crate::locks`]): the host gives it the floor's
@@ -385,18 +360,16 @@ pub enum WorldEvent {
     VaultOpened {
         /// The floor, from 1.
         floor: usize,
-        /// Its difficulty.
         difficulty: crate::tower::Difficulty,
-        /// The souls.
         souls: Vec<crate::loot::ItemStack>,
         /// How many of the recipient's openings a week pay them (shadow_tower.yaml).
         souls_per_week: u32,
-        /// Where the vault stands.
+        /// The vault's position.
         at: [f32; 3],
     },
     /// A Cursed Skulls totem's quest is there for the recipient, not started ([`crate::skulls`]):
     /// once its totem may start, or for a player who comes later. Without it the client refuses
-    /// the totem's Loot key and hits itself (FACT, `FUN_14082d200`).
+    /// the totem's Loot key and hits itself (`FUN_14082d200`).
     QuestShown {
         /// The quest's entity.
         quest: EntityId,
@@ -406,24 +379,21 @@ pub enum WorldEvent {
         name: Option<String>,
         /// Its waves' mobs' prefabs.
         waves: Vec<Vec<String>>,
-        /// A Pinnacle's: its floor's text and region size (shadow_tower.yaml's `quest`).
+        /// For a Pinnacle: its floor's text and region size (`quest` in shadow_tower.yaml).
         titan: Option<crate::tower::FloorQuest>,
     },
     /// A totem's quest changed ([`crate::skulls`]): a wave of it began, mobs of it died, a wipe
     /// armed it again, or it ended.
     QuestChanged {
-        /// The quest.
         quest: EntityId,
-        /// Its totem.
         totem: EntityId,
-        /// Where it stands now.
+        /// Its current stage.
         stage: crate::skulls::Stage,
     },
     /// The Shadow Colosseum's quest changed ([`crate::invasions`]): it started, called or bore an
     /// invader, invaders died or went, a wipe armed its skull again, or a player came while it
     /// runs.
     InvasionChanged {
-        /// The quest.
         quest: EntityId,
         /// Its skull.
         totem: EntityId,
@@ -435,9 +405,7 @@ pub enum WorldEvent {
     HeartShown(crate::dark_hearts::HeartQuest),
     /// A Dark Heart's quest started or ended ([`crate::dark_hearts`]).
     HeartChanged {
-        /// The quest.
         quest: EntityId,
-        /// Its trigger.
         trigger: EntityId,
         /// How.
         change: crate::dark_hearts::HeartChange,
@@ -451,13 +419,10 @@ pub enum WorldEvent {
         /// What it asks.
         change: libretrv_content::tables::ObjectiveChange,
     },
-    /// A quest the recipient took part in ended for it: a dungeon's clear for each player standing
-    /// in it, a lesser boss's or a Shadow Tower room's quest's end for each player in its dungeon
-    /// or room ([`crate::skulls`]), a Dark Heart's end for each player it credits
-    /// ([`crate::dungeon_runs`]), before the experience it pays. The client is told it in its chat
-    /// (OBSERVED: `$Quest_Complete` in the frame of each of 10 lair clears and 6 Titans' ends; a
-    /// Dark Heart's INFERRED alike); the host credits its `quest` objectives and counters
-    /// (OBSERVED: they move in the end's frame, `libretrvd`'s `world_quests_done`).
+    /// A quest the recipient took part in ended for it, before the experience it pays. It is a
+    /// dungeon's clear for each player in it. Or it is a lesser boss's or a Shadow Tower room's
+    /// quest end for each player in its dungeon or room ([`crate::skulls`]). Or it is a Dark
+    /// Heart's end for each player it credits ([`crate::dungeon_runs`]).
     QuestCompleted {
         /// The recipient's player entity.
         player: EntityId,
@@ -466,7 +431,7 @@ pub enum WorldEvent {
         /// The role of the chest its end left, which the counters go by; `None` for none.
         chest: Option<crate::dungeon_runs::ChestRole>,
     },
-    /// A dungeon the recipient stood in was cleared, a lair too (OBSERVED aw 1) but not a run's
+    /// A dungeon the recipient stood in was cleared, a lair too but not a run's
     /// room, after its [`WorldEvent::QuestCompleted`] and experience: nothing goes on the wire
     /// for it; the host pays the recipient's Chaos Factor (`libretrvd`'s `chaos_factor`).
     DungeonCompleted {
@@ -484,22 +449,20 @@ pub enum WorldEvent {
         kind: crate::combat::HitKind,
         /// Its hits left.
         health_after: u8,
-        /// Whether the hit rolled critical, which its number shows (OBSERVED 44 of 52 official
-        /// chest hits showed 3, the rest 1).
+        /// Whether the hit rolled critical, which its number shows.
         critical: bool,
         /// The kind its number shows, as [`WorldEvent::MobHit`]'s.
         text: i64,
         /// The way from the chest to its attacker as a yaw, which its breaking flies along
-        /// (OBSERVED, 14 official breaks: `PlayDyingEffects` points at the breaker, within 15°).
+        /// (14 official breaks: `PlayDyingEffects` points at the breaker, within 15 degrees).
         yaw: f32,
     },
-    /// A dungeon boss's quest is there for the recipient ([`crate::kill_quests`]): at its
-    /// dungeon's waking, or as it stands for a player who comes later.
+    /// A dungeon boss's quest is there for the recipient ([`crate::kill_quests`]): at its dungeon's
+    /// waking, or in its current state for a player who arrives later.
     KillQuestShown(crate::kill_quests::KillQuest),
-    /// A dungeon boss's quest ended with its boss's death ([`crate::kill_quests`]), as it stands
-    /// now: its rewards granted at `granted`, where its chest came.
+    /// A dungeon boss's quest ended with its boss's death ([`crate::kill_quests`]), in its current
+    /// state: its rewards granted at `granted`, where its chest came.
     KillQuestEnded {
-        /// The quest.
         quest: crate::kill_quests::KillQuest,
         /// Where its rewards are granted.
         granted: [f32; 3],
@@ -520,13 +483,12 @@ pub enum WorldEvent {
     FloorCleared {
         /// The floor, from 1.
         floor: usize,
-        /// Its difficulty.
         difficulty: crate::tower::Difficulty,
         /// The run's time in seconds, from its first totem's first start ([`crate::skulls`]);
         /// `None` when none started.
         seconds: Option<f32>,
-        /// Whether the recipient did not die since the run's clock started (INFERRED: the
-        /// `Flawless…UltraKills` counters' "flawless"); with no clock, whether it never died here.
+        /// Whether the recipient hasn't died since the run's clock started, for the
+        /// `Flawless...UltraKills` counters' "flawless". With no clock, whether it never died here.
         flawless: bool,
     },
     /// A dungeon's prop or a totem's quest went away.
@@ -540,17 +502,15 @@ pub enum WorldEvent {
     MobSpawned(MobView),
     /// The mob may act now: trvd sends its activation.
     MobActivated {
-        /// The mob.
         mob: EntityId,
-        /// Whether it took its target in its birth's frame ([`WorldEvent::MobAwoke`]): its
-        /// walking slow goes off, and it stays in its attack state.
+        /// Whether it took its target in its birth's frame ([`WorldEvent::MobAwoke`]): its walking
+        /// slow goes off, and it stays in its attack state.
         fighting: bool,
     },
-    /// A Pinnacle's Titan's first update, in its birth's frame (`crate::mobs`):
-    /// its floor's search radius, where the floor sets one, and the player it took, if any. Its
-    /// activation follows at the next tick.
+    /// A Pinnacle Titan's first update, in its birth's frame (`crate::mobs`): its floor's search
+    /// radius, where the floor sets one, and the player it took, if any. Its activation follows at
+    /// the next tick.
     MobAwoke {
-        /// The mob.
         mob: EntityId,
         /// Its 0x56 f6, shadow_tower.yaml's `search`.
         search: Option<f32>,
@@ -561,7 +521,6 @@ pub enum WorldEvent {
     /// velocity); for a player who comes later, where it is and how it moves now. A client that
     /// misses it shows the mob walking on.
     MobMoved {
-        /// The mob.
         mob: EntityId,
         /// Where it sets off or stops.
         position: [f32; 3],
@@ -575,9 +534,8 @@ pub enum WorldEvent {
     },
     /// The mob turned to `yaw` and moves at `velocity` from where its client carries it: a start or
     /// a steer of its brain, which leaves where it is to its next [`WorldEvent::MobPosition`]
-    /// (tuning.yaml's `ai.transform_on_steer` off; OBSERVED, the official server's).
+    /// (tuning.yaml's `ai.transform_on_steer` off; seen, the official server's).
     MobSteered {
-        /// The mob.
         mob: EntityId,
         /// The way it faces.
         yaw: f32,
@@ -589,11 +547,9 @@ pub enum WorldEvent {
     /// Where a moving mob is now: a correction of the client's own reckoning, which may be
     /// missed.
     MobPosition {
-        /// The mob.
         mob: EntityId,
         /// Where it is.
         position: [f32; 3],
-        /// Its velocity.
         velocity: [f32; 3],
         /// The way it faces.
         yaw: f32,
@@ -602,7 +558,6 @@ pub enum WorldEvent {
     /// its client plays itself, and where that drive ends (crate::mobs's `played`). A
     /// client that misses it is put right by the mob's next move.
     MobPlaced {
-        /// The mob.
         mob: EntityId,
         /// Where it is.
         position: [f32; 3],
@@ -611,7 +566,6 @@ pub enum WorldEvent {
     /// block that stopped an axis of its move (crate::mobs). A client that misses it carries the
     /// mob on along the velocity before.
     MobVelocity {
-        /// The mob.
         mob: EntityId,
         /// Its velocity now, in blocks per second.
         velocity: [f32; 3],
@@ -620,46 +574,42 @@ pub enum WorldEvent {
     /// (crate::mobs). A client that misses it is put right by the mob's next
     /// [`WorldEvent::MobPosition`].
     MobPushed {
-        /// The mob.
         mob: EntityId,
         /// Its velocity now, in blocks per second.
         velocity: [f32; 3],
     },
     /// A player's hit that a mob lived through knocked it back, after the hit's
+    ///
     /// [`WorldEvent::MobHit`]: it flies off at `velocity` under its gravity until it lands
     /// ([`crate::combat`]).
     MobKnocked {
-        /// The mob.
         mob: EntityId,
-        /// The push, its own velocity in it, in blocks per second.
+        /// The push, with its own velocity included, in blocks per second.
         velocity: [f32; 3],
     },
     /// A mob's bullet stops within the next tick, where it hits a player or meets a block: it
     /// flies there at `velocity`, its way, and is gone at the next tick
     /// ([`WorldEvent::AbilityEntityGone`]).
     BulletStopped {
-        /// The bullet.
         bullet: EntityId,
         /// The velocity that takes it to where it stops in a tick, at most its speed.
         velocity: [f32; 3],
     },
-    /// A mob's pace changed: a shooting mob runs at its target, its walking slow off, or walks
-    /// round its target or away from it, the slow on, and a Titan past its leash walks at its
+    /// A mob's pace changed. A shooting mob runs at its target with its walking slow off, or walks
+    /// around its target or away from it with the slow on. A Titan past its leash walks at its
     /// 0x56 f12 (crate::mobs).
     MobPace {
-        /// The mob.
         mob: EntityId,
         /// Its walking slow, a factor on its movement speed; `None` while it runs.
         slow: Option<f32>,
         /// Whether a shot's slow is on beside it ([`WorldEvent::MobCast`]).
         casting: bool,
-        /// How many entries its modifier sheet holds after the change, its effects' mods counted
-        /// ([`crate::mobs::sheet`]): the map's count, as it stood when the change was told.
+        /// How many entries its modifier sheet holds after the change, counting its effects' mods
+        /// ([`crate::mobs::sheet`]): the map's count at the time the change was sent.
         size: usize,
     },
     /// A shooting mob's shot began or ended slowing it (crate::mobs).
     MobCast {
-        /// The mob.
         mob: EntityId,
         /// Its ability, the source of the slow ([`crate::MobView::ability`]).
         ability: EntityId,
@@ -667,13 +617,12 @@ pub enum WorldEvent {
         slow: Option<f32>,
         /// Whether its walking slow is on beside it ([`WorldEvent::MobPace`]).
         walking: bool,
-        /// How many entries its modifier sheet holds after the change, its effects' mods counted
-        /// ([`crate::mobs::sheet`]): the map's count, as it stood when the change was told.
+        /// How many entries its modifier sheet holds after the change, counting its effects' mods
+        /// ([`crate::mobs::sheet`]): the map's count at the time the change was sent.
         size: usize,
     },
-    /// A mob's leap jumped at `velocity` (`SetLeapVelocity`, FACT `FUN_14075c980`).
+    /// A mob's leap jumped at `velocity` (`SetLeapVelocity`, `FUN_14075c980`).
     MobLeapt {
-        /// The mob.
         mob: EntityId,
         /// Its leap's ability item.
         item: EntityId,
@@ -685,7 +634,6 @@ pub enum WorldEvent {
     TownPortalOpened {
         /// The portal's entity.
         portal: EntityId,
-        /// Where it stands.
         position: [f32; 3],
         /// Its thrower.
         owner: EntityId,
@@ -700,23 +648,16 @@ pub enum WorldEvent {
         /// Where it stood.
         position: [f32; 3],
     },
-    /// The mob turned where it stands.
+    /// The mob turned on the spot.
     MobTurned {
-        /// The mob.
         mob: EntityId,
         /// The way it faces now.
         yaw: f32,
     },
     /// The mob's AI state changed; for a player who comes later, its state when it is not idle.
-    MobState {
-        /// The mob.
-        mob: EntityId,
-        /// Its state.
-        state: MobState,
-    },
+    MobState { mob: EntityId, state: MobState },
     /// The mob swings its basic attack at the player entity `target`.
     MobAttack {
-        /// The mob.
         mob: EntityId,
         /// The player it swings at; itself for a use that aims at nothing.
         target: EntityId,
@@ -725,29 +666,24 @@ pub enum WorldEvent {
         /// What its first use of the slot touches of the slot's item.
         touch: Option<crate::mobs::SlotTouch>,
     },
-    /// A Titan's drawn ability cooled, in the walkers' form: `CooldownComplete`, the ability's
-    /// path with two empty strings, where its prefab holds 0x112 (OBSERVED
-    /// 103-463 capture: the Spike Walker's Spikebots, the Hydrakken's snakes, 36 of the
-    /// Dreadnought's; its cleave's and its salvo's came not, UNKNOWN why). An effect's apply
-    /// cooldown on it ([`crate::effects`]) goes so too at its end, with the cooldown sound (the
-    /// same capture: the Dreadnought's `immunity_medium_spawn` 10.00 to 10.04 s after each of its
-    /// shields' adds, 9 of 9).
+    /// A Titan's drawn ability cooled down, in the walkers' form: `CooldownComplete`, the ability's
+    /// path with two empty strings, where its prefab holds 0x112. The 103-463 capture shows the
+    /// Spike Walker's Spikebots, the Hydrakken's snakes and 36 of the Dreadnought's. Its cleave's
+    /// and its salvo's never came, for unknown reasons.
     MobCooled {
-        /// The mob.
         mob: EntityId,
         /// The ability's prefab, or the effect's.
         path: String,
         /// Whether it is an effect's apply cooldown.
         effect: bool,
-        /// Whether that effect's prefab is tagged `silentcooldown`, so its end has no sound (FACT
-        /// the start's choice, `FUN_14065ccf0`; INFERRED the end's).
+        /// Whether that effect's prefab is tagged `silentcooldown`, so its end has no
+        /// sound. `FUN_14065ccf0` makes the start silent; the end is assumed to follow.
         silent: bool,
     },
     /// The mob came home from its give-up and heals (crate::mobs): its `HealingState` raises its
-    /// HealthRegen by `regen` until it is whole, its walking slow at 0, in its state `heal`; with
-    /// no `regen`, an aggro ended its heal.
+    /// HealthRegen by `regen` until it is whole, with its walking slow at 0, in its `heal` state.
+    /// With no `regen`, an aggro ended its heal.
     MobHealing {
-        /// The mob.
         mob: EntityId,
         /// Its heal's HealthRegen, twice its most.
         regen: Option<f32>,
@@ -756,7 +692,6 @@ pub enum WorldEvent {
     },
     /// The mob is home and whole again: its heal ends, and it is idle.
     MobHealed {
-        /// The mob.
         mob: EntityId,
         /// Its health now, its most.
         health: f64,
@@ -765,15 +700,10 @@ pub enum WorldEvent {
     },
     /// For a player who comes after a mob was hurt, or at a drain's tick on a minion: its health
     /// now.
-    MobHealth {
-        /// The mob.
-        mob: EntityId,
-        /// Its health.
-        health: f64,
-    },
-    /// Parts of a mob, or a player's minion, came off (crate::mobs): after the tick's
-    /// hits or a strike's that took its health below their shares, at its
-    /// first tick below them or after its death; or, for a player who comes later, all a mob lost.
+    MobHealth { mob: EntityId, health: f64 },
+    /// Parts of a mob, or a player's minion, came off (crate::mobs). They come off after the
+    /// tick's hits or a strike's that took its health below their shares. That is at its first
+    /// tick below them or after its death. For a player who comes later, it is all a mob lost.
     MobPartsLost {
         /// The mob, or the minion.
         mob: EntityId,
@@ -786,13 +716,13 @@ pub enum WorldEvent {
         /// Whether they came off now, so that each client throws their debris: not for a player
         /// who comes later.
         now: bool,
-        /// A minion's: its owner and skeleton, and every part off; `None` for a mob.
+        /// For a minion: its owner and skeleton, and every part taken off; `None` for a mob.
         dressed: Option<Dressed>,
     },
     /// A player's hit on a mob, or a minion's own death ([`crate::ability_entities`]).
     MobHit {
-        /// Whether it has a creature's state, which its death clears; a fuse has none (OBSERVED
-        /// 2 of 2).
+        /// Whether it has a creature's state, which its death clears; a fuse has
+        /// none.
         creature: bool,
         /// The mob, or the minion.
         mob: EntityId,
@@ -822,13 +752,11 @@ pub enum WorldEvent {
         /// `SetHitInvincibility`.
         form: crate::combat::HitForm,
         /// The player whose minion `attacker` is, or whose minion's effect applied the effect that
-        /// hit, whose client shows the number (OBSERVED: 24 of 24 plant bullets and 28 of the
-        /// lasher's 32 lashes in golden C).
+        /// hit, whose client shows the number.
         owner: Option<EntityId>,
     },
     /// A mob went away: dead, or despawned.
     MobRemoved {
-        /// The mob.
         mob: EntityId,
         /// Where it was.
         position: [f32; 3],
@@ -836,7 +764,7 @@ pub enum WorldEvent {
     /// The world's mobs whose prefabs are `WorldHealth`
     /// ([`libretrv_content::tables::Prefab::world_health`]) changed by a birth or a removal, or a
     /// player who comes is shown them: the world health bar's list (0x2CE f0), which only the
-    /// server writes (FACT `FUN_1407c99a0`, `FUN_1407c9d60`).
+    /// server writes (`FUN_1407c99a0`, `FUN_1407c9d60`).
     WorldHealthMobs {
         /// Those mobs, in spawn order, the dead ones not yet gone among them.
         mobs: Vec<EntityId>,
@@ -856,14 +784,14 @@ pub enum WorldEvent {
         amount: f64,
         /// Whether a player's hit was critical; a mob's never is.
         critical: bool,
-        /// The kind a player's hit's number shows, as [`WorldEvent::MobHit`]'s.
+        /// The kind of number a player's hit shows, as for [`WorldEvent::MobHit`].
         text: i64,
         /// When a lethal hit left it at 1 by the death save, which this is ([`crate::combat`]).
         saved: Option<Instant>,
-        /// How its `DamageReceived` names it: a swing's, a bullet's, or an effect's with
+        /// How its `DamageReceived` names it: as a swing, a bullet, or an effect with
         /// `SetHitInvincibility`.
         form: crate::combat::HitForm,
-        /// The velocity a mob's hit pushes it with, its own included
+        /// The velocity a mob's hit pushes it with, its own velocity included
         /// ([`crate::combat::knockback`]), when it does.
         push: Option<[f32; 3]>,
     },
@@ -896,7 +824,7 @@ pub enum WorldEvent {
         victim: EntityId,
         /// The mob or player entity whose hit killed it.
         killer: EntityId,
-        /// The unit vector on the ground plane from the killer to it (+z when they stand on one
+        /// The unit vector on the ground plane from the killer to it (+z when both are on the same
         /// spot).
         away: [f32; 3],
         /// Whether it died in a Pinnacle, whose dead the server raises itself ([`crate::skulls`]).
@@ -912,17 +840,17 @@ pub enum WorldEvent {
         /// The player entity.
         entity: EntityId,
     },
-    /// A tombstone went with its player's respawn or leave, to those told of it but that player
-    /// ([`crate::combat`]).
+    /// A tombstone went away with its player's respawn or leave; sent to the players who were sent
+    /// it, except that player ([`crate::combat`]).
     TombstoneGone {
-        /// The tombstone.
         tombstone: EntityId,
         /// Where it stood.
         position: [f32; 3],
     },
     /// With deaths off ([`crate::Registry::set_player_death`]), a hit that would have killed a
-    /// player knocks it out instead: it is whole again and goes to the world's spawn, in a run's
-    /// world the start of its room (after its [`WorldEvent::PlayerHurt`], which shows 1).
+    /// player knocks it out instead. It is whole again and goes to the world's spawn, in a
+    /// run's world the start of its room. This comes after its [`WorldEvent::PlayerHurt`],
+    /// which shows 1.
     Knockout {
         /// The player entity.
         victim: EntityId,
@@ -964,8 +892,8 @@ pub enum WorldEvent {
         spawn: Position,
         /// Whether the server raised it, with no request.
         raised: bool,
-        /// The tombstone its death left, which goes with its respawn ([`crate::combat`]); its own
-        /// client is told of that in this event's frames, the others by
+        /// The tombstone its death left, which goes away with its respawn ([`crate::combat`]). Its
+        /// own client learns that from this event's frames, and the others from
         /// [`WorldEvent::TombstoneGone`].
         tombstone: Option<Tombstone>,
     },
@@ -988,46 +916,43 @@ pub enum WorldEvent {
         /// The state it has now.
         now: Liquid,
     },
-    /// A hit of the block tool wore the block, or the placed object, at `pos` down by `amount`,
-    /// never 0 (the client takes a hit of 0 as the end of the block's crack): a hit the client's
-    /// gates let through ([`crate::Registry::hit_blocks`]) or on a placed object its hitter may
-    /// take ([`crate::Registry::hit_objects`]), or the last hit of the rest of a
-    /// block's health when the block tool takes it away ([`crate::Registry::break_block`]).
+    /// A hit of the block tool wore the block, or the placed object, at `pos` down by `amount`.
+    /// It is never 0 (the client takes a hit of 0 as the end of the block's crack). It is a hit
+    /// the client's gates let through ([`crate::Registry::hit_blocks`]), or one on a placed
+    /// object its hitter may take ([`crate::Registry::hit_objects`]). Or it is the last hit of
+    /// the rest of a block's health when the block tool takes it away
+    /// ([`crate::Registry::break_block`]).
     BlockDamaged {
-        /// The block, or the cell the placed object stands on.
+        /// The block, or the cell the placed object is on.
         pos: BlockPos,
         /// The damage the hit did, at most what the block had left of its maximum.
         amount: u32,
-        /// The power of what hit it: the block tool's, an attack's or a trampling mount's
-        /// (OBSERVED, `MAPDATA_BLOCK_DAMAGE` field 4; the client never reads it, FACT).
+        /// The power of what hit it: the block tool, an attack or a trampling mount
+        /// (`MAPDATA_BLOCK_DAMAGE` field 4; the client never reads it).
         power: u32,
-        /// The player entity that hit it, or a mob for its own use.
+        /// The player entity that hit it, or a mob, for its own use.
         hitter: EntityId,
     },
-    /// A projectile's block contact or an explosion's block pass wore the block at `pos` out
-    /// (`crate::ability_entities`): the hitter's client, whose prediction reached the block's
-    /// maximum, writes air there itself, so the authority takes the block away from its own tally
-    /// (docs/research/protocol-map/mining.md section 1.3). trvd's take of a worn-out block with
-    /// `tool` does it.
+    /// A projectile's block contact or an explosion's block pass wore out the block at `pos`
+    /// (`crate::ability_entities`).
     BlockWornOut {
         /// The block.
         pos: BlockPos,
         /// The power and the hit that wore it.
         tool: crate::wear::BlockTool,
     },
-    /// A worn block that still stands healed a step ([`crate::wear`]): tuning.yaml's
-    /// `wear.regrow_after_ms` after its last hit or heal, `wear.regrow_share` of its maximum.
+    /// A worn block that is still there healed a step ([`crate::wear`]): `wear.regrow_after_ms`
+    /// (from tuning.yaml) after its last hit or heal, by `wear.regrow_share` of its maximum.
     BlockRegrown {
         /// The block.
         pos: BlockPos,
         /// The damage it healed.
         damage: u32,
     },
-    /// Map columns the recipient is sent now, in this order, each as the world sends it
-    /// ([`crate::Instance::column`]: the world's edits inside it) in the variant `open` names:
-    /// streamed to it as it moves ([`crate::Registry::columns_due`]), or a protection switch's
-    /// re-send of the columns it holds ([`crate::Registry::resend_due`]). The placed objects in
-    /// them follow, as [`WorldEvent::ObjectPlaced`].
+    /// Map columns the recipient is sent now, in this order. Each goes as the world sends it
+    /// ([`crate::Instance::column`]: the world's edits inside it) in the variant `open` names.
+    /// They are streamed to it as it moves ([`crate::Registry::columns_due`]). Or they are a
+    /// protection switch's re-send of the columns it holds ([`crate::Registry::resend_due`]).
     ColumnsDue {
         /// The columns' origins, their minimum corners, nearest first.
         origins: Vec<[i32; 2]>,
@@ -1056,7 +981,7 @@ pub enum WorldEvent {
         held: usize,
     },
     /// Records of a player's `BuyBack` were not bought back ([`crate::deconstruct`]): how many
-    /// were (FACT, `FUN_1402494b0`).
+    /// were (`FUN_1402494b0`).
     BuyBackFailed {
         /// The player entity.
         player: EntityId,
@@ -1064,7 +989,7 @@ pub enum WorldEvent {
         bought: i64,
     },
     /// Items of a player's `Deconstruct` were not collected ([`crate::deconstruct`]): how many
-    /// were, and the flags the client picks its text by (FACT, `FUN_1402495c0`).
+    /// were, and the flags the client picks its text by (`FUN_1402495c0`).
     DeconstructFailed {
         /// The player entity.
         player: EntityId,
@@ -1098,7 +1023,6 @@ pub enum WorldEvent {
     /// An ally set off, turned, changed its pace, stopped or was put back beside its player at
     /// `position`: at each start, turn, change of pace, stop and catch-up.
     AllyMoved {
-        /// The ally.
         ally: EntityId,
         /// Where it is.
         position: [f32; 3],
@@ -1113,15 +1037,13 @@ pub enum WorldEvent {
     },
     /// An ally went away from `position`: its player chose another or none, or left.
     AllyGone {
-        /// The ally.
         ally: EntityId,
         /// Where it was.
         position: [f32; 3],
     },
     /// `player`'s first held no-ride (0x300) came, `on`, or its last went: while one holds, it
-    /// rides and glides on nothing (FACT `FUN_14066f9b0`, `FUN_14066fa30`).
+    /// rides and glides on nothing (`FUN_14066f9b0`, `FUN_14066fa30`).
     RideBlocked {
-        /// The player.
         player: EntityId,
         /// Whether one holds now.
         on: bool,
@@ -1129,30 +1051,27 @@ pub enum WorldEvent {
     /// A held 0x298 or polymorph, or an ability entity's 0x216, came or went: `player`'s slot
     /// type `slot` has the hide flags `mask` now.
     SlotHidden {
-        /// The player.
         player: EntityId,
         /// The slot type.
         slot: i64,
         /// Its reason bits, 0x84 f2's element.
         mask: i64,
     },
-    /// Loot fell as a cube that waits for its owner's `Loot` ([`crate::loot::LootCube`], its
-    /// `collects_itself` false), or a drop's that the server picks up ([`crate::effects`]): it
+    /// Loot fell as a cube that waits for its owner's `Loot` ([`crate::loot::LootCube`], with
+    /// `collects_itself` false), or as a drop that the server picks up ([`crate::effects`]). It
     /// appears tossed up, holding its item, and stays.
     LootSpawned(crate::loot::LootCube),
     /// A waiting cube was looted or a drop's picked up: it flies to `collector` over `flight`
     /// seconds, then goes ([`WorldEvent::LootGone`]).
     LootPickedUp {
-        /// The cube.
         cube: EntityId,
-        /// The player entity that looted it, its owner.
+        /// The player entity that looted it, which is its owner.
         collector: EntityId,
         /// Its flight, in seconds.
         flight: f32,
     },
     /// A collected cube's flight is over: it goes from `at`.
     LootGone {
-        /// The cube.
         cube: EntityId,
         /// Where it appeared.
         at: Position,
@@ -1166,15 +1085,14 @@ pub enum WorldEvent {
     /// The player found loot whose roll tells it so ([`crate::loot_tags::Found`]), such as a
     /// Chaos Chest.
     ItemFound(crate::loot_tags::Found),
-    /// The recipient's Magic Find raised the piece whose cube spawns next ([`crate::drops`]): its
-    /// chat says so (OBSERVED, `$MagicFind_Triggered` right before the raised piece's cube, 29 of
-    /// 29 aw triggers).
+    /// The recipient's Magic Find raised the piece whose cube spawns next ([`crate::drops`]). Its
+    /// chat says so, with `$MagicFind_Triggered` right before the raised piece's cube.
     MagicFindTriggered {
         /// The recipient's player entity.
         player: EntityId,
     },
-    /// An item's use added `amount` to the player's counter `metric` (0x810,
-    /// [`crate::boosts`]): the host's to keep, told to no client.
+    /// An item's use added `amount` to the player's counter `metric` (0x810, [`crate::boosts`]).
+    /// The host keeps it; it is sent to no client.
     MetricAdded {
         /// The player's entity.
         player: EntityId,
@@ -1195,24 +1113,20 @@ pub enum WorldEvent {
         biome: Option<crate::worlds::Biome>,
     },
     /// A player's active class's gear changed ([`crate::gear`]): an equip, an unequip, or a change
-    /// of its class inventory's slots of the class. To the player, every slot that changed; to
-    /// the others, the slots of the containers they are shown; to both, the slot types bound anew
-    /// (each the global slot it binds, −1 for none) and the stats the change made
-    /// ([`WorldEvent::StatsChanged`]'s form), sent together in place (OBSERVED,
-    /// docs/research/gear-items.md section 3.4).
+    /// of its class inventory's slots of the class.
     EquipmentChanged {
         /// The player entity.
         player: EntityId,
         /// The slots that changed.
         update: InventoryUpdate,
-        /// Each slot type whose binding the change set, and its global slot or −1.
+        /// Each slot type whose binding the change set, and its global slot or -1.
         bindings: Vec<(i64, i64)>,
         /// What the change made of its stats.
         stats: StatChange,
     },
     /// A player's gem was upgraded ([`crate::forge`]): the registry index of the container holding
-    /// it, the gem and the result, a `gem_upgrade_result`, which the gem windows show (FACT,
-    /// `FUN_140683110`).
+    /// it, the gem and the result, a `gem_upgrade_result`, which the gem windows show
+    /// (`FUN_140683110`).
     UpgradeFinished {
         /// The player entity.
         player: EntityId,
@@ -1275,7 +1189,6 @@ pub enum WorldEvent {
         player: EntityId,
         /// The registry index of the item's container.
         container: u32,
-        /// The item.
         item: EntityId,
         /// The item's prefab path.
         path: String,
@@ -1290,18 +1203,17 @@ pub enum WorldEvent {
         player: EntityId,
         /// The registry index of the item's container.
         container: u32,
-        /// The item.
         item: EntityId,
         /// The answer's bool: true when a copy already runs, which the client shows as
-        /// `$Effect_Consumable_Already_Applied` (FACT `FUN_140138e00`).
+        /// `$Effect_Consumable_Already_Applied` (`FUN_140138e00`).
         applied: bool,
         /// The answer's reason, shown as it is when not empty: the failing requirements' texts
-        /// (FACT `FUN_140735250`).
+        /// (`FUN_140735250`).
         reason: String,
     },
     /// What a player's forge window would show of an upgrade ([`crate::forge`]): the item as the
-    /// upgrade would make it, under an id of its own, and the id of the item it is made from;
-    /// `None` when there is nothing to show.
+    /// upgrade would make it, under a new id, and the id of the item it is made from. `None` when
+    /// there is nothing to show.
     UpgradePreviewed {
         /// The player entity.
         player: EntityId,
@@ -1324,21 +1236,21 @@ pub enum WorldEvent {
         power_rank: i64,
     },
     // The interaction ([`crate::abilities`])
-    /// A player's ability started on the engine: the others see `BeginInteraction (item)` (FACT,
-    /// mode 2, docs/research/abilities-icemage.md section 3.2); its owner gets nothing.
+    /// A player's ability started on the engine: the others see `BeginInteraction (item)`
+    /// (mode 2); its owner gets nothing.
     InteractionStarted {
         /// The player entity.
         player: EntityId,
         /// The ability item's entity id.
         item: u64,
     },
-    /// A player's ability ended on the engine: the others see `EndInteraction ()` (FACT, mode 2).
+    /// A player's ability ended on the engine: the others see `EndInteraction ()` (mode 2).
     InteractionEnded {
         /// The player entity.
         player: EntityId,
     },
     /// A player's teleport or charge 0x78 was aimed: the others' copies of its item go to `target`
-    /// from `position`, as its client sent them (`SetPositionTarget`; FACT `FUN_14075cb10`, mode 2).
+    /// from `position`, as its client sent them (`SetPositionTarget`; `FUN_14075cb10`, mode 2).
     DashAimed {
         /// The player entity.
         player: EntityId,
@@ -1349,8 +1261,8 @@ pub enum WorldEvent {
         /// Where its client had it.
         position: [f32; 3],
     },
-    /// A player's leap 0x78 jumped at `velocity`: the others' copies of its item are told it
-    /// (`SetLeapVelocity`; FACT `FUN_14075c980`, mode 2).
+    /// A player's leap 0x78 jumped at `velocity`: the others' copies of its item are sent it
+    /// (`SetLeapVelocity`; `FUN_14075c980`, mode 2).
     DashLeapt {
         /// The player entity.
         player: EntityId,
@@ -1360,7 +1272,7 @@ pub enum WorldEvent {
         velocity: [f32; 3],
     },
     /// A player's interaction of `counter` was cancelled or refused: `CancelInteractionRPC
-    /// (counter)` to its owner alone or to every viewer, as `to` says (FACT, modes 1 and 3).
+    /// (counter)` to its owner alone or to every viewer, as `to` says (modes 1 and 3).
     InteractionCancelled {
         /// The player entity.
         player: EntityId,
@@ -1369,18 +1281,16 @@ pub enum WorldEvent {
         /// Who gets it.
         to: crate::abilities::CancelTo,
     },
-    /// A player's fishing state, 0x202 f0, changed ([`crate::fishing`]), told to every player
-    /// present: an update of it to the others alone, as the owner's client skips its own
-    /// player's (FACT, flag 0xA1, docs/research/protocol-map/encoding.md mode 5), with the pole
-    /// in its hand at 1 and gone at 0.
+    /// A player's fishing state, 0x202 f0, changed ([`crate::fishing`]), sent to every player
+    /// present.
     FishingState {
         /// The player entity.
         player: EntityId,
-        /// `KFishingState`: 0 none, 1 casting, 2 fishing, 3 reeling (FACT `0x141358580`).
+        /// `KFishingState`: 0 none, 1 casting, 2 fishing, 3 reeling (`0x141358580`).
         state: i64,
     },
     /// A player's bobber floats: `SpawnedLure (int64 bobber)` on 0x202 (257), to every player
-    /// present (FACT `FUN_1406d4640`, the authority's 0x202 slot 25; OBSERVED on an observer;
+    /// present (`FUN_1406d4640`, the authority's 0x202 slot 25;
     /// [`crate::fishing`]).
     LureSpawned {
         /// The player entity.
@@ -1395,18 +1305,17 @@ pub enum WorldEvent {
         player: EntityId,
     },
     /// A world's nibble chance rose ([`crate::fishing`]): `WORLD_ENTITY_UPDATE {0: the service
-    /// holding FishingService 0x7F4, 1: its body, f0 the chance}` to every player present
-    /// (OBSERVED aw, na).
+    /// holding FishingService 0x7F4, 1: its body, f0 the chance}` to every player present.
     NibbleRose {
         /// The chance, 0 to 1.
         chance: f32,
     },
     /// A cast ended, after its state 0 ([`crate::fishing`]): `WORLD_AREA_TAG {0:
-    /// "FishingPoolGroup"}` to the others (OBSERVED S1, 9 in the hub).
+    /// "FishingPoolGroup"}` to the others (S1, 9 in the hub).
     FishingAreaTag,
     /// A player's reel landed a catch, whose drop went out ahead: `SpawnedLoot (int rarity)` on
-    /// 0x202 (257), to its owner alone, whose client plays `Play_fishing_catch_<rarity>` (FACT
-    /// `FUN_1406d43e0`; [`crate::fishing`]).
+    /// 0x202 (257), to its owner alone, whose client plays `Play_fishing_catch_<rarity>`
+    /// (`FUN_1406d43e0`; [`crate::fishing`]).
     FishCaught {
         /// The player entity.
         player: EntityId,
@@ -1414,7 +1323,7 @@ pub enum WorldEvent {
         rarity: i64,
     },
     /// A player's energy was set to a new whole number ([`crate::energy`]): `SetCombatEnergyLocal
-    /// (int)` to its owner (FACT `FUN_1408c2030`, mode 1), or `SetNChargeLocal (int)` while its
+    /// (int)` to its owner (`FUN_1408c2030`, mode 1), or `SetNChargeLocal (int)` while its
     /// energy is N-Charge (hotbar mode 3, [`crate::energy::EnergyStats::routed`]).
     EnergySet {
         /// The player entity.
@@ -1423,7 +1332,7 @@ pub enum WorldEvent {
         energy: i32,
     },
     /// A player's N-Charge was set to a new whole number by a cave's own change
-    /// ([`crate::geode::ncharge`]): `SetNChargeLocal (int)` to its owner (FACT `FUN_1408c2470`).
+    /// ([`crate::geode::ncharge`]): `SetNChargeLocal (int)` to its owner (`FUN_1408c2470`).
     NChargeSet {
         /// The player entity.
         player: EntityId,
@@ -1431,14 +1340,14 @@ pub enum WorldEvent {
         ncharge: i32,
     },
     /// A heal with s1.f8 forgot a player's last death save (`Sim::rearm_save`): its 0x02 f11 at
-    /// −10, to its owner (FACT `FUN_1408c1be0`; OBSERVED hub-world, after each of 7 automatic
+    /// -10, to its owner (`FUN_1408c1be0`; seen in the hub-world capture, after each of 7 automatic
     /// drinks of the Death-Defying Vial).
     SaveRearmed {
         /// The player entity.
         player: EntityId,
     },
     /// A fuel pool's add, spend or reset ([`crate::fuel`]): `OnFuelChanged (type, old, new)` and
-    /// the pool's 0x1CC entry, to every player present (FACT `FUN_1406dc030`, mode 3).
+    /// the pool's 0x1CC entry, to every player present (`FUN_1406dc030`, mode 3).
     FuelChanged {
         /// The pool's holder.
         entity: EntityId,
@@ -1452,7 +1361,7 @@ pub enum WorldEvent {
         at: Option<Instant>,
     },
     /// A fuel pool a class switch dropped with no event ([`crate::fuel`]): its 0x1CC entry back to
-    /// 0, to every player present (OBSERVED).
+    /// 0, to every player present.
     FuelDropped {
         /// The pool's holder.
         entity: EntityId,
@@ -1470,8 +1379,8 @@ pub enum WorldEvent {
         started: crate::cooldowns::Started,
     },
     /// A cooldown effect changed a player's running cooldown (0x22C), the tick wrapped what it left
-    /// at 0, or a charge was spent on a live entry: a 0x112 op 2 of `remaining`, and of `charges`
-    /// at a wrap or a spend (OBSERVED).
+    /// at 0, or a charge was spent on a live entry. The event is a 0x112 op 2 of `remaining`, and
+    /// of `charges` at a wrap or a spend.
     CooldownChanged {
         /// The player entity.
         player: EntityId,
@@ -1483,24 +1392,22 @@ pub enum WorldEvent {
         charges: Option<i32>,
     },
     /// A cooldown of a player's came back to its maximum charges: `CooldownComplete (path, vfx,
-    /// sound)` to its owner (FACT `FUN_14065ce70`, mode 1), and its entry gone.
+    /// sound)` to its owner (`FUN_14065ce70`, mode 1), and its entry gone.
     CooldownCompleted {
         /// The player entity.
         player: EntityId,
-        /// The completion.
         completion: crate::cooldowns::Completion,
     },
     // Effects ([`crate::effects`])
-    /// An effect was added to `holder` ([`crate::effects`]): what the 0x102 add carries
-    /// (docs/research/abilities-icemage.md section 3.6), its map, its id, its prefab and the wire
-    /// id of its effect component, its section 0 f1 and f5, its caster and the caster's team (0x0C
-    /// f0 and f1), its 0xD4 `transient`, and its kind's fields.
+    /// An effect was added to `holder` ([`crate::effects`]). It carries what the 0x102 add
+    /// carries: its map, its id, its prefab and the wire id of its effect component. Then its
+    /// section 0 f1 and f5, and its caster and the caster's team (0x0C f0 and f1). Last, its 0xD4
+    /// `transient` and its kind's fields.
     EffectAdded {
         /// The holder, section 0 f0.
         holder: EntityId,
         /// The effect's id, the map's key and the prefab reference's id.
         effect: EntityId,
-        /// Its map.
         map: crate::effects::EffectMap,
         /// Its prefab, short form.
         prefab: String,
@@ -1520,23 +1427,19 @@ pub enum WorldEvent {
         /// A damage over time's next tick on the instance's clock, s1.f7 in the world clock's
         /// seconds; `None` for any other kind.
         next_tick: Option<Instant>,
-        /// The entity it came from, 0x0C f2: the holder for an effect an ability entity holds
-        /// from its birth (OBSERVED the lava converter on Ice Crash's impact entity, 27 of 27,
-        /// docs/research/abilities-icemage.md section 3.6; [`crate::ability_entities`]), else
-        /// the caster (OBSERVED 78 of 78 adds with a 0x0C).
+        /// The entity it came from, 0x0C f2. It's the holder for an effect an ability entity
+        /// holds from its birth (the lava converter on Ice Crash's impact entity,
+        /// [`crate::ability_entities`]). Else it's the caster.
         from: EntityId,
     },
-    /// A held effect was refreshed in place: the 0x102 patch of its effect component, to every
-    /// player present, and `ResetActivationTime` with the component's index
-    /// (docs/research/abilities-icemage.md section 3.6), an effect RPC of mode 1, which goes on a
-    /// player holder to that player's session alone and on any other holder to everyone (INFERRED,
-    /// docs/research/abilities-icemage.md section 3.1).
+    /// A held effect was refreshed in place. Every player present gets the 0x102 patch of its
+    /// effect component. Then comes `ResetActivationTime` with the component's index, an effect
+    /// RPC of mode 1. On a player holder it goes to that player's session alone. On any other
+    /// holder it's assumed to go to everyone.
     EffectRefreshed {
-        /// The holder.
         holder: EntityId,
         /// The effect's id.
         effect: EntityId,
-        /// Its map.
         map: crate::effects::EffectMap,
         /// The wire id of its effect component.
         component: u64,
@@ -1547,32 +1450,28 @@ pub enum WorldEvent {
         /// The refresh on the instance's clock, section 0 f5 in the world clock's seconds once the
         /// host has turned it ([`crate::effects`]).
         start: Instant,
-        /// The hits of a damage over time the refresh grew, in the patch to everyone (FACT, exe
+        /// The hits of a damage over time the refresh grew, in the patch to everyone (exe
         /// reads).
         grown: Vec<GrownHit>,
-        /// Whether the patch goes: false for one told by its mods alone
-        /// ([`crate::effects::Via::System`]), whose refresh is its `ResetActivationTime` alone, to
-        /// its player holder (OBSERVED 0 of 124 with a 0x102).
+        /// Whether the patch goes out. It's false for an effect sent by its mods alone
+        /// ([`crate::effects::Via::System`]). Its refresh is just its `ResetActivationTime`, sent
+        /// to its player holder.
         patch: bool,
     },
     /// A held trigger's first activation in a delve's world, its event heard and its cooldown
-    /// free, before its chance (OBSERVED: an empty patch of its 0x102 entry, custom_raw `0100`,
-    /// once a holder; never on an f11 trigger; gap-2-10 §3, [`crate::delves::mods`]).
+    /// free, before its chance (an empty patch of its 0x102 entry, custom_raw `0100`,
+    /// once a holder; never on an f11 trigger, [`crate::delves::mods`]).
     EffectMarked {
-        /// The holder.
         holder: EntityId,
         /// The trigger's id.
         effect: EntityId,
-        /// Its map.
         map: crate::effects::EffectMap,
     },
     /// A held effect ended: the 0x102 removal from its map.
     EffectRemoved {
-        /// The holder.
         holder: EntityId,
         /// The effect's id.
         effect: EntityId,
-        /// Its map.
         map: crate::effects::EffectMap,
     },
     /// An effect's mods came on a player's stats or went ([`crate::stats::Source::Effect`]): its
@@ -1581,7 +1480,6 @@ pub enum WorldEvent {
     EffectStatsChanged {
         /// The player entity.
         player: EntityId,
-        /// The effect.
         effect: EntityId,
         /// The entries' source, f4.
         source: EntityId,
@@ -1592,14 +1490,13 @@ pub enum WorldEvent {
     /// its stats component's delta, the added entries, the removed keys and the map's size after
     /// them, its slows counted.
     MobSheetChanged {
-        /// The mob.
         mob: EntityId,
         /// What changed.
         change: crate::mobs::sheet::SheetChange,
     },
     // Stun, damage over time and the shield
     /// A hit took no health ([`crate::combat`]): only `OnDamageDealt (target, 0)` to its attacker's
-    /// player alone (FACT, docs/research/abilities-icemage.md section 3.8); a hit of 0 on today's
+    /// player alone; a hit of 0 on today's
     /// path stays a hit of 0.
     NothingDealt {
         /// The player entity that dealt it.
@@ -1609,37 +1506,27 @@ pub enum WorldEvent {
     },
     /// A damage modifier (0x20A) that shows it scaled a hit on its holder, before the hit's own
     /// events: its effect RPC `OnDamageModified` on the holder, to every client, which plays its
-    /// particles and sound (FACT `FUN_1406f89d0`, mode 3).
+    /// particles and sound (`FUN_1406f89d0`, mode 3).
     DamageModified {
         /// Its holder, whose hit it scaled.
         holder: EntityId,
         /// The modifier, a held effect.
         effect: EntityId,
     },
-    /// A mob's AI flags changed, at its first stun's start and its last one's end
+    /// A mob's AI flags changed: at its first stun's start and its last stun's end
     /// ([`crate::effects`]), and at its played state's `rotate_off` and `rotate_on`, its use's end
-    /// and the next use's begin (`crate::mobs`'s `played`): its AI's 0x56 f17 (+0x3a0) as it now
-    /// stands, a word of flags (`Brain::ai_flags`): bit 0 a key's `rotate_off`, bit 1 the stun
-    /// (FACT `FUN_14079dda0`: `|= 2`, replicated; OBSERVED f17 2 at 13 of 20 first hits of the
-    /// iceshards stun, 3 at one, docs/research/abilities-icemage.md section 4.1), bit 3 a
-    /// `norotate` prefab's, which its birth tells (OBSERVED 103-463 capture: 1 and 0 at the keys in
-    /// every Titan's uses, 8 in the Hydrakken's spawn; its 9 at activation UNKNOWN). The official
-    /// server sent the stun's f17 in the same 0x56 delta as the first hit's aggro (13 of 20), so
-    /// where this comes in one frame with a provoking [`WorldEvent::MobHit`]'s chase, the encoder
-    /// merges the two into one 0x56 delta rather than send two.
+    /// and the next use's begin (`crate::mobs`'s `played`).
     MobAiFlags {
-        /// The mob.
         mob: EntityId,
         /// 0x56 f17.
         flags: i64,
     },
     // Bullets and ability entities
     /// A player's or a mob's bullet was fired (`Instance::fire`, `Sim::mob_shot`,
-    /// [`crate::ability_entities`]): a form-A spawn of its prefab with the owner in field 6 and the
-    /// draw in field 7, whose own client re-keys its prediction of that id (FACT `FUN_1404ebb50`,
-    /// docs/research/abilities-icemage.md section 3.7), and 0x2E {f0 origin, f1 velocity, f6
-    /// rotation}, 0xAE {f1 the clock, f2 life}, 0x0C {f0 owner, f1 team}, 0x28 {f0 true}
-    /// (OBSERVED 112 of 112, section 4.1; a mob's, docs/research/s8-mob-attacks.md section 8.2).
+    /// [`crate::ability_entities`]). It's a form-A spawn of its prefab with the owner in field 6
+    /// and the draw in field 7. Its own client re-keys its prediction of that id (`FUN_1404ebb50`).
+    /// It carries 0x2E {f0 origin, f1 velocity, f6 rotation} and 0xAE {f1 the clock, f2 life}. Then
+    /// 0x0C {f0 owner, f1 team} and 0x28 {f0 true}.
     BulletFired {
         /// The bullet, from the registry's counter.
         bullet: EntityId,
@@ -1647,8 +1534,8 @@ pub enum WorldEvent {
         owner: EntityId,
         /// The owner's team, 0x0C f1.
         team: i64,
-        /// The draw of the owner's prediction generator its shot took, field 7; a mob's bullet's
-        /// number of its own.
+        /// The draw of the owner's prediction generator that its shot took, field 7; for a mob's
+        /// bullet, a number of its own.
         draw: u64,
         /// Its prefab, short form, field 2.
         prefab: String,
@@ -1662,32 +1549,31 @@ pub enum WorldEvent {
         yaw: f32,
         /// Its nose's pitch after the yaw, about the facing's left (`ability_entities::pitch_of`):
         /// a conveyance form's throw's, which its spawn sets with 0xAE f14 so that its client
-        /// keeps the nose along the flight (FACT `FUN_140786630`); `None` for any other.
+        /// keeps the nose along the flight (`FUN_140786630`); `None` for any other.
         pitch: Option<f32>,
         /// Its life, 0xAE f2: the shooter's f1.
         life: std::time::Duration,
         /// Its collision mask, 0xAE f6, when its spawn sets one but the schema's default: a throw's
-        /// f24 (OBSERVED 27 of 27).
+        /// f24.
         mask: Option<i64>,
         /// Its spawn on the instance's clock, 0xAE f1 in the world clock's seconds once the host
         /// has turned it.
         start: Instant,
-        /// A launcher's item and the direction its Shot sent, which the others are told, unlifted
-        /// (`SetAimDirection`, FACT `FUN_14065a870`).
+        /// A launcher's item and the direction its Shot sent, which the others are sent, unlifted
+        /// (`SetAimDirection`, `FUN_14065a870`).
         aim: Option<(u64, [f32; 3])>,
         /// A 0x22A's spawn's own; `None` for a 0xAE.
         returner: Option<crate::ability_entities::ReturnerSpawn>,
         /// Whether it flies; one that does not, a blast leap's explosion, spawns with 0x2E f0 and
-        /// 0x0C alone beside 0x28 (OBSERVED once).
+        /// 0x0C alone beside 0x28.
         flies: bool,
-        /// Whether its owner's client predicted nothing of it: a conveyance form's throw's
-        /// (crate::conveyance_forms), which its owner is told of as anyone's.
+        /// Whether its owner's client predicted nothing of it: set for a conveyance form's throw
+        /// (crate::conveyance_forms), which its owner is sent like anyone else's.
         unpredicted: bool,
     },
     /// A 0x22A turned ([`crate::ability_entities`]): one update of it, no velocity, as the client
-    /// flies the same turn itself (FACT `FUN_1406319e0`; OBSERVED 75 of 75, capture N).
+    /// flies the same turn itself (`FUN_1406319e0`).
     BulletTurned {
-        /// The bullet.
         bullet: EntityId,
         /// What it passes through from now on, f7.
         pierce: i64,
@@ -1703,16 +1589,11 @@ pub enum WorldEvent {
     /// A player's minion came into being, a creature its ability spawned (a form-A spawn without
     /// fields 6 and 7; [`crate::ability_entities::MinionView`]).
     MinionSpawned(crate::ability_entities::MinionView),
-    /// A minion's activation, at its first tick: the mobs' activation without 0x0E (OBSERVED 12
-    /// of 12 plants, golden C).
-    MinionActivated {
-        /// The minion.
-        minion: EntityId,
-    },
-    /// A walking minion's activation, at its first tick: a mob's, its brain's state component's
-    /// (OBSERVED 24 of 24 walkers).
+    /// A minion's activation, at its first tick: the mobs' activation without 0x0E.
+    MinionActivated { minion: EntityId },
+    /// A walking minion's activation, at its first tick: a mob's activation, on its brain's state
+    /// component.
     WalkerActivated {
-        /// The minion.
         minion: EntityId,
         /// Its brain's class, 0xDE f0's.
         brain: String,
@@ -1720,50 +1601,39 @@ pub enum WorldEvent {
     /// A walking minion's AI state changed: a mob's form, on its brain's state component
     /// (crate::ability_entities's `walker`).
     WalkerState {
-        /// The minion.
         minion: EntityId,
         /// Its brain's class, 0xDE f0's.
         brain: String,
-        /// Its state.
         state: MobState,
     },
-    /// A turret minion took a target, or lost it: 0x56 f8 and f18, 0x76 its state (OBSERVED, the
-    /// plants of golden C).
+    /// A turret minion took a target, or lost it: 0x56 f8 and f18, 0x76 its state (the
+    /// plants of capture C).
     MinionTargeted {
-        /// The minion.
         minion: EntityId,
         /// Its target; `None` for none.
         target: Option<EntityId>,
     },
-    /// A turret minion turned to its target: `SetRotationLocal` and 0x2E f6 (OBSERVED, 15 of
-    /// each on the plants of golden C).
+    /// A turret minion turned to its target: `SetRotationLocal` and 0x2E f6 (15 of
+    /// each on the plants of capture C).
     MinionTurned {
-        /// The minion.
         minion: EntityId,
         /// Its facing.
         yaw: f32,
     },
-    /// A turret minion used the ability of its slot `slot`: `UseItemInSlot`, as a mob's (OBSERVED,
-    /// 6 of 6 plants that fired in golden C).
-    MinionUsed {
-        /// The minion.
-        minion: EntityId,
-        /// Its slot.
-        slot: u8,
-    },
+    /// A turret minion used the ability of its slot `slot`: `UseItemInSlot`, as a
+    /// mob's.
+    MinionUsed { minion: EntityId, slot: u8 },
     /// A walking minion's ability cooled: `CooldownComplete`, the ability's path with two empty
-    /// strings (OBSERVED 5 of 5 on phoenixes).
+    /// strings.
     MinionCooled {
-        /// The minion.
         minion: EntityId,
         /// The ability's prefab.
         path: String,
     },
     /// What a 0x2BC its entity holds, or a 0x156 on a minion, changed of its drawn size
-    /// ([`crate::effects`]): 0x2E f4, 0x0A f4's f1 and f2, 0x2A f0, each in one update (OBSERVED
-    /// 56 of 56, golden C; the delve berserkers' 90 of 90, gap-2-10 §2.3).
+    /// ([`crate::effects`]). It's 0x2E f4, 0x0A f4's f1 and f2, and 0x2A f0, each in
+    /// one update.
     Scaled {
-        /// The entity.
         entity: EntityId,
         /// Its scale, 0x2E f4.
         scale: f32,
@@ -1773,11 +1643,9 @@ pub enum WorldEvent {
         bounds: Option<[f32; 3]>,
     },
     /// A 0x2BC's add rewrote its holder's drawn size at its start factor ([`crate::effects`]'s
-    /// `scale`): the parts that changed, each `None` that did not, in one update after the add's
-    /// (OBSERVED gap-2-10 §2.3: 0x0A {f4 {f2}} on a berserker's first stack, 0x2A f0 on its later
-    /// ones).
+    /// `scale`): the parts that changed (`None` for each that did not), in one update after the
+    /// add's.
     Reshaped {
-        /// The entity.
         entity: EntityId,
         /// Its scale, 0x2E f4.
         scale: Option<f32>,
@@ -1788,23 +1656,24 @@ pub enum WorldEvent {
         /// Its box, 0x2A f0.
         bounds: Option<[f32; 3]>,
     },
-    /// A 0x156 on a player began or ended ([`crate::effects`]): its size is `factor` times its own.
+    /// A 0x156 on a player began or ended ([`crate::effects`]): its size is `factor` times its
+    /// normal size.
     PlayerResized {
         /// The player's entity.
         player: EntityId,
         /// What its held scales make.
         factor: f32,
     },
-    /// A player's head scale 0x156 began or ended ([`crate::effects`]'s `scale`): those who see
-    /// it are told its head's scale times `factor`.
+    /// A player's head scale 0x156 began or ended ([`crate::effects`]'s `scale`): the players who
+    /// see it are sent its head's scale times `factor`.
     PlayerHeadResized {
         /// The player's entity.
         player: EntityId,
         /// What its held head scales make.
         factor: f32,
     },
-    /// A bullet or an ability entity went, where it was: `WORLD_ENTITY_POSITION`
-    /// (OBSERVED 220 of 220 removals, docs/research/abilities-icemage.md section 3.7).
+    /// A bullet or an ability entity went, where it was:
+    /// `WORLD_ENTITY_POSITION`.
     AbilityEntityGone {
         /// The bullet or the entity.
         entity: EntityId,
@@ -1820,14 +1689,13 @@ pub enum WorldEvent {
         /// How many items it makes.
         count: u32,
     },
-    /// A player's craft made items at a tick, or ended ([`crate::crafting`]): the slots those
-    /// items changed (their ingredients taken, their results given), and where it stands.
+    /// A player's craft made items at a tick, or ended ([`crate::crafting`]): the slots those items
+    /// changed (ingredients taken, results given), and its progress.
     Crafted {
         /// The player entity.
         player: EntityId,
         /// The slots its items changed; empty when it ended having made none since.
         update: InventoryUpdate,
-        /// Where it stands.
         progress: crate::crafting::CraftProgress,
         /// The results the host grants, when it made items ([`crate::CraftRequest::lacks`]).
         grants: Vec<libretrv_content::tables::RecipeItem>,
@@ -1850,7 +1718,7 @@ pub enum WorldEvent {
         change: crate::trade::PostChange,
     },
     /// A trade at a post ended ([`crate::trade`]): `TradeTerminated (key, reason)` on the post, to
-    /// each side it is told to, always while the post still stands. Its entry's removal follows as
+    /// each side it is sent to, always while the post still exists. Its entry's removal follows as
     /// a [`WorldEvent::TradePost`].
     TradeEnded {
         /// The post's entity.
@@ -1862,8 +1730,8 @@ pub enum WorldEvent {
         /// Why a swap failed, for the telemetry; `None` for any other end.
         cause: Option<crate::trade::TradeRefusal>,
     },
-    /// The post a player's Escrow names changed ([`crate::trade`]): its own 0xE2 s1.0, to the
-    /// player alone.
+    /// The post a player's Escrow names changed ([`crate::trade`]): the player's own 0xE2 s1.0,
+    /// sent to that player only.
     EscrowPost {
         /// The player entity.
         player: EntityId,
@@ -1872,26 +1740,26 @@ pub enum WorldEvent {
     },
     /// A delve's own wire item ([`crate::delves::events`]).
     Delve(crate::delves::events::DelveEvent),
-    /// A cave explorer's own wire item ([`crate::geode::explorer`], G2a).
+    /// A cave explorer's wire item ([`crate::geode::explorer`]).
     Explorer(crate::geode::explorer::ExplorerEvent),
-    /// A cave claim's own update, for trvd's tome bars ([`crate::geode::gather`], G5).
+    /// A cave claim's update, for trvd's tome bars ([`crate::geode::gather`]).
     Gather(crate::geode::gather::GatherEvent),
-    /// A cave hazard's own wire item: a blastflower's trigger, a cloud's energy loss, a flower's
-    /// health ([`crate::geode::flowers::HazardEvent`]).
+    /// A cave hazard's wire item: a blastflower's trigger, a cloud's energy loss, a flower's health
+    /// ([`crate::geode::flowers::HazardEvent`]).
     Hazard(crate::geode::flowers::HazardEvent),
-    /// A suit loadout's own update: a rebind's answer, a Space Expander's slot
-    /// ([`crate::geode::loadout`], G8a).
+    /// A suit loadout's update: a rebind's answer, a Space Expander's slot
+    /// ([`crate::geode::loadout`]).
     Loadout(crate::geode::loadout::LoadoutEvent),
-    /// A cave companion's follower's own wire item: its spawn, its updates, and its item's NPC id
-    /// ([`crate::geode::companion`], G8b).
+    /// A cave companion follower's wire item: its spawn, its updates, and its item's NPC id
+    /// ([`crate::geode::companion`]).
     Companion(crate::geode::companion::CompanionEvent),
-    /// A Thumper totem's own wire item: a glow's 0x316 entry ([`crate::geode::reveal`], G10b).
+    /// A Thumper totem's wire item: a glow's 0x316 entry ([`crate::geode::reveal`]).
     Reveal(crate::geode::reveal::RevealEvent),
     /// A cave critter's own wire item: a hit of its chain that dealt a player nothing
-    /// ([`crate::geode::behaviours`], G7c).
+    /// ([`crate::geode::behaviours`]).
     Critter(crate::geode::behaviours::CritterEvent),
     /// The Shadow Colosseum's invasion quest's own wire item: a warning or an explosion
-    /// ([`crate::invasions`], G11c).
+    /// ([`crate::invasions`]).
     Invasion(crate::invasions::InvasionEvent),
 }
 

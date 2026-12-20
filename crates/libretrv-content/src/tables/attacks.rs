@@ -1,37 +1,6 @@
-//! What the class abilities' attacks do to blocks: each ability's `DamageParameters`, the part the
-//! client's block code reads (docs/research/protocol-map/mining.md sections 1 and 3).
-//!
-//! FACT, the 103-457 exe: every attack that damages blocks calls `FUN_140765c00` with its own
-//! `DamageParameters` (the class at `0x140930e00`): a block takes a hit when the attack's power
-//! (field 2) reaches the block's hardness, and the hit is field 31 (an int64), plus the hitter's
-//! stat 14 × field 12 × 0.1 when the damage type (field 11) is 3, the mining type. The melee
-//! component 0x6C carries its parameters in field 0 (`FUN_14076e410` hits the blocks of the
-//! swing's shape with them), the projectile component 0xAE in field 3 (`FUN_140785650` hits the
-//! one block the projectile strikes), both in the component's second section. OBSERVED on the rig
-//! (gdb on the client's block-damage manager): the knight's basic attack hit the blocks
-//! under its swing with power 100 and 12 a block, `abilities/knight/basic_melee`'s field 2 and 31.
-//!
-//! What the same `DamageParameters` do to a mob or a player is [`DamageInfo`] (FACT,
-//! `FUN_140765e60`, the authority's hit; docs/research/gear-items.md section 9): a share of the
-//! target's maximum health (field 5), a flat amount (field 32, an int64), the attacker's damage
-//! stat of the damage type (field 26, or field 11 when field 26 is −1) times field 12, and a
-//! critical hit's multiplier (field 25) and chance bonus (field 28). The knight's basic attack has
-//! field 32 150, field 12 4.55 and field 11 0 (physical); the ice mage's shards field 32 350,
-//! field 12 2.25 and field 11 1 (spell) (FACT, the install). [`DamageParameters`] also holds what
-//! the ability engine reads, with the object's two effect prefabs, f16 and f20; a heal's object is
-//! [`HealingParameters`].
-//!
-//! An ability that shoots (component 0xBA) names its projectile's prefab inside that component
-//! (OBSERVED: `abilities/icemage/iceshards` names `abilities/icemage/iceshards_bullet`); its
-//! attack is the projectile's. An ability hurts through whichever of its components holds
-//! `DamageParameters` that deal damage ([`DAMAGE_PARAMETERS`]): the knight's `charge` through its
-//! dash component 0x78, whose field 1 is its end hit (FACT, the exe). Most abilities hurt
-//! through the prefabs they name: a spawner, an effect, a projectile or an explosion (the ice
-//! mage's `freezeblast` names `freezeblast_effect_spawner` in its 0x10E, FACT the install); an
-//! ability's hit is then the first of those, breadth first, whose `DamageParameters` deal damage
-//! (ours: the official server runs each spawned part on its own). An ability that picks a variant
-//! when used ([`VARIANT_COMPONENT`]) reaches its variants. One that reaches none hurts nothing (a
-//! heal, a shield).
+//! What the class abilities' attacks do to blocks: each ability's `DamageParameters`, the part
+//! the client's block code reads. "The
+//! note" below means.
 
 use std::collections::BTreeMap;
 
@@ -43,31 +12,31 @@ pub const ABILITY_PREFABS: &str = "prefabs/abilities/";
 /// [`ABILITY_PREFABS`] as a table's path ([`super::prefab_key`]) begins.
 const ABILITY_DIR: &str = "abilities/";
 
-/// The melee attack component; its `DamageParameters` are field 0 (FACT, `FUN_14076e410`).
+/// The melee attack component; its `DamageParameters` are field 0 (`FUN_14076e410`).
 pub const MELEE_COMPONENT: u64 = 0x6C;
-/// The projectile component; its `DamageParameters` are field 3 (FACT, `FUN_140785650`).
+/// The projectile component; its `DamageParameters` are field 3 (`FUN_140785650`).
 pub const PROJECTILE_COMPONENT: u64 = 0xAE;
 
 /// The returning projectile: 0xAE's fields in its first section, its turn in its second
 /// ([`super::Returner`]).
 pub const RETURNER_COMPONENT: u64 = 0x22A;
-/// The shooter component of an ability that fires a projectile (OBSERVED, its prefab names the
+/// The shooter component of an ability that fires a projectile (its prefab names the
 /// projectile's).
 pub const SHOOTER_COMPONENT: u64 = 0xBA;
 
 /// The explosion component; its `DamageParameters` are field 1.
 pub const EXPLOSION_COMPONENT: u64 = 0xB2;
 
-/// The dash component (the knight's `charge`, a Titan's leap): its `DamageParameters` are field 1,
-/// the hit about it at its end, a charge's or a leap's (`FUN_14075bfc0`, at `+0xE0`), and field
-/// 12, a charge's hit on its way, each tick (`FUN_14075bd30`, at `+0x630`) (FACT, the exe).
+/// The dash component (the knight's `charge`, a Titan's leap). Its `DamageParameters` are field 1,
+/// the hit about it at its end, a charge's or a leap's (`FUN_14075bfc0`, at `+0xE0`). The second
+/// is field 12, a charge's hit on its way, each tick (`FUN_14075bd30`, at `+0x630`).
 pub const DASH_COMPONENT: u64 = 0x78;
 
 /// Every place a component holds `DamageParameters` (component, field, in the component's second
-/// section, or its first when it has one), in the order an ability's hit is taken from: melee and
-/// projectile first, then the dash, the explosion and the rest (FACT, the exe's field visitors,
-/// docs/research/protocol-map/components.md: the twelve component kinds with the nested type
-/// `DamageParameters`; 0x22A holds one in its first section too, field 3).
+/// section, or its first when it has one). They come in the order an ability's hit is taken from:
+/// melee and projectile first, then the dash, the explosion and the rest. The source is the exe's
+/// field visitors, the twelve component kinds with the nested type `DamageParameters`. 0x22A
+/// holds one in its first section too, field 3.
 pub const DAMAGE_PARAMETERS: [(u64, u64); 16] = [
     (MELEE_COMPONENT, 0),
     (PROJECTILE_COMPONENT, 3),
@@ -87,10 +56,10 @@ pub const DAMAGE_PARAMETERS: [(u64, u64); 16] = [
     (0x36A, 0),
 ];
 
-/// The damage type whose hits add the hitter's mining stat (FACT, `FUN_140765c00`).
+/// The damage type whose hits add the hitter's mining stat (`FUN_140765c00`).
 pub const MINING_DAMAGE_TYPE: i64 = 3;
 
-/// What one hit of an attack does to a block (module docs).
+/// What one hit of an attack does to a block.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct BlockAttack {
     /// Field 2: a block harder than this takes no damage.
@@ -101,13 +70,13 @@ pub struct BlockAttack {
     /// times 0.1.
     pub mining_factor: Option<f32>,
     /// Field 11, the damage type ([`DamageInfo::damage_type`]), which a cornerstone plot's
-    /// policy reads (FACT, `FUN_140754bb0`).
+    /// policy reads (`FUN_140754bb0`).
     pub damage_type: i64,
 }
 
 impl BlockAttack {
-    /// The damage of one hit by a hitter whose stat 14 is `mining`: field 31, plus `mining` ×
-    /// the factor × 0.1 for a mining attack, truncated as the client truncates it (FACT).
+    /// The damage of one hit by a hitter whose stat 14 is `mining`: field 31, plus `mining` *
+    /// the factor * 0.1 for a mining attack, truncated as the client truncates it.
     #[must_use]
     pub fn hit(&self, mining: f64) -> u32 {
         let extra = self
@@ -124,8 +93,8 @@ impl BlockAttack {
 }
 
 /// What one hit of an attack does to a mob or a player, the part of its `DamageParameters` the
-/// authority's hit reads (FACT, `FUN_140765e60`, the field offsets in the object as the exe reads
-/// them; module docs).
+/// authority's hit reads (`FUN_140765e60`, the field offsets in the object as the exe reads
+/// them).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct DamageInfo {
     /// Field 5 (`+0xF8`): the share of the target's maximum health every hit takes.
@@ -133,9 +102,9 @@ pub struct DamageInfo {
     /// Field 32 (`+0x98`): the flat amount.
     pub flat: i64,
     /// Field 11 (`+0x278`): the damage type, 0 physical, 1 spell, 3 mining (module docs of
-    /// [`MINING_DAMAGE_TYPE`]); −1 for none.
+    /// [`MINING_DAMAGE_TYPE`]); -1 for none.
     pub damage_type: i64,
-    /// Field 26 (`+0x2D8`): the stat whose value the hit adds, −1 for the damage type's.
+    /// Field 26 (`+0x2D8`): the stat whose value the hit adds, -1 for the damage type's.
     pub stat: i64,
     /// Field 12 (`+0x308`): the factor of that stat.
     pub factor: f32,
@@ -144,57 +113,54 @@ pub struct DamageInfo {
     /// Field 28 (`+0x368`): what the hit adds to the attacker's critical hit chance.
     pub critical_chance: f32,
     /// Field 18 (`+0x488`): flags; bit 2 leaves the outgoing and incoming damage factors out
-    /// (FACT, `FUN_1408bfb90`).
+    /// (`FUN_1408bfb90`).
     pub flags: i64,
-    /// Field 22 (default 1): the kind its number shows over the target, a critical one showing 3
-    /// (INFERRED; OBSERVED it fits every kind seen: 1 a bullet's, 2 an explosion's, 0 a cyclone's,
-    /// 4 a minion's and a plant's).
+    /// Field 22 (default 1): probably the style of the damage number shown over the target; a
+    /// critical hit shows 3. It's 1 for a bullet, 2 for an explosion, 0 for a cyclone, and 4
+    /// for a minion and a plant.
     pub text: i64,
-    /// Field 2: the power; a block harder than it takes no damage ([`BlockAttack::power`], FACT
+    /// Field 2: the power; a block harder than it takes no damage ([`BlockAttack::power`],
     /// `FUN_140765c00`); `None` when left out, a hit of no block attack.
     pub power: Option<i64>,
-    /// Field 9: the multiplier on the knockback's base, f10 (FACT, the editor texts of
+    /// Field 9: the multiplier on the knockback's base, f10 (the editor texts of
     /// `FUN_140932140`; the push `FUN_1408c0d70` reads it; 0.5 on the ice mage's basic bullet).
     pub knockback: f32,
-    /// Field 10: the knockback's base strength (FACT, as [`DamageInfo::knockback`]).
+    /// Field 10: the knockback's base strength (as [`DamageInfo::knockback`]).
     pub knockback_factor: f32,
-    /// Field 14: the knockback's least strength, whatever the target's stability (FACT, as
+    /// Field 14: the knockback's least strength, whatever the target's stability (as
     /// [`DamageInfo::knockback`]).
     pub knockback_min: f32,
-    /// Field 23: the knockback's base knock-up (FACT, as [`DamageInfo::knockback`]).
+    /// Field 23: the knockback's base knock-up (as [`DamageInfo::knockback`]).
     pub knockup: f32,
     /// Field 21: whether the hit names its attacker in the record's `+0x38`, which decides between
-    /// the hit forms `(0, P, P, 0)` and `(0, P, 0, 1)` (FACT, the note's section 3.8: the 0x138
+    /// the hit forms `(0, P, P, 0)` and `(0, P, 0, 1)` (the 0x138
     /// path sets it to "the attacker is the holder"). Not used yet.
     pub names_attacker: bool,
-    /// Field 24: whether the hit passes a shield's clamp (FACT, `FUN_14078c120`, the note's
-    /// section 4.4: a 0x106 shield intercepts only hits with it false) and the death save (FACT
-    /// `FUN_1408bfb90`).
+    /// Field 24: whether the hit passes a shield's clamp (`FUN_14078c120`: a 0x106 shield intercepts only hits with it false) and the death save
+    /// (`FUN_1408bfb90`).
     pub passes_shields: bool,
-    /// Field 27: the damage a hit must reach for its knockback to apply (FACT, `FUN_1408bfb90`,
-    /// the note's section 3.8).
+    /// Field 27: the damage a hit must reach for its knockback to apply (`FUN_1408bfb90`).
     pub knockback_from: i64,
     /// Field 31: what one hit does to a block ([`BlockAttack::damage`]).
     pub block_damage: i64,
-    /// Field 33: the share of the target's stability the knockback ignores (FACT, its editor
-    /// text), which no hit is given: `FUN_140765e60` never reads it (FACT). Not used.
+    /// Field 33: the share of the target's stability the knockback ignores (its editor
+    /// text), which no hit is given: `FUN_140765e60` never reads it. Not used.
     pub stability_ignored: f32,
-    /// Field 17: the fuel type a landing fills for its dealer, 0 for none (INFERRED, the order of
-    /// the exe's editor texts).
+    /// Field 17: probably the fuel type a landing fills for its dealer, 0 for none.
     pub fuel_type: u32,
     /// Field 15: the amount it fills ([`DamageInfo::fuel_gain`]).
     pub fuel_amount: f32,
-    /// Field 19: the energy a player it lands on loses (INFERRED: the install's one holder of it,
-    /// `plasma_energy_drain`, a damage over time named so with no health damage, whose
-    /// requirement spares the two classes without energy).
+    /// Field 19: the energy a player it lands on loses. Its one holder is `plasma_energy_drain`,
+    /// a damage over time with no health damage. Its requirement spares the two classes without
+    /// energy.
     pub energy: i64,
 }
 
 impl DamageInfo {
-    /// The constructor's values of the fields that a prefab leaves out (ours where the schema's
-    /// default is not known: 0, and −1 for the two enums, as the install's prefabs write them;
-    /// the schema's defaults, protocol/components/p1-103-457.yaml, for the fields the ability
-    /// engine reads: f9 1, f21 true, f27 1, the rest 0 or false).
+    /// The constructor's values of the fields that a prefab leaves out. Where the schema's default
+    /// isn't known they're guesses: 0, and -1 for the two enums, as the install's prefabs write
+    /// them. The fields the ability engine reads take the schema's defaults,
+    /// protocol/components/p1-103-457.yaml: f9 1, f21 true, f27 1, the rest 0 or false.
     pub const DEFAULT: Self = Self {
         health_share: 0.0,
         flat: 0,
@@ -227,9 +193,9 @@ impl DamageInfo {
         block_attack(*self)
     }
 
-    /// The fuel a landing on a mob or a player fills for its dealer, f17's type by f15 (OBSERVED,
-    /// the ninja's sword in the goldens, one gain a target); `None` without a type or for an
-    /// amount of 0. One below 0 spends its size (FACT `FUN_1406dc000`, the knight's buffed swings).
+    /// The fuel a landing on a mob or a player fills for its dealer, f17's type by f15
+    /// (the ninja's sword in the captures, one gain a target); `None` without a type or for an
+    /// amount of 0. One below 0 spends its size (`FUN_1406dc000`, the knight's buffed swings).
     #[must_use]
     pub fn fuel_gain(&self) -> Option<(u32, f32)> {
         (self.fuel_type != 0 && self.fuel_amount != 0.0)
@@ -315,7 +281,7 @@ impl BlockAttacks {
     }
 
     /// Whether the ability prefab at `path` hurts nothing: neither its `DamageParameters`
-    /// ([`DAMAGE_PARAMETERS`]) nor those of the prefabs it names, followed (module docs), deal
+    /// ([`DAMAGE_PARAMETERS`]) nor those of the prefabs it names, followed, deal
     /// damage (a heal, a shield; named as for [`BlockAttacks::get`]).
     #[must_use]
     pub fn is_harmless(&self, path: &str) -> bool {
@@ -337,10 +303,9 @@ impl BlockAttacks {
         self
     }
 
-    /// The attacks of every ability prefab of `prefabs` (those under [`ABILITY_PREFABS`]): its own
-    /// melee or projectile attack, else the attack of the projectile its shooter names; and its
-    /// hit (module docs), which a reach takes through no ability of `bar`, the class bars'. One
-    /// that does not parse hurts nothing.
+    /// The attacks of every ability prefab of `prefabs` (those under [`ABILITY_PREFABS`]). That is
+    /// its own melee or projectile attack, else the attack of the projectile its shooter names.
+    /// Also its hit, which a reach takes through no ability of `bar`, the class bars'.
     pub fn of<'a>(prefabs: &super::Prefabs, bar: impl IntoIterator<Item = &'a str>) -> Self {
         let mut own = BTreeMap::new();
         let mut damage = BTreeMap::new();
@@ -390,10 +355,9 @@ impl BlockAttacks {
                 .cloned()
                 .collect();
             variants.sort();
-            // A delegate (`basic_melee_delegate`) has none beside it: it picks the ability named
-            // as it is without `_delegate` (INFERRED from the names and S1, whose lancer's
-            // interaction began on `revamp/basic_melee_delegate` and ended on `basic_melee`,
-            // docs/research/s8-combat.md section 3.2).
+            // A delegate (`basic_melee_delegate`) has none beside it. It picks the ability named
+            // as it is without `_delegate`. In S1 the lancer's interaction began on
+            // `revamp/basic_melee_delegate` and ended on `basic_melee`.
             let variants = if variants.is_empty()
                 && let Some(stem) = picker.strip_suffix("_delegate")
                 && paths.iter().any(|path| path == stem)
@@ -417,7 +381,7 @@ impl BlockAttacks {
             }
         }
         // Each ability's hit and whether it hurts: its own, else what it spawns, shoots or
-        // applies (module docs).
+        // applies.
         let mut hits = BTreeMap::new();
         let mut harmless = std::collections::BTreeSet::new();
         for path in paths {
@@ -503,7 +467,8 @@ struct PrefabAttack {
 
 /// What the ability `prefab` says of its attack.
 fn attack_of(prefab: &super::Prefab) -> PrefabAttack {
-    // The block attack: the melee's or the projectile's, as the client's block code reads them.
+    // The block attack is the melee component's or the projectile component's parameters, as
+    // the client's block code reads them.
     let melee_or_projectile = prefab
         .hits
         .iter()
@@ -531,20 +496,18 @@ fn attack_of(prefab: &super::Prefab) -> PrefabAttack {
     }
 }
 
-/// The component of an ability that picks one of its variants when used (its net event
-/// `VerifySlot`; the boomeranger's, bard's, neon ninja's and others' `basic_attack`, the
-/// gunslinger's `charge_shot`). It names no prefab (FACT, the install); the variants it picks lie
-/// beside it, named after it (`basic_attack_normal`, `charge_shot_full_charge`; INFERRED from the
-/// names and the class files, which list both).
+/// The component of an ability that picks one of its variants when used (net event
+/// `VerifySlot`).
 pub const VARIANT_COMPONENT: u64 = 0x144;
 
-/// How deep [`reach`] follows the prefabs an ability names (ours: the install's deepest chain of
+/// How deep [`reach`] follows the prefabs an ability names (the install's deepest chain of
 /// spawners, effects and projectiles is shorter).
 const REACH_DEPTH: usize = 8;
 
-/// The hit of the ability at `path`: its own when it deals damage, else the first that deals
-/// damage among the prefabs it names (`refs`) and the variants it picks (`variants`), breadth
-/// first, up to [`REACH_DEPTH`] steps, never through a named ability of the class bars (`bar`).
+/// The hit of the ability at `path`: its own when it deals damage. Else it is the first that
+/// deals damage among the prefabs it names (`refs`) and the variants it picks (`variants`). The
+/// search is breadth first, up to [`REACH_DEPTH`] steps, never through a named ability of the
+/// class bars (`bar`).
 fn reach(
     path: &str,
     own: &BTreeMap<String, DamageInfo>,
@@ -582,7 +545,7 @@ fn reach(
     None
 }
 
-/// The hit part of a `DamageParameters` object (module docs), each field left out at
+/// The hit part of a `DamageParameters` object, each field left out at
 /// [`DamageInfo::DEFAULT`]'s.
 fn damage_info(object: &Object<'_>) -> DamageInfo {
     let float = |field| object.get(field).and_then(Value::as_f32);
@@ -630,21 +593,16 @@ fn damage_info(object: &Object<'_>) -> DamageInfo {
     }
 }
 
-/// A whole `DamageParameters` object as the ability engine reads it: the hit's [`DamageInfo`] and its two effect prefabs, kept beside it so that
-/// [`DamageInfo`] stays a plain copyable value for the hit code (ours).
+/// A whole `DamageParameters` object as the ability engine reads it: the hit's [`DamageInfo`] and
+/// its two effect prefabs, kept beside it so that [`DamageInfo`] stays a plain copyable value for
+/// the hit code.
 #[derive(Debug, Clone, PartialEq)]
 pub struct DamageParameters {
-    /// The hit.
     pub hit: DamageInfo,
-    /// Field 16: the effect prefab each target of the hit gets (FACT, `FUN_1406c21c0`; the note's
-    /// section 3.6: such an effect lands in the holder's map f0), folded, relative to `prefabs/`;
+    /// Field 16: the effect prefab each target of the hit gets (`FUN_1406c21c0`: such an effect lands in the holder's map f0), folded, relative to `prefabs/`;
     /// empty for none.
     pub on_hit: String,
-    /// Field 20: a second effect prefab ([`super::prefab_key`]), empty for none. FACT, the
-    /// install: 26 prefabs on 103-457 (the gunslinger's bullets, the crime fighter's
-    /// `fast_attack_*`, the revenant's and tomb raiser's splitters, a flask, world bosses' hits,
-    /// ...), none of the ice mage's. The hit's owner gets it, the root of its attacker's 0x0C
-    /// chain, at each landing that puts f16 on a target (FACT `FUN_140765e60`).
+    /// Field 20: a second effect prefab ([`super::prefab_key`]), empty for none.
     pub second_effect: String,
 }
 
@@ -665,9 +623,9 @@ impl DamageParameters {
     }
 }
 
-/// A `HealingParameters` object, a 0x1D6 heal's s1.f9 or a projectile's 0xAE f17 (FACT, the
+/// A `HealingParameters` object, a 0x1D6 heal's s1.f9 or a projectile's 0xAE f17 (the
 /// 0x1D6 start `FUN_1406e5e90` and the heal's record `FUN_140765970`, role 0 only), each field left out at 0 or none. Not read: f4,
-/// the heal type (5 in every one of the install), and f8, a flag the restore takes (UNKNOWN).
+/// the heal type (5 in every one of the install), and f8, a flag the restore takes (unknown).
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct HealingParameters {
     /// Field 1: the share of the target's maximum health it restores.
@@ -705,7 +663,7 @@ impl HealingParameters {
         }
     }
 
-    /// Whether it does anything: restores some health or energy, or puts an effect on (ours: a
+    /// Whether it does anything: restores some health or energy, or puts an effect on (a
     /// projectile's f17 makes a friendly hit only then, and 584 of the install's 585 projectiles
     /// hold one that does nothing).
     #[must_use]
@@ -735,7 +693,7 @@ pub(super) fn block_attack_of(object: &Object<'_>) -> Option<BlockAttack> {
     block_attack(damage_info(object))
 }
 
-/// The block part of a hit (module docs); `None` without a power, or for one below 0.
+/// The block part of a hit; `None` without a power, or for one below 0.
 fn block_attack(hit: DamageInfo) -> Option<BlockAttack> {
     Some(BlockAttack {
         power: u32::try_from(hit.power?).ok()?,
@@ -784,7 +742,7 @@ mod tests {
     }
 
     #[test]
-    fn reads_a_melee_and_a_projectile_attack() {
+    fn reads_melee_and_projectile() {
         // The knight's basic attack: power 100, 12 a block.
         let melee = prefab(vec![(
             MELEE_COMPONENT,
@@ -820,7 +778,7 @@ mod tests {
             .hit(1000.0),
             0
         );
-        // What the knight's basic attack does to a mob: its flat 150 and 4.55 × physical damage.
+        // What the knight's basic attack does to a mob: its flat 150 and 4.55 * physical damage.
         let knight = read_prefab(&melee).damage.unwrap();
         assert_eq!(
             (knight.flat, knight.damage_type, knight.factor),
@@ -836,7 +794,7 @@ mod tests {
     }
 
     #[test]
-    fn a_dash_or_an_explosion_hurts_through_its_own_damage_parameters() {
+    fn dash_and_explosion_own_damage() {
         // The knight's charge: no melee, its dash's field 1 (made-up values).
         let charge = prefab(vec![(
             DASH_COMPONENT,
@@ -880,7 +838,7 @@ mod tests {
     }
 
     #[test]
-    fn an_ability_hurts_through_what_it_names_and_a_heal_through_nothing() {
+    fn ability_uses_named_damage() {
         // The ice mage's freezeblast names its spawner in its 0x10E; the spawner names the blast.
         let spawner = prefab(vec![(
             0x10E,
@@ -1021,7 +979,7 @@ mod tests {
     }
 
     #[test]
-    fn a_whole_damage_parameters_object_reads_the_fields_the_ability_engine_needs() {
+    fn reads_full_damage_parameters() {
         let object = Object {
             fields: vec![
                 field(2, Value::Varint(zigzag(120))),

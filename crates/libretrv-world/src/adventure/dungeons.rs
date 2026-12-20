@@ -1,49 +1,5 @@
-//! Dungeons in an adventure world's ground (docs/worldgen.md
-//! section 9): where they stand and how the ground makes room for them. All of it is ours.
-//!
-//! Each hex of the layout whose zone is a biome's, outside the starting region, holds a list of
-//! dungeons ([`AdventureGround::dungeons_of`]) by its biome's row ([`DungeonRow`], its `density`
-//! times): a large dungeon at the row's chance ([`Kits::in_draw`], [`Kits::design_of`],
-//! [`crate::dungeons::assemble`] within [`ASSEMBLY_TRIES`]) in its world-aligned square
-//! ([`LARGE_SQUARE`], `AdventureGround::large_square`), then lair sites placed by tuning.yaml's
-//! `dungeons` ([`Refusal`]), inside the hex's cell with [`CLEAR_MARGIN`] and apart from the large
-//! dungeons near, the hex's own and its neighbours'. No two dungeons on the ground stand closer
-//! than the tuning's `gap` (`far_apart`; ours, the owner's): within a hex its lairs keep it from
-//! what the hex holds so far; across hexes each dungeon drawn has a rank of its hex's draw, and of
-//! two drawn too near each other the lower gives way, a large dungeon to a large one, a lair to a
-//! lair, while a lair keeps it from the large dungeons that stand. Its floor lies at the median
-//! natural ground around its footprints ([`FLOOR_RING`]), on its ground's lower level but in a
-//! zone of two levels (the Sundered Uplands, map flag f29; design wg2 section 4): there a lair
-//! site draws its level ([`UPPER_LAIRS`]), and a lair, shrine or large dungeon stands on the
-//! upper level where [`UPPER_SHARE`] of that ring has one its shape stands floors on. Within its
-//! footprints the ground lies flat at its floor, and nothing grows there; around them it eases
-//! back to the natural ground ([`FLOOR_RAMP`]), blending where two dungeons' edges meet
-//! (`AdventureGround::padded`); its rooms under the floor are dug out by the client's column rule
-//! ([`PlacedDungeon::cells`]). A large dungeon whose ring lies mostly under the sea stands on the
-//! sea instead, its floor at the sea's top, the ground and the sea under it left as they are
-//! ([`PlacedDungeon::afloat`]). An admin may place a kit in a hex ([`AdventureGround::with_placed`],
-//! `trvctl world dungeon place`), alone and by the large dungeon's rules.
-//!
-//! A biome's outposts ([`DungeonRow::outposts`], the Uplands' shroom outposts, Luminopolis' kami
-//! outposts) stand in each of its hexes first (in the zones of the row's dungeon lists alone,
-//! where it names any), each its row's `per_hex` times on its own level, at lair sites' points by the
-//! lairs' rules; they are lone kits placed by name, their map records of type 6 at their
-//! blueprints' origins ([`PlacedDungeon::record_spot`]), and no mob stands in them.
-//!
-//! A biome whose row places its lairs in the air ([`DungeonRow::air`], the Sky Realm's islands)
-//! draws a hex's lair count by the same weights, each a design not yet used in the hex at a point
-//! of the hex, its record (its boss spot) at a height drawn from the row's deciles, with no floor
-//! or ramp (`PlacedDungeon::at_height`): its cells take the place of whatever ground they meet.
-//! Only the spawn's hex holds none; the rest of the rules are the land's but for the tuning's own
-//! `air_tries` points a site and `air_gap` from the hex's other lairs: inside the hex's cell with
-//! [`CLEAR_MARGIN`] around it, within the world's height; and no natural ground stands over it
-//! ([`Refusal::Covered`]). No neighbour's lair weighs on it.
-//!
-//! A gem world's dungeons (its adventure2 file's `placement`, the Drowned World's) go by the
-//! adventure2 kit rules instead ([`gem`]): its Larges by the zones' flags and lists, its lairs on
-//! ring anchors, its outposts on the sea and its dragon lairs; its world map's entry lists only
-//! the records in the cells it reveals, the rest coming as a player walks
-//! ([`AdventureGround::dungeons_near`]).
+//! Places dungeons in an adventure world's ground: where they go and how the ground makes room for
+//! them. All the rules are our own choices.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -62,87 +18,77 @@ use crate::worldgen::{mix, smoothstep};
 use crate::worlds::{Biome, Realm, ZoneRole};
 use crate::zones::Hex;
 
-/// The seeds an assembly takes before the hex holds no dungeon (ours).
+/// The seeds an assembly takes before the hex holds no dungeon.
 pub const ASSEMBLY_TRIES: u64 = 3;
 
-/// How far around a dungeon's pieces the ground holds its own cells only, no cave, ore, plant or
-/// decoration, in blocks (ours).
+/// How far around a dungeon's pieces, in blocks, the ground holds only its own cells, with no cave,
+/// ore, plant or decoration.
 pub const CLEAR_MARGIN: i32 = 3;
 
-/// The side of a large dungeon's square, in blocks: the world-aligned square (128 i to 128 i + 127
-/// along x and z) a hex's large dungeon keeps inside, its root's plug over the square's middle,
-/// 128 i + 64 (FACT, the client's dungeon box: 128 × 256 × 128, the plug at (64, 100, 64),
-/// `FUN_140528540`, `FUN_140529ee0`). OBSERVED, the aw capture: each of the 43 large dungeons a
-/// main quest's box marks keeps inside such a square, and 42 of them stand in the hex's square
-/// `AdventureGround::large_square` picks; 36 of them reach past their hex's cell and 22 past
-/// their zone.
+/// The side of a large dungeon's square, in blocks. The square is world-aligned (128 i to 128 i +
+/// 127 along x and z), and a hex's large dungeon stays inside it. Its root's plug is over the
+/// square's middle, 128 i + 64. The client's dungeon box is 128 * 256 * 128, with the plug at (64,
+/// 100, 64) (`FUN_140528540`, `FUN_140529ee0`).
 pub const LARGE_SQUARE: i32 = 128;
 
-/// The farthest a large dungeon's square's middle lies from its hex's site, in blocks (ours; the
-/// official's lay 16 to 83 blocks from it). A large dungeon then reaches no map column whose hex
-/// lies past the two rings around its own that [`AdventureGround::dungeons_by_column`] reads.
+/// The farthest a large dungeon square's middle lies from its hex's site, in blocks (the official
+/// ones lay 16 to 83 blocks from it). A large dungeon then reaches no map column whose hex lies
+/// past the two rings around its own that [`AdventureGround::dungeons_by_column`] reads.
 const SQUARE_REACH: f64 = 128.0;
 
 /// How far outside a dungeon's footprints the ground its floor lies at is read, in blocks
-/// (`AdventureGround::ground_around`; ours, within the official ring of 1 to 4, OBSERVED: a
-/// matched official record's root floor lies within 1 block of that ring's median natural ground
-/// in 22 of 34 records).
+/// (`AdventureGround::ground_around`). It's within the official ring of 1 to 4. An official
+/// dungeon's root floor often lies within 1 block of that ring's median natural ground.
 pub const FLOOR_RING: [i32; 2] = [2, 4];
 
-/// The blocks between the points read along each side of that ring (ours: few enough samples).
+/// The blocks between the points read along each side of that ring (few enough samples).
 pub(crate) const FLOOR_STEP: i32 = 4;
 
-/// The share of a two-level zone's lair sites that stand on its upper level (INFERRED: its zones
-/// list two lair layers, `lair_giantlands_topside` and `_underside`; OBSERVED, the aw capture's
-/// Sundered Uplands: 8 of its 17 lairs and recipe lairs set f6 and stood over y 100, the other 9
-/// under it, as did 3 of its 4 outposts).
+/// The share of a two-level zone's lair sites that are on its upper level. Its zones list two lair
+/// layers, `lair_giantlands_topside` and `_underside`. In the official Sundered Uplands about half
+/// the lairs and recipe lairs set f6 and sit above y 100, the rest below. Most outposts do the
+/// same.
 pub const UPPER_LAIRS: f64 = 0.5;
 
-/// The least share of the points around a dungeon's footprints ([`FLOOR_RING`]) with an upper level
-/// for its floor to lie on that level in a two-level zone, where the ground's shape stands floors
-/// on it (its shape's `pad_level`): a plate under most of its ring (ours).
+/// The least share of the points around a dungeon's footprints ([`FLOOR_RING`]) that must have an
+/// upper level for its floor to lie on that level. This is in a two-level zone where the ground's
+/// shape places floors on it (its shape's `pad_level`). It means a plate under most of its ring.
 pub const UPPER_SHARE: f64 = 0.75;
 
 /// The fewest blocks over which the ground around a dungeon's footprints eases back from its floor
-/// to the natural ground ([`PlacedDungeon::ramp`]; ours: a lair's 16-block `site_spread` then
-/// rises about 3 blocks a column at most, where the ground inside the ramp is as the ring reads
-/// it). A dungeon's ramp is half the largest step from its floor to the ground around it
-/// ([`FLOOR_RING`]), from this to [`FLOOR_RAMP_MOST`]. Whether the official server levels the
-/// ground around a dungeon is UNKNOWN.
+/// to the natural ground ([`PlacedDungeon::ramp`]). A lair's 16-block `site_spread` then rises
+/// about 3 blocks a column at most, where the ground inside the ramp is as the ring reads it.
 pub const FLOOR_RAMP: i32 = 8;
 
-/// The most blocks of that ramp (ours: a large dungeon's largest step, 78 blocks, then rises
+/// The most blocks of that ramp (a large dungeon's largest step, 78 blocks, then rises
 /// about 5 blocks a column, read as for [`FLOOR_RAMP`]).
 pub const FLOOR_RAMP_MOST: i32 = 24;
 
 /// How far around a dungeon's pieces the dungeons a map column keeps reach ([`AdventureGround::dungeons_covering`]'s
-/// margin at most), in blocks (ours).
+/// margin at most), in blocks.
 pub const NEAR_MARGIN: i32 = 64;
 
 /// The version of how a ground places its dungeons and makes room for them: a change bumps it,
 /// since stored edits sit on the ground it makes. A ground with dungeons names it in its profile
-/// ([`AdventureGround::profile`]); ours.
+/// ([`AdventureGround::profile`]).
 pub const PLACING_VERSION: u32 = 11;
 
 /// The hexes the map's dungeon list covers from the world's load: this many rings around the
-/// spawn's hex (ours). The dungeons past them join it as players come near
+/// spawn's hex. The dungeons past them join it as players come near
 /// ([`AdventureGround::dungeons_near`]).
 pub const MAP_RINGS: u32 = 6;
 
-/// How near a player a dungeon's map record comes onto the map, in blocks across the ground
-/// (ours). OBSERVED: the official server added a record with its player 85 to 300 blocks away,
-/// median 232, p75 272 (aw and na, 1,231 records); it must be there before the client's fog
-/// clears its cell, at 144 blocks and a cell's half diagonal past it (`crate::explored`).
+/// How near a player a dungeon's map record comes onto the map, in blocks across the ground.
 pub const MAP_REACH: f32 = 256.0;
 
-/// The most map columns whose nearby dungeons a ground keeps before it starts anew (ours).
+/// The most map columns whose nearby dungeons a ground keeps before it starts anew.
 const MEMO: usize = 4_096;
 
 /// The classes a hex's draw places: its large dungeon's and its lair sites'.
 const DRAWN: [KitClass; 3] = [KitClass::Large, KitClass::Lair, KitClass::Recipe];
 
 /// Corners 0, 2 and 4 of a hexagon of size 1 about its centre, pointy along z as the grid's hexes
-/// are ([`Hex::centre`]): `(0, 1)` and `(±√3/2, −1/2)`.
+/// are ([`Hex::centre`]): `(0, 1)` and `(+/-sqrt(3)/2, -1/2)`.
 const CORNERS: [[f64; 2]; 3] = [
     [0.0, 1.0],
     [0.866_025_403_784_438_6, -0.5],
@@ -168,14 +114,14 @@ pub enum Refusal {
     /// The point, or the median ground around the lair, lies on the shore or in the sea, or the
     /// lair reaches past the world's height.
     Sea,
-    /// A lair in the air has natural ground over its pieces (OBSERVED: none of the Radiant Ruins'
+    /// A lair in the air has natural ground over its pieces (none of the Radiant Ruins'
     /// air currents over a lair's source ran into an island).
     Covered,
     /// A lair site of a two-level zone drawn on its upper level, and too little of the ring around
     /// the point has one ([`UPPER_SHARE`]).
     Level,
     /// The lair drawn gave way to one a neighbouring hex drew within the tuning's `gap` of it, of
-    /// a higher rank (module docs). It counts the lairs, not their points.
+    /// a higher rank. It counts the lairs, not their points.
     Outranked,
 }
 
@@ -188,13 +134,13 @@ struct HexDungeons {
 }
 
 /// A hex's dungeons as its own draw places them, before its neighbours' lairs are weighed against
-/// its lairs (module docs): its large dungeon, its lairs, each with its rank, in the order they
-/// were placed, and how many of its lair sites' points each test refused.
+/// its lairs. They are its large dungeon and its lairs, each with its rank, in the order they
+/// were placed. With them goes how many of its lair sites' points each test refused.
 #[derive(Default)]
 struct Drawn {
     large: Option<Arc<PlacedDungeon>>,
     lairs: Vec<(u64, Arc<PlacedDungeon>)>,
-    /// Whether its lairs stand in the air (the row's `air`): no neighbour's lair weighs on them.
+    /// Whether its lairs are in the air (the row's `air`): no neighbour's lair weighs on them.
     air: bool,
     refused: BTreeMap<Refusal, usize>,
 }
@@ -204,11 +150,10 @@ pub(super) struct DungeonPlan {
     kits: Kits,
     /// The kits of each biome's draw by class ([`DRAWN`]).
     drawn: BTreeMap<(Biome, KitClass), Vec<Arc<Kit>>>,
-    /// The kits an admin placed, by hex (module docs).
+    /// The kits an admin placed, by hex.
     placed: BTreeMap<Hex, String>,
-    /// Each biome's row.
     rows: BTreeMap<Biome, DungeonRow>,
-    /// Where a hex's lairs may stand, and the most cells of its placed dungeons it keeps.
+    /// Where a hex's lairs may go, and the most cells of its placed dungeons it keeps.
     tuning: data::Dungeons,
     hexes: Mutex<HashMap<Hex, Arc<HexDungeons>>>,
     /// Each hex's own draw worked out so far ([`Drawn`]).
@@ -216,7 +161,7 @@ pub(super) struct DungeonPlan {
     /// Each hex's large dungeon as its draw places it, worked out so far
     /// ([`AdventureGround::large_sited`]).
     larges: Mutex<HashMap<Hex, Option<Arc<PlacedDungeon>>>>,
-    /// Each hex's large dungeon that stands, worked out so far ([`AdventureGround::large_of`]).
+    /// Each hex's placed large dungeon, as worked out so far ([`AdventureGround::large_of`]).
     kept: Mutex<HashMap<Hex, Option<Arc<PlacedDungeon>>>>,
     /// Each hex's square worked out so far ([`AdventureGround::large_square`]).
     squares: Mutex<HashMap<Hex, Option<[i32; 2]>>>,
@@ -224,14 +169,14 @@ pub(super) struct DungeonPlan {
     cells: Mutex<CellsMemo>,
     /// The portals of each placed dungeon worked out so far, by its origin.
     portals: Mutex<HashMap<[i32; 3], Arc<PortalPlan>>>,
-    /// The one-piece kits of a kit's piece read so far, by the kit and the piece's name's end
-    /// (`gem::AdventureGround::piece_kit`).
+    /// The one-piece kits read so far from a kit's pieces, keyed by the kit and the end of the
+    /// piece's name (`gem::AdventureGround::piece_kit`).
     pieces: Mutex<HashMap<(String, String), PieceKit>>,
     /// A gem world's placement, which its digest takes ([`gem::GemRules`]).
     gem: Option<&'static gem::GemRules>,
 }
 
-/// A kit's piece read as a kit of its own, `None` where it does not read.
+/// A kit's piece read as a kit of its own, `None` where it does not read as one.
 type PieceKit = Option<Arc<Kit>>;
 
 impl Default for DungeonPlan {
@@ -275,7 +220,7 @@ impl DungeonPlan {
         }
     }
 
-    /// Whether no dungeon can stand: no kit is in a draw and an admin placed none.
+    /// Whether no dungeon can be placed: no kit is in a draw and an admin placed none.
     pub(super) fn is_empty(&self) -> bool {
         self.drawn.is_empty() && self.placed.is_empty()
     }
@@ -326,8 +271,8 @@ impl DungeonPlan {
 }
 
 /// The cells of a ground's placed dungeons by origin, the least recently used dropped past its
-/// budget; the dungeon just read always stays, so that one larger than the budget is not read
-/// again and again.
+/// budget. The dungeon just read always stays, so one larger than the budget isn't read again
+/// and again.
 #[derive(Default)]
 struct CellsMemo {
     /// Each dungeon's cells, how many they are and when they were last read.
@@ -415,14 +360,7 @@ fn drawn_kit<'a>(
 
 /// The height of a block column of natural height `natural` beside dungeons, each given as its
 /// reach, ramp and floor ([`PlacedDungeon::reach`], [`PlacedDungeon::ramp`],
-/// [`PlacedDungeon::floor`]): the floor of the first whose footprint holds it, else a blend
-/// (ours). Each dungeon whose ramp reaches the column gives the smoothstep from its floor to the
-/// natural ground, `floor + (natural − floor) · s`, where `s` is the smoothstep of its reach over
-/// its ramp + 1, and weighs `(1 − s) / reach`. Alone, that is its smoothstep, and the natural
-/// ground at its ramp + 1; as a ramp ends its weight falls to 0, so no step opens there. Where two
-/// ramps meet the height steps more than either alone: two floors 32 apart and 6 blocks apart step
-/// 8 a column at most. With it, how strongly the floors pull there ([`Pad::ease`]): 1 in a
-/// footprint, `1 − s` of the nearest ramp's smoothstep `s` on the ramps, 0 past them.
+/// [`PlacedDungeon::floor`]): the floor of the first whose footprint holds it, else a blend.
 pub(super) fn eased(natural: i32, near: impl IntoIterator<Item = (i32, i32, i32)>) -> (i32, f64) {
     let (mut sum, mut weight, mut pull) = (0.0, 0.0, 0.0_f64);
     for (reach, ramp, floor) in near {
@@ -462,8 +400,8 @@ fn apart(a: &PlacedDungeon, b: &PlacedDungeon, gap: i32) -> bool {
 }
 
 /// Whether `gap` blocks or more lie between every footprint of `a` and every footprint of `b`,
-/// along the straight line between their nearest cells: `dx² + dz² >= gap²`, `dx` and `dz` the
-/// blocks between the two boxes along x and z (0 where they overlap along it).
+/// along the straight line between their nearest cells. The test is `dx^2 + dz^2 >= gap^2`, `dx`
+/// and `dz` the blocks between the two boxes along x and z (0 where they overlap along it).
 pub(super) fn far_apart(a: &PlacedDungeon, b: &PlacedDungeon, gap: i32) -> bool {
     let between =
         |(al, ah): &([i32; 2], [i32; 2]), (bl, bh): &([i32; 2], [i32; 2]), axis: usize| {
@@ -481,7 +419,7 @@ pub(super) fn far_apart(a: &PlacedDungeon, b: &PlacedDungeon, gap: i32) -> bool 
 }
 
 /// The lair sites of a hex of `row` by the draw `draw`: the row's `density` draws by its weights,
-/// the first as a row of density 1 draws it, one more at the density's fraction (ours).
+/// the first as a row of density 1 draws it, one more at the density's fraction.
 fn site_count(row: &DungeonRow, draw: impl Fn(u64) -> u64) -> u64 {
     let whole = row.density.floor();
     // From 0 to 10 (the row's bound): the conversion is exact.
@@ -492,7 +430,7 @@ fn site_count(row: &DungeonRow, draw: impl Fn(u64) -> u64) -> u64 {
 }
 
 impl AdventureGround {
-    /// The ground with dungeons of `kits` standing on it (module docs).
+    /// The ground with dungeons of `kits` standing on it.
     #[must_use]
     pub fn with_dungeons(mut self, kits: Kits) -> Self {
         let mut plan = DungeonPlan::new(kits, Data::builtin());
@@ -517,7 +455,7 @@ impl AdventureGround {
         self.with_placing(|_, tuning| tuning.cells_budget = cells)
     }
 
-    /// The ground with the kits an admin placed, by hex (module docs), in place of those it
+    /// The ground with the kits an admin placed, by hex, in place of those it
     /// placed before.
     #[must_use]
     pub fn with_placed(self, placed: impl IntoIterator<Item = (Hex, String)>) -> Self {
@@ -548,14 +486,14 @@ impl AdventureGround {
         &self.dungeons.kits
     }
 
-    /// The dungeons standing in `hex`, in the order they were placed (module docs): an admin's
+    /// The dungeons standing in `hex`, in the order they were placed: an admin's
     /// placed kit alone, else its large dungeon first and its lairs after it.
     #[must_use]
     pub fn dungeons_of(&self, hex: Hex) -> Arc<[Arc<PlacedDungeon>]> {
         Arc::clone(&self.hex_dungeons(hex).dungeons)
     }
 
-    /// How many points of `hex`'s lair sites each test refused (module docs; the private test's
+    /// How many points of `hex`'s lair sites each test refused (the private test's
     /// counts).
     #[must_use]
     pub fn refusals_of(&self, hex: Hex) -> BTreeMap<Refusal, usize> {
@@ -608,11 +546,8 @@ impl AdventureGround {
         found
     }
 
-    /// Whether `lair`, drawn in `hex` at `rank`, gives way to a lair a hex near drew within the
-    /// tuning's `gap` of it at a higher rank, the hexes' order breaking a tie (module docs). Each
-    /// of another hex's lairs stands inside that hex's cell, past the bisector of the two hexes'
-    /// sites: where the lair keeps farther than the gap from that line, the other hex's draw is not
-    /// worked out.
+    /// Whether `lair`, drawn in `hex` at `rank`, gives way to a lair that a nearby hex drew within
+    /// the tuning's `gap` of it at a higher rank, with the hexes' order breaking a tie.
     fn outranked(&self, hex: Hex, rank: u64, lair: &PlacedDungeon) -> bool {
         let gap = self.dungeons.tuning.gap;
         let [sx, sz] = self.layout.site(hex).map(f64::from);
@@ -640,7 +575,7 @@ impl AdventureGround {
         })
     }
 
-    /// The dungeons `hex`'s own draw places (module docs; [`Drawn`]).
+    /// The dungeons `hex`'s own draw places ([`Drawn`]).
     fn place_dungeons(&self, hex: Hex) -> Drawn {
         if let Some(rules) = self.gem_rules() {
             return self.gem_dungeons(hex, rules);
@@ -652,7 +587,7 @@ impl AdventureGround {
         let zone = &self.recipe.zones[zone];
         let (biome, plan) = (zone.biome, &*self.dungeons);
         let air = plan.rows[&biome].air;
-        // The Sky Realm's land dungeons keep off its arrival's neighbours (ours).
+        // The Sky Realm's land dungeons keep off its arrival's neighbours.
         let start = if air.is_some() { 0 } else { 1 };
         let sky = self.recipe.realm == Realm::Sky;
         if zone.role != ZoneRole::Biome || (sky && hex.distance(Hex::ORIGIN) <= start) {
@@ -677,7 +612,7 @@ impl AdventureGround {
         let recipes = plan.drawn(biome, KitClass::Recipe);
         let (mut used, mut recipe_lairs) = (BTreeSet::new(), 0);
         let two_levels = zone.two_levels();
-        // Its outposts first, each on its level, so that its lairs keep off them (module docs).
+        // Its outposts first, each on its level, so that its lairs keep off them.
         let list = zone
             .official
             .map_or("", |official| official.dungeon_list.as_str());
@@ -737,9 +672,9 @@ impl AdventureGround {
         drawn
     }
 
-    /// The lairs in the air of `hex`, of `biome`, whose row's record heights are `air`, by the
-    /// draw `draw` (module docs), counting in `refused` the points each test refused. An admin's
-    /// kit placed in the hex stands alone, as its only lair.
+    /// Returns the lairs in the air of `hex`, of `biome`, whose row's record heights are `air`, by
+    /// the draw `draw`, counting in `refused` the points each test refused. An admin's kit placed
+    /// in the hex is its only lair.
     fn air_lairs(
         &self,
         hex: Hex,
@@ -829,15 +764,7 @@ impl AdventureGround {
         Ok(lair)
     }
 
-    /// The large dungeon that stands in `hex` (module docs), worked out once a ground: the one its
-    /// draw sites in its square ([`AdventureGround::large_sited`]) unless a hex within two rings
-    /// sites one of a higher rank within the tuning's `gap` of it ([`far_apart`]), then on its
-    /// ground ([`AdventureGround::grounded`]). The ranks weigh where the squares' layouts stand,
-    /// before any ground is read, so a large dungeon gives way even where the higher one's ground
-    /// then holds none (ours: half of those drawn give way, and reading their ground would cost a
-    /// world's load). An admin's kit placed in a hex always stands and ranks above every draw;
-    /// between draws, a draw of each hex's, then the hexes' order. Only a hex whose square comes
-    /// within the gap is worked out.
+    /// Returns the large dungeon placed in `hex`, worked out once per ground.
     pub(super) fn large_of(&self, hex: Hex) -> Option<Arc<PlacedDungeon>> {
         let memo = || (self.dungeons.kept.lock()).unwrap_or_else(PoisonError::into_inner);
         if let Some(found) = memo().get(&hex) {
@@ -884,9 +811,9 @@ impl AdventureGround {
         (self.dungeons.placed.contains_key(&hex), draw, hex)
     }
 
-    /// The large dungeon `hex`'s own draw sites in its square, its ground not yet read, worked out
-    /// once a ground: an admin's kit placed in it, else its biome's draw at its row's chance,
-    /// `density` times, from the row's first tier on.
+    /// Returns the large dungeon that `hex`'s own draw sites in its square, before its ground is
+    /// read, worked out once per ground. That is an admin's kit placed in it. Otherwise it is its
+    /// biome's draw at its row's chance, `density` times, from the row's first tier on.
     fn large_sited(&self, hex: Hex) -> Option<Arc<PlacedDungeon>> {
         let memo = || (self.dungeons.larges.lock()).unwrap_or_else(PoisonError::into_inner);
         if let Some(found) = memo().get(&hex) {
@@ -933,12 +860,8 @@ impl AdventureGround {
         self.at_site(hex, plan.drawn(biome, KitClass::Large), draw)
     }
 
-    /// The lowest corner of the world-aligned square of [`LARGE_SQUARE`] blocks `hex`'s large
-    /// dungeon stands in: of the squares whose middle lies in the hex's cell, no farther than
-    /// [`SQUARE_REACH`] from its site, the one whose middle lies nearest the site (OBSERVED: 42
-    /// of the aw capture's 43 large dungeons; the other's square lay 2 blocks farther than the
-    /// nearest). `None` where no square's middle lies so (ours). Worked out once a ground: each
-    /// point a lair site tries reads its neighbours'.
+    /// Returns the lowest corner of the world-aligned square of [`LARGE_SQUARE`] blocks that
+    /// `hex`'s large dungeon is placed in.
     pub(super) fn large_square(&self, hex: Hex) -> Option<[i32; 2]> {
         let memo = || (self.dungeons.squares.lock()).unwrap_or_else(PoisonError::into_inner);
         if let Some(found) = memo().get(&hex) {
@@ -978,9 +901,9 @@ impl AdventureGround {
         near.into_iter().map(|(_, low)| low).find(|&low| held(low))
     }
 
-    /// A kit of `kits` as `hex`'s large dungeon in its square ([`AdventureGround::large_square`]),
-    /// its root's plug over the square's middle (module docs): the first of the hex's layouts that
-    /// keeps inside the square. Its ground is not read ([`AdventureGround::grounded`]).
+    /// Returns a kit of `kits` as `hex`'s large dungeon in its square
+    /// ([`AdventureGround::large_square`]), with its root's plug over the square's middle: the
+    /// first of the hex's layouts that stays inside the square.
     fn at_site(
         &self,
         hex: Hex,
@@ -1005,10 +928,10 @@ impl AdventureGround {
         Some(placed)
     }
 
-    /// `placed`, a large dungeon sited in its square ([`AdventureGround::at_site`]), on its ground:
-    /// its root's plug one cell above the median natural ground around its footprints, where that
-    /// is dry, or on the sea where its ring lies under it ([`PlacedDungeon::on_sea`]), and in the
-    /// square's bounds ([`AdventureGround::in_square`]).
+    /// `placed`, a large dungeon sited in its square ([`AdventureGround::at_site`]), on its ground.
+    /// Its root's plug sits one cell above the median natural ground around its footprints, where
+    /// that is dry. Or it sits on the sea where its ring lies under it ([`PlacedDungeon::on_sea`]).
+    /// It stays in the square's bounds ([`AdventureGround::in_square`]).
     fn grounded(&self, placed: PlacedDungeon) -> Option<PlacedDungeon> {
         let placed = if self.on_the_sea(&placed) {
             placed.on_sea(self.sea_level())
@@ -1024,11 +947,9 @@ impl AdventureGround {
         Some(placed)
     }
 
-    /// Whether `placed` stands on the sea: half or more of the points around its footprints
-    /// ([`FLOOR_RING`]) lie under it, so that the median of their tops, the sea's where it covers
-    /// the ground, is the sea's. OBSERVED, the aw capture: the 8 matched roots of the Lost Isles'
-    /// large dungeons, of five kits, all have their plug at the sea's level (60) + 1; the sea covers
-    /// 60 to 100 % of the ring around the six whose root's box their other pieces leave clear.
+    /// Whether `placed` is on the sea: half or more of the points around its footprints
+    /// ([`FLOOR_RING`]) lie under it, so that the median of their tops (the sea's where it covers
+    /// the ground) is the sea's.
     pub(super) fn on_the_sea(&self, placed: &PlacedDungeon) -> bool {
         let points = self.ring_of(placed);
         let wet = points
@@ -1038,11 +959,9 @@ impl AdventureGround {
         !points.is_empty() && 2 * wet >= points.len()
     }
 
-    /// Whether the block column `(x, z)`'s natural ground lies under the sea: the water a flooding
-    /// zone holds up to the ground's sea level ([`AdventureGround::sea_level`],
-    /// `AdventureGround::water_of`), no lake's or shape's liquid; on a ground whose shape family
-    /// sets its own sea level, its shapes' water to that level (the Everdark's sea is its shapes'
-    /// own).
+    /// Whether the natural ground of the block column `(x, z)` lies under the sea: the water a
+    /// flooding zone holds up to the ground's sea level ([`AdventureGround::sea_level`],
+    /// `AdventureGround::water_of`), not a lake's or a shape's liquid.
     pub(crate) fn under_sea(&self, x: i32, z: i32) -> bool {
         let natural = self.natural_at(x, z);
         let level = self.sea_level();
@@ -1053,9 +972,9 @@ impl AdventureGround {
             }
     }
 
-    /// `placed` on the ground ([`AdventureGround::placed_on`]): on the upper level in a two-level
-    /// zone where [`UPPER_SHARE`] of the ring around it has one its shape stands floors on, else
-    /// on the lower ground.
+    /// Places `placed` on the ground ([`AdventureGround::placed_on`]): on the upper level in a
+    /// two-level zone where [`UPPER_SHARE`] of the ring around it has one that its shape places
+    /// floors on, otherwise on the lower ground.
     pub(super) fn on_ground(&self, placed: PlacedDungeon) -> Option<(PlacedDungeon, Vec<i32>)> {
         let around = self.levels_around(&placed);
         let [x, _, z] = placed.origin;
@@ -1065,12 +984,10 @@ impl AdventureGround {
         self.placed_on(placed, upper, around)
     }
 
-    /// `placed` on the upper level (`upper`) or its lower ground, `around` the natural levels
-    /// around its footprints ([`AdventureGround::levels_around`]), and that level's heights there,
-    /// sorted: its root's plug one cell above their median, its ramp ([`FLOOR_RAMP`]) half the
-    /// largest step from its floor to them. `None` where the floor would lie at or under its
-    /// site's liquid of any kind ([`AdventureGround::liquid_top`]), or on legacy ground on the
-    /// shore or under the sea's level.
+    /// `placed` on the upper level (`upper`) or its lower ground. `around` is the natural levels
+    /// around its footprints ([`AdventureGround::levels_around`]), with that level's heights
+    /// there, sorted. Its root's plug sits one cell above their median. Its ramp ([`FLOOR_RAMP`])
+    /// is half the largest step from its floor to them.
     fn placed_on(
         &self,
         placed: PlacedDungeon,
@@ -1084,7 +1001,7 @@ impl AdventureGround {
         let floor = *heights.get(heights.len() / 2)?;
         let [x, _, z] = placed.origin;
         // Legacy ground under the sea's level is shore; a redone shape's dry ground there is land
-        // (the Uplands' floor lies under it on a third of its columns, OBSERVED dry).
+        // (the Uplands' floor lies under it on a third of its columns, dry in captures).
         let legacy = self.legacy_of(self.natural_at(x, z).zone).is_some();
         let liquid = self.liquid_top(x, z).map(|(top, _)| top);
         let least = liquid.max(legacy.then_some(self.sea_level()));
@@ -1099,9 +1016,10 @@ impl AdventureGround {
         Some((placed, heights))
     }
 
-    /// Whether `placed`, `around` the levels of the ring around its footprints, stands on its
-    /// ground's upper level: [`UPPER_SHARE`] of the ring has one, and its shape stands a floor at
-    /// their median on it ([`super::shapes::Shape::pad_level`]; a canopy's shape stands none).
+    /// Whether `placed`, with `around` the levels of the ring around its footprints, sits on its
+    /// ground's upper level. It does when [`UPPER_SHARE`] of the ring has one, and its shape
+    /// places a floor at their median on it ([`super::shapes::Shape::pad_level`]). A canopy's
+    /// shape places none.
     fn stands_upper(&self, placed: &PlacedDungeon, around: &[Levels]) -> bool {
         let mut uppers: Vec<i32> = around.iter().filter_map(|levels| levels.upper).collect();
         // A few dozen points: the conversions are exact.
@@ -1146,9 +1064,9 @@ impl AdventureGround {
         self.off_plateau(placed)
     }
 
-    /// Whether `placed`, [`CLEAR_MARGIN`] around it included, lies inside `hex`'s cell, as a
-    /// decoration stands inside its: each stands in its zone. A cell of the layout is convex, so
-    /// its box's corners do.
+    /// Whether `placed`, including [`CLEAR_MARGIN`] around it, lies inside `hex`'s cell, as a
+    /// decoration lies inside its cell, so that each stays in its zone. A cell of the layout is
+    /// convex, so it is enough that its box's corners do.
     fn in_cell(&self, hex: Hex, placed: &PlacedDungeon) -> bool {
         let ([x0, z0], [x1, z1]) = placed.extent();
         let m = CLEAR_MARGIN;
@@ -1181,8 +1099,8 @@ impl AdventureGround {
     }
 
     /// `kit` as a lair site of `hex` beside `others`, the hex's dungeons so far, on its upper
-    /// level where `upper`: assembled once by `draw`'s seeds and tried at the site's points
-    /// (module docs), each point refused counted in `refused`.
+    /// level where `upper`: assembled once by `draw`'s seeds and tried at the site's points,
+    /// each point refused counted in `refused`.
     fn lair_site(
         &self,
         hex: Hex,
@@ -1205,10 +1123,10 @@ impl AdventureGround {
         })
     }
 
-    /// `layout` of `kit` as a lair of `hex` at `point`, its plug one cell above the median natural
-    /// ground around its footprints on the upper level where `upper`, else on the lower ground,
-    /// beside `others`, the hex's dungeons so far, and the large dungeons near, if the point holds
-    /// it (module docs).
+    /// `layout` of `kit` as a lair of `hex` at `point`. Its plug sits one cell above the median
+    /// natural ground around its footprints, on the upper level where `upper`, else on the lower
+    /// ground. It goes beside `others`, the hex's dungeons so far, and the large dungeons near, if
+    /// the point holds it.
     fn lair_at(
         &self,
         hex: Hex,
@@ -1239,9 +1157,9 @@ impl AdventureGround {
         if !upper && self.wet(x, z) {
             return Err(Refusal::Sea);
         }
-        // A 3 × 3 grid over its footprint's box, and the ring around it, on its level (a lair
-        // drawn on the upper level stands there or nowhere): the grid alone, read first, may
-        // already rise and fall too far.
+        // A 3 * 3 grid over its footprint's box, and the ring around it, on its level (a lair drawn
+        // on the upper level is placed there or nowhere). The grid alone, read first, may already
+        // rise and fall too far.
         let ([x0, z0], [x1, z1]) = lair.extent();
         let grid = |low: i32, high: i32| [low, low + (high - low) / 2, high];
         let mut heights: Vec<i32> = (grid(x0, x1).into_iter())
@@ -1272,16 +1190,15 @@ impl AdventureGround {
 
     /// Whether `lair`, a lair of `hex`, keeps clear of the large dungeons near, its hex's and its
     /// neighbours' ([`AdventureGround::large_of`]): its boss spot `large_gap` from each one's plug,
-    /// its footprints `gap` from each one's ([`far_apart`]). Only a large dungeon whose square
-    /// comes that near is worked out.
+    /// its footprints `gap` from each one's ([`far_apart`]).
     fn clear_of_larges(&self, hex: Hex, lair: &PlacedDungeon) -> bool {
         let tuning = &self.dungeons.tuning;
         let (gap, large_gap) = (tuning.gap, tuning.large_gap);
         let [bx, _, bz] = lair.record_spot();
         let ([x0, z0], [x1, z1]) = lair.extent();
-        // A square's middle lies within SQUARE_REACH of its hex's site, its corners half its
-        // diagonal farther: a boss spot farther than that and the gaps, the lair's box included,
-        // from a site meets nothing of that hex's.
+        // A square's middle lies within SQUARE_REACH of its hex's site, and its corners half its
+        // diagonal farther. So a boss spot farther than that plus the gaps, the lair's box
+        // included, from a site meets nothing of that hex's.
         let half_diagonal = f64::from(LARGE_SQUARE) / std::f64::consts::SQRT_2;
         let lair_reach = large_gap.max(gap + (x1 - x0) + (z1 - z0));
         let reach = SQUARE_REACH + half_diagonal + f64::from(lair_reach);
@@ -1309,8 +1226,9 @@ impl AdventureGround {
         })
     }
 
-    /// The natural heights, sorted, around `placed`'s footprints on the level it stands on
-    /// ([`PlacedDungeon::upper`]; the points with none left out): [`AdventureGround::levels_around`].
+    /// Returns the natural heights, sorted, around `placed`'s footprints on the level it sits on
+    /// ([`PlacedDungeon::upper`]; points with none are left out):
+    /// [`AdventureGround::levels_around`].
     #[cfg(test)]
     pub(super) fn ground_around(&self, placed: &PlacedDungeon) -> Vec<i32> {
         let mut heights: Vec<i32> = (self.levels_around(placed).into_iter())
@@ -1428,14 +1346,7 @@ impl AdventureGround {
             .collect()
     }
 
-    /// The floor at `(x, z)`, `natural` its column's own ground (design wg2 3.3 step 7): under a
-    /// lot's floor in its column ([`super::lots`]), a dungeon's or a spawn shrine's
-    /// ([`super::shrines`]) floor within its pieces' footprints, easing back to the column's own
-    /// height over their ramps around them ([`eased`]), its own height elsewhere. A floor on an
-    /// upper level ([`Level::Upper`], a lair or a shrine on a slab) gives an Upper pad, eased from
-    /// the column's upper top, and leaves its Base height to the lower ground's floors. Within its
-    /// shape's keep-out of a footprint or a lot, the column's own height is its shape's plan
-    /// height.
+    /// Returns the floor at `(x, z)`, with `natural` the column's own ground.
     pub(super) fn padded(&self, x: i32, z: i32, natural: &Natural) -> Pad {
         if let Some(lot) = self.lot_of(x, z) {
             return Pad::none(lot.floor - 1);
@@ -1621,10 +1532,6 @@ impl AdventureGround {
     /// The objects a placed dungeon's pieces place ([`PlacedDungeon::objects`]), read as its cells
     /// are ([`AdventureGround::dungeon_cells`]): from the kits' pieces, else a pad's (a trader
     /// ship's lone blueprint, an outpost).
-    ///
-    /// # Errors
-    ///
-    /// [`crate::WorldError::InvalidContent`] when its pieces cannot be read.
     pub fn dungeon_objects(
         &self,
         dungeon: &PlacedDungeon,
@@ -1654,11 +1561,9 @@ impl AdventureGround {
         })
     }
 
-    /// The dungeons past the [`MAP_RINGS`] of the spawn's hex whose map records
-    /// ([`PlacedDungeon::record_spot`]) lie within [`MAP_REACH`] of the column `(x, z)`, with
-    /// their hexes: those a player there brings onto the map. They stand in the hexes about its
-    /// own, the ones its column's ground reads ([`AdventureGround::dungeons_covering`]), which
-    /// reach well past [`MAP_REACH`] (ours, a hex's size of 115 blocks).
+    /// Returns the dungeons past the [`MAP_RINGS`] of the spawn's hex whose map records
+    /// ([`PlacedDungeon::record_spot`]) lie within [`MAP_REACH`] of the column `(x, z)`, with their
+    /// hexes: those that a player there brings onto the map.
     #[must_use]
     pub fn dungeons_near(&self, x: i32, z: i32) -> Vec<(Hex, Arc<PlacedDungeon>)> {
         let home = Hex::at(x as f32 + 0.5, z as f32 + 0.5, self.layout.hex_size());
@@ -1683,13 +1588,9 @@ impl AdventureGround {
             .collect()
     }
 
-    /// The dungeons standing in the hexes within [`MAP_RINGS`] of the spawn's, in ring order and
-    /// each hex's in its order: the world map's list from the world's load (trvd's
-    /// `worldmapdungeon`); in a gem world only those whose records lie in the cells its entry
-    /// reveals around the spawn ([`crate::explored::in_entry_disc`]). A trader ship has no record
-    /// (OBSERVED, notes/water/ships-traders.md section 3: none within 45 blocks of a ship), nor a
-    /// prop (notes/water/gap-2-5.md: no worldmapdungeon record), here nor in
-    /// [`AdventureGround::dungeons_near`].
+    /// Returns the dungeons placed in the hexes within [`MAP_RINGS`] of the spawn's, in ring order
+    /// and in each hex's order: the world map's list from the world's load (trvd's
+    /// `worldmapdungeon`).
     #[must_use]
     pub fn mapped_dungeons(&self) -> Vec<(Hex, Arc<PlacedDungeon>)> {
         let gem = self.gem_rules().is_some();

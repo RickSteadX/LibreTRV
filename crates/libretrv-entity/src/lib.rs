@@ -1,22 +1,5 @@
-//! The client's component classes as a schema, and entity bodies built and checked against it.
-//!
-//! This crate is the layer under trvd's player builder:
-//!
-//! - [`Schema`] is `protocol/components/p1-103-457.yaml`: every component class the 103-457 client
-//!   registers, read from the client's code (docs/research/protocol-map/components.md).
-//! - [`Body`], [`Delta`] and [`ObjectBuilder`] build a component's body, a change of one the client
-//!   holds and an object of a nested class, taking only fields the class has, in the type it reads;
-//!   a field not given keeps the client's default.
-//! - [`EntityBuilder`] frames bodies into an entity, [`UpdateBuilder`] into the component run
-//!   `WORLD_ENTITY_UPDATE` field 1 carries.
-//! - [`ComponentView`], [`EntityView`], [`UpdateView`] and [`ObjectView`] read them back against
-//!   the schema and report what it does not expect; [`plot_lot`] reads a plot's lot.
-//! - [`others_view`] and [`others_body`] give what other players get of a player: its own entity
-//!   without the fields only the owner gets (OBSERVED on strangers' entities).
-//! - [`wires`] names the component wire ids, and [`rules`] checks an encoded own player against the
-//!   client's rules.
-//!
-//! Nothing here comes from a capture.
+//! The client's component classes as a schema, plus builders and readers for entity bodies that
+//! are checked against it. trvd's player builder sits on top of this crate.
 
 mod body;
 mod delta;
@@ -51,7 +34,7 @@ pub struct EntityBuilder {
 }
 
 impl EntityBuilder {
-    /// An entity of this kind byte and id with no components.
+    /// Creates an entity with this kind byte and id and no components.
     pub fn new(kind: u8, id: i64) -> Self {
         Self {
             kind,
@@ -72,19 +55,19 @@ impl EntityBuilder {
         Ok(self.push(&body))
     }
 
-    /// Appends a component whose body was encoded elsewhere (the entity's own section 0x00, which
-    /// is not a registered component).
+    /// Appends a component whose body was encoded elsewhere, such as section 0x00 with the
+    /// entity's own fields, which is not a registered component.
     pub fn push_raw(&mut self, wire: u64, body: Vec<u8>) -> &mut Self {
         self.components.push((wire, body));
         self
     }
 
-    /// The component wire ids, in order.
+    /// Returns the component wire ids, in order.
     pub fn wires(&self) -> impl Iterator<Item = u64> + '_ {
         self.components.iter().map(|(wire, _)| *wire)
     }
 
-    /// The framed entity: `[kind][zigzag id][uleb length][components]`.
+    /// Frames the entity as `[kind][zigzag id][uleb length][components]`.
     pub fn assemble(&self) -> Vec<u8> {
         binfab::assemble_entity(&binfab::Entity {
             kind: self.kind,

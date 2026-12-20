@@ -1,7 +1,7 @@
-//! The game actions end to end, with the small protocol client and two players in the hub: the
-//! world ping and clock, a mount the other player sees, jumps, glides and facing relayed, and
-//! interactions cancelled or carried out (docs/research/s7-net-events.md;
-//! `crates/libretrvd/src/world/actions.rs`).
+//! The game actions end to end, with the small protocol client and two players in the hub. It
+//! covers the world ping and clock, a mount the other player sees, and jumps, glides and
+//! facing relayed. Also interactions cancelled or carried out
+//! (`crates/libretrvd/src/world/actions.rs`).
 
 mod support;
 
@@ -55,8 +55,8 @@ async fn expect_action_update(conn: &mut Client) -> ActionUpdate {
 }
 
 /// The next `actions` conveyance or hide-mask updates and `rigs` rig updates of `conn`, in whatever
-/// order they come: the world host's rig update goes after the action's own frames on the
-/// rider's connection, and between its relays on the others'.
+/// order they come. The world host's rig update goes after the action's own frames on the rider's
+/// connection, and between its relays on the others'.
 async fn updates_and_rigs(
     conn: &mut Client,
     actions: usize,
@@ -98,7 +98,7 @@ async fn two_players(harness: &Harness, glyphs: (u64, u64)) -> (Player, Player) 
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn the_world_ping_is_answered_and_the_world_clock_resent() {
+async fn answers_world_ping() {
     let period = Duration::from_millis(400);
     let harness = Harness::start_with(Options {
         timeouts: Timeouts {
@@ -177,7 +177,7 @@ async fn the_world_ping_is_answered_and_the_world_clock_resent() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_mount_is_shown_to_the_rider_and_the_other_player() {
+async fn mount_shown_to_both_players() {
     use libretrvd::world::content::SYNTHETIC_MARK;
 
     // The real client's mount, all in one frame: the interaction on the mount item (the one the
@@ -214,7 +214,7 @@ async fn a_mount_is_shown_to_the_rider_and_the_other_player() {
         a.world.send(&message).await;
     }
     // The rider: the mask 1 without a kind (its client picks its own), then the mask, then the
-    // mount's CooldownComplete 0.6 s after the use; the world host's update taking the sword
+    // mount's CooldownComplete 0.6 s after the use. The world host's update taking the sword
     // off its rig, from its key, comes between them in either order.
     let (updates, rigs) = updates_and_rigs(&mut a.world, 2, 1).await;
     assert_eq!(
@@ -307,7 +307,7 @@ async fn a_mount_is_shown_to_the_rider_and_the_other_player() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn jumps_glides_and_facing_are_relayed_to_the_other_player() {
+async fn relays_jumps_glides_facing() {
     let harness = Harness::start().await;
     let (mut a, mut b) = two_players(&harness, (900_000_000_000_304, 900_000_000_000_305)).await;
 
@@ -469,7 +469,7 @@ async fn jumps_glides_and_facing_are_relayed_to_the_other_player() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn interactions_are_cancelled_unless_trvd_carries_them_out() {
+async fn cancels_unhandled_interactions() {
     let harness = Harness::start().await;
     let (mut a, mut b) = two_players(&harness, (900_000_000_000_306, 900_000_000_000_307)).await;
     let hub_spawn = harness.server().worlds()[0].spawn;
@@ -562,11 +562,11 @@ async fn interactions_are_cancelled_unless_trvd_carries_them_out() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn hostile_game_actions_change_nothing_and_close_nothing() {
+async fn hostile_actions_change_nothing() {
     let harness = Harness::start().await;
     let (mut a, mut b) = two_players(&harness, (900_000_000_000_308, 900_000_000_000_309)).await;
     let hostile = [
-        // Parameters that do not read, or not in the event's layout.
+        // Parameters that don't read, or not in the event's layout.
         client_event(a.entity, net_event::PING, &[text("x")], Some(84)),
         client_event(
             a.entity,
@@ -657,7 +657,7 @@ async fn events_until(conn: &mut Client, last: &str) -> Vec<(u64, String, Vec<Pa
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_player_killed_in_pvp_respawns_when_its_client_asks() {
+async fn pvp_death_respawns_on_request() {
     use libretrv_admin::results::WorldPvpReport;
     use libretrv_admin::{Request, WorldName, WorldPvpParams, WorldRef};
 
@@ -683,7 +683,7 @@ async fn a_player_killed_in_pvp_respawns_when_its_client_asks() {
 
     // A's class abilities hit B, who stands beside it at the spawn, until B dies. A lethal hit
     // first leaves it at 1: 0, then 1, then OnDeathSave. Only the next shows 0 alone, with no
-    // OnDeathSave, then the dying effects and OnPlayerDeath, no death screen event (OBSERVED PC).
+    // OnDeathSave, then the dying effects and OnPlayerDeath, no death screen event.
     let mut saved = false;
     let mut died = None;
     for counter in 1..=12 {
@@ -778,7 +778,7 @@ fn chosen_mount(blob: &[u8], class: usize) -> (Option<String>, usize) {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_chosen_mount_is_on_the_next_entry_too() {
+async fn chosen_mount_persists() {
     use libretrvd::world::content::SYNTHETIC_MARK;
 
     let harness = Harness::start().await;
@@ -801,7 +801,8 @@ async fn a_chosen_mount_is_on_the_next_entry_too() {
     let first = format!("collections/mount/{SYNTHETIC_MARK}_1");
     let second = format!("collections/mount/{SYNTHETIC_MARK}_2");
     assert_eq!(chosen_mount(&own(&a), 9), (Some(first), 2));
-    // The collections window's Equip (kind 2, the key): the own update holds the choice.
+    // The collections window's Equip (kind 2, the key): the update of the player's own entity holds
+    // the choice.
     a.world
         .send(&client_event(
             a.entity,

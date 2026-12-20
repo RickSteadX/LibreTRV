@@ -1,12 +1,4 @@
 //! One continuous zlib stream per direction (RFC 1950 header, window bits 15, no dictionary).
-//!
-//! A sender compresses every [`Flag::Deflated`](crate::Flag::Deflated) payload as the next
-//! chunk of its direction's single stream and ends the chunk with a sync flush (`00 00 ff ff`);
-//! it never finishes the stream (INFERRED for the official server, p1-frame-layer.md section 4).
-//! Back-references cross frames, so a receiver keeps one inflater for the whole connection. It
-//! feeds each unpadded chunk in full and treats "all input consumed and no more output" as the
-//! end of the chunk; it never waits for `StreamEnd` (p4-content-formats.md section 0.4 describes
-//! the flate2 1.1 / miniz_oxide behaviour this relies on).
 
 use std::fmt;
 
@@ -160,10 +152,6 @@ impl Inflater {
     }
 
     /// Inflates one chunk into `out`, which must not grow beyond `limit` bytes.
-    ///
-    /// On failure the stream is unusable from then on and `out` keeps the bytes produced
-    /// before the failure: at most `limit` of them, except with [`InflateFail::Limit`], which
-    /// leaves `limit + 1`.
     pub(crate) fn inflate(
         &mut self,
         input: &[u8],
@@ -295,7 +283,7 @@ mod tests {
     }
 
     #[test]
-    fn chunks_are_sync_flushed_with_one_header() {
+    fn chunks_sync_flush_one_header() {
         let mut deflater = Deflater::new(6);
         let first = deflate(&mut deflater, b"hello hello hello");
         assert_eq!(&first[..2], &[0x78, 0x9c], "zlib header, level 6");
@@ -310,7 +298,7 @@ mod tests {
     }
 
     #[test]
-    fn every_level_round_trips_and_writes_a_valid_header() {
+    fn every_level_round_trips() {
         for level in 0..=12 {
             let mut deflater = Deflater::new(level);
             let mut inflater = Inflater::default();
@@ -385,7 +373,7 @@ mod tests {
     }
 
     #[test]
-    fn output_buffer_stays_close_to_the_output() {
+    fn output_buffer_stays_tight() {
         // A small chunk inflates in one call, and confirming its end does not grow the buffer.
         let small = Deflater::new(6).chunk_for_test(&text(300, 3));
         let mut out = Vec::new();
@@ -454,7 +442,7 @@ mod tests {
     }
 
     #[test]
-    fn a_failure_never_leaves_more_than_the_limit() {
+    fn failure_stays_within_limit() {
         // A stored block of 137 bytes, then a block of the reserved type 3: the inflater
         // produces the data and fails in the same call.
         let mut chunk = vec![0x78, 0x01, 0x00]; // header, then BFINAL 0 and BTYPE 00, aligned

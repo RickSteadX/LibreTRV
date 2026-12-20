@@ -1,14 +1,14 @@
-//! The tier of each place of a cave (G3): by room slot, 64 blocks a side, and past the rooms by
-//! the main path's tier planes (the airlocks' faces, gap-2-2 §2: the tier changes past the face).
+//! The tier of each place of a cave: by room slot, 64 blocks a side, and past the rooms by
+//! the main path's tier planes (the airlocks' faces: the tier changes past the face).
 
 use std::collections::BTreeMap;
 
 use crate::instance::Instance;
 
-/// A room slot's edge, in blocks (gen-a: the kits' 64³ frame).
+/// A room slot's edge, in blocks (the kits' 64^3 frame).
 pub const SLOT_EDGE: i32 = 64;
 
-/// The tier of each room slot of a cave (G3).
+/// The tier of each room slot of a cave.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct CaveTiers {
     /// Each room slot's tier, by slot (block position / [`SLOT_EDGE`], floored).

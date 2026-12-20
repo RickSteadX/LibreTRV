@@ -1,11 +1,7 @@
 //! Shared test support: trvd in-process on loopback with OS-assigned ports and arbitrary test
-//! keys, serving a synthetic hub entry whose players it builds from made-up class bodies unless a
-//! test brings its own entry ([`synthetic_entry`]), and a small protocol client built from
-//! libretrv-frame and libretrv-codec (not libretrv-client). The end-to-end tests drive trvd with
-//! libretrv-client instead ([`e2e`]).
-//!
-//! Every value here is obviously fake: tickets are minted with `mint_local_ticket`, emails end
-//! in `example.invalid`, and the framing keys are made-up bytes.
+//! keys. It serves a synthetic hub entry whose players it builds from made-up class bodies,
+//! unless a test brings its own entry ([`synthetic_entry`]). Also a small protocol client built
+//! from libretrv-frame and libretrv-codec (not libretrv-client).
 
 #![allow(dead_code)] // every test binary uses a different part
 
@@ -93,10 +89,7 @@ pub fn short_tempdir() -> TempDir {
         .unwrap()
 }
 
-/// Test settings: short timeouts so failures show quickly. Like trvd's defaults there is no
-/// client-silence limit; a test that needs one sets `idle` itself. AS keepalives, map-data pings
-/// and world time synchronizations are rare, so that tests which read every message see none; a
-/// test of them shortens them.
+/// Test settings: short timeouts so failures show quickly.
 pub fn timeouts() -> Timeouts {
     Timeouts {
         login: Duration::from_secs(5),
@@ -684,7 +677,7 @@ pub fn chat_line(text: &str) -> RawMessage {
 }
 
 /// A chat line on `channel` as the real client sends it on the AS: `SD_SEND_CHAT` holding
-/// `CHAT_MESSAGE {7: text, 9: channel, 10: 1}` (S1).
+/// `CHAT_MESSAGE {7: text, 9: channel, 10: 1}`.
 pub fn chat_line_on(text: &str, channel: &str) -> RawMessage {
     session_data(wire::SdSendChat {
         chat: wire::ChatMessage {
@@ -697,7 +690,7 @@ pub fn chat_line_on(text: &str, channel: &str) -> RawMessage {
     })
 }
 
-/// The client's request to join the global chat channel `name` on the AS (S1).
+/// The client's request to join the global chat channel `name` on the AS.
 pub fn global_join(name: &str) -> RawMessage {
     session_data(wire::ChannelJoin {
         channel_name: name.to_owned(),
@@ -777,17 +770,14 @@ pub enum Read {
 pub struct Client {
     framed: Box<Framed<TcpStream, FrameCodec>>,
     inbox: VecDeque<RawMessage>,
-    /// Mobs this client was shown ([`expect_mobs`]): what they do while alive (their net events
-    /// and entity updates, activations aside) is passed over, as their AI runs on its own clock,
-    /// and so is what their hits do to the players, who always have health: the hit's health
-    /// events and the health updates while it comes back.
+    /// Mobs this client was shown ([`expect_mobs`]). What they do while alive (their net events
+    /// and entity updates, activations aside) is passed over, as their AI runs on its own clock.
+    /// So is what their hits do to the players, who always have health: the hit's health events
+    /// and the health updates while it comes back.
     pub mobs: std::collections::BTreeSet<u64>,
     /// Whether a badge the world pays on its own clock is passed over: its `OnCompletedBadge`, its
     /// mastery's `GrantExperience` (a `collections/badge/` source), and the store, claims and
-    /// mastery updates of its claim ([`badge_payout`]). An install's subclass badge (15 classes at
-    /// Power Rank 22) is paid at the first think to every account that owns the classes, since
-    /// Geode mastery 1 lifts each class to 24. A thread step the world completes on its clock is
-    /// passed over too: its `OnCompletedObjective` and its 0x23A update.
+    /// mastery updates of its claim ([`badge_payout`]).
     pub badges_aside: bool,
 }
 
@@ -1043,9 +1033,6 @@ pub struct AsSession {
 
 /// Whether `message` updates the own counters alone, 0x1F2 and 0x258 (`protocol::metrics_delta`):
 /// the seconds in a world move them at each tally flush, every data/metrics.yaml `flush_every_s`.
-/// Whether `message` is part of a badge's payout or of a thread step's completion, which an older
-/// account's threads make at its first think, their gates met by its done golden thread
-/// ([`Client::badges_aside`]).
 fn badge_payout(message: &RawMessage) -> bool {
     use libretrvd::world::net_event::{Param, parse_params};
     if let Ok(event) = wire::WorldNetEvent::from_raw(message) {
@@ -1224,12 +1211,12 @@ pub async fn world_login_flow(
             .as_ref(),
         protocol::PRE_CHALLENGE_FIELD_0
     );
-    // The real client answers with the login pair only (S1).
+    // The real client answers with the login pair only.
     conn.send_login(&world_login(glyph, resp1, nonce, &ticket))
         .await;
     let finished = conn.expect(wire::WorldLoginFinished::TYPE_ID).await;
     let typed = wire::WorldLoginFinished::from_raw(&finished).unwrap();
-    // The client fails the login on any result code but 0 (FACT, `protocol::world_login_refused`).
+    // The client fails the login on any result code but 0 (`protocol::world_login_refused`).
     if typed.status.as_ref().is_some_and(|status| status.code != 0) {
         return Err((conn, finished));
     }

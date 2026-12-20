@@ -1,6 +1,6 @@
 //! Titles and name colours (migration 0038): the titles an account owns, each with its favourite
 //! and seen flags and where it is worn, and the name colours it holds until they expire. The
-//! world host keeps the copy its client is told; these rows outlive it.
+//! world host keeps the copy that is sent to the client; these rows outlive it.
 
 use rusqlite::{Connection, OptionalExtension, params};
 

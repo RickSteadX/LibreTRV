@@ -1,27 +1,28 @@
-# wolvesDen: its delve tier dressing (D1b), its own row; the rules every row shares are data/delves/dressing.yaml.
-# A placeholder (gap-2-5 §3-4): the capture never entered this biome. Its ranges are its twin's, its colours and
-# sets from the install (F) or ours; every value is ours unless marked.
-src: gap-2-5 §3-4 (ours on the twin Volcano)
+# wolvesDen: its delve tier dressing, its own row; the rules every row shares are
+# data/delves/dressing.yaml. A placeholder: the official dressing of this biome is unknown. Its
+# ranges are its twin's. Its colours and sets come from the install where marked F. Every unmarked
+# value is a guess.
+src: chosen here on its twin Volcano; the capture never entered this biome
 key: wolvesDen
 dressing: placeholder
 twin: Volcano
-colour: 0x6F4823          # ours: the memento's darkest theme colour (gap-2-5 §3)
-tint: [[0.275, 0.331], [0.361, 0.413]]   # ours: the twin's
-liquid: {still: 19, flowing: 65, bits: 0, flowed: 1132}   # ours: water
-ornaments:            # tag 9: a hanger of a set, grown down from the slot (the shape ours)
-  fill: 0.65             # ours: the twin's fill and size; the set's colours (F)
+colour: 0x6F4823          # the memento's darkest theme colour
+tint: [[0.275, 0.331], [0.361, 0.413]]   # the twin's
+liquid: {still: 19, flowing: 65, bits: 0, flowed: 1132}   # water
+ornaments:            # tag 9: a hanger of a set, grown down from the slot
+  fill: 0.65             # the twin's fill and size; the set's colours (F)
   size: [10, 32]
   hangers:
     - {weight: 0.4, parts: [{kind: 21, colours: [0xCDC6BA, 0xBCB5A8, 0xA7A093]}]}   # wolfsden_bone
     - {weight: 0.3, parts: [{kind: 21, colours: [0x880C22, 0x760C1F]}]}   # wolfsden_cloth
     - {weight: 0.3, parts: [{kind: 21, colours: [0x423D38, 0x413A32]}]}   # wolfsden_root
-sources: 1.0            # tag 10: ours: the twin's
+sources: 1.0            # tag 10: the twin's
 lights:               # tag 11
-  fill: 0.76             # ours: the twin's fill; the picks gap-2-5 §4.2
+  fill: 0.76             # the twin's fill; the picks chosen here
   pick:
     - {taglight: red, weight: 1}
     - {taglight: white_dim, weight: 1}
-# decor: ours: its plants, its kind-34 range less its props (gap-2-5 §2.2, §4), a particle by name
+# decor: its plants, its kind-34 range less its props, a particle by name
 decor:
   - {at: wall, kind: 63, rot: 1, plant: geode_cave_wallflowers, n: 13}
   - {at: ceiling, kind: 63, plant: geode_cave_acrobatbark, n: 13}

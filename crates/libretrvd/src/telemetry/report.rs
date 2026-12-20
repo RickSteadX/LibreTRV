@@ -17,8 +17,7 @@ use super::catalog::{Catalog, Expects};
 const UNANSWERED: [&str; 4] = ["unhandled", "undecodable", "not_served", "cancelled"];
 /// Outcomes that leave a call unanswered unless it needs no answer (data/telemetry.yaml
 /// `silent:`): read and dropped, in a layout trvd does not read, an item RPC's payload of
-/// another shape, an RPC with no interaction. `ignored:by_design` and `ignored:refused` are not
-/// among them: the official server answered nothing either, or trvd answered the refusal.
+/// another shape, an RPC with no interaction.
 const DROPPED: [&str; 4] = [
     "ignored",
     "ignored:layout",

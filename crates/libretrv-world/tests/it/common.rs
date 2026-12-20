@@ -1,7 +1,4 @@
 //! Shared fixtures: content shaped like build 103-455, stores, accounts and event helpers.
-//!
-//! Glyph account ids here are obviously fake (`test-glyph-0001`); no real ticket, email or account
-//! id appears anywhere in these tests.
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -17,7 +14,7 @@ use libretrv_world::{
     WorldSpec,
 };
 
-/// The 20 class file stems of build 103-455 (docs/research/s6-content-census.md §4).
+/// The 20 class file stems of build 103-455.
 pub const CLASS_STEMS: [&str; 20] = [
     "adventurer",
     "bard",
@@ -416,8 +413,8 @@ pub fn uncrowded(install: &libretrv_content::Install, prefab: &str) -> Arc<World
     Arc::new(content)
 }
 
-/// How long [`mob`]'s mobs stand after their birth: the tests' timings hold them still for their
-/// first ticks, where the data's wake (40 ms, OBSERVED) would set them moving.
+/// How long [`mob`]'s mobs stand after their birth. The tests' timings hold them still for their
+/// first ticks, where the data's wake (40 ms) would set them moving.
 pub const MOB_WAKE: std::time::Duration = std::time::Duration::from_millis(250);
 
 /// A mob of `kind` born with `health`, of the built-in data, standing [`MOB_WAKE`].

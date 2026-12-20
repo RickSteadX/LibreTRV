@@ -1,6 +1,6 @@
 //! The effect store's rules on made-up prefabs built through libretrv-content's structs (module
 //! docs), in a hub of the registry with made-up players and mobs. The chain test mirrors the ice
-//! mage's iceshards chain (the note's sections 2.1 and 4.1) under made-up paths and numbers.
+//! mage's iceshards chain under made-up paths and numbers.
 
 use crate::data::Data;
 use std::sync::Arc;
@@ -31,7 +31,7 @@ const SOULS: u32 = 1;
 
 // made-up prefabs
 
-/// A duration that never ends: the base's default, −FLT_MAX.
+/// A duration that never ends: the base's default, -FLT_MAX.
 const NEVER: f32 = f32::MIN;
 
 fn tagged(mut prefab: Prefab, tags: &[&str]) -> Prefab {
@@ -61,7 +61,7 @@ fn immune(mut prefab: Prefab, tags: &[&str]) -> Prefab {
     prefab
 }
 
-/// A snare: MovementSpeed × `factor` for `duration`, the holder its mods' source.
+/// A snare: MovementSpeed * `factor` for `duration`, the holder its mods' source.
 fn snare(path: &str, duration: f32, factor: f32) -> Prefab {
     stats(
         path,
@@ -334,7 +334,7 @@ impl Rig {
 const MARK: &str = "abilities/test/mark";
 
 #[test]
-fn a_unique_effect_is_refused_while_its_holder_holds_it_from_any_caster() {
+fn unique_effect_refused_while_held() {
     let mut rig = Rig::new([unique(bare(MARK, 1.0))]);
     let (alice, bob) = (rig.join(1), rig.join(2));
     let mob = rig.mob(1);
@@ -351,7 +351,7 @@ fn a_unique_effect_is_refused_while_its_holder_holds_it_from_any_caster() {
 }
 
 #[test]
-fn an_immunity_tag_among_the_holders_effects_refuses_an_effect() {
+fn immunity_tag_refuses_effect() {
     let ward = tagged(bare("abilities/test/ward", 5.0), &["TestWard"]);
     let warded = immune(bare("abilities/test/warded", 5.0), &["testward"]);
     let calm = immune(bare("abilities/test/calm", 5.0), &["transient"]);
@@ -392,7 +392,7 @@ fn an_immunity_tag_among_the_holders_effects_refuses_an_effect() {
 /// A mob of a kind whose prefab carries a tag refuses an effect immune to it, through its kind
 /// ([`crate::mobs::MobKind::of`]); a mob of no prefab takes it.
 #[test]
-fn a_mob_whose_prefab_tag_makes_it_immune_refuses_that_effect() {
+fn immune_prefab_tag_refuses_effect() {
     use libretrv_content::tables::BlockAttacks;
     let mut rig = Rig::new([immune(bare("abilities/test/warded", 5.0), &["testward"])]);
     let alice = rig.join(1);
@@ -426,7 +426,7 @@ fn a_mob_whose_prefab_tag_makes_it_immune_refuses_that_effect() {
 }
 
 #[test]
-fn a_running_cooldown_for_its_path_refuses_an_effect_on_a_player() {
+fn path_cooldown_refuses_effect() {
     let mut rig = Rig::new([bare(MARK, 1.0)]);
     let alice = rig.join(1);
     rig.registry
@@ -444,7 +444,7 @@ fn a_running_cooldown_for_its_path_refuses_an_effect_on_a_player() {
 
 /// A slot swap of base f6 false is refused while its holder holds any slot swap.
 #[test]
-fn a_slot_swap_of_base_f6_false_is_refused_while_its_holder_holds_any_slot_swap() {
+fn second_slot_swap_refused() {
     use libretrv_content::tables::{SLOT_SWAP_COMPONENT, SlotSwap};
     const STEALTH: &str = "abilities/test/stealth_swap";
     const FINAL: &str = "abilities/test/final_swap";
@@ -489,7 +489,7 @@ fn a_slot_swap_of_base_f6_false_is_refused_while_its_holder_holds_any_slot_swap(
 }
 
 #[test]
-fn can_apply_asks_canapply_alone_and_refuses_a_missing_holder_or_prefab() {
+fn can_apply_refuses_missing_holder() {
     let guard = intercept(
         "abilities/test/guard",
         NEVER,
@@ -541,7 +541,7 @@ fn can_apply_asks_canapply_alone_and_refuses_a_missing_holder_or_prefab() {
 const SNARE: &str = "abilities/test/snare";
 
 #[test]
-fn a_copy_from_the_same_caster_refreshes_and_one_from_another_caster_is_added() {
+fn same_caster_refreshes_copy() {
     let mut rig = Rig::new([refreshable(snare(SNARE, 2.0, 0.5), true)]);
     let (alice, bob) = (rig.join(1), rig.join(2));
     let mob = rig.mob(1);
@@ -597,7 +597,7 @@ fn a_copy_from_the_same_caster_refreshes_and_one_from_another_caster_is_added() 
         [other]
     );
     // An add without a source keeps none: a refresh that carries one patches nothing (the
-    // goldens' `icicledrop_effect_snare` refreshes, f5 alone).
+    // captures' `icicledrop_effect_snare` refreshes, f5 alone).
     let bare_mob = rig.mob(1);
     let unsourced = added(
         rig.apply(bare_mob, alice, None, SNARE, Via::Hit, 2_700)
@@ -613,7 +613,7 @@ fn a_copy_from_the_same_caster_refreshes_and_one_from_another_caster_is_added() 
 }
 
 #[test]
-fn an_effect_ends_at_the_first_tick_past_its_duration() {
+fn effect_ends_past_duration() {
     let mut rig = Rig::new([bare(MARK, 1.0), bare("abilities/test/lasting", NEVER)]);
     let alice = rig.join(1);
     rig.join(2);
@@ -643,7 +643,7 @@ fn an_effect_ends_at_the_first_tick_past_its_duration() {
 }
 
 #[test]
-fn a_players_effect_lasts_its_duration_times_f7_and_a_mobs_its_duration() {
+fn player_duration_scales_by_f7() {
     let mut long = bare(MARK, 2.0);
     if let Some(effect) = &mut long.effect {
         effect.base.factor = 1.5;
@@ -657,7 +657,7 @@ fn a_players_effect_lasts_its_duration_times_f7_and_a_mobs_its_duration() {
             .outcome(),
     );
     let on_mob = added(rig.apply(mob, alice, None, MARK, Via::Hit, 0).outcome());
-    // 2 × 1.5 = 3 s on the mob, × 0.5 = 1.5 s on the player.
+    // 2 * 1.5 = 3 s on the mob, * 0.5 = 1.5 s on the player.
     assert_eq!(
         rig.effects().get(on_player).unwrap().end,
         Some(rig.at(1_500))
@@ -673,7 +673,7 @@ fn a_players_effect_lasts_its_duration_times_f7_and_a_mobs_its_duration() {
 // the kinds
 
 #[test]
-fn a_0x5c_applies_its_list_to_the_same_holder_and_caster_as_an_applier_in_map_f1() {
+fn effect_0x5c_applies_its_list() {
     let list = applier("abilities/test/list", &[MARK, "abilities/test/marked"]);
     let marked = tagged(bare("abilities/test/marked", 1.0), &["transient"]);
     let mut rig = Rig::new([list, bare(MARK, 1.0), marked]);
@@ -736,7 +736,7 @@ fn a_0x5c_applies_its_list_to_the_same_holder_and_caster_as_an_applier_in_map_f1
 }
 
 #[test]
-fn an_effects_mods_on_a_players_sheet_come_and_go_with_it_under_its_source() {
+fn player_sheet_mods_follow_effect() {
     let mut shield = prefab(
         "abilities/test/ward",
         0x106,
@@ -819,8 +819,8 @@ fn an_effects_mods_on_a_players_sheet_come_and_go_with_it_under_its_source() {
 }
 
 #[test]
-fn an_effects_equal_mods_go_on_a_players_sheet_plainly_not_merged() {
-    // Each names its source entity, which the adder's merge leaves alone (FACT `FUN_1408f17e0`).
+fn equal_mods_stay_unmerged() {
+    // Each names its source entity, which the adder's merge leaves alone (`FUN_1408f17e0`).
     let twice = stats(
         "abilities/test/twice",
         1.0,
@@ -851,10 +851,9 @@ const GUARD: &str = "abilities/test/shard_stun_guard";
 const BLAST: &str = "abilities/test/shard_blast_spawner";
 const SHARD_SNARE: &str = "abilities/test/shard_snare";
 
-/// The iceshards chain's shape (the note's section 2.1) under made-up paths and numbers: a 0x5C
-/// applying a counter, a stun, the stun's guard and a snare; two counters that each turn the next
-/// spawner from their caster into what follows; a guard that blocks the stun for ever; a spawner
-/// of an explosion.
+/// The iceshards chain's shape under made-up paths and numbers. A 0x5C applies a counter, a stun,
+/// the stun's guard and a snare. Two counters each turn the next spawner from their caster into
+/// what follows. A guard blocks the stun for ever. There is a spawner of an explosion.
 fn shard_chain() -> Vec<Prefab> {
     let stun = prefab(
         STUN,
@@ -918,7 +917,7 @@ fn caught(name: &str, into: Option<&str>) -> (String, Outcome) {
 }
 
 #[test]
-fn the_iceshards_chain_stuns_once_ever_turns_the_third_hit_into_the_explosion_and_starts_again() {
+fn iceshards_third_hit_explodes() {
     let mut rig = Rig::new(shard_chain());
     let (alice, bob) = (rig.join(1), rig.join(2));
     let mob = rig.mob(1);
@@ -1040,7 +1039,7 @@ fn the_iceshards_chain_stuns_once_ever_turns_the_third_hit_into_the_explosion_an
 }
 
 #[test]
-fn a_holder_immune_to_the_explosion_spawner_gets_no_spawn() {
+fn immune_holder_gets_no_spawn() {
     let mut rig = Rig::new(shard_chain());
     let alice = rig.join(1);
     let pinata = rig.mob(1);
@@ -1062,7 +1061,7 @@ fn a_holder_immune_to_the_explosion_spawner_gets_no_spawn() {
 }
 
 #[test]
-fn an_intercept_of_mode_0_or_5_lets_the_original_through_as_well() {
+fn passthrough_intercept_modes() {
     let echo = intercept(
         "abilities/test/echo",
         5.0,
@@ -1147,7 +1146,7 @@ fn an_intercept_of_mode_0_or_5_lets_the_original_through_as_well() {
 }
 
 #[test]
-fn an_apply_stops_after_max_steps_when_its_content_loops() {
+fn looping_apply_hits_max_steps() {
     // A 0x5C that lists itself three times would reach 3^9 prefabs by depth alone.
     let looping = applier("abilities/test/loop", &["abilities/test/loop"; 3]);
     let mut rig = Rig::new([looping]);
@@ -1166,7 +1165,7 @@ fn an_apply_stops_after_max_steps_when_its_content_loops() {
 }
 
 #[test]
-fn an_effect_tagged_not_interceptable_passes_an_intercept() {
+fn uninterceptable_effect_passes() {
     let guard = intercept(
         "abilities/test/guard",
         NEVER,
@@ -1196,7 +1195,7 @@ fn an_effect_tagged_not_interceptable_passes_an_intercept() {
 // mobs
 
 #[test]
-fn a_snare_on_a_shooting_mob_keeps_the_sheets_count_right() {
+fn snare_on_shooter_keeps_count() {
     let mut rig = Rig::new([snare(SNARE, 2.0, 0.5)]);
     let alice = rig.join(1);
     let fly = rig.mobs(
@@ -1298,7 +1297,7 @@ fn a_snare_on_a_shooting_mob_keeps_the_sheets_count_right() {
 }
 
 #[test]
-fn an_effects_mods_on_a_mob_take_the_holder_or_the_effect_as_their_source() {
+fn mob_effect_mods_pick_source() {
     let weaken = stats(
         "abilities/test/weaken",
         2.0,
@@ -1332,7 +1331,7 @@ fn an_effects_mods_on_a_mob_take_the_holder_or_the_effect_as_their_source() {
 }
 
 #[test]
-fn a_provoking_hit_takes_the_walking_slow_off_the_mobs_sheet() {
+fn provoking_hit_clears_walk_slow() {
     let mut rig = Rig::new([]);
     rig.join(1);
     let mob = rig.mob(1);
@@ -1361,7 +1360,7 @@ fn a_provoking_hit_takes_the_walking_slow_off_the_mobs_sheet() {
 }
 
 #[test]
-fn a_snared_mob_walks_slower_by_its_multiplier_and_at_full_speed_after_the_snare_ends() {
+fn snared_mob_walks_slower() {
     let mut rig = Rig::new([snare(SNARE, 1.0, 0.5)]);
     let alice = rig.join(1);
     let mob = rig.mob(1);
@@ -1416,7 +1415,7 @@ fn a_snared_mob_walks_slower_by_its_multiplier_and_at_full_speed_after_the_snare
 }
 
 #[test]
-fn a_mobs_death_drops_its_effects_without_events() {
+fn mob_death_drops_effects_silently() {
     let mut rig = Rig::new([snare(SNARE, 5.0, 0.5), bare(MARK, 5.0)]);
     let alice = rig.join(1);
     let mob = rig.mobs(1, MobSeed::new("testmob", Data::builtin(), 1.0), 1)[0];
@@ -1453,7 +1452,7 @@ fn a_mobs_death_drops_its_effects_without_events() {
 }
 
 #[test]
-fn an_ability_entity_holds_effects_once_told_and_its_0x11a_asks_for_its_spawn() {
+fn ability_entity_holds_effects() {
     let mut haste = stats(
         "abilities/test/haste",
         1.0,
@@ -1532,7 +1531,7 @@ fn an_ability_entity_holds_effects_once_told_and_its_0x11a_asks_for_its_spawn() 
 // the lifecycle
 
 #[test]
-fn a_players_death_ends_its_effects_with_their_removals() {
+fn player_death_removes_effects() {
     let mut rig = Rig::new([stats(
         "abilities/test/haste",
         NEVER,
@@ -1588,7 +1587,7 @@ fn a_players_death_ends_its_effects_with_their_removals() {
 }
 
 #[test]
-fn a_world_change_drops_the_players_effects_and_its_next_world_takes_its_stats_without_them() {
+fn world_change_drops_effects() {
     let mut rig = Rig::new([stats(
         "abilities/test/haste",
         NEVER,
@@ -1657,11 +1656,10 @@ fn a_world_change_drops_the_players_effects_and_its_next_world_takes_its_stats_w
 }
 
 /// The client predicts a player's health between the server's updates by its own health tick
-/// (FACT `FUN_1408c2810`): a second gives 0.1 × HealthRegen plus, with HealthRegen above 0, 0.005
-/// × its most, each an f32 product, and a HealthRegen held at 0 gives nothing. Every update
-/// trvd sends lands on that prediction, from the hit on, through a hold and up to the most.
+/// (`FUN_1408c2810`). A second gives 0.1 * HealthRegen plus, with HealthRegen above 0, 0.005 *
+/// its most, each an f32 product. A HealthRegen held at 0 gives nothing.
 #[test]
-fn a_hurt_players_updates_land_on_its_clients_prediction_and_stand_while_its_regen_is_held_at_0() {
+fn hurt_player_updates_match_prediction() {
     let mut rig = Rig::new([
         stats(
             "abilities/test/regen",
@@ -1690,7 +1688,7 @@ fn a_hurt_players_updates_land_on_its_clients_prediction_and_stand_while_its_reg
     rig.hurt_by_bob(0);
     let hurt = rig.registry.player_health(SessionId(1)).unwrap().now;
     assert_eq!(hurt, 700.0);
-    // Every tick of 40 ms for 14 s; the hold of HealthRegen × 0 from 2.2 s, for 2 s.
+    // Every tick of 40 ms for 14 s; the hold of HealthRegen * 0 from 2.2 s, for 2 s.
     let (mut updates, mut lifted, still) = (Vec::new(), None, "abilities/test/still");
     for ms in (40..=14_000).step_by(40) {
         if ms == 2_240 {
@@ -1758,7 +1756,7 @@ fn tells(events: &[Outgoing], session: u64, effect: EntityId, refresh: bool) -> 
 
 /// A removal fires mode 2, a heal intercept stays, and a switch ends old class effects.
 #[test]
-fn a_removal_fires_mode_2_a_heal_intercept_stays_and_a_switch_ends_the_old_class_effects() {
+fn removal_fires_mode_2() {
     let clear = Remove {
         paths: vec!["wing".into()],
         tags: Vec::new(),
@@ -1859,7 +1857,7 @@ fn a_removal_fires_mode_2_a_heal_intercept_stays_and_a_switch_ends_the_old_class
 }
 
 #[test]
-fn an_effects_events_carry_its_start_on_the_instances_clock_and_its_casters_team() {
+fn events_carry_start_and_team() {
     let mut rig = Rig::new([bare(MARK, 1.0)]);
     let alice = rig.join(1);
     let mob = rig.mob(1);
@@ -1882,7 +1880,7 @@ fn an_effects_events_carry_its_start_on_the_instances_clock_and_its_casters_team
 // the heal
 
 #[test]
-fn each_heal_heals_once_up_to_the_most_by_its_caster_and_goes_at_the_next_tick() {
+fn heal_applies_once_capped() {
     let heal = HealingParameters {
         health_share: 0.25,
         ..HealingParameters::default()
@@ -2022,7 +2020,7 @@ fn adds_at(ms: u64, events: &[Outgoing]) -> Vec<(u64, EntityId, String, EffectMa
 /// A `setnone` gate holds on a holder without its tag and not on one
 /// with it; one over a class not read never holds.
 #[test]
-fn a_setnone_gate_holds_while_its_holder_lacks_its_tag_and_never_over_a_class_not_read() {
+fn setnone_gate_needs_tag() {
     let gated = |path: &str, inner: Condition| {
         let mut gated = bare(path, 5.0);
         gated.requirements = Some(Requirements {
@@ -2076,7 +2074,7 @@ fn holding(low: f32, high: f32, mode: i64) -> Condition {
 
 /// Fuel, world type and zone tag conditions gate effects on their holder.
 #[test]
-fn fuel_world_type_and_zone_tag_conditions_gate_effects_on_their_holder() {
+fn fuel_world_zone_conditions_gate() {
     let path = |name: &str| format!("abilities/test/{name}");
     let start = vec!["startingzone".to_owned()];
     let deny = Condition::WorldType {
@@ -2162,8 +2160,8 @@ fn fuel_world_type_and_zone_tag_conditions_gate_effects_on_their_holder() {
 }
 
 /// The Sundered Uplands' glide reduction under the install's paths and numbers
-/// (`crate::zone_effects`): its zone's periodic, every 1.5 s, applies a 0x5C of the three levels'
-/// Glide sets, each for a band of zone levels and a holder without the immunity tag.
+/// (`crate::zone_effects`). Its zone's periodic, every 1.5 s, applies a 0x5C of the three levels'
+/// Glide sets. Each is for a band of zone levels and a holder without the immunity tag.
 fn glide_reduction() -> Vec<Prefab> {
     let gl = |name: &str| format!("effects/giantlands/{name}");
     let immune = "gl_glide_reduction_immunity";
@@ -2195,12 +2193,12 @@ fn glide_reduction() -> Vec<Prefab> {
     ]
 }
 
-/// The plan's test: in an Uplands world a player wears its zone's periodic from its join, and
-/// its glide drops to its zone level's at each 1.5 s period, to 15 at level 10, 10 at 13 and 5
-/// at 14, unless it is immune: a ride whose abilities hold the tag ends the reduction at once,
+/// The plan's test: in an Uplands world a player wears its zone's periodic from its join. Its
+/// glide drops to its zone level's at each 1.5 s period, to 15 at level 10, 10 at 13 and 5 at
+/// 14, unless it is immune. A ride whose abilities hold the tag ends the reduction at once,
 /// and the dismount lets it back at the next period. Out of the Uplands the periodic ends.
 #[test]
-fn an_uplands_players_glide_drops_at_its_zones_period_unless_immune() {
+fn uplands_glide_drops_by_period() {
     use crate::worlds::ZoneLevel;
     let gl = |name: &str| prefab_key(&format!("effects/giantlands/{name}"));
     for (level, glide, name) in [(10, 15.0, "low"), (13, 10.0, "med"), (14, 5.0, "high")] {
@@ -2266,13 +2264,13 @@ fn an_uplands_players_glide_drops_at_its_zones_period_unless_immune() {
     assert!(!rig.held(alice).contains(&gl("periodic_glide_reduction")));
 }
 
-/// The Uplands' Jump++ scrolls under the install's paths (FACT, the chain of
-/// `item/consumable/giantlands/scroll_mod_jump_*`): an item spawning the kind's removal and its
-/// tier's apply list is used by its effects alone; the list goes on in the Uplands alone and
-/// under no higher tier, and the periodic it puts on is kept as a boost to its end, a lower tier
-/// it replaced forgotten (`crate::boosts`).
+/// The Uplands' Jump++ scrolls under the install's paths (the chain of
+/// `item/consumable/giantlands/scroll_mod_jump_*`). An item spawning the kind's removal and its
+/// tier's apply list is used by its effects alone. The list goes on in the Uplands alone and
+/// under no higher tier. The periodic it puts on is kept as a boost to its end, a lower tier it
+/// replaced forgotten (`crate::boosts`).
 #[test]
-fn an_uplands_scroll_goes_on_in_the_uplands_alone_and_is_kept_to_its_end() {
+fn uplands_scroll_only_in_uplands() {
     use crate::worlds::ZoneLevel;
     use libretrv_content::tables::ItemDef;
     let gl = |name: &str| format!("effects/giantlands/{name}");
@@ -2377,7 +2375,7 @@ fn delayed(mut prefab: Prefab, delay: f64, ends_with: &[&str]) -> Prefab {
 
 /// A 0x5C delays its list for any caster, applies it at each refresh, and ends by its s1.f7.
 #[test]
-fn a_0x5c_delays_its_list_for_any_caster_applies_it_at_each_refresh_and_ends_by_its_f7() {
+fn delayed_0x5c_applies_on_refresh() {
     let path = |name: &str| format!("abilities/test/{name}");
     let paths = ["clear", "plus", "late"].map(path);
     let one_shot = delayed(applier(&path("plus"), &[&path("one")]), 0.05, &[]);
@@ -2477,7 +2475,7 @@ fn a_0x5c_delays_its_list_for_any_caster_applies_it_at_each_refresh_and_ends_by_
 
 /// A `transient` tag, a drain and a held 0x5C's stats child are not told, but its mods are.
 #[test]
-fn a_transient_tag_a_drain_and_a_held_0x5cs_stats_child_are_not_told_but_its_mods_are() {
+fn transient_tag_and_drain_untold() {
     let path = |name: &str| format!("abilities/test/{name}");
     let (s, d) = (path("s"), path("d"));
     let with_tags = |prefab: Prefab, tag: &str| {
@@ -2526,7 +2524,7 @@ fn a_transient_tag_a_drain_and_a_held_0x5cs_stats_child_are_not_told_but_its_mod
 }
 
 #[test]
-fn a_heal_timer_fires_a_period_after_the_tick_it_fired_on_by_the_band_its_holders_rank_meets() {
+fn heal_timer_follows_rank_band() {
     const TIMER: &str = "abilities/test/timer";
     const SPLITTER: &str = "abilities/test/splitter";
     const LOW: &str = "abilities/test/heal_low";
@@ -2610,7 +2608,7 @@ fn a_heal_timer_fires_a_period_after_the_tick_it_fired_on_by_the_band_its_holder
 
 /// An at-once timer fires inside its add, even when its list ends at the next tick.
 #[test]
-fn an_at_once_timer_fires_inside_its_add_even_when_its_list_ends_at_the_next_tick() {
+fn instant_timer_fires_in_add() {
     use libretrv_content::tables::{ENERGY_SET_COMPONENT, SetEnergy, TAUNT_COMPONENT, Taunt};
     let path = |name: &str| format!("abilities/test/g1_{name}");
     let (h, m, e, r) = (path("heal"), path("mark"), path("energy"), path("end"));
@@ -2718,7 +2716,7 @@ fn an_at_once_timer_fires_inside_its_add_even_when_its_list_ends_at_the_next_tic
 }
 
 #[test]
-fn a_held_0x5c_with_an_icon_is_told_and_its_end_takes_its_children_with_it() {
+fn iconed_0x5c_ends_its_children() {
     const GROWTH: &str = "abilities/test/growth";
     const SWAP: &str = "abilities/test/swap";
     let mut rig = Rig::new([
@@ -2750,7 +2748,7 @@ fn a_held_0x5c_with_an_icon_is_told_and_its_end_takes_its_children_with_it() {
 }
 
 #[test]
-fn a_held_0x5c_without_an_icon_is_silent_its_tag_counts_and_each_0x220_sets_its_holders_removal() {
+fn iconless_0x5c_stays_silent() {
     const FULL: &str = "abilities/test/full";
     const LIFE: &str = "abilities/test/life";
     const LATER: &str = "abilities/test/later";
@@ -2798,7 +2796,7 @@ fn a_held_0x5c_without_an_icon_is_silent_its_tag_counts_and_each_0x220_sets_its_
 /// A server-only kind is told when its prefab also holds what the players see, a particle effect
 /// here, and not otherwise.
 #[test]
-fn a_server_only_effect_is_told_by_its_prefabs_shape() {
+fn server_only_effect_by_shape() {
     const SILENT: &str = "abilities/test/silent";
     const SHOWN: &str = "abilities/test/shown";
     let mut shown = trigger(SHOWN, SILENT, |_| {});
@@ -2812,7 +2810,7 @@ fn a_server_only_effect_is_told_by_its_prefabs_shape() {
 }
 
 #[test]
-fn a_death_save_fires_its_holders_triggers_at_the_next_tick() {
+fn death_save_fires_next_tick() {
     const ON_SAVE: &str = "abilities/test/save_trigger";
     const MARK: &str = "abilities/test/save_mark";
     let mut rig = Rig::new([
@@ -2838,7 +2836,7 @@ fn a_death_save_fires_its_holders_triggers_at_the_next_tick() {
 }
 
 #[test]
-fn a_trigger_fires_at_the_tick_after_its_event_once_per_crossing_and_not_within_its_cooldown() {
+fn trigger_fires_once_per_crossing() {
     const FULL: &str = "abilities/test/full_trigger";
     const ON_HIT: &str = "abilities/test/hit_trigger";
     const ON_SHOT: &str = "abilities/test/shot_trigger";
@@ -2915,9 +2913,9 @@ fn a_trigger_fires_at_the_tick_after_its_event_once_per_crossing_and_not_within_
 }
 
 /// A fire that refreshes its target's held copy starts no cooldown of the trigger, so the next
-/// hit fires again; one that adds a copy starts it (FACT `FUN_1406c16c0` returns 0 for a refresh).
+/// hit fires again; one that adds a copy starts it (`FUN_1406c16c0` returns 0 for a refresh).
 #[test]
-fn a_trigger_fire_that_refreshes_a_held_copy_starts_no_cooldown() {
+fn refreshing_trigger_skips_cooldown() {
     const ON_HIT: &str = "abilities/test/refresh_trigger";
     const MARK: &str = "abilities/test/refresh_mark";
     let mut mark = bare(MARK, 60.0);
@@ -2968,7 +2966,7 @@ fn a_trigger_fire_that_refreshes_a_held_copy_starts_no_cooldown() {
 
 /// Base f9 starts at every apply that lands, and a silent one ends silent.
 #[test]
-fn base_f9_starts_at_every_apply_that_lands_and_a_silent_one_ends_silent() {
+fn base_f9_starts_on_apply() {
     use libretrv_content::tables::{MeleeShape, Pulse};
     let path = |name: &str| format!("abilities/test/sh1_{name}");
     let names = [
@@ -3107,7 +3105,7 @@ fn base_f9_starts_at_every_apply_that_lands_and_a_silent_one_ends_silent() {
 
 /// A pulse due on a mob killed earlier in the same tick fires nothing; a live mob's fires.
 #[test]
-fn a_pulse_due_on_a_mob_killed_earlier_in_the_tick_fires_nothing() {
+fn pulse_skips_dead_mob() {
     use libretrv_content::tables::{MeleeShape, Pulse};
     const PULSE: &str = "abilities/test/pulse";
     let fires = Pulse {
@@ -3154,7 +3152,7 @@ fn a_pulse_due_on_a_mob_killed_earlier_in_the_tick_fires_nothing() {
 /// The holders' index answers [`EffectStore::on`] as a walk of every effect did: the same effects
 /// in the same order, through adds, ends and an id held again by another holder.
 #[test]
-fn the_holders_index_answers_as_a_walk_of_every_effect() {
+fn holder_index_matches_full_walk() {
     let start = Instant::now();
     let effect = |id: u64, holder: u64| Effect {
         id: EntityId(id),
@@ -3198,9 +3196,9 @@ fn the_holders_index_answers_as_a_walk_of_every_effect() {
 }
 
 /// A MaxHealth mod of f5 bit 2 rescales a mob's health keeping its share, one without leaves it
-/// where it was within its most, and an 0x102 HealthRegen × 0 holds its heal at home (U13).
+/// where it was within its most, and an 0x102 HealthRegen * 0 holds its heal at home.
 #[test]
-fn a_rescaling_max_health_mod_keeps_a_mobs_share_and_a_regen_x0_holds_its_heal() {
+fn max_health_mod_keeps_share() {
     use crate::mobs::sheet::RESCALES_HEALTH;
     let mut buff = modifier(2, op::MULTIPLY, 3.0, "testbuff");
     buff.flags |= RESCALES_HEALTH;
@@ -3232,18 +3230,18 @@ fn a_rescaling_max_health_mod_keeps_a_mobs_share_and_a_regen_x0_holds_its_heal()
     assert_eq!(heal(&mut rig, mobs[0]), 0.0);
 }
 
-/// The Delve's engine rules (FACT `FUN_1408f27f0`, `FUN_1408f5f70`, `FUN_140705870`; OBSERVED the
-/// vampirism mutator): Under Pressure's HealthRegen scales by the depth squared, a Delve player's
-/// context is 0x31 and a hub's stays 1, a brain holder's periodic fires only in brain state 2, and
-/// a leech with a 2 s cooldown heals once per 2 s.
+/// The Delve's engine rules (`FUN_1408f27f0`, `FUN_1408f5f70`, `FUN_140705870`; seen the vampirism
+/// mutator). Under Pressure's HealthRegen scales by the depth squared. A Delve player's context is
+/// 0x31 and a hub's stays 1. A brain holder's periodic fires only in brain state 2. A leech with a
+/// 2 s cooldown heals once per 2 s.
 #[test]
-fn delve_depth_scales_its_modifiers_a_brain_fires_in_state_2_and_a_leech_cools_2_s() {
+fn delve_depth_scales_modifiers() {
     use crate::stats::{
         DELVE_CONTEXT, DELVE_WORLD_TYPE, HEALTH_REGEN, WORLD_CONTEXT, context, depth_scale,
         in_world, pvp_context, world_bits,
     };
     use libretrv_content::tables::Leech;
-    // Under Pressure: HealthRegen Add, f2 −1, f6 4, f7 1, f8 404,500 (FACT, the install).
+    // Under Pressure: HealthRegen Add, f2 -1, f6 4, f7 1, f8 404,500.
     let pressure = Modifier {
         depth_factor: 4.0,
         depth_mode: 1,
@@ -3277,7 +3275,7 @@ fn delve_depth_scales_its_modifiers_a_brain_fires_in_state_2_and_a_leech_cools_2
         ..health.clone()
     };
     assert_eq!(depth_scale(&plain, Some(1_000), true), 1.0);
-    // A Delve player's context: 0x31 with the owned class's bit, 57 (OBSERVED), PvP kept apart.
+    // A Delve player's context: 0x31 with the owned class's bit, 57, PvP kept apart.
     assert_eq!(world_bits(DELVE_WORLD_TYPE), DELVE_CONTEXT);
     assert_eq!(world_bits(12), WORLD_CONTEXT);
     assert_eq!(in_world(context(true), DELVE_CONTEXT), 57);
@@ -3319,8 +3317,8 @@ fn delve_depth_scales_its_modifiers_a_brain_fires_in_state_2_and_a_leech_cools_2
     let sheet = rig.registry.stats(SessionId(1)).unwrap();
     assert_eq!((sheet.context(), sheet.depth()), (context(true), None));
 
-    // The leech fires at the first hit once its cooldown from the add ran, then 2 s on each time;
-    // the add's start names the ready sound, the fires' none (OBSERVED, 4 of 4 and 0 of 269).
+    // The leech fires at the first hit once its cooldown from the add ran, then 2 s on each time.
+    // The add's start names the ready sound, the fires' none.
     let sounds = |events: &[Outgoing]| -> Vec<String> {
         let started = to(events, 1).into_iter().filter_map(|event| match event {
             WorldEvent::CooldownStarted { started, .. } => Some(started.cooldown.sound.clone()),

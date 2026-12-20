@@ -78,10 +78,6 @@ pub struct AdminClient {
 
 impl AdminClient {
     /// Connects to the admin socket at `path`.
-    ///
-    /// # Errors
-    ///
-    /// [`ClientError::Connect`] when the socket is missing, refuses, or is not accessible.
     pub async fn connect(path: impl AsRef<Path>) -> Result<Self, ClientError> {
         let path = path.as_ref();
         let stream = UnixStream::connect(path)
@@ -106,11 +102,6 @@ impl AdminClient {
     }
 
     /// Sends one request and returns its raw result.
-    ///
-    /// # Errors
-    ///
-    /// [`ClientError::Rpc`] when trvd answers with an error; the other variants for transport
-    /// and protocol failures, after which this client refuses further calls.
     pub async fn call(&mut self, request: &Request) -> Result<Value, ClientError> {
         if self.broken {
             return Err(ClientError::Closed);
@@ -134,10 +125,6 @@ impl AdminClient {
     }
 
     /// Sends one request and decodes its result as `T`.
-    ///
-    /// # Errors
-    ///
-    /// As [`AdminClient::call`], plus [`ClientError::Decode`] when the result is not a `T`.
     pub async fn call_as<T: DeserializeOwned>(
         &mut self,
         request: &Request,

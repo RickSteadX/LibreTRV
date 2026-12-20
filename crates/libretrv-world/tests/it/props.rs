@@ -161,7 +161,7 @@ proptest! {
 }
 
 #[test]
-fn edits_at_the_corners_of_the_coordinate_range_survive_a_reload() {
+fn corner_edits_survive_reload() {
     let mut t = full_range(Vec::new());
     let alice = t.account("Alice");
     t.join(1, alice);

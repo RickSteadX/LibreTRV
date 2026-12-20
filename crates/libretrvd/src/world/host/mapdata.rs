@@ -1,40 +1,5 @@
 //! The world host's map data: the entry's map data, the map columns it streams and sends again
 //! after a protection switch, and the cells it shows the players.
-//!
-//! # Map streaming
-//!
-//! With [`MapStream`] given at [`WorldHost::start`], every column the host sends is the hub's
-//! instance's ([`libretrv_world::Instance::column`]), the world's edits baked in. libretrv-world decides
-//! which columns go to whom ([`Registry::columns_due`]); the host gives it no budget while the
-//! map-data outbox is past [`MAP_STREAM_LOW_WATER_BYTES`] or [`MAP_STREAM_LOW_WATER_FRAMES`]. The
-//! radius follows the client's draw distance, and a held column is forgotten only once the client
-//! may have dropped it ([`libretrv_world::stream`]); it goes again when it comes back. The host
-//! asks with every movement update and, while a player's columns still wait (the ground pool had
-//! not made them, or the pacing or its outbox held them back), at every think.
-//!
-//! # The protection switch
-//!
-//! Each world has a protection switch ([`WorldHost::set_protection`],
-//! [`Registry::set_protection`]). For the hub with columns of its own it picks the variant of every
-//! column trvd sends, protected or open, and a change sends every column each player holds again
-//! ([`Registry::resend_due`]).
-//!
-//! # Teleports
-//!
-//! Every `TeleportTo` the host sends a player's own client (an admin's `world.tp`, a dungeon's
-//! portal, the hub's recall, a respawn, a knockout, a void rescue, a coin game's spawn) is
-//! followed at once by the destination's columns the player lacks, at most
-//! [`libretrv_world::stream::TELEPORT_BURST`], whatever the pacing, as the official server
-//! sent them ([`WorldHost::send_burst`], [`Registry::teleport_burst`]). Columns the ground pool
-//! has not made yet go at the thinks after, as it makes them, for [`BURST_WAIT`].
-//!
-//! # A column the client lacks
-//!
-//! The client asks for a column within its view that it does not hold while it holds the four
-//! beside it, 2.5 s after it saw the gap and again while the gap lasts (`WORLD_COLUMN_REQUEST`
-//! on the world connection, FACT, docs/research/protocol-map/world.md section 2.4). A column
-//! libretrv-world says the player holds goes to it again, ahead of a protection switch's re-send,
-//! the way those go ([`WorldHost::column_requested`]); one it does not hold is streaming's.
 
 use std::collections::BTreeMap;
 use std::time::Instant;
@@ -54,11 +19,11 @@ use crate::world::columns::{self, BlockEntities, MapStreamSettings};
 /// this (a quarter of [`MAP_OUTBOX_BYTES`]) ...
 pub(crate) const MAP_STREAM_LOW_WATER_BYTES: usize = MAP_OUTBOX_BYTES / 4;
 
-/// ... and has at least this many frames free (half of [`MAP_OUTBOX_FRAMES`]); ours. The rest
+/// ... and has at least this many frames free (half of [`MAP_OUTBOX_FRAMES`]). The rest
 /// stays for block changes and the like.
 pub(crate) const MAP_STREAM_LOW_WATER_FRAMES: usize = MAP_OUTBOX_FRAMES / 2;
 
-/// The hub's map columns for [`WorldHost::start`] (module docs): the hub's terrain, the cells
+/// The hub's map columns for [`WorldHost::start`]: the hub's terrain, the cells
 /// block edits put back, and map streaming when it is on.
 #[derive(Clone)]
 pub(crate) struct MapStream {
@@ -76,7 +41,7 @@ pub(crate) struct MapStream {
 }
 
 /// How long a teleport's columns the ground pool had not made yet still go at once, as it makes
-/// them ([`WorldHost::send_burst`]); ours. Past it the stream sends the rest at its pace.
+/// them ([`WorldHost::send_burst`]). Past it the stream sends the rest at its pace.
 pub(crate) const BURST_WAIT: std::time::Duration = std::time::Duration::from_secs(3);
 
 /// A teleport's columns still to go at once ([`WorldHost::send_burst`]).
@@ -86,7 +51,6 @@ pub(crate) struct Burst {
     to: [f32; 3],
     /// How many more columns go at once.
     left: usize,
-    /// Until when.
     until: Instant,
 }
 
@@ -104,14 +68,13 @@ enum Turn {
 /// The forms libretrv-world's garden plant events go out in ([`WorldHost::plant_changes`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum PlantForm {
-    /// A sweep's rolls and withers (`PlantsChanged`): the bodies alone, then the stages (ours).
+    /// A sweep's rolls and withers (`PlantsChanged`): the bodies alone, then the stages.
     Bodies,
-    /// A harvest (`PlantsHarvested`): the cells with their bodies, then the stages (the cell
-    /// ours).
+    /// A harvest (`PlantsHarvested`): the cells with their bodies, then the stages. The
+    /// cells' part is a guess.
     Harvest,
     /// A water (`PlantsWatered`): per chunk the stages first, then one change of the cells with
-    /// their bodies, all in one map frame (OBSERVED once in the 103-463 water capture: 6 stages,
-    /// then one change of 6 cells and 6 bodies; per chunk INFERRED).
+    /// their bodies, all in one map frame. Doing it per chunk is a guess.
     Water,
 }
 
@@ -129,8 +92,8 @@ fn columns_in(events: &[Outgoing]) -> Option<(usize, bool)> {
 }
 
 /// Where `event` sends the player whose entity is `own` by a `TeleportTo` to its own client, when
-/// it does: the encode table's `Knockout`, `PlayerRespawned` (not a raise) and `PlayerTaken` rows,
-/// and a delve's `TeleportTo` (a checkpoint's, a portal's, a laggard's).
+/// it does. That is the encode table's `Knockout`, `PlayerRespawned` (not a raise) and
+/// `PlayerTaken` rows, and a delve's `TeleportTo` (a checkpoint's, a portal's, a laggard's).
 pub(super) fn teleport_of(event: &WorldEvent, own: EntityId) -> Option<[f32; 3]> {
     use libretrv_world::delves::events::{DelveEvent, Part};
     use libretrv_world::delves::path::PathPart;
@@ -293,9 +256,10 @@ impl WorldHost {
         self.route_columns(events);
     }
 
-    /// Routes `events`, columns libretrv-world has due and what stands in them: the columns first, as
-    /// they go, then the plots and placed objects in them joined ([`WorldHost::route_joined`]),
-    /// so that a full garden's upkeep entities take few of the player's world frames.
+    /// Routes `events`, columns libretrv-world has due and what stands in them. The columns go
+    /// first, as they go, then the plots and placed objects in them joined
+    /// ([`WorldHost::route_joined`]). That way a full garden's upkeep entities take few of the
+    /// player's world frames.
     fn route_columns(&mut self, events: Vec<Outgoing>) {
         let (columns, shown): (Vec<Outgoing>, Vec<Outgoing>) = (events.into_iter())
             .partition(|outgoing| matches!(outgoing.event, WorldEvent::ColumnsDue { .. }));
@@ -303,10 +267,10 @@ impl WorldHost {
         self.route_joined(shown);
     }
 
-    /// The player of `session` was sent `TeleportTo (to)` (module docs, "Teleports"): the
-    /// columns around `to` it lacks go to it at once, in one frame, whatever the pacing, and
-    /// those the ground pool has not made yet at the thinks after, as it makes them, for
-    /// [`BURST_WAIT`] ([`WorldHost::send_bursts`]).
+    /// The player of `session` was sent `TeleportTo (to)` ("Teleports"). The columns around
+    /// `to` it lacks go to it at once, in one frame, whatever the pacing. Those the ground
+    /// pool has not made yet go at the thinks after, as it makes them, for [`BURST_WAIT`]
+    /// ([`WorldHost::send_bursts`]).
     pub(crate) fn send_burst(&mut self, session: SessionId, to: [f32; 3]) {
         let Some(member) = self.members.get_mut(&session) else {
             return;
@@ -335,8 +299,7 @@ impl WorldHost {
 
     /// What of `session`'s player's teleport burst goes at `now`: the ready columns of what it
     /// still lacks of the burst, in one frame; none while its map-data outbox is past the
-    /// streaming low-water marks. The burst ends once the pool is making none of it, or past its
-    /// time. The stream's next batch waits its period after them.
+    /// streaming low-water marks.
     fn burst_due(&mut self, session: SessionId, now: Instant) {
         let Some(burst) = self.members.get(&session).and_then(|member| member.burst) else {
             return;
@@ -415,9 +378,7 @@ impl WorldHost {
     }
 
     /// Sends the player of `session` what map streaming has due for it now
-    /// ([`Registry::columns_due`]), as its turn allows ([`WorldHost::stream_turn`]). Called with
-    /// every movement update: a call out of turn still forgets the columns the client may have
-    /// dropped (budget 0), so that no position goes unseen ([`libretrv_world::stream`]).
+    /// ([`Registry::columns_due`]), as its turn allows ([`WorldHost::stream_turn`]).
     pub(super) fn send_streamed(&mut self, session: SessionId) {
         let now = Instant::now();
         let Some(turn) = self.stream_turn(session, now) else {
@@ -444,12 +405,9 @@ impl WorldHost {
     }
 
     /// At a think, streams to every player whose turn it is and whose columns still wait
-    /// ([`Registry::stream_waits`]): those the ground pool made after its last movement update,
-    /// the rest of a batch past its budget, those its pacing or full outbox held back then. They
-    /// go without waiting for it to move again, and the pool, which drops a column no longer asked
-    /// for (`libretrv_world::ground_pool`), sees them still asked for. Streaming still starts with
-    /// a player's first movement update. A player out of turn waits for a later think: it has not
-    /// moved since its last call, so nothing is to be forgotten.
+    /// ([`Registry::stream_waits`]). These are those the ground pool made after its last
+    /// movement update, and the rest of a batch past its budget. Also those its pacing or full
+    /// outbox held back then.
     pub(super) fn stream_waiting(&mut self) {
         let now = Instant::now();
         let mut waiting: Vec<SessionId> = (self.members.keys().copied())
@@ -480,7 +438,7 @@ impl WorldHost {
                 cell.map(|cell| (pos, cell))
             })
             .collect();
-        // A delve's dug cells take their light from their neighbours (gap-2-12 §3).
+        // A delve's dug cells take their light from their neighbours.
         if instance.delve().is_some() {
             libretrv_world::delves::ground::cells::light_dug(instance, &mut cells);
         }
@@ -488,10 +446,10 @@ impl WorldHost {
     }
 
     /// The block changes that show `positions` of `world` to the player of `to` as the world holds
-    /// them ([`WorldHost::cells_at`]), then the stage of each garden plant among them not at 0
-    /// ([`protocol::plant_stage`]; OBSERVED: the 455 stage messages after arriving gardens' block
-    /// changes in the client's loaded columns, none for the 52 at 0), joined in frames
-    /// ([`Lane::send`]).
+    /// them ([`WorldHost::cells_at`]). Then the stage of each garden plant among them not at 0
+    /// ([`protocol::plant_stage`]). The official server sends those stage messages after an
+    /// arriving garden's block changes in the client's loaded columns, and none for a plant at 0.
+    /// All are joined in frames ([`Lane::send`]).
     pub(super) fn cell_changes(
         &self,
         world: WorldId,

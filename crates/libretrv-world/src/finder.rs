@@ -1,12 +1,5 @@
 //! Finding items by a few words of their name or prefab, for an admin who grants or equips them
 //! (`trvctl item grant`, `gear grant`, `gem grant`, `puppet act equip`).
-//!
-//! An item matches when every word of the query is found, case aside, in its display name (the
-//! language table's text of its name key, [`WorldContent::names`]), in that name with its
-//! spaces as underscores, or in its prefab path. A query equal to the display name, the prefab's
-//! stem or its path is an exact match. The matches go exact ones first, then those whose name
-//! holds every word, then the other named ones, then the unnamed; within each by name, case
-//! aside, and by path, its numbers by value (`blue_t2` before `blue_t10`).
 
 use libretrv_content::tables::ItemDef;
 
@@ -52,9 +45,8 @@ pub struct FoundItem {
     pub name: Option<String>,
     /// Its effective rarity (`libretrv_content::tables::item_rarity`).
     pub rarity: i64,
-    /// Its item type (`libretrv_content::tables::item_type`), −1 for none.
+    /// Its item type (`libretrv_content::tables::item_type`), -1 for none.
     pub item_type: i64,
-    /// Its category.
     pub category: String,
     /// Whether the query is its whole name, stem or path.
     pub exact: bool,
@@ -70,7 +62,7 @@ pub struct Found {
 }
 
 impl WorldContent {
-    /// The items of `kind` that `query` matches (module docs), at most `limit` of them.
+    /// The items of `kind` that `query` matches, at most `limit` of them.
     #[must_use]
     pub fn find_items(&self, query: &str, kind: ItemKind, limit: usize) -> Found {
         let query = query.trim().to_lowercase();
@@ -93,7 +85,7 @@ impl WorldContent {
                     return None;
                 }
                 let exact = query == lower || query == stem || query == path;
-                // 0 exact, 1 named by the words, 2 named, 3 unnamed (module docs).
+                // 0 exact, 1 named by the words, 2 named, 3 unnamed.
                 let rank = if exact {
                     0
                 } else if name.is_some() && words.iter().all(|word| lower.contains(word)) {
@@ -252,7 +244,7 @@ mod tests {
     }
 
     #[test]
-    fn words_of_the_name_or_the_prefab_find_items_exact_ones_first() {
+    fn finds_items_exact_first() {
         let content = content();
         // Words of the name, in any case and order, or the name with underscores.
         let found = content.find_items("PARTY zq", ItemKind::Any, 10);

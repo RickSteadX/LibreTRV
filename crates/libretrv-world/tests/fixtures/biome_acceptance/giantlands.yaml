@@ -1,6 +1,6 @@
-# Acceptance statistics of the Sundered Uplands' layers (design wg2 section 6.3; unit G1). OBSERVED values of the
-# capture of 2026-11-26 (biome/giantlands_01, worlds 30 and 32; survey-giantlands-layers sections 2 and 5), metric
-# names as the wg2 toolkit's. Statistics only: no column, map or position. The ramps' rows are
+# Acceptance statistics of the Sundered Uplands' layers: captured values
+# (biome/giantlands_01, worlds 30 and 32), metric
+# names as the capture toolkit's. Statistics only: no column, map or position. The ramps' rows are
 # giantlands-connectors.yaml's.
 #
 # quick: per-column rules that hold on any sample, checked by the default `cargo test`

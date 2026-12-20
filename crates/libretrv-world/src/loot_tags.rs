@@ -1,32 +1,4 @@
-//! What a loot item's tags hold (data/loot_tags.yaml). The tables behind the
-//! install's loot tags were the official server's (UNKNOWN), so each tag's rolls are the wiki's or
-//! ours, each row saying which. Each roll is drawn on its own: its chance, then its loot pieces
-//! ([`RollAt::pieces`] of them, each of a rarity between its two, made at level 0 with a style by
-//! [`crate::drops::piece`], and one its owner's class wears when the roll knows its owner, as a
-//! chest's pieces), its items, each a count between its two (going up by its `step`), and its
-//! gem boxes, a count between its two of data/loot.yaml's `gem_boxes` box for the zone level, a
-//! gem world's own colour of it ([`RollAt::world`], OBSERVED the Drowned World's water boxes). A
-//! roll may hold at one Shadow Tower difficulty alone, the loot item's, since the vault's three
-//! items share their `shadowchest` tag (FACT), at some zone levels alone (`zones`; any when
-//! left out, as gardening's rows), and in some biomes alone (`biomes`: a dungeon chest's biome,
-//! as a recipe lair's recipe is its biome's, or the ground's where a mob fell, as the Drowned
-//! World's world bosses' bundle), and in the worlds whose scenario lists its world table alone
-//! (`table`, the Cursed Skylands' `LootTable_World_Curselands`). A Shadow Tower wave's loot rolls
-//! the same way ([`LootTags::roll_each`], [`crate::tower::TowerData::drops`]), and a dungeon
-//! chest's prefab's tags too. A roll that names its find's effect tells its finder when it hits
-//! ([`Found`]). A roll may hold on some game weekdays alone (`days`, a Bonus Week's every day),
-//! and at most so many times a game day for each player (`daily`, a Patron's its own most), which
-//! only a chest's or a mob's loot counts ([`RollAt::finds`]): the Lustrous Gem Box's Wednesday
-//! drop.
-//!
-//! The weekday Daily Bonus boosts the loot of play ([`RollAt::source`]: a mob's, a chest's, a
-//! vault's, a wave's, a broken ore's or a plant's; never a box's, a piñata's, a craft's or a
-//! catch's): each table the install names for a day on ([`RollAt::days`], FACT
-//! `prefabs/loot/dailybonus` f4 and f7) gives data/loot.yaml's `daily_bonus` rows of that name
-//! ([`DailyLoot`]), each a factor on the rolls that name its items, a Patron's
-//! `1 + (f - 1) × patron` ([`RollAt::patron`]). A [`BoostOn::Chance`] row multiplies a roll's
-//! chance, its part past 100 % then the counts; a [`BoostOn::Count`] row the counts alone. A
-//! count that is no whole number is its whole part and one more at the rest's chance.
+//! What a loot item's tags hold (data/loot_tags.yaml).
 
 use std::collections::BTreeMap;
 use std::sync::LazyLock;
@@ -90,10 +62,10 @@ pub struct Roll {
 }
 
 impl Roll {
-    /// Its first fault: zones past the highest zone level, a gear row of other than two
-    /// rarities, zones, rarities or counts whose low is above their high, a step of 0 or one
-    /// that does not reach an item's high from its low, a day past Sunday (6), a daily most with
-    /// no item to count it by, or a table no built-in world lists.
+    /// Its first fault. Faults are zones past the highest zone level, a gear row of other than
+    /// two rarities, and zones, rarities or counts whose low is above their high. So are a step
+    /// of 0 or one that does not reach an item's high from its low, and a day past Sunday (6).
+    /// So are a daily most with no item to count it by and a table no built-in world lists.
     #[must_use]
     pub fn fault(&self) -> Option<String> {
         if let Some(table) = &self.table
@@ -209,11 +181,11 @@ impl Boost {
     }
 }
 
-/// loot.yaml's `daily_bonus`: the rows of the weekday Daily Bonus's loot tables (module docs).
+/// loot.yaml's `daily_bonus`: the rows of the weekday Daily Bonus's loot tables.
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct DailyLoot {
-    /// A Patron's factor of a row of factor `f` is `1 + (f - 1) × patron`.
+    /// A Patron's factor of a row of factor `f` is `1 + (f - 1) * patron`.
     pub patron: f32,
     /// Each table's rows by its name, as the install's `dailybonus` names the tables.
     pub tables: BTreeMap<String, Vec<Boost>>,
@@ -309,8 +281,8 @@ fn one() -> u32 {
 }
 
 /// Where rolls are drawn: the loot item's difficulty, the zone level, the biome of a dungeon
-/// chest, how many loot pieces a roll's gear gives, who wears them, the game weekdays on, what
-/// its finder found today and the gem world it fell in.
+/// chest, how many loot pieces a roll's gear gives and who wears them. Also the game weekdays
+/// on, what its finder found today and the gem world it fell in.
 #[derive(Clone, Copy)]
 pub struct RollAt<'a> {
     /// The Shadow Tower difficulty's index, Normal's (0) outside a run.
@@ -331,15 +303,15 @@ pub struct RollAt<'a> {
     /// The finder's finds of the game day by item, and whether it is a Patron; `None` where its
     /// day is not counted, where a roll of `daily` holds nowhere.
     pub finds: Option<(&'a BTreeMap<String, u32>, bool)>,
-    /// Where the loot fell, which the Daily Bonus boosts (module docs); `None` for loot it
+    /// Where the loot fell, which the Daily Bonus boosts; `None` for loot it
     /// leaves alone, a box's or a craft's.
     pub source: Option<Source>,
     /// Whether its finder is a Patron, whose Daily Bonus boosts are the larger.
     pub patron: bool,
-    /// The key of the adventure2 world a mob or a chest fell in (its file's, `drowned`), whose
-    /// own gem boxes a `gem_box` roll gives (data/loot.yaml `gem_box_colours`) and whose
-    /// scenario's tables a roll of [`Roll::table`] names; `None` for any other loot, where such a
-    /// roll holds nowhere.
+    /// The key of the adventure2 world a mob or a chest fell in (its file's, `drowned`). A
+    /// `gem_box` roll gives its own gem boxes (data/loot.yaml `gem_box_colours`), and a roll of
+    /// [`Roll::table`] names its scenario's tables. `None` for any other loot, where such a roll
+    /// holds nowhere.
     pub world: Option<&'a str>,
 }
 
@@ -362,7 +334,7 @@ impl RollAt<'_> {
     }
 
     /// `items`, sure drops beside any roll (a broken ore's own item), with the Daily Bonus's
-    /// factors on their counts (module docs), a chance row's as a sure roll's; drawn from `seed`.
+    /// factors on their counts, a chance row's as a sure roll's; drawn from `seed`.
     pub fn boost(&self, content: &WorldContent, items: &mut [ItemStack], seed: u64) {
         let boosts = self.boosts(content);
         let mut draw = dice(seed);
@@ -373,7 +345,7 @@ impl RollAt<'_> {
         }
     }
 
-    /// The Daily Bonus rows on here (module docs), each with its factor.
+    /// The Daily Bonus rows on here, each with its factor.
     fn boosts<'c>(&self, content: &'c WorldContent) -> Vec<(&'c Boost, f32)> {
         let Some(source) = self.source.filter(|_| self.days != 0) else {
             return Vec::new();
@@ -391,10 +363,6 @@ const LOOT_TAGS_YAML: &str = include_str!("../../../data/loot_tags.yaml");
 
 impl LootTags {
     /// The data file built into the binary.
-    ///
-    /// # Panics
-    ///
-    /// Never: the data's test reads it.
     pub fn builtin() -> &'static Self {
         static BUILTIN: LazyLock<LootTags> =
             LazyLock::new(|| LootTags::parse(LOOT_TAGS_YAML).expect("built-in loot tags"));
@@ -402,12 +370,6 @@ impl LootTags {
     }
 
     /// The tables of the file's text.
-    ///
-    /// # Errors
-    ///
-    /// A [`DataError`] for a text that does not parse, or a roll whose zones go past the highest
-    /// zone level, whose gear names other than two rarities, or whose zones, rarities or counts
-    /// have their low above their high.
     pub fn parse(text: &str) -> Result<Self, DataError> {
         let tags: Self = serde_norway::from_str(text)
             .map_err(|error| DataError(format!("loot_tags.yaml: {error}")))?;
@@ -479,7 +441,7 @@ impl LootTags {
         let gem_box = content.data.loot().gem_box(at.zone, at.world);
         let mut drawn = Drawn::default();
         for roll in rolls {
-            // The Daily Bonus's chance factor, the most of the roll's items' (module docs).
+            // The Daily Bonus's chance factor, the most of the roll's items'.
             let named =
                 (roll.items.keys().map(String::as_str)).chain(roll.gem_box.and(gem_box.as_deref()));
             let chance_factor = named

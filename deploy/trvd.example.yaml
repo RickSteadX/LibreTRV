@@ -11,10 +11,10 @@ install:
 
 # Where trvd accepts game connections.
 listen:
-  # AuthServer + lobby stage. Port 6560 is fixed by the client's launch argument
-  # -C "[AuthServer] Address = <name>:6560|..."; the hosts block (tools/redirect.sh) sends the 12
-  # AuthServer names to one of these addresses. 127.0.0.1 serves the client on this host; add the
-  # LAN (or WireGuard) address so the friend's client can connect.
+  # AuthServer + lobby stage. Port 6560 is fixed by the client's launch argument -C "[AuthServer]
+  # Address = <name>:6560|...". The hosts block (tools/redirect.sh) sends the 12 AuthServer names
+  # to one of these addresses. 127.0.0.1 serves the client on this host. Add the LAN (or
+  # WireGuard) address so the friend's client can connect.
   as:
     - 127.0.0.1:6560
     - 10.0.1.12:6560
@@ -44,7 +44,7 @@ world:
   # expire. 0 keeps every world; ten years (5256000) at most, as for idle_stop.
   lifetime: 120
   # Minutes an adventure world, the Sky Realm or the Shadow Tower's lobby may stay empty before
-  # it stops, freeing its thread and port; its next visit within its lifetime brings it back as
+  # it stops and frees its thread and port. Its next visit within its lifetime brings it back as
   # it was (edits, cleared dungeons, fog). 0 keeps them loaded. Every empty world sleeps anyway.
   idle_stop: 10
   # Whether a world that falls asleep (nobody in it, nothing moving) lets go of its ground's
@@ -56,34 +56,31 @@ world:
   # its Second Stat Reroll weeks anyway.
   chaos_forge_event: false
   # Every move past a player's speed is logged, counted (player.where's move_strikes) and told to
-  # the chat admins; a far teleport with no teleport, respawn or interaction before it is also put
-  # back once. Off, nothing is put back.
-  # snap_back: false
-  # Whether every player counts as opted in to the e-mails, which an emailoptinstatus objective
-  # asks for; trvd keeps no e-mail address.
-  # email_opt_in: false
-  # Address handed to clients in the world assignment (NM_WORLD_INFO, "<address>:<port>"). Every
-  # player must reach it, including the client on this host, so use the LAN or WireGuard address
-  # rather than 127.0.0.1 once a second machine plays. The official server sends a trovegame.com
-  # host name; if the client does not take an IP literal, use a trovegame.com name that the hosts
-  # block (dns/) points at this address.
+  # the chat admins. A far teleport with no teleport, respawn or interaction before it is also put
+  # back once. Off, nothing is put back. snap_back: false Whether every player counts as opted in
+  # to the e-mails, which an emailoptinstatus objective asks for. trvd keeps no e-mail address.
+  # email_opt_in: false Address handed to clients in the world assignment (NM_WORLD_INFO,
+  # "<address>:<port>"). Every player must reach it, including the client on this host. So use the
+  # LAN or WireGuard address rather than 127.0.0.1 once a second machine plays. The official
+  # server sends a trovegame.com host name. If the client does not take an IP literal, use a
+  # trovegame.com name that the hosts block (dns/) points at this address.
   public_world_address: 10.0.1.12
-  # Where the block palette and the class table of the worlds come from: `install` reads them from
+  # Where the block palette and the class table of the worlds come from. `install` reads them from
   # install.path (read-only; trvd refuses to start if it cannot). `placeholder` is a built-in
   # stand-in (build 103-455's 20 class names, four made-up blocks) for test fixtures and dry runs
-  # on an install without archives; never for play, since blocks saved under it name placeholder
-  # paths that a real palette does not have.
+  # on an install without archives. It is never for play, since blocks saved under it name
+  # placeholder paths that a real palette does not have.
   content: install
-  # Required: the hub entry, the trv-world-entry/2 file `trvcap world-entry
-  # --without-own-entity` cut from a redacted capture (docs/runbooks/S4-real-client.md). trvd
-  # replays it to every player entering a world, with the player's entity id, world id and Glyph
-  # account id put in, and builds each player's own entity into it from the install's class files
-  # and its own records; nothing of a captured profile reaches a player. The file is cut from a
-  # private capture, so keep it readable by trvd's user only (trvcap writes it 0600 into a
-  # 0700 directory). `trvd check-config` loads it and prints its counts.
+  # Required: the hub entry, the trv-world-entry/2 file `trvcap world-entry --without-own-entity`
+  # cut from a redacted capture (docs/runbooks/S4-real-client.md). trvd replays it to every
+  # player entering a world, with the player's entity id, world id and Glyph account id put in.
+  # It builds each player's own entity into it from the install's class files and its own
+  # records. Nothing of a captured profile reaches a player. The file is cut from a private
+  # capture, so keep it readable by trvd's user only (trvcap writes it 0600 into a 0700
+  # directory). `trvd check-config` loads it and prints its counts.
   entry_content: /var/lib/trvd/hub.world-shared.jsonl
-  # The class a new player owns and starts in, a class file stem (knight, gunslinger, icemage,
-  # ...); knight by default. Classes are owned: a player gets the others by buying them on the
+  # The class a new player owns and starts in, a class file stem (knight, gunslinger, icemage,...);
+  # knight by default. Classes are owned: a player gets the others by buying them on the
   # store's class page, which trvd builds from its class table at data/store.yaml's class_page price.
   starter_class: knight
   # A new account (first loaded holding no item, class or imported profile) starts as the
@@ -99,8 +96,7 @@ world:
   # and the highlands outposts: trvd refuses to start without either.
   # tutorial: false
   # A cornerstone file a new account's slot 0 holds from its start, so that its first claim
-  # raises it: the new-account capture's starter hut is `trvcap cornerstone --claim 2 --conn 2`
-  # of its session. Absent, slot 0 starts empty. Keep the cut in a content folder outside the repo.
+  # raises it. Cut one from a recorded first session with `trvcap cornerstone --claim 2 --conn 2`. Absent, slot 0 starts empty. Keep the cut in a content folder outside the repo.
   # starter_cornerstone: /home/you/.local/share/troveps/content/starter-hut.cornerstone.jsonl
   # The base stats every player gets (its stats component's base array), the trv-base-stats/1
   # file `trvcap base-stats` cut from a redacted capture: the one array the official server gave
@@ -112,7 +108,7 @@ world:
   # Retired, leave it out: `spawn_templates` once named the mob births cut from a capture. An
   # admin's `!spawn` builds each mob from its prefab in the install; the key is ignored with a
   # warning so that old configurations start.
-  # A folder of dungeon kits (docs/research/w11-dungeons.md): subfolders each holding a `.dungeon`
+  # A folder of dungeon kits: subfolders each holding a `.dungeon`
   # file and its piece blueprints. The adventure worlds place the kits of their biomes. trvd reads
   # the folder as untrusted data, within limits, and runs nothing from it. Left out, the worlds hold
   # trvd's own lairs, made from the install's blueprints.
@@ -198,7 +194,7 @@ world:
   # and map_stream: true. The file comes from a private capture: keep it 0600 as trvcap writes
   # it. `trvd check-config` loads it and prints its counts and bounds.
   # map_columns: /var/lib/trvd/hub.map-columns.jsonl
-  # What lies past the hub's plaza (docs/worldgen.md). `generated`, the default, keeps the plaza
+  # What lies past the hub's plaza. `generated`, the default, keeps the plaza
   # as captured (the protected columns around the spawn) and generates rolling ground behind it,
   # its layers copied from the plaza's edge. `captured` sends the entry's columns, those of
   # map_columns past them and flat ground beyond. Startup and
@@ -258,10 +254,10 @@ leaderboards:
 
 telemetry:
   # trvd's own record of the client calls it leaves unanswered, its potential issues (refusals,
-  # errors, panics, dropped work) and what players use, for the operator: counts and bounded samples
-  # only, never an address, a ticket, an account, a name, chat or a profile value. One JSON line
-  # per write in a daily file (mode 0600), never the database; read with `trvctl telemetry`.
-  # Off, trvd counts nothing and writes no file.
+  # errors, panics, dropped work) and what players use, for the operator. It holds counts and
+  # bounded samples only, never an address, a ticket, an account, a name, chat or a profile value.
+  # One JSON line per write in a daily file (mode 0600), never the database. Read it with `trvctl
+  # telemetry`. Off, trvd counts nothing and writes no file.
   enabled: true
   # The files' directory; by default `telemetry` beside store.db_path (/var/lib/trvd/telemetry,
   # inside trvd's StateDirectory).
@@ -276,10 +272,10 @@ telemetry:
 store:
   # SQLite database (WAL). Lives in trvd's StateDirectory.
   db_path: /var/lib/trvd/trvd.db
-  # Online backups (`trvctl server backup`, docs/runbooks/backups.md): checked copies written
-  # while trvd runs, into backup_dir (by default `backups` beside db_path), the newest backup_keep
-  # (1 to 1000) kept. backup_every_h (0 to 168) writes one every so many hours; 0 writes none.
-  # backup_dir: /var/lib/trvd/backups
+  # Online backups (`trvctl server backup`, docs/runbooks/backups.md). These are checked copies
+  # written while trvd runs, into backup_dir (by default `backups` beside db_path). The newest
+  # backup_keep (1 to 1000) are kept. backup_every_h (0 to 168) writes one every so many hours,
+  # and 0 writes none. backup_dir: /var/lib/trvd/backups
   backup_keep: 7
   backup_every_h: 0
   # Days each account's item moves are kept for `trvctl economy` (1 to 3650).
@@ -291,23 +287,22 @@ admin:
   socket: /run/trvd/admin.sock
   group: trvd-admin
   # Local account ids (the ID column of `trvctl account list`, never a Glyph id) whose in-game
-  # chat lines starting with "!" are admin commands: !help, !where, !spawn <name> [count] (mobs
-  # born from the install's prefabs), !despawn, !pvp [on|off], !protection [on|off] (off, every
-  # block of the captured hub can be mined), !probe <kind> <hi> <light>,
+  # chat lines starting with "!" are admin commands. They are !help, !where, !spawn <name> [count]
+  # (mobs born from the install's prefabs), !despawn and !pvp [on|off]. Then !protection [on|off]
+  # (off, every block of the captured hub can be mined) and !probe <kind> <hi> <light>. Also
   # !stamp <blueprint> [0|90|180|270] (one of the install's blueprints as blocks and placed
-  # objects in front of the admin, stored and audited; needs world.content: install), !unstamp
-  # (takes the last stamp back), !blueprints <prefix> and !pickup (takes the nearest placed object
-  # away, audited). These accounts may also break anyone's placed object with the block tool.
-  # trvd answers each command with a system line in that player's chat. Lines of any other
-  # account, "!" lines included, are not relayed, as all chat. Empty, the default, turns chat
-  # commands off. trvd logs the command names and outcomes, never chat text, and warns at
+  # objects in front of the admin, stored and audited; needs world.content: install). Last,
+  # !unstamp (takes the last stamp back), !blueprints <prefix> and !pickup (takes the nearest
+  # placed object away, audited). These accounts may also break anyone's placed object with the
+  # block tool. trvd answers each command with a system line in that player's chat. Lines of any
+  # other account, "!" lines included, are not relayed, as all chat. Empty, the default, turns
+  # chat commands off. trvd logs the command names and outcomes, never chat text. It warns at
   # startup about a listed account the store does not hold or does not allow.
   chat_accounts: []
-  # chat_accounts: [1]
-  # Moderators. With mod_group set, trvd serves a second socket at mod_socket (mode 0660, that
-  # group) with the moderation verbs alone (`trvctl --socket /run/trvd/mod.sock whoami` lists
-  # them: bans, mutes, trade blocks, kicks, notes, records, reports); the admin group may use it
-  # too. Null, the default, serves none.
+  # chat_accounts: [1] Moderators. With mod_group set, trvd serves a second socket at mod_socket
+  # (mode 0660, that group) with the moderation verbs alone. `trvctl --socket /run/trvd/mod.sock
+  # whoami` lists them: bans, mutes, trade blocks, kicks, notes, records, reports. The admin
+  # group may use it too. Null, the default, serves none.
   mod_socket: /run/trvd/mod.sock
   mod_group: null
   # Local account ids whose "!" chat lines are moderation commands alone: !kick, !mute, !unmute,
@@ -328,13 +323,13 @@ access:
     # - 10.66.0.2/32          # the friend's WireGuard address
 
 relay:
-  # Official AuthServer endpoints for the one-time import relay. Literal IP:port
-  # only, never hostnames: while redirection is on, the AuthServer names resolve to trvd itself.
-  # Copy them from a capture's endpoint table (endpoints.md) and allow them in systemd with
+  # Official AuthServer endpoints for the one-time import relay. Literal IP:port only, never
+  # hostnames: while redirection is on, the AuthServer names resolve to trvd itself. Copy them from
+  # a capture's endpoint table (endpoints.md) and allow them in systemd with
   # deploy/relay-import.conf while an import is armed. Empty disables the relay: no import can run.
-  # trvd has no relay yet: it ignores this list (with a warning when it is not
-  # empty) and refuses a first entrance; `trvctl import skip <account> --yes` lets a test account
-  # in with an empty profile.
+  # trvd has no relay yet: it ignores this list (with a warning when it is not empty) and refuses a
+  # first entrance. `trvctl import skip <account> --yes` lets a test account in with an empty
+  # profile.
   upstream_as: []
   # upstream_as:
   #   - 51.77.91.76:6560
@@ -347,9 +342,9 @@ protocol:
   profiles_dir: /usr/local/share/trv/protocol/profiles
   schemas_dir: /usr/local/share/trv/protocol/schemas
   # Fallback key material (the repo's secrets/, never committed). trvd reads the framing key
-  # and IV from the install at the profile's offsets; only if that fails does it try the *.yaml
-  # files here (key_hex and iv_hex, e.g. framing-p1.yaml) and use the first whose digests match
-  # the profile. Directory root:trvd 0750, files 0640.
+  # and IV from the install at the profile's offsets. Only if that fails does it try the *.yaml
+  # files here (key_hex and iv_hex, e.g. framing-p1.yaml). It then uses the first whose digests
+  # match the profile. Directory root:trvd 0750, files 0640.
   secrets_dir: /etc/trvd/secrets
 
 logging:
@@ -398,28 +393,28 @@ limits:
   max_players: 0
   # The most players in one hub, adventure world or Sky Realm, those on their way in among them.
   # The next goes to another world of its kind with room, made for it when there is none (it ends
-  # a minute after its last player left); a friend's join of a full world gets "$WorldFullError".
-  # 0 sets no cap. Club worlds keep data/clubs.yaml's room; the tutorial its 32.
+  # a minute after its last player left). A friend's join of a full world gets "$WorldFullError".
+  # 0 sets no cap. Club worlds keep data/clubs.yaml's room, and the tutorial its 32.
   world_players: 64
 
 timeouts:
   # Seconds from connect until the handshake and login are done (AS: world assignment sent; world:
   # login finished; map data: acknowledgement received). Slower connections are closed.
   login: 30
-  # Seconds a client may stay silent before its connection counts as lost; 0, the default, never
+  # Seconds a client may stay silent before its connection counts as lost. 0, the default, never
   # drops a client for silence. The real client is never silent for long (it answers every AS
-  # keepalive and sends 5 movement updates a second in game), and it ends its whole run when the
-  # AS connection closes: dropping it for silence would end its session. Dead peers are found by
+  # keepalive and sends 5 movement updates a second in game). It ends its whole run when the AS
+  # connection closes, so dropping it for silence would end its session. Dead peers are found by
   # dead_peer below instead. It is also how long trvd waits for a client that has stopped
-  # reading to take data before it closes the connection (when this is 0, dead_peer below, at
-  # least 60 s), counted from the last data the client took.
+  # reading to take data before it closes the connection. When this is 0, the wait is dead_peer
+  # below, at least 60 s. It is counted from the last data the client took.
   idle: 0
-  # Seconds after which a peer that has vanished (power loss, a dropped link) counts as dead: data
+  # Seconds after which a peer that has vanished (power loss, a dropped link) counts as dead. Data
   # trvd sent that its TCP stack has not acknowledged for this long ends the connection
-  # (TCP_USER_TIMEOUT), and TCP keepalive probes start after half of it without traffic (at most
-  # 32767 s, the kernel's limit). trvd writes keepalives on the AS connection and pings on map
-  # data, so a dead peer is found within about dead_peer seconds there, and through the probes on a
-  # quiet world connection, while a live but silent client stays. A client whose game was closed
+  # (TCP_USER_TIMEOUT). TCP keepalive probes start after half of it without traffic (at most 32767
+  # s, the kernel's limit). trvd writes keepalives on the AS connection and pings on map data, so a
+  # dead peer is found within about dead_peer seconds there. On a quiet world connection it is
+  # found through the probes, while a live but silent client stays. A client whose game was closed
   # or killed is not a dead peer: its sockets close at once.
   dead_peer: 60
   # Seconds between the NET_KEEPALIVE messages trvd sends on the AS connection, the only one
@@ -443,13 +438,13 @@ network:
   # latency on what others see and on the ping shown. Off by default.
   frame_per_think: false
   # A moving player's velocity goes to the others once it differs from the one they were last told
-  # by more than this, in blocks per second, 0 to 8: 1, the client authority's own rule, drops
-  # about a third of the velocity relays. 0 sends one with every movement update.
+  # by more than this. It is in blocks per second, 0 to 8. A value of 1, the client authority's
+  # own rule, drops about a third of the velocity relays. 0 sends one with every movement update.
   velocity_deadband: 1.0
   # Milliseconds of a connection's measured drain its outbox may hold before the movement relays
-  # waiting for it are replaced by newer ones (a slow link then sees fresh movement, not stale), 0
-  # (only past half the outbox) or 20 to 5000. It binds only while the socket holds the connection
-  # back, which net.ipv4.tcp_notsent_lowat makes early (deploy/sysctl.d).
+  # waiting for it are replaced by newer ones. A slow link then sees fresh movement. The value is
+  # 0 (only past half the outbox) or 20 to 5000. It binds only while the socket holds the
+  # connection back, which net.ipv4.tcp_notsent_lowat makes early (deploy/sysctl.d).
   outbox_latency_ms: 250
   # The bytes trvd may move in a period, both ways (TCP payload: a metered link also counts the
   # packet headers, and a tunnel's). The first time the period passes 50, 75 and 90 % of it, trvd
@@ -461,11 +456,11 @@ network:
 
 auth:
   # glyph (the default): a Glyph ticket's account id against the allow-list, its signature never
-  # checked; for a LAN or a tailnet of friends, the bench and trv-hc. libre: trvd is the identity
-  # provider. Players start TRV from the launch kit and log in in the game's own login window;
-  # a new player signs up there at its first login (a new login name and password, then its code
-  # in the box that opens). Only tickets trvd signed log in, and Glyph tickets are refused for
-  # everyone. `trvd auth init` writes the signing key first.
+  # checked. It is for a LAN or a tailnet of friends, the bench and trv-hc. libre: trvd is the
+  # identity provider. Players start TRV from the launch kit and log in in the game's own login
+  # window. A new player signs up there at its first login (a new login name and password, then
+  # its code in the box that opens). Only tickets trvd signed log in, and Glyph tickets are
+  # refused for everyone. `trvd auth init` writes the signing key first.
   mode: glyph
   # invite: a sign-up needs a code an admin made (`trvctl invite create --uses N --days D`). open:
   # anyone may sign up, no code. off: nobody signs up, though a setup code still sets an existing

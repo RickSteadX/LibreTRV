@@ -1,17 +1,5 @@
 //! Combat: players' strikes on mobs and, in a PvP world, on each other, mobs' hits on players,
 //! players' deaths and respawns, and the players' health coming back.
-//!
-//! A player's attacks reach [`crate::Registry::strike`] as [`Strike`]s, and the registry decides
-//! every hit itself, as the official server did: no client message names the mob. A hit is the
-//! client's own formula ([`damage_dealt`], [`damage_taken`]), and every hit then takes the target's
-//! side (`instance/hits.rs`). A hit that would leave a player below 1 leaves it at 1 when the death
-//! save allows it: at least half of its most before the hit, or 10 s since its last save (FACT
-//! `FUN_1408c2750`); else it kills it, or with deaths off knocks it out. A mob's hit on a player
-//! who lives on pushes it ([`knockback`]; none on a save, OBSERVED). The dice for critical and
-//! double hits are xorshift64s with a fixed seed, one per registry and one per instance, so the
-//! same hits roll the same way in every run.
-//!
-//! Research: docs/research/s8-combat.md.
 
 use libretrv_content::tables::DamageInfo;
 
@@ -35,10 +23,11 @@ pub(crate) use hit::{CLASS_PREFERRED, PreferredType, class_preferred};
 pub use melee::{Anchor, MAX_ANCHORS, MeleeReach, Sweep, TARGET_RADIUS};
 pub(crate) use melee::{bound, rotate, segment_segment};
 
-/// The attack of a strike of `kind` whose ability trvd knows no damage of (a puppet's, or an
-/// ability whose attack hurts through a part trvd does not read): `combat`'s `player_damage`
-/// flat plus the attacker's physical damage, its `ability_factor` times both for a class ability,
-/// critical at the attacker's chance with the knight's multiplier 1. Ours.
+/// The attack of a strike of `kind` whose ability trvd knows no damage of. That's a
+/// puppet's, or an ability whose attack hurts through a part trvd doesn't read. It's
+/// `combat`'s `player_damage` flat plus the attacker's physical damage. For a class ability
+/// it's its `ability_factor` times both. It's critical at the attacker's chance with the
+/// knight's multiplier 1. The rule is trvd's own.
 #[must_use]
 pub fn unknown_attack(kind: HitKind, combat: &Combat) -> DamageInfo {
     let factor = kind.factor(combat);
@@ -51,11 +40,9 @@ pub fn unknown_attack(kind: HitKind, combat: &Combat) -> DamageInfo {
     }
 }
 
-/// A player's swing hits targets this near on the ground plane, this far above or below, and
-/// within this angle of its facing or this near at any angle (INFERRED from the hits of S1,
-/// s8-combat section 8.4). The rule of a swing whose ability has no melee volume
-/// in the install ([`Strike::Swing`]); one that has swings it ([`Strike::Melee`], [`MeleeReach`]),
-/// which keeps the arc, the close range and the height for a shape on a bone.
+/// A player's swing hits targets this near on the ground plane and this far above or below.
+/// They must lie within this angle of its facing, or this near at any angle (fitted to S1's
+/// hits).
 pub const SWING_REACH: f32 = 3.0;
 /// See [`SWING_REACH`].
 pub const SWING_HEIGHT: f32 = 2.0;
@@ -64,19 +51,18 @@ pub const SWING_ARC: f32 = std::f32::consts::FRAC_PI_3;
 /// See [`SWING_REACH`].
 pub const SWING_CLOSE: f32 = 1.0;
 
-/// A class ability hits every target this near, at any angle; ours.
+/// A class ability hits every target this near, at any angle.
 pub const ABILITY_REACH: f32 = 5.0;
 
-/// A shot flies this far, and hits a target whose axis passes this near its line, in blocks; ours
-/// (ice shards flew 170 blocks/s for 0.17 s, s8-combat section 3.4; a mob's hitbox is 0.5 wide).
+/// A shot flies this far, and hits a target whose axis passes this near its line, in blocks.
+/// Ice shards fly 170 blocks/s for 0.17 s, and a mob's hitbox is 0.5 wide.
 pub const SHOT_RANGE: f32 = 30.0;
 /// See [`SHOT_RANGE`].
 pub const SHOT_RADIUS: f32 = 0.9;
-/// A target's body, from its feet up, in blocks; ours (a mob's hitbox half-height is 1.5,
-/// s7-spawn-and-chat section 3.4).
+/// A target's body, from its feet up, in blocks (a mob's hitbox half-height is 1.5).
 pub const MOB_HEIGHT: f32 = 2.5;
 /// A shot whose origin lies farther than this from where the registry has its shooter is refused,
-/// in blocks; ours (the client sends the origin, a hand's height above its feet).
+/// in blocks. The client sends the origin a hand's height above its feet.
 pub const SHOT_ORIGIN_SLACK: f32 = 4.0;
 
 /// Why a respawn was refused ([`crate::Registry::respawn`]).
@@ -94,10 +80,9 @@ pub enum RespawnRefusal {
     TooSoon,
 }
 
-/// The dice's seed (module docs); ours.
 const DICE_SEED: u64 = 0x2545_F491_4F6C_DD1D;
 
-/// A player's attack (module docs).
+/// A player's attack.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Strike {
     /// A swing of a held basic attack, facing `yaw` (trvd: the last `SetInput`'s; `None` before
@@ -132,12 +117,11 @@ pub enum Strike {
 /// ([`crate::Registry::strike_with`]), and its item's tags, which its hits carry.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct EngineMelee<'a> {
-    /// Its hit.
     pub hit: &'a libretrv_content::tables::DamageParameters,
     /// Its item's slot type, `None` without one.
     pub slot_type: Option<i64>,
-    /// Its item's 0xD4 tags, the 0x6C's own item's and not a picker's (INFERRED from the
-    /// Lunar Lancer), which its holder's 0x12C f16 and f30 read.
+    /// Its item's 0xD4 tags, the 0x6C's own item's and not a picker's, which its
+    /// holder's 0x12C f16 and f30 read.
     pub tags: &'a [String],
 }
 
@@ -179,29 +163,26 @@ impl HitKind {
 // The effect form of a hit
 
 /// How a hit's `DamageReceived` names it, beside what hit ([`HitKind`]): what trvd needs to
-/// tell an effect's hit from a strike's (docs/research/abilities-icemage.md section 3.8), in
+/// tell an effect's hit from a strike's
 /// [`crate::WorldEvent::MobHit`] and [`crate::WorldEvent::PlayerHurt`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum HitForm {
     /// A strike's, or a mob's swing or bullet: the forms trvd writes by the kind, (1, A, A, 0)
-    /// for a swing or an ability and (0, P, P, 0) for a shot or a mob's hit (OBSERVED, s8-combat
-    /// section 4.2; the note's section 3.8).
+    /// for a swing or an ability and (0, P, P, 0) for a shot or a mob's hit.
     #[default]
     Direct,
     /// A damage over time's (0x138) start hit, tick or end hit: `DamageReceived (0, A, +0x38,
-    /// flags)`. FACT, the 0x138 path `FUN_1406699a0` sets the hit's `DamageParameters` f21 to
-    /// "the attacker is the holder" and its f18 (the record's flags, rec+0x80) `|= 1`; f21 puts
-    /// the attacker in the record's +0x38, and with +0x38 at 0 `FUN_1408bfb90` sends the target
-    /// `SetHitInvincibility (uint 2)` (OBSERVED (0, P, 0, 1) 61 times, each with
-    /// `SetHitInvincibility` on its target). A spike's hit takes it too, its +0x38 the player
-    /// itself and its flags 0 ([`crate::traps`]).
+    /// flags)`. The 0x138 path `FUN_1406699a0` sets the hit's `DamageParameters` f21 to "the
+    /// attacker is the holder". It sets its f18 (the record's flags, rec+0x80) `|= 1`. The f21
+    /// puts the attacker in the record's +0x38. With +0x38 at 0, `FUN_1408bfb90` sends the
+    /// target `SetHitInvincibility (uint 2)`. This was seen (0, P, 0, 1) 61 times, each with
+    /// `SetHitInvincibility` on its target.
     Effect {
         /// Whether +0x38 names the holder: on an effect its caster holds itself, or one cast by no
-        /// one (OBSERVED S1: (0, 0, H, 1) on the bloom its death killed).
+        /// one (S1: (0, 0, H, 1) on the bloom its death killed).
         names_holder: bool,
         /// The 4th parameter, the record's flags: the hit's f18 with the effect path's 1 or'd
-        /// in (OBSERVED 1 in the ice mage's 61, and 3 in the `damage_shield` mob affix's, the
-        /// note's sections 3.8 and 4.4).
+        /// in (1 in the ice mage's 61, and 3 in the `damage_shield` mob affix's).
         flags: i64,
     },
 }
@@ -211,16 +192,16 @@ pub enum HitForm {
 pub struct StrikeOutcome {
     /// How many mobs and players it hit, no chest counted.
     pub hits: usize,
-    /// The hits for every player of the world: [`crate::WorldEvent::MobHit`] per mob hit, then
-    /// [`crate::WorldEvent::PlayerHurt`] (and [`crate::WorldEvent::PlayerDied`]) per player hit,
-    /// then [`crate::WorldEvent::PropHit`] per dungeon chest hit, then
-    /// [`crate::WorldEvent::MobPartsLost`] per mob that lost parts; then the kills'
+    /// The hits for every player of the world. First [`crate::WorldEvent::MobHit`] per mob hit,
+    /// then [`crate::WorldEvent::PlayerHurt`] (and [`crate::WorldEvent::PlayerDied`]) per player
+    /// hit. Then [`crate::WorldEvent::PropHit`] per dungeon chest hit, then
+    /// [`crate::WorldEvent::MobPartsLost`] per mob that lost parts. Then the kills'
     /// [`crate::WorldEvent::ExperienceGained`] and the dead mobs' loot, a level up's restat and a
     /// broken chest's loot.
     pub events: Vec<Outgoing>,
 }
 
-/// Whether a swing from `at` facing `yaw` hits a target at `target` (module docs). Without a
+/// Whether a swing from `at` facing `yaw` hits a target at `target`. Without a
 /// facing, it hits what is within [`SWING_CLOSE`] and twice that at any angle.
 pub(crate) fn swing_hits(at: [f32; 3], yaw: Option<f32>, target: [f32; 3]) -> bool {
     let away = mobs::distance(at, target);
@@ -252,7 +233,7 @@ pub(crate) fn ability_hits(at: [f32; 3], target: [f32; 3]) -> bool {
 }
 
 /// The first of `targets` a shot from `origin` along `direction` hits within [`SHOT_RANGE`], if
-/// any, and how far along the line: the line passes within [`SHOT_RADIUS`] of the target's axis
+/// any, and how far along the line. The line passes within [`SHOT_RADIUS`] of the target's axis
 /// between its feet and [`MOB_HEIGHT`], or of a shape of a compound body ([`Target::cores`]).
 pub(crate) fn shot_hits(
     origin: [f32; 3],
@@ -305,7 +286,7 @@ fn column_hit(origin: [f32; 3], unit: [f32; 3], feet: [f32; 3]) -> Option<f32> {
     (near && level).then_some(t)
 }
 
-/// The dice for critical hits (module docs).
+/// The dice for critical hits.
 #[derive(Debug, Clone)]
 pub(crate) struct Dice(u64);
 
@@ -347,7 +328,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn swings_reach_what_the_attacker_faces_and_what_stands_close() {
+    fn swing_reaches_facing_and_close() {
         let at = [0.0, 85.0, 0.0];
         let east = std::f32::consts::FRAC_PI_2;
         // Faced, within reach and height.
@@ -365,7 +346,7 @@ mod tests {
     }
 
     #[test]
-    fn a_shot_hits_the_nearest_target_along_its_line() {
+    fn shot_hits_nearest_on_line() {
         use crate::ability_entities::sweep::{Part, Shape};
         let target = |entity, feet, body| Target {
             entity: EntityId(entity),
@@ -418,7 +399,7 @@ mod tests {
     }
 
     #[test]
-    fn the_dice_roll_the_same_way_every_run() {
+    fn dice_are_deterministic() {
         let rolls = |dice: &mut Dice| (0..64).map(|_| dice.roll()).collect::<Vec<u64>>();
         let first = rolls(&mut Dice::default());
         assert_eq!(first, rolls(&mut Dice::default()));

@@ -1,27 +1,6 @@
 //! Item carry limits: how many of an item a player may hold. The limits are the hub entry's
 //! `ItemRestrictionService` rows (0x3C2 `ItemRestrictionData`, the same 25 `ItemLimit` rows in
-//! every official entry, OBSERVED 10 na and 16 aw), which the client reads from the same entry.
-//!
-//! FACT, the 457 exe:
-//! - a row is `{0: limit, 1: item path, 2: the most its expansions add}`, the service keying its
-//!   rows by path (`FUN_140769bf0`); the limit is f0 (default -1, none) plus the player's expansion
-//!   for the item in its 0x3C4 map (`FUN_14076a170`);
-//! - a grant of `KGrantType` 29, ItemLimitExpansion (a Mana Maximizer's product), adds its count
-//!   times its amount to that expansion, which stops at the row's f2 (`FUN_140769ed0`): the wild
-//!   mana's row is 1,000 and 99,000 (OBSERVED, every hub entry);
-//! - what counts toward it is every stack of the item in the player's containers and in its own
-//!   listing slots (`FUN_14076a200`);
-//! - an addition passes while the count with it stays within a positive limit, never under a
-//!   limit of 0, always without one, and always for a privilege of 400 or more (`FUN_14076a080`);
-//!   the item's tooltip shows the limit, "Unique" for 1 (`FUN_1403976d0`), and the Marketplace's
-//!   buy confirmation refuses a buy past it with code 4 (`FUN_1402e7dd0`).
-//!
-//! trvd checks a trade's swap ([`crate::Registry::accept_trade`]), a Marketplace buy
-//! ([`crate::Registry::buy_listing`]), each for the side that receives, and loot, cut to what fits
-//! ([`crate::Registry::drop_loot`]; the rest is lost, ours), but for an account of
-//! [`UNLIMITED_PRIVILEGE`] or more, whose level the host names
-//! ([`crate::Registry::set_privilege`]). The host keeps each account's expansions
-//! ([`Expansions`], [`crate::Registry::set_expansions`]) and sends them in its own 0x3C4.
+//! every official entry, seen 10 na and 16 aw), which the client reads from the same entry.
 
 use std::collections::BTreeMap;
 
@@ -30,10 +9,10 @@ use libretrv_store::{AccountId, Store, StoreError};
 
 use crate::inventory::{ContainerKind, Inventory};
 
-/// The privilege level from which an addition passes every limit (FACT `FUN_14076a080`: staff).
+/// The privilege level from which an addition passes every limit (`FUN_14076a080`: staff).
 pub const UNLIMITED_PRIVILEGE: i64 = 400;
 
-/// One row's numbers (module docs).
+/// One row's numbers.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Row {
     /// f0: what a player holds without an expansion.
@@ -43,10 +22,10 @@ struct Row {
 }
 
 /// An account's expansions, each item path (ASCII case folded) to what it adds to the item's
-/// limit: its 0x3C4 f0 (module docs).
+/// limit: its 0x3C4 f0.
 pub type Expansions = BTreeMap<String, u32>;
 
-/// The carry limits by item path, ASCII case folded (module docs).
+/// The carry limits by item path, ASCII case folded.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ItemLimits {
     by_path: BTreeMap<String, Row>,
@@ -99,7 +78,7 @@ impl ItemLimits {
     }
 
     /// Whether a player counting `held` of `prefab`, with `expansion` over its limit, may take
-    /// `adding` more (FACT `FUN_14076a080`): within a positive limit, never under a limit of 0,
+    /// `adding` more (`FUN_14076a080`): within a positive limit, never under a limit of 0,
     /// always without one.
     #[must_use]
     pub fn admits(&self, prefab: &str, held: u64, adding: u64, expansion: u32) -> bool {
@@ -114,7 +93,7 @@ impl ItemLimits {
     }
 
     /// The expansion of `prefab` after a grant adds `adding` to `expansion`, stopping at its row's
-    /// f2 (FACT `FUN_140769ed0`); `None` for an item without a limit, which a grant leaves alone.
+    /// f2 (`FUN_140769ed0`); `None` for an item without a limit, which a grant leaves alone.
     #[must_use]
     pub fn expanded(&self, prefab: &str, expansion: u32, adding: u32) -> Option<u32> {
         let row = self.row(prefab)?;
@@ -135,11 +114,7 @@ pub fn kept(inventory: &Inventory, prefab: &str) -> u64 {
 
 /// How many of `prefab` (ASCII case ignored) count toward its limit for `account`, whose live
 /// inventory is `inventory`: its stacks in every container but the Deleted list, and in its
-/// listings not sold, which come back to it (module docs).
-///
-/// # Errors
-///
-/// [`StoreError`] when its listings do not read.
+/// listings not sold, which come back to it.
 pub fn held(
     store: &mut Store,
     account: AccountId,

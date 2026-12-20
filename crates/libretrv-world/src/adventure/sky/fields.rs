@@ -1,33 +1,12 @@
-//! The Skylands' field kit (sky plan U2): pure functions the slab and island grounds share, each
+//! Provides the Skylands' field kit: pure functions the slab and island grounds share, each
 //! taking its numbers as parameters (skylands.yaml's `ground.fields` and `ground.ramps`).
-//!
-//! - **The family fields** ([`Field`]): the highland stone top S ([`highland`]) and the undead top
-//!   H ([`undead`], its stone top H − [`UNDEAD_SOIL`]), world-space and per block column, never
-//!   per hex. Each has its own salt: the two families' fields are independent, with no blend at a
-//!   family border (OBSERVED, gap-1-4 §5: on 6 of 7 borders the mean difference is independence's).
-//! - **The outline distance** d ([`Outline::distance`]): from a column's corner to its hex's
-//!   warped outline, positive inside (OBSERVED, gap-1-4 §3: the rims fit it at the corner, not the
-//!   centre).
-//! - **The foreign-column distance** ([`nearest_column`], [`foreign_distance`]) and the **bridge
-//!   test** ([`bridged`]): to the nearest column of another hex, or of another (host, alternate),
-//!   and whether a map column lies too far from a foreign zone for its hex borders to ramp
-//!   (INFERRED, gap-1-5 §2-§3).
-//! - **The ramps**: the slabs' smooth-min rim ([`slab_ramp`]) and the discs' and radiant home's
-//!   linear one ([`ramp`]).
-//! - **The quantile map** ([`quantile`], [`fractal_rank`]): a smooth noise's uniform rank through
-//!   a table of quantiles (gen-radiant_bigisland §10.3, gap-1-5 §5.3).
-//! - **cellularisland** ([`cellular_island`], FACT) and the **squares** ([`square`],
-//!   [`square_centre`]).
-//!
-//! d matters only below 21-25 (the ramps) and up to 44 (the bridge): a caller keeps one
-//! [`Outline`] per hex and measures near borders only.
 
 use super::super::fractal;
 use crate::columns::COLUMN_EDGE;
 use crate::worldgen::mix;
 use crate::zones::{Hex, ZoneLayout};
 
-/// A family's field (INFERRED form, gap-1-4 §5): `clamp(round(mean + amp·fractal(x, z, wave)),
+/// A family's field: `clamp(round(mean + amp * fractal(x, z, wave)),
 /// low, high)`, the fractal the adventure ground's (three octaves of value noise, gain 1/2).
 #[derive(Debug, Clone, Copy, PartialEq, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -52,16 +31,16 @@ impl Field {
     }
 }
 
-/// The highland field's and the undead field's salts (ours).
+/// The highland field's and the undead field's salts.
 const HIGHLAND_SALT: u64 = 0x534B_5948;
 const UNDEAD_SALT: u64 = 0x534B_5955;
 
-/// The undead top's cells over its stone (OBSERVED, gap-1-4 §5: the stone top is H − 3).
+/// The undead top's cells over its stone (the stone top is H - 3).
 pub const UNDEAD_SOIL: i32 = 3;
 
 /// The highland stone top S at the block column (x, z) of the world of `seed`. Skylands: 85.15,
-/// 21.3, 64, [79, 92], tuned with this fractal to gap-1-4 §5's pooled targets (79 on 19.8 %, 92
-/// on 17.2 %, autocorrelation .93/.79/.47 at 8/16/32); the notes' stand-in fit was 85.5, 22, 64.
+/// 21.3, 64, [79, 92], tuned with this fractal to the captures' pooled targets (79 on 19.8 %, 92
+/// on 17.2 %, autocorrelation .93/.79/.47 at 8/16/32); an earlier stand-in fit was 85.5, 22, 64.
 #[must_use]
 pub fn highland(field: &Field, seed: u64, x: i32, z: i32) -> i32 {
     field.at(mix(seed ^ HIGHLAND_SALT), x, z)
@@ -69,7 +48,7 @@ pub fn highland(field: &Field, seed: u64, x: i32, z: i32) -> i32 {
 
 /// The undead top H at the block column (x, z) of the world of `seed`, isotropic. Skylands: 95.5,
 /// 24, 168, [85, 104], tuned the same way (85 on 8.4 %, autocorrelation .99/.97/.865 at
-/// 8/16/32); the notes' fit was 95.5, 25, 144, its correlation too short.
+/// 8/16/32); an earlier fit was 95.5, 25, 144, its correlation too short.
 #[must_use]
 pub fn undead(field: &Field, seed: u64, x: i32, z: i32) -> i32 {
     field.at(mix(seed ^ UNDEAD_SALT), x, z)
@@ -172,8 +151,8 @@ pub fn nearest_column(
 }
 
 /// The distance from the block column (x, z) to the nearest column of another `label`
-/// ([`nearest_column`]): gap-1-5's two flavours, another hex (§2, the radiant bridge's ramp) or
-/// another (host zone, alternate) (§3.2, the discs'), each column labelled at its corner.
+/// ([`nearest_column`]), in two flavours: another hex (the radiant bridge's ramp) or another
+/// (host zone, alternate) (the discs'), each column labelled at its corner.
 #[must_use]
 pub fn foreign_distance<L: PartialEq>(
     x: i32,
@@ -185,11 +164,10 @@ pub fn foreign_distance<L: PartialEq>(
     nearest_column([x, z], [x, z], reach, |cx, cz| label(cx, cz) != own)
 }
 
-/// Whether the map column with its least corner at (x0, z0) is bridged: whether its box of block
-/// columns lies more than `reach` from every column where `foreign` holds (a foreign zone's), so
-/// that no hex border in it ramps (INFERRED, gap-1-5 §2: 44 from the box, between the ramped
-/// map columns' 42.1 and the full ones' 46.0 at the one streamed radiant bridge; the discs follow
-/// it, §3.2).
+/// Whether the map column with its least corner at (x0, z0) is bridged. It is if its box of block
+/// columns lies more than `reach` from every column where `foreign` holds (a foreign zone's).
+/// Then no hex border in it ramps. The reach is a guess: 44 from the box, between the ramped map
+/// columns' 42.1 and the full ones' 46.0 at an official radiant bridge. The discs follow it.
 #[must_use]
 pub fn bridged(x0: i32, z0: i32, reach: f64, foreign: impl FnMut(i32, i32) -> bool) -> bool {
     let far = [x0 + COLUMN_EDGE - 1, z0 + COLUMN_EDGE - 1];
@@ -197,8 +175,8 @@ pub fn bridged(x0: i32, z0: i32, reach: f64, foreign: impl FnMut(i32, i32) -> bo
     nearest_column([x0, z0], far, reach.ceil() as i32, foreign).is_none_or(|r| r > reach)
 }
 
-/// The polynomial smooth minimum of `a` and `b` with knee `k`: min(a, b) − h²·k/4, with h =
-/// max(k − |a − b|, 0)/k.
+/// The polynomial smooth minimum of `a` and `b` with knee `k`: min(a, b) - h^2 * k/4, with h =
+/// max(k - |a - b|, 0)/k.
 #[must_use]
 pub fn smin(a: f64, b: f64, k: f64) -> f64 {
     if k <= 0.0 {
@@ -208,24 +186,24 @@ pub fn smin(a: f64, b: f64, k: f64) -> f64 {
     a.min(b) - h * h * k / 4.0
 }
 
-/// A slab's thickness at the outline distance `d` (OBSERVED fit, gap-1-4 §3, one curve for the
-/// highland and the undead slab, rms 1.22 and 0.49): smin(full·d/width, full, knee·full), 0
+/// A slab's thickness at the outline distance `d` (fitted to captures, one curve for the
+/// highland and the undead slab, rms 1.22 and 0.49): smin(full * d/width, full, knee * full), 0
 /// outside. Skylands: width 20, knee 0.135; full 72.07 highland and 37 undead.
 #[must_use]
 pub fn slab_ramp(d: f64, full: f64, width: f64, knee: f64) -> f64 {
     (full * smin(d / width, 1.0, knee)).max(0.0)
 }
 
-/// The discs' and the radiant home's ramp at the foreign-column distance `d`: clamp((d −
-/// start)/width, 0, 1) (OBSERVED, gap-1-5 §3.2: start 0.5 and width 20 within 0.03 of the discs'
-/// depth share at every d from 3; INFERRED for the radiant home, §2).
+/// The discs' and the radiant home's ramp at the foreign-column distance `d`: clamp((d -
+/// start)/width, 0, 1). With start 0.5 and width 20 it's within 0.03 of the official
+/// discs' depth share at every d from 3. For the radiant home it's a guess.
 #[must_use]
 pub fn ramp(d: f64, start: f64, width: f64) -> f64 {
     ((d - start) / width).clamp(0.0, 1.0)
 }
 
-/// The value at the uniform rank `u` of `table`, its quantiles at 0, 1/(n − 1), ..., 1 (the
-/// notes' 5 % steps with 21), linear between two (gen-radiant_bigisland §10.3, gap-1-5 §5.3).
+/// The value at the uniform rank `u` of `table`, its quantiles at 0, 1/(n - 1), ..., 1 (the
+/// captured 5 % steps with 21), linear between two.
 #[must_use]
 pub fn quantile(u: f64, table: &[f64]) -> f64 {
     let Some(last) = table.len().checked_sub(1).filter(|&last| last > 0) else {
@@ -238,7 +216,7 @@ pub fn quantile(u: f64, table: &[f64]) -> f64 {
     table[step] + (table[step + 1] - table[step]) * t
 }
 
-/// The fractal's values at its uniform ranks 0, 1/40, ..., 1 (ours, measured over 1.44 million
+/// The fractal's values at its uniform ranks 0, 1/40, ..., 1 (measured over 1.44 million
 /// columns of three seeds at wavelength 64; the ends its bounds).
 const FRACTAL_QUANTILES: [f64; 41] = [
     -1.0000, -0.5548, -0.4768, -0.4239, -0.3822, -0.3469, -0.3151, -0.2860, -0.2588, -0.2336,
@@ -265,11 +243,9 @@ pub fn fractal_rank(v: f64) -> f64 {
     ((above - 1) as f64 + (v - low) / (high - low)) / last as f64
 }
 
-/// cellularisland's value (FACT, the exe's `140800c80`, gap-1-4 §8) from the distances `f1` and
-/// `f2` to the nearest and the second nearest feature and the nearest's height `h`: (h·edge −
-/// h)·e + h with e = clamp01(2·f1/(f1 + f2)). With the default edge 0, a cone of height h at the
-/// feature and 0 on its cell's border. The exe's h is (r − 1)·clamp01(randomness) + 1, r the
-/// feature's xorshift draw (randomness 1 by default).
+/// cellularisland's value (the exe's `140800c80`) from the distances `f1` and
+/// `f2` to the nearest and the second nearest feature and the nearest's height `h`: (h * edge -
+/// h) * e + h with e = clamp01(2 * f1/(f1 + f2)).
 #[must_use]
 pub fn cellular_island(f1: f64, f2: f64, h: f64, edge: f64) -> f64 {
     let sum = f1 + f2;
@@ -281,16 +257,16 @@ pub fn cellular_island(f1: f64, f2: f64, h: f64, edge: f64) -> f64 {
     (h * edge - h) * e + h
 }
 
-/// The index along one axis of the `size`-block square holding `v`: floor(v/size) (gap-1-1 §3,
-/// gap-1-7 §4.1: world-aligned 128-squares).
+/// The index along one axis of the `size`-block square holding `v`: floor(v/size)
+/// (world-aligned 128-squares in the captures).
 #[must_use]
 pub fn square(v: f64, size: i32) -> i32 {
     // A world's coordinate over a square's edge: the conversion is exact.
     (v / f64::from(size)).floor() as i32
 }
 
-/// The middle along one axis of the `size`-block square holding `v`: floor(v/size)·size + size/2
-/// (OBSERVED, gap-1-1 §3: a Large's plug on its site's 128-square's middle).
+/// The middle along one axis of the `size`-block square holding `v`: floor(v/size) * size + size/2
+/// (a Large's plug on its site's 128-square's middle).
 #[must_use]
 pub fn square_centre(v: f64, size: i32) -> i32 {
     square(v, size) * size + size / 2
@@ -300,7 +276,6 @@ pub fn square_centre(v: f64, size: i32) -> i32 {
 mod tests {
     use super::*;
 
-    /// The window's edge (sky plan U2 test 1).
     const WINDOW: i32 = 2_400;
 
     /// The seeds whose windows the field statistics pool: one window's own spread is about 1 %
@@ -308,8 +283,9 @@ mod tests {
     const SEEDS: [u64; 5] = [676_893_758, 1, 2, 3, 4];
 
     /// A field's shares at its two clamps and its autocorrelation at lags 8, 16 and 32 over
-    /// [`SEEDS`]' windows: the Pearson correlation of every pair at the lag along x (every 8th
-    /// row) and along z (every 8th line), the mean of the windows'.
+    /// [`SEEDS`]' windows. The autocorrelation is the Pearson correlation of every pair at the
+    /// lag along x (every 8th row) and along z (every 8th line). It is the mean of the
+    /// windows'.
     fn statistics(value: impl Fn(u64, i32, i32) -> i32, clamp: [i32; 2]) -> ([f64; 2], [f64; 3]) {
         let (mut ends, mut correlations) = ([0.0; 2], [0.0; 3]);
         let windows = SEEDS.len() as f64;
@@ -354,7 +330,7 @@ mod tests {
         (ends, correlations)
     }
 
-    /// Sky plan U2 test 1: the fields' tuned numbers meet the pooled targets of gap-1-4 §5 within
+    /// The fields' tuned numbers meet the captures' pooled targets within
     /// 1 % at the ends and 0.05 in autocorrelation.
     #[test]
     fn family_fields_match_the_pooled_targets() {
@@ -387,7 +363,7 @@ mod tests {
         );
     }
 
-    /// Sky plan U2 test 2: the rim table's smooth-min row (gap-1-4 §3), taken at the middle of each
+    /// The rim table's smooth-min row, taken at the middle of each
     /// half-block bin of d as the table takes it.
     #[test]
     fn slab_ramp_follows_the_rim_table() {
@@ -418,7 +394,7 @@ mod tests {
     }
 
     /// The fractal's ranks are uniform within 1 % a decile, and a rank maps through a table of
-    /// quantiles; the cone and the squares as the notes give them.
+    /// quantiles; the cone and the squares as the captures give them.
     #[test]
     fn ranks_quantiles_cones_and_squares() {
         let mut deciles = [0.0_f64; 10];
@@ -434,7 +410,7 @@ mod tests {
             deciles.iter().all(|&c| (c / n - 0.1).abs() <= 0.01),
             "{deciles:?}"
         );
-        // gen-radiant_bigisland §4's interior stone level S.
+        // The radiant big island's captured interior stone level S.
         let s = [
             87.0, 92.0, 92.0, 92.0, 92.0, 92.0, 92.0, 92.0, 92.0, 93.0, 94.0, 98.0, 100.0, 101.0,
             101.0, 101.0, 101.0, 101.0, 101.0, 101.0, 102.0,

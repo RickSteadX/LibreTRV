@@ -1,10 +1,8 @@
-//! Thrown consumables in a cave (G10b), and the Thumper's throw: the engine's thrower path
-//! (`SetAimDirectionAndFire` on 57, 0x72), whose throw (its projectile, its cooldown, the end of
-//! its 'thrown' row) reaches the engine reveal.yaml's `throw.answer_ms` after the fire, its end
-//! behind it (OBSERVED: CooldownComplete 1.09-1.10 s after a consumable's fire, its prefab's 1 s;
-//! the Thumper's 30.08-30.12 s, its 30). The begins under `throw.paths` alone wait, so no class's
-//! throw changes. A consumable's throw is told as [`super::CaveEvent::ToolUsed`] (the Thumper's
-//! use G10a's tools tell at its begin).
+//! Thrown consumables in a cave, and the Thumper's throw: the engine's thrower path
+//! (`SetAimDirectionAndFire` on 57, 0x72). Its throw (its projectile, its cooldown, the end of
+//! its 'thrown' row) reaches the engine reveal.yaml's `throw.answer_ms` after the fire. Its end
+//! comes behind it. CooldownComplete comes 1.09-1.10 s after a consumable's fire, its prefab's 1
+//! s, and the Thumper's at 30.08-30.12 s, its 30.
 
 use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
@@ -49,7 +47,7 @@ fn waits(path: &str) -> bool {
     (data().throw.paths.iter()).any(|prefix| path.starts_with(prefix.as_str()))
 }
 
-/// `input` of `session`'s player at `now` in a cave (module docs): `None` when it waits.
+/// `input` of `session`'s player at `now` in a cave: `None` when it waits.
 pub(crate) fn arrive(
     instance: &mut Instance,
     session: SessionId,
@@ -82,7 +80,7 @@ pub(crate) fn arrive(
     None
 }
 
-/// The throws and ends due at `now`, to the engine in their order (module docs).
+/// The throws and ends due at `now`, to the engine in their order.
 pub(crate) fn tick(instance: &mut Instance, now: Instant) -> Vec<Outgoing> {
     let mut events = Vec::new();
     loop {

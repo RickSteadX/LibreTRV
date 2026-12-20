@@ -60,8 +60,8 @@ fn first_class() -> ClassId {
 }
 
 /// A harness whose content has a common hat, a Shadow hat, a sword the first class wields, a bow
-/// it does not, a potion, and the common and Shadow1 power ranks; the first class's armor follows
-/// the square root of its health.
+/// it does not and a potion. It also has the common and Shadow1 power ranks. The first class's
+/// armor follows the square root of its health.
 fn harness() -> Harness {
     let base = content();
     let key = base.classes.get(first_class()).unwrap().key.clone();
@@ -168,7 +168,7 @@ fn alice_and_bob(t: &mut Harness) -> (libretrv_world::EntityId, libretrv_store::
 }
 
 #[test]
-fn an_equip_moves_binds_and_adds_its_stats_for_every_player() {
+fn equip_binds_and_adds_stats() {
     let mut t = harness();
     let (alice, _) = alice_and_bob(&mut t);
     // The armor follows the square root of 1,600 health: 5.
@@ -219,7 +219,7 @@ fn an_equip_moves_binds_and_adds_its_stats_for_every_player() {
 }
 
 #[test]
-fn a_second_piece_swaps_with_the_first_and_both_get_new_ids() {
+fn second_piece_swaps_with_first() {
     let mut t = harness();
     let (_, alice) = alice_and_bob(&mut t);
     t.registry.equip(SessionId(1), bag(0)).unwrap();
@@ -300,11 +300,11 @@ fn the_rules_refuse_and_nothing_changes() {
 }
 
 /// The plain moves put nothing into the class gear or the gems, as the client's crafted requests
-/// would: a Shadow hat refused at level 1, trashed and given from the Deleted list to the hat slot;
-/// a potion given from a personal chest to a gem slot; a swap within the class gear; a sort of the
-/// gems. Each is refused, and the inventory and the stats stay as they were.
+/// would. A Shadow hat refused at level 1 is trashed and given from the Deleted list to the hat
+/// slot. A potion is given from a personal chest to a gem slot. There is a swap within the class
+/// gear and a sort of the gems. Each is refused, and the inventory and the stats stay as they were.
 #[test]
-fn plain_moves_put_nothing_into_the_class_gear_or_the_gems() {
+fn plain_moves_skip_class_gear() {
     let mut t = harness();
     let (_, alice) = alice_and_bob(&mut t);
     let more = [ItemStack::new(SHADOW_HAT, 1), ItemStack::new(POTION, 3)];
@@ -383,7 +383,7 @@ fn plain_moves_put_nothing_into_the_class_gear_or_the_gems() {
 }
 
 #[test]
-fn an_unequip_unbinds_in_place_and_a_remove_returns_the_piece_to_the_bag() {
+fn unequip_unbinds_in_place() {
     let mut t = harness();
     let (alice, _) = alice_and_bob(&mut t);
     t.registry.equip(SessionId(1), bag(0)).unwrap();
@@ -448,7 +448,7 @@ fn an_unequip_unbinds_in_place_and_a_remove_returns_the_piece_to_the_bag() {
 }
 
 #[test]
-fn a_full_bag_keeps_the_piece_worn() {
+fn full_bag_keeps_piece_worn() {
     let mut t = harness();
     let (_, alice) = alice_and_bob(&mut t);
     t.registry.equip(SessionId(1), bag(0)).unwrap();
@@ -543,7 +543,7 @@ fn better_gear_deals_more_damage() {
 
 /// The Loot Collector gives what the official server gave for each captured item on 103-457.
 #[test]
-fn the_loot_collector_gives_what_the_install_says() {
+fn loot_collector_follows_install() {
     use item_rarity::{COMMON, LEGENDARY, UNCOMMON};
     use item_type::{FACE, HAT, WEAPON_BOW, WEAPON_MELEE, WEAPON_STAFF};
     use libretrv_content::fingerprint::{MANIFEST_FILE_NAME, read_manifest_version};
@@ -657,9 +657,10 @@ fn the_loot_collector_gives_what_the_install_says() {
     }
 }
 
-/// What `opens` Free opens of a box at `path` give, each of its own seed: the box as the
-/// install's starter boxes are (a Free rule over the three tiers and its own three `tags`), every
-/// item the tags' tables name a material, the boxes granted to a new player in the hub.
+/// What `opens` Free opens of a box at `path` give, each of its own seed. The box is as the
+/// install's starter boxes are: a Free rule over the three tiers and its own three `tags`. Every
+/// item the tags' tables name is a material, and the boxes are granted to a new player in the
+/// hub.
 fn starter_box_opens(
     path: &str,
     tags: [String; 3],
@@ -749,10 +750,10 @@ fn pool_of(data: &libretrv_world::lootbox::LootboxData, tables: &[String]) -> Ve
 }
 
 /// The New Player day-4 gift, the Starter Greater Dragon Cache: each tier of its own three tags
-/// draws the Greater Dragon Cache's table (D24, INFERRED), so its OPEN gives Dragon Coins, where
+/// draws the Greater Dragon Cache's table, so its OPEN gives Dragon Coins, where
 /// before it opened nothing.
 #[test]
-fn the_day_4_starter_dragon_cache_opens() {
+fn day_4_dragon_cache_opens() {
     const CACHE: &str = "item/lootbox/dragon/generic_greater_starter_notrade";
     const COIN: &str = "item/crafting/dragoncoin";
     let tags = ["common", "uncommon", "rare"]
@@ -762,11 +763,11 @@ fn the_day_4_starter_dragon_cache_opens() {
     assert!(rewards[0].count >= 10);
 }
 
-/// The Starter Chaos Chest draws the Chaos Chest's pool at its odds (the owner's choice): each
-/// of its own three tags (FACT) is the regular tier's table, so its opens give only what a Chaos
-/// Chest gives, flux about half the time, where before every open was refused.
+/// The Starter Chaos Chest draws the Chaos Chest's pool at its odds (a design choice). Each
+/// of its own three tags is the regular tier's table, so its opens give only what a Chaos
+/// Chest gives, flux about half the time. Before, every open was refused.
 #[test]
-fn the_starter_chaos_chest_draws_the_chaos_chests_pool() {
+fn starter_chaos_chest_draws_pool() {
     use libretrv_world::lootbox::LootboxData;
     const STARTER: &str = "item/lootbox/chaoschest_starter_notrade";
     let tiers = ["common", "uncommon", "rare"];
@@ -789,7 +790,7 @@ fn the_starter_chaos_chest_draws_the_chaos_chests_pool() {
 
 /// Every row of data/lootboxes.yaml resolves on 103-457, and the listed boxes open.
 #[test]
-fn the_built_in_lootbox_tables_resolve_in_the_install() {
+fn builtin_lootboxes_resolve() {
     use libretrv_content::fingerprint::{MANIFEST_FILE_NAME, read_manifest_version};
     use libretrv_world::lootbox::{LootboxBook, LootboxData};
 

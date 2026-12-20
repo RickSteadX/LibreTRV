@@ -1,27 +1,6 @@
-//! The periodic self-apply (0x13C; FACT `FUN_140705870`, `FUN_140705690`): it applies its s1.f0 to
+//! The periodic self-apply (0x13C; `FUN_140705870`, `FUN_140705690`). It applies its s1.f0 to
 //! its holder with its own source, cast and mapped as its s1 says
-//! ([`libretrv_content::tables::Applies`]), in map f0 or through a 0x5C in f1 (OBSERVED S1). It fires
-//! one period after its add, or with s2.f2 inside its add (FACT `FUN_1407055b0`, `FUN_140705630`;
-//! inside a 0x5C list INFERRED), then at the first tick at or past each period after the tick it
-//! fired on (OBSERVED: a plant's heals 0.36 s apart at the 0.33 s period, golden C); without s2.f1
-//! a holder with a brain fires only in its brain state 2, its attack state (FACT; trvd: a mob's or
-//! a walking minion's chase, a turret's target), and one failing its own 0x1DE skips the fire
-//! (FACT).
-//!
-//! The periodic spawner (0x108; FACT `FUN_1405fcc90`, `FUN_1405fc500`) fires at its add, or s2.f6
-//! seconds later, then on the same rule; each fire runs its finder
-//! ([`crate::ability_entities::finder`]) or its own shape at its holder or bone (FACT
-//! `FUN_1405fc160`), its s1.f0 going on each found as its child, an aura ending when it no longer
-//! finds its holder (`aura`). A fire by its own shape leaves a copy held alone (ours; OBSERVED a
-//! melee boomerang's entry never stretched, why UNKNOWN).
-//!
-//! A delayed 0x5C fires once at the first tick at or past its delay, before its end
-//! ([`crate::effects`]). A block converter (0x1F4) acts at its add and each f2 after
-//! ([`crate::converters`]; FACT `FUN_140623930`, `FUN_1406237b0`), but none of a summon's
-//! ([`crate::entities::Entities::summons`]).
-//! A 0x13C the server put on a player (`Via::System`) applies as the server's own, its child told
-//! by its mods and its refreshes alone (INFERRED: the omni tool's `mining_boost_effect`, OBSERVED
-//! only as a 0x0E mod and index-136 resets, never in 0x102, plan G2b).
+//! ([`libretrv_content::tables::Applies`]). That's in map f0 or through a 0x5C in f1.
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -36,15 +15,15 @@ use crate::events::EntityId;
 use crate::instance::{Landed, Sim};
 use crate::mobs::MobState;
 
-/// `seconds` as a period; `None` for one that is not finite and above 0, which never fires again
-/// (ours). Also a damage over time's step ([`super::dot`]).
+/// `seconds` as a period; `None` for one that is not finite and above 0, which never fires again.
+/// Also a damage over time's step ([`super::dot`]).
 pub(super) fn period(seconds: f64) -> Option<Duration> {
     (seconds.is_finite() && seconds > 0.0)
         .then(|| Duration::try_from_secs_f64(seconds).ok())
         .flatten()
 }
 
-/// The first apply of `periodic` added at `start` (module docs).
+/// The first apply of `periodic` added at `start`.
 pub(super) fn first_fire(periodic: &Periodic, start: Instant) -> Option<Instant> {
     if periodic.at_once {
         return Some(start);
@@ -52,7 +31,7 @@ pub(super) fn first_fire(periodic: &Periodic, start: Instant) -> Option<Instant>
     period(f64::from(periodic.period)).and_then(|step| start.checked_add(step))
 }
 
-/// The first fire of `pulse` added at `start`: then, or its delay later (module docs).
+/// The first fire of `pulse` added at `start`: then, or its delay later.
 pub(super) fn first_pulse(pulse: &Pulse, start: Instant) -> Option<Instant> {
     match period(pulse.delay) {
         Some(delay) => start.checked_add(delay),
@@ -69,13 +48,11 @@ impl Sim {
             .is_some_and(|at| at <= now)
     }
 
-    /// The periodic kinds' part of the tick at `now`, after the effects' ends: each held 0x13C or
-    /// 0x108, a delayed 0x5C, a drain ([`super::drain`]) or a taunt's finder ([`super::taunt`]),
-    /// whose next fire `now` reached fires, in id order (module docs), then the walks of the tier
-    /// managers added since the last ([`super::tiers`]); what the players are told
-    /// and the spawns asked for. The damage over time's hits these queue land with the tick's own
-    /// ([`Sim::tick_damage`]). One whose holder died since the tick's ends (a trigger's hit, an
-    /// earlier fire) fires nothing: the next tick's ends take it.
+    /// The periodic kinds' part of the tick at `now`, after the effects' ends. Each held 0x13C or
+    /// 0x108, a delayed 0x5C, a drain ([`super::drain`]) or a taunt's finder ([`super::taunt`])
+    /// fires when `now` reached its next fire. They fire in id order. Then come the walks of the
+    /// tier managers added since the last ([`super::tiers`]). It returns what the players are
+    /// told and the spawns asked for.
     pub(crate) fn tick_periodic(&mut self, now: Instant) -> Landed {
         let mut landed = Landed::default();
         let due: Vec<EntityId> = self
@@ -176,7 +153,7 @@ impl Sim {
             refresh: Refresh::Caster,
             parent: None,
         };
-        // One the server put on a player applies as the server's own (module docs).
+        // One the server put on a player applies as the server's own.
         let via = if system {
             Via::System
         } else {
@@ -186,7 +163,7 @@ impl Sim {
     }
 
     /// Whether the brain of `holder` is in its state 2, the attack state (0x76 `meleeattack` or
-    /// `shootattack`, a turret's `shootattackimmobile`; FACT the state maps): a mob or a walking
+    /// `shootattack`, a turret's `shootattackimmobile`; the state maps): a mob or a walking
     /// minion chasing, a turret holding a target.
     fn attacking(&self, holder: EntityId) -> bool {
         match self.any_brain(holder) {
@@ -195,7 +172,7 @@ impl Sim {
         }
     }
 
-    /// The act at `now` of the held converter `id` (module docs): queued with its holder's place
+    /// The act at `now` of the held converter `id`: queued with its holder's place
     /// and facing, its next a period on.
     pub(super) fn convert(&mut self, id: EntityId, transformer: &BlockTransformer, now: Instant) {
         let Some(effect) = self.effects.get_mut(id) else {
@@ -218,7 +195,7 @@ impl Sim {
     }
 
     /// The fire at `now` of the held 0x108 `id` into `out`, its applies `depth` deep, its next one
-    /// a period on (module docs).
+    /// a period on.
     pub(super) fn pulse(&mut self, id: EntityId, now: Instant, depth: u8, out: &mut Application) {
         let content = Arc::clone(&self.content);
         let Some(effect) = self.effects.get_mut(id) else {

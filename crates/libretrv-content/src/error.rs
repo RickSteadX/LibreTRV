@@ -8,9 +8,6 @@ use crate::archive::IndexError;
 use crate::inflate::InflateError;
 
 /// Errors from opening an install, reading entries, fingerprinting and table extraction.
-///
-/// Messages name install-relative content paths or files under the install root; this crate
-/// handles no account data or secrets.
 #[derive(Debug, Error)]
 pub enum Error {
     /// A file or directory under the install could not be read.
@@ -81,7 +78,6 @@ pub enum Error {
     /// A glob pattern is invalid.
     #[error("invalid glob {pattern:?}: {source}")]
     Glob {
-        /// The pattern.
         pattern: String,
         /// The parse error.
         #[source]

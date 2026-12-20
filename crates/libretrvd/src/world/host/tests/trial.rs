@@ -8,7 +8,7 @@ use libretrv_world::inventory::ContainerKind;
 use libretrv_world::progress::Progress;
 use libretrv_world::stats::OWNED_CLASS;
 
-/// The Class Boost Lv 25 (FACT, 0x2E0 s1 f0 0, f4 25).
+/// The Class Boost Lv 25 (0x2E0 s1 f0 0, f4 25).
 const BOOST: &str = "item/consumable/xp_level_25_set";
 
 /// Every `GrantExperience` amount in `messages`.
@@ -25,14 +25,9 @@ fn granted(messages: &[RawMessage]) -> Vec<i64> {
     grants.filter_map(amount).collect()
 }
 
-/// A player owning the knight switches to the ice mage, which it does not own: a trial. Its 0x14
-/// f4 leaves the ice mage unowned at level 1, the class's starter weapon comes, and its sheet
-/// loses the owned class's bit. Experience takes it to level 4 and no further, the rest told as
-/// `GrantExperience (0)`; a Class Boost is refused there and sets the knight to 25. The trial and
-/// its level are kept over a relog, as is the class list's sort in 0x14 f13; the class granted,
-/// the trial ends.
+/// A player owning the knight switches to the ice mage, which it does not own: a trial.
 #[test]
-fn a_trial_stops_at_level_4_and_a_boost_and_the_sort_are_kept() {
+fn trial_stops_at_level_4() {
     let boost = ItemDef {
         category: "Items".into(),
         stackable: true,

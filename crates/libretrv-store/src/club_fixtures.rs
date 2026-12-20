@@ -1,13 +1,6 @@
-//! Club fixtures (migration 0032): each club's Clubit vault and the day its Clubit Stand last paid,
-//! the fixtures it owns past its starting two or changed (their tier, paid-until time and place),
-//! and each member's donations.
-//!
-//! The store keeps what trvd's club book decides (`libretrv_world::club_fixtures`). Its writes are
-//! [`FixtureChange`]s inside a [`crate::ClubChange::Fixture`], so a fixture's purchase, a donation's
-//! item take or a rent's payment is one transaction with the rest of its request. Money is written
-//! as a change, never as a balance: a payment the vault does not hold, a second payment of one
-//! period or a second stand payout of one day fails the whole transaction, so two requests that
-//! both judged by a book read before the other's write cannot both pass.
+//! Club fixtures (migration 0032): each club's Clubit vault and the day its Clubit Stand last
+//! paid out, the fixtures it owns beyond the starting two or has changed (their tier, paid-until
+//! time and position), and each member's donations.
 
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 
@@ -18,7 +11,6 @@ use crate::ids::{AccountId, ClubId};
 /// paid-until time, and its place in the club's world when it stands there.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FixtureRow {
-    /// The club.
     pub club: ClubId,
     /// Its slot, from 0.
     pub slot: u32,
@@ -53,7 +45,7 @@ pub struct FixturePlace {
 pub struct ClubFixtureRows {
     /// The Clubits in the vault.
     pub clubits: i64,
-    /// The game day (days since the 1970-01-01 11:00 UTC reset) the Clubit Stand last paid; −1
+    /// The game day (days since the 1970-01-01 11:00 UTC reset) the Clubit Stand last paid; -1
     /// for never.
     pub stand_day: i64,
     /// The fixtures with a row, by slot.
@@ -68,7 +60,6 @@ pub enum FixtureChange {
     /// Adds `delta` Clubits to the vault (a payment is negative). Fails below 0, and above `cap`
     /// when it adds (`None` for no cap).
     Clubits {
-        /// The club.
         club: ClubId,
         /// The change.
         delta: i64,
@@ -80,16 +71,13 @@ pub enum FixtureChange {
     Fixture(FixtureRow),
     /// The fixture of `slot` paid to `until`; fails when it was paid that far already.
     Paid {
-        /// The club.
         club: ClubId,
-        /// Its slot.
         slot: u32,
         /// The period's end, Unix milliseconds.
         until: i64,
     },
     /// Adds `clubits` to `account`'s donations.
     Donated {
-        /// The club.
         club: ClubId,
         /// The member.
         account: AccountId,
@@ -98,7 +86,6 @@ pub enum FixtureChange {
     },
     /// The Clubit Stand paid on game day `day`; fails when it paid that day already.
     StandPaid {
-        /// The club.
         club: ClubId,
         /// The game day.
         day: i64,

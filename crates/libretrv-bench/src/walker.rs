@@ -1,7 +1,4 @@
-//! A player's random walk: legs on a bearing drawn uniformly, each kept for an exponential time,
-//! some of them pauses, inside a disc around the world's spawn clipped to the adventure worlds'
-//! bounds, and above the spawn, clear of the ground, or on it ([`Walk::ground`]). Its height
-//! carries a tag that names each `MovementUpdate`.
+//! A player's random walk.
 
 use std::f32::consts::{PI, TAU};
 use std::sync::Arc;
@@ -26,7 +23,7 @@ pub struct Walk {
     pub interval: Duration,
     /// How much shorter or longer each interval may be drawn.
     pub jitter: Duration,
-    /// The disc around the spawn, in blocks, clipped to [`ADVENTURE_BOUNDS`] (±8,192) less 8
+    /// The disc around the spawn, in blocks, clipped to [`ADVENTURE_BOUNDS`] (+/-8,192) less 8
     /// blocks: trvd refuses a step far past a world's bounds.
     pub radius: f32,
     /// How far above the spawn the players walk, in blocks.
@@ -39,18 +36,20 @@ pub struct Walk {
     /// `SetInput` goes when the walk and each leg begin only.
     pub cadence: bool,
     /// Each player walks one ray from the spawn instead of the disc, the rays of a world's
-    /// players spread evenly ([`ray_bearing`]): out to where its ray reaches the world's edge,
-    /// back to the spawn and out again ([`Walker::ray_out`]), every player of a step starting
-    /// together (`crate::swarm::Swarm::restart_rays`); trvd's tier worlds' bounds alone hold it.
+    /// players spread evenly ([`ray_bearing`]). It goes out to where its ray reaches the world's
+    /// edge, back to the spawn and out again ([`Walker::ray_out`]). Every player of a step
+    /// starts together (`crate::swarm::Swarm::restart_rays`). trvd's tier worlds' bounds alone
+    /// hold it.
     #[serde(default)]
     pub rays: bool,
     /// On the ground instead of [`Walk::hover`] above the spawn: the feet on the land's surface
-    /// (or the water's) under the player, by the world's ground made from its tier and seed as
-    /// trvd makes it. trvd then reads the cells round a walker's feet, as a real player's.
+    /// (or the water's) under the player. The ground is the world's, made from its tier and
+    /// seed as trvd makes it. trvd then reads the cells round a walker's feet, as a real
+    /// player's.
     #[serde(default)]
     pub ground: bool,
-    /// With [`Walk::rays`], into fresh land only: each ray starts where the pre-explore grid ends
-    /// and goes out to the world's edge, then the next on a bearing no ray took before
+    /// With [`Walk::rays`], into fresh land only. Each ray starts where the pre-explore grid ends
+    /// and goes out to the world's edge. Then the next goes out on a bearing no ray took before
     /// ([`Walker::fresh_out`]), so trvd makes new columns all the time.
     #[serde(default)]
     pub fresh: bool,
@@ -67,8 +66,8 @@ pub fn ray_bearing(index: usize) -> f32 {
 /// (trvd's `ADVENTURE_STREAM_BOUNDS`), less [`EDGE`].
 const RAY_BOUNDS: f32 = (ADVENTURE_BOUNDS.1[0] + 1) as f32 - EDGE;
 
-/// How far the ray on `bearing` from `from` goes before it reaches the world's edge: the first
-/// point, in steps of 8 blocks, in the zone of the sea from the edge ring outward
+/// How far the ray on `bearing` from `from` goes before it reaches the world's edge, in steps
+/// of 8 blocks. The edge is the first point in the zone of the sea from the edge ring outward
 /// (`ZoneRole::Edge`, the Sea of Regret) or past trvd's bounds.
 pub fn edge_of(ground: &AdventureGround, from: [f32; 2], bearing: f32) -> f32 {
     let (sin, cos) = bearing.sin_cos();
@@ -105,7 +104,7 @@ struct Fresh {
     from: f32,
 }
 
-/// Fresh rays' bearings: player `nth`'s `k`-th takes golden angle `nth + k × STRIDE`, never
+/// Fresh rays' bearings: player `nth`'s `k`-th takes golden angle `nth + k * STRIDE`, never
 /// another player's while a world has fewer players.
 const STRIDE: usize = 1024;
 /// A fresh ray goes at least this far past its start, or its bearing is passed over; after this
@@ -259,8 +258,9 @@ impl Walker {
         }
     }
 
-    /// Starts its ray again, unless it stands at a hop (`crate::swarm::Swarm::restart_rays`): from
-    /// the spawn, or a fresh ray from its start; nothing without a ray.
+    /// Starts the ray again, from the spawn or, for a fresh ray, from where it began, unless the
+    /// walker is waiting at a hop (`crate::swarm::Swarm::restart_rays`). Does nothing when there
+    /// is no ray.
     pub fn restart_ray(&mut self) {
         if let Some(ray) = self.ray.filter(|_| !self.hopping) {
             self.ray_from_start(ray);
@@ -282,7 +282,8 @@ impl Walker {
         ];
     }
 
-    /// Walks on for `elapsed`, unless it stands at a hop; returns whether a leg began on the way.
+    /// Walks on for `elapsed` unless the walker is waiting at a hop. Returns whether a new leg
+    /// began along the way.
     pub fn advance(&mut self, elapsed: Duration) -> bool {
         if self.hopping {
             return false;
@@ -345,7 +346,7 @@ impl Walker {
         }
     }
 
-    /// Whether it stands at a hop.
+    /// Returns whether the walker is waiting at a hop.
     pub fn hopping(&self) -> bool {
         self.hopping
     }
@@ -404,7 +405,7 @@ impl Walker {
         ];
     }
 
-    /// Back on the disc's edge, unless at a hop, and turned back within 60° of inward; then back
+    /// Back on the disc's edge, unless at a hop, and turned back within 60 degrees of inward; then back
     /// inside the bounds, and turned back on each axis it crossed them on.
     fn keep_inside(&mut self) {
         let [dx, dz] = [self.at[0] - self.centre[0], self.at[1] - self.centre[1]];
@@ -451,7 +452,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_rays_edge_is_where_its_world_meets_the_sea_of_regret() {
+    fn ray_finds_world_edge() {
         let tier = libretrv_world::worlds::ZoneLevel::new(0).unwrap();
         let world = libretrv_world::worlds::TierWorld::new(tier, 0x7B00);
         let ground = AdventureGround::new(world, libretrv_world::ShellTemplate::blank()).unwrap();
@@ -467,7 +468,7 @@ mod tests {
     }
 
     #[test]
-    fn a_ray_goes_out_at_its_speed_to_its_stop_and_back() {
+    fn ray_goes_out_and_back() {
         let walk = Walk {
             speed: 24.0,
             rays: true,
@@ -492,7 +493,7 @@ mod tests {
         walker.restart_ray();
         walker.advance(Duration::from_secs(1));
         assert!((out(walker.movement(0).position) - 24.0).abs() < 0.01);
-        // The rays of any number of players spread evenly: no two of the first 64 within 2°.
+        // The rays of any number of players spread evenly: no two of the first 64 within 2 degrees.
         let mut bearings: Vec<f32> = (0..64).map(ray_bearing).collect();
         bearings.sort_by(f32::total_cmp);
         assert!(
@@ -510,7 +511,7 @@ mod tests {
     }
 
     #[test]
-    fn a_ground_walker_keeps_its_feet_on_the_land_under_it() {
+    fn ground_walker_stays_grounded() {
         let ground = novice_ground();
         let [x, z] = ground.spawn_column().map(|at| at as f32 + 8.0);
         let walk = Walk {
@@ -533,7 +534,7 @@ mod tests {
     }
 
     #[test]
-    fn a_fresh_walker_walks_out_past_the_grid_and_never_back() {
+    fn fresh_walker_leaves_grid() {
         let ground = novice_ground();
         let [x, z] = ground.spawn_column().map(|at| at as f32 + 8.0);
         let walk = Walk {
@@ -555,7 +556,7 @@ mod tests {
             let at = walker.movement(0);
             let now = out(at.position);
             if now + 1.0 < last {
-                // A new ray, from where the grid ends, on a bearing of its own.
+                // A new ray, from where the grid ends, on a newly drawn bearing.
                 assert!((now - from).abs() < 5.0 * 24.0 * 0.205, "back to {now}");
                 legs += 1;
             } else {
@@ -575,7 +576,7 @@ mod tests {
     }
 
     #[test]
-    fn a_whole_world_walk_from_a_spawn_near_the_edge_stays_inside_the_bounds() {
+    fn edge_spawn_walk_stays_inside() {
         let walk = Walk {
             radius: 1024.0,
             ..Walk::default()

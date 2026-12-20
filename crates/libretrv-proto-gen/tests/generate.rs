@@ -63,7 +63,7 @@ fn write_set(dir: &Path, name: &str, messages: &str) -> SchemaSet {
 }
 
 #[test]
-fn tiny_schema_generates_valid_deterministic_code() {
+fn tiny_schema_generates_stable_code() {
     let dir = tempfile::tempdir().expect("tempdir");
     let set = write_set(dir.path(), "tiny-1", MESSAGES);
     let code = generate_set(&set).expect("generates");
@@ -189,7 +189,7 @@ fn doubles_structs_and_lists_generate() {
 /// Floats, bytes and results, defaults (taken for an absent field, and the start of `Default`), the hint
 /// table and the net events.
 #[test]
-fn floats_bytes_results_defaults_hints_and_net_events_generate() {
+fn all_field_kinds_generate() {
     let dir = tempfile::tempdir().expect("tempdir");
     let messages = MESSAGES.replace(
         "    - {num: 5, name: field, kind: string, optional: true}\n",
@@ -293,7 +293,7 @@ fn hinted_runs_become_ranges() {
 /// Generated names a schema could collide with: a message named HINTS, and net events whose names give
 /// one constant.
 #[test]
-fn hints_and_net_event_constants_are_claimed() {
+fn hint_constants_are_claimed() {
     let dir = tempfile::tempdir().expect("tempdir");
     let messages = format!("{MESSAGES}\nHINTS:\n  fields: []\n");
     let types = format!(

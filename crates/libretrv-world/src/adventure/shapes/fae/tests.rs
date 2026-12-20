@@ -1,4 +1,4 @@
-//! The Fae Forest's own tests (design wg2 sections 6.3 and 9): the capture's rules and
+//! The Fae Forest's own tests: the capture's rules and
 //! distributions its fixture keeps (tests/fixtures/biome_acceptance/fae.yaml), and an arrival in
 //! the Uncanny Valley over solid ground.
 
@@ -20,11 +20,11 @@ const DROP: [u16; 7] = [18, 21, 23, 54, 55, 56, 159];
 /// The heights whose air the survey counts (y 40 to 100).
 const AIR_YS: std::ops::RangeInclusive<i32> = 40..=100;
 
-/// The depths under the top whose stone the seam share counts (survey 2.3).
+/// The depths under the top whose stone the seam share counts.
 const DEEP: [i32; 3] = [12, 16, 20];
 
-/// The heights a path's void layer keeps to: its gaps' lowest floor and highest roof (OBSERVED:
-/// 97.6, 99.0 and 92.5 % of the official natural gaps of faewilds01, 02 and 03; survey 2.5-2.7).
+/// The heights a path's void layer keeps to: its gaps' lowest floor and highest roof (captured:
+/// 97.6, 99.0 and 92.5 % of the official natural gaps of faewilds01, 02 and 03).
 fn band(path: &str) -> [i32; 2] {
     match path {
         "faewilds03" => [50, 73],
@@ -263,12 +263,12 @@ impl Extra for Forest {
 
 #[test]
 fn the_fae_forest_matches_the_capture() {
-    // Quick rows with every cargo test, all rows under TRV_BIOME_FULL=1 (design wg2 6.1).
+    // Quick rows with every cargo test, all rows under TRV_BIOME_FULL=1.
     harness::check("fae", &Forest);
 }
 
 #[test]
-fn an_arrival_in_the_fae_forest_stands_over_solid_ground() {
+fn fae_arrival_over_solid_ground() {
     // A world that starts in the Uncanny Valley: its caverns keep off the spawn, the plateau and
     // its ramp, though they run on past the clearance.
     let g = (1..=15)

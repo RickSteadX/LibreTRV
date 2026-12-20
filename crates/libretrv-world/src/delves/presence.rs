@@ -1,17 +1,4 @@
-//! Player presence stamps, DelvePlayerData f1 and f2 of the current tier's record (D3a;
-//! gap-1-10 §4, gap-2-4 §5).
-//!
-//! - A player's record comes at its join (`joined`); a later tier's copies it without f2
-//!   (`path::begin`).
-//! - f2 is stamped (Unix ms) only on a heartbeat (`stamp_due`): the first after the player
-//!   moved a block from where it joined or died (`moved`), the first after a FinishTeleport
-//!   (`teleported`); and at postpath, T.f1 + 16 ms ([`at_postpath`], `hooks::on_postpath`); never at
-//!   bossphase. A stamp lands only where f2 is 0, so a teleport within the tier keeps it.
-//! - A leave or a death (`left`, `died`) adds its time to f1 and sets f2 to 0 (ours: the
-//!   capture never shows either within a tier).
-//! - A share ([`share`]) is the client's FUN_1405b4510: (f1 + (f2 ≠ 0 ? now − f2 : 0)) / span,
-//!   clamped to 0..1, 1 for a span ≤ 0; the span now − T.f0 on the path, now − T.f2 in the boss,
-//!   else T.f3 − T.f2, else T.f1 − T.f0 (FACT FUN_1405b4af0).
+//! Writes player presence stamps, DelvePlayerData f1 and f2 of the current tier's record.
 
 use std::time::Instant;
 
@@ -30,7 +17,7 @@ pub struct Tracker {
     pub(crate) due: bool,
 }
 
-/// `pd`'s share of `record` at Unix ms `now` (module docs).
+/// `pd`'s share of `record` at Unix ms `now`.
 #[must_use]
 pub fn share(record: &TierRecord, pd: &PlayerData, now: i64) -> f64 {
     let span = if record.path_start_ms != 0 && record.path_end_ms == 0 {
@@ -138,7 +125,7 @@ fn absent(instance: &mut Instance, session: SessionId, now: Instant) {
     }
 }
 
-/// `session`'s player leaves at `now` (module docs).
+/// `session`'s player leaves at `now`.
 pub(crate) fn left(instance: &mut Instance, session: SessionId, now: Instant) {
     absent(instance, session, now);
     if let Some(delve) = instance.delve.as_mut() {
@@ -156,7 +143,7 @@ pub(crate) fn died(instance: &mut Instance, session: SessionId, at: [f32; 3], no
 }
 
 /// Tier `n`'s postpath (`hooks::on_postpath`, T.f1 set): each present player's f2 at T.f1 + 16
-/// ms and its f1 0 (ours, gap-1-10 §4: f1 0 in every run).
+/// ms and its f1 0 (f1 0 in every run).
 pub fn at_postpath(instance: &mut Instance, n: u32) {
     let offset = DelveData::builtin().path.presence.postpath_ms;
     let present: Vec<i64> = (instance.sim.players.values())

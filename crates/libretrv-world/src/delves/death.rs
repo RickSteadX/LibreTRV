@@ -1,17 +1,5 @@
-//! A death in a delve (D3c; plan D3c "Death", gap-1-10 §3; no death in the capture, so ours
-//! where the install's facts stop).
-//!
-//! - The dead leave trvd's `player_tombstone` (`Sim::fell`), its 0xCE an epitaph ([`epitaph`],
-//!   which trvd's host writes into the spawn): `$Delve_EpitaphTitle` with the player's name, and
-//!   in a boss fight `$Delve_EpitaphLair` with the boss's name, killed by a mob
-//!   `$Delve_EpitaphMonsterName` with its name, else `$Delve_EpitaphPath` with the tier's. Allies
-//!   revive it as anywhere (`crate::revive`).
-//! - The respawn gate (0x36) holds for run.yaml's `gate_s` (the respawn controller's 0x3b8 s1 f1,
-//!   5 s; `gate`, `Instance::respawn_waits`); when it opens the player comes back on its own
-//!   (`tick`), at the forward-most cleared room of the tier it died in, else that tier's start
-//!   block (`respawn_point`), never the controller's s0 f3. The controller never changes, and
-//!   the one-shot death save is trvd's own.
-//! - Its presence stops at its death (`presence::died`).
+//! Handles a death in a delve. The official death rules are unknown, so past what the game files
+//! give, these rules are trvd's own.
 
 use std::time::{Duration, Instant};
 
@@ -37,7 +25,6 @@ pub struct DeathData {
 /// run.yaml `death.epitaph`.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
-#[allow(missing_docs)]
 pub struct EpitaphKeys {
     pub title: String,
     pub lair: String,
@@ -67,7 +54,7 @@ pub(crate) fn gate(instance: &Instance) -> Option<Duration> {
     Some(Duration::from_secs_f64(data().gate_s))
 }
 
-/// The epitaph of the tombstone the player `victim` left, killed by `killer` (module docs);
+/// The epitaph of the tombstone the player `victim` left, killed by `killer`;
 /// `None` outside a delve or for no player.
 #[must_use]
 pub fn epitaph(instance: &Instance, victim: EntityId, killer: EntityId) -> Option<Epitaph> {
@@ -105,9 +92,9 @@ pub fn epitaph(instance: &Instance, victim: EntityId, killer: EntityId) -> Optio
     })
 }
 
-/// Where `session`'s dead player comes back (module docs): the tag-15 cell of the forward-most
-/// cleared room of the tier it died in, else that tier's start block's, + the checkpoint's arrival
-/// offset; `None` outside a delve or with neither, the world's own then.
+/// Where `session`'s dead player comes back. It is the tag-15 cell of the forward-most cleared
+/// room of the tier it died in, else that tier's start block's, plus the checkpoint's arrival
+/// offset. It is `None` outside a delve or with neither, and then the world's own applies.
 pub(crate) fn respawn_point(instance: &Instance, session: SessionId) -> Option<Position> {
     let delve = instance.delve()?;
     let player = instance.sim.players.get(&session)?;
@@ -124,7 +111,7 @@ pub(crate) fn respawn_point(instance: &Instance, session: SessionId) -> Option<P
 }
 
 /// The death's part of the tick at `now`: each dead player whose gate opened comes back on its
-/// own (module docs).
+/// own.
 pub(crate) fn tick(instance: &mut Instance, now: Instant) -> Vec<Outgoing> {
     let open: Vec<SessionId> = (instance.sim.players.iter())
         .filter(|(_, player)| {
@@ -300,13 +287,11 @@ mod tests {
         delve.service_mut().state_mut().scalars.shutdown = at;
     }
 
-    /// Plan D3c test 1. A death leaves a tombstone whose epitaph names the tier (the boss in a
+    /// A death leaves a tombstone whose epitaph names the tier (the boss in a
     /// fight); the gate holds 5 s, then the player comes back on its own at the forward-most
-    /// cleared room's cell. The shutdown's lines on a fast clock: a late joiner's exact remainder,
-    /// each point's line on its first heartbeat (one line when a beat passes several, plain while
-    /// the path runs, unstoppable after), then at f13 the close and every player's transfer.
+    /// cleared room's cell.
     #[test]
-    fn a_delve_death_waits_its_gate_and_the_world_shuts_down_with_its_lines() {
+    fn delve_death_waits_for_gate() {
         let (mut store, mut registry, world, members) = world();
         let mut now = Instant::now();
         let instance = registry.instance_mut(world).unwrap();

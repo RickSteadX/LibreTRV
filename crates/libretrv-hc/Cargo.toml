@@ -12,7 +12,6 @@ workspace = true
 [[bin]]
 name = "trv-hc"
 path = "src/main.rs"
-# The library of the same name holds the key loading; the binary's docs are its --help.
 doc = false
 
 [dependencies]

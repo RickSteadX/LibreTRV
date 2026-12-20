@@ -1,25 +1,4 @@
-//! Delve chests and path drops (D6a; plan D6a, rewards.md §1-§2, gap-2-8 §2-§5, §7, §9).
-//!
-//! - The boss's death ([`boss_died`], `hooks::on_boss_death`) stands the tier's chest at C = P +
-//!   (0.5, 0, 0.5): the standard one, the heavy one on a vault tier, its prefab by the depth's band
-//!   (loot.yaml `chests.bands`, ours), in the asset form with 0xD4 f1 [`Delve Objective`, `tierN`]
-//!   and 0x02 f22 its health, its prefab's (3 or 5, a point a hit; OBSERVED). In a world of the t2
-//!   stepper's tag a Personalized Chest stands beside it at loot.yaml's chance, its owner the placer
-//!   first and then a random player, shown to its owner alone ([`hidden_from`]). A vault tier adds
-//!   its vault ([`super::vault`]). A chest of the tier that already stands (D3b's) is kept.
-//! - A broken chest pays (`crate::Registry::pay_delve_chests`) each player within its 0x4E f19,
-//!   the breaker first, at most `chests.sharing` (ours), a personal chest its owner alone: below
-//!   the zone's power rank nothing and `$Requirement_LootLevelDetailed` (INFERRED); else its own
-//!   `chest_items`: 0x4E f7 pieces of a hat, a face or its class's weapon, each drawn from the
-//!   source's rarity row of the zone level and then raised by its Magic Find; max(5, floor(d/10))
-//!   Inert Geodes (×3 heavy), floor(d/10) Delver's Caches (heavy), a warpseed (INFERRED, OBSERVED);
-//!   then, for a player present more than half the boss fight ([`super::presence::share`]), the
-//!   chance rolls (trophy case, banner part, the boss's banner recipe; ours), else
-//!   `$Delve_Loot_WasntPresentForMajorityOfBossBattle` once.
-//! - A path kill (`crate::Registry::delve_kill_drops`): its geode is loot_tags.yaml's
-//!   `delveLootCommon`, its gear piece the mobs' own 0x4E f7 × `gear.mob_scale`; here its trophy, its
-//!   prefab's `<mob>trophy` tag at loot.yaml's rate (a boss's at its own, its `noloot` aside), and the
-//!   XP Coin behind its switch.
+//! Delve chests and path drops.
 
 use std::sync::Arc;
 use std::time::Instant;
@@ -80,7 +59,7 @@ pub struct LootState {
     /// Each account's vault week: the store's at its join, then this world's entries.
     pub(crate) weeks:
         std::collections::BTreeMap<libretrv_store::AccountId, super::store::VaultWeek>,
-    /// Each account's Crystal karma, Crystal1 to Crystal5 ([`super::vault`]; ours: the world's).
+    /// Each account's Crystal karma, Crystal1 to Crystal5 ([`super::vault`]; the world's).
     pub(crate) karma: std::collections::BTreeMap<libretrv_store::AccountId, [u32; 5]>,
 }
 
@@ -98,7 +77,6 @@ pub enum ChestSource {
 /// data/delves/loot.yaml. Its file holds each value's source.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
-#[allow(missing_docs)]
 pub struct LootData {
     pub src: String,
     pub chests: ChestsData,
@@ -112,7 +90,6 @@ pub struct LootData {
 /// loot.yaml `chests`.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
-#[allow(missing_docs)]
 pub struct ChestsData {
     pub standard: String,
     pub heavy: String,
@@ -148,7 +125,7 @@ impl LootData {
 }
 
 impl ChestsData {
-    /// The prefab of a chest `heavy` or not at `depth`: its band's suffix (ours).
+    /// The prefab of a chest `heavy` or not at `depth`: its band's suffix.
     #[must_use]
     pub fn prefab(&self, heavy: bool, depth: u32) -> String {
         let band = 1 + self.bands.iter().filter(|&&from| depth >= from).count();
@@ -160,7 +137,6 @@ impl ChestsData {
 /// A value per chest source.
 #[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
-#[allow(missing_docs)]
 pub struct BySource<T> {
     pub standard: T,
     pub heavy: T,
@@ -181,7 +157,6 @@ impl<T: Copy> BySource<T> {
 /// loot.yaml `chests.rarity`: each source's rows.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
-#[allow(missing_docs)]
 pub struct Rarities {
     pub standard: Vec<RarityRow>,
     pub heavy: Vec<RarityRow>,
@@ -191,7 +166,6 @@ pub struct Rarities {
 /// A rarity row: up to zone level `to`, its draw.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
-#[allow(missing_docs)]
 pub struct RarityRow {
     pub to: u8,
     pub rarity: Weights<DropRarity>,
@@ -200,7 +174,6 @@ pub struct RarityRow {
 /// loot.yaml `chests.geodes`.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
-#[allow(missing_docs)]
 pub struct Geodes {
     pub item: String,
     pub least: u32,
@@ -211,7 +184,6 @@ pub struct Geodes {
 /// An item, one per `per` depth.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
-#[allow(missing_docs)]
 pub struct PerDepth {
     pub item: String,
     pub per: u32,
@@ -220,7 +192,6 @@ pub struct PerDepth {
 /// An item and its count.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
-#[allow(missing_docs)]
 pub struct Counted {
     pub item: String,
     pub count: u32,
@@ -229,7 +200,6 @@ pub struct Counted {
 /// An item at a percent per chest, standard (and personal) and heavy.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
-#[allow(missing_docs)]
 pub struct ByChest {
     pub item: String,
     pub standard: f32,
@@ -239,7 +209,6 @@ pub struct ByChest {
 /// One of the items under `prefix`, evenly, at a percent per chest.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
-#[allow(missing_docs)]
 pub struct ByChestPrefix {
     pub prefix: String,
     pub standard: f32,
@@ -249,7 +218,6 @@ pub struct ByChestPrefix {
 /// The boss's banner recipe, `prefix` + its prefab's tail, at a percent.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
-#[allow(missing_docs)]
 pub struct BossBanner {
     pub prefix: String,
     pub chance: f32,
@@ -258,7 +226,6 @@ pub struct BossBanner {
 /// loot.yaml `chests.presence`.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
-#[allow(missing_docs)]
 pub struct Presence {
     pub least: f64,
     pub absent: String,
@@ -267,7 +234,6 @@ pub struct Presence {
 /// loot.yaml `personal`.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
-#[allow(missing_docs)]
 pub struct PersonalData {
     pub tag: String,
     pub chance: f32,
@@ -277,7 +243,6 @@ pub struct PersonalData {
 /// loot.yaml `trophies`.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
-#[allow(missing_docs)]
 pub struct TrophyData {
     pub path: f32,
     pub boss: f32,
@@ -288,7 +253,6 @@ pub struct TrophyData {
 /// loot.yaml `xp_coin`.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
-#[allow(missing_docs)]
 pub struct XpCoin {
     pub on: bool,
     pub from_depth: u32,
@@ -317,7 +281,7 @@ pub(crate) fn offset(at: [f32; 3], by: [f32; 3]) -> [f32; 3] {
     [at[0] + by[0], at[1] + by[1], at[2] + by[2]]
 }
 
-/// A tier's chest tags, 0xD4 f1: [`Delve Objective`, `tier<grade>`] (OBSERVED gap-1-2 §5).
+/// A tier's chest tags, 0xD4 f1: [`Delve Objective`, `tier<grade>`].
 fn tier_tags(plan: &TierPlan) -> Vec<String> {
     let data = &DelveData::builtin().plan;
     let grade = if plan.vault {
@@ -331,7 +295,7 @@ fn tier_tags(plan: &TierPlan) -> Vec<String> {
     ]
 }
 
-/// Tier `n`'s boss died at `now` (module docs; `hooks::on_boss_death`): its chest, a Personalized
+/// Tier `n`'s boss died at `now` (`hooks::on_boss_death`): its chest, a Personalized
 /// Chest at its chance, and on a vault tier the vault's devices.
 pub fn boss_died(instance: &mut Instance, n: u32, now: Instant) -> Vec<Outgoing> {
     let Some(plan) = plan::plan_of(instance, n) else {
@@ -404,7 +368,7 @@ pub(crate) fn spawn_chest(
     instance.show_created(id, record)
 }
 
-/// A Personalized Chest beside the chest at `at` (module docs), at loot.yaml's chance in a world
+/// A Personalized Chest beside the chest at `at`, at loot.yaml's chance in a world
 /// of its tag.
 fn personal_chest(instance: &mut Instance, plan: &TierPlan, at: [f32; 3]) -> Vec<Outgoing> {
     let personal = &data().personal;
@@ -489,7 +453,7 @@ pub struct ChestRoll<'a> {
 }
 
 /// What `roll` gives a looter who wears by `wearer` (none for one whose class is unknown) with
-/// `magic_find`, drawn from `seed` (module docs): its pieces first, each Magic Find raised in
+/// `magic_find`, drawn from `seed`: its pieces first, each Magic Find raised in
 /// `raised`, and how many they are.
 pub(crate) fn chest_items(
     content: &WorldContent,
@@ -575,10 +539,10 @@ fn one_under(content: &WorldContent, prefix: &str, dice: &mut Dice) -> Option<St
     under.get(at).map(|&path| path.to_owned())
 }
 
-/// `count` loot pieces for `wearer` with `magic_find` at zone level `zone`, each drawn from the
-/// first of `rows` that holds there (the last past them all), then raised by Magic Find up to the
-/// zone row's `most` (`crate::drops`), with whether it was; fewer where the install has none it
-/// wears.
+/// `count` loot pieces for `wearer` with `magic_find` at zone level `zone`. Each is drawn from
+/// the first of `rows` that holds there (the last past them all). Then it is raised by Magic Find
+/// up to the zone row's `most` (`crate::drops`), with whether it was. There are fewer where the
+/// install has none it wears.
 pub(crate) fn pieces(
     content: &WorldContent,
     rows: &[RarityRow],
@@ -613,8 +577,8 @@ pub(crate) fn pieces(
     made.collect()
 }
 
-/// The power rank zone level `level` asks of a looter (FACT the table `FUN_140953a10`;
-/// INFERRED the gate, gap-2-8 §9).
+/// Returns the power rank that zone level `level` asks of a looter (the table is
+/// `FUN_140953a10`'s). The gate itself is a guess.
 #[must_use]
 pub fn loot_rank(level: u32) -> i64 {
     ZoneLevel::clamped(i64::from(level)).power_rank()
@@ -634,11 +598,11 @@ pub(crate) fn below_rank(session: SessionId, rank: i64) -> Outgoing {
     Outgoing::new(session, WorldEvent::Delve(line))
 }
 
-/// The LOC's field 3 of a system line (OBSERVED −65536).
+/// The LOC's field 3 of a system line (-65536 in captures).
 const SYSTEM_LINE: i32 = -65_536;
 
 /// `entity`'s share of tier `n`'s record at `now` ([`super::presence::share`]): 0 for a player
-/// the record lacks, 1 without a record (ours).
+/// the record lacks, 1 without a record.
 pub(crate) fn presence(instance: &Instance, n: u32, entity: EntityId, now: Instant) -> f64 {
     let Some(delve) = instance.delve() else {
         return 1.0;
@@ -651,7 +615,7 @@ pub(crate) fn presence(instance: &Instance, n: u32, entity: EntityId, now: Insta
     (record.player(entity)).map_or(0.0, |pd| super::presence::share(record, pd, now_ms))
 }
 
-/// The trophy `tag` gives (module docs): the map's, else the install's `prefix` item whose tail,
+/// The trophy `tag` gives: the map's, else the install's `prefix` item whose tail,
 /// lower case and without underscores, is the tag's stem; `None` for no trophy tag or none such.
 pub(crate) fn trophy_of(content: &WorldContent, tag: &str) -> Option<String> {
     let trophies = &data().trophies;
@@ -686,7 +650,7 @@ pub(crate) fn step(instance: &mut Instance, step: LootStep, now: Instant) -> Vec
 }
 
 impl Registry {
-    /// The delve chests among the broken `chests` of `world` pay at `now` (module docs), each with
+    /// The delve chests among the broken `chests` of `world` pay at `now`, each with
     /// one roll of the registry's dice.
     pub(crate) fn pay_delve_chests(
         &mut self,
@@ -701,7 +665,6 @@ impl Registry {
         events
     }
 
-    /// One broken delve chest's pay (module docs).
     fn pay_delve_chest(&mut self, world: WorldId, chest: &Broken, now: Instant) -> Vec<Outgoing> {
         let seed = self.loot_seed();
         let content = Arc::clone(self.content());
@@ -787,8 +750,8 @@ impl Registry {
         events
     }
 
-    /// The trophies and XP Coins of the mobs of `deaths` that died in the delve `world` at `now`
-    /// (module docs), one roll of the registry's dice in all; nothing outside a delve.
+    /// The trophies and XP Coins of the mobs of `deaths` that died in the delve `world` at `now`,
+    /// one roll of the registry's dice in all; nothing outside a delve.
     pub(crate) fn delve_kill_drops(
         &mut self,
         world: WorldId,
@@ -863,7 +826,7 @@ impl Registry {
     }
 }
 
-/// What D6a's tests share: a delve world of the loot's items, its tiers set by hand.
+/// What the loot tests share: a delve world of the loot's items, its tiers set by hand.
 #[cfg(test)]
 pub(crate) mod testing {
     use std::collections::BTreeMap;
@@ -1002,10 +965,10 @@ mod tests {
     use crate::dungeon_runs::Prop;
     use crate::inventory::ItemData;
 
-    /// The install's chests rolled seeded at the capture's depths 23, 63 and 116 (zones 1, 7, 12):
-    /// the prefab of the depth's band, its 0x4E f7 pieces (1/2/3, 3/4/5, 1) and f19 reach (FACT),
-    /// each a piece its wearer wears of its source's rarity row (zone 1: standard Epic or
-    /// Legendary, heavy all Legendary), and the non-gear counts.
+    /// The install's chests rolled seeded at the capture's depths 23, 63 and 116 (zones 1, 7, 12).
+    /// Each gives the prefab of the depth's band, its 0x4E f7 pieces (1/2/3, 3/4/5, 1) and f19
+    /// reach. Each piece is one its wearer wears of its source's rarity row (zone 1: standard Epic
+    /// or Legendary, heavy all Legendary). And the non-gear counts.
     fn install_rolls(content: &WorldContent) {
         let chests = &data().chests;
         let wearer = Wearer::of_types(&[item_type::WEAPON_MELEE]);
@@ -1086,19 +1049,8 @@ mod tests {
         }
     }
 
-    /// Plan D6a test 1, the chests:
-    /// - the install's rolls ([`install_rolls`], with `TRV_INSTALL`);
-    /// - the boss-death hook stands the tier's chest at P + (0.5, 0, 0.5), the band's prefab, its
-    ///   tags and health, once (a second death keeps it); a vault tier's heavy one;
-    /// - broken, it pays each player within its f19 its own roll, the breaker first: the present
-    ///   one the chance rolls' items besides, the one present under half the boss fight none and
-    ///   `$Delve_Loot_WasntPresentForMajorityOfBossBattle`; the one past f19 nothing;
-    /// - a tier whose power rank the players lack pays nothing and says
-    ///   `$Requirement_LootLevelDetailed` with the rank;
-    /// - in a world of the t2 tag a Personalized Chest stands beside the chest at about 10 % a
-    ///   tier, the placer's first, hidden from the others.
     #[test]
-    fn chests_stand_at_the_boss_death_and_pay_each_looter_its_own_roll() {
+    fn chests_roll_per_looter() {
         if let Some(content) = installed() {
             install_rolls(&content);
         }

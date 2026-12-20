@@ -1,36 +1,6 @@
 //! The store's catalogue: the class page ([`ClassPage`]) and the products of data/store.yaml
 //! ([`StoreData`]), checked against the install's items at load, and the book that answers
 //! `RequestProductList` for each tab.
-//!
-//! A product that gives only items uses the form the client checks bag room for (FACT,
-//! `FUN_140380e40`): f8 names its entitlement, its own id, which its book's f2
-//! holds with f1 true and one Item grant per prefab; a product of items with a boost among them
-//! also lists them in f11, where the client's active-boost test reads them (FACT). Any other lists
-//! its grants in f11, drawn Owned once every collectable or recipe it grants is in the player's
-//! 0x1BC; a buy-once key goes in f14 and makes it owned once the account holds the key (FACT, the
-//! ownership steps). A pack, a row's `pack` or a Deals row, carries f26 [`PACK_KIND`], so that the
-//! store window draws it on a pack's tile, as its art is (FACT). Other fields are the class
-//! products' ([`super::store`]). Name and description
-//! keys are `$StoreProduct_`, the id in small letters or the row's key, then `_name` or
-//! `_description` (OBSERVED).
-//!
-//! A purchase names a product of a book the player is served ([`Catalog::resolve`]); a product of
-//! no tab only an admin grants ([`Catalog::product`], [`Catalog::list`]). "BUY FOR TRADE": a
-//! product of items whose bound ones have a tradable copy lists the copies as its tradable grants
-//! (f15), and with a cubit price f21, so the client offers to buy it for trade (FACT
-//! `FUN_14037d7f0`, `FUN_14040d900`) and sends its id with `_TRADABLE` (FACT, OBSERVED 2 of 2);
-//! that purchase gives the copies, ownership aside ([`Uses::tradable_copies`]). A coin or an unlocker
-//! gives a product through the class rule's book of conveyances ([`Catalog::unlock`],
-//! [`super::store::conveyance`]). Patron: [`Catalog::patron`], [`Catalog::patron_stats`]. Deals
-//! are per player ([`DealBook`]), windows and sales govern listing and prices ([`Sales`]), and
-//! `world.store` adds or replaces rows ([`StoreData::with_file`]).
-//!
-//! The load check drops, with a warning, a product of an item the install lacks ([`Uses`]), of a
-//! collectable or recipe players cannot own, or whose name, description or image the install lacks
-//! ([`WorldContent::shown`]); an item trvd runs no use of yet is sold all the same. Grant targets
-//! go on the wire as trvd's players own them. A row's `also` lists it on more tabs, as the
-//! official books list a pack on its own tab and on Deals, a costume on Style and on Costumes
-//! (OBSERVED, S1).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{LazyLock, Mutex, PoisonError};
@@ -54,52 +24,50 @@ use super::{ClassPage, PlayerBuilder};
 use crate::telemetry::lists::List::ProductBook;
 use crate::world::classes::enum_name;
 
-/// The credits' currency code (FACT, `$Currency_TWC_Description`).
+/// The credits' currency code (`$Currency_TWC_Description`).
 pub const CREDITS: &str = "TWC";
-/// The cubits' currency code (FACT, `$Currency_TWP_Description`).
+/// The cubits' currency code (`$Currency_TWP_Description`).
 pub const CUBITS: &str = "TWP";
-/// `KGrantType` Recipe (FACT, the enum table at `0x141352330`).
+/// `KGrantType` Recipe (the enum table at `0x141352330`).
 pub const GRANT_RECIPE: i64 = 1;
-/// `KGrantType` Item (FACT, as [`GRANT_RECIPE`]).
+/// `KGrantType` Item (as [`GRANT_RECIPE`]).
 pub const GRANT_ITEM: i64 = 5;
-/// `KGrantType` InventoryExpansion (FACT, as [`GRANT_RECIPE`]): a new account's bags a step
+/// `KGrantType` InventoryExpansion (as [`GRANT_RECIPE`]): a new account's bags a step
 /// bigger (`libretrv_world::new_start`).
 pub const GRANT_EXPANSION: i64 = 22;
-/// `KGrantType` Equipment (FACT, as [`GRANT_RECIPE`]): a style, by its whole blueprint name.
+/// `KGrantType` Equipment (as [`GRANT_RECIPE`]): a style, by its whole blueprint name.
 pub const GRANT_EQUIPMENT: i64 = 7;
-/// `KGrantType` Skin (FACT, as [`GRANT_RECIPE`]): a costume.
+/// `KGrantType` Skin (as [`GRANT_RECIPE`]): a costume.
 pub const GRANT_SKIN: i64 = 8;
-/// `KGrantType` AuctionSlot (FACT, as [`GRANT_RECIPE`]): one more Marketplace listing slot, the
+/// `KGrantType` AuctionSlot (as [`GRANT_RECIPE`]): one more Marketplace listing slot, the
 /// store's `MARKETPLACE_SLOT` (`libretrv_world::market::BOUGHT_SLOTS_KEY`).
 pub const GRANT_AUCTION_SLOT: i64 = 24;
-/// `KGrantType` ItemLimitExpansion (FACT: the name's string, and the number the carry limits'
+/// `KGrantType` ItemLimitExpansion (the name's string, and the number the carry limits'
 /// service handles, `FUN_140769ed0`): its amount added to its item's carry limit, a Mana
 /// Maximizer's product (`libretrv_world::item_limits`).
 pub const GRANT_ITEM_LIMIT_EXPANSION: i64 = 29;
-/// A product id's ending that names the product before it (FACT, the exe strips it).
+/// A product id's ending that names the product before it (the exe strips it).
 const DEAL_CONVEYANCE: &str = "_DEAL_CONVEYANCE";
-/// A product id's ending that buys the product before it for trade (FACT string; OBSERVED, both
-/// cubit purchases of the goldens).
+/// A product id's ending that buys the product before it for trade (string; seen, both
+/// cubit purchases of the captures).
 const TRADABLE: &str = "_TRADABLE";
-/// What a bound item's path holds beside its tradable copy's (FACT: `goldenkey_notrade` and
+/// What a bound item's path holds beside its tradable copy's (`goldenkey_notrade` and
 /// `goldenkey`, the patron coins, the name changer, the fishing net in the 103-457 install).
 const NOTRADE: &str = "_notrade";
-/// The tab of the products [`StoreData::new`] names (FACT, the tab list `FUN_14037f880`).
+/// The tab of the products [`StoreData::new`] names (the tab list `FUN_14037f880`).
 const NEW: &str = "RECENTLY_ADDED";
-/// A product id's ending that names the product a coin or an unlocker gives (FACT, the exe strips
+/// A product id's ending that names the product a coin or an unlocker gives (the exe strips
 /// it).
 const CONVEYANCE: &str = "_CONVEYANCE";
-/// What a category's grant-only book is named by: the category, then this (FACT, the client asks
-/// for it in a coin's claim mode; OBSERVED `PLAYERCLASS_CONVEYANCES`, `UNLOCKS_CONVEYANCES`).
+/// What a category's grant-only book is named by: the category, then this (the client asks
+/// for it in a coin's claim mode; seen `PLAYERCLASS_CONVEYANCES`, `UNLOCKS_CONVEYANCES`).
 const CONVEYANCES: &str = "_CONVEYANCES";
-/// The most products a tab's book lists: the official server's longest book, the Style tab's 157
-/// (OBSERVED, S1). The client draws every tile of a tab in one frame (FACT `FUN_140383690`), and
-/// its watchdog ends the game once a frame has run 20 s (FACT `FUN_1401f7210`, `FUN_1408ade20`):
-/// 670 Style tiles did (OBSERVED, three crashes).
+/// The most products a tab's book lists: the official server's longest book, the Style
+/// tab's 157.
 const MOST_LISTED: usize = 157;
 
 /// The collectables a grant names: the collection table, the `KGrantType`, and the
-/// `KCollectionType` the client's handler finds by the grant type's name (FACT: the two enums,
+/// `KCollectionType` the client's handler finds by the grant type's name (the two enums,
 /// `FUN_140652c00`; Equipment's is EquipmentAppearance, a costume's styles).
 const COLLECTABLES: [(&str, i64, i64); 16] = [
     ("recipe", GRANT_RECIPE, 1),
@@ -120,12 +88,12 @@ const COLLECTABLES: [(&str, i64, i64); 16] = [
     ("secondaryskin", 28, 17),
 ];
 
-/// `KGrantType` Collectable, which names a collectable of any kind (FACT, as [`GRANT_RECIPE`]).
+/// `KGrantType` Collectable, which names a collectable of any kind (as [`GRANT_RECIPE`]).
 const GRANT_COLLECTABLE: i64 = 9;
 
 /// The `KCollectionType` of a claim's collectables that [`Catalog::claimed`] gives as a recipe
 /// grant ([`GRANT_RECIPE`]), not as a collectable: `recipe_prismatic_*_knowledge` lists its
-/// recipe so (FACT, `ClaimCollectable`).
+/// recipe so (`ClaimCollectable`).
 const CLAIMED_RECIPE: i64 = collection_type::RECIPE;
 
 /// The collectable the grant of `KGrantType` `kind` naming `target` gives, its `KCollectionType`
@@ -156,7 +124,6 @@ pub struct StoreData {
     pub(crate) class_page: ClassOffer,
     /// The boxes, three products each.
     pub(crate) boxes: Vec<BoxRow>,
-    /// The products, one each.
     pub(crate) products: Vec<ProductRow>,
     /// The collectables and recipes of a group of each collection table.
     pub(crate) collectables: CollectablesRow,
@@ -168,13 +135,10 @@ pub struct StoreData {
     /// The Chaos Factor every account has, and its daily Chaos Chest's upgrade.
     #[serde(default)]
     pub(crate) chaos_factor: ChaosFactorData,
-    /// Patron.
     #[serde(default)]
     pub(crate) patron: PatronRow,
-    /// The deals' turns.
     #[serde(default)]
     pub(crate) deals: DealsRow,
-    /// The sales.
     #[serde(default)]
     pub(crate) sales: Vec<SaleRow>,
     /// The named lists an admin grants.
@@ -199,7 +163,7 @@ struct StoreFile {
 pub struct PatronRow {
     /// The account's entitlement a product's Patron days lengthen; no Patron when empty.
     pub entitlement: String,
-    /// The level the own entity shows while it lasts.
+    /// The level the player's own entity shows while it lasts.
     pub level: i64,
     /// What it adds and multiplies, by the stats' exe names ([`libretrv_world::stats::NAMES`]).
     #[serde(default)]
@@ -320,10 +284,10 @@ pub struct ProductRow {
     pub credits: Option<u32>,
     /// Its price in cubits.
     pub cubits: Option<u32>,
-    /// The credits it gives, which no grant type names (FACT).
+    /// The credits it gives, which no grant type names.
     #[serde(default)]
     pub gives_credits: u32,
-    /// The days of Patron it gives, which no grant type names (FACT).
+    /// The days of Patron it gives, which no grant type names.
     #[serde(default)]
     pub patron_days: u32,
     /// Its Patron tile's months, f23.
@@ -344,9 +308,8 @@ pub struct ProductRow {
     /// Whether it is a pack, drawn on a pack's tile, as its art is (f26; [`PACK_KIND`]).
     #[serde(default)]
     pub pack: bool,
-    /// The other tabs that list it, where its home is its row's, else that tab (OBSERVED, S1: a
-    /// costume's home is the book's, STYLE or COSTUMES, 63 of 63; a pack on Deals keeps its own,
-    /// 7 of 7).
+    /// The other tabs that list it, where its home is its row's, else that tab. Officially a
+    /// costume's home is the book's, STYLE or COSTUMES, and a pack on Deals keeps its own.
     #[serde(default)]
     pub also: Vec<String>,
     /// Its source.
@@ -428,10 +391,6 @@ pub struct TableRow {
 
 impl StoreData {
     /// The data file built into the binary.
-    ///
-    /// # Panics
-    ///
-    /// Never: the catalogue's tests read it.
     pub fn builtin() -> &'static Self {
         static BUILTIN: LazyLock<StoreData> =
             LazyLock::new(|| StoreData::parse(STORE_YAML).expect("built-in store data"));
@@ -439,10 +398,6 @@ impl StoreData {
     }
 
     /// Store data of the file's form from `text`.
-    ///
-    /// # Errors
-    ///
-    /// The YAML's error, for text of another form.
     pub fn parse(text: &str) -> Result<Self, serde_norway::Error> {
         serde_norway::from_str(text)
     }
@@ -455,10 +410,6 @@ impl StoreData {
 
     /// These rows and those of the runtime file `text` (`world.store`) after them: its boxes,
     /// products, New products, sales and named lists, one of an id these hold in its place.
-    ///
-    /// # Errors
-    ///
-    /// The YAML's error, for text of another form.
     pub fn with_file(&self, text: &str) -> Result<Self, serde_norway::Error> {
         let file: StoreFile = serde_norway::from_str(text)?;
         let mut data = self.clone();
@@ -581,7 +532,7 @@ impl StoreData {
                     continue;
                 };
                 unpictured.remove(key);
-                // A recipe is named by the item it makes (OBSERVED, the framework products).
+                // A recipe is named by the item it makes (the framework products).
                 let named = if grant == GRANT_RECIPE {
                     let made = content.recipes.get(key).and_then(|r| r.results.first());
                     made.map_or("", |result| &result.prefab)
@@ -617,8 +568,8 @@ impl StoreData {
 }
 
 /// `product`, when it gives a costume (8 Skin) and no style (7 Equipment), with the styles named
-/// after each of its costumes ([`super::Costumes::pieces_by_name`], INFERRED), logged; a row
-/// that lists styles keeps them as they are.
+/// after each of its costumes ([`super::Costumes::pieces_by_name`], a guess), logged. A row that
+/// lists styles keeps them as they are.
 fn with_named_pieces(mut product: Product, players: &PlayerBuilder) -> Product {
     let kinds = || product.grants.iter().map(|(kind, ..)| *kind);
     if !kinds().any(|kind| kind == GRANT_SKIN) || kinds().any(|kind| kind == GRANT_EQUIPMENT) {
@@ -676,13 +627,13 @@ fn patron_stat(op: &str, stat: &str) -> Option<(i64, i64)> {
     Some((i64::try_from(stat).ok()?, op))
 }
 
-/// The name and description keys of the key stem `stem` (module docs).
+/// The name and description keys of the key stem `stem`.
 fn store_keys(stem: &str) -> [String; 2] {
     ["name", "description"].map(|what| format!("$StoreProduct_{stem}_{what}"))
 }
 
 /// The id of a stack of one item under `item/`: `ITEM_`, its path after `item/` in capitals with
-/// `/` as `_`, then `_` and the count (OBSERVED, every store stack of that form).
+/// `/` as `_`, then `_` and the count (every store stack of that form).
 fn stack_id(grants: &[(i64, String, u32)]) -> Option<String> {
     let [(GRANT_ITEM, item, count)] = grants else {
         return None;
@@ -731,7 +682,7 @@ pub struct Product {
     /// a product not bought for trade ([`Uses::tradable_copies`]).
     pub tradable: Vec<(String, u32)>,
     /// Whether it is a pack: its row's say, or a row of the Deals tab, whose official products
-    /// carry the mark too (OBSERVED, 39 of S1's 45).
+    /// carry the mark too (39 of S1's 45).
     pub pack: bool,
     /// The other tabs that list it, each with its home there.
     pub also: Vec<(String, String)>,
@@ -801,7 +752,7 @@ impl Product {
     }
 
     /// The product as an unlocker of `category` shows it, `OnProductLoaded`'s `MTXProduct` of the
-    /// category's grant-only book (OBSERVED form, the mana unlocker's).
+    /// category's grant-only book.
     fn hidden(&self, category: &str) -> Result<Vec<u8>, BuildError> {
         let [name, description] = &self.keys;
         let keys = [self.id.as_str(), name, description];
@@ -810,9 +761,9 @@ impl Product {
     }
 
     /// The product of the home `home`, an `MTXProduct`, and for one of items only its
-    /// entitlement, an `MTXEntitlement` (module docs); with months, a Patron tile's (OBSERVED,
-    /// every Patron product; its f19 `PATRON` never travels by the schema and has no reader,
-    /// FACT), with a value its sticker's in f24 (FACT).
+    /// entitlement, an `MTXEntitlement`. With months, a Patron tile's (every Patron product).
+    /// Its f19 `PATRON` never travels by the schema and has no reader. With a value, its
+    /// sticker's in f24.
     fn objects(&self, home: &str, boost: bool) -> Result<(Val, Option<Val>), BuildError> {
         let [name, description] = &self.keys;
         let prices = prices_of(self.prices)?;
@@ -843,8 +794,8 @@ impl Product {
             let copies = self.tradable.iter();
             let copies = copies.map(|(item, count)| grant(GRANT_ITEM, item, *count as f32));
             product.set(15, Val::List(copies.collect::<Result<_, _>>()?))?;
-            // TWP buys the tradable copy too (FACT `FUN_14040d900`), as the goldens' cubit
-            // purchases did (ours: f21 wherever a cubit price is listed).
+            // TWP buys the tradable copy too (`FUN_14040d900`), as the captures' cubit
+            // purchases did (f21 wherever a cubit price is listed).
             if self.prices[1].is_some() {
                 product.set(21, Val::Bool(true))?;
             }
@@ -931,9 +882,7 @@ impl<'a> Uses<'a> {
     }
 
     /// The target of the grant of `KGrantType` `kind` naming `target` as trvd serves it: an
-    /// item's path, a collectable's or a recipe's key, an exe class's enum name; or why not. An
-    /// item the install holds is served whether or not trvd runs its use yet: buying it puts it
-    /// in the bag (the owner's rule, 2026-12-05: the store keeps what is not built yet).
+    /// item's path, a collectable's or a recipe's key, an exe class's enum name; or why not.
     fn served(&self, kind: i64, target: &str) -> Result<String, &'static str> {
         let recipes = &self.content.recipes;
         let owned = match kind {
@@ -969,9 +918,7 @@ impl<'a> Uses<'a> {
     /// The tradable copies of the items of `product`, which buying it for trade gives: each bound
     /// item's path without `_notrade`, an item the install holds, which trades by trvd's rule
     /// (`libretrv_world::trade::trade_flag`); an item that trades already
-    /// itself. None for a product of other grants or of the Deals tab (whose deals each player
-    /// claims), an item with no such copy, or items that all trade already (ours: the official
-    /// rule is the server's, UNKNOWN).
+    /// itself.
     fn tradable_copies(&self, product: &Product) -> Vec<(String, u32)> {
         if product.tab.as_deref() == Some(DEALS) {
             return Vec::new();
@@ -1126,7 +1073,7 @@ impl Clone for Built {
     }
 }
 
-/// The store's catalogue (module docs): built once, its books' products by tab.
+/// The store's catalogue: built once, its books' products by tab.
 #[derive(Clone)]
 pub struct Catalog {
     classes: ClassPage,
@@ -1147,12 +1094,7 @@ pub struct Catalog {
 
 impl Catalog {
     /// The catalogue of the class page `classes` and the products of `data` that pass the load
-    /// check (module docs); the placeholder's content sells the class page alone.
-    ///
-    /// # Errors
-    ///
-    /// [`BuildError`] when the component schema refuses a product's field, which a unit test
-    /// rules out for the committed schema.
+    /// check; the placeholder's content sells the class page alone.
     pub fn load(
         classes: ClassPage,
         data: &StoreData,
@@ -1281,7 +1223,7 @@ impl Catalog {
     }
 
     /// What buying `product` for trade buys: `<id>_TRADABLE`, its tradable copies for its price,
-    /// with no buy-once key (FACT: buying for trade ignores ownership, `FUN_14037d7f0`); `None`
+    /// with no buy-once key (buying for trade ignores ownership, `FUN_14037d7f0`); `None`
     /// for a product not bought for trade.
     fn traded(product: &Product) -> Option<Product> {
         let copies = product.tradable.iter();
@@ -1358,10 +1300,6 @@ impl Catalog {
     /// The product a purchase of `id` buys, `_DEAL_CONVEYANCE` stripped: one of the book of its tab
     /// that the player is served then, or with `_TRADABLE` its purchase for trade
     /// ([`Catalog::traded`]); or why it is refused ([`PurchaseRefusal`]).
-    ///
-    /// # Errors
-    ///
-    /// The [`PurchaseRefusal`] the purchase gets.
     pub(crate) fn resolve(&self, id: &[u8], deals: &DealView) -> Result<&Product, PurchaseRefusal> {
         let id = std::str::from_utf8(id).map_err(|_| PurchaseRefusal::ProductNotFound)?;
         let id = id.strip_suffix(DEAL_CONVEYANCE).unwrap_or(id);
@@ -1389,10 +1327,7 @@ impl Catalog {
     }
 
     /// Each costume the products give, as trvd's players own it, with the styles they list with
-    /// it: what owning the costume owns (`crate::world::host`'s costume pieces). A product's
-    /// styles go with its one costume; a pack's each with those of its costumes it is named after
-    /// ([`super::Costumes::pieces_by_name`]: all 42 styles of data/store.yaml's packs, 103-475),
-    /// else with none.
+    /// it: what owning the costume owns (`crate::world::host`'s costume pieces).
     #[must_use]
     pub(crate) fn costume_pieces(
         &self,
@@ -1677,10 +1612,10 @@ mod tests {
     }
 
     /// A pack sold on a tab of products carries the pack's kind, so that the store window draws it
-    /// on a pack's tile, as its art is (FACT, `FUN_1403818c0`); another product on that tab is
+    /// on a pack's tile, as its art is (`FUN_1403818c0`); another product on that tab is
     /// drawn on a product's tile.
     #[test]
-    fn a_pack_on_a_tab_of_products_is_drawn_on_a_packs_tile() {
+    fn pack_drawn_on_pack_tile() {
         let product = |pack| Product {
             id: "ZQ_PACK".to_owned(),
             keys: ["$zq_name".to_owned(), "$zq_description".to_owned()],
@@ -1705,10 +1640,10 @@ mod tests {
     }
 
     /// Every product the install's tabs list has art of the size of the tile the store window
-    /// draws it on: 262 by 469 pixels on a pack's, 189 by 164 to 167 on a product's (FACT, the
-    /// tiles' rule `FUN_1403818c0` and the install's images).
+    /// draws it on. That is 262 by 469 pixels on a pack's, 189 by 164 to 167 on a product's
+    /// (the tiles' rule `FUN_1403818c0` and the install's images).
     #[test]
-    fn every_listed_product_s_art_fits_the_tile_it_is_drawn_on() {
+    fn product_art_fits_tile() {
         let Some((.., catalog)) = install_catalog() else {
             return;
         };
@@ -1766,11 +1701,11 @@ mod tests {
         assert!(misfits.is_empty(), "{misfits:#?}");
     }
 
-    /// The install's Dragons tab sells the three Dragon Coin Boosts, which have a use, and its More
-    /// tab every flask the official store sold (4 vials, 15 emblems) and the other progression
-    /// purchases of the wiki's Store page: the load check drops none of them.
+    /// The install's Dragons tab sells the three Dragon Coin Boosts, which have a use. Its More tab
+    /// sells every flask the official store sold (4 vials, 15 emblems) and the other progression
+    /// purchases of the wiki's Store page. The load check drops none of them.
     #[test]
-    fn the_install_s_books_sell_the_dragon_coin_boosts_and_the_progression_purchases() {
+    fn books_sell_boosts_and_progression() {
         let Some((.., catalog)) = install_catalog() else {
             return;
         };
@@ -1797,7 +1732,7 @@ mod tests {
 
     /// The install's Gems tab sells the gem booster box as the official store does.
     #[test]
-    fn the_gems_book_sells_the_gem_booster_box_as_officially() {
+    fn gems_book_sells_booster_box() {
         let Some((_, _, classes, catalog)) = install_catalog() else {
             return;
         };
@@ -1849,7 +1784,7 @@ mod tests {
     /// The Style, New, Deals and Patron tabs list the collectables a new player lacks and the
     /// frameworks.
     #[test]
-    fn the_style_book_lists_what_players_own_and_the_frameworks_they_lack() {
+    fn style_book_lists_owned_styles() {
         let Some((content, players, _, catalog)) = install_catalog() else {
             return;
         };
@@ -1865,7 +1800,7 @@ mod tests {
             Some(keys.collect::<BTreeSet<_>>())
         };
         // 0x1BC's field of each grant type's collection kind: the kind below 6, one more from 6
-        // on (FACT, the two enums and FUN_14064ee90).
+        // on (the two enums and FUN_14064ee90).
         let field = |kind: i64| u64::try_from(kind + i64::from(kind >= 6)).unwrap();
         let fields = COLLECTABLES
             .iter()
@@ -1963,7 +1898,7 @@ mod tests {
     /// A tab longer than the client draws keeps [`MOST_LISTED`] products: first what else it
     /// sells, then the collectable products last, a turn of each grant type at a time.
     #[test]
-    fn a_long_tab_keeps_what_can_be_bought_then_a_turn_of_each_owned_kind() {
+    fn long_tab_keeps_buyables_first() {
         let listing = |id: String, owned| Listing {
             id,
             tab: "STYLE".to_owned(),

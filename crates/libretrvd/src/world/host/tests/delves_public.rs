@@ -1,4 +1,4 @@
-//! The Public Delve Queue (plan D8): the sign's join and leave frames, the launch into one public
+//! The Public Delve Queue: the sign's join and leave frames, the launch into one public
 //! delve and its start, and every way out of the queue and every refusal.
 
 use std::sync::Arc;
@@ -28,7 +28,7 @@ use crate::world::net_event::Param;
 /// The sign's entity in the test hub.
 const SIGN: u64 = 900_201;
 
-/// The queue effect's component (FACT, the prefab's 0x3C6).
+/// The queue effect's component (the prefab's 0x3C6).
 const QUEUE_EFFECT: u64 = 0x3C6;
 
 /// A spawn of `prefab` with entity `id` at `at`, as the hub's entry holds a sign.
@@ -232,13 +232,9 @@ fn keyed(notice: &(String, Vec<RawMessage>), key: &str) -> bool {
 
 /// A joins and gets the queued frame 316 ms after its Loot, B joins, leaves and joins again, each
 /// in one frame: the notice, then the update with the queue effect (0x3C6 {f0 its entity, f5}) and
-/// 0x7D6 f1. The 90 s launch, on a test clock: each member's `$Delve_WorldGenerating`, its removal
-/// frame, then both in one delve of kind 17, public (0x3AC f12 0, f8 false), f28 the group's: f2 0,
-/// a row per member {class, 3, 0, 0, power rank}, f0 the default pairs' score less 500 and one
-/// depth unit per offset depth (2 for two), f4 their share, f5 A, f8 −1, f9 the hub. A third
-/// player's way in is refused `PublicRestriction`, told by its key.
+/// 0x7D6 f1.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn the_public_queue_takes_its_group_into_one_public_delve() {
+async fn queue_groups_into_one_delve() {
     let (server, accounts) = server(&["test-glyph-a", "test-glyph-b", "test-glyph-c"]).await;
     let shared = Arc::clone(&server.shared);
     let hub = shared.worlds.hub().unwrap();
@@ -368,7 +364,7 @@ async fn the_public_queue_takes_its_group_into_one_public_delve() {
     );
 
     // The third player is refused, told by `OnRequestDenied (4, false)` on its own entity
-    // (`$EnterWorldFail_ClosedDelve`, FACT the client's table).
+    // (`$EnterWorldFail_ClosedDelve`, the client's table).
     let to = crate::travel::Destination::Delve(world);
     let refused = crate::travel::change_world(&shared, &c.session, to).await;
     assert_eq!(refused, Err(crate::protocol::WORLD_ACCESS_DENIED));
@@ -390,12 +386,12 @@ fn decode_zigzag(key: u64) -> i64 {
     (key >> 1).cast_signed() ^ -((key & 1).cast_signed())
 }
 
-/// A class switch takes a queued player out with the removal frame; a logout and a leave of the
-/// hub take it out silently; its PvP is refused, and a PvP with it; a depth change is refused; a
-/// player in a private group is refused the public queue; the queue effect's end takes a player
+/// A class switch takes a queued player out with the removal frame. A logout and a leave of the
+/// hub take it out silently. Its PvP is refused, and a PvP with it. A depth change is refused. A
+/// player in a private group is refused the public queue. The queue effect's end takes a player
 /// out with the removal frame, unlaunched.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn the_public_queue_lets_go_and_refuses() {
+async fn queue_releases_and_refuses() {
     let (server, accounts) = server(&["test-glyph-d", "test-glyph-e", "test-glyph-f"]).await;
     let shared = Arc::clone(&server.shared);
     let hub = shared.worlds.hub().unwrap();

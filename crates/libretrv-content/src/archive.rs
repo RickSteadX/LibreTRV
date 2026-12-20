@@ -2,25 +2,9 @@
 // commit 2f9e1a853dc3392aca22ee8a6c75b05c16f340fb, MIT License, Copyright (c) 2026-Present Aallyn Reed:
 // utils/archive_parser.py (TFIndex.get_files_list, TFArchive.content, TroveFile.content) and
 // models/trv/prefab_ally.py (read_archive_content, _load_index, find_index_entry). See
-// THIRD_PARTY_NOTICES.md. Format restated in docs/research/p4-content-formats.md §1.
+// THIRD_PARTY_NOTICES.md.
 
 //! The client's archive tree.
-//!
-//! An archive is a directory holding one `index.tfi` and one or more `archive<N>.tfa`. The index
-//! lists only the files of its own directory, as flat names; subdirectories carry their own index.
-//! So an entry's install-relative path is the index directory plus the stored name, for example
-//! `prefabs/class/gunslinger.binfab` (doc §1.1). Each `.tfa` is one zlib stream, sync-flushed and
-//! never finished, and an entry's offset and size address the inflated stream (doc §1.4).
-//!
-//! [`Install::open`] walks the install root and parses every index. An archive whose stream is
-//! all stored blocks (every archive of most directories, doc §1.4) is read in place: a file's
-//! bytes are copied out of the blocks that hold them, skipping each block's 5-byte header, with
-//! nothing kept between reads. Any other archive is inflated lazily, as a whole, on the first read
-//! of one of its entries, and kept in a byte-bounded LRU. Every read is bounds-checked and, by
-//! default, verified against the index hash ([`crate::trv_hash`]).
-//!
-//! Only `index.tfi` and `archive<N>.tfa` files are opened, read-only. Directories named `Logs` are
-//! not entered.
 
 use std::collections::{BTreeMap, btree_map};
 use std::fmt;
@@ -45,14 +29,13 @@ use crate::varint::VarintError;
 /// File name of an archive directory's index.
 pub const INDEX_FILE_NAME: &str = "index.tfi";
 
-/// Default budget of the inflated-archive cache: 64 MiB. Only archives that are not all stored
-/// blocks go through it, stored ones being read in place: 191 of the 3,311 of build 103-457 (3,349
-/// archives in 103-475).
+/// Default budget of the inflated-archive cache: 64 MiB. Only archives that aren't all stored
+/// blocks go through it; stored ones are read in place. That's 191 of the 3,311 of build 103-457.
 pub const DEFAULT_CACHE_BUDGET: u64 = 64 << 20;
 
 /// Output allowed past the length an archive's index implies before inflating stops with an error.
-/// In build 103-455 every archive inflates to exactly the end of its last file rounded up to 4
-/// (doc §1.4); the slack absorbs a different alignment in a later build while still bounding memory.
+/// In build 103-455 every archive inflates to exactly the end of its last file rounded up to 4; the
+/// slack absorbs a different alignment in a later build while still bounding memory.
 const INFLATE_SLACK: usize = 1 << 20;
 
 /// Settings for [`Install::open_with`].
@@ -107,7 +90,6 @@ pub enum IndexErrorKind {
     /// A varint field is truncated, too long or wider than 32 bits.
     #[error("{field}: {error}")]
     Varint {
-        /// Which field.
         field: &'static str,
         /// The varint failure.
         error: VarintError,
@@ -121,13 +103,13 @@ pub enum IndexErrorKind {
     /// A name that is not UTF-8.
     #[error("file name is not UTF-8")]
     NameNotUtf8,
-    /// A name containing NUL, `/` or `\` (LOCAL: none of the 142,210 names in 103-455 does).
+    /// A name containing NUL, `/` or `\` (none of the 142,210 names in 103-455 does).
     #[error("file name contains a NUL byte or a path separator")]
     NameCharacters,
 }
 
 /// Parses a whole `index.tfi`: records repeat to the end of the file, with no header, count or
-/// trailer, and the last record must end exactly at the end (doc §1.2).
+/// trailer, and the last record must end exactly at the end.
 pub fn parse_index(data: &[u8]) -> Result<Vec<IndexRecord>, IndexError> {
     let mut r = Reader::new(data);
     let mut records = Vec::new();
@@ -235,7 +217,6 @@ impl Entry {
         self.offset
     }
 
-    /// Size in bytes.
     pub fn size(&self) -> u32 {
         self.size
     }
@@ -276,8 +257,7 @@ impl Archive {
         self.required_len
     }
 
-    /// The inflated length the index implies: the end of the last file rounded up to 4 (LOCAL:
-    /// 3,310 of 3,310 archives in 103-455, doc §0.4).
+    /// The inflated length the index implies: the end of the last file rounded up to 4.
     pub fn expected_len(&self) -> u64 {
         self.required_len.next_multiple_of(4)
     }
@@ -308,7 +288,6 @@ pub struct Stats {
     pub archive_files_on_disk: usize,
     /// Their total size.
     pub archive_bytes_on_disk: u64,
-    /// Archives referenced by an index.
     pub archives_referenced: usize,
     /// Archives on disk that no index references.
     pub archives_unreferenced: usize,
@@ -331,9 +310,6 @@ pub struct Stats {
 // install
 
 /// The archive catalog of one client install, opened read-only.
-///
-/// `Send + Sync`: reads share the cache and block on file I/O, so async code calls them from a
-/// blocking thread.
 pub struct Install {
     root: PathBuf,
     options: InstallOptions,
@@ -373,7 +349,6 @@ enum Layout {
 struct StoredBlock {
     /// Where its data starts in the inflated stream.
     start: u64,
-    /// And in the file.
     file: u64,
     /// Its length.
     len: u64,
@@ -540,12 +515,10 @@ impl Install {
         })
     }
 
-    /// The install root.
     pub fn root(&self) -> &Path {
         &self.root
     }
 
-    /// The options in effect.
     pub fn options(&self) -> &InstallOptions {
         &self.options
     }
@@ -594,9 +567,6 @@ impl Install {
 
     /// Entries whose file name is `name` (a bare name such as `foo.blueprint`; ASCII case is
     /// ignored), wherever they sit, in path order.
-    ///
-    /// Names are not unique, so the caller chooses among the matches; the index is built on first
-    /// use.
     pub fn entries_named<'a>(&'a self, name: &'a str) -> impl Iterator<Item = &'a Entry> {
         let ids = self.by_name.get_or_init(|| {
             let mut ids: Vec<usize> = (0..self.entries.len()).collect();
@@ -686,8 +656,6 @@ impl Install {
     }
 
     /// Inflates a whole archive from disk, bypassing the cache.
-    ///
-    /// Fails if the stream is corrupt, shorter than its index needs, or over 1 MiB longer.
     pub fn inflate_archive(&self, archive: &Archive) -> Result<InflatedArchive, Error> {
         if !self.owns_archive(archive) {
             return Err(Error::ForeignHandle);
@@ -891,9 +859,7 @@ impl Install {
 }
 
 /// The data blocks of the zlib stream in `file` (`len` bytes) when every block is stored and none
-/// is final, and their data come to exactly `expected` bytes; `None` otherwise. Each header is
-/// read in place: stored blocks keep every later header on a byte boundary, and the bits after a
-/// header's three are padding, which inflaters ignore.
+/// is final, and their data come to exactly `expected` bytes; `None` otherwise.
 fn stored_blocks(file: &File, len: u64, expected: u64) -> io::Result<Option<Vec<StoredBlock>>> {
     let mut zlib = [0u8; 2];
     if len < 2 {
@@ -1393,7 +1359,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn stored_archives_read_in_place_as_inflated() {
+    fn stored_entries_read_like_inflated() {
         let dir = tempfile::tempdir().expect("tempdir");
         // A file over several stored blocks, and small ones on either side of it.
         let big: Vec<u8> = (0..300_001u32).map(|i| (i * 7 + i / 251) as u8).collect();
@@ -1444,7 +1410,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_path_repeated_but_for_case_finds_the_first_in_path_order() {
+    fn case_duplicate_path_finds_first() {
         let dir = tempfile::tempdir().expect("tempdir");
         let files = vec![
             ("prefabs/a/x.binfab", b"lower".to_vec()),

@@ -1,53 +1,5 @@
 //! The TRV mastery track, `prefabs/meta/meta.binfab`: the experience each mastery level takes,
 //! its rewards, and the power rank they give.
-//!
-//! FACT, the client: the mastery component (0x1C4, index 0xE2; the geode track 0x360 has the same
-//! layout over `geodemeta.binfab`) asks the track for the experience its level takes to the next,
-//! the next level's entry (`FUN_1407fab50`), and for its highest level, the number of level
-//! entries less one (`FUN_1407face0`). Each level's rewards are the rewards its entry names
-//! (`FUN_1407fb070`) and the recurring rewards, those of the track's field 2 up to its cap
-//! (field 5) and those of field 6 above it (`FUN_1407fae90`). A reward of kind 2 adds the power
-//! rank of its key (`FUN_1406f6200`, `FUN_140814be0`) under the track's label, `metamods` for
-//! TRV mastery; a kind 1 reward adds its stat records (`FUN_1406f68e0`). The power rank of a
-//! mastery level is the sum over the levels 1 to it (`FUN_1406f63c0`).
-//!
-//! FACT, the 103-457 file: field 0 the experience each source grants (`{0: source, 1: points}`),
-//! field 1 the levels 0 to 1,000 (`{0: the experience to reach it from the level below, 1: its
-//! reward ids}`), field 2 the recurring rewards (`MetaLevel`'s power rank and three stat
-//! records), field 3 the 219 rewards (`{0: id, 3: kind, 5: stat records, 6: power rank key}`),
-//! field 4 display brackets, field 5 the cap, 500, field 6 the recurring rewards above it
-//! (`MetaLevelAfterCap`'s power rank and a stat record). The stat records are `ModData`: to the
-//! cap +0.6 % MaxHealth and +0.2 % PhysicalDamage and SpellDamage a level (MultiplySum), above it
-//! +1 MagicFind (Add); 15 named levels from 8 to 99 add +1 MaxFlasks, +40 Mining or +20
-//! CraftingSpeed ([`MasteryTable::stats`]).
-//!
-//! The Geode mastery track, `prefabs/meta/geodemeta.binfab`, reads the same (FACT, the 103-475
-//! file): the levels 0 to 100, the cap 100, each level's recurring rewards power rank key 201
-//! (`GeodeMetaLevel`) and +10 Light (stat 39, Add), 35 rewards of kind 0 (the
-//! `geodemeta_rewardId_<id>` claims), and source points of its own. Its multipliers,
-//! `geode_multipliers.binfab`, give a key in no group 0 (its root's field 1), so only the
-//! collectables it lists pay Geode mastery: the companions at 1, 2 and 5 by rarity, which makes the
-//! WIKI's 50, 100 and 250 a companion.
-//!
-//! The PvP track, Battle Level, `prefabs/meta/pvpmeta.binfab`, reads the same (FACT, the
-//! 103-457 and 103-475 files): the levels 0 to 50 (700 from level 1 to 2, 27,000 from 49 to 50),
-//! no cap and no recurring rewards, the sources 23 to 27 (`KMetaExperienceType` PVPWin 750,
-//! PVPLoss 500, PVPAFK 250, PVPWinBase 600, PVPLossBase 500; INFERRED the numbers, as the five
-//! names follow each other in the enum's strings), +2 BattleFactor (stat 23, Add) at levels 5, 10,
-//! 15, 25, 35 and 45, and the claims its field 4 names at 20, 30, 40 and 50
-//! (`pvpmeta_rewardId_<id>_revival`, [`MasteryReward::claim`]).
-//!
-//! OBSERVED, the five goldens (counts only): every own entity's `metamods` power rank
-//! modifier equalled [`MasteryTable::power_rank`] at its 0x1C4 level (13 of 13 that held one), and
-//! every other player's (244 of 244).
-//!
-//! What a grant pays: its source's points (field 0) times the collectable's multiplier
-//! ([`Multipliers`]), divided by `mastery.slowdown` ([`MasteryTable::grant`], the one place points
-//! are computed). A collectable pays under the source of its `KCollectionType`
-//! ([`MasteryTable::for_collectable`]; the pairing INFERRED from the names), a style under
-//! EquipmentAppearanceHelmet when it is a helmet (INFERRED). OBSERVED, 4 of 4 grants agree:
-//! `pet/dragon_oldblue` 50, `badge/days_silver` 20, the dragon helm styles 10,
-//! `badge/dragon_neon_bronze` none.
 
 use std::collections::BTreeMap;
 
@@ -64,17 +16,17 @@ pub const MASTERY_PATH: &str = "prefabs/meta/meta.binfab";
 /// Where the collectables' mastery multipliers live.
 pub const MULTIPLIERS_PATH: &str = "prefabs/meta/multipliers.binfab";
 
-/// Where the Geode mastery track lives (module docs).
+/// Where the Geode mastery track lives.
 pub const GEODE_MASTERY_PATH: &str = "prefabs/meta/geodemeta.binfab";
 
-/// Where the collectables' Geode mastery multipliers live (module docs).
+/// Where the collectables' Geode mastery multipliers live.
 pub const GEODE_MULTIPLIERS_PATH: &str = "prefabs/meta/geode_multipliers.binfab";
 
-/// Where the PvP track, Battle Level, lives (module docs).
+/// Where the PvP track, Battle Level, lives.
 pub const PVP_MASTERY_PATH: &str = "prefabs/meta/pvpmeta.binfab";
 
 /// The source (`KMetaExperienceType`) each `KCollectionType` pays under, by kind from 0, a style
-/// that is no helmet's first (module docs).
+/// that is no helmet's first.
 const SOURCES: [i64; 19] = [
     0, 2, 3, 4, 5, 7, 12, 13, 14, 15, 16, 17, 18, 19, 20, 22, 29, 6, 21,
 ];
@@ -82,7 +34,7 @@ const SOURCES: [i64; 19] = [
 /// EquipmentAppearanceHelmet, a helmet style's source.
 const HELMET_SOURCE: i64 = 1;
 
-/// The collectables' mastery multipliers, [`MULTIPLIERS_PATH`] (FACT, the 103-457 file: field 0
+/// The collectables' mastery multipliers, [`MULTIPLIERS_PATH`] (the 103-457 file: field 0
 /// the groups `{0: multiplier, 1: [{0: KCollectionType, 1: key}]}`, field 1 the multiplier of a
 /// key in no group, 1). Keys are matched without regard to case.
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -101,7 +53,7 @@ impl Default for Multipliers {
 }
 
 impl Multipliers {
-    /// The multipliers of a multipliers file (type docs).
+    /// The multipliers of a multipliers file.
     #[must_use]
     pub fn parse(data: &[u8]) -> Self {
         let doc = binfab::parse_sections(data);
@@ -121,19 +73,11 @@ impl Multipliers {
     }
 
     /// Reads [`MULTIPLIERS_PATH`]; every key at 1 when the install lacks it.
-    ///
-    /// # Errors
-    ///
-    /// [`Error`] when the file cannot be read.
     pub fn load(install: &Install) -> Result<Self, Error> {
         Self::load_at(install, MULTIPLIERS_PATH)
     }
 
     /// Reads [`GEODE_MULTIPLIERS_PATH`]; every key at 1 when the install lacks it.
-    ///
-    /// # Errors
-    ///
-    /// [`Error`] when the file cannot be read.
     pub fn load_geode(install: &Install) -> Result<Self, Error> {
         Self::load_at(install, GEODE_MULTIPLIERS_PATH)
     }
@@ -168,7 +112,6 @@ impl Multipliers {
 /// 0x1C4: a collectable's detail is its `KCollectionType` and its name its key.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct MasteryGrant {
-    /// The points.
     pub points: u32,
     /// Its `KMetaExperienceType`.
     pub source: i64,
@@ -178,12 +121,10 @@ pub struct MasteryGrant {
     pub name: String,
 }
 
-/// A reward's kind, field 3 (FACT, `FUN_1406f68e0`). Kind 0 is an unlock (an item, a title, a
+/// A reward's kind, field 3 (`FUN_1406f68e0`). Kind 0 is an unlock (an item, a title, a
 /// slot), which trvd grants none of.
 pub mod reward_kind {
-    /// Stat records.
     pub const STATS: i64 = 1;
-    /// A power rank, by key.
     pub const POWER_RANK: i64 = 2;
 }
 
@@ -194,7 +135,7 @@ pub struct MasteryReward {
     /// [`reward_kind`].
     pub kind: i64,
     /// Field 4, the key of the claim that pays it, empty for none: the track's prefix and the
-    /// reward's id in the TRV and Geode files (FACT), a key of its own in the PvP one's.
+    /// reward's id in the TRV and Geode files, a key of its own in the PvP one's.
     pub claim: String,
     /// Field 6, the power rank key of a [`reward_kind::POWER_RANK`] reward.
     pub power_rank_key: i64,
@@ -202,7 +143,7 @@ pub struct MasteryReward {
     pub stats: Vec<Modifier>,
 }
 
-/// A mastery track (module docs).
+/// A mastery track.
 #[derive(Debug, Clone, Default, PartialEq, Serialize)]
 pub struct MasteryTable {
     /// The experience each level takes from the level below, by level from 0.
@@ -210,7 +151,7 @@ pub struct MasteryTable {
     /// The reward ids of each level, by level from 0.
     pub level_rewards: Vec<Vec<u64>>,
     /// Every reward, by id; an id listed twice keeps its last entry (the 103-457 file lists 219
-    /// under 210 ids; the goldens' power rank agrees with this reading, OBSERVED).
+    /// under 210 ids; the captures' power rank agrees with this reading).
     pub rewards: BTreeMap<u64, MasteryReward>,
     /// The rewards of every level up to [`MasteryTable::cap`].
     pub recurring: Vec<MasteryReward>,
@@ -321,20 +262,12 @@ impl MasteryTable {
     }
 
     /// Reads [`MASTERY_PATH`]; an empty table when the file does not parse.
-    ///
-    /// # Errors
-    ///
-    /// [`Error`] when the file is missing or cannot be read.
     pub fn load(install: &Install) -> Result<Self, Error> {
         Ok(Self::parse(&install.read(MASTERY_PATH)?).unwrap_or_default())
     }
 
     /// Reads [`GEODE_MASTERY_PATH`]; an empty table when the install lacks the file or it does
     /// not parse.
-    ///
-    /// # Errors
-    ///
-    /// [`Error`] when the file cannot be read.
     pub fn load_geode(install: &Install) -> Result<Self, Error> {
         if install.entry(GEODE_MASTERY_PATH).is_none() {
             return Ok(Self::default());
@@ -344,10 +277,6 @@ impl MasteryTable {
 
     /// Reads [`PVP_MASTERY_PATH`]; an empty table when the install lacks the file or it does not
     /// parse.
-    ///
-    /// # Errors
-    ///
-    /// [`Error`] when the file cannot be read.
     pub fn load_pvp(install: &Install) -> Result<Self, Error> {
         if install.entry(PVP_MASTERY_PATH).is_none() {
             return Ok(Self::default());
@@ -382,7 +311,8 @@ impl MasteryTable {
             .sum()
     }
 
-    /// The reward ids of every level from 1 to `level`, in order (0x1C4 field 0, OBSERVED).
+    /// The reward ids of every level from 1 to `level`, in order (0x1C4 field 0, as the
+    /// official server sends it).
     #[must_use]
     pub fn rewards_to(&self, level: u32) -> Vec<u64> {
         self.rewards_above(0, level)
@@ -410,7 +340,7 @@ impl MasteryTable {
         claims.map(|reward| reward.claim.clone()).collect()
     }
 
-    /// The rewards of the levels 1 to `level` (module docs), level by level: its named ones, then
+    /// The rewards of the levels 1 to `level`, level by level: its named ones, then
     /// the recurring ones of its side of the cap.
     fn rewards_through(&self, level: u32) -> impl Iterator<Item = &MasteryReward> {
         (1..=level.min(self.max_level())).flat_map(move |at| {
@@ -424,7 +354,7 @@ impl MasteryTable {
         })
     }
 
-    /// The power rank mastery `level` gives (module docs): every power rank reward of the levels
+    /// The power rank mastery `level` gives: every power rank reward of the levels
     /// 1 to it, each the power rank of its key in `ranks`.
     #[must_use]
     pub fn power_rank(&self, level: u32, ranks: &PowerRankTable) -> i64 {
@@ -433,7 +363,7 @@ impl MasteryTable {
         ranked.map(|reward| ranks.get(reward.power_rank_key)).sum()
     }
 
-    /// The stat records mastery `level` gives (module docs), unlabelled as the file has them:
+    /// The stat records mastery `level` gives, unlabelled as the file has them:
     /// every stat reward's of the levels 1 to it, level by level.
     pub fn stats(&self, level: u32) -> impl Iterator<Item = &Modifier> {
         let stats = self.rewards_through(level);
@@ -441,7 +371,7 @@ impl MasteryTable {
         stats.flat_map(|reward| &reward.stats)
     }
 
-    /// A grant of `source` (module docs): its points in the track times `multiplier`, divided by
+    /// A grant of `source`: its points in the track times `multiplier`, divided by
     /// `slowdown` and rounded, at least 1 when the points times `multiplier` are above 0; `None`
     /// when they are not.
     #[must_use]
@@ -468,7 +398,7 @@ impl MasteryTable {
         })
     }
 
-    /// The grant a player earns with the collectable of `kind` keyed `key` (module docs), a style
+    /// The grant a player earns with the collectable of `kind` keyed `key`, a style
     /// under the helmet's source when `helmet`; `None` for a kind no source pays and for a key of
     /// multiplier 0.
     #[must_use]
@@ -568,7 +498,7 @@ mod tests {
     }
 
     #[test]
-    fn a_track_gives_its_levels_rewards_and_power_rank() {
+    fn track_gives_levels_rewards_rank() {
         let table = MasteryTable::parse(&track()).unwrap();
         assert_eq!(table.deltas, [0, 0, 25, 25, 50]);
         assert_eq!(table.max_level(), 4);
@@ -588,21 +518,21 @@ mod tests {
     }
 
     #[test]
-    fn the_installs_track_when_one_is_named() {
+    fn install_track() {
         let Some(root) = std::env::var_os("TRV_INSTALL") else {
             return;
         };
         let install = Install::open(root).unwrap();
         let table = MasteryTable::load(&install).unwrap();
         let ranks = PowerRankTable::load(&install).unwrap();
-        // FACT, 103-457: levels 0 to 1,000, the cap at 500, 219 rewards under 210 ids.
+        // 103-457: levels 0 to 1,000, the cap at 500, 219 rewards under 210 ids.
         assert_eq!((table.max_level(), table.cap), (1_000, 500));
         assert_eq!(table.rewards.len(), 210);
         assert_eq!(table.needed(0), Some(0));
         assert!(table.needed(1).is_some_and(|need| need > 0));
         assert!(table.power_rank(1, &ranks) > 0);
         assert!(table.power_rank(1_000, &ranks) > table.power_rank(500, &ranks));
-        // FACT, 103-457: each level to the cap +0.6 % MaxHealth and +0.2 % PhysicalDamage and
+        // 103-457: each level to the cap +0.6 % MaxHealth and +0.2 % PhysicalDamage and
         // SpellDamage, each above it +1 MagicFind, and 15 named stat levels from 8 to 99.
         let record = |m: &Modifier| (m.stat, m.op, m.amount);
         let first: Vec<_> = table.stats(1).map(record).collect();
@@ -611,10 +541,10 @@ mod tests {
         assert_eq!(table.stats(501).last().map(record), Some((13, 1, 1.0)));
     }
 
-    /// The Geode track and its multipliers (module docs): +5 power rank and +10 Light a level,
+    /// The Geode track and its multipliers: +5 power rank and +10 Light a level,
     /// a companion 50, 100 or 250 by rarity, an unlisted collectable nothing.
     #[test]
-    fn the_installs_geode_track_when_one_is_named() {
+    fn install_geode_track() {
         use crate::tables::{collection_type as kind, power_rank_key};
 
         let Some(root) = std::env::var_os("TRV_INSTALL") else {
@@ -643,10 +573,10 @@ mod tests {
         assert_eq!(paid("item/companion/no_such_companion"), None);
     }
 
-    /// Battle Level (module docs): 50 levels, 700 to level 2, the win and loss points, +2
+    /// Battle Level: 50 levels, 700 to level 2, the win and loss points, +2
     /// BattleFactor at six levels, and the claims of 20, 30, 40 and 50.
     #[test]
-    fn the_installs_battle_track_when_one_is_named() {
+    fn install_battle_track() {
         let Some(root) = std::env::var_os("TRV_INSTALL") else {
             return;
         };
@@ -666,10 +596,10 @@ mod tests {
         assert_eq!(table.claims_above(20, 39), at[1..2]);
     }
 
-    /// The grants of every OBSERVED kind (module docs) and of a hat style and a ×0 wings, each
+    /// The grants of every seen kind and of a hat style and a * 0 wings, each
     /// style's source by its appearance type in the loot pools.
     #[test]
-    fn the_installs_collectables_pay_as_the_official_grants_when_one_is_named() {
+    fn install_collectables_pay_officially() {
         use crate::tables::{AppearancePools, appearance_type, collection_type as kind};
 
         let Some(root) = std::env::var_os("TRV_INSTALL") else {
@@ -717,7 +647,7 @@ mod tests {
         };
         assert_eq!(style(None, "equipment_helm_dragon_"), (2, Some((1, 10))));
         assert_eq!(style(Some("Uncommon"), ""), (1, Some((0, 1))));
-        // A style and a recipe that their ×0 rows name pay nothing.
+        // A style and a recipe that their * 0 rows name pay nothing.
         let helm = "equipment_helm_mastery_dragon.blueprint";
         assert_eq!(paid(kind::EQUIPMENT_APPEARANCE, helm, true), None);
         assert_eq!(

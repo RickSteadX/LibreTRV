@@ -59,7 +59,7 @@ impl Instance {
     }
 
     /// Takes in its saved garden `rows` (store `world_garden`), each garden plant shown with an
-    /// upkeep entity; a row that does not read is dropped with a warning.
+    /// upkeep entity. A row that doesn't read is dropped with a warning.
     pub(crate) fn load_club_garden(&mut self, rows: Vec<GardenRow>) {
         for row in rows {
             let pos = BlockPos::new(row.pos[0], row.pos[1], row.pos[2]);
@@ -97,9 +97,9 @@ impl Instance {
     }
 
     /// `session`'s player plants the seed `seed` (its 0x64 refusals `refusals`), which places
-    /// `block`, at `pos` at `planted` (Unix ms) in this club's world (crate::club_garden): its rank
-    /// holds Gardening, the garden is not full, the seed is not refused in a club's world and the
-    /// edit passes ([`Instance::edit`]).
+    /// `block`, at `pos` at `planted` (Unix ms) in this club's world (crate::club_garden). Its rank
+    /// holds Gardening and the garden is not full. The seed is not refused in a club's world, and
+    /// the edit passes ([`Instance::edit`]).
     pub(crate) fn plant_in_club(
         &mut self,
         session: SessionId,
@@ -168,7 +168,7 @@ impl Instance {
         self.upkeep_gone(&gone)
     }
 
-    /// The name key of the item `path` when it is Rare or rarer (the club log's rare lines, ours).
+    /// The name key of the item `path` when it is Rare or rarer (the club log's rare lines).
     fn rare_name(&self, path: &str) -> Option<String> {
         let item = self.content.items.get(path)?;
         (item.effective_rarity() >= item_rarity::RARE).then(|| item.name_key.clone())
@@ -225,10 +225,9 @@ impl Instance {
         }
     }
 
-    /// The club garden grown to `now`, Unix ms, when due (crate::club_garden): a planted cell
-    /// whose edit is gone (a reset, a terraform) is planted no more; each sprout due grows by its
-    /// sunlight, a garden plant with an upkeep entity; each garden plant is tended. What changed
-    /// goes out as a cornerstone's does ([`Instance::tend_gardens`]).
+    /// The club garden grown to `now`, Unix ms, when due (crate::club_garden). A planted cell
+    /// whose edit is gone (a reset, a terraform) is planted no more. Each sprout due grows by its
+    /// sunlight, a garden plant with an upkeep entity. Each garden plant is tended.
     pub(crate) fn tend_club_garden(&mut self, now: i64) -> Vec<Outgoing> {
         if !self.keeps_club_garden() {
             return Vec::new();
@@ -379,9 +378,10 @@ impl Instance {
     }
 
     /// `session`'s player waters at `now`, Unix ms, with `source` what `reach` meets of the club
-    /// garden's plants, by an amount those whose upkeep `allowed` names ([`garden::gives`]): a
-    /// shared plant's upkeep, else the player's own record of it, rolled first (FACT
-    /// `FUN_1406815e0`). Logged (50) with the count; [`WorldEvent::PlantsWatered`] for the shared.
+    /// garden's plants. It waters by an amount those whose upkeep `allowed` names
+    /// ([`garden::gives`]). It waters a shared plant's upkeep, else the player's own record of it,
+    /// rolled first (`FUN_1406815e0`). Logged (50) with the count. [`WorldEvent::PlantsWatered`]
+    /// goes for the shared.
     pub(crate) fn club_water(
         &mut self,
         session: SessionId,
@@ -435,8 +435,7 @@ impl Instance {
 
     /// `session`'s player harvests at `now`, Unix ms, what `meets` takes of the club garden's
     /// ready plants whose upkeep `allowed` names: a shared plant's upkeep, else its own record
-    /// ([`Tending::harvest`]). Logged (48 with the count, 49 for each rare plant); the shared
-    /// plants' new states to every player present. Returns those harvested beside that.
+    /// ([`Tending::harvest`]).
     pub(crate) fn club_harvest(
         &mut self,
         session: SessionId,
@@ -552,9 +551,8 @@ impl Instance {
     }
 
     /// `session`'s player's client asks of the plant whose upkeep entity is `entity` at `now`
-    /// (`TouchGardening`, FACT `FUN_140681310`): for one that is not shared and has not withered,
-    /// its record is made (its stamp the grow start), or rolled and restamped when due. Whether
-    /// its record changed.
+    /// (`TouchGardening`, `FUN_140681310`). For one that is not shared and has not withered,
+    /// its record is made (its stamp the grow start). Or it is rolled and restamped when due.
     pub(crate) fn touch_club_plant(
         &mut self,
         session: SessionId,

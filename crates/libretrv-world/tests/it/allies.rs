@@ -53,7 +53,7 @@ fn speed(velocity: [f32; 3]) -> f32 {
 }
 
 #[test]
-fn an_ally_comes_beside_its_player_keeps_its_pace_stops_and_catches_up() {
+fn ally_keeps_pace_with_player() {
     // Off the plaza, whose fixture block is no ground.
     let mut t = Harness::new();
     let (alice, bob) = (t.account("alice"), t.account("bob"));
@@ -163,11 +163,11 @@ fn an_ally_comes_beside_its_player_keeps_its_pace_stops_and_catches_up() {
     ));
 }
 
-/// A player in the air is followed on the ground under it; left farther than `catch_up` behind,
-/// its ally is made anew beside it in the air, under a new id (OBSERVED, the Radiant Ruins
-/// capture), and set down on the ground once she stands.
+/// A player in the air is followed on the ground under it. Left farther than `catch_up` behind,
+/// its ally is made anew beside it in the air, under a new id (the Radiant Ruins capture). It
+/// is set down on the ground once she stands.
 #[test]
-fn an_ally_follows_a_flying_player_on_the_ground_and_is_made_anew_when_left_behind() {
+fn ally_respawns_when_left_behind() {
     let mut t = Harness::new();
     let alice = t.account("alice");
     t.join(1, alice);
@@ -229,7 +229,7 @@ fn an_ally_follows_a_flying_player_on_the_ground_and_is_made_anew_when_left_behi
 }
 
 #[test]
-fn a_players_leave_takes_its_ally_away_where_it_stood_at_the_last_tick() {
+fn leave_removes_ally() {
     let mut t = Harness::new();
     let (alice, bob) = (t.account("alice"), t.account("bob"));
     t.join(1, alice);
@@ -270,9 +270,9 @@ fn a_players_leave_takes_its_ally_away_where_it_stood_at_the_last_tick() {
     }
 }
 
-/// Final Fairy on the install's prefabs: its bar tells the six a switch told (OBSERVED S1, 2 of 2).
+/// Final Fairy on the game's prefabs: its bar tells the six a switch told, as in S1.
 #[test]
-fn final_fairy_runs_on_the_installs_prefabs() {
+fn final_fairy_uses_install() {
     let Some(root) = std::env::var_os("TRV_INSTALL") else {
         eprintln!("TRV_INSTALL is not set: skipped");
         return;
@@ -342,7 +342,7 @@ fn final_fairy_runs_on_the_installs_prefabs() {
 
 /// The Boomeranger's keys and catches run on the install's own prefabs.
 #[test]
-fn the_boomerangers_keys_and_catches_run_on_the_installs_prefabs() {
+fn boomeranger_uses_install() {
     let Some(root) = std::env::var_os("TRV_INSTALL") else {
         eprintln!("TRV_INSTALL is not set: skipped");
         return;
@@ -528,7 +528,7 @@ fn bob_hits_alice(t: &mut Harness, amount: i64, at: Instant) -> Vec<Outgoing> {
     t.registry
         .set_pvp(&mut t.store, admin, hub, true, None)
         .unwrap();
-    // Of type 0, which the barrier's shield takes (a default hit's −1 is its dealer's class's).
+    // Of type 0, which the barrier's shield takes (a default hit's -1 is its dealer's class's).
     let hit = DamageInfo {
         damage_type: 0,
         ..flat_hit(amount)
@@ -544,11 +544,11 @@ fn bob_hits_alice(t: &mut Harness, amount: i64, at: Instant) -> Vec<Outgoing> {
     events
 }
 
-/// An ally's list runs on the install's prefabs (FACT, the install): the Pirate Cat's Minor Life
-/// Steal heals its player 1 % of its most at each hit it deals, and Ally Up makes the chosen ally
-/// big for five minutes, its own size after.
+/// An ally's list runs on the game's prefabs. The Pirate Cat's Minor Life Steal heals its player
+/// 1 % of its most at each hit it deals. Ally Up makes the chosen ally big for five minutes, its
+/// own size after.
 #[test]
-fn an_allys_life_steal_heals_its_player_and_ally_up_makes_it_big_for_its_time() {
+fn ally_life_steal_heals_player() {
     const ALLY: &str = "collections/pet/cat_pirate";
     const ALLY_UP: &str = "item/consumable/ally_big";
     let Some((mut t, content, t0, account)) = installed() else {
@@ -606,7 +606,7 @@ fn an_allys_life_steal_heals_its_player_and_ally_up_makes_it_big_for_its_time() 
         );
     }
 
-    // Ally Up: her chosen ally grows by its roll, ×1.75 (or the jackpot's ×2.75), for 300 s.
+    // Ally Up: her chosen ally grows by its roll, * 1.75 (or the jackpot's * 2.75), for 300 s.
     let npc = content.items.get(ALLY).and_then(|def| def.ally_npc.clone());
     let t2 = t1 + Duration::from_secs(10);
     let (ally, _) = t.registry.set_ally(SessionId(1), npc.clone(), t2).unwrap();
@@ -666,11 +666,11 @@ fn an_allys_life_steal_heals_its_player_and_ally_up_makes_it_big_for_its_time() 
     assert_eq!(after.last().copied(), Some(1.0), "{after:?}");
 }
 
-/// Warm Fuzzy Feeling adds 1 to its player's counter 132, `EventsDailyLeaderboard` (FACT, the
-/// install's 0x810), and the Empyrean Barrier's shield, put on 15 s after it is worn, cuts a hit
-/// by a tenth and goes once the hits reach a quarter of its holder's most (FACT, the install).
+/// Warm Fuzzy Feeling adds 1 to its player's counter 132, `EventsDailyLeaderboard` (its
+/// 0x810). The Empyrean Barrier's shield is put on 15 s after it's worn. It cuts a hit by a
+/// tenth and goes once the hits reach a quarter of its holder's most.
 #[test]
-fn warm_fuzzy_counts_and_the_empyrean_barrier_breaks_at_its_capacity() {
+fn barrier_breaks_at_capacity() {
     const FUZZY: &str = "item/consumable/happiness";
     const BARRIER: &str = "item/gem/large/opal_empyrean_barrier_t110";
     const SHIELD: &str = "abilities/gems/empyrean_barrier_shield";

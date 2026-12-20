@@ -1,32 +1,7 @@
 //! The progression systems, `prefabs/progression/<name>.binfab`, with each one's upgrade tree
 //! `prefabs/upgrade/trees/progression_<name>` and upgrades `prefabs/upgrade/upgrades/progression_<name>`
-//! (FACT, the 103-457 install: `standard`, the Star Chart, `fishing`, `gearcrafting` and
-//! `runecrafting`; the exe loads both folders, `FUN_140055f10`, `FUN_140818740`). One model of
-//! every system, keyed by its name; what a player holds of one is libretrv-world's `progression`.
-//!
-//! A system's root object: f0 its name; f1 its roots `{0: node, 1: orb, 2: upgraded at creation}`
-//! (INFERRED the exe's +0xF8 flag, `FUN_1405e29b0`: set on the three `standard` roots and
-//! `fishing.tree`); f2 its nodes; f4 the cap on unlocked nodes and f5 the cap on held upgrades,
-//! -1 for none (sysdef +0x1B8 and +0x1E8; gearcrafting's 7 is its "up to 6 nodes" text and its
-//! root); f7 whether a client's `Downgrade` is allowed (sysdef +0x218, 0 in all four files); f8
-//! the reset mode (sysdef +0x248: 0 a refund, 1 a reset, any other neither; `standard` 0,
-//! gearcrafting and runecrafting 1, fishing 2); f9 the reset cost. The fields' offsets are FACT
-//! (the system definition's reader `FUN_1408192d0`, which the loader `FUN_140818740` fills; the
-//! gates `FUN_140817780` and `FUN_1405e3430` read +0x218 and +0x248). f3 and f10 to f15 are texts
-//! and art; the reader names no f6.
-//!
-//! A node, one object or two sections: f0 its id; f2 what unlocking it costs; f3 its requirement
-//! (class `progression` `{0: system, 1: node, 2: tree}`, another requirement class, or `null`); f4
-//! a second requirement its upgrade asks; f10 and f11 `{0, 1: [{0: claim}]}`, the claims paid at
-//! the unlock and at the upgrade; f12 the auto-unlock flag (INFERRED +0x158: 1 on every free
-//! minor star and the first major stars). f7, f8 and f9 (the position) are the window's. Two
-//! `standard` ids repeat; the first entry wins.
-//!
-//! A tree node: `{0: id, 1: cost, 2: [node], 3: [children], 4: -1, 5: 4}`, the roots the keys of
-//! the root's string map f0. f2 repeats some nodes' progression requirement and is not read, nor
-//! are f4 and f5. An upgrade: its kind (f0), its texts (f1), then the kind's own field 0:
-//! `effects` the effect prefabs it puts on, `stats` its stat rows, `upgradeTags` its tags, `none`
-//! nothing. No file names the upgrades an upgrade replaces (the exe's +0x1F0 list).
+//! (the 103-457 install: `standard`, the Star Chart, `fishing`, `gearcrafting` and
+//! `runecrafting`; the exe loads both folders, `FUN_140055f10`, `FUN_140818740`).
 
 use std::collections::BTreeMap;
 
@@ -38,7 +13,7 @@ use super::upgrades::{Material, materials};
 use crate::binfab::{self, Object, Value};
 use crate::{Error, Install};
 
-/// The reset modes of a system's f8 (FACT `FUN_1405e3430`: a refund asks mode 0, a reset mode 1).
+/// The reset modes of a system's f8 (`FUN_1405e3430`: a refund asks mode 0, a reset mode 1).
 pub mod reset_mode {
     /// A `RefundSystem` is allowed: the Star Chart's.
     pub const REFUND: i64 = 0;
@@ -56,7 +31,6 @@ pub const UPGRADES_DIR: &str = "prefabs/upgrade/upgrades";
 /// A root of a system (f1).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 pub struct Root {
-    /// Its node.
     pub node: String,
     /// f2: upgraded when the player's status is made and again after a refund.
     pub at_creation: bool,
@@ -79,7 +53,7 @@ pub struct Node {
     pub auto_unlock: bool,
 }
 
-/// What an upgrade gives (module docs).
+/// What an upgrade gives.
 #[derive(Debug, Clone, Default, PartialEq, Serialize)]
 pub enum Grant {
     /// `none`, or no upgrade record.
@@ -108,7 +82,6 @@ pub struct Upgrade {
     pub grant: Grant,
 }
 
-/// One progression system (module docs).
 #[derive(Debug, Clone, Default, PartialEq, Serialize)]
 pub struct ProgressionSystem {
     /// f0.
@@ -231,17 +204,12 @@ impl ProgressionSystem {
 /// Every progression system of an install, by name.
 #[derive(Debug, Clone, Default, PartialEq, Serialize)]
 pub struct ProgressionSystems {
-    /// The systems.
     pub systems: BTreeMap<String, ProgressionSystem>,
 }
 
 impl ProgressionSystems {
     /// Reads every system of [`PROGRESSION_DIR`] with its tree and upgrades; a system whose tree or
     /// upgrades file is missing loads with no upgrades or no grants, and is logged.
-    ///
-    /// # Errors
-    ///
-    /// [`Error`] when a file cannot be read.
     pub fn load(install: &Install) -> Result<Self, Error> {
         let mut systems = BTreeMap::new();
         let pattern = format!("{PROGRESSION_DIR}/*.binfab");
@@ -331,7 +299,7 @@ fn read_node(node: &Object<'_>) -> Node {
     }
 }
 
-/// An upgrade record: its kind, its texts, then the kind's field 0 (module docs).
+/// An upgrade record: its kind, its texts, then the kind's field 0.
 fn read_grant(record: &Object<'_>) -> Grant {
     let kind = record.str(0).unwrap_or_default();
     let own = Object {

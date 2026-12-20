@@ -1,26 +1,5 @@
 //! Moderation in chat: the `!` commands of the moderators (`admin.moderators`) and the admins
-//! (`admin.chat_accounts`). Each is an admin method run as trvd's own through the admin backend
-//! ([`crate::admin::Backend::dispatch`]), so it does what `trvctl mod` does, its rows audited as
-//! the server, and one more row, `chat.command`, names the account that typed it. A moderator has
-//! the moderator socket's methods alone ([`Role::Moderator`]); `!say` is an admin's.
-//!
-//! | Command | Method |
-//! |---|---|
-//! | `!kick <name> [hub]` | `session.kick`, off or to the hub |
-//! | `!mute <name> <minutes, 0 for good> <reason>` | `account.mute`, every channel |
-//! | `!unmute <name>` | `account.unmute` |
-//! | `!ban <name> <minutes, 0 for good> <reason>` | `account.ban` |
-//! | `!unban <name>` | `account.unban` |
-//! | `!tradeblock <name> <minutes, 0 for good> <reason>` | `account.trade_block` |
-//! | `!tradeunblock <name>` | `account.trade_unblock` |
-//! | `!note <name> <text>` | `account.note` |
-//! | `!record <name>` | `account.record`, in one line |
-//! | `!reports` | `reports.list`, the open ones |
-//! | `!say <text>` | `server.say`, to everyone |
-//!
-//! A name is an account's display name, its case ignored as the store's lookup does. A
-//! moderator's `!help`, or a `!` line that is none of these, gets the list; an admin's other
-//! lines go on to `crate::chat`, whose `!help` names these too.
+//! (`admin.chat_accounts`).
 
 use std::sync::Arc;
 
@@ -47,7 +26,7 @@ pub(crate) const USAGE: &str = "!kick <name> [hub], !mute <name> <minutes, 0 for
 /// `!say`'s usage: an admin's alone.
 pub(crate) const SAY_USAGE: &str = "!say <text>";
 
-/// Most open reports `!reports` names; ours.
+/// Most open reports `!reports` names.
 const REPORTS_SHOWN: usize = 5;
 
 /// The admin request a moderation line `name args` stands for: `None` when `name` is no
@@ -183,9 +162,9 @@ pub(crate) async fn answer_line(
 }
 
 /// A GM's `/lobby <command> <rest>`, which the client sends on the AS as `EXE_0F4E5584 {0: the
-/// first word, 1: the rest}` (FACT `FUN_14048a210`, the type `FUN_1409b02b0`): for a moderator or
-/// a chat admin, the `!` line `!<command> <rest>`, a moderation command or (an admin's) any chat
-/// command; refused for anyone else (ours: the official AS's lobby commands are unknown).
+/// first word, 1: the rest}` (`FUN_14048a210`, the type `FUN_1409b02b0`). For a moderator or a
+/// chat admin it is the `!` line `!<command> <rest>`, a moderation command or (an admin's) any
+/// chat command. It is refused for anyone else (the official AS's lobby commands are unknown).
 pub(crate) async fn lobby_line(
     shared: &Arc<Shared>,
     session: &crate::sessions::Session,

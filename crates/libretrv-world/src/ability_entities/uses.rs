@@ -1,27 +1,5 @@
 //! A creature's uses on the engine, run at the tick: a walker's (`walker`, whose module docs say
-//! how a use plays) and a Titan's (`crate::mobs::BossMove::engine`). The runner reads the creature
-//! through what a mob shares with a walker: its slots' abilities and its use under way ([`Uses`],
-//! which `Sim::uses` lends), its prefab's `spawned` entry, and its place, facing and scale as
-//! [`Sim::at`], [`Sim::yaw`] and [`Sim::scale_of`] give them (ours). A mob's use ends at its
-//! `interruptible`, since its use is always released (FACT `FUN_14076f910`, `FUN_14076f890`); it
-//! hits in a mob's form ([`crate::combat::HitKind::Mob`]) and wears blocks as their hitter by its
-//! f31 alone (ours). The sources of the rules:
-//! - A 0x6C's shape at its f20 bone meets what it may hit at each moment, one hit set for both
-//!   (FACT `FUN_14076e360`).
-//! - A mob's 0x10E puts its f2 on itself at its begin, told to no one (FACT `FUN_1407428b0`;
-//!   `Sim::apply_untold`).
-//! - A mob's 0xBA ends at its shooting animation's `interruptible`, its f11 mods on its sheet to
-//!   its end (FACT `FUN_14078ecd0`, `FUN_14078dfb0`).
-//! - A mob's 0x184 ticks from its start and each f7 after while it runs, its shape at its posed
-//!   bone, up to f25, ending at its release (FACT `FUN_1406d9120`, `FUN_1406d84c0`;
-//!   [`libretrv_content::tables::ChannelUse`]); a player's goes through the same `Sim::shape_hits`.
-//! - A mob's 0x78 slows it at its begin and its states run the rest (`crate::mobs`'s `leap`). A
-//!   player's walker wears no block (`Sim::wear_from`).
-//! - A mob's 0x246 spawns its prefabs once, at its state's `hit_begin` or else its
-//!   `interruptible`, each where its shape puts it from the mob's feet and facing, a ring's
-//!   around it (FACT `FUN_1407966b0`, `FUN_1407967e0`, `FUN_14086c630`; `crate::mobs`'s
-//!   `pattern_times`); a roster birth's bullets land as its plain swing (ours, as its plain swing
-//!   lands its other uses).
+//! how a use plays) and a Titan's (`crate::mobs::BossMove::engine`).
 
 use std::sync::Arc;
 use std::time::Instant;
@@ -290,7 +268,7 @@ impl Sim {
     }
 
     /// The spawns of the creature `id`'s spawn `pattern`, each where its shape puts it from `id`'s
-    /// feet and facing (module docs): what flies as a creature's shot, a roster birth's landing as
+    /// feet and facing: what flies as a creature's shot, a roster birth's landing as
     /// its plain swing (`Sim::mob_shot`'s form).
     pub(crate) fn pattern_spawns(
         &mut self,
@@ -388,9 +366,9 @@ impl Sim {
     }
 
     /// One tick of the channel of `id`, a creature or a player, its `path` and its `hit`, at
-    /// `moment` seconds into its path: its shape posed then takes up to f25 of the hostiles in it
-    /// and, where its f22 heals, of `id`'s own minions in list order, hits the hostiles and heals
-    /// the minions (FACT `FUN_1406d84c0`), then wears each block in it by f31.
+    /// `moment` seconds into its path. Its shape posed then takes up to f25 of the hostiles in it
+    /// and, where its f22 heals, of `id`'s own minions in list order. It hits the hostiles and
+    /// heals the minions (`FUN_1406d84c0`), then wears each block in it by f31.
     pub(crate) fn shape_hits(
         &mut self,
         blocks: &Blocks,
@@ -468,8 +446,7 @@ impl Sim {
 
     /// The power the mob `id`'s use of `slot` lands with when `id` is a roster birth: it lands as
     /// its plain swing does (`Sim::mob_hits`), with its move's power
-    /// ([`crate::mobs::BossMove::power`]; ours). `None` for any other mob, which lands its 0x6C's
-    /// own hit.
+    /// ([`crate::mobs::BossMove::power`]).
     fn roster_power(&self, id: EntityId, slot: usize) -> Option<f32> {
         let plan = self.ents.brain.get(&id)?.ai.plan()?;
         let moves = plan.sequences.iter().flat_map(|sequence| &sequence.moves);
@@ -478,8 +455,9 @@ impl Sim {
     }
 
     /// The targets in `reach` of the creature or player `id`, but those `struck`: the hostile ones
-    /// (for a mob, players alone, as its bullet's; for a roster birth, also the minions the mobs
-    /// fight, as its plain swing's, [`Sim::fought`]), and `owner`'s own non-hostile ones.
+    /// (for a mob, players alone, as its bullet's). For a roster birth the hostile ones also
+    /// include the minions the mobs fight, as its plain swing's ([`Sim::fought`]). `owner`'s own
+    /// non-hostile ones are targets too.
     fn swung_at(
         &self,
         id: EntityId,

@@ -1,9 +1,4 @@
-//! Friends and ignores: each account's view of another, one row per side (migration 0036). A
-//! friend request holds an [`Relation::Outgoing`] row on the asker's side and an
-//! [`Relation::Incoming`] one on the other's; a friendship a [`Relation::Friend`] row on each; an
-//! ignore only the ignorer's [`Relation::Ignored`] row, which nothing the other does removes.
-//! Every change is one transaction. The names an account goes by are trvd's
-//! (`Player<local id>` for one without a display name); [`Friends::named`] finds one by its name.
+//! Friends and ignores: each account's view of another, one row per side (migration 0036).
 
 use rusqlite::{Connection, OptionalExtension, params};
 

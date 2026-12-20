@@ -1,29 +1,5 @@
 //! The grass and dirt around the players: covered grass turns to dirt, bare dirt to grass, in
 //! the worlds of natural ground (the hub, the adventure worlds and the Sky Realm).
-//!
-//! OBSERVED, the Radiant Ruins capture (17 minutes, one player): 5,431 grass cells turned to dirt
-//! and 117 dirt cells to grass, all of them within 33 blocks of the player (the farthest change)
-//! and 18 below to 16 above it, sent as block changes of one or two cells (3,511 and 766 messages) and kept in the
-//! columns sent later (587 of 587). The grass that turned lay under another solid cell (5,406 of
-//! 5,431), a median 3 below the top; the dirt had air above it. Within 32 blocks of the player (a
-//! radius) and 16 up or down, a covered grass cell turned at 0.087 a minute (5,345 over 61,514
-//! cell-minutes) and a bare dirt cell at 0.13 a minute (110 over 850). An earlier capture's 223
-//! grass-to-dirt changes in another world fit the same tick (INFERRED).
-//!
-//! trvd's tick (tuning.yaml's `turf`): every `every_ms`, around each living player, cells drawn
-//! at random in the cylinder of radius `reach` and `height` up and down, as many as make each
-//! cell's chance a tick its rate (`to_dirt`, `to_grass`, a minute). A grass cell under a cell
-//! that stops a player ([`block_kinds::collides`], but an air current) turns to the grass block's
-//! paired dirt, a dirt cell under air to its paired grass; the pairs go by block value, from the
-//! land biomes' rows (data/biomes.yaml `worldgen`, each row's grass surface over its dirt soil),
-//! the first row's pair where two rows share a block. Ours: dirt under the air of a cave turns to
-//! grass as dirt under the sky does (the capture saw no cave). The changes are
-//! the world's edits, kept like a player's, and every player present is told them in one block
-//! change. Ours: a cell the generator marked (no item, protected; [`NO_ITEM_CELL_BIT`],
-//! [`PROTECTED_CELL_BIT`]) stays, and so do the protected areas and every lot
-//! ([`guard::authorize_stamp`]); the worlds whose ground players build (cornerstone and club
-//! worlds) and the runs and the tower's lobby have no tick; two players near each other tick the
-//! cells they share twice as often.
 
 use std::collections::BTreeMap;
 use std::f32::consts::TAU;
@@ -43,16 +19,16 @@ use crate::guard;
 use crate::instance::Instance;
 use crate::worlds::Biome;
 
-/// Grass's cell kind (FACT, the install's `placeable/block/natural/` grass items).
+/// Grass's cell kind (the install's `placeable/block/natural/` grass items).
 const GRASS: u16 = 2;
 
-/// Dirt's cell kind (FACT, as [`GRASS`]).
+/// Dirt's cell kind (as [`GRASS`]).
 const DIRT: u16 = 1;
 
 /// Air's cell kind.
 const AIR: u16 = 0;
 
-/// The grass and dirt tick of one world (module docs): its dice and when it next runs.
+/// The grass and dirt tick of one world: its dice and when it next runs.
 #[derive(Debug, Clone)]
 pub(crate) struct Turf {
     dice: u64,
@@ -122,7 +98,7 @@ fn natural(blocks: &BlockCatalog, (kind, value): (u16, u32)) -> Option<Block> {
 }
 
 impl Instance {
-    /// The grass and dirt tick at `now`, when it is due (module docs): what turned, told to every
+    /// The grass and dirt tick at `now`, when it is due: what turned, told to every
     /// player present.
     pub(crate) fn tick_turf(&mut self, now: Instant) -> Vec<Outgoing> {
         let tuning = self.content().data.tuning().turf;
@@ -213,8 +189,8 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_land_biomes_pair_their_grass_with_their_dirt() {
-        // The radiant grass and dirt (FACT, the install's items), and the highlands'.
+    fn biome_grass_pairs_with_dirt() {
+        // The radiant grass and dirt (the install's items), and the highlands'.
         assert_eq!(turned(GRASS, 9), Some((DIRT, 8)));
         assert_eq!(turned(DIRT, 8), Some((GRASS, 9)));
         assert_eq!(turned(GRASS, 0), Some((DIRT, 0)));

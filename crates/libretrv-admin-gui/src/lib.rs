@@ -1,19 +1,5 @@
 //! trv-admin-gui: a local web page for every admin method of trvd, over trvd's admin socket
 //! (docs/admin-gui.md).
-//!
-//! A small HTTP server (the `http` module) serves one page with its script and style, built into the
-//! binary, and one API call, `POST /api/call`, which takes `{"method", "params", "confirmed"}`,
-//! makes it into a [`libretrv_admin::Request`] with libretrv-admin's own decoding and checks
-//! (`api::build_request`) and sends it on a connection of its own to the admin socket, as
-//! trvctl does: trvd audits it and decides by the GUI process's uid whether it may. The
-//! answer is the call's JSON result, which shows a player's health only as a percentage, as
-//! trvctl does. Nothing goes through the database or the game protocol.
-//!
-//! Every request needs the token printed at start ([`auth`]); the GUI listens on a loopback
-//! address unless `--allow-remote` is given. It logs no request, parameter or result, so no chat
-//! line a puppet is told to say.
-
-#![warn(missing_docs)]
 
 mod api;
 pub mod auth;
@@ -100,11 +86,6 @@ pub struct Gui {
 
 impl Gui {
     /// Binds the listen address of `settings` and makes a fresh token.
-    ///
-    /// # Errors
-    ///
-    /// [`StartError`] for a non-loopback address without `allow_remote`, a bind that failed or no
-    /// randomness.
     pub async fn bind(settings: Settings) -> Result<Self, StartError> {
         if !auth::listen_allowed(settings.listen, settings.allow_remote) {
             return Err(StartError::NotLoopback(settings.listen));
@@ -291,7 +272,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_page_has_a_card_for_every_admin_method() {
+    fn page_has_card_per_method() {
         for method in libretrv_admin::METHODS {
             assert!(
                 APP_JS.contains(&format!("method: '{method}'")),
@@ -301,7 +282,7 @@ mod tests {
     }
 
     #[test]
-    fn the_page_fetches_nothing_from_elsewhere_and_takes_its_token_once() {
+    fn local_page_reads_token_once() {
         assert_eq!(INDEX_HTML.matches(TOKEN_SLOT).count(), 1);
         assert!(INDEX_HTML.contains("src=\"/app.js\"") && INDEX_HTML.contains("href=\"/app.css\""));
         for (name, text) in [

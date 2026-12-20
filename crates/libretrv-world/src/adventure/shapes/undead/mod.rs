@@ -1,17 +1,4 @@
-//! The undead family's shape: the Cursed Vale (biome/highlands_undead; design wg2 section 5,
-//! survey-undead section 3). Shape `vale`: a flat plain at y 82 to 95 and broad tablelands at 108
-//! to 117 joined by long even ramps, no hills, ridges or cliffs; under them one flat cave band
-//! ([`lens`]) whose floor stays near y 58 and whose ceiling follows the ground, in networks of
-//! passages and halls with near vertical walls, open to the sky in places as pits with a soil ramp
-//! down one side and the roof's edge over the other; and soil dells with a cliff and a lip on one
-//! side ([`Dells`]). The soil is the tree; the undead stone turns to plain stone in a wedge along
-//! hex borders.
-//!
-//! The plateaus, the caves, their mouths and the dells lie at absolute positions (OBSERVED: caves
-//! 99 % co-located in two worlds, the surfaces the same large shape); the plain's and the
-//! tablelands' detail is each world's own, shared by every undead zone of it, so two undead zones
-//! meet with no seam. A void under a roof or a lip is kept in the column's `extra` (its floor and
-//! ceiling), so compose need not work it out again; a mouth's floor is the column's height.
+//! The undead family's shape: the Cursed Vale (biome/highlands_undead).
 
 mod lens;
 #[cfg(test)]
@@ -33,7 +20,7 @@ use lens::{Cave, Lens, Void};
 /// Its version in the profile id: a change of this module's code bumps it.
 pub(crate) const VERSION: u32 = 1;
 
-/// The salt of the plain's and the tablelands' offsets (ours).
+/// The salt of the plain's and the tablelands' offsets.
 const SURFACE: u64 = 0x0DEA_D000_0001;
 
 /// How far from the spawn no void, mouth or lip runs, in blocks: as far as the legacy caves keep
@@ -44,9 +31,9 @@ const SPAWN_CLEAR: f64 = PLATEAU_RADIUS + PLATEAU_RAMP + 16.0;
 /// to 7 and its highest in bits 8 to 15.
 const VOID: u32 = 1 << 16;
 
-/// Octaves of the exe's 2D simplex: `octaves` of them from the wavelength `wave` (blocks), each
-/// next one at half the wavelength and half the weight, the sum over the weights' (-1 to 1),
-/// moved by `offset` blocks (survey-undead 3's `fbm`).
+/// Octaves of the exe's 2D simplex: `octaves` of them from the wavelength `wave` (blocks). Each
+/// next one is at half the wavelength and half the weight. The sum is over the weights' (-1 to
+/// 1), moved by `offset` blocks (the capture fit's `fbm`).
 #[derive(Debug, Clone, Copy, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Fbm {
@@ -66,7 +53,7 @@ impl Fbm {
         let (x, z) = (x + self.offset[0], z + self.offset[1]);
         let (mut sum, mut weight, mut total, mut wave) = (0.0, 1.0, 0.0, self.wave);
         for octave in 0..self.octaves {
-            // Each octave moved off the others', so they do not all pass 0 at one point (ours).
+            // Each octave moved off the others', so they do not all pass 0 at one point.
             let shift = 0.618_034 * f64::from(octave);
             sum += weight * simplex2(x / wave + shift, z / wave - shift);
             total += weight;
@@ -117,7 +104,7 @@ impl Level {
     }
 }
 
-/// The surface (survey 3.1): the plain `floor`, the tablelands' `top`, and the mask between them,
+/// The surface: the plain `floor`, the tablelands' `top`, and the mask between them,
 /// `p = smoothstep((m - level) / width)`.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -129,11 +116,9 @@ struct Surface {
     top: Level,
 }
 
-/// The sinkholes with no cave under them (survey-undead 1.4: 43 % of its pits): soil-covered
+/// The sinkholes with no cave under them (43 % of its pits): soil-covered
 /// dells where `fbm` runs over `level`, `depth` deep where it runs `ramp` over it, their sides
-/// straight. Where `sides` runs over `rim` the rim stands unlowered until the dell is `cliff`
-/// deep, and over it a `lip` of cells overhangs the dell's side (OBSERVED: one side a slope, the
-/// other a cliff with a lip of 1 to 3 cells over the drop).
+/// straight.
 #[derive(Debug, Clone, Copy, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Dells {
@@ -259,9 +244,8 @@ impl Shape for Vale {
     }
 
     /// The dells lower the blended top, or stand as a cliff's rim with a lip over the dell's
-    /// side; the lens under the top gives a closed void, kept in `extra`, or lowers the column to
-    /// a mouth's floor or its ramp. All of it fades toward other zones and the plateau (design wg2
-    /// 3.11); no void or mouth near the spawn.
+    /// side. The lens under the top gives a closed void, kept in `extra`, or lowers the column to
+    /// a mouth's floor or its ramp.
     fn settle(&self, at: &SettleAt<'_>) -> Settled {
         let fade = || smoothstep(at.border() / self.fade);
         let [sx, sz] = at.ctx.spawn();
@@ -326,7 +310,7 @@ impl Shape for Vale {
         self.surface.floor.mean
     }
 
-    /// One cell of ground may roof a void at a mouth's edge (OBSERVED: the mouths' lips).
+    /// One cell of ground may roof a void at a mouth's edge (the mouths' lips).
     fn min_roof(&self) -> i32 {
         1
     }
@@ -335,7 +319,7 @@ impl Shape for Vale {
         VERSION
     }
 
-    /// No water of its own (OBSERVED: 0.04 % of the columns, in mouths under 60; its water is
+    /// No water of its own (0.04 % of the columns, in mouths under 60; its water is
     /// the isles' at their borders).
     fn floods(&self) -> bool {
         false

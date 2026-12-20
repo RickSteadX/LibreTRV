@@ -1,4 +1,4 @@
-//! trvctl binary; the commands live in the library crate of the same name.
+//! The trvctl binary. The commands live in the `libretrvctl` library.
 
 use std::process::ExitCode;
 

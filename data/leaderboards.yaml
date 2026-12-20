@@ -1,18 +1,12 @@
-# Leaderboards. Every value is ours but the contests'.
-requests_per_s: 2         # a session's requests a second; past them it gets f9 3, Throttled (FACT code)
+# Leaderboards. Every value but the contests' is trvd's own choice.
+requests_per_s: 2         # a session's requests a second; past them it gets f9 3, Throttled (code)
 request_burst: 4          # the requests it may send at once
 cache_ms: 2000            # how long a world keeps a board's ranking
 favorites_max: 50         # the boards a player may keep as favourites
 grace_s: 60               # after a period ends, before it pays: every world has written it
 keep_weeks: 4             # how long the scores of an ended period are kept, and paid late
 # The contests, paid while trvd.yaml's leaderboards.contests is on: per period, each its boards and
-# their reward tiers [claim key, least score, worst rank (below 1 any), an int the client keeps (UNKNOWN)]. A board
-# list with `pick` names that many of its boards a period, in turn (ours). OBSERVED, the weekly contests of the five
-# goldens' 0x2E6 on boards trvd tracks, the tiers' ints zigzag-decoded; a tier pays when its score and rank are met
-# (FACT, the REWARDS panel's rule). An all-time board in a weekly contest pays its standing as the week ends. Left
-# out: PvP, delves and Harts (untracked boards); Geode and world bosses, whose boards trvd tracks since U20,
-# wait for their tiers. The weekly eggs board (30004, $Leaderboard_EggsFound) ranks CompanionEggsFound, which the
-# caves' eggs feed (data/metrics.yaml); its tiers are UNKNOWN, so no contest names it.
+# their reward tiers [claim key, least score, worst rank (below 1 any), an int the client keeps (unknown)].
 contests:
   daily: []
   weekly:
@@ -26,13 +20,14 @@ contests:
     - boards: [20]
       tiers:
         - [geode_mastery_leaderboard_title, 1, 2000, 5000]
-    # Club Power Rank's "Club Leader Aquamarine" (FACT the claim, 7 days, and its texts): every member whose primary club
-    # placed within the cut, the club's standing kept at the week's end (ours: the cut 10 and the members, as the mastery
-    # boards' leaders are their top players; the official cut is UNKNOWN).
+    # Club Power Rank's "Club Leader Aquamarine" (the claim, 7 days, and its texts). It goes to
+    # every member whose primary club placed within the cut, the club's standing kept at the week's
+    # end. The cut is 10 and the members, as the mastery boards' leaders are their top players. The
+    # official cut is unknown.
     - boards: [1100]
       tiers:
         - [club_leaderboard_title, 1, 10, 5000]
-    # Effort, three classes a week (WIKI; OBSERVED one week of three).
+    # Effort, three classes a week (wiki; seen one week of three).
     - boards: [4000, 4001, 4002, 4003, 4004, 4005, 4006, 4007, 4008, 4009, 4010, 4011, 4012, 4013, 4014, 4015, 4016, 4017]
       pick: 3
       tiers:

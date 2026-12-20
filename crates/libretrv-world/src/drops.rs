@@ -1,62 +1,5 @@
-//! What a broken block, a mob or a chest gives (the loot seam):
-//! the worlds' drop tables, which hand their stacks to [`crate::Registry::drop_loot`] with the
-//! breaker or the killer as the owner.
-//!
-//! A chest gives each of its looters its own loot pieces ([`crate::gear::is_loot`]; `of_chest`):
-//! its 0x4E f7 of them ([`piece_count`]: 2 on a lair chest, 3 on a
-//! dungeon chest, FACT; OBSERVED 21 of 21 small-chest rolls held 2), each its rarity drawn from
-//! data/loot.yaml's row of the world's kind (the Sky Realm's) or else of the zone level, at
-//! least its 0x4E f8 (FACT, the least rarity of its pieces), then raised by the looter's Magic
-//! Find (`magic_find`), its stars from `gear.stars`, and a
-//! hat, a face or one of the looter's class's weapon types, evenly (OBSERVED: the weapons that
-//! fell were the looter's class's; ours the even pick), made by [`piece`] with a look of its drawn
-//! rarity's or its biome's group ([`look_of`]).
-//!
-//! Magic Find (stat 13, "Chance to increase the rarity of dropped equipment", FACT; read by no
-//! client function, FACT) raises a dropped piece one rarity at a chance of the looter's
-//! MagicFind times tuning.yaml's `loot.magic_find.per_point` (INFERRED), and each raise may be
-//! followed by another (WIKI: "several triggers can stack"), up to the zone row's `most`. A
-//! raised piece is told: its owner's `$MagicFind_Triggered` line right before its cube, which
-//! carries the find's particles and sound ([`MAGIC_FIND_PARTICLES`], [`MAGIC_FIND_SOUND`];
-//! OBSERVED, 29 of 29 aw triggers, one line however many steps).
-//!
-//! A piece made in an adventure world is first a Crystal piece at loot.yaml's `gear.crystal`
-//! chances (`crystal`): the official prime worlds' `crystal_gear_generator` table for Crystal 1
-//! to 4 from Uber-10 (OBSERVED), and the WIKI's Sundered Uplands Crystal 4 and Long Shade chest
-//! Crystal 5 at our rates. It is the install's Crystal piece of that level of a slot its looter
-//! wears (FACT, `equipment/geode/crystal_*_drop_0N`), and Magic Find never raises it (WIKI).
-//!
-//! A made piece, a dropped one or a gearcraft's ([`crate::gearcraft`]), is built by [`piece`]: its
-//! rarity and stars, no pearls, and a look drawn from one group of its item type's loot pool
-//! ([`look_of`], loot.yaml's `gear.looks`), so the Loot Collector can collect its style. A piece
-//! that fell takes its drawn rarity's group or its biome's (OBSERVED: 114 of 114 official pieces
-//! wore one of those, none a vault's, an event's, a costume's, a promotion's or a hidden or
-//! in-progress style), a gearcraft's the Gearcrafting groups (INFERRED).
-//!
-//! A broken block ([`block_item`], docs/research/drops.md) gives its breaker the item the client's
-//! own "Block" cube shows, into the build bag with no cube: the authority half of the client's
-//! drop, `FUN_140584cd0` (FACT). OBSERVED: 165 of 165 official terrain breaks gave one primal block
-//! into the build bag with no cube, and the 103-457 client drew this rule's item for each of 78
-//! kinds (1,457 breaks). The rule, in the client's order:
-//! 1. A cell with wire bit 29 ([`crate::NO_ITEM_CELL_BIT`]) and the kinds of
-//!    [`block_kinds::NO_ITEM`] give nothing (FACT).
-//! 2. The palette's item for the cell's material, the keys tried in turn (kind, bits 24 to 26,
-//!    value), (kind, 0, value), (kind, bits 24 to 26, 0) and (kind, 0, 0), with no fallback (FACT,
-//!    `FUN_14055D870`).
-//! 3. Solid (21), the structures (23), player colour (24), path (36) and dirt of value 19: the
-//!    primal of the cell's colour, nearest in CIE Lab (FACT, `FUN_1405AD570`; RGB would differ on
-//!    1.1 % of the install's tree voxels, OBSERVED).
-//! 4. Any other kind: its type's primal ([`block_kinds::primal`]), else none (FACT).
-//!
-//! The objects officially give their block entity's item; trvd keeps none on a cell, so they take
-//! step 2's (ours). A full bag loses the item (FACT). An ore ([`of_ore`]) falls as a loot cube of
-//! `item/crafting/ore_<name>` of its model (FACT both names,
-//! [`crate::adventure::underground::ORE_MODELS`]; OBSERVED, every ore cell mined in the aw capture
-//! gave one cube of its model's item); the somber soul gives `item/crafting/darksoul` and the
-//! golden soul `item/crafting/goldensoul` (OBSERVED, the same). Beside it, [`of_break`] rolls
-//! loot.yaml's `blocks` rows of its model (the ice ore's second and third shard and its egg
-//! fragment, the Sky ore's egg fragment) and every ore's (the Miner's Trove), and a broken plant
-//! those of the biome it grew in (the Sky Realm's Glim), as cubes for the breaker.
+//! What a broken block, a mob or a chest gives: the worlds' drop tables, which hand their stacks
+//! to [`crate::Registry::drop_loot`] with the breaker or the killer as the owner.
 
 use libretrv_content::kiwi::Cell;
 
@@ -73,32 +16,29 @@ use crate::loot::ItemStack;
 use crate::worlds::Biome;
 use libretrv_content::tables::{Appearance, ItemCatalog, ItemDef, LootSpec};
 
-/// The MagicFind stat, the looter's chance of a raise (FACT, the stat names of `FUN_140873600`).
+/// The MagicFind stat, the looter's chance of a raise (the stat names of `FUN_140873600`).
 pub const MAGIC_FIND_STAT: usize = 13;
 
-/// The particles a piece Magic Find raised carries on its cube, the cube's own section f9
-/// (OBSERVED: the goldens c1 and hub-world, 7 of 7 such cubes; aw's 29 of the same length).
+/// The particles a piece Magic Find raised carries on its cube, the cube's own section f9.
 pub const MAGIC_FIND_PARTICLES: &str = "Particles/item_treasureChest_spawn_01.pkfx";
 
-/// The sound a piece Magic Find raised carries on its cube, the cube's own section f10 (OBSERVED,
-/// as [`MAGIC_FIND_PARTICLES`]).
+/// The sound a piece Magic Find raised carries on its cube, the cube's own section f10
+/// (as [`MAGIC_FIND_PARTICLES`]).
 pub const MAGIC_FIND_SOUND: &str = "Play_ui_magic_find";
 
-/// The somber soul ore's item (FACT, module docs).
 const SOMBER_SOUL_ITEM: &str = "item/crafting/darksoul";
 
-/// The golden soul ore's item (OBSERVED, module docs).
 const GOLDEN_SOUL_ITEM: &str = "item/crafting/goldensoul";
 
-/// The kinds that give the primal of their colour (FACT, the mask 0x10_01A0_0000 of
+/// The kinds that give the primal of their colour (the mask 0x10_01A0_0000 of
 /// `FUN_1405AD570`), and dirt of [`COLOUR_DIRT`].
 const COLOUR_KINDS: [u16; 4] = [21, 23, 24, 36];
 
-/// Dirt (kind 1) of this value gives the primal of its colour too (FACT, as [`COLOUR_KINDS`]).
+/// Dirt (kind 1) of this value gives the primal of its colour too (as [`COLOUR_KINDS`]).
 const COLOUR_DIRT: u32 = 19;
 
 /// How many pieces a source of 0x4E `loot` gives one looter, drawn from `seed`: its f7 at 1 or
-/// more, else one at the chance f7 × loot.yaml's `gear.mob_scale`.
+/// more, else one at the chance f7 * loot.yaml's `gear.mob_scale`.
 #[must_use]
 pub fn piece_count(loot: &LootSpec, gear: &LootGear, seed: u64) -> u32 {
     if loot.count >= 1.0 {
@@ -107,7 +47,7 @@ pub fn piece_count(loot: &LootSpec, gear: &LootGear, seed: u64) -> u32 {
     u32::from(Dice(seed).unit() < loot.count * gear.mob_scale)
 }
 
-/// Where a source's loot pieces are drawn (module docs): its world's kind, the zone level, the
+/// Where a source's loot pieces are drawn: its world's kind, the zone level, the
 /// least rarity of its pieces (its 0x4E f8), the biome it fell in and what it is.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct PiecesAt {
@@ -132,10 +72,10 @@ pub enum LookFrom {
     Crafted,
 }
 
-/// The styles a piece of `item_type` made `from` draws its look from (module docs, loot.yaml's
-/// `gear.looks`), drawn from `seed`: a piece that fell, its biome's group at `biome_share` percent
-/// when the biome has one, else its drawn rarity's group; a gearcraft's, the crafted groups; none
-/// for a group the pool lacks.
+/// The styles a piece of `item_type` made `from` draws its look from (loot.yaml's `gear.looks`),
+/// drawn from `seed`. A piece that fell takes its biome's group at `biome_share` percent when the
+/// biome has one, else its drawn rarity's group. A gearcraft's takes the crafted groups. There are
+/// none for a group the pool lacks.
 #[must_use]
 pub fn look_of(
     content: &WorldContent,
@@ -178,7 +118,7 @@ pub fn look_of(
 }
 
 /// What a chest gives a looter who wears by `wearer` and whose MagicFind is `magic_find`, its
-/// pieces drawn `at`, from `seed` (module docs): `count` loot pieces, fewer when the install has
+/// pieces drawn `at`, from `seed`: `count` loot pieces, fewer when the install has
 /// none it wears, each with whether Magic Find raised it.
 pub(crate) fn of_chest(
     content: &WorldContent,
@@ -206,7 +146,7 @@ pub(crate) fn of_chest(
         };
         let mut piece = piece(content, def, (rarity, stars), from, seed.rotate_left(17))?;
         let raised = rarity > drawn;
-        // A raised piece keeps its drawn rarity for its 0x62 f17 (OBSERVED, gap-2-9 §7).
+        // A raised piece keeps its drawn rarity for its 0x62 f17.
         if let (true, ItemData::Gear(gear)) = (raised, &mut piece.data) {
             gear.base_rarity = Some(drawn);
         }
@@ -215,10 +155,10 @@ pub(crate) fn of_chest(
     made.collect()
 }
 
-/// The Crystal piece a piece made `at` for `wearer` is instead, drawn from `seed` (module docs,
-/// loot.yaml's `gear.crystal`): in an adventure world, the rows that hold there rolled from the
-/// highest level down, and for the first that hits a piece of its level of a slot `wearer`
-/// wears, an even pick, at the dropped stars; `None` when none hits or no such piece is there.
+/// The Crystal piece a piece made `at` for `wearer` is instead, drawn from `seed` (loot.yaml's
+/// `gear.crystal`). In an adventure world, the rows that hold there are rolled from the highest
+/// level down. The first that hits gives a piece of its level of a slot `wearer` wears, an even
+/// pick, at the dropped stars. It is `None` when none hits or no such piece is there.
 fn crystal(content: &WorldContent, at: PiecesAt, wearer: &Wearer, seed: u64) -> Option<ItemStack> {
     let rules = &content.data.loot().gear;
     if at.kind != libretrv_store::WorldKind::Adventure || rules.crystal.rows.is_empty() {
@@ -248,9 +188,9 @@ fn crystal(content: &WorldContent, at: PiecesAt, wearer: &Wearer, seed: u64) -> 
     piece(content, def, (rarity, stars), from, seed)
 }
 
-/// A piece drawn at `rarity` once Magic Find is done with it (module docs): each step at
-/// `chance` raises it one rarity and the next may follow, never past `most`, nor a piece already
-/// at or past it (WIKI: Crystal gear is never raised).
+/// A piece drawn at `rarity` once Magic Find is done with it. Each step at `chance` raises it
+/// one rarity, and the next may follow. It never goes past `most`, nor raises a piece already at
+/// or past it (wiki: Crystal gear is never raised).
 pub(crate) fn magic_find(rarity: i64, chance: f32, most: i64, dice: &mut Dice) -> i64 {
     let mut raised = rarity;
     while raised < most && chance > 0.0 && dice.unit() < chance {
@@ -260,7 +200,7 @@ pub(crate) fn magic_find(rarity: i64, chance: f32, most: i64, dice: &mut Dice) -
 }
 
 /// Whether `wearer`'s active class may wear an item, its level aside: a hat, a face or one of
-/// its weapon types ([`crate::gear::check`]), as a dropped piece is (module docs).
+/// its weapon types ([`crate::gear::check`]), as a dropped piece is.
 pub(crate) fn wears(wearer: &Wearer) -> impl Fn(&ItemDef) -> bool + '_ {
     |def| {
         let gear = wearer.gear.as_ref();
@@ -269,7 +209,7 @@ pub(crate) fn wears(wearer: &Wearer) -> impl Fn(&ItemDef) -> bool + '_ {
 }
 
 /// A piece of `def` at a rarity and stars, rolled from `seed` with no pearls, its look one of the
-/// styles it draws `from` ([`look_of`]) (module docs); `None` for an item that is no gear or a
+/// styles it draws `from` ([`look_of`]); `None` for an item that is no gear or a
 /// rarity it cannot take.
 #[must_use]
 pub fn piece(
@@ -290,7 +230,7 @@ pub fn piece(
     Some(ItemStack::new(def.path.clone(), 1).with_data(ItemData::Gear(gear)))
 }
 
-/// The item a broken block whose cell is `cell` gives (module docs, the rule's steps 1 to 4): a
+/// The item a broken block whose cell is `cell` gives (the rule's steps 1 to 4): a
 /// palette block's of `blocks`, or a primal block's; `None` for none.
 #[must_use]
 pub fn block_item(cell: Cell, blocks: &BlockCatalog) -> Option<&str> {
@@ -314,7 +254,7 @@ pub fn block_item(cell: Cell, blocks: &BlockCatalog) -> Option<&str> {
     primal.map(Primal::item)
 }
 
-/// The primal block of the colour `rgb` (`0xRRGGBB`), step 3 of the rule (module docs), each
+/// The primal block of the colour `rgb` (`0xRRGGBB`), step 3 of the rule, each
 /// primal's own colour its block's material in `blocks`; `None` when `blocks` holds no primal.
 fn primal_of_colour(rgb: u32, blocks: &BlockCatalog) -> Option<Primal> {
     let (hue, saturation) = hue_and_saturation(rgb);
@@ -341,7 +281,7 @@ fn primal_of_colour(rgb: u32, blocks: &BlockCatalog) -> Option<Primal> {
 }
 
 /// The hue in degrees and the saturation of the colour `rgb` (`0xRRGGBB`), the client's HSV
-/// (FACT, `FUN_1408BE2B0`).
+/// (`FUN_1408BE2B0`).
 fn hue_and_saturation(rgb: u32) -> (f32, f32) {
     let [_, r, g, b] = rgb.to_be_bytes().map(|byte| f32::from(byte) / 255.0);
     let (max, min) = (r.max(g).max(b), r.min(g).min(b));
@@ -376,7 +316,7 @@ fn full_colour(hue: f32) -> [f32; 3] {
     }
 }
 
-/// The CIE Lab (D65) of an sRGB colour, the client's (FACT, `FUN_1408BE480` and `FUN_1408BE5A0`).
+/// The CIE Lab of an sRGB colour, the client's (`FUN_1408BE480` and `FUN_1408BE5A0`).
 fn lab(rgb: [f32; 3]) -> [f32; 3] {
     let [r, g, b] = rgb.map(|c| {
         if c <= 0.040_45 {
@@ -398,11 +338,11 @@ fn lab(rgb: [f32; 3]) -> [f32; 3] {
     [y * 1.16 - 0.16, (x - y) * 5.0, (y - z) * 2.0]
 }
 
-/// What breaking the ore whose cell is `cell` gives (module docs): loot.yaml's `blocks.ore_items`
-/// item of its value (`ore_items`; the Geode builders' boxes), else its model's item of `items`,
-/// `item/crafting/ore_<model>` or else `item/crafting/<model>` (the Geode ores, values 11 to 22:
-/// a gleamstone cell gives `item/crafting/gleamstone`, OBSERVED gap-1-7 §2), or a soul's; nothing
-/// for any other block.
+/// What breaking the ore whose cell is `cell` gives. It is loot.yaml's `blocks.ore_items` item
+/// of its value (`ore_items`; the Geode builders' boxes). Else it is its model's item of
+/// `items`, `item/crafting/ore_<model>` or else `item/crafting/<model>`. That covers the Geode
+/// ores, values 11 to 22: a gleamstone cell gives `item/crafting/gleamstone`, seen. Or it is a
+/// soul's. Nothing comes for any other block.
 #[must_use]
 pub fn of_ore(
     cell: Cell,
@@ -429,11 +369,11 @@ pub fn of_ore(
         .unwrap_or_default()
 }
 
-/// What breaking `cell`, which stood in `biome`, gives as cubes beside its block (module docs):
-/// an ore's item ([`of_ore`]), its model's `blocks.ores` rolls and the `blocks.any_ore` ones, or a
-/// plant's of its biome's `blocks.plants`, drawn from a seed `seed` gives when there are any, at
-/// `at` (`RollAt::new(0, 0)` with the finder's days and Patron), the Daily Bonus boosting them
-/// as an ore's or a plant's ([`crate::loot_tags`]).
+/// What breaking `cell`, which stood in `biome`, gives as cubes beside its block. For an ore that
+/// is its item ([`of_ore`]), its model's `blocks.ores` rolls and the `blocks.any_ore` ones. For a
+/// plant they are its biome's `blocks.plants` rolls. They are drawn from a seed `seed` gives when
+/// there are any, at `at` (`RollAt::new(0, 0)` with the finder's days and Patron). The Daily Bonus
+/// boosts them as an ore's or a plant's ([`crate::loot_tags`]).
 #[must_use]
 pub fn of_break(
     cell: Cell,
@@ -500,7 +440,7 @@ mod tests {
         .unwrap()
     }
 
-    /// The install's ore items (FACT, its item prefabs).
+    /// The install's ore items (its item prefabs).
     fn of_ore(cell: Cell) -> Vec<ItemStack> {
         let ores = [
             "common", "uncommon", "rare", "fire", "ice", "sky", "cinnabar", "gl_upper", "gl_lower",
@@ -544,7 +484,7 @@ mod tests {
     /// An ice cell gives two of its shards and a third about one time in five, and its egg
     /// fragment as often; every ore cell sometimes a Miner's Trove (data/loot.yaml `blocks`).
     #[test]
-    fn an_ore_cell_rolls_its_models_rows_and_every_ores() {
+    fn ore_cell_rolls_model_rows() {
         use crate::ClassCatalog;
         use crate::content::WorldContent;
         use libretrv_content::tables::ClassInfo;
@@ -583,7 +523,7 @@ mod tests {
     /// mobs and an Uber-8 chest cannot, and an Uber-8 chest gives no Crystal piece at all
     /// (loot.yaml `gear.crystal`).
     #[test]
-    fn a_long_shade_chest_can_give_crystal_5_and_an_uber_8_chest_cannot() {
+    fn shade_chest_gives_crystal_5() {
         use crate::ClassCatalog;
         use crate::gear::Wearer;
         use crate::loot_tags::Source;
@@ -686,12 +626,12 @@ mod tests {
     }
 
     #[test]
-    fn a_block_gives_the_palette_s_item_by_the_client_s_keys() {
+    fn block_gives_palette_item() {
         let blocks = catalog();
         let item = |kind, data| block_item(cell(kind, data), &blocks);
-        // The exact material, then the value under flags 0, then the flags under value 0: a
+        // The exact material, then the value under flags 0, then the flags under value 0. A
         // placed glass (wire bits 24 to 26 empty) misses its entry and gives the primal of its
-        // type, as the client drew it on the rig.
+        // type, as the real client drew it.
         assert_eq!(item(24, 0x1638), Some("placeable/block/color/blue_01"));
         assert_eq!(item(24, 0x0300_1638), Some("placeable/block/color/blue_01"));
         assert_eq!(

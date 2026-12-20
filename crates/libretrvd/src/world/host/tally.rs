@@ -1,14 +1,4 @@
-//! Each player's counters: a [`Tally`] on its
-//! member, read at the join, moved by the feeds of data/metrics.yaml and by an item's metric
-//! increment ([`libretrv_world::WorldEvent::MetricAdded`]) as its events are routed
-//! ([`WorldHost::count`]) and by the Geode caves' events ([`WorldHost::count_cave`]), and written
-//! for every member of the world in one commit each
-//! `flush_every_s` ([`WorldHost::flush_tallies`]), and at its leave. An act costs an array add.
-//! The own 0x1F2 shows them at the entry; what changed goes in one delta a second at most
-//! ([`WorldHost::tell_tallies`]). A game day, from 11:00 UTC, counts at the first entry of the
-//! day and for every member in a world as it begins, written at once. The dragon
-//! souls consumed are kept beside them, shown in the own 0x258, and stored as rows 1000 + the
-//! dragon. The file also names what meets a badge tier of no counter ([`NoneRule`]).
+//! Each player's counters.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, LazyLock};
@@ -39,9 +29,9 @@ const DAY_MS: i64 = 24 * 3_600_000;
 pub(crate) const LOGIN_DAY_ROW: i64 = 2000;
 /// The store's rows of the dragon souls: this plus the dragon.
 pub(crate) const SOULS_ROW: i64 = 1000;
-/// The dragons 0x258 keeps, 0 to 10 (FACT: the goals name 3 to 10).
+/// The dragons 0x258 keeps, 0 to 10 (the goals name 3 to 10).
 pub(crate) const DRAGONS: usize = 11;
-/// How often a player is told its changed counters at most (ours).
+/// How often a player is told its changed counters at most.
 const TELL_EVERY: Duration = Duration::from_secs(1);
 
 /// A hook of trvd's that moves counters, as data/metrics.yaml names it.
@@ -387,9 +377,7 @@ pub(super) enum PvpCount {
     Played,
     /// A match it won.
     Won,
-    /// A kill.
     Kill,
-    /// A death.
     Death,
     /// Seconds played.
     Seconds,
@@ -425,7 +413,7 @@ pub(super) fn none_rule(group: &str) -> Option<&'static NoneRule> {
 }
 
 /// The counter of the kills of the Shadow Tower boss of quest prefab `boss` at `difficulty`: the
-/// `tower_boss` row of the floor set the prefab's stem names (FACT, the floor sets are the boss
+/// `tower_boss` row of the floor set the prefab's stem names (the floor sets are the boss
 /// quests' stems), not a flawless one's.
 pub(super) fn boss_slot(boss: &str, difficulty: i64) -> Option<usize> {
     let stem = boss.rsplit('/').next().unwrap_or(boss);
@@ -574,7 +562,7 @@ impl Tally {
         true
     }
 
-    /// Nothing waits to be told: the own entity's spawn shows every value.
+    /// Nothing waits to be told: the player's own entity's spawn shows every value.
     pub(crate) fn told(&mut self) {
         self.unsent = [0; WORDS];
         self.souls_unsent = 0;
@@ -887,7 +875,7 @@ impl WorldHost {
         for record in log.iter().filter_map(|(_, record)| record.as_ref()) {
             let count = i64::from(record.count);
             let composted = record.kind == upgrade_station::COMPOST_DECONSTRUCTOR;
-            // The Loot Collector's take moves `itemdeconstructed` (ours: the compost bin's not).
+            // The Loot Collector's take moves `itemdeconstructed` (the compost bin's not).
             if !composted {
                 let prefab = &record.item.prefab;
                 let tags = content
@@ -944,7 +932,7 @@ impl WorldHost {
     }
 
     /// Counts a world quest that ended for `session`'s player by the role of the chest it left,
-    /// `chest` (libretrv_world's `QuestCompleted`; OBSERVED, QuestsCompleted moves in the end's
+    /// `chest` (libretrv_world's `QuestCompleted`; seen, QuestsCompleted moves in the end's
     /// frame, na c6 fr1274); a vault is no quest's (data/metrics.yaml's QuestsCompleted).
     pub(super) fn count_quest(&mut self, session: SessionId, chest: Option<ChestRole>) {
         if let Some(role) = chest {
@@ -1055,7 +1043,7 @@ impl WorldHost {
             }
             tally.set_class_paragon();
         }
-        // Its `classprestigelevel` objectives read its highest class's Paragon level (ours).
+        // Its `classprestigelevel` objectives read its highest class's Paragon level.
         let level = progress.values().map(|p| i64::from(p.paragon)).max();
         let prestige = libretrv_world::adventures::Event::Prestige {
             level: level.unwrap_or(0),
@@ -1131,7 +1119,7 @@ impl WorldHost {
                         tags: &tags,
                     };
                     self.adventure_event(session, &killed);
-                    // Party credit: the killer's tether group within its reach (ours, `tether`).
+                    // Party credit: the killer's tether group within its reach (`tether`).
                     for mate in self.tether_mates_near(session) {
                         self.adventure_event(mate, &killed);
                     }
@@ -1164,9 +1152,7 @@ impl WorldHost {
     }
 
     /// Counts `session`'s block edit `edit` when it changed the cell: to air a block taken away,
-    /// else one placed, which moves its `blockplaced` adventures too. Only a player's own edits
-    /// come here (`break_block` and `break_blocks` always edit to air); an edit trvd makes is not
-    /// routed through it.
+    /// else one placed, which moves its `blockplaced` adventures too.
     pub(super) fn count_edit(&mut self, session: SessionId, edit: Option<&EditApplied>) {
         let feed = match edit.and_then(|applied| applied.change.as_ref()) {
             Some(change) if change.block == Block::Air => Feed::BlockBroken,

@@ -1,6 +1,6 @@
-# The Sundered Uplands' helical ramps (design wg2 6.4; read by libretrv_world's
-# adventure::shapes::giantlands::helix tests). OBSERVED statistics of the official ramps (the
-# 103-473 capture, worlds 30 and 32, 80 ramps, as the wg2 connectors survey's section 7 measures
+# The Sundered Uplands' helical ramps (read by libretrv_world's
+# adventure::shapes::giantlands::helix tests). Captured statistics of the official ramps (the
+# 103-473 capture, worlds 30 and 32, 80 ramps, as the capture study measures
 # them; names as its toolkit's pooled keys) and the band a faithful generator stays in. Statistics
 # only: no position, column or seed of the capture.
 #
@@ -9,7 +9,7 @@
 # official one).
 giantlands_01:
   status: active
-  # The quick test (design wg2 section 4): a wholly giantlands cell of the pinned world, off the
+  # The quick test: a wholly giantlands cell of the pinned world, off the
   # spawn's keep-out, holds one ramp whose treads rise from the floor to a head in this range, and
   # no slab within `slab_free_within` blocks inside its rim.
   quick:

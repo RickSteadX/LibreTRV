@@ -1,12 +1,4 @@
 //! What every player owns and what owning a collectable brings, `prefabs/collections/unlocks.binfab`.
-//!
-//! FACT (the 103-457 exe): the authority unlocks each collectable of the root's field 1 for every
-//! player at every world join, with the reason `DefaultUnlock` (the collections component's join
-//! hook, `0x140651ef0`), and on each new key the collectables of the field 0 rule it triggers, with
-//! the reason `ChildUnlock` (`0x1405a45f0`). Field 0 is a vector of rules `{0: the trigger, 1: the
-//! collectables it gives}`, field 1 a vector of collectables, each `{0: KCollectionType, 1: key}`.
-//! OBSERVED (the 103-457 install): 73 defaults and 69 rules, one of them with no trigger (kind −1,
-//! an empty key), which no unlock can meet and is left out.
 
 use serde::Serialize;
 
@@ -18,7 +10,7 @@ use crate::{Error, Install};
 /// Where the table lives.
 pub const UNLOCKS_PATH: &str = "prefabs/collections/unlocks.binfab";
 
-/// The defaults and the child rules (module docs), in file order.
+/// The defaults and the child rules, in file order.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 pub struct Unlocks {
     /// What every player owns: the root's field 1.
@@ -52,10 +44,6 @@ impl Unlocks {
     }
 
     /// Reads [`UNLOCKS_PATH`].
-    ///
-    /// # Errors
-    ///
-    /// [`Error`] when the file is missing or cannot be read.
     pub fn load(install: &Install) -> Result<Self, Error> {
         Ok(Self::parse(&install.read(UNLOCKS_PATH)?))
     }
@@ -66,7 +54,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_install_gives_its_defaults_and_child_rules() {
+    fn install_gives_defaults_and_children() {
         let Some(root) = std::env::var_os("TRV_INSTALL") else {
             return;
         };

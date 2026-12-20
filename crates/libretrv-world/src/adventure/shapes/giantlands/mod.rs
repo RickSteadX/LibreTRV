@@ -1,11 +1,4 @@
-//! The giantlands family's shape: the Sundered Uplands (biome/giantlands_01; design wg2 section
-//! 4, survey-giantlands-layers section 4). Two layers that never touch: a rolling stone floor
-//! about y 50 to 75 everywhere, and a slab of thin domed plates about y 124 to 134 over 60 blocks
-//! of air, open along every hex border; the helical ramps ([`helix`]) are the only links.
-//!
-//! The column's height is the floor; the plate over it is a `level` run, its thickness `T` kept
-//! in the column's `extra` (4 bits), so planners read the upper level from the `Natural` alone.
-//! The floor dips under a plate by its thickness (OBSERVED: floor = F0 − T).
+//! The giantlands family's shape: the Sundered Uplands (biome/giantlands_01).
 
 mod floor;
 mod helix;
@@ -91,7 +84,7 @@ impl Giantlands {
     }
 
     /// The plate thickness of the column `at`: the domes, cut back along the borders, and
-    /// eased into the arrival's plate around the spawn (ours: players arrive on a plate
+    /// eased into the arrival's plate around the spawn (players arrive on a plate
     /// [`Slab::arrival`] cells thick, its top their floor).
     fn settle_thickness(&self, at: &SettleAt<'_>) -> i32 {
         let domes = self.plates.thickness(at.x, at.z);

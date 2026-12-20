@@ -1,21 +1,5 @@
-//! A cave critter's brain (G7c; [`crate::geode::behaviours`] gives a cave's critters one, no
-//! other mob holds one).
-//!
-//! - **Idle** is its state 1's idlewander: each think (tuning's `wander_think`) it walks to a
-//!   point within [`Idle::radius`] by [`Idle::walks`]'s chance at its 0x56 f12 pace, or else
-//!   turns by [`Idle::turns`]'s, as the engine's `meleeBoss` wander does (FACT `FUN_14061cbb0`)
-//!   with the critter's numbers. A `skittish`'s are {0.002, 0, 1}: it turns in place and never
-//!   walks; a `wanderer`'s its 0xDE {f2, f1, f0} (OBSERVED gap-1-9 §5, the jelotl's {8, 0.25,
-//!   0}).
-//! - **Escape** ([`Escape`], a `skittish`'s alone): a player within its 0x56 f6 sends it to state
-//!   9, running straight away from the nearest at its run pace (0x56 f21) on a heading of a 45°
-//!   step, steered anew each tick that heading changes; none within, it stops in state 1 at its
-//!   walking pace (0x56 f12), each change told with its `npcmovement` (OBSERVED gap-1-9 §5,
-//!   s. 9 escapes: entries at 0.4-2.9 blocks, 45° headings; INFERRED the end radius). A hit sends
-//!   it off as a player's coming does. A rooted one is told its escape and stands.
-//! - **Harmless**: it never takes a target it does not run from, but as a `meleeBasic` or
-//!   `shooterBasic` chases as the engine's do; its melee swing and hit never go out (OBSERVED: no
-//!   critter ever hurt a player, and no melee critter used an item, in six visits).
+//! A cave critter's brain ([`crate::geode::behaviours`] gives a cave's critters one; no other mob
+//! holds one).
 
 use std::time::Instant;
 
@@ -24,7 +8,7 @@ use super::{
 };
 use crate::events::EntityId;
 
-/// A critter's idlewander numbers (module docs).
+/// A critter's idlewander numbers.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Idle {
     /// How far from where it stands it walks to.
@@ -37,7 +21,7 @@ pub struct Idle {
     pub pace: f32,
 }
 
-/// A `skittish` critter's escape (module docs).
+/// A `skittish` critter's escape.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Escape {
     /// A player within this sends it off (0x56 f6).
@@ -46,10 +30,9 @@ pub struct Escape {
     pub run: f32,
 }
 
-/// What makes a mob a cave critter (module docs).
+/// What makes a mob a cave critter.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Critter {
-    /// Its idle.
     pub idle: Idle,
     /// Its escape, a `skittish`'s.
     pub escape: Option<Escape>,
@@ -72,21 +55,20 @@ impl Critter {
     }
 }
 
-/// The step of a running critter's heading (OBSERVED, module docs).
+/// The step of a running critter's heading.
 const HEADING_STEP: f32 = std::f32::consts::FRAC_PI_4;
 
 impl Brain {
-    /// Makes it the critter `critter` (module docs).
+    /// Makes it the critter `critter`.
     pub(crate) fn make_critter(&mut self, critter: Critter) {
         self.critter = Some(Box::new(critter));
     }
 
-    /// Whether it is a cave critter.
     pub(crate) fn is_critter(&self) -> bool {
         self.critter.is_some()
     }
 
-    /// One idle tick of a critter at `here`, `players` the world's (module docs): a `skittish`'s
+    /// One idle tick of a critter at `here`, `players` the world's: a `skittish`'s
     /// escape, a chasing kind's aggro as the engine's, else its idlewander.
     pub(crate) fn critter_think(
         &mut self,
@@ -138,7 +120,7 @@ impl Brain {
         (!chases).then_some(false)
     }
 
-    /// Runs from a player at `from`, told when it starts (module docs).
+    /// Runs from a player at `from`, told when it starts.
     fn run_from(
         &mut self,
         now: Instant,
@@ -182,7 +164,7 @@ impl Brain {
         acts.push(Act::State(MobState::Calm { pace: idle.pace }));
     }
 
-    /// One tick of its idlewander (module docs), as `wander_idly` with `idle`'s numbers.
+    /// One tick of its idlewander, as `wander_idly` with `idle`'s numbers.
     fn critter_idle(&mut self, now: Instant, here: [f32; 3], idle: Idle, acts: &mut Vec<Act>) {
         if let State::Wander { to: Some(to) } = self.state {
             let walks_on = !self.arrived_within(here, to, WANDER_REACHED) && self.held.is_none();
@@ -212,7 +194,7 @@ impl Brain {
         }
     }
 
-    /// A critter's acts less what would hurt: a melee kind's swing and every hit (module docs).
+    /// A critter's acts less what would hurt: a melee kind's swing and every hit.
     pub(crate) fn harmless(&self, acts: &mut Vec<Act>) {
         if self.critter.is_none() {
             return;

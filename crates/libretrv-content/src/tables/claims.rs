@@ -1,20 +1,5 @@
 //! The claims, `prefabs/claim/*.binfab`: what a claim key grants, as a recipe's claim result
 //! names it.
-//!
-//! OBSERVED, the 103-457 install: 22 files, each a string map in its root field 0 from the claim
-//! key to the claim. A claim's first section holds its own object, whose field 0 names its type
-//! (`ClaimPrefab`, `ClaimCollectable`, `ClaimConveyance` and six more) and field 1 its display
-//! text; the type's own fields follow, numbered from 0 again, as a requirement node's do. A
-//! `ClaimCollectable` lists its collectables in field 0 of that object (`recipe_prismatic_*` a
-//! recipe each); a `ClaimConveyance` names its own store product in field 0 after the object and
-//! lists its grants, store product keys, in field 1 (`crafting_class_bard` grants
-//! `PLAYERCLASS_BARD`); a `ClaimPoints` gives the cubits of field 0 after it, the raw int (its texts
-//! name that amount, `$meta_rewardId_11_description` "500 Cubits"); a `ClaimPrefab` lists its
-//! items in field 0 of the object, each a prefab and a count; a `ClaimCompound` lists claims in
-//! field 0 of the object, each its type, its text, then its own fields (`quest_star_bar`); a
-//! `ClaimTitleColor` gives the name colour (`KPlayerTitleColorType`) of field 0 after it for the
-//! template's seconds (FACT, `prefabs/claim/titles.binfab`: the leaderboard prizes 604,800 s, the
-//! friend phones' 86,400 and 43,200; INFERRED that those seconds are the colour's).
 
 use std::collections::BTreeMap;
 
@@ -28,7 +13,7 @@ use crate::{Error, Install};
 /// The folder of the claim files.
 pub const CLAIM_DIR: &str = "prefabs/claim";
 
-/// What a claim grants (module docs).
+/// What a claim grants.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 pub struct Claim {
     /// Its type: `ClaimConveyance`, `ClaimCollectable`, ...
@@ -37,7 +22,6 @@ pub struct Claim {
     pub products: Vec<String>,
     /// A conveyance's grants, store product keys.
     pub grants: Vec<String>,
-    /// A collectable claim's collectables.
     pub collectables: Vec<Collectable>,
     /// The cubits it gives.
     pub points: u32,
@@ -50,15 +34,15 @@ pub struct Claim {
     pub object: Vec<u8>,
     /// Its base section's f11: whether the install pays it at once.
     pub auto: bool,
-    /// The template's f0, the seconds until it expires: 0 for none, -1 never (INFERRED).
+    /// The template's f0, the seconds until it expires: 0 for none, -1 never.
     pub expires_in: i64,
-    /// The template's f2, its `KClaimExpirationType`: 1 at the daily reset, 2 the weekly (FACT
-    /// enum; INFERRED meaning).
+    /// The template's f2, its `KClaimExpirationType`: probably 1 at the daily reset and
+    /// 2 at the weekly.
     pub expiry: i64,
 }
 
 impl Claim {
-    /// The claim of a map value's sections (module docs).
+    /// The claim of a map value's sections.
     fn read(sections: &[Object<'_>]) -> Self {
         let fields: Vec<_> = sections
             .iter()
@@ -92,7 +76,7 @@ impl Claim {
         claim
     }
 
-    /// Adds what a claim of `kind` of its own `fields` gives (module docs).
+    /// Adds what a claim of `kind` of its own `fields` gives.
     fn add<'f>(&mut self, kind: &str, fields: impl Iterator<Item = &'f Field<'f>>) {
         let items = |value: &'f Value<'f>| value.as_items().unwrap_or_default().iter();
         for field in fields {
@@ -136,13 +120,8 @@ impl Claim {
 }
 
 /// A template's claim as the client reads it: the class its polymorphicobject's f0 names, and the
-/// claim's sections, base first (FACT: the client reads the polymorphicobject's f1 as every section
-/// of that class). A template is a `ClaimTemplate` (FACT, visitor `FUN_14058bfe0`: f0 the expiry
-/// seconds, f1 the claim, f2 the expiry type) that holds its claim as a field, so the tree reader
-/// ([`binfab::parse_sections`]) ends f1's object, and the polymorphicobject, at the claim's
-/// first END: the claim's second section lands in the polymorphicobject after its f1, each later
-/// one in a section of the template, and the polymorphicobject's own END closes one more, empty,
-/// before the template's last, which holds f2. `None` for a template not of that form.
+/// claim's sections, base first (the client reads the polymorphicobject's f1 as every section
+/// of that class).
 #[must_use]
 pub fn template_claim<'a>(template: &[Object<'a>]) -> Option<(&'a str, Vec<Object<'a>>)> {
     let (first, later) = template.split_first()?;
@@ -176,10 +155,6 @@ pub struct Claims {
 impl Claims {
     /// Reads every file of [`CLAIM_DIR`] ([`Claims::parse`]); a key two files hold keeps the
     /// later file's claim.
-    ///
-    /// # Errors
-    ///
-    /// [`Error`] when a file cannot be read.
     pub fn load(install: &Install) -> Result<Self, Error> {
         let mut claims = BTreeMap::new();
         for entry in install.entries_in_dir(CLAIM_DIR) {
@@ -235,7 +210,7 @@ impl Claims {
 /// The Star Bar's data, `prefabs/quest/questhistory.binfab`.
 pub const STAR_BAR_PATH: &str = "prefabs/quest/questhistory.binfab";
 
-/// The claims the Star Bar's fills pay, field 0 of [`STAR_BAR_PATH`] (FACT, 103-457: five
+/// The claims the Star Bar's fills pay, field 0 of [`STAR_BAR_PATH`] (103-457: five
 /// `StarBarFillReward`s `{0: claim, 1: Patron claim}`, `quest_star_bar` to `_5`). Its field 1,
 /// the quests' claim limits, is not read.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
@@ -263,10 +238,6 @@ impl StarBarTiers {
     }
 
     /// Reads [`STAR_BAR_PATH`]; none when the install lacks it.
-    ///
-    /// # Errors
-    ///
-    /// [`Error`] when it cannot be read.
     pub fn load(install: &Install) -> Result<Self, Error> {
         if install.entry(STAR_BAR_PATH).is_none() {
             return Ok(Self::default());
@@ -275,7 +246,7 @@ impl StarBarTiers {
     }
 
     /// The claim the next fill pays after `fills`, a Patron's for `patron`; the last tier's once
-    /// every fill is done (the client then hides the bar, FACT `FUN_140365290`).
+    /// every fill is done (the client then hides the bar, `FUN_140365290`).
     #[must_use]
     pub fn next(&self, fills: usize, patron: bool) -> Option<&str> {
         let (claim, patrons) = self.tiers.get(fills).or(self.tiers.last())?;
@@ -286,7 +257,7 @@ impl StarBarTiers {
 /// The New Player Rewards' schedule, of the exe's `prefabs/dailylogin/`.
 pub const NEW_PLAYER_PATH: &str = "prefabs/dailylogin/newplayer.binfab";
 
-/// A daily login schedule (FACT, 103-457 [`NEW_PLAYER_PATH`]: f0 whether it runs, f1 its
+/// A daily login schedule (103-457 [`NEW_PLAYER_PATH`]: f0 whether it runs, f1 its
 /// `KLoginRewardType`, `NewPlayer` 0, f2 each day's claim and f3 its Patron claim).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 pub struct LoginSchedule {
@@ -324,10 +295,6 @@ impl LoginSchedule {
     }
 
     /// Reads [`NEW_PLAYER_PATH`]; none when the install lacks it.
-    ///
-    /// # Errors
-    ///
-    /// [`Error`] when it cannot be read.
     pub fn load(install: &Install) -> Result<Option<Self>, Error> {
         if install.entry(NEW_PLAYER_PATH).is_none() {
             return Ok(None);
@@ -342,14 +309,14 @@ mod tests {
     use crate::tables::LanguageTable;
 
     #[test]
-    fn the_installs_claims_when_one_is_named() {
+    fn install_claims_when_named() {
         let Some(root) = std::env::var_os("TRV_INSTALL") else {
             return;
         };
         let install = Install::open(root).unwrap();
         let claims = Claims::load(&install).unwrap();
         let english = LanguageTable::load(&install, "en").unwrap();
-        // FACT, 103-457: the mastery claims of cubits give what their texts say.
+        // 103-457: the mastery claims of cubits give what their texts say.
         let mut cubits = 0;
         for id in 1..=1_000 {
             let Some(claim) = claims.get(&format!("meta_rewardId_{id}")) else {
@@ -364,7 +331,7 @@ mod tests {
         assert_eq!(cubits, 19_000);
         let credits = claims.get("meta_rewardId_31").unwrap();
         assert_eq!(credits.products, ["MASTERY_CREDITS_100_31"]);
-        // The Star Bar's: 500 cubits, 500 flux and a Diamond Dragonite (WIKI-ts says so too).
+        // The Star Bar's: 500 cubits, 500 flux and a Diamond Dragonite (wiki says so too).
         let bar = claims.get("quest_star_bar").unwrap();
         let flux = ("item/crafting/flux".to_owned(), 500);
         let dragonite = ("item/crafting/dragondiamond".to_owned(), 1);
@@ -373,7 +340,7 @@ mod tests {
         let leaflet = claims.get("leaflet_depths_chocolatealgae").unwrap();
         assert_eq!((leaflet.auto, leaflet.expires_in), (false, 86_400));
         assert!(claims.get("tome_flux").unwrap().auto);
-        // The mastery board's prize: name colour 4 for a week (FACT, prefabs/claim/titles).
+        // The mastery board's prize: name colour 4 for a week (prefabs/claim/titles).
         let prize = claims.get("mastery_leaderboard_title").unwrap();
         assert_eq!((prize.title_colour, prize.expires_in), (Some(4), 604_800));
         let tiers = StarBarTiers::load(&install).unwrap();

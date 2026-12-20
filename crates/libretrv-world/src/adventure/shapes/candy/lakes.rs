@@ -1,20 +1,10 @@
-//! The Cocoa Craters' chocolate lakes and frosting (survey-candy 2.3, 4.5.3 and 4.5.4).
-//!
-//! A lake is a carve: where its field passes its level, everything from the chocolate's `y` 100 up
-//! to a void top `T` (108 at the rim, up to 113 inward) is taken out of the ground, and the cell
-//! at 100 is still chocolate. Where the ground stands no higher than `T` the lake lies open, its
-//! banks the plain's vertical walls; where it stands higher (the plateaus) a roof stays over the
-//! chocolate, an overhanging rim. The ground keeps its strata, soil and frosting as before the
-//! carve, so a lake's bed is the dirt or the strata the column held at 99.
-//!
-//! Frosting is one colour cell on the grass of the high ground, in patches: where it lies, more of
-//! the ground is frosted the higher it stands, up to about two thirds of the highest.
+//! The Cocoa Craters' chocolate lakes and frosting.
 
 use serde::Deserialize;
 
 use super::heights::Noise;
 
-/// The salts of the lakes' and the frosting's noises (ours).
+/// The salts of the lakes' and the frosting's noises.
 const LAKES: u64 = 0xCA4F_0001;
 const FROSTING: u64 = 0xCA4F_0002;
 
@@ -57,9 +47,9 @@ impl Lakes {
     }
 }
 
-/// The frosting (a row's `params.frosting`): on grass at `from + noise` (rounded) or higher, where
-/// that lies no higher than `top`: the patches where it lies over `top` hold none at any height
-/// (OBSERVED: by the grass's `y` the share rises from 3 % at 110 to 68 % at 118, and stays there).
+/// The frosting (a row's `params.frosting`). It lies on grass at `from + noise` (rounded) or
+/// higher, where that lies no higher than `top`. The patches where it lies over `top` hold none at
+/// any height. By the grass's `y` the share rises from 3 % at 110 to 68 % at 118, and stays there.
 #[derive(Debug, Clone, Copy, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Frosting {

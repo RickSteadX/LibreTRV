@@ -16,7 +16,7 @@ fn bag(slot: u32, prefab: &str, count: u32) -> ItemRow {
 }
 
 #[test]
-fn an_account_is_traced_restored_exported_and_erased() {
+fn trace_restore_export_erase() {
     let (mut store, account) = store_with_account();
     first_import(&mut store, account);
     let other = store.accounts().allow(admin(), "5647382910", Some("Other"));

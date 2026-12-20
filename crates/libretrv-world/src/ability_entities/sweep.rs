@@ -1,25 +1,6 @@
-//! The geometry of a projectile's 1/30 s step as the client's sweep runs it (FACT
-//! `FUN_1408bde30`; docs/research/abilities-icemage.md section 3.7): what one step meets, in the
+//! The geometry of a projectile's 1/30 s step as the client's sweep runs it
+//! (`FUN_1408bde30`): what one step meets, in the
 //! order its contacts are handled (`super::contact`).
-//!
-//! - The flight is the exe's semi-implicit Euler in closed form (ours: a short last step within
-//!   0.004 blocks).
-//! - Bodies: a segment against each capsule core (`FUN_1408bd370` → `FUN_14090c260`) or box, with
-//!   0xAE f22 f23's sphere (`FUN_140784f80`; blocks still met by the segment, INFERRED), and a
-//!   point probe of `PROBE_RADIUS` (`FUN_1408bd530`); met when the pair test passes
-//!   (`FUN_14090e690`).
-//! - Blocks, with mask bit 0: every cell the segment crosses (`FUN_1408bd140` → `FUN_140903c60`,
-//!   `FUN_1408ff800`, `FUN_1408ff650`), where bullets meet its kind, or a liquid's with 0xAE f21
-//!   (INFERRED, the liquid types' flags 0x1001).
-//! - The contacts are sorted by squared distance (`FUN_1408bcd70`), blocks before bodies at a tie
-//!   (INFERRED from its partition), bodies by id.
-//! - Ours, a broad phase: a body whose bounding ball the step passes wide of is not searched for a
-//!   touch, which it could not find there (`may_meet`); what a step meets is the same.
-//! - A step that ends below `FALL_OUT_Y` removes the projectile with no impact (`FUN_140786630`).
-//! - Bodies are a mob's capsule, a Titan's compound shapes, a prop's capsule or box
-//!   (`Body::of_prop`; INFERRED), else [`Body::MOB`]; a player's [`Body::PLAYER`]. Whether a dead
-//!   mob keeps its body is UNKNOWN; trvd's has none. Left out: each block type's own box, the
-//!   bounce and lag compensation.
 
 use std::sync::Arc;
 
@@ -34,17 +15,17 @@ use super::cells::turned;
 use super::contact::REST_OFFSET;
 use super::{Flight, STEP_SECONDS, TERRAIN_MASK, Target, distance, first_touch, lerp, unit};
 
-/// The radius of the point probe at a step's start, in blocks (FACT `FUN_1408bd530`: 0.01).
+/// The radius of the point probe at a step's start, in blocks (`FUN_1408bd530`: 0.01).
 pub(crate) const PROBE_RADIUS: f32 = 0.01;
 
-/// Below this y a step removes its projectile with no impact (FACT `FUN_140786630`).
+/// Below this y a step removes its projectile with no impact (`FUN_140786630`).
 pub(crate) const FALL_OUT_Y: f32 = -10.0;
 
-/// The most cells one step's walk visits (ours: a step of 170 blocks/s crosses about 17).
+/// The most cells one step's walk visits (a step of 170 blocks/s crosses about 17).
 pub(crate) const MAX_CELLS: usize = 4096;
 
 /// How much wider than a body's bounding ball and the flight's radius the broad phase looks, in
-/// blocks (ours: far above the rounding of the touch search's distances).
+/// blocks (far above the rounding of the touch search's distances).
 const BROAD_SLACK: f32 = 0.25;
 
 /// A body's capsule: every point within `radius` of a vertical core from `low` to `high` above
@@ -60,18 +41,17 @@ pub struct Capsule {
 }
 
 impl Capsule {
-    /// A player's: radius 0.6, 1.5 from tip to tip (FACT `FUN_1408d1450`), standing on its feet
-    /// (INFERRED).
+    /// A player's: radius 0.6, 1.5 from tip to tip (`FUN_1408d1450`), standing on its feet.
     pub const PLAYER: Self = Self {
         radius: 0.6,
         low: 0.6,
         high: 0.9,
     };
 
-    /// A mob's, from its prefab's 0x0A capsule of `radius` and `height` from tip to tip: never
-    /// scaled by 0x2E f4; entering the world adds 1 to its height and lowers it 0.5, so its core
-    /// has half the length |h + 1 − 2r| and its centre stands h/2 − 0.46 above the feet (FACT
-    /// `FUN_1407f2ec0`, `FUN_14077c6a0`; OBSERVED, 108 of 108 traced pairs).
+    /// A mob's, from its prefab's 0x0A capsule of `radius` and `height` from tip to tip, never
+    /// scaled by 0x2E f4. Entering the world adds 1 to its height and lowers it 0.5. So its core
+    /// has half the length |h + 1 - 2r|. Its centre stands h/2 - 0.46 above the feet
+    /// (`FUN_1407f2ec0`, `FUN_14077c6a0`).
     #[must_use]
     pub const fn of_prefab(radius: f32, height: f32) -> Self {
         let half = (height + 1.0 - 2.0 * radius).abs() / 2.0;
@@ -83,10 +63,10 @@ impl Capsule {
         }
     }
 
-    /// A dungeon prop's, from its prefab's 0x0A capsule of `radius` and `height` from tip to tip:
-    /// standing on its feet, never shorter than its ball (INFERRED, as a player's: a totem's ball
-    /// of radius 1 then fills its 0x2A bounds of 2, FACT the install, where the creature rule's
-    /// would sink half of it under its floor).
+    /// A dungeon prop's, from its prefab's 0x0A capsule of `radius` and `height` from tip to tip.
+    /// It stands on its feet, never shorter than its ball, probably as a player's does. A totem's
+    /// ball of radius 1 then fills its 0x2A bounds of 2. The creature rule's would sink half of
+    /// it under its floor.
     #[must_use]
     pub(crate) fn standing(radius: f32, height: f32) -> Self {
         Self {
@@ -119,11 +99,11 @@ impl Capsule {
     }
 }
 
-/// A body's box, its 0x0A shape of kind 2: axis-aligned (FACT, `KShapeType` 2 is an AABB), its
-/// f3 its whole size (FACT for a melee shape, `FUN_14090b390` takes half of it each way; INFERRED
-/// for a body's), never scaled or turned, its centre half its height above the feet (INFERRED:
-/// the chest's model stands on its floor, and its 0x2A bounds equal the box, FACT the install;
-/// OBSERVED, the client's icicles shatter on it).
+/// A body's box, its 0x0A shape of kind 2: axis-aligned (`KShapeType` 2 is an AABB). Its f3 is
+/// its whole size. For a melee shape `FUN_14090b390` takes half of it each way; for a body's
+/// it's a guess. It's never scaled or turned, its centre half its height above the feet. The
+/// chest's model stands on its floor, and its 0x2A bounds equal the box. The client's icicles
+/// shatter on it.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Aabb {
     /// Half its size along x, y and z, in blocks.
@@ -209,7 +189,6 @@ impl Core {
 /// rest pose or as it plays, in the model's frame (x to its left, y up, z ahead).
 #[derive(Clone, Debug, PartialEq)]
 pub struct Part {
-    /// Its bone.
     pub bone: Arc<str>,
     /// Where its bone stands and its turn, in model units: in its skeleton's rest pose, or as its
     /// mob plays (`Body::posed`).
@@ -218,7 +197,6 @@ pub struct Part {
     pub offset: [f32; 3],
     /// Half its core, along its axis in its bone's frame, in blocks.
     pub half: [f32; 3],
-    /// Its radius.
     pub radius: f32,
 }
 
@@ -231,7 +209,7 @@ const UNPOSED: SwingSample = SwingSample {
 
 impl Part {
     /// Its core on `feet`, facing `yaw`, drawn at `scale`: its centre's place, never its core or
-    /// its radius, times the scale (FACT `FUN_1408c7fb0`).
+    /// its radius, times the scale (`FUN_1408c7fb0`).
     fn core(&self, feet: [f32; 3], yaw: f32, scale: f32) -> Core {
         let at = self.pose.position;
         let centre = turned([0, 1, 2].map(|k| (at[k] + self.offset[k]) * scale), yaw);
@@ -249,7 +227,6 @@ impl Part {
 pub enum Shape {
     /// One upright capsule.
     Capsule(Capsule),
-    /// One box.
     Box(Aabb),
     /// A compound's shapes, each a capsule or a ball.
     Compound(Arc<[Part]>),
@@ -259,7 +236,6 @@ pub enum Shape {
 /// group (0x0A f12) and mask (f11).
 #[derive(Clone, Debug, PartialEq)]
 pub struct Body {
-    /// Its shape.
     pub shape: Shape,
     /// The group it is in.
     pub group: i64,
@@ -286,10 +262,9 @@ impl Body {
         })
     }
 
-    /// A prefab's from its rigid body `rigid` of a compound shape, each part at its bone where
-    /// `rest` has it, else at the origin unturned, as a bone its skeleton lacks (FACT
-    /// `FUN_14053b880`; [`Part`]); `None` for a shape of another kind. Its capsules take no entry
-    /// rule (FACT `FUN_14077c6a0`).
+    /// A prefab's from its rigid body `rigid` of a compound shape. Each part is at its bone
+    /// where `rest` has it, else at the origin unturned, as a bone its skeleton lacks
+    /// (`FUN_14053b880`; [`Part`]). `None` for a shape of another kind.
     pub(crate) fn compound(
         rigid: &RigidBody,
         rest: impl Fn(&str) -> Option<SwingSample>,
@@ -319,15 +294,14 @@ impl Body {
     }
 
     /// A mob's whose prefab gives no capsule: the commonest roster body, a biped of radius 0.8 and
-    /// 1.8 tall (ours), with the mask and the group of every roster mob (FACT, the install's
-    /// census: 41 of 41 have mask 208 and group 4).
+    /// 1.8 tall. It has the mask and the group of every roster mob (mask 208 and group 4).
     pub const MOB: Self = Self {
         shape: Shape::Capsule(Capsule::of_prefab(0.8, 1.8)),
         group: 4,
         mask: 208,
     };
 
-    /// A player's: [`Capsule::PLAYER`], group 2 and mask 0xF0 (FACT `FUN_1408d1450`, through the
+    /// A player's: [`Capsule::PLAYER`], group 2 and mask 0xF0 (`FUN_1408d1450`, through the
     /// setters the schema names for 0x0A f12 and f11).
     pub const PLAYER: Self = Self {
         shape: Shape::Capsule(Capsule::PLAYER),
@@ -335,7 +309,7 @@ impl Body {
         mask: 0xF0,
     };
 
-    /// It with a compound's parts at their bones where `pose` has them now (FACT `FUN_1408c7cb0`:
+    /// It with a compound's parts at their bones where `pose` has them now (`FUN_1408c7cb0`:
     /// each tick re-places them in the playing pose), else as they were; as it is for a capsule.
     pub(crate) fn posed(&self, pose: impl Fn(&str) -> Option<SwingSample>) -> Self {
         let Shape::Compound(parts) = &self.shape else {
@@ -352,7 +326,7 @@ impl Body {
     }
 
     /// It without its compound's first shape on `bone`, as a part that comes off there takes it
-    /// (FACT `FUN_1408c7330`, without case); `None` where it holds none.
+    /// (`FUN_1408c7330`, without case); `None` where it holds none.
     pub(crate) fn without(&self, bone: &str) -> Option<Self> {
         let Shape::Compound(parts) = &self.shape else {
             return None;
@@ -368,7 +342,6 @@ impl Body {
         })
     }
 
-    /// Whether it is a compound's.
     #[must_use]
     pub(crate) fn is_compound(&self) -> bool {
         matches!(self.shape, Shape::Compound(_))
@@ -408,8 +381,8 @@ impl Body {
         }
     }
 
-    /// Whether a query of the collision mask `mask` and group `group` meets it (FACT
-    /// `FUN_14090e690`): a sweep's asks with a projectile's 0xAE f6 but bit 0 (`FUN_1408bdb50`),
+    /// Whether a query of the collision mask `mask` and group `group` meets it
+    /// (`FUN_14090e690`): a sweep's asks with a projectile's 0xAE f6 but bit 0 (`FUN_1408bdb50`),
     /// an area hit's with the whole f6 (`FUN_140784880`), both with its f10.
     #[must_use]
     pub(crate) fn meets(&self, mask: i64, group: i64) -> bool {
@@ -425,13 +398,13 @@ pub(crate) struct Step {
     pub(crate) velocity: [f32; 3],
 }
 
-/// How a 0x22A's f13 turns it (FACT `FUN_140785e70`): back along its way.
+/// How a 0x22A's f13 turns it (`FUN_140785e70`): back along its way.
 const TURN_REVERSE: i64 = 1;
 
 /// How a 0x22A's f13 turns it (as [`TURN_REVERSE`]): at its owner, by reflecting when it has none.
 const TURN_AT_OWNER: i64 = 2;
 
-/// What a turn leaves a 0x22A passing through: every body group, no block (FACT `FUN_1406319e0`).
+/// What a turn leaves a 0x22A passing through: every body group, no block (`FUN_1406319e0`).
 pub(crate) const PIERCE_AFTER_TURN: i64 = -2;
 
 /// What a step meets, where, and the normal there (zero for none).
@@ -452,7 +425,7 @@ pub(crate) enum Met {
 }
 
 impl Flight {
-    /// Where it is `t` seconds after its birth (module docs), at its last turn's point until that
+    /// Where it is `t` seconds after its birth, at its last turn's point until that
     /// turn's time.
     #[must_use]
     pub fn at(&self, t: f32) -> [f32; 3] {
@@ -492,14 +465,14 @@ impl Flight {
         self.steps as f32 * STEP_SECONDS
     }
 
-    /// Whether it has turned: its hit is its s1.f1 (FACT `FUN_1406319e0`).
+    /// Whether it has turned: its hit is its s1.f1 (`FUN_1406319e0`).
     pub(crate) fn has_turned(&self) -> bool {
         self.returner
             .as_ref()
             .is_some_and(|turning| turning.made > 0)
     }
 
-    /// Whether what it meets of `group` turns it (FACT `FUN_140631920`, `FUN_1407844d0`).
+    /// Whether what it meets of `group` turns it (`FUN_140631920`, `FUN_1407844d0`).
     pub(crate) fn turns_on(&self, group: i64) -> bool {
         self.returner
             .as_ref()
@@ -507,7 +480,7 @@ impl Flight {
     }
 
     /// Where its distance turns it, at the end of its swept steps, and the normal there: against
-    /// its way (FACT `FUN_140631b40`); `None` while it does not.
+    /// its way (`FUN_140631b40`); `None` while it does not.
     pub(crate) fn distance_turn(&self) -> Option<([f32; 3], [f32; 3])> {
         let turning = self.returner.as_ref()?;
         let at = self.at(self.swept());
@@ -520,9 +493,9 @@ impl Flight {
     }
 
     /// Turns it at `at`, whose normal is `normal`, with its owner's body's centre at `aim`, from
-    /// the end of its swept steps (FACT `FUN_140785e70`, `FUN_1406319e0`; a walk ends at the turn,
-    /// the rest of its step lost, `FUN_1408bd970`): the point moved along the normal, and aimed
-    /// once, straight on from there; a body it hit stays hit.
+    /// the end of its swept steps (`FUN_140785e70`, `FUN_1406319e0`). A walk ends at the turn,
+    /// the rest of its step lost (`FUN_1408bd970`). The point is moved along the normal, and
+    /// aimed once, straight on from there. A body it hit stays hit.
     pub(crate) fn turn(&mut self, at: [f32; 3], normal: [f32; 3], aim: Option<[f32; 3]>) {
         let now = self.swept();
         let velocity = self.velocity_at(now);
@@ -547,7 +520,7 @@ impl Flight {
 }
 
 /// Every contact of `step` of `flight` with the bodies of `targets` and the blocks of `blocks`,
-/// in the order they are handled (module docs).
+/// in the order they are handled.
 pub(crate) fn contacts(
     step: &Step,
     flight: &Flight,
@@ -577,7 +550,7 @@ pub(crate) fn contacts(
 }
 
 /// Whether `step` of `flight` passes near enough the body of `target` for [`body_contact`] to
-/// find a contact (module docs): within the body's bounding ball about its feet, widened by the
+/// find a contact: within the body's bounding ball about its feet, widened by the
 /// flight's radius and the probe's. A target with no body meets nothing.
 fn may_meet(step: &Step, flight: &Flight, target: &Target) -> bool {
     let Some(reach) = target.reach() else {
@@ -600,7 +573,7 @@ fn segment_gap(from: [f32; 3], to: [f32; 3], point: [f32; 3]) -> f32 {
     distance(point, lerp(from, to, along))
 }
 
-/// The contact of `step` with the body of `target`, when `flight` meets it (module docs).
+/// The contact of `step` with the body of `target`, when `flight` meets it.
 fn body_contact(step: &Step, flight: &Flight, target: &Target) -> Option<Contact> {
     let body = (target.body.as_ref())
         .filter(|body| body.meets(flight.mask & !TERRAIN_MASK, flight.group))?;
@@ -634,8 +607,7 @@ fn body_contact(step: &Step, flight: &Flight, target: &Target) -> Option<Contact
     })
 }
 
-/// The contacts of `step` with the blocks bullets meet, and the liquids too when `liquids`
-/// (module docs).
+/// The contacts of `step` with the blocks bullets meet, and the liquids too when `liquids`.
 fn block_contacts(step: &Step, blocks: &Blocks, liquids: bool) -> Vec<Contact> {
     cells(step.from, step.to)
         .into_iter()
@@ -652,8 +624,8 @@ fn block_contacts(step: &Step, blocks: &Blocks, liquids: bool) -> Vec<Contact> {
 }
 
 /// Where the segment from `from` to `to` first enters a block bullets meet, and the normal of the
-/// face it enters by (zero when `from`'s own cell is one): a throw's wall pull-back (FACT
-/// `FUN_1409004b0`, the same walk).
+/// face it enters by (zero when `from`'s own cell is one): a throw's wall pull-back
+/// (`FUN_1409004b0`, the same walk).
 pub(crate) fn first_block(
     from: [f32; 3],
     to: [f32; 3],
@@ -674,9 +646,9 @@ pub(crate) fn crossed(from: [f32; 3], to: [f32; 3], blocks: &Blocks) -> Vec<Bloc
         .collect()
 }
 
-/// The cells the segment from `from` to `to` crosses, in order, each with the share of the way
-/// at which it enters and the normal of the face it enters by, none for one entered at 0: the
-/// start cell first (an Amanatides–Woo walk, at most [`MAX_CELLS`]).
+/// The cells the segment from `from` to `to` crosses, in order. Each comes with the share of
+/// the way at which it enters and the normal of the face it enters by, none for one entered
+/// at 0. The start cell is first (an Amanatides-Woo walk, at most [`MAX_CELLS`]).
 fn cells(from: [f32; 3], to: [f32; 3]) -> Vec<(BlockPos, f32, [f32; 3])> {
     let way = [0, 1, 2].map(|axis| to[axis] - from[axis]);
     let mut cell = from.map(|axis| axis.floor() as i32);
@@ -699,7 +671,7 @@ fn cells(from: [f32; 3], to: [f32; 3]) -> Vec<(BlockPos, f32, [f32; 3])> {
         }
         cell[axis] += step[axis];
         let mut normal = [0.0; 3];
-        // None on the step's start, a face it starts on (FACT `FUN_1408ff800` takes an entry
+        // None on the step's start, a face it starts on (`FUN_1408ff800` takes an entry
         // only past 0, `FUN_1408ff650` zeroes the normal).
         if along > 0.0 {
             normal[axis] = if step[axis] > 0 { -1.0 } else { 1.0 };

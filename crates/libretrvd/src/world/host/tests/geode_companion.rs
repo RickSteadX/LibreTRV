@@ -1,4 +1,4 @@
-//! The Geode caves' host tests of G8b (plan §2 G8b): the companion's rows and node effects in a
+//! Host tests for the Geode caves: the companion's rows and node effects in a
 //! cave, its follower NPC at the entry, to a second player in range, at a swap near Pell and at
 //! the transfer out. The prefabs mirror the 103-475 install's qubrik_common under its paths.
 
@@ -79,7 +79,7 @@ fn effect(path: &str, component: u64, duration: f32, detail: EffectDetail) -> Pr
 }
 
 /// The three node effects, each a 0x108 spawner of its child every 2.0 s, and their children:
-/// the barrier's intercept, mining_02's 0x110 {14 ×1.15 f5 16}, the boots' 0x38A.
+/// the barrier's intercept, mining_02's 0x110 {14 * 1.15 f5 16}, the boots' 0x38A.
 fn prefabs() -> Prefabs {
     let mut all = Vec::new();
     for (name, component) in SPAWNERS {
@@ -136,7 +136,7 @@ fn row(stat: i64, op: i64, amount: f32, flags: i64) -> Modifier {
 }
 
 /// A host whose content holds the two companions (their trees, level mods and NPCs), qubrik's
-/// node effects and the jump thruster, and a cave b-1 opened as G1 opens one.
+/// node effects and the jump thruster, and a cave b-1 opened as a cave portal opens one.
 fn companion_fixture() -> (Fixture, WorldId) {
     let item = |path: &str, category: &str, slot_type: i64, tree: Option<String>| ItemDef {
         category: category.into(),
@@ -404,15 +404,14 @@ fn companion_rows(f: &Fixture) -> Vec<(i64, i64, f32, i64)> {
     mine.map(|m| (m.stat, m.op, m.amount, m.flags)).collect()
 }
 
-/// Alice enters with a qubrik: its level row {36 +300 f5 20} and mining_02's {14 ×1.15 f5 16} on
-/// her sheet, G.A.S. 1200; her follower alone in the frame before her entry frame, in the asset
-/// form with no cell and no place, then its first update (state 1); her entry names it in 0x3AA
-/// slot 0 and the join puts the boots on; state 5 9 ms on and its place 900 ms on, the first tick
-/// after the load telling no name and no boots again; Bob, in range, is shown it with its place
-/// and cell. The triad of resets comes every 2.0 s, the boots' with their 0x102 patch. The
-/// transfer out tells Alice it gone in the frame after `WORLD_TRANSFER`, her leave tells Bob.
+/// Alice enters with a qubrik. Its level row {36 +300 f5 20} and mining_02's {14 * 1.15 f5 16} are
+/// on her sheet, and G.A.S. is 1200. Her follower is alone in the frame before her entry frame,
+/// in the asset form with no cell and no place. Then comes its first update (state 1). Her entry
+/// names it in 0x3AA slot 0 and the join puts the boots on. State 5 comes 9 ms on and its place
+/// 900 ms on. The first tick after the load tells no name and no boots again. Bob, in range, is
+/// shown it with its place and cell.
 #[test]
-fn the_entry_brings_the_companions_rows_and_its_follower_in_range() {
+fn entry_brings_companion_follower() {
     let (mut f, cave) = companion_fixture();
     let (alice, bob) = (f.account("Alice"), f.account("Bob"));
     write_rows(&mut f, alice);
@@ -512,12 +511,12 @@ fn select(f: &mut Fixture, global: i64, now: Instant) {
     assert_eq!(routed, Route::Handled(()));
 }
 
-/// Near Pell, qubrik out for heckbug: one frame with the new follower (asset form, its chunk's
-/// cell), the old one's removal, the new one's first update, the answer, its name in 0x3AA slot
-/// 0 and G.A.S. 1200 → 900 → 1300 by two SetHealthLocal; the +400 row alone; the boots off 0x102
-/// and the thruster's 0x382; no reset at the choice, none after.
+/// Near Pell, qubrik out for heckbug. One frame has the new follower (asset form, its chunk's
+/// cell), the old one's removal, the new one's first update and the answer. It also has its name
+/// in 0x3AA slot 0 and G.A.S. 1200 -> 900 -> 1300 by two SetHealthLocal. The +400 row alone. The
+/// boots off 0x102 and the thruster's 0x382. No reset at the choice, none after.
 #[test]
-fn a_swap_near_pell_brings_the_new_follower_in_one_frame() {
+fn swap_near_pell_one_frame() {
     let (mut f, cave) = companion_fixture();
     let alice = f.account("Alice");
     write_rows(&mut f, alice);

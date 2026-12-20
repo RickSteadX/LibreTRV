@@ -1,31 +1,4 @@
-//! World-gen liquids settled at load (design wg2 3.10, backlog CS5 G10): the ground's part.
-//!
-//! The official server runs its liquid flow over a map column's world-gen liquid once it loads
-//! the column (OBSERVED, the aw capture: of its 248,641 liquid cell changes in 12 adventure
-//! worlds, 233,436 came with no player's change or damage within 24 blocks in the two minutes
-//! before, the median a world 4 to 28 s after their map column first arrived). Seas pour over
-//! lower ground at zone borders and fill the dungeons sunk in them, dragon03's lava runs down
-//! its grooves, Neon City's plasma off its channels; an air cell beside a sea turns flowing at
-//! level 8, then still between two still sides, then covered (the commonest run, 12,144 of the
-//! 40,159 cells of world 30). Neon's and dragon02's first copies already hold flowed cells
-//! (their surveys), as a column the server loaded earlier had flowed into them.
-//!
-//! trvd settles the same way with one rule, [`crate::flow`]'s: the first time a world sends a
-//! map column of generated ground, its flow runs from the column's loose liquid cells
-//! (`Instance::settle_loaded`), at once within a budget, so the column goes out with its flows
-//! in it (ours: the official's first copies of Giantlands show the air its flows fill later),
-//! and at the ticks after. Neon's spills and dragon02's springs are that same flow from the
-//! still cells their shapes put; no shape settles its own, and the shapes' overlay slot stays
-//! empty. The flowed cells sit in the flow's layer, as a player's flow does, and a liquid cell
-//! the ground holds is raised or covered, never lowered, so nothing drains a generated spill.
-//!
-//! This module names where a settle starts: the cells of the map column that hold a liquid of a
-//! flow's row beside an open cell (air or a plant, as the flow lays its cells over them) to a
-//! side or under it. They are noted as [`AdventureGround::column`] makes the column, from its
-//! cells, so a column made on the ground pool's threads costs the world nothing more when it goes
-//! out; a cell beside the column is read from its block column's profile (no decoration, dungeon
-//! or cave there). A sea that pours into a column sent before it starts in the sea's column, when
-//! that one goes out, and the cells it lays in the other are told as any flow's.
+//! Settles world-gen liquids at load: the ground's part.
 
 use std::sync::{Arc, LazyLock};
 
@@ -35,9 +8,9 @@ use super::{AdventureGround, Profile};
 use crate::columns::{AIR_CELL, COLUMN_EDGE, ColumnData};
 use crate::flow::open_kind;
 
-/// The map columns whose loose liquid cells the ground keeps a generation (ours): those made
-/// ahead of the stream and not sent yet, a few hundred a world, a few thousand with many
-/// players; a column missed is made again as it goes out.
+/// The map columns whose loose liquid cells the ground keeps a generation. Those are the
+/// ones made ahead of the stream and not sent yet, a few hundred a world, a few thousand
+/// with many players. A column missed is made again as it goes out.
 pub(super) const LOOSE_MEMO: usize = 4_096;
 
 /// The cells of a map column a settle starts from, by world `x`, `y`, `z`
@@ -49,10 +22,8 @@ const SIDES: [[i32; 2]; 4] = [[1, 0], [-1, 0], [0, 1], [0, -1]];
 
 impl AdventureGround {
     /// The cells of the map column at `origin` (a multiple of 16 on both axes) its world's
-    /// liquid flow starts from as the world first sends it: its liquid cells beside an open cell
-    /// to a side or under them (design wg2 3.10, backlog CS5 G10). Kept since its column was
-    /// made, else the column is made again. None in the Sky Realm, whose water keeps to its own
-    /// rule.
+    /// liquid flow starts from as the world first sends it. They are its liquid cells beside an
+    /// open cell to a side or under them.
     #[must_use]
     pub fn loose_liquids(&self, origin: [i32; 2]) -> Arc<[[i32; 3]]> {
         if self.sky.is_some() {
@@ -171,10 +142,10 @@ mod tests {
     use crate::worlds::{Biome, ZoneLevel};
     use crate::{BlockCatalog, ClassCatalog, Registry, WorldContent, WorldFactory, WorldSpec};
 
-    /// A made-up shape of flat ground at 100 in map columns, on every fourth row of them a sheet
-    /// of still lava flush with its top, beside a pit two deep east of it, and four columns on one
-    /// of plasma beside another, as Neon City's channels and dragon02's springs stand by lower
-    /// ground.
+    /// A made-up shape of flat ground at 100 in map columns. On every fourth row of them is a
+    /// sheet of still lava flush with its top, beside a pit two deep east of it. There are also
+    /// four columns on one of plasma beside another, as Neon City's channels and dragon02's
+    /// springs stand by lower ground.
     #[derive(Debug)]
     struct Pits;
 
@@ -288,10 +259,11 @@ mod tests {
     }
 
     /// Made-up still lava and plasma beside lower ground spill as their columns first go out
-    /// (what the send's looks leave, the ticks finish): level 8 over the pit's edge, a fall into
-    /// it, then a level less a block, the spills at rest: a flow woken over them changes nothing.
+    /// (what the send's looks leave, the ticks finish). They go level 8 over the pit's edge, a
+    /// fall into it, then a level less a block. The spills are at rest: a flow woken over them
+    /// changes nothing.
     #[test]
-    fn still_lava_and_plasma_beside_lower_ground_spill_as_their_columns_go_out() {
+    fn lava_spills_as_columns_send() {
         // The lava's and the plasma's map columns, past the spawn's plateau.
         let (mut registry, world, [x, z]) = pits_world();
         let instance = registry.instance_mut(world).unwrap();
@@ -327,7 +299,7 @@ mod tests {
     /// first, while other flows hold the queue at its cap: a full queue drops none of their
     /// settles, which nothing would wake again.
     #[test]
-    fn columns_sent_past_the_load_looks_settle_at_the_ticks_though_the_queue_is_full() {
+    fn late_columns_settle_on_ticks() {
         let (mut registry, world, [x, z]) = pits_world();
         let instance = registry.instance_mut(world).unwrap();
         // Lava sheets east of the sent ones, woken a cell at a time until the queue drops one.
@@ -367,7 +339,7 @@ mod tests {
     /// past the layer's `layer_most` they still spill whole, and the flow of a change after them
     /// still lays its cells.
     #[test]
-    fn spills_settled_at_load_leave_the_layers_cap_to_the_flows_of_changes() {
+    fn load_spills_spare_flow_cap() {
         let text = include_str!("../../../../data/liquids.yaml");
         let small = text.replace("layer_most: 65536", "layer_most: 100");
         assert_ne!(small, text, "liquids.yaml's layer_most");

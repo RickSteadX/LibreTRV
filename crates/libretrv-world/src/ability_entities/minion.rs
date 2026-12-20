@@ -1,28 +1,4 @@
-//! A player's minions: the creatures its abilities spawn, the chloromancer's plants among them. A
-//! spawn of a prefab that holds a brain (0xDE) and health (0x02) is a minion's, chosen by those
-//! components and never by name (`Sim::spawn_at`). A minion is an ability entity, cast by its
-//! spawn's caster and gone as one goes, with a creature's stores beside. The sources of the rules:
-//! - Its vitals start at its 0x02 f22 of its 0x0E's MaxHealth (OBSERVED: a plant starts at 1 of
-//!   100), whole for a −1 (OBSERVED: chickens, the neon ninja's decoys); it stands [`GROUND_LIFT`]
-//!   above the block under its spawn (OBSERVED; the snap in the air ours).
-//! - Its 0x140 effects are cast by its owner from its spare id, its id + 1 (OBSERVED, the lava
-//!   converter's); its hits take its sheet's stats (INFERRED from the hit's read of the hitter's
-//!   stat 12, FACT `FUN_1408bfb90`).
-//! - At its birth its 0x162 takes away the oldest of the others past its cap within its radius,
-//!   the cap raised by each f4 tag its owner holds (FACT `FUN_1406f4960`, census exe section 7).
-//! - A hostile hit lands nothing on it (OBSERVED: 41 mob swings took nothing of a plant), but the
-//!   mob side's on one the mobs fight does ([`Sim::fought`]; INFERRED: 1 decoy of 99 killed by a
-//!   mob; the exe's f6 a hit's knockback, FACT `FUN_1408c1170`), in a PvP world another player's
-//!   chain's too (INFERRED, the same f6 rule), within its 0x02 clamp (FACT
-//!   `FUN_1408c1350`, `FUN_1408bfb90`); dead, it goes [`DEATH_LINGER`] later (OBSERVED S1).
-//! - Its activation goes out at its first tick (OBSERVED 12 of 12 in the frame after its birth). A
-//!   player who comes later is not shown it (left out).
-//! - A lure ([`libretrv_content::tables::Prefab::lures`]) holds [`REDIRECT_AGGRO`] and its owner's
-//!   body (OBSERVED: the neon ninja's decoys' 0x0A; INFERRED that its inline sets it), and at its
-//!   birth turns the chasers within [`PULL_RADIUS`] to it (FACT `FUN_140732310`).
-//! - A played animation (0x2BA) plays its state on it ([`libretrv_content::tables::CreatureKeys`]),
-//!   each 0x122 key's effect going on as a hit's f16 (map f0, OBSERVED the lasher's aura in golden
-//!   C), refreshed by later ones (INFERRED, map-exe section 6).
+//! A player's minions: the creatures its abilities spawn, the chloromancer's plants among them.
 
 use std::collections::BTreeSet;
 use std::sync::Arc;
@@ -44,39 +20,38 @@ use crate::mobs::{Act, TICK};
 use crate::motion::{Blocks, Terrain};
 use crate::stats::STAT_COUNT;
 
-/// How far above the top of the block it stands on a minion is born, in blocks (OBSERVED: 0.001,
-/// 12 of 12 plants in golden C).
+/// How far above the top of the block it stands on a minion is born, in blocks
+/// (0.001).
 pub(crate) const GROUND_LIFT: f32 = 0.001;
 
-/// How far below where its spawn lands a minion's block is looked for, in blocks (ours); with none
+/// How far below where its spawn lands a minion's block is looked for, in blocks; with none
 /// it stands where it landed.
 pub(crate) const MAX_DROP: i32 = 256;
 
 /// How long a dead minion stands: it goes at the first tick past it, the second after its death
-/// (OBSERVED S1: the bloom's removal 0.08 s after its death).
+/// (S1: the bloom's removal 0.08 s after its death).
 pub(crate) const DEATH_LINGER: Duration = TICK;
 
-/// How many keys one minion's state fires at one tick at most (ours, against a loop shorter than a
+/// How many keys one minion's state fires at one tick at most (against a loop shorter than a
 /// tick).
 const MAX_KEYS: usize = 8;
 
-/// The tag a lure holds from its birth, which a mob's pick takes first (FACT `FUN_140732310`,
+/// The tag a lure holds from its birth, which a mob's pick takes first (`FUN_140732310`,
 /// `FUN_14077a140`).
 pub(crate) const REDIRECT_AGGRO: &str = "redirectaggro";
 
 /// The tag that, as [`NO_AGGRO`], keeps the mobs off a minion they would fight ([`Sim::fought`];
-/// the Solarion's egg holds both, FACT dump).
+/// the Solarion's egg holds both, dump).
 pub(crate) const NOT_TARGETABLE: &str = "nottargetable";
 
-/// The tag a minion that drops nothing is born with, in its birth's 0xD4 f1 (OBSERVED: 2 of 2
-/// phoenix births).
+/// The tag a minion that drops nothing is born with, in its birth's 0xD4 f1.
 pub(crate) const NO_LOOT: &str = "noloot";
 
 /// How near its owner a mob chasing the owner must be for a lure's birth to pull it, in blocks
-/// (FACT `FUN_140732310`).
+/// (`FUN_140732310`).
 const PULL_RADIUS: f32 = 20.0;
 
-/// A minion's brain (module docs).
+/// A minion's brain.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Minion {
     /// Its behaviour, 0xDE f0.
@@ -87,7 +62,6 @@ pub(crate) struct Minion {
     pub(crate) item: Option<EntityId>,
     /// Whether its activation went out.
     pub(crate) active: bool,
-    /// A turret's target.
     pub(crate) target: Option<EntityId>,
     /// When a turret last picked its target.
     pub(crate) picked: Option<Instant>,
@@ -99,7 +73,7 @@ pub(crate) struct Minion {
     pub(crate) playing: Option<Playing>,
     /// A walking brain's mind (`walker`).
     pub(crate) walker: Option<Box<Walker>>,
-    /// Its 0x0E's modifiers (module docs).
+    /// Its 0x0E's modifiers.
     pub(crate) sheet: MobSheet,
     /// The upgrades of its 0x20E it had, by index (`crate::fuel`).
     pub(crate) upgraded: BTreeSet<usize>,
@@ -148,7 +122,7 @@ impl Minion {
 }
 
 /// A minion's birth as the players are told it ([`WorldEvent::MinionSpawned`]): a form-A spawn of
-/// its prefab without fields 6 and 7 (module docs).
+/// its prefab without fields 6 and 7.
 #[derive(Clone, Debug, PartialEq)]
 pub struct MinionView {
     /// Its id.
@@ -184,13 +158,13 @@ pub struct MinionView {
     pub stats: Option<InheritedStats>,
     /// Its birth on the instance's clock, 0x162 f5, for a prefab that holds a 0x162.
     pub start: Option<Instant>,
-    /// Its health where its prefab leaves it to the birth, 0x02 f22 (module docs).
+    /// Its health where its prefab leaves it to the birth, 0x02 f22.
     pub health: Option<f64>,
     /// The tags its spawner added, 0xD4 f1 (`noloot`); empty leaves it out.
     pub tags: Vec<String>,
 }
 
-/// Where a minion whose spawn lands at `at` stands over `blocks` (module docs).
+/// Where a minion whose spawn lands at `at` stands over `blocks`.
 fn standing(blocks: &Blocks, at: [f32; 3]) -> [f32; 3] {
     let (x, z) = (at[0].floor() as i32, at[2].floor() as i32);
     let from = at[1].floor() as i32;
@@ -211,7 +185,7 @@ pub(super) fn sheet_of(prefab: &Prefab) -> [f32; STAT_COUNT] {
 
 impl Sim {
     /// Spawns at `now` over `blocks` the minion of `prefab` that `spawn` asks for, `depth` spawns
-    /// deep (module docs): its birth to every player present, then what its 0x162 took away, then
+    /// deep: its birth to every player present, then what its 0x162 took away, then
     /// what its birth's effects tell and their spawns.
     pub(super) fn spawn_minion(
         &mut self,
@@ -310,7 +284,7 @@ impl Sim {
         }
         let lures = prefab.lures();
         if lures {
-            // A lure holds `redirectaggro` and its owner's body (module docs).
+            // A lure holds `redirectaggro` and its owner's body.
             let tags = self.ents.tags.entry(id).or_default();
             tags.push(REDIRECT_AGGRO.to_owned());
             if let Some(body) = self.ents.body.get_mut(&id) {
@@ -368,7 +342,7 @@ impl Sim {
         events
     }
 
-    /// The lure `id` of `owner` at its birth at `now` (module docs): each live mob within
+    /// The lure `id` of `owner` at its birth at `now`: each live mob within
     /// [`PULL_RADIUS`] of `owner` that chases it chases the lure instead, told to every player.
     fn pull(&mut self, id: EntityId, owner: EntityId, now: Instant) -> Vec<Outgoing> {
         let Some(at) = self.at(owner, now) else {
@@ -394,7 +368,7 @@ impl Sim {
         told.iter().flat_map(|event| self.to_all(event)).collect()
     }
 
-    /// The lures the mobs may take (module docs): the live minions holding [`REDIRECT_AGGRO`] and
+    /// The lures the mobs may take: the live minions holding [`REDIRECT_AGGRO`] and
     /// no [`NO_AGGRO`] on no mob's side, with where they stand.
     pub(crate) fn lures(&self) -> Vec<(EntityId, [f32; 3])> {
         let ents = &self.ents;
@@ -410,10 +384,10 @@ impl Sim {
             .collect()
     }
 
-    /// Whether the mobs fight the minion `id`: live, of a player's chain, its prefab
-    /// holding 0x02 f6 or a lure's, and neither it, held or in its prefab (which counts without a
-    /// 0x140, as the Boomeranger's chickens'), nor its effects hold [`NO_AGGRO`] or
-    /// [`NOT_TARGETABLE`].
+    /// Whether the mobs fight the minion `id`. It must be live, of a player's chain, its prefab
+    /// holding 0x02 f6 or a lure's. Neither it, held or in its prefab, nor its effects may hold
+    /// [`NO_AGGRO`] or [`NOT_TARGETABLE`]. Its prefab counts without a 0x140, as the
+    /// Boomeranger's chickens'.
     pub(crate) fn fought(&self, id: EntityId) -> bool {
         let ents = &self.ents;
         let Some(prefab) = self.prefab_of(id) else {
@@ -444,9 +418,9 @@ impl Sim {
             .collect()
     }
 
-    /// The 0x162 of the new entity `id` of `prefab` (module docs): the oldest others that match,
-    /// born first and then by id, each told gone, until fewer than its cap, raised by each f4 tag
-    /// its owner holds, stand within its radius.
+    /// The 0x162 of the new entity `id` of `prefab`. The oldest others that match, born first and
+    /// then by id, are each told gone. That goes on until fewer than its cap, raised by each f4
+    /// tag its owner holds, stand within its radius.
     pub(super) fn cap(&mut self, id: EntityId, prefab: &Prefab) -> Vec<Outgoing> {
         let ents = &self.ents;
         let (Some(cap), Some(at)) = (&prefab.area_cap, ents.place.get(&id).map(|place| place.at))
@@ -492,7 +466,7 @@ impl Sim {
         events
     }
 
-    /// The minion `id`'s activation at its first tick (module docs): to the players told of its
+    /// The minion `id`'s activation at its first tick: to the players told of its
     /// birth who are still present, once.
     pub(super) fn activate_minion(&mut self, id: EntityId) -> Vec<Outgoing> {
         let Some(minion) = self
@@ -509,7 +483,7 @@ impl Sim {
         self.to_told(told, &event)
     }
 
-    /// Plays `state` on the minion `id` from `now` (module docs); nothing on another holder.
+    /// Plays `state` on the minion `id` from `now`; nothing on another holder.
     pub(crate) fn play(&mut self, id: EntityId, state: &str, now: Instant) {
         if let Some(minion) = self.ents.minion.get_mut(&id) {
             minion.playing = Some(Playing {

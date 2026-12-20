@@ -1,7 +1,7 @@
-//! The Geode caves' travel (G1, plan §2 G1): an admin's `/cave` and a cave portal's trip take a
-//! player into the newest open cave world of the letter or one made for it, with the cave's
-//! transfer and assignment forms; its entry is the cave's; its exits lead to the geode hub; joins
-//! and invites into a cave are refused reason 6; an empty cave ends once nobody may join it.
+//! The Geode caves' travel. An admin's `/cave` and a cave portal's trip take a player into the
+//! newest open cave world of the letter or one made for it. They use the cave's transfer and
+//! assignment forms. Its entry is the cave's. Its exits lead to the geode hub. Joins and invites
+//! into a cave are refused reason 6. An empty cave ends once nobody may join it.
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -86,7 +86,7 @@ fn info_of(frame: &[libretrv_codec::RawMessage]) -> Option<wire::NmWorldInfo> {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_cave_trip_places_players_in_the_newest_open_cave_or_a_made_one() {
+async fn trip_joins_newest_open_cave() {
     let mut store = Store::open_in_memory().unwrap();
     let admin = Actor::Admin { uid: 1, pid: 1 };
     let allow =
@@ -235,7 +235,7 @@ async fn a_cave_trip_places_players_in_the_newest_open_cave_or_a_made_one() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_made_caves_entry_is_the_caves() {
+async fn made_cave_has_own_entry() {
     let mut store = Store::open_in_memory().unwrap();
     let admin = Actor::Admin { uid: 1, pid: 1 };
     let p1 = store
@@ -313,7 +313,7 @@ async fn a_made_caves_entry_is_the_caves() {
 }
 
 #[test]
-fn a_caves_exits_lead_to_the_geode_hub() {
+fn cave_exits_lead_to_hub() {
     let (account, world) = (AccountId(1), WorldId(9));
     assert_eq!(
         exits::recall_target(WorldKind::GeodeCave, account, world),

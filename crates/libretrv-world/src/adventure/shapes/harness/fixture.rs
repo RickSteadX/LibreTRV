@@ -1,5 +1,5 @@
-//! A family's acceptance fixture (design wg2 6.3): `tests/fixtures/biome_acceptance/<name>.yaml`,
-//! OBSERVED statistics of the official columns with their tolerances, keyed by path, then by
+//! A family's acceptance fixture: `tests/fixtures/biome_acceptance/<name>.yaml`, captured
+//! statistics of the official columns with their tolerances, keyed by path, then by
 //! metric name (the toolkit's, or the family's own). No cut column, map or position: numbers only.
 //!
 //! ```yaml
@@ -16,18 +16,19 @@
 //! ```
 //!
 //! An adventure2 ground's rows name its world's file and the seeds of the visits their numbers
-//! came from, one a level of `tiers` in order (notes/water/plan.md D4b):
-//! `adventure2: {key: drowned, seeds: [2058216969, 2832657604]}` beside `tiers: [6, 12]`; its path
-//! is a ground's (`flood_highlands_shallow_01`), sampled by zone and slot. A flood ground's rows
-//! may name each visit's floor cap (D4d), `floor_capped: [true, false]`, which the sample's worlds
-//! then take in place of their seeds' draws.
+//! came from, one a level of `tiers` in order. For example, `adventure2: {key: drowned, seeds:
+//! [2058216969, 2832657604]}` beside `tiers: [6, 12]`. Its path is a ground's
+//! (`flood_highlands_shallow_01`), sampled by zone and slot. A flood ground's rows may name each
+//! visit's floor cap, `floor_capped: [true, false]`. The sample's worlds then take it in place of
+//! their seeds' draws.
 //!
-//! A row bounds its metric by `min`, `max`, `range` (each on every value of a list) or `tol`
-//! around `official` (one for all, or one per value: a number, or `"<= x"` / `">= x"` for a bound
-//! of its own); an `official` list shorter than the metric's covers its first values. `pending`
-//! rows wait for the unit they name. `decorated` rows read the sample with its decorations
-//! standing, read from the install `TRV_INSTALL` names, and are skipped without one. `where`,
-//! `source` and `note` are words for the reader; `within` is a parameter a family's metric reads.
+//! A row bounds its metric by `min`, `max` or `range`, each on every value of a list. Or it
+//! bounds it by `tol` around `official`, one for all or one per value. A tolerance is a number,
+//! or `"<= x"` / `">= x"` for a bound of its own. An `official` list shorter than the metric's
+//! covers its first values. `pending` rows wait for the unit they name. `decorated` rows read the
+//! sample with its decorations standing, read from the install `TRV_INSTALL` names. They are
+//! skipped without one. `where`, `source` and `note` are words for the reader. `within` is a
+//! parameter a family's metric reads.
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -218,10 +219,6 @@ fn file(name: &str) -> PathBuf {
 }
 
 /// The fixture `name`, `None` while its family has written none.
-///
-/// # Panics
-///
-/// When it does not read: a fixture is the crate's own data.
 pub(crate) fn load(name: &str) -> Option<Fixture> {
     let text = std::fs::read_to_string(file(name)).ok()?;
     Some(parse(&text).unwrap_or_else(|error| panic!("biome_acceptance/{name}.yaml: {error}")))

@@ -1,41 +1,5 @@
-//! The suit loadout (G8a): which module, companion and reliquary each suit slot type binds, the
+//! The suit loadout: which module, companion and reliquary each suit slot type binds, the
 //! upgrades of the bound modules, the Space Expander's second reliquary slot.
-//!
-//! - **The list.** An account keeps its tool choices (types 42-44) and its reliquary slots in its
-//!   profile's `extra` under loadout.yaml's `store_key` ([`Suit`]); the companion and the
-//!   reliquaries are the contents of 0x3AA (FACT, gap-2-11 §3). `SelectModuleForSlot` ([`choose`])
-//!   takes the authority's masks (FACT `FUN_140671910`): an item of type 40 is asked for 40; a fixed
-//!   type, asked or held, is refused (`SlotFixed`); 49 needs the second slot (`SlotLocked`); the
-//!   list keeps `tool_list_len`, the oldest going; a module chosen for 42 out of 43 (or the
-//!   reverse) leaves its old type empty, no swap. The item at the slot is not required.
-//! - **Store always, bind near Pell.** A tool choice is stored in every world. In a cave its rebind
-//!   follows `answer_ms` later only with Pell (the one 0x396 holder) within `holder_r` (FACT
-//!   `FUN_1406707d0`); far from him nothing is told and the next entry binds it. A companion or a
-//!   reliquary moves into 0x3AA in the hub at once, in a cave only near Pell.
-//! - **Entry** (`joining`, [`bind`]): the stored list binds what is still a module; each empty
-//!   `auto_fill` type takes the first module of the DiscoveryInventory in slot order whose own type
-//!   it is (FACT `FUN_140670480`; INFERRED that the fill joins the list); each empty 0x3AA type of
-//!   `equipped` (49 with the second slot) the GeodeInventory item of that type with the highest
-//!   rarity. Then the bound modules' upgrades apply (below). The own entity shows each bound
-//!   0x374 item's 0x82 and 0x382 over its prefab ([`entry_modules`]; OBSERVED entry.md §7.2, the
-//!   official entry carries them); the first tick after the client has loaded puts the upgrades'
-//!   effects on and tells nothing of the items that did not change.
-//! - **Upgrades** of each bound module (its 0x370 nodes, `prefabs/upgrade/upgrades`, FACT): `stats`
-//!   rows on the sheet ([`Source::Modules`]), `upgradablevalues` as the item's 0x382 entries
-//!   (keys 0, 1, ... in node order, the item its source; INFERRED), the omni tool's into
-//!   [`super::gather::OmniMods`], `effects` put on as the server's own ([`super::drain::put_on`]),
-//!   `upgradeTags` for their readers ([`tags`]). The companion's (46) are G8b's
-//!   (`super::companion`): its rows join the answer's 0x0E, its module effects' values the
-//!   modules' 0x382 entries after their own, its follower's swap goes before the answer.
-//! - **The answer** of a rebind, one own update ([`LoadoutEvent::Bound`]): the bags' moves, the
-//!   0x374 items whose 0x82 or 0x382 changed, 0x84 f0 of the types asked and those that changed,
-//!   then 0x0E: the module rows that changed and ArmorMods told again, under new keys at a visit's
-//!   first and as they are after ([`crate::stats::StatSheet::renew`]; OBSERVED gap-2-11 §5).
-//! - **Space Expander** ([`unlock_next_slot`]): below `needs` slots, an item of the install's
-//!   `unlockers` list is taken and the count rises (FACT `FUN_140672050`); else `NotUnlocker`.
-//! - **Boots**: a thrust spends nothing without boots, and each `thrustEnergyUsePerSecond_tier<n>`
-//!   of their upgrades scales the rate in cave tier n ([`thrust_factor`]; FACT the names, INFERRED
-//!   the tier from WIKI "halves N-Charge cost in Tier 1/2/3").
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -54,13 +18,13 @@ use crate::moves::inventory_events;
 use crate::registry::Registry;
 use crate::stats::{Source, StatChange};
 
-/// data/geode/loadout.yaml (module docs; each value's mark is the file's).
+/// data/geode/loadout.yaml (each value's mark is the file's).
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct LoadoutData {
     /// Where its values come from.
     pub src: String,
-    /// The types a choice may ask for, −1 for none.
+    /// The types a choice may ask for, -1 for none.
     pub selectable: Vec<i64>,
     /// The types bound by the item alone, never chosen.
     pub fixed: Vec<i64>,
@@ -94,7 +58,6 @@ pub struct LoadoutData {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Reliquary2 {
-    /// Its slot type.
     pub slot_type: i64,
     /// The reliquary slots (0x35C f5) it needs.
     pub needs: i64,
@@ -111,11 +74,10 @@ pub struct UpgradeValue {
     pub name: String,
     /// The operation (1 Add, 4 Multiply).
     pub op: i64,
-    /// The amount.
     pub amount: f32,
 }
 
-/// What one upgrade node gives, a `compound`'s parts flattened (FACT the install's records).
+/// What one upgrade node gives, a `compound`'s parts flattened (the install's records).
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct NodeGrant {
     /// `effects`: prefabs put on while bound.
@@ -128,7 +90,7 @@ pub struct NodeGrant {
     pub tags: Vec<String>,
 }
 
-/// The install's suit content (module docs).
+/// The install's suit content.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct SuitContent {
     /// Each upgrade node by id (`prefabs/upgrade/upgrades`, the progression systems' aside).
@@ -137,7 +99,7 @@ pub struct SuitContent {
     pub unlockers: Vec<String>,
 }
 
-/// [`SuitContent`] from `install`; what does not read is left out.
+/// [`SuitContent`] from `install`; what doesn't read is left out.
 pub(crate) fn read_suit(install: &libretrv_content::Install) -> SuitContent {
     let mut grants = BTreeMap::new();
     if let Ok(entries) = install.entries(&format!("{UPGRADES_DIR}/*.binfab")) {
@@ -184,7 +146,7 @@ fn merged<'a>(value: &Value<'a>) -> Option<Object<'a>> {
     })
 }
 
-/// One record: field 0 its kind, then a second field 0 its list (FACT).
+/// One record: field 0 its kind, then a second field 0 its list.
 fn add_record(record: &Object<'_>, grant: &mut NodeGrant) {
     let mut zeros = record.fields.iter().filter(|field| field.number == 0);
     let kind = zeros.next().and_then(|field| field.value.as_str());
@@ -214,7 +176,7 @@ fn strings(list: &[Value<'_>]) -> Vec<String> {
     texts.map(str::to_owned).collect()
 }
 
-/// An account's stored loadout (module docs).
+/// An account's stored loadout.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Suit {
     /// The tool choices, oldest first.
@@ -228,7 +190,6 @@ pub struct Suit {
 /// One tool choice: a slot type and the global slot of its module.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Choice {
-    /// The slot type.
     #[serde(rename = "type")]
     pub slot_type: i64,
     /// The module's global slot.
@@ -249,7 +210,7 @@ impl Default for Suit {
 }
 
 impl Suit {
-    /// `account`'s loadout; the default when it has none or it does not read (logged).
+    /// `account`'s loadout; the default when it has none or it doesn't read (logged).
     #[must_use]
     pub fn load(store: &mut Store, account: AccountId) -> Self {
         let key = &data().store_key;
@@ -283,8 +244,8 @@ impl Suit {
         found.map(|choice| choice.slot_type)
     }
 
-    /// `global` chosen for the tool type `asked` (−1 for none): the occupant's entry and the
-    /// item's go, the new one comes, the oldest past the cap go (FACT `FUN_1406717d0`,
+    /// `global` chosen for the tool type `asked` (-1 for none): the occupant's entry and the
+    /// item's go, the new one comes, the oldest past the cap go (`FUN_1406717d0`,
     /// `FUN_140670150`, `FUN_140671700`).
     fn choose_tool(&mut self, asked: i64, global: i64) {
         let cap = data().tool_list_len;
@@ -302,7 +263,7 @@ impl Suit {
     }
 }
 
-/// A suit loadout's own update (module docs).
+/// A suit loadout's own update.
 #[derive(Debug, Clone, PartialEq)]
 pub enum LoadoutEvent {
     /// A rebind's answer, one own update of `player` in this order.
@@ -388,7 +349,7 @@ fn live(instance: &Instance, session: SessionId) -> Option<&Live> {
     instance.geode.as_ref()?.loadout.players.get(&session)
 }
 
-/// The prefab slot type of `def`'s item, −1 without one.
+/// The prefab slot type of `def`'s item, -1 without one.
 fn own_type(content: &WorldContent, prefab: &str) -> i64 {
     let def = content.items.get(prefab);
     let equip = def.and_then(|def| def.equip.as_ref());
@@ -510,7 +471,7 @@ fn applied(inventory: &Inventory, content: &WorldContent, list: &[i64; 10]) -> A
             out.shown.insert(at, Shown { slot_type, values });
         }
     }
-    // The companion's module effects' values after each module's own (G8b).
+    // The companion's module effects' values after each module's own.
     let added = super::companion::module_values(inventory, content);
     for (at, _, _, own) in modules(inventory, content) {
         let Some(slot) = container.get(at) else {
@@ -544,7 +505,7 @@ fn omni_mods(values: &[UpgradeValue]) -> super::gather::OmniMods {
     }
 }
 
-/// The patches from `old` to `new` of the items of `inventory` (module docs).
+/// The patches from `old` to `new` of the items of `inventory`.
 fn patches(
     inventory: &Inventory,
     content: &WorldContent,
@@ -586,7 +547,7 @@ fn patches(
 }
 
 /// `session`'s player joins `registry`'s world: in a cave, its stored list read, its empty types
-/// filled (module docs) and kept, the companion and reliquaries it fills moved into 0x3AA. Before
+/// filled and kept, the companion and reliquaries it fills moved into 0x3AA. Before
 /// the cave's join hooks (`Registry::join`).
 pub(crate) fn joining(registry: &mut Registry, store: &mut Store, session: SessionId) {
     let in_cave = registry.located(session).is_ok_and(|(_, instance)| {
@@ -726,8 +687,8 @@ pub fn bind(instance: &mut Instance, session: SessionId, now: Instant) -> Vec<Ou
 }
 
 /// The bound 0x374 items of `session`'s player as its entry shows them over their prefabs (module
-/// docs): each one's 0x82 f0 where its bound type is not its own and its 0x382 entries, keys 0, 1,
-/// ... in node order; none outside a cave.
+/// docs): each one's 0x82 f0 where its bound type is not its own and its 0x382 entries, keys 0, 1,...
+/// In node order; none outside a cave.
 #[must_use]
 pub fn entry_modules(instance: &Instance, session: SessionId) -> Vec<ModulePatch> {
     let (Some(live), Some(player)) = (live(instance, session), instance.sim.players.get(&session))
@@ -786,7 +747,7 @@ pub fn tick(instance: &mut Instance, now: Instant) -> Vec<Outgoing> {
     events
 }
 
-/// `session`'s rebind at `now`: the list bound, the upgrades applied, the answer (module docs).
+/// `session`'s rebind at `now`: the list bound, the upgrades applied, the answer.
 /// The first, after the load, tells the items alone.
 fn rebind(
     instance: &mut Instance,
@@ -813,13 +774,13 @@ fn rebind(
     let modules_size =
         (player.inventory.container(ContainerKind::Discovery)).map_or(0, |c| c.len());
     let mut stats = player.stats.set(Source::Modules, applied.rows);
-    // The companion's rows go in the same answer (G8b).
+    // The companion's rows go in the same answer.
     stats.merge(super::companion::restat(player, &content));
     if !first {
         stats.merge(player.stats.renew(Source::Armor, !live.renewed));
     }
     // The list's types that changed or were asked; a companion's or reliquary's type re-sent
-    // (OBSERVED 0x84 [46] = 2100 in each companion answer).
+    // (0x84 [46] = 2100 in each companion answer).
     let data = data();
     let listed = |t: i64| data.tools.contains(&t) || t == data.reliquary2.slot_type;
     let mut bindings: Vec<(usize, i64)> = Vec::new();
@@ -856,7 +817,7 @@ fn rebind(
         .collect();
     events.extend(instance.sim.end_effects(ended, true));
     events.extend(super::drain::put_on(instance, session, &came, now));
-    // A companion swap's NPCs before the answer, its item's NPC after it (G8b).
+    // A companion swap's NPCs before the answer, its item's NPC after it.
     let (swap, named) = super::companion::rebound(instance, session, now);
     events.extend(swap);
     let told = !(update.is_empty() && modules.is_empty() && bindings.is_empty());
@@ -911,13 +872,8 @@ fn near_pell(instance: &Instance, session: SessionId) -> bool {
     d2 <= data().holder_r.powi(2)
 }
 
-/// `SelectModuleForSlot (global, asked)` of `session`'s player at `now` (module docs): what goes
+/// `SelectModuleForSlot (global, asked)` of `session`'s player at `now`: what goes
 /// out at once (a companion or reliquary moved outside a cave).
-///
-/// # Errors
-///
-/// [`Refusal::SlotFixed`] for a fixed type asked or held, [`Refusal::SlotLocked`] for 49 before
-/// its slot, [`Refusal::NotModule`] for a type no choice takes or an item that does not fit it.
 pub fn choose(
     registry: &mut Registry,
     store: &mut Store,
@@ -952,8 +908,8 @@ pub fn choose(
         .equipped
         .iter()
         .find(|(_, slot)| at == Some((ContainerKind::Modules, **slot)));
-    // The type it is bound to (FACT `FUN_140670fa0`; OBSERVED vision, of type 43, chosen for 43
-    // and bound): the list's, its 0x3AA slot's, its own when fixed; −1 for none.
+    // The type it is bound to (`FUN_140670fa0`; captured: vision, of type 43, chosen for 43
+    // and bound): the list's, its 0x3AA slot's, its own when fixed; -1 for none.
     let current = suit
         .type_of(global)
         .or(equipped_at.map(|(slot_type, _)| *slot_type))
@@ -1023,12 +979,8 @@ pub fn choose(
     Ok(inventory_events(session, entity, update, others))
 }
 
-/// `UnlockNextSlot (global)` on 0x35C of `session`'s player (module docs): the item taken, the
+/// `UnlockNextSlot (global)` on 0x35C of `session`'s player: the item taken, the
 /// slots up by one, told at once; nothing at `needs` slots.
-///
-/// # Errors
-///
-/// [`Refusal::NotUnlocker`] for a slot that holds no item of the install's `unlockers`.
 pub fn unlock_next_slot(
     registry: &mut Registry,
     store: &mut Store,
@@ -1068,7 +1020,7 @@ pub fn unlock_next_slot(
 }
 
 /// `session`'s begin on `entity`: Pell's in a cave stands, his suit window the client's (`None`
-/// for any other, no owner's).
+/// for any other, which no cave module serves).
 pub fn interact(
     instance: &mut Instance,
     session: SessionId,
@@ -1081,8 +1033,8 @@ pub fn interact(
     (instance.geode.is_some() && entity.0 == pell).then(Vec::new)
 }
 
-/// The global slot bound to each of `session`'s ten slot types 40-49, of the list's types (42-44,
-/// 49) alone: −1 for none or a player in no cave.
+/// The global slot bound to each of `session`'s ten slot types 40-49, of the list's types
+/// (42-44, 49) alone: -1 for none or a player in no cave.
 #[must_use]
 pub fn bindings(instance: &Instance, session: SessionId) -> [i64; 10] {
     live(instance, session).map_or([-1; 10], |live| live.bound)
@@ -1094,7 +1046,7 @@ pub fn reliquary_slots(instance: &Instance, session: SessionId) -> Option<i64> {
     live(instance, session).map(|live| live.suit.reliquary_slots)
 }
 
-/// The `upgradeTags` of `session`'s bound modules, for the tools that read them (G10a, G10b).
+/// The `upgradeTags` of `session`'s bound modules, for the tools that read them.
 #[must_use]
 pub fn tags(instance: &Instance, session: SessionId) -> Vec<String> {
     let (Some(live), Some(player)) = (live(instance, session), instance.sim.players.get(&session))
@@ -1115,7 +1067,7 @@ pub fn tags(instance: &Instance, session: SessionId) -> Vec<String> {
     tags
 }
 
-/// What `session`'s thrust spends a second over the boots' rate (module docs): 0 without boots,
+/// What `session`'s thrust spends a second over the boots' rate: 0 without boots,
 /// else the product of their `thrustEnergyUsePerSecond_tier<n>` Multiplies for the tier it stands
 /// in.
 #[must_use]
@@ -1137,7 +1089,7 @@ pub fn thrust_factor(instance: &Instance, session: SessionId) -> f32 {
     let grants = grants_of(content, slot.item.data.upgrades());
     let values = grants.iter().flat_map(|grant| &grant.values);
     let named = values.filter(|value| value.name == name && value.op == 4);
-    // The companions' module modifiers on the boots too (G10a).
+    // The companions' module modifiers on the boots too.
     let held = super::tools::held_modifiers(instance, session, &slot.item.prefab);
     let held = held
         .into_iter()
@@ -1153,7 +1105,7 @@ mod tests {
     /// The install's upgrades and Space Expanders (`TRV_INSTALL`; skipped when unset): a `stats`
     /// node, a `compound` flattened, an `effects` node, the unlockers list.
     #[test]
-    fn the_suit_content_reads_from_the_install() {
+    fn suit_reads_from_install() {
         let Ok(path) = std::env::var("TRV_INSTALL") else {
             eprintln!("skipped: TRV_INSTALL unset");
             return;

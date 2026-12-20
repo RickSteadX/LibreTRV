@@ -1,21 +1,19 @@
-# Schema set exe-103-457: metadata. Written by the protocol map's export_schema.py from
-# protocol/seeds/exe-103-457/ and a copy of p1-103-455.
-# Derived from NepoOwen/trove-network-client @ aa286acc11c8436e4ac7015558404b04848be644
-# (MIT, Copyright (c) 2026 NepoOwen) via protocol/seeds/p1-messages.yaml; see THIRD_PARTY_NOTICES.md.
+# Schema set exe-103-457: metadata. Made from protocol/seeds/exe-103-457/ and a copy of p1-103-455.
+# Derived from NepoOwen/trove-network-client @ aa286acc11c8436e4ac7015558404b04848be644 (MIT,
+# Copyright (c) 2026 NepoOwen) via protocol/seeds/p1-messages.yaml; see THIRD_PARTY_NOTICES.md.
 name: exe-103-457
 description: 'Message layer of build STABLE-103-457-A-339204 as its exe defines it: every type the exe registers, 411 top-level and
   18 inner, with the field numbers and kinds read from Trove_x64.exe, the names, notes, examples and marks of p1-103-455,
   and the net events.'
 status: provisional
-source: protocol/seeds/exe-103-457/ (the exe extraction, FACT; docs/research/protocol-map) and p1-103-455 (prior art P1 and the S1 capture
-  of STABLE-103-455-A-339046, see its schema.yaml); names of unnamed types proposed from the client's code (INFERRED); net-event
-  components from the handlers' vtables (FACT) and the S7 catalogue (OBSERVED).
+source: protocol/seeds/exe-103-457/ (the exe extraction) and p1-103-455 (prior art P1 and the S1 capture of STABLE-103-455-A-339046,
+  see its schema.yaml); names of unnamed types proposed from the client's code (inferred); net-event components from the handlers'
+  vtables and the S7 catalogue (seen in a capture).
 notes: 'Ids, names and every p1-103-455 entry are kept; the fields the exe has and p1-103-455 lacks are added as unknown_<n>,
-  optional, since the exe''s writers leave out a field equal to its default (FACT), whatever that default is. Where p1-103-455
-  gives a field another kind than the exe reads, the set takes the exe''s and keeps the mark: six `any` and `bool` fields
-  tightened, and WORLD_LOGIN_FINISHED 0 and WORLD_XC_CHALLENGE 1, whose notes cite the exe. SD_ATLAS_JOIN 9 alone keeps
-  p1-103-455''s bytes against the exe''s String, since the one value a capture shows is not UTF-8 (OBSERVED); its notes
-  cite both. Wire 5 holds 4 bytes for an f32 and 8 for an f64, and a result is a zigzag code, a varint length and the text
-  on wire 6 (FACT, docs/research/protocol-map/encoding.md section 2); the generated HINTS name every f32 and result field.
-  The marks of the added fields follow this policy: strings, bytes and results of unnamed types
-  personal, the rest none; the Part B questions as the export flags chose them.'
+  optional, since the exe''s writers leave out a field equal to its default, whatever that default is. Where p1-103-455 gives a
+  field another kind than the exe reads, the set takes the exe''s and keeps the mark: six `any` and `bool` fields tightened, and
+  WORLD_LOGIN_FINISHED 0 and WORLD_XC_CHALLENGE 1, whose notes cite the exe. SD_ATLAS_JOIN 9 alone keeps p1-103-455''s bytes
+  against the exe''s String, since the one value a capture shows is not UTF-8 (seen in a capture); its notes cite both. Wire 5
+  holds 4 bytes for an f32 and 8 for an f64, and a result is a zigzag code, a varint length and the text on wire 6; the
+  generated HINTS name every f32 and result field. The marks of the added fields follow this policy: strings, bytes and results
+  of unnamed types personal, the rest none; the Part B questions as the export flags chose them.'

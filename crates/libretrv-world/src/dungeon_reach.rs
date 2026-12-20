@@ -1,29 +1,5 @@
 //! Where a player walks in a dungeon ([`DungeonReach`]): the parts of the dungeon's cells a walk
-//! joins, through what a player passes:
-//! - air: a carve's, a spot's, the fill under the floor ([`crate::dungeons::PlacedDungeon::cells`])
-//!   and, outside the dungeon's own cells, the open air over its floor (ours: the ground under
-//!   the floor stays solid, though a block tool digs it);
-//! - a cell that stops no player ([`CellClass::collides`]): plants, decorations, liquids;
-//! - a door: a barricade, which opens (data/traps.yaml `gate`), and a vanishing block, which goes
-//!   at a touch (`vanish`);
-//! - a breakable wall: a cell the block tool breaks, its hardness at most [`BLOCK_TOOL_POWER`] and
-//!   not protected (FACT: kind 23 and wire bit 30 take no tool's damage, docs/research/
-//!   protocol-map/mining.md section 2; hard dirt and stone are 500 hard). A wall only a bomb breaks,
-//!   a dungeon's kind 23 and hard dirt and stone ([`crate::dungeons`]), stays a wall (ours: every
-//!   player has the block tool, not bombs).
-//!
-//! A walk moves to each of a cell's six neighbours, up and down alike: a player jumps, climbs a
-//! stair of blocks and glides (ours). The open air is the parts on the box's sides and top; the
-//! boss's room is the part where it stands (its spot, or the open cells nearest it), sealed when that is not
-//! the open air's. A portal carries a walk from its cell's part to where it takes a player.
-//!
-//! A Shadow Tower room is walked from where its players arrive ([`DungeonReach::walk_room`]), with
-//! no ground under it (its run's world is air but its rooms), its gates shut until the quests
-//! that open them have ended ([`crate::traps::gated`]) and its totems' bodies standing until their
-//! quests have ([`TOTEM_BODY`]): a quest spot's totem is reached when the walk meets the cells
-//! beside its body, the boss spot's once every quest spot's has ended, each gate whose quests all
-//! ended joins the parts on its sides, and once the boss spot's has ended the portals of the clear
-//! carry the walk too.
+//! joins, through what a player passes.
 
 use std::collections::BTreeSet;
 
@@ -32,8 +8,7 @@ use crate::dungeon_runs::{Gated, Portal, boss_of};
 use crate::dungeons::{DungeonCells, PlacedDungeon, Spot};
 use crate::geom::BlockPos;
 
-/// The block tool's power: it breaks a cell whose hardness is at most this (FACT, mining.md
-/// section 2.1).
+/// The block tool's power: it breaks a cell whose hardness is at most this.
 pub const BLOCK_TOOL_POWER: u32 = 300;
 
 /// The barricade's kind, which opens (data/traps.yaml `gate`).
@@ -43,23 +18,17 @@ const BARRICADE_KIND: u16 = 157;
 const VANISHING_KIND: u16 = 154;
 
 /// The fewest blocks, across, between a portal [`DungeonReach::stand_near`] finds and the boss's
-/// spot or another portal's cell, where the room has the space (ours: a portal's frame is three
+/// spot or another portal's cell, where the room has the space (a portal's frame is three
 /// wide).
 const PORTAL_GAP: i32 = 3;
 
-/// How far from its spot, in each direction, a boss whose spot lies in a block stands (ours).
+/// How far from its spot, in each direction, a boss whose spot lies in a block stands.
 const BURIED_REACH: i32 = 2;
 
-/// How many blocks across a block of height counts as, choosing the nearest place to stand
-/// (ours).
+/// How many blocks across a block of height counts as, choosing the nearest place to stand.
 const CLIMB: i32 = 4;
 
-/// A cell's six neighbours, where a walk moves (module docs).
-/// The cells a Cursed Skulls totem's body takes from its spot's walk until its quest ends
-/// ([`crate::skulls`]): a ball of radius 1 on its feet at the spot's centre (FACT, the install's
-/// `quest_assault_trigger` capsule; INFERRED standing, `ability_entities::sweep`), which leaves no
-/// player room in its cell or the four beside it, at its feet and its head; the diagonal cells
-/// pass (ours).
+/// A cell's six neighbours, where a walk moves.
 pub const TOTEM_BODY: [[i32; 3]; 10] = [
     [0, 0, 0],
     [1, 0, 0],
@@ -82,7 +51,7 @@ const SIDES: [[i32; 3]; 6] = [
     [0, 0, -1],
 ];
 
-/// Where a player walks in a dungeon (module docs): its box, a cell wider all round, and what
+/// Where a player walks in a dungeon: its box, a cell wider all round, and what
 /// each cell of it is.
 pub struct DungeonReach {
     low: [i32; 3],
@@ -92,7 +61,7 @@ pub struct DungeonReach {
     boss_spot: Option<[i32; 3]>,
     /// Its quest spots (tag 3), in placing order.
     quests: Vec<[i32; 3]>,
-    /// The cell above the root's plug, its entrance (ours, [`crate::dungeon_runs::start_of`]).
+    /// The cell above the root's plug, its entrance ([`crate::dungeon_runs::start_of`]).
     entrance: [i32; 3],
     /// Whether a player passes the cell.
     passes: Vec<bool>,
@@ -138,7 +107,7 @@ impl RoomWalk {
 }
 
 impl DungeonReach {
-    /// Where a player walks in `dungeon`, whose cells are `cells` (module docs), its doors open.
+    /// Where a player walks in `dungeon`, whose cells are `cells`, its doors open.
     #[must_use]
     pub fn of(dungeon: &PlacedDungeon, cells: &DungeonCells) -> Self {
         let ground = (!dungeon.in_air()).then(|| dungeon.floor());
@@ -146,10 +115,10 @@ impl DungeonReach {
     }
 
     /// Where a player walks in `dungeon`, a Shadow Tower room whose cells are `cells`, whose
-    /// gates are `gates` and whose Cursed Skulls' totems stand at `totems`: no ground under it,
-    /// its run's world being air but its rooms ([`crate::pads`]), and each gate's cells and each
-    /// totem's body ([`TOTEM_BODY`]) a part of their own, which joins the parts on its sides once
-    /// it opens or goes ([`DungeonReach::walk_room`]).
+    /// gates are `gates` and whose Cursed Skulls' totems stand at `totems`. There is no ground
+    /// under it, its run's world being air but its rooms ([`crate::pads`]). Each gate's cells and
+    /// each totem's body ([`TOTEM_BODY`]) are a part of their own. Such a part joins the parts on
+    /// its sides once it opens or goes ([`DungeonReach::walk_room`]).
     #[must_use]
     pub fn of_room(
         dungeon: &PlacedDungeon,
@@ -302,7 +271,7 @@ impl DungeonReach {
     }
 
     /// Where the boss whose spot is `boss` stands: the spot, or, in a block, the open cells nearest
-    /// it within [`BURIED_REACH`] (ours: a layout's later piece may write a block over a spot).
+    /// it within [`BURIED_REACH`] (a layout's later piece may write a block over a spot).
     fn place_of(&self, boss: [i32; 3]) -> Vec<[i32; 3]> {
         let passes = |at: [i32; 3]| self.index(at).is_some_and(|index| self.passes[index]);
         if passes(boss) {
@@ -339,8 +308,8 @@ impl DungeonReach {
         self.boss
     }
 
-    /// Whether its boss is buried: its spot lies in a block with no open cell within 2 blocks
-    /// (ours), so that it has no room to walk to or stand a portal in.
+    /// Whether its boss is buried: its spot lies in a block with no open cell within 2 blocks,
+    /// so that it has no room to walk to or stand a portal in.
     #[must_use]
     pub fn buried(&self) -> bool {
         self.boss.is_some() && self.stands.is_empty()
@@ -401,10 +370,10 @@ impl DungeonReach {
     }
 
     /// How the clear of this room ([`DungeonReach::of_room`] with `gates`) goes for players who
-    /// arrive at `arrival` (module docs): from the parts where they stand, carried by
-    /// `teleporters`, each quest spot (tag 3) whose place the walk meets ends, then the boss
-    /// spot's once all have, a gate whose quests all ended joins the parts on its sides, and once
-    /// the boss spot's has ended (or the room has none) its clear's `exits` carry it too.
+    /// arrive at `arrival`. The walk goes from the parts where they stand, carried by
+    /// `teleporters`. Each quest spot (tag 3) whose place the walk meets ends, then the boss
+    /// spot's once all have. A gate whose quests all ended joins the parts on its sides. Once the
+    /// boss spot's has ended (or the room has none), its clear's `exits` carry it too.
     #[must_use]
     pub fn walk_room(
         &self,
@@ -544,8 +513,8 @@ impl DungeonReach {
     }
 
     /// A cell to stand a portal on in the boss's room, nearest its spot (a block of height counting
-    /// as 4 across): air with air over it and a floor under it, 3 blocks across from the spot and
-    /// from each of `taken` where the room has such a cell (ours).
+    /// as 4 across). It is air with air over it and a floor under it. It lies 3 blocks across from
+    /// the spot and from each of `taken` where the room has such a cell.
     #[must_use]
     pub fn stand_by_boss(&self, taken: &[[i32; 3]]) -> Option<[i32; 3]> {
         let boss = self.boss?;
@@ -560,9 +529,9 @@ impl DungeonReach {
     }
 
     /// The cells to stand a portal on, nearest `near` first as [`DungeonReach::stand_by_boss`]
-    /// weighs them, those 3 blocks (`PORTAL_GAP`) from `taken` before those beside it, in any
-    /// part but a gate's or a totem's body ([`DungeonReach::of_room`]): a room's ways in
-    /// ([`crate::pads`]).
+    /// weighs them. Those 3 blocks (`PORTAL_GAP`) from `taken` come before those beside it.
+    /// They lie in any part but a gate's or a totem's body ([`DungeonReach::of_room`]). These
+    /// are a room's ways in ([`crate::pads`]).
     #[must_use]
     pub fn stands_near(&self, near: [i32; 3], taken: &[[i32; 3]]) -> Vec<[i32; 3]> {
         let across = |a: [i32; 3], b: [i32; 3]| (a[0] - b[0]).abs().max((a[2] - b[2]).abs());
@@ -600,7 +569,7 @@ impl DungeonReach {
                 (self.air[index] && self.air[up] && self.floor[down]).then_some(at)
             });
         let stands: Vec<[i32; 3]> = stands.collect();
-        // A climb costs more than a walk: a player jumps a block at a time (ours).
+        // A climb costs more than a walk: a player jumps a block at a time.
         let distance = |at: &[i32; 3]| {
             let [dx, dy, dz] = std::array::from_fn(|axis| at[axis] - near[axis]);
             dx * dx + (CLIMB * dy).pow(2) + dz * dz

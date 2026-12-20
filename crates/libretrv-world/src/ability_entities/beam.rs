@@ -1,16 +1,5 @@
 //! What a spawn throws and what hits about it: on the install's data, a third swing's cyclone and
 //! a flame turret's flame.
-//!
-//! A spawn with a velocity and neither a flight nor a blast falls in closed form and rests at the
-//! first block it enters (ours). A 0x244 pulses at its first tick (FACT `FUN_140611760`) and each
-//! tick a period on (FACT `FUN_1406110b0`; OBSERVED 15 hits +0.04, +0.57 and +1.09 s after their
-//! spawns, on a 0.5 s period), hitting every hostile in its shape
-//! ([`libretrv_content::tables::Beam::shape_at`]) and wearing its blocks (FACT `FUN_140610a90`,
-//! `FUN_140584240`, `FUN_140765c00`). A 0x158 pulses first f3 after its birth, then each period
-//! (FACT `FUN_1406e5140`, `FUN_1406e4fd0`), applying its effect to every hostile in its shape, one
-//! by no one refreshing no copy (FACT `FUN_1406e4ec0`, `FUN_1406e4e10`; INFERRED the server's own
-//! add keeps each), by its spawner's mask else `AREA_MASK` (FACT `FUN_1406e4cb0`; OBSERVED: flames
-//! burn players).
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -23,7 +12,7 @@ use crate::events::{EntityId, Outgoing};
 use crate::instance::Sim;
 use crate::motion::Blocks;
 
-/// A 0x158's collision mask, +0x37C, until its spawner sets one (FACT, exe 103-457: a trap writes
+/// A 0x158's collision mask, +0x37C, until its spawner sets one (exe 103-457: a trap writes
 /// 0xB over it).
 const AREA_MASK: i64 = 0x40E;
 
@@ -36,7 +25,7 @@ pub(crate) struct Fall {
 }
 
 impl Fall {
-    /// The fall of `spawn` of `prefab`, under its 0x2E f3, or none without a transform (ours, as a
+    /// The fall of `spawn` of `prefab`, under its 0x2E f3, or none without a transform (as a
     /// flight's).
     pub(crate) fn new(prefab: &Prefab, spawn: &EntitySpawn) -> Self {
         Self {
@@ -59,7 +48,7 @@ impl Fall {
 }
 
 impl Sim {
-    /// The entity `id`'s fall as far as `now`, over `blocks` (module docs); nothing once it rests.
+    /// The entity `id`'s fall as far as `now`, over `blocks`; nothing once it rests.
     pub(super) fn fall(&mut self, blocks: &Blocks, id: EntityId, now: Instant) {
         let ents = &mut self.ents;
         let (Some(fall), Some(spawned), Some(place)) = (

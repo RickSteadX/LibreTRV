@@ -1,17 +1,6 @@
 //! The PvP and minigame stat ranges, `prefabs/pvp/data/stats/*_statranges.binfab`: what a
-//! `SetStatRescaler` mode does to a player's stats (FACT 103-457 `FUN_14072f450`, `FUN_14081cb20`,
+//! `SetStatRescaler` mode does to a player's stats (103-457 `FUN_14072f450`, `FUN_14081cb20`,
 //! `FUN_14081d3b0`).
-//!
-//! Each file's root field 0 is a row per stat: f0 the stat (zigzag), f2 its floor and soft cap,
-//! f4 where its square-root curve starts and f5 its factor, f6 whether the curve runs, f7 whether
-//! a value below the curve's start rises to it, f8 the limit the soft cap eases to (FACT the row's
-//! properties, `FUN_14081ba40`: the curve's start of default 0, its factor of default 1 and a pair
-//! of default (0, 1) it does not read sit between f2 and f6; a minigame row's untouched f3, f4
-//! and f5 hold (0, 1), 0 and 1). A stat with a
-//! row goes, after its first stage and its set: through the curve, then up to the floor, then past
-//! the soft cap toward the limit, `cap + (limit − cap)(1 − e^−((v − cap)/(limit − cap)))`, or down
-//! to the cap with no limit above it. Field 1 holds the movement rows by PvP class role, which no
-//! class of the install has (`pvp_classes` is empty), so they are not read.
 
 use std::collections::BTreeMap;
 
@@ -20,7 +9,7 @@ use serde::Serialize;
 use crate::binfab::{self, Value};
 use crate::{Error, Install};
 
-/// Each `SetStatRescaler` mode and its file (FACT, the names `FUN_14072f450` swaps by mode).
+/// Each `SetStatRescaler` mode and its file (the names `FUN_14072f450` swaps by mode).
 pub const STAT_RANGE_PATHS: [(i64, &str); 4] = [
     (1, "prefabs/pvp/data/stats/pvp_statranges.binfab"),
     (2, "prefabs/pvp/data/stats/minigame_statranges.binfab"),
@@ -31,14 +20,11 @@ pub const STAT_RANGE_PATHS: [(i64, &str); 4] = [
     ),
 ];
 
-/// One stat's row (module docs).
+/// One stat's row.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Serialize)]
 pub struct StatRange {
-    /// The stat.
     pub stat: usize,
-    /// Its floor.
     pub floor: f32,
-    /// Its soft cap.
     pub cap: f32,
     /// Where its curve starts and its factor, when its curve runs.
     pub curve: Option<(f32, f32)>,
@@ -49,7 +35,7 @@ pub struct StatRange {
 }
 
 impl StatRange {
-    /// `v` rescaled (module docs; FACT `FUN_14081d3b0`).
+    /// `v` rescaled (`FUN_14081d3b0`).
     #[must_use]
     pub fn rescale(&self, v: f32) -> f32 {
         let mut v = match self.curve {
@@ -84,7 +70,7 @@ pub struct StatRanges {
 }
 
 impl StatRanges {
-    /// The rows of one file (module docs).
+    /// The rows of one file.
     #[must_use]
     pub fn parse(data: &[u8]) -> BTreeMap<usize, StatRange> {
         let doc = binfab::parse_sections(data);
@@ -121,10 +107,6 @@ impl StatRanges {
     }
 
     /// Reads [`STAT_RANGE_PATHS`]; a file the install lacks leaves its mode out.
-    ///
-    /// # Errors
-    ///
-    /// [`Error`] when a file it holds cannot be read.
     pub fn load(install: &Install) -> Result<Self, Error> {
         let mut modes = BTreeMap::new();
         for (mode, path) in STAT_RANGE_PATHS {

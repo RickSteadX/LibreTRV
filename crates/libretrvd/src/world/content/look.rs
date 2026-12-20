@@ -1,36 +1,6 @@
-//! What a player's gear looks like on its model, and the styles over it
-//! (docs/research/gear-items.md sections 3 and 4): the rig's parts (0x50 field 1), the head's
-//! hat and face (0xDC), the face a helmet hides (0x84 field 2) and the styles (0x1B6).
-//!
-//! | What | How | Basis |
-//! |---|---|---|
-//! | the gear's parts | the bound weapon, hat and face of the active class: for each entry of the class file's field 9 of the item's type, a part at the entry's attach point (`AP_hat` for a hat, `AP_face` for a face) with the item's blueprint, the entry's field 3 as the part's field 4 for a weapon, and for a hat or face the head's scale as its field 3; when the entry names an effects point, the item's effects (0x100 field 9) in the part at that point, which holds no blueprint when it is another one | FACT `FUN_1407c0850`, `FUN_1407c0c20`, `FUN_14077d800`, `FUN_14077d8b0`, `FUN_14077dec0`; OBSERVED in the goldens' players |
-//! | the keys | each attach point the class file names, part or effects, at its own key in file order (the knight's `AP_r_prop` 0 and `AP_hat` 1, the gunslinger's `prop_r_JNT`, `VFX_weapon_r`, `prop_l_JNT`, `VFX_weapon_l` 0 to 3 and `AP_hat` 4), then the skin's parts; a piece put on later goes back to its point's key | OBSERVED: the official rigs at an entry held the gear's parts first in that order, then the skin; ours that a part keeps one key while its point is used (below) |
-//! | the head | field 8 the hat's blueprint and field 9 the face's while each shows, field 0 the bits a hat (1) or helmet (2) and a face (4) set, field 7 the active class (OBSERVED 190 of 190 arrivals, 103-473) | FACT `FUN_1407c3d70`, `FUN_140667e80`; OBSERVED (field 8 the hat part's blueprint in 237 of 237 stranger entities with a hat part) |
-//! | the helmet | a hat whose appearance is a `Helmet` hides the face: 0x84 field 2's element of the face gets 8, and the face has no part and no head field | FACT `FUN_1407c3fb0`, `FUN_1407c1db0`; OBSERVED 0x8 at the face of all 170 player entities whose face item had no part |
-//! | the fishing pole | while its player fishes, a part of the pole's model at `AP_pole` after every other part, its weapon hidden ([`POLE_HIDES_WEAPON`]) | FACT `FUN_1406d36c0`, `FUN_1406d3b20`; OBSERVED on an observer: the pole's part in, the weapon's out, and back at the reset |
-//! | hidden slots | a slot whose 0x84 field 2 element has any of the low 17 bits shows nothing: the weapon while its player rides, glides, builds or is dead, the reasons its client sets (`crate::world::actions`) | FACT `FUN_1407c0850`; OBSERVED: the weapon's parts went with every mount and came back with the dismount |
-//! | the head in a polymorph | f4 true while a polymorph with s1 f5 holds, so that the client draws no head, hair and eyes: it draws them at `AP_head`, or at the model's root on a skeleton without one, unless f4 is set (FACT `FUN_14026fc10`, `FUN_1404edf10`); the official start sets it on the authority alone, so every client learns it from the server (FACT `FUN_14072afc0`, `FUN_140668160`) | FACT; the update's form ours |
-//! | the class's own head | the Lunar Lancer's fox head and the Revenant's none (`empty` head and eyes, `C_P_hair_bald`): the race the install's head catalogue gives the class (`libretrv_content::tables::class_heads`), in f5 at the class and in f6 while the class is active, from the entry on and in every state; the client never sets it (the authority does, at the class's first activation) | FACT 103-475 `0x140697b60` from the class change `0x140674561`, on role 0 alone; OBSERVED f5[11] the fox head in the official profile |
-//! | the barbershop's head | 0xDC f5, a `HeadState` per class at its wire number, and f6 the active class's: f0 the head, f1 the hair and f2 the eyes' models, f3 the eyes' and f4 the hair's colour, f7 the race, as its preview chose them over the class's own head ([`CustomHead`]); a class with neither leaves its element empty, the client's default head | OBSERVED (na 08:52: `ApplyPreview` answered with f5[5] and f6 holding the hair model, the hair's colour and the race); the head and eye fields INFERRED (the capture masked those names) |
-//! | a `HeadState` written | every field, the client's default where nothing chose one ([`CustomHead::state`]): the client reads one into the state it holds, so a field left out would keep the last class's | FACT the `HeadState` constructor `0x140696a00`, the objectarray reader (docs/research/protocol-map/encoding.md section 3.1); OBSERVED all 18 elements and f6 written whole in the official profile |
-//! | a hat on a bald head | the hat's part has field 4 = 4 while the active class's hair is `C_P_hair_bald`, unless the hat is a helmet ([`BALD_HAIR`]) | FACT 103-475 `0x1407f45d0` |
-//! | a style | the name in 0x1B6 at the class and the item's type; the item then shows the style's blueprint, name and description, and the part follows; the stats stay | FACT `FUN_1406cda20`, `FUN_1406cca10`; OBSERVED (items section 3.4) |
-//! | the styles there are | every appearance of the install's loot pools (`prefabs/loot/<item type>`), by its blueprint, a banner's by its prefab, each of its pool's item type; an appearance without a type takes its item type's | FACT `FUN_1407d4c00`, `FUN_1407d4990`, `FUN_1407d5510` |
-//!
-//! A change of the look goes as the deltas the official server sent (items section 3.4): a part
-//! added or replaced is a map entry inserted at its key with the fields that are not the client's
-//! defaults (op 1), a part gone is removed (op 3), and the map's count is its size after; the
-//! head's changed fields, its mode with any change of the hat or the face (OBSERVED na), and the
-//! face's hide element; a style, its class's element with the changed names alone (OBSERVED na). A rig of another skeleton (a class switch)
-//! goes whole. ([`Look::delta`].)
-//!
-//! Ours: a part that goes and comes back (an unequip and an equip, a mount and a dismount) takes
-//! its point's key again, where the official server took the highest key plus one
-//! (`FUN_14077db70`; OBSERVED); the client reads the keys only as the map's keys. A class's own
-//! head shows from its first look on, where the official authority gives it at the class's first
-//! activation and keeps it after; its race is the catalogue's key, where the authority writes the
-//! English name (`Lunar Lancer`, `Headless`), which the client draws nothing from.
+//! What a player's gear looks like on its model, and the styles over it. That is the parts
+//! of the rig (0x50 field 1), the hat and face of the head (0xDC), the face a helmet hides
+//! (0x84 field 2) and the styles (0x1B6).
 
 use std::collections::BTreeMap;
 
@@ -53,33 +23,33 @@ pub(crate) const HEAD: u64 = 0xdc;
 pub(crate) const RIG: u64 = 0x50;
 /// The styles, component 0x1B6 (`EquipmentAppearanceUser`).
 pub(crate) const STYLES: u64 = 0x1b6;
-/// The entries of a class's styles (0x1B6 field 0's element, field 0): one per item type (FACT:
-/// the authority writes the style at its item type, `FUN_1406cda20`; OBSERVED 31 in every
+/// The entries of a class's styles (0x1B6 field 0's element, field 0): one per item type
+/// (the authority writes the style at its item type, `FUN_1406cda20`; seen 31 in every
 /// player's).
 pub const STYLE_SLOTS: usize = 31;
-/// The hide bits of an equipment slot that keep its look off (FACT, `FUN_1407c0850` tests
+/// The hide bits of an equipment slot that keep its look off (`FUN_1407c0850` tests
 /// `& 0x1ffff`).
 pub(crate) const HIDE_BITS: i64 = 0x1ffff;
-/// The bit a helmet sets in the face's element of 0x84 field 2 (FACT, `FUN_1407c3fb0`; OBSERVED).
+/// The bit a helmet sets in the face's element of 0x84 field 2 (`FUN_1407c3fb0`; seen).
 pub const HELMET_HIDES_FACE: i64 = 8;
 /// The bit the authority sets in the weapon's element of 0x84 field 2 while its player fishes,
-/// which takes the weapon's parts off (FACT `FUN_1406d36c0`, `FUN_1407c1db0 (eq, 0, 1, 4)`;
-/// OBSERVED `{2: [0: 4]}` on an observer).
+/// which takes the weapon's parts off (`FUN_1406d36c0`, `FUN_1407c1db0 (eq, 0, 1, 4)`;
+/// Seen `{2: [0: 4]}` on an observer).
 pub const POLE_HIDES_WEAPON: i64 = 4;
-/// The attach point of a fishing pole in its player's hand (FACT `FUN_1406d36c0`).
+/// The attach point of a fishing pole in its player's hand (`FUN_1406d36c0`).
 pub const POLE_POINT: &str = "AP_pole";
-/// The head's field 0 bit of a shown face (FACT, `FUN_1407c3d70`).
+/// The head's field 0 bit of a shown face (`FUN_1407c3d70`).
 const FACE_BIT: i64 = 4;
-/// A blueprint whose name starts so shows its part but sets no head bit (FACT, `FUN_1407c3d70`).
+/// A blueprint whose name starts so shows its part but sets no head bit (`FUN_1407c3d70`).
 const HIDE_PREFIX: &str = "hide_";
 /// The hair under which a hat that is not a helmet sits as on a bald head: its part's field 4
-/// (FACT 103-475 `0x1407f45d0`).
+/// (103-475 `0x1407f45d0`).
 pub const BALD_HAIR: &str = "C_P_hair_bald";
-/// The hat part's field 4 on [`BALD_HAIR`] (FACT, as [`BALD_HAIR`]).
+/// The hat part's field 4 on [`BALD_HAIR`] (as [`BALD_HAIR`]).
 const BALD_HAT_MODE: i64 = 4;
 
-/// The appearance type an appearance of an item type takes when it names none (FACT,
-/// `FUN_1407d4990`).
+/// The appearance type an appearance of an item type takes when it names none
+/// (`FUN_1407d4990`).
 #[must_use]
 pub fn default_appearance_type(item: i64) -> i64 {
     match item {
@@ -128,7 +98,7 @@ pub struct Style {
 }
 
 impl Style {
-    /// The style's name: its blueprint, or a banner's prefab (FACT, `FUN_1407d5510`).
+    /// The style's name: its blueprint, or a banner's prefab (`FUN_1407d5510`).
     #[must_use]
     pub fn name(&self) -> &str {
         if self.appearance.appearance_type == appearance_type::PVP_BANNER
@@ -142,7 +112,7 @@ impl Style {
 }
 
 /// The look of gear: each class's attach points, the items that show on a model and the styles
-/// there are (module docs).
+/// there are.
 #[derive(Debug, Clone, Default)]
 pub struct GearLooks {
     /// Per class wire number: the class file's field 9.
@@ -156,11 +126,11 @@ pub struct GearLooks {
     /// Each style's name in ASCII lower case by its short name ([`short_name`]); `None` for a
     /// short name two styles of other names share.
     by_short: BTreeMap<String, Option<String>>,
-    /// The classes' own heads, by wire number (module docs).
+    /// The classes' own heads, by wire number.
     heads: CustomHeads,
 }
 
-/// A style's short name, as an admin may type it (ours): its name in ASCII lower case without
+/// A style's short name, as an admin may type it: its name in ASCII lower case without
 /// the folder, the `[author]` tag and `.blueprint` (`equipment_helm_neon_ninja_lunar` for
 /// `equipment_helm_neon_ninja_lunar[Thelgmo].blueprint`).
 pub(super) fn short_name(name: &str) -> String {
@@ -211,14 +181,14 @@ impl GearLooks {
         }
     }
 
-    /// It with `heads` as the classes' own heads, by wire number (module docs).
+    /// It with `heads` as the classes' own heads, by wire number.
     #[must_use]
     pub fn with_heads(self, heads: CustomHeads) -> Self {
         Self { heads, ..self }
     }
 
     /// The head of the class `class` (a wire number) with the barbershop's `kept` over its own:
-    /// each field `kept` chose, else the class's own (module docs); `None` for neither.
+    /// each field `kept` chose, else the class's own; `None` for neither.
     #[must_use]
     pub fn head_of(&self, class: i64, kept: Option<&CustomHead>) -> Option<CustomHead> {
         let own = self.heads.get(&class);
@@ -254,10 +224,6 @@ impl GearLooks {
 
     /// Reads it from the install: the classes of `classes`, the item catalog's gear and the loot
     /// pools' appearances.
-    ///
-    /// # Errors
-    ///
-    /// [`libretrv_content::Error`] when an archive entry cannot be read.
     pub fn load(
         install: &Install,
         classes: &[(i64, &str)],
@@ -353,8 +319,9 @@ impl GearLooks {
     }
 
     /// The style an admin or a data file names: by its name (ASCII case ignored), else by its
-    /// short name, without the folder, the `[author]` tag and `.blueprint`, when no other style
-    /// shares it (ours); the client's own requests name a style whole ([`GearLooks::style`]).
+    /// short name when no other style shares it. The short name is without the folder, the
+    /// `[author]` tag and `.blueprint`. The client's own requests name a style whole
+    /// ([`GearLooks::style`]).
     #[must_use]
     pub fn style_named(&self, name: &str) -> Option<&Style> {
         self.style(name).or_else(|| {
@@ -369,9 +336,9 @@ impl GearLooks {
         self.styles.iter()
     }
 
-    /// Whether a piece of `item_type` hangs on the model of the class of wire number `class`: its
-    /// file names an attach point for the type, as every class's does for the hat and the face
-    /// (FACT, the install; the authority's check of the type, `FUN_1406cd950`, INFERRED the same).
+    /// Whether a piece of `item_type` hangs on the model of the class of wire number `class`. Its
+    /// file names an attach point for the type, as every class's does for the hat and the face.
+    /// The authority's check of the type, `FUN_1406cd950`, is assumed to do the same.
     #[must_use]
     pub fn fits(&self, class: i64, item_type: i64) -> bool {
         self.entries
@@ -380,7 +347,7 @@ impl GearLooks {
     }
 
     /// The first entry of the class of wire number `class` for a weapon, the one an armed
-    /// summon copies (item types 4, 5, 6, 8, 9 and 14: the mask 0x4370 of FACT `FUN_1407ef640`,
+    /// summon copies (item types 4, 5, 6, 8, 9 and 14: the mask 0x4370 of `FUN_1407ef640`,
     /// `FUN_14079f270`).
     #[must_use]
     pub fn weapon_entry(&self, class: i64) -> Option<&AttachPoint> {
@@ -406,7 +373,7 @@ impl GearLooks {
 
     /// The attach points of the class of wire number `class` in the rig, in key order: each part
     /// and effects point its file names, first seen first, a hat's at `AP_hat` and a face's at
-    /// `AP_face` (module docs).
+    /// `AP_face`.
     #[must_use]
     pub fn points(&self, class: i64) -> Vec<String> {
         let mut points: Vec<String> = Vec::new();
@@ -455,7 +422,7 @@ impl GearLooks {
             ),
         };
         // The appearance the client holds for it: the style's, else the pools' entry of its
-        // blueprint (FACT, `FUN_1406cce30` looks the item's blueprint up there).
+        // blueprint (`FUN_1406cce30` looks the item's blueprint up there).
         let appearance_type = style
             .map(|style| style.appearance.appearance_type)
             .or_else(|| {
@@ -477,7 +444,7 @@ impl GearLooks {
     }
 
     /// The gear's parts of `profile`'s player in its active class, by key, with the head and the
-    /// face's hide (module docs); `head_scale` is the head's, 0x178 field 2.
+    /// face's hide; `head_scale` is the head's, 0x178 field 2.
     fn gear(&self, profile: &PlayerProfile, head_scale: f32) -> (BTreeMap<u64, Part>, Head, bool) {
         let class = profile.active_class;
         let points = self.points(class);
@@ -586,7 +553,7 @@ impl GearLooks {
     }
 
     /// The look of `profile`'s player: the gear's parts at the class's points' keys and `skin`'s
-    /// parts after them, on `skeleton`, with the head and the face's hide (module docs).
+    /// parts after them, on `skeleton`, with the head and the face's hide.
     #[must_use]
     pub fn look(
         &self,
@@ -641,7 +608,7 @@ impl GearLooks {
 }
 
 /// The attach point of an entry's part: `AP_hat` for a hat, `AP_face` for a face, else the
-/// entry's own (FACT, `FUN_1407c0850`).
+/// entry's own (`FUN_1407c0850`).
 fn part_point(entry: &AttachPoint) -> &str {
     match entry.item_type {
         item_type::HAT => "AP_hat",
@@ -659,11 +626,10 @@ pub struct Worn {
     pub name_key: String,
     /// The description key it shows.
     pub description_key: String,
-    /// Its item type.
     pub item_type: i64,
     /// Its effects (0x100 field 9).
     pub effects: String,
-    /// The appearance type of the look it shows, −1 for none.
+    /// The appearance type of the look it shows, -1 for none.
     pub appearance_type: i64,
     /// Whether a style gives it.
     pub styled: bool,
@@ -701,8 +667,8 @@ pub struct Part {
 }
 
 impl Part {
-    /// A part at `point` with the client's defaults, as the authority adds one (FACT,
-    /// `FUN_14077db70`).
+    /// A part at `point` with the client's defaults, as the authority adds one
+    /// (`FUN_14077db70`).
     #[must_use]
     pub fn at(point: &str) -> Self {
         Self {
@@ -736,8 +702,8 @@ impl Part {
     }
 
     /// The part as an inserted entry carries it: the fields that are not the client's defaults,
-    /// the attach point always (OBSERVED: fields 0 and 1, 3 for a hat or face, 4 for a weapon's
-    /// mode, 2 for effects, 1 alone for an effects point without any).
+    /// the attach point always. That is fields 0 and 1, 3 for a hat or face, 4 for a weapon's
+    /// mode, 2 for effects, 1 alone for an effects point without any.
     pub(super) fn inserted(&self) -> Val {
         let mut obj = Obj::new();
         if !self.blueprint.is_empty() {
@@ -767,7 +733,7 @@ impl Part {
     }
 }
 
-/// The head's fields the gear and the barbershop set, 0xDC (module docs).
+/// The head's fields the gear and the barbershop set, 0xDC.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Head {
     /// Field 0: the hat's (1, 2) and the face's (4) bits.
@@ -776,8 +742,7 @@ pub struct Head {
     pub hat: String,
     /// Field 9: the face's blueprint, empty for none.
     pub face: String,
-    /// Field 7: the active class's wire number, 0x14 f2's (OBSERVED in 190 of 190 arrivals, aw
-    /// and na, 103-473).
+    /// Field 7: the active class's wire number, 0x14 f2's.
     pub class: i64,
     /// Fields 5 and 6: the barbershop's head of each class, by wire number, and the active
     /// class's number; empty for a player whose classes have none.
@@ -791,21 +756,21 @@ pub struct Head {
 /// them, or the classes' own and those over them ([`GearLooks::head_of`]).
 pub type CustomHeads = BTreeMap<i64, CustomHead>;
 
-/// The client's `HeadState` head, hair and eye models and race (FACT, its constructor
-/// `0x140696a00`; OBSERVED in the official profile: 17 elements of f5 and f6).
+/// The client's `HeadState` head, hair and eye models and race (its constructor
+/// `0x140696a00`; seen in the official profile: 17 elements of f5 and f6).
 const DEFAULT_HEAD: (&str, &str, &str, &str) =
     ("C_P_head_male_01", "C_P_hair_male_02", "C_P_eyes", "Lady");
 /// Its eyes' (f3) and hair's (f4) colours as [`Val::Color`] writes them: the wire's `ff ff 3f 3f`
-/// and `ff e5 8c 33` (FACT and OBSERVED as [`DEFAULT_HEAD`]).
+/// and `ff e5 8c 33` (and seen as [`DEFAULT_HEAD`]).
 const DEFAULT_COLORS: (u32, u32) = (0x3f3f_ffff, 0x338c_e5ff);
 
-/// A class's head, 0xDC's `CustomHeadComponent.HeadState` (module docs): its own, or what a
+/// A class's head, 0xDC's `CustomHeadComponent.HeadState`: its own, or what a
 /// preview's `SetRace`, `SetHeadModel`, `SetHairModel`, `SetEyeModel`, `SetHairColor` and
 /// `SetEyeColor` chose. An empty field is the client's default ([`CustomHead::state`]).
 #[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 pub struct CustomHead {
-    /// f7: the race, a `$CustomHead_Race_*` key (OBSERVED `$CustomHead_Race_Guy`).
+    /// f7: the race, a `$CustomHead_Race_*` key (`$CustomHead_Race_Guy`).
     pub race: String,
     /// f0: the head's model.
     pub head: String,
@@ -813,7 +778,7 @@ pub struct CustomHead {
     pub hair: String,
     /// f2: the eyes' model.
     pub eyes: String,
-    /// f4: the hair's colour, the event's four bytes read big-endian (OBSERVED: `d2 1e 00 ff`
+    /// f4: the hair's colour, the event's four bytes read big-endian (`d2 1e 00 ff`
     /// became `0xD21E00FF`).
     pub hair_color: Option<u32>,
     /// f3: the eyes' colour, read as the hair's.
@@ -828,7 +793,7 @@ impl CustomHead {
     }
 
     /// Its `HeadState` whole: each field it chose, the client's default for the others, f8 left
-    /// out (module docs).
+    /// out.
     #[must_use]
     pub fn state(&self) -> Obj {
         let text = |text: &String, default: &str| match text.is_empty() {
@@ -846,12 +811,8 @@ impl CustomHead {
 }
 
 /// The head update that answers an `ApplyPreview` of `head` on the class `class` (a wire number),
-/// to the player and to the others who see it: f3 false, f5's element of the class and f6 the
-/// head, f6 with f8 false, and f10 −1 (OBSERVED, na 08:52.449, in that one update).
-///
-/// # Errors
-///
-/// [`BuildError`] when the delta does not fit the client's class, a bug here.
+/// to the player and to the others who see it. It sets f3 false, f5's element of the class and f6
+/// the head, f6 with f8 false, and f10 -1. The official server sends all of that in one update.
 pub fn applied_head(class: i64, head: &CustomHead) -> Result<Vec<u8>, BuildError> {
     let mut delta = Delta::new(HEAD)?;
     delta.set(3, Val::Bool(false))?;
@@ -864,7 +825,7 @@ pub fn applied_head(class: i64, head: &CustomHead) -> Result<Vec<u8>, BuildError
     Ok(delta.encode())
 }
 
-/// A player's look: its rig, the head's fields and the face's hide (module docs).
+/// A player's look: its rig, the head's fields and the face's hide.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Look {
     /// 0x50 field 0: the skeleton.
@@ -879,10 +840,6 @@ pub struct Look {
 
 impl Look {
     /// The rig, whole.
-    ///
-    /// # Errors
-    ///
-    /// [`BuildError`] when the body does not fit the client's class, a bug here.
     pub fn rig(&self) -> Result<Body, BuildError> {
         let mut rig = Body::new(RIG)?;
         rig.set(0, Val::Str(self.skeleton.clone()))?;
@@ -899,10 +856,6 @@ impl Look {
     }
 
     /// The head, whole: the gear's fields, the rest at the client's defaults.
-    ///
-    /// # Errors
-    ///
-    /// [`BuildError`] when the body does not fit the client's class, a bug here.
     pub fn head(&self) -> Result<Body, BuildError> {
         let mut head = Body::new(HEAD)?;
         if self.head.mode != 0 {
@@ -940,12 +893,8 @@ impl Look {
         }
     }
 
-    /// What changes from `before` to this look (module docs): the rig's entries that changed, or
+    /// What changes from `before` to this look: the rig's entries that changed, or
     /// the rig whole for another skeleton, the face's hide element and the head's changed fields.
-    ///
-    /// # Errors
-    ///
-    /// [`BuildError`] when a delta does not fit the client's class, a bug here.
     pub fn delta(&self, before: &Look) -> Result<LookDelta, BuildError> {
         let rig = if self.skeleton != before.skeleton {
             Some(self.rig()?.encode())
@@ -970,8 +919,7 @@ impl Look {
             None
         } else {
             let mut head = Delta::new(HEAD)?;
-            // The mode goes with any change of the hat or the face, the same or not (OBSERVED na,
-            // 6 of 6 hat and face equips).
+            // The mode goes with any change of the hat or the face, the same or not.
             let worn = |head: &Head| (head.mode, head.hat.clone(), head.face.clone());
             if worn(&self.head) != worn(&before.head) {
                 head.set(0, Val::Int(self.head.mode))?;
@@ -989,7 +937,7 @@ impl Look {
                 head.set(4, Val::Bool(self.head.hidden))?;
             }
             // A class's head changed, or another class's shows (a switch): its element and f6,
-            // whole, the client's default head for a class without one (module docs).
+            // whole, the client's default head for a class without one.
             let ((heads, class), (was, was_class)) = (&self.head.custom, &before.head.custom);
             for (at, custom) in heads
                 .iter()
@@ -1012,15 +960,11 @@ impl Look {
     }
 }
 
-/// The styles component, 0x1B6, of `profile`: for each of the 18 classes its element, field 0
-/// the style name at each item type ([`STYLE_SLOTS`]), empty for none, field 1 its pet
+/// The styles component, 0x1B6, of `profile`: for each of the 18 classes its element. Field 0
+/// is the style name at each item type ([`STYLE_SLOTS`]), empty for none. Field 1 is its pet
 /// appearance and field 2 its geode companion appearance, "" for none
-/// ([`PlayerProfile::ally_looks`]; FACT, the handlers `FUN_1406cdcf0` and `FUN_1406ce720` write
-/// the active class's element at +0xe8 and +0x130).
-///
-/// # Errors
-///
-/// [`BuildError`] when the body does not fit the client's class, a bug here.
+/// ([`PlayerProfile::ally_looks`]). The handlers `FUN_1406cdcf0` and `FUN_1406ce720` write
+/// the active class's element at +0xe8 and +0x130.
 pub(crate) fn styles_body(profile: &PlayerProfile) -> Result<Body, BuildError> {
     let mut body = Body::new(STYLES)?;
     body.set(
@@ -1073,14 +1017,9 @@ fn style_names(profile: &PlayerProfile, class: usize) -> Vec<Val> {
         .collect()
 }
 
-/// The delta of 0x1B6 from `before`'s styles to `after`'s: each class whose styles changed, its
-/// element with the names that changed alone (OBSERVED na 11:21: one class's element, one name in
-/// it), and the ally appearances that changed (ours, the same form); `None` when no class's
-/// changed.
-///
-/// # Errors
-///
-/// [`BuildError`] when the delta does not fit the client's class, a bug here.
+/// The delta of 0x1B6 from `before`'s styles to `after`'s. Each class whose styles changed has
+/// its element, with only the names that changed. The ally appearances that changed go in the
+/// same form. `None` when no class's changed.
 pub(crate) fn styles_change(
     before: &PlayerProfile,
     after: &PlayerProfile,
@@ -1228,7 +1167,7 @@ mod tests {
     }
 
     #[test]
-    fn the_gear_hangs_at_its_points_keys_before_the_skin() {
+    fn gear_keys_precede_skin() {
         let profile = wearing(&[
             (slot_type::WEAPON, "equipment/zq_pistols", 41),
             (slot_type::HAT, "equipment/zq_hat", 42),
@@ -1293,12 +1232,9 @@ mod tests {
     }
 
     /// The bug: trvd never sent a class's own head, so the Revenant showed the client's default
-    /// head and the Lunar Lancer no fox head. Class 1 here owns the Revenant's: its f5 element and
-    /// f6 from the first look, every field written (the official element byte for byte where it
-    /// keeps the defaults), the barbershop's hair over it, a hat on its bald hair at part mode 4
-    /// and a helmet not; a switch to a class without one writes f6 back to the default head.
+    /// head and the Lunar Lancer no fox head.
     #[test]
-    fn a_class_shows_its_own_head_and_a_switch_away_puts_the_default_back() {
+    fn switch_restores_default_head() {
         let headless = CustomHead {
             race: "$CustomHead_Race_Headless".into(),
             head: "empty".into(),
@@ -1390,7 +1326,7 @@ mod tests {
     }
 
     #[test]
-    fn a_helmet_hides_the_face_and_an_unbound_piece_shows_nothing() {
+    fn helmet_hides_face() {
         let mut profile = wearing(&[
             (slot_type::HAT, "equipment/zq_helm", 42),
             (slot_type::FACE, "equipment/zq_face", 43),
@@ -1424,7 +1360,7 @@ mod tests {
     }
 
     #[test]
-    fn an_equip_an_unequip_and_a_swap_change_the_rig_in_place() {
+    fn equip_changes_rig_in_place() {
         let bare = wearing(&[]);
         let hat = wearing(&[(slot_type::HAT, "equipment/zq_hat", 42)]);
         let helm = wearing(&[(slot_type::HAT, "equipment/zq_helm", 44)]);
@@ -1468,7 +1404,7 @@ mod tests {
     }
 
     #[test]
-    fn a_hidden_weapon_leaves_and_comes_back_at_its_keys() {
+    fn hidden_weapon_returns_at_keys() {
         let armed = wearing(&[(slot_type::WEAPON, "equipment/zq_pistols", 41)]);
         let riding = armed.clone().with_weapon_hidden(1);
         let off = look(&riding).delta(&look(&armed)).unwrap();
@@ -1492,7 +1428,7 @@ mod tests {
     }
 
     #[test]
-    fn a_style_shows_over_its_item_type_and_keeps_its_name() {
+    fn style_overrides_item_type() {
         let hat = wearing(&[(slot_type::HAT, "equipment/zq_hat", 42)]);
         let styled = hat.clone().with_styles(
             [(

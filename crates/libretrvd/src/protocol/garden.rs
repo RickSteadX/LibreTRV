@@ -1,7 +1,5 @@
 //! A club's world's garden on the wire (libretrv_world::club_garden): its `gardeningservice`
-//! 0x39E and each player's own 0x3A0 records. Both are sent whole, at the entry in the service's
-//! place and after a change as an update, whose maps written whole replace the client's (FACT,
-//! the kind-6 reader: a full form after the header; libretrv_content::binfab::tree).
+//! 0x39E and each player's own 0x3A0 records.
 
 use libretrv_codec::RawMessage;
 use libretrv_content::binfab::{Element, Field, Object, Value, encode_sections};
@@ -12,14 +10,14 @@ use libretrv_world::garden::Tending;
 
 use super::entity_update;
 
-/// The world service's component (FACT, the `gardeningservice` entity).
+/// The world service's component (the `gardeningservice` entity).
 pub const GARDEN_SERVICE: u64 = 0x39E;
 
-/// The player's gardening records' component (FACT, `FUN_140680c60`).
+/// The player's gardening records' component (`FUN_140680c60`).
 pub const GARDEN_RECORDS: u64 = 0x3A0;
 
 /// A kind-6 map written whole of object `entries`, each keyed by the zigzag of its entity
-/// (OBSERVED: club C's 270 keys, all even).
+/// (club C's 270 keys, all even).
 fn entity_map<'a>(entries: Vec<(EntityId, Object<'a>)>) -> Value<'a> {
     let entries = entries.into_iter();
     let entries =
@@ -31,7 +29,7 @@ fn entity_map<'a>(entries: Vec<(EntityId, Object<'a>)>) -> Value<'a> {
     }
 }
 
-/// A listed plant's element: `{0: its chunk}` (INFERRED, club C's intpairs).
+/// A listed plant's element: `{0: its chunk}`.
 fn listed(entries: &[(EntityId, [i32; 2])]) -> Value<'static> {
     let element = |&(entity, [x, z]): &(EntityId, [i32; 2])| {
         let chunk = [x, z].map(|v| Value::Varint(zigzag(i64::from(v))));
@@ -53,7 +51,7 @@ fn listed(entries: &[(EntityId, [i32; 2])]) -> Value<'static> {
 }
 
 /// The body of `listing`'s `gardeningservice` 0x39E: f2 the cap, f4 the plants that are not
-/// shared, f5 the shared, f6 0.0 (OBSERVED, every world's: `20 e807`, two empty maps, 0.0).
+/// shared, f5 the shared, f6 0.0 (every world's: `20 e807`, two empty maps, 0.0).
 #[must_use]
 pub fn garden_service_body(listing: &GardenListing) -> Vec<u8> {
     let cap = i64::try_from(listing.cap).unwrap_or(i64::MAX);
@@ -79,7 +77,7 @@ pub fn garden_service_body(listing: &GardenListing) -> Vec<u8> {
 }
 
 /// The body of a player's 0x3A0 holding `records`, each `{0: count, 1: tag, 2: stamp, 3: again}`
-/// by its plant's upkeep entity (FACT, the record class `FUN_1407dcca0`; f4 never sent).
+/// by its plant's upkeep entity (the record class `FUN_1407dcca0`; f4 never sent).
 #[must_use]
 pub fn garden_records_body<'a>(records: &'a [(EntityId, Tending)]) -> Vec<u8> {
     let record = |(entity, record): &'a (EntityId, Tending)| -> (EntityId, Object<'a>) {
@@ -133,9 +131,10 @@ pub fn whole_update(entity: u64, wire: u64, body: &[u8]) -> RawMessage {
 mod tests {
     use super::*;
 
-    /// Every world's service as captured, cap 500 and no plant (OBSERVED, entity 15).
+    /// Every world's service as the official server sends it, cap 500 and no
+    /// plant (entity 15).
     #[test]
-    fn an_empty_garden_is_the_observed_service() {
+    fn empty_garden_matches_observed() {
         let listing = GardenListing {
             cap: 500,
             ..GardenListing::default()

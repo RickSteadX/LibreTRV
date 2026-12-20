@@ -1,9 +1,9 @@
-//! The game content the world needs: the block palette, the items that place objects, the class
-//! table with each class's level records, the item catalog, the power rank table, the gem
-//! tiers, the class abilities' uses, the one table of prefabs with what the world reads of
-//! them (the attacks, the mobs' kinds and the props' health), the recipes, stations,
-//! professions and claims crafting reads, fishing's tables, and the rules of trading and the
-//! Marketplace.
+//! The game content the world needs: the block palette, the items that place objects, and the
+//! class table with each class's level records. It also holds the item catalog, the power rank
+//! table, the gem tiers and the class abilities' uses. Then the one table of prefabs with what
+//! the world reads of them (the attacks, the mobs' kinds and the props' health). Last, the
+//! recipes, stations, professions and claims crafting reads, fishing's tables, and the rules of
+//! trading and the Marketplace.
 
 use libretrv_content::Install;
 use std::collections::{BTreeMap, BTreeSet};
@@ -56,9 +56,9 @@ pub struct WorldContent {
     /// The gem slots every class has ([`GemSlots`], `crate::sockets`); empty unless given.
     pub gem_slots: GemSlots,
     /// Each class's gear table by file stem ([`ClassGear`]): the weapon types it equips
-    /// ([`crate::gear`]), its level records and its armor sources ([`crate::stats`]); empty unless
-    /// given, when a class equips only what any class does and its level adds its power rank
-    /// alone.
+    /// ([`crate::gear`]), its level records and its armor sources ([`crate::stats`]). It is empty
+    /// unless given. Then a class equips only what any class does, and its level adds its power
+    /// rank alone.
     pub class_gear: BTreeMap<String, ClassGear>,
     /// The power rank of each key ([`PowerRankTable`], [`crate::stats`]); empty unless given,
     /// when every key's power rank is 0.
@@ -95,9 +95,7 @@ pub struct WorldContent {
     pub mob_kinds: BTreeMap<crate::data::MobId, crate::mobs::MobKind>,
     /// What each class ability does when used, and whether the engine can run all of it
     /// ([`AbilityUses`], assessed against [`WorldContent::prefabs`]
-    /// when loaded), which the ability engine runs on the world's tick. Read from the install
-    /// ([`WorldContent::from_install`]) or given ([`WorldContent::with_abilities`]); empty
-    /// otherwise, when no ability is engine-ready.
+    /// when loaded), which the ability engine runs on the world's tick.
     pub abilities: AbilityUses,
     /// The one table of prefabs ([`Prefabs`]): every ability prefab and what it reaches, and
     /// the prefabs of the roster, the dungeon props, the community chests and the allies; read
@@ -145,8 +143,8 @@ pub struct WorldContent {
     /// The modules' and geode companions' upgrade trees ([`UpgradeTrees`]); empty unless read
     /// or given.
     pub upgrade_trees: UpgradeTrees,
-    /// The geode companions' NPCs and their node effects' module values (G8b,
-    /// `crate::geode::companion`); empty unless read or given.
+    /// The geode companions' NPCs and their node effects' module values
+    /// (`crate::geode::companion`); empty unless read or given.
     pub companions: crate::geode::companion::CompanionContent,
     /// The Loot Collector's yields ([`DeconstructBook`]); empty unless read or given.
     pub deconstruct: DeconstructBook,
@@ -224,21 +222,21 @@ pub struct WorldContent {
     /// Cranny's Welcome Back crates' collectables by item path
     /// ([`crate::welcome_back::crate_pools`]); none unless read or given.
     pub welcome_crates: BTreeMap<String, Vec<(i64, String)>>,
-    /// The Geode suit's module tools' install facts the engine does not read (G10a,
-    /// `crate::geode::tools`): their hooks, module modifiers and crystal harvesters; none unless
+    /// The Geode suit's module tools' game-file facts the engine doesn't read
+    /// (`crate::geode::tools`): their hooks, module modifiers and crystal harvesters; none unless
     /// read or given.
     pub tools: crate::geode::tools::ToolsContent,
     /// The Geode suit's Rocket Boots, the prefab `data/geode/ncharge.yaml` names
     /// ([`crate::geode::ncharge`]): what their thrust spends; none unless read or given, when a
     /// thrust spends nothing.
     pub thruster: Option<libretrv_content::tables::Thruster>,
-    /// The omni tool's beam (G5, `crate::geode::gather`): the install's
+    /// The omni tool's beam (`crate::geode::gather`): the install's
     /// `abilities/discovery/omni_tool` 0x36A; `None` without it.
     pub omni: Option<libretrv_content::tables::Omni>,
-    /// The Egg Incubator's and the Reliquary Revealer's slot unlockers (G9b,
-    /// `crate::geode::timed_loot`): the install's lists; none unless read or given.
+    /// The Egg Incubator's and the Reliquary Revealer's slot unlockers
+    /// (`crate::geode::timed_loot`): the install's lists; none unless read or given.
     pub timed_unlockers: crate::geode::timed_loot::Unlockers,
-    /// The suit modules' upgrades and the Space Expanders (G8a, `crate::geode::loadout`): the
+    /// The suit modules' upgrades and the Space Expanders (`crate::geode::loadout`): the
     /// install's `prefabs/upgrade/upgrades` and loadout.yaml's `unlockers`; none unless read or
     /// given.
     pub suit: crate::geode::loadout::SuitContent,
@@ -338,17 +336,17 @@ impl WorldContent {
         self
     }
 
-    /// The hits a chest of a dungeon of `class` takes: its prefab's MaxHealth in whole hits
-    /// (FACT, the lair chest's stat 2 is 3; OBSERVED, S1's chest broke at the third hit); 0 when
-    /// the table lacks it, and then the chest has no vitals and no hit breaks it.
+    /// The hits a chest of a dungeon of `class` takes: its prefab's MaxHealth in whole
+    /// hits. The lair chest's stat 2 is 3 (seen, S1's chest broke at the third hit). It is
+    /// 0 when the table lacks it, and then the chest has no vitals and no hit breaks it.
     #[must_use]
     pub fn chest_health(&self, class: KitClass) -> u8 {
         whole_hits(self.prefabs.get(self.data.prop_prefab(chest(class))))
     }
 
     /// How many slots a community chest holds: as many as its prefab's FlatInventory (0x16 f0;
-    /// FACT, the install: 16), where the ServiceInventory it uses has no size of its own (ours,
-    /// `crate::chests`); 0 when the table lacks its prefab.
+    /// The install: 16), where the ServiceInventory it uses has no size of its own
+    /// (`crate::chests`); 0 when the table lacks its prefab.
     #[must_use]
     pub fn chest_slots(&self) -> usize {
         let chest = self.prefabs.get(crate::chests::COMMUNITY_CHESTS[0]);
@@ -367,10 +365,10 @@ impl WorldContent {
         ChestKind::of_number(number).filter(|kind| *kind != ChestKind::Community)
     }
 
-    /// The seed of the data's mob `kind` of `role` at zone level `level`: its tier's health
-    /// and stats by its prefab ([`crate::mobs::TierStats`]; its kind's prefab, else the
-    /// table's) with what is known of its kind; a Titan's or its summon's own health and stats at
-    /// that level in place of the tier's (shadow_tower.yaml's `titan_stats`,
+    /// The seed of the data's mob `kind` of `role` at zone level `level`. It takes its tier's
+    /// health and stats by its prefab ([`crate::mobs::TierStats`]; its kind's prefab, else the
+    /// table's), with what is known of its kind. A Titan or its summon takes its own health and
+    /// stats at that level in place of the tier's (shadow_tower.yaml's `titan_stats`,
     /// [`crate::tower::TitanStats::at`]).
     #[must_use]
     pub fn mob_seed(
@@ -421,11 +419,11 @@ impl WorldContent {
     }
 
     /// The language key a dungeon quest names the data's mob `kind` by, as a large dungeon's boss
-    /// when `large` ([`crate::kill_quests`]; the client fills `$Quest_KillDescription` with its
-    /// text, and shows a key its language lacks as it is, FACT `FUN_14085b270`,
-    /// `FUN_140829480`): mobs.yaml's `large_name_key` or `name_key`, else the first of its
-    /// prefab's file's key (`$fae_darkfae_king_boss`: the install names its creatures so) and its
-    /// brain's (0x56 f4) that [`WorldContent::names`] holds, else the file's.
+    /// when `large` ([`crate::kill_quests`]). The client fills `$Quest_KillDescription` with its
+    /// text, and shows a key its language lacks as it is (`FUN_14085b270`, `FUN_140829480`). The
+    /// key is mobs.yaml's `large_name_key` or `name_key`. Else it is the first of its prefab's
+    /// file's key (`$fae_darkfae_king_boss`: the install names its creatures so) and its brain's
+    /// (0x56 f4) that [`WorldContent::names`] holds. Else it is the file's.
     #[must_use]
     pub fn mob_name(&self, kind: crate::data::MobId, large: bool) -> String {
         let mob = self.data.mob(kind);
@@ -467,9 +465,8 @@ impl WorldContent {
     }
 
     /// The Titan of the Shadow Tower's floor `floor` (from 1) at `difficulty`, as its birth seeds
-    /// it ([`WorldContent::mob_seed`]), with no name of its own (OBSERVED, 103-463 capture:
-    /// no 0x56 f4 in 8 of 8 births); `None` for a floor the roster or the floor sets
-    /// lack.
+    /// it ([`WorldContent::mob_seed`]). It has no name of its own (no 0x56 f4 at its birth). It's
+    /// `None` for a floor the roster or the floor sets lack.
     #[must_use]
     pub fn titan_seed(
         &self,
@@ -936,10 +933,9 @@ impl WorldContent {
     }
 }
 
-/// The system line of an hourly challenge's tier paid, {0} the reward's name, {1} its count and
-/// {2} the challenge's (FACT, the language's text, which neither the exe nor the HUD's SWFs
-/// name; INFERRED that the server sends it). Its text is in [`WorldContent::names`], with each
-/// challenge tier's name.
+/// The system line of an hourly challenge's tier paid: {0} the reward's name, {1} its count and
+/// {2} the challenge's. Neither the exe nor the HUD's SWFs name this text, so the server is
+/// assumed to send it.
 pub const CHALLENGE_REWARD: &str = "$ChallengeRewardFormat";
 
 /// The tags whose data/loot_tags.yaml rows are a mob's own drops, Glim, the families' materials,
@@ -959,10 +955,10 @@ pub const MOB_DROPS: [&str; 12] = [
     "beeniebot_mana_trophy",
 ];
 
-/// The texts and images a store product may show (trvd's store): every key of the language
-/// table (a product names its own `$StoreProduct_` keys, an item's, a collectable's or a
-/// costume's, as the Cranny's costumes name `$prefabs_skins_`), and the install's paths under
-/// `ui/`, each in small letters, as both are looked up with case ignored.
+/// The texts and images a store product may show (trvd's store). They are every key of the
+/// language table and the install's paths under `ui/`. A product names its own
+/// `$StoreProduct_` keys, an item's, a collectable's or a costume's, as the Cranny's costumes
+/// name `$prefabs_skins_`. Each is in small letters, as both are looked up with case ignored.
 #[derive(Clone, Debug, Default)]
 pub struct Shown {
     texts: BTreeSet<String>,
@@ -971,10 +967,6 @@ pub struct Shown {
 
 impl Shown {
     /// Reads them from `install` and its language table `language`.
-    ///
-    /// # Errors
-    ///
-    /// [`WorldError`] when the install's listing fails.
     pub fn load(install: &Install, language: &LanguageTable) -> Result<Self, WorldError> {
         let images = install.entries("ui/**")?;
         Ok(Self {
@@ -1027,17 +1019,17 @@ fn chest(class: KitClass) -> crate::dungeon_runs::Prop {
     crate::dungeon_runs::Prop::Chest(crate::worlds::Biome::Sea, class)
 }
 
-/// The prefabs the world names beside the abilities': the roster's mobs, the Good Karma NPCs,
-/// the dungeon props, the Shadow Tower vaults' and the Everdark Vault's loot items, the Shadow
-/// Colosseum's invasion explosion, the community chests, the allies of
-/// the item catalog and the entities its items' uses spawn (the ring boxes', [`crate::lootbox::RingRule`]), the
-/// effects a jump and a placed block put on a player, the recipes' completion effects, on the
-/// crafter and on the station ([`crate::crafting`]), the Gearcrafter's Vault's splitters, the piñatas the
-/// auto-use items' picks birth ([`crate::adventures::Bonus::spawns`]), the club fixtures' worn
-/// effects ([`crate::club_fixtures::FixtureDef::effects`]), the effects the
-/// progression systems' upgrades put on ([`crate::progression`]), every item's use effects
-/// ([`crate::lootbox::donated`], [`crate::used_on_grant`]) and each fishing pole's cast: its projectile,
-/// explosion and bobber, which the world spawns itself ([`crate::fishing`]).
+/// The prefabs the world names beside the abilities'. First the roster's mobs, the Good Karma NPCs,
+/// the dungeon props, and the Shadow Tower vaults' and the Everdark Vault's loot items. Then the
+/// Shadow Colosseum's invasion explosion, the community chests, the allies of the item catalog and
+/// the entities its items' uses spawn (the ring boxes', [`crate::lootbox::RingRule`]). Then the
+/// effects a jump and a placed block put on a player, and the recipes' completion effects, on the
+/// crafter and on the station ([`crate::crafting`]). Then the Gearcrafter's Vault's splitters and
+/// the piñatas the auto-use items' picks birth ([`crate::adventures::Bonus::spawns`]). Then the
+/// club fixtures' worn effects ([`crate::club_fixtures::FixtureDef::effects`]) and the effects the
+/// progression systems' upgrades put on ([`crate::progression`]). Then every item's use effects
+/// ([`crate::lootbox::donated`], [`crate::used_on_grant`]). Last, each fishing pole's cast: its
+/// projectile, explosion and bobber, which the world spawns itself ([`crate::fishing`]).
 fn world_prefabs(
     data: &crate::data::Data,
     catalog: &ItemCatalog,
@@ -1144,9 +1136,9 @@ fn paragon_prefabs<'a>(
 }
 
 /// The styles of `pools` by the item type each pool is of, its file named after the type's
-/// `KItemType` name (`hat`, `weapon_staff`), each appearance's type the item type's where it names
-/// none, the appearance type of the same name (FACT, `FUN_1407d4990`): every style of a type in
-/// its pool's order, and the same by group.
+/// `KItemType` name (`hat`, `weapon_staff`). Each appearance's type is the item type's where it
+/// names none, the appearance type of the same name (`FUN_1407d4990`). It gives every style of a
+/// type in its pool's order, and the same by group.
 #[allow(clippy::type_complexity)] // the two fields' own types
 fn styles_by_item_type(
     pools: &AppearancePools,

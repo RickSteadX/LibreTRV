@@ -1,4 +1,4 @@
--- Schema version 42 (world likes): the club worlds each account liked at their Homeworld Heart, which its Liked
+-- Schema version 42: the club worlds each account liked at their Homeworld Heart, which its Liked
 -- Worlds window lists and whose count the world shows. `liked_at` is Unix milliseconds.
 CREATE TABLE world_likes (
     account_id INTEGER NOT NULL REFERENCES accounts (id),

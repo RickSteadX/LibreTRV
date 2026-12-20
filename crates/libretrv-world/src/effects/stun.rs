@@ -1,6 +1,5 @@
-//! The stun (0x1E4) on its holder: its own mod, `stuneffect`, on
-//! the holder's stats or sheet, and on a mob its mind stopped ([`crate::mobs`]) with its AI flags
-//! told, the stun's bit in them.
+//! The stun (0x1E4) on its holder: its own mod, `stuneffect`, on the holder's stats or sheet, and
+//! on a mob its mind stopped ([`crate::mobs`]) with its AI flags sent, the stun's bit in them.
 
 use std::time::Instant;
 
@@ -11,18 +10,16 @@ use crate::events::{EntityId, Outgoing, WorldEvent};
 use crate::instance::Sim;
 use crate::mobs::sheet::MOVEMENT_SPEED;
 
-/// The label of the stun's own mod (FACT: the stun's constructor `FUN_14079d970` adds it; OBSERVED
-/// `stuneffect` in the mobs' 0x0E at 20 of 20 first iceshards hits and with 6 of 6 freezeblast
-/// stuns, the note's sections 4.1 and 4.3).
+/// The label of the stun's own mod, `stuneffect` in the mobs' 0x0E. The stun's constructor
+/// `FUN_14079d970` adds it.
 pub(crate) const STUN_EFFECT_LABEL: &str = "stuneffect";
 
-/// The stun's bit in the mob AI's 0x56 f17 (+0x3a0), the value 2 (FACT `FUN_14079dda0`: `|= 2`,
-/// replicated; OBSERVED f17 2 at 13 of the 20 first iceshards hits, 3 at one, and 2 on 5 of the 6
-/// freezeblast targets, the note's sections 4.1 and 4.3).
+/// The stun's bit in the mob AI's 0x56 f17 (+0x3a0), the value 2 (`FUN_14079dda0`: `|= 2`,
+/// replicated).
 pub(crate) const STUN_AI_FLAG: i64 = 2;
 
 /// The stun's own mod: MovementSpeed (stat 8) op 4, Multiply, by 0, labelled `stuneffect`, with
-/// the default flags (FACT `FUN_14079d970`; the note's section 3.6: "stat 8, op 4, 0"). Its source
+/// the default flags (`FUN_14079d970`: "stat 8, op 4, 0"). Its source
 /// is the stun (`mods_source` without s1.f9).
 fn stun_effect() -> StatEffect {
     StatEffect {

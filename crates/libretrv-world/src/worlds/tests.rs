@@ -10,7 +10,7 @@ fn zone_levels_follow_the_exe_tables() {
     assert_eq!(levels[15], ZoneLevel::MAX);
     assert_eq!(ZoneLevel::new(15), Some(ZoneLevel::MAX));
     assert_eq!(ZoneLevel::new(16), None);
-    // FACT, research/w1-world-change-and-atlas.md section 4.
+    // Research/.
     let ranks: Vec<i64> = levels.iter().map(|level| level.power_rank()).collect();
     assert_eq!(
         ranks,
@@ -41,7 +41,7 @@ fn zone_levels_follow_the_exe_tables() {
 }
 
 #[test]
-fn a_level_admits_the_power_rank_it_asks_for_and_more() {
+fn level_admits_required_rank() {
     // The atlas's comparison is Min: the level's power rank or more passes.
     for level in ZoneLevel::all() {
         let (needs, light) = (level.power_rank(), level.light_minimum() as f32);
@@ -58,7 +58,7 @@ fn a_level_admits_the_power_rank_it_asks_for_and_more() {
 }
 
 #[test]
-fn every_built_in_recipe_makes_a_world() {
+fn builtin_recipes_make_worlds() {
     for tier in ZoneLevel::all() {
         for version in 1..=RECIPE_VERSION {
             let recipe = Recipe::of(tier, version).unwrap();
@@ -86,7 +86,7 @@ fn every_built_in_recipe_makes_a_world() {
 }
 
 #[test]
-fn a_world_keeps_the_recipe_of_its_version() {
+fn world_keeps_version_recipe() {
     // Version 1: every biome of weight 2, no two-level biome.
     for tier in ZoneLevel::all() {
         let old = Recipe::of(tier, 1).unwrap();
@@ -191,9 +191,7 @@ fn a_zone_shows_its_official_template() {
             .all(|layer| layer.starts_with("biome/gen/"))
     );
     // Every adventure biome its own name and colour; every land biome its own biome sprite (the
-    // exe's 18 to 35), the sea the field's default. The Sky Realm's take the Radiant Ruins' name
-    // and sprite, each with its own colour (OBSERVED); an adventure2 world's show their zones'
-    // looks (data/adventure2).
+    // exe's 18 to 35), the sea the field's default.
     let adventure: Vec<Biome> = (Biome::ALL.into_iter())
         .filter(|b| !b.is_sky() && !b.is_adventure2())
         .collect();
@@ -228,7 +226,7 @@ fn a_zone_shows_its_official_template() {
 }
 
 #[test]
-fn a_live_event_swaps_its_layers_in() {
+fn live_event_swaps_layers() {
     let recipe = Recipe::newest(ZoneLevel::new(8).unwrap());
     let live = ["turkeytopia", "wild_mana_dragon", "zq_none"].map(str::to_owned);
     let lively = recipe.clone().with_events(&live);
@@ -253,7 +251,7 @@ fn a_live_event_swaps_its_layers_in() {
         assert!(!has(event, "fishingpools_lava") && has(event, "mana_active"));
         assert_eq!(event.layers.len(), base.layers.len() - 1);
     }
-    // The starting zones keep their spawns (OBSERVED).
+    // The starting zones keep their spawns.
     let start = lively
         .zones
         .iter()
@@ -267,7 +265,7 @@ fn a_live_event_swaps_its_layers_in() {
 const SEEDS: [u32; 6] = [0, 1, 77, 0x8000_0000, 0xdead_beef, u32::MAX];
 
 #[test]
-fn a_zone_takes_its_paths_row_where_the_official_ground_differs() {
+fn zone_takes_path_row() {
     // Every path row names a path of the official zones, with its family's biome.
     let paths: BTreeSet<String> = (ZoneLevel::all().flat_map(|level| Recipe::newest(level).zones))
         .filter_map(|zone| Some(zone.official?.path.rsplit('/').next()?.to_owned()))
@@ -297,7 +295,7 @@ fn a_zone_takes_its_paths_row_where_the_official_ground_differs() {
 }
 
 #[test]
-fn players_arrive_on_a_starting_hex_of_ring_8() {
+fn players_arrive_on_ring_8() {
     let mut drawn = BTreeSet::new();
     for tier in ZoneLevel::all() {
         let recipe = Recipe::newest(tier);
@@ -321,7 +319,7 @@ fn players_arrive_on_a_starting_hex_of_ring_8() {
 }
 
 #[test]
-fn the_sea_rings_the_land_and_the_featured_biome_rings_the_start() {
+fn sea_and_featured_biome_ring() {
     // Novice's highlands, Uber 3's Neon City, Uber 9's mixed eight.
     for (tier, featured) in [
         (0, Some(Biome::Highlands)),
@@ -350,7 +348,7 @@ fn the_sea_rings_the_land_and_the_featured_biome_rings_the_start() {
                     }
                 }
             }
-            // OBSERVED: 83 to 100 % of rings 7 to 9 are the featured biome's (the port gives
+            // 83 to 100 % of rings 7 to 9 are the featured biome's (the port gives
             // Novice 84 to 100 %, Uber 3 68 to 89 % over 46 seeds).
             if featured.is_some() {
                 assert!(featured_hexes * 3 >= ringed * 2, "{tier} seed {seed:#x}");
@@ -360,7 +358,7 @@ fn the_sea_rings_the_land_and_the_featured_biome_rings_the_start() {
 }
 
 #[test]
-fn a_recipe_that_makes_no_world_is_refused() {
+fn refuses_empty_recipe() {
     let base = Recipe::newest(ZoneLevel::new(1).unwrap());
     let with = |change: &dyn Fn(&mut Recipe)| {
         let mut recipe = base.clone();
@@ -442,7 +440,7 @@ fn a_recipe_that_makes_no_world_is_refused() {
 }
 
 #[test]
-fn a_tier_world_is_its_store_row() {
+fn tier_world_is_store_row() {
     use libretrv_store::{Actor, NewWorld, Store, WorldKind};
     let mut store = Store::open_in_memory().unwrap();
     let mut row = |name: &str, kind, seed: Option<i64>, tier: Option<u8>| {
@@ -485,7 +483,7 @@ fn a_tier_world_is_its_store_row() {
 }
 
 #[test]
-fn each_tier_gets_its_own_seed_from_one_base() {
+fn tiers_get_own_seeds() {
     for base in [0, 1, u64::MAX] {
         let seeds: BTreeSet<u32> = ZoneLevel::all()
             .map(|tier| TierWorld::seed_for(base, tier))

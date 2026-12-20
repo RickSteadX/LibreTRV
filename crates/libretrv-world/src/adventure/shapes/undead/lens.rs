@@ -1,10 +1,7 @@
-//! The Cursed Vale's cave band (survey-undead 1.3 and 3.4): flat-floored halls and passages in
-//! one band, their floor near y 58 and their ceiling following the ground, in networks along the
-//! zero lines of a noise (`|f| < width`) inside regions a slower noise gates (about half the
-//! land). Near their walls they thin to a lens about y 67.5, so the walls are near vertical;
-//! under the high tablelands the floor rises a little. Where a third noise runs high the band
-//! opens to the sky ([`Mouths`]). Seed-free, at absolute block positions, as the official caves
-//! are.
+//! The Cursed Vale's cave band: flat-floored halls and passages in one band, their floor near y
+//! 58 and their ceiling following the ground. They run in networks along the zero lines of a
+//! noise (`|f| < width`). The networks lie inside regions a slower noise gates (about half the
+//! land).
 
 use serde::Deserialize;
 
@@ -12,8 +9,8 @@ use super::Fbm;
 use crate::adventure::shapes::toolbox::contour;
 use crate::worldgen::smoothstep;
 
-/// The steepest the passages' noise runs, in its units a block (ours: over its two octaves at a
-/// wavelength of 96, with room to spare): how far past a passage a ramp may reach is worked out
+/// The steepest the passages' noise runs, in its units a block (over its two octaves at a
+/// wavelength of 96, with room to spare). How far past a passage a ramp may reach is worked out
 /// from it before the noise's gradient is.
 const STEEPEST: f64 = 0.08;
 
@@ -33,7 +30,7 @@ struct Passages {
     width: f64,
 }
 
-/// The floor's `y`: `round(base + amp · noise)`, lifted by `lift[1]` a block of the top over
+/// The floor's `y`: `round(base + amp * noise)`, lifted by `lift[1]` a block of the top over
 /// `lift[0]`.
 #[derive(Debug, Clone, Copy, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -44,8 +41,8 @@ struct Floor {
     lift: [f64; 2],
 }
 
-/// The ground over the ceiling, in blocks: `slope · (top − from)` within `least` and `most`, give
-/// or take `amp · noise`.
+/// The ground over the ceiling, in blocks: `slope * (top - from)` within `least` and `most`, give
+/// or take `amp * noise`.
 #[derive(Debug, Clone, Copy, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Roof {
@@ -57,12 +54,8 @@ struct Roof {
     amp: f64,
 }
 
-/// The cave mouths (survey-undead 1.4): where `fbm` runs over `level` (fully `ramp` over it) the
-/// band opens to the sky along its passages, as pits whose floor is the cave's. Their roof thins
-/// to a `lip` of cells before it opens, so a pit's edge overhangs; on one side of a passage it
-/// opens less (`undercut`), so the roof's edge stands there over the cave running on under it,
-/// and on the other side the ground falls to the pit's floor as a ramp of `slope`, its top
-/// `overhang` blocks under the lip of the ground over it.
+/// The cave mouths: where `fbm` runs over `level` (fully `ramp` over it) the
+/// band opens to the sky along its passages, as pits whose floor is the cave's.
 #[derive(Debug, Clone, Copy, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Mouths {

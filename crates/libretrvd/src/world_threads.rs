@@ -1,23 +1,4 @@
-//! Each served world on a thread of its own, so that a crowded world holds up no other.
-//!
-//! A world thread (`trvd-world-<n>`, [`crate::store_actor`]) has a connection of its own to the
-//! database, which WAL lets read while another writes, and a world host that holds its world
-//! alone, made from the same [`HostRecipe`] as every other. A world is made or loaded on the
-//! thread that runs it ([`WorldThreads::make`]); the world connections send its jobs and
-//! movement there ([`crate::world::Instance::host`]). The store thread keeps a host of its own for
-//! what concerns no served world: an account in none, and the worlds' rows. With the store in
-//! memory, which has no second connection, every world runs on the store thread, in one host.
-//!
-//! A player that changes world leaves its old world on that world's thread and joins the new one
-//! on another, so the join waits for the leave: the account's [`Seats`] seat is taken at the join
-//! and given back once the leave ran, its writes done, and the next join reads what it wrote. A
-//! write the leave could not do goes with the seat to the store thread's host, which gives the
-//! seat back once it is written (`crate::world::host`'s `unsaved` module).
-//!
-//! The world connections run no checkpoint of their own: a commit past 1,000 pages of WAL would
-//! first copy them into the database file on the world's thread, tens of milliseconds on an SD
-//! card. A connection of [`serve_checkpoints`] copies them back passively instead, off every
-//! world's thread; the store thread's connection keeps its own.
+//! Each served world runs on its own thread, so that a crowded world holds up no other.
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -35,7 +16,7 @@ use crate::store_actor::{StoreActor, StoreHandle, WorldHandle};
 use crate::world::host::{HostRecipe, HostedWorld, WorldHost};
 
 /// How long a join waits for the account's leave of its last world ([`Seats`]); past it the
-/// join is refused as one of an account already in a world (ours).
+/// join is refused as one of an account already in a world.
 pub(crate) const SEAT_WAIT: Duration = Duration::from_secs(10);
 
 /// How worlds get their threads.
@@ -74,7 +55,7 @@ impl WorldThread {
 /// How often [`serve_checkpoints`] copies the WAL back into the database file.
 const CHECKPOINT_EVERY: Duration = Duration::from_secs(30);
 
-/// The world connections' checkpoints (module docs): every [`CHECKPOINT_EVERY`] until trvd stops,
+/// The world connections' checkpoints: every [`CHECKPOINT_EVERY`] until trvd stops,
 /// on a connection of its own to the database at `path`.
 pub(crate) fn serve_checkpoints(shared: &crate::server::Shared, path: PathBuf) {
     let stop = shared.shutdown.clone();
@@ -204,9 +185,9 @@ impl WorldThreads {
     }
 }
 
-/// The job that takes `session`'s player, of `account`, out of its world on the world's thread
-/// (module docs): `seat` goes back once the leave ran, or, with what the leave could not write,
-/// to the host of `store_thread`, which gives it back once that is written.
+/// The job that takes `session`'s player, of `account`, out of its world on the world's thread.
+/// `seat` goes back once the leave ran. Or, with what the leave could not write, it goes to the
+/// host of `store_thread`, which gives it back once that is written.
 pub(crate) fn leave_job(
     store_thread: WorldHandle,
     session: SessionId,
@@ -224,7 +205,7 @@ pub(crate) fn leave_job(
     }
 }
 
-/// Each account's seat in the worlds (module docs): taken at its player's join, given back once
+/// Each account's seat in the worlds: taken at its player's join, given back once
 /// its leave of that world ran.
 #[derive(Default)]
 pub(crate) struct Seats(Mutex<HashMap<AccountId, Arc<tokio::sync::Mutex<()>>>>);

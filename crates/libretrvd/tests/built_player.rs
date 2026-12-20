@@ -1,14 +1,6 @@
 //! The built player end to end: trvd builds each player's own entity into the hub entry, here
 //! the synthetic builder's made-up classes with the knight as the
-//! starter class, and libretrv-client logs in, switches class and buys one. A tap between them reads
-//! what trvd sends. The own entity in `WORLD_LOCAL_PLAYER_LOADED` field 2 keeps the client's
-//! rules for an own player, the 130 components in the official order and the starter class, and
-//! libretrv-client sees its containers in it: the bag, and the class inventory with every class's
-//! starter weapon; a bought class rebuilds the player as a switch does (a class the player does
-//! not own is played as a trial until then, in the world host's tests), the class inventory kept
-//! and the weapon binding moved to the new class's; a switch gives the switcher and the others
-//! the same class components, the others without what only the owner gets. Every value is made
-//! up.
+//! starter class, and libretrv-client logs in, switches class and buys one.
 
 mod support;
 
@@ -40,7 +32,7 @@ const CLASSES: usize = 18;
 /// animation set, the rig, the equipment, the class progression, the head's class, then the head's
 /// scale. The class inventory stays as it is: every class's gear is held at once.
 const SWITCH_ORDER: [u64; 7] = [0x194, 0x52, 0x50, 0x84, 0x14, 0xdc, 0x178];
-/// The class inventory's slot of a class's weapon: `class × 6 + 3` (FACT, `FUN_1406492a0`).
+/// The class inventory's slot of a class's weapon: `class * 6 + 3` (`FUN_1406492a0`).
 fn weapon_slot(class: i64) -> usize {
     usize::try_from(class * 6 + 3).unwrap()
 }
@@ -208,7 +200,7 @@ async fn own_switches(session: &mut libretrv_client::Session, ms: u64) -> Vec<Op
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_built_player_enters_with_its_own_entity_and_the_rules_hold() {
+async fn built_player_enters_with_entity() {
     let mut harness = Harness::start_with(owned_classes()).await;
     harness.allow_and_skip(GLYPH_A, ALPHA).await;
     let (session, tap) = enter(&harness, GLYPH_A).await;
@@ -283,7 +275,7 @@ async fn a_built_player_enters_with_its_own_entity_and_the_rules_hold() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_bought_class_rebuilds_the_built_player() {
+async fn bought_class_rebuilds_player() {
     let mut harness = Harness::start_with(owned_classes()).await;
     let account = harness.allow_and_skip(GLYPH_A, ALPHA).await;
     // The player holds the class's price in credits.
@@ -295,12 +287,12 @@ async fn a_bought_class_rebuilds_the_built_player() {
     let entry_bar = prefab_ids(entry.component(0x194).unwrap());
     assert!(!entry_bar.is_empty());
 
-    // Bought for its credits, as a coin gives a class: first the class owned, the knight still
-    // active; then the grant's events, the update of the items and wallet, the class
-    // inventory's delta the ice mage's starter weapon, and the own update that changes the
-    // player into the ice mage in place, the class's components in the official update's order:
-    // the bar's delta holds the class's abilities with fresh ids, every other item kept as it
-    // was.
+    // Bought for its credits, as a coin gives a class. First the class is owned, the knight still
+    // active. Then come the grant's events, the update of the items and wallet, and the class
+    // inventory's delta, the ice mage's starter weapon. Then the update of the player's own entity
+    // that changes the player into the ice mage in place. The class's components are in the
+    // official update's order. The bar's delta holds the class's abilities with fresh ids, every
+    // other item kept as it was.
     a.send_net_event(&purchase_in(ICEMAGE_PRODUCT, "TWC"))
         .await
         .unwrap();
@@ -373,7 +365,7 @@ async fn a_bought_class_rebuilds_the_built_player() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_switch_sends_the_switcher_and_the_others_the_same_class_components() {
+async fn switch_sends_same_class_components() {
     let harness = Harness::start().await;
     harness.allow_and_skip(GLYPH_A, ALPHA).await;
     harness.allow_and_skip(GLYPH_B, BETA).await;

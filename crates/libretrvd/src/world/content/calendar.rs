@@ -1,27 +1,6 @@
 //! The yearly event calendar, data/events.yaml: what is on at an instant ([`Calendar::today`]),
 //! the yearly events with their schedule ids, Welcome features, live events and invasions, the
 //! season, the month's Wild Mana and scavenger hunts, and the week's bonus.
-//!
-//! Every period starts at 11:00 UTC (OBSERVED: each window of S1's 0x2FA and of the 2026
-//! captures). The official yearly events start on a Tuesday and last two weeks (OBSERVED for every
-//! `<month><year>_event_reward` of 2021 to 2026); trvd repeats each year on the Tuesday its 2026
-//! one started on, counted in its month (ours: the official Tuesdays move a little from year to
-//! year). The week's bonus runs Monday to Monday (OBSERVED: Fast Invasions 2026-10-19, Double
-//! Star Bar 2026-11-23, Bonus XP 2026-11-30), in a rotation of ours that holds the three observed
-//! weeks; the Bonus Week runs a weekend, Friday to Monday (OBSERVED tf: 2026-12-04 to 12-07), on
-//! the month's first Friday (ours). A merchant's visit (`visits`) runs every few days from a date,
-//! its effects worn and its Welcome feature in slot 2 where the bonus weekend's is not; a
-//! merchant's stock of the month (`monthly_stock`) is a schedule event a month (data/events.yaml
-//! says what is observed). A store sale (`sales`) lowers its products' prices while it runs (ours: the
-//! official sales are live-ops; their Welcome keys and images FACT), its Welcome feature in slot 2
-//! where neither the bonus weekend's nor a visit's is. The seasons start
-//! on the 1st of March, June, September and December (OBSERVED: `seasonal_fall_empty` and the
-//! `ugc_adventure_box_<season>` events). Every player wears the day's effect (`weekdays`, the
-//! 11:00 UTC day's) and the featured biome's (`featured_biome`, a week each in turn), with the
-//! yearly calendar on or off (ours: they are the clock's, as the Daily Bonus's day is).
-//!
-//! What uses it: the schedule's lists ([`super::EventSchedule::with_calendar`]), the live events
-//! of a world made ([`Calendar::live_at`]), the bonuses and invasions of the world hosts.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::LazyLock;
@@ -35,13 +14,13 @@ const EVENTS_YAML: &str = include_str!("../../../../../data/events.yaml");
 const HOUR: i64 = 3_600_000;
 const DAY: i64 = 24 * HOUR;
 const WEEK: i64 = 7 * DAY;
-/// When every period starts, 11:00 UTC (OBSERVED).
+/// When every period starts, 11:00 UTC.
 const ROLLOVER: i64 = 11 * HOUR;
 /// The weekday of 1970-01-01, Monday 0: a Thursday.
 const EPOCH_WEEKDAY: i64 = 3;
 const TUESDAY: i64 = 1;
 const FRIDAY: i64 = 4;
-/// How many years after the load's the store's catalogue holds the calendar's sales for (ours: a
+/// How many years after the load's the store's catalogue holds the calendar's sales for (a
 /// server runs that long between two restarts at most).
 const SALE_YEARS: i64 = 4;
 
@@ -282,7 +261,6 @@ pub struct Weekly {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Weekend {
-    /// The bonus.
     pub bonus: Bonus,
     /// Which Friday of the month it starts on, 1 to 4.
     pub friday: u8,
@@ -328,9 +306,9 @@ pub struct MonthlyStock {
     pub sets: Vec<String>,
 }
 
-/// A store sale of data/events.yaml `sales`: `percent` off the credit prices of its `products`, of
-/// every product of its `tabs`, of every product whose id starts with one of its `prefixes` and,
-/// with `packs`, of every pack, from `start`'s 11:00 UTC for `days`.
+/// A store sale of data/events.yaml `sales`: `percent` off the credit prices of its `products` and
+/// of every product of its `tabs`. Also of every product whose id starts with one of its
+/// `prefixes` and, with `packs`, of every pack. It runs from `start`'s 11:00 UTC for `days`.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SaleEvent {
@@ -364,7 +342,6 @@ pub struct BonusRow {
 pub struct CalendarData {
     /// The yearly events.
     pub events: Vec<YearlyEvent>,
-    /// The seasons.
     pub seasons: Vec<SeasonRow>,
     /// The month's live events.
     pub monthly: Monthly,
@@ -372,12 +349,10 @@ pub struct CalendarData {
     pub weekly: Weekly,
     /// Each bonus's Welcome feature.
     pub bonuses: BTreeMap<Bonus, BonusRow>,
-    /// The invasions.
     pub invasions: Invasions,
     /// The day's effect, Monday's first.
     #[serde(default)]
     pub weekdays: Vec<String>,
-    /// The featured biome.
     #[serde(default)]
     pub featured_biome: Option<FeaturedBiome>,
     /// The merchants' visits to the hub.
@@ -393,10 +368,6 @@ pub struct CalendarData {
 
 impl CalendarData {
     /// The data file built into the binary.
-    ///
-    /// # Panics
-    ///
-    /// Never: the tests read it.
     pub fn builtin() -> &'static Self {
         static BUILTIN: LazyLock<CalendarData> =
             LazyLock::new(|| CalendarData::parse(EVENTS_YAML).expect("built-in event calendar"));
@@ -405,10 +376,6 @@ impl CalendarData {
 
     /// The calendar of `text`; a day that names none, an event of no days, a season or monthly
     /// rotation without a row, or a weekly bonus without its row refuses it.
-    ///
-    /// # Errors
-    ///
-    /// What is wrong, in words.
     pub fn parse(text: &str) -> Result<Self, String> {
         let data: Self = serde_norway::from_str(text).map_err(|error| error.to_string())?;
         for event in &data.events {
@@ -543,7 +510,6 @@ pub struct Shown {
 /// What is on at an instant ([`Calendar::today`]).
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Today {
-    /// The bonuses on.
     pub bonuses: BTreeSet<Bonus>,
     /// The live events on (world.live_events keys), the config's and the calendar's.
     pub live: Vec<String>,
@@ -617,7 +583,7 @@ impl Calendar {
         self.data
     }
 
-    /// What is on at `now`, Unix ms (module docs).
+    /// What is on at `now`, Unix ms.
     #[must_use]
     pub fn today(&self, now: i64) -> Today {
         let mut today = Today {
@@ -723,9 +689,9 @@ impl Calendar {
     }
 
     /// The invader of an adventure world of zone level `level` made on `today`, a data/mobs.yaml
-    /// roster name, and the time between two warnings, seconds (data/events.yaml `invasions`, its
-    /// fast time in a Fast Invasions week): `today`'s event's invader from its `from_level`, else
-    /// the standard one from its own, none below.
+    /// roster name. Also the time between two warnings, seconds (data/events.yaml `invasions`,
+    /// its fast time in a Fast Invasions week). It is `today`'s event's invader from its
+    /// `from_level`, else the standard one from its own, none below.
     #[must_use]
     pub fn invader(&self, today: &Today, level: u8) -> Option<(&str, f64)> {
         let invasions = &self.data.invasions;
@@ -752,7 +718,7 @@ impl Calendar {
     }
 
     /// The schedule ids of the yearly events and seasons that started from `from` to `now`, each
-    /// with its window, in the order they started (module docs).
+    /// with its window, in the order they started.
     #[must_use]
     pub fn started(&self, from: i64, now: i64) -> Vec<Occurrence> {
         if !self.on || from > now {
@@ -1087,7 +1053,7 @@ pub(crate) mod tests {
     }
 
     /// The built-in calendar meets every observed window of 2025 and 2026 (data/events.yaml's
-    /// OBSERVED rows), its week bonuses theirs, and its seasons and months turn at 11:00 UTC.
+    /// Seen rows), its week bonuses theirs, and its seasons and months turn at 11:00 UTC.
     #[test]
     fn the_calendar_holds_the_observed_windows() {
         let calendar = on();
@@ -1206,11 +1172,12 @@ pub(crate) mod tests {
         assert!(off.started(at(2026, 1, 1), at(2026, 12, 1)).is_empty());
     }
 
-    /// Every player wears the 11:00 UTC day's effect (OBSERVED: Monday 10-26 at 04:14 UTC wore
-    /// Sunday's) and the featured biome's, Neon the week of 2026-10-19 (OBSERVED Tuesday 10-20 and
-    /// Wednesday 10-21) and the next biome each week after (ours); the yearly calendar off too.
+    /// Every player wears the 11:00 UTC day's effect (Monday 10-26 at 04:14 UTC wore Sunday's)
+    /// and the featured biome's. That is Neon the week of 2026-10-19 (seen Tuesday 10-20 and
+    /// Wednesday 10-21) and the next biome each week after. This holds with the yearly
+    /// calendar off too.
     #[test]
-    fn every_player_wears_the_days_and_the_featured_biomes_effect() {
+    fn players_wear_daily_effects() {
         let worn = |calendar: &Calendar, at: i64| -> Vec<String> {
             let effects = calendar.today(at).effects.into_iter();
             let days = |path: &String| path.contains("effects/event_");

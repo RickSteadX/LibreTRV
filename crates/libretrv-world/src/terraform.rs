@@ -1,30 +1,5 @@
 //! Terraforming a club's world: a terraformer turns one zone of it into the zone of its objective
-//! (docs/flows.md "Terraforming", OBSERVED 2 in the owner's recording of 2026-12-05).
-//!
-//! The client runs the flow: the player picks a zone on the map, its client sends
-//! `SetZoneId (zone key)` once the camera arrives, counts ten seconds down itself, and sends
-//! `StartZoneChange ()` (FACT, the terraformer's 0x152). trvd checks the pick here
-//! ([`crate::Registry::terraform_site`]); a terraform stores the zone with the item's take, then
-//! makes it ([`crate::Registry::terraformed`]): the zone becomes a fixed zone of the objective on
-//! its hex ([`ClubTemplate::terraform`]), its ground is made anew from it, and what stood in it
-//! goes: the block edits and the objects whose column is the zone's, and the followers there come
-//! back under new ids (OBSERVED: the zone's linked portal and the pet despawned, the pet came
-//! back). Builds outside the zone stay.
-//!
-//! Each objective's zone is data/terraforming.yaml's: nine observed templates, the rest ours. The
-//! zone's [`Area`], its block columns and the map columns its new ground reaches, goes to the
-//! player at its pick and again, made anew, after the terraform.
-//!
-//! The rules trvd makes (ours unless marked), as [`crate::Registry::terraform_site`] applies them:
-//!
-//! | Check | Refused with |
-//! |---|---|
-//! | the player is in a club's world of template 2's land ([`ClubTemplate::terraformable`]) | `NotTerraformable` |
-//! | its rank holds Terraform (FACT the permission and the client's own check, `FUN_14029c150`; INFERRED the server's) | `NoPermission` |
-//! | the key names a hex of the world's grid within its bounds | `NoZone` |
-//! | the item is a terraformer the player holds where a use takes it | `NoTerraformer` |
-//! | its objective is one of data/terraforming.yaml's | `UnknownObjective` |
-//! | no club fixture stands in the zone (`$TerraformBlockedByFixture`, FACT inst) | `BlockedByFixture` |
+//! (seen twice in a capture).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::LazyLock;
@@ -43,21 +18,22 @@ use crate::inventory::ContainerKind;
 use crate::worlds::Biome;
 use crate::zones::{Hex, Placement, ZoneLayout, ZoneRule};
 
-/// The path a terraformer's objective starts with (FACT inst, the 33 terraformers); the rest is a
+/// The path a terraformer's objective starts with (inst, the 33 terraformers); the rest is a
 /// key of data/terraforming.yaml.
 pub const OBJECTIVE_PREFIX: &str = "scenario/objective/home/";
 
-/// The text a fixture in the zone refuses a terraform with (FACT inst: "A placed fixture is
-/// blocking this terraform..."; INFERRED that the server sends it).
+/// The text a fixture in the zone refuses a terraform with, "A placed fixture is
+/// blocking this terraform...". The server is assumed to send it.
 pub const BLOCKED_BY_FIXTURE: &str = "$TerraformBlockedByFixture";
 
-/// The text a rank without Terraform is refused with (FACT inst, the client's own).
+/// The text a rank without Terraform is refused with (inst, the client's own).
 pub const BAD_PERMISSIONS: &str = "$TerraformBadPermissions";
 
-/// The text an objective trvd has no zone of is refused with (FACT inst; INFERRED the server's).
+/// The text an objective trvd has no zone of is refused with. The server is assumed to send
+/// it.
 pub const INVALID_OBJECTIVE: &str = "$TerraformInvalidStylingObjective";
 
-/// Why a terraform is refused (module docs).
+/// Why a terraform is refused.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TerraformRefusal {
     /// The player is in no world, or in one that is no club's world of template 2's land.
@@ -75,7 +51,7 @@ pub enum TerraformRefusal {
 }
 
 impl TerraformRefusal {
-    /// The notice the player is shown, a text key of the install's (FACT the texts); none for a
+    /// The notice the player is shown, a text key of the install's (the texts); none for a
     /// request its own client never sends.
     #[must_use]
     pub fn notice(self) -> Option<&'static str> {
@@ -161,10 +137,7 @@ pub struct Area {
 }
 
 impl Area {
-    /// The area of `hex` in a world of the zone grid `zones` within `bounds`. A block column is the
-    /// zone's when its warped cell is the hex, the cell its ground follows; a cell never reaches past
-    /// its hex's centre ± 2 hex sizes (FACT, the client's box, `FUN_140953170`). The map columns of
-    /// the box are sampled every 4 blocks.
+    /// The area of `hex` in a world of the zone grid `zones` within `bounds`.
     #[must_use]
     pub fn of(zones: &ZoneLayout, hex: Hex, bounds: &Aabb) -> Self {
         const STEP: i32 = 4;
@@ -322,7 +295,7 @@ struct Row {
     clouds: Option<String>,
 }
 
-/// Every zone a terraform makes holds f22 2 (OBSERVED, every terraformed zone).
+/// Every zone a terraform makes holds f22 2 (every terraformed zone).
 const F22: i32 = 2;
 
 impl Row {
@@ -375,12 +348,8 @@ impl Row {
 }
 
 impl crate::Registry {
-    /// Whether the player of `session` may terraform the zone `key` (`(r << 16) | (q & 0xFFFF)`,
-    /// FACT) of its world with its item `item` now (module docs): the terraform it would make.
-    ///
-    /// # Errors
-    ///
-    /// The [`TerraformRefusal`] of the first check that fails.
+    /// Whether the player of `session` may terraform the zone `key` (`(r << 16) | (q & 0xFFFF)`)
+    /// of its world with its item `item` now: the terraform it would make.
     pub fn terraform_site(
         &self,
         session: SessionId,
@@ -436,16 +405,11 @@ impl crate::Registry {
     }
 
     /// Makes the terraform of `site`, stored already with its item's take
-    /// (`libretrv_store::Worlds::terraform`), at `now` (module docs): the world's template takes its
-    /// zone and its ground is made anew from the world's stored terraforms; the block edits and the
-    /// objects whose column is the zone's go from the store and the world (a store that refuses an
-    /// object, one holding items, keeps it, as does a trade post in use), and the followers in its
-    /// area come back under new ids.
-    ///
-    /// # Errors
-    ///
-    /// [`WorldError::UnknownWorld`] for a world not loaded; the store's or the factory's error, the
-    /// world then as it was.
+    /// (`libretrv_store::Worlds::terraform`), at `now`. The world's template takes its zone, and
+    /// its ground is made anew from the world's stored terraforms. The block edits and the objects
+    /// whose column is the zone's go from the store and the world. A store that refuses an object,
+    /// one holding items, keeps it, as does a trade post in use. The followers in its area come
+    /// back under new ids.
     pub fn terraformed(
         &mut self,
         store: &mut Store,
@@ -509,10 +473,9 @@ impl crate::Registry {
     }
 
     /// Of `origins`, the map columns the player of `session` is sent at once, as its world's ground
-    /// makes them now (a terraform's [`Area`]): [`crate::WorldEvent::ColumnsDue`] of those the
-    /// ground pool has made, then the objects in them, those taken from `origins`; the pool makes the
-    /// others, which stay. Nothing for a player in no world or one that keeps no column views, and
-    /// `origins` is emptied then.
+    /// makes them now (a terraform's [`Area`]). First [`crate::WorldEvent::ColumnsDue`] of those
+    /// the ground pool has made, then the objects in them, those taken from `origins`. The pool
+    /// makes the others, which stay.
     pub fn area_columns(
         &mut self,
         session: SessionId,

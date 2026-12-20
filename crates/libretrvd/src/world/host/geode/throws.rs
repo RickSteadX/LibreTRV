@@ -1,10 +1,4 @@
-//! The Thumper and the thrown consumables in a cave on the wire (G10b). The Thumper is a module
-//! tool the engine runs (G10a's tools.yaml): its Begin and End go to it as the other tools' do,
-//! and its `SetAimDirectionAndFire` on 57, which names no counter here, is its Throw under the
-//! counter its begin holds (`libretrv_world::geode::throws::thumper_counter`), through the inbox
-//! (its bar check, its take, the cave's answer). A consumable from the 0x368 stack goes today's
-//! engine path (`crate::world::actions`: its begin held, its fire the inbox's Throw, the take one
-//! of its stack). A totem's glow entries go out as 0x316 updates (`libretrv_world::geode::reveal`).
+//! The Thumper and the thrown consumables in a cave on the wire.
 use std::time::Instant;
 
 use libretrv_codec::RawMessage;
@@ -32,7 +26,7 @@ pub(in crate::world) fn end(context: &Context<'_>, params: &[Param]) -> Route<An
     super::module_tools::end(context, params)
 }
 
-/// An item RPC on 57, `SetAimDirectionAndFire (aim)`: the Thumper's Throw (module docs); a
+/// An item RPC on 57, `SetAimDirectionAndFire (aim)`: the Thumper's Throw; a
 /// consumable's, or one of no Thumper begin, today's.
 pub(crate) fn fire(
     world: &mut WorldHost,

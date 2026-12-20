@@ -1,8 +1,4 @@
 //! Schema migrations, tracked with `PRAGMA user_version`.
-//!
-//! Each migration is an SQL file `migrations/NNNN_name.sql` embedded at compile time. They run in
-//! order, each in its own transaction together with the `user_version` bump, so a crash leaves the
-//! database at a whole version. Existing migrations are never edited; changes get a new file.
 
 use rusqlite::Connection;
 use tracing::info;
@@ -126,7 +122,7 @@ mod tests {
     use crate::Store;
 
     #[test]
-    fn migrations_are_contiguous_and_named_after_their_version() {
+    fn migrations_are_contiguous() {
         for (index, migration) in MIGRATIONS.iter().enumerate() {
             let expected = u32::try_from(index + 1).unwrap();
             assert_eq!(migration.version, expected);
@@ -140,7 +136,7 @@ mod tests {
     }
 
     #[test]
-    fn every_sql_file_in_the_directory_is_embedded() {
+    fn embeds_every_sql_file() {
         let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("migrations");
         let mut on_disk: Vec<String> = std::fs::read_dir(dir)
             .unwrap()
@@ -153,7 +149,7 @@ mod tests {
     }
 
     #[test]
-    fn fresh_database_reaches_latest_version_with_full_schema() {
+    fn fresh_db_reaches_latest() {
         let store = Store::open_in_memory().unwrap();
         assert_eq!(store.schema_version().unwrap(), latest_version());
         let mut tables: Vec<String> = store
@@ -254,7 +250,7 @@ mod tests {
     }
 
     #[test]
-    fn a_world_of_an_older_store_keeps_its_protection_on() {
+    fn old_world_keeps_protection() {
         let mut conn = Connection::open_in_memory().unwrap();
         for migration in MIGRATIONS.iter().filter(|migration| migration.version <= 3) {
             conn.execute_batch(migration.sql).unwrap();
@@ -283,7 +279,7 @@ mod tests {
     }
 
     #[test]
-    fn an_older_store_gains_an_empty_items_table() {
+    fn old_store_gains_items_table() {
         let mut conn = Connection::open_in_memory().unwrap();
         for migration in MIGRATIONS.iter().filter(|migration| migration.version <= 4) {
             conn.execute_batch(migration.sql).unwrap();
@@ -312,7 +308,7 @@ mod tests {
     }
 
     #[test]
-    fn an_older_store_keeps_its_worlds_without_a_tier() {
+    fn old_worlds_get_no_tier() {
         let mut conn = Connection::open_in_memory().unwrap();
         for migration in MIGRATIONS.iter().filter(|migration| migration.version <= 5) {
             conn.execute_batch(migration.sql).unwrap();
@@ -350,7 +346,7 @@ mod tests {
     }
 
     #[test]
-    fn an_older_store_keeps_its_worlds_and_what_names_them_as_the_kinds_widen() {
+    fn old_worlds_survive_kind_widening() {
         let mut conn = Connection::open_in_memory().unwrap();
         conn.pragma_update(None, "foreign_keys", "ON").unwrap();
         for migration in MIGRATIONS
@@ -384,7 +380,7 @@ mod tests {
     }
 
     #[test]
-    fn a_store_of_17_loses_its_removed_collectables_and_its_marker_is_taken_once() {
+    fn v17_drops_removed_collectables() {
         let conn = Connection::open_in_memory().unwrap();
         for migration in MIGRATIONS.iter().filter(|m| m.version <= 17) {
             conn.execute_batch(migration.sql).unwrap();
@@ -417,7 +413,7 @@ mod tests {
     }
 
     #[test]
-    fn a_store_of_18_never_gives_a_deleted_world_id_again() {
+    fn v18_never_reuses_world_id() {
         let mut conn = Connection::open_in_memory().unwrap();
         conn.pragma_update(None, "foreign_keys", "ON").unwrap();
         for migration in MIGRATIONS.iter().filter(|m| m.version <= 18) {
@@ -442,7 +438,7 @@ mod tests {
 
     /// 0047 widens the kinds with 'delve' and keeps the likes, which would cascade on the drop.
     #[test]
-    fn a_store_of_46_keeps_its_likes_and_takes_delve_worlds() {
+    fn v46_keeps_likes_adds_delves() {
         let mut conn = Connection::open_in_memory().unwrap();
         conn.pragma_update(None, "foreign_keys", "ON").unwrap();
         for migration in MIGRATIONS.iter().filter(|m| m.version <= 46) {
@@ -470,7 +466,7 @@ mod tests {
 
     /// 0048 widens the kinds with 'geode_cave' and keeps the worlds, their likes and the id mark.
     #[test]
-    fn a_store_of_47_keeps_its_worlds_likes_and_sequence_and_takes_geode_caves() {
+    fn v47_keeps_worlds_adds_geodes() {
         let mut conn = Connection::open_in_memory().unwrap();
         conn.pragma_update(None, "foreign_keys", "ON").unwrap();
         for migration in MIGRATIONS.iter().filter(|m| m.version <= 47) {

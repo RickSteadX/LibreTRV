@@ -1,11 +1,4 @@
-//! Chat end to end. Players' lines reach those who hear their channel, and come back to the
-//! speaker: the say and world channels of its world, and the global channels of its language. The
-//! `!` lines of an account in `admin.chat_accounts` are answered with system lines on its AS
-//! connection; `!spawn` brings mobs into being, born from their prefabs as the mob catalog builds
-//! them (the synthetic catalog: the counts of the observed births, no install), for every player
-//! of its world, with their activation updates, and for those who enter later; `!despawn` takes
-//! them away; the `!` lines of anyone else, or of everyone when the list is empty, are chat and
-//! change nothing. Spawn templates are made up (tests/support), never captured bytes.
+//! Chat end to end.
 
 mod support;
 
@@ -74,11 +67,11 @@ fn mob_named(name: &str) -> &'static Mob {
 }
 
 /// A birth of `mob` read through libretrv-entity's reader: the eight components of the captured
-/// births in their order, the position, the ability `slot` in slot 0 with the id after the
-/// mob's, the home block under the mob, a yaw, the hub's tag and the mob's health (the roster's
-/// own, else the MaxHealth its birth tells), or the health its own effects' mods in 0x0E f1 give
-/// it; after the eight, for a mob whose prefab is of another team than the mobs', 0x0C with the
-/// mobs' team alone.
+/// births in their order. Then the position, the ability `slot` in slot 0 with the id after the
+/// mob's, the home block under the mob, a yaw and the hub's tag. Then the mob's health (the
+/// roster's own, else the MaxHealth its birth tells), or the health its own effects' mods in
+/// 0x0E f1 give it. After the eight, for a mob whose prefab is of another team than the mobs',
+/// comes 0x0C with the mobs' team alone.
 fn check_birth(birth: &Birth, mob: &Mob, slot: &str) {
     let view = UpdateView::parse(&birth.overrides).expect("the birth reads");
     let components: Vec<u64> = view.wires().collect();
@@ -139,7 +132,7 @@ fn check_birth(birth: &Birth, mob: &Mob, slot: &str) {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn an_admin_spawns_mobs_for_everyone_in_its_world() {
+async fn admin_spawns_visible_mobs() {
     let harness = chat_harness().await;
     assert_eq!(
         harness.allow_and_skip(ADMIN, "Admin").await,
@@ -333,9 +326,9 @@ async fn an_admin_spawns_mobs_for_everyone_in_its_world() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn spawn_five_fae_stand_apart_without_templates() {
+async fn five_fae_stand_apart() {
     // Five fae from the catalog's prefab alone, each born on its own block around the admin, at
-    // data/tuning.yaml's admin_spawn offsets (R0 saw five separate bodies on the rig).
+    // data/tuning.yaml's admin_spawn offsets (the real client showed five separate bodies).
     let harness = chat_harness().await;
     harness.allow_and_skip(ADMIN, "Admin").await;
     harness.allow_and_skip(WATCHER, "Watcher").await;
@@ -362,7 +355,7 @@ async fn spawn_five_fae_stand_apart_without_templates() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn spawning_needs_the_installs_prefab_of_the_mob() {
+async fn spawn_needs_mob_prefab() {
     // Without a mob catalog, as on the placeholder content, `!spawn` says so and nothing reaches
     // the world.
     let bare = Harness::start_with(Options {
@@ -502,7 +495,7 @@ async fn expect_chat_error(conn: &mut Client) -> i32 {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn chat_lines_are_held_to_the_clients_length_and_a_pace() {
+async fn chat_length_and_rate_limited() {
     // The default length and burst; a refill slower than any test run, so the pace stays spent.
     let limits = libretrvd::ChatLimits {
         refill: Duration::from_secs(600),
@@ -553,7 +546,7 @@ async fn chat_lines_are_held_to_the_clients_length_and_a_pace() {
 /// aside, goes nowhere and is answered `$Broadcast_TooSpammy`; a fifth chat channel is refused
 /// `CHAT_ERROR` 6, `$ChatError_TooManyChannels`.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_repeated_line_and_a_fifth_channel_are_refused() {
+async fn refuses_repeats_and_fifth_channel() {
     let harness = Harness::start().await;
     harness.allow_and_skip(WATCHER, "Watcher").await;
     harness.allow_and_skip(LATER, "Later").await;
@@ -601,7 +594,7 @@ async fn join_global(conn: &mut Client, name: &str) {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn players_hear_each_others_lines_by_channel() {
+async fn players_hear_by_channel() {
     let harness = Harness::start().await;
     harness.allow_and_skip(ADMIN, "Alpha").await;
     harness.allow_and_skip(WATCHER, "Beta").await;
@@ -693,7 +686,7 @@ async fn join_trade(conn: &mut Client, asked: &str) {
 /// A player joins Trade chat (`/join trade`, in any case) and a line there reaches only Trade's
 /// members; `/leave trade` takes a member out.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_trade_line_reaches_only_the_trade_channels_members() {
+async fn trade_line_reaches_members_only() {
     let harness = Harness::start().await;
     harness.allow_and_skip(ADMIN, "Alpha").await;
     harness.allow_and_skip(WATCHER, "Beta").await;
@@ -797,10 +790,10 @@ fn slot_paths(birth: &Birth) -> Vec<(u64, String)> {
         .collect()
 }
 
-/// `!titan` brings a floor's Titan with its slots, tags and level (OBSERVED 103-463
+/// `!titan` brings a floor's Titan with its slots, tags and level (103-463
 /// capture).
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn an_admin_brings_a_floors_titan_with_its_slots_tags_and_level() {
+async fn admin_brings_floor_titan() {
     let Some((harness, _)) = install_harness().await else {
         return;
     };
@@ -903,7 +896,7 @@ async fn health_bar_list(conn: &mut Client, service: u64, skip: bool) -> Vec<i64
 
 /// A Titan is on the world health list from its birth to its removal.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_titan_is_on_the_world_health_list_from_its_birth_to_its_removal() {
+async fn titan_on_health_list() {
     const SERVICE: u64 = 3;
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("entry.jsonl");
@@ -927,7 +920,7 @@ async fn a_titan_is_on_the_world_health_list_from_its_birth_to_its_removal() {
     harness.allow_and_skip(ADMIN, "Admin").await;
     harness.allow_and_skip(LATER, "Later").await;
     let mut admin = enter(&harness, ADMIN, EMAIL_A, 1).await;
-    // The entry's service after the own entity; then a roster boss, which adds nothing.
+    // The entry's service after the player's own entity; then a roster boss, which adds nothing.
     admin.world.expect(wire::WorldServiceState::TYPE_ID).await;
     command(&mut admin.as_conn, "!spawn punchbot_boss").await;
     expect_births(&mut admin.world, 1).await;
@@ -953,18 +946,18 @@ async fn a_titan_is_on_the_world_health_list_from_its_birth_to_its_removal() {
     }
 }
 
-/// A Titan's own buff at its birth triples its health where its tags allow (OBSERVED 103-463
+/// A Titan's own buff at its birth triples its health where its tags allow (103-463
 /// capture), over its MaxHealth at its floor's level by the zone curve: the Ultra Hydrakken's
 /// 0x02 f22, past 2^31, goes whole as a double.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_titans_own_buff_at_its_birth_triples_its_health_where_its_tags_allow() {
+async fn titan_buff_triples_health() {
     let Some((harness, _)) = install_harness().await else {
         return;
     };
     harness.allow_and_skip(ADMIN, "Admin").await;
     let mut admin = enter(&harness, ADMIN, EMAIL_A, 1).await;
     let (dreadnought, hydra) = ("npc/shadowtitan/dreadnought", "npc/shadowtitan/hydra");
-    // Their floors' levels (FACT, floor_sets.binfab): floor 5 Normal 8, floor 4 Ultra 12 and
+    // Their floors' levels (floor_sets.binfab): floor 5 Normal 8, floor 4 Ultra 12 and
     // Hard 10.
     for (line, times, mods, (titan, level)) in [
         ("!titan 5", 3.0, 1, (dreadnought, 8)),
@@ -1023,7 +1016,7 @@ async fn a_titans_own_buff_at_its_birth_triples_its_health_where_its_tags_allow(
 
 /// Every `!spawn` name of the install is born well formed; counts and sizes only.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn the_installs_mobs_are_born_well_formed() {
+async fn installed_mobs_well_formed() {
     let Some((harness, mobs)) = install_harness().await else {
         return;
     };
@@ -1077,7 +1070,7 @@ async fn the_installs_mobs_are_born_well_formed() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn an_admin_switches_pvp_for_its_world() {
+async fn admin_toggles_pvp() {
     let harness = chat_harness().await;
     harness.allow_and_skip(ADMIN, "Admin").await;
     let mut admin = enter(&harness, ADMIN, EMAIL_A, 1).await;
@@ -1120,7 +1113,7 @@ async fn an_admin_switches_pvp_for_its_world() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn an_admin_switches_the_protection_of_its_world() {
+async fn admin_toggles_protection() {
     use libretrv_codec::generated::exe_103_457 as wire;
 
     // A shared hub entry of four synthetic ground columns, each owned by 1 (field 4).
@@ -1204,8 +1197,8 @@ async fn an_admin_switches_the_protection_of_its_world() {
     assert!(worlds.iter().all(|world| world.protection));
 }
 
-/// The active class's experience in the class progression 0x14 of an update of the own entity:
-/// field 1 at the index field 2 names.
+/// The active class's experience in the class progression 0x14 of an update of the player's own
+/// entity: field 1 at the index field 2 names.
 fn class_xp(message: &libretrv_codec::RawMessage) -> Option<i64> {
     let run = message.field(1)?.value.as_bytes()?.to_vec();
     let view = UpdateView::parse(&run).ok()?;
@@ -1223,7 +1216,7 @@ fn class_xp(message: &libretrv_codec::RawMessage) -> Option<i64> {
 }
 
 /// Uses class abilities beside a spawned fae until it dies; the experience the kill granted and
-/// the own update that followed it.
+/// the update of the player's own entity that followed it.
 async fn kill_a_fae(
     admin: &mut Player,
 ) -> (
@@ -1285,7 +1278,7 @@ async fn kill_a_fae(
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_kill_grants_experience_that_the_next_entry_keeps() {
+async fn kill_experience_persists() {
     use libretrvd::world::net_event::Param;
 
     let harness = chat_harness().await;
@@ -1311,7 +1304,7 @@ async fn a_kill_grants_experience_that_the_next_entry_keeps() {
 
 /// `!drop` of a sword waits for its loot, and a potion's cube collects itself.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_dropped_sword_waits_for_its_loot_and_a_potion_collects_itself() {
+async fn potion_drop_self_collects() {
     use libretrv_content::tables::{Gear, ItemCatalog, ItemDef};
     use libretrv_world::WorldContent;
 

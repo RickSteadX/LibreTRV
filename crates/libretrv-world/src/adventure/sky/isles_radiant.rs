@@ -1,20 +1,5 @@
-//! The Cursed Skylands' radiant islands (notes/sky/plan.md U7, gems G33): zone 12's
-//! `biome/radiant01`. The Sky Realm's own islands stay land.rs's.
-//!
-//! - **Bodies.** The Sky Realm's islands, by its row's placement, sizes and levels
-//!   (data/biomes.yaml `radiant01.sky.islands`, the Radiant Ruins capture's; gen-radiant §18 keeps
-//!   them), each centred in the zone; and every site of the world's disc list
-//!   ([`super::isles_undead::Discs`], zones 9-10's discs). A disc that crosses into zone 12 is so
-//!   one body with one plane on both sides (ours, gap-1-5 §3.3 candidate (a); OBSERVED 121 of 121
-//!   disc columns at a zone-12 border with a body across at their plane).
-//! - **The plane rule** (OBSERVED, gen-radiant §6-§7): each body a flat plane P, level − 2; a cap
-//!   of grass on [P, P + hill], hill at most the body's amplitude; a keel of stone on [P − depth,
-//!   P − 1]; whole thin columns dirt, keel and cap, never dirt over grass ([`RadiantRow`]).
-//! - Clipped at the zone's border (OBSERVED, gen-radiant §8): cells stand only in the ground's own
-//!   columns. Two bodies over one column keep the higher top's cells where they meet.
-//!
-//! The helpers the undead islands share are here: the scatter of sites ([`Scatter`], [`Sites`]),
-//! the outlines ([`Outline`]) and the column's runs ([`Run`], [`stack`]).
+//! Grows the Cursed Skylands' radiant islands: zone 12's `biome/radiant01`. The Sky Realm's own
+//! islands stay land.rs's.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -29,11 +14,6 @@ use crate::worldgen::mix;
 use crate::worlds::Biome;
 
 /// `radiant01`'s model in the Skylands (zone 12).
-///
-/// # Panics
-///
-/// When skylands.yaml's `ground.rows.radiant01` or the discs' row does not parse, or the Sky
-/// Realm's radiant row has no islands (the worlds' tests).
 pub(super) fn radiant(spec: Spec<'_>) -> Arc<dyn Shape> {
     let islands = (Biome::RadiantIslands.row().sky.as_ref())
         .and_then(|sky| sky.islands.clone())
@@ -51,10 +31,6 @@ pub(super) fn radiant(spec: Spec<'_>) -> Arc<dyn Shape> {
 }
 
 /// The row `key` of the file's `ground.rows`.
-///
-/// # Panics
-///
-/// When it is missing or does not parse (the worlds' tests).
 pub(super) fn row<T: serde::de::DeserializeOwned>(ground: &serde_norway::Value, key: &str) -> T {
     let value = (ground.get("rows").and_then(|rows| rows.get(key)))
         .unwrap_or_else(|| panic!("skylands.yaml ground.rows.{key}"));
@@ -62,8 +38,8 @@ pub(super) fn row<T: serde::de::DeserializeOwned>(ground: &serde_norway::Value, 
         .unwrap_or_else(|e| panic!("skylands.yaml ground.rows.{key}: {e}"))
 }
 
-/// Zone 12's numbers on top of the Sky Realm's islands (OBSERVED gen-radiant §6-§7 unless the
-/// file says ours).
+/// Zone 12's numbers on top of the Sky Realm's islands, measured from official worlds unless
+/// the file marks them as guesses.
 #[derive(Debug, Clone, PartialEq, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct RadiantRow {
@@ -81,7 +57,6 @@ pub(super) struct RadiantRow {
     keel: [f64; 4],
     /// The keel's lumps: amplitude in blocks and wavelength; thinner by K(d) on the rim.
     lumps: [f64; 2],
-    /// The deepest keel.
     deepest: i32,
     /// The share of keels all dirt by keel depth 1, 2, ...; none beyond.
     dirt_keel: Vec<f64>,
@@ -96,7 +71,7 @@ pub(super) struct RadiantRow {
     _src: String,
 }
 
-/// Zone 12's model (module docs).
+/// Zone 12's model.
 struct Radiant {
     row: RadiantRow,
     /// The Sky Realm's islands' numbers: their placement, sizes, levels and outlines.
@@ -124,7 +99,7 @@ struct Body {
     seed: u64,
 }
 
-/// The salt of zone 12's own islands (ours).
+/// The salt of zone 12's own islands.
 const RADIANT_SALT: u64 = 0x5241_4449;
 
 impl Radiant {
@@ -138,7 +113,7 @@ impl Radiant {
             let weight = |salt: u64| (2.0 * draw(salt) - 1.0) * islands.lobes;
             [weight(20 + k as u64), weight(30 + k as u64)]
         });
-        // The bent disc's area is π r² (1 + half the harmonics' squares): its radius for the area.
+        // The bent disc's area is π r^2 (1 + half the harmonics' squares): its radius for the area.
         let squares: f64 = (harmonics.iter()).map(|[c, s]| c * c + s * s).sum();
         let radius = (area / std::f64::consts::PI / (1.0 + squares / 2.0)).sqrt();
         let bend: f64 = (harmonics.iter()).map(|[c, s]| c.abs() + s.abs()).sum();
@@ -269,13 +244,13 @@ pub(super) fn direction(seed: u64) -> [f64; 2] {
     [1.0, 0.0]
 }
 
-/// The slots a square's candidates are drawn in (ours, land.rs's): each holds one with the
-/// chance grid²/per/SLOTS, so a square holds a binomial count, near a Poisson one.
+/// The slots a square's candidates are drawn in (land.rs's): each holds one with the
+/// chance grid^2/per/SLOTS, so a square holds a binomial count, near a Poisson one.
 const SLOTS: u64 = 64;
 
-/// Where a world's sites of one kind fall (ours, land.rs's islands' placement): candidates in
-/// squares of `grid` blocks, grid²/per in each on average, one dropped within `spacing` (at most
-/// `grid`) of a candidate of higher priority, so the result depends on no order.
+/// Where a world's sites of one kind fall (land.rs's islands' placement). Candidates lie in
+/// squares of `grid` blocks, grid^2/per in each on average. One is dropped within `spacing` (at
+/// most `grid`) of a candidate of higher priority, so the result depends on no order.
 #[derive(Debug, Clone, Copy, PartialEq, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Scatter {
@@ -335,7 +310,7 @@ impl Scatter {
     }
 }
 
-/// The squares kept at most before they start anew (ours, land.rs's).
+/// The squares kept at most before they start anew (land.rs's).
 const MEMO: usize = 4_096;
 
 /// The sites of a square: its salt and indices.
@@ -432,7 +407,6 @@ pub(super) enum Outline {
 }
 
 impl Outline {
-    /// Its centre.
     pub(super) fn centre(&self) -> [f64; 2] {
         match self {
             Self::Bent { centre, .. } | Self::Ellipse { centre, .. } => *centre,

@@ -20,7 +20,7 @@ fn notes(t: &mut Harness, action: &str) -> Vec<String> {
 }
 
 #[test]
-fn the_pvp_switch_is_stored_audited_and_in_force_at_once() {
+fn pvp_switch_applies_at_once() {
     let mut t = Harness::new();
     let hub = t.hub;
     assert!(!t.hub().world().pvp, "off by default");
@@ -74,7 +74,7 @@ fn the_pvp_switch_is_stored_audited_and_in_force_at_once() {
 }
 
 #[test]
-fn the_protection_switch_is_kept_live_and_names_nobody_on_flat_terrain() {
+fn protection_switch_stays_live() {
     let mut t = Harness::new();
     let (alice, bob) = (t.account("Alice"), t.account("Bob"));
     t.join(1, alice);

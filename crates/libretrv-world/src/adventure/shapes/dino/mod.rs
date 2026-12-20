@@ -1,15 +1,5 @@
 //! The dino family's shape: the Jurassic Jungle (biome/dinosaur_swamp_01, the swamp;
-//! biome/dinosaur_forest_01, the Primal Preserve; design wg2 section 5, survey-dino section 4).
-//! Shape `dino`: one stepped level field for both paths ([`level`], the file's `shared:` block,
-//! the family's seed), so the two step alike and meet with no seam but their bases' (the swamp
-//! 60, the forest 65): a patchwork of blobs at the base and a block over it, broad swells two or
-//! three over, rare domes, and thin curved channels a block under the base where the ground lies
-//! at it, which the swamp's water fills to y 60. Grass (the swamp) or dirt (the forest) over the
-//! soil tree's dirt over stone; no caves.
-//!
-//! The forest's canopy ([`canopy`]) is its floor raised, carved with pockets: a `level` run over
-//! each column, the upper level its plants and mobs stand on. It stops at the warped zone line,
-//! as compose runs by the column's own zone, and where a dungeon or a lot clears the ground.
+//! biome/dinosaur_forest_01, the Primal Preserve).
 
 mod canopy;
 mod level;
@@ -91,7 +81,7 @@ impl Dino {
         Ok(Self {
             row: build.row,
             // The family's seed: the swamp's and the forest's zones of a world share one field
-            // (survey 2.1: the same steps, channels and domes over their two bases).
+            // (the same steps, channels and domes over their two bases).
             level: level::Level::new(shared.level, build.seeds.family)?,
             base: params.base,
             fade: params.fade,
@@ -114,7 +104,7 @@ impl Shape for Dino {
     }
 
     /// A channel cut into ground the blend leaves at the base, faded toward other zones and the
-    /// plateau (design wg2 3.11; survey 4.3: none on the border ramps); the water over ground
+    /// plateau (none on the border ramps); the water over ground
     /// under its top.
     fn settle(&self, at: &SettleAt<'_>) -> Settled {
         let mut height = Settled::plain(at.blended).height;
@@ -182,7 +172,7 @@ impl Shape for Dino {
     }
 
     /// No: settle lays the swamp's water over the ground under its top, the same cells a flood
-    /// to 60 fills (survey 4.4), without a sea over every column, which would keep the dungeons
+    /// to 60 fills. It does so without a sea over every column. A sea would keep the dungeons
     /// off the four fifths of the swamp that stand at 61 or under.
     fn floods(&self) -> bool {
         false

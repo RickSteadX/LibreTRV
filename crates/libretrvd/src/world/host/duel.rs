@@ -1,11 +1,6 @@
-//! The private PvP queues (docs/flows.md, "PvP match"): a placed matchmaker whose object
-//! data/minigames.yaml's `pvp.private` lists, such as the Private 1v1 Deathmatch Queue
-//! ("Gather your friends in an adventure world, and then use this device to create a private PvP
-//! Arena", FACT its text). A use queues its player or takes it out, told by a system line
-//! (ours, plain text, INFERRED shown as written as a text without `$` is; the 0x7E2 sign's own
-//! state is not read); once the mode's two players are in, the queue empties into a match of
-//! that mode for them alone (`crate::travel`'s `Destination::Private`), which the hub's portal
-//! does not show (ours). A player who leaves the world leaves the queue.
+//! The private PvP queues ("PvP match"): a placed matchmaker whose object data/minigames.yaml's
+//! `pvp.private` lists. One is the Private 1v1 Deathmatch Queue, whose text reads "Gather your
+//! friends in an adventure world, and then use this device to create a private PvP Arena".
 
 use std::collections::HashMap;
 
@@ -20,8 +15,7 @@ use crate::travel::Destination;
 pub(super) type Queues = HashMap<(WorldId, u64), Vec<SessionId>>;
 
 impl WorldHost {
-    /// `session`'s player's use of `subject`: whether it was a private queue's matchmaker, used
-    /// (module docs).
+    /// `session`'s player's use of `subject`: whether it was a private queue's matchmaker, used.
     pub(super) fn private_queue_use(&mut self, session: SessionId, subject: i64) -> bool {
         let Some(prefab) = self.subject_prefab(session, subject) else {
             return false;

@@ -1,16 +1,4 @@
-//! Socketing gems (docs/research/gear-items.md sections 5.1 to 5.4).
-//!
-//! The gem inventory holds each class's twelve gem slots ([`crate::inventory::gem_slot`]); the
-//! slots' definitions are `prefabs/gems/meta/gem_gemuserinfo`'s
-//! (`libretrv_content::tables::GemSlots`).
-//! The gem window asks with two events on the gems component 0x2D6 (FACT, `FUN_140691dc0`,
-//! `FUN_140692aa0`): `Equip`, checked as the client does ([`check`], `FUN_140691180`), moved
-//! (`FUN_14074b710`) and the gem stats recomputed (`FUN_140690ef0`, with each gem's Gem Gain,
-//! [`gem_gain`]) ([`crate::Registry::socket_gem`]); and `Unequip`, which with `keep` moves the gem to the bag and
-//! without it destroys it (FACT, `FUN_140692aa0`), charging nothing
-//! ([`crate::Registry::unsocket_gem`]). The gem stats are [`crate::stats::Source::Gems`]
-//! ([`gem_power_rank`]); their augments' swaps are [`crate::Registry::swaps`] and
-//! [`crate::Registry::class_gems`], the slot swaps [`crate::Registry::slot_swaps`].
+//! Socketing gems.
 
 use libretrv_content::tables::{
     EffectDetail, Gem, GemSlot, GemTier, Modifier, Polymorph, PowerRankTable, Swap,
@@ -27,13 +15,12 @@ use crate::moves::inventory_events;
 use crate::registry::Registry;
 use crate::stats::{Restat, StatSheet};
 
-/// A gem's class (0x2D2 f2) when any class sockets it (FACT, `FUN_140691180`).
+/// A gem's class (0x2D2 f2) when any class sockets it (`FUN_140691180`).
 const ALL_CLASSES: i64 = -1;
 
 /// A slot swap a player holds ([`Registry::slot_swaps`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct HeldSwap {
-    /// The effect.
     pub effect: EntityId,
     /// Its f9: the slot type of the picker it swaps.
     pub picker: i64,
@@ -46,7 +33,7 @@ pub struct HeldSwap {
 }
 
 /// Why a gem was not socketed or removed. The client's own codes, which its window shows
-/// (FACT, `FUN_140691180`, `FUN_140312120`), come first.
+/// (`FUN_140691180`, `FUN_140312120`), come first.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum SocketRefusal {
     /// 1, `$GemDialog_WrongClass`: the gem is bound to another class.
@@ -81,17 +68,14 @@ pub enum SocketRefusal {
     Inventory(#[from] InventoryRefusal),
 }
 
-/// The client's check of a gem `gem` of tier `tier` for gem slot `slot` (FACT, `FUN_140691180`,
-/// `FUN_140692580`, `FUN_1406923f0`, `FUN_140692490`), in its order: the slot locked below the
-/// active class's level `level` (a slot with field 3 also needs a condition, UNKNOWN, taken as
-/// met: no 103-457 slot sets it, the install), a gem bound to a class other than `class`, a colour
-/// the gem lacks, a power (ability augment) the player already has from `held` (the augments of
-/// the gems socketed in the active class's slots) unless the gem in the slot, `replaced`, gives
-/// every one of the gem's, then the tier below or above the slot's range.
-///
-/// # Errors
-///
-/// The [`SocketRefusal`] the client would show.
+/// The client's check of a gem `gem` of tier `tier` for gem slot `slot` (`FUN_140691180`,
+/// `FUN_140692580`, `FUN_1406923f0`, `FUN_140692490`). In its order, it checks first the slot
+/// locked below the active class's level `level`. A slot with field 3 also needs a condition,
+/// unknown, taken as met: no 103-457 slot sets it, the install. Then a gem bound to a class other
+/// than `class`, and a colour the gem lacks. Then a power (ability augment) the player already has
+/// from `held` (the augments of the gems socketed in the active class's slots). That one counts
+/// unless the gem in the slot, `replaced`, gives every one of the gem's. Then the tier below or
+/// above the slot's range.
 pub fn check(
     slot: &GemSlot,
     gem: &Gem,
@@ -127,17 +111,15 @@ pub fn check(
     Ok(())
 }
 
-/// A gem's power rank (FACT, `FUN_140682b00` through `FUN_140682bd0`, with `FUN_1407ddde0`, in
-/// the client's arithmetic): with `PR[n]` the power rank of the tier record's field 4, field `n`
+/// A gem's power rank (`FUN_140682b00` through `FUN_140682bd0`, with `FUN_1407ddde0`, in the
+/// client's arithmetic). `PR[n]` is the power rank of the tier record's field 4, field `n`
 /// ([`GemTier::power_rank_keys`]: 0 `Stat`, 1 `StatUpgradeMin`, 2 `StatUpgradeMax`, 3
-/// `StatUpgradeFixed`, 4 the tier's own key), `PR[4]`, plus per stat roll (0x2D2 field 5's
-/// entries, one per modifier) `PR[0]` and per float of its list, a fraction or −1 for a level
-/// step ([`crate::inventory::GemRoll::ups`]), `PR[1] + (PR[2] − PR[1]) × the float` (a negative
-/// float `PR[3]` instead), the running sum truncated after each roll; the whole times `gain` + 1,
-/// truncated (`FUN_140682bd0`: 0x2D2 field 10, the gem's Gem Gain, [`gem_gain`]). `rolls`
-/// holds each roll's list. OBSERVED on the rig (gdb at `FUN_1407ddde0`): the record's keys sit
-/// at +0x68, +0x98, +0xC8, +0xF8 and +0x128 as fields 4, 0, 1, 2 and 3, and a tier-3 gem of three
-/// rolls and one float of 1.0 counted 21, `PR[1] + (PR[2] − PR[1])`, as the gem window showed.
+/// `StatUpgradeFixed`, 4 the tier's own key). The rank is `PR[4]`, plus `PR[0]` per stat roll
+/// (0x2D2 field 5's entries, one per modifier). Each roll also adds, per float of its list,
+/// `PR[1] + (PR[2] - PR[1]) * the float` (a negative float `PR[3]` instead). A float is a
+/// fraction, or -1 for a level step ([`crate::inventory::GemRoll::ups`]). The running sum is
+/// truncated after each roll. The whole is times `gain` + 1, truncated (`FUN_140682bd0`: 0x2D2
+/// field 10, the gem's Gem Gain, [`gem_gain`]).
 #[must_use]
 pub fn gem_power_rank(tier: &GemTier, ranks: &PowerRankTable, rolls: &[&[f32]], gain: f32) -> i64 {
     let pr = |n: usize| ranks.get(tier.power_rank_keys[n]) as i32;
@@ -182,18 +164,14 @@ pub fn item_power_rank(item: &Item, content: &WorldContent) -> i64 {
     })
 }
 
-/// The owner's stat each gem colour's Gem Gain is (FACT, `FUN_1406914d0`, in its order): red 0
+/// The owner's stat each gem colour's Gem Gain is (`FUN_1406914d0`, in its order): red 0
 /// RedGemStatBoost, blue 1 BlueGemStatBoost, yellow 3 YellowGemStatBoost, green 2
-/// GreenGemStatBoost (no 103-457 gem or source has it) and opal 5 OpalGemStatBoost. The gem dragons
-/// give 0.1 of their colour's (FACT, their 0x2E2; the opal one's text "grants 10% increased power
-/// rank from Cosmic Gems").
+/// GreenGemStatBoost (no 103-457 gem or source has it) and opal 5 OpalGemStatBoost.
 const GAIN_STATS: [(i64, usize); 5] = [(0, 28), (1, 29), (3, 30), (2, 38), (5, 41)];
 
-/// The Gem Gain of a gem of `gem` socketed in the active class's slots (FACT, `FUN_1406914d0`,
+/// The Gem Gain of a gem of `gem` socketed in the active class's slots (`FUN_1406914d0`,
 /// which the authority's rebuild of the gems' stats `FUN_140690ef0` runs first): the owner's
-/// `stats`, in its context, of each of the gem's colours, summed. The exe adds the slot's field 5
-/// when its field 4 is not −1 (and the gem fits it); every 103-457 slot has −1 and 0.0 (FACT,
-/// `gem_gemuserinfo`), so the slots add nothing and trvd reads neither.
+/// `stats`, in its context, of each of the gem's colours, summed.
 #[must_use]
 pub fn gem_gain(gem: &Gem, stats: &StatSheet) -> f32 {
     let listed = GAIN_STATS
@@ -203,10 +181,8 @@ pub fn gem_gain(gem: &Gem, stats: &StatSheet) -> f32 {
 }
 
 /// Sets each gem's Gem Gain in `inventory` ([`crate::inventory::GemData::gain`]) to what it is
-/// now: [`gem_gain`] by `stats` for a gem in class block `block`'s slots, 0 for every other gem
-/// (a plain item with no gem data has none to set). What changed is the update of those slots,
-/// each patched in place, which the client reads into the gem it holds (docs/research/
-/// client-crashes.md section 8: never a new entity for a gem the gems window shows).
+/// now. That is [`gem_gain`] by `stats` for a gem in class block `block`'s slots, and 0 for
+/// every other gem. A plain item with no gem data has none to set.
 pub(crate) fn follow_gains(
     inventory: &mut Inventory,
     block: usize,
@@ -265,13 +241,9 @@ fn augments<'a>(item: &Item, content: &'a WorldContent) -> &'a [String] {
 }
 
 impl Registry {
-    /// `Equip (gem slot, source slot, source container)` (module docs): the gem in `source_slot` of
+    /// `Equip (gem slot, source slot, source container)`: the gem in `source_slot` of
     /// registry index `source` goes, checked ([`check`]), into the active class's gem slot `index`
     /// ([`crate::WorldEvent::EquipmentChanged`]).
-    ///
-    /// # Errors
-    ///
-    /// The [`SocketRefusal`] why nothing changed.
     pub fn socket_gem(
         &mut self,
         session: SessionId,
@@ -338,10 +310,6 @@ impl Registry {
     /// `Unequip (gem slot, gem entity, keep, target slot)`: the gem `gem` in gem slot
     /// `index` goes to the bag, `target` when free, at no cost, or without
     /// `keep` is destroyed.
-    ///
-    /// # Errors
-    ///
-    /// The [`SocketRefusal`] why nothing changed.
     pub fn unsocket_gem(
         &mut self,
         session: SessionId,
@@ -393,11 +361,10 @@ impl Registry {
         Ok(self.gem_outcome(session, update, false))
     }
 
-    /// The ability swaps of `session`'s player, which trvd puts on the bar:
-    /// the 0x282 pairs ([`EffectDetail::Swap`]) of the augments
-    /// of the gems socketed in its active class's slots, in slot order, then those of the effects
-    /// it holds, in id order (Empowered Growth's), each pair once (a worn gem
-    /// holds its own too); none for a player in no world.
+    /// The ability swaps of `session`'s player, which trvd puts on the bar. First the 0x282 pairs
+    /// ([`EffectDetail::Swap`]) of the augments of the gems socketed in its active class's slots,
+    /// in slot order. Then those of the effects it holds, in id order (Empowered Growth's). Each
+    /// pair comes once (a worn gem holds its own too). None for a player in no world.
     #[must_use]
     pub fn swaps(&self, session: SessionId) -> Vec<Swap> {
         let Ok((_, instance)) = self.located(session) else {
@@ -481,10 +448,11 @@ impl Registry {
                 .all(|id| instance.sim.effects.get(*id).is_some())
     }
 
-    /// The gems with a power socketed in `session`'s player's active class's slots, those bound
-    /// to it (0x2D2 f2) and the empowered all-class ones (f2 −1: the elemental and cosmic powers,
-    /// FACT the install's large gems), each by its id and prefab, in slot order: items it wears
-    /// ([`Registry::wear`], which keeps those the engine runs); none for a player in no world.
+    /// The gems with a power socketed in `session`'s player's active class's slots: those bound
+    /// to it (0x2D2 f2) and the empowered all-class ones. The latter have f2 -1: the elemental
+    /// and cosmic powers, the install's large gems. Each is given by its id and prefab, in slot
+    /// order: items it wears ([`Registry::wear`], which keeps those the engine runs). None for a
+    /// player in no world.
     #[must_use]
     pub fn class_gems(&self, session: SessionId) -> Vec<(u64, String)> {
         let Some(player) = self.player(session) else {
@@ -508,8 +476,8 @@ impl Registry {
     }
 
     /// The food `session`'s player's active class has equipped, its class inventory's Edible slot
-    /// ([`crate::inventory::class_slot`]), by its id and prefab: an item it wears
-    /// ([`Registry::wear`]; its 0x12A, Alchemystic's Insight's reveal tag); none for an empty slot
+    /// ([`crate::inventory::class_slot`]), by its id and prefab. It is an item it wears
+    /// ([`Registry::wear`]; its 0x12A, Alchemystic's Insight's reveal tag). None for an empty slot
     /// or a player in no world.
     #[must_use]
     pub fn class_food(&self, session: SessionId) -> Option<(u64, String)> {
@@ -522,8 +490,8 @@ impl Registry {
     }
 
     /// Whether what `session`'s player wears of foods is not its equipped food with item effects
-    /// ([`Registry::class_food`]): one equipped and not worn, or one worn that left the slot (an
-    /// unequip, or its clock used it up); false in no world.
+    /// ([`Registry::class_food`]). That is one equipped and not worn, or one worn that left the
+    /// slot (an unequip, or its clock used it up). False in no world.
     #[must_use]
     pub fn food_changed(&self, session: SessionId) -> bool {
         let Ok((_, instance)) = self.located(session) else {
@@ -554,12 +522,10 @@ impl Registry {
         worn != wanted
     }
 
-    /// What a change of `session`'s player's gems, `update`, tells the players present: one
-    /// [`crate::WorldEvent::EquipmentChanged`] each, without bindings, with the gems' stats
-    /// ([`crate::stats::Source::Gems`]) and the gems whose Gem Gain changed ([`follow_gains`]),
-    /// then the player's power rank when it changed; a change of nothing tells nothing. An
-    /// upgrade's change of a piece tells the same (`crate::forge`), as an equip whenever the
-    /// piece is `worn`, whose look may have changed.
+    /// What a change of `session`'s player's gems, `update`, tells the players present. That is
+    /// one [`crate::WorldEvent::EquipmentChanged`] each, without bindings, with the gems' stats
+    /// ([`crate::stats::Source::Gems`]) and the gems whose Gem Gain changed ([`follow_gains`]).
+    /// Then the player's power rank when it changed. A change of nothing tells nothing.
     pub(crate) fn gem_outcome(
         &mut self,
         session: SessionId,

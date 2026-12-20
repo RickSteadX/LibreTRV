@@ -1,15 +1,5 @@
-//! The drain (0x25E; FACT `FUN_1406745d0`, `FUN_140674020`, `FUN_140674200`): held, it takes at its
-//! add and at the first tick at or past each period on from it. Each take first ends it, taking
-//! nothing, with f5 when its holder's whole energy is under 1 (a holder not a player's has none,
-//! INFERRED); else, unless its holder is tagged [`NO_DRAIN`], a minion or a body loses f2 + f7 ×
-//! its most health, at under 1 dying of it ([`Sim::drain_minion`]), and a player f3 + f8 × its
-//! whole most energy, set into debt and told to it ([`crate::energy`]). An explorer player
-//! ([`crate::geode::explorer`]) loses f2 + f7 × its most G.A.S. too, the battery's tier drains
-//! (FACT the install's `cave_damage_*`): queued for the cave's tick, which takes it and tells it
-//! ([`crate::geode::drain`]). Readiness keeps a health drain off any other holder
-//! ([`libretrv_content::tables::Drain::takes_health`]), but a heal's (f2 and f7 neither above 0),
-//! which any holder takes as a heal by the drain's caster ([`Sim::heal`]; ours that it is told as
-//! one).
+//! The drain (0x25E; `FUN_1406745d0`, `FUN_140674020`, `FUN_140674200`): held, it takes at its
+//! add and at the first tick at or past each period on from it.
 
 use std::time::{Duration, Instant};
 
@@ -19,7 +9,7 @@ use crate::events::{EntityId, Outgoing, WorldEvent};
 use crate::instance::Sim;
 
 impl Sim {
-    /// The take at `now` of the held drain `id` (module docs): what its holder's loss tells, its
+    /// The take at `now` of the held drain `id`: what its holder's loss tells, its
     /// next a period after it was due, none for a period that is not finite and above 0.
     pub(super) fn drain(&mut self, id: EntityId, drain: &Drain, now: Instant) -> Vec<Outgoing> {
         let Some(effect) = self.effects.get_mut(id) else {

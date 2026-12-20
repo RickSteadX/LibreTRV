@@ -1,14 +1,14 @@
 #!/usr/bin/env bash
-# build-aarch64.sh: cross-builds trvd and trvctl for a 64-bit ARM potato (Raspberry Pi 4 or 5)
+# Cross-builds trvd and trvctl for a 64-bit ARM potato (Raspberry Pi 4 or 5)
 # with the potato profile, from an x86-64 Linux PC with clang and lld. Never build on the Pi.
 #
 #   deploy/potato/build-aarch64.sh SYSROOT [generic|pi4|pi5 [CARGO FLAGS]]
 #
 # SYSROOT: an aarch64 sysroot of the potato's distribution, for the bundled SQLite's C code and
-# the link: docs/runbooks/potato.md, "Build", makes one from five Debian packages without root.
-# generic (the default) runs on any 64-bit ARM; pi4 tunes for the Cortex-A72 without the AES and
-# SHA-2 instructions its BCM2711 lacks (plain cortex-a72 enables them, and the binary would die
-# with SIGILL); pi5 tunes for the Cortex-A76, which has them.
+# the link. docs/runbooks/potato.md, "Build", makes one from five Debian packages without root.
+# generic (the default) runs on any 64-bit ARM. pi4 tunes for the Cortex-A72 without the AES and
+# SHA-2 instructions its BCM2711 lacks. Plain cortex-a72 enables them, and the binary would die
+# with SIGILL. pi5 tunes for the Cortex-A76, which has them.
 #
 # CARGO FLAGS go to cargo build as they are: `-p libretrv-bench` adds trv-bench for a benchmark
 # on the potato. The binaries land in $CARGO_TARGET_DIR (default target/)/aarch64-unknown-linux-gnu/

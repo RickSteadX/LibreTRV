@@ -1,37 +1,24 @@
 //! The world map's fog: which parts of an adventure world a player has seen, and so which
 //! dungeon markers the map draws.
-//!
-//! FACT, the client's code: `WORLD_ZONE_STATE` (0x087837A2, handler `0x1404ec560` →
-//! `FUN_140527620`) fills a set at +0x2B8, per region of 1,024 × 1,024 blocks (`FUN_140935740`) 32
-//! bytes, a bit per cell of 64 × 64 blocks (`FUN_140935700`): bit `(15 − dz / 64) × 16 + dx / 64`,
-//! bit `i & 7` of byte `i >> 3` (`FUN_140935690`). The map draws its fog from it (`FUN_1402a8d60`)
-//! and a `worldmapdungeon` only where its bit is set (`FUN_14052cf50` → `FUN_1405275a0`). OBSERVED
-//! in a capture: an adventure entry holds every region seen, then one message per
-//! change; a cell was set within 100 to 200 blocks of its centre. Ours: [`EXPLORE_REACH`].
-//!
-//! The fog is the world's, shared by its players, for every adventure world, and lives with the
-//! world (OBSERVED, notes/sky/travel-entry.md section 7: a player joining a live world gets the
-//! cells another player revealed with its entry, a fresh world's is empty, and the other player's
-//! later reveals reach it; owner default GQ15). The hub has none.
 
 use std::collections::BTreeMap;
 
-/// A map cell's edge, in blocks (FACT, module docs).
+/// A map cell's edge, in blocks.
 pub(crate) const CELL: i32 = 64;
 
-/// A region's edge, in blocks (FACT, module docs).
+/// A region's edge, in blocks.
 pub const REGION: i32 = 1024;
 
-/// How near a cell's centre a player must come to see it, in blocks (ours, from the capture's
-/// distances, module docs).
+/// How near a cell's centre a player must come to see it, in blocks (from the capture's
+/// distances).
 pub const EXPLORE_REACH: f32 = 144.0;
 
-/// [`EXPLORE_REACH`] in an adventure2 world (notes/gems/build.md C24; ours, from the Drowned World's
+/// [`EXPLORE_REACH`] in an adventure2 world (from the Drowned World's
 /// later zone states).
 pub const ADVENTURE2_REACH: f32 = 160.0;
 
 /// An adventure2 world's first reveal: the cells whose offset from the player's cell has
-/// dx² + dz² at most this (OBSERVED, [`Explored::reveal_disc`]).
+/// dx^2 + dz^2 at most this ([`Explored::reveal_disc`]).
 pub const ENTRY_DISC: i32 = 5;
 
 /// The cell of the point `at`, in cells.
@@ -41,8 +28,8 @@ fn cell_of(at: [f32; 3]) -> (i32, i32) {
 }
 
 /// Whether the block column `(x, z)` lies in the cells an adventure2 world's first reveal at `at`
-/// shows ([`Explored::reveal_disc`]): the world map's records its entry lists (OBSERVED, notes/water
-/// plan.md D10: the entry's 0x264 holds only the records inside the explored cells).
+/// shows ([`Explored::reveal_disc`]): the world map's records its entry lists. The official
+/// entry's 0x264 holds only the records inside the explored cells.
 #[must_use]
 pub fn in_entry_disc(at: [f32; 3], x: i32, z: i32) -> bool {
     let (cx, cz) = cell_of(at);
@@ -60,7 +47,7 @@ pub struct Region {
 }
 
 /// The bit of the cell that holds the block column (`x`, `z`) in its region, and the region's
-/// corner (FACT, module docs).
+/// corner.
 #[must_use]
 pub(crate) fn bit_of(x: i32, z: i32) -> ([i32; 2], usize) {
     let origin = [x & !(REGION - 1), z & !(REGION - 1)];
@@ -69,7 +56,7 @@ pub(crate) fn bit_of(x: i32, z: i32) -> ([i32; 2], usize) {
     (origin, usize::try_from(index).unwrap_or_default())
 }
 
-/// What the players of one world have seen of it (module docs).
+/// What the players of one world have seen of it.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Explored {
     regions: BTreeMap<[i32; 2], [u8; 32]>,
@@ -96,7 +83,7 @@ impl Explored {
     }
 
     /// An adventure2 world's first reveal at `at`: the cells within [`ENTRY_DISC`] of `at`'s cell,
-    /// counted in cells (OBSERVED, notes/water/travel-entry.md section 9: 21 cells, 2 of 2 entries).
+    /// counted in cells (21 cells).
     pub fn reveal_disc(&mut self, at: [f32; 3]) -> Vec<Region> {
         let (cx, cz) = cell_of(at);
         let k = ENTRY_DISC.isqrt();
@@ -155,7 +142,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_cell_s_bit_is_the_client_s() {
+    fn cell_bit_matches_client() {
         // The region's corner masks with !0x3FF; rows run from the far z edge (FUN_140935690).
         assert_eq!(bit_of(0, 0), ([0, 0], 240));
         assert_eq!(bit_of(63, 63), ([0, 0], 240));
@@ -167,7 +154,7 @@ mod tests {
     }
 
     #[test]
-    fn a_player_sees_the_cells_around_it_once() {
+    fn player_sees_nearby_cells_once() {
         let mut seen = Explored::default();
         let first = seen.reveal([32.0, 80.0, 32.0]);
         assert_eq!(
@@ -189,14 +176,14 @@ mod tests {
             .flat_map(|region| region.mask)
             .map(u8::count_ones)
             .sum();
-        // Two discs of about π × (144 / 64)² cells each.
+        // Two discs of about π * (144 / 64)^2 cells each.
         assert!((25..=40).contains(&total), "{total}");
     }
 
-    /// The Drowned World's first reveals (OBSERVED, notes/water/travel-entry.md section 9): 21
-    /// cells each, in four regions at conn 4's arrival and two at conn 6's.
+    /// The Drowned World's first reveals: 21 cells each, in four regions at one captured arrival
+    /// and two at another.
     #[test]
-    fn an_adventure2_entry_reveals_the_disc_around_the_arrival_cell() {
+    fn entry_reveals_arrival_disc() {
         for (x, regions) in [(-1087.5, 4), (-1215.5, 2)] {
             let mut seen = Explored::default();
             let first = seen.reveal_disc([x, 128.5, -63.5]);

@@ -1,15 +1,9 @@
 //! A jump thruster's component, 0x35E (index 431): what the Geode suit's Rocket Boots
 //! (`abilities/discovery/jump_thruster`) spend while they thrust.
-//!
-//! FACT, the 475 install (the 459 body is the same): its section 1 holds f0 5, f1 52, f2 2, f3 13,
-//! f4 3, f5 18.0 and f6 0.28, the exe's defaults being 15, 38, 2, 20, 38, 0, 0.3 and 0.3. Field 5
-//! is the N-Charge a second of thrust (OBSERVED: 18.08 steps a second, the median of 231 thrusts
-//! over a second in the six 2026-12 cave visits; target/agents/notes/geodes/gap-1-3.md §2). The
-//! other fields are the client's motion and are not read.
 
 use crate::binfab::{self, Value};
 
-/// The jump thruster component (wire 0x35E, registry index 431; FACT exe.md §9).
+/// The jump thruster component (wire 0x35E, registry index 431).
 pub const THRUSTER_COMPONENT: u64 = 0x35E;
 
 /// What a thruster spends ([`thruster`]).
@@ -41,7 +35,7 @@ mod tests {
     use crate::Install;
 
     #[test]
-    fn the_installs_rocket_boots_spend_18_a_second() {
+    fn rocket_boots_18_per_second() {
         let Some(root) = std::env::var_os("TRV_INSTALL") else {
             return;
         };
@@ -49,7 +43,7 @@ mod tests {
         let prefab = install
             .read("prefabs/abilities/discovery/jump_thruster.binfab")
             .unwrap();
-        // FACT 475: 0x35E s1 f5 18.0.
+        // Build 475: 0x35E s1 f5 18.0.
         let read = thruster(&prefab).unwrap();
         assert!((read.energy_per_second - 18.0).abs() < 1e-6, "{read:?}");
         // An item without one has none.

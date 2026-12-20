@@ -6,13 +6,13 @@ use super::*;
 use libretrv_content::tables::{Activities, Activity, Objective, player_metric};
 use libretrv_world::dungeon_runs::ChestRole;
 
-/// A world quest's end credits its player as the official server does, in the end's routing
-/// (OBSERVED: the QuestRewardsGranted frame): an unnamed quest moves no objective that names its
-/// quests; the named one completes Clear a Cursed Skull Pile at once, with `OnCompletedObjective`;
-/// both count QuestsCompleted and DungeonsRank1Completed by their lair chest; and the chest's break
-/// after them counts neither again.
+/// A world quest's end credits its player as the official server does, in the end's routing (the
+/// QuestRewardsGranted frame). An unnamed quest moves no objective that names its quests. The named
+/// one completes Clear a Cursed Skull Pile at once, with `OnCompletedObjective`. Both count
+/// QuestsCompleted and DungeonsRank1Completed by their lair chest. The chest's break after them
+/// counts neither again.
 #[test]
-fn a_quests_end_credits_its_name_and_counters_and_its_chest_does_not_again() {
+fn quest_end_credits_once() {
     const SKULLS: &str = "adventure_cursed_vale_skulls_01";
     const BEES: &str = "quest_assault_bees";
     let mut content = content();
@@ -118,11 +118,11 @@ pub(super) fn blocked_quests() -> BTreeSet<String> {
         .collect()
 }
 
-/// With the install `TRV_INSTALL` names: every quest name an objective's `quest` filter names is
+/// With the install `TRV_INSTALL` names. Every quest name an objective's `quest` filter names is
 /// one trvd's worlds produce ([`produced_quests`]) or one data/world_quests.yaml lists as blocked,
-/// with what it waits for; no name is both, and every blocked name is the install's.
+/// with what it waits for. No name is both, and every blocked name is the install's.
 #[test]
-fn every_quest_name_the_installs_objectives_filter_on_is_produced_or_blocked() {
+fn objective_quest_names_are_covered() {
     let Some(root) = std::env::var_os("TRV_INSTALL").map(std::path::PathBuf::from) else {
         eprintln!("TRV_INSTALL is not set: skipped");
         return;

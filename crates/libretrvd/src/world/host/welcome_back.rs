@@ -1,22 +1,4 @@
 //! Welcome Back for a returning player (data/welcome_back.yaml, `libretrv_world::welcome_back`).
-//!
-//! - Each world join notes the account's join (its profile's [`SEEN_KEY`], Unix ms); one
-//!   `away_days` or more after the last noted is a return ([`WorldHost::welcome_seen`]). No join
-//!   noted is no return (ours: the clock starts with this build). The return stays due in the
-//!   profile until a client of the account has loaded a world, so a join left on the loading
-//!   screen still welcomes at the next.
-//! - Once a returning player's client has loaded its world it is put on the lapse effect
-//!   ([`WorldHost::welcome_loaded`]). Its 0x854 gives `welcome_back_questline` again from its
-//!   nameless first step (`golden_thread`), its trigger completes that step, paying the Patron
-//!   pass, and its 0x856 tracks Complete Dungeons (FACT, the effect's chain; the engine runs it).
-//! - Its companion, `npc/welcome_back_npc`, follows it as an ally does, told to it alone, while it
-//!   stands in a hub and passes the NPC's gate: `isowner` and one of the thread's steps held and not
-//!   done (FACT, the gate; [`WorldHost::keep_companion`]). It is brought in line when the client has
-//!   loaded and after each change an effect makes to the player's objectives. The effect's own
-//!   spawn of it asks for objectives the effect engine does not test, so it spawns nothing.
-//! - Cranny's crates, the claims of Complete Dungeons and Complete 3 Tiny Quests, unlock one of
-//!   their Curiosity mounts or allies the player lacks ([`WorldHost::welcome_crate`]); one whose
-//!   pool the player owns whole stays, its use cancelled.
 
 use std::sync::Arc;
 use std::time::Instant;
@@ -43,7 +25,7 @@ struct Seen {
 }
 
 impl WorldHost {
-    /// Notes `account`'s world join now: whether a return is due (module docs). One whose join
+    /// Notes `account`'s world join now: whether a return is due. One whose join
     /// cannot be noted is no return.
     pub(super) fn welcome_seen(&mut self, store: &mut Store, account: AccountId) -> bool {
         let now = self.registry.wall_ms(Instant::now());
@@ -58,7 +40,7 @@ impl WorldHost {
     }
 
     /// `session`'s client has loaded its world: a returning player is put on the lapse effect, its
-    /// return no longer due, and its companion brought in line (module docs).
+    /// return no longer due, and its companion brought in line.
     pub(super) fn welcome_loaded(&mut self, store: &mut Store, session: SessionId) {
         let now = Instant::now();
         let member = self.members.get_mut(&session);
@@ -81,7 +63,7 @@ impl WorldHost {
     }
 
     /// `session`'s companion stands while its player is where it stands and passes its gate, and
-    /// goes otherwise, at `now` (module docs).
+    /// goes otherwise, at `now`.
     pub(super) fn keep_companion(&mut self, session: SessionId, now: Instant) {
         let companion = &WelcomeBack::builtin().companion;
         let wanted = self.companion_wanted(session);
@@ -92,7 +74,7 @@ impl WorldHost {
         }
     }
 
-    /// Whether `session`'s player has its companion (module docs): the NPC's gate decided as the
+    /// Whether `session`'s player has its companion: the NPC's gate decided as the
     /// visibility of gated prefabs is, the companion the player's own.
     fn companion_wanted(&self, session: SessionId) -> bool {
         let companion = &WelcomeBack::builtin().companion;

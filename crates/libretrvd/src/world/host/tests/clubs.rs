@@ -1,7 +1,6 @@
 //! Club worlds built by rank: a member builds by its
 //! rank's permissions and the zone's mask, a vault club's world takes no edit, the destroyers act
-//! only in club worlds and the harvester everywhere but there. And the club's chests: one
-//! storage the whole club shares, opened by rank.
+//! only in club worlds and the harvester everywhere but there.
 
 use std::sync::RwLock;
 
@@ -25,8 +24,8 @@ pub(super) const CAPTAIN: u64 = 3;
 const VISITOR: u64 = 4;
 
 /// A host with a club and a vault club of three accounts, the Master and ranks 4 and 5 (sessions
-/// [`MASTER`], [`MEMBER`] and [`CAPTAIN`]), its book shared and both worlds served: the club,
-/// its world and the vault club's world.
+/// [`MASTER`], [`MEMBER`] and [`CAPTAIN`]). Its book is shared and both worlds served. Returns
+/// the club, its world and the vault club's world.
 fn clubs_fixture() -> (Fixture, [AccountId; 3], ClubId, WorldId, WorldId) {
     clubs_fixture_over(tables::placeholder())
 }
@@ -190,11 +189,9 @@ fn solid(f: &Fixture, world: WorldId, pos: BlockPos) -> bool {
 }
 
 /// A club's and a vault club's world entry send every column their manifest lists, each the
-/// world's own ground. The real client waits at "Entering World" for every listed column (FACT,
-/// docs/research/protocol-map/world.md section 2.4); it stayed at 1 % when all 64 went out as
-/// stubs nothing filled (the rig, 2026-12-03).
+/// world's own ground.
 #[test]
-fn a_club_worlds_entry_sends_every_column_its_manifest_lists() {
+fn club_entry_sends_all_columns() {
     use crate::world::content::EntryContext;
 
     let (mut f, [master, ..], _, world, vault) = clubs_fixture();
@@ -231,13 +228,13 @@ fn a_club_worlds_entry_sends_every_column_its_manifest_lists() {
 }
 
 #[test]
-fn a_club_world_lets_its_ranks_build() {
+fn ranks_build_in_club_world() {
     let (mut f, [master, member, _], club, world, vault) = clubs_fixture();
     join_in(&mut f, world, MEMBER, member);
     let (at, _) = beside_spawn(&f, world, 3);
     // A Captain builds: its rank holds Modify and ZoneRestrictLow, the zone the default's.
     assert_eq!(place(&mut f, MEMBER, at), Ok(()));
-    // Its rank's Modify taken, as the official Member's (OBSERVED), it builds nowhere (FACT, the
+    // Its rank's Modify taken, as the official Member's, it builds nowhere (the
     // build mask without Modify is 0x40).
     let modify = libretrv_world::clubs::Permission::Modify.id();
     let taken = Command::SetRankPermission {
@@ -257,11 +254,9 @@ fn a_club_world_lets_its_ranks_build() {
 
 /// A visitor, an account with no place in the club, enters the club's world under rank 0 and
 /// builds nothing there, whatever rank 0 holds: the client holds no record of a club it is not in
-/// (FACT `FUN_1402357c0`, `FUN_1407ce160`). A vault club's world and a full one keep it out, while
-/// a member comes in ten past full (WIKI). `/joinworld` finds the club by its name; once the
-/// club blocks it, it is refused with `$WorldAccessDenied_Blocked` (FACT).
+/// (`FUN_1402357c0`, `FUN_1407ce160`).
 #[test]
-fn a_visitor_enters_builds_nothing_and_is_kept_out_once_blocked() {
+fn visitor_cannot_build() {
     let (mut f, [master, member, _], club, world, vault) = clubs_fixture();
     let visitor = f.account("Zqvisitor");
     let clubs = Arc::clone(f.host.clubs.as_ref().unwrap());
@@ -321,7 +316,7 @@ fn a_visitor_enters_builds_nothing_and_is_kept_out_once_blocked() {
 }
 
 #[test]
-fn a_restricted_zone_keeps_lower_ranks_out() {
+fn restricted_zone_bars_low_ranks() {
     let (mut f, [master, member, captain], club, world, vault) = clubs_fixture();
     join_in(&mut f, world, MEMBER, member);
     join_in(&mut f, world, CAPTAIN, captain);
@@ -384,10 +379,9 @@ fn a_restricted_zone_keeps_lower_ranks_out() {
 
 /// A zone restricted by account (`SetZoneRestrictType` 0) takes the builds of the accounts its
 /// club named (`SetZoneRestrictPlayer` Modify) whatever their rank, and refuses the others, a
-/// Captain whose rank would build there by rank among them (FACT `FUN_1407ce160`). The world's
-/// `worldpermissions` shows the zone ByAccount with its builder's record, bit 0 set.
+/// Captain whose rank would build there by rank among them (`FUN_1407ce160`).
 #[test]
-fn a_by_account_zone_lets_a_build_and_refuses_b() {
+fn account_zone_allows_one() {
     let (mut f, [master, member, captain], club, world, _) = clubs_fixture();
     join_in(&mut f, world, MEMBER, member);
     join_in(&mut f, world, CAPTAIN, captain);
@@ -450,10 +444,10 @@ fn a_by_account_zone_lets_a_build_and_refuses_b() {
 }
 
 #[test]
-fn destroyers_break_blocks_only_in_club_worlds() {
+fn destroyers_only_in_club_worlds() {
     let (mut f, [master, member, _], _, world, _) = clubs_fixture();
     // The block under the rider's feet, wide open to any hardness; the destroyer's lists and the
-    // harvester's as the install's (FACT, design F22).
+    // harvester's as the install's (design F22).
     let converter = |refused: &[i64]| BlockConverter {
         hardness: [0, 100_000],
         refused_flags: 2,
@@ -496,7 +490,7 @@ fn destroyers_break_blocks_only_in_club_worlds() {
     ride(&mut f, 4, &harvester);
     assert!(!solid(&f, hub, under), "the harvester in the hub");
     // The club's world: the harvester takes nothing; the destroyer needs Bomb (the Master's, not
-    // a Captain's; ours) and breaks the block then.
+    // a Captain's) and breaks the block then.
     join_in(&mut f, world, MEMBER, member);
     let (_, under) = beside_spawn(&f, world, 0);
     ride(&mut f, MEMBER, &destroyer);
@@ -509,7 +503,7 @@ fn destroyers_break_blocks_only_in_club_worlds() {
 }
 
 #[test]
-fn a_club_chest_is_shared_by_rank() {
+fn club_chest_shared_by_rank() {
     use libretrv_content::tables::{ItemCatalog, ItemDef};
     use libretrv_world::chests::{CLUB_CHESTS, ChestError, ChestMove};
     use libretrv_world::clubs::Permission;
@@ -671,10 +665,10 @@ fn a_club_chest_is_shared_by_rank() {
 }
 
 /// A club's world's entry adds the club's six services and a vault club's its two chests, each
-/// leaving out a hub service; a player's entry shows both chests as the club holds them, whatever
-/// its rank, and a deposit tells every player of the world the one slot it changed.
+/// leaving out a hub service. A player's entry shows both chests as the club holds them, whatever
+/// its rank. A deposit tells every player of the world the one slot it changed.
 #[test]
-fn club_world_entry_serves_the_club_services() {
+fn entry_serves_club_services() {
     use libretrv_content::tables::{ItemCatalog, ItemDef};
     use libretrv_store::WorldKind;
     use libretrv_world::chests::{CLUB_CHESTS, ChestMove};
@@ -837,11 +831,11 @@ fn club_world_entry_serves_the_club_services() {
     assert_eq!(changed, [0]);
 }
 
-/// A club chest's withdrawal not flushed yet, then a move between owners: the
-/// move's one commit writes the club's storage with the players' rows, so that after a
-/// crash (nothing flushed) the potions are with their new owner alone, not in the chest too.
+/// A club chest's withdrawal not flushed yet, then a move between owners. The move's one
+/// commit writes the club's storage with the players' rows. So after a crash (nothing
+/// flushed) the potions are with their new owner alone, not in the chest too.
 #[test]
-fn a_club_chest_take_then_a_trade_duplicates_nothing() {
+fn chest_trade_never_duplicates() {
     use libretrv_content::tables::{ItemCatalog, ItemDef};
     use libretrv_store::MovedStack;
     use libretrv_world::chests::{CLUB_CHESTS, ChestMove};
@@ -967,13 +961,13 @@ fn a_club_chest_take_then_a_trade_duplicates_nothing() {
     assert_eq!((potions(&mut f, member), potions(&mut f, captain)), (0, 3));
 }
 
-/// A club adventure a member takes in its club's world and completes raises that club: its 300
-/// experience goes to the club service, which takes the 200 left of the day's cap, levels the
-/// club past row 1's 24,000, logs 32 with the level, and gives nothing more that day; the club's
-/// state shows the level, the experience within it, the day's and the entry, and the store keeps
-/// them.
+/// A club adventure a member takes in its club's world and completes raises that club. Its 300
+/// experience goes to the club service, which takes the 200 left of the day's cap. The service
+/// levels the club past row 1's 24,000, logs 32 with the level, and gives nothing more that day.
+/// The club's state shows the level, the experience within it, the day's and the entry, and the
+/// store keeps them.
 #[test]
-fn a_claimed_club_adventure_raises_the_club_and_logs_its_level() {
+fn club_adventure_raises_level() {
     use libretrv_content::tables::{Activities, Activity, ClubLevelRow, ClubLevels};
     use libretrv_entity::ObjectView;
     use libretrv_store::{ClubChange, ProgressRow};
@@ -1096,11 +1090,11 @@ fn a_claimed_club_adventure_raises_the_club_and_logs_its_level() {
     assert_eq!(again.log.entries.len(), 1);
 }
 
-/// Part E's behaviour (research2 section 2): armor bought for 450 Clubits and placed in Combat 1,
+/// Armor bought for 450 Clubits and placed in Combat 1,
 /// the vault pays the week's rent of 68, the fixture's 0x332 f3 is the period's end, and a member
 /// whose primary club it is takes 2.5 % less damage.
 #[test]
-fn a_bought_fixture_is_placed_paid_and_buffs_its_members() {
+fn bought_fixture_buffs_members() {
     use std::collections::HashSet;
 
     use libretrv_content::blueprint::{BlueprintEntity, Colour, Voxel};
@@ -1243,9 +1237,9 @@ const HEROES: [(&str, f32, f64); 4] = [
     ("npc/fixtures/adventure_giant_radiant", 0.0, 21_600.0),
 ];
 
-/// The placeholder content with [`HEROES`]: their `club/adventure_npcs` weights, their 0x336 (an
-/// adventure each, the banish's 200) and their club adventures (category 2, one boss each, 300
-/// experience, at most 5 held and 20 a day), as the install holds them.
+/// The placeholder content with [`HEROES`]: their `club/adventure_npcs` weights and their 0x336
+/// (an adventure each, the banish's 200). Also their club adventures (category 2, one boss each,
+/// 300 experience, at most 5 held and 20 a day), as the install holds them.
 fn hero_content() -> libretrv_world::WorldContent {
     use libretrv_content::tables::{Activity, AdventureSource, Objective};
     let mut content = Arc::unwrap_or_clone(tables::placeholder());
@@ -1290,13 +1284,12 @@ fn hero_content() -> libretrv_world::WorldContent {
 }
 
 /// A club's Rally of Heroes, tier 1 until fixtures are placed: three points from the spawn as
-/// data/clubs.yaml puts them; a Member's use is refused (its rank lacks ControlNPC), the Master's
+/// data/clubs.yaml puts them. A Member's use is refused (its rank lacks ControlNPC). The Master's
 /// summons a hero into each point at once (kept by the club, its f20 and the store, standing on
-/// its point, each row told to the world), a hero's adventure taken by the Member is its club's
-/// to its completion, a banish frees its point, and at the stays' end new heroes come by
-/// themselves.
+/// its point, each row told to the world). A hero's adventure taken by the Member is its club's
+/// to its completion. A banish frees its point. At the stays' end new heroes come by themselves.
 #[test]
-fn a_rally_holds_three_heroes_whose_adventures_a_member_takes() {
+fn rally_holds_three_heroes() {
     use libretrv_world::adventures::Event;
     use libretrv_world::club_heroes::{point_of, turned};
 
@@ -1447,7 +1440,7 @@ fn a_rally_holds_three_heroes_whose_adventures_a_member_takes() {
     assert_eq!(heroes.len(), 3);
     assert!(heroes.values().all(|hero| hero.summoner.is_none()));
 
-    // Part E's Rally of Heroes placed, its club at level 1: the points and the heroes move to its
+    // A Rally of Heroes placed, its club at level 1: the points and the heroes move to its
     // origin and turns; holding heroes, it is not taken up (code 6).
     let level = libretrv_store::ProgressRow {
         club,
@@ -1523,11 +1516,12 @@ fn a_rally_holds_three_heroes_whose_adventures_a_member_takes() {
     assert!(found.fixtures.owned[&0].place.is_some(), "still placed");
 }
 
-/// Board 1100 ranks clubs, not players: each by the sum of its 50 best members' power ranks
-/// (WIKI), a member's the class's whose rank rose last, or its live class's in a world, an
-/// invite's none; the answer's f10 set and its own row the asker's primary club's.
+/// Board 1100 ranks clubs, not players. Each goes by the sum of its 50 best members' power
+/// ranks (wiki). A member's is the class's whose rank rose last, or its live class's in a
+/// world. An invite's is none. The answer's f10 is set and its own row is the asker's
+/// primary club's.
 #[test]
-fn board_1100_ranks_clubs_by_their_top_fifty_power_ranks() {
+fn board_1100_ranks_top_fifty() {
     use libretrv_content::tables::{Board, BoardSource, LeaderboardTable};
     let board = |id, reset, source| Board {
         id,
@@ -1654,7 +1648,7 @@ fn board_1100_ranks_clubs_by_their_top_fifty_power_ranks() {
     records.extend(row(crew, crew_score, (2, 2), "Zq Crew"));
     records.extend(row(vault, crew_score, (3, 2), "Zq Vault"));
     assert_eq!(answer.records.expose(), &records);
-    // The ids are clubs (FACT): the own row is the Master's primary club's.
+    // The ids are clubs: the own row is the Master's primary club's.
     assert_eq!(answer.unknown_10, Some(true));
     assert_eq!((answer.unknown_4, answer.unknown_7), (Some(3), Some(2)));
     assert_eq!(
@@ -1664,11 +1658,10 @@ fn board_1100_ranks_clubs_by_their_top_fifty_power_ranks() {
 }
 
 /// Club Power Rank's weekly contest (data/leaderboards.yaml) pays its tier, the "Club Leader
-/// Aquamarine" claim, once the week ends to a member whose primary club placed within the cut,
-/// and to no one who holds only an invite or joined after the end. Contests on for three weeks,
-/// the week that ended before a join pays, the two before it, never kept, do not.
+/// Aquamarine" claim, once the week ends to a member whose primary club placed within the cut.
+/// It pays no one who holds only an invite or joined after the end.
 #[test]
-fn the_club_power_rank_contest_pays_the_members_of_its_placed_clubs() {
+fn rank_contest_pays_members() {
     use crate::world::content::{Catalog, PlayerBuilder, StoreData};
     use libretrv_content::tables::{Board, BoardSource, Claim, Claims, LeaderboardTable};
     use libretrv_entity::ObjectBuilder;
@@ -1784,15 +1777,14 @@ fn the_club_power_rank_contest_pays_the_members_of_its_placed_clubs() {
     assert!(paid(&mut f, master).is_empty(), "paid at its own join");
 }
 
-/// A terraformer turns a zone of a club's world of template 2 as the owner's recording showed
-/// (docs/flows.md "Terraforming", OBSERVED 2, event 1's hex): its pick sends the area's map
-/// columns as they stand; its countdown's end sends `Cancel`, the whole definition with a fixed
-/// zone of the objective appended on the hex, and the item's take, in that order, then the
-/// despawn of the object in the zone; the edit in the zone goes and the one beside the spawn
-/// stays; the area's columns go again made anew while the ground past it stays; and the stored
-/// zone, and its ground, survive the world's restart.
+/// A terraformer turns a zone of a club's world of template 2 as a capture showed (event 1's
+/// hex). Its pick sends the area's map columns as they stand. Its countdown's end sends
+/// `Cancel`, the whole definition with a fixed zone of the objective appended on the hex, and
+/// the item's take, in that order. Then the despawn of the object in the zone. The edit in the
+/// zone goes and the one beside the spawn stays. The area's columns go again made anew while
+/// the ground past it stays. The stored zone, and its ground, survive the world's restart.
 #[test]
-fn a_terraformer_changes_a_club_zone_as_observed() {
+fn terraformer_changes_zone() {
     use libretrv_content::tables::{ItemCatalog, ItemDef};
     use libretrv_store::TerraformRow;
     use libretrv_world::terraform;
@@ -1804,7 +1796,7 @@ fn a_terraformer_changes_a_club_zone_as_observed() {
     const OBJECT: &str = "placeable/deco/placeholder_plant";
     // The backpack's index, field 4 of the observed item RPCs.
     const BAG: u32 = 203;
-    // Every terraformer of 103-475 names one of the data's objectives (FACT inst, 33).
+    // Every terraformer of 103-475 names one of the data's objectives (inst, 33).
     assert_eq!(terraform::objectives().count(), 33);
     let items = ItemCatalog::from_items(vec![ItemDef {
         category: "Items".into(),
@@ -2084,12 +2076,13 @@ fn hub_store_spawn(
     }
 }
 
-/// The donation box's flow, as the client runs it: `CheckChestDepositInternal` answered true to a
-/// member and false to an invite or a visitor, then `TransferItemInternal` of Clubits from the
-/// currency bag into the `ClubVault`: given, the vault and the member's donations up, logged 36,
-/// answered with a Result of code 0; past the vault's cap, nothing taken and code 1.
+/// The donation box's flow, as the client runs it. `CheckChestDepositInternal` is answered true
+/// to a member and false to an invite or a visitor. Then `TransferItemInternal` of Clubits from
+/// the currency bag into the `ClubVault`. They are given, the vault and the member's donations
+/// up, logged 36, answered with a Result of code 0. Past the vault's cap, nothing is taken and
+/// code 1.
 #[test]
-fn a_member_donates_clubits_through_the_vaults_transfer() {
+fn member_donates_clubits() {
     use libretrv_content::tables::{ItemCatalog, ItemDef};
     use libretrv_schema::ParamKind;
     use libretrv_world::club_fixtures::CLUBIT;
@@ -2239,13 +2232,11 @@ fn a_member_donates_clubits_through_the_vaults_transfer() {
     assert_eq!(held.count_of(CLUBIT), 3_200);
 }
 
-/// U18's behaviour: a T2 market stands its merchants in the club's world (FACT, the market's
+/// A T2 market stands its merchants in the club's world (the market's
 /// blueprints): the Travelling Club Merchant with data/merchants.yaml's 21 offers, and the hub's
-/// flask merchant with its hub spawn's catalog. A member buys from both; a visitor's begin at the
-/// Travelling Merchant, whose prefab asks ClubMember (FACT, its 0x1DE), is cancelled, while the
-/// flask merchant, which asks nothing, serves it.
+/// flask merchant with its hub spawn's catalog.
 #[test]
-fn a_t2_markets_merchants_sell_their_offers_to_a_member() {
+fn t2_merchants_sell_offers() {
     use std::collections::HashSet;
 
     use libretrv_content::blueprint::{Colour, Voxel};
@@ -2440,7 +2431,7 @@ fn a_t2_markets_merchants_sell_their_offers_to_a_member() {
 }
 
 #[test]
-fn a_heart_likes_its_club_world_which_the_player_then_holds_among_its_favourites() {
+fn heart_adds_club_favourite() {
     use libretrv_content::binfab::{self, Value};
     use libretrv_entity::{Change, ComponentView, UpdateView, Val};
     use libretrv_world::ObjectSpec;
@@ -2597,13 +2588,12 @@ fn a_heart_likes_its_club_world_which_the_player_then_holds_among_its_favourites
     assert_eq!(f.store.likes().count(world).unwrap(), 1);
 }
 
-/// The hub's club portals (data/club_hq.yaml): of the entry's three "Currently Active NPC"
-/// portals, the highest x first, the first two lead to board 1100's best club and then a club it
-/// does not rank, a vault club never, and the third to the club world with the most players,
-/// the board's best while nobody is in one. A player in the hub is shown them at its load and a
-/// change at the next look, and a begin on one goes to its club's world.
+/// The hub's club portals (data/club_hq.yaml). The entry has three "Currently Active NPC"
+/// portals, ordered highest x first. The first two lead to board 1100's best club and then a
+/// club it does not rank, a vault club never. The third leads to the club world with the most
+/// players, the board's best while nobody is in one.
 #[test]
-fn the_hubs_club_portals_lead_to_the_best_clubs_and_the_busiest_club_world() {
+fn hub_club_portals_pick_best() {
     use libretrv_entity::UpdateView;
 
     const PORTAL: &str = "placeable/portal/activenpc_interactive";

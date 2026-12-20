@@ -1,12 +1,4 @@
-//! Coin placement in the ground (D1b; gap-1-8 §5.2, gap-2-1 §2.1, gap-2-12 §1.3 and §6): a tier
-//! draws its total from its zone's range (72-98 below zone 12, 50-63 from it; OBSERVED), spreads
-//! it over its 13 coined blocks (the 12 path blocks and the lair; none in the start, OBSERVED;
-//! the spread ours), and in each block coins the top end of a kept vertical span, then its bottom
-//! end with p 0.62-0.67 (top share 60-62 %, OBSERVED). The coin is `geode_crystal_small` below
-//! zone 12 and `delve_crystal_small` from it; a vault tier from zone 12 holds 7
-//! `delve_crystal_large` and no small coin (OBSERVED 1 tier; the rule ours, answers Q13). A coin
-//! cell is kind 160, data 2 with bit 30 and its own bits 27-28, its body the pickup's prefab and
-//! the observed tail; it lights 0x20 (OBSERVED).
+//! Places coins in the ground.
 
 use std::sync::Arc;
 
@@ -18,7 +10,6 @@ use super::spans::Span;
 /// dressing.yaml `coins`.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
-#[allow(missing_docs)]
 pub struct CoinRules {
     pub kind: u16,
     pub data: u32,
@@ -37,10 +28,9 @@ pub struct CoinRules {
 }
 
 /// A biome row's `coins`: a biome coin that takes `share` of the tier's coins (CastleCatastra's
-/// `delve_crystal_catastrophe_small`, INFERRED from its text; the share ours).
+/// `delve_crystal_catastrophe_small`). The share is a guess.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
-#[allow(missing_docs)]
 pub struct CoinRow {
     pub coin: String,
     pub share: f64,
@@ -57,7 +47,7 @@ pub struct Coin {
 
 impl CoinRules {
     /// The block entity body of the coin `name`: `68`, the prefab path's length and bytes, then
-    /// the observed tail (the same for every coin, OBSERVED).
+    /// the captured tail (the same for every coin).
     #[must_use]
     pub fn body(&self, name: &str) -> Arc<[u8]> {
         let path = format!("{}{name}", self.prefab);

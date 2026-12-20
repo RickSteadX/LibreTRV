@@ -1,13 +1,8 @@
 // Ported from AallynReed/BetterTroveTools (P4), https://github.com/AallynReed/BetterTroveTools,
 // commit 2f9e1a853dc3392aca22ee8a6c75b05c16f340fb, MIT License, Copyright (c) 2026-Present Aallyn Reed:
 // utils/kiwi_blueprint/troveio.py (calculate_hash; same as utils/functions.py). See THIRD_PARTY_NOTICES.md.
-// Algorithm and test vectors from docs/research/p4-content-formats.md §0.3.
 
 //! The TRV checksum: the hash field of `index.tfi` records (and of `.tmod` file tables).
-//!
-//! A 32-bit FNV-1a variant: whole little-endian `u32` words are folded with `h = (h ^ w) * P`, and
-//! the 1 to 3 trailing bytes are folded once as a big-endian value built from sign-extended bytes.
-//! Locally it matches the stored hash of all 142,210 archive entries of build 103-455.
 
 /// FNV-1a 32-bit offset basis (2166136261).
 pub const FNV_OFFSET_BASIS: u32 = 0x811C_9DC5;
@@ -38,7 +33,7 @@ mod tests {
 
     #[test]
     fn doc_vectors() {
-        // docs/research/p4-content-formats.md §0.3, LOCAL test vectors.
+        // test vectors from the install.
         let cases: &[(&[u8], u32)] = &[
             (b"", 0x811c_9dc5),
             (&[0x61], 0xe40c_292c),

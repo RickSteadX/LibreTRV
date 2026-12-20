@@ -1,20 +1,9 @@
-// Port of `harvest_strings` from this project's content census (docs/research/s6-content-census.md
-// §1), which refines P4's desync-proof scan (AallynReed/
-// BetterTroveTools, MIT, commit 2f9e1a853dc3392aca22ee8a6c75b05c16f340fb: utils/binfab_reader.py
-// harvest_strings). See THIRD_PARTY_NOTICES.md.
+// Port of `harvest_strings` from this project's content census, which refines P4's desync-proof
+// scan (AallynReed/BetterTroveTools, MIT, commit 2f9e1a853dc3392aca22ee8a6c75b05c16f340fb:
+// utils/binfab_reader.py harvest_strings). See THIRD_PARTY_NOTICES.md.
 
 //! Schema-free string harvest: every length-prefixed UTF-8 string behind a string-capable key,
 //! plus printable text that no key explains.
-//!
-//! Runs of printable UTF-8 are found first; inside each run a key and a uleb length in front of the
-//! text are checked, so a string keeps its exact extent even when the next key byte is printable.
-//! Accepted keys are nibble 8 (a string field), nibble 4 (a vector element, as in vectors of
-//! strings) and the single byte `01` (INFERRED: the key token of a string-keyed map entry). Where the
-//! bytes allow two readings, the one whose chain of strings explains more of the run wins.
-//!
-//! In 103-455 this finds 1,284,949 strings of 3 or more bytes across all binfabs (473,162
-//! distinct), 96.7% of them behind a key. Strings under about six bytes can be printable bytes of a
-//! number (`33 33 33 3f` is the float 0.7).
 
 use std::borrow::Cow;
 use std::collections::HashMap;
@@ -47,9 +36,6 @@ pub struct HarvestedString<'a> {
 }
 
 /// Harvests strings from a binfab, starting after the entity header if there is one.
-///
-/// Keyed strings shorter than `min_len` bytes are skipped (they still advance the scan); loose text
-/// must be at least `max(4, min_len)` bytes. Every reported string contains an ASCII letter or digit.
 pub fn harvest_strings(data: &[u8], min_len: usize) -> Vec<HarvestedString<'_>> {
     let start = entity_header(data).map_or(0, |h| h.content_start);
     harvest_strings_from(data, start, min_len)
@@ -238,8 +224,6 @@ fn candidates(
 }
 
 /// The ends of the chains of strings followed inside one run, by start offset.
-///
-/// Remembering where each offset's chain ends keeps a long run linear without changing any result.
 struct Chains {
     run_end: usize,
     ends: HashMap<usize, usize>,
@@ -289,8 +273,8 @@ fn reach(data: &[u8], candidate: Candidate, chains: &mut Chains) -> usize {
 }
 
 /// The best reading at `s`. Bytes in front of a real string can also parse as a shorter key and
-/// length, and a short real string can be swallowed by a longer false one, so candidates are scored
-/// by [`reach`]; ties go to the earliest text start.
+/// length. A short real string can be swallowed by a longer false one. So candidates are scored by
+/// [`reach`], and ties go to the earliest text start.
 fn string_at(data: &[u8], s: usize, floor: usize, chains: &mut Chains) -> Option<Candidate> {
     let mut found = candidates(data, s, chains.run_end, floor, CANDIDATE_WINDOW);
     let first = found.next()?;
@@ -485,9 +469,9 @@ mod tests {
 
     #[test]
     fn long_printable_runs_stay_linear() {
-        // Every '(' reads as key 0x28 (field 2, string) and length 40, so every offset has several
-        // candidates whose chains run to the end of the run: quadratic without the memo (an 80 KB
-        // run took about 70 ms in release, and time grew fourfold per doubling).
+        // Every '(' reads as key 0x28 (field 2, string) and length 40. So every offset has several
+        // candidates whose chains run to the end of the run. That is quadratic without the memo:
+        // an 80 KB run took about 70 ms in release, and time grew fourfold per doubling.
         let mut data = b"\x08\x19$DisplayName_Gunslinger_X\x00".to_vec();
         data.extend(vec![b'('; 1 << 20]);
         let found = harvest_strings(&data, 3);

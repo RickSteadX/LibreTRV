@@ -4,6 +4,15 @@ LibreTRV is a private game server for the TRV PC client. The unmodified Steam/Gl
 through redirected AuthServer names. It is meant for a few players on one Linux host. It ships no game assets: it
 reads the content it needs from your own game install, read-only.
 
+## Status
+
+trvd accepts client builds 103-455 to 103-475, with one profile per build in `protocol/profiles/`. It serves
+the hub, adventure worlds of every tier, the Sky Realm, dungeons, the Shadow Tower, the Delves, the Geode hub and
+caves, the Shores of the Everdark, the Drowned World and the Cursed Skylands.
+[deploy/trvd.example.yaml](deploy/trvd.example.yaml) lists which of them are on by default.
+
+Where a capture or the client's code shows what the official server does, trvd does the same.
+
 ## Programs
 
 | Binary | Crate | What it does |
@@ -66,12 +75,12 @@ trvctl account --help
 the tests, a release build and `tools/ops-selftest.sh`. Tests that need a game install read its path from
 `TRV_INSTALL` and are skipped without it.
 
-[docs/](docs/README.md) describes the protocol flows, world generation and the research behind them.
+[docs/](docs/README.md) holds the admin page guide and the runbooks.
 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) lists the code and format knowledge ported from other projects.
 
 ## License
 
 LibreTRV is free software under the GNU Affero General Public License, version 3 or (at your option) any later
 version: see [LICENSE](LICENSE). If you change it and run it as a server for others, you must offer them the
-source of your version. Code ported from other projects keeps its own notice in
+source of your version. Code ported from other projects keeps its original notice in
 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).

@@ -1,6 +1,6 @@
-//! A column's folder: the trvd.yaml its trvd reads, a made-up hub entry, an empty secrets
-//! folder and trvd's temp folder, all private to the user. Nothing of a capture, a golden or the
-//! live server is in it.
+//! The folder for one column: the trvd.yaml its trvd reads, a made-up hub entry, an empty
+//! secrets folder and trvd's temp folder, all private to the user. It contains nothing from a
+//! capture or the live server.
 
 use std::path::{Path, PathBuf};
 
@@ -20,7 +20,6 @@ pub struct ColumnSpec<'a> {
     pub install: &'a Path,
     /// The repo's `protocol/` folder, read only.
     pub protocol: &'a Path,
-    /// trvd's ports.
     pub ports: Ports,
     /// The most players the column has in at once.
     pub players: usize,
@@ -77,10 +76,10 @@ impl Column {
     }
 }
 
-/// The trvd.yaml of `column`: [`ADDRESS`] only, no world expiring mid-run, a hit to 0 a
-/// knockout so no walker stays dead, info logs as JSON lines (they carry timestamps), room for
-/// every player's three connections from 127.0.0.1, and trvd's defaults for the rest. trvd
-/// runs in the column's folder, so every path in it is absolute.
+/// The trvd.yaml of `column`: [`ADDRESS`] only, and no world expiring mid-run. A hit to 0 is a
+/// knockout, so no walker stays dead. Info logs are JSON lines (they carry timestamps). There
+/// is room for every player's three connections from 127.0.0.1, and trvd's defaults hold for
+/// the rest. trvd runs in the column's folder, so every path in it is absolute.
 fn trvd_yaml(column: &Column, spec: &ColumnSpec<'_>) -> Result<String> {
     let quoted = |path: &Path| -> Result<String> {
         let text = path
@@ -122,9 +121,9 @@ limits: {{connections_per_ip: {connections}}}
     ))
 }
 
-/// The made-up hub entry of trvd's own tests (`HubEntry::synthetic`): a
-/// `trv-world-entry/2` file of two messages, `WORLD_DATA` naming world -81000 and the own
-/// `WORLD_LOCAL_PLAYER_LOADED` of entity 4242, which trvd builds the player into.
+/// Returns the made-up hub entry that trvd's own tests use (`HubEntry::synthetic`): a
+/// `trv-world-entry/2` file of two messages, `WORLD_DATA` naming world -81000 and the player's
+/// `WORLD_LOCAL_PLAYER_LOADED` for entity 4242, into which trvd builds the player.
 pub fn synthetic_entry() -> Result<String> {
     const OWN: u64 = 4_242;
     let line = |phase: &str, type_id: u32, field: RawField, kind: &str| -> Result<Value> {

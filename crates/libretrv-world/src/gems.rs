@@ -1,17 +1,4 @@
 //! Making a gem: which gem, its tier, level and stats, each given or rolled by the game's rules.
-//!
-//! The gems are the install's (FACT): `item/gem/small/<colour>_t<n>`, the plain gems, and
-//! `item/gem/large/<colour>_<ability>_t<n>`, the empowered ones, each of an ability; the colours
-//! red (fire), blue (water), yellow (air) and opal (cosmic). A gem's prefab names the stats it may
-//! roll with their weights (`Gem::pool`, 0x2D2 field 3) and its tier (0x2D2 field 0); the tier's
-//! record names each stat's range, how many stats a gem holds and what each level gives
-//! (`GemTier`). INFERRED, how the official server used them (the forms OBSERVED on every gem of the
-//! goldens): from level 1 to the gem's, each level's rewards, and level 1's random list, add a stat
-//! with one fraction of its range while the gem holds fewer than the count, else a fraction to a
-//! random stat, or a step to every stat ([`GemRoll`]); a stat is drawn by weight without one twice
-//! and with one damage at most, physical or magic (OBSERVED: none of the goldens' gems had both,
-//! docs/research/gear-items.md section 5.2). What the admin gives is taken, checked against these
-//! ([`GemRefusal`]); the rest is rolled.
 
 use libretrv_content::tables::{
     GemTier, ItemDef, Modifier, WeightedStat, gem_level_reward as reward, item_rarity,
@@ -22,16 +9,17 @@ use crate::gear::stat_kind::{MAGIC_DAMAGE, PHYSICAL_DAMAGE};
 use crate::gear::{Dice, GivenStat, StatKind};
 use crate::inventory::{GemData, GemRoll};
 
-/// The tiers of the empowered gems: from 100 (FACT 103-475, theirs are 109 to 112 and 120 to 123,
+/// The tiers of the empowered gems: from 100 (103-475, theirs are 109 to 112 and 120 to 123,
 /// the plain gems' below 100).
 const EMPOWERED: std::ops::RangeFrom<i64> = 100..;
 
-/// What the gem badges count of `gem` of `def` (`GemStatsFullyUpgraded` and `GemsFullyUpgraded`:
-/// FACT, "Empowered Gem Stats Fully Upgraded" and "Fully upgrade {0}/{1} max level Stellar Gem
-/// stats to 100%"): its rolled stats whose every fraction is 1, and whether all of its stats are,
-/// for an empowered gem at its tier's highest level, of Stellar rarity (tiers 110 and 121 in
-/// 103-475, FACT) or of a later tier's (Crystal, Mystic: ours, the badge being older than they
-/// are); nothing for any other.
+/// What the gem badges count of `gem` of `def`. The badges are `GemStatsFullyUpgraded`
+/// ("Empowered Gem Stats Fully Upgraded") and `GemsFullyUpgraded` ("Fully upgrade {0}/{1} max
+/// level Stellar Gem stats to 100%"). It counts its rolled stats whose every fraction is 1, and
+/// whether all of its stats are. That's for an empowered gem at its tier's highest level, of
+/// Stellar rarity (tiers 110 and 121 in 103-475) or of a later tier's. Counting the later tiers,
+/// Crystal and Mystic, is trvd's choice, since the badge is older than they are. It counts
+/// nothing for any other.
 #[must_use]
 pub fn counts_full(gem: &GemData, def: &ItemDef, content: &WorldContent) -> (u32, bool) {
     let rarity = gem.rarity.unwrap_or(def.rarity);
@@ -101,7 +89,6 @@ impl GemElement {
 /// the tier in its name.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GemName {
-    /// The element.
     pub element: GemElement,
     /// The ability of an empowered gem, as its name has it (`nova_stun`); `None` for a plain gem.
     pub ability: Option<String>,
@@ -141,7 +128,6 @@ impl GemName {
 /// Which gem the admin asks for, each part rolled when left out.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct GemChoice {
-    /// The element.
     pub element: Option<GemElement>,
     /// Empowered (`item/gem/large`) or plain.
     pub empowered: Option<bool>,
@@ -158,9 +144,9 @@ pub struct GemSpec {
     pub level: Option<i64>,
     /// Stats, each at most once.
     pub stats: Vec<GivenStat>,
-    /// An admin's override: the rules are not checked (a level past the tier's highest, stats
-    /// the gem does not roll, more stats than it holds, both damages, amounts outside the
-    /// ranges); what is given is taken, the rest rolled as usual.
+    /// An admin's override: the rules are not checked. That covers a level past the tier's
+    /// highest, stats the gem does not roll, more stats than it holds, both damages, and
+    /// amounts outside the ranges. What is given is taken, and the rest is rolled as usual.
     pub unchecked: bool,
 }
 
@@ -190,7 +176,6 @@ pub enum GemRefusal {
     /// A level outside the tier's.
     #[error("the level must be from 1 to {highest} at tier {tier}")]
     Level {
-        /// The tier.
         tier: i64,
         /// Its highest level.
         highest: i64,
@@ -201,7 +186,6 @@ pub enum GemRefusal {
     /// A stat the gem does not roll.
     #[error("this gem does not roll {stat}; it rolls {allowed}")]
     NotRolled {
-        /// The stat.
         stat: StatKind,
         /// What it rolls.
         allowed: String,
@@ -218,27 +202,20 @@ pub enum GemRefusal {
     /// An amount outside the stat's range at the level.
     #[error("{stat} must be from {low} to {high} at tier {tier} and level {level}")]
     Amount {
-        /// The stat.
         stat: StatKind,
         /// The lowest.
         low: f32,
         /// The highest.
         high: f32,
-        /// The tier.
         tier: i64,
-        /// The level.
         level: i64,
     },
 }
 
 impl WorldContent {
-    /// The gem prefab `choice` asks for, what it leaves out rolled from `seed` (module docs): an
+    /// The gem prefab `choice` asks for, what it leaves out rolled from `seed`: an
     /// element, then plain or empowered, then an ability, then a tier, each among those the
     /// install has for what was chosen before.
-    ///
-    /// # Errors
-    ///
-    /// [`GemRefusal::NoGem`], [`GemRefusal::AbilityOfPlain`] or [`GemRefusal::Ability`].
     pub fn pick_gem(&self, choice: &GemChoice, seed: u64) -> Result<&ItemDef, GemRefusal> {
         if choice.ability.is_some() && choice.empowered == Some(false) {
             return Err(GemRefusal::AbilityOfPlain);
@@ -277,9 +254,10 @@ impl WorldContent {
     }
 }
 
-/// One of `gems` drawn as [`WorldContent::pick_gem`] draws it: an element, then plain or
-/// empowered, then an empowered gem's ability, each alike among those of the gems left and
-/// `choice`'s when it gives one, then the gem; `None` when none is left.
+/// One of `gems` drawn as [`WorldContent::pick_gem`] draws it. First an element, then
+/// plain or empowered, then an empowered gem's ability. Each is drawn alike among those of
+/// the gems left, and is `choice`'s when it gives one. Then the gem. It is `None` when
+/// none is left.
 pub(crate) fn draw<'a>(
     dice: &mut Dice,
     mut gems: Vec<(&'a ItemDef, GemName)>,
@@ -344,11 +322,7 @@ fn describe(choice: &GemChoice) -> String {
 }
 
 /// A gem of `def` at `tier`, its level and stats made by `spec`, what it leaves out rolled from
-/// `seed` (module docs). `tier` is the prefab's own unless the admin gave another.
-///
-/// # Errors
-///
-/// The first [`GemRefusal`] that applies.
+/// `seed`. `tier` is the prefab's own unless the admin gave another.
 pub fn make(
     def: &ItemDef,
     tier: i64,
@@ -408,7 +382,7 @@ pub fn make(
             .iter()
             .any(|g| g.kind == *kind && g.amount.is_some())
     };
-    // Each level's rewards in turn (module docs); the stats given come first, all of them by level
+    // Each level's rewards in turn; the stats given come first, all of them by level
     // 1, and a fraction goes to a roll not given its amount.
     let mut rolls: Vec<(StatKind, Vec<f32>)> = Vec::new();
     // A level past the tier's highest, under the override, gives nothing more.
@@ -469,9 +443,9 @@ pub fn make(
     Ok(gem)
 }
 
-/// `gem` of `def` a level up, what its next level of `tier` gives as [`make`] gives it, a stat it
-/// gains drawn from the rest of its pool; its rolls' ranges and its amounts follow, a stat without
-/// a range keeping its own.
+/// `gem` of `def` a level up, what its next level of `tier` gives as [`make`] gives it. A stat it
+/// gains is drawn from the rest of its pool. Its rolls' ranges and its amounts follow, a stat
+/// without a range keeping its own.
 pub(crate) fn level_up(gem: &mut GemData, def: &ItemDef, tier: &GemTier, dice: &mut Dice) {
     let held: Vec<StatKind> = gem
         .stats
@@ -514,9 +488,9 @@ pub(crate) fn level_up(gem: &mut GemData, def: &ItemDef, tier: &GemTier, dice: &
     }
 }
 
-/// What reaching `level` of `record` gives `rolls` (module docs): its rewards, and its random
-/// list's at their chances; while they are fewer than the tier's count, a stat of `given`, else
-/// one drawn from `pool`, else a fraction to a roll `open` takes.
+/// What reaching `level` of `record` gives `rolls`: its rewards, and its random list's at their
+/// chances. While they are fewer than the tier's count, each is a stat of `given`, else one
+/// drawn from `pool`. Else it is a fraction to a roll `open` takes.
 fn reach(
     level: i64,
     record: &GemTier,
@@ -547,7 +521,7 @@ fn reach(
                 }
             }
             // UpgradeSetBonuses (4) is in no 103-457 level record, and no gem has a set bonus
-            // (FACT, gem_upgradedata; 0x2D2 field 3's field 2 empty in every gem).
+            // (gem_upgradedata; 0x2D2 field 3's field 2 empty in every gem).
             _ => {}
         }
     }
@@ -574,7 +548,7 @@ pub(crate) fn pool<'a>(
     pool
 }
 
-/// Physical or magic damage, of which a gem rolls one at most (module docs).
+/// Physical or magic damage, of which a gem rolls one at most.
 fn damage(kind: &StatKind) -> bool {
     *kind == PHYSICAL_DAMAGE || *kind == MAGIC_DAMAGE
 }

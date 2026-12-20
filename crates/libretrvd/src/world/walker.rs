@@ -1,20 +1,5 @@
 //! How a client moves a player it does not own, and a walker that moves by the same rules, for the
 //! puppets ([`super::puppets`]).
-//!
-//! A client simulates every other player itself (FACT, docs/research/s10-remote-player-motion.md
-//! sections 3 and 4): each frame its motion step turns the player's locomotion state into an input
-//! direction, turns that by the player's facing, speeds the player up toward its walking speed,
-//! slows it by friction, pulls it down by its gravity and sweeps its collision box against the
-//! blocks, climbing a step of a block and stepping down one. The messages only set the inputs and
-//! correct the result: the locomotion state (from the relayed movement keys) sets the direction,
-//! `SetRotationLocal` the facing, at once for a player on foot, `SetVelocity` the velocity, and the
-//! transform the position, where an error under 3 blocks is drawn as a short slide and a larger
-//! one as a jump.
-//!
-//! A [`Walker`] moves by that step over a world's blocks ([`Terrain`]: the cells the world shows
-//! its players, [`super::host::WorldHost::walk`]), with the gravity and collision box trvd gives
-//! every player ([`crate::world::content::PLAYER_GRAVITY`], [`PLAYER_BOUNDS`]). A [`Pilot`] steers
-//! a walker as a player steers; it changes the facing only when it is more than [`TURN_STEP`] off.
 
 pub(crate) use libretrv_world::motion::Terrain;
 use libretrv_world::motion::{
@@ -25,53 +10,51 @@ use tokio::time::Instant;
 use crate::world::content::{PLAYER_BOUNDS, PLAYER_GRAVITY};
 
 /// How fast a player on the ground speeds up, in blocks per second squared: the acceleration of
-/// every block type but two kinds (FACT, `FUN_140557ff0`, `FUN_1408d7570`). OBSERVED: 218 of 343
-/// starts in the official relay went 4.9 and then 7.9 blocks per second over the server's first
-/// two 40.7 ms ticks (s10 section 5).
+/// every block type but two kinds (`FUN_140557ff0`, `FUN_1408d7570`).
 pub(crate) const ACCELERATION: f32 = 120.0;
 
-/// How fast a player on the ground slows by friction, in blocks per second squared (FACT,
-/// `FUN_1408d7360`, `FUN_1408d74d0`). OBSERVED: 233 of 339 stops in the official relay fell by 1.4
-/// to 2.3 blocks per second a tick, 45 × 0.0407 = 1.83 (s10 section 5).
+/// How fast a player on the ground slows by friction, in blocks per second squared
+/// (`FUN_1408d7360`, `FUN_1408d74d0`). Most official stops fall by 1.4 to 2.3 blocks per second
+/// a tick, and 45 * 0.0407 = 1.83 fits.
 pub(crate) const FRICTION: f32 = 45.0;
 
-/// How fast a player in the air speeds up, in blocks per second squared (FACT, `FUN_1408d7570`'s
+/// How fast a player in the air speeds up, in blocks per second squared (`FUN_1408d7570`'s
 /// default for a player off the ground).
 const AIR_ACCELERATION: f32 = 35.0;
 
-/// How fast a player in the air slows, in blocks per second squared (FACT, `FUN_1408d74d0`).
+/// How fast a player in the air slows, in blocks per second squared (`FUN_1408d74d0`).
 const AIR_FRICTION: f32 = 5.0;
 
-/// A jump's upward speed, in blocks per second: the first `SetVelocity` after a relayed
-/// `BeginJumpWithId`, in its frame, held 10.1 in 683 of the 830 jumps of the hub capture
-/// (OBSERVED, s10 section 5); under [`PLAYER_GRAVITY`] a jump rises 1.76 blocks.
+/// A jump's upward speed, in blocks per second. The first `SetVelocity` after a relayed
+/// `BeginJumpWithId`, in its frame, mostly holds 10.1. Under [`PLAYER_GRAVITY`] a jump
+/// rises 1.76 blocks.
 pub(crate) const JUMP_SPEED: f32 = 10.1;
 
-/// The client climbs or steps down at most once in this long, in seconds (FACT, `FUN_1408d8420`,
+/// The client climbs or steps down at most once in this long, in seconds (`FUN_1408d8420`,
 /// `FUN_1408d82b0`).
 const STEP_GAP: f32 = 0.02;
 
-/// The least turn a [`Pilot`] makes, in radians: 5°, the turn below which the official server
-/// tells no one of a player's new facing (FACT, `FUN_1408fa5e0`).
+/// The least turn a [`Pilot`] makes, in radians: 5 degrees, the turn below which the official server
+/// tells no one of a player's new facing (`FUN_1408fa5e0`).
 pub(crate) const TURN_STEP: f32 = 0.087_266_46;
 
-/// Shortest time between two jumps of a pilot that a block keeps stopping, in seconds; ours.
+/// Shortest time between two jumps of a pilot that a block keeps stopping, in seconds.
 const JUMP_AGAIN: f32 = 0.8;
 
-/// Longest frame of a walker's simulation, in seconds; ours: a client frame at 120 frames a second.
+/// Longest frame of a walker's simulation, in seconds; a client frame at 120 frames a second.
 const FRAME: f32 = 1.0 / 120.0;
 
-/// Longest time a walker is moved on at once, in seconds; ours: a stall of the puppet's task moves
+/// Longest time a walker is moved on at once, in seconds; a stall of the puppet's task moves
 /// it no further than this.
 const LONGEST_ADVANCE: f32 = 1.0;
 
-/// A speed at or below this, in blocks per second, is standing (FACT: the client's friction leaves
+/// A speed at or below this, in blocks per second, is standing (the client's friction leaves
 /// a speed this small alone, `FUN_1408d7360`).
 const STANDING: f32 = 0.001;
 
 /// Nearer than this to its goal, in blocks, a pilot lets go of forward and no longer turns
-/// toward it; ours: so that it neither walks past a goal it set off for from close by nor spins on
-/// the spot.
+/// toward it. That way it neither walks past a goal it set off for from close by nor spins
+/// on the spot.
 const NEAR: f32 = 0.5;
 
 /// -1, 0 or 1, as the client reads a sign (0 for both zeros).
@@ -85,7 +68,7 @@ fn sign(value: f32) -> i8 {
     }
 }
 
-/// One axis of the client's speeding up (FACT, `FUN_1408d6ec0`): the velocity `current` moved by
+/// One axis of the client's speeding up (`FUN_1408d6ec0`): the velocity `current` moved by
 /// `delta` toward `limit`, keeping a larger speed it already had.
 fn approach(current: f32, delta: f32, limit: f32) -> f32 {
     let along = f32::from(sign(delta));
@@ -104,7 +87,7 @@ fn player_box(feet: [f32; 3]) -> libretrv_world::motion::Aabb {
     body_box(feet, PLAYER_BOUNDS)
 }
 
-/// A player moving over a world's blocks by the client's motion step (module docs).
+/// A player moving over a world's blocks by the client's motion step.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct Walker {
     /// Where it stands: the middle of its box's floor.
@@ -112,13 +95,13 @@ pub(crate) struct Walker {
     /// Its velocity, in blocks per second.
     pub(crate) velocity: [f32; 3],
     /// Its facing, in radians: forward takes it along `(sin yaw, 0, cos yaw)`, as the client turns
-    /// a player's input by its facing (FACT, `FUN_1408d75f0`).
+    /// a player's input by its facing (`FUN_1408d75f0`).
     pub(crate) yaw: f32,
     /// Whether it holds forward: the movement keys 1, locomotion state 2.
     pub(crate) forward: bool,
-    /// Its walking speed, in blocks per second: its MovementSpeed × 0.1 (FACT, `FUN_140775c10`).
+    /// Its walking speed, in blocks per second: its MovementSpeed * 0.1 (`FUN_140775c10`).
     pub(crate) speed: f32,
-    /// Whether it stood on a block after its last frame, the client's on-ground flag (FACT, set
+    /// Whether it stood on a block after its last frame, the client's on-ground flag (set
     /// from the collision in `FUN_1408d7cd0`): the ground's acceleration and friction then apply.
     pub(crate) grounded: bool,
     /// Whether a block it could not climb took most of its move in its last frame.
@@ -159,7 +142,7 @@ impl Walker {
         }
     }
 
-    /// One frame of the client's motion step (FACT, `FUN_1408d8d90`): friction, then speeding up
+    /// One frame of the client's motion step (`FUN_1408d8d90`): friction, then speeding up
     /// along its facing while it holds forward, gravity, then the move against the blocks
     /// (`FUN_1408d7cd0`, `FUN_1408d70d0`).
     fn frame(&mut self, dt: f32, terrain: &impl Terrain) {
@@ -275,11 +258,10 @@ pub(crate) struct Inputs {
     pub(crate) yaw: Option<f32>,
     /// Forward taken or let go.
     pub(crate) forward: Option<bool>,
-    /// A jump.
     pub(crate) jump: bool,
 }
 
-/// A walker steered as a player steers (module docs), looked at every `period`.
+/// A walker steered as a player steers, looked at every `period`.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Pilot {
     pub(crate) walker: Walker,
@@ -307,9 +289,9 @@ impl Pilot {
         seconds
     }
 
-    /// Steers toward `goal` to stop `stop` short of it on the ground plane: forward held while it
-    /// is further, let go where its slide ends there, taken again past `slack`; it turns toward the
-    /// goal and jumps when a block too high to climb stops it.
+    /// Steers toward `goal` to stop `stop` short of it on the ground plane. Forward is held while
+    /// it is further, let go where its slide ends there, and taken again past `slack`. It turns
+    /// toward the goal and jumps when a block too high to climb stops it.
     pub(crate) fn steer(&mut self, goal: [f32; 3], stop: f32, slack: f32) -> Inputs {
         let [x, _, z] = self.walker.position;
         let (dx, dz) = (goal[0] - x, goal[2] - z);
@@ -448,9 +430,9 @@ mod tests {
     }
 
     #[test]
-    fn a_walker_on_the_servers_tick_speeds_up_and_stops_as_the_official_relay_showed() {
+    fn walker_ticks_like_official() {
         // The official server stepped every 40.7 ms: 4.9 then 7.9 blocks/s from a stop (5 and 8,
-        // OBSERVED), and its stops fell by 1.83 a tick (OBSERVED 7, 5.5, 3.5, 1.5 before the 0).
+        // Seen), and its stops fell by 1.83 a tick (7, 5.5, 3.5, 1.5 before the 0).
         let tick = 0.0407;
         let mut walker = standing(0.5, 0.5, 11.0);
         walker.forward = true;
@@ -478,7 +460,7 @@ mod tests {
     }
 
     #[test]
-    fn a_walker_reaches_its_speed_in_a_ninth_of_a_second_and_slides_most_of_a_block() {
+    fn walker_accel_and_slide() {
         let mut walker = standing(0.5, 0.5, SPEED);
         walker.forward = true;
         let mut seconds = 0.0;
@@ -518,10 +500,10 @@ mod tests {
     }
 
     #[test]
-    fn a_walker_falls_lands_jumps_climbs_steps_down_and_stops_at_walls() {
+    fn walker_handles_terrain() {
         // It falls at the players' gravity, never faster than 30 blocks/s, and lands on a block's
-        // top: from 20 blocks up it lands after 1.18 s in continuous time (the limit reached after
-        // 1.03 s and 15.5 blocks, the last 4.5 blocks at the limit).
+        // top. From 20 blocks up it lands after 1.18 s in continuous time. The limit is reached
+        // after 1.03 s and 15.5 blocks, and the last 4.5 blocks are at the limit.
         let mut walker = Walker::new([0.5, 30.0, 0.5], SPEED);
         let mut seconds = 0.0;
         let mut fastest = 0.0f32;
@@ -608,7 +590,7 @@ mod tests {
     }
 
     #[test]
-    fn a_pilot_turns_only_past_its_step_and_sets_off_only_past_its_slack() {
+    fn pilot_respects_step_and_slack() {
         let now = Instant::now();
         let mut pilot = Pilot::new(standing(0.0, 0.0, SPEED), 0.05, now);
         // A goal within the slack: it stays, and does not turn.
@@ -621,7 +603,7 @@ mod tests {
             std::f32::consts::FRAC_PI_4,
             1e-6
         ));
-        // A goal 3° off is not worth a turn; one 10° off is.
+        // A goal 3 degrees off is not worth a turn; one 10 degrees off is.
         let yaw = pilot.walker.yaw;
         let at = |degrees: f32| {
             let angle = yaw + degrees.to_radians();
@@ -657,7 +639,7 @@ mod tests {
     }
 
     #[test]
-    fn a_pilot_walks_to_a_point_and_stops_near_it() {
+    fn pilot_walks_to_point() {
         // 10 blocks at 8 blocks/s, and the stop: one walk, ending within a few tenths of a block.
         let (off, seconds, set_offs) = walk_to([6.0, 10.0, -8.0]);
         assert_eq!(set_offs, 1);
@@ -669,12 +651,12 @@ mod tests {
         assert!(off < 0.3, "{off} off after {seconds} s");
     }
 
-    /// The watching client: what the model of docs/research/s10-remote-player-motion.md does
-    /// with the messages about a puppet, frame by frame, over the same blocks.
+    /// The watching client: what the model of does with the messages about a puppet, frame
+    /// by frame, over the same blocks.
     struct Watcher {
         walker: Walker,
         /// Whether its copy jumps itself at a relayed `BeginJumpWithId`, as the client does when
-        /// it binds the copy's jump ability (FACT, `FUN_1408ccf80`, `FUN_140764040`).
+        /// it binds the copy's jump ability (`FUN_1408ccf80`, `FUN_140764040`).
         jumps: bool,
         /// The drawn offset of a correction: its size at its start, its start, its length.
         offset: ([f32; 3], f32, f32),
@@ -692,8 +674,8 @@ mod tests {
     }
 
     impl Watcher {
-        /// A correction under 3 blocks is drawn fading over `error / (1.5 × max(5, speed))`
-        /// seconds, 1 at most (FACT, `FUN_1408fb140`, `FUN_1408f8eb0`).
+        /// A correction under 3 blocks is drawn fading over `error / (1.5 * max(5, speed))`
+        /// seconds, 1 at most (`FUN_1408fb140`, `FUN_1408f8eb0`).
         fn apply(&mut self, at: f32, shown: Shown) {
             match shown {
                 Shown::Facing(yaw) => self.walker.yaw = yaw,
@@ -779,10 +761,10 @@ mod tests {
     }
 
     /// Follows `path` (the followed player's position at a time) over `terrain` for `seconds` the
-    /// way a puppet does (steering every 50 ms, a report every 200 ms while it moves, one at its
-    /// stop and one at a jump, the player seen at 5 reports a second and carried along its
-    /// velocity on the ground plane), with the watcher drawing it at 60 frames a second from
-    /// messages 40 to 50 ms late, in order; `jumps` as [`Watcher::jumps`].
+    /// way a puppet does. It steers every 50 ms and sends a report every 200 ms while it moves,
+    /// one at its stop and one at a jump. The player is seen at 5 reports a second and carried
+    /// along its velocity on the ground plane. The watcher draws it at 60 frames a second from
+    /// messages 40 to 50 ms late, in order. `jumps` is as [`Watcher::jumps`].
     fn follow(
         path: impl Fn(f32) -> [f32; 3],
         terrain: &impl Terrain,
@@ -907,7 +889,7 @@ mod tests {
     }
 
     #[test]
-    fn a_followed_player_running_in_circles_is_followed_without_a_visible_correction() {
+    fn follows_circles_smoothly() {
         for (radius, speed) in [(4.0f32, 8.0f32), (8.0, 8.0), (2.5, 9.0)] {
             let turning = speed / radius;
             let outcome = follow(
@@ -929,7 +911,7 @@ mod tests {
     }
 
     #[test]
-    fn small_steps_of_a_followed_player_leave_the_puppet_standing_and_steady() {
+    fn small_steps_keep_puppet_still() {
         // A step of 0.6 blocks every 1.2 s: the puppet sets off only once the player is a step
         // beyond its slack, so for every other step, and its short walks are drawn true.
         let outcome = follow(
@@ -948,7 +930,7 @@ mod tests {
     }
 
     #[test]
-    fn a_player_who_walks_and_stops_is_followed_and_waited_for() {
+    fn follows_walk_and_waits() {
         let outcome = follow(
             |t| {
                 let leg = (t / 2.5).floor();
@@ -974,7 +956,7 @@ mod tests {
     }
 
     #[test]
-    fn a_followed_player_is_followed_up_and_down_stairs_off_a_ledge_and_up_a_wall() {
+    fn follows_over_stairs_and_ledges() {
         // Stairs up: a block higher every two blocks from x = 4 to 14; then down again from 20.
         let stairs = |x: i32| 10 + ((x - 4).clamp(0, 10) / 2) - ((x - 20).clamp(0, 10) / 2);
         // A ledge: 5 blocks down at x = 10.

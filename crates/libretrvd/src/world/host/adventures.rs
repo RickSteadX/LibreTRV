@@ -1,70 +1,7 @@
-//! The adventures in the worlds: each player's [`Adventurer`] (`libretrv_world::adventures`), kept
-//! in its profile's `extra` ([`ADVENTURES_KEY`]) and cached on its member from the join, its own
-//! 0x23A at the entry and in deltas (`protocol::objectives`), and the givers.
-//!
-//! A giver is any NPC whose prefab holds an `AdventureSourceComponent` (0x336), the install's
-//! ([`libretrv_content::tables::Activities::sources`]): a hub entry's spawn (OBSERVED its s1.0
-//! filled on the hub's 12 givers), a placed object of the world (an outpost's) or a delve's NPC
-//! born in its lair (the cannot-advance one, OBSERVED run 3: a `RequestAdventure` to it; its spawn
-//! held 0x336). Each one offers what is drawn from its prefab's pool by its entity id and the
-//! turn of its rotation (s1.2, FACT 54,000 s on the outposts' and the hub's givers;
-//! [`placed_offer`]): a placed one and a delve's in its spawn ([`WorldHost::delve_giver_offer`]),
-//! an entry's in an update of its 0x336 once its player is in play ([`WorldHost::tell_givers`];
-//! the capture's own s1.0 stays only on a prefab of no pool), and every one shown again at each
-//! turn and each change of the yearly events on ([`WorldHost::follow_givers`]). A yearly event's
-//! giver off its event, and a giver of an event daily (category 8) no event trvd runs names, the
-//! hub captures' capybara and October 2021 puppies among them (G10), offer nothing: an empty
-//! s1.0. The client prompts only for a giver whose s1.0 names one (FACT `FUN_1405f5da0`). Its
-//! `BeginOrQueueInteraction` stays unanswered: the client
-//! opens the dialog itself from the 0x336 and asks with `RequestAdventure (id, giver)` (OBSERVED,
-//! c1: no answer to the begin, the request 1.1 s later; FACT `FUN_1403c19b0`).
-//!
-//! The requests and their answers, each one own update (OBSERVED forms, module docs of
-//! `protocol::objectives`): an accept answers f6 op 1 (and f8 op 3 for one done before), a
-//! `TrackObjective` f9, a `RemoveObjective` f6 op 3, a `SetHidden` f6 op 2 of the base's f1; a
-//! refused accept a line the player sees (`quest_ledger`): the client refuses its own cases first
-//! (FACT `FUN_140723630`), so a refusal that reaches trvd is one the client believed taken. Every
-//! change of the record goes through its owner, the `quest_ledger`. Play moves the held adventures
-//! ([`WorldHost::adventure_event`]) where the player stands (its biome; a delve's world the zone
-//! `delve`, data/adventures.yaml `zone_aliases`): a kill, a quest chest, items that reach the bag,
-//! a catch; each step is told at once (f6 op 2). A delve boss's death credits its quest
-//! (`delve_boss_<boss>`) to every player of its world, and what it meets completes in the death's
-//! frame, after the kill's experience ([`WorldHost::delve_quests_done`]; OBSERVED run 4 T115:
-//! `adv_daily_delve_bosses` there). At each tick ([`WorldHost::follow_adventures`]) a player's new
-//! day is told (f11), an adventure whose time ended goes (f6 op 3), and each one met is completed:
-//! `OnCompletedObjective`, the claim's goods, then one update of 0x23A and the claim's receipt
-//! (OBSERVED order, the hub-world golden), the record its give's mark. Its Adventurine is raised
-//! by the player's AdventurineGainBoost (data/adventures.yaml, INFERRED base); its donation is
-//! used on grant (`bag`). Past the category's daily cap nothing is paid (INFERRED).
-//!
-//! An adventure crystal (an item holding 0x336 and 0x62 f23) is a giver in the player's bag; its bag
-//! body shows the offer (`protocol::inventory`). Its use gets no answer: the source's begin takes
-//! the authority's branch only for an item no player holds, and for one in the bag the client asks
-//! the player itself, its YES a `RequestAdventure (id, the item's id)` and its NO nothing (FACT
-//! `FUN_1405f6130`). That request accepts the adventure, the item its giver, then takes the item
-//! (ours: OBSERVED aw, the accept 108 ms after the YES, n=1; the take then INFERRED).
-//!
-//! The record is written at each request, completion and end, play's steps at most 30 s later,
-//! and at the leave (`quest_ledger`).
-//!
-//! The Geode caves' events (`libretrv_world::geode::CaveEvent`, each cave's outbox, and the hub
-//! stations' upgrades) are read at each tick ([`WorldHost::follow_caves`]): they move the Geodian
-//! Guild's and the Geodian thread's objectives (a critter its carer tended or opened for its
-//! treasure dying a `cavecritter` kill, OBSERVED Gabbro's 15 = 11 tends + 4 treasure deaths; an
-//! entry `requestWorld Discovery`; a tool's use `interacted`, matched by the tool's prefab while
-//! the step is held; an upgrade `upgradepath`) and every Geode counter (data/metrics.yaml). The
-//! Guild's and the thread's completions pay a fixed class experience per point of field 11
-//! (data/adventures.yaml `experience.per_unit`).
-//!
-//! While a yearly event runs (data/events.yaml, data/adventures.yaml `events`), the hub stands its
-//! daily givers as the server's objects, those its entry spawns already aside, and takes them away
-//! after; every player's completions hold its gates, which the givers' visibility asks for, told at
-//! once ([`WorldHost::follow_event_adventures`]). With the
-//! calendar on (`world.calendar`, whose weekly bonuses the crystals follow), a game day's first
-//! entry pays that weekday's crystal's claim, and so does the day's start while the player plays
-//! ([`WorldHost::login_crystal`]). The crystal is used on grant (`bag`): no bag holds it, and its
-//! use holds its 24-hour adventure ([`WorldHost::hold_granted`]), in the entry or in the claim's
-//! frame (ours: OBSERVED as one update after the entry, the receipt and the hold, no bag add).
+//! The adventures in the worlds. Each player's [`Adventurer`] (`libretrv_world::adventures`) is
+//! kept in the `extra` of the player's profile ([`ADVENTURES_KEY`]) and cached on the member from
+//! the join. Also the player's own 0x23A at the entry and in deltas (`protocol::objectives`), and
+//! the givers.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -94,7 +31,6 @@ use crate::world::content::{Claiming, spawn_components, spawn_prefab, splitmix64
 /// The key of `profile_meta`'s `extra` under which trvd keeps a player's adventures.
 pub(crate) const ADVENTURES_KEY: &str = "adventures";
 
-/// The milliseconds of a day.
 const DAY_MS: i64 = 24 * 3_600_000;
 
 /// The yearly events whose daily adventures the players and the hub here were last shown
@@ -107,15 +43,15 @@ pub(super) struct EventsShown {
 }
 
 /// How far each live Geode cave's outbox was read ([`WorldHost::follow_caves`]), by its world:
-/// the outbox is read, not emptied, so that its other readers still see what it told (ours).
+/// the outbox is read, not emptied, so that its other readers still see what it told.
 #[derive(Debug, Default)]
 pub(super) struct CavesRead(BTreeMap<WorldId, usize>);
 
 /// Which of its offers a giver whose offer stands `rotation` seconds (its 0x336 s1.2) shows at
-/// `now` (Unix ms): its offers turn at each whole multiple of the rotation since the epoch, the
-/// same moment for every giver of one rotation (ours: FACT only the 54,000 s the outposts' and the
-/// hub's givers hold); always the first for a giver of no rotation (s1.2 0 or less, OBSERVED on
-/// Yoshimi).
+/// `now` (Unix ms). Its offers turn at each whole multiple of the rotation since the epoch, the
+/// same moment for every giver of one rotation. The only rotation is the 54,000 s the outposts'
+/// and the hub's givers hold. It's always the first for a giver of no rotation (s1.2 0 or less,
+/// as on Yoshimi).
 fn offer_turn(rotation: f64, now: i64) -> u64 {
     let ms = rotation * 1000.0;
     if ms.is_nan() || ms < 1.0 {
@@ -126,10 +62,10 @@ fn offer_turn(rotation: f64, now: i64) -> u64 {
 }
 
 /// The adventure the giver `entity` of `source` offers at `now` (Unix ms)
-/// ([`AdventureSource::drawn`]): drawn from its pool by its entity id and the turn of its
-/// rotation `now` falls in ([`offer_turn`]), the same to every player, in its spawn
-/// ([`protocol::objectives::offer_component`]) as at its `RequestAdventure`, and another draw at
-/// each turn (FACT, s1.2: 54,000 s on the outposts' and the hub's givers).
+/// ([`AdventureSource::drawn`]). It is drawn from its pool by its entity id and the turn of its
+/// rotation `now` falls in ([`offer_turn`]). It is the same to every player, in its spawn
+/// ([`protocol::objectives::offer_component`]) as at its `RequestAdventure`. There is another
+/// draw at each turn (s1.2: 54,000 s on the outposts' and the hub's givers).
 pub(super) fn placed_offer(source: &AdventureSource, entity: EntityId, now: i64) -> Option<&str> {
     let turn = offer_turn(source.rotation, now);
     source.drawn(splitmix64(entity.0 ^ splitmix64(turn)))
@@ -161,9 +97,9 @@ fn zones(instance: Option<&Instance>, biome: Option<&'static str>) -> Vec<&'stat
 }
 
 /// The step updates of the adventures `moved` (ids with their progress) of `adventurer`, the own
-/// entity `own`'s: a one-shot met (an interaction, a window, a world) is told by its completion
-/// alone, at the next tick (OBSERVED: no step before a golden-thread step's completion), a set's
-/// parts at each move; a type whose card counts nothing the record holds is told nothing
+/// entity `own`'s. A one-shot met (an interaction, a window, a world) is told by its completion
+/// alone, at the next tick. No step goes before a golden-thread step's completion. A set's parts
+/// are told at each move. A type whose card counts nothing the record holds is told nothing
 /// ([`objectives::stepped`]).
 pub(super) fn steps(
     book: &Activities,
@@ -215,7 +151,7 @@ pub(super) fn quests_ended(events: &[Outgoing]) -> Vec<QuestEnded> {
     ended.collect()
 }
 
-/// Whether `out` is a lair's QuestRewardsGranted (D3b's `LairPart::Rewards`).
+/// Whether `out` is a lair's QuestRewardsGranted (`LairPart::Rewards`).
 pub(super) fn is_lair_rewards(out: &Outgoing) -> bool {
     matches!(
         out.event,
@@ -235,13 +171,13 @@ pub(crate) enum Refused {
     /// It holds no such active adventure.
     NotHeld,
     /// A give-up of a thread's step, which would stall its thread: a step is held only after the
-    /// one before it completes (ours; the client asks it of any state with a definition, FACT
+    /// one before it completes (the client asks it of any state with a definition,
     /// `FUN_1407252f0`).
     ThreadStep,
     /// A completion's claim the store or the catalog refused, which waits instead
     /// (`quest_ledger`).
     Unpaid,
-    /// A stored record that did not read, kept aside and repaired at the join (`quest_ledger`).
+    /// A stored record that didn't read, kept aside and repaired at the join (`quest_ledger`).
     Unreadable,
 }
 
@@ -296,9 +232,9 @@ impl WorldHost {
         Some(objectives::body(adventurer, &held, &fixed_done(adventurer)))
     }
 
-    /// The giver `subject` names in `session`'s player's world, by its entity id: a spawn of a
-    /// giver's prefab in its world's entry ([`WorldHost::entry_spawn`]; its own s1.0 the offer),
-    /// else a placed object or a delve's NPC of one (module docs); `None` for anything else.
+    /// The giver `subject` names in `session`'s player's world, by its entity id. It is a spawn
+    /// of a giver's prefab in its world's entry ([`WorldHost::entry_spawn`]; its own s1.0 the
+    /// offer), else a placed object or a delve's NPC of one. `None` for anything else.
     pub(super) fn giver_at(&self, session: SessionId, subject: i64) -> Option<AdventureSource> {
         let book = &self.registry.content().activities;
         let id = u64::try_from(subject).ok()?;
@@ -342,10 +278,10 @@ impl WorldHost {
         self.offer_on(prefab, offer).then(|| offer.to_owned())
     }
 
-    /// The prefab of the entry spawn `spawn` when it is a giver, with the offer it shows at `now`:
-    /// drawn from its prefab's pool as a placed giver's ([`WorldHost::giver_offer`]), the
-    /// capture's own s1.0 only where the install gives the prefab no pool (module docs); `None`
-    /// for a spawn that gives nothing.
+    /// The prefab of the entry spawn `spawn` when it is a giver, with the offer it shows at `now`.
+    /// The offer is drawn from its prefab's pool as a placed giver's ([`WorldHost::giver_offer`]).
+    /// It is the capture's own s1.0 only where the install gives the prefab no pool. `None` for a
+    /// spawn that gives nothing.
     fn entry_offer(
         &self,
         spawn: &crate::protocol::messages::WorldSpawnEntity,
@@ -374,10 +310,10 @@ impl WorldHost {
         Some((prefab, offer))
     }
 
-    /// Whether the giver of `prefab` may offer `offer` now: a yearly event's daily giver
-    /// (data/adventures.yaml `events`) while the calendar has its event on; any other giver's
-    /// event daily (category [`activity_category::AUTO`], the hub captures' February capybara and October
-    /// 2021 puppies) never, as no event trvd runs names it (ours); any other offer always.
+    /// Whether the giver of `prefab` may offer `offer` now. A yearly event's daily giver
+    /// (data/adventures.yaml `events`) may while the calendar has its event on. Any other giver's
+    /// event daily never may, as no event trvd runs names it (category [`activity_category::AUTO`],
+    /// the hub captures' February capybara and October 2021 puppies). Any other offer always may.
     fn offer_on(&self, prefab: &str, offer: &str) -> bool {
         let data = AdventuresData::builtin();
         if let Some(event) = data.event_of_giver(prefab) {
@@ -387,8 +323,8 @@ impl WorldHost {
         (book.get(offer)).is_none_or(|activity| activity.category != activity_category::AUTO)
     }
 
-    /// Tells `session`'s player, once in play, the offer each giver of its world's entry shows now
-    /// (module docs): each one's 0x336 s1.0, empty while it offers nothing, over the capture's.
+    /// Tells `session`'s player, once in play, the offer each giver of its world's entry shows now:
+    /// each one's 0x336 s1.0, empty while it offers nothing, over the capture's.
     pub(super) fn tell_givers(&mut self, session: SessionId) {
         let now = self.registry.wall_ms(Instant::now());
         let frame = self.entry_offers(session, now, |_| true);
@@ -423,9 +359,9 @@ impl WorldHost {
             .collect()
     }
 
-    /// The givers' turns (module docs): at each turn of a giver's rotation, and whenever the
-    /// yearly events on change, each player is told the new offer of each giver it is shown whose
-    /// offer may have changed: its world's entry's, and the placed givers in the columns it holds.
+    /// The givers' turns: at each turn of a giver's rotation, and whenever the yearly events on
+    /// change. Each player is told the new offer of each giver it is shown whose offer may have
+    /// changed. That is its world's entry's, and the placed givers in the columns it holds.
     pub(super) fn follow_givers(&mut self) {
         let now = self.registry.wall_ms(Instant::now());
         let before = std::mem::replace(&mut self.givers_told.at, now);
@@ -478,7 +414,7 @@ impl WorldHost {
         }
     }
 
-    /// `session`'s player's `RequestAdventure (id, giver)` (module docs): accepted, or refused with
+    /// `session`'s player's `RequestAdventure (id, giver)`: accepted, or refused with
     /// a line it sees (`quest_ledger`).
     pub(crate) fn request_adventure(
         &mut self,
@@ -501,10 +437,6 @@ impl WorldHost {
 
     /// Takes `id` for `session`'s player from the giver `source` that `offered` it or not, as a
     /// change of its record (`quest_ledger`), the accept told.
-    ///
-    /// # Errors
-    ///
-    /// The [`Refusal`] (`Unknown` for the host's own, counted); nothing changed or told then.
     pub(crate) fn accept_adventure(
         &mut self,
         store: &mut Store,
@@ -556,7 +488,7 @@ impl WorldHost {
         Ok(())
     }
 
-    /// `session`'s player's YES to its adventure crystal `item`'s offer `id` (module docs): the
+    /// `session`'s player's YES to its adventure crystal `item`'s offer `id`: the
     /// adventure accepted, the crystal its giver, then the crystal taken; a refused accept keeps
     /// it, its refusal answered.
     fn accept_crystal(&mut self, store: &mut Store, session: SessionId, id: &str, item: i64) {
@@ -575,11 +507,11 @@ impl WorldHost {
         }
     }
 
-    /// `session`'s player's `TrackObjective (id)` (FACT, the server branch of `FUN_140726ba0`):
-    /// f9 the id held uncompleted and not hidden, else "" (OBSERVED, the reject), told at once; a
-    /// track that changes nothing is acknowledged by nothing (OBSERVED: the client tracks its f9
-    /// again at each geode hub entry, and nothing answers), but a reject with nothing tracked
-    /// before, which gets its "".
+    /// `session`'s player's `TrackObjective (id)` (the server branch of `FUN_140726ba0`). f9
+    /// is the id held uncompleted and not hidden, else "" (the reject), told at once. A track
+    /// that changes nothing is acknowledged by nothing (the client tracks its f9 again at
+    /// each geode hub entry, and nothing answers). The exception is a reject with nothing
+    /// tracked before, which gets its "".
     pub(crate) fn track_objective(&mut self, store: &mut Store, session: SessionId, id: &str) {
         let book = Arc::clone(&self.registry.content().activities);
         let Some(record) = self.quest_record(session) else {
@@ -618,10 +550,9 @@ impl WorldHost {
         });
     }
 
-    /// `session`'s player's `SetHidden (id, hidden)`: its held state's base f1 is `hidden` (FACT, the
-    /// authority's branch of `FUN_1407268a0`), told at once as an f6 op 2 of the base's f1
-    /// (INFERRED: the official replicates the change in its next own update) and kept with the
-    /// record, so its entries and its tracker hold it too.
+    /// `session`'s player's `SetHidden (id, hidden)`: its held state's base f1 is `hidden` (the
+    /// authority's branch of `FUN_1407268a0`). It is told at once as an f6 op 2 of the base's
+    /// f1 and kept with the record, so its entries and its tracker hold it too.
     pub(crate) fn set_objective_hidden(
         &mut self,
         store: &mut Store,
@@ -644,8 +575,8 @@ impl WorldHost {
 
     /// `session`'s player's client showed a tutorial popup in a step's place, the story's
     /// (`SendTutorialStoryPopupShown`) or Bomber Royale's how-to
-    /// (`SendTutorialBomberRoyaleShown`): its `tutorialstory` or `bomberroyale` steps move (FACT,
-    /// the authority's shared slots 30 and 29 raise those objectives' events).
+    /// (`SendTutorialBomberRoyaleShown`): its `tutorialstory` or `bomberroyale` steps move
+    /// (the authority's shared slots 30 and 29 raise those objectives' events).
     pub(crate) fn tutorial_popup_shown(&mut self, session: SessionId, story: bool) {
         let event = if story {
             Event::TutorialStoryShown
@@ -656,10 +587,10 @@ impl WorldHost {
     }
 
     /// Items a claim, a purchase or a craft put in `session`'s player's bag (`wallet`,
-    /// `merchants`, `golden_thread`): they move its `itemacquired` objectives as loot does
-    /// (OBSERVED: the 3 dragon coins of expertise_fluxion_03's claim counted toward the next step,
-    /// expertise_fluxion_04, in the completion's own frame: a completion's claim raises them in
-    /// its change, which applies them after it, `quest_ledger`).
+    /// `merchants`, `golden_thread`). They move its `itemacquired` objectives as loot does. The
+    /// 3 dragon coins of expertise_fluxion_03's claim counted toward the next step,
+    /// expertise_fluxion_04, in the completion's own frame. A completion's claim raises them in
+    /// its change, which applies them after it (`quest_ledger`).
     pub(super) fn items_acquired(&mut self, session: SessionId, items: &[(String, u32)]) {
         for (item, count) in items {
             self.adventure_gained(session, item, *count, false);
@@ -684,9 +615,9 @@ impl WorldHost {
             .unwrap_or(0)
     }
 
-    /// The quests `quests` credit (each a player and its delve's controller, [`delve_quests`]):
-    /// the controller's tier's quest moves the player's objectives at its zone level, and each it
-    /// meets completes at once, in the boss death's frame after its kill's experience (module docs).
+    /// The quests `quests` credit (each a player and its delve's controller, [`delve_quests`]).
+    /// The controller's tier's quest moves the player's objectives at its zone level. Each it
+    /// meets completes at once, in the boss death's frame after its kill's experience.
     pub(super) fn delve_quests_done(
         &mut self,
         store: &mut Store,
@@ -703,11 +634,11 @@ impl WorldHost {
     }
 
     /// The world quests that ended for players (each its player, name and chest's role,
-    /// [`quests_ended`]): each counted by its chest and paid its stars and tome charge (the
-    /// `star_bar` module), then as a delve's: its name moves its player's objectives at its
-    /// world's zone level and each it meets completes at once (OBSERVED: in the end's
-    /// QuestRewardsGranted frame, `quest` steps g1023 c53 and na c6 x44, the 24-hour dungeons
-    /// adventure's completions chl1031 c4 fr1752 and c1101b c4 fr1587; the stars DW c6, gap-2-9).
+    /// [`quests_ended`]). Each is counted by its chest and paid its stars and tome charge
+    /// (the `star_bar` module). Then, as a delve's, its name moves its player's objectives at
+    /// its world's zone level, and each it meets completes at once. Seen in the end's
+    /// QuestRewardsGranted frame: `quest` steps g1023 c53 and na c6 x44, the 24-hour dungeons
+    /// adventure's completions chl1031 c4 fr1752 and c1101b c4 fr1587. The stars: DW c6.
     pub(super) fn world_quests_done(&mut self, store: &mut Store, ended: &[QuestEnded]) {
         for (session, name, chest) in ended {
             self.count_quest(*session, *chest);
@@ -730,7 +661,7 @@ impl WorldHost {
     }
 
     /// The quest the delve controller `controller` of `world` runs, with its tier's zone level: its
-    /// tier's lair entry, `delve_boss_<boss>` (its 0xC0 f21; FACT the names welcome_back_delve
+    /// tier's lair entry, `delve_boss_<boss>` (its 0xC0 f21; the names welcome_back_delve
     /// takes).
     fn delve_quest(&mut self, world: WorldId, controller: EntityId) -> Option<(String, i64)> {
         let instance = self.registry.instance(world)?;
@@ -741,7 +672,7 @@ impl WorldHost {
 
     /// The 0x336 of the delve mob `view`'s spawn when its prefab gives adventures (the
     /// cannot-advance NPC): its offer drawn as a placed giver's ([`placed_offer`]), framed as an
-    /// update's component for its overrides (module docs); `None` for any other.
+    /// update's component for its overrides; `None` for any other.
     pub(super) fn delve_giver_offer(&self, view: &MobView) -> Option<Vec<u8>> {
         let book = &self.registry.content().activities;
         let giver = AdventuresData::builtin().giver_of(&view.kind);
@@ -800,11 +731,11 @@ impl WorldHost {
         }
     }
 
-    /// `session`'s player's Geode event `event` (module docs): its counters
-    /// ([`WorldHost::count_cave`]); a cave's entry a `requestWorld` of its place, a critter it
-    /// cared for dying a kill of the critter's prefab and tags (a tend's and a treasure's; a
-    /// subdue tells none), a tool's use an interaction with the tool, an upgrade the nodes its item
-    /// holds (data/adventures.yaml `caves`).
+    /// `session`'s player's Geode event `event`: its counters ([`WorldHost::count_cave`]). A cave's
+    /// entry is a `requestWorld` of its place. A critter it cared for dying is a kill of the
+    /// critter's prefab and tags (a tend's and a treasure's; a subdue tells none). A tool's use is
+    /// an interaction with the tool, an upgrade the nodes its item holds (data/adventures.yaml
+    /// `caves`).
     fn cave_event(&mut self, session: SessionId, event: &CaveEvent) {
         self.count_cave(session, event);
         let names = &AdventuresData::builtin().caves;
@@ -849,8 +780,8 @@ impl WorldHost {
     }
 
     /// The store thread's timer: each member's new day (f11 told), its adventures whose time
-    /// ended (gone, told), and each one met, completed, as one change of its record
-    /// (`quest_ledger`); the day's login crystal of each whose day it was not held.
+    /// ended (gone, told), and each one met, completed. All go as one change of its record
+    /// (`quest_ledger`). Also the day's login crystal of each whose day it was not held.
     pub(super) fn follow_adventures(&mut self, store: &mut Store) {
         self.follow_caves();
         self.follow_event_adventures(store);
@@ -884,12 +815,11 @@ impl WorldHost {
         }
     }
 
-    /// Pays `session`'s player's crystal of the day at `now`, the day's first (module docs): its
-    /// claim, whose crystal is used on grant at once and holds its 24-hour adventure (`bag`,
-    /// [`WorldHost::hold_granted`]), as one change of its record; when `told` in one frame, 0x23A
-    /// f6 op 1 (f8 op 3 for one done before), then the claim's goods and receipt, else its entry,
-    /// still to come, shows them. A day whose adventure or claim the install lacks pays none, as
-    /// none does with the calendar off.
+    /// Pays `session`'s player's crystal of the day at `now`, the day's first. That is its claim,
+    /// whose crystal is used on grant at once and holds its 24-hour adventure (`bag`,
+    /// [`WorldHost::hold_granted`]), as one change of its record. When `told`, in one frame:
+    /// 0x23A f6 op 1 (f8 op 3 for one done before), then the claim's goods and receipt. Else its
+    /// entry, still to come, shows them.
     pub(super) fn login_crystal(
         &mut self,
         store: &mut Store,
@@ -921,7 +851,7 @@ impl WorldHost {
             match host.give_claim(store, account, keys, Claiming::Items, &[]) {
                 Ok(gave) => {
                     // Its crystal is used at once, its adventure held: the hold, then the claim's
-                    // goods and receipt, in one frame (module docs).
+                    // goods and receipt, in one frame.
                     host.bag_moved(store, super::BagCause::Play);
                     let mut frame = host.quests_told(session);
                     frame.extend(gave.update);
@@ -937,7 +867,7 @@ impl WorldHost {
     }
 
     /// Holds for `session`'s player the adventure of `source`, an adventure crystal used on grant
-    /// (`bag`): drawn as a giver's offer, from no giver, at once (OBSERVED: the login crystal's
+    /// (`bag`): drawn as a giver's offer, from no giver, at once (the login crystal's
     /// 0x23A f6 op 1 beside its claim's receipt, no bag add). One the install lacks holds nothing.
     pub(super) fn hold_granted(
         &mut self,
@@ -965,19 +895,19 @@ impl WorldHost {
         });
     }
 
-    /// The gates of the yearly events the calendar has on (module docs).
+    /// The gates of the yearly events the calendar has on.
     pub(super) fn event_gates(&self) -> BTreeSet<String> {
         AdventuresData::builtin().gates_of(&self.today.events)
     }
 
     /// Whether the giver `subject` names in `session`'s player's world offers anything now: its
     /// offer is not refused ([`WorldHost::offer_on`]), a yearly event's daily giver off its event
-    /// among them (module docs).
+    /// among them.
     fn giver_on(&self, session: SessionId, subject: i64) -> bool {
         (self.giver_at(session, subject)).is_some_and(|source| !source.offered.is_empty())
     }
 
-    /// The yearly events' daily adventures as the calendar has them on (module docs): when those
+    /// The yearly events' daily adventures as the calendar has them on: when those
     /// events change, every player's gates, each change told at once, and the hub's givers, once
     /// the hub here stands. Nothing before the calendar's day is worked out.
     pub(super) fn follow_event_adventures(&mut self, store: &mut Store) {
@@ -1108,10 +1038,6 @@ impl WorldHost {
 
     /// An admin's `adventures.grant` of `id` to `account`'s player in a world, as its giver would,
     /// the giver's offer aside (audited).
-    ///
-    /// # Errors
-    ///
-    /// [`AdventureAdminRefusal`]; nothing changed then.
     pub(crate) fn grant_adventure(
         &mut self,
         store: &mut Store,
@@ -1131,10 +1057,6 @@ impl WorldHost {
 
     /// An admin's `adventures.complete` of `account`'s player's held `id`, paid as play would
     /// (audited).
-    ///
-    /// # Errors
-    ///
-    /// [`AdventureAdminRefusal`]; nothing changed then.
     pub(crate) fn finish_adventure(
         &mut self,
         store: &mut Store,

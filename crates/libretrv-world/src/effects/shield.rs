@@ -1,13 +1,6 @@
 //! The shield (0x106 s2) in the instance's hit application: each
 //! shield its holder holds, in id order, clamps and counts the hits it acts on, and one used up
-//! goes. Before them each damage modifier (0x20A) the holder holds, in id order, scales the hits
-//! of the types it lists; one with a capacity (f5) counts the hits it took, their amounts before
-//! its cut (INFERRED from the field's reading, `FUN_1406f89d0`), and goes with its removal once
-//! they reach that share of the holder's most health (the Empyrean Barrier's 0.25, whose mode-2
-//! intercept then explodes). A player's also scale a mob's push on it, its strength by their f3s, its floor by their
-//! f4s, its threshold 0 and its knock-up as it is (FACT `FUN_1406f89d0`);
-//! a mob takes no push here for them to scale. After them its damage shares (0x32C) move a part
-//! of what is left to their casters (`Sim::land`).
+//! goes.
 
 use std::cmp::Ordering;
 
@@ -19,10 +12,9 @@ use libretrv_content::tables::{
 /// The hit gate class that turns away a hit from beyond its distance ([`gated`]).
 const RANGED_GATE: &str = "ranged";
 
-/// Whether the hit gate (0x3B6) at `path` turns `hit` away: a `ranged` gate one from an attacker
-/// farther than its f0, by the distance between their feet (INFERRED from its sign, "Distance
-/// Shielded", and its 5.0; the exe's test `FUN_1407343c0` is unread, gap-2-7 §7.1). An attacker
-/// whose place is unknown, and every other class, pass (ours).
+/// Whether the hit gate (0x3B6) at `path` turns `hit` away. A `ranged` gate turns away one from
+/// an attacker farther than its f0, by the distance between their feet. This is a guess from
+/// its sign, "Distance Shielded", and its 5.0. The exe's test `FUN_1407343c0` is unread.
 fn gated(content: &WorldContent, path: &str, hit: &Incoming) -> bool {
     let found = content.prefabs.get(path);
     let detail = found.and_then(|found| Some(&found.effect.as_ref()?.detail));
@@ -49,10 +41,10 @@ pub(crate) struct Incoming {
     pub(crate) amount: i64,
     /// Its damage type, f11, a class-preferred one resolved by its dealer's class.
     pub(crate) damage_type: i64,
-    /// Its `DamageParameters` f24: it passes every shield and damage modifier (FACT
-    /// `FUN_14078c120`, `FUN_1406f89d0`).
+    /// Its `DamageParameters` f24: it passes every shield and damage modifier
+    /// (`FUN_14078c120`, `FUN_1406f89d0`).
     pub(crate) passes_shields: bool,
-    /// Its flags, f18; bit 2 ([`NO_DAMAGE_FACTORS`]) passes every shield (FACT `FUN_14078c120`).
+    /// Its flags, f18; bit 2 ([`NO_DAMAGE_FACTORS`]) passes every shield (`FUN_14078c120`).
     pub(crate) flags: i64,
     /// Where its attacker stands, its feet; `None` where that is not known.
     pub(crate) from: Option<[f32; 3]>,
@@ -94,7 +86,7 @@ pub(crate) struct Shielded {
     /// The damage modifiers that scaled it and show it ([`DamageModifier::shows`]).
     pub(crate) modified: Vec<EntityId>,
     /// The products of the f3s and the f4s of the damage modifiers that scaled it, its push's
-    /// strength and floor factors; `None` where none did (module docs).
+    /// strength and floor factors; `None` where none did.
     pub(crate) push: Option<[f32; 2]>,
     /// The damage shares the holder holds, in id order, whatever the hit passes: each one's caster
     /// and its share of health (`Sim::share_out`).
@@ -125,9 +117,9 @@ fn redirect_of<'c>(content: &'c WorldContent, path: &str) -> Option<&'c Redirect
     }
 }
 
-/// Whether `shield` acts on an attacker at `from` hitting a holder at `at` (FACT `FUN_14078b910`):
-/// within s2.f15 and beyond s2.f14, each where above 0, by the distance between their feet (ours);
-/// an attacker whose place is unknown passes neither gate that is set (ours).
+/// Whether `shield` acts on an attacker at `from` hitting a holder at `at` (`FUN_14078b910`).
+/// It does within s2.f15 and beyond s2.f14, each where above 0, by the distance between their
+/// feet. An attacker whose place is unknown passes neither gate that is set.
 fn in_range(shield: &Shield, from: Option<[f32; 3]>, at: [f32; 3]) -> bool {
     if shield.min_distance <= 0 && shield.max_distance <= 0 {
         return true;
@@ -141,14 +133,14 @@ fn in_range(shield: &Shield, from: Option<[f32; 3]>, at: [f32; 3]) -> bool {
     (shield.max_distance <= 0 || away <= far) && (shield.min_distance <= 0 || away > near)
 }
 
-/// `amount` clamped between `low` and `high` (FACT `FUN_14078bbb0`), truncated, at least 0;
-/// with `low` above `high`, `high` (ours).
+/// `amount` clamped between `low` and `high` (`FUN_14078bbb0`), truncated, at least 0;
+/// with `low` above `high`, `high`.
 fn clamp(amount: i64, low: f32, high: f32) -> i64 {
     ((amount as f32).max(low).min(high) as i64).max(0)
 }
 
 impl EffectStore {
-    /// The damage modifiers and shields `holder` holds on the hit `hit` (module docs): what the hit
+    /// The damage modifiers and shields `holder` holds on the hit `hit`: what the hit
     /// takes after them, the shields it used up, the modifiers that show it and the damage shares
     /// it holds. A hit with f24 passes them all but the shares, one with flag bit 2 every shield.
     pub(crate) fn shield(
@@ -167,8 +159,8 @@ impl EffectStore {
         let mut modifiers = Vec::new();
         for effect in self.on(holder) {
             if effect.component == HIT_GATE_COMPONENT && gated(content, &effect.prefab, hit) {
-                // The gate sits on the holder's combat input, before every modifier (FACT, its
-                // hook on 0x35; gap-2-7 §7.1).
+                // The gate sits on the holder's combat input, before every modifier (its
+                // hook on 0x35).
                 shielded.amount = 0;
                 return shielded;
             }
@@ -188,7 +180,7 @@ impl EffectStore {
         }
         for (id, modifier) in modifiers {
             let taken = shielded.amount;
-            // Truncated, as the clamp's (ours).
+            // Truncated, as the clamp's.
             let amount = (shielded.amount as f64 * f64::from(modifier.damage)) as i64;
             shielded.amount = amount.max(0);
             let [strength, floor] = shielded.push.unwrap_or([1.0; 2]);
@@ -197,7 +189,7 @@ impl EffectStore {
                 shielded.modified.push(id);
             }
             // One with a capacity counts the hits it took, before its cut, and is used up at its
-            // share of its holder's most (module docs).
+            // share of its holder's most.
             let held = self.effects.get_mut(&id);
             if let Some(effect) = held.filter(|_| modifier.capacity > 0.0)
                 && let Some(absorbed) = effect.state.absorbed
@@ -241,7 +233,7 @@ impl EffectStore {
                 continue;
             }
             shielded.amount = clamp(shielded.amount, shield.clamp_min, shield.clamp_max);
-            // Counted: s2.f6's filter is not read.
+            // Counted: s2.f6's filter isn't read.
             let counted = counted.saturating_add(1);
             effect.state.shield_hits = Some(counted);
             if shield.consumed && shield.uses >= 0 && i64::from(counted) >= shield.uses {

@@ -1,56 +1,4 @@
-//! A player's stats and power rank
-//! (docs/research/gear-items.md sections 7 and 8).
-//!
-//! The client computes a player's stats from its stats component 0x0E: a base array of
-//! [`STAT_COUNT`] values (field 0), the modifiers the authority writes (field 1, a map), applied by
-//! operation and filtered by the context mask (field 5) (FACT, `FUN_1408f35b0`,
-//! docs/research/protocol-map/alive-and-stats.md section 3.2). A [`StatSheet`] is the same: the
-//! base, the modifiers under the keys the player's client knows them by, and the context, and
-//! [`StatSheet::value`] is the client's recompute. The power rank the HUD, the character sheet and
-//! the world locks show is stat [`POWER_RANK`] as an integer (FACT, `FUN_1408146d0`,
-//! `FUN_1408f2590`); its base is 0 officially, so it is the sum of the power rank modifiers, one
-//! per source ([`power_rank_modifier`]).
-//!
-//! The sources trvd writes, each under its own [`Source`] (the modifiers keep the labels the
-//! official server gave them):
-//!
-//! | Source | Label | Modifiers | FACT |
-//! |---|---|---|---|
-//! | [`Source::Class`] | `classmods` | the class file's stat records of every level up to the active class's ([`libretrv_content::tables::ClassGear`]) and 15 × the level in power rank | `FUN_140645890`, `FUN_140644b20`, `FUN_140814bd0` |
-//! | [`Source::Subclass`] | `subclassmods` | the active class's subclass (another owned class, [`crate::Registry::set_subclass`]): that class file's subclass stat records of every subclass level up to its own level, summed, and 15 × the levels with records in power rank ([`subclass_modifiers`]); the Fae Trickster's Nullify rows of `UsedForUIOnly` are kept and, relabelled, nullify nothing | `FUN_140645dc0`, `FUN_140644b20`, `FUN_140814d10` |
-//! | [`Source::Equipment`] | the slot type's name (`Hat`, `Face`, `Ring`, `Weapon`, `PVPBanner`, `Edible`) | each gear piece in the active class's six class inventory slots: its 0x82 field 1 and its power rank ([`item_modifiers`]) | `FUN_1407c13f0`, `FUN_140760d30`, `FUN_14078aa90` |
-//! | [`Source::Gems`] | `GEM_USER_STATS` | each gem in the active class's twelve gem slots: its 0x82 field 1, then one power rank modifier of their gem power ranks' sum, 0 without gems ([`gem_modifiers`], [`crate::sockets::gem_power_rank`]) | `FUN_140690ef0`, `FUN_140692290` |
-//! | [`Source::Bonuses`] | each collectable's own (`<collectable>_<stat>`, `<collectable>_powerrank`) | what the host grants beyond the world's knowledge: trvd's collection bonuses ([`collection_modifiers`]) | `FUN_14064dfe0` |
-//! | [`Source::Chosen`] | the slot type's name (`Flask`, `Pet`, ...) | the collectables the player chose for its bar: their 0x82 field 1 and power rank key ([`chosen_modifiers`], the host's, [`Granted::Chosen`]) | gear-items.md section 6.1 |
-//! | [`Source::Mastery`] | `metamods` | the power rank of the player's TRV mastery level and the stat records of its levels, summed: health, damage, Magic Find and the named levels' flasks, mining and crafting speed ([`mastery_modifiers`]) | `FUN_1406f6200`, `FUN_1406f63c0`, `FUN_1406f68e0` |
-//! | [`Source::GeodeMastery`] | `geodemetamods` | the same of the player's Geode mastery level over the Geode track: +5 power rank and +10 Light a level ([`mastery_modifiers`]) | the same; the label FACT, an exe string beside `metamods` |
-//! | [`Source::PvpMastery`] | `pvpmetamods` | the same of the player's Battle Level over the PvP track: +2 BattleFactor at six of its levels ([`mastery_modifiers`]) | the same; the label FACT, an exe string beside `metamods`, and 0x2C2's vtable's |
-//! | [`Source::Cast`] | the install's own, `thrown` | a summon's cast modifiers (0x16E f12) from its begin to its end or cancel ([`crate::abilities`]), and a thrower's slow from its begin to its throw | `FUN_14079f120`, `FUN_1407aab30` |
-//! | [`Source::Patron`] | the host's (trvd: the entitlement, `TROVE_PATRON`) | what the account's Patron adds and multiplies while it lasts ([`Granted::Patron`]) | the character sheet calls a Multiply of MagicFind or BattleFactor the Patron Multiplier, `FUN_1402fce30` |
-//! | [`Source::DailyBonus`] | `dailybonusstats` | the day's stat rows of the weekday Daily Bonus, twice a Patron's ([`Granted::DailyBonus`]) | `FUN_140662a30` |
-//! | [`Source::Rested`] | `rested` | the rested pool's step, an ExperienceBoost Add ([`Granted::Rested`], [`crate::rested`]) | ours |
-//! | [`Source::ClubFixtures`] | each fixture effect's own (`armor1fixturemods`) | the 0x110 mods of the primary club's active fixtures' tiers, outside world types 10, 12 and 17 ([`Granted::ClubFixtures`], [`crate::club_fixtures`]) | the effects' 0x110 (FACT inst); INFERRED that the server adds them, as gear's |
-//! | [`Source::Form`] | the mount's own (`ground_movespeed`) | the ground movement modifiers of the mount whose conveyance form its player holds ([`Granted::Form`], [`conveyance_modifiers`] of kind 0), as a ride would give them | ours: no conveyance holds the form's client on a mount, so nothing gives them there (the official dinomount's form gives its speed by an effect's 0x110 mods, `dinomount_effect_stats`, FACT inst) |
-//! | [`Source::Progression`] | the upgrade's own (`fishing_tree_acceleration`) | the `stats` of the player's held progression upgrades ([`crate::progression::worn_stats`]), put on with their wear | ours: the official server's sheet unseen (the Depths of the Angler's stats 19 and 20, FACT the install) |
-//! | [`Source::Effect`] | the effect's own (`iceward`, `icemagebasic`) | an effect's 0x110 or 0x106 mods while it holds ([`crate::effects`]), added plainly, never merged: each names a source entity, its f4, and the adder's merge takes only modifiers without one ([`merged`]) | `FUN_14079d470`, `FUN_1408f17e0`, docs/research/abilities-icemage.md sections 3.6 and 4.4 |
-//!
-//! The conveyance its player rides adds the movement modifiers of the kind it moves as
-//! ([`conveyance_modifiers`]) in its own client's field 6, which is never sent (FACT
-//! `FUN_1407717f0`, `FUN_1408f21a0`): the sheet holds them untold ([`StatSheet::ride`]), so that its
-//! values are the client's, a Knight's ride Nullify of `ground_movespeed` among them.
-//!
-//! The rest of the rules:
-//! - A held stat transmutation (0x3E6) adds untold copies ([`transmuted`],
-//!   [`StatSheet::transmute`]; FACT the rule, `FUN_1407b4a10`; INFERRED that the client runs it on
-//!   the effect it is told).
-//! - The context ([`context`]) is the world's bits, 1 in every trvd world but a Delve's, whose
-//!   players take [`DELVE_CONTEXT`] ([`Registry::world_context`]; FACT, `FUN_1408f5f70`), and
-//!   bit 3 while the active class is owned (FACT, `FUN_140645890`); the bar items carry no 0x82
-//!   modifier nor power rank key in 103-457 (FACT, the install).
-//! - In a Delve world a modifier whose f7 is 1 counts f2 × the depth scale + f8, the scale
-//!   `(depth × f6)²` within its bound ([`depth_scale`]; FACT, `FUN_1408f27f0`); the depth is the
-//!   world's 0x3ac f7, which its sheet holds ([`StatSheet::set_depth`],
-//!   [`Registry::set_delve_depth`]), none elsewhere, where the scale is 1.
+//! A player's stats and power rank.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -70,11 +18,11 @@ use crate::progress::{Progress, Track};
 use crate::registry::Registry;
 use libretrv_store::{WorldId, WorldKind};
 
-/// The stats of the base array, 0x0E field 0 (FACT, `FUN_1408f5c90` resizes it to 47).
+/// The stats of the base array, 0x0E field 0 (`FUN_1408f5c90` resizes it to 47).
 pub const STAT_COUNT: usize = 47;
 
 /// The client's constructor array of base stats: stats 11, 12, 24, 45 and 46 at 1, the rest 0
-/// (FACT `FUN_1408f5610`).
+/// (`FUN_1408f5610`).
 #[must_use]
 pub fn client_base_stats() -> [f32; STAT_COUNT] {
     let mut base = [0.0; STAT_COUNT];
@@ -84,41 +32,39 @@ pub fn client_base_stats() -> [f32; STAT_COUNT] {
     base
 }
 
-/// The power rank's stat (FACT, `FUN_1408146d0`).
+/// The power rank's stat (`FUN_1408146d0`).
 pub const POWER_RANK: usize = 25;
 
-/// The maximum health's stat (FACT, `FUN_1408c0ff0`).
+/// The maximum health's stat (`FUN_1408c0ff0`).
 pub const MAX_HEALTH: usize = 2;
 
-/// The maximum energy's stat, `MaxEnergy` (FACT, the stat names of `FUN_140873600`).
+/// The maximum energy's stat, `MaxEnergy` (the stat names of `FUN_140873600`).
 pub const MAX_ENERGY: usize = 3;
 
 /// The G.A.S. battery's stat, `MaxExploration`: the maximum health of an explorer, an entity with
-/// 0x35C in a Discovery world (FACT `FUN_1408c0ff0`; [`StatSheet::explore`]).
+/// 0x35C in a Discovery world (`FUN_1408c0ff0`; [`StatSheet::explore`]).
 pub const MAX_EXPLORATION: usize = 36;
 
-/// The health's regeneration stat, `HealthRegen` (FACT, the stat names of `FUN_140873600`).
+/// The health's regeneration stat, `HealthRegen` (the stat names of `FUN_140873600`).
 pub const HEALTH_REGEN: usize = 4;
 
-/// The energy's regeneration stat, `EnergyRegen` (FACT, the stat names of `FUN_140873600`;
+/// The energy's regeneration stat, `EnergyRegen` (the stat names of `FUN_140873600`;
 /// [`crate::energy`]).
 pub const ENERGY_REGEN: usize = 5;
 
-/// The cooldowns' rate stat, `CooldownSpeed`: a cooldown runs at it × 0.01, so 100 is the base
-/// rate (FACT, the stat names of `FUN_140873600`, `FUN_14065ce70`; [`crate::cooldowns`]).
+/// The cooldowns' rate stat, `CooldownSpeed`: a cooldown runs at it * 0.01, so 100 is the base
+/// rate (the stat names of `FUN_140873600`, `FUN_14065ce70`; [`crate::cooldowns`]).
 pub(crate) const COOLDOWN_SPEED: usize = 18;
 
-/// The crafting rate stat, `CraftingSpeed`: an item takes its recipe's seconds over it × 0.01, at
-/// least 1 (FACT, the stat names of `FUN_140873600`, `FUN_1407578d0`; [`crate::crafting`]).
+/// The crafting rate stat, `CraftingSpeed`: an item takes its recipe's seconds over it * 0.01, at
+/// least 1 (the stat names of `FUN_140873600`, `FUN_1407578d0`; [`crate::crafting`]).
 pub const CRAFTING_SPEED: usize = 17;
 
-/// The experience boost stat, `ExperienceBoost`: a kill's experience is × its modifiers' factor
-/// ([`StatSheet::experience_factor`]) (FACT the name; the Patron's 50 for "+50% XP", OBSERVED and
-/// FACT; the formula ours, the base left out so that a base stats file's own value changes nobody's
-/// kills; [`crate::progress`]).
+/// The experience boost stat, `ExperienceBoost`: a kill's experience is multiplied by its
+/// modifiers' factor ([`StatSheet::experience_factor`]).
 pub const EXPERIENCE_BOOST: usize = 21;
 
-/// The stats by the exe's names, in stat order (FACT, the enum table at `0x141326b40`), as the
+/// The stats by the exe's names, in stat order (the enum table at `0x141326b40`), as the
 /// store's stat grants name them.
 #[rustfmt::skip]
 pub const NAMES: [&str; STAT_COUNT] = [
@@ -135,73 +81,72 @@ pub const NAMES: [&str; STAT_COUNT] = [
 ];
 
 /// The gem dust saving stat, `GemEfficiency`: a gem level's dust and amber cost less its percent
-/// (FACT, `FUN_140682c20`; [`crate::forge`]).
+/// (`FUN_140682c20`; [`crate::forge`]).
 pub(crate) const GEM_EFFICIENCY: usize = 33;
 
-/// The TRV mastery's label (FACT, the 0x1C4 class's vtable name, `FUN_140227100`; OBSERVED on
-/// the official entities).
+/// The TRV mastery's label (the 0x1C4 class's vtable name, `FUN_140227100`).
 pub const MASTERY_LABEL: &str = "metamods";
 
-/// The Geode mastery's label (FACT, the exe string beside [`MASTERY_LABEL`] and `pvpmetamods`;
-/// INFERRED that the 0x360 class names it as the 0x1C4 class names its own).
+/// The Geode mastery's label (the exe string beside [`MASTERY_LABEL`] and `pvpmetamods`; we infer
+/// that the 0x360 class names it as the 0x1C4 class names its own).
 pub const GEODE_MASTERY_LABEL: &str = "geodemetamods";
 
-/// Battle Level's label (FACT, the exe string, which 0x2C2's vtable names).
+/// Battle Level's label (the exe string, which 0x2C2's vtable names).
 pub const PVP_MASTERY_LABEL: &str = "pvpmetamods";
 
-/// The class progression's label (FACT, `FUN_140645890`).
+/// The class progression's label (`FUN_140645890`).
 pub const CLASS_LABEL: &str = "classmods";
 
-/// The subclass's label: every subclass record goes under it, the file's own labels dropped (FACT,
-/// `FUN_140645dc0`; OBSERVED, one modifier per stat in the goldens).
+/// The subclass's label: every subclass record goes under it, the file's own labels dropped
+/// (`FUN_140645dc0`; seen, one modifier per stat in the captures).
 pub const SUBCLASS_LABEL: &str = "subclassmods";
 
-/// The gems' label (FACT, `FUN_140690ef0`, the string at `0x141357a50`).
+/// The gems' label (`FUN_140690ef0`, the string at `0x141357a50`).
 pub const GEM_LABEL: &str = "GEM_USER_STATS";
 
-/// A power rank modifier's flags (FACT, `FUN_1408142c0`).
+/// A power rank modifier's flags (`FUN_1408142c0`).
 const POWER_RANK_FLAGS: i64 = 0x33;
 
 /// The context bit of an owned active class, and the flag that makes a modifier need it: the
-/// collection bonuses carry it (FACT, `FUN_140645890`, `FUN_14064dfe0`).
+/// collection bonuses carry it (`FUN_140645890`, `FUN_14064dfe0`).
 pub const OWNED_CLASS: i64 = 8;
 
-/// The context bits of a trvd world: 1 (FACT, `FUN_1408f5f70`: no combat mode, neither a
+/// The context bits of a trvd world: 1 (`FUN_1408f5f70`: no combat mode, neither a
 /// Discovery nor a Delve world).
 pub const WORLD_CONTEXT: i64 = 1;
 
-/// The context bits of a player in a Delve world: `DelvingModes`, 49 = 0x31, PVE, Discovery and
-/// Delve (FACT, `FUN_1408f5f70` for entity kind 0; the exe's stat-mode flags). A mob's birth keeps
-/// its own 0x33 (OBSERVED, 0x0E f5 102).
+/// The context bits of a player in a Delve world: `DelvingModes`, 49 = 0x31, for PVE, Discovery and
+/// Delve (`FUN_1408f5f70` for entity kind 0; the exe's stat-mode flags). A mob's birth keeps its
+/// own 0x33 (0x0E f5 102).
 pub const DELVE_CONTEXT: i64 = 0x31;
 
 /// The world type of a Delve world, whose players take [`DELVE_CONTEXT`] and whose depth scales
-/// modifiers (FACT, `FUN_1408f5f70`, `FUN_1408f27f0`: type 0x11).
+/// modifiers (`FUN_1408f5f70`, `FUN_1408f27f0`: type 0x11).
 pub const DELVE_WORLD_TYPE: i64 = 17;
 
 /// The context bits of a player in a Discovery world, a geode cave: 0x10, Discovery alone, no PvE
-/// bit (FACT, `FUN_1408f5f70`; OBSERVED 0x0E f5 24 = 0x10 + [`OWNED_CLASS`] in all six caves).
+/// bit (`FUN_1408f5f70`; seen 0x0E f5 24 = 0x10 + [`OWNED_CLASS`] in all six caves).
 pub const DISCOVERY_CONTEXT: i64 = 0x10;
 
 /// The world type of a Discovery world, a geode cave, whose players take [`DISCOVERY_CONTEXT`]
-/// (FACT, the exe's world types: 16).
+/// (the exe's world types: 16).
 pub const DISCOVERY_WORLD_TYPE: i64 = 16;
 
 /// The depth scale's bound for stat 2 on a creature, entity kind 44, 9.223372e18; every other
-/// is [`BOUND`] (FACT, `FUN_1408f27f0`).
+/// is [`BOUND`] (`FUN_1408f27f0`).
 const CREATURE_HEALTH_BOUND: f32 = 9.223_372e18;
 
-/// The stats every context counts (FACT, `FUN_140873970`).
+/// The stats every context counts (`FUN_140873970`).
 const ACCOUNT_WIDE: [usize; 14] = [17, 21, 23, 25, 28, 29, 30, 32, 33, 34, 35, 36, 38, 41];
 
-/// The bound of every running value (FACT, `FUN_1408f35b0`).
+/// The bound of every running value (`FUN_1408f35b0`).
 const BOUND: f32 = 1e9;
 
 /// The context bit of a PvP world: a player in the PvP state ([`Registry::pvp_state`]) has it
-/// (FACT `FUN_1408f5f70`, the world's combat mode).
+/// (`FUN_1408f5f70`, the world's combat mode).
 pub const PVP: i64 = 2;
 
-/// The class level whose rows a player in the PvP state has at least (FACT `FUN_140645890`: in
+/// The class level whose rows a player in the PvP state has at least (`FUN_140645890`: in
 /// that state the rows of every level above the player's up to 30 are added too).
 pub const PVP_CLASS_LEVEL: u32 = 30;
 
@@ -211,11 +156,10 @@ const NOT_IN_PVP: i64 = 0x80;
 /// A modifier flag: applies in the second stage (bit 6).
 const STAGE_B: i64 = 0x40;
 
-/// The operations of a modifier's field 1 (FACT, `FUN_1408f35b0`).
+/// The operations of a modifier's field 1 (`FUN_1408f35b0`).
 pub mod op {
     /// Adds to `1 +` the sum's factor.
     pub const MULTIPLY_SUM: i64 = 0;
-    /// Adds.
     pub const ADD: i64 = 1;
     /// Sets, the smallest of several.
     pub const SET: i64 = 2;
@@ -229,8 +173,7 @@ pub mod op {
     pub const MAXIMUM: i64 = 6;
 }
 
-/// Where a group of modifiers comes from: the sheet replaces a source's modifiers as a whole
-/// (module docs).
+/// Where a group of modifiers comes from: the sheet replaces a source's modifiers as a whole.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Source {
     /// The class progression.
@@ -242,12 +185,10 @@ pub enum Source {
     /// What the host grants (trvd: the collection bonuses).
     Bonuses,
     /// The collectables the player chose for its bar, each under its slot type's name (`Flask`,
-    /// `Pet`, ...): their 0x82 field 1 and their power rank key's (FACT, docs/research/
-    /// gear-items.md section 6.1); the host gives them ([`Granted::Chosen`]).
+    /// `Pet`...): their 0x82 field 1 and their power rank key's; the host gives them ([`Granted::Chosen`]).
     Chosen,
     /// The TRV mastery.
     Mastery,
-    /// The Geode mastery.
     GeodeMastery,
     /// Battle Level, the PvP track.
     PvpMastery,
@@ -271,35 +212,33 @@ pub enum Source {
     /// host gives them ([`Granted::Form`], `libretrv_world::conveyance_forms`).
     Form,
     // The interaction:
-    /// A summon's cast modifiers (0x16E f12) while it casts, under its item's entity id: the
+    /// A summon's cast modifiers (0x16E f12) while it casts, under its item's entity id. The
     /// authority adds them at the begin with the item as source and removes them at the end or
-    /// the cancel (FACT `FUN_14079f120`, note section 4.2; [`crate::abilities`]); a thrower's slow
-    /// the same way, until its throw.
+    /// the cancel (`FUN_14079f120`; [`crate::abilities`]). A thrower's slow goes the same way,
+    /// until its throw.
     Cast(u64),
     /// The explorer's own rows, `discoverymod`, while its player explores a Discovery world
     /// ([`crate::geode::explorer`]).
     Explorer,
     /// The `stats` of the upgrades of the suit modules its player has bound
-    /// ([`crate::geode::loadout`]): each node's rows its own, as each came under a source of its
-    /// own (OBSERVED 152 and 153, `nchargeupgrademods`), so never merged.
+    /// ([`crate::geode::loadout`]). Each node's rows are kept separate, as each came under a source
+    /// of its own (152 and 153, `nchargeupgrademods`), so they are never merged.
     Modules,
     /// The rows of the companion its player keeps in 0x3AA slot 0 while it explores a cave
     /// ([`crate::geode::companion`]): its levels' `stats` and its node effects' 0x110 mods, each
-    /// its own (OBSERVED 150 and 151, f5 20 and 16), so never merged.
+    /// separate (150 and 151, f5 20 and 16), so never merged.
     Companion,
     /// The 0x110 or 0x106 mods of the effect of this id while it holds ([`crate::effects`]),
     /// each with a source entity (the effect, or the holder), so never merged
-    /// ([`Source::merges`]). Its changes go out as [`crate::WorldEvent::EffectStatsChanged`],
-    /// and a restat leaves them alone.
+    /// ([`Source::merges`]).
     Effect(u64),
 }
 
 impl Source {
-    /// Whether the authority's adder merges this source's modifiers ([`merged`]): only a modifier
-    /// without a source entity (f4 −1; FACT `FUN_1408f17e0`), as every source's is but an
-    /// effect's, whose f4 names the effect or its holder (FACT `FUN_1408f1fe0`), and a summon's
-    /// cast modifiers, whose source is the item (FACT `FUN_14079f120`). Every variant is named,
-    /// so a new one decides how it merges.
+    /// Whether the authority's adder merges this source's modifiers ([`merged`]). It merges only
+    /// a modifier without a source entity (f4 -1; `FUN_1408f17e0`), as every source's is but an
+    /// effect's and a summon's cast modifiers. An effect's f4 names the effect or its holder
+    /// (`FUN_1408f1fe0`). A summon's cast modifiers' source is the item (`FUN_14079f120`).
     #[must_use]
     pub fn merges(self) -> bool {
         match self {
@@ -363,7 +302,7 @@ impl StatChange {
     }
 }
 
-/// A player's stats (module docs).
+/// A player's stats.
 #[derive(Clone, Debug, PartialEq)]
 pub struct StatSheet {
     base: [f32; STAT_COUNT],
@@ -386,7 +325,7 @@ pub struct StatSheet {
 }
 
 impl StatSheet {
-    /// The context mask's class default (FACT, the schema's default of 0x0E field 5).
+    /// The context mask's class default (the schema's default of 0x0E field 5).
     const DEFAULT_CONTEXT: i64 = 0x33;
 
     /// A sheet of `base` with no modifier and the default context.
@@ -406,10 +345,9 @@ impl StatSheet {
         }
     }
 
-    /// Makes it an explorer's (`on`), whose maximum health is the G.A.S. battery, stat
-    /// [`MAX_EXPLORATION`], or a player's again, stat [`MAX_HEALTH`] (FACT `FUN_1408c0ff0`: stat 36
-    /// for an entity with 0x35C in a type-16 world; [`crate::geode::explorer`]). Nothing is told:
-    /// its own entity's 0x35C says it.
+    /// Makes it an explorer's sheet (`on`), whose maximum health is the G.A.S. battery, stat
+    /// [`MAX_EXPLORATION`], or a player's again, stat [`MAX_HEALTH`] (`FUN_1408c0ff0`: stat 36 for
+    /// an entity with 0x35C in a type-16 world; [`crate::geode::explorer`]).
     pub fn explore(&mut self, on: bool) {
         self.health_stat = if on { MAX_EXPLORATION } else { MAX_HEALTH };
     }
@@ -471,11 +409,8 @@ impl StatSheet {
         held.len() == modifiers.len() && held.iter().zip(&modifiers).all(|(a, b)| *a == b)
     }
 
-    /// `source`'s modifiers told again, as the class armor's refresh re-adds them at every suit
-    /// rebind (FACT `FUN_140647fc0`; [`crate::geode::loadout`]): with `fresh`, under new keys from
-    /// one above the highest held, the old ones removed (OBSERVED 149 deleted, 157 added at a
-    /// visit's first choice); else under their own keys again (OBSERVED op 1 on 157 at the later
-    /// ones). Nothing for a source that holds none.
+    /// Sends `source`'s modifiers again, as the class armor's refresh re-adds them at every suit
+    /// rebind (`FUN_140647fc0`; [`crate::geode::loadout`]).
     #[must_use]
     pub fn renew(&mut self, source: Source, fresh: bool) -> StatChange {
         let Some(keys) = self.sources.get(&source).cloned() else {
@@ -515,8 +450,7 @@ impl StatSheet {
 
     /// Replaces `source`'s modifiers with `modifiers`, merged as the authority's adder merges them
     /// ([`merged`]) where it does ([`Source::merges`]) and as they are where it does not, under
-    /// fresh keys; nothing changes when they are the ones it holds. The keys of the other sources
-    /// stay.
+    /// fresh keys; nothing changes when they are the ones it holds.
     pub fn set(&mut self, source: Source, modifiers: Vec<Modifier>) -> StatChange {
         let modifiers = if source.merges() {
             merged(modifiers)
@@ -559,9 +493,9 @@ impl StatSheet {
         }
     }
 
-    /// Holds the stat transmutation `rule` of the effect `effect`, or drops it with `None`: its
+    /// Holds the stat transmutation `rule` of the effect `effect`, or drops it with `None`. Its
     /// copies of the modifiers of the gear at its slot type ([`transmuted`]) count in the values
-    /// and follow that gear, but are no change the client is told (module docs).
+    /// and follow that gear, but are not a change that the client is sent.
     pub fn transmute(&mut self, effect: u64, rule: Option<&Transmute>) {
         match rule {
             Some(rule) => {
@@ -574,7 +508,7 @@ impl StatSheet {
         }
     }
 
-    /// Makes again the copies of the transmutations of slot type `slot` (FACT `FUN_1407b50f0`: at
+    /// Makes again the copies of the transmutations of slot type `slot` (`FUN_1407b50f0`: at
     /// each change of the item there).
     fn retransmute(&mut self, slot: i64) {
         let gear: Vec<Modifier> = self.of(Source::Equipment(slot)).cloned().collect();
@@ -601,11 +535,8 @@ impl StatSheet {
             .chain(&self.conveyance)
     }
 
-    /// Holds `modifiers` as those of the conveyance its player rides ([`conveyance_modifiers`]),
-    /// in place of the ones held, none on foot: its own client adds them to its field 6 and tells
-    /// no one (FACT `FUN_1407717f0`, `FUN_1408f21a0`), so they count in the values as the
-    /// recompute counts field 6 (a Set the smallest, dropped by a Nullify of their label; FACT
-    /// `FUN_1408f35b0`) and are no change to tell.
+    /// Holds `modifiers` as those of the conveyance its player rides ([`conveyance_modifiers`]), in
+    /// place of the ones held; none on foot.
     pub fn ride(&mut self, modifiers: Vec<Modifier>) {
         self.conveyance = modifiers;
     }
@@ -628,15 +559,15 @@ impl StatSheet {
         transmuted || !change.is_empty()
     }
 
-    /// Rescales its stats by `ranges`, a `SetStatRescaler` mode's, or stops with `None` (FACT
-    /// `FUN_14072f450`: the stats component's rescaler; [`libretrv_content::tables::StatRanges`]):
-    /// no modifier changes, so nothing is told but the mode.
+    /// Rescales its stats by `ranges`, a `SetStatRescaler` mode's, or stops with `None`
+    /// (`FUN_14072f450`: the stats component's rescaler; [`libretrv_content::tables::StatRanges`]).
+    /// No modifier changes, so nothing but the mode is sent.
     pub fn rescale(&mut self, ranges: Option<Arc<BTreeMap<usize, StatRange>>>) {
         self.ranges = ranges;
     }
 
-    /// Sets its world's Delve depth, `None` outside a Delve world (module docs): its client reads
-    /// the depth from the world's 0x3ac f7, so nothing is told here.
+    /// Sets its world's Delve depth, `None` outside a Delve world. Its client reads the depth from
+    /// the world's 0x3ac f7, so nothing is sent here.
     pub fn set_depth(&mut self, depth: Option<i64>) {
         self.depth = depth;
     }
@@ -647,8 +578,8 @@ impl StatSheet {
         self.depth
     }
 
-    /// What `modifier` counts in its recompute: f2 × its [`depth_scale`] + f8, a player's (FACT,
-    /// `FUN_1408f35b0`).
+    /// What `modifier` counts in its recompute: f2 * its [`depth_scale`] + f8, a player's
+    /// (`FUN_1408f35b0`).
     fn amount(&self, modifier: &Modifier) -> f32 {
         modifier.amount * depth_scale(modifier, self.depth, false) + modifier.added
     }
@@ -672,7 +603,7 @@ impl StatSheet {
         }
     }
 
-    /// Whether `modifier` counts for `stat` in this sheet's context (FACT, `FUN_1408f35b0` step
+    /// Whether `modifier` counts for `stat` in this sheet's context (`FUN_1408f35b0` step
     /// 3).
     fn applies(&self, stat: usize, modifier: &Modifier) -> bool {
         let flags = modifier.flags;
@@ -686,11 +617,10 @@ impl StatSheet {
         ctx & flags & !OWNED_CLASS != 0 || ACCOUNT_WIDE.contains(&stat)
     }
 
-    /// Stat `stat` as the client computes it (FACT, `FUN_1408f35b0`; docs/research/protocol-map/
-    /// alive-and-stats.md section 3.2): the base, then the modifiers that count, each its f2 ×
-    /// its Delve depth scale + f8 ([`depth_scale`]), the first stage's adds, factors and sums,
-    /// the floor and ceiling, a set, then the second stage's. Field 3's providers are left out:
-    /// trvd sends none. 0 for a stat past the array.
+    /// Stat `stat` as the client computes it (`FUN_1408f35b0`): the base, then the modifiers
+    /// that count. Each is its f2 * its Delve depth scale + f8 ([`depth_scale`]). Then come
+    /// the first stage's adds, factors and sums, the floor and ceiling, a set, then the
+    /// second stage's.
     #[must_use]
     pub fn value(&self, stat: usize) -> f32 {
         let Some(&base) = self.base.get(stat) else {
@@ -700,8 +630,8 @@ impl StatSheet {
     }
 
     /// Stat `stat` recomputed over `base` as [`StatSheet::value`] does, in f64 and with no bound:
-    /// the server's own number, a mob's most health (ours; OBSERVED 103-463 capture: the Hard
-    /// Dreadnought's 0x02 f22 was its MaxHealth × 3, 1,737,150,000, past the client's bound).
+    /// the server's own number, a mob's most health (103-463 capture: the Hard
+    /// Dreadnought's 0x02 f22 was its MaxHealth * 3, 1,737,150,000, past the client's bound).
     #[must_use]
     pub fn unbounded(&self, stat: usize, base: f64) -> f64 {
         self.recompute(stat, base)
@@ -752,7 +682,7 @@ impl StatSheet {
         if let Some(set) = set {
             v = set;
         }
-        // Its rescaler's range, between the set and the second stage (FACT `FUN_1408f35b0`).
+        // Its rescaler's range, between the set and the second stage (`FUN_1408f35b0`).
         if let Some(range) = self.ranges.as_ref().and_then(|ranges| ranges.get(&stat)) {
             v = T::of(range.rescale(v.single()));
         }
@@ -765,8 +695,8 @@ impl StatSheet {
         std::array::from_fn(|stat| self.value(stat))
     }
 
-    /// Stat `stat` as the client's integer getter gives it: `floor(v + 0.5)` (FACT,
-    /// `FUN_1408f2590`).
+    /// Stat `stat` as the client's integer getter gives it: `floor(v + 0.5)`
+    /// (`FUN_1408f2590`).
     #[must_use]
     pub fn integer(&self, stat: usize) -> i64 {
         (self.value(stat) + 0.5).floor() as i64
@@ -792,9 +722,9 @@ impl StatSheet {
     }
 
     /// The factor of a kill's experience ([`EXPERIENCE_BOOST`]): 1 plus each ExperienceBoost
-    /// modifier that counts, read with its operation, an Add's amount ÷ 100 (the Patron's 50, "+50%
-    /// XP") and a MultiplySum's as it is (the Double Experience Potion's 1.0, "double XP"); the
-    /// base and the other operations left out (ours).
+    /// modifier that counts, read with its operation. An Add's amount counts / 100 (the Patron's
+    /// 50, "+50% XP"). A MultiplySum's counts as it is (the Double Experience Potion's 1.0, "double
+    /// XP"). The base and the other operations are left out.
     #[must_use]
     pub fn experience_factor(&self) -> f64 {
         let stat = i64::try_from(EXPERIENCE_BOOST).unwrap_or_default();
@@ -819,9 +749,9 @@ impl StatSheet {
     }
 }
 
-/// `modifiers` as the authority's adder leaves them in the map (FACT, `FUN_1408f17e0`, for a
+/// `modifiers` as the authority's adder leaves them in the map (`FUN_1408f17e0`, for a
 /// modifier without a source entity, [`Source::merges`]): one matching an earlier one is combined
-/// into it by its operation (OBSERVED, the goldens' class records, counts only).
+/// into it by its operation.
 #[must_use]
 pub fn merged(modifiers: Vec<Modifier>) -> Vec<Modifier> {
     let mut out: Vec<Modifier> = Vec::with_capacity(modifiers.len());
@@ -847,10 +777,10 @@ pub fn merged(modifiers: Vec<Modifier>) -> Vec<Modifier> {
     out
 }
 
-/// The copies the stat transmutation `rule` makes of `gear`, its slot's modifiers (FACT
-/// `FUN_1407b4a10`, `FUN_1407b4db0`): each modifier of an entry's `from` stat moves to its `to`,
-/// and in mode 0 a second copy stays on `from` that cancels it, an Add's amount negated and any
-/// other operation's inverted.
+/// The copies the stat transmutation `rule` makes of `gear`, its slot's modifiers
+/// (`FUN_1407b4a10`, `FUN_1407b4db0`). Each modifier of an entry's `from` stat moves to its `to`.
+/// In mode 0 a second copy stays on `from` that cancels it, an Add's amount negated and any other
+/// operation's inverted.
 #[must_use]
 pub fn transmuted<'a>(
     rule: &Transmute,
@@ -954,7 +884,7 @@ pub fn context(owned: bool) -> i64 {
 }
 
 /// The world bits of a world of type `world_type`: [`DELVE_CONTEXT`] in a Delve world,
-/// [`DISCOVERY_CONTEXT`] in a Discovery world, else [`WORLD_CONTEXT`] (FACT, `FUN_1408f5f70`).
+/// [`DISCOVERY_CONTEXT`] in a Discovery world, else [`WORLD_CONTEXT`] (`FUN_1408f5f70`).
 #[must_use]
 pub fn world_bits(world_type: i64) -> i64 {
     match world_type {
@@ -971,9 +901,9 @@ pub fn in_world(context: i64, bits: i64) -> i64 {
     (context & !DELVE_CONTEXT) | bits
 }
 
-/// The factor of `modifier`'s f2 in a recompute (FACT, `FUN_1408f27f0`): 1 but for an f7 of 1 in
-/// a Delve world of depth `depth`, where it is `(depth × f6)²` in f32, at most 1e9, or 9.223372e18
-/// for stat 2 on a `creature` (entity kind 44); never below 0, so the sign is f2's.
+/// The factor of `modifier`'s f2 in a recompute (`FUN_1408f27f0`): 1 but for an f7 of 1 in a Delve
+/// world of depth `depth`. There it is `(depth * f6)^2` in f32, at most 1e9, or 9.223372e18 for
+/// stat 2 on a `creature` (entity kind 44). It is never below 0, so the sign is f2's.
 #[must_use]
 pub fn depth_scale(modifier: &Modifier, depth: Option<i64>, creature: bool) -> f32 {
     let Some(depth) = depth.filter(|_| modifier.depth_mode == 1) else {
@@ -996,7 +926,7 @@ pub fn pvp_context(context: i64, pvp: bool) -> i64 {
 }
 
 /// `context` with [`OWNED_CLASS`] set while the active class is `owned`, cleared on a trial
-/// (`crate::class`; FACT `FUN_140645890`), its other bits kept.
+/// (`crate::class`; `FUN_140645890`), its other bits kept.
 #[must_use]
 pub fn owned_context(context: i64, owned: bool) -> i64 {
     if owned {
@@ -1007,7 +937,7 @@ pub fn owned_context(context: i64, owned: bool) -> i64 {
 }
 
 /// A power rank modifier of `amount` under `label`: `{f0 25, f1 Add, f2 amount, f3 label, f5
-/// 0x33}` (FACT, `FUN_1408142c0`).
+/// 0x33}` (`FUN_1408142c0`).
 #[must_use]
 pub fn power_rank_modifier(amount: i64, label: &str) -> Modifier {
     let amount = amount as f32;
@@ -1023,10 +953,10 @@ pub fn power_rank_modifier(amount: i64, label: &str) -> Modifier {
     }
 }
 
-/// The class progression's modifiers at `level`: the power rank of the level, 15 × it, then the
-/// stat records of every level from 1 to it, all labelled [`CLASS_LABEL`] (FACT,
-/// `FUN_140645890`); in the PvP state `pvp` the records of every level up to
-/// [`PVP_CLASS_LEVEL`] at least (FACT, the same), the power rank the level's still (PVP_RANK).
+/// The class progression's modifiers at `level`: the power rank of the level, 15 * it, then the
+/// stat records of every level from 1 to it, all labelled [`CLASS_LABEL`] (`FUN_140645890`). In
+/// the PvP state `pvp` they are the records of every level up to [`PVP_CLASS_LEVEL`] at least
+/// (the same), and the power rank the level's still (PVP_RANK).
 #[must_use]
 pub fn class_modifiers(gear: Option<&ClassGear>, level: u32, pvp: bool) -> Vec<Modifier> {
     let mut modifiers = vec![power_rank_modifier(15 * i64::from(level), CLASS_LABEL)];
@@ -1046,11 +976,10 @@ pub fn class_modifiers(gear: Option<&ClassGear>, level: u32, pvp: bool) -> Vec<M
     modifiers
 }
 
-/// A subclass's modifiers, the class of `gear` at its own `level` (FACT, `FUN_140645dc0`,
-/// `FUN_140814d10`): its subclass stat records of every subclass level up to it, labelled
-/// [`SUBCLASS_LABEL`] and summed as the adder merges them ([`merged`]), then 15 × the subclass
-/// levels with records in power rank under the same label; none for a class with no records (ours:
-/// no zero row).
+/// Returns a subclass's modifiers, for the class of `gear` at its own `level` (`FUN_140645dc0`,
+/// `FUN_140814d10`). They are its subclass stat records of every subclass level up to it,
+/// labelled [`SUBCLASS_LABEL`] and summed as the adder merges them ([`merged`]). Then 15 * the
+/// subclass levels with records, in power rank under the same label.
 #[must_use]
 pub fn subclass_modifiers(gear: &ClassGear, level: u32) -> Vec<Modifier> {
     let level = u64::from(level.max(1));
@@ -1066,9 +995,10 @@ pub fn subclass_modifiers(gear: &ClassGear, level: u32) -> Vec<Modifier> {
     modifiers
 }
 
-/// A gear piece's power rank (FACT, `FUN_14078aa90`, in the client's single precision): its
-/// rarity's power rank `base`; `n` the sum of its rolls' boosts, twice the number of rolls for a
-/// ring; `p = base × (1 + 0.0375 n)`; `k` its level; `round(max(p × (1 + 0.06 k), p + k))`.
+/// A gear piece's power rank (`FUN_14078aa90`, in the client's single precision). Its rarity's
+/// power rank is `base`. `n` is the sum of its rolls' boosts, twice the number of rolls for a
+/// ring. Then `p = base * (1 + 0.0375 n)` and `k` is its level. The rank is `round(max(p * (1 +
+/// 0.06 k), p + k))`.
 #[must_use]
 pub fn gear_power_rank(base: i64, rolls: &[StatRoll], ring: bool, level: i64) -> i64 {
     let n = if ring {
@@ -1082,10 +1012,10 @@ pub fn gear_power_rank(base: i64, rolls: &[StatRoll], ring: bool, level: i64) ->
     (scaled.max(k + p) + 0.5) as i64
 }
 
-/// What an equipped item adds under `label`, its slot type's name (FACT, `FUN_1407c13f0` with
-/// `FUN_140760d30`): its 0x82 field 1 (a rolled item's own, else its prefab's), then a power rank
-/// modifier of its 0x82 field 3's key when it names one, then one of its gear power rank when it
-/// is gear ([`gear_power_rank`]).
+/// What an equipped item adds under `label`, its slot type's name (`FUN_1407c13f0` with
+/// `FUN_140760d30`). First its 0x82 field 1 (a rolled item's own, else its prefab's). Then a
+/// power rank modifier of its 0x82 field 3's key when it names one. Then one of its gear power
+/// rank when it is gear ([`gear_power_rank`]).
 #[must_use]
 pub fn item_modifiers(
     def: &ItemDef,
@@ -1127,9 +1057,9 @@ pub fn item_modifiers(
     modifiers
 }
 
-/// What owning a collectable with a bonus adds (FACT, `FUN_14064c000`, `FUN_14064dfe0`): its
-/// modifiers under their own labels with [`OWNED_CLASS`] added to their flags, then a power rank
-/// modifier of its key under its power rank label, flags `0x33 | 8`, when it names a key.
+/// What owning a collectable with a bonus adds (`FUN_14064c000`, `FUN_14064dfe0`). First its
+/// modifiers under their own labels with [`OWNED_CLASS`] added to their flags. Then, when it
+/// names a key, a power rank modifier of its key under its power rank label, flags `0x33 | 8`.
 #[must_use]
 pub fn collection_modifiers(bonus: &CollectionBonus, ranks: &PowerRankTable) -> Vec<Modifier> {
     let mut modifiers: Vec<Modifier> = bonus
@@ -1149,10 +1079,9 @@ pub fn collection_modifiers(bonus: &CollectionBonus, ranks: &PowerRankTable) -> 
     modifiers
 }
 
-/// What owning a badge with a bonus adds (FACT, `FUN_14064ded0`, its list built by
-/// `FUN_14060fa20` and `FUN_14060f470`): its 0x256 modifiers with their own flags, then a power
-/// rank modifier of its key with an empty label, when it names a key. Unlike a collection
-/// bonus, nothing adds [`OWNED_CLASS`]: `FUN_1408f1fe0` ORs in 0 for a badge, 8 for a collectable.
+/// What owning a badge with a bonus adds (`FUN_14064ded0`, its list built by `FUN_14060fa20`
+/// and `FUN_14060f470`). First its 0x256 modifiers with their own flags. Then, when it names a
+/// key, a power rank modifier of its key with an empty label.
 #[must_use]
 pub fn badge_modifiers(bonus: &CollectionBonus, ranks: &PowerRankTable) -> Vec<Modifier> {
     let mut modifiers = bonus.modifiers.clone();
@@ -1163,9 +1092,9 @@ pub fn badge_modifiers(bonus: &CollectionBonus, ranks: &PowerRankTable) -> Vec<M
     modifiers
 }
 
-/// What the gems socketed in a class's slots add (FACT, `FUN_140690ef0`): each gem's 0x82 field 1
-/// under [`GEM_LABEL`], in slot order, then one power rank modifier of `power_rank`, the sum of
-/// their gem power ranks (`FUN_140692290`), which the authority adds even when it is 0.
+/// What the gems socketed in a class's slots add (`FUN_140690ef0`). Each gem's 0x82 field 1
+/// goes under [`GEM_LABEL`], in slot order. Then one power rank modifier of `power_rank`, the
+/// sum of their gem power ranks (`FUN_140692290`), which the authority adds even when it is 0.
 #[must_use]
 pub fn gem_modifiers<'a>(
     stats: impl IntoIterator<Item = &'a Modifier>,
@@ -1182,10 +1111,10 @@ pub fn gem_modifiers<'a>(
     modifiers
 }
 
-/// The authority's rebuild of the gems' stats (FACT, `FUN_140690ef0`): each gem's Gem Gain from
-/// `sheet` first ([`crate::sockets::follow_gains`], `FUN_1406914d0`), then the gems' source of
-/// class block `block` ([`gem_source`]), none while the sheet's context holds [`PVP`] (FACT
-/// `FUN_140690e00` skips the gems in the PvP state). Its change, and the gems patched.
+/// The authority's rebuild of the gems' stats (`FUN_140690ef0`). First each gem's Gem Gain
+/// from `sheet` ([`crate::sockets::follow_gains`], `FUN_1406914d0`). Then the gems' source of
+/// class block `block` ([`gem_source`]), none while the sheet's context holds [`PVP`]
+/// (`FUN_140690e00` skips the gems in the PvP state). Its change, and the gems patched.
 pub(crate) fn rebuild_gems(
     content: &WorldContent,
     block: usize,
@@ -1204,7 +1133,7 @@ pub(crate) fn rebuild_gems(
 
 /// The gems' modifiers of class block `block` in `inventory` ([`gem_modifiers`]): the stats of
 /// each gem in its slots, unscaled, and the sum of their power ranks, each with its Gem Gain
-/// ([`crate::sockets::item_power_rank`]; FACT, `FUN_140690ef0`).
+/// ([`crate::sockets::item_power_rank`]; `FUN_140690ef0`).
 fn gem_source(content: &WorldContent, block: usize, inventory: &Inventory) -> Vec<Modifier> {
     let gems: Vec<_> = crate::sockets::socketed(inventory, block)
         .map(|(_, item)| item)
@@ -1272,10 +1201,9 @@ impl Granted {
     }
 }
 
-/// What a chosen collectable adds under its slot type's name (FACT, docs/research/gear-items.md
-/// section 6.1: the authority applies a chosen collectable as an equipped item of its slot): its
-/// 0x82 field 1 and its power rank key's power rank ([`item_modifiers`]); nothing for one whose
-/// slot type has no name.
+/// What a chosen collectable adds under its slot type's name. The authority applies a chosen
+/// collectable as an equipped item of its slot. It adds its 0x82 field 1 and its power rank
+/// key's power rank ([`item_modifiers`]). Nothing for one whose slot type has no name.
 #[must_use]
 pub fn chosen_modifiers(
     def: &ItemDef,
@@ -1288,12 +1216,10 @@ pub fn chosen_modifiers(
 }
 
 /// The movement modifiers the conveyance `def` gives the client of its rider moving as `moving`
-/// (the ride's conveyance kind: 2 through a glide, 3 on a boat), as that client picks them every
-/// frame (FACT `FUN_1406f9af0`, `FUN_140773030`): the kind is `moving` when it is 2 or 3 and the
-/// conveyance lists it (0xA0 s1 f5), else 1 when it lists 1 but not 0, else 0, and the modifiers
-/// are f6's element of that kind, none without one. The client's glide also needs the air and its
-/// boat the water, and its magrider's 1 a flag with 0 listed (INFERRED: the ride's kind follows
-/// them, from `EnableWingsMovement` and the boat's mount).
+/// (the ride's conveyance kind: 2 through a glide, 3 on a boat). That client picks them every
+/// frame (`FUN_1406f9af0`, `FUN_140773030`). The kind is `moving` when it is 2 or 3 and the
+/// conveyance lists it (0xA0 s1 f5), else 1 when it lists 1 but not 0, else 0. The modifiers are
+/// f6's element of that kind, none without one.
 #[must_use]
 pub fn conveyance_modifiers(def: &ItemDef, moving: i64) -> Vec<Modifier> {
     let lists = |kind: i64| def.conveyance_kinds.contains(&kind);
@@ -1308,18 +1234,18 @@ pub fn conveyance_modifiers(def: &ItemDef, moving: i64) -> Vec<Modifier> {
         .unwrap_or_default()
 }
 
-/// The armor stat's label (FACT, `FUN_140647fc0`).
+/// The armor stat's label (`FUN_140647fc0`).
 pub const ARMOR_LABEL: &str = "ArmorMods";
 
-/// The armor stat (FACT, `FUN_140647fc0`).
+/// The armor stat (`FUN_140647fc0`).
 pub const ARMOR: i64 = 44;
 
 /// The armor modifiers of a class with the gear table `gear`, from `sheet`'s stats and the item
-/// type of the bound weapon (FACT, `FUN_140647fc0`; [`libretrv_content::tables::ArmorStat`]): per
-/// entry whose weapon types are none or hold the weapon's, an `EquippedStats` entry's stat (its
-/// square root with mode 1) times its factor, a `Profession` entry's profession level times it, 0
-/// in trvd, which has no profession; each above 0 an Add on [`ARMOR`] labelled [`ARMOR_LABEL`]
-/// with the class default flags.
+/// type of the bound weapon (`FUN_140647fc0`; [`libretrv_content::tables::ArmorStat`]). It counts
+/// each entry whose weapon types are none or hold the weapon's. An `EquippedStats` entry gives
+/// its stat (its square root with mode 1) times its factor. A `Profession` entry gives its
+/// profession level times it, 0 in trvd, which has no profession. Each above 0 is an Add on
+/// [`ARMOR`] labelled [`ARMOR_LABEL`] with the class default flags.
 #[must_use]
 pub fn armor_modifiers(
     gear: Option<&ClassGear>,
@@ -1359,11 +1285,11 @@ pub fn armor_modifiers(
         .collect()
 }
 
-/// The modifiers of mastery `level` of a track (FACT, `FUN_1406f68e0`, `FUN_1406f6200`): its
-/// power rank ([`MasteryTable::power_rank`]) as one power rank modifier, none at 0, then the stat
-/// records of its levels ([`MasteryTable::stats`]) summed as the adder merges them ([`merged`]),
-/// all labelled `label`, [`MASTERY_LABEL`] or [`GEODE_MASTERY_LABEL`] (INFERRED for the records,
-/// as the class's take [`CLASS_LABEL`]).
+/// The modifiers of mastery `level` of a track (`FUN_1406f68e0`, `FUN_1406f6200`). Its power rank
+/// ([`MasteryTable::power_rank`]) comes as one power rank modifier, none at 0. Then the stat
+/// records of its levels ([`MasteryTable::stats`]), summed as the adder merges them ([`merged`]).
+/// All are labelled `label`, [`MASTERY_LABEL`] or [`GEODE_MASTERY_LABEL`]. For the records that's
+/// a guess, as the class's take [`CLASS_LABEL`].
 #[must_use]
 pub fn mastery_modifiers(
     level: u32,
@@ -1389,10 +1315,6 @@ impl Registry {
     }
 
     /// Sets `session`'s player's TRV mastery `level` in its stats ([`Registry::set_track`]).
-    ///
-    /// # Errors
-    ///
-    /// [`crate::WorldError::UnknownSession`] for a player in no world.
     pub fn set_mastery(
         &mut self,
         session: SessionId,
@@ -1401,14 +1323,8 @@ impl Registry {
         self.set_track(session, Track::Trv, level)
     }
 
-    /// Sets `session`'s player's `track` mastery `level` in its stats (an admin's change, a grant
-    /// of play; [`mastery_modifiers`]): every player of its world is told the change
-    /// ([`WorldEvent::StatsChanged`]) and the player its power rank when it changed
-    /// ([`WorldEvent::PowerRankChanged`]), as a restat tells them.
-    ///
-    /// # Errors
-    ///
-    /// [`crate::WorldError::UnknownSession`] for a player in no world.
+    /// Sets `session`'s player's `track` mastery `level` in its stats (an admin's change, or a
+    /// grant from play; [`mastery_modifiers`]).
     pub fn set_track(
         &mut self,
         session: SessionId,
@@ -1438,12 +1354,10 @@ impl Registry {
         Ok(events)
     }
 
-    /// The power rank of `session`'s player's class `class`: its sheet with `class`'s own sources
-    /// in place of the active class's (its level, its gear in its six class inventory slots, none
-    /// unbound but the active class's, and its gems) and no subclass, every account-wide source
-    /// kept. INFERRED to be the exe's per-class power rank, which the subclass passives' tier gates
-    /// read (`FUN_140814910`: the class's own parts and the account-wide share). `None` when it is
-    /// in no world.
+    /// Returns the power rank of `session`'s player's class `class`. That is its sheet with
+    /// `class`'s own sources in place of the active class's. Those are its level, its gear in its
+    /// six class inventory slots, none unbound except the active class's, and its gems. The sheet
+    /// has no subclass and keeps every account-wide source.
     #[must_use]
     pub fn class_power_rank(&self, session: SessionId, class: ClassId) -> Option<i64> {
         let player = self.player(session)?;
@@ -1483,7 +1397,7 @@ impl Registry {
 
     /// The modifiers of the subclass of `class` among `subclasses`, at that class's level in
     /// `progress` ([`subclass_modifiers`]); none without one, and none in the PvP state `pvp`
-    /// ([`Registry::pvp_state`]), as the authority skips them there (FACT `FUN_140645dc0`).
+    /// ([`Registry::pvp_state`]), as the authority skips them there (`FUN_140645dc0`).
     fn subclass_source(
         &self,
         class: ClassId,
@@ -1499,12 +1413,10 @@ impl Registry {
     }
 
     /// Whether a player who enters `world` is in the PvP state, the byte +0x190 of its 0x248 the
-    /// subclass's rows test (FACT `FUN_140645dc0`): the exe sets it at a world's entry from the
-    /// world's combat mode and clears it at the leave (FACT `FUN_14072f840` → `FUN_14072f0f0`,
-    /// `FUN_14092d550`: the world's +0x610, the test that also gives a world's stats the PvP
-    /// context bit, `FUN_1408f5f70`). In trvd: a world whose PvP switch is on, and a coin game's
-    /// (INFERRED: its PvP teams and the minigame stat rescaler, OBSERVED aw). A switch turned in a
-    /// world counts from its players' next restat (ours). Off for a world not loaded.
+    /// subclass's rows test (`FUN_140645dc0`). The exe sets it at a world's entry from the
+    /// world's combat mode and clears it at the leave (`FUN_14072f840` -> `FUN_14072f0f0`,
+    /// `FUN_14092d550`). That is the world's +0x610, the test that also gives a world's stats
+    /// the PvP context bit (`FUN_1408f5f70`).
     #[must_use]
     pub fn pvp_state(&self, world: WorldId) -> bool {
         self.instance(world).is_some_and(|instance| {
@@ -1524,9 +1436,6 @@ impl Registry {
 
     /// Sets the Delve depth `depth` of every player's sheet in `world`, a Delve world's
     /// ([`StatSheet::set_depth`]), each one's most health following stat 2; nothing elsewhere.
-    /// Its caller tells the world's 0x3ac f7 in the same tick, no later than any modifier whose
-    /// f7 is 1, as the client scales by the f7 it holds (FACT, `FUN_1408f27f0`), and calls it
-    /// again after a join, whose sheet starts with none.
     pub fn set_delve_depth(&mut self, world: WorldId, depth: i64) {
         if let Some(instance) = self.instance_mut(world) {
             crate::delves::plan::set_depth(instance, depth);
@@ -1611,7 +1520,7 @@ impl Registry {
     }
 
     /// The equipment `session`'s player's active class has bound in its gear slots whose effect
-    /// list its wearer wears ([`libretrv_content::tables::AbilityUses::gear`]; FACT
+    /// list its wearer wears ([`libretrv_content::tables::AbilityUses::gear`];
     /// `FUN_1406cf620`), each by its id and prefab: items it wears ([`Registry::wear`]); none for a
     /// player in no world.
     #[must_use]
@@ -1645,11 +1554,9 @@ impl Registry {
     }
 
     /// The stats of a player joining with `base` and `bonuses` as its class `class` with the
-    /// subclasses `subclasses`, at the levels of `progress`, holding `inventory`, its class's gear
-    /// bound but for the slot types of `unbound`, in `world`, whose PvP state and world bits its
-    /// context takes ([`Registry::pvp_state`], [`Registry::world_context`]). Its active class
-    /// counts as owned: a join takes an owned class or the starter, and without a starter class
-    /// every class is available ([`crate::RegistryOptions::starter_class`]).
+    /// subclasses `subclasses`, at the levels of `progress`, holding `inventory`. Its class's gear
+    /// is bound but for the slot types of `unbound`. It is in `world`, whose PvP state and world
+    /// bits its context takes ([`Registry::pvp_state`], [`Registry::world_context`]).
     pub(crate) fn joining_stats(
         &self,
         base: &[f32; STAT_COUNT],
@@ -1683,9 +1590,7 @@ impl Registry {
     }
 
     /// Recomputes `what` of `session`'s player's stats, then its gems and armor: what changed,
-    /// its power rank when that changed, and the gems patched for their Gem Gain. Its maximum
-    /// health follows stat 2; its health stays, within the new maximum. Nothing for a player in
-    /// no world.
+    /// its power rank when that changed, and the gems patched for their Gem Gain.
     pub(crate) fn restat_change(
         &mut self,
         session: SessionId,
@@ -1765,8 +1670,7 @@ impl Registry {
 
     /// Rescales `session`'s player's stats by `SetStatRescaler` mode `mode`, 0 for none
     /// ([`StatSheet::rescale`]; a mode the install lacks is none): its most health follows, a
-    /// rise raising its health by as much. Its sheet lives as long as its world, so leaving drops
-    /// it.
+    /// rise raising its health by as much.
     pub fn set_stat_rescaler(&mut self, session: SessionId, mode: i64) {
         let ranges = self.content().stat_ranges.mode(mode).cloned().map(Arc::new);
         let Ok(instance) = self.located_mut(session) else {
@@ -1779,22 +1683,13 @@ impl Registry {
         instance.sim.grow_max_health(session);
     }
 
-    /// Recomputes `what` of `session`'s player's stats ([`Registry::restat_change`]): every player
-    /// of its world is told the change ([`WorldEvent::StatsChanged`]), and the player its new
-    /// power rank when it changed ([`WorldEvent::PowerRankChanged`]). Nothing for a player in no
-    /// world or a change of nothing.
+    /// Recomputes `what` of `session`'s player's stats ([`Registry::restat_change`]).
     pub(crate) fn restat(&mut self, session: SessionId, what: Restat) -> Vec<Outgoing> {
         self.restat_with(session, what, Vec::new())
     }
 
     /// Sets the host's source `granted` of `session`'s player's stats to `modifiers` (trvd: the
-    /// collection bonuses of what its account owns, the collectables it chose), then its armor: as
-    /// a restat, every player of its world is told the change ([`WorldEvent::StatsChanged`]) and
-    /// the player its power rank when it changed ([`WorldEvent::PowerRankChanged`]).
-    ///
-    /// # Errors
-    ///
-    /// [`crate::WorldError::UnknownSession`] for a player in no world.
+    /// collection bonuses of what its account owns, the collectables it chose), then its armor.
     pub fn set_granted(
         &mut self,
         session: SessionId,
@@ -1804,7 +1699,7 @@ impl Registry {
         self.set_granted_all(session, vec![(granted, modifiers)])
     }
 
-    /// `session`'s player's [`Source::Progression`] as its worn progression upgrades give it, told
+    /// Sets `session`'s player's [`Source::Progression`] from its worn progression upgrades, sent
     /// as a restat when it changed.
     pub(crate) fn wear_progression_stats(&mut self, session: SessionId) -> Vec<Outgoing> {
         let Some(player) = self.player(session) else {
@@ -1824,11 +1719,7 @@ impl Registry {
         self.restat_with(session, what, vec![(Source::Progression, modifiers)])
     }
 
-    /// [`Registry::set_granted`] of each source of `given`, told as one restat.
-    ///
-    /// # Errors
-    ///
-    /// [`crate::WorldError::UnknownSession`] for a player in no world.
+    /// Runs [`Registry::set_granted`] for each source of `given`, sent as one restat.
     pub fn set_granted_all(
         &mut self,
         session: SessionId,
@@ -1914,14 +1805,6 @@ impl Registry {
 
     /// The power rank of `session`'s player as its client computes it from what it is sent, stat
     /// [`POWER_RANK`] of its sheet ([`StatSheet::power_rank`]); `None` when it is in no world.
-    ///
-    /// The contract for worlds' admission: read it when a player joins or transfers to a world
-    /// whose tier asks for a power rank, and again on [`crate::WorldEvent::PowerRankChanged`],
-    /// which follows every change: a class switch or a level up, a change of the active class's
-    /// gear, a class granted, a TRV mastery level ([`Registry::set_mastery`]). It is
-    /// the base's stat 25 ([`crate::PlayerSeed::with_base_power_rank`], 0 in trvd) and the sum
-    /// of the power rank modifiers the sheet holds for what the player has (module docs), the
-    /// mastery's among them ([`Source::Mastery`], from the mastery track).
     #[must_use]
     pub fn power_rank(&self, session: SessionId) -> Option<i64> {
         self.stats(session).map(StatSheet::power_rank)
@@ -1943,8 +1826,8 @@ impl Registry {
     }
 }
 
-/// What the players `to` of `entity`'s world are told of its stats' `change`:
-/// [`WorldEvent::StatsChanged`] each, then `owner` its `power_rank` when it changed
+/// Returns what the players `to` of `entity`'s world are sent about its stats' `change`:
+/// [`WorldEvent::StatsChanged`] to each, then `owner` its `power_rank` when it changed
 /// ([`rank_event`]).
 pub(crate) fn stats_events(
     to: Vec<SessionId>,

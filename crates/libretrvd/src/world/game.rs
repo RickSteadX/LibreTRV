@@ -1,5 +1,5 @@
-//! The game connection: world handshake, login, channel join, entry, then the player is in
-//! game, in the official order (docs/research/s2b-s7a-login-anatomy.md section 4.1).
+//! The game connection: the world handshake, login, channel join and entry, after which the
+//! player is in game, in the official order.
 //!
 //! ```text
 //! client                                   trvd
@@ -10,11 +10,11 @@
 //!   WORLD_LOGIN {account, resp1 token, 1, constant, nonce, signature, ticket}  ->
 //!                                               session, world, account and token checked
 //!                                          <-  WORLD_LOGIN_FINISHED {1: token}   (never WORLD_XC_CHALLENGE)
-//!                                              or {0: 00 00, 1: 0} refused, closed
-//!   ... map-data connection, see mapdata.rs: WORLD_POST_LOGIN_ACK_ACK ...
+//!                                              or {0: 00 00, 1: 0} refused, closed...
+//!   Map-data connection, see mapdata.rs: WORLD_POST_LOGIN_ACK_ACK ...
 //!   WORLD_CHANNEL_JOIN {0: world id}, WORLD_CHANNEL_JOIN2 {0: draw distance}  ->
-//!                                          <-  HubEntry::world_data_messages (WORLD_DATA, spawns)
-//!   ... then the map data, on the map-data connection ...
+//!                                          <-  HubEntry::world_data_messages (WORLD_DATA, spawns)...
+//!   Then the map data, on the map-data connection ...
 //!   WORLD_READY                            ->   the player enters the world (libretrv-world)
 //!                                          <-  the custom items' WORLD_LOCALIZED_NOTICEs (protocol::custom_item_notices)
 //!                                          <-  HubEntry::player_loaded_messages (services, WORLD_LOCAL_PLAYER_LOADED)
@@ -27,12 +27,11 @@
 //!            SLASH_COMMAND_LIST_REQUEST and SLASH_COMMAND (crate::slash)
 //! ```
 //!
-//! The handshake answers the version only, and every question about the session (is a login of
-//! this account waiting, for this world, with this token) is answered at `WORLD_LOGIN`. P1 treats
-//! the world connect as its `VersionCheck` step and a handshake ack without field 0 like the AS
-//! version refusal, while `WORLD_LOGIN_FINISHED` status `00 00` is the login failure it knows
-//! (docs/research/p1-message-layer.md sections 3.2 and 4.10). Refusing a missing session at the
-//! handshake would read as a version problem to such a client (INFERRED choice; docs/flows.md).
+//! The handshake answers only the version. Every question about the session (whether a login of
+//! this account is waiting, for this world, with this token) is answered at `WORLD_LOGIN`. P1
+//! treats the world connect as its `VersionCheck` step, and a handshake ack without field 0 like
+//! the AS version refusal. The login failure it knows is `WORLD_LOGIN_FINISHED` status `00 00`.
+//! Refusing a missing session at the handshake would look like a version problem to such a client.
 
 use std::collections::HashSet;
 use std::sync::Arc;
@@ -367,7 +366,7 @@ async fn in_game(
             }
             transfer = &mut departure => {
                 // A world change: the transfer goes out, in the same write the frame that tells
-                // the client everything it holds gone (`WorldHost::depart`), then the map data and
+                // the client everything it holds gone (`WorldHost::depart`). Then the map data and
                 // this connection close, after the client has had the time to take the transfer
                 // (crate::travel, [`after_transfer`]).
                 if let Some(tally) = conn.tally() {
@@ -494,7 +493,7 @@ fn post_leave(
         .post_world(leave_job(store_thread, session, account, seat));
 }
 
-/// Most outbox frames [`send_outbox`] writes at once; ours.
+/// Most outbox frames [`send_outbox`] writes at once.
 const FRAMES_PER_WRITE: usize = 16;
 
 /// Sends `first`, a frame of the world host's outbox, with the frames queued behind it, in one
@@ -520,7 +519,7 @@ async fn send_outbox(
 }
 
 /// After `WORLD_TRANSFER`, how long the map-data connection stays open: the official server
-/// closed it 0.29 s after the transfer (OBSERVED, S1; docs/research/w1-world-change-and-atlas.md
+/// closed it 0.29 s after the transfer (S1
 /// section 1). trvd counts from the client's acknowledgement of the transfer where the kernel
 /// tells it ([`after_transfer`]).
 const MAP_DATA_OPEN_AFTER_TRANSFER: Duration = Duration::from_millis(290);
@@ -537,7 +536,7 @@ const MAX_STRETCH_RTT: Duration = Duration::from_millis(1500);
 
 /// Sends `transfer` in its frame after `lead` (`WorldHost::depart_lead`) and, in the same write,
 /// the frame `gone` when it holds anything: the frame after the transfer despawns everything the
-/// client held, within 2 ms (OBSERVED, every transfer of the delve capture; gap-2-9 rule 8).
+/// client held, within 2 ms (every transfer of the delve capture).
 async fn send_transfer(
     conn: &mut Conn,
     (lead, transfer): (&[RawMessage], &RawMessage),
@@ -554,15 +553,6 @@ async fn send_transfer(
 /// Keeps the world connection open after `WORLD_TRANSFER` while the client takes it; what the
 /// client sends meanwhile is read and dropped. Gives how long it waited and whether the client
 /// closed it.
-///
-/// A map-data close that reaches the client before the transfer ends its session: it is still in
-/// game and takes the close as a disconnect (docs/research/client-crashes.md section 7), which a
-/// lost and resent transfer makes likely on a lossy link. So where the kernel tells this
-/// connection's state ([`crate::tcp_state`]), the map-data connection closes
-/// [`MAP_DATA_OPEN_AFTER_TRANSFER`] after the client's TCP stack acknowledged everything sent
-/// here, the transfer and its despawns last, and this one when the client closes it or after
-/// [`WORLD_OPEN_AFTER_TRANSFER`] plus eight round trips. Elsewhere the fixed timings hold: the map
-/// data closes 0.29 s after the transfer, this connection after 3 s.
 async fn after_transfer(conn: &mut Conn, game: &CancellationToken) -> (Duration, bool) {
     let start = Instant::now();
     let mut probe = conn.tcp_probe();
@@ -659,8 +649,9 @@ async fn handle(
         wire::WorldRename::TYPE_ID => rename_world(player, conn, entry, &message).await?,
         wire::SlashCommandListRequest::TYPE_ID => conn.send(&crate::slash::list()).await?,
         wire::SlashCommand::TYPE_ID => slash_command(player, conn, &message).await?,
-        // The lair prompt's yes (FACT builder FUN_140441880; the world connection INFERRED, its
-        // handler beside RENAME_WORLD_RESULT's): a delve's laggard taken ahead (D4).
+        // The lair prompt's yes (builder FUN_140441880): a delve's laggard taken ahead.
+        // The world connection is assumed, its handler sitting beside
+        // RENAME_WORLD_RESULT's.
         wire::Exe06da29f6::TYPE_ID if entry.joined => {
             let session = player.session;
             _ = (player.instance.host).post_world(move |_, world| world.delve_ahead(session));
@@ -673,7 +664,7 @@ async fn handle(
     Ok(())
 }
 
-/// `/renameworld <name>`, `WORLD_RENAME {0: name}` (FACT, its builder `FUN_140476570` sends it on
+/// `/renameworld <name>`, `WORLD_RENAME {0: name}` (its builder `FUN_140476570` sends it on
 /// this connection): the club world the player stands in named ([`crate::clubs::rename_world`]),
 /// answered `RENAME_WORLD_RESULT`. The name is never logged.
 async fn rename_world(
@@ -725,8 +716,8 @@ async fn slash_command(
 }
 
 /// The player enters its world at `WORLD_READY`: libretrv-world takes it in, then the hub entry's
-/// messages after `WORLD_READY` and the players already there go out, the own entity built as
-/// libretrv-world took the player in.
+/// messages after `WORLD_READY` and the players already there go out, the player's own entity built
+/// as libretrv-world took the player in.
 async fn enter(
     player: &Player<'_>,
     conn: &mut Conn,
@@ -850,12 +841,12 @@ async fn enter(
     context.world_permissions = permissions;
     context.live_events = live_events;
     context.service_bodies = service_bodies;
-    // A cave explorer's follower, in its own frame before the entry frame (OBSERVED
-    // companions-eggs §3; `WorldHost::join_deferred`); nothing in any other world.
+    // A cave explorer's follower, in its own frame before the entry frame
+    // (`WorldHost::join_deferred`); nothing in any other world.
     if !follower.is_empty() {
         conn.send_packed(&follower).await?;
     }
-    // LibreTRV's own items' names, defined before the own entity shows them.
+    // LibreTRV's own items' names, defined before the player's own entity shows them.
     conn.send_packed(&protocol::custom_item_notices(
         &player.shared.world_content.get().items,
     ))
@@ -867,7 +858,7 @@ async fn enter(
             .player_loaded_messages(&context),
     )
     .await?;
-    // A delve's own 0x2F0, the frame after WORLD_LOCAL_PLAYER_LOADED (gap-1-9 §3).
+    // A delve's own 0x2F0, the frame after WORLD_LOCAL_PLAYER_LOADED.
     let touch = crate::delves::entry_touch(
         shared,
         player.instance,
@@ -878,7 +869,7 @@ async fn enter(
     if let Some(touch) = touch {
         conn.send(&touch).await?;
     }
-    // An adventure2 world's own 0x36 and 0x2F0, the frame after it (OBSERVED, the Drowned World).
+    // An adventure2 world's own 0x36 and 0x2F0, the frame after it (the Drowned World).
     let touch = (player.instance).adventure2_touch(shared, player.account, player.entity.0);
     if let Some(touch) = touch {
         conn.send(&touch).await?;
@@ -908,9 +899,7 @@ async fn enter(
 }
 
 /// [`net_event`], counted by the telemetry (`crate::telemetry`): the event under its name and
-/// field 4, an RPC wrapper's RPC under its own, each with how its arm met it. An event before the
-/// player entered its world counts as `before_entry` whatever its arm did. The arms are not
-/// touched: every arm, a new one too, is counted here.
+/// field 4, an RPC wrapper's RPC under its own, each with how its arm met it.
 async fn counted_net_event(
     player: &Player<'_>,
     conn: &mut Conn,
@@ -946,9 +935,7 @@ fn count_noted(conn: &mut Conn, entry: &mut Entry) {
 }
 
 /// Counts `refusal` of the request being handled (`crate::telemetry`): by its type and variant
-/// ([`crate::telemetry::Telemetry::refused`]), and so that the request closes as refused. A new
-/// handler that refuses in its own `Ok(Err(..))` arm calls it beside its log line;
-/// [`answer_later`] calls it for its callers.
+/// ([`crate::telemetry::Telemetry::refused`]), and so that the request closes as refused.
 fn refused<T: std::fmt::Debug>(player: &Player<'_>, refusal: &T) {
     player.shared.telemetry.refused(refusal);
     player.refusals.fetch_add(1, Ordering::Relaxed);
@@ -1098,7 +1085,7 @@ async fn net_event(
             if event.event_constant == Some(net_event::HEAD_COMPONENT_ID)
                 && net_event::HEAD_LEFTOVERS.contains(&asked) =>
         {
-            // The barbershop's own marks: what it applies comes in `ApplyPreview` (INFERRED).
+            // The barbershop's own marks: what it applies comes in `ApplyPreview`.
             note_event(
                 entry,
                 &name,
@@ -1275,10 +1262,10 @@ async fn net_event(
         | net_event::SEND_TUTORIAL_BOMBER_ROYALE_SHOWN
             if event.event_constant == Some(net_event::OBJECTIVES_COMPONENT_ID) =>
         {
-            // The authority's handlers, shared slots 30 and 29 (FACT `FUN_140726650`,
-            // `FUN_140726560`; the thunk `FUN_1402159b8` reaches slot 29), raise the
-            // `tutorialstory` and `bomberroyale` objectives' events; with none held the own 0x23A
-            // keeps its fields (OBSERVED na). Nothing else answers.
+            // The authority's handlers, shared slots 30 and 29 (`FUN_140726650`, `FUN_140726560`;
+            // the thunk `FUN_1402159b8` reaches slot 29), raise the `tutorialstory` and
+            // `bomberroyale` objectives' events; with none held the player's own 0x23A keeps its
+            // fields. Nothing else answers.
             if entry.joined {
                 let story = event.event_name == net_event::SEND_TUTORIAL_STORY_POPUP_SHOWN;
                 let session = player.session;
@@ -1292,7 +1279,7 @@ async fn net_event(
             if entry.joined
                 && event.event_constant == Some(net_event::UPGRADE_SLOT_COMPONENT_ID) =>
         {
-            // The own 0x372 at its default, no slot chosen (OBSERVED na: `{0: -1}` 117 ms after).
+            // The own 0x372 at its default, no slot chosen.
             let mut slot = libretrv_entity::Delta::new(net_event::UPGRADE_SLOT_WIRE)
                 .expect("0x372 is in the component schema");
             slot.set(0, libretrv_entity::Val::Int(-1))
@@ -1389,7 +1376,7 @@ async fn net_event(
                 player.session,
                 event.event_name == net_event::CLIENT_CLAIMED_ALL,
             );
-            // The client keeps its own cooldowns (FACT): answered without holding it; a CLAIM
+            // The client keeps its own cooldowns: answered without holding it; a CLAIM
             // carries its arrival for the host's own window.
             let host = &player.instance.host;
             match id {
@@ -1509,8 +1496,8 @@ async fn net_event(
             Ok(())
         }
         // The client's diagnostics: the telemetry keeps LogBandwidth's and LogMemory's figures and
-        // counts each report (`crate::telemetry::conn`); LogFps' blob is counted, its layout not
-        // read yet. The client waits for no answer (OBSERVED: none).
+        // counts each report (`crate::telemetry::conn`). LogFps' blob is counted, but its layout
+        // is still unread. The client waits for no answer.
         "LogBandwidth" | "LogFps" | "LogMemory" => {
             note_event(
                 entry,
@@ -1527,7 +1514,7 @@ async fn net_event(
 }
 
 /// The one answer to a burst of the Claims window's looks, [`super::EQUIP_ANSWER_DELAY`] after its
-/// first (OBSERVED: 92 to 166 ms), done by the world host ([`host::WorldHost::claims_seen`])
+/// first (92 to 166 ms), done by the world host ([`host::WorldHost::claims_seen`])
 /// without holding this connection.
 fn answer_looks(player: &Player<'_>, entry: &mut Entry) {
     let (session, looks) = (player.session, std::mem::take(&mut entry.looks));
@@ -1602,7 +1589,7 @@ async fn game_action(
         }
     }
     // Leaving build mode puts the chosen block away: no Placeable is bound outside build mode, as
-    // on the official entry (OBSERVED: slot type 9 at -1).
+    // on the official entry (slot type 9 at -1).
     if event.event_name == net_event::SET_MODE
         && params.first().and_then(net_event::Param::as_i64) == Some(0)
         && entry.placeable.take().is_some()
@@ -1710,7 +1697,7 @@ async fn to_hub(player: &Player<'_>, what: &'static str) {
 }
 
 /// `WORLD_COLUMN_REQUEST {0: x, 1: z}`: the client lacks the map column at that origin while it
-/// holds the four beside it (FACT, docs/research/protocol-map/world.md section 2.4); the world host
+/// holds the four beside it; the world host
 /// sends it again if the player holds it ([`super::host::WorldHost::column_requested`]).
 fn column_request(player: &Player<'_>, conn: &mut Conn, entry: &mut Entry, message: &RawMessage) {
     if !entry.joined {
@@ -1809,7 +1796,7 @@ async fn movement(
 }
 
 /// `EquipItem (int global slot)`: the player chose the item in that inventory slot. An item of its
-/// build bag becomes its Placeable binding (FACT: the client only asks, the authority writes 0x84;
+/// build bag becomes its Placeable binding (the client only asks, the authority writes 0x84;
 /// `FUN_1407c13f0`); any other item is an equip of gear ([`equip_request`]).
 async fn equip_item(
     player: &Player<'_>,
@@ -2104,8 +2091,8 @@ async fn inventory_event(
             return;
         }
         Ok(inventory::Asked::Escrow { request }) => {
-            // An offer's change empties or fills a bag slot a tooltip may show (section 8 of
-            // docs/research/client-crashes.md): answered later, as an equip is.
+            // An offer's change empties or fills a bag slot a tooltip may show: answered
+            // later, as an equip is.
             let session = player.session;
             answer_later(player, name, move |_, world| {
                 world.escrow_move(session, request, std::time::Instant::now())
@@ -2196,8 +2183,8 @@ async fn crafting_event(
     }
 }
 
-/// A progression window's request on the own 0x7E8 ([`net_event::PROGRESSION_EVENTS`]), done by
-/// the world host without holding this connection (`host`'s `progression` module).
+/// A progression window's request on the player's own 0x7E8 ([`net_event::PROGRESSION_EVENTS`]),
+/// done by the world host without holding this connection (`host`'s `progression` module).
 fn progression_event(
     player: &Player<'_>,
     entry: &mut Entry,
@@ -2318,8 +2305,8 @@ fn gateway_event(player: &Player<'_>, entry: &mut Entry, event: &wire::WorldNetE
 }
 
 /// An adventure request on the player's own 0x23A ([`net_event::OBJECTIVE_EVENTS`]), done by the
-/// world host without holding this connection (`host`'s `adventures` module): an accept, a track,
-/// a give-up and a `SetHidden` are answered there, a window's opening moves the objectives of that
+/// world host without holding this connection (`host`'s `adventures` module). An accept, a track,
+/// a give-up and a `SetHidden` are answered there. A window's opening moves the objectives of that
 /// window (`host`'s `golden_thread`).
 fn objective_event(
     player: &Player<'_>,
@@ -2386,7 +2373,7 @@ fn objective_event(
     }
 }
 
-/// `InvitePlayer (string name, int)` or `JoinPlayer (string name)` on the own 0x2F0
+/// `InvitePlayer (string name, int)` or `JoinPlayer (string name)` on the player's own 0x2F0
 /// (`crate::friends`); a refusal on the world's 0x2F0 goes out here, the rest on the AS.
 async fn social_event(
     player: &Player<'_>,
@@ -2415,8 +2402,8 @@ async fn social_event(
     Ok(())
 }
 
-/// A PvP team invite's event on the own 0x2F0 (`crate::pvp_teams`): the invite, its answer and
-/// the join after an accept; a refusal of an invite goes on the AS.
+/// A PvP team invite's event on the player's own 0x2F0 (`crate::pvp_teams`): the invite, its answer
+/// and the join after an accept; a refusal of an invite goes on the AS.
 async fn pvp_team_event(
     player: &Player<'_>,
     conn: &mut Conn,
@@ -2449,7 +2436,7 @@ async fn pvp_team_event(
             }
         }
         _ => {
-            // (invite, _, _, go): the first the invite, the last a bool (FACT `FUN_1406864a0`).
+            // (invite, _, _, go): the first the invite, the last a bool (`FUN_1406864a0`).
             let invite = params.first().and_then(net_event::Param::as_i64);
             let go = params.last().and_then(net_event::Param::as_i64);
             match go {
@@ -2463,9 +2450,9 @@ async fn pvp_team_event(
     Ok(())
 }
 
-/// A trade request on the own Escrow ([`net_event::TRADE_EVENTS`]): `AcceptOffer`, which may swap
-/// the offers, is answered as [`answer_later`] answers; the others are done by the world host at
-/// once, without holding this connection.
+/// A trade request on the player's own Escrow ([`net_event::TRADE_EVENTS`]): `AcceptOffer`, which
+/// may swap the offers, is answered as [`answer_later`] answers; the others are done by the world
+/// host at once, without holding this connection.
 async fn trade_event(
     player: &Player<'_>,
     entry: &mut Entry,
@@ -2476,7 +2463,7 @@ async fn trade_event(
     let host = &player.instance.host;
     match event.event_name.as_str() {
         net_event::INITIATE_TRADE => {
-            // (post, other), FACT; or (other), the protocol map's form, at the player's post.
+            // (post, other); or (other), the protocol map's form, at the player's post.
             let params = net_event::parse_params(&event.params.bytes).unwrap_or_default();
             let ids: Option<Vec<EntityId>> = (params.iter())
                 .map(|param| Some(EntityId(u64::try_from(param.as_i64()?).ok()?)))
@@ -2510,10 +2497,10 @@ async fn trade_event(
     }
 }
 
-/// A Marketplace request on the own 0x290 ([`net_event::MARKET_EVENTS`]): a listing, a buy, a
-/// cancel and a claim, which empty or fill a bag slot, are answered as [`answer_later`] answers;
-/// the reads and the saved filters are done by the world host at once, without holding this
-/// connection. A buy's seller is told in the world it is in, if any.
+/// A Marketplace request on the player's own 0x290 ([`net_event::MARKET_EVENTS`]). A listing, a
+/// buy, a cancel and a claim, which empty or fill a bag slot, are answered as [`answer_later`]
+/// answers. The reads and the saved filters are done by the world host at once, without holding
+/// this connection. A buy's seller is told in the world it is in, if any.
 async fn market_event(
     player: &Player<'_>,
     entry: &mut Entry,
@@ -2586,8 +2573,7 @@ async fn market_event(
 }
 
 /// A request the world host carries out (`job`) no sooner than [`super::EQUIP_ANSWER_DELAY`] after
-/// it arrived: an answer in the frame of the client's tooltip crashed the real client
-/// (docs/research/client-crashes.md section 8).
+/// it arrived: an answer in the frame of the client's tooltip crashed the real client.
 async fn answer_later<E, F>(player: &Player<'_>, name: &str, job: F) -> Option<E>
 where
     E: std::fmt::Display + std::fmt::Debug + Send + 'static,
@@ -2619,8 +2605,8 @@ where
     }
 }
 
-/// A forge window's `UpgradeItem (slot, container, type, station, booster, arg)` on the own 0x126,
-/// done by the world host as [`answer_later`] answers (OBSERVED, 0.103 s officially);
+/// A forge window's `UpgradeItem (slot, container, type, station, booster, arg)` on the player's
+/// own 0x126, done by the world host as [`answer_later`] answers (0.103 s officially);
 /// `PreviewUpgradeItem` is answered at once.
 async fn forge_event(
     player: &Player<'_>,
@@ -2683,9 +2669,9 @@ async fn forge_event(
     }
 }
 
-/// A Loot Collector window's `Deconstruct (list<int> global slot, list<int> count, i64 station)`
-/// on the own 0x214, done by the world host as [`answer_later`] answers, as a collect deletes the
-/// item the tooltip may show (INFERRED; 0.088 to 0.137 s officially, OBSERVED 22 of 22).
+/// A Loot Collector window's `Deconstruct (list<int> global slot, list<int> count, i64 station)` on
+/// the player's own 0x214, done by the world host as [`answer_later`] answers, as a collect deletes
+/// the item the tooltip may show.
 async fn deconstruct_event(
     player: &Player<'_>,
     entry: &mut Entry,
@@ -2752,7 +2738,7 @@ fn upgrade_item(name: &str, params: &[net_event::Param]) -> Option<host::Upgrade
 }
 
 /// The request of a station's `UpgradeItem (int slot, int container, string node, i64 station)`,
-/// a module's or a companion's (modules-suit §8, [`host::upgrades`]).
+/// a module's or a companion's ([`host::upgrades`]).
 fn module_upgrade(
     name: &str,
     params: &[net_event::Param],
@@ -2811,7 +2797,7 @@ fn geode_call(player: &Player<'_>, event: &wire::WorldNetEvent) -> Option<host::
 }
 
 /// Whether `event` is a `ResetUpgradeSlot` naming another entity than `own`, which a client sends
-/// while it sees that player's upgrade slot set (OBSERVED modules-suit §8): never answered, the
+/// while it sees that player's upgrade slot set: never answered, the
 /// own slot's alone being cleared (`host::upgrades`).
 pub(super) fn foreign_reset(event: &wire::WorldNetEvent, own: EntityId) -> bool {
     event.event_name == net_event::RESET_UPGRADE_SLOT && event.entity_id != own.0
@@ -2865,10 +2851,9 @@ enum Consumed {
     ChaosCoin(i64),
 }
 
-/// The item a `Consume` names: of the bare event on the collectable component, the entity that
-/// sends it, the item (FACT, `FUN_140249cd0`); of the RPC in `ReceiveItemRPCFromClient`'s
-/// wrapping on the collectable or the dragon soul component, its item (OBSERVED for the dragon
-/// souls).
+/// The item a `Consume` names. Of the bare event on the collectable component, the entity that
+/// sends it, the item (`FUN_140249cd0`). Of the RPC in `ReceiveItemRPCFromClient`'s wrapping
+/// on the collectable or the dragon soul component, its item (seen for the dragon souls).
 fn consumed_item(event: &wire::WorldNetEvent) -> Option<Consumed> {
     let collectable = net_event::COLLECTABLE_COMPONENT_ID;
     match event.event_name.as_str() {
@@ -2901,9 +2886,9 @@ fn consumed_item(event: &wire::WorldNetEvent) -> Option<Consumed> {
 }
 
 /// The card and the name typed of a Club Card's `Consume (string name, i64, i64)` on its 0x19E
-/// ([`net_event::CLUB_CARD_COMPONENT_ID`]): in `ReceiveItemRPCFromClient`'s wrapping, its item;
-/// as a bare event with that field 4, the entity that sends it (FACT the send, `FUN_1402308f0`;
-/// UNKNOWN which of the two arrives).
+/// ([`net_event::CLUB_CARD_COMPONENT_ID`]). In `ReceiveItemRPCFromClient`'s wrapping, its item.
+/// As a bare event with that field 4, the entity that sends it (the send, `FUN_1402308f0`).
+/// Unknown which of the two arrives.
 fn club_card_name(event: &wire::WorldNetEvent) -> Option<(i64, String)> {
     let card = net_event::CLUB_CARD_COMPONENT_ID;
     let (item, values) =
@@ -2917,8 +2902,8 @@ fn club_card_name(event: &wire::WorldNetEvent) -> Option<(i64, String)> {
     Some((item, name.trim_end_matches('\0').to_owned()))
 }
 
-/// `BanishNpc` on the own 0x346: its club's hero banished from the point it names, by the world
-/// host (`club_heroes`).
+/// `BanishNpc` on the player's own 0x346: its club's hero banished from the point it names, by the
+/// world host (`club_heroes`).
 fn banish_event(player: &Player<'_>, entry: &mut Entry, event: &wire::WorldNetEvent, name: &str) {
     if !entry.joined {
         trace!(event = %name, "a banish before the player entered its world; ignored");
@@ -2933,8 +2918,8 @@ fn banish_event(player: &Player<'_>, entry: &mut Entry, event: &wire::WorldNetEv
         .post_world(move |store, world| world.banish_hero(store, session, point));
 }
 
-/// A club window event on the own 0x188 ([`net_event::club_event`]), done by the club service
-/// (`crate::clubs::window_event`); one trvd does not serve is noted.
+/// A club window event on the player's own 0x188 ([`net_event::club_event`]), done by the club
+/// service (`crate::clubs::window_event`); one trvd does not serve is noted.
 async fn club_event(
     player: &Player<'_>,
     entry: &mut Entry,
@@ -3023,7 +3008,7 @@ fn item_grant(event: &wire::WorldNetEvent) -> Option<(i64, u32, Option<String>)>
 
 /// A terraformer's item RPC on its 0x152 ([`net_event::TERRAFORMER_COMPONENT_ID`]): its item, its
 /// container (field 4) and, for `SetZoneId (uint key)`, the zone's key; none for
-/// `StartZoneChange ()` (FACT, OBSERVED 2).
+/// `StartZoneChange ()` (2).
 fn terraformer_rpc(event: &wire::WorldNetEvent) -> Option<(i64, u32, Option<u32>)> {
     let component = net_event::TERRAFORMER_COMPONENT_ID;
     if let Some((item, values)) = item_rpc(event, net_event::SET_ZONE_ID, component) {
@@ -3040,7 +3025,7 @@ fn terraformer_rpc(event: &wire::WorldNetEvent) -> Option<(i64, u32, Option<u32>
 }
 
 /// A consumable's answer on its 0x31C ([`net_event::CONSUMABLE_COMPONENT_ID`]): its item and
-/// whether it is `SpawnEffects ()`, the Yes, rather than `Cancel ()`, the No (FACT, 103-475
+/// whether it is `SpawnEffects ()`, the Yes, rather than `Cancel ()`, the No (103-475
 /// `0x140142e40`).
 fn use_answer(event: &wire::WorldNetEvent) -> Option<(i64, bool)> {
     let component = net_event::CONSUMABLE_COMPONENT_ID;
@@ -3071,8 +3056,8 @@ async fn use_answer_event(player: &Player<'_>, entry: &Entry, (item, yes): (i64,
 
 /// A terraformer's pick or its countdown's end ([`terraformer_rpc`]), done by the world host
 /// ([`host::WorldHost::set_zone_id`], [`host::WorldHost::start_zone_change`]) at once, as the
-/// official tick came 0.17 to 0.18 s after (OBSERVED 2); a terraform shows in the world's entry
-/// from then on and goes in its club's log.
+/// official tick came 0.17 to 0.18 s after (2). A terraform shows in the world's entry from
+/// then on and goes in its club's log.
 async fn terraform_event(
     player: &Player<'_>,
     entry: &Entry,
@@ -3105,10 +3090,10 @@ async fn terraform_event(
     }
 }
 
-/// The phone and its use of a phone's event on its 0x1F0 ([`host::PhoneUse`]): in
-/// `ReceiveItemRPCFromClient`'s wrapping, its item; as a bare event with that field 4, the entity
-/// that sends it (FACT the senders `FUN_140632260` and `FUN_1406321b0`, through the component;
-/// UNKNOWN which of the two arrives, as for the Club Card's).
+/// The phone and its use of a phone's event on its 0x1F0 ([`host::PhoneUse`]). In
+/// `ReceiveItemRPCFromClient`'s wrapping, its item. As a bare event with that field 4, the entity
+/// that sends it (the senders `FUN_140632260` and `FUN_1406321b0`, through the component).
+/// Unknown which of the two arrives, as for the Club Card's.
 fn phone_use(event: &wire::WorldNetEvent) -> Option<(i64, host::PhoneUse)> {
     let on = net_event::BROADCAST_COMPONENT_ID;
     let names = [
@@ -3139,9 +3124,9 @@ fn phone_use(event: &wire::WorldNetEvent) -> Option<(i64, host::PhoneUse)> {
 }
 
 /// The item and the rename of a `ResetName` on a Name Change Card's 0xFA or a Club Rename Tag's
-/// 0x2EC ([`net_event::RESET_NAME`]): in `ReceiveItemRPCFromClient`'s wrapping, its item; as a bare
-/// event with that field 4, the entity that sends it (FACT the senders, through the component;
-/// UNKNOWN which of the two arrives, as for the Club Card's).
+/// 0x2EC ([`net_event::RESET_NAME`]). In `ReceiveItemRPCFromClient`'s wrapping, its item. As a bare
+/// event with that field 4, the entity that sends it (the senders, through the component). Unknown
+/// which of the two arrives, as for the Club Card's.
 fn rename_use(event: &wire::WorldNetEvent) -> Option<(i64, crate::renames::RenameUse)> {
     let rename = net_event::RESET_NAME;
     let components = [
@@ -3199,7 +3184,7 @@ async fn phone_event(player: &Player<'_>, entry: &Entry, (item, phone): (i64, ho
 }
 
 /// The item and the payload's values of the item RPC `rpc` on the component of index `component`,
-/// `ReceiveItemRPCFromClient (item, rpc, component, i64, payload·00)`.
+/// `ReceiveItemRPCFromClient (item, rpc, component, i64, payload * 00)`.
 fn item_rpc(
     event: &wire::WorldNetEvent,
     rpc: &str,
@@ -3219,7 +3204,7 @@ fn item_rpc(
 }
 
 /// A Loot Collector row's lock ([`deconstruct_lock`]), kept by the world host and the item patched
-/// in place ([`host::WorldHost::set_lock`]) as [`answer_later`] answers (OBSERVED 0.155 s).
+/// in place ([`host::WorldHost::set_lock`]) as [`answer_later`] answers (0.155 s).
 async fn lock_event(player: &Player<'_>, entry: &Entry, item: i64, locked: bool) {
     let name = net_event::SET_DECONSTRUCT_LOCKED;
     if !entry.joined {
@@ -3235,7 +3220,7 @@ async fn lock_event(player: &Player<'_>, entry: &Entry, item: i64, locked: bool)
 
 /// A LOOT BOX window's open ([`lockbox_open`]), done by the world host
 /// ([`host::WorldHost::open_box`]) as [`answer_later`] answers, as an open takes the box the
-/// tooltip may show (OBSERVED 0.074 to 0.193 s officially).
+/// tooltip may show (0.074 to 0.193 s officially).
 async fn open_event(player: &Player<'_>, entry: &Entry, (item, container, kind): (i64, u32, i64)) {
     let name = net_event::UPGRADE;
     if !entry.joined {
@@ -3274,7 +3259,7 @@ async fn consume_event(player: &Player<'_>, entry: &Entry, consumed: Consumed, n
 }
 
 /// A coin's or an unlocker's `Grant` ([`item_grant`]), given by the world host
-/// ([`host::WorldHost::grant_from_item`]) after [`super::EQUIP_ANSWER_DELAY`] (OBSERVED forms).
+/// ([`host::WorldHost::grant_from_item`]) after [`super::EQUIP_ANSWER_DELAY`].
 async fn grant_event(
     player: &Player<'_>,
     conn: &mut Conn,
@@ -3345,9 +3330,7 @@ async fn send_after_switch(player: &Player<'_>, frames: Vec<Vec<RawMessage>>) {
 }
 
 /// An `Equip (int kind, string key)` from the collections window: the world host keeps the choice
-/// and rebuilds the player ([`host::WorldHost::equip`]). On 0x22E ([`FLASK_USER_COMPONENT`]) it is
-/// `Equip (string key, int index)`, an emblem put into the flask's slot `index`
-/// ([`host::WorldHost::place_emblem`]); on 0x2D6 a gem's. The key is never logged.
+/// and rebuilds the player ([`host::WorldHost::equip`]).
 async fn equip(
     player: &Player<'_>,
     entry: &mut Entry,
@@ -3424,7 +3407,7 @@ async fn equip(
 }
 
 /// The handling component of the gem window's `Equip` and `Unequip`: 0x2D6's index, 363
-/// (FACT, net-event field 4, docs/research/gear-items.md section 5.3).
+/// (net-event field 4).
 const GEMS_COMPONENT: u32 = 363;
 
 /// A gem socketed or removed through the world host ([`super::host::WorldHost::gem_request`]),
@@ -3439,13 +3422,13 @@ async fn gem_request(player: &Player<'_>, request: host::GemRequest) {
 }
 
 /// The handling component of the collections window's emblem `Equip` and `Unequip`: 0x22E's
-/// index, 279 (FACT `FUN_1406da3b0`; OBSERVED, net-event field 4 of 3 official `Equip`s).
+/// index, 279 (`FUN_1406da3b0`), net-event field 4 of the official `Equip`s.
 const FLASK_USER_COMPONENT: u32 = 279;
 
 /// An emblem put into the flask's slot `index`, or taken out of it with no `key`, through the
-/// world host ([`host::WorldHost::place_emblem`]), which answers the player and the others as
-/// [`answer_later`] answers, as its bar and bindings change (OBSERVED: the official reply came
-/// 100 to 200 ms after the `Equip`); a refusal changes nothing.
+/// world host ([`host::WorldHost::place_emblem`]). It answers the player and the others as
+/// [`answer_later`] answers, as its bar and bindings change. The official reply came 100 to
+/// 200 ms after the `Equip`. A refusal changes nothing.
 async fn place_emblem(player: &Player<'_>, index: i64, key: Option<String>) {
     let session = player.session;
     answer_later(player, "an emblem", move |store, world| {
@@ -3575,8 +3558,7 @@ async fn favorite_event(
 
 /// `Unequip (int kind, string key)` on the collections: a style taken off for kind 0, a costume
 /// or a secondary skin for kinds 4 and 17, a chosen collectable otherwise
-/// ([`host::WorldHost::unequip_collectable`]). On 0x22E it is `Unequip (int index)`, the flask's
-/// emblem slot `index` emptied ([`place_emblem`]); on 0x2D6 a gem's.
+/// ([`host::WorldHost::unequip_collectable`]).
 async fn unequip(
     player: &Player<'_>,
     entry: &mut Entry,
@@ -3789,11 +3771,10 @@ async fn set_class(
     }
 }
 
-/// A `SetSubclass` (`crate::world::host`'s `subclass` module): checked by the world host when it
-/// arrives, a refusal answered at once with `OnSubclassChangeComplete (-1)`, an accepted one
+/// A `SetSubclass` (`crate::world::host`'s `subclass` module), checked by the world host when it
+/// arrives. A refusal is answered at once with `OnSubclassChangeComplete (-1)`. An accepted one is
 /// answered [`super::EQUIP_ANSWER_DELAY`] later ([`answer_subclass`]), so that no new binding meets
-/// a tooltip of the client's frame (docs/research/client-crashes.md section 8). One waiting already
-/// refuses the next (ours).
+/// a tooltip of the client's frame.
 async fn set_subclass(
     player: &Player<'_>,
     conn: &mut Conn,
@@ -4092,9 +4073,9 @@ fn note_event(entry: &mut Entry, name: &str, what: &'static str) {
     }
 }
 
-/// Logs a net event trvd does not handle as [`note_event`] does, with the kinds of its
-/// parameters the first time ([`net_event::describe_kinds`]: kinds only, never a value), so that
-/// the log shows its form (`SetAimDirection`, for one); the telemetry counts it unhandled.
+/// Logs a net event trvd does not handle as [`note_event`] does. The first time it adds the
+/// kinds of its parameters ([`net_event::describe_kinds`]: kinds only, never a value), so that
+/// the log shows its form (`SetAimDirection`, for one). The telemetry counts it unhandled.
 fn note_unhandled(entry: &mut Entry, name: &str, params: &[u8]) {
     entry.outcome = Outcome::Unhandled;
     if first_seen(entry, name) {
@@ -4111,8 +4092,8 @@ fn note_unhandled(entry: &mut Entry, name: &str, params: &[u8]) {
 
 /// The counters the client's trade limits component (0x7FE) sends of itself, each with the
 /// telemetry histogram its values go to: `ClientDetectionTouch (int64)` and
-/// `ClientVirtualKeypress (int64)` on a timer, zeroed after each send (FACT `FUN_140135120`), and
-/// `IncrementMarketplaceTimeCount (int64)` (OBSERVED cl and tf, one each).
+/// `ClientVirtualKeypress (int64)` on a timer, zeroed after each send (`FUN_140135120`), and
+/// `IncrementMarketplaceTimeCount (int64)`.
 const TRADE_COUNTERS: [(&str, &str); 3] = [
     ("ClientDetectionTouch", "client_touches"),
     ("ClientVirtualKeypress", "client_keypresses"),
@@ -4120,7 +4101,7 @@ const TRADE_COUNTERS: [(&str, &str); 3] = [
 ];
 
 /// One of [`TRADE_COUNTERS`]: its value kept in its histogram, nothing answered and nothing
-/// throttled (plan decision 15, ours: abuse signals are counted only; the official
+/// throttled (abuse signals are counted only; the official
 /// `TradeLimitChanged` and `SendBlockedMessage` follow a policy no file holds).
 fn trade_counter(conn: &mut Conn, entry: &mut Entry, event: &wire::WorldNetEvent, name: &str) {
     let histogram = TRADE_COUNTERS.iter().find(|(event, _)| *event == name);
@@ -4136,10 +4117,7 @@ fn trade_counter(conn: &mut Conn, entry: &mut Entry, event: &wire::WorldNetEvent
 }
 
 /// The hub entry's world data, once per connection; the map-data connection's map data follows
-/// it (module docs).
-/// The client's draw distance (`WORLD_CHANNEL_JOIN2` f0, at the entry and on every change of the
-/// setting, FACT): map streaming follows it from now on (`libretrv_world::stream`), and the
-/// telemetry keeps the values clients use. One that does not decode changes nothing.
+/// it.
 fn draw_distance(player: &Player<'_>, conn: &mut Conn, message: &RawMessage) {
     let draw = match wire::WorldChannelJoin2::from_raw_with(message, conn.parse_limits()) {
         Ok(report) => u32::try_from(report.draw_distance).unwrap_or(0),
@@ -4229,7 +4207,7 @@ mod tests {
     }
 
     #[test]
-    fn the_own_update_is_the_switch_s_changes_in_the_official_order() {
+    fn own_update_in_official_order() {
         // The knight to the ice mage: the builder's changes, framed with the bar first, the class
         // progression after the animation, the rig and the bindings, the head's scale last.
         let hub_entry = entry::hub(built::builder_of(&[0, 6]), Some(0));
@@ -4275,7 +4253,7 @@ mod tests {
     }
 
     #[test]
-    fn nothing_is_sent_without_a_new_class_or_its_changes() {
+    fn unchanged_class_sends_nothing() {
         let embedded: Vec<u64> = (900..908).collect();
         let body = vec![(0x52, vec![0x1e])];
         // The class the player had: the client holds these ids already.
@@ -4291,7 +4269,7 @@ mod tests {
     }
 
     #[test]
-    fn the_equipment_goes_whole_in_an_update_of_the_player() {
+    fn equipment_sent_whole() {
         let profile = PlayerProfile::new("Zq", 0, [0.0; 3]);
         let body = built::builder()
             .equipment_body(&profile, Some(201))
@@ -4302,7 +4280,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn the_map_data_closes_only_after_the_client_acknowledged_the_transfer() {
+    async fn map_data_waits_for_ack() {
         use tokio::io::AsyncReadExt;
         // A client with a small window that reads nothing yet, and a world connection whose
         // kernel takes far more than that.

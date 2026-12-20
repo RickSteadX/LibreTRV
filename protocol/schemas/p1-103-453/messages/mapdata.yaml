@@ -18,7 +18,7 @@ WORLD_POST_LOGIN_ACK:
       notes: WORLD_LOGIN_FINISHED field 1
   examples:
     - {hex: 0e 00 00 00 bf 5c dc 05 03 ce c2 f1 05 0a 09 13 4d 0f, note: 'fake: account 12345678, nonce -5, token 77'}
-  notes: 'First client message on the mapdata connection, with no handshake before it; one flag-0 segment. INFERRED: a world
+  notes: 'First client message on the mapdata connection, with no handshake before it; one flag-0 segment. Inferred: a world
     listener tells mapdata from world connections by this first message.'
   cite: P1/src/world/world_messages.cpp:99-109, P1/src/world/post_login_handler.cpp:32-39
 WORLD_POST_LOGIN_ACK_ACK:

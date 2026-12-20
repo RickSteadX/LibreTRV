@@ -1,31 +1,6 @@
-//! Delve coins (D6b; gap-2-3 §6): the crystal coins D1b lays in each tier's spans
+//! Runs delve coins: the crystal coins the ground lays in each tier's spans
 //! ([`super::ground::coins`]), taken by walking over them. What each coin gives is
 //! data/delves/coins.yaml's.
-//!
-//! No client message takes a coin: a move whose segment, the feet lifted by `lift`, passes within
-//! `reach` of a coin's centre claims it for its player (ours on OBSERVED: the claim follows the
-//! move). A claim is its player's alone: the cell stays a coin, another player may still take it
-//! (INFERRED), and its block entity names each player who took it (`body`), so that a column
-//! sent again hides it from them. The claimer alone is told the claim, the drops and their
-//! pickups (OBSERVED for loot: in run 4 every drop the client saw was its own, its claims 1:1 to
-//! its drops; INFERRED for coins).
-//!
-//! The chain, timed from the move (OBSERVED run 1; coins.yaml `delays_ms`):
-//!
-//! | when | what |
-//! |---|---|
-//! | `claim`, +28 ms | a body-only map change of the coin's cell, its body naming the takers (76 bytes for one) |
-//! | `spawn`, +29 ms | the drops in the data's order, one kind-46 cube each at the cell's centre, ids in a row, that collect themselves, with no particles or sound |
-//! | `own`, +70 ms | the items in the bag ([`Registry::credit_loot`]: 0x368, the notice after); the player's 0x26 {160, 2} when its feet stand in the coin's cell (OBSERVED 15 of 24 claims; its next move's sets it back); each item cube flown to its player (0x0 s1) |
-//! | `gone`, +189 ms | the item cubes go |
-//! | the powerup's spawn + tuning `loot.pickup_after_ms` | the powerup taken ([`crate::effects`]' pickups): its item's 0x1D8 effects on its player as a hit's (the hookshot's fuel; the rest gated by tags, FACT their 0x1DE), then gone after its flight |
-//!
-//! On a Delve Day (Monday) the items' counts take data/loot.yaml's daily_bonus row of the day:
-//! crystals and shadowshards ×2, ×3 for a Patron ([`RollAt::boost`]).
-//!
-//! Not here: the coins Shadow Flip turns Gold into (a converter's transient cells, whose revert a
-//! claim would have to follow), the vacuum's claim in a 15.74 sphere, and the tome's 0x66 +10 a
-//! crystal (a tomes rule of the geode bag's items).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -50,7 +25,6 @@ use crate::registry::Registry;
 /// data/delves/coins.yaml. Its file holds each value's source.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
-#[allow(missing_docs)]
 pub struct CoinsData {
     pub src: String,
     pub reach: f32,
@@ -65,7 +39,6 @@ pub struct CoinsData {
 /// coins.yaml `delays_ms`: each step's time after the move.
 #[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
-#[allow(missing_docs)]
 pub struct Delays {
     pub claim: u64,
     pub spawn: u64,
@@ -76,7 +49,6 @@ pub struct Delays {
 /// A coin's row: its drops in spawn order.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
-#[allow(missing_docs)]
 pub struct CoinRow {
     pub src: String,
     pub drops: Vec<CoinDrop>,
@@ -85,7 +57,6 @@ pub struct CoinRow {
 /// One cube of a coin: its item and count.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
-#[allow(missing_docs)]
 pub struct CoinDrop {
     pub item: String,
     pub count: u32,
@@ -110,7 +81,7 @@ fn ms(ms: u64) -> Duration {
     Duration::from_millis(ms)
 }
 
-/// A world's coins (module docs): each tier's once indexed, who took which, and the chain's steps
+/// A world's coins: each tier's once indexed, who took which, and the chain's steps
 /// waiting.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct CoinsState {
@@ -173,12 +144,11 @@ enum Step {
 }
 
 /// The block entity of the coin `prefab` the players of `takers` took, in the order they did
-/// ([`crate::minigame::coin_body`]). With none, D1b's ground body.
+/// ([`crate::minigame::coin_body`]). With none, the ground's body.
 pub(crate) fn body(prefab: &str, takers: &[EntityId]) -> Vec<u8> {
     crate::minigame::coin_body(prefab, takers)
 }
 
-/// A cell's centre.
 fn centre(cell: [i32; 3]) -> [f32; 3] {
     cell.map(|axis| axis as f32 + 0.5)
 }
@@ -204,7 +174,7 @@ fn off_segment(a: [f32; 3], b: [f32; 3], p: [f32; 3]) -> f32 {
 }
 
 /// Indexes the coins of the tiers the move from `from` to `to` crosses, from the ground's dressing
-/// (D1b's `Dressing::coins`), once each. Nothing without a delve's ground.
+/// (`Dressing::coins`), once each. Nothing without a delve's ground.
 fn index(instance: &mut Instance, from: [f32; 3], to: [f32; 3]) {
     let tiers = [
         super::types::region_of(from[0]),
@@ -240,7 +210,7 @@ fn index(instance: &mut Instance, from: [f32; 3], to: [f32; 3]) {
     }
 }
 
-/// `session`'s player moved from `from` to `to` at `now` (module docs): each coin its segment
+/// `session`'s player moved from `from` to `to` at `now`: each coin its segment
 /// passes that it has not taken is claimed, its chain's first steps due.
 pub(crate) fn moved(
     instance: &mut Instance,
@@ -290,7 +260,7 @@ pub(crate) fn moved(
     }
 }
 
-/// The claim (module docs): the coin's body names its takers, the claimer told.
+/// The claim: the coin's body names its takers, and the claimer is sent it.
 fn claim(instance: &mut Instance, due: &Due) -> Vec<Outgoing> {
     let Some(state) = instance.delve().map(|delve| &delve.coins) else {
         return Vec::new();
@@ -311,7 +281,7 @@ fn claim(instance: &mut Instance, due: &Due) -> Vec<Outgoing> {
 }
 
 /// The player of `session` stands in `cell`, a coin's, out of any liquid: its 0x26 the cell's
-/// kind and variant (module docs), to every player present as a liquid's.
+/// kind and variant, to every player present as a liquid's.
 fn stand_in(instance: &mut Instance, session: SessionId, cell: [i32; 3]) -> Vec<Outgoing> {
     let open = instance.is_open();
     let Some(player) = instance.sim.players.get(&session) else {
@@ -343,7 +313,7 @@ fn stand_in(instance: &mut Instance, session: SessionId, cell: [i32; 3]) -> Vec<
 }
 
 impl Registry {
-    /// The coins' steps due in `world` at `now` (module docs), earliest first, a step's own
+    /// The coins' steps due in `world` at `now`, earliest first, a step's own
     /// follow-ups too when they are due. Nothing outside a delve.
     pub(crate) fn delve_coins_due(&mut self, world: WorldId, now: Instant) -> Vec<Outgoing> {
         let mut events = Vec::new();
@@ -377,8 +347,8 @@ impl Registry {
         }
     }
 
-    /// The drops of the coin `due` claimed (module docs), their items' counts on a Delve Day's,
-    /// told its claimer; the powerup's pickup and the rest of the chain due.
+    /// The drops of the coin `due` claimed, their items' counts on a Delve Day's,
+    /// sent to its claimer; the powerup's pickup and the rest of the chain due.
     fn spawn_coin(&mut self, world: WorldId, due: &Due, now: Instant) -> Vec<Outgoing> {
         let data = data();
         let (days, patron) = self.loot_days(due.session, now);
@@ -460,7 +430,7 @@ impl Registry {
         events
     }
 
-    /// The claimer of `due` gets `items` (module docs): into its bag, its 0x26 where it stands in
+    /// The claimer of `due` gets `items`: into its bag, its 0x26 where it stands in
     /// the coin, `cubes` flown to it.
     fn own_coin(
         &mut self,
@@ -615,16 +585,14 @@ mod tests {
         crate::item_limits::kept(&player.inventory, prefab)
     }
 
-    /// Walking over a small geode coin, a small delve coin and a large one (gap-2-3 §6): the claim
-    /// at +28 ms (the cell's body naming its takers, 76 bytes for one), the drops at +29 (the
+    /// Walking over a small geode coin, a small delve coin and a large one. The claim comes at +28
+    /// ms (the cell's body naming its takers, 76 bytes for one). The drops come at +29 (the
     /// items', the powerup second, a cube each in a row at the cell's centre, collecting
-    /// themselves), the items in the bag and their cubes flown at +70 with the 0x26 {160, 2} where
-    /// the feet stand in the coin, the item cubes gone at +189, the powerup taken 527 ms after its
-    /// spawn and gone after its flight; all of it to the claimer alone. A coin is taken once a
-    /// player, a second player takes it too, and on Monday the items are doubled, tripled for a
-    /// Patron.
+    /// themselves). At +70 the items are in the bag and their cubes flown, with the 0x26 {160, 2}
+    /// where the feet stand in the coin. The item cubes are gone at +189. The powerup is taken 527
+    /// ms after its spawn and gone after its flight. All of it goes to the claimer alone.
     #[test]
-    fn walking_over_coins_claims_them_and_pays_their_drops_as_observed() {
+    fn walking_over_coins_claims_them() {
         let (_store, mut registry, world) = world();
         let t0 = Instant::now();
         registry.set_wall_clock(t0, TUESDAY_MS);
@@ -676,7 +644,7 @@ mod tests {
         let body = instance.body_at(pos).unwrap();
         let prefab = format!("{prefix}geode_crystal_small");
         assert_eq!(body[..], super::body(&prefab, &[alice])[..]);
-        // The capture's taker, entity 20451: its claim's 76 bytes; none, D1b's ground body.
+        // The capture's taker, entity 20451: its claim's 76 bytes; none, the ground's body.
         assert_eq!(super::body(&prefab, &[EntityId(20_451)]).len(), 76);
         let rules = &DelveData::builtin().dressing.coins;
         assert_eq!(
@@ -781,11 +749,7 @@ mod tests {
     }
 
     /// The install's: each coin's items are items, and the powerup's 0x1D8 holds the hookshot's
-    /// fuel, the effect the capture saw it give (gap-2-3 §6.2).
-    /// The loot objective (`collect`): a tier whose path wants 5 crystals a player, its three
-    /// players each wholly present (no span yet): 15. Alice's small coin makes its f3 node 1/15,
-    /// her large one 16/15 and met, the objective with it; Bob's claim after that leaves the met
-    /// node as it was.
+    /// fuel, the effect the capture saw it give.
     #[test]
     fn claimed_coins_fill_the_loot_objective() {
         use super::super::path;
@@ -869,7 +833,7 @@ mod tests {
     }
 
     #[test]
-    fn the_coins_items_and_powerup_are_the_installs() {
+    fn coin_items_come_from_install() {
         let Some(content) = installed() else {
             return;
         };

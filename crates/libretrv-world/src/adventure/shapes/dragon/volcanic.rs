@@ -1,18 +1,4 @@
-//! The Volcanic Fields (biome/dragon03; survey-dragon 5 and 7.3), shape `volcanic`: two layers.
-//! - A crust: a faceted surface at about 86 with sharp ridges to 102 to 118, in the blend
-//!   ([`Shape::field`]); grass up to 88, dirt on the ridges and the steep steps.
-//! - Under it a cavern whose flat floor stands at an absolute 50 to 53 under three quarters of
-//!   the zone, its roof at about 78. Where a slow floor field rises past the crust's underside
-//!   the crust ends in an overhang over a trench, and the ground climbs back to crust height
-//!   inside ([`Shape::settle`]: such a column's height is the floor's own).
-//! - The cavern floor carries the Emberlands' channel network as a groove at a fixed height: bed
-//!   48, still lava at 49, air to 51 or 52; open into the cavern where its floor lies low, a
-//!   tunnel through solid ground.
-//! - A few support pillars stand from the floor to the roof.
-//!
-//! The cavern floor is a level of its own ([`Shape::lower`]): the spawner stands bodies on it as
-//! on the crust. A column's `extra` holds its floor field's height, whether it lies under the
-//! crust or in a solid region, and its groove.
+//! The Volcanic Fields (biome/dragon03), shape `volcanic`: two layers.
 
 use libretrv_content::kiwi::Cell;
 use serde::Deserialize;
@@ -25,7 +11,7 @@ use crate::adventure::shapes::{
 };
 use crate::worldgen::{mix, smoothstep};
 
-/// The salts of its noises and draws (ours).
+/// The salts of its noises and draws.
 const FLOOR: u64 = 0xD3_0003_0000;
 const ROOF: u64 = 0xD3_0003_0001;
 const GROOVE: u64 = 0xD3_0003_0002;
@@ -54,7 +40,7 @@ struct Params {
     fade: f64,
 }
 
-/// The crust's underside: `base + follow (S - top) + term`, within `range` (survey 5.1: it
+/// The crust's underside: `base + follow (S - top) + term`, within `range` (it
 /// follows the surface only weakly).
 #[derive(Debug, Clone, Copy, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -68,7 +54,7 @@ struct Roof {
 
 /// The floor field: `base + term`, risen `rise` blocks outside the share `share` of the plane the
 /// `region` ranks lowest (smoothed over `width`); a crust over it where it lies under
-/// `crust_below`, a solid region where it does not (survey 5.1, 7.3).
+/// `crust_below`, a solid region where it does not.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Floor {
@@ -81,7 +67,7 @@ struct Floor {
     crust_below: i32,
 }
 
-/// The groove's levels: its bed, its lava, and its air's top, one of two by a draw (OBSERVED:
+/// The groove's levels: its bed, its lava, and its air's top, one of two by a draw (captured:
 /// headroom 2 in 25 %, 3 in 26 % of the lava columns with a roof).
 #[derive(Debug, Clone, Copy, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -92,7 +78,7 @@ struct Groove {
 }
 
 /// Bare dirt on the crust: with the chance `smoothstep((S - from) / span)`, and `steep` where a
-/// neighbour stands 2 or more off (OBSERVED, survey 5.3).
+/// neighbour stands 2 or more off.
 #[derive(Debug, Clone, Copy, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Dirt {
@@ -211,9 +197,8 @@ impl Shape for Volcanic {
     }
 
     /// Where the floor field rises past the crust, the ground is the floor's own, with the
-    /// crust's facet detail and no ridge, faded back to the crust's toward other zones and the
-    /// plateau (design wg2 3.11); elsewhere the crust over the cavern, kept in `extra`. The
-    /// groove is the channels' network.
+    /// crust's facet detail and no ridge. It fades back to the crust's toward other zones and
+    /// the plateau. Elsewhere it is the crust over the cavern, kept in `extra`.
     fn settle(&self, at: &SettleAt<'_>) -> Settled {
         let mut settled = Settled::plain(at.blended);
         let floor = self.floor_at(at.x, at.z);
@@ -303,7 +288,7 @@ impl Shape for Volcanic {
         super::VERSION
     }
 
-    /// No water of its own: its liquid is the groove's lava (OBSERVED, survey 2).
+    /// No water of its own: its liquid is the groove's lava.
     fn floods(&self) -> bool {
         false
     }

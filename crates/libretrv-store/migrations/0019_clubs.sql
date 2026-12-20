@@ -1,9 +1,9 @@
--- Schema version 19: clubs (clubs step CL1). Two world kinds join, a club's world and a vault club's: SQLite
--- cannot widen a CHECK, so the worlds table is made anew first, as 0012 did, with every column it has now (0012's;
--- 0013 changed only its tier index), the kind CHECK widened with 'club' and 'vault_club'. Then a club, its members
--- by account with a rank 1 (Invited) to 8 (Master), each rank's permissions where the club changed them, its
--- blocklist, and its world. No ON DELETE actions, as every other table (a later rebuild of a parent would fire
--- them): `Clubs` removes child rows itself.
+-- Schema version 19: clubs. Two world kinds join, a club's world and a vault club's: SQLite cannot
+-- widen a CHECK, so the worlds table is made anew first, as 0012 did, with every column it has now
+-- (0012's; 0013 changed only its tier index), the kind CHECK widened with 'club' and 'vault_club'.
+-- Then a club, its members by account with a rank 1 (Invited) to 8 (Master), each rank's permissions
+-- where the club changed them, its blocklist, and its world. No ON DELETE actions, as every other
+-- table (a later rebuild of a parent would fire them): `Clubs` removes child rows itself.
 
 PRAGMA defer_foreign_keys = ON;
 

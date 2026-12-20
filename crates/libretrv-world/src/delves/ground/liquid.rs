@@ -1,25 +1,5 @@
-//! Liquids in the ground (D1b; gap-1-8 §5.3, gap-2-5 §2.1): a tier's still sources on its tag-10
-//! slots, flowed to rest before any column is sent, as the official server sends them (OBSERVED,
-//! the capture's 10 tiers):
-//! - Each source stands alone in a pool sunk one cell into the floor: no two tag-10 slots lie
-//!   within 4 cells of each other, no still cell has a still side, every level-8 cell has exactly
-//!   one still side, and the pools are one layer deep (Pirate 24: 44 pools of 5-58 cells, 38 with
-//!   one source, 6 with two).
-//! - The pools are full: a flowing cell beside cave air at its own height is a level-1 end, or
-//!   pours down where the air has none under it (Pirate 0 of 974 sheet cells of level 2-8 beside
-//!   dry floor, Graveyard 0 of 1,047). So the flow ran to rest; the flowed counts (860-1,132 a
-//!   tier) are what the pools hold, not a cap.
-//!
-//! The flow is trvd's own rule (`crate::flow` module docs), each cell at its highest form: the
-//! falling form under its liquid; the still form between two still sides with no open air under
-//! it (it never happens here: the slots lie too far apart); else one level below its highest side
-//! (a still side feeds 9, a falling one 8) down to the row's reach. A side that pours down feeds
-//! nothing sideways. A source lays at most dressing.yaml's `most` cells (ours, over the capture's
-//! largest pool, 62 cells a source), which only trvd's own rooms reach: they sink no pool, so a
-//! sheet would run over the floor. A liquid whose bits make it stand (honey) lays nothing. The
-//! biome's value bits ride every liquid cell (Pirate's bit 5: still 32, flowing 33-40, falling 56;
-//! OBSERVED); a still source draws its bits 27-28, a flowing cell has none, and a still cell under
-//! its liquid takes bit 4 (OBSERVED: Pirate's one source under a fall, 0x30).
+//! Lays liquids in the ground: a tier's still sources on its tag-10 slots, flowed to rest before
+//! any column is sent, as the official server sends them (the capture's 10 tiers).
 
 use std::cmp::Reverse;
 use std::collections::{BinaryHeap, HashMap};
@@ -29,13 +9,12 @@ use serde::Deserialize;
 /// A biome row's `liquid`.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
-#[allow(missing_docs)]
 pub struct LiquidRow {
     pub still: u16,
     pub flowing: u16,
     #[serde(default)]
     pub bits: u32,
-    /// The flowing cells a tier of the biome held in the capture (OBSERVED; a twin's for a
+    /// The flowing cells a tier of the biome held in the capture (a twin's for a
     /// placeholder): what its pools hold flowed to rest, checked by the tests, never a cap.
     pub flowed: u32,
     #[serde(default)]
@@ -45,7 +24,6 @@ pub struct LiquidRow {
 /// dressing.yaml `liquid`.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
-#[allow(missing_docs)]
 pub struct FlowRules {
     pub falling: u32,
     pub full: u8,
@@ -98,7 +76,7 @@ pub struct Flowed {
     pub covered: Vec<[i32; 3]>,
 }
 
-/// The cells the still sources `sources` of `row` lay, flowed to rest (module docs), `open` saying
+/// The cells the still sources `sources` of `row` lay, flowed to rest, `open` saying
 /// where the liquid may run (cave air, not yet wet).
 #[must_use]
 pub fn flow(
@@ -211,7 +189,7 @@ pub fn flow(
     Flowed { cells, covered }
 }
 
-/// The four sides, +x, −x, +z, −z.
+/// The four sides, +x, -x, +z, -z.
 const SIDES: [[i32; 2]; 4] = [[1, 0], [-1, 0], [0, 1], [0, -1]];
 
 #[cfg(test)]
@@ -254,15 +232,11 @@ mod tests {
             .collect()
     }
 
-    /// The owner's "liquid pools are not filled": the official pools are sunk one cell into the
-    /// floor, one source each, and flowed to rest (OBSERVED, module docs). A pool fills to its
-    /// walls whatever its size, each cell one level below its highest side, the bits on every
-    /// cell; two sources two apart make the cell between them still (the live flow's rule, which
-    /// no delve slot pair is near enough for); a pool on open floor stops at the guard; a fall
-    /// lands and spreads, and a source under it takes bit 4; honey lays nothing.
+    /// Pools are filled: the official pools are sunk one cell into the floor, one source each,
+    /// and flowed to rest.
     #[test]
-    fn a_sunk_pool_fills_to_its_walls_and_the_other_rules_hold() {
-        // A pool 1 × 12 at y 10 from x 0 to 11, the source at x 0: 11 cells, 8 down to 1, then
+    fn sunk_pool_fills_to_walls() {
+        // A pool 1 * 12 at y 10 from x 0 to 11, the source at x 0: 11 cells, 8 down to 1, then
         // the wall at x 12 (no level 0 laid).
         let pool: HashSet<[i32; 3]> = (0..13).map(|x| [x, 10, 0]).collect();
         let open = |p: [i32; 3]| pool.contains(&p) && p[0] != 12;
@@ -272,7 +246,7 @@ mod tests {
         for x in 1..=8 {
             assert_eq!(laid[&[x, 10, 0]], (65, 32 | (9 - x) as u32), "x {x}");
         }
-        // A 5 × 5 basin, the source in a corner: every cell wet, the far corner at 9 − 8 = 1.
+        // A 5 * 5 basin, the source in a corner: every cell wet, the far corner at 9 - 8 = 1.
         let basin = |p: [i32; 3]| p[1] == 10 && (0..5).contains(&p[0]) && (0..5).contains(&p[2]);
         let laid = by_cell(&flow(&[[0, 10, 0]], &pirate(), WATER, &rules(64), &basin));
         assert_eq!(laid.len(), 24, "the whole basin but the source");

@@ -1,29 +1,4 @@
-//! The battery, its tiers and its drain, and the server's own effects on an explorer (G2b, plan
-//! §2).
-//!
-//! - **The battery.** At an explorer's first tick each module of its discovery bag whose slot type
-//!   is a fixed one (`explorer.yaml fixed_types.from_discovery`) puts on its 0x12A list as a worn
-//!   item's (FACT `FUN_1406cf620`): the battery's `battery_debuff_delay`, whose 0x5C puts on the
-//!   two 0x37E managers 2.0 s later (FACT the prefab; OBSERVED L + 1.47-1.66 s), told in 0x102 f1.
-//!   Their tier lists put the 0x25E drains on and off as the tier changes (`crate::effects`'s
-//!   `tiers`), never told. The tier starts at the own entity's 0x37C f0 (`explorer.yaml
-//!   parts.tier`). The respawn protection (`tuning.yaml combat.respawn_protection`) goes on with
-//!   it, in 0x102 f0, its prefab's duration ending it (OBSERVED entry.md §7.5: in f0 at the entry,
-//!   gone at L + 2.57 s; the class, equipment and gem strip of that list is not done here).
-//! - **The drain.** What a drain takes of an explorer's health (`crate::effects`'s `drain`) is
-//!   taken of its G.A.S. at the cave's tick, after the effects' part, as a hit of the drain's kind
-//!   (`explorer.yaml death.drain_kind`): `SetHealthLocal` alone, its death at 0
-//!   ([`super::explorer::gas_damage`]).
-//! - **The tier check.** Every `tier_check_ms` from its battery's wear, an explorer's tier is the
-//!   tier at its feet ([`super::tiers::tier_at`]). A change `walk_back` lets walks its managers
-//!   (`Sim::set_tier`), and one frame tells the first takes of the effects
-//!   that went on, lower first, then own 0x37C {f0 new, f1 old}, which joins a lethal take's own
-//!   update (OBSERVED gap-1-1 §3, gap-1-3 §6.2). A rise tells the cave [`CaveEvent::TierReached`].
-//! - **The server's own effects.** [`put_on`] applies prefabs to an explorer as the server's own
-//!   (`Via::System`), told by their mods alone, a periodic's children too (the omni tool's
-//!   `mining_boost_spawner`: its effect each 1.0 s while that effect's gate holds, the first a 0x0E
-//!   mod, each after it a `ResetActivationTime` of index 136). The module upgrades' effects go on
-//!   through it (G8a).
+//! Runs the battery, its tiers and its drain, and the server's own effects on an explorer.
 use std::time::{Duration, Instant};
 
 use libretrv_store::WorldId;
@@ -37,7 +12,7 @@ use super::events::CaveEvent;
 use super::explorer::{ExplorerEvent, OwnUpdate};
 use super::tiers::CaveTiers;
 
-/// data/geode/drain.yaml (module docs; each value's mark is the file's).
+/// data/geode/drain.yaml (each value's mark is the file's).
 #[derive(Debug, Clone, Default, PartialEq, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct DrainData {
@@ -92,7 +67,7 @@ pub fn moved(
 }
 
 /// The drain's clock at `now`: what the drains took since the last, then each explorer's battery
-/// and tier check (module docs).
+/// and tier check.
 pub fn tick(instance: &mut Instance, now: Instant) -> Vec<Outgoing> {
     let mut events = take_drained(instance, now);
     let sessions: Vec<SessionId> = instance.sessions().collect();
@@ -102,7 +77,7 @@ pub fn tick(instance: &mut Instance, now: Instant) -> Vec<Outgoing> {
     events
 }
 
-/// The G.A.S. the drains took since the last call, taken and told (module docs).
+/// The G.A.S. the drains took since the last call, taken and told.
 fn take_drained(instance: &mut Instance, now: Instant) -> Vec<Outgoing> {
     let kind = super::GeodeData::builtin().explorer.death.drain_kind;
     let mut events = Vec::new();
@@ -179,7 +154,7 @@ fn check(instance: &mut Instance, session: SessionId, now: Instant) -> Vec<Outgo
     events
 }
 
-/// `session`'s explorer's battery put on at `now` (module docs): its discovery modules' 0x12A
+/// `session`'s explorer's battery put on at `now`: its discovery modules' 0x12A
 /// lists, the respawn protection, its tier and its first check.
 fn wear(instance: &mut Instance, session: SessionId, now: Instant) -> Vec<Outgoing> {
     let explorer = &super::GeodeData::builtin().explorer;
@@ -239,7 +214,7 @@ fn battery_mut(instance: &mut Instance, session: SessionId) -> Option<&mut Batte
     Some(&mut player.explorer.as_mut()?.battery)
 }
 
-/// Puts `paths` on `session`'s explorer at `now` as the server's own (module docs): what they tell.
+/// Puts `paths` on `session`'s explorer at `now` as the server's own: what they tell.
 /// Nothing for a player not exploring.
 pub fn put_on(
     instance: &mut Instance,

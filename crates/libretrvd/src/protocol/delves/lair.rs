@@ -1,18 +1,6 @@
 //! The lair's wire items: 0xC0, 0xEE, 0x166, the trigger's 0x02, 0x0A and 0xCE, the boss's 0xD4
-//! append and `QuestRewardsGranted` (D3b; gap-1-2 §6-7, gap-1-3 §3). Service 6's 0xC6 entry goes
+//! append and `QuestRewardsGranted`. Service 6's 0xC6 entry goes
 //! through the host, which knows the service ([`crate::protocol::world_quests_done`]).
-//!
-//! - 0xC0 whole (conn 6 fr 4648): f9 QuestRegion {f0/f1 the 64-aligned block, f2 5, f3 P, f4 `[5]`,
-//!   f5 a UUID}, f10 10, f12, f14 [], f15 = f16 `poi/red_x`, f17 false, f18 false, f20, f21
-//!   `delve_boss_<boss>`, f22 false, f23 []; f13 false in the awake form (D9). Its changes f12 and
-//!   f20 alone (OBSERVED).
-//! - 0xEE whole: s0 {f0 the trigger's prefab, f1 "", f2 the live trigger's cell or INT_MAX ×3, f4,
-//!   f5, f6 (−1.0, 0, 0 before the fight), f7 −1.0, f8 []}, s1 {f0 {0: {f0 [{f0 boss}], f1 [], f2
-//!   −1}}, f1 the wave, f2 128.0, f3, f4-f6 "", f7-f9 the texts, f10 false, f11 the statuses, f12 2,
-//!   f13 false, f14 false} (OBSERVED). The statuses' entry is an object holding the vector at f0,
-//!   as the Cursed Skulls' (`protocol::quests`).
-//! - The trigger's 0x02 {f22 1.0, f23 −1, f24, f25 0}, 0x166 s1 f0 the controller, 0x0A f11 and
-//!   0xCE f2 (OBSERVED).
 
 use libretrv_codec::RawMessage;
 use libretrv_entity::{Delta, Obj, Val, wires};
@@ -24,16 +12,16 @@ use crate::world::net_event::{self, Param};
 
 const IN_SCHEMA: &str = "the lair's fields are in the component schema, of their types";
 
-/// The quest controller (FACT, components.md).
+/// The quest controller.
 pub const CONTROLLER: u64 = 0xC0;
-/// The assault quest (FACT, components.md).
+/// The assault quest.
 pub const ASSAULT: u64 = 0xEE;
-/// A trigger's link to its quest (OBSERVED, registry index 179).
+/// A trigger's link to its quest (registry index 179).
 pub const QUEST_LINK: u64 = 0x166;
-/// The sign text (FACT, components.md).
+/// The sign text.
 pub const SIGN: u64 = 0xCE;
 
-/// No trigger: s0 f2 INT_MAX ×3 (OBSERVED).
+/// No trigger: s0 f2 INT_MAX * 3.
 const NO_TRIGGER: [i64; 3] = [i32::MAX as i64; 3];
 
 /// The component `part` writes, its wire and body; `None` for a net event alone.
@@ -117,7 +105,7 @@ fn cell(cell: [i32; 3]) -> Val {
     Val::Ints(cell.map(i64::from).to_vec())
 }
 
-/// 0xC0 whole (module docs).
+/// 0xC0 whole.
 fn quest(view: &QuestView) -> Delta {
     let (low, high) = view.region;
     let region = Obj::new()
@@ -153,7 +141,7 @@ fn quest(view: &QuestView) -> Delta {
     delta
 }
 
-/// 0xEE whole (module docs).
+/// 0xEE whole.
 fn assault(view: &AssaultView) -> Delta {
     let (at, toward, mask) = view.started.unwrap_or((-1.0, [0.0; 3], 0));
     let item = Val::Obj(Obj::new().with(0, Val::Str(view.boss.clone())));
@@ -211,7 +199,7 @@ fn status(mob: EntityId, died: bool) -> Val {
     Val::Obj(status)
 }
 
-/// 0xEE in part (module docs; gap-1-2 §6.2).
+/// 0xEE in part.
 fn assault_change(change: &AssaultChange) -> Delta {
     let mut delta = Delta::new(ASSAULT).expect(IN_SCHEMA);
     match change {

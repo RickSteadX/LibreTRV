@@ -1,14 +1,14 @@
-# Conveyances that put their rider in a form on foot instead of a saddle (docs/flows.md, "Conveyance forms").
-# Mounting one of these mounts gives the rider a polymorph and a no-ride, so its client dismounts and it walks
-# in the form's look, at its mount's ground speed or the row's. A throw goes on the left mouse button, its client
-# drawing the aim arc from the rider's feet as any bomb's, its cooldown already running, the class's own bar left
-# as it is.
-# Any mount key in the form ends it on foot (its client mounts, trvd bars it off again and the form ends when it
-# says it is on foot), and so do death, a world change, logout and a class switch.
-# Everyone sees the form on foot, never its mount. A look whose skeleton has no AP_flag hides the rider's banner
-# while the form holds (the client would leave it at the model's origin), and a throw other than the row's, which
-# the form's look could never finish, is refused at its begin.
-# Tags: FACT (install or exe), OBSERVED (captures), INFERRED, ours.
+# Conveyances that put their rider in a form on foot instead of a saddle ("Conveyance forms").
+# Mounting one of these mounts gives the rider a polymorph and a no-ride. So its client dismounts
+# and it walks in the form's look, at its mount's ground speed or the row's. A throw goes on the
+# left mouse button, its client drawing the aim arc from the rider's feet as any bomb's. Its
+# cooldown is already running, and the class's own bar is left as it is. Any mount key in the form
+# ends it on foot. Its client mounts, trvd bars it off again and the form ends when it says it's on
+# foot. Death, a world change, logout and a class switch end it too. Everyone sees the form on foot,
+# never its mount. A look whose skeleton has no AP_flag hides the rider's banner while the form
+# holds (the client would leave it at the model's origin). A throw other than the row's, which the
+# form's look could never finish, is refused at its begin. The comment beside a value gives its
+# source: the install, the exe, the official server, or a guess.
 #
 # Per row:
 #   key                a short name for logs.
@@ -16,69 +16,69 @@
 #   ground_speed       optional: the form's MovementSpeed, over the Set its mount's kind-0 (ground) modifiers hold;
 #                      without it the mount's own.
 #   form.polymorph     an install 0x1AA effect the form's look goes on as; no other chain may name it, since
-#                      its own fields are replaced (FACT: effects/effect_polymorph is empty and infinite, and no
+#                      its own fields are replaced (effects/effect_polymorph is empty and infinite, and no
 #                      prefab names it).
 #   form.look_of       the prefab whose whole look the polymorph copies, sent as its s1 f16: skeleton, animation
-#                      set, rig parts and footsteps, with hat, face and weapon hidden (FACT FUN_14072add0).
-#   form.no_ride       an install 0x300 the form holds, so the client dismounts and refuses rides (FACT
-#                      FUN_140771e20); sent without s1 f0, so its end mounts nothing again.
+#                      set, rig parts and footsteps, with hat, face and weapon hidden (FUN_14072add0).
+#   form.no_ride       an install 0x300 the form holds, so the client dismounts and refuses rides
+#                      (FUN_140771e20); sent without s1 f0, so its end mounts nothing again.
 #   form.scale         optional: an install 0x156 and its s1 f3 factor, the form's drawn size and box.
-#   form.silent_steps  optional, default false: true for steps that make no sound (0xB8 f0 0 and no f7 f5; FACT
+#   form.silent_steps  optional, default false: true for steps that make no sound (0xB8 f0 0 and no f7 f5;
 #                      FUN_140276670), the look's jump and landing sounds kept.
 #   throw.prefab       an install 0x72 item no class holds, put on the bar where a ridden conveyance's launcher
 #                      goes while the form holds, at BasicAbility (slot type 17, the left mouse button; the class's
 #                      basic attack comes back at the end). Its 0x72 s1 is replaced and overridden on the wire: its
 #                      client predicts nothing (f12 false), it takes no stack, costs nothing and slows nothing. The
-#                      client draws its arc from the rider's VFX_spawn bone, else its feet (FACT FUN_14029e0a0), and
+#                      client draws its arc from the rider's VFX_spawn bone, else its feet (FUN_14029e0a0), and
 #                      the bullet flies that arc, its nose along it. Each throw ends its use, so it throws again
 #                      once its cooldown is over.
 #   throw.bullet, speed, gravity, cooldown
 #                      its s1 f0 bullet, f1 speed, f2 gravity and f16 cooldown (s).
 #   throw.marker       optional: an ability entity that stands 1 block over where the bullet will land while it
-#                      flies, seen by all, gone as the bullet ends.
+#                      flies.
 #   throw.cooldown_shown
 #                      optional: `effect`, an install effect with no modifiers that the rider wears while the throw
 #                      cools down (from the mount, then from each throw), lasting exactly the time left and gone
 #                      at the form's end; `icon`, optional, its effect-bar icon (s0 f16) over the prefab's. It is
 #                      named as the mount (s0 f23). The left button shows no cooldown sweep, so this shows it.
 #   cooldown_at_mount  seconds of the throw's cooldown started at the mount, before any throw (0x112 op 1 with
-#                      f8 no reduction; FACT FUN_14065d2e0).
+#                      f8 no reduction; FUN_14065d2e0).
 forms:
-  # The owner's Dreadnought Mk IV (2026-12-06). The mount is the retired Outlandish Walker Mecha (ours: no item,
-  # recipe, box or store product names it; FACT it has the Mk I's 19-part mechquad set), renamed in
+  # The Dreadnought Mk IV. The mount is the retired Outlandish Walker Mecha (no item,
+  # recipe, box or store product names it; it has the Mk I's 19-part mechquad set), renamed in
   # custom_items.yaml.
   - key: dreadnought_mk4
     mount: collections/mount/mechquad_alien
-    # The owner's 65 (2026-12-07) over the mount's Set 90 ground_movespeed (FACT).
+    # 65.
     ground_speed: 65
     form:
       polymorph: effects/effect_polymorph
-      # Darknik's Dreadnought, the Shadow Tower titan (FACT: boss_dreadnought rig with 38 parts, 0xB8 f0 3).
+      # Darknik's Dreadnought, the Shadow Tower titan (boss_dreadnought rig with 38 parts, 0xB8 f0 3).
       look_of: npc/shadowtitan/dreadnought
-      # The Dino Tamer's mounting ban (FACT: 0x300, s0 f4 -1).
+      # The Dino Tamer's mounting ban (0x300, s0 f4 -1).
       no_ride: abilities/dinotamer/passive_effect_disable_mount
-      # The titan's animation set plays a player's walk with its run legs and sounds its steps from its walk,
-      # four steps to each foot plant (FACT boss_dreadnought.gsf: the Aggro parameter, which only an NPC's AI sets,
-      # defaults to 1 and picks run_forward at 0.15 x the movement rate, while the steps come from walk_forward at
-      # 0.6 x). Nothing trvd sends ties them to the legs, so they make no sound; jumps and landings keep the
-      # titan's own fts_hg_mob_boss_dreadnought (FACT).
+      # The titan's animation set plays a player's walk with its run legs and sounds its steps from
+      # its walk, four steps to each foot plant. In boss_dreadnought.gsf the Aggro parameter, which
+      # only an NPC's AI sets, defaults to 1 and picks run_forward at 0.15 x the movement rate. The
+      # steps come from walk_forward at 0.6 x.
       silent_steps: true
     throw:
-      # ours: the adventurer's bomb, an install 0x72 no class or prefab holds (FACT), its throw_begin/throw_end
-      # animations ones the titan's set lacks (FACT boss_dreadnought.gsf).
+      # the adventurer's bomb, an install 0x72 no class or prefab holds, its throw_begin/throw_end
+      # animations ones the titan's set lacks (boss_dreadnought.gsf).
       prefab: abilities/adventurer/bomb
-      # The Worldender nuke, its own blast kept: sphere r 29, 999x physical, knockback 4 (FACT).
+      # The Worldender nuke, its own blast kept: sphere r 29, 999x physical, knockback 4.
       bullet: abilities/NPC/shadowtitan/dreadnought_worldender_projectile
-      # A high arc: at most 42 blocks on level ground (ours).
+      # A high arc: at most 42 blocks on level ground.
       speed: 29
       gravity: -20
       cooldown: 60
-      # The danger circle the Shadow Tower Dreadnought shows before its Worldender lands (FACT: the reticle
-      # particle of its effect_vfx_target spawner; OBSERVED 103-463: 1 over the floor).
+      # The danger circle the Shadow Tower Dreadnought shows before its Worldender lands (the reticle
+      # particle of its effect_vfx_target spawner; seen 103-463: 1 over the floor).
       marker: abilities/NPC/shadowtitan/dreadnought_worldender_effect_vfx
-      # The Candy Barbarian's Emergency Snack cooldown timer: a 60 s 0x110 with no modifiers and no name, made to
-      # show a cooldown (FACT), shown with the bomb icon of the PvP bomb power-ups (FACT: an ability icon, the
-      # family an effect's icon may be, as abilities/spirittank/passive_effect_show_cooldown_effect's is).
+      # The Candy Barbarian's Emergency Snack cooldown timer: a 60 s 0x110 with no modifiers and no
+      # name, made to show a cooldown. It is shown with the bomb icon of the PvP bomb power-ups.
+      # That is an ability icon, the family an effect's icon may be, as
+      # abilities/spirittank/passive_effect_show_cooldown_effect's is.
       cooldown_shown:
         effect: abilities/mods_01/candybarbarian/emergency_snack_cooldown_timer_buff
         icon: ui/ability_icons/icon_placeholder_bomb.png

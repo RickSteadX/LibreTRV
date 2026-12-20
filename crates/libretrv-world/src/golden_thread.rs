@@ -1,34 +1,6 @@
 //! The threads, the golden thread first: chains of personal objectives (the install's
 //! `prefabs/meta/activity` f4, [`Activities::threads`]) of which a player holds one step at a time,
-//! the next held as each one completes, as a pure model over [`Adventurer`]. trvd's world host
-//! feeds it what the player does (the [`Event`](crate::adventures::Event)s of `adventures`) and
-//! tells its client (libretrvd's `golden_thread`).
-//!
-//! The golden thread is the new player's guide: its first 19 steps the tutorial's, then the hub's
-//! arrival and the Qubesly quests to `golden_thread_23_interact`. A step is held as an adventure
-//! is (the 0x23A state of category 1, no giver, no end, OBSERVED), moved by the same events and
-//! completed by the same rules; at its completion the next step of its thread is held, tracked
-//! when its thread is the tracked one (OBSERVED: each new golden-thread step became f9, in the
-//! completion's own delta, 14 of 14). A metric step counts from the counter at its hold (OBSERVED:
-//! its own f2 the dungeons done so far), a profession rank from the rank at its hold, a stat total
-//! from the stat at its hold (ours, as the rank).
-//!
-//! The steps of a hidden thread (data/golden_thread.yaml `hidden`, the tutorial's badge tips) are
-//! held like any other but kept out of the client's Quests window and tracker: their states say
-//! so (base f1, trvd's `protocol::objectives`), and the tracker never stays on one
-//! ([`Adventurer::untrack_hidden`]).
-//!
-//! An account is given each thread's state once ([`Adventurer::give_thread`]): a new player holds
-//! the start step with the steps before it done; an older account has the guide's threads
-//! (`old_done`) done, so that no guide starts for it, and begins the others, the expertise threads
-//! and tips, at their first step (ours); an admin may give either back. data/golden_thread.yaml
-//! holds what no file says: the threads run, the start, the steps' experience and the steps that
-//! complete as soon as held.
-//!
-//! An expertise thread opens with a nameless gate, an `adventurecompleted` of a golden-thread step;
-//! a gate whose step was completed before is met at once ([`Adventurer::due`]), and a step of a
-//! reached type (a class level, the mastery, a profession rank, a stat) is held at the player's
-//! standing, so one already reached completes at once too.
+//! taking the next as each one completes.
 
 use std::collections::BTreeMap;
 use std::sync::LazyLock;
@@ -115,7 +87,6 @@ pub struct Experience {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct AutoStep {
-    /// The step.
     pub step: String,
     /// What it waits for.
     pub waits: Waits,
@@ -186,7 +157,6 @@ impl Switch {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct StandIn {
-    /// The step.
     pub step: String,
     /// The NPC that takes the part, its prefab.
     pub npc: String,
@@ -224,10 +194,6 @@ pub struct HubNpc {
 
 impl ThreadData {
     /// The built-in file.
-    ///
-    /// # Panics
-    ///
-    /// When data/golden_thread.yaml does not read, which its test catches.
     #[must_use]
     pub fn builtin() -> &'static Self {
         static DATA: LazyLock<ThreadData> = LazyLock::new(|| {
@@ -301,10 +267,11 @@ impl ThreadData {
             .any(|of| of.eq_ignore_ascii_case(thread))
     }
 
-    /// Whether the objective `id` is a step the client neither lists nor tracks: a step of a
-    /// `hidden` thread (module docs), or another thread's than the tracked one with no name (ours:
-    /// the expertise threads open with one, `expertise_fishing_00_adventurecompleted` waiting for
-    /// `golden_thread_22_quest`, which would show as a card with no title).
+    /// Whether the objective `id` is a step the client neither lists nor tracks. That is a step
+    /// of a `hidden` thread, or another thread's than the tracked one with no name. This is
+    /// trvd's rule: the expertise threads open with one,
+    /// `expertise_fishing_00_adventurecompleted` waiting for `golden_thread_22_quest`. It would
+    /// show as a card with no title.
     #[must_use]
     pub fn hides(&self, book: &Activities, id: &str) -> bool {
         let Some((thread, _)) = book.thread_of(id) else {
@@ -357,7 +324,7 @@ impl Adventurer {
     }
 
     /// Holds the step `id` at `now` from no giver, with no end, by the one rule of every hold
-    /// ([`Adventurer::hold`]; module docs); `None` when the book lacks it.
+    /// ([`Adventurer::hold`]); `None` when the book lacks it.
     fn hold_step(
         &mut self,
         book: &Activities,
@@ -369,10 +336,9 @@ impl Adventurer {
         Some(self.hold(activity, (0, false), now, standing).0)
     }
 
-    /// Gives it `thread`'s state `start` at `now` (module docs): its steps held or done before are
+    /// Gives it `thread`'s state `start` at `now`: its steps held or done before are
     /// forgotten, then those before the start done and the start held, tracked when `tracked`
-    /// names the thread. The step held, if any; `None` too for a thread or start step the book
-    /// lacks, which changes nothing.
+    /// names the thread.
     pub fn give_thread(
         &mut self,
         book: &Activities,
@@ -408,12 +374,11 @@ impl Adventurer {
         Some(held)
     }
 
-    /// After its completion of `done` at `now`: the next step of `done`'s thread held when it runs
-    /// that thread (`data`), tracked when the thread is the tracked one (module docs); a step
-    /// after it completed before, or one the book lacks, is passed over for the first one after it
-    /// that is neither (ours: an admin's completion of a later step, a patch that drops one). The
-    /// step held; `None` for an objective of no thread it runs, the thread's last step, or a next
-    /// step it already holds.
+    /// After its completion of `done` at `now`, the next step of `done`'s thread is held when it
+    /// runs that thread (`data`). It is tracked when the thread is the tracked one. A step after
+    /// it completed before, or one the book lacks, is passed over for the first one after it that
+    /// is neither. Such steps come from an admin's completion of a later step, or a patch that
+    /// drops one.
     pub fn advance(
         &mut self,
         book: &Activities,
@@ -446,14 +411,13 @@ impl Adventurer {
         steps.get(from..)?.iter().find(open).cloned()
     }
 
-    /// Repairs at a join at `now` what each thread `data` runs holds (ours; module docs): of a
-    /// thread it was given, either its last step is completed or exactly one step the book defines
-    /// is held, the first open one after the last it completed ([`Adventurer::advance`]'s), at
-    /// `standing`; a held id the book lacks goes, as does a step of a thread it was given that trvd
-    /// runs no more; a second held step of a thread goes, and so does the completion of a step after
-    /// the one held, which no play reaches before it (a record an older trvd left; the NPCs' gates
-    /// read it, FACT 0x1DE: Qubesly 04 hid while `golden_thread_19_equipped` stood done before 17).
-    /// Whether it changed anything.
+    /// Repairs at a join at `now` what each thread `data` runs holds. Of a thread it was given,
+    /// either its last step is completed or exactly one step the book defines is held. That step is
+    /// the first open one after the last it completed ([`Adventurer::advance`]'s), at `standing`. A
+    /// held id the book lacks goes, as does a step of a thread it was given that trvd runs no more.
+    /// A second held step of a thread goes. So does the completion of a step after the one held,
+    /// which no play reaches before it. An older trvd left such records. The NPCs' gates read it
+    /// (0x1DE): Qubesly 04 hid while `golden_thread_19_equipped` stood done before 17.
     pub fn repair_threads(
         &mut self,
         book: &Activities,
@@ -515,9 +479,8 @@ impl Adventurer {
     }
 
     /// Holds the cyclic objective `id` for `cycle` at `now` from no giver (`cyclic`), the player at
-    /// `standing`: unless it was held in that cycle already, its completion of an earlier cycle is
-    /// forgotten and it is held anew, its cycle kept (0x23A f13). The objective held; `None` when
-    /// it was held in `cycle` or the book lacks it.
+    /// `standing`. Unless it was held in that cycle already, its completion of an earlier cycle is
+    /// forgotten. It is held anew, its cycle kept (0x23A f13).
     pub fn hold_cycle(
         &mut self,
         book: &Activities,
@@ -535,8 +498,8 @@ impl Adventurer {
         Some(held)
     }
 
-    /// Moves the tracker off a step of a hidden thread, which the client cannot track (FACT
-    /// `FUN_1402dd740`, `FUN_140723760`): to the tracked thread's held step, else to none. Whether
+    /// Moves the tracker off a step of a hidden thread, which the client cannot track
+    /// (`FUN_1402dd740`, `FUN_140723760`): to the tracked thread's held step, else to none. Whether
     /// it moved.
     pub fn untrack_hidden(&mut self, book: &Activities, data: &ThreadData) -> bool {
         if !self.hidden(book, data, &self.tracked) {
@@ -727,12 +690,12 @@ mod tests {
         }
     }
 
-    /// A new player from the hub step to Qubesly 02: entering the hub completes the hub step and
-    /// holds Qubesly 01 tracked; its interaction holds the Highlands world; entering a Novice world
-    /// holds the dungeon step with the dungeons done so far as its baseline, and two dungeons later
+    /// A new player from the hub step to Qubesly 02. Entering the hub completes the hub step and
+    /// holds Qubesly 01 tracked. Its interaction holds the Highlands world. Entering a Novice world
+    /// holds the dungeon step with the dungeons done so far as its baseline. Two dungeons later
     /// Qubesly 02 is held and tracked. Today's Quests count rises once per step with a claim.
     #[test]
-    fn a_new_player_walks_the_golden_thread_from_the_hub_to_the_second_qubesly() {
+    fn new_player_reaches_second_qubesly() {
         let (book, data) = (book(), ThreadData::builtin());
         let mut me = Adventurer::new(NOON);
         let none = |_: &Objective| 0;
@@ -784,7 +747,7 @@ mod tests {
     /// An older account is given the whole thread done, holding nothing; an admin's start gives it
     /// back at a step with every one before done and those after it forgotten.
     #[test]
-    fn a_thread_given_whole_holds_nothing_and_a_start_gives_it_back() {
+    fn completed_thread_restarts_on_start() {
         let (book, data) = (book(), ThreadData::builtin());
         let mut me = Adventurer::new(NOON);
         let none = |_: &Objective| 0;
@@ -812,7 +775,7 @@ mod tests {
         let everdark = |switch| switch == Switch::Everdark;
         assert!(!data.completes_at_once("expertise_gems_42", everdark));
         assert!(data.completes_at_once("expertise_gems_42", none));
-        // The Drowned World's step waits for `world.drowned` (notes/gems/build.md C6).
+        // The Drowned World's step waits for `world.drowned`.
         let drowned = |switch| switch == Switch::Drowned;
         assert!(!data.completes_at_once("expertise_gems_13", drowned));
         assert!(data.completes_at_once("expertise_gems_13", everdark));
@@ -919,13 +882,13 @@ mod tests {
         (book, ids.to_vec())
     }
 
-    /// The tutorial's steps on the same engine: a player at the starter class who picks one,
-    /// talks to the village Qubesly (owed that step's claim, the install's five Origin Portal
-    /// Potions), works the trough, harvests three bulbs, crafts the feed, mounts, claims a plot,
-    /// equips a piece of gear and chooses a style holds the hub step, tracked; a wrong recipe or a
-    /// second bulb short of three moves nothing on.
+    /// The tutorial's steps on the same engine. A player at the starter class picks one and talks
+    /// to the village Qubesly (owed that step's claim, the install's five Origin Portal Potions).
+    /// It works the trough, harvests three bulbs, crafts the feed, mounts and claims a plot. It
+    /// equips a piece of gear and chooses a style. Then it holds the hub step, tracked. A wrong
+    /// recipe or a second bulb short of three moves nothing on.
     #[test]
-    fn the_tutorials_steps_run_on_the_thread_from_the_starter_class_to_the_hub() {
+    fn tutorial_steps_run_to_hub() {
         let (book, ids) = tutorial();
         let id = |at: usize| format!("golden_thread_adventureworld_{}", ids[at]);
         let data = ThreadData::builtin();
@@ -1062,7 +1025,7 @@ mod tests {
     /// A completion of a step after the one held, left by an older trvd, goes at the repair: the
     /// held step stays, and the gate of its NPC (Qubesly 04: 16 done, 19 not) passes again.
     #[test]
-    fn the_repair_drops_a_completion_after_the_held_step() {
+    fn repair_drops_later_completion() {
         let book = crafters_corner();
         let mut me = Adventurer::new(NOON);
         let at = ("golden_thread", ThreadData::builtin().tracked.as_str());
@@ -1081,13 +1044,14 @@ mod tests {
         assert!(!me.repair_threads(&book, data, NOON, &|_| 0));
     }
 
-    /// Steps 18 to 23 from play: a ring rank already held completes the rank step at its hold,
-    /// a ring equipped the equip step (a hat moves nothing), the forge, Guillermo, a Novice
-    /// gearcrafting recipe and the vault box opened the four after it, Qubesly 05 step 20, the
-    /// hub's Public Delve Queue sign step 21 (nothing is due before it), and step 22 waits for a
-    /// quest in a delve's zone (a dungeon's in the hub's moves nothing), leaving 23 held.
+    /// Steps 18 to 23 from play. A ring rank already held completes the rank step at its hold,
+    /// and a ring equipped the equip step (a hat moves nothing). The forge, Guillermo, a Novice
+    /// gearcrafting recipe and the vault box opened complete the four after it. Qubesly 05
+    /// completes step 20. The hub's Public Delve Queue sign completes step 21 (nothing is due
+    /// before it). Step 22 waits for a quest in a delve's zone (a dungeon's in the hub's moves
+    /// nothing), leaving 23 held.
     #[test]
-    fn steps_18_to_23_complete_from_play_and_the_delve_floor_in_a_delve() {
+    fn late_steps_complete_from_play() {
         let (book, data) = (crafters_corner(), ThreadData::builtin());
         let mut me = Adventurer::new(NOON);
         let ranked = |objective: &Objective| i64::from(objective.kind_folded() == "professionrank");
@@ -1145,12 +1109,12 @@ mod tests {
         assert_eq!(me.tracked, "golden_thread_23_interact");
     }
 
-    /// The two hidden threads trvd runs beside the golden thread hold their one step each, untracked:
-    /// the horseshoes' craft completes the craft step and holds nothing after it; the power rank
-    /// step counts the rank told, completing at its total, and a player already past it at the
-    /// hold completes at once.
+    /// The two hidden threads trvd runs beside the golden thread hold their one step each,
+    /// untracked. The horseshoes' craft completes the craft step and holds nothing after it. The
+    /// power rank step counts the rank told, completing at its total. A player already past it at
+    /// the hold completes at once.
     #[test]
-    fn the_hidden_golden_threads_run_one_step_at_a_time() {
+    fn hidden_threads_step_singly() {
         const SHOES: &str = "golden_thread_hidden_craft_shoes";
         const RANK: &str = "golden_thread_hidden_power_rank";
         let data = ThreadData::builtin();
@@ -1238,11 +1202,11 @@ mod tests {
         assert_eq!(strong.due(&book, |_| 0), [RANK]);
     }
 
-    /// The fishing expertise thread runs beside the golden thread (data/golden_thread.yaml): its
-    /// nameless gate is hidden and its named steps shown; its pool step counts only a catch whose
-    /// fish carries the pool tag it asks (FACT: `pools_<liquid>_<rarity>` on the pool fish).
+    /// The fishing expertise thread runs beside the golden thread (data/golden_thread.yaml). Its
+    /// nameless gate is hidden and its named steps shown. Its pool step counts only a catch whose
+    /// fish carries the pool tag it asks (`pools_<liquid>_<rarity>` on the pool fish).
     #[test]
-    fn the_fishing_expertise_thread_hides_its_gate_and_counts_pool_fish_by_tag() {
+    fn fishing_thread_counts_pool_fish() {
         const GATE: &str = "expertise_fishing_00_adventurecompleted";
         const POOLS: &str = "expertise_fishing_14_itemfished";
         const THREAD: &str = "expertise_fishing";
@@ -1285,7 +1249,7 @@ mod tests {
     /// A Geodian thread step (category 6) that waits for `golden_thread_22_quest` is met at once
     /// by an account that completed that step before it held the thread, as a Quests step is.
     #[test]
-    fn a_threads_step_on_an_objective_done_before_is_met_at_once() {
+    fn step_met_by_prior_objective() {
         const DONE: &str = "golden_thread_22_quest";
         const NEG: &str = "geodianthread_neg01_adventurecompleted";
         const THREAD: &str = "geodian_thread";

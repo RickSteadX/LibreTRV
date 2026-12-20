@@ -1,12 +1,4 @@
 //! Checks against the user's own install, skipped when it is absent (CI has none).
-//!
-//! The install is found through `TRV_INSTALL`, else `<workspace>/Trove/Games/Trove/Live`, and is
-//! only read. The checks are structural (every hash verifies, every blueprint decodes, ...) and run
-//! on any build; the figures of builds 103-455 and 103-457 are in docs/research/s6-content-census.md,
-//! p4-content-formats.md and gear-items.md.
-//!
-//! The passes over all archives run on up to 8 threads; even on one CPU the full hash pass takes
-//! seconds, so every pass covers the whole install rather than a sample.
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
@@ -137,14 +129,14 @@ fn catalog_matches_the_census() {
     );
     assert_eq!(stats.duplicate_paths, 0, "{:?}", install.duplicate_paths());
     // Names are flat and relative to their index's directory: an entry's path is that directory
-    // plus the stored name, and its archive sits in the same directory (doc §1.1).
+    // plus the stored name, and its archive sits in the same directory.
     for entry in install.iter() {
         let archive = install.archive_of(entry).expect("archive");
         assert_eq!(entry.dir(), archive.dir(), "{}", entry.path());
         assert!(!entry.name().is_empty() && !entry.name().contains(['/', '\\', '\0']));
         assert_eq!(entry.archive_number(), archive.number());
     }
-    // Content names blueprints by bare file name, and names repeat (doc §1.1).
+    // Content names blueprints by bare file name, and names repeat.
     for entry in install.iter().filter(|e| is_ext(e, "blueprint")) {
         let named: Vec<&Entry> = install.entries_named(entry.name()).collect();
         assert!(
@@ -155,7 +147,7 @@ fn catalog_matches_the_census() {
         assert!(named.is_sorted_by_key(|e| e.path()));
     }
     assert!(install.entry("prefabs/class/gunslinger.binfab").is_some());
-    // A directory's archives are numbered contiguously from 0 (doc §1.3).
+    // A directory's archives are numbered contiguously from 0.
     let mut per_dir: HashMap<&str, Vec<u32>> = HashMap::new();
     for archive in install.archives() {
         per_dir
@@ -186,7 +178,7 @@ fn every_hash_verifies() {
                         };
                         let len = inflated.data.len() as u64;
                         tally.add("finished_streams", u64::from(inflated.finished));
-                        // Every archive inflates to its last file's end rounded up to 4 (doc §0.4).
+                        // Every archive inflates to its last file's end rounded up to 4.
                         if len != archive.expected_len() {
                             tally.add("unexpected_length", 1);
                         }
@@ -298,7 +290,7 @@ fn all_blueprints_decode() {
                 Ok(bp) => {
                     for entity in &bp.entities {
                         tally.add("entities", 1);
-                        // Every entity sits on an occupied voxel (doc §2.7).
+                        // Every entity sits on an occupied voxel.
                         if bp.voxels.iter().any(|v| v.pos == entity.pos) {
                             tally.add("entities on a voxel", 1);
                         }
@@ -323,7 +315,7 @@ fn all_blueprints_decode() {
     // The only failures are zero-length index entries, which have no header to decode.
     assert_eq!(failures, tally.get("failed: empty file"), "{:?}", tally.0);
     assert_eq!(tally.get("entities on a voxel"), tally.get("entities"));
-    // Every record names a prefab unless it is bare (doc §2.7).
+    // Every record names a prefab unless it is bare.
     assert_eq!(
         tally.get("entities naming a prefab") + tally.get("bare entities"),
         tally.get("entities")
@@ -511,7 +503,7 @@ fn binfab_grammar_coverage() {
         tally.get("headerless identical"),
         tally.get("headerless complete")
     );
-    // Class and language files parse to the last byte (doc §4.5).
+    // Class and language files parse to the last byte.
     assert_eq!(tally.get("class complete"), tally.get("class"));
     assert_eq!(tally.get("languages complete"), tally.get("languages"));
 }
@@ -520,7 +512,7 @@ fn binfab_grammar_coverage() {
 /// update's whole components read right: no header varint of theirs looks like the first token
 /// of a delta.
 #[test]
-fn the_delta_reader_reads_whole_bodies_alike() {
+fn delta_reader_reads_whole_bodies() {
     let install = require_install!();
     let parts = par_scan(
         install,
@@ -655,11 +647,11 @@ fn placeable_items_carry_the_palettes_materials() {
     }
 }
 
-/// Every full class prefab gives a look whose skins exist and hang their parts on the class's
-/// skeleton; the starter items name prefabs the install has (docs/research/protocol-map/content-files.md
-/// section 2). The chloromancer's level skins dress its gatling plant, whose prefab hangs no parts.
+/// Every full class prefab gives a look whose skins exist and hang their parts on the class's skeleton;
+/// the starter items name prefabs the install has. The chloromancer's level skins dress its gatling
+/// plant, whose prefab hangs no parts.
 #[test]
-fn every_class_has_a_look_and_its_skins() {
+fn classes_have_looks_and_skins() {
     let Some(install) = install() else { return };
     let mut classes = 0;
     let mut gatlings = 0;
@@ -701,10 +693,10 @@ fn every_class_has_a_look_and_its_skins() {
 }
 
 /// The head catalogue gives the Lunar Lancer (11) and the Revenant (12) their own heads, the very
-/// models the exe's authority writes the first time either class is active (FACT 103-475
+/// models the exe's authority writes the first time either class is active (103-475
 /// `0x140697b60`), and no other class one.
 #[test]
-fn the_lancer_and_the_revenant_own_the_heads_the_exe_gives_them() {
+fn lancer_and_revenant_own_heads() {
     let Some(install) = install() else { return };
     let data = install
         .read(tables::HEADS_PATH)
@@ -725,10 +717,9 @@ fn the_lancer_and_the_revenant_own_the_heads_the_exe_gives_them() {
     assert_eq!(heads[&12].race, "$CustomHead_Race_Headless");
 }
 
-/// The item catalog reads every prefab with the identity component, and each names its own prefab
-/// (docs/research/gear-items.md section 2.1; docs/research/s7-action-content.md section 4.1).
+/// The item catalog reads every prefab with the identity component, and each names its own prefab.
 #[test]
-fn the_item_catalog_reads_every_item_prefab() {
+fn catalog_reads_item_prefabs() {
     let install = require_install!();
     let catalog = tables::ItemCatalog::load(install).expect("catalog");
     assert!(!catalog.is_empty());
@@ -757,7 +748,7 @@ fn the_item_catalog_reads_every_item_prefab() {
             );
         }
     }
-    // The Heart-a-Phone's 0x1F0, as the broadcast lines' colour and key (FACT, 103-475).
+    // The Heart-a-Phone's 0x1F0, as the broadcast lines' colour and key (103-475).
     let phone = catalog
         .get("item/broadcast_friend")
         .and_then(|item| item.broadcast.clone());
@@ -769,9 +760,9 @@ fn the_item_catalog_reads_every_item_prefab() {
 }
 
 /// Every ally names an NPC prefab the install has and equips as a pet; a collection bonus with a key
-/// has its label (docs/research/gear-items.md sections 6.2 and 6.3).
+/// has its label.
 #[test]
-fn allies_name_their_npcs_and_dragons_their_bonus() {
+fn allies_name_npcs_and_bonuses() {
     let install = require_install!();
     let catalog = tables::ItemCatalog::load(install).expect("catalog");
     let allies: Vec<_> = catalog
@@ -800,10 +791,9 @@ fn allies_name_their_npcs_and_dragons_their_bonus() {
     }
 }
 
-/// The power rank table has a row for every rarity, and every key is one the exe names
-/// (docs/research/gear-items.md section 8.2).
+/// The power rank table has a row for every rarity, and every key is one the exe names.
 #[test]
-fn the_power_rank_table_has_the_exes_keys() {
+fn power_rank_table_keys() {
     let install = require_install!();
     let table = tables::PowerRankTable::load(install).expect("power rank table");
     use tables::power_rank_key as key;
@@ -835,8 +825,7 @@ fn the_power_rank_table_has_the_exes_keys() {
     }
 }
 
-/// Each appearance of the loot pools names a model, or a banner's prefab that the install has
-/// (docs/research/s7-action-content.md section 4.1).
+/// Each appearance of the loot pools names a model, or a banner's prefab that the install has.
 #[test]
 fn appearance_pools_hold_the_gear_looks() {
     let install = require_install!();
@@ -857,20 +846,19 @@ fn appearance_pools_hold_the_gear_looks() {
     }
 }
 
-/// The class gear and gem slot tables read on any build (their 103-457 figures:
-/// docs/research/gear-items.md sections 5.1 and 7.2).
+/// The class gear and gem slot tables read on any build (their 103-457
+/// figures:).
 #[test]
-fn the_class_gear_and_gem_slot_tables_read() {
+fn class_gear_and_gem_slots() {
     let install = require_install!();
     tables::load_class_gear(install).expect("class gear");
     tables::GemSlots::load(install).expect("gem slots");
 }
 
 /// Every full class may equip its starter weapon and hangs it, its hat and its face on attach
-/// points of its own; its level map gives stat records (docs/research/gear-items.md sections 3.2
-/// and 7.2).
+/// points of its own; its level map gives stat records.
 #[test]
-fn every_class_hangs_its_gear_on_its_attach_points() {
+fn gear_hangs_on_attach_points() {
     let install = require_install!();
     let catalog = tables::ItemCatalog::load(install).expect("catalog");
     use tables::item_type::{FACE, HAT};
@@ -983,7 +971,7 @@ fn conveyances_carry_their_movement_speeds() {
 /// abilities say how they tend, the mounts list them, the upkeep interactive's requirements let
 /// anyone tend outside a Home world, and the Water Sponge takes water.
 #[test]
-fn gardening_reads_its_plants_cans_and_waterer() {
+fn gardening_reads_plants_and_cans() {
     let install = require_install!();
     let plants = tables::Plants::load(install).expect("plants");
     let row = plants.garden("plant/vegetable_plant_cabbage").unwrap();
@@ -1114,7 +1102,7 @@ fn the_fishing_book_reads_the_install() {
 }
 
 #[test]
-fn the_star_charts_nodes_costs_and_light_stars() {
+fn star_chart_nodes_and_costs() {
     let install = require_install!();
     let systems = tables::ProgressionSystems::load(install).expect("progression systems");
     let names: Vec<&str> = systems.systems.keys().map(String::as_str).collect();
@@ -1214,11 +1202,12 @@ fn the_star_charts_nodes_costs_and_light_stars() {
     );
 }
 
-/// The activities: every file reads to its end, the Adventurine adventures sit in their categories
-/// with their claims, the limits and caps are the meta file's, the hub pebbles give their own
-/// adventure, and an objective's own fields are the file's bytes (what an accepted state copies).
+/// The activities: every file reads to its end, and the Adventurine adventures sit in their
+/// categories with their claims. The limits and caps are the meta file's, and the hub pebbles give
+/// their own adventure. An objective's own fields are the file's bytes (what an accepted state
+/// copies).
 #[test]
-fn activities_read_the_adventures_limits_and_givers() {
+fn activities_read_limits_and_givers() {
     let install = require_install!();
     for entry in install.entries_in_dir(tables::ACTIVITIES_DIR) {
         let data = install.read_entry(entry).unwrap();
@@ -1273,8 +1262,8 @@ fn activities_read_the_adventures_limits_and_givers() {
             .source("npc/outpost/highlands_adventure")
             .is_some()
     );
-    // The club heroes: 21 of the 23 hero prefabs drawn, each fixture's weights at tiers 1 to 3,
-    // the Rally's among them, and each hero's 0x336 with its banish cost.
+    // The club heroes: 21 of the 23 hero prefabs drawn, and each fixture's weights at tiers 1
+    // to 3, the Rally's among them. Also each hero's 0x336 with its banish cost.
     assert_eq!(activities.heroes.len(), 21);
     let rally = |prefab: &String| {
         let weights = &activities.heroes[prefab];
@@ -1323,12 +1312,12 @@ fn activities_read_the_adventures_limits_and_givers() {
     }
 }
 
-/// The golden thread: 47 steps from the tutorial's starter class to the last Qubesly, each a
-/// personal objective of category 1 read from the goldenthread file, its type's fields read (an
-/// interaction's prefab, a world's least zone level, a metric's counter, the starter class with no
-/// own fields at all) and its claim the file's.
+/// The golden thread: 47 steps from the tutorial's starter class to the last Qubesly. Each is a
+/// personal objective of category 1 read from the goldenthread file. Its type's fields are read
+/// (an interaction's prefab, a world's least zone level, a metric's counter, the starter class
+/// with no own fields at all). Its claim is the file's.
 #[test]
-fn the_golden_thread_runs_from_the_starter_class_to_the_last_qubesly() {
+fn golden_thread_reaches_last_qubesly() {
     let install = require_install!();
     let activities = tables::Activities::load(install).unwrap();
     let thread = &activities.threads["golden_thread"];
@@ -1400,7 +1389,7 @@ fn the_golden_thread_runs_from_the_starter_class_to_the_last_qubesly() {
 }
 
 /// The club levels: rows 0 to 11, row 1 a new club's 24,000 and its 2 Base and 1 Event places,
-/// the vault's caps by the Union's tier (FACT, research2 §1.1).
+/// the vault's caps by the Union's tier.
 #[test]
 fn club_levels_read_their_rows() {
     let install = require_install!();

@@ -1,12 +1,11 @@
-//! Read-only loaders for the TRV client's own content: the `.tfi/.tfa` archive tree, `kiwib`
+//! Read-only loaders for the TRV client's content: the `.tfi/.tfa` archive tree, `kiwib`
 //! blueprints and binfab prefabs, plus the build fingerprint and the tables the server needs from
 //! them (classes, the block palette, language strings). [`kiwi`] reads and writes the map columns
 //! of `WORLD_MAP_DATA`, which travel on the wire rather than in the install.
 //!
 //! Format knowledge comes from prior art P4 (AallynReed/BetterTroveTools, MIT License; see
-//! `THIRD_PARTY_NOTICES.md`) as restated and checked in `docs/research/p4-content-formats.md`, and
-//! from the measurements in `docs/research/s6-content-census.md`. Modules ported from P4 name their
-//! source in a header comment. Where the docs mark a reading INFERRED, the code says so.
+//! `THIRD_PARTY_NOTICES.md`), restated and checked by this project. Modules ported from P4 name
+//! their source in a header comment.
 //!
 //! # Read-only
 //!
@@ -17,8 +16,8 @@
 //!
 //! # Not supported
 //!
-//! `.tmod` mod packages (doc §3) are not read: the install has none, and mods are a client-side
-//! feature the server does not need.
+//! `.tmod` mod packages are not read: the install has none, and mods are a client-side feature
+//! the server doesn't need.
 //!
 //! # Example
 //!
@@ -61,10 +60,7 @@ pub use error::Error;
 pub use fingerprint::{BuildFingerprint, Sha256Digest};
 pub use hash::trv_hash;
 
-/// A data file's format tag as this build names it: a tag under the project's former name
-/// (`troveps-map-columns/1`), which every file written before the rename carries, becomes its
-/// `trv-` form (`trv-map-columns/1`); any other tag stays as it is. Readers compare this, so the
-/// files written before the rename still read.
+/// Normalises a data file's format tag to the current name.
 #[must_use]
 pub fn current_format(tag: &str) -> std::borrow::Cow<'_, str> {
     match tag.strip_prefix("troveps-") {
@@ -76,7 +72,7 @@ pub fn current_format(tag: &str) -> std::borrow::Cow<'_, str> {
 #[cfg(test)]
 mod tests {
     #[test]
-    fn a_tag_of_the_former_name_reads_as_this_builds() {
+    fn former_name_tag_reads_current() {
         let current = |tag| super::current_format(tag).into_owned();
         assert_eq!(current("troveps-world-entry/2"), "trv-world-entry/2");
         assert_eq!(current("trv-world-entry/2"), "trv-world-entry/2");

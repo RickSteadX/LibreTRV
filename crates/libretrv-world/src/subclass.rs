@@ -1,20 +1,6 @@
 //! A player's subclasses: each class it owns may take another class it owns as its subclass, whose
 //! stat records and power rank the player has while that class is active
-//! ([`crate::stats::Source::Subclass`]; the subclass and star chart design, section 2.1).
-//!
-//! FACT, the 103-457 exe (`FUN_1406473e0`, `FUN_1406450a0`): the authority refuses a `SetSubclass`
-//! unless the subclass is owned, is not the class itself nor its current subclass, some class is
-//! at level 10 or more and 0.5 s have passed since the player's last change. Its world checks and
-//! temporary classes have no counterpart in trvd, and its force flag is the authority's own
-//! (ours: a client's is ignored). The class is ours to check owned too: the client only sends its
-//! active class.
-//!
-//! The subclass's passive (its class file's subclass item, on the bar at slot type 34) wears a
-//! tier chooser whose tiers each ask a band of the subclass's power rank (`subclasspowerrank`) or
-//! level (`subclasslevel`), so one tier holds at a time (FACT, the install; `FUN_140859800`,
-//! `FUN_140859750`). The player keeps them, worked out again at each restat and at its join, and
-//! the passive is worn anew when a gate of its chain comes to hold or stops holding (ours: when
-//! the official server picks the tier again is UNKNOWN).
+//! ([`crate::stats::Source::Subclass`]; the subclass and star chart design).
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -30,15 +16,15 @@ use crate::registry::Registry;
 use crate::stats::Restat;
 use crate::{WorldContent, WorldError, progress};
 
-/// The least time between two of a player's subclass changes (FACT, `FUN_1406473e0`: 0.5 s).
+/// The least time between two of a player's subclass changes (`FUN_1406473e0`: 0.5 s).
 pub const SUBCLASS_CHANGE_GAP: Duration = Duration::from_millis(500);
 
-/// The class level some class of the player must have reached before it may take a subclass (FACT,
-/// `FUN_1406473e0`; the character sheet shows the slot locked until then).
+/// The class level some class of the player must have reached before it may take a subclass
+/// (`FUN_1406473e0`; the character sheet shows the slot locked until then).
 pub const SUBCLASS_UNLOCK_LEVEL: u32 = 10;
 
 /// What a subclass passive's tier gates read of its player: its subclass's power rank
-/// ([`Registry::class_power_rank`]) and level (module docs).
+/// ([`Registry::class_power_rank`]) and level.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Standing {
     pub(crate) power_rank: i64,
@@ -116,11 +102,7 @@ impl Registry {
     }
 
     /// Whether `session`'s player may give `class` the subclass `subclass` at `now`, as a
-    /// client's `SetSubclass` asks (module docs).
-    ///
-    /// # Errors
-    ///
-    /// The [`SubclassRefusal`].
+    /// client's `SetSubclass` asks.
     pub fn check_subclass(
         &self,
         store: &mut Store,
@@ -151,10 +133,6 @@ impl Registry {
     /// Gives `class` of `session`'s player the subclass `subclass` at `now` when
     /// [`Registry::check_subclass`] allows it: when `class` is the active class, its stats follow
     /// (every player of its world is told, the player its power rank when it changed).
-    ///
-    /// # Errors
-    ///
-    /// The [`SubclassRefusal`]; nothing changed then.
     pub fn set_subclass(
         &mut self,
         store: &mut Store,
@@ -173,10 +151,6 @@ impl Registry {
     /// An admin's subclass of `class` for `session`'s player, `None` to clear it (trvd's
     /// `subclass.set`): checked only for the classes owned and the subclass not the class itself,
     /// then applied as [`Registry::set_subclass`] applies it.
-    ///
-    /// # Errors
-    ///
-    /// The [`SubclassRefusal`]; nothing changed then.
     pub fn assign_subclass(
         &mut self,
         store: &mut Store,
@@ -217,10 +191,6 @@ impl Registry {
 
     /// How many classes `session`'s player owns at `level` and `power_rank` or above
     /// ([`Registry::class_power_rank`]): the subclass badge's count (trvd's badges).
-    ///
-    /// # Errors
-    ///
-    /// [`WorldError`] for a player in no world or a store that cannot say what it owns.
     pub fn classes_at(
         &self,
         store: &mut Store,
@@ -244,7 +214,7 @@ impl Registry {
     }
 
     /// Works out `session`'s player's [`Standing`] again and, when a gate of the passive it wears
-    /// for its subclass changed whether it holds, wears that passive anew at `now` (module docs):
+    /// for its subclass changed whether it holds, wears that passive anew at `now`:
     /// what that tells. Nothing for a player in no world.
     pub(crate) fn follow_subclass(&mut self, session: SessionId, now: Instant) -> Vec<Outgoing> {
         let Some(player) = self.player(session) else {

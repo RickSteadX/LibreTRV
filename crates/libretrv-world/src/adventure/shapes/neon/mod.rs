@@ -1,23 +1,6 @@
-//! The neon family's shape (design wg2 section 5, survey-neoncity section 4): `neon`, Neon City
+//! The neon family's shape: `neon`, Neon City
 //! (biome/neoncity01: its Data Spires, Luminopolis and starting zones, which share one ground; and
 //! trvd's own recipes' neoncity). Not rolling ground: a city grid stamped on flat ground.
-//! - Plots and raised blocks ([`city`]): squares of 40 blocks, each flat at one of ten levels from
-//!   61 to 74, and over them, in clusters, 10-block squares standing 1 to 44 blocks higher, solid
-//!   ground to their tops. Both lattices' phases are the world's own. The plots are the field the
-//!   blend reads; the blocks rise in `settle`, whole, none within about 20 blocks of another
-//!   path's zone or on the spawn's plateau, so no tower leaks into a neighbour's blend.
-//! - Plasma channels ([`channels`]): a lattice of 3- and 4-wide lines 26.5625 blocks apart, the
-//!   same in every world, its edges on or off whole. Still plasma (kind 70) takes the top cell's
-//!   place, flush with the ground wherever the column stands, plot, block or border ramp. Where it
-//!   meets lower ground the world's liquid flow spills it as its column first goes out
-//!   (adventure::overlay): the falls and the triangles of flowing plasma at plot steps.
-//! - Grass over the soil tree's dirt over the neon stone, plain stone in the 3:0 hex-border wedge
-//!   (the survey's veins, design wg2 2.2). No caves, no water.
-//!
-//! A floor that moves a channel's column (a lot, a dungeon's ramp) takes its plasma, as the
-//! official's dungeons and lots replace channel cells. The install has no neon terrain beyond the
-//! palette: every number is fitted to the capture (OBSERVED statistics, not the official node
-//! trees).
 
 mod channels;
 mod city;
@@ -106,9 +89,10 @@ impl Neon {
     }
 
     /// Whether a raised block centred on the block column `centre` stands whole off the spawn's
-    /// plateau and its ramp and [`Neon::inner`] into the city: the straight distance from its
-    /// centre to its nearest site of another path's zone, less that to its nearest of a zone of
-    /// this path, as the column `at`'s map column's sites lie.
+    /// plateau and its ramp and [`Neon::inner`] into the city. The test is the straight
+    /// distance from its centre to its nearest site of another path's zone, less that to its
+    /// nearest site of a zone of this path. The sites are those of the column `at`'s map
+    /// column.
     fn clear(&self, at: &SettleAt<'_>, centre: [i32; 2]) -> bool {
         let p = centre.map(|v| f64::from(v) + 0.5);
         let squared = |a: [f64; 2]| (a[0] - p[0]) * (a[0] - p[0]) + (a[1] - p[1]) * (a[1] - p[1]);
@@ -206,7 +190,7 @@ impl Shape for Neon {
         VERSION
     }
 
-    /// No water of its own (OBSERVED: 0.17 % of its columns).
+    /// No water of its own (0.17 % of its columns).
     fn floods(&self) -> bool {
         false
     }

@@ -1,22 +1,5 @@
-//! Each served world as the official server named it (C3 of the quest framework,
-//! target/agents/notes/quests2/plan.md): the one table a `requestWorld` objective, the zone level
-//! a quest credit carries and the world's portal key read ([`world_identity`]).
-//!
-//! | kind | world (FACT, the exe's world types, `libretrv_world::world_type`) | zone level | place (world definition f10, the world change's key) |
-//! |---|---|---|---|
-//! | adventure world of a tier | `Adventure` | its tier | `adventureportal_zonelevel_<tier>` (OBSERVED) |
-//! | an adventure2 world (an adventure world of no tier: the Everdark, the Drowned World) | `Adventure` | its level (its data/adventure2 file's `levels`) | its file's portal key, `adventure2portal_shadow` and `adventure2portal_flood` (FACT, `expertise_gems_42` and `_13`; OBSERVED the Drowned World's transfer) |
-//! | the Sky Realm | `Adventure` | `SKY_LEVEL` | `skyrealm` (OBSERVED) |
-//! | the tutorial world | `Tutorial` | 0 | `adventureportal_tutorial` (OBSERVED) |
-//! | the Shadow Tower's lobby | `Adventure` | none | `shadowtower_lobby` (FACT, `expertise_gems_18`) |
-//! | a Shadow Tower run | `Adventure` | its floor's tier | `shadow_dungeon` (FACT) |
-//! | the hub | `Hub` | none | its captured entry's |
-//! | the geode hub | `Hub` | none | `geode_hub` (OBSERVED; FACT `rundown_timer_geodianthread_06`) |
-//! | a delve | `Delve` | its current tier's (`libretrv_world::delves::births::level`) | `geode_delve` (data/delves/world.yaml, OBSERVED) |
-//! | a geode cave | `Discovery` | none | `geode_cave_<letter>` (data/geode/world.yaml; FACT the Geodian thread's steps) |
-//! | a cornerstone, a club's world | `Home` | none | its entry's |
-//! | a vault club's world | `Storage` | none | its entry's |
-//! | a coin game's world | `PVP` | none | its entry's |
+//! Each served world as the official server named it: the one table a `requestWorld` objective, the
+//! zone level a quest credit carries and the world's portal key read ([`world_identity`]).
 
 use libretrv_store::{World, WorldKind};
 use libretrv_world::SessionId;
@@ -24,7 +7,7 @@ use libretrv_world::worlds::{TierWorld, ZoneLevel};
 
 use super::WorldHost;
 
-/// A served world as the official server named it (module docs).
+/// A served world as the official server named it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct WorldIdentity {
     /// The world a `requestWorld` names: its type's name in the exe's table.
@@ -42,7 +25,7 @@ impl WorldIdentity {
     }
 }
 
-/// `world`'s identity (module docs); a delve's zone level is `delve_level`, its current tier's,
+/// `world`'s identity; a delve's zone level is `delve_level`, its current tier's,
 /// which only its live world knows.
 pub(crate) fn world_identity(world: &World, delve_level: Option<ZoneLevel>) -> WorldIdentity {
     let kind = world.kind;

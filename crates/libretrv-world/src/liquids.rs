@@ -1,47 +1,5 @@
-//! A body in a liquid, three parts of component 0x26 and the block types, all the authority's (FACT
-//! 103-457).
-//!
-//! **The environment** (`FUN_1408f80a0`, `FUN_1408f7dc0`). At each move, and when a flow changes
-//! that cell or the one below it ([`crate::flow`]), the cell at a player's feet + 0.05 gives f1 its
-//! kind and f2 its data word when it holds a liquid ([`block_kinds::liquid`]), an air current (159;
-//! OBSERVED, the Radiant Ruins capture: f1 159 six times, f2 the current's value, as for water) or
-//! an anti-gravity block ([`ANTI_GRAVITY`], whose effect the exe's table names; OBSERVED its adds,
-//! aw 1 and tf 5), else 0 and 0 (ours: the client rewrites f1 and f2 every frame). A change of kind
-//! whose environment effect (`environment`) differs ends the old effect and starts the new one,
-//! cast by the player, its id in f0; a change of data alone sends f2 alone and keeps the effect
-//! (FACT `FUN_1408f80a0` looks at the effect on a change of kind alone; OBSERVED, the ship
-//! capture). No gravity goes out: the client sets its own on a new swim mode, and only then (FACT
-//! `FUN_140776e70`). A dead player's state waits for its respawn, which resets it. A mob's
-//! environment effect is left out (ours: the official gives one, OBSERVED plasma's on robots, but
-//! its only use is the look, at an add and an end each time a mob wades).
-//!
-//! **The contact** (the touch path, `FUN_1408f6ea0`). The cells a body's box, grown by
-//! [`TOUCH_SKIN`], meets are looked at every frame for a player and every 0.1 s for another body
-//! (`FUN_1408f7070`, `DAT_141364108`). A liquid cell newly met runs its type's enter hook (vtable
-//! +0x28), and every [`STAY`] each cell still met its stay hook (+0x30; `FUN_1408f6da0`,
-//! `DAT_141364100`). Each gives the body its row of data/liquids.yaml's `contact`: a player's or a
-//! mob's, the variant's where the cell's value holds its bits (`Contact`), started by no one where
-//! its requirements allow it (`FUN_1406bbd80` then `FUN_1406c2720` with no caster), here also where
-//! the body holds no copy and the engine runs its chain whole. A copy that ended is given again at
-//! the next stay (ours: the tick ends it first; OBSERVED tf, pain water's 3 s copies re-added 3.1 to
-//! 4.1 s apart, n=10). Any world, the living alone (FACT: no hook reads the world). A lava-proof
-//! mount's or hull's intercept, which its 0x5A ride trigger puts on, turns lava's damage into
-//! nothing (FACT, `mount_lavaimmunity_effect` and `boat_lavaimmunity_effect`, 0x1B4).
-//!
-//! A player is looked at when it moves, at its stay, and when a flow changes a cell its box meets.
-//! A mob is looked at every [`MOB_LOOK`] when it moved since its last look, else at its stay or a
-//! [`STAY`] after its last look (ours: a still mob's cells are the same but for an edit or a flow).
-//!
-//! **Transmute blocks** (kinds 161 and 162, `FUN_140582ac0` and the targets `FUN_140582c60`
-//! registers). A press (`InteractWithBlock`, the Loot key) on the authority, by a player who may
-//! build there (the can-interact slot 12, `FUN_140582ba0`, a permission check; ours, a placement's
-//! rules, and no protected cell), turns the cell and every cell joined to it face to face of the
-//! same kind and value, at most [`TRANSMUTE_MOST`] ([`transmuted`]): the Hatch (161 value 1) opens
-//! to 162 value 0 and back, the Scaffold (value 2) goes, and Melty Ice (value 3) melts into water,
-//! which flows. The official marks the pressed cell and turns it 150 ms later (slot 14,
-//! `FUN_140582ca0`, the map's +0xF8 with 0x96); how far the turn spreads is UNKNOWN (ours: the
-//! joined cells at once, as the item texts say they go together). Where the player may not build,
-//! or no block holds the target, its cell as shown goes to that player again, nothing changed.
+//! A body in a liquid, three parts of component 0x26 and the block types, all the authority's
+//! (103-457).
 
 use std::collections::{BTreeMap, BTreeSet, HashSet, VecDeque};
 use std::time::{Duration, Instant};
@@ -62,30 +20,31 @@ use crate::instance::Instance;
 use crate::motion::{PLAYER_BOUNDS, body_box};
 use crate::traps::TOUCH_SKIN;
 
-/// How far above a player's feet its cell is read (FACT `FUN_1408f7ac0`).
+/// How far above a player's feet its cell is read (`FUN_1408f7ac0`).
 pub(crate) const PROBE_LIFT: f32 = 0.05;
 
-/// The anti-gravity block's kind, which is no liquid but has an environment effect (FACT, the
+/// The anti-gravity block's kind, which is no liquid but has an environment effect (the
 /// exe's table `FUN_1400574c0`).
 pub const ANTI_GRAVITY: u16 = 174;
 
-/// Water's environment effect: the water's loop sound and the wading and splash particles (FACT,
-/// the exe's table `FUN_1400574c0`, and the install's prefab).
+/// Water's environment effect: the water's loop sound and the wading and splash particles
+/// (the exe's table `FUN_1400574c0`, and the install's prefab).
 pub const WATER_VFX: &str = "abilities/environment/water_vfx";
 
 /// Plasma's environment effect, which acid's cells give too: plasma's loop sound and wading
-/// particle (FACT, the exe's table `FUN_1400574c0`; OBSERVED on the hub's acid).
+/// particle (the exe's table `FUN_1400574c0`).
 pub const PLASMA_VFX: &str = "abilities/environment/plasma_vfx";
 
-/// The bit of a chocolate cell's value that makes it honey (FACT `FUN_1400574c0` and
+/// The bit of a chocolate cell's value that makes it honey (`FUN_1400574c0` and
 /// `FUN_140557010`, the in-client word's bit 13).
 const HONEY: u32 = 0x20;
 
-/// The environment effect of a cell of `kind` and value `data` (FACT, the exe's table
-/// `FUN_1400574c0`): water's for water and flowing water (19, 65); lava's for lava (67), none for
-/// its flowing kind (69); pain water's (68); plasma's for plasma (70, 71) and acid (83, 84); pain
-/// lava's (73); chocolate's (80, 81), honey's where the value holds [`HONEY`]; balefire's (86, 87);
-/// milk's (95, 96); anti-gravity's ([`ANTI_GRAVITY`]).
+/// The environment effect of a cell of `kind` and value `data` (the exe's table `FUN_1400574c0`).
+/// Water and flowing water (19, 65) have water's. Lava (67) has lava's, and its flowing kind (69)
+/// none. Pain water (68) has pain water's. Plasma (70, 71) and acid (83, 84) have plasma's. Pain
+/// lava (73) has pain lava's. Chocolate (80, 81) has chocolate's, and honey's where the value holds
+/// [`HONEY`]. Balefire (86, 87) has balefire's, milk (95, 96) milk's, and anti-gravity
+/// anti-gravity's ([`ANTI_GRAVITY`]).
 fn environment(kind: u16, data: u32) -> Option<&'static str> {
     Some(match kind {
         19 | 65 => WATER_VFX,
@@ -113,13 +72,13 @@ pub struct Liquid {
     pub effect: Option<EntityId>,
 }
 
-/// How often the cells a body meets give their effects again (FACT `DAT_141364100`).
+/// How often the cells a body meets give their effects again (`DAT_141364100`).
 pub const STAY: Duration = Duration::from_secs(1);
 
-/// How often the mobs' boxes are looked at (FACT `DAT_141364108`; module docs).
+/// How often the mobs' boxes are looked at (`DAT_141364108`).
 pub const MOB_LOOK: Duration = Duration::from_millis(100);
 
-/// The most cells one press of a transmute block turns (ours).
+/// The most cells one press of a transmute block turns.
 pub const TRANSMUTE_MOST: usize = 1_024;
 
 /// A liquid's row of data/liquids.yaml's `contact` (its comments say what each key is).
@@ -163,7 +122,6 @@ impl Contact {
             && !self.src.is_empty()
     }
 
-    /// Its cells' kinds.
     pub(crate) fn kinds(&self) -> &[u16] {
         &self.kinds
     }
@@ -193,7 +151,7 @@ impl Contact {
     }
 }
 
-/// The contact cells a body's box meets (module docs).
+/// The contact cells a body's box meets.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Wading {
     /// The cells its box met at its last look.
@@ -232,7 +190,7 @@ impl Wading {
     }
 }
 
-/// The mobs' contact cells (module docs).
+/// The mobs' contact cells.
 #[derive(Debug, Default)]
 pub(crate) struct Waders {
     /// When the mobs are next looked at.
@@ -243,7 +201,7 @@ pub(crate) struct Waders {
 }
 
 /// The kind and value a transmute block of `kind` and value `value` turns into, kind 0 for air
-/// (FACT, the targets `FUN_140582c60` registers in `FUN_14056eca0`); `None` for any other block.
+/// (the targets `FUN_140582c60` registers in `FUN_14056eca0`); `None` for any other block.
 #[must_use]
 pub fn transmuted(kind: u16, value: u32) -> Option<(u16, u32)> {
     match (kind, value) {
@@ -283,7 +241,7 @@ impl Instance {
             effect = None;
             if let Some(prefab) = environment(kind, data) {
                 // Cast by the player, without a source: the official add's prefab reference is
-                // 89 bytes long, the size with a 0x0C and no source (OBSERVED, the ship capture).
+                // 89 bytes long, the size with a 0x0C and no source (the ship capture).
                 let applied = self
                     .sim
                     .apply((entity, entity, None), prefab, Via::Applier, now);
@@ -307,7 +265,7 @@ impl Instance {
         events
     }
 
-    /// The contact cells the box of `session`'s player meets at `now` (module docs): the effects
+    /// The contact cells the box of `session`'s player meets at `now`: the effects
     /// they give it, to every player present.
     pub(crate) fn follow_wading(&mut self, session: SessionId, now: Instant) -> Vec<Outgoing> {
         let Some(player) = self.sim.players.get(&session) else {
@@ -347,7 +305,7 @@ impl Instance {
         players.map(|(&session, _)| session).collect()
     }
 
-    /// The stays due by `now` of the players, and the mobs' looks (module docs): the effects
+    /// The stays due by `now` of the players, and the mobs' looks: the effects
     /// their cells give them.
     pub(crate) fn tick_wading(&mut self, now: Instant) -> Vec<Outgoing> {
         let players = self.sim.players.iter();
@@ -444,10 +402,10 @@ impl Instance {
         events
     }
 
-    /// `session`'s player pressed the cell at `pos` (module docs): where a transmute block shows
-    /// there, it and the cells joined to it turned, told to every player present, or where it may
-    /// not be turned, its cell as shown sent to that player again; `None` for any other cell, or
-    /// a player not here.
+    /// `session`'s player pressed the cell at `pos`. Where a transmute block shows there, it and
+    /// the cells joined to it turned, told to every player present. Where it may not be turned,
+    /// its cell as shown is sent to that player again. `None` for any other cell, or a player not
+    /// here.
     pub(crate) fn press_transmute(
         &mut self,
         session: SessionId,

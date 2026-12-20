@@ -1,20 +1,5 @@
-//! Wall turrets and their clock (G6, plan §2): the kind-155 cells of values 6 to 8 the cave's
-//! ground lays (`CaveSites::turrets`), shooting by data/traps.yaml's rows (OBSERVED 15 s, 7.0).
-//!
-//! - **Arming.** A turret is armed when its column enters a player's view ([`column_view`], the
-//!   column view's disc), its first look at its slot in the next period on the cave's clock (its
-//!   age, ours for the world clock: `traps::next_slot`); once no player sees its column for
-//!   `drop_after_ms` its look is dropped.
-//! - **A look.** With no player, dead or alive, within the row's reach of its muzzle it looks again
-//!   `idle_look` later (not aligned); else its next look is its slot in the next period, set
-//!   before the muzzle's test. A muzzle cell (its face, data bits 27 and 28: 0 +z, 1 +x, 2 −z,
-//!   3 −x) of milk does nothing; one of another block no harder than `muzzle_hit.power` takes
-//!   `min(amount, left)` and goes to air in the same frame, actor 0, and the turret does not
-//!   shoot; an open muzzle shoots at the nearest living player not `noaggro` within reach
-//!   (`Instance::aim`: its box's middle, led at the row's speed), from the cell's centre + the
-//!   muzzle along its face, the row's life, the cave's mask. No line of sight.
-//! - Its projectile's impact is the engine's (one `SetVelocity`, the 0x146 cloud on a hit, none
-//!   at the end of its life); the cloud is [`super::clouds`]'s.
+//! Runs wall turrets and their clock: the kind-155 cells of values 6 to 8 the cave's
+//! ground lays (`CaveSites::turrets`), shooting by data/traps.yaml's rows (15 s, 7.0).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::f32::consts::FRAC_PI_2;
@@ -81,7 +66,7 @@ impl Turrets {
     }
 }
 
-/// The cave's clock at `now`, in milliseconds from its making (module docs).
+/// The cave's clock at `now`, in milliseconds from its making.
 fn clock(instance: &Instance, now: Instant) -> u128 {
     now.saturating_duration_since(made(instance, now))
         .as_millis()
@@ -208,7 +193,7 @@ pub fn tick(instance: &mut Instance, now: Instant) -> Vec<Outgoing> {
     events
 }
 
-/// The look at `now` of the turret at `cell` (module docs), its events into `events`: when it
+/// The look at `now` of the turret at `cell`, its events into `events`: when it
 /// looks next, `None` for a cell that is no shooting turret.
 fn look(
     instance: &mut Instance,
@@ -268,7 +253,7 @@ fn look(
     Some(next)
 }
 
-/// The muzzle's block at `pos` hit (module docs): its damage, actor 0, and its change to air in
+/// The muzzle's block at `pos` hit: its damage, actor 0, and its change to air in
 /// the same frame; nothing for one harder than the hit or protected.
 fn clear_muzzle(instance: &mut Instance, pos: BlockPos) -> Vec<Outgoing> {
     let hit = &super::flowers::data().turret.muzzle_hit;

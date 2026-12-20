@@ -1,19 +1,6 @@
 //! Class levels and experience: a player's progress in each class, the experience a kill grants,
 //! and the levels it gains (trvd shows them with the class progression 0x14 and
-//! `GrantExperience`, docs/research/ps4-stub.md section 7).
-//!
-//! FACT, the 103-457 client's table at 0x14135f190 (read by `FUN_140810e80`), the same as the PS4
-//! server stub's (its eboot at 0x18cfbf4): the experience that takes a class from level `l` to
-//! `l + 1` is [`XP_TO_NEXT`]`[l]`, and the table ends at level [`MAX_LEVEL`] with 0xFFFFFFFF. A
-//! class's experience counts up from 0 in each level (0x14 field 1, "experience per class below
-//! the level cap", FACT; the stub's capture: level 6, 101 into it, 1,031 in all).
-//! A kill grants tuning.yaml's xp `kill` (OBSERVED: `GrantExperience (6)` in 6 of 34 of S1's kills,
-//! docs/research/s8-combat.md section 4) × [`crate::stats::StatSheet::experience_factor`]. At the
-//! cap Paragon levels count up in field 10 (the client's own words,
-//! `$PlayerCommand_GetXP_Prestige_Display`: "Level: {0} - Paragon: {1} -- {2} / {3}"; FACT,
-//! `FUN_140645500`), one each [`PARAGON_XP`] (FACT, `FUN_140647240`; INFERRED that kills
-//! fill them at that rate), shown modulo 1,000 (FACT, `FUN_14035e840`). TRV mastery ([`Mastery`])
-//! follows [`libretrv_content::tables::MasteryTable`].
+//! `GrantExperience`).
 
 use libretrv_content::tables::{ExperienceCoin, MasteryTable};
 
@@ -22,11 +9,10 @@ use crate::inventory::InventoryRefusal;
 use crate::moves::{InventoryError, inventory_events};
 use crate::registry::Registry;
 
-/// The highest class level (FACT: the table's last entry is 0xFFFFFFFF there).
+/// The highest class level (the table's last entry is 0xFFFFFFFF there).
 pub const MAX_LEVEL: u32 = 30;
 
-/// The experience that takes a class from level `l` to `l + 1`, at index `l`; index 0 is unused
-/// (FACT).
+/// The experience that takes a class from level `l` to `l + 1`, at index `l`; index 0 is unused.
 pub const XP_TO_NEXT: [u32; MAX_LEVEL as usize] = [
     0, 20, 40, 120, 300, 450, 1_155, 1_500, 2_900, 3_200, 8_110, 13_300, 18_900, 24_570, 34_320,
     44_440, 55_440, 83_160, 118_800, 165_000, 327_600, 354_900, 573_300, 614_250, 826_875, 945_000,
@@ -138,9 +124,7 @@ impl Progress {
 
     /// This progress after `amount` more experience earned in play: [`Progress::gain`], or on a
     /// `trial` class levels up to [`crate::TRIAL_LEVEL`] and no experience once there (module
-    /// docs of `crate::class`). Also how many class levels it gained and how much of `amount`
-    /// counted, which the player is told (`GrantExperience`; 0 at the cap, which the client
-    /// shows in its trial form, `$XPGainedTrialFormat`).
+    /// docs of `crate::class`).
     #[must_use]
     pub fn earned(self, amount: u32, trial: bool) -> (Self, u32, u32) {
         if !trial {
@@ -178,8 +162,8 @@ impl Progress {
         below + u64::from(self.paragon) * u64::from(PARAGON_XP) + u64::from(self.xp)
     }
 
-    /// This progress after an admin's `change` (`trvctl xp grant`, `trvctl level set`;
-    /// ours), and the experience that takes it there, 0 when it goes down.
+    /// This progress after an admin's `change` (`trvctl xp grant`, `trvctl level set`; trvd's
+    /// commands), and the experience that takes it there, 0 when it goes down.
     #[must_use]
     pub fn changed(self, change: ProgressChange) -> (Self, u32) {
         match change {
@@ -189,7 +173,7 @@ impl Progress {
                 (after, u32::try_from(gained).unwrap_or(u32::MAX))
             }
             ProgressChange::SetLevel(level) => {
-                // The Paragon levels stay at the cap (ours).
+                // The Paragon levels stay at the cap.
                 let after = Self::stored(i64::from(level), 0, i64::from(self.paragon));
                 let gained = after.total().saturating_sub(self.total());
                 (after, u32::try_from(gained).unwrap_or(u32::MAX))
@@ -199,7 +183,7 @@ impl Progress {
 }
 
 /// A mastery track: TRV mastery (0x1C4, `prefabs/meta/meta.binfab`), Geode mastery (0x360,
-/// `geodemeta.binfab`) or Battle Level (0x2C2, `pvpmeta.binfab`), which read alike (FACT, the
+/// `geodemeta.binfab`) or Battle Level (0x2C2, `pvpmeta.binfab`), which read alike (the
 /// three components' shared layout and visitor) and each give the stats of their levels under
 /// their own label.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -227,7 +211,7 @@ impl Track {
     }
 
     /// The collectables' multipliers of the track in `content`; the TRV track's for Battle
-    /// Level, whose file pays no collectable's source (FACT, its sources are 23 to 27 alone).
+    /// Level, whose file pays no collectable's source (its sources are 23 to 27 alone).
     #[must_use]
     pub fn multipliers(
         self,
@@ -262,17 +246,15 @@ impl Track {
 
 /// A player's TRV mastery ([`MasteryTable`], the install's track):
 /// its level, the experience into it and the experience gathered in all (0x1C4 fields 1, 3 and 5,
-/// OBSERVED forms). Level 0 is a player without mastery: the client's constructor default, no
-/// 0x1C4 values and no mastery power rank. A world entry raises it to 1 ([`Mastery::entered`]).
+/// Seen forms).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub struct Mastery {
     /// 0 to the track's highest level.
     pub level: u32,
     /// The experience into the level: below what it takes to the next, 0 at the highest.
     pub xp: u32,
-    /// The experience gathered in all, at least what the level and `xp` hold (OBSERVED: the
-    /// official field 5 was that in 8 of 14 own entities and above it in the rest, for a reason
-    /// UNKNOWN).
+    /// The total experience gathered, at least what the level and `xp` hold. The official field 5
+    /// is sometimes above that, for an unknown reason.
     pub total: u64,
 }
 
@@ -293,9 +275,9 @@ impl Mastery {
         Self { level, xp, total }
     }
 
-    /// This mastery as a world entry leaves it against `table`: level 0 becomes 1 (FACT
-    /// `FUN_1406f7120`, the authority's entry, so every official player has mastery 1 at least),
-    /// with what it gathered kept; any other level, and a track without a level 1, stay.
+    /// This mastery as a world entry leaves it against `table`. Level 0 becomes 1
+    /// (`FUN_1406f7120`, the authority's entry, so every official player has mastery 1 at least),
+    /// with what it gathered kept. Any other level, and a track without a level 1, stay.
     #[must_use]
     pub fn entered(self, table: &MasteryTable) -> Self {
         if self.level > 0 || table.max_level() == 0 {
@@ -305,7 +287,7 @@ impl Mastery {
         Self::new(1, 0, total, table)
     }
 
-    /// This mastery after an admin's `change` against `table` (ours): experience fills the levels
+    /// This mastery after an admin's `change` against `table`: experience fills the levels
     /// in turn, none kept past the highest; a level set starts it with no experience into it. The
     /// experience that takes it there comes too, 0 when it goes down.
     #[must_use]
@@ -352,7 +334,7 @@ impl Mastery {
 }
 
 /// Whether an experience coin may be used on a class at `level`: its f4 0 or less, or the class
-/// below f4 and the top level at it or above (FACT, the coin's use test `FUN_1406765c0`).
+/// below f4 and the top level at it or above (the coin's use test `FUN_1406765c0`).
 #[must_use]
 pub fn coin_usable(coin: ExperienceCoin, level: u32) -> bool {
     coin.below_level <= 0
@@ -393,19 +375,9 @@ impl Registry {
     }
 
     /// `session`'s player uses its experience coin `item`: one taken, and its f0 experience given
-    /// to the active class as a kill's is, not boosted nor slowed (FACT text: "When consumed,
-    /// immediately grants 10,000 Experience Points to your currently active class"; the Minor
-    /// Experience Coin's 10,000 takes a class from level 1 to 10, as its text says). A coin of no
-    /// experience with an f4 level, a Class Boost (`item/consumable/xp_level_5_set`, `_25_set`:
-    /// f0 0, f4 5 or 25, FACT), sets the class to that level instead ("Sets your current class to
-    /// level 25", FACT text), told as the experience that took it there (ours).
-    ///
-    /// # Errors
-    ///
-    /// [`InventoryRefusal::NoItem`] for an item that is no coin it holds, one its active class's
-    /// level may not use ([`coin_usable`]), or any coin on a trial class (`$NoTrialClassError`),
-    /// all of which the client tests before it sends (FACT `FUN_14024ae80`);
-    /// [`InventoryError::NotInWorld`].
+    /// to the active class as a kill's is, not boosted nor slowed. Its text: "When consumed,
+    /// immediately grants 10,000 Experience Points to your currently active class". The Minor
+    /// Experience Coin's 10,000 takes a class from level 1 to 10, as its text says.
     pub fn use_experience_coin(
         &mut self,
         session: SessionId,
@@ -456,7 +428,7 @@ impl Registry {
     }
 }
 
-/// An admin's change of a class's progress ([`Progress::changed`]; ours).
+/// An admin's change of a class's progress ([`Progress::changed`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ProgressChange {
     /// This much more experience, levels gained as a kill's are, Paragon levels at [`MAX_LEVEL`].
@@ -479,7 +451,7 @@ mod tests {
     }
 
     #[test]
-    fn experience_fills_levels_in_turn_then_paragon_levels_at_the_cap() {
+    fn experience_fills_then_paragon() {
         let start = Progress::START;
         assert_eq!(start.gain(6), (Progress::at(1, 6), 0));
         // 20 takes level 1 to 2, 40 more to 3; 5 is left.
@@ -506,7 +478,7 @@ mod tests {
     }
 
     #[test]
-    fn an_admins_change_gives_the_experience_it_takes() {
+    fn admin_change_grants_needed_xp() {
         let start = Progress::START;
         assert_eq!(Progress::new(30, 0).total(), 12_119_650);
         assert_eq!(Progress::new(6, 101).total(), 1_031);
@@ -540,7 +512,7 @@ mod tests {
     }
 
     #[test]
-    fn mastery_fills_the_tracks_levels_and_stops_at_its_top() {
+    fn mastery_stops_at_top_level() {
         // Levels 0 to 4 taking 0, 0, 25, 25 and 50 (level 1 at no experience).
         let table = MasteryTable {
             deltas: vec![0, 0, 25, 25, 50],
@@ -634,8 +606,8 @@ mod tests {
     }
 
     #[test]
-    fn an_experience_coins_level_gate_follows_the_exe() {
-        // The Minor Experience Coin: 10,000, any level (FACT, its 0x2E0 s1 f0 and f4).
+    fn xp_coin_gate_follows_exe() {
+        // The Minor Experience Coin: 10,000, any level (its 0x2E0 s1 f0 and f4).
         let coin = ExperienceCoin {
             experience: 10_000,
             below_level: 0,

@@ -1,19 +1,5 @@
 //! The way into the Shadow Tower end to end: the atlas's lobby item lands a player of the lobby's
-//! power rank in the lobby, served once, and refuses one below it. The lobby's stations stand
-//! closed though the store held them open; the window's OPEN of a floor not open to a player, or
-//! without its flux, opens nothing; at the Hard station it takes floor 3's Hard flux once from a
-//! player who cleared floors 1 and 2 on Hard, who stays, and opens it there; a second OPEN takes
-//! nothing. A player's Loot key at the open portal, and a later one's `InteractWithBlock` at its
-//! cell, take them into the run free, whose world data names its Pinnacle's pad on hexes as deep
-//! as wide; once they have left, the run ends and the station stands closed again, its Loot key
-//! moving nobody, as does a floor nobody went into after its linger. An admin's `!floor` opens
-//! past the clears and the Power Rank. In the first room the first in is
-//! shown its next portal closed; its Loot key starts the Cursed Skulls, the mini bosses' first,
-//! whose two waves an admin takes away, then the boss spot's; once those are done the closed portal
-//! goes and the open one comes, and the Loot key there teleports the player on. In a run of a
-//! Pinnacle alone its station opens the next floor at a difficulty its prefabs do not name, and the
-//! window's LOBBY leads back. The kits, the floor sets, the flux, the linger and the power rank's
-//! mastery are made up.
+//! power rank in the lobby, served once, and refuses one below it.
 
 mod support;
 
@@ -349,7 +335,7 @@ fn cleared(store: &mut libretrv_store::Store, account: libretrv_store::AccountId
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_station_opens_its_floor_for_its_flux_until_the_run_ends_and_players_go_in_free() {
+async fn station_opens_floor_for_flux() {
     const ALICE: u64 = 900_000_000_000_811;
     let tower = tower(3);
     let stored = Arc::clone(&tower);
@@ -558,7 +544,7 @@ async fn a_station_opens_its_floor_for_its_flux_until_the_run_ends_and_players_g
 
 /// An admin's `!floor` opens a floor past its clears and rank; a player's is refused.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn an_admin_opens_a_floor_past_its_clears_and_rank_and_floor_is_for_admins() {
+async fn admin_opens_any_floor() {
     const WARDEN: u64 = 900_000_000_000_821;
     const CLIMBER: u64 = 900_000_000_000_822;
     let tower = tower(3);
@@ -610,7 +596,7 @@ async fn an_admin_opens_a_floor_past_its_clears_and_rank_and_floor_is_for_admins
 
 /// A Pinnacle's station opens the next floor, and its LOBBY button leads back.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_pinnacles_station_opens_the_next_floor_and_its_lobby_button_leads_back() {
+async fn pinnacle_opens_next_floor() {
     const ALICE: u64 = 900_000_000_000_831;
     let tower = tower(0);
     let alice_id = Arc::new(std::sync::OnceLock::new());

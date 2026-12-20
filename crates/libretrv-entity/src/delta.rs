@@ -1,10 +1,5 @@
 //! Component deltas built field by field and checked against the [`Schema`], and the run of
 //! components an update carries.
-//!
-//! [`Body`] writes a component whole: its containers start with the reset or clear (encoding.md
-//! section 3.1). Most updates change part of a container instead: a [`Delta`] writes those forms,
-//! under the same checks, and [`UpdateBuilder`] frames bodies and deltas into the run an update
-//! carries.
 
 use libretrv_content::binfab::{self, DeltaEntry, Field, Object, Value};
 use libretrv_content::varint::zigzag;
@@ -17,64 +12,43 @@ use crate::schema::{ComponentDef, Expect, FieldDef, FieldType, Schema};
 use crate::wires;
 
 /// The never-sent fields (flag 0x1) [`Delta::set_observed`] takes, by wire, section and number:
-/// the ones the official server sends and trvd sends after it. The client's writer leaves them
-/// out (FACT); whether its reader takes them is UNKNOWN (the visitor of the component reader
-/// `FUN_1408c5f30` would tell).
+/// the ones the official server sends and trvd sends after it.
 const OBSERVED: [(u64, usize, u64); 11] = [
-    // The locomotion state: raw 4 at each start of a mob and 16 at each stop (OBSERVED 2,531 and
-    // 2,642 times, docs/research/s8-mob-motion.md section 3.3).
+    // The locomotion state: raw 4 at each start of a mob and 16 at each stop (2,531 and
+    // 2,642 times).
     (wires::LOCOMOTION, 0, 0),
     // The key of the state a mob's behaviour is in, in every state change and in the activation
-    // after its birth (OBSERVED, s8-mob-motion.md section 3.3, s7-spawn-and-chat.md section 4.1).
+    // after its birth.
     (wires::BEHAVIOUR, 0, 0),
-    // The same of `minionMelee`'s states, a phoenix's (OBSERVED 109 updates, the new capture N).
+    // The same for `minionMelee`'s states, a phoenix's (109 updates in capture N).
     (wires::MINION_BEHAVIOUR, 0, 0),
-    // The same of a cave critter's `skittish` or `wanderer` states, state 1 in the first update
-    // after its birth (OBSERVED target/agents/notes/geodes gap-1-9 section 5).
+    // The same for a cave critter's `skittish` or `wanderer` states: state 1 in the first update
+    // after its birth.
     (wires::WANDER_BEHAVIOUR, 0, 0),
-    // The same of a cave companion's follower, 1 in its first update and 5 the next frame
-    // (OBSERVED target/agents/notes/geodes companions-eggs section 3).
+    // The same for a cave companion's follower: 1 in its first update and 5 the next frame.
     (wires::FOLLOW_BEHAVIOUR, 0, 0),
     // A player's movement keys, in the official updates of other players' input with their
-    // locomotion state (OBSERVED 4,905 times over 50 players in the hub capture of 2026-10-21,
-    // docs/research/s7-net-events.md section 3.5).
+    // locomotion state (4,905 times over 50 players in the hub capture).
     (wires::INPUT, 0, 0),
-    // A projectile's world time at its spawn, in every mob bullet's spawn: the world clock's
-    // seconds, two shots 2.01 s apart differing by 2.011 (OBSERVED 31 times in S1,
-    // docs/research/s8-mob-attacks.md section 8.2).
+    // The world time at which a projectile spawned, present in every mob bullet spawn: the
+    // world clock in seconds. Two shots 2.01 s apart differ by 2.011 (31 times in S1).
     (wires::PROJECTILE, 0, 1),
-    // A returning projectile's, the same at its spawn (OBSERVED 75 of 75, the new capture N).
+    // The same field of a returning projectile, at its spawn.
     (wires::RETURNER, 0, 1),
-    // A fisher's state 0x202 to the others, 1, 2, 3 and 0 every cast (OBSERVED 9 casts on an
-    // observer, s1).
+    // A fisher's state 0x202 as other players receive it: 1, 2, 3 and 0 on every cast (9 casts
+    // seen by an observer, s1).
     (0x202, 0, 0),
-    // An entity's 0x00 f1, FLT_MAX, in the delves' awake re-sends of devices and mobs (OBSERVED
-    // 1,511 of 2,347 re-sends of kinds 39 and 44, target/agents/notes/delves gap-2-9 section 5.1).
+    // An entity's 0x00 f1, FLT_MAX, in the delves' awake re-sends of devices and mobs
+    // (kinds 39 and 44).
     (wires::ENTITY, 0, 1),
-    // The animation player's f2 (flags 0x3), 4 on a delve checkpoint's and monolith's awake
-    // re-sends (OBSERVED, target/agents/notes/delves gap-2-9 section 5.3).
+    // The animation player's f2 (flags 0x3), set to 4 when a delve checkpoint or monolith is
+    // re-sent on waking (delve captures).
     (0x52, 0, 2),
 ];
 
-/// A component delta under construction: a component's body as `WORLD_ENTITY_UPDATE` field 1 and
-/// a form-A spawn's override list carry it, which the client reads over the component it holds.
-///
-/// A field the delta leaves out keeps the client's value, and so does every element and entry of a
-/// vector or map the delta does not name (FACT, docs/research/protocol-map/encoding.md section
-/// 3.1). Every change is checked against the [`Schema`] as [`Body`] is; [`Delta::set_observed`] is
-/// the one way past the never-sent flag.
-///
-/// [`Delta::encode`] leaves out the reset or clear of a container that changes in part. A
-/// vector's element tag carries its count after the change, which the client resizes it to
-/// (FACT). A map's carries a count the client's reader ignores (FACT); the official server wrote
-/// the map's size after the change (OBSERVED, s8-mob-motion.md section 3.3; meaning INFERRED), and
-/// so does a delta ([`Delta::map_count`]).
-///
-/// A `map` changes in the token form, `(key << 3) | op` (wire 39); a `bigmap` in the op-byte form
-/// (wire 55) and a `stringmap` in the op-byte form keyed by name (wire 63). The client reads a
-/// bigmap in both forms (FACT, `FUN_14091c730`, `FUN_14091c600`); the official server used the
-/// op-byte forms for 0x102's effects and 0x112's cooldowns (OBSERVED, abilities-icemage.md
-/// sections 3.5 and 3.6).
+/// A component delta under construction. It is a component body in the form carried by
+/// `WORLD_ENTITY_UPDATE` field 1 and by a form-A spawn's override list, which the client applies
+/// on top of the component it already holds.
 #[derive(Debug, Clone)]
 pub struct Delta {
     wire: u64,
@@ -103,7 +77,7 @@ enum Edit {
     },
 }
 
-/// What a map delta does to one entry: the ops of encoding.md section 3.1 (FACT).
+/// What a map delta does to one entry: the ops.
 #[derive(Debug, Clone)]
 enum Entry {
     /// Op 1: a fresh entry at the client's defaults, then the value read into it.
@@ -177,10 +151,8 @@ impl Delta {
     }
 
     /// Sets element `index` of the vector `num`, whose count after the change is `count` (the
-    /// client resizes the vector to it, FACT): the value is read into the element the client
-    /// holds, so an object may be partial. Every element of one field takes the same count; an
-    /// index not below it is refused, as the client would skip the element (FACT, encoding.md
-    /// section 3.1). The field is the one vector `num` of the component's sections.
+    /// client resizes the vector to it): the value is read into the element the client
+    /// holds, so an object may be partial.
     pub fn set_index(
         &mut self,
         num: u64,
@@ -358,10 +330,7 @@ impl Delta {
 
     /// Sets field `num` of section `section` whole, a never-sent field (flag 0x1) the official
     /// server was seen sending: section 0's field 0 of 0x58, 0x76, 0x24 and 0x202, and field 1 of
-    /// 0xAE and 0x22A. Whether the client's reader takes them is UNKNOWN.
-    ///
-    /// Every other field is refused ([`BuildError::NotObserved`]); a sent field goes through
-    /// [`Delta::set`].
+    /// 0xAE and 0x22A. Whether the client's reader takes them is unknown.
     pub fn set_observed(
         &mut self,
         section: usize,
@@ -396,9 +365,9 @@ impl Delta {
         Ok(self)
     }
 
-    /// The delta's bytes: each section's changed fields in ascending number, a vector's elements
-    /// in ascending index and a map's entries in ascending key, every section of the component
-    /// closed by END, as [`Body::encode`] writes a body ([`Delta`]).
+    /// Encodes the delta: each section's changed fields in ascending field number, a vector's
+    /// elements in ascending index and a map's entries in ascending key, with every section of
+    /// the component closed by END, as [`Body::encode`] writes a body ([`Delta`]).
     pub fn encode(&self) -> Vec<u8> {
         let def = self.def();
         let payloads = Payloads::of(
@@ -658,7 +627,7 @@ fn is_map(kind: FieldType) -> bool {
 
 /// A run of components as `WORLD_ENTITY_UPDATE` field 1 and a form-A spawn's field 1 carry it,
 /// `{[uleb wire][uleb length][body]}*`, the client reading each body over the component it holds
-/// (FACT, `FUN_1408c5f30`, docs/research/protocol-map/entities.md sections 4 and 8): the framing
+/// (`FUN_1408c5f30`): the framing
 /// of [`crate::EntityBuilder`]'s components, without the entity's header.
 #[derive(Debug, Clone, Default)]
 pub struct UpdateBuilder {
@@ -677,7 +646,6 @@ impl UpdateBuilder {
         self
     }
 
-    /// Appends a delta.
     pub fn push_delta(&mut self, delta: &Delta) -> &mut Self {
         self.components.push((delta.wire(), delta.encode()));
         self
@@ -708,13 +676,13 @@ mod tests {
     use crate::{Change, ComponentView, EntityBuilder, NamedPatch, Note, Obj, Patch, UpdateView};
     use libretrv_content::varint;
 
-    // OBSERVED delta forms of the official server, as view.rs's tests read them
-    // (docs/research/s8-mob-motion.md section 3.3, s7-net-events.md section 8), not goldens.
+    // Delta forms the official server was seen to send, as view.rs's tests read them,
+    // not captures.
 
     /// 0x84 f2, a vector of 53 varints, element 0 set to 9: the hide mask of a conveyance in
     /// build mode.
     const HIDE_MASK: [u8; 8] = [0xbe, 0x02, 0xd0, 0x06, 0x04, 0x12, 0x08, 0x1e];
-    /// 0x0E f1, modifier 0 added: the `npcmovement` slow (×0.3 on stat 8).
+    /// 0x0E f1, modifier 0 added: the `npcmovement` slow ( * 0.3 on stat 8).
     const SLOW_ON: [u8; 41] = [
         0xce, 0x01, 0xae, 0x01, 0x02, 0x00, 0x10, 0x10, 0x08, 0x24, 0x9a, 0x99, 0x99, 0x3e, 0x38,
         0x0b, b'n', b'p', b'c', b'm', b'o', b'v', b'e', b'm', b'e', b'n', b't', 0x46, 0xff, 0xff,
@@ -881,8 +849,8 @@ mod tests {
     }
 
     #[test]
-    fn a_births_deltas_are_built_and_read_back() {
-        // The deltas of a form-A spawn (s7-spawn-and-chat.md section 3.2, with made-up values):
+    fn birth_deltas_round_trip() {
+        // The deltas of a form-A spawn (with made-up values):
         // base stats 0 to 2 of 47 over the prefab's, set in any order.
         let mut stats = Delta::new(wires::STATS).unwrap();
         for (index, value) in [(2, 500.0f32), (0, 6.0), (1, 6.0)] {
@@ -984,7 +952,7 @@ mod tests {
     }
 
     #[test]
-    fn a_slot_changes_the_entity_it_holds_in_place() {
+    fn slot_changes_entity_in_place() {
         // Bar slot 3 of 60: the item keeps its entity and id; its 0x68 field 1 goes false.
         let changes = vec![(0x68, vec![0x10, 0x00, 0x1e])];
         let slot = Obj::new().with(
@@ -1015,7 +983,7 @@ mod tests {
     }
 
     #[test]
-    fn a_vector_of_a_numbered_section_takes_its_elements() {
+    fn numbered_section_vector_elements() {
         // The Deleted list holds a field 0 in each of its two sections: its slots and their
         // timepoints. `set_index` cannot tell them apart; `set_index_in` names the section.
         let mut deleted = Delta::new(0x2aa).unwrap();
@@ -1048,7 +1016,7 @@ mod tests {
     }
 
     #[test]
-    fn a_patched_map_entry_changes_named_elements_of_its_vector_alone() {
+    fn map_patch_changes_named_elements() {
         // The gem inventory 0x2D8: a class's entry patched in place, slot 5 of its twelve.
         let mut gems = Delta::new(0x2d8).unwrap();
         let slot = Obj::new().with(0, Val::Null).with(1, Val::Int(0));
@@ -1238,7 +1206,7 @@ mod tests {
     }
 
     #[test]
-    fn whole_values_are_written_as_a_body_writes_them() {
+    fn whole_values_write_like_body() {
         // Nothing changed: an END per section, as an empty body.
         for wire in [
             wires::HEALTH,
@@ -1272,7 +1240,7 @@ mod tests {
     }
 
     #[test]
-    fn an_update_frames_its_components_as_an_entity_does() {
+    fn update_frames_like_entity() {
         let mut transform = Body::new(wires::TRANSFORM).unwrap();
         transform
             .set(0, Val::Floats(vec![66.5, 87.0, 3.5]))
@@ -1329,7 +1297,7 @@ mod tests {
     }
 
     #[test]
-    fn a_bigmap_changes_in_the_op_byte_form_and_reads_back() {
+    fn bigmap_op_byte_round_trip() {
         // 0x102 f1, the holder's second effect map: an effect added as a prefab reference, one
         // patched in place, one removed, two held after the change (made-up ids and paths).
         let mut effect = Body::new(0x110).unwrap();
@@ -1391,7 +1359,7 @@ mod tests {
     }
 
     #[test]
-    fn a_stringmap_changes_by_name_and_reads_back() {
+    fn stringmap_name_change_round_trip() {
         // 0x112 f2, the cooldowns by item path: one started whole, one patched, one removed,
         // two held after the change (made-up paths and values).
         let entry = Obj::new()

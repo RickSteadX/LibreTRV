@@ -1,10 +1,6 @@
 //! An inventory as the store keeps it (`libretrv_store::items`): a row per filled slot, naming its
-//! container by registry index and its slot by number (a gem slot by the client's gem slot id),
-//! and the quick slots under [`QUICK_SLOTS_KEY`] of the profile's `extra`. A row of the Deleted
-//! list keeps, besides its item's data, when the item came and why (`{"item": …, "trashed":
-//! {"at": …, "reason": …}}`), which decides what a full list gives up, as a row keeps its item's
-//! lock (`"locked"`, [`Item::locked`]) and decay statuses (`"decay"`, [`Item::decay`]). Entity ids
-//! are not kept: loaded items take new ones.
+//! container by registry index and its slot by number. A gem slot is named by the client's gem
+//! slot id. The quick slots sit under [`QUICK_SLOTS_KEY`] of the profile's `extra`.
 
 use libretrv_store::ItemRow;
 use serde_json::{Map, Value};
@@ -33,13 +29,13 @@ pub enum RowRefusal {
     /// Its slot lies past the container's size.
     #[error("a slot past the container's size")]
     PastCapacity,
-    /// Its data does not read as an item's.
+    /// Its data doesn't read as an item's.
     #[error("item data that does not read")]
     BadData,
 }
 
 /// The slot number the store keeps for local slot `at` of `kind`: for the gem inventory the gem
-/// slot's id, `class × 0x10000 + index` ([`gem_slot_id`]), else `at`.
+/// slot's id, `class * 0x10000 + index` ([`gem_slot_id`]), else `at`.
 #[must_use]
 pub fn stored_slot(kind: ContainerKind, at: usize) -> Option<u32> {
     let stored = if kind == ContainerKind::Gems {
@@ -77,9 +73,9 @@ pub fn row_of(
     })
 }
 
-/// What a row keeps of `item` beside its prefab, with `trashed`, the Deleted list's note of it:
-/// its data, none for a plain item, or the wrapped form when it keeps more; `None`
-/// when a note or a status does not become JSON.
+/// What a row keeps of `item` beside its prefab, with `trashed`, the Deleted list's note of it.
+/// That is its data: none for a plain item, or the wrapped form when it keeps more. `None` when
+/// a note or a status does not become JSON.
 pub(crate) fn row_data(item: &Item, trashed: Option<Trashed>) -> Option<Option<Value>> {
     let data = match &item.data {
         ItemData::Plain => None,
@@ -109,7 +105,7 @@ pub(crate) fn row_data(item: &Item, trashed: Option<Trashed>) -> Option<Option<V
 }
 
 /// The item a row of `prefab` keeps in `data` ([`row_data`]), under a new id from `ids`, and the
-/// Deleted list's note of it; `None` when its data does not read.
+/// Deleted list's note of it. It's `None` when its data doesn't read.
 pub(crate) fn row_item(
     prefab: &str,
     data: Option<&Value>,
@@ -142,9 +138,7 @@ pub(crate) fn row_item(
 
 impl Inventory {
     /// Puts the store's rows into this inventory, each item under a new id from `ids`, over what
-    /// its slot held. A row for a container the inventory lacks, a slot past its container's
-    /// size or data that does not read is left out and returned with the reason; it stays in the
-    /// store.
+    /// its slot held.
     pub fn fill(&mut self, rows: Vec<ItemRow>, ids: &EntityIds) -> Vec<(ItemRow, RowRefusal)> {
         let mut refused = Vec::new();
         for row in rows {
@@ -271,7 +265,7 @@ mod tests {
     }
 
     #[test]
-    fn rows_name_gem_slots_by_the_clients_id() {
+    fn gem_slots_use_client_ids() {
         assert_eq!(
             stored_slot(ContainerKind::Gems, 2 * GEM_SLOTS + 5),
             Some(0x2_0005)
@@ -290,7 +284,7 @@ mod tests {
     }
 
     #[test]
-    fn an_inventory_goes_into_rows_and_back() {
+    fn inventory_rows_round_trip() {
         let ids = EntityIds::new(10);
         let mut inventory = Inventory::new();
         let bag = inventory.container_mut(ContainerKind::Adventure).unwrap();
@@ -369,7 +363,7 @@ mod tests {
     }
 
     #[test]
-    fn rows_the_layout_does_not_take_are_refused() {
+    fn refuses_rows_outside_layout() {
         let ids = EntityIds::new(10);
         let row = |container, slot, data| ItemRow {
             container,
@@ -403,7 +397,7 @@ mod tests {
     }
 
     #[test]
-    fn quick_slots_go_into_the_profile_and_back() {
+    fn quick_slots_round_trip() {
         let mut inventory = Inventory::new();
         inventory
             .quick_slots_mut()

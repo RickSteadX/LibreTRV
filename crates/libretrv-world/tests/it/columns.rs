@@ -149,7 +149,7 @@ pub fn cell_in(column: &KiwiColumn, origin: [i32; 2], pos: [i32; 3]) -> Option<C
 }
 
 #[test]
-fn a_cornerstone_holds_its_lots_whole_column_but_the_cells_the_client_protects() {
+fn cornerstone_holds_lot_column() {
     // A plot on an entry column, whose plaza cell the client protects, a tree's crown over its
     // floor and leaves 179 over it, past the band's top.
     let lot = ENTRY[0];
@@ -180,9 +180,9 @@ fn a_cornerstone_holds_its_lots_whole_column_but_the_cells_the_client_protects()
         .claim_plot(&mut t.store, SessionId(1), plot, t0)
         .unwrap();
 
-    // Step k writes the layer k over the floor and the one k + 1 under it: step 0 the layer
-    // under the floor but the plaza cell, step 5 the crown and a layer of the base, step 179 the
-    // leaves over the band.
+    // Step k writes the layer k over the floor and the one k + 1 under it. Step 0 writes the
+    // layer under the floor but the plaza cell, step 5 the crown and a layer of the base, step
+    // 179 the leaves over the band.
     let [x, z] = lot;
     let at = |[cx, cy, cz]: [usize; 3]| BlockPos::new(x + cx as i32, cy as i32, z + cz as i32);
     let changed = |events: &[WorldEvent]| -> Vec<BTreeSet<BlockPos>> {
@@ -266,7 +266,7 @@ fn a_cornerstone_holds_its_lots_whole_column_but_the_cells_the_client_protects()
 }
 
 #[test]
-fn edits_and_objects_are_baked_into_the_encoded_column() {
+fn column_bakes_edits_and_objects() {
     let mut t = harness(terrain());
     assert_eq!(
         t.hub().spawn().y,
@@ -386,7 +386,7 @@ fn edits_and_objects_are_baked_into_the_encoded_column() {
 }
 
 #[test]
-fn a_protection_switch_names_the_players_whose_columns_go_again() {
+fn protection_switch_resends_columns() {
     let mut t = harness(terrain());
     let (alice, bob, carol) = (t.account("Alice"), t.account("Bob"), t.account("Carol"));
     t.join(1, alice);
@@ -442,7 +442,7 @@ fn a_protection_switch_names_the_players_whose_columns_go_again() {
 }
 
 #[test]
-fn the_terrain_keeps_each_cells_class_as_the_cell_shown_has_it() {
+fn terrain_keeps_cell_class() {
     use libretrv_world::block_kinds::CellClass::{self, BulletsOnly, Free, PlayersOnly, WalkSolid};
     use libretrv_world::worlds::{TierWorld, ZoneLevel};
     // The four kinds a player stands on and a walk does not, and a plant only a bullet meets.

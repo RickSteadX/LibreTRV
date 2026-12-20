@@ -1,52 +1,22 @@
 //! The volume a melee attack hits: the melee component 0x6C's shape (field 22, a `KShape`) and the
 //! bone it hangs on (field 15), as the install's ability prefabs hold them.
-//!
-//! FACT, the 103-457 exe. The melee component's hit (`FUN_14076e410`, from `FUN_14076e360` on an
-//! animation event) gathers what overlaps its shape (`FUN_14076f060`; the shape at component
-//! `+0x960`, field 22) placed by `FUN_14076ebe0`: at the bone that field 15 names when the entity
-//! has the component of index 0x29 (INFERRED: its animated model) and field 15 is not empty, else
-//! at the entity's position turned by its yaw alone (a quaternion about the vertical axis). A
-//! second pass takes the bone of field 20 when it is set. The overlap is the physics library's
-//! (Bullet: shape type 10 is its capsule, `FUN_140f56830`), built per kind of `KShape` field 0
-//! (`FUN_14090cec0`, `FUN_14090b390`):
-//!
-//! | Kind | Shape | Fields |
-//! |---:|---|---|
-//! | 0 | none | |
-//! | 1 | a sphere about the anchor | f1 radius |
-//! | 2 | a box about the anchor | f3 its size (`FUN_14090b390` takes half of it each way) |
-//! | 3 | an upright capsule from the anchor up | f1 radius, f2 the length between its caps' centres (its centre at half f2 up, `FUN_14090c840`) |
-//! | 4 | a capsule from the anchor forward | f1 radius, f2 the length between its caps' centres (its centre at half f2 ahead, `FUN_14090ca10`; axis z) |
-//! | 5 | a wedge forward from the anchor | the hull of (±f1, 0..f2, 0) and (±f4, 0..f2, f5): f1 half the near width, f4 half the far width, f5 the length, f2 the height (`FUN_1407f3360`, `FUN_14090d120`) |
-//!
-//! Forward is the anchor's +z, which for an anchor without a bone is the facing, (sin yaw, 0, cos
-//! yaw). The enum is written zigzag (OBSERVED: the knight's `basic_melee` holds 8, kind 4). The
-//! attached shapes of field 6 are empty in every ability prefab of the install (OBSERVED).
-//!
-//! Where a bone is during a swing is the animation's: [`super::Swings`] reads it from the Granny
-//! `.gr2` files (docs/research/w13c-granny-swings.md): the melee component's field 7 names the
-//! animation state (`melee_swing`), the class's animation set the files it plays, and their text
-//! events the hit windows (`hit_begin` to `hit_end`, or a single `hit`). The shape is placed at the
-//! bone's position and turn alone (FACT, `FUN_14076ebe0`: `FUN_1405fa2f0` gives the entity matrix
-//! times the bone's model-space translation, `FUN_1405fa600` the entity turn times the bone's
-//! rotation; no scale reaches the shape). The consumer decides how to sweep it.
 
 use crate::binfab::{self, Object, Value};
 
 use super::attacks::MELEE_COMPONENT;
 use super::{MELEE_STATE_FIELD, Modifier, NamedModifier};
 
-/// MovementSpeed, the stat a swing's slow takes (FACT, the stat names of `FUN_140873600`).
+/// MovementSpeed, the stat a swing's slow takes (the stat names of `FUN_140873600`).
 pub(super) const MOVEMENT_SPEED: i64 = 8;
 
-/// The melee component's field holding its shape (FACT, module docs).
+/// The melee component's field holding its shape.
 pub const MELEE_SHAPE_FIELD: u64 = 22;
-/// The melee component's field naming the bone its shape hangs on (FACT, module docs).
+/// The melee component's field naming the bone its shape hangs on.
 pub const MELEE_BONE_FIELD: u64 = 15;
-/// The melee component's field naming the bone of its second pass (FACT, module docs).
+/// The melee component's field naming the bone of its second pass.
 pub const MELEE_SECOND_BONE_FIELD: u64 = 20;
 
-/// A `KShape` (module docs), lengths in blocks.
+/// A `KShape`, lengths in blocks.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum MeleeShape {
     /// Kind 1: a sphere about the anchor.
@@ -131,7 +101,7 @@ impl MeleeShape {
     }
 }
 
-/// A melee attack's volume (module docs): its shape and the bone it hangs on, `None` for the
+/// A melee attack's volume: its shape and the bone it hangs on, `None` for the
 /// entity's own position and facing.
 #[derive(Debug, Clone, PartialEq)]
 pub struct MeleeVolume {
@@ -146,18 +116,19 @@ pub struct MeleeVolume {
 pub struct BrainSwing {
     /// Field 7: the animation state it plays, whose text events time its hits.
     pub state: String,
-    /// Field 19: the factor on the swinger's MovementSpeed while it plays (FACT, as a player's
-    /// [`super::Melee::cast_modifiers`]; OBSERVED, on at the use, off 1.3 s on, 69 chickens' uses).
+    /// Field 19: the factor on the swinger's MovementSpeed while it plays (as a player's
+    /// [`super::Melee::cast_modifiers`]; seen in 69 chickens' uses: on at the use, off 1.3 s
+    /// later).
     pub slow: Option<f32>,
     /// That modifier itself, which a mob's sheet takes.
     pub mods: Vec<Modifier>,
-    /// Field 23: its cooldown in seconds, 0 for none (OBSERVED, a phoenix's next use 3.52 s or more
-    /// after the last, its `CooldownComplete` at 3.52 s, 5 of 5).
+    /// Field 23: its cooldown in seconds, 0 for none. A phoenix's next use comes 3.52 s
+    /// or more after the last, with its `CooldownComplete` at 3.52 s.
     pub cooldown: f64,
     /// Whether it holds what a walker does not run: another modifier in field 19.
     pub unread: bool,
     /// Field 20, when not empty: the bone its shape is placed at again at each hit moment, the
-    /// two passes taking a target once (FACT `FUN_14076e360`, module docs).
+    /// two passes taking a target once (`FUN_14076e360`).
     pub second: Option<String>,
 }
 
@@ -202,9 +173,9 @@ pub(super) fn volume_of(entity: &binfab::Entity<&[u8]>) -> Option<MeleeVolume> {
     Some(MeleeVolume { shape, bone })
 }
 
-/// A `KShape` object, each field left out at its constructor's value (FACT, the exe's visitor:
-/// kind 1, f1 1, f2 0, f4 1, f5 1, f3 zero); `None` for kind 0, an unknown kind or a size that
-/// is not a finite length.
+/// A `KShape` object, each field left out at its constructor's value (the exe's visitor: kind
+/// 1, f1 1, f2 0, f4 1, f5 1, f3 zero). `None` for kind 0, an unknown kind or a size that is
+/// not a finite length.
 pub(super) fn shape(object: &Object<'_>) -> Option<MeleeShape> {
     let float = |field, default: f32| object.get(field).and_then(Value::as_f32).unwrap_or(default);
     let kind = object.get(0).map_or(Some(1), Value::as_zigzag)?;

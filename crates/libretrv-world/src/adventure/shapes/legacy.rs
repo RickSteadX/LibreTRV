@@ -1,7 +1,6 @@
 //! The legacy shape: the rolling ground and hills of a data/biomes.yaml `ground` row
 //! ([`BiomeGround`], [`Hills`](crate::adventure::Hills)), for the zones no shape family holds: the
-//! sea's, and the Radiant Ruins' land of the worlds stored with recipe versions 1 and 2. Off the
-//! zones' layout, the peaceful hills' cells.
+//! sea's, and the Radiant Ruins' land of the worlds stored with recipe versions 1 and 2.
 
 use libretrv_content::kiwi::Cell;
 
@@ -40,7 +39,6 @@ impl Legacy {
         Self::new(Biome::Peaceful.row(), seeds)
     }
 
-    /// Its row's ground.
     fn ground(&self) -> &'static BiomeGround {
         &self.row.ground
     }
@@ -75,8 +73,7 @@ impl Shape for Legacy {
             // A bed under the water shows the soil.
             surface = soil;
         } else if height < sea {
-            // Dry ground below the sea's level shows its stone (OBSERVED, docs/worldgen.md section
-            // 6).
+            // Dry ground below the sea's level shows its stone.
             (surface, soil) = (ground.stone, ground.stone);
         }
         let mut layers = Layers::plain(surface, soil, stone_at, ground.stone);
@@ -84,8 +81,8 @@ impl Shape for Legacy {
         layers
     }
 
-    /// Its neighbours reach [`super::DEFAULT_REACH`] into a land row as into the redone rows
-    /// (design wg2 3.12, owner question 2, its recommended answer), [`SHORE_BLEND`] into a sea's.
+    /// Its neighbours reach [`super::DEFAULT_REACH`] into a land row as into the redone rows,
+    /// [`SHORE_BLEND`] into a sea's.
     fn reach(&self) -> f64 {
         if self.ground().shore.is_some() {
             SHORE_BLEND

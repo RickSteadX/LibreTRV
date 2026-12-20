@@ -1,42 +1,4 @@
-//! The Cursed Skulls of a Shadow Tower run's rooms (WIKI ST). An awake room stands a totem
-//! ([`Prop::Skulls`], `quest_assault_trigger`: FACT "Cursed Skulls", "Press `[HK:Loot]` to activate
-//! the cursed skulls."; OBSERVED a spawned entity, an interaction's target, in S1) at each of its
-//! quest spots (tag 3) and at its boss spot (tag 4) whose quest has not ended. The Loot key, an
-//! interaction or a hit (the client sends none, FACT) starts its waves ([`Skulls`]); after the last
-//! its quest has ended and its rewards fall. The sources of the rules:
-//! - While its waves run its body's mask is 0 ([`armed_mask`]; OBSERVED, the official start's 0;
-//!   INFERRED, the re-arm); at a quest's end a dungeon chest ([`Prop::QuestChest`]) comes in the
-//!   same tick (OBSERVED, every official quest's end).
-//! - A room with no living player while a wave runs is a wipe: its mobs go, with no death or kill
-//!   (`Sim::take_away`), and its totem is armed again; a Pinnacle's waits `wipe_after` (OBSERVED
-//!   103-463 capture, 2 of 2) and raises its dead [`RAISE_AFTER`] later (OBSERVED, the
-//!   wipe's dead).
-//! - The run's clock starts at its first totem's first start and a wipe does not reset it (OBSERVED
-//!   103-463 capture); a Titan's fall clears the floor in its death's frame (OBSERVED).
-//! - Each totem names its quest ([`WorldEvent::QuestShown`]): the client accepts the Loot key or a
-//!   hit only while that quest is there and not started (FACT, `FUN_14082d200`; OBSERVED, 21 of 21
-//!   official totems), and the HUD counts its waves (FACT, `FUN_140820600`); it stays after its end
-//!   until the room sleeps (OBSERVED).
-//!
-//! The roles are ours: the waves' mobs [`MobRole::Wave`], the mini bosses and the Dream Monster
-//! [`MobRole::MiniBoss`]; a Titan's is `!titan`'s.
-//!
-//! An adventure dungeon's spot may hold Cursed Skulls in place of its boss (OBSERVED, the aw and na
-//! captures: 77 of 294 lair quests, 44 of 99 large dungeons' lesser ones): a lair's boss spot or a
-//! large dungeon's lesser spot, never a recipe lair's or a large dungeon's boss's (0 of 45 each).
-//! The same layout held skulls in one world and a boss in another, so a spot draws once, with a
-//! seed of its own, at its biome's share (biomes.yaml `dungeons.skulls`). Its totem names the
-//! spot's quest, an assault quest in the form of its boss's ([`crate::kill_quests`]): it goes with
-//! its map column, the wave with it, and it ends as the boss's would, its chest at its rewards and
-//! a boss spot's the dungeon's clear (OBSERVED, the 3 ends seen). The quest is one of its biome's
-//! named assaults, drawn with a seed of its spot ([`crate::world_quests`]; OBSERVED, each official
-//! skull quest ran its own fixed two waves); a biome with none holds no skulls. A wipe is as a
-//! room's, among the players within the dungeons' `wake_reach` of it (ours).
-//!
-//! Each quest's end credits it to the players it ran for ([`WorldEvent::QuestCompleted`]): a
-//! room's tag 3 at its end, to the players in its room, by its floor type's name; a boss spot's
-//! with its room's clear (`Instance::clear_if_won`), a Pinnacle's by its floor set's name
-//! (INFERRED: `$Quest_Complete` at each of the 6 Titans' ends of the stboss capture).
+//! The Cursed Skulls of a Shadow Tower run's rooms (wiki ST).
 
 use std::collections::BTreeSet;
 use std::sync::Arc;
@@ -56,12 +18,11 @@ use crate::pads::RoomRun;
 use crate::tower::{Difficulty, FloorQuest, RoomKind, TowerData};
 use crate::worlds::Biome;
 
-/// The salts of an adventure dungeon spot's draws of its skulls and of their quest (ours).
+/// The salts of an adventure dungeon spot's draws of its skulls and of their quest.
 const SKULLS_DRAW: u64 = 0x5c11;
 const SKULL_QUEST_DRAW: u64 = 0x3a0b_0000;
 
-/// How long after a Pinnacle's dead player was taken to its room's arrival it lives again
-/// (module docs; OBSERVED 103-463 capture: 0.08 and 0.12 s).
+/// How long after a Pinnacle's dead player was taken to its room's arrival it lives again.
 pub const RAISE_AFTER: Duration = Duration::from_millis(100);
 
 /// A wave: its mobs' prefabs, one a mob, their role, what each player in its room rolls at the
@@ -70,7 +31,6 @@ pub const RAISE_AFTER: Duration = Duration::from_millis(100);
 pub struct Wave {
     /// The prefabs.
     pub mobs: Vec<String>,
-    /// Their role.
     pub role: MobRole,
     /// The rolls.
     pub loot: Vec<Roll>,
@@ -78,7 +38,7 @@ pub struct Wave {
     pub titan: Option<usize>,
 }
 
-/// A room's Cursed Skulls (module docs): the waves at its quest spots and at its boss spot, how
+/// A room's Cursed Skulls: the waves at its quest spots and at its boss spot, how
 /// far around a totem a wave's mobs stand, and who stands in for a Titan that cannot be born.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Skulls {
@@ -90,7 +50,7 @@ pub struct Skulls {
     pub reach: i32,
     /// Where its quests leave their rewards, from their totems' cells.
     pub rewards: [f32; 3],
-    /// The prefab born in a Titan's place when it cannot be: the Dream Monster's (ours).
+    /// The prefab born in a Titan's place when it cannot be: the Dream Monster's.
     pub stand_in: String,
     /// How long after a Pinnacle's last death its wipe comes.
     pub wipe_after: Duration,
@@ -109,7 +69,7 @@ pub struct Skulls {
 }
 
 impl Skulls {
-    /// The Cursed Skulls of a room of `kind` of `tower` (module docs): a dungeon's two tag-3 waves
+    /// The Cursed Skulls of a room of `kind` of `tower`: a dungeon's two tag-3 waves
     /// and the Dream Monster's, a Pinnacle's one tag-4 wave of its floor's Titan; none for a floor
     /// or floor type the data lacks.
     #[must_use]
@@ -165,7 +125,7 @@ impl Skulls {
         }
     }
 
-    /// An adventure dungeon spot's Cursed Skulls (module docs): the quest `name` of `waves`, at a
+    /// An adventure dungeon spot's Cursed Skulls: the quest `name` of `waves`, at a
     /// quest spot or a boss spot alike, their mobs within `reach` of its totem, its rewards at its
     /// quest's ([`crate::kill_quests::REWARDS`]).
     #[must_use]
@@ -222,7 +182,7 @@ impl Skulls {
         self.boss.iter().any(|wave| wave.titan.is_some())
     }
 
-    /// Where the quest of a totem at the spot `at` leaves its rewards (module docs).
+    /// Where the quest of a totem at the spot `at` leaves its rewards.
     #[must_use]
     pub fn rewards_at(&self, at: [i32; 3]) -> [f32; 3] {
         let [x, y, z] = at.map(|at| at as f32);
@@ -274,8 +234,8 @@ pub enum Stage {
     },
 }
 
-/// The collision mask of an armed totem's body, its prefab's 0x0A f11 (FACT 209); `None` for a
-/// prefab with no rigid body. A totem's is 0 while its waves run (module docs).
+/// The collision mask of an armed totem's body, its prefab's 0x0A f11 (209); `None` for a
+/// prefab with no rigid body. A totem's is 0 while its waves run.
 #[must_use]
 pub fn armed_mask(content: &WorldContent) -> Option<i64> {
     let path = content.data.prop_prefab(Prop::Skulls);
@@ -314,7 +274,7 @@ pub(crate) fn waiting(totem: &Totem) -> WorldEvent {
     }
 }
 
-/// A wave's loot due to a player where its mob fell (module docs), the registry's to roll and
+/// A wave's loot due to a player where its mob fell, the registry's to roll and
 /// drop ([`Instance::take_wave_loot`]).
 #[derive(Debug)]
 pub(crate) struct WaveLoot {
@@ -336,7 +296,6 @@ pub(crate) struct Totem {
     /// Whether it stands at the boss spot (tag 4).
     pub(crate) boss: bool,
     pub(crate) prop: EntityId,
-    /// Its quest's entity.
     pub(crate) quest: EntityId,
     /// Its wave while one runs.
     pub(crate) wave: Option<Running>,
@@ -353,7 +312,6 @@ pub(crate) struct Running {
     /// Its mobs, each with whether its quest told it died.
     pub(crate) mobs: Vec<(EntityId, bool)>,
     pub(crate) since: Instant,
-    /// Whether it is a Pinnacle's Titan's.
     pub(crate) titan: bool,
     /// The Shadow Colosseum's invaders' calls ([`crate::invasions`]).
     pub(crate) called: Option<crate::invasions::Called>,
@@ -369,7 +327,7 @@ impl Running {
 
 impl Instance {
     /// The totems of the room `dungeon`, woken at `origin` as `room`, whose quests have not
-    /// ended (module docs), told of by the caller ([`Instance::quest_shown`]).
+    /// ended, told of by the caller ([`Instance::quest_shown`]).
     pub(crate) fn raise_skulls(
         &mut self,
         origin: [i32; 3],
@@ -419,10 +377,9 @@ impl Instance {
     }
 
     /// The spots of the adventure dungeon `dungeon` of `biome` that hold Cursed Skulls in place of
-    /// a boss (module docs), with their quest: a lair's boss spot `boss` at the biome's `lair`
-    /// share, a large dungeon's lesser spots `lesser` at its `lesser` share, each by its own draw
-    /// and drawing its quest among the biome's assaults; none for a biome with no assault. The
-    /// Shadow Colosseum's boss spot always, with its invasion ([`crate::invasions`]).
+    /// a boss, with their quest. A lair's boss spot `boss` holds them at the biome's `lair` share,
+    /// and a large dungeon's lesser spots `lesser` at its `lesser` share. Each goes by its own
+    /// draw and draws its quest among the biome's assaults. None for a biome with no assault.
     pub(crate) fn skull_spots(
         &self,
         dungeon: &PlacedDungeon,
@@ -466,13 +423,12 @@ impl Instance {
     }
 
     /// The skull spots of a gem world's kit planned as `plan` ([`crate::dungeon_runs::KitPlan`]),
-    /// in a zone of `zone_tags`, in a world made during the events `live`: each controller whose
-    /// quest is an assault, its waves its row's, their mobs born tagged `assaultquest`,
-    /// `dungeon` in a Large, `quest` and the zone's tags (OBSERVED DW, water/gap-1-2 §3: a room
-    /// assault's mobs [assaultquest, dungeon, quest, zone tags]), whose kills pay nothing
-    /// ([`crate::kill_quests::pays`]); or a swarm, its mobs so tagged with its own tag first
-    /// (INFERRED, [`crate::kill_quests`]). Its totem stands on the controller's cell
-    /// ([`Instance::raise_spot_skulls`]).
+    /// in a zone of `zone_tags`, in a world made during the events `live`. Each is a controller
+    /// whose quest is an assault, its waves its row's. Their mobs are born tagged `assaultquest`,
+    /// `dungeon` in a Large, `quest` and the zone's tags (seen in the Drowned World: a room
+    /// assault's mobs [assaultquest, dungeon, quest, zone tags]). Their kills pay nothing
+    /// ([`crate::kill_quests::pays`]). Or it is a swarm, its mobs so tagged with its own tag
+    /// first.
     pub(crate) fn planned_skulls(
         &self,
         dungeon: &PlacedDungeon,
@@ -564,7 +520,7 @@ impl Instance {
         Some((run, run.totems.iter().find(|totem| totem.prop == prop)?))
     }
 
-    /// What a player is told of the quest of the totem `prop` (module docs), after the totem: the
+    /// What a player is told of the quest of the totem `prop`, after the totem: the
     /// quest once the totem may start, then its wave while one runs.
     pub(crate) fn quest_shown(&self, prop: EntityId) -> Vec<WorldEvent> {
         let Some((run, totem)) = self.standing(prop) else {
@@ -573,7 +529,7 @@ impl Instance {
         self.shown(run, totem)
     }
 
-    /// What a player who comes is shown of the awake rooms' ended quests (module docs).
+    /// What a player who comes is shown of the awake rooms' ended quests.
     pub(crate) fn ended_quests_shown(&self) -> Vec<WorldEvent> {
         let runs = self.runs.runs.values();
         let ended = runs.flat_map(|run| run.ended_quests.iter().map(move |totem| (run, totem)));
@@ -639,10 +595,10 @@ impl Instance {
         }
     }
 
-    /// The Loot key or an interaction of the player of `session` at `now`: the waves
-    /// of the totem `named`, or without one of the nearest, that may start within the dungeons'
-    /// `interact_reach` begin, else a Dark Heart's quest so ([`Instance::use_heart`]); `None` when
-    /// none does (or the player is dead), so that a portal in reach takes the key.
+    /// The Loot key or an interaction of the player of `session` at `now`. The waves of the totem
+    /// `named`, or without one of the nearest, that may start within the dungeons'
+    /// `interact_reach` begin. Else a Dark Heart's quest begins so ([`Instance::use_heart`]).
+    /// `None` when none does (or the player is dead), so that a portal in reach takes the key.
     pub(crate) fn use_skulls(
         &mut self,
         session: SessionId,
@@ -673,7 +629,7 @@ impl Instance {
     }
 
     /// The totems players' hits struck since the last call
-    /// ([`crate::instance::Sim::struck_totems`]) start their waves at `now` (module docs).
+    /// ([`crate::instance::Sim::struck_totems`]) start their waves at `now`.
     pub(crate) fn skulls_struck(&mut self, now: Instant) -> Vec<Outgoing> {
         let mut events = self.hearts_struck(now);
         for prop in std::mem::take(&mut self.sim.struck_totems) {
@@ -756,7 +712,7 @@ impl Instance {
             return Vec::new();
         }
         if born.is_empty() && adventure {
-            // Else its quest would end at the next look with no fight (ours).
+            // Else its quest would end at the next look with no fight.
             debug!(world = %self.id(), ?at, "a wave's mobs find no room; its skulls stay armed");
             return Vec::new();
         }
@@ -809,7 +765,7 @@ impl Instance {
         told
     }
 
-    /// The totem `prop`'s body meets hits again when `armed`, else none (module docs).
+    /// The totem `prop`'s body meets hits again when `armed`, else none.
     pub(crate) fn arm(&mut self, prop: EntityId, armed: bool) {
         let mask = if armed {
             armed_mask(self.content()).unwrap_or(0)
@@ -822,9 +778,9 @@ impl Instance {
     }
 
     /// The seed of the mob `mob` of `wave` of `skulls` at `level`, and whether it is born
-    /// fighting: a Titan as `!titan` seeds it at the run's difficulty
-    /// ([`crate::WorldContent::titan_seed`]) that wakes after tuning.yaml's `titan_wake_ms`, else
-    /// its stand-in; any other at the level and the wave's role.
+    /// fighting. A Titan is seeded as `!titan` seeds it, at the run's difficulty
+    /// ([`crate::WorldContent::titan_seed`]), and wakes after tuning.yaml's `titan_wake_ms`. Else
+    /// its stand-in is seeded. Any other is at the level and the wave's role.
     fn wave_seed(
         &self,
         (skulls, level): (&Skulls, u8),
@@ -871,10 +827,11 @@ impl Instance {
         Some((seed, true))
     }
 
-    /// Where `count` mobs of a wave stand around the totem at `at`: the cells within
-    /// `reach` on its level with a block under them and air at feet and head, nearest first, that
-    /// a walk from the totem over such cells side by side reaches (ours: none behind a wall or a
-    /// barricade), in turn when they are fewer; the totem's own without any.
+    /// Where `count` mobs of a wave stand around the totem at `at`. They take the cells within
+    /// `reach` on its level with a block under them and air at feet and head, nearest first.
+    /// Those are cells that a walk from the totem over such cells side by side reaches (none
+    /// behind a wall or a barricade). They are taken in turn when they are fewer, and the totem's
+    /// own without any.
     pub(crate) fn wave_places(&self, at: [i32; 3], reach: i32, count: usize) -> Vec<[i32; 3]> {
         let [x, y, z] = at;
         let open = self.is_open();
@@ -904,12 +861,10 @@ impl Instance {
         cells.map(|[dx, dz]| [x + dx, y, z + dz]).collect()
     }
 
-    /// The Cursed Skulls of the run woken at `origin`, looked at at `now` (module docs): a wipe
-    /// takes the waves' mobs away, with their casts and the mobs they own (a Pinnacle's without
-    /// the casts, once its `wipe_after` passed), and arms their totems again; a wave whose mobs
-    /// are all gone brings the next, and after the last its totem goes and its quest has ended.
-    /// The mobs gone since the last look are told of as died, and those killed leave their wave's
-    /// loot due.
+    /// The Cursed Skulls of the run woken at `origin`, looked at at `now`. A wipe takes the
+    /// waves' mobs away, with their casts and the mobs they own (a Pinnacle's without the
+    /// casts, once its `wipe_after` passed). It arms their totems again. A wave whose mobs are
+    /// all gone brings the next. After the last, its totem goes and its quest has ended.
     pub(crate) fn tick_skulls(&mut self, origin: [i32; 3], now: Instant) -> Vec<Outgoing> {
         let pads = self.pads().cloned();
         let run = self.runs.runs.get(&origin);
@@ -1076,7 +1031,7 @@ impl Instance {
     }
 
     /// The players in the run `run`: a room's in its room, an adventure dungeon's within the
-    /// dungeons' `wake_reach` of it (module docs).
+    /// dungeons' `wake_reach` of it.
     pub(crate) fn players_in_run(
         &self,
         run: &Run,
@@ -1096,10 +1051,7 @@ impl Instance {
     }
 
     /// The quest of the totem `prop` of the run woken at `origin` has ended, its rewards at
-    /// `rewards` (module docs): its totem goes. A room's quest stays, a tag 3's chest comes there,
-    /// and a boss spot's totem that may start now shows its own, to every player present, then a
-    /// tag 3's credit to the players in the room; an adventure dungeon's spot has ended, its
-    /// quest's end, chest and credit the boss's would bring ([`crate::kill_quests`]).
+    /// `rewards`: its totem goes.
     fn end_quest(&mut self, origin: [i32; 3], prop: EntityId, rewards: [f32; 3]) -> Vec<Outgoing> {
         let Some(run) = self.runs.runs.get_mut(&origin) else {
             return Vec::new();
@@ -1160,9 +1112,10 @@ impl Instance {
         events
     }
 
-    /// A quest of the run woken at `origin` ended (module docs): its end credited, `$Quest_Complete`
-    /// told, to each player in the run, with its `name` and the role of the chest it left
-    /// ([`WorldEvent::QuestCompleted`]): a room's players in its room, an adventure dungeon's in it.
+    /// A quest of the run woken at `origin` ended. Its end is credited, `$Quest_Complete` told, to
+    /// each player in the run, with its `name` and the role of the chest it left
+    /// ([`WorldEvent::QuestCompleted`]). A room's are the players in its room, an adventure
+    /// dungeon's those in it.
     pub(crate) fn quest_completed(
         &self,
         origin: [i32; 3],
@@ -1188,7 +1141,7 @@ impl Instance {
         players.collect()
     }
 
-    /// The waves' loot due since the last call (module docs).
+    /// The waves' loot due since the last call.
     pub(crate) fn take_wave_loot(&mut self) -> Vec<WaveLoot> {
         std::mem::take(&mut self.runs.wave_loot)
     }
@@ -1226,7 +1179,7 @@ impl Instance {
         titans.any(|&(mob, told)| !told && (!ents.brain.contains_key(&mob) || ents.dead(mob)))
     }
 
-    /// The dead a Pinnacle's server raises itself, at `now` (module docs): those taken
+    /// The dead a Pinnacle's server raises itself, at `now`: those taken
     /// [`RAISE_AFTER`] ago live again where they went; then each dead player in a Pinnacle that
     /// no wave holds goes to its room's arrival, its `wipe_after` after its death.
     pub(crate) fn raise_dead(&mut self, now: Instant) -> Vec<Outgoing> {

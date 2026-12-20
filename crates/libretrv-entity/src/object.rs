@@ -1,8 +1,7 @@
 //! Objects of the schema's nested classes, built and checked as [`crate::Body`] builds a
 //! component's body: binfab objects no component holds, such as the store's book
 //! (`MTXMetadataBook`) and its purchase answer (`MTXPurchaseUpdate`), which travel as a net event's
-//! text parameter (docs/research/showcase-store.md section 8). The book is read with the binfab
-//! reader (FACT, `FUN_140921250`), so a field left out keeps the constructor's default.
+//! text parameter.
 
 use crate::body::{
     BuildError, Obj, READ_UNSENT, Val, check, check_value, encode_obj, only_section,
@@ -18,10 +17,6 @@ pub struct ObjectBuilder {
 
 impl ObjectBuilder {
     /// An empty object of the schema's class `class`: every field at the client's default.
-    ///
-    /// # Errors
-    ///
-    /// [`BuildError::UnknownClass`] when the schema has no class of that name.
     pub fn new(class: &str) -> Result<Self, BuildError> {
         let def = Schema::get()
             .class(class)
@@ -39,20 +34,12 @@ impl ObjectBuilder {
     }
 
     /// Sets field `num` in the one section of the class that has it.
-    ///
-    /// # Errors
-    ///
-    /// As [`crate::Body::set`].
     pub fn set(&mut self, num: u64, value: Val) -> Result<&mut Self, BuildError> {
         let section = only_section(&self.def().sections, num, &self.class)?;
         self.set_in(section, num, value)
     }
 
     /// Sets field `num` of section `section`.
-    ///
-    /// # Errors
-    ///
-    /// As [`crate::Body::set_in`].
     pub fn set_in(
         &mut self,
         section: usize,
@@ -74,14 +61,7 @@ impl ObjectBuilder {
 
     /// Sets field `num` in the one section of the class that has it, a never-sent field (flag
     /// 0x1) the official server sends in an object the client reads whole: an `MTXProduct`'s
-    /// f26 alone, its kind. The client's binfab reader of a text parameter starts its masks at
-    /// 0, so it takes such a field (FACT, `FUN_140921250` runs `FUN_14091b820`;
-    /// docs/research/protocol-map/encoding.md section 3).
-    ///
-    /// # Errors
-    ///
-    /// [`BuildError::NotObserved`] for any other field; as [`ObjectBuilder::set`] for a value the
-    /// field's type cannot take.
+    /// f26 alone, its kind.
     pub fn set_read(&mut self, num: u64, value: Val) -> Result<&mut Self, BuildError> {
         if !READ_UNSENT.contains(&(self.class.as_str(), num)) {
             return Err(BuildError::NotObserved {
@@ -240,7 +220,7 @@ mod tests {
     }
 
     #[test]
-    fn a_book_holds_products_and_their_entitlements() {
+    fn book_holds_entitlements() {
         let mut grant = ObjectBuilder::new("MTXGrant").unwrap();
         grant
             .set(0, Val::Int(6))
@@ -324,13 +304,13 @@ mod tests {
     }
 
     #[test]
-    fn a_purchase_update_holds_its_price_as_an_mtx_price() {
+    fn purchase_update_holds_mtx_price() {
         let schema = Schema::get().class("MTXPurchaseUpdate").unwrap();
         let fields: Vec<(u64, FieldType, u32)> = schema.sections[0]
             .iter()
             .map(|f| (f.num, f.kind, f.flags))
             .collect();
-        // FACT, the exe's visitor 0x1405acb90 (protocol/components/p1-103-457.yaml).
+        // The exe's visitor 0x1405acb90 (protocol/components/p1-103-457.yaml).
         assert_eq!(
             fields,
             [
@@ -385,9 +365,9 @@ mod tests {
     }
 
     #[test]
-    fn empty_containers_at_any_depth_take_the_tags_the_client_reads() {
+    fn empty_containers_get_client_tags() {
         // A zone with empty arrays, in a scenario with empty ones of its own, in a world
-        // definition: every empty container is written with the element tag the client's reader
+        // definition. Every empty container is written with the element tag the client's reader
         // takes for its field, as its class gives it, however deep it sits.
         let mut zone = ObjectBuilder::new("ScenarioObjective").unwrap();
         zone.set(0, text("$Zq_zone"))
@@ -448,7 +428,7 @@ mod tests {
     }
 
     #[test]
-    fn a_polymorphic_object_holds_the_class_its_f0_names() {
+    fn polymorphic_object_uses_f0_class() {
         let mut portal = ObjectBuilder::new("portaldata").unwrap();
         portal
             .set(29, Val::List(vec![level_requirement()]))

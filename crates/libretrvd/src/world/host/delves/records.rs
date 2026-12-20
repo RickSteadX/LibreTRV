@@ -1,17 +1,6 @@
-//! A run's records on the world host (D6c; plan D6c): the facts a delve's world tells each player
+//! A run's records on the world host: the facts a delve's world sends each player
 //! (`libretrv_world::delves::records`), kept in its account and shown on its own entity, in the
 //! frame of the event (the engine pass).
-//!
-//! - A tier's end: the Star Bar's `delve_tier` row (data/rewards.yaml) with a quest chest's
-//!   counts (`QuestsCompleted`, `DungeonsRank3Completed`), karma `DelveCompletionMinor` and
-//!   `DelveCompletionMajor` +1 (0x2A4 whole, as a lockbox open sends it), `Act::DelveCleared`,
-//!   and the account's `DelveRecord`: completions +1 each, the deepest, and for a cleared tier the
-//!   week's DelveDepth best (2014 private, 2024 public, [`Source::DelveDepth`]) and the own 0x272
-//!   f4, f3 on a vault tier and f5 in a public delve (`protocol::delves::records`).
-//! - The heavy chest's vault entries (0x272 f2) and the key's open (f2 f3).
-//! - The own 0x2D4's trackers are not sent: trvd's own entity holds none (its f0 empty,
-//!   `protocol::boards`), and a patch of a tracker the client lacks makes one with no class
-//!   (notes/missing/build-u20.md, no rig to check). The boards' standings answer the window.
 
 use std::collections::BTreeSet;
 use std::time::Instant;
@@ -34,7 +23,7 @@ use super::super::{Delivery, WorldHost};
 use crate::protocol;
 use crate::protocol::delves::records::{Shown, records_delta};
 
-/// The delve boards' kind of `kind` (FACT, their f0: 0 public, 1 private, 2 challenge).
+/// The delve boards' kind of `kind` (their f0: 0 public, 1 private, 2 challenge).
 pub(crate) const fn board_kind(kind: DelveKind) -> i64 {
     match kind {
         DelveKind::Public => 0,
@@ -59,7 +48,7 @@ pub(in crate::world::host) fn facts(events: &[Outgoing]) -> Vec<(SessionId, Reco
 }
 
 impl WorldHost {
-    /// Keeps and tells each of `facts` (module docs).
+    /// Keeps and tells each of `facts`.
     pub(in crate::world::host) fn keep_delve_records(
         &mut self,
         store: &mut Store,
@@ -91,12 +80,12 @@ impl WorldHost {
         }
     }
 
-    /// `session`'s player's tier `end` (module docs).
+    /// `session`'s player's tier `end`.
     fn delve_tier_end(&mut self, store: &mut Store, session: SessionId, end: &TierEnd) {
         let Some(account) = self.members.get(&session).map(|member| member.account) else {
             return;
         };
-        // The Star Bar's frame first, after the boss death's experience (plan D3b's order).
+        // The Star Bar's frame first, after the boss death's experience (the path's order).
         self.chest_reward(store, session, ChestRole::DelveTier);
         let (kind, depth) = (end.kind, end.depth);
         self.registry
@@ -137,7 +126,7 @@ impl WorldHost {
     }
 
     /// `session`'s player's heavy chest of a delve of `kind` at Unix ms `at_ms`: the week's next
-    /// index, an entry of it per kind the data gives (module docs).
+    /// index, an entry of it per kind the data gives.
     fn delve_vault(&mut self, store: &mut Store, session: SessionId, kind: DelveKind, at_ms: i64) {
         let Some(account) = self.members.get(&session).map(|member| member.account) else {
             return;
@@ -181,9 +170,9 @@ impl WorldHost {
         }
     }
 
-    /// The f5 keys of `session`'s player's public tier: stride·class + the representations it
+    /// The f5 keys of `session`'s player's public tier: stride * class + the representations it
     /// meets (`KLeaderboardDelveClassRepresentation`): 0 its own class, 1 each class of the world's
-    /// players, 2 its own when every player's is it (INFERRED, a lone class 4 wrote 16 to 18).
+    /// players, 2 its own when every player's is it.
     fn class_keys(&self, session: SessionId, stride: i64) -> Vec<u64> {
         let Some(world) = self.registry.world_of(session) else {
             return Vec::new();
@@ -245,7 +234,7 @@ impl WorldHost {
     }
 }
 
-/// `account`'s delve record; `None`, warned, when it does not read (never written over).
+/// `account`'s delve record; `None`, warned, when it doesn't read (never written over).
 fn read(store: &mut Store, account: AccountId) -> Option<DelveRecord> {
     DelveRecord::load(store, account)
         .inspect_err(
@@ -274,9 +263,9 @@ fn save(
         .is_ok()
 }
 
-/// The week's 0x272 records of a cleared tier `end`, its week ending at `ends` (module docs):
-/// f4 the kind's deepest, f3 on a vault tier the three tiers' fastest (key + 0) and deepest
-/// (key + 1), f5 a public tier's deepest under each of `classes`.
+/// The week's 0x272 records of a cleared tier `end`, its week ending at `ends`. f4 is the
+/// kind's deepest. f3, on a vault tier, is the three tiers' fastest (key + 0) and deepest
+/// (key + 1). f5 is a public tier's deepest under each of `classes`.
 fn keep_records(record: &mut DelveRecord, end: &TierEnd, ends: i64, classes: &[u64]) {
     let keys = &RecordsData::builtin().r272;
     let records = &mut record.records;

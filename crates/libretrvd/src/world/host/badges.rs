@@ -1,21 +1,5 @@
 //! Badges earned by play: the badges with a group and rank are owned only once earned, as rows
-//! (`super::collections`), even under an admin's all-collections switch; the tips by all. Each
-//! member's tally keeps per counter the least target of the tiers due next, so that an act reaching
-//! one marks it due. After the think's routing, and at the first think after a join, a due member's
-//! groups pay each tier whose goal is met, lowest rank first ([`WorldHost::pay_badges`]): one
-//! [`WorldHost::give_claim`] of the tier's rewards, whose commit holds the `badges` mark (each
-//! group's highest rank paid) and the tier's mastery, paid or waiting in the Claims window when the
-//! bag is full, so that a tier pays once. Its frame is `GrantExperience`, `OnCompletedBadge`, the
-//! goods, the claims, then 0x1C4. A goal is a counter's (a Shadow Tower boss's through its floor
-//! set), the souls of a dragon, Paragon levels across classes, classes at a level and power rank
-//! (the subclass badge), a class owned for its entitlement, friends made (the store's list),
-//! referrals counted (`super::referrals`), or a tier of no counter met as
-//! data/metrics.yaml's `badges` says. Those of no counter are checked at the join and when what
-//! they read changes: a Paragon level, a level up or a subclass chosen, a class given (a store
-//! purchase, a coin, a claim or an admin's grant), a soul or a recipe item consumed, a friend made. `badges.grant` pays a tier as a crossing would ([`WorldHost::grant_badge`]). The New
-//! Year dragon's tier is met by earning the mount (data/metrics.yaml), whose child rule writes the
-//! bronze badge's row beside it, outside the tier's mark (`super::collections`); the tier then pays
-//! at the next check, and both writes hold once.
+//! (`super::collections`), even under an admin's all-collections switch; the tips by all.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -41,7 +25,7 @@ pub(crate) const BADGES_KEY: &str = "badges";
 type Paid = BTreeMap<String, i64>;
 
 /// The classes the subclass badge's tiers ask at their level and power rank: "Upgrade 15 classes
-/// to Level {0} + Power Rank {1}" (FACT, its text; INFERRED that the status counts so many).
+/// to Level {0} + Power Rank {1}". That the status counts so many is a guess.
 const SUBCLASS_BADGE_CLASSES: usize = 15;
 
 /// `group`'s tier due next above `paid`: the first in file order of a higher rank.
@@ -77,7 +61,7 @@ pub(super) fn badge_recipes(content: &WorldContent) -> Option<BTreeSet<String>> 
 }
 
 impl WorldHost {
-    /// Pays the badge tiers each due member met (module docs).
+    /// Pays the badge tiers each due member met.
     pub(super) fn pay_badges(&mut self, store: &mut Store) {
         let due = self
             .members
@@ -106,7 +90,7 @@ impl WorldHost {
             .as_mut()
             .into_iter()
             .for_each(|t| t.due = false);
-        // A mark that does not read pays nothing; any goal is met, so the next act checks again.
+        // A mark that doesn't read pays nothing; any goal is met, so the next act checks again.
         let Some(mut paid) = self.read_extra::<Paid>(store, account, BADGES_KEY) else {
             warn!("a player's badges paid did not read; none pays");
             let tally = self
@@ -179,7 +163,7 @@ impl WorldHost {
         tally.into_iter().for_each(|tally| tally.due = true);
     }
 
-    /// Whether `session`'s player met `group`'s `tier` (module docs), `consumed` the item it
+    /// Whether `session`'s player met `group`'s `tier`, `consumed` the item it
     /// consumed now.
     fn met(
         &self,
@@ -255,10 +239,6 @@ impl WorldHost {
 
     /// An admin's `badges.grant` of `account`'s tier of `group` at `rank`:
     /// paid and marked as a crossing pays it, under one audit row, or refused.
-    ///
-    /// # Errors
-    ///
-    /// Why it was refused.
     pub(crate) fn grant_badge(
         &mut self,
         store: &mut Store,
@@ -288,7 +268,7 @@ impl WorldHost {
         Ok(())
     }
 
-    /// Pays `account` `group`'s `tier` (module docs), marked in `paid`, its player told when it
+    /// Pays `account` `group`'s `tier`, marked in `paid`, its player told when it
     /// plays as `session`; whether it committed, paid or waiting.
     fn pay_tier(
         &mut self,
@@ -375,10 +355,6 @@ impl WorldHost {
 
     /// `account`'s badges for `badges.list`, its counters as the store keeps them: per group, the
     /// highest rank paid, whether a paid tier waits in the Claims window, and the tier due next.
-    ///
-    /// # Errors
-    ///
-    /// [`StoreError`] when the store fails.
     pub(crate) fn badges_of(
         &mut self,
         store: &mut Store,

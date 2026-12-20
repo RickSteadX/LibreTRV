@@ -1,22 +1,4 @@
 //! The class catalog: the classes a player can switch to.
-//!
-//! The classes come from libretrv-content's class table, one entry per `prefabs/class/*.binfab` (20 on
-//! build 103-455: 18 full classes and two `_ultimate` variants; docs/research/s6-content-census.md
-//! §4). Every class is available whatever its unlock state, so the catalog is also
-//! the list of classes a player may switch to; the `_ultimate` variants are kept and flagged,
-//! though the client's class enum does not name them (trvd's world/classes.rs).
-//!
-//! [`ClassId`] numbering is INFERRED ([`crate::provisional`]): the position in the table sorted by
-//! file stem, from 0. The wire's class numbers differ, and trvd's world/classes.rs translates
-//! them; [`ClassCatalog::with_ids`] takes other numbers where a host wants them.
-//!
-//! Where classes are owned ([`crate::RegistryOptions::starter_class`]), a switch to a class the
-//! player does not own is a trial ([`crate::Registry::on_trial`]): the class changer's TRIAL
-//! sends the same `SetClass (class, 0)` as for an owned class, and the client shows the class as
-//! a trial while its 0x14 f4 entry is not 1 (FACT, 103-457 `FUN_1403042b0`, `FUN_1406462e0`). A
-//! trial earns no experience past [`TRIAL_LEVEL`], takes no experience coin, and its stats lose
-//! the modifiers that need an owned class ([`crate::stats::OWNED_CLASS`]: collection, mastery and
-//! dragon bonuses; FACT `FUN_140645890`). Its levels are kept, and a grant of the class ends it.
 
 use std::collections::HashSet;
 use std::fmt;
@@ -25,13 +7,13 @@ use libretrv_content::tables::ClassInfo;
 
 use crate::error::WorldError;
 
-/// The level a trial class stops at: it earns no experience once there. FACT: the 103-475 exe's
-/// stub at 0x1400c19e0 is `mov eax,4; ret`, the `{0}` of `$XPTrialLimit`, `$XPGainedTrialFormat`
-/// and `$ClassChanger_TrialLimits` (103-457 `FUN_1400c1430`); WIKI (Class Trial Edition, 2016):
-/// trials cap at level 4.
+/// The level a trial class stops at: it earns no experience once there. The 103-475 exe's stub
+/// at 0x1400c19e0 is `mov eax,4; ret`, the `{0}` of `$XPTrialLimit`, `$XPGainedTrialFormat` and
+/// `$ClassChanger_TrialLimits` (103-457 `FUN_1400c1430`). The wiki (Class Trial Edition, 2016)
+/// says trials cap at level 4.
 pub const TRIAL_LEVEL: u32 = 4;
 
-/// A class number (INFERRED numbering, see the module notes). The same value is stored in
+/// A class number. The same value is stored in
 /// libretrv-store's `profile_meta.active_class_id`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct ClassId(pub u32);
@@ -42,7 +24,6 @@ impl fmt::Display for ClassId {
     }
 }
 
-/// One class.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ClassEntry {
     /// Its number.
@@ -157,7 +138,7 @@ impl ClassCatalog {
     }
 
     /// The class of a player with no stored class: the first full class (not a variant) in id
-    /// order, else the first class. Ours ([`crate::provisional`]).
+    /// order, else the first class ([`crate::provisional`]).
     pub fn default_class(&self) -> Option<ClassId> {
         self.entries
             .iter()

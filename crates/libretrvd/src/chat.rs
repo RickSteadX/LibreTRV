@@ -1,72 +1,4 @@
-//! Players' chat lines and admin chat commands. Every line is first held to `limits.chat_line`
-//! and the session's pace ([`refusal`]); one refused gets `CHAT_ERROR` and goes no further. A
-//! chat line the client sends on the AS
-//! (`SD_SEND_CHAT`) that starts with `!` and comes from an account in `admin.chat_accounts` is a
-//! command: trvd carries it out and answers with a system line on the same AS connection
-//! ([`protocol::system_line`]). An empty `admin.chat_accounts`, the default, turns commands off.
-//!
-//! `!floor N` while trvd has a tower is answered the same way: an admin's opens floor N at the
-//! lobby station it stands at, any other player's is refused (`crate::tower::floor_line`). Every
-//! other line, a `!` line of any other account included, is
-//! relayed ([`relay`]) as the official server relayed lines: a player's line
-//! ([`protocol::player_line`]) to each listener's AS connection, and the same line back to the
-//! speaker, whose client shows its own line only so (OBSERVED,
-//! docs/research/s7-spawn-and-chat.md section 6.2). Who hears it goes by its channel:
-//!
-//! | Channel | Who gets the line |
-//! |---|---|
-//! | the say channel of the speaker's world | the players of its world shown the speaker; their clients show it over the speaker's head within 40 blocks and drop it farther away (FACT, [`protocol::player_line`]) |
-//! | the world channel of the speaker's world | the players of its world shown the speaker |
-//! | a global channel the speaker joined | every player in a world who joined a global channel of the same language (the part of its name after `#`), each on its own channel's name: S1's client got the other players' global lines on the name it had joined, 27 of 27 (OBSERVED, s7-spawn-and-chat section 6.2), and a name holds the player's own name (INFERRED) |
-//! | the trade channel, "Trade" (`/join trade`, Settings' "Join Trade Chat"; [`protocol::TRADE_CHANNEL`]) | every player in a world who joined it; no Mastery gate (ours, plan decision 9: a small server), a mute of the global channels mutes it too (ours) |
-//! | a club's channel the speaker's client was joined to (`crate::clubs`), when the speaker's rank holds Speak | every player in any world joined to that channel whose rank holds Listen ([`crate::clubs::chat_listeners`]); a speaker without Speak gets the refusal's line instead |
-//!
-//! A line on any other channel, and a line from a player in no world, is not relayed; one that
-//! repeats a line of the speaker's soon after is refused (`crate::chat_spam`). A line is never
-//! logged, nor a channel's name: the relay logs the channel's kind and how many heard it.
-//!
-//! A whisper (`/whisper` and its aliases w, t and tell, FACT `FUN_1401f7e60`) is a line on
-//! [`protocol::WHISPER_CHANNEL`] with its addressee's name in `CHAT_MESSAGE` field 5: it goes to
-//! the player online of that name, without regard to case, as a player's line on that channel,
-//! and back to the sender as its copy, which the client shows as `To: <name>: <text>`
-//! ([`whisper`]; FACT `FUN_1404bf2c0`). A name online nowhere gets `$ChatError_PlayerOffline`.
-//! The addressee's session notes the sender, whom its `/reply` answers ([`reply`], crate::slash).
-//! A player marked offline (`/hide`, `SD_SET_PRESENCE {0: 0}`, answered `$LS_MarkedOffline`) is
-//! offline to whispers and lists; one in do-not-disturb mode (`/dnd`) refuses them with
-//! `$ChatError_TargetDND` (WIKI: "players cannot whisper or invite you"). A player who ignores
-//! the whisperer (`crate::friends`) is offline to it.
-//!
-//! `/chatlist` lists the players on a channel ([`channel_list`]), `/leave` leaves a global one or
-//! the trade channel ([`leave`]).
-//!
-//! | Command | What it does |
-//! |---|---|
-//! | `!help` | lists the commands and the names `!spawn` takes |
-//! | `!where` | the admin's world and position |
-//! | `!spawn <name> [count]` | brings 1 to [`max_spawn_count`] mobs `name` of the data's roster (data/mobs.yaml) into being beside the admin (a floor's Titan as `!titan` bears it, at Normal), for every player of its world and for those who enter later ([`crate::world::host::WorldHost::spawn_objects`]) |
-//! | `!despawn` | takes every mob spawned in the admin's world away ([`crate::world::host::WorldHost::despawn_objects`]) |
-//! | `!titan <floor> [normal\|hard\|ultra] [health %]` | brings the Titan of that Shadow Tower floor into being beside the admin, a boss at its floor set's level for the difficulty (Normal without one), at that share of its health (whole without one), as `!spawn`'s mobs ([`crate::world::host::WorldHost::spawn_titan`]) |
-//! | `!dungeon [kit] [normal\|hard\|ultra]` | takes the admin into a run of one room of that Shadow Tower kit at the difficulty (Normal without one), free; without a kit it lists them ([`crate::tower::dungeon_line`]) |
-//! | `!arrival [list\|drop <kit>]` | marks the cell the admin stands in, in a tower run's room, as its kit's arrival for the runs made afterwards, and answers with its line for shadow_tower.yaml; lists the marks, or drops a kit's stored one; stored and audited as the server, naming the account ([`crate::tower::arrival_line`]) |
-//! | `!pvp [on\|off]` | says whether every player of the admin's world can damage every other, or switches it; a switch is stored and audited as the server, naming the admin's account ([`crate::world::host::WorldHost::switch_command`]) |
-//! | `!protection [on\|off]` | says whether the official protection of the admin's world holds, or switches it; off, every block of the captured hub can be mined and its players get their map columns again; a switch is stored and audited as the server, naming the admin's account ([`crate::world::host::WorldHost::switch_command`]) |
-//! | `!probe <kind> <hi> <light>` | sends the admin alone a block change of one cell 2 blocks in front of it and 1 above its feet: kind `kind`, the data word `hi`, light `light` (each 0 to 65535), to see a cell the override lists carry ([`protocol::override_lists`]; [`crate::world::host::WorldHost::probe`]); nothing is stored |
-//! | `!stamp <name> [0\|90\|180\|270]` | stamps the game's blueprint `name` (its file stem) into the admin's world as blocks and its entities as placed objects of the server, in front of the admin, turned by the given degrees or else with the admin's facing; every block and object goes through the world's guard, the stamp is stored like any edit and audited as the server, naming the account ([`crate::world::host::WorldHost::stamp`], [`crate::world::stamp`]) |
-//! | `!unstamp` | takes the admin's last stamp back, block by block where nobody changed it since, and its objects still there; audited the same way ([`crate::world::host::WorldHost::unstamp`]) |
-//! | `!pickup` | takes the placed object nearest the admin within reach away, whoever placed it; audited as the server, naming the account; the inventory is not credited ([`crate::world::host::WorldHost::pickup`]) |
-//! | `!blueprints <prefix>` | lists at most [`MAX_LISTED`] blueprint names that start with `prefix` |
-//! | `!drop <prefab> [count]` | drops 1 to [`libretrv_admin::GRANT_MAX`] of the item `prefab` as loot 3 blocks ahead of the admin's player, for it alone: a cube that collects itself, or for gear, gems and what finds no room one that waits for the player's `Loot`; audited as the server, naming the account ([`crate::world::host::WorldHost::drop_items`]) |
-//! | `!give <prefab> [count]` | gives the admin's player 1 to [`libretrv_admin::GRANT_MAX`] (1 without a count) of the item `prefab`, into the container its category names, all of it or nothing; audited as the server, naming the account ([`crate::world::host::WorldHost::grant_items`]) |
-//!
-//! Blueprint names are ASCII letters, digits, `_`, `-` and `.`, at most [`MAX_BLUEPRINT_NAME`]
-//! long (the few stems with spaces or brackets cannot be named). The install's blueprints are
-//! indexed on the first `!stamp` or `!blueprints`, and each blueprint is read off the async
-//! runtime. The last stamp of each admin is kept in memory only: after a restart the stamped
-//! blocks and objects stay and `!unstamp` has nothing to take back. A blueprint entity whose
-//! prefab the install lacks is not placed.
-//!
-//! Command and mob names are matched without regard to case; an unknown command or a bad argument
-//! gets a short system line saying so. Chat text is never logged: a command is logged by its name.
+//! Players' chat lines and admin chat commands.
 
 use std::collections::{BTreeSet, HashSet};
 use std::sync::{Arc, LazyLock};
@@ -98,14 +30,14 @@ pub(crate) fn max_spawn_count(data: &Data) -> usize {
     data.tuning().admin_spawn.offsets.len()
 }
 
-/// Longest mob name `!spawn` takes; ours (the roster's longest is 33).
+/// Longest mob name `!spawn` takes. The roster's longest is 33.
 const MAX_NAME: usize = 48;
 
-/// Longest blueprint name or prefix `!stamp` and `!blueprints` take; ours (the install's longest
-/// stem has 67 characters).
+/// Longest blueprint name or prefix `!stamp` and `!blueprints` take. The game's longest stem
+/// has 67 characters.
 pub(crate) const MAX_BLUEPRINT_NAME: usize = 80;
 
-/// Most names one `!blueprints` lists; ours.
+/// Most names one `!blueprints` lists.
 pub(crate) const MAX_LISTED: usize = 10;
 
 const SPAWN_USAGE: &str = "Usage: !spawn <name> [count 1-5]; !help lists the names.";
@@ -391,7 +323,7 @@ fn parse_items(
     Ok((prefab, count))
 }
 
-/// Whether `name` may name a blueprint, or start one's name (module docs).
+/// Whether `name` may name a blueprint, or start one's name.
 fn blueprint_name(name: &str) -> bool {
     !name.is_empty()
         && name.len() <= MAX_BLUEPRINT_NAME
@@ -682,7 +614,7 @@ pub(crate) async fn run_line(shared: &Arc<Shared>, account: AccountId, line: &st
     reply.text
 }
 
-/// `!pvp`: the switch of the admin's world, set when `on` is given (module docs).
+/// `!pvp`: the switch of the admin's world, set when `on` is given.
 async fn pvp(shared: &Shared, account: AccountId, on: Option<bool>) -> Reply {
     let answered = shared
         .host_of(account)
@@ -706,7 +638,7 @@ async fn pvp(shared: &Shared, account: AccountId, on: Option<bool>) -> Reply {
     }
 }
 
-/// `!protection`: the switch of the admin's world, set when `on` is given (module docs).
+/// `!protection`: the switch of the admin's world, set when `on` is given.
 async fn protection(shared: &Shared, account: AccountId, on: Option<bool>) -> Reply {
     let answered = shared
         .host_of(account)
@@ -735,7 +667,7 @@ async fn protection(shared: &Shared, account: AccountId, on: Option<bool>) -> Re
     }
 }
 
-/// `!probe`: one cell for the admin's client alone (module docs).
+/// `!probe`: one cell for the admin's client alone.
 async fn probe(shared: &Shared, account: AccountId, kind: u16, hi: u16, light: u16) -> Reply {
     let cell = Cell {
         kind,
@@ -896,7 +828,7 @@ fn stamp_refused(name: &str, refusal: &StampRefusal) -> Reply {
     }
 }
 
-/// `!unstamp`: the admin's last stamp taken back (module docs).
+/// `!unstamp`: the admin's last stamp taken back.
 async fn unstamp(shared: &Shared, account: AccountId) -> Reply {
     let taken = shared
         .host_of(account)
@@ -928,7 +860,7 @@ async fn unstamp(shared: &Shared, account: AccountId) -> Reply {
     }
 }
 
-/// `!pickup`: the placed object nearest the admin taken away (module docs).
+/// `!pickup`: the placed object nearest the admin taken away.
 async fn pickup(shared: &Shared, account: AccountId) -> Reply {
     let taken = shared
         .host_of(account)
@@ -960,7 +892,7 @@ async fn pickup(shared: &Shared, account: AccountId) -> Reply {
     }
 }
 
-/// `!give`: `count` of `prefab` for the admin's player (module docs).
+/// `!give`: `count` of `prefab` for the admin's player.
 async fn give(shared: &Shared, account: AccountId, prefab: PrefabPath, count: u32) -> Reply {
     let stack = ItemStack::new(prefab.as_str(), count);
     // The store's form for an account in the audit log.
@@ -1143,7 +1075,7 @@ pub(crate) enum SpawnFailure {
 
 /// `count` mobs of `mob` of `role` beside `account`'s player, as `!spawn` (an ordinary one) and
 /// the admin's `mob.spawn` bring them: the births, then the activations
-/// [`protocol::ACTIVATION_DELAY`] later to the same players (module docs).
+/// [`protocol::ACTIVATION_DELAY`] later to the same players.
 pub(crate) async fn spawn_mobs(
     shared: &Shared,
     account: AccountId,
@@ -1252,7 +1184,7 @@ fn where_text(at: &Whereabouts) -> String {
     )
 }
 
-/// Who hears a player's chat line, by the channel it came on (module docs).
+/// Who hears a player's chat line, by the channel it came on.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Audience {
     /// The say channel of the speaker's world.
@@ -1334,7 +1266,7 @@ pub(crate) fn refusal(shared: &Shared, session: &Session, text: &str) -> Option<
 }
 
 /// Relays `session`'s chat line `text`, which holds no command, on `channel` to those who hear it
-/// and echoes it to the speaker (module docs). Never logs the text or the channel's name.
+/// and echoes it to the speaker. Never logs the text or the channel's name.
 pub(crate) async fn relay(
     shared: &Shared,
     conn: &mut Conn,
@@ -1357,9 +1289,7 @@ pub(crate) async fn relay(
 }
 
 /// [`relay`]'s line to those who hear it; returns the speaker's copy, `None` for a line not
-/// relayed. A line that repeats one of the speaker's last relayed within data/chat_spam.yaml's
-/// `repeat.window_s` (`crate::chat_spam`) goes nowhere, and the speaker gets the system line of
-/// its `repeat.answer` instead (the accounts of `admin.chat_accounts` spared).
+/// relayed.
 pub(crate) async fn spread(
     shared: &Shared,
     session: &Session,
@@ -1480,7 +1410,7 @@ pub(crate) async fn spread(
     ))
 }
 
-/// `session`'s whisper `text` to the player online named `to` (module docs): the addressee's
+/// `session`'s whisper `text` to the player online named `to`: the addressee's
 /// client gets it, and this returns what the sender's gets, its copy or
 /// `$ChatError_PlayerOffline`. Never logs the text or the names.
 pub(crate) fn whisper(shared: &Shared, session: &Session, to: &str, text: &str) -> RawMessage {
@@ -1496,7 +1426,7 @@ pub(crate) fn whisper(shared: &Shared, session: &Session, to: &str, text: &str) 
 }
 
 /// `/reply`'s whisper `text` (crate::slash): to the account whose whisper reached `session`'s
-/// client last, while it is online; else `$ChatError_PlayerOffline` (ours: the wiki's "will
+/// client last, while it is online; else `$ChatError_PlayerOffline` (the wiki's "will
 /// begin a new whisper" has no form trvd knows).
 pub(crate) fn reply(shared: &Shared, session: &Session, text: &str) -> RawMessage {
     let addressee =
@@ -1518,8 +1448,8 @@ fn whisper_to(session: &Session, addressee: &Session, text: &str) -> RawMessage 
     let own = shown_name(session);
     let name = shown_name(addressee);
     if addressee.id != session.id {
-        // A player who ignores the whisperer is offline to it (crate::friends; WIKI the block,
-        // INFERRED the answer).
+        // A player who ignores the whisperer is offline to it (crate::friends). The official
+        // answer is a guess.
         if addressee.hidden() || crate::friends::ignores(addressee, session.account.id) {
             debug!(
                 session = session.id,
@@ -1547,11 +1477,9 @@ fn whisper_to(session: &Session, addressee: &Session, text: &str) -> RawMessage 
     protocol::whisper_echo(session.id, &own, &name, text)
 }
 
-/// `/chatlist`'s answer for `channel` (`CHAT_CHANNEL_LIST_REQUEST`, module docs): the names of
-/// the players online on it, by name, those marked offline left out but the asker; its world's
-/// say and world channels hold every player of its world (ours: the official reach of say is
-/// UNKNOWN). A club's channel gets `$ChatError_InvalidForChannel` (ours), one trvd does not relay
-/// for the player `$ChatError_ChannelDoesNotExist`.
+/// `/chatlist`'s answer for `channel` (`CHAT_CHANNEL_LIST_REQUEST`): the names of the players
+/// online on it, by name. Those marked offline are left out, the asker aside. Its world's say
+/// and world channels hold every player of its world (the official reach of say is Unknown).
 pub(crate) fn channel_list(shared: &Shared, session: &Session, channel: &str) -> RawMessage {
     let Some(audience) = audience(session, channel) else {
         return protocol::chat_error_about(session.id, protocol::CHAT_NO_CHANNEL, channel);
@@ -1577,8 +1505,8 @@ pub(crate) fn channel_list(shared: &Shared, session: &Session, channel: &str) ->
 }
 
 /// `/leave`'s answer for `channel` (`NM_CHANNEL_LEFT`): a global channel or the trade channel
-/// (whatever the case) the player joined is left and confirmed as a world change confirms one
-/// (module docs); its world's channels and a club's get `$ChatError_InvalidForChannel` (ours), any
+/// (whatever the case) the player joined is left and confirmed as a world change confirms one;
+/// its world's channels and a club's get `$ChatError_InvalidForChannel`, any
 /// other `$ChatError_ChannelDoesNotExist`.
 pub(crate) fn leave(session: &Session, channel: &str) -> RawMessage {
     let channel = if channel.eq_ignore_ascii_case(protocol::TRADE_CHANNEL) {
@@ -1664,7 +1592,7 @@ mod tests {
     /// Each line, without regard to case: its command, its usage, an unknown command, or no
     /// command at all.
     #[test]
-    fn each_line_parses_to_its_command_or_its_answer() {
+    fn lines_parse_command_or_answer() {
         let ok = |command| Some(Ok(command));
         let prefab = |path| PrefabPath::new(path).unwrap();
         let give = |path, count| {
@@ -1820,7 +1748,7 @@ mod tests {
     }
 
     #[test]
-    fn errors_are_logged_by_command_name_only() {
+    fn errors_log_command_name_only() {
         assert_eq!(CommandError::Unknown.command(), "unknown");
         let Some(Err(error)) = parse("!spawn nobody") else {
             panic!("an unknown name");
@@ -1908,7 +1836,7 @@ mod tests {
     }
 
     #[test]
-    fn the_help_lists_every_command_and_name() {
+    fn help_lists_every_command() {
         let help = help_text(Data::builtin());
         for word in [
             "!help",

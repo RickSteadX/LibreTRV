@@ -1,10 +1,4 @@
-//! A run's players on the world host (D3c; plan D3c, `libretrv_world::delves::{dpd, death}`):
-//!
-//! - a player's seat at its join: its DelvePlayerData from its account ([`dpd::Seed::of`]: the
-//!   mode's pair of the class it queued with, else its active class; its karma counts; its power
-//!   rank), written before the next flush tells it as op 1;
-//! - a rating fact (`RecordsPart::Rated`): the pair kept in its `DelveRecord`;
-//! - a tombstone's 0xCE: the world's epitaph with the player's shown name, in the spawn.
+//! A run's players on the world host (`libretrv_world::delves::{dpd, death}`).
 
 use libretrv_entity::{Delta, Val};
 use libretrv_store::{Store, WorldId};
@@ -16,7 +10,7 @@ use tracing::warn;
 
 use super::super::WorldHost;
 
-/// 0xCE, the sign text (FACT): f0 the title, f1 the text, each a format string.
+/// 0xCE, the sign text: f0 the title, f1 the text, each a format string.
 const SIGN: u64 = 0xCE;
 
 impl WorldHost {
@@ -30,8 +24,7 @@ impl WorldHost {
         queued.or_else(|| self.classes.wire(self.active_class(session)?))
     }
 
-    /// `session`'s player, just joined to `world`, takes its seat when `world` is a delve's
-    /// (module docs).
+    /// `session`'s player, just joined to `world`, takes its seat when `world` is a delve's.
     pub(in crate::world::host) fn delve_seat_record(
         &mut self,
         store: &mut Store,

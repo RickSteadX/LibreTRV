@@ -1,9 +1,9 @@
 # Playing on a LibreTRV server (auth.mode libre)
 
-A LibreTRV server with `auth.mode: libre` is its own account service. You start TRV from its
-launch kit and log in in the game's own login window; your first login signs you up. Glyph, a
-hosts-file redirect and administrator rights are not needed. Glyph stays installed for patching
-and for official play, which the kit does not touch.
+A LibreTRV server with `auth.mode: libre` runs its own account service. You start TRV from the
+server's launch kit and log in through the game's usual login window; your first login signs you up.
+You do not need Glyph, a hosts-file redirect or administrator rights. Glyph stays installed for
+patching and for official play, and the kit does not touch it.
 
 ## Players
 
@@ -23,8 +23,8 @@ and for official play, which the kit does not touch.
    the code you were given in this box." Type your code there (the box takes letters and digits
    only; leave out the dash) and press OK. A wrong code says so and the box stays; the fifth
    wrong one ends the login, and logging in again gives five more tries.
-5. "Invite accepted! Now type the name you want in game.": type your name in game (3 to 19
-   letters, digits or `_`). Then you start in the tutorial. With open sign-up there is no code:
+5. The box then says "Invite accepted! Now type the name you want in game." Type the name others
+   will see in game (3 to 19 letters, digits or `_`). You then start in the tutorial. With open sign-up there is no code:
    the box asks for your name at once. If the admin approves each sign-up, the loading screen
    shows "Waiting for Session" after the code until the admin does; the box then asks your name.
 6. You have 15 minutes from the first LOGIN to finish this; after that the username is free
@@ -40,14 +40,14 @@ password; the box asks for the reset code, and once you type it the new password
 
 What the game shows:
 
-- **"Failed to connect to auth server"**: the password is wrong, or the username is taken by
+- "Failed to connect to auth server": the password is wrong, or the username is taken by
   someone else, or does not fit the rules above. The game shows only this, also when the server
   is down, or when your address tried too many wrong passwords this minute or your login is
   locked for 15 minutes after ten wrong ones in a row. RETRY clears the form; CANCEL quits the
   game.
-- **"You are not authorized to play this game"** under the form: the password is right, but the
+- "You are not authorized to play this game" under the form: the password is right, but the
   admin has denied the account.
-- **"The server encountered a problem while logging you in. Please try again."**: the server
+- "The server encountered a problem while logging you in. Please try again.": the server
   refused the ticket, for example after 12 hours, after a password change or after a sign-up
   that took too long. Quit and start the game from the kit again.
 
@@ -66,7 +66,7 @@ everywhere.
 
    Put HTTPS in front of it with Caddy (`reverse_proxy 127.0.0.1:8791`) or `tailscale serve`.
    The client checks that the certificate names the host and nothing more. A certificate you make
-   yourself must carry the host's name or IP in its subjectAltName (OBSERVED, spike S0).
+   yourself must carry the host's name or IP in its subjectAltName (tested with the real client).
 3. `trvd auth kit --out DIR` writes the kit: the two scripts, `libre-server.cfg` and, once the key
    exchange's key exists, `server.pem`. Hand the folder to your players.
 4. Sign-up: `trvctl invite create --uses N --days D`; hand the code to the player (`--inviter
@@ -75,7 +75,7 @@ everywhere.
    each sign-up for your approval, add `--approval on` or set `auth.approval: true`; it shows in
    `trvctl account pending` as `signup-<id>`. A sign-up not finished within
    `auth.signup_window` (15 minutes) lapses and frees its username; `trvctl account list` shows
-   one in progress as "(signing up)". trvd's page has its own sign-up form only with
+   one in progress as "(signing up)". trvd's web page shows a sign-up form only with
    `auth.web_signup: true`.
 5. Accounts from before the switch keep their profiles: `trvctl account setup-code <account>`
    gives a one-use code that the player types in the box after a new username and password.
@@ -83,6 +83,6 @@ everywhere.
    password (one day by default). Glyph tickets stop working once `auth.mode` is libre.
 
 Without the hosts block, a crash report from the game goes to Trion's crash server
-(`debug.triongames.com`), with the LibreTRV account id as its user id (FACT, `FUN_140447d90`). A
+(`debug.triongames.com`), with the LibreTRV account id as its user id (`FUN_140447d90`). A
 player who minds can keep that one name in the hosts file. Starting the retail exe, with its
 anti-cheat, from the kit rather than from Glyph is not yet checked on a real Windows machine.

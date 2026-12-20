@@ -1,13 +1,5 @@
-//! The ready station's 0x3BE, portalservice's 0xAC, the own 0x37C and the lair prompt (D4; plan
-//! D4, gap-2-4 §3, floors-boss-chest §6), in the official forms (OBSERVED conn 6, 10 and 18):
-//!
-//! - 0x3BE: s0 empty; s1 {f0 the members whole (int64), f1, f5, f7, f9}; s2 {f0 a timepoint {f0
-//!   Unix ms}, f1, f2 a coordinate}; the fields given. The 457 schema holds no s2, which every
-//!   station sent, so the body is written raw.
-//! - portalservice 0xAC f0, a bigmap of `PortalRecord`: the new entries in the op-1 form {f0 the
-//!   point, f1 the key}, the element tag's count the map's size after.
-//! - The own 0x37C {f0 the region, f1 the one before}.
-//! - `TELEPORT_TO_LAIR_PROMPT` (0x09782BCB), no fields (FACT handler FUN_1404413f0).
+//! The ready station's 0x3BE, portalservice's 0xAC, the player's own 0x37C and the lair prompt, in
+//! the official forms.
 
 use libretrv_codec::generated::exe_103_457 as wire;
 use libretrv_codec::{Message, RawMessage};
@@ -19,11 +11,11 @@ use libretrv_world::delves::station::{StationPart, StationView};
 
 const IN_SCHEMA: &str = "the station's fields are in the component schema, of their types";
 
-/// The ready station's component (OBSERVED, registry index 479).
+/// The ready station's component (registry index 479).
 pub const STATION: u64 = 0x3BE;
-/// The portal service's component (FACT, components.md).
+/// The portal service's component.
 pub const PORTALS: u64 = 0xAC;
-/// The current zone ids, on the own entity (FACT, components.md).
+/// The current zone ids, on the player's own entity.
 pub const ZONES: u64 = 0x37C;
 
 /// The component `part` writes, its wire and body; `None` for a net event alone and for the
@@ -54,7 +46,7 @@ pub fn net(entity: EntityId, part: &StationPart) -> Option<RawMessage> {
     }
 }
 
-/// 0x3BE's body of `view` (module docs).
+/// 0x3BE's body of `view`.
 #[must_use]
 pub fn station(view: &StationView) -> Vec<u8> {
     let int = |number: u64, value: i64| Field {
@@ -107,7 +99,7 @@ pub fn station(view: &StationView) -> Vec<u8> {
 }
 
 /// portalservice's 0xAC in a delve's entry: f0 `entries` (key, point), empty at the start
-/// (OBSERVED 3 of 3; the hub's holds its portals, entry.md §2), a late joiner's those added since.
+/// (the hub's holds its portals), a late joiner's those added since.
 #[must_use]
 pub fn portals_entry(entries: &[(u64, [f32; 3])]) -> Vec<u8> {
     // Written by hand: the entity crate writes a whole bigmap in the map form, the official
@@ -149,7 +141,7 @@ fn portal_record(key: u64, at: [f32; 3]) -> Obj {
 }
 
 /// `WORLD_ENTITY_UPDATE` of the portal service `service`: 0xAC f0's `entries` (key, point) added
-/// in the op-1 form, `count` the map's size after (module docs).
+/// in the op-1 form, `count` the map's size after.
 #[must_use]
 pub fn portals(service: u64, count: u64, entries: &[(u64, [f32; 3])]) -> RawMessage {
     let mut delta = Delta::new(PORTALS).expect(IN_SCHEMA);
@@ -168,10 +160,10 @@ pub fn portals(service: u64, count: u64, entries: &[(u64, [f32; 3])]) -> RawMess
 mod tests {
     use super::*;
 
-    /// The station's, the portalservice's and the zone's bytes are the capture's forms (conn 6;
-    /// our values in them).
+    /// The station's, the portalservice's and the zone's bytes are the official forms, with
+    /// trvd's values in them.
     #[test]
-    fn the_station_parts_are_the_official_forms() {
+    fn station_parts_match_official() {
         let i64s = |v: i64| v.to_le_bytes();
         // The spawn: s1 f7 24, s2 f1 1.
         let spawn = StationView {

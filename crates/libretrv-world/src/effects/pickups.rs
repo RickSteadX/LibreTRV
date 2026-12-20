@@ -1,21 +1,7 @@
-//! Pickups (0x1D4 with its 0x4E; the item's 0x1D8): a drop gives each player near its f0 loot cubes
-//! of its item, every player told of all in one frame (OBSERVED: 40 for 8 players in the hub), at
-//! the middle of the holder's block (OBSERVED 45 of 45), tossed up at every cube's speed, up to
-//! tuning.yaml's `loot.pickup_toss_out` to the side.
-//!
-//! Near is in play and within its f19 of the holder, ours: of the hub's batch, extrapolated by last
-//! velocity, the farthest of the 5 placed players with cubes stood about 44.5 blocks off, and past
-//! reach the nearest without about 46.5. Three within reach got none, why is UNKNOWN (each last
-//! told 4.9 s or more before, the others under 3 s). A personal drop (f14) is for one player, the
-//! one at its caster's chain's root, if near; else for none (INFERRED; OBSERVED for a player's own
-//! drop, 2 of 2).
-//!
-//! The server picks up, with no `Loot` (OBSERVED, 0 on the own set): tuning.yaml's
-//! `loot.pickup_after_ms` on, each cube flies to its player wherever it stands, as a looted cube
-//! does, with its item's 0x1D8 on that player as a hit's effects, the player's own (ours; OBSERVED
-//! map f0, in that frame), and goes when its flight is over (OBSERVED 5 of 5, a tick after). A cube
-//! whose player left, or is out of play, goes at once. At most [`MAX_PICKUPS`] are in the air: the
-//! rest of a drop never comes (ours).
+//! Pickups (0x1D4 with its 0x4E; the item's 0x1D8). A drop gives each player near its f0 loot cubes
+//! of its item. Every player is sent all of them in one frame. They come at the middle of the
+//! holder's block, tossed up at every cube's speed, up to tuning.yaml's `loot.pickup_toss_out` to
+//! the side.
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -30,7 +16,7 @@ use crate::instance::Sim;
 use crate::inventory::ItemData;
 use crate::loot::{CUBE_TOSS_SPEED, LootCube, flight};
 
-/// The most cubes of drops one world keeps (ours, a bound on what a chain of drops sends at once).
+/// The most cubes of drops one world keeps (a bound on what a chain of drops sends at once).
 pub(crate) const MAX_PICKUPS: usize = 1024;
 
 /// A cube of a drop, from its birth to its going.
@@ -47,7 +33,7 @@ pub(crate) struct Pickup {
 }
 
 impl Sim {
-    /// `drop`'s cubes round the `holder`, cast by `caster`, at `now` (module docs).
+    /// `drop`'s cubes round the `holder`, cast by `caster`, at `now`.
     pub(super) fn drop_pickups(
         &mut self,
         (holder, caster): (EntityId, EntityId),
@@ -140,8 +126,7 @@ impl Sim {
         }
     }
 
-    /// A toss up at [`CUBE_TOSS_SPEED`], uniform in a disc of `out` to the side (OBSERVED: 11.0 on
-    /// 417 tossed of 425 cubes, the others 0; to the side p50 1.81 of 2.56).
+    /// A toss up at [`CUBE_TOSS_SPEED`], uniform in a disc of `out` to the side.
     fn pickup_toss(&mut self, out: f32) -> [f32; 3] {
         let out = out * self.dice.unit().sqrt();
         let (dz, dx) = (std::f32::consts::TAU * self.dice.unit()).sin_cos();
@@ -152,7 +137,7 @@ impl Sim {
         ]
     }
 
-    /// What is due of the cubes by `now` (module docs).
+    /// What is due of the cubes by `now`.
     pub(crate) fn tick_pickups(&mut self, now: Instant) -> Application {
         let mut application = Application::default();
         let content = Arc::clone(&self.content);

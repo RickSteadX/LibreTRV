@@ -29,7 +29,7 @@ fn block_of(content: &WorldContent, kind: i64, value: i64) -> Block {
 }
 
 #[test]
-fn lava_hurts_a_wading_player_not_a_mounted_one_chocolate_slows_a_mob_and_melty_ice_melts() {
+fn lava_chocolate_and_ice_effects() {
     let Some(root) = install_root() else {
         return;
     };

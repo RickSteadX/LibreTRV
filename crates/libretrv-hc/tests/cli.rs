@@ -1,11 +1,6 @@
-//! The trv-hc binary: the guard runs first, keys load the way trvd loads them, and `login`,
-//! `walk` and `class` work end to end against the scripted fake server of libretrv-client's tests,
-//! which plays the official server's side as captures show it.
-//!
-//! Every connection goes to 127.0.0.1. Refusal tests use official and reserved addresses that
-//! the guard refuses before any socket exists. Tests that need the real key material (the
-//! git-ignored `secrets/framing-p1.yaml`, or the install copy under `TRV/`) skip with a note
-//! when it is absent and never print it.
+//! The trv-hc binary: the guard runs first, and keys load the way trvd loads them. `login`, `walk`
+//! and `class` work end to end against the scripted fake server of libretrv-client's tests. That
+//! server plays the official server's side as captures show it.
 
 #[path = "../../libretrv-client/tests/support/mod.rs"]
 mod support;
@@ -182,7 +177,7 @@ async fn the_guard_refuses_before_anything_else() {
 /// A script that stops reading the JSON lines (`trv-hc ... --json | head -1`) must not make
 /// trv-hc panic. Regression: `println!` panicked on the closed pipe (exit status 101).
 #[test]
-fn a_closed_stdout_is_not_a_panic() {
+fn closed_stdout_does_not_panic() {
     let (reader, writer) = std::io::pipe().expect("pipe");
     drop(reader);
     let output = std::process::Command::new(env!("CARGO_BIN_EXE_trv-hc"))
@@ -222,7 +217,7 @@ async fn usage_and_key_source_errors() {
 }
 
 #[tokio::test]
-async fn keys_that_do_not_match_the_profile_are_refused() {
+async fn refuses_mismatched_profile_keys() {
     let (key, iv) = support::test_key_bytes();
     let dirs = test_dirs(key, iv, [0x11; 16]);
     let output = libretrv_hc(&[
@@ -250,7 +245,7 @@ async fn keys_that_do_not_match_the_profile_are_refused() {
 }
 
 #[tokio::test]
-async fn login_prints_the_trace_as_json_lines() {
+async fn login_prints_json_trace() {
     let (key, iv) = support::test_key_bytes();
     let dirs = test_dirs(key, iv, key);
     let server = FakeServer::bind().await;
@@ -258,10 +253,7 @@ async fn login_prints_the_trace_as_json_lines() {
     let script = tokio::spawn(async move {
         let mut seen = serve_login(&server).await;
         // While the client stays: another player arrives, and AS keepalives must get the
-        // clock ping. The run ends with the logout notice of a game exit. A keepalive the
-        // client reads before its entry is done is answered but not traced (its events start
-        // in game), and the AS connection can overtake the world's entry frame under load:
-        // keepalives through the stay make some of them arrive in game.
+        // clock ping.
         seen.world.send(&player_full_data(77, SPAWN)).await;
         for _ in 0..KEEPALIVES {
             seen.as_conn.send(&keepalive()).await;
@@ -352,7 +344,7 @@ async fn login_prints_the_trace_as_json_lines() {
 }
 
 #[tokio::test]
-async fn login_failure_prints_the_trace_and_the_error() {
+async fn login_failure_prints_trace() {
     let (key, iv) = support::test_key_bytes();
     let dirs = test_dirs(key, iv, key);
     let server = FakeServer::bind().await;
@@ -387,7 +379,7 @@ async fn login_failure_prints_the_trace_and_the_error() {
 }
 
 #[tokio::test]
-async fn walk_sends_a_square_and_prints_its_steps() {
+async fn walk_sends_square_prints_steps() {
     let (key, iv) = support::test_key_bytes();
     let dirs = test_dirs(key, iv, key);
     let server = FakeServer::bind().await;
@@ -448,7 +440,7 @@ async fn walk_sends_a_square_and_prints_its_steps() {
 }
 
 #[tokio::test]
-async fn class_sends_set_class_and_prints_the_others_events() {
+async fn class_sends_set_class() {
     let (key, iv) = support::test_key_bytes();
     let dirs = test_dirs(key, iv, key);
     let server = FakeServer::bind().await;

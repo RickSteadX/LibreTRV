@@ -1,7 +1,6 @@
 //! Synthetic hub entries: the lines of an entry file in the form `trvcap world-entry` writes
 //! them, players trvd builds into a shared entry file (`trv-world-entry/2`) with the
-//! synthetic builder, and a reader for the entity other players are shown. Nothing here comes from
-//! a capture or an install.
+//! synthetic builder, and a reader for the entity other players are shown.
 
 use std::path::Path;
 use std::sync::Arc;
@@ -18,10 +17,10 @@ use super::base64;
 pub const STARTER: i64 = 0;
 
 /// Whether every mark of the synthetic class bodies (`SYNTHETIC_MARK`) in `bytes`, a store's
-/// files or one of its values, begins the prefab path of an item a new player holds, its starter
-/// weapons and blocks (`PlayerBuilder::starter_items`), whole or as much as a page of the store
-/// kept of it: the store keeps those paths by design, and the class bodies' other strings never
-/// reach it.
+/// files or one of its values, begins the prefab path of an item a new player holds. Those items
+/// are its starter weapons and blocks (`PlayerBuilder::starter_items`). The path may be whole or
+/// as much as a page of the store kept of it. The store keeps those paths by design, and the
+/// class bodies' other strings never reach it.
 pub fn marks_only_held_items(bytes: &[u8]) -> bool {
     let mark = libretrvd::world::content::SYNTHETIC_MARK.as_bytes();
     let dirs: Vec<String> = PlayerBuilder::synthetic()

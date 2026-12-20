@@ -1,4 +1,4 @@
-//! The inventory's rules, one test each (docs/research/gear-inventory.md sections 2 and 3), on
+//! The inventory's rules, one test each, on
 //! made-up items.
 
 use std::sync::Arc;
@@ -16,9 +16,7 @@ const POTION: &str = "item/zq_potion";
 const SCROLL: &str = "item/zq_scroll";
 /// A Shadow hat, which does not stack.
 const HAT: &str = "equipment/zq_hat";
-/// An epic ring.
 const RING: &str = "equipment/zq_ring";
-/// A block.
 const BLOCK: &str = "placeable/zq_block";
 /// A geode companion of no rarity.
 const COMPANION: &str = "item/zq_companion";
@@ -146,7 +144,7 @@ const BAG: ContainerKind = ContainerKind::Adventure;
 const CHEST: ContainerKind = ContainerKind::PersonalChest1;
 
 #[test]
-fn the_standard_layout_has_every_container_but_the_bar() {
+fn standard_layout_skips_bar() {
     let inventory = Inventory::new();
     let sizes: Vec<(ContainerKind, usize)> = inventory
         .containers()
@@ -186,7 +184,7 @@ fn the_standard_layout_has_every_container_but_the_bar() {
 }
 
 #[test]
-fn global_slots_class_slots_and_gem_slots() {
+fn global_class_and_gem_slots() {
     for (kind, first) in [
         (BAG, 0),
         (ContainerKind::Build, 200),
@@ -232,10 +230,10 @@ fn global_slots_class_slots_and_gem_slots() {
 }
 
 #[test]
-fn a_whole_stack_moved_to_an_empty_slot_keeps_its_entity_and_its_quick_slot() {
+fn whole_stack_move_keeps_entity() {
     // S1's and the hub's moves: the destination is given the entity, the source emptied; the
     // quick slot naming the source clears and the stack, come to the destination, fills the
-    // current mode's first empty index (FACT, `FUN_140788960`, `FUN_1407887e0`).
+    // current mode's first empty index (`FUN_140788960`, `FUN_1407887e0`).
     let (items, ids) = (catalog(), ids());
     let mut inventory = small();
     inventory
@@ -262,7 +260,7 @@ fn a_whole_stack_moved_to_an_empty_slot_keeps_its_entity_and_its_quick_slot() {
 }
 
 #[test]
-fn part_of_a_stack_splits_into_a_new_entity() {
+fn partial_stack_splits_off() {
     let (items, ids) = (catalog(), ids());
     let mut inventory = small();
     let potion = put(&mut inventory, BAG, 0, POTION, 5, &ids);
@@ -274,7 +272,7 @@ fn part_of_a_stack_splits_into_a_new_entity() {
 }
 
 #[test]
-fn a_stack_onto_the_same_item_merges_into_the_targets_entity() {
+fn same_item_stack_merges() {
     let (items, ids) = (catalog(), ids());
     let mut inventory = small();
     let first = put(&mut inventory, BAG, 0, POTION, 5, &ids);
@@ -336,7 +334,7 @@ fn anything_else_swaps_the_two_slots() {
 }
 
 #[test]
-fn swaps_need_a_count_valid_slots_and_access() {
+fn swap_checks_count_slots_access() {
     let (items, ids) = (catalog(), ids());
     let mut inventory = small();
     put(&mut inventory, BAG, 0, POTION, 5, &ids);
@@ -363,8 +361,8 @@ fn swaps_need_a_count_valid_slots_and_access() {
 }
 
 #[test]
-fn giving_from_a_chest_to_the_bag_makes_a_new_entity_where_it_goes() {
-    // S1: GiveTo from the first personal chest to the bag with target slot −1 emptied the chest
+fn chest_give_makes_new_entity() {
+    // S1: GiveTo from the first personal chest to the bag with target slot -1 emptied the chest
     // slot and filled the first free bag slot with a new entity of the item.
     let (items, ids) = (catalog(), ids());
     let mut inventory = small();
@@ -382,7 +380,7 @@ fn giving_from_a_chest_to_the_bag_makes_a_new_entity_where_it_goes() {
 }
 
 #[test]
-fn giving_stacks_onto_the_same_item_first() {
+fn give_stacks_same_item_first() {
     let (items, ids) = (catalog(), ids());
     let mut inventory = small();
     put(&mut inventory, CHEST, 0, POTION, 10, &ids);
@@ -487,7 +485,7 @@ fn giving_follows_the_containers_rules() {
 }
 
 #[test]
-fn adding_puts_an_item_where_its_category_says_stacking_first() {
+fn add_places_by_category() {
     let (items, ids) = (catalog(), ids());
     let mut inventory = small();
     put(&mut inventory, BAG, 0, SCROLL, 1, &ids);
@@ -534,7 +532,7 @@ fn adding_puts_an_item_where_its_category_says_stacking_first() {
 }
 
 #[test]
-fn trashing_keeps_valuable_gear_in_the_deleted_list() {
+fn trash_keeps_valuable_gear() {
     let (items, ids) = (catalog(), ids());
     let deleted = ContainerKind::Deleted;
     let mut inventory = small();
@@ -595,11 +593,11 @@ fn trashing_keeps_valuable_gear_in_the_deleted_list() {
     );
 }
 
-/// A collected copy of two in the Deleted list stays collected, all of it: a part split off keeps
-/// the note and may not leave, a part onto a trashed stack of the same item swaps the two stacks
-/// instead, and a sort merges it only with its own kind.
+/// A collected copy of two in the Deleted list stays collected, all of it. A part split off keeps
+/// the note and may not leave. A part onto a trashed stack of the same item swaps the two stacks
+/// instead. A sort merges it only with its own kind.
 #[test]
-fn a_collected_copy_stays_collected_when_split() {
+fn split_keeps_collected_flag() {
     let (items, ids) = (catalog(), ids());
     let deleted = ContainerKind::Deleted;
     let mut inventory = small();
@@ -638,7 +636,7 @@ fn a_collected_copy_stays_collected_when_split() {
 }
 
 #[test]
-fn a_full_deleted_list_gives_up_its_lowest_rarity_or_an_old_item() {
+fn full_deleted_list_evicts_lowest() {
     let (items, ids) = (catalog(), ids());
     let deleted = ContainerKind::Deleted;
     let rolled = |rarity| {
@@ -728,7 +726,7 @@ fn quick_slots_name_one_index_each() {
         .set_quick_slot(QuickSlotMode::Adventure, 0, 0, &items)
         .unwrap();
     assert_eq!(inventory.quick_slots().of(QuickSlotMode::Build)[5], 200);
-    // −1 clears; an index past the mode's or an empty slot is refused.
+    // -1 clears; an index past the mode's or an empty slot is refused.
     inventory
         .set_quick_slot(QuickSlotMode::Build, 5, -1, &items)
         .unwrap();
@@ -748,7 +746,7 @@ fn quick_slots_name_one_index_each() {
 }
 
 #[test]
-fn a_change_says_which_slots_kept_their_entity() {
+fn change_lists_kept_entities() {
     let (items, ids) = (catalog(), ids());
     let mut inventory = small();
     let potion = put(&mut inventory, BAG, 0, POTION, 5, &ids);
@@ -793,7 +791,7 @@ fn a_change_says_which_slots_kept_their_entity() {
 }
 
 #[test]
-fn the_server_puts_an_item_into_an_empty_slot() {
+fn server_fills_empty_slot() {
     let ids = ids();
     let mut inventory = Inventory::new();
     let class = ContainerKind::Class;
@@ -944,7 +942,7 @@ mod properties {
 /// The event item cleanup takes every stack of a listed prefab and of an Event rule whose event
 /// ended, in every container but the Deleted list, and leaves the rest.
 #[test]
-fn the_event_cleanup_takes_listed_and_ended_event_items() {
+fn event_cleanup_removes_items() {
     use libretrv_content::tables::DecayRule;
     let event = |id: &str| DecayRule {
         kind: 6,

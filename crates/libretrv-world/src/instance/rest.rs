@@ -1,10 +1,6 @@
 //! Whether a world may rest: a world with no player, nothing moving and nothing queued thinks
 //! no more until something it holds comes due ([`crate::Registry::rest`]). Each tick step either
 //! needs a player, a moving entity or a queued item, or runs on a clock this module reads.
-//!
-//! A world that has rested long enough may stop ([`crate::Registry::stop_idle`]) when it can come
-//! back as it is: what it holds in memory alone goes into a [`Keepsake`], which its next load in
-//! the same run of trvd takes back; the rest is the store's or the seed's.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Instant;
@@ -44,12 +40,10 @@ impl Rest {
     }
 }
 
-/// What a stopped world held in memory alone, given back at its next load (module docs): its
-/// fog, the dungeons found and cleared and their ended quests, the rewards nobody took
-/// yet, the traps' clock and the cells they changed, the fished pools and the dice. A cleared
-/// dungeon's completion portals and the teleporters stood are entities, not kept: the completion
-/// portals stand again at the load, from the dungeons cleared ([`Instance::come_back`]), the
-/// teleporters as a player comes near.
+/// What a stopped world held in memory alone, given back at its next load. That is its
+/// fog, the dungeons found and cleared and their ended quests, and the rewards nobody
+/// took yet. It also holds the traps' clock and the cells they changed, the fished
+/// pools and the dice.
 #[derive(Debug)]
 pub(crate) struct Keepsake {
     explored: crate::explored::Explored,
@@ -78,9 +72,9 @@ struct Reward {
 }
 
 impl Instance {
-    /// Whether the world can stop and come back as it is (module docs): it rests, no cornerstone
-    /// stands in it (their saves and hosts follow their owners), no flowed liquid lies in it (its
-    /// cells are not stored) and no resident rests past `now`.
+    /// Whether the world can stop and come back as it is. It does when it rests and no
+    /// cornerstone stands in it (their saves and hosts follow their owners). Also no flowed
+    /// liquid may lie in it (its cells are not stored), and no resident may rest past `now`.
     pub(crate) fn stops_whole(&self, now: Instant) -> bool {
         self.settled()
             && self.plots.standing().next().is_none()
@@ -164,11 +158,10 @@ impl Instance {
         }
     }
 
-    /// Whether the world may rest, and until when: busy while it holds a player, a mob, an
-    /// ability entity, an effect, a worn block, a flowing cell, loot, an awake dungeon or an
-    /// awake resident, or anything queued for the tick; else until its next cornerstone reply
-    /// ([`crate::cornerstone`]). The gardens' sweeps go by the registry's wall clock
-    /// ([`crate::Registry::rest`]).
+    /// Whether the world may rest, and until when. It is busy while it holds a player, a mob,
+    /// an ability entity, an effect, a worn block, a flowing cell, loot, an awake dungeon or
+    /// an awake resident. It is also busy with anything queued for the tick. Else it rests
+    /// until its next cornerstone reply ([`crate::cornerstone`]).
     pub(crate) fn rest(&self) -> Rest {
         if !self.settled() {
             return Rest::Busy;
@@ -201,7 +194,7 @@ impl Instance {
         dues.filter(|&due| due != i64::MAX)
     }
 
-    /// Whether nothing in the world moves or waits for the tick (module docs).
+    /// Whether nothing in the world moves or waits for the tick.
     fn settled(&self) -> bool {
         let (sim, ents, runs) = (&self.sim, &self.sim.ents, &self.runs);
         let nobody = sim.players.is_empty();

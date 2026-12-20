@@ -1,17 +1,5 @@
 //! The test client's identity: a test account id, a placeholder email and a locally minted
 //! ticket.
-//!
-//! A ticket here is minted with [`libretrv_codec::mint_local_ticket`]
-//! (docs/research/glyph-ticket-and-handoff.md section 8.1: trvd in glyph mode reads the account id
-//! and the email and ignores the signature), or handed over in process as trvd issued and signed
-//! it for its libre mode ([`TestIdentity::issued`]). There is deliberately no way to load a ticket
-//! from a file, an argument or the environment, so a real Glyph ticket can never travel through
-//! this crate.
-//! Emails must be placeholders under a reserved domain (RFC 2606/6761: `.invalid`, `example.com`,
-//! `example.net`, `example.org`).
-//!
-//! The ticket and the email are held in [`Secret`]s, zeroed on drop; `Debug` prints neither them
-//! nor the account id.
 
 use std::fmt;
 
@@ -82,22 +70,11 @@ pub struct TestIdentity {
 
 impl TestIdentity {
     /// An identity for `account_id` with the placeholder email from [`placeholder_email`].
-    ///
-    /// Use obviously fake ids in tests (such as 12345678); against trvd the id must be one its
-    /// allow-list knows.
-    ///
-    /// # Errors
-    ///
-    /// [`IdentityError::ZeroAccountId`].
     pub fn new(account_id: u64) -> Result<Self, IdentityError> {
         Self::with_email(account_id, &placeholder_email(account_id))
     }
 
     /// An identity with a chosen placeholder email.
-    ///
-    /// # Errors
-    ///
-    /// [`IdentityError`] for account id 0 or an email outside the reserved domains.
     pub fn with_email(account_id: u64, email: &str) -> Result<Self, IdentityError> {
         if account_id == 0 {
             return Err(IdentityError::ZeroAccountId);
@@ -117,10 +94,6 @@ impl TestIdentity {
 
     /// The identity of a ticket trvd issued (`trvctl auth ticket`, or trvd's own code in a test),
     /// its text as trvd handed it over: its account id and its `email`, which is a login name.
-    ///
-    /// # Errors
-    ///
-    /// [`IdentityError::NotATicket`] for text that is not a signed ticket.
     pub fn issued(text: &str) -> Result<Self, IdentityError> {
         let ticket = LocalTicket::from_text(text).ok_or(IdentityError::NotATicket)?;
         let parsed =
@@ -142,7 +115,6 @@ impl TestIdentity {
         self.account_id
     }
 
-    /// The placeholder email.
     #[must_use]
     pub fn email(&self) -> &Secret<String> {
         &self.email

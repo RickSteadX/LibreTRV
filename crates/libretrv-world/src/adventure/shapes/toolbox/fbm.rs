@@ -1,8 +1,5 @@
 //! Octaves of trvd's value noise (`crate::worldgen::value_noise`): each octave half the last's
-//! wavelength, its weight `gain` times the last's, the sum over the weights' in -1 to 1. Three
-//! octaves at gain 1/2 are the legacy ground's `fractal`. With them, a family's data row of such
-//! a fractal ([`Fractal`], the frontier's and the spires'), and an octave's gradient
-//! ([`value_noise_grad`], the candy caves' and the fjord's rivers').
+//! wavelength, its weight `gain` times the last's, the sum over the weights' in -1 to 1.
 
 use serde::Deserialize;
 
@@ -58,10 +55,10 @@ pub(crate) fn value_noise_grad(
     (value, [along_x, along_z])
 }
 
-/// One of trvd's value-noise fractals as a family's data row gives it: `octaves` octaves (3 when
-/// it leaves them out) from the wavelength `wave` (blocks), each next one at half the wavelength
-/// and half the weight, the sum over the weights' (-1 to 1; three octaves are the legacy ground's
-/// `fractal`).
+/// One of trvd's value-noise fractals as a family's data row gives it. It has `octaves` octaves
+/// (3 when it leaves them out) from the wavelength `wave` (blocks). Each next one is at half the
+/// wavelength and half the weight. The sum is over the weights' (-1 to 1; three octaves are the
+/// legacy ground's `fractal`).
 #[derive(Debug, Clone, Copy, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Fractal {
@@ -87,7 +84,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn an_octaves_gradient_matches_its_values_and_trvds_noise() {
+    fn octave_gradient_matches_values() {
         for (x, z) in [(0.0, 0.0), (17.5, -300.25), (-1234.0, 987.0), (55.5, 55.5)] {
             let (v, [gx, gz]) = value_noise_grad(42, 3, x, z, 72.0);
             assert_eq!(v, value_noise(42, 3, x, z, 72.0));

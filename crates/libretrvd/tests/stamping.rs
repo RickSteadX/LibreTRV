@@ -1,8 +1,7 @@
 //! Blueprint stamps end to end: an admin's `!stamp` of a synthetic blueprint, its `!unstamp` and a
-//! second stamp, which outlives a restart (a player who enters again is sent its blocks and its
-//! object, while `!unstamp` has nothing to take back), with the chat replies and the audit rows;
-//! and without blueprints or rights nothing is stamped. Blocks come from the placeholder palette;
-//! the blueprint is built here.
+//! second stamp, which outlives a restart. A player who enters again is sent its blocks and its
+//! object, while `!unstamp` has nothing to take back. Each comes with the chat replies and the
+//! audit rows. Without blueprints or rights nothing is stamped.
 
 mod support;
 
@@ -56,8 +55,8 @@ fn record(pos: [i32; 3], path: &str) -> BlueprintEntity {
     BlueprintEntity { pos, data }
 }
 
-/// A small hut: two solid red voxels, a glass one above, a metal one behind, an anchor (left out
-/// as a block) and two entity records on it, a bare one and one naming the station, which
+/// A small hut: two solid red voxels, a glass one above, a metal one behind, and an anchor (left
+/// out as a block). Two entity records are on it, a bare one and one naming the station, which
 /// becomes a placed object.
 fn hut() -> Blueprint {
     Blueprint {
@@ -219,7 +218,7 @@ async fn a_stamp_outlives_a_restart() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn without_blueprints_or_rights_nothing_is_stamped() {
+async fn no_blueprints_no_stamping() {
     let harness = Harness::start_with(Options {
         chat_accounts: vec![ADMIN_ACCOUNT],
         ..Options::default()

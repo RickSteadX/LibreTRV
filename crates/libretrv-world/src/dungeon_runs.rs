@@ -1,35 +1,6 @@
-//! Dungeons come alive: the mobs of a dungeon a player comes near, its boss, the chest its boss
-//! leaves and its portals ([`PortalPlan`]). The runs are ours until a capture shows a dungeon's run.
-//!
-//! A dungeon wakes when a living player comes within `wake_reach` blocks of its pieces
-//! ([`crate::AdventureGround::dungeons_covering`]), standing its boss ([`boss_of`]), mini bosses
-//! and mobs, each drawn by weight from its biome's lists with a seed of its spot (biomes.yaml
-//! `bosses`, `large_bosses`, `mini_bosses`, `dungeon_mobs`; [`crate::data::MobDraw`]); when its
-//! boss dies it is cleared, with a chest ([`Prop::Chest`]) and its quest portals, and it sleeps
-//! after `sleep_after` without a player near. The dungeons are looked at every `check`, not every
-//! tick (data/tuning.yaml's `dungeons`). The props live on the instance's component stores
-//! (`entities.rs`). A dungeon whose biome's row stands no mob at its spots (biomes.yaml
-//! `dungeons.mobs`, the Sky Realm's lairs, whose boss spot holds a Dark Heart) wakes
-//! `standing_reach` away, with its pieces' stations
-//! ([`crate::dungeons::PlacedDungeon::objects`]); its end comes from its quest ([`end_marks`]).
-//! The sources of the rules:
-//! - A chest takes `chest_per_hit` of its MaxHealth a hit (ours, INFERRED), plays its death at 0
-//!   and goes `break_removal` later (OBSERVED, S1's chest: `SetHealthLocal` 2, 1, 0 at three hits,
-//!   its removal 74 ms after the last); bullets meet its prefab's box (`sweep::Aabb`, FACT kind 2,
-//!   mask 209).
-//! - A dungeon's portals are a plan of its layout ([`PortalPlan`], the exe's rules, FACT): its
-//!   teleporters stand from the first time a player comes within `standing_reach` of it, whether
-//!   it wakes or not, its quest portals from its quest's end; neither goes when it sleeps
-//!   (OBSERVED: the same ids on view re-entry, the portals of dungeons cleared earlier standing).
-//!   A portal takes a player standing within `portal_reach` to its next one's place exactly.
-//! - A reward nobody took yet ([`Prop::is_reward`]: a chest with hits left, a vault a member may
-//!   still open) stands across its dungeon's sleep and its world's idle stop as a portal does, its
-//!   hits and lock as they were (ours: no capture leaves a chest unbroken).
-//! - A Shadow Tower room ([`crate::pads::RoomRun`]) wakes with its floor's mobs and its
-//!   Cursed Skulls ([`crate::skulls`]), and is cleared with its boss spot's quest: a shadow chest
-//!   ([`Prop::ShadowChest`]), its completion portals to the room's exit or, in a quiet part, its
-//!   arrival (ours), a floor's last room its vault ([`crate::locks`]), the run's floor cleared at
-//!   its last room ([`crate::WorldEvent::FloorCleared`]).
+//! Runs live dungeons: the mobs of a dungeon a player comes near, its boss, the chest the boss
+//! leaves, and its portals ([`PortalPlan`]). The run rules are our own until a capture shows a
+//! dungeon run.
 
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
@@ -44,8 +15,8 @@ use crate::events::EntityId;
 use crate::geom::BlockPos;
 use crate::worlds::Biome;
 
-/// How long after their births a dungeon's mobs are activated (OBSERVED: 40 ms after `!spawn`'s
-/// official births, docs/flows.md section 4).
+/// How long after their births a dungeon's mobs are activated (40 ms after `!spawn`'s
+/// official births).
 pub(crate) const ACTIVATE_AFTER: Duration = Duration::from_millis(40);
 
 /// A cleared dungeon's prop; its prefab is biomes.yaml's
@@ -54,10 +25,10 @@ pub(crate) const ACTIVATE_AFTER: Duration = Duration::from_millis(40);
 pub enum Prop {
     /// The boss's chest, of the dungeon's biome and class.
     Chest(Biome, KitClass),
-    /// The boss's chest its kill row names in place of its class's (world_quests.yaml `chest`):
-    /// the `n`th of biomes.yaml's `props.chests.own`, of the dungeon's biome and class, which its
-    /// credit and loot biome are (OBSERVED DW: the sea dragon's egg chest at its Large's end, its
-    /// stars a Large's, gems plan D15).
+    /// The boss's chest its kill row names in place of its class's (world_quests.yaml `chest`).
+    /// It is the `n`th of biomes.yaml's `props.chests.own`, of the dungeon's biome and class,
+    /// which its credit and loot biome are. Seen in the Drowned World: the sea dragon's egg chest
+    /// at its Large's end, its stars a Large's.
     OwnChest(Biome, KitClass, u8),
     /// The "Dungeon Exit Portal" (`portal_questcompleted`), on a completion spot (tag 8).
     Completion,
@@ -73,15 +44,15 @@ pub enum Prop {
     Skulls,
     /// A Sky Realm lair's Dark Heart, its prism quest's trigger ([`crate::dark_hearts`]).
     DarkHeart,
-    /// A Radiant prism its Dark Heart stands, which any hit breaks ([`crate::dark_hearts`]).
+    /// A Radiant prism placed by its Dark Heart, which any hit breaks ([`crate::dark_hearts`]).
     Prism,
-    /// A floor's run's vault, its last room's chest ([`crate::locks`]).
+    /// The vault of a floor's run: the chest of its last room ([`crate::locks`]).
     Vault,
     /// The Everdark Vault, the Shadow Colosseum's chest ([`crate::invasions`]).
     InvasionVault,
     /// The tiny quest offer the Shadow Colosseum's quest leaves beside its vault.
     Offer,
-    /// A delve's device (plan §1.3): its kind here, its prefab, tier and state on the device store
+    /// A delve's device: its kind here, its prefab, tier and state on the device store
     /// ([`crate::delves::devices::DelveDevice`]), its prefab not biomes.yaml's.
     Delve(crate::delves::devices::DeviceKind),
 }
@@ -113,15 +84,14 @@ impl Prop {
         }
     }
 
-    /// Whether it is a portal, which stands until the world goes ([`PortalPlan`]).
+    /// Whether it is a portal, which stays until the world goes ([`PortalPlan`]).
     #[must_use]
     pub const fn is_portal(self) -> bool {
         matches!(self, Self::Completion | Self::Outside | Self::Teleporter)
             || matches!(self, Self::Delve(DeviceKind::Portal))
     }
 
-    /// Whether it is a reward its players take, a chest or a vault, which stands until taken
-    /// (module docs).
+    /// Whether it is a reward its players take, a chest or a vault, which stays until taken.
     #[must_use]
     pub const fn is_reward(self) -> bool {
         self.is_chest()
@@ -177,16 +147,16 @@ impl Prop {
     }
 }
 
-/// The row of biomes.yaml's props that placed a chest, `props.chests` or its own, which trvd's
-/// rewards of play go by: a lair and a Shadow Tower room's quest
-/// place the same prefab, so the prefab cannot tell them.
+/// The row of props in biomes.yaml that placed a chest, `props.chests` or its own, which trvd's
+/// rewards of play go by. A lair and a Shadow Tower room's quest place the same prefab, so the
+/// prefab cannot tell them apart.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ChestRole {
-    /// `props.chests.lair`, a crowd lair's, an outpost's and a shrine's too.
+    /// `props.chests.lair`, also used by crowd lairs, outposts and shrines.
     Lair,
-    /// A large dungeon's room's (its lesser boss's) quest's end, whose chest is a lair's
-    /// (`crate::kill_quests`): no prop's row, its quest credits it.
+    /// The end of the quest of a large dungeon's room (its lesser boss), whose chest is a lair's
+    /// (`crate::kill_quests`). It has no prop row; its quest credits it.
     Room,
     /// `props.chests.large`.
     Large,
@@ -198,13 +168,14 @@ pub enum ChestRole {
     ShadowChest,
     /// `props.vault`.
     Vault,
-    /// A delve tier's end, its boss's death (`delves::records`): no chest, but a quest's rewards.
+    /// A delve tier's end, at its boss's death (`delves::records`): no chest, but a quest's
+    /// rewards.
     DelveTier,
 }
 
 /// Where a dungeon starts, a Shadow Tower room's exit and the admin's start: its outside spot
-/// (tag 11, FACT `QuestTeleporterOutside`) when it has one, else the cell above its root's plug,
-/// its entrance (ours).
+/// (tag 11, `QuestTeleporterOutside`) when it has one, else the cell above its root's plug,
+/// its entrance.
 #[must_use]
 pub fn start_of(dungeon: &PlacedDungeon) -> [f32; 3] {
     let at = dungeon
@@ -218,9 +189,9 @@ pub fn start_of(dungeon: &PlacedDungeon) -> [f32; 3] {
     stand(at)
 }
 
-/// Where `dungeon`'s boss stands: its first boss spot (tag 4), else its first quest spot (tag 3),
-/// in placing order (module docs). The roster's, the world map's record of a lair and the lair
-/// sites' gap take it ([`PlacedDungeon::record_spot`]).
+/// Returns the position of `dungeon`'s boss: its first boss spot (tag 4), otherwise its first quest
+/// spot (tag 3), in placing order. The roster, the world map's record of a lair and the lair sites'
+/// gap use it ([`PlacedDungeon::record_spot`]).
 #[must_use]
 pub fn boss_of(dungeon: &PlacedDungeon) -> Option<[i32; 3]> {
     first_boss(&dungeon.spots()).map(|(_, at)| at)
@@ -232,37 +203,8 @@ fn first_boss(spots: &[(Spot, [i32; 3])]) -> Option<(Spot, [i32; 3])> {
     first(Spot::Boss).or_else(|| first(Spot::Quest)).copied()
 }
 
-/// A dungeon's portals, from its layout: where each stands and where it takes a player
-/// ([`crate::dungeons::Spot`]'s tags; the exe's rules, FACT, docs/worldgen.md section 9).
-///
-/// - Teleporters (`portal_dungeonbasic`): every teleporter spot (tag 7) in placing order, shuffled
-///   by the exe's swap rule (`FUN_1407e3170`: for each `i` from 1, `j` = a draw modulo `i + 1`,
-///   swap `i` and `j`) with draws of the dungeon's own (ours: [`portal_seed`]), each leading to the
-///   next and the last to the first; none for a layout of fewer than two (`FUN_1407e32a0`). OBSERVED:
-///   every teleporter's partner mutual in pairs, three consecutive ones in a ring of three.
-/// - Quest portals (`FUN_14093d310`): "Dungeon Exit Portal" (`portal_questcompleted`) on every
-///   completion spot (tag 8), then "Dungeon Complete Portal" (`portal_questoutside`) on every
-///   outside spot (tag 11), in placing order, in a ring the same way, a lone one leading to itself;
-///   none for a layout with neither tag (INFERRED: the list holds the layout's cells alone).
-///   OBSERVED: the official quests' lists, tag-8 cells first, and the Radiant refuge's 4 portals
-///   on its 4 tag-8 cells at its first Dark Heart's end.
-/// - Each stands on its cell's centre ([`stand`]) and takes a player to the next one's place
-///   exactly (OBSERVED: `TeleportTo` the linked portal's position, 9 of 9).
-///
-/// Those are [`PortalPlan::official`]. Ours, the owner's rule that every dungeon's boss leaves an
-/// exit and every sealed boss room has a way in ([`PortalPlan::of`], with the walks of
-/// [`DungeonReach`]; the exe adds neither, FACT: no fallback in `FUN_14093d310`, and a layout
-/// without the tags stands no portal, OBSERVED 4 of 4 such quest ends):
-/// - when no quest portal stands in the boss's room and takes a player to a place the open air
-///   walks to, a "Dungeon Exit Portal" stands in the room by the boss, first in the ring, where
-///   none of the quest portals stands there; and when that still leaves no exit, a "Dungeon Complete
-///   Portal" at the entrance, next after the first portal in the room;
-/// - when the boss's room is sealed and no teleporter leads into it, a teleporter at the entrance
-///   and one in the room by the boss, leading to each other, beside the layout's ring.
-///
-/// A boss buried in its layout's blocks ([`DungeonReach::buried`]) has no room for either: its
-/// plan stays the exe's; so does one where the world's cells, as a player is shown them, leave a
-/// portal of ours or its place no room to stand (`Instance::standing_plan`).
+/// A dungeon's portals, from its layout: where each is placed and where it takes a player
+/// ([`crate::dungeons::Spot`]'s tags; the exe's rules).
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct PortalPlan {
     /// Its teleporters, in their ring's order.
@@ -276,17 +218,15 @@ pub struct PortalPlan {
 pub struct Portal {
     /// What it is: [`Prop::Teleporter`], [`Prop::Completion`] or [`Prop::Outside`].
     pub prop: Prop,
-    /// Where it stands.
+    /// Its position.
     pub at: [f32; 3],
     /// Where it takes a player: its next one's place.
     pub to: [f32; 3],
 }
 
 impl PortalPlan {
-    /// The portals of `dungeon`, whose cells are `cells` (type docs): the exe's, with ours where
-    /// they leave its boss no exit or its sealed boss room no way in. The Shadow Colosseum's are
-    /// the exe's alone, none: its arena is open to the air, and the official stood no portal at its
-    /// fight's end (OBSERVED c1101b conn 8; its kit holds neither tag), OWNER 2026-12-15.
+    /// Returns the portals of `dungeon`, whose cells are `cells`: the exe's, plus trvd's where the
+    /// exe's leave its boss no exit or its sealed boss room no way in.
     #[must_use]
     pub fn of(dungeon: &PlacedDungeon, cells: &DungeonCells) -> Self {
         if crate::invasions::colosseum_of(dungeon).is_some() {
@@ -296,7 +236,7 @@ impl PortalPlan {
         Self::official(dungeon).with_ways(dungeon, &reach)
     }
 
-    /// The exe's portals of `dungeon`, from its layout's tags alone (type docs).
+    /// The exe's portals of `dungeon`, from its layout's tags alone.
     #[must_use]
     pub fn official(dungeon: &PlacedDungeon) -> Self {
         let spots = dungeon.spots();
@@ -318,8 +258,8 @@ impl PortalPlan {
         }
     }
 
-    /// The plan with ours where it leaves the boss of `dungeon`, walked as `reach` says, no exit
-    /// or its sealed room no way in (type docs).
+    /// The plan plus trvd's portals where it leaves the boss of `dungeon`, walked as `reach` says,
+    /// no exit or its sealed room no way in.
     fn with_ways(mut self, dungeon: &PlacedDungeon, reach: &DungeonReach) -> Self {
         if reach.boss().is_none() || reach.buried() {
             return self;
@@ -375,7 +315,7 @@ fn ring(portals: impl Iterator<Item = (Prop, [i32; 3])>) -> Vec<Portal> {
 }
 
 /// `items` shuffled by the exe's swap rule ([`PortalPlan`]) with the draws of `seed`
-/// (splitmix64, ours).
+/// (splitmix64).
 fn shuffle<T>(items: &mut [T], seed: u64) {
     let mut state = seed;
     for i in 1..items.len() {
@@ -385,40 +325,37 @@ fn shuffle<T>(items: &mut [T], seed: u64) {
     }
 }
 
-/// The seed of `dungeon`'s teleporters' shuffle: a hash of its kit's name alone, so that every
-/// instance of a kit rings its portals in one order (OBSERVED, the Drowned World: both
-/// rainbowtrees' 4 portals in the same order of their heights, water/gap-2-2.md §10; the hash
-/// ours, the official draws being the layout's RNG, not ported).
+/// The seed of `dungeon`'s teleporters' shuffle: a hash of its kit's name alone. So every
+/// instance of a kit rings its portals in one order. In the Drowned World both rainbowtrees' 4
+/// portals ring in the same order of their heights. The hash the official draws is the
+/// layout's RNG, not ported.
 #[must_use]
 pub fn portal_seed(dungeon: &PlacedDungeon) -> u64 {
     crate::worldgen::mix(name_hash(&dungeon.kit.name))
 }
 
-/// The FNV-1a hash of `name` (ours).
+/// The FNV-1a hash of `name`.
 fn name_hash(name: &str) -> u64 {
     name.bytes().fold(0xCBF2_9CE4_8422_2325_u64, |hash, byte| {
         (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01B3)
     })
 }
 
-/// A gem world's kits' contents, its file's `kits` (notes/water/plan.md D14; OBSERVED
-/// water/gap-2-6.md §5-8): who stands in each kit and what its quest controllers run, each kit by
-/// its name ([`crate::dungeons::Kits::named`]: a Large's folder, a lair's archive path). A lair
-/// with no row draws its residents from its biome's `dungeon_mobs` (biomes.yaml) and its quest
-/// from its zone's pool (data/world_quests.yaml `pools`); a Large with no row stands its zone's
-/// ([`KitBook::row`]), and one of a zone with none stands as any adventure dungeon does.
+/// The contents of a gem world's kits, from the `kits` of its file: who is
+/// placed in each kit and what its quest controllers run, each kit by its name
+/// ([`crate::dungeons::Kits::named`]: a Large's folder, a lair's archive path).
 #[derive(Debug, Clone, PartialEq, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct KitBook {
-    /// The most residents a lair stands on its NPC cells (tag 1); a Large fills every one.
+    /// The most residents a lair places on its NPC cells (tag 1); a Large fills every one.
     pub lair_residents: usize,
-    /// How many room controllers a Large stands on its quest cells (tag 3).
+    /// How many room controllers a Large places on its quest cells (tag 3).
     pub rooms: usize,
     /// The share of residents promoted ([`Resident::promoted`]).
     pub promote: f64,
     /// Each kit's row, by its name.
     pub rows: BTreeMap<String, KitRow>,
-    /// The Larges whose rows a zone's Large with no row of its own stands, summed, by the zone's
+    /// The summed rows of the Larges that a zone's Large with no row of its own uses, by the zone's
     /// biome ([`KitBook::row`]).
     #[serde(default)]
     pub zones: BTreeMap<Biome, ZoneLarges>,
@@ -437,10 +374,9 @@ pub struct ZoneLarges {
 }
 
 impl KitBook {
-    /// The row the kit `name` of `class` stands by in a zone of `biome`: its own; else, a Large,
-    /// its zone's Larges' rows summed (INFERRED: every Large held stood a boss controller, its
-    /// rooms and a resident on every NPC cell, OBSERVED water/gap-2-6.md §4-5, the kit's family
-    /// its zone's).
+    /// Returns the row that the kit `name` of `class` uses in a zone of `biome`. It's its own, or,
+    /// for a Large, the sum of its zone's Larges' rows. The sum is a guess. Every Large has a boss
+    /// controller, its rooms and a resident on every NPC cell, with the kit's family its zone's.
     #[must_use]
     pub fn row(&self, name: &str, class: KitClass, biome: Biome) -> Option<Cow<'_, KitRow>> {
         if let Some(row) = self.rows.get(name) {
@@ -493,34 +429,17 @@ pub struct KitRow {
     _src: String,
 }
 
-/// What a gem world's kit stands at its waking ([`KitBook`]; notes/water/plan.md D14, OBSERVED
-/// water/gap-2-6.md §1, §5, §6, §8):
-/// - a lair: one controller on its first quest cell (tag 3; else its boss cell, tag 4) running a
-///   quest of its row's `quests` or its zone's pool, and residents on `lair_residents` of its NPC
-///   cells (tag 1), drawn with a seed of its own (ours: which cells, INFERRED the cap from 91
-///   lairs, none above 5);
-/// - a Large: its boss controller on its first boss cell (tag 4) running one of its row's
-///   `bosses`, drawn per instance (OBSERVED: rainbowtree drew the king and the queen), `rooms`
-///   room controllers on as many of its quest cells (tag 3), drawn, each running one of its
-///   row's `rooms`, and a resident on every NPC cell.
-///
-/// A resident stands at its cell's integer corner (OBSERVED 81 of 81 in 18 lairs), drawn by
-/// weight from its row's `residents` and the events' the world was made during, else its biome's
-/// (`prefab` `None`), and is promoted at the book's share. A quest trvd does not run is no draw's:
-/// a lair whose row runs none draws from its zone's pool. A controller stands its quest's boss or
-/// skulls alone, never its biome's lists' (OBSERVED: every kill-quest boss of the capture its
-/// controller's quest's, gap-2-6 §4).
+/// What a gem world's kit places at its waking ([`KitBook`]).
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct KitPlan {
-    /// Its boss's controller: a lair's or a Large's.
+    /// The controller of its boss: a lair's or a Large's.
     pub boss: Option<Controller>,
     /// A Large's room controllers.
     pub rooms: Vec<Controller>,
-    /// Its residents.
     pub residents: Vec<Resident>,
 }
 
-/// A quest controller of a [`KitPlan`]: its cell and its quest, `None` for its biome's draw.
+/// A quest controller of a [`KitPlan`]: its cell and its quest (`None` for its biome's draw).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Controller {
     /// Its cell.
@@ -532,16 +451,16 @@ pub struct Controller {
 /// A resident of a [`KitPlan`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Resident {
-    /// Its cell, where it stands at the integer corner.
+    /// Its cell; it is placed at the integer corner.
     pub at: [i32; 3],
     /// Its prefab under `npc/`, `None` for its biome's draw.
     pub prefab: Option<String>,
-    /// Whether it is promoted: born a world boss, tagged as one, `dungeon` too in a Large
-    /// (OBSERVED: 22 of 798 residents, about 1 in 35, gap-2-6 §8; INFERRED a draw each).
+    /// Whether it's promoted: born a world boss, tagged as one, `dungeon` too in a Large.
+    /// About 1 in 35 residents is, each assumed to be its own draw.
     pub promoted: bool,
 }
 
-/// The salts of a kit plan's draws (ours).
+/// The salts of a kit plan's draws.
 const KIT_QUEST_DRAW: u64 = 0x9_0e57;
 const KIT_ROOM_DRAW: u64 = 0x9003;
 const KIT_RESIDENT_DRAW: u64 = 0x2e5_1de;
@@ -549,9 +468,9 @@ const KIT_PROMOTE_DRAW: u64 = 0x9_207e;
 const KIT_CELLS_DRAW: u64 = 0xce_115;
 
 impl KitPlan {
-    /// The plan of `dungeon` by `book` in a zone of `biome` whose quest pool is `pool`, in a world
-    /// made during the events `live`, whose quests `runs` says trvd runs (type docs); `None` for a
-    /// Large with no row, its own or its zone's ([`KitBook::row`]).
+    /// Returns the plan of `dungeon` by `book` in a zone of `biome` whose quest pool is `pool`, in
+    /// a world made during the events `live`, where `runs` says which quests trvd runs. `None` for
+    /// a Large with no row, of its own or its zone's ([`KitBook::row`]).
     #[must_use]
     pub fn of(
         dungeon: &PlacedDungeon,
@@ -636,7 +555,7 @@ impl KitPlan {
     }
 
     /// The plan of `dungeon`, standing in a zone of `biome` on `ground`, where its world is a gem
-    /// world whose file has `kits` (type docs).
+    /// world whose file has `kits`.
     #[must_use]
     pub fn of_ground(
         ground: &crate::AdventureGround,
@@ -658,7 +577,7 @@ impl KitPlan {
     }
 }
 
-/// `y` and `z` mixed into one word for a seed (ours).
+/// `y` and `z` mixed into one word for a seed.
 fn mix_in(y: u64, z: u64) -> u64 {
     crate::worldgen::mix(y ^ crate::worldgen::mix(z))
 }
@@ -677,8 +596,9 @@ fn pick(weights: &[(String, u32)], unit: f64) -> Option<&str> {
     None
 }
 
-/// The kits' book of the gem world of `recipe`, and the events it was made during: the events
-/// whose list a zone of the recipe holds in place of its own ([`crate::worlds::Recipe::made_during`]).
+/// Returns the kits' book of the gem world of `recipe`, and the events it was made during: the
+/// events whose list a zone of the recipe holds in place of its own
+/// ([`crate::worlds::Recipe::made_during`]).
 #[must_use]
 pub fn kit_book(recipe: &crate::worlds::Recipe) -> Option<(&'static KitBook, Vec<&'static str>)> {
     let crate::worlds::Realm::Adventure2(key) = recipe.realm else {
@@ -701,13 +621,12 @@ pub fn kit_book(recipe: &crate::worlds::Recipe) -> Option<(&'static KitBook, Vec
 #[serde(rename_all = "snake_case")]
 pub enum MarkAt {
     /// On top of its cells, centred on them in x and z, its base a cell above the highest.
-    /// OBSERVED, the Radiant Ruins: both ends centred on the quest's box, the base on its top.
-    /// INFERRED: that box (0xC0 f9) is its cells'.
+    /// The Radiant Ruins: both ends centred on the quest's box, the base on its top. That
+    /// box (0xC0 f9) is assumed to be its cells'.
     Top,
     /// On its quest box, the union of its pieces' boxes ([`PlacedDungeon::union_box`], 0xC0 f9),
     /// centred on the floor of the box's centre in x and z ([`PlacedDungeon::box_centre`]), its
-    /// base at the box's top, f1.y. OBSERVED, the Drowned World's lighthouse Large: its boss
-    /// end's red X cell for cell at (floor((f0.x + f1.x) / 2), f1.y, floor((f0.z + f1.z) / 2)).
+    /// base at the box's top, f1.y.
     QuestBox,
 }
 
@@ -721,13 +640,9 @@ pub fn large_end_mark(realm: crate::worlds::Realm) -> Option<MarkAt> {
     }
 }
 
-/// What the end of `dungeon`'s quest stamps over it, a Sky Realm lair's
-/// ([`crate::Registry::end_dungeon_quest`]) or a Large's where [`large_end_mark`] says (its quest
-/// portals are its [`PortalPlan`]'s): the quest marker blueprint `marker`, its voxels as the
-/// nearest blocks of `catalog` ([`crate::block::BlockCatalog::nearest`]), unturned, its origin
-/// where `at` says. OBSERVED: the archive's `poi/red_x` (29 × 29 × 6, upright, 1,120 kind-21
-/// cells) in one change, kept. INFERRED: its colours stand as the palette's nearest, which a
-/// world's edits hold.
+/// Returns what the end of `dungeon`'s quest stamps over it, for a Sky Realm lair
+/// ([`crate::Registry::end_dungeon_quest`]) or for a Large where [`large_end_mark`] says so (its
+/// quest portals are its [`PortalPlan`]'s).
 #[must_use]
 pub fn end_marks(
     dungeon: &PlacedDungeon,
@@ -767,9 +682,9 @@ pub fn end_marks(
 }
 
 impl crate::instance::Instance {
-    /// The end of the quest of the cleared Large at `origin` marked over it where its world's
-    /// file says ([`large_end_mark`]; OBSERVED DW c7: the red X 1 ms after the end frame, so in
-    /// the same tick); nothing for another dungeon or world.
+    /// The end of the quest of the cleared Large at `origin`, marked over it where its world's file
+    /// says ([`large_end_mark`]). Seen in a Drowned World capture: the red X 1 ms after the end
+    /// frame, so in the same tick. Nothing for another dungeon or world.
     pub(crate) fn mark_large_end(&mut self, origin: [i32; 3]) -> Vec<crate::events::Outgoing> {
         let Some(run) = self.runs.runs.get(&origin) else {
             return Vec::new();
@@ -802,8 +717,8 @@ impl crate::instance::Instance {
     }
 }
 
-/// Where a dungeon's mobs stand: its boss, its elites and its enemies, as spots of the world
-/// ([`PlacedDungeon::spots`], module docs).
+/// The positions of a dungeon's mobs: its boss, its elites and its enemies, as spots of the world
+/// ([`PlacedDungeon::spots`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Roster {
     /// The boss's spot, if it has one.
@@ -815,7 +730,7 @@ pub struct Roster {
 }
 
 impl Roster {
-    /// The roster of `dungeon` within the caps of `dungeons` (module docs).
+    /// The roster of `dungeon` within the caps of `dungeons`.
     #[must_use]
     pub fn of(dungeon: &PlacedDungeon, dungeons: &Dungeons) -> Self {
         let spots = dungeon.spots();
@@ -828,7 +743,7 @@ impl Roster {
         };
         let boss = first_boss(&spots);
         let mut quests = of(Spot::Quest);
-        // A boss at a quest spot stands at the first, the elites at the others.
+        // A boss at a quest spot takes the first one, and the elites the others.
         if matches!(boss, Some((Spot::Quest, _))) {
             quests.remove(0);
         }
@@ -857,16 +772,16 @@ pub(crate) struct Run {
     pub(crate) boss: Option<EntityId>,
     /// Its mobs, the boss and its waves' among them.
     pub(crate) mobs: Vec<EntityId>,
-    /// Its totems standing: a run's room's, an adventure dungeon's skull spots'
+    /// Its placed totems: a run's room's, or an adventure dungeon's skull spots'
     /// ([`crate::skulls`]).
     pub(crate) totems: Vec<crate::skulls::Totem>,
     /// A run's room's totems gone whose quests ended, the quests kept.
     pub(crate) ended_quests: Vec<crate::skulls::Totem>,
     /// A mob-less lair's Dark Heart ([`crate::dark_hearts`]).
     pub(crate) heart: Option<crate::dark_hearts::Heart>,
-    /// Where its trap cells stand ([`crate::dungeons::DungeonCells::traps`]).
+    /// The positions of its trap cells ([`crate::dungeons::DungeonCells::traps`]).
     pub(crate) traps: Vec<BlockPos>,
-    /// Its parts whose gates still stand ([`crate::traps`]).
+    /// Its parts whose gates are still up ([`crate::traps`]).
     pub(crate) gates: Vec<Gated>,
     /// An adventure dungeon's elites, by their quest spots.
     pub(crate) elites: Vec<([i32; 3], EntityId)>,
@@ -876,7 +791,7 @@ pub(crate) struct Run {
     pub(crate) quiet_since: Option<Instant>,
 }
 
-/// A part of a dungeon whose gates stand ([`crate::traps::gated`]): their cells, and the quest
+/// A part of a dungeon whose gates are up ([`crate::traps::gated`]): their cells, and the quest
 /// spots whose quests open them once all have ended.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Gated {
@@ -891,15 +806,15 @@ pub struct Gated {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct RunProp {
     pub(crate) prop: Prop,
-    /// Its run: a dungeon's by the cell of its root's plug ([`Runs`]), a delve device's by its
-    /// tier ([`RunKey`]).
+    /// Its run: a dungeon's, keyed by the cell of its root's plug ([`Runs`]), or a delve device's,
+    /// by its tier ([`RunKey`]).
     pub(crate) run: RunKey,
-    /// Where a portal takes a player: its next one's place ([`PortalPlan`]), or a run's room's
-    /// exit, in a quiet part its arrival; `None` for any other prop.
+    /// Where a portal takes a player: its next portal's place ([`PortalPlan`]), or a run room's
+    /// exit, which in a quiet part is its arrival. `None` for any other prop.
     pub(crate) partner: Option<[f32; 3]>,
 }
 
-/// What a prop belongs to (plan §1.3): a dungeon's run, by the cell of its root's plug, or a
+/// What a prop belongs to: a dungeon's run, by the cell of its root's plug, or a
 /// delve's tier, its region n = floor(x / 832). Dungeons sort before delve tiers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum RunKey {
@@ -932,12 +847,13 @@ pub(crate) struct Runs {
     /// boss's first, standing until the world goes ([`crate::kill_quests`]).
     pub(crate) quests: BTreeMap<[i32; 3], Vec<crate::kill_quests::Kill>>,
     /// The dungeons past the map's first rings that players came near, with their hexes, in the
-    /// order found: the world map lists them after its own ([`crate::Instance::found_dungeons`]).
+    /// order found. The world map lists them after its own ([`crate::Instance::found_dungeons`]).
     pub(crate) found: Vec<(
         crate::zones::Hex,
         std::sync::Arc<crate::dungeons::PlacedDungeon>,
     )>,
-    /// The dungeons whose teleporters stand ([`PortalPlan`]), by the cell of their root's plug.
+    /// The dungeons whose teleporters are placed ([`PortalPlan`]), keyed by the cell of their
+    /// root's plug.
     pub(crate) teleporters: BTreeSet<[i32; 3]>,
     /// The spots whose quests ended: a totem's, at its last wave's end ([`crate::skulls`]), or in
     /// an adventure world an elite's, once it is gone ([`crate::traps`]).
@@ -957,21 +873,22 @@ pub(crate) struct Runs {
     /// The next portals of the rooms cleared, closed, and what they open to
     /// ([`crate::Registry::open_next_portals`]).
     pub(crate) opened: Vec<(crate::objects::ObjectSpec, String)>,
-    /// The objects of the mob-less dungeons woken, their stations, to stand where no object does
-    /// ([`crate::Registry::place_standing_objects`]).
+    /// The objects of the woken dungeons without mobs (their stations), to be placed where no
+    /// object is ([`crate::Registry::place_standing_objects`]).
     pub(crate) standing: Vec<crate::objects::ObjectSpec>,
     /// The vaults standing, by entity, and their locks ([`crate::locks`]).
     pub(crate) vaults: BTreeMap<EntityId, crate::locks::Vault>,
     /// The waves' loot due ([`crate::skulls`]).
     pub(crate) wave_loot: Vec<crate::skulls::WaveLoot>,
-    /// When a run's first totem first started: the run's clock's start
+    /// When a run's first totem first started, which starts the run's clock
     /// ([`crate::WorldEvent::FloorCleared`], [`crate::skulls`]).
     pub(crate) started: Option<Instant>,
     /// A Pinnacle's dead taken to be raised, and when ([`crate::skulls`]).
     pub(crate) raising: Vec<(Instant, crate::events::SessionId)>,
 }
 
-/// The centre of the block cell `at`, on its floor: where a mob or prop of a spot stands.
+/// Returns the centre of the block cell `at`, on its floor: where a mob or prop of a spot is
+/// placed.
 #[must_use]
 pub fn stand(at: [i32; 3]) -> [f32; 3] {
     [at[0] as f32 + 0.5, at[1] as f32, at[2] as f32 + 0.5]
@@ -1044,7 +961,7 @@ mod tests {
     }
 
     #[test]
-    fn a_roster_takes_the_boss_elites_and_spread_enemies() {
+    fn roster_takes_boss_and_elites() {
         let mut tags = vec![
             (4, [0, 1, 0]),
             (3, [1, 1, 0]),
@@ -1069,8 +986,8 @@ mod tests {
         assert_eq!(roster.enemies, [[100, 71, -46]]);
         // None: no boss.
         assert_eq!(Roster::of(&dungeon(&[(1, [0, 1, 0])]), caps()).boss, None);
-        // The Dreadnought's arena's tags: one stationary target, on the boss spot's column at its
-        // own height.
+        // The tags of the Dreadnought's arena: one stationary target, on the boss spot's column at
+        // its own height.
         let arena = dungeon(&[(63, [0, 0, 1]), (4, [0, 2, 0]), (63, [0, 3, 0])]);
         assert_eq!(arena.stationary_targets(), [[100.5, 73.0, -49.5]]);
     }
@@ -1089,7 +1006,7 @@ mod tests {
     }
 
     #[test]
-    fn teleporters_ring_every_end_and_quest_portals_ring_tag_8_then_tag_11() {
+    fn teleporters_ring_every_end() {
         let ends = |n: i32| (0..n).map(|i| (7, [i, 1 + i, 2 * i])).collect::<Vec<_>>();
         for n in [2, 3, 5] {
             let placed = dungeon(&ends(n));
@@ -1181,11 +1098,11 @@ mod tests {
         npcs.chain(extra.iter().copied()).collect()
     }
 
-    /// D14 test 1 (OBSERVED gap-2-6 §6): a lair stands min(5, tag-1) residents of its kit's pool,
-    /// each on an NPC cell's integer corner, and one controller on its quest cell (tag 3) running
-    /// one of its kit's quests; a lair of 3 NPC cells stands 3.
+    /// An official lair places min(5, tag-1) residents from its kit's pool, each on an NPC
+    /// cell's integer corner. It places one controller on its quest cell (tag 3) running one
+    /// of its kit's quests. A lair of 3 NPC cells places 3.
     #[test]
-    fn a_gem_lair_stands_its_kits_residents_and_one_controller_on_its_quest_cell() {
+    fn gem_lair_controller_on_quest() {
         let extra = [(4, [0, 1, 9]), (3, [2, 1, 8])];
         let beehive = "lair/highlands/beehive";
         let plan = plan_of(
@@ -1225,8 +1142,8 @@ mod tests {
             &[],
         );
         assert_eq!(few.unwrap().residents.len(), 3);
-        // A lair whose kit runs swarms draws one of its own (G27); an unseen kit its zone's pool
-        // and its biome's mobs.
+        // A lair whose kit runs swarms draws one of its own; an unseen kit draws from its zone's
+        // pool and its biome's mobs.
         let helmet = plan_of(
             "lair/highlands/helmet",
             KitClass::Lair,
@@ -1263,12 +1180,12 @@ mod tests {
         npc_cells(30, &extra)
     }
 
-    /// D14 test 2 (OBSERVED gap-2-6 §4-5): a Large fills every NPC cell from its kit's pool, its
-    /// boss controller on its boss cell (tag 4) runs its kit's boss quest and two room
-    /// controllers its room roster's on two of its quest cells; over 40 instances rainbowtree
-    /// draws both the king and the queen, each with its minions.
+    /// In the official worlds a Large fills every NPC cell from its kit's pool. Its boss
+    /// controller on its boss cell (tag 4) runs its kit's boss quest. Two room controllers
+    /// run its room roster's on two of its quest cells. Every rainbowtree instance draws
+    /// both the king and the queen, each with its minions.
     #[test]
-    fn a_gem_large_fills_its_npc_cells_and_draws_its_boss_quest_per_instance() {
+    fn gem_large_fills_npc_cells() {
         let quests = crate::world_quests::WorldQuests::builtin();
         let data = crate::data::Data::builtin();
         let mut drawn = BTreeMap::new();
@@ -1325,13 +1242,10 @@ mod tests {
         assert_eq!(drawn, expected);
     }
 
-    /// Playtest 1 issue 2 (OBSERVED gap-2-6 §4-5: every held Large stood a boss controller, two
-    /// rooms with quests and a resident on every NPC cell, none a biome's mini boss): every Large
-    /// of the Drowned World's zones' lists stands so, a kit no capture held (domeofcreation,
-    /// ziggurat, the undead's three) its zone's held Larges' rows, each controller a quest trvd
-    /// runs and each resident a prefab of the rows'; a Large of a zone with none has no plan.
+    /// Every official Large has a boss controller, two rooms with quests and a resident on every
+    /// NPC cell. None has a biome's mini boss.
     #[test]
-    fn every_drowned_world_large_stands_a_boss_two_rooms_and_its_residents() {
+    fn drowned_large_stands_boss() {
         use crate::worlds::official::KitList;
         let file = crate::worlds::adventure2::WorldKey::of("drowned")
             .unwrap()
@@ -1396,11 +1310,10 @@ mod tests {
         assert_eq!(plan_in(&ocean, Biome::FloodOcean, &[]), None);
     }
 
-    /// D14 tests 5 and 6 (OBSERVED gap-2-6 §8-9): an isle Large stands krampus_angry only in a
-    /// world made during Snowfest, about 40 % of piratecove's; over 6,000 residents 2.5-3.5 % are
-    /// promoted.
+    /// An official isle Large places krampus_angry only in a world made during Snowfest, in about
+    /// 40 % of piratecove's. Across Larges, 2.5-3.5 % of residents are promoted.
     #[test]
-    fn snowfest_adds_krampus_to_the_isle_larges_and_a_resident_in_35_is_promoted() {
+    fn snowfest_adds_krampus() {
         let krampus = |live: &[&str]| {
             let (mut krampus, mut all, mut promoted) = (0, 0, 0);
             for n in 0..200 {
@@ -1429,10 +1342,10 @@ mod tests {
         assert!((0.33..=0.47).contains(&snowfest), "{snowfest}");
     }
 
-    /// D14 test 3 (OBSERVED gap-2-2 §10): a kit's 4 teleporters form one cycle, the same in two
-    /// instances of it.
+    /// A kit's 4 teleporters form one cycle, the same in two official instances
+    /// of it.
     #[test]
-    fn a_kits_teleporters_ring_alike_in_every_instance() {
+    fn kit_teleporters_ring_alike() {
         let tags = [
             (7, [0, 38, 0]),
             (7, [4, 69, 4]),
@@ -1450,9 +1363,9 @@ mod tests {
     }
 
     /// Every name the gem worlds' kits and pools give is the roster's or a quest trvd runs, the
-    /// Drowned World's swarms too (G27), the Skylands' (G36).
+    /// Drowned World's swarms too, the Skylands'.
     #[test]
-    fn the_gem_worlds_kits_name_roster_mobs_and_known_quests() {
+    fn gem_kits_name_known_mobs() {
         let quests = crate::world_quests::WorldQuests::builtin();
         let data = crate::data::Data::builtin();
         let known = |quest: &str| quests.runs(quest, &["snowfest"]);
@@ -1480,11 +1393,11 @@ mod tests {
         }
     }
 
-    /// D14 test 7 (OBSERVED gap-2-6 §9): the Good Karma weeds grow in the Drowned World's undead
-    /// and fae zones alone, each a wild plant with its kind-78 interactive, about 2.0 and 3.0 per
-    /// 10,000 land columns (the weeds' share of their layer's rate there).
+    /// The Good Karma weeds grow only in the Drowned World's undead and fae zones, each a wild
+    /// plant with its kind-78 interactive. Officially there are about 2.0 and 3.0 per 10,000 land
+    /// columns (the weeds' share of their layer's rate there).
     #[test]
-    fn good_karma_weeds_grow_in_the_drowned_worlds_undead_and_fae_zones_alone() {
+    fn karma_weeds_undead_fae_only() {
         use crate::adventure::harvest::{Form, HarvestTable};
         let table = HarvestTable::builtin();
         let file = crate::worlds::adventure2::WorldKey::of("drowned")
@@ -1524,14 +1437,14 @@ mod tests {
         }
     }
 
-    /// gems G26 (D3c): a Drowned World Large's end stamps its marker on its quest box, centred on
+    /// A Drowned World Large's end stamps its marker on its quest box, centred on
     /// the floor of the box's centre; the Radiant Ruins' rule on top of its cells; both
     /// unturned, their base over its highest cell.
     #[test]
-    fn a_drowned_large_end_marks_its_quest_box_and_the_radiant_ruins_their_top() {
+    fn large_end_marks_quest_box() {
         use crate::worlds::{Realm, adventure2::WorldKey};
         use libretrv_content::blueprint::{Blueprint, Colour, Voxel};
-        // One piece of 10 × 6 × 6 cells, the centres of its cells and of its box a half apart.
+        // One piece of 10 * 6 * 6 cells, the centres of its cells and of its box a half apart.
         let mut kit = kit_dungeon("k", &[], [0; 3]).kit.as_ref().clone();
         let mut shape = kit.pieces[0].shape.as_ref().clone();
         shape.bounds = BoundingBox {
@@ -1591,7 +1504,7 @@ mod tests {
     }
 
     #[test]
-    fn a_spot_s_mob_stands_on_its_block_centre() {
+    fn spot_mob_on_block_centre() {
         assert_eq!(stand([1, 2, -3]), [1.5, 2.0, -2.5]);
     }
 
@@ -1634,7 +1547,7 @@ mod tests {
     }
 
     #[test]
-    fn a_layout_without_quest_spots_leaves_an_exit_by_its_boss_to_its_entrance() {
+    fn questless_layout_exits_by_boss() {
         let (placed, cells) = built(&[(4, [0, 1, 0]), (1, [5, 1, 5])], false);
         assert!(PortalPlan::official(&placed).quest.is_empty());
         let plan = PortalPlan::of(&placed, &cells);
@@ -1653,7 +1566,7 @@ mod tests {
     }
 
     #[test]
-    fn a_sealed_boss_room_whose_quest_portals_stand_outside_gets_an_exit_in_it() {
+    fn sealed_boss_room_gets_exit() {
         // Its one exit portal outside the room, leading to itself.
         let tags = [(4, [0, 1, 0]), (8, [10, 1, 10])];
         let (placed, cells) = built(&tags, true);
@@ -1676,7 +1589,7 @@ mod tests {
     }
 
     #[test]
-    fn a_sealed_boss_room_with_no_teleporter_in_gets_a_pair_from_the_entrance() {
+    fn sealed_room_gets_teleporter_pair() {
         // One teleporter spot, which the exe leaves bare, and the quest portals in the room and
         // outside it.
         let tags = [

@@ -1,10 +1,6 @@
 //! The process-wide part of the telemetry: a tracing layer that counts every `warn!` and
 //! `error!` by its callsite, and a panic hook that counts panics by their location, both into one
 //! [`ProcessTable`]. Only the binary installs them (`main.rs`), when telemetry is on.
-//!
-//! The layer reads an event's metadata alone (level, module path, file and line), never a field
-//! or a span, so the peer addresses in the connection spans cannot reach it. Paths are shortened
-//! when a site is first counted (`shorten`): no path the table holds names a home directory.
 
 use std::collections::HashMap;
 use std::sync::{Arc, LazyLock, Mutex};
@@ -144,7 +140,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_callsite_layer_keeps_the_callsite_and_no_field_or_span() {
+    fn layer_keeps_only_callsite() {
         let table = Arc::new(ProcessTable::default());
         let subscriber =
             tracing_subscriber::registry().with(CallsiteLayer::with_table(Arc::clone(&table)));

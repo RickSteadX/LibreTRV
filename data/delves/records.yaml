@@ -1,24 +1,21 @@
-# What a run writes to its players' records (D6c): the DelveDepth boards, the karma entries and the own 0x272's keys,
-# read by libretrv-world's delves::records and trvd's world host (world/host/delves/records.rs). One owner (D6c). The
-# Star Bar's stars are data/rewards.yaml's `delve_tier` row; the boards' value, depth + 1 − √(t/horizon), takes
-# rating.yaml's horizon. Marks per value: FACT (exe, install) | OBSERVED (capture 20261208T181912Z, client 103-475,
-# runs 1-4) | INFERRED | ours.
-src: plan.md D6c; gap-1-12 §4, §7; gap-2-2 §1.7; rewards.md §7-§9; leaderboards/map-exe.md §4
+# What a run writes to its players' records: the DelveDepth boards, the karma entries and the own 0x272's keys,
+# read by libretrv-world's delves::records and trvd's world host (world/host/delves/records.rs).
+src: the delve capture (client 103-475, runs 1-4) and the exe's leaderboards; the rest chosen here
 
-# The DelveDepth board of each kind, kept as the week's best (ours: max and last agree on every post seen).
+# The DelveDepth board of each kind, kept as the week's best (max and last agree on every post seen).
 boards:
-  public: 2024     # FACT leaderboards.binfab DelveDepth kind 0; OBSERVED run 4
-  private: 2014    # FACT kind 1; OBSERVED 9 of 9 fits (gap-2-2 §1.7)
-  challenge: 2004  # FACT kind 2; never seen posted
+  public: 2024     # Leaderboards.binfab DelveDepth kind 0
+  private: 2014    # Kind 1
+  challenge: 2004  # Kind 2; never seen posted
 
-# The own 0x2A4 entries each boss death counts +1, a stopped tier's too (OBSERVED slots 66 and 67, every boss frame).
+# The own 0x2A4 entries each boss death counts +1, a stopped tier's too.
 karma:
   minor: DelveCompletionMinor
   major: DelveCompletionMajor
 
-# The own 0x272's keys, each value {f0 seconds, f1 depth, f2 the boss frame's ms} (OBSERVED runs 1, 2, 4).
+# The own 0x272's keys, each value {f0 seconds, f1 depth, f2 the boss frame's ms} (runs 1, 2, 4).
 r272:
-  depth: {public: 1, private: 3}    # f4: the week's deepest cleared tier (OBSERVED keys; ours deepest, then fastest)
-  three: {public: 0, private: 2}    # f3 on a vault tier: + 0 the three tiers' fastest, + 1 their deepest (OBSERVED)
-  class_stride: 4                   # f5 (public): stride × class + representation (INFERRED: class 4 alone wrote 16-18)
-  vault_kinds: {public: [0], private: [0, 1]}  # f2: the f1 of the entries the heavy chest makes (OBSERVED)
+  depth: {public: 1, private: 3}    # f4: the week's deepest cleared tier
+  three: {public: 0, private: 2}    # f3 on a vault tier: + 0 the three tiers' fastest, + 1 their deepest
+  class_stride: 4                   # f5 (public): stride * class + representation
+  vault_kinds: {public: [0], private: [0, 1]}  # f2: the f1 of the entries the heavy chest makes

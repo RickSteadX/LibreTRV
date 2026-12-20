@@ -1,44 +1,5 @@
 //! A player's unlocks: a recipe item it learns, an unlocker or a stash it uses, and what a craft's
 //! results grant beyond items.
-//!
-//! A recipe item's `Consume` names the item (`crate::world::game` takes both forms;
-//! [`WorldHost::consume_item`]). When the item teaches recipes the player lacks (its 0x1BE field
-//! 8, `libretrv_content::tables::ItemDef::teaches`), the store keeps them ([`RECIPE_COLLECTION`]
-//! rows) in the commit that takes one of the item (a crash keeps both or neither), and the player
-//! gets `OnConsumed`
-//! ([`protocol::recipe_learnt`]), the update of its slot, then its recipes whole in 0x1BC field 1
-//! (`super::collections`). When it teaches none the player lacks, the item stays and the player
-//! gets `RECIPE_UNLOCK_FAIL`, which shows `$RecipeUnlockFail` (FACT). The forms are the dragon
-//! souls' (OBSERVED) and the exe's (FACT); the official answer to a recipe item is UNKNOWN. An item's
-//! own requirement (component 0x1DE: the gardening tomes' profession) is tested first, and one
-//! not met answers nothing, as the client tests it before it sends (FACT). A recipe stash (0x1BE
-//! fields 5 to 7, `libretrv_content::tables::RandomUnlock`: the Super Recipe Stash, the Spring Recipe
-//! and the biome recipe unlockers) teaches one recipe of its groups the player lacks, drawn
-//! evenly, named first in `SetRandomCollectableName` ([`protocol::random_collectable`]). A recipe
-//! item of the badge's tag that leaves its player knowing every recipe of the tag's items teaches
-//! the badge's too (tuning.yaml's `gardening`: the Evolving seed's, the
-//! "Gardening Recipes" badge's claim, whose badge the tier `garden_recipe_badge` pays,
-//! `super::badges`), and is used up for it alone when the player knew the rest already.
-//!
-//! An unlocker's other collectables of field 8 (a mount, an ally, wings, a style, a costume, an
-//! aura, ...) are used up the same way for those the account has not earned, kept as its rows with
-//! what each brings (`super::collections`); one of field 9 (the Golden Dragon
-//! Effigy) and a stash of other kinds (the collection tables' groups) draw one evenly, named
-//! first. An unlocker of nothing new stays and nothing answers (INFERRED: the client refuses a
-//! collectable it owns, FACT `FUN_140237730`). A craft's claim pays its collectables too, and a
-//! title result (`recipe_item_type::TITLE`, the title bench's) its title (`super::titles`).
-//!
-//! A dragon soul (0x25A `{0: dragon, 1: souls}`) is used by its `Consume` on 0x25A
-//! ([`WorldHost::consume_soul_item`]), not on 0x1BE, which it lacks: it is used up for its souls,
-//! `OnConsumed (i64 own entity)` on 0x25A and the own 0x258 in one frame, which play its sound and
-//! show "Ascended ... Dragon Souls" (OBSERVED 4 of 4, the hub golden; FACT `FUN_140249e00`), its
-//! badges then checked; a badge with a bonus adds its stats (`super::collections`). An item a
-//! badge tier of no counter asks consumed (data/metrics.yaml's `badges`) is used up only when that
-//! tier is due next and paid (`super::badges`); else it stays and nothing answers, as before.
-//!
-//! Each recipe and collectable earned in play pays its TRV mastery, told with its source
-//! ([`WorldHost::collected_mastery`]: a recipe the source Recipe's points times its multiplier); an
-//! admin's grant pays none.
 
 use std::collections::BTreeSet;
 use std::sync::Arc;
@@ -175,8 +136,8 @@ fn granted(
 }
 
 /// What a stash draws from, each `KCollectionType` and key once, as the registry and the builder
-/// spell them: the recipes of its groups when it draws recipes, and the collectables of its other
-/// kinds in the collection tables' groups of those names (`WorldContent::collections`).
+/// spell them. It draws the recipes of its groups when it draws recipes, and the collectables of
+/// its other kinds in the collection tables' groups of those names (`WorldContent::collections`).
 fn drawn_from(
     content: &WorldContent,
     players: &PlayerBuilder,
@@ -215,7 +176,7 @@ fn unearned<'a>(
         .collect()
 }
 
-/// The badge's recipe (module docs) that the recipe item `def` teaches beside `new` to a player
+/// The badge's recipe that the recipe item `def` teaches beside `new` to a player
 /// knowing `known`, as the registry spells it; none for an item without the badge's tag.
 fn badge_recipe(
     content: &WorldContent,
@@ -361,8 +322,9 @@ impl WorldHost {
     }
 
     /// `session`'s player's use of `item`, a crate of one of `pool`'s collectables it lacks
-    /// (`super::welcome_back`): one drawn evenly, kept as an unlocker's are, the crate used up and
-    /// answered `OnConsumed` on its consumable (as a box's use is); whether it lacked one.
+    /// (`super::welcome_back`). One is drawn evenly and kept as an unlocker's are. The crate is
+    /// used up and answered `OnConsumed` on its consumable (as a box's use is). Returns whether it
+    /// lacked one.
     pub(super) fn open_crate(
         &mut self,
         store: &mut Store,
@@ -419,9 +381,9 @@ impl WorldHost {
     }
 
     /// `session`'s player uses up one `item`, held in `kind` at `at`, for the recipes and
-    /// collectables of `granted` it lacks, answered `answer`: they are stored in the item's take's
-    /// commit, so that a crash keeps both or neither, then shown as [`WorldHost::unlock`] shows
-    /// them.
+    /// collectables of `granted` it lacks, answered `answer`. They are stored in the item's take's
+    /// commit, so that a crash keeps both or neither. Then they are shown as [`WorldHost::unlock`]
+    /// shows them.
     fn consume_for(
         &mut self,
         store: &mut Store,
@@ -461,7 +423,7 @@ impl WorldHost {
     }
 
     /// `session`'s player uses `item`, a dragon soul it holds, its `Consume` on the soul's own
-    /// component (module docs); nothing for an item it does not hold or one that is no soul.
+    /// component; nothing for an item it does not hold or one that is no soul.
     pub(crate) fn consume_soul_item(&mut self, store: &mut Store, session: SessionId, item: i64) {
         let content = Arc::clone(self.registry.content());
         let held = u64::try_from(item)
@@ -482,7 +444,7 @@ impl WorldHost {
     }
 
     /// `session`'s player uses up its dragon soul `item`, held in `kind` at `at`, for its `souls`
-    /// of a dragon (module docs).
+    /// of a dragon.
     fn consume_soul(
         &mut self,
         store: &mut Store,
@@ -588,9 +550,10 @@ impl WorldHost {
         }
     }
 
-    /// Gives `session`'s player what of `granted` it lacks: the store keeps it, its own entity
-    /// shows it in place, each recipe new to it gives its mastery, and a collectable new to it,
-    /// kept as its row with what it brings ([`WorldHost::collect`]), adds its stats and ally.
+    /// Gives `session`'s player what of `granted` it lacks. The store keeps it and its own
+    /// entity shows it in place. Each recipe new to it gives its mastery. A collectable new to
+    /// it, kept as its row with what it brings ([`WorldHost::collect`]), adds its stats and
+    /// ally.
     fn unlock(&mut self, store: &mut Store, session: SessionId, granted: &Granted) {
         let content = Arc::clone(self.registry.content());
         let Some(member) = self.members.get(&session) else {
@@ -639,10 +602,10 @@ impl WorldHost {
     }
 
     /// Shows `session`'s player what the store keeps of it now, its own entity having been the
-    /// player of `before` with its ids: its recipes, classes, the recipes `learnt` and the
-    /// collectables `collected` it just earned ([`WorldHost::collect`]), a new emblem in the flask's
-    /// first empty slot ([`WorldHost::fill_flask`]), each bar slot whose item changed under a fresh
-    /// id; called after every grant. Earned in `play`, they pay their mastery (module docs).
+    /// player of `before` with its ids. That is its recipes, classes, the recipes `learnt` and the
+    /// collectables `collected` it just earned ([`WorldHost::collect`]). Also a new emblem in the
+    /// flask's first empty slot ([`WorldHost::fill_flask`]), and each bar slot whose item changed
+    /// under a fresh id. Called after every grant. Earned in `play`, they pay their mastery.
     pub(super) fn show_unlocked(
         &mut self,
         store: &mut Store,

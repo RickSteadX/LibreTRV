@@ -1,10 +1,5 @@
-//! The server: [`ServerBuilder`] takes already-loaded components and binds everything,
+//! The server: [`ServerBuilder`] takes components that are already loaded and binds everything;
 //! [`RunningServer`] reports the bound addresses and shuts down gracefully.
-//!
-//! The admin endpoint is watched: if it stops while trvd runs (its listener failed), trvd
-//! logs an error and shuts down, and [`RunningServer::run_until`] reports it, so that the binary
-//! exits with an error and systemd (`Restart=on-failure`) restarts it rather than leaving a server
-//! nobody can administer.
 
 use std::collections::{BTreeSet, HashSet};
 use std::future::Future;
@@ -68,9 +63,9 @@ fn plaza_origins(terrain: &libretrv_world::ColumnTerrain) -> Option<HashSet<[i32
         .then(|| set.columns().map(|column| column.origin()).collect())
 }
 
-/// Warns about what the plaza cut of the hub's model found (docs/worldgen.md section 1): a spawn
-/// whose column is not protected, so that the plaza is the entry's columns, and origins next to
-/// the plaza that the capture lacks, where generated ground cuts it.
+/// Warns about what the plaza cut of the hub's model found. One is a spawn whose column is not
+/// protected, so that the plaza is the entry's columns. The other is origins next to the plaza
+/// that the capture lacks, where generated ground cuts it.
 fn plaza_warnings(summary: &ColumnsSummary) {
     let Some(plaza) = &summary.plaza else {
         return;
@@ -118,8 +113,8 @@ pub struct Limits {
     pub world_players: Option<usize>,
 }
 
-/// The most players in one world by default (`limits.world_players`): the owner's "up to 64
-/// players per world" (2026-11-12, the load bench's 64 a world).
+/// The most players in one world by default (`limits.world_players`): 64, a load the bench
+/// holds per world.
 pub const WORLD_PLAYERS: usize = 64;
 
 impl Default for Limits {
@@ -138,13 +133,11 @@ impl Default for Limits {
 }
 
 /// The length and pace of a session's chat lines (`limits.chat_line`, `limits.chat_burst`,
-/// `limits.chat_refill_ms`). A longer line is refused with `$ChatError_TextTooLong`, one past the
-/// pace with `$ChatError_TooManyMessages`, and neither goes further; the pace spares the accounts
-/// of `admin.chat_accounts`.
+/// `limits.chat_refill_ms`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ChatLimits {
     /// The longest line, in UTF-16 units as the client counts them: 256 by default, what the
-    /// client's own chat input holds (FACT, chat.swf's input field and `ChatInput.setInput`).
+    /// client's own chat input holds (chat.swf's input field and `ChatInput.setInput`).
     pub line: u32,
     /// Lines a session may send at once.
     pub burst: u32,
@@ -167,13 +160,12 @@ impl Default for ChatLimits {
 pub(crate) const TRAFFIC_FILE: &str = "traffic.json";
 
 /// The shortest a send may wait for a client that stopped reading when `timeouts.idle` is off:
-/// P1 gives up on a connection after 60 s without data (p1-message-layer.md section 4.9).
+/// P1 gives up on a connection after 60 s without data.
 pub(crate) const SEND_TIMEOUT_WITHOUT_IDLE: Duration = Duration::from_secs(60);
 
 /// How long a send may wait for a client that takes no data: `timeouts.idle` when it is set,
-/// which ends a silent connection anyway; else as long as the kernel keeps a peer that
-/// acknowledges nothing (`timeouts.dead_peer`), at least [`SEND_TIMEOUT_WITHOUT_IDLE`]. A link
-/// that drops for less keeps its player.
+/// which ends a silent connection anyway. Else as long as the kernel keeps a peer that
+/// acknowledges nothing (`timeouts.dead_peer`), at least [`SEND_TIMEOUT_WITHOUT_IDLE`].
 pub(crate) fn send_timeout(timeouts: &Timeouts) -> Duration {
     (timeouts.idle).unwrap_or(timeouts.dead_peer.max(SEND_TIMEOUT_WITHOUT_IDLE))
 }
@@ -192,8 +184,8 @@ pub struct Timeouts {
     /// peer's TCP stack leaves unacknowledged this long ends the connection (`TCP_USER_TIMEOUT`).
     pub dead_peer: Duration,
     /// Interval of trvd's `NET_KEEPALIVE` messages on the AS connection, the only one the
-    /// official server sends them on (it sent one every 2 s, OBSERVED, s1-capture-results section
-    /// 4.2; `timeouts.keepalive` is 30 s by default, the tests' 2 s).
+    /// official server sends them on (it sent one every 2 s, seen; `timeouts.keepalive` is 30
+    /// s by default, the tests' 2 s).
     pub keepalive: Duration,
     /// When the first map-data ping goes out after `WORLD_POST_LOGIN_ACK`
     /// ([`crate::protocol::MAPDATA_FIRST_PING`]).
@@ -207,8 +199,8 @@ pub struct Timeouts {
     pub world_login: Duration,
     /// How long shutdown waits for connections to close.
     pub shutdown_grace: Duration,
-    /// The login step's answer, by its type, that is never sent (`timeouts.hold_answer`, a rig
-    /// test's).
+    /// The login step's answer, by its type, that is never sent (`timeouts.hold_answer`, for a
+    /// test with the real client).
     pub hold_answer: Option<u32>,
 }
 
@@ -522,10 +514,6 @@ impl ServerBuilder {
 
     /// A builder for `config`: listeners, world ports, access, admin socket (its group resolved
     /// in `/etc/group`), the chat command accounts, store path, limits and timeouts.
-    ///
-    /// # Errors
-    ///
-    /// [`StartError::Admin`] when `admin.group` names no group.
     pub fn from_config(
         config: &Config,
         keys: FramingKeys,
@@ -1139,10 +1127,6 @@ impl ServerBuilder {
 
     /// Opens the store, sets the worlds up (libretrv-world creates the hub on first start, with its
     /// protected centre), binds every listener and the admin socket, and only then reports ready.
-    ///
-    /// # Errors
-    ///
-    /// [`StartError`]; nothing keeps running after an error.
     pub async fn start(self) -> Result<RunningServer, StartError> {
         self.check()?;
         let Some(source) = self.store else {
@@ -1465,10 +1449,10 @@ impl ServerBuilder {
             None => None,
         };
         let world_content = Arc::clone(&content);
-        // libretrv-world's one counter of every entity id trvd hands out: the players' and their
-        // embedded entities' at the world login, from this clone; the placed objects', the mobs'
-        // and a class switch's new entities' through the world host's registry, on the store
-        // thread. Above every id the hub's and the geode hub's entries name.
+        // libretrv-world's one counter of every entity id trvd hands out. The players' and their
+        // embedded entities' come at the world login, from this clone. The placed objects', the
+        // mobs' and a class switch's new entities' come through the world host's registry, on
+        // the store thread. Above every id the hub's and the geode hub's entries name.
         let geode_ids = geode
             .as_ref()
             .map_or(0, |geode| geode.entry.highest_entity_id());
@@ -1502,7 +1486,7 @@ impl ServerBuilder {
             _ => entry,
         };
         // Generated ground behind the plaza replaces the captured ground there, so the entry's
-        // entities standing on it are left out (docs/worldgen.md section 1), but for the golden
+        // entities standing on it are left out, but for the capture
         // thread's hub NPCs, which stand on the generated floor.
         let entry = match map
             .as_ref()
@@ -1540,8 +1524,8 @@ impl ServerBuilder {
         let entry = Arc::new(kept);
         let host_entry = Arc::clone(&entry);
         let stream_pacing = self.stream_pacing;
-        // The adventure worlds' columns take the hub's model's fixed parts (docs/worldgen.md
-        // section 6), blank ones without it.
+        // The adventure worlds' columns take the hub's model's fixed parts, blank ones
+        // without it.
         let adventure = AdventureGrounds {
             template: map
                 .as_ref()
@@ -1590,7 +1574,7 @@ impl ServerBuilder {
                 data,
                 root,
                 &content.challenges,
-                // The coin games' events at the start (ours: a restart takes the calendar's new).
+                // The coin games' events at the start (a restart takes the calendar's new).
                 &self.calendar.live_at(crate::tower::now_ms()),
             );
             Arc::new(made)
@@ -1987,9 +1971,9 @@ impl ServerBuilder {
 }
 
 /// The geode hub's ground (`world.geode_hub`): its entry's columns and the captured ones past
-/// them, flat ground beyond, as the hub's with `world.map_beyond: captured`, the spawn where its
-/// respawn rule puts a player ([`HubModel::terrain_at`]), each column encoded once ahead, and
-/// streamed as the hub's when `stream` is on. Logged by counts only.
+/// them, flat ground beyond, as the hub's with `world.map_beyond: captured`. The spawn is where
+/// its respawn rule puts a player ([`HubModel::terrain_at`]). Each column is encoded once ahead,
+/// and streamed as the hub's when `stream` is on. Logged by counts only.
 async fn geode_ground(
     geode: GeodeHub,
     content: Arc<WorldContent>,
@@ -2121,7 +2105,7 @@ async fn report_chat_accounts(store: &StoreHandle, accounts: &ChatAccounts) {
 }
 
 /// Runs the admin endpoint and watches it: when it stops while trvd is not shutting down,
-/// the failure is logged and trvd shuts down (module docs).
+/// the failure is logged and trvd shuts down.
 async fn watch_admin(
     serve: impl Future<Output = io::Result<()>>,
     shared: Arc<Shared>,
@@ -2267,8 +2251,8 @@ pub(crate) struct Shared {
 }
 
 /// How long after an unclean end (no `AUTH_LOGOUT`) a login goes back to the world the player
-/// left (the owner's answer, 10 minutes; OBSERVED: the new account's re-login 17 s after a crash
-/// went back to the adventure world it left).
+/// left: 10 minutes. On the official server a re-login 17 s after a crash went back to the
+/// adventure world the player had left.
 pub(crate) const RETURN_WINDOW: Duration = Duration::from_secs(600);
 
 /// The world a player left at an unclean end ([`Shared::left_world`]).
@@ -2279,10 +2263,10 @@ struct LeftWorld {
     left: Instant,
 }
 
-/// Whether a login goes back to a world of `kind` its player left at an unclean end: a world
-/// served again as it was, an adventure world, the Sky Realm, a tutorial world, the lobby or the
-/// geode hub; not the hub (where a login goes anyway), a run's or a coin game's (gone with their
-/// players) nor a club's (its own admission).
+/// Whether a login goes back to a world of `kind` its player left at an unclean end. Yes for a
+/// world served again as it was: an adventure world, the Sky Realm, a tutorial world, the lobby
+/// or the geode hub. No for the hub (where a login goes anyway), a run's or a coin game's (gone
+/// with their players) or a club's (its own admission).
 fn returns_to(kind: WorldKind) -> bool {
     matches!(
         kind,
@@ -2372,8 +2356,8 @@ impl Shared {
     }
 
     /// A fresh entity id, unique across instances, never 0 (P1 ignores entity 0) and above every
-    /// id the hub entry gives entities of its own ([`HubEntry::highest_entity_id`]): the next of
-    /// libretrv-world's one counter, which the world host's registry draws from too.
+    /// id the hub entry gives entities of its own ([`HubEntry::highest_entity_id`]). It is the
+    /// next of libretrv-world's one counter, which the world host's registry draws from too.
     pub(crate) fn next_entity_id(&self) -> u64 {
         self.entity_ids.next().0
     }
@@ -2426,16 +2410,7 @@ impl Shared {
         left.remove(&session.account.id);
     }
 
-    /// Where `account`'s login goes, in order:
-    /// - the world `world.assign` gave it while trvd serves it, served now when it is a club's
-    ///   or stopped idle ([`crate::travel::serve_named`]);
-    /// - the world its player left at an unclean end within [`RETURN_WINDOW`] and the world's
-    ///   lifetime, at the place it left ([`Shared::left_world`]; the owner's answer);
-    /// - a tutorial world while trvd serves the tutorial and the account begins there
-    ///   ([`crate::world::host::begins_in_tutorial`], [`crate::travel::serve_tutorial`]);
-    /// - the hub, made anew when it has expired ([`crate::travel::live_hub`]).
-    ///
-    /// The caller holds the idle lock to read until the login is assigned there.
+    /// Where `account`'s login goes, in order.
     pub(crate) async fn assigned(self: &Arc<Self>, account: AccountId) -> Option<LoginWorld> {
         let placed = |instance| LoginWorld {
             instance,
@@ -2672,11 +2647,6 @@ impl RunningServer {
 
     /// Runs until `signal` completes, or until part of trvd stops on its own, then shuts down
     /// gracefully.
-    ///
-    /// # Errors
-    ///
-    /// [`RunError::Failed`] when trvd stopped on its own (the admin endpoint failed): the
-    /// binary then exits with an error so that systemd restarts it.
     pub async fn run_until(self, signal: impl Future<Output = ()>) -> Result<(), RunError> {
         let fatal = self.shared.fatal.clone();
         let stop = self.shared.moderation.stop.clone();
@@ -2778,7 +2748,7 @@ mod tests {
     /// The potato's `dead_peer: 180` with `idle` off: a send waits 3 minutes, as long as the
     /// kernel keeps the socket, so a link drop that short keeps the player.
     #[test]
-    fn a_send_waits_as_long_as_the_kernel_keeps_a_silent_peer() {
+    fn send_waits_on_silent_peer() {
         let potato = Timeouts {
             dead_peer: Duration::from_secs(180),
             ..Timeouts::default()
@@ -2793,7 +2763,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn an_admin_endpoint_that_stops_on_its_own_stops_trvd() {
+    async fn admin_endpoint_exit_stops_trvd() {
         let server = running().await;
         let shared = Arc::clone(&server.shared);
         // The endpoint's listener fails while trvd runs.
@@ -2821,7 +2791,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn an_admin_endpoint_stopped_by_the_shutdown_is_no_failure() {
+    async fn admin_endpoint_shutdown_is_clean() {
         let server = running().await;
         let shared = Arc::clone(&server.shared);
         shared.shutdown.cancel();

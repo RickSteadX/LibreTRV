@@ -75,7 +75,7 @@ fn sensitive_values_never_show() {
 }
 
 #[test]
-fn unknown_fields_that_look_sensitive_are_masked() {
+fn masks_sensitive_unknown_fields() {
     let raw = RawMessage {
         type_id: 0x0C0F_1766, // WORLD_LOCALIZED_NOTICE: no fields known
         fields: vec![
@@ -103,7 +103,7 @@ fn unknown_fields_that_look_sensitive_are_masked() {
 /// A `0x40` byte in binary data is no email: such values stay visible to the tools, and a guessed nested
 /// sequence masks only the field that looks sensitive, not its siblings.
 #[test]
-fn binary_values_with_an_at_byte_stay_visible() {
+fn at_byte_binary_stays_visible() {
     let mut embedded = vec![0x00, 0x01];
     embedded.extend_from_slice(EMAIL.as_bytes());
     embedded.push(0xff);
@@ -175,7 +175,7 @@ fn unparseable_sensitive_structs_stay_hidden() {
 /// A schema may let an envelope carry itself (nothing forbids it); hostile input nesting it a hundred
 /// thousand times must not recurse a hundred thousand times.
 #[test]
-fn self_nesting_envelopes_stop_at_a_depth_limit() {
+fn nested_envelopes_stop_at_depth() {
     let dir = tempfile::tempdir().expect("tempdir");
     let envelope = "  envelope: {payload_field: 1, type_field: 2, inner: [NEST]}\n  fields:\n    - {num: 1, name: body, kind: envelope_payload}\n    - {num: 2, name: inner_type, kind: int, int: u32}\n";
     let set = temp_set(
@@ -355,7 +355,7 @@ fn holder() -> RawMessage {
 }
 
 #[test]
-fn structs_lists_and_doubles_decode_with_their_marks() {
+fn structs_lists_doubles_keep_marks() {
     let dir = tempfile::tempdir().expect("tempdir");
     let set = struct_set(dir.path());
     let raw = holder();
@@ -461,10 +461,11 @@ fn struct_and_list_anomalies() {
     assert!(json.contains(r#""value":"-inf""#), "{json}");
 }
 
-/// A byte (wire 4), and a float and a result as a hinted parse gives them, in fields the schema does not
-/// name: the byte and the float print as numbers, the result as its code and the size of its text.
+/// A byte (wire 4), and a float and a result as a hinted parse gives them, in fields the schema
+/// does not name. The byte and the float print as numbers, the result as its code and the size of
+/// its text.
 #[test]
-fn bytes_floats_and_results_print_without_the_text() {
+fn result_text_stays_hidden() {
     let raw = RawMessage {
         type_id: WorldHandshake::TYPE_ID,
         fields: vec![
@@ -500,12 +501,11 @@ fn bytes_floats_and_results_print_without_the_text() {
     assert!(!display.contains("hidden") && !json.contains("hidden"));
 }
 
-/// Fields of kind f32, byte and result: numbers print as numbers and wires 0 and 1 as 0 and 1; a result
-/// shows its code and text where unmarked, as an unmarked string shows its text, and is sealed whole
-/// where marked, in text, JSON and Debug alike. An absent field with a default is not missing, and a
-/// float or result parsed without hints is reported.
+/// Fields of kind f32, byte and result: numbers print as numbers and wires 0 and 1 as 0 and 1. A
+/// result shows its code and text where unmarked, as an unmarked string shows its text. Where
+/// marked it is sealed whole. That holds in text, JSON and Debug alike.
 #[test]
-fn floats_bytes_and_results_decode_by_kind() {
+fn floats_bytes_results_by_kind() {
     let dir = tempfile::tempdir().expect("tempdir");
     let set = temp_set(
         dir.path(),

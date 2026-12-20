@@ -31,7 +31,7 @@ fn glyph_account(store: &mut Store, n: u32) -> AccountId {
 }
 
 #[test]
-fn edits_cornerstones_and_classes_survive_a_restart() {
+fn edits_and_classes_survive_restart() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("trvd.db");
     let world_edits = [
@@ -122,7 +122,7 @@ fn edits_cornerstones_and_classes_survive_a_restart() {
 }
 
 #[test]
-fn the_timer_saves_a_standing_cornerstone_and_each_claim_makes_one_revision() {
+fn timer_saves_cornerstone() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("trvd.db");
     let cell = |origin: [i32; 2]| BlockPos::new(origin[0] + 5, SURFACE + 1, origin[1] + 5);
@@ -176,7 +176,7 @@ fn the_timer_saves_a_standing_cornerstone_and_each_claim_makes_one_revision() {
 }
 
 #[test]
-fn flush_all_saves_placed_cornerstones_and_unsaved_edits() {
+fn flush_all_saves_everything() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("trvd.db");
     let inside = BlockPos::new(EAST[0] + 1, SURFACE + 3, EAST[1] + 1);
@@ -210,7 +210,7 @@ fn flush_all_saves_placed_cornerstones_and_unsaved_edits() {
 }
 
 #[test]
-fn edits_stored_with_another_cell_size_are_read_and_rewritten() {
+fn rewrites_other_cell_size_edits() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("trvd.db");
     let hub: WorldId;
@@ -256,7 +256,7 @@ fn edits_stored_with_another_cell_size_are_read_and_rewritten() {
 }
 
 #[test]
-fn blocks_missing_from_the_palette_fall_back_to_the_terrain() {
+fn missing_blocks_fall_back() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("trvd.db");
     let pos = BlockPos::new(50, SURFACE, 50);
@@ -309,7 +309,7 @@ fn blocks_missing_from_the_palette_fall_back_to_the_terrain() {
 }
 
 #[test]
-fn unreadable_edit_rows_stop_the_world_from_loading() {
+fn bad_edit_rows_stop_load() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("trvd.db");
     let hub = open(&path).hub;

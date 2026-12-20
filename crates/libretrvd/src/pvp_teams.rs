@@ -1,34 +1,5 @@
-//! PvP teams made by invite (docs/flows.md, "PvP match"): the Friends window's invite to a PvP
-//! team, its answer, and the team carried into a team match. The client's half is FACT
-//! (`FUN_140686200`, `FUN_140686910`, `FUN_140255610`, `FUN_140256390`, `FUN_1402560e0`); the
-//! exe's authority half is a stub, so the rules here are ours unless marked.
-//!
-//! - **The invite** (`InvitePlayerToPVPTeam (name)` on the own 0x2F0): at most one per
-//!   [`crate::chat_spam::invite_gap`], an invite of either kind (ours). `PVP_INVITE` answers a
-//!   refusal: 2 for a player not online, hidden or ignoring the inviter, 4 one in do not disturb,
-//!   13 one in a world whose host holds a match (a coin game's is not one), 3 one on another team
-//!   or a team at data/minigames.yaml's
-//!   `pvp.team.size` (ours the codes' use). Else the target gets `PVP_INVITE_RESULT (invite,
-//!   inviter's name)`, its client's prompt, and the inviter `NotifyIniviteSent (name, true)`,
-//!   `$PVPInviteAcknowledgement` (FACT).
-//! - **The answer** (`RespondToPVPInvite (invite, code)`), in `PVP_INVITE`'s codes: the client
-//!   sends 13 itself for an invite reaching it in PvP (FACT `FUN_140255170`) and 3 for every
-//!   other invite once it accepted one (FACT `FUN_140255610`); its prompt's Join and Reject
-//!   buttons (`$JoinAction`, `$RejectJoinInvitation`) send through a callback not read, INFERRED 0
-//!   and 12. An accept joins the inviter's team and tells the invitee `PVP_INVITE` code 0, which
-//!   its client shows (`$PVPInviteAccepted`) and answers with `OnJoinPVPResponse (invite, _, _,
-//!   go)` (FACT); a refusal tells the inviter its code, 3 or 13, else 12 (`$PVPInviteRejected`).
-//!   An invite
-//!   unanswered for `pvp.team.invite_s` lapses: `PVP_INVITE_EXPIRED (3, inviter's name)` to the
-//!   invitee (FACT the text).
-//! - **The join** (`OnJoinPVPResponse` with go true): the match of the inviter of the invite it
-//!   names, else of the first mate in one, takes the invitee in while its lobby has a seat
-//!   (`crate::travel`'s `Destination::Pvp`).
-//! - **A team** lasts while its players are logged in; a logout leaves it, its mates told
-//!   `PVP_INVITE` 15 (`$PVPInvitePlayerLeftTeam`). A team match puts each player on the side of a
-//!   mate already in while that side has room (`crate::world::host`'s `pvp_seat`). The mates are
-//!   kept of every player in a world, one in appear offline too; the hidden flag only keeps an
-//!   inviter or a target out of sight.
+//! PvP teams made by invite ("PvP match"): the Friends window's invite to a PvP
+//! team, its answer, and the team carried into a team match.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicI64, Ordering};
@@ -48,7 +19,7 @@ use crate::travel::{self, Destination};
 use crate::world::content::{MinigamesData, PvpTeam};
 use crate::world::net_event::{self, Param};
 
-/// `PVP_INVITE` codes (FACT `FUN_140255610`).
+/// `PVP_INVITE` codes (`FUN_140255610`).
 pub(crate) const ACCEPTED: i32 = 0;
 pub(crate) const NOT_FOUND: i32 = 2;
 pub(crate) const BUSY: i32 = 3;
@@ -56,10 +27,10 @@ pub(crate) const DO_NOT_DISTURB: i32 = 4;
 pub(crate) const REJECTED: i32 = 12;
 pub(crate) const IN_PVP: i32 = 13;
 pub(crate) const LEFT_TEAM: i32 = 15;
-/// `PVP_INVITE_EXPIRED`'s code that shows `$PVPInviteExpired` (FACT `FUN_1402560e0`).
+/// `PVP_INVITE_EXPIRED`'s code that shows `$PVPInviteExpired` (`FUN_1402560e0`).
 const EXPIRED: i32 = 3;
 
-/// The next invite's id (ours: a count from 1).
+/// The next invite's id (a count from 1).
 static NEXT_INVITE: AtomicI64 = AtomicI64::new(1);
 
 /// Why a PvP team invite was refused (data/telemetry.yaml `refusals`).
@@ -101,7 +72,7 @@ fn rules(shared: &Shared) -> PvpTeam {
 }
 
 /// `InvitePlayerToPVPTeam (name)` of `session`'s player, `entity` its own entity: the answers
-/// for its world connection (module docs).
+/// for its world connection.
 pub(crate) async fn invite(
     shared: &Arc<Shared>,
     session: &Arc<Session>,
@@ -186,7 +157,7 @@ async fn invited(
     Ok(shown)
 }
 
-/// `RespondToPVPInvite (invite, code)` of `session`'s player (module docs).
+/// `RespondToPVPInvite (invite, code)` of `session`'s player.
 pub(crate) async fn respond(shared: &Arc<Shared>, session: &Arc<Session>, invite: i64, code: i64) {
     let now = Instant::now();
     let inviter = {
@@ -213,7 +184,7 @@ pub(crate) async fn respond(shared: &Arc<Shared>, session: &Arc<Session>, invite
     };
     let mine = friends::own_name(shared, session).await;
     if code != i64::from(ACCEPTED) {
-        // The client's own answers name its reason, told on (module docs).
+        // The client's own answers name its reason, told on.
         let told = match i32::try_from(code) {
             Ok(own @ (BUSY | IN_PVP)) => own,
             _ => REJECTED,
@@ -297,7 +268,7 @@ pub(crate) async fn join_response(
     }
 }
 
-/// `session`'s player logged out: off its team, its mates told (module docs).
+/// `session`'s player logged out: off its team, its mates told.
 pub(crate) fn logged_out(shared: &Arc<Shared>, session: &Arc<Session>) {
     let mates = std::mem::take(&mut lock(&session.social).pvp_mates);
     let gone = session.account.id;
@@ -328,8 +299,8 @@ pub(crate) fn mates_of(shared: &Shared, account: AccountId) -> Vec<AccountId> {
         .unwrap_or_default()
 }
 
-/// The social id the client compares with its own player's (INFERRED the account's, as the
-/// friends list's f1).
+/// The social id the client compares with its own player's, probably the account's, as the
+/// friends list's f1.
 fn social_id(account: AccountId) -> i64 {
     account.0
 }
@@ -366,7 +337,7 @@ fn expired(connection: u64, name: &str) -> RawMessage {
 }
 
 /// `NotifyIniviteSent (name, true)` on the inviter's own 0x2F0: `$PVPInviteAcknowledgement`
-/// (FACT `FUN_140258f80`).
+/// (`FUN_140258f80`).
 fn invite_sent(entity: u64, name: &str) -> RawMessage {
     let params = [
         Param::Text(Secret::new(name.as_bytes().to_vec())),

@@ -1,17 +1,6 @@
-//! The path's wire items (D3a; gap-1-10 §2, gap-2-9 §5.3-§5.4, gap-2-10 §4.1): the checkpoint's
+//! The path's wire items: the checkpoint's
 //! 0x3BC and 0xCE, the monolith's 0x3C0 and its 0x2C beam, the awake form's 0x52 f2, and the
 //! checkpoint's `TeleportTo`.
-//!
-//! - 0x3BC s1 {f0 activated, f1 its first tick seen}, the fields given (OBSERVED full sends
-//!   {f0, f1}, updates {f1} or {f0} or both).
-//! - 0xCE {f0 title, f1 text}, each a format string of one key (OBSERVED `$DelveCheckpoint_*`).
-//! - 0x3C0 s1 {f0 activated, f1 `$DelvePathCreature_X`, f2 `$DelveCreatureMod_Y`, f3 ""}; its
-//!   activation's update f0 alone (OBSERVED).
-//! - 0x2C f0: the beam's particle, or "" (OBSERVED).
-//! - 0x52 s0 f2 4 in the awake re-sends, a field flagged never sent (OBSERVED gap-2-9 §5.3,
-//!   [`Delta::set_observed`]).
-//! - `TeleportTo` {params [(7, the cell), (5, π/2)]} on the user's own entity (OBSERVED, the
-//!   tier start's and the checkpoint's form, gap-1-10 §2).
 
 use libretrv_codec::RawMessage;
 use libretrv_entity::{Delta, Val};
@@ -22,15 +11,15 @@ use crate::world::net_event::{self, Param};
 
 const IN_SCHEMA: &str = "the path's fields are in the component schema, of their types";
 
-/// The checkpoint's component (OBSERVED, registry index 478).
+/// The checkpoint's component (registry index 478).
 pub const CHECKPOINT: u64 = 0x3BC;
-/// The monolith's component (OBSERVED, registry index 480).
+/// The monolith's component (registry index 480).
 pub const MONOLITH: u64 = 0x3C0;
-/// The sign text (FACT, components.md).
+/// The sign text.
 pub const SIGN: u64 = 0xCE;
-/// The particle effect (FACT, components.md).
+/// The particle effect.
 pub const PARTICLE: u64 = 0x2C;
-/// The animation player (FACT, components.md).
+/// The animation player.
 pub const ANIMATION: u64 = 0x52;
 
 /// The component `part` writes, its wire and body; `None` for a net event alone.

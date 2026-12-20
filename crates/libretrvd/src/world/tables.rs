@@ -1,24 +1,5 @@
 //! The game tables the worlds need, the block palette and the class table, and where trvd gets
 //! them (`world.content` in `trvd.yaml`).
-//!
-//! - [`ContentSource::Install`], the default: libretrv-content reads both from the user's install,
-//!   read-only (`prefabs/blocks/mapping/mapping.binfab`, `prefabs/class/*.binfab`, display names
-//!   from `languages/en/`), through `libretrv_world::WorldContent::from_install`, which also reads
-//!   the class abilities' uses and the effects and ability entities they reach
-//!   (`libretrv_content::tables::AbilityUses::load`) and logs their counts. trvd refuses to start
-//!   when that fails.
-//! - [`ContentSource::Placeholder`]: a stand-in for test fixtures and dry runs on an install
-//!   without archives. Its class table lists the 20 class file stems of build 103-455
-//!   (docs/research/s6-content-census.md section 4) without display names, so class numbers mean
-//!   the same as with that build's own table. Its palette has four made-up blocks, and two
-//!   made-up items place objects ([`PLACEHOLDER_OBJECTS`]); its ability tables are empty, so no
-//!   ability is engine-ready, and its prefabs stand in for the install's mobs and chests
-//!   ([`placeholder`]). Never for play: blocks and objects saved under it name placeholder
-//!   paths that a real install does not have.
-//!
-//! [`crate::ServerBuilder`] uses the placeholder unless it is given content
-//! ([`crate::ServerBuilder::world_content`]), which suits its tests; the binary always passes what
-//! `world.content` names.
 
 use std::path::Path;
 use std::sync::Arc;
@@ -42,10 +23,10 @@ pub(crate) const LOCALE: &str = "en";
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum ContentSource {
-    /// Read from the install (module docs).
+    /// Read from the install.
     #[default]
     Install,
-    /// The built-in stand-in (module docs).
+    /// The built-in stand-in.
     Placeholder,
 }
 
@@ -58,7 +39,7 @@ impl std::fmt::Display for ContentSource {
     }
 }
 
-/// The 20 class file stems of build 103-455 (docs/research/s6-content-census.md section 4).
+/// The 20 class file stems of build 103-455.
 pub const PLACEHOLDER_CLASS_STEMS: [&str; 20] = [
     "adventurer",
     "bard",
@@ -92,8 +73,8 @@ pub const PLACEHOLDER_BLOCKS: [&str; 4] = [
 ];
 
 /// The placeholder blocks' materials (block type, flags, value), in the forms the real palette's
-/// colour, textured, glass and metal blocks take (docs/research/s6-content-census.md §5.1), so
-/// that their blocks have map cells (`crate::world::build`).
+/// colour, textured, glass and metal blocks take, so that their blocks have map cells
+/// (`crate::world::build`).
 pub(crate) const PLACEHOLDER_MATERIALS: [(i64, i64, i64); 4] = [
     (24, 0, 0x80_80_80),
     (10, 0, 1),
@@ -102,7 +83,7 @@ pub(crate) const PLACEHOLDER_MATERIALS: [(i64, i64, i64); 4] = [
 ];
 
 /// The placeholder items that place objects, and the prefabs their objects are spawned from, in
-/// the two forms of the install's object items (docs/research/s9-map-columns.md section 14).
+/// the two forms of the install's object items.
 pub const PLACEHOLDER_OBJECTS: [(&str, &str); 3] = [
     (
         "placeable/crafting/placeholder_station",
@@ -119,7 +100,7 @@ pub const PLACEHOLDER_OBJECTS: [(&str, &str); 3] = [
     ),
 ];
 
-/// The placeholder content (module docs).
+/// The placeholder content.
 #[must_use]
 pub fn placeholder() -> Arc<WorldContent> {
     let classes: Vec<ClassInfo> = PLACEHOLDER_CLASS_STEMS
@@ -171,7 +152,7 @@ pub fn placeholder() -> Arc<WorldContent> {
     }
 }
 
-/// The placeholder's prefabs, stand-ins for what the install's hold (FACT, theirs): a creature
+/// The placeholder's prefabs, stand-ins for what the install's hold: a creature
 /// for each mob of `data`'s roster, a shooter and its bullet, the dungeon chest and the community
 /// chest.
 fn stand_ins(data: &Data) -> Prefabs {
@@ -217,7 +198,7 @@ fn stand_ins(data: &Data) -> Prefabs {
             ..Prefab::default()
         },
     ];
-    // The club chests, of 0xD8 kinds 1 and 2 (FACT, the install).
+    // The club chests, of 0xD8 kinds 1 and 2.
     let club_chests =
         (libretrv_world::chests::CLUB_CHESTS.iter().zip(1..)).map(|(path, kind)| Prefab {
             path: (*path).to_owned(),
@@ -230,20 +211,12 @@ fn stand_ins(data: &Data) -> Prefabs {
 
 /// Reads the palette, the class table and the class abilities' tables from the install at
 /// `install` (read-only).
-///
-/// # Errors
-///
-/// [`WorldError`] when the install or one of its tables cannot be read.
 pub fn from_install(install: &Path) -> Result<Arc<WorldContent>, WorldError> {
     of_install(&Install::open(install)?)
 }
 
 /// [`from_install`] of an install already open; the delve prefabs' files are kept for their
-/// whole-prefab full form (`protocol::delves::full::keep`, D3b).
-///
-/// # Errors
-///
-/// [`WorldError`] when one of its tables cannot be read.
+/// whole-prefab full form (`protocol::delves::full::keep`).
 pub fn of_install(install: &Install) -> Result<Arc<WorldContent>, WorldError> {
     // The effects the calendar puts on players, which nothing else of the world reaches.
     let calendar = crate::world::content::CalendarData::builtin().effects();

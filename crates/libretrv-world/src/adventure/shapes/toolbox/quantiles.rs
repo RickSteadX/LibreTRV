@@ -1,16 +1,16 @@
-//! A noise's distribution mapped onto a ground's observed height quantiles (ours, the Everdark's
-//! first): a column whose noise is the `q` quantile of the samples stands at the data's `q`
-//! height, so the ground's shares are the capture's whatever the noise's form.
+//! A noise's distribution mapped onto a ground's observed height quantiles (the Everdark's
+//! first). A column whose noise is the `q` quantile of the samples stands at the data's `q`
+//! height. So the ground's shares are the capture's whatever the noise's form.
 
 use super::noise::Sampler;
 
 /// The samples a noise's distribution is read from: a grid of this many a side.
 const SAMPLES: i32 = 96;
 
-/// Their spacing, in blocks (ours: wider than any wave, so the samples are near independent).
+/// Their spacing, in blocks (wider than any wave, so the samples are near independent).
 const SAMPLE_STEP: f32 = 211.0;
 
-/// The distribution of a noise, read from [`SAMPLES`]² samples, and the heights its quantiles map
+/// The distribution of a noise, read from [`SAMPLES`]^2 samples, and the heights its quantiles map
 /// to: `height(v)` puts a column whose noise is the `q` quantile at the data's `q` height.
 #[derive(Debug, Clone)]
 pub(crate) struct Quantiles {
@@ -20,20 +20,12 @@ pub(crate) struct Quantiles {
 
 impl Quantiles {
     /// The distribution of `noise` and its `heights`, `(q, height)` from `q` 0 to 1.
-    ///
-    /// # Errors
-    ///
-    /// When the quantiles do not run from 0 to 1 rising, or their heights fall.
     pub(crate) fn new(noise: &Sampler, heights: Vec<(f64, f64)>) -> Result<Self, String> {
         Self::of(|a, b| noise.eval2(a, b), heights)
     }
 
     /// [`Quantiles::new`] of a field `noise` gives at `(x, z)`: a flood world's floor
     /// ([`super::floor`]).
-    ///
-    /// # Errors
-    ///
-    /// As [`Quantiles::new`].
     pub(crate) fn of(
         noise: impl Fn(f32, f32) -> f32,
         heights: Vec<(f64, f64)>,

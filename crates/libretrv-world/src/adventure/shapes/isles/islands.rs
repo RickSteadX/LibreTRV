@@ -1,8 +1,5 @@
-//! The isles' islands (survey-pirate 2.5, 4.2): elliptical stamps on a jittered lattice, laid over
-//! the sea floor by `max`. Each breaks the sea: a flat top at y 60 to 64, rising a block every few
-//! blocks in from its shore, then a flank down to the deep floor within about 25 blocks. Their
-//! sizes, shapes and turns are drawn per lattice cell from the world's seed; nothing reads the
-//! zones, so the field stays a pure function of the block column.
+//! The isles' islands: elliptical stamps on a jittered lattice, laid over
+//! the sea floor by `max`.
 
 use serde::Deserialize;
 
@@ -10,7 +7,7 @@ use crate::adventure::shapes::toolbox::detmath;
 use crate::adventure::shapes::toolbox::lattice::Lattice;
 use crate::worldgen::mix;
 
-/// The salt of the islands' lattice (ours).
+/// The salt of the islands' lattice.
 const LATTICE: u64 = 0x1_51E5_0010;
 
 /// The draws of a lattice cell past its point's two.
@@ -20,7 +17,7 @@ const ASPECT: u64 = 4;
 /// The first of the turn's draws, two a try.
 const TURN: u64 = 5;
 
-/// How many pairs of draws a turn tries before it takes none (ours: one in 10^9 needs more).
+/// How many pairs of draws a turn tries before it takes none (one in 10^9 needs more).
 const TURN_TRIES: u64 = 16;
 
 /// A row's islands.
@@ -64,9 +61,7 @@ struct Island {
 impl Island {
     /// The signed distance of the point `(dx, dz)` from its centre to its shore, estimated to the
     /// first order (exact on its axes): negative inside, never deeper than its short semi-axis, the
-    /// deepest any of its points lies. Near the centre the first order reads the long semi-axis
-    /// along the long axis and the short one beside it, a needle of tops a level or two over the
-    /// columns around (the Drowned World's lone pillars, none in its capture).
+    /// deepest any of its points lies.
     fn shore_distance(&self, dx: f64, dz: f64) -> f64 {
         let [cos, sin] = self.turn;
         let (u, v) = (dx * cos + dz * sin, dz * cos - dx * sin);

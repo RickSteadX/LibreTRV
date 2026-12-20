@@ -1,89 +1,87 @@
-# Delve modifiers at run time (D5b), read by libretrv-world's delves::mods. One owner (D5b). Which mods a tier gets,
-# their display keys and count factors are plan.yaml's (D2); this file holds what each does: the effect prefabs it puts
-# on (paths FACT, the install's prefabs/abilities/delve/; each read from the install, never copied) and the run-time
-# knobs. Marks per value: FACT (exe, install) | OBSERVED (capture 20261208T181912Z, client 103-475, runs 1-4) | WIKI |
-# INFERRED | ours.
-src: plan.md D5b; modifiers.md §1-§5; gap-2-10 §2-§6; gap-2-11 §7.3; gap-2-7 §7; gap-1-8 §4.1; gap-1-11 §6.2
+# Delve modifiers at run time, read by libretrv-world's delves::mods.
+src: the delve capture (client 103-475, runs 1-4) and the install's delve modifiers; the rest chosen here
 
-# Creature mods: the plan.yaml id, then the effects its births hold in 0x102 f0 (FACT prefab per modifiers.md §1.1;
-# OBSERVED in mobs_NN). A mod with none (placebo, fragile, weak, agile, antumbral, tenebrous, miniBoss) acts at birth
-# alone (D2). slowPlayersOnHit is Challenge-only (WIKI) and stays off.
+# Creature mods: the plan.yaml id, then the effects its births hold in 0x102 f0 (each prefab
+# seen in mobs_NN). A mod with none (placebo, fragile, weak, agile, antumbral, tenebrous, miniBoss) acts at birth
+# alone. slowPlayersOnHit is Challenge-only (wiki) and stays off.
 creature_mods:
-  berserker: [abilities/delve/mutators/berserker_onallykilled]                       # FACT; OBSERVED T23
-  berserkerHard: [abilities/delve/mutators/berserkerstacking_onallykilled]           # FACT; OBSERVED T114
-  spitsFire: [abilities/delve/mutators/spawnturret_onaggro]                          # FACT; OBSERVED T23 T126 T114
-  buffOnDeath: [abilities/delve/mutators/buff_ondeath]                               # FACT; OBSERVED T23 …
-  spellResistant: [abilities/delve/mutators/mutator_modifydamage_spell_50]           # FACT; OBSERVED T24 T25
-  physicalResistant: [abilities/delve/mutators/mutator_modifydamage_physical_50]     # FACT; OBSERVED T25 T63
-  rangedProtection: [abilities/delve/mutators/ranged_damageprotection]               # FACT; OBSERVED T63 T115 T116
-  spawnShadowChickens: [abilities/delve/mutators/spawnchicken_onaggro]               # FACT; OBSERVED T25 …
-  spawnClone: [abilities/delve/mutators/spawnclone_ondamage]                         # FACT; OBSERVED T64 …
-  spawnMushrooms: [abilities/delve/mutators/spawnmushroom_periodic]                  # FACT; OBSERVED T65 T114
-  SpellImmune: [abilities/delve/mutators/mutator_modifydamage_spell_100]             # FACT prefab; INFERRED link
-  PhysicalImmune: [abilities/delve/mutators/mutator_modifydamage_physical_100]       # FACT prefab; INFERRED link
-  antiSolo2: [abilities/delve/mutators/antisolo_twoplayer]                           # FACT prefab; INFERRED link
-  icyGround: [abilities/delve/mutators/floorice_onaggro]                             # FACT prefab; INFERRED link
-  debuffOnRangedDamage: [abilities/delve/mutators/debuffonrangeddamage_shield]       # FACT prefab; INFERRED link
-  Arena: [abilities/delve/mutators/delvegladiator_scaleup]                           # FACT prefab; INFERRED link
+  berserker: [abilities/delve/mutators/berserker_onallykilled]                       # Seen T23
+  berserkerHard: [abilities/delve/mutators/berserkerstacking_onallykilled]           # Seen T114
+  spitsFire: [abilities/delve/mutators/spawnturret_onaggro]                          # Seen T23 T126 T114
+  buffOnDeath: [abilities/delve/mutators/buff_ondeath]                               # Seen T23 ...
+  spellResistant: [abilities/delve/mutators/mutator_modifydamage_spell_50]           # Seen T24 T25
+  physicalResistant: [abilities/delve/mutators/mutator_modifydamage_physical_50]     # Seen T25 T63
+  rangedProtection: [abilities/delve/mutators/ranged_damageprotection]               # Seen T63 T115 T116
+  spawnShadowChickens: [abilities/delve/mutators/spawnchicken_onaggro]               # Seen T25 ...
+  spawnClone: [abilities/delve/mutators/spawnclone_ondamage]                         # Seen T64 ...
+  spawnMushrooms: [abilities/delve/mutators/spawnmushroom_periodic]                  # Seen T65 T114
+  SpellImmune: [abilities/delve/mutators/mutator_modifydamage_spell_100]             # Prefab
+  PhysicalImmune: [abilities/delve/mutators/mutator_modifydamage_physical_100]       # Prefab
+  antiSolo2: [abilities/delve/mutators/antisolo_twoplayer]                           # Prefab
+  icyGround: [abilities/delve/mutators/floorice_onaggro]                             # Prefab
+  debuffOnRangedDamage: [abilities/delve/mutators/debuffonrangeddamage_shield]       # Prefab
+  Arena: [abilities/delve/mutators/delvegladiator_scaleup]                           # Prefab
 
-# Path mods: the mob tag a tier's path births carry (plan.yaml mob_tag) and the effects they hold (FACT; OBSERVED T65).
+# Path mods: the mob tag a tier's path births carry (plan.yaml mob_tag) and the effects they hold.
 path_mods:
   flaskRefiller: [abilities/delve/mutators/flaskrefiller_ondeath]
 
 # Lair mods, by their plan.yaml id: `incoming` sets the
-# boss's stat 11 at birth (OBSERVED 1.15 / 1.30 / 1.45), `effects` go on it (FACT prefabs, modifiers.md §1.3).
+# boss's stat 11 at birth (1.15 / 1.30 / 1.45), `effects` go on it (prefabs).
 lair_mods:
-  increaseIncDmg_15: {incoming: 1.15}                                            # OBSERVED T25 T64 T116
-  increaseIncDmg_30: {incoming: 1.30}                                            # OBSERVED T63 T114
-  increaseIncDmg_45: {incoming: 1.45}                                            # OBSERVED T126 T115
-  stopDpsStun: {effects: [abilities/delve/mutators/stunondamage_periodic]}  # FACT; tag OBSERVED T65
-  bossBerserker: {effects: [abilities/delve/boss/mutators/berserker_onhealthpercent]}  # FACT; not seen
-  floorToLavaShort: {effects: [abilities/delve/mutators/floorlava_short_periodic]}  # FACT; not seen
-  floorToLavaLong: {effects: [abilities/delve/mutators/floorlava_long_periodic]}    # FACT; not seen
-  floorToIce: {effects: [abilities/delve/mutators/floorice_periodic]}               # FACT; not seen
-  Gravity: {effects: [abilities/delve/mutators/gravitydown_periodic]}               # FACT; not seen
+  increaseIncDmg_15: {incoming: 1.15}                                            # Seen T25 T64 T116
+  increaseIncDmg_30: {incoming: 1.30}                                            # Seen T63 T114
+  increaseIncDmg_45: {incoming: 1.45}                                            # Seen T126 T115
+  stopDpsStun: {effects: [abilities/delve/mutators/stunondamage_periodic]}  # Tag seen T65
+  bossBerserker: {effects: [abilities/delve/boss/mutators/berserker_onhealthpercent]}  # Not seen
+  floorToLavaShort: {effects: [abilities/delve/mutators/floorlava_short_periodic]}  # Not seen
+  floorToLavaLong: {effects: [abilities/delve/mutators/floorlava_long_periodic]}    # Not seen
+  floorToIce: {effects: [abilities/delve/mutators/floorice_periodic]}               # Not seen
+  Gravity: {effects: [abilities/delve/mutators/gravitydown_periodic]}               # Not seen
 
-# Tier mutators, by their plan.yaml deco: the player effect. `stats` puts its stat modifiers alone on the player's own
-# 0x0E, its Nullify dropped (OBSERVED: Terror and Thirsty showed only {f0, f1, f2, f3, f4 a server id}); else the effect
-# goes on whole, in 0x102 f1, its source the service entity (OBSERVED vampirism: 0x232 f1 = 41).
+# Tier mutators, by their plan.yaml deco: the player effect. `stats` puts its stat modifiers alone
+# on the player's own 0x0E, its Nullify dropped (Terror and Thirsty showed only {f0, f1, f2, f3, f4
+# a server id}). Else the effect goes on whole, in 0x102 f1, its source the service entity.
 mutators:
-  vampirism: {effect: abilities/delve/mutators/player_vampirism}                     # OBSERVED ×4
-  increaseplayerdamage_01: {effect: abilities/delve/mutators/tier_player_set_incomingdamagemod_t01, stats: true}  # OBSERVED 1.55
-  increaseplayerdamage_02: {effect: abilities/delve/mutators/tier_player_set_incomingdamagemod_t02, stats: true}  # OBSERVED 2.4
-  increaseplayerdamage_03: {effect: abilities/delve/mutators/tier_player_set_incomingdamagemod_t03, stats: true}  # OBSERVED 3.73
-  flasks_n01: {effect: abilities/delve/mutators/tier_player_sub_flasks_01, stats: true}  # FACT −1
-  flasks_n02: {effect: abilities/delve/mutators/tier_player_sub_flasks_02, stats: true}  # OBSERVED −2
-  flasks_n03: {effect: abilities/delve/mutators/tier_player_sub_flasks_03, stats: true}  # FACT −3
+  vampirism: {effect: abilities/delve/mutators/player_vampirism}                     # Seen * 4
+  increaseplayerdamage_01: {effect: abilities/delve/mutators/tier_player_set_incomingdamagemod_t01, stats: true}  # Seen 1.55
+  increaseplayerdamage_02: {effect: abilities/delve/mutators/tier_player_set_incomingdamagemod_t02, stats: true}  # Seen 2.4
+  increaseplayerdamage_03: {effect: abilities/delve/mutators/tier_player_set_incomingdamagemod_t03, stats: true}  # Seen 3.73
+  flasks_n01: {effect: abilities/delve/mutators/tier_player_sub_flasks_01, stats: true}  # -1
+  flasks_n02: {effect: abilities/delve/mutators/tier_player_sub_flasks_02, stats: true}  # Seen -2
+  flasks_n03: {effect: abilities/delve/mutators/tier_player_sub_flasks_03, stats: true}  # -3
 
-# Tier 0's mutator goes on this long after the entry (OBSERVED one frame: 17/18, 33/34, 20/21, 19/20); the rest in the
-# tier-start frame (OBSERVED).
+# Tier 0's mutator goes on this long after the entry; the rest in the
+# tier-start frame.
 first_mutator_after_ms: 40
 
-# Delve summons (gap-2-10 §4): the spawns under this folder that bear creatures, or a clone (0x11A f13), are born as
+# Delve summons: the spawns under this folder that bear creatures, or a clone (0x11A f13), are born as
 # delve births (asset form, the tier's numbers, tags as a clone's but `clone`) with their f14 effects in the frame.
 summons_under: abilities/delve/mutators/
 
-# Under Pressure (gap-2-10 §6): from this depth the player's region entry adds the effect (FACT 404,500 − 16·depth² is
-# negative from 160; INFERRED the server adds it only there). It never ends; the player's leave takes it off.
+# Under Pressure: from this depth the player's region entry adds the effect (404,500 - 16 * depth^2
+# is negative from 160). That the server adds it only there is a guess. It never ends; the player's
+# leave takes it off.
 under_pressure: {from: 160, effect: abilities/delve/healthregen_scaling}
 
-# The flask refill (gap-1-11 §6.2): pool `pool` set to floor(stat `stat`) at the entry, each tier start and each boss
-# birth, when it changes (OBSERVED); at a boss birth pool `cleared` goes to 0 in the same update (OBSERVED 2.0 → 0.0,
-# 3.0 → 0.0).
+# The flask refill: pool `pool` set to floor(stat `stat`) at the entry, each tier start and each
+# boss birth, when it changes. At a boss birth pool `cleared` goes to 0 in the same update (2.0 ->
+# 0.0, 3.0 -> 0.0).
 refill: {pool: 3, stat: 16, cleared: 2}
 
-# Deltaliths (modifiers.md §5; gap-1-8 §4.1). The sign is placeable/deco/delve/<deco>_interactable (FACT), its scale,
-# model, sign keys and particle its prefab's (FACT); it faces yaw 180 (OBSERVED rotation (0, 1, 0, 1e-06)).
+# Deltaliths. The sign is placeable/deco/delve/<deco>_interactable, its scale,
+# model, sign keys and particle its prefab's; it faces yaw 180 (seen rotation (0, 1, 0, 1e-06)).
 deltaliths:
   prefab: "placeable/deco/delve/{deco}_interactable"
   yaw: 180.0
-  entry_max: 10                      # ours: six positions, pairs past them
-  lair_max: 4                        # OBSERVED A-D
-  lair_late_ms: 500                  # OBSERVED: D about 0.5 s after A-C
-  # The start room's positions, tier-local (x + 832·n, y + 192), template o0 (OBSERVED T00): creatures take the first
-  # four in an order the run draws, the other signs the last two; past them each position takes a pair at x ∓ 1.
+  entry_max: 10                      # six positions, pairs past them
+  lair_max: 4                        # Seen A-D
+  lair_late_ms: 500                  # D about 0.5 s after A-C
+  # The start room's positions, tier-local (x + 832 * n, y + 192), template o0. Creatures take the
+  # first four in an order the run draws, and the other signs the last two. Past them each position
+  # takes a pair at x -/+ 1.
   entry_creature: [[43, 27, 24], [43, 26, 39], [48, 29, 25], [48, 28, 38]]
   entry_other: [[53, 32, 25], [53, 31, 38]]
   entry_y: 192
-  # The lair's A-D from its cell's least corner (OBSERVED, template o0).
+  # The lair's A-D from its cell's least corner (template o0).
   lair: [[6.5, 15, 56.5], [12.5, 14, 48.5], [10.5, 13, 57.5], [16.5, 12, 51.5]]

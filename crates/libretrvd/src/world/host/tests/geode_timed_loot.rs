@@ -1,4 +1,4 @@
-//! The Geode caves' host tests of G9b (plan §1.1): the Egg Incubator's and the Reliquary
+//! Host tests for the Geode caves: the Egg Incubator's and the Reliquary
 //! Revealer's slots, from SetSlot to the loot in the bags, kept over a logout.
 
 use libretrv_content::tables::{
@@ -58,9 +58,10 @@ fn timer(kind: TimerKind, hours: f32, (entry, influenced): (&str, &str)) -> Loot
     }
 }
 
-/// A hub of the stations' items as the install has them (FACT 475: the bronze egg's 10 h and
-/// entries, the Glowing Reliquary's 6 h and 150 charge, the Accelerite's 2 h), the unlockers'
-/// lists and the companions' collection; Alice (session 1, entity 41) holding `held`.
+/// A hub of the stations' items as the install has them. In build 475 these are the bronze
+/// egg's 10 h and entries, the Glowing Reliquary's 6 h and 150 charge and the Accelerite's 2
+/// h. It also has the unlockers' lists and the companions' collection. Alice (session 1,
+/// entity 41) holds `held`.
 pub(super) fn timed_fixture(held: &[ItemRow]) -> (Fixture, OutboxReader) {
     let item = |path: &str, kind: i64, stackable: bool| ItemDef {
         category: "Geode".into(),
@@ -210,10 +211,9 @@ fn told(messages: &[RawMessage], name: &str, component: u32) -> Vec<Vec<Param>> 
 
 /// A bronze egg set in the incubator's open slot starts now and shows in 0x366, a second slot
 /// still locked; a Lodestar influences it and an Accelerite takes 2 h off, each taken from the
-/// bag. A logout keeps it. Ready 8 h on, the station is told once; its loot is one of the bronze
-/// egg's companions, in the bag and the collection, the slot empty and `OnLootOpened` told.
+/// bag.
 #[test]
-fn an_egg_hatches_in_the_incubator_into_the_collection_over_a_logout() {
+fn egg_hatches_over_logout() {
     let rows = [
         row(0, EGG, 2, None),
         row(1, LODESTAR, 1, None),
@@ -313,11 +313,11 @@ fn an_egg_hatches_in_the_incubator_into_the_collection_over_a_logout() {
     assert!(collected.holds(collection_type::GEODE_COMPANION, &hatched[0]));
 }
 
-/// A full Glowing Reliquary goes in the revealer's open slot and a second one is refused there
-/// (`TimerSlotBusy`) until a Space Expander opens the next; ready 6 h on, both are told, and the
-/// first reveals the Day Drop of its entry; an egg is not the revealer's.
+/// A full Glowing Reliquary goes in the revealer's open slot. A second one is refused there
+/// (`TimerSlotBusy`) until a Space Expander opens the next. Ready 6 h on, both are told, and the
+/// first reveals the Day Drop of its entry. An egg is not the revealer's.
 #[test]
-fn a_full_reliquary_reveals_its_entry_in_the_revealer() {
+fn full_reliquary_reveals_entry() {
     let rows = [
         row(0, GLOWING, 1, Some(150)),
         row(1, GLOWING, 1, Some(150)),

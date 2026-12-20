@@ -1,8 +1,4 @@
 //! Framing keys from the user's install and from `secrets/framing-p1.yaml`, checked against the profile.
-//!
-//! Both sources are optional on a given machine: each test skips (with a note on stderr) when its source
-//! is absent. Key bytes are never printed, not even by a failing assertion: comparisons use `assert!`
-//! with messages that carry no bytes.
 
 mod common;
 
@@ -79,7 +75,7 @@ fn keys_from_the_install() {
 }
 
 #[test]
-fn wrong_offsets_are_rejected_without_leaking_bytes() {
+fn rejects_bad_offsets_without_leak() {
     let Some(dir) = install_dir() else {
         eprintln!("skipped: no Trove_x64.exe (set TRV_INSTALL)");
         return;

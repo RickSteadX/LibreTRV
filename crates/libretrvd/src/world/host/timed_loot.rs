@@ -1,19 +1,5 @@
-//! Timed loot's calls (G9b): the Egg Incubator 0x366 (435) and the Reliquary Revealer 0x38C
+//! Timed loot's calls: the Egg Incubator 0x366 (435) and the Reliquary Revealer 0x38C
 //! (454), the player's own components. A call naming another component is not handled.
-//!
-//! libretrv-world checks each call ([`timed_loot`]); what it takes from the bags is stored with
-//! the stations' new state in one commit (`profile_meta.extra`, timed_loot.yaml's `store_key`),
-//! so a logout keeps both, and the player is then sent, in one frame, its bags' change and its
-//! station's own update `{f0: three slots {0 the item, 1 influenced, 2 {0 the start, Unix ms}},
-//! f1: the open slots}`. A refusal is counted and answers nothing. `GenerateLoot` gives what the
-//! slot rolled to the bags, a hatched companion joining the collection as any companion that
-//! reaches them does (`collections`), and then `OnLootOpened ()` (FACT, the client's handler
-//! `FUN_1407ad390`). A full bag keeps the slot (ours, nothing counted).
-//!
-//! [`follow`], each tick, reads a player's stations at its first tick in this host (its own
-//! entity was built with the client's defaults, so a state of its own goes out then), and sends
-//! `NotifyClientLootReady (count)` on the station when more of its slots are ready than it was
-//! last told (`$EggLootReady`, "You have {0} egg(s) ready to be hatched!").
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -36,16 +22,14 @@ use crate::protocol;
 use crate::protocol::net_event_message;
 use crate::world::net_event::Param;
 
-/// The Egg Incubator's wire number.
 const INCUBATOR_WIRE: u64 = 0x366;
-/// The Reliquary Revealer's.
 const REVEALER_WIRE: u64 = 0x38C;
-/// The server's word that slots are ready (FACT, the client's handler).
+/// The server's word that slots are ready (the client's handler).
 const LOOT_READY: &str = "NotifyClientLootReady";
-/// The server's word that a slot's loot was given (FACT).
+/// The server's word that a slot's loot was given.
 const LOOT_OPENED: &str = "OnLootOpened";
 
-/// Each player's stations in this host (module docs).
+/// Each player's stations in this host.
 #[derive(Debug, Default)]
 pub(crate) struct TimedLootHost {
     held: BTreeMap<SessionId, Kept>,
@@ -163,7 +147,7 @@ pub(crate) fn unlock_next_slot(
     Route::Handled(())
 }
 
-/// `GenerateLoot (int slot)` (module docs).
+/// `GenerateLoot (int slot)`.
 pub(crate) fn generate_loot(
     world: &mut WorldHost,
     store: &mut Store,
@@ -229,7 +213,7 @@ pub(crate) fn generate_loot(
     Route::Handled(())
 }
 
-/// A call that takes from the bags (module docs): `check` on `session`'s `station` at `now`,
+/// A call that takes from the bags: `check` on `session`'s `station` at `now`,
 /// then the take and the stations' state in one commit, and the frame.
 fn take(
     world: &mut WorldHost,
@@ -309,7 +293,7 @@ fn send(
     world.end_pass();
 }
 
-/// `session`'s stations, read from the store at its first call or tick here (module docs);
+/// `session`'s stations, read from the store at its first call or tick here;
 /// `None` when it is in no world.
 fn load(world: &mut WorldHost, store: &mut Store, session: SessionId) -> Option<TimedLoot> {
     let member = world.members.get(&session)?;
@@ -412,7 +396,7 @@ fn slot_value(items: &ItemCatalog, filled: Option<(&TimerSlot, u64)>) -> Option<
     Some(Val::Obj(filled.with(2, start(slot.start))))
 }
 
-/// Each tick at `now` (module docs): the stations of the players new here read, and each
+/// Each tick at `now`: the stations of the players new here read, and each
 /// station whose ready slots grew told so.
 pub(crate) fn follow(world: &mut WorldHost, store: &mut Store, now: Instant) {
     let members = &world.members;

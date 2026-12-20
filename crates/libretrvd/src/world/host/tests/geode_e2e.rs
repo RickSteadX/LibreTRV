@@ -1,9 +1,9 @@
-//! The cave loop end to end (G12, plan §2 G12 test 2), on the 103-475 install's own chains (the
-//! cure, the critter's need and death, the omni tool, the battery are the prefabs', so it is gated
-//! on `TRV_INSTALL`): Alice, holding Gabbro and the Geodian thread's cave A step, goes from the hub
-//! into cave A, mines gleamstone, walks over a crystal, feeds a hungry critter, crosses into tier 2,
-//! is drained to 0 and comes back to the hub, where her charge, her items, the thread's step and
-//! Gabbro's count are still hers.
+//! The cave loop end to end, on the 103-475 install's own chains. The cure, the critter's need and
+//! death, the omni tool and the battery are the prefabs', so it is gated on `TRV_INSTALL`. Alice
+//! holds Gabbro and the Geodian thread's cave A step. She goes from the hub into cave A, mines
+//! gleamstone, walks over a crystal and feeds a hungry critter. She crosses into tier 2, is drained
+//! to 0 and comes back to the hub. There her charge, her items, the thread's step and Gabbro's
+//! count are still hers.
 
 use std::collections::BTreeMap;
 use std::sync::OnceLock;
@@ -105,7 +105,7 @@ fn held(f: &Fixture, prefab: &str) -> u64 {
 }
 
 #[test]
-fn a_cave_run_from_the_hub_and_back_keeps_what_it_earned() {
+fn cave_run_keeps_earnings() {
     let Some(content) = content() else {
         eprintln!("TRV_INSTALL is not set: skipped");
         return;

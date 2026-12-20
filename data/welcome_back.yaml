@@ -1,36 +1,23 @@
 # Welcome Back (libretrv_world::welcome_back; trvd's world host, `welcome_back`): a player back after
-# `away_days` gets the install's Welcome Back thread again, its claims and its companion. src per row:
-# FACT | OBSERVED | INFERRED | ours.
-#
-# Every account holds the thread's nameless first step (data/golden_thread.yaml runs
-# welcome_back_questline). At its first in-play moment after a return the player is put on
-# `lapse_effect`, which takes the thread's steps away and gives the thread again from its start
-# (0x854), completes that first step by its trigger 0.05 s on (its claim: Patron 7 days), and tracks
-# the next, welcome_back_dungeons, 0.1 s on (0x856) (FACT, its 0x5C chain). Its spawn of the companion
-# asks for objectives the effect engine does not test, so trvd's host stands the companion instead.
-src: "FACT the effect, the thread, the claims and the NPC (103-475); the official rule of who is lapsed is
-  the server's, UNKNOWN"
+# `away_days` gets the install's Welcome Back thread again, its claims and its companion. src: the install, a
+# capture ("seen"), an inference, or a choice made here.
+src: "the effect, the thread, the claims and the NPC (103-475); the official rule of who is lapsed is
+  the server's, unknown"
 
 # The days since an account's last world join after which its next join counts as a return. The
-# clock starts with this build: an account with no join noted is not lapsed (ours).
-away_days: 30   # ours, the plan's decision 4
+# clock starts with this build: an account with no join noted is not lapsed.
+away_days: 30
 
-# FACT: prefabs/effects/welcome_back_lapsedplayer.
+# prefabs/effects/welcome_back_lapsedplayer.
 lapse_effect: effects/welcome_back_lapsedplayer
 
-# The NPC the lapse effect's spawn names (FACT, welcome_back_spawnprefab's 0x11A, owner 1). It follows
-# its player as an ally does, told to that player alone (FACT: its gate holds `isowner`), while the
-# player passes its gate (FACT: one of the thread's four named steps held and not done) in a hub
-# (OBSERVED: the hub zone's player effects name welcome_back_spawnprefab_delay in the aw, na and cl
-# captures and the December hub entry; the adventure worlds' name none).
+# The NPC the lapse effect's spawn names (welcome_back_spawnprefab's 0x11A, owner 1).
 companion:
   npc: npc/welcome_back_npc
   hub_only: true
 
 # Cranny's crates, the dungeons' and the tiny quests' claims: "Unlocks a Curiosity mount (ally) you do
-# not already own" (FACT text). Each one's use gives one collectable its `pool` effect's 0x1DE
-# `hascollection` lists that the player lacks (FACT the list; ours drawn evenly); a player owning them
-# all keeps the crate (ours: what the `_alt` effect's server-side table gave is UNKNOWN).
+# not already own" (text).
 crates:
   item/unlocker/welcome_back_cranny_mount_autoconsume: {pool: effects/welcome_back_cranny_mount}
   item/unlocker/welcome_back_cranny_pet_autoconsume: {pool: effects/welcome_back_cranny_pet}

@@ -1,5 +1,4 @@
-//! Per-direction state of a connection: one CFB register and one zlib stream each way
-//! (p1-frame-layer.md sections 3, 4 and 8).
+//! Per-direction state of a connection: one CFB register and one zlib stream each way.
 
 use std::fmt;
 
@@ -24,7 +23,7 @@ pub const DEFAULT_MAX_INFLATED_LEN: usize = 64 * 1024 * 1024;
 pub const DEFAULT_DEFLATE_LEVEL: u32 = 6;
 
 /// How often lenient mode starts a new zlib stream within one frame after the old one finished:
-/// senders never finish theirs (INFERRED), and a frame of tiny finished streams must not buy
+/// senders never finish theirs, and a frame of tiny finished streams must not buy
 /// unbounded work. Past the cap the rest of the chunk is an [`Anomaly::InflateFailed`].
 const MAX_RESTARTS_PER_FRAME: usize = 8;
 
@@ -38,7 +37,6 @@ pub enum Role {
 }
 
 impl Role {
-    /// The direction this role sends in.
     #[must_use]
     pub const fn send_direction(self) -> Direction {
         match self {
@@ -126,9 +124,6 @@ impl FrameConfig {
 }
 
 /// A deviation from the expected frame format.
-///
-/// [`Anomaly::EmptyBody`] and [`Anomaly::ZlibStreamEnded`] are reported in both modes; the
-/// others only by a [`Strictness::Lenient`] direction, where strict mode returns an error.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum Anomaly {
@@ -141,10 +136,7 @@ pub enum Anomaly {
     },
     /// The body length is not a multiple of 16. It was decrypted anyway, continuing the
     /// direction's CFB stream with OpenSSL streaming semantics.
-    Misaligned {
-        /// The body length.
-        body_len: u32,
-    },
+    Misaligned { body_len: u32 },
     /// The decrypted body does not end in valid padding; the whole body was kept.
     BadPadding {
         /// Which padding rule was broken.
@@ -160,12 +152,9 @@ pub enum Anomaly {
         input_len: usize,
     },
     /// The chunk inflates past the configured limit; the payload is cut at the limit.
-    InflateLimit {
-        /// The limit in force.
-        limit: usize,
-    },
+    InflateLimit { limit: usize },
     /// The chunk finished the zlib stream (a final block). Senders are expected never to do
-    /// this (INFERRED); later compressed data is an error in strict mode.
+    /// this; later compressed data is an error in strict mode.
     ZlibStreamEnded,
     /// Compressed bytes followed the end of the zlib stream. Lenient mode decodes them as a new
     /// stream that starts with its own header, as P1 expected, up to 8 times per frame; past
@@ -208,8 +197,6 @@ impl fmt::Display for Anomaly {
 }
 
 /// What one received frame contributes to the message stream.
-///
-/// `Debug` shows lengths only: payloads carry tickets and account data.
 #[derive(Clone, PartialEq, Eq)]
 pub struct Segment {
     /// The frame's flag. A lenient direction reports an unknown flag as [`Flag::Plain`] and
@@ -220,9 +207,6 @@ pub struct Segment {
     pub payload: Bytes,
     /// For a [`Flag::Deflated`] frame, the bytes fed to the direction's zlib stream: the
     /// unpadded compressed chunk (the whole body if a lenient direction found bad padding).
-    /// Empty for plain frames and empty leads. Capture tooling reads the stream header and the
-    /// flush markers here; a relay re-seals it unchanged with
-    /// [`SendDirection::seal_precompressed`].
     pub compressed: Bytes,
     /// The body length from the header (the padded ciphertext length).
     pub body_len: u32,
@@ -243,10 +227,6 @@ impl fmt::Debug for Segment {
 }
 
 /// The receiving half of one direction: decrypts, unpads and inflates frames in wire order.
-///
-/// The CFB register starts at the fixed IV and carries across frames; the zlib stream starts
-/// at the first non-empty [`Flag::Deflated`] frame. A frame skipped or opened out of order
-/// garbles everything after it.
 pub struct RecvDirection {
     direction: Direction,
     strictness: Strictness,
@@ -266,11 +246,6 @@ impl RecvDirection {
     }
 
     /// A direction that joins a stream at a frame boundary, for capture tooling.
-    ///
-    /// `register` is the last 16 ciphertext bytes of the previous frame of the same direction,
-    /// which are on the wire (p1-frame-layer.md section 7, "resync"). The zlib stream cannot
-    /// be joined this way: deflated frames only decode with the direction's compressed data
-    /// from the start of the connection.
     #[must_use]
     pub fn resync(
         keys: &FramingKeys,
@@ -332,18 +307,6 @@ impl RecvDirection {
     /// Opens the next frame of this direction: decrypts the body (continuing the register),
     /// removes the padding, and inflates a [`Flag::Deflated`] chunk into the direction's zlib
     /// stream.
-    ///
-    /// A zero-length body yields an empty payload with [`Anomaly::EmptyBody`] and leaves the
-    /// register alone. A body that is only padding yields an empty payload and, for
-    /// [`Flag::Deflated`], does not touch the zlib stream (the "empty lead" of P1's frame
-    /// pairs, p1-frame-layer.md section 2).
-    ///
-    /// # Errors
-    ///
-    /// In strict mode: [`FrameError::BadFlag`], [`FrameError::Misaligned`],
-    /// [`FrameError::Padding`], [`FrameError::Inflate`] or [`FrameError::InflateLimit`], after
-    /// which every call returns [`FrameError::Poisoned`]. In both modes:
-    /// [`FrameError::LengthMismatch`] for a frame whose body length disagrees with its header.
     pub fn open(&mut self, frame: RawFrame) -> Result<Segment, FrameError> {
         let RawFrame {
             header,
@@ -615,16 +578,13 @@ impl fmt::Debug for RecvDirection {
 }
 
 /// The sending half of one direction: compresses, pads and encrypts frames in wire order.
-///
-/// Own it from a single writer task per connection (p1-frame-layer.md section 7): the CFB
-/// register and the zlib stream must see frames in exactly the order they go on the wire.
 pub struct SendDirection {
     direction: Direction,
     max_body_len: u32,
     cipher: CfbEncryptor,
     deflater: Deflater,
     /// Whether [`seal_precompressed`](Self::seal_precompressed) has put chunks into this
-    /// direction's zlib stream; the own deflater must then stay unused.
+    /// direction's zlib stream; our own deflater must then stay unused.
     precompressed: bool,
     frames: u64,
 }
@@ -657,10 +617,6 @@ impl SendDirection {
 
     /// Builds the next frame carrying `payload` (whole messages; never split a message across
     /// frames) and returns its wire bytes.
-    ///
-    /// # Errors
-    ///
-    /// See [`seal_into`](Self::seal_into).
     pub fn seal(&mut self, flag: Flag, payload: &[u8]) -> Result<Bytes, FrameError> {
         let mut dst = BytesMut::new();
         self.seal_into(flag, payload, &mut dst)?;
@@ -668,22 +624,6 @@ impl SendDirection {
     }
 
     /// Builds the next frame carrying `payload` and appends its wire bytes to `dst`.
-    ///
-    /// [`Flag::Plain`] pads and encrypts the payload. [`Flag::Deflated`] first compresses it
-    /// as the next sync-flushed chunk of this direction's zlib stream (the first chunk carries
-    /// the zlib header). An empty payload is legal with either flag; with
-    /// [`Flag::Deflated`] it still adds a flush marker to the stream, unlike
-    /// [`seal_empty`](Self::seal_empty).
-    ///
-    /// # Errors
-    ///
-    /// [`FrameError::PayloadTooLarge`] when the body could exceed the limit; for
-    /// [`Flag::Deflated`] this is decided from a worst-case bound before compressing, so the
-    /// zlib stream stays usable. [`FrameError::Deflate`] if the compressor fails, and
-    /// [`FrameError::Poisoned`] for any later [`Flag::Deflated`] frame after that.
-    /// [`FrameError::MixedZlibSources`] for [`Flag::Deflated`] once
-    /// [`seal_precompressed`](Self::seal_precompressed) has sent a chunk. Nothing is written to
-    /// `dst` on error, and the CFB register only advances on success.
     pub fn seal_into(
         &mut self,
         flag: Flag,
@@ -722,9 +662,6 @@ impl SendDirection {
 
     /// Builds a 16-byte frame holding only padding (15 zero bytes and `0x10` before
     /// encryption) and returns its wire bytes.
-    ///
-    /// The lead frame of P1's frame pairs (p1-frame-layer.md section 2): it advances the CFB
-    /// register by one block and never touches the zlib stream.
     pub fn seal_empty(&mut self, flag: Flag) -> Bytes {
         let mut dst = BytesMut::with_capacity(HEADER_LEN + BLOCK);
         self.seal_empty_into(flag, &mut dst);
@@ -738,13 +675,6 @@ impl SendDirection {
 
     /// Builds the next [`Flag::Deflated`] frame around `chunk`, a piece of this direction's
     /// zlib stream compressed elsewhere, and returns its wire bytes.
-    ///
-    /// For relays and replays: a received frame's compressed bytes ([`Segment::compressed`]) go out
-    /// unchanged, so the frame equals the original while the register matches.
-    ///
-    /// # Errors
-    ///
-    /// See [`seal_precompressed_into`](Self::seal_precompressed_into).
     pub fn seal_precompressed(&mut self, chunk: &[u8]) -> Result<Bytes, FrameError> {
         let mut dst = BytesMut::new();
         self.seal_precompressed_into(chunk, &mut dst)?;
@@ -752,18 +682,6 @@ impl SendDirection {
     }
 
     /// [`seal_precompressed`](Self::seal_precompressed), appending to `dst`.
-    ///
-    /// A direction has a single zlib stream, so its chunks must all come from one compressor:
-    /// once a non-empty chunk went out this way, [`seal`](Self::seal) with [`Flag::Deflated`]
-    /// is refused, and the other way round. An empty chunk adds nothing to the stream; its
-    /// frame equals [`seal_empty`](Self::seal_empty) with [`Flag::Deflated`].
-    ///
-    /// # Errors
-    ///
-    /// [`FrameError::PayloadTooLarge`] when the padded chunk exceeds the body limit, and
-    /// [`FrameError::MixedZlibSources`] for a non-empty chunk after this direction's own
-    /// deflater was used. Nothing is written to `dst` on error, and the CFB register only
-    /// advances on success.
     pub fn seal_precompressed_into(
         &mut self,
         chunk: &[u8],
@@ -819,9 +737,6 @@ impl fmt::Debug for SendDirection {
 }
 
 /// Both halves of one side of a connection, each starting at the fixed IV.
-///
-/// Create one per TCP connection (never share or reuse one: P1 resets both registers and the
-/// zlib state for every connection, including retries).
 #[derive(Debug)]
 pub struct ConnectionCrypto {
     /// Frames this side sends.

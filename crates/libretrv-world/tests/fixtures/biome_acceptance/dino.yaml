@@ -1,19 +1,19 @@
-# Acceptance statistics of the Jurassic Jungle (design wg2 section 6.3; the dino unit). OBSERVED values of the capture
-# of 2026-11-26 (biome/dinosaur_swamp_01 in two worlds, 274 k natural block columns; biome/dinosaur_forest_01 in two,
-# 110 k; survey-dino sections 2, 4 and 5), metric names the wg2 toolkit's or the family's own
-# (adventure::shapes::dino::tests, after the survey's dino_accept.py: notes/wg2/dino-probe). Statistics only: no
+# Acceptance statistics of the Jurassic Jungle (the dino family): captured values
+# (biome/dinosaur_swamp_01 in two worlds, 274 k natural block columns; biome/dinosaur_forest_01 in two,
+# 110 k), metric names the capture toolkit's or the family's own
+# (adventure::shapes::dino::tests, after the capture study's checker). Statistics only: no
 # column, map or position. "Natural" official columns have no dungeon, lot or edit in their map column; the sample has
 # none, so its every column is natural. Floor: the top of the ground run from the bedrock up; levels against the
 # path's base (the swamp 60, the forest 65), +4 open-ended.
 #
 # quick: per-column rules that hold on any sample, checked by the default `cargo test`.
-# full: distributions over the full sample, 4 seeds (TRV_BIOME_FULL=1), in the survey's bands (section 5). The
-# canopy's holes, its cover and the walls they make wait for the decorations (D): the official holes are airtrees'
+# full: distributions over the full sample, 4 seeds (TRV_BIOME_FULL=1), in the capture study's bands. The
+# canopy's holes, its cover and the walls they make wait for the decorations: the official holes are airtrees'
 # and big trees' cuts, no noise.
 #
-# interior_*: the columns 32 or more from another zone's outline (the official's from survey-dino's tools: the natural
-# columns 32 or more from another path's). The border ramps follow the zones beside: the official forest lies mostly
-# beside the swamp (lower), the sample's beside highlands02, faewilds01, pirate01 and tundra03 (higher), and the
+# interior_*: the columns 32 or more from another zone's outline (the official's from the capture study's tools: the
+# natural columns 32 or more from another path's). The border ramps follow the zones beside: the official forest lies
+# mostly beside the swamp (lower), the sample's beside highlands02, faewilds01, pirate01 and tundra03 (higher), and the
 # sample's swamp beside lower ground than the official's, so over every column the sample's forest floor runs high
 # (q99 75, sd 2.3, 6.7 % at +4 against the survey's 71 + 3, 2.2 and 6) and the swamp's ramps hold deeper water (86.6 %
 # of it 1 deep against 90). Where the forest meets the swamp the ramp is the official's (0-3 from it 63.1 against

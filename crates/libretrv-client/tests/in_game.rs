@@ -1,7 +1,5 @@
 //! In game against the scripted fake server: deadlines, cancel safety, disconnects, the logout
-//! notice, a new world address, a challenge, and liveness left unanswered. Movement, the class
-//! switch, liveness answers and the events of other entities are tested in `machine.rs` and
-//! against the real server in trvd's tests.
+//! notice, a new world address, a challenge, and liveness left unanswered.
 
 mod support;
 
@@ -45,7 +43,7 @@ async fn in_game(config: ClientConfig) -> (Session, LoggedIn, FakeServer) {
 }
 
 #[tokio::test]
-async fn liveness_can_be_ignored_as_p1_does() {
+async fn liveness_can_be_ignored() {
     let mut config = config();
     config.keepalive = KeepalivePolicy::Ignore;
     let (mut session, mut li, _server) = in_game(config).await;
@@ -174,7 +172,7 @@ async fn polling_is_cancel_safe_under_select() {
 }
 
 #[tokio::test]
-async fn mapdata_closing_does_not_end_the_session() {
+async fn mapdata_close_keeps_session() {
     let (mut session, mut li, _server) = in_game(config()).await;
     li.mapdata.close().await;
     let event = session.next_event(WAIT).await.expect("event");
@@ -199,7 +197,7 @@ async fn mapdata_closing_does_not_end_the_session() {
 }
 
 #[tokio::test]
-async fn the_as_closing_in_game_ends_the_session() {
+async fn as_close_ends_session() {
     let (mut session, li, _server) = in_game(config()).await;
     li.as_conn.close().await;
     let event = session.next_event(WAIT).await.expect("event");
@@ -225,11 +223,11 @@ async fn the_as_closing_in_game_ends_the_session() {
 }
 
 #[tokio::test]
-async fn a_log_off_sends_its_notice_and_abandoning_sends_none() {
+async fn only_log_off_sends_notice() {
     let (session, mut li, _server) = in_game(config()).await;
     let server_side = tokio::spawn(async move {
         let notice = li.as_conn.expect(msgs::AuthLogout::TYPE_ID).await;
-        // Nothing goes out on world or map data first (login §3.4).
+        // Nothing goes out on world or map data first.
         li.world.expect_nothing(Duration::from_millis(50)).await;
         li.mapdata.expect_nothing(Duration::from_millis(10)).await;
         notice
@@ -249,7 +247,7 @@ async fn a_log_off_sends_its_notice_and_abandoning_sends_none() {
 }
 
 #[tokio::test]
-async fn a_new_world_address_in_game_is_reported_not_followed() {
+async fn new_world_address_reported_only() {
     let (mut session, mut li, _server) = in_game(config()).await;
     li.as_conn.send(&world_info("127.0.0.1:40001")).await;
     let event = session.next_event(WAIT).await.expect("event");
@@ -275,7 +273,7 @@ async fn a_new_world_address_in_game_is_reported_not_followed() {
 }
 
 #[tokio::test]
-async fn an_xc_challenge_in_game_is_an_error() {
+async fn xc_challenge_in_game_errors() {
     let (mut session, mut li, _server) = in_game(config()).await;
     li.world
         .send(&raw(
@@ -298,7 +296,7 @@ async fn an_xc_challenge_in_game_is_an_error() {
 }
 
 #[tokio::test]
-async fn events_and_movement_need_the_login_first() {
+async fn events_need_login_first() {
     let server = FakeServer::bind().await;
     let mut session = session_for(server.as_addr(), config()).await;
     assert!(matches!(

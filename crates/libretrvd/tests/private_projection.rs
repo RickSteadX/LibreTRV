@@ -2,12 +2,6 @@
 //! the component stubs `trvcap entity-census` cut from strangers' entities
 //! (`trv-component-stubs/1`) and the shared hub entry (`trv-world-entry/2`) that trvd
 //! builds its players into.
-//!
-//! The files come from private captures and stay outside the repository: the test runs only when
-//! `TRV_PRIVATE_STUBS` and `TRV_PRIVATE_SHARED` name them and a TRV install is at hand
-//! (`TRV_INSTALL`, else the workspace's), reads them in place and prints counts and component
-//! types only. Its assertions name no value from the files. Without them it prints a note and
-//! skips.
 
 use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -24,7 +18,6 @@ use libretrvd::world::content::{
 };
 use serde_json::Value as Json;
 
-/// The format of the stub file.
 const STUBS_FORMAT: &str = "trv-component-stubs/1";
 
 /// The knight's wire number: the starter class of trvd's configuration by default.
@@ -327,7 +320,7 @@ fn private_projection_matches_the_census() {
 }
 
 #[test]
-fn the_stub_reader_reads_the_census_format() {
+fn stub_reader_reads_census() {
     // A made-up stub file: 0x30's modal stub second in the file, a second 0x30 stub and 0x84's.
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("synthetic.component-stubs.jsonl");

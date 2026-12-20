@@ -1,47 +1,6 @@
-//! The TRV Marketplace on a world host: a member's own listing
-//! slots, its listings and its searches. The market is the server's, in the store
-//! (`libretrv_store::Market`); the rules are libretrv-world's (`libretrv_world::market`); the messages are
-//! `crate::protocol`'s.
-//!
-//! - **The own 0x290 f0**, the seller's 36 listing slots, goes to a player of the Marketplace's
-//!   TRV mastery (20; the client keeps the window shut below it, FACT `FUN_1405ff210`): at the
-//!   join, with f2 true so that the client tells a sale its slots hold once
-//!   ([`protocol::market_at_entry`]; ours: the official server sent f2 at every entry, OBSERVED,
-//!   but below the mastery no slot can hold a sale), or once its mastery reaches it
-//!   ([`WorldHost::market_opened`]), after each of its own listings, after a slot bought, and
-//!   when its earliest open listing ends, so that the slot shows expired
-//!   ([`WorldHost::follow_listings`]). The first `market.free_slots + market.granted_slots` and
-//!   those its account bought (`BOUGHT_SLOTS_KEY`) are unlocked.
-//! - **A slot bought**: a locked slot's buy button buys the store's `MARKETPLACE_SLOT` of the
-//!   UNLOCKS book through the store's own purchase (FACT `FUN_1402e8d30` → `FUN_14040f390`; the
-//!   window asks for that book and shows its prices, `FUN_1402e5eb0`), which grants AuctionSlot 24
-//!   ([`WorldHost::slots_bought`]).
-//! - **A search** answers `WORLD_MARKET_LISTINGS` with the others' open listings shown for
-//!   `market.shows_after_s` and not ended, of the filter's items (f8) and currency (f2), narrowed
-//!   by its Item Type (f1) when that names one of the install's categories, grouped by
-//!   item in f8's order, each item's cheapest per unit first, at most `market.max_results`.
-//! - **The sell tab's comparison** answers the lowest, mean and highest unit price of the item's
-//!   shown listings in a currency, and their count.
-//! - **The saved filters** are echoed in the own 0x290 f1 or f3 as they came; the client
-//!   keeps them there itself, so trvd keeps no copy.
-//! - **A buy** ([`WorldHost::buy_listing`]) takes the price and gives the stack in the one commit
-//!   that sells the listing (`Registry::buy_listing`); a bought Credit Pouch, whose unlocker
-//!   trvd's catalog gives as credits alone, is the credits in the wallet instead, in the same
-//!   commit. The seller is told in its own world ([`WorldHost::listing_sold`]),
-//!   which the game connection finds.
-//! - **A cancel and the claims** ([`WorldHost::listing_slot`]) give the stack back, or the pay
-//!   of a sale, all of it, each in one commit.
-//! - **The counters**: MarketplacePurchases at each buy, for the buyer; MarketplaceSales at the
-//!   claim of a sale, for the seller. Neither feeds `item_gained`.
-//!
-//! | Request | Done | Answer |
-//! |---|---|---|
-//! | `AddListingInternal` | after `EQUIP_ANSWER_DELAY` (the emptied bag slot may sit under a tooltip) | the bag's change, then the own 0x290 f0 and `OnAddListingSuccess`; or `OnAddListingFailure (req, code, "")` |
-//! | `GetListingsInternal` | at once | `WORLD_MARKET_LISTINGS`; `OnGetListingsFailure (req, code)` for a filter that does not read (1) or a store failure (12) |
-//! | `GetSpecificListingDetailsInternal` | at once | `OnGetSpecificListingDetailsSuccess` |
-//! | `SetDefaultSearchFilters`, `SetDefaultSellFilters` | at once | the own 0x290 f1 or f3 |
-//! | `PurchaseListingInternal` | after `EQUIP_ANSWER_DELAY` | the bag's change, then `OnPurchaseListingSuccess` echoing the request (with the wallet's 0xA6 for a Credit Pouch); or `OnPurchaseListingFailure (req, code, "", "", 0)`; the seller, where it is: its own 0x290 f0 and `OnListingPurchased (id)` |
-//! | `CancelListingInternal`, `ClaimListingInternal`, `ClaimExpiredListingInternal` | after `EQUIP_ANSWER_DELAY` | the bag's change, then the own 0x290 f0 and `OnCancelListingSuccess (req, id)`, `OnClaimListingSuccess (req, id, amount)` or `OnClaimExpiredListingSuccess (req, id)`; or `On…Failure (req, code, "")` |
+//! The TRV Marketplace on a world host: a member's own listing slots, its listings and its
+//! searches. The market belongs to the server and lives in the store (`libretrv_store::Market`);
+//! libretrv-world has the rules (`libretrv_world::market`), and `crate::protocol` the messages.
 
 use std::sync::Arc;
 use std::time::Instant;
@@ -60,7 +19,7 @@ use super::{Delivery, WorldHost};
 use crate::protocol::{self, MarketAnswer, MarketRequest};
 
 /// The failure code a trade-blocked account's Marketplace request gets: "general failure"
-/// (FACT `FUN_1402eb890`), with the block's notice beside it ([`WorldHost::trade_blocked`]).
+/// (`FUN_1402eb890`), with the block's notice beside it ([`WorldHost::trade_blocked`]).
 const TRADE_BLOCKED_FAILURE: i32 = protocol::MARKET_GENERAL_FAILURE;
 use crate::world::inventory::item_place;
 use crate::world::net_event::{AddListing, PurchaseListing, SlotAsk};
@@ -93,9 +52,9 @@ enum Category {
 }
 
 impl Category {
-    /// The Item Type `chosen` names among `auction`'s categories: by its exe name, ASCII
-    /// case ignored, or by its value; `None` for an empty one, any other, or a value both lists
-    /// hold (the client's form is unread, so a value is taken only when it is plain).
+    /// The Item Type `chosen` names among `auction`'s categories: by its exe name, ASCII case
+    /// ignored, or by its value. `None` for an empty one, any other, or a value both lists
+    /// hold. The client's form is unread, so a value is taken only when it is plain.
     fn of(auction: &Auction, chosen: &str) -> Option<Self> {
         let chosen = chosen.trim();
         let (collections, items) = &auction.categories;
@@ -147,7 +106,7 @@ impl WorldHost {
             .ok()
     }
 
-    /// The own 0x290 f0 of `session`'s player at `now` (module docs), its next end kept; `None`,
+    /// The own 0x290 f0 of `session`'s player at `now`, its next end kept; `None`,
     /// logged, when the store fails, and no end kept then (the next listing or join tells them).
     fn own_slots(&mut self, store: &mut Store, session: SessionId, now: Instant) -> Option<Val> {
         let account = self.members.get(&session)?.account;
@@ -176,7 +135,7 @@ impl WorldHost {
     }
 
     /// The own 0x290 of `session`'s player at its join, when it has the Marketplace's TRV mastery:
-    /// f0 and f2 true (module docs); below it the own entity keeps the client's defaults.
+    /// f0 and f2 true; below it the player's own entity keeps the client's defaults.
     pub(super) fn market_at_join(
         &mut self,
         store: &mut Store,
@@ -209,7 +168,7 @@ impl WorldHost {
 
     /// `account` bought listing slots, `bought` in all now: its player in this world, with the
     /// Marketplace's TRV mastery, is told its slots again, the new ones unlocked (the client
-    /// shows each with `setSellSlotUnlocked`, FACT `FUN_1402ec320`).
+    /// shows each with `setSellSlotUnlocked`, `FUN_1402ec320`).
     pub(super) fn slots_bought(&mut self, store: &mut Store, account: AccountId, bought: u32) {
         let Some(session) = self.session_of_account(account) else {
             return;
@@ -247,12 +206,8 @@ impl WorldHost {
         }
     }
 
-    /// `session`'s player's `AddListingInternal` at `now` (module docs): listed by
+    /// `session`'s player's `AddListingInternal` at `now`: listed by
     /// `Registry::list_item`, answered either way.
-    ///
-    /// # Errors
-    ///
-    /// The refusal ([`MarketRefusal`]), answered with its code; nothing changed.
     pub(crate) fn add_listing(
         &mut self,
         store: &mut Store,
@@ -334,8 +289,8 @@ impl WorldHost {
         let content = Arc::clone(self.registry.content());
         let rules = &content.trading.market;
         let wall = self.registry.wall_ms(now);
-        // Typed text that named no item finds nothing (OBSERVED on the real client: f8 empty for
-        // a name no item has, which read as "any" showed every listing).
+        // Typed text that names no item finds nothing. The client sends f8 empty for a name
+        // no item has, which read as "any" would show every listing.
         if filter.items.is_empty() && !filter.text.trim().is_empty() {
             let answer = protocol::market_listings(request, account.0, &[], filter.collected);
             self.deliver_frame(session, vec![answer], Delivery::Reliable);
@@ -383,8 +338,8 @@ impl WorldHost {
         self.deliver_frame(session, frame, Delivery::Reliable);
     }
 
-    /// `session`'s player's sell tab compares `item` in `currency` (request `request`) at `now`
-    /// (module docs): the others' shown listings of it, all 0 when there are none.
+    /// `session`'s player's sell tab compares `item` in `currency` (request `request`) at `now`:
+    /// the others' shown listings of it, all 0 when there are none.
     pub(crate) fn listing_details(
         &mut self,
         store: &mut Store,
@@ -420,7 +375,7 @@ impl WorldHost {
     }
 
     /// `session`'s player saved a search filter (`field` 1) or a sell filter (`field` 3):
-    /// echoed in its own 0x290 as it came; one that does not read is not.
+    /// echoed in its own 0x290 as it came; one that doesn't read isn't.
     pub(crate) fn set_market_filter(&mut self, session: SessionId, field: u64, filter: &[u8]) {
         let Some(own) = self.members.get(&session).map(|member| member.entity.0) else {
             return;
@@ -465,12 +420,8 @@ impl WorldHost {
         (credits_alone && credits > 0).then_some((Currency::Credits, credits))
     }
 
-    /// `session`'s player's `PurchaseListingInternal` at `now` (module docs): bought by
+    /// `session`'s player's `PurchaseListingInternal` at `now`: bought by
     /// `Registry::buy_listing`, answered either way. Returns whom to tell of the sale.
-    ///
-    /// # Errors
-    ///
-    /// The refusal ([`MarketRefusal`]), answered with its code; nothing changed.
     pub(crate) fn buy_listing(
         &mut self,
         store: &mut Store,
@@ -539,7 +490,7 @@ impl WorldHost {
     }
 
     /// The seller `seller`'s listing `id` was bought: when its player is in this world, its own
-    /// 0x290 f0 again and `OnListingPurchased (id)`, in one frame (FACT); nothing
+    /// 0x290 f0 again and `OnListingPurchased (id)`, in one frame; nothing
     /// when it is not here.
     pub(crate) fn listing_sold(&mut self, store: &mut Store, seller: AccountId, id: &str) {
         let Some(session) = self.session_of_account(seller) else {
@@ -577,11 +528,7 @@ impl WorldHost {
     }
 
     /// `session`'s player's cancel or claim `kind` of its listing slot `slot` (request
-    /// `request`) at `now` (module docs), answered either way.
-    ///
-    /// # Errors
-    ///
-    /// The refusal ([`MarketRefusal`]), answered with its code; nothing changed.
+    /// `request`) at `now`, answered either way.
     pub(crate) fn listing_slot(
         &mut self,
         store: &mut Store,

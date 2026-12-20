@@ -1,11 +1,4 @@
-//! The shape rows of `data/shapes/<family>.yaml` (design wg2 3.13). A row is keyed by a biome
-//! path's last part (`faewilds03`) or its family's biome name (`fae`, trvd's own recipes' zones);
-//! it names its shape and the overrides the foundation reads, and its `params` block is its family
-//! module's alone. A family's fields that all its paths share (one surface across its borders) sit
-//! in the file's `shared:` block; its `blend`, the law of the blend at its zones' borders, its
-//! `bedrock`, the rule of the bedrock's top ([`super::Blend`],
-//! [`super::toolbox::bedrock::Bedrock`]), and its `covered_deep`, the value of its sea's top cell
-//! under a solid, are the foundation's, not its module's.
+//! The shape rows of `data/shapes/<family>.yaml`.
 
 use std::collections::BTreeMap;
 use std::sync::LazyLock;
@@ -125,7 +118,6 @@ impl FamilyFile {
     }
 }
 
-/// A shape row.
 #[derive(Debug, Clone, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct ShapeRow {
@@ -136,12 +128,12 @@ pub(crate) struct ShapeRow {
     #[serde(default)]
     pub(crate) blend: Option<f64>,
     /// The radius of its tunnels in the cave fields' units (0 when left out: no official path
-    /// has tunnels, design wg2 2.4).
+    /// has tunnels).
     #[serde(default)]
     pub(crate) tunnels: Option<f64>,
     #[serde(default)]
     pub(crate) soil: Soil,
-    /// The 3:0 hex-border wedge (design wg2 2.2), off when left out.
+    /// The 3:0 hex-border wedge, off when left out.
     #[serde(default)]
     pub(crate) wedge: Option<Wedge>,
     /// Its plants by level, in place of its biomes.yaml row's.
@@ -164,10 +156,6 @@ impl ShapeRow {
     }
 
     /// Its parameters as `T`, the family module's own block.
-    ///
-    /// # Errors
-    ///
-    /// Why they do not read as `T`.
     pub(crate) fn params<T: serde::de::DeserializeOwned>(&self) -> Result<T, String> {
         let value = self.params.clone().unwrap_or(serde_norway::Value::Null);
         serde_norway::from_value(value).map_err(|error| format!("params: {error}"))
@@ -175,7 +163,7 @@ impl ShapeRow {
 }
 
 /// How a row's soil (grass and dirt, the tundra's snow and permafrost, the isles' sand) runs under
-/// its top (design wg2 2.1).
+/// its top.
 #[derive(Debug, Clone, Copy, PartialEq, Default, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum Soil {
@@ -188,9 +176,9 @@ pub(crate) enum Soil {
     Legacy,
 }
 
-/// The 3:0 hex-border wedge (design wg2 2.2): to `depth[0] - depth[1] * e` blocks under the top,
-/// `e` the distance to the hex border, at least `least` near it; drawn on borders between zones
-/// always, between two hexes of one zone at the rate `same_zone`.
+/// The 3:0 hex-border wedge. It reaches `depth[0] - depth[1] * e` blocks under the top, `e` the
+/// distance to the hex border, and at least `least` near it. It is drawn on borders between
+/// zones always, and between two hexes of one zone at the rate `same_zone`.
 #[derive(Debug, Clone, Copy, PartialEq, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Wedge {
@@ -211,10 +199,6 @@ pub(crate) struct LevelPlants {
 }
 
 /// `text`, the file of `family`, read.
-///
-/// # Errors
-///
-/// Why it does not read: its YAML, a row's keys or its blend.
 pub(crate) fn parse(family: Family, text: &str) -> Result<FamilyFile, String> {
     let refuse =
         |error: &dyn std::fmt::Display| format!("data/shapes/{}.yaml: {error}", family.name());
@@ -223,10 +207,6 @@ pub(crate) fn parse(family: Family, text: &str) -> Result<FamilyFile, String> {
 }
 
 /// The file of `family`, as the crate embeds it.
-///
-/// # Panics
-///
-/// When one does not read: the shapes' tests read every one.
 pub(crate) fn file(family: Family) -> &'static FamilyFile {
     static FILES: LazyLock<Vec<FamilyFile>> = LazyLock::new(|| {
         Family::ALL

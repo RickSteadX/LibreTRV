@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# dev-checks.sh: every check a change must pass before it counts as done.
+# Every check a change must pass before it counts as done.
 #
 #   tools/dev-checks.sh [--quick]
 #
@@ -21,8 +21,8 @@ case ${1-} in
 esac
 
 step() { printf '==> %s\n' "$*"; }
-# Each cargo takes nice 19 for itself: a priority daemon (CachyOS's ananicy-cpp) sets any bash back
-# to its own value (-4) within seconds, so a renice of this shell does not hold. nice adds 39 and stops at 19.
+# Each cargo takes nice 19 for itself: some priority daemons reset every bash to their own value
+# (such as -4) within seconds, so a renice of this shell does not hold. nice adds 39 and stops at 19.
 low=(nice -n 39)
 
 step fmt

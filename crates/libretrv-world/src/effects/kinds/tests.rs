@@ -1,8 +1,7 @@
 //! The kinds on made-up prefabs built through libretrv-content's structs, in a hub of the
-//! registry with made-up players and mobs: the stun on mobs and
-//! players, a root, the damage over time's start hit, ticks and end hit, damage type 4, the hits
-//! that take nothing, a player's hit window, and the shield on every hit path. Every number is
-//! made up.
+//! registry with made-up players and mobs. They cover the stun on mobs and players, a root, and
+//! the damage over time's start hit, ticks and end hit. Then damage type 4, the hits that take
+//! nothing, a player's hit window, and the shield on every hit path.
 
 use crate::data::Data;
 use std::collections::BTreeMap;
@@ -46,7 +45,7 @@ const THIRD: &str = "abilities/test/third";
 /// The fuel type the buffed swing's tiers follow and its hit spends.
 const POOL: u32 = 9;
 
-/// A stun (0x1E4) of `duration`, × `player_factor` on a player.
+/// A stun (0x1E4) of `duration`, * `player_factor` on a player.
 fn stun(path: &str, duration: f32, player_factor: f32) -> Prefab {
     prefab(
         path,
@@ -75,7 +74,7 @@ fn stats(path: &str, duration: f32, modifiers: Vec<Modifier>) -> Prefab {
     )
 }
 
-/// A root: MovementSpeed × 0 for `duration`.
+/// A root: MovementSpeed * 0 for `duration`.
 fn root(path: &str, duration: f32) -> Prefab {
     stats(
         path,
@@ -84,7 +83,7 @@ fn root(path: &str, duration: f32) -> Prefab {
     )
 }
 
-/// A hit of `flat` + `factor` × the stat of `damage_type`, putting `on_hit` on its target.
+/// A hit of `flat` + `factor` * the stat of `damage_type`, putting `on_hit` on its target.
 fn hit(flat: i64, damage_type: i64, factor: f32, on_hit: &str) -> DamageParameters {
     DamageParameters {
         hit: DamageInfo {
@@ -170,7 +169,7 @@ fn ward(path: &str, duration: f32, mods: Vec<Modifier>, shield: Shield) -> Prefa
     )
 }
 
-/// The ward's halving: IncomingDamageMod (stat 11) Add −0.5.
+/// The ward's halving: IncomingDamageMod (stat 11) Add -0.5.
 fn halving() -> Vec<Modifier> {
     vec![modifier(11, op::ADD, -0.5, "testward")]
 }
@@ -488,7 +487,7 @@ const EFFECT: HitForm = HitForm::Effect {
 // the stun
 
 #[test]
-fn a_stunned_mob_neither_moves_nor_swings_for_its_duration_and_then_does_again() {
+fn stunned_mob_freezes_then_resumes() {
     let mut rig = Rig::new([stun(STUN, 2.0, 1.0)], Some(1));
     let alice = rig.join(1);
     let mob = rig.mob(1, 1e9);
@@ -536,7 +535,7 @@ fn a_stunned_mob_neither_moves_nor_swings_for_its_duration_and_then_does_again()
 }
 
 #[test]
-fn a_stunned_shooter_shoots_nothing_for_its_duration_and_then_shoots_again() {
+fn stunned_shooter_holds_fire() {
     let mut rig = Rig::new([stun(STUN, 3.0, 1.0)], Some(1));
     let alice = rig.join(1);
     let fly = rig.fly(1);
@@ -550,7 +549,7 @@ fn a_stunned_shooter_shoots_nothing_for_its_duration_and_then_shoots_again() {
 }
 
 #[test]
-fn a_stun_puts_stuneffect_on_the_mobs_sheet_and_its_ai_bit_until_its_last_stun_ends() {
+fn stun_flags_mob_sheet() {
     let mut rig = Rig::new([stun(STUN, 1.0, 1.0), stun(LONG_STUN, 2.0, 1.0)], Some(1));
     let alice = rig.join(1);
     rig.join(2);
@@ -569,7 +568,7 @@ fn a_stun_puts_stuneffect_on_the_mobs_sheet_and_its_ai_bit_until_its_last_stun_e
         panic!("{:?}", applied.events);
     };
     assert_eq!((*effect, *flagged, *flags), (id, mob, 2));
-    // `stuneffect`: MovementSpeed op 4 × 0, the stun its source.
+    // `stuneffect`: MovementSpeed op 4 * 0, the stun its source.
     let (key, entry) = &change.added[0];
     assert_eq!(
         (
@@ -610,7 +609,7 @@ fn a_stun_puts_stuneffect_on_the_mobs_sheet_and_its_ai_bit_until_its_last_stun_e
 }
 
 #[test]
-fn a_stun_on_a_player_holds_for_its_duration_times_f7_with_stuneffect_on_its_stats() {
+fn player_stun_scales_by_f7() {
     let mut rig = Rig::new([stun(STUN, 2.0, 0.7)], Some(1));
     let alice = rig.join(1);
     rig.join(2);
@@ -640,7 +639,7 @@ fn a_stun_on_a_player_holds_for_its_duration_times_f7_with_stuneffect_on_its_sta
         ),
         (8, op::MULTIPLY, 0.0, "stuneffect")
     );
-    // 2 s × 0.7: held at 1.36 s, gone by 1.44 s with its mods.
+    // 2 s * 0.7: held at 1.36 s, gone by 1.44 s with its mods.
     let held = rig.run(0, 1_360);
     assert!(rig.effects().get(id).is_some(), "{held:?}");
     let ended = rig.run(1_360, 1_440);
@@ -652,11 +651,11 @@ fn a_stun_on_a_player_holds_for_its_duration_times_f7_with_stuneffect_on_its_sta
 }
 
 #[test]
-fn a_rooted_mob_sends_no_mob_moved_while_rooted_and_walks_its_course_after() {
+fn rooted_mob_sends_no_moves() {
     let mut rig = Rig::new([root(ROOT, 1.0)], Some(1));
     let alice = rig.join(1);
     let mob = rig.mob(1, 1e9);
-    // Alice stands 11 blocks off: the mob wakes and runs after her, along −x.
+    // Alice stands 11 blocks off: the mob wakes and runs after her, along -x.
     rig.step(1, -8.0, 0.0);
     let running = |velocity: &[f32; 3]| {
         velocity[0] < 0.0 && (velocity[0].hypot(velocity[2]) - chase_speed()).abs() < 1e-3
@@ -686,7 +685,7 @@ fn a_rooted_mob_sends_no_mob_moved_while_rooted_and_walks_its_course_after() {
 // the damage over time
 
 #[test]
-fn a_damage_over_time_gives_its_start_hit_its_ticks_on_its_grid_and_its_end() {
+fn dot_start_ticks_and_end() {
     let burn = dot(
         DOT,
         3.5,
@@ -708,7 +707,7 @@ fn a_damage_over_time_gives_its_start_hit_its_ticks_on_its_grid_and_its_end() {
         WorldEvent::EffectAdded { effect, map: EffectMap::F1, next_tick: Some(next), .. }
             if *effect == id && *next == rig.at(520)
     ));
-    // The start hit in the effect form, 10 + 1.0 × spell damage, then the stun its f16 puts in
+    // The start hit in the effect form, 10 + 1.0 * spell damage, then the stun its f16 puts in
     // map f0.
     let start = now(applied.events.clone(), 20);
     assert_eq!(
@@ -720,9 +719,9 @@ fn a_damage_over_time_gives_its_start_hit_its_ticks_on_its_grid_and_its_end() {
         WorldEvent::EffectAdded { prefab, map: EffectMap::F0, .. } if *prefab == prefab_key(STUN)
     )));
     assert!(told.contains(&&WorldEvent::MobAiFlags { mob, flags: 2 }));
-    // The ticks, type 4 resolved to spell damage, 0.5 × 200, on the grid from 20 ms: each at the
-    // first tick at or past its point, a late one (1.04 s for 1.02 s) moving none after it, and
-    // none on the point of its end.
+    // The ticks, type 4 resolved to spell damage, 0.5 * 200, on the grid from 20 ms. Each comes
+    // at the first tick at or past its point. A late one (1.04 s for 1.02 s) moves none after
+    // it, and none comes on the point of its end.
     let later = rig.run(20, 4_000);
     let ticks: Vec<(u64, f64)> = mob_hits(&later, 2, mob)
         .into_iter()
@@ -743,7 +742,7 @@ fn a_damage_over_time_gives_its_start_hit_its_ticks_on_its_grid_and_its_end() {
 }
 
 #[test]
-fn a_damage_over_times_ticks_read_its_casters_stats_as_they_are_at_each_tick() {
+fn dot_ticks_read_live_stats() {
     let burn = dot(
         DOT,
         5.0,
@@ -765,14 +764,14 @@ fn a_damage_over_times_ticks_read_its_casters_stats_as_they_are_at_each_tick() {
             .collect()
     };
     assert_eq!(amounts(&before), [100.0, 100.0]);
-    // Alice's spell damage rises by 100: the next ticks take 0.5 × 300.
+    // Alice's spell damage rises by 100: the next ticks take 0.5 * 300.
     rig.apply(alice, alice, BOOST, Via::Applier, 1_100);
     let after = rig.run(1_100, 2_100);
     assert_eq!(amounts(&after), [150.0, 150.0]);
 }
 
 #[test]
-fn a_damage_over_times_end_hit_is_skipped_when_its_holder_died() {
+fn dot_skips_end_on_death() {
     let burn = dot(
         DOT,
         2.0,
@@ -809,8 +808,7 @@ fn a_damage_over_times_end_hit_is_skipped_when_its_holder_died() {
 }
 
 #[test]
-fn with_deaths_off_an_effects_hit_knocks_its_player_out_between_ticks_and_in_a_world_opened_after()
-{
+fn deaths_off_effect_knocks_out() {
     let burn = || {
         dot(
             DOT,
@@ -862,7 +860,7 @@ fn with_deaths_off_an_effects_hit_knocks_its_player_out_between_ticks_and_in_a_w
 }
 
 #[test]
-fn a_dead_players_damage_over_time_ends_with_no_end_hit_waiting_and_a_living_ones_with_one() {
+fn dead_player_dot_drops_end() {
     let burn = dot(
         DOT,
         5.0,
@@ -914,7 +912,7 @@ fn a_dead_players_damage_over_time_ends_with_no_end_hit_waiting_and_a_living_one
 }
 
 #[test]
-fn a_damage_over_time_that_expires_after_a_stall_gives_the_ticks_it_owed_before_its_end() {
+fn stalled_dot_pays_owed_ticks() {
     let burn = dot(
         DOT,
         3.5,
@@ -942,7 +940,7 @@ fn a_damage_over_time_that_expires_after_a_stall_gives_the_ticks_it_owed_before_
 }
 
 #[test]
-fn the_spawns_an_effect_hits_f16_asks_for_go_out_with_its_landing() {
+fn f16_spawns_follow_landing() {
     const BLAST: &str = "abilities/test/spawner";
     let spawner = prefab(
         BLAST,
@@ -989,7 +987,7 @@ fn the_spawns_an_effect_hits_f16_asks_for_go_out_with_its_landing() {
 
 /// A player's damage over time slows its holder while held and grows at each refresh.
 #[test]
-fn a_players_damage_over_time_slows_its_holder_while_held_and_grows_at_each_refresh() {
+fn player_dot_slows_and_grows() {
     let mut burn = dot(
         DOT,
         2.0,
@@ -1052,7 +1050,7 @@ fn a_players_damage_over_time_slows_its_holder_while_held_and_grows_at_each_refr
 }
 
 #[test]
-fn a_missing_casters_damage_over_time_ticks_no_more() {
+fn dot_stops_without_caster() {
     let burn = dot(
         DOT,
         3.0,
@@ -1081,7 +1079,7 @@ fn a_missing_casters_damage_over_time_ticks_no_more() {
 }
 
 #[test]
-fn an_effects_hit_on_its_own_caster_names_its_attacker() {
+fn self_hit_names_attacker() {
     let burn = dot(
         DOT,
         1.0,
@@ -1109,8 +1107,8 @@ fn an_effects_hit_on_its_own_caster_names_its_attacker() {
 // damage type 4 and the hits that take nothing
 
 #[test]
-fn an_effects_type_4_hit_takes_its_casters_classs_type_and_from_a_mob_lands_nothing() {
-    // A start hit of 10 + 1.0 × the class's stat, with the stun as its f16.
+fn effect_type4_takes_caster_class() {
+    // A start hit of 10 + 1.0 * the class's stat, with the stun as its f16.
     let burn = || {
         dot(
             DOT,
@@ -1152,7 +1150,7 @@ fn an_effects_type_4_hit_takes_its_casters_classs_type_and_from_a_mob_lands_noth
 }
 
 #[test]
-fn todays_type_4_strikes_and_mob_swings_keep_their_type_as_it_is() {
+fn plain_type4_strikes_unchanged() {
     // A player's type-4 strike adds no stat, whatever its class prefers: today's path.
     let preferred = DamageInfo {
         flat: 10,
@@ -1196,7 +1194,7 @@ fn todays_type_4_strikes_and_mob_swings_keep_their_type_as_it_is() {
 }
 
 #[test]
-fn todays_strike_that_takes_nothing_lands_as_a_hit_of_0_and_provokes_its_mob() {
+fn zero_strike_provokes_mob() {
     let mut rig = Rig::new([], Some(1));
     let alice = rig.join(1);
     rig.join(2);
@@ -1216,7 +1214,7 @@ fn todays_strike_that_takes_nothing_lands_as_a_hit_of_0_and_provokes_its_mob() {
 }
 
 #[test]
-fn an_effects_hit_that_takes_nothing_tells_its_attacker_alone_and_leaves_the_mob_unprovoked() {
+fn zero_effect_hit_no_provoke() {
     let burn = dot(
         DOT,
         1.0,
@@ -1237,7 +1235,7 @@ fn an_effects_hit_that_takes_nothing_tells_its_attacker_alone_and_leaves_the_mob
 }
 
 #[test]
-fn an_effects_hit_carries_its_flags_with_the_effect_paths_1_in_its_form() {
+fn effect_hit_carries_flags() {
     let flagged = DamageParameters {
         hit: DamageInfo {
             flags: 2,
@@ -1274,7 +1272,7 @@ fn an_effects_hit_carries_its_flags_with_the_effect_paths_1_in_its_form() {
 // the hit window
 
 #[test]
-fn a_player_takes_nothing_for_its_hit_window_after_a_hit_and_a_mob_has_none() {
+fn player_has_hit_window() {
     let mut rig = Rig::new([], Some(1));
     let alice = rig.join(1);
     let mob = rig.mob(1, 1e9);
@@ -1315,7 +1313,7 @@ fn a_player_takes_nothing_for_its_hit_window_after_a_hit_and_a_mob_has_none() {
 
 /// A melee strike's weakening halves a mob's own numbers while held and leaves its share.
 #[test]
-fn a_melee_strikes_weakening_halves_a_mobs_own_numbers_while_held_and_leaves_its_share() {
+fn weakening_halves_mob_numbers() {
     let weakening = vec![modifier(12, op::MULTIPLY_SUM, -0.5, "testweaken")];
     let mut weaken = stats(WEAKEN, 3.0, weakening);
     weaken.effect.as_mut().unwrap().base.unique = true;
@@ -1391,7 +1389,7 @@ fn a_melee_strikes_weakening_halves_a_mobs_own_numbers_while_held_and_leaves_its
 
 /// A hit override deals its hit on every target of one swing, whose landings spend its pool.
 #[test]
-fn a_hit_override_deals_its_hit_on_every_target_of_one_swing_whose_landings_spend_its_pool() {
+fn hit_override_spends_pool() {
     let over = |path: &str, slot_type, duration, hit| {
         let detail = EffectDetail::HitOverride(Box::new(HitOverride { slot_type, hit }));
         prefab(path, 0x276, base(duration), detail)
@@ -1506,7 +1504,7 @@ fn taken_fills() -> [Prefab; 5] {
 
 /// A hit taken fills a pool once a second, but a shielded one or a spike's does not.
 #[test]
-fn a_hit_taken_fills_a_pool_once_a_second_but_a_shielded_one_or_a_spikes() {
+fn hit_fills_pool_per_second() {
     let ward = ward(WARD, 0.3, Vec::new(), shield(-1, 0.0, false));
     let mut rig = Rig::new(taken_fills().into_iter().chain([ward]), Some(1));
     let alice = rig.join_seeded(1, |mut seed| {
@@ -1586,7 +1584,7 @@ const SECOND_MARK: &str = "abilities/test/second_mark";
 
 /// A fall through a health share fires once a cooldown, and f23 fires every second hit taken.
 #[test]
-fn a_player_falling_through_a_share_fires_once_a_cooldown_and_f23_fires_every_second_hit() {
+fn falling_through_share_fires_once() {
     let fell = trigger(FELL, FELL_MARK, |trigger| {
         trigger.on_fell = true;
         trigger.health_share = 0.2;
@@ -1684,7 +1682,7 @@ fn a_player_falling_through_a_share_fires_once_a_cooldown_and_f23_fires_every_se
 
 /// A hit taken from a brain fires f8, but a player's, no one's or a zero one does not.
 #[test]
-fn a_hit_taken_from_a_brain_fires_f8_but_a_players_no_ones_or_a_zero_one_does_not() {
+fn brain_hit_fires_f8() {
     use crate::effects::NO_CASTER;
     use crate::instance::Dealer;
     let (brain, any) = ("abilities/test/brain", "abilities/test/any");
@@ -1820,7 +1818,7 @@ fn low_blow(
 /// The Knight's f35: a hit leaving its holder at or below f7 of its most fires, each such hit
 /// while it stays low, f4 spacing them and keyed by the effect's path; a lethal one never.
 #[test]
-fn a_low_health_trigger_fires_on_each_hit_that_leaves_its_holder_low_and_alive() {
+fn low_health_trigger_fires() {
     let (mut rig, mark, alice, mob) = low_health_rig();
     let blow = |rig: &mut Rig, from: f64, share: f32, (since, ms): (u64, u64)| {
         low_blow(rig, (alice, mob), (from, share), (since, ms))
@@ -1861,10 +1859,10 @@ fn a_low_health_trigger_fires_on_each_hit_that_leaves_its_holder_low_and_alive()
 }
 
 /// EV12: a lethal hit the death save leaves at 1 fires the Knight's shield, as it leaves its
-/// holder low (OBSERVED aw: the one death save with the Knight subclass started the shield's
-/// 30 s cooldown, `knight_defense_effect_statmod_tier4`, in that hit's second).
+/// holder low. With the Knight subclass, the death save starts the shield's 30 s cooldown,
+/// `knight_defense_effect_statmod_tier4`, within that hit's second.
 #[test]
-fn a_saved_lethal_hit_fires_the_knight_shield() {
+fn saved_lethal_hit_fires_shield() {
     let (mut rig, mark, alice, mob) = low_health_rig();
     let cooling = |rig: &Rig| {
         let player = rig.registry.player(SessionId(1)).unwrap();
@@ -1879,7 +1877,7 @@ fn a_saved_lethal_hit_fires_the_knight_shield() {
 /// The Dracolyte's f26: a hit its holder deals of f27's damage type
 /// fires on the victim, a type 4 taken as its dealer's class's, but not one of f30's tags.
 #[test]
-fn a_typed_trigger_fires_on_its_damage_type_with_type_4_as_its_dealers_class() {
+fn typed_trigger_matches_damage_type() {
     let (typed, mark) = ("abilities/test/typed", "abilities/test/typed_mark");
     let typed = trigger(typed, mark, |trigger| {
         trigger.on_dealt_type = Some(0);
@@ -1929,7 +1927,7 @@ fn a_typed_trigger_fires_on_its_damage_type_with_type_4_as_its_dealers_class() {
 
 /// A damage share moves a quarter of a friend's hit to its caster, whatever her hit window.
 #[test]
-fn a_damage_share_moves_a_quarter_of_a_friends_hit_to_its_caster_whatever_its_hit_window() {
+fn damage_share_moves_quarter() {
     use libretrv_content::tables::{Readiness, Redirect};
     let (share, energy) = ("abilities/test/share", "abilities/test/share_energy");
     let redirect = |path, energy| {
@@ -2024,7 +2022,7 @@ fn a_damage_share_moves_a_quarter_of_a_friends_hit_to_its_caster_whatever_its_hi
 // the shield
 
 #[test]
-fn a_mobs_swing_and_bullet_on_a_shielded_player_take_nothing_and_tell_nobody_until_its_end() {
+fn shield_absorbs_mob_hits_silently() {
     let mut rig = Rig::new(
         [ward(WARD, 6.0, halving(), shield(-1, 0.0, false))],
         Some(1),
@@ -2066,7 +2064,7 @@ fn a_mobs_swing_and_bullet_on_a_shielded_player_take_nothing_and_tell_nobody_unt
 }
 
 #[test]
-fn a_players_hit_on_a_shielded_player_tells_its_attacker_alone_that_it_took_nothing() {
+fn shield_tells_player_attacker_only() {
     let (mut rig, alice, bob) = warded_duel(ward(WARD, 6.0, halving(), shield(-1, 0.0, false)));
     let struck = rig.strike(2, Strike::Ability, flat(1_000), 100);
     assert_eq!(
@@ -2080,7 +2078,7 @@ fn a_players_hit_on_a_shielded_player_tells_its_attacker_alone_that_it_took_noth
 }
 
 #[test]
-fn a_hit_with_f24_passes_the_shield_halved_and_one_with_flag_bit_2_passes_whole() {
+fn f24_hit_passes_shield_halved() {
     let (mut rig, alice, bob) = warded_duel(ward(WARD, 6.0, halving(), shield(-1, 0.0, false)));
     let taken = |rig: &mut Rig, damage: DamageInfo, ms: u64| -> Vec<f64> {
         hurts(&now(rig.strike(2, Strike::Ability, damage, ms), ms), bob)
@@ -2108,7 +2106,7 @@ fn a_hit_with_f24_passes_the_shield_halved_and_one_with_flag_bit_2_passes_whole(
 }
 
 #[test]
-fn a_shield_stops_after_its_uses_and_goes_after_them_when_f8_is_set() {
+fn shield_stops_after_uses() {
     for consumed in [true, false] {
         let mut rig = Rig::new(
             [ward(WARD, 60.0, Vec::new(), shield(2, 0.0, consumed))],
@@ -2134,7 +2132,7 @@ fn a_shield_stops_after_its_uses_and_goes_after_them_when_f8_is_set() {
 }
 
 #[test]
-fn a_shields_distance_gate_and_least_share_choose_the_hits_it_clamps() {
+fn shield_gate_picks_clamped_hits() {
     let gated = Shield {
         min_distance: 2,
         max_distance: 6,
@@ -2167,8 +2165,7 @@ fn a_shields_distance_gate_and_least_share_choose_the_hits_it_clamps() {
 // the periodic spawner
 
 #[test]
-fn a_periodic_spawner_hits_what_its_finder_finds_at_each_fire_on_its_own_period_however_refreshed()
-{
+fn periodic_spawner_keeps_period() {
     const AURA: &str = "abilities/test/aura";
     let pulse = Pulse {
         applies: by_holder(DOT),
@@ -2221,9 +2218,9 @@ fn a_periodic_spawner_hits_what_its_finder_finds_at_each_fire_on_its_own_period_
 }
 
 /// A 0x2DA its holder holds adds its chance to the holder's hits on a target holding its target
-/// tags (FACT `FUN_140696a30`, `FUN_140696820`): a sure crit on a dazed mob, none on a bare one.
+/// tags (`FUN_140696a30`, `FUN_140696820`): a sure crit on a dazed mob, none on a bare one.
 #[test]
-fn a_crit_on_tags_effect_adds_its_chance_on_a_target_holding_its_tags() {
+fn crit_on_tags_adds_chance() {
     const SURE: &str = "abilities/test/sure_crit";
     const DAZED: &str = "abilities/test/dazed";
     let rule = libretrv_content::tables::CritOnTags {

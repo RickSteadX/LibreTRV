@@ -1,26 +1,26 @@
 #!/usr/bin/env bash
-# bench.sh: trvd's load benchmark: rising numbers of made-up players walking in rising numbers
-# of worlds of a trvd of its own, on 127.0.0.2 (design: crates/libretrv-bench).
+# Load benchmark for trvd: rising numbers of made-up players walk in rising numbers of worlds of
+# a trvd started for the run, on 127.0.0.2 (design: crates/libretrv-bench).
 #
 #   tools/bench.sh [smoke|standard|large|worlds64|world1|fight|potato] [trv-bench run flags]
 #   tools/bench.sh report [RUN] | compare RUN_A RUN_B [--force] | stop [RUN] | check [flags]
 #
-# standard by default, about 40 minutes; smoke about 7; large up to 3 hours and only with --yes;
-# worlds64, 1 to 8 worlds of up to 64 players each, about 25 minutes, and world1, one world up from
-# 64 players until a step fails, each with --split 12+4 (the whole machine); fight, one world with
-# 8 fighting puppets; potato, on a small machine itself (--split 3+1 by default, or 1+1), with
-# TRV_BENCH_BIN naming a folder of cross-built trvd and trv-bench (docs/runbooks/potato.md).
-# At absolute nice 19 and with room for 65,536 open files it builds trvd and trv-bench into
-# target/agents/bench, runs `trv-bench check`, which starts nothing, and runs the sweep in a scope of its own in
-# trv_bench.slice at idle CPU weight, on the players' CPUs of the split with 3 GiB at most.
-# trvd runs in a unit of its own on the others. A flag takes its value as the next word, and
-# --trvd is bench.sh's own.
+# standard by default, about 40 minutes. smoke about 7. large up to 3 hours, and only with --yes.
+# worlds64, 1 to 8 worlds of up to 64 players each, about 25 minutes. world1, one world up from 64
+# players until a step fails. Both run with --split 12+4 (the whole machine). fight, one world with
+# 8 fighting puppets. potato, on a small machine itself (--split 3+1 by default, or 1+1), with
+# TRV_BENCH_BIN naming a folder of cross-built trvd and trv-bench (docs/runbooks/potato.md). At
+# absolute nice 19 and with room for 65,536 open files it builds trvd and trv-bench into
+# target/bench. It runs `trv-bench check`, which starts nothing. It runs the sweep in a scope of its
+# own in trv_bench.slice at idle CPU weight, on the players' CPUs of the split with 3 GiB at most.
+# trvd runs in a unit of its own on the others. A flag takes its value as the next word, and --trvd
+# is bench.sh's own.
 set -euo pipefail
 cd -- "$(dirname -- "$(readlink -f -- "${BASH_SOURCE[0]}")")/.."
-# Each command takes nice 19 for itself: a priority daemon (CachyOS's ananicy-cpp) sets any bash back
-# to its own value (-4) within seconds, so a renice of this shell does not hold. nice adds 39 and stops at 19.
+# Each command takes nice 19 for itself: some priority daemons reset every bash to their own value
+# (such as -4) within seconds, so a renice of this shell does not hold. nice adds 39 and stops at 19.
 low=(nice -n 39)
-export CARGO_TARGET_DIR=$PWD/target/agents/bench
+export CARGO_TARGET_DIR=$PWD/target/bench
 
 # A run's report written again, two runs compared, a run's units stopped by the names its run.json
 # records, or the check: only trv-bench is built, and nothing starts.

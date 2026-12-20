@@ -1,26 +1,4 @@
 //! Generates Rust message codecs from the `protocol/` YAML schema sets.
-//!
-//! One module per schema set: a struct per message (typed fields, `Option` for optional, `Vec` for
-//! repeated, `Secret<String>` for secret and personal text, `Blob` for blobs, `F32Bits` and `F64Bits`
-//! for floats and doubles, `u8` for bytes, `ResultValue` for results, the embedded message's struct for
-//! a wire-23 `struct` field (`RawMessage` when the schema does not name its type), `Vec` of the item
-//! type for a wire-31 `list`, `unknown_fields` for the rest) implementing `libretrv_codec::FieldSet` and,
-//! for types with an id, `libretrv_codec::Message`. Each envelope gets an `Inner` enum with `inner` and
-//! `inner_with`; `AnyMessage` comes with `decode_any`, `decode_any_with` and `decode_any_owned`; enums
-//! get constants; `HINTS` names every Float and Result field for the hinted parsers; the `net_events`
-//! module holds the set's net events. Debug output masks sensitive fields. The output is deterministic
-//! (schema order is sorted by name) and formatted with prettyplease.
-//!
-//! Decoding (`FieldSet::from_source`) reads the fields a type names from a `libretrv_codec::FieldSource`.
-//! It hands the rest to `FieldSource::into_unknown` with the table of numbers the type names, so an
-//! owned source keeps its unknown fields without copying them. A field with a schema `default` that is
-//! absent takes the default; the generated `Default` impl uses it too, and encoding writes the field
-//! whatever it holds. Nested structs, embedded structs, list items and envelope inner messages are
-//! decoded through the caller's `libretrv_codec::FieldBudget`, which enforces `libretrv_codec::ParseLimits`;
-//! an envelope's payload is parsed with the set's `HINTS`.
-//!
-//! `crates/libretrv-codec/build.rs` runs it at build time: [`generate_set`] gives a module's items and
-//! [`module_doc`] its text, which `crates/libretrv-codec/src/generated/mod.rs` puts on the `mod` item.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -42,19 +20,13 @@ pub enum GenError {
     /// The schema set cannot be turned into Rust (a name collision, a reserved word).
     #[error("schema set {set}: {message}")]
     Schema {
-        /// Set name.
         set: String,
         /// What is wrong.
         message: String,
     },
     /// The generator produced tokens that do not parse (a generator bug).
     #[error("generated code for {set} does not parse: {message}")]
-    Syntax {
-        /// Set name.
-        set: String,
-        /// The parser's message.
-        message: String,
-    },
+    Syntax { set: String, message: String },
 }
 
 /// Rust module name of a schema set: `p1-103-453` gives `p1_103_453`.
@@ -1291,11 +1263,7 @@ impl Generator<'_> {
                     self.inner_with(#g::ParseLimits::UNLIMITED)
                 }
 
-                /// Decodes the payload as the inner type the type field names, within `limits`. The payload is
-                /// a nested sequence one level below this message's body; its fields count against
-                /// `max_fields` together with this message's own. It is parsed with this set's [`HINTS`],
-                /// so the inner type's Floats and Results read as such. The parsed fields are handed to the
-                /// inner message, so its unknown fields are not copied.
+                /// Decodes the payload as the inner type the type field names, within `limits`.
                 pub fn inner_with(
                     &self,
                     limits: #g::ParseLimits,
@@ -1388,7 +1356,6 @@ impl Generator<'_> {
             }
 
             impl AnyMessage {
-                /// Type id.
                 pub fn type_id(&self) -> u32 {
                     match self {
                         #(#type_ids)*
@@ -1491,7 +1458,6 @@ impl Generator<'_> {
                 pub mod #module {
                     #(#consts)*
 
-                    /// Name of a value.
                     pub fn name(value: #repr) -> ::core::option::Option<&'static str> {
                         match value {
                             #(#arms)*
@@ -1557,8 +1523,7 @@ impl Generator<'_> {
         quote! {
             /// Which fields of this set's types are Floats and which are Results: every `f32` and `result`
             /// field of every type with an id, and every list of them (a list's items take its field's
-            /// hint). `libretrv_codec`'s hinted parsers read a Float's wire 5 as four bytes, and a Result's
-            /// wire 6 as a code and a text, only where these say so.
+            /// hint).
             #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
             pub struct Hints;
 
@@ -1648,8 +1613,8 @@ impl Generator<'_> {
                     #(#constants)*
                 }
 
-                /// The component that handles event `name`, field 4 of `WORLD_NET_EVENT` (INFERRED: the
-                /// component's registry index), where the set knows it.
+                /// The component that handles event `name`, field 4 of `WORLD_NET_EVENT` (probably
+                /// the component's registry index), where the set knows it.
                 pub fn component(name: &str) -> ::core::option::Option<u32> {
                     #g::net_event(SIGNATURES, name).and_then(|event| event.component)
                 }

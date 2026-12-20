@@ -1,25 +1,26 @@
-# Thanksgiving: its delve tier dressing (D1b), its own row; the rules every row shares are data/delves/dressing.yaml.
-# A placeholder (gap-2-5 §3-4): the capture never entered this biome. Its ranges are its twin's, its colours and
-# sets from the install (F) or ours; every value is ours unless marked.
-src: gap-2-5 §3-4 (ours on the twin Pirate)
+# Thanksgiving: its delve tier dressing, its own row; the rules every row shares are
+# data/delves/dressing.yaml. A placeholder: the official dressing of this biome is unknown. Its
+# ranges are its twin's. Its colours and sets come from the install where marked F. Every unmarked
+# value is a guess.
+src: chosen here on its twin Pirate; the capture never entered this biome
 key: Thanksgiving
 dressing: placeholder
 twin: Pirate
-colour: 0xE94C00          # ours: the memento's darkest theme colour (gap-2-5 §3)
-tint: [[0.778, 0.804], [0.551, 0.578]]   # ours: the twin's
-liquid: {still: 19, flowing: 65, bits: 0, flowed: 1004}   # ours: water
-ornaments:            # tag 9: a hanger of a set, grown down from the slot (the shape ours)
-  fill: 0.32             # ours: the twin's fill and size; the set's colours (F)
+colour: 0xE94C00          # the memento's darkest theme colour
+tint: [[0.778, 0.804], [0.551, 0.578]]   # the twin's
+liquid: {still: 19, flowing: 65, bits: 0, flowed: 1004}   # water
+ornaments:            # tag 9: a hanger of a set, grown down from the slot
+  fill: 0.32             # the twin's fill and size; the set's colours (F)
   size: [8, 28]
   hangers:
     - {weight: 1.0, parts: [{kind: 21, colours: [0x423D38, 0x413A32]}]}   # wolfsden_root
-sources: 0.94            # tag 10: ours: the twin's
+sources: 0.94            # tag 10: the twin's
 lights:               # tag 11
-  fill: 0.95             # ours: the twin's fill; the picks gap-2-5 §4.2
+  fill: 0.95             # the twin's fill; the picks chosen here
   pick:
     - {taglight: orange, weight: 1}
     - {taglight: yellow, weight: 1}
-# decor: ours: its plants, its kind-34 range less its props (gap-2-5 §2.2, §4), a particle by name
+# decor: its plants, its kind-34 range less its props, a particle by name
 decor:
   - {at: floor, kind: 63, plant: geode_cave_sunsap, n: 13}
   - {at: ceiling, kind: 63, plant: geode_cave_daydrop, n: 13}

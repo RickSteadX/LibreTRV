@@ -1,27 +1,5 @@
-//! What a projectile's steps meet do on the sim (FACT `FUN_1408bd970`; docs/research/
-//! abilities-icemage.md section 3.7): each step's contacts ([`super::sweep`]) are handled in
-//! order, and the first that stops it ends the walk. It rests at that contact, [`REST_OFFSET`] off
-//! along its normal (a zero normal leaves it on the contact: the fallback vector `DAT_1413e3810`
-//! is zeroed at 0x140056930); the contacts past it are never handled. [`Flown`] says how its
-//! steps ended. The handlers:
-//! - A body (`FUN_1407851a0`): its direct hit, then its 0xAE f18 area about the contact
-//!   (`FUN_140784dc0`), at most [`MAX_AREA_TARGETS`] hostile bodies, a sphere against capsules or
-//!   boxes (ours: which builder the area takes is UNKNOWN); pierced by 0xAE f7 or the tag
-//!   `pierce` (`FUN_1407843d0`, asked as `FUN_140783fb0` asks), up to [`MAX_PIERCED`]; each body
-//!   hit once a projectile.
-//! - A 0x22A's body (`FUN_1406318b0`, `FUN_140631920`, `FUN_140631850`): hit when hostile
-//!   (OBSERVED: a melee boomerang's pass shows no hit), turned by its f11; its owner stops it once
-//!   turned (FACT `FUN_1408bde30`: its f18 is of type 0, no shape).
-//! - A block (`FUN_140785650`): worn when the hit's f31 is above 0 ([`crate::wear`], stat 14,
-//!   `FUN_140765c00`), never by a summon's; pierced by f7 bit 0 (the world flag `FUN_14092d550`
-//!   taken as clear, ours) or a plant's hardness (`FUN_1407842c0`); else a 0x22A turns
-//!   (`FUN_1407844d0`), else it stops (FACT `FUN_140784670`).
-//! - A friend (`FUN_140784200`), met only when f17 heals: healed once (`FUN_140784a00`), and it
-//!   flies on.
-//! - A turn ends its step's walk (`FUN_1408bd970`) and waits for its time ([`super::HeldTurn`]).
-//!
-//! Left out: a 0xAE's bounce (f11 to f13, 0 in all 484 ability prefabs), f19 (−1 in 483 of 484)
-//! and the wear of a projectile no player's chain owns.
+//! What a projectile's steps meet do on the sim (`FUN_1408bd970`): each step's contacts ([`super::sweep`]) are handled in
+//! order, and the first that stops it ends the walk.
 
 use std::time::Instant;
 
@@ -41,56 +19,51 @@ use crate::wear::BlockTool;
 use super::sweep::{self, Body, Contact, FALL_OUT_Y, Met};
 use super::{Flight, HeldTurn, ShotHit, TERRAIN_MASK, Target, root_of, spare_of};
 
-/// How far off its contact a stopped projectile rests, along the contact's normal (FACT
-/// `FUN_1408bd970`).
+/// How far off its contact a stopped projectile rests, along the contact's normal
+/// (`FUN_1408bd970`).
 pub(crate) const REST_OFFSET: f32 = 0.001;
 
-/// A projectile pierces no more once its hit set or its pierced blocks hold more than this (FACT
-/// `FUN_1407851a0`, `FUN_140785650`).
+/// A projectile pierces no more once its hit set or its pierced blocks hold more than this
+/// (`FUN_1407851a0`, `FUN_140785650`).
 pub(crate) const MAX_PIERCED: usize = 99;
 
-/// The most bodies one area hit takes (FACT `FUN_140784dc0`).
+/// The most bodies one area hit takes (`FUN_140784dc0`).
 pub(crate) const MAX_AREA_TARGETS: usize = 100;
 
-/// The tag a body is pierced through (FACT `FUN_1407843d0`).
+/// The tag a body is pierced through (`FUN_1407843d0`).
 pub(crate) const PIERCE_TAG: &str = "pierce";
 
-/// The stat a projectile's wear on a block adds by (FACT `FUN_140765c00`: 14, the exe's Mining).
+/// The stat a projectile's wear on a block adds by (`FUN_140765c00`: 14, the exe's Mining).
 pub(crate) const MINING_STAT: usize = 14;
 
 /// One sweep of a projectile: what its walk reads beside the sim.
 pub(crate) struct Walk<'a> {
     /// The projectile.
     pub(crate) id: EntityId,
-    /// Its caster.
     pub(crate) caster: EntityId,
     /// How many spawns deep its birth is, 0 at the tick.
     pub(crate) depth: u8,
     /// The sweep's time.
     pub(crate) now: Instant,
-    /// The world's blocks.
     pub(crate) blocks: &'a Blocks<'a>,
     /// The bodies it may meet: the hostile targets with a body, and its friends when it heals.
     pub(crate) targets: &'a [Target],
-    /// Whether it heals its friends.
     pub(crate) heals: bool,
-    /// Its prefab.
     pub(crate) prefab: &'a Prefab,
     /// Its prefab's 0xAE.
     pub(crate) projectile: &'a Projectile,
 }
 
 impl Walk<'_> {
-    /// Whether `target` is a friend it heals (module docs).
+    /// Whether `target` is a friend it heals.
     fn heals_friend(&self, target: &Target) -> bool {
         self.heals && !target.hostile
     }
 }
 
-/// Where a projectile stopped (module docs).
+/// Where a projectile stopped.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Stop {
-    /// Where it rests.
     pub(crate) rest: [f32; 3],
     /// Where its impact goes; `None` for none.
     pub(crate) impact_at: Option<[f32; 3]>,
@@ -213,7 +186,7 @@ impl Sim {
             if stop.is_some() {
                 return (events, stop);
             }
-            // A turn ends the walk (module docs).
+            // A turn ends the walk.
             if flight.returner.as_ref().map(|turning| turning.made) != made {
                 break;
             }
@@ -221,7 +194,7 @@ impl Sim {
         (events, None)
     }
 
-    /// A contact with `body` of `target` (module docs).
+    /// A contact with `body` of `target`.
     fn touch_body(
         &mut self,
         walk: &Walk<'_>,
@@ -253,7 +226,7 @@ impl Sim {
         (events, Some(body_stop(walk, contact, &target)))
     }
 
-    /// A 0x22A's contact with `body` of `target` (module docs).
+    /// A 0x22A's contact with `body` of `target`.
     fn touch_as_returner(
         &mut self,
         walk: &Walk<'_>,
@@ -286,7 +259,7 @@ impl Sim {
     }
 
     /// The hit of the projectile of `walk` on `target`, the body it met at `contact`, and on those
-    /// the area there takes, each once (module docs).
+    /// the area there takes, each once.
     fn hit_at_contact(
         &mut self,
         walk: &Walk<'_>,
@@ -345,7 +318,7 @@ impl Sim {
         events
     }
 
-    /// A contact with the block `cell` of `hardness` (module docs).
+    /// A contact with the block `cell` of `hardness`.
     fn touch_block(
         &mut self,
         walk: &Walk<'_>,
@@ -375,11 +348,11 @@ impl Sim {
     }
 
     /// One hit of `attack` at `now` on the block at `pos` by `entity`, a bullet, a blast, a beam,
-    /// a swinger or a shaped hit's caster (module docs): none by a summon
-    /// ([`crate::entities::Chain::Summon`]); by its f31 alone, as its mob's, by a mob, a mob's
-    /// minion, what a mob's chain casts or a mob's own bullet (its swing's, `Sim::mob_shot`;
-    /// OBSERVED `MAPDATA_BLOCK_DAMAGE` with shooters and lobbers as actor, aw 3,499 by `npc/*`),
-    /// while that mob is in the world; else as [`Sim::wear_cell`] by its root.
+    /// a swinger or a shaped hit's caster. None by a summon ([`crate::entities::Chain::Summon`]).
+    /// By a mob, a mob's minion, what a mob's chain casts or a mob's own bullet, it is by its f31
+    /// alone, as its mob's. That holds while that mob is in the world. The bullet is its swing's
+    /// (`Sim::mob_shot`). The official server's `MAPDATA_BLOCK_DAMAGE` names shooters and lobbers
+    /// as the actor, all of them `npc/*`. Else as [`Sim::wear_cell`] by its root.
     pub(super) fn wear_from(
         &mut self,
         blocks: &Blocks<'_>,
@@ -405,11 +378,9 @@ impl Sim {
     }
 
     /// One hit of `attack` at `now` on the block at `pos` by the chain `root` roots, a bullet's
-    /// or a blast's: through the block tool's gates into its tally, at most what the
-    /// block has left; its [`WorldEvent::BlockDamaged`] to every player present, and a
-    /// [`WorldEvent::BlockWornOut`] to the root's player alone when the block is worn out. A
-    /// mining attack adds the root's stat 14 (`FUN_140765c00`); a caller passes a plain amount as
-    /// an attack without a mining factor. Only a chain a player roots wears a block.
+    /// or a blast's. It goes through the block tool's gates into its tally, at most what the
+    /// block has left. Its [`WorldEvent::BlockDamaged`] goes to every player present. A
+    /// [`WorldEvent::BlockWornOut`] goes to the root's player alone when the block is worn out.
     pub(super) fn wear_cell(
         &mut self,
         blocks: &Blocks<'_>,
@@ -462,7 +433,7 @@ impl Sim {
 }
 
 /// Turns the 0x22A of `walk` at `at`, whose normal is `normal`: at its owner's body's centre as
-/// that stands now (FACT `FUN_140785e70`), and its update held for its time ([`HeldTurn`]).
+/// that stands now (`FUN_140785e70`), and its update held for its time ([`HeldTurn`]).
 fn turn(walk: &Walk<'_>, flight: &mut Flight, at: [f32; 3], normal: [f32; 3]) {
     let owner = walk
         .targets
@@ -475,7 +446,7 @@ fn turn(walk: &Walk<'_>, flight: &mut Flight, at: [f32; 3], normal: [f32; 3]) {
     });
     let from = in_force(walk.projectile, flight).hit;
     flight.turn(at, normal, aim);
-    // The owner's body group joins its mask (FACT `FUN_1406319e0`).
+    // The owner's body group joins its mask (`FUN_1406319e0`).
     if let Some(body) = owner.and_then(|owner| owner.body.as_ref()) {
         flight.mask |= body.group;
     }
@@ -487,7 +458,7 @@ fn turn(walk: &Walk<'_>, flight: &mut Flight, at: [f32; 3], normal: [f32; 3]) {
     });
 }
 
-/// The hostile bodies the area of `flight` about `centre` takes (module docs), none it has hit.
+/// The hostile bodies the area of `flight` about `centre` takes, none it has hit.
 fn area_targets(walk: &Walk<'_>, flight: &Flight, centre: [f32; 3]) -> Vec<Target> {
     let Some(shape) = flight.area else {
         return Vec::new();
@@ -512,7 +483,7 @@ fn area_targets(walk: &Walk<'_>, flight: &Flight, centre: [f32; 3]) -> Vec<Targe
         .collect()
 }
 
-/// The hit of `projectile` in force on `flight` (module docs): a 0x22A's s1.f1 from its turn on.
+/// The hit of `projectile` in force on `flight`: a 0x22A's s1.f1 from its turn on.
 fn in_force<'a>(projectile: &'a Projectile, flight: &Flight) -> &'a DamageParameters {
     match &projectile.returner {
         Some(returner) if flight.has_turned() => &returner.back_hit,
@@ -542,7 +513,7 @@ fn landed(projectile: &Projectile, flight: &Flight) -> DamageParameters {
 }
 
 /// The stop of the projectile of `walk` on the body of `target` at `contact`, its impact by its
-/// f16 and f27 (module docs).
+/// f16 and f27.
 fn body_stop(walk: &Walk<'_>, contact: &Contact, target: &Target) -> Stop {
     let projectile = walk.projectile;
     let impact_at = if projectile.impact_at_target {
@@ -553,7 +524,7 @@ fn body_stop(walk: &Walk<'_>, contact: &Contact, target: &Target) -> Stop {
     stop_at(contact, impact_at, false)
 }
 
-/// A stop at `contact`, its impact at `impact_at`, on a block or a body (module docs).
+/// A stop at `contact`, its impact at `impact_at`, on a block or a body.
 fn stop_at(contact: &Contact, impact_at: Option<[f32; 3]>, on_block: bool) -> Stop {
     Stop {
         rest: rest_at(contact),
@@ -563,8 +534,8 @@ fn stop_at(contact: &Contact, impact_at: Option<[f32; 3]>, on_block: bool) -> St
     }
 }
 
-/// Where a projectile stopped at `contact` rests, and an impact there is born (FACT
-/// `FUN_1408bd970`, `FUN_140784670`).
+/// Where a projectile stopped at `contact` rests, and an impact there is born
+/// (`FUN_1408bd970`, `FUN_140784670`).
 fn rest_at(contact: &Contact) -> [f32; 3] {
     [0, 1, 2].map(|axis| contact.point[axis] + REST_OFFSET * contact.normal[axis])
 }

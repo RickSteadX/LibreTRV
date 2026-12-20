@@ -1,16 +1,4 @@
 //! The Marketplace: one market for the server, its listings and the log of their events.
-//!
-//! A [`Listing`] is one used listing slot of a seller, from the listing to the claim that frees
-//! the slot: open, then sold to a buyer or revoked by an admin. An open listing past its end is
-//! expired, worked out from `ends_at` and never written. Each mutating call is one transaction
-//! that writes the held item state it is given ([`Held`], the seller's or buyer's rows with the
-//! stack and the currency moved, and the world's unsaved slots), changes the listing with a
-//! statement conditional on its state, and appends a `market_log` row. When the condition fails
-//! (the listing bought by another, or no longer in the state the call needs), the call returns
-//! [`MarketError`] and nothing is written, the held rows included, so an item or a currency is
-//! never lost or doubled by a race or a crash. The store keeps the rules' results, not the rules:
-//! trvd works out the fee, the cut and the times. A profile reset removes the account's
-//! listings with its profile; `market_log` is append-only and outlives it.
 
 use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::{Value, json};
@@ -32,13 +20,13 @@ pub const MARKET_CANCEL_ACTION: &str = "market.cancel";
 /// The wallet ledger's reason for a Credit Pouch bought on the market ([`Market::buy`]).
 pub const MARKET_REASON: &str = "market";
 
-/// The listing slots a seller has, the client's 36 (FACT 0x290 f0).
+/// The listing slots a seller has, the client's 36 (0x290 f0).
 pub const LISTING_SLOTS: u32 = 36;
 
-/// The most items one listing holds (FACT, the client's 9,999).
+/// The most items one listing holds (the client's 9,999).
 pub const MAX_LISTING_COUNT: u32 = 9_999;
 
-/// The highest total price (FACT, the client's 50,000,000).
+/// The highest total price (the client's 50,000,000).
 pub const MAX_LISTING_PRICE: i64 = 50_000_000;
 
 /// Why a market call changed nothing ([`StoreError::Market`]).
@@ -73,7 +61,6 @@ text_enum! {
 pub struct Listing {
     /// Its id, 36 characters (the client's lowercase UUID form).
     pub id: String,
-    /// The seller.
     pub seller: AccountId,
     /// The seller's listing slot, below [`LISTING_SLOTS`].
     pub slot: u32,
@@ -93,7 +80,6 @@ pub struct Listing {
     pub listed_at: i64,
     /// When it ends, Unix milliseconds.
     pub ends_at: i64,
-    /// Its state.
     pub state: ListingState,
     /// Who bought it.
     pub buyer: Option<AccountId>,
@@ -140,7 +126,6 @@ pub struct Expect<'a> {
     pub count: u32,
     /// The total price.
     pub price: i64,
-    /// The currency.
     pub currency: &'a str,
 }
 
@@ -306,9 +291,7 @@ impl Market<'_> {
     }
 
     /// The open listings `query` finds: shown, not ended, not the viewer's, in its currency and
-    /// among its items. They come grouped by prefab in the order of `query.items` (by prefab
-    /// when it is empty), each group cheapest per item first, then oldest first, at most
-    /// `query.limit`; the order applies before the limit.
+    /// among its items.
     pub fn search(&self, query: &Query<'_>) -> Result<Vec<Listing>> {
         let items = Value::from(query.items.to_vec()).to_string();
         let limit = i64::try_from(query.limit).unwrap_or(i64::MAX);
@@ -367,12 +350,6 @@ impl Market<'_> {
 
     /// A new listing, open, with `held` (the seller's rows without the stack and the fee) in one
     /// transaction; logs `listed` with the fee paid.
-    ///
-    /// # Errors
-    ///
-    /// [`MarketError::Taken`] for a slot or id in use, [`StoreError::AccountNotFound`],
-    /// [`StoreError::InvalidInput`] for a listing out of range or not new; nothing is written
-    /// then.
     pub fn list(&mut self, held: &Held<'_>, listing: &Listing) -> Result<()> {
         check(listing)?;
         let tx = self.store.conn.transaction()?;
@@ -409,18 +386,10 @@ impl Market<'_> {
         Ok(())
     }
 
-    /// `expect.buyer`'s buy of the listing `id` at `now`, Unix milliseconds, in one transaction:
-    /// `held` (the buyer's rows with the price taken and the stack added), the listing sold to it
-    /// with `owed` the price less `cut` plus the fee, and a `sold` row with the price paid. With
-    /// `credit` (a Credit Pouch, whose stack `held` leaves out), the buyer's wallet gains it in
-    /// the same transaction. Returns the listing as sold.
-    ///
-    /// # Errors
-    ///
-    /// [`MarketError::NotFound`], [`MarketError::Taken`] when the listing is no longer open, has
-    /// ended, is the buyer's own or no longer matches `expect`; [`StoreError::BalanceOutOfRange`]
-    /// for a credit past the wallet's top, [`StoreError::InvalidInput`] for a cut outside 0 to the
-    /// price; nothing is written then, the buyer's rows included.
+    /// `expect.buyer`'s buy of the listing `id` at `now`, Unix milliseconds, in one transaction.
+    /// It writes `held` (the buyer's rows with the price taken and the stack added). The listing
+    /// is sold to it with `owed` the price less `cut` plus the fee. A `sold` row holds the price
+    /// paid.
     pub fn buy(
         &mut self,
         held: &Held<'_>,
@@ -476,12 +445,6 @@ impl Market<'_> {
     /// `seller`'s claim of its sold listing `id`, in one transaction: `held` (its rows with
     /// `amount` of the currency added), the listing's row deleted, and a `claimed` row. A claim
     /// pays all that is owed. Returns the listing as it was.
-    ///
-    /// # Errors
-    ///
-    /// [`MarketError::NotFound`] (none of `seller`'s), [`MarketError::WrongState`] when it is
-    /// not sold, [`StoreError::InvalidInput`] when `amount` is not what it owes; nothing is
-    /// written then.
     pub fn claim(
         &mut self,
         held: &Held<'_>,
@@ -517,15 +480,10 @@ impl Market<'_> {
     }
 
     /// `seller`'s taking back of its listing `id` at `now`, Unix milliseconds, in one
-    /// transaction: `held` (its rows with the stack added, and for a revoked listing the fee),
-    /// the listing's row deleted, and a `cancelled` row ([`Reclaim::Cancel`]: an open listing
-    /// before its end, the fee kept) or a `reclaimed` row ([`Reclaim::Expired`]: an expired or
-    /// revoked listing, with what it owes). Returns the listing as it was.
-    ///
-    /// # Errors
-    ///
-    /// [`MarketError::NotFound`] (none of `seller`'s), [`MarketError::WrongState`] when it is
-    /// not in the state `how` needs; nothing is written then.
+    /// transaction. It writes `held` (its rows with the stack added, and for a revoked listing
+    /// the fee) and deletes the listing's row. It adds a `cancelled` row ([`Reclaim::Cancel`]:
+    /// an open listing before its end, the fee kept). Or it adds a `reclaimed` row
+    /// ([`Reclaim::Expired`]: an expired or revoked listing, with what it owes).
     pub fn reclaim(
         &mut self,
         held: &Held<'_>,
@@ -565,15 +523,9 @@ impl Market<'_> {
         Ok(listing)
     }
 
-    /// An admin's cancel of the open listing `id`, in one transaction: revoked, owing its fee, so
-    /// that its seller claims it back as an expired one, with a `revoked` row and an audit row
-    /// ([`MARKET_CANCEL_ACTION`], target the seller, the id's first 8 characters). It writes no
-    /// inventory. Returns the listing as revoked.
-    ///
-    /// # Errors
-    ///
-    /// [`MarketError::NotFound`], [`MarketError::WrongState`] when it is not open; nothing is
-    /// written then.
+    /// An admin's cancel of the open listing `id`, in one transaction. The listing is revoked,
+    /// owing its fee, so its seller claims it back as an expired one. It gets a `revoked` row and
+    /// an audit row ([`MARKET_CANCEL_ACTION`], target the seller, the id's first 8 characters).
     pub fn admin_cancel(&mut self, actor: Actor, id: &str) -> Result<Listing> {
         let tx = self.store.conn.transaction()?;
         found(&tx, id)?;

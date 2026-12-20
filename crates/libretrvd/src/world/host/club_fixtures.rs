@@ -1,30 +1,6 @@
-//! The world host's part of club fixtures (`libretrv_world::club_fixtures`): a club's world
-//! carries out each fixture request of a member standing in it, on its own thread, as one plan
-//! (the book's rules), one store transaction, then the book, the world and the clients.
-//!
-//! | Request | Comes as | Answer | Basis |
-//! |---|---|---|---|
-//! | Buy | a fixture merchant's `Purchase` (the Union's blueprint stands them, FACT) | `OnPurchaseCompleted (offer, ok)` | OBSERVED the catalogs; INFERRED the fixture into `clubfixtures` |
-//! | Place | `StartPlacement (type, place, slot)` | `StartedPlacement (bool)`, the fixture's tier blueprint stamped in front of the player, facing its way | FACT the events; ours the stamp at once (the official client places it as a framework, research2 section 1.3) |
-//! | Remove | `Remove (type, place, string)` | `Remove (code)`, the blueprint's blocks cleared and its objects taken away | FACT the events; ours the clearing |
-//! | Upgrade | `LevelUp (slot)` | `LevelUp (code)`, a placed fixture's blueprint stamped again at its new tier | FACT the events |
-//! | Rent | `PayUpkeep (type, place)` | `PayUpkeep ()` | FACT the events |
-//! | Donate | the donation box's `CheckChestDepositInternal (request, string)` on the player's 0x82A, then `TransferItemInternal (request, source, "ClubVault", slot, count, target slot)` of Clubits | `OnChestDepositResponse (request, member)`, then `OnTransferItemResponse (request, Result)`, code 0 done, 1 refused, and the bag's change | FACT the events, their senders and what the client does with each answer (103-457 `FUN_14015fa80`, 103-475 `0x14016c950`, `0x14016cd80`, `0x14016bdd0`); ours a member's check and code 1 |
-//! | Donate | `GiveTo (clubvault, slot, count, 407, …)` of Clubits from the bag | the bag's change | INFERRED the form, as a club chest's |
-//! | Stand | the interaction of the market's `market_bonus_N_interactive` | stands | FACT the prefabs (each market tier's blueprint); ours the answer |
-//!
-//! A refusal without a code of its own is shown as a world notice of its
-//! `$ClubUI_FixtureFailure_*` key (ours). After a change the world's players are sent the
-//! `clubvault`, `clubfixtures` and `fixtureservice` bodies whole, the members on this host whose
-//! primary club it is their fixture buffs ([`Granted::ClubFixtures`]), and `crate::clubs` the
-//! club's id, which tells its members the club's state and their buffs elsewhere
-//! (`crate::clubs::serve_fixture_news`). Each host also gives its players their buffs anew when
-//! the rent period ends ([`WorldHost::follow_fixture_periods`]).
-//!
-//! The club parts meet here: each request's log entries go to the club log once it is stored
-//! (part D, `WorldHost::club_log`); the Rally of Heroes holding heroes is neither taken up nor
-//! upgraded (code 6), and its points and heroes move with its fixture (part F,
-//! `Registry::move_rally`).
+//! The world host's part of club fixtures (`libretrv_world::club_fixtures`). A club's world
+//! carries out each fixture request of a member standing in it, on its own thread. It is one
+//! plan (the book's rules), one store transaction, then the book, the world and the clients.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, PoisonError};
@@ -49,11 +25,11 @@ use crate::world::inventory::{self, ChestTransfer};
 use crate::world::net_event::{self, FixtureEvent, Param};
 use crate::world::stamp::{self, QuarterTurn};
 
-/// The donation box, which the Union's blueprint stands (FACT): its window is the client's, the
+/// The donation box, which the Union's blueprint stands: its window is the client's, the
 /// `clubvault` service's.
 const DONATION_BOX: &str = "placeable/chest_club_vault_interactive";
 
-/// The Clubit Stand of each market tier, `<this><tier from 0>_interactive` (FACT, the market's
+/// The Clubit Stand of each market tier, `<this><tier from 0>_interactive` (the market's
 /// blueprints).
 const STAND: &str = "placeable/block/fixture/market_bonus_";
 
@@ -120,7 +96,7 @@ fn turn_of(turns: u8) -> QuarterTurn {
 
 impl WorldHost {
     /// `session`'s player's fixture event `event`, which came on the entity `actor`, carried out
-    /// with `blueprints` and answered (module docs).
+    /// with `blueprints` and answered.
     pub(crate) fn club_fixture_event(
         &mut self,
         store: &mut Store,
@@ -164,7 +140,7 @@ impl WorldHost {
     }
 
     /// The request `event` of `session`'s player: a placement's blueprint origin in front of it,
-    /// facing its way, as `!stamp` puts one (ours, module docs).
+    /// facing its way, as `!stamp` puts one.
     fn fixture_request_of(
         &self,
         session: SessionId,
@@ -210,7 +186,7 @@ impl WorldHost {
     }
 
     /// A fixture merchant's offer `at` of `prefab` bought by `session`'s player, its entity `own`,
-    /// answered `OnPurchaseCompleted` (`merchants`, module docs).
+    /// answered `OnPurchaseCompleted` (`merchants`).
     pub(super) fn purchase_fixture(
         &mut self,
         store: &mut Store,
@@ -232,7 +208,7 @@ impl WorldHost {
     }
 
     /// `session`'s player's `GiveTo` of `count` of its slot `at` of `from` into its club's vault,
-    /// shown by the world service `vault` (module docs): Clubits only, under the vault's cap.
+    /// shown by the world service `vault`: Clubits only, under the vault's cap.
     pub(crate) fn club_donate(
         &mut self,
         store: &mut Store,
@@ -248,11 +224,10 @@ impl WorldHost {
         }
     }
 
-    /// `session`'s player's chest transfer event on its 0x82A ([`ChestTransfer`], module docs):
-    /// a check answered whether it may give to the vault of the club whose world it stands in (a
-    /// member above Initiate, [`fixtures::donates`]), a gift into
-    /// the `ClubVault` its donation's Result, code 0 when given, 1 when refused (ours; the client
-    /// shows its own line for either).
+    /// `session`'s player's chest transfer event on its 0x82A ([`ChestTransfer`]). A check is
+    /// answered whether it may give to the vault of the club whose world it stands in (a member
+    /// above Initiate, [`fixtures::donates`]). A gift into the `ClubVault` gets its donation's
+    /// Result, code 0 when given, 1 when refused. The client shows its own line for either.
     pub(crate) fn club_chest_transfer(
         &mut self,
         store: &mut Store,
@@ -353,7 +328,7 @@ impl WorldHost {
         Ok(())
     }
 
-    /// Whether `subject` is a club fixture's object `session`'s player uses (module docs): the
+    /// Whether `subject` is a club fixture's object `session`'s player uses: the
     /// donation box stands, its window the client's; the Clubit Stand pays the vault, refused it is
     /// cancelled and its notice shown.
     pub(super) fn club_fixture_interaction(
@@ -454,7 +429,7 @@ impl WorldHost {
         owned.is_some_and(|owned| owned.prefab.eq_ignore_ascii_case(club_heroes::RALLY))
     }
 
-    /// Carries out `request` of `session`'s player in its club's world (module docs): the plan,
+    /// Carries out `request` of `session`'s player in its club's world: the plan,
     /// the store, the book, then the blueprints and the clients.
     fn fixture_request(
         &mut self,
@@ -511,7 +486,7 @@ impl WorldHost {
     }
 
     /// `plan` of `club` is stored: the book takes it, the world's players are shown the
-    /// services, this host's members their buffs, and `crate::clubs` the club (module docs).
+    /// services, this host's members their buffs, and `crate::clubs` the club.
     fn fixtures_applied(&mut self, club: ClubId, world: WorldId, plan: &Plan) {
         if let Some(book) = &self.clubs {
             book.write()
@@ -656,7 +631,7 @@ impl WorldHost {
     }
 
     /// Sends the players of `world`, a club's, its `clubvault`, `clubfixtures` and
-    /// `fixtureservice` as its club holds them now (module docs).
+    /// `fixtureservice` as its club holds them now.
     pub(crate) fn show_club_fixtures(&mut self, world: WorldId) {
         let updates = {
             let Some(instance) = self.registry.instance(world) else {
@@ -774,7 +749,7 @@ impl WorldHost {
     }
 
     /// At the end of each rent period (the next Monday 11:00 UTC), every player of this host is
-    /// given the buffs it is due and every club's world served here its services (module docs).
+    /// given the buffs it is due and every club's world served here its services.
     pub(super) fn follow_fixture_periods(&mut self, now: Instant) {
         let wall = self.registry.wall_ms(now);
         match self.fixture_period_end {

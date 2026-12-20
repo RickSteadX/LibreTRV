@@ -62,9 +62,9 @@ fn content() -> WorldContent {
     .with_items(items)
 }
 
-/// A tier of three stats and ten levels: physical and magic damage 10 to 20 (a step of 2),
-/// critical hit and critical damage 1 to 2 (a step of 0.5); level 1 gives a stat and its list two
-/// more, levels 5 and 10 a stat or a fraction, every other level a step.
+/// A tier of three stats and ten levels. Physical and magic damage run 10 to 20 (a step of 2),
+/// and critical hit and critical damage 1 to 2 (a step of 0.5). Level 1 gives a stat and its list
+/// two more. Levels 5 and 10 give a stat or a fraction, and every other level a step.
 fn tier() -> GemTier {
     let level = |level| GemLevel {
         rewards: vec![if level == 1 || level % 5 == 0 { 2 } else { 3 }],
@@ -94,7 +94,7 @@ fn tier() -> GemTier {
 }
 
 #[test]
-fn a_gem_prefab_s_name_gives_its_element_ability_and_tier() {
+fn gem_prefab_name_parses() {
     assert_eq!(
         GemName::of("item/gem/small/opal_t11"),
         Some(GemName {
@@ -123,7 +123,7 @@ fn a_gem_prefab_s_name_gives_its_element_ability_and_tier() {
 }
 
 #[test]
-fn a_choice_picks_among_the_gems_that_fit_it() {
+fn choice_picks_fitting_gems() {
     let content = content();
     let choose =
         |choice: GemChoice, seed| content.pick_gem(&choice, seed).map(|def| def.path.as_str());
@@ -183,7 +183,7 @@ fn a_choice_picks_among_the_gems_that_fit_it() {
 }
 
 #[test]
-fn a_gem_rolls_its_stats_by_weight_and_takes_each_level_s_rewards() {
+fn gem_rolls_weighted_stats() {
     let def = gem("item/gem/small/blue_t1", 1);
     let record = tier();
     for seed in 0..100 {
@@ -208,7 +208,7 @@ fn a_gem_rolls_its_stats_by_weight_and_takes_each_level_s_rewards() {
 }
 
 #[test]
-fn a_gem_takes_what_the_admin_gives_and_checks_it() {
+fn gem_checks_admin_values() {
     let def = gem("item/gem/small/blue_t1", 1);
     let record = tier();
     let spec = |level, stats| GemSpec {
@@ -288,7 +288,7 @@ fn a_gem_takes_what_the_admin_gives_and_checks_it() {
 }
 
 #[test]
-fn the_override_takes_a_gem_as_given() {
+fn override_takes_gem_as_given() {
     let def = gem("item/gem/small/blue_t1", 1);
     let record = tier();
     let spec = |unchecked| GemSpec {
@@ -323,7 +323,7 @@ fn the_override_takes_a_gem_as_given() {
 /// The gem badges count the stats at 100 % of an empowered Stellar (or later) gem at its tier's
 /// highest level, and nothing of any other gem.
 #[test]
-fn the_gem_badges_count_full_stats_of_a_highest_level_empowered_stellar_gem() {
+fn badges_count_max_stellar_gem() {
     use crate::inventory::{GemData, GemRoll};
     use libretrv_content::tables::item_rarity::{CRYSTAL1, RADIANT3, STELLAR1, STELLAR3};
 

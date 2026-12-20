@@ -1,28 +1,5 @@
-//! The lair: first sight, controller, triggers, postpath, bossphase and boss death (D3b; plan D3b,
-//! gap-1-2 §6-8, gap-1-3 §3, gap-2-6 §4.3). data/delves/lair.yaml holds its numbers.
-//!
-//! - **Lazy lair.** Each tier's start stands its quest controller (a kind-39 entity of no prefab)
-//!   at P and trigger #1 at P + (0.5, 0, 0.5) facing 180° (`stand`); the column view sends them
-//!   with their parts ([`view_parts`]). The controller's first send writes T.f5 once
-//!   (`first_sent`) and retires trigger #1 0.16-1.17 s later: its 0x02 f24 1 and the
-//!   controller's 0xEE s0 f2 INT_MAX ×3 in one frame, its removal in the next.
-//! - **Postpath** ([`postpath`], on the heartbeat that finds X and the crowd met): `#INFO
-//!   $Delve_GetToTheSkullPile`, T.f1 then the postpath hook, the respawn blob, the 0x3AC update
-//!   (f3, T.f8, f9, f16, f14, f4), the controller's 0xC0 f20 false. Trigger #2 follows
-//!   0.025-1.59 s later at the first free cell around the controller's, with its 0x166 link and
-//!   the controller's 0xEE s0 f2.
-//! - **Bossphase** (`interact` 78-119 ms or `hit` 138-203 ms after the use or hit on trigger
-//!   #2): the boss's asset spawn at P, its `noloot` tag, the world health list, trigger #2's 0x0A
-//!   f11 0 and 0xCE f2, the 0x3AC update, the controller's 0xEE start; 0xEE s1 f3 false
-//!   0.29-1.29 s later or in the kill frame.
-//! - **Boss death** (`died`): the ring's spawns by the tier's outcome ([`Outcome`]), the
-//!   boss-death hook, `#INFO $Quest_Complete`, `QuestRewardsGranted`, the quest service's entry,
-//!   the 0x3AC update (no f4/f14), trigger #2's f24 1, the controller's 0xC0 f12 and 0xEE end;
-//!   trigger #2 gone 31-39 ms later, the boss and the world health list 71-79 ms later, the next
-//!   tier's record 0.11-1.21 s later ([`super::record`]).
-//! - A tier whose deadline passed ([`super::timers`]) ends `interphasepostbossstopped` with the
-//!   cannot-advance sign and NPC in the station's and discovery NPC's spots; the depth cap's too,
-//!   with the station at f9 4 and no sign or NPC (D4).
+//! Runs the lair: first sight, controller, triggers, postpath, bossphase and boss death.
+//! data/delves/lair.yaml holds its numbers.
 
 use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
@@ -60,27 +37,26 @@ pub enum LairPart {
     Assault(Box<AssaultView>),
     /// 0xEE in part.
     AssaultChange(AssaultChange),
-    /// 0x02 {f22 1.0, f23 −1, f24 `dead` 1 or 0, f25 0}: a trigger's full sends (OBSERVED).
+    /// 0x02 {f22 1.0, f23 -1, f24 `dead` 1 or 0, f25 0}: a trigger's full sends.
     TriggerHealth {
         /// Whether it is spent (f24 1).
         dead: bool,
     },
-    /// 0x166 s1 f0: the controller a trigger names (OBSERVED).
+    /// 0x166 s1 f0: the controller a trigger names.
     Link(EntityId),
-    /// 0xD4 f1's element `count − 1` of `count`: a tag appended (the boss's `noloot`).
+    /// 0xD4 f1's element `count - 1` of `count`: a tag appended (the boss's `noloot`).
     TagAppended {
         /// The vector's count after it.
         count: u64,
-        /// The tag.
         tag: String,
     },
     /// 0x0A f11, the collision mask.
     Mask(i64),
-    /// 0xCE f2 (a used trigger's, OBSERVED; meaning UNKNOWN).
+    /// 0xCE f2 (a used trigger's in captures; meaning unknown).
     Hidden(bool),
     /// The net event `QuestRewardsGranted` on the controller at this point.
     Rewards([f32; 3]),
-    /// The net event `OnDailyReset` on an armor forge (its store's, 0x218; D10).
+    /// The net event `OnDailyReset` on an armor forge (its store's, 0x218).
     DailyReset,
     /// The world quest service's 0xC6 f6 entry of the controller {f0 `cell`, f1 `shape`}, `count`
     /// entries after it (trvd's host finds the service).
@@ -94,7 +70,7 @@ pub enum LairPart {
     },
 }
 
-/// What a controller's 0xC0 holds (gap-1-2 §6.1).
+/// What a controller's 0xC0 holds.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct QuestView {
     /// f9 f0 and f1: the 64-aligned block holding P.
@@ -115,22 +91,22 @@ pub struct QuestView {
     pub done: bool,
     /// f20.
     pub running: bool,
-    /// The awake form's f13 false (D9).
+    /// The awake form's f13 false.
     pub awake: bool,
 }
 
-/// What a controller's 0xEE holds (gap-1-2 §6.1-6.2).
+/// What a controller's 0xEE holds.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct AssaultView {
     /// s0 f0, the triggers' prefab.
     pub trigger: String,
-    /// s0 f2, the live trigger's cell; `None` for INT_MAX ×3.
+    /// s0 f2, the live trigger's cell; `None` for INT_MAX * 3.
     pub cell: Option<[i32; 3]>,
     /// s0 f4, f5 and f6 once the fight began: the world clock, a unit direction, the mask.
     pub started: Option<(f64, [f32; 3], i64)>,
     /// s1 f0's one wave: the boss's prefab.
     pub boss: String,
-    /// s1 f1, the wave: −1 before and after, 0 during.
+    /// s1 f1, the wave: -1 before and after, 0 during.
     pub wave: i64,
     /// s1 f2.
     pub radius: f32,
@@ -147,7 +123,7 @@ pub struct AssaultView {
 /// A change of a controller's 0xEE.
 #[derive(Debug, Clone, PartialEq)]
 pub enum AssaultChange {
-    /// s0 f2: the live trigger's cell, `None` for INT_MAX ×3.
+    /// s0 f2: the live trigger's cell, `None` for INT_MAX * 3.
     Cell(Option<[i32; 3]>),
     /// The fight began: s0 {f4 `at`, f5 `toward`, f6 `mask`}, s1 {f1 0, f11 `{0: [boss]}`}.
     Started {
@@ -157,12 +133,11 @@ pub enum AssaultChange {
         toward: [f32; 3],
         /// The trigger's mask.
         mask: i64,
-        /// The boss.
         boss: EntityId,
     },
     /// s1 f3 false.
     Fighting,
-    /// The boss died: s0 f2 INT_MAX ×3, s1 f1 −1, s1 f11 `{0: {f0: {0: {f1 true}}}}`; s1 f3 false
+    /// The boss died: s0 f2 INT_MAX * 3, s1 f1 -1, s1 f11 `{0: {f0: {0: {f1 true}}}}`; s1 f3 false
     /// too when it was still true.
     Ended {
         /// Whether s1 f3 goes false in it.
@@ -177,7 +152,7 @@ pub struct ControllerState {
     pub quest: Box<QuestView>,
     /// Its 0xEE.
     pub assault: Box<AssaultView>,
-    /// Its 0xD4 f1: the boss's tags (gap-1-2 §6.1).
+    /// Its 0xD4 f1: the boss's tags.
     pub tags: Vec<String>,
 }
 
@@ -215,7 +190,7 @@ pub enum Outcome {
     Vault,
     /// `interphasepostbossstopped`: a deadline passed.
     Timeout,
-    /// The depth cap: the continue set, the station D4's state 4.
+    /// The depth cap: the continue set, the station's state 4.
     Cap,
 }
 
@@ -224,15 +199,12 @@ pub enum Outcome {
 pub struct TierLair {
     /// P.
     pub(crate) point: [f32; 3],
-    /// Its controller.
     pub(crate) controller: Option<EntityId>,
     /// Trigger #1.
     pub(crate) first: Option<EntityId>,
     /// Trigger #2.
     pub(crate) second: Option<EntityId>,
-    /// The boss.
     pub(crate) boss: Option<EntityId>,
-    /// Its phase.
     pub(crate) phase: LairPhase,
     /// Whether a deadline passed in it.
     pub(crate) late: bool,
@@ -240,7 +212,7 @@ pub struct TierLair {
     pub(crate) waiting: bool,
     /// Whether its controller was sent yet.
     pub(crate) sighted: bool,
-    /// Where the ready station (or the sign) stands, which the portal takes (D4).
+    /// Where the ready station (or the sign) stands, which the portal takes.
     pub(crate) station: Option<[f32; 3]>,
 }
 
@@ -270,20 +242,19 @@ pub enum LairStep {
     Bossphase(u32, Option<SessionId>),
     /// Tier `n`'s 0xEE s1 f3 false.
     Fighting(u32),
-    /// The dead boss goes and the world health list is told.
+    /// The dead boss goes and the world health list is sent.
     BossGone(EntityId),
     /// Tier `n`'s next record.
     Record(u32),
-    /// The armor forge's `OnDailyReset` (D10).
+    /// The armor forge's `OnDailyReset`.
     ForgeReset(EntityId),
 }
 
 // the data
 
-/// data/delves/lair.yaml (D3b). Its file holds each value's source.
+/// data/delves/lair.yaml. Its file holds each value's source.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
-#[allow(missing_docs)]
 pub struct LairData {
     pub src: String,
     pub controller: ControllerData,
@@ -301,7 +272,6 @@ pub struct LairData {
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
-#[allow(missing_docs)]
 pub struct ControllerData {
     pub region: i32,
     pub shape: i64,
@@ -318,7 +288,6 @@ pub struct ControllerData {
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
-#[allow(missing_docs)]
 pub struct TriggerData {
     pub first_offset: [f32; 3],
     pub first_yaw: f32,
@@ -329,7 +298,6 @@ pub struct TriggerData {
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
-#[allow(missing_docs)]
 pub struct Delays {
     pub retire: [u64; 2],
     pub trigger2: [u64; 2],
@@ -344,7 +312,6 @@ pub struct Delays {
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
-#[allow(missing_docs)]
 pub struct Lines {
     pub postpath: String,
     pub complete: String,
@@ -355,7 +322,6 @@ pub struct Lines {
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
-#[allow(missing_docs)]
 pub struct Sets {
     pub r#continue: Vec<String>,
     pub vault: Vec<String>,
@@ -379,7 +345,6 @@ impl Sets {
 /// A boss-death prop: a device or an NPC, its ring and its yaw in degrees.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
-#[allow(missing_docs)]
 pub struct PropRow {
     #[serde(default)]
     pub device: Option<PropDevice>,
@@ -395,7 +360,6 @@ pub struct PropRow {
 /// A boss-death device.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "snake_case")]
-#[allow(missing_docs)]
 pub enum PropDevice {
     Chest,
     HeavyChest,
@@ -429,7 +393,6 @@ impl PropDevice {
 /// Which ring a prop stands on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "snake_case")]
-#[allow(missing_docs)]
 pub enum Ring {
     Centre,
     Ring1,
@@ -439,7 +402,6 @@ pub enum Ring {
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
-#[allow(missing_docs)]
 pub struct RingData {
     pub centre: [f32; 3],
     pub ring1: [f32; 2],
@@ -469,7 +431,7 @@ fn data() -> &'static LairData {
 // the lazy lair
 
 /// Tier `n`'s lair stands at its start, at `now`: its controller at P and trigger #1 beside it
-/// facing 180° (module docs); the heartbeat stops tracking f4 and f14. Nothing before the path
+/// facing 180 degrees; the heartbeat stops tracking f4 and f14. Nothing before the path
 /// knows P.
 pub(crate) fn stand(instance: &mut Instance, n: u32) {
     let lair = data();
@@ -554,7 +516,7 @@ pub(crate) fn stand(instance: &mut Instance, n: u32) {
 }
 
 /// The controller's 0xD4 f1 of the boss's `tags`: up to its room tag, `delveBoss` after
-/// `delveLairBoss<L>` (OBSERVED conn 6 fr 4648 and fr 13324).
+/// `delveLairBoss<L>`.
 fn controller_tags(data: &plan::PlanData, tags: &[String]) -> Vec<String> {
     let names = &data.tags;
     let mut tags = tags.to_vec();
@@ -573,7 +535,7 @@ fn data_boss_tag() -> String {
 }
 
 /// The boss's prefab as 0xEE's wave names it: the tier data's case where its id is its prefab
-/// (OBSERVED `saurianSwamp_…`), else its prefab path.
+/// (`saurianSwamp_...`), else its prefab path.
 fn wave_prefab(plan: &TierPlan) -> String {
     let tail = if plan.boss.eq_ignore_ascii_case(&plan.boss_prefab) {
         &plan.boss
@@ -583,7 +545,7 @@ fn wave_prefab(plan: &TierPlan) -> String {
     format!("npc/delve/boss/{tail}")
 }
 
-/// A UUID's 36 characters of `draw` (ours: the official one is per quest, its source UNKNOWN).
+/// A UUID's 36 characters of `draw` (the official one is per quest, its source unknown).
 fn uuid(draw: u64) -> String {
     let other = path::draw(draw.cast_signed(), &[1]);
     let hex = format!("{draw:016x}{other:016x}");
@@ -673,7 +635,7 @@ pub(crate) fn settle(instance: &mut Instance, now: Instant) -> Vec<u32> {
     sighted
 }
 
-/// The parts of the lair device `id`'s send (module docs); none for another entity.
+/// The parts of the lair device `id`'s send; none for another entity.
 #[must_use]
 pub fn view_parts(instance: &Instance, id: EntityId, awake: bool, woke: bool) -> Vec<Part> {
     let _ = woke;
@@ -775,8 +737,8 @@ pub(crate) fn step(instance: &mut Instance, step: LairStep, now: Instant) -> Vec
     }
 }
 
-/// Tier `n`'s trigger #1 retires at `now`: its 0x02 f24 1 and the controller's 0xEE s0 f2 INT_MAX
-/// ×3 in one frame, its removal in the next (gap-1-2 §6.2, §7).
+/// Tier `n`'s trigger #1 retires at `now`: its 0x02 f24 1 and the controller's 0xEE s0 f2 INT_MAX *
+/// 3 in one frame, its removal in the next.
 fn retire(instance: &mut Instance, n: u32, now: Instant) -> Vec<Outgoing> {
     let Some(tier) = instance.delve().and_then(|delve| delve.lair.tiers.get(&n)) else {
         return Vec::new();
@@ -834,7 +796,7 @@ pub(crate) fn beat(instance: &mut Instance, now: Instant) -> Vec<Outgoing> {
     postpath(instance, n, now)
 }
 
-/// Tier `n`'s path ended at `now` (module docs; plan D3b "Postpath frame").
+/// Tier `n`'s path ended at `now`.
 pub fn postpath(instance: &mut Instance, n: u32, now: Instant) -> Vec<Outgoing> {
     let lair = data();
     let timers = &DelveData::builtin().world.timers;
@@ -890,9 +852,8 @@ pub fn postpath(instance: &mut Instance, n: u32, now: Instant) -> Vec<Outgoing> 
     events
 }
 
-/// The postpath f9 of `plan` (modifiers.md §4): its mutator, `lootlevel` on a vault tier, its lair
-/// mod's deco, its boss's creature mods' and the boss's trophy (ours the order; the official one
-/// is UNKNOWN).
+/// The postpath f9 of `plan`: its mutator, `lootlevel` on a vault tier, its lair mod's deco,
+/// its boss's creature mods' and the boss's trophy. The official order is unknown.
 #[must_use]
 pub fn postpath_decos(plan: &TierPlan) -> Vec<String> {
     let data = &DelveData::builtin().plan;
@@ -921,7 +882,7 @@ fn data_trophy(boss_prefab: &str) -> Option<String> {
     Some(format!("{}{key}", lair.trophy_prefix))
 }
 
-/// Tier `n`'s lair respawn cell, its tag-15 cell (D1a); P's where the ground does not say.
+/// Tier `n`'s lair respawn cell, its tag-15 cell; P's where the ground does not say.
 fn respawn(instance: &Instance, n: u32) -> [i32; 3] {
     let ground = super::timers::ground_index(instance, n);
     ground.map_or_else(
@@ -933,7 +894,7 @@ fn respawn(instance: &Instance, n: u32) -> [i32; 3] {
     )
 }
 
-/// B of tier `n`: the boss part's DSVC f4 offset for its players' mean boss rating (D0c).
+/// B of tier `n`: the boss part's DSVC f4 offset for its players' mean boss rating.
 pub(crate) fn boss_target(instance: &mut Instance, n: u32) -> u32 {
     let depth = plan::plan_of(instance, n).map_or(0, |plan| plan.depth);
     let state = instance.delve().map(|delve| delve.service().state());
@@ -945,7 +906,7 @@ pub(crate) fn boss_target(instance: &mut Instance, n: u32) -> u32 {
     RatingData::builtin().target_at(rating::Part::Boss, depth, rating)
 }
 
-/// Tier `n`'s trigger #2 stands, 0.025-1.59 s after its postpath (module docs): its asset spawn,
+/// Tier `n`'s trigger #2 stands, 0.025-1.59 s after its postpath: its asset spawn,
 /// then its 0x166 link and the controller's 0xEE s0 f2 in the same frame.
 fn second(instance: &mut Instance, n: u32) -> Vec<Outgoing> {
     let lair = data();
@@ -1000,8 +961,8 @@ fn second(instance: &mut Instance, n: u32) -> Vec<Outgoing> {
     events
 }
 
-/// The first free cell around the controller's cell `cell` in lair.yaml's search order (FACT
-/// FUN_140829580): one of air; the first of the order where none is.
+/// The first free cell around the controller's cell `cell` in lair.yaml's search order
+/// (FUN_140829580): one of air; the first of the order where none is.
 fn free_cell(instance: &Instance, cell: [i32; 3]) -> [i32; 3] {
     let search = &data().triggers.search;
     let around = search
@@ -1067,8 +1028,8 @@ fn activate(
     later(instance, now + wait, LairStep::Bossphase(n, session));
 }
 
-/// Tier `n`'s boss fight begins at `now`, `session`'s player its starter (module docs; plan D3b
-/// "Bossphase"): one frame, then the bossphase and boss-birth hooks.
+/// Tier `n`'s boss fight begins at `now`, `session`'s player its starter: one frame, then the
+/// bossphase and boss-birth hooks.
 fn bossphase(
     instance: &mut Instance,
     n: u32,
@@ -1161,7 +1122,7 @@ fn bossphase(
 }
 
 /// The unit direction from trigger #2 (P without it) to `session`'s player, level; +z for none
-/// (ours: OBSERVED a unit vector of y ≈ −0.0004, its reference UNKNOWN).
+/// (a unit vector of y ~ -0.0004, its reference unknown).
 fn toward(
     instance: &Instance,
     session: Option<SessionId>,
@@ -1224,7 +1185,7 @@ fn outcome(instance: &mut Instance, n: u32) -> Outcome {
 }
 
 /// The mob `mob` died at `now`: when it is a tier's boss, that tier's boss-death frame (module
-/// docs; plan D3b "Boss death frame").
+/// docs).
 pub(crate) fn died(instance: &mut Instance, mob: EntityId, now: Instant) -> Vec<Outgoing> {
     let lair = data();
     let found = instance.delve().and_then(|delve| {
@@ -1328,8 +1289,8 @@ fn wait_record(instance: &Instance, n: u32) -> Duration {
     wait(instance, &[u64::from(n), 0x1a9], data().delays.record)
 }
 
-/// The spawns of `set` around tier `n`'s P at `now`, each on its ring (module docs; gap-2-6
-/// §4.3): devices in the asset form, NPCs born there; the station's spot kept for the portal.
+/// The spawns of `set` around tier `n`'s P at `now`, each on its ring: devices in the asset form,
+/// NPCs born there; the station's spot kept for the portal.
 fn ring_spawns(instance: &mut Instance, n: u32, set: &[String], now: Instant) -> Vec<Outgoing> {
     let lair = data();
     let Some(plan) = plan::plan_of(instance, n) else {
@@ -1359,10 +1320,10 @@ fn ring_spawns(instance: &mut Instance, n: u32, set: &[String], now: Instant) ->
     events
 }
 
-/// A spot on the ring `[start, end]` around `centre` (gap-2-6 §4.3): at a uniform angle, the
-/// first radius from `start` by `step` whose cell offset is at least `start` long, stands on lair
-/// floor and is `apart` from every spot in `placed`; another angle where none to `end` is (ours,
-/// up to 64); the last tried where none is.
+/// A spot on the ring `[start, end]` around `centre`. At a uniform angle, it is the first radius
+/// from `start` by `step` whose cell offset is at least `start` long. That spot stands on lair
+/// floor and is `apart` from every spot in `placed`. Where none to `end` is, it tries another
+/// angle (up to 64). Where none is, it is the last tried.
 #[must_use]
 pub fn ring_spot(
     instance: &Instance,
@@ -1404,9 +1365,9 @@ fn on_floor(instance: &Instance, spot: [f32; 3]) -> bool {
         && instance.block_at(BlockPos { x, y: y - 1, z }) != Block::Air
 }
 
-/// The prop `row` of tier `n` (`plan`) at `spot`: a device's asset spawn (the station's and the
-/// sign's through D4's `station::stand`, the chests' and the vault's through D6a's, with their
-/// vitals and loot), the armor forge's `OnDailyReset` after it, or an NPC's birth.
+/// The prop `row` of tier `n` (`plan`) at `spot`. It is a device's asset spawn (the station's and
+/// the sign's through `station::stand`, the chests' and the vault's through the loot module, with
+/// their vitals and loot). Or it is the armor forge's `OnDailyReset` after it, or an NPC's birth.
 fn spawn_prop(
     instance: &mut Instance,
     n: u32,
@@ -1457,7 +1418,7 @@ fn spawn_prop(
     instance.show_created(id, record)
 }
 
-/// Where tier `n`'s ready station (or its sign) stands, which its portal takes (D4); `None`
+/// Where tier `n`'s ready station (or its sign) stands, which its portal takes; `None`
 /// before its boss died.
 #[must_use]
 pub fn station_spot(instance: &Instance, n: u32) -> Option<[f32; 3]> {
@@ -1733,13 +1694,14 @@ pub(crate) mod tests {
         tier(registry, world, n)
     }
 
-    /// The lair from its first sight to its boss (plan D3b test 1): the first sight's frame holds
-    /// the controller, trigger #1 and T.f5, a later sight no T.f5; trigger #1's retirement and its
-    /// removal the next frame; the postpath frame in order, the blob's clock f14 − 180 and its
-    /// respawn cell, f9 as a set; trigger #2 at the controller's cell z − 1 in its yaw, its link
-    /// and the controller's cell; a use and a hit each begin the boss fight in order.
+    /// The lair from its first sight to its boss. The first sight's frame holds the controller,
+    /// trigger #1 and T.f5, and a later sight no T.f5. Trigger #1's retirement and its removal
+    /// come the next frame. The postpath frame comes in order, with the blob's clock f14 - 180 and
+    /// its respawn cell, f9 as a set. Trigger #2 stands at the controller's cell z - 1 in its yaw,
+    /// with its link and the controller's cell. A use and a hit each begin the boss fight in
+    /// order.
     #[test]
-    fn the_lair_goes_from_first_sight_to_its_boss_as_observed() {
+    fn lair_runs_sight_to_boss() {
         let (_store, mut registry, world) = world();
         let mut now = Instant::now();
         let p = lair_point(0);
@@ -1951,14 +1913,14 @@ pub(crate) mod tests {
         assert!(delve.service().state().scalars.boss_phase);
     }
 
-    /// The boss's death and the timers (plan D3b test 2): the ring's spots over 50 draws; the
-    /// postpath's f4 and f14 tracking the clock, the bossphase's fixed; the death frame in order
+    /// The boss's death and the timers. The ring's spots hold over 50 draws. The postpath's f4
+    /// and f14 track the clock, and the bossphase's are fixed. The death frame comes in order
     /// with the continue set, `QuestRewardsGranted` at P + (1.5, 0, 0.5), T.f9 = P, T.f10 and no
-    /// f4/f14; the next record with its music, f4 and f14 tracking; a lair past its deadline:
-    /// f18 false once with the challenge line, the stopped set with the sign and the NPC, the
-    /// record still appended.
+    /// f4/f14. The next record has its music, with f4 and f14 tracking. For a lair past its
+    /// deadline, f18 is false once with the challenge line. Then the stopped set comes with the
+    /// sign and the NPC, and the record is still appended.
     #[test]
-    fn the_boss_dies_and_the_timers_run_as_observed() {
+    fn boss_death_runs_timers() {
         let (_store, mut registry, world) = world();
         let mut now = Instant::now();
         let ring = &data().ring;
@@ -2204,12 +2166,12 @@ pub(crate) mod tests {
         });
     }
 
-    /// Plan D10's merged boss-death frame of a vault tier, through the lair: each of its set once
-    /// in its order, the heavy chest with its health and tags and the vault with its lock (D6a's
-    /// spawns, not bare ones), one storage chest; the armor forge's `OnDailyReset` its
-    /// `forge_reset` on.
+    /// The merged boss-death frame of a vault tier, through the lair. Each of its set comes once
+    /// in its order. The heavy chest comes with its health and tags and the vault with its lock
+    /// (the loot module's spawns, not bare ones). There is one storage chest. The armor forge's
+    /// `OnDailyReset` comes with its `forge_reset` on.
     #[test]
-    fn a_vault_tiers_boss_death_stands_its_set_once_and_the_forge_resets() {
+    fn vault_boss_set_stands_once() {
         let (_store, mut registry, world) = world();
         let mut now = Instant::now();
         let lair = to_second(&mut registry, world, 0, &mut now);

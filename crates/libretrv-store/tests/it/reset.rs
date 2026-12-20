@@ -5,7 +5,7 @@ use libretrv_store::{AccountId, CLASS_COLLECTION, ImportState, RESET_ACTION, Sto
 use crate::common::*;
 
 #[test]
-fn reset_snapshots_wipes_the_profile_audits_and_keeps_the_cornerstone() {
+fn reset_keeps_cornerstone() {
     let (mut store, account) = store_with_account();
     first_import(&mut store, account);
     store
@@ -104,7 +104,7 @@ fn reset_snapshots_wipes_the_profile_audits_and_keeps_the_cornerstone() {
 }
 
 #[test]
-fn reset_of_an_unknown_account_writes_nothing() {
+fn reset_unknown_account_is_noop() {
     let mut store = store();
     let error = store.profile().reset(admin(), AccountId(99)).unwrap_err();
     assert!(

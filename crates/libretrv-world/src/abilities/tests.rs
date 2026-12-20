@@ -1,10 +1,10 @@
-//! The interaction's rules (module docs) on made-up abilities built through libretrv-content's
-//! structs: two summons (one released at its end, its icicle gone at the next tick, one not), a
-//! shooter and its bullet, which meets nothing, self-casts of every kind the module tells apart
-//! (with and without effects, a unique effect, f20 false, a finder with f20 true and false, f9
-//! true, a spawn, a haste of the bullets), a worn charm (0x12A) and one use the engine does not
-//! run, with the effects they reach and a stun. Every number is made up; the ticks come every 40 ms
-//! from a tick at 0, as trvd's.
+//! The interaction's rules on made-up abilities built through libretrv-content's structs. There
+//! are two summons (one released at its end, its icicle gone at the next tick, one not), and a
+//! shooter and its bullet, which meets nothing. There are self-casts of every kind the module
+//! tells apart. They come with and without effects, with a unique effect, with f20 false, and
+//! with a finder with f20 true and false. Others have f9 true, a spawn, or a haste of the
+//! bullets. Last come a worn charm (0x12A) and one use the engine does not run, with the
+//! effects they reach and a stun.
 
 use libretrv_content::tables::{
     APPLY_EFFECTS_COMPONENT, ENERGY_VFX_COMPONENT, PERIODIC_COMPONENT, Periodic, Requirements,
@@ -131,7 +131,7 @@ const OWNER: SessionId = SessionId(1);
 const VIEWER: SessionId = SessionId(2);
 const OWNER_ENTITY: EntityId = EntityId(5_001);
 
-/// The summon's cast slow: MovementSpeed × 0.4.
+/// The summon's cast slow: MovementSpeed * 0.4.
 fn slow() -> Modifier {
     modifier(8, op::MULTIPLY, 0.4, "")
 }
@@ -341,7 +341,7 @@ fn effect(path: &str, component: u64, duration: f32, unique: bool, detail: Effec
     prefab(path, component, base, detail)
 }
 
-/// The guard's two mods: MovementSpeed + 12 and SpellDamage × 1.5, the effect their source.
+/// The guard's two mods: MovementSpeed + 12 and SpellDamage * 1.5, the effect their source.
 fn guard_mods() -> Vec<Modifier> {
     let mut faster = slow();
     faster.op = op::ADD;
@@ -354,7 +354,7 @@ fn guard_mods() -> Vec<Modifier> {
     vec![faster, stronger]
 }
 
-/// The haste's mod: ShootProjectileSpeedMultiplier × 2.
+/// The haste's mod: ShootProjectileSpeedMultiplier * 2.
 fn haste_mods() -> Vec<Modifier> {
     let mut faster = slow();
     faster.stat = i64::try_from(PROJECTILE_SPEED).unwrap();
@@ -774,7 +774,7 @@ fn content() -> (AbilityUses, Prefabs) {
         shards(),
         volley(),
         ward(),
-        // Of slot type −1, as some bag items are.
+        // Of slot type -1, as some bag items are.
         AbilityUse {
             slot_type: Some(-1),
             ..self_cast(STILL, 0, 0.0, Vec::new())
@@ -843,7 +843,7 @@ fn ms(millis: u64) -> Duration {
     Duration::from_millis(millis)
 }
 
-/// A hub with the owner and a viewer, its clock at a tick at 0, the owner's bullets at 1 × their
+/// A hub with the owner and a viewer, its clock at a tick at 0, the owner's bullets at 1 * their
 /// shooter's speed.
 struct Rig {
     store: Store,
@@ -922,8 +922,7 @@ impl Rig {
         events
     }
 
-    /// Keeps the draws of the bullets `events` tell the owner of: the shots the hand-off fired
-    /// (module docs).
+    /// Keeps the draws of the bullets `events` tell the owner of: the shots the hand-off fired.
     fn record(&mut self, events: &[Outgoing]) {
         self.fired.extend(
             events
@@ -1105,7 +1104,7 @@ fn crash_once(rig: &mut Rig, until: u64) {
 }
 
 #[test]
-fn a_begin_during_a_cooldown_that_ends_within_the_deadline_starts_the_tick_after_its_completion() {
+fn begin_waits_out_short_cooldown() {
     let mut rig = Rig::new(100.0);
     crash_once(&mut rig, 480);
     // 0.14 s of the 0.62 left: queued, nothing sent.
@@ -1132,7 +1131,7 @@ fn a_begin_during_a_cooldown_that_ends_within_the_deadline_starts_the_tick_after
 }
 
 #[test]
-fn a_begin_0_3_s_before_its_cooldown_ends_is_refused_at_the_first_tick_after_its_deadline() {
+fn early_begin_refused_after_deadline() {
     let mut rig = Rig::new(100.0);
     crash_once(&mut rig, 320);
     // 0.30 s of the 0.62 left after the tick at 320: its deadline is 520, where it still waits.
@@ -1155,7 +1154,7 @@ fn a_begin_0_3_s_before_its_cooldown_ends_is_refused_at_the_first_tick_after_its
 }
 
 #[test]
-fn the_tenth_queued_entry_is_accepted_and_the_eleventh_refused() {
+fn queue_refuses_eleventh_entry() {
     let mut rig = Rig::new(100.0);
     crash_once(&mut rig, 80);
     for counter in 2..=11 {
@@ -1171,7 +1170,7 @@ fn the_tenth_queued_entry_is_accepted_and_the_eleventh_refused() {
 }
 
 #[test]
-fn queued_ends_and_rpcs_count_towards_the_limit_of_the_queue() {
+fn ends_and_rpcs_fill_queue() {
     let mut rig = Rig::new(100.0);
     crash_once(&mut rig, 80);
     assert!(rig.begin(100, CRASH_ITEM, 2, CRASH).is_empty());
@@ -1192,7 +1191,7 @@ fn queued_ends_and_rpcs_count_towards_the_limit_of_the_queue() {
 }
 
 #[test]
-fn a_begin_that_passes_its_check_waits_behind_a_queued_begin() {
+fn begin_waits_behind_queued_begin() {
     let mut rig = Rig::new(100.0);
     crash_once(&mut rig, 480);
     assert!(rig.begin(500, CRASH_ITEM, 2, CRASH).is_empty());
@@ -1214,7 +1213,7 @@ fn a_begin_that_passes_its_check_waits_behind_a_queued_begin() {
 /// trvd's Retier of a use whose begin is queued waits with it, so the shot behind both fires the
 /// item it switched to.
 #[test]
-fn a_retier_behind_a_queued_begin_waits_with_it_and_its_shot_fires_the_new_item() {
+fn queued_retier_fires_new_item() {
     let mut rig = Rig::new(100.0);
     crash_once(&mut rig, 480);
     assert!(rig.begin(500, CRASH_ITEM, 2, CRASH).is_empty());
@@ -1241,7 +1240,7 @@ fn a_retier_behind_a_queued_begin_waits_with_it_and_its_shot_fires_the_new_item(
 }
 
 #[test]
-fn a_begin_spelled_otherwise_is_held_by_its_abilitys_cooldown() {
+fn alias_begin_held_by_cooldown() {
     let mut rig = Rig::new(100.0);
     let spelled = " Prefabs/Abilities/Test/Crash.binfab";
     let began = rig.begin(10, CRASH_ITEM, 1, spelled);
@@ -1276,7 +1275,7 @@ fn a_begin_spelled_otherwise_is_held_by_its_abilitys_cooldown() {
 }
 
 #[test]
-fn a_retried_begin_cancels_the_live_interaction_with_its_old_counter_to_every_viewer() {
+fn retried_begin_cancels_old_counter() {
     let mut rig = Rig::new(100.0);
     rig.begin(10, CRASH_ITEM, 1, CRASH);
     rig.end(20, 1, CRASH);
@@ -1312,7 +1311,7 @@ fn a_retried_begin_cancels_the_live_interaction_with_its_old_counter_to_every_vi
 }
 
 #[test]
-fn an_other_interrupts_a_live_summon_without_its_release() {
+fn other_interrupts_live_summon() {
     let mut rig = Rig::new(100.0);
     let began = rig.begin(10, CRASH_ITEM, 1, CRASH);
     assert!(to(&began, VIEWER).into_iter().any(is_stats), "the slow");
@@ -1346,7 +1345,7 @@ fn an_other_interrupts_a_live_summon_without_its_release() {
 }
 
 #[test]
-fn an_other_clears_the_queue_with_a_cancel_to_the_owner_for_each_queued_begin() {
+fn other_cancels_each_queued_begin() {
     let mut rig = Rig::new(100.0);
     crash_once(&mut rig, 480);
     assert!(rig.begin(500, CRASH_ITEM, 2, CRASH).is_empty());
@@ -1369,7 +1368,7 @@ fn an_other_clears_the_queue_with_a_cancel_to_the_owner_for_each_queued_begin() 
 }
 
 #[test]
-fn a_begin_the_engine_does_not_run_is_an_other() {
+fn unrun_begin_is_other() {
     let mut rig = Rig::new(100.0);
     rig.begin(10, CRASH_ITEM, 1, CRASH);
     let roll = rig.begin(20, ROLL_ITEM, 2, ROLL);
@@ -1392,7 +1391,7 @@ fn a_begin_the_engine_does_not_run_is_an_other() {
 }
 
 #[test]
-fn a_begin_while_the_client_loads_the_world_starts() {
+fn begin_starts_during_world_load() {
     let mut rig = Rig::new(100.0);
     rig.player().loading = true;
     let began = rig.begin(10, CRASH_ITEM, 1, CRASH);
@@ -1400,7 +1399,7 @@ fn a_begin_while_the_client_loads_the_world_starts() {
 }
 
 #[test]
-fn the_owners_death_ends_its_interaction_and_clears_its_queue() {
+fn death_ends_interaction_and_queue() {
     let mut rig = Rig::new(100.0);
     rig.begin(10, CRASH_ITEM, 1, CRASH);
     // A second summon waits for the cooldown.
@@ -1417,7 +1416,7 @@ fn the_owners_death_ends_its_interaction_and_clears_its_queue() {
             .unwrap();
     }
     let events = rig.tick(40);
-    // The slow goes to every player and the queued begin's cancel to the owner (ours); no end,
+    // The slow goes to every player and the queued begin's cancel to the owner; no end,
     // no summon, no cancel of the live one.
     let cancels: Vec<&Outgoing> = events.iter().filter(|o| is_cancel(&o.event)).collect();
     assert_eq!(
@@ -1444,7 +1443,7 @@ fn the_owners_death_ends_its_interaction_and_clears_its_queue() {
 }
 
 #[test]
-fn shots_with_a_stale_counter_are_dropped_and_still_draw() {
+fn stale_shots_drop_but_draw() {
     let mut rig = Rig::new(100.0);
     let mut client = Prediction::new(OWNER_ENTITY.0);
     rig.begin(10, SHARDS_ITEM, 1, SHARDS);
@@ -1476,12 +1475,12 @@ fn shots_with_a_stale_counter_are_dropped_and_still_draw() {
 }
 
 #[test]
-fn a_shot_behind_a_begin_dropped_past_its_deadline_goes_with_it_and_still_draws() {
+fn shot_drops_with_late_begin() {
     let mut rig = Rig::new(100.0);
     let mut client = Prediction::new(OWNER_ENTITY.0);
     crash_once(&mut rig, 320);
     assert!(rig.begin(320, CRASH_ITEM, 2, CRASH).is_empty());
-    // The RPCs behind a begin go with it by counter alone (module docs). With its counter never
+    // The RPCs behind a begin go with it by counter alone. With its counter never
     // current, the head's stale drop would take this one in the same pass too: what the drop
     // decides alone is the next test's.
     assert!(rig.shot(330, 2).is_empty());
@@ -1508,7 +1507,7 @@ fn a_shot_behind_a_begin_dropped_past_its_deadline_goes_with_it_and_still_draws(
 }
 
 #[test]
-fn a_shot_after_its_loops_end_still_fires_with_its_counter() {
+fn shot_after_loops_still_fires() {
     let mut rig = Rig::new(100.0);
     rig.begin(10, SHARDS_ITEM, 1, SHARDS);
     rig.shot(20, 1);
@@ -1527,7 +1526,7 @@ fn a_shot_after_its_loops_end_still_fires_with_its_counter() {
 }
 
 #[test]
-fn an_end_behind_its_queued_begin_waits_with_it_and_runs_after_it() {
+fn end_runs_after_queued_begin() {
     let mut rig = Rig::new(100.0);
     crash_once(&mut rig, 480);
     assert!(rig.begin(500, CRASH_ITEM, 2, CRASH).is_empty());
@@ -1569,7 +1568,7 @@ fn an_end_behind_its_queued_begin_waits_with_it_and_runs_after_it() {
 }
 
 #[test]
-fn an_end_with_a_stale_counter_at_the_head_is_dropped_at_once() {
+fn stale_end_at_head_drops() {
     let mut rig = Rig::new(100.0);
     crash_once(&mut rig, 320);
     assert!(rig.begin(320, CRASH_ITEM, 2, CRASH).is_empty());
@@ -1587,7 +1586,7 @@ fn an_end_with_a_stale_counter_at_the_head_is_dropped_at_once() {
 }
 
 #[test]
-fn a_resync_seeds_the_generator_anew_so_that_the_next_draw_is_a_fresh_generators() {
+fn resync_reseeds_generator() {
     let mut rig = Rig::new(100.0);
     rig.begin(10, SHARDS_ITEM, 1, SHARDS);
     rig.shot(20, 1);
@@ -1601,7 +1600,7 @@ fn a_resync_seeds_the_generator_anew_so_that_the_next_draw_is_a_fresh_generators
 }
 
 #[test]
-fn a_resync_after_a_queued_shot_leaves_that_shot_the_draw_before_it() {
+fn resync_after_queued_shot() {
     let mut rig = Rig::new(100.0);
     crash_once(&mut rig, 480);
     assert!(rig.begin(500, CRASH_ITEM, 2, CRASH).is_empty());
@@ -1623,7 +1622,7 @@ fn a_resync_after_a_queued_shot_leaves_that_shot_the_draw_before_it() {
 }
 
 #[test]
-fn energy_is_told_to_the_owner_only_when_its_whole_number_changes() {
+fn energy_sent_on_whole_change() {
     let mut rig = Rig::new(100.0);
     let energy_sets = |events: &[Outgoing]| -> Vec<(SessionId, i32)> {
         events
@@ -1656,7 +1655,7 @@ fn energy_is_told_to_the_owner_only_when_its_whole_number_changes() {
 
 /// Energy sets crossing a share fire its triggers, within their cooldown; regeneration fires none.
 #[test]
-fn a_set_of_energy_fires_its_share_triggers_and_regeneration_does_not() {
+fn energy_set_fires_share_triggers() {
     let mut rig = Rig::new(100.0);
     rig.put_on_owner(5, DUSK, None);
     rig.put_on_owner(5, NOON, None);
@@ -1717,7 +1716,7 @@ fn a_set_of_energy_fires_its_share_triggers_and_regeneration_does_not() {
 
 /// A worn energy set sets at its start and end, not at a switch; an f18 leap gains its cost.
 #[test]
-fn an_energy_set_sets_at_its_start_and_end_but_not_at_a_switch_and_a_leap_with_f18_gains() {
+fn energy_set_timing_f18_gain() {
     let mut rig = Rig::new(100.0);
     let sets = |events: &[Outgoing]| -> Vec<i32> {
         (to(events, OWNER).into_iter())
@@ -1774,12 +1773,12 @@ fn an_energy_set_sets_at_its_start_and_end_but_not_at_a_switch_and_a_leap_with_f
     assert_eq!(rig.player().energy(now).integer(), 10);
 }
 
-/// EV22: a class switch that lowers MaxEnergy, its worn mods' f5 the default 3, keeps the
-/// energy and tells nothing: the rescale (`FUN_1408c25c0`) runs only for a modifier whose f5 holds
-/// bit 2, which no MaxEnergy modifier of the install does (FACT; OBSERVED goldens and aw: no
-/// `SetCombatEnergyLocal` at 4 of 4 switches). A rescale would have made 120 of 150 into 80.
+/// A class switch that lowers MaxEnergy, its worn mods' f5 the default 3, keeps the energy and
+/// tells nothing. The rescale (`FUN_1408c25c0`) runs only for a modifier whose f5 holds bit 2. No
+/// MaxEnergy modifier in the install does. The official server sends no `SetCombatEnergyLocal` at
+/// a switch. A rescale would have made 120 of 150 into 80.
 #[test]
-fn a_switch_that_changes_max_energy_sends_energy_as_the_listener_bit_says() {
+fn max_energy_switch_obeys_listener() {
     let mut rig = Rig::new(100.0);
     let sets = |events: &[Outgoing]| -> Vec<i32> {
         (to(events, OWNER).into_iter())
@@ -1808,7 +1807,7 @@ fn a_switch_that_changes_max_energy_sends_energy_as_the_listener_bit_says() {
 
 /// An item's own 0x1DE holds its begin, and the quick-slot mode gates what was applied.
 #[test]
-fn an_items_own_requirement_holds_its_begin_and_the_quick_slot_mode_gates_what_was_applied() {
+fn item_requirement_holds_begin() {
     let mut rig = Rig::new(100.0);
     let pick = |counter| AbilityInput::Picked {
         item: BRAND_ITEM,
@@ -1866,7 +1865,7 @@ fn an_items_own_requirement_holds_its_begin_and_the_quick_slot_mode_gates_what_w
 }
 
 #[test]
-fn a_self_casts_cost_and_cooldown_pass_through_its_named_modifiers() {
+fn self_cast_mods_pass_cost() {
     let mut rig = Rig::new(100.0);
     let events = rig.begin(10, WARD_ITEM, 1, WARD);
     let owner = to(&events, OWNER);
@@ -1912,7 +1911,7 @@ fn a_self_casts_cost_and_cooldown_pass_through_its_named_modifiers() {
 }
 
 #[test]
-fn a_cooldowns_completion_comes_at_the_tick_where_stat_18_makes_it_due() {
+fn stat_18_times_cooldown() {
     for (speed, due) in [(200.0, 320), (100.0, 640)] {
         let mut rig = Rig::new(speed);
         rig.begin(10, CRASH_ITEM, 1, CRASH);
@@ -1959,7 +1958,7 @@ fn switch_to_mage(rig: &mut Rig) -> Vec<Outgoing> {
 }
 
 #[test]
-fn a_class_switch_drops_the_interaction_and_its_cast_modifiers() {
+fn class_switch_drops_interaction() {
     let mut rig = Rig::new(100.0);
     rig.begin(10, CRASH_ITEM, 1, CRASH);
     assert!(rig.begin(20, CRASH_ITEM, 2, CRASH).is_empty());
@@ -1993,7 +1992,7 @@ fn a_class_switch_drops_the_interaction_and_its_cast_modifiers() {
 }
 
 #[test]
-fn a_class_switch_ends_the_effects_of_the_items_it_began_with_their_removals() {
+fn class_switch_removes_item_effects() {
     let mut rig = Rig::new(100.0);
     // The ward's effect has its item as its source (f20 true), the brand's its item as its
     // caster with the source 0 (f20 false).
@@ -2032,7 +2031,7 @@ fn a_class_switch_ends_the_effects_of_the_items_it_began_with_their_removals() {
 }
 
 #[test]
-fn a_class_switch_completes_whats_pending_and_starts_the_bar_at_four_seconds_or_more() {
+fn class_switch_completes_pending() {
     let mut rig = Rig::new(100.0);
     rig.begin(10, GUARD_ITEM, 1, GUARD);
     switch_to_mage(&mut rig);
@@ -2071,7 +2070,7 @@ fn a_class_switch_completes_whats_pending_and_starts_the_bar_at_four_seconds_or_
 }
 
 #[test]
-fn worn_item_effects_come_back_at_the_respawn() {
+fn respawn_restores_worn_effects() {
     let mut rig = Rig::new(100.0);
     // What `events` tell `session` of the owner's effects, in order: each add, a charm's in map f1
     // with no source and no caster (team 0), by its id and `true`; each removal by its id and
@@ -2169,7 +2168,7 @@ fn worn_item_effects_come_back_at_the_respawn() {
 }
 
 #[test]
-fn the_record_of_items_holds_only_the_self_casts_whose_effects_the_player_still_holds() {
+fn item_record_keeps_held_casts() {
     let mut rig = Rig::new(100.0);
     // A shooter's and a summon's begins, whatever their item ids, record nothing.
     for (counter, item) in (1..=20).zip(100..) {
@@ -2191,7 +2190,7 @@ fn the_record_of_items_holds_only_the_self_casts_whose_effects_the_player_still_
 }
 
 #[test]
-fn a_world_change_drops_the_interaction_and_its_cast_modifiers() {
+fn world_change_drops_interaction() {
     use libretrv_store::WorldKind;
 
     use crate::WorldTarget;
@@ -2218,8 +2217,7 @@ fn a_world_change_drops_the_interaction_and_its_cast_modifiers() {
 }
 
 #[test]
-fn a_shot_of_the_current_counter_with_no_running_ability_waits_at_the_head_and_holds_the_begin_behind_it()
- {
+fn idle_shot_waits_at_head() {
     let mut rig = Rig::new(100.0);
     rig.begin(10, CRASH_ITEM, 1, CRASH);
     rig.end(20, 1, CRASH);
@@ -2251,7 +2249,7 @@ fn a_shot_of_the_current_counter_with_no_running_ability_waits_at_the_head_and_h
 }
 
 #[test]
-fn only_the_run_of_rpcs_directly_behind_a_dropped_begin_goes_with_it() {
+fn dropped_begin_takes_adjacent_rpcs() {
     let mut rig = Rig::new(100.0);
     crash_once(&mut rig, 320);
     // Begin 2 (until 520) and a shot of it, begin 3 (until 580), then another shot of 2.
@@ -2288,8 +2286,7 @@ fn only_the_run_of_rpcs_directly_behind_a_dropped_begin_goes_with_it() {
 }
 
 #[test]
-fn a_self_cast_whose_unique_effect_the_caster_holds_is_queued_with_nothing_spent_and_refused_after_its_deadline()
- {
+fn held_unique_cast_refused() {
     let mut rig = Rig::new(100.0);
     // The effect lasts until 510; the begin's deadline is 300.
     rig.put_on_owner(10, GUARD_EFFECT, None);
@@ -2310,7 +2307,7 @@ fn a_self_cast_whose_unique_effect_the_caster_holds_is_queued_with_nothing_spent
 }
 
 #[test]
-fn a_self_cast_whose_unique_effect_ends_before_its_deadline_starts_at_the_tick_that_ends_it() {
+fn unique_cast_starts_on_expiry() {
     let mut rig = Rig::new(100.0);
     // The effect lasts until 510, the begin's deadline is 600: the tick at 520 ends the effect,
     // then runs the queue.
@@ -2337,7 +2334,7 @@ fn a_self_cast_whose_unique_effect_ends_before_its_deadline_starts_at_the_tick_t
 }
 
 #[test]
-fn a_self_cast_puts_its_effect_and_mods_on_the_caster_in_its_begins_events() {
+fn self_cast_applies_on_begin() {
     let mut rig = Rig::new(100.0);
     let events = rig.begin(10, GUARD_ITEM, 1, GUARD);
     let owner = to(&events, OWNER);
@@ -2365,7 +2362,7 @@ fn a_self_cast_puts_its_effect_and_mods_on_the_caster_in_its_begins_events() {
         unreachable!();
     };
     assert_eq!((*holder, *caster), (OWNER_ENTITY, OWNER_ENTITY));
-    // f20 true on the caster: the item is the source (OBSERVED, iceward's).
+    // f20 true on the caster: the item is the source (iceward's).
     assert_eq!(*source, Some(GUARD_ITEM as i64));
     assert_eq!(
         (*map, prefab.as_str(), *transient),
@@ -2400,7 +2397,7 @@ fn a_self_cast_puts_its_effect_and_mods_on_the_caster_in_its_begins_events() {
 }
 
 #[test]
-fn a_held_apply_with_f6_and_its_child_end_at_the_tick_after_a_begin_of_an_untagged_item() {
+fn f6_hold_ends_on_untagged() {
     let mut rig = Rig::new(100.0);
     let effects = |events: &[Outgoing], removed: bool| -> Vec<EntityId> {
         let effects = to(events, VIEWER).into_iter();
@@ -2440,7 +2437,7 @@ fn a_held_apply_with_f6_and_its_child_end_at_the_tick_after_a_begin_of_an_untagg
 
 /// Worn fuel tiers follow their pool, and with s1.f4 hold their holder's begins.
 #[test]
-fn fuel_tiers_follow_their_pool_and_hold_begins_with_f4_while_a_tier_is_on() {
+fn fuel_tiers_follow_pool() {
     let mut rig = Rig::new(100.0);
     // Pool 2's changes and the tiers' effects the viewer is told of, in order.
     let mut named = BTreeMap::new();
@@ -2481,8 +2478,7 @@ fn fuel_tiers_follow_their_pool_and_hold_begins_with_f4_while_a_tier_is_on() {
 }
 
 #[test]
-fn a_second_begin_of_a_unique_self_cast_with_two_charges_in_the_same_tick_is_refused_by_can_apply()
-{
+fn can_apply_refuses_second_charge() {
     let mut rig = Rig::new(100.0);
     assert_eq!(
         starts(&rig.begin(10, GUARD_ITEM, 1, GUARD), VIEWER),
@@ -2511,7 +2507,7 @@ fn a_second_begin_of_a_unique_self_cast_with_two_charges_in_the_same_tick_is_ref
 }
 
 #[test]
-fn a_queued_self_cast_puts_its_effects_on_before_the_begin_behind_it_is_checked() {
+fn queued_cast_applies_first() {
     let mut rig = Rig::new(100.0);
     crash_once(&mut rig, 480);
     // A summon waits for its cooldown, two guards behind it.
@@ -2539,7 +2535,7 @@ fn a_queued_self_cast_puts_its_effects_on_before_the_begin_behind_it_is_checked(
 }
 
 #[test]
-fn a_self_cast_with_f20_false_puts_its_effects_on_as_its_items_with_the_source_0() {
+fn f20_false_uses_source_0() {
     let mut rig = Rig::new(100.0);
     let events = rig.begin(10, BRAND_ITEM, 1, BRAND);
     let added = to(&events, OWNER)
@@ -2554,7 +2550,7 @@ fn a_self_cast_with_f20_false_puts_its_effects_on_as_its_items_with_the_source_0
 }
 
 #[test]
-fn a_self_casts_effect_is_one_copy_on_the_player_however_many_item_ids_the_client_sends() {
+fn cast_effect_applied_once() {
     let mut rig = Rig::new(100.0);
     let held = |rig: &Rig| -> Vec<(EntityId, EntityId, Option<i64>)> {
         rig.registry
@@ -2631,9 +2627,9 @@ fn a_self_casts_effect_is_one_copy_on_the_player_however_many_item_ids_the_clien
 }
 
 #[test]
-fn an_f9_true_self_cast_or_a_finder_self_cast_with_f20_false_is_not_begun() {
+fn f9_finder_casts_not_begun() {
     let mut rig = Rig::new(100.0);
-    // Each is an Other (module docs): nothing started, nothing told.
+    // Each is an Other: nothing started, nothing told.
     for (counter, item, path) in [(1, LATER_ITEM, LATER), (2, CHILL_BRAND_ITEM, CHILL_BRAND)] {
         let events = rig.begin(10, item, counter, path);
         assert!(events.is_empty(), "{path}: {events:?}");
@@ -2642,7 +2638,7 @@ fn an_f9_true_self_cast_or_a_finder_self_cast_with_f20_false_is_not_begun() {
 }
 
 #[test]
-fn a_finders_cast_puts_nothing_on_its_caster() {
+fn finder_cast_spares_caster() {
     let mut rig = Rig::new(100.0);
     let events = rig.begin(10, CHILL_ITEM, 1, CHILL);
     assert_eq!(starts(&events, VIEWER), [CHILL_ITEM]);
@@ -2655,9 +2651,9 @@ fn a_finders_cast_puts_nothing_on_its_caster() {
 }
 
 #[test]
-fn a_self_casts_spawn_on_its_caster_is_made_with_its_begin() {
-    // With f20 the caster casts its effects, without it the item, whose spawns are its player's
-    // (module docs): the spawner hands the player on to what it spawns either way.
+fn self_cast_spawns_on_begin() {
+    // With f20 the caster casts its effects, without it the item, whose spawns are its player's:
+    // the spawner hands the player on to what it spawns either way.
     for (item, path) in [(BURST_ITEM, BURST), (BURST_BRAND_ITEM, BURST_BRAND)] {
         let mut rig = Rig::new(100.0);
         let begun = rig.begin(10, item, 1, path);
@@ -2690,7 +2686,7 @@ fn a_self_casts_spawn_on_its_caster_is_made_with_its_begin() {
 }
 
 #[test]
-fn a_stunned_player_has_its_begin_queued_and_refused_and_its_shot_loop_still_fires() {
+fn stun_refuses_begin_keeps_shots() {
     let mut rig = Rig::new(100.0);
     let mut client = Prediction::new(OWNER_ENTITY.0);
     rig.begin(10, SHARDS_ITEM, 1, SHARDS);
@@ -2713,7 +2709,7 @@ fn a_stunned_player_has_its_begin_queued_and_refused_and_its_shot_loop_still_fir
             refused.push(millis);
         }
         // The stun leaves the loop alone, but the queued begin's first retry cancels it before its
-        // check fails, as the exe's queue does (docs/research/abilities-icemage.md section 3.2).
+        // check fails, as the exe's queue does.
         let cancel = cancelled(1, CancelTo::Viewers);
         if [OWNER, VIEWER]
             .into_iter()
@@ -2736,7 +2732,7 @@ fn a_stunned_player_has_its_begin_queued_and_refused_and_its_shot_loop_still_fir
 }
 
 #[test]
-fn a_queue_run_fires_its_shot_before_the_self_cast_behind_it_puts_its_effects_on() {
+fn queue_fires_shot_before_cast() {
     let mut rig = Rig::new(100.0);
     rig.begin(10, SHARDS_ITEM, 1, SHARDS);
     // A stale shot holds the queue until the next tick, with a shot of the loop and a haste
@@ -2758,7 +2754,7 @@ fn a_queue_run_fires_its_shot_before_the_self_cast_behind_it_puts_its_effects_on
         })
         .unwrap_or_else(|| panic!("{told:?}"));
     // The shot's bullet fires as the queue recorded it, before the haste's effect goes on, at
-    // the speed before it: 120 × 1.
+    // the speed before it: 120 * 1.
     assert!(fired < added, "{told:?}");
     assert!(matches!(
         told[fired],
@@ -2768,7 +2764,7 @@ fn a_queue_run_fires_its_shot_before_the_self_cast_behind_it_puts_its_effects_on
 }
 
 #[test]
-fn the_shots_one_queue_run_releases_fire_by_their_arrivals_three_a_tenth_of_a_second() {
+fn released_shots_fire_by_arrival() {
     let mut rig = Rig::new(100.0);
     let mut client = Prediction::new(OWNER_ENTITY.0);
     // The stun lasts until 520: the loop's begin at 400 waits for its end, its shots behind it.
@@ -2789,8 +2785,7 @@ fn the_shots_one_queue_run_releases_fire_by_their_arrivals_three_a_tenth_of_a_se
 }
 
 #[test]
-fn a_shooter_of_five_bullets_fires_them_in_turn_starts_again_at_a_begin_lets_three_shots_of_a_millisecond_through_and_faces_them()
- {
+fn burst_fires_in_turn() {
     let mut rig = Rig::new(100.0);
     let mut client = Prediction::new(OWNER_ENTITY.0);
     // Shots along +x, the owner facing +z (yaw 0).
@@ -2845,12 +2840,12 @@ fn a_shooter_of_five_bullets_fires_them_in_turn_starts_again_at_a_begin_lets_thr
 }
 
 #[test]
-fn a_begin_of_an_item_of_a_triggers_slot_type_fires_it_at_the_next_tick() {
+fn trigger_slot_fires_next_tick() {
     let mut rig = Rig::new(100.0);
     rig.put_on_owner(0, RALLY, None);
     rig.put_on_owner(0, HIT_RALLY, None);
-    // The ward, of no slot type, and the stillness, of slot type −1, set nothing off, not even
-    // the trigger of hits, whose f14 is −1; the guard, of slot type 3, does at the next tick.
+    // The ward, of no slot type, and the stillness, of slot type -1, set nothing off, not even
+    // the trigger of hits, whose f14 is -1; the guard, of slot type 3, does at the next tick.
     let rallied = |rig: &Rig| {
         let rally = prefab_key(RALLY_EFFECT);
         rig.held().iter().filter(|path| **path == rally).count()
@@ -2865,7 +2860,7 @@ fn a_begin_of_an_item_of_a_triggers_slot_type_fires_it_at_the_next_tick() {
 }
 
 #[test]
-fn a_toggles_press_while_its_effects_are_held_is_free_and_its_end_removes_them() {
+fn toggle_repress_is_free() {
     let mut rig = Rig::new(100.0);
     assert!(rig.registry.content().abilities.engine_ready(TOGGLE));
     // What a press tells the owner: its energy, the 0x5C added or removed, its haste's mods.
@@ -2913,7 +2908,7 @@ fn a_toggles_press_while_its_effects_are_held_is_free_and_its_end_removes_them()
     douse(&mut rig, 2_100);
     assert_eq!(told(&rig.begin(3_000, TOGGLE_ITEM, 4, TOGGLE)), paid(10));
     // Gone between its begin and its end, its end removes nothing, and the next press is a first
-    // press again (FACT `FUN_140742d50` sets the flag from the held check), into debt.
+    // press again (`FUN_140742d50` sets the flag from the held check), into debt.
     douse(&mut rig, 3_010);
     assert!(told(&rig.end(3_020, 4, TOGGLE)).is_empty());
     assert_eq!(told(&rig.begin(4_000, TOGGLE_ITEM, 5, TOGGLE)), paid(-20));
@@ -2936,7 +2931,7 @@ fn a_toggles_press_while_its_effects_are_held_is_free_and_its_end_removes_them()
 /// A conveyance's riding abilities go on its rider at the ride, told to everyone, stay through a
 /// ride with the same list and end on foot.
 #[test]
-fn a_conveyances_riding_abilities_hold_while_its_player_rides() {
+fn riding_abilities_hold_while_riding() {
     let mut rig = Rig::new(100.0);
     let riding = || vec![CHARM_EFFECT.to_owned()];
     let told = |events: &[Outgoing], session, added: bool| {

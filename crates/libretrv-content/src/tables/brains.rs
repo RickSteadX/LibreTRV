@@ -1,16 +1,5 @@
 //! The brain classes of the NPC prefabs: each creature of [`CREATURE_PREFABS`] by the class its
-//! behaviour host (0xDE) names in f0 (`immobile`, `wanderer`, `scriptable`, ...). The install files
-//! its creatures in two places: `npc/`, and `placeable/block/npc/`, the NPCs a world's blocks
-//! stand (55 of its 58 creatures `scriptable`, FACT 103-475; OBSERVED: the geode hub's Amberine,
-//! Gabbro, Lazul, Th'lan and their Sunseekers, all `placeable/block/npc/scriptable_npc_*`).
-//!
-//! The prefabs leave the host's f1, the component that runs the brain, at -1 (FACT, the install),
-//! and the client does not fill it on a spawned NPC (OBSERVED, the rig): the server does, adding
-//! that component with the brain's states (FACT, the brain classes' builders `FUN_14074de00`,
-//! `FUN_14074f530`; OBSERVED, c1's outpost NPCs). A creature spawned from its prefab alone
-//! therefore runs no brain on the client, and an NPC store's begin, which sets the brain's state 7,
-//! reads through the missing component and ends the game (FACT `FUN_1406fe2a0`; OBSERVED on the
-//! rig). trvd's world host adds them to a placed creature's spawn by this table.
+//! behaviour host (0xDE) names in f0 (`immobile`, `wanderer`, `scriptable`, ...).
 
 use std::collections::BTreeMap;
 
@@ -24,10 +13,10 @@ use crate::{Error, Install};
 /// The behaviour host's component type.
 const BEHAVIOUR_HOST: u64 = 0xDE;
 
-/// The entity kind of a creature, 44 (`0x58` zigzag; FACT).
+/// The entity kind of a creature, 44 (`0x58` zigzag).
 const CREATURE: u8 = 0x58;
 
-/// Where the install files its creatures (module docs).
+/// Where the install files its creatures.
 const CREATURE_PREFABS: [&str; 2] = [NPC_PREFABS, "prefabs/placeable/block/npc/**"];
 
 /// The brain class of every NPC creature prefab by path (`npc/outpost/adventurine_merchant`),
@@ -39,11 +28,7 @@ pub struct NpcBrains {
 
 impl NpcBrains {
     /// Reads the brain class of every creature the install files in `npc/` and
-    /// `placeable/block/npc/` (module docs); empty where the install has none.
-    ///
-    /// # Errors
-    ///
-    /// [`Error`] when a file cannot be read.
+    /// `placeable/block/npc/`; empty where the install has none.
     pub fn load(install: &Install) -> Result<Self, Error> {
         let mut brains = Self::default();
         for prefabs in CREATURE_PREFABS {
@@ -127,10 +112,11 @@ mod tests {
         entity
     }
 
-    /// The geode hub's Amberine stands as a block's NPC: her brain is read beside the `npc/`
-    /// creatures', so her begin stands as a `scriptable` one's (trvd's world host, `golden_thread`).
+    /// The geode hub's Amberine is placed as a block's NPC. Her brain is read alongside those of
+    /// the `npc/` creatures, so she starts like any `scriptable` NPC (trvd's world host,
+    /// `golden_thread`).
     #[test]
-    fn the_creatures_a_worlds_blocks_stand_have_their_brains_read() {
+    fn block_creatures_get_brains() {
         let dir = tempfile::tempdir().expect("tempdir");
         let amberine = "placeable/block/npc/scriptable_npc_pebble_amberine_interactive";
         let files = vec![

@@ -1,21 +1,6 @@
-//! Falls in a cave (G2c, plan §2; FACT exe.md §4, `FUN_1408d8870`): an explorer whose own
+//! Runs falls in a cave (`FUN_1408d8870`): an explorer whose own
 //! entity's 0x22 f2 is 0 (explorer.yaml `parts.fall_check`) loses G.A.S. when it lands from high
 //! enough.
-//!
-//! - **The start** is the highest y it reported since its last grounded report, or where it
-//!   arrived (a teleport's end; a join's first report: a cave has no respawn, its death sends it
-//!   home). A report is grounded when its y less `stand` is a whole number and the cell below
-//!   collides.
-//! - **The landing**, its first grounded report after one in the air: `drop = ceil(start − y)`,
-//!   and from `floor` on it loses its max G.A.S. × clamp((drop − floor) / span × max_frac,
-//!   min_frac, max_frac), truncated, at least 1, in f32 as the client counts (OBSERVED: all 10 cave
-//!   hits at 1200; the f64 product gives 167 for 168 and 83 for 84). The frame is
-//!   `explorer::gas_damage` of `kind`: SetHealthLocal, DamageReceived (0, 0, self, 0),
-//!   CancelFishing; LandedJumpWithId, after a jump, is the actions layer's.
-//! - **Nothing** in a liquid (its 0x26 cell's kind, `player.liquid`: the start follows it there),
-//!   nor while it holds `immune_effect`.
-//! - The landing hook (`on_landed`) comes before the move that lands (`Actions::landed` asks on
-//!   the update in the air before), so the moves decide and [`landed`] does nothing.
 use std::time::Instant;
 
 use crate::block_kinds;
@@ -23,7 +8,7 @@ use crate::events::{Outgoing, SessionId};
 use crate::geom::BlockPos;
 use crate::instance::Instance;
 
-/// ncharge.yaml `fall` (module docs; each value's mark is the file's).
+/// ncharge.yaml `fall` (each value's mark is the file's).
 #[derive(Debug, Clone, Default, PartialEq, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct FallData {
@@ -63,7 +48,7 @@ fn data() -> &'static FallData {
     &super::GeodeData::builtin().ncharge.fall
 }
 
-/// The G.A.S. a fall of `drop` blocks costs at `max` G.A.S. (module docs), `None` under the floor.
+/// The G.A.S. a fall of `drop` blocks costs at `max` G.A.S., `None` under the floor.
 #[must_use]
 pub fn loss(data: &FallData, drop: f32, max: f32) -> Option<f32> {
     if drop < data.floor {
@@ -74,7 +59,7 @@ pub fn loss(data: &FallData, drop: f32, max: f32) -> Option<f32> {
     Some((max * frac).trunc().max(1.0))
 }
 
-/// Whether a report at `at` is grounded (module docs).
+/// Whether a report at `at` is grounded.
 fn grounded(instance: &Instance, at: [f32; 3], stand: f32) -> bool {
     let y = f64::from(at[1]) - f64::from(stand);
     if (y - y.round()).abs() > 1e-4 {
@@ -143,7 +128,7 @@ pub fn teleported(
     Vec::new()
 }
 
-/// `session`'s player landed at `now`: nothing, the moves decide (module docs).
+/// `session`'s player landed at `now`: nothing, the moves decide.
 pub fn landed(instance: &mut Instance, session: SessionId, now: Instant) -> Vec<Outgoing> {
     let _ = (instance, session, now);
     Vec::new()
@@ -154,9 +139,9 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_loss_is_the_clients_f32_count_of_every_observed_hit() {
+    fn loss_matches_client_f32_count() {
         let data = data();
-        // OBSERVED exe.md §4: (drop, loss) at a max of 1200.
+        // Captured: (drop, loss) at a max of 1200.
         let hits = [
             (20, 12),
             (23, 50),

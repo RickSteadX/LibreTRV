@@ -1,14 +1,13 @@
-//! Game-world logic for trvd: world instances (the hub and adventure worlds) and the registry
-//! that routes players between them, player presence, generated terrain, block edits and placed
-//! objects with protected areas, cornerstones and class switching, and the simulation: spawned
-//! mobs, combat, players' health and the wear of damaged blocks.
+//! Game-world logic for trvd: the hub and adventure world instances, the registry that moves
+//! players between them, terrain, block edits, placed objects, protected areas, cornerstones,
+//! class switching, and the simulation (mobs, combat, player health and block wear).
 //!
-//! The crate is sans-IO: trvd decodes client messages into calls on [`Registry`] and encodes the
-//! [`Outgoing`] events it gets back, each addressed to one [`SessionId`]. It knows no wire format,
-//! and each protocol choice the documents do not settle is marked INFERRED in [`provisional`].
+//! The crate does no I/O. trvd decodes client messages into calls on [`Registry`] and encodes the
+//! [`Outgoing`] events it gets back, each addressed to one [`SessionId`]. Nothing here knows the
+//! wire format; protocol choices the research has not settled are collected in [`provisional`].
 //! Time is an input (`now`), so tests drive the clock. Every block edit passes one check (module
-//! `guard`), every entity id comes from one counter ([`EntityIds`]) and events never cross
-//! instances. Each zone level, 0 Novice to 15 Uber 12 ([`worlds::ZoneLevel`], FACT), has one
+//! `guard`), every entity id comes from one counter ([`EntityIds`]), and events never cross
+//! instances. Each zone level, from 0 (Novice) to 15 (Uber 12) ([`worlds::ZoneLevel`]), has one
 //! adventure world.
 //!
 //! # Example
@@ -55,8 +54,6 @@
 //! # Ok(())
 //! # }
 //! ```
-
-#![warn(missing_docs)]
 
 pub mod abilities;
 pub mod ability_entities;

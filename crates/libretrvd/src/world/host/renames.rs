@@ -78,8 +78,8 @@ impl WorldHost {
     }
 
     /// Renames `account` to `name` with its player's Name Change Card `item`: the name and the
-    /// card's take in one commit, then `OnConsumedItem ()` on the card, after which the client
-    /// leaves to log in again under the new name ([`net_event::ON_CONSUMED_ITEM`]).
+    /// card's take in one commit. Then `OnConsumedItem ()` goes on the card, after which the
+    /// client leaves to log in again under the new name ([`net_event::ON_CONSUMED_ITEM`]).
     pub(crate) fn rename_with_card(
         &mut self,
         store: &mut Store,

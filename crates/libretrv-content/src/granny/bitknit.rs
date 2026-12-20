@@ -1,22 +1,17 @@
 //! BitKnit 2, Granny's compression type 4: an LZ coder whose commands travel in two interleaved
-//! rANS streams with adaptive models (docs/research/w13c-granny-swings.md section 2).
+//! rANS streams with adaptive models.
 //!
 //! Ported from pybg3's `src/rans.h` (Mackenzie Straight, MIT License, commit
 //! `3b02e59bb4484c27e49e51ee9d83e8a9d09df4ed`; see `THIRD_PARTY_NOTICES.md`), restated after
-//! libbg3's `docs/bitknit2.txt` (same author and licence), and checked against the 103-457 exe:
-//! one stream's decoder `FUN_1400ee0d0` starts its eight copy-offset cache entries and its last
-//! offset at 1, both rANS states at `0x10000` and the cache order at `0xFAC688` (eight 3-bit
-//! slots 0..7), and feeds 16 zero bytes after the input (FACT). The port is bounded and checked:
-//! every read and copy is range checked and a stream that does not end in the rest state is an
-//! error.
+//! libbg3's `docs/bitknit2.txt` (same author and licence), and checked against the 103-457 exe.
 
 use super::GrannyError;
 
-/// The word every stream starts with (FACT, both references and every file of the install).
+/// The word every stream starts with (both references and every file of the install).
 pub const MAGIC: u16 = 0x75B1;
 
 /// How many zero words the decoder may read past the input's end: the exe feeds 16 zero bytes
-/// after the input (FACT, `FUN_1400ee0d0`).
+/// after the input (`FUN_1400ee0d0`).
 const PAD_WORDS: usize = 8;
 
 /// Probability resolution: model frequencies sum to 2^15.
@@ -200,11 +195,6 @@ struct Decoder {
 /// Decodes one BitKnit stream from `input` into exactly `len` bytes; `base` is where the output
 /// lies in its section (the models are picked by the output position modulo 4). Returns the
 /// output and how many input bytes the stream used.
-///
-/// # Errors
-///
-/// [`GrannyError::BitKnit`] for a missing magic, a read past the input (beyond the exe's
-/// padding), a copy outside the output or a quantum that does not end in the rest state.
 pub fn decode(input: &[u8], len: usize, base: usize) -> Result<(Vec<u8>, usize), GrannyError> {
     let mut out = Vec::new();
     out.try_reserve_exact(len)
@@ -371,12 +361,12 @@ pub(crate) mod tests {
     /// must then be 2^16 again; so state one starts at 2^24 + 0x41, before refill.
     #[test]
     fn a_hand_built_rans_quantum_decodes() {
-        // initial_state: merged = (high << 16) | low; split = merged & 15; merged >>= 4;
-        // one = merged >> split (refilled if small); two = 2^(16+split) + low bits.
-        // Take split 0: merged >> 4 = one = 0x0100_0041, so (high, low) = 0x1000_0410 | 0.
-        // two = ((merged << 16 | w) & 0xFFFF) | 0x1_0000 must be 0x1_0000: w = 0 and the low 16
-        // bits of merged << 16 are 0.
-        // pop 8 bits from one: 0x41, one = 0x1_0000 (no refill), swap: one = two = 0x1_0000.
+        // initial_state: merged = (high << 16) | low. split = merged & 15. merged >>= 4. one =
+        // merged >> split (refilled if small). two = 2^(16+split) + low bits. Take split 0:
+        // merged >> 4 = one = 0x0100_0041, so (high, low) = 0x1000_0410 | 0. two = ((merged <<
+        // 16 | w) & 0xFFFF) | 0x1_0000 must be 0x1_0000: w = 0 and the low 16 bits of merged <<
+        // 16 are 0. pop 8 bits from one: 0x41, one = 0x1_0000 (no refill), swap: one = two =
+        // 0x1_0000.
         let mut stream = MAGIC.to_le_bytes().to_vec();
         for word in [0x1000u16, 0x0410, 0x0000] {
             stream.extend_from_slice(&word.to_le_bytes());

@@ -1,33 +1,21 @@
-//! The Delves' device components as their prefabs set them (plan D0b): each prefab's values over
+//! The Delves' device components as their prefabs set them: each prefab's values over
 //! the 457 schema's defaults, read when the prefab is ([`super::Prefab::delve`]).
-//!
-//! | component | read | users |
-//! |---|---|---|
-//! | 0x3DA, a gateway item's | f0 min depth, f1 forced entries, f2 mode, f3 cap | D7, D8 |
-//! | 0x3B4 s1, the matchmaker's | every field | D7, D8 |
-//! | 0x3BE s1, the ready station's | every field | D4 |
-//! | 0x3BC s1, the checkpoint's | f0, f1 | D3a |
-//! | 0x3C0 s1, the monolith's sign | f0, f1-f3 | D3a |
-//! | 0x166 s1, a quest link's | f0, f1 | D3b |
-//!
-//! Field types and defaults are the schema's (FACT, protocol/components/p1-103-457.yaml); what a
-//! field means is the delve notes' (exe.md, gap-1-2 §5), marked where it is not FACT.
 
 use super::catalog::{float, objects, text};
 use super::effects::{boolean, whole};
 use crate::binfab::{self, Document, Object};
 
-/// The gateway item's component (FACT, index 493).
+/// The gateway item's component (index 493).
 pub const GATEWAY_COMPONENT: u64 = 0x3DA;
-/// The matchmaker's component (FACT, index 474).
+/// The matchmaker's component (index 474).
 pub const MATCHMAKER_COMPONENT: u64 = 0x3B4;
-/// The ready station's component (FACT, index 479).
+/// The ready station's component (index 479).
 pub const READY_STATION_COMPONENT: u64 = 0x3BE;
-/// The checkpoint's component (FACT, index 478).
+/// The checkpoint's component (index 478).
 pub const CHECKPOINT_COMPONENT: u64 = 0x3BC;
-/// The monolith sign's component (FACT, index 480).
+/// The monolith sign's component (index 480).
 pub const MONOLITH_COMPONENT: u64 = 0x3C0;
-/// The quest link's component (FACT, index 179).
+/// The quest link's component (index 179).
 pub const QUEST_LINK_COMPONENT: u64 = 0x166;
 
 /// A prefab's delve components, each where it has it.
@@ -71,11 +59,11 @@ fn section<'a>(doc: &Document<'a>, index: usize) -> Object<'a> {
 /// A forced entry of a gateway (class_1409338d0): a prefab and two enums.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ForcedEntry {
-    /// f0: the entry's key (`delve_matchmaker_t2`, OBSERVED).
+    /// f0: the entry's key.
     pub key: String,
-    /// f1 (13 on the t2 matchmaker, OBSERVED; meaning UNKNOWN).
+    /// f1.
     pub f1: i64,
-    /// f2 (2 on the t2 matchmaker, OBSERVED; meaning UNKNOWN).
+    /// f2.
     pub f2: i64,
 }
 
@@ -109,8 +97,8 @@ impl Gateway {
     }
 }
 
-/// 0x3B4 s1: the matchmaker's state as its prefab sets it (the fields' meanings are D7's and
-/// D8's; the plan names s1.13, s1.15, s1.16 and the cap s1.18).
+/// 0x3B4 s1: the matchmaker's state as its prefab sets it (named fields: s1.13, s1.15, s1.16 and
+/// the cap s1.18).
 #[derive(Debug, Clone, PartialEq)]
 pub struct Matchmaker {
     /// f0 (enum, default -1).
@@ -155,7 +143,7 @@ impl Matchmaker {
     }
 }
 
-/// 0x3BE s1: the ready station's settings as its prefab sets them (meanings D4's).
+/// 0x3BE s1: the ready station's settings as its prefab sets them.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReadyStation {
     /// f2 (default 3).
@@ -166,7 +154,7 @@ pub struct ReadyStation {
     pub f4: bool,
     /// f6.
     pub f6: String,
-    /// f7: the next depth the station offers (default -1; OBSERVED the next depth in its spawn).
+    /// f7: the next depth the station offers (default -1; seen holding the next depth in its spawn).
     pub f7: i64,
     /// f8 (default false).
     pub f8: bool,
@@ -200,7 +188,7 @@ impl ReadyStation {
     }
 }
 
-/// 0x3BC s1: the checkpoint's two flags (meanings D3a's).
+/// 0x3BC s1: the checkpoint's two flags.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Checkpoint {
     /// f0 (default false).
@@ -218,7 +206,7 @@ impl Checkpoint {
     }
 }
 
-/// 0x3C0 s1: a monolith's sign (exe.md "Modifiers display").
+/// 0x3C0 s1: a monolith's sign.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MonolithSign {
     /// f0: after its summon (default false).

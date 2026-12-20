@@ -1,8 +1,8 @@
--- Schema version 25: the geode hub (the build brief's 0027 for this unit, after the start and thread units' 0025
--- and 0026; the integrator renumbers). A new kind of world, 'geode_hub': the hub reached from the atlas's geode item
--- and the geode hub portals, served from a captured entry and its captured map columns, made on its first visit and
--- kept as the Shadow Tower's lobby is. SQLite cannot widen a CHECK, so the worlds table is made anew as 0024 made it,
--- every column and index the same, the kind CHECK widened with 'geode_hub'.
+-- Schema version 25: the geode hub. A new kind of world, 'geode_hub': the hub reached from the
+-- atlas's geode item and the geode hub portals, served from a captured entry and its captured map
+-- columns, made on its first visit and kept as the Shadow Tower's lobby is. SQLite cannot widen a
+-- CHECK, so the worlds table is made anew as 0024 made it, every column and index the same, the kind
+-- CHECK widened with 'geode_hub'.
 
 PRAGMA defer_foreign_keys = ON;
 

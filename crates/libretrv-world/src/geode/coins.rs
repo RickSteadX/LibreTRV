@@ -1,16 +1,6 @@
-//! A cave's crystal coins (G5): G3's coin sites ([`super::ground::CaveSites`]), taken by walking
-//! over them, and their reveal entries. What a coin gives is data/delves/coins.yaml's row of its
-//! prefab past the file's `prefix`, the powerup's pickup tuning.yaml's.
-//!
-//! A coin's block entity holds an entry per player entity, `{f0 shown, f1 collectable}` (FACT the
-//! element, `FUN_140557250`): with none a coin is shown and collectable unless hidden (its value's
-//! bits 22-23), `(1, 1)` is a revealed hidden coin (the Thumper's, G10b, [`reveal`]) and `(0, 0)`
-//! one taken (FACT `FUN_140557840`; OBSERVED gap-2-9 §9.3: 29 of 29 unrevealed hidden coins
-//! stayed untaken). A move whose segment, the feet lifted by coins.yaml's `lift`, passes within
-//! `reach` of a coin's centre that the rule lets its player take claims it; coins.yaml's
-//! `delays_ms.spawn` later its drops fall at the cell's centre and collect themselves, the
-//! claim's charge counted ([`super::gather`]), the powerup held for its pickup, and the coin's
-//! entry for the player becomes `(0, 0)` in that tick, told to the claimer alone.
+//! Runs a cave's crystal coins: the ground's coin sites ([`super::ground::CaveSites`]), taken by
+//! walking over them, and their reveal entries. What a coin gives is data/delves/coins.yaml's row
+//! of its prefab past the file's `prefix`, the powerup's pickup tuning.yaml's.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -42,7 +32,7 @@ pub struct CoinState {
     entries: BTreeMap<[i32; 3], Vec<Entry>>,
     /// Each player's last place, the start of its next move's segment.
     last: BTreeMap<SessionId, [f32; 3]>,
-    /// The gathering's clock (G5).
+    /// The gathering's clock.
     pub(crate) gather: GatherState,
 }
 
@@ -64,7 +54,7 @@ impl CoinState {
         }
     }
 
-    /// Whether `player` may take the coin at `cell` (module docs).
+    /// Whether `player` may take the coin at `cell`.
     fn takes(&self, cell: [i32; 3], player: EntityId) -> bool {
         let Some((_, hidden)) = self.cells.get(&cell) else {
             return false;
@@ -83,7 +73,7 @@ impl CoinState {
     }
 }
 
-/// The block entity of a coin of `prefab` with `entries` (module docs; the layout
+/// The block entity of a coin of `prefab` with `entries` (the layout
 /// [`crate::minigame::coin_body`] writes, each entry's two bools its own).
 fn coin_body(prefab: &str, entries: &[Entry]) -> Vec<u8> {
     let flag = |number, on: bool| Field {
@@ -123,7 +113,7 @@ fn coin_body(prefab: &str, entries: &[Entry]) -> Vec<u8> {
 fn state(instance: &mut Instance) -> Option<&mut CoinState> {
     let cave = instance.geode.as_mut()?;
     if !cave.coins.indexed {
-        // The crystal coins: those coins.yaml has a row for (the eggs are G7b's).
+        // The crystal coins: those coins.yaml has a row for (the eggs are care's).
         let data = &DelveData::builtin().coins;
         let row = |prefab: &str| {
             prefab
@@ -153,7 +143,7 @@ fn off_segment(a: [f32; 3], b: [f32; 3], p: [f32; 3]) -> f32 {
     dot(off, off).sqrt()
 }
 
-/// `session`'s player walked to `to` at `now` (module docs): each coin its move passes that it may
+/// `session`'s player walked to `to` at `now`: each coin its move passes that it may
 /// take is claimed, its spawn due.
 pub fn walked(
     instance: &mut Instance,
@@ -189,7 +179,7 @@ pub fn walked(
         .filter(|&cell| state.takes(cell, entity))
         .collect();
     let spawn = now + Duration::from_millis(data.delays_ms.spawn);
-    // Taken now, so that the next move does not take it again; told with the spawn.
+    // Taken now, so that the next move does not take it again; sent with the spawn.
     for &cell in &met {
         state.set(cell, entity, (false, false));
     }
@@ -199,8 +189,8 @@ pub fn walked(
     Vec::new()
 }
 
-/// `session`'s player's Thumper revealed the hidden coin at `cell` (G10b): its entry `(1, 1)`,
-/// told to it. Nothing for a coin it has an entry on or that is no coin of the cave.
+/// `session`'s player's Thumper revealed the hidden coin at `cell`: its entry `(1, 1)`,
+/// sent to it. Nothing for a coin it has an entry on or that is no coin of the cave.
 pub fn reveal(instance: &mut Instance, session: SessionId, cell: [i32; 3]) -> Vec<Outgoing> {
     let Some(entity) = instance.sim.players.get(&session).map(|p| p.entity) else {
         return Vec::new();
@@ -226,8 +216,8 @@ fn show(instance: &mut Instance, session: SessionId, cell: [i32; 3]) -> Vec<Outg
     vec![Outgoing::new(session, changed)]
 }
 
-/// The coins of the cave within `radius` of `centre`, by the distance to their cell's box (G10b's
-/// Thumper; OBSERVED gap-1-7 §7.3).
+/// The coins of the cave within `radius` of `centre`, by the distance to their cell's box (the
+/// Thumper's rule).
 pub(crate) fn near(instance: &mut Instance, centre: [f32; 3], radius: f32) -> Vec<[i32; 3]> {
     let Some(state) = state(instance) else {
         return Vec::new();
@@ -244,9 +234,9 @@ pub(crate) fn near(instance: &mut Instance, centre: [f32; 3], radius: f32) -> Ve
 /// A revealed coin's cell, with each player entity and whether its entry is `(1, 1)`.
 pub(crate) type Seen = ([i32; 3], Vec<(EntityId, bool)>);
 
-/// G10b's Thumper revealed the coins at `cells` to every player in the instance: `(1, 1)` for each
-/// player with no entry, the bodies changed in one map change told to every player. Each coin
-/// seen, and what the players are told.
+/// The Thumper revealed the coins at `cells` to every player in the instance: `(1, 1)` for each
+/// player with no entry, the bodies changed in one map change sent to every player. Returns each
+/// coin it saw, and what the players are sent.
 pub(crate) fn reveal_all(
     instance: &mut Instance,
     cells: &[[i32; 3]],
@@ -289,7 +279,7 @@ pub(crate) fn reveal_all(
     (seen, told)
 }
 
-/// [`reveal`] for `session`'s player wherever it is (G10b's Thumper through trvd, tests).
+/// [`reveal`] for `session`'s player wherever it is (the Thumper through trvd, tests).
 pub fn reveal_coin(registry: &mut Registry, session: SessionId, cell: [i32; 3]) -> Vec<Outgoing> {
     registry
         .located_mut(session)
@@ -297,8 +287,8 @@ pub fn reveal_coin(registry: &mut Registry, session: SessionId, cell: [i32; 3]) 
         .unwrap_or_default()
 }
 
-/// A coin of `prefab` laid at `cell` of the cave `world`, `hidden` or not, beside G3's sites (an
-/// admin's or a test's); nothing outside a cave.
+/// A coin of `prefab` laid at `cell` of the cave `world`, `hidden` or not, beside the ground's
+/// sites (an admin's or a test's); nothing outside a cave.
 pub fn lay_coin(
     registry: &mut Registry,
     world: WorldId,
@@ -320,8 +310,8 @@ pub fn tick(instance: &mut Instance, now: Instant) -> Vec<Outgoing> {
     Vec::new()
 }
 
-/// The spawn of the coin at `cell` that `session`'s player claimed (module docs): its drops, its
-/// powerup held for the pickup, its entry told.
+/// The spawn of the coin at `cell` that `session`'s player claimed: its drops, its
+/// powerup held for the pickup, its entry sent.
 pub(crate) fn spawn(
     registry: &mut Registry,
     world: WorldId,
@@ -381,9 +371,9 @@ pub(crate) fn spawn(
     given.into_iter().chain(events).collect()
 }
 
-/// `session`'s player's crystal harvester (G10a's Vaca-matic) at `now`: each coin whose centre lies
-/// within `radius` of `centre` that the rule lets it take is claimed as a walk-over's, its spawn
-/// due at `now`. How many it claimed.
+/// `session`'s player's crystal harvester (the Vaca-matic tool) at `now`: each coin whose centre
+/// lies within `radius` of `centre` that the rule lets it take is claimed as a walk-over's, its
+/// spawn due at `now`. How many it claimed.
 pub(crate) fn harvest(
     instance: &mut Instance,
     session: SessionId,

@@ -1,19 +1,21 @@
-# The tundra family's ground shapes (libretrv_world::adventure::shapes, docs/worldgen.md section 6). A row's key is a
+# The tundra family's ground shapes (libretrv_world::adventure::shapes). A row's key is a
 # biome path's last part or the family's biome name; a zone takes its path's row, else its family's, else its
 # data/biomes.yaml `ground` row (the legacy shape). Keys: shape, blend, tunnels, soil, wedge, plants, params.
 #
-# The Permafrost (survey-tundra sections 2 and 4, the capture of 2026-11-26; OBSERVED unless marked): a plain
-# heightfield of value-noise octaves mapped onto each path's band of heights and clamped there, so the band's ends lie
-# flat; no cliffs, peaks, lakes or water. Under it one cave lens at a fixed height, open to the sky as mouths where it
-# meets the surface in the Dead of Winter. One cell of snow over permafrost to the soil tree's depth (exact on the
-# natural columns: 99.9-100 %), tundra stone under it, plain stone 3:0 in a wedge along hex borders. Fitted with the
-# wg2 toolkit against the capture; the fits are statistical, not the official node trees, and the noises' parameters
-# are ours.
+# The Permafrost (survey-tundra sections 2 and 4, the capture; seen unless marked). A plain
+# heightfield of value-noise octaves is mapped onto each path's band of heights and clamped there,
+# so the band's ends lie flat. No cliffs, peaks, lakes or water. Under it one cave lens at a fixed
+# height, open to the sky as mouths where it meets the surface in the Dead of Winter. One cell of
+# snow over permafrost to the soil tree's depth (exact on the natural columns: 99.9-100 %). Tundra
+# stone under it, plain stone 3:0 in a wedge along hex borders. Fitted with the wg2 toolkit against
+# the capture. The fits are statistical, not the official node trees, and the noises' parameters are
+# ours.
 #
-# The wedge (design wg2 2.2): 3:0 from under the soil down `43 - 2.25 e` blocks (the module adds the soil's depth to the
-# law), `e` the distance to the hex border; on every zone border and on 85 % of the borders inside a zone. The survey's
-# thickness fit is 41 - 2.25 e with a peak of 43-47; the design's same-zone rate 0.2 left 3:0 under the soil of 17 % of
-# the single-run columns against the official 30 %. With these: 28 / 29 / 27 % (tundra02 / 01 / 03, official 30 / 31 /
+# The wedge: 3:0 from under the soil down `43 - 2.25 e` blocks (the module adds the soil's depth to
+# the law), `e` the distance to the hex border. It lies on every zone border and on 85 % of the
+# borders inside a zone. The survey's thickness fit is 41 - 2.25 e with a peak of 43-47. The
+# design's same-zone rate 0.2 left 3:0 under the soil of 17 % of the single-run columns against the
+# official 30 %. With these: 28 / 29 / 27 % (tundra02 / 01 / 03, official 30 / 31 /
 # 38) and 3:0 on 20 / 22 / 21 % of the cells 12-20 under the top (official 17.5 / 19 / 23).
 rows:
   # Dead of Winter (biome/tundra02, the Adept outpost's ground too): y 94 to 107, flat at both ends.
@@ -23,18 +25,18 @@ rows:
     params:
       # Clean natural tops q10/50/90/99 95/101/105/109 (interior sd 4.1, each level 94-106 holding 4-9 %); 92.5 % of the
       # steps to the next column 0; abs top difference 64 blocks apart p50/p90 2/6, 128 apart 4/9; broad smooth swells.
-      # The survey's clamp -0.30..0.30 piled 15-20 % of the tops on each end, this one 10-18 % (ours, a compromise with
+      # The survey's clamp -0.30..0.30 piled 15-20 % of the tops on each end, this one 10-18 % (a compromise with
       # the official's 4-9 % a level: a narrower spread misses the lags).
       surface:
         noise: {wave: 256, octaves: 3, gain: 0.5}
         n: [-0.40, 0.40]
         band: [94, 107]
         base: 101
-      # A thin lens is centred at y 81 (80.5-81.5 in all 7 zones); thick, its floor stays at 73 and its ceiling rises to
-      # 92-99; under higher ground both a little higher (floor 73-77 under tops 94-111). Air under the ground on 14.3 %
-      # of the natural columns, 12 or more thick on 9.9 %, thickness q10/50/90/99 5/15/20/23, at most 28; in regions
-      # (half the 128-block windows hold under 1 %), steep walls (air 8 at the edge, 16-17 inside); roofs q1/10/50
-      # 2/5/14.
+      # A thin lens is centred at y 81 (80.5-81.5 in all 7 zones). Thick, its floor stays at 73 and
+      # its ceiling rises to 92-99. Under higher ground both are a little higher (floor 73-77 under
+      # tops 94-111). Air under the ground on 14.3 % of the natural columns, 12 or more thick on 9.9
+      # %, thickness q10/50/90/99 5/15/20/23, at most 28. In regions (half the 128-block windows
+      # hold under 1 %), steep walls (air 8 at the edge, 16-17 inside). Roofs q1/10/50 2/5/14.
       lens:
         region: {noise: {wave: 384, octaves: 3, gain: 0.5}, edge: 0.1, lift: 0.3}
         footprint: {noise: {wave: 32, octaves: 2, gain: 0.5}, level: 0.18, steep: 220}
@@ -44,7 +46,7 @@ rows:
         follow: 0.2
         mid: 100
       # Roofs of 2 cells or more (q1 2); where the lens would come through, it opens to the sky: 3.7 % of its footprint
-      # (survey 2.4), 16 blocks or more from another zone's warped outline (ours, design wg2 3.11).
+      # (survey 2.4), 16 blocks or more from another zone's warped outline.
       roof: 2
       mouth_reach: 16
   # Icy Hills (biome/tundra01; 95 % of its sample one world, low confidence): a floor at 92, hills rising to 125.
@@ -59,10 +61,11 @@ rows:
         n: [-0.35, 0.65]
         band: [92, 125]
         base: 102
-      # The lens follows the ground: its middle 89.5 / 92.5 / 98.5 / 102 under tops of 98 / 102 / 114 / 118, thick
-      # floors 87-97, roofs q10/50/90 2/7/13. Air on 10.9 % of the natural columns, 12 or more on 2.9 %, thickness
-      # q10/50/90 3/9/14; few lenses under tops below 96 and few mouths (1.4 % of the interior under 92): the lens stays
-      # under a roof of 2, which thins it away under low ground.
+      # The lens follows the ground: its middle 89.5 / 92.5 / 98.5 / 102 under tops of 98 / 102 /
+      # 114 / 118, thick floors 87-97, roofs q10/50/90 2/7/13. Air on 10.9 % of the natural columns,
+      # 12 or more on 2.9 %, thickness q10/50/90 3/9/14. Few lenses under tops below 96 and few
+      # mouths (1.4 % of the interior under 92). The lens stays under a roof of 2, which thins it
+      # away under low ground.
       lens:
         region: {noise: {wave: 384, octaves: 3, gain: 0.5}, edge: 0.1, lift: 0.3}
         footprint: {noise: {wave: 32, octaves: 2, gain: 0.5}, level: 0.29, steep: 220}

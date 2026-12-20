@@ -168,7 +168,7 @@ fn originals_are_present_before_redaction() {
 }
 
 #[test]
-fn redaction_removes_every_original_and_stays_decodable() {
+fn redaction_stays_decodable() {
     let set = p1();
     let mut pseudonyms = Pseudonyms::new();
     let mut output = Vec::new();
@@ -334,7 +334,7 @@ fn unparseable_sensitive_payloads_are_cut() {
 }
 
 #[test]
-fn repeats_of_marked_fields_are_redacted_too() {
+fn redacts_repeated_marked_fields() {
     let set = p1();
     let mut raw = WorldHandshake {
         account_id: ACCOUNT_ID,
@@ -356,7 +356,7 @@ fn repeats_of_marked_fields_are_redacted_too() {
 }
 
 #[test]
-fn messages_without_sensitive_values_are_unchanged() {
+fn clean_messages_are_unchanged() {
     let set = p1();
     let mut pseudonyms = Pseudonyms::new();
     let channel_join =
@@ -379,7 +379,7 @@ fn login() -> RawMessage {
 /// NM_USERNAME marks every unnamed field personal, which rewrites text only; an integer there that equals a
 /// known account id must still go.
 #[test]
-fn integers_in_personal_fields_are_still_scrubbed() {
+fn scrubs_personal_integers() {
     let set = p1();
     let mut pseudonyms = Pseudonyms::new();
     Redactor::apply(set, &login(), &mut pseudonyms);
@@ -403,7 +403,7 @@ fn integers_in_personal_fields_are_still_scrubbed() {
 /// A marked value of fewer than three byte values (four zero bytes in a binary field marked personal) is
 /// replaced where it is marked, but not searched for elsewhere: it would match runs in unrelated data.
 #[test]
-fn low_variety_marked_values_are_not_searched_elsewhere() {
+fn low_variety_values_not_searched() {
     let set = p1();
     let mut pseudonyms = Pseudonyms::new();
     let nm = NetNm::wrap(NmUsername {
@@ -470,7 +470,7 @@ fn ticket_values_are_scrubbed_elsewhere() {
 /// Values that show up unmarked before their marked occurrence survive a single pass, and are caught when
 /// the capture is learned first.
 #[test]
-fn learning_first_catches_earlier_unmarked_values() {
+fn learning_catches_earlier_values() {
     let set = p1();
     let early = RawMessage {
         type_id: 0x0C0F_1766,
@@ -511,7 +511,7 @@ fn learning_first_catches_earlier_unmarked_values() {
 
 /// Session nonces are often negative; a known one in an unmarked field is replaced like any other token.
 #[test]
-fn negative_tokens_are_scrubbed_in_unmarked_fields() {
+fn scrubs_negative_unmarked_tokens() {
     let set = p1();
     let mut pseudonyms = Pseudonyms::new();
     let world_login = WorldLogin {
@@ -572,9 +572,9 @@ fn payload_redaction_drops_unparseable_messages() {
     assert_eq!(kept, [0x0609_C1E0, 0x01FD_6115]);
 }
 
-/// A `HOLDER` of `common::struct_set` with personal names in a struct, in a list of structs, in a struct
-/// marked personal and in an unknown field's struct; account ids in a marked list and unmarked in an
-/// unknown list and an unknown struct; a struct marked secret.
+/// A `HOLDER` of `common::struct_set` with personal names in a struct, in a list of structs, in a
+/// struct marked personal and in an unknown field's struct. It has account ids in a marked list,
+/// and unmarked in an unknown list and an unknown struct. It also has a struct marked secret.
 fn holder() -> RawMessage {
     let chat = |text: &str| RawMessage {
         type_id: 0x100,
@@ -693,11 +693,12 @@ fn structs_and_lists_are_redacted_inside() {
     assert!(decoded.anomalies.is_empty(), "{:?}", decoded.anomalies);
 }
 
-/// A byte (wire 4), and a float and a result as a hinted parse gives them, are redacted as their kin
-/// are: under the secret mark the numbers become 0 and a result's text a same-length fill, under the
-/// personal mark the text a pseudonym; unmarked, a result's text is scanned for what was learned.
+/// A byte (wire 4), and a float and a result as a hinted parse gives them, are redacted as their
+/// kin are. Under the secret mark the numbers become 0 and a result's text a same-length fill.
+/// Under the personal mark the text becomes a pseudonym. Unmarked, a result's text is scanned for
+/// what was learned.
 #[test]
-fn bytes_floats_and_results_are_redacted_like_their_kin() {
+fn redacts_bytes_floats_and_results() {
     let dir = tempfile::tempdir().expect("tempdir");
     let set = struct_set(dir.path());
     let result = |code, text: &'static str| {
@@ -768,7 +769,7 @@ fn bytes_floats_and_results_are_redacted_like_their_kin() {
 }
 
 #[test]
-fn structs_and_lists_without_sensitive_values_are_unchanged() {
+fn clean_structs_and_lists_unchanged() {
     let raw = RawMessage {
         type_id: 0x0123_4567,
         fields: vec![
@@ -857,11 +858,11 @@ fn all_bytes(messages: &[RawMessage]) -> Vec<u8> {
         .collect()
 }
 
-/// An unknown field that parses as a field sequence is read the same way by the learning pass as by the
-/// rewrite: a marked value in a struct inside it is learned first, so its unmarked copy in an earlier
-/// field is scrubbed too.
+/// An unknown field that parses as a field sequence is read the same way by the learning pass as by
+/// the rewrite. A marked value in a struct inside it is learned first, so its unmarked copy in an
+/// earlier field is scrubbed too.
 #[test]
-fn marked_values_in_guessed_sequences_are_learned_first() {
+fn learns_marked_guessed_sequences() {
     let set = p455();
     let line = RawMessage {
         type_id: CHAT_MESSAGE,
@@ -894,7 +895,7 @@ fn marked_values_in_guessed_sequences_are_learned_first() {
 /// A boolean under a secret mark keeps its value (it has no pseudonym, and a placeholder would not
 /// decode); integers next to it become placeholders that fit their type.
 #[test]
-fn booleans_keep_their_value_under_secret_marks() {
+fn secret_booleans_keep_value() {
     let dir = tempfile::tempdir().expect("tempdir");
     let set = common::temp_set(
         dir.path(),
@@ -930,11 +931,11 @@ FLAGS:
     assert!(decoded.anomalies.is_empty(), "{:?}", decoded.anomalies);
 }
 
-/// Fields of kind byte, f32 and f64 under a secret mark become 0 and still decode as their kind: a 1
-/// that travelled as wire 1 becomes wire 0, not an integer placeholder, and none of them is learned as
-/// a token. A result keeps its code, and its text becomes a same-length fill.
+/// Fields of kind byte, f32 and f64 under a secret mark become 0 and still decode as their kind. A
+/// 1 that travelled as wire 1 becomes wire 0, not an integer placeholder. None of them is learned
+/// as a token. A result keeps its code, and its text becomes a same-length fill.
 #[test]
-fn numbers_keep_their_kind_under_secret_marks() {
+fn secret_numbers_keep_kind() {
     let dir = tempfile::tempdir().expect("tempdir");
     let set = common::temp_set(
         dir.path(),
@@ -1000,11 +1001,11 @@ NUMBERS:
     assert!(decoded.anomalies.is_empty(), "{:?}", decoded.anomalies);
 }
 
-/// Personal text becomes an email pseudonym only when it is one address as a whole: a chat line with an
-/// `@` becomes `player<k>`, so no address-shaped text is left in the output (the next field's tag byte
-/// could otherwise run into its host name).
+/// Personal text becomes an email pseudonym only when it is one address as a whole. A chat line
+/// with an `@` becomes `player<k>`, so no address-shaped text is left in the output. The next
+/// field's tag byte could otherwise run into its host name.
 #[test]
-fn chat_lines_with_an_at_sign_are_names() {
+fn chat_at_sign_marks_name() {
     use libretrv_codec::redact::{email_words, is_email_address};
     assert!(is_email_address("jane.player@example.com"));
     assert!(is_email_address(" jane@mail.example.org "));
@@ -1038,7 +1039,7 @@ fn chat_lines_with_an_at_sign_are_names() {
 /// Chat text is free text: replaced where it is marked, but searched for in unmarked data only when it is
 /// specific enough. A short line (often a common word) leaves asset paths alone; a longer one is scrubbed.
 #[test]
-fn short_chat_lines_are_not_searched_elsewhere() {
+fn short_chat_not_searched() {
     let set = p455();
     let spawn = |num: u64, path: &str| RawMessage {
         type_id: 0x0C31_A170, // WORLD_SPAWN_ENTITY
@@ -1081,7 +1082,7 @@ fn short_chat_lines_are_not_searched_elsewhere() {
 /// A struct whose type id is not the type its field names keeps that type's marks as a floor: a social
 /// entry of an unknown type has its name and id replaced too, and decoding masks them.
 #[test]
-fn a_struct_of_another_type_keeps_the_named_types_marks() {
+fn other_struct_type_keeps_marks() {
     let set = p455();
     let entry = |type_id: u32, name: &str, id: u64| {
         RawValue::Struct(RawMessage {
@@ -1146,12 +1147,12 @@ fn non_canonical_nested_sequences_are_counted() {
     assert_eq!(report.non_canonical, 0);
 }
 
-/// The ticket-only scope takes the ticket away, its signature
-/// and `<token>` wherever they appear, and nothing else: account ids, the email, session tokens
-/// and every message without a ticket travel as they were; the placeholder ticket carries a
-/// placeholder identity, and the login's own account id field stays.
+/// The ticket-only scope takes the ticket away, its signature and `<token>` wherever they
+/// appear, and nothing else. Account ids, the email, session tokens and every message without a
+/// ticket travel as they were. The placeholder ticket carries a placeholder identity, and the
+/// login's own account id field stays.
 #[test]
-fn the_ticket_only_scope_removes_the_ticket_and_nothing_else() {
+fn ticket_scope_removes_only_ticket() {
     let set = p1();
     let messages = session();
     let mut pseudonyms = Pseudonyms::with_scope(Scope::TicketOnly);
@@ -1202,12 +1203,12 @@ fn the_ticket_only_scope_removes_the_ticket_and_nothing_else() {
     assert_eq!(login.account_id, ACCOUNT_ID);
 }
 
-/// The ticket-and-account-ids scope takes the ticket away as
-/// the ticket-only scope does, and replaces the account id with its pseudonym wherever it travels:
-/// the marked fields, the placeholder ticket and its decimal text (padded to the same length, so it
-/// reads as the pseudonym). The email, session tokens and other secrets stay.
+/// The ticket-and-account-ids scope takes the ticket away as the ticket-only scope does. It also
+/// replaces the account id with its pseudonym wherever it travels: the marked fields, the
+/// placeholder ticket and its decimal text. That text is padded to the same length, so it reads as
+/// the pseudonym. The email, session tokens and other secrets stay.
 #[test]
-fn the_ticket_and_account_ids_scope_replaces_the_account_id() {
+fn account_scope_replaces_account_id() {
     let set = p1();
     let messages = session();
     let mut pseudonyms = Pseudonyms::with_scope(Scope::TicketAndAccountIds);

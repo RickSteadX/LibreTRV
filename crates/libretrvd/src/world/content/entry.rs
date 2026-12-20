@@ -1,46 +1,6 @@
-//! The hub entry trvd serves every player entering a world ([`HubEntry`]): the parts of an entry
-//! the official server sent, held as a world model, and the players trvd builds into it.
-//!
-//! `trvcap world-entry --without-own-entity` cuts an entry out of a redacted capture into a
-//! `trv-world-entry/2` file, which [`CapturedEntryContent`] reads. [`HubEntry::new`] holds its
-//! parts as the typed structs of the schema set trvd speaks ([`wire`]):
-//!
-//! | Part | Message | What trvd puts in |
-//! |---|---|---|
-//! | the descriptor | `WORLD_DATA`: the world id and the world object | the world id, in field 0 and as eight bytes inside the world object |
-//! | the services ([`ServiceEntity`]) | `WORLD_SERVICE_STATE`: an entity id, the service's entity, its name | entity ids, in field 0 and in the entity's header |
-//! | the notices | `WORLD_LOCALIZED_NOTICE`: a locale, a key, a text | nothing |
-//! | the permission state | `WORLD_PERMISSION_STATE` | the player's Glyph account id, in field 0; [`PERMISSIONS_OPEN`] in fields 1 to 3 |
-//! | the spawn burst | `WORLD_SPAWN_ENTITY`: an entity id, its entity, its cell, its owner | entity ids, in fields 0 and 6 and in the entity's header |
-//! | the own line | `WORLD_LOCAL_PLAYER_LOADED` | the player's entity id, in field 0, and its own entity, in field 2 |
-//!
-//! A typed part writes an integer by the value rule, as the official encoders do (OBSERVED: 0 and
-//! 1 on wires 0 and 1, larger values on wire 3, negative ones on wire 2), where a message kept as
-//! captured keeps the wire its field had. A part is held typed only when it encodes back to its
-//! captured bytes, so the two differ only where trvd puts 0 or 1 in place of a larger id; trvd
-//! hands its players ids above every id the file names ([`HubEntry::highest_entity_id`]), so that
-//! does not happen with a real entry (INFERRED).
-//!
-//! # An adventure world's entry
-//!
-//! An adventure world of a tier gets an entry made from the hub's ([`HubEntry::adventure`]): what
-//! every world's entry holds stays, the hub's own world goes.
-//! OBSERVED in the adventure capture, whose three adventure entries hold the hub entry's kinds
-//! of message less its entities:
-//!
-//! | Part | The adventure world's entry |
-//! |---|---|
-//! | `WORLD_DATA` | trvd's own, the world's definition ([`crate::protocol::WorldDefinition::adventure`]) |
-//! | `WORLD_ZONE_STATE` | the hub's, empty (the official adventure worlds' hold column states, UNKNOWN) |
-//! | the map data | the column manifest of the entry's columns and a stub of each, which the world's model fills |
-//! | the notices, the permission state | the hub's |
-//! | the own `SetEffectivePrivilegeLevel` | the hub's (OBSERVED: 100 in the hub and in all three adventure worlds), or the player's privilege when an admin set one (`PlayerProfile::privilege`) |
-//! | the services | the hub's less [`HUB_ONLY_SERVICES`] (OBSERVED: 26 of the hub's 28), the fishing service's nibble chance 0 ([`FISHING_SERVICE`], OBSERVED) |
-//! | the own line | the hub's, with the player built into it |
-//! | the hub's spawn burst, its entity updates and events, its map columns and block changes | left out |
-//!
-//! Nothing of the file is logged by value: [`HubEntrySummary`] and `Debug` describe the entry by
-//! counts.
+//! The hub entry that trvd serves to every player entering a world ([`HubEntry`]): the parts of an
+//! entry that the official server sent, held as a world model, with the players trvd builds put
+//! into it.
 
 use std::collections::{BTreeMap, HashSet};
 use std::fmt;
@@ -66,29 +26,28 @@ use super::{
     Changes, EntryContext, Equippable, MasteryShown, OwnIds, PlayerBuilder, PlayerProfile, wire,
 };
 
-/// The hub's services an adventure world's entry leaves out (OBSERVED: S1's adventure world and
-/// the three of the adventure capture held every service of the hub but these,
-/// docs/research/s2b-s7a-login-anatomy.md section 4.2).
+/// The hub services that an adventure world's entry leaves out. S1's adventure world and the three
+/// worlds of the adventure capture held every hub service except these.
 pub const HUB_ONLY_SERVICES: [&str; 2] = ["invasion", "progression"];
 
-/// The world service that holds the respawn rule (OBSERVED: `respawn_controller` in the hub and
+/// The world service that holds the respawn rule (`respawn_controller` in the hub and
 /// the Sky Realm).
 const RESPAWN_SERVICE: &str = "respawn_controller";
 
-/// The respawn rule's component, the "wave respawn rule" (index 199; FACT, the schema): f0 an
-/// enum, f3 a position (OBSERVED: the hub's 2 and its spawn, the Sky Realm's 0 and the origin).
+/// The respawn rule's component, the "wave respawn rule" (index 199; the schema): f0 an
+/// enum, f3 a position (the hub's 2 and its spawn, the Sky Realm's 0 and the origin).
 const RESPAWN_RULE: u64 = 0x18E;
 
-/// The end of the hub's respawn service's path, its 0x0 f0 (OBSERVED:
+/// The end of the hub's respawn service's path, its 0x0 f0 (officially
 /// `/kiwi/bin/server_data/scenario/services/respawn_hub`).
 const HUB_RESPAWN: &str = "/respawn_hub";
 
-/// The fishing service's component, `FishingService` (index 1018; FACT, the schema): field 0 the
-/// chance a lure nibbles before its bite (FACT `FUN_1406d6f70`).
+/// The fishing service's component, `FishingService` (index 1018; the schema): field 0 the
+/// chance a lure nibbles before its bite (`FUN_1406d6f70`).
 pub(crate) const FISHING_SERVICE: u64 = 0x7F4;
 
-/// An adventure world's [`FISHING_SERVICE`] body: no nibble, f0 0.0 (OBSERVED in every adventure
-/// world of the goldens; the hubs' are 0.018 to 0.94, which the hub's entry keeps).
+/// An adventure world's [`FISHING_SERVICE`] body: no nibble, f0 0.0 (seen in every adventure
+/// world of the captures; the hubs' are 0.018 to 0.94, which the hub's entry keeps).
 fn adventure_fishing_body() -> Vec<u8> {
     let mut body = libretrv_entity::Body::new(FISHING_SERVICE).expect("in the schema");
     body.set(0, Val::F32(0.0)).expect("its field 0");
@@ -96,7 +55,7 @@ fn adventure_fishing_body() -> Vec<u8> {
 }
 
 /// The net events about the player's own entity that an adventure world's entry keeps from the
-/// hub's: its privilege level (OBSERVED: 100 in the hub and in the three adventure worlds of the
+/// hub's: its privilege level (100 in the hub and in the three adventure worlds of the
 /// adventure capture).
 const OWN_EVENTS: [&str; 1] = ["SetEffectivePrivilegeLevel"];
 
@@ -125,7 +84,7 @@ pub enum HubEntryError {
     #[error("the starter class {0} is not one of the builder's classes")]
     UnknownStarter(i64),
     /// The own `WORLD_LOCAL_PLAYER_LOADED` does not read as its struct, does not encode back to
-    /// its captured bytes, or holds what trvd cannot keep beside the own entity it builds.
+    /// its captured bytes, or holds what trvd cannot keep beside the player's own entity it builds.
     #[error(
         "the entry's own WORLD_LOCAL_PLAYER_LOADED does not read as {}'s, or carries a \
          substitution or a field trvd cannot keep where it builds the own entity; write the \
@@ -135,8 +94,8 @@ pub enum HubEntryError {
     OwnLine,
 }
 
-/// `message` with `privilege` in place of its level, when it is the `SetEffectivePrivilegeLevel
-/// (int)` about `own` (the entry's, as captured: the hub's 100, OBSERVED); `None` otherwise.
+/// `message` with `privilege` in place of its level, when it's the `SetEffectivePrivilegeLevel
+/// (int)` about `own` (the entry's, as captured: the hub's 100); `None` otherwise.
 fn privilege_level(message: &RawMessage, own: u64, privilege: i64) -> Option<RawMessage> {
     let mut event = wire::WorldNetEvent::from_raw(message).ok()?;
     if event.entity_id != own || event.event_name != OWN_EVENTS[0] {
@@ -156,17 +115,16 @@ fn privilege_level(message: &RawMessage, own: u64, privilege: i64) -> Option<Raw
     Some(raw)
 }
 
-/// A world service of the entry: one `WORLD_SERVICE_STATE`. The services are game-generic (27 of
-/// 28 bodies were byte-identical in both S1 hub logins, OBSERVED). `Debug` leaves the name and the
-/// entity out.
+/// A world service of the entry: one `WORLD_SERVICE_STATE`. The services are game-generic.
+/// `Debug` leaves the name and the entity out.
 #[derive(Clone, PartialEq, Eq)]
 pub struct ServiceEntity {
-    /// Its entity id (field 0): a small id, 1 to 42 in S1 (OBSERVED).
+    /// Its entity id (field 0): a small id, 1 to 42 in S1.
     pub id: u64,
-    /// The service's name (field 2), such as `portalservice`; absent on 3 of S1's 82 (OBSERVED).
+    /// The service's name (field 2), such as `portalservice`; absent on 3 of S1's 82.
     pub name: Option<String>,
     /// Its entity (field 1), `[kind][zigzag id][...]`: kind 0x36, or 0x22 on three unnamed
-    /// 10-byte ones (OBSERVED).
+    /// 10-byte ones.
     pub entity: Bytes,
 }
 
@@ -207,7 +165,7 @@ impl fmt::Debug for ServiceEntity {
 }
 
 /// How a typed part of the entry reads from a captured message and takes the file's
-/// substitutions (module docs).
+/// substitutions.
 trait Fill: Clone {
     /// The part `message` holds, if it decodes as one.
     fn decode(message: &RawMessage) -> Option<Self>;
@@ -294,22 +252,20 @@ impl Fill for wire::WorldLocalizedNotice {
 }
 
 /// What `WORLD_PERMISSION_STATE` f1 to f3 hold for every player at every entry, whichever cut the
-/// entry came from: 3, which opens each gate. FACT, the 457 exe: the handler `FUN_1404ec930` keeps
-/// f1 to f3 XOR f0, and the client tests each back against its player's +0x530, `FUN_140935760`
+/// entry came from: 3, which opens each gate. In the 457 client, the handler `FUN_1404ec930`
+/// keeps f1 to f3 XOR f0. The client tests each back against its player's +0x530, `FUN_140935760`
 /// passing 1 and 3 and `FUN_1409357b0` 2 and 3. f1 gates the Marketplace: its window
 /// (`FUN_1402e3fa0`, either test), the buy (`FUN_1402e7c90`, the first) and the sale
-/// (`FUN_1402e91b0`, the second); f2 trading: the post (`FUN_1402a04a0`) and the trade window
-/// (`FUN_140393b90`), either test; f3 the club chest's window (`FUN_14026c0c0`), either test.
-/// OBSERVED: 3, 3, 3 at 16 of 16 aw entries (an established account); none of f1 to f3 at 10 of
-/// 10 na entries (a fresh account), so each gate read 0 and showed "a purchase worth 5 USD" (rig,
-/// the November hub). Ours: no purchase of trvd's lifts them, so every player gets the
-/// established account's values; what may trade stays each item's 0x62 f14 (data/trading.yaml).
+/// (`FUN_1402e91b0`, the second). f2 gates trading: the post (`FUN_1402a04a0`) and the trade
+/// window (`FUN_140393b90`), either test. f3 gates the club chest's window (`FUN_14026c0c0`),
+/// either test. An established account gets 3, 3, 3. A fresh account gets none of f1 to f3, so
+/// each gate reads 0 and shows "a purchase worth 5 USD".
 pub const PERMISSIONS_OPEN: u32 = 3;
 
-/// `permission` with f1 to f3 at [`PERMISSIONS_OPEN`] and f0 always the player's account: the
-/// client XORs each gate with f0 and tests it against its player's +0x530 (FACT, above), so a cut
-/// that left f0 unmarked (the November hub's, OBSERVED: a pseudonym and no substitution) shut every
-/// gate whatever f1 to f3 held.
+/// `permission` with f1 to f3 at [`PERMISSIONS_OPEN`] and f0 always the player's account. The
+/// client XORs each gate with f0 and tests it against its player's +0x530 (above). So a cut
+/// that left f0 unmarked, a pseudonym with no substitution, shut every gate whatever f1 to f3
+/// held.
 fn opened(mut permission: Part<wire::WorldPermissionState>) -> Part<wire::WorldPermissionState> {
     let open = Some(PERMISSIONS_OPEN);
     let part = &mut permission.part;
@@ -432,9 +388,10 @@ fn with_trvds_atlas(service: &Part<ServiceEntity>) -> Option<Part<ServiceEntity>
     with_component(service, super::ATLAS_SERVICE, &super::atlas_body())
 }
 
-/// The first of `services` that holds a Daily Bonus 0x228, by index, with it on each weekday,
-/// Monday 0, then on each in a Bonus Week, 7 on ([`crate::protocol::daily_bonus_body`]); `None`
-/// when none holds one or one cannot be built (logged once).
+/// The first of `services` that holds a Daily Bonus 0x228, by index. It comes with it on each
+/// weekday, Monday 0, then on each in a Bonus Week, 7 on
+/// ([`crate::protocol::daily_bonus_body`]). `None` when none holds one or one cannot be built
+/// (logged once).
 fn daily_bonus_days(services: &[Part<ServiceEntity>]) -> Option<(usize, Vec<Part<ServiceEntity>>)> {
     let wire = crate::protocol::DAILY_BONUS_SERVICE;
     services.iter().enumerate().find_map(|(at, service)| {
@@ -465,12 +422,13 @@ const PERMISSIONS: u64 = crate::protocol::clubs::WORLD_PERMISSIONS;
 /// The live events' component, which the entry's `scheduledeventservice` carries
 /// ([`super::EventSchedule`]).
 const SCHEDULE: u64 = super::SCHEDULE_COMPONENT;
-/// The `ItemRestrictionService`'s `ItemRestrictionData` (FACT, component 0x3C2, index 481).
+/// The `ItemRestrictionService`'s `ItemRestrictionData` (component 0x3C2, index 481).
 const ITEM_RESTRICTIONS: u64 = 0x3C2;
 
 /// The index in `services` of the first that holds the component `wire` (the contests' 0x2E6, the
-/// hourly challenge's 0x24E, the world permissions' 0xE4, the live events' 0x2FA), when it takes
-/// trvd's ([`with_component`], logged once); `None` when none holds one or it cannot.
+/// hourly challenge's 0x24E, the world permissions' 0xE4, the live events' 0x2FA). This holds
+/// when it takes trvd's ([`with_component`], logged once). `None` when none holds one or it
+/// cannot.
 fn service_taking(services: &[Part<ServiceEntity>], wire: u64) -> Option<usize> {
     let holds = |service: &Part<ServiceEntity>| {
         let view = EntityView::parse(&service.part.entity).ok();
@@ -547,7 +505,7 @@ fn invaded(service: &Part<ServiceEntity>, kind: &str, body: &[u8]) -> Option<Par
 }
 
 /// `body` with its one length-prefixed string that ends in `end` ending in `/<kind>` in its place,
-/// its length byte with it; `None` when no such string, or more than one, holds it, or a length
+/// its length byte with it. `None` when no such string, or more than one, holds it, or a length
 /// takes more than one byte.
 fn renamed_path(body: &[u8], end: &str, kind: &str) -> Option<Vec<u8>> {
     let end = end.as_bytes();
@@ -578,8 +536,8 @@ fn ring(x: i32, z: i32, reach: i32) -> impl Iterator<Item = (i32, i32)> {
         .map(move |(dx, dz)| (x + dx, z + dz))
 }
 
-/// The map column a spawn of the spawn burst stands in: that of its cell, fields 3 and 5, each 0
-/// when left out ([`HubEntry::without_spawns_outside`]).
+/// Returns the map column that a spawn of the spawn burst is in: the column of its cell (fields 3
+/// and 5, each 0 when left out; [`HubEntry::without_spawns_outside`]).
 fn spawn_column(spawn: &wire::WorldSpawnEntity) -> [i32; 2] {
     libretrv_world::column_origin(spawn.cell_x.unwrap_or(0), spawn.cell_z.unwrap_or(0))
 }
@@ -589,7 +547,7 @@ fn spawn_column(spawn: &wire::WorldSpawnEntity) -> [i32; 2] {
 /// captured id, so the spawn is not replayed.
 #[derive(Debug, Clone, PartialEq)]
 pub struct CapturedPlot {
-    /// Where it stands: its 0x92's lot origin (f1), floor (f2) and facing (f3).
+    /// Where the plot is: the lot origin (f1), floor (f2) and facing (f3) of its 0x92.
     pub spec: PlotSpec,
     /// The path of the sign it shows, its 0x4A f0.
     pub sign: Option<String>,
@@ -598,8 +556,8 @@ pub struct CapturedPlot {
     pub claimed: bool,
 }
 
-/// The components of `spawn`: over its prefab, an update's (the entry's form A), else its own
-/// entity's (form B); none when they do not read.
+/// Returns the components of `spawn`: over its prefab, those of an update (the entry's form A),
+/// else those of the spawn's own entity (form B); none when they do not read.
 pub(crate) fn spawn_components(spawn: &wire::WorldSpawnEntity) -> Vec<ComponentView<'_>> {
     match spawn.asset_path.as_deref() {
         Some(_) => UpdateView::parse_lenient(&spawn.entity)
@@ -611,17 +569,14 @@ pub(crate) fn spawn_components(spawn: &wire::WorldSpawnEntity) -> Vec<ComponentV
     }
 }
 
-/// The mob behaviour state machine, whose dialogue keys name the NPC (OBSERVED
-/// `tutorial_npc_..._qubesly_scriptable_03_text_01` in Qubesly 03's).
+/// The mob behaviour state machine, whose dialogue keys name the NPC
+/// (`tutorial_npc_..._qubesly_scriptable_03_text_01` in Qubesly 03's).
 const BRAIN_STATES: u64 = 0x302;
-/// The quest marker, its NPC's quest step (OBSERVED Qubesly 04's `golden_thread_17_interact`).
+/// The quest marker, its NPC's quest step.
 const QUEST_MARKER: u64 = 0x7EE;
 
-/// The sibling's brain (0x56) `view` with the NPC's home cell (f15) and facing (f26), its
-/// fields the server keeps to itself left out as the official server's form A left them (OBSERVED:
-/// its Qubeslys' 76-byte brains in session 20261205T162956Z, their form B's 111): `None`, the
-/// prefab's brain, when a form-A sibling's fields, none of them the server's own, do not encode
-/// back to its body.
+/// Returns the sibling's brain (0x56) `view` with the NPC's home cell (f15) and facing (f26),
+/// leaving out the fields the server keeps to itself, as the official server's form A left them out.
 fn brain_home(
     view: &ComponentView<'_>,
     form_a: bool,
@@ -664,11 +619,11 @@ fn brain_home(
     encode(&own).map(|(body, _)| body)
 }
 
-/// The brain's home cell field (OBSERVED: each official hub Qubesly's the block it stands on,
-/// `[64, 84, 89]` under the October hub's Qubesly 01 at y 85.001, `[64, 81, 89]` under the
-/// December hub's, spawned at 81 and stood at 82).
+/// The brain's home cell field. For each official hub Qubesly it is the block it stands
+/// on. That is `[64, 84, 89]` under the October hub's Qubesly 01 at y 85.001, and `[64,
+/// 81, 89]` under the December hub's, spawned at 81 and stood at 82.
 const BRAIN_HOME: u64 = 15;
-/// The brain's home facing field (OBSERVED: π for a Qubesly turned π, 0 for one unturned).
+/// The brain's home facing field (π for a Qubesly turned π, 0 for one unturned).
 const BRAIN_FACING: u64 = 26;
 
 /// `body` with each `from` made `to`, which must be as long so that no length before them
@@ -725,7 +680,7 @@ pub fn as_placed(at: [f32; 3]) -> ([f32; 3], [i32; 3]) {
     )
 }
 
-/// The prefab `spawn` brings: its asset path in form A, its own 0x0 f0 in form B.
+/// Returns the prefab of `spawn`: its asset path in form A, the f0 of its own 0x0 in form B.
 pub(crate) fn spawn_prefab(spawn: &wire::WorldSpawnEntity) -> Option<String> {
     if let Some(path) = &spawn.asset_path {
         return Some(path.clone());
@@ -739,10 +694,8 @@ pub(crate) fn spawn_prefab(spawn: &wire::WorldSpawnEntity) -> Option<String> {
 }
 
 /// `spawn` without the per-player flags its 0x316 f0 holds ([`HubEntry::without_stale_flags`]),
-/// every other component and its body's other fields as captured: in form A its
-/// override of 0x316 then leaves the prefab's empty map as it is, in form B its whole body holds
-/// none. `None` when it holds none, it does not frame back to its captured bytes, its flags do not
-/// read, or a substitution sits at an offset of its field 1 (the bytes after the map move).
+/// every other component and its body's other fields as captured. In form A its override of
+/// 0x316 then leaves the prefab's empty map as it is. In form B its whole body holds none.
 fn without_flags(part: &Part<wire::WorldSpawnEntity>) -> Option<Part<wire::WorldSpawnEntity>> {
     use libretrv_entity::{EntityBuilder, UpdateBuilder};
     let wire = libretrv_content::tables::VISIBILITY_FLAG_COMPONENT;
@@ -812,10 +765,7 @@ fn without_flags(part: &Part<wire::WorldSpawnEntity>) -> Option<Part<wire::World
 }
 
 /// Where in a spawn's field 1 its transform (0x2E) keeps its position, f0's three floats, and its
-/// facing, f6's four, when it has one: their byte offsets. Field 1 is a component list in form A
-/// and an entity in form B, each component `[kind][length][body]`; a transform body is read as
-/// far as its fixed arrays and bare values go (OBSERVED: every captured transform starts with f0
-/// as `0C 34` and its 12 bytes). `None` without such a position.
+/// facing, f6's four, when it has one: their byte offsets.
 fn transform_offsets(blob: &[u8], form_b: bool) -> Option<(usize, Option<usize>)> {
     let uleb = |blob: &[u8], at: &mut usize| {
         let (value, len) = libretrv_content::varint::read_uleb(blob.get(*at..)?).ok()?;
@@ -880,7 +830,7 @@ fn spawn_yaw(spawn: &wire::WorldSpawnEntity) -> Option<f32> {
     Some(2.0 * float(1).atan2(float(3)))
 }
 
-/// Where `spawn` stands: its transform's position, else none.
+/// Returns where `spawn` is: its transform's position, else none.
 pub(crate) fn spawn_position(spawn: &wire::WorldSpawnEntity) -> Option<[f32; 3]> {
     let (at, _) = transform_offsets(&spawn.entity, spawn.asset_path.is_none())?;
     let floats = spawn.entity.get(at..at + 12)?;
@@ -894,10 +844,9 @@ pub(crate) fn spawn_position(spawn: &wire::WorldSpawnEntity) -> Option<[f32; 3]>
     }))
 }
 
-/// `spawn` standing at `position`, facing `yaw` when given and its transform holds a facing:
-/// the transform's floats written in place, so that no byte moves (a captured entity id at an
-/// offset of field 1 stays where it is), and its cell fields that of the position. `None` when
-/// its transform has no position to write.
+/// `spawn` standing at `position`, facing `yaw` when given and its transform holds a facing.
+/// The transform's floats are written in place, so that no byte moves (a captured entity id
+/// at an offset of field 1 stays where it is). Its cell fields are that of the position.
 fn spawn_moved(
     spawn: &wire::WorldSpawnEntity,
     position: [f32; 3],
@@ -925,7 +874,7 @@ fn spawn_moved(
 
 /// The prefabs of the old plaza's own look, which no NPC or station is: its signs, decorations,
 /// banners and guide arrows. A spawn of one with no marker of the plaza blueprint is left out
-/// ([`HubEntry::on_plaza`]; ours).
+/// ([`HubEntry::on_plaza`]).
 const PLAZA_DECOR: [&str; 4] = [
     "placeable/sign/",
     "placeable/deco/",
@@ -934,18 +883,17 @@ const PLAZA_DECOR: [&str; 4] = [
 ];
 
 /// How far from where it stood a spawn of the entry is put on the plaza's floor, in blocks
-/// ([`HubEntry::on_plaza`]; ours).
+/// ([`HubEntry::on_plaza`]).
 const FLOOR_REACH: i32 = 24;
 
-/// The Title Registrar and the featured-biome props that stand around it (OBSERVED, the hub
-/// entries: 13 props within about 15 blocks of it), for which the plaza blueprint holds no marker
-/// (FACT): on the plaza they keep their place by it, wherever its marker puts it
-/// ([`HubEntry::on_plaza`]; ours).
+/// The Title Registrar and the featured-biome props that stand around it (the hub entries: 13
+/// props within about 15 blocks of it), for which the plaza blueprint holds no marker. On the
+/// plaza they keep their place by it, wherever its marker puts it ([`HubEntry::on_plaza`]).
 const TITLE_REGISTRAR: &str = "npc/merchant_hub_titles";
 const BIOME_PROPS: &str = "placeable/hub/biome_rotation_";
 
 /// The Title Registrar's move onto its plaza marker ([`HubEntry::on_plaza`]): from where the entry
-/// stands it, to the marker, turned `quarters` quarter turns.
+/// places it to the marker, turned by `quarters` quarter turns.
 #[derive(Debug, Clone, Copy)]
 struct RegistrarMove {
     from: [f32; 3],
@@ -954,10 +902,10 @@ struct RegistrarMove {
 }
 
 impl RegistrarMove {
-    /// Where a spawn standing at `at` and facing `yaw` stands and faces after the same move.
+    /// Returns where a spawn at `at` facing `yaw` is, and where it faces, after the same move.
     fn of(self, at: [f32; 3], yaw: Option<f32>) -> ([f32; 3], Option<f32>) {
         let [dx, dy, dz] = [0, 1, 2].map(|i| at[i] - self.from[i]);
-        // A yaw of a quarter turn takes +x to −z (`crate::protocol::yaw_quaternion`).
+        // A yaw of a quarter turn takes +x to -z (`crate::protocol::yaw_quaternion`).
         let (dx, dz) = match self.quarters {
             1 => (dz, -dx),
             2 => (-dx, -dz),
@@ -1086,7 +1034,7 @@ enum Slot {
 pub struct HubEntrySummary {
     /// Whether `WORLD_DATA` is held as its struct, the world's descriptor.
     pub descriptor: bool,
-    /// Whether a service holds trvd's atlas in place of the captured one (module docs).
+    /// Whether a service holds trvd's atlas in place of the captured one.
     pub atlas: bool,
     /// The services held as [`ServiceEntity`].
     pub services: usize,
@@ -1100,7 +1048,7 @@ pub struct HubEntrySummary {
     pub plots: usize,
     /// The messages held as captured.
     pub captured: usize,
-    /// Of those, the messages of the typed kinds (module docs) that do not read as their struct:
+    /// Of those, the messages of the typed kinds that do not read as their struct:
     /// a second `WORLD_DATA` or permission state too.
     pub untyped: usize,
 }
@@ -1137,7 +1085,7 @@ impl fmt::Display for HubEntrySummary {
 }
 
 /// The hub entry: the parts of a captured entry as a world model, the players trvd builds
-/// into it and the class they start in (module docs).
+/// into it and the class they start in.
 #[derive(Clone)]
 pub struct HubEntry {
     /// `WORLD_DATA`, when the file's first one reads typed.
@@ -1157,7 +1105,7 @@ pub struct HubEntry {
     script: [Vec<Slot>; 3],
     /// The entity id the capture gave the player.
     captured_own: u64,
-    /// Every entity id at a place the file names, the own one included.
+    /// Every entity id at a place the file names, including the id of the player's own entity.
     entities: HashSet<u64>,
     highest_entity_id: u64,
     players: Arc<PlayerBuilder>,
@@ -1188,7 +1136,7 @@ impl fmt::Debug for HubEntry {
     }
 }
 
-/// The parts [`HubEntry::new`] collects, before the own line joins them.
+/// The parts that [`HubEntry::new`] collects, before the local player line joins them.
 #[derive(Default)]
 struct Parts {
     descriptor: Option<Part<wire::WorldData>>,
@@ -1251,17 +1199,9 @@ impl Parts {
 }
 
 impl HubEntry {
-    /// The hub entry of the shared entry file `file` (`trv-world-entry/2`, read by
-    /// [`CapturedEntryContent`]), with players built by `players`; with `starter` (a wire number) a
-    /// new player starts in that class and owns it alone (`world.starter_class`).
-    ///
-    /// # Errors
-    ///
-    /// [`HubEntryError::NotShared`] for a `trv-world-entry/1` file;
-    /// [`HubEntryError::UnknownStarter`] for a starter class the builder lacks;
-    /// [`HubEntryError::OwnLine`] when the own `WORLD_LOCAL_PLAYER_LOADED` does not read as its
-    /// struct, encodes otherwise, carries another substitution than its entity id, or holds a
-    /// field the struct does not name below field 3.
+    /// Builds the hub entry from the shared entry file `file` (`trv-world-entry/2`, read by
+    /// [`CapturedEntryContent`]), with players built by `players`. With `starter` (a wire number),
+    /// a new player starts in that class and owns only that class (`world.starter_class`).
     pub fn new(
         file: &CapturedEntryContent,
         players: Arc<PlayerBuilder>,
@@ -1299,7 +1239,8 @@ impl HubEntry {
                 script[phase].push(slot);
             }
         }
-        // A shared file marks its own line (CapturedEntryContent::load refuses one that does not).
+        // A shared file marks the local player line (CapturedEntryContent::load refuses one that
+        // does not).
         let own = own.ok_or(HubEntryError::OwnLine)?;
         let mut atlas = false;
         for service in &mut parts.services {
@@ -1369,10 +1310,6 @@ impl HubEntry {
 
     /// The entry of another hub's shared entry file `file` (the geode hub's), with this entry's
     /// players and starter class: the same players enter it.
-    ///
-    /// # Errors
-    ///
-    /// As [`HubEntry::new`].
     pub fn sibling(&self, file: &CapturedEntryContent) -> Result<Self, HubEntryError> {
         Self::new(file, Arc::clone(&self.players), self.starter)
     }
@@ -1380,21 +1317,12 @@ impl HubEntry {
     /// The entry trvd's tests serve: a synthetic shared entry whose players the synthetic
     /// builder builds ([`PlayerBuilder::synthetic`]), with nothing of an install or a capture in
     /// it.
-    ///
-    /// # Errors
-    ///
-    /// [`HubEntryError::UnknownStarter`] for a starter class outside
-    /// [`crate::world::classes::CLASS_NUMBERS`].
     pub fn synthetic(starter_class: Option<i64>) -> Result<Self, HubEntryError> {
         Self::synthetic_with(PlayerBuilder::synthetic(), starter_class)
     }
 
     /// [`HubEntry::synthetic`] with `players` as its builder, for tests that give the players
     /// made-up content of their own (the look of gear among it).
-    ///
-    /// # Errors
-    ///
-    /// As [`HubEntry::synthetic`].
     pub fn synthetic_with(
         players: PlayerBuilder,
         starter_class: Option<i64>,
@@ -1402,8 +1330,9 @@ impl HubEntry {
         Self::new(&synthetic_file(), Arc::new(players), starter_class)
     }
 
-    /// The entry with a service `name` of entity `id` besides its own, an empty 0x0 its one
-    /// component (sent nowhere: for tests of what the world host looks up among the services).
+    /// Returns the entry with a service `name` of entity `id` added to its services, with an empty
+    /// 0x0 as its only component (sent nowhere: for tests of what the world host looks up among the
+    /// services).
     #[cfg(test)]
     #[must_use]
     pub(crate) fn with_service(mut self, id: u64, name: &str) -> Self {
@@ -1467,9 +1396,8 @@ impl HubEntry {
         self
     }
 
-    /// The entry without those of its services named in `names` (what a club's world's entry
-    /// leaves out, `crate::protocol::clubs::hub_services_left_out`), every other part in its
-    /// place.
+    /// Returns the entry without the services named in `names` (what a club world's entry leaves
+    /// out, `crate::protocol::clubs::hub_services_left_out`), with every other part in place.
     #[must_use]
     pub fn without_services(mut self, names: &[&str]) -> Self {
         let left_out = |service: &Part<ServiceEntity>| {
@@ -1514,7 +1442,7 @@ impl HubEntry {
         self
     }
 
-    /// The entry with `services` sent after its own services (a club's world's,
+    /// Returns the entry with `services` sent after its own services (for a club world,
     /// `crate::protocol::clubs::ClubWorldServices`).
     #[must_use]
     pub fn with_services(mut self, services: Vec<ServiceEntity>) -> Self {
@@ -1544,16 +1472,7 @@ impl HubEntry {
     }
 
     /// The entry without the entities of its spawn burst that stand in a map column `keep` does
-    /// not keep (it takes the column's origin), and how many it left out. The hub's generated
-    /// ground replaces the captured ground behind the plaza, so the captured entities standing
-    /// there would float or sink: trvd leaves them out (docs/worldgen.md section 1; 107 of the
-    /// hub capture's 385, OBSERVED with `private_plaza_measurements`, now in
-    /// `git show b002672c:crates/troved/src/world/columns.rs`). An entity's column is that
-    /// of its cell, `WORLD_SPAWN_ENTITY` fields 3 and 5, each 0 when left out (OBSERVED: the cell
-    /// is the 16-block cell of the entity's position, docs/research/s7-spawn-and-chat.md section
-    /// 3.1). A spawn of a prefab `spared` names (the golden thread's hub NPCs, whom the quest line
-    /// needs) stays there, standing where `stand` puts it. Every other message stays where it is;
-    /// so do the plots in kept columns.
+    /// not keep (it takes the column's origin), and how many it left out.
     #[must_use]
     pub fn without_spawns_outside(
         &self,
@@ -1584,10 +1503,9 @@ impl HubEntry {
     }
 
     /// The entry without the garden plants' upkeep entities of its spawn burst that stand in the
-    /// lot of one of its plots, which trvd serves empty (`HubModel::clear_lots`; OBSERVED: the
-    /// hub capture's 60), and how many it left out: an entity holding the
-    /// gardening plant component 0x3A2, or one over a prefab `upkeep` takes (the capture's 60 name
-    /// no prefab and hold 0x3A2).
+    /// lot of one of its plots. trvd serves those lots empty (`HubModel::clear_lots`). Also how
+    /// many it left out. Such an entity holds the gardening plant component 0x3A2, or is one
+    /// over a prefab `upkeep` takes. In the official hub they name no prefab and hold 0x3A2.
     #[must_use]
     pub fn without_lot_gardens(&self, upkeep: impl Fn(&str) -> bool) -> (Self, usize) {
         let lots: Vec<[i32; 2]> = self.plots.iter().map(|plot| plot.spec.origin).collect();
@@ -1624,25 +1542,8 @@ impl HubEntry {
         })
     }
 
-    /// The entry with its spawns stood on the hub's plaza blueprint (`libretrv_world::hub_plaza`)
-    /// and what it did ([`PlazaPlacement`]). `markers` are the blueprint's objects, `covers`
-    /// whether a block column is the plaza's, `stands` whether a body stands in a cell (air there
-    /// and over it, a block under it), `ground` the plaza's ground height and `known` whether a
-    /// prefab is the install's. Each spawn of the burst with a position:
-    ///
-    /// - stands on a marker of its prefab no other spawn took, facing the marker's way (ours: the
-    ///   blueprint marks the official station and NPC spots; the spawn keeps its captured parts,
-    ///   such as a merchant's catalogs);
-    /// - a featured-biome prop keeps its place by the Title Registrar, turned as its marker turns
-    ///   it, and stands on the floor nearest that place (ours);
-    /// - else, in the plaza, one of the old plaza's look (its signs, decorations, banners and
-    ///   guide arrows) is left out, and any other stands on the nearest cell of the floor within
-    ///   24 blocks, one or two cells over the ground, that no marker or other spawn holds (ours),
-    ///   or is left out;
-    /// - else it stays where it is.
-    ///
-    /// The markers no spawn took are the hub's objects to place, those of a prefab the install
-    /// lacks left out. Every other message stays as it is.
+    /// Returns the entry with its spawns placed on the hub's plaza blueprint
+    /// (`libretrv_world::hub_plaza`), and what it did ([`PlazaPlacement`]).
     #[must_use]
     pub fn on_plaza(
         &self,
@@ -1728,7 +1629,7 @@ impl HubEntry {
                 placement.unknown_markers += 1;
             }
         }
-        // A height under the world's is the top of its block column (OBSERVED: the hub's rule
+        // A height under the world's is the top of its block column (the hub's rule
         // holds (63, -1, 64), and trvd puts a joining player on that column's top block).
         placement.spawn = entry.respawn_point();
         placement.spawn_stands = placement.spawn.is_some_and(|at| {
@@ -1741,17 +1642,10 @@ impl HubEntry {
         (entry, placement)
     }
 
-    /// This entry with a form-A spawn ([`crate::protocol::object_spawn`]: the prefab, a transform
-    /// over it and, for a row with `like`, its captured sibling's state, `Self::sibling_state`)
-    /// of each of `npcs` whose prefab its spawn burst lacks, standing where `stand` puts its row's
-    /// place and on the block it gives (the served floor, `crate::world::columns::npc_stand`;
-    /// `as_placed` without one), each under a fresh
-    /// entity id above every id the file names and sent after the burst's last spawn, followed
-    /// by its sibling's activation made its own (`Self::sibling_activation`); how many it
-    /// added. The golden thread's hub NPCs (`libretrv_world::golden_thread::HubNpc`), which the
-    /// client shows while their requirements pass: a hub capture holds those in view at its entry
-    /// (OBSERVED, the October hub lacks Qubesly 04). An entry that holds none of them is no
-    /// official hub's (a synthetic one, a custom one) and is left as it is.
+    /// Returns this entry with a form-A spawn for each of `npcs` whose prefab the spawn burst
+    /// lacks, and how many spawns it added. A spawn ([`crate::protocol::object_spawn`]) is the
+    /// prefab, a transform over it and, for a row with `like`, the state of its captured sibling
+    /// (`Self::sibling_state`).
     #[must_use]
     pub fn with_npcs(
         &self,
@@ -1830,19 +1724,9 @@ impl HubEntry {
         (entry, added)
     }
 
-    /// The override list of a hub NPC of `prefab` spawned as its captured sibling `like` (form A):
-    /// every component of the sibling's spawn in its order, the rest byte for byte but what is the
-    /// NPC's own: its core (0x0) with `prefab` for its path, its transform from `place` (an
-    /// override list holding it), its brain's home cell (0x56 f15, the block it stands on) and
-    /// facing (f26) from `home`,
-    /// its state machine (0x302) with its own name in its dialogue keys, and its interaction
-    /// requirements (0x1DE) and quest marker (0x7EE), left to its prefab. OBSERVED, the official
-    /// server's Qubesly 04 against its Qubesly 03 in the hub (session 20261205T162956Z conn 2,
-    /// both 34 components in form B): these differ and no other does, the bounds size (0x2A) aside
-    /// by 1e-6. Its per-player flags (0x316) are the sibling's, which the entry holds cleared of
-    /// the capture's players ([`HubEntry::without_stale_flags`]) and the world host writes for its
-    /// own. `None` when the entry holds no spawn of `like`, it holds a substitution inside its
-    /// components, or its core does not begin with its path.
+    /// Builds the override list of a hub NPC of `prefab` spawned as its captured sibling `like`
+    /// (form A): every component of the sibling's spawn, in order, byte for byte except what
+    /// belongs to the NPC itself.
     fn sibling_state(
         &self,
         like: &str,
@@ -1888,13 +1772,11 @@ impl HubEntry {
         Some(run.bytes())
     }
 
-    /// The update that made `like`'s spawn active, made the NPC `prefab`'s as entity `id`: the
-    /// first update of `like` the entry sends holding its locomotion (0x58), as captured, but for
-    /// a transform and per-player flags (0x316), which it leaves out (the NPC's spawn holds its own
-    /// place, the world host writes the flags), and with the NPC's own name in its state machine's
-    /// keys (0x302). OBSERVED: the official server sent each hub NPC one in its spawn's frame
-    /// (0x58, 0x26 and 0x302; Qubesly 04 and 03 in session 20261205T162956Z conn 2, and 01, 02
-    /// and 05). `None` when the entry sends none, or one with a substitution but its entity id.
+    /// Builds the update that made `like`'s spawn active, rewritten for the NPC `prefab` as entity
+    /// `id`. It is the first update of `like` that the entry sends with its locomotion (0x58), as
+    /// captured. It leaves out a transform and the per-player flags (0x316): the NPC's spawn holds
+    /// its own place, and the world host writes the flags. The NPC's own name goes in the keys of
+    /// its state machine (0x302).
     fn sibling_activation(&self, like: &str, prefab: &str, id: u64) -> Option<RawMessage> {
         let sibling = (self.spawn_burst.iter())
             .find(|part| {
@@ -1936,10 +1818,9 @@ impl HubEntry {
     }
 
     /// This entry with each form-A spawn of `prefab` holding no interaction requirement (0x1DE
-    /// with no conditions, over its prefab's), which the client tests on its own before it shows
-    /// the NPC, so that the world host's per-player flags (0x316) alone say who sees it: a
-    /// stand-in's (data/golden_thread.yaml `stand_ins`); and how many it opened. A spawn in form
-    /// B, or with a substitution inside its components, is left as it is.
+    /// with no conditions, over its prefab's). The client tests that on its own before it shows
+    /// the NPC. Then the world host's per-player flags (0x316) alone say who sees it: a
+    /// stand-in's (data/golden_thread.yaml `stand_ins`). Also how many it opened.
     #[must_use]
     pub fn with_requirements_open(&self, prefab: &str) -> (Self, usize) {
         let mut open = libretrv_entity::Body::new(INTERACTION_REQUIREMENT_COMPONENT)
@@ -2034,11 +1915,11 @@ impl HubEntry {
         (entry, left_out)
     }
 
-    /// The entry of an adventure world made from this hub entry (module docs, "An adventure
-    /// world's entry"): `descriptor`, the world's `WORLD_DATA`, with the hub's empty
-    /// `WORLD_ZONE_STATE` after it; map data of the column manifest of `columns` and a stub
-    /// `WORLD_MAP_DATA {0: x, 1: z}` of each, which the world host fills from the world's model
-    /// (`crate::world::host::WorldHost::entry_map_data`); and after `WORLD_READY` the hub's
+    /// The entry of an adventure world made from this hub entry ("An adventure world's entry").
+    /// It has `descriptor`, the world's `WORLD_DATA`, with the hub's empty `WORLD_ZONE_STATE`
+    /// after it. Also map data of the column manifest of `columns` and a stub `WORLD_MAP_DATA
+    /// {0: x, 1: z}` of each. The world host fills them from the world's model
+    /// (`crate::world::host::WorldHost::entry_map_data`). After `WORLD_READY`, the hub's
     /// notices, permission state, the player's own privilege level, the services less
     /// [`HUB_ONLY_SERVICES`] and the own line, in the hub's order. The players are this entry's.
     #[must_use]
@@ -2047,10 +1928,10 @@ impl HubEntry {
     }
 
     /// [`HubEntry::adventure`], with `dungeon_map`, a `worldmapdungeon` body
-    /// ([`super::dungeon_map_body`]), in place of the one the services hold, when given; and
-    /// with the hub's `invasion` service kept as the world's, `invasion`'s kind in its path
-    /// (`invasion_standard`, OBSERVED aw; the Everdark's `invasion_shadow`) and its 0x18A
-    /// (`crate::protocol::invasion_body`), when given.
+    /// ([`super::dungeon_map_body`]), in place of the one the services hold, when given.
+    /// Also with the hub's `invasion` service kept as the world's, when given. The service
+    /// carries `invasion`'s kind in its path (`invasion_standard`; the Everdark's
+    /// `invasion_shadow`) and its 0x18A (`crate::protocol::invasion_body`).
     #[must_use]
     pub fn adventure_with_dungeons(
         &self,
@@ -2197,11 +2078,10 @@ impl HubEntry {
         }
     }
 
-    /// The entry with its respawn service made the one `kind` names, as the Sky Realm's is
-    /// (OBSERVED: its `respawn_controller` the hub's but for the path's last part,
-    /// `respawn_releasable`, and the rule's body, `{0: 0, 3: (0, 0, 0)}`): the service's path ends
+    /// The entry with its respawn service made the one `kind` names, as the Sky Realm's is. The
+    /// Sky Realm's `respawn_controller` is the hub's but for the path's last part,
+    /// `respawn_releasable`, and the rule's body, `{0: 0, 3: (0, 0, 0)}`. The service's path ends
     /// in `kind` where the hub's ends in `respawn_hub`, and its rule is `rule` (f0) at the origin.
-    /// A service that does not hold the hub's path or rule stays as captured, with an error.
     #[must_use]
     pub fn with_respawn(self, kind: &str, rule: i64) -> Self {
         let mut body = libretrv_entity::Body::new(RESPAWN_RULE).expect("in the schema");
@@ -2212,7 +2092,7 @@ impl HubEntry {
     }
 
     /// The entry with `body` in place of the component `wire` of the service `name`, the rest
-    /// as captured (a delve's empty portalservice, D4).
+    /// as captured (a delve's empty portalservice).
     #[must_use]
     pub fn with_service_component(mut self, name: &str, wire: u64, body: &[u8]) -> Self {
         for service in &mut self.services {
@@ -2227,7 +2107,7 @@ impl HubEntry {
 
     /// The entry with its respawn service made the one `kind` names, its rule the component
     /// `wire` of `body` in the place of the hub's ([`HubEntry::with_respawn`]; a coin game's rule
-    /// is another component, OBSERVED).
+    /// is another component, seen).
     #[must_use]
     pub fn with_respawn_rule(mut self, kind: &str, wire: u64, body: &[u8]) -> Self {
         for service in &mut self.services {
@@ -2252,10 +2132,9 @@ impl HubEntry {
     }
 
     /// The entry with the service `name`, whose entity `entity` makes under the id it is given,
-    /// after its last service: the first id above its services' that none of its entities holds
-    /// (OBSERVED: an adventure world's own services follow the hub's, aw's `crystal_gear_generator`
-    /// 45 after 44). Left out, with an error, when that id is above every id the entry names,
-    /// where trvd's counter hands out its own.
+    /// after its last service. The id is the first above its services' that none of its
+    /// entities holds. An adventure world's own services follow the hub's (aw's
+    /// `crystal_gear_generator` 45 after 44).
     #[must_use]
     pub fn with_own_service(mut self, name: &str, entity: impl FnOnce(u64) -> Vec<u8>) -> Self {
         let spawns = self
@@ -2356,8 +2235,8 @@ impl HubEntry {
     }
 
     /// Where the entry's respawn rule puts a player: f3 of its respawn service's rule (0x18E),
-    /// when it holds a finite one (OBSERVED: the hub's holds the hub's spawn; INFERRED
-    /// the same of another hub's).
+    /// when it holds a finite one. The hub's holds the hub's spawn, and another hub's is
+    /// assumed to as well.
     #[must_use]
     pub fn respawn_point(&self) -> Option<[f32; 3]> {
         let service = (self.services()).find(|s| s.name.as_deref() == Some(RESPAWN_SERVICE))?;
@@ -2463,11 +2342,10 @@ impl HubEntry {
         spawns.map(|part| &part.part)
     }
 
-    /// The entry without the per-player flags (0x316 f0) its spawns' capture holds: those of the
-    /// capture's players, none of whom is a player of trvd's (trvd's ids start above every id the
-    /// file names), which the world host writes for its own players instead
-    /// (`crate::world::host`'s visibility); and how many spawns it cleared. A spawn that cannot be
-    /// rebuilt keeps them.
+    /// The entry without the per-player flags (0x316 f0) its spawns' capture holds. Those are of
+    /// the capture's players, none of whom is a player of trvd's (trvd's ids start above every id
+    /// the file names). The world host writes them for its own players instead
+    /// (`crate::world::host`'s visibility). Also how many spawns it cleared.
     #[must_use]
     pub fn without_stale_flags(&self) -> (Self, usize) {
         let mut entry = self.clone();
@@ -2514,9 +2392,7 @@ impl HubEntry {
     }
 
     /// The map columns the map data sends, as their `WORLD_MAP_DATA` messages in the order sent;
-    /// empty when it sends none. Columns carry no per-player values, so these are the messages
-    /// every entry gets. The hub's model of its map is made of them, and map streaming starts from
-    /// them ([`crate::world::columns`]).
+    /// empty when it sends none.
     #[must_use]
     pub fn map_columns(&self) -> Vec<RawMessage> {
         self.script[MAP_DATA]
@@ -2562,8 +2438,8 @@ impl HubEntry {
         self.starter
     }
 
-    /// The health every player has in full: the maximum of the players' base stats (OBSERVED: the
-    /// official regeneration stops at the entry's value, docs/research/s8-mob-attacks.md
+    /// The health every player has in full: the maximum of the players' base stats (the
+    /// official regeneration stops at the entry's value
     /// section 5).
     #[must_use]
     pub fn player_health(&self) -> f64 {
@@ -2613,11 +2489,10 @@ impl HubEntry {
         self.players.switch_slots(class, level, swaps, tiers)
     }
 
-    /// How many fresh entity ids each entry's own entity needs besides the player's: the
-    /// abilities, chosen collectables and a ridden conveyance's launcher its ability bar embeds
-    /// ([`PlayerBuilder::max_embedded`]).
-    /// trvd hands them out from its entity counter ([`EntryContext::embedded_ids`]); the items
-    /// a player holds have libretrv-world's ids.
+    /// How many fresh entity ids each entry's own entity needs besides the player's. They cover
+    /// the abilities, chosen collectables and a ridden conveyance's launcher its ability bar
+    /// embeds ([`PlayerBuilder::max_embedded`]). trvd hands them out from its entity counter
+    /// ([`EntryContext::embedded_ids`]). The items a player holds have libretrv-world's ids.
     #[must_use]
     pub fn embedded_entities(&self) -> usize {
         self.players.max_embedded()
@@ -2625,9 +2500,9 @@ impl HubEntry {
 
     /// Sent on the map-data connection after `WORLD_POST_LOGIN_ACK_ACK`, once the world
     /// connection has sent [`HubEntry::world_data_messages`] (and
-    /// [`crate::protocol::MAP_DATA_AFTER_WORLD_DATA`] later), the order of S1: the map data's
-    /// messages, which end with an empty `WORLD_MAP_DATA` when they hold none, since that is what
-    /// makes the client send `WORLD_READY` (P1). One message per frame.
+    /// [`crate::protocol::MAP_DATA_AFTER_WORLD_DATA`] later), the order of S1. These are the map
+    /// data's messages. They end with an empty `WORLD_MAP_DATA` when they hold none, since that
+    /// is what makes the client send `WORLD_READY` (P1). One message per frame.
     #[must_use]
     pub fn map_data_messages(&self, entry: &EntryContext) -> Vec<RawMessage> {
         let mut messages = self.render(MAP_DATA, entry, None);
@@ -2640,21 +2515,22 @@ impl HubEntry {
         messages
     }
 
-    /// Sent on the world connection once the client joined the channel (`WORLD_CHANNEL_JOIN`),
-    /// or at `WORLD_READY` if no join came first: `WORLD_DATA` (P1 needs it before
-    /// `WORLD_LOCAL_PLAYER_LOADED`), its clock f9 the context's [`EntryContext::world_time`], and
-    /// what the entry sends with it, the spawn burst among them. One message per frame.
+    /// Sent on the world connection once the client joined the channel (`WORLD_CHANNEL_JOIN`), or
+    /// at `WORLD_READY` if no join came first. It is `WORLD_DATA` (P1 needs it before
+    /// `WORLD_LOCAL_PLAYER_LOADED`), its clock f9 the context's [`EntryContext::world_time`].
+    /// Then what the entry sends with it, the spawn burst among them. One message per frame.
     #[must_use]
     pub fn world_data_messages(&self, entry: &EntryContext) -> Vec<RawMessage> {
         self.render(WORLD_DATA, entry, None)
     }
 
-    /// Sent on the world connection after `WORLD_READY`, before the other players are spawned:
-    /// the notices, the permission state, the world's clock ([`crate::protocol::world_clock`],
-    /// with [`EntryContext::world_time`]), the services and the own `WORLD_LOCAL_PLAYER_LOADED`,
-    /// with the player's own entity built from its profile in field 2 ([`PlayerBuilder::own`]; for
-    /// an entry trvd did not fill in, a player without a name in the starter class on the spawn
-    /// block), and the context's day ([`EntryContext::weekday`]). One message per frame.
+    /// Sent on the world connection after `WORLD_READY`, before the other players are spawned.
+    /// These are the notices, the permission state, the world's clock
+    /// ([`crate::protocol::world_clock`], with [`EntryContext::world_time`]) and the services.
+    /// Then the own `WORLD_LOCAL_PLAYER_LOADED`, with the player's own entity built from its
+    /// profile in field 2 ([`PlayerBuilder::own`]). For an entry trvd did not fill in, that is a
+    /// player without a name in the starter class on the spawn block. Also the context's day
+    /// ([`EntryContext::weekday`]). One message per frame.
     #[must_use]
     pub fn player_loaded_messages(&self, entry: &EntryContext) -> Vec<RawMessage> {
         let fallback;
@@ -2676,7 +2552,7 @@ impl HubEntry {
         let mut messages = self.render(PLAYER_LOADED, entry, Some(&Bytes::from(own)));
         if let Some(time) = entry.world_time {
             // After the notices, the permission state and the own privilege event, before the
-            // services (OBSERVED, 10 of 10 entries).
+            // services.
             let first = messages.iter().position(|message| {
                 message.type_id == wire::WorldServiceState::TYPE_ID
                     || message.type_id == wire::WorldLocalPlayerLoaded::TYPE_ID
@@ -2687,18 +2563,18 @@ impl HubEntry {
         let loaded = messages
             .iter()
             .position(|message| message.type_id == wire::WorldLocalPlayerLoaded::TYPE_ID);
-        // None in a tutorial world, so that the Welcome screen first opens in the hub (OBSERVED:
-        // 0 of 1 tutorial entries, 7 of the 9 others), nor in the Drowned World (OBSERVED 0 of 2).
+        // None in a tutorial world, so that the Welcome screen first opens in the hub, nor
+        // in the Drowned World.
         if let (Some(_), Some(at), true) = (entry.weekday, loaded, entry.welcome) {
             let bonus = crate::protocol::login_bonus(entry.entity_id);
             messages.insert(at + 1, bonus);
         }
-        // The respawn gate open, right after it (OBSERVED, every entry of the four captures).
+        // The respawn gate open, right after it (every entry of the four captures).
         if let Some(at) = loaded {
             let gate = crate::protocol::respawn_gate_open(entry.entity_id);
             messages.insert(at + 1, gate);
         }
-        // The notices last, after the gate (OBSERVED, the Drowned World's entry from the hub).
+        // The notices last, after the gate (the Drowned World's entry from the hub).
         if entry.notices_last {
             let notice =
                 |message: &RawMessage| message.type_id == wire::WorldLocalizedNotice::TYPE_ID;
@@ -2717,11 +2593,11 @@ impl HubEntry {
     }
 
     /// The entity the other players get of a player, as `WORLD_PLAYER_FULL_DATA` field 1 carries
-    /// it before deflating ([`crate::protocol::player_full_data_of`]): the player `profile`
+    /// it before deflating ([`crate::protocol::player_full_data_of`]). It is the player `profile`
     /// describes (name, active class, position, facing, current health) as
-    /// [`PlayerBuilder::others_entity`] builds it, with `ids`, the ids its own entity got, so that
-    /// every client names its abilities alike, and `social_id`, the id its own entity carries (the
-    /// local account id). `None`, logged, when the builder fails, a bug.
+    /// [`PlayerBuilder::others_entity`] builds it. It has `ids`, the ids its own entity got, so
+    /// that every client names its abilities alike. It also has `social_id`, the id its own entity
+    /// carries (the local account id). `None`, logged, when the builder fails, a bug.
     #[must_use]
     pub fn others_entity(
         &self,
@@ -2738,10 +2614,9 @@ impl HubEntry {
     }
 
     /// What the other players get when a player switches to `profile.active_class`: the
-    /// components of a `WORLD_ENTITY_UPDATE` of its entity as `(wire, body)` pairs, each body the
-    /// one its others' entity ([`HubEntry::others_entity`]) then holds, the abilities named by
-    /// `ids` as there ([`PlayerBuilder::class_change_components`]). The world host sends them in
-    /// the order of the official update. `None`, logged, when the builder fails, a bug.
+    /// components of a `WORLD_ENTITY_UPDATE` of its entity as `(wire, body)` pairs. Each body is
+    /// the one its others' entity ([`HubEntry::others_entity`]) then holds. The abilities are
+    /// named by `ids` as there ([`PlayerBuilder::class_change_components`]).
     #[must_use]
     pub fn class_change_components(
         &self,
@@ -2772,9 +2647,10 @@ impl HubEntry {
     }
 
     /// What a `WORLD_ENTITY_UPDATE` of the player's entity carries when the player of `before`,
-    /// whose own entity got `before_ids`, becomes the player of `after` with `after_ids` in place:
-    /// a level up, a newly chosen collectable or a class switch, each item that stays at its slot
-    /// with its id ([`PlayerBuilder::changes`]). `None`, logged, when the builder fails, a bug.
+    /// whose own entity got `before_ids`, becomes the player of `after` with `after_ids` in place.
+    /// That is a level up, a newly chosen collectable or a class switch. Each item that stays at
+    /// its slot keeps its id there ([`PlayerBuilder::changes`]). `None`, logged, when the builder
+    /// fails, a bug.
     #[must_use]
     pub fn changes(
         &self,
@@ -2821,9 +2697,9 @@ impl HubEntry {
         self.players.collectable(kind, key).is_some()
     }
 
-    /// The body of the mastery component `wire` (0x1C4 or 0x360) of `mastery` for the own entity
-    /// and for the others' view of it ([`PlayerBuilder::mastery_body`], [`libretrv_entity::others_body`]). `None`,
-    /// logged, when the builder fails, a bug.
+    /// The body of the mastery component `wire` (0x1C4 or 0x360) of `mastery` for the player's own
+    /// entity and for the others' view of it ([`PlayerBuilder::mastery_body`],
+    /// [`libretrv_entity::others_body`]). `None`, logged, when the builder fails, a bug.
     #[must_use]
     pub fn mastery(&self, wire: u64, mastery: &MasteryShown) -> Option<(Vec<u8>, Vec<u8>)> {
         let own = self
@@ -2867,13 +2743,12 @@ impl HubEntry {
     }
 
     /// This entry putting each account trvd first loads holding nothing on the new-account start
-    /// `start` (`libretrv_world::new_start`, `world.new_account_start`; trvd's: data/new_account.yaml's
-    /// with `world.tutorial` and `world.starter_cornerstone`), with the weapons of
-    /// [`HubEntry::starter_items`] (new accounts start owning the starter class; not when they
-    /// begin in the tutorial, whose class pick gives the class and its weapon, OBSERVED an empty
-    /// class inventory at its entry), and only the stacks of items `items` has (every stack for
-    /// content that read no items). Without it, as [`HubEntry::new`] makes it, every account keeps
-    /// the older start.
+    /// `start` (`libretrv_world::new_start`, `world.new_account_start`). trvd's is
+    /// data/new_account.yaml's with `world.tutorial` and `world.starter_cornerstone`. The account
+    /// gets the weapons of [`HubEntry::starter_items`]. New accounts start owning the starter
+    /// class, but not when they begin in the tutorial. There the class pick gives the class and its
+    /// weapon (seen an empty class inventory at its entry). It gets only the stacks of items
+    /// `items` has (every stack for content that read no items).
     #[must_use]
     pub fn with_new_start(mut self, start: NewStart, items: &ItemCatalog) -> Self {
         let tutorial = start.tutorial;
@@ -2924,10 +2799,10 @@ impl HubEntry {
             .collect()
     }
 
-    /// The message of `slot` for the entry `ids` describes, the Daily Bonus service on the
-    /// context's weekday, the service holding a 0x2E6 with the context's contests, the one
-    /// holding a 0x24E with its hourly challenge, the one holding a 0xE4 with its world's zone
-    /// records and the one holding a 0x2FA with its live events.
+    /// The message of `slot` for the entry `ids` describes. The Daily Bonus service is on the
+    /// context's weekday, and the service holding a 0x2E6 has the context's contests. The one
+    /// holding a 0x24E has its hourly challenge, the one holding a 0xE4 its world's zone
+    /// records and the one holding a 0x2FA its live events.
     fn message(
         &self,
         slot: Slot,
@@ -3141,7 +3016,8 @@ mod tests {
     const NPC: u64 = 7_001;
     const PET: u64 = 7_002;
     const GLYPH: u64 = 900_000_000_000_077;
-    /// The entries' local account id, the own entity's social id: `WORLD_PERMISSION_STATE`'s key.
+    /// The entries' local account id, the player's own entity's social id:
+    /// `WORLD_PERMISSION_STATE`'s key.
     const SOCIAL: u64 = 7;
 
     /// An entity blob: kind byte, zigzag id, then `rest`.
@@ -3168,11 +3044,11 @@ mod tests {
         RawMessage { type_id, fields }
     }
 
-    /// A shared entry with every part: a column manifest and a column; `WORLD_DATA` with its
-    /// world object, an event about another entity, three spawns (the second a pet of the player,
-    /// the third in a negative cell); after `WORLD_READY` two notices, the permission state, an
-    /// event naming the player, three services (ids 9, 1 and 2, the last without a name), the
-    /// own line and an update after it. `extra` lines go before the own line.
+    /// A shared entry with every part: a column manifest and a column. `WORLD_DATA` with its
+    /// world object, an event about another entity and three spawns (the second a pet of the
+    /// player, the third in a negative cell). After `WORLD_READY`: two notices, the permission
+    /// state, an event naming the player and three services (ids 9, 1 and 2, the last without a
+    /// name). Then the own line and an update after it. `extra` lines go before the own line.
     fn rich_lines(extra: &[String]) -> Vec<String> {
         let reference = |x| wire::MapdataColumnRef {
             x: Some(x),
@@ -3361,12 +3237,11 @@ mod tests {
         messages.iter().map(|m| m.type_id).collect()
     }
 
-    /// A fresh account's cut (na: f0 alone, 10 of 10 entries; the November hub's f0 not marked as
-    /// the account) gives every player the established account's 3, 3, 3 (aw: 16 of 16) over its
-    /// own account, so the Marketplace, trading and the club chest's window open whichever cut the
-    /// entry came from.
+    /// A fresh account's cut, f0 alone. It gives every player the established account's 3, 3, 3
+    /// over its own account. So the Marketplace, trading and the club chest's window open
+    /// whichever cut the entry came from.
     #[test]
-    fn every_entry_opens_the_market_trade_and_club_chest_gates() {
+    fn entry_opens_market_trade_gates() {
         let kind = wire::WorldPermissionState::TYPE_ID;
         let fresh = message(kind, vec![RawField::uint(0, ACCOUNT)]);
         let fresh = line("player_loaded", &fresh, "");
@@ -3394,7 +3269,7 @@ mod tests {
     }
 
     #[test]
-    fn every_part_is_held_typed_and_gets_trvds_values() {
+    fn parts_typed_with_trvd_values() {
         let hub = hub(&rich_lines(&[]));
         let summary = hub.summary();
         assert_eq!(
@@ -3516,9 +3391,9 @@ mod tests {
     }
 
     /// An entry with a weekday opens the Welcome screen with `OnLoginBonus` after the own line,
-    /// but not in a tutorial world (OBSERVED: none at the tutorial's entry).
+    /// but not in a tutorial world (none at the tutorial's entry).
     #[test]
-    fn a_tutorial_entry_opens_no_welcome_screen() {
+    fn tutorial_entry_skips_welcome() {
         let hub = HubEntry::synthetic(None).unwrap();
         let welcomes = |kind| {
             let mut at = EntryContext::new(1, "w", kind, 1, GLYPH, OWN, [0; 3]);
@@ -3535,7 +3410,7 @@ mod tests {
     }
 
     #[test]
-    fn the_captured_atlas_gives_way_to_trvds_and_the_rest_of_its_service_stays() {
+    fn trvd_atlas_replaces_captured() {
         use libretrv_entity::{Body, EntityBuilder, ObjectBuilder};
 
         // A captured atlas of one made-up item, in a service beside another component.
@@ -3633,7 +3508,7 @@ mod tests {
     /// above theirs; its 0x40A holds loot.yaml's rows and each level's pieces by item type name
     /// (`protocol::crystal_gear_entity`).
     #[test]
-    fn a_prime_world_entry_lists_the_crystal_gear_service() {
+    fn prime_entry_lists_crystal_gear() {
         use libretrv_content::binfab::{Value, parse_sections};
         use libretrv_content::tables::{ItemDef, item_type};
         let crystal = &libretrv_world::data::Data::builtin().loot().gear.crystal;
@@ -3688,7 +3563,7 @@ mod tests {
     }
 
     #[test]
-    fn an_adventure_entry_keeps_what_every_world_sends_and_leaves_the_hubs_world_out() {
+    fn adventure_entry_omits_hub_world() {
         // The rich hub entry with a zone state among its world data and the two hub-only
         // services among its services.
         let service = |id: u64, name: &str| {
@@ -3823,13 +3698,13 @@ mod tests {
         assert_eq!(hub.world_data_messages(&at).len(), 6);
     }
 
-    /// The Drowned World's entry (notes/water/plan.md D1b test 3; OBSERVED conn 4 and conn 6,
-    /// notes/water/travel-entry.md sections 6 and 10) from a hub of the 28 services in another order
-    /// and two made-up ones: the 27 in its file's order, worldnpctags with its 0x3FE among them, the
-    /// hub's own two left out and the made-up ones after; portalservice's 0xAC empty; no `OnLoginBonus`; the
-    /// notices after the own line from the hub, before the permission state on a level switch.
+    /// The Drowned World's entry from a hub of the 28 services in another order and two made-up
+    /// ones. The 27 come in its file's order, worldnpctags with its 0x3FE among them, the hub's
+    /// own two left out and the made-up ones after. portalservice's 0xAC is empty. There is no
+    /// `OnLoginBonus`. The notices come after the own line from the hub, before the permission
+    /// state on a level switch.
     #[test]
-    fn the_drowned_worlds_entry_sends_its_services_in_its_order_and_its_notices_by_source() {
+    fn drowned_entry_orders_services() {
         use crate::protocol::delves::station;
         let drowned = libretrv_world::worlds::WorldKey::of("drowned")
             .unwrap()
@@ -3927,11 +3802,11 @@ mod tests {
         );
     }
 
-    /// Two players enter a world 100 s apart, 5 s and 105 s after it began: each entry tells the
+    /// Two players enter a world 100 s apart, 5 s and 105 s after it began. Each entry tells the
     /// world's own age, in `WORLD_DATA`'s f9 and in `WORLD_004DBA16` between the own privilege
-    /// event and the first service, with the day and hour of the official formula.
+    /// event and the first service. It comes with the day and hour of the official formula.
     #[test]
-    fn every_entry_tells_the_worlds_age_in_its_world_data_and_before_the_services() {
+    fn entry_tells_world_age_first() {
         use crate::protocol::{WORLD_DEFINITION_CLASS, WorldTime};
         use crate::world::actions::WorldClock;
         use libretrv_entity::{ObjectBuilder, ObjectView};
@@ -3992,10 +3867,10 @@ mod tests {
     }
 
     #[test]
-    fn a_message_that_does_not_read_typed_goes_out_as_captured() {
-        // A spawn whose id is on wire 2 (a struct writes it on wire 3), a service without an id,
-        // a notice that is not text, a second permission state, and a permission state's
-        // substitution its struct has no field for.
+    fn untyped_message_goes_as_captured() {
+        // A spawn whose id is on wire 2 (a struct writes it on wire 3), a service without an id
+        // and a notice that is not text. Also a second permission state, and a permission
+        // state's substitution its struct has no field for.
         let spawn = message(
             wire::WorldSpawnEntity::TYPE_ID,
             vec![
@@ -4076,7 +3951,7 @@ mod tests {
     }
 
     #[test]
-    fn a_whole_profile_and_an_unknown_starter_are_refused() {
+    fn refuses_profile_and_unknown_starter() {
         let mut lines = rich_lines(&[]);
         lines[0] = lines[0]
             .replace("trv-world-entry/2", "trv-world-entry/1")
@@ -4095,7 +3970,7 @@ mod tests {
     }
 
     #[test]
-    fn the_synthetic_entry_serves_built_players_without_an_install() {
+    fn synthetic_entry_needs_no_install() {
         // Every class available without a starter class, owned with one.
         let open = HubEntry::synthetic(None).unwrap();
         let owned = HubEntry::synthetic(Some(6)).unwrap();
@@ -4168,7 +4043,7 @@ mod tests {
     }
 
     #[test]
-    fn the_entry_gives_the_others_what_the_builder_builds() {
+    fn entry_shows_others_built_player() {
         let hub = HubEntry::synthetic(Some(0)).unwrap();
         let profile = PlayerProfile::new("Zq Player", 0, [63.5, 91.0, 64.5])
             .facing(1.0)
@@ -4196,8 +4071,8 @@ mod tests {
             hub.starter_items(),
             players.starter_items(hub.starter_class())
         );
-        // The others' entity carries the social id the own entity got at the entry: the local
-        // account id of the entry context.
+        // The others' entity carries the social id the player's own entity got at the entry: the
+        // local account id of the entry context.
         let at = EntryContext::new(3, "hub", WorldKind::Hub, 7, GLYPH, 77, [63, 91, 64])
             .with_profile(profile, ids.embedded);
         let loaded = hub.player_loaded_messages(&at);
@@ -4214,7 +4089,7 @@ mod tests {
     }
 
     #[test]
-    fn spawns_outside_the_kept_columns_are_left_out() {
+    fn drops_spawns_outside_kept_columns() {
         let hub = hub(&rich_lines(&[]));
         let spawns = |entry: &HubEntry| -> Vec<u64> {
             entry
@@ -4263,12 +4138,11 @@ mod tests {
     }
 
     /// The golden thread's hub NPCs: an entry holding Qubesly 01 and 03 gets a form-A spawn of each
-    /// other listed prefab, Qubesly 04 among them, under ids above the file's, sent with the world
-    /// data; its own Qubesly 01 and 03 are left alone, so the burst holds each listed place once.
-    /// Qubesly 04 brings 03's components but his requirements and quest marker, with his own path,
-    /// place, brain home and dialogue keys. An entry with none of them gets none.
+    /// other listed prefab, Qubesly 04 among them. They go under ids above the file's, sent with
+    /// the world data. Its own Qubesly 01 and 03 are left alone, so the burst holds each listed
+    /// place once.
     #[test]
-    fn the_hub_spawns_each_golden_thread_npc_it_lacks_once() {
+    fn hub_spawns_missing_thread_npcs() {
         let npcs = &libretrv_world::golden_thread::ThreadData::builtin().hub_npcs;
         assert_eq!(
             HubEntry::synthetic(None)
@@ -4391,11 +4265,11 @@ mod tests {
     }
 
     /// On the plaza a featured-biome prop keeps its place by the Title Registrar, which the
-    /// blueprint's marker moves and turns: a prop 3 blocks along +x of it, the registrar turned a
-    /// quarter (−90°, [`crate::protocol::placed_object_yaw`]), stands 3 blocks along +z of the
-    /// marker, on the floor, turned with it.
+    /// blueprint's marker moves and turns. A prop 3 blocks along +x of it, the registrar turned a
+    /// quarter (-90 degrees, [`crate::protocol::placed_object_yaw`]), stands 3 blocks along +z of the
+    /// marker. It stands on the floor, turned with it.
     #[test]
-    fn the_biome_props_follow_the_title_registrar_onto_its_marker() {
+    fn biome_props_follow_registrar() {
         let placed = |id: u64, prefab: &str, at: [f32; 3]| {
             let transform = crate::protocol::transform_component(at, None, Some(0.0));
             let message = crate::protocol::object_spawn(id, prefab, transform, at);
@@ -4434,7 +4308,7 @@ mod tests {
     /// A stand-in's form-A spawn is sent with its interaction requirement (0x1DE) holding no
     /// condition, its other components as they came; another prefab's is left as it is.
     #[test]
-    fn a_stand_ins_spawn_holds_no_interaction_requirement() {
+    fn stand_in_spawn_ungated() {
         const STAND_IN: &str = "npc/hub/qubesly_scriptable_01";
         const OTHER: &str = "npc/hub/qubesly_scriptable_02";
         let mut gate = Body::new(INTERACTION_REQUIREMENT_COMPONENT).unwrap();

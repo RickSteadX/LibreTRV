@@ -1,22 +1,23 @@
-# Fishing (libretrv_world::fishing): what the install does not hold. src per row. The poles, fish, baits,
-# pools and odds are the install's (libretrv_content::tables::FishingBook).
-liquids: {19: water, 65: water, 67: lava, 69: lava, 70: plasma, 71: plasma, 80: chocolate, 81: chocolate}  # FACT the nets' 0x7F6 and FUN_1406d5470
-honey: {kinds: [80, 81], bit: 0x20, src: "FACT FUN_1406d5470: chocolate with data bit 5 is honey, which no pole fishes"}
-junk: {item: item/fishing/boot, unbaited: 1.0, baited: 0.025, src: "FACT unbaited (tutorial text); WIKI 2.5 % baited"}
+# Fishing (libretrv_world::fishing): what the install does not hold. src: says where a value comes from: the install or the
+# exe, a capture ("seen") or the wiki. The poles, fish, baits, pools and odds are the install's
+# (libretrv_content::tables::FishingBook).
+liquids: {19: water, 65: water, 67: lava, 69: lava, 70: plasma, 71: plasma, 80: chocolate, 81: chocolate}  # The nets' 0x7F6 and FUN_1406d5470
+honey: {kinds: [80, 81], bit: 0x20, src: "FUN_1406d5470: chocolate with data bit 5 is honey, which no pole fishes"}
+junk: {item: item/fishing/boot, unbaited: 1.0, baited: 0.025, src: "unbaited (tutorial text); the wiki: 2.5 % baited"}
 birds:     # a pole whose junk is one of these in place of the boot, drawn evenly
   collections/fishing/bird_pole: [item/fishing/birdrod/blankscroll_code_01, item/fishing/birdrod/blankscroll_code_02, item/fishing/birdrod/blankscroll_code_03, item/fishing/birdrod/blankscroll_code_04, item/fishing/birdrod/blankscroll_code_05, item/fishing/birdrod/blankscroll_code_06, item/fishing/birdrod/blankscroll_code_07, item/fishing/birdrod/blankscroll_code_08, item/fishing/birdrod/used_ego_potion, item/fishing/birdrod/used_geodian_car, item/fishing/birdrod/used_net, item/fishing/birdrod/used_pinzoin]
-  src: "FACT the Tweeting Trawler (collections/fishing/bird_pole) and the 12 items tagged birdpole_trash; INFERRED from the tag that they are its junk (WIKI calls the pole cosmetic)"
+  src: "the Tweeting Trawler (collections/fishing/bird_pole) and the 12 items tagged birdpole_trash; inferred from the tag that they are its junk (the wiki calls the pole cosmetic)"
 waits:     # never drawn: a fish with one of these tags (but the tag of the pole cast with, `rods`), or whose file name holds one of these names
   tags: [enchantedrarefish, turtlerarefish, crabrarefish]
   names: [maxuber_, _school_]
-  src: "WIKI rod-only catches (the enchanted, turtle and crab rods; the Long Shade Depths' maxuber fish, difficulty 15); FACT the school fish are the 2026 event's (their 0x3B0 decay tag schoolfish_2026_event_reward)"
+  src: "the wiki: rod-only catches (the enchanted, turtle and crab rods; the Long Shade Depths' maxuber fish, difficulty 15); the school fish are the 2026 event's (their 0x3B0 decay tag schoolfish_2026_event_reward)"
 rods:      # a pole's own catches: with it cast, its tag's fish are drawn, in open liquid by the `rares` rows that name the tag, and in a pool (pools true) as the pool's rares, of any family
   collections/fishing/sword_pole: {tag: enchantedrarefish}
   collections/fishing/mastery02_pole: {tag: enchantedrarefish}
   collections/fishing/turtle_pole: {tag: turtlerarefish}
   collections/fishing/crab_pole: {tag: crabrarefish, pools: true}
-  src: "FACT the poles and the fish's tags; WIKI Lady of the Lake, Royal Reeler (enchanted fish instead of rare fish), Turtle Trawler (the 4 turtles instead of rare fish), Murkwater Mark's Mucker (the Deep Ones instead of rare fish, from pools); ours: a row or pool with none of them keeps its usual rare"
-rares:     # the open liquid's rare (WIKI Fish): the first row of the liquid whose rod the cast's pole opens (any pole without), whose `at` holds the place (anywhere without) and whose `from` and `to` hold the fished cell's height, and that names a fish of the liquid's list; its fish (item/fish/<name>) are drawn evenly. A place is a biome of biomes.yaml or a world kind
+  src: "the poles and the fish's tags; the wiki: Lady of the Lake, Royal Reeler (enchanted fish instead of rare fish), Turtle Trawler (the 4 turtles instead of rare fish), Murkwater Mark's Mucker (the Deep Ones instead of rare fish, from pools); chosen here: a row or pool with none of them keeps its usual rare"
+rares:     # the open liquid's rare (wiki Fish): the first row of the liquid whose rod the cast's pole opens (any pole without), whose `at` holds the place (anywhere without) and whose `from` and `to` hold the fished cell's height, and that names a fish of the liquid's list; its fish (item/fish/<name>) are drawn evenly. A place is a biome of biomes.yaml or a world kind
   water:
     - {rod: enchantedrarefish, from: 200, fish: [enchanted/rare_gryphon]}
     - {rod: enchantedrarefish, to: 20, fish: [enchanted/rare_merqubesly]}
@@ -59,25 +60,25 @@ rares:     # the open liquid's rare (WIKI Fish): the first row of the liquid who
     - {to: 55, fish: [plasma/plasma_rare_02]}
     - {from: 111, fish: [plasma/plasma_rare_03]}
     - {fish: [plasma/plasma_swordfish]}
-  src: "WIKI Fish (2023): each rare's place, height and pole; ours: the Lost Isles are pirate, the Sundered Uplands giantlands, the Drowned World's seas and Magical Atoll sea, Geode Topside geode_hub, the rows' order where the wiki leaves it; the Sky Realm's Dawnfish (day) and Moonfish (night) both at any hour, as trvd keeps no day"
+  src: "the wiki: Fish (2023): each rare's place, height and pole; chosen here: the Lost Isles are pirate, the Sundered Uplands giantlands, the Drowned World's seas and Magical Atoll sea, Geode Topside geode_hub, the rows' order where the wiki leaves it; the Sky Realm's Dawnfish (day) and Moonfish (night) both at any hour, as trvd keeps no day"
 pools:     # a pool's family, the first word of its file name a key here, and the species tags its catches carry; [] and a family not named take every pool fish
   coral: [pool_coral, pool_elemental]
   frog: [pool_frog, pool_anglerfish]
   slug: [pool_slug, pool_squid]
   shark: [pool_shark]
   mix: []
-  src: "FACT the pools' names (Coral & Elementals, Frogs & Anglers, Slugs & Squids, Shark (Rare)); INFERRED that the fish's pool_<species> tags are what a pool holds"
-starter_pole: collections/fishing/basic_pole   # ours: owned by default until Saltwater Sam's store is served
-cast_most_s: 5.0        # ours: a cast whose projectile has not made a lure by then is reset (the arc lands well inside 2 s)
-reel_end_s: 2.5         # ours: the catch lands this long after a reel whose end never comes; the client's own end comes 0.94-0.98 s after its begin (OBSERVED), so 2.5 leaves room for a tick and the link's jitter
-move_cancel: 0.05       # ours, a backstop at the client's own scale: a fisher whose reported position is this far across (x and z: a boat bobs) from its cast spot stops fishing (FACT the client cancels at any velocity)
+  src: "the pools' names (Coral & Elementals, Frogs & Anglers, Slugs & Squids, Shark (Rare)); inferred that the fish's pool_<species> tags are what a pool holds"
+starter_pole: collections/fishing/basic_pole   # owned by default until Saltwater Sam's store is served
+cast_most_s: 5.0        # a cast whose projectile has not made a lure by then is reset (the arc lands well inside 2 s)
+reel_end_s: 2.5         # the catch lands this long after a reel whose end never comes; the client's own end comes 0.94-0.98 s after its begin, so 2.5 leaves room for a tick and the link's jitter
+move_cancel: 0.05       # a backstop at the client's own scale: a fisher whose reported position is this far across (x and z: a boat bobs) from its cast spot stops fishing (the client cancels at any velocity)
 daily:     # the Daily Bonus's bonus fish: on these weekdays (Monday 0), and every day of a Bonus Week, each catch of a fish goes to this splitter's procs too
   splitter: abilities/daily/daily_fish_spawners_splitter
   days: [1]
-  src: "FACT the splitter and its 16 procs (20 %, a Patron's 40 %, 0x1DE patron); WIKI Daily Bonus: Gathering Day (Tuesday) 20 % bonus fish, Patrons 40 %; ours: a Bonus Week's every day"
-nets: {fish: 5, src: "WIKI Master Angler's Fishing Net: 5 fish at once while a lure is active; the shipped nets' 0x7F6 f1 is -3, read as none (FACT); ours: each fish one catch of the lure, the room asked one slot a fish"}
-nibble: {every_s: 60.6, step: [0.01, 0.03], src: "OBSERVED aw, na: each world's FishingService f0 rose by 0.010 to 0.030 every 60.6 s, from 0.0 at an adventure world's start, and stayed at 1.0 (na); INFERRED the step drawn evenly"}
-bite:     # the bite range's factor by weekday (Monday 0) and a Patron's p: (v - 1) x p + 1 for v of 1 or more, v / p below (FACT FUN_140663b80)
+  src: "the splitter and its 16 procs (20 %, a Patron's 40 %, 0x1DE patron); the wiki: Daily Bonus: Gathering Day (Tuesday) 20 % bonus fish, Patrons 40 %; chosen here: a Bonus Week's every day"
+nets: {fish: 5, src: "the wiki: Master Angler's Fishing Net: 5 fish at once while a lure is active; the shipped nets' 0x7F6 f1 is -3, read as none; chosen here: each fish one catch of the lure, the room asked one slot a fish"}
+nibble: {every_s: 60.6, step: [0.01, 0.03], src: "seen in aw, na: each world's FishingService f0 rose by 0.010 to 0.030 every 60.6 s, from 0.0 at an adventure world's start, and stayed at 1.0 (na); inferred the step drawn evenly"}
+bite:     # the bite range's factor by weekday (Monday 0) and a Patron's p: (v - 1) x p + 1 for v of 1 or more, v / p below (FUN_140663b80)
   days: {1: 0.5}
   patron: 1.5
-  src: "WIKI Daily Bonus: Tuesday's Gathering Day doubles fishing speed, triples a Patron's (so p 1.5 under the exe's rule; INFERRED, the exe reads p from a Patron table no capture holds); FACT the 103-457 and 103-459 dailybonus files hold no fishing modifier and no effect is a fishingrate, so the official day's factor is the server's"
+  src: "the wiki: Daily Bonus: Tuesday's Gathering Day doubles fishing speed, triples a Patron's (so p 1.5 under the exe's rule; inferred, the exe reads p from a Patron table no capture holds); the 103-457 and 103-459 dailybonus files hold no fishing modifier and no effect is a fishingrate, so the official day's factor is the server's"

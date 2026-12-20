@@ -1,7 +1,7 @@
-//! The Geode caves' skeleton (G0, plan §1.2): the data files read as their defaults, and a cave's
-//! world that opens through the factory's cave line on the stub ground, where a player joins,
-//! moves, lands, teleports, begins an interaction and leaves, every hook of those running and
-//! nothing told of the cave but the entry.
+//! The Geode caves' skeleton: the data files read as their defaults, and a cave's world that
+//! opens through the factory's cave line on the stub ground. There a player joins, moves,
+//! lands, teleports, begins an interaction and leaves. Every hook of those runs, and nothing
+//! of the cave is sent but the entry.
 
 use libretrv_store::NewWorld;
 use libretrv_world::geode::GeodeData;
@@ -13,7 +13,7 @@ use crate::world::host::geode::Ask;
 use crate::world::host::geode::world::ARRIVAL;
 
 #[test]
-fn a_cave_opens_on_the_stub_ground_and_runs_its_hooks_quietly() {
+fn cave_opens_on_stub_ground() {
     assert!(GeodeData::parse().is_ok());
 
     let mut f =
@@ -81,7 +81,7 @@ fn a_cave_opens_on_the_stub_ground_and_runs_its_hooks_quietly() {
         "on_tick",
     ];
     assert_eq!(called, ran);
-    // G1's entry the one thing told (`libretrv_world::geode::visits`).
+    // The cave's entry the one thing told (`libretrv_world::geode::visits`).
     let entered = libretrv_world::geode::events::CaveEvent::Entered {
         letter: 'b',
         fresh: true,

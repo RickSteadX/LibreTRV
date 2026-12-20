@@ -1,18 +1,6 @@
 //! Byte and link accounting: what each connection moved on the wire, per player and in all, and
 //! the day's totals kept across restarts, for `trvctl net` and the optional `network.budget`.
 //! It measures and warns; it never holds anything back.
-//!
-//! - Every [`crate::net::Conn`] counts the bytes its socket took and gave ([`Link`]): after
-//!   deflate, encryption and framing, the TCP payload. The packets' headers (IP, TCP, a tunnel's)
-//!   are not in it, and a metered link counts them too.
-//! - Once a second [`serve`] folds them into the totals: in all since the start, per player (the
-//!   connections of its session, across world changes) and per UTC day. The days are written
-//!   beside the database every minute and at shutdown, and read back at the start.
-//! - Every few seconds each connection's TCP state is read from the kernel ([`diag`]): smoothed
-//!   round trip, its variation and the share sent again.
-//! - With `network.budget`, the first time a period's bytes (both ways) pass 50, 75 and 90 % of
-//!   it, a warning goes to the log, to the telemetry (`pressure`/`budget_50`, ...) and as a system
-//!   line to the accounts of `admin.chat_accounts` in game.
 
 pub(crate) mod diag;
 
@@ -46,9 +34,7 @@ pub enum BudgetPeriod {
 /// about at 50, 75 and 90 %.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Budget {
-    /// The bytes.
     pub bytes: u64,
-    /// The period.
     pub period: BudgetPeriod,
 }
 
@@ -64,13 +50,13 @@ pub(crate) struct BudgetWarning {
 /// The shares of a budget that warn, in percent.
 pub(crate) const BUDGET_WARNINGS: [u8; 3] = [50, 75, 90];
 
-/// How long a connection's rate is measured over; ours.
+/// How long a connection's rate is measured over.
 const RATE_WINDOW: usize = 10;
 
-/// Every how many folds the connections' TCP state is read; ours.
+/// Every how many folds the connections' TCP state is read.
 const TCP_EVERY: u64 = 5;
 
-/// Every how many folds the days are written; ours.
+/// Every how many folds the days are written.
 const WRITE_EVERY: u64 = 60;
 
 /// Days of totals kept in the file: two months, enough for a month's budget.
@@ -123,7 +109,6 @@ pub(crate) struct Link {
     account: AtomicU64,
     /// Bytes read from the socket.
     pub(crate) read: AtomicU64,
-    /// Bytes written to it.
     pub(crate) written: AtomicU64,
 }
 
@@ -197,7 +182,7 @@ struct Book {
     in_period: Option<(String, Moved, Instant)>,
 }
 
-/// The server's accounting (module docs).
+/// The server's accounting.
 pub(crate) struct Traffic {
     links: Mutex<HashMap<u64, Arc<Link>>>,
     next: AtomicU64,
@@ -277,7 +262,7 @@ impl Traffic {
         lock(&self.links).values().cloned().collect()
     }
 
-    /// Folds what the live connections moved since the last call into the totals (module docs),
+    /// Folds what the live connections moved since the last call into the totals,
     /// reading their TCP state with `diag` when given; the warning a budget share passed asks
     /// for, if any.
     pub(crate) fn fold(&self, diag: Option<&mut Diag>, now: Instant) -> Option<BudgetWarning> {
@@ -290,9 +275,7 @@ impl Traffic {
     }
 
     /// [`Traffic::fold`] of `links`, live when the caller listed them, each with its TCP state
-    /// when read. A link that closed since is [`Traffic::close`]'s to fold: under the book's lock
-    /// it is skipped, else its bytes would count twice and its entry stay behind. (The book's
-    /// lock is taken before the links', which `close` never holds together.)
+    /// when read.
     fn fold_links(
         &self,
         links: Vec<(Arc<Link>, Option<TcpSample>)>,
@@ -627,7 +610,7 @@ fn write_saved(file: &Path, saved: &Saved) -> std::io::Result<()> {
     std::fs::rename(&temporary, file)
 }
 
-/// The accounting's timer on `shared`'s tracker until shutdown (module docs): a fold every
+/// The accounting's timer on `shared`'s tracker until shutdown: a fold every
 /// second, the TCP state every [`TCP_EVERY`], a write every [`WRITE_EVERY`], and the budget's
 /// warnings.
 pub(crate) fn serve(shared: &Arc<Shared>) {
@@ -689,7 +672,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_budget_warns_once_at_each_share_it_passes_and_never_holds_back() {
+    fn budget_warns_once_per_share() {
         let budget = Budget {
             bytes: 1000,
             period: BudgetPeriod::Day,
@@ -722,7 +705,7 @@ mod tests {
     /// A connection that closes while a fold reads the TCP state of the links it listed is
     /// counted once, by its close, and leaves no entry in the book.
     #[test]
-    fn a_link_closed_during_a_fold_counts_once() {
+    fn closed_link_counts_once() {
         let traffic = Traffic::new(None, None);
         let link = traffic.open(None, Role::World);
         link.written.store(300, Ordering::Relaxed);

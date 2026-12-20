@@ -1,43 +1,5 @@
-//! The game actions: what trvd answers when a player acts in game, and what it shows the other
-//! players of it (docs/research/s7-net-events.md sections 5 to 8, ranked in section 15;
-//! docs/research/s7-action-content.md for the game data behind them).
-//!
-//! The game connection (`crate::world::game`) hands each client event of [`net_event::ACTION_EVENTS`]
-//! to [`Actions::on_event`] and sends the player's frames at once, the others' through the world
-//! host ([`super::host::WorldHost::relay`]) and the ability inputs through the player's inbox
-//! ([`super::inbox`]). Answers due later come from [`Actions::due`] at [`Actions::next_due`].
-//!
-//! | Client event | To the player | To the others in range |
-//! |---|---|---|
-//! | `Ping (f64 time, f64 0)` | `Ping (time, world clock)` at once | nothing |
-//! | (in game, every `timeouts.world_time_sync`, 60 s) | `ReceiveWorldTimeSynchronization (world clock)` on entity 12 | nothing |
-//! | `SetInput (f32, f32 yaw, int keys, f32, f32)` | nothing | `SetRotationLocal (quaternion about y)` when the yaw changed, at most every [`FACING_INTERVAL`]; when the keys changed, an update of the input 0x24 with them and the locomotion state 0x58 they select ([`protocol::input_update`]), reliably |
-//! | `BeginJumpWithId (n)` | nothing | `DisableWingsMovement` and `BeginJumpWithId (n)` in one frame |
-//! | `EndJumpWithId (n)` | nothing | `EndJumpWithId (n)` |
-//! | `MovementUpdate` with velocity y 0 while a jump is not ended ([`Actions::landed`]) | `LandedJumpWithId (n)` | the same |
-//! | `EnableWingsMovement` | 0xA2 kind 2 and the 0x84 hide mask; nothing while gliding, as after the wings' `SetClientMounted (2, 13)` | `EnableWingsMovement`, then 0xA2 kind 2 with slot 13 from foot, without a slot from a conveyance, and the mask; the event alone while gliding |
-//! | `DisableWingsMovement` | while gliding: 0xA2 back to the conveyance before, and the mask | while gliding: `DisableWingsMovement` and the gliding 0x1EA's `Deactivate`, then the same with the slot; otherwise nothing, since every jump starts with one and the jump's relay carries it |
-//! | `SetClientMounted (state, slot)` | 0xA2 kind (-1 for state 0), and the mask with reason 1 set or cleared; slot 13 starts a glide from foot | the same, 0xA2 with the slot, after the gliding 0x1EA's `Deactivate` when it ends a glide |
-//! | `HideEquipmentSlot (0, hide, reason)` | the mask | the same |
-//! | any event while a held no-ride blocks rides (the world host's `RideBlocked`), or while the player rides a kind its world bars (a PvP match's map rules) | first, the end of the ride or glide the player is on, as above; `SetClientMounted` and `EnableWingsMovement` of a barred kind answered with 0xA2 on foot and the mask; a `SetClientMounted` while a no-ride holds also told to the world host, for a conveyance form's bar and way out (`host::forms`) | the end alone, once |
-//! | `BeginOrQueueInteraction (subject, counter, path)` | an ability the engine runs ([`EngineAbilities`]), in full (every class's, a thrown item's, a conveyance's launcher): nothing, the begin goes to the inbox with its mode, a listed class's 0x6C swinging as a class ability's below; a conveyance (an item holding 0xA0): `CooldownComplete (path)` after [`COOLDOWN_AFTER_USE`] (`SetClientMounted` does the mounting); a conveyance's launcher the engine cannot run: `CancelInteractionRPC (counter)`, as for any other subject; `ability_homeworld` in a hub: `TeleportTo (spawn)` after [`HOMEWORLD_CHANNEL`], elsewhere a world change to the hub after it (`crate::travel`); `ability_reviver`: its 0x182's `SetTarget` tombstone's player raised once its channel ran its 0x182's length (`libretrv_world`'s `revive`); a class basic attack: [`Swings`]; another class ability: [`AbilityStrike`]; an item that places an object (`libretrv_world::ObjectCatalog`), a block item (`placeable/block/...`, or one whose cell carries a body: a seed, a fishing pool) and the other `ability_` items (dodge, block removal): nothing, the item and the block tool remembered for the RPCs; a world interactive (an empty path: a chest, a bench): nothing, the client opens its window; a fishing pole (`collections/fishing/`): nothing, the begin goes to the inbox as a cast or a reel (`libretrv_world::fishing`), the world host taking it for the bar's slot-27 pole alone, else `CancelInteractionRPC (counter)` and `CancelFishing`; a key a vault's lock takes (`libretrv_world::locks`): nothing, the world host opens the vault with it or cancels it; a watering can or the Insta-Grower (an item holding 0x3AE or 0x1C6): nothing, the world host waters or grows at the end of its hold, which the client does not end once it is full (OBSERVED for a golden can, the 103-463 water capture); a lockbox (an item with 0x1E2): nothing, the client opens its LOOT BOX window (`libretrv_world::lootbox`); a Club Card (an item with 0x19E): nothing, the client prompts for the club's name and sends `Consume` (`crate::clubs`); a ring box (an item whose 0x31C spawn carries a `ring<Rarity><Stat>` tag, `libretrv_world::lootbox::LootboxBook::ring_box`), a boost, a mysticism potion or an item used by its effects alone (`libretrv_world::boosts`), a bait (`libretrv_world::baits`), an adventure crystal (an item holding 0x336 and 0x62 f23, `libretrv_world::adventures`) or a gearcraft item (`libretrv_world::gearcraft::item_roots`): nothing, the world host uses it up ([`super::EQUIP_ANSWER_DELAY`] later) or cancels it; a coin (an item holding 0x1FC): nothing, the client opens its store page; an unlocker (0x26C): `OnProductLoaded (product)` of the product it gives (`super::content::Catalog::loaded`), cancelled when the catalogue gives none; any other subject: `CancelInteractionRPC (counter)` at once. Every begin but an engine-run one also goes to the inbox as an `Other` | `BeginInteraction (subject)` and the cancel, a conveyance's never dropped (it toggles their copies' mount state, [`protocol::MountState`]); nothing for an engine-run ability, whose begin the engine tells |
-//! | `EndOrQueueInteraction (counter, path)` | an engine-run counter's: to the inbox; otherwise it stops the teleport, or the swings, the counter names, a key's or a garden item's goes to the world host, which ends the vault's opening or the hold it began, and a pole's to the inbox | `EndInteraction ()`, but for an engine-run counter |
-//! | `BeginOrQueueInteraction` of a picker of a listed class (`AbilityUses::picker`), or of a fuel picker | nothing, the begin goes to the inbox, where the world host turns it into the item the picker plays; a melee pick's swings as the world host answers ([`Answer::picker_begin`]), held for a basic attack's pick, else once ([`picked_held`]), the keys they reach posted beside their strikes ([`Actions::post_strikes`]) | what the engine tells, the picker's id for the item's |
-//! | `ReceiveItemRPCFromClient (item, rpc, int, counter, payload)` | `VerifySlot (slot)` on 162 of a picker's counter: to the inbox, where a wrong slot cancels the use; of an engine-run counter or item, `SetProjectileOrigin (origin, direction, ..)` and `SetDirection (direction, target)`: to the inbox, the latter the point of an icicle, `SetPositionTarget (target, position)` on the dash (60) too, a teleport's or a charge's, `SetProjectileOriginAndFire (origin, direction)` on the breath (204) too, a picked use's shot after the item it names (`AbilityInput::Retier`); `SetProjectileOrigin` of another class ability, not on the launcher (273): a shot ([`AbilityStrike`]); `SetAimDirectionAndFire (aim)` on the thrower (57), the charged throw (380) or a fishing net (1020): to the inbox as a throw, of another route's predicted thrower with counter 0, for its draw alone with no drain of its own ([`Actions::throw_rpc`]); every one not engine-run on a drawing component (0xBA 93, 0xBE 95, 0x222 273, 0x2FC 382): to the inbox too, for its draw, with no drain of its own; `SetPlacement`, `DamageBlocks`, `ConfirmBlockDestruction`: a build request for the world host (`crate::world::build`), which answers on the map-data connection (a placed object as a spawn on the world connection); `SetClientCasting (bool)` and `SetAimDirection (vec3f aim)` on the pole (256) of a pole a begin held: to the inbox (`libretrv_world::fishing`); other RPCs: nothing, the name logged once | nothing |
-//! | `SetMode (mode)` | the quick-slot component 0x5E with the mode ([`protocol::build_mode_update`]); the mode to the inbox | the same |
-//! | `SetFixtureQuickSlotAndMode (slot)` | with no fixture slot held, 0x5E with the slot as the fixture quick slot and the selected one and build mode ([`protocol::fixture_slot_update`]), the mode to the inbox; -1 with one held, both emptied | the mode as `SetMode`'s, when it is set |
-//! | `StartEmote (int emote)`, 1 to [`MAX_EMOTE`] | nothing | `StartEmote (emote)` ([`protocol::start_emote`]) |
-//! | `StartSpecial (string anim, bool)`, a plain name of at most [`MAX_SPECIAL`] bytes | nothing | `StartClientSpecial (anim, bool)` ([`protocol::start_client_special`]) |
-//! | `RequestImmediateRespawn ()` | the world host respawns a dead player whose respawn is allowed ([`super::host::WorldHost::respawn`]): the respawn, which the others see too | the same |
-//! | `UserRequestRemoveEffect (i64 effect)` | the world host ends the effect if its player may remove it ([`super::host::WorldHost::click_off`]): the end, which the others see too | the same |
-//! | `ResyncRNG (i64 seed)` | nothing: the inbox, which reseeds the player's shot generator | nothing |
-//! | `FinishPing`, `FinishTeleport` | nothing; a `FinishTeleport` goes to the world host for a delve's hooks | nothing |
-//!
-//! The forms, receivers and delays are OBSERVED in S1 and s1b (s7-net-events); answering at once,
-//! the echoed ping time, the quaternion of a yaw and the cancel as a refusal are INFERRED. The
-//! actor field of a client event is not trusted, and parameters are never logged. A connection
-//! has at most [`RELAYS_IN_FLIGHT`] relays and drains waiting on the store thread and drops the
-//! rest, counting the relays, as it does movement ([`super::host::TICKS_IN_FLIGHT`]).
+//! Game actions: how trvd answers when a player acts in game, and what it shows the other
+//! players.
 
 use std::collections::{BTreeMap, BTreeSet, HashSet, VecDeque};
 use std::sync::Arc;
@@ -74,29 +36,25 @@ use crate::server::Shared;
 use crate::store_actor::WorldHandle;
 use crate::telemetry::Outcome;
 
-/// How long after a conveyance's `BeginOrQueueInteraction` its `CooldownComplete` goes out: 0.6 s
-/// (OBSERVED 0.46 to 0.65 s after 34 of 34 mount, magrider and wings uses; s7-net-events section
-/// 8).
+/// How long after a conveyance's `BeginOrQueueInteraction` its `CooldownComplete` goes out: 0.6
+/// s. The official server took 0.46 to 0.65 s after mount, magrider and wings uses.
 pub(crate) const COOLDOWN_AFTER_USE: Duration = Duration::from_millis(600);
 
-/// The highest movement-key bit set `SetInput` relays: bits 0 to 6 occurred in S1 (OBSERVED,
-/// s7-net-events section 5.3); ours.
+/// The highest movement-key bit set `SetInput` relays: bits 0 to 6 occurred in S1.
 pub(crate) const MAX_KEYS: i64 = 0x7f;
 
-/// The highest emote number the client names (FACT, its name table `FUN_1405c0c50`: 1 to 10, and
+/// The highest emote number the client names (its name table `FUN_1405c0c50`: 1 to 10, and
 /// 11 for the sleep again).
 pub(crate) const MAX_EMOTE: i64 = 11;
 
-/// How long `ability_homeworld` channels before its `TeleportTo`: 2.1 s (OBSERVED 2.115 and
-/// 2.128 s; the ability's data says 2.0 s; s7-net-events section 7.3, s7-action-content section
-/// 3.2).
+/// How long `ability_homeworld` channels before its `TeleportTo`: 2.1 s (2.115 and
+/// 2.128 s; the ability's data says 2.0 s).
 pub(crate) const HOMEWORLD_CHANNEL: Duration = Duration::from_millis(2100);
 
-/// Shortest time between two facings relayed for one player: 0.25 s, the official cadence
-/// (OBSERVED median, s7-net-events section 5.3).
+/// Shortest time between two facings relayed for one player: 0.25 s, the official cadence.
 pub(crate) const FACING_INTERVAL: Duration = Duration::from_millis(250);
 
-/// Most relays of one connection waiting for the store thread; ours, as
+/// Most relays of one connection waiting for the store thread, as
 /// [`super::host::TICKS_IN_FLIGHT`] for movement.
 pub(crate) const RELAYS_IN_FLIGHT: usize = 32;
 
@@ -127,52 +85,50 @@ macro_rules! post_bounded {
     };
 }
 
-/// Most answers one connection keeps waiting (cooldowns, teleports); more are not scheduled. Ours:
-/// the official client has a use or two in flight.
+/// Most answers one connection keeps waiting (cooldowns, teleports); more aren't scheduled.
+/// The official client has a use or two in flight.
 pub(crate) const MAX_TIMERS: usize = 16;
 
-/// Longest item path trvd repeats in a `CooldownComplete`; a longer one is not taken for a
-/// conveyance. Ours: prefab paths are tens of bytes.
+/// Longest item path trvd repeats in a `CooldownComplete`; a longer one isn't taken for a
+/// conveyance. Prefab paths are tens of bytes.
 pub(crate) const MAX_PATH: usize = 256;
 
-/// Largest `HideEquipmentSlot` reason taken. The reasons are bits of the hide mask (OBSERVED 1 and
-/// 8); ours.
+/// Largest `HideEquipmentSlot` reason taken. The reasons are bits of the hide mask (1 and
+/// 8).
 pub(crate) const MAX_HIDE_REASON: i64 = 1 << 30;
 
-/// The equipment's slot types, the length of 0x84 field 2 (FACT, the table at `0x141351520`).
+/// The equipment's slot types, the length of 0x84 field 2 (the table at `0x141351520`).
 const EQUIPMENT_SLOTS: u64 = 53;
 
 /// A held class basic attack swings this long after its begin, then every [`SWING_PERIOD`]
-/// (OBSERVED: the first hit 0.19 to 0.36 s after the begin, then a median of 0.407 s;
-/// docs/research/s8-combat.md section 3.2). A class ability strikes once, [`FIRST_SWING`] after
-/// its begin (ours).
+/// (the first hit 0.19 to 0.36 s after the begin, then a median of 0.407 s).
 pub(crate) const FIRST_SWING: Duration = Duration::from_millis(300);
 pub(crate) const SWING_PERIOD: Duration = Duration::from_millis(400);
 
-/// A swing due this soon after the attack's end still runs (s8-combat section 8.1), and the first
-/// swing always does: a click, whose end comes before it, swings once (OBSERVED, s8-combat
-/// section 3.2: holds of 0.07 s and more, a hit 0.14 s after the release).
+/// A swing due this soon after the attack's end still runs, and the first swing
+/// always does: a click, whose end comes before it, swings once (holds of 0.07 s
+/// and more, a hit 0.14 s after the release).
 pub(crate) const SWING_GRACE: Duration = Duration::from_millis(150);
 
-/// Longest trvd swings for a held basic attack whose end never comes; ours.
+/// Longest trvd swings for a held basic attack whose end never comes.
 pub(crate) const MAX_HOLD: Duration = Duration::from_secs(30);
 
-/// Most item RPC names one connection logs (each once); ours.
+/// Most item RPC names one connection logs (each once).
 const MAX_RPC_NAMES: usize = 64;
 
-/// A shot counts only within this long of the begin of a class ability's interaction (OBSERVED:
-/// projectile spawns 0.09 to 0.16 s after `SetProjectileOrigin`; s8-combat section 8.2 takes a
-/// shot only within an open interaction), and at most [`SHOTS_PER_SECOND`] of them; ours.
+/// A shot counts only within this long of the begin of a class ability's interaction, and
+/// at most [`SHOTS_PER_SECOND`] of them. Official projectile spawns come 0.09 to 0.16 s
+/// after `SetProjectileOrigin`, and a shot is taken only within an open interaction.
 pub(crate) const SHOT_WINDOW: Duration = Duration::from_secs(15);
 pub(crate) const SHOTS_PER_SECOND: u32 = 12;
 
 /// The components whose `SetProjectileOrigin` follows a draw from the client's shot generator, by
-/// the index the RPC's int carries (a wire id is twice its index, OBSERVED 116 of 116): the 0xBA's
-/// (FACT, docs/research/abilities-icemage.md section 3.7), the 0xBE's, one draw per counter when
-/// its charge map holds the key it begins at, 0 (FACT `FUN_1406422e0`, `FUN_140642460`;
-/// [`AbilityInput::ChargedShot`]), the 0x222's (FACT `FUN_14065aa60`, `FUN_140659d10`), and the
-/// 0x2FC's, once per bullet (FACT `FUN_140697cf0`, [`AbilityInput::FanShot`]), and the 0x7E0's,
-/// once per bullet of the row its fuel meets (FACT `FUN_14067e4f0`), as a fan's.
+/// the index the RPC's int carries (a wire id is twice its index). These are the 0xBA's, and the
+/// 0xBE's, one draw per counter when its charge map holds the key it begins at, 0
+/// (`FUN_1406422e0`, `FUN_140642460`; [`AbilityInput::ChargedShot`]). Also the 0x222's
+/// (`FUN_14065aa60`, `FUN_140659d10`), and the 0x2FC's, once per bullet (`FUN_140697cf0`,
+/// [`AbilityInput::FanShot`]). Then the 0x7E0's, once per bullet of the row its fuel meets
+/// (`FUN_14067e4f0`), as a fan's.
 const DRAWING_COMPONENTS: [i64; 5] = [
     93,
     net_event::CHARGED_COMPONENT,
@@ -181,20 +137,19 @@ const DRAWING_COMPONENTS: [i64; 5] = [
     net_event::MULTISHOT_COMPONENT,
 ];
 
-/// The thrower 0x72's index, which its `SetAimDirectionAndFire (vec3f aim)` carries (FACT
-/// `FUN_1407aaa60` sends it, `FUN_1407aa9e0` is the authority's slot 22).
+/// The thrower 0x72's index, which its `SetAimDirectionAndFire (vec3f aim)` carries
+/// (`FUN_1407aaa60` sends it, `FUN_1407aa9e0` is the authority's slot 22).
 const THROWER_RPC_COMPONENT: i64 = 57;
 
-/// The charged throw 0x2F8's index, which its own `SetAimDirectionAndFire` carries (INFERRED from
-/// the wire / 2 rule; one on 57 is taken too). The index is the 0x2F8's alone (FACT, the schema).
+/// The charged throw 0x2F8's index, which its own `SetAimDirectionAndFire` carries, by the wire /
+/// 2 rule. One on 57 is taken too. The index is the 0x2F8's alone.
 const CHARGED_THROW_RPC_COMPONENT: i64 = 380;
 
-/// A fishing net's 0x7F8 index, which its `SetAimDirectionAndFire` carries (FACT the schema's
+/// A fishing net's 0x7F8 index, which its `SetAimDirectionAndFire` carries (the schema's
 /// index and the component's one net event; `libretrv_world::nets`).
 const NET_RPC_COMPONENT: i64 = 1020;
 
-/// The recall to the hub, the one interaction trvd carries out (OBSERVED path, s7-net-events
-/// section 7.1; its form, section 7.3).
+/// The recall to the hub, the one interaction trvd carries out (path and form as seen).
 const HOMEWORLD_PATH: &[u8] = b"ability_homeworld";
 /// The ally revive in bar slot 21 (`libretrv_world`'s `revive`).
 const REVIVER_PATH: &[u8] = libretrv_world::REVIVER.as_bytes();
@@ -202,26 +157,25 @@ const REVIVER_PATH: &[u8] = libretrv_world::REVIVER.as_bytes();
 /// the install's (`ability_reviver`'s 0x182 s1 f0; [`Actions::revive_channel`]).
 const REVIVE_CHANNEL: Duration = Duration::from_secs(4);
 /// An end of the revive's interaction this near its channel's end completes it, as the client
-/// ends its own channel when it is full (ours).
+/// ends its own channel when it is full.
 const REVIVE_SLACK: Duration = Duration::from_millis(250);
 
 /// The class abilities (`abilities/<class>/...`) and the player's own ability items
 /// (`ability_dodge`, `ability_delete_block`, `ability_homeworld`), whose interactions are never
-/// cancelled (OBSERVED, s7-net-events section 7.1, s8-combat section 8).
+/// cancelled.
 const CLASS_ABILITY_PREFIX: &[u8] = b"abilities/";
 const ABILITY_ITEM_PREFIX: &[u8] = b"ability_";
 
-/// Where the fishing poles live, whose begins cast and reel (FACT, the install's
+/// Where the fishing poles live, whose begins cast and reel (the install's
 /// `collections/fishing/*_pole`; `libretrv_world::fishing`).
 const POLE_PREFIX: &[u8] = b"collections/fishing/";
 
-/// The block items, whose interactions place blocks (OBSERVED, s7-net-events section 7.1;
-/// `libretrv_world::BLOCK_ITEM_PREFIX`), and those whose cell carries a body, the seeds and the
-/// fishing pools ([`Context::blocks`]).
+/// The block items, whose interactions place blocks (`libretrv_world::BLOCK_ITEM_PREFIX`), and
+/// those whose cell carries a body, the seeds and the fishing pools ([`Context::blocks`]).
 const BLOCK_ITEM_PREFIX: &[u8] = libretrv_world::BLOCK_ITEM_PREFIX.as_bytes();
 
-/// Most interactions whose held item a connection remembers for their block and object RPCs; ours
-/// (a client has one or two open).
+/// Most interactions whose held item a connection remembers for their block and object RPCs. A
+/// client has one or two open.
 pub(crate) const MAX_HELD: usize = 8;
 
 /// The largest quick-slot mode (`KQuickSlotMode` Discovery, 3).
@@ -252,7 +206,7 @@ pub(crate) struct EngineAbilities {
     /// The abilities the engine runs, with how their shots hit.
     runs: BTreeMap<String, ShotHit>,
     /// Every thrower whose client predicts its throw (0x72 f12, a 0x2F8's too), whose
-    /// `SetAimDirectionAndFire` draws whatever route its begin took (FACT `FUN_1407a9b70`).
+    /// `SetAimDirectionAndFire` draws whatever route its begin took (`FUN_1407a9b70`).
     predicted: BTreeSet<String>,
     /// The conveyances, every item holding 0xA0, whose use `SetClientMounted` serves.
     conveyances: BTreeSet<String>,
@@ -312,10 +266,8 @@ impl EngineAbilities {
         let mut predicted = BTreeSet::new();
         for ability in abilities.iter() {
             if matches!(&ability.kind, UseKind::Thrower(throw) if throw.predicted) {
-                // A bag item never equips (0x82 f0 none, 0 or −1, `Equip::slot_type`); a class's
-                // throw, named or picked, equips to its bar's slot and keeps its route. A thrown
-                // creature, a piñata, the engine bears or cancels, a Bobble
-                // Pod's drawn by its impact too.
+                // A bag item never equips (0x82 f0 none, 0 or -1, `Equip::slot_type`); a class's
+                // throw, named or picked, equips to its bar's slot and keeps its route.
                 let bag = ability.slot_type.is_none_or(|slot| slot <= 0);
                 let creature = !thrown_creatures(abilities, prefabs, &ability.path).is_empty();
                 if bag && (abilities.engine_ready(&ability.path) || creature) {
@@ -516,12 +468,8 @@ fn shot_input(
 // the world clock
 
 /// One world's clock in seconds, shared by the game connections of its instance: the world's age
-/// since it began (OBSERVED, the new-account capture: every entry told the world's own age, a new
-/// adventure world a few seconds, a hub its minutes; `crate::protocol::WorldTime`). Each entry
-/// tells it in `WORLD_DATA` f9 and `WORLD_004DBA16`, and the client's `MovementUpdate`, `Confirm`
-/// and `Ping` carry it on from there, so a late joiner shares the first one's sky and no client
-/// sets it. `ReceiveWorldTimeSynchronization` goes on whole world minutes (OBSERVED, 24 of 24 at
-/// k·60 s + 0 to 40 ms; [`WorldClock::next_sync`]).
+/// since it began. In the new-account capture every entry told the world's own age, a new
+/// adventure world a few seconds, a hub its minutes (`crate::protocol::WorldTime`).
 #[derive(Debug)]
 pub(crate) struct WorldClock {
     /// When the world began.
@@ -550,7 +498,7 @@ impl WorldClock {
     }
 
     /// The first time from `at` on that the clock reads a whole multiple of `period`, when the
-    /// world's time synchronization falls due (module docs).
+    /// world's time synchronization falls due.
     pub(crate) fn next_sync(&self, at: std::time::Instant, period: Duration) -> std::time::Instant {
         let period = period.as_secs_f64();
         if period <= 0.0 {
@@ -588,11 +536,10 @@ impl Default for Ride {
 /// What a player rides after a change, for the world host ([`super::host::WorldHost::ride`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Riding {
-    /// The slot of the conveyance, through a glide the one ridden before it, the wings' 13
-    /// through one from foot that the client mounted (`None` on foot and in a glide from foot it
-    /// did not): the one whose launcher it begins.
+    /// The slot of the conveyance, through a glide the one ridden before it. Through one from
+    /// foot that the client mounted, the wings' 13 (`None` on foot and in a glide from foot it
+    /// did not). It is the slot whose launcher it begins.
     pub(crate) slot: Option<i64>,
-    /// The conveyance's kind.
     pub(crate) kind: i64,
     /// The slot the others are told: none through a glide from a conveyance.
     pub(crate) shown: Option<i64>,
@@ -654,7 +601,6 @@ pub(super) type Relay = (Vec<RawMessage>, Delivery);
 /// ([`super::host::WorldHost::attack_blocks`]).
 #[derive(Debug, Clone, PartialEq)]
 pub(super) struct Attack {
-    /// The strike.
     pub(super) strike: Strike,
     /// The ability's prefab path, as `BeginOrQueueInteraction` named it.
     pub(super) ability: Option<Bytes>,
@@ -768,7 +714,6 @@ impl Answer {
 pub(super) struct Context<'a> {
     /// The player's entity id.
     pub(super) entity: u64,
-    /// Its world's clock.
     pub(super) clock: &'a WorldClock,
     /// Where `ability_homeworld` sends the player: the hub's spawn, `None` outside a hub (a recall
     /// from another world is a world change to the hub, [`Actions::take_recall`]).
@@ -792,8 +737,7 @@ pub(super) struct Context<'a> {
     pub(super) loot_tags: &'a LootTags,
     /// The abilities the engine runs.
     pub(super) engine: &'a EngineAbilities,
-    /// The event's field 4, the component that handles it: an item RPC's container (s7-net-events
-    /// section 3.2).
+    /// The event's field 4, the component that handles it: an item RPC's container.
     pub(super) component: Option<u32>,
     /// The store's catalogue, which names an unlocker's product.
     pub(super) catalog: Option<&'a Catalog>,
@@ -837,16 +781,15 @@ impl<'a> Context<'a> {
 }
 
 /// When a held basic attack's hits fall when its ability's swings are read from the install
-/// ([`super::host::WorldHost::swing_plan`]): the client plays one swing after another at its
-/// attack speed, each the next variant of the ability's cycle, the next one beginning at the
-/// last one's `interruptible` event, and its melee component hits at each hit window and single
-/// hit (FACT, the swing animations and their set, docs/research/w13c-granny-swings.md section 4;
-/// the timing OBSERVED on rig 2). Times are in seconds of the animations at speed 1.
+/// ([`super::host::WorldHost::swing_plan`]). The client plays one swing after another at its
+/// attack speed, each the next variant of the ability's cycle. The next one begins at the last
+/// one's `interruptible` event. Its melee component hits at each hit window and single hit (the
+/// swing animations and their set; the timing seen with the real client). Times are in seconds
+/// of the animations at speed 1.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct SwingPlan {
     /// The variant the first swing plays.
     pub(crate) start: usize,
-    /// Its variants.
     pub(crate) variants: Vec<PlannedSwing>,
 }
 
@@ -865,7 +808,6 @@ pub(crate) struct PickedSwings {
 /// One variant of a [`SwingPlan`].
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct PlannedSwing {
-    /// Its hits' times.
     pub(crate) hits: Vec<f32>,
     /// The text keys it plays that a 0x278 of the content names, in time order: seconds, key.
     pub(crate) keys: Vec<(f32, String)>,
@@ -873,8 +815,8 @@ pub(crate) struct PlannedSwing {
     pub(crate) next_at: f32,
     /// The next swing's variant.
     pub(crate) after: usize,
-    /// How fast the client plays it: the attack speed stat × 0.01 for a variant the set scales
-    /// (FACT, the "Attack Speed" parameter, `FUN_140777aa0` at `0x140778605`, through the
+    /// How fast the client plays it: the attack speed stat * 0.01 for a variant the set scales
+    /// (the "Attack Speed" parameter, `FUN_140777aa0` at `0x140778605`, through the
     /// variant's `Time shift`), else 1 (`libretrv_content::granny::gsf::scaled_variants`).
     pub(crate) rate: f32,
 }
@@ -894,13 +836,11 @@ impl PlannedSwing {
 /// Which hit of which swing of a [`SwingPlan`] a strike is.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct SwingHit {
-    /// The swing's variant.
     pub(crate) variant: usize,
     /// The hit, by index in the variant's hits.
     pub(crate) hit: usize,
     /// When the swing began.
     pub(crate) began: std::time::Instant,
-    /// The plan's rate.
     pub(crate) rate: f32,
 }
 
@@ -922,17 +862,7 @@ enum Timing {
     },
 }
 
-/// A held basic attack's swings. The official server works out every hit itself: no client
-/// message names the mob (docs/research/s8-combat.md section 3). A class basic attack held down
-/// swings as the client animates it when its ability's swings were read from the install
-/// ([`SwingPlan`], the world host's answer to the begin): one swing after another at the player's
-/// attack speed, each the next variant, a strike at each of its hit windows and single hits, and no
-/// new swing after the end (FACT, the animations and their set; OBSERVED on rig 2,
-/// docs/research/w13c-granny-swings.md section 4.1). Any other basic attack swings [`FIRST_SWING`]
-/// after its begin and then every [`SWING_PERIOD`] until its end (OBSERVED cadence); a click,
-/// whose end comes before its first swing, swings once ([`SWING_GRACE`]). Each swing, class ability
-/// and shot goes to the world host as a [`Strike`] ([`super::host::WorldHost::strike`]), which
-/// finds the mobs it hits from the player's position and the facing of its last `SetInput`.
+/// A held basic attack's swings.
 #[derive(Debug, Clone)]
 struct Swings {
     /// The interaction's counter, which its end names.
@@ -942,8 +872,8 @@ struct Swings {
     /// When it began: the first swing's start.
     began: Instant,
     /// When it ended, if it did: an animated swing begins only before (the client begins its
-    /// next swing at the last one's `interruptible` only while the button is held; OBSERVED, rig
-    /// 2: no swing after a release).
+    /// next swing at the last one's `interruptible` only while the button is held; seen with
+    /// the real client: no swing after a release).
     ended: Option<Instant>,
     /// When the next fixed swing is due.
     next: Instant,
@@ -975,17 +905,14 @@ impl Timing {
     }
 }
 
-/// A class ability's strikes: one [`FIRST_SWING`] after its begin, or, with a
-/// [`SwingPlan`] from the world host, one at each hit window and single hit of its swing's
-/// animation at the player's attack speed (the knight's smash at 0.8 s of its slam, the candy
-/// barbarian's whirlwind at the end of its window), whatever the button does: the client plays
-/// the ability's animation out. A timed one is kept to its swing's next-swing point, where its
-/// melee slow comes off ([`Actions::slow_until`]).
+/// A class ability's strikes: one [`FIRST_SWING`] after its begin. With a [`SwingPlan`] from
+/// the world host, one at each hit window and single hit of its swing's animation at the
+/// player's attack speed. The knight's smash falls at 0.8 s of its slam, the candy barbarian's
+/// whirlwind at the end of its window. The strikes come whatever the button does: the client
+/// plays the ability's animation out.
 #[derive(Debug, Clone)]
 struct AbilityStrike {
-    /// Its interaction's counter.
     counter: i64,
-    /// When it began.
     began: Instant,
     /// How its strikes are timed.
     timing: Timing,
@@ -1099,13 +1026,13 @@ fn animation_time(at: f32, rate: f32) -> Duration {
     })
 }
 
-/// The most hits one call of [`Actions::attacks`] gives (ours: a guard).
+/// The most hits one call of [`Actions::attacks`] gives (a guard).
 const MAX_HITS_AT_ONCE: usize = 64;
 
-/// The shortest time between two animated swings, in seconds at speed 1 (ours: a guard).
+/// The shortest time between two animated swings, in seconds at speed 1 (a guard).
 const MIN_SWING: f32 = 0.05;
 
-/// The longest animation name a `StartSpecial` relays, in bytes (ours: a guard).
+/// The longest animation name a `StartSpecial` relays, in bytes (a guard).
 const MAX_SPECIAL: usize = 64;
 
 /// How long the client event `name` excuses the moves after it from the movement checks: a
@@ -1124,7 +1051,7 @@ fn excuse_of(name: &str) -> Option<std::time::Duration> {
 }
 
 /// A glide's end as the others see it: `DisableWingsMovement` and the gliding 0x1EA's `Deactivate`
-/// in one frame (OBSERVED in about 25 of 58 glide ends, those a jump ended).
+/// in one frame.
 fn glide_end(entity: u64) -> Vec<RawMessage> {
     vec![
         protocol::wings_movement(entity, false),
@@ -1132,7 +1059,7 @@ fn glide_end(entity: u64) -> Vec<RawMessage> {
     ]
 }
 
-/// The game actions of one world connection (module docs).
+/// The game actions of one world connection.
 #[derive(Debug, Default)]
 pub(super) struct Actions {
     /// How the last item RPC was met where it was not served or dropped, for the telemetry
@@ -1264,7 +1191,7 @@ impl Actions {
         self.rides = inbox;
     }
 
-    /// Answers a client event of [`net_event::ACTION_EVENTS`] (module docs); `None` when its
+    /// Answers a client event of [`net_event::ACTION_EVENTS`]; `None` when its
     /// parameters are not in the event's layout, and it is then ignored.
     pub(super) fn on_event(
         &mut self,
@@ -1386,7 +1313,7 @@ impl Actions {
             net_event::SET_FIXTURE_QUICK_SLOT_AND_MODE => self.set_fixture_slot(entity, params),
             net_event::START_SPECIAL => {
                 // The others play the animation the client names (an epic pose's, one): a short
-                // path of plain characters, or nothing (ours).
+                // path of plain characters, or nothing.
                 let [Param::Text(anim), on, ..] = params else {
                     return None;
                 };
@@ -1398,7 +1325,7 @@ impl Actions {
                 })
             }
             net_event::START_EMOTE => {
-                // The emotes the client names (FACT, protocol::EMOTES; 11 is the sleep again).
+                // The emotes the client names (protocol::EMOTES; 11 is the sleep again).
                 let emote = params.first()?.as_i64()?;
                 (1..=MAX_EMOTE).contains(&emote).then(|| {
                     Answer::for_others(vec![protocol::start_emote(entity, emote)], Delivery::Lossy)
@@ -1440,10 +1367,9 @@ impl Actions {
     }
 
     /// `SetInput`: its yaw, when it changed and [`FACING_INTERVAL`] has passed since the last one
-    /// relayed, goes to the others as `SetRotationLocal`, and whenever it changed to the world
-    /// host to keep for the player's transform, as the client sets its transform on every
-    /// `SetInput` (FACT `FUN_140774210`). The client sends `SetInput` every 0.25 s changed or not,
-    /// so a yaw held back from the others goes with the next one.
+    /// relayed, goes to the others as `SetRotationLocal`. Whenever it changed, it goes to the
+    /// world host to keep for the player's transform, as the client sets its transform on every
+    /// `SetInput` (`FUN_140774210`).
     fn set_input(&mut self, context: &Context<'_>, params: &[Param]) -> Option<Answer> {
         let [_, Param::F32(yaw), keys, ..] = params else {
             return None;
@@ -1484,8 +1410,8 @@ impl Actions {
     }
 
     /// `EnableWingsMovement`: the player glides, conveyance kind 2, until the next
-    /// `DisableWingsMovement` (s7-net-events section 15 item 1); while it glides already, as after
-    /// the wings' `SetClientMounted`, the others get the event alone.
+    /// `DisableWingsMovement`; while it glides already, as after the wings'
+    /// `SetClientMounted`, the others get the event alone.
     fn enable_wings(&mut self, entity: u64) -> Answer {
         let mut answer = Answer::for_others(
             vec![protocol::wings_movement(entity, true)],
@@ -1495,7 +1421,7 @@ impl Actions {
             return answer;
         }
         let before = *self.before_glide.insert(self.ride);
-        // From a conveyance the others keep its slot (OBSERVED: kind 2 alone in every dragon
+        // From a conveyance the others keep its slot (kind 2 alone in every dragon
         // take-off's update); from foot they get the wings' 13.
         answer.extend(self.ride_on(
             entity,
@@ -1527,11 +1453,9 @@ impl Actions {
     }
 
     /// A `MovementUpdate` of the player's: when it stands still on the vertical (velocity y 0)
-    /// while a jump of its is not ended, the jump landed, `LandedJumpWithId` to it and the others
-    /// (INFERRED from the captures: 24 of 31 jumps never ended got one, against 10 of 1,026 ended
-    /// jumps; a grounded update after the begin picks 21 of 22 such landings).
-    /// In a cave (`cave`), a grounded update after one in the air is also the cave's landing
-    /// ([`geode::Ask::Landed`]).
+    /// while a jump of its isn't ended, the jump landed. `LandedJumpWithId` goes to it and the
+    /// others. The official server sends it for most jumps that never end, and rarely for ended
+    /// ones. This rule is a guess that catches most such landings.
     pub(super) fn landed(&mut self, entity: u64, velocity: [f32; 3], cave: bool) -> Option<Answer> {
         let was_airborne = std::mem::replace(&mut self.airborne, velocity[1] != 0.0);
         if velocity[1] != 0.0 {
@@ -1556,10 +1480,9 @@ impl Actions {
     }
 
     /// `SetClientMounted (uint state, int slot)`: state 0 dismounts, any other mounts the
-    /// conveyance of `slot`, the wings' a glide from foot (OBSERVED 2 of 2 with its
-    /// `EnableWingsMovement`; FACT `FUN_140260b30`); reason 1 of the hide mask follows (OBSERVED:
-    /// the client sends `HideEquipmentSlot (0, 2, 1)` with every mount). The mount of a
-    /// conveyance form begun last is told to the player alone.
+    /// conveyance of `slot`. The wings' is a glide from foot, with its
+    /// `EnableWingsMovement` (`FUN_140260b30`). Reason 1 of the hide mask follows: the
+    /// client sends `HideEquipmentSlot (0, 2, 1)` with every mount.
     fn set_client_mounted(&mut self, entity: u64, params: &[Param]) -> Option<Answer> {
         let [state, slot, ..] = params else {
             return None;
@@ -1603,9 +1526,7 @@ impl Actions {
     }
 
     /// While a no-ride holds, the ride or glide the player is on ends, as `DisableWingsMovement`
-    /// and `SetClientMounted (0)` end them; `None` on foot. Its client dismounts on its own (FACT
-    /// `FUN_140771e20`) and mostly says so (OBSERVED 4 of 5, client-crashes.md section 3), which
-    /// then finds it on foot.
+    /// and `SetClientMounted (0)` end them; `None` on foot.
     fn unseat(&mut self, entity: u64) -> Option<Answer> {
         if self.ride == Ride::ON_FOOT && self.before_glide.is_none() {
             return None;
@@ -1636,10 +1557,7 @@ impl Actions {
     }
 
     /// The player rides `ride` now: the hide mask to the player, and the conveyance with its slot
-    /// and the hide mask to the others. The player's client is told no kind: it picks its own
-    /// every frame and adds the conveyance's speed when the kind it picks changes (FACT
-    /// `FUN_1406f9af0`, `FUN_1407717f0`), so a kind told before that pass leaves the speed out
-    /// (the rig's A/B, docs/flows.md: a mount begun during an attack, every glide from foot).
+    /// and the hide mask to the others.
     fn ride_on(&mut self, entity: u64, ride: Ride) -> Answer {
         self.ride = ride;
         self.mounted &= ride != Ride::ON_FOOT;
@@ -1659,11 +1577,9 @@ impl Actions {
     }
 
     /// `HideEquipmentSlot (int slot, uint hide, int reason)`: the reason's bit of the slot's hide
-    /// flags is set (hide not 0; OBSERVED 2) or cleared, and the slot's flags go to the player and
-    /// the others: the weapon's (slot 0) as the hide mask, another slot's as its element of 0x84
-    /// field 2 (the client hides the banner's, 33, too; FACT `FUN_1407c1db0`). A slot past the
-    /// equipment's 53 is not read. While a no-ride holds (`blocked`), the weapon's conveyance
-    /// reason stays clear, told to the player alone.
+    /// flags is set (hide not 0; seen 2) or cleared. The slot's flags go to the player and the
+    /// others. The weapon's (slot 0) go as the hide mask, another slot's as its element of 0x84
+    /// field 2. The client hides the banner's, 33, too (`FUN_1407c1db0`).
     fn hide_equipment_slot(
         &mut self,
         entity: u64,
@@ -1703,10 +1619,10 @@ impl Actions {
         })
     }
 
-    /// `SetMode (int mode)`: the player switched its quick-slot mode (1 build, 0 adventure); the
-    /// player and the others get the quick-slot component with the mode (OBSERVED, s7-net-events
-    /// section 10; the 0x84 hide mask goes with the `HideEquipmentSlot` of the same frame), and
-    /// the world its mode for its conditions, through an inbox that never drops it.
+    /// `SetMode (int mode)`: the player switched its quick-slot mode (1 build, 0 adventure). The
+    /// player and the others get the quick-slot component with the mode. The 0x84 hide mask goes
+    /// with the `HideEquipmentSlot` of the same frame. The world gets its mode for its
+    /// conditions, through an inbox that never drops it.
     fn set_mode(&mut self, entity: u64, params: &[Param]) -> Option<Answer> {
         let mode = params.first()?.as_i64()?;
         if !(0..=MAX_QUICK_SLOT_MODE).contains(&mode) {
@@ -1722,13 +1638,11 @@ impl Actions {
         })
     }
 
-    /// `SetFixtureQuickSlotAndMode (int slot)` as the authority takes it (FACT `FUN_140789360`):
-    /// with no fixture slot held, the inventory slot `slot` becomes it and the selected slot and
-    /// the mode becomes build, the player getting 0x5E with all three
-    /// ([`protocol::fixture_slot_update`]), the others and the inbox the mode as `SetMode`'s; -1
-    /// with one held empties both, told to the player. Anything else changes nothing. The exe's
-    /// look at the slot's item (no type 3, a build-mode item, no Geode one) and its clearing of
-    /// the quick slots that name the slot are left out (ours): the client asked for what it shows.
+    /// `SetFixtureQuickSlotAndMode (int slot)` as the authority takes it (`FUN_140789360`). With
+    /// no fixture slot held, the inventory slot `slot` becomes it and the selected slot, and the
+    /// mode becomes build. The player gets 0x5E with all three
+    /// ([`protocol::fixture_slot_update`]). The others and the inbox get the mode as
+    /// `SetMode`'s. With one held, -1 empties both, told to the player.
     fn set_fixture_slot(&mut self, entity: u64, params: &[Param]) -> Option<Answer> {
         let slot = params.first()?.as_i64()?;
         match self.fixture_slot {
@@ -1785,8 +1699,7 @@ impl Actions {
 
     /// `BeginOrQueueInteraction (i64 subject, i64 counter, string path)`: the others see it begin;
     /// trvd serves conveyances and the recall to the hub, and cancels everything else (module
-    /// docs). An ability the engine runs goes to the inbox alone ([`Actions::engine_begin`]); every
-    /// other begin also goes there, as an `Other`.
+    /// docs).
     fn begin_interaction(&mut self, context: &Context<'_>, params: &[Param]) -> Option<Answer> {
         let [subject, counter, path, ..] = params else {
             return None;
@@ -1812,8 +1725,8 @@ impl Actions {
             answer.swing_begin = self.melee_begin(counter, path, context.now);
             return Some(answer);
         }
-        // A conveyance's begin toggles the others' copies of the rider's mount state (FACT
-        // `FUN_140773730`), so a lost one would leave them showing the opposite from then on.
+        // A conveyance's begin toggles the others' copies of the rider's mount state
+        // (`FUN_140773730`), so a lost one would leave them showing the opposite from then on.
         let conveys = context.engine.conveys(path);
         let delivery = if conveys {
             Delivery::Reliable
@@ -1826,8 +1739,9 @@ impl Actions {
         let barred = self.rides.as_ref().map_or(0, Inbox::world_barred);
         let item = text.and_then(|path| context.items.get(path));
         // Nor is a conveyance form's mount, whose rider stands in the form on foot
-        // (`host::forms`), nor any conveyance while a held no-ride keeps it on foot (the form's
-        // way out among them): the toggle would seat its form on the mount for the others.
+        // (`host::forms`). Nor is any conveyance while a held no-ride keeps it on foot (the
+        // form's way out among them). The toggle would seat its form on the mount for the
+        // others.
         let form = context.engine.form_mount(path);
         let blocked = self.rides.as_ref().map_or(0, Inbox::barred_rides);
         let unseen = form || (conveys && blocked == libretrv_world::minigame::ALL_RIDES);
@@ -1840,10 +1754,8 @@ impl Actions {
             Answer::for_others(vec![protocol::begin_interaction(entity, subject)], delivery)
         };
         let served = if path.is_empty() {
-            // A world interactive: the target is the spawned entity, the path empty (OBSERVED,
-            // all 32 of S1, s7-action-content section 3.3). The world host knows which entities
-            // are chests, whose window the client opens itself (INFERRED, gear-inventory.md
-            // section 4.1), and cancels the rest.
+            // A world interactive: the target is the spawned entity, the path empty
+            // (all 32 of S1).
             answer.interactive = Some((subject, counter));
             true
         } else if path.starts_with(POLE_PREFIX) && path.len() <= MAX_PATH {
@@ -1899,11 +1811,7 @@ impl Actions {
             })
         }) {
             // A lockbox: the client opens its window and sends an `Upgrade` per open
-            // (crate::world::game); the official server sent nothing for the begin (OBSERVED). A
-            // Club Card: the client prompts for the club's name and sends `Consume` with it
-            // (FACT `FUN_140230a30`, `FUN_1402308f0`; crate::clubs). A dragon soul: the client
-            // sends `Consume` on its 0x25A with the begin, which the official server left
-            // unanswered (OBSERVED 4 of 4, the hub golden; crate::world::game).
+            // (crate::world::game); the official server sent nothing for the begin.
             true
         } else if text.is_some_and(|item| {
             let def = context.items.get(item);
@@ -1921,18 +1829,17 @@ impl Actions {
             used || gearcraft::item_roots(context.recipes, context.items, item).is_some()
         }) {
             // A ring box, a donation or weekly net box, a boost, a mysticism potion, an item used
-            // by its effects, a bait, an experience coin, a title item, an adventure crystal or a
-            // gearcraft item: its use alone uses it up (lootbox, shop, fishing and progression
-            // designs; the crystal FACT `FUN_1405f6130`; the effects' FACT `FUN_140675090`; the
-            // title item's use, as the coin's, the class's own `FUN_1405e81a0`, INFERRED its
-            // begin).
+            // by its effects or a bait. Also an experience coin, a title item, an adventure
+            // crystal or a gearcraft item. Its use alone uses it up. For the crystal see
+            // `FUN_1405f6130`, for the effects `FUN_140675090`. The title item's use is the
+            // class's own `FUN_1405e81a0`, as the coin's; its begin is a guess.
             answer.used = Some((subject, counter));
             true
         } else if let Some(store) =
             text.and_then(|item| context.items.get(item)?.store_item.as_ref())
         {
-            // A coin: the client opens its store page (OBSERVED, S1's class coin). An unlocker:
-            // its product, which opens its window (OBSERVED, the mana unlocker's); the world host
+            // A coin: the client opens its store page (S1's class coin). An unlocker:
+            // its product, which opens its window (the mana unlocker's); the world host
             // answers its Grant.
             match store {
                 StoreItem::Coin(_) => true,
@@ -1980,7 +1887,7 @@ impl Actions {
             // A conveyance's launcher the engine cannot run, a dragon's under abilities/ too.
             false
         } else if path.starts_with(CLASS_ABILITY_PREFIX) && path.len() <= MAX_PATH {
-            // Mining abilities hit blocks as the block tool does (s7-action-content section 2.3).
+            // Mining abilities hit blocks as the block tool does.
             self.hold(counter, Held::BlockTool);
             answer.swing_begin = self.melee_begin(counter, path, context.now);
             true
@@ -2007,9 +1914,7 @@ impl Actions {
     }
 
     /// The begin of an ability the engine runs, of the item `item`, its shots hitting as `hit`
-    /// says: to the inbox, with no swing, strike or relay of its own (module docs). Its
-    /// interaction holds [`Held::Engine`], whose block RPCs are the block tool's, as a class
-    /// ability's are.
+    /// says: to the inbox, with no swing, strike or relay of its own.
     fn engine_begin(&mut self, item: i64, counter: i64, path: &[u8], hit: ShotHit) -> Answer {
         self.hold(counter, Held::Engine { item });
         Answer::for_inbox(AbilityInput::Begin {
@@ -2021,9 +1926,9 @@ impl Actions {
         })
     }
 
-    /// The begin of a picker the engine runs: to the inbox under its own id and path, with no
-    /// relay of its own, as [`Actions::engine_begin`]; one with a melee variant also asks the world
-    /// host, which alone knows the weapon, whether it swings ([`Answer::picker_begin`]).
+    /// The begin of a picker the engine runs: to the inbox under its own id and path, with no relay
+    /// of its own, as [`Actions::engine_begin`]. One with a melee variant also asks the world host,
+    /// which alone knows the weapon, whether it swings ([`Answer::picker_begin`]).
     fn picker_begin(&mut self, item: i64, counter: i64, path: &[u8], melee: bool) -> Answer {
         let mut answer = self.engine_begin(item, counter, path, ShotHit::Full);
         self.hold(counter, Held::Picked);
@@ -2095,7 +2000,7 @@ impl Actions {
 
     /// Whether an item RPC of `item` with `counter` belongs to an ability the engine runs: its
     /// counter is one, or its item began one, since the client sends counter 0 when the combat
-    /// input is not on the item (docs/research/abilities-icemage.md section 3.3).
+    /// input is not on the item.
     fn engine_item(&self, item: Option<i64>, counter: i64) -> bool {
         self.engine_runs(counter)
             || self.held.iter().any(
@@ -2104,10 +2009,9 @@ impl Actions {
     }
 
     /// `EndOrQueueInteraction (i64 counter, string path)`: a teleport waiting for the end of the
-    /// channel `counter` names is called off, the swings of the basic attack it names stop after
-    /// [`SWING_GRACE`], a key's use it names goes to the world host, and the others see the
-    /// interaction end. The end of an interaction the engine runs goes to the inbox alone, with
-    /// when its melee slow comes off ([`Actions::slow_until`]).
+    /// channel `counter` names is called off. The swings of the basic attack it names stop after
+    /// [`SWING_GRACE`]. A key's use it names goes to the world host, and the others see the
+    /// interaction end.
     fn end_interaction(&mut self, context: &Context<'_>, params: &[Param]) -> Option<Answer> {
         let counter = params.first()?.as_i64()?;
         if self.engine_runs(counter) {
@@ -2147,10 +2051,10 @@ impl Actions {
         Some(answer)
     }
 
-    /// When the melee slow of the interaction `counter`, ended at `now`, comes off: the next-swing
-    /// point of its swing in progress, the moment [`Actions::attacks`] would begin the next swing,
-    /// for a held attack's swings or a class ability's strike timed by their plan; `None` without
-    /// one.
+    /// When the melee slow of the interaction `counter`, ended at `now`, comes off. It is the
+    /// next-swing point of its swing in progress, the moment [`Actions::attacks`] would begin the
+    /// next swing. This is for a held attack's swings or a class ability's strike timed by their
+    /// plan. `None` without one.
     fn slow_until(&self, counter: i64, now: Instant) -> Option<Instant> {
         let point = |plan: &SwingPlan, variant: usize, start: Instant| {
             let swing = plan.variants.get(variant)?;
@@ -2198,7 +2102,7 @@ impl Actions {
             && swings.counter == counter
         {
             // A click ends 0.05 to 0.1 s after its begin, before the first swing is due; it
-            // swings once (OBSERVED: holds from 0.07 s, a hit 0.14 s after a release).
+            // swings once (holds from 0.07 s, a hit 0.14 s after a release).
             swings.until = swings.until.min((now + SWING_GRACE).max(swings.first));
             swings.ended.get_or_insert(now);
         }
@@ -2208,18 +2112,10 @@ impl Actions {
     }
 
     /// `ReceiveItemRPCFromClient (i64 item, string rpc, int component, i64 counter, string
-    /// payload)`: a `SetProjectileOrigin` whose payload reads `(vec3f origin, vec3f direction, ...)`
-    /// is a shot (module docs) when a class ability's interaction is open, at most
-    /// [`SHOTS_PER_SECOND`]; the swings or strike of its interaction are dropped, since the shot
-    /// is how that ability hits. A `SetProjectileOrigin` or a `SetDirection (vec3f direction,
-    /// vec3f target)` of an ability the engine runs ([`Actions::engine_item`]) goes to the inbox
-    /// instead, as a shot or an aim, and never strikes, as does its teleport's `SetPositionTarget
-    /// (vec3f target, vec3f position)` on 0x78 (60) and its breath's `SetProjectileOriginAndFire
-    /// (vec3f origin, vec3f direction)` on 0x198 (204). Any other `SetProjectileOrigin` on one of
-    /// [`DRAWING_COMPONENTS`] also goes to the inbox as a shot, past the cap and outside an ability
-    /// too, for the draw the client made ([`Answer::draws`]), and a launcher's (273) does nothing
-    /// more. A held pole's RPCs on 256 go to the inbox for the fishing ([`Actions::pole_rpc`]).
-    /// Every other RPC gets nothing, its name logged once.
+    /// payload)`: a `SetProjectileOrigin` whose payload reads `(vec3f origin, vec3f direction,
+    /// ...)` is a shot when a class ability's interaction is open, at most [`SHOTS_PER_SECOND`].
+    /// The swings or strike of its interaction are dropped, since the shot is how that ability
+    /// hits.
     fn item_rpc(&mut self, context: &Context<'_>, params: &[Param]) -> Answer {
         let [item, rpc, component, counter, payload, ..] = params else {
             self.rpc_outcome = Some(Outcome::Dropped("param_shape"));
@@ -2303,7 +2199,7 @@ impl Actions {
             && let Some(counter) = counter.as_i64()
             && self.engine_item(item.as_i64(), counter)
         {
-            // FACT, both layouts (docs/research/abilities-icemage.md section 3.3); one in another
+            // Both layouts; one in another
             // layout is dropped.
             let input = two_vectors(payload).map(|(first, second)| {
                 if shot {
@@ -2318,8 +2214,8 @@ impl Actions {
             });
             let mut answer = input.map_or_else(Answer::default, Answer::for_inbox);
             // A picked use's shot names the item its client plays, which the world host compares
-            // with its pick. Its counter is required (INFERRED: the Boomeranger's picked RPCs held
-            // it 99 of 99).
+            // with its pick. Its counter is required; the Boomeranger's picked RPCs always hold
+            // it.
             if shot
                 && self.held(Some(counter)) == Some(&Held::Picked)
                 && let (false, Some(item)) = (answer.inputs.is_empty(), item.as_i64())
@@ -2405,7 +2301,7 @@ impl Actions {
     }
 
     /// A fishing pole's item RPC on 0x200 of a pole `item` a begin held: `SetClientCasting (bool)`
-    /// or `SetAimDirection (vec3f aim)` (FACT `FUN_1406d5cb0`, `FUN_1406d54f0`); `None` for another
+    /// or `SetAimDirection (vec3f aim)` (`FUN_1406d5cb0`, `FUN_1406d54f0`); `None` for another
     /// RPC, item or layout.
     fn pole_rpc(&self, item: Option<i64>, rpc: &[u8], payload: &[u8]) -> Option<FishInput> {
         let held = |(_, held): &(i64, Held)| matches!(held, Held::Pole { item: began } if Some(*began) == item);
@@ -2426,10 +2322,9 @@ impl Actions {
     }
 
     /// `SetAimDirectionAndFire (vec3f aim)` on the thrower or the charged throw, to the inbox as a
-    /// throw from the container field 4 names: on its counter when that engine-run counter began
-    /// this item; of another thrower whose client predicts it with counter 0, which draws alone
-    /// ([`Answer::draws`]), since the client drew whatever trvd answers (FACT `FUN_1407a9b70`).
-    /// Nothing for another, or one in another layout.
+    /// throw from the container field 4 names. It goes on its counter when that engine-run counter
+    /// began this item. A throw of another thrower, whose client predicts it with counter 0, draws
+    /// alone ([`Answer::draws`]), since the client drew whatever trvd answers (`FUN_1407a9b70`).
     fn throw_rpc(
         &self,
         context: &Context<'_>,
@@ -2467,10 +2362,9 @@ impl Actions {
     }
 
     /// The block RPCs (`crate::world::build`): `SetPlacement` of an interaction that holds a block
-    /// or an object places it, `DamageBlocks` and `ConfirmBlockDestruction` of one that holds the
-    /// block tool or a class ability wear and take blocks away, `SetTarget` and `ClearTarget` get
-    /// nothing. `None` for another RPC; one whose interaction or payload does not fit is dropped
-    /// (logged at debug, without values).
+    /// or an object places it. `DamageBlocks` and `ConfirmBlockDestruction` of one that holds the
+    /// block tool or a class ability wear and take blocks away. `SetTarget` and `ClearTarget` get
+    /// nothing.
     fn build_rpc(&mut self, rpc: &[u8], counter: Option<i64>, payload: &[u8]) -> Option<Answer> {
         let name = std::str::from_utf8(rpc).ok()?;
         let held = self.held(counter);
@@ -2766,7 +2660,7 @@ impl Actions {
     }
 
     /// An RPC of the reviver's 0x182 ([`REVIVER_COMPONENT`]) of the interaction `counter`:
-    /// `SetTarget (int64)` names its tombstone, `Cancel` calls it off (FACT `FUN_140736a20`,
+    /// `SetTarget (int64)` names its tombstone, `Cancel` calls it off (`FUN_140736a20`,
     /// `FUN_140736aa0`).
     fn reviver_rpc(&mut self, rpc: &[u8], counter: Option<i64>, payload: &[u8]) {
         let Some((of, target)) = self.reviving.as_mut() else {
@@ -2852,11 +2746,11 @@ impl Actions {
         frames
     }
 
-    /// Carries out `answer`, to an event of `session`'s player arrived at `at`: asks the world
+    /// Carries out `answer`, to an event of `session`'s player arrived at `at`. It asks the world
     /// host how a held attack's swings fall ([`Actions::set_plan`]), then puts the draws and inputs
-    /// in its `inbox` and posts the relays, strikes, builds, respawn, click-offs, world
-    /// interaction, key's end, weapon's hide mask, after the ride's change of the bar, then a ring
-    /// box's use. The player's own frames come back.
+    /// in its `inbox`. After the ride's change of the bar, it posts the relays, strikes, builds,
+    /// respawn, click-offs, world interaction, key's end and weapon's hide mask, then a ring box's
+    /// use. The player's own frames come back.
     pub(super) async fn carry_out(
         &mut self,
         shared: &Shared,
@@ -2973,7 +2867,7 @@ impl Actions {
         }
         if let Some((item, counter)) = used {
             // An answer that takes the item the client's tooltip shows waits, as the game
-            // connection's do (docs/research/client-crashes.md section 8).
+            // connection's do.
             tokio::time::sleep(super::EQUIP_ANSWER_DELAY).await;
             let used =
                 host.call_world(move |store, world| world.use_box(store, session, item, counter));
@@ -2988,7 +2882,7 @@ impl Actions {
     }
 
     /// Hands `relays` to the world host for the others in range of `session`'s player, and a new
-    /// `facing` to keep (module docs).
+    /// `facing` to keep.
     pub(super) fn post(
         &mut self,
         shared: &Shared,
@@ -3020,7 +2914,7 @@ impl Actions {
         }
     }
 
-    /// Hands `strikes` to the world host for `session`'s player (module docs), under the same
+    /// Hands `strikes` to the world host for `session`'s player, under the same
     /// bound as the relays; an engine-run melee's strike of a use the engine does not run hits
     /// nothing ([`super::host::WorldHost::unrun_melee`]).
     pub(super) fn post_strikes(
@@ -3059,8 +2953,6 @@ impl Actions {
 
     /// Puts `inputs`, arrived at `at`, in `session`'s player's `inbox`, then posts the world host
     /// a drain of it under the same bound as the relays ([`super::host::WorldHost::drain_inbox`]).
-    /// A drain the bound drops loses nothing: the next one, or the world's tick, takes the inputs
-    /// in order ([`super::inbox`]).
     pub(super) fn post_inputs(
         &mut self,
         host: &WorldHandle,
@@ -3233,9 +3125,10 @@ impl Actions {
 }
 
 /// Puts a ride's change of the bar ([`super::host::WorldHost::ride`]), `mine` and `theirs`, among
-/// `own` and `others`, whose last are the conveyance's updates: in their place when `riding` joins
-/// them; else before them on foot, where the change can only take the launcher off (OBSERVED: the
-/// official dismount's update emptied the slot ahead of 0xA2), and after them otherwise.
+/// `own` and `others`, whose last are the conveyance's updates. It goes in their place when
+/// `riding` joins them. Else it goes before them on foot, where the change can only take the
+/// launcher off (the official dismount's update emptied the slot ahead of 0xA2). Otherwise it goes
+/// after them.
 fn ride_frames(
     own: &mut Vec<Vec<RawMessage>>,
     others: &mut Vec<Relay>,
@@ -3257,7 +3150,7 @@ fn ride_frames(
 }
 
 /// Whether the item `item` moves as a conveyance kind of `barred`, a bit each: one holding 0xA0
-/// whose s1 f5 names such a kind (FACT `FUN_140771060` reads it).
+/// whose s1 f5 names such a kind (`FUN_140771060` reads it).
 pub(crate) fn rides_barred(item: &ItemDef, barred: u8) -> bool {
     item.has(MOUNT_DATA_COMPONENT) && item.conveyance_kinds.iter().any(|&kind| bars(barred, kind))
 }
@@ -3294,7 +3187,7 @@ fn one_vector(payload: &[u8]) -> Option<[f32; 3]> {
 
 /// The two vectors an item RPC's payload leads with, `(vec3f, vec3f, ..)`: a shot's origin and
 /// direction, an aim's direction and target; `None` for another layout. The payload is parameters
-/// of its own, then one 0x00 (s7-net-events section 3.1).
+/// of its own, then one 0x00.
 fn two_vectors(payload: &[u8]) -> Option<([f32; 3], [f32; 3])> {
     match build::payload_params(payload)?[..] {
         [Param::Vec3f(first), Param::Vec3f(second), ..] => Some((first, second)),
@@ -3303,14 +3196,14 @@ fn two_vectors(payload: &[u8]) -> Option<([f32; 3], [f32; 3])> {
 }
 
 /// Whether the class ability `path` is a basic attack (`.../basic_attack...`,
-/// `basic_melee_delegate`, ...; s8-combat section 8.1).
+/// `basic_melee_delegate`, ...).
 fn is_basic_attack(path: &[u8]) -> bool {
     path.windows(b"basic_".len())
         .any(|window| window == b"basic_")
 }
 
 /// Whether `picker`'s pick of the 0x6C `played` swings while held, as a basic attack's: its picker
-/// is the basic attack (slot type 17, FACT `BasicAbility`) or `played` is a `basic_` item. Any
+/// is the basic attack (slot type 17, `BasicAbility`) or `played` is a `basic_` item. Any
 /// other pick strikes once, as a bare one does.
 pub(crate) fn picked_held(picker: &AbilityUse, played: &AbilityUse) -> bool {
     picker.slot_type == Some(slot_type::BASIC_ABILITY) || is_basic_attack(played.path.as_bytes())
@@ -3416,8 +3309,8 @@ mod tests {
     }
 
     #[test]
-    fn the_ping_answer_and_the_time_sync_have_the_official_forms() {
-        // s7-net-events section 5.1: {0: own, 1: 0c <t_client> 0c <t_server>, 2: "Ping", 4: 84},
+    fn ping_and_time_sync_forms() {
+        // {0: own, 1: 0c <t_client> 0c <t_server>, 2: "Ping", 4: 84},
         // 41 B.
         let ping = protocol::ping_answer(ENTITY, 12.5, 100.25);
         assert_eq!(ping.encoded_len(), 41);
@@ -3441,8 +3334,8 @@ mod tests {
     }
 
     #[test]
-    fn the_conveyance_and_hide_mask_components_are_the_official_bytes() {
-        // s7-net-events sections 8 and 15 item 1: 0xA2 `[10 <zz slot>] 20 <zz kind> 1e`.
+    fn conveyance_and_hide_mask_bytes() {
+        // item 1: 0xA2 `[10 <zz slot>] 20 <zz kind> 1e`.
         let a2 = |kind, slot| hex(&protocol::conveyance_component(kind, slot));
         assert_eq!(a2(0, None), "a2 01 03 20 00 1e", "mount, own");
         assert_eq!(a2(0, Some(12)), "a2 01 05 10 18 20 00 1e", "mount, others");
@@ -3508,8 +3401,8 @@ mod tests {
     }
 
     #[test]
-    fn the_relayed_events_have_the_official_forms() {
-        // s7-net-events sections 6, 7 and 15: the sizes with a three-byte id, field 4 left out
+    fn relayed_event_forms() {
+        // the sizes with a three-byte id, field 4 left out
         // for the events on the entity itself.
         let mut counter = vec![0x06];
         counter.extend(9i64.to_le_bytes());
@@ -3572,7 +3465,7 @@ mod tests {
             )
         );
 
-        // TeleportTo: `0e <x y z> 0a 00000000`, 45 B, no field 4 (section 7.3).
+        // TeleportTo: `0e <x y z> 0a 00000000`, 45 B, no field 4.
         let teleport = protocol::teleport_to(ENTITY, HOME);
         assert_eq!(teleport.encoded_len(), 45);
         let mut position = vec![0x0e];
@@ -3600,8 +3493,8 @@ mod tests {
     }
 
     #[test]
-    fn the_facing_travels_as_a_quaternion_about_y() {
-        // s7-net-events section 5.3: x and z are 0, and 2·atan2(qy, qw) is the yaw.
+    fn facing_is_y_quaternion() {
+        // x and z are 0, and 2 * atan2(qy, qw) is the yaw.
         for yaw in [0.0f32, 1.0, -2.5, std::f32::consts::PI, 21.01] {
             let [x, y, z, w] = protocol::yaw_quaternion(yaw);
             assert_eq!((x, z), (0.0, 0.0));
@@ -3723,7 +3616,7 @@ mod tests {
 
     /// The engine hears a glide from foot as the wings' and one off a mount as the mount's.
     #[test]
-    fn the_engine_hears_a_glide_from_foot_as_the_wings_and_one_off_a_mount_as_the_mount() {
+    fn glide_reports_wings_or_mount() {
         let mut f = Fixture::new();
         let mut rode =
             |event, params: &[Param]| f.on(event, params).unwrap().riding.map(|r| r.ride());
@@ -3752,7 +3645,7 @@ mod tests {
     }
 
     #[test]
-    fn pings_are_answered_with_the_world_clock() {
+    fn pings_answered_with_clock() {
         let mut f = Fixture::new();
         let answer = f
             .on(net_event::PING, &[Param::F64(1234.5), Param::F64(0.0)])
@@ -3779,7 +3672,7 @@ mod tests {
     }
 
     #[test]
-    fn the_world_time_is_sent_every_period_once_in_game() {
+    fn world_time_sent_each_period() {
         let mut f = Fixture::new();
         assert_eq!(f.actions.next_due(), None, "not before the entry");
         let start = f.now;
@@ -3805,7 +3698,7 @@ mod tests {
     }
 
     #[test]
-    fn the_facing_is_relayed_when_it_changes_at_most_every_quarter_second() {
+    fn facing_relay_is_throttled() {
         let input = |yaw: f32| {
             vec![
                 Param::F32(0.0),
@@ -3857,7 +3750,7 @@ mod tests {
     }
 
     #[test]
-    fn a_new_facing_is_kept_at_once_and_relayed_at_most_every_quarter_second() {
+    fn new_facing_kept_at_once() {
         let input = |yaw: f32| {
             vec![
                 Param::F32(0.0),
@@ -3894,7 +3787,7 @@ mod tests {
     }
 
     #[test]
-    fn jumps_are_relayed_with_the_jumpers_counter_and_nothing_goes_back() {
+    fn jumps_relay_with_counter() {
         let mut f = Fixture::new();
         // A jump: DisableWingsMovement and BeginJumpWithId come together. The first, while not
         // gliding, answers nothing; the second carries both to the others in one frame.
@@ -3921,7 +3814,7 @@ mod tests {
     }
 
     #[test]
-    fn a_jump_not_ended_lands_on_the_ground_and_a_special_is_relayed() {
+    fn unended_jump_lands() {
         let mut f = Fixture::new();
         let landed = protocol::jump_landed(ENTITY, 4);
         // Ended before it came down: no landing.
@@ -3955,7 +3848,7 @@ mod tests {
     }
 
     #[test]
-    fn mounting_gliding_and_dismounting_follow_the_conveyance_component() {
+    fn conveyance_tracks_mount_and_glide() {
         let mut f = Fixture::new();
         let update = |kind, slot, mask| protocol::conveyance_update(ENTITY, kind, slot, mask);
         // The rider's client is told the hide mask alone: it picks its kind itself.
@@ -4032,7 +3925,7 @@ mod tests {
     }
 
     #[test]
-    fn a_rides_change_of_the_bar_goes_with_the_conveyances_update() {
+    fn ride_bar_change_joins_update() {
         let mut f = Fixture::new();
         let update = |kind, slot, mask| protocol::conveyance_update(ENTITY, kind, slot, mask);
         let made_up = |type_id| RawMessage {
@@ -4073,7 +3966,7 @@ mod tests {
     }
 
     #[test]
-    fn the_hide_mask_is_the_or_of_the_active_reasons() {
+    fn hide_mask_ors_reasons() {
         let hide =
             |hidden: u64, reason: i64| vec![Param::Int(0), Param::Uint(hidden), Param::Int(reason)];
         let mask_of = |answer: Answer| {
@@ -4126,7 +4019,7 @@ mod tests {
     }
 
     #[test]
-    fn interactions_are_served_or_cancelled_and_shown_to_the_others() {
+    fn interactions_served_or_cancelled() {
         let interaction = |subject: i64, counter: i64, path: &'static str| {
             vec![Param::Int64(subject), Param::Int64(counter), text(path)]
         };
@@ -4297,7 +4190,7 @@ mod tests {
         assert!(finish.own.is_empty() && finish.others.is_empty());
     }
 
-    /// `ReceiveItemRPCFromClient (item, rpc, component, counter, payload·00)`.
+    /// `ReceiveItemRPCFromClient (item, rpc, component, counter, payload * 00)`.
     fn item_rpc_params(rpc: &str, component: i64, counter: i64, payload: &[Param]) -> Vec<Param> {
         let mut bytes = net_event::encode_params(payload);
         bytes.push(0x00);
@@ -4313,7 +4206,7 @@ mod tests {
     /// Only a ring box's or a Pureforged item's use waits for the world host; another 0x31C item
     /// is cancelled.
     #[test]
-    fn only_a_ring_box_or_a_pureforged_item_waits_and_another_consumable_is_cancelled_at_once() {
+    fn only_boxes_and_pureforged_wait() {
         use libretrv_content::tables::{GemTiers, ItemDef, Prefab};
         use libretrv_world::lootbox::LootboxData;
         const RINGS: &str = "
@@ -4379,7 +4272,7 @@ rings:
     }
 
     #[test]
-    fn an_engine_run_begin_goes_to_the_inbox_with_no_swings_and_no_relay() {
+    fn engine_begin_goes_to_inbox() {
         let mut f = Fixture::new();
         let begin = [Param::Int64(4_242), Param::Int64(17), text(ENGINE_ABILITY)];
         let answer = f.on(net_event::BEGIN_OR_QUEUE_INTERACTION, &begin).unwrap();
@@ -4472,7 +4365,7 @@ rings:
 
     /// Every class runs in full and no shot is damage-only.
     #[test]
-    fn every_class_runs_in_full_and_no_shot_is_damage_only() {
+    fn every_class_runs_in_full() {
         let Some(root) = std::env::var_os("TRV_INSTALL") else {
             eprintln!("TRV_INSTALL is not set: skipped");
             return;
@@ -4541,7 +4434,7 @@ rings:
     }
 
     #[test]
-    fn block_items_and_the_block_tool_are_served_and_their_rpcs_become_build_requests() {
+    fn block_rpcs_become_build_requests() {
         let begin = net_event::BEGIN_OR_QUEUE_INTERACTION;
         let rpc = net_event::RECEIVE_ITEM_RPC_FROM_CLIENT;
         let interaction = |counter: i64, path: &'static str| {
@@ -4657,7 +4550,7 @@ rings:
     }
 
     #[test]
-    fn set_mode_is_answered_with_the_quick_slot_mode() {
+    fn set_mode_answers_quick_slot() {
         let mut f = Fixture::new();
         let answer = f.on(net_event::SET_MODE, &[Param::Int(1)]).unwrap();
         let update = protocol::build_mode_update(ENTITY, 1);
@@ -4670,7 +4563,7 @@ rings:
     }
 
     #[test]
-    fn a_fixture_quick_slot_is_set_once_in_build_mode_and_emptied_at_minus_one() {
+    fn fixture_quick_slot_set_once() {
         let mut f = Fixture::new();
         let event = net_event::SET_FIXTURE_QUICK_SLOT_AND_MODE;
         let answer = f.on(event, &[Param::Int(12)]).unwrap();
@@ -4695,7 +4588,7 @@ rings:
     }
 
     #[test]
-    fn new_movement_keys_reach_the_others_with_their_locomotion_state() {
+    fn movement_keys_carry_locomotion() {
         let mut f = Fixture::new();
         let input = |keys| {
             [
@@ -4737,7 +4630,7 @@ rings:
     }
 
     #[test]
-    fn an_emote_is_relayed_to_the_others() {
+    fn emote_is_relayed() {
         let mut f = Fixture::new();
         let answer = f.on(net_event::START_EMOTE, &[Param::Int(5)]).unwrap();
         assert!(answer.own.is_empty());
@@ -4755,7 +4648,7 @@ rings:
     }
 
     #[test]
-    fn the_world_clock_reads_the_worlds_age_and_syncs_on_whole_minutes() {
+    fn clock_syncs_on_whole_minutes() {
         let born = std::time::Instant::now();
         let clock = WorldClock::new(born);
         let at = |seconds: f64| born + Duration::from_secs_f64(seconds);
@@ -4796,7 +4689,7 @@ rings:
 
     /// A held attack's swings follow their animations' hit and `interruptible` times over the rate.
     #[test]
-    fn a_held_attack_follows_its_swing_animations() {
+    fn held_attack_follows_swings() {
         let interaction = |counter: i64| {
             vec![
                 Param::Int64(900),
@@ -4868,7 +4761,7 @@ rings:
 
     /// A swing's key fires as often as its variant plays, not by the hold.
     #[test]
-    fn a_swings_key_follows_the_swing_and_not_the_hold() {
+    fn swing_key_follows_swing() {
         let interaction = |counter: i64| {
             vec![
                 Param::Int64(900),
@@ -4925,7 +4818,7 @@ rings:
     /// A class ability with a swing plan strikes at its swing's hits over the rate, once each,
     /// whatever its end; without a plan, once after [`FIRST_SWING`].
     #[test]
-    fn a_class_ability_strikes_at_its_animation_s_hits() {
+    fn ability_strikes_on_anim_hits() {
         let interaction = |counter: i64| {
             vec![
                 Param::Int64(900),
@@ -5000,7 +4893,7 @@ rings:
     }
 
     #[test]
-    fn held_basic_attacks_swing_until_their_end_and_abilities_strike_once() {
+    fn held_basics_swing_until_end() {
         let interaction = |counter: i64, path: &'static str| {
             vec![Param::Int64(900), Param::Int64(counter), text(path)]
         };
@@ -5084,7 +4977,7 @@ rings:
     }
 
     #[test]
-    fn a_projectile_origin_is_a_shot_and_other_item_rpcs_get_nothing() {
+    fn projectile_origin_is_shot() {
         let rpc = |name: &'static str, payload: Vec<u8>| {
             vec![
                 Param::Int64(4242),
@@ -5198,7 +5091,7 @@ rings:
     }
 
     #[test]
-    fn relays_in_flight_are_bounded_per_connection() {
+    fn relays_bounded_per_connection() {
         let in_flight = Arc::new(AtomicUsize::new(0));
         let held: Vec<RelaySlot> = (0..RELAYS_IN_FLIGHT)
             .map(|_| RelaySlot::take(&in_flight).unwrap())

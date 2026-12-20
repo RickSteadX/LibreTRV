@@ -1,26 +1,13 @@
-//! A skeleton, an animation and the pose of the one under the other at a time
-//! (docs/research/w13c-granny-swings.md sections 3 and 5).
-//!
-//! The file info's `Skeletons[0].Bones` hold each bone's name, parent index (−1 for the root, else
-//! an earlier bone) and rest transform; its `Animations[0]` has a name, a duration and one track
-//! group whose transform tracks animate bones by name (an orientation, a position and a
-//! scale-shear curve each) and whose text tracks hold the animation's events (OBSERVED, every
-//! `.gr2` of the install). A bone without a track keeps its rest transform. A bone's model-space
-//! transform is its parents' times its own, each `position · orientation · scale-shear` (Granny's
-//! composite transform); the exe reads the bone's place and turn from that model-space pose
-//! (FACT, `FUN_14053b880` takes the matrix's translation, `FUN_14053b950` its rotation, from
-//! `FUN_1400b37f0`, Granny's world pose of the bone).
+//! A skeleton, an animation and the pose of the one under the other at a time.
 
 use super::curve::{Channel, Curve};
 use super::{GrannyError, GrannyFile, Kind, Object, Transform};
 
-/// How many bones a skeleton may have (ours; the install's largest has under 200).
+/// How many bones a skeleton may have (the install's largest has under 200).
 pub const MAX_BONES: usize = 1024;
 
-/// One bone.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Bone {
-    /// Its name.
     pub name: String,
     /// Its parent's index, `None` for a root.
     pub parent: Option<usize>,
@@ -31,9 +18,7 @@ pub struct Bone {
 /// A skeleton: bones, each after its parent.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Skeleton {
-    /// The skeleton's name.
     pub name: String,
-    /// Its bones.
     pub bones: Vec<Bone>,
 }
 
@@ -42,11 +27,8 @@ pub struct Skeleton {
 pub struct TransformTrack {
     /// The bone it animates.
     pub name: String,
-    /// Its orientation.
     pub orientation: Curve,
-    /// Its position.
     pub position: Curve,
-    /// Its scale and shear.
     pub scale_shear: Curve,
 }
 
@@ -61,14 +43,11 @@ pub struct TextEvent {
     pub text: String,
 }
 
-/// An animation.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Animation {
-    /// Its name.
     pub name: String,
     /// Its length in seconds.
     pub duration: f32,
-    /// Its bone tracks.
     pub tracks: Vec<TransformTrack>,
     /// Its text events, in time order.
     pub events: Vec<TextEvent>,
@@ -84,11 +63,6 @@ fn first<'a>(root: &Object<'a>, name: &'static str) -> Result<Object<'a>, Granny
 
 impl Skeleton {
     /// The first skeleton of `file`.
-    ///
-    /// # Errors
-    ///
-    /// [`GrannyError`] when it has none, a bone's parent is not an earlier bone, or there are
-    /// more than [`MAX_BONES`].
     pub fn read(file: &GrannyFile) -> Result<Self, GrannyError> {
         let skeleton = first(&file.root_object(), "Skeletons")?;
         let name = skeleton.string("Name")?.to_owned();
@@ -123,7 +97,7 @@ impl Skeleton {
     }
 
     /// The model-space transform of every bone under `animation` at time `t` (rest pose for
-    /// `None`), each as a column-major 4×4 matrix.
+    /// `None`), each as a column-major 4x4 matrix.
     #[must_use]
     pub fn pose(&self, animation: Option<&Animation>, t: f32) -> Vec<Matrix> {
         let mut world: Vec<Matrix> = Vec::with_capacity(self.bones.len());
@@ -190,10 +164,6 @@ impl TransformTrack {
 
 impl Animation {
     /// The first animation of `file`, with its first track group's tracks and events.
-    ///
-    /// # Errors
-    ///
-    /// [`GrannyError`] when it has none or a curve does not decode.
     pub fn read(file: &GrannyFile) -> Result<Self, GrannyError> {
         let animation = first(&file.root_object(), "Animations")?;
         let name = animation.string("Name")?.to_owned();
@@ -253,12 +223,11 @@ impl Animation {
     }
 }
 
-/// A 4×4 affine matrix, column major: `m[c][r]`.
+/// A 4x4 affine matrix, column major: `m[c][r]`.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Matrix(pub [[f32; 4]; 4]);
 
 impl Matrix {
-    /// The identity.
     pub const IDENTITY: Self = Self([
         [1.0, 0.0, 0.0, 0.0],
         [0.0, 1.0, 0.0, 0.0],
@@ -266,7 +235,7 @@ impl Matrix {
         [0.0, 0.0, 0.0, 1.0],
     ]);
 
-    /// `position · rotation(orientation) · scale_shear` (the scale-shear's rows as stored).
+    /// `position * rotation(orientation) * scale_shear` (the scale-shear's rows as stored).
     #[must_use]
     pub fn compose(position: [f32; 3], orientation: [f32; 4], scale_shear: [[f32; 3]; 3]) -> Self {
         let r = rotation(orientation);
@@ -280,7 +249,7 @@ impl Matrix {
         m
     }
 
-    /// `self · other`.
+    /// `self * other`.
     #[must_use]
     pub fn mul(&self, other: &Self) -> Self {
         let mut out = [[0.0f32; 4]; 4];
@@ -292,7 +261,6 @@ impl Matrix {
         Self(out)
     }
 
-    /// Its translation.
     #[must_use]
     pub fn translation(&self) -> [f32; 3] {
         [self.0[3][0], self.0[3][1], self.0[3][2]]
@@ -346,7 +314,7 @@ impl Matrix {
         let len = q.iter().map(|v| v * v).sum::<f32>().sqrt();
         if len > 0.0 && len.is_finite() {
             let q = q.map(|v| v / len);
-            // w ≥ 0, one sign for one rotation.
+            // w >= 0, one sign for one rotation.
             if q[3] < 0.0 { q.map(|v| -v) } else { q }
         } else {
             [0.0, 0.0, 0.0, 1.0]
@@ -397,7 +365,7 @@ mod tests {
 
     #[test]
     fn a_chain_composes_parent_first() {
-        // Root turned 90° about y (x → -z), child 1 along x: the child lands at z = -1.
+        // Root turned 90 degrees about y (x -> -z), child 1 along x: the child lands at z = -1.
         let s = std::f32::consts::FRAC_1_SQRT_2;
         let root = Matrix::compose([0.0, 1.0, 0.0], [0.0, s, 0.0, s], IDENTITY_SS);
         let child = Matrix::compose([1.0, 0.0, 0.0], [0.0, 0.0, 0.0, 1.0], IDENTITY_SS);

@@ -1,75 +1,35 @@
-//! A player's ability cooldowns
-//! (docs/research/abilities-icemage.md section 3.5).
-//!
-//! The client's component 0x112 (registry index 137, the owner's alone) holds in field 2 a map
-//! from an item's prefab path to an entry, and runs the same code on the authority and on the own
-//! client (FACT, note section 3.5). [`Cooldowns`] is trvd's copy, the authority's. An entry
-//! ([`Cooldown`]) holds f0 the path (+0x68), f2 the duration (+0xb0), f3 the ready VFX (+0xe0), f4
-//! the ready sound (+0x128), f5 the remaining time (+0x200, a copy of +0x208), f6 the charges left
-//! (+0x1d0, a copy of +0x210), f7 the maximum (+0x170) and f8 `no_reduction` (+0x1a0) (FACT, the
-//! entry's reader `FUN_14065d3e0` against the writes of `FUN_14065ca10`). The rules, FACT:
-//! - A start ([`Cooldowns::start`], `FUN_14065ca10`) with a duration above 0 makes a missing entry
-//!   with all its charges; with a charge left and nothing remaining it writes the duration, VFX and
-//!   sound; then a charge is spent.
-//! - The check ([`Cooldowns::ready`], `FUN_14065c770`): cooling down while no charge is left and
-//!   time remains.
-//! - The tick ([`Cooldowns::tick`], `FUN_14065ce70`) lowers the remaining time by dt × stat 18 ×
-//!   0.01, or dt with `no_reduction`; at 0 a charge comes back, and at the maximum the entry
-//!   completes ([`Completion`]) and is erased.
-//! - A change ([`Cooldowns::change`], `FUN_1406f78e0`) makes the remaining time (remaining + add) ×
-//!   multiply, stopping at the duration (FACT, `FUN_14065c880`) or lengthening it when it may
-//!   (INFERRED: `FUN_14065c900` is unread).
-//! - Only the start that makes an entry is an op 1 ([`Started`]; INFERRED, note section 3.5); a
-//!   charge spent on a live one is an op 2 of f5 and f6 (OBSERVED: 15 of `boomerang_bow`'s 21 casts
-//!   in the Boomeranger capture).
-//! - A class switch (`FUN_1406479d0`, FACT) clears every entry's strings (`FUN_14065c2a0`) and
-//!   starts the bar's slots 1 to 3 at their own cooldown, or 4 s at most, and what a 0x1D0 lists
-//!   (`FUN_1406dd9a0`); the flask's entry was 5.0 in 3 of 3 switches (OBSERVED), the 0x322
-//!   `equip_flask_cooldown_5` every vial and emblem wears, which the switch puts on again (FACT
-//!   `FUN_14064e6f0`; [`crate::flask`]), not its own (a flask's own is 0, FACT, the install);
-//!   every switch `CooldownComplete` carried two empty strings (OBSERVED, 8 of 8 across the
-//!   hub-world and S1 goldens; INFERRED: the subclass slot's second pass clears the strings), so trvd writes empty strings ([`Cooldowns::start_switch`]).
-//! - A switch away completes what is pending (OBSERVED: iceward's came 0.124 s after the next
-//!   `SetClass`; by what code is UNKNOWN), with empty strings too (INFERRED;
-//!   [`Cooldowns::switch_away`]), before the entered class's starts (ours). Completions come in path order (ours).
-//! - Each spend and completion is kept for the player's cooldown watchers (0x2B0), heard at the
-//!   effects' next tick (`Watched`; FACT the 0x112 listener list at +0x180, slots 1 and 3).
-//! - trvd tells a start once. The official server re-tells the running entries' remaining time
-//!   in its component sync about every 1.05 s, the flask's as the Knight shield's (OBSERVED aw:
-//!   the shield's entry told 29 times over its 30 s, 18 of the 28 gaps 1.05 s); the client counts
-//!   down by itself (FACT, the tick above runs on both sides), so the re-tells change nothing it
-//!   shows.
+//! A player's ability cooldowns.
 
 use std::collections::BTreeMap;
 use std::time::Duration;
 
 use crate::events::{EntityId, WorldEvent};
 
-/// The component whose `CooldownComplete` tells a cooled ability, a creature's that holds it (FACT
-/// `FUN_14065c810`, note section 1.1): a walker's, a Titan's.
+/// The component whose `CooldownComplete` tells a cooled ability, a creature's that holds it
+/// (`FUN_14065c810`): a walker's, a Titan's.
 pub(crate) const COOLDOWN_COMPONENT: u64 = 0x112;
 
-/// The tick lowers a cooldown by stat 18 times this a second (FACT, `FUN_14065ce70`).
+/// The tick lowers a cooldown by stat 18 times this a second (`FUN_14065ce70`).
 pub(crate) const SPEED_SCALE: f32 = 0.01;
 
 /// A class switch starts each item for this many seconds when its own cooldown is no longer
-/// (FACT, the 4.0 of `FUN_1406479d0` and `FUN_1406dd9a0`).
+/// (the 4.0 of `FUN_1406479d0` and `FUN_1406dd9a0`).
 pub(crate) const SWITCH_MINIMUM: f64 = 4.0;
 
-/// The charges of a switch's starts (FACT, `FUN_1406479d0`).
+/// The charges of a switch's starts (`FUN_1406479d0`).
 pub(crate) const SWITCH_CHARGES: i32 = 1;
 
-/// The ready sound a 0x322's start gives an item without [`SILENT`] (FACT `FUN_14065ccf0`).
+/// The ready sound a 0x322's start gives an item without [`SILENT`] (`FUN_14065ccf0`).
 pub(crate) const START_SOUND: &str = "$SFX_COOLDOWN";
 
-/// The tag that keeps a 0x322's start silent (FACT `FUN_14065ccf0`).
+/// The tag that keeps a 0x322's start silent (`FUN_14065ccf0`).
 pub(crate) const SILENT: &str = "silentcooldown";
 
-/// The remaining time of a new entry, before its start writes the duration (INFERRED: the
-/// schema's default of 0x112 entry f5, note section 3.5).
+/// The remaining time of a new entry, before its start writes the duration (the schema's
+/// default of 0x112 entry f5).
 pub(crate) const UNSET_REMAINING: f64 = -1.0;
 
-/// One item's cooldown, an entry of 0x112 field 2 (module docs).
+/// One item's cooldown, an entry of 0x112 field 2.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Cooldown {
     /// Its duration in seconds, f2.
@@ -115,7 +75,7 @@ pub struct Started {
 }
 
 impl Started {
-    /// What its owner is told (module docs): a made entry whole, a spend on a live one by what
+    /// What its owner is told: a made entry whole, a spend on a live one by what
     /// changed.
     pub(crate) fn told(self, player: EntityId) -> WorldEvent {
         if self.made {
@@ -159,7 +119,7 @@ pub struct SwitchItem<'a> {
 
 impl SwitchItem<'_> {
     /// The duration a switch starts it for: its own cooldown, or 4 s when that is 4 s or less, as
-    /// the exe compares, so that a NaN passes on and starts nothing (FACT, `FUN_1406479d0`,
+    /// the exe compares, so that a NaN passes on and starts nothing (`FUN_1406479d0`,
     /// `FUN_1406dd9a0`).
     pub(crate) fn switch_duration(&self) -> f64 {
         if self.cooldown <= SWITCH_MINIMUM {
@@ -170,7 +130,7 @@ impl SwitchItem<'_> {
     }
 }
 
-/// What a player's cooldown did, for its cooldown watchers (module docs).
+/// What a player's cooldown did, for its cooldown watchers.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Watched {
     /// The path's start spent a charge.
@@ -179,7 +139,7 @@ pub(crate) enum Watched {
     Completed(String),
 }
 
-/// A player's cooldowns (module docs).
+/// A player's cooldowns.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Cooldowns {
     entries: BTreeMap<String, Cooldown>,
@@ -215,8 +175,7 @@ impl Cooldowns {
 
     /// Starts `path`'s cooldown of `duration` seconds with `vfx` and `sound` as its ready VFX and
     /// sound, `max_charges` charges and `no_reduction` from the item's `nocooldownreduction` tag
-    /// (FACT, `FUN_14065ca10`, module docs). The entry as it is after the start when it was made
-    /// or changed; nothing for a duration of 0 or less, or an entry with no charge left.
+    /// (`FUN_14065ca10`).
     pub fn start(
         &mut self,
         path: &str,
@@ -257,11 +216,11 @@ impl Cooldowns {
         })
     }
 
-    /// Starts `path`'s cooldown of `duration` seconds by force, whatever it held: one charge at
-    /// most and none left, no cooldown speed (f8), no VFX or sound; a start the server makes on
-    /// its own (a conveyance form's launcher at the mount, `crate::conveyance_forms`), told
-    /// whole as an op 1 the client reads as a fresh entry (FACT, the post-read `FUN_14065d2e0`).
-    /// Nothing for a duration of 0 or less.
+    /// Starts `path`'s cooldown of `duration` seconds by force, whatever it held. It has one
+    /// charge at most and none left, no cooldown speed (f8), no VFX or sound. It is a start the
+    /// server makes on its own (a conveyance form's launcher at the mount,
+    /// `crate::conveyance_forms`). It is told whole as an op 1 the client reads as a fresh
+    /// entry (the post-read `FUN_14065d2e0`).
     pub fn force(&mut self, path: &str, duration: f64) -> Option<Started> {
         if duration.is_nan() || duration <= 0.0 {
             return None;
@@ -289,8 +248,8 @@ impl Cooldowns {
         Some(completed)
     }
 
-    /// Whether `path` may begin: it has no entry, a charge left, or no time remaining (FACT,
-    /// `FUN_14065c770`).
+    /// Whether `path` may begin: it has no entry, a charge left, or no time remaining
+    /// (`FUN_14065c770`).
     #[must_use]
     pub fn ready(&self, path: &str) -> bool {
         self.entries
@@ -299,7 +258,7 @@ impl Cooldowns {
     }
 
     /// The time `path`'s entry has remaining at the rate of the ticks, in seconds: 0 without an
-    /// entry or when none is left (FACT, `FUN_14065c5f0`).
+    /// entry or when none is left (`FUN_14065c5f0`).
     #[must_use]
     pub fn remaining(&self, path: &str) -> f64 {
         self.entries
@@ -307,7 +266,7 @@ impl Cooldowns {
             .map_or(0.0, |entry| entry.remaining.max(0.0))
     }
 
-    /// `dt` has passed with stat 18 CooldownSpeed at `cooldown_speed` (FACT, `FUN_14065ce70`,
+    /// `dt` has passed with stat 18 CooldownSpeed at `cooldown_speed` (`FUN_14065ce70`,
     /// module docs): the entries that came back to their maximum charges, now erased, in path
     /// order.
     pub fn tick(&mut self, dt: Duration, cooldown_speed: f32) -> Vec<Completion> {
@@ -334,7 +293,7 @@ impl Cooldowns {
         completed
     }
 
-    /// Changes `path`'s running cooldown (FACT, `FUN_1406f78e0`, module docs): what remains after
+    /// Changes `path`'s running cooldown (`FUN_1406f78e0`): what remains after
     /// it, or `None` for an entry with none remaining, which it leaves alone.
     pub fn change(
         &mut self,
@@ -366,9 +325,10 @@ impl Cooldowns {
             .collect()
     }
 
-    /// A class switch's starts (FACT, `FUN_1406479d0`, module docs): every entry's strings cleared,
-    /// then each of `items` ([`SwitchItem`], with its 0x1D0 list, `FUN_1406dd9a0`; INFERRED the
-    /// flask) at its own cooldown or 4 s; what each start made, in order.
+    /// A class switch's starts (`FUN_1406479d0`): every entry's strings cleared, then each of
+    /// `items` at its own cooldown or 4 s. Each is a [`SwitchItem`] with its 0x1D0 list
+    /// (`FUN_1406dd9a0`); the flask among them is a guess. Returns what each start made, in
+    /// order.
     pub fn start_switch(&mut self, items: &[SwitchItem<'_>]) -> Vec<Started> {
         self.clear_strings();
         items
@@ -387,10 +347,9 @@ impl Cooldowns {
             .collect()
     }
 
-    /// A switch away from the class (module docs): the switch's clear first, so every entry then
-    /// completes with empty strings and is erased, in path order (OBSERVED that what is pending
-    /// completes; the empty strings INFERRED from the clear). [`crate::Registry::switch_cooldowns`]
-    /// calls it before [`Cooldowns::start_switch`] of the class entered.
+    /// A switch away from the class: the switch's clear first, so every entry then
+    /// completes with empty strings and is erased, in path order. The empty strings are a
+    /// guess from the clear.
     pub fn switch_away(&mut self) -> Vec<Completion> {
         self.clear_strings();
         let completed: Vec<Completion> = std::mem::take(&mut self.entries)
@@ -405,7 +364,7 @@ impl Cooldowns {
         completed
     }
 
-    /// What they did since the last call, for the cooldown watchers (module docs).
+    /// What they did since the last call, for the cooldown watchers.
     pub(crate) fn take_watched(&mut self) -> Vec<Watched> {
         std::mem::take(&mut self.watched)
     }
@@ -421,7 +380,7 @@ impl Cooldowns {
         self.watched.extend(paths.map(Watched::Completed));
     }
 
-    /// The switch's clear of every entry's VFX and sound (FACT, `FUN_14065c2a0` from
+    /// The switch's clear of every entry's VFX and sound (`FUN_14065c2a0` from
     /// `FUN_1406479d0`).
     pub(crate) fn clear_strings(&mut self) {
         for entry in self.entries.values_mut() {
@@ -470,7 +429,7 @@ mod tests {
 
     /// A cut past 0 wraps at the tick; a change stops at the duration unless it may lengthen.
     #[test]
-    fn a_change_past_0_wraps_at_the_next_tick_and_stops_at_the_duration() {
+    fn change_past_zero_wraps() {
         let mut cooldowns = Cooldowns::new();
         for _ in 0..4 {
             cooldowns.start(CRASH, 25.0, "", "", 4, false);
@@ -488,7 +447,7 @@ mod tests {
     }
 
     #[test]
-    fn a_start_makes_the_entry_with_all_its_charges_then_spends_one() {
+    fn start_fills_charges_then_spends() {
         let mut cooldowns = Cooldowns::new();
         let started = cooldowns.start(CRASH, 0.75, VFX, SOUND, 1, false).unwrap();
         let expected = Cooldown {
@@ -517,7 +476,7 @@ mod tests {
     }
 
     #[test]
-    fn a_duration_of_0_or_less_makes_no_entry() {
+    fn nonpositive_duration_makes_no_entry() {
         let mut cooldowns = Cooldowns::new();
         assert_eq!(cooldowns.start(CRASH, 0.0, VFX, SOUND, 1, false), None);
         assert_eq!(cooldowns.start(CRASH, -2.0, VFX, SOUND, 1, false), None);
@@ -527,7 +486,7 @@ mod tests {
     }
 
     #[test]
-    fn stat_18_at_200_halves_a_cooldown_and_its_end_completes_and_erases_it() {
+    fn stat_18_halves_cooldown() {
         let mut cooldowns = Cooldowns::new();
         cooldowns.start(CRASH, 1.0, VFX, SOUND, 1, false).unwrap();
         let mut slower = cooldowns.clone();
@@ -552,7 +511,7 @@ mod tests {
     }
 
     #[test]
-    fn no_reduction_lowers_by_the_time_alone() {
+    fn unreduced_cooldown_counts_time() {
         let mut cooldowns = Cooldowns::new();
         cooldowns.start(WARD, 3.0, VFX, SOUND, 1, true).unwrap();
         assert!(cooldowns.tick(secs(1.0), 200.0).is_empty());
@@ -563,7 +522,7 @@ mod tests {
     }
 
     #[test]
-    fn a_start_while_a_charge_remains_spends_it_and_the_charges_come_back_one_by_one() {
+    fn charges_return_one_by_one() {
         let mut cooldowns = Cooldowns::new();
         // Two charges: the first start runs the timer and leaves one charge, so it is ready.
         let first = cooldowns.start(CRASH, 2.0, VFX, SOUND, 2, false).unwrap();
@@ -598,7 +557,7 @@ mod tests {
     }
 
     #[test]
-    fn a_class_switch_starts_each_item_at_its_own_cooldown_or_4_s() {
+    fn switch_starts_item_cooldowns() {
         let mut cooldowns = Cooldowns::new();
         // Three slots, the first followed by two items its 0x1D0 lists: the flask at its own
         // made-up 5 s, and one of 1 s.
@@ -653,7 +612,7 @@ mod tests {
     }
 
     #[test]
-    fn a_class_switch_clears_the_strings_of_running_cooldowns_and_leaves_their_time() {
+    fn switch_clears_cooldown_strings() {
         let mut cooldowns = Cooldowns::new();
         cooldowns.start(WARD, 30.0, VFX, SOUND, 1, false).unwrap();
         assert!(cooldowns.tick(secs(10.0), BASE_SPEED).is_empty());
@@ -665,7 +624,7 @@ mod tests {
     }
 
     #[test]
-    fn a_switch_away_completes_every_pending_cooldown_with_empty_strings() {
+    fn switch_away_completes_pending() {
         let mut cooldowns = Cooldowns::new();
         cooldowns.start(WARD, 30.0, VFX, SOUND, 1, false).unwrap();
         cooldowns.start(CRASH, 2.0, "", "", 2, false).unwrap();

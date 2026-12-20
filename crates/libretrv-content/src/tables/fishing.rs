@@ -1,49 +1,6 @@
-//! Fishing's tables (FACT, the 103-457 install). The catch itself is the server's: the client
-//! holds no catch table (FACT, 0x202's catch slots are empty in it), so `libretrv_world::fishing`
+//! Fishing's tables (the 103-457 install). The catch itself is the server's: the client
+//! holds no catch table (0x202's catch slots are empty in it), so `libretrv_world::fishing`
 //! draws one from these lists and the overlay of data/fishing.yaml.
-//!
-//! - The poles, `collections/fishing/*_pole`: the liquids they fish (0xD4 base tags), and 0x200
-//!   section 1's projectile, cost, speed and gravity, and the model (0x4A field 0). The chain the
-//!   projectile starts is followed through each prefab's spawner 0x146 field 0 to the bobber, the
-//!   prefab holding 0x206, whose fields 8 to 11 are kept.
-//! - `meta/fishing/fishingspeeddata` (bite range by speed key), `fishingraritydata` (common,
-//!   uncommon and rare shares by rarity key), `fishtrophydata` (no trophy, basic, silver and gold
-//!   shares by trophy key) and `fishweightdata` (field 0 the size classes' shares, field 1 each
-//!   fish size's band in pounds): `{0: key, ...}` rows in root field 0, read by key.
-//! - `fish/fish`: each fish's size, field 4 of its row, and its wall trophies, fields 1 to 3: the
-//!   one a Loot Collector adds for a trophy of size class 1 (basic), 2 (silver) or 3 (gold) (FACT
-//!   `FUN_1407db2d0`, [`Fish::trophy`]).
-//! - The fish, `item/fish/**`: rarity (0x62 field 9) and tags (0xD4).
-//! - The candidates by liquid: `abilities/daily/daily_fish_<liquid>_<pools|nonpools>_spawner`,
-//!   whose 0x7FA section 2 field 6 lists every fish the daily counts for that liquid, open or pool
-//!   (FACT the dump: field 5 is 1 for open and 2 for pool fishing, `KFishingType`).
-//! - The baits, `effects/fishingbait/*`: 0x7F2 section 0 field 4 the seconds, section 1 field 0
-//!   the uses and section 2 fields 0 to 2 the rarity, trophy and speed keys. Section 2's fields 3
-//!   to 6 are the bait's own bonus ([`BaitBonus`]): f3 the uses it gives back, f4 the tag its
-//!   fisher must hold, f5 the seconds between two and f6 its chance (FACT the values: `[1, 1]`,
-//!   `bonus_bait_proc_tag`, 60, 0.15 on the crafted baits; INFERRED the reading, from the Depths'
-//!   Better Lures, "Sometimes restores a lure when you catch a fish", which gives that tag).
-//! - The nets, `item/fishing/nets/**`: an item's 0x7F8 section 1 its throw (f0 the projectile, f1
-//!   its speed, f2 its gravity) and section 2 f0 its explosion, whose 0x7F6 holds the catch: f0 a
-//!   reach, f1 the fish (5 by the schema's default; −3 on the shipped nets), f2 the cell kinds it
-//!   fishes and f3 the flowing kinds with their still ones ([`Net`]; FACT the values, INFERRED f0
-//!   and f1's −3).
-//! - The daily bonus fish, `abilities/daily/daily_fish_*` ([`DAILY_PROCS`]): a splitter (0x5C) of
-//!   one catch proc per liquid, open or pool, and Patron or not (0x1DE `patron`), each a pick of
-//!   a drop of `<liquid>_<pools|nonpools>_daily_<rarity>_loot`, read as [`ProcPrefab`]s beside the
-//!   Depths' own.
-//! - The pools, `placeable/fishingpools/**`: the body of their 0x64 material (kind 179), field 0
-//!   the catches before it empties, 6 the server's table key, 7 its liquid kind and 8 its rarity
-//!   key. The body is kept whole too: a placed pool's cell carries it to the client, as a seed's
-//!   does ([`super::plants`]; INFERRED, the official pool cells carry a body, `libretrv_world`'s
-//!   decorations module docs).
-//! - The Depths of the Angler's effects, `abilities/progression/fishing/*` ([`ProcPrefab`]): the
-//!   catch procs (0x7FA) its upgrades wear and what they apply, an effect list (0x5C), a weighted
-//!   pick (0x226) or a drop (0x1D4 with its 0x4E, or a loot tag of its 0xD4), each with its 0x1DE
-//!   conditions. A proc's section 2 is read as the install fills it (FACT the values; INFERRED
-//!   their reading): f1 the chance, f4 the `KFishingEvent`s it hears (1 Caught on every catch
-//!   proc), f5 where (1 open liquid, 2 a pool, 3 both: the daily procs' 1 and 2 and the Aura's
-//!   3), f6 the fish it hears (any when empty).
 
 use std::collections::BTreeMap;
 
@@ -66,7 +23,6 @@ pub const RARITY_PATH: &str = "prefabs/meta/fishing/fishingraritydata.binfab";
 pub const TROPHY_PATH: &str = "prefabs/meta/fishing/fishtrophydata.binfab";
 /// The weight bands by fish size.
 pub const WEIGHT_PATH: &str = "prefabs/meta/fishing/fishweightdata.binfab";
-/// Each fish's size.
 pub const FISH_SIZES_PATH: &str = "prefabs/fish/fish.binfab";
 /// Where the fish items live.
 pub const FISH_DIR: &str = "prefabs/item/fish/";
@@ -77,40 +33,40 @@ pub const BAITS_DIR: &str = "prefabs/effects/fishingbait/";
 /// Where the fishing pools live.
 pub const POOLS_DIR: &str = "prefabs/placeable/fishingpools/";
 
-/// The pole's item component, `FishingPole` (index 256; FACT).
+/// The pole's item component, `FishingPole` (index 256).
 pub const POLE_COMPONENT: u64 = 0x200;
 /// The marker on a pole's `*_bobber_explosion` whose birth is the authority's lure check (index
-/// 258; FACT `FUN_1406d7790`).
+/// 258; `FUN_1406d7790`).
 pub const LURE_CHECK_COMPONENT: u64 = 0x204;
 /// The bobber, `FishingLure` (index 259).
 pub const BOBBER_COMPONENT: u64 = 0x206;
-/// A bait effect's component (index 1017; FACT, the 24 baits).
+/// A bait effect's component (index 1017; the 24 baits).
 pub const BAIT_COMPONENT: u64 = 0x7F2;
 /// A fish item's catch data, `{0: weight in hundredths of a pound, 1: size class, 2: version}`
-/// (index 311; FACT, visitor `0x1408f0d70`, tooltip `FUN_140389520`).
+/// (index 311; visitor `0x1408f0d70`, tooltip `FUN_140389520`).
 pub const FISH_CATCH_COMPONENT: u64 = 0x26E;
-/// The catch proc, whose section 2 lists the fish a daily counts (FACT, the dump) and the
+/// The catch proc, whose section 2 lists the fish a daily counts (the dump) and the
 /// events a Depths effect hears (index 1021).
 pub const CATCH_PROC_COMPONENT: u64 = 0x7FA;
 /// Where the Depths of the Angler's effects live.
 pub const PROCS_DIR: &str = "prefabs/abilities/progression/fishing/";
-/// The daily bonus fish's procs (module docs).
+/// The daily bonus fish's procs.
 pub const DAILY_PROCS: &str = "prefabs/abilities/daily/daily_fish_*.binfab";
 /// Where the fishing nets live.
 pub const NETS_DIR: &str = "prefabs/item/fishing/nets/";
-/// A fishing net's item component (index 1020; FACT, the schema and the nets).
+/// A fishing net's item component (index 1020; the schema and the nets).
 pub const NET_COMPONENT: u64 = 0x7F8;
-/// A net explosion's catch (index 1019; FACT, the schema: a server-side component, no client
+/// A net explosion's catch (index 1019; the schema: a server-side component, no client
 /// factory).
 pub const NET_CATCH_COMPONENT: u64 = 0x7F6;
-/// `KFishingEvent` Caught (FACT, the exe's value table).
+/// `KFishingEvent` Caught (the exe's value table).
 pub const CAUGHT: i64 = 1;
-/// A proc's f5 bit for a catch in open liquid, and for one in a pool (INFERRED, module docs).
+/// A proc's f5 bit for a catch in open liquid, and for one in a pool.
 pub const OPEN_CATCH: i64 = 1;
 /// See [`OPEN_CATCH`].
 pub const POOL_CATCH: i64 = 2;
 
-/// A fishing pole (module docs).
+/// A fishing pole.
 #[derive(Debug, Clone, Default, PartialEq, Serialize)]
 pub struct Pole {
     /// The liquids it fishes: its 0xD4 base tags (`water`, `lava`, ...).
@@ -121,7 +77,7 @@ pub struct Pole {
     pub cost: f32,
     /// Field 3: the cast's speed (36 on all 24).
     pub speed: f32,
-    /// Field 4: the cast's gravity (−46 on all 24).
+    /// Field 4: the cast's gravity (-46 on all 24).
     pub gravity: f32,
     /// The projectile's impact, its 0x146 field 0 (the `*_bobber_explosion`, holding 0x204).
     pub explosion: String,
@@ -132,7 +88,7 @@ pub struct Pole {
     /// one") and the bite range's defaults.
     pub bobber_fields: ([i64; 2], [f32; 2]),
     /// Its model, 0x4A field 0: the part the authority hangs at the rig's `AP_pole` while it
-    /// fishes (FACT `FUN_1406d36c0`); empty without one.
+    /// fishes (`FUN_1406d36c0`); empty without one.
     pub blueprint: String,
 }
 
@@ -144,7 +100,7 @@ impl Pole {
     }
 }
 
-/// A fish item (module docs).
+/// A fish item.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 pub struct Fish {
     /// 0x62 field 9: 0 common, 1 uncommon, 2 rare.
@@ -160,7 +116,7 @@ pub struct Fish {
 
 impl Fish {
     /// The wall trophy a fish of size class `class` (0x26E field 1) yields at a Loot Collector:
-    /// its row's field `class` for 1 to 3 (FACT `FUN_1407db2d0`); none for another class or an
+    /// its row's field `class` for 1 to 3 (`FUN_1407db2d0`); none for another class or an
     /// empty field.
     #[must_use]
     pub fn trophy(&self, class: i64) -> Option<&str> {
@@ -170,7 +126,7 @@ impl Fish {
     }
 }
 
-/// A bait effect's keys and lasting (module docs).
+/// A bait effect's keys and lasting.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Serialize)]
 pub struct Bait {
     /// Section 0 field 4: how long it lasts, in seconds.
@@ -185,7 +141,7 @@ pub struct Bait {
     pub speed: i64,
 }
 
-/// A bait's own bonus, 0x7F2 section 2 fields 3 to 6 (module docs): on a catch of a fisher holding
+/// A bait's own bonus, 0x7F2 section 2 fields 3 to 6: on a catch of a fisher holding
 /// `tag`, at `chance` and no sooner than `cooldown` seconds after the last, from `uses[0]` to
 /// `uses[1]` uses given back.
 #[derive(Debug, Clone, Default, PartialEq, Serialize)]
@@ -200,7 +156,7 @@ pub struct BaitBonus {
     pub chance: f64,
 }
 
-/// A fishing net (module docs): its throw and its explosion's catch.
+/// A fishing net: its throw and its explosion's catch.
 #[derive(Debug, Clone, Default, PartialEq, Serialize)]
 pub struct Net {
     /// 0x7F8 section 1 field 0: the projectile it throws.
@@ -221,7 +177,7 @@ pub struct Net {
     pub flows: Vec<[i64; 2]>,
 }
 
-/// A fishing pool's body (module docs).
+/// A fishing pool's body.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 pub struct Pool {
     /// Field 0: the least and most catches before it empties.
@@ -232,18 +188,18 @@ pub struct Pool {
     pub liquid: i64,
     /// Field 8: its row of `fishingraritydata` (8, always rare, on the shark pools).
     pub rarity: i64,
-    /// The whole body, as its cell's block entity carries it (module docs).
+    /// The whole body, as its cell's block entity carries it.
     pub body: Vec<u8>,
 }
 
-/// A catch proc, 0x7FA (module docs): on an event of `events` of a catch where `kinds` lets in
+/// A catch proc, 0x7FA: on an event of `events` of a catch where `kinds` lets in
 /// and of a fish `fish` lists, at `chance`, `effect` goes on the fisher.
 #[derive(Debug, Clone, Default, PartialEq, Serialize)]
 pub struct CatchProc {
     /// Section 1 field 0: the effect it applies.
     pub effect: String,
-    /// Section 2 field 0: seconds before it fires again (300 on the Pool Reset, 0 on the others;
-    /// INFERRED a cooldown).
+    /// Section 2 field 0: probably a cooldown, the seconds before it fires again (300 on the
+    /// Pool Reset, 0 on the others).
     pub cooldown: f64,
     /// Section 2 field 1: its chance, 0 to 1.
     pub chance: f64,
@@ -255,7 +211,7 @@ pub struct CatchProc {
     pub fish: Vec<String>,
 }
 
-/// What a prefab of [`PROCS_DIR`] does when it goes on (module docs).
+/// What a prefab of [`PROCS_DIR`] does when it goes on.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub enum ProcLink {
     /// A catch proc.
@@ -286,7 +242,7 @@ pub struct ProcPrefab {
     pub requires: Vec<Requirement>,
 }
 
-/// Fishing's tables (module docs).
+/// Fishing's tables.
 #[derive(Debug, Clone, Default, PartialEq, Serialize)]
 pub struct FishingBook {
     /// The poles, by prefab key (`collections/fishing/basic_pole`).
@@ -322,10 +278,6 @@ pub struct FishingBook {
 
 impl FishingBook {
     /// Reads every table of the module docs; an install that lacks one leaves it empty.
-    ///
-    /// # Errors
-    ///
-    /// [`Error`] when a file the install lists cannot be read.
     pub fn load(install: &Install) -> Result<Self, Error> {
         let mut book = Self::default();
         let read = |path: &str| -> Result<Option<bytes::Bytes>, Error> {
@@ -596,7 +548,6 @@ impl ProcPrefab {
 /// One prefab of [`POLES_DIR`] as the chain reads it.
 #[derive(Debug, Clone)]
 enum Link {
-    /// A pole.
     Pole(Pole),
     /// A bobber's 0x206 fields 8 to 11.
     Bobber(([i64; 2], [f32; 2])),

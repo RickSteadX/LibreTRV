@@ -1,5 +1,5 @@
 //! Broadcasts end to end (`crate::broadcasts`), with two test clients in the hub, each in a global
-//! chat channel: a made-up chest's rare draw tells each of them one loot line, and a made-up
+//! chat channel. A made-up chest's rare draw sends each of them one loot line. A made-up
 //! Proclaim-a-Phone's line goes to both and takes the phone.
 
 mod support;
@@ -99,7 +99,7 @@ fn bag_items(player: &Player) -> [i64; 2] {
     [id(&slots[0]), id(&slots[1])]
 }
 
-/// `ReceiveItemRPCFromClient (item, rpc, component, 0, values·00)` in `player`'s bag.
+/// `ReceiveItemRPCFromClient (item, rpc, component, 0, values * 00)` in `player`'s bag.
 async fn item_rpc(player: &mut Player, item: i64, (rpc, component): (&str, i64), values: &[Param]) {
     let mut payload = encode_params(values);
     payload.push(0x00);
@@ -143,7 +143,7 @@ async fn heard(player: &mut Player) -> (Vec<wire::NmLootAnnouncement>, wire::Fri
 /// A rare draw tells every session one loot line; a Proclaim-a-Phone's line goes to all and takes
 /// the phone.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_rare_draw_and_a_phones_line_reach_every_player() {
+async fn rare_draw_and_phone_broadcast() {
     let prepare = |store: &mut libretrv_store::Store| {
         let admin = libretrv_store::Actor::Admin { uid: 0, pid: 1 };
         let accounts = store

@@ -1,11 +1,5 @@
-//! The shop's money and what an account owns of the store (trvd's shop): each account's credits
-//! and cubits ([`Wallet`]) and the ledger of every change to them, append-only as the audit log is.
-//! A change commits with its ledger row and keeps the balance between 0 and [`BALANCE_MAX`], so an
-//! account's rows of a currency sum to its balance; a purchase, or an admin's grant of a product,
-//! commits its debit with all it gives ([`Wallets::buy`]), its buy-once key among the account's
-//! entitlements ([`Wallets::entitlements`]) and its days of a timed one ([`Timed`], Patron).
-//! [`crate::Profiles::reset`] closes the balances with a row each and removes the wallet and the
-//! account's entitlements; the ledger keeps all.
+//! Shop money and store ownership for trvd's shop: each account's credits and cubits
+//! ([`Wallet`]) and a ledger of every change to them, append-only like the audit log.
 
 use std::collections::BTreeSet;
 
@@ -25,16 +19,16 @@ use crate::profile::{self, CollectionEntry};
 use crate::ts::{self, Ts};
 
 text_enum! {
-    /// A currency of the store, by the code its prices carry (OBSERVED).
+    /// A currency of the store, by the code its prices carry.
     pub enum Currency("currency") {
-        /// Credits, the client's 0xA6 field 2 (FACT).
+        /// Credits, the client's 0xA6 field 2.
         Credits => "TWC",
-        /// Cubits, the client's 0xA6 field 1 (FACT).
+        /// Cubits, the client's 0xA6 field 1.
         Cubits => "TWP",
     }
 }
 
-/// The highest balance: the top of the client's int that holds it (FACT, the 0xA6 fields).
+/// The highest balance: the top of the client's int that holds it (the 0xA6 fields).
 pub const BALANCE_MAX: i64 = 2_147_483_647;
 
 /// The audit action and ledger reason of an admin's [`Wallets::grant`].
@@ -52,7 +46,6 @@ pub const ITEM_REASON: &str = "store.item";
 /// The ledger reason of what a claim of play gives ([`Purchase::claim`]): a mastery reward's.
 pub const CLAIM_REASON: &str = "store.claim";
 
-/// A day, in milliseconds.
 const DAY_MS: i64 = 86_400_000;
 
 /// A timed entitlement a purchase lengthens (trvd's Patron): its key, by `days` from its end, or
@@ -67,10 +60,10 @@ pub struct Timed<'a> {
     pub now_ms: i64,
 }
 
-/// What a store purchase gives, stored with its debit ([`Wallets::buy`]): the collection rows it
-/// unlocks, the item slots it fills and empties (as [`crate::Items::write`]), the credits and
-/// cubits it adds, its buy-once key, the timed entitlement it lengthens and the profile marks it
-/// sets.
+/// What a store purchase gives, stored with its debit ([`Wallets::buy`]). That is the collection
+/// rows it unlocks, the item slots it fills and empties (as [`crate::Items::write`]), and the
+/// credits and cubits it adds. It is also its buy-once key, the timed entitlement it lengthens
+/// and the profile marks it sets.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Purchase<'a> {
     /// The recipes and classes unlocked.
@@ -123,9 +116,9 @@ pub(crate) fn load(conn: &Connection, account: AccountId) -> Result<Option<Walle
 }
 
 /// Moves `account`'s `currency` by `delta` for `reason` (and `product`, the store product that
-/// moved it) with its ledger row, in the caller's transaction, which an error must roll back: a
-/// credit above 0 if the balance stays within [`BALANCE_MAX`], below it a debit if the balance
-/// holds it. Returns the wallet after it.
+/// moved it) with its ledger row. It runs in the caller's transaction, which an error must roll
+/// back. Above 0 it is a credit if the balance stays within [`BALANCE_MAX`]. Below it, it is a
+/// debit if the balance holds it. Returns the wallet after it.
 pub(crate) fn apply(
     conn: &Connection,
     account: AccountId,
@@ -283,17 +276,10 @@ impl Wallets<'_> {
     }
 
     /// `account`'s purchase of the store product `product` for `price` in `currency`, or an
-    /// admin's grant of it ([`Purchase::admin`], audited): the debit with its ledger row (reason
-    /// [`PURCHASE_REASON`], an admin's [`STORE_GRANT_ACTION`]), none for a price of 0, and all
-    /// `purchase` gives, its claim's mark and its days among it, in one transaction; returns the
-    /// wallet after it.
-    ///
-    /// # Errors
-    ///
-    /// [`StoreError::AccountNotFound`], [`StoreError::InsufficientFunds`] when the balance does not
-    /// hold the price, [`StoreError::BalanceOutOfRange`] when the credits added pass
-    /// [`BALANCE_MAX`], [`StoreError::InvalidInput`] for a row out of range, and the database's
-    /// error for a buy-once key held already; nothing is written then.
+    /// admin's grant of it ([`Purchase::admin`], audited). It writes the debit with its ledger
+    /// row (reason [`PURCHASE_REASON`], an admin's [`STORE_GRANT_ACTION`]), none for a price
+    /// of 0. It writes all `purchase` gives, its claim's mark and its days among it. All of it
+    /// is one transaction. Returns the wallet after it.
     pub fn buy(
         &mut self,
         account: AccountId,
@@ -369,13 +355,6 @@ impl Wallets<'_> {
     /// An admin's credit of `delta` `currency` to `account`, or below 0 its debit if the balance
     /// holds it, with its ledger row (reason [`WALLET_GRANT_ACTION`]) and audit row in one
     /// transaction; returns the wallet after it.
-    ///
-    /// # Errors
-    ///
-    /// [`StoreError::AccountNotFound`], [`StoreError::InsufficientFunds`] for a balance it would
-    /// take below 0, [`StoreError::BalanceOutOfRange`] for one past [`BALANCE_MAX`],
-    /// [`StoreError::InvalidInput`] for a `delta` of 0 or past [`BALANCE_MAX`]; nothing is written
-    /// then.
     pub fn grant(
         &mut self,
         actor: Actor,

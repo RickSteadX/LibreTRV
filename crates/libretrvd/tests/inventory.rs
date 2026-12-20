@@ -1,10 +1,6 @@
 //! Inventory requests end to end: libretrv-client throws part of a stack of blocks away, splits a
-//! stack and merges it back, swaps two stacks, gives one to the first
-//! personal chest, sorts the build bag, which merges two stacks, and sets a quick slot of build
-//! mode. A tap reads each answer, an update of the own entity with the changed slots alone, and
-//! logging in again finds everything as it was left. The players are the synthetic builder's,
-//! whose new player holds a stack of each block of its Primal set and of each placeable of the
-//! placeholder content; their item catalog is made up here. Every value is made up.
+//! stack and merges it back, and swaps two stacks. It gives one to the first personal chest and
+//! sorts the build bag, which merges two stacks. It sets a quick slot of build mode.
 
 mod support;
 
@@ -34,14 +30,12 @@ use support::*;
 
 const GLYPH: u64 = 900_000_000_000_741;
 const NAME: &str = "Zq Bags";
-/// The bag's component.
 const BAG_WIRE: u64 = 0x196;
 /// The build bag's registry index and component, and the first personal chest's.
 const BUILD: u32 = 201;
 const BUILD_WIRE: u64 = 0x192;
 const CHEST: i64 = 121;
 const CHEST_WIRE: u64 = 0xf2;
-/// The quick slots' component.
 const QUICK_SLOTS: u64 = 0x5e;
 /// A new player's stack of each starter block.
 const STACK: i64 = 100;
@@ -238,7 +232,7 @@ fn own_entity(tap: &Tap) -> Vec<u8> {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn moves_trashes_a_chest_a_sort_and_a_quick_slot_stay_after_logging_in_again() {
+async fn bag_changes_survive_relog() {
     let mut harness = Harness::start_with(Options {
         world_content: Some(content()),
         ..Options::default()
@@ -390,7 +384,7 @@ async fn report(admin: &mut AdminClient, request: Request) -> InventoryReport {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn an_admin_grant_reaches_a_player_in_game_and_one_in_no_world_at_its_login() {
+async fn admin_grant_reaches_online_offline() {
     let mut harness = Harness::start_with(Options {
         world_content: Some(content()),
         ..Options::default()
@@ -404,7 +398,7 @@ async fn an_admin_grant_reaches_a_player_in_game_and_one_in_no_world_at_its_logi
     let own = session.own_entity_id().unwrap();
     let mut admin = harness.admin().await;
 
-    // Seven potions: into the bag's first slot, at once, as an update of the own entity.
+    // Seven potions: into the bag's first slot, at once, as an update of the player's own entity.
     let granted = report(
         &mut admin,
         Request::InventoryGrant(InventoryGrantParams {
@@ -672,7 +666,7 @@ async fn an_admin_grant_reaches_a_player_in_game_and_one_in_no_world_at_its_logi
 
 /// A gem socketed from the bag reaches the gem inventory and the stats in one update.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_gem_socketed_from_the_bag_reaches_the_gem_inventory_and_the_stats() {
+async fn socketed_gem_reaches_stats() {
     let mut harness = Harness::start_with(Options {
         world_content: Some(content()),
         ..Options::default()
@@ -714,7 +708,7 @@ async fn a_gem_socketed_from_the_bag_reaches_the_gem_inventory_and_the_stats() {
         !updates_of(&tap, own, 0x2d8).is_empty()
     })
     .await;
-    // Not in the frame of the client's item tooltip (docs/research/client-crashes.md section 8).
+    // Not in the frame of the client's item tooltip.
     assert!(asked.elapsed() >= libretrvd::world::EQUIP_ANSWER_DELAY);
     // The class's entry patched in place: its first slot alone, of twelve.
     let body = updates_of(&tap, own, 0x2d8).pop().unwrap();

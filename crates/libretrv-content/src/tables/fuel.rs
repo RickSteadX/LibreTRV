@@ -1,7 +1,6 @@
 //! The fuel definitions, `prefabs/fuel/<name>.binfab`, one per fuel type 1 to 15 by the exe's
-//! name table (FACT `FUN_1407dc7c0`, the table at 0x141329cc0), each
-//! `{0: type, 1: max, 2: mode, 3: rate, 4: [flags]}` (OBSERVED, the install).
-//! `prefabs/fuel/none` names type 2 too, but no type's name is `none`, so it is never read.
+//! name table (`FUN_1407dc7c0`, the table at 0x141329cc0). Each is `{0: type, 1: max, 2:
+//! mode, 3: rate, 4: [flags]}`.
 
 use std::collections::BTreeMap;
 
@@ -10,7 +9,7 @@ use super::effects::{whole, wholes};
 use crate::binfab;
 use crate::{Error, Install};
 
-/// The fuel types' names, type 1 first (FACT, the exe's table).
+/// The fuel types' names, type 1 first (the exe's table).
 pub const FUEL_NAMES: [&str; 15] = [
     "dragonpower",
     "shuriken",
@@ -29,7 +28,7 @@ pub const FUEL_NAMES: [&str; 15] = [
     "divineradiance",
 ];
 
-/// What a pool does by itself on the authority's tick (FACT `FUN_1406dc2f0`).
+/// What a pool does by itself on the authority's tick (`FUN_1406dc2f0`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FuelMode {
     /// Mode 0: nothing.
@@ -49,8 +48,8 @@ pub struct FuelDef {
     pub mode: FuelMode,
     /// f3: the drain a second, or the quiet seconds before the reset.
     pub rate: f32,
-    /// f4: 1 resets the pool at a class switch (FACT `FUN_1406469c0`), 2 puts it in 0x1CC's field
-    /// 0 map (FACT `FUN_1406dbf10`).
+    /// f4: 1 resets the pool at a class switch (`FUN_1406469c0`), 2 puts it in 0x1CC's field
+    /// 0 map (`FUN_1406dbf10`).
     pub flags: Vec<i64>,
 }
 
@@ -61,8 +60,8 @@ impl FuelDef {
         self.flags.contains(&1)
     }
 
-    /// The field of 0x1CC's object whose map holds the pool: 0 when f4 holds 2, else 1 (FACT;
-    /// OBSERVED, each flask entry of the goldens in field 0, each shuriken one in field 1).
+    /// The field of 0x1CC's object whose map holds the pool: 0 when f4 holds 2, else 1
+    /// (Each flask entry of the captures in field 0, each shuriken one in field 1).
     #[must_use]
     pub fn map(&self) -> u64 {
         if self.flags.contains(&2) { 0 } else { 1 }
@@ -100,10 +99,6 @@ impl FuelDefs {
 
     /// Reads each name's file ([`FUEL_NAMES`]); a type whose file is missing or does not parse
     /// has no definition.
-    ///
-    /// # Errors
-    ///
-    /// [`Error`] when a file that is there cannot be read.
     pub fn load(install: &Install) -> Result<Self, Error> {
         let mut defs = BTreeMap::new();
         for (kind, name) in (1..).zip(FUEL_NAMES) {

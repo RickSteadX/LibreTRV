@@ -1,25 +1,5 @@
 //! A mob's modifier sheet: the entries of its stats component's 0x0E field 1 with their keys, as
-//! its players' clients hold them (the note: docs/research/abilities-icemage.md section 3.6).
-//!
-//! The sheet holds slows and mods under one count, the map's size: the walking slow
-//! ([`WALK_SLOW_KEY`]), a shot's slow ([`CAST_SLOW_KEY`]), a key's slow (from `FIRST_EFFECT_KEY`
-//! up, f3 `KEY_SLOW_LABEL`, at each `movespeed_N` but 100; OBSERVED 103-463 capture,
-//! every Titan's uses), a following minion's speed (f1 2 Set, f2 10 × its owner's speed, f3
-//! `MATCH_LABEL`; OBSERVED, the phoenix's), and the mods of its effects and timed uses under fresh
-//! keys from `FIRST_EFFECT_KEY`. The slows are written as trvd's `protocol::mob_pace`, `mob_cast`
-//! and `mob_state` write them (OBSERVED forms, docs/research/s8-mob-motion.md section 3.3 and
-//! s8-mob-attacks.md section 8.2) and followed from the events that tell them (`MobSheet::follow`);
-//! an effect's mods change it through `MobSheet::set_effect` ([`SheetChange`]; OBSERVED form: the
-//! ice mage's `icemagebasic` and `stuneffect` in the mobs' 0x0E, note section 3.6). Each event
-//! carries the map's size after it, which an encoder takes from the event, never from the sheet.
-//!
-//! A mob's speed is stat 8 × 0.1 times the MovementSpeed multipliers of its sheet (INFERRED: the
-//! client moves a creature at the speed its stats and modifiers give it,
-//! docs/research/s8-mob-attacks.md section 8.2). Its mind already moves at its kind's speed times
-//! its own slows (its walking speed is 6.8 × 0.3), so it takes the effects' part alone,
-//! [`MobSheet::movement_factor`], the client's recompute of stat 8 (FACT `FUN_1408f35b0`) over the
-//! effects' entries, exact for the first stage's mods (ours for a second stage's). Its hits and
-//! most health read the sheet's [`MobSheet::value`].
+//! its players' clients hold them.
 
 use std::collections::BTreeMap;
 
@@ -29,44 +9,42 @@ use crate::data::Ai;
 use crate::events::{EntityId, WorldEvent};
 use crate::stats::{STAT_COUNT, Source, StatSheet};
 
-/// The walking slow's key in the map: 0, the activation's (OBSERVED); a shooter's pace takes it
-/// too (ours: the official server put a shooter's ×0.4 under a new key at its first shot, and a
-/// key names the entry, s8-mob-attacks section 8.2).
+/// The walking slow's key in the map: 0, the activation's; a shooter's pace takes it
+/// too (the official server put a shooter's * 0.4 under a new key at its first shot, and a
+/// key names the entry).
 pub const WALK_SLOW_KEY: u64 = 0;
 
-/// A shot's slow's key: 1, the one the official server gave a firefly's first shot (OBSERVED);
-/// later shots take it again (ours: the official server's took fresh keys).
+/// A shot's slow's key: 1, the one the official server gave a firefly's first shot;
+/// later shots take it again (the official server's took fresh keys).
 pub const CAST_SLOW_KEY: u64 = 1;
 
-/// A heal's key: 1, the walking slow's next (OBSERVED: aw and na, 115 of 176 heals at keys 0 and
-/// 1, the others one key on as their sheets held more); a shot's slow, which shares it, is off
-/// by then, as the give-up took it off.
+/// A heal's key: 1, the walking slow's next. A heal goes one key on when its sheet holds more.
+/// A shot's slow, which shares it, is off by then, as the give-up took it off.
 pub const HEAL_KEY: u64 = 1;
 
-/// A heal's label (OBSERVED, docs/research/s8-mob-motion.md section 6.3).
+/// A heal's label.
 pub(crate) const HEAL_LABEL: &str = "HealingState";
 
-/// The first key an effect's mod takes; each takes a fresh one above it (ours: the keys name the
+/// The first key an effect's mod takes; each takes a fresh one above it (the keys name the
 /// entries, and the slows hold theirs).
 pub(crate) const FIRST_EFFECT_KEY: u64 = 2;
 
-/// The walking slow's label (OBSERVED).
 pub(crate) const WALK_SLOW_LABEL: &str = "npcmovement";
 
-/// A key's slow's label: 9 characters, masked in the 103-463 capture (OBSERVED); INFERRED
-/// `movespeed`, which an attack's slow carried in the s8 capture (s8-mob-attacks section 2.2).
+/// A key's slow's label, 9 characters. `movespeed` is a guess, taken from an
+/// attack's slow.
 pub(crate) const KEY_SLOW_LABEL: &str = "movespeed";
 
-/// A following minion's speed's label (OBSERVED, an ally's and the phoenix's).
+/// A following minion's speed's label (an ally's and the phoenix's).
 pub const MATCH_LABEL: &str = "MatchOwnerSpeed";
 
-/// The walking slow's f5 (OBSERVED: 51 in every one; meaning UNKNOWN).
+/// The walking slow's f5 (51 in every one; meaning unknown).
 pub(crate) const WALK_SLOW_FLAGS: i64 = 51;
 
-/// The source of an entry that has none, f4 −1 (OBSERVED: the `npcmovement` slow's).
+/// The source of an entry that has none, f4 -1 (the `npcmovement` slow's).
 pub(crate) const NO_SOURCE: i64 = -1;
 
-/// The stat the slows act on: 8, `MovementSpeed` (OBSERVED in every slow; FACT, the stat names of
+/// The stat the slows act on: 8, `MovementSpeed` (seen in every slow; the stat names of
 /// `FUN_140873600`).
 pub(crate) const MOVEMENT_SPEED: usize = 8;
 
@@ -81,9 +59,9 @@ pub struct MobModifier {
 }
 
 /// The context flag (ModData f5) of a MaxHealth modifier whose coming or going rescales its
-/// holder's health, keeping its share of its most (FACT: 35 such modifiers in the install, the
-/// world bosses' and hydras' health buffs among them; INFERRED the share kept, as the exe's energy,
-/// `FUN_1408c25c0`); any other leaves its health within its most.
+/// holder's health, keeping its share of its most. The game has 35 such modifiers, the world
+/// bosses' and hydras' health buffs among them. Keeping the share is a guess, modelled on the
+/// exe's energy (`FUN_1408c25c0`). Any other leaves its health within its most.
 pub const RESCALES_HEALTH: i64 = 4;
 
 /// Whether `modifier` rescales its holder's health ([`RESCALES_HEALTH`]).
@@ -117,7 +95,6 @@ pub struct MobSheet {
     entries: BTreeMap<u64, MobModifier>,
     /// The keys each effect's mods hold.
     effects: BTreeMap<EntityId, Vec<u64>>,
-    /// The key its key's slow holds.
     key_slow: Option<u64>,
     /// The key a following minion's `MatchOwnerSpeed` holds.
     matched: Option<u64>,
@@ -127,7 +104,7 @@ pub struct MobSheet {
     speed: f32,
 }
 
-/// A slow of `factor` on stat 8: op 4, Multiply, as every slow is written (OBSERVED).
+/// A slow of `factor` on stat 8: op 4, Multiply, as every slow is written.
 pub(crate) fn slow(factor: f32, label: &str, flags: i64) -> Modifier {
     Modifier {
         stat: MOVEMENT_SPEED as i64,
@@ -142,7 +119,7 @@ pub(crate) fn slow(factor: f32, label: &str, flags: i64) -> Modifier {
 }
 
 impl MobSheet {
-    /// A newborn mob's sheet: its activation's walking slow, ×`ai.walk_slow` (OBSERVED: the
+    /// A newborn mob's sheet: its activation's walking slow, * `ai.walk_slow` (the
     /// activation trvd sends holds it).
     #[must_use]
     pub fn new(ai: &Ai) -> Self {
@@ -160,8 +137,7 @@ impl MobSheet {
     }
 
     /// A newborn mob's sheet whose brain never walks, a `turret`'s or an `immobile`'s
-    /// ([`crate::mobs::Stance`]): no walking slow, as its activation holds none (OBSERVED delves
-    /// capture: 118 of 118 turrets' and 10 of 10 NPCs' activations without 0x0E).
+    /// ([`crate::mobs::Stance`]). It has no walking slow, as its activation holds none.
     #[must_use]
     pub fn standing(ai: &Ai) -> Self {
         let mut sheet = Self::new(ai);
@@ -235,9 +211,8 @@ impl MobSheet {
     }
 
     /// The following minion `minion`'s `MatchOwnerSpeed`, its owner's `speed` in blocks a second
-    /// set on its stat 8, ×10 as an ally's (OBSERVED), under a fresh key, the one before removed,
-    /// or off: what changed; `None` for nothing. Its mind paces itself by its owner, so the
-    /// speed's factor leaves it out.
+    /// set on its stat 8, * 10 as an ally's, under a fresh key, the one before removed,
+    /// or off: what changed; `None` for nothing.
     pub(crate) fn match_speed(
         &mut self,
         speed: Option<f32>,
@@ -326,12 +301,10 @@ impl MobSheet {
         }
     }
 
-    /// Follows `event`, one the players are told about this mob, for the slows it changes:
-    /// a chase's state, a provoking hit and the activation of one born fighting take the
-    /// walking slow off, a give-up's puts it on at its walking slow, a pace and a shooter's shot
-    /// set theirs, and these two take the sheet's size after them into their `size`. Any other
-    /// event changes nothing, and nothing is told: the event itself carries the change to the
-    /// players.
+    /// Follows `event`, one the players are told about this mob, for the slows it changes. A
+    /// chase's state, a provoking hit and the activation of one born fighting take the walking
+    /// slow off. A give-up's puts it on at its walking slow. A pace and a shooter's shot set
+    /// theirs, and these two take the sheet's size after them into their `size`.
     pub(crate) fn follow(&mut self, event: &mut WorldEvent) {
         match event {
             WorldEvent::MobState { state, .. } => match state {
@@ -368,7 +341,7 @@ impl MobSheet {
                             op: crate::stats::op::ADD,
                             ..slow(*regen, HEAL_LABEL, WALK_SLOW_FLAGS)
                         };
-                        // The mob's id's eight bytes as they are (OBSERVED: f4 the mob's own).
+                        // The mob's id's eight bytes as they are (f4 the mob's own).
                         let source = mob.0 as i64;
                         let entry = MobModifier {
                             modifier: heal,
@@ -393,8 +366,6 @@ impl MobSheet {
 
     /// Replaces the effect `effect`'s mods, or a timed use's by its ability's id, with `mods`, each
     /// under a fresh key (none removes them): what changed, with the map's size after it.
-    /// Whether the effect `effect`'s entries hold a MaxHealth modifier that rescales the mob's
-    /// health ([`RESCALES_HEALTH`]).
     #[must_use]
     pub(crate) fn rescales(&self, effect: EntityId) -> bool {
         let keys = self.effects.get(&effect).into_iter().flatten();
@@ -452,7 +423,7 @@ impl MobSheet {
 
     /// The mob's most health over `base`, its own, with the effects' entries alone: recomputed in
     /// f64 with no bound ([`crate::stats::StatSheet::unbounded`]), to a whole point where they
-    /// change it (ours: the official health is whole, OBSERVED 103-463 capture).
+    /// change it (the official health is whole, seen in a 103-463 capture).
     #[must_use]
     pub fn most(&self, base: f64) -> f64 {
         let sheet = self.effects_over([0.0; STAT_COUNT]);
@@ -488,7 +459,7 @@ mod tests {
     const MOB: EntityId = EntityId(7_001);
     const ABILITY: EntityId = EntityId(7_002);
 
-    /// A made-up snare's entry: MovementSpeed × `factor`, labelled, with the holder as source.
+    /// A made-up snare's entry: MovementSpeed * `factor`, labelled, with the holder as source.
     fn snare(factor: f32) -> MobModifier {
         MobModifier {
             modifier: slow(factor, "testsnare", Modifier::DEFAULT_FLAGS),
@@ -544,7 +515,7 @@ mod tests {
     }
 
     #[test]
-    fn a_newborn_sheet_holds_the_activations_walking_slow_under_key_0() {
+    fn newborn_sheet_has_walking_slow() {
         let sheet = MobSheet::new(ai());
         assert_eq!(sheet.len(), 1);
         let walk = &sheet.entries()[&WALK_SLOW_KEY];
@@ -556,7 +527,7 @@ mod tests {
     }
 
     #[test]
-    fn the_sheet_follows_the_slows_the_players_are_told() {
+    fn sheet_tracks_told_slows() {
         let mut sheet = MobSheet::new(ai());
         sheet.follow(&mut WorldEvent::MobState {
             mob: MOB,
@@ -593,7 +564,7 @@ mod tests {
     }
 
     #[test]
-    fn a_provoking_hit_takes_the_walking_slow_off_and_another_hit_leaves_it() {
+    fn provoking_hit_lifts_walking_slow() {
         let mut sheet = MobSheet::new(ai());
         sheet.follow(&mut hit(false));
         assert!(sheet.entries().contains_key(&WALK_SLOW_KEY));
@@ -603,7 +574,7 @@ mod tests {
     }
 
     #[test]
-    fn a_slows_size_counts_the_effects_mods_on_the_sheet_then() {
+    fn slow_size_counts_effect_mods() {
         let mut sheet = MobSheet::new(ai());
         sheet.set_effect(EntityId(50), vec![snare(0.5), snare(0.9)]);
         let mut shot = cast(Some(0.6), true);
@@ -620,7 +591,7 @@ mod tests {
     }
 
     #[test]
-    fn an_effects_mods_take_fresh_keys_above_the_slows_and_count_with_them() {
+    fn effect_mods_key_above_slows() {
         let mut sheet = MobSheet::new(ai());
         sheet.follow(&mut cast(Some(0.6), true));
         let added = sheet.set_effect(EntityId(50), vec![snare(0.5)]);

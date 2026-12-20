@@ -1,17 +1,5 @@
 //! A minimal, strict reader of the Granny 2 files of the install (`models/*.gr2`, `models/*.gsf`):
-//! enough to evaluate where a bone of a class's skeleton is during one of its animations
-//! (docs/research/w13c-granny-swings.md).
-//!
-//! The 103-457 exe links Granny 2.11.0.1 statically (FACT, its source paths at `0x141230180`).
-//! [`mod@file`] reads the header, the sections (stored, [`oodle1`] or [`bitknit`]) and the pointer
-//! fixups, and walks objects through the type definitions each file carries; [`curve`] decodes
-//! and evaluates animation curves; [`anim`] reads skeletons and animations and poses one under the
-//! other; [`gsf`] finds the animation files a state of a class's animation set plays.
-//!
-//! Install files are untrusted input: every size is capped by [`Limits`], every read is bounds
-//! checked, nothing panics on bad data, and anything the module docs do not describe is an error.
-//! OBSERVED: all 4,015 `models/*.gr2` entries parse (2,493 Oodle 1, 1,506 BitKnit, 16
-//! mixed stored and BitKnit), and all 3,408 animations decode.
+//! enough to evaluate where a bone of a class's skeleton is during one of its animations.
 
 pub mod anim;
 pub mod bitknit;
@@ -26,15 +14,12 @@ pub use anim::{Animation, Bone, Matrix, Skeleton, TextEvent, TransformTrack};
 pub use curve::{Channel, Curve};
 pub use file::{Field, GrannyFile, Kind, Member, Object, Ref};
 
-/// Caps on what a file may make the reader do (ours; the install's largest `.gr2` is well under
+/// Caps on what a file may make the reader do (the install's largest `.gr2` is well under
 /// each).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Limits {
-    /// The file itself.
     pub file_bytes: usize,
-    /// Sections in the file.
     pub sections: usize,
-    /// One section, decompressed.
     pub section_bytes: usize,
     /// All sections, decompressed.
     pub total_bytes: usize,
@@ -44,7 +29,6 @@ pub struct Limits {
     pub members: usize,
     /// Inline type nesting.
     pub depth: usize,
-    /// Elements of one array.
     pub array: u32,
 }
 
@@ -93,7 +77,7 @@ pub enum GrannyError {
 }
 
 /// A Granny transform: flags (1 position, 2 orientation, 4 scale-shear), a position, an
-/// orientation quaternion (x, y, z, w) and a 3×3 scale-shear matrix (rows).
+/// orientation quaternion (x, y, z, w) and a 3x3 scale-shear matrix (rows).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Transform {
     /// Which parts are not identity.
@@ -263,7 +247,7 @@ mod tests {
         a.ptr(Some(root_name));
         a.u32(2);
         a.ptr(Some(bones));
-        // Curves: identity, and the hand's position (0,1,0) → (2,1,0) over knots 0, 1.
+        // Curves: identity, and the hand's position (0,1,0) -> (2,1,0) over knots 0, 1.
         let identity_object = a.at();
         a.data.extend_from_slice(&[2, 0, 0, 0]);
         let knots = a.at();
@@ -363,7 +347,7 @@ mod tests {
     }
 
     #[test]
-    fn a_damaged_made_up_file_is_an_error_not_a_panic() {
+    fn damaged_file_errors_not_panics() {
         let data = made_up();
         // Every single-byte change and every truncation either reads or fails cleanly.
         for i in (0..data.len()).step_by(3) {
@@ -392,10 +376,10 @@ mod install_tests {
     use crate::Install;
 
     /// A quarter of the install's `.gr2` files (every fourth, to keep debug test runs short)
-    /// parse, and their animations and skeletons read. OBSERVED over all of them:
+    /// parse, and their animations and skeletons read. Seen over all of them:
     /// 4,015 files, 3,408 animations (563,367 curves), 607 skeletons, no failure.
     #[test]
-    fn every_model_file_of_the_install_reads() {
+    fn reads_all_install_models() {
         let Some(root) = std::env::var_os("TRV_INSTALL") else {
             return;
         };

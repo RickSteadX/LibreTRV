@@ -1,4 +1,4 @@
-//! The Lost Isles' own tests (design wg2 sections 6.3 and 9): the capture's per-column rules and
+//! The Lost Isles' own tests: the capture's per-column rules and
 //! distributions its fixture keeps (tests/fixtures/biome_acceptance/isles.yaml), and the sea held
 //! at its coasts.
 
@@ -249,11 +249,10 @@ fn the_isles_match_the_capture() {
 }
 
 #[test]
-fn the_sea_stands_on_sand_and_is_held_at_the_coasts() {
-    // The Lost Isles' water on sand two deep, at the sea's level; no sea water stands against
-    // dry ground lower than it, on the isles' side of a border or the land's (the sea's water
-    // fills the land's ground as far as the isles' field reaches). Uber 5's worlds hold the isles
-    // beside highlands, tundra and swamp (OBSERVED, its zone list).
+fn sea_held_at_coasts() {
+    // The Lost Isles' water on sand two deep, at the sea's level. No sea water stands against
+    // dry ground lower than it, on the isles' side of a border or the land's. The sea's water
+    // fills the land's ground as far as the isles' field reaches.
     let g = ground(8, 4242);
     let isles: Vec<usize> = (0..g.recipe().zones.len())
         .filter(|&zone| g.recipe().zones[zone].biome == Biome::Isles)

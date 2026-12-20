@@ -1,13 +1,7 @@
-//! The profanity filter's word list (data/word_list.yaml): the official AS sends it at every
-//! login as `NM_WORD_LIST {0: list, 1: language}`, and the client's Settings > Social > Profanity
-//! Filter replaces its words with `******` in chat (FACT `FUN_14020c250` parses it per language,
-//! `FUN_14020b9b0` filters). [`WordList::encode`] writes the five lists in the captured layout;
-//! [`WordList::refuses_name`] holds player names to them (ours).
-//!
-//! The layout, OBSERVED in all 5 captured logins (1,180 bytes, five lists, 140 words): for list
-//! `i`, the varint `0x3E + 128 i`, the varint `count << 4 | 8`, a byte 0, then each word `n` as the
-//! varint `n << 4 | 4`, its length as a varint and its bytes; a byte 8 closes the list, and a byte
-//! `0x1E` the whole.
+//! The profanity filter's word list (data/word_list.yaml). The official AS sends it at every
+//! login as `NM_WORD_LIST {0: list, 1: language}`. The client's Settings > Social > Profanity
+//! Filter replaces its words with `******` in chat (`FUN_14020c250` parses it per language,
+//! `FUN_14020b9b0` filters).
 
 use std::sync::LazyLock;
 
@@ -15,7 +9,7 @@ use serde::Deserialize;
 
 const WORD_LIST_YAML: &str = include_str!("../../../data/word_list.yaml");
 
-/// The shortest word of the `inside` list a name may not hold anywhere (ours: shorter ones sit
+/// The shortest word of the `inside` list a name may not hold anywhere (shorter ones sit
 /// inside too many plain words).
 pub const INSIDE_MIN: usize = 6;
 
@@ -29,9 +23,9 @@ pub struct WordList {
     pub whole: Vec<String>,
     /// Words filtered wherever they appear.
     pub inside: Vec<String>,
-    /// Words filtered at the start of a word (INFERRED).
+    /// Words filtered at the start of a word.
     pub starts: Vec<String>,
-    /// Words filtered at the end of a word (INFERRED).
+    /// Words filtered at the end of a word.
     pub ends: Vec<String>,
     /// Staff tags.
     pub reserved: Vec<String>,
@@ -47,10 +41,6 @@ fn put_varint(out: &mut Vec<u8>, mut value: u64) {
 
 impl WordList {
     /// The built-in data/word_list.yaml.
-    ///
-    /// # Panics
-    ///
-    /// When the file does not read (a test reads it).
     pub fn builtin() -> &'static Self {
         static LIST: LazyLock<WordList> = LazyLock::new(|| {
             serde_norway::from_str(WORD_LIST_YAML).expect("data/word_list.yaml reads")
@@ -70,7 +60,7 @@ impl WordList {
         ]
     }
 
-    /// `NM_WORD_LIST` field 0: the lists in the captured layout (module docs).
+    /// `NM_WORD_LIST` field 0: the lists in the captured layout.
     #[must_use]
     pub fn encode(&self) -> Vec<u8> {
         let mut out = Vec::new();
@@ -89,10 +79,11 @@ impl WordList {
         out
     }
 
-    /// Whether a player may not take `name` (ours): one of its parts (split at `_`, digits and a
-    /// lower-case letter followed by a capital), or the whole of its letters, is a word of the
-    /// `whole`, `inside`, `starts` or `ends` lists; it holds an `inside` word of [`INSIDE_MIN`]
-    /// letters or more anywhere; or it holds a staff tag of the `reserved` list. Case aside.
+    /// Whether a player may not take `name`. Its parts are split at `_`, digits and a
+    /// lower-case letter followed by a capital. One of its parts, or the whole of its letters,
+    /// is a word of the `whole`, `inside`, `starts` or `ends` lists. Or it holds an `inside`
+    /// word of [`INSIDE_MIN`] letters or more anywhere. Or it holds a staff tag of the
+    /// `reserved` list. Case aside.
     #[must_use]
     pub fn refuses_name(&self, name: &str) -> bool {
         let lower = name.to_ascii_lowercase();
@@ -143,10 +134,10 @@ mod tests {
     use super::*;
 
     /// The encoded lists are the captured `NM_WORD_LIST` field 0, byte for byte (its length and
-    /// digest); names made of a listed word or holding a staff tag are refused, plain ones and
-    /// words that only hold a short listed word are not.
+    /// digest). Names made of a listed word or holding a staff tag are refused. Plain ones, and
+    /// words that only hold a short listed word, are not.
     #[test]
-    fn the_list_encodes_as_captured_and_holds_names_to_it() {
+    fn list_encodes_as_captured() {
         let list = WordList::builtin();
         let bytes = list.encode();
         assert_eq!(bytes.len(), 1180);

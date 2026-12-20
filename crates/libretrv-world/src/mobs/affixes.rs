@@ -1,43 +1,4 @@
-//! A boss's modifications (mob_tiers.yaml's `mods`; gap-1-9).
-//!
-//! A birth tagged [`AFFIXES_TAG`], with neither it nor its prefab tagged [`NO_AFFIX_TAG`] (FACT
-//! the clones' spawn tags it so, and `npc/moray_mana_water`'s prefab: OBSERVED with the
-//! `affixes` tag and no mod), draws distinct mods one at a time until their entries reach its
-//! zone level's count ([`crate::spawner::SpawnLayers::affix_count`]; OBSERVED gap-1-9 §1, every
-//! role alike), a tank's and a speedy's counting 2 ([`BossMod::counts`]), the last overshooting
-//! by one at most, never two mods `apart`. Each is drawn by the mods' shares among those any of
-//! whose parts the engine runs, keyed by its home and kind (ours: the draw is the server's, FACT
-//! component 0x140 "mob affixes" is server only; the same at every waking). A seed's named mod
-//! ([`MobSeed::affix`]) is its one. A birth with a mod is drawn the affixes' scale larger
-//! (OBSERVED: every boss with one, none without). The mods' parts, FACT prefabs of
-//! `abilities/NPC/affixes`:
-//! - their tags and numbers go in its seed ([`MobSeed::modded`]);
-//! - their entries ride in its spawn, one 0x102 f0 entry each ([`AffixEntry`]; OBSERVED 55 of 55
-//!   form-A births, and none of 943 later 0x102 updates added or removed one);
-//! - their `held` effects go on it before its spawn, untold, their mods in its spawn;
-//! - their `every` effects go on it each period while it chases a target, cast by itself, the
-//!   first a period after it took that target, each at the first tick past its time (OBSERVED
-//!   gap-1-9 §5: one period plus a tick, then a period plus a tick apart);
-//! - their `slots` abilities fill its free slots past its prefab's ([`MobView::added`]; FACT the
-//!   `addability_*` effects name them, their kind 0x26A unread), each used at its own cooldown
-//!   (0x10E f3, 0x246 f4) while its target stands within its 0x11E shape about it, drawn with it
-//!   (FACT the shapes; INFERRED the server's pick): told as a slot's use ([`WorldEvent::MobAttack`]),
-//!   a self-cast's effects on itself untold and a pattern's spawns, as the engine runs a mob's
-//!   (`crate::ability_entities`'s `uses`);
-//! - their `struck` effects go on at the next tick when their trigger fires (its chance, no sooner
-//!   than its cooldown after the last; every time without one): on a hit it took, on its striker,
-//!   cast by it (OBSERVED `damage_shield` on the player attacker); on a hit it dealt, on itself;
-//! - a `struck` teleport (0x14A, [`EffectDetail::Teleport`]) takes the mob to its striker, or with
-//!   its swap the striker to the mob: the striker stands as the effect's 0x0C f2 entity (ours: the
-//!   mod is the server's alone), and the mover lands a body's width short of the other on the
-//!   side it came from, at the other's height, else on the other where that box meets a block
-//!   (FACT `FUN_1407a33e0`, `FUN_1407a2f30`). A player is told its `TeleportTo`, the others the
-//!   mob's move.
-//!
-//! A part the engine does not run whole ([`Readiness::chain_ready`]) is skipped where it would
-//! run, logged.
-//!
-//! [`MobView::added`]: crate::MobView::added
+//! A boss's modifications (mob_tiers.yaml's `mods`).
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -54,17 +15,17 @@ use crate::geom::Position;
 use crate::instance::Sim;
 use crate::motion::{Blocks, PLAYER_BOUNDS, body_box, overlaps};
 
-/// The tag of an affixed birth (data/spawn_layers.yaml's `affixes`; OBSERVED by its length).
+/// The tag of an affixed birth (data/spawn_layers.yaml's `affixes`; seen by its length).
 pub const AFFIXES_TAG: &str = "affixes";
 
-/// The tag that keeps a birth unaffixed (FACT: the clones' 0x11A f18).
+/// The tag that keeps a birth unaffixed (the clones' 0x11A f18).
 pub const NO_AFFIX_TAG: &str = "noaffix";
 
-/// The most slots a mob holds (FACT: 0x16 f0's 16 in every roster prefab).
+/// The most slots a mob holds (0x16 f0's 16 in every roster prefab).
 const MOST_SLOTS: usize = 16;
 
-/// One of an affixed birth's 0x102 f0 entries, which ride in its spawn (module docs): its effect
-/// id, the map's key (OBSERVED: ids after the boss's, in draw order), its mod's entry, and when it
+/// One of an affixed birth's 0x102 f0 entries, which ride in its spawn: its effect
+/// id, the map's key (ids after the boss's, in draw order), its mod's entry, and when it
 /// went on, its trigger component's s0 f5.
 #[derive(Debug, Clone, PartialEq)]
 pub struct AffixEntry {
@@ -80,7 +41,7 @@ pub struct AffixEntry {
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Affixed {
     mods: Vec<Modded>,
-    /// The target its periodic parts' clocks run from (module docs).
+    /// The target its periodic parts' clocks run from.
     chasing: Option<EntityId>,
     /// Whether a trigger of its hears the hits it takes, and the hits it deals.
     hears: [bool; 2],
@@ -160,9 +121,9 @@ impl Affixed {
         self.mods.iter().map(|modded| modded.row)
     }
 
-    /// What of its rows among `mods` is due at `now` with `target`, its target, `near` away: their
-    /// periodic effects and their slots' uses, each set due again a period or cooldown on; a
-    /// target newly taken sets the periods going (module docs).
+    /// What of its rows among `mods` is due at `now` with `target`, its target, `near` away. That
+    /// is their periodic effects and their slots' uses, each set due again a period or cooldown
+    /// on. A target newly taken sets the periods going.
     fn due<'a>(
         &mut self,
         mods: &'a [BossMod],
@@ -197,7 +158,7 @@ impl Affixed {
     }
 
     /// The rows among `mods` whose trigger fires at `now` on a hit dealt (`dealt`) or taken, each
-    /// at its chance from `dice`, then cooling (module docs).
+    /// at its chance from `dice`, then cooling.
     fn fire(&mut self, mods: &[BossMod], dealt: bool, dice: &mut Dice, now: Instant) -> Vec<usize> {
         let mut fired = Vec::new();
         for modded in &mut self.mods {
@@ -242,7 +203,7 @@ fn teleport(path: &str, prefabs: &Prefabs) -> Option<bool> {
 }
 
 /// Where a teleport puts a mover of `bounds` at `from` beside the anchor of `held` at `to` over
-/// `blocks` (module docs; FACT `FUN_1407a2f30`).
+/// `blocks` (`FUN_1407a2f30`).
 fn teleport_spot(
     (from, bounds): ([f32; 3], [f32; 3]),
     (to, held): ([f32; 3], [f32; 3]),
@@ -284,7 +245,7 @@ fn slot_runs(path: &str, prefabs: &Prefabs) -> bool {
 }
 
 /// Whether the engine runs any of `row`'s parts: a `struck` teleport too, which the mod runs
-/// itself (module docs).
+/// itself.
 fn runs(row: &BossMod, prefabs: &Prefabs) -> bool {
     let every = row.every.iter().map(|cast| cast.effect.as_str());
     let struck = row.struck.iter().map(String::as_str);
@@ -308,7 +269,7 @@ pub fn affixed(tags: &[String]) -> bool {
     holds(tags, AFFIXES_TAG) && !holds(tags, NO_AFFIX_TAG)
 }
 
-/// The mods a birth of `seed` takes among `mods`, with their rows, in draw order (module docs):
+/// The mods a birth of `seed` takes among `mods`, with their rows, in draw order:
 /// its seed's named one, else for an affixed birth the draws `key` makes until their entries
 /// reach `count`.
 #[must_use]
@@ -378,7 +339,7 @@ pub fn slots(
 
 impl Sim {
     /// The mob `id`'s mods' `held` effects put on it at `now` before its spawn is told, cast by
-    /// itself, untold (module docs): what else they did, its own sheet's changes left to its
+    /// itself, untold: what else they did, its own sheet's changes left to its
     /// spawn ([`Sim::own_born`]).
     pub(crate) fn affix_held(&mut self, id: EntityId, now: Instant) -> Application {
         let content = Arc::clone(&self.content);
@@ -408,7 +369,7 @@ impl Sim {
     }
 
     /// `path` put on `holder`, cast by `caster`, at `now`, with the spawns it asks for: an
-    /// applier's on the mod's own holder, a hit's on another (INFERRED); none the engine does not
+    /// applier's on the mod's own holder, a hit's on another; none the engine does not
     /// run whole.
     fn affix_on(
         &mut self,
@@ -432,7 +393,7 @@ impl Sim {
         events
     }
 
-    /// The live modded mobs' parts due at `now` over `blocks` (module docs): what their triggers
+    /// The live modded mobs' parts due at `now` over `blocks`: what their triggers
     /// fired on since the last tick, their periodic effects and their slots' uses.
     pub(crate) fn tick_affixes(&mut self, blocks: &Blocks, now: Instant) -> Vec<Outgoing> {
         let content = Arc::clone(&self.content);
@@ -503,7 +464,7 @@ impl Sim {
     }
 
     /// The mob `mob`'s teleport to `other`, or with `swap` `other`'s to it, at `now` over
-    /// `blocks` (module docs).
+    /// `blocks`.
     fn affix_teleport(
         &mut self,
         blocks: &Blocks,
@@ -534,7 +495,7 @@ impl Sim {
     }
 
     /// The mob `id`'s use of its mod's ability `path` at `now` over `blocks`, as the engine runs a
-    /// mob's (module docs): a self-cast's effects on itself untold, then a pattern's spawns.
+    /// mob's: a self-cast's effects on itself untold, then a pattern's spawns.
     fn affix_use(
         &mut self,
         blocks: &Blocks,

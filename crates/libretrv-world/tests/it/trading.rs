@@ -36,7 +36,7 @@ fn one(def: &ItemDef) -> ItemStack {
 /// The install's flags as the client's tests read them: f14, the rarity rule, the chaos tags, the
 /// auction lists and the trading post's mastery need.
 #[test]
-fn the_install_marks_what_trades_and_what_lists() {
+fn install_marks_tradable_items() {
     let Some(root) = crate::common::install_root() else {
         return;
     };
@@ -57,9 +57,8 @@ fn the_install_marks_what_trades_and_what_lists() {
         "a gem trades"
     );
     // The materials tab (the currency bag: Currency and Crafting) trades by trading.yaml's
-    // open_categories though its prefab says not (103-457: 248 of its 353 items);
-    // one above Radiant1 with no 0x100 still counts as bound, as in the client's test (the Luxion
-    // token).
+    // open_categories though its prefab says not (103-457: 248 of its 353 items). One above
+    // Radiant1 with no 0x100 still counts as bound, as in the client's test (the Luxion token).
     let tab = |d: &&ItemDef| ContainerKind::for_category(&d.category) == ContainerKind::Currency;
     let opened = |d: &&ItemDef| flag_override(d) == Some(true);
     assert!(items.items.iter().filter(tab).filter(opened).count() > 0);
@@ -142,10 +141,10 @@ fn the_install_marks_what_trades_and_what_lists() {
     assert_eq!(post_mastery(&post), Some(20));
 }
 
-/// The listing fee is the client's curve over the tax file (FACT `FUN_14054c2f0`), and
+/// The listing fee is the client's curve over the tax file (`FUN_14054c2f0`), and
 /// the cut its 10 % truncated.
 #[test]
-fn the_listing_fee_follows_the_clients_curve() {
+fn listing_fee_follows_client() {
     let install = crate::common::install_root().map(|root| Install::open(&root).unwrap());
     let tax = match &install {
         Some(install) => Auction::load(install).unwrap().tax,
@@ -256,11 +255,9 @@ fn stored(store: &mut Store, accounts: [AccountId; 2], chest: ObjectId) -> BTree
 }
 
 /// Two hazards before one swap: a move noted but not flushed, and an item taken
-/// from a community chest, unflushed. The swap's one commit writes the world's whole unsaved
-/// state, so after a crash (the registry dropped without a flush) each item is with its new
-/// owner alone.
+/// from a community chest, unflushed.
 #[test]
-fn a_move_then_a_trade_before_the_flush_duplicates_nothing() {
+fn trade_before_flush_no_dupe() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("trvd.db");
     let (alice, bob, chest_object, before);
@@ -402,12 +399,11 @@ fn a_move_then_a_trade_before_the_flush_duplicates_nothing() {
     assert_eq!(store.trades().recent(None, 10).unwrap().len(), 1);
 }
 
-/// The flush writes a world's chests and players in one transaction: when the player's rows
-/// fail, a deposit into a community chest is stored neither in the chest nor out of the bag, and
-/// once the store takes them again, both. Before, the chest went in on its own and the item was
-/// in both places after a crash.
+/// The flush writes a world's chests and players in one transaction. When the player's rows
+/// fail, a deposit into a community chest is stored neither in the chest nor out of the bag.
+/// Once the store takes them again, it is stored as both.
 #[test]
-fn a_failure_between_chest_and_player_writes_saves_neither() {
+fn failed_chest_write_saves_neither() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("trvd.db");
     let mut t = on_file(&path);
@@ -461,7 +457,7 @@ fn a_failure_between_chest_and_player_writes_saves_neither() {
 /// What sits in a player's Escrow at a join goes back to its bag first, once; with a full bag it
 /// stays in the Escrow, still once.
 #[test]
-fn an_escrow_goes_back_at_the_next_join() {
+fn escrow_returns_on_join() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("trvd.db");
     let escrow = ContainerKind::Escrow;
@@ -549,12 +545,11 @@ fn an_escrow_goes_back_at_the_next_join() {
     assert_eq!(scrolls, 4);
 }
 
-/// A potion and ten flux moved within the bag, unflushed; then the potion spent as a pouch is,
-/// its claim stored at once, and the flux paid for a stone as a progression's exchange is, its
-/// status stored at once. After a crash (the registry dropped without a flush) the store holds
-/// the stone and the status alone: each spend went with the moves before it.
+/// A potion and ten flux moved within the bag, unflushed. Then the potion is spent as a pouch
+/// is, its claim stored at once. The flux is paid for a stone as a progression's exchange is,
+/// its status stored at once.
 #[test]
-fn a_spend_is_stored_with_the_moves_before_it() {
+fn spend_stored_with_prior_moves() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("trvd.db");
     let alice;
@@ -756,7 +751,7 @@ fn a_trade_survives_a_crash_whole() {
 /// An offer goes back to the bag at a cancel, the partner listed again; an offer a full bag keeps
 /// in the Escrow blocks the next post use, and goes back once the bag has room.
 #[test]
-fn an_escrow_goes_back_at_a_cancel_and_a_full_bag_blocks_the_next_post() {
+fn escrow_returns_on_cancel() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("trvd.db");
     let AtPost {
@@ -800,7 +795,7 @@ fn an_escrow_goes_back_at_a_cancel_and_a_full_bag_blocks_the_next_post() {
     offer(&mut t);
     assert_eq!(in_escrow(&t), 4);
     let events = t.registry.cancel_trade(SessionId(1), now);
-    // No TradeTerminated at a cancel (FACT `FUN_1407b2f30`): the entry's removal closes the
+    // No TradeTerminated at a cancel (`FUN_1407b2f30`): the entry's removal closes the
     // partner's window.
     let told = |pick: fn(&WorldEvent) -> bool| events.iter().any(|out| pick(&out.event));
     assert!(!told(|e| matches!(e, WorldEvent::TradeEnded { .. })));
@@ -859,12 +854,12 @@ fn an_escrow_goes_back_at_a_cancel_and_a_full_bag_blocks_the_next_post() {
     assert_eq!(stored_by(&mut store, &[alice, bob]), live);
 }
 
-/// The trade's states as the exe sets them (FACT `FUN_1407b4250`): an accept needs no lock but
-/// more than 1.5 s since the last change; a change puts the changer back to 0 and the partner's
-/// accept back to LOCK IN, a lock kept; LOCK IN takes back an accept; a side locked in changes
-/// its offer too, back to 0 (FACT `FUN_1406cfe90`).
+/// The trade's states as the exe sets them (`FUN_1407b4250`): an accept needs no lock but more
+/// than 1.5 s since the last change. A change puts the changer back to 0 and the partner's
+/// accept back to LOCK IN, a lock kept. LOCK IN takes back an accept. A side locked in changes
+/// its offer too, back to 0 (`FUN_1406cfe90`).
 #[test]
-fn an_offer_change_takes_back_the_partners_accept_and_keeps_its_lock() {
+fn offer_change_resets_accept() {
     use libretrv_world::trade::Accept::{Accepted, LockedIn, None as Open};
 
     let dir = tempfile::tempdir().unwrap();
@@ -945,7 +940,7 @@ fn an_offer_change_takes_back_the_partners_accept_and_keeps_its_lock() {
 /// the offered chest (field 4 = 113, the Escrow) is refused: the offer stays as Bob accepted it, and
 /// her accept gives him the chest.
 #[test]
-fn an_offered_item_cannot_be_used_while_the_partner_accepts() {
+fn offered_item_is_locked() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("trvd.db");
     let AtPost {
@@ -1042,7 +1037,7 @@ fn on_market(path: &Path) -> Harness {
 /// registry dropped without a flush) the stones and the coins each exist once, the listing sold.
 /// Her claim of the pay, crashed the same way, pays it once and frees the slot.
 #[test]
-fn a_buy_and_a_claim_survive_a_crash_whole() {
+fn buy_and_claim_survive_crash() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("trvd.db");
     const ID: &str = "00000000-0000-4000-8000-000000000001";
@@ -1145,11 +1140,11 @@ fn a_buy_and_a_claim_survive_a_crash_whole() {
 }
 
 /// A unique item (carry limit 1, the hub entry's `ItemRestrictionService` row) its taker holds
-/// already: the trade's swap ends it, reason 2 and cause the limit, nothing moved; and a buy of
-/// it is refused with code 4, as the client's own confirmation refuses it, but passes once the
+/// already. The trade's swap ends it, reason 2 and cause the limit, nothing moved. A buy of it
+/// is refused with code 4, as the client's own confirmation refuses it, but passes once the
 /// buyer is staff.
 #[test]
-fn a_capped_unique_is_refused_in_a_trade_and_a_buy() {
+fn refuses_capped_unique() {
     use libretrv_world::item_limits::ItemLimits;
 
     let dir = tempfile::tempdir().unwrap();
@@ -1256,7 +1251,7 @@ fn a_capped_unique_is_refused_in_a_trade_and_a_buy() {
         (bob_holds.count_of(STONE), bob_holds.count_of(COIN)),
         (1, 100)
     );
-    // Made staff, privilege 400, he takes it, as his client lets him (FACT `FUN_14076a080`).
+    // Made staff, privilege 400, he takes it, as his client lets him (`FUN_14076a080`).
     t.registry.set_privilege(bob, 400);
     let bought = (t.registry).buy_listing(&mut t.store, SessionId(2), &ask, 20, None, shown);
     assert!(bought.is_ok(), "{bought:?}");
@@ -1270,7 +1265,7 @@ fn a_capped_unique_is_refused_in_a_trade_and_a_buy() {
 /// A Marketplace buy of three of an `auctionautoconsume` potion uses one at once, its use's
 /// effect put on the buyer, and bags the other two.
 #[test]
-fn a_bought_potion_stack_applies_one_and_bags_the_rest() {
+fn potion_stack_applies_one() {
     use libretrv_content::tables::{Effect, EffectBase, EffectDetail, Modifier, StatEffect};
     use libretrv_world::market::AUTO_CONSUME;
 

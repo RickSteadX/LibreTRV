@@ -1,12 +1,4 @@
-//! Refer-A-Friend (docs/flows.md "Referrals"). An invite an admin made with an inviter
-//! (`trvctl invite create --inviter`) records each account it signs up as that account's referral
-//! (libretrv-store's `auth`). A referral counts once its player first reaches data/rewards.yaml's
-//! `codes.referral_mastery` in TRV mastery (WIKI Mastery Rank 20; FACT mastery level 20's rewards
-//! name the claim `TROVE_REFERRAL_TRIGGER`), checked wherever a TRV level's rewards pay
-//! ([`WorldHost::pay_mastery`]), the join's too. The inviter's own 0xA6 f11 holds its count (FACT,
-//! the badge window's "{0}/{1} referrals", `FUN_14060e670`), at its entry and at each count; its
-//! `referral_badge` tiers (`referafriend` 1, 3, 5, 10, 30, FACT) pay their Elder Dragon rewards as
-//! every badge's do (`super::badges`).
+//! Refer-A-Friend.
 
 use libretrv_store::{AccountId, Store};
 use tracing::{debug, warn};
@@ -56,7 +48,7 @@ impl WorldHost {
         self.badges_due(session);
     }
 
-    /// `account`'s referrals counted, for its entry's 0xA6 f11; 0 when they do not read.
+    /// `account`'s referrals counted, for its entry's 0xA6 f11; 0 when they don't read.
     pub(super) fn referrals_shown(&self, store: &mut Store, account: AccountId) -> u32 {
         store
             .auth()

@@ -1,11 +1,6 @@
-//! The biome metrics harness (design wg2 section 6): the toolkit's sample ([`sample`]) and core
-//! metrics ([`metrics`]) inside the crate's tests, checked against each family's OBSERVED
-//! acceptance rows ([`fixture`], `tests/fixtures/biome_acceptance/<family>.yaml`). The /dev/shm
-//! toolkit against the capture stays the authority; the harness locks in what it accepted.
-//!
-//! A family's `tests.rs` calls [`check`] with its fixture's name and its [`Extra`]: quick rows on
-//! a quick sample with every `cargo test`, quick and full rows on the full sample under
-//! `TRV_BIOME_FULL=1 nice -n 39 cargo test -p libretrv-world --lib shapes:: -- --nocapture`.
+//! The biome metrics harness: the toolkit's sample ([`sample`]) and core
+//! metrics ([`metrics`]) inside the crate's tests, checked against each family's captured
+//! acceptance rows ([`fixture`], `tests/fixtures/biome_acceptance/<family>.yaml`).
 
 pub(crate) mod fixture;
 pub(crate) mod metrics;
@@ -43,10 +38,6 @@ impl Extra for () {}
 /// Whether the exclusion `name` leaves the block column `(x, z)` out: the harness's own
 /// (`spawn_plateau`, the spawn's plateau and its ramp; `band`, a flood ground's border band,
 /// [`sample::in_band`]), else the family's.
-///
-/// # Panics
-///
-/// For a name neither knows.
 fn excluded(extra: &dyn Extra, name: &str, ground: &AdventureGround, x: i32, z: i32) -> bool {
     match name {
         "spawn_plateau" => ground.plateau_weight(x, z) < 1.0,
@@ -58,10 +49,6 @@ fn excluded(extra: &dyn Extra, name: &str, ground: &AdventureGround, x: i32, z: 
 
 /// The sample of `path` its rows ask for, in `mode`, with `decorations` standing if given: of
 /// its tiers' newest recipes, or of its adventure2 world's visits.
-///
-/// # Panics
-///
-/// When an adventure2 path's rows name no built-in file, or not a seed a level.
 pub(crate) fn sample_of(
     path: &str,
     rows: &PathRows,
@@ -113,10 +100,6 @@ fn install_decorations() -> Option<&'static Arc<Decorations>> {
 /// Checks the active paths of the fixture `name` (a family's, or a file of its own such as the
 /// giantlands connectors') in the mode the environment asks for ([`Mode::from_env`]): every row's
 /// metric from the generic ones and `extra`'s. Nothing while the fixture does not exist.
-///
-/// # Panics
-///
-/// With every row that fails, its metric missing or out of its bounds.
 pub(crate) fn check(name: &str, extra: &dyn Extra) {
     let Some(fixture) = fixture::load(name) else {
         return;
@@ -185,7 +168,7 @@ mod tests {
     use crate::adventure::{BEDROCK, solid};
 
     #[test]
-    fn a_quick_sample_takes_pure_map_columns_of_its_path_the_same_every_time() {
+    fn quick_sample_is_deterministic() {
         let rows = PathRows {
             status: Status::Active,
             tiers: vec![10, 13],
@@ -224,9 +207,9 @@ mod tests {
     }
 
     #[test]
-    fn an_adventure2_sample_picks_its_ground_by_zone_and_slot() {
-        // notes/water/plan.md D4b test 2: the Drowned World at level 12 of the 2026-12-16
-        // capture's seed (OBSERVED), as a fixture names it. Its shallow ground is zone 1's odd-odd
+    fn adventure2_ground_by_zone_slot() {
+        // The Drowned World at level 12 of its capture's seed, as a fixture names it. Its
+        // shallow ground is zone 1's odd-odd
         // hexes, the band left out; the zone's main ground none of them.
         let world = "tiers: [12], official_pure: 1, exclude: [band], \
                      adventure2: {key: drowned, seeds: [2832657604]}";
@@ -269,7 +252,7 @@ mod tests {
     }
 
     #[test]
-    fn the_metrics_read_layers_gaps_liquids_and_soil_as_the_toolkit_does() {
+    fn metrics_match_toolkit() {
         let (stone, grass, dirt, water) = (solid(3, 4), solid(2, 4), solid(1, 3), solid(19, 0));
         let air = crate::AIR_CELL;
         // Map column A: a floor at 70 (grass, the soil tree's dirt, stone) and, over its first
@@ -331,7 +314,7 @@ mod tests {
     }
 
     #[test]
-    fn a_row_holds_inside_its_bounds_and_names_what_fails() {
+    fn row_bounds_name_failures() {
         let fixture = parse(
             "giantlands_01:
   status: active
@@ -378,14 +361,13 @@ mod tests {
         assert!(parse("x: {status: active, tiers: [1], official_pure: 1, quik: {}}").is_err());
     }
 
-    /// The harness against the toolkit (design wg2 6.2's port check, a one-off by hand): with
-    /// `TRV_BIOME_PORT` naming the official store root and `TRV_BIOME_PATHS` some of its paths,
-    /// it samples each in full mode on today's ground, its tiers and pure count read from the
-    /// store's index in place, and prints its metrics as one JSON line per path, to set beside
-    /// metrics.py's on a `wg2probe trvd --no-decor --min 1024` store of the same paths. It writes
-    /// nothing, and without the variables it skips.
+    /// The harness against the toolkit (a port check, run by hand once). `TRV_BIOME_PORT` names
+    /// the official store root and `TRV_BIOME_PATHS` some of its paths. It samples each in full
+    /// mode on today's ground, its tiers and pure count read from the store's index in place.
+    /// It prints its metrics as one JSON line per path. They go beside metrics.py's on a
+    /// `wg2probe trvd --no-decor --min 1024` store of the same paths.
     #[test]
-    fn the_metrics_print_for_a_comparison_with_the_toolkits() {
+    fn metrics_print_for_toolkit() {
         let (Ok(root), Ok(paths)) = (
             std::env::var("TRV_BIOME_PORT"),
             std::env::var("TRV_BIOME_PATHS"),

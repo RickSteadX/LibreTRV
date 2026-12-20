@@ -19,7 +19,7 @@ const EMAIL_B: &str = "player.b@example.invalid";
 const EMAIL_C: &str = "player.c@example.invalid";
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_player_walks_from_the_as_into_the_hub() {
+async fn walks_from_as_into_hub() {
     let mut harness = Harness::start().await;
     let glyph = 900_000_000_000_201;
     harness.allow_and_skip(glyph, "Walker").await;
@@ -46,7 +46,7 @@ async fn a_player_walks_from_the_as_into_the_hub() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn the_as_login_follows_the_official_sequence() {
+async fn as_login_follows_official_order() {
     let harness = Harness::start().await;
     let glyph = 900_000_000_000_220;
     harness.allow_and_skip(glyph, "Sequence").await;
@@ -167,7 +167,7 @@ async fn the_as_login_follows_the_official_sequence() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn the_as_sends_keepalives_and_answers_pings_and_the_world_stays_quiet() {
+async fn as_keepalives_and_pings() {
     let harness = Harness::start_with(Options {
         timeouts: Timeouts {
             keepalive: Duration::from_millis(200),
@@ -215,7 +215,7 @@ async fn the_as_sends_keepalives_and_answers_pings_and_the_world_stays_quiet() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn the_map_data_connection_is_pinged_and_the_echo_timed() {
+async fn map_data_ping_times_echo() {
     let harness = Harness::start_with(Options {
         timeouts: Timeouts {
             mapdata_first_ping: Duration::from_millis(300),
@@ -247,7 +247,7 @@ async fn the_map_data_connection_is_pinged_and_the_echo_timed() {
 /// What the world host queues for a player goes out on its map-data connection, after the entry's
 /// map data, and on no other connection.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn the_world_reaches_a_players_map_data_connection() {
+async fn world_reaches_map_data_connection() {
     let harness = Harness::start().await;
     let glyph = 900_000_000_000_224;
     let account = harness.allow_and_skip(glyph, "Mapper").await;
@@ -283,7 +283,7 @@ async fn the_world_reaches_a_players_map_data_connection() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn the_logout_notice_ends_the_session_cleanly() {
+async fn logout_ends_session_cleanly() {
     let harness = Harness::start().await;
     let glyph = 900_000_000_000_224;
     harness.allow_and_skip(glyph, "Leaver").await;
@@ -318,7 +318,7 @@ async fn the_logout_notice_ends_the_session_cleanly() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn two_players_see_each_other_arrive_move_and_leave() {
+async fn players_see_each_other() {
     let harness = Harness::start().await;
     let (glyph_a, glyph_b) = (900_000_000_000_202, 900_000_000_000_203);
     harness.allow_and_skip(glyph_a, "Alpha").await;
@@ -413,7 +413,7 @@ fn refused_code(finished: &wire::WorldLoginFinished) -> Option<i64> {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn the_resp1_token_serves_every_world_login_of_the_session() {
+async fn resp1_token_serves_session() {
     let harness = Harness::start().await;
     let glyph = 900_000_000_000_204;
     harness.allow_and_skip(glyph, "Tokens").await;
@@ -448,7 +448,7 @@ async fn the_resp1_token_serves_every_world_login_of_the_session() {
     assert!(conn.closed().await.is_empty());
 
     // The right token works, and keeps working for a later world login of the session, as after
-    // a world change (S1): the new login replaces the first world connection.
+    // a world change: the new login replaces the first world connection.
     let first = world_login_flow(addr, glyph, EMAIL_A, session.resp1, 7)
         .await
         .ok()
@@ -497,7 +497,7 @@ async fn the_resp1_token_serves_every_world_login_of_the_session() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn unparseable_messages_after_login_are_skipped_not_counted() {
+async fn skips_unparseable_after_login() {
     let harness = Harness::start_with(Options {
         limits: libretrvd::Limits {
             max_anomalies: 2,
@@ -531,7 +531,7 @@ async fn unparseable_messages_after_login_are_skipped_not_counted() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn silent_clients_are_dropped_when_an_idle_limit_is_set() {
+async fn idle_limit_drops_silent_clients() {
     let harness = Harness::start_with(Options {
         timeouts: Timeouts {
             keepalive: Duration::from_millis(300),
@@ -550,7 +550,7 @@ async fn silent_clients_are_dropped_when_an_idle_limit_is_set() {
     expect_arrival(&mut chatty.world).await;
 
     // The chatty client pings the AS after each keepalive and moves on the world connection, as
-    // the real client does, and stays; the quiet one is dropped once it has said nothing for the
+    // the real client does, and stays. The quiet one is dropped once it has said nothing for the
     // idle limit, keepalives from the server notwithstanding.
     let entity = chatty.entity;
     let keep_talking = tokio::spawn(async move {
@@ -593,7 +593,7 @@ async fn silent_clients_are_dropped_when_an_idle_limit_is_set() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_world_assignment_expires_without_a_world_login() {
+async fn world_assignment_expires() {
     let harness = Harness::start_with(Options {
         timeouts: Timeouts {
             world_login: Duration::from_millis(400),
@@ -618,7 +618,7 @@ async fn a_world_assignment_expires_without_a_world_login() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn the_map_data_token_dies_with_its_world_connection() {
+async fn map_token_dies_with_world() {
     let harness = Harness::start().await;
     let glyph = 900_000_000_000_211;
     harness.allow_and_skip(glyph, "Early").await;
@@ -652,7 +652,7 @@ async fn the_map_data_token_dies_with_its_world_connection() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_client_that_stops_reading_is_dropped_without_stalling_the_others() {
+async fn stalled_reader_is_dropped() {
     let harness = Harness::start_with(Options {
         timeouts: Timeouts {
             // Also the send timeout: a client that takes no data for this long is dropped.
@@ -730,10 +730,7 @@ async fn a_client_that_stops_reading_is_dropped_without_stalling_the_others() {
         })
     };
     // A moves without pause: small, valid updates, far more than the socket buffers between
-    // trvd and B can hold, while B's outbox drops what does not fit. A reads its
-    // confirmations as they come. The positions carry pseudo-random fractions: the world
-    // connection is compressed, and a steady stream of equal updates would shrink to almost
-    // nothing on the wire.
+    // trvd and B can hold, while B's outbox drops what does not fit.
     let a_moves = {
         let (stop, keepalive) = (stop.clone(), keepalive.clone());
         let entity = a.entity;
@@ -776,9 +773,7 @@ async fn a_client_that_stops_reading_is_dropped_without_stalling_the_others() {
 
     // B's world connection cannot take more data. trvd gives up on it within the send
     // timeout instead of waiting in the send forever (deaf to session ends, idle checks and
-    // shutdown), and B leaves the world; B's writes start failing once trvd closed its side.
-    // The socket buffers fill first, megabytes of A's relays: on a loaded host that alone
-    // takes several seconds, so the wait is longer than the usual one.
+    // shutdown). B leaves the world. B's writes start failing once trvd closed its side.
     harness.wait_for_players_within(2, TIMEOUT * 3).await;
     let b = tokio::time::timeout(TIMEOUT, b_writes)
         .await
@@ -803,7 +798,7 @@ async fn a_client_that_stops_reading_is_dropped_without_stalling_the_others() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn hostile_net_events_are_ignored_and_a_valid_switch_is_answered() {
+async fn ignores_hostile_net_events() {
     let harness = Harness::start().await;
     let (glyph_a, glyph_b) = (900_000_000_000_217, 900_000_000_000_218);
     let account_a = harness.allow_and_skip(glyph_a, "Prankster").await;
@@ -824,7 +819,7 @@ async fn hostile_net_events_are_ignored_and_a_valid_switch_is_answered() {
         .to_raw()
     };
     let hostile = [
-        // SetClass with parameters that do not read: an unknown kind, a cut-short varint, a
+        // SetClass with parameters that don't read: an unknown kind, a cut-short varint, a
         // vector array claiming four billion entries, a text first parameter.
         event("SetClass", vec![0x04, 0xff]),
         event("SetClass", vec![0x00, 0xff, 0xff]),
@@ -850,8 +845,7 @@ async fn hostile_net_events_are_ignored_and_a_valid_switch_is_answered() {
     }
     // None of them changed anything or was answered: the first answer A gets is to the valid
     // switch, to icemage (6 in the exe's class enum), with the update of its own entity trvd
-    // rebuilds for the class. B learns of it through an update of A's entity, never a SetClass,
-    // and of nothing before it.
+    // rebuilds for the class.
     a.world.send(&set_class(a.entity, 6)).await;
     assert_eq!(expect_class_reply(&mut a.world, a.entity).await, 6);
     let own = a.world.expect(wire::WorldEntityUpdate::TYPE_ID).await;
@@ -953,8 +947,8 @@ async fn entry_content_is_pluggable() {
         map.field(0).unwrap().value.as_bytes().unwrap().as_ref(),
         b"map"
     );
-    // The world's clock, then the own entity trvd built in the entry's own line, and the line
-    // after it keyed by the player's social id, its local account id.
+    // The world's clock, then the player's own entity trvd built in the entry's own line, and the
+    // line after it keyed by the player's social id, its local account id.
     conn.expect(wire::World004dba16::TYPE_ID).await;
     let loaded = conn.expect(wire::WorldLocalPlayerLoaded::TYPE_ID).await;
     let own = loaded.field(2).unwrap().value.as_bytes().unwrap();

@@ -1,22 +1,5 @@
-//! The Dark Hearts of the Sky Realm's lairs (OBSERVED, the Radiant Ruins capture: 18 Dark Hearts,
-//! 185 prisms, 2 runs; FACT the prefabs, the texts and the 0x1EE schema). A lair whose spots stand
-//! no mob ([`crate::dungeon_runs`]) stands a Dark Heart, `quest_spawn_trigger_radiant`
-//! ([`Prop::DarkHeart`]), on its boss spot while it is awake, with the spawn quest it names
-//! ([`WorldEvent::HeartShown`]). The Loot key or a hit starts it: a Radiant prism
-//! ([`Prop::Prism`]) stands on every one of the lair's prism spots (tag 10) at once, in its turn,
-//! which any hit breaks, its loot its prefab's tags' ([`crate::Registry`]'s broken chests). After
-//! tuning.yaml's `dark_heart.last` it ends, whatever broke, in one frame: each living player within
-//! its `reach` gains its `experience` (before `xp.slowdown`), its quest grants its rewards
-//! ([`HeartChange::Ended`]), and the lair's quest end stands its completion portals and the quest
-//! marker ([`crate::dungeon_runs::end_marks`]); the prisms left go `removal` later. Sources:
-//! - The trigger stands at the boss spot's cell + (0.5, 0, 0.5); `QuestRewardsGranted` names the
-//!   cell + (0.5, 0, −0.5) (OBSERVED, both ends; as the Cursed Skulls' rewards).
-//! - The quest lists every prism spot and its turn (0x1EE s1 f3, f4; OBSERVED 60 to 112 a lair,
-//!   as many as its layout's tag 10), and the start stands them all (OBSERVED 101 of 101, 84 of
-//!   84).
-//! - An ended Dark Heart does not start again while its world lives (INFERRED: neither of the 2
-//!   did; ours, as the lair's end is kept in its cleared set). A lair whose Dark Heart runs does
-//!   not sleep (ours, so that its end comes).
+//! The Dark Hearts of the Sky Realm's lairs (the Radiant Ruins capture: 18 Dark Hearts,
+//! 185 prisms, 2 runs; the prefabs, the texts and the 0x1EE schema).
 
 use std::time::Instant;
 
@@ -27,11 +10,11 @@ use crate::dungeons::PlacedDungeon;
 use crate::events::{EntityId, Outgoing, SessionId, WorldEvent};
 use crate::instance::Instance;
 
-/// The hits a prism takes before it breaks (OBSERVED: born at health 1.0, each of the 110 broken
+/// The hits a prism takes before it breaks (born at health 1.0, each of the 110 broken
 /// broke at its first hit).
 pub(crate) const PRISM_HITS: u8 = 1;
 
-/// Where a Dark Heart's quest grants its rewards, from its cell (OBSERVED, 2 of 2).
+/// Where a Dark Heart's quest grants its rewards, from its cell.
 const REWARDS: [f32; 3] = [0.5, 0.0, -0.5];
 
 /// How a Dark Heart's quest changed ([`WorldEvent::HeartChanged`]).
@@ -71,9 +54,7 @@ pub(crate) struct Heart {
     pub(crate) quest: HeartQuest,
     /// When it started, while its prisms stand.
     pub(crate) started: Option<Instant>,
-    /// Its prisms standing.
     pub(crate) standing: Vec<EntityId>,
-    /// Whether it ended.
     pub(crate) ended: bool,
 }
 
@@ -198,7 +179,7 @@ impl Instance {
         Some(self.start_heart(origin, now))
     }
 
-    /// The Dark Hearts players' hits struck since the last call start (module docs); the other
+    /// The Dark Hearts players' hits struck since the last call start; the other
     /// struck triggers are left to the Cursed Skulls ([`crate::skulls`]).
     pub(crate) fn hearts_struck(&mut self, now: Instant) -> Vec<Outgoing> {
         let struck = std::mem::take(&mut self.sim.struck_totems);
@@ -218,7 +199,7 @@ impl Instance {
         starts.collect::<Vec<_>>()
     }
 
-    /// The Dark Heart of the lair woken at `origin` starts at `now` (module docs): a prism on each
+    /// The Dark Heart of the lair woken at `origin` starts at `now`: a prism on each
     /// of its spots in its turn, and its quest's start, to every player present.
     fn start_heart(&mut self, origin: [i32; 3], now: Instant) -> Vec<Outgoing> {
         let Some(heart) = self
@@ -264,7 +245,7 @@ impl Instance {
         shown.iter().flat_map(|event| self.to_all(event)).collect()
     }
 
-    /// The Dark Hearts whose time ran out by `now` end (module docs).
+    /// The Dark Hearts whose time ran out by `now` end.
     pub(crate) fn tick_hearts(&mut self, now: Instant) -> Vec<Outgoing> {
         let last = self.content().data.tuning().dark_heart.last;
         let due: Vec<[i32; 3]> = (self.runs.runs.iter())
@@ -282,7 +263,7 @@ impl Instance {
             .collect()
     }
 
-    /// The Dark Heart of the lair woken at `origin` ends at `now` (module docs).
+    /// The Dark Heart of the lair woken at `origin` ends at `now`.
     fn end_heart(&mut self, origin: [i32; 3], now: Instant) -> Vec<Outgoing> {
         let tuning = self.content().data.tuning().dark_heart;
         let Some(heart) = self

@@ -12,9 +12,6 @@ use crate::shop::Currency;
 pub type Result<T, E = StoreError> = std::result::Result<T, E>;
 
 /// Everything that can go wrong in the store.
-///
-/// Display output never contains a Glyph account id, email, ticket or token: accounts are named by
-/// their local [`AccountId`] only.
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum StoreError {
@@ -111,7 +108,6 @@ pub enum StoreError {
     /// A placed object already stands on this cell of the world (one per cell).
     #[error("a placed object already stands at {pos:?} in world {world}")]
     ObjectCellTaken {
-        /// The world.
         world: WorldId,
         /// The cell.
         pos: [i32; 3],
@@ -140,7 +136,6 @@ pub enum StoreError {
     /// A debit the balance does not hold.
     #[error("account {account}: its {currency} balance does not hold the debit")]
     InsufficientFunds {
-        /// The account.
         account: AccountId,
         /// The balance.
         currency: Currency,
@@ -149,7 +144,6 @@ pub enum StoreError {
     /// A credit would take a balance past [`crate::BALANCE_MAX`].
     #[error("account {account}: the credit would take its {currency} balance past its top")]
     BalanceOutOfRange {
-        /// The account.
         account: AccountId,
         /// The balance.
         currency: Currency,
@@ -177,10 +171,9 @@ pub enum StoreError {
     Corrupt(String),
 }
 
-/// What kind of failure an error is, for whoever answers the request that met it: a request that
-/// names nothing there, a request that is wrong, a refusal by the state of things, an action that
-/// needs an admin, or a failure of the server itself. Only the last is the server's fault; the
-/// others are answers to the asker, and nothing for an operator's log.
+/// What kind of failure an error is, for whoever answers the request that met it. It is a request
+/// that names nothing there, a request that is wrong, or a refusal by the state of things. Or it
+/// is an action that needs an admin, or a failure of the server itself.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ErrorClass {
     /// The request names something that does not exist.

@@ -1,17 +1,6 @@
-//! What grows on an adventure world's ground (docs/worldgen.md section 7):
+//! What grows on an adventure world's ground:
 //! trees, plants and rocks, each one of the install's environment blueprints
 //! (`blueprints/e_*.blueprint`), written into the map columns as the cells of its voxels.
-//!
-//! The official worlds write their trees so (OBSERVED, three official captures,
-//! counts only): the cells above their ground are mostly of kind 21, and 99.8 % of
-//! the kind-21 cells above S1's highlands hold a colour some `e_` blueprint's voxel has, read as
-//! [`voxel_cell`] reads
-//! it; [`Growth`] lists the blueprints and densities. A decoration keeps the voxels of
-//! [`KEPT_TYPES`]. Plants ([`Plant`], [`BiomeGen::plants`](crate::worlds::BiomeGen::plants)) are
-//! model cells of the install's `placeable/block/smalldeco/` items (FACT), which the client draws
-//! from a block entity on the cell (FACT, the chunk reader `FUN_14094f170`), its body the empty
-//! object `1E` (OBSERVED: all 59,787 model cells of the five goldens' map columns have one, and all
-//! but the 72 fishing pools' of kind 179 the empty body).
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -29,29 +18,23 @@ use crate::columns::{
 use crate::error::WorldError;
 use crate::worlds::Biome;
 
-/// The voxel types a decoration keeps: glass (18), solid (21), tiled glass (54), glowing (55)
-/// and glowing glass (56), the colour kinds a map cell holds without an object record (OBSERVED:
-/// the official trees' cells, kind 21; the others as `docs/research/s9-map-columns.md` section 3
-/// counts them in captured columns); the Radiant pillars' and the dino air trees' updraft
-/// sources (158, OBSERVED in the Radiant Ruins under every air current off its lairs, and over the
-/// air trees' trunks in the Prehistoric Forest), the Radiant water rocks' still water (19,
-/// OBSERVED: 1,022 of the capture's falls start under still water) and the dragon pools' lava
-/// (67, OBSERVED: 58.5 lava cells per 10,000 block columns of dragon01, in the pools'
-/// footprints). The other types grown blueprints hold do not show where they stand (OBSERVED:
-/// the fake air 39, the neon LEDs 94 and the top devices' 121 and 151, under 10 cells per 10,000
-/// block columns of their paths).
+/// The voxel types a decoration keeps: glass (18), solid (21), tiled glass (54), glowing (55) and
+/// glowing glass (56). These are the colour kinds a map cell holds without an object record.
+/// Captured: the official trees' cells, kind 21, and the others as counts them in captured
+/// columns. It also keeps the Radiant pillars' and the dino air trees' updraft sources (158).
+/// These were captured in the Radiant Ruins under every air current off its lairs, and over the
+/// air trees' trunks in the Prehistoric Forest. It keeps the Radiant water rocks' still water
+/// (19): 1,022 of the capture's falls start under still water. Last is the dragon pools' lava
+/// (67). Captured: 58.5 lava cells per 10,000 block columns of dragon01, in the pools' footprints.
 pub const KEPT_TYPES: [u16; 8] = [18, 21, 54, 55, 56, LAVA_KIND, UPDRAFT_SOURCE, WATER_KIND];
 
-/// Lava's kind (FACT, the install's `gameplay/lava`, type 67).
+/// Lava's kind (the install's `gameplay/lava`, type 67).
 const LAVA_KIND: u16 = 67;
 
 /// The cell a voxel writes: its type as the kind and its colour as `0xRRGGBB`, red the high byte
-/// (OBSERVED: the official trees' cells match the blueprints' colours so, module docs), light 0,
-/// glass and glow with the no-item bit as every official one has it ([`marked_cell`]); `None` for
-/// a type outside [`KEPT_TYPES`]. An updraft source's colour is its strength, and it keeps its
-/// voxel's flags (its way and turn, wire bits 24 to 28) with bits 29 and 30, as every official
-/// one off a lair (OBSERVED, 4,014 of 4,014). Still water keeps its turn alone, with the sea's
-/// light at its top ([`super::WATER_LIGHT`]).
+/// (the official trees' cells match the blueprints' colours so). Light is 0. Glass and glow carry
+/// the no-item bit as every official one has it ([`marked_cell`]). `None` for a type outside
+/// [`KEPT_TYPES`].
 #[must_use]
 pub fn voxel_cell(voxel: &Voxel) -> Option<Cell> {
     if !KEPT_TYPES.contains(&voxel.block_type) {
@@ -75,7 +58,7 @@ pub fn voxel_cell(voxel: &Voxel) -> Option<Cell> {
     }))
 }
 
-/// A voxel's raw word: its colour, red the high byte, and its fourth byte from bit 24 (FACT, the
+/// A voxel's raw word: its colour, red the high byte, and its fourth byte from bit 24 (the
 /// blueprint's `w`; [`WordRule::Official`] stamps it).
 #[must_use]
 pub fn raw_word(voxel: &Voxel) -> u32 {
@@ -109,14 +92,14 @@ pub fn turned_cell(cell: Cell, turns: u8) -> Cell {
 #[serde(rename_all = "snake_case")]
 pub enum WordRule {
     /// trvd's: [`voxel_cell`]'s cell, turned by [`turned_cell`]. Every world but the Cursed
-    /// Skylands' (notes/sky/plan.md question 15).
+    /// Skylands'.
     #[default]
     Legacy,
-    /// The Cursed Skylands' (OBSERVED, notes/sky/gap-1-3.md section 4: 842 of 852 placements): the
-    /// voxel's word `w` (its colour and its fourth byte from bit 24) with bits 0 to 26 as they
-    /// are, bits 27 and 28 its own turn `b` less the placement's `t`, mod 4, then bit 29 on still
-    /// water, glow and the other marked kinds ([`crate::columns::MARKED_KINDS`]; the glass ones
-    /// INFERRED) and bits 29 and 30 on an updraft source; kind 21 none.
+    /// The Cursed Skylands': the voxel's word `w` (its colour and its fourth byte from bit 24)
+    /// with bits 0 to 26 as they are. Bits 27 and 28 are its own turn `b` less the placement's
+    /// `t`, mod 4. Then bit 29 is on for still water, glow and the other marked kinds
+    /// ([`crate::columns::MARKED_KINDS`]; the glass ones are a guess). Bits 29 and 30 are on for
+    /// an updraft source. Kind 21 gets none.
     Official,
 }
 
@@ -181,8 +164,8 @@ fn probes(
     layer.into_iter().step_by(every).collect()
 }
 
-/// The most block columns of a decoration's ground or top layer its placing reads the ground under
-/// (ours): the ground under a wide base is read at that many columns spread over it.
+/// The most block columns of a decoration's ground or top layer its placing reads the ground under:
+/// the ground under a wide base is read at that many columns spread over it.
 pub const BASE_PROBES: usize = 16;
 
 impl fmt::Debug for Decoration {
@@ -257,9 +240,9 @@ impl Decoration {
     }
 
     /// A decoration of a lone archive blueprint's cells `cells` (a UGC prop's, read as a pad,
-    /// [`libretrv_content::dungeon::PieceCells`]): every cell of its kind with its word, plants
-    /// and water under their light, the rest at a solid cell's, each record the block entity of
-    /// its cell; `marks` on every cell under [`WordRule::Official`].
+    /// [`libretrv_content::dungeon::PieceCells`]). Every cell is of its kind with its word,
+    /// plants and water under their light, the rest at a solid cell's. Each record is the block
+    /// entity of its cell. `marks` go on every cell under [`WordRule::Official`].
     #[must_use]
     pub fn from_piece(
         name: impl Into<String>,
@@ -305,17 +288,17 @@ impl Decoration {
     }
 
     /// The bits [`WordRule::Official`] sets on every cell of it: a UGC prop's no-item bit
-    /// (OBSERVED, all 2,269 voxels of both updraft houses, notes/sky/gap-1-3.md section 8), else
+    /// (all 2,269 voxels of both updraft houses), else
     /// none.
     #[must_use]
     pub fn marks(&self) -> u32 {
         self.marks
     }
 
-    /// A prop cut from captures (trvcap props): every voxel of `blueprint` as the cell it was,
-    /// its type the kind, its colour and flags the data word (red the high byte, the flags from
-    /// bit 24), plants under the sky's light and the rest at a solid cell's, and each record the
-    /// block entity body of its cell (a plant's, [`prefab_body`]).
+    /// A prop cut from captures (trvcap props): every voxel of `blueprint` as the cell it was.
+    /// Its type is the kind, and its colour and flags the data word (red the high byte, the
+    /// flags from bit 24). Plants are under the sky's light and the rest at a solid cell's. Each
+    /// record is the block entity body of its cell (a plant's, [`prefab_body`]).
     #[must_use]
     pub fn from_prop(name: impl Into<String>, blueprint: &Blueprint) -> Self {
         let cells = blueprint.voxels.iter().map(|voxel| {
@@ -538,13 +521,6 @@ impl Decorations {
 
     /// The props of a folder `trvcap props` wrote (config `world.props`): each line of its index
     /// [`PROPS_INDEX`] names a prop and its family, its blueprint `{name}.blueprint` beside it.
-    /// Read as untrusted data: a blueprint past [`PROP_LIMITS`] or that does not decode is left
-    /// out and named in the second list with why.
-    ///
-    /// # Errors
-    ///
-    /// [`WorldError::InvalidContent`] when the index cannot be read or a line of it is not an
-    /// entry.
     pub fn load_props(dir: &std::path::Path) -> Result<LoadedProps, WorldError> {
         #[derive(serde::Deserialize)]
         struct Entry {
@@ -593,19 +569,12 @@ impl Decorations {
 
     /// Every decoration a biome's or a biome path's growth names
     /// ([`BiomeGen::growth`](crate::worlds::BiomeGen::growth)), read from the install's
-    /// `blueprints/<name>.blueprint`, else a blueprint of that name in a folder under it. A name
-    /// the install lacks, or whose blueprint keeps no cell, is left out, and the biomes grow
-    /// without it.
-    ///
-    /// # Errors
-    ///
-    /// [`WorldError::Content`] when a blueprint the install holds does not read,
-    /// [`WorldError::InvalidContent`] when it does not decode.
+    /// `blueprints/<name>.blueprint`, else a blueprint of that name in a folder under it.
     pub fn load(install: &Install) -> Result<Self, WorldError> {
         let mut list = Vec::new();
         for name in growth_names() {
             // The blueprints folder's own, else one in a folder under it (the giantlands' sit in
-            // `blueprints/2022/giantlands/environment/`, FACT).
+            // `blueprints/2022/giantlands/environment/`).
             let file = format!("{name}.blueprint");
             let top = format!("blueprints/{file}");
             let path = match install.entry(&top) {
@@ -667,7 +636,7 @@ impl Decorations {
     }
 }
 
-/// The body of a plant's block entity: the empty binfab object (OBSERVED, module docs).
+/// The body of a plant's block entity: the empty binfab object.
 pub const PLANT_BODY: [u8; 1] = [0x1E];
 
 /// The props a props folder holds, each with its family, and those it does not read, each with
@@ -677,7 +646,7 @@ pub type LoadedProps = (Vec<(String, Decoration)>, Vec<(String, String)>);
 /// The index of a props folder (`trvcap props`), a line a prop: `{"name", "family", "seen"}`.
 pub const PROPS_INDEX: &str = "props.jsonl";
 
-/// What a prop read from a props folder may hold at most (ours: a giant sunflower is some 26 by
+/// What a prop read from a props folder may hold at most (a giant sunflower is some 26 by
 /// 26 blocks, 42 high and 15,000 cells).
 pub const PROP_LIMITS: PropLimits = PropLimits {
     bytes: 4 << 20,
@@ -701,10 +670,6 @@ pub struct PropLimits {
 
 impl PropLimits {
     /// Whether `blueprint` lies within them.
-    ///
-    /// # Errors
-    ///
-    /// What it passes.
     pub fn check(&self, blueprint: &Blueprint) -> Result<(), String> {
         if blueprint.voxels.len() + blueprint.entities.len() > self.cells {
             return Err(format!("over {} cells", self.cells));
@@ -725,14 +690,14 @@ impl PropLimits {
 }
 
 /// A plant: a model cell of `kind` and material value `value` on the surface of a share of a
-/// biome's block columns, its block entity's body [`PLANT_BODY`] or its prefab's. data/biomes.yaml
-/// gives one as `[kind, value, share]`, or `[kind, value, share, prefab]`.
+/// biome's block columns. Its block entity's body is [`PLANT_BODY`] or its prefab's.
+/// data/biomes.yaml gives one as `[kind, value, share]`, or `[kind, value, share, prefab]`.
 #[derive(Debug, Clone, PartialEq, serde::Deserialize)]
 #[serde(from = "PlantRow")]
 pub struct Plant {
     /// The cell's kind: 8 grass, 9 bushes, 34 flowers and stones, 63 a plant prefab, 106 reeds.
     pub kind: u16,
-    /// Its material value: which of the kind's models (FACT, the `smalldeco` items).
+    /// Its material value: which of the kind's models (the `smalldeco` items).
     pub value: u32,
     /// The share of the biome's block columns it stands on.
     pub share: f64,
@@ -770,7 +735,7 @@ impl From<(u16, u32, f64)> for Plant {
 }
 
 impl Plant {
-    /// Its cell turned `turns` quarter turns: the turn in data bits 27 and 28 (OBSERVED: the
+    /// Its cell turned `turns` quarter turns: the turn in data bits 27 and 28 (the
     /// official plants' cells hold the four values there about equally), sky light.
     #[must_use]
     pub fn cell(&self, turns: u8) -> Cell {
@@ -782,8 +747,8 @@ impl Plant {
     }
 
     /// Its block entity's body: [`PLANT_BODY`], or for a prefab's plant the binfab object naming
-    /// it, `08`, the path's length and bytes, `10 00 1E` (OBSERVED: 38 of 38 moon bulbs of the
-    /// Radiant Ruins carry `plant/bulb_moon` so).
+    /// it. That's `08`, the path's length and bytes, `10 00 1E`, as the Radiant Ruins' moon
+    /// bulbs carry `plant/bulb_moon`.
     #[must_use]
     pub fn body(&self) -> Vec<u8> {
         self.prefab
@@ -793,8 +758,8 @@ impl Plant {
 }
 
 /// The block entity body of a resource plant or a prop's plant naming its prefab `prefab`: `08`,
-/// the path's length and bytes, `10 00 1E` (OBSERVED: every kind-63 cell of the adventure worlds'
-/// capture, its length 1 + 1 + the path's + 3; 38 of 38 moon bulbs of the Radiant Ruins).
+/// the path's length and bytes, `10 00 1E`. Every kind-63 cell of the official adventure worlds
+/// has it, its length 1 + 1 + the path's + 3. So do the Radiant Ruins' moon bulbs.
 #[must_use]
 pub fn prefab_body(prefab: &str) -> Vec<u8> {
     let mut body = vec![0x08];
@@ -841,8 +806,8 @@ pub(crate) fn plant_of(plants: &'static [Plant], draw: u64) -> Option<(Cell, &'s
 }
 
 /// What grows in a biome: how many decorations stand per 10,000 block columns on its ground,
-/// and the blueprints they are, each with its weight; and the same of those that stand on its
-/// upper level and hang under it, where its shape gives it one.
+/// and the blueprints they are, each with its weight. The same goes for those that stand on
+/// its upper level and hang under it, where its shape gives it one.
 #[derive(Debug, Clone, PartialEq, serde::Deserialize)]
 pub struct Growth {
     /// Decorations per 10,000 block columns.
@@ -877,7 +842,6 @@ pub type LayerOf<'a> = (GrowthLevel, f64, &'a [(String, u32)]);
 /// Where a growth's decorations stand ([`Growth::layers`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GrowthLevel {
-    /// On the ground.
     Ground,
     /// On the upper level's top.
     Upper,

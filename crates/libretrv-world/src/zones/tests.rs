@@ -51,7 +51,7 @@ fn fixed_hexes_win_over_everything() {
 }
 
 #[test]
-fn scattered_hexes_win_over_rings_and_weights() {
+fn scattered_hexes_beat_rings() {
     let mut zones = adventure().zones;
     zones.push(ZoneRule {
         placement: Placement::Scattered,
@@ -77,7 +77,7 @@ fn scattered_hexes_win_over_rings_and_weights() {
 }
 
 #[test]
-fn ring_zones_win_over_weights_and_the_outermost_takes_what_lies_beyond() {
+fn rings_beat_weights() {
     let layout = ZoneLayout::new(&adventure(), 4);
     for hex in Hex::ORIGIN.ring(5) {
         assert_eq!(layout.zone_of(hex), Some(3), "{hex:?}");
@@ -117,7 +117,7 @@ fn weighted_zones_keep_their_least_distance() {
 }
 
 #[test]
-fn the_weighted_walk_gives_the_first_zone_one_more_value() {
+fn weighted_walk_favours_first() {
     // Weights 2 and 3 share draws 0 to 4: the first takes 0, 1 and 2, the second 3 and 4.
     let picks: Vec<usize> = (0..5).map(|r| weighted_pick(&[2, 3], r)).collect();
     assert_eq!(picks, [0, 0, 0, 1, 1]);
@@ -129,7 +129,7 @@ fn the_weighted_walk_gives_the_first_zone_one_more_value() {
 }
 
 #[test]
-fn the_outer_ring_follows_the_clients_test() {
+fn outer_ring_matches_client() {
     assert_eq!(outer_ring(&[]), i32::MIN);
     assert_eq!(outer_ring(&[ZoneRule::new(Placement::Ring, 2, 9)]), 9);
     // b of i32::MAX makes the outermost ring 0, as FUN_140947f30 does.
@@ -140,7 +140,7 @@ fn the_outer_ring_follows_the_clients_test() {
 }
 
 #[test]
-fn rings_shared_by_angle_follow_the_sector_formula() {
+fn angle_rings_use_sector_formula() {
     let mut s = spec(vec![
         ZoneRule::new(Placement::Ring, 0, 8),
         ZoneRule::new(Placement::Ring, 0, 8),
@@ -156,12 +156,12 @@ fn rings_shared_by_angle_follow_the_sector_formula() {
         seen.insert(zone);
     }
     assert_eq!(seen.len(), 3);
-    // (3, -1) lies about 19° below the x axis: (−19° + 180°) / 360° of 18 sectors is 8.04.
+    // (3, -1) lies about 19 degrees below the x axis: (-19 degrees + 180 degrees) / 360 degrees of 18 sectors is 8.04.
     assert_eq!(angle_sector(Hex::new(3, -1), 3, 25), 8);
 }
 
 #[test]
-fn rings_shared_at_random_draw_per_hex() {
+fn random_rings_draw_per_hex() {
     let layout = ZoneLayout::new(
         &spec(vec![
             ZoneRule::new(Placement::Ring, 0, 8),
@@ -190,7 +190,7 @@ fn rings_shared_at_random_draw_per_hex() {
 }
 
 #[test]
-fn an_empty_scenario_has_no_zone_and_a_weightless_one_falls_back_to_the_first() {
+fn empty_scenario_has_no_zone() {
     let layout = ZoneLayout::new(&spec(Vec::new()), 3);
     assert_eq!(layout.zone_of(Hex::ORIGIN), None);
     assert_eq!(layout.zone_at(10.0, 10.0), None);
@@ -201,7 +201,7 @@ fn an_empty_scenario_has_no_zone_and_a_weightless_one_falls_back_to_the_first() 
 }
 
 #[test]
-fn the_layout_is_a_function_of_its_seed() {
+fn layout_depends_on_seed() {
     let a = ZoneLayout::new(&adventure(), 1_234);
     let b = ZoneLayout::new(&adventure(), 1_234);
     let c = ZoneLayout::new(&adventure(), 1_235);
@@ -218,7 +218,7 @@ fn the_layout_is_a_function_of_its_seed() {
 }
 
 #[test]
-fn integer_cell_seeds_drop_one_more_below_zero() {
+fn integer_seeds_floor_below_zero() {
     let grid = Grid::new(1_000, &adventure());
     // r = -2 puts the centre exactly at z = -3 sizes: truncated -3, then 1 less for a negative.
     let centre = Hex::new(1, -2).centre(grid.size);
@@ -244,7 +244,7 @@ fn integer_cell_seeds_drop_one_more_below_zero() {
 }
 
 #[test]
-fn float_cell_seeds_follow_their_own_formula() {
+fn float_cell_seed_formula() {
     let mut s = adventure();
     s.cell_seeds = CellSeeds::Float;
     let grid = Grid::new(77, &s);
@@ -268,7 +268,7 @@ fn float_cell_seeds_follow_their_own_formula() {
 }
 
 #[test]
-fn sites_stay_within_their_jitter_and_their_hex() {
+fn sites_stay_within_jitter() {
     let layout = ZoneLayout::new(&adventure(), 31);
     let [jx, jz] = layout.jitter();
     assert!((jx - 120.0 * (100.0 / 290.0) * 0.8).abs() < 1e-4);
@@ -282,7 +282,7 @@ fn sites_stay_within_their_jitter_and_their_hex() {
 }
 
 #[test]
-fn a_position_belongs_to_the_nearest_site() {
+fn position_takes_nearest_site() {
     let layout = ZoneLayout::new(&adventure(), 55);
     let mut checked = 0;
     for i in -120..120 {
@@ -304,7 +304,7 @@ fn a_position_belongs_to_the_nearest_site() {
 }
 
 #[test]
-fn zone_at_reads_the_zone_of_the_cell() {
+fn zone_at_reads_cell_zone() {
     let layout = ZoneLayout::new(&adventure(), 8);
     for i in -40..40 {
         let (x, z) = (i as f32 * 41.0, i as f32 * 13.0);
@@ -315,7 +315,7 @@ fn zone_at_reads_the_zone_of_the_cell() {
 /// The client's warped borders: within the warp's reach of the straight ones, wavy, and the
 /// outlines of neighbours meeting, so that one outline holds each position.
 #[test]
-fn warped_borders_stay_near_the_straight_ones_and_leave_no_gap() {
+fn warped_borders_leave_no_gap() {
     let layout = ZoneLayout::new(&adventure(), 55);
     let (mut moved, mut near, mut gaps) = (0, 0, 0);
     for i in -200..200 {
@@ -359,7 +359,7 @@ impl Draw for Script {
 }
 
 #[test]
-fn scattered_zones_draw_their_hexes_from_their_rings_without_overlap() {
+fn scattered_zones_never_overlap() {
     let mut zones = vec![
         ZoneRule::new(Placement::Fixed, 2, -1),
         ZoneRule {
@@ -406,7 +406,7 @@ fn scattered_zones_draw_their_hexes_from_their_rings_without_overlap() {
 }
 
 #[test]
-fn a_scattered_hex_found_free_by_the_last_redraw_is_dropped() {
+fn last_redraw_hex_is_dropped() {
     // Ring 1's six hexes in the map's order; five are taken by fixed zones.
     let cells = Hex::ORIGIN.ring(1);
     let taken: Vec<ZoneRule> = cells[..5]

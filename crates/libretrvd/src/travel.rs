@@ -1,67 +1,5 @@
-//! The world change: a player goes from its world to another, as the official server moved S1's
-//! player through a hub portal (docs/research/w1-world-change-and-atlas.md; docs/flows.md section
-//! 7).
-//!
-//! What asks for one:
-//!
-//! - the atlas, on the AS: `SD_ATLAS_JOIN` for an adventure world of a tier, the Shadow
-//!   Tower's lobby or the Sky Realm (its item's id, which names it in trvd's atlas, in field 0),
-//!   `SD_JOIN_WORLD {0: 2}` for the hub and `SD_JOIN_WORLD {0: 2, 5: 1}` for the geode hub
-//!   (OBSERVED, the 2026-11 sweep), which trvd serves with `world.geode_hub` only
-//!   ([`atlas_destination`], [`join_destination`]);
-//! - in a world other than the hub, the game menu's hub entry (`AssignToHubWorld`) and the
-//!   recall (`ability_homeworld`) once it has channelled, both to the hub;
-//! - an admin's `trvctl world tp`;
-//! - a placed portal's interaction (`BeginOrQueueInteraction` naming it, which the client sends
-//!   with its checks passed, FACT `FUN_1408cc970`), where its 0x134 leads to a world trvd serves
-//!   ([`portal_destination`]): the world host asks for it ([`Trip`], [`serve_trips`]);
-//! - the hub's coin game portal while its challenge runs: a game's world, the open one whose
-//!   lobby has a seat for the run, else one made now ([`serve_minigame`]), gone once its players
-//!   have ([`end_idle_minigames`]);
-//! - the hub's PvP portal while an admin's match takes players ([`open_pvp`]): the match's world
-//!   while its lobby has a seat ([`seat_in_match`]); its end sends its players, puppets too, to
-//!   the hub;
-//! - the club window's ENTER CLUB, on the AS: `SD_JOIN_WORLD {0: 4, 2: the club's world}` (FACT
-//!   `FUN_14030c970`), into the club's own world, served on its first entry ([`serve_club`]) and
-//!   unloaded once it has had nobody in it for data/clubs.yaml's `world.linger_s`
-//!   ([`end_idle_club_worlds`]): anyone the club did not block enters it, a visitor when it
-//!   holds no place in the club; a vault club's members alone enter its world; neither past its
-//!   room; admins always ([`crate::clubs::admits`]). A blocked player is refused
-//!   `WORLD_BLOCKED`, a full world `WORLD_FULL`, anyone else `WORLD_NOT_FOUND`.
-//!
-//! - the Delves' desk (`crate::delves`): a delve's world made for its order ([`serve_delve`]), its
-//!   members taken in while it is open ([`Destination::Delve`]), the way out 161-226 ms after the
-//!   ask (OBSERVED), the world gone once its players have ([`end_idle_delves`]).
-//!
-//! [`change_world`] lets a tier's, the lobby's or the Sky Realm's join through only when the
-//! player's power rank and, from level 13, its Light reach its level's
-//! ([`libretrv_world::Registry::tier_admission`]),
-//! then moves the session's next
-//! world login there ([`crate::sessions::Registry::change_world`]); a change that cannot be carried
-//! out is refused with `NM_WORLD_INFO {0: code}`, the player left where it is.
-//!
-//! The geode hub is one shared world, made on its first visit from `world.geode_hub`'s captured
-//! entry and columns and kept, as the lobby is ([`serve_geode`]): it never expires nor stops
-//! idle (ours; the official one was 31 minutes old at the sweep's visit, OBSERVED), and it has
-//! no level gate (OBSERVED: a player of about level 8 joined). Its entry's hub portal leads to the
-//! hub ([`portal_destination`]).
-//!
-//! With `world.lifetime`, a hub, an adventure world or the Sky Realm expires
-//! that long after its making ([`libretrv_world::world_expired`]). No newcomer goes there: the next
-//! visit of its tier (or of the Sky Realm, OBSERVED a world made for the join, its clock 1.45 s at
-//! the player's `WORLD_DATA`) makes a fresh world with a new seed, and the next login or way home a fresh
-//! hub ([`live_hub`]), each keeping the expired one's PvP and protection switches and its protected
-//! areas. Its players stay until they leave, and it waits for those on their way; then it goes
-//! with its rows and its port ([`watch_worlds`]). The Shadow Tower's lobby and runs do not expire.
-//!
-//! With `world.idle_stop`, an adventure world, the Sky Realm or the lobby that no session has
-//! been in or on its way to for that long stops, its thread and port freed
-//! ([`end_idle_worlds`]), when it can come back as it was and, the lobby, no station of it stands
-//! open on a run: the next visit within its lifetime loads it again from its rows and its
-//! keepsake (`libretrv_world::Registry::stop_idle`). What
-//! names such a world by its id (an admin's `world tp`, its world commands, a puppet's world, a
-//! `world assign`ed login) serves it again the same way, as it serves a club's world
-//! ([`serve_named`]).
+//! The world change: a player goes from one world to another, as the official server moved the S1
+//! player through a hub portal.
 
 use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
@@ -87,13 +25,12 @@ use crate::world::Instance;
 use crate::world::host::geode::travel::CaveTrip;
 use crate::world::host::{HostedWorld, WorldHost};
 
-/// How often trvd looks for a run's world whose players have all gone (ours).
+/// How often trvd looks for a run's world whose players have all gone.
 const RUN_CHECK: Duration = Duration::from_secs(1);
 
 /// Where a world change goes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Destination {
-    /// The hub.
     Hub,
     /// The adventure world of a tier, made on its first visit.
     Tier(ZoneLevel),
@@ -120,7 +57,10 @@ pub(crate) enum Destination {
     /// A private PvP match of the mode at `mode` in data/minigames.yaml's `pvp.modes`, opened now
     /// for the player and `with`, its queue's other player ([`private_match`]); only a world
     /// host's trip asks for it.
-    Private { mode: u8, with: AccountId },
+    Private {
+        mode: u8,
+        with: AccountId,
+    },
     /// A tutorial world with room, made when there is none ([`serve_tutorial`]).
     Tutorial,
     /// A delve's world, for its members while it is open ([`seat_in_delve`]); the desk makes it
@@ -134,31 +74,31 @@ pub(crate) enum Destination {
     CaveDeath,
 }
 
-/// `SD_ATLAS_JOIN` field 0: the chosen item's id, `portalmapitem` f2 (FACT, the atlas's builder
-/// `FUN_14016c8a0`, w1 section 3.1), which names a tier in trvd's atlas
+/// `SD_ATLAS_JOIN` field 0: the chosen item's id, `portalmapitem` f2 (the atlas's builder
+/// `FUN_14016c8a0`), which names a tier in trvd's atlas
 /// ([`crate::world::content::item_tier`]).
 const ATLAS_ITEM: u32 = 0;
 
-/// `SD_JOIN_WORLD` field 0: 2 for the atlas's hub items, 5 for its tutorial (FACT, w1 section 3.2).
+/// `SD_JOIN_WORLD` field 0: 2 for the atlas's hub items, 5 for its tutorial.
 const JOIN_KIND: u32 = 0;
 
-/// `SD_JOIN_WORLD` field 0 of a hub item (FACT).
+/// `SD_JOIN_WORLD` field 0 of a hub item.
 const JOIN_HUB: i128 = 2;
 
-/// `SD_JOIN_WORLD` field 0 of the atlas's tutorial item (FACT, w1 section 3.2).
+/// `SD_JOIN_WORLD` field 0 of the atlas's tutorial item.
 const JOIN_TUTORIAL: i128 = 5;
 
-/// `SD_JOIN_WORLD` field 0 of the club window's ENTER CLUB (FACT `FUN_14030c970`).
+/// `SD_JOIN_WORLD` field 0 of the club window's ENTER CLUB (`FUN_14030c970`).
 const JOIN_CLUB: i128 = 4;
 
-/// `SD_JOIN_WORLD` field 2: the world, on the wire, of a club join (FACT, as [`JOIN_CLUB`]).
+/// `SD_JOIN_WORLD` field 2: the world, on the wire, of a club join (as [`JOIN_CLUB`]).
 const JOIN_WORLD: u32 = 2;
 
 /// `SD_JOIN_WORLD` field 5: the item's portal data f28, 0 for the hub and 1 for the geode hub
-/// (OBSERVED, a captured atlas; the geode hub's join, the 2026-11 sweep).
+/// (a captured atlas; the geode hub's join, the 2026-11 sweep).
 const JOIN_PORTAL: u32 = 5;
 
-/// `SD_JOIN_WORLD` field 5 of the geode hub's item (OBSERVED, as [`JOIN_PORTAL`]).
+/// `SD_JOIN_WORLD` field 5 of the geode hub's item (as [`JOIN_PORTAL`]).
 const JOIN_GEODE_HUB: i128 = GEODE_HUB as i128;
 
 /// The integer of field `num` among `fields`, if it is there and one.
@@ -169,12 +109,12 @@ fn int_field(fields: &[RawField], num: u32) -> Option<i128> {
         .and_then(|field| field.value.as_int())
 }
 
-/// Where an `SD_ATLAS_JOIN` of the inner fields `fields` goes: the adventure world of the tier
-/// whose item of trvd's atlas it names, the lobby, the Sky Realm (its official item, OBSERVED
-/// the join's f0 -46) or the adventure2 world of its item's node and level when that world is
-/// among `served` (`world.everdark`, `world.drowned`, `world.skylands`;
-/// [`crate::world::content::adventure2_item`]), or `None` for an id trvd's atlas does not hold
-/// or serves no world of.
+/// Where an `SD_ATLAS_JOIN` of the inner fields `fields` goes. That is the adventure world of
+/// the tier whose item of trvd's atlas it names, the lobby, or the Sky Realm (its official
+/// item, seen the join's f0 -46). It may also be the adventure2 world of its item's node and
+/// level when that world is among `served` (`world.everdark`, `world.drowned`,
+/// `world.skylands`; [`crate::world::content::adventure2_item`]). `None` for an id trvd's
+/// atlas does not hold or serves no world of.
 pub(crate) fn atlas_destination(fields: &[RawField], served: &[WorldKey]) -> Option<Destination> {
     let id = i64::try_from(int_field(fields, ATLAS_ITEM)?).ok()?;
     match id {
@@ -189,10 +129,10 @@ pub(crate) fn atlas_destination(fields: &[RawField], served: &[WorldKey]) -> Opt
     }
 }
 
-/// Where an `SD_JOIN_WORLD` of the inner fields `fields` goes: the hub for the atlas's hub item,
-/// the geode hub for its item when trvd serves it (`served.geode`), a tutorial world for the
-/// tutorial's item when trvd serves the tutorial (`served.tutorial`, `world.tutorial`), a club's
-/// world for a club join naming a world `club_of` gives the club of (its id on the wire), `None`
+/// Where an `SD_JOIN_WORLD` of the inner fields `fields` goes. The hub for the atlas's hub item,
+/// and the geode hub for its item when trvd serves it (`served.geode`). A tutorial world for the
+/// tutorial's item when trvd serves the tutorial (`served.tutorial`, `world.tutorial`). A club's
+/// world for a club join naming a world `club_of` gives the club of (its id on the wire). `None`
 /// for anything else.
 pub(crate) fn join_destination(
     fields: &[RawField],
@@ -234,16 +174,15 @@ impl Served {
     }
 }
 
-/// Where a portal of `portal`'s data leads (`libretrv_content::tables::portals`): a hub portal to
-/// the hub, the geode hub's to the geode hub when trvd serves it (`geode_hub`; as the atlas's join
-/// of it, [`join_destination`]); an adventure portal to trvd's world of its zone level (a bottle
-/// world's too, ours: its 0x134's biome names no world trvd keeps apart); a type-14 portal by its
-/// key (0x134 f3, OBSERVED `adventure2portal_flood` on the Drowned World's rank portals): the
-/// adventure2 world whose file's portal key it is, at the portal's level, when that world is
-/// among `served` and its file serves the level, else none; any other, the Radiant Ruins', to the
-/// Sky Realm; the tutorial's (the Potion of Learning's) to a tutorial world, which
-/// [`serve_tutorial`] refuses where trvd serves none. `None` for the others (return, featured,
-/// club and specific-world portals), whose worlds trvd keeps no record of.
+/// Where a portal of `portal`'s data leads (`libretrv_content::tables::portals`). A hub portal
+/// leads to the hub. The geode hub's leads to the geode hub when trvd serves it (`geode_hub`; as
+/// the atlas's join of it, [`join_destination`]). An adventure portal leads to trvd's world of its
+/// zone level. A bottle world's does too: its 0x134's biome names no world trvd keeps apart. A
+/// type-14 portal goes by its key (0x134 f3, seen `adventure2portal_flood` on the Drowned World's
+/// rank portals). It leads to the adventure2 world whose file's portal key it is, at the portal's
+/// level, when that world is among `served` and its file serves the level, else none. Any other,
+/// the Radiant Ruins', leads to the Sky Realm. The tutorial's (the Potion of Learning's) leads to
+/// a tutorial world, which [`serve_tutorial`] refuses where trvd serves none.
 pub(crate) fn portal_destination(
     portal: &PlacedPortal,
     geode_hub: bool,
@@ -322,10 +261,11 @@ pub(crate) async fn into_delve(shared: &Arc<Shared>, account: AccountId, world: 
     }
 }
 
-/// Puppet `puppet`'s trip to `to`, `account` its player's, as its player's world change: to the
-/// hub, a world by its id (a match's end sends its players home), a delve it may enter (its seat
-/// checked as a client's, [`seat_in_delve`]) or an adventure2 world of a level (an atlas item's or
-/// a placed rank portal's, served as a client's join serves it, no gate: ours); nowhere else.
+/// Puppet `puppet`'s trip to `to`, `account` its player's, as its player's world change. It goes
+/// to the hub, a world by its id (a match's end sends its players home), or a delve it may enter
+/// (its seat checked as a client's, [`seat_in_delve`]). Or to an adventure2 world of a level (an
+/// atlas item's or a placed rank portal's, served as a client's join serves it, no gate). Nowhere
+/// else.
 pub(crate) async fn move_puppet(
     shared: &Arc<Shared>,
     puppet: u32,
@@ -356,12 +296,8 @@ pub(crate) async fn move_puppet(
     }
 }
 
-/// `RequestSpecificWorld (int64 world)` of `session`'s player (FACT, on its own 0x2F0): a move to
-/// the world `wire` names on the wire, nothing when it stands there. A club's world goes as the
-/// club window's ENTER CLUB; a live adventure world or Sky Realm itself, past its tier's gate and
-/// with room, as a join of a player there; a hub, the geode hub or the lobby as their joins. Any
-/// other is refused `WORLD_NOT_FOUND`, or `WORLD_ACCESS_DENIED` for a world no request may enter
-/// (a run, a game, a tutorial; ours).
+/// `RequestSpecificWorld (int64 world)` of `session`'s player (on its own 0x2F0): a move to
+/// the world `wire` names on the wire, nothing when it stands there.
 pub(crate) async fn specific_world(shared: &Arc<Shared>, session: &Arc<Session>, wire: i64) {
     if protocol::wire_world_id(session.assignment().world.0) == wire {
         return;
@@ -419,9 +355,10 @@ pub(crate) fn club_of_wire_world(shared: &Shared, world: i64) -> Option<ClubId> 
 /// The `SD_JOIN_WORLD` kinds the telemetry names a join by; any other is `<unlisted>`.
 const JOIN_KINDS: std::ops::RangeInclusive<i128> = 0..=31;
 
-/// What the telemetry counts an atlas join trvd does not serve under (`crash_risk`): the item
-/// an `SD_ATLAS_JOIN` (`atlas`) names when it is one of trvd's atlas, an `SD_JOIN_WORLD`'s
-/// kind when it is a small one, else `<unlisted>`; never another value of the client's.
+/// What the telemetry counts an atlas join trvd does not serve under (`crash_risk`). It is
+/// the item an `SD_ATLAS_JOIN` (`atlas`) names when it is one of trvd's atlas, an
+/// `SD_JOIN_WORLD`'s kind when it is a small one, else `<unlisted>`. Never another value of
+/// the client's.
 pub(crate) fn unserved_join(atlas: bool, fields: &[RawField]) -> String {
     let named = if atlas {
         int_field(fields, ATLAS_ITEM)
@@ -457,7 +394,7 @@ async fn admit(shared: &Shared, session: &Session, tier: ZoneLevel) -> Result<()
         info!(session = session.id, %refusal, "the tier is locked to the player");
         shared.telemetry.refused(&refusal);
         match refusal {
-            // `NM_WORLD_INFO` has no Light code (FACT): a short Light is the requirements' too.
+            // `NM_WORLD_INFO` has no Light code: a short Light is the requirements' too.
             TierRefusal::PowerRank { .. } | TierRefusal::Light { .. } => {
                 protocol::WORLD_REQUIREMENTS_NOT_MET
             }
@@ -594,8 +531,7 @@ fn served_adventure2(shared: &Shared, key: WorldKey, level: ZoneLevel) -> Option
 
 /// The adventure2 world `key` of `level`, served: the live one trvd serves, else the store's,
 /// made now with a fresh seed when there is none or it expired
-/// ([`libretrv_world::Registry::adventure2_world`]), on the next free world port. `Err` holds the
-/// refusal's code.
+/// ([`libretrv_world::Registry::adventure2_world`]), on the next free world port.
 async fn serve_adventure2(
     shared: &Arc<Shared>,
     key: WorldKey,
@@ -642,13 +578,10 @@ fn of_kind(shared: &Shared, of: Overflow, instance: &Instance) -> bool {
     kind && !libretrv_world::world_expired(world, shared.world_lifetime, unix_now())
 }
 
-/// A world of `of`'s kind with room for one more player (module docs, `limits.world_players`):
-/// `main`, the one its kind's visits go to, while it has room; else the oldest served overflow
-/// world of the kind with room; else one made now beside `main`
-/// ([`WorldHost::serve_overflow`]), which ends once empty ([`end_idle_overflow`]). The
-/// count is of sessions assigned, so joins that pick a world at the same instant may pass the
-/// cap by their number (ours, as the tutorial's). `Err` holds `main` and the code when no world
-/// could be made: the caller sends the player to `main` or refuses `$WorldFullError`.
+/// A world of `of`'s kind with room for one more player (`limits.world_players`). It is
+/// `main`, the one its kind's visits go to, while it has room. Else the oldest served overflow
+/// world of the kind with room. Else one made now beside `main`
+/// ([`WorldHost::serve_overflow`]), which ends once empty ([`end_idle_overflow`]).
 async fn with_room(
     shared: &Arc<Shared>,
     of: Overflow,
@@ -693,7 +626,6 @@ fn fresh_seed() -> u32 {
     }
 }
 
-/// The served geode hub.
 fn served_geode(shared: &Shared) -> Option<Arc<Instance>> {
     let mut all = shared.worlds.all().into_iter();
     all.find(|instance| instance.world.kind == WorldKind::GeodeHub)
@@ -719,9 +651,9 @@ async fn serve_geode(shared: &Arc<Shared>) -> Result<Arc<Instance>, i32> {
     Ok(instance)
 }
 
-/// The most players one tutorial world takes, those on their way in among them (the owner's
-/// answer: one shared tutorial world per 32 players; OBSERVED `NM_WORLD_INFO` f7 32 and 12 others
-/// passing through the captured one).
+/// The most players one tutorial world takes, those on their way in among them: one shared
+/// tutorial world per 32 players (seen `NM_WORLD_INFO` f7 32 and 12 others passing through the
+/// captured one).
 pub(crate) const TUTORIAL_CAPACITY: usize = 32;
 
 /// The newest served tutorial world, unless it has expired.
@@ -735,10 +667,9 @@ fn served_tutorial(shared: &Shared) -> Option<Arc<Instance>> {
 }
 
 /// A tutorial world with room, served: the newest live one while fewer than
-/// [`TUTORIAL_CAPACITY`] sessions are in it or on their way, else the store's newest, else one
-/// made now with a fresh seed, a full one left to its players
-/// ([`WorldHost::serve_tutorial_world`]). `Err` holds the refusal's code: `$WorldNotFound` while
-/// trvd serves no tutorial (`world.tutorial` off).
+/// [`TUTORIAL_CAPACITY`] sessions are in it or on their way. Else the store's newest, else one
+/// made now with a fresh seed. A full one is left to its players
+/// ([`WorldHost::serve_tutorial_world`]).
 pub(crate) async fn serve_tutorial(shared: &Arc<Shared>) -> Result<Arc<Instance>, i32> {
     if !shared.serves_tutorial() {
         return Err(protocol::WORLD_NOT_FOUND);
@@ -760,7 +691,6 @@ pub(crate) async fn serve_tutorial(shared: &Arc<Shared>) -> Result<Arc<Instance>
     Ok(instance)
 }
 
-/// The served lobby.
 fn served_lobby(shared: &Shared) -> Option<Arc<Instance>> {
     let mut all = shared.worlds.all().into_iter();
     all.find(|instance| instance.world.kind == WorldKind::TowerLobby)
@@ -845,11 +775,9 @@ pub(crate) async fn serve_run(
     .await
 }
 
-/// The game of the coin game the hub's run is now, for `account`'s player on its way in: the open
-/// one while its lobby has a seat for it, else one made now ([`WorldHost::serve_minigame`]) and
-/// open from then on; either way a fresh linger. The seat is held until the player's world login
-/// is due ([`WorldHost::minigame_seat`]). `Err` holds the refusal's code: no coin game runs, or
-/// its world cannot be made.
+/// The game of the coin game the hub's run is now, for `account`'s player on its way in. It is
+/// the open one while its lobby has a seat for it, else one made now
+/// ([`WorldHost::serve_minigame`]) and open from then on. Either way a fresh linger.
 async fn serve_minigame(shared: &Arc<Shared>, account: AccountId) -> Result<Arc<Instance>, i32> {
     let Some(minigames) = &shared.minigames else {
         return Err(protocol::WORLD_NOT_FOUND);
@@ -904,8 +832,7 @@ async fn serve_minigame(shared: &Arc<Shared>, account: AccountId) -> Result<Arc<
 
 /// The match of `world` for `account`'s player on its way in through the hub's portal, while its
 /// lobby has a seat for it, held until the player's world login is due
-/// ([`WorldHost::pvp_seat`]); a fresh linger. `Err` holds the refusal's code: no such match, or
-/// no seat.
+/// ([`WorldHost::pvp_seat`]); a fresh linger.
 async fn seat_in_match(
     shared: &Arc<Shared>,
     account: AccountId,
@@ -931,7 +858,7 @@ async fn seat_in_match(
 }
 
 /// A private PvP match of the mode at `mode` (`crate::world::host`'s `duel`): served now on
-/// data/minigames.yaml's map, not shown at the hub's portal, and `players` taken in, each as a
+/// data/minigames.yaml's map, not shown at the hub's portal. `players` are taken in, each as a
 /// world change into a match is, a puppet as its trip is.
 async fn private_match(shared: &Arc<Shared>, mode: u8, players: [AccountId; 2]) {
     let Some(minigames) = &shared.minigames else {
@@ -973,11 +900,6 @@ async fn private_match(shared: &Arc<Shared>, mode: u8, players: [AccountId; 2]) 
 
 /// `pvp.open`: a PvP match of `setup` in a world made now ([`WorldHost::serve_pvp`]), its lobby
 /// the one the hub's portal leads to; reported as `pvp.show` reports it.
-///
-/// # Errors
-///
-/// [`PvpRefusal`](crate::world::host::PvpRefusal) for a server without the archive, a mode or a
-/// map it lacks, or a world it cannot serve.
 pub(crate) async fn open_pvp(
     shared: &Arc<Shared>,
     params: libretrv_admin::PvpOpenParams,
@@ -1051,9 +973,7 @@ pub(crate) async fn pvp_reports(shared: &Shared) -> Vec<libretrv_admin::results:
 
 /// The world named by its id, `world`: the instance that serves it, else one served now when trvd
 /// serves it on demand, a club's world ([`serve_club`]) or one that stopped idle
-/// ([`serve_stopped`]); `Ok(None)` for any other world. The caller holds the idle lock to read
-/// until it has used the world, so that no idle stop lands before then ([`end_idle_worlds`]).
-/// `Err` holds the refusal's code.
+/// ([`serve_stopped`]); `Ok(None)` for any other world.
 pub(crate) async fn serve_named(
     shared: &Arc<Shared>,
     world: WorldId,
@@ -1091,8 +1011,7 @@ async fn serve_stopped(shared: &Arc<Shared>, world: WorldId) -> Result<Arc<Insta
 
 /// A delve's world of `order`, of a fresh seed, served on the next free world port
 /// ([`WorldHost::serve_delve`]) with its entry ([`crate::world::host::delves::install`]), its
-/// first tier begun now; [`Destination::Delve`] takes its members there. `Err` holds the
-/// refusal's code.
+/// first tier begun now; [`Destination::Delve`] takes its members there.
 pub(crate) async fn serve_delve(
     shared: &Arc<Shared>,
     order: libretrv_world::delves::DelveOrder,
@@ -1131,7 +1050,7 @@ async fn seat_in_delve(
     }
 }
 
-/// How long after the ask a delve's way out goes (OBSERVED 161-226 ms, data/delves/world.yaml
+/// How long after the ask a delve's way out goes (161-226 ms, data/delves/world.yaml
 /// `exit_after_ms`), drawn evenly between the two.
 fn delve_exit_after() -> Duration {
     let [low, high] = crate::world::host::delves::data().world.exit_after_ms;
@@ -1173,9 +1092,9 @@ fn cave_data() -> &'static libretrv_world::geode::visits::WorldData {
     libretrv_world::geode::visits::WorldData::builtin()
 }
 
-/// The cave world for `session`'s `trip` (`crate::world::host::geode::travel`, module docs): the
-/// throttle settled 75-128 ms after the begin, then the newest open world of the cave with room,
-/// else one made now when the throttle allows (`WORLD_THROTTLED` and `CaveThrottled` when not);
+/// The cave world for `session`'s `trip` (`crate::world::host::geode::travel`). The throttle is
+/// settled 75-128 ms after the begin. Then the newest open world of the cave with room, else one
+/// made now when the throttle allows (`WORLD_THROTTLED` and `CaveThrottled` when not). Also
 /// whether it was made.
 async fn serve_cave(
     shared: &Arc<Shared>,
@@ -1191,7 +1110,7 @@ async fn serve_cave(
     let here = served(shared, session.assignment().world)
         .or_else(|| shared.worlds.hub())
         .ok_or(protocol::WORLD_NOT_FOUND)?;
-    // The settle, its stamp 26-73 ms after the begin, sent 75-128 ms after it (hub-flow §3).
+    // The settle, its stamp 26-73 ms after the begin, sent 75-128 ms after it.
     tokio::time::sleep_until((trip.asked + drawn(data.hub_settle.send_after_ms)).into()).await;
     let stamp = unix_ms_at(trip.asked + drawn(data.hub_settle.stamp_after_ms));
     let settle = move |store: &mut Store, host: &mut WorldHost| {
@@ -1448,12 +1367,10 @@ pub(crate) async fn end_expired_worlds(shared: &Shared, now: i64) {
     }
 }
 
-/// Stops the adventure worlds, the Sky Realm and the lobby that no session has been in or on
-/// its way to for `world.idle_stop` at `now`, counted in `empty` from the first check that found
-/// each so ([`WorldHost::stop_idle`]): their threads and ports freed, their rows and keepsakes
-/// kept. One that cannot come back as it was, or holds a player trvd did not count (a puppet),
-/// waits another `idle_stop`. The check runs here, so a sleeping world's thread is woken only for
-/// its stop.
+/// Stops the adventure worlds, the Sky Realm and the lobby that no session has been in or on its
+/// way to for `world.idle_stop` at `now`. The time is counted in `empty` from the first check
+/// that found each so ([`WorldHost::stop_idle`]). Their threads and ports are freed, their rows
+/// and keepsakes kept.
 pub(crate) async fn end_idle_worlds(
     shared: &Shared,
     empty: &mut HashMap<WorldId, Instant>,
@@ -1500,7 +1417,7 @@ pub(crate) async fn end_idle_worlds(
     }
 }
 
-/// How long an overflow world stays once nobody is in it or on the way there (ours: a minute,
+/// How long an overflow world stays once nobody is in it or on the way there (a minute,
 /// so a player who steps out and back finds it).
 pub(crate) const OVERFLOW_LINGER: Duration = Duration::from_secs(60);
 
@@ -1571,12 +1488,12 @@ pub(crate) fn watch_worlds(shared: &Arc<Shared>) {
     });
 }
 
-/// [`change_world`]'s code for a change asked while another goes out on the world connection: the
-/// client is told nothing, and gets the transfer and the assignment of the change under way alone,
-/// as for one request (ours, as the Shadow Tower's stations do; `crate::tower`).
+/// [`change_world`]'s code for a change asked while another goes out on the world connection. The
+/// client is told nothing. It gets the transfer and the assignment of the change under way alone,
+/// as for one request (as the Shadow Tower's stations do; `crate::tower`).
 pub(crate) const CHANGE_UNDER_WAY: i32 = i32::MIN;
 
-/// Moves `session`'s player to `to` (module docs). On a refusal its AS connection sends
+/// Moves `session`'s player to `to`. On a refusal its AS connection sends
 /// `NM_WORLD_INFO {0: code}`, but for [`CHANGE_UNDER_WAY`], and `Err` holds the code.
 pub(crate) async fn change_world(
     shared: &Arc<Shared>,
@@ -1633,7 +1550,7 @@ async fn change(shared: &Arc<Shared>, session: &Arc<Session>, to: Destination) -
             admit(shared, session, crate::world::content::LOBBY_LEVEL).await?;
             Some(serve_lobby(shared).await?)
         }
-        // The atlas item's `ZoneRankPowerRank {4}` (FACT), as a tier of its level.
+        // The atlas item's `ZoneRankPowerRank {4}`, as a tier of its level.
         Destination::SkyRealm => {
             admit(shared, session, libretrv_world::worlds::SKY_LEVEL).await?;
             let main = match served_sky(shared) {
@@ -1642,8 +1559,8 @@ async fn change(shared: &Arc<Shared>, session: &Arc<Session>, to: Destination) -
             };
             Some(full_refused(with_room(shared, Overflow::Sky, main).await)?)
         }
-        // The atlas item's `ZoneRankPowerRank` of its level (FACT), as a tier of its level; no
-        // world beside a full one (ours).
+        // The atlas item's `ZoneRankPowerRank` of its level, as a tier of its level; no
+        // world beside a full one.
         Destination::Adventure2(key, level) => {
             admit(shared, session, level).await?;
             let world = match served_adventure2(shared, key, level) {
@@ -1655,7 +1572,7 @@ async fn change(shared: &Arc<Shared>, session: &Arc<Session>, to: Destination) -
             }
             Some(world)
         }
-        // No level gate (OBSERVED: a player of about level 8 joined).
+        // No level gate (a player of about level 8 joined).
         Destination::GeodeHub => Some(serve_geode(shared).await?),
         Destination::Run(world) => {
             served(shared, world).filter(|instance| instance.world.kind == WorldKind::Run)
@@ -1669,7 +1586,7 @@ async fn change(shared: &Arc<Shared>, session: &Arc<Session>, to: Destination) -
         Destination::Cave(trip) => {
             let (cave, made) = serve_cave(shared, session, trip).await?;
             fresh = made;
-            // The transfer 169-310 ms after the begin (OBSERVED).
+            // The transfer 169-310 ms after the begin.
             let after = crate::world::host::geode::travel::drawn(cave_data().transfer.after_ms);
             tokio::time::sleep_until((trip.asked + after).into()).await;
             Some(cave)
@@ -1741,7 +1658,7 @@ async fn change(shared: &Arc<Shared>, session: &Arc<Session>, to: Destination) -
         &info,
         muted,
     );
-    // A made cave's assignment goes alone, once its world is up (OBSERVED, gap-2-6 §11).
+    // A made cave's assignment goes alone, once its world is up.
     if fresh && let Some(info) = frames.last_mut().and_then(Vec::pop) {
         frames.push(vec![info]);
     }
@@ -1765,8 +1682,7 @@ async fn change(shared: &Arc<Shared>, session: &Arc<Session>, to: Destination) -
 
 /// Reads the inner fields of an `AUTH_SESSION_DATA` whose inner message is a world-change
 /// request, without its typed form: `SD_JOIN_WORLD`'s typed form asks for fields the atlas's hub
-/// join leaves out (FACT, w1 section 3.2). Within `limits`, the connection's, as every other
-/// inner message is read: `None` for a body over them, refused before its fields are allocated.
+/// join leaves out.
 pub(crate) fn request_fields(
     envelope: &wire::AuthSessionData,
     limits: ParseLimits,
@@ -1785,7 +1701,7 @@ mod tests {
     }
 
     #[test]
-    fn a_join_request_over_the_parse_limits_is_refused_unread() {
+    fn refuses_oversized_join() {
         use libretrv_codec::Message;
 
         // 2,000 one-byte fields (field 0, wire 0): ~96 KB of fields from a 2 KB body.
@@ -1800,7 +1716,7 @@ mod tests {
     }
 
     #[test]
-    fn placed_portals_lead_where_their_data_says() {
+    fn placed_portals_follow_data() {
         let portal = |kind, level, hub| PlacedPortal {
             kind,
             level,
@@ -1808,7 +1724,7 @@ mod tests {
             key: None,
         };
         let to = |kind, level, hub| portal_destination(&portal(kind, level, hub), false, &[]);
-        // The install's Hub Portal (hub −1) and Trove Hub Portal (0) to the hub; the geode's not
+        // The install's Hub Portal (hub -1) and Trove Hub Portal (0) to the hub; the geode's not
         // while trvd serves no geode hub, else to it.
         assert_eq!(to(HUB_PORTAL, 0, -1), Some(Destination::Hub));
         assert_eq!(to(HUB_PORTAL, 0, 0), Some(Destination::Hub));
@@ -1828,7 +1744,7 @@ mod tests {
         assert_eq!(to(ADVENTURE_PORTAL, 4, -1), Some(Destination::Tier(rank5)));
         // A return portal (type 3): no world trvd keeps a record of.
         assert_eq!(to(3, 0, -1), None);
-        // Type 14 by its key (notes/water/plan.md D1c): a Drowned World rank-9 portal to the
+        // Type 14 by its key: a Drowned World rank-9 portal to the
         // Drowned World of level 9 while it is served, the Everdark's to the Everdark, and the
         // Radiant Ruins' to the Sky Realm whatever is served.
         let keyed = |key: &str, level| PlacedPortal {
@@ -1843,7 +1759,7 @@ mod tests {
             Some(Destination::Adventure2(drowned, ZoneLevel::new(9).unwrap()))
         );
         assert_eq!(portal_destination(&rank9, false, &[]), None);
-        // The Cursed Skylands' rank-10 portal (notes/sky/plan.md U4 test 3).
+        // The Cursed Skylands' rank-10 portal.
         let skylands = WorldKey::of(libretrv_world::worlds::adventure2::SKYLANDS).unwrap();
         let rank10 = keyed("adventure2portal_highlands", 10);
         assert_eq!(
@@ -1869,12 +1785,12 @@ mod tests {
     }
 
     #[test]
-    fn the_atlas_names_a_tier_by_its_items_id() {
+    fn atlas_tier_by_item_id() {
         use crate::world::content::tier_item_id;
 
         // The Novice item (level 0, field 3 left out) and Uber 1's, as the client sends them:
-        // field 8 -1, field 9 four zero bytes and field 10 true, which name no world (OBSERVED,
-        // the new-account capture's three atlas joins).
+        // field 8 -1, field 9 four zero bytes and field 10 true, which name no world
+        // (the new-account capture's three atlas joins).
         let novice = tier_item_id(ZoneLevel::NOVICE);
         let observed = [
             int(8, -1),
@@ -1911,7 +1827,7 @@ mod tests {
             atlas_destination(&[int(0, -46), int(3, 4), int(17, 1)], &[]),
             Some(Destination::SkyRealm)
         );
-        // The Everdark's items (OBSERVED -43 level 11, -44 level 12), served with world.everdark.
+        // The Everdark's items, served with world.everdark.
         let shadow = ZoneLevel::new(12).unwrap();
         assert_eq!(atlas_destination(&[int(0, -44)], &[]), None);
         assert_eq!(
@@ -1928,7 +1844,7 @@ mod tests {
                 ZoneLevel::new(11).unwrap()
             ))
         );
-        // The Drowned World's f6 items, ids -19 - (L - 6) (OBSERVED -19 level 6, -25 level 12),
+        // The Drowned World's f6 items, ids -19 - (L - 6),
         // served with world.drowned alone; the Cursed Skylands' (-29 level 8) with world.skylands.
         let drowned = WorldKey::of(libretrv_world::worlds::adventure2::DROWNED).unwrap();
         let level = |level| ZoneLevel::new(level).unwrap();
@@ -1974,7 +1890,7 @@ mod tests {
 
     /// A run's world goes a linger after its last player left, not sooner, while the hub stays.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn a_runs_world_goes_its_linger_after_its_last_player_left() {
+    async fn run_world_lingers_then_goes() {
         use libretrv_frame::FramingKeys;
         use libretrv_store::{Actor, NewObject};
         use libretrv_world::dungeons::Spot;
@@ -2074,7 +1990,7 @@ mod tests {
     /// With a lifetime of 1 s, the hub expires: the next login's hub is a fresh one on a port of
     /// its own, and trvd's own check ends the empty old one, its port free and its row gone.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn an_expired_hub_hands_logins_to_a_fresh_one_and_goes_once_empty() {
+    async fn expired_hub_hands_off() {
         use libretrv_frame::FramingKeys;
 
         let server = crate::ServerBuilder::new(FramingKeys::new([1; 16], [2; 16]), "TEST-1")
@@ -2152,7 +2068,7 @@ mod tests {
     /// An expired adventure world that a session was just sent to stays until that session has
     /// gone elsewhere, then ends.
     #[tokio::test]
-    async fn an_expired_world_stays_while_a_player_is_on_the_way_to_it() {
+    async fn expired_world_waits_for_arrival() {
         use libretrv_frame::FramingKeys;
         use libretrv_store::Actor;
 
@@ -2204,7 +2120,7 @@ mod tests {
     /// The Shadow Tower's lobby, nobody in it or on the way for `world.idle_stop`, stops, its port
     /// freed, and its next visit serves the same world again; one a session is assigned to stays.
     #[tokio::test]
-    async fn an_idle_lobby_stops_and_its_next_visit_serves_it_again() {
+    async fn idle_lobby_restarts_on_visit() {
         use libretrv_frame::FramingKeys;
 
         let kits = crate::world::host::tests::one_room_kits();
@@ -2241,11 +2157,11 @@ mod tests {
         server.shutdown().await;
     }
 
-    /// An adventure world with a cleared lair stops idle; an admin's `world dungeon list` serves
-    /// it again with the lair still cleared, it stops again, and `world tp` serves it again and
+    /// An adventure world with a cleared lair stops idle. An admin's `world dungeon list` serves
+    /// it again with the lair still cleared, and it stops again. `world tp` serves it again and
     /// sends a player there: the same world, its seed and its clear kept.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn an_admin_names_a_world_stopped_idle_and_gets_it_back_as_it_was() {
+    async fn admin_revives_idle_world() {
         use libretrv_admin::results::{DungeonList, WorldTravel};
         use libretrv_admin::{
             AccountRef, AdminBackend, Request, WorldParams, WorldRef, WorldTpParams,
@@ -2410,7 +2326,7 @@ mod tests {
     /// An admin's world command on a world stopped idle that has expired since is refused with
     /// that reason, and the world stays stopped rather than loaded where no port serves it.
     #[tokio::test]
-    async fn an_admin_command_on_a_world_stopped_idle_and_expired_since_is_refused() {
+    async fn refuses_expired_idle_world() {
         use libretrv_admin::{AdminBackend, AdminError, Request, WorldRef, WorldRegenParams};
         use libretrv_frame::FramingKeys;
 
@@ -2455,7 +2371,7 @@ mod tests {
     /// trvd with a tower watches its runs itself: a run nobody entered, with a linger of 1 s,
     /// is gone within a few of its checks with no test calling [`end_idle_runs`].
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn trvd_ends_an_idle_run_on_its_own() {
+    async fn trvd_ends_idle_run() {
         use libretrv_frame::FramingKeys;
 
         let kits = crate::world::host::tests::one_room_kits();
@@ -2483,7 +2399,7 @@ mod tests {
     }
 
     #[test]
-    fn the_hub_join_names_the_hub_alone() {
+    fn hub_join_names_hub() {
         let none = |_| None;
         assert_eq!(
             join_destination(&[int(0, 2)], Served::default(), none),

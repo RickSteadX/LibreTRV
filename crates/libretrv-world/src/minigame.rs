@@ -1,15 +1,5 @@
 //! The coin collection minigame's map: its coins, where its players stand, and the block entity
-//! a coin's cell carries (docs/flows.md, the hourly challenge's minigames).
-//!
-//! A map is a POI blueprint of the dungeon archive stamped unturned ([`crate::pads::Pads::poi`]),
-//! lowered where it would leave the column's top ([`fitted_offset`]).
-//! A coin is a cell of block type [`COIN_KIND`] whose value says its kind ([`SMALL_COIN`],
-//! [`LARGE_COIN`], [`TIME_PICKUP`]; FACT, the `prefabs/placeable/block/gameplay/pickup_coin_*`
-//! prefabs), with a block entity naming its prefab and, by player entity, who took it
-//! ([`coin_body`]). The client takes a coin it touches for its own player at once and sends
-//! nothing (OBSERVED); the server finds the touch from its movement ([`touches`]) and tells every
-//! player of the world the cell's new body, so the coin goes for its taker alone and stays for
-//! the others (FACT, the block entity's reads `FUN_140557840` and `FUN_140557920`).
+//! a coin's cell carries (the hourly challenge's minigames).
 
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
@@ -24,24 +14,24 @@ use crate::events::EntityId;
 use crate::geom::BlockPos;
 use crate::pads::Pads;
 
-/// The block type of a coin: 160, "Collision Target" (FACT, the client's block registrations and
+/// The block type of a coin: 160, "Collision Target" (the client's block registrations and
 /// the pickup prefabs).
 pub const COIN_KIND: u16 = 160;
 
-/// The value of a small coin, "worth 1 point" (FACT, its prefab and text).
+/// The value of a small coin, "worth 1 point" (its prefab and text).
 pub const SMALL_COIN: u32 = 2;
 
-/// The value of a large coin, "worth 5 points" (FACT).
+/// The value of a large coin, "worth 5 points".
 pub const LARGE_COIN: u32 = 3;
 
-/// The value of a time pickup (FACT; no collect map holds one, OBSERVED).
+/// The value of a time pickup (no collect map holds one, seen).
 pub const TIME_PICKUP: u32 = 4;
 
-/// The gameplay tag of a player's spawn in a minigame map (OBSERVED: the 10 kind-38 tags of 37 in
+/// The gameplay tag of a player's spawn in a minigame map (the 10 kind-38 tags of 37 in
 /// the FountainIsland map, where the captured game's `TeleportTo`s land).
 pub const SPAWN_TAG: u8 = 37;
 
-/// What a player's feet stand above a spawn tag's cell corner (OBSERVED, the captured
+/// What a player's feet stand above a spawn tag's cell corner (the captured
 /// `TeleportTo`s).
 pub const SPAWN_LIFT: [f32; 3] = [0.5, 0.25, 0.5];
 
@@ -56,17 +46,17 @@ pub struct Coin {
     pub prefab: String,
 }
 
-/// The value of a pickup cell's data word: its low byte (FACT: the hidden variants set bits 22
+/// The value of a pickup cell's data word: its low byte (the hidden variants set bits 22
 /// and 23 over it).
 #[must_use]
 pub fn pickup_value(data: u32) -> u32 {
     data & 0xFF
 }
 
-/// Where the one-piece map `kit` stands for the offset `offset`: there when its top stays under
-/// the column's top, else lowered until its top cell is the column's top (ours: the observed
-/// offset is that of FountainIsland, 119 cells tall; at its height the archive's greenElevation, 202
-/// tall, and Radiant Run, 210, would leave the column, so their worlds could not be made).
+/// Where the one-piece map `kit` stands for the offset `offset`. It is there when its top stays
+/// under the column's top, else lowered until its top cell is the column's top. The observed offset
+/// is that of FountainIsland, 119 cells tall. At its height the archive's greenElevation, 202 tall,
+/// and Radiant Run, 210, would leave the column, so their worlds could not be made.
 #[must_use]
 pub fn fitted_offset(kit: &Kit, offset: [i32; 3]) -> [i32; 3] {
     let root = Placed {
@@ -92,13 +82,11 @@ pub fn prefab_of(record: &[u8]) -> Option<String> {
 }
 
 /// The block entity of a pickup cell of `prefab` that the players of `takers` have taken, in the
-/// order they did: `{s0: {6: prefab}, s1: {0: map}}`, s1 f0 a kind-6 map (FACT, the class's
-/// visitor `FUN_140557a50`) keyed by each taker's entity id as a zigzag varint, its element
-/// `{0: 0, 1: 0}` (OBSERVED, every coin claim of the delve capture, D6b: 76 bytes for one taker
-/// of a 3-byte id; the element's two bools are those its constructor `FUN_140557250` lays out
-/// after its int64, FACT, which `FUN_140557920` and `FUN_140557840` read). An empty map shows the
-/// coin to everyone: 52 bytes for a small coin, the coin game's captured body (OBSERVED). The
-/// delve's coins and the coin game share it.
+/// order they did: `{s0: {6: prefab}, s1: {0: map}}`. Its s1 f0 is a kind-6 map (the class's
+/// visitor `FUN_140557a50`) keyed by each taker's entity id as a zigzag varint, its element `{0:
+/// 0, 1: 0}`. Every coin claim of the delve capture shows it: 76 bytes for one taker of a 3-byte
+/// id. The element's two bools are those its constructor `FUN_140557250` lays out after its
+/// int64, which `FUN_140557920` and `FUN_140557840` read.
 #[must_use]
 pub fn coin_body(prefab: &str, takers: &[EntityId]) -> Vec<u8> {
     let zero = |number| Field {
@@ -132,10 +120,7 @@ pub fn coin_body(prefab: &str, takers: &[EntityId]) -> Vec<u8> {
 }
 
 /// The block entities the server set at cells while the world is loaded, never saved: each taken
-/// coin's [`coin_body`], by map column and index in it. Every column sent after carries them
-/// over the map's own records ([`crate::Instance::column`]): the client drops a column past its
-/// draw distance and is sent it again when the player comes back, and a coin taken there must
-/// stay gone for its taker (OBSERVED: coins never come back in a game).
+/// coin's [`coin_body`], by map column and index in it.
 #[derive(Debug, Default)]
 pub(crate) struct SetBodies(HashMap<[i32; 2], BTreeMap<u32, Arc<[u8]>>>);
 
@@ -211,25 +196,26 @@ pub fn spawn_at(tag: [i32; 3]) -> [f32; 3] {
     [0, 1, 2].map(|axis| tag[axis] as f32 + SPAWN_LIFT[axis])
 }
 
-/// The gameplay tags of the team spawns of a PvP map, team 0 to 3 (FACT, the
-/// `pvptag_pvp_teamspawn_team0..3` prefabs; OBSERVED 16 and 17 in all but one of the archive's 127
-/// `e_g_pvp_*` maps). A free-for-all spawn is [`SPAWN_TAG`] (FACT, `pvptag_pvp_ffaspawn`).
+/// The gameplay tags of the team spawns of a PvP map, team 0 to 3 (the
+/// `pvptag_pvp_teamspawn_team0..3` prefabs; seen 16 and 17 in all but one of the archive's 127
+/// `e_g_pvp_*` maps). A free-for-all spawn is [`SPAWN_TAG`] (`pvptag_pvp_ffaspawn`).
 pub const TEAM_SPAWN_TAGS: [u8; 4] = [16, 17, 18, 19];
 
 /// The rule tags of a minigame map, each allowing a conveyance kind (`Mount` 0, `Cart` 1,
-/// `Wings` 2, `Boat` 3): "Placing this in a minigame map allows mounts / mag riders / wings /
-/// boats to be used" (FACT, the `gametag_rule_mount|cart|wings|boat` prefabs and their texts).
+/// `Wings` 2, `Boat` 3). The text: "Placing this in a minigame map allows mounts / mag riders
+/// / wings / boats to be used" (the `gametag_rule_mount|cart|wings|boat` prefabs and their
+/// texts).
 pub const RIDE_RULE_TAGS: [u8; 4] = [40, 41, 42, 43];
 
-/// The rule tag that "forces the selected class" (FACT, `gametag_rule_class`): its selection is
-/// not in the tag (no archive map holds one, OBSERVED), so a match takes its class elsewhere.
+/// The rule tag that "forces the selected class" (`gametag_rule_class`): its selection is
+/// not in the tag (no archive map holds one, seen), so a match takes its class elsewhere.
 pub const CLASS_RULE_TAG: u8 = 48;
 
 /// Every conveyance kind, a bit each (bit `kind`).
 pub const ALL_RIDES: u8 = 0b1111;
 
 /// The conveyance kinds a map with the gameplay tags `tags` bars, a bit by kind: those whose rule
-/// tag it lacks (INFERRED from the rule texts: a kind is allowed by its tag, so barred without it).
+/// tag it lacks.
 #[must_use]
 pub fn barred_rides(tags: impl IntoIterator<Item = u8>) -> u8 {
     let allowed = tags.into_iter().fold(0, |allowed, tag| {
@@ -240,8 +226,8 @@ pub fn barred_rides(tags: impl IntoIterator<Item = u8>) -> u8 {
 }
 
 /// The conveyance kinds the map `pads` bars, a bit by kind ([`barred_rides`] of the rule tags
-/// its first room holds): a coin map with none bars all four (WIKI: "no mounts/wings may be
-/// used"; OBSERVED: the captured game set all four of the joiner's 0xA2 f6).
+/// its first room holds). A coin map with none bars all four (wiki: "no mounts/wings may be
+/// used"). The official game sets all four in the joiner's 0xA2 f6.
 #[must_use]
 pub fn map_barred_rides(pads: &Pads) -> u8 {
     let room = pads.rooms().first();
@@ -253,13 +239,12 @@ pub fn map_barred_rides(pads: &Pads) -> u8 {
 /// ([`crate::Registry::set_side`]). Players of one team do not hurt each other.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Side {
-    /// The team.
     pub team: i64,
     /// Its spawns, where a respawn takes it: the one farthest from where it died ([`farthest`]).
     pub spawns: Vec<[f32; 3]>,
 }
 
-/// Of `spawns`, the one farthest from `from` (ours: a respawn away from the fight); `None` for
+/// Of `spawns`, the one farthest from `from` (a respawn away from the fight); `None` for
 /// none.
 #[must_use]
 pub fn farthest(spawns: &[[f32; 3]], from: [f32; 3]) -> Option<[f32; 3]> {
@@ -297,7 +282,7 @@ impl Reach {
 }
 
 /// Whether feet moving from `from` to `to` touch the cell `cell` on the way: the move sampled
-/// every half block (ours: a movement update may come a block or more after the last).
+/// every half block (a movement update may come a block or more after the last).
 #[must_use]
 pub fn touches(reach: &Reach, from: [f32; 3], to: [f32; 3], cell: [i32; 3]) -> bool {
     let span = (0..3)
@@ -319,7 +304,7 @@ mod tests {
     /// The body of a coin taken by nobody is the captured map's 52 bytes, and each taker adds the
     /// captured sizes: 10 for the first (the map's element tag grows a byte), 9 for the next.
     #[test]
-    fn a_coins_body_grows_by_its_takers() {
+    fn coin_body_grows_with_takers() {
         let prefab = "placeable/block/gameplay/pickup_coin_small";
         let none = coin_body(prefab, &[]);
         assert_eq!(none.len(), 52);
@@ -346,7 +331,7 @@ mod tests {
     /// A made-up map stamped at an offset keeps its kinds with the no-item and protected bits,
     /// stands its coin with an empty takers' map and finds its spawn tag, the tag no block.
     #[test]
-    fn a_map_stands_where_its_offset_puts_it() {
+    fn map_stands_at_offset() {
         use libretrv_content::blueprint::{self, Blueprint, BlueprintEntity, Colour, Voxel};
         use libretrv_content::dungeon::{KitLimits, load_poi};
 
@@ -408,7 +393,7 @@ mod tests {
     /// A map taller than the column leaves above the offset stands lower, its top at the
     /// column's top, and is stamped; a short map keeps the offset.
     #[test]
-    fn a_map_too_tall_for_the_offset_stands_lower() {
+    fn tall_map_stands_lower() {
         use libretrv_content::blueprint::{self, Blueprint, Colour, Voxel};
         use libretrv_content::dungeon::{KitLimits, load_poi};
 
@@ -448,7 +433,7 @@ mod tests {
     /// A map bars the rides its rule tags do not allow, and a respawn goes to the spawn farthest
     /// from the death.
     #[test]
-    fn rule_tags_allow_rides_and_respawns_go_far() {
+    fn rule_tags_allow_rides() {
         assert_eq!(barred_rides([SPAWN_TAG, 16, 17]), ALL_RIDES);
         // greenElevation's mount and wings tags: carts and boats barred.
         assert_eq!(barred_rides([40, 42, SPAWN_TAG]), 0b1010);
@@ -460,7 +445,7 @@ mod tests {
     }
 
     #[test]
-    fn a_run_past_a_coin_takes_it() {
+    fn running_past_coin_takes_it() {
         let reach = Reach {
             across: 1.0,
             below: 1.6,

@@ -19,9 +19,9 @@ static UPPER: LazyLock<Vec<Plant>> = LazyLock::new(|| {
     }]
 });
 
-/// A made-up two-level shape, the form of the Sundered Uplands' (design wg2 section 4) but none of
-/// its numbers: a rolling floor about 66 and a slab over it where a noise runs high and all round
-/// the spawn, where players arrive on it.
+/// A made-up two-level shape, the form of the Sundered Uplands' but none of its numbers. It has a
+/// rolling floor about 66 and a slab over it. The slab stands where a noise runs high and all
+/// round the spawn, where players arrive on it.
 #[derive(Debug)]
 struct TwoLevel {
     seed: u64,
@@ -110,7 +110,7 @@ pub(in crate::adventure) fn two_level_ground(tier: u8, seed: u32) -> AdventureGr
 }
 
 #[test]
-fn every_family_file_reads_and_builds_its_rows() {
+fn family_files_build_rows() {
     for (family, (name, text)) in Family::ALL.into_iter().zip(crate::data::SHAPES_YAML) {
         assert_eq!(
             family.name(),
@@ -170,11 +170,11 @@ fn a_columns_natural_is_kept_whole() {
 }
 
 #[test]
-fn zone_weights_run_on_and_are_even_on_the_warped_outline() {
-    // Rows reaching 14 to 48 blocks (frontier02's coast, the isles, the default, the old legacy):
-    // every zone's share of a column's blend changes by under 0.1 a block, where three zones meet
-    // too, and where the zone switches between two columns each weighs its neighbour almost as
-    // its own: the blend follows the outline the client draws, not the straight one.
+fn zone_weights_continuous_and_even() {
+    // Rows reaching 14 to 48 blocks (frontier02's coast, the isles, the default, the old legacy).
+    // Every zone's share of a column's blend changes by under 0.1 a block, where three zones meet
+    // too. Where the zone switches between two columns, each weighs its neighbour almost as its
+    // own. The blend follows the outline the client draws, not the straight one.
     let g = ground(3, 77);
     let reaches = [14.0, 20.0, 24.0, 48.0];
     let reach = |zone: Option<usize>| zone.map_or(SHORE_BLEND, |zone| reaches[zone % 4]);
@@ -223,7 +223,7 @@ fn zone_weights_run_on_and_are_even_on_the_warped_outline() {
 }
 
 #[test]
-fn a_stamp_is_decided_once_per_lattice_cell() {
+fn stamp_decided_per_lattice_cell() {
     let g = ground(0, 1);
     let made = AtomicUsize::new(0);
     let read = |ctx: &GroundCtx<'_>, cell: [i32; 2]| {
@@ -253,7 +253,7 @@ fn a_stamp_is_decided_once_per_lattice_cell() {
 }
 
 #[test]
-fn the_warped_zone_border_lies_where_the_zone_switches() {
+fn warped_border_marks_zone_switch() {
     let g = ground(3, 77);
     let ctx = GroundCtx::new(&g, None);
     let (mut switches, mut far) = (0, 0);
@@ -280,7 +280,7 @@ fn the_warped_zone_border_lies_where_the_zone_switches() {
 }
 
 #[test]
-fn planners_read_the_natural_ground_and_an_upper_floor_stands_on_the_slab() {
+fn planners_read_natural_ground() {
     let g = two_level_ground(0, 31)
         .with_dungeons(made_up_kits())
         .with_shrines(&made_up_pads());
@@ -343,10 +343,10 @@ fn planners_read_the_natural_ground_and_an_upper_floor_stands_on_the_slab() {
 }
 
 #[test]
-fn a_cell_read_alone_matches_its_column_on_both_levels() {
-    // Map columns with ore seeded on the slab: each cell from the floor to over the slab read
-    // alone (on a ground of its own, its memos apart) as its column holds it, the upper plants
-    // with their block entities.
+fn lone_cell_matches_column() {
+    // Map columns with ore seeded on the slab. Each cell from the floor to over the slab reads
+    // alone (on a ground of its own, its memos apart) as its column holds it. The upper plants
+    // do too, with their block entities.
     let (alone, made) = (
         two_level_ground(15, 0xdead_beef),
         two_level_ground(15, 0xdead_beef),
@@ -425,10 +425,10 @@ const SPILLED: Cell = Cell {
     light: 0,
 };
 
-/// A made-up shape with bands, generated liquids and an overlay (design wg2 unit F0b), none of a
-/// real family's numbers: ground about 100 over a deep void and a flooded band everywhere, a
-/// shallow void 3 to 7 blocks under the natural top where a noise lets it, lava pools and flush
-/// plasma tops where another runs high or low, and spilled lava over every map column.
+/// A made-up shape with bands, generated liquids and an overlay, none of a real family's
+/// numbers. Ground about 100 stands over a deep void and a flooded band everywhere. A shallow
+/// void lies 3 to 7 blocks under the natural top where a noise lets it. Lava pools and flush
+/// plasma tops sit where another runs high or low, and spilled lava lies over every map column.
 #[derive(Debug)]
 struct Banded {
     seed: u64,
@@ -565,11 +565,10 @@ fn in_region(g: &AdventureGround, region: u32, margin: i32) -> [i32; 2] {
 }
 
 #[test]
-fn a_cell_read_alone_matches_its_column_with_bands_and_overlays() {
-    // Map columns with cave plants and floor ore on the deep void's floor, a lot and a dungeon:
-    // each cell from under the void to over the spills read alone (on a ground of its own, its
-    // memos apart) as its column holds it. Under a lot or by a dungeon no band opens: none in a
-    // cleared column, none within two blocks of a lowered floor.
+fn lone_cell_matches_with_overlays() {
+    // Map columns with cave plants and floor ore on the deep void's floor, a lot and a dungeon.
+    // Each cell from under the void to over the spills reads alone (on a ground of its own, its
+    // memos apart) as its column holds it.
     let (alone, made) = (banded_ground(0, 31), banded_ground(0, 31));
     let [sx, sz] = made.spawn_column();
     let (low, high) = ([sx - 600, sz - 600], [sx + 600, sz + 600]);
@@ -681,7 +680,7 @@ fn generated_liquids_hold_nothing_up() {
 }
 
 #[test]
-fn mobs_and_dungeons_keep_off_generated_lava() {
+fn mobs_dungeons_avoid_lava() {
     // In a wide lava pool no mob stands, on the ground or on a sea floor, and no dungeon stands
     // there, though the pool's bed lies far above the sea; on dry ground both may.
     let g = banded_ground(0, 31);
@@ -717,8 +716,8 @@ fn mobs_and_dungeons_keep_off_generated_lava() {
 }
 
 #[test]
-fn flood_borders_blend_in_a_straight_line_and_every_other_family_as_before() {
-    // notes/water/plan.md D4b test 1: two flat flood grounds 20 blocks apart, at 80 and 100; a
+fn flood_borders_blend_linearly() {
+    // Two flat flood grounds 20 blocks apart, at 80 and 100; a
     // column d blocks inside the lower one from the warped border takes (16 - d) / 32 of the step.
     let flood = data::file(Family::Flood).blend;
     assert_eq!(flood, Blend::Linear { half: 16.0 });
@@ -749,9 +748,9 @@ fn flood_borders_blend_in_a_straight_line_and_every_other_family_as_before() {
 }
 
 #[test]
-fn the_everdark_ground_stays_as_it_was() {
-    // notes/water/plan.md D4b test 3: 64 map columns about the Everdark's spawn (its start, its
-    // land and its sea, OBSERVED seed 1543350857 at level 12), every cell as before the toolbox.
+fn everdark_ground_unchanged() {
+    // 64 map columns about the Everdark's spawn (its start, its land and its sea, captured seed
+    // 1543350857 at level 12), every cell as before the toolbox.
     use crate::columns::{ShellTemplate, column_origin};
     use crate::worlds::{TierWorld, WorldKey, ZoneLevel};
     let level = ZoneLevel::new(12).unwrap();

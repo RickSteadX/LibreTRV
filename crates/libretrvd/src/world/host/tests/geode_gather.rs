@@ -1,4 +1,4 @@
-//! The Geode caves' host tests of G5 (plan §1.1): mining and its yields, the coins, the tome and
+//! Host tests for the Geode caves: mining and its yields, the coins, the tome and
 //! the toast.
 
 use libretrv_content::tables::{
@@ -28,14 +28,14 @@ const HIDDEN: &str = "placeable/block/gameplay/pickup_coin_geode_crystal_small_h
 /// The palette's gleamstone (hardness 250) and ancient gears (400) ores.
 const ORES: [(&str, i64); 2] = [("zq/ore_gleamstone", 11), ("zq/ore_ancientgears", 13)];
 
-/// The tome on the bar.
 fn tome_path() -> String {
     format!("collections/tome/{SYNTHETIC_MARK}_1")
 }
 
-/// A host whose content has the palette with two ores, the cave items, a reliquary, a tome whose
-/// fill pays 25 coins (`legendary` or not) and the 475 omni tool; a cave a-1 it loaded, and
-/// Alice there (session 1, entity 41) in mode 3, wearing the reliquary, at the arrival.
+/// A host whose content has the palette with two ores, the cave items and a reliquary. It also
+/// has a tome whose fill pays 25 coins (`legendary` or not) and the 475 omni tool. It loaded a
+/// cave a-1, and Alice is there (session 1, entity 41) in mode 3, wearing the reliquary, at the
+/// arrival.
 fn gather_fixture(legendary: bool) -> (Fixture, WorldId, OutboxReader) {
     let mut content = Arc::unwrap_or_clone(tables::placeholder());
     let material = |block_type, value| PlacementMaterial {
@@ -233,7 +233,6 @@ fn held(f: &Fixture, prefab: &str) -> u64 {
         .count_of(prefab)
 }
 
-/// The reliquary's charge.
 fn charge(f: &Fixture) -> u32 {
     let inventory = f.host.registry().inventory(SessionId(1)).unwrap();
     let worn = inventory
@@ -247,11 +246,11 @@ fn charge(f: &Fixture) -> u32 {
     }
 }
 
-/// The omni tool at hardness 300 hits gleamstone for 17 at Mining 115 with f4 300 and
-/// costs 2 N-Charge a pulse; its break gives gleamstone, +1 reliquary charge and +10 tome in one
-/// own update; a pulse on ancient gears (400) sends nothing and costs nothing.
+/// The omni tool at hardness 300 hits gleamstone for 17 at Mining 115 with f4 300 and costs 2
+/// N-Charge a pulse. Its break gives gleamstone, +1 reliquary charge and +10 tome in one own
+/// update. A pulse on ancient gears (400) sends nothing and costs nothing.
 #[test]
-fn the_omni_tool_mines_cave_ore_and_its_claim_charges_in_one_update() {
+fn omni_tool_mines_and_charges() {
     let (mut f, cave, mut to_alice) = gather_fixture(false);
     let (gleam, gears) = ([33, 218, 31], [31, 218, 31]);
     stamp(&mut f, cave, &[(gleam, 11), (gears, 13)]);
@@ -262,7 +261,7 @@ fn the_omni_tool_mines_cave_ore_and_its_claim_charges_in_one_update() {
     set_omni_mods(&mut f.host.registry, SessionId(1), mods);
     drain(&mut to_alice);
     damaged(&mut f, 1);
-    // The explorer's Mining, 115 (OBSERVED gap-1-7 §1.2), set over the synthetic class's.
+    // The explorer's Mining, 115, set over the synthetic class's.
     let mining = Modifier {
         stat: 14,
         op: 2,
@@ -316,11 +315,11 @@ fn the_omni_tool_mines_cave_ore_and_its_claim_charges_in_one_update() {
     assert_eq!(tome_charge(&claim), Some(Val::Int(10)));
 }
 
-/// The omni tool's `ConfirmBlockDestruction (list[vec3])` on 437 is the cave's: a cell one pulse
-/// left within the slack breaks without a second pulse; a cell too hard for the tool is refused
-/// and stands, and the call is still served, not left to the build path.
+/// The omni tool's `ConfirmBlockDestruction (list[vec3])` on 437 is the cave's. A cell one pulse
+/// left within the slack breaks without a second pulse. A cell too hard for the tool is refused
+/// and stands. The call is still served, not left to the build path.
 #[test]
-fn the_omni_tools_confirm_on_437_breaks_its_worn_cell() {
+fn omni_confirm_breaks_worn_cell() {
     let (mut f, cave, mut to_alice) = gather_fixture(false);
     let (gleam, gears) = ([33, 218, 31], [31, 218, 31]);
     stamp(&mut f, cave, &[(gleam, 11), (gears, 13)]);
@@ -374,7 +373,7 @@ fn the_omni_tools_confirm_on_437_breaks_its_worn_cell() {
 /// A small coin walked over gives a crystal and holds its powerup, its entry (0,0); a hidden one
 /// is left alone until its reveal writes (1,1), then gives two crystals.
 #[test]
-fn walking_over_coins_takes_them_and_a_hidden_one_waits_for_its_reveal() {
+fn hidden_coins_wait_for_reveal() {
     let (mut f, cave, mut to_alice) = gather_fixture(false);
     let (small, hidden) = ([34, 217, 31], [38, 217, 31]);
     lay_coin(&mut f.host.registry, cave, small, SMALL, false);
@@ -410,11 +409,11 @@ fn walking_over_coins_takes_them_and_a_hidden_one_waits_for_its_reveal() {
 }
 
 /// A claim past the tome's cap pays its fill (`ApplyLootEffects (false)` before the update, the
-/// charge past the cap kept); a legendary tome then sleeps and a claim nags without 0x66; gains
+/// charge past the cap kept). A legendary tome then sleeps and a claim nags without 0x66. Gains
 /// waiting at the loot clock's tick (tuning.yaml `loot.notice_every`) go out as one
 /// `OnQueuedText`, in name key order.
 #[test]
-fn a_cave_claim_fills_the_tome_and_the_toast_sorts_its_gains() {
+fn cave_claim_fills_tome() {
     let (mut f, cave, mut to_alice) = gather_fixture(true);
     let admin = Actor::Admin { uid: 1, pid: 1 };
     let alice = f.account("Alice");

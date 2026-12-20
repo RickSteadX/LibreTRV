@@ -1,19 +1,4 @@
-//! Delve spawn forms, full and asset, and the parts every group's file writes into them (D0b;
-//! gap-1-2 §2, §11; gap-2-10 §4).
-//!
-//! - The asset form ([`SpawnForm::Asset`]), for an entity with a prefab made while a player sees
-//!   it: `WORLD_SPAWN_ENTITY` f2 the prefab, f1 a bare component list over the prefab, 0x2E first,
-//!   then the record's parts ([`crate::protocol::asset_spawn`]).
-//! - The full form ([`SpawnForm::Full`]), for the rest: f1 the whole entity, the prefab's
-//!   components in its order with the record's 0x00 ([`CommonPart::Entity`]), 0x2E and other parts
-//!   read in (`super::full::whole`; FACT the client builds a full-form entity from these bytes
-//!   alone), without the awake fields 0x00 s0 f1 and 0x52 s0 f2 (`super::full::woken`). A prefab
-//!   trvd holds no file of goes in the asset form; an entity without a prefab is its kind byte and
-//!   id, 0x00, 0x2E and its parts in order. The column view's awake form ([`SpawnForm::Awake`])
-//!   keeps them, its 0x00's f1 FLT_MAX (D9, [`super::view::awake_entity`]).
-//!
-//! A [`Part`] is written by its group's file ([`component`]): D0b's common parts here, the others
-//! in `path`, `lair`, `station`, `mods`, `loot` and `records`.
+//! Delve spawn forms, full and asset, and the parts every group's file writes into them.
 
 use libretrv_codec::Message;
 use libretrv_codec::RawMessage;
@@ -26,7 +11,7 @@ use libretrv_world::delves::types::{SpawnForm, SpawnRecord};
 
 const IN_SCHEMA: &str = "the delta's fields are in the component schema, of their types";
 
-/// 0x00's f2 on a prefab entity (OBSERVED 2, gap-1-2 §5).
+/// 0x00's f2 on a prefab entity (2).
 const ENTITY_F2: i64 = 2;
 
 /// The component `part` writes, its wire and body; `None` for a part that is a net event alone.
@@ -110,7 +95,7 @@ pub fn common(part: &CommonPart) -> (u64, Vec<u8>) {
     (delta.wire(), delta.encode())
 }
 
-/// `WORLD_SPAWN_ENTITY` of `entity` as `record` says (module docs), `shooter` its f6 and f7.
+/// `WORLD_SPAWN_ENTITY` of `entity` as `record` says, `shooter` its f6 and f7.
 #[must_use]
 pub fn spawn(
     entity: EntityId,
@@ -140,10 +125,7 @@ pub fn spawn(
     if let Some(transform) = transform.clone() {
         full.insert(usize::from(own), transform);
     }
-    // The whole prefab with the parts read in (D3b); 0x33C on a kind-44 entity and on trigger #1.
-    // A prefab whose file trvd lacks, or whose merge fails, goes in the asset form, over which the
-    // client builds the prefab: the parts alone would leave out its model and its interaction
-    // (0x50, 0x68). Only an entity without a prefab is its parts alone.
+    // The whole prefab with the parts read in; 0x33C on a kind-44 entity and on trigger #1.
     let threat = kind == 44 || record.kind == Some(DeviceKind::Trigger1);
     let whole = if record.prefab.is_empty() {
         let mut whole = EntityBuilder::new(kind << 1, entity.0.cast_signed());
@@ -199,7 +181,7 @@ pub fn update(entity: EntityId, parts: &[Part]) -> Option<RawMessage> {
     (run.wires().next().is_some()).then(|| crate::protocol::entity_update(entity.0, &[run.bytes()]))
 }
 
-/// `WORLD_LOC_NOTIFICATION {0: true, 1: key, 3: f0, 4: args}` (`DelveEvent::Loc`; OBSERVED f0
+/// `WORLD_LOC_NOTIFICATION {0: true, 1: key, 3: f0, 4: args}` (`DelveEvent::Loc`; seen f0
 /// true in the delve's lines, the checkpoint's `$DelveCheckpoint_NotSet` and the queue's).
 #[must_use]
 pub fn loc(key: &str, f0: i32, args: &[String]) -> RawMessage {

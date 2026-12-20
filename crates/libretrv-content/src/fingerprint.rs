@@ -1,9 +1,5 @@
 //! Build identity of an install: the version line of `manifest.txt` and the sha256 of
 //! `Trove_x64.exe`.
-//!
-//! The version-check string the client sends in its handshakes is derived from the manifest version
-//! (H11, docs/research/s2-static-exe-check.md §3.4): `STABLE-103-455-A-339046` gives `STABLE-103-455`.
-//! Only the first line of `manifest.txt` is used (at most 4 KiB of the file is read).
 
 use std::fmt;
 use std::fs::File;
@@ -45,9 +41,6 @@ impl BuildFingerprint {
 
     /// The version-check string: the first three dash-separated parts of the manifest version
     /// (`STABLE-103-455`). `None` if the version has fewer than three non-empty parts.
-    ///
-    /// The exe builds it as `{0}-{1}-{2}` from the upper-cased branch, major and minor (LOCAL, S2);
-    /// the wire encoding is INFERRED until a capture confirms it, so compare it ignoring case.
     pub fn version_check_string(&self) -> Option<&str> {
         version_check_string(&self.manifest_version)
     }

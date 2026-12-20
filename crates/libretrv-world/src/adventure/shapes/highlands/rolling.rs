@@ -1,7 +1,7 @@
-//! The Medieval Highlands' ground (biome/highlands02; survey-highlands 1 and 4.1): broad swells
-//! and basins over a regional swell, skewed up (a soft floor near 90, a long tail to 150), no
-//! ridge, terrace or cliff; under it a single cave band whose floor is flat at y 72 to 75, whose
-//! roof stays some 10 blocks under the surface, and which whole regions lack.
+//! The Medieval Highlands' ground (biome/highlands02): broad swells and basins over a regional
+//! swell, skewed up (a soft floor near 90, a long tail to 150). No ridge, terrace or cliff.
+//! Under it lies a single cave band whose floor is flat at y 72 to 75. Its roof stays some 10
+//! blocks under the surface, and whole regions lack it.
 
 use serde::Deserialize;
 
@@ -9,7 +9,7 @@ use super::{Ground, octaves};
 use crate::adventure::shapes::{Band, BandKind, Build, ComposeAt, Layers, Shape, ShapeRow};
 use crate::worldgen::{mix, smoothstep, value_noise};
 
-/// The salts of its noises (ours).
+/// The salts of its noises.
 const SURFACE: u64 = 0x41_6000_0001;
 const REGION: u64 = 0x41_6000_0002;
 const FOOTPRINT: u64 = 0x41_6000_0003;
@@ -24,7 +24,7 @@ struct Params {
     caves: Caves,
 }
 
-/// The surface: `base + f` where the sum of octaves `f` is up, `base + low_side · f` where it is
+/// The surface: `base + f` where the sum of octaves `f` is up, `base + low_side * f` where it is
 /// down.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -35,7 +35,7 @@ struct Surface {
     octaves: Vec<[f64; 2]>,
 }
 
-/// The cave band (survey 1.3, 4.1.3): a void from an absolute floor to a roof under the surface,
+/// The cave band: a void from an absolute floor to a roof under the surface,
 /// where regions hold caves and a fine noise carves their chambers.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -46,11 +46,11 @@ struct Caves {
     /// The chambers: carved `e` 0 to 1 over `edge` where the noise passes `cut` times how far the
     /// column lies outside a region.
     footprint: Footprint,
-    /// The first air: `round(y + rise · (1 - e)² + jitter[0] · v(jitter[1]))`, a chamber's rim
+    /// The first air: `round(y + rise * (1 - e)^2 + jitter[0] * v(jitter[1]))`, a chamber's rim
     /// higher than its middle.
     floor: Floor,
     roof: Roof,
-    /// No cave within `clear[0]` blocks of the spawn, easing in over `clear[1]` more (ours, as
+    /// No cave within `clear[0]` blocks of the spawn, easing in over `clear[1]` more (as
     /// the legacy caves keep off the plateau).
     clear: [f64; 2],
 }
@@ -79,8 +79,8 @@ struct Floor {
     jitter: [f64; 2],
 }
 
-/// The last air: `min(h - cover, y + min(most, lift · max(0, h - from)))`, lowered by
-/// `round(pinch · (1 - e))` toward a chamber's rim, moved by `round(jitter[0] · v(jitter[1]))`.
+/// The last air: `min(h - cover, y + min(most, lift * max(0, h - from)))`, lowered by
+/// `round(pinch * (1 - e))` toward a chamber's rim, moved by `round(jitter[0] * v(jitter[1]))`.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Roof {

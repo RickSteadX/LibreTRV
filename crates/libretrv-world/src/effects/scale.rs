@@ -1,38 +1,5 @@
-//! The scale by health (0x2BC; FACT `FUN_14072cfe0`, `FUN_14072cf00`, `FUN_1407372e0`, on the
-//! authority only). Its holder's health share,
-//! mapped from s2.f1 onto s2.f0 (clamped, ours), is the factor of its drawn size, from s1.f3 at its
-//! add. The factor changes only when it moved more than [`RESCALE_STEP`] or [`RESCALE_SHARE`] of
-//! s2.f0's span, whichever is more (FACT). The exe checks it at its tick (FACT, slot 10); trvd
-//! checks it at the first tick after its add, so its growth goes out a frame after its add frame
-//! (OBSERVED gap-2-10 §2.3, the delve berserkers: 90 of 90 growth frames the frame after their
-//! add's), and after that at each heal of its holder (ours: a minion's health changes by heals
-//! alone, and the berserkers' factors are the same at every share). Each change goes to those who
-//! see it in one update: its prefab's 0x2E f4, 0x2A f0 and 0x0A capsule at the product of the
-//! factors its holder's scales hold, the capsule rebuilt as radius r·F and height (h +
-//! [`REBUILT_HEIGHT`])·F (OBSERVED gap-2-10 §2.3; golden C's plants, radius 1 and height 1, gave
-//! {s, 2s}, which agrees). A box or compound body keeps its shape untold: how one grows is
-//! UNKNOWN (no box-shaped holder fired). The body trvd sweeps stays the prefab's, as a mob's.
-//!
-//! Its add rewrites its holder's size at the start factor (FACT `FUN_140737420` → `FUN_140736f10`),
-//! told after that apply's adds and mods ([`WorldEvent::Reshaped`]; OBSERVED one update 0x102,
-//! 0x0E, 0x0A): of a holder whose size no other scale holds, its capsule's rebuild, the height h
-//! → h + 1 alone at a start factor of 1 (OBSERVED 0x0A {f4 {f2}} on 82 of 82 first stacks); of a
-//! holder another scale already resized, its box restated (OBSERVED 0x2A alone on 28 of 28 later
-//! stacks of run 4, floats the official's restatement moved by float noise, INFERRED). A holder
-//! born with one is told its prefab's shape in its spawn ([`crate::ability_entities`]'s birth
-//! effects; ours).
-//!
-//! The scale 0x156, the class 0x2BC derives from: its s1.f3 times its holder's 0x2E f4, 0x2A f0 and
-//! shape from its start to its end (FACT `FUN_140736f10`, `FUN_140737100`). No capture has one, so
-//! a player's size and box go to those who see it as a growth's do. One with s1 f6 (the Ego
-//! Potion's `effects/effect_head_big`, 3 for 60 s) leaves the body be and scales the float at
-//! +0x178 of its holder's attachments 0x178 instead, then redoes its head 0xDC (FACT, the same
-//! functions); trvd takes that float for 0x178 f2, the head's scale its skin gives (INFERRED, the
-//! costume's reading), and tells a player's to those who see it, a non-player's not (ours). Its capsule, which the client
-//! takes from its class (FACT `FUN_1406485e0`), stays (ours). The engine runs one on any holder
-//! (ours): on another than a player, a minion from its 0x20E's upgrade among them, its drawn size
-//! goes to those told of it as a 0x2BC's does, its add untold as every 0x156's; a minion's swings
-//! reach by its scale ([`Sim::scale_of`]) and its body stays its prefab's (ours).
+//! The scale by health (0x2BC; `FUN_14072cfe0`, `FUN_14072cf00`, `FUN_1407372e0`, on the
+//! authority only).
 
 use std::collections::BTreeSet;
 use std::sync::Arc;
@@ -46,19 +13,18 @@ use super::Effect;
 use crate::events::{EntityId, Outgoing, WorldEvent};
 use crate::instance::Sim;
 
-/// The least change of a factor that rescales (FACT `FUN_14072cfe0`).
+/// The least change of a factor that rescales (`FUN_14072cfe0`).
 pub(crate) const RESCALE_STEP: f32 = 0.01;
 
-/// The least change of a factor that rescales, as a share of its span (FACT `FUN_14072cfe0`).
+/// The least change of a factor that rescales, as a share of its span (`FUN_14072cfe0`).
 pub(crate) const RESCALE_SHARE: f32 = 0.01;
 
-/// What a rebuilt capsule's height gains over its prefab's before the factor (OBSERVED gap-2-10
-/// §2.3: wraith_boneblade 2.5 → 3.5 at its add and 5.25 at ×1.5, bee_taseroid 2.2 → 3.2, 3.52,
-/// 3.872, robowraith 2.0 → 3.0, 3.3, 3.63). Whether it is 1.0 or twice the shape's f7, 0.5 in
-/// every prefab, is UNKNOWN.
+/// What a rebuilt capsule's height gains over its prefab's before the factor. Official
+/// values: wraith_boneblade 2.5 -> 3.5 at its add and 5.25 at * 1.5, bee_taseroid 2.2 ->
+/// 3.2, 3.52, 3.872, robowraith 2.0 -> 3.0, 3.3, 3.63.
 pub(crate) const REBUILT_HEIGHT: f32 = 1.0;
 
-/// The factor `scale` gives a holder at health share `share` (module docs).
+/// The factor `scale` gives a holder at health share `share`.
 fn factor(scale: &GrowthScale, share: f32) -> f32 {
     let [low, high] = scale.share;
     let along = if high == low {
@@ -79,7 +45,7 @@ struct Drawn {
 }
 
 impl Drawn {
-    /// `prefab`'s at `factor`, its capsule rebuilt (module docs), or its prefab's own when not
+    /// `prefab`'s at `factor`, its capsule rebuilt, or its prefab's own when not
     /// `rebuilt`.
     fn of(prefab: &Prefab, factor: f32, rebuilt: bool) -> Self {
         let capsule = prefab.rigid_body.as_ref().and_then(|body| body.capsule);
@@ -93,7 +59,7 @@ impl Drawn {
 }
 
 impl Sim {
-    /// What the 0x2BC that `holder` holds change of it now (module docs), those whose first check
+    /// What the 0x2BC that `holder` holds change of it now, those whose first check
     /// waits for the next tick aside: one update at the product of its scales, when one changed.
     pub(crate) fn rescale(&mut self, holder: EntityId) -> Vec<Outgoing> {
         let Some(share) = self
@@ -139,7 +105,7 @@ impl Sim {
         }
     }
 
-    /// The first check at `now` of the 0x2BCs added before it (module docs).
+    /// The first check at `now` of the 0x2BCs added before it.
     pub(super) fn grow_started(&mut self, now: Instant) -> Vec<Outgoing> {
         if self.effects.growing.is_empty() {
             return Vec::new();
@@ -161,9 +127,9 @@ impl Sim {
             .collect()
     }
 
-    /// The start of `effect`, a 0x2BC just added to another holder than a player (module docs):
-    /// its first check queued for the next tick, and the size its start factor rewrote, told
-    /// after the apply under way, or at once outside one.
+    /// The start of `effect`, a 0x2BC just added to another holder than a player. Its first
+    /// check is queued for the next tick. The size its start factor rewrote is told after
+    /// the apply under way, or at once outside one.
     pub(super) fn scale_started(&mut self, effect: &Effect, events: &mut Vec<Outgoing>) {
         let holder = effect.holder;
         if effect.component != SCALE_COMPONENT || self.ents.session.contains_key(&holder) {
@@ -211,7 +177,7 @@ impl Sim {
     }
 
     /// Tells those who see `effect`'s holder its size, when `effect` is a 0x156 that just began or
-    /// ended (module docs).
+    /// ended.
     pub(super) fn tell_resized(&self, effect: &Effect, events: &mut Vec<Outgoing>) {
         if effect.component != RESIZE_COMPONENT {
             return;
@@ -260,7 +226,7 @@ impl Sim {
         (self.prefab_of(entity)).or_else(|| self.content.prefabs.get(npc?))
     }
 
-    /// `entity`'s drawn size at the factor `factor` (module docs), an ally's of its NPC prefab;
+    /// `entity`'s drawn size at the factor `factor`, an ally's of its NPC prefab;
     /// `None` for one born of no prefab.
     pub(crate) fn scaled(&self, entity: EntityId, factor: f32) -> Option<WorldEvent> {
         let drawn = Drawn::of(self.size_prefab(entity)?, factor, true);

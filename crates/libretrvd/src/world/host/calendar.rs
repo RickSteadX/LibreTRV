@@ -1,22 +1,12 @@
-//! The event calendar in a world host (`crate::world::content::Calendar`): what it has on,
-//! brought up to date at each 11:00 UTC (the tick, [`WorldHost::follow_calendar`]), sets the
-//! registry's bonuses (Double Ore, Double Piñata, the free listing fee) and the event item
-//! cleanup; a joining player gets the season's, the events', the visits', the day's and the
-//! featured biome's effects (the install's prefabs, which the content reads for the calendar,
-//! [`crate::world::tables::of_install`]), and the players online get them anew when the day's
-//! turn changes them; an Elite or higher
-//! adventure world made while an invasion is on runs it, an Uber world made while none is the
-//! standard one, its Shadow Giant ([`WorldHost::invade`]). The Daily
-//! Bonus's rows (Bonus XP, Extra Jump, Bonus Week) and the Star Bar (Double Star Bar) read
-//! [`WorldHost::bonus_on`] (`daily_bonus`, `star_bar`), and so do the Chaos Factor's rewards
-//! (`chaos_factor`) and the Chaos Forge's Second Stat Reroll week (`crafting`). The day's turn
-//! also sets the Chaos Chest's featured item to the live week's (`chaos_factor`).
-//!
-//! The cleanup (ours, INFERRED from the files): a joining player loses every stack of an Event
-//! decay rule whose event id has ended (in f2, not f1), and of the schedule's `expireitem` lists
-//! dated since the host first followed the calendar (never the captured ones, of 2019 and 2021,
-//! which would take what trvd's own content gives; nor `post_delve_shadow_key_cleanup` while the
-//! Shadow Tower is served: its keys are the tower's); none while the calendar is off.
+//! The event calendar in a world host (`crate::world::content::Calendar`). What it has on is
+//! brought up to date at each 11:00 UTC (the tick, [`WorldHost::follow_calendar`]). It sets
+//! the registry's bonuses (Double Ore, Double Piñata, the free listing fee) and the event
+//! item cleanup. A joining player gets the season's, the events', the visits', the day's and
+//! the featured biome's effects. These are the install's prefabs, which the content reads for
+//! the calendar ([`crate::world::tables::of_install`]). The players online get them anew when
+//! the day's turn changes them. An Elite or higher adventure world made while an invasion is
+//! on runs it. An Uber world made while none is on runs the standard one, its Shadow Giant
+//! ([`WorldHost::invade`]).
 
 use std::collections::{BTreeSet, HashSet};
 use std::sync::Arc;
@@ -33,15 +23,14 @@ use super::{Delivery, WorldHost};
 use crate::protocol;
 use crate::world::content::Bonus;
 
-/// A day, Unix ms.
 const DAY_MS: i64 = 86_400_000;
 
-/// The Shadow Tower's keys' cleanup, which the restored tower keeps out (OBSERVED in S1's f3).
+/// The Shadow Tower's keys' cleanup, which the restored tower keeps out.
 const TOWER_KEYS_CLEANUP: &str = "post_delve_shadow_key_cleanup";
 
 impl WorldHost {
     /// What the calendar has on, brought up to `now` when its day ended (or the clock went back):
-    /// the registry's bonuses and its event item cleanup with it (module docs).
+    /// the registry's bonuses and its event item cleanup with it.
     pub(crate) fn follow_calendar(&mut self, now: Instant) {
         let wall = self.registry.wall_ms(now);
         let until = self.today.until;
@@ -121,8 +110,9 @@ impl WorldHost {
     }
 
     /// Puts the calendar's effects on every player in a world at `now`, those it no longer lists
-    /// taken off ([`libretrv_world::Registry::put_on_calendar`]): at the day's turn when they
-    /// changed, so that a visit's or a season's start and end reach the players online.
+    /// taken off ([`libretrv_world::Registry::put_on_calendar`]). This runs at the day's turn
+    /// when they changed, so that a visit's or a season's start and end reach the players
+    /// online.
     fn renew_calendar_effects(&mut self, now: Instant) {
         let effects = self.today.effects.clone();
         let sessions: Vec<SessionId> = self.members.keys().copied().collect();
@@ -135,10 +125,10 @@ impl WorldHost {
         }
     }
 
-    /// The invasions of the Elite and higher adventure worlds here (`libretrv_world::invasions`):
-    /// a world's is decided at its first tick after its making (the calendar's event's then, else
-    /// the standard one, as its entry showed it, `crate::world::adventure_entry`), then runs, each
-    /// warning told to the world.
+    /// The invasions of the Elite and higher adventure worlds here (`libretrv_world::invasions`).
+    /// A world's is decided at its first tick after its making: the calendar's event's then, else
+    /// the standard one, as its entry showed it (`crate::world::adventure_entry`). Then it runs,
+    /// each warning told to the world.
     pub(super) fn invade(&mut self, now: Instant) {
         let Some(service) = self.invasion_service else {
             return;

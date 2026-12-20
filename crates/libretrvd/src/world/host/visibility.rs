@@ -1,27 +1,6 @@
-//! Who sees a gated NPC or object: its per-player flag 0x316, the entry of each player whose
-//! interaction requirement it fails false (`libretrv_content::tables::VisibilityGates`,
+//! Who sees a gated NPC or object: its per-player flag 0x316, with an entry of false for each
+//! player whose interaction requirement it fails (`libretrv_content::tables::VisibilityGates`,
 //! [`protocol::visibility_update`]).
-//!
-//! - **What the official server did** (OBSERVED cl, na, aw): every player was sent every gated
-//!   NPC, an entry false for each who failed its gate and none for each who passed, and an entry
-//!   flipped in place when its player's answer changed. The client hides the entity and refuses
-//!   its interaction where its own player's flag is false (FACT).
-//! - **trvd**: each client is told its own player's entry alone (ours; the captures held one per
-//!   player of the world, which no client reads but its own), as a placed object is shown to it,
-//!   in the spawn's frame, and for the hub entry's spawns once it is in play (the capture's own
-//!   entries are left out of them, `HubEntry::without_stale_flags`): false where it fails the
-//!   gate, and true where it passes (ours: so that a thread's NPC, Gemsly after the Delve step,
-//!   shows by trvd's word and not only the client's). Every [`GATE_LOOK`] each player's gates are
-//!   tested again and a changed answer goes out in place (ours: the official timing is UNKNOWN).
-//!   The tests are libretrv-world's ([`libretrv_world::Registry::decides`]): a player's tags hold
-//!   its upgrades', its effects' and those of the effects its equipment lists (a Catastrophe
-//!   banner's `catastrophe_vision_banner` carries `visibility_catastrophe`, which Fiona Catastra
-//!   asks), `IsOwner` holds for a placed object's owner (FACT 475 `0x1408722a0`: the tested
-//!   entity's owner, read through `0x14090dc10`, is the player), and a `personalobjective` with a
-//!   mode or field 3 is the client's test of the player's objectives
-//!   (`golden_thread::objective_node`). A gate whose answer rests on a test trvd does not run
-//!   writes nothing, leaving it to the client: `TinyQuestAvailable` (the Tiny Quest boards; trvd
-//!   serves no Tiny Quests).
 
 use std::borrow::Cow;
 use std::collections::BTreeMap;
@@ -37,7 +16,7 @@ use super::{Delivery, WorldHost};
 use crate::protocol;
 use crate::world::content::{HubEntry, spawn_prefab};
 
-/// How often each player's gates are tested again (ours).
+/// How often each player's gates are tested again.
 const GATE_LOOK: Duration = Duration::from_secs(1);
 
 /// A gated entity a player's client holds, and what its own entry says there.
@@ -92,7 +71,7 @@ fn owned(gate: &[Requirement], owns: Option<bool>) -> Cow<'_, [Requirement]> {
 
 impl WorldHost {
     /// What `session`'s player sees of each gated prefab of `asked`, by its path and whether the
-    /// player owns it: `None` where trvd cannot tell (module docs) or the prefab is not gated.
+    /// player owns it: `None` where trvd cannot tell or the prefab is not gated.
     pub(super) fn decide_gates(
         &self,
         session: SessionId,

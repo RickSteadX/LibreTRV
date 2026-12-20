@@ -1,14 +1,14 @@
-# Acceptance statistics of the Dragonfire Peaks (design wg2 section 6.3; the dragon unit). OBSERVED values of the
-# capture's dragon stores (biome/dragon01, 02, 03; survey-dragon sections 3 to 5 and 8), metric names the family's own
-# (adventure::shapes::dragon::tests, after the unit's dragon_check.py: notes/wg2/tools/units/dragon). Statistics only:
+# Acceptance statistics of the Dragonfire Peaks (the dragon family): captured values of the
+# official dragon stores (biome/dragon01, 02, 03), metric names the family's own
+# (adventure::shapes::dragon::tests, after the capture study's checker). Statistics only:
 # no column, map or position. Official values count the natural columns (more than 4 blocks from a structure); the
-# sample has none, so its every column counts. Bands are the survey's (section 8); the official paths rest on 2
+# sample has none, so its every column counts. Bands are the capture study's; the official paths rest on 2
 # worlds each, the sample on 4 seeds.
 #
 # quick: per-column rules that hold on any sample, checked by the default `cargo test`.
 # full: distributions over the full sample, 4 seeds (TRV_BIOME_FULL=1).
 # Rows `pending: flow` count lava the official stores hold flowed; trvd's ground holds it still and its world flows it
-# as it sends a column (S's load settle, flow.rs): measured on a built instance (notes/wg2/build/dragon.md).
+# as it sends a column (the load settle, flow.rs): measured on a built instance.
 dragon01:
   status: active
   tiers: [13]

@@ -1,23 +1,19 @@
-# The adventures trvd serves (libretrv_world::adventures; trvd's world host, `adventures`). The adventures
-# themselves, their limits, daily caps, claims and givers are the install's (prefabs/meta/activities,
-# prefabs/meta/activity, prefabs/claim, the NPC prefabs' 0x336); this file holds what no file says.
-# src per row: FACT | OBSERVED | INFERRED | WIKI | ours.
+# The adventures trvd serves (libretrv_world::adventures; trvd's world host, `adventures`).
 
-# The currency an adventure's claim pays, which AdventurineGainBoost (stat 34) raises (FACT, the client's claim
+# The currency an adventure's claim pays, which AdventurineGainBoost (stat 34) raises (the client's claim
 # preview reads stat 0x22 for this prefab, FUN_14058b1a0).
 adventurine: item/currency/adventurine_01
 
-# The claim pays count × (base + AdventurineGainBoost) / 100, rounded down. INFERRED: the client adds a modifier of
-# stat × 0.01 − 1.0 for the prefab, so a sheet whose stat holds 100 pays the file's count; trvd's sheets hold the
-# boosts alone (0 without one: the Patron's 33, a potion's 20 or 50, Adventure Day's 50), hence a base of 100.
+# The claim pays count * (base + AdventurineGainBoost) / 100, rounded down. The client probably
+# adds a modifier of stat * 0.01 - 1.0 for the prefab, so a sheet whose stat holds 100 pays the
+# file's count. trvd's sheets hold the boosts alone (0 without one: the Patron's 33, a potion's 20
+# or 50, Adventure Day's 50), hence a base of 100.
 boost_base: 100
 
-# The zone tags of an adventure's `zonetag` requirement that name a trvd biome by another word (ours, after the
-# biome's display name; the tags OBSERVED on the official zones, data/adventure_worlds.yaml); every other tag is
-# matched against the biome's own name (`highlands`, `tundra`, ...). Luminopolis matches all of Neon City, its biome
-# (ours). A delve's world (kind 17) has no biome: it stands in the zone `delve`, its world kind's name (ours), which
-# the tag of the delve's one zone names (FACT: its WORLD_DATA zone f17 [`Delve Objective`], OBSERVED; the tag of
-# adv_daily_delve_bosses and golden_thread_22_quest, FACT).
+# The zone tags of an adventure's `zonetag` requirement that name a trvd biome by another word. Each
+# is named after the biome's display name, as the official zones' tags are
+# (data/adventure_worlds.yaml). Every other tag is matched against the biome's own name
+# (`highlands`, `tundra`, ...).
 zone_aliases:
   Jurassic Jungle: dino
   Forbidden Spires: spires
@@ -27,82 +23,79 @@ zone_aliases:
   Delve Objective: delve
 
 # What a refused RequestAdventure shows its player (the host's `quest_ledger`), by refusal
-# (libretrv_world::adventures::Refusal): the client's own text where one fits, a `$` key of its language files (FACT:
-# the texts the client shows for the refusal codes it tests itself, FUN_140723630, and for the day's cap), else a
-# short line of ours; `other` for any refusal not listed. The client refuses these cases first, so one reaches trvd
-# only when the client believed the accept would be taken.
+# (libretrv_world::adventures::Refusal). It is the client's own text where one fits, a `$` key of
+# its language files. Those are the texts the client shows for the refusal codes it tests itself
+# (FUN_140723630) and for the day's cap. Else it is a short line written here. `other` covers any
+# refusal not listed.
 refusals:
-  DoneToday: {line: $DailyActivityCompleted, src: "FACT: code 1's text"}
-  ClubLimit: {line: $TooManyClubMemberActivities, src: "FACT: code 2's text"}
-  AgencyLimit: {line: $TooManyNPCAdventureActivities, src: "FACT: code 3's text"}
-  GeodianLimit: {line: $TooManyGeodeNPCAdventureActivities, src: "FACT: code 4's text"}
-  Active: {line: $AdventureActive, src: "FACT: code 5's text"}
-  TooMany: {line: $TooManyActivities, src: "FACT: code 6's text"}
-  DailyCap: {line: $DailyActivitiesLimit, src: "FACT: the day's cap's text, FUN_140723830"}
-  Unknown: {line: "That adventure is not available.", src: ours}
-  NotOffered: {line: "That adventure is not offered here now.", src: ours}
-  other: {line: "That adventure cannot be taken now.", src: ours}
+  DoneToday: {line: $DailyActivityCompleted, src: "code 1's text"}
+  ClubLimit: {line: $TooManyClubMemberActivities, src: "code 2's text"}
+  AgencyLimit: {line: $TooManyNPCAdventureActivities, src: "code 3's text"}
+  GeodianLimit: {line: $TooManyGeodeNPCAdventureActivities, src: "code 4's text"}
+  Active: {line: $AdventureActive, src: "code 5's text"}
+  TooMany: {line: $TooManyActivities, src: "code 6's text"}
+  DailyCap: {line: $DailyActivitiesLimit, src: "the day's cap's text, FUN_140723830"}
+  Unknown: {line: "That adventure is not available.", src: chosen here}
+  NotOffered: {line: "That adventure is not offered here now.", src: chosen here}
+  other: {line: "That adventure cannot be taken now.", src: chosen here}
 
 # The objective types whose progress trvd sees, adventures' and the threads' steps alike, each with the hook that
-# moves it (ours). A type not listed is accepted and tracked but never progresses in play (`blocked`). The types
-# no install objective uses (the exe's own, FACT: bomberroyale to quickslotmode below) read none of their own fields,
-# so their count is 1 (ours).
+# moves it.
 progress:
-  itemacquired: {hook: "loot and credits that reach the bag (Act::Gained), a claim's and a purchase's items (WorldHost::items_acquired), a craft's results; a completion's claim counts toward the next step, which its state carries", src: "OBSERVED: expertise_fluxion_04 held at 3 of 10 dragon coins in the frame of expertise_fluxion_03's completion, whose claim pays 3; INFERRED loot, crafts and purchases"}
-  itemLooted: {hook: "loot and credits that reach the bag (Act::Gained)", src: INFERRED}
-  npckilled: {hook: "a mob's kill, its killer and the killer's tether group within the tether's reach (party credit); a Geode critter's death by its carer's tend or treasure, its carer's alone (`caves`; a subdue none)", src: "ours; OBSERVED the Gabbro steps in tends' and treasure deaths' frames"}
-  itemfished: {hook: "a catch", src: ours}
-  interacted: {hook: "a world interaction, by the entity's prefab (a delve's device's and NPC's among them), and an item's use (a box opened or used, a key at a vault), by the item's, and a Geode tool's use in a cave (its first use, the omni tool's each begin), by the tool's (Event::Interacted)", src: "OBSERVED: the Qubesly's begin completed its step; INFERRED the items (FACT: every item target is a usable item)"}
-  activeUI: {hook: "SendEventActiveUI (window) on the own 0x23A (Event::ActiveUi)", src: OBSERVED}
-  craftingComplete: {hook: "each step of a craft that made items, by its recipe (Event::Crafted)", src: ours}
-  equipped: {hook: "an equip of gear by the slot types it bound, a collectable chosen by its KCollectionType (Event::Equipped, Event::Chose)", src: "FACT: the step's f0 slot types, f1 collection types"}
-  mounttype: {hook: "a mount summoned (Event::Mounted)", src: ours}
-  itemconsumed: {hook: "a lockbox opened or a box used, by its prefab (Event::Consumed)", src: ours}
-  professionRank: {hook: "a craft's step that passed a profession's rank, at the rank now; the rank held at the hold (Event::ProfessionRank)", src: ours}
-  cornerstoneClaimed: {hook: "a plot claimed (Event::CornerstoneClaimed)", src: ours}
-  starterclass: {hook: "the tutorial picker's SetStarterClassSelected after its UnlockStarterClass (Event::StarterClassChosen)", src: ours}
-  metric: {hook: "the player's counters (data/metrics.yaml)", src: "OBSERVED: f2 the counter at the accept"}
-  blockplaced: {hook: "a block placed by a build request, by its prefab (Event::BlockPlaced)", src: "FACT: \"Place 25 Blocks\", f2 25"}
-  requestWorld: {hook: "the first move of a world entry, its kind, zone level and place (the Shadow Tower lobby, shadowtower_lobby; a delve's world, Delve), a Geode cave's entry (`caves`) (Event::Entered); the Drowned World and the Everdark with their switches", src: "OBSERVED: 3 of 3 at zone levels 0, 1, 2; FACT: f2 the place, adv_daily_delve_enterdelve's Delve"}
-  adventurecompleted: {hook: "another objective's completion, by its objective ids where it names some, else its categories", src: "FACT: the tiny-quest gate names golden_thread_09_metric"}
-  objectivesetany: {hook: "its parts, the first one done completes it", src: INFERRED}
-  objectivesetall: {hook: "its parts, all of them done completes it", src: INFERRED}
-  quest: {hook: "a quest chest that credits the player, at its world's zone level; a delve boss's death, its quest delve_boss_<boss> at its tier's zone level, to every player of its world, a step it meets completed in the death's frame; a step that names quests takes those alone (Event::Quest)", src: "OBSERVED: progress at a dungeon's end; delves run 3-4: adv_daily_delve_bosses 1/2/3 at boss kills, completed in run 4 T115's boss-death frame; FACT: f0 the names, f1 a zonelevel requirement"}
-  statTotal: {hook: "a stat's total at each power-rank change, the total held at the hold (Event::StatTotal)", src: "FACT: stat 25 at 60, the hidden power-rank thread"}
-  classlevel: {hook: "the highest class level after each level change, the level held at the hold (Event::ClassLevel)", src: "FACT: f0 the level; ours the highest class"}
-  mastery: {hook: "the TRV mastery level at each rise, the level held at the hold (Event::Mastery)", src: "FACT: f0 the level; ours the TRV track"}
-  equipGem: {hook: "a gem socketed (Event::GemEquipped)", src: ours}
-  itemupgrade: {hook: "a forge's upgrade by its KItemUpgradeType (Event::Upgraded)", src: "FACT: f0 the types, f1 the count"}
-  upgradematerial: {hook: "a forge's upgrade by the materials its cost took (Event::Upgraded)", src: "FACT: f0 the gem dusts, f1 the count"}
-  subclassequipped: {hook: "a subclass set (Event::Subclass)", src: ours}
-  tomelevel: {hook: "a tome's fill at a quest chest (Event::TomeCharged)", src: "FACT: \"Fully Charge your Tome\""}
-  collectionUnlock: {hook: "a collectable earned in play, by its KCollectionType and key (Event::CollectionUnlocked)", src: "FACT: f0 the types, f1 the keys, f4 the count"}
-  trigger: {hook: "an effect holding an objective trigger (0x392) on the player, by its key (Event::Triggered)", src: "FACT: the mantra's quest effect names mantra_sleep_healthregeneration"}
-  jump: {hook: "each BeginJumpWithId (Event::Jumped)", src: "INFERRED: \"Jump 10 times\""}
-  walk: {hook: "the blocks moved on the ground, told each 10 (Event::Walked)", src: ours}
-  challengeCompleted: {hook: "a level of an hourly challenge reached (Event::ChallengeCompleted)", src: ours}
-  mount: {hook: "a mount summoned, as mounttype (Event::Mounted)", src: INFERRED}
-  bomberroyale: {hook: "SendTutorialBomberRoyaleShown on the own 0x23A (Event::BomberRoyaleShown)", src: "FACT: the authority's shared slot 29 (FUN_140726560) raises the type's event"}
-  tutorialstory: {hook: "SendTutorialStoryPopupShown on the own 0x23A (Event::TutorialStoryShown)", src: "FACT: shared slot 30 (FUN_140726650)"}
-  classprestigelevel: {hook: "the highest class's Paragon level at each change, the level held at the hold (Event::Prestige)", src: ours}
-  clubMembership: {hook: "the clubs' count at each change of the 0x188 badge, the count held at the hold (Event::Clubs)", src: ours}
-  craft: {hook: "as craftingComplete (Event::Crafted)", src: ours}
-  deconstructlocked: {hook: "a SetDeconstructLocked taken (Event::DeconstructLocked)", src: ours}
-  emailoptinstatus: {hook: "world.email_opt_in, at the join and the hold (Event::EmailOptIn)", src: "ours: trvd keeps no e-mail address"}
-  itemdeconstructed: {hook: "the Loot Collector's take, by the item's prefab and tags, the compost bin's aside (Event::Deconstructed)", src: ours}
-  quickslotmode: {hook: "each SetMode (Event::QuickSlotMode)", src: ours}
-  upgradepath: {hook: "a Geode station's upgrade (the stations' ModuleUpgraded, CompanionTrained), by the nodes the item holds after it (Event::UpgradePath)", src: "FACT: f1 the nodes (battery_02, _03, _04 in the Geodian thread); ours: any node held meets it"}
+  itemacquired: {hook: "loot and credits that reach the bag (Act::Gained), a claim's and a purchase's items (WorldHost::items_acquired), a craft's results; a completion's claim counts toward the next step, which its state carries", src: "seen: expertise_fluxion_04 held at 3 of 10 dragon coins in the frame of expertise_fluxion_03's completion, whose claim pays 3; inferred loot, crafts and purchases"}
+  itemLooted: {hook: "loot and credits that reach the bag (Act::Gained)", src: inferred}
+  npckilled: {hook: "a mob's kill, its killer and the killer's tether group within the tether's reach (party credit); a Geode critter's death by its carer's tend or treasure, its carer's alone (`caves`; a subdue none)", src: "chosen here; seen in the Gabbro steps in tends' and treasure deaths' frames"}
+  itemfished: {hook: "a catch", src: chosen here}
+  interacted: {hook: "a world interaction, by the entity's prefab (a delve's device's and NPC's among them), and an item's use (a box opened or used, a key at a vault), by the item's, and a Geode tool's use in a cave (its first use, the omni tool's each begin), by the tool's (Event::Interacted)", src: "seen: the Qubesly's begin completed its step; inferred the items (every item target is a usable item)"}
+  activeUI: {hook: "SendEventActiveUI (window) on the own 0x23A (Event::ActiveUi)", src: capture}
+  craftingComplete: {hook: "each step of a craft that made items, by its recipe (Event::Crafted)", src: chosen here}
+  equipped: {hook: "an equip of gear by the slot types it bound, a collectable chosen by its KCollectionType (Event::Equipped, Event::Chose)", src: "the step's f0 slot types, f1 collection types"}
+  mounttype: {hook: "a mount summoned (Event::Mounted)", src: chosen here}
+  itemconsumed: {hook: "a lockbox opened or a box used, by its prefab (Event::Consumed)", src: chosen here}
+  professionRank: {hook: "a craft's step that passed a profession's rank, at the rank now; the rank held at the hold (Event::ProfessionRank)", src: chosen here}
+  cornerstoneClaimed: {hook: "a plot claimed (Event::CornerstoneClaimed)", src: chosen here}
+  starterclass: {hook: "the tutorial picker's SetStarterClassSelected after its UnlockStarterClass (Event::StarterClassChosen)", src: chosen here}
+  metric: {hook: "the player's counters (data/metrics.yaml)", src: "seen: f2 the counter at the accept"}
+  blockplaced: {hook: "a block placed by a build request, by its prefab (Event::BlockPlaced)", src: "\"Place 25 Blocks\", f2 25"}
+  requestWorld: {hook: "the first move of a world entry, its kind, zone level and place (the Shadow Tower lobby, shadowtower_lobby; a delve's world, Delve), a Geode cave's entry (`caves`) (Event::Entered); the Drowned World and the Everdark with their switches", src: "seen: 3 of 3 at zone levels 0, 1, 2; f2 the place, adv_daily_delve_enterdelve's Delve"}
+  adventurecompleted: {hook: "another objective's completion, by its objective ids where it names some, else its categories", src: "the tiny-quest gate names golden_thread_09_metric"}
+  objectivesetany: {hook: "its parts, the first one done completes it", src: inferred}
+  objectivesetall: {hook: "its parts, all of them done completes it", src: inferred}
+  quest: {hook: "a quest chest that credits the player, at its world's zone level; a delve boss's death, its quest delve_boss_<boss> at its tier's zone level, to every player of its world, a step it meets completed in the death's frame; a step that names quests takes those alone (Event::Quest)", src: "seen: progress at a dungeon's end; delves run 3-4: adv_daily_delve_bosses 1/2/3 at boss kills, completed in run 4 T115's boss-death frame; f0 the names, f1 a zonelevel requirement"}
+  statTotal: {hook: "a stat's total at each power-rank change, the total held at the hold (Event::StatTotal)", src: "stat 25 at 60, the hidden power-rank thread"}
+  classlevel: {hook: "the highest class level after each level change, the level held at the hold (Event::ClassLevel)", src: "f0 the level; the highest class chosen here"}
+  mastery: {hook: "the TRV mastery level at each rise, the level held at the hold (Event::Mastery)", src: "f0 the level; the TRV track chosen here"}
+  equipGem: {hook: "a gem socketed (Event::GemEquipped)", src: chosen here}
+  itemupgrade: {hook: "a forge's upgrade by its KItemUpgradeType (Event::Upgraded)", src: "f0 the types, f1 the count"}
+  upgradematerial: {hook: "a forge's upgrade by the materials its cost took (Event::Upgraded)", src: "f0 the gem dusts, f1 the count"}
+  subclassequipped: {hook: "a subclass set (Event::Subclass)", src: chosen here}
+  tomelevel: {hook: "a tome's fill at a quest chest (Event::TomeCharged)", src: "\"Fully Charge your Tome\""}
+  collectionUnlock: {hook: "a collectable earned in play, by its KCollectionType and key (Event::CollectionUnlocked)", src: "f0 the types, f1 the keys, f4 the count"}
+  trigger: {hook: "an effect holding an objective trigger (0x392) on the player, by its key (Event::Triggered)", src: "the mantra's quest effect names mantra_sleep_healthregeneration"}
+  jump: {hook: "each BeginJumpWithId (Event::Jumped)", src: "inferred: \"Jump 10 times\""}
+  walk: {hook: "the blocks moved on the ground, told each 10 (Event::Walked)", src: chosen here}
+  challengeCompleted: {hook: "a level of an hourly challenge reached (Event::ChallengeCompleted)", src: chosen here}
+  mount: {hook: "a mount summoned, as mounttype (Event::Mounted)", src: inferred}
+  bomberroyale: {hook: "SendTutorialBomberRoyaleShown on the own 0x23A (Event::BomberRoyaleShown)", src: "the authority's shared slot 29 (FUN_140726560) raises the type's event"}
+  tutorialstory: {hook: "SendTutorialStoryPopupShown on the own 0x23A (Event::TutorialStoryShown)", src: "shared slot 30 (FUN_140726650)"}
+  classprestigelevel: {hook: "the highest class's Paragon level at each change, the level held at the hold (Event::Prestige)", src: chosen here}
+  clubMembership: {hook: "the clubs' count at each change of the 0x188 badge, the count held at the hold (Event::Clubs)", src: chosen here}
+  craft: {hook: "as craftingComplete (Event::Crafted)", src: chosen here}
+  deconstructlocked: {hook: "a SetDeconstructLocked taken (Event::DeconstructLocked)", src: chosen here}
+  emailoptinstatus: {hook: "world.email_opt_in, at the join and the hold (Event::EmailOptIn)", src: "chosen here: trvd keeps no e-mail address"}
+  itemdeconstructed: {hook: "the Loot Collector's take, by the item's prefab and tags, the compost bin's aside (Event::Deconstructed)", src: chosen here}
+  quickslotmode: {hook: "each SetMode (Event::QuickSlotMode)", src: chosen here}
+  upgradepath: {hook: "a Geode station's upgrade (the stations' ModuleUpgraded, CompanionTrained), by the nodes the item holds after it (Event::UpgradePath)", src: "f1 the nodes (battery_02, _03, _04 in the Geodian thread); chosen here: any node held meets it"}
 
-# What no trvd system raises, so that the objectives asking for it never progress in play: objective types, counters
-# (data/metrics.yaml feeds none) and requestWorld worlds (`<world>` or `<world> <place>`), each with why (ours); the
-# quests a quest step names that no world produces are data/world_quests.yaml's `blocked`. The host's install test
-# checks every non-event objective of the install against `progress`, the feeds, the served worlds and these, and
-# fails on a row here that something now raises.
+# What no trvd system raises, so that the objectives asking for it never progress in play. These are
+# objective types, counters (data/metrics.yaml feeds none) and requestWorld worlds (`<world>` or
+# `<world> <place>`), each with why. The quests a quest step names that no world produces are
+# data/world_quests.yaml's `blocked`.
 blocked:
   types:
-    tinyquestinstacompleted: "Tiny Quests are not built (owner 2026-12-11)"
+    tinyquestinstacompleted: "Tiny Quests are not built"
   metrics:
-    TinyQuestsCompleted: "Tiny Quests are not built (owner 2026-12-11)"
+    TinyQuestsCompleted: "Tiny Quests are not built"
     CommunityLeaderboardVote: "Fluxion's community vote (0x802 Vote and OnVote) is not served"
     TotalUpgrades: "the Ring Polisher's upgrade tree (its station UPGRADE_TREE) is not served"
     PVPBattleRoyaleDamage: "Bomber Royale is not served"
@@ -111,105 +104,97 @@ blocked:
     Adventure geode_vug: "the Geode Topside's vug is not served"
 
 # The auto-use items trvd rolls itself (item/consumable/donation/auto_*): those an adventure claim pays beside its
-# Adventurine (FACT the claims) and those a recipe makes (the Clubit mint's, FACT the recipes), whose abilities roll 0x226
-# weighted picks (FACT, prefabs/abilities/item/donation/*). Each is used on grant (data/used_on_grant.yaml), and its use
-# rolls its pick here: `one_in` the pick's odds against the dummy, `gives` the prefab of the pick and
-# `count` how many (one when unset), `spawns` the piñata born at the player with it, and `never_in` the world types where
-# the pick gives nothing (its effects' 0x1DE WorldType never). A row without them is dropped with nothing given: the
-# Geodian picks (reliquary loot, topside cache loot) roll loot tables trvd does not hold (ours).
+# Adventurine (the claims) and those a recipe makes (the Clubit mint's, the recipes), whose abilities roll 0x226
+# weighted picks (prefabs/abilities/item/donation/*).
 bonus:
   item/consumable/donation/auto_adventure_complete_trovian:
-    {one_in: 4, gives: item/lootbox/adventure/ugc_adventure_box, src: "FACT: dummy 3 : 1 auto_adventure_box_loot, a Locked Adventurine Strongbox"}
+    {one_in: 4, gives: item/lootbox/adventure/ugc_adventure_box, src: "dummy 3 : 1 auto_adventure_box_loot, a Locked Adventurine Strongbox"}
   item/consumable/donation/auto_adventure_complete_club:
     one_in: 3
     gives: item/pinata_clubit
     spawns: npc/pinata_clubit
     never_in: [12]
-    src: "FACT: dummy 2 : 1 auto_adventure_complete_club_splitter, which spawns npc/pinata_clubit (club_pinata_spawn) and
-      drops 1 item/pinata_clubit (club_pinata_loot_restricted), both WorldType never 12; born at the player's feet, ours"
+    src: "dummy 2 : 1 auto_adventure_complete_club_splitter, which spawns npc/pinata_clubit (club_pinata_spawn) and
+      drops 1 item/pinata_clubit (club_pinata_loot_restricted), both WorldType never 12; born at the player's feet, chosen here"
   item/consumable/donation/auto_clubit_create_01:
-    {one_in: 20, gives: item/pinata_clubit, src: "FACT: dummy 19 : 1 club_pinata_loot_01, 1 Clubit piñata"}
+    {one_in: 20, gives: item/pinata_clubit, src: "dummy 19 : 1 club_pinata_loot_01, 1 Clubit piñata"}
   item/consumable/donation/auto_clubit_create_02:
     one_in: 20
     gives: item/pinata_clubit
     count: 9
-    src: "FACT: dummy 19 : 1 club_pinata_loot_02, 9 Clubit piñatas; OBSERVED 18 piñatas in 56 grand mints"
+    src: "dummy 19 : 1 club_pinata_loot_02, 9 Clubit piñatas; seen 18 piñatas in 56 grand mints"
   item/consumable/donation/auto_adventure_complete_geodian_hub:
-    {one_in: 4, gives: item/reliquary/adventure_rare, src: "FACT: dummy 3 : 1 reliquary_loot; ours the pick, the Rogue
-      Reliquary (FACT its language: a chance to appear as a bonus when completing Geodian Cave adventures)"}
-  item/consumable/donation/auto_adventure_complete_geodian_topside: {src: "FACT: dummy 2 : 1 topside_cache_loot; not rolled"}
+    {one_in: 4, gives: item/reliquary/adventure_rare, src: "dummy 3 : 1 reliquary_loot; the pick chosen here, the Rogue
+      Reliquary (its language: a chance to appear as a bonus when completing Geodian Cave adventures)"}
+  item/consumable/donation/auto_adventure_complete_geodian_topside: {src: "dummy 2 : 1 topside_cache_loot; not rolled"}
 
-# The yearly events' daily adventures, by data/events.yaml key. While an event runs its givers stand in the hub as the
-# server's objects, each offering the one adventure of its prefab's pool (FACT, their 0x336), and every player's 0x23A
-# completions hold its `gates`, the personal objectives the givers' 0x1DE asks for (FACT), which its questline would
-# complete (ours: trvd does not run the event questlines). A giver the hub's entry spawns already is not stood again;
-# off its event a giver offers nothing. `at` a giver's cell, its height the hub's ground there; OBSERVED where a hub
-# capture held the giver (October: hub-conn18, November: na-hub-conn8), else ours, on November's cells. September's
-# givers ask for a banner's tag instead (FACT), and December's for a tag of data/events.yaml's December effects.
+# The yearly events' daily adventures, by data/events.yaml key. While an event runs, its givers
+# stand in the hub as the server's objects, each offering the one adventure of its prefab's pool
+# (their 0x336). Every player's 0x23A completions hold its `gates`, the personal objectives the
+# givers' 0x1DE asks for. Its questline would complete them, but trvd doesn't run the event
+# questlines. A giver the hub's entry already spawns isn't placed again. Off its event a giver
+# offers nothing. `at` is a giver's cell, its height the hub's ground there. October's and
+# November's givers stand where the official hub has them; the other events' use November's cells.
+# September's givers ask for a banner's tag instead, and December's for a tag of data/events.yaml's
+# December effects.
 events:
   february:
     gates: [event_feb2026_08, event_feb2026_12]
     givers:
-      - {prefab: npc/events/2025/february_hub_heckbug_hunter_adventure, at: [39, 83, 49], src: ours}
-      - {prefab: npc/events/2025/february_hub_heckbug_helper_adventure, at: [34, 83, 59], src: ours}
-      - {prefab: npc/events/2025/february_hub_heckbug_heartwarmer_adventure, at: [31, 83, 56], src: ours}
+      - {prefab: npc/events/2025/february_hub_heckbug_hunter_adventure, at: [39, 83, 49], src: chosen here}
+      - {prefab: npc/events/2025/february_hub_heckbug_helper_adventure, at: [34, 83, 59], src: chosen here}
+      - {prefab: npc/events/2025/february_hub_heckbug_heartwarmer_adventure, at: [31, 83, 56], src: chosen here}
   april:
     gates: [event_april2026_06]
     givers:
-      - {prefab: npc/events/bunfest/biped_hero_bunfest_warrior, at: [39, 83, 49], src: ours}
-      - {prefab: npc/events/bunfest/medium_bunfest_lady, at: [34, 83, 59], src: ours}
-      - {prefab: npc/events/bunfest/pebble_bunfest_ambassador, at: [31, 83, 56], src: ours}
+      - {prefab: npc/events/bunfest/biped_hero_bunfest_warrior, at: [39, 83, 49], src: chosen here}
+      - {prefab: npc/events/bunfest/medium_bunfest_lady, at: [34, 83, 59], src: chosen here}
+      - {prefab: npc/events/bunfest/pebble_bunfest_ambassador, at: [31, 83, 56], src: chosen here}
   july:
     gates: [event_july2026_02, event_july2026_04, event_july2026_06]
     givers:
-      - {prefab: npc/events/2026/july2026_panatea_rep, at: [39, 83, 49], src: ours}
-      - {prefab: npc/events/2026/july2026_carys_rep, at: [34, 83, 59], src: ours}
-      - {prefab: npc/events/2026/july2026_tysorion_rep, at: [31, 83, 56], src: ours}
+      - {prefab: npc/events/2026/july2026_panatea_rep, at: [39, 83, 49], src: chosen here}
+      - {prefab: npc/events/2026/july2026_carys_rep, at: [34, 83, 59], src: chosen here}
+      - {prefab: npc/events/2026/july2026_tysorion_rep, at: [31, 83, 56], src: chosen here}
   august:
     gates: [event_august2026_12]
     givers:
-      - {prefab: npc/events/2025/august_hub_daily_delve, at: [39, 83, 49], src: ours}
-      - {prefab: npc/events/2025/august_hub_daily_endurance, at: [34, 83, 59], src: ours}
-      - {prefab: npc/events/2025/august_hub_daily_enemies, at: [31, 83, 56], src: ours}
+      - {prefab: npc/events/2025/august_hub_daily_delve, at: [39, 83, 49], src: chosen here}
+      - {prefab: npc/events/2025/august_hub_daily_endurance, at: [34, 83, 59], src: chosen here}
+      - {prefab: npc/events/2025/august_hub_daily_enemies, at: [31, 83, 56], src: chosen here}
   september:
     givers:
-      - {prefab: npc/events/2025/september_hub_bat_candy_junk_daily, at: [39, 83, 49], src: ours}
-      - {prefab: npc/events/2025/september_hub_bee_healthy_daily, at: [34, 83, 59], src: ours}
+      - {prefab: npc/events/2025/september_hub_bat_candy_junk_daily, at: [39, 83, 49], src: chosen here}
+      - {prefab: npc/events/2025/september_hub_bee_healthy_daily, at: [34, 83, 59], src: chosen here}
   october:
     gates: [event_october2026_17]
     givers:
-      - {prefab: npc/hub/october2025_cat_daily_book, at: [107, 86, 59], src: OBSERVED}
-      - {prefab: npc/hub/october2025_cat_daily_instrument, at: [107, 86, 69], src: OBSERVED}
-      - {prefab: npc/hub/october2025_cat_daily_memories, at: [111, 86, 69], src: OBSERVED}
+      - {prefab: npc/hub/october2025_cat_daily_book, at: [107, 86, 59], src: capture}
+      - {prefab: npc/hub/october2025_cat_daily_instrument, at: [107, 86, 69], src: capture}
+      - {prefab: npc/hub/october2025_cat_daily_memories, at: [111, 86, 69], src: capture}
   november:
     gates: [event_november2026_14]
     givers:
-      - {prefab: npc/events/2023/nov2023_qubes_leprechaun, at: [39, 83, 49], src: OBSERVED}
-      - {prefab: npc/events/2023/nov2023_qubes_qubesly_dino, at: [34, 83, 59], src: OBSERVED}
-      - {prefab: npc/events/2023/nov2023_qubes_qubesly_lunar, at: [31, 83, 56], src: OBSERVED}
-      - {prefab: npc/events/2023/nov2023_qubes_qubesly_pride, at: [31, 83, 50], src: OBSERVED}
-      - {prefab: npc/events/2023/nov2023_qubes_qubesly_stqubes_knight, at: [41, 83, 52], src: OBSERVED}
-      - {prefab: npc/events/2023/nov2023_qubes_qubesly_wolf, at: [38, 84, 55], src: OBSERVED}
+      - {prefab: npc/events/2023/nov2023_qubes_leprechaun, at: [39, 83, 49], src: capture}
+      - {prefab: npc/events/2023/nov2023_qubes_qubesly_dino, at: [34, 83, 59], src: capture}
+      - {prefab: npc/events/2023/nov2023_qubes_qubesly_lunar, at: [31, 83, 56], src: capture}
+      - {prefab: npc/events/2023/nov2023_qubes_qubesly_pride, at: [31, 83, 50], src: capture}
+      - {prefab: npc/events/2023/nov2023_qubes_qubesly_stqubes_knight, at: [41, 83, 52], src: capture}
+      - {prefab: npc/events/2023/nov2023_qubes_qubesly_wolf, at: [38, 84, 55], src: capture}
   december:
     gates: [event_december2026_10]
     givers:
-      - {prefab: npc/events/2024/december_hub_quest_candy, at: [39, 83, 49], src: ours}
-      - {prefab: npc/events/2024/december_hub_quest_fae, at: [34, 83, 59], src: ours}
-      - {prefab: npc/events/2024/december_hub_quest_highlands, at: [31, 83, 56], src: ours}
-      - {prefab: npc/events/2024/december_hub_quest_neon, at: [31, 83, 50], src: ours}
-      - {prefab: npc/events/2024/december_hub_quest_spires, at: [41, 83, 52], src: ours}
-      - {prefab: npc/events/2024/december_hub_quest_undead, at: [38, 84, 55], src: ours}
+      - {prefab: npc/events/2024/december_hub_quest_candy, at: [39, 83, 49], src: chosen here}
+      - {prefab: npc/events/2024/december_hub_quest_fae, at: [34, 83, 59], src: chosen here}
+      - {prefab: npc/events/2024/december_hub_quest_highlands, at: [31, 83, 56], src: chosen here}
+      - {prefab: npc/events/2024/december_hub_quest_neon, at: [31, 83, 50], src: chosen here}
+      - {prefab: npc/events/2024/december_hub_quest_spires, at: [41, 83, 52], src: chosen here}
+      - {prefab: npc/events/2024/december_hub_quest_undead, at: [38, 84, 55], src: chosen here}
 
-# The class experience an adventure pays at its completion where data/golden_thread.yaml's `experience` names no
-# amount (trvd's world host, `golden_thread`): `clears` × its activity's field 11 lair clears at the zone level the
-# player counts, boosted, capped and slowed as a clear is (tuning.yaml `xp`), in the categories listed. The zone is its
-# adventure world's, its delve tier's, else (the hub, a club world) the highest its class level is recommended for
-# (ours). OBSERVED: aw at zone 3 (a clear 276), 552 for an auto daily (f11 1) and 2,760 for an agency adventure (f11
-# 5); aw at zone 7, 15,840 for f11 5 (a clear 1,584 there, where tuning's row is ours); na at zone 1, 1,020 for f11 5
-# (its boosted clear 102); the threads' 68 and 204 at zones 0 and 1. WIKI: the Luminopolis outposts' adventures paid
-# 10 lair clears. Left out: the club categories 2 and 3 (their f11 is club experience, club_progress). A `per_unit` row
-# pays its fixed `xp` per point of field 11 instead, before the tuning's slowdown, in its categories and to its threads'
-# steps.
+# The class experience an adventure pays at its completion where data/golden_thread.yaml's
+# `experience` names no amount (trvd's world host, `golden_thread`). It is `clears` * its activity's
+# field 11 lair clears at the zone level the player counts. It is boosted, capped and slowed as a
+# clear is (tuning.yaml `xp`), in the categories listed.
 experience:
   clears: 2.0
   categories: [5, 8]
@@ -217,36 +202,36 @@ experience:
     - xp: 14688
       categories: [6]
       threads: [geodian_thread]
-      src: "OBSERVED: Gabbro's f11 10 paid 146,880 and each Geodian thread step's f11 1 paid 14,688 (conns 6, 14, 22);
-        INFERRED linear, and the same at every class level (one class seen)"
+      src: "seen: Gabbro's f11 10 paid 146,880 and each Geodian thread step's f11 1 paid 14,688 (conns 6, 14, 22);
+        inferred linear, and the same at every class level (one class seen)"
 
-# NPCs whose prefab holds no 0x336 that trvd makes givers of another giver prefab's adventures (trvd's world host,
-# `adventures`): the spawn carries that prefab's offer, drawn as a placed giver's, in the full form, and its accept is
-# checked against that prefab's pool. `giver_as` with no row leaves the NPC as its prefab is.
+# NPCs whose prefab holds no 0x336 that trvd makes givers of another giver prefab's adventures
+# (trvd's world host, `adventures`). The spawn carries that prefab's offer, drawn as a placed
+# giver's, in the full form. Its accept is checked against that prefab's pool. `giver_as` with no
+# row leaves the NPC as its prefab is.
 giver_as:
   npc/delve/discovery_caverns:
     giver: npc/delve/adventure_caverns
-    src: "ours (quests plan Q2): the delve's own giver prefab (FACT its 0x336 pool: adv_daily_delve_memento,
-      bannercraft, opencache, useshadowkey) stood in no capture; the discovery NPC, one a tier (OBSERVED 9 of 9, no
+    src: "chosen here: the delve's own giver prefab (its 0x336 pool: adv_daily_delve_memento,
+      bannercraft, opencache, useshadowkey) stood in no capture; the discovery NPC, one a tier (seen 9 of 9, no
       0x336), stands in its place"
 
-# The day's 24-hour adventure, held at a player's first entry of each game day (from 11:00 UTC) with its crystal's
-# claim paid beside it, while the calendar runs (config world.calendar; ours) (OBSERVED, one own update after
-# OnLoginBonus: 0x23A f6 op 1 from the entry for 24 h, f8 op 3, and the bonus_login claim's receipt;
-# dailybar/map-goldens.md §3). By the weekday the game day starts on, Monday first: OBSERVED Tuesday, Wednesday,
-# Friday and Sunday; INFERRED the others, after the weekday bonus.
+# The day's 24-hour adventure, held at a player's first entry of each game day (from 11:00 UTC) with
+# its crystal's claim paid beside it. It is held while the calendar runs (config world.calendar). It
+# is one own update after OnLoginBonus: 0x23A f6 op 1 from the entry for 24 h, f8 op 3, and the
+# bonus_login claim's receipt.
 login_crystal:
-  - {day: monday, adventure: adv_auto_24hour_keyfrag_01, claim: adventurecrystal_auto_24h_keyfrag_01_bonus_login, src: INFERRED}
-  - {day: tuesday, adventure: adv_auto_24hour_ore_01, claim: adventurecrystal_adv_auto_24h_ore_01_bonus_login, src: OBSERVED}
-  - {day: wednesday, adventure: adv_auto_24hour_gemupgrades_01, claim: adventurecrystal_adv_auto_24h_gemupgrades_01_bonus_login, src: OBSERVED}
-  - {day: thursday, adventure: adv_auto_24hour_adventure_01, claim: adventurecrystal_adv_auto_24h_adventure_01_bonus_login, src: INFERRED}
-  - {day: friday, adventure: adv_auto_24hour_challenge_01, claim: adventurecrystal_adv_auto_24h_challenge_01_bonus_login, src: OBSERVED}
-  - {day: saturday, adventure: adv_auto_24hour_dungeons_01, claim: adventurecrystal_adv_auto_24h_dungeons_01_bonus_login, src: INFERRED}
-  - {day: sunday, adventure: adv_auto_24hour_magicfind_01, claim: adventurecrystal_adv_auto_24h_magicfind_01_bonus_login, src: OBSERVED}
+  - {day: monday, adventure: adv_auto_24hour_keyfrag_01, claim: adventurecrystal_auto_24h_keyfrag_01_bonus_login, src: inferred}
+  - {day: tuesday, adventure: adv_auto_24hour_ore_01, claim: adventurecrystal_adv_auto_24h_ore_01_bonus_login, src: capture}
+  - {day: wednesday, adventure: adv_auto_24hour_gemupgrades_01, claim: adventurecrystal_adv_auto_24h_gemupgrades_01_bonus_login, src: capture}
+  - {day: thursday, adventure: adv_auto_24hour_adventure_01, claim: adventurecrystal_adv_auto_24h_adventure_01_bonus_login, src: inferred}
+  - {day: friday, adventure: adv_auto_24hour_challenge_01, claim: adventurecrystal_adv_auto_24h_challenge_01_bonus_login, src: capture}
+  - {day: saturday, adventure: adv_auto_24hour_dungeons_01, claim: adventurecrystal_adv_auto_24h_dungeons_01_bonus_login, src: inferred}
+  - {day: sunday, adventure: adv_auto_24hour_magicfind_01, claim: adventurecrystal_adv_auto_24h_magicfind_01_bonus_login, src: capture}
 
 # The Geode caves' events as objectives see them (trvd's world host, `adventures`): a cared critter's death is a kill of
-# its prefab (`critters` + its species) with that prefab's tags (`cavecritter`, FACT on the nine
+# its prefab (`critters` + its species) with that prefab's tags (`cavecritter`, on the nine
 # npc/discovery/critter_* prefabs). A cave's entry is its world's (trvd's world host, `identity`).
 caves:
   critters: npc/discovery/critter_
-  src: "FACT: the critter prefabs"
+  src: "the critter prefabs"

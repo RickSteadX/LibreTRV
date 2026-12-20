@@ -1,10 +1,6 @@
-//! The Delves on the world host (plan §1.8): a delve's world made from its order and seated, its
-//! entry built ([`entry`]), its ground (D1a, [`setup`]), the own 0x2F0 of the entry
-//! ([`touch`]), and the end of an empty one. The `DelveEvent` dispatch (D0b,
-//! `WorldHost::delve_frames`) has one arm per event group calling the group's file; [`gateway`]
-//! (D7) and [`public`] (D8) are the hub's stepper and sign; [`records`] (D6c) keeps what a run
-//! writes to its players' records; [`run`] (D3c) seats its players and keeps their ratings;
-//! [`rules`] (D10) bars its rides and placing.
+//! The Delves on the world host: a delve's world made from its order and seated, its entry built
+//! ([`entry`]), its ground ([`setup`]), the player's own 0x2F0 of the entry ([`touch`]), and the
+//! end of an empty one.
 
 pub(crate) mod gateway;
 pub(crate) mod public;
@@ -43,17 +39,16 @@ pub(crate) fn data() -> &'static WorldData {
     &DelveData::builtin().world
 }
 
-/// The first tier's zone level, WORLD_DATA f14: its depth's (D2's fit,
+/// The first tier's zone level, WORLD_DATA f14: its depth's (the fit of
 /// [`libretrv_world::delves::births::level`]).
 pub(crate) fn first_level(depth: u32) -> i32 {
     i32::try_from(libretrv_world::delves::births::level(depth)).unwrap_or(i32::MAX)
 }
 
-/// A delve's world's setup from its order (the factory's delve line, `WorldHost::empty`): its
-/// ground ([`DelveGround`], plan §1.2) of the world's seed, on the archive's rooms or trvd's own,
-/// streamed as an adventure world's columns within the order's bounds, its entry the observed 64
-/// columns, its players standing on the data's spawn. No protected area: the ground's cells carry
-/// their own protection (the shell's bit 30), and the dirt and path are dug (OBSERVED).
+/// A delve's world's setup from its order (the factory's delve line, `WorldHost::empty`). Its
+/// ground ([`DelveGround`]) is of the world's seed, on the archive's rooms or trvd's own,
+/// streamed as an adventure world's columns within the order's bounds. Its entry is the observed
+/// 64 columns, its players standing on the data's spawn.
 pub(crate) fn setup(
     spec: &WorldSpec<'_>,
     content: &libretrv_world::WorldContent,
@@ -73,7 +68,7 @@ pub(crate) fn setup(
     // Each tier's exits marked as its path mod says, from the same plans as the world's.
     let plans = Run::of(order, spec.seed.unwrap_or_default());
     let marks = plan::marks(&DelveData::builtin().plan, plans);
-    // Each tier dressed as its plan's biome, zone and vault say (D1b).
+    // Each tier dressed as its plan's biome, zone and vault say.
     let tiers = Run::of(order, spec.seed.unwrap_or_default());
     let tiers = libretrv_world::delves::ground::dress::tiers(&DelveData::builtin().plan, tiers);
     let ground = Arc::new(
@@ -97,10 +92,10 @@ pub(crate) fn setup(
     })
 }
 
-/// A delve's entry, made from the hub's (entry.md §2-5): its `WORLD_DATA` `definition`, the hub's
-/// services less the data's `dropped`, its respawn service the delve's, then delve_service of
+/// A delve's entry, made from the hub's: its `WORLD_DATA` `definition`, the hub's services
+/// less the data's `dropped`, its respawn service the delve's. Then delve_service of
 /// `order`'s entry state from world age `w0` and Unix ms `started_ms`, then
-/// crystal_gear_generator; its map columns the ground's entry columns (OBSERVED, D1a).
+/// crystal_gear_generator. Its map columns are the ground's entry columns.
 pub(crate) fn entry(
     hub: &HubEntry,
     definition: &DelveDefinition,
@@ -153,7 +148,7 @@ pub(crate) fn install(
         record: entry::matchmaking(data(), order, hub_id),
     };
     let made = entry(hub, &definition, order, (w0, started_ms));
-    // The world's model sends its deltas on the entry's delve_service (D0b).
+    // The world's model sends its deltas on the entry's delve_service.
     let service = made
         .services()
         .find(|service| service.name.as_deref() == Some("delve_service"));
@@ -163,10 +158,10 @@ pub(crate) fn install(
     instance.set_entry(made);
 }
 
-/// The own 0x2F0 of `own`'s entry into a delve of `mode` ([`entry::throttle_touch`]): `worlds`
-/// the delves entered, on the wire, the newest last; f1 the account's throttle `throttle` (Unix
-/// ms it was set, the level then: D7 settles it at the rush), else the data's level its time
-/// before `now_ms` (OBSERVED, an entry with no rush: an admin's `/delve`).
+/// The own 0x2F0 of `own`'s entry into a delve of `mode` ([`entry::throttle_touch`]). `worlds`
+/// is the delves entered, on the wire, the newest last. f1 is the account's throttle `throttle`
+/// (Unix ms it was set, the level then: the gateway settles it at the rush). Else it is the
+/// data's level its time before `now_ms` (an entry with no rush: an admin's `/delve`).
 pub(crate) fn touch(
     own: u64,
     mode: libretrv_world::DelveKind,
@@ -214,9 +209,6 @@ impl WorldHost {
     }
 
     /// The delve `world`'s first tier began at world age `w0`, Unix ms `started_ms`.
-    /// Its first tier's path then begins (`Registry::delve_tier_start`, D3a): its mobs, its
-    /// checkpoint and monoliths, its 0x3AC tier start, which its first player gets as deltas after
-    /// its entry.
     pub(crate) fn delve_started(&mut self, world: WorldId, w0: f64, started_ms: i64) {
         if let Some(delve) = self.registry.delve_mut(world) {
             delve.set_started(w0, started_ms);
@@ -225,7 +217,7 @@ impl WorldHost {
         }
     }
 
-    /// The delve `world`'s delve_service is the entry's entity `service` (D0b): its model's deltas
+    /// The delve `world`'s delve_service is the entry's entity `service`: its model's deltas
     /// go on it ([`libretrv_world::delves::service::DelveService::set_entity`]).
     pub(crate) fn delve_service(&mut self, world: WorldId, service: EntityId) {
         if let Some(delve) = self.registry.delve_mut(world) {
@@ -233,8 +225,8 @@ impl WorldHost {
         }
     }
 
-    /// The frames of the delve item `event` to `to`, in the order the world pushed them (plan
-    /// §1.8): each group's from its file of `protocol::delves`.
+    /// The frames of the delve item `event` to `to`, in the order the world pushed them: each
+    /// group's from its file of `protocol::delves`.
     pub(super) fn delve_frames(
         &self,
         event: &DelveEvent,
@@ -250,8 +242,8 @@ impl WorldHost {
                     Vec::new()
                 }
             },
-            // The world's definition anew, its zone level, respawn point and clock changed (D3b at
-            // path end, D4 at a tier start).
+            // The world's definition anew, its zone level, respawn point and clock changed (at a
+            // path's end and at a tier's start).
             DelveEvent::Blob {
                 level,
                 spawn,
@@ -281,7 +273,7 @@ impl WorldHost {
             }
             DelveEvent::Info { key, args } => one(crate::protocol::keyed_world_line(key, args)),
             DelveEvent::Loc { key, f0, args } => one(forms::loc(key, *f0, args)),
-            // The controller's entry in the world quest service's 0xC6 f6 (D3b): the host knows the
+            // The controller's entry in the world quest service's 0xC6 f6: the host knows the
             // service.
             DelveEvent::Net {
                 entity,
@@ -294,7 +286,7 @@ impl WorldHost {
                 let done = [(entity.0, *cell, *shape)];
                 one(crate::protocol::world_quests_done(service, *count, &done))
             }
-            // The portal service's new entries (D4): the host knows the service.
+            // The portal service's new entries: the host knows the service.
             DelveEvent::Net {
                 part: Part::Station(StationPart::Portals { count, entries }),
                 ..
@@ -331,7 +323,7 @@ impl WorldHost {
     }
 
     /// The delve_service's 0x3AC and portalservice's 0xAC in `session`'s entry as the players
-    /// already in its world hold them (D4's late joiners; [`service::body`],
+    /// already in its world hold them (for late joiners; [`service::body`],
     /// [`station::portals_entry`]): each service's id, wire and body, for the entry's
     /// `service_bodies`; none outside a delve.
     pub(crate) fn delve_entry_bodies(&self, session: SessionId) -> Vec<(u64, u64, Vec<u8>)> {
@@ -390,7 +382,7 @@ impl WorldHost {
         }
     }
 
-    /// `session`'s client finished its teleport: the delve's hooks (D0b).
+    /// `session`'s client finished its teleport: the delve's hooks.
     pub(crate) fn delve_teleport_finished(&mut self, session: SessionId) {
         if let Ok(events) = self.registry.teleport_finished(session, Instant::now()) {
             self.route(events, None);
@@ -424,11 +416,7 @@ impl WorldHost {
 
     /// Whether `account`'s player may enter `world`: any world but a delve's; a delve's member
     /// while it is open ([`libretrv_world::delves::Delve::admits`]) and not full
-    /// ([`WorldHost::delve_full`], D8).
-    ///
-    /// # Errors
-    ///
-    /// The refusal.
+    /// ([`WorldHost::delve_full`]).
     pub(crate) fn delve_seat(&self, world: WorldId, account: AccountId) -> Result<(), Refusal> {
         let Some(delve) = self.registry.delve(world) else {
             return Ok(());
@@ -441,9 +429,9 @@ impl WorldHost {
     }
 
     /// The world descriptor anew for `session`'s player joining its delve's world after a tier
-    /// began: the blob of the current zone level and respawn point
-    /// (`libretrv_world::delves::Delve::descriptor`), which the players present were sent, its
-    /// entry's WORLD_DATA holding the first tier's; `None` while those stand (D4's late joiner).
+    /// began. It is the blob of the current zone level and respawn point
+    /// (`libretrv_world::delves::Delve::descriptor`), which the players present were sent. Its
+    /// entry's WORLD_DATA holds the first tier's. `None` while those stand (for a late joiner).
     pub(crate) fn delve_join_blob(&self, session: SessionId) -> Option<RawMessage> {
         let world = self.registry.world_of(session)?;
         let delve = self.registry.delve(world)?;
@@ -453,7 +441,7 @@ impl WorldHost {
     }
 
     /// The delve device `subject` names in `session`'s player's world whose use the host's station
-    /// code serves (`libretrv_world::delves::devices::DeviceKind::hosted`, D10): its prefab and
+    /// code serves (`libretrv_world::delves::devices::DeviceKind::hosted`): its prefab and
     /// the cell it stands in; `None` for anything else.
     pub(super) fn hosted_device(
         &self,

@@ -1,34 +1,13 @@
 //! A class's animation set (`models/<set>.gsf`, a Granny file of stored sections): which
-//! animation files a state of its state machine plays (docs/research/w13c-granny-swings.md
-//! section 4).
-//!
-//! OBSERVED in the install: the root's `StateMachine` is a tree of nodes, each a variant whose
-//! `nodeToken.Name` names it and whose `containerToken.ChildTokens[*].Variant` are its children;
-//! an animation-source node has an `anim_sourceToken` whose `AnimationSlot` points at a slot
-//! (`Name`, `SlotIndex`); the root's `AnimationSets[0].AnimationSpecs[SlotIndex]` names the slot's
-//! file (`SourceReference.SourceFilename`, `..\anim\unarmed\asset\biped_medium@...gr2`, kept in
-//! the install as `models/biped_medium@...gr2`). An ability's melee component names the state it
-//! asks for in field 7 (`melee_swing`, `melee_special`, `whirlwind`); the knight's `melee_swing`
-//! state holds two blend graphs, `melee_swing` and `melee_swing_1`, one animation each.
-//!
-//! Which variant plays ([`state_cycle`], FACT, the sets' Granny state machines; their semantics as
-//! Granny's: a request of a state follows the transition `tr_onrequest` of that name from the
-//! node playing, `tr_onsubloop` leaves when the named subnode's animation ends, `tr_onloop` goes
-//! on to its end node when the node's own animation ends ([`on_loop`]), and a state machine
-//! entered anew starts at its `StartState` unless `UseLastActive`): a melee state is a
-//! state machine whose variants each go on to the next when the state is requested again
-//! (`melee_swing` to `melee_swing_1` and back, the knight; `_1` to `_4` and round, the lancer and
-//! the ninja), and whose `tr_onsubloop` transitions take it to `idle` when a variant's animation
-//! ends, so that the next request starts again at its `StartState` (the knight's
-//! `melee_swing`, the adventurer's `melee_swing_3`).
+//! animation files a state of its state machine plays.
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::{GrannyError, GrannyFile, Kind, Object};
 
-/// How deep the state machine is walked (ours; the install's deepest is under 20).
+/// How deep the state machine is walked (the install's deepest is under 20).
 const MAX_DEPTH: usize = 48;
-/// How many nodes are visited at most (ours; the largest set has under 2,000).
+/// How many nodes are visited at most (the largest set has under 2,000).
 const MAX_NODES: usize = 20_000;
 
 /// One animation-source node.
@@ -41,10 +20,6 @@ pub struct Source {
 }
 
 /// Every animation-source node of a `.gsf`, in tree order.
-///
-/// # Errors
-///
-/// [`GrannyError`] when the file is not laid out as the module docs say.
 pub fn sources(file: &GrannyFile) -> Result<Vec<Source>, GrannyError> {
     let root = file.root_object();
     let set = root
@@ -58,7 +33,7 @@ pub fn sources(file: &GrannyFile) -> Result<Vec<Source>, GrannyError> {
         .as_array()?;
     let mut files = Vec::with_capacity(specs.len());
     for spec in specs {
-        // A spec may have no source (OBSERVED, neon_ninja.gsf); a node using it is an error.
+        // A spec may have no source (neon_ninja.gsf); a node using it is an error.
         let file = match spec
             .expect("SourceReference", Kind::Reference)?
             .as_reference()?
@@ -137,12 +112,12 @@ fn walk(
     Ok(())
 }
 
-/// What the state `state` plays: per animation-source node under the first node named `state`
-/// whose parent is the `Ability` state machine (OBSERVED: every ability state of the install's
-/// class sets is there), else under any node named `state`, the name of the node right under the
-/// state (its variant: the knight's `melee_swing` and `melee_swing_1`; the state's own name when
-/// the source hangs on it directly) and the file, in variant name order. Names match whatever
-/// their case, as the client's walk of the graph does (FACT `_stricmp`, `FUN_14053d320`).
+/// What the state `state` plays, per animation-source node under the first node named `state`
+/// whose parent is the `Ability` state machine. Every ability state of the install's class sets
+/// is there. Else it looks under any node named `state`. For each such node it gives the name of
+/// the node right under the state and the file, in variant name order. That name is its variant:
+/// the knight's `melee_swing` and `melee_swing_1`, or the state's own name when the source hangs
+/// on it directly.
 #[must_use]
 pub fn state_files(sources: &[Source], state: &str) -> Vec<(String, String)> {
     let under = |ability_only: bool| -> Vec<(String, String)> {
@@ -174,7 +149,7 @@ pub fn state_files(sources: &[Source], state: &str) -> Vec<(String, String)> {
     }
 }
 
-/// How a state's variants follow each other (module docs).
+/// How a state's variants follow each other.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct StateCycle {
     /// The variant it starts at when entered anew.
@@ -188,10 +163,6 @@ pub struct StateCycle {
 
 /// The cycle of the state `state` (as [`state_files`] finds it: under `Ability`, else anywhere),
 /// `None` when it is no state machine of variants (a single animation).
-///
-/// # Errors
-///
-/// [`GrannyError`] when the file is not laid out as the module docs say.
 pub fn state_cycle(file: &GrannyFile, state: &str) -> Result<Option<StateCycle>, GrannyError> {
     let Some(node) = state_node(file, state)? else {
         return Ok(None);
@@ -263,15 +234,11 @@ pub fn state_cycle(file: &GrannyFile, state: &str) -> Result<Option<StateCycle>,
     Ok(Some(cycle))
 }
 
-/// The variants of the state `state` (found as [`state_cycle`] finds it) that play at the
-/// attack speed: those whose blend graph routes its pose through a `Time shift` whose
-/// `TimeScale` is the graph's own `Attack Rate` input (FACT, the sets: the swings' graphs do; the
-/// knight's `melee_slam` takes its pose straight from its animation and plays at speed 1, which
-/// rig 2's client showed). A state of one graph is its own variant, named as the state.
-///
-/// # Errors
-///
-/// [`GrannyError`] when the file is not laid out as the module docs say.
+/// The variants of the state `state` (found as [`state_cycle`] finds it) that play at the attack
+/// speed. Those are the ones whose blend graph routes its pose through a `Time shift` whose
+/// `TimeScale` is the graph's own `Attack Rate` input. In the sets, the swings' graphs do. The
+/// knight's `melee_slam` takes its pose straight from its animation and plays at speed 1, as the
+/// real client showed.
 pub fn scaled_variants(file: &GrannyFile, state: &str) -> Result<BTreeSet<String>, GrannyError> {
     let Some(node) = state_node(file, state)? else {
         return Ok(BTreeSet::new());
@@ -311,12 +278,8 @@ pub fn scaled_variants(file: &GrannyFile, state: &str) -> Result<BTreeSet<String
 }
 
 /// The node the state `state` (found as [`state_cycle`] finds it) goes on to when its animation
-/// ends: its `tr_onloop`'s end node (module docs; OBSERVED the chloromancer bulb's `spin_begin` to
-/// `spin_cycle`); `None` when it has none, and so loops.
-///
-/// # Errors
-///
-/// [`GrannyError`] when the file is not laid out as the module docs say.
+/// ends. That's its `tr_onloop`'s end node, as the chloromancer bulb's `spin_begin` goes to
+/// `spin_cycle`. `None` when it has none, and so loops.
 pub fn on_loop(file: &GrannyFile, state: &str) -> Result<Option<String>, GrannyError> {
     match state_node(file, state)? {
         Some(node) => looped(&node),
@@ -324,14 +287,10 @@ pub fn on_loop(file: &GrannyFile, state: &str) -> Result<Option<String>, GrannyE
     }
 }
 
-/// What the state machine `state` (found as [`state_cycle`] finds it) plays when entered anew:
-/// its `StartState`, then each one's `tr_onloop` end within it, until one comes again or has
-/// none, which loops (module docs; FACT, the Dreadnought's set: its `leap_prep_begin` starts at its
-/// own `leap_prep_begin`, then `leap_prep_cycle`); empty for a state that is no state machine.
-///
-/// # Errors
-///
-/// [`GrannyError`] when the file is not laid out as the module docs say.
+/// What the state machine `state` (found as [`state_cycle`] finds it) plays when entered anew.
+/// That is its `StartState`, then each one's `tr_onloop` end within it, until one comes again
+/// or has none, which loops. In the Dreadnought's set, its `leap_prep_begin` starts at its own
+/// `leap_prep_begin`, then `leap_prep_cycle`. Empty for a state that is no state machine.
 pub fn entered(file: &GrannyFile, state: &str) -> Result<Vec<String>, GrannyError> {
     let Some(node) = state_node(file, state)? else {
         return Ok(Vec::new());
@@ -377,13 +336,9 @@ fn looped(node: &Object<'_>) -> Result<Option<String>, GrannyError> {
 }
 
 /// The animation source whose text events the state `state` (found as [`state_cycle`] finds it)
-/// hands on: the node its `Ability` output comes from, through the nodes between (FACT, the sets:
-/// the Spike Walker's `move_forward` shows its walk or its run by its `Aggro` and hands on its
-/// walk's events either way); `None` when that output reaches no source.
-///
-/// # Errors
-///
-/// [`GrannyError`] when the file is not laid out as the module docs say.
+/// hands on. That is the node its `Ability` output comes from, through the nodes between. In
+/// the sets, the Spike Walker's `move_forward` shows its walk or its run by its `Aggro`, and
+/// hands on its walk's events either way. `None` when that output reaches no source.
 pub fn event_source(file: &GrannyFile, state: &str) -> Result<Option<String>, GrannyError> {
     let mut at = state_node(file, state)?;
     for _ in 0..MAX_DEPTH {
@@ -422,7 +377,8 @@ fn state_node<'a>(file: &'a GrannyFile, state: &str) -> Result<Option<Object<'a>
     find(&machine, state, None, "", 0, &mut visited)
 }
 
-/// A node's input edges: each one's name, the node it comes from and that node's edge index.
+/// Reads a node's input edges, each with its name, the node it comes from and the edge index in
+/// that node.
 fn edges(node: &Object<'_>) -> Result<Vec<(String, Option<String>, i32)>, GrannyError> {
     let Some(token) = node.field("nodeToken")? else {
         return Ok(Vec::new());
@@ -511,8 +467,8 @@ fn children<'a>(node: &Object<'a>) -> Result<Vec<Object<'a>>, GrannyError> {
     Ok(out)
 }
 
-/// A node's transitions, each with its type's tag (its first member's name,
-/// `ContextUID_tr_onrequest`, `ContextUID_tr_onsubloop`...).
+/// Reads a node's transitions, each with the tag of its type (the name of the type's first
+/// member: `ContextUID_tr_onrequest`, `ContextUID_tr_onsubloop`...).
 fn transitions<'a>(node: &Object<'a>) -> Result<Vec<(String, Object<'a>)>, GrannyError> {
     let Some(token) = node.field("nodeToken")? else {
         return Ok(Vec::new());
@@ -553,7 +509,7 @@ mod tests {
     }
 
     #[test]
-    fn a_state_plays_the_sources_under_it() {
+    fn state_plays_child_sources() {
         let sources = [
             source(
                 &["Root", "Movement", "idle", "unarmed_idle"],

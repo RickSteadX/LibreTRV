@@ -1,7 +1,5 @@
-//! Jittered lattices of stamps (design wg2 3.9): one stamp at most per square cell of `cell`
-//! blocks, its point the cell's centre moved by a draw. Ramps, mesas, bowls, islands, pillars and
-//! plots each take one; a stamp decision that reads zones, the layout or footprints is made once
-//! per cell and kept (`GroundCtx::stamp`), so a column reads arithmetic only.
+//! Jittered lattices of stamps: one stamp at most per square cell of `cell`
+//! blocks, its point the cell's centre moved by a draw.
 
 use crate::worldgen::mix;
 
@@ -56,7 +54,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_stamp_point_stays_in_its_square_and_the_squares_near_reach_it() {
+    fn stamp_point_stays_in_square() {
         let lattice = Lattice {
             cell: 128,
             jitter: 1.0,

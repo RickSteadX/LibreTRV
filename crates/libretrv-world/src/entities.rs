@@ -1,17 +1,5 @@
 //! An instance's entities as component stores: one [`Entities`] on the sim, each store a map
-//! keyed by the client's entity id, so that it iterates in id order whatever the data says. A
-//! store exists only for a component that a prefab gives or that a system reads across kinds. The
-//! ability entities, the mobs, the dungeon props, the allies and the players' shared components
-//! live here (the rest of a player is the sim's player store).
-//! A `removal` replaces a `lifetime` (FACT `FUN_1406ed7f0`: one time, which each 0x220 sets anew).
-//!
-//! Four rules:
-//! 1. A system that emits events walks one id list once and branches on presence.
-//! 2. Mobs go by id and players by session; targets list mobs, then players, then minions, then
-//!    things.
-//! 3. [`Entities::spawn`] takes the ids its caller drew.
-//! 4. Only `spawn` adds an entity and only [`Entities::despawn`] removes one. `despawn`
-//!    destructures `Entities` with no `..`, so a new store it misses does not compile.
+//! keyed by the client's entity id, so that it iterates in id order whatever the data says.
 
 use std::collections::BTreeMap;
 use std::time::Instant;
@@ -32,7 +20,7 @@ use crate::mobs::parts::Parts;
 mod spawn;
 pub(crate) use spawn::Birth;
 
-/// An instance's component stores (module docs).
+/// An instance's component stores.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Entities {
     pub(crate) spawned: BTreeMap<EntityId, Spawned>,
@@ -125,8 +113,8 @@ pub(crate) enum Chain {
     /// A mob's, but for a mob's bullet: its hits are that mob's while it is in the world, and
     /// none after, and it wears by its f31 alone (`crate::ability_entities`).
     Mob,
-    /// A player's minion, or what one's chain cast: it wears and converts no block (ours;
-    /// no capture holds a summon's block hit).
+    /// A player's minion, or what one's chain cast: it wears and converts no block
+    /// (no capture holds a summon's block hit).
     Summon,
 }
 
@@ -145,7 +133,6 @@ pub(crate) struct Gone {
     pub(crate) at: [f32; 3],
     /// The players told of its birth.
     pub(crate) told: Vec<SessionId>,
-    /// Whether it held effects.
     pub(crate) held: bool,
     /// Its 0x216's hide, with whose flags it set.
     pub(crate) hide: Option<(EntityId, SlotHide)>,
@@ -154,7 +141,7 @@ pub(crate) struct Gone {
 }
 
 impl Entities {
-    /// Takes the entity `id` out of every store (module docs): what it was, `None` for one that
+    /// Takes the entity `id` out of every store: what it was, `None` for one that
     /// was not cast (a mob, a player, a prop or an ally, whose removal its caller tells) or is not
     /// there.
     pub(crate) fn despawn(&mut self, id: EntityId) -> Option<Gone> {
@@ -238,7 +225,7 @@ impl Entities {
         })
     }
 
-    /// When `id` goes (module docs): its `removal` where one is set, else its `lifetime`.
+    /// When `id` goes: its `removal` where one is set, else its `lifetime`.
     pub(crate) fn end(&self, id: EntityId) -> Option<Instant> {
         self.removal
             .get(&id)
@@ -263,7 +250,7 @@ impl Entities {
     }
 
     /// Whether `id` is a creature on the players' side, 0x0C f1 [`PLAYER_TEAM`]: a delve's NPC
-    /// ([`crate::mobs::MobSeed::team`]; FACT its prefab's team, every `npc/delve` NPC's). No hit
+    /// ([`crate::mobs::MobSeed::team`]; its prefab's team, every `npc/delve` NPC's). No hit
     /// lands on it and no chain counts it a foe (`Sim::landing`, `Sim::hostile`).
     pub(crate) fn players_side(&self, id: EntityId) -> bool {
         self.brain.contains_key(&id) && self.team.get(&id) == Some(&PLAYER_TEAM)

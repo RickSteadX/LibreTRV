@@ -13,13 +13,13 @@ use crate::ids::AccountId;
 use crate::items::ItemRow;
 use crate::profile::map_account_fk;
 
-/// A claim that waits for its player's CLAIM (FACT, `KClaimState` 0).
+/// A claim that waits for its player's CLAIM (`KClaimState` 0).
 pub const UNCLAIMED: i64 = 0;
-/// A claim paid (FACT, 2).
+/// A claim paid (2).
 pub const CLAIMED: i64 = 2;
-/// A waiting claim past its expiry (FACT, 3).
+/// A waiting claim past its expiry (3).
 pub const EXPIRED: i64 = 3;
-/// The Claimed and Expired rows an account keeps: as many as the window lists (FACT, 0x15e in
+/// The Claimed and Expired rows an account keeps: as many as the window lists (0x15e in
 /// `FUN_1401910d0`).
 pub const CLAIMS_KEPT: usize = 350;
 
@@ -54,7 +54,6 @@ pub enum ClaimWrite<'a> {
     /// The waiting claim of this id set to `state` as of `at`, its f9; one that is not waiting
     /// commits nothing.
     Set {
-        /// Its id.
         id: &'a str,
         /// Its new state.
         state: i64,
@@ -139,7 +138,7 @@ pub struct Claims<'s> {
 }
 
 impl Claims<'_> {
-    /// Stores `claim` under `account`'s next `seq` (its own is not read), then drops the
+    /// Stores `claim` under `account`'s next `seq` (its own is not read). Then drops the
     /// account's Claimed and Expired rows past the newest [`CLAIMS_KEPT`]; returns the `seq`.
     pub fn add(&mut self, account: AccountId, claim: &ClaimRow) -> Result<i64> {
         let tx = self.store.conn.transaction()?;
@@ -185,10 +184,6 @@ impl Claims<'_> {
     }
 
     /// Sets `account`'s waiting claim `id` to `state` as of `at`.
-    ///
-    /// # Errors
-    ///
-    /// [`StoreError::InvalidInput`] when it has no such waiting claim.
     pub fn set_state(&mut self, account: AccountId, id: &str, state: i64, at: i64) -> Result<()> {
         set(&self.store.conn, account, id, state, at)
     }

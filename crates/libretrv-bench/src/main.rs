@@ -1,7 +1,4 @@
-//! trv-bench: trvd's load benchmark. `run` runs the sweep in the scope tools/bench.sh makes;
-//! `check` says whether a run could start here and starts nothing; `stop` stops the units a run
-//! made, by the names its run.json records; `report` writes a run's report again, and `compare`
-//! compares two runs.
+//! trv-bench: trvd's load benchmark.
 
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -18,6 +15,11 @@ use libretrv_bench::run::Options;
 use libretrv_bench::units::{self, Split, cpu_list};
 use libretrv_bench::walker::Walk;
 use libretrv_bench::{ADDRESS, Ports, WORLD_PORTS};
+
+/// `$TRV_INSTALL`, or `Live` in the current folder.
+fn default_install() -> PathBuf {
+    std::env::var_os("TRV_INSTALL").map_or_else(|| PathBuf::from("Live"), PathBuf::from)
+}
 
 /// LibreTRV load benchmark: players walking in many worlds of the bench's own trvd.
 #[derive(Parser)]
@@ -83,11 +85,7 @@ struct RunArgs {
     #[command(flatten)]
     setup: Setup,
     /// The bench's own release trvd.
-    #[arg(
-        long,
-        value_name = "FILE",
-        default_value = "target/agents/bench/release/trvd"
-    )]
+    #[arg(long, value_name = "FILE", default_value = "target/bench/release/trvd")]
     trvd: PathBuf,
     /// The run's seed, which the walks and the sampled pairs follow.
     #[arg(long, default_value_t = 1)]
@@ -119,13 +117,8 @@ struct Setup {
     /// Where runs go [default: ~/.local/share/trv/bench].
     #[arg(long, value_name = "DIR")]
     out: Option<PathBuf>,
-    /// The game install's Live folder the bench's trvd reads; the default is read from the
-    /// current folder, the repo root.
-    #[arg(
-        long,
-        value_name = "DIR",
-        default_value = "target/agents/install-457/Live"
-    )]
+    /// The game install's Live folder the bench's trvd reads [default: $TRV_INSTALL].
+    #[arg(long, value_name = "DIR", default_value_os_t = default_install())]
     install: PathBuf,
     /// The protocol/ folder with the build profiles and schemas.
     #[arg(long, value_name = "DIR", default_value = "protocol")]

@@ -1,36 +1,36 @@
 //! Granny animation curves: the 19 curve data formats, decoded to knots and controls, and their
-//! evaluation as the 103-457 exe evaluates them (docs/research/w13c-granny-swings.md section 3).
+//! evaluation as the 103-457 exe evaluates them.
 //!
-//! A curve is a B-spline of degree 0 to 2 (the install has no other, OBSERVED) with one control
-//! per knot. FACT, the exe: the knot used at time t is the first one after t, the last one when
-//! none is (`FUN_1400d0d10`); a window of 2 × degree knots and controls about it is built, copying
-//! the first knot and control before the curve's start and the last ones after its end
-//! (`FUN_1400de5b0`, a curve that does not loop); then the samplers of `FUN_1400d7740`'s tables
-//! blend the controls: degree 0 takes control i, degree 1 (`FUN_1400d5130`) is linear between i-1
-//! and i, degree 2 (`FUN_1400d57f0`) is
+//! A curve is a B-spline of degree 0 to 2 (the install has no other) with one control per knot. In
+//! the exe the knot used at time t is the first one after t, the last one when none is
+//! (`FUN_1400d0d10`). A window of 2 * degree knots and controls about it is built. It copies the
+//! first knot and control before the curve's start and the last ones after its end
+//! (`FUN_1400de5b0`, a curve that does not loop). Then the samplers of `FUN_1400d7740`'s tables
+//! blend the controls. Degree 0 takes control i, degree 1 (`FUN_1400d5130`) is linear between i-1
+//! and i, and degree 2 (`FUN_1400d57f0`) is:
 //!
 //! ```text
 //! a = (t - k[i-2]) / (k[i] - k[i-2])    b = (t - k[i-1]) / (k[i] - k[i-1])
-//! w = a + b - a·b                       c = b · (t - k[i-1]) / (k[i+1] - k[i-1])
-//! value = (1 - w)·p[i-2] + (w - c)·p[i-1] + c·p[i]
+//! w = a + b - a * b                       c = b * (t - k[i-1]) / (k[i+1] - k[i-1])
+//! value = (1 - w) * p[i-2] + (w - c) * p[i-1] + c * p[i]
 //! ```
 //!
-//! A quaternion curve's controls are first put in one hemisphere, each turned towards the one before
-//! it (FACT, `FUN_1400ba020`), and the result is normalised (INFERRED from the normalising sampler
-//! table at `0x141230ae0`). The `D4n*` scale and offset pairs are the exe's table at `0x1412324c0`
-//! (FACT).
+//! A quaternion curve's controls are first put in one hemisphere, each turned towards the one
+//! before it (`FUN_1400ba020`). The result is then normalised (see the normalising sampler table at
+//! `0x141230ae0`). The `D4n*` scale and offset pairs are the exe's table at `0x1412324c0`.
 //!
-//! The formats' layouts are read through the member names the file's own type definitions give;
-//! the encodings follow LSLib (Norbyte, MIT License, `LSLib/Granny/Model/CurveData`, as knowledge:
-//! knots of the quantised formats are `k / OneOverKnotScale`, controls `c · scale + offset`, the
-//! 15- and 7-bit quaternions of `D4n*` through the scale and offset tables below).
+//! The formats' layouts are read through the member names the file's own type definitions give.
+//! The encodings follow LSLib (Norbyte, MIT License, `LSLib/Granny/Model/CurveData`, as
+//! knowledge). Knots of the quantised formats are `k / OneOverKnotScale`, and controls `c *
+//! scale + offset`. The 15- and 7-bit quaternions of `D4n*` go through the scale and offset
+//! tables below.
 
 use super::{GrannyError, Kind, Object};
 
-/// How many knots one curve may have (ours; the install's longest swing curves have under 100).
+/// How many knots one curve may have (the install's longest swing curves have under 100).
 pub const MAX_KNOTS: usize = 4096;
 
-/// The `D4n*` formats' scale table (FACT, LSLib's restatement of Granny's).
+/// The `D4n*` formats' scale table (LSLib's restatement of Granny's).
 const QUAT_SCALES: [f32; 16] = [
     std::f32::consts::SQRT_2,
     0.707_106_77,
@@ -77,7 +77,7 @@ pub enum Channel {
     Position,
     /// An orientation quaternion, x y z w.
     Orientation,
-    /// A 3×3 scale-shear matrix, row major.
+    /// A 3x3 scale-shear matrix, row major.
     ScaleShear,
 }
 
@@ -92,7 +92,6 @@ impl Channel {
         }
     }
 
-    /// Its identity value.
     #[must_use]
     pub fn identity(self) -> Vec<f32> {
         match self {
@@ -110,7 +109,7 @@ pub enum Curve {
     Identity,
     /// One value at every time.
     Constant(Vec<f32>),
-    /// A B-spline (module docs).
+    /// A B-spline.
     Spline {
         /// 0, 1 or 2.
         degree: u8,
@@ -121,7 +120,7 @@ pub enum Curve {
     },
 }
 
-/// The curve formats, by the number in their header (FACT, LSLib's `CurveFormat`; the exe names
+/// The curve formats, by the number in their header (LSLib's `CurveFormat`; the exe names
 /// each in its curve table at `0x14138f2d8`, `DaK32fC32f`, `DaIdentity`... `D4nK8uC7u`).
 const FORMATS: [&str; 19] = [
     "DaKeyframes32f",
@@ -191,12 +190,6 @@ fn reals_array(object: &Object<'_>, name: &'static str) -> Result<Vec<f32>, Gran
 impl Curve {
     /// Decodes the curve whose `CurveData` object (the variant a `curve2` points to) is `data`,
     /// for `channel`; a null curve is the identity.
-    ///
-    /// # Errors
-    ///
-    /// [`GrannyError::Curve`] for an unknown format, a degree above 2, a size that does not fit
-    /// the channel, more than [`MAX_KNOTS`] knots, knots out of order or values that are not
-    /// finite.
     pub fn read(data: Option<Object<'_>>, channel: Channel) -> Result<Self, GrannyError> {
         let Some(data) = data else {
             return Ok(Self::Identity);
@@ -526,7 +519,7 @@ mod tests {
             .flat_map(|&x| [x, 0.0, 0.0])
             .collect();
         let c = spline(2, &knots, &controls);
-        // t = 2.5: i = 3; a = (2.5-1)/(3-1) = 0.75, b = 0.5, w = 0.875, c = 0.5·0.5/2 = 0.125.
+        // t = 2.5: i = 3; a = (2.5-1)/(3-1) = 0.75, b = 0.5, w = 0.875, c = 0.5 * 0.5/2 = 0.125.
         let expect = 0.125 * 1.0 + 0.75 * 4.0 + 0.125 * 9.0;
         assert!((c.sample(2.5, Channel::Position)[0] - expect).abs() < 1e-5);
         // At a knot the curve is continuous.
@@ -536,7 +529,7 @@ mod tests {
     }
 
     #[test]
-    fn quaternions_blend_in_one_hemisphere_and_normalise() {
+    fn quaternions_blend_same_hemisphere() {
         let c = spline(1, &[0.0, 1.0], &[0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, -1.0]);
         // q and -q are one rotation: the blend stays the identity.
         let v = c.sample(0.5, Channel::Orientation);
@@ -550,7 +543,7 @@ mod tests {
 
     #[test]
     fn packed_quaternions_unpack() {
-        // Selector 0 everywhere: scale √2/32767, offset -√2/2. Values of half range are 0.
+        // Selector 0 everywhere: scale sqrt(2)/32767, offset -sqrt(2)/2. Values of half range are 0.
         let t = [(QUAT_SCALES[0] / 32_767.0, QUAT_OFFSETS[0]); 4];
         let mid = 16_384;
         // Missing component 3 (w): b and c top bits 1, 1; positive.

@@ -1,12 +1,5 @@
 //! A player's ability inbox: the ability inputs of its game connection, in the order they came,
 //! for the world host to hand libretrv-world.
-//!
-//! The connection pushes each input with its arrival ([`Inbox::push`]) and posts a drain under
-//! its relay bound (`crate::world::actions`); the world host drains every inbox again at each
-//! world tick ([`super::host::WorldHost::think`]). A post the bound drops loses nothing: its inputs
-//! wait for the next drain. Past [`INBOX_CAPACITY`] waiting inputs an input is dropped and
-//! counted, but a quick-slot mode, the world's state, not an act: the latest waits in the place of
-//! any older one (ours).
 
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
@@ -16,12 +9,11 @@ use libretrv_world::abilities::AbilityInput;
 
 use crate::net::lock;
 
-/// Most inputs one inbox holds waiting; ours. A client has at most the official queue's 10
-/// begins, ends and RPCs and a few more in flight (FACT, the queue's cap of
-/// docs/research/abilities-icemage.md section 3.2).
+/// Most inputs one inbox holds waiting. A client has at most the official queue's 10
+/// begins, ends and RPCs and a few more in flight (the queue's cap).
 pub(crate) const INBOX_CAPACITY: usize = 64;
 
-/// One player's inbox, shared by its game connection and the world host (module docs).
+/// One player's inbox, shared by its game connection and the world host.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct Inbox(Arc<Mutex<Waiting>>);
 
@@ -44,7 +36,7 @@ struct Waiting {
 impl Inbox {
     /// Keeps `input`, arrived at `at`, behind the others; `false`, the input dropped and
     /// counted, when [`INBOX_CAPACITY`] are waiting, but a mode, kept in the place of any waiting
-    /// mode (module docs).
+    /// mode.
     pub(crate) fn push(&self, input: AbilityInput, at: Instant) -> bool {
         let mut waiting = lock(&self.0);
         let full = waiting.inputs.len() >= INBOX_CAPACITY;
@@ -118,7 +110,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn past_the_capacity_an_input_is_dropped_and_counted() {
+    fn overflow_drops_and_counts() {
         let inbox = Inbox::default();
         let now = Instant::now();
         let other = |counter| AbilityInput::Other {

@@ -1,49 +1,47 @@
-# The path phase (D3a): the crowd rule, the monoliths, the checkpoint and the players' presence stamps, read by
-# libretrv-world's delves::{path, crowd, rooms, monolith, checkpoint, presence}. One owner (D3a). The objective's own
-# numbers (the npckills share, the checkpoints' rooms, the monolith rooms, the crowd's fraction and radius) are
-# plan.yaml's `objectives`. Marks per value: FACT (exe, install) | OBSERVED (capture 20261208T181912Z, client 103-475,
-# runs 1-4) | INFERRED | ours.
-src: plan.md D3a; gap-2-6 §3.3; gap-2-7 §1.3; gap-2-10 §4.1; gap-1-10 §1, §2, §4; gap-2-9 §5.4; gap-2-12 §1.4, §4
+# The path phase: the crowd rule, the monoliths, the checkpoint and the players' presence stamps, read by
+# libretrv-world's delves::{path, crowd, rooms, monolith, checkpoint, presence}.
+src: the delve capture (client 103-475, runs 1-4); the rest chosen here
 
-# The crowd: required = clamp(round(Σ presence shares × fraction), min, max) (FACT FUN_1405bfdb0); a player counts,
-# for good, once its last known feet stand within radius + slack of the lair point P on a heartbeat while fewer than
-# required count (`feet_slack`, INFERRED 10 of 10), or within the radius of P lifted by `lift` (`lifted_centre`, the
-# alternative that also gives 10 of 10; gap-2-6 §3.3).
+# The crowd: required = clamp(round(Σ presence shares * fraction), min, max) (FUN_1405bfdb0). A
+# player counts for good once its last known feet stand within radius + slack of the lair point P
+# on a heartbeat. That holds only while fewer than required count. That's `feet_slack`. The
+# alternative, `lifted_centre`, counts feet within the radius of P lifted by `lift`. Both fit the
+# official server.
 crowd:
-  min: 1                   # FACT FUN_1405bfdb0
-  max: 8                   # FACT FUN_1405bfdb0
-  rule: feet_slack         # INFERRED gap-2-6 §3.3 (a level walk-in capture would settle it)
-  slack: 3.5               # INFERRED gap-2-6 §3.3: 33.5 from the feet with radius 30
-  lift: 6.75               # INFERRED gap-2-6 §3.3: lifted_centre's P + (0, 6.75, 0)
+  min: 1                   # FUN_1405bfdb0
+  max: 8                   # FUN_1405bfdb0
+  rule: feet_slack         # Inferred (a level walk-in capture would settle it)
+  slack: 3.5               # Inferred: 33.5 from the feet with radius 30
+  lift: 6.75               # Inferred: lifted_centre's P + (0, 6.75, 0)
 
-# A path room's mobs: born at tier start on its homes (D1a's index), but a monolith room's, which its monolith wakes.
+# A path room's mobs: born at tier start on its homes (the ground's index), but a monolith room's, which its monolith wakes.
 rooms:
-  mob_kind: 44             # OBSERVED gap-2-9 §5.1: a standing path mob's full form is kind 44
+  mob_kind: 44             # Seen: a standing path mob's full form is kind 44
 
-# A monolith room's device, and the pack its use wakes (gap-2-10 §4.1).
+# A monolith room's device, and the pack its use wakes.
 monolith:
-  prefab: placeable/deco/delve/monolith_interactable    # OBSERVED 8 of 8
-  beam: Particles/environment_tutorial_tower_beam.pkfx   # OBSERVED 0x2C f0 until its activation (gap-2-9 §5.4)
-  offset: [0.5, 0.0, 0.5]  # OBSERVED gap-2-12 §1.4: a tag-16 anchor + (0.5, 0, 0.5), 8 of 8; the slot drawn uniformly (ours)
-  reply_ms: [85, 129]      # OBSERVED 8 activations: BeginOrQueueInteraction → the pack's frame
-  animation_awake: 4       # OBSERVED gap-2-9 §5.3: 0x52 s0 f2 in the awake re-sends
+  prefab: placeable/deco/delve/monolith_interactable    # Seen 8 of 8
+  beam: Particles/environment_tutorial_tower_beam.pkfx   # Seen 0x2C f0 until its activation
+  offset: [0.5, 0.0, 0.5]  # Seen: a tag-16 anchor + (0.5, 0, 0.5), 8 of 8; the slot drawn uniformly
+  reply_ms: [85, 129]      # Seen 8 activations: BeginOrQueueInteraction -> the pack's frame
+  animation_awake: 4       # Seen: 0x52 s0 f2 in the awake re-sends
 
-# A tier's checkpoint (gap-1-10 §2; entry.md §6).
+# A tier's checkpoint.
 checkpoint:
-  prefab: placeable/deco/delve/checkpoint_interactable  # OBSERVED runs 1-4
-  offset: [0.5, 0.0, 0.5]  # OBSERVED: the start's tag-14 cell + (0.5, 0, 0.5), (46.5, 219, 30.5)
-  yaw: 180.0               # OBSERVED 0x2E f6 (0, 1, 0, 1e-6)
-  title: $DelveCheckpoint_Title      # OBSERVED 0xCE f0
-  text: $DelveCheckpoint_Text        # OBSERVED 0xCE f1 at a woken send, before its first tick
-  inactive: $DelveCheckpoint_Inactive  # OBSERVED 0xCE f1 before the tier's first clear
-  active: $DelveCheckpoint_Active      # OBSERVED 0xCE f1 after it
-  arrive: [0.5, 0.0, 0.5]  # OBSERVED: TeleportTo the highest cleared room's tag-15 cell + (0.5, 0, 0.5)
-  arrive_yaw: 1.5707964    # OBSERVED TeleportTo param (5, π/2)
-  activate_ms: [240, 1250] # OBSERVED gap-1-10 §2: 0x3BC f0 after the first clear (its own ~1.34 s tick)
-  restore_ms: [30, 1130]   # OBSERVED gap-2-9 §5.4: f1 and the text back after a woken send
-  animation_awake: 4       # OBSERVED gap-2-9 §5.3: 0x52 s0 f2 in the awake re-sends
+  prefab: placeable/deco/delve/checkpoint_interactable  # Seen runs 1-4
+  offset: [0.5, 0.0, 0.5]  # The start's tag-14 cell + (0.5, 0, 0.5), (46.5, 219, 30.5)
+  yaw: 180.0               # Seen 0x2E f6 (0, 1, 0, 1e-6)
+  title: $DelveCheckpoint_Title      # Seen 0xCE f0
+  text: $DelveCheckpoint_Text        # Seen 0xCE f1 at a woken send, before its first tick
+  inactive: $DelveCheckpoint_Inactive  # Seen 0xCE f1 before the tier's first clear
+  active: $DelveCheckpoint_Active      # Seen 0xCE f1 after it
+  arrive: [0.5, 0.0, 0.5]  # TeleportTo the highest cleared room's tag-15 cell + (0.5, 0, 0.5)
+  arrive_yaw: 1.5707964    # Seen TeleportTo param (5, π/2)
+  activate_ms: [240, 1250] # Seen: 0x3BC f0 after the first clear (its own ~1.34 s tick)
+  restore_ms: [30, 1130]   # Seen: f1 and the text back after a woken send
+  animation_awake: 4       # Seen: 0x52 s0 f2 in the awake re-sends
 
-# DelvePlayerData f2 stamps (gap-1-10 §4).
+# DelvePlayerData f2 stamps.
 presence:
-  move_block: 1.0          # INFERRED: a move of more than 0.34 and about 1 block or less stamps at the next heartbeat
-  postpath_ms: 16          # ours, the median of OBSERVED 9-90 ms: pd.f2 = T.f1 + this at postpath
+  move_block: 1.0          # Inferred: a move of more than 0.34 and about 1 block or less stamps at the next heartbeat
+  postpath_ms: 16          # the median of seen 9-90 ms: pd.f2 = T.f1 + this at postpath

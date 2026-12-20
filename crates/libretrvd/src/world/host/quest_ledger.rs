@@ -1,38 +1,6 @@
-//! One owner of a player's quest record, its [`QuestLedger`]: the live [`Adventurer`] of a session
-//! (its adventures, its threads' steps, its completions), which nothing changes but through it.
-//!
-//! - **Events.** What the player does reaches the record through [`WorldHost::adventure_event`]
-//!   alone. Outside a change it moves the held objectives at once, each step told (f6 op 2). While
-//!   a change runs, an event is kept ([`Raised`]) and applied after the change's own work, so that
-//!   nothing a change raises (a claim's items, a step's experience and its level-up, an unlock, a
-//!   title, a club's credit, a completion) is lost to it or applied to a record it then replaces.
-//! - **Changes.** An accept, a track, a give-up, a hide, a completion, a thread's step, an admin's
-//!   change, a day's roll and an end each run as one change ([`WorldHost::quest_change`]): its own
-//!   work on the record in place, then what it raised applied and every objective then met
-//!   completed, to a fixpoint (a cascade of gates and next steps ends in the same call), then the
-//!   record written. A completion is its own part of the change: its frame is
-//!   `OnCompletedObjective`, the claim's goods, then one own update of 0x23A and the claim's
-//!   receipt (OBSERVED order).
-//! - **Telling.** What the client is told is the difference between the record as it was last told
-//!   and as it is ([`told`]), written with `protocol::objectives`' forms: told and stored cannot
-//!   differ.
-//! - **Holding.** Every hold (an accept, a thread's next step, a join's thread, a cycle) starts its
-//!   objective by one rule (`libretrv_world::adventures`): a metric from its counter now, a reached
-//!   kind or a collection unlock from the player's standing now ([`super::golden_thread`]'s
-//!   `Standing`).
-//! - **Payment.** A completion's claim is paid with the record's mark in one commit; a claim the
-//!   store or the catalog refuses waits in the Claims window as a full bag's does, and one even the
-//!   window cannot take rides with the record (`owed`) until a write can put it there. A payment
-//!   never holds a step (ours).
-//! - **Writing.** A change writes the record at its end; play's steps wait at most [`CHECKPOINT`]
-//!   (ours); a leave writes what is left, and a leave that cannot write hands the record over with
-//!   the account's seat (`unsaved`).
-//! - **Joining.** The stored record is read; one that does not read is kept aside under another
-//!   key, logged, and the player starts from what still reads of it. Each thread trvd runs is then
-//!   repaired: either its last step is completed or exactly one step the book defines is held.
-//! - **Refusals.** Every `RequestAdventure` ends in an accept or a line the player sees: the
-//!   client's own text where one fits, else a short one of ours (data/adventures.yaml
-//!   `refusals`), counted for the telemetry.
+//! The single owner of a player's quest record, its [`QuestLedger`]: the live [`Adventurer`] of a
+//! session (its adventures, its threads' steps, its completions). Nothing changes the record except
+//! through it.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -58,18 +26,17 @@ use crate::protocol::objectives::{self, OBJECTIVES_COMPONENT};
 use crate::protocol::{self, delta_update, entity_update};
 use crate::world::content::Claiming;
 
-/// How long play's steps wait in memory before their record is written (ours): a crash loses at
+/// How long play's steps wait in memory before their record is written: a crash loses at
 /// most this much of a step's progress.
 pub(super) const CHECKPOINT: Duration = Duration::from_secs(30);
 
-/// The most completions one change runs (ours): a cascade longer than any thread is a loop, whose
+/// The most completions one change runs: a cascade longer than any thread is a loop, whose
 /// rest waits for the tick.
 const SETTLE_MOST: usize = 256;
 
-/// A player's quest record and its owner's bookkeeping (module docs).
+/// A player's quest record and its owner's bookkeeping.
 #[derive(Debug, Default)]
 pub(crate) struct QuestLedger {
-    /// The record.
     record: Adventurer,
     /// Since when it holds a change not written; `None` once written.
     dirty: Option<Instant>,
@@ -90,7 +57,6 @@ impl QuestLedger {
         }
     }
 
-    /// The record.
     pub(crate) fn record(&self) -> &Adventurer {
         &self.record
     }
@@ -132,13 +98,10 @@ fn by_id(record: &Adventurer) -> BTreeMap<String, &Held> {
         .collect()
 }
 
-/// What the own entity `own`'s client is told of its record going from `before` to `after`
-/// (module docs), `done` the completion this part of a change made, told in its own delta
+/// What the player's own entity `own`'s client is told of its record going from `before` to
+/// `after`. `done` is the completion this part of a change made, told in its own delta
 /// (`objectives::completed_delta`, with the next step held with it, the tracked one and its
-/// category's count). The rest, in order: f11 whole when a count moved otherwise, the states and
-/// completions taken out and put in (`objectives::changed`: an accept, a give-up, an end, a
-/// thread's change, a gate), any other completion, each step's progress (`steps`), each hidden
-/// flag. Every map's count is the count after its update.
+/// category's count).
 fn told(
     book: &Activities,
     own: u64,
@@ -316,11 +279,10 @@ impl WorldHost {
         }
     }
 
-    /// Runs `change` on `session`'s record as one change (module docs): its own work, then what it
-    /// raised applied and what that met completed, to a fixpoint (none when not `telling`: a
-    /// join's, whose completions wait for the tick; what was met before the change waits for the
-    /// tick too), the difference told when `telling`, the record written. A change asked for while
-    /// another runs is part of it. `None` without a record.
+    /// Runs `change` on `session`'s record as one change: its own work, then what it raised
+    /// applied and what that met completed, to a fixpoint. None when not `telling`: a join's,
+    /// whose completions wait for the tick. What was met before the change waits for the tick
+    /// too. The difference is told when `telling`, and the record is written.
     pub(super) fn quest_change<R>(
         &mut self,
         store: &mut Store,
@@ -352,8 +314,7 @@ impl WorldHost {
 
     /// Runs `edit` on `session`'s record where no store is at hand (an effect's change, routed
     /// with the world's events): told at once, written at the next checkpoint, what it meets
-    /// completed at the next tick (module docs). In a running change, part of it. `None` without
-    /// a record.
+    /// completed at the next tick.
     pub(super) fn quest_edit<R>(
         &mut self,
         session: SessionId,
@@ -413,7 +374,7 @@ impl WorldHost {
 
     /// The end of `session`'s change: its kept events applied, then, when `completing`, each
     /// objective met but those `met` before it completed, the events each completion raises
-    /// applied in turn, until none is (module docs).
+    /// applied in turn, until none is.
     fn settle(&mut self, store: &mut Store, session: SessionId, completing: bool, met: &[String]) {
         for _ in 0..SETTLE_MOST {
             self.drain(session);
@@ -474,10 +435,10 @@ impl WorldHost {
     }
 
     /// Completes `session`'s player's held objective `id` now, in the running change (module
-    /// docs): done, its thread's next step held at the player's standing now, its claim paid (or
-    /// waiting), its club's credit, its class experience and its titles given, what they raised
-    /// applied, then told in its frame; its completion raised for what waits on it. Whether it
-    /// completed.
+    /// docs). It is done, and its thread's next step held at the player's standing now. Its
+    /// claim is paid (or waiting), and its club's credit, its class experience and its titles
+    /// given. What they raised is applied, then told in its frame. Its completion is raised for
+    /// what waits on it.
     pub(super) fn complete_one(&mut self, store: &mut Store, session: SessionId, id: &str) -> bool {
         // What changed before it is told before it, so that its frame tells it alone.
         self.tell_quests(session);
@@ -509,7 +470,7 @@ impl WorldHost {
         self.objective_titles(store, account, &done.id);
         // What the pay raised moves the record before it is told: the claim's items count toward
         // what is held after it, the next step among them, whose state then carries them
-        // (OBSERVED: expertise_fluxion_03's dragon coins in expertise_fluxion_04's state).
+        // (expertise_fluxion_03's dragon coins in expertise_fluxion_04's state).
         self.drain(session);
         let (told, telling) = self.told_now(session, Some(&done));
         let mut frame = vec![objectives::completed_event(own, &done.id)];
@@ -540,8 +501,8 @@ impl WorldHost {
     }
 
     /// Pays `done`'s claim to `session`'s player at `now`, with its record's mark in the same
-    /// commit (module docs): its Adventurine raised by AdventurineGainBoost (its donations are
-    /// used on grant, `bag`); a claim the store or the catalog refuses waits in the Claims window
+    /// commit. Its Adventurine is raised by AdventurineGainBoost (its donations are used on
+    /// grant, `bag`). A claim the store or the catalog refuses waits in the Claims window
     /// ([`WorldHost::claim_waits`]). What it gave, for the completion's frame.
     fn pay(
         &mut self,
@@ -597,8 +558,8 @@ impl WorldHost {
     }
 
     /// The claim `key` of a completion of `session`'s player that was not paid waits in its Claims
-    /// window, with the record's mark, as a full bag's does; when the store refuses that too, the
-    /// record carries it (`owed`) until a write puts it there (module docs).
+    /// window, with the record's mark, as a full bag's does. When the store refuses that too, the
+    /// record carries it (`owed`) until a write puts it there.
     fn claim_waits(
         &mut self,
         store: &mut Store,
@@ -639,8 +600,8 @@ impl WorldHost {
         }
     }
 
-    /// Writes `account`'s `record`, its `owed` claims into the Claims window in the same commit
-    /// (module docs): the rows stored, `None` when the store refused.
+    /// Writes `account`'s `record`, its `owed` claims into the Claims window in the same commit:
+    /// the rows stored, `None` when the store refused.
     fn write_quests(
         &self,
         store: &mut Store,
@@ -704,7 +665,7 @@ impl WorldHost {
         }
     }
 
-    /// The store thread's timer (module docs): each record whose play moved it at least
+    /// The store thread's timer: each record whose play moved it at least
     /// [`CHECKPOINT`] before `now` is written (every unwritten one for `None`, a flush), and each
     /// record a leave could not write is tried again.
     pub(crate) fn checkpoint_quests(&mut self, store: &mut Store, now: Option<Instant>) {
@@ -730,8 +691,8 @@ impl WorldHost {
         }
     }
 
-    /// Writes a leaving player's ledger `quests` of `account` when it holds a change not written;
-    /// a record the store refuses waits in this host for the next flush, and goes with the
+    /// Writes a leaving player's ledger `quests` of `account` when it holds a change not written.
+    /// A record the store refuses waits in this host for the next flush. It goes with the
     /// account's seat when its player left for good (`unsaved`).
     pub(super) fn quests_at_leave(
         &mut self,
@@ -748,9 +709,9 @@ impl WorldHost {
         }
     }
 
-    /// `account`'s stored record (module docs): the default for none; one that does not read kept
-    /// aside under `adventures_unread_<ms>`, logged, and what still reads of it taken, marked
-    /// repaired. `None` when the store cannot be read.
+    /// `account`'s stored record: the default for none; one that doesn't read kept aside
+    /// under `adventures_unread_<ms>`, logged, and what still reads of it taken, marked
+    /// repaired. `None` when the store can't be read.
     fn read_quests(&mut self, store: &mut Store, account: AccountId) -> Option<(Adventurer, bool)> {
         let profile = store.profile().load(account);
         let profile = profile.inspect_err(|error| warn!(%error, %account, "adventures not read"));
@@ -773,11 +734,11 @@ impl WorldHost {
         }
     }
 
-    /// `session`'s player's record at its join (module docs): the one a leave here could not
-    /// write, else the store's; its day rolled, the ended ones and those done before gone, the
-    /// threads it lacks given and each thread repaired at its standing now, the cyclic ones held,
-    /// the tracker off a hidden step, the event gates put; written when that changed it. No record
-    /// when the store cannot be read.
+    /// `session`'s player's record at its join: the one a leave here could not write, else the
+    /// store's. Its day is rolled, and the ended ones and those done before are gone. The threads
+    /// it lacks are given, and each thread is repaired at its standing now. The cyclic ones are
+    /// held, the tracker is off a hidden step, and the event gates are put. It is written when
+    /// that changed it.
     pub(super) fn quests_at_join(&mut self, store: &mut Store, session: SessionId) {
         let Some(account) = self.members.get(&session).map(|member| member.account) else {
             return;
@@ -816,7 +777,7 @@ impl WorldHost {
         self.write_ledger(store, session);
     }
 
-    /// Answers `session`'s player's refused `RequestAdventure` where it sees it (module docs): the
+    /// Answers `session`'s player's refused `RequestAdventure` where it sees it: the
     /// line data/adventures.yaml `refusals` gives `refusal`, a `$` key the client's own text.
     pub(super) fn refuse_request(&mut self, session: SessionId, refusal: &Refusal) {
         let name = format!("{refusal:?}");

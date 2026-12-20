@@ -1,58 +1,57 @@
-# A run's players (D3c): their deaths and respawns, the world's shutdown lines, their DelvePlayerData and the
-# experience a delve pays. Read by libretrv-world's delves::{death, shutdown, dpd, xp}. One owner (D3c). Sources:
-# target/agents/notes/delves plan.md D3c, gap-1-10 §3, gap-2-2 §1.5-§3, gap-2-3 §1, gap-2-4 §2, gap-2-8 §1. FACT is
-# the exe or the install, OBSERVED the 2026-12-08 capture (client 103-475, runs 1-4), INFERRED a reading of it, ours
-# a choice where nothing tells.
-src: target/agents/notes/delves/plan.md D3c
+# A run's players: their deaths and respawns, the world's shutdown lines, their DelvePlayerData and the experience a
+# delve pays.
+src: the delve capture (client 103-475, runs 1-4), the exe and the install; the rest chosen here
 
-# A death (gap-1-10 §3): the 0x36 gate held this long, then the player comes back on its own at its tier's
+# A death: the 0x36 gate held this long, then the player comes back on its own at its tier's
 # forward-most cleared room (else the tier's start block), facing as the checkpoint's teleport does.
 death:
-  gate_s: 5.0                 # FACT the respawn controller's 0x3b8 s1 f1 (the client's timer); INFERRED the server's
-  epitaph:                    # FACT install keys (delve.binfab); ours which one a death takes
+  gate_s: 5.0                 # The respawn controller's 0x3b8 s1 f1 (the client's timer)
+  epitaph:                    # install keys (delve.binfab); which one a death takes is chosen here
     title: $Delve_EpitaphTitle          # "{0}'s tombstone", {0} the player's name
     lair: $Delve_EpitaphLair            # a death in a boss fight, {0} the boss's name
     monster: $Delve_EpitaphMonsterName  # killed by a mob, {0} its name
     path: $Delve_EpitaphPath            # else, {0} the tier's name
 
-# The world's shutdown at 0x3AC f13 (gap-2-4 §2): one #INFO line at f13 − now = each point, on the first heartbeat
+# The world's shutdown at 0x3AC f13: one #INFO line at f13 - now = each point, on the first heartbeat
 # at or after it, then the close and a transfer of each player to its hub.
 shutdown:
-  points: [900, 600, 300, 120, 60, 30, 10]  # ours; 900 FACT the HUD's switch (FUN_1401fc7b0)
-  plain:                      # FACT keys; ours while 0x3AC f15 or f16 is set
+  points: [900, 600, 300, 120, 60, 30, 10]  # 900 the HUD's switch (FUN_1401fc7b0)
+  plain:                      # install keys; used while 0x3AC f15 or f16 is set
     minutes: $Delve_TierShutdown_InMinutes
     minutes_seconds: $Delve_TierShutdown_InMinutesAndSeconds
     seconds: $Delve_TierShutdown_InSeconds
-  unstoppable:                # FACT keys; ours after the boss, a stopped tier or the depth cap's station
+  unstoppable:                # install keys; used after the boss, a stopped tier or the depth cap's station
     minutes: $Delve_TierShutdown_unstoppable_InMinutes
     minutes_seconds: $Delve_TierShutdown_unstoppable_InMinutesAndSeconds
     seconds: $Delve_TierShutdown_unstoppable_InSeconds
 
-# DelvePlayerData (gap-2-2 §2-§3): f9 = Major + major_offset at entry (295 = 292 + 3, 4 of 4 runs), +1 at each
-# boss death; f14 +postpath_f14 at the postpath, +boss_f14 at the boss death (OBSERVED every tier, the late kill
-# too); f7/f8 private_slots in a private delve (OBSERVED 0/1, 3 of 3; U what they index), the karma entries' own
-# indices in a public one (OBSERVED 66/67 run 4).
+# DelvePlayerData: f9 = Major + major_offset at entry (295 = 292 + 3), +1 at each boss death. f14
+# gets +postpath_f14 at the postpath and +boss_f14 at the boss death. f7/f8 are private_slots in a
+# private delve (0/1; what they index is unknown). In a public one they're the karma entries' own
+# indices (66/67).
 dpd:
-  major_offset: 3             # OBSERVED
-  private_slots: [0, 1]       # OBSERVED
-  postpath_f14: 1             # OBSERVED
-  boss_f14: 3                 # OBSERVED
+  major_offset: 3
+  private_slots: [0, 1]
+  postpath_f14: 1
+  boss_f14: 3
 
-# Experience (gap-2-3 §1, gap-2-8 §1), official amounts before boosts and tuning.yaml's xp.slowdown.
+# Experience, official amounts before boosts and tuning.yaml's xp.slowdown.
 xp:
-  # A path kill: floor(the prefab's 0x4E f11 × kill[zone]) plus a bonus drawn per kill, each with its share (OBSERVED
-  # shares of runs 1-4; U the cause); a zone without a row takes the nearest's (ours, the lower on a tie).
-  # kill: by zone level, the row the observed bases floor to at 0.2 (2 at 1, 16 at 7, 32 at 12 and 13; INFERRED);
-  # tuning.yaml's xp.kill was this row until the DW's 126 at 12 (OBSERVED) replaced it there.
+  # A path kill: floor(the prefab's 0x4E f11 * kill[zone]) plus a bonus drawn per kill, each with
+  # its share. The bonus's cause is unknown. A zone without a row takes the nearest's (the lower on
+  # a tie). kill: by zone level, the row the official bases floor to at 0.2 (2 at 1, 16 at 7, 32 at
+  # 12 and 13). tuning.yaml's xp.kill was this row until the Drowned World's 126 at 12 replaced it
+  # there.
   kill: [6, 12, 19, 28, 41, 54, 67, 81, 94, 110, 126, 144, 163, 163, 163, 163]
   kill_bonus:
-    1: {2: 0.87, 3: 0.09}     # OBSERVED 4 ×221, 5 ×23, 2 ×10
-    7: {2: 0.58}              # OBSERVED 18 ×87, 16 ×62
-    12: {2: 0.95}             # OBSERVED 34 ×118, 32 ×6
-    13: {2: 1.0}              # OBSERVED 34 ×99
-  # A boss's kill at the zone levels seen (OBSERVED, the same for every boss of a run); geometric between them,
-  # flat past the ends (ours).
+    1: {2: 0.87, 3: 0.09}     # Seen 4 * 221, 5 * 23, 2 * 10
+    7: {2: 0.58}              # Seen 18 * 87, 16 * 62
+    12: {2: 0.95}             # Seen 34 * 118, 32 * 6
+    13: {2: 1.0}              # Seen 34 * 99
+  # A boss's kill at the zone levels seen (the same for every boss of a run); geometric between them,
+  # flat past the ends.
   boss: {1: 144, 7: 3168, 12: 14688, 13: 16157}
-  # The path's end: share × the class's experience to its next level (its Paragon step at the cap) in the postpath
-  # frame (OBSERVED 87,210 = 0.03 × 2,907,000, 4 of 4 at zones 12-13, 0 of 6 at zones 1 and 7; INFERRED the gate).
+  # The path's end: share * the class's experience to its next level (its Paragon step at the cap)
+  # in the postpath frame. For example 87,210 = 0.03 * 2,907,000. Officially it paid at zones 12-13
+  # but not at zones 1 and 7; the gate between them is a guess.
   path_end: {share: 0.03, zone_from: 12}

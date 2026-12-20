@@ -1,20 +1,12 @@
-//! The exe's noise nodes the families and the Drowned World's tint use (design wg2 3.14): the 2D
-//! and 3D simplex kernels, the `simplex` node's summed octaves on the plane and in space, the
-//! `sampler` with its linear ramp (offset, scale, output range), the `smoothtwostep2x` ramp's
-//! curve, `bomb` (rotated copies of a child stamped around jittered points) and the `parametric`
-//! `spiral`. Ported from the worldgen probe's port of the 103-457 exe
-//! (target/agents/worldgen-probe/src/noise.rs, itself checked bit for bit against the exe's own
-//! code), in the exe's operation order and `f32`/`f64` split. The other node types, modes and
-//! ramps are left out: no family takes them.
-//!
-//! The kernels are exact arithmetic and stay bit-exact with the exe. Where the exe calls the C
-//! runtime (`sinf`/`cosf` in `bomb`, `atan2f`, `sinf` and `powf` in `spiral`), this port calls
-//! [`super::detmath32`], so those nodes are the same on every machine but not bit-exact with the
-//! exe's. No node takes a seed: a shape moves its input by a seeded offset.
+//! The exe's noise nodes the families and the Drowned World's tint use: the 2D and 3D simplex
+//! kernels, and the `simplex` node's summed octaves on the plane and in space. Also the
+//! `sampler` with its linear ramp (offset, scale, output range), and the `smoothtwostep2x`
+//! ramp's curve. Also `bomb` (rotated copies of a child stamped around jittered points) and the
+//! `parametric` `spiral`.
 
 use super::detmath32::{atan2f, cosf, powf, sinf};
 
-/// Perlin's permutation, which the exe reads twice over (FACT, `0x141364580`).
+/// Perlin's permutation, which the exe reads twice over (`0x141364580`).
 const PERM: [u8; 256] = [
     151, 160, 137, 91, 90, 15, 131, 13, 201, 95, 96, 53, 194, 233, 7, 225, 140, 36, 103, 30, 69,
     142, 8, 99, 37, 240, 21, 10, 23, 190, 6, 148, 247, 120, 234, 75, 0, 26, 197, 62, 94, 252, 219,
@@ -31,7 +23,7 @@ const PERM: [u8; 256] = [
     128, 195, 78, 66, 215, 61, 156, 180,
 ];
 
-/// The twelve gradients of the 2D and 3D kernels (FACT, `0x1413642f0`).
+/// The twelve gradients of the 2D and 3D kernels (`0x1413642f0`).
 const GRAD3: [[f64; 3]; 12] = [
     [1.0, 1.0, 0.0],
     [-1.0, 1.0, 0.0],
@@ -47,35 +39,35 @@ const GRAD3: [[f64; 3]; 12] = [
     [0.0, -1.0, -1.0],
 ];
 
-/// The 2D kernel's skew `(√3 − 1)/2`, unskew `(3 − √3)/6`, third corner `1 − 2·unskew` and scale
-/// (FACT, `0x141164f78`, `0x141164f70`, `0x141164f88`, `0x141164f90`).
+/// The 2D kernel's skew `(sqrt(3) - 1)/2`, unskew `(3 - sqrt(3))/6`, third corner `1 - 2 * unskew` and scale
+/// (`0x141164f78`, `0x141164f70`, `0x141164f88`, `0x141164f90`).
 const S2_F2: f64 = f64::from_bits(0x3FD7_6CF5_D0B0_9954);
 const S2_G2: f64 = f64::from_bits(0x3FCB_0CB1_74DF_99C8);
 const S2_X2: f64 = f64::from_bits(0x3FE2_79A7_4590_331C);
 const S2_SCALE: f64 = 70.0;
 
-/// The 3D kernel's skew 1/3, unskew 1/6, corner radius 0.6 and scale (FACT, `0x14108a1e0`,
+/// The 3D kernel's skew 1/3, unskew 1/6, corner radius 0.6 and scale (`0x14108a1e0`,
 /// `0x141156b10`, `0x141082e90`, `0x141156b28`).
 const S3_F3: f64 = f64::from_bits(0x3FD5_5555_5555_5555);
 const S3_G3: f64 = f64::from_bits(0x3FC5_5555_5555_5555);
 const S3_T: f64 = f64::from_bits(0x3FE3_3333_3333_3333);
 const S3_SCALE: f64 = 32.0;
 
-/// The `simplex` node's default amplitude divisor (1.88) and lacunarity (2.1379) (FACT, its
+/// The `simplex` node's default amplitude divisor (1.88) and lacunarity (2.1379) (its
 /// constructor).
 const DIVISOR: f32 = f32::from_bits(0x3FF0_A3D7);
 const LACUNARITY: f32 = f32::from_bits(0x4008_D3AF);
 
-/// The xorshift's float step 2^-32 and half step 2^-33, and `bomb`'s angle scale 2π (FACT,
-/// `0x1410e77b4`, `0x1410e77b0`, `0x141235130`).
+/// The xorshift's float step 2^-32 and half step 2^-33, and `bomb`'s angle scale 2π
+/// (`0x1410e77b4`, `0x1410e77b0`, `0x141235130`).
 const RNG_STEP: f32 = f32::from_bits(0x2F80_0000);
 const RNG_HALF: f32 = f32::from_bits(0x2F00_0000);
 const TWO_PI: f32 = f32::from_bits(0x40C9_0FDB);
 
-/// `bomb`'s default radius √2 (FACT, its constructor).
+/// `bomb`'s default radius sqrt(2) (its constructor).
 const BOMB_RADIUS: f32 = f32::from_bits(0x3FB5_04F3);
 
-/// `spiral`'s 1/π (FACT, `0x141147740`).
+/// `spiral`'s 1/π (`0x141147740`).
 const INV_PI: f32 = f32::from_bits(0x3EA2_F983);
 
 /// `CVTTSD2SI`: truncation, `i32::MIN` when the result does not fit or the input is NaN.
@@ -194,9 +186,10 @@ pub(crate) fn simplex3(x: f64, y: f64, z: f64) -> f64 {
     (((n1 + n0) + n2) + n3) * S3_SCALE
 }
 
-/// The `simplex` node: `octaves` octaves of the kernel, each at `lacunarity` times the last's
-/// frequency and its amplitude divided by `divisor` once more, summed (`KOctaveMode` sum); in -1 to
-/// 1 whatever the count (the exe does not normalise the sum, so more octaves overshoot a little).
+/// The `simplex` node: `octaves` octaves of the kernel. Each is at `lacunarity` times the last's
+/// frequency, its amplitude divided by `divisor` once more. They are summed (`KOctaveMode` sum).
+/// The result is in -1 to 1 whatever the count (the exe does not normalise the sum, so more octaves
+/// overshoot a little).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct Simplex {
     pub(crate) octaves: i32,
@@ -236,8 +229,7 @@ impl Simplex {
         acc as f32
     }
 
-    /// In space (FACT, vtable slot 12 `140908f50`; the client's chunk tint takes one octave,
-    /// worldgen-probe/exe-noise.md section 5.2).
+    /// In space (vtable slot 12 `140908f50`; the client's chunk tint takes one octave).
     pub(crate) fn eval3(&self, x: f32, y: f32, z: f32) -> f32 {
         let (mut x, mut y, mut z) = (x, y, z);
         let (mut acc, mut amp) = (0.0f64, 1.0f64);
@@ -367,9 +359,10 @@ impl XorShift128 {
     }
 }
 
-/// The `bomb` node (`140800320`, plane only): for each of the four unit cells around the point, a
-/// copy of its child centred on a jittered point and turned by an angle (both from the cell's
-/// FNV hash, no seed), weighted by `1 − distance / radius`; the largest of the four.
+/// The `bomb` node (`140800320`, plane only). For each of the four unit cells around the point,
+/// it takes a copy of its child centred on a jittered point and turned by an angle. Both come
+/// from the cell's FNV hash, no seed. Each copy is weighted by `1 - distance / radius`, and the
+/// node is the largest of the four.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Bomb {
     pub(crate) child: Node,
@@ -380,7 +373,7 @@ pub(crate) struct Bomb {
 }
 
 impl Bomb {
-    /// A bomb of `child` at the exe's defaults: jitter 1, radius √2, scale 1.
+    /// A bomb of `child` at the exe's defaults: jitter 1, radius sqrt(2), scale 1.
     pub(crate) fn new(child: Node) -> Self {
         Self {
             child,
@@ -438,12 +431,12 @@ pub(crate) enum SpiralStyle {
     Inwards,
 }
 
-/// The `parametric` node's `spiral` (`140802380`): phase `θ · arms/2 + r · radial` around the
+/// The `parametric` node's `spiral` (`140802380`): phase `θ * arms/2 + r * radial` around the
 /// origin, through its style, `^exponent`.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct Spiral {
     pub(crate) radial: f32,
-    /// `|v|^exponent` (no `max` factor, as the exe) in place of `max · v^exponent` where `v > 0`.
+    /// `|v|^exponent` (no `max` factor, as the exe) in place of `max * v^exponent` where `v > 0`.
     pub(crate) abs: bool,
     pub(crate) exponent: f32,
     pub(crate) max: f32,
@@ -505,10 +498,11 @@ mod tests {
     use super::*;
 
     /// Values of the worldgen probe's port (`noise.rs`, checked bit for bit against the exe) at
-    /// the same inputs, their bits as it prints them: `simplex2`, `simplex3`, the `simplex` node
-    /// on the plane (three octaves) and in space (one and three), and a `smoothtwostep2x` sampler.
+    /// the same inputs, their bits as it prints them. They cover `simplex2`, `simplex3`, the
+    /// `simplex` node on the plane (three octaves) and in space (one and three), and a
+    /// `smoothtwostep2x` sampler.
     #[test]
-    fn the_kernels_and_samplers_give_the_exe_ports_bits() {
+    fn kernels_match_exe_port_bits() {
         for (x, y, bits) in SIMPLEX2 {
             assert_eq!(simplex2(x, y).to_bits(), bits, "simplex2 {x} {y}");
         }
@@ -533,7 +527,7 @@ mod tests {
     /// `bomb` over `spiral` against the probe port, which calls libm where this one calls
     /// `detmath32`: the same within a few `f32` units.
     #[test]
-    fn a_bomb_of_spirals_matches_the_exe_port_within_its_transcendentals() {
+    fn spiral_bomb_matches_exe_port() {
         let spiral = |style| Spiral {
             radial: 8.0,
             style,

@@ -1,8 +1,8 @@
--- Schema version 7: what community chests hold (docs/gear-plan.md, step 16). One row per filled slot
--- of a placed object's own storage (its FlatInventory, component 0x16): the object, the slot, the
--- item's prefab, its count and what it holds beyond its prefab as JSON, NULL for a plain item, as the
--- items table keeps a player's. A placed object that holds items is not removed (the store refuses);
--- a world's reset or regeneration discards them with its objects.
+-- Schema version 7: what community chests hold. One row per filled slot of a placed object's
+-- storage (its FlatInventory, component 0x16): the object, the slot, the item's prefab, its count
+-- and what it holds beyond its prefab as JSON, NULL for a plain item, as the items table keeps a
+-- player's. A placed object that holds items is not removed (the store refuses); a world's reset or
+-- regeneration discards them with its objects.
 
 CREATE TABLE chest_items (
     object_id INTEGER NOT NULL REFERENCES placed_objects (id),

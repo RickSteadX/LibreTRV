@@ -1,9 +1,5 @@
 //! Schema set exe-103-457 on the protocol map's message mockups and on random
-//! messages. Every mockup parses and re-encodes byte for byte under the set's hints, the schema set's and
-//! the generated `HINTS` alike; once it follows the set's conventions it decodes with no anomaly and no
-//! unknown field and round-trips through the generated types, and so do random canonical messages of
-//! every type. A payload of the set's messages keeps its Floats and Results through redaction. All
-//! values are fake.
+//! messages.
 
 mod common;
 
@@ -134,9 +130,9 @@ fn constant(value: &ConstValue, force: Option<ForceWire>) -> RawValue {
 }
 
 /// The mockup of `def`'s type as the set's conventions have it, which the mockup generator does not
-/// know: a struct field that names its type carries that type's mockup instead of the placeholder, a
-/// field with a constant carries the constant, a blob that marks an entity's name carries an entity,
-/// and an envelope carries the mockup of its inner type `inner` (else its first).
+/// know. A struct field that names its type carries that type's mockup instead of the placeholder.
+/// A field with a constant carries the constant, and a blob that marks an entity's name carries an
+/// entity. An envelope carries the mockup of its inner type `inner` (else its first).
 fn fitted(set: &SchemaSet, def: &MessageDef, inner: Option<&str>) -> RawMessage {
     let mut raw = mockup(def.type_id().expect("a type")).clone();
     for field in &mut raw.fields {
@@ -249,7 +245,7 @@ fn every_mockup_parses_under_both_hints() {
 /// The schema set's hints and the generated table agree on every field of every type: 61 Floats and 18
 /// Results, all at the top of their types.
 #[test]
-fn the_set_and_the_generated_table_agree() {
+fn set_matches_generated_table() {
     let set = set();
     let mut hinted = BTreeMap::new();
     for t in set.types().chain(set.inner_types()) {
@@ -278,8 +274,8 @@ fn the_set_and_the_generated_table_agree() {
     );
 }
 
-/// The encoding.md section 2 regression under the set's own hints: a 0x004DBA16 (f0 Int64, f1 a
-/// 0x008C7CE0 struct, f2 bytes) parses to its end marker with its declared fields only when the struct's
+/// The regression under the set's own hints. A 0x004DBA16 (f0 Int64, f1 a 0x008C7CE0 struct, f2
+/// bytes) parses to its end marker with its declared fields. It does so only when the struct's
 /// Floats are read as four bytes, and then decodes with no anomaly.
 #[test]
 fn the_004dba16_regression() {
@@ -332,10 +328,8 @@ fn the_004dba16_regression() {
 }
 
 /// Every mockup decodes with no anomaly and no unknown field once it follows the set's conventions
-/// ([`fitted`]): a top-level type's as a message, an inner type's inside each envelope that carries it,
-/// and a struct type's as an embedded struct. An envelope's payload decodes under the set's hints for
-/// its inner type, so SD_ATLAS_JOIN, whose field 6 is a Float, decodes inside its envelope
-/// too: 3 embedded.
+/// ([`fitted`]). A top-level type's decodes as a message, an inner type's inside each envelope that
+/// carries it, and a struct type's as an embedded struct.
 #[test]
 fn every_mockup_decodes_cleanly() {
     let set = set();
@@ -493,11 +487,10 @@ fn envelope_inner(set: &SchemaSet, raw: &RawMessage) -> Option<RawMessage> {
     Some(RawMessage { type_id, fields })
 }
 
-/// Redaction splits a payload under the set's hints, and parses an envelope's payload under them for
-/// the inner type its type field names: the top-level mockups, and every inner type's inside each
-/// envelope that carries it, are all kept, their Floats, Doubles and Results' codes unchanged, inner ones
-/// included. Without hints a split loses 31 of the 426 messages, and SD_ATLAS_JOIN's payload, whose field
-/// 6 is a Float, does not parse.
+/// Redaction splits a payload under the set's hints, and parses an envelope's payload under them
+/// for the inner type its type field names. The top-level mockups, and every inner type's inside
+/// each envelope that carries it, are all kept. Their Floats, Doubles and Results' codes stay
+/// unchanged, inner ones included.
 #[test]
 fn redaction_keeps_floats_and_results() {
     let set = set();

@@ -1,7 +1,6 @@
 //! A connection's TCP state from the kernel's socket diagnostics (`NETLINK_SOCK_DIAG`, the
 //! `tcp_info` that `ss -ti` prints), read through socket2's safe API: one request names the
-//! socket by its two addresses, and the answer carries `tcp_info` as an attribute. A netlink
-//! socket talks to the local kernel only; it is no network connection.
+//! socket by its two addresses, and the answer carries `tcp_info` as an attribute.
 
 use std::io::{self, Read};
 use std::net::{IpAddr, SocketAddr};
@@ -232,7 +231,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_kernel_tells_a_live_socket_s_round_trip_and_bytes() {
+    fn kernel_reports_live_socket_rtt() {
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
         let mut client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
         let (mut server, peer) = listener.accept().unwrap();

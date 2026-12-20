@@ -1,8 +1,5 @@
 //! Each account's lifetime counters (`KPlayerMetric` ids with a value) and its leaderboard
-//! scores; a counter at 0 has no row. Every write names the account; a board's ranking reads every
-//! account's. [`crate::Profiles::reset`] snapshots and removes both. `lb_state` holds the server's
-//! `contests_since`, which no profile touches, and the last period end of each board whose contest
-//! standing is kept ([`Metrics::keep_standing`]).
+//! scores; a counter at 0 has no row.
 
 use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::{Value, json};
@@ -46,11 +43,9 @@ fn kept_through(conn: &Connection, board: i64) -> Result<Option<i64>> {
 /// One leaderboard score of an account.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Score {
-    /// Its board.
     pub board: i64,
     /// Its period's end, Unix ms; 0 for a board that never resets.
     pub period_ends: i64,
-    /// The score.
     pub score: f64,
     /// When it last rose, Unix ms.
     pub at: i64,
@@ -63,7 +58,6 @@ pub enum Ranked {
     Metric(i64),
     /// A board's scores of the period that ends at `period_ends`.
     Board {
-        /// The board.
         board: i64,
         /// Its period's end.
         period_ends: i64,
@@ -73,11 +67,9 @@ pub enum Ranked {
 /// An account's place on a ranking.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Standing {
-    /// The account.
     pub account: AccountId,
     /// Its display name.
     pub name: Option<String>,
-    /// Its score.
     pub score: f64,
     /// When it last rose, Unix ms; 0 for a counter, which keeps no time.
     pub at: i64,

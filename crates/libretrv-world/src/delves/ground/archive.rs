@@ -1,13 +1,6 @@
-//! The dungeon archive's delve rooms (D1c; notes/delves/blueprints.md): the `geode/delve` folder of
+//! The dungeon archive's delve rooms: the `geode/delve` folder of
 //! `world.dungeon_archive` read as the ground's room sets, and its `props` as the stamps of the
 //! biomes that have them (data/delves/rooms.yaml says which).
-//!
-//! A room blueprint holds its box at x and z −32 to 32 and y 0 to 63 (OBSERVED: every one of the
-//! capture's 36 families is a blueprint moved by (32, 0, 32), anchor for anchor). It writes no cave
-//! air: the cave is the air its anchors reach inside the 64³ box (`flood`), as the capture shows
-//! it. Its anchors are type-38 cells whose colour's blue byte names the tag; its shell carries the
-//! protected bits the capture shows on every shell cell. The archive has no licence: its files stay
-//! the owner's, read in place as untrusted data, never copied.
 
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::path::Path;
@@ -24,7 +17,6 @@ use super::templates::{
 /// data/delves/rooms.yaml. Its file holds each value's source.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
-#[allow(missing_docs)]
 pub struct RoomsData {
     pub src: String,
     pub folder: String,
@@ -54,7 +46,6 @@ pub enum ObjectRole {
 /// rooms.yaml `anchors`: the anchor kind, its codes (the colour's blue byte) by tag, the plugin's.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
-#[allow(missing_docs)]
 pub struct AnchorCodes {
     pub kind: u16,
     pub tags: Vec<(u8, u8)>,
@@ -64,7 +55,6 @@ pub struct AnchorCodes {
 /// rooms.yaml `protected`.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
-#[allow(missing_docs)]
 pub struct Protected {
     pub kinds: Vec<u16>,
     pub bits: u32,
@@ -73,7 +63,6 @@ pub struct Protected {
 /// rooms.yaml `sets`: one room set, its rooms and their weights (0: read, never drawn).
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
-#[allow(missing_docs)]
 pub struct SetRow {
     pub key: String,
     pub biomes: Vec<String>,
@@ -87,7 +76,6 @@ pub struct SetRow {
 /// rooms.yaml `stamps`.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
-#[allow(missing_docs)]
 pub struct StampRow {
     pub biomes: Vec<String>,
     pub slot: Slot,
@@ -109,11 +97,6 @@ pub struct Archive {
 }
 
 /// The delve rooms of the archive whose `poi` folder is `root`.
-///
-/// # Errors
-///
-/// A folder, a room or a stamp that does not read, a set short of a class, or a start or lair
-/// with other than one side face.
 pub fn read(root: &Path, data: &RoomsData, contract: &Contract) -> Result<Archive, String> {
     let folder = root.join(&data.folder);
     let names = room_files(&folder)?;
@@ -206,10 +189,6 @@ pub fn read(root: &Path, data: &RoomsData, contract: &Contract) -> Result<Archiv
 
 /// Every room of the archive's folder as a template, its class from its faces (one side face:
 /// [`Class::Other`]), in name order: the research's and the tests' view.
-///
-/// # Errors
-///
-/// As [`read`].
 pub fn read_all(
     root: &Path,
     data: &RoomsData,
@@ -366,12 +345,12 @@ fn boxed([x, y, z]: [i32; 3]) -> Option<usize> {
 /// The box cell of index `i`.
 fn unbox(i: usize) -> [i32; 3] {
     let e = EDGE as usize;
-    // Below 64³: the conversions are exact.
+    // Below 64^3: the conversions are exact.
     [(i % e) as i32, (i / (e * e)) as i32, (i / e % e) as i32]
 }
 
 /// The cave: the box cells its anchors reach through cells that hold no block (unwritten, air or a
-/// carve), six ways (OBSERVED: the capture's cave air, within 0 to 26 cells a room).
+/// carve), six ways (the capture's cave air, within 0 to 26 cells a room).
 fn flood(grid: &Grid, seeds: &[[i32; 3]]) -> Vec<bool> {
     let open = |p: [i32; 3]| matches!(grid.get(p), None | Some((0, _)));
     let mut reached = vec![false; (EDGE * EDGE * EDGE) as usize];

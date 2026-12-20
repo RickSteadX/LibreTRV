@@ -1,41 +1,5 @@
 //! The Origin Portal Potion's portals ("Creates a portal on impact which leads to the starting
-//! point of the world", FACT, its text).
-//!
-//! The potion (`townportal`, `townportal_tutorial`) is a thrower: its `townportal_projectile` flies
-//! on the engine and its impact spawns `townportal_spawn`, which holds the town portal component
-//! 0xB0 ([`libretrv_content::tables::TOWN_PORTAL_COMPONENT`]). The authority then opens a pair of
-//! portals and takes the entity away (FACT `FUN_140793790`; OBSERVED na, 6 uses: `townportal_spawn`
-//! born with the projectile, gone 80 ms later as the way out was born, the way back the next id):
-//!
-//! - **The way out** is [`PORTAL_PREFAB`] on the floor centre of the spawn's cell, or of its
-//!   thrower's where that cell is not air (FACT `FUN_1407936b0` falls back to the owner's
-//!   position; the test of the cell ours), its owner and the owner's name in its 0xAA s1.2 and s1.3
-//!   (OBSERVED: the thrower's id and a name-length pseudonym), shown to every player of the world.
-//!   It leads to the world's starting point.
-//! - **The way back** is a second [`PORTAL_PREFAB`] at the starting point, with the same owner and
-//!   name, which leads to the way out (OBSERVED na: shown as its thrower arrived at the start, 4
-//!   of 4, three times at the tutorial's (64.5, 90, -71.5) and once at an adventure world's, its
-//!   owner-only 0xAA s1.0 the impact spawn's position; a stranger's pair shown to the others at
-//!   once without s1.0). Nobody took one in the captures: ours that it leads to the way out's
-//!   floor centre, a place to stand in the impact's cell, and its s1.0, an owner-only field, is
-//!   left out for everyone, as the strangers saw it.
-//! - Both stand for the 0xB0's f0 seconds (90 on the potion's), then go together (INFERRED: the
-//!   seconds the authority passes with the portal; ours that they go then).
-//! - **Their use**: a begin on either from any player in the world is answered by `TeleportTo`
-//!   where it leads (OBSERVED for the way out, 3 of 3, nothing else answered), with the columns
-//!   there at once as every teleport's.
-//! - **The starting point**: in the tutorial world [`TUTORIAL_ORIGIN`] (OBSERVED, 3 of 3), on the
-//!   start village's floor, which stands at the official height (data/shapes/peaceful.yaml, the
-//!   start zone's plateau); in any other where players appear ([`Instance::spawn`]; ours).
-//!
-//! The bottle worlds' potions (`item/bottleworld/*`: the Potion of Learning, the Fae Wilds in a
-//! Bottle of ranks 5 to 5++, the Saminator's) are throwers too, but their impact spawn is the
-//! portal itself (FACT: `abilities/bottleworld/*_spawn` hold 0x134, interactive 0x68 and the
-//! portal's look, and no 0xB0): it stands where it was born for its 0x134's seconds (600, or 60 for
-//! the Potion of Learning; a 0x142 life first, the Saminator's 65), and a begin on it from any
-//! player of the world goes where its 0x134 leads ([`crate::Registry::opened_portal`]; the world
-//! host routes it as a placed portal of that data, INFERRED: no capture holds one). One that names
-//! an event's world ([`EVENT_WORLD`], the Saminator's) leads nowhere: trvd serves none (ours).
+//! point of the world", its text).
 
 use std::time::{Duration, Instant};
 
@@ -45,14 +9,14 @@ use crate::events::{EntityId, Outgoing, WorldEvent};
 use crate::geom::BlockPos;
 use crate::instance::Instance;
 
-/// The portal the town portal opens (OBSERVED, na: `portal_01`).
+/// The portal the town portal opens (na: `portal_01`).
 pub const PORTAL_PREFAB: &str = "portal_01";
 
-/// Where a tutorial world's portals lead (OBSERVED, na: `TeleportTo (64.5, 90, -71.5)` after each
+/// Where a tutorial world's portals lead (na: `TeleportTo (64.5, 90, -71.5)` after each
 /// of 3 portals).
 pub const TUTORIAL_ORIGIN: [f32; 3] = [64.5, 90.0, -71.5];
 
-/// How the worlds an event's portal names begin (FACT: `event_saminator`, the only one).
+/// How the worlds an event's portal names begin (`event_saminator`, the only one).
 pub const EVENT_WORLD: &str = "event_";
 
 /// A `townportal_spawn` born, which opens its portal at the next tick: the entity, its thrower,
@@ -81,7 +45,7 @@ pub(crate) struct TownPortals {
 }
 
 impl Instance {
-    /// Where the world's portals lead (module docs).
+    /// Where the world's portals lead.
     #[must_use]
     pub fn origin(&self) -> [f32; 3] {
         if self.world().kind == WorldKind::Tutorial {
@@ -98,7 +62,7 @@ impl Instance {
             .map(|portal| portal.to)
     }
 
-    /// One tick of the portals at `now` (module docs): each pair due opens and its
+    /// One tick of the portals at `now`: each pair due opens and its
     /// `townportal_spawn` goes, and each portal whose time is up closes.
     pub(crate) fn tick_town_portals(&mut self, now: Instant) -> Vec<Outgoing> {
         let mut events = Vec::new();
@@ -122,7 +86,7 @@ impl Instance {
                 .and_then(|owner| owner.name.clone())
                 .unwrap_or_default();
             let closes = now + Duration::from_secs_f64(due.seconds.max(0.0));
-            // The way out, then the way back at the starting point (module docs).
+            // The way out, then the way back at the starting point.
             for (at, to) in [(at, origin), (origin, at)] {
                 let entity = self.sim.ids.next();
                 self.town_portals.open.push(Open {
@@ -157,7 +121,7 @@ impl Instance {
 
 impl crate::Registry {
     /// The 0x134 of the portal `subject` that `session`'s player began an interaction with, when it
-    /// is an ability's portal standing in its world (a bottle world's, module docs); `None` for
+    /// is an ability's portal standing in its world (a bottle world's); `None` for
     /// any other entity.
     #[must_use]
     pub fn opened_portal(
@@ -173,8 +137,8 @@ impl crate::Registry {
         (!event).then(|| open.portal.clone())
     }
 
-    /// Where the open portal `subject` that `session`'s player began an interaction with leads
-    /// (module docs); `None` for no open portal of its world.
+    /// Where the open portal `subject` that `session`'s player began an interaction with leads;
+    /// `None` for no open portal of its world.
     #[must_use]
     pub fn town_portal_to(&self, session: crate::SessionId, subject: i64) -> Option<[f32; 3]> {
         let (_, instance) = self.located(session).ok()?;
@@ -198,12 +162,12 @@ mod tests {
 
     const SPAWN: &str = "townportal_spawn";
 
-    /// The Origin Portal Potion's impact spawn holding 0xB0: at the next tick it goes and its pair
-    /// opens, shown to every player with its thrower: the way out on the impact cell's floor
-    /// centre, leading to where players appear, and the way back there, leading to the way out;
-    /// 90 s later both close.
+    /// The Origin Portal Potion's impact spawn holding 0xB0. At the next tick it goes and its pair
+    /// opens, shown to every player with its thrower. The way out stands on the impact cell's
+    /// floor centre, leading to where players appear. The way back stands there, leading to the
+    /// way out. 90 s later both close.
     #[test]
-    fn the_origin_portal_potion_opens_a_way_to_the_start_and_a_way_back() {
+    fn origin_potion_opens_both_ways() {
         let mut store = Store::open_in_memory().unwrap();
         let blocks = BlockCatalog::from_palette(&palette()).unwrap();
         let classes = ClassCatalog::from_classes(&[class("knight")]).unwrap();
@@ -285,11 +249,11 @@ mod tests {
         }
     }
 
-    /// A Fae Wilds in a Bottle's impact spawn is its portal: it stands where it was born, any
-    /// player's begin on it finds its 0x134 (an adventure portal of zone level 4), and it goes
+    /// A Fae Wilds in a Bottle's impact spawn is its portal. It stands where it was born, and
+    /// any player's begin on it finds its 0x134 (an adventure portal of zone level 4). It goes
     /// when its 600 seconds are up.
     #[test]
-    fn a_bottle_worlds_portal_stands_its_seconds_and_leads_where_its_data_says() {
+    fn bottle_world_portal_follows_data() {
         use libretrv_content::tables::{ADVENTURE_PORTAL, PLACED_OBJECT_COMPONENT, PlacedPortal};
         const BOTTLE: &str = "abilities/bottleworld/faewilds01_rank5_spawn";
         let mut store = Store::open_in_memory().unwrap();
@@ -357,12 +321,12 @@ mod tests {
     /// In the tutorial world the portals lead to the official starting point itself, on the start
     /// village's floor: the village stands at the official height (the start zone's plateau).
     #[test]
-    fn a_tutorial_portal_leads_to_the_official_starting_point() {
+    fn tutorial_portal_leads_to_start() {
         let mut store = Store::open_in_memory().unwrap();
         let blocks = BlockCatalog::from_palette(&palette()).unwrap();
         let classes = ClassCatalog::from_classes(&[class("knight")]).unwrap();
         let content = Arc::new(WorldContent::new(blocks, classes));
-        // Flat ground for the tutorial too: where its portals lead does not read the ground.
+        // Flat ground for the tutorial too: where its portals lead doesn't read the ground.
         let flat = flat_hub(&content.blocks);
         let factory = move |spec: &WorldSpec<'_>| {
             flat.setup(&WorldSpec {

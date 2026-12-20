@@ -1,7 +1,7 @@
--- Schema version 17: each account's counters and leaderboard scores (target/agents/notes/badgeslb
--- design sections 2.1, 2.2 and 4.6). `metric` is a KPlayerMetric id; a counter at 0 has no row.
--- `board` is a leaderboards.binfab board id, `period_ends` its period's end in Unix ms (0 for a
--- board that never resets), `at` when the score last rose. `lb_state` holds server-wide values.
+-- Schema version 17: each account's counters and leaderboard scores. `metric` is a KPlayerMetric
+-- id; a counter at 0 has no row. `board` is a leaderboards.binfab board id, `period_ends` its
+-- period's end in Unix ms (0 for a board that never resets), `at` when the score last rose.
+-- `lb_state` holds server-wide values.
 
 CREATE TABLE player_metrics (
     account_id INTEGER NOT NULL REFERENCES accounts (id),

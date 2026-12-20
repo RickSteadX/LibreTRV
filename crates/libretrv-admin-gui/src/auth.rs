@@ -1,19 +1,4 @@
 //! Who may drive the GUI: whoever holds the token it printed at start.
-//!
-//! The admin socket already decides who may use trvd's admin methods, by the GUI process's
-//! uid; this layer keeps everyone else who can reach the GUI's port, another user of the host or
-//! a web page in the admin's browser, from borrowing that right.
-//!
-//! - The page and its files take the token as the cookie [`COOKIE_NAME`] (`HttpOnly`,
-//!   `SameSite=Strict`), set once from the start link's `?token=`.
-//! - Every API call takes it in the header [`TOKEN_HEADER`] too. A page of another origin cannot
-//!   send that header without a CORS preflight, which this server never answers, and cannot read
-//!   the token from this server's page, so it cannot make a call (CSRF).
-//! - On a loopback address, the `Host` header must name the loopback address and the port the GUI
-//!   listens on, so a name rebound to 127.0.0.1 (DNS rebinding) is refused; an `Origin` header,
-//!   when sent, must be the same as the `Host`.
-//!
-//! Tokens are compared in constant time and never logged; [`Token`]'s `Debug` masks it.
 
 use std::fmt;
 use std::net::SocketAddr;
@@ -37,10 +22,6 @@ pub struct RandomError;
 
 impl Token {
     /// A fresh token from the system's random source.
-    ///
-    /// # Errors
-    ///
-    /// [`RandomError`] when the random source fails.
     pub fn random() -> Result<Self, RandomError> {
         let mut bytes = [0u8; TOKEN_BYTES];
         getrandom::fill(&mut bytes).map_err(|_| RandomError)?;
@@ -107,10 +88,6 @@ pub(crate) fn listen_allowed(addr: SocketAddr, allow_remote: bool) -> bool {
 }
 
 /// Whether a request's `Host` header fits the GUI listening on `local`.
-///
-/// With `allow_remote` any host is taken (the token still guards every call). Otherwise the
-/// header must be present and name a loopback host (`127.0.0.1`, any `127.x.y.z`, `[::1]` or
-/// `localhost`) with the port the GUI listens on.
 pub(crate) fn host_allowed(host: Option<&str>, local: SocketAddr, allow_remote: bool) -> bool {
     if allow_remote {
         return true;
@@ -151,7 +128,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_token_is_64_hex_digits_masked_in_debug_and_matched_exactly() {
+    fn token_is_masked_64_hex() {
         let token = Token::random().unwrap();
         assert_eq!(token.as_str().len(), 64);
         assert!(token.as_str().bytes().all(|b| b.is_ascii_hexdigit()));
@@ -168,7 +145,7 @@ mod tests {
     }
 
     #[test]
-    fn the_token_is_found_in_its_cookie_and_its_query_parameter_only() {
+    fn token_from_cookie_or_query() {
         assert_eq!(
             cookie_token("a=1; libretrv_admin_gui=abc; b=2"),
             Some("abc")
@@ -187,7 +164,7 @@ mod tests {
     }
 
     #[test]
-    fn only_a_loopback_listen_address_is_taken_unless_remote_is_allowed() {
+    fn listen_needs_loopback_unless_remote() {
         let loopback: SocketAddr = "127.0.0.1:8790".parse().unwrap();
         let v6: SocketAddr = "[::1]:8790".parse().unwrap();
         let any: SocketAddr = "0.0.0.0:8790".parse().unwrap();
@@ -200,7 +177,7 @@ mod tests {
     }
 
     #[test]
-    fn a_host_header_must_name_loopback_and_the_port() {
+    fn host_header_needs_loopback_port() {
         let local: SocketAddr = "127.0.0.1:8790".parse().unwrap();
         for host in [
             "127.0.0.1:8790",
@@ -226,7 +203,7 @@ mod tests {
     }
 
     #[test]
-    fn an_origin_must_be_the_host_itself() {
+    fn origin_must_match_host() {
         let host = Some("127.0.0.1:8790");
         assert!(origin_allowed(None, host));
         assert!(origin_allowed(Some("http://127.0.0.1:8790"), host));

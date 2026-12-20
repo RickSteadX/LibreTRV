@@ -6,7 +6,7 @@ out first. The code is `crates/libretrv-bench`.
 
 ## Run it
 
-Run every command from the repository root. `tools/bench.sh` builds into `target/agents/bench`; delete that folder
+Run every command from the repository root. `tools/bench.sh` builds into `target/bench`; delete that folder
 when you are done.
 
 1. `tools/bench.sh smoke` takes about 7 minutes: 1 tier world with 2, 4 and 16 players, then 2 worlds with 4. Its
@@ -21,15 +21,15 @@ when you are done.
 5. `tools/bench.sh potato` runs on a small machine itself (docs/runbooks/potato.md): one tier world from 2 players
    up, with `--split 3+1` (or `1+1` on a dual-core).
 
-Two flags change how the players walk in any profile: `--ground` puts their feet on the land under them instead of
-32 blocks above the spawn, so trvd reads the cells round their feet as a real player's; `--fresh` sends them on rays
-past the pre-explore grid, out to the world's edge, each on a bearing no ray took before, so trvd keeps making new
-ground.
+Two flags change how the players walk in any profile. `--ground` puts their feet on the land under them instead of
+32 blocks above the spawn, so trvd reads the cells round their feet as a real player's. `--fresh` sends them on rays
+past the pre-explore grid, out to the world's edge. Each ray takes a bearing no ray took before, so trvd keeps making
+new ground.
 
 The bench runs on CPU threads 5, 6, 7, 13, 14 and 15 at idle priority and nice 19, with at most 5 GiB for its trvd
 and 3 GiB for the players, and no swap. It will not start with under 12 GiB of memory available or 20 GiB of disk
-free, and it stops early under 6 GiB or 10 GiB. On a potato's split (`3+1`: trvd on CPUs 0 to 2, the players on 3;
-`1+1`: CPU 0 and 1) trvd gets 2 GiB at most and the players 1 GiB, and the guards are 1 GiB and 2 GiB to start,
+free, and it stops early under 6 GiB or 10 GiB. A potato's split is `3+1` (trvd on CPUs 0 to 2, the players on 3) or
+`1+1` (CPU 0 and 1). There trvd gets 2 GiB at most and the players 1 GiB. The guards are 1 GiB and 2 GiB to start,
 256 MiB and 1 GiB to stop. `TRV_BENCH_BIN` names a folder of trvd and trv-bench built elsewhere, which bench.sh then
 uses as they are. Its trvd listens only on 127.0.0.2 (ports 26560 and 26601 to 26700)
 with its own config, database and log, and never touches your trvd or the game. The players' sockets take local
@@ -57,14 +57,19 @@ split, caps, profile, walk or seed differ, unless given `--force`.
 
 ## What a step comes to
 
-- **pass**: every check held over the steady window. **fail**: one of trvd's checks did not; trvd's limit.
-- **no-data**: nothing failed, but a check had no samples.
-- **invalid**: the players' side was the limit (late updates, its CPUs over 90 % busy), never trvd's.
-- **contended**: the machine was busy, never trvd's limit.
-- Tags: `unsettled` (the warm-up did not settle), `after-overload` (the halfway step after a fail), `not-recovered`
-  (trvd did not recover within 60 s for that halfway step, so it did not run), `early-stop`, `thin` (under 300
-  samples), `store-stuck`, `unstable` (its thirds' staleness more than twofold apart), `past-cap` (not started, as it
-  would have ended past the time cap).
+A step passes when every check held over the steady window. When one of trvd's checks did not, the step fails, and
+that marks trvd's limit. No failure but a check without samples gives no-data. Invalid means the players' side was the
+limit (late updates, its CPUs over 90 % busy); contended means the machine was busy. Neither is trvd's limit.
+
+A step can also carry tags:
+
+- `unsettled`: the warm-up did not settle.
+- `after-overload`: the halfway step after a fail.
+- `not-recovered`: trvd did not recover within 60 s for that halfway step, so it did not run.
+- `early-stop`, `store-stuck`.
+- `thin`: under 300 samples.
+- `unstable`: its thirds' staleness more than twofold apart.
+- `past-cap`: not started, as it would have ended past the time cap.
 
 A limit reads "≥ 256, not reached" when no step failed, with the step that ended the ladder if one did.
 

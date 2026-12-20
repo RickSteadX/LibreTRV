@@ -40,12 +40,12 @@ fn spawned(messages: &[RawMessage]) -> Vec<String> {
 }
 
 /// A memento's unlocker used puts the memento in the collection (0x1BC f23) and first in
-/// Recently Acquired (f20); the ally chosen on the bar goes first in Recently Equipped (f19); a
+/// Recently Acquired (f20). The ally chosen on the bar goes first in Recently Equipped (f19). A
 /// pet look put on in the collections window shows on the ally for everyone (another pet's NPC
-/// beside the player, 0x1B6 f1 of the class), the bar unchanged, and taken off brings the bar's
-/// ally back. A look not owned is refused.
+/// beside the player, 0x1B6 f1 of the class), with the bar unchanged. Taken off, it brings the
+/// bar's ally back. A look not owned is refused.
 #[test]
-fn a_memento_unlocker_collects_it_and_a_pet_look_shows_on_the_ally() {
+fn memento_unlocker_collects() {
     let memento = format!("item/unlocker/delve/path/{SYNTHETIC_MARK}_memento");
     let pet = |n: u32| format!("collections/pet/{SYNTHETIC_MARK}_{n}");
     let npc = |n: u32| format!("collections/pet/{SYNTHETIC_MARK}_{n}_npc");

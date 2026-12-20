@@ -1,19 +1,4 @@
-//! Path rooms, their kill credit and their clears (D3a; gap-1-10 §1, gap-2-12 §4).
-//!
-//! The official rule (OBSERVED all 4 runs, 30 of 30 clears): a room clears when the last living
-//! mob tagged `delveRoom<id>` dies. Those are the room's path mobs, born with it at the tier's
-//! start or woken with its monolith; summons, clones and every other `nokillcredit` mob carry no
-//! room tag, credit nothing and never hold a room; the boss is no room's.
-//! - Each path mob born in a room joins it ([`join`]), where it was born: its home cell in its
-//!   block (plan.yaml `birth_rise`), never lifted out of the room.
-//! - A death ([`died`], the `on_mob_death` hook, after the kill path's own events) credits its
-//!   prefab's first spawn row of its tier that is not full (f0 f3), whoever or whatever killed it.
-//! - A member that leaves the world without a death (an admin's despawn, a summon's cap) leaves its
-//!   room at the tick's end (`gone`; ours: no capture has one).
-//! - The room's last member to go clears it: 0x3ac f10 + 1, f11 − 1 on a monolith room,
-//!   f17\[k\].f7 true (flushed at the tick's end), and the god strike in the same tick at the
-//!   room's tag-15 cell, or a monolith room's at the monolith's cell; the tier's first clear
-//!   activates its checkpoint (`checkpoint::cleared`).
+//! Path rooms, their kill credit and their clears.
 
 use std::collections::BTreeSet;
 use std::time::Instant;
@@ -23,13 +8,12 @@ use super::ground::chevrons;
 use crate::events::{EntityId, Outgoing};
 use crate::instance::Instance;
 
-/// The tag of a mob that gives no kill credit (FACT, `_spawnclone` f18).
+/// The tag of a mob that gives no kill credit (`_spawnclone` f18).
 pub const NO_KILL_CREDIT: &str = "nokillcredit";
 
 /// A living mob of a room.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Member {
-    /// Its tier.
     pub tier: u32,
     /// Its room, k.
     pub room: usize,
@@ -37,16 +21,12 @@ pub struct Member {
     pub prefab: String,
 }
 
-/// One path room.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct RoomPath {
-    /// Its living mobs.
     pub(crate) living: BTreeSet<EntityId>,
-    /// Whether it was cleared.
     pub(crate) cleared: bool,
     /// Its room point, the tag-15 cell.
     pub(crate) point: [i32; 3],
-    /// Its monolith, on a monolith room.
     pub(crate) monolith: Option<EntityId>,
 }
 
@@ -62,7 +42,7 @@ impl RoomPath {
 }
 
 /// The mob `mob` of prefab `prefab` joins room `room` of tier `tier`, its kill to credit its
-/// prefab's row; a `nokillcredit` mob joins none (module docs).
+/// prefab's row; a `nokillcredit` mob joins none.
 pub fn join(instance: &mut Instance, mob: EntityId, tier: u32, room: usize, prefab: &str) {
     let tags = (instance.sim.ents.brain.get(&mob)).map(|mind| mind.view.tags.clone());
     if (tags.unwrap_or_default().iter()).any(|tag| tag.eq_ignore_ascii_case(NO_KILL_CREDIT)) {
@@ -86,7 +66,7 @@ pub fn join(instance: &mut Instance, mob: EntityId, tier: u32, room: usize, pref
     delve.path.mobs.insert(mob, member);
 }
 
-/// The mob `mob` died at `now` (module docs); nothing for a mob of no room.
+/// The mob `mob` died at `now`; nothing for a mob of no room.
 pub fn died(instance: &mut Instance, mob: EntityId, now: Instant) -> Vec<Outgoing> {
     let Some(delve) = instance.delve.as_mut() else {
         return Vec::new();
@@ -106,7 +86,7 @@ pub fn died(instance: &mut Instance, mob: EntityId, now: Instant) -> Vec<Outgoin
 }
 
 /// The members that left the world since the last call without a death, each out of its room
-/// at `now` (module docs): the tick's end calls it, after the tick's deaths were settled.
+/// at `now`: the tick's end calls it, after the tick's deaths were settled.
 pub(crate) fn gone(instance: &mut Instance, now: Instant) -> Vec<Outgoing> {
     let Some(delve) = instance.delve.as_ref() else {
         return Vec::new();
@@ -121,7 +101,7 @@ pub(crate) fn gone(instance: &mut Instance, now: Instant) -> Vec<Outgoing> {
         .collect()
 }
 
-/// The member `mob` leaves its room at `now`, clearing it when it was the last (module docs).
+/// The member `mob` leaves its room at `now`, clearing it when it was the last.
 fn leave(instance: &mut Instance, mob: EntityId, now: Instant) -> Vec<Outgoing> {
     let Some(delve) = instance.delve.as_mut() else {
         return Vec::new();
@@ -265,7 +245,7 @@ mod tests {
     }
 
     /// Where the official rule and trvd part on tier `n`'s rooms, whose members are `members`
-    /// (mob → room): a room is cleared once all its members are dead, f10 their count.
+    /// (mob -> room): a room is cleared once all its members are dead, f10 their count.
     fn parted(
         registry: &Registry,
         world: WorldId,
@@ -305,12 +285,12 @@ mod tests {
     }
 
     /// The archive's rooms (`TRV_DUNGEON_ARCHIVE`, with `TRV_INSTALL`'s prefabs; skipped
-    /// without) cleared as a player clears them, two tiers of six runs, eight biomes and every
-    /// objective among them: each path mob is born in its room's block where the cave reaches it
-    /// (module docs: never lifted into the rock or another room), and each room clears exactly
-    /// when its last member dies, its monolith's pack woken first.
+    /// without) cleared as a player clears them. That is two tiers of six runs, with eight
+    /// biomes and every objective among them. Each path mob is born in its room's block where
+    /// the cave reaches it (module docs: never lifted into the rock or another room). Each room
+    /// clears exactly when its last member dies, its monolith's pack woken first.
     #[test]
-    fn archive_rooms_clear_on_their_last_members_death() {
+    fn room_clears_on_last_death() {
         let (Some(root), Some(install)) = (
             std::env::var_os("TRV_DUNGEON_ARCHIVE"),
             std::env::var_os("TRV_INSTALL"),
@@ -432,12 +412,12 @@ mod tests {
         assert!(faults.is_empty(), "{faults:#?}");
     }
 
-    /// A delve's dressing plants break for the item of their name (the owner's "geode plants don't
-    /// drop resources"; data/loot_tags.yaml's geode cave rows; `TRV_INSTALL`'s plants and items,
-    /// skipped without): every plant a biome places has its tag's row of items the install
-    /// holds, but the itemless honeyhex, and one of a tier's broken by alice gives her its item.
+    /// A delve's dressing plants break for the item of their name, so geode plants drop resources
+    /// (data/loot_tags.yaml's geode cave rows; `TRV_INSTALL`'s plants and items, skipped
+    /// without). Every plant a biome places has its tag's row of items the install holds, but the
+    /// itemless honeyhex. One of a tier's broken by alice gives her its item.
     #[test]
-    fn dressing_plants_break_for_the_item_of_their_name() {
+    fn dressing_plants_drop_named_item() {
         let Some(install) = std::env::var_os("TRV_INSTALL") else {
             return eprintln!("TRV_INSTALL is not set: skipped");
         };
@@ -522,9 +502,9 @@ mod tests {
     }
 
     /// The mobs of `world` that ran into the rock at this tick, each counted in `rock` (`boss`'s
-    /// apart, in `boss_rock`): those that over their last second meant to walk a block or more
-    /// and came less than a quarter of the way, as a block stops a mob's course but not the pace
-    /// its client shows.
+    /// apart, in `boss_rock`). They are those that over their last second meant to walk a block
+    /// or more and came less than a quarter of the way. A block stops a mob's course but not the
+    /// pace its client shows.
     fn ran_into_rock(
         registry: &Registry,
         world: WorldId,
@@ -590,14 +570,13 @@ mod tests {
         legs
     }
 
-    /// The archive's rooms (`TRV_DUNGEON_ARCHIVE`, with `TRV_INSTALL`'s prefabs; skipped
-    /// without), on the first tier of three runs: walked through as a player walks them, the
-    /// player standing 8 s at each room point, mobs walk home round the rock, not into it, as a
-    /// stuck second (told a pace, came under a quarter of it) on fewer than 1 in 20 of their ticks
-    /// home (103-475: "mobs de-aggro and keep walking into a wall"); and in the first run's lair
-    /// each delve boss, fought by a player who keeps 3 blocks off it, backs off round the rock
-    /// and lands its hits from afar (103-475: "I spawned Flakbeard and it just kept running into a
-    /// wall").
+    /// The archive's rooms (`TRV_DUNGEON_ARCHIVE`, with `TRV_INSTALL`'s prefabs; skipped without),
+    /// on the first tier of three runs. They are walked through as a player walks them, the player
+    /// standing 8 s at each room point. Mobs walk home round the rock, not into it. A stuck second
+    /// (sent a pace, came under a quarter of it) comes on fewer than 1 in 20 of their ticks home.
+    /// So no more mobs lose aggro and keep walking into a wall. In the first run's lair each delve
+    /// boss is fought by a player who keeps 3 blocks off it. The boss backs off round the rock and
+    /// lands its hits from afar (no boss that keeps running into a wall).
     #[test]
     fn delve_mobs_walk_round_the_rock() {
         let (Some(root), Some(install)) = (

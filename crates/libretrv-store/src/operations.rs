@@ -1,13 +1,6 @@
-//! What an admin does to a whole account: put a snapshot of its profile back, export everything
-//! the store holds of it, and erase it on request; and a claim given to many accounts at once.
-//!
-//! The export and the erasure walk every column that names an account by a foreign key, as the
-//! schema has them, so a table added later is covered without a change here. The erasure deletes
-//! the account's own rows and keeps, under its id alone, what other accounts' records need: the
-//! append-only ledgers (wallet, trades, Marketplace), the audit log and the clubs' rows; a column
-//! that may be empty (a placed object's owner, a listing's buyer, an invite's inviter) is emptied,
-//! but a setup code's account, whose code goes with it. The `accounts` row stays, without its
-//! name or Glyph id and never allowed again, so that those records still resolve.
+//! Admin operations on a whole account: restore a snapshot of its profile, export everything
+//! the store holds about it, and erase it on request. Also a claim given to many accounts at
+//! once.
 
 use rusqlite::{Connection, OptionalExtension, params, types::ValueRef};
 use serde_json::{Map, Value, json};
@@ -125,10 +118,6 @@ impl Store {
     /// Everything the store holds of `account`, as JSON: its account (the Glyph id masked) and,
     /// by `table.column`, every row naming it, but login tickets, codes and password hashes; a
     /// blob past 1 KiB as its length and SHA-256.
-    ///
-    /// # Errors
-    ///
-    /// [`StoreError::AccountNotFound`].
     pub fn export_account(&mut self, account: AccountId) -> Result<Value> {
         let found = self
             .accounts()
@@ -160,15 +149,9 @@ impl Store {
         }))
     }
 
-    /// Erases `account` (module docs) in one transaction with `actor`'s audit row: each balance
+    /// Erases `account` in one transaction with `actor`'s audit row: each balance
     /// closed in the ledger, its own rows deleted, the others kept or emptied, and the account
     /// left nameless and denied.
-    ///
-    /// The store cannot tell whether the account is playing; trvd refuses while it is.
-    ///
-    /// # Errors
-    ///
-    /// [`StoreError::AccountNotFound`]; a database error, nothing erased then.
     pub fn erase_account(&mut self, actor: Actor, account: AccountId) -> Result<EraseReport> {
         let tx = self.conn.transaction()?;
         accounts::ensure_exists(&tx, account)?;
@@ -248,17 +231,9 @@ fn tracked<T: serde::de::DeserializeOwned>(value: &Value) -> Result<(T, bool)> {
 
 impl Profiles<'_> {
     /// Puts `account`'s snapshot `id` back in one transaction with `actor`'s audit row, after a
-    /// snapshot of the profile it replaces: its characters, inventory, collections, metadata,
-    /// held items (netted in the item ledger), balances (moved in the wallet ledger),
-    /// entitlements, claims, counters and scores. Its market listings, cornerstones, titles and
-    /// name colours are left as they are now.
-    ///
-    /// The store cannot tell whether the account is playing; trvd refuses while it is.
-    ///
-    /// # Errors
-    ///
-    /// [`StoreError::AccountNotFound`], [`StoreError::InvalidInput`] for a snapshot of another
-    /// account, of none or of an older format.
+    /// snapshot of the profile it replaces. That covers its characters, inventory, collections,
+    /// metadata and held items (netted in the item ledger). It also covers balances (moved in
+    /// the wallet ledger), entitlements, claims, counters and scores.
     pub fn restore(&mut self, actor: Actor, account: AccountId, id: i64) -> Result<RestoreReport> {
         let tx = self.store.conn.transaction()?;
         accounts::ensure_exists(&tx, account)?;
@@ -395,10 +370,6 @@ fn put_back(tx: &Connection, account: AccountId, snapshot: &Snapshot) -> Result<
 impl crate::Claims<'_> {
     /// Stores each `(account, claim)` of `gifts` as [`crate::Claims::add`] does, with one audit row
     /// of `actor`'s saying `note`, in one transaction; returns each claim's `seq`.
-    ///
-    /// # Errors
-    ///
-    /// [`StoreError::AccountNotFound`]; nothing is stored then.
     pub fn add_to_many(
         &mut self,
         actor: Actor,

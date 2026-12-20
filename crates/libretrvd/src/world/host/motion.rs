@@ -1,22 +1,5 @@
-//! The movement checks, log-only (owner decision 1, ours): each `MovementUpdate` of a client's
-//! player is held against a speed budget, the most its stats let it go since its last update. A
-//! move past the budget is a strike: counted for the telemetry (`move_strike`), shown in
-//! `player.where`, told to the chat admins and moderators online at most once a minute per player,
-//! and logged. Nobody is kicked. Only an impossible teleport, [`TELEPORT_PAST`] blocks past the
-//! budget, is put back when `world.snap_back` is on: the move is refused and `Correct` puts the
-//! client back where it was (`teleport_snapped`); a client that moves on from there anyway is let
-//! go the next time, so a correction the client does not take can never hold a player in place.
-//!
-//! The budget: the player's movement speed, `MovementSpeed` or `Glide` (stats 8 and 26, FACT the
-//! stat table; a ride's modifiers count in them, `libretrv_world::stats`), a tenth of the stat in
-//! blocks a second (data/tuning.yaml, OBSERVED 40 on foot, 4 blocks a second), times [`SLACK`],
-//! over the time since the last update (at least [`MIN_SPAN`]), plus [`ALLOWANCE`] for dashes,
-//! leaps and knockback. A fall is never counted, only the horizontal move and the climb. A move
-//! within [`EXCUSE_TELEPORT`] of the client's `FinishTeleport` or a respawn, or within
-//! [`EXCUSE_INTERACTION`] of an interaction (the client's own teleporters moved it up to 2,221
-//! blocks 0.03 to 0.2 s after one, OBSERVED cl), is excused: every move over 20 blocks in the
-//! captures had one of them before it (OBSERVED aw, na, cl). A player's first update in a world is
-//! where its entry put it. Puppets are not checked.
+//! The movement checks, which only log and never kick: each `MovementUpdate` of a client's
+//! player is held against a speed budget, the most its stats let it go since its last update.
 
 use std::time::{Duration, Instant};
 
@@ -26,29 +9,29 @@ use tracing::{info, warn};
 use super::{Delivery, Seat, WorldHost};
 use crate::protocol;
 
-/// The movement speed stat (FACT, `libretrv_world::stats::NAMES`).
+/// The movement speed stat (`libretrv_world::stats::NAMES`).
 const MOVEMENT_SPEED: usize = 8;
-/// The glide speed stat (FACT, `libretrv_world::stats::NAMES`).
+/// The glide speed stat (`libretrv_world::stats::NAMES`).
 const GLIDE: usize = 26;
-/// Blocks a second per point of the speed stats (OBSERVED: 40, 4 blocks a second on foot).
+/// Blocks a second per point of the speed stats (40, 4 blocks a second on foot).
 const BLOCKS_PER_POINT: f32 = 0.1;
-/// The least speed a budget assumes, in blocks a second: the base on foot (ours).
+/// The least speed a budget assumes, in blocks a second: the base on foot.
 const MIN_SPEED: f32 = 4.0;
-/// How many times its speed a move may go (ours).
+/// How many times its speed a move may go.
 pub(super) const SLACK: f32 = 2.5;
-/// The blocks a move may go past its speed (ours).
+/// The blocks a move may go past its speed.
 pub(super) const ALLOWANCE: f32 = 10.0;
 /// The least time an update's move is held against, so that updates sent together still move
-/// (ours; the client sends one about every 0.2 s while it moves, OBSERVED).
+/// (the client sends one about every 0.2 s while it moves, seen).
 pub(super) const MIN_SPAN: Duration = Duration::from_millis(200);
-/// The blocks past the budget that make a move an impossible teleport (ours).
+/// The blocks past the budget that make a move an impossible teleport.
 pub(super) const TELEPORT_PAST: f32 = 64.0;
-/// How long a `FinishTeleport` or a respawn excuses moves (ours; the captures' first far move came
-/// 0.8 to 1 s after it, OBSERVED).
+/// How long a `FinishTeleport` or a respawn excuses moves (the captures' first far move came
+/// 0.8 to 1 s after it, seen).
 pub(crate) const EXCUSE_TELEPORT: Duration = Duration::from_secs(3);
-/// How long an interaction excuses moves (ours; OBSERVED at most 0.2 s, cl).
+/// How long an interaction excuses moves.
 pub(crate) const EXCUSE_INTERACTION: Duration = Duration::from_secs(1);
-/// The least time between two admin lines about one player (ours).
+/// The least time between two admin lines about one player.
 const TELL_EVERY: Duration = Duration::from_secs(60);
 
 /// One player's movement checks, kept in its member.
@@ -56,7 +39,6 @@ const TELL_EVERY: Duration = Duration::from_secs(60);
 pub(super) struct MoveCheck {
     /// Where its last update put it, and when that arrived.
     last: Option<([f32; 3], Instant)>,
-    /// Its strikes in this world.
     pub(super) strikes: u32,
     /// Whether its last update was put back.
     snapped: bool,
@@ -123,7 +105,7 @@ impl MoveCheck {
 
 impl WorldHost {
     /// Checks `session`'s move to `to` at `arrived` (its client's clock `time`), `excused` or
-    /// not (module docs); whether the move stands.
+    /// not; whether the move stands.
     pub(super) fn check_move(
         &mut self,
         session: SessionId,
@@ -183,7 +165,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_move_past_the_budget_strikes_and_a_teleport_is_put_back_once() {
+    fn overbudget_move_strikes() {
         assert_eq!(
             libretrv_world::stats::NAMES[MOVEMENT_SPEED],
             "MovementSpeed"
@@ -227,12 +209,11 @@ mod tests {
         assert!(matches!(off, Verdict::Strike { .. }));
     }
 
-    /// D13b test 3: a sailed boat's moves stand (OBSERVED, notes/water/plan.md D13b: the boat
-    /// rests at y 100.4, cruises at 11.5 blocks a second, a clipper's MovementSpeed 115, and
-    /// peaks at 14.05), at the boat's speed and at a foot's before the ride's stats land, at
-    /// updates up to 2 s apart.
+    /// A sailed boat's moves pass the check. The boat rests at y 100.4, cruises at 11.5 blocks a
+    /// second (a clipper's MovementSpeed 115) and peaks at 14.05. They pass at the boat's speed
+    /// and at a foot's before the ride's stats land, at updates up to 2 s apart.
     #[test]
-    fn a_sailed_boats_moves_at_its_speed_are_no_strike() {
+    fn boat_speed_is_no_strike() {
         let cruise = 115.0 * BLOCKS_PER_POINT;
         let t0 = Instant::now();
         for speed in [cruise, 4.0] {

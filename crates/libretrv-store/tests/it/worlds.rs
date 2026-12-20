@@ -226,7 +226,7 @@ fn overlapping_areas_and_unknown_worlds() {
 }
 
 #[test]
-fn chunk_edit_revisions_bump_and_reset_clears_only_that_world() {
+fn reset_clears_one_world_edits() {
     let mut store = store();
     let hub = store
         .worlds()
@@ -309,7 +309,7 @@ fn chunk_edit_revisions_bump_and_reset_clears_only_that_world() {
 }
 
 #[test]
-fn the_pvp_switch_is_stored_and_audited_once_per_change() {
+fn pvp_switch_audited_per_change() {
     let mut store = store();
     let hub = store
         .worlds()
@@ -351,7 +351,7 @@ fn the_pvp_switch_is_stored_and_audited_once_per_change() {
 }
 
 #[test]
-fn the_protection_switch_is_stored_and_audited_once_per_change() {
+fn protection_switch_audited_per_change() {
     let mut store = store();
     let hub = store
         .worlds()
@@ -405,7 +405,7 @@ fn the_protection_switch_is_stored_and_audited_once_per_change() {
 }
 
 #[test]
-fn a_tier_names_its_newest_adventure_world() {
+fn tier_names_newest_adventure_world() {
     let mut store = store();
     let tier = |name: &str, tier: u8, recipe: u32| NewWorld {
         seed: Some(77),
@@ -473,7 +473,7 @@ fn a_tier_names_its_newest_adventure_world() {
 }
 
 #[test]
-fn a_world_of_a_tier_is_made_anew_without_its_edits() {
+fn tier_world_remade_without_edits() {
     let mut store = store();
     let world = store
         .worlds()
@@ -542,7 +542,7 @@ fn a_world_of_a_tier_is_made_anew_without_its_edits() {
 }
 
 #[test]
-fn a_world_of_a_tier_survives_a_reopen() {
+fn tier_world_survives_reopen() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("trvd.db");
     let made = {
@@ -565,7 +565,7 @@ fn a_world_of_a_tier_survives_a_reopen() {
 }
 
 #[test]
-fn killed_residents_survive_a_reopen_and_go_with_a_reset_or_a_regeneration() {
+fn killed_residents_persist_until_reset() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("trvd.db");
     let (world, other) = {

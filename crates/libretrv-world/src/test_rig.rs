@@ -305,7 +305,7 @@ pub(crate) fn pvp(registry: &mut Registry, store: &mut Store, world: WorldId) {
 }
 
 /// How long the rig's mobs stand after their birth: the tests' timings hold them still for their
-/// first ticks, where the data's wake (40 ms, OBSERVED) would set them moving.
+/// first ticks, where the data's wake (40 ms, seen) would set them moving.
 pub(crate) const RIG_WAKE: std::time::Duration = std::time::Duration::from_millis(250);
 
 /// `count` mobs of `seed` beside `session`'s player, born at `born`, standing [`RIG_WAKE`].

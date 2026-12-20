@@ -1,8 +1,7 @@
-//! The dispatcher of a cave's held tools (G0, never edited later): a `BeginOrQueueInteraction` or
+//! The dispatcher of a cave's held tools. A `BeginOrQueueInteraction` or
 //! `EndOrQueueInteraction` of an `abilities/discovery/*` or `item/crafting/geode/*` prefab in a
-//! cave goes to its owner by prefab: the omni tool to G5 ([`super::gather`]), the module tools
-//! to G10a ([`super::module_tools`]), the Thumper and the thrown consumables to G10b
-//! ([`super::throws`]). Anything else, or anywhere else, is not theirs.
+//! cave goes to its module by prefab. The omni tool goes to [`super::gather`], the module tools
+//! to [`super::module_tools`], the Thumper and the thrown consumables to [`super::throws`].
 
 use libretrv_store::WorldKind;
 
@@ -13,17 +12,16 @@ use crate::world::net_event::Param;
 /// Who serves a held prefab in a cave.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Owner {
-    /// The omni tool (G5).
+    /// The omni tool.
     Omni,
-    /// A module tool (G10a).
+    /// A module tool.
     Module,
-    /// The Thumper or a thrown consumable (G10b).
+    /// The Thumper or a thrown consumable.
     Throw,
 }
 
-/// The discovery abilities by folder (FACT the install's `prefabs/abilities/discovery`).
+/// The discovery abilities by folder (the install's `prefabs/abilities/discovery`).
 const DISCOVERY: &str = "abilities/discovery/";
-/// The geode crafted items.
 const GEODE_ITEMS: &str = "item/crafting/geode/";
 /// The module tools' folders: Vaca-matic, Pathpainter, Climbing Claw, Barrier, Rocket Boots.
 const MODULE_TOOLS: [&str; 5] = [
@@ -88,7 +86,7 @@ mod tests {
     use super::{Owner, owner};
 
     #[test]
-    fn the_omni_tool_and_its_parts_go_to_gathering() {
+    fn omni_tool_parts_gather() {
         assert_eq!(owner(b"abilities/discovery/omni_tool"), Some(Owner::Omni));
         assert_eq!(
             owner(b"abilities/discovery/omnitool/mining_boost_spawner"),

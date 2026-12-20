@@ -1,9 +1,9 @@
-# Acceptance statistics of the Permafrost (design wg2 section 6.3; the tundra unit). OBSERVED values of the capture of
-# 2026-11-26 (biome/tundra01, 02 and 03; survey-tundra sections 2 and 5, measured again by the rebuilt tundra_check.py
-# in notes/wg2/tundra-tools, which reproduces the survey's), metric names as the wg2 toolkit's or the family's own
+# Acceptance statistics of the Permafrost (the tundra family): captured values
+# (biome/tundra01, 02 and 03, measured again by a rebuilt checker that reproduces the capture study's), metric names
+# as the capture toolkit's or the family's own
 # (adventure::shapes::tundra::tests). Statistics only: no column, map or position.
 #
-# Official columns are natural ones: no lot, prefab or snow-built dungeon within 6 blocks (survey 1). "Clean" ones lie
+# Official columns are natural ones: no lot, prefab or snow-built dungeon within 6 blocks. "Clean" ones lie
 # more than 3 blocks from any column with air under its ground; "interior" ones 24 or more from another zone (the
 # official: another path's block columns). The official toolkit rows (surface_q, layers, mats) still hold lots and snow
 # dungeons, so their bounds are the survey's wide ones.

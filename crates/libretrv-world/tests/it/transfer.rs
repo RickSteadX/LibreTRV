@@ -9,7 +9,7 @@ use libretrv_world::{
 use crate::common::{Harness, SURFACE, joined_entity, recipients, to};
 
 #[test]
-fn a_world_change_moves_the_player_between_instances() {
+fn world_change_moves_player() {
     let mut t = Harness::new();
     let (alice, bob) = (t.account("Alice"), t.account("Bob"));
     let adventure = t
@@ -142,7 +142,7 @@ fn world_change_requests_are_checked() {
 }
 
 #[test]
-fn a_reconnecting_client_can_carry_out_a_decision_itself() {
+fn reconnecting_client_decides_itself() {
     let mut t = Harness::new();
     let alice = t.account("Alice");
     let adventure = t

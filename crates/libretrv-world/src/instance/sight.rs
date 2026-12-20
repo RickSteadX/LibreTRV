@@ -1,22 +1,6 @@
-//! Which mobs each player is shown: those near it, as the official server spawned and dropped
-//! mobs per player (OBSERVED, the aw capture of 2026-11-26: mob spawns 66 to 99 blocks out on the
-//! ground plane, median 86; drops 64 to 111, median 92; the 3D distances spread far wider).
-//!
-//! - A player is shown a mob once the mob stands within tuning.yaml's `world.mob_view_enter` of it
-//!   on the ground plane, and told it is gone ([`WorldEvent::MobRemoved`]) once it is farther than
-//!   `world.mob_view_leave`. The band between the two keeps a mob at the edge from flickering.
-//! - A birth goes to the players within the enter radius ([`Sim::admit_near`]); a join is shown
-//!   the mobs within it ([`Instance::sight_at_join`], [`Instance::show_mobs`]); each tick's sweep
-//!   shows and drops the rest ([`Instance::sweep_sights`]).
-//! - Every event about a mob goes to the players shown it ([`Sim::to_all`], [`about`]), and what a
-//!   mob's chain casts goes to those shown the mob at the cast's birth, and so does every event
-//!   about it after (its `told`, [`Sim::told_of_cast`]). A standing cast (an area, a beam, a
-//!   minion; not a flight) is shown with its mob to a player shown the mob later, its birth again,
-//!   and told gone when the mob leaves that player's sight ([`Sim::keep_birth`]).
-//! - A mob of the world health bar is shown to every player wherever it stands.
-//! - `mob_view_leave` 0 shows every mob to every player, as before.
-//! - A delve's world sees by the column rule instead, its devices with its mobs ([`columns`]), and
-//!   a cave's its companions' followers with them (`crate::geode::companion`).
+//! Which mobs each player is shown: those near it, as the official server spawns and drops
+//! mobs per player. Official spawns come 66 to 99 blocks out on the ground plane, median 86.
+//! Drops come at 64 to 111, median 92. The 3D distances spread far wider.
 
 mod columns;
 
@@ -31,7 +15,7 @@ use crate::events::{EntityId, Outgoing, SessionId, WorldEvent};
 
 pub use columns::ViewData;
 
-/// Which mobs each player is shown (module docs).
+/// Which mobs each player is shown.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Sights {
     /// The squared enter and leave radii; `None` shows every mob to every player, but in a
@@ -63,8 +47,8 @@ impl Sights {
         }
     }
 
-    /// A delve's world's sights: its mobs and devices by the column rule of `data` (D9, plan §1.4;
-    /// delves only, §3 Q10), the band off.
+    /// A delve's world's sights: its mobs and devices by the column rule of `data` (delves only),
+    /// the band off.
     pub(crate) fn columns(&mut self, data: &ViewData) {
         self.band = None;
         self.columns = Some(Box::new(columns::Columns::new(data)));
@@ -239,7 +223,7 @@ impl Sim {
         self.ents.device.contains_key(&id) || self.sights.gone.contains(&id)
     }
 
-    /// Who is told `event` (module docs): every player present but for an event about a mob or
+    /// Who is told `event`: every player present but for an event about a mob or
     /// what a mob's chain cast, and in a delve's world about a device (an update, a net event, its
     /// removal).
     pub(crate) fn audience(&self, event: &WorldEvent) -> Audience<'_> {
@@ -299,7 +283,7 @@ impl Sim {
     }
 
     /// Keeps the birth `event` of the cast `id` where a mob's chain cast it and it stands (an
-    /// area, a beam, a minion; not a flight), for the players shown its mob later (module docs).
+    /// area, a beam, a minion; not a flight), for the players shown its mob later.
     pub(crate) fn keep_birth(&mut self, id: EntityId, event: &WorldEvent) {
         let stands = match event {
             WorldEvent::AbilityEntitySpawned(view) => !view.flies,
@@ -375,9 +359,9 @@ impl Sim {
         (self.ents.brain.get(&id)).is_some_and(|mind| mind.world_health)
     }
 
-    /// The mob `mob` born at `at` is shown to the players within the enter radius (in a delve's
-    /// world, those whose view holds its column, [`columns`]), or to every player for one of the
-    /// world health bar; its birth then goes to them.
+    /// The mob `mob` born at `at` is shown to the players within the enter radius. In a delve's
+    /// world those are the ones whose view holds its column ([`columns`]). One of the world
+    /// health bar is shown to every player. Its birth then goes to them.
     pub(crate) fn admit_near(&mut self, mob: EntityId, at: [f32; 3]) {
         let everywhere = self.shown_everywhere(mob);
         if let Some(columns) = self.sights.columns.as_deref() {
@@ -414,10 +398,9 @@ enum Change {
 
 impl Instance {
     /// The player of `session` who just joined is shown the live mobs within the enter radius of
-    /// where it stands and those of the world health bar, where they stood at the last tick (their
-    /// births' places before any), and their standing casts: what its join's
-    /// [`Instance::show_mobs`] then shows it. It was told of no cast before, though its session
-    /// was here once.
+    /// where it stands and those of the world health bar. They are shown where they stood at the
+    /// last tick (their births' places before any), with their standing casts. That is what its
+    /// join's [`Instance::show_mobs`] then shows it.
     pub(crate) fn sight_at_join(&mut self, session: SessionId) -> Vec<Outgoing> {
         for told in self.sim.ents.told.values_mut() {
             told.retain(|&other| other != session);
@@ -456,9 +439,9 @@ impl Instance {
         told.flat_map(|id| self.sim.shown_cast(id)).collect()
     }
 
-    /// The sight sweep of the tick at `now` (module docs): the mobs removed since drop out of every
-    /// sight, then each player, in session order, is told gone the mobs past the leave radius and
-    /// shown those within the enter radius, each mob in spawn order.
+    /// The sight sweep of the tick at `now`. The mobs removed since drop out of every sight. Then
+    /// each player, in session order, is told gone the mobs past the leave radius and shown those
+    /// within the enter radius. Each mob goes in spawn order.
     pub(crate) fn sweep_sights(&mut self, now: Instant) -> Vec<Outgoing> {
         self.sim.sights.settle_gone();
         if self.sim.sights.columns.is_some() {

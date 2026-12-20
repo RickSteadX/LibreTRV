@@ -1,24 +1,4 @@
-//! The delve_service 0x3ac model, its dirty fields and their deltas (D0b; plan D0b, exe.md "Delve
-//! service 0x3ac").
-//!
-//! [`DelveService`] holds the service's values twice: as they are now and as its players hold
-//! them (what its entry and the deltas since told). A unit changes the values; a flush
-//! ([`DelveService::take_deltas`], `hooks::flush_service`) compares the two and gives what
-//! differs as [`ServiceDelta`]s, so a field goes out only when its value changed, whatever was set
-//! in between. The deltas' forms (exe.md; OBSERVED, the delve captures):
-//!
-//! - f0 and f1 grow by appends: the count, the reset at the first new index (`reset@k`), the new
-//!   elements whole ([`ServiceChange::SpawnsAppended`], [`ServiceChange::TiersAppended`]);
-//! - their elements change in place by index, the changed fields alone, a tier's players
-//!   (T.f6, a `bigmap`) by op 1 for a new one and op 2 for a changed one
-//!   ([`ServiceChange::SpawnsChanged`], [`ServiceChange::TiersChanged`]);
-//! - f3 (the requirement tree, polymorphic), f9 (the deltaliths), f17 (the rooms) and f19 go
-//!   whole, a vector in them from its reset at 0;
-//! - the other fields alone ([`ServiceChange::Scalars`]).
-//!
-//! A value an element holds at the schema's default is left out of a fresh element, as the
-//! official server left it out. The world crate holds no schema: trvd's
-//! `protocol::delves::service` writes the deltas, and its test pins their bytes.
+//! Models the delve_service component 0x3ac, its dirty fields and their deltas.
 
 use super::{DelveOrder, WorldData};
 use crate::events::EntityId;
@@ -105,13 +85,13 @@ impl SpawnRow {
 pub struct PlayerData {
     /// f0: the player's entity id (default -1).
     pub player: i64,
-    /// f1: its presence so far, ms (FACT, exe.md presence).
+    /// f1: its presence so far, ms.
     pub presence_ms: i64,
-    /// f2: Unix ms it came, nonzero while present (FACT).
+    /// f2: Unix ms it came, nonzero while present.
     pub entered_ms: i64,
-    /// f3 (default 1500.0; INFERRED a rating before the run).
+    /// f3 (default 1500.0; probably a rating before the run).
     pub f3: f32,
-    /// f4 (default 1500.0; INFERRED a rating after it).
+    /// f4 (default 1500.0; probably a rating after it).
     pub f4: f32,
     /// f5 (default -1).
     pub f5: i64,
@@ -209,15 +189,15 @@ pub struct TierRecord {
     pub boss_end_ms: i64,
     /// f4: the tier id (default -1).
     pub tier: i64,
-    /// f5: an entity the client resolves (default -1; INFERRED the boss or the portal).
+    /// f5: an entity the client resolves (default -1; probably the boss or the portal).
     pub entity: i64,
     /// f6: the players, by their entity ids (the map's key is the id).
     pub players: Vec<PlayerData>,
     /// f8 (default 0.5).
     pub f8: f32,
-    /// f9: the lair's cell (INFERRED; default 0, 0, 0).
+    /// f9: probably the lair's cell (default 0, 0, 0).
     pub f9: [i32; 3],
-    /// f10 (default 0.5; INFERRED the boss's health taken).
+    /// f10 (default 0.5; probably the boss's health taken).
     pub f10: f32,
     /// f11: the music state.
     pub music: String,
@@ -242,7 +222,7 @@ impl Default for TierRecord {
 }
 
 impl TierRecord {
-    /// Every field but f6 (the players) and f7 (the accomplishments, which no unit keeps yet).
+    /// Every field but f6 (the players) and f7 (the accomplishments, which nothing keeps yet).
     #[must_use]
     pub fn all_fields(&self) -> Fields {
         vec![
@@ -260,7 +240,7 @@ impl TierRecord {
     }
 
     /// The fields a fresh element writes: those off the schema's defaults (f9's default the
-    /// origin, ours: the coordinate's).
+    /// origin, the coordinate's).
     #[must_use]
     pub fn fields(&self) -> Fields {
         set_only(self.all_fields(), &Self::default().all_fields())
@@ -287,7 +267,7 @@ impl TierRecord {
     }
 }
 
-/// A requirement node of f3's tree (exe.md "Objectives"): a polymorphic object, its key and its
+/// A requirement node of f3's tree: a polymorphic object, its key and its
 /// own fields; a set node (`setall`, `setany`, `setnone`) holds its children in its own f0.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Requirement {
@@ -336,14 +316,14 @@ impl Requirement {
         }
     }
 
-    /// `checkpoints`: `rooms` rooms to empty (f0; OBSERVED 5 in run 1's tier 0).
+    /// `checkpoints`: `rooms` rooms to empty (f0; 5 in the first captured run's tier 0).
     #[must_use]
     pub fn checkpoints(rooms: i64) -> Self {
         Self::leaf("checkpoints", vec![(0, SVal::Int(rooms))])
     }
 
     /// `crowd`: a share `fraction` of the players within `radius` of the skull pile (f0, f1;
-    /// OBSERVED 0.25 and 30.0).
+    /// captured as 0.25 and 30.0).
     #[must_use]
     pub fn crowd(fraction: f32, radius: f32) -> Self {
         Self::leaf(
@@ -383,7 +363,7 @@ impl Requirement {
     }
 }
 
-/// f17's element: one room of the path (exe.md f17).
+/// f17's element: one room of the path.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Room {
     /// f0: its least corner.
@@ -436,11 +416,11 @@ impl Room {
 pub struct Rooms {
     /// f0.
     pub rooms: Vec<Room>,
-    /// f1: the count the HUD shows (12 in run 1).
+    /// f1: the count the HUD shows (12 in the first captured run).
     pub count: i64,
 }
 
-/// f19: the path-pulse timer (exe.md f19).
+/// f19: the path-pulse timer.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Pulse {
     /// f0: the tier (-1 off).
@@ -455,7 +435,7 @@ pub struct Pulse {
     pub f4: String,
 }
 
-/// The service's single fields: f2, f4 to f8, f10 to f16, f18 and f20 to f22 (exe.md).
+/// The service's single fields: f2, f4 to f8, f10 to f16, f18 and f20 to f22.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Scalars {
     /// f2: the current tier's index into f1 (default -1).
@@ -544,7 +524,7 @@ impl Scalars {
     }
 }
 
-/// The service's values (module docs).
+/// The service's values.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct ServiceState {
     /// f0.
@@ -566,7 +546,7 @@ pub struct ServiceState {
 impl ServiceState {
     /// The state a delve of `order` enters with, its first tier begun at world age `w0`, Unix
     /// ms `started_ms`: the values trvd's entry writes (`protocol::delves::entry::service_body`,
-    /// D0a; entry.md §4.1), from data/delves/world.yaml.
+    /// from data/delves/world.yaml.
     #[must_use]
     pub fn entry(data: &WorldData, order: &DelveOrder, w0: f64, started_ms: i64) -> Self {
         let (timers, defaults) = (&data.timers, &data.service_defaults);
@@ -628,7 +608,7 @@ pub struct TierChange {
 }
 
 /// What a delta does to a tier's player (T.f6). A player stays in a tier's record once in it (a
-/// record taken out of `players` is not told).
+/// record taken out of `players` is not sent).
 #[derive(Debug, Clone, PartialEq)]
 pub enum PlayerOp {
     /// Op 1: a fresh entry with these fields (its record's off the defaults).
@@ -637,7 +617,7 @@ pub enum PlayerOp {
     Patch(Fields),
 }
 
-/// One change of the 0x3ac service (module docs); a delta's writer puts its fields in number
+/// One change of the 0x3ac service; a delta's writer puts its fields in number
 /// order.
 #[derive(Debug, Clone, PartialEq)]
 pub enum ServiceChange {
@@ -695,7 +675,7 @@ pub struct ServiceDelta {
     pub changes: Vec<ServiceChange>,
 }
 
-/// The 0x3ac model of a delve's world (module docs).
+/// The 0x3ac model of a delve's world.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct DelveService {
     entity: Option<EntityId>,
@@ -743,7 +723,7 @@ impl DelveService {
     }
 
     /// The values its players hold: its entry's and the deltas since, a late joiner's entry
-    /// (D4, trvd's `protocol::delves::service::body`).
+    /// (trvd's `protocol::delves::service::body`).
     #[must_use]
     pub fn told(&self) -> &ServiceState {
         &self.told
@@ -756,9 +736,8 @@ impl DelveService {
     }
 
     /// What changed since the last flush, as deltas of its entity in the order to send (module
-    /// docs): f0's and f1's changes in place come in a delta before their appends, which take a
-    /// delta of their own (a vector delta holds one reset). Nothing before the host named its
-    /// entity, nor when nothing changed. Its players hold the new values after it.
+    /// docs). f0's and f1's changes in place come in a delta before their appends. The appends
+    /// take a delta of their own (a vector delta holds one reset).
     pub fn take_deltas(&mut self) -> Vec<ServiceDelta> {
         let Some(entity) = self.entity else {
             return Vec::new();

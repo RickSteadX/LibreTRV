@@ -1,18 +1,7 @@
-//! A world instance: one hub or adventure world with its players and their health, terrain,
-//! persisted edits, placed objects, spawned mobs, worn blocks, protected areas and placed
-//! cornerstones, the map columns each player holds ([`crate::stream`]), and its store row with the
-//! PvP and protection switches as they are now.
-//!
-//! Instances are created and changed only through [`crate::Registry`], which keeps the invariants
-//! that span instances (a session or an account is in one world at a time; one cornerstone per
-//! account, on one of a world's plots; one counter of entity ids, [`crate::EntityIds`]). trvd
-//! reads instances through [`crate::Registry::instance`], for example to send the map columns of
-//! [`Instance::column`] and the cells of [`Instance::cell_at`].
-//!
-//! The block visible at a position is, in order: air outside the world's bounds, a placed
-//! cornerstone's edit, a persisted world edit, the generated terrain. A placed object occupies the
-//! cell it stands on, which holds air ([`crate::objects`]). Spawned mobs ([`crate::mobs`]) and the
-//! wear of damaged blocks ([`crate::wear`]) live in memory only.
+//! A world instance: one hub or adventure world with its players and their health. It holds
+//! terrain, saved edits, placed objects, mobs, worn blocks, protected areas and placed
+//! cornerstones. It holds the map columns each player holds ([`crate::stream`]), and its store row
+//! with the current PvP and protection switches.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt;
@@ -91,33 +80,33 @@ pub(crate) use sponges::Soak;
 /// Settings of one instance.
 #[derive(Clone, Debug, PartialEq)]
 pub struct InstanceConfig {
-    /// Geometry of the chunks [`Instance::chunk_blocks`] returns (an INFERRED placeholder,
+    /// Geometry of the chunks [`Instance::chunk_blocks`] returns (a placeholder,
     /// [`crate::provisional::DEFAULT_CHUNK_EDGE`]).
     pub chunk: ChunkGeometry,
     /// The world's extent: edits outside are refused and nothing is visible there.
     pub bounds: Aabb,
     /// Movement reaches players within this many blocks; `None` reaches the whole instance.
     pub interest_radius: Option<f32>,
-    /// The plots cornerstones stand on (trvd: the hub entry's captured plots), besides those of
-    /// an adventure ground's lots ([`crate::AdventureGround::plots`]); a world without plots takes
-    /// no cornerstones.
+    /// The plots cornerstones are placed on (trvd: the hub entry's captured plots), besides those
+    /// of an adventure ground's lots ([`crate::AdventureGround::plots`]). A world without plots
+    /// takes no cornerstones.
     pub plots: Vec<PlotSpec>,
     /// When block edits are written.
     pub flush: FlushPolicy,
     /// How far outside the bounds a player may move (see [`provisional::MOVEMENT_MARGIN`]).
     pub movement_margin: f32,
     /// Whether the world keeps, for each player that receives map columns
-    /// ([`crate::PlayerSeed::columns`]), which of them it holds, when its terrain is made of map
-    /// columns ([`Instance::column_terrain`]): a protection switch then sends each such player
-    /// every column it holds again, and so does its join when the switch changed since its entry's
-    /// columns went out ([`crate::stream`]). On by default.
+    /// ([`crate::PlayerSeed::columns`]), which of them it holds. This applies when its terrain is
+    /// made of map columns ([`Instance::column_terrain`]). A protection switch then sends each
+    /// such player every column it holds again. So does its join when the switch changed since its
+    /// entry's columns went out ([`crate::stream`]). On by default.
     pub column_views: bool,
     /// With column views, map streaming: the columns past the entry's go to a player as it moves
     /// ([`crate::Registry::columns_due`]). `None`, the default, streams nothing, and every player
     /// then counts as holding every column ([`Instance::has_column`]).
     pub stream: Option<StreamSettings>,
-    /// The captured entry's creatures that walk about ([`crate::npcs`]): each one's entity, as
-    /// the entry spawns it, and where it stands there. None by default.
+    /// The captured entry's creatures that walk about ([`crate::npcs`]): each one's entity, as the
+    /// entry spawns it, and its position there. None by default.
     pub entry_walkers: Vec<(EntityId, [f32; 3])>,
 }
 
@@ -216,8 +205,8 @@ pub struct Health {
     pub now: f64,
     /// Its maximum: stat 2 of its stats ([`crate::stats::StatSheet::max_health`]).
     pub max: f64,
-    /// When it is next told by its regeneration's update (`Instance::regenerate`); `None` before
-    /// its first tick in a world, which counts as due.
+    /// When its regeneration's update next sends it (`Instance::regenerate`); `None` before its
+    /// first tick in a world, which counts as due.
     pub regen_at: Option<Instant>,
 }
 
@@ -243,9 +232,9 @@ pub(crate) struct Player {
     pub(crate) trial: bool,
     pub(crate) position: Position,
     pub(crate) rotation: Rotation,
-    /// Where it comes back after a death or a knockout in an adventure2 world: its own start's
-    /// arrival, picked at its join (`Instance::arrival_now`; OBSERVED, a respawn at another slot's
-    /// age went to the player's own start, notes/sky/plan.md U4); `None` elsewhere.
+    /// Where it comes back after a death or a knockout in an adventure2 world: the arrival of its
+    /// own start, picked when it joins (`Instance::arrival_now`). On the official server a respawn
+    /// at another slot's age went to the player's own start. `None` elsewhere.
     pub(crate) arrival: Option<Position>,
     /// Its velocity, as its last move gave it ([`crate::Registry::move_player`]): its ally
     /// matches its speed ([`crate::allies`]), and a push carries it on (`Sim::player_hurt`).
@@ -256,7 +245,7 @@ pub(crate) struct Player {
     /// When its last move arrived, when the host said ([`crate::Registry::move_player_at`]): a
     /// throw carries its feet on from there (`crate::ability_entities`).
     pub(crate) moved_at: Option<Instant>,
-    /// When its health is next told ([`Health::regen_at`]); its vitals are its entity's.
+    /// When its health is next sent ([`Health::regen_at`]); its vitals are its entity's.
     pub(crate) regen_at: Option<Instant>,
     /// When its regeneration last brought its health up to date (`Instance::regenerate`); `None`
     /// while it is dead and before its first tick.
@@ -264,7 +253,7 @@ pub(crate) struct Player {
     /// Whether its regeneration moved its health since its last update.
     pub(crate) regen_untold: bool,
     /// When its last death save came, 0x02 f11 (`Sim::wound`); `None` for none since its last
-    /// death or its arrival (ours; the exe's value over a transfer was not read).
+    /// death or its arrival. The exe's value over a transfer is unread.
     pub(crate) last_save: Option<Instant>,
     /// Until when its hit window holds, in which no hit lands on it (`Sim::wound` opens it).
     pub(crate) hit_window: Option<Instant>,
@@ -302,21 +291,21 @@ pub(crate) struct Player {
     /// is hurt before the client has loaded).
     pub(crate) loading: bool,
     /// Its energy ([`crate::energy`]), reached through [`Player::energy`], which regenerates it
-    /// first: full at its join (a transfer's too, ours), regenerated at each tick of its
+    /// first: full at its join (a transfer's too), regenerated at each tick of its
     /// instance, and left as it was at its respawn.
     energy: Energy,
     /// Its cooldowns ([`crate::cooldowns`]): none at its join.
     cooldowns: Cooldowns,
-    /// The generator of its predicted shots ([`Prediction`]), seeded with its entity id at its
-    /// join, as the authority seeds its own at its first draw (FACT, `FUN_140767360`), and the
-    /// client its own (docs/research/abilities-icemage.md section 3.7).
+    /// The generator of its predicted shots ([`Prediction`]), seeded with its entity id when it
+    /// joins, as the authority seeds its own at its first draw (`FUN_140767360`) and the client
+    /// seeds its own.
     prediction: Prediction,
     /// Its interaction ([`crate::abilities`]): none at its join;
     /// a world change and a class switch drop it, and its death ends it.
     interaction: Interaction,
     /// Its ally's entity ([`crate::allies`]): none at its join, a transfer's too.
     pub(crate) ally: Option<EntityId>,
-    /// Its familiar ([`crate::allies`]): what its worn bar asks and what stands.
+    /// Its familiar ([`crate::allies`]): what its worn bar asks for and what is out.
     pub(crate) familiar: crate::allies::Familiar,
     /// Its companion and the NPC prefab of it ([`crate::welcome_back`]): none at its join.
     pub(crate) companion: Option<(EntityId, String)>,
@@ -346,20 +335,21 @@ pub(crate) struct Player {
     pub(crate) angler_cooling: BTreeMap<String, Instant>,
     /// Its profession skills and its craft ([`crate::crafting`]): no craft at its join.
     pub(crate) crafting: Crafting,
-    /// The liquid at its feet as its 0x26 last told it ([`crate::liquids`]): none at its join.
+    /// The liquid at its feet as its 0x26 last reported it ([`crate::liquids`]); none when it
+    /// joins.
     pub(crate) liquid: Liquid,
     /// The block ids under its feet and at its body as its last move read them, which its 0x310s
-    /// hear (`crate::effects`): [`libretrv_content::tables::NO_BLOCK`] each at its join.
+    /// hear (`crate::effects`); [`libretrv_content::tables::NO_BLOCK`] for each when it joins.
     pub(crate) blocks: [u16; 2],
     /// The trap cells it touches ([`crate::traps`]): none at its join.
     pub(crate) touching: crate::traps::Touching,
     /// The liquids' cells its box meets ([`crate::liquids`]): none at its join.
     pub(crate) wading: crate::liquids::Wading,
-    /// The item and the upgrade type its forge window holds a preview of ([`crate::forge`]): none
-    /// at its join, as its own entity's 0x126 holds none.
+    /// The item and upgrade type its forge window holds a preview of ([`crate::forge`]); none when
+    /// it joins, as its entity's 0x126 holds none.
     pub(crate) previewed: Option<(EntityId, i64)>,
     /// Its quick-slot mode from its last `SetMode`, 0 adventure and 1 build
-    /// ([`crate::AbilityInput::Mode`]): adventure at its join (OBSERVED).
+    /// ([`crate::AbilityInput::Mode`]): adventure at its join.
     pub(crate) mode: i64,
     /// What it rides from its last ride heard ([`crate::abilities::AbilityInput::Rode`]): on
     /// foot at its join.
@@ -392,8 +382,8 @@ impl Player {
         self.death.is_none() && !self.loading
     }
 
-    /// Its energy brought up to `now` for a check or a set: regenerated while it lives (FACT
-    /// `FUN_1408c2810`: while its health is above 0, which is while it lives), its clock stopped
+    /// Its energy brought up to `now` for a check or a set: regenerated while it lives
+    /// (`FUN_1408c2810`: while its health is above 0, which is while it lives), its clock stopped
     /// otherwise ([`crate::energy`]).
     pub(crate) fn energy(&mut self, now: Instant) -> &mut Energy {
         let stats = self.energy_stats();
@@ -403,9 +393,7 @@ impl Player {
     }
 
     /// Brings its health, `vitals`, up to `now` by its regeneration as its client predicts it
-    /// ([`Vitals::regenerate`], with its HealthRegen of now): every tick's (`Instance::regenerate`)
-    /// and a hit's or a heal's before it lands (`Sim::wound`, `Sim::heal`), so that the health it
-    /// tells is the client's less the hit or plus the heal. While it is dead the clock stands.
+    /// ([`Vitals::regenerate`], with its current HealthRegen).
     pub(crate) fn regenerate(&mut self, vitals: &mut Vitals, now: Instant) {
         if !vitals.alive() {
             self.regen_from = None;
@@ -440,7 +428,7 @@ impl Player {
         EnergyStats::routed(&self.stats, self.mode)
     }
 
-    /// Its energy and N-Charge as they stand, for a look that changes nothing
+    /// Returns its energy and N-Charge as they are, for a read that changes nothing
     /// ([`crate::geode::ncharge::current`]).
     pub(crate) fn energy_held(&self) -> &Energy {
         &self.energy
@@ -474,9 +462,9 @@ impl Player {
 }
 
 /// A dead player's death ([`crate::combat`]): when it died, whether its respawn is allowed and
-/// whether its gate was told closed till then, whether a tick's effects part has ended what it
-/// held and whether it asked to respawn before that ([`Instance::respawn`]), and the tombstone it
-/// left with who was told of it.
+/// whether its gate was sent as closed until then. It also records whether a tick's effects part
+/// has ended what it held, and whether it asked to respawn before that ([`Instance::respawn`]).
+/// Last, the tombstone it left, with the players who were sent it.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Death {
     pub(crate) at: Instant,
@@ -622,11 +610,11 @@ impl From<ProtectedArea> for Protection {
     }
 }
 
-/// The dungeon clears a world keeps until trvd takes them, once a second (ours).
+/// The dungeon clears a world keeps until trvd takes them, once a second.
 const CLEARS_KEPT: usize = 64;
 
-/// How far from a wild plant's cell a player harvesting it may stand, in blocks (ours: the
-/// client's own interaction reach is shorter).
+/// How far from a wild plant's cell a player harvesting it may be, in blocks (the client's own
+/// interaction reach is shorter).
 const WILD_REACH: f32 = 12.0;
 
 /// The placed object a harvest layer's `object` is shown as: a fixture's id (the negative of its
@@ -708,7 +696,7 @@ pub struct Instance {
     opened: Instant,
     /// How many times it ticked, and those ticks' time on the clock ([`Instance::tick_time`]).
     ticks: (u64, Duration),
-    /// The world health bar's list as last told ([`WorldEvent::WorldHealthMobs`]).
+    /// The world health bar's list as last sent ([`WorldEvent::WorldHealthMobs`]).
     world_health: Vec<EntityId>,
     /// Its invasion, if one is on ([`crate::invasions`]).
     pub(crate) invading: Option<crate::invasions::Invading>,
@@ -762,10 +750,7 @@ impl fmt::Debug for Instance {
     }
 }
 
-/// A brain's move as its players are told it: a start or a steer, which sets it moving on the
-/// ground plane, as [`WorldEvent::MobSteered`] where those leave where it is to its transform's
-/// timer (tuning.yaml's `ai.transform_on_steer` off, as `transforms`); its stops and anything
-/// else as they are.
+/// Returns a brain's move as its players are sent it.
 fn steered(event: WorldEvent, transforms: bool) -> WorldEvent {
     match event {
         WorldEvent::MobMoved {
@@ -788,7 +773,7 @@ fn pair(a: SessionId, b: SessionId) -> (SessionId, SessionId) {
     if a <= b { (a, b) } else { (b, a) }
 }
 
-/// The salts of a dungeon spot's draws of its boss, its mini boss and its mob (ours).
+/// The salts of a dungeon spot's draws of its boss, its mini boss and its mob.
 const BOSS_DRAW: u64 = 0xb055;
 const MINI_BOSS_DRAW: u64 = 0x313b;
 const ENEMY_DRAW: u64 = 0xe4e3;
@@ -920,8 +905,8 @@ impl Instance {
             objects = objects.len(),
             "instance loaded"
         );
-        // The config's plots, and an adventure ground's or the hub's generated ground's on their
-        // lots.
+        // The config's plots, plus those of an adventure ground or the hub's generated ground on
+        // their lots.
         let mut specs = config.plots.clone();
         specs.extend(ground_of(&*generator).map_or_else(Vec::new, |ground| ground.plots()));
         specs.extend(hub_ground_of(&*generator).map_or_else(Vec::new, |hub| hub.plots()));
@@ -1042,7 +1027,7 @@ impl Instance {
     }
 
     /// The place of `account` in this world's club, `None` outside a club's world (the
-    /// requirements' `clubpermission` and `clubmember`, FACT `FUN_14064b9b0`).
+    /// requirements' `clubpermission` and `clubmember`, `FUN_14064b9b0`).
     pub(crate) fn club_standing(&self, account: AccountId) -> Option<crate::clubs::Standing> {
         let world = self.club.as_ref()?;
         let book = world.book.read().unwrap_or_else(PoisonError::into_inner);
@@ -1059,8 +1044,8 @@ impl Instance {
         (book.club(world.club)).is_some_and(|club| club.fixtures.is_active(prefab, now))
     }
 
-    /// The world services of this world's club chests, a club's world's: the Club Chest's
-    /// `clubchest` and the officers' `officerchest` ([`crate::chests`]); `None` elsewhere.
+    /// Returns the world services of this world's club chests, in a club's world: the Club Chest's
+    /// `clubchest` and the officers' `officerchest` ([`crate::chests`]). `None` elsewhere.
     #[must_use]
     pub fn club_chest_services(&self) -> Option<[(crate::chests::ChestKind, EntityId); 2]> {
         let [club, officer] = self.club.as_ref()?.chests;
@@ -1068,9 +1053,9 @@ impl Instance {
         Some([(kinds[0], club), (kinds[1], officer)])
     }
 
-    /// The world services of a club's world besides its chests: its `clubvault`, `clubfixtures`,
-    /// `fixtureservice` and `adventureservice`, in this order (OBSERVED in a club's world, not in a
-    /// vault club's; trvd's entry sends them only there); `None` outside a club's world.
+    /// Returns the world services of a club's world besides its chests: its `clubvault`,
+    /// `clubfixtures`, `fixtureservice` and `adventureservice`, in this order (seen in a club's
+    /// world but not in a vault club's; trvd's entry sends them only there).
     #[must_use]
     pub fn club_world_services(&self) -> Option<[EntityId; 4]> {
         self.club.as_ref().map(|world| world.services)
@@ -1085,8 +1070,9 @@ impl Instance {
     }
 
     /// The zone records of this world, a club's, by key, as its `worldpermissions` service shows
-    /// them: the zones its club changed, or for a vault club's world every hex reaching into its
-    /// bounds at [`crate::clubs::Zone::VAULT`]; `None` outside a club's world.
+    /// them. They are the zones its club changed. For a vault club's world they are every hex
+    /// reaching into its bounds at [`crate::clubs::Zone::VAULT`]. It is `None` outside a club's
+    /// world.
     #[must_use]
     pub fn club_zones(&self) -> Option<Vec<(u32, crate::clubs::Zone)>> {
         let world = self.club.as_ref()?;
@@ -1137,14 +1123,13 @@ impl Instance {
         self.sim.players.get(&session)?.arrival
     }
 
-    /// Where a player joining now arrives, and where it comes back after a death: in an
-    /// adventure2 world the start its file's `starts.pick` gives at the world's age (index
-    /// floor(age / slot) mod the starts, INFERRED, notes/sky/gap-1-8.md section 4; the first
-    /// without a pick), on that start's arrival column ([`crate::worlds::Recipe::arrival_of`]),
-    /// standing on the column's top (U4's fallback until the starts' pads stand; the first start's
-    /// the world's spawn itself), and that raised by the file's `respawn_plus` (OBSERVED 0.1 in
-    /// the Cursed Skylands); `None` in any other world. The age is the last tick's (no wall clock
-    /// on an event path).
+    /// Where a player joining now arrives, and where it comes back after a death. In an adventure2
+    /// world it's the start its file's `starts.pick` gives at the world's age. The index is
+    /// floor(age / slot) mod the starts (a guess), and the first without a pick. It lands on that
+    /// start's arrival column ([`crate::worlds::Recipe::arrival_of`]), standing on the column's
+    /// top. This is the fallback while the starts have no pads, and the first start's is the
+    /// world's spawn itself. The arrival is then raised by the file's `respawn_plus` (0.1 in the
+    /// Cursed Skylands). It's `None` in any other world.
     fn arrival_now(&self) -> Option<(Position, Position)> {
         let ground = ground_of(&*self.generator)?;
         let recipe = ground.recipe();
@@ -1229,7 +1214,6 @@ impl Instance {
         self.sim.players.len()
     }
 
-    /// Whether the account is present.
     pub(crate) fn has_account(&self, account: AccountId) -> bool {
         self.sim
             .players
@@ -1358,12 +1342,7 @@ impl Instance {
         self.generator.columns()
     }
 
-    /// The cell the client is shown at `pos`. Where the world shows its generated terrain and the
-    /// terrain is made of map columns, that is the columns' own cell in the open variant of the
-    /// protection switch when `open` ([`ColumnTerrain::shown_cell`]); elsewhere the cell of the
-    /// block the world holds there ([`block_cell`]), air outside the world's bounds.
-    /// `None` for a block without a material. A column the world sends ([`Instance::column`])
-    /// holds the same cells.
+    /// The cell the client is shown at `pos`.
     pub fn cell_at(&self, pos: BlockPos, open: bool) -> Option<Cell> {
         self.blocks().cell_at(pos, open)
     }
@@ -1381,10 +1360,10 @@ impl Instance {
         )
     }
 
-    /// The map column at `origin` (a multiple of 16 on both axes) as the client is sent it now
-    /// ([`ColumnTerrain::encode_column`]), the world's edits, cornerstones and server changes baked
-    /// in ([`Instance::cell_at`], [`Instance::body_at`]), a plot's id its owner (OBSERVED on every
-    /// lot column of the goldens); `None` when the world's terrain is not made of map columns.
+    /// Returns the map column at `origin` (a multiple of 16 on both axes) as the client is sent it
+    /// now ([`ColumnTerrain::encode_column`]). The world's edits, cornerstones and server changes
+    /// are baked in ([`Instance::cell_at`], [`Instance::body_at`]), and a plot's id is set to its
+    /// owner.
     pub fn column(
         &self,
         origin: [i32; 2],
@@ -1523,10 +1502,11 @@ impl Instance {
             .collect()
     }
 
-    /// Whether the player of `session` holds the map column of `cell` ([`crate::stream`]): with
-    /// map streaming, a column its entry or streaming sent it that has not left its circle since;
-    /// always where the world streams no columns, and for a player that receives none
-    /// ([`crate::PlayerSeed::columns`]). Placed objects reach the players that hold their column.
+    /// Whether the player of `session` holds the map column of `cell` ([`crate::stream`]). With
+    /// map streaming, it holds a column its entry or streaming sent it that has not left its
+    /// circle since. It always does where the world streams no columns, and for a player that
+    /// receives none ([`crate::PlayerSeed::columns`]). Placed objects reach the players that hold
+    /// their column.
     pub fn has_column(&self, session: SessionId, cell: BlockPos) -> bool {
         !self.keeps_views() || self.views.holds(session, column_origin(cell.x, cell.z))
     }
@@ -1537,13 +1517,14 @@ impl Instance {
         self.config.column_views && self.generator.columns().is_some()
     }
 
-    /// The column of the plot `lot`, where a cornerstone stands on it ([`Instance::wake_lot`]).
+    /// Returns the column of the plot `lot` when a cornerstone is placed on it
+    /// ([`Instance::wake_lot`]).
     pub(crate) fn lot_column(&self, lot: EntityId) -> Option<[i32; 2]> {
         let plot = self.plots.get(lot)?;
         plot.cornerstone.as_ref().map(|_| plot.spec.origin)
     }
 
-    /// The blocks the cornerstone standing on the plot `lot` stored, where they stand.
+    /// Returns the blocks stored by the cornerstone placed on the plot `lot`, with their positions.
     pub(crate) fn lot_stored(&self, lot: EntityId) -> Vec<(BlockPos, Block)> {
         let cornerstone = self
             .plots
@@ -1602,7 +1583,7 @@ impl Instance {
             .unwrap_or_default()
     }
 
-    /// The map column the player of `session` stands in; `[0, 0]` for one not here.
+    /// Returns the map column the player of `session` is in; `[0, 0]` for a player not here.
     fn column_of(&self, session: SessionId) -> [i32; 2] {
         self.sim
             .players
@@ -1726,8 +1707,9 @@ impl Instance {
         self.check_admission(session, arrival.account)?;
         let world = self.world.id;
         let entity = match arrival.entity {
-            // A host-chosen id: never 0 (P1 ignores entity 0), never one a present player holds,
-            // and the registry's own ids continue above it, so the two sources cannot collide.
+            // A host-chosen id: never 0 (the client ignores entity 0), never one a present player
+            // holds, and the registry's own ids continue above it, so the two sources cannot
+            // collide.
             Some(entity) => {
                 if entity.0 < provisional::FIRST_ENTITY_ID
                     || self.sim.ents.session.contains_key(&entity)
@@ -2005,7 +1987,7 @@ impl Instance {
     }
 
     /// The cells of an adventure world the player of `session` sees at `at`, in the world's fog
-    /// ([`crate::explored`]): the regions that changed go to every player in it, but at the
+    /// ([`crate::explored`]). The regions that changed go to every player in it. At the
     /// player's `entry` it gets every region the world has seen instead.
     fn explore(&mut self, session: SessionId, at: [f32; 3], entry: bool) -> Vec<Outgoing> {
         let Some(ground) = self.adventure_ground() else {
@@ -2013,7 +1995,7 @@ impl Instance {
         };
         let adventure2 = matches!(ground.recipe().realm, crate::worlds::Realm::Adventure2(_));
         let seen = &mut self.explored;
-        // An adventure2 world's own reach and first reveal (notes/gems/build.md C24).
+        // An adventure2 world's own reach and first reveal.
         let changed = match (adventure2, entry) {
             (true, true) => seen.reveal_disc(at),
             (true, false) => seen.reveal_within(at, crate::explored::ADVENTURE2_REACH),
@@ -2147,9 +2129,9 @@ impl Instance {
     }
 
     /// The block and data word a mimic `block` placed at `pos` becomes
-    /// ([`crate::building_blocks::mimicked`]): the block of the neighbour's cell as it shows, a
-    /// converter's or a flow's too, not the block under it; `None` for any other block, or a mimic
-    /// with nothing to copy or whose copy no block makes.
+    /// ([`crate::building_blocks::mimicked`]). It is the block of the neighbour's cell as it
+    /// shows, a converter's or a flow's too, not the block under it. It is `None` for any other
+    /// block, or a mimic with nothing to copy or whose copy no block makes.
     fn mimic_copy(&self, pos: BlockPos, block: Block) -> Option<(Block, u32)> {
         let own = block_cell(&self.content.blocks, block)?;
         if own.kind != crate::building_blocks::mimic_kind() {
@@ -2183,14 +2165,8 @@ impl Instance {
     }
 
     /// Sets the data word of the solid block written at the cell of `permit` (cell words): the
-    /// world's edit's or its lot's cornerstone's, back to its material's with `None`. Whether a
-    /// solid block stood there to take it.
-    ///
-    /// A cell word is the whole map-cell data word a block's cell carries in place of its
-    /// material's: the building tool's rotation and value in bits 24 to 28 (FACT 457
-    /// `FUN_14077f260`, docs/research/protocol-map/world.md section 2.1), or a pressed block's
-    /// value ([`Instance::press_block`]). It is stored with the block (`crate::voxels`' version 2)
-    /// and goes with it when the block is replaced or taken away.
+    /// world edit's or its lot cornerstone's, or back to its material's with `None`. Returns
+    /// whether a solid block was there to take it.
     pub(crate) fn write_word(&mut self, permit: &BlockPermit, word: Option<u32>) -> bool {
         let pos = permit.pos();
         match permit.target() {
@@ -2201,10 +2177,8 @@ impl Instance {
         }
     }
 
-    /// `session`'s player plants the seed `seed`, which places `block`, at `pos` at `planted` (Unix
-    /// ms): its edit ([`Instance::edit`]) in its own lot alone, where the seed's 0x64 refusals
-    /// allow it ([`garden::plantable`]) and the lot holds fewer than tuning.yaml's
-    /// `gardening.max_plants_per_lot`, and its cornerstone keeps the cell as planted.
+    /// Plants the seed `seed`, which places `block`, for `session`'s player at `pos` at `planted`
+    /// (Unix ms).
     pub(crate) fn plant(
         &mut self,
         session: SessionId,
@@ -2235,7 +2209,7 @@ impl Instance {
         Ok(applied)
     }
 
-    /// The seed of the sprout at `pos` in the own lot of `session`'s player, or in this club's
+    /// Returns the seed of the sprout at `pos` in the lot of `session`'s player, or in this club
     /// world's garden (crate::club_garden).
     pub(crate) fn own_sprout(&self, session: SessionId, pos: BlockPos) -> Option<String> {
         if self.keeps_club_garden() {
@@ -2245,8 +2219,8 @@ impl Instance {
         entry.grown.is_none().then(|| entry.seed.clone())
     }
 
-    /// The loot tag of the resource plant grown from a seed at `pos` in the own lot of
-    /// `session`'s player, which its break gives (`prefabs/blocks/plants` f5; crate::garden).
+    /// Returns the loot tag of the resource plant grown from a seed at `pos` in the lot of
+    /// `session`'s player, which breaking it gives (`prefabs/blocks/plants` f5; crate::garden).
     pub(crate) fn own_grown(&self, session: SessionId, pos: BlockPos) -> Option<String> {
         if self.keeps_club_garden() {
             return self.club_grown_tag(pos);
@@ -2256,7 +2230,7 @@ impl Instance {
         (!tag.is_empty()).then(|| tag.clone())
     }
 
-    /// The planted cell at `pos` in the own lot of `session`'s player.
+    /// Returns the planted cell at `pos` in the lot of `session`'s player.
     fn own_planted(&self, session: SessionId, pos: BlockPos) -> Option<&GardenEntry> {
         let owner = self.account_of(session).ok()?;
         let cornerstone = self.plots.at(pos)?.cornerstone.as_ref()?;
@@ -2264,10 +2238,11 @@ impl Instance {
         (cornerstone.owner() == owner).then_some(entry)
     }
 
-    /// The gardens of its standing cornerstones grown to `now`, Unix ms (crate::garden), each
-    /// one's sprouted garden plants' upkeep entities shown first ([`Instance::upkeep_shown`]),
-    /// then its changed cells in one change to every player present and its garden plants'
-    /// changed bodies in one to those that hold its column ([`Instance::plants_shown`]).
+    /// The gardens of its standing cornerstones grown to `now`, Unix ms (crate::garden). Each
+    /// one's sprouted garden plants' upkeep entities are shown first
+    /// ([`Instance::upkeep_shown`]). Then its changed cells go in one change to every player
+    /// present. Its garden plants' changed bodies go in one to those that hold its column
+    /// ([`Instance::plants_shown`]).
     pub(crate) fn tend_gardens(&mut self, now: i64) -> Vec<Outgoing> {
         let (content, ids) = (&self.content, &self.sim.ids);
         let tended: Vec<_> = (self.plots.placed_mut())
@@ -2301,10 +2276,9 @@ impl Instance {
         }
     }
 
-    /// `session`'s player waters at `now`, Unix ms, with `source` (a can's item or a riding
-    /// ability) what `reach` meets of its own lot's garden plants, by an amount those whose upkeep
-    /// interactive `allowed` names ([`PlacedCornerstone::water`]): a [`WorldEvent::PlantsWatered`]
-    /// to the players that hold its column. Empty when none took the water.
+    /// Waters, for `session`'s player at `now` (Unix ms) with `source` (a can's item or a riding
+    /// ability), the garden plants of its own lot that `reach` meets, by an amount for those whose
+    /// upkeep interactive `allowed` names ([`PlacedCornerstone::water`]).
     pub(crate) fn water(
         &mut self,
         session: SessionId,
@@ -2342,11 +2316,9 @@ impl Instance {
         lot.map_or_else(BTreeSet::new, |lot| lot.upkeeps(meets, blocks))
     }
 
-    /// `session`'s player harvests at `now`, Unix ms, what `meets` takes of its own lot's ready
-    /// garden plants, by cell and upkeep entity, those whose upkeep interactive `allowed` names
-    /// ([`PlacedCornerstone::harvest`]): their cells, bodies and states, to every player present
-    /// (trvd sends the stages to those that hold the column). Returns those harvested beside
-    /// that.
+    /// Harvests, for `session`'s player at `now` (Unix ms), the ready garden plants of its own lot
+    /// that `meets` takes, by cell and upkeep entity, for those whose upkeep interactive `allowed`
+    /// names ([`PlacedCornerstone::harvest`]).
     pub(crate) fn harvest(
         &mut self,
         session: SessionId,
@@ -2370,9 +2342,10 @@ impl Instance {
         (harvested, events)
     }
 
-    /// `session`'s player's Insta-Grower `grower` used at `now`, Unix ms, its feet at `feet`
-    /// (crate::garden): each sprout of its own lot of the kind it names whose cell's centre lies
-    /// within its radius grows at once, as a sweep grows it. `None` when none did.
+    /// Uses `session`'s player's Insta-Grower `grower` at `now` (Unix ms) with its feet at `feet`
+    /// (crate::garden). Each sprout of the kind it names in the player's own lot whose cell centre
+    /// lies within its radius grows at once. It grows as a sweep would grow it. `None` when none
+    /// grew.
     pub(crate) fn hasten(
         &mut self,
         session: SessionId,
@@ -2423,19 +2396,18 @@ impl Instance {
         Some(cornerstone.plant_at(pos)?.0.tending.as_ref()?.state)
     }
 
-    /// The planted cells of `owner`'s cornerstone, if it stands here (crate::garden).
+    /// Returns the planted cells of `owner`'s cornerstone, if it is placed here (crate::garden).
     pub fn garden_of(&self, owner: AccountId) -> Option<Vec<GardenEntry>> {
         let cornerstone = self.plots.placed().find(|placed| placed.owner() == owner)?;
         Some(cornerstone.garden().cloned().collect())
     }
 
     /// The block-entity body the cell at `pos` carries to the client, beside the cell
-    /// [`Instance::cell_at`] gives: one the server set (a coin taken, crate::minigame); a
-    /// cornerstone's planted cell's, as its seed places it or what
-    /// it grew into carries it ([`crate::BlockCatalog::body`]), a garden plant's naming its upkeep
-    /// entity and holding its upkeep (`garden::plant_body`; crate::garden); else the body of the
-    /// block shown there, as its item places it (a fishing pool's, crate::fishing). `None` for any
-    /// other cell.
+    /// [`Instance::cell_at`] gives. It is one the server set (a coin taken, crate::minigame). Or
+    /// it is a cornerstone's planted cell's, as its seed places it or what it grew into carries it
+    /// ([`crate::BlockCatalog::body`]). Or it is a garden plant's, naming its upkeep entity and
+    /// holding its upkeep (`garden::plant_body`; crate::garden). Else it is the body of the block
+    /// shown there, as its item places it (a fishing pool's, crate::fishing).
     pub fn body_at(&self, pos: BlockPos) -> Option<Arc<[u8]>> {
         if let Some(body) = self.set_bodies.get(pos) {
             return Some(Arc::clone(body));
@@ -2526,10 +2498,10 @@ impl Instance {
         (stamped, events)
     }
 
-    /// Checks taking back the stamp that changed `cells`: a position that still holds what the
-    /// stamp placed gets its earlier edit back (through [`guard::authorize_stamp`]), or loses its
-    /// edit where the generated terrain showed before; any other position was edited since and is
-    /// kept. Nothing changes.
+    /// Checks taking back the stamp that changed `cells`. A position that still holds what the
+    /// stamp placed gets its earlier edit back (through [`guard::authorize_stamp`]). Or it loses
+    /// its edit where the generated terrain showed before. Any other position was edited since
+    /// and is kept. Nothing changes.
     pub(crate) fn check_unstamp(&self, cells: &[StampedCell]) -> UnstampCheck {
         let rules = self.rules();
         let mut check = UnstampCheck::default();
@@ -2610,11 +2582,10 @@ impl Instance {
 
     // placed objects
 
-    /// Checks that `editor` (`None` for the server) may place `spec` (crate::objects): a path and
-    /// rotation that can be stored, the guard's checks, a cell that holds air and no object (nor
-    /// one of `taken`, the cells of a batch before it), and room for another object besides
-    /// `taken`. Returns where it goes: the world's objects, or the editor's cornerstone, which
-    /// takes no community chest (its storage is the store's, crate::chests).
+    /// Checks that `editor` (`None` for the server) may place `spec` (crate::objects). It needs a
+    /// path and rotation that can be stored, and the guard's checks. The cell must hold air and
+    /// no object (nor one of `taken`, the cells of a batch before it). There must be room for
+    /// another object besides `taken`.
     pub(crate) fn check_object_site(
         &self,
         editor: Option<AccountId>,
@@ -2638,8 +2609,8 @@ impl Instance {
         Ok(target)
     }
 
-    /// Checks that `editor` may take the object at `pos` away: one stands there, it is the
-    /// editor's own, and the guard lets the editor change the cell. Returns its id.
+    /// Checks that `editor` may remove the object at `pos`: there is one, it is the editor's own,
+    /// and the guard lets the editor change the cell. Returns its id.
     pub(crate) fn check_object_removal(
         &self,
         editor: AccountId,
@@ -2662,10 +2633,9 @@ impl Instance {
         })
     }
 
-    /// Shows a placed object (stored already) to every player present that holds its column
-    /// ([`Instance::has_column`]), its entity id drawn now when one does ([`ObjectView::entity`]);
-    /// the others are shown it when its column reaches them, a player's object after the cell it
-    /// holds (crate::objects). Returns the object as it stands.
+    /// Shows a placed object (already stored) to every player present that holds its column
+    /// ([`Instance::has_column`]), drawing its entity id now if any player does
+    /// ([`ObjectView::entity`]).
     pub(crate) fn add_object(&mut self, mut object: ObjectView) -> (ObjectView, Vec<Outgoing>) {
         debug!(world = %self.world.id, object = %object.id, cell = %object.cell, "object placed");
         self.object_cells.insert(object.cell, object.id);
@@ -2700,8 +2670,7 @@ impl Instance {
 
     /// Sets `bits` in the cell the placed object on `pos` shows, for every player present that
     /// holds its column (the change's block is the world's, air, as [`Instance::add_object`]
-    /// sends it): a Delve Gateway's used bit ([`crate::objects::ANCHOR_USED`]). Nothing for a cell
-    /// no object shows.
+    /// sends it): a Delve Gateway's used bit ([`crate::objects::ANCHOR_USED`]).
     pub(crate) fn mark_anchor(&mut self, pos: BlockPos, bits: u32) -> Vec<Outgoing> {
         let Some(cell) = self.anchors.get_mut(&pos) else {
             return Vec::new();
@@ -2718,9 +2687,10 @@ impl Instance {
     }
 
     /// Shows `cell` on `pos` in place of the world's block, as a placed object's cell is shown, or
-    /// the world's block again for `None`: to every player present that holds its column now (the
-    /// change's block is the world's, air, as [`Instance::add_object`] sends it), in the column for
-    /// those who come later. The Shadow Colosseum's skull's cell ([`crate::invasions`]).
+    /// the world's block again for `None`. It goes to every player present that holds its column
+    /// now. The change's block is the world's, air, as [`Instance::add_object`] sends it. For those
+    /// who come later it goes in the column. The Shadow Colosseum's skull's cell
+    /// ([`crate::invasions`]).
     pub(crate) fn set_anchor(&mut self, pos: BlockPos, cell: Option<Cell>) -> Vec<Outgoing> {
         let before = match cell {
             Some(cell) => self.anchors.insert(pos, cell),
@@ -2740,16 +2710,17 @@ impl Instance {
     }
 
     /// Gives the placed object `id` its cell back for [`Instance::object_at`], after another object
-    /// placed on or taken from that cell (crate::club_heroes: a hero stands on its point's cell).
+    /// was placed on or taken from that cell (crate::club_heroes: a hero stands on its point's
+    /// cell).
     pub(crate) fn reclaim_cell(&mut self, id: ObjectId) {
         if let Some(object) = self.objects.get(&id) {
             self.object_cells.insert(object.cell, id);
         }
     }
 
-    /// The entity id the placed object `id` is shown with: the one drawn when a player was first
-    /// shown it, else drawn from the registry's ids now, then the same while the object stands.
-    /// `None` when no such object stands here.
+    /// Returns the entity id the placed object `id` is shown with: the one drawn when a player was
+    /// first shown it, otherwise drawn from the registry's ids now, and the same after that while
+    /// the object exists. `None` when there is no such object here.
     pub(crate) fn object_entity(&mut self, id: ObjectId) -> Option<EntityId> {
         let ids = &self.sim.ids;
         let object = self.objects.get_mut(&id)?;
@@ -2770,7 +2741,7 @@ impl Instance {
             .filter(|object| pick(object))
             .flat_map(|object| {
                 object.entity.get_or_insert_with(|| ids.next());
-                // A walking creature away from home is told where it stands (crate::npcs).
+                // A walking creature away from home is sent its position (crate::npcs).
                 let placed = Outgoing::new(session, WorldEvent::ObjectPlaced(object.clone()));
                 std::iter::once(placed).chain(walkers.shown(session, object))
             })
@@ -2862,10 +2833,10 @@ impl Instance {
     }
 
     /// [`WorldEvent::ObjectPlaced`] for the player of `session` of the objects the harvest layers
-    /// show in the map columns at `origins` (crate::adventure::harvest): each wild plant's
-    /// interactive and each harvesting entity whose cell no edit changed, its entity id its cell's
-    /// own ([`crate::adventure::harvest::wild_entity`]); a live one is the ability engine's
-    /// ([`crate::live_plants`]).
+    /// show in the map columns at `origins` (crate::adventure::harvest). They are each wild
+    /// plant's interactive and each harvesting entity whose cell no edit changed. Each entity id
+    /// is its cell's own ([`crate::adventure::harvest::wild_entity`]). A live one is the ability
+    /// engine's ([`crate::live_plants`]).
     fn show_harvest_in(&self, session: SessionId, origins: &[[i32; 2]]) -> Vec<Outgoing> {
         let Some(ground) = self.adventure_ground() else {
             return Vec::new();
@@ -2883,12 +2854,7 @@ impl Instance {
         standing.map(shown).collect()
     }
 
-    /// The player of `session` used the object `entity` a harvest layer shows: a wild plant's
-    /// interactive harvests the plant once (crate::adventure::harvest; OBSERVED: the cell goes to
-    /// air in the same frame and never grows back), an edit of the world's, and the interactive
-    /// goes for every player present. Returns its cell, its harvest tag and its plant beside
-    /// that; `None` for any other entity, a plant gone, or a player farther than
-    /// [`WILD_REACH`] from it.
+    /// Handles the player of `session` using the object `entity` that a harvest layer shows.
     pub(crate) fn harvest_wild(
         &mut self,
         session: SessionId,
@@ -2930,10 +2896,10 @@ impl Instance {
         Some((pos, tag.clone(), plant.plant.path.clone(), events))
     }
 
-    /// The loot tag of the generated plant at `pos` whose cell no edit changed, which its break
-    /// gives (`prefabs/blocks/plants` f5): an adventure's harvest layer's resource plant or a
-    /// prop's (crate::adventure::harvest), or a delve's dressing plant or a room's
-    /// ([`crate::delves::ground::DelveGround::plant_at`]).
+    /// Returns the loot tag of the generated plant at `pos` whose cell no edit changed, which
+    /// breaking it gives (`prefabs/blocks/plants` f5). The plant is a resource plant or a prop of
+    /// an adventure's harvest layer (crate::adventure::harvest). Or it is a plant of a delve's
+    /// dressing or room ([`crate::delves::ground::DelveGround::plant_at`]).
     pub(crate) fn generated_plant_tag(&self, pos: BlockPos) -> Option<String> {
         if self.edits.get(pos).is_some() {
             return None;
@@ -3267,12 +3233,8 @@ impl Sim {
         minds.filter(|mind| mind.summoned == summoned).count()
     }
 
-    /// A mob of `seed` born at `position` on its home block `home`, facing `yaw`: set on the ground
-    /// under its spot, out of any block it would stand in, with an entity id, the next one for the
-    /// ability in its slot 0, as the official server numbered them, then one for each of its other
-    /// slots' abilities (as many as its prefab holds slots), then one for each its boss
-    /// modifications add, then one for each of their entries ([`crate::mobs::affixes`], drawn
-    /// here at its level's count, a boss with a mod drawn the larger); kept, not yet shown.
+    /// Creates a mob of `seed` born at `position` on its home block `home`, facing `yaw`, kept but
+    /// not yet shown.
     pub(crate) fn born(
         &mut self,
         blocks: &Blocks,
@@ -3411,11 +3373,7 @@ impl Sim {
         mind.ai.wake_fighting(now)
     }
 
-    /// What every player present is told of the birth of `view`'s mob: its boss modifications'
-    /// held effects and its own go on first, their mods and most in its spawn
-    /// ([`Sim::affix_held`], [`Sim::own_born`]); then its spawn, its modifications' entries in it,
-    /// the rest those did and the spawns they asked for, and what the `attached` cast by their
-    /// caster did as they go on it ([`Sim::mob_born`]).
+    /// Returns what every player present is sent about the birth of `view`'s mob.
     pub(crate) fn birth_told(
         &mut self,
         blocks: &Blocks,
@@ -3503,9 +3461,9 @@ impl Instance {
         std::mem::take(&mut self.dungeon_clears)
     }
 
-    /// The dungeons' part of the tick ([`crate::dungeon_runs`]): those players come near wake, an
-    /// adventure ground's or a run's rooms, those won are cleared, those nobody is near sleep.
-    /// Every player present is told what appears and goes.
+    /// Runs the dungeons' part of the tick ([`crate::dungeon_runs`]): dungeons that players come
+    /// near wake (an adventure ground's or a run's rooms), those won are cleared, and those nobody
+    /// is near sleep. Every player present is sent what appears and goes.
     fn tick_dungeons(&mut self, now: Instant) -> Vec<Outgoing> {
         let tuning = self.content.data.tuning().dungeons;
         let mut events = self.activate_due(now);
@@ -3608,10 +3566,9 @@ impl Instance {
         events
     }
 
-    /// The dungeons past the world map's first rings near the players at `near` join its list
-    /// ([`crate::adventure::AdventureGround::dungeons_near`]), each once; every player is told
-    /// their cells ([`WorldEvent::DungeonsFound`]). The official server's map grew so as its
-    /// players walked, a record or a cell an update (OBSERVED, aw and na: 2 to 230 a visit).
+    /// Adds the dungeons past the world map's first rings near the players at `near` to its list
+    /// ([`crate::adventure::AdventureGround::dungeons_near`]), each once, and sends every player
+    /// their cells ([`WorldEvent::DungeonsFound`]).
     fn find_dungeons(
         &mut self,
         ground: &crate::AdventureGround,
@@ -3641,7 +3598,7 @@ impl Instance {
         self.to_all(&WorldEvent::DungeonsFound { hexes })
     }
 
-    /// The teleporters of `dungeon` stand, once while the world lasts, each leading to its next
+    /// Places the teleporters of `dungeon`, once while the world lasts, each leading to the next
     /// ([`crate::dungeon_runs::PortalPlan`]), shown as [`Instance::portal_shown`] says.
     fn stand_teleporters(&mut self, dungeon: &crate::dungeons::PlacedDungeon) -> Vec<Outgoing> {
         if !self.runs.teleporters.insert(dungeon.origin) {
@@ -3655,9 +3612,9 @@ impl Instance {
         self.stand_portals(dungeon.origin, &plan.teleporters)
     }
 
-    /// The portals of `dungeon` ([`crate::dungeon_runs::PortalPlan::of`]) with its cells from the
-    /// world's adventure ground, which keeps them; a run's room's its run's
-    /// ([`crate::pads::RoomRun::portals`]); the exe's alone in another world.
+    /// Returns the portals of `dungeon` ([`crate::dungeon_runs::PortalPlan::of`]) with its cells
+    /// from the world's adventure ground, which keeps them; for a run's room, its run's portals
+    /// ([`crate::pads::RoomRun::portals`]); in another world, only the exe's portals.
     fn portal_plan(
         &self,
         dungeon: &crate::dungeons::PlacedDungeon,
@@ -3677,10 +3634,9 @@ impl Instance {
         }
     }
 
-    /// `plan`, the portals of `dungeon`, or the exe's alone where one of ours, or the place it
-    /// takes a player, leaves no room to stand in the world's cells as a player is shown them: the
-    /// cell under it holds a block and its own and the one above it none
-    /// ([`crate::dungeon_runs::PortalPlan`]).
+    /// Returns `plan`, the portals of `dungeon`, or only the exe's portals where a portal trvd
+    /// added, or the place it takes a player, leaves no room to stand in the world's cells as a
+    /// player is shown them.
     fn standing_plan(
         &self,
         plan: crate::dungeon_runs::PortalPlan,
@@ -3709,10 +3665,10 @@ impl Instance {
         official
     }
 
-    /// The quest portals of the dungeons cleared stand again as their clears stood them
-    /// ([`crate::dungeon_runs::PortalPlan`]'s, each leading to its next), with new ids: a world
-    /// stopped idle and loaded again ([`Instance::come_back`]) lost them with its entities. The
-    /// world is empty, so nobody is told; a player who comes is shown them with their columns.
+    /// Places the quest portals of the cleared dungeons again as their clears placed them
+    /// ([`crate::dungeon_runs::PortalPlan`]'s portals, each leading to the next), with new ids: a
+    /// world stopped while idle and loaded again ([`Instance::come_back`]) lost them with its
+    /// entities.
     fn stand_cleared_portals(&mut self) {
         let Some(ground) = self.adventure_ground() else {
             return;
@@ -3763,12 +3719,8 @@ impl Instance {
         shown
     }
 
-    /// The dungeon portal `id` shown to the players who hold its map column, as a placed object
-    /// is ([`Instance::add_object`]): it stands until the world goes, and a client drops what
-    /// stands in a column it forgets, so it goes again with its column
-    /// ([`Instance::columns_shown`]; OBSERVED on the real client, a cleared dungeon's portal gone
-    /// from view once its player came back from 400 blocks away, and the official server's
-    /// portals spawned again with their ids on view re-entry).
+    /// Returns the dungeon portal `id` shown to the players who hold its map column, as a placed
+    /// object is ([`Instance::add_object`]).
     fn portal_shown(&self, id: EntityId) -> Vec<Outgoing> {
         let Some(event) = self.prop_shown(id) else {
             return Vec::new();
@@ -3777,7 +3729,7 @@ impl Instance {
         Outgoing::each(holders, &event).collect()
     }
 
-    /// Whether the player of `session` holds the map column the prop `id` stands in.
+    /// Whether the player of `session` holds the map column the prop `id` is in.
     fn holds_prop(&self, session: SessionId, id: EntityId) -> bool {
         self.sim.ents.place.get(&id).is_some_and(|place| {
             let [x, _, z] = place.at.map(|v| v.floor() as i32);
@@ -3792,8 +3744,8 @@ impl Instance {
         reach.min(crate::adventure::dungeons::NEAR_MARGIN)
     }
 
-    /// Whether mobs stand at the spots of `dungeon`, of the adventure ground `ground`: as its
-    /// biome's row says (biomes.yaml `dungeons.mobs`; [`crate::dungeon_runs`]), never in an
+    /// Whether mobs are placed at the spots of `dungeon`, of the adventure ground `ground`: as its
+    /// biome's row says (`dungeons.mobs` in biomes.yaml; [`crate::dungeon_runs`]), and never in an
     /// outpost or on a trader ship.
     fn crewed(
         &self,
@@ -3810,8 +3762,9 @@ impl Instance {
         biome.is_none_or(|biome| self.content.data.dungeon_row(biome).mobs)
     }
 
-    /// How near a player wakes `dungeon`, of the adventure ground `ground`, and keeps it awake:
-    /// the wake reach, a gem world's kit's own, or a mob-less dungeon's standing reach.
+    /// Returns how near a player must come to wake `dungeon`, of the adventure ground `ground`, and
+    /// keep it awake: the wake reach, a gem world kit's own reach, or a mob-less dungeon's standing
+    /// reach.
     fn reach_of(
         &self,
         ground: Option<&crate::AdventureGround>,
@@ -3821,8 +3774,8 @@ impl Instance {
         if !self.crewed(ground, dungeon) {
             return self.standing_reach();
         }
-        // A gem world's kit wakes before a player gets there, as the capture's crews stand
-        // (tuning.yaml `kit_wake_reach`).
+        // A gem world's kit wakes before a player gets there, where the capture's crews were
+        // already standing (`kit_wake_reach` in tuning.yaml).
         let kits = ground.and_then(|ground| crate::dungeon_runs::kit_book(ground.recipe()));
         if kits.is_some() {
             tuning
@@ -3834,11 +3787,7 @@ impl Instance {
     }
 
     /// Wakes `dungeon`, of the adventure ground `ground` or the run's room `room`: its boss (unless
-    /// it was cleared), elites and mobs come into being, within the world's `max_mobs`; one whose
-    /// boss finds no room stays asleep for a later check. A run's room wakes with its mobs alone,
-    /// at its enemy spots in turn, none once it was cleared, and its Cursed Skulls; an adventure
-    /// dungeon's spot that draws Cursed Skulls stands them in place of its boss or mini boss
-    /// ([`crate::skulls`]).
+    /// it was cleared), elites and mobs spawn, within the world's `max_mobs`.
     fn wake(
         &mut self,
         ground: Option<&crate::AdventureGround>,
@@ -3867,7 +3816,7 @@ impl Instance {
         let content = Arc::clone(&self.content);
         let kinds = content.data.biome(biome);
         let mut roster = Roster::of(&dungeon, &self.content.data.tuning().dungeons);
-        // A mob-less dungeon: no mob at its spots, its stations standing, its Dark Heart on its
+        // A mob-less dungeon: no mob at its spots, its stations placed, and its Dark Heart on its
         // boss spot (crate::dark_hearts).
         let mut heart = None;
         if room.is_none() && !self.crewed(ground, &dungeon) {
@@ -3882,7 +3831,8 @@ impl Instance {
             }
         }
         let cleared = self.runs.cleared.contains(&origin);
-        // A gem world's kit stands its own residents and controllers (crate::dungeon_runs::KitPlan).
+        // A gem world's kit places its own residents and controllers
+        // (crate::dungeon_runs::KitPlan).
         let plan = (room.is_none() && self.crewed(ground, &dungeon))
             .then(|| zone.and_then(|(ground, _)| KitPlan::of_ground(ground, &dungeon, biome)))
             .flatten();
@@ -3894,8 +3844,8 @@ impl Instance {
         let live = ground.and_then(|ground| crate::dungeon_runs::kit_book(ground.recipe()));
         let live = live.map(|(_, live)| live).unwrap_or_default();
         let quests = crate::world_quests::WorldQuests::builtin();
-        // A gem kit's controller's boss, its kill quest's alone (crate::dungeon_runs::KitPlan); a
-        // dungeon of no plan's, its biome's draw from `list`.
+        // A gem kit's controller's boss comes from its kill quest alone
+        // (crate::dungeon_runs::KitPlan); a dungeon without a plan draws from its biome's `list`.
         let planned = |at: [i32; 3], list: &crate::data::MobDraw, salt| {
             let Some(plan) = &plan else {
                 return list.pick(spot_draw(at, salt));
@@ -3909,7 +3859,8 @@ impl Instance {
         if room.is_none() && crate::invasions::colosseum_of(&dungeon).is_some() {
             chest = Prop::InvasionVault;
         }
-        // A run room's mobs in turn, else each spot's draw of the biome's (biomes.yaml).
+        // A run room's mobs in turn, otherwise each spot's draw from the biome's lists
+        // (biomes.yaml).
         let mut run_mobs = None;
         if let Some(run) = room.and_then(|room| pads.as_ref()?.runs().get(room)) {
             let data = &self.content.data;
@@ -3922,7 +3873,7 @@ impl Instance {
             let last = room.and_then(|room| pads.as_ref()?.cleared_by(room));
             chest = last.map_or(Prop::ShadowChest, |_| Prop::Vault);
         }
-        // Each with the kind of spot it stands at for its role.
+        // Each with the kind of spot it is at, for its role.
         let large = dungeon.class == crate::dungeons::KitClass::Large;
         let bosses = if large {
             kinds.large_bosses.or(&kinds.bosses)
@@ -3959,10 +3910,11 @@ impl Instance {
             .filter(|&at| skulls_at(at).is_none())
             .and_then(|at| Some((planned(at, bosses, BOSS_DRAW)?, at)));
         // Each boss is affixed from the layers' level, as the open ground's world bosses and
-        // quest elites (crate::mobs::affixes; OBSERVED gap-1-9 §6: every Drowned World boss
-        // tagged `dungeon boss` with mods and the ×1.5, a large kit's too).
+        // quest elites (crate::mobs::affixes). Every official Drowned World boss, a large
+        // kit's too, is tagged `dungeon boss` with mods and the * 1.5.
         let layers = self.content.data.spawn_layers();
-        // A boss whose kill row names its own chest leaves it (crate::kill_quests::own_chest).
+        // A boss whose kill row names its own chest leaves that chest
+        // (crate::kill_quests::own_chest).
         if let Some((kind, _)) = boss_kind {
             let large = MobRole::boss_of(dungeon.class) == MobRole::DungeonBoss;
             chest = crate::kill_quests::own_chest(&content.data, kind, large, chest);
@@ -4018,7 +3970,8 @@ impl Instance {
         let mut mobs = Vec::new();
         let mut born = Vec::new();
         for (seed, at, spot) in wanted {
-            // A kit's resident stands at its cell's integer corner (crate::dungeon_runs::KitPlan).
+            // A kit's resident is placed at its cell's integer corner
+            // (crate::dungeon_runs::KitPlan).
             let place = if plan.is_some() && spot == Spot::Enemy {
                 at.map(|v| v as f32)
             } else {
@@ -4056,8 +4009,8 @@ impl Instance {
             .map(|&([x, y, z], _)| BlockPos::new(x, y, z));
         let traps: Vec<BlockPos> = traps.collect();
         let shots = self.schedule_shots(&traps, now);
-        // Its gates wait on the quest spots whose quests stand: a lesser boss born, Cursed Skulls
-        // or a quest already ended (crate::traps).
+        // Its gates wait on the quest spots whose quests are live: a lesser boss born, Cursed
+        // Skulls, or a quest already ended (crate::traps).
         let stands = |at: [i32; 3]| {
             elites.iter().any(|&(spot, _)| spot == at)
                 || skulls_at(at).is_some()
@@ -4117,7 +4070,7 @@ impl Instance {
         };
         let mut raised: Vec<EntityId> = totems.iter().map(|totem| totem.prop).collect();
         raised.extend(heart.as_ref().map(|heart| heart.quest.trigger));
-        // The Colosseum's skull stands on its own cell, shown before it (crate::invasions).
+        // The Colosseum's skull is placed on its own cell, shown before it (crate::invasions).
         let anchored: Vec<([i32; 3], EntityId)> = (totems.iter())
             .filter(|totem| totem.skulls.invasion.is_some())
             .map(|totem| (totem.at, totem.prop))
@@ -4146,7 +4099,7 @@ impl Instance {
         let anchored: Vec<Outgoing> = (anchored.into_iter())
             .flat_map(|(at, skull)| self.stand_skull_cell(at, Some(skull)))
             .collect();
-        // Activated a moment after their births, as `!spawn`'s are (OBSERVED 40 ms).
+        // Activated a moment after their births, as `!spawn`'s are (40 ms).
         let due = now + crate::dungeon_runs::ACTIVATE_AFTER;
         self.runs
             .activations
@@ -4162,11 +4115,11 @@ impl Instance {
     }
 
     /// The seed of a gem kit's resident of `kind` at zone level `level`
-    /// ([`crate::dungeon_runs::KitPlan`]): an ordinary mob, or `promoted` one of a world boss's
-    /// role, size and tags (data/spawn_layers.yaml `world_boss`, `affixes` from its level), with
-    /// `dungeon` in a Large (`large`) and its zone's tags `zone_tags` before them (OBSERVED
-    /// water/gap-2-6.md §7-8: the catacomb's residents [dungeon, undead, undead_flood]; the
-    /// promoted's set added to its zone tags, shadow_knight's own `elite` not twice).
+    /// ([`crate::dungeon_runs::KitPlan`]). It is an ordinary mob, or `promoted` one of a world
+    /// boss's role, size and tags (data/spawn_layers.yaml `world_boss`, `affixes` from its
+    /// level). It has `dungeon` in a Large (`large`) and its zone's tags `zone_tags` before
+    /// them. The official catacomb's residents carry [dungeon, undead, undead_flood]. The
+    /// promoted's set is added to its zone tags, shadow_knight's own `elite` not twice.
     fn kit_resident(
         &self,
         kind: crate::data::MobId,
@@ -4196,11 +4149,10 @@ impl Instance {
         seed
     }
 
-    /// Where a dungeon's portal takes the player of `session` ([`crate::dungeon_runs`]): its next
-    /// one's place ([`crate::dungeon_runs::PortalPlan`]), a run's room's completion portal the
-    /// room's exit or arrival, a run's room's open next portal the next room's arrival; the portal
-    /// `named` within tuning.yaml's `dungeons.portal_reach`, or without one the nearest within that
-    /// reach; `None` when there is none.
+    /// Returns where a dungeon's portal takes the player of `session` ([`crate::dungeon_runs`]). It
+    /// takes it to its next portal's place ([`crate::dungeon_runs::PortalPlan`]). A run's room's
+    /// completion portal takes it to the room's exit or arrival. A run's room's open next portal
+    /// takes it to the next room's arrival.
     pub(crate) fn portal_use(
         &self,
         session: SessionId,
@@ -4209,9 +4161,10 @@ impl Instance {
         self.portal_trip(session, named).map(|(to, _)| to)
     }
 
-    /// [`Instance::portal_use`], with how long after the use its player goes: tuning.yaml's
-    /// `dungeons.teleporter_delay` through a teleporter, its `quest_portal_delay` through a quest
-    /// portal, none through a run's room's next portal (OBSERVED, the sea dragon's lair).
+    /// Like [`Instance::portal_use`], and also returns how long after the use its player goes:
+    /// `dungeons.teleporter_delay` from tuning.yaml through a teleporter, its `quest_portal_delay`
+    /// through a quest portal, and no delay through a run's room's next portal (the sea dragon's
+    /// lair).
     pub(crate) fn portal_trip(
         &self,
         session: SessionId,
@@ -4244,7 +4197,7 @@ impl Instance {
                 let at = self.sim.ents.place.get(&id)?.at;
                 Some((at, (prop.partner?, delay(prop.prop))))
             });
-        // A run's room's next portal once open, to the next room's arrival.
+        // A run room's next portal, once open, leads to the next room's arrival.
         let runs = self.pads().map_or(&[][..], |pads| pads.runs());
         let pairs = runs.iter().zip(runs.iter().skip(1));
         let next = pairs.filter_map(|(run, after)| {
@@ -4262,8 +4215,8 @@ impl Instance {
             .map(|(_, to)| to)
     }
 
-    /// Where `run`'s completion portals lead: a run's room's exit ([`crate::pads::RoomRun::exit`]),
-    /// else [`start_of`].
+    /// Returns where `run`'s completion portals lead: a run room's exit
+    /// ([`crate::pads::RoomRun::exit`]), otherwise [`start_of`].
     fn exit_of_run(&self, run: &crate::dungeon_runs::Run) -> [f32; 3] {
         let room = run.room.and_then(|room| self.pads()?.runs().get(room));
         let start = || crate::dungeon_runs::start_of(&run.dungeon);
@@ -4276,11 +4229,8 @@ impl Instance {
         std::mem::take(&mut self.runs.opened)
     }
 
-    /// The end of the quest of the awake dungeon at `origin`, a mob-less one's (the Sky Realm's
-    /// Dark Heart), once: its quest portals stand ([`crate::dungeon_runs::PortalPlan`], shown as
-    /// [`Instance::portal_shown`] says), and its ground's quest marker is stamped over it
-    /// ([`Instance::stamp_end_mark`]). Nothing for a dungeon not awake or whose quest already
-    /// ended.
+    /// Ends, once, the quest of the awake dungeon at `origin` for a mob-less dungeon (the Sky
+    /// Realm's Dark Heart).
     pub(crate) fn end_lair_quest(&mut self, origin: [i32; 3]) -> Vec<Outgoing> {
         let Some(run) = self.runs.runs.get(&origin) else {
             return Vec::new();
@@ -4302,12 +4252,12 @@ impl Instance {
         std::mem::take(&mut self.runs.standing)
     }
 
-    /// The spawner's part of the tick ([`crate::spawner`]): the residents killed are gone for
-    /// good, and columns new to a living player's stream circle are populated, up to
-    /// `populate_per_tick` nearest first ([`Instance::populate_ahead`]); every spawner `check`
-    /// (tuning.yaml) the columns a waking player might reach are populated whole, the awake
-    /// residents no living player has been near for long enough go back to sleep, and the
-    /// sleeping ones a living player came near wake, the nearest first.
+    /// The spawner's part of the tick ([`crate::spawner`]). The residents killed are gone for
+    /// good. Columns new to a living player's stream circle are populated, up to
+    /// `populate_per_tick` nearest first ([`Instance::populate_ahead`]). Every spawner `check`
+    /// (tuning.yaml), the columns a waking player might reach are populated whole. The awake
+    /// residents no living player has been near for long enough go back to sleep. The sleeping
+    /// ones a living player came near wake, the nearest first.
     fn tick_spawner(&mut self, now: Instant) -> Vec<Outgoing> {
         use crate::spawner::State;
         let tuning = self.content.data.tuning().spawner;
@@ -4343,7 +4293,7 @@ impl Instance {
             .map(|player| player.position.to_array())
             .collect();
         // A resident sleeps by the ground plane, so that a player underground keeps the mobs of the
-        // ground above it, and wakes in 3D (OBSERVED: births within about 64 blocks of the player).
+        // ground above it, and wakes in 3D (births within about 64 blocks of the player).
         let flat = |a: [f32; 3], b: [f32; 3]| (a[0] - b[0]).hypot(a[2] - b[2]);
         let away = |a: [f32; 3], b: [f32; 3]| flat(a, b).hypot(a[1] - b[1]);
         // The columns a waking player might reach get their residents first, whole.
@@ -4445,9 +4395,10 @@ impl Instance {
             else {
                 continue;
             };
-            // Its rank's role, size and tags (a world boss's by its prefab too), its affixes by its
-            // world and home, the same at every waking; then its zone's tags, an official zone's
-            // always, another's where its biome's rule gives them (biomes.yaml's `residents`).
+            // Its rank's role, size and tags (a world boss's by its prefab too), and its affixes by
+            // its world and home, the same at every waking. Then its zone's tags, always for an
+            // official zone. For another zone they come where its biome's rule gives them
+            // (`residents` in biomes.yaml).
             let [x, y, z] = resident.home.map(|v| u64::from(v.cast_unsigned()));
             let key = seed ^ crate::worldgen::mix(x ^ (y << 21) ^ (z << 42));
             let own = content.mob_prefab(resident.kind);
@@ -4508,10 +4459,9 @@ impl Instance {
         events
     }
 
-    /// Up to tuning.yaml's `spawner.populate_per_tick` columns of the living players' stream
-    /// circles get their residents ([`Instance::populate_columns`]), ring by ring across the
-    /// players, nearest first; a player whose circle was laid around the column it stands in is
-    /// passed over.
+    /// Populates up to `spawner.populate_per_tick` columns (from tuning.yaml) of the living
+    /// players' stream circles with their residents ([`Instance::populate_columns`]), ring by ring
+    /// across the players, nearest first.
     fn populate_ahead(&mut self) {
         let budget = self.content.data.tuning().spawner.populate_per_tick;
         if budget == 0 || self.adventure_ground().is_none() {
@@ -4564,8 +4514,8 @@ impl Instance {
     /// The columns at `origins` that hold no residents yet get theirs ([`crate::spawner::populate`]).
     fn populate_columns(&mut self, origins: &[[i32; 2]]) {
         use crate::spawner::Laying;
-        // A club's world's ground is no adventure ground's: it holds no residents (OBSERVED, none
-        // in the capture's club worlds).
+        // A club world's ground is not an adventure ground and holds no residents (none in the
+        // capture's club worlds).
         let Some(ground) = self
             .adventure_ground()
             .filter(|_| !self.world.kind.is_club())
@@ -4614,8 +4564,8 @@ impl Instance {
         }
     }
 
-    /// The broken chests whose removal fell due by `now` go: a delve's as its devices go, told to
-    /// those shown it ([`Instance::remove_device`]).
+    /// Removes the broken chests whose removal fell due by `now`: a delve's go as its devices go,
+    /// sent to the players shown them ([`Instance::remove_device`]).
     fn remove_broken(&mut self, now: Instant) -> Vec<Outgoing> {
         let (due, later): (Vec<_>, Vec<_>) = std::mem::take(&mut self.runs.broken)
             .into_iter()
@@ -4644,7 +4594,7 @@ impl Instance {
         broken
     }
 
-    /// Who shares a quest chest at `at` (ours): in a Shadow Tower run's world every player present,
+    /// Who shares a quest chest at `at`: in a Shadow Tower run's world every player present,
     /// else every one standing in a placed dungeon that covers it
     /// ([`Instance::players_in_dungeons`]); `None` where neither covers it.
     pub(crate) fn chest_sharers(&self, at: [f32; 3]) -> Option<Vec<SessionId>> {
@@ -4702,8 +4652,8 @@ impl Instance {
     ) {
         let data = &self.content.data;
         let prefab = self.content.prefabs.get(data.prop_prefab(prop.prop));
-        // A prism's one hit, whatever its prefab's health (OBSERVED: born at 1.0, 110 of 110 broke
-        // at a hit); a chest its prefab's.
+        // A prism's one hit, whatever its prefab's health (born at 1.0); a chest its
+        // prefab's.
         let hits = match prop.prop {
             crate::dungeon_runs::Prop::Prism => crate::dark_hearts::PRISM_HITS,
             _ => crate::content::whole_hits(prefab),
@@ -4760,8 +4710,8 @@ impl Instance {
         props
     }
 
-    /// The activations of the dungeons' mobs due by `now`, of those still kept; each one's sheet
-    /// follows its own.
+    /// Returns the activations of the dungeons' mobs due by `now`, for those still kept; each mob's
+    /// sheet follows its own activation.
     fn activate_due(&mut self, now: Instant) -> Vec<Outgoing> {
         let (due, later): (Vec<_>, Vec<_>) = std::mem::take(&mut self.runs.activations)
             .into_iter()
@@ -4778,12 +4728,7 @@ impl Instance {
     }
 
     /// Clears the woken dungeon at `origin` when its boss died, or a run's room once the quest of
-    /// its boss spot's skulls has ended ([`crate::skulls`]): its chest where the boss fell or at
-    /// that quest's rewards, its quest portals, a dungeon's clear experience for those in it
-    /// (`Sim::clear_experience`), its traps off ([`Instance::clear_traps`]) but a large
-    /// dungeon's switched ones, and the room's next portal to open. An adventure dungeon's end
-    /// goes in the official order ([`crate::kill_quests`]): its portals, its quest's end and
-    /// experience to those in it, its chest, then its quest's `QuestRewardsGranted`.
+    /// its boss spot's skulls has ended ([`crate::skulls`]).
     fn clear_if_won(&mut self, origin: [i32; 3], now: Instant) -> Vec<Outgoing> {
         use crate::dungeon_runs::{Prop, Roster, RunProp, stand};
         let Some(run) = self.runs.runs.get(&origin) else {
@@ -4792,7 +4737,7 @@ impl Instance {
         let roster = Roster::of(&run.dungeon, &self.content.data.tuning().dungeons);
         let ended = roster.boss.is_some_and(|at| self.runs.ended.contains(&at));
         let (fell, next) = match run.room {
-            // Once, after its boss spot's quest has ended (a Pinnacle's: its Titan's;
+            // Once, after its boss spot's quest has ended (for a Pinnacle, its Titan's quest;
             // crate::skulls).
             Some(_) if self.runs.cleared.contains(&origin) || !ended => return Vec::new(),
             Some(room) => {
@@ -4817,7 +4762,7 @@ impl Instance {
                 None => return Vec::new(),
             },
         };
-        // An adventure dungeon's chest stands at its boss quest's rewards (crate::kill_quests).
+        // An adventure dungeon's chest goes at its boss quest's rewards (crate::kill_quests).
         let quest_end = self.end_boss_quest(origin);
         let Some(run) = self.runs.runs.get(&origin) else {
             return Vec::new();
@@ -4828,7 +4773,7 @@ impl Instance {
         let kit = run.dungeon.kit.name.clone();
         let room_run = room.and_then(|room| self.pads()?.runs().get(room));
         // The quest its clear ends, which credits its players (crate::world_quests): an adventure
-        // dungeon's boss quest's, a room's boss spot's.
+        // dungeon's boss quest, or a room's boss spot quest.
         let quest = match room_run {
             Some(room_run) => room_run.skulls.name(true).map(str::to_owned),
             None => quest_end.as_ref().and_then(|(name, ..)| name.clone()),
@@ -4919,8 +4864,8 @@ impl Instance {
             events.extend(heard.events);
             events.extend(self.run_spawns(heard.spawns, now));
         }
-        // A large dungeon's switched traps stay on (OBSERVED DW: its quest lists none, its end
-        // switched none, water/gap-1-2 §4); its gates go.
+        // A large dungeon's switched traps stay on (seen in the Drowned World: its quest lists
+        // none, its end switched none); its gates go.
         let switched = |pos: &BlockPos| {
             let cell = self.cell_at(*pos, false);
             cell.is_some_and(|cell| crate::block_kinds::SWITCHED_TRAPS.contains(&cell.kind))
@@ -4955,8 +4900,8 @@ impl Instance {
                 events.push(out);
             }
         }
-        // A room's boss spot's quest is credited with its clear, after the floor's (OBSERVED
-        // stboss: `OnFloorSetCompleted`, then `$Quest_Complete`).
+        // A room's boss spot quest is credited with its clear, after the floor's (stboss:
+        // `OnFloorSetCompleted`, then `$Quest_Complete`).
         if room.is_some() {
             events.extend(self.quest_completed(origin, quest.as_deref(), chest));
         }
@@ -4965,7 +4910,7 @@ impl Instance {
 
     /// The woken dungeons whose bosses are among `fallen`, their deaths just settled, cleared now
     /// ([`Instance::clear_if_won`]): an adventure dungeon's end shares its boss's death frame,
-    /// after its kill's experience and loot (OBSERVED DW c6 fr9713, the sea dragon's; gems D15).
+    /// after its kill's experience and loot.
     pub(crate) fn clear_fallen(&mut self, fallen: &[EntityId], now: Instant) -> Vec<Outgoing> {
         let runs = self.runs.runs.iter();
         let won = runs.filter(|(_, run)| run.boss.is_some_and(|boss| fallen.contains(&boss)));
@@ -5004,9 +4949,9 @@ impl Instance {
         }
     }
 
-    /// Puts the woken dungeon at `origin` to sleep: its live mobs and its props go, a vault's lock
-    /// with it, but its portals and the rewards nobody took yet ([`crate::dungeon_runs`]: they
-    /// stand until the world goes, or until taken).
+    /// Puts the woken dungeon at `origin` to sleep. Its live mobs and its props go, a vault's lock
+    /// with them. Its portals and the rewards nobody took yet do not go ([`crate::dungeon_runs`]:
+    /// those stay until the world goes, or until taken).
     fn sleep(&mut self, origin: [i32; 3], now: Instant) -> Vec<Outgoing> {
         let Some(run) = self.runs.runs.remove(&origin) else {
             return Vec::new();
@@ -5039,8 +4984,8 @@ impl Instance {
                 gone.push(WorldEvent::PropRemoved { entity, position });
             }
         }
-        // A room's quests go with it; an adventure dungeon's stand (crate::kill_quests), a running
-        // wave's waiting again.
+        // A room's quests go with it; an adventure dungeon's quests stay (crate::kill_quests), and
+        // a running wave waits again.
         let totems = run.totems.iter().filter(|_| run.room.is_some());
         let quests = totems.filter(|totem| crate::skulls::unlocked(&run.totems, totem));
         let quests = quests.chain(&run.ended_quests);
@@ -5108,8 +5053,8 @@ impl Instance {
         shown
     }
 
-    /// [`WorldEvent::MobActivated`] of each of `mobs` this world still keeps, to each of `told`
-    /// still present: per player, the mobs in spawn order.
+    /// Returns [`WorldEvent::MobActivated`] for each of `mobs` this world still keeps, to each of
+    /// `told` still present: per player, the mobs in spawn order.
     pub(crate) fn activate_mobs(&self, mobs: &[EntityId], told: &[SessionId]) -> Vec<Outgoing> {
         let activated: Vec<EntityId> = self
             .sim
@@ -5138,11 +5083,12 @@ impl Instance {
             .collect()
     }
 
-    /// What a player who comes after its birth is shown at `now` of the live mob `entity`: its
-    /// birth and its activation, the effects it holds with their entries ([`crate::effects`]),
-    /// then where it is and how it moves when that is no longer where and how it was born, its AI
-    /// state when it is not idle, a stunned mob's AI flags, a fighting shooter's slows, its health
-    /// when it is hurt and the parts it lost. Nothing for a mob the world does not keep.
+    /// What a player who comes after its birth is shown at `now` of the live mob `entity`. First
+    /// its birth and its activation, and the effects it holds with their entries
+    /// ([`crate::effects`]). Then where it is and how it moves, when that is no longer where and
+    /// how it was born. Then its AI state when it is not idle, a stunned mob's AI flags and a
+    /// fighting shooter's slows. Last, its health when it is hurt and the parts it lost. Nothing
+    /// for a mob the world does not keep.
     pub(crate) fn shown_mob(&self, entity: EntityId, now: Instant) -> Vec<WorldEvent> {
         let ents = &self.sim.ents;
         let Some(mind) = ents.brain.get(&entity) else {
@@ -5150,7 +5096,7 @@ impl Instance {
         };
         let mut events = Vec::new();
         let mut show = |event| events.push(event);
-        // Its spawn carries the mods of its own effects it still holds (crate::effects).
+        // Its spawn carries the mods of the effects it still holds (crate::effects).
         let mut view = mind.view.clone();
         view.mods
             .retain(|(key, _)| mind.sheet.entries().contains_key(key));
@@ -5221,9 +5167,10 @@ impl Instance {
     }
 
     /// What the player of `session`, who comes after the births, is shown at `now` of each live
-    /// mob it is shown (`sight`: those near it at its join), in spawn order
-    /// ([`Instance::shown_mob`]), each followed by its standing casts, then a delve's devices it
-    /// is shown ([`Instance::shown_devices`]), the props and the world health bar's list.
+    /// mob it is shown (`sight`: those near it at its join). They come in spawn order
+    /// ([`Instance::shown_mob`]), each followed by its standing casts. Then come a delve's
+    /// devices it is shown ([`Instance::shown_devices`]), the props and the world health bar's
+    /// list.
     pub(crate) fn show_mobs(&self, session: SessionId, now: Instant) -> Vec<Outgoing> {
         let mut events = Vec::new();
         let ents = &self.sim.ents;
@@ -5256,8 +5203,8 @@ impl Instance {
             .collect()
     }
 
-    /// [`WorldEvent::WorldHealthMobs`] to every player present when the list changed since it was
-    /// last told: a birth adds a `WorldHealth` mob, its removal takes it out (ours: the whole
+    /// Sends [`WorldEvent::WorldHealthMobs`] to every player present when the list changed since it
+    /// was last sent: a birth adds a `WorldHealth` mob, and its removal takes it out (the whole
     /// list each time).
     pub(crate) fn tell_world_health(&mut self) -> Vec<Outgoing> {
         let mobs = self.world_health_mobs();
@@ -5292,10 +5239,9 @@ impl Instance {
         (ids.len(), events)
     }
 
-    /// An admin's kill of the live mobs within `reach` blocks of the player of `session` at
-    /// `now`, a dungeon's bosses alone when `bosses` ([`crate::Registry::kill_mobs`]): each dies as
-    /// a hit of the player's would kill it ([`Sim::admin_kill`]). Returns each one killed, its
-    /// prefab, whether it was a dungeon's boss and where it fell, and what those present are told.
+    /// Kills, for an admin, the live mobs within `reach` blocks of the player of `session` at
+    /// `now`, only a dungeon's bosses when `bosses` ([`crate::Registry::kill_mobs`]): each dies as
+    /// a hit from the player would kill it ([`Sim::admin_kill`]).
     pub(crate) fn kill_mobs(
         &mut self,
         session: SessionId,
@@ -5390,7 +5336,7 @@ impl Instance {
             },
             other => other,
         };
-        // The live mobs and where they stand, in id order; none on the players' side.
+        // The live mobs and their positions, in id order; none on the players' side.
         let ents = &self.sim.ents;
         let mobs: Vec<(EntityId, [f32; 3])> = ents
             .brain
@@ -5485,9 +5431,9 @@ impl Instance {
             .and_then(|slot| self.sim.hit_override(attacker_entity, slot, damage));
         let damage = overridden.as_ref().map_or(damage, |over| &over.hit);
         let own_hit = overridden.as_ref().or(melee.map(|melee| melee.hit));
-        // Each hit's target side is `hits`', on today's path, so a hit of 0 lands as one and type 4
-        // stays as it is (crate::combat), but an engine-run melee's takes its class's type, as the
-        // exe's both halves do (FACT `FUN_140765e60`, `FUN_1408bfb90`).
+        // Each hit's target side is `hits`', on today's path. So a hit of 0 lands as one and type 4
+        // stays as it is (crate::combat). But an engine-run melee's takes its class's type, as the
+        // exe's both halves do (`FUN_140765e60`, `FUN_1408bfb90`).
         let preferred = preferred_type(&self.content, attacker_class);
         let resolved = melee.and_then(|_| class_preferred(damage, preferred));
         let damage = resolved.as_ref().unwrap_or(damage);
@@ -5512,8 +5458,7 @@ impl Instance {
         };
         // Today's dealer deals every hit, so each lands; an engine-run melee's then puts on its
         // hit's f16 and f20 as an engine's hit does (`Sim::land_all`); its kills wait for the
-        // registry (`Registry::settle_deaths`). Its effects name no item source, since the host
-        // knows only the path: a melee f20 would outlive a class switch (no listed class has one).
+        // registry (`Registry::settle_deaths`).
         let reached: Vec<EntityId> = hit.iter().chain(&victims).copied().collect();
         let (sim, blocks) = self.sim_and_blocks();
         events.extend(sim.land_all(
@@ -5576,7 +5521,7 @@ impl Instance {
         let mut fired = self.sim.tick_triggers(now);
         fired.spawns.splice(0..0, mourned.spawns);
         events.extend(fired.events);
-        // The parts the hits since the last tick took off, with the waves those fires bear, told
+        // The parts the hits since the last tick took off, with the waves those fires bear, sent
         // after their births (crate::mobs's `parts`).
         let shed = self.sim.shed_parts();
         let periodic = self.sim.tick_periodic(now);
@@ -5592,9 +5537,9 @@ impl Instance {
         let (sim, blocks) = self.sim_and_blocks();
         let (told, fallen) = mobs_span.in_scope(|| sim.tick_mobs(&blocks, now));
         events.extend(told);
-        // After the mobs moved, so that a projectile meets them where they stand at this tick, the
-        // spawns the damage over time's f16 and the fuel tiers' effects asked for, then the
-        // entities' part, which leaves those born at this tick for the next
+        // After the mobs moved, so that a projectile meets them where they are at this tick.
+        // First the spawns that the damage over time's f16 and the fuel tiers' effects asked
+        // for. Then the entities' part, which leaves those born at this tick for the next
         // (crate::ability_entities).
         events.extend(sim.run_spawns(&blocks, fired.spawns, now));
         events.extend(shed);
@@ -5605,7 +5550,7 @@ impl Instance {
         events.extend(sim.run_spawns(&blocks, tiered, now));
         let caught = std::mem::take(&mut sim.effects.spawns);
         events.extend(sim.run_spawns(&blocks, caught, now));
-        // The traps' shots, swept at their births over where the mobs stand (crate::traps).
+        // The traps' shots, swept at their births over the mobs' current positions (crate::traps).
         events.extend(self.tick_traps(now));
         events.extend(crate::live_plants::tick(self, now));
         let (sim, blocks) = self.sim_and_blocks();
@@ -5653,12 +5598,8 @@ impl Instance {
         events
     }
 
-    /// The dead players' respawn gates at `now` (crate::combat), each told alone: a death whose
-    /// respawn may follow ([`Instance::respawn_waits`] says none) is allowed, its gate open since
-    /// the entry, else held, its gate told closed ([`WorldEvent::RespawnHeld`]) till it may, when
-    /// it is told open ([`WorldEvent::RespawnAllowed`]). A Pinnacle's dead, whom the server raises
-    /// ([`crate::skulls`]), are neither: their gate stays as it is and they are never allowed (as
-    /// the observed raise, which opens no gate; ours).
+    /// Updates the dead players' respawn gates at `now` (crate::combat), each sent to that player
+    /// alone.
     fn allow_respawns(&mut self, now: Instant) -> Vec<Outgoing> {
         let waits = self.respawn_waits(now);
         let players = self.sim.players.iter();
@@ -5688,9 +5629,9 @@ impl Instance {
         told
     }
 
-    /// The respawns asked before a tick had ended what their dead held, carried out at the end of
-    /// the tick whose effects' part ended it ([`Instance::respawn`]); one refused by then (a wave
-    /// holds it) is dropped, as a refused request is.
+    /// The respawns asked before a tick had ended what their dead held. They are carried out at
+    /// the end of the tick whose effects' part ended it ([`Instance::respawn`]). One refused by
+    /// then (a wave holds it) is dropped, as a refused request is.
     fn respawn_asked(&mut self, now: Instant) -> Vec<Outgoing> {
         let weighed = |death: &Death| death.asked && death.ended;
         let asked: Vec<SessionId> = (self.sim.players.iter())
@@ -5713,7 +5654,7 @@ impl Instance {
     }
 
     /// The players whose respawn would wait at `now`: those a wave holds, a Pinnacle's, and those
-    /// dead less than tuning.yaml's `combat.respawn_delay_ms` (0 as the PC server's, OBSERVED), in
+    /// dead less than tuning.yaml's `combat.respawn_delay_ms` (0 as the PC server's, seen), in
     /// a delve's world at least its gate (`crate::delves::death::gate`).
     fn respawn_waits(&self, now: Instant) -> BTreeSet<SessionId> {
         let delay = self.content.data.tuning().combat.respawn_delay;
@@ -5729,8 +5670,9 @@ impl Instance {
         waits
     }
 
-    /// `tombstone`'s going, of `session`'s player, to those told of it still present but that
-    /// player, whose own frames tell it ([`WorldEvent::PlayerRespawned`]) or who left.
+    /// Returns the removal of `tombstone`, of `session`'s player, for the players who were sent it
+    /// and are still present, except that player, whose own frames carry it
+    /// ([`WorldEvent::PlayerRespawned`]), or who left.
     fn tombstone_gone(
         &self,
         session: SessionId,
@@ -5749,13 +5691,9 @@ impl Instance {
     }
 
     /// The respawn of `session`'s dead player (crate::combat) at the world's spawn or its run
-    /// room's start, its worn effects and boosts on again (`Instance::put_on_worn`,
-    /// `Instance::put_on_boosts`) with `combat.respawn_protection` (OBSERVED 1 of 1); refused
-    /// while it would wait ([`Instance::respawn_waits`]), which a death of the tick not yet weighed
-    /// is asked now. One asked before a tick's effects part ended what the dead held (in
-    /// [`Instance::tick`]) is kept and carried out at the end of that tick
-    /// ([`Instance::respawn_asked`]), so that nothing the dead held lives on (ours: with no
-    /// respawn delay a client or a puppet may ask within the death's tick).
+    /// room's start. Its worn effects and boosts go on again (`Instance::put_on_worn`,
+    /// `Instance::put_on_boosts`) with `combat.respawn_protection`. It's refused while it would
+    /// wait ([`Instance::respawn_waits`]), which a death of the tick not yet weighed is asked now.
     pub(crate) fn respawn(
         &mut self,
         session: SessionId,
@@ -5797,11 +5735,8 @@ impl Instance {
         Ok(events)
     }
 
-    /// The dead player of `session` lives again at `spawn`, with its most health, and every player
-    /// present is told; then the effects of the items it wears, its boosts, its bait and its rested
-    /// pool go on again at `now` (`Instance::put_on_worn`, `Instance::put_on_boosts`,
-    /// `Instance::put_on_bait`, `Instance::put_on_rested`), since its death ended them. Without `spawn` it is a Pinnacle's raise, where it stands
-    /// ([`crate::skulls`]). Nothing for one that lives or is gone.
+    /// Brings the dead player of `session` back to life at `spawn` with its maximum health, and
+    /// every player present is sent it.
     pub(crate) fn live_again(
         &mut self,
         session: SessionId,
@@ -5824,8 +5759,8 @@ impl Instance {
         player.regen_at = None;
         *vitals = Vitals::full(vitals.max);
         player.position = spawn;
-        // It stands at the spawn: a throw there carries nothing of its last run, and it is out of
-        // any liquid, whose effect its death ended (crate::liquids).
+        // It is placed at the spawn: a throw there carries nothing of its last run, and it is out
+        // of any liquid, whose effect its death ended (crate::liquids).
         player.velocity = [0.0; 3];
         player.moved_at = None;
         let was = std::mem::take(&mut player.liquid);
@@ -5840,8 +5775,8 @@ impl Instance {
         };
         debug!(player = %entity, raised, "a dead player respawned at the spawn");
         let mut events = self.to_all(&event);
-        // Its tombstone goes with it (OBSERVED 1/1, in the frame of its teleport), and its 0x26 is
-        // reset where it died in a liquid (OBSERVED 1/1, a lava death; ours to every player).
+        // Its tombstone goes with it (1/1, in the frame of its teleport), and its 0x26 is
+        // reset where it died in a liquid (1/1, a lava death; trvd sends it to every player).
         events.extend(self.tombstone_gone(session, tombstone));
         if was != Liquid::default() {
             let now = Liquid::default();
@@ -5912,7 +5847,7 @@ impl Sim {
         self.route(blocks, &brains, now);
         let taunters = self.taunters(&players);
         let pulls = self.pulls(now);
-        // Those that stand: slower than the allies' `speed_step` on the ground plane.
+        // The allies that stand still: slower than the allies' `speed_step` on the ground plane.
         let step = self.content.data.tuning().allies.speed_step;
         let standing: BTreeSet<EntityId> = self
             .players
@@ -5951,10 +5886,8 @@ impl Sim {
             }
         }
         // Which of its sequences' conditions hold, for each mob that draws them (`Sim::meets`),
-        // with their gates of no shape (`Sim::aim_gate`), where their shapes stand
-        // (`Sim::gate_anchors`) and their target; a roster birth with no target, which draws
-        // nothing, holds none. A mob of moves and no plan: whether each move's gate finds its
-        // target (`Sim::gate`), none with no target.
+        // with their gates of no shape (`Sim::aim_gate`), where their shapes are
+        // (`Sim::gate_anchors`) and their target.
         let holds: Vec<(EntityId, Vec<bool>, _, _)> = self
             .ents
             .brain
@@ -6019,11 +5952,11 @@ impl Sim {
         let mut states = Vec::new();
         let surround = self.content.data.tuning().ai.surround_radius;
         let steer_transforms = self.content.data.tuning().ai.transform_on_steer;
-        // Where the live crowding mobs stand, the neighbours a crowding mob counts (FACT
-        // `FUN_14077b610`: by their own f16, none an enemy, the mobs all one side;
-        // crate::mobs::crowding), by the square of the crowd's radius they stand in: one that
-        // crowds looks at the squares about its own alone, in spawn order as before, so its push
-        // is the same.
+        // The positions of the live crowding mobs, the neighbours a crowding mob counts
+        // (`FUN_14077b610`: by their own f16, none an enemy, the mobs all one side;
+        // crate::mobs::crowding), grouped by the crowd-radius square they are in. A crowding mob
+        // looks only at the squares around its own, in spawn order as before, so its push is the
+        // same.
         let live: Vec<(EntityId, [f32; 3])> = (self.ents.brain.iter())
             .filter(|(_, mind)| mind.ai.crowds())
             .map(|(&id, mind)| (id, mind.ai.position(now)))
@@ -6052,8 +5985,7 @@ impl Sim {
             mind.ai
                 .pull(pulls.get(&entity).copied().unwrap_or_default());
             // A mob healing at home regenerates its `HealingState`'s HealthRegen, a tenth of it a
-            // second (FACT `FUN_1408c2810`), and idles once whole (OBSERVED aw and na: each heal's
-            // end the first tick its health was full).
+            // second (`FUN_1408c2810`). It idles once whole, the first tick its health is full.
             if let Some(since) = mind.healed_at.filter(|_| mind.ai.healing())
                 && let Some(vitals) = self.ents.vitals.get_mut(&entity)
                 && vitals.alive()
@@ -6118,7 +6050,7 @@ impl Sim {
                         size: 0,
                     },
                     Act::State(state) => {
-                        // An aggro ends a heal, its entry off first (ours).
+                        // An aggro ends a heal, its entry off first.
                         if mind.healed_at.take().is_some() {
                             let mut event = WorldEvent::MobHealing {
                                 mob: entity,
@@ -6161,7 +6093,7 @@ impl Sim {
                         }
                     }
                     // Told where its prefab holds the cooldowns' component, as a walker's, its
-                    // path lowercase (OBSERVED 103-463 capture).
+                    // path lowercase (103-463 capture).
                     Act::Cooled { slot } => {
                         let spawned = self.ents.spawned.get(&entity);
                         let prefab =
@@ -6178,8 +6110,8 @@ impl Sim {
                             silent: false,
                         }
                     }
-                    // Home, it heals by its `HealingState`: twice its most on HealthRegen (OBSERVED
-                    // aw and na, 175 of 175 where its most was known).
+                    // Home, it heals by its `HealingState`: twice its most on
+                    // HealthRegen.
                     Act::Home => {
                         let Some(vitals) = self.ents.vitals.get(&entity) else {
                             continue;
@@ -6192,12 +6124,12 @@ impl Sim {
                         }
                     }
                 };
-                // Its sheet follows the slows its players are told, and a slow's event takes the
-                // sheet's count then (crate::mobs::sheet).
+                // Its sheet follows the slows its players are sent, and a slow's event takes the
+                // sheet's count at that point (crate::mobs::sheet).
                 mind.sheet.follow(&mut event);
                 told.push(event);
             }
-            // Its effects' apply cooldowns that ended, told as its abilities' are
+            // Its effects' apply cooldowns that ended, sent as its abilities' are
             // (`WorldEvent::MobCooled`).
             let mut cooled = Vec::new();
             mind.cooling.retain(|path, until| {
@@ -6268,10 +6200,9 @@ impl Sim {
         (events, fallen)
     }
 
-    /// The swing of the mob `mob` lands on the player entity `target`, or a minion the mobs fight
-    /// ([`Sim::fought`]; crate::combat): [`crate::mobs::MobSeed::swing`] through the client's
-    /// formula with the mob's stats and the target's, after its shields; every player present is
-    /// told.
+    /// Lands the swing of the mob `mob` on the player entity `target`, or on a minion the mobs
+    /// fight ([`Sim::fought`]; crate::combat): [`crate::mobs::MobSeed::swing`] through the client's
+    /// formula with the mob's stats and the target's, after the target's shields.
     pub(crate) fn mob_hits(
         &mut self,
         sessions: &[SessionId],
@@ -6305,8 +6236,8 @@ impl Sim {
             return Vec::new();
         }
         // A swing on a minion by a mob without a damage stat (a seed of base stats) takes at least
-        // 1; any other carries the mob's damage stat (6 at level 0, OBSERVED). The exe's swing
-        // deals the mob's damage stat, never under 1 (ours the floor).
+        // 1; any other carries the mob's damage stat (6 at level 0, seen). The exe's swing
+        // deals the mob's damage stat; the floor of 1 is trvd's.
         let most = self
             .ents
             .vitals
@@ -6345,18 +6276,10 @@ impl Sim {
 }
 
 impl Instance {
-    /// Every living player's health has regenerated from its last tick, hit or heal to `now` as its
-    /// client predicts it ([`Sim::regenerate_players`] at the tick's start, `Sim::wound`,
-    /// `Sim::heal`, and here for what the tick did), so that each update lands where the client
-    /// already is; a HealthRegen at 0, an effect's HealthRegen × 0 for one, holds it, as it does
-    /// the client's. A change of its stats between two ticks counts from the next (ours; the
-    /// official server's frames are 40 ms too). Every tuning.yaml's `combat.regen_period` from its
-    /// first tick, whatever hits it, a player whose regeneration moved its health since its last
-    /// update is told it, every player present with it, in session order; the update that makes it
-    /// whole ends them (OBSERVED, s8-mob-attacks section 5 and the aw and na captures: the own
-    /// updates kept their 1.054 s cadence through hits). Every player's energy regenerates, telling
-    /// nobody ([`crate::energy`]; at each tick, ours, so that a change of its stats counts from the
-    /// tick it falls in).
+    /// Regenerates every living player's health from its last tick, hit or heal to `now`, as its
+    /// client predicts it. That is [`Sim::regenerate_players`] at the tick's start,
+    /// `Sim::wound`, `Sim::heal`, and here for what the tick did. So each update lands where the
+    /// client already is.
     fn regenerate(&mut self, now: Instant) -> Vec<Outgoing> {
         let period = self.content.data.tuning().combat.regen_period;
         let mut told = Vec::new();
@@ -6384,9 +6307,9 @@ impl Instance {
             .collect()
     }
 
-    /// Worn blocks not hit or healed for tuning.yaml's `wear.regrow_after_ms` heal a step
-    /// (`wear.regrow_share` of their maximum; [`crate::wear`]), in position order, and every
-    /// player present is told.
+    /// Heals worn blocks not hit or healed for `wear.regrow_after_ms` (from tuning.yaml) by a step
+    /// (`wear.regrow_share` of their maximum; [`crate::wear`]), in position order, and sends the
+    /// result to every player present.
     fn regrow(&mut self, now: Instant) -> Vec<Outgoing> {
         let wear = self.content.data.tuning().wear;
         let due = self
@@ -6457,7 +6380,7 @@ impl Instance {
     }
 
     /// One hit of the block tool `tool` at `now` by the player of `session` on the blocks at
-    /// `positions` (crate::wear): those on a cell without a placed object that the client's gates
+    /// `positions` (crate::wear). Those on a cell without a placed object that the client's gates
     /// let it hit ([`Instance::tool_max_health`], and a club's world's policy) wear down against
     /// their kinds' maxima.
     pub(crate) fn hit_blocks(
@@ -6498,8 +6421,8 @@ impl Instance {
     }
 
     /// One hit of an attack of `tool`'s power and damage at `now` by the player of `session` on
-    /// the blocks `reach` reaches from its feet (crate::attack): those on a cell without a placed
-    /// object whose block the world holds and the client's gates let it hit, as
+    /// the blocks `reach` reaches from its feet (crate::attack). It hits those on a cell without
+    /// a placed object whose block the world holds and the client's gates let it hit, as
     /// [`Instance::hit_blocks`] decides them. A dead player hits nothing.
     pub(crate) fn attack_blocks(
         &mut self,
@@ -6516,7 +6439,7 @@ impl Instance {
         if player.death.is_some() {
             return Ok(ToolHits::default());
         }
-        // A converter acts only in the world types its lists let in (FACT `FUN_140623930`): the
+        // A converter acts only in the world types its lists let in (`FUN_140623930`): the
         // destroyers in club worlds alone, the harvester everywhere but there.
         if let AttackReach::Converter { converter, .. } = &reach {
             let world = self.sim.world_type;
@@ -6558,9 +6481,10 @@ impl Instance {
     }
 
     /// One hit of the block tool `tool` at `now` by the player of `session` on the placed objects
-    /// standing on `positions` that it may take (its own, or any when `takes_any`): each wears
-    /// down against the maximum of the cell it holds (crate::objects, FACT
-    /// [`block_kinds::max_health`]), else tuning.yaml's `wear.object_max_health` (crate::wear).
+    /// standing on `positions`. It hits those it may take (its own, or any when `takes_any`).
+    /// Each wears down against the maximum of the cell it holds (crate::objects,
+    /// [`block_kinds::max_health`]). Else it wears against tuning.yaml's `wear.object_max_health`
+    /// (crate::wear).
     pub(crate) fn hit_objects(
         &mut self,
         session: SessionId,
@@ -6607,9 +6531,9 @@ impl Instance {
     }
 
     /// The block tool of `tool`'s power in the hands of the player of `session` takes the block at
-    /// `pos` away (crate::wear): the edit to air, and when it applies the rest of the block's
-    /// health as one last hit for every player present, where the client's gates let the tool hit
-    /// the block, and the end of its wear.
+    /// `pos` away (crate::wear). The edit goes to air. When it applies, the rest of the block's
+    /// health goes as one last hit for every player present, where the client's gates let the tool
+    /// hit the block. Then the end of its wear.
     pub(crate) fn break_block(
         &mut self,
         session: SessionId,
@@ -6617,7 +6541,7 @@ impl Instance {
         tool: BlockTool,
     ) -> Result<EditApplied, WorldError> {
         let (hitter, _) = self.hitter(session)?;
-        // What the block has left, while it still stands.
+        // What the block has left, while it is still there.
         let rest = self
             .tool_max_health(pos, hitter, tool)
             .map(|max| max.saturating_sub(self.sim.wear.damage(pos)));
@@ -6654,8 +6578,7 @@ impl Instance {
 
     /// Places a cornerstone claimed at `now` with its saved content and tells everyone present,
     /// then shows its fixtures as placed objects where their cells are free; its build rises from
-    /// the tick on ([`Instance::raise_cornerstones`]). The plot is checked again against the
-    /// current state.
+    /// the tick on ([`Instance::raise_cornerstones`]).
     pub(crate) fn place_cornerstone(
         &mut self,
         site: PlotPermit,
@@ -6703,9 +6626,9 @@ impl Instance {
     }
 
     /// The claims' replies due by `now` on tuning.yaml's `cornerstones` ([`crate::cornerstone`]),
-    /// plot by plot: the layer steps, each applied as it goes out and shown to every player
-    /// present, then the plot's turn to ready and its chunks relit, to the players who hold its
-    /// column.
+    /// plot by plot. The layer steps come first, each applied as it goes out and shown to every
+    /// player present. Then the plot turns to ready and its chunks are relit, to the players who
+    /// hold its column.
     fn raise_cornerstones(&mut self, now: Instant) -> Vec<Outgoing> {
         let timing = self.content.data.tuning().cornerstones;
         let ids: Vec<EntityId> = self.plots.standing().map(|plot| plot.id).collect();
@@ -6725,7 +6648,7 @@ impl Instance {
                     _ => Vec::new(),
                 };
                 changes.sort_unstable_by_key(|change| change.pos);
-                // Applied before it is told, so that the liquid flow wakes on what shows.
+                // Applied before it is sent, so that the liquid flow wakes on what shows.
                 if let Some(cornerstone) = self
                     .plots
                     .get_mut(id)
@@ -6739,7 +6662,7 @@ impl Instance {
                         info!(world = %self.world.id, plot = %id, "cornerstone ready");
                         let mut ready =
                             self.to_holders(cell, &WorldEvent::CornerstoneReady { plot: id });
-                        // It stands: its liquids flow inside its lot (crate::flow).
+                        // It is placed: its liquids flow inside its lot (crate::flow).
                         ready.extend(self.wake_lot(id));
                         ready
                     }
@@ -6758,9 +6681,9 @@ impl Instance {
         Outgoing::each(holders, event).collect()
     }
 
-    /// Removes `owner`'s cornerstone, its plot free again, takes its fixtures and its lot's flowed
-    /// cells away and shows the world beneath to everyone present; `part_of_move` when a claim
-    /// moves it.
+    /// Removes `owner`'s cornerstone, freeing its plot, takes its fixtures and its lot's flowed
+    /// cells away, and shows the world beneath to everyone present. `part_of_move` is set when a
+    /// claim moves it.
     pub(crate) fn take_cornerstone(
         &mut self,
         owner: AccountId,
@@ -6815,7 +6738,7 @@ impl Instance {
         self.plots.of_mut(owner)?.cornerstone.as_mut()
     }
 
-    /// The plot `owner`'s cornerstone stands on, and the slot it saves into.
+    /// Returns the plot `owner`'s cornerstone is placed on, and the slot it saves into.
     pub(crate) fn cornerstone_plot(&self, owner: AccountId) -> Option<(EntityId, u8)> {
         let mut plots = self.plots.standing();
         plots.find_map(|plot| {
@@ -6824,8 +6747,8 @@ impl Instance {
         })
     }
 
-    /// Makes `owner`'s cornerstone here damageable or not and tells every player present; nothing
-    /// when none stands here or it already is.
+    /// Makes `owner`'s cornerstone here damageable or not and tells every player present. Does
+    /// nothing when no cornerstone is placed here or it already is in that state.
     pub(crate) fn set_cornerstone_damage(
         &mut self,
         owner: AccountId,

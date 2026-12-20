@@ -1,11 +1,6 @@
-//! The world host's pass-throughs: the admin socket's operations, trvd's domain operations
-//! without a wire binding (`crate::world::ops`), and the admin chat commands (`crate::chat`).
-//!
-//! An admin's `!stamp` reaches [`WorldHost::stamp`] and `!unstamp` [`WorldHost::unstamp`], written
-//! through libretrv-world's guard as edits audited as the server ([`Registry::admin_stamp`]); `!spawn`
-//! reaches [`WorldHost::spawn_objects`], whose mobs libretrv-world places and the host builds from
-//! their prefabs ([`MobCatalog`]), activated [`protocol::ACTIVATION_DELAY`] later. The mobs live in
-//! memory and do not survive a restart.
+//! The pass-throughs of the world host: the operations of the admin socket, trvd's domain
+//! operations without a wire binding (`crate::world::ops`), and the admin chat commands
+//! (`crate::chat`).
 
 use std::collections::BTreeSet;
 use std::sync::Arc;
@@ -95,7 +90,6 @@ pub(super) struct LastStamp {
     name: String,
     /// What each changed block held before.
     cells: Vec<StampedCell>,
-    /// The objects it placed.
     objects: Vec<ObjectId>,
 }
 
@@ -143,7 +137,6 @@ pub(crate) struct Unstamped {
 pub(crate) struct PickedUp {
     /// The prefab the object was spawned from (the game's content path, safe to show).
     pub(crate) path: String,
-    /// The cell it stood on.
     pub(crate) cell: [i32; 3],
 }
 
@@ -470,9 +463,9 @@ impl WorldHost {
         self.flush_tallies(store, now);
     }
 
-    /// Takes every player still here out of its world as its leave would, before a world
-    /// thread's last write: what only a leave writes (boosts, bait, flask charges, adventure
-    /// steps, a craft) is then written whatever became of the connections (`crate::store_actor`).
+    /// Takes every player still here out of its world as its leave would, before a world thread's
+    /// last write. What only a leave writes (boosts, bait, flask charges, adventure steps, a
+    /// craft) is then written whatever became of the connections (`crate::store_actor`).
     pub(crate) fn leave_everyone(&mut self, store: &mut Store) {
         let sessions: Vec<SessionId> = self.members.keys().copied().collect();
         for session in sessions {
@@ -578,12 +571,6 @@ impl WorldHost {
     /// An admin's `world.dungeon_place`: the kit `kit` (a kit's name, or `lair`, `recipe` or
     /// `dungeon` for one of that class in the biome's draw) placed in the adventure world `world`,
     /// which is loaded again at once. Returns it as it now is and the dungeon placed.
-    ///
-    /// # Errors
-    ///
-    /// [`WorldError::WorldBusy`] with players in it, [`WorldError::InvalidConfig`] for a world
-    /// that is no adventure world of a tier, a kit unknown, or one that fits nowhere asked; the
-    /// store's error.
     pub(crate) fn place_dungeon(
         &mut self,
         store: &mut Store,
@@ -656,11 +643,6 @@ impl WorldHost {
     /// An admin's `world.regen` (`libretrv_world::Registry::admin_regenerate`): the adventure world
     /// `world`, with no player in it, made anew from `seed` and loaded again at once. Returns it as
     /// it now is and how many edited chunks went.
-    ///
-    /// # Errors
-    ///
-    /// The registry's refusal: players in it ([`WorldError::WorldBusy`]), not an adventure world,
-    /// the store's error.
     pub(crate) fn regen_world(
         &mut self,
         store: &mut Store,
@@ -790,9 +772,9 @@ impl WorldHost {
         }
     }
 
-    /// A login's or a join's visit to a tutorial world when trvd serves none with room: the
-    /// newest the store holds unless it has expired at `now` or `fresh` asks for another (the
-    /// served one is full), else one made from the tutorial recipe and `seed`
+    /// A login's or a join's visit to a tutorial world when trvd serves none with room. It is
+    /// the newest the store holds unless it has expired at `now` or `fresh` asks for another
+    /// (the served one is full). Else it is one made from the tutorial recipe and `seed`
     /// ([`libretrv_world::Registry::tutorial_world`]).
     pub(crate) fn serve_tutorial_world(
         &mut self,
@@ -1003,7 +985,7 @@ impl WorldHost {
         }
     }
 
-    /// At startup, before the worlds load: a live hub that the renewals of old named "hub-2-2-…"
+    /// At startup, before the worlds load: a live hub that the renewals of old named "hub-2-2-..."
     /// takes its plain name back ([`libretrv_world::Registry::restore_hub_name`]).
     pub(crate) fn restore_hub_name(&mut self, store: &mut Store, now: i64) {
         if let Err(error) = self.registry.restore_hub_name(store, now) {
@@ -1375,11 +1357,10 @@ impl WorldHost {
     // block edits (crate::world::build)
 
     /// Gives `stacks` to `account`'s player, all of them or nothing (`inventory.grant`,
-    /// `gear.grant`, `gem.grant`, `!give`; [`Registry::grant_items`]): a player in a world gets
-    /// the slots that changed at once and the others of its world those of the containers they
-    /// are shown; an account in no world has them stored, beside its starter items when it is
-    /// new (`HubEntry::starter_items`). Audited after the change as `action` by `actor`,
-    /// naming the account and, in `note`, what was given.
+    /// `gear.grant`, `gem.grant`, `!give`; [`Registry::grant_items`]). A player in a world gets
+    /// the slots that changed at once. The others of its world get those of the containers they
+    /// are shown. An account in no world has them stored, beside its starter items when it is
+    /// new (`HubEntry::starter_items`).
     pub(crate) fn grant_items(
         &mut self,
         store: &mut Store,
@@ -1402,11 +1383,6 @@ impl WorldHost {
     /// Drops `stacks` as loot for `account`'s player at `now` ([`Registry::grant_loot`], `!drop`):
     /// [`DROP_AHEAD`] blocks ahead of it, its cubes collecting themselves or waiting for its
     /// `Loot` as libretrv-world decides, counted as no play; every player of its world is told.
-    /// Audited as [`WorldHost::grant_items`] is, under `inventory.drop`, when anything fell.
-    ///
-    /// # Errors
-    ///
-    /// [`WorldError::UnknownSession`] when the account's player is in no world.
     pub(crate) fn drop_items(
         &mut self,
         store: &mut Store,
@@ -1451,11 +1427,11 @@ impl WorldHost {
     }
 
     /// Takes `count` of the item in slot `at` of `kind` from `account`'s player, its whole stack
-    /// without `count` (`inventory.remove`; [`Registry::take_items`]), told and stored as
-    /// [`WorldHost::grant_items`] does, and audited the same way; a gem's bar follows as at the gem
-    /// window's removal ([`WorldHost::follow_gems`]), and a held weapon's picked use is cancelled
-    /// as at an unequip ([`WorldHost::follow_weapon`]), since its client cancels its own at the
-    /// removal and sends no end (OBSERVED, rig 2).
+    /// without `count` (`inventory.remove`; [`Registry::take_items`]). It is told and stored as
+    /// [`WorldHost::grant_items`] does, and audited the same way. A gem's bar follows as at the gem
+    /// window's removal ([`WorldHost::follow_gems`]). A held weapon's picked use is cancelled as at
+    /// an unequip ([`WorldHost::follow_weapon`]), since its client cancels its own at the removal
+    /// and sends no end.
     pub(crate) fn take_items(
         &mut self,
         store: &mut Store,
@@ -1497,8 +1473,7 @@ impl WorldHost {
 
     /// A GM's `clear<tab>inventorynoconfirm` (`crate::slash`): every stack of `kinds` taken
     /// from `account`'s player for good, told and stored as [`WorldHost::take_items`] does, and
-    /// audited once as `inventory.clear` by the server naming the account. Returns how many stacks
-    /// went.
+    /// audited once as `inventory.clear` by the server naming the account.
     pub(crate) fn clear_containers(
         &mut self,
         store: &mut Store,
@@ -1540,8 +1515,7 @@ impl WorldHost {
 
     /// `!pickup`: the placed object nearest `account`'s player within [`build::BUILD_REACH`] of
     /// its feet is taken away, whoever placed it, audited as the server naming the account
-    /// ([`Registry::admin_remove_objects`]). The inventory is not credited (the host's module
-    /// docs).
+    /// ([`Registry::admin_remove_objects`]).
     pub(crate) fn pickup(
         &mut self,
         store: &mut Store,
@@ -1590,7 +1564,7 @@ impl WorldHost {
         let world = self.registry.world_of(session)?;
         let view = self.registry.instance(world)?.player(session)?;
         let (at, yaw) = (view.position, f64::from(view.rotation.yaw));
-        // INFERRED: yaw 0 faces +z and grows towards +x (as `object_place`).
+        // Yaw 0 is taken to face +z and grow towards +x (as `object_place`).
         let x = (f64::from(at.x) + 2.0 * yaw.sin()).floor();
         let z = (f64::from(at.z) + 2.0 * yaw.cos()).floor();
         let y = f64::from(at.y).floor() + 1.0;
@@ -1605,12 +1579,10 @@ impl WorldHost {
     // objects an admin places
 
     /// `world.place_object`: the object `prefab` names, a placeable item's object or the object
-    /// itself, placed on `cell` of the loaded `world` as the server's, turned by `rotation`
-    /// quarter turns, through the guard a stamp's objects pass and audited the same way
-    /// ([`Registry::admin_place_objects`], `world.place_objects` with `actor`); every player of
-    /// the world is shown it. For what the game's own placement rules refuse a player: a
-    /// community chest is not placed on public worlds (FACT, its item's 0x64 field 4, bit 2,
-    /// `$PlaceableNotOnPublicWorlds`), so it can be tested in the hub.
+    /// itself, placed on `cell` of the loaded `world` as the server's. It is turned by
+    /// `rotation` quarter turns. It goes through the guard a stamp's objects pass and is
+    /// audited the same way ([`Registry::admin_place_objects`], `world.place_objects` with
+    /// `actor`). Every player of the world is shown it.
     pub(crate) fn place_object_for_admin(
         &mut self,
         store: &mut Store,
@@ -1652,12 +1624,9 @@ impl WorldHost {
 
     /// `!stamp`: `blueprint`, named `name`, stamped at the feet of `account`'s player, turned by
     /// `rotation` or else with the player's facing, in front of it ([`stamp`] module docs).
-    /// libretrv-world places the blocks through its guard, audited as the server with a note naming
-    /// the blueprint, where it went and the account ([`Registry::admin_stamp`]); every player of
-    /// the world gets the block changes on its map-data connection. The blueprint's entities whose
-    /// prefab `spawnable` accepts (the install has it) become objects of the server through the
-    /// same guard ([`Registry::admin_place_objects`], audited the same way) and are shown to every
-    /// player. The stamp is kept, in memory only, as the admin's last for [`WorldHost::unstamp`].
+    /// libretrv-world places the blocks through its guard. They are audited as the server with a
+    /// note naming the blueprint, where it went and the account ([`Registry::admin_stamp`]). Every
+    /// player of the world gets the block changes on its map-data connection.
     pub(crate) fn stamp(
         &mut self,
         store: &mut Store,
@@ -1768,8 +1737,7 @@ impl WorldHost {
 
     /// `!unstamp`: takes back the last stamp of `account` ([`Registry::admin_unstamp`]), audited
     /// like the stamp, and shows every player of its world the blocks as they are now: the
-    /// entry's own map cells where the terrain shows again. The stamp is forgotten unless the
-    /// world refused.
+    /// entry's own map cells where the terrain shows again.
     pub(crate) fn unstamp(
         &mut self,
         store: &mut Store,
@@ -1836,7 +1804,7 @@ impl WorldHost {
     }
 }
 
-/// How far ahead of a player `!drop` drops its loot, in blocks (ours: within [`libretrv_world::loot::LOOT_REACH`]).
+/// How far ahead of a player `!drop` drops its loot, in blocks (within [`libretrv_world::loot::LOOT_REACH`]).
 pub(crate) const DROP_AHEAD: f32 = 3.0;
 
 /// Writes the audit row of a change of `account`'s items, after the change ([`audit`]).

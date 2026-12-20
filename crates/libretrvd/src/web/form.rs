@@ -1,5 +1,5 @@
 //! `application/x-www-form-urlencoded` bodies: the client's login (`username`, `password`,
-//! `channel`, OBSERVED in spike S0) and the sign-up page's forms. Values are held in
+//! `channel`, as the real client sends them) and the sign-up page's forms. Values are held in
 //! [`Zeroizing`] strings, since passwords travel in them.
 
 use zeroize::Zeroizing;

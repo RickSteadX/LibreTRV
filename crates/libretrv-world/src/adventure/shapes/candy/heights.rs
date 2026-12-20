@@ -1,8 +1,5 @@
-//! Candoria's three grounds (survey-candy 2 and 4.3-4.5): the height each path's field gives
-//! before any carve. The Sugar Steppes rise in flat terraces about 10 blocks apart; the Cupcake
-//! Canyon is a flat plain with tilted mesas behind cliffs and sunken floors; the Cocoa Craters a
-//! flat plain with flat plateaus about 12 higher. Rare flat-topped cone peaks stand on the
-//! Steppes and the Craters. The fits are statistical, not the official node trees.
+//! Candoria's three grounds: the height each path's field gives
+//! before any carve.
 
 use serde::Deserialize;
 
@@ -32,7 +29,7 @@ impl Noise {
     }
 }
 
-/// The salts of the grounds' noises (ours).
+/// The salts of the grounds' noises.
 const LEVELS: u64 = 0xCA4D_0001;
 const JITTER: u64 = 0xCA4D_0002;
 const DETAIL: u64 = 0xCA4D_0003;
@@ -43,9 +40,9 @@ const SWELL: u64 = 0xCA4D_0007;
 const PLATEAUS: u64 = 0xCA4D_0008;
 const PEAKS: u64 = 0xCA4D_0009;
 
-/// The Sugar Steppes' terraces: level `k` at `base + step k` moved by its own `jitter`, `levels`
-/// choosing it (`levels + lift` within 0 to `most`, its fraction past `riser[0]` easing up to the
-/// next level by `riser[1]`), and a rounded `detail` over it.
+/// The Sugar Steppes' terraces: level `k` at `base + step k`, moved by its own `jitter`. `levels`
+/// chooses it (`levels + lift` within 0 to `most`). Its fraction past `riser[0]` eases up to the
+/// next level by `riser[1]`. A rounded `detail` lies over it.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Steppes {
@@ -139,9 +136,9 @@ impl Craters {
     }
 }
 
-/// Flat-topped cone peaks (survey-candy 2.3, 4.5.2): one per `cell`-block square at most, with
+/// Flat-topped cone peaks: one per `cell`-block square at most, with
 /// chance `chance`; its top `top[0] + top[1] u`, its flat top's radius `flat[0] + flat[1] u`, its
-/// foot `flank[0] ± flank[1]` further out, `u` a draw each.
+/// foot `flank[0] +/- flank[1]` further out, `u` a draw each.
 #[derive(Debug, Clone, Copy, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Peaks {
@@ -218,9 +215,9 @@ impl Peaks {
 }
 
 impl Peak {
-    /// The ground at `(x, z)` with the peak over `under`, the ground there without it: its flat
-    /// top within its radius, a flank down to `under` at its foot, eased in and out by the
-    /// quintic fade (OBSERVED: the flank's middle falls 3 to 4 a block, its shoulders round).
+    /// The ground at `(x, z)` with the peak over `under`, the ground there without it. Its flat
+    /// top lies within its radius. A flank runs down to `under` at its foot, eased in and out
+    /// by the quintic fade. The flank's middle falls 3 to 4 a block, and its shoulders round.
     fn over(&self, x: f64, z: f64, under: f64) -> f64 {
         let (dx, dz) = (x + 0.5 - self.centre[0], z + 0.5 - self.centre[1]);
         let r = (dx * dx + dz * dz).sqrt();

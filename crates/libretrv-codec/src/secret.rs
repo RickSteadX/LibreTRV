@@ -6,9 +6,6 @@ use zeroize::Zeroize;
 
 /// A secret value: zeroed on drop, redacted in [`fmt::Debug`] and [`fmt::Display`], read only through
 /// [`Secret::expose`].
-///
-/// Zeroing on drop covers this value's own buffer only. Copies made before wrapping (a parser's input
-/// buffer, a `bytes::Bytes` payload) are not reached.
 pub struct Secret<T: Zeroize>(T);
 
 impl<T: Zeroize> Secret<T> {
@@ -34,7 +31,6 @@ impl Secret<String> {
         self.0.len()
     }
 
-    /// Whether the string is empty.
     pub fn is_empty(&self) -> bool {
         self.0.is_empty()
     }
@@ -46,7 +42,6 @@ impl Secret<Vec<u8>> {
         self.0.len()
     }
 
-    /// Whether the buffer is empty.
     pub fn is_empty(&self) -> bool {
         self.0.is_empty()
     }

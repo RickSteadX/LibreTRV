@@ -88,12 +88,11 @@ fn drag(from: [i32; 3], to: [i32; 3], tool: u32) -> BuildRequest {
     }
 }
 
-/// A drag of seven cells with five blocks in the bag is refused whole, the editor getting the
-/// line back as air; with twenty it places all seven in a line, each with the same rotation word,
-/// for both players. A pressed note plays its next pitch for everyone. A block whose placement
-/// rules keep it to plots is refused off one.
+/// A drag of seven cells with five blocks in the bag is refused whole, and the editor gets the
+/// line back as air. With twenty it places all seven in a line, each with the same rotation word,
+/// for both players.
 #[test]
-fn a_drag_places_a_turned_line_or_none_and_a_press_turns_a_note() {
+fn drag_places_turned_line() {
     let mut f = building();
     let (alice, bob) = (f.account("Alice"), f.account("Bob"));
     let (mut to_alice, _) = f.join(1, alice, 41);
@@ -176,10 +175,10 @@ fn a_drag_places_a_turned_line_or_none_and_a_press_turns_a_note() {
 }
 
 /// A framework builds its blueprint's blocks at once with its origin on the cell placed, for
-/// everyone, in place of a block it meets, and takes its item; with none left the next is refused,
-/// the placer alone getting the cell back.
+/// everyone, in place of a block it meets, and takes its item. With none left the next is refused,
+/// and the placer alone gets the cell back.
 #[test]
-fn a_framework_builds_its_blueprint_at_once() {
+fn framework_builds_blueprint() {
     use libretrv_content::blueprint::{Blueprint, Colour, Voxel};
 
     let mut f = building();

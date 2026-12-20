@@ -33,11 +33,11 @@ fn own_entity(f: &mut Fixture, session: SessionId, account: AccountId) -> Vec<u8
     own.field(2).unwrap().value.as_bytes().unwrap().to_vec()
 }
 
-/// A tutorial step, a flagged achievement and the weapons shown while riding: told as the
-/// official server told the tutorial's (the own 0x1FE `{0: 2}`, OBSERVED na), the weapons to the
-/// others too, and kept over a relog in the own entity.
+/// A tutorial step, a flagged achievement and the weapons shown while riding. Each is told
+/// as the official server told the tutorial's (the own 0x1FE `{0: 2}`, seen na), the weapons
+/// to the others too. Each is kept over a relog in the own entity.
 #[test]
-fn the_client_flags_are_told_and_kept_over_a_relog() {
+fn client_flags_survive_relog() {
     let mut f = Fixture::new();
     let (alice, bob) = (f.account("Alice"), f.account("Bob"));
     let (mut to_alice, _) = f.join(1, alice, 41);
@@ -88,7 +88,7 @@ fn the_client_flags_are_told_and_kept_over_a_relog() {
 /// A move past the speed budget is a strike, logged and counted; an impossible teleport is put
 /// back once with `Correct` when the snap is on, and an excused one is not.
 #[test]
-fn a_far_move_strikes_and_an_impossible_teleport_is_put_back() {
+fn impossible_teleport_put_back() {
     let mut f = Fixture::new();
     let alice = f.account("Alice");
     let (mut to_alice, _) = f.join(1, alice, 41);

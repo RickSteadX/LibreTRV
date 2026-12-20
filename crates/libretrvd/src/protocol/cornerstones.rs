@@ -1,8 +1,5 @@
 //! Cornerstones on the wire: the plots trvd shows (`libretrv_world::cornerstone`), a claim's reply
-//! and a pick-up. A plot is an entity of the client's `cornerstone` prefab whose component 0x92
-//! holds its `CornerstoneInfo` and its state (FACT, docs/research/wire-decode-server-features.md
-//! section 2); the owner's 0x96 holds the cornerstones it has placed in the world and, for its
-//! owner alone, its slots ([`cornerstones_body`]), which answer its slot events ([`slot_answer`]).
+//! and a pick-up.
 
 use std::collections::BTreeMap;
 use std::f32::consts::FRAC_PI_2;
@@ -15,21 +12,19 @@ use super::entities::{entity_update, object_spawn, transform};
 use super::events::net_event_message;
 use crate::world::net_event::{self, Param};
 
-/// The plot's prefab, `prefabs/cornerstone.binfab`, the one holder of 0x92 in the install
-/// (OBSERVED).
+/// The plot's prefab, `prefabs/cornerstone.binfab`, the one holder of 0x92 in the install.
 pub const PLOT_PREFAB: &str = "cornerstone";
 
-/// The plot's component: section 1 f0 its `CornerstoneInfo`, f1 its state (FACT).
+/// The plot's component: section 1 f0 its `CornerstoneInfo`, f1 its state.
 pub const PLOT_COMPONENT: u64 = 0x92;
 
 /// The blueprint model a plot shows, its sign: f0 the blueprint's path, f1 its scale.
 pub const SIGN_COMPONENT: u64 = 0x4A;
 
-/// A player's cornerstones: f0 the `CornerstoneInfo` of each it has placed in the world, by plot
-/// (FACT).
+/// A player's cornerstones: f0 the `CornerstoneInfo` of each it has placed in the world, by plot.
 pub const CORNERSTONES_COMPONENT: u64 = 0x96;
 
-/// The scale of a plot's sign, a twelfth (OBSERVED in every plot spawn, the prefab's own).
+/// The scale of a plot's sign, a twelfth.
 const SIGN_SCALE: f32 = 1.0 / 12.0;
 
 /// Why a body here is never refused.
@@ -42,7 +37,6 @@ pub struct PlotInfo<'a> {
     pub id: u64,
     /// Where it stands.
     pub spec: PlotSpec,
-    /// Its state.
     pub state: PlotState,
     /// The cornerstone's owner on it, its player's entity and name.
     pub owner: Option<(u64, &'a str)>,
@@ -57,7 +51,7 @@ impl PlotInfo<'_> {
     }
 }
 
-/// `KCornerstoneState` (FACT): 0 free, 2 under construction, 1 ready.
+/// `KCornerstoneState`: 0 free, 2 under construction, 1 ready.
 fn state_number(state: PlotState) -> i64 {
     match state {
         PlotState::Free => 0,
@@ -66,11 +60,11 @@ fn state_number(state: PlotState) -> i64 {
     }
 }
 
-/// The plot's 0x92: its `CornerstoneInfo` whole (f0 its id, f1 its lot's origin `(x, 0, z)`, f2
-/// its floor, f3 its facing, f4 1, f5 to f7 the owner, f7 empty on a free plot, f8 0, f9 the
-/// damage setting), then its state, as the official plot spawns hold it (OBSERVED). f9 is true on
-/// a free plot and false under a cornerstone (OBSERVED: the claims' updates); under one it is the
-/// owner's setting, which the client's policy reads (INFERRED mirror of 0x96 f5).
+/// The plot's 0x92: its `CornerstoneInfo` whole, then its state, as the official plot spawns
+/// hold it. The info has f0 its id, f1 its lot's origin `(x, 0, z)`, f2 its floor, f3 its
+/// facing and f4 1. f5 to f7 are the owner, f7 empty on a free plot, f8 0 and f9 the damage
+/// setting. f9 is true on a free plot and false under a cornerstone (the claims' updates).
+/// Under one it is the owner's setting, which the client's policy reads.
 fn plot_body(plot: &PlotInfo<'_>) -> Body {
     let [x, z] = plot.spec.origin.map(i64::from);
     // The id's eight bytes as they are.
@@ -95,9 +89,9 @@ fn plot_body(plot: &PlotInfo<'_>) -> Body {
     body
 }
 
-/// `WORLD_SPAWN_ENTITY` of the plot `plot` over [`PLOT_PREFAB`] in form A: its transform where it
-/// stands ([`PlotSpec::stand`]) turned a quarter turn per facing (OBSERVED), its 0x92 and its sign;
-/// form A over the prefab is ours, the official spawn form B (OBSERVED, 103-459).
+/// `WORLD_SPAWN_ENTITY` of the plot `plot` over [`PLOT_PREFAB`] in form A. It holds its transform
+/// where it stands ([`PlotSpec::stand`]) turned a quarter turn per facing, its 0x92 and its sign.
+/// Form A over the prefab is trvd's choice; the official spawn is form B.
 #[must_use]
 pub fn plot_spawn(plot: &PlotInfo<'_>, sign: Option<&str>) -> RawMessage {
     let position = plot.spec.stand();
@@ -116,8 +110,8 @@ pub fn plot_spawn(plot: &PlotInfo<'_>, sign: Option<&str>) -> RawMessage {
     object_spawn(plot.id, PLOT_PREFAB, run.bytes(), position)
 }
 
-/// A plot event's true and false, its `uint` 2 and 0 (OBSERVED: `SetLightingEnabled` and
-/// `UpdateLighting` in every claim of the goldens, as `SetClientMounted` has them).
+/// A plot event's true and false, its `uint` 2 and 0 (`SetLightingEnabled` and
+/// `UpdateLighting` in every claim of the captures, as `SetClientMounted` has them).
 const fn flag(on: bool) -> Param {
     Param::Uint(if on { 2 } else { 0 })
 }
@@ -133,7 +127,7 @@ pub(crate) fn lighting_enabled(plot: u64, on: bool) -> RawMessage {
 }
 
 /// A claim's effects on the plot `plot`: `PlayClaimEffect ()`, then `SetLightingEnabled` true,
-/// false and false (OBSERVED, every claim of the goldens).
+/// false and false (every claim of the captures).
 #[must_use]
 pub fn claim_effects(plot: u64) -> Vec<RawMessage> {
     vec![
@@ -145,7 +139,7 @@ pub fn claim_effects(plot: u64) -> Vec<RawMessage> {
 }
 
 /// The plot `plot` turning ready: `UpdateLighting (true, 0)`, then `SetLightingEnabled (true)`
-/// (OBSERVED, about 6 s after each claim).
+/// (about 6 s after each claim).
 #[must_use]
 pub fn ready_lights(plot: u64) -> Vec<RawMessage> {
     let params = [flag(true), Param::Int(0)];
@@ -156,18 +150,17 @@ pub fn ready_lights(plot: u64) -> Vec<RawMessage> {
 }
 
 /// `UpdateLighting (false, chunk)`: the chunk `chunk` of the ready plot `plot`'s lot relit
-/// (OBSERVED: chunks 0 to 15, one about every 0.12 s).
+/// (chunks 0 to 15, one about every 0.12 s).
 #[must_use]
 pub fn chunk_lit(plot: u64, chunk: u32) -> RawMessage {
     let params = [flag(false), Param::Int(chunk.into())];
     plot_event(plot, net_event::UPDATE_LIGHTING, &params)
 }
 
-/// `WORLD_ENTITY_UPDATE` of the plot `plot` in its new state: 0x92 with the owner's fields where
-/// a claim or a pick-up changes them (f5 to f7 and f9, as [`plot_spawn`] writes them, f7 written
-/// empty on a free plot; nothing at ready) and the state, then 0x4A with `sign` where given. The
-/// official claim's and ready's forms (OBSERVED, the two claims of the chloromancer capture), the
-/// sign the path as spawned (INFERRED: masked in the goldens); a pick-up's INFERRED.
+/// `WORLD_ENTITY_UPDATE` of the plot `plot` in its new state. It has 0x92 with the owner's
+/// fields where a claim or a pick-up changes them, and the state. Those fields are f5 to f7 and
+/// f9, as [`plot_spawn`] writes them, f7 written empty on a free plot. None of them goes at
+/// ready. Then 0x4A with `sign` where given.
 #[must_use]
 pub fn plot_update(plot: &PlotInfo<'_>, sign: Option<&str>) -> RawMessage {
     let mut cornerstone = Delta::new(PLOT_COMPONENT).expect(IN_SCHEMA);
@@ -195,7 +188,7 @@ pub fn plot_update(plot: &PlotInfo<'_>, sign: Option<&str>) -> RawMessage {
 }
 
 /// `WORLD_ENTITY_UPDATE` of the plot `plot` whose cornerstone's owner made it damageable or not:
-/// 0x92 f9 (INFERRED, as [`plot_spawn`] writes it).
+/// 0x92 f9.
 #[must_use]
 pub fn plot_damage(plot: u64, damageable: bool) -> RawMessage {
     let mut cornerstone = Delta::new(PLOT_COMPONENT).expect(IN_SCHEMA);
@@ -207,8 +200,8 @@ pub fn plot_damage(plot: u64, damageable: bool) -> RawMessage {
 }
 
 /// `WORLD_ENTITY_UPDATE` of the player `owner` whose cornerstone on the plot `plot` it made
-/// damageable or not, to every player in the world: its 0x96 f0 entry's f9 (op 2; INFERRED, as
-/// [`owner_update`] writes it).
+/// damageable or not, to every player in the world. It's its 0x96 f0 entry's f9 (op 2), in the
+/// form [`owner_update`] writes, which is unverified.
 #[must_use]
 pub fn owner_damage(owner: u64, plot: u64, damageable: bool) -> RawMessage {
     let mut held = Delta::new(CORNERSTONES_COMPONENT).expect(IN_SCHEMA);
@@ -220,7 +213,7 @@ pub fn owner_damage(owner: u64, plot: u64, damageable: bool) -> RawMessage {
 }
 
 /// The `CornerstoneInfo` in 0x96 f0 of the cornerstone of `owner`, its player's entity and name,
-/// on the plot `plot` standing at `spec` (OBSERVED, the claims' updates).
+/// on the plot `plot` standing at `spec` (the claims' updates).
 fn placed_info(plot: u64, spec: PlotSpec, (owner, name): (u64, &str), damageable: bool) -> Obj {
     let [x, z] = spec.origin.map(i64::from);
     let mut info = Obj::new()
@@ -249,19 +242,15 @@ pub struct HeldCornerstones {
     pub settings: CornerstoneSettings,
 }
 
-/// The name key of a slot its player has not named (OBSERVED, every slot of the new-account
+/// The name key of a slot its player has not named (every slot of the new-account
 /// capture's 10 entries).
 pub const DEFAULT_SLOT_NAME: &str = "$Default_Cornerstone_Name";
 
-/// The player's 0x96 whole, as its entity carries it at entry: f0 the `CornerstoneInfo` of each
-/// cornerstone in `held` standing in its world; then, owner-only (FACT, the schema's flag), its
-/// [`SLOTS`] slots, each `{0: slot, 5: its name or [`DEFAULT_SLOT_NAME`]}` (OBSERVED, the
-/// new-account capture), the selected one, all enabled (ours: officially a new account has slot 0
-/// alone, and trvd sells no slot unlock), and its damage setting (the slots' form FACT).
-///
-/// # Errors
-///
-/// [`BuildError`] when the body does not fit the client's class, a bug here.
+/// The player's 0x96 whole, as its entity carries it at entry. f0 is the `CornerstoneInfo` of
+/// each cornerstone in `held` standing in its world. Then, owner-only (the schema's flag), come
+/// its [`SLOTS`] slots, each `{0: slot, 5: its name or [`DEFAULT_SLOT_NAME`]}` (the new-account
+/// capture). Then the selected one and all enabled (officially a new account has slot 0 alone,
+/// and trvd sells no slot unlock). Then its damage setting (the slots' form).
 pub fn cornerstones_body(
     owner: u64,
     name: &str,
@@ -285,7 +274,7 @@ pub fn cornerstones_body(
     Ok(body)
 }
 
-/// A slot's entry of 0x96 f1: `{0: slot, 5: its name, else [`DEFAULT_SLOT_NAME`]}` (OBSERVED, the
+/// A slot's entry of 0x96 f1: `{0: slot, 5: its name, else [`DEFAULT_SLOT_NAME`]}` (the
 /// new-account capture).
 fn slot_storage(slot: u8, name: Option<&str>) -> Obj {
     Obj::new()
@@ -294,12 +283,8 @@ fn slot_storage(slot: u8, name: Option<&str>) -> Obj {
 }
 
 /// `WORLD_ENTITY_UPDATE` of the player `owner` whose cornerstone went from the plot `gone` to
-/// `placed` (either may be `None`), to every player in the world (OBSERVED, 2 claims and 2 other
-/// players' in the chloromancer capture; a pick-up's INFERRED):
-/// - at a claim its own fields' f0 the lot's centre `(x + 8, floor, z + 8)` and f1 true (the
-///   meaning of both UNKNOWN)
-/// - 0x96 f0 op 3 for `gone`, op 1 for `placed` with its `CornerstoneInfo` (as
-///   [`cornerstones_body`] holds it), counting the cornerstones it then holds.
+/// `placed` (either may be `None`), to every player in the world. The pick-up's form is a
+/// guess.
 #[must_use]
 pub fn owner_update(owner: u64, placed: Option<&PlotInfo<'_>>, gone: Option<u64>) -> RawMessage {
     let mut run = UpdateBuilder::new();
@@ -338,8 +323,8 @@ pub enum SlotAnswer<'a> {
 }
 
 /// `WORLD_ENTITY_UPDATE` of the player `owner`'s 0x96 with `answer`, to it alone (the fields are
-/// owner-only): a slot's name, the selected slot or the damage setting (the fields FACT, the
-/// answers INFERRED: no golden holds one).
+/// owner-only): a slot's name, the selected slot or the damage setting. Which fields the answers
+/// set is a guess.
 #[must_use]
 pub fn slot_answer(owner: u64, answer: SlotAnswer<'_>) -> RawMessage {
     let mut held = Delta::new(CORNERSTONES_COMPONENT).expect(IN_SCHEMA);

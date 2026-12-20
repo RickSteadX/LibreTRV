@@ -1,12 +1,5 @@
-//! spires01's water (survey 5.2), carved into the plain only and filled to the sea's level, 60,
-//! flush with the plain:
-//! - rivers along a noise's zero line: `m = width − |f|`, the depth `bank + slope · m` blocks
-//!   (a 2-block step at the bank, then about 0.45 a block), at most `deepest`;
-//! - shallow channels along Worley cell edges (`F2 − F1` under `width`, 1 deep, 2 on the edge
-//!   itself), where a slow mask lets them, so they come in patches and meet the rivers.
-//!
-//! Each leaves a bank of dirt as wide as its `margin` on the plain beside it (OBSERVED: the
-//! plain's columns 1 and 2 blocks from the water are dirt on 90 and 77 %, 0.1 % farther).
+//! spires01's water, carved into the plain only and filled to the sea's level, 60,
+//! flush with the plain.
 
 use serde::Deserialize;
 
@@ -15,7 +8,7 @@ use crate::adventure::shapes::toolbox::lattice::Lattice;
 use crate::adventure::shapes::toolbox::worley;
 use crate::worldgen::mix;
 
-/// The salts of its noises and lattice (ours).
+/// The salts of its noises and lattice.
 const RIVERS: u64 = 0x5E_1A7E_0001;
 const CHANNELS: u64 = 0x5E_1A7E_0002;
 const MASK: u64 = 0x5E_1A7E_0003;
@@ -27,7 +20,7 @@ pub(super) struct Water {
     rivers: Rivers,
     channels: Channels,
     /// How far from another path's zone no water is carved, and over how many blocks more it
-    /// comes to its full width (survey 5.2: none in the last 16 blocks before a border).
+    /// comes to its full width (none in the last 16 blocks before a border).
     pub(super) fade: [f64; 2],
 }
 
@@ -47,7 +40,7 @@ struct Rivers {
 struct Channels {
     cell: i32,
     jitter: f64,
-    /// `F2 − F1` under which a channel runs, in blocks.
+    /// `F2 - F1` under which a channel runs, in blocks.
     width: f64,
     /// Under which it is 2 deep.
     deep: f64,

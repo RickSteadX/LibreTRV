@@ -1,7 +1,7 @@
--- Schema version 3: placed objects (docs/showcase.md, step W7). Decorations, crafting stations and
--- the other placeables that are entities rather than blocks, one row per object: the prefab it is
--- spawned from, the block cell it stands on (one object per cell and world), its turn about the
--- vertical axis in quarter turns, and the account that placed it (NULL when the server did).
+-- Schema version 3: placed objects. Decorations, crafting stations and the other placeables that
+-- are entities rather than blocks, one row per object: the prefab it is spawned from, the block cell
+-- it stands on (one object per cell and world), its turn about the vertical axis in quarter turns,
+-- and the account that placed it (NULL when the server did).
 
 CREATE TABLE placed_objects (
     id         INTEGER PRIMARY KEY,

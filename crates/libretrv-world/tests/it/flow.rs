@@ -1,10 +1,8 @@
 //! Liquid flow: water let in by a broken bank falls, then runs sideways down to level 1, and
-//! drains when the bank is mended; water and lava step at the aw capture's times; a flow runs
-//! over a plant and leaves it when it recedes; a pressed source turns off and on; a flow runs to
-//! rest at once; a lava sheet seeks the nearest drop; a breached lake keeps to the flow's budget;
-//! a sponge takes a flowed cell, and its source; a cornerstone picked up takes its lot's. On the
-//! made-up hub columns of [`crate::columns`], stone up to y 20, except the last test on plotted
-//! flat ground.
+//! drains when the bank is mended. Water and lava step at the official server's times. A flow
+//! runs over a plant and leaves it when it recedes. A pressed source turns off and on. A flow
+//! runs to rest at once. A lava sheet seeks the nearest drop. A breached lake keeps to the flow's
+//! budget. A sponge takes a flowed cell, and its source. A cornerstone picked up takes its lot's.
 
 use std::sync::Arc;
 use std::time::Instant;
@@ -97,7 +95,7 @@ fn shown(t: &Harness, pos: BlockPos) -> (u16, u32) {
 }
 
 #[test]
-fn a_broken_bank_lets_the_water_in_down_then_sideways_to_level_one_and_back() {
+fn broken_bank_lets_water_in() {
     let mut t = harness(None);
     let at = |x, y| BlockPos::new(x, y, 40);
     // A water block on the ground, walled round; past the wall a drop two deep onto the floor of
@@ -197,10 +195,10 @@ fn steps_of(liquid: Block, cells: usize) -> (Vec<u32>, Vec<BlockPos>) {
     (first.into_iter().map(Option::unwrap).collect(), run)
 }
 
-/// Water steps 4 ticks from a still cell and 7 from a flowing one, lava 1.5 to 4.5 s (OBSERVED
-/// aw, data/liquids.yaml).
+/// Water steps 4 ticks from a still cell and 7 from a flowing one, lava 1.5 to 4.5 s
+/// (aw, data/liquids.yaml).
 #[test]
-fn water_and_lava_step_at_the_aw_times() {
+fn water_and_lava_step_timing() {
     let ms = |ticks: u32| ticks * TICK.as_millis() as u32;
     let (water, _) = steps_of(WATER, 5);
     // Woken at the first tick, the cell beside the still water a step of 160 ms after it.
@@ -217,10 +215,10 @@ fn water_and_lava_step_at_the_aw_times() {
     assert!(ms(lava[0] - 1) <= 4_540, "{lava:?}");
 }
 
-/// A flow runs over a plant as over air (OBSERVED aw: 114 flows into tufts, flowers and reeds),
-/// and the plant shows again where the flow recedes (ours).
+/// A flow runs over a plant as over air (captured: 114 flows into tufts, flowers and reeds),
+/// and the plant shows again where the flow recedes.
 #[test]
-fn a_flow_leaves_plant_cells_as_aw() {
+fn flow_leaves_plant_cells() {
     // A tuft (kind 8) on the ground two cells down the channel, the columns' own cell.
     let tuft = Cell {
         kind: 8,
@@ -249,9 +247,9 @@ fn a_flow_leaves_plant_cells_as_aw() {
 }
 
 /// A press turns a source off: it shows bit 0 clear at once and its flow recedes; a second turns
-/// it on, and it runs again (FACT `FUN_1405857b0`).
+/// it on, and it runs again (`FUN_1405857b0`).
 #[test]
-fn pressing_a_source_twice_turns_it_off_then_on_and_the_flow_recedes() {
+fn source_toggles_and_recedes() {
     let mut t = harness(None);
     let (head, run) = channel(&mut t);
     let mut now = Instant::now();
@@ -293,7 +291,7 @@ fn pressing_a_source_twice_turns_it_off_then_on_and_the_flow_recedes() {
 
 /// A flow run to rest at once lays, before any tick, the cells its ticks would.
 #[test]
-fn a_flow_run_to_rest_at_once_lays_what_its_ticks_lay() {
+fn settle_matches_ticked_flow() {
     let mut t = harness(None);
     let (head, run) = channel(&mut t);
     t.edit(1, head, WATER).unwrap();
@@ -306,9 +304,9 @@ fn a_flow_run_to_rest_at_once_lays_what_its_ticks_lay() {
 }
 
 /// A lava sheet runs toward the nearest drop within four blocks and no other way, and fans out
-/// every way where none lies so near (OBSERVED aw, data/liquids.yaml's `seeks`).
+/// every way where none lies so near (data/liquids.yaml's `seeks`).
 #[test]
-fn a_lava_sheet_seeks_the_nearest_drop_and_fans_out_where_none_lies_near() {
+fn lava_seeks_nearest_drop() {
     let at = |x, y| BlockPos::new(x, y, 40);
     let lava = at(34, 21);
     // The ground beside the lava but east, and beside the cells east of it.
@@ -340,7 +338,7 @@ fn a_lava_sheet_seeks_the_nearest_drop_and_fans_out_where_none_lies_near() {
     }
 }
 
-/// The flow's budget for [`a_breached_lake_keeps_to_its_flow_budget`], small enough to reach, with
+/// The flow's budget for [`breached_lake_keeps_budget`], small enough to reach, with
 /// the built-in water row.
 const SMALL_BUDGET: &str = "
 liquids:
@@ -349,7 +347,7 @@ budget: {evals_per_tick: 16, writes_per_tick: 4, queue_most: 64, cells_most: 40,
 ";
 
 #[test]
-fn a_breached_lake_keeps_to_its_flow_budget() {
+fn breached_lake_keeps_budget() {
     let mut t = harness(Some(SMALL_BUDGET));
     let on_ground = |x, z| BlockPos::new(x, 21, z);
     // A lake of still water on the ground, its x and z from `low` to `high`, walled round.
@@ -454,7 +452,7 @@ fn water_held(t: &Harness) -> u32 {
 }
 
 #[test]
-fn a_sponge_takes_flowed_water_and_the_sheet_recedes() {
+fn sponge_takes_flowed_water() {
     let mut t = harness_of(sponge_content());
     let mut now = Instant::now();
     let at = |x, z| BlockPos::new(x, 21, z);
@@ -510,7 +508,7 @@ fn a_sponge_takes_flowed_water_and_the_sheet_recedes() {
 /// A cornerstone picked up takes the water its lot flowed with it, the still cells held up by
 /// each other too, and its batch shows them gone.
 #[test]
-fn a_cornerstone_picked_up_takes_its_lots_flowed_water() {
+fn cornerstone_pickup_takes_water() {
     let content = water_content(None);
     let factory = Box::new(plotted_worlds(&content.blocks));
     let mut t = Harness::with_factory(Store::open_in_memory().unwrap(), content, factory);

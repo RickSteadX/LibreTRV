@@ -77,7 +77,7 @@ fn listing(id: &str, seller: AccountId, slot: u32, prefab: &str, count: u32) -> 
 /// A trade whose held state holds a bad row writes nothing: not the first side's rows, not the
 /// chest's slot, no `trade_log` and no audit row, before or after a reopen. A good one writes all.
 #[test]
-fn a_trade_commit_that_fails_writes_nothing() {
+fn failed_trade_commit_writes_nothing() {
     let (_dir, path, mut store, accounts) = file_store(2);
     let [alice, bob] = [accounts[0], accounts[1]];
     let hub = store

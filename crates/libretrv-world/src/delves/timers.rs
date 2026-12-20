@@ -1,24 +1,4 @@
-//! The path, boss and shutdown timers (D3b; plan D3b "Timers", gap-1-6 §6-7, gap-2-4 §1,
-//! gap-2-11 §1.2).
-//!
-//! 0x3AC f14 is the phase's deadline and f4 the HUD's target, both world seconds; f4 travels with
-//! f14. Each phase writes them once, and the heartbeat ([`beat`]) writes them anew while a pause
-//! tracks the clock:
-//!
-//! | phase | f14 | f4 | on the heartbeat |
-//! |---|---|---|---|
-//! | path (D3a's tier start) | start + 450 | start + P | fixed |
-//! | postpath | now + 180 | now + B | tracks now ([`Track::PostPath`]) |
-//! | bossphase | W_b + 180 | W_b + B | fixed, also past the deadline |
-//! | boss death | not written | not written | fixed |
-//! | the next record, after a continued or a stopped tier | now + 450 | now + P(next) | tracks now ([`Track::Next`]) |
-//!
-//! The model sends what changed only, so a fixed phase's beats send nothing (plan D3b, run 4 T116).
-//!
-//! The first heartbeat at or after f14 while f16 or f15 is set marks the tier late and clears f18,
-//! silently but in challenge mode, where `#INFO $DelveChallengeFailed_OnPath` (or `_InLair`) goes
-//! with it (gap-2-4 §1, ours). The tier carries on; its boss's death ends it stopped
-//! ([`super::lair`]).
+//! Runs the path, boss and shutdown timers.
 
 use std::time::Instant;
 
@@ -41,7 +21,7 @@ pub enum Track {
     Next(u32),
 }
 
-/// The timers' part of a heartbeat at `now` (module docs): the tracked f4 and f14, then the
+/// The timers' part of a heartbeat at `now`: the tracked f4 and f14, then the
 /// deadline's test.
 pub fn beat(instance: &mut Instance, now: Instant) -> Vec<Outgoing> {
     let timers = &DelveData::builtin().world.timers;
@@ -91,7 +71,7 @@ pub fn beat(instance: &mut Instance, now: Instant) -> Vec<Outgoing> {
 }
 
 /// P of tier `n`: the path part's DSVC f4 offset for the mean path rating of its record's players
-/// (D0c; recomputed at the tier's start, D3a).
+/// (recomputed at the tier's start).
 pub(crate) fn path_target(instance: &mut Instance, n: u32) -> u32 {
     let depth = plan::plan_of(instance, n).map_or(0, |plan| plan.depth);
     let state = instance.delve().map(|delve| delve.service().state());
@@ -111,7 +91,7 @@ pub(crate) fn mean(ratings: &[f32]) -> f32 {
     (sum / ratings.len() as f64) as f32
 }
 
-/// The delve ground's index of region `n` (D1a); `None` without the ground or past its cap.
+/// The delve ground's index of region `n`; `None` without the ground or past its cap.
 pub(crate) fn ground_index(instance: &Instance, n: u32) -> Option<GroundIndex> {
     let ground = (instance.column_terrain())
         .and_then(ColumnTerrain::set)

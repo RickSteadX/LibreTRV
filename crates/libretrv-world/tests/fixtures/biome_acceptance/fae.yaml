@@ -1,6 +1,6 @@
-# Acceptance statistics of the Fae Forest (design wg2 section 6.3; the fae unit). OBSERVED values of the capture of
-# 2026-11-26 (biome/faewilds01, 02, 03; survey-fae sections 2 and 5), metric names as the wg2 toolkit's or the family's
-# own (adventure::shapes::fae::tests, after the survey's faecheck.py: notes/wg2/fae-tools). Statistics only: no column,
+# Acceptance statistics of the Fae Forest (the fae family): captured values
+# (biome/faewilds01, 02, 03), metric names as the capture toolkit's or the family's
+# own (adventure::shapes::fae::tests, after the capture study's checker). Statistics only: no column,
 # map or position. "Natural" official columns lie 5 or more blocks from a prefab or lot cell (19-23 % of the fae lies
 # within 4 of a lair); the sample has no prefab, so its every column is natural. Where metrics.py's value over every
 # official column differs from the natural one (pits and rims of placed content), the row takes the natural one.

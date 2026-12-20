@@ -30,10 +30,10 @@
 //!
 //! # Who can reach this
 //!
-//! No game message may lead here: trvd calls `stage` only from the relay, and `apply_first` only
-//! for an account in `staged(first)` (at login or at startup); `arm`, `apply`, `cancel` and `skip`
-//! only from the admin socket; as a second line the store rejects those four from any actor other
-//! than [`Actor::Admin`] ([`StoreError::AdminRequired`]).
+//! No game message may lead here. trvd calls `stage` only from the relay, and `apply_first` only
+//! for an account in `staged(first)` (at login or at startup). It calls `arm`, `apply`, `cancel`
+//! and `skip` only from the admin socket. As a second line, the store rejects those four from any
+//! actor other than [`Actor::Admin`] ([`StoreError::AdminRequired`]).
 //!
 //! # Merge policy
 //!
@@ -49,10 +49,11 @@
 //! * A real apply first writes a `profile_snapshots` row with the canonical JSON of the live
 //!   profile; the audit row carries its hash (`before_hash`) and the hash after the apply.
 //!
-//! [`TableCounts`] classifies each staged row: `added` (no live row), `replaced` (live row
-//! overwritten, including a locally modified row whose flag a remote-wins apply clears),
-//! `kept_local` (local side wins: a locally modified row under merge, or a cornerstone the options
-//! leave out) and `unchanged` (identical live row not modified locally).
+//! [`TableCounts`] classifies each staged row. `added` means no live row. `replaced` means the
+//! live row was overwritten, including a locally modified row whose flag a remote-wins apply
+//! clears. `kept_local` means the local side wins: a locally modified row under merge, or a
+//! cornerstone the options leave out. `unchanged` means an identical live row not modified
+//! locally.
 
 use std::collections::{HashMap, HashSet};
 use std::fmt;
@@ -498,8 +499,8 @@ fn row_json_error(err: serde_json::Error) -> StoreError {
 }
 
 /// Reports a failed trial apply of freshly staged rows as [`StoreError::InvalidStaging`] when the
-/// rows themselves are at fault: they do not read back from staging, cannot be bound, or break a
-/// table constraint. Other errors (I/O, busy) pass through.
+/// rows themselves are at fault. That's when they don't read back from staging, can't be bound,
+/// or break a table constraint. Other errors (I/O, busy) pass through.
 fn unappliable(err: StoreError) -> StoreError {
     match err {
         StoreError::Corrupt(message) => StoreError::InvalidStaging(message),
@@ -740,11 +741,6 @@ impl Import<'_> {
     /// Replaces the account's staging with `rows` decoded by the relay and moves it to
     /// `staged(kind)`: `kind` must be [`ImportKind::First`] for an account in `never` and
     /// [`ImportKind::Reimport`] for an armed one. Returns the number of rows staged.
-    ///
-    /// The set must be non-empty, satisfy the table constraints and hold each key once. Before the
-    /// state moves, the rows are applied in a savepoint that is rolled back, so a later apply
-    /// cannot fail on data. The audit row's `after_hash` is the order-independent digest of the
-    /// staged rows.
     pub fn stage(
         &mut self,
         actor: Actor,
@@ -818,7 +814,7 @@ impl Import<'_> {
         Ok(rows.len())
     }
 
-    /// Applies a staged first import (`staged(first)` → `imported`): remote-wins including the
+    /// Applies a staged first import (`staged(first)` -> `imported`): remote-wins including the
     /// cornerstone, into what is normally an empty profile. Called by trvd, automatically.
     pub fn apply_first(&mut self, actor: Actor, account: AccountId) -> Result<ApplyReport> {
         self.apply_staged(
@@ -829,13 +825,13 @@ impl Import<'_> {
         )
     }
 
-    /// Arms a re-import (`imported` → `armed`): the account's next login is relayed and its
+    /// Arms a re-import (`imported` -> `armed`): the account's next login is relayed and its
     /// decoded profile lands in staging only. Admin-only.
     pub fn arm(&mut self, actor: Actor, account: AccountId) -> Result<()> {
         self.simple_transition(actor, account, ImportAction::Arm)
     }
 
-    /// Applies a staged re-import (`staged(reimport)` → `imported`) with the given options; with
+    /// Applies a staged re-import (`staged(reimport)` -> `imported`) with the given options; with
     /// `dry_run` the state, staging and profile are left untouched and only an
     /// [`DRY_RUN_ACTION`] audit row is written. Admin-only.
     pub fn apply(
@@ -854,18 +850,14 @@ impl Import<'_> {
         self.apply_staged(actor, account, ImportAction::Apply, options)
     }
 
-    /// Abandons an armed or staged re-import (→ `imported`) and clears staging. Admin-only.
+    /// Abandons an armed or staged re-import (-> `imported`) and clears staging. Admin-only.
     pub fn cancel(&mut self, actor: Actor, account: AccountId) -> Result<()> {
         self.simple_transition(actor, account, ImportAction::Cancel)
     }
 
-    /// Skips the first-entrance import (`never` → `imported`) without importing anything: the
+    /// Skips the first-entrance import (`never` -> `imported`) without importing anything: the
     /// account's next login is local, with whatever profile rows it has locally (normally none); a
     /// real import can follow through [`Import::arm`] and [`Import::apply`] under the merge policy.
-    ///
-    /// The account records a first import ([`ImportKind::First`], applied now, no source
-    /// build). Staging rows left over from an interrupted capture are discarded. The audit row
-    /// (`import.skip`) carries the hash of the live profile as `after_hash`. Admin-only.
     pub fn skip(&mut self, actor: Actor, account: AccountId) -> Result<()> {
         require_admin(actor, ImportAction::Skip)?;
         let tx = self.store.conn.transaction()?;
@@ -1068,7 +1060,7 @@ mod tests {
     }
 
     #[test]
-    fn only_never_and_armed_relay_the_next_login() {
+    fn only_never_and_armed_relay() {
         let relayed: Vec<_> = STATES
             .into_iter()
             .filter(|s| s.relays_next_login())
@@ -1222,7 +1214,7 @@ mod tests {
     }
 
     #[test]
-    fn unappliable_blames_the_rows_only_for_data_errors() {
+    fn unappliable_blames_data_errors() {
         assert!(matches!(
             unappliable(StoreError::Corrupt("row 1".into())),
             StoreError::InvalidStaging(_)

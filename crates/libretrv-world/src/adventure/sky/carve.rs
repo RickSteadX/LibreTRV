@@ -1,24 +1,4 @@
-//! The Cursed Skylands' lots and kits (notes/sky/plan.md section 3.2, stages 6 and 7; U9, gems
-//! G38), in this order:
-//!
-//! - **A lot** ([`crate::adventure::lots`]): its base, [`LOT_DEPTH`] cells of [`LOT_BASE`] under
-//!   its floor, in place of whatever stands there (kind 6 wins over a root); the natural cells over
-//!   it gone, a pond plate's too, and its plant; a decoration's cells over it stay, as the natural
-//!   ground under its base does (OBSERVED, notes/sky/gen-radiant_bigisland.md section 6: everything
-//!   natural above a lot's top gone, its stone deeper than the base kept, decorations, currents and
-//!   water over lots).
-//! - **A spawn pad** ([`crate::adventure::shrines`]): every cell over its floor within its
-//!   footprints carved (OBSERVED, notes/sky/gap-1-6.md section 3.8: the ground under the pad flat
-//!   at its origin − 1), then its cells, as a structure's.
-//! - **The kits**, Larges and lairs, stamped as structure, which takes the place of whatever it
-//!   meets ([`Made::built`]; OBSERVED: no levelling under a Large, boss rooms hanging under thin
-//!   islands). Over a portal's spot (a teleporter's, a completion's, an exit's) on the top of its
-//!   block column the cell over it is air too, natural ground or a decoration there cleared: a
-//!   player taken there stands (ours, INFERRED: OBSERVED none of the 65 seen exits of the lair
-//!   roots notes/sky/gap-1-6.md fits under natural ground, where 6 % of all 152,414 captured kit
-//!   columns hold natural ground over their highest kit cell; the official rule UNKNOWN).
-//!
-//! The air currents are lifted anew after each.
+//! Carves the Cursed Skylands' lots and kits (pipeline stages 6 and 7), in this order.
 
 use std::borrow::Cow;
 use std::collections::BTreeSet;
@@ -32,7 +12,7 @@ use crate::dungeons::{PlacedDungeon, Spot};
 
 impl AdventureGround {
     /// Stages 6 and 7 of the Skylands' block column `(x, z)`, whose cells through its decorations
-    /// are `cells` with `plant` on it: its lot, its pad, then its kits (module docs).
+    /// are `cells` with `plant` on it: its lot, its pad, then its kits.
     pub(in crate::adventure) fn lots_and_kits(
         &self,
         sky: &SkyGround,
@@ -67,8 +47,7 @@ impl AdventureGround {
 }
 
 /// `column`, the cells of `kit` in the block column `(x, z)`, with air over a portal's spot on
-/// its top where `made` holds a block there, so that a player taken there has room for his head
-/// (module docs).
+/// its top where `made` holds a block there, so that a player taken there has room for his head.
 fn with_head_room<'a>(
     kit: &PlacedDungeon,
     column: &'a [(i32, Option<Cell>)],
@@ -91,7 +70,7 @@ fn with_head_room<'a>(
 }
 
 /// The lot whose floor is `floor` carved in the block column whose cells are `cells`, rising, with
-/// `plant` on it, `natural` its natural cells and ore (module docs).
+/// `plant` on it, `natural` its natural cells and ore.
 fn carve_lot(
     cells: &mut Vec<(i32, Cell)>,
     plant: &mut Option<(i32, &'static Plant)>,
@@ -113,11 +92,11 @@ mod tests {
     use super::*;
     use crate::adventure::solid;
 
-    /// U9 test 2's carve: a lot's base takes the place of the ground and a root under its floor,
-    /// the natural cells over it go, a plate's too, and its plant; a decoration's cells over it
-    /// stay, as the stone under its base does.
+    /// A lot's base takes the place of the ground and a root under its floor. The natural cells
+    /// over it go, a plate's too, and its plant. A decoration's cells over it stay, as the
+    /// stone under its base does.
     #[test]
-    fn a_lot_clears_the_natural_ground_over_it_and_keeps_the_decorations() {
+    fn lot_clears_ground_keeps_decor() {
         let (stone, grass, wood) = (solid(3, 0), solid(2, 0), solid(21, 7));
         // Stone 10..=89, grass 90, a plate 130..=132; a root at 80, a trunk 95..=99.
         let natural: Vec<(i32, Cell)> = (10..90)

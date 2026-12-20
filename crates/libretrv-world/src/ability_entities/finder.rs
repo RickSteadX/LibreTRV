@@ -1,51 +1,5 @@
-//! The entity finder 0x1B0: the targets an ability or an effect picks about its caster
-//! (docs/research/abilities-icemage.md, "the note" below, section
-//! 4.3). It is no kin of [`crate::finder`], which finds items by name for admins.
-//!
-//! FACT, the authority's code (`FUN_1406c6ce0` → `FUN_1406c6350`): candidates come from the
-//! finder's source within its shape about the caster, pass its filter, are sorted by its sort and
-//! cut to its count, f0 (+0x68). The Big Chill's: the source `Chunk` within radius 6, the filter
-//! `SetAll` of `Hostile` and `Hurtable`, the sort `Random`, 5 kept (FACT, the install); the
-//! knight's `shield_heal_redirect_spawner`: `Chunk` within radius 8, `Friendly`, `None`, f0 −4
-//! (FACT, the install). [`libretrv_content::tables::Finder`] holds those fields. The parts:
-//! - Source [`CHUNK`]: for its world types players or creatures, the live mobs, the players alive
-//!   and done loading, and for a player's chain the props its hits take (`Sim::takes_hits`), never
-//!   the caster nor, for an ability entity, the player or mob that cast its chain, for a 0x108's
-//!   fire never its holder (`Leaves`); for [`IS_OWNER`] the caster's owner, whose bodies meet the
-//!   shape about the caster's feet, turned by its facing; for its type 39 the live bodies and fuses
-//!   on either side by id, a fuse its 44 took once (ours); for its type 40 the stationary targets
-//!   in the shape's box, axis-aligned, its edge in; with f1, its type 0 and a shape of kind 0, the
-//!   players anywhere in the instance, else for kind 0 none.
-//!   FACT the source class, its types (39 `ChunkEntity`) and the box (`FUN_1406c80e0`,
-//!   `FUN_1407f2e90`, `FUN_1408b94c0`), the 0x108's leaving out (`FUN_1405fc500`), and that f1
-//!   takes type 0 whatever the shape (FACT `FUN_1406c80e0`); INFERRED that its list is the players;
-//!   INFERRED the shape a sphere for the KShape f0 1 (the note's section 2.1); ours the bodies.
-//!   A finder of allies ([`Finder::finds_allies`]) taking type 44 takes the players' followers
-//!   too, owned by their players, which pass a `HasTag` or `HasComponent` alone, so no ally is
-//!   hit or healed (ours: Ally Up's, the owner's decision 12 that allies never fight).
-//! - Source [`PHYSICS`]: the same, whose bodies meet the shape at the caster's posed bone
-//!   (`Sim::anchor`), else at its feet; the source's groups and mask are not read (128 and 1038 in
-//!   each of the install's, which meet a player's body and a mob's); FACT the place, the turn and
-//!   the gather (`FUN_1406c6fb0`, `FUN_1406c7050`, `FUN_1406c70e0`, `FUN_1406c7280`).
-//! - Filter: `SetAll` and `SetAny` sets (`0x1406c2c40`, `0x1406c2b80`), [`HOSTILE`], [`FRIENDLY`],
-//!   [`HURTABLE`], [`HOSTILE_VALID_TARGET`], [`IS_OWNER`] the caster's owner, or the caster without
-//!   one (FACT `FUN_1406c29c0`), `HasTag` (FACT `FUN_1406c5b10`), `HasComponent`
-//!   ([`libretrv_content::tables::COMPONENT_NAMES`]; FACT `FUN_1406c5a40`) and `preventfiltertag`
-//!   (FACT `0x1406c2960`); a stationary target passes only `HasTag` of no owner test, and no
-//!   filter passes every one. FACT the class names and the tag tests; INFERRED the other classes'
-//!   meaning, ours the sides.
-//! - Sort: [`RANDOM`] with the instance's dice ([`crate::combat`]), [`NONE`] the source's order,
-//!   [`ENTITY_TYPE`] by the world entity type's place in its list (a player 0, a body or fuse 39, a
-//!   stationary target 40, any other 44; FACT `EntityType`'s comparator `0x1406c9e20`, a stable
-//!   merge, −1 for a type not listed).
-//! - Count: f0 after the filter and sort, every candidate for another f0 of 0 or below (FACT f0
-//!   (+0x68), the cut's place and 0, `FUN_1406c6350`); every candidate for an owner test, −f0 for
-//!   a negative f0 under [`RANDOM`] (ours on OBSERVED). Every class is named whatever its case ([`finder_class`]).
-//!
-//! A stationary target ([`STATIONARY_TARGET`], world type 40) is a server entity no client is told
-//! of ([`crate::dungeons::PlacedDungeon::stationary_targets`]; ours). `hostile_in` is the same
-//! search for a 0x108 without a finder (FACT `FUN_1405fc160`, `FUN_1406c2360`) and a 0x244's pulse.
-//! No position goes to a log.
+//! The entity finder 0x1B0: the targets an ability or an effect picks about its caster.
+//! It is no kin of [`crate::finder`], which finds items by name for admins.
 
 use std::sync::Arc;
 use std::time::Instant;
@@ -62,61 +16,60 @@ use crate::combat::{Anchor, Dice, MeleeReach, Sweep};
 use crate::events::EntityId;
 use crate::instance::Sim;
 
-/// The source class that finds candidates in the finder's shape about the caster (FACT, the
+/// The source class that finds candidates in the finder's shape about the caster (the
 /// install: every class ability's 0x1B0).
 pub const CHUNK: &str = "Chunk";
 
 /// The source class that finds candidates whose physics bodies meet the finder's shape at the
-/// caster's bone (FACT, the install: the Dreadnought's shaped hits).
+/// caster's bone (the install: the Dreadnought's shaped hits).
 pub const PHYSICS: &str = "Physics";
 
-/// A stationary target's one tag, which the Dreadnought's finders look for (FACT: an exe string,
+/// A stationary target's one tag, which the Dreadnought's finders look for (an exe string,
 /// read by `FUN_14077a720` alone).
 pub const STATIONARY_TARGET: &str = "stationarytarget";
 
-/// The filter class of the candidates hostile to the caster (FACT, the install; INFERRED its
-/// meaning).
+/// The filter class of the candidates hostile to the caster. Its meaning is a guess.
 pub const HOSTILE: &str = "Hostile";
 
-/// The filter class of the candidates the caster can hurt: in trvd those hostile to it, a
-/// player caster's live mobs, PvP foes and the props its hits take (`Sim::takes_hits`), a mob
-/// caster's players (FACT, the install; INFERRED its meaning, ours that trvd keeps no foe the
-/// caster cannot hurt).
+/// The filter class of the candidates the caster can hurt; its meaning is a guess. In trvd
+/// those are the ones hostile to it. For a player caster that's its live mobs, PvP foes and
+/// the props its hits take (`Sim::takes_hits`). For a mob caster it's the players. By design
+/// trvd keeps no foe the caster can't hurt.
 pub const HURTABLE: &str = "Hurtable";
 
-/// The filter class of the candidates hostile to the caster and hurtable by it (FACT, the install:
-/// the Shadow Seekers' gate; INFERRED its meaning).
+/// The filter class of the candidates hostile to the caster and hurtable by it (the Shadow
+/// Seekers' gate). Its meaning is a guess.
 pub const HOSTILE_VALID_TARGET: &str = "hostilevalidtarget";
 
-/// The filter class of the candidates on the caster's side (FACT, the install: the knight's;
-/// INFERRED its meaning).
+/// The filter class of the candidates on the caster's side (the knight's). Its meaning is a
+/// guess.
 pub const FRIENDLY: &str = "Friendly";
 
-/// The filter class of the caster's owner (FACT `FUN_1406c29c0`; the install: a boomerang's catch).
+/// The filter class of the caster's owner (`FUN_1406c29c0`; the install: a boomerang's catch).
 pub const IS_OWNER: &str = "IsOwner";
 
-/// The sort class that shuffles the candidates (FACT, the install: The Big Chill's).
+/// The sort class that shuffles the candidates (the install: The Big Chill's).
 pub const RANDOM: &str = "Random";
 
-/// The sort class that keeps the candidates' order (FACT, the install: the knight's).
+/// The sort class that keeps the candidates' order (the install: the knight's).
 pub const NONE: &str = "None";
 
-/// The sort class that orders the candidates by their world entity type (FACT, the install: the
+/// The sort class that orders the candidates by their world entity type (the install: the
 /// Solarion gem's finder).
 pub const ENTITY_TYPE: &str = "EntityType";
 
-/// Whom a finder's source leaves out (module docs).
+/// Whom a finder's source leaves out.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Leaves {
-    /// The caster and the player or mob that cast its chain (ours).
+    /// The caster and the player or mob that cast its chain.
     Chain,
-    /// A 0x108 fire's: its holder, the caster, alone, or no one when its s2.f4 keeps it (FACT
-    /// `FUN_1405fc500`).
+    /// A 0x108 fire's: its holder, the caster, alone, or no one when its s2.f4 keeps it
+    /// (`FUN_1405fc500`).
     Holder { kept: bool },
 }
 
 /// The entities `finder` picks about `caster`, a player, a mob or an ability entity of `sim`'s
-/// instance, at `now` (module docs), in the finder's order; none for a caster the instance does
+/// instance, at `now`, in the finder's order; none for a caster the instance does
 /// not hold. A random sort rolls the instance's own dice (`Sim::dice`).
 pub(crate) fn find(
     sim: &mut Sim,
@@ -170,7 +123,7 @@ pub(crate) fn find_leaving(
     found
 }
 
-/// Whether `finder` finds anyone about `caster` at `now`: a `finder` gate's draw (module docs).
+/// Whether `finder` finds anyone about `caster` at `now`: a `finder` gate's draw.
 pub(crate) fn finds(sim: &Sim, caster: EntityId, finder: &Finder, now: Instant) -> bool {
     !candidates(sim, caster, finder, Leaves::Chain, now).is_empty()
 }
@@ -224,7 +177,7 @@ fn candidates(
         Leaves::Chain => sim.targets(caster, now),
         Leaves::Holder { kept } => sim.targets_but(caster, (!kept).then_some(caster), now),
     };
-    // For its type 39 the live bodies and fuses, a fuse its 44 took once (module docs).
+    // For its type 39 the live bodies and fuses, a fuse its 44 took once.
     if takes(&[CHUNK_ENTITY]) && !physics {
         let root = root_of(&sim.ents, caster);
         let out = match leaves {
@@ -238,7 +191,7 @@ fn candidates(
             .collect();
         targets.extend(bodies);
     }
-    // A finder of allies takes the followers as creatures, never hostile (module docs).
+    // A finder of allies takes the followers as creatures, never hostile.
     if finder.finds_allies() && takes(&CANDIDATE_TYPES[1..]) {
         let root = root_of(&sim.ents, caster);
         let allies: Vec<Target> = (sim.ents.ally.keys().copied())
@@ -266,7 +219,7 @@ fn candidates(
         })
         .filter(|target| passes(&finder.filter, sim, target, by))
         .map(|target| target.entity);
-    // The stationary targets in the shape's box about the source, edge in (module docs).
+    // The stationary targets in the shape's box about the source, edge in.
     let centre = cells::turned(finder.offset, yaw);
     let half = match finder.shape {
         Some(MeleeShape::Box { size }) => size.map(|axis| axis / 2.0),
@@ -278,12 +231,12 @@ fn candidates(
     };
     let taken = takes(&[SERVER_ENTITY]) && !physics;
     let marks = sim.ents.marker.keys().filter(|id| taken && inside(id));
-    // A stationary target passes `HasTag` alone (module docs).
+    // A stationary target passes `HasTag` alone.
     let marks = marks.filter(|&&id| marked(&finder.filter, sim, id));
     found.chain(marks.copied()).collect()
 }
 
-/// The entity a finder searches about, and its owner (FACT `FUN_1406c5b10`'s third argument).
+/// The entity a finder searches about, and its owner (`FUN_1406c5b10`'s third argument).
 #[derive(Clone, Copy)]
 struct Searcher {
     id: EntityId,
@@ -291,7 +244,7 @@ struct Searcher {
 }
 
 /// The entities hostile to `holder` that `shape` about it, or at `anchor` in its frame, meets at
-/// `now` (module docs); none for a holder the instance does not hold.
+/// `now`; none for a holder the instance does not hold.
 pub(crate) fn hostile_in(
     sim: &Sim,
     holder: EntityId,
@@ -314,7 +267,7 @@ pub(crate) fn hostile_in(
         .collect()
 }
 
-/// Whether `target`'s body meets `shape` about feet at `at`, facing `yaw` (module docs).
+/// Whether `target`'s body meets `shape` about feet at `at`, facing `yaw`.
 fn meets(shape: MeleeShape, at: [f32; 3], yaw: f32, target: &Target) -> bool {
     let reach = MeleeReach {
         shape,
@@ -324,7 +277,7 @@ fn meets(shape: MeleeShape, at: [f32; 3], yaw: f32, target: &Target) -> bool {
     target.reached(&reach, at, Some(yaw))
 }
 
-/// Whether `target` passes `filter`, searched for by `by` (module docs).
+/// Whether `target` passes `filter`, searched for by `by`.
 fn passes(filter: &Filter, sim: &Sim, target: &Target, by: Searcher) -> bool {
     let (name, tag, owner) = match filter {
         Filter::Set { all: true, members } => {
@@ -343,9 +296,9 @@ fn passes(filter: &Filter, sim: &Sim, target: &Target, by: Searcher) -> bool {
     match finder_class(name) {
         // No filter passes every one.
         _ if name.is_empty() => true,
-        // An ally passes a tag or component test alone (module docs).
+        // An ally passes a tag or component test alone.
         class if ally && !matches!(class, Some(HAS_TAG | HAS_COMPONENT)) => false,
-        // Ours: trvd keeps no target its foe cannot hurt, so what is hostile is hurtable.
+        // By design trvd keeps no target its foe cannot hurt, so what is hostile is hurtable.
         Some(HOSTILE | HURTABLE | HOSTILE_VALID_TARGET) => target.hostile,
         Some(FRIENDLY) => !target.hostile,
         Some(IS_OWNER) => id == by.owner.unwrap_or(by.id),
@@ -364,9 +317,9 @@ fn passes(filter: &Filter, sim: &Sim, target: &Target, by: Searcher) -> bool {
             };
             owned && holds
         }
-        // A cave critter's `null` passes every one (G7c).
+        // A cave critter's `null` passes every one.
         _ if crate::geode::behaviours::passes_all(sim, name) => true,
-        // A player, a mob or a minion holds tags (ours, for its 0xD4).
+        // A player, a mob or a minion holds tags (for its 0xD4).
         Some(PREVENT_FILTER_TAG) => {
             let ents = &sim.ents;
             let tagged = ents.session.contains_key(&id)
@@ -385,7 +338,7 @@ fn passes(filter: &Filter, sim: &Sim, target: &Target, by: Searcher) -> bool {
 }
 
 /// Whether the stationary target `id` passes `filter`: through its `HasTag`s of no owner test
-/// alone (module docs).
+/// alone.
 fn marked(filter: &Filter, sim: &Sim, id: EntityId) -> bool {
     match filter {
         Filter::Set { all: true, members } => members.iter().all(|m| marked(m, sim, id)),

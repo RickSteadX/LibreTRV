@@ -1,57 +1,6 @@
-//! The threads in the worlds, the golden thread first (`libretrv_world::golden_thread`): each
-//! player's steps are held in its adventures' record (`adventures`), given at its join, moved by
-//! what it does and told in the same 0x23A deltas as its adventures.
-//!
-//! What moves a step, each fed as an [`Event`] to every objective the player holds:
-//!
-//! | Step type | Hook |
-//! |---|---|
-//! | `interacted` | a `BeginOrQueueInteraction` on a world entity, by its interactive's prefab ([`WorldHost::subject_prefab`]: a wild plant's interactive, a mob's kind), before whatever else answers it; an item used, by its prefab ([`WorldHost::item_used`]) |
-//! | `activeUI` | `SendEventActiveUI (window)` on the own 0x23A ([`WorldHost::active_ui`]) |
-//! | `requestWorld` | the first `MovementUpdate` of a world entry, its world, zone level and place as the world identity table names them (`identity`, [`WorldHost::world_entered`]) |
-//! | `craftingComplete`, `professionRank` | each step of a craft that made items, by its recipe and its station's prefab ([`WorldHost::station_prefab`]), and the profession ranks it reached ([`WorldHost::crafted_objectives`]) |
-//! | `equipped` | every slot type bound to an item, told to the player by any request ([`WorldHost::slots_bound`]); a collectable chosen in the collections window, a style among them, by its `KCollectionType` |
-//! | `itemconsumed`, `itemacquired`, `itemLooted` | what left the bag in play and what reached it, read from the bag (`bag`) |
-//! | `mounttype` | a mount summoned (`WorldHost::ride`) |
-//! | `cornerstoneClaimed` | a plot claimed (`plots`) |
-//! | `quest`, `metric` | as adventures' (`adventures`, `tally`) |
-//! | `starterclass` | the tutorial picker's `SetStarterClassSelected` once a class was picked (`starter`) |
-//! | `statTotal` | the player's power rank at each change (`tally`), the one stat a step names |
-//! | `classlevel`, `mastery` | the highest class level after each level change (`WorldHost::follow_level`), the TRV mastery level at each rise (`progress`); either held at the player's standing |
-//! | `quest` | a quest chest's credit (`tally`), unnamed, at the world's zone level; a delve boss's death, its quest named ([`WorldHost::delve_quests_done`]) |
-//! | `equipGem` | a gem socketed (`WorldHost::gem_request`) |
-//! | `itemUpgrade`, `upgradematerial` | a forge's upgrade, by its `KItemUpgradeType` and the materials its cost took (`forge`) |
-//! | `subclassequipped` | a subclass set (`subclass`) |
-//! | `tomelevel` | a tome's fill at a quest chest (`star_bar`) |
-//! | `collectionUnlock` | a collectable unlocked in play, by its type and key (`unlocks`) |
-//! | `trigger` | an effect holding an objective trigger (0x392) on the player, by its key ([`WorldHost::objective_effect`]) |
-//! | `jump`, `walk` | each `BeginJumpWithId`; the blocks moved, told each [`WALK_STEP`] |
-//! | `challengeCompleted` | a level of an hourly challenge reached (`tally`) |
-//! | `mount` (a set's part) | as `mounttype` |
-//! | `tutorialstory`, `bomberroyale` | the tutorial popups' events ([`WorldHost::tutorial_popup_shown`]) |
-//! | `classprestigelevel`, `clubMembership`, `emailoptinstatus` | the highest Paragon level (`tally`), the clubs' count at a badge change, `world.email_opt_in` at the join; each held at the player's standing (no install objective uses them) |
-//! | `itemdeconstructed`, `deconstructlocked`, `quickslotmode` | the Loot Collector's take (`tally`) and lock (`deconstruct`), a `SetMode` (no install objective uses them) |
-//!
-//! The effect 0x854 (103-475, the welcome-back one) gives a thread trvd runs that names one of its
-//! steps again from its first step and lets go of another thread's held steps it names, and 0x856
-//! tracks the step it names ([`WorldHost::objective_effect`]). At a step's completion the
-//! TitleService's titles whose rule is a `personalobjective` of it are granted (the expertise
-//! threads' last steps; FACT, the service's rules), with no catch-up for steps done before.
-//!
-//! The begin on a `scriptable` NPC (a Qubesly), the Rally Blade or a hub board stands unanswered,
-//! as the official server left it (OBSERVED, 3 of 3 Qubesly begins, the Rally Blade's and the
-//! boards'; data/golden_thread.yaml `unanswered`): the step's completion is the answer.
-//!
-//! A step's completion is an adventure's (`adventures`), with its class experience told first
-//! (OBSERVED: `GrantExperience` led the completion's frame; data/golden_thread.yaml
-//! `experience`, divided by `xp.slowdown`) and the next step held and tracked in its own delta.
-//!
-//! At its join an account without a thread's state is given it: an account made under the
-//! official new-account start ([`new_start`]) holds the start step with every step before it done,
-//! or, when it begins in the tutorial (`world.tutorial`), the thread's first step, the starter
-//! class's; any other has the whole thread done (ours: an account older than the guide gets no guide;
-//! `trvctl goldenthread reset` gives it back). Its tutorial is pending until it completes the
-//! hub's arrival ([`tutorial_pending`]), which a tutorial world's assignment reads.
+//! The threads in the worlds, the golden thread first (`libretrv_world::golden_thread`). Each
+//! player's steps are held in the player's adventures record (`adventures`), given at the join,
+//! moved by what the player does, and sent in the same 0x23A deltas as the adventures.
 
 use std::sync::Arc;
 use std::time::Instant;
@@ -73,7 +22,7 @@ use crate::world::content::{RECALL_OBJECTIVE, RECALL_OBJECTIVE_DONE_MS, spawn_pr
 use libretrv_content::tables::Param;
 
 /// Whether `account` was made under the official new-account start
-/// ([`libretrv_world::new_start::is_new_start`]); an account whose profile does not read is no
+/// ([`libretrv_world::new_start::is_new_start`]); an account whose profile doesn't read is no
 /// new one.
 pub(crate) fn new_start(store: &mut Store, account: AccountId) -> bool {
     libretrv_world::new_start::is_new_start(store, account).unwrap_or(false)
@@ -81,7 +30,7 @@ pub(crate) fn new_start(store: &mut Store, account: AccountId) -> bool {
 
 /// Whether `account`'s tutorial is pending: it has not completed data/golden_thread.yaml's
 /// `tutorial_done` step (the hub's arrival), and, before its first join gave it the thread, it is
-/// a new-start account ([`new_start`]); an account older than the thread never is (module docs).
+/// a new-start account ([`new_start`]); an account older than the thread never is.
 pub(crate) fn tutorial_pending(store: &mut Store, account: AccountId) -> bool {
     let data = ThreadData::builtin();
     let profile = store.profile().load(account);
@@ -95,9 +44,9 @@ pub(crate) fn tutorial_pending(store: &mut Store, account: AccountId) -> bool {
 }
 
 /// Whether `account`'s login goes to a tutorial world while trvd serves it (`world.tutorial`, which
-/// rides on the new-account start): its tutorial is pending ([`tutorial_pending`]), or it is a
-/// brand-new account that its first join puts on the new-account start, which has no marker
-/// before that join ([`libretrv_world::new_start::is_fresh`]).
+/// rides on the new-account start). It does when its tutorial is pending ([`tutorial_pending`]). It
+/// also does for a brand-new account that its first join puts on the new-account start, which has
+/// no marker before that join ([`libretrv_world::new_start::is_fresh`]).
 pub(crate) fn begins_in_tutorial(store: &mut Store, account: AccountId) -> bool {
     tutorial_pending(store, account)
         || libretrv_world::new_start::is_fresh(store, account).unwrap_or(false)
@@ -121,12 +70,10 @@ pub(super) fn completed(member: &super::Member, id: &str) -> bool {
 }
 
 /// The host's own tests of the requirements trvd tests against the player of `member` at `wall`,
-/// Unix ms (`libretrv_world::crafting::RequirementTests` but for what it lacks of the grants, each
-/// caller's own, and `HostTest`): the objectives it completed ([`completed`]), the tags it holds
-/// (`super::progression::holds_tag`) and a `personalobjective` with a mode or field 3
-/// ([`objective_node`]). Every gate, craft, unlock and deconstruction takes them from here, so a
-/// node is tested alike everywhere. They only borrow (`Copy`), so the borrows end at their last
-/// use.
+/// Unix ms. This is `libretrv_world::crafting::RequirementTests` but for what it lacks of the
+/// grants, each caller's own, and `HostTest`. It tests the objectives it completed
+/// ([`completed`]), the tags it holds (`super::progression::holds_tag`) and a `personalobjective`
+/// with a mode or field 3 ([`objective_node`]).
 #[allow(clippy::type_complexity)] // three closures, which no type alias can name
 pub(super) fn player_tests<'a>(
     member: &'a super::Member,
@@ -147,13 +94,9 @@ pub(super) fn player_tests<'a>(
 }
 
 /// Whether the player of `member` meets a `personalobjective` `node` whose mode (field 2) or field
-/// 3 is set, at `wall`, Unix ms (`libretrv_world::requirements`), as the client tests it (FACT 475
-/// `0x14087fdf0`, 457 `FUN_140859100`): mode 0 completed, and with field 3 set not available again;
-/// mode 1 held and not done; mode 2 not completed, or available again. An objective `book` counts
-/// repeating ([`libretrv_content::tables::Activity::repeats`]) is available again until its
-/// completion within the game day, from 11:00 UTC (FACT `0x140755200` compares the completion with
-/// its period's start; ours: the period is the game day); any other never is. `None` for any other
-/// node or mode, which fails.
+/// 3 is set, at `wall`, Unix ms (`libretrv_world::requirements`). It tests as the client does
+/// (build 475 `0x14087fdf0`, 457 `FUN_140859100`). Mode 0 is completed, and with field 3 set not
+/// available again. Mode 1 is held and not done. Mode 2 is not completed, or available again.
 pub(super) fn objective_node(
     member: &super::Member,
     book: &libretrv_content::tables::Activities,
@@ -201,7 +144,6 @@ pub(super) struct Standing {
     mastery: i64,
     /// Its highest class's Paragon level, while it is in a world.
     prestige: i64,
-    /// The clubs it belongs to.
     clubs: i64,
     /// Whether it counts as opted in to the e-mails (`world.email_opt_in`).
     email: bool,
@@ -312,7 +254,7 @@ pub(crate) enum GoldenThreadRefusal {
     /// No step of that name.
     #[error("no step of the golden thread is named {0}")]
     NoStep(String),
-    /// The record did not read.
+    /// The record didn't read.
     #[error("the player's adventures did not read")]
     NoRecord,
     /// The record was not stored.
@@ -335,7 +277,7 @@ fn step_named(steps: &[String], name: &str) -> Option<usize> {
     exact.or_else(|| steps.iter().position(numbered))
 }
 
-/// How many blocks a player walks between two `walk` events (ours).
+/// How many blocks a player walks between two `walk` events.
 pub(super) const WALK_STEP: f32 = 10.0;
 
 impl WorldHost {
@@ -391,7 +333,7 @@ impl WorldHost {
     }
 
     /// Gives `account`'s record `adventurer` at its join the state of each thread trvd runs that it
-    /// lacks (module docs), its player at `standing` now; whether it gave any.
+    /// lacks, its player at `standing` now; whether it gave any.
     pub(super) fn threads_at_join(
         &self,
         store: &mut Store,
@@ -414,7 +356,7 @@ impl WorldHost {
         }
         let fresh = new_start(store, account);
         // A new account that begins in the tutorial holds each thread's first step, the starter
-        // class's for the golden thread (OBSERVED: `select_starter_class` held at the entry).
+        // class's for the golden thread (`select_starter_class` held at the entry).
         let tutorial = fresh && self.begins_in_tutorial(store, account);
         let now = self.registry.wall_ms(Instant::now());
         for thread in missing {
@@ -429,7 +371,7 @@ impl WorldHost {
                     ThreadStart::At(&data.start)
                 }
                 (true, Some(first)) => ThreadStart::At(first),
-                // An older account begins every thread but the guide's (module docs).
+                // An older account begins every thread but the guide's.
                 (false, Some(first)) if !data.old_done(thread) => ThreadStart::At(first),
                 _ => ThreadStart::Done(data.done_ms),
             };
@@ -447,8 +389,8 @@ impl WorldHost {
     }
 
     /// Holds in `adventurer` at its join at `now` each cyclic objective trvd holds
-    /// (data/golden_thread.yaml `cyclic`) that it was not held in this cycle, the UTC year
-    /// (INFERRED), its player at `standing` now; whether it held any.
+    /// (data/golden_thread.yaml `cyclic`) that it was not held in this cycle, the UTC year,
+    /// its player at `standing` now; whether it held any.
     pub(super) fn cycles_at_join(
         &self,
         adventurer: &mut Adventurer,
@@ -465,9 +407,9 @@ impl WorldHost {
     }
 
     /// The prefab of the interactive the world entity `subject` names in `session`'s player's
-    /// world, whatever a client can begin on: a placed object's, a delve's device's
-    /// (`libretrv_world::delves`), a spawned mob's or NPC's (a delve NPC's kind where its prefab
-    /// is none the content holds), a wild plant's interactive
+    /// world, whatever a client can begin on. That is a placed object's, a delve's device's
+    /// (`libretrv_world::delves`), or a spawned mob's or NPC's (a delve NPC's kind where its
+    /// prefab is none the content holds). Or a wild plant's interactive
     /// (`libretrv_world::Registry::wild_interactive`), else a spawn's of its world's entry
     /// ([`WorldHost::entry_spawn`], [`spawn_prefab`]).
     pub(super) fn subject_prefab(&self, session: SessionId, subject: i64) -> Option<String> {
@@ -495,7 +437,7 @@ impl WorldHost {
         spawn_prefab(self.entry_spawn(session, id)?)
     }
 
-    /// Whether a begin on an entity of `prefab` stands unanswered (module docs): a `scriptable`
+    /// Whether a begin on an entity of `prefab` stands unanswered: a `scriptable`
     /// NPC, or one data/golden_thread.yaml lists.
     pub(super) fn leaves_unanswered(&self, prefab: &str) -> bool {
         let content = self.registry.content();
@@ -553,7 +495,7 @@ impl WorldHost {
     }
 
     /// `session`'s player moved from `from` to `to`: every [`WALK_STEP`] blocks walked on the
-    /// ground move its `walk` steps (ours; a leap of more than a step, a teleport, counts
+    /// ground move its `walk` steps (a leap of more than a step, a teleport, counts
     /// nothing).
     pub(super) fn walked(&mut self, session: SessionId, to: [f32; 3]) {
         let Some(member) = self.members.get_mut(&session) else {
@@ -575,10 +517,11 @@ impl WorldHost {
         }
     }
 
-    /// What an effect on `session`'s player asks of its objectives ([`ObjectiveChange`]): a
-    /// `trigger` moved by its key, the threads an 0x854 names given again from their first step
-    /// ([`WorldHost::remove_objectives`]), the step an 0x856 names tracked; each told in one own
-    /// update. Its Welcome Back companion is then brought in line (`super::welcome_back`).
+    /// What an effect on `session`'s player asks of its objectives ([`ObjectiveChange`]). A
+    /// `trigger` is moved by its key. The threads an 0x854 names are given again from their
+    /// first step ([`WorldHost::remove_objectives`]). The step an 0x856 names is tracked. Each
+    /// is told in one own update. Its Welcome Back companion is then brought in line
+    /// (`super::welcome_back`).
     pub(super) fn objective_effect(&mut self, session: SessionId, change: &ObjectiveChange) {
         match change {
             ObjectiveChange::Trigger(key) => {
@@ -597,11 +540,11 @@ impl WorldHost {
         self.keep_companion(session, Instant::now());
     }
 
-    /// The steps an 0x854 names taken from `session`'s player (FACT: the install's one,
-    /// welcome_back_removethread, names its thread's five, f1 and f2 set): a thread it runs that
-    /// names one is given again from its first step, its steps held or completed before forgotten
-    /// (INFERRED: the lapse effect's trigger 0.05 s on completes that first step, so it must be
-    /// held again); a step of another thread is let go when held. Told in one own update.
+    /// The steps an 0x854 names taken from `session`'s player. The one in the game's files,
+    /// welcome_back_removethread, names its thread's five, f1 and f2 set. A thread it runs that
+    /// names one is given again from its first step, its steps held or completed before
+    /// forgotten. The lapse effect's trigger 0.05 s on presumably completes that first step, so
+    /// it must be held again. A step of another thread is let go when held.
     fn remove_objectives(&mut self, session: SessionId, ids: &[String]) {
         let data = ThreadData::builtin();
         let book = Arc::clone(&self.registry.content().activities);
@@ -634,8 +577,7 @@ impl WorldHost {
 
     /// Keeps a quest's end that `event` tells `to`'s world (a dungeon boss's, a Cursed Skulls', a
     /// Dark Heart's, at the end itself), once per world: its quest's cell and region shape, which
-    /// 0xC6 f6 lists ([`WorldHost::quest_done_insert`]). A kill quest's cell is its own, a skulls'
-    /// or a heart's the cell of its rewards (ours: their events name no other).
+    /// 0xC6 f6 lists ([`WorldHost::quest_done_insert`]).
     pub(super) fn note_quest_end(&mut self, to: SessionId, event: &libretrv_world::WorldEvent) {
         use libretrv_world::WorldEvent;
         let cell = |at: [f32; 3]| at.map(|v| v.floor() as i32);
@@ -699,7 +641,7 @@ impl WorldHost {
     }
 
     /// The TitleService's titles whose rule is a `personalobjective` of `id`, granted to `account`
-    /// at its completion (module docs).
+    /// at its completion.
     pub(super) fn objective_titles(&mut self, store: &mut Store, account: AccountId, id: &str) {
         let names =
             |param: &Param| matches!(param, Param::Text(key) if key.eq_ignore_ascii_case(id));
@@ -730,9 +672,9 @@ impl WorldHost {
     }
 
     /// Grants `session`'s player the class experience of the completion of `step`, told before
-    /// the completion (module docs): data/golden_thread.yaml `experience`'s amount where it names
-    /// one, else data/adventures.yaml `experience`'s fixed amount per point of field 11 of a
-    /// `per_unit` row that takes it (the Geodian Guild, the Geodian thread), else its lair clears
+    /// the completion. It is data/golden_thread.yaml `experience`'s amount where it names one.
+    /// Else it is data/adventures.yaml `experience`'s fixed amount per point of field 11 of a
+    /// `per_unit` row that takes it (the Geodian Guild, the Geodian thread). Else its lair clears
     /// at the zone level the player stands at ([`WorldHost::adventure_zone`]).
     pub(super) fn step_experience(&mut self, store: &mut Store, session: SessionId, step: &str) {
         let official = ThreadData::builtin().experience_of(step);
@@ -806,13 +748,10 @@ impl WorldHost {
         }
     }
 
-    /// An admin's `change` of `account`'s golden thread (audited): its player's live record, told
-    /// in one own update ([`objectives::changed`]) after which a world step the player's world
-    /// meets completes, else the stored record, which its next entry shows.
-    ///
-    /// # Errors
-    ///
-    /// [`GoldenThreadRefusal`]; nothing changed then.
+    /// An admin's `change` of `account`'s golden thread (audited). It changes its player's live
+    /// record, told in one update of the player's own entity ([`objectives::changed`]). After
+    /// that, a world step the player's world meets completes. Else it changes the stored record,
+    /// which its next entry shows.
     pub(crate) fn change_golden_thread(
         &mut self,
         store: &mut Store,
@@ -875,8 +814,7 @@ impl WorldHost {
 
     /// The objectives `progress`, a step of `session`'s player's craft, moves: its recipe's
     /// `craftingComplete` by the items made at its station's prefab, and each profession whose
-    /// ranks it passed, at its rank now (module docs). Its results in the bag are the bag's
-    /// report's (`bag`: ours, the official's counts crafts, as claims).
+    /// ranks it passed, at its rank now.
     pub(super) fn crafted_objectives(
         &mut self,
         session: SessionId,
@@ -916,10 +854,8 @@ impl WorldHost {
     }
 
     /// `session`'s player's slot types bound as `bindings` tells them to its client (each a slot
-    /// type and the global slot it binds, −1 for none): every type bound to an item moves its
-    /// `equipped` objectives. The one place `Equipped` is raised (C3), fed by every binding told:
-    /// the gear's and the geode loadout's own updates (`WorldEvent::EquipmentChanged`,
-    /// `LoadoutEvent::Bound`, as `route` sends them), a collectable chosen and an emblem placed.
+    /// type and the global slot it binds, -1 for none): every type bound to an item moves its
+    /// `equipped` objectives.
     pub(super) fn slots_bound(&mut self, session: SessionId, bindings: &[(i64, i64)]) {
         let bound = bindings.iter().filter(|(_, global)| *global >= 0);
         for &(slot, _) in bound {
@@ -934,9 +870,9 @@ impl WorldHost {
         Some(inventory.usable(id)?.2.item.prefab.clone())
     }
 
-    /// The `interacted` objectives that name an item of `prefab` `session`'s player used (INFERRED:
-    /// every item an `interacted` names is one used, `adv_daily_delve_opencache` a Delver's Cache,
-    /// FACT). What the use took from the bag is the bag's report's (`bag`).
+    /// The `interacted` objectives that name an item of `prefab` `session`'s player used. Every
+    /// item an `interacted` names is taken to be one used, as `adv_daily_delve_opencache` names a
+    /// Delver's Cache. What the use took from the bag is the bag's report's (`bag`).
     pub(super) fn item_used(&mut self, session: SessionId, prefab: &str) {
         self.adventure_event(session, &Event::Interacted { prefab });
     }

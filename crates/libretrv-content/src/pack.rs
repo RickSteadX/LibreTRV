@@ -1,23 +1,4 @@
 //! Content packs: a mini-install that holds only the part of an install a server reads.
-//!
-//! [`write()`] copies a chosen set of entries into a new folder in the install's own format, an
-//! `index.tfi` and `archive<N>.tfa` files per directory, so [`Install::open`] reads the pack as it
-//! reads the install. Two kinds of entries go in:
-//!
-//! - [`Keep::Data`]: the entry whole, in the archive of the same number it had, laid out again at
-//!   4-byte offsets and deflated at level 9 as one sync-flushed stream that never finishes (the
-//!   client's own archives are stored blocks, so a pack is a fraction of their size);
-//! - [`Keep::Listing`]: the name, size and hash alone, in an archive of its own that holds no data
-//!   (`archive<M>.tfa` with `M` one past the directory's highest number). Listings, globs and
-//!   name lookups see the entry, and reading it fails with [`Error::ArchiveTooShort`].
-//!
-//! Every other entry is left out, and a directory with nothing kept is not written. The root
-//! files the build fingerprint reads, `manifest.txt` and `Trove_x64.exe`, are copied as they are.
-//!
-//! What a server reads comes from [`record_reads`]: while it is on, every entry read through any
-//! [`Install`] of the process is noted, and [`recorded_reads`] hands the paths back.
-//!
-//! A pack is game content: whoever makes one keeps it to themselves.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -108,11 +89,6 @@ struct Dir<'a> {
 
 /// Writes a pack of `install` into `out`, which must not exist or be empty, keeping of each entry
 /// what `keep` says ([`Keep`], `None` to leave it out).
-///
-/// # Errors
-///
-/// [`Error::Io`] when `out` is not empty or a file cannot be written, or any read error of the
-/// install.
 pub fn write(
     install: &Install,
     keep: impl Fn(&Entry) -> Option<Keep>,
@@ -269,7 +245,7 @@ mod tests {
     }
 
     #[test]
-    fn a_pack_holds_the_read_entries_whole_and_names_the_listed_ones() {
+    fn pack_keeps_entries_and_names() {
         let dir = tempfile::tempdir().unwrap();
         let full = install(&dir.path().join("full"));
         record_reads(true);

@@ -1,43 +1,8 @@
-//! The placed NPC creatures that walk about: a placed object whose prefab is a creature of the
+//! The placed NPC creatures that walk about. A placed object whose prefab is a creature of the
 //! `wanderer` brain (the tutorial village's chickens, a Good Karma monkey) walks about where it
-//! was placed as the official server walked them; one of the `immobile` brain, or any other,
-//! stands (OBSERVED, na: the six `chicken_wanderer_01` got 643 `SetVelocity`s, the rooster and the
-//! idle Sebastians none).
-//!
-//! A walker thinks every AI `wander_think` (data/tuning.yaml), as a mob's `idlewander` does: with
-//! chance [`WANDER_WALKS`] it walks to a point drawn within [`WANDER_RADIUS`] of its home, else
-//! with chance [`WANDER_TURNS`] it turns where it stands (FACT, the brain's defaults,
-//! `FUN_14061cbb0`). It walks at [`WALK_SPEED`] on the level it stands on (ours): a walk stops
-//! short where a cell at its feet or head is not air or the cell under its feet is
-//! (`Instance::block_at`). Its client is told as a mob's: the start as `WorldEvent::MobSteered`
-//! (its facing, its velocity and its locomotion), the stop as `WorldEvent::MobMoved` with where it
-//! stands, a turn as `WorldEvent::MobTurned`, to the players that hold its column; one that comes
-//! later is told where it stands after the object's spawn (`Walkers::shown`).
-//!
-//! A store of the `wanderer` brain (a prefab with a 0x218: an outpost merchant, a trader ship's
-//! merchant) never walks: it turns to a drawn yaw every [`MERCHANT_TURN`] plus up to
-//! [`MERCHANT_TURN_SPREAD`], told as a minion's turn (`WorldEvent::MinionTurned`: `SetRotationLocal`
-//! and 0x2E f6), and not while a player has its store open ([`Registry::hold_merchant`])
-//! (OBSERVED wg: the outpost and ship merchants got no `SetVelocity`, and a `SetRotationLocal`
-//! every 3.00-3.04 s but while their store was open; the official 0x2E came about 1 s after each,
-//! ours in its frame).
-//!
-//! What it holds is in memory with its instance; its home is its object's cell, which a walk does
-//! not change.
-//!
-//! A captured entry's creatures of the `wanderer` brain walk the same way
-//! ([`crate::InstanceConfig::entry_walkers`]: the hub's penguins, Luxion pups, crabs and cat, FACT
-//! their prefabs' 0xDE the chickens' `wanderer` {0.25, 0.5, 2}), at [`HUB_WALK_SPEED`], from where
-//! the entry has them stand. Every player present holds the entry's spawns, so each walk is told to
-//! every one of them, and a player that joins later where one stands away from home (OBSERVED, cl:
-//! the December hub's 23 penguins, 1,585 `SetVelocity`s to one player, every one of them told).
-//!
-//! The Good Karma NPCs (data/mobs.yaml `good_karma`) stand in an adventure world as such objects
-//! ([`good_karma`]): a hex near the spawn whose zone lists a row's spawn layer bears one with
-//! chance [`GOOD_KARMA_SHARE`], on the open ground near the hex's site (on the sea floor for a
-//! sea-floor spawn layer's, the pirate-hat pebble). Each is its prefab's
-//! adventure giver (0x336), which the world host serves as any placed giver; the monkeys walk,
-//! their brain `wanderer`.
+//! was placed. The official server walked them so. One of the `immobile` brain, or any other,
+//! stands. In na the six `chicken_wanderer_01` got 643 `SetVelocity`s, the rooster and the idle
+//! Sebastians none.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::{Duration, Instant};
@@ -53,29 +18,28 @@ use crate::mobs::{WANDER_RADIUS, WANDER_TURNS, WANDER_WALKS};
 use crate::objects::{ObjectSpec, ObjectView};
 use crate::spawner::{Ground, OpenGround, Place};
 
-/// The brain of a placed creature that walks (FACT, the prefabs' 0xDE).
+/// The brain of a placed creature that walks (the prefabs' 0xDE).
 pub const WANDERER: &str = "wanderer";
 
-/// How fast a placed creature walks, in blocks a second (OBSERVED, na: the village chickens'
-/// walks, 3 of 3 at 2.72).
+/// How fast a placed creature walks, in blocks a second (the village chickens'
+/// pace).
 pub const WALK_SPEED: f32 = 2.72;
 
-/// How fast a captured entry's creature walks, in blocks a second (OBSERVED, cl: the December hub's
+/// How fast a captured entry's creature walks, in blocks a second (cl: the December hub's
 /// penguins' walks at 2.04; the official server then slowed each to about 0.2 before it stopped,
-/// which trvd leaves out, ours).
+/// which trvd leaves out).
 pub const HUB_WALK_SPEED: f32 = 2.04;
 
-/// How often a wandering store turns, in seconds, at least (module docs; OBSERVED wg).
+/// How often a wandering store turns, in seconds, at least.
 pub const MERCHANT_TURN: f32 = 3.0;
 
-/// How much later than [`MERCHANT_TURN`] a wandering store's turn may come, in seconds, drawn
-/// (OBSERVED wg: 3.00 to 3.04 s).
+/// How much later than [`MERCHANT_TURN`] a wandering store's turn may come, in seconds, drawn.
 pub const MERCHANT_TURN_SPREAD: f32 = 0.04;
 
-/// A walk shorter than this, in blocks, is not made (ours).
+/// A walk shorter than this, in blocks, is not made.
 const SHORTEST_WALK: f32 = 0.5;
 
-/// The steps a walk's way is looked at, in blocks (ours).
+/// The steps a walk's way is looked at, in blocks.
 const LOOK_STEP: f32 = 0.25;
 
 /// One placed creature's walking.
@@ -93,11 +57,11 @@ struct Walker {
     draws: Draws,
     /// Its walk's speed, in blocks a second.
     speed: f32,
-    /// A store: it turns and never walks (module docs).
+    /// A store: it turns and never walks.
     turns: bool,
 }
 
-/// A walker's or a placing's draws: splitmix64 from a seed (ours).
+/// A walker's or a placing's draws: splitmix64 from a seed.
 #[derive(Debug, Clone, PartialEq)]
 struct Draws(u64);
 
@@ -138,7 +102,7 @@ fn floor_centre(cell: BlockPos) -> [f32; 3] {
 }
 
 impl Walkers {
-    /// The walkers of an instance whose entry's creatures `entry` walk (module docs).
+    /// The walkers of an instance whose entry's creatures `entry` walk.
     pub(crate) fn with_entry(entry: &[(EntityId, [f32; 3])]) -> Self {
         Self {
             entry_due: entry.to_vec(),
@@ -176,14 +140,14 @@ impl Walker {
 }
 
 impl Instance {
-    /// Whether the placed object at `path` is a creature that walks (module docs).
+    /// Whether the placed object at `path` is a creature that walks.
     fn walks(&self, path: &str) -> bool {
         self.content().npc_brains.brain(path) == Some(WANDERER)
     }
 
-    /// One tick of the placed creatures that walk at `now` (module docs): the objects shown so
-    /// far that walk get their walker, those gone lose it, and each one due thinks or ends its
-    /// walk; and the entry's the same, from its first tick.
+    /// One tick of the placed creatures that walk at `now`. The objects shown so far that walk
+    /// get their walker, and those gone lose it. Each one due thinks or ends its walk. The
+    /// entry's the same, from its first tick.
     pub(crate) fn tick_walkers(&mut self, now: Instant) -> Vec<Outgoing> {
         let think = self.content().data.tuning().ai.wander_think;
         let mut walkers = std::mem::take(&mut self.walkers);
@@ -311,7 +275,7 @@ impl Instance {
     }
 
     /// A wandering store's tick at `now`, `held` while its store is open: its turn when due and not
-    /// held (module docs).
+    /// held.
     fn turn(walker: &mut Walker, now: Instant, held: bool) -> Option<WorldEvent> {
         if now < walker.next_think {
             return None;
@@ -328,7 +292,7 @@ impl Instance {
     }
 
     /// Holds the store `merchant` still while the player of `session` has it open, or lets it
-    /// turn again once `open` is false and no other player has it open (module docs).
+    /// turn again once `open` is false and no other player has it open.
     pub(crate) fn hold_merchant(&mut self, session: SessionId, merchant: EntityId, open: bool) {
         let held = &mut self.walkers.held;
         if open {
@@ -341,7 +305,7 @@ impl Instance {
         }
     }
 
-    /// How far toward `goal` a creature standing at `from` walks on its level (module docs).
+    /// How far toward `goal` a creature standing at `from` walks on its level.
     fn walkable_to(&self, from: [f32; 3], goal: [f32; 3]) -> [f32; 3] {
         let [dx, dz] = [goal[0] - from[0], goal[2] - from[2]];
         let length = dx.hypot(dz);
@@ -362,14 +326,14 @@ impl Instance {
     }
 }
 
-/// The time to a wandering store's next turn, `draw` in `[0, 1)` (module docs).
+/// The time to a wandering store's next turn, `draw` in `[0, 1)`.
 fn merchant_turn(draw: f32) -> Duration {
     Duration::from_secs_f32(MERCHANT_TURN + draw * MERCHANT_TURN_SPREAD)
 }
 
 impl Registry {
     /// Holds the store `merchant` of `session`'s player's world still while that player has its
-    /// store open, or lets it turn again when `open` is false (module docs); nothing out of a
+    /// store open, or lets it turn again when `open` is false; nothing out of a
     /// world.
     pub fn hold_merchant(&mut self, session: SessionId, merchant: EntityId, open: bool) {
         let world = self.world_of(session);
@@ -379,23 +343,23 @@ impl Registry {
     }
 }
 
-/// The share of the hexes of a Good Karma NPC's zones near the spawn that bear one (ours: the aw
-/// capture saw 1 to 5 in a world's visit, never two in one place).
+/// The share of the hexes of a Good Karma NPC's zones near the spawn that bear one. An
+/// official world shows 1 to 5 in a visit, never two in one place.
 pub const GOOD_KARMA_SHARE: f32 = 0.1;
 
-/// How far from its hex's site a Good Karma NPC stands at most, in blocks (ours).
+/// How far from its hex's site a Good Karma NPC stands at most, in blocks.
 const GOOD_KARMA_REACH: f32 = 40.0;
 
 /// How near a dungeon or a shrine one may stand, in blocks: the open ground's points' (data/
 /// spawn_layers.yaml `points.clear`).
 const GOOD_KARMA_CLEAR: i32 = 8;
 
-/// The tries a Good Karma NPC makes for ground to stand on (ours, the spawner's `points.tries`).
+/// The tries a Good Karma NPC makes for ground to stand on (the spawner's `points.tries`).
 const GOOD_KARMA_TRIES: u32 = 6;
 
-/// The Good Karma NPCs the adventure world of `ground` within `bounds` places (module docs), drawn
-/// from its seed: in each hex within the map's rings of the spawn whose zone lists a spawn layer of
-/// a row of `data`, with chance [`GOOD_KARMA_SHARE`], one of those rows at a point within
+/// The Good Karma NPCs the adventure world of `ground` within `bounds` places, drawn from its seed.
+/// They go in each hex within the map's rings of the spawn whose zone lists a spawn layer of a row
+/// of `data`, with chance [`GOOD_KARMA_SHARE`]. Each is one of those rows at a point within
 /// `GOOD_KARMA_REACH` of the hex's site where the open ground holds one, turned by a draw.
 #[must_use]
 pub fn good_karma(

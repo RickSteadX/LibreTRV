@@ -1,6 +1,6 @@
-# Acceptance statistics of the Cursed Vale (design wg2 section 6.3; the undead unit). OBSERVED values of the capture of
-# 2026-11-26 (biome/highlands_undead, worlds 08, 10, 20, 30; survey-undead sections 1 and 4, measured again by the
-# rebuilt accept.py in notes/wg2/undead-tools), metric names as the wg2 toolkit's or the family's own
+# Acceptance statistics of the Cursed Vale (the undead family): captured values
+# (biome/highlands_undead, worlds 08, 10, 20, 30, measured again by a rebuilt checker), metric names as the capture
+# toolkit's or the family's own
 # (adventure::shapes::undead::tests). Statistics only: no column, map or position. Tolerances are the survey's, from the
 # per-world spread plus a margin. "Interior" is 24 blocks or more from another zone's warped outline.
 #

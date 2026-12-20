@@ -1,33 +1,5 @@
-//! The module tools (G10a): the Vaca-matic, the Pathpainter, the Barrier Generator and the Climbing
+//! The module tools: the Vaca-matic, the Pathpainter, the Barrier Generator and the Climbing
 //! Claw on the abilities engine in a cave, the Rocket Boots' companion values, the omni tool's hold.
-//!
-//! - **The engine.** The install's module tools (a 0x10E or a 0x27C under `abilities/discovery`)
-//!   are in the ability table; in a world of a type tools.yaml's `engine.world_types` holds, a
-//!   begin of one of `engine.tools` its user holds ([`holds`]; trvd lets it by its bar check) runs
-//!   whatever its readiness. Its cost is the
-//!   engine's (a 0x10E's at its begin, not below 0; a 0x27C's at its attach, above 0), which the
-//!   energy engine routes to N-Charge in mode 3 (G2c); its cooldown is told with its 0x112, its f2
-//!   goes on its user through the effects engine, whose tag gates read the bound upgrades'
-//!   effects (G8a). What the effects engine holds without running it is run here: a crystal
-//!   harvester (0x31A) harvests, a module modifier (0x38A) adds to its tool's values.
-//! - **Values** (`asked`): each tool's bound upgrade values (G8a's grants: `useCost`,
-//!   `cooldown`, `grapple_range`, `grapple_bullet_index`) and each held 0x38A naming it (the claw
-//!   companions', `hookshot_effect_free`'s Set 0), over its prefab's 0x382 (FACT the names).
-//! - **Answers** (`arrive`, [`tick`]): a begin of a tool of `answer_ms` waits that long on the
-//!   cave's clock, an end of it behind it (OBSERVED the earliest answers); the claw answers at
-//!   once, its hook's flight deciding its attach.
-//! - **Harvest** ([`tick`]): while its user holds a 0x31A, each coin it may take within the
-//!   widest radius held is claimed as a walk-over's (G5), its spawn at once (OBSERVED the crystals
-//!   in the cost's frame; INFERRED the radius about the feet).
-//! - **The claw's shot** ([`claw_shot`]): `SetProjectileOrigin` on 318 is the Shot of the
-//!   claw's live or queued grapple.
-//! - **The omni tool**: its hold slows its user by its 0x36A f17 from its begin (today's `Other`)
-//!   to its end (which the engine never hears, as before), the item the source (FACT the row,
-//!   OBSERVED ×0.5; ours at once, not +100 ms); its cooldown of `omni.cooldown_ms` starts untold at
-//!   its begin, the completion told (OBSERVED once a use).
-//! - **Boots** ([`held_modifiers`]): the companions' 0x38A on the jump thruster scale its rate with
-//!   the upgrades' (`loadout::thrust_factor`).
-//! - Each use the engine starts pushes [`CaveEvent::ToolUsed`], as does each omni tool begin.
 
 use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
@@ -44,7 +16,7 @@ use crate::inventory::ContainerKind;
 use crate::registry::Registry;
 use crate::stats::Source;
 
-/// data/geode/tools.yaml (module docs; each value's mark is the file's).
+/// data/geode/tools.yaml (each value's mark is the file's).
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ToolsData {
@@ -82,7 +54,7 @@ fn data() -> &'static ToolsData {
     &super::GeodeData::builtin().tools
 }
 
-/// The module tools' install facts the engine does not read, from the install's discovery
+/// The module tools' game-file facts the engine doesn't read, from the game's discovery
 /// prefabs at load.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct ToolsContent {
@@ -94,7 +66,7 @@ pub struct ToolsContent {
     pub harvesters: BTreeMap<String, f32>,
     /// The omni tool's hold modifiers, its 0x36A f17.
     pub omni_slow: Vec<Modifier>,
-    /// Each block finder effect (0x362, the Thumper's totem's; G10b `super::reveal`).
+    /// Each block finder effect (0x362, the Thumper's totem's; `super::reveal`).
     pub finders: BTreeMap<String, super::reveal::Finder>,
 }
 
@@ -106,7 +78,7 @@ impl ToolsContent {
     }
 }
 
-/// The install's discovery prefabs (FACT).
+/// The install's discovery prefabs.
 const DISCOVERY: &str = "prefabs/abilities/discovery/**.binfab";
 /// The grapple, the module modifier, the crystal harvester and the omni tool's components.
 const GRAPPLE: u64 = 0x27C;
@@ -228,7 +200,7 @@ fn module<'a>(player: &'a Player, path: &str) -> Option<&'a crate::inventory::Sl
 }
 
 /// `holder`'s module tools in `instance`, each with what its suit and its held module modifiers
-/// add to its 0x382 (module docs); none outside a cave that runs them, nor one it does not hold.
+/// add to its 0x382; none outside a cave that runs them, nor one it does not hold.
 pub(crate) fn asked(instance: &Instance, holder: EntityId) -> BTreeMap<String, Vec<NamedModifier>> {
     if !runs_tools(instance) {
         return BTreeMap::new();
@@ -247,7 +219,7 @@ pub(crate) fn asked(instance: &Instance, holder: EntityId) -> BTreeMap<String, V
         .collect()
 }
 
-/// The upgrade values of the module in `slot` (G8a's grants of its nodes).
+/// The upgrade values of the module in `slot` (the loadout's grants of its nodes).
 fn upgrade_values(instance: &Instance, slot: &crate::inventory::Slot) -> Vec<NamedModifier> {
     let content = instance.content();
     let nodes = slot.item.data.upgrades().iter();
@@ -283,7 +255,7 @@ pub fn held_modifiers(instance: &Instance, session: SessionId, path: &str) -> Ve
     held(instance, player.entity, &prefab_key(path))
 }
 
-/// `input` of `session` arriving at `now` (module docs): what goes on to the engine, if anything
+/// `input` of `session` arriving at `now`: what goes on to the engine, if anything
 /// does now, and what the omni tool's hold tells.
 pub(crate) fn arrive(
     instance: &mut Instance,
@@ -424,7 +396,7 @@ fn notice(instance: &mut Instance, session: SessionId) {
     }
 }
 
-/// `session`'s held crystal harvesters at `now` (module docs): the coins within the widest.
+/// `session`'s held crystal harvesters at `now`: the coins within the widest.
 fn harvest(instance: &mut Instance, session: SessionId, now: Instant) {
     let Some(player) = instance.sim.players.get(&session) else {
         return;
@@ -508,9 +480,9 @@ mod tests {
     use super::*;
 
     /// The install's tools (`TRV_INSTALL`; skipped when unset): the claw's four hooks, the free
-    /// claw's Set 0, a companion's −5, the harvesters' radii and the omni's ×0.5.
+    /// claw's Set 0, a companion's -5, the harvesters' radii and the omni's * 0.5.
     #[test]
-    fn the_tools_content_reads_from_the_install() {
+    fn tools_read_from_install() {
         let Ok(path) = std::env::var("TRV_INSTALL") else {
             eprintln!("skipped: TRV_INSTALL unset");
             return;

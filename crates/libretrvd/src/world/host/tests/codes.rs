@@ -10,7 +10,7 @@ use crate::identity::codes::redeem_digest;
 /// A redeem code for two stones, typed with any case, dashes or spaces, drops its claim in the
 /// window of each player once, one try in data/rewards.yaml's pace, as many players as its uses.
 #[test]
-fn a_redeem_code_drops_its_claim_once_a_player() {
+fn redeem_code_once_per_player() {
     let (mut f, alice, mut to_alice, _) = gifting();
     let gift = Gift::AdHoc(AdHoc {
         items: vec![("item/zq_stone".to_owned(), 2)],
@@ -69,7 +69,7 @@ fn a_redeem_code_drops_its_claim_once_a_player() {
 /// Alice invites Bob with her invite; Bob's mastery reaching 20 counts him once: Alice's own 0xA6
 /// f11 says 1 and her Refer-A-Friend tier of one referral pays.
 #[test]
-fn an_invited_player_at_mastery_20_pays_the_inviters_referral_badge() {
+fn invitee_mastery_20_pays_referral() {
     use crate::world::content::{Catalog, PlayerBuilder, StoreData};
     use crate::world::net_event::{Param, parse_params};
     use libretrv_content::tables::{BadgeGroup, BadgeTable, BadgeTier, Claim, Claims, Collectable};

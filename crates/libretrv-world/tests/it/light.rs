@@ -1,6 +1,7 @@
-//! A player's Light in the registry: the sheet's stat 39 sums every source's own modifiers, a gem
-//! dragon's Gem Gain scales its colour's gems' power rank but not their Light, and a tier of level
-//! 13 or more admits only a player whose Light reaches its minimum. The rows are data/gear_values.yaml's; the rest is made up.
+//! A player's Light in the registry: the sheet's stat 39 sums every source's own modifiers. A gem
+//! dragon's Gem Gain scales its colour's gems' power rank but not their Light. A tier of level 13
+//! or more admits only a player whose Light reaches its minimum. The rows are
+//! data/gear_values.yaml's; the rest is made up.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -23,7 +24,7 @@ use crate::common::{Harness, content, flat_worlds, install_root, tuning};
 const HAT: &str = "equipment/zq_crystal_hat";
 const OPAL: &str = "item/gem/small/zq_opal_t7";
 
-/// The bag's registry index (0x196, FACT).
+/// The bag's registry index (0x196).
 const BAG: i64 = 203;
 
 /// The cosmic gem tier's own power rank key, 100 power rank.
@@ -126,7 +127,7 @@ fn ally(amount: f32) -> Vec<Modifier> {
 }
 
 #[test]
-fn a_players_light_sums_its_gear_its_gems_and_its_ally() {
+fn light_sums_gear_gems_ally() {
     let mut t = harness();
     let alice = t.account("Alice");
     // A Crystal1 hat at 2 stars: its official Light, 50 to 200, two fifths of the way: 110.
@@ -195,8 +196,8 @@ fn patched_gain(update: &InventoryUpdate) -> Option<f32> {
 }
 
 #[test]
-fn the_opal_dragon_makes_a_socketed_cosmic_gem_count_a_tenth_more_power_rank_not_light() {
-    // OpalGemStatBoost 0.1 (FACT, the opal dragon's 0x2E2), here as a made-up modifier and,
+fn opal_dragon_boosts_cosmic_gem() {
+    // OpalGemStatBoost 0.1 (the opal dragon's 0x2E2), here as a made-up modifier and,
     // where `TRV_INSTALL` names one, as the install's own dragon carries it.
     let made_up = CollectionBonus {
         modifiers: vec![Modifier {
@@ -254,7 +255,7 @@ fn opal_dragon_counts(dragon: &CollectionBonus) {
 }
 
 #[test]
-fn uber_10_admits_a_player_at_its_power_rank_only_with_its_light() {
+fn uber_10_needs_light() {
     let mut t = harness();
     let uber_10 = ZoneLevel::new(13).unwrap();
     // Bob's power rank without a base: what the others' bases make up to Uber 10's 15,000.
@@ -265,7 +266,7 @@ fn uber_10_admits_a_player_at_its_power_rank_only_with_its_light() {
         .unwrap();
     let base = uber_10.power_rank() - t.registry.power_rank(SessionId(1)).unwrap();
     // Half a Light short of 2,125 is refused, though it shows 2,125: the atlas compares the stat
-    // unrounded. Exactly 2,125 enters (WIKI 04.2025).
+    // unrounded. Exactly 2,125 enters (wiki 04.2025).
     for (session, name, light) in [(2, "Alice", 2_124.5), (3, "Carol", 2_125.0)] {
         let account = t.account(name);
         let seed = PlayerSeed::new(account)

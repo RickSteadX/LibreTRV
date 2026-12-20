@@ -1,24 +1,5 @@
 //! The TRV Marketplace's rules: what may be listed, as the
 //! client's own test reads the data trvd sends, and data/trading.yaml's `market`.
-//!
-//! [`listable`] is the client's `FUN_14054c0c0` (FACT), in its order: an item the
-//! install's whitelist names lists (the Credit Pouch, untransferable); then not an item, not
-//! [`crate::trade::transferable`], a fish, a player trophy, equipment, and the blacklist's (the
-//! Worldlink Portal) do not, each with the client's own code. It has no chaos-tag test: a
-//! chaos-tagged item that may not trade may still be listed.
-//!
-//! [`Registry::list_item`] lists a seller's stack (`AddListingInternal`): the checks
-//! in the client's order, each refusal with the code the client shows ([`MarketRefusal::code`]),
-//! then one [`Registry::commit_held`] that takes the stack and the fee and inserts the listing in
-//! the store's one transaction (`libretrv_store::Market::list`), so that the stack is never both
-//! listed and held after a crash.
-//!
-//! The buy, the cancel and the two claims ([`Registry::buy_listing`],
-//! [`Registry::cancel_listing`], [`Registry::claim_listing`], [`Registry::claim_expired`]) are
-//! each one [`Registry::commit_held`] in the same way: the currency or the stack moved on the
-//! player's clone, and the store's conditional change of the listing in the one transaction that
-//! writes the clone's rows. When the listing is no longer what the call needs (bought by another
-//! first, revoked by an admin), the store changes nothing and neither does the player.
 
 use std::sync::Arc;
 use std::time::Instant;
@@ -39,11 +20,11 @@ use crate::loot::ItemStack;
 use crate::registry::Registry;
 use crate::trade::transferable;
 
-/// The player trophy component (index 0x163), which the client never lists (FACT
-/// `FUN_14054c0c0`).
+/// The player trophy component (index 0x163), which the client never lists
+/// (`FUN_14054c0c0`).
 pub const PLAYER_TROPHY_COMPONENT: u64 = 0x2C6;
 
-/// Why an item may not be listed: the client's own return codes of `FUN_14054c0c0` (FACT), each
+/// Why an item may not be listed: the client's own return codes of `FUN_14054c0c0`, each
 /// with its `$Marketplace_NotListable*` text.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[repr(u8)]
@@ -65,10 +46,6 @@ pub enum Unlistable {
 /// Whether `stack`, an item of `def` (`None`: its prefab is no item of the catalog), may be
 /// listed on the Marketplace of `auction` at `wall_ms`, Unix milliseconds. Paths
 /// compare with ASCII case ignored.
-///
-/// # Errors
-///
-/// The [`Unlistable`] code the client gives it.
 pub fn listable(
     def: Option<&ItemDef>,
     stack: &ItemStack,
@@ -110,7 +87,7 @@ pub struct MarketRules {
     pub min_mastery: u32,
     /// The listing slots the files grant free (claim 30010 at mastery 20).
     pub free_slots: usize,
-    /// The listing slots trvd adds to them (ours).
+    /// The listing slots trvd adds to them.
     pub granted_slots: usize,
     /// Days a listing stays up.
     pub listing_days: u32,
@@ -120,7 +97,7 @@ pub struct MarketRules {
     pub max_price: i64,
     /// The most of an item in one listing (client-fixed).
     pub max_quantity: u32,
-    /// The most records one search answers (ours).
+    /// The most records one search answers.
     pub max_results: usize,
 }
 
@@ -129,7 +106,7 @@ pub struct MarketRules {
 pub const BOUGHT_SLOTS_KEY: &str = "market_slots";
 
 impl MarketRules {
-    /// The listing slots of the own 0x290's field 0 (FACT).
+    /// The listing slots of the own 0x290's field 0.
     pub const LISTING_SLOTS: usize = 36;
 
     /// The listing slots a seller that bought `bought` may use: the files' free ones, trvd's and
@@ -163,7 +140,7 @@ impl MarketRules {
 }
 
 /// Why a Marketplace request changed nothing, each with the code the client shows for it
-/// ([`MarketRefusal::code`], FACT `FUN_1402eb890`).
+/// ([`MarketRefusal::code`], `FUN_1402eb890`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum MarketRefusal {
     /// Below the Marketplace's TRV mastery (code 1).
@@ -198,7 +175,7 @@ pub enum MarketRefusal {
     #[error("no room")]
     NoRoom,
     /// The buyer would hold more of the item than its carry limit ([`crate::item_limits`];
-    /// code 4, the client's own refusal of it, FACT `FUN_1402e7dd0`).
+    /// code 4, the client's own refusal of it, `FUN_1402e7dd0`).
     #[error("past the item's carry limit")]
     OverLimit,
     /// The listing is gone, not shown yet, ended or the buyer's own (code 6).
@@ -219,7 +196,7 @@ pub enum MarketRefusal {
 }
 
 impl MarketRefusal {
-    /// The client's error code for it (FACT).
+    /// The client's error code for it.
     #[must_use]
     pub const fn code(self) -> i32 {
         match self {
@@ -238,7 +215,7 @@ impl MarketRefusal {
     }
 }
 
-/// A seller's `AddListingInternal` (FACT, its sender `FUN_140204820`), its item's
+/// A seller's `AddListingInternal` (its sender `FUN_140204820`), its item's
 /// place resolved by the host.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ListingAsk<'a> {
@@ -272,20 +249,7 @@ fn take_listed(
 
 impl Registry {
     /// `session`'s player, at TRV mastery `mastery` with `bought` listing slots bought, lists what
-    /// `ask` names under the id `id` at `now`. The checks, in order: the mastery; a listing slot
-    /// open to it ([`MarketRules::open_slots`]) and free; the item there, not in the Escrow or the Deleted list, and a count
-    /// within it and `market.max_quantity`; [`listable`]; a currency of the install's auction
-    /// files, not the item; a price from 1 to `market.max_price`; and the fee of the client's
-    /// curve for it held in the crafting containers. Then one commit: the stack and the fee
-    /// taken, the listing inserted (open, up `market.listing_days`) with the stack's data and
-    /// decay clocks, and its `listed` log row. Returns the listing and what the players present
-    /// are told.
-    ///
-    /// # Errors
-    ///
-    /// The [`MarketRefusal`] of the first check that fails, [`MarketRefusal::BadSlot`] when the
-    /// store finds the slot taken, [`MarketRefusal::Store`] when the store fails; nothing changes
-    /// then.
+    /// `ask` names under the id `id` at `now`.
     pub fn list_item(
         &mut self,
         store: &mut Store,
@@ -392,7 +356,7 @@ impl Registry {
     }
 }
 
-/// A buyer's `PurchaseListingInternal (req, id, currency, price, item, quantity)` (FACT): the
+/// A buyer's `PurchaseListingInternal (req, id, currency, price, item, quantity)`: the
 /// listing as the buyer saw it in a search's record, which the buy must still match.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PurchaseAsk<'a> {
@@ -408,12 +372,12 @@ pub struct PurchaseAsk<'a> {
     pub count: u32,
 }
 
-/// The tag of the items one of which a Marketplace buy uses at once (FACT, 27 mysticism potions
+/// The tag of the items one of which a Marketplace buy uses at once (27 mysticism potions
 /// of 103-457; `$Marketplace_PurchaseConfirmAutoConsumeTagged`, `FUN_1402e7dd0`).
 pub const AUTO_CONSUME: &str = "auctionautoconsume";
 
 /// The stack a listing holds, as it was listed: its data and decay clocks kept;
-/// `None` when its stored data does not read.
+/// `None` when its stored data doesn't read.
 fn listed_stack(listing: &Listing, ids: &crate::events::EntityIds) -> Option<ItemStack> {
     let (item, _) = row_item(&listing.prefab, listing.data.as_ref(), ids)?;
     Some(ItemStack {
@@ -472,23 +436,6 @@ impl Registry {
     }
 
     /// `session`'s player, at TRV mastery `mastery`, buys what `ask` names at `now`.
-    /// The checks, in order: the mastery; the listing there, open, shown to others
-    /// (`market.shows_after_s`), not ended, not the buyer's own and as `ask` saw it; the
-    /// price held in the crafting containers. Then one commit: the price taken, the stack added
-    /// with its data and decay clocks, and the listing sold in the store (its seller owed the
-    /// price less the install's cut plus the fee back, ours), with its `sold` log row. With
-    /// `credit` (the Credit Pouch, which the host finds in its catalog) the stack is
-    /// not added and the wallet gains the credit in the same transaction instead. A stack of an
-    /// [`AUTO_CONSUME`] item is added less one, which is used at once: its use's effects go on the
-    /// buyer, as a boost's use puts its effect on. The buy feeds no `item_gained`. Returns the
-    /// listing as sold and what the players present are told.
-    ///
-    /// # Errors
-    ///
-    /// The [`MarketRefusal`] of the first check that fails, [`MarketRefusal::OverLimit`] past the
-    /// item's carry limit, [`MarketRefusal::NoRoom`] when the stack does not fit, [`MarketRefusal::Taken`] when another buyer took it first,
-    /// [`MarketRefusal::Store`] when the store fails or the credit would pass the wallet's top;
-    /// nothing changes then.
     pub fn buy_listing(
         &mut self,
         store: &mut Store,
@@ -589,15 +536,10 @@ impl Registry {
         }
     }
 
-    /// `session`'s player cancels its open listing in listing slot `slot` at `now`:
-    /// the stack back with its data and decay clocks, the listing's row deleted with its
-    /// `cancelled` log row, the fee kept (WIKI, "returned if sold"), in one commit.
-    ///
-    /// # Errors
-    ///
-    /// [`MarketRefusal::BadSlot`] when the slot holds no listing up, [`MarketRefusal::NoRoom`]
-    /// when the stack does not fit, [`MarketRefusal::Store`] when the store fails; nothing
-    /// changes then.
+    /// `session`'s player cancels its open listing in listing slot `slot` at `now`. The
+    /// stack comes back with its data and decay clocks, and the listing's row is deleted
+    /// with its `cancelled` log row. The fee is kept (wiki, "returned if sold"). It all
+    /// goes in one commit.
     pub fn cancel_listing(
         &mut self,
         store: &mut Store,
@@ -616,16 +558,9 @@ impl Registry {
     }
 
     /// `session`'s player claims the pay of its sold listing in listing slot `slot` at
-    /// `now`: all it owes, the price less the cut plus the fee (ours), into the currency's
-    /// container, or nothing (ours; AuctionInventory 0x2CA is not used); the
-    /// listing's row deleted with its `claimed` log row, in one commit. The claim feeds no
-    /// `item_gained`.
-    ///
-    /// # Errors
-    ///
-    /// [`MarketRefusal::BadSlot`] when the slot holds no listing, [`MarketRefusal::NotSold`]
-    /// when it is not sold, [`MarketRefusal::NoRoom`] when the pay does not fit,
-    /// [`MarketRefusal::Store`] when the store fails; nothing changes then.
+    /// `now`. All it owes, the price less the cut plus the fee, goes into the
+    /// currency's container, or nothing does (AuctionInventory 0x2CA is not used). The
+    /// listing's row is deleted with its `claimed` log row, in one commit.
     pub fn claim_listing(
         &mut self,
         store: &mut Store,
@@ -669,14 +604,8 @@ impl Registry {
     }
 
     /// `session`'s player claims back its expired or revoked listing in listing slot `slot` at
-    /// `now`: the stack with its data and decay clocks, and for a revoked one the fee
-    /// it owes; the listing's row deleted with its `reclaimed` log row, in one commit.
-    ///
-    /// # Errors
-    ///
-    /// [`MarketRefusal::BadSlot`] when the slot holds no listing, [`MarketRefusal::NotExpired`]
-    /// when it is still up or sold, [`MarketRefusal::NoRoom`] when it does not fit,
-    /// [`MarketRefusal::Store`] when the store fails; nothing changes then.
+    /// `now`. It gets the stack with its data and decay clocks, and for a revoked one the fee
+    /// it owes. The listing's row is deleted with its `reclaimed` log row, in one commit.
     pub fn claim_expired(
         &mut self,
         store: &mut Store,

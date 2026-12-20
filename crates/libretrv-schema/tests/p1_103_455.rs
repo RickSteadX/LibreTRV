@@ -1,5 +1,5 @@
-//! The privacy marks of schema set p1-103-455, with which trvcap redacts the October goldens
-//! (docs/research/s1-gameplay-messages.md section 11, S1 golden 20261019T153155Z_s1).
+//! The privacy marks of schema set p1-103-455, with which trvcap redacts the October captures
+//! (S1 capture).
 
 use std::path::PathBuf;
 

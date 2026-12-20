@@ -1,20 +1,5 @@
 //! The contests: data/leaderboards.yaml's on boards trvd tracks, listed at each world entry in
-//! the `leaderboardcontest` service's 0x2E6 and paid while `leaderboards.contests` is on. A period
-//! pays `grace_s` after it ends, if it ends after `contests_since` (the first start with contests
-//! on, kept in the store) and within `keep_weeks`: each player on its world thread, one a think,
-//! after its join or the grace, a ranking read once a host and the marks once a join. Its tiers
-//! earned by the REWARDS panel's rule (FACT `FUN_14034a350`: the score at least the tier's, the
-//! tier's rank below 1 or the shown rank within it) go in one `give_claim`, each claim's text the
-//! board, rank and score, the period marked paid ([`PAID_KEY`]) in that commit; none earned, the
-//! mark alone.
-//!
-//! A board that ranks what stands now, whatever the period asked (Club Power Rank, and a board that
-//! never resets in a weekly contest), pays from its standing kept in the store at the period's end
-//! ([`WorldHost::keep_standing`]): the first host to pay the latest ended period keeps it, as it
-//! ranks it then, and the host that prunes the boards keeps it once the grace passes if none did.
-//! It holds each account that earned a tier; on a board of clubs, each member above Initiate whose
-//! primary club placed (the row the REWARDS panel shows, FACT `FUN_140349be0`) and that joined it
-//! before the end, with the club's rank and score. An older period never kept pays no one.
+//! the `leaderboardcontest` service's 0x2E6 and paid while `leaderboards.contests` is on.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, PoisonError};
@@ -36,8 +21,8 @@ use crate::world::content::Claiming;
 /// The profile `extra` key of the last period end paid, by contest board (a board is named in the
 /// contests of its own period alone, [`Contests::load`]).
 const PAID_KEY: &str = "contests_paid";
-/// A contest claim's text: "Leaderboard Contest: {0}\nRank: {1} - Score: {2}" (FACT, ui.binfab;
-/// INFERRED its use), the score shown whole.
+/// A contest claim's text: "Leaderboard Contest: {0}\nRank: {1} - Score: {2}", the score
+/// shown whole. Its use here is a guess.
 const CONTEST_TEXT: &str = "$Claims_ContestDescription";
 const WEEK_MS: i64 = 7 * 86_400_000;
 
@@ -60,7 +45,7 @@ pub(super) struct ContestsFile {
     weekly: Vec<Contest>,
 }
 
-/// The contests trvd lists and pays (module docs), each with its `KLeaderboardResetType`.
+/// The contests trvd lists and pays, each with its `KLeaderboardResetType`.
 #[derive(Debug, Default)]
 pub(crate) struct Contests {
     contests: Vec<(i64, Contest)>,
@@ -86,9 +71,9 @@ impl Contests {
         for (reset, contest) in rows {
             let mut contest = contest.clone();
             contest.boards.retain(|&board| {
-                // An all-time board in a weekly contest: its standing at the week's end (OBSERVED,
-                // the goldens' weekly mastery boards 1, 20 and 100), kept (module docs).
-                // Club Power Rank, summed live, likewise (ours).
+                // An all-time board in a weekly contest: its standing at the week's end
+                // (the captures' weekly mastery boards 1, 20 and 100), kept.
+                // Club Power Rank, summed live, likewise.
                 let of = tracked.reset(board);
                 let live = tracked.ranks_clubs(board) && reset == 2;
                 let kept = of == Some(reset) || (of == Some(0) && reset == 2) || live;
@@ -139,7 +124,7 @@ impl Contests {
     }
 }
 
-/// The keys of `tiers` that `rank` and `score` earn, by the REWARDS panel's rule (module docs).
+/// The keys of `tiers` that `rank` and `score` earn, by the REWARDS panel's rule.
 fn earned(tiers: &[ContestTier], rank: i64, score: f64) -> impl Iterator<Item = &String> {
     let earns = move |(_, least, worst, _): &&ContestTier| {
         score >= *least && (*worst < 1 || rank <= *worst)
@@ -154,7 +139,7 @@ fn ends_between(reset: i64, after: i64, until: i64) -> Vec<i64> {
 }
 
 impl WorldHost {
-    /// Lists and pays `contests`, none while they are off (module docs): the boards they name
+    /// Lists and pays `contests`, none while they are off: the boards they name
     /// tracked, the start line kept or removed. Before any join: a member keeps the boards of its
     /// join.
     pub(crate) fn set_contests(&mut self, store: &mut Store, contests: Option<Arc<Contests>>) {
@@ -203,7 +188,7 @@ impl WorldHost {
     }
 
     /// Pays the contests of one member due a think: one that joined, or each once a period's
-    /// grace passed (module docs).
+    /// grace passed.
     pub(super) fn pay_contests(&mut self, store: &mut Store, now: Instant) {
         let Some((contests, since)) = self.contests.clone() else {
             return;
@@ -227,7 +212,7 @@ impl WorldHost {
     }
 
     /// Pays `session`'s player each period of `contests` it was not paid that ended after `since`
-    /// and a grace before `wall`, within `keep_weeks`, oldest first (module docs). A read or a
+    /// and a grace before `wall`, within `keep_weeks`, oldest first. A read or a
     /// payment that fails stops it, to pay again the next time.
     fn pay_contest(
         &mut self,
@@ -314,7 +299,7 @@ impl WorldHost {
 
     /// `account`'s rank and score on contest board `board` in its period that ended at `ends`;
     /// `None` when it has none. A board ranked live reads the standing kept at that end, kept
-    /// first when `ends` is the `latest` ended (module docs).
+    /// first when `ends` is the `latest` ended.
     fn contest_standing(
         &mut self,
         store: &mut Store,
@@ -335,7 +320,7 @@ impl WorldHost {
     }
 
     /// On the host that prunes the boards, once a period's grace passed: the standing of each
-    /// board ranked live of the latest ended periods kept, if no host kept it (module docs).
+    /// board ranked live of the latest ended periods kept, if no host kept it.
     fn keep_standings(
         &mut self,
         store: &mut Store,
@@ -359,8 +344,8 @@ impl WorldHost {
     }
 
     /// Keeps contest board `board`'s standing at the period end `ends` as it ranks now, unless a
-    /// host kept it already: each account that earns one of `tiers`, on a board of clubs each
-    /// member of a placed club that pays (module docs), with the club's rank and score.
+    /// host kept it already. It keeps each account that earns one of `tiers`. On a board of
+    /// clubs, each member of a placed club that pays, with the club's rank and score.
     fn keep_standing(
         &mut self,
         store: &mut Store,

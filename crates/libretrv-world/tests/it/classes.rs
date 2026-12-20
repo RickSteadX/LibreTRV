@@ -91,14 +91,14 @@ fn switch_through_every_class(t: &mut Harness, fuels: &[u32]) {
 }
 
 #[test]
-fn every_class_of_the_fixture_table_is_switchable() {
+fn fixture_classes_are_switchable() {
     let mut t = Harness::new();
     assert_eq!(t.registry.content().classes.len(), CLASS_STEMS.len());
     switch_through_every_class(&mut t, &[]);
 }
 
 #[test]
-fn every_class_of_the_install_is_switchable() {
+fn install_classes_are_switchable() {
     let Some(root) = install_root() else {
         return;
     };
@@ -114,14 +114,13 @@ fn every_class_of_the_install_is_switchable() {
     assert_eq!(kinds, [Some(ChestKind::Club), Some(ChestKind::Officer)]);
     let version = read_manifest_version(&root.join(MANIFEST_FILE_NAME)).unwrap();
     if version == "STABLE-103-455-A-339046" {
-        // docs/research/s6-content-census.md §4 and §5.1.
         assert_eq!(content.classes.len(), 20);
         assert_eq!(content.blocks.palette_len(), 329);
-        // The block items beyond the palette (docs/research/s9-map-columns.md section 12), the
+        // The block items beyond the palette, the
         // seeds, the resource plants, small plants and decorations they grow into, the garden
         // plants with a period, then the fishing pools.
         assert_eq!(content.blocks.len(), 329 + 159 + 158 + 131 + 72 + 33);
-        // The items that place objects, and what from (s9-map-columns.md section 14).
+        // The items that place objects, and what.
         assert_eq!(content.objects.len(), 5_114);
         let spawn = |item: &str| content.objects.item(item).map(|item| item.spawn.as_str());
         assert_eq!(
@@ -183,11 +182,12 @@ fn every_class_of_the_install_is_switchable() {
             .find(&BlockKey::path("placeable/block/not/a/block"))
             .is_none()
     );
-    // Every block names a material, and the held items name their blocks: a palette path its
-    // own entry (or, for a path the palette has twice, the one with the item's material), a block
-    // item beyond the palette its new entry, a seed its sprout, a fishing pool its cell; a block a
-    // sprout grows into, which carries a body, none; objects and other placeables none; a cave
-    // converter's anchor-kind block (the qubrik's anti-gravity) its bodied entry.
+    // Every block names a material, and the held items name their blocks. A palette path names its
+    // own entry (or, for a path the palette has twice, the one with the item's material). A block
+    // item beyond the palette names its new entry, a seed its sprout and a fishing pool its cell.
+    // A block a sprout grows into, which carries a body, names none, and objects and other
+    // placeables none. A cave converter's anchor-kind block (the qubrik's anti-gravity) names its
+    // bodied entry.
     for entry in content.blocks.iter() {
         assert!(
             content.blocks.material(entry.id).is_some(),
@@ -233,13 +233,13 @@ fn every_class_of_the_install_is_switchable() {
         ground.key.path
     );
     let mut t = Harness::with_factory(Store::open_in_memory().unwrap(), content, Box::new(flat));
-    // The types whose fuel definition holds 1 (FACT; the goldens' switch frames hold exactly
-    // these, OBSERVED).
+    // The types whose fuel definition holds 1 (the captures' switch frames hold exactly
+    // these).
     switch_through_every_class(&mut t, &[1, 2, 6, 8, 10, 14, 15]);
 }
 
 #[test]
-fn the_class_is_restored_on_the_next_join() {
+fn class_restored_on_rejoin() {
     let mut t = Harness::new();
     let alice = t.account("Alice");
     t.join(1, alice);
@@ -286,7 +286,7 @@ fn switching_keeps_the_other_profile_fields() {
 }
 
 #[test]
-fn a_stored_class_missing_from_the_table_falls_back_to_the_default() {
+fn missing_class_uses_default() {
     let mut t = Harness::new();
     let alice = t.account("Alice");
     t.store
@@ -308,7 +308,7 @@ fn a_stored_class_missing_from_the_table_falls_back_to_the_default() {
 }
 
 #[test]
-fn a_failed_store_write_leaves_the_class_unchanged() {
+fn failed_write_keeps_class() {
     // An account the store does not know cannot be persisted: the switch is refused before the
     // class changes. The registry is driven through a second store that lacks the account.
     let mut t = Harness::new();
@@ -325,7 +325,7 @@ fn a_failed_store_write_leaves_the_class_unchanged() {
 }
 
 #[test]
-fn with_a_starter_class_players_own_it_and_try_the_others_until_granted() {
+fn starter_class_owned_others_trial() {
     let content = crate::common::content();
     let factory = crate::common::flat_worlds(&content.blocks);
     let classes: Vec<ClassId> = content.classes.iter().map(|class| class.id).collect();

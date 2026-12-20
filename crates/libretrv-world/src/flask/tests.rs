@@ -1,9 +1,8 @@
-//! The flask's rules (module docs) on a made-up vial built as the install's are: a self-cast at
-//! slot type 7 that consumes (f10) beside its charges (0x174 of fuel 3 and MaxFlasks) and its worn
-//! list, a heal its use puts on, and for the Death-Defying Vial's chain a worn trigger on the death
-//! save whose 0x234 drinks it and a 0x322 of 5 s on slot type 7; the minion emblems' floating eye
-//! and decoy as the install's are built. Every number is made up but the file's slot types;
-//! health is checked as a share of the most.
+//! The flask's rules, on a made-up vial built as the install's are. The vial is a self-cast at slot
+//! type 7 that consumes (f10) beside its charges (0x174 of fuel 3 and MaxFlasks) and its worn list.
+//! A heal is what its use puts on. For the Death-Defying Vial's chain there is a worn trigger on
+//! the death save whose 0x234 drinks it, and a 0x322 of 5 s on slot type 7. The minion emblems'
+//! floating eye and decoy are built as the install's are.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -99,8 +98,8 @@ fn drink(share: f32, resets_save: bool) -> Prefab {
 }
 
 /// The Death-Defying Vial's worn chain: its trigger on the death save, its 0x234 on slot type 7
-/// and the 5 s 0x322 every vial wears (the file's base f3 0 refuses the 0x234 in a PvP world; the
-/// rig's world is none).
+/// and the 5 s 0x322 every vial wears. The file's base f3 0 refuses the 0x234 in a PvP world, and
+/// the rig's world is none.
 fn auto_use() -> Vec<Prefab> {
     let slot = EffectDetail::UseSlot {
         slot_type: FLASK_SLOT,
@@ -274,7 +273,7 @@ fn close(a: f64, b: f64) -> bool {
 }
 
 #[test]
-fn a_drink_spends_one_charge_heals_and_is_refused_at_none() {
+fn drink_spends_charge_and_heals() {
     let mut rig = Rig::new(vec![vial(&[])], vec![drink(0.3, false)], &[]);
     rig.set_health(0.4);
     // Q: one charge of three, and 30 % back.
@@ -295,7 +294,7 @@ fn a_drink_spends_one_charge_heals_and_is_refused_at_none() {
 }
 
 #[test]
-fn the_death_defying_vial_drinks_at_a_save_then_waits_its_data_cooldown() {
+fn death_vial_saves_then_cools() {
     let worn = [AUTO_USE, EQUIP_COOLDOWN];
     let prefabs = || [vec![drink(0.5, true)], auto_use()].concat();
     // The files' 0: the 5 s equip entry, of the vial's path, stops no automatic drink.
@@ -382,7 +381,7 @@ fn buff(path: &str) -> Prefab {
 }
 
 #[test]
-fn an_emblem_fires_on_a_drink_by_its_chance_and_its_cooldown() {
+fn emblem_fires_on_drink() {
     let unique = RandomEffect {
         entries: [CRIT, "abilities/test/use_flask_beserk", THIRD]
             .map(|path| (prefab_key(path), 1.0))
@@ -502,7 +501,7 @@ fn an_emblem_fires_on_a_drink_by_its_chance_and_its_cooldown() {
 /// chance 1 here), worn under [`crate::abilities::FIXTURE_WORN`] beside the vial
 /// (`crate::club_fixtures::effects_of`), gives a charge back on a drink; taken off, none.
 #[test]
-fn a_club_flask_fixtures_listener_gives_a_charge_back_on_a_drink() {
+fn club_fixture_refunds_charge() {
     const FIXTURE: &str = "abilities/test/fixture_flask_effect";
     let refund = EffectDetail::Fuel {
         kind: FLASK_FUEL,
@@ -538,7 +537,7 @@ const FRENZY: &str = "abilities/test/use_flask_berserk_effect";
 const QUEST: &str = "abilities/test/questcomplete_flask_restorecharge";
 
 #[test]
-fn a_drink_reflects_hits_and_frenzies_and_a_clear_gives_a_charge_back() {
+fn drink_reflects_and_frenzies() {
     let reflect = EffectDetail::Reflect(Reflect {
         share: 0.5,
         holder_fx: String::new(),
@@ -640,7 +639,7 @@ const CRUCIBLE: &str = "abilities/test/magicfind_flask_restorecharge";
 /// `magicfind_flask_restorecharge`, a 0x2A2 of s2.f0): a piece Magic Find raised gives a charge
 /// back, its line before it; a piece no trigger raised gives none.
 #[test]
-fn the_crucible_vial_restores_a_charge_when_magic_find_triggers() {
+fn crucible_vial_restores_charge() {
     use libretrv_content::tables::{Gear, ItemCatalog, ItemDef};
     let crucible = EffectDetail::PlayerEvent(PlayerEvent {
         applies: crate::test_rig::by_holder(REFUND_EFFECT),
@@ -732,7 +731,7 @@ fn flask_minion(path: &str, brain: Behaviour, life: f64, most: f32) -> Prefab {
 }
 
 /// The floating eye as the install's: a `throwerBasic` minion of 10 s that holds within 18 and
-/// shoots [`EYE_SHOOT`] every 0.5 s, its shooter slowing it ×0.6, its bullet of 100.
+/// shoots [`EYE_SHOOT`] every 0.5 s, its shooter slowing it * 0.6, its bullet of 100.
 fn floating_eye() -> Vec<Prefab> {
     use libretrv_content::tables::{
         DamageInfo, DamageParameters, MeleeShape, Projectile, Sequence, Shooter,
@@ -813,7 +812,7 @@ fn decoy() -> Prefab {
 }
 
 #[test]
-fn a_drink_spawns_a_ranged_minion_that_shoots_and_a_decoy() {
+fn drink_spawns_minion_and_decoy() {
     // Each spawn hands its minion the file's +2 OutgoingDamageMod (f14).
     let spawn = |path: &str, minion: &str| {
         let mut spawner = crate::test_rig::spawner(path, minion, &[]);

@@ -1,9 +1,5 @@
-//! The dry ground of both paths (survey-spires 5.1): a level noise picks one of a few flat levels
-//! for every column. Under `bands.floor` it stands on the floor, exactly flat (spires01's plain
-//! at 60, spires02's basins at 61); over the next `bands.ramp` it rises to the terrace (66) on a
-//! ramp that eases out at the top; on to `bands.terrace` it stands on the terrace, exactly flat;
-//! past it a steep wall over `bands.wall` lifts it to the upland, a base with cone domes on top
-//! that fade in over `bands.cones`. The highest domes are cut flat at `cap.to`.
+//! The dry ground of both paths: a level noise picks one of a few flat levels
+//! for every column.
 
 use serde::Deserialize;
 
@@ -11,13 +7,12 @@ use super::Fractal;
 use crate::adventure::shapes::toolbox::detmath::turn;
 use crate::worldgen::{mix, smoothstep};
 
-/// The salts of its noises and lattice (ours).
+/// The salts of its noises and lattice.
 const LEVEL: u64 = 0x5E_1E7E_0001;
 const UPLAND: u64 = 0x5E_1E7E_0002;
 const CONES: u64 = 0x5E_1E7E_0003;
 
-/// How far a cone's point strays from its square's centre: 0.15 to 0.85 of the square (survey
-/// 5.1).
+/// How far a cone's point strays from its square's centre: 0.15 to 0.85 of the square.
 const CONE_JITTER: f64 = 0.7;
 
 /// A row's dry ground (data/shapes/spires.yaml `params`).
@@ -28,7 +23,6 @@ pub(super) struct Levels {
     pub(super) floor: f64,
     /// The terrace's exact `y`.
     terrace: f64,
-    /// The level noise.
     level: Fractal,
     bands: Bands,
     upland: Upland,
@@ -36,9 +30,9 @@ pub(super) struct Levels {
     cap: Cap,
 }
 
-/// Where the level noise changes level (survey 5.1's `a`, `da`, `b`, `db`, `dd`): the floor
-/// under `floor`, the ramp over the next `ramp`, the terrace to `terrace`, the wall over the
-/// next `wall`, the cones fading in over the `cones` after it.
+/// Where the level noise changes level (the capture fit's `a`, `da`, `b`, `db`, `dd`). The floor
+/// lies under `floor` and the ramp over the next `ramp`. The terrace runs to `terrace` and the
+/// wall over the next `wall`, and the cones fade in over the `cones` after it.
 #[derive(Debug, Clone, Copy, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Bands {
@@ -60,13 +54,11 @@ struct Upland {
     noise: Option<Fractal>,
 }
 
-/// Cone domes (survey 5.1, the exe's `bomb` of cones): at most one per square of a lattice of
-/// `cell`, kept at the rate `keep`; its radius `r` drawn uniform in `radius`, its peak in `height`
-/// eased by `skew` (uniform at 0, more low cones and a few tall ones toward 1), its outline an
-/// ellipse of axis ratio uniform in `aspect` (the same area as the circle of `r`) in any
-/// direction. Its value is `peak · ease(t, bowl)`, `t` = `1 − d / r`, `d` the elliptic distance:
-/// a straight cone at `bowl` 0, hollow flanks (gentle feet, a steep tip) toward 1. The domes'
-/// value is the highest cone's.
+/// Cone domes (the exe's `bomb` of cones): at most one per square of a lattice of `cell`, kept at
+/// the rate `keep`. A dome's radius `r` is drawn uniform in `radius`. Its peak is drawn in
+/// `height`, eased by `skew` (uniform at 0, more low cones and a few tall ones toward 1). Its
+/// outline is an ellipse of axis ratio uniform in `aspect` (the same area as the circle of `r`),
+/// turned in any direction.
 #[derive(Debug, Clone, Copy, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Cones {
@@ -189,7 +181,7 @@ impl Cones {
     }
 }
 
-/// `u` (0 to 1) eased toward `u²` by `k` (0 to 1): `u (1 − k + k u)`.
+/// `u` (0 to 1) eased toward `u^2` by `k` (0 to 1): `u (1 - k + k u)`.
 fn ease(u: f64, k: f64) -> f64 {
     u * (1.0 - k + k * u)
 }

@@ -15,9 +15,9 @@ pub const FLOW_LIMIT_DEFAULT: u32 = 50;
 pub const GIFT_ITEMS_MAX: usize = 10;
 /// The longest a `claims.grant_all` gift waits, in days.
 pub const GIFT_DAYS_MAX: u32 = 365;
-/// How long a `claims.grant_all` gift waits without `days` (ours).
+/// How long a `claims.grant_all` gift waits without `days`.
 pub const GIFT_DAYS_DEFAULT: u32 = 14;
-/// Shortest and longest code an admin chooses for `redeem.create`, in letters and digits (ours).
+/// Shortest and longest code an admin chooses for `redeem.create`, in letters and digits.
 pub const REDEEM_CODE_CHARS: std::ops::RangeInclusive<usize> = 4..=24;
 
 /// Parameters of `account.restore`.
@@ -372,7 +372,7 @@ pub struct TradeHistoryRow {
 pub struct GrantedAll {
     /// The accounts given it: every allowed one.
     pub accounts: u64,
-    /// Those whose player was in a world, and was told at once.
+    /// How many of them had a player in a world who was notified at once.
     pub online: u64,
     /// When it expires.
     pub expires: Timestamp,

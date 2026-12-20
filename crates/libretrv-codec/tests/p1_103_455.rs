@@ -286,7 +286,7 @@ fn redaction_replaces_marked_values() {
     }
 }
 
-/// An entity as S1 lays them out (docs/research/s1-gameplay-messages.md section 12.2), with `name` as
+/// An entity as S1 lays them out, with `name` as
 /// field 2 of the second section of component 0, then one more component.
 fn entity(name: &str) -> Vec<u8> {
     let mut body = vec![

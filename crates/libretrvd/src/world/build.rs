@@ -1,74 +1,5 @@
 //! Block edits on the wire: what a player's build
 //! requests are, how a block becomes a map cell, and the wear of damaged blocks.
-//!
-//! # Requests
-//!
-//! The client names no block id (FACT, docs/research/wire-decode-server-features.md section 1.1):
-//! it begins an interaction with the item it holds (`BeginOrQueueInteraction`, the item's prefab
-//! path), and the item RPCs of that interaction (same counter) carry positions in their payload
-//! (`crate::world::actions`):
-//!
-//! | RPC (component) | Payload | Request |
-//! |---|---|---|
-//! | `SetPlacement` (50) | `(vec3 from, vec3 to, int rotation, int value)` | [`BuildRequest::Place`] of the held block item on the line of cells from the first vec3 to the second ([`line_cells`]), each cell's data word carrying the rotation and the value ([`tool_bits`]); [`BuildRequest::PlaceObject`] of a held item that places an object (`libretrv_world::ObjectCatalog`) on the first vec3, turned by the fourth parameter |
-//! | `DamageBlocks` (69) | `(list[vec3])` | [`BuildRequest::Damage`] of each block |
-//! | `ConfirmBlockDestruction` (69) | `(vec3)` | [`BuildRequest::Destroy`]; on a placed object's cell, its pick-up |
-//! | `SetTarget` (69) | `(vec3)` | none (no answer OBSERVED) |
-//!
-//! The world host carries a request out against libretrv-world ([`super::host::WorldHost::build`]),
-//! only within [`BUILD_REACH`] of where libretrv-world has the player.
-//!
-//! # Dragged lines
-//!
-//! The building tool places a line of blocks between `SetPlacement`'s two corners (FACT 457: the
-//! apply `FUN_14077f260`, the authority's too through `FUN_14077fbb0`): `FUN_14077ebc0` walks the
-//! cells a line from the first corner's centre to the second's crosses (`FUN_140903c60`, a voxel
-//! traversal, [`line_cells`]), at most a cap of them, `min(the player's count of the item, 20)`
-//! (`FUN_14077ef20`; INFERRED that the count is the build bag's), 1 for a block of kind 177 or an
-//! item with the component of index 0x1ED (wire 0x3DA). A line the cap or a cell's check stops
-//! before its second corner is refused whole; else every cell gets the block, with the same data
-//! word. trvd's checks of a cell are a placement's: free, within reach, a cell the player may build
-//! on ([`super::host::WorldHost::build`]). WIKI: patch 7/7/15, "click and drag".
-//!
-//! # Frameworks
-//!
-//! A framework item (`libretrv_content::tables::ItemDef::framework`) sends `SetPlacement (vec3
-//! cell, int rotation)` (FACT 457, the tool `FUN_1401330b0`); trvd builds its blueprint at once
-//! with its model origin on the cell, turned by the rotation's quarter turns as a placed object is
-//! ([`super::stamp::framework_turn`]; INFERRED both), through libretrv-world's frameworks.
-//!
-//! # Placed objects
-//!
-//! A held item that places an object is placed as an object spawned from the prefab its placement
-//! material names, turned by `SetPlacement`'s fourth parameter in quarter turns (INFERRED from one
-//! OBSERVED placement; docs/research/protocol-map/world.md section 2.1). A placement takes the held
-//! item from the build bag, and the owner's pick-up gives it back (docs/research/drops.md).
-//!
-//! # Blocks as map cells
-//!
-//! A map cell holds a block kind, a data word and a light word ([`libretrv_content::kiwi::Cell`]).
-//! [`libretrv_world::material_cell`] is the one place a material becomes a cell, and
-//! [`libretrv_world::Instance::cell_at`] the one place that says which cell the client sees at a
-//! position (docs/research/s9-map-columns.md section 12):
-//!
-//! - kind: the material's block type (OBSERVED in 22 kinds of the captured maps).
-//! - data: the material's value (`0xRRGGBB` or a variant index) in bits 0-23, 0 above (OBSERVED:
-//!   every solid cell of kinds 1 to 3 of the s1b entry, docs/research/protocol-map/world.md section
-//!   2.3). UNKNOWN for the colour kinds (18 glass, 24 placeable colour, 55 glowing).
-//! - light: 0 for a block, sky light 15 for air (OBSERVED in most cells, s9 section 3).
-//!
-//! Which override list carries what is in [`protocol::override_lists`] (FACT for 103-457).
-//!
-//! # Wear
-//!
-//! `DamageBlocks` wears a block down as the client does (FACT, docs/research/protocol-map/mining.md
-//! sections 1 and 2): each hit of the block tool does [`hit_damage`] of the player's stat 14,
-//! `trunc(stat14 × 0.1)`, sent as `MAPDATA_BLOCK_DAMAGE` with [`BLOCK_TOOL_POWER`] and the hitter
-//! ([`protocol::block_damage`]). No hit is taken that the client would refuse (section 2.2), and
-//! libretrv-world decides each hit and keeps the wear ([`libretrv_world::wear`]). A block that still
-//! stands heals in fifths, the first tuning.yaml's `wear.regrow_after_ms` after its last hit, each
-//! as one damage message with the negative amount and no actor (OBSERVED form and steps,
-//! docs/research/s1-gameplay-messages.md section 6.2 and the Radiant Ruins capture).
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -82,39 +13,38 @@ use super::net_event::{self, Param};
 use crate::protocol::{self, CellOverride};
 
 /// How far from the player's feet a placement may reach, in blocks (straight-line distance to the
-/// block's centre); ours.
+/// block's centre).
 pub(crate) const BUILD_REACH: f32 = 12.0;
 
 /// How far a hit or a destruction may reach: generous, since ranged attacks break blocks from afar
-/// and a refusal puts a block the client already took away back (mined blocks must stay gone); ours.
+/// and a refusal puts a block the client already took away back (mined blocks must stay gone).
 pub(crate) const BREAK_REACH: f32 = 64.0;
 
-/// Most blocks one `DamageBlocks` names that are taken; ours (S1's carried one each).
+/// Most blocks one `DamageBlocks` names that are taken. The official client names one each.
 pub(crate) const MAX_DAMAGE_CELLS: usize = 16;
 
-/// The stat the block tool's damage reads: 14, the exe's Mining, the game's Lasermancy (FACT, the
-/// stat getter `FUN_1408f2530(stats, 0xE)`, docs/research/protocol-map/mining.md section 1.1).
+/// The stat the block tool's damage reads: 14, the exe's Mining, the game's Lasermancy (the
+/// stat getter `FUN_1408f2530(stats, 0xE)`).
 pub(crate) const MINING_STAT: usize = 14;
 
 /// The block tool's power, its `DamageParameters` field 2: a block of a higher hardness takes no
-/// damage (OBSERVED in the install's `prefabs/ability_delete_block.binfab`, component 0x8A; the
-/// rule FACT, mining.md section 2.2). trvd sends it as `MAPDATA_BLOCK_DAMAGE` field 4, where the
-/// official server put it (OBSERVED, mining.md section 1.5).
+/// damage (seen in the install's `prefabs/ability_delete_block.binfab`, component 0x8A; the
+/// rule). trvd sends it as `MAPDATA_BLOCK_DAMAGE` field 4, where the official server put it.
 pub(crate) const BLOCK_TOOL_POWER: u32 = 300;
 
-/// The block tool's damage type: mining (FACT, mining.md: `ability_delete_block` f11 3).
+/// The block tool's damage type: mining (`ability_delete_block` f11 3).
 pub(crate) const BLOCK_TOOL_TYPE: i64 = libretrv_content::tables::MINING_DAMAGE_TYPE;
 
-/// The block tool's factor of the Mining term, `DamageParameters` field 12 (OBSERVED: 1.0 in the
-/// tool's prefab, mining.md section 1).
+/// The block tool's factor of the Mining term, `DamageParameters` field 12 (1.0 in the
+/// tool's prefab).
 const BLOCK_TOOL_FACTOR: f32 = 1.0;
 
-/// The block tool's own damage, `DamageParameters` field 31 (OBSERVED: 0 in the tool's prefab).
+/// The block tool's own damage, `DamageParameters` field 31 (0 in the tool's prefab).
 const BLOCK_TOOL_DAMAGE: f32 = 0.0;
 
 /// What one hit of the block tool does to a block for a player whose stat 14 is `stat14`: the
-/// client's own amount, `trunc((float)(stat14 × f12) × 0.1 + f31)`, 0 when that is not above 0
-/// (FACT, `FUN_140765c00`, mining.md section 1.1).
+/// client's own amount, `trunc((float)(stat14 * f12) * 0.1 + f31)`, 0 when that is not above 0
+/// (`FUN_140765c00`).
 pub(crate) fn hit_damage(stat14: f32) -> u32 {
     // The client multiplies in single precision, by the double 0.1, and goes back to a float.
     let damage =
@@ -128,36 +58,35 @@ pub(crate) fn hit_damage(stat14: f32) -> u32 {
 }
 
 /// Most stored edits sent to a player when it enters a world (nearest first): one full blueprint
-/// stamp ([`super::stamp::MAX_STAMP_VOXELS`]); ours.
+/// stamp ([`super::stamp::MAX_STAMP_VOXELS`]).
 pub(crate) const MAX_ENTRY_EDITS: usize = super::stamp::MAX_STAMP_VOXELS;
 
-/// Most bytes of the messages that share one frame (`super::host::Lane`); ours. The official
-/// server batched its map data except the columns (OBSERVED, docs/research/s1-capture-results.md
-/// section 5; docs/research/wire-decode-connection-world.md section 9).
+/// Most bytes of the messages that share one frame (`super::host::Lane`). The official
+/// server batched its map data except the columns.
 pub(crate) const MAP_FRAME_BYTES: usize = 64 * 1024;
 
-/// Edge of a map chunk in blocks (FACT, s9 section 1).
+/// Edge of a map chunk in blocks (s9 section 1).
 const CHUNK_EDGE: i32 = 16;
 
-/// Most cells a dragged line places (FACT 457 `FUN_14077ef20`, module docs).
+/// Most cells a dragged line places (build 457 `FUN_14077ef20`).
 pub(crate) const MAX_LINE: usize = 20;
 
-/// The block kind a line of which is one cell (FACT 457 `FUN_14077ef20`: type 177).
+/// The block kind a line of which is one cell (build 457 `FUN_14077ef20`: type 177).
 pub(crate) const SINGLE_KIND: u16 = 177;
 
-/// The component wire id whose item places one cell at a time (FACT 457 `FUN_14077ef20`: index
+/// The component wire id whose item places one cell at a time (build 457 `FUN_14077ef20`: index
 /// 0x1ED, wire id twice the index).
 pub(crate) const SINGLE_COMPONENT: u64 = 0x3DA;
 
-/// The building tool's bits of a placed cell's data word, wire bits 24 to 28 (FACT 457
-/// `FUN_14077f260`, docs/research/protocol-map/world.md section 2.1).
+/// The building tool's bits of a placed cell's data word, wire bits 24 to 28 (build 457
+/// `FUN_14077f260`).
 pub(crate) const TOOL_MASK: u32 = 0x1F00_0000;
 
-/// A build request of one player (module docs).
+/// A build request of one player.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum BuildRequest {
     /// Place the block the held item at `item` (its prefab path) places
-    /// ([`BlockCatalog::item_block`]) at `pos`, or on the line from `pos` to `to` (module docs),
+    /// ([`BlockCatalog::item_block`]) at `pos`, or on the line from `pos` to `to`,
     /// each cell's data word carrying `tool` in its bits 24 to 28 ([`tool_bits`]).
     Place {
         pos: [i32; 3],
@@ -166,14 +95,14 @@ pub(crate) enum BuildRequest {
         tool: u32,
     },
     /// Place the object the held item at `item` places on the cell `pos`, turned by
-    /// `orientation` (`SetPlacement`'s fourth parameter; module docs).
+    /// `orientation` (`SetPlacement`'s fourth parameter).
     PlaceObject {
         pos: [i32; 3],
         item: Bytes,
         orientation: i64,
     },
     /// Build the framework of the held item at `item` (its prefab path), the blueprint `name`, on
-    /// the cell `pos`, turned by `rotation` (module docs); `blueprint` is that blueprint once the
+    /// the cell `pos`, turned by `rotation`; `blueprint` is that blueprint once the
     /// connection has read it off the async runtime.
     Framework {
         pos: [i32; 3],
@@ -201,8 +130,7 @@ impl BuildRequest {
     }
 }
 
-/// An item RPC payload's parameters: the nested parameters before the final `0x00`
-/// (s7-net-events section 3.1).
+/// An item RPC payload's parameters: the nested parameters before the final `0x00`.
 pub(crate) fn payload_params(payload: &[u8]) -> Option<Vec<Param>> {
     let inner = payload.strip_suffix(&[0x00]).unwrap_or(payload);
     net_event::parse_params(inner).ok()
@@ -220,9 +148,9 @@ fn block_of(value: &Param) -> Option<[i32; 3]> {
     ])
 }
 
-/// `SetPlacement`'s block and its fourth parameter, the orientation (0 when it is missing or not
-/// an int). OBSERVED in S1: the ints (0, 0) with the 5 blocks, (0, 1) with the crafting station,
-/// whose spawn came turned a quarter (docs/research/s9-map-columns.md section 14).
+/// `SetPlacement`'s block and its fourth parameter, the orientation (0 when it's missing or not
+/// an int). In S1 the ints were (0, 0) with the 5 blocks, and (0, 1) with the crafting station,
+/// whose spawn came turned a quarter.
 pub(crate) fn placement(payload: &[u8]) -> Option<([i32; 3], i64)> {
     match payload_params(payload)?.as_slice() {
         [first @ Param::Vec3(_), Param::Vec3(_), rest @ ..] => {
@@ -236,7 +164,7 @@ pub(crate) fn placement(payload: &[u8]) -> Option<([i32; 3], i64)> {
     }
 }
 
-/// A framework's `SetPlacement`: its cell and rotation, `(vec3, int)` (FACT 457 `FUN_1401330b0`),
+/// A framework's `SetPlacement`: its cell and rotation, `(vec3, int)` (build 457 `FUN_1401330b0`),
 /// or the building tool's `(vec3, vec3, int, int)` read as [`placement`]; a missing int reads 0.
 pub(crate) fn framework_placement(payload: &[u8]) -> Option<([i32; 3], i64)> {
     match payload_params(payload)?.as_slice() {
@@ -276,24 +204,23 @@ pub(crate) fn placement_line(payload: &[u8]) -> Option<([i32; 3], [i32; 3], i64,
 }
 
 /// The building tool's bits of the data word of a cell it places turned by `rotation` with the
-/// value `value`: `(rotation & 7) << 24 | (value & 3) << 27` (FACT 457 `FUN_14077f260`; the
-/// client's own tool starts with value 3, `FUN_140778d50`).
+/// value `value`: `(rotation & 7) << 24 | (value & 3) << 27` (build 457 `FUN_14077f260`). The
+/// client's own tool starts with value 3 (`FUN_140778d50`).
 pub(crate) fn tool_bits(rotation: i64, value: i64) -> u32 {
     // Masked to 3 and 2 bits, each fits.
     ((rotation & 7) as u32) << 24 | ((value & 3) as u32) << 27
 }
 
 /// The data word of a placed cell of `material_data` with the tool's bits `tool`: the material's
-/// value in bits 0 to 23, the tool's in 24 to 28 (`(data & 0xE0FFFFFF) | tool`, FACT 457).
+/// value in bits 0 to 23, the tool's in 24 to 28 (`(data & 0xE0FFFFFF) | tool`, build 457).
 pub(crate) fn placed_word(material_data: u32, tool: u32) -> u32 {
     (material_data & !TOOL_MASK) | (tool & TOOL_MASK)
 }
 
-/// The cells a dragged line from `from` to `to` places, in order, at most `cap` (module docs):
-/// the client's own walk (FACT 457 `FUN_140903c60` with `FUN_140780050`), each cell crossed by the
-/// segment between the corners' centres, stepping along the axis whose next boundary is nearest
-/// (ties to y, then z before x). `None` when the cap stops it before `to`, as the client refuses
-/// it whole.
+/// The cells a dragged line from `from` to `to` places, in order, at most `cap`: the client's own
+/// walk (build 457 `FUN_140903c60` with `FUN_140780050`). It takes each cell crossed by the segment
+/// between the corners' centres. It steps along the axis whose next boundary is nearest (ties to y,
+/// then z before x).
 pub(crate) fn line_cells(from: [i32; 3], to: [i32; 3], cap: usize) -> Option<Vec<[i32; 3]>> {
     let mut cells: Vec<[i32; 3]> = Vec::new();
     // The visit: false once the cap is reached, the walk then stopped.
@@ -356,7 +283,7 @@ pub(crate) fn line_cells(from: [i32; 3], to: [i32; 3], cap: usize) -> Option<Vec
     (walked && !short).then_some(cells)
 }
 
-/// Quarter turns of a placed object from `SetPlacement`'s orientation int (module docs).
+/// Quarter turns of a placed object from `SetPlacement`'s orientation int.
 pub(crate) fn quarter_turns(orientation: i64) -> u8 {
     // `rem_euclid(4)` is 0 to 3.
     orientation.rem_euclid(4) as u8
@@ -389,8 +316,8 @@ pub(crate) fn item_block(blocks: &BlockCatalog, path: &[u8]) -> Option<BlockId> 
     blocks.item_block(std::str::from_utf8(path).ok()?)
 }
 
-/// The minimum corner of the 16³ chunk holding `pos`, and the cell's index in it,
-/// `y·256 + z·16 + x` (OBSERVED order, s9 section 7).
+/// The minimum corner of the 16^3 chunk holding `pos`, and the cell's index in it,
+/// `y * 256 + z * 16 + x`.
 pub(crate) fn chunk_cell(pos: [i32; 3]) -> ([i32; 3], u16) {
     let corner = pos.map(|v| v.div_euclid(CHUNK_EDGE) * CHUNK_EDGE);
     let [x, y, z] = pos.map(|v| v.rem_euclid(CHUNK_EDGE));
@@ -406,7 +333,7 @@ pub(crate) fn block_changes(cells: impl IntoIterator<Item = ([i32; 3], Cell)>) -
 }
 
 /// [`block_changes`] whose list 4 carries `bodies`, the block entities of their cells
-/// ([`protocol::block_change_with`]), list 4 alone where no cell of its chunk changed (OBSERVED).
+/// ([`protocol::block_change_with`]), list 4 alone where no cell of its chunk changed.
 pub(crate) fn block_changes_with(
     cells: impl IntoIterator<Item = ([i32; 3], Cell)>,
     bodies: impl IntoIterator<Item = ([i32; 3], Arc<[u8]>)>,
@@ -484,8 +411,8 @@ mod tests {
     }
 
     #[test]
-    fn payloads_read_as_the_captures_show_them() {
-        // SetPlacement (vec3, vec3, int, int)·00, 17 to 19 B in S1.
+    fn payloads_match_captures() {
+        // SetPlacement (vec3, vec3, int, int) * 00, 17 to 19 B in S1.
         let place = payload(&[
             Param::Vec3([70, 91, -12]),
             Param::Vec3([69, 91, -10]),
@@ -504,7 +431,7 @@ mod tests {
         assert_eq!(quarter_turns(-1), 3);
         assert_eq!(placement_line(&payload(&[Param::Vec3([1, 2, 3])])), None);
         assert_eq!(placement_line(b"\x00"), None);
-        // DamageBlocks (list[vec3])·00: `16 02 01 10 <x y z> 00`.
+        // DamageBlocks (list[vec3]) * 00: `16 02 01 10 <x y z> 00`.
         let damage = [
             0x16, 0x02, 0x01, 0x10, 0x80, 0x01, 0xa0, 0x01, 0x81, 0x01, 0x00,
         ];
@@ -513,7 +440,7 @@ mod tests {
         let blocks = damaged_blocks(&payload(&[Param::List(many)])).unwrap();
         assert_eq!(blocks.len(), MAX_DAMAGE_CELLS);
         assert_eq!(damaged_blocks(&payload(&[Param::List(Vec::new())])), None);
-        // ConfirmBlockDestruction and SetTarget (vec3)·00.
+        // ConfirmBlockDestruction and SetTarget (vec3) * 00.
         assert_eq!(
             target_block(&payload(&[Param::Vec3([5, 6, 7])])),
             Some([5, 6, 7])
@@ -528,7 +455,7 @@ mod tests {
     }
 
     #[test]
-    fn a_frameworks_placement_and_blueprint_name_read() {
+    fn reads_framework_placement() {
         let short = payload(&[Param::Vec3([3, 4, 5]), Param::Int(2)]);
         assert_eq!(framework_placement(&short), Some(([3, 4, 5], 2)));
         let bare = payload(&[Param::Vec3([3, 4, 5])]);
@@ -551,7 +478,7 @@ mod tests {
     }
 
     #[test]
-    fn a_drag_walks_the_clients_line_and_is_refused_past_its_cap() {
+    fn drag_follows_client_line() {
         let line = payload(&[
             Param::Vec3([0, 5, 0]),
             Param::Vec3([6, 5, 0]),
@@ -587,7 +514,7 @@ mod tests {
     }
 
     #[test]
-    fn cells_group_into_one_change_per_chunk() {
+    fn cells_group_per_chunk() {
         let cell = |kind| Cell {
             kind,
             data: 1,
@@ -622,7 +549,7 @@ mod tests {
     }
 
     #[test]
-    fn reach_is_measured_to_the_blocks_centre() {
+    fn reach_measured_to_centre() {
         let at = [10.0, 80.0, 10.0];
         assert!(within_reach(at, [10, 80, 10]));
         assert!(within_reach(at, [21, 80, 10]));
@@ -634,8 +561,8 @@ mod tests {
     }
 
     #[test]
-    fn the_block_tool_does_the_clients_own_damage() {
-        // trvd's stat 14 of 1,000 does 100 a hit; under 10 does nothing (mining.md section 1.1).
+    fn block_tool_matches_client_damage() {
+        // trvd's stat 14 of 1,000 does 100 a hit; under 10 does nothing.
         assert_eq!(hit_damage(1000.0), 100);
         assert_eq!(hit_damage(250.0), 25);
         assert_eq!(hit_damage(1001.0), 100, "truncated");

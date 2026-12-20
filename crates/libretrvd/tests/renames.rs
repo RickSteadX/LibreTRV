@@ -1,6 +1,6 @@
-//! Renames end to end (`crate::renames`): a made-up Club Rename Tag renames its Master's club and
-//! a made-up Name Change Card its player, each used up, a refused name keeping it; the player's
-//! next login carries the new name to the others; an admin renames an account.
+//! Renames end to end (`crate::renames`). A made-up Club Rename Tag renames its Master's club and
+//! a made-up Name Change Card its player, each used up, a refused name keeping it. The player's
+//! next login carries the new name to the others. An admin renames an account.
 
 mod support;
 
@@ -151,7 +151,7 @@ async fn heard(player: &mut Player) -> (String, String) {
 /// A tag renames the club, a card the player; a refusal keeps either; both are used up; the
 /// player's next login carries its new name; an admin renames the other player, who leaves.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_name_change_card_renames_its_player_and_a_tag_its_club() {
+async fn card_renames_player_tag_club() {
     let harness = Harness::start_with(Options {
         world_content: Some(content()),
         prepare: Some(Box::new(prepare)),
@@ -239,7 +239,7 @@ async fn a_name_change_card_renames_its_player_and_a_tag_its_club() {
         "{prefabs:?}"
     );
 
-    // The client leaves to log in again (FACT); B hears it under its new name.
+    // The client leaves to log in again; B hears it under its new name.
     drop(a);
     harness.wait_for_sessions(1).await;
     let mut a = enter(&harness, GLYPH_A, EMAIL_A, 83).await;

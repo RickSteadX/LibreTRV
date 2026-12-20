@@ -1,8 +1,8 @@
-//! The judge on made-up snapshots of a step of 16 players in one tier world: a clean step passes,
-//! leaving out what the run counted before it; staleness fails a step and receipt latency, a
-//! diagnostic, does not; the load generator's lag, or outboxes dropping while it is busy, make a
-//! step invalid; a step without relay pairs reads no data, and one with few samples is thin; a
-//! tick wait far past its limit over the last 10 s stops a step early; and low memory or the OOM
+//! The judge on made-up snapshots of a step of 16 players in one tier world. A clean step passes,
+//! leaving out what the run counted before it. Staleness fails a step, and receipt latency, a
+//! diagnostic, does not. The load generator's lag, or outboxes dropping while it is busy, make a
+//! step invalid. A step without relay pairs reads no data, and one with few samples is thin. A
+//! tick wait far past its limit over the last 10 s stops a step early. Low memory or the OOM
 //! killer abort the run. Every value is made up.
 
 use std::collections::BTreeMap;
@@ -130,7 +130,7 @@ fn first_breach(judgement: &Judgement) -> (Outcome, &str) {
 }
 
 #[test]
-fn a_step_is_judged_by_what_the_players_saw_and_apart_when_the_bench_or_machine_limited_it() {
+fn judges_steps_by_player_view() {
     let quiet = judged(|_| {});
     assert_eq!(quiet.outcome, Outcome::Pass, "{quiet:?}");
     assert!(

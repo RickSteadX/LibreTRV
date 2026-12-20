@@ -1,11 +1,7 @@
-//! The Shadow Tower: six floors, one Titan each, and a floor's plan of rooms (WIKI: three
+//! The Shadow Tower: six floors, one Titan each, and a floor's plan of rooms (wiki: three
 //! dungeons, then the Titan's room, the Pinnacle). data/shadow_tower.yaml holds what no install
-//! file holds ([`TowerData`]); floor_sets.binfab each floor's flux, levels and world tags by
-//! difficulty ([`FloorSets`]). The rooms are kits: the dungeons a pool of them, each
-//! Pinnacle and the lobby a folder of pieces read rooted at one
-//! ([`libretrv_content::dungeon::load_rooted`]). A plan's draws are ours. The lobby's and the
-//! Pinnacles' stations ([`Station`]) open portals ([`Portal`]) that the registry keeps while their
-//! runs live.
+//! file holds ([`TowerData`]). floor_sets.binfab holds each floor's flux, levels and world tags
+//! by difficulty ([`FloorSets`]).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, LazyLock};
@@ -25,21 +21,21 @@ use crate::pads::{Pads, Station};
 use crate::worldgen::mix;
 use crate::worlds::ZoneLevel;
 
-/// The lobby's name in the store (ours).
+/// The lobby's name in the store.
 pub const LOBBY_NAME: &str = "shadowtower_lobby";
 
-/// How many seeds a plan assembles a room's kit with before it passes the kit over (ours).
+/// How many seeds a plan assembles a room's kit with before it passes the kit over.
 pub const ROOM_DRAWS: u32 = 64;
 
-/// The text of a station's opening refused short of the flux (FACT: "Not enough flux"; the client
-/// never shows it, ours to send it).
+/// The text of a station's opening refused short of the flux ("Not enough flux"; the client
+/// never shows it on its own, so trvd sends it).
 pub const NO_FLUX: &str = "$ShadowTower_NoFlux";
 
-/// The text of a station's opening refused for any other reason (FACT: "Can't enter the floor";
-/// ours to send it).
+/// The text of a station's opening refused for any other reason ("Can't enter the floor";
+/// trvd sends it).
 pub const NO_FLOOR: &str = "$ShadowTower_NoFloor";
 
-/// The difficulties' names, Normal, Hard, Ultra (FACT: "NORMAL", "HARD", "ULTRA").
+/// The difficulties' names, Normal, Hard, Ultra ("NORMAL", "HARD", "ULTRA").
 pub const DIFFICULTIES: [&str; 3] = [
     "$ShadowTower_DifficultyNormal",
     "$ShadowTower_DifficultyHard",
@@ -47,7 +43,6 @@ pub const DIFFICULTIES: [&str; 3] = [
 ];
 
 /// A floor's difficulty, in floor_sets' order, which the data's lists follow (`as usize`).
-#[allow(missing_docs)] // the client's names
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Difficulty {
     Normal,
@@ -62,7 +57,6 @@ impl Difficulty {
 
 /// A floor type: its first skulls' quest's name (0xC0 f21, [`crate::world_quests`]) and waves,
 /// each prefab with its count.
-#[allow(missing_docs)] // shadow_tower.yaml's keys
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct FloorType {
@@ -105,7 +99,6 @@ impl RoomKind {
 }
 
 /// A room's next portal: the closed prefab it stands as until the room's clear, and the open one.
-#[allow(missing_docs)] // shadow_tower.yaml's keys
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Next {
@@ -114,7 +107,6 @@ pub struct Next {
 }
 
 /// A kit folder without a `.dungeon` file and its root piece: a Titan's room, the lobby.
-#[allow(missing_docs)] // shadow_tower.yaml's keys
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Rooted {
@@ -124,7 +116,6 @@ pub struct Rooted {
 
 /// A Pinnacle's quest's own ([`crate::skulls`]): its text while its fight runs, and the size of
 /// its region, a box over the arena, in blocks.
-#[allow(missing_docs)] // shadow_tower.yaml's keys
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct FloorQuest {
@@ -134,7 +125,6 @@ pub struct FloorQuest {
 
 /// A floor: its floor set, its Titan, its Pinnacle's quest, and its vault's items and weekly souls
 /// by difficulty (its Titan's phases are its prefab's 0x270).
-#[allow(missing_docs)] // shadow_tower.yaml's keys
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Floor {
@@ -148,25 +138,25 @@ pub struct Floor {
     /// The list its clear's `OnFloorSetCompleted` carries.
     pub clear_list: Vec<i64>,
     pub pinnacle: Rooted,
-    /// The zone name its Pinnacle shows (FACT, the zone keys).
+    /// The zone name its Pinnacle shows (the zone keys).
     #[serde(default = "pinnacle_zone")]
     pub zone: String,
-    /// The lighting its Pinnacle's zone shows (OBSERVED, the 103-463 capture's six Pinnacles).
+    /// The lighting its Pinnacle's zone shows (the 103-463 capture's six Pinnacles).
     #[serde(default = "pinnacle_lighting")]
     pub lighting: String,
     pub loot: [String; 3],
     pub souls: BTreeMap<String, [u32; 3]>,
 }
 
-/// A Pinnacle's zone name unless its floor names another (FACT, the language's "Shadow Pinnacle").
+/// A Pinnacle's zone name unless its floor names another (the language's "Shadow Pinnacle").
 pub const PINNACLE_ZONE: &str = "$Objective_ShadowPinnacle";
 
 fn pinnacle_zone() -> String {
     PINNACLE_ZONE.to_owned()
 }
 
-/// A Pinnacle's zone lighting unless its floor names another (OBSERVED: 5 of the 6 Pinnacles of
-/// the 103-463 capture; the Altar of the Moon's `lunar`).
+/// A Pinnacle's zone lighting unless its floor names another, as the Altar of the
+/// Moon's `lunar` does.
 pub const PINNACLE_LIGHTING: &str = "prefabs/zonelighting/undead";
 
 fn pinnacle_lighting() -> String {
@@ -187,7 +177,6 @@ pub struct PinnacleZone {
 
 /// The Titans' and their summons' numbers by prefab, which take the place of the tiers' for them
 /// ([`TitanStats::at`]).
-#[allow(missing_docs)] // shadow_tower.yaml's keys
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct TitanStats {
@@ -197,7 +186,6 @@ pub struct TitanStats {
 }
 
 /// A prefab's numbers at the level they were seen at.
-#[allow(missing_docs)] // shadow_tower.yaml's keys
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct TitanRow {
@@ -223,12 +211,10 @@ pub struct MobNumbers {
 }
 
 impl TitanStats {
-    /// The numbers of a mob of `prefab` at `level`: its row's, its health and stat 12 grown from
-    /// its row's level to `level` as an ordinary mob's grow in `tiers` (mob_tiers.yaml: health
-    /// times health(`level`) over health(row level), stat 12 times outgoing(`level`) over
-    /// outgoing(row level); ours, INFERRED).
-    /// At its row's level both ratios are 1, so the OBSERVED row holds exactly. `None` for a
-    /// prefab without a row.
+    /// The numbers of a mob of `prefab` at `level`: its row's. Its health and stat 12 grow from
+    /// its row's level to `level` as an ordinary mob's grow in `tiers`. In mob_tiers.yaml,
+    /// health goes times health(`level`) over health(row level). Stat 12 goes times
+    /// outgoing(`level`) over outgoing(row level). This scaling is a guess.
     #[must_use]
     pub fn at(&self, tiers: &MobTiers, prefab: &str, level: u8) -> Option<MobNumbers> {
         let row = self.rows.get(prefab)?;
@@ -249,7 +235,6 @@ impl TitanStats {
 }
 
 /// The vault's reach and answer ([`crate::locks`]).
-#[allow(missing_docs)] // shadow_tower.yaml's keys
 #[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Vault {
@@ -259,7 +244,6 @@ pub struct Vault {
 
 /// How a run's elites drop its key's fragments: at `chance` percent, `counts` of each
 /// ingredient of the recipe that makes the run's key ([`TowerData::with_recipes`]).
-#[allow(missing_docs)] // shadow_tower.yaml's keys
 #[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Fragments {
@@ -269,7 +253,6 @@ pub struct Fragments {
 
 /// The key molds, and the category under which they list the keys' recipes
 /// ([`TowerData::key_recipes`]) beside their own.
-#[allow(missing_docs)] // shadow_tower.yaml's keys
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Molds {
@@ -299,7 +282,6 @@ impl KeyRule {
 }
 
 /// data/shadow_tower.yaml, read and checked.
-#[allow(missing_docs)] // shadow_tower.yaml's keys
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct TowerData {
@@ -373,17 +355,13 @@ pub struct TowerData {
 
 const TOWER_YAML: &str = include_str!("../../../data/shadow_tower.yaml");
 
-/// A floor's souls once a week (WIKI, the Titans' pages: "for the first time each week").
+/// A floor's souls once a week (wiki, the Titans' pages: "for the first time each week").
 fn official_souls_per_week() -> u32 {
     1
 }
 
 impl TowerData {
     /// The data file built into the binary.
-    ///
-    /// # Panics
-    ///
-    /// Never: the tower's test reads it.
     pub fn builtin() -> &'static Self {
         static BUILTIN: LazyLock<TowerData> =
             LazyLock::new(|| TowerData::parse(TOWER_YAML).expect("built-in tower data"));
@@ -391,12 +369,6 @@ impl TowerData {
     }
 
     /// The data of the file's text.
-    ///
-    /// # Errors
-    ///
-    /// A [`DataError`]: a text that does not parse, a `linger` of 0, a `wipe_after` that is no
-    /// time, no floor type or one without mobs, a `titan_stats` stat past the sheet, or a
-    /// `summons_leave_after` below 0.
     pub fn parse(text: &str) -> Result<Self, DataError> {
         let refused = |what: &str| DataError(format!("shadow_tower.yaml: {what}"));
         let data: Self =
@@ -448,7 +420,7 @@ impl TowerData {
     }
 
     /// By difficulty, the recipe of `recipes` that makes its key ([`TowerData::keys`]), the first
-    /// by id whose results hold it (FACT: `recipe_item_shadowkey`, `_hard` and `_ultra`); `None`
+    /// by id whose results hold it (`recipe_item_shadowkey`, `_hard` and `_ultra`); `None`
     /// where none does.
     #[must_use]
     pub fn key_recipes<'a>(&self, recipes: &'a RecipeBook) -> [Option<&'a Recipe>; 3] {
@@ -489,8 +461,8 @@ impl TowerData {
     }
 
     /// Every prefab it names: the mobs, the Titans, the vaults' items and keys, the souls, the
-    /// numbers' mobs, the flux, the portals, the molds, those left out, the abilities whose keys
-    /// play by their own rule and the walkers of their own rate.
+    /// numbers' mobs, the flux, the portals and the molds. Also those left out, the abilities
+    /// whose keys play by their own rule and the walkers of their own rate.
     pub fn prefabs(&self) -> impl Iterator<Item = &str> {
         let mobs = self
             .floor_types
@@ -530,17 +502,10 @@ pub struct Tower {
 }
 
 impl Tower {
-    /// `data`'s tower: each floor's row of `sets` by its boss scenario, its Pinnacle and the lobby
-    /// as `read` reads a rooted folder (the lobby assembled by seed 0, so that it stands the same
-    /// at every load), and the pool's kits that `kits` holds, their cells all from its source.
-    ///
-    /// # Errors
-    ///
-    /// [`WorldError::InvalidContent`] for a floor that `sets` lacks, or holds with other than three
-    /// difficulties, a Pinnacle or lobby that does not read, a lobby that does not assemble, a
-    /// floor type's mob or mini boss or the Dream Monster that data/mobs.yaml's roster lacks, an
-    /// arrival of a kit the data names neither in its pool nor as a Pinnacle, or of a piece its kit,
-    /// when found, lacks.
+    /// `data`'s tower: each floor's row of `sets` by its boss scenario, and its Pinnacle and the
+    /// lobby as `read` reads a rooted folder. The lobby is assembled by seed 0, so that it stands
+    /// the same at every load. Also the pool's kits that `kits` holds, their cells all from its
+    /// source.
     pub fn new(
         data: TowerData,
         sets: &FloorSets,
@@ -633,14 +598,10 @@ impl Tower {
         levels.get(difficulty as usize)
     }
 
-    /// A run of floor `floor` at `difficulty`, by the draws of `seed` ([`TowerPlan::of`]), its
-    /// rooms on their pads as a run's ([`Pads::with_runs`], with `marks`) of their kinds, at
-    /// floor_sets' level (INFERRED a zone level, equal in every row), its Pinnacle with its
-    /// stations ([`Pads::with_stations`]); their pieces are read now.
-    ///
-    /// # Errors
-    ///
-    /// As [`TowerPlan::of`] and [`Pads::new`].
+    /// A run of floor `floor` at `difficulty`, by the draws of `seed` ([`TowerPlan::of`]). Its
+    /// rooms stand on their pads as a run's ([`Pads::with_runs`], with `marks`) of their
+    /// kinds, at floor_sets' level. Its Pinnacle stands with its stations
+    /// ([`Pads::with_stations`]). Their pieces are read now.
     pub fn run(
         &self,
         floor: usize,
@@ -672,11 +633,6 @@ impl Tower {
     /// A run of one room of the kit `name` ([`Tower::kit_names`], ASCII case ignored) for an admin,
     /// drawn by `seed` as [`TowerPlan::of`] draws a room's, at `difficulty`
     /// ([`Pads::at_difficulty`]).
-    ///
-    /// # Errors
-    ///
-    /// [`WorldError::InvalidContent`] for a kit the tower lacks or one that gives no room, and as
-    /// [`Pads::new`].
     pub fn kit_run(
         &self,
         name: &str,
@@ -713,13 +669,8 @@ impl Tower {
     }
 
     /// A run of floor `floor` at `difficulty` whose one dungeon is of the pool's kit `name` (ASCII
-    /// case ignored), drawn by `seed` as [`TowerPlan::of`] draws a room's, then the floor's
-    /// Pinnacle, as [`Tower::run`] makes a floor's run: the dungeon sweep's (`tower.run`).
-    ///
-    /// # Errors
-    ///
-    /// [`WorldError::InvalidContent`] for a kit the pool lacks, a floor the tower lacks, or a kit
-    /// or Pinnacle that gives no room, and as [`Pads::new`].
+    /// case ignored), drawn by `seed` as [`TowerPlan::of`] draws a room's. Then comes the floor's
+    /// Pinnacle, as [`Tower::run`] makes a floor's run. This is the dungeon sweep's (`tower.run`).
     pub fn kit_floor_run(
         &self,
         name: &str,
@@ -760,7 +711,6 @@ impl Tower {
         pads.mark(at, self.source.as_ref())
     }
 
-    /// Its data.
     #[must_use]
     pub fn data(&self) -> &TowerData {
         &self.data
@@ -776,9 +726,7 @@ impl Tower {
 /// A room of a plan: a kit's layout and its kind.
 #[derive(Debug, Clone)]
 pub struct Room {
-    /// The kit.
     pub kit: Arc<Kit>,
-    /// Its layout.
     pub layout: Layout,
     /// A dungeon of its floor type, or the floor's Pinnacle.
     pub kind: RoomKind,
@@ -790,23 +738,16 @@ pub struct Room {
 pub struct TowerPlan {
     /// The floor, from 1.
     pub floor: usize,
-    /// Its difficulty.
     pub difficulty: Difficulty,
     /// floor_sets' row.
     pub level: FloorLevel,
-    /// The rooms.
     pub rooms: Vec<Room>,
 }
 
 impl TowerPlan {
-    /// Floor `floor` (from 1) at `difficulty`, by the draws of `seed` (ours): the data's count of
-    /// kits, each a layout with a tag 3 and one tag 4 (OBSERVED: some kits' layouts hold no tag 3),
+    /// Floor `floor` (from 1) at `difficulty`, by the draws of `seed`: the data's count of
+    /// kits, each a layout with a tag 3 and one tag 4 (some kits' layouts hold no tag 3),
     /// then the floor's Pinnacle.
-    ///
-    /// # Errors
-    ///
-    /// [`WorldError::InvalidContent`] for a floor the tower lacks, or when too few kits give such
-    /// a layout within [`ROOM_DRAWS`] seeds.
     pub fn of(
         tower: &Tower,
         floor: usize,
@@ -856,7 +797,7 @@ impl TowerPlan {
     }
 }
 
-/// A plan's draws from `seed` (ours).
+/// A plan's draws from `seed`.
 fn draws(seed: u64) -> impl FnMut() -> u64 {
     let mut state = mix(seed);
     move || {
@@ -879,19 +820,19 @@ fn drawn_layout(kit: &Kit, draw: &mut impl FnMut() -> u64, quests: usize) -> Opt
     })
 }
 
-/// The reset kind of a week (FACT, `FUN_140758d60`: 2, weekly; [`crate::crafting::next_reset`]).
+/// The reset kind of a week (`FUN_140758d60`: 2, weekly; [`crate::crafting::next_reset`]).
 const WEEKLY: i64 = 2;
 
 /// When the tower's week that holds `now` ends, Unix milliseconds: at crafting's weekly reset,
-/// Monday 11:00 UTC (OBSERVED for crafting; the tower's own is UNKNOWN).
+/// Monday 11:00 UTC.
 #[must_use]
 pub fn week_end(now: i64) -> i64 {
     crate::crafting::next_reset(WEEKLY, now).unwrap_or_default()
 }
 
-/// The floors a player cleared (WIKI, the Pinata God's page: a floor opens once the one
-/// below was cleared "in the current week on an equal or greater difficulty"): by floor, from 1,
-/// and difficulty, when the week of its last clear ends ([`week_end`]).
+/// The floors a player cleared (wiki, the Pinata God's page: a floor opens once the one below
+/// was cleared "in the current week on an equal or greater difficulty"). They are kept by floor,
+/// from 1, and difficulty: when the week of its last clear ends ([`week_end`]).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Clears(BTreeMap<usize, [i64; 3]>);
 
@@ -916,16 +857,15 @@ impl Clears {
     }
 }
 
-/// A station's portal, opening or open (ours, in memory only): the run it opens on,
-/// what the open object's 0x134 carries (FACT, the exe's fill `FUN_140563a80`), the accounts that
-/// went in, and the closed prefab it turns back to once its run's world ends.
+/// A station's portal, opening or open (in memory only). It holds the run it opens on, what
+/// the open object's 0x134 carries (the exe's fill `FUN_140563a80`) and the accounts that
+/// went in. It also holds the closed prefab it turns back to once its run's world ends.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Portal {
     /// The run's world; `None` while it opens.
     pub run: Option<WorldId>,
     /// The floor, from 1.
     pub floor: usize,
-    /// Its difficulty.
     pub difficulty: Difficulty,
     /// floor_sets' levels f1 and f4 of the floor at the difficulty.
     pub levels: [i64; 2],
@@ -937,7 +877,7 @@ pub struct Portal {
     pub closed: String,
 }
 
-/// The best times of a player's floor clears (ours), beside its [`Clears`]: by floor,
+/// The best times of a player's floor clears, beside its [`Clears`]: by floor,
 /// from 1, and difficulty, when the week of the clear ends ([`week_end`]) and its best seconds
 /// that week.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -954,10 +894,10 @@ impl Times {
         }
     }
 
-    /// What the tower window reads of `clears` in the week of `now` (its 0x272 f0, FACT
-    /// `FUN_1407b0650`): each floor of 1 to `floors` cleared at a difficulty or higher, and each of
-    /// floors 1 to `open` at every difficulty, with the week's best seconds there, else at the
-    /// nearest difficulty above, else 0 (ours).
+    /// What the tower window reads of `clears` in the week of `now` (its 0x272 f0,
+    /// `FUN_1407b0650`). That is each floor of 1 to `floors` cleared at a difficulty or higher, and
+    /// each of floors 1 to `open` at every difficulty. Each comes with the week's best seconds
+    /// there, else at the nearest difficulty above, else 0.
     #[must_use]
     pub fn shown(
         &self,

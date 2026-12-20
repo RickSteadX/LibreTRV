@@ -1,99 +1,99 @@
 # The hourly challenge's minigames trvd runs: the coin collection games of the install's challenge table
-# (prefabs/challenge/challenge.binfab, FACT: 28 `minigame` challenges, each naming its portal placeable and its POI
+# (prefabs/challenge/challenge.binfab, 28 `minigame` challenges, each naming its portal placeable and its POI
 # map). A game is played on its map from the dungeon archive (world.dungeon_archive), so the games join the hourly
-# rotation only when the archive is configured and holds the map (owner's decision). src per row: FACT | OBSERVED |
-# INFERRED | ours. OBSERVED rows are the captured FountainIsland game (client 103-473).
+# rotation only when the archive is configured and holds the map. The comment beside a row says where it comes from;
+# seen rows are the captured FountainIsland game (client 103-473).
 
-# The coin games: the table's `minigame` challenges of this key prefix (FACT, 19 keys and the 4 egg hunts; the
+# The coin games: the table's `minigame` challenges of this key prefix (19 keys and the 4 egg hunts; the
 # race and target games come later).
 collect_prefix: minigame_collect_
 # A coin game whose key ends so is a live event's, in the rotation only while world.live_events names the event
-# (FACT: the four `*_eggs` games pay Bunfest's claims, bunfest_minigame_challenge_level_N).
+# (the four `*_eggs` games pay Bunfest's claims, bunfest_minigame_challenge_level_N).
 events: {_eggs: bunfest}
-# Keys taken out of the rotation (ours; none).
+# Keys taken out of the rotation (none).
 off: []
 
-# A game's course, from the first player's join (OBSERVED; the service minigame_pickup, 0x286).
-lobby_s: 20          # OBSERVED f6 20.0: the lobby waits this long for players, then the game starts (owner: configurable)
-waiting_every_s: 5   # OBSERVED: the lobby's Waiting event every 5 s
-capacity: 10         # OBSERVED: NM_WORLD_INFO f7 10, and Waiting's count 8 with 2 players in
-announce_s: 0.03     # OBSERVED: AnnouncePrepare this long after the start
-spawn_s: 1.5         # OBSERVED: the players at a spawn and the countdown's first number this long after the start
-countdown_s: 3       # OBSERVED f2 3.0: UpdateCountdown 3, 2, 1, a second apart, then BeginGame
-play_s: 105          # OBSERVED f3 105.0
-warning_s: 30        # OBSERVED: TimeWarning 75 s into the game, 30 s before its end
-exit_s: 60           # INFERRED f17 60.0: after the end, a player still in goes back to the hub (OBSERVED: the clients left after ~10 s)
-linger_s: 30         # ours: a game's world goes this long after its last player left (a player on its way in renews it)
-sync_every_s: 1      # OBSERVED: SyncTimer about every 1.01 s while the game runs
-respawn_s: 3         # OBSERVED: the respawn rule's s1 f0 3.0; a player who died is brought back this long after
+# A game's course, from the first player's join (the service minigame_pickup, 0x286).
+lobby_s: 20          # Seen f6 20.0: the lobby waits this long for players, then the game starts (configurable)
+waiting_every_s: 5   # The lobby's Waiting event every 5 s
+capacity: 10         # NM_WORLD_INFO f7 10, and Waiting's count 8 with 2 players in
+announce_s: 0.03     # AnnouncePrepare this long after the start
+spawn_s: 1.5         # The players at a spawn and the countdown's first number this long after the start
+countdown_s: 3       # Seen f2 3.0: UpdateCountdown 3, 2, 1, a second apart, then BeginGame
+play_s: 105          # Seen f3 105.0
+warning_s: 30        # TimeWarning 75 s into the game, 30 s before its end
+exit_s: 60           # Inferred f17 60.0: after the end, a player still in goes back to the hub (the clients left after ~10 s)
+linger_s: 30         # a game's world goes this long after its last player left (a player on its way in renews it)
+sync_every_s: 1      # SyncTimer about every 1.01 s while the game runs
+respawn_s: 3         # The respawn rule's s1 f0 3.0; a player who died is brought back this long after
 
-# The points of a pickup, by its value (FACT: "worth 1 point", "worth 5 points"; OBSERVED: 117 of 117 pickups).
+# The points of a pickup, by its value ("worth 1 point", "worth 5 points").
 points: {2: 1, 3: 5}
-# How near a player's feet come to a coin to take it, in blocks (OBSERVED, 68 pickups: at most 1.34 across from the
-# cell's centre, feet from 1.53 below to 1.24 above its bottom; the margins ours, for the movement updates' spacing).
+# How near a player's feet come to a coin to take it, in blocks. Official pickups came at most 1.34
+# across from the cell's centre, feet from 1.53 below to 1.24 above its bottom. The margins are
+# trvd's, allowing for the movement updates' spacing.
 reach: {across: 1.5, below: 1.75, above: 1.5}
 
-# Where a map stands: the archive blueprint unturned, its own origin at this cell (OBSERVED: 196 of 196 coins of
-# the captured map at this offset).
+# Where a map stands: the archive blueprint unturned, its own origin at this cell, as on the
+# official server.
 offset: [64, 90, 64]
-# The cell of the hub's portal while a coin game's challenge runs (OBSERVED: its spawn at (63.5, 85, 56.5)).
+# The cell of the hub's portal while a coin game's challenge runs (its spawn at (63.5, 85, 56.5)).
 portal_at: [63, 85, 56]
-# The bar's slot types a player may not use in a game (OBSERVED: the join's own 0x14 f7 locked 1 PrimaryAbility,
-# 2 Ability1 and 3 Ability2; FACT the client disables a locked slot's item). The basic attack (17) and dodge (20)
+# The bar's slot types a player may not use in a game (the join's own 0x14 f7 locked 1 PrimaryAbility,
+# 2 Ability1 and 3 Ability2; the client disables a locked slot's item). The basic attack (17) and dodge (20)
 # stay, as the official game left them; mounts and wings are barred by the map (its ride rule tags).
 locked_slots: [1, 2, 3]
 
-# The PvP matches an admin opens (`trvctl pvp open`; docs/flows.md, "PvP match"). A match is played on a PvP map of
-# the dungeon archive (its `e_g_pvp_*` blueprints), stamped as a coin game's map is, so it too needs the archive. Its
-# course is a coin game's (OBSERVED there), its numbers ours unless marked; a capture of a match confirms them.
+# The PvP matches an admin opens (`trvctl pvp open`, "PvP match"). A match is played on a PvP map of
+# the dungeon archive (its `e_g_pvp_*` blueprints), stamped as a coin game's map is. So it too needs
+# the archive. Its course is a coin game's, and its numbers are guesses unless marked.
 pvp:
-  # The modes, by the key an admin names: the scenario key and hub portal (FACT, the `placeable/portal/pvp_*` prefabs'
-  # 0x134 f20), the name and the header the announcer's SendInfo shows at the start (FACT keys; their use ours), teams
-  # (0 every player for itself), the most players (FACT, the portal's f9) and the kills that win (ours). Capture the
-  # Flag waits for its flags.
+  # The modes, by the key an admin names. Each has the scenario key and hub portal (the
+  # `placeable/portal/pvp_*` prefabs' 0x134 f20). It has the name and the header the announcer's
+  # SendInfo shows at the start; the keys are the install's, but their use is a guess. Then teams
+  # (0 every player for itself), the most players (the portal's f9) and the kills that win.
   modes:
     dm_10: {scenario: pvp_dm_10, portal: placeable/portal/pvp_dm_10_interactive, name: $DM10Person, info: $PVP_dm_header, teams: 0, capacity: 10, kills: 15}
     dm_2: {scenario: pvp_dm_2, portal: placeable/portal/pvp_dm_2_interactive, name: $DM1v1, info: $PVP_dm_header, teams: 0, capacity: 2, kills: 10}
     teamdm_3v3: {scenario: pvp_teamdm_3v3, portal: placeable/portal/pvp_teamdm_3v3_interactive, name: $TeamDM3v3, info: $PVP_teamdm_header, teams: 2, capacity: 6, kills: 20}
     teamdm_5v5: {scenario: pvp_teamdm_5v5, portal: placeable/portal/pvp_teamdm_5v5_transfer_interactive, name: $TeamDM5v5, info: $PVP_teamdm_header, teams: 2, capacity: 10, kills: 30}
-  # The map a match takes when the admin names none, an archive file's stem (ours).
+  # The map a match takes when the admin names none, an archive file's stem.
   map: 'e_g_pvp_arena[teekaym]'
-  # The players a match needs to start (FACT: $PVP_MinPlayers_2 "At least two players.").
+  # The players a match needs to start ($PVP_MinPlayers_2 "At least two players.").
   min_players: 2
-  # The TRV mastery the hub portal asks (FACT: MetaLevel 10 in the portals' 0x1DE).
+  # The TRV mastery the hub portal asks (MetaLevel 10 in the portals' 0x1DE).
   mastery: 10
-  # The cell of the hub's portal while a match's lobby takes players (ours: beside the coin game's).
+  # The cell of the hub's portal while a match's lobby takes players (beside the coin game's).
   portal_at: [67, 85, 56]
-  # How long an opened match's lobby waits for its first player before its world goes (ours).
+  # How long an opened match's lobby waits for its first player before its world goes.
   open_s: 600
-  lobby_s: 30          # ours: from the first player, sooner once full, later until min_players are in
+  lobby_s: 30          # from the first player, sooner once full, later until min_players are in
   waiting_every_s: 5   # as a coin game's
   announce_s: 0.03     # as a coin game's
   spawn_s: 1.5         # as a coin game's
   countdown_s: 3       # as a coin game's
-  play_s: 300          # WIKI: a five-minute match
+  play_s: 300          # Wiki: a five-minute match
   warning_s: 30        # as a coin game's
-  exit_s: 10           # ours: after the end, the players go back to the hub (a coin game's clients left after ~10 s)
-  # What a match pays each player still in at its end (world/host/battle.rs). Battle XP: the winner, or each player of
-  # the winning team, takes the `win` source's points of the PvP track, every other player the `loss` source's (FACT
-  # pvpmeta.binfab: source 23 750, 24 500; INFERRED that 23 is PVPWin and 24 PVPLoss, the enum's order), the winners
-  # twice while the calendar's pvp_xp holds (FACT "Double Battle XP for Battle Arena wins!").
+  exit_s: 10           # after the end, the players go back to the hub (a coin game's clients left after ~10 s)
+  # What a match pays each player still in at its end (world/host/battle.rs).
   xp: {win: 23, loss: 24}
-  # The placement claims (FACT prefabs/claim/pvp: gold 5 Battle Coins, silver 3, bronze 1, first blood 2; who takes
-  # which ours): the winners gold, a free-for-all's runner-up silver, every other player bronze, and the player of the
-  # match's first kill first blood too.
+  # The placement claims (prefabs/claim/pvp: gold 5 Battle Coins, silver 3, bronze 1, first blood
+  # 2). Who takes which is a guess. The winners take gold, a free-for-all's runner-up silver, every
+  # other player bronze. The player of the match's first kill takes first blood too.
   placement: {win: pvp_gold, second: pvp_silver, rest: pvp_bronze, first_blood: pvp_firstBlood}
-  # The day's first match completed and first match won, each game day from 11:00 UTC (FACT the claims and their
+  # The day's first match completed and first match won, each game day from 11:00 UTC (the claims and their
   # text, "your first Player-vs-Player match each day").
   daily: {complete: pvp_adv_daily_complete_game, win: pvp_adv_daily_win_game}
-  # PvP teams made by invite (crate::pvp_teams): the most players one holds (ours: a 5v5 side) and how long an invite
-  # waits for its answer (ours). A team's players go to one side of a team match while it has room (ours).
+  # PvP teams made by invite (crate::pvp_teams): the most players one holds (a 5v5 side) and how long an invite
+  # waits for its answer. A team's players go to one side of a team match while it has room.
   team: {size: 5, invite_s: 60}
-  # The private queues: a placed matchmaker's object and the mode its match plays (FACT the Private 1v1 Deathmatch
-  # Queue's 0x7E2: scenario pvp_dm_2_private, two players; the mode ours). A use queues its player or takes it out;
-  # once two are in, a match opens for them alone, not shown at the hub's portal (ours). The mode must be of two
-  # players: the match takes a queue's pair only, and a row naming another is refused at load.
+  # The private queues: a placed matchmaker's object and the mode its match plays (the Private 1v1
+  # Deathmatch Queue's 0x7E2: scenario pvp_dm_2_private, two players). The mode is a guess. A use
+  # queues its player or takes it out. Once two are in, a match opens for them alone, not shown at
+  # the hub's portal. The mode must be of two players: the match takes a queue's pair only, and a
+  # row naming another is refused at load.
   private: {placeable/matchmaker/pvp/dm_1v1_interactive: dm_2}
-  # The teams' colours, team 0 first (FACT the names: red, blue, green, yellow; the values ours), and a lone player's.
+  # The teams' colours, team 0 first (red, blue, green, yellow by name; the values are guesses), and
+  # a lone player's.
   colours: [0xD03030FF, 0x3060D0FF, 0x30B040FF, 0xE0C020FF]
   lone_colour: 0x808080FF

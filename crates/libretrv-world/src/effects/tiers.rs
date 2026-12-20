@@ -1,14 +1,6 @@
-//! The tier managers (0x37E; FACT exe.md §3.2, `FUN_1407ca680`, `FUN_1407cb120`;
+//! The tier managers (0x37E, `FUN_1407ca680`, `FUN_1407cb120`;
 //! [`libretrv_content::tables::TierManager`]): each lists effects by the tier of its holder's own
-//! 0x37C f0, a player's its explorer's ([`crate::geode::drain`]). At its activation it walks from
-//! no tier (−1) to its holder's, and at each change of that tier ([`Sim::set_tier`]) every manager
-//! the holder holds walks from the old to the new, in id order (the battery's lower manager before
-//! its upper, as its 0x5C lists them). A tier going on applies its effects as fuel tiers apply
-//! theirs (`kinds`; ours for 0x37E: cast by the holder from the manager), so that the holder's
-//! intercepts may block them; one coming off ends what it put on, told; the manager's end ends all
-//! of it. The walk of an activation waits for the end of the periodic kinds' tick (`periodic`), so
-//! that the managers one list puts on take consecutive ids (OBSERVED plan G2b: the battery's two in
-//! 0x102, consecutive, lower first).
+//! 0x37C f0, a player's its explorer's ([`crate::geode::drain`]).
 
 use std::sync::Arc;
 use std::time::Instant;
@@ -18,11 +10,11 @@ use libretrv_content::tables::{EffectDetail, TIER_MANAGER_COMPONENT};
 use crate::events::{EntityId, Outgoing};
 use crate::instance::Sim;
 
-/// The tier a manager walks from at its activation (FACT exe.md §3.2: the listener's −1).
+/// The tier a manager walks from at its activation (the listener's -1).
 pub(crate) const NO_TIER: i64 = -1;
 
 impl Sim {
-    /// `holder`'s tier went from `old` to `new` at `now` (module docs): each manager it holds
+    /// `holder`'s tier went from `old` to `new` at `now`: each manager it holds
     /// walks, those added since the last walk first from no tier. What their effects tell.
     pub(crate) fn set_tier(
         &mut self,
@@ -56,7 +48,7 @@ impl Sim {
         events
     }
 
-    /// The walk of the manager `id` from tier `old` to `new` (module docs).
+    /// The walk of the manager `id` from tier `old` to `new`.
     fn walk(&mut self, id: EntityId, change: (i64, i64), now: Instant, events: &mut Vec<Outgoing>) {
         let content = Arc::clone(&self.content);
         let Some(held) = self.effects.get(id) else {

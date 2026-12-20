@@ -1,8 +1,8 @@
 //! `trvd auth kit --out DIR`: the launch kit an admin hands players, for the game's own login
-//! window (docs/runbooks/players.md): the two launch scripts, `libre-server.cfg` with the login
-//! endpoint's public address and the AS's, `README.txt` for the player ([`PLAYER_TEXT`]), and
-//! `server.pem`, the key exchange's public key, when `trvd auth init` wrote one. No ticket, no
-//! hosts edit, no administrator rights.
+//! window (docs/runbooks/players.md). It holds the two launch scripts, and `libre-server.cfg`
+//! with the login endpoint's public address and the AS's. It also holds `README.txt` for the
+//! player ([`PLAYER_TEXT`]), and `server.pem`, the key exchange's public key, when `trvd auth
+//! init` wrote one.
 
 use std::io::Write;
 use std::net::IpAddr;
@@ -48,10 +48,6 @@ pub const KX_PUBLIC_FILE: &str = "kx-public.pem";
 
 /// `libre-server.cfg` of `config`: `AUTH_URL` from `auth.public_url`, `AS_ADDRESS` from
 /// `world.public_world_address` and the first `listen.as` port.
-///
-/// # Errors
-///
-/// What the configuration lacks.
 pub fn server_cfg(config: &Config) -> Result<String, String> {
     let url = config.auth.public_url.as_deref().ok_or(
         "auth.public_url is not set: the kit needs the address players reach the login endpoint at",

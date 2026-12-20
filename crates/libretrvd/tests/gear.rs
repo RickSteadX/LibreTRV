@@ -1,20 +1,7 @@
-//! Equipping end to end: an admin grants libretrv-client a rolled hat, the client equips it with
-//! `EquipItem`, and one update of its own entity carries the bag slot left, the hat slot filled
-//! under a new id, the binding and the stats; `UnequipAndRemove` takes it back to the bag the same
-//! way; a Shadow hat at level 1 is refused, nothing sent. Gear on the model: two trv-clients see
-//! the hat one of them puts on, the style it puts over the hat and the hat taken off, each as the
-//! rig's part at its key, the head's hat and 0x1B6 in place.
-//!
-//! Upgrades: a piece stored before the official form logs in with its amounts, a star at a Forge
-//! patches a piece in place for its flux, the rarity step keeps a worn piece's amounts and unbinds
-//! it below its new level, at a login too, the Chaos Forge draws a piece's last stats anew, and the
-//! Enchanted Forge adds a stat, boosts it, lowers the required level and puts an aura on a worn
-//! sword, which its rig shows, and names the next aura before it is paid for, the Gem Forge raises
-//! a socketed gem's stat for a focus, and the Gems tab levels a gem up for its dust or fills its
-//! karma bar.
-//!
-//! The items, the looks, the auras and the power ranks are made up; the players are the synthetic
-//! builder's.
+//! Equipping end to end. An admin grants libretrv-client a rolled hat, and the client equips it
+//! with `EquipItem`. One update of its own entity carries the bag slot left, the hat slot filled
+//! under a new id, the binding and the stats. `UnequipAndRemove` takes it back to the bag the same
+//! way. A Shadow hat at level 1 is refused, nothing sent.
 
 mod support;
 
@@ -107,8 +94,9 @@ fn hat(path: &str, rarity: i64) -> ItemDef {
 }
 
 /// The placeholder content with the synthetic builder's items, a common hat, a Shadow hat, a
-/// Stellar hat, a ring, a sword, a spear, flux, a tentacle, a pearl, a tome, Glim and the rarity
-/// step's materials, and the power ranks of Common, Shadow1, Crystal5 and Mystic1.
+/// Stellar hat, a ring, a sword and a spear. It also has flux, a tentacle, a pearl, a tome, Glim
+/// and the rarity step's materials, and the power ranks of Common, Shadow1, Crystal5 and
+/// Mystic1.
 fn content() -> Arc<WorldContent> {
     let mut items: Vec<ItemDef> = PlayerBuilder::synthetic()
         .starter_items(None)
@@ -248,7 +236,7 @@ async fn grant(
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn an_equip_and_its_removal_go_in_place_and_the_rules_refuse() {
+async fn equip_and_removal_in_place() {
     let mut harness = Harness::start_with(Options {
         world_content: Some(content()),
         ..Options::default()
@@ -280,7 +268,7 @@ async fn an_equip_and_its_removal_go_in_place_and_the_rules_refuse() {
         !own_updates(&tap, own, 0x84).is_empty()
     })
     .await;
-    // Not in the frame of the client's item tooltip (docs/research/client-crashes.md section 8).
+    // Not in the frame of the client's item tooltip.
     assert!(asked.elapsed() >= libretrvd::world::EQUIP_ANSWER_DELAY);
     let run = own_updates(&tap, own, 0x84).pop().unwrap();
     let update = UpdateView::parse(&run).unwrap();
@@ -306,7 +294,7 @@ async fn an_equip_and_its_removal_go_in_place_and_the_rules_refuse() {
         )]
     );
 
-    // Taken off into the bag: the slot empty, the binding −1, the hat's modifiers gone.
+    // Taken off into the bag: the slot empty, the binding -1, the hat's modifiers gone.
     session
         .send_net_event(&equip_event("UnequipAndRemove", hat_global))
         .await
@@ -361,7 +349,7 @@ async fn an_equip_and_its_removal_go_in_place_and_the_rules_refuse() {
 /// A piece stored before the official form logs in with its amounts as stored and its rolls in
 /// that form.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_stored_legacy_piece_logs_in_in_the_official_form_with_its_amounts() {
+async fn legacy_piece_loads_official_form() {
     const LEGACY: u64 = 900_000_000_000_773;
     // A level-3 hat with its primary and a secondary, each value its amount then: 10/13 of it
     // is its 0-star value and 15/13 its 5-star value. Its secondaries were not counted then.
@@ -490,8 +478,8 @@ fn row(kind: ContainerKind, slot: u32, prefab: &str, count: u32, data: Option<Va
 }
 
 /// libretrv-client logged in as `glyph`, whose store holds `rows`, with `content` (and `hub`'s
-/// players when given), standing outside the hub's plaza two blocks from a forge an admin placed:
-/// the harness, the tap, the session and the forge's entity id.
+/// players when given). It stands outside the hub's plaza two blocks from a forge an admin
+/// placed. Returns the harness, the tap, the session and the forge's entity id.
 async fn at_forge(
     glyph: u64,
     content: WorldContent,
@@ -563,7 +551,8 @@ async fn place_forge(harness: &Harness, tap: &Tap, at: [i32; 3]) -> i64 {
     forges()[before]
 }
 
-/// `UpgradeItem (global slot, 8, upgrade, forge, "", −1)` on the own 0x126 (field 4 = 147).
+/// `UpgradeItem (global slot, 8, upgrade, forge, "", -1)` on the player's own 0x126 (field 4 =
+/// 147).
 fn upgrade_item(slot: i64, upgrade: i64, forge: i64) -> NetEvent {
     let params = vec![
         NetParam::Int(slot),
@@ -583,7 +572,7 @@ fn upgrade_item(slot: i64, upgrade: i64, forge: i64) -> NetEvent {
 
 /// A star at the Forge takes its flux and patches the piece in place.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_star_at_the_forge_takes_its_flux_and_patches_the_piece_in_place() {
+async fn forge_star_spends_flux() {
     // A Common star costs 2 flux, a sixth too, so only the rule refuses it; an Uncommon one a
     // tentacle and 2 flux; a Rare one is not listed.
     let flux = || Material {
@@ -668,7 +657,7 @@ async fn a_star_at_the_forge_takes_its_flux_and_patches_the_piece_in_place() {
         libretrv_entity::ComponentView::parse_delta(wire, body).unwrap()
     };
     assert_eq!(delta(0x100).get(0, 7), Some(Val::Int(1)));
-    // 100 + 0.2 × (150 − 100).
+    // 100 + 0.2 * (150 - 100).
     let Some(Val::List(stats)) = delta(0x82).field(1) else {
         panic!("no stats");
     };
@@ -683,7 +672,7 @@ async fn a_star_at_the_forge_takes_its_flux_and_patches_the_piece_in_place() {
 
 /// The rarity step keeps the amounts and unbinds a hat the class cannot wear.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn the_rarity_step_keeps_the_amounts_and_unbinds_a_hat_the_class_cannot_wear() {
+async fn rarity_step_keeps_amounts() {
     const STEPPED: u64 = 900_000_000_000_775;
     // The step to Mystic1 costs 250 cores, 25 souls and 100 deepstone; Common's key 0 lists it.
     let cost: Vec<Material> = MYSTIC
@@ -778,7 +767,7 @@ async fn the_rarity_step_keeps_the_amounts_and_unbinds_a_hat_the_class_cannot_we
         assert_eq!(delta(0x62).get(0, 9), Some(Val::Int(item_rarity::MYSTIC1)));
         let gear = delta(0x100);
         assert_eq!(gear.get(0, 7), Some(Val::Int(0)));
-        // 0 stars of 150, as 5 stars of 100 to 150 were, to 150 × the goldens' star gain of
+        // 0 stars of 150, as 5 stars of 100 to 150 were, to 150 * the captures' star gain of
         // maximum health at Mystic1 (forge.yaml).
         let only = |list| match list {
             Some(Val::List(list)) if list.len() == 1 => list[0].clone(),
@@ -858,7 +847,7 @@ async fn the_rarity_step_keeps_the_amounts_and_unbinds_a_hat_the_class_cannot_we
 
 /// The Chaos Forge draws the last two stats anew and spares the first two, and rings.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn the_chaos_forge_draws_the_last_stats_anew_and_spares_the_first_two_and_rings() {
+async fn chaos_forge_rerolls_last_stats() {
     use libretrv_world::gear::{GearKind, StatKind, secondary_groups, stat_kind};
 
     // The Chaos Forge's own cost: a tentacle and 10 flux.
@@ -1004,7 +993,7 @@ async fn the_chaos_forge_draws_the_last_stats_anew_and_spares_the_first_two_and_
 
 /// The Enchanted Forge adds a stat, boosts it, and lowers the required level.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn the_enchanted_forge_adds_a_stat_boosts_it_and_lowers_the_required_level() {
+async fn enchanted_forge_adds_stat() {
     use libretrv_world::gear::{GearKind, StatKind, secondary_groups, stat_kind};
 
     // The Enchanted Forge's own costs: a pearl a stat or a boost, a tome a level.
@@ -1020,9 +1009,9 @@ async fn the_enchanted_forge_adds_a_stat_boosts_it_and_lowers_the_required_level
         (upgrade_type::ADD_STAT_BONUS, one(PEARL)),
     ];
     let content = forge_content(upgrade_station::ADVANCED_FORGE, &offered, BTreeMap::new());
-    // In the bag the hat at 3 stars, its primary and two secondaries boosted twice each, and two
-    // like it a tome may not lower: a Stellar1 one at −9, which asks level 1, and a Crystal1 one
-    // at −10; 2 pearls and a tome.
+    // In the bag the hat at 3 stars, its primary and two secondaries boosted twice each. Two
+    // like it a tome may not lower: a Stellar1 one at -9, which asks level 1, and a Crystal1 one
+    // at -10. Also 2 pearls and a tome.
     let kinds = [
         stat_kind::MAXIMUM_HEALTH,
         stat_kind::MOVEMENT_SPEED,
@@ -1150,14 +1139,14 @@ async fn the_enchanted_forge_adds_a_stat_boosts_it_and_lowers_the_required_level
     let Some(Val::F32(unboosted)) = amounts[3] else {
         panic!("no amount: {amounts:?}");
     };
-    // The held ones at 3 stars, twice boosted: (10 + 0.6 × 5) × 1.3.
+    // The held ones at 3 stars, twice boosted: (10 + 0.6 * 5) * 1.3.
     for amount in &amounts[..3] {
         let Some(Val::F32(amount)) = amount else {
             panic!("no amount: {amounts:?}");
         };
         assert!((amount - 16.9).abs() < 0.01, "{amount}");
     }
-    // The next pearl: the new stat boosted once, ×1.1 (its amount, about 16 to 18 here, keeps
+    // The next pearl: the new stat boosted once, * 1.1 (its amount, about 16 to 18 here, keeps
     // above the client's least, plus one).
     let (_, _, rolls, amounts) = &patched[1];
     let boosts: Vec<Option<Val>> = rolls.iter().map(|(_, boosts)| boosts.clone()).collect();
@@ -1175,7 +1164,7 @@ async fn the_enchanted_forge_adds_a_stat_boosts_it_and_lowers_the_required_level
 
 /// An aura at the Enchanted Forge shows on the worn sword, and a spear falls back to melee.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn an_aura_at_the_enchanted_forge_shows_on_the_worn_sword_and_a_spear_falls_back_to_melee() {
+async fn aura_shows_on_worn_sword() {
     use libretrv_content::tables::ClassGear;
     use libretrv_world::forge::{AuraBook, AuraEntry, ForgeData};
 
@@ -1355,7 +1344,7 @@ async fn an_aura_at_the_enchanted_forge_shows_on_the_worn_sword_and_a_spear_fall
 
 /// The Enchanted Forge previews the next aura, and the upgrade puts it on.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn the_enchanted_forge_previews_the_next_aura_and_the_upgrade_puts_it_on() {
+async fn enchanted_forge_previews_aura() {
     use libretrv_world::forge::{AuraBook, AuraEntry, ForgeData};
 
     // The Enchanted Forge's 75 Glim, and a rotation of two auras.
@@ -1491,7 +1480,7 @@ async fn the_enchanted_forge_previews_the_next_aura_and_the_upgrade_puts_it_on()
 
 /// The Loot Collector turns a hat and a gem into their yields, or says it is full.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn the_loot_collector_turns_a_hat_and_a_gem_into_their_yields_or_says_it_is_full() {
+async fn collector_yields_hat_and_gem() {
     use libretrv_content::tables::{DeconstructBook, YieldRule};
 
     let [block, dust, junk] = LOOT;
@@ -1639,7 +1628,7 @@ async fn the_loot_collector_turns_a_hat_and_a_gem_into_their_yields_or_says_it_i
 
 /// A lock keeps an item from the Loot Collector and lasts past a rejoin.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_lock_keeps_an_item_from_the_loot_collector_and_lasts_past_a_rejoin() {
+async fn lock_shields_from_collector() {
     use libretrv_entity::ComponentView;
 
     const LOCKER: u64 = 900_000_000_000_781;
@@ -1750,7 +1739,7 @@ async fn a_lock_keeps_an_item_from_the_loot_collector_and_lasts_past_a_rejoin() 
 
 /// Buy-back returns a collected hat for its yield again.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn buy_back_returns_a_collected_hat_for_its_yield_again() {
+async fn buy_back_returns_collected_hat() {
     use libretrv_content::tables::{DeconstructBook, YieldRule};
 
     const COLLECTOR: u64 = 900_000_000_000_782;
@@ -1803,8 +1792,8 @@ async fn buy_back_returns_a_collected_hat_for_its_yield_again() {
         name: name.into(),
         params: vec![
             NetParam::List(picks.map(NetParam::Int).to_vec()),
-            // A Buy Back's counts as the real client sends them: 1000 for a record of one piece
-            // (OBSERVED on the rig, 2026-11-26); a collect's the stacks' counts.
+            // A Buy Back's counts as the real client sends them: 1000 for a record of one piece;
+            // a collect's the stacks' counts.
             NetParam::List(vec![
                 NetParam::Int(if name == "BuyBack" { 1000 } else { 1 });
                 2
@@ -1930,8 +1919,8 @@ async fn buy_back_returns_a_collected_hat_for_its_yield_again() {
 /// A style over the hat.
 const CROWN: &str = "zq_crown.blueprint";
 
-/// The hub's players with a look for the hat and the sword: every class hangs a hat at `AP_hat`
-/// and a sword at `AP_r_prop`, each with its effects there too, the test's hats and sword have a
+/// The hub's players with a look for the hat and the sword. Every class hangs a hat at `AP_hat`
+/// and a sword at `AP_r_prop`, each with its effects there too. The test's hats and sword have a
 /// model, and [`CROWN`] is a hat style.
 fn dressed_hub() -> Arc<HubEntry> {
     Arc::new(HubEntry::synthetic_with(dressed_players(), None).unwrap())
@@ -2060,7 +2049,7 @@ fn wires(run: &[u8]) -> Vec<u64> {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn two_players_see_each_others_hat_its_style_and_its_removal() {
+async fn players_see_each_others_hat() {
     let mut harness = Harness::start_with(Options {
         world_content: Some(content()),
         content: Some(dressed_hub()),
@@ -2163,11 +2152,12 @@ async fn two_players_see_each_others_hat_its_style_and_its_removal() {
     harness.stop().await;
 }
 
-/// A hat put on over a worn one answers as na's 6 hat and face equips (103-473) did: one own
-/// update of the bag slot left, the hat slot, the rig, the hat's binding sent again unchanged,
-/// the head with its mode though the mode stayed, and the stats.
+/// A hat put on over a worn one answers as the official server's hat and face equips did
+/// (103-473). It's one own update of the bag slot left, the hat slot, the rig and the hat's
+/// binding sent again unchanged. Then the head with its mode though the mode stayed, and the
+/// stats.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn equipping_a_hat_over_a_worn_hat_answers_in_the_official_order() {
+async fn hat_over_hat_official_order() {
     const NA: [u64; 6] = [0x196, 0x1c0, 0x50, 0x84, 0xdc, 0x0e];
     let mut harness = Harness::start_with(Options {
         world_content: Some(content()),
@@ -2217,7 +2207,7 @@ async fn equipping_a_hat_over_a_worn_hat_answers_in_the_official_order() {
 }
 
 /// A gem's 0x2D2 field 5 entry: its `StatRollInfo` fields 0, 2, 8 and 9, its list, its field 5,
-/// and the amount of 0x82's modifier at its place; a stat with no roll has no fields 8, 9 and 5,
+/// and the amount of 0x82's modifier at its place. A stat with no roll has no fields 8, 9 and 5,
 /// here 0.
 type SentRoll = (i64, f32, f32, f32, Vec<f32>, i64, f32);
 
@@ -2277,7 +2267,7 @@ fn sent_rolls(sent: &[(u64, Vec<u8>)]) -> Vec<SentRoll> {
 
 /// Gems log in with their rolls in the official form, and stored ones keep their amounts.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn gems_log_in_with_their_rolls_in_the_official_form_and_stored_ones_keep_their_amounts() {
+async fn gems_log_in_with_rolls() {
     use libretrv_content::tables::{GemLevel, GemStatRange, GemTier, GemTiers, WeightedStat};
     use libretrv_world::gems::{GemSpec, make};
     use libretrv_world::inventory::ItemData;
@@ -2368,7 +2358,7 @@ async fn gems_log_in_with_their_rolls_in_the_official_form_and_stored_ones_keep_
 
 /// The Gem Forge raises a socketed gem's stat for a focus and answers its result first, as S1's.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn the_gem_forge_raises_a_socketed_gem_s_stat_for_a_focus_and_answers_its_result_first() {
+async fn gem_forge_raises_socketed_stat() {
     use libretrv_content::tables::{Booster, GemStatRange, GemTier, GemTiers};
     const FOCUS: &str = "item/gem/booster/augment2";
 
@@ -2498,7 +2488,7 @@ async fn the_gem_forge_raises_a_socketed_gem_s_stat_for_a_focus_and_answers_its_
 /// A Fierce gem rerolls a stat from its whole pool, and Move Boost moves a fraction; each is
 /// answered.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_fierce_gem_rerolls_to_health_from_its_second_list_and_move_boost_moves_a_fraction() {
+async fn fierce_gem_rerolls_to_health() {
     use libretrv_content::tables::{GemStatRange, GemTier, GemTiers, WeightedStat};
     const SPARK: &str = "item/gem/booster/chaosspark";
     const FLARE: &str = "item/gem/booster/chaosflare";
@@ -2550,7 +2540,7 @@ async fn a_fierce_gem_rerolls_to_health_from_its_second_list_and_move_boost_move
         reroll: vec![one(SPARK)],
         ..GemTier::default()
     };
-    // The station lists tier 1's Reroll Stat cost (FACT, `FUN_1407efc40`).
+    // The station lists tier 1's Reroll Stat cost (`FUN_1407efc40`).
     let content = content
         .with_items(ItemCatalog::from_items(items))
         .with_gem_tiers(GemTiers {
@@ -2679,7 +2669,7 @@ fn patched_gem(update: &UpdateView, class: i64) -> Vec<(u64, Vec<u8>)> {
 
 /// A gem level-up takes its dust and steps each roll, and a failure fills the karma.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_gem_level_up_takes_its_dust_and_steps_each_roll_and_a_failure_fills_the_karma() {
+async fn gem_level_up_takes_dust() {
     use libretrv_content::tables::{GemDusts, GemInsurance, GemLevel, GemStatRange, GemTier};
     const DUST: &str = LOOT[1];
 
@@ -2826,7 +2816,7 @@ async fn a_gem_level_up_takes_its_dust_and_steps_each_roll_and_a_failure_fills_t
 
 /// A gem at its top level goes up a tier for its converter and keeps its rolls.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_gem_at_its_top_level_goes_up_a_tier_for_its_converter_and_keeps_its_rolls() {
+async fn maxed_gem_converts_up_tier() {
     use libretrv_content::tables::{GemInsurance, GemStatRange, GemTier};
     // Two of the catalog's materials stand in for two converters the tab offers.
     const CONVERTER: &str = TENTACLE;
@@ -2947,10 +2937,10 @@ async fn a_gem_at_its_top_level_goes_up_a_tier_for_its_converter_and_keeps_its_r
 }
 
 /// Twelve Improve Stats on four highest-level empowered Stellar gems pay each Gem Forger tier in
-/// reach at its count of stats at 100 %, and each Builder's Focus tier at its count of gems; both
-/// counters show in the own 0x1F2.
+/// reach at its count of stats at 100 %. They pay each Builder's Focus tier at its count of gems.
+/// Both counters show in the player's own 0x1F2.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn twelve_improve_stats_pay_each_gem_forger_tier_at_its_count() {
+async fn improve_stats_pay_forger_tiers() {
     use libretrv_content::tables::{
         BadgeGroup, BadgeTable, BadgeTier, Booster, Claim, Claims, GemStatRange, GemTier, GemTiers,
         Goal,
@@ -2992,7 +2982,7 @@ async fn twelve_improve_stats_pay_each_gem_forger_tier_at_its_count() {
         ranges: ranges.map(range).to_vec(),
         ..GemTier::default()
     };
-    // The 103-475 groups, counters and targets (FACT), each tier's own claim a cubit.
+    // The 103-475 groups, counters and targets, each tier's own claim a cubit.
     let badges = [
         ("singlegemstat_badge", 47, [1, 3, 6, 9, 18, 27]),
         ("allgemstats_badge", 48, [1, 2, 3, 5, 7, 9]),

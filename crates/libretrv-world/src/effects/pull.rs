@@ -1,14 +1,7 @@
-//! The pull (0x23E) on a mob (FACT `FUN_1406f3e80`, `FUN_1406f3910`):
-//! at each tick each pull a mob holds gives it a velocity toward the pull's caster, 0x0C f0, of
-//! `speed` × clamp(age ÷ `ramp`, 0, 1), its age from its add or its last refresh (INFERRED), while
-//! `inner` ≤ d ≤ `outer`, d between their positions; one tagged [`Pull::IMMUNE`] is not moved.
-//! Each pulls along the 3-D way to its caster, the mob taking its ground part (ours: a pull lifts
-//! no mob), so a caster above brings it under them, not past. Several pulls add up (INFERRED: each
-//! moves its holder on its own), the sum capped so that one tick takes the mob no further than the
-//! ground part of the nearest one's d − `inner` (FACT: the exe steps min(d − `inner`, `speed` ×
-//! dt) along the way). The mob takes it as its own term in its velocity ([`crate::mobs`]). A mob's
-//! pull whose caster is gone ends at the next effects' tick, with its removal. A pull on a player
-//! is its client's, and one not run ([`Pull::unread`]) moves nothing.
+//! The pull (0x23E) on a mob (`FUN_1406f3e80`, `FUN_1406f3910`). At each tick each pull a mob
+//! holds gives it a velocity toward the pull's caster, 0x0C f0. The velocity is `speed` *
+//! clamp(age / `ramp`, 0, 1), its age from its add or its last refresh. This holds while
+//! `inner` <= d <= `outer`, d between their positions. One tagged [`Pull::IMMUNE`] is not moved.
 
 use std::collections::BTreeMap;
 use std::time::Instant;
@@ -21,7 +14,7 @@ use crate::instance::Sim;
 use crate::mobs::{TICK, distance_3d};
 
 impl Sim {
-    /// The pull each pulled mob takes at `now`, `[x, z]` (module docs).
+    /// The pull each pulled mob takes at `now`, `[x, z]`.
     pub(crate) fn pulls(&self, now: Instant) -> BTreeMap<EntityId, [f32; 2]> {
         // Each mob's pulls' sum, and the nearest it may come.
         let mut pulled: BTreeMap<EntityId, ([f32; 2], f32)> = BTreeMap::new();
@@ -63,7 +56,7 @@ impl Sim {
             .collect()
     }
 
-    /// Whether `effect` is a mob's pull whose caster is gone, which ends (module docs).
+    /// Whether `effect` is a mob's pull whose caster is gone, which ends.
     pub(super) fn pull_lost(&self, effect: &Effect) -> bool {
         self.mob_pull(effect).is_some() && !self.ents.holder.contains_key(&effect.caster)
     }

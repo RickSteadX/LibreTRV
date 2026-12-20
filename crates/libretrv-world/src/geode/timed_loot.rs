@@ -1,30 +1,5 @@
-//! Timed loot: the Egg Incubator 0x366 and the Reliquary Revealer 0x38C (G9b), the player's own
+//! Timed loot: the Egg Incubator 0x366 and the Reliquary Revealer 0x38C, the player's own
 //! components; their calls and wire are trvd's `world/host/timed_loot.rs`.
-//!
-//! Each station is three slots `{item, influenced, start}` and a count of open slots, 1 at first
-//! (FACT, the schema and the shared class; OBSERVED every entry: all empty, 1 open). The checks
-//! are the shared code's authority branch (FACT, companions-eggs §7):
-//! - `SetSlot (slot, global slot, item)`: the slot is open and empty, else [`Refusal::TimerSlotBusy`];
-//!   the stack at the global slot is that item and has the station's timer, an egg's 0x364 or a
-//!   reliquary's 0x386 charged full (else ignored, ours); one is taken and the slot starts now.
-//! - `ApplyInfluencer (slot)`: the slot holds an item not yet influenced whose timer names an
-//!   influence, and one stack of the bags holds its count of the influencer (a Lodestar), else
-//!   [`Refusal::NoInfluencer`]; they are taken and the slot is influenced.
-//! - `ConsumeTimeReductionItem (slot, item)`: the stack is a hastener (0x37A, the Accelerite)
-//!   with a tag of the slot's item, and the slot is not ready, else [`Refusal::NotReducible`];
-//!   one is taken and the start goes back by its hours.
-//! - `UnlockNextSlot (global slot)`: fewer than all slots are open and the stack is one of the
-//!   station's unlockers (the install's `incubator_unlockers_*`), else [`Refusal::NotUnlocker`];
-//!   one is taken and one more slot opens.
-//! - `GenerateLoot (slot)`: the slot is ready, its start and its item's hours behind now, else
-//!   [`Refusal::TimerNotReady`]; its entry is rolled (the influenced one once influenced), the
-//!   slot emptied and what it gave goes to the bags.
-//!
-//! The rolls are data/geode/timed_loot.yaml's (owner question 8: the server's tables are not in
-//! the install): an egg's hatch draws a rarity, then a companion of it; a reliquary's draws are
-//! each a chance of one of its picks. `hours_scale` shortens every timer, an admin's (owner
-//! question 9: 1, the official real hours): a slot starts that much of its hours early, so the
-//! client's own clock agrees, and an Accelerite takes off that much of its hours.
 
 use std::collections::BTreeMap;
 use std::time::Instant;
@@ -40,13 +15,12 @@ use crate::instance::Instance;
 use crate::inventory::{ContainerKind, Inventory, ItemData, resolve_global};
 use crate::loot::ItemStack;
 
-/// An hour in milliseconds.
 const HOUR_MS: f64 = 3_600_000.0;
 
 /// The rarity words of an egg's odds, in their order.
 const RARITIES: [&str; 3] = ["common", "uncommon", "rare"];
 
-/// data/geode/timed_loot.yaml (module docs).
+/// data/geode/timed_loot.yaml.
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct TimedLootData {
@@ -56,7 +30,7 @@ pub struct TimedLootData {
     pub slots: SlotData,
     /// The install's unlocker lists, by station ([`read_unlockers`]).
     pub unlockers: UnlockerData,
-    /// What every timer and Accelerite counts of its hours (module docs).
+    /// What every timer and Accelerite counts of its hours.
     pub hours_scale: f64,
     /// The `profile_meta.extra` key the stations are kept under ([`TimedLoot`]).
     pub store_key: String,
@@ -152,7 +126,6 @@ pub struct Pick {
     /// Its weight within the draw.
     #[serde(default = "one")]
     pub w: f64,
-    /// The item.
     pub item: String,
     /// How many, lowest and highest.
     #[serde(default = "single")]
@@ -209,7 +182,7 @@ pub fn read_unlockers(install: &libretrv_content::Install) -> Unlockers {
     }
 }
 
-/// A station of the player's (module docs).
+/// A station of the player's.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Station {
     /// The Egg Incubator, 0x366.
@@ -352,11 +325,9 @@ pub struct Change {
 /// What a call reads: the content, the player's bags and the wall clock's Unix milliseconds.
 #[derive(Clone, Copy)]
 pub struct Held<'a> {
-    /// The content.
     pub content: &'a WorldContent,
     /// The player's inventory.
     pub inventory: &'a Inventory,
-    /// Now.
     pub now_ms: i64,
 }
 
@@ -370,8 +341,8 @@ fn scaled_ms(hours: f32) -> i64 {
     (f64::from(hours) * HOUR_MS * data().hours_scale).round() as i64
 }
 
-/// Whether `slot` is ready at `now_ms`: its start and its item's hours behind it (FACT
-/// `FUN_1407ad080`); never for an item with no timer.
+/// Whether `slot` is ready at `now_ms`: its start and its item's hours behind it
+/// (`FUN_1407ad080`); never for an item with no timer.
 #[must_use]
 pub fn ready(items: &ItemCatalog, slot: &TimerSlot, now_ms: i64) -> bool {
     let hours = timer(items, &slot.item).map(|timer| f64::from(timer.hours));
@@ -407,12 +378,8 @@ fn stack_at(
     (item.is_none() || id == item).then_some((kind, at, held))
 }
 
-/// `SetSlot (slot, global, item)` into `station`'s `timers` (module docs): the take and the
+/// `SetSlot (slot, global, item)` into `station`'s `timers`: the take and the
 /// timers after it; `Ok(None)`, ignored, for a stack that is not that item or not the station's.
-///
-/// # Errors
-///
-/// [`Refusal::TimerSlotBusy`].
 pub fn set_slot(
     held: Held<'_>,
     station: Station,
@@ -446,7 +413,7 @@ pub fn set_slot(
     if !charged(def) {
         return Ok(None);
     }
-    // The slot starts the part of its hours `hours_scale` leaves out early (module docs).
+    // The slot starts the part of its hours `hours_scale` leaves out early.
     let early = (f64::from(timer.hours) * HOUR_MS).round() as i64 - scaled_ms(timer.hours);
     let mut after = timers.clone();
     after.slots[at] = Some(TimerSlot {
@@ -463,11 +430,7 @@ pub fn set_slot(
     }))
 }
 
-/// `ApplyInfluencer (slot)` on `timers` (module docs).
-///
-/// # Errors
-///
-/// [`Refusal::NoInfluencer`].
+/// `ApplyInfluencer (slot)` on `timers`.
 pub fn influence(held: Held<'_>, timers: &Timers, slot: i64) -> Result<Change, Refusal> {
     let filled = timers.slot(slot).filter(|filled| !filled.influenced);
     let filled = filled.ok_or(Refusal::NoInfluencer)?;
@@ -475,7 +438,7 @@ pub fn influence(held: Held<'_>, timers: &Timers, slot: i64) -> Result<Change, R
     let influence = timer(items, &filled.item).and_then(|timer| timer.influence.as_ref());
     let influence = influence.filter(|influence| influence.count > 0);
     let influence = influence.ok_or(Refusal::NoInfluencer)?;
-    // One stack holding them all (ours: the client's take counts across stacks).
+    // One stack holding them all (the client's take counts across stacks).
     let crafting = |kind: &ContainerKind| ContainerKind::CRAFTING.contains(kind);
     let open = |kind: ContainerKind| held.inventory.container(kind).is_some_and(|c| c.is_open());
     let stacks = held
@@ -499,11 +462,7 @@ pub fn influence(held: Held<'_>, timers: &Timers, slot: i64) -> Result<Change, R
     })
 }
 
-/// `ConsumeTimeReductionItem (slot, item)` on `timers` (module docs).
-///
-/// # Errors
-///
-/// [`Refusal::NotReducible`].
+/// `ConsumeTimeReductionItem (slot, item)` on `timers`.
 pub fn hasten(
     held: Held<'_>,
     timers: &Timers,
@@ -536,11 +495,7 @@ pub fn hasten(
     })
 }
 
-/// `UnlockNextSlot (global)` on `station`'s `timers` (module docs).
-///
-/// # Errors
-///
-/// [`Refusal::NotUnlocker`].
+/// `UnlockNextSlot (global)` on `station`'s `timers`.
 pub fn unlock(
     held: Held<'_>,
     station: Station,
@@ -568,12 +523,8 @@ pub fn unlock(
     })
 }
 
-/// `GenerateLoot (slot)` on `timers` (module docs), rolled with `seed`: what it gives and the
+/// `GenerateLoot (slot)` on `timers`, rolled with `seed`: what it gives and the
 /// timers after it, the slot empty.
-///
-/// # Errors
-///
-/// [`Refusal::TimerNotReady`].
 pub fn open(
     held: Held<'_>,
     timers: &Timers,
@@ -596,7 +547,7 @@ pub fn open(
     Ok((given, after))
 }
 
-/// What `entry` of a timer of `kind` gives, drawn from `seed`: the data's (module docs), its items
+/// What `entry` of a timer of `kind` gives, drawn from `seed`: the data's, its items
 /// that `items` lacks left out.
 #[must_use]
 pub fn roll(items: &ItemCatalog, kind: TimerKind, entry: &str, seed: u64) -> Vec<ItemStack> {
@@ -675,7 +626,7 @@ pub fn tick(instance: &mut Instance, now: Instant) -> Vec<Outgoing> {
     Vec::new()
 }
 
-/// `points` of reliquary charge to `session`'s player at `now` (G5): its reliquary's and its
+/// `points` of reliquary charge to `session`'s player at `now`: its reliquary's and its
 /// tome's at the cave's next tick, in one own update (`super::gather::charge`).
 pub fn reliquary_xp(
     instance: &mut Instance,
@@ -695,7 +646,7 @@ mod tests {
     /// every egg and reliquary of the install has its entries, and every item the data names is
     /// the install's.
     #[test]
-    fn the_data_rolls_every_timer_of_the_install() {
+    fn rolls_every_install_timer() {
         let data = data();
         assert_eq!((data.slots.count, data.slots.unlocked), (3, 1));
         assert!((data.hours_scale - 1.0).abs() < f64::EPSILON);

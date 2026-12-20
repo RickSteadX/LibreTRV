@@ -1,92 +1,4 @@
-//! The world data: `WORLD_DATA` and the world definition its field 1 carries
-//! (docs/research/w2-zone-layout-and-map.md sections 1 and 2).
-//!
-//! The client lays out a world's zones from this object alone, the seed, the hex grid and the
-//! zones' rules (FACT, w2 sections 3 and 4), and its world map draws that layout (w2 section 5).
-//! [`WorldDefinition::layout`] gives libretrv-world's [`ScenarioSpec`] of the same numbers, so the
-//! zones trvd generates its ground from ([`libretrv_world::zones::ZoneLayout`]) are the zones the
-//! client computes and draws.
-//!
-//! The object is built field by field against the component schema's classes
-//! ([`WORLD_DEFINITION_CLASS`], [`SCENARIO_CLASS`], [`ZONE_CLASS`]), FACT from the exe's
-//! constructors and visitors. trvd writes the fields below and leaves every other at the
-//! client's constructor default, since the reader leaves a field the stream lacks as it is (FACT,
-//! docs/research/protocol-map/encoding.md section 3). The official server writes every field
-//! (OBSERVED). Of those trvd leaves out, the layout and the map read only the scenario's f26 and
-//! f27, whose role is UNKNOWN and whose default (0, 0) S1's worlds hold too (FACT, w2 sections 1
-//! to 5; OBSERVED); what the others do is UNKNOWN.
-//!
-//! | Class | Field | trvd writes | Basis |
-//! |---|---|---|---|
-//! | world | f0 | the world id, as `WORLD_DATA` field 0 | OBSERVED |
-//! | world | f4 | the seed | FACT |
-//! | world | f7, f10 | the world's name key, the scenario's name | OBSERVED forms; FACT for f10 |
-//! | world | f13 | the cell-seed mode | FACT |
-//! | world | f14, f15 | the zone level, the spawn column | FACT; INFERRED for f15 |
-//! | world | f25 | the zone level a requirement of the world takes, the tier | FACT; OBSERVED the tier |
-//! | world | f17 | a club's world's club, left out elsewhere | FACT |
-//! | world | f8 | the scenario | FACT |
-//! | scenario | f2, f3, f5, f7, f12 | the zones, the ring split, the hex size, the noise scale, the jitter | FACT |
-//! | scenario | f10, f19 | the world mode, the display key | OBSERVED |
-//! | zone | f3, f4, f19 | the placement | FACT |
-//! | zone | f0, f1, f2, f6, f11, f14, f15, f17, f24 | name, biome, level, lighting, colour, map flag, effects, tags, key | FACT and OBSERVED, as the schema marks each |
-//! | zone | f5, f13 | music, map sprite | FACT, the exe's tables; OBSERVED forms |
-//! | zone | f29 | 1 for a zone whose dungeons stand on two levels | FACT; OBSERVED in the two-level biome |
-//! | zone | f27, f28 | an official zone's invaders (`InvaderData`) and `playereffects` objects, its template's; left out elsewhere | OBSERVED (the Uplands') |
-//! | zone | f8, f9, f10, f18, f22, f26 | an official zone's: its dungeon list (an adventure2 world's by the events of its making), layers, loot tables, clouds and two UNKNOWN numbers; left out in trvd's own recipes | OBSERVED |
-//! | scenario | f0, f1, f6 | the Sky Realm's, the tutorial's, a coin game's and a club world's: its name, the global loot tables and its services; left out elsewhere | OBSERVED |
-//! | scenario | f18 | a coin game's combat mode, 2 Minigame; left out elsewhere | FACT, OBSERVED |
-//! | world | f26 | a coin game's map; left out elsewhere | OBSERVED |
-//! | world | f19, f24, f27, f28 | an adventure2 world's, as its file sets them, f28 byte for byte the official one's; left out elsewhere | OBSERVED (notes/sky/gap-1-8.md section 1; the Drowned World's) |
-//!
-//! An adventure world of a tier gets its definition from its recipe
-//! ([`WorldDefinition::adventure`]), in the forms the official worlds of a tier hold (OBSERVED,
-//! a capture of three worlds of levels 0, 3 and 12): its name key
-//! `<the level's key> $AdventureWorld`, the scenario's name `adventureportal_zonelevel_<level>`,
-//! the display key `$AdventureWorld`, mode 12, the level in f14 and f25 and the spawn's `y` -1.
-//! From recipe version 4 its zones are the official world's of its tier, each with every field
-//! of its template (data/adventure_worlds.yaml) and the live events' layers
-//! ([`libretrv_world::worlds::Recipe::with_events`]).
-//!
-//! The Shadow Tower's lobby and a run's world get one zone over the whole world, but a run's
-//! Pinnacle, whose pad is a fixed zone of its floor's name (`$Objective_ShadowPinnacle`, the
-//! Daughter's `$Objective_AltaroftheMoon`; FACT the keys) ([`WorldDefinition::tower`]): mode 12, which the client takes (OBSERVED), the tower's keys
-//! (FACT keys; INFERRED slots), the hubs' levels in the lobby and the floor's in a run (its floor
-//! set's, INFERRED a zone level) where a world of a tier has its tier's; the Pinnacle's zone the
-//! official one's biome, music and lighting, its floor's ([`PINNACLE_BIOME`], [`PINNACLE_MUSIC`],
-//! OBSERVED 103-463), the lobby its music, the rooms before a Pinnacle none (UNKNOWN).
-//!
-//! The Sky Realm gets its definition from its recipe too ([`WorldDefinition::adventure`]), in the
-//! official world's forms (OBSERVED, the Radiant Ruins capture's whole `WORLD_DATA`): `$SkyRealm`
-//! in f7 and the display key, `skyrealm` its scenario's name and the world change's portal key,
-//! `SkyRealm` the scenario's f0, the five global loot tables in f1, the respawn service
-//! `respawn_releasable` in f6, mode 12, level 4, and each zone's f8, f9, f18, f22 and f26
-//! ([`libretrv_world::worlds::SKY_ZONES`]).
-//!
-//! A tutorial world gets its definition from its recipe as well ([`WorldDefinition::adventure`]),
-//! in the official `$Tutorial` world's forms (OBSERVED, the new-account capture's whole
-//! `WORLD_DATA`): `$Tutorial` in f7, `adventureportal_tutorial` its scenario's name and portal
-//! key, `Adventure World` the scenario's f0, the four global loot tables but the holiday's in f1,
-//! the respawn service `respawn_releasable` in f6, the display key `$AdventureWorld`, mode 0 (the
-//! world type Tutorial, FACT the exe's table), level 0, and each zone's template's fields. The
-//! zones' f28 (`playereffects`, the tutorial's block hints) is left out (ours: no class of it is
-//! built).
-//!
-//! A coin game's world ([`WorldDefinition::minigame`]) is the official one's (OBSERVED, the
-//! captured game's whole `WORLD_DATA`): `$Minigame` in f7 and the display key, the portal key
-//! `minigame_pickup` its scenario name, `Minigame` the scenario's f0, the global loot tables, its
-//! five services, mode 14, level 0 with no requirement level, hexes of 200, its three empty zones,
-//! combat mode 2 and its map in f26.
-//!
-//! A club's world ([`WorldDefinition::club`]) is the official one's (OBSERVED, the 2026-12-05
-//! capture's three club world entries): the club's name in f7, its club in f17, which the
-//! client's club checks compare (FACT), `clubworld_deepsea` its scenario name and portal key
-//! (a vault club's `clubworld_storage`), `First Scenario` the scenario's f0 and `$FirstScenario`
-//! its display (`Storage Club`, `$StorageClub`), the global loot tables, its respawn service, mode
-//! 11 Home (15 Storage), level 0 with no requirement level, and the float cell seeds (f13 false).
-//! Its grid and zones are its template's ([`libretrv_world::club_world`]): template 2's the
-//! official ones, each zone with every field the capture shows; template 1's (ours) one ring zone
-//! of its biome on hexes of 128 with no jitter and the integer cell seeds.
+//! The world data: `WORLD_DATA` and the world definition its field 1 carries.
 
 use libretrv_codec::{Message, RawMessage};
 use libretrv_content::binfab::{self, Element, Field, Object, Value};
@@ -102,78 +14,77 @@ use libretrv_world::zones::{CellSeeds, Placement, ScenarioSpec, ZoneRule, ZoneTe
 use super::wire;
 
 /// The world definition's class in the component schema. It has no name of its own in the exe
-/// (FACT: its vtable's name slot is the generic `FUN_140920e80`), so it takes the export's form,
+/// (its vtable's name slot is the generic `FUN_140920e80`), so it takes the export's form,
 /// its constructor's address.
 pub const WORLD_DEFINITION_CLASS: &str = "class_14094d980";
 
-/// The scenario's class (FACT, the exe's name).
+/// The scenario's class (the exe's name).
 pub const SCENARIO_CLASS: &str = "Scenario";
 
-/// A zone's class (FACT, the exe's name).
+/// A zone's class (the exe's name).
 pub const ZONE_CLASS: &str = "ScenarioObjective";
 
-/// World definition f27's class, a `timepoint` (FACT, the schema).
+/// World definition f27's class, a `timepoint` (the schema).
 const TIMEPOINT_CLASS: &str = "timepoint";
 
-/// The class of a zone's invaders, f27's elements (FACT, the schema).
+/// The class of a zone's invaders, f27's elements (the schema).
 pub const INVADER_CLASS: &str = "InvaderData";
 
-/// The class f28's polymorphic objects name, the zone's player effects (FACT, a scheduled event
-/// class of the exe; OBSERVED as f28's f0).
+/// The class f28's polymorphic objects name, the zone's player effects (a scheduled event
+/// class of the exe; seen as f28's f0).
 pub const PLAYER_EFFECTS_CLASS: &str = "playereffects";
 
-/// Scenario f10 of an adventure world (OBSERVED in S1; a hub's is 10, the kind `NM_WORLD_INFO`
-/// field 4 carries for it).
+/// Scenario f10 of an adventure world. A hub's is 10, the kind `NM_WORLD_INFO` field 4
+/// carries for it.
 pub const ADVENTURE_MODE: i32 = 12;
 
-/// The zone level of a world that has none: world definition f14's default (FACT, the
+/// The zone level of a world that has none: world definition f14's default (the
 /// constructor), which makes a position's level its zone's (`FUN_14092d250`), and f25's.
 pub const NO_ZONE_LEVEL: i32 = -1;
 
-/// Scenario f19 of an adventure world, and the end of its world definition's f7 (OBSERVED).
+/// Scenario f19 of an adventure world, and the end of its world definition's f7.
 pub const ADVENTURE_DISPLAY: &str = "$AdventureWorld";
 
-/// Zone f29 of a zone whose dungeons stand on two levels (FACT, the map's marker pick
-/// `FUN_1407cd070`, research/w2-zone-layout-and-map.md section 6).
+/// Zone f29 of a zone whose dungeons stand on two levels (the map's marker pick
+/// `FUN_1407cd070`, research/).
 pub const TWO_LEVELS: i64 = 1;
 
-/// The Shadow Tower's name and display key, world definition f7 and scenario f19 (FACT, the
+/// The Shadow Tower's name and display key, world definition f7 and scenario f19 (the
 /// language's "Shadow Tower").
 pub const TOWER_DISPLAY: &str = "$ShadowTower";
 
 /// The scenario name and the zone of the Shadow Tower's lobby: the lobby portal's world key
-/// (FACT) and the atlas item's name.
+/// and the atlas item's name.
 pub const LOBBY_SCENARIO: (&str, &str) = (
     "shadowtower_lobby",
     "$prefabs_placeable_portal_shadowtower_lobby_name",
 );
 
 /// The scenario name and the zone of a run's world: the floors' scenario of floor_sets and the
-/// tower's portals (FACT), and the objective of a Shadow Dungeon (FACT).
+/// tower's portals, and the objective of a Shadow Dungeon.
 pub const RUN_SCENARIO: (&str, &str) = ("shadow_dungeon", "$Objective_ShadowDungeon");
 
-/// A Pinnacle's zone's biome, zone f1 (OBSERVED, 103-463: 6 of 6).
+/// A Pinnacle's zone's biome, zone f1.
 pub const PINNACLE_BIOME: &str = "biome/endoftheworld_higher";
 
-/// A Pinnacle's zone's music, zone f5, the lobby's too (OBSERVED, 103-463: the lobby and 6 of 6
-/// Pinnacles, no other music cue).
+/// A Pinnacle's zone's music, zone f5, the lobby's too; there's no other music cue.
 pub const PINNACLE_MUSIC: &str = "Set_State_mus_dungeon_shadow_arena";
 
-/// The least depth of a run's hexes when its Pinnacle has a zone of its own, in pads: with it,
-/// every block of the row of pads is nearest a site of the row of hexes at r = 0 (ours).
+/// The least depth of a run's hexes when its Pinnacle has a zone of its own, in pads. With it,
+/// every block of the row of pads is nearest a site of the row of hexes at r = 0.
 const PINNACLE_HEX_MIN_DEPTH: f32 = 2.0;
 
-/// The Sky Realm's name and display key, world definition f7 and scenario f19 (OBSERVED).
+/// The Sky Realm's name and display key, world definition f7 and scenario f19.
 pub const SKY_DISPLAY: &str = "$SkyRealm";
 
 /// The Sky Realm's scenario name, world definition f10 and the world change's portal key
-/// (OBSERVED, `WORLD_TRANSFER` f6 and the atlas item's key).
+/// (`WORLD_TRANSFER` f6 and the atlas item's key).
 pub const SKY_SCENARIO: &str = "skyrealm";
 
-/// The Sky Realm's scenario f0 (OBSERVED; the hub's is `Hub`).
+/// The Sky Realm's scenario f0 (the hub's is `Hub`).
 const SKY_SCENARIO_NAME: &str = "SkyRealm";
 
-/// The Sky Realm's scenario f1: the global loot tables (OBSERVED, the same five as the hub's).
+/// The Sky Realm's scenario f1: the global loot tables (the same five as the hub's).
 const GLOBAL_LOOT_TABLES: [&str; 5] = [
     "LootTable_GlobalDrops",
     "LootTable_Cubits",
@@ -182,55 +93,54 @@ const GLOBAL_LOOT_TABLES: [&str; 5] = [
     "LootTable_GlobalHoliday",
 ];
 
-/// The Sky Realm's scenario f6: its respawn controller, `respawn_releasable` (OBSERVED; the hub's
+/// The Sky Realm's scenario f6: its respawn controller, `respawn_releasable` (the hub's
 /// is `respawn_hub`).
 pub const SKY_RESPAWN: (&str, &str) = ("respawn_controller", "respawn_releasable");
 
-/// The tutorial world's name key, world definition f7 (OBSERVED).
+/// The tutorial world's name key, world definition f7.
 pub const TUTORIAL_DISPLAY: &str = "$Tutorial";
 
-/// The tutorial world's scenario name, world definition f10, and its world change's portal key
-/// (OBSERVED).
+/// The tutorial world's scenario name, world definition f10, and its world change's portal key.
 pub const TUTORIAL_SCENARIO: &str = "adventureportal_tutorial";
 
-/// The tutorial world's scenario f0 (OBSERVED).
+/// The tutorial world's scenario f0.
 const TUTORIAL_SCENARIO_NAME: &str = "Adventure World";
 
-/// Scenario f10 of the tutorial world: the world type Tutorial (FACT, the exe's world types;
-/// OBSERVED 0).
+/// Scenario f10 of the tutorial world: the world type Tutorial (the exe's world types;
+/// Seen 0).
 pub const TUTORIAL_MODE: i32 = 0;
 
-/// A coin game's name and display key, world definition f7 and scenario f19 (OBSERVED).
+/// A coin game's name and display key, world definition f7 and scenario f19.
 pub const MINIGAME_DISPLAY: &str = "$Minigame";
 
 /// A coin game's scenario name, world definition f10 and the world change's portal key
-/// (OBSERVED: `WORLD_TRANSFER` f6 and the portal's 0x134 f20).
+/// (`WORLD_TRANSFER` f6 and the portal's 0x134 f20).
 pub const MINIGAME_SCENARIO: &str = "minigame_pickup";
 
-/// A coin game's scenario f0 (OBSERVED).
+/// A coin game's scenario f0.
 const MINIGAME_SCENARIO_NAME: &str = "Minigame";
 
-/// Scenario f10 of a coin game's world, the world type Minigame (OBSERVED 14).
+/// Scenario f10 of a coin game's world, the world type Minigame (14).
 pub const MINIGAME_MODE: i32 = 14;
 
-/// Scenario f18 of a coin game: the combat mode Minigame (FACT: the scenario visitor
-/// `FUN_140948080` keeps it as the combat mode, 0 None, 1 PVP, 2 Minigame; OBSERVED 2).
+/// Scenario f18 of a coin game: the combat mode Minigame (the scenario visitor
+/// `FUN_140948080` keeps it as the combat mode, 0 None, 1 PVP, 2 Minigame; seen 2).
 const MINIGAME_COMBAT: i32 = 2;
 
-/// Scenario f18 of a PvP match: the combat mode PVP (FACT, as [`MINIGAME_COMBAT`]).
+/// Scenario f18 of a PvP match: the combat mode PVP (as [`MINIGAME_COMBAT`]).
 const PVP_COMBAT: i32 = 1;
 
-/// A PvP match's scenario f0 (ours).
+/// A PvP match's scenario f0.
 const PVP_SCENARIO_NAME: &str = "PVP";
 
-/// A PvP match's scenario f6: the coin game's respawn and scoreboard services (ours: a match
+/// A PvP match's scenario f6: the coin game's respawn and scoreboard services (a match
 /// plays no pickups).
 const PVP_SERVICES: [(&str, &str); 2] = [
     ("respawn_controller", "respawn_minigame"),
     ("scoreboard", "scoreboard"),
 ];
 
-/// A coin game's scenario f6: its services by name and kind (OBSERVED).
+/// A coin game's scenario f6: its services by name and kind.
 const MINIGAME_SERVICES: [(&str, &str); 5] = [
     ("respawn_controller", "respawn_minigame"),
     ("minigame_pickup", "minigame_pickup"),
@@ -239,7 +149,7 @@ const MINIGAME_SERVICES: [(&str, &str); 5] = [
     ("scoreboard", "scoreboard"),
 ];
 
-/// A coin game's zones: name, placement mode, its numbers, map sprite and key (OBSERVED: the
+/// A coin game's zones: name, placement mode, its numbers, map sprite and key (the
 /// centre a ring zone, two plains of one hex each, all `biome/empty` with the battle lighting
 /// and clouds, the coin music and the tag `pvp`).
 const MINIGAME_ZONES: [(&str, ZoneRule, i32, &str); 3] = [
@@ -263,8 +173,7 @@ const MINIGAME_ZONES: [(&str, ZoneRule, i32, &str); 3] = [
     ),
 ];
 
-/// A coin game's zones' look: biome, lighting, music, clouds, map colour (`0xRRGGBBAA`) and tag
-/// (OBSERVED).
+/// A coin game's zones' look: biome, lighting, music, clouds, map colour (`0xRRGGBBAA`) and tag.
 const MINIGAME_LOOK: [&str; 5] = [
     "biome/empty",
     "prefabs/zonelighting/battle",
@@ -276,38 +185,38 @@ const MINIGAME_LOOK: [&str; 5] = [
 /// See [`MINIGAME_LOOK`].
 const MINIGAME_COLOUR: u32 = 0x45B7_BF00;
 
-/// A coin game's zones' f22 and f26 (OBSERVED 1 and 0.0, UNKNOWN meaning).
+/// A coin game's zones' f22 and f26 (1 and 0.0, unknown meaning).
 const MINIGAME_ZONE_UNKNOWN: (i32, f32) = (1, 0.0);
 
-/// A coin game's grid: hexes of 200, noise of 300, no jitter, ring zones drawn (OBSERVED).
+/// A coin game's grid: hexes of 200, noise of 300, no jitter, ring zones drawn.
 const MINIGAME_GRID: (f32, f32) = (200.0, 300.0);
 
-/// The world service class of scenario f6's elements (FACT, the exe's name).
+/// The world service class of scenario f6's elements (the exe's name).
 const SERVICE_CLASS: &str = "ScenarioService";
 
 /// Why a body here is never refused.
 const IN_SCHEMA: &str = "the world definition's fields are in the component schema, of their types";
 
 /// The world definition trvd sends: what the client lays the world out from and what its world
-/// map shows (module docs).
+/// map shows.
 #[derive(Debug, Clone, PartialEq)]
 pub struct WorldDefinition {
     /// f0: the world's id on the wire, as `WORLD_DATA` field 0 carries it.
     pub id: i64,
-    /// f7: a text key naming the world (OBSERVED: `$Hub` in the hub, as its scenario's f19).
+    /// f7: a text key naming the world (`$Hub` in the hub, as its scenario's f19).
     pub name: String,
-    /// f10: the scenario's name, which a debug command prints (FACT `FUN_140471f60`).
+    /// f10: the scenario's name, which a debug command prints (`FUN_140471f60`).
     pub scenario_name: String,
-    /// f4: the seed of the zone grid and of the scenario (FACT `FUN_140952ef0`).
+    /// f4: the seed of the zone grid and of the scenario (`FUN_140952ef0`).
     pub seed: u32,
-    /// f13: how a hex's seed is made, [`CellSeeds::Integer`] written as true (FACT `FUN_1409530e0`).
+    /// f13: how a hex's seed is made, [`CellSeeds::Integer`] written as true (`FUN_1409530e0`).
     pub cell_seeds: CellSeeds,
     /// f14: the world's zone level; [`NO_ZONE_LEVEL`] for none.
     pub level: i32,
-    /// f15: INFERRED the spawn column, `y` -1 for on the ground (w2 section 2).
+    /// f15: probably the spawn column, `y` -1 for on the ground.
     pub spawn: [i32; 3],
-    /// f25: the zone level a requirement takes when its by-world flag is set (FACT
-    /// `FUN_140858ac0`); OBSERVED the tier in a world of a tier, [`NO_ZONE_LEVEL`] in the hub.
+    /// f25: the zone level a requirement takes when its by-world flag is set
+    /// (`FUN_140858ac0`).
     pub requirement_level: i32,
     /// f17: a club's world's club, 0 for none (and left out).
     pub club: i64,
@@ -329,7 +238,7 @@ pub struct Scenario {
     /// f6: the world services by name, each with its kind (`respawn_controller`,
     /// `respawn_releasable`), or none (left out).
     pub services: Vec<(String, String)>,
-    /// f19: the world's display key (OBSERVED: `$Hub`, `$AdventureWorld`).
+    /// f19: the world's display key (`$Hub`, `$AdventureWorld`).
     pub display: String,
     /// f10: the world mode, 10 for a hub or [`ADVENTURE_MODE`].
     pub mode: i32,
@@ -345,7 +254,7 @@ pub struct Scenario {
     pub zones: Vec<Zone>,
     /// f18: the combat mode, 0 for none (and left out).
     pub combat: i32,
-    /// f13, UNKNOWN: the Everdark's false (OBSERVED; the adventure worlds' true), left out
+    /// f13, unknown: the Everdark's false (the adventure worlds' true), left out
     /// elsewhere.
     pub f13: Option<bool>,
 }
@@ -355,31 +264,31 @@ pub struct Scenario {
 pub struct Zone {
     /// f4, f3 and f19: the placement mode, its numbers and a scattered zone's count.
     pub rule: ZoneRule,
-    /// f0: the zone's name, a `$Objective_*` text key (OBSERVED), the map's label.
+    /// f0: the zone's name, a `$Objective_*` text key, the map's label.
     pub name: String,
-    /// f1: a `biome/...` path, which the client only prints (FACT `FUN_140471910`).
+    /// f1: a `biome/...` path, which the client only prints (`FUN_140471910`).
     pub biome: String,
-    /// f2: the zone's own level (FACT `FUN_14092d250`).
+    /// f2: the zone's own level (`FUN_14092d250`).
     pub level: i32,
-    /// f6: a `prefabs/zonelighting/...` path (OBSERVED form).
+    /// f6: a `prefabs/zonelighting/...` path.
     pub lighting: String,
-    /// f5: the zone's music, a state of the exe's music table (OBSERVED form,
+    /// f5: the zone's music, a state of the exe's music table (seen form,
     /// `Set_State_mus_biome_<nn>`).
     pub music: String,
-    /// f11: the zone's colour on the map, `0xRRGGBBAA` (OBSERVED form).
+    /// f11: the zone's colour on the map, `0xRRGGBBAA`.
     pub colour: u32,
-    /// f13: the zone's sprite on the map, a `KWorldMapSpriteType` (FACT, the exe's enum).
+    /// f13: the zone's sprite on the map, a `KWorldMapSpriteType` (the exe's enum).
     pub sprite: i32,
-    /// f14: whether the map labels the zone and marks it with its sprite (FACT, w2 section 5).
+    /// f14: whether the map labels the zone and marks it with its sprite.
     pub on_map: bool,
-    /// f15: a `prefabs/zonefx/...` path, or empty (OBSERVED forms).
+    /// f15: a `prefabs/zonefx/...` path, or empty.
     pub effects: String,
-    /// f17: tags (OBSERVED: `peaceful`, `startingzone`, `hub`).
+    /// f17: tags (`peaceful`, `startingzone`, `hub`).
     pub tags: Vec<String>,
-    /// f24: the zone's key, a path (OBSERVED form).
+    /// f24: the zone's key, a path.
     pub key: String,
     /// f29: whether the map draws the zone's dungeons with a sprite pair per level
-    /// ([`TWO_LEVELS`]); OBSERVED only in the zones of the two-level biome.
+    /// ([`TWO_LEVELS`]).
     pub two_levels: bool,
     /// f8: a `biome/gen/...` dungeon list, or empty (left out).
     pub dungeon_list: String,
@@ -389,19 +298,19 @@ pub struct Zone {
     pub loot: Vec<String>,
     /// f18: a `prefabs/zoneclouds/...` path, or empty (left out).
     pub clouds: String,
-    /// f22 and f26, UNKNOWN: an official zone's values, left out for trvd's own.
+    /// f22 and f26, unknown: an official zone's values, left out for trvd's own.
     pub unknown: Option<(i32, f32)>,
     /// f27: its invaders, each a prefab and its tags, or none (left out).
     pub invaders: Vec<(String, Vec<String>)>,
     /// f28: its `playereffects` objects, each its effects and its f1, or none (left out).
     pub player_effects: Vec<(Vec<String>, bool)>,
-    /// f20 and f21, UNKNOWN: an official zone's sub-biomes and the number beside them (OBSERVED,
-    /// the Everdark's `shadow_01` zone), left out when it has none.
+    /// f20 and f21, unknown: an official zone's sub-biomes and the number beside them
+    /// (the Everdark's `shadow_01` zone), left out when it has none.
     pub sub_biomes: (Vec<String>, i32),
 }
 
 impl Zone {
-    /// A template-2 club world's zone `zone` with every field the official one holds (OBSERVED).
+    /// A template-2 club world's zone `zone` with every field the official one holds.
     fn of_club(zone: &ClubZone) -> Self {
         let strings = |list: &[&str]| list.iter().map(|&item| item.to_owned()).collect();
         Self {
@@ -453,9 +362,7 @@ impl Zone {
 
 /// The portal key of a generated world of `realm` at zone level `tier`: its world definition's
 /// f10, its world change's key, and the place its `requestWorld` objectives name
-/// (`crate::world::host`'s world identity). An adventure world's names its level (OBSERVED), the
-/// Sky Realm's, the tutorial's and an adventure2 world's are their own (OBSERVED each; an
-/// adventure2 world's its file's).
+/// (`crate::world::host`'s world identity).
 #[must_use]
 pub fn portal_key(realm: Realm, tier: ZoneLevel) -> String {
     match realm {
@@ -468,8 +375,8 @@ pub fn portal_key(realm: Realm, tier: ZoneLevel) -> String {
 
 impl WorldDefinition {
     /// The definition of the adventure world `world` of a tier or the Sky Realm, whose id on the
-    /// wire is `id`, from its recipe `recipe` (module docs): the recipe's grid and zones, the
-    /// world's seed, the tier's level and key, and the spawn's column at `spawn` (x and z).
+    /// wire is `id`, from its recipe `recipe`. It holds the recipe's grid and zones, the world's
+    /// seed, the tier's level and key, and the spawn's column at `spawn` (x and z).
     #[must_use]
     pub fn adventure(id: i64, world: &TierWorld, recipe: &Recipe, spawn: [i32; 2]) -> Self {
         let level = i32::from(world.tier.get());
@@ -528,8 +435,8 @@ impl WorldDefinition {
             }
         };
         // The Sky Realm's scenario names itself, lists the global loot tables and its respawn
-        // service; the tutorial world's alike, without the holiday's table (OBSERVED both); an
-        // adventure2 world's its own (data/adventure2, the Everdark's OBSERVED).
+        // service; the tutorial world's alike, without the holiday's table; an
+        // adventure2 world's its own (data/adventure2, the Everdark's seen).
         let strings = |list: &[&str]| list.iter().map(|&s| s.to_owned()).collect::<Vec<_>>();
         let pair = |(name, kind): (&str, &str)| vec![(name.to_owned(), kind.to_owned())];
         let (own_name, tables, services) = match recipe.realm {
@@ -555,7 +462,7 @@ impl WorldDefinition {
             Realm::Adventure2(key) => key.file().scenario.mode,
             Realm::Adventure | Realm::Sky => ADVENTURE_MODE,
         };
-        // An adventure2 world's spawn field is its file's (OBSERVED, its own column's elsewhere).
+        // An adventure2 world's spawn field is its file's (its own column's elsewhere).
         let spawn = (recipe.spawn_field(world.seed)).unwrap_or([spawn[0], -1, spawn[1]]);
         Self {
             id,
@@ -587,8 +494,8 @@ impl WorldDefinition {
     }
 
     /// The definition of the Shadow Tower's world `kind` (its lobby or a run's), whose id on the
-    /// wire is `id`, with its spawn's column at `spawn` and, for a run, its floor's zone level
-    /// `level` and its Pinnacle's pad and zone name `pinnacle` (module docs); `None` for another
+    /// wire is `id`, with its spawn's column at `spawn`. For a run it also holds its floor's
+    /// zone level `level` and its Pinnacle's pad and zone name `pinnacle`. `None` for another
     /// kind.
     #[must_use]
     pub fn tower(
@@ -604,13 +511,13 @@ impl WorldDefinition {
             _ => return None,
         };
         let level = level.map(|level| i32::from(level.get()));
-        // The hubs' zones hold 0 under their worlds' -1 (OBSERVED, w2 section 7).
+        // The hubs' zones hold 0 under their worlds' -1.
         let zone_level = level.unwrap_or(0);
         let named = |rule, name: &str| Zone {
             level: zone_level,
             ..Zone::bare(rule, name.to_owned())
         };
-        // The lobby's music is the Pinnacles' (OBSERVED, 103-463: in the lobby and all six).
+        // The lobby's music is the Pinnacles' (103-463: in the lobby and all six).
         let room = |rule| match kind {
             WorldKind::TowerLobby => Zone {
                 music: PINNACLE_MUSIC.to_owned(),
@@ -618,14 +525,14 @@ impl WorldDefinition {
             },
             _ => named(rule, zone),
         };
-        // A Pinnacle's zone looks and sounds as the official ones (OBSERVED, 103-463: 6 of 6).
+        // A Pinnacle's zone looks and sounds as the official ones.
         let pinnacle_zone = |rule, pinnacle: &PinnacleZone| Zone {
             biome: PINNACLE_BIOME.to_owned(),
             music: PINNACLE_MUSIC.to_owned(),
             lighting: pinnacle.lighting.clone(),
             ..named(rule, &pinnacle.name)
         };
-        // The first zone takes every hex no rule gives another (FACT, w2 section 4).
+        // The first zone takes every hex no rule gives another.
         let first = ZoneRule::new(Placement::Ring, 0, 0);
         let pinnacle = pinnacle.filter(|_| kind == WorldKind::Run);
         let (zones, hex_size) = match pinnacle {
@@ -633,12 +540,7 @@ impl WorldDefinition {
             Some(pinnacle) if pinnacle.pad == 0 => {
                 (vec![pinnacle_zone(first, pinnacle)], [290.0; 2])
             }
-            // The rooms stand in a row of pads along x from 0 (`libretrv_world::pads::PAD`). Hexes
-            // two Pinnacle offsets wide put the rooms before it in hex (0, 0) and its pad in hex
-            // (1, 0), a fixed zone's (ours; FACT the cells, w2 section 3). They are as deep as wide,
-            // as every official world's (OBSERVED 115 and 150), and two pads deep at least: the
-            // client cuts each cell from the sites around it in f32 (FUN_1408ad050), and hexes
-            // far deeper than wide come out of it with edges missing or doubled (INFERRED).
+            // The rooms stand in a row of pads along x from 0 (`libretrv_world::pads::PAD`).
             Some(pinnacle) => {
                 let pad_size = libretrv_world::pads::PAD as f32;
                 let wide = 2.0 * pinnacle.pad as f32 * pad_size / 3f32.sqrt();
@@ -646,7 +548,7 @@ impl WorldDefinition {
                 let zones = vec![room(first), pinnacle_zone(fixed, pinnacle)];
                 (zones, [wide, wide.max(PINNACLE_HEX_MIN_DEPTH * pad_size)])
             }
-            // One zone: the grid's numbers do not matter (ours).
+            // One zone: the grid's numbers do not matter.
             None => (vec![room(first)], [290.0; 2]),
         };
         Some(Self {
@@ -714,7 +616,7 @@ impl WorldDefinition {
             id,
             name,
             scenario_name: scenario.portal_key.to_owned(),
-            // The club's id, as the store's world row holds it (ours).
+            // The club's id, as the store's world row holds it.
             seed: u32::try_from(club).unwrap_or_default(),
             cell_seeds: layout.cell_seeds,
             level: 0,
@@ -741,7 +643,7 @@ impl WorldDefinition {
     }
 
     /// The definition of a coin game's world, whose id on the wire is `id` and seed `seed`, on the
-    /// map `map` (the table's path), its spawn's column at `spawn` (module docs).
+    /// map `map` (the table's path), its spawn's column at `spawn`.
     #[must_use]
     pub fn minigame(id: i64, seed: u32, map: &str, spawn: [i32; 2]) -> Self {
         let [biome, lighting, music, clouds, tag] = MINIGAME_LOOK;
@@ -794,9 +696,9 @@ impl WorldDefinition {
     }
 
     /// The definition of a PvP match's world: a coin game's ([`WorldDefinition::minigame`]) of
-    /// world type 14 (FACT `PVP` in the exe's world types) whose scenario is the mode's `scenario`
-    /// (FACT, the mode's portal's 0x134 f20, as a coin game's is its portal's), named `display`,
-    /// combat mode PVP, with the respawn and scoreboard services (ours).
+    /// world type 14 (`PVP` in the exe's world types). Its scenario is the mode's `scenario`
+    /// (the mode's portal's 0x134 f20, as a coin game's is its portal's). It is named
+    /// `display`, with combat mode PVP and the respawn and scoreboard services.
     #[must_use]
     pub fn pvp(id: i64, seed: u32, map: &str, spawn: [i32; 2], look: [&str; 2]) -> Self {
         let [scenario, display] = look;
@@ -830,9 +732,6 @@ impl WorldDefinition {
     }
 
     /// The object's bytes, `WORLD_DATA` field 1.
-    ///
-    /// The seed, a uint, travels plain on wire 1 as the official server writes it (OBSERVED), its
-    /// 32 bits whole in the client's 32-bit reader (FACT `FUN_1409f9c90`).
     #[must_use]
     pub fn encode(&self) -> Vec<u8> {
         let mut world = ObjectBuilder::new(WORLD_DEFINITION_CLASS).expect(IN_SCHEMA);
@@ -894,8 +793,8 @@ impl WorldDefinition {
 }
 
 /// `definition`, a world definition's bytes, with `f28` as its last field, world f28, written as
-/// the official server writes it (OBSERVED, the Drowned World's WORLD_DATA): every field, f1 an
-/// empty object array and f3 an empty bigmap in the op-byte form, cleared (`ee 03 2e 00 00 04
+/// the official server writes it (the Drowned World's WORLD_DATA). It holds every field. f1 is
+/// an empty object array and f3 an empty bigmap in the op-byte form, cleared (`ee 03 2e 00 00 04
 /// 00`), which the entity writer does not make.
 fn with_f28(definition: &[u8], f28: &WorldF28) -> Vec<u8> {
     let field = |number, value| Field { number, value };
@@ -932,7 +831,7 @@ fn with_f28(definition: &[u8], f28: &WorldF28) -> Vec<u8> {
     };
     let mut doc = binfab::parse_sections(definition);
     if let Some(world) = doc.sections.first_mut() {
-        // f28 is the world definition's last field (FACT, the schema).
+        // f28 is the world definition's last field (the schema).
         world.fields.push(field(28, Value::Object(object)));
     }
     binfab::encode_document(&doc)
@@ -1074,7 +973,7 @@ impl Zone {
             let worn = (self.player_effects.iter())
                 .map(|(effects, f1)| {
                     // `playereffects`, a class the schema lacks: its fields as the official
-                    // server writes them (OBSERVED, f0 the paths, f1 a bool).
+                    // server writes them (f0 the paths, f1 a bool).
                     let effects = effects.iter().cloned().map(Val::Str).collect();
                     let held = Obj::new()
                         .with(0, Val::List(effects))
@@ -1093,9 +992,9 @@ impl Zone {
     }
 }
 
-/// `WORLD_DATA {0: world id, 1: the world definition}`, the form S1's descriptors have
-/// (OBSERVED, docs/research/s2b-s7a-login-anatomy.md section 5); field 2, a result, is left out,
-/// so the client reads field 1 (FACT, the receive handler `FUN_140443510`, w2 section 1).
+/// `WORLD_DATA {0: world id, 1: the world definition}`, the form S1's descriptors have;
+/// field 2, a result, is left out, so the client reads field 1 (the receive handler
+/// `FUN_140443510`).
 #[must_use]
 pub fn world_data(definition: &WorldDefinition) -> RawMessage {
     wire::WorldData {
@@ -1114,18 +1013,18 @@ mod tests {
 
     use super::{WORLD_DEFINITION_CLASS, WorldDefinition};
 
-    /// The level-12 visit's seed (OBSERVED, world f4 `42 c4 d9 db c6 0a`).
+    /// The level-12 visit's seed (world f4 `42 c4 d9 db c6 0a`).
     const SEED: u32 = 2_832_657_604;
 
     /// World f28 to the definition's end as the official server wrote it, both visits alike
-    /// (OBSERVED, the 2026-12-16 capture's WORLD_DATA).
+    /// (the capture's WORLD_DATA).
     const F28: &str = "ae1c0400a0bb44be012e00082001ee032e00000400440000003f56ffffffffffffffff66ffffffffffffffff\
                        764d000000000000008601ffffffffffffffff9601ffffffffffffffffa001001e1e";
 
-    /// A zone's fields as the official WORLD_DATA holds them (notes/water/travel-entry.md
-    /// section 7): f0, f1 (`…/` for `biome/adventure2/flood/`), f3, f4, f5's number, f6's name,
-    /// f8 (`gen/` for `biome/gen/`), f10's name, f11, f13, f14, f15, f17, f18's name, f19, f20's
-    /// last part, f21, f22, f26 and f24; and how many layers f9 holds.
+    /// A zone's fields as the official WORLD_DATA holds them: f0, f1 (`.../` for
+    /// `biome/adventure2/flood/`), f3, f4, f5's number, f6's name, f8 (`gen/` for `biome/gen/`)
+    /// and f10's name. Then f11, f13, f14, f15, f17, f18's name, f19, f20's last part, f21, f22,
+    /// f26 and f24. Also how many layers f9 holds.
     #[rustfmt::skip]
     type Row = (
         &'static str, &'static str, [i64; 2], i64, &'static str, &'static str, &'static str, &'static str, u32,
@@ -1167,11 +1066,11 @@ mod tests {
             &[], "adventure2_highlands", 2, "", 0, 1, 0.0, "adventure2/flood/flood_dragonlair", 0),
     ];
 
-    /// The Drowned World's WORLD_DATA (notes/water/plan.md D1b test 2) for the level-12 visit's
+    /// The Drowned World's WORLD_DATA for the level-12 visit's
     /// seed, made in Snowfest as it was: the world's, the scenario's and the nine zones' fields
     /// as the official server sent them, f28 byte for byte; zone 4's list outside Snowfest.
     #[test]
-    fn the_drowned_world_writes_the_official_world_data() {
+    fn drowned_world_data_matches_official() {
         let level = ZoneLevel::new(12).unwrap();
         let world = TierWorld::adventure2(WorldKey::of(DROWNED).unwrap(), level, SEED);
         let recipe = world.recipe().unwrap();

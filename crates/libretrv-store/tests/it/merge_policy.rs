@@ -83,7 +83,7 @@ struct Case {
 }
 
 #[test]
-fn merge_and_remote_wins_follow_the_policy_and_dry_runs_predict_them() {
+fn dry_run_predicts_merge() {
     let cases = [
         Case {
             mode: ApplyMode::Merge,
@@ -317,7 +317,7 @@ fn merge_and_remote_wins_follow_the_policy_and_dry_runs_predict_them() {
 }
 
 #[test]
-fn including_the_cornerstone_requires_remote_wins() {
+fn cornerstone_needs_remote_wins() {
     let (mut store, account) = played_and_restaged();
     let canonical_before = store.profile().canonical_json(account).unwrap();
     let audit_before = audit_rows(&mut store).len();
@@ -352,7 +352,7 @@ fn including_the_cornerstone_requires_remote_wins() {
 }
 
 #[test]
-fn first_import_fills_an_empty_profile_and_snapshots_it_first() {
+fn first_import_fills_and_snapshots() {
     let (mut store, account) = store_with_account();
     let empty_hash = store.profile().hash(account).unwrap();
     store
@@ -395,7 +395,7 @@ fn first_import_fills_an_empty_profile_and_snapshots_it_first() {
 }
 
 #[test]
-fn identical_restage_changes_nothing_in_either_mode() {
+fn identical_restage_is_noop() {
     let (mut store, account) = store_with_account();
     first_import(&mut store, account);
     let hash = store.profile().hash(account).unwrap();
@@ -453,7 +453,7 @@ fn hash_changes_when_a_row_changes() {
 }
 
 #[test]
-fn local_flag_is_part_of_the_row_merge_keeps_it_remote_wins_clears_it() {
+fn remote_wins_clears_local_flag() {
     let (mut store, account) = store_with_account();
     first_import(&mut store, account);
     let imported_hash = store.profile().hash(account).unwrap();
@@ -494,7 +494,7 @@ fn local_flag_is_part_of_the_row_merge_keeps_it_remote_wins_clears_it() {
 }
 
 #[test]
-fn a_slot_emptied_in_play_is_not_resurrected_by_merge() {
+fn merge_keeps_emptied_slot() {
     let (mut store, account) = store_with_account();
     first_import(&mut store, account);
     store
@@ -535,7 +535,7 @@ fn a_slot_emptied_in_play_is_not_resurrected_by_merge() {
 }
 
 #[test]
-fn json_floats_and_nulls_read_back_exactly_so_identical_restages_change_nothing() {
+fn json_floats_nulls_round_trip() {
     let (mut store, account) = store_with_account();
     // Floats that serde_json's default parser reads back one ULP off.
     let gear = json!({ "power": 1.0 / 11.0, "ratio": 99.999_200_001_066_67, "none": null });

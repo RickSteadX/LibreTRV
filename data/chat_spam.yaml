@@ -1,23 +1,23 @@
-# Chat anti-spam (crate::chat_spam; docs/flows.md "Chat anti-spam"): the plan's decision 9, repeat filter and
-# cooldowns on, Mastery gates off. The pace and length of every line are trvd.yaml's limits.chat_*; a phone's cooldown
-# is data/broadcasts.yaml's phones.cooldown_s.
-# src per row: FACT | OBSERVED | WIKI | INFERRED | ours.
+# Chat anti-spam (crate::chat_spam "Chat anti-spam"): repeat filter and cooldowns on, Mastery gates off. The pace and
+# length of every line are trvd.yaml's limits.chat_*; a phone's cooldown is data/broadcasts.yaml's phones.cooldown_s.
+# The comment beside a value says where it comes.
 repeat:
-  # A line on a channel (say, world, global, Trade, club; not a whisper) whose text, case and spacing aside, is one of
-  # the speaker's last `lines` such lines within `window_s` goes nowhere, and its speaker gets `answer` as a system
-  # line. WIKI: "an automatic spam filter" (patches 1/5/16, 3/8/16), its rule unknown, so ours. The answer is the client's own text for it, "Please wait a bit before sending this
-  # message again." (FACT, the language file; a key no client code sends). The accounts of admin.chat_accounts are
-  # spared, as from the pace.
+  # A line on a channel (say, world, global, Trade, club; not a whisper) is checked against the
+  # speaker's last `lines` such lines within `window_s`. If its text is one of them, case and
+  # spacing aside, it goes nowhere, and its speaker gets `answer` as a system line. The wiki
+  # mentions "an automatic spam filter" (patches 1/5/16, 3/8/16) but not its rule, so this rule
+  # is a guess.
   lines: 3
   window_s: 30
   answer: $Broadcast_TooSpammy
 invites:
-  # /joinme, the chat menu's and the friends list's Invite (InvitePlayer): one a session each gap_s, answered
-  # WORLD_JOIN_RESULT 3 with the seconds left. WIKI 12/6/16, "an internal cooldown to reduce /joinme spamming"; 3 ours.
+  # /joinme, the chat menu's and the friends list's Invite (InvitePlayer): one a session each gap_s,
+  # answered WORLD_JOIN_RESULT 3 with the seconds left. The wiki (12/6/16) mentions "an internal
+  # cooldown to reduce /joinme spamming"; the gap of 3 is a guess.
   gap_s: 3
 channels:
   # The global chat channels and Trade a session keeps at once; one more is refused CHAT_ERROR 6,
-  # $ChatError_TooManyChannels (FACT, the client's codes). 4 ours: S1's client joined one per login.
+  # $ChatError_TooManyChannels. The 4 is a guess: the official client joins one per login.
   most: 4
-# Mastery gates ($ChatError_MasteryRequiredToJoin, $ChatError_MasteryRequiredForChat; WIKI Mastery Rank 5 to join a
-# custom channel) are off: a small server (decision 9). trvd serves no custom channel.
+# Mastery gates ($ChatError_MasteryRequiredToJoin, $ChatError_MasteryRequiredForChat; wiki Mastery Rank 5 to join a
+# custom channel) are off on a small server. trvd serves no custom channel.

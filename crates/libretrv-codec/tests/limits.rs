@@ -92,7 +92,7 @@ fn login_messages() -> Vec<RawMessage> {
 }
 
 #[test]
-fn split_reports_too_many_fields_and_goes_on() {
+fn split_reports_excess_fields() {
     let mut payload = Vec::new();
     for fields in [3, 10, 1] {
         message(0x0102_0304, ones(fields))
@@ -273,7 +273,7 @@ fn typed_decoding_reports_each_limit() {
 /// The contents of structs (wire 23) and lists (wire 31) count against `max_fields` with the message
 /// that holds them, and their levels against `max_depth`, in every layer.
 #[test]
-fn struct_and_list_contents_count_against_the_limits() {
+fn nested_contents_count_toward_limits() {
     // {0: struct 2 {two fields}, 1: list [three items]}: two fields, seven slots, contents one level down.
     let raw = message(
         0xDEAD_BEEF,
@@ -474,7 +474,7 @@ fn redaction_drops_what_does_not_fit() {
 /// unmarked nested sequence holds a known account id as an integer. Without limits the id becomes its
 /// pseudonym; with limits, the part of the sequence beyond them is dropped.
 #[test]
-fn redaction_drops_unmarked_sequences_beyond_the_limits() {
+fn redaction_drops_sequences_over_limit() {
     let set = p1();
     let mut pseudonyms = Pseudonyms::new();
     Redactor::learn(set, &login_messages()[1], &mut pseudonyms);
@@ -506,13 +506,9 @@ fn redaction_drops_unmarked_sequences_beyond_the_limits() {
     }
 }
 
-/// Schema decoding never shows what the limits left unparsed. An email in an unmarked field of a nested
-/// sequence is sealed field by field without limits. Read whole, the `.` of the next field's tag glues
-/// onto the email's host name and hides it from the email heuristic. So a sequence the limits refuse is
-/// sealed, whatever it looks like. The sequence is an unknown field's value, an envelope payload whose
-/// inner type the schema does not know, and a nested struct whose layout holds nothing sensitive.
+/// Schema decoding never shows what the limits left unparsed.
 #[test]
-fn schema_decoding_seals_what_the_limits_leave_unparsed() {
+fn decode_seals_unparsed_remainder() {
     let email = "player@example.com";
     // The field after the email is number 5 on wire 6: its tag byte is `.`.
     let sequence = |first: u32| [RawField::text(first, email), RawField::text(5, "zz")];
@@ -561,7 +557,7 @@ fn schema_decoding_seals_what_the_limits_leave_unparsed() {
 
 /// The strict preset admits every login message whole, typed, nested and redacted, all in one payload.
 #[test]
-fn the_pre_auth_preset_admits_every_login_message() {
+fn pre_auth_admits_login_messages() {
     let set = p1();
     let strict = ParseLimits::PRE_AUTH;
     let mut payload = Vec::new();
@@ -597,13 +593,13 @@ fn the_pre_auth_preset_admits_every_login_message() {
 }
 
 /// The preset leaves at least eight times the fields and twice the nesting the schema's login messages
-/// need (INFERRED numbers; see `ParseLimits::PRE_AUTH`). A schema change that eats the headroom fails
+/// need. A schema change that eats the headroom fails
 /// here and calls for a new look at the preset.
 #[test]
-fn the_pre_auth_preset_leaves_headroom_over_the_schema() {
+fn pre_auth_has_schema_headroom() {
     let set = p1();
     // Login-stage messages a client sends before trvd has authenticated it, with the inner type the
-    // login carries for envelopes (docs/flows.md sections 1 to 3).
+    // login carries for envelopes.
     let login: [(&str, Option<&str>); 7] = [
         ("AUTH_HANDSHAKE", None),
         ("AUTH_LOGIN", None),
@@ -633,7 +629,7 @@ fn the_pre_auth_preset_leaves_headroom_over_the_schema() {
 
 /// Limit errors and anomalies name numbers only, never input bytes.
 #[test]
-fn limit_errors_quote_nothing_from_the_input() {
+fn limit_errors_quote_no_input() {
     let mut login = login_messages()[1].clone();
     login.fields.extend(ones(64));
     let signature = login.fields[1].value.as_bytes().expect("signature").clone();

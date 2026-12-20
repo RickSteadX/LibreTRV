@@ -1,8 +1,4 @@
-//! ANSI X9.23-style padding to the 16-byte block (p1-frame-layer.md section 3).
-//!
-//! `pad16(p)` appends `n - 1` zero bytes and then the byte `n`, where `n = 16 - len(p) % 16`.
-//! So `n` is 1 to 16 and never 0: already aligned input gets a whole extra block, and the empty
-//! input becomes 15 zero bytes and `0x10` (the "empty lead" frame body).
+//! ANSI X9.23-style padding to the 16-byte block.
 
 use crate::header::BLOCK;
 
@@ -22,8 +18,6 @@ pub enum PaddingError {
 }
 
 /// Length of `pad16(p)` for a `len`-byte `p`: the next multiple of 16 strictly above `len`.
-///
-/// Saturates instead of overflowing; no real buffer is long enough for that to matter.
 #[must_use]
 pub const fn padded_len(len: usize) -> usize {
     (len - len % BLOCK).saturating_add(BLOCK)
@@ -49,13 +43,6 @@ pub fn pad16(payload: &[u8]) -> Vec<u8> {
 }
 
 /// Removes padding added by [`pad16`], checking it strictly.
-///
-/// The last byte `n` must be in 1..=16 and at most the buffer length, and the `n - 1` bytes before
-/// it zero (P1 returned the buffer unchanged instead); block alignment is the receiver's check.
-///
-/// # Errors
-///
-/// A [`PaddingError`] naming the violated rule.
 pub fn unpad16_strict(padded: &[u8]) -> Result<&[u8], PaddingError> {
     let kept = unpadded_len(padded)?;
     Ok(&padded[..kept])
@@ -86,7 +73,7 @@ mod tests {
 
     #[test]
     fn table_from_the_spec() {
-        // p1-frame-layer.md section 3: len(p), n, padded length.
+        // len(p), n, padded length.
         for (len, n, padded) in [
             (0, 16, 16),
             (1, 15, 16),
@@ -105,7 +92,7 @@ mod tests {
     }
 
     #[test]
-    fn pad_and_unpad_every_length_up_to_48() {
+    fn pad_round_trips_to_48() {
         for len in 0..=48 {
             let payload = sample(len);
             let padded = pad16(&payload);
@@ -123,7 +110,7 @@ mod tests {
     }
 
     #[test]
-    fn empty_input_becomes_the_empty_lead_block() {
+    fn empty_input_pads_lead_block() {
         let mut lead = [0u8; 16];
         lead[15] = 0x10;
         assert_eq!(pad16(&[]), lead);

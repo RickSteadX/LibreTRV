@@ -1,5 +1,5 @@
-//! A run's records (D6c, `delves::records`): run 1's three boss deaths, its vault and its key,
-//! then a tier stopped by its timer, on a test clock, as the boss-death hook's step tells them.
+//! A run's records (`delves::records`): run 1's three boss deaths, its vault and its key,
+//! then a tier stopped by its timer, on a test clock, as the boss-death hook's step sends them.
 
 use libretrv_content::tables::{
     Board, BoardSource, Claim, Claims, LeaderboardTable, StarBarTiers, player_metric,
@@ -17,7 +17,7 @@ use crate::world::host::star_bar::DailySet;
 
 /// Wednesday 2026-11-04 12:00 UTC; the game day ends on Thursday at 11:00.
 const WEDNESDAY: i64 = 1_793_793_600_000;
-/// Run 1's first tier began here (ours).
+/// Run 1's first tier began here.
 const W: i64 = WEDNESDAY + 10_000;
 
 /// The own `wire` bodies `frames` carry, each with its frame's index.
@@ -46,15 +46,15 @@ fn best(seconds: f32, depth: i64, at: i64) -> Val {
     Val::Obj(record.with(1, Val::Int(depth)).with(2, Val::I64(at)))
 }
 
-/// The private run's three boss deaths at 23-25 (OBSERVED times, gap-2-2 §1.7), the vault at
-/// the third and the key, then a tier its timer stopped: each a +10 star bar, the second filling a
-/// 30-star bar with GrantStarBarRewards in its frame; karma 66/67 +1 each, the stopped tier's too;
-/// the own 0x272 f4 new then patched, f3's two keys and f2's two entries at the vault, f3 set on
-/// both by the key, none at the stopped tier; DelveDepth 2014 = 23.84250073522238 for t 267.905,
-/// left as it was by the stopped tier while QuestsCompleted and DungeonsRank3Completed still move;
-/// `Act::DelveCleared` once a tier; and the record kept and shown at the next entry.
+/// The private run's three boss deaths at 23-25, the vault at the third and the key, then a tier
+/// its timer stopped. Each is a +10 star bar, the second filling a 30-star bar with
+/// GrantStarBarRewards in its frame. Karma is 66/67 +1 each, the stopped tier's too. The own 0x272
+/// f4 is new, then patched. The vault brings f3's two keys and f2's two entries, and the key sets
+/// f3 on both. None come at the stopped tier. DelveDepth 2014 = 23.84250073522238 for t 267.905.
+/// The stopped tier leaves it as it was, while QuestsCompleted and DungeonsRank3Completed still
+/// move. `Act::DelveCleared` comes once a tier. The record is kept and shown at the next entry.
 #[test]
-fn a_runs_boss_deaths_write_the_star_bar_karma_0x272_boards_and_metrics() {
+fn boss_deaths_write_run_records() {
     let mut object = ObjectBuilder::new("claimprefab").unwrap();
     object.set_in(0, 11, Val::Bool(true)).unwrap();
     let paid = Claim {
@@ -141,7 +141,7 @@ fn a_runs_boss_deaths_write_the_star_bar_karma_0x272_boards_and_metrics() {
         f.host.think(&mut f.store, at);
         drain_frames(to)
     };
-    // Tier n's record as D3b leaves it at its boss's death: T.f0, T.f3 and the f3 phase.
+    // Tier n's record at its boss's death: T.f0, T.f3 and the f3 phase.
     let die = |f: &mut Fixture, n: u32, (from, to): (i64, i64), phase: Requirement| {
         let delve = f.host.registry.delve_mut(world).unwrap();
         let state = delve.service_mut().state_mut();

@@ -1,11 +1,6 @@
-//! The `trvd` binary: `trvd [--config PATH]` runs the server, `trvd check-config` checks
-//! a configuration, `trvd content-pack --out DIR` writes a content pack of its install, `trvd
-//! auth init` writes the keys of trvd's own accounts. The work is in the `trvd` library.
-//!
-//! Exit status: 0 after SIGTERM or SIGINT or an admin's shutdown, 1 when startup failed or trvd
-//! stopped on its own (its admin endpoint failed; systemd's `Restart=on-failure` then restarts
-//! it), 2 for a configuration or command-line problem, 75 after an admin's shutdown that asked
-//! for a restart (`trvctl server shutdown --restart`; systemd restarts it too).
+//! The `trvd` binary. `trvd [--config PATH]` runs the server, `trvd check-config` checks a
+//! configuration, `trvd content-pack --out DIR` writes a content pack of the install, and `trvd
+//! auth init` writes the keys for local accounts. The `libretrvd` library does the work.
 
 use std::process::ExitCode;
 use std::sync::Arc;
@@ -86,10 +81,11 @@ fn run(cli: &Cli) -> ExitCode {
     }
     let notifier: Arc<dyn Notifier> = Arc::new(SystemdNotifier);
     notifier.status("starting: checking the install and the protocol profile");
-    // Until every listener is bound: a cold start on a small machine is slow.
+    // Extend the start timeout until every listener is bound: a cold start on a small machine is
+    // slow.
     let grace = StartGrace::start(Arc::clone(&notifier));
-    // The hub entry with the players trvd builds: refused on the placeholder content, which
-    // builds none.
+    // Load the hub entry that trvd builds players into. The placeholder content builds no
+    // players, so it is refused here.
     let loaded = startup::prepare(&config)
         .and_then(|prepared| prepared.world_entry().map(|entry| (prepared, entry)));
     let (prepared, entry) = match loaded {

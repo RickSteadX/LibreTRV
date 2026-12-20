@@ -25,7 +25,7 @@ fn gem(colours: Vec<i64>, class: i64, augments: &[&str]) -> Gem {
 }
 
 #[test]
-fn the_check_refuses_as_the_client_does_in_its_order() {
+fn check_refuses_in_client_order() {
     let normal = slot(0, 99, 5, 1);
     let blue = gem(vec![1], -1, &[]);
     assert_eq!(check(&normal, &blue, 3, 7, 5, &[], &[]), Ok(()));
@@ -68,7 +68,7 @@ fn the_check_refuses_as_the_client_does_in_its_order() {
 }
 
 #[test]
-fn a_power_the_player_has_is_refused_unless_its_own_gem_is_replaced() {
+fn duplicate_power_is_refused() {
     let empowered = slot(100, 999, 1, 1);
     let swap = gem(vec![1], -1, &["abilities/gems/zq_swap"]);
     let held = "abilities/gems/zq_swap";
@@ -91,7 +91,7 @@ fn a_power_the_player_has_is_refused_unless_its_own_gem_is_replaced() {
 }
 
 #[test]
-fn the_gem_power_rank_counts_the_tier_each_roll_each_fraction_and_each_level_step() {
+fn gem_power_rank_counts_all() {
     // Tier 3's keys and their power ranks in 103-457: Stat 0, UpgradeMin 16, UpgradeMax 21,
     // UpgradeFixed 1, the tier's own 0.
     let tier = GemTier {
@@ -102,7 +102,7 @@ fn the_gem_power_rank_counts_the_tier_each_roll_each_fraction_and_each_level_ste
         rows: BTreeMap::from([(604, 0), (609, 16), (610, 21), (611, 1)]),
     };
     assert_eq!(gem_power_rank(&tier, &ranks, &[], 0.0), 0);
-    // Three rolls and one float of 1.0: 21, as the rig's gem window showed.
+    // Three rolls and one float of 1.0: 21, as the real client's gem window showed.
     assert_eq!(gem_power_rank(&tier, &ranks, &[&[1.0], &[], &[]], 0.0), 21);
     // Each roll's own key, a fraction from UpgradeMin to UpgradeMax and a step UpgradeFixed.
     let keyed = PowerRankTable {

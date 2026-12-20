@@ -44,8 +44,8 @@ impl Instance {
     }
 
     /// Whether a club fixture stands in the zone of `area`: a fixture object ([`is_fixture`]), or
-    /// a fixture its club placed (part E's, a stamped blueprint) whose origin's column is the
-    /// zone's (ours: the origin stands for the blueprint).
+    /// a fixture its club placed (a stamped blueprint) whose origin's column is the
+    /// zone's (the origin stands for the blueprint).
     pub(crate) fn fixture_in(&self, area: &Area) -> bool {
         if self
             .objects_where(area)
@@ -71,15 +71,9 @@ impl Instance {
     }
 
     /// The terraform of `area`'s zone into `zone`, its ground made by `generator`, at `now`
-    /// (`crate::Registry::terraformed`, its objects gone already): the template and the zone grid
-    /// take the zone, the ground is `generator`'s from now on, the block edits whose column is the
-    /// zone's go and are written at once, and the followers in the area come back under new ids.
-    /// Returns what the players are told, and how many edits went.
-    ///
-    /// # Errors
-    ///
-    /// The store's, writing the edits; the terraform stands, the edits are written at the next
-    /// flush.
+    /// (`crate::Registry::terraformed`, its objects gone already). The template and the zone grid
+    /// take the zone, and the ground is `generator`'s from now on. The block edits whose column is
+    /// the zone's go and are written at once. The followers in the area come back under new ids.
     pub(crate) fn make_terraform(
         &mut self,
         store: &mut Store,

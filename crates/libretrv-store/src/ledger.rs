@@ -1,12 +1,4 @@
 //! The flow of items and currencies through each account, for tracing a dupe or a scam.
-//!
-//! Every write of an account's held items ([`crate::items`]) nets what it changes by prefab, against
-//! the rows it replaces, into one `item_ledger` row per prefab that rose or fell, named by the path
-//! that wrote it ([`ItemSource`]). A move within the account's own containers nets to nothing. A
-//! world's saves merge what happened since its last one (loot, crafting, use, admin grants and the
-//! rest), so their rows read `world`; the audit log names an admin's grants apart. The rows are kept
-//! for as many days as trvd says ([`Ledger::prune`]). The currencies are the append-only
-//! `wallet_ledger`'s ([`crate::shop`]), read here alongside.
 
 use std::collections::BTreeMap;
 
@@ -140,10 +132,6 @@ pub struct Ledger<'s> {
 impl Ledger<'_> {
     /// `account`'s newest `limit` item moves and `limit` currency moves, each newest first; with
     /// `prefab`, only that item's.
-    ///
-    /// # Errors
-    ///
-    /// [`crate::StoreError::AccountNotFound`].
     pub fn flows(&self, account: AccountId, prefab: Option<&str>, limit: usize) -> Result<Flows> {
         let conn = &self.store.conn;
         accounts::ensure_exists(conn, account)?;
@@ -181,10 +169,6 @@ impl Ledger<'_> {
     }
 
     /// Drops the item moves older than `days` days; returns how many.
-    ///
-    /// # Errors
-    ///
-    /// A database error.
     pub fn prune(&mut self, days: u32) -> Result<u64> {
         let before = ts::now() - time::Duration::days(i64::from(days));
         let pruned = (self.store.conn)

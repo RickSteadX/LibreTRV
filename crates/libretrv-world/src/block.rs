@@ -1,24 +1,4 @@
 //! Block ids and the block catalog.
-//!
-//! A [`BlockId`] is a position in the [`BlockCatalog`]: first the client's block palette,
-//! `prefabs/blocks/mapping/mapping.binfab` (329 entries on build 103-455, each naming a placeable
-//! prefab; docs/research/s6-content-census.md §5.1, read by `libretrv_content::tables::BlockPalette`),
-//! whose ids are its indices; then, with [`BlockCatalog::with_items`], the block items of the
-//! install that the palette does not list. The wire carries no block id. Persisted blocks are
-//! stored by [`BlockKey`], the prefab path and its material, which [`BlockCatalog::find`] maps back
-//! to the current id. [`BlockCatalog::nearest`] is the one place that picks a block for a blueprint
-//! voxel's material ([`voxel_material`]): the same block type, else its family's nearest colour.
-//! The families are the catalog's own groups of materials (OBSERVED on 103-455,
-//! docs/research/s9-map-columns.md section 13):
-//!
-//! | Family | Material | Entries | Stands in for |
-//! |---|---|---:|---|
-//! | colour | type 24 ([`COLOUR_TYPE`]), flags 0 | 77 (`color/` 70, `primal/` 7) | solid (21), decorative (28) and every other type without entries |
-//! | metal | type 24, flags 1 ([`METAL_FLAGS`]) | 31 (`metal/`) | those types with `w` 1, the metal specular (FACT-P4) |
-//! | glass | type 18 ([`GLASS_TYPE`]), flags 3 | 36 (`glass/`) | tiled glass (54) |
-//! | glow | type 55 ([`GLOW_TYPE`]), flags 0 | 25 (`glow/`) | glowing glass (56) |
-//! | textured | type 10, flags 0 | 54 (`textured/`, values are variant numbers) | none |
-//! | one per type | dirt 1, grass 2, stone 3, water 19, indestructible 26, ... | 1 to 22 each | none |
 
 use std::collections::{HashMap, HashSet};
 use std::fmt;
@@ -33,7 +13,7 @@ use crate::error::WorldError;
 use crate::garden;
 use crate::voxels;
 
-/// A block palette index (INFERRED representation, see the module notes).
+/// A block palette index.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct BlockId(pub u32);
 
@@ -120,28 +100,27 @@ impl BlockKey {
 pub const BLOCK_ITEM_PREFIX: &str = "placeable/block/";
 
 /// The block type of the colour blocks (`color/`, `primal/`) and the metal blocks: 24, "placeable
-/// colour" (OBSERVED on every one of them, 103-455).
+/// colour".
 pub const COLOUR_TYPE: i64 = 24;
 
-/// The flags of the metal blocks (OBSERVED on 31 of the 34 `metal/` entries), the blueprint `w` of
-/// the metal specular on solids (FACT-P4, docs/research/p4-content-formats.md section 5).
+/// The flags of the metal blocks, the blueprint `w` of
+/// the metal specular on solids.
 pub const METAL_FLAGS: i64 = 1;
 
-/// The block type of the glass blocks (OBSERVED on all 36 `glass/` entries).
+/// The block type of the glass blocks.
 pub const GLASS_TYPE: i64 = 18;
 
-/// The block type of the glowing blocks (OBSERVED on all 25 `glow/` entries).
+/// The block type of the glowing blocks.
 pub const GLOW_TYPE: i64 = 55;
 
-/// Blueprint types that are glass (FACT-P4: 18 glass, 54 tiled glass) and glowing (55 glowing
+/// Blueprint types that are glass (18 glass, 54 tiled glass) and glowing (55 glowing
 /// solid, 56 glowing glass).
 const GLASS_TYPES: [i64; 2] = [GLASS_TYPE, 54];
 const GLOWING_TYPES: [i64; 2] = [GLOW_TYPE, 56];
 
 /// The material of a blueprint voxel: its type, its `w` byte as the flags, and its colour as a
-/// `0xRRGGBB` value. FACT-P4: the voxel's colour bytes are b, g, r, w; INFERRED (strong): a
-/// material's value is `0xRRGGBB` (`color/blue_01` 0x001638, docs/research/s9-map-columns.md
-/// section 12.2).
+/// `0xRRGGBB` value. The voxel's colour bytes are b, g, r, w. A material's value is `0xRRGGBB`
+/// (`color/blue_01` is 0x001638).
 pub fn voxel_material(voxel: &Voxel) -> PlacementMaterial {
     let colour = voxel.colour;
     PlacementMaterial {
@@ -180,9 +159,9 @@ pub struct NearestBlock {
 }
 
 /// The family's block type and flags that stand for a block type without catalog entries, step 2
-/// of [`BlockCatalog::nearest`] (ours, module docs): glass and tiled glass take the glass blocks,
-/// glowing solid and glowing glass the glow blocks, every other type the colour blocks, or the
-/// metal blocks with flags [`METAL_FLAGS`].
+/// of [`BlockCatalog::nearest`]. Glass and tiled glass take the glass blocks, and glowing solid
+/// and glowing glass the glow blocks. Every other type takes the colour blocks, or the metal
+/// blocks with flags [`METAL_FLAGS`].
 pub fn stand_in(block_type: i64, flags: i64) -> (i64, i64) {
     if GLASS_TYPES.contains(&block_type) {
         (GLASS_TYPE, flags)
@@ -252,10 +231,6 @@ impl BlockCatalog {
     /// (`libretrv_content::tables::load_placeable_items`): each names its block
     /// ([`BlockCatalog::item_block`]), and those under [`BLOCK_ITEM_PREFIX`] it lacks join after
     /// the others.
-    ///
-    /// # Errors
-    ///
-    /// As [`BlockCatalog::from_keys`], for a path that cannot be persisted.
     pub fn with_items(mut self, items: &PlaceableItems) -> Result<Self, WorldError> {
         for item in &items.items {
             let material = item.material;
@@ -283,10 +258,6 @@ impl BlockCatalog {
     /// This catalog with the seeds of `plants` as block items of [`SPROUT_KIND`], then the blocks
     /// their sprouts grow into, found by key and outcome, never by path ([`BlockCatalog::grown`],
     /// [`BlockCatalog::upkeep`]).
-    ///
-    /// # Errors
-    ///
-    /// As [`BlockCatalog::from_keys`], for a path that cannot be persisted.
     pub fn with_plants(
         mut self,
         plants: &Plants,
@@ -321,14 +292,9 @@ impl BlockCatalog {
     }
 
     /// This catalog with the placeable items `bodied` (path and body) as block items whose cell
-    /// carries that block-entity body ([`BlockCatalog::body`]): the fishing pools (kind 179), whose
-    /// 0x64 material's field 2 is their cell's body as a seed's is (INFERRED, the official pool
-    /// cells carry one; crate::fishing). Each places its 0x64 material ([`PlaceableItems`]); an
-    /// item `items` lacks is left out.
-    ///
-    /// # Errors
-    ///
-    /// As [`BlockCatalog::from_keys`], for a path that cannot be persisted.
+    /// carries that block-entity body ([`BlockCatalog::body`]). These are the fishing pools (kind
+    /// 179). Their 0x64 material's field 2 is their cell's body, as a seed's is. The official
+    /// pool cells carry one (crate::fishing).
     pub fn with_bodies<'a>(
         mut self,
         bodied: impl IntoIterator<Item = (&'a str, &'a [u8])>,
@@ -463,8 +429,7 @@ impl BlockCatalog {
 
     /// The block the held item at `path` places (a prefab path relative to `prefabs/`, as
     /// `BeginOrQueueInteraction` names it, ASCII case ignored): the one
-    /// [`BlockCatalog::with_items`] recorded, else the only entry with that path. `None` for an
-    /// item that places no block.
+    /// [`BlockCatalog::with_items`] recorded, else the only entry with that path.
     pub fn item_block(&self, path: &str) -> Option<BlockId> {
         let folded = path.to_ascii_lowercase();
         self.by_item.get(&folded).copied().or_else(|| {
@@ -481,21 +446,7 @@ impl BlockCatalog {
     }
 
     /// The block that best stands for `material`, a blueprint voxel's ([`voxel_material`]); the
-    /// one place of this rule (module docs for the families):
-    ///
-    /// 1. The entries of the material's own block type, so the map cell keeps its kind: those with
-    ///    its flags, else those with flags 0, else all of them. INFERRED: a cell's kind is the
-    ///    block type (docs/research/s9-map-columns.md section 12.2), and the flags are the `w`
-    ///    byte (metal specular, glass opacity), which the cell does not carry.
-    /// 2. Without entries of that type, the same steps over its family's type ([`stand_in`]):
-    ///    glass for tiled glass, glow for glowing glass, the colour blocks for solid and every
-    ///    other type, the metal blocks for those with flags [`METAL_FLAGS`]. Ours.
-    /// 3. Among those, the nearest colour by [`colour_distance`], the lowest id on a tie. For
-    ///    types whose values are variant numbers (terrain, textured) the voxel's dark placeholder
-    ///    colour then picks the variant with the nearest number (INFERRED: P4's rule that the game
-    ///    tints such voxels, docs/research/p4-content-formats.md section 5).
-    ///
-    /// `None` when neither the type nor its family has an entry with a material.
+    /// one place of this rule (module docs for the families).
     pub fn nearest(&self, material: PlacementMaterial) -> Option<NearestBlock> {
         let rgb = rgb_of(material.value);
         if let Some(found) = self.nearest_of_type(material.block_type, material.flags, rgb) {
@@ -528,7 +479,7 @@ impl BlockCatalog {
 
     /// The palette entry whose material is `block_type`, `flags` and `value` (its low 24 bits),
     /// exactly: the client's mapping table, which holds the palette and none of the block items
-    /// beyond it (FACT, `FUN_1405AF770`; `crate::drops::block_item` tries its keys).
+    /// beyond it (`FUN_1405AF770`; `crate::drops::block_item` tries its keys).
     #[must_use]
     pub fn palette_block(&self, block_type: i64, flags: i64, value: i64) -> Option<BlockId> {
         self.by_type
@@ -665,7 +616,7 @@ mod tests {
     }
 
     #[test]
-    fn find_prefers_exact_keys_and_falls_back_to_a_unique_path() {
+    fn find_prefers_exact_key() {
         let catalog = BlockCatalog::from_palette(&palette()).unwrap();
         let note = |flags| BlockKey {
             path: "Placeable/Block/Music/Note".into(),
@@ -716,7 +667,7 @@ mod tests {
     }
 
     #[test]
-    fn items_name_their_blocks_and_add_the_ones_beyond_the_palette() {
+    fn items_extend_palette() {
         let items = PlaceableItems {
             items: vec![
                 // At a palette path: the palette's entry.
@@ -819,7 +770,7 @@ mod tests {
     }
 
     #[test]
-    fn a_voxel_is_a_material_with_its_colour_as_rrggbb() {
+    fn voxel_material_colour_rrggbb() {
         let material = voxel(21, [0x12, 0x34, 0x56], 7);
         assert_eq!(
             material,
@@ -847,7 +798,7 @@ mod tests {
     }
 
     #[test]
-    fn a_material_takes_its_own_type_first_then_its_family() {
+    fn material_type_before_family() {
         let catalog = shades();
         // Placeable colour: its own type, nearest colour; unknown flags fall back to flags 0.
         assert_eq!(pick(&catalog, voxel(24, [0, 0, 200], 0)), (1, true));

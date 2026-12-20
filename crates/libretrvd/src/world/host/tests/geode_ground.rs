@@ -1,5 +1,5 @@
-//! The Geode caves' host tests of G3 (plan §1.1): a cave's world opens through the factory's cave
-//! line on its kits (G0's fixture archive), its blocks the ground's, its tiers and sites its own.
+//! Host tests for the Geode caves: a cave's world opens through the factory's cave
+//! line on its kits (the fixture archive), its blocks the ground's, its tiers and sites its own.
 
 use std::collections::BTreeMap;
 
@@ -10,7 +10,7 @@ use libretrv_world::geode::tiers::tier_at;
 use super::*;
 
 #[test]
-fn a_cave_opens_on_its_kits_with_its_rooms_tiers_and_sites() {
+fn cave_opens_on_its_kits() {
     let dir = tempfile::tempdir().unwrap();
     fixture::write_archive(dir.path()).unwrap();
     let stamps: BTreeMap<String, Arc<Blueprint>> = (fixture::airlocks().into_iter())

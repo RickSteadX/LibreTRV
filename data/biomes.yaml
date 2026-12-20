@@ -1,237 +1,215 @@
 # Where the mobs live: each biome's open-ground mobs, its dungeons' mobs, and the dungeons' props.
-# Names are mobs.yaml's. Each value's source is the comment beside it: OBSERVED, FACT or ours.
-# `open_ground` and `residents` are the open ground's mobs of a zone that is no official adventure zone (trvd's own
-# recipes, the Sky Realm); an official zone's are its spawn layers' (data/spawn_layers.yaml). Order matters in
-# `open_ground`: the spawner draws by index. A dungeon draws its mobs by weight
-# (libretrv_world::dungeon_runs): its boss from `bosses`, a large dungeon's from `large_bosses`
-# (absent: `bosses`), each lesser boss spot's mini boss from `mini_bosses` (absent: `dungeon_mobs`)
-# and each enemy spot's mob from `dungeon_mobs`; the aw capture's counts are the weights. A large dungeon's
-# lesser boss has a quest naming it, so a biome with large dungeons names its `mini_bosses`, mobs the
-# install's languages name (WIKI: a biome's one-star bosses are its lairs' or a dungeon's two mini bosses). `lots` is
-# the share of a biome's map columns that are cornerstone lots (libretrv_world::adventure::lots),
-# counted per biome in the goldens' adventure worlds; `starting_lots` the starting zones'.
-# `dungeons` is how a biome's hexes hold dungeons (libretrv_world::adventure::dungeons): `lairs` the
-# weights of 0, 1, 2 and up to 5 lair sites in a hex, `recipe` the share of the sites that are
-# recipe lairs (absent: the recipe designs are drawn among the lair designs) and `large` the chance
-# of a large dungeon, these two from `from_tier` on, and `density` how many times those a hex draws
-# (its lair sites as that many draws, the large dungeon's chance and the most recipe lairs that many
-# times; ours, each biome's tuned to about 2.5 times its dungeons before, docs/worldgen.md section 9).
-# `skulls` is the share of its lairs' boss spots (`lair`) and of its large dungeons' lesser boss spots
-# (`lesser`) that hold Cursed Skulls in place of a boss (libretrv_world::skulls), each spot drawn once
-# with a seed of its own. OBSERVED, the aw and na captures, each quest's zone laid out as the client
-# lays it: 77 of 294 lair quests and 44 of 99 lesser ones were skulls, none of 45 recipe lairs' or
-# large dungeons' bosses; the same layout held skulls in one world and a boss in another. A biome
-# has its own share where it held 10 quests of the kind or more (ours, the line).
-# A value is the biome's own where its own captures reach the line (docs/worldgen.md section 9); one
-# its row leaves out is the top row's, today's.
-starting_lots: 0.092   # OBSERVED: 60 of the 654 map columns of the goldens' 5 starting zones
-dungeons: {lairs: [0.5, 0.5], large: 0.18, from_tier: 0, density: 2.5, skulls: {lair: 0.26, lesser: 0.44}}   # today's: trvd's setting before the rows, no finding (ours); large OBSERVED: 50 of the aw capture's 274 well-covered biome hexes hold a large dungeon (a matched kit or a map record; a lower bound); density ours (the owner, 2026-12-04: about 2.5 times the dungeons, 50 blocks apart, tuning.yaml dungeons.gap)
-# How a biome's open-ground mobs live (libretrv_world::spawner): `share` the map columns that hold a group, of up
-# to `most` mobs, none within `clear` blocks of a dungeon's footprint; a killed one comes back `respawn_s` later,
-# or never without it; `zone_tags` gives each its zone's tags (WORLD_DATA f17) at birth. A biome's row may give
-# its own, each value it leaves out this row's.
-residents: {share: 0.06, most: 2, clear: 8}   # ours: 2 to 6 % of official adventure columns held spawners, one or two mobs each, and as many again lived away from any (OBSERVED, six connections of three goldens)
+starting_lots: 0.092   # 60 of the 654 map columns of the captures' 5 starting zones
+dungeons: {lairs: [0.5, 0.5], large: 0.18, from_tier: 0, density: 2.5, skulls: {lair: 0.26, lesser: 0.44}}   # today's: trvd's setting before the rows, no finding; large seen: 50 of the capture's 274 well-covered biome hexes hold a large dungeon (a matched kit or a map record; a lower bound); density chosen here: about 2.5 times the dungeons, 50 blocks apart (tuning.yaml dungeons.gap)
+# How a biome's open-ground mobs live (libretrv_world::spawner). `share` is the map columns that
+# hold a group, of up to `most` mobs, none within `clear` blocks of a dungeon's footprint. A killed
+# one comes back `respawn_s` later, or never without it. `zone_tags` gives each its zone's tags
+# (WORLD_DATA f17) at birth.
+residents: {share: 0.06, most: 2, clear: 8}   # 2 to 6 % of official adventure columns held spawners, one or two mobs each, and as many again lived away from any (six connections of three captures)
 biomes:
   sea:
-    open_ground: []                                  # ours
-    bosses: {pirate_captain_boss: 1}                 # ours: no sea hex holds a dungeon
-    dungeon_mobs: {pirate_melee: 1}                  # ours
-    lots: 0.0                                        # ours: the sea around the land
-    dungeons: {lairs: [1], large: 0}   # ours, as today: no sea hex is a biome's
+    open_ground: []
+    bosses: {pirate_captain_boss: 1}                 # no sea hex holds a dungeon
+    dungeon_mobs: {pirate_melee: 1}
+    lots: 0.0                                        # the sea around the land
+    dungeons: {lairs: [1], large: 0}   # as today: no sea hex is a biome's
   highlands:
-    open_ground: [spider, mushroom, fae, skeleton]   # OBSERVED: S1's Medieval Highlands
-    bosses: {mushroom_cave_boss: 5, shadow_knight: 2}   # OBSERVED aw: 7 lair bosses at 0, 4 and 5
-    large_bosses: {mushroom_boss: 1}                 # OBSERVED aw: 1 at 5
-    mini_bosses: {bee_waspider: 1, caterpillar_large: 1, bat_shearwing: 1, beetle_golden: 1, skeleton: 1, spider: 1}   # WIKI: the Medieval Highlands' one-star bosses of the roster (Dire Wasp, Hungry Faterpillar, Razorwing Shearfly, Golden Scarab, Restless Dreadbones, Forest Tarantula); the weights ours
-    dungeon_mobs: {skeleton: 23, bee: 14, wraith: 13, mushroom: 12, firefly: 3}   # OBSERVED aw: 65 lair residents
-    lots: 0.016                                      # OBSERVED: 47 of 2,971 map columns
-    dungeons: {lairs: [0.58, 0.13, 0.15, 0.10, 0.03, 0.01], recipe: 0.21, from_tier: 1, density: 6, skulls: {lair: 0.35}}   # OBSERVED: lairs of 38 path hexes, mostly Novice, and 75 holding; recipe 6 of 28 lair-likes above Novice, event weeks; no Novice dungeon list or recipe lair; large today's (some 16 holding hexes above Novice); skulls OBSERVED aw and na: 11 of 31 lair quests
+    open_ground: [spider, mushroom, fae, skeleton]   # S1's Medieval Highlands
+    bosses: {mushroom_cave_boss: 5, shadow_knight: 2}   # Seen aw: 7 lair bosses at 0, 4 and 5
+    large_bosses: {mushroom_boss: 1}                 # Seen aw: 1 at 5
+    mini_bosses: {bee_waspider: 1, caterpillar_large: 1, bat_shearwing: 1, beetle_golden: 1, skeleton: 1, spider: 1}   # Wiki: the Medieval Highlands' one-star bosses of the roster (Dire Wasp, Hungry Faterpillar, Razorwing Shearfly, Golden Scarab, Restless Dreadbones, Forest Tarantula); the weights chosen here
+    dungeon_mobs: {skeleton: 23, bee: 14, wraith: 13, mushroom: 12, firefly: 3}   # Seen aw: 65 lair residents
+    lots: 0.016                                      # 47 of 2,971 map columns
+    dungeons: {lairs: [0.58, 0.13, 0.15, 0.10, 0.03, 0.01], recipe: 0.21, from_tier: 1, density: 6, skulls: {lair: 0.35}}   # Lairs of 38 path hexes, mostly Novice, and 75 holding; recipe 6 of 28 lair-likes above Novice, event weeks; no Novice dungeon list or recipe lair; large today's (some 16 holding hexes above Novice); skulls seen aw and na: 11 of 31 lair quests
   peaceful:
-    open_ground: [ladybug, mushroom, bee]            # ours
-    bosses: {mushroom_cave_boss: 5, shadow_knight: 2}   # ours: the highlands' (no peaceful lair seen)
-    large_bosses: {mushroom_boss: 1}                 # ours: the highlands'
-    mini_bosses: {bee_waspider: 1, caterpillar_large: 1, bat_shearwing: 1, beetle_golden: 1, skeleton: 1, spider: 1}   # ours: the highlands'
-    dungeon_mobs: {skeleton: 23, bee: 14, wraith: 13, mushroom: 12, firefly: 3}   # ours: the highlands'
-    lots: 0.024                                      # OBSERVED: 3 of 124 map columns, outside the start
-    dungeons: {lairs: [0.82, 0.13, 0.03, 0.02, 0, 0], recipe: 0, large: 0.07, density: 8.5}   # OBSERVED the Lost Isles' (13 path hexes, 34 holding, 0 of 38 recipe); ours, as a stand-in
+    open_ground: [ladybug, mushroom, bee]
+    bosses: {mushroom_cave_boss: 5, shadow_knight: 2}   # the highlands' (no peaceful lair seen)
+    large_bosses: {mushroom_boss: 1}                 # the highlands'
+    mini_bosses: {bee_waspider: 1, caterpillar_large: 1, bat_shearwing: 1, beetle_golden: 1, skeleton: 1, spider: 1}   # the highlands'
+    dungeon_mobs: {skeleton: 23, bee: 14, wraith: 13, mushroom: 12, firefly: 3}   # the highlands'
+    lots: 0.024                                      # 3 of 124 map columns, outside the start
+    dungeons: {lairs: [0.82, 0.13, 0.03, 0.02, 0, 0], recipe: 0, large: 0.07, density: 8.5}   # Seen the Lost Isles' (13 path hexes, 34 holding, 0 of 38 recipe), as a stand-in
   undead:
-    open_ground: [skeleton, skeleton_knight, skeleton_noble]   # ours
-    bosses: {death_knight_boss: 8, mushroom_cave_boss: 4, shadow_knight: 3, wraith_boneblade_boss: 2}   # OBSERVED aw: 17 lair bosses at 2 to 10
-    large_bosses: {death_knight_boss: 4}             # OBSERVED aw
-    mini_bosses: {skeleton_viking_king: 5}           # OBSERVED aw
-    dungeon_mobs: {wraith: 57, skeleton_noble: 33, skeleton_knight: 17, skeleton: 17, viking_skeleton: 12, wraith_boneblade: 11, beetle_cave: 6, wight_king: 3}   # OBSERVED aw: 156 lair residents
-    lots: 0.012                                      # INFERRED: the goldens' common layer, 59 of 4,812
-    dungeons: {density: 5, skulls: {lair: 0.19}}   # today's: no capture of its own; skulls OBSERVED aw and na: 5 of 27 lair quests
+    open_ground: [skeleton, skeleton_knight, skeleton_noble]
+    bosses: {death_knight_boss: 8, mushroom_cave_boss: 4, shadow_knight: 3, wraith_boneblade_boss: 2}   # Seen aw: 17 lair bosses at 2 to 10
+    large_bosses: {death_knight_boss: 4}             # Seen aw
+    mini_bosses: {skeleton_viking_king: 5}           # Seen aw
+    dungeon_mobs: {wraith: 57, skeleton_noble: 33, skeleton_knight: 17, skeleton: 17, viking_skeleton: 12, wraith_boneblade: 11, beetle_cave: 6, wight_king: 3}   # Seen aw: 156 lair residents
+    lots: 0.012                                      # Inferred: the captures' common layer, 59 of 4,812
+    dungeons: {density: 5, skulls: {lair: 0.19}}   # today's: no capture of its own; skulls seen aw and na: 5 of 27 lair quests
   fae:
-    open_ground: [wildfae, wildfae_fighter, fae_spider]        # ours
-    bosses: {shadow_knight: 11, fae_darkfae_queen_boss: 10, fae_darkfae_king_boss: 7, pitcher_plant_boss: 3}   # OBSERVED aw: 31 lair bosses at 4 and 6
-    large_bosses: {fae_wildfae_king_boss: 2, fae_darkfae_queen_boss: 2, fae_darkfae_king_boss: 1}   # OBSERVED aw
-    mini_bosses: {fae_darkfae_king_boss: 1, fae_darkfae_queen_boss: 1, pitcher_plant_boss: 1, caterpillar_large: 1}   # WIKI: the Fae Wilds' one-star bosses; the weights ours
-    dungeon_mobs: {fae_darkfae_mwarrior: 30, fae_darkfae_fwarrior: 26, fae_darkfae_mcaster: 25, wildfae: 21, wildfae_fighter: 18, fae_wildfae_mrogue: 14, fae_wildfae_fcaster: 10, fae_darkfae_frogue: 9}   # OBSERVED aw: 153 lair residents
-    lots: 0.012                                      # INFERRED: the goldens' common layer, 59 of 4,812
-    dungeons: {density: 3.9, skulls: {lair: 0.10}}   # today's: its own sample under every line (3 path hexes, 4 holding, 6 lair-likes); skulls OBSERVED aw and na: 2 of 20 lair quests
+    open_ground: [wildfae, wildfae_fighter, fae_spider]
+    bosses: {shadow_knight: 11, fae_darkfae_queen_boss: 10, fae_darkfae_king_boss: 7, pitcher_plant_boss: 3}   # Seen aw: 31 lair bosses at 4 and 6
+    large_bosses: {fae_wildfae_king_boss: 2, fae_darkfae_queen_boss: 2, fae_darkfae_king_boss: 1}   # Seen aw
+    mini_bosses: {fae_darkfae_king_boss: 1, fae_darkfae_queen_boss: 1, pitcher_plant_boss: 1, caterpillar_large: 1}   # Wiki: the Fae Wilds' one-star bosses; the weights chosen here
+    dungeon_mobs: {fae_darkfae_mwarrior: 30, fae_darkfae_fwarrior: 26, fae_darkfae_mcaster: 25, wildfae: 21, wildfae_fighter: 18, fae_wildfae_mrogue: 14, fae_wildfae_fcaster: 10, fae_darkfae_frogue: 9}   # Seen aw: 153 lair residents
+    lots: 0.012                                      # Inferred: the captures' common layer, 59 of 4,812
+    dungeons: {density: 3.9, skulls: {lair: 0.10}}   # today's: its own sample under every line (3 path hexes, 4 holding, 6 lair-likes); skulls seen aw and na: 2 of 20 lair quests
   frontier:
-    open_ground: [scarab, spider]                    # ours
-    bosses: {punchbot_saloonbot_boss: 8}             # OBSERVED aw: 8 lair bosses at 3 to 10
-    large_bosses: {golem_minebot_boss: 3}            # OBSERVED aw
-    mini_bosses: {miner_foreman: 1, cactusking: 1, beetle_golden: 1, steambot_overseer: 1}   # OBSERVED aw
-    dungeon_mobs: {steambot: 32, miner_foreman: 23, miner_drudge: 13, iguana_gila: 6, wraith_boneblade: 5, cactusman: 5, crab_desert: 4, bat_shearwing: 4}   # OBSERVED aw: 92 lair residents
-    lots: 0.011                                      # OBSERVED: 11 of 1,002 map columns
-    dungeons: {lairs: [0.30, 0.40, 0.17, 0.10, 0.03, 0], recipe: 0.09, large: 0.17, density: 10, skulls: {lair: 0.09}}   # OBSERVED in event weeks, few hexes (15 path, 24 holding, 35 lair-likes); skulls OBSERVED aw and na: 1 of 11 lair quests
+    open_ground: [scarab, spider]
+    bosses: {punchbot_saloonbot_boss: 8}             # Seen aw: 8 lair bosses at 3 to 10
+    large_bosses: {golem_minebot_boss: 3}            # Seen aw
+    mini_bosses: {miner_foreman: 1, cactusking: 1, beetle_golden: 1, steambot_overseer: 1}   # Seen aw
+    dungeon_mobs: {steambot: 32, miner_foreman: 23, miner_drudge: 13, iguana_gila: 6, wraith_boneblade: 5, cactusman: 5, crab_desert: 4, bat_shearwing: 4}   # Seen aw: 92 lair residents
+    lots: 0.011                                      # 11 of 1,002 map columns
+    dungeons: {lairs: [0.30, 0.40, 0.17, 0.10, 0.03, 0], recipe: 0.09, large: 0.17, density: 10, skulls: {lair: 0.09}}   # Seen in event weeks, few hexes (15 path, 24 holding, 35 lair-likes); skulls seen aw and na: 1 of 11 lair quests
   tundra:
-    open_ground: [frostfae, icebeetle, tundra_bee]   # ours
-    bosses: {wraith_rimetalon_boss: 11, wight_king_boss: 2}   # OBSERVED aw: 13 lair bosses at 1 and 2
-    large_bosses: {dragon_ice_boss: 1}               # OBSERVED aw
-    mini_bosses: {dragon_ice: 8}                     # OBSERVED aw
-    dungeon_mobs: {crystal_spider: 50, caterpillar_polarworm_large: 42, wraith_strangler: 6, wraith_rimetalon: 5, wight_caster: 4, wight: 3, frostfae: 2}   # OBSERVED aw: 112 lair residents
-    lots: 0.011                                      # OBSERVED: 2 of 186 map columns
-    dungeons: {recipe: 0.20, density: 6.3, skulls: {lair: 0.19}}   # recipe OBSERVED (5 of 25 lair-likes, event weeks); the rest today's (2 path hexes, 12 holding); skulls OBSERVED aw and na: 6 of 31 lair quests
+    open_ground: [frostfae, icebeetle, tundra_bee]
+    bosses: {wraith_rimetalon_boss: 11, wight_king_boss: 2}   # Seen aw: 13 lair bosses at 1 and 2
+    large_bosses: {dragon_ice_boss: 1}               # Seen aw
+    mini_bosses: {dragon_ice: 8}                     # Seen aw
+    dungeon_mobs: {crystal_spider: 50, caterpillar_polarworm_large: 42, wraith_strangler: 6, wraith_rimetalon: 5, wight_caster: 4, wight: 3, frostfae: 2}   # Seen aw: 112 lair residents
+    lots: 0.011                                      # 2 of 186 map columns
+    dungeons: {recipe: 0.20, density: 6.3, skulls: {lair: 0.19}}   # recipe seen (5 of 25 lair-likes, event weeks); the rest today's (2 path hexes, 12 holding); skulls seen aw and na: 6 of 31 lair quests
   candy:
-    open_ground: [candy_beetle, candy_bee]           # ours
-    bosses: {shadow_knight: 3, candy_icecream_priest: 1}   # OBSERVED aw: 4 lair bosses at 5 and 13
-    large_bosses: {candy_muffin_king_boss: 1}        # OBSERVED aw once, at numbers of no role; ours as a large dungeon's
-    mini_bosses: {candy_icecream_priest: 10, candy_muffin_king: 3}   # OBSERVED aw
-    dungeon_mobs: {candy_ginger_man: 34, candy_beetle: 15, bat_candy: 15, candy_ginger_cultist: 9, candy_icecream_man: 5, candy_bee: 1}   # OBSERVED aw: 79 lair residents
-    lots: 0.009                                      # OBSERVED: 7 of 743 map columns
-    dungeons: {lairs: [0.41, 0.25, 0.14, 0.06, 0.11, 0.03], recipe: 0.11, large: 0.17, density: 10, skulls: {lair: 0.06}}   # OBSERVED in event weeks, few hexes (14 path, 23 holding, 46 lair-likes); skulls OBSERVED aw and na: 1 of 17 lair quests
+    open_ground: [candy_beetle, candy_bee]
+    bosses: {shadow_knight: 3, candy_icecream_priest: 1}   # Seen aw: 4 lair bosses at 5 and 13
+    large_bosses: {candy_muffin_king_boss: 1}        # Seen once in the capture, at numbers of no role; made a large dungeon's here
+    mini_bosses: {candy_icecream_priest: 10, candy_muffin_king: 3}   # Seen aw
+    dungeon_mobs: {candy_ginger_man: 34, candy_beetle: 15, bat_candy: 15, candy_ginger_cultist: 9, candy_icecream_man: 5, candy_bee: 1}   # Seen aw: 79 lair residents
+    lots: 0.009                                      # 7 of 743 map columns
+    dungeons: {lairs: [0.41, 0.25, 0.14, 0.06, 0.11, 0.03], recipe: 0.11, large: 0.17, density: 10, skulls: {lair: 0.06}}   # Seen in event weeks, few hexes (14 path, 23 holding, 46 lair-likes); skulls seen aw and na: 1 of 17 lair quests
   dragon:
-    open_ground: [lava_skeleton, firebug]            # ours
-    bosses: {lavaman_boss: 11, wraith_emberdrake_boss: 9, shadow_knight: 7, dragon_red: 1}   # OBSERVED aw: 28 lair bosses at 8 and 13
-    large_bosses: {wraith_emberdrake_boss: 3, lavaman_boss: 1}   # OBSERVED aw
-    mini_bosses: {dragon_red: 8}                     # OBSERVED aw
-    dungeon_mobs: {wraith_emberdrake: 68, skeleton_drak: 50, lavaman: 49, bee_magmito: 22}   # OBSERVED aw: 189 lair residents
-    lots: 0.012                                      # INFERRED: the goldens' common layer, 59 of 4,812
-    dungeons: {lairs: [0.67, 0.29, 0.05], recipe: 0.08, large: 0.12, density: 3.8, skulls: {lair: 0.30, lesser: 0.30}}   # OBSERVED in event weeks (33 holding hexes, 25 lair-likes) but the empty share, today's (9 path hexes); skulls OBSERVED aw and na: 10 of 33 lair quests, 3 of 10 lesser
+    open_ground: [lava_skeleton, firebug]
+    bosses: {lavaman_boss: 11, wraith_emberdrake_boss: 9, shadow_knight: 7, dragon_red: 1}   # Seen aw: 28 lair bosses at 8 and 13
+    large_bosses: {wraith_emberdrake_boss: 3, lavaman_boss: 1}   # Seen aw
+    mini_bosses: {dragon_red: 8}                     # Seen aw
+    dungeon_mobs: {wraith_emberdrake: 68, skeleton_drak: 50, lavaman: 49, bee_magmito: 22}   # Seen aw: 189 lair residents
+    lots: 0.012                                      # Inferred: the captures' common layer, 59 of 4,812
+    dungeons: {lairs: [0.67, 0.29, 0.05], recipe: 0.08, large: 0.12, density: 3.8, skulls: {lair: 0.30, lesser: 0.30}}   # Seen in event weeks (33 holding hexes, 25 lair-likes) but the empty share, today's (9 path hexes); skulls seen aw and na: 10 of 33 lair quests, 3 of 10 lesser
   radiant:
-    open_ground: [radiant_fae, crystal_spider]       # ours
-    bosses: {punchbot_boss: 1}                       # ours
-    mini_bosses: {punchbot_boss: 1}                  # ours: its bosses'
-    dungeon_mobs: {radiant_fae: 1, crystal_spider: 1}   # ours: its open ground's
-    lots: 0.012                                      # INFERRED: the goldens' common layer, 59 of 4,812
+    open_ground: [radiant_fae, crystal_spider]
+    bosses: {punchbot_boss: 1}
+    mini_bosses: {punchbot_boss: 1}                  # its bosses'
+    dungeon_mobs: {radiant_fae: 1, crystal_spider: 1}   # its open ground's
+    lots: 0.012                                      # Inferred: the captures' common layer, 59 of 4,812
     dungeons: {}   # today's: no capture of its own
   dino:
-    open_ground: [trog, jade_beetle]                 # ours
-    bosses: {shadow_knight: 4, trex_basic: 1}        # OBSERVED aw: 5 lair bosses at 7 and 10; no large dungeon's seen
-    mini_bosses: {trog_frogboss: 5, trog_apeboss: 4, trog_dinoboss: 3, trog_birdboss: 2}   # OBSERVED aw
-    dungeon_mobs: {trog_dino: 20, trog_frog: 9, trog: 5, trog_bird: 3}   # OBSERVED aw: 37 lair residents
-    lots: 0.012                                      # INFERRED: the goldens' common layer, 59 of 4,812
-    dungeons: {density: 5.5, skulls: {lair: 0.22}}   # today's: 5 holding hexes; skulls OBSERVED aw and na: 4 of 18 lair quests
+    open_ground: [trog, jade_beetle]
+    bosses: {shadow_knight: 4, trex_basic: 1}        # Seen aw: 5 lair bosses at 7 and 10; no large dungeon's seen
+    mini_bosses: {trog_frogboss: 5, trog_apeboss: 4, trog_dinoboss: 3, trog_birdboss: 2}   # Seen aw
+    dungeon_mobs: {trog_dino: 20, trog_frog: 9, trog: 5, trog_bird: 3}   # Seen aw: 37 lair residents
+    lots: 0.012                                      # Inferred: the captures' common layer, 59 of 4,812
+    dungeons: {density: 5.5, skulls: {lair: 0.22}}   # today's: 5 holding hexes; skulls seen aw and na: 4 of 18 lair quests
   giantlands:
-    open_ground: [viking_skeleton, trog]             # ours
-    bosses: {shadow_knight: 10, beetle_ashen: 1, boot_radiant: 1, golem_ashen_caster: 1}   # OBSERVED aw: 13 lair bosses at 10 and 13
-    large_bosses: {shadow_knight: 3}                 # OBSERVED aw
-    mini_bosses: {beetle_ashen: 1, boot_radiant: 1, golem_ashen_caster: 1}   # ours: its lair bosses but the recipe lairs' Shadow Knight
-    dungeon_mobs: {golem_ashen_basic: 10, crab_ashen: 5, caterpillar_ashen_large: 5, golem_ashen_caster: 4, pentapod_radiant: 4}   # INFERRED aw: the 28 mobs within 30 blocks of a lair boss
-    lots: 0.0                                        # OBSERVED: no cornerstones layer, none of 121
+    open_ground: [viking_skeleton, trog]
+    bosses: {shadow_knight: 10, beetle_ashen: 1, boot_radiant: 1, golem_ashen_caster: 1}   # Seen aw: 13 lair bosses at 10 and 13
+    large_bosses: {shadow_knight: 3}                 # Seen aw
+    mini_bosses: {beetle_ashen: 1, boot_radiant: 1, golem_ashen_caster: 1}   # its lair bosses but the recipe lairs' Shadow Knight
+    dungeon_mobs: {golem_ashen_basic: 10, crab_ashen: 5, caterpillar_ashen_large: 5, golem_ashen_caster: 4, pentapod_radiant: 4}   # Inferred aw: the 28 mobs within 30 blocks of a lair boss
+    lots: 0.0                                        # No cornerstones layer, none of 121
     dungeons:
       density: 6.5
-      skulls: {lair: 0.22, lesser: 0.82}   # today's: 4 path hexes, 9 holding, 11 lair-likes; skulls OBSERVED aw and na: 11 of 50 lair quests, 18 of 22 lesser
-      # The shroom outposts (FACT, the archive's lone blueprints; OBSERVED aw, 28 whole Uplands hexes of a level-10
+      skulls: {lair: 0.22, lesser: 0.82}   # today's: 4 path hexes, 9 holding, 11 lair-likes; skulls seen aw and na: 11 of 50 lair quests, 18 of 22 lesser
+      # The shroom outposts (the archive's lone blueprints; seen aw, 28 whole Uplands hexes of a level-10
       # world: 7 records on the plates, 15 on the floor; their merchants stand in them).
       outposts:
         - {kit: shrine/giantlands/e_giantlands_outpost_shroom_topside, upper: true, per_hex: 0.25}
         - {kit: shrine/giantlands/e_giantlands_outpost_shroom_underside, upper: false, per_hex: 0.54}
   pirate:
-    open_ground: []                                  # ours, as the sea's until a row of its own
-    bosses: {pirate_captain_boss: 3, tail_shark_caster_boss: 2}   # INFERRED aw: the isles' bosses, every one seen a large dungeon's
-    large_bosses: {pirate_captain_boss: 3, tail_shark_caster_boss: 2}   # OBSERVED aw: 5 at 0 to 8
-    mini_bosses: {pirate_captain: 9, tail_shark_caster: 1, tail_shark_basic: 1, pirate_undead_cannoneer: 1, pirate_undead_captain: 1}   # OBSERVED aw
-    dungeon_mobs: {pirate_melee: 59, tail_shark_basic: 33, tail_shark_caster: 29, crab_blue: 28, pirate_cannoneer: 24, crab_coralshell: 12, pirate_undead_melee: 11, pirate_undead_cannoneer: 6, viking_skeleton: 5, skeleton: 2, wight_king: 2}   # OBSERVED aw: 211 residents of ships and towers, and deep
-    lots: 0.0                                        # OBSERVED: no cornerstones layer in its zones (aw)
-    dungeons: {lairs: [0.82, 0.13, 0.03, 0.02, 0, 0], recipe: 0, large: 0.24, density: 10, skulls: {lair: 0.23, lesser: 0.25}}   # OBSERVED the Lost Isles' (13 path hexes, 34 holding, 0 of 38 recipe); large: 9 of the aw capture's 38 well-covered pirate01 hexes hold one, on the sea (a lower bound); density ours, the cap: the gap leaves the sea's squares no room past about 1.5 times; skulls OBSERVED aw and na: 3 of 13 lair quests, 5 of 20 lesser
+    open_ground: []                                  # as the sea's until a row of its own
+    bosses: {pirate_captain_boss: 3, tail_shark_caster_boss: 2}   # Inferred aw: the isles' bosses, every one seen a large dungeon's
+    large_bosses: {pirate_captain_boss: 3, tail_shark_caster_boss: 2}   # Seen aw: 5 at 0 to 8
+    mini_bosses: {pirate_captain: 9, tail_shark_caster: 1, tail_shark_basic: 1, pirate_undead_cannoneer: 1, pirate_undead_captain: 1}   # Seen aw
+    dungeon_mobs: {pirate_melee: 59, tail_shark_basic: 33, tail_shark_caster: 29, crab_blue: 28, pirate_cannoneer: 24, crab_coralshell: 12, pirate_undead_melee: 11, pirate_undead_cannoneer: 6, viking_skeleton: 5, skeleton: 2, wight_king: 2}   # Seen aw: 211 residents of ships and towers, and deep
+    lots: 0.0                                        # No cornerstones layer in its zones (aw)
+    dungeons: {lairs: [0.82, 0.13, 0.03, 0.02, 0, 0], recipe: 0, large: 0.24, density: 10, skulls: {lair: 0.23, lesser: 0.25}}   # Seen the Lost Isles' (13 path hexes, 34 holding, 0 of 38 recipe); large: 9 of the capture's 38 well-covered pirate01 hexes hold one, on the sea (a lower bound); density chosen here as the cap: the gap leaves the sea's squares no room past about 1.5 times; skulls seen in the captures: 3 of 13 lair quests, 5 of 20 lesser
   spires:
-    open_ground: [spider, mushroom, fae, skeleton]   # ours, as the highlands' until a row of its own
-    bosses: {beetle_jade_boss: 3}                    # OBSERVED aw: 3 lair bosses at 0 and 9
-    large_bosses: {tail_dragoni_red: 2, tail_dragoni_green: 1}   # OBSERVED aw
-    mini_bosses: {soulthief_jade: 2}                 # OBSERVED aw
-    dungeon_mobs: {terracotta: 31, jade_beetle: 25, soulthief_jade: 8}   # OBSERVED aw: 64 lair residents
-    lots: 0.012                                      # INFERRED: its zones' cornerstones01, the goldens' common layer, 59 of 4,812
-    dungeons: {density: 3.8, skulls: {lair: 0.68}}   # today's: no count of its own; skulls OBSERVED aw and na: 15 of 22 lair quests
+    open_ground: [spider, mushroom, fae, skeleton]   # as the highlands' until a row of its own
+    bosses: {beetle_jade_boss: 3}                    # Seen aw: 3 lair bosses at 0 and 9
+    large_bosses: {tail_dragoni_red: 2, tail_dragoni_green: 1}   # Seen aw
+    mini_bosses: {soulthief_jade: 2}                 # Seen aw
+    dungeon_mobs: {terracotta: 31, jade_beetle: 25, soulthief_jade: 8}   # Seen aw: 64 lair residents
+    lots: 0.012                                      # Inferred: its zones' cornerstones01, the captures' common layer, 59 of 4,812
+    dungeons: {density: 3.8, skulls: {lair: 0.68}}   # today's: no count of its own; skulls seen aw and na: 15 of 22 lair quests
   neoncity:
-    open_ground: [radiant_fae, crystal_spider]       # ours, as the radiant ruins' until a row of its own
-    bosses: {punchbot_boss: 4, shadow_knight: 2}     # OBSERVED aw: 6 lair bosses at 6 to 8
-    large_bosses: {robowraith_boss: 2, quetzalcoatlus_amperium: 1, punchbot_amperium_boss: 1, shadow_knight: 1}   # OBSERVED aw
-    mini_bosses: {robot_cannon_biped: 1, robot_cannon_flying: 1, punchbot_boss: 1}   # WIKI: Neon City's one-star bosses (Killtron Shootfacer, Aerotron Aimbot, Super Punchbot); the weights ours
-    dungeon_mobs: {robowraith: 26, robot_cannon_biped_amperium: 11, punchbot: 6, golem_ampcannon: 5, robot: 2, bee_cyberdrone: 2, amperiumbot: 2, bee_amperiumdrone: 2, robowraith_amperium: 1}   # OBSERVED aw: 57 lair residents, Data Spires' and Luminopolis'
-    lots: 0.012                                      # INFERRED: its zones' cornerstones01, the goldens' common layer, 59 of 4,812
+    open_ground: [radiant_fae, crystal_spider]       # as the radiant ruins' until a row of its own
+    bosses: {punchbot_boss: 4, shadow_knight: 2}     # Seen aw: 6 lair bosses at 6 to 8
+    large_bosses: {robowraith_boss: 2, quetzalcoatlus_amperium: 1, punchbot_amperium_boss: 1, shadow_knight: 1}   # Seen aw
+    mini_bosses: {robot_cannon_biped: 1, robot_cannon_flying: 1, punchbot_boss: 1}   # Wiki: Neon City's one-star bosses (Killtron Shootfacer, Aerotron Aimbot, Super Punchbot); the weights chosen here
+    dungeon_mobs: {robowraith: 26, robot_cannon_biped_amperium: 11, punchbot: 6, golem_ampcannon: 5, robot: 2, bee_cyberdrone: 2, amperiumbot: 2, bee_amperiumdrone: 2, robowraith_amperium: 1}   # Seen aw: 57 lair residents, Data Spires' and Luminopolis'
+    lots: 0.012                                      # Inferred: its zones' cornerstones01, the captures' common layer, 59 of 4,812
     dungeons:
       density: 4.8                                   # today's: no count of its own
-      skulls: {lair: 0.38}                           # OBSERVED aw and na: 8 of 21 lair quests
-      # Luminopolis' five kami outposts (FACT, the archive's lone blueprints shrine/luminopolis/outpost/*, each with its
-      # kami Agency giver; OBSERVED spawns336: Luminopolis agents held 0x336 in official worlds), in the Luminopolis
-      # zones alone; per_hex ours: about one outpost a Luminopolis hex.
+      skulls: {lair: 0.38}                           # Seen aw and na: 8 of 21 lair quests
+      # Luminopolis' five kami outposts, in the Luminopolis zones alone. They're the archive's lone
+      # blueprints shrine/luminopolis/outpost/*, each with its kami Agency giver; Luminopolis agents
+      # hold 0x336 in official worlds. per_hex is a guess: about one outpost a Luminopolis hex.
       outposts:
         - {kit: shrine/luminopolis/outpost/heavenearth/env_luminopolis_shrine_outpost_heavenearth_00, upper: false, per_hex: 0.2, lists: [dungeonlist_neoncity_luminopolis]}
         - {kit: shrine/luminopolis/outpost/pinktowers/env_luminopolis_shrine_outpost_pinktowers_00, upper: false, per_hex: 0.2, lists: [dungeonlist_neoncity_luminopolis]}
         - {kit: shrine/luminopolis/outpost/redjinja/env_luminopolis_shrine_outpost_redjinja_00, upper: false, per_hex: 0.2, lists: [dungeonlist_neoncity_luminopolis]}
         - {kit: shrine/luminopolis/outpost/rivergarden/env_luminopolis_shrine_outpost_rivergarden_00, upper: false, per_hex: 0.2, lists: [dungeonlist_neoncity_luminopolis]}
         - {kit: shrine/luminopolis/outpost/turtletree/env_luminopolis_shrine_outpost_turtletree_00, upper: false, per_hex: 0.2, lists: [dungeonlist_neoncity_luminopolis]}
-  # The Sky Realm's two biomes (libretrv_world::worlds::Recipe::sky). The islands' Dark Heart lairs stand in the air
-  # (`air`: their records' heights as deciles) and hold no mob (`mobs`), the Dark Heart standing at the boss spot; the
-  # islands' only mob is the Radiant Giant, alone on island grass.
+  # The Sky Realm's two biomes (libretrv_world::worlds::Recipe::sky). The islands' Dark Heart lairs
+  # stand in the air (`air`: their records' heights as deciles) and hold no mob (`mobs`). The Dark
+  # Heart stands at the boss spot. The islands' only mob is the Radiant Giant, alone on island
+  # grass.
   radiant01:
-    open_ground: [radiant_giant]                     # OBSERVED: the one hostile mob of the world, 51 seen
-    # share tuned so that about 1 giant stands per 19,000 of the islands' block columns (INFERRED from 103 column
-    # records over 1.97 M columns); most OBSERVED (38 of 51 alone, the nearest 13 or more away); clear ours, so that
-    # none stands within about 40 of a Dark Heart (OBSERVED 44 or more); respawn ours (none came back within 76 s,
-    # OBSERVED); zone_tags OBSERVED (0xD4 f1 one 7-character tag, as the zone's `radiant`).
+    open_ground: [radiant_giant]                     # The one hostile mob of the world, 51 seen
+    # share is tuned so that about 1 giant stands per 19,000 of the islands' block columns. most
+    # matches the official worlds, where giants mostly stand alone, the nearest 13 or more away.
+    # clear keeps every giant from standing within about 40 of a Dark Heart (official ones stand
+    # 44 or more away). respawn is a guess (none came back within 76 s). zone_tags is the
+    # official 0xD4 f1, one 7-character tag, as the zone's `radiant`.
     residents: {share: 0.028, most: 1, clear: 24, respawn_s: 300, zone_tags: true}
-    bosses: {punchbot_boss: 1}                       # ours: its Dark Heart lairs hold no mob (dungeons.mobs)
-    dungeon_mobs: {radiant_giant: 1}                 # ours
-    lots: 0.0                                        # OBSERVED: no cornerstones layer in its zones
-    # lairs OBSERVED: 9, 9 and 3 of the 21 islands' hexes the capture streamed whole held 0, 1 and 2 lairs; air OBSERVED,
-    # the deciles of the 70 lair records' heights (54 to 181); mobs OBSERVED: no mob in any lair, the giants 44 blocks
-    # or more from every Dark Heart; density ours: the Sky Realm keeps the official count.
+    bosses: {punchbot_boss: 1}                       # its Dark Heart lairs hold no mob (dungeons.mobs)
+    dungeon_mobs: {radiant_giant: 1}
+    lots: 0.0                                        # No cornerstones layer in its zones
+    # lairs: of 21 whole official island hexes, 9, 9 and 3 held 0, 1 and 2 lairs. air: the deciles
+    # of the official lairs' heights (54 to 181). mobs: no mob in any lair, the giants 44 blocks or
+    # more from every Dark Heart. density: the Sky Realm keeps the official count.
     dungeons: {lairs: [0.43, 0.43, 0.14], large: 0, air: [54, 77, 97, 109, 122, 133, 144, 151, 156, 164, 181], mobs: false, density: 1}
   radiant_bigisland:
-    open_ground: []                                  # ours, for now
-    bosses: {punchbot_boss: 1}                       # ours: no dungeon
-    dungeon_mobs: {radiant_giant: 1}                 # ours
-    lots: 0.099                                      # OBSERVED: 164 lots on 9.9 % of the big island's columns (`cornerstones08`, its zone's only)
-    dungeons: {lairs: [1], large: 0}   # OBSERVED: 69 of the 70 lair records in the islands' zones, 1 off the map
+    open_ground: []                                  # for now
+    bosses: {punchbot_boss: 1}                       # no dungeon
+    dungeon_mobs: {radiant_giant: 1}
+    lots: 0.099                                      # 164 lots on 9.9 % of the big island's columns (`cornerstones08`, its zone's only)
+    dungeons: {lairs: [1], large: 0}   # 69 of the 70 lair records in the islands' zones, 1 off the map
   # The Shores of the Everdark (data/adventure2/everdark.yaml). Its open-ground mobs are its zones' spawn layers'
   # (data/spawn_layers.yaml); its lairs, the obelisks (lair/shadow/lair_everdark_obelisk), stand in shadow_01 alone and
   # its Shadow Colosseum (lair/shadow/shadowcollosseum, the large class) in nearly every shadow_01 hex.
   shadow_01_groundclutter:
     open_ground: []
-    bosses: {shadow_knight: 1}                      # ours (a mob the install's English names): no dungeon stands here (OBSERVED: no lair or Colosseum)
-    dungeon_mobs: {shadow_knight: 1}                # ours
-    lots: 0.0                                        # OBSERVED: no cornerstone lots
-    dungeons: {lairs: [1], large: 0}                 # OBSERVED: none
+    bosses: {shadow_knight: 1}                      # chosen here (a mob the install's English names): no dungeon stands here (no lair or Colosseum)
+    dungeon_mobs: {shadow_knight: 1}
+    lots: 0.0                                        # No cornerstone lots
+    dungeons: {lairs: [1], large: 0}                 # None
   shadow_01:
     open_ground: []
-    bosses: {shadow_knight: 1}                      # ours: the obelisks' bosses are their kit's
-    dungeon_mobs: {shadow_knight: 1}                # ours
-    lots: 0.0                                        # OBSERVED: no cornerstone lots
-    # OBSERVED (c1101b conn 8, the map service's records): obelisk lairs 0/1/2/3/4 in 3/4/3/1/1 of 12 shadow_01 hexes,
-    # 1.4 a hex; a Colosseum in 11 of 12. density 1: the official count.
+    bosses: {shadow_knight: 1}                      # the obelisks' bosses are their kit's
+    dungeon_mobs: {shadow_knight: 1}
+    lots: 0.0                                        # No cornerstone lots
+    # Official shadow_01 hexes hold 0 to 4 obelisk lairs, 1.4 a hex, and nearly all hold a
+    # Colosseum. density 1: the official count.
     dungeons: {lairs: [3, 4, 3, 1, 1], large: 0.92, from_tier: 0, density: 1, skulls: {lair: 0, lesser: 0}}
   flood_ocean_02:
     open_ground: []
-    bosses: {shadow_knight: 1}                      # ours: no dungeon
-    dungeon_mobs: {shadow_knight: 1}                # ours
+    bosses: {shadow_knight: 1}                      # no dungeon
+    dungeon_mobs: {shadow_knight: 1}
     lots: 0.0
-    dungeons: {lairs: [1], large: 0}                 # OBSERVED: none in the sea
+    dungeons: {lairs: [1], large: 0}                 # None in the sea
   flood_ocean_lava_01:
     open_ground: []
-    bosses: {shadow_knight: 1}                      # ours
-    dungeon_mobs: {shadow_knight: 1}                # ours
+    bosses: {shadow_knight: 1}
+    dungeon_mobs: {shadow_knight: 1}
     lots: 0.0
-    dungeons: {lairs: [1], large: 0}                 # ours
-  # The Drowned World's seven biomes (data/adventure2/drowned.yaml). The open sea stands nothing of its own: its mobs
-  # ours, a draw needing one (no ocean dungeon seen).
+    dungeons: {lairs: [1], large: 0}
+  # The Drowned World's seven biomes (data/adventure2/drowned.yaml). The open sea places nothing of its own: its mobs
+  # a draw needing one (no ocean dungeon seen).
   flood_ocean: &flood_placeholder
     open_ground: []
-    bosses: {pirate_captain_boss: 1}                 # ours: no dungeon stands yet
-    dungeon_mobs: {pirate_melee: 1}                  # ours
+    bosses: {pirate_captain_boss: 1}                 # no dungeon stands yet
+    dungeon_mobs: {pirate_melee: 1}
     lots: 0.0
-    dungeons: {lairs: [1], large: 0}                 # ours: none until D10
-  # The four land biomes' lairs (D10): a hex's count a Poisson draw of mean 2.3 (OBSERVED 2.3 a hex on three seeds,
-  # notes/water/gap-1-4.md section 3; the law INFERRED), 0 to 5; density 1, the official count; no skulls in a gem world
-  # (notes/gems answers). Their Larges and outposts go by the A2 rules, not `large` (libretrv_world::adventure::dungeons).
+    dungeons: {lairs: [1], large: 0}                 # none yet
+  # The four land biomes' lairs: a hex's count is a Poisson draw of mean 2.3, 0 to 5. The Poisson
+  # law is a guess. density 1 keeps the official count, and a gem world has no skulls. Their Larges
+  # and outposts go by their world file's rules (data/adventure2), not `large`
+  # (libretrv_world::adventure::dungeons).
   flood_highlands:
     open_ground: []
-    # OBSERVED c4 and c6 (notes/water/mobs-bosses.md section 6): the highlands_flood dungeons' bosses but the Larges'
+    # Seen c4 and c6: the highlands_flood dungeons' bosses but the Larges'
     # wildfae, their kill-quest elites and their company, counted.
     bosses: {mushroom_boss: 2}
     mini_bosses: {bee_waspider: 2, mushroom_boss: 1, bat_gloomwing: 1, beetle_cave: 1}
@@ -239,277 +217,270 @@ biomes:
       bat_gloomwing: 4, firefly: 2, bat_shearwing: 2, mushroom_cave: 1}
     lots: 0.0
     dungeons: &flood_lairs {lairs: [0.1003, 0.2306, 0.2652, 0.2033, 0.1169, 0.0837], large: 0, density: 1, skulls: {lair: 0, lesser: 0}}
-  # A gem world's kit stands its own row of data/adventure2/drowned.yaml `kits`, a Large of none its zone's, its boss and
-  # lesser bosses its controllers' quests' (libretrv_world::dungeon_runs::KitPlan): no kit there draws these bosses or
-  # mini bosses; `dungeon_mobs` serves a lair of no row, its quest coming from its zone's pool (data/world_quests.yaml).
+  # A gem world's kit places its own row of data/adventure2/drowned.yaml `kits`, and a Large of none
+  # its zone's. Its boss and lesser bosses are its controllers' quests'
+  # (libretrv_world::dungeon_runs::KitPlan). No kit there draws these bosses or mini bosses.
+  # `dungeon_mobs` serves a lair of no row, its quest coming from its zone's pool
+  # (data/world_quests.yaml).
   flood_undead:
     open_ground: []
-    bosses: {death_knight_boss: 1}                   # OBSERVED DW: the undead lairs' one boss quest of its own (notes/water/gap-2-6.md section 6)
-    large_bosses: {death_knight_boss: 1}             # OBSERVED DW lichcrypt; INFERRED for the undead Larges never held
-    mini_bosses: {skeleton_viking_king: 1}           # OBSERVED c4: a lair's quest_kill_biped_skeleton_viking boss (gap-2-6 section 6), not an open elite as mobs-bosses.md sections 2 and 6 had it
-    dungeon_mobs: {wraith: 12, skeleton_noble: 9, wraith_boneblade: 6, shadow_knight: 5}   # OBSERVED DW: the undead lairs' 32 residents (gap-2-6 section 6)
+    bosses: {death_knight_boss: 1}                   # Seen DW: the undead lairs' one boss quest of its own
+    large_bosses: {death_knight_boss: 1}             # Seen DW lichcrypt
+    mini_bosses: {skeleton_viking_king: 1}           # Seen c4: a lair's quest_kill_biped_skeleton_viking boss, not an open elite as first read
+    dungeon_mobs: {wraith: 12, skeleton_noble: 9, wraith_boneblade: 6, shadow_knight: 5}   # Seen DW: the undead lairs' 32 residents
     lots: 0.0
     dungeons: *flood_lairs
-  # No fae dungeon was seen (mobs-bosses.md section 6). INFERRED: the fae_flood kill-quest bosses (OBSERVED c6, open) and
-  # the dark fae of its open roster (section 2), counted.
+  # No official fae dungeon is known, so this is a guess: the fae_flood
+  # kill-quest bosses and the dark fae of its open roster, counted.
   flood_fae:
     open_ground: []
-    bosses: {fae_darkfae_queen_boss: 3, fae_darkfae_king_boss: 1}   # OBSERVED DW: the fae lairs' kill quests (gap-2-6 section 6)
-    large_bosses: {fae_wildfae_king_boss: 1, fae_wildfae_queen_boss: 1}   # OBSERVED DW faestatue, one each; INFERRED for ziggurat
-    dungeon_mobs: {fae_darkfae_mwarrior: 9, fae_darkfae_fwarrior: 5, fae_darkfae_frogue: 4, fae_darkfae_mcaster: 4}   # OBSERVED DW: the fae lairs' 22 residents (gap-2-6 section 6)
+    bosses: {fae_darkfae_queen_boss: 3, fae_darkfae_king_boss: 1}   # Seen DW: the fae lairs' kill quests
+    large_bosses: {fae_wildfae_king_boss: 1, fae_wildfae_queen_boss: 1}   # Seen DW faestatue, one each
+    dungeon_mobs: {fae_darkfae_mwarrior: 9, fae_darkfae_fwarrior: 5, fae_darkfae_frogue: 4, fae_darkfae_mcaster: 4}   # Seen DW: the fae lairs' 22 residents
     lots: 0.0
     dungeons: *flood_lairs
-  # The Treasure Isles stand the Lost Isles' lair kits (lair/isletreasure) and pirate Larges: their mobs the Lost Isles'
-  # (INFERRED; OBSERVED c4 and c6 resident clusters: pirate_melee, cannoneers, sharks, undead pirates and crab_blue,
-  # notes/water/mobs-bosses.md section 3).
+  # The Treasure Isles place the Lost Isles' lair kits (lair/isletreasure) and pirate Larges. Their
+  # mobs are assumed to be the Lost Isles': pirate_melee, cannoneers, sharks, undead pirates and
+  # crab_blue.
   flood_isletreasure: &flood_isles
     open_ground: []
-    bosses: {pirate_captain_boss: 3, tail_shark_caster_boss: 2}   # INFERRED: the Lost Isles' (aw)
-    large_bosses: {pirate_captain_boss: 1}           # OBSERVED c6: biped_pirate_captain_boss in both isle Larges
-    mini_bosses: {pirate_captain: 9, tail_shark_caster: 1, tail_shark_basic: 1, pirate_undead_cannoneer: 1, pirate_undead_captain: 1}   # INFERRED: the Lost Isles' (aw)
-    dungeon_mobs: {pirate_melee: 68, tail_shark_basic: 30, crab_blue: 14, pirate_undead_melee: 14, pirate_cannoneer: 12, tail_shark_caster: 7, shadow_knight: 4, pirate_undead_cannoneer: 3}   # OBSERVED DW: the isle lairs' 152 residents (notes/water/gap-2-6.md section 6)
+    bosses: {pirate_captain_boss: 3, tail_shark_caster_boss: 2}   # Inferred: the Lost Isles' (aw)
+    large_bosses: {pirate_captain_boss: 1}           # Seen c6: biped_pirate_captain_boss in both isle Larges
+    mini_bosses: {pirate_captain: 9, tail_shark_caster: 1, tail_shark_basic: 1, pirate_undead_cannoneer: 1, pirate_undead_captain: 1}   # Inferred: the Lost Isles' (aw)
+    dungeon_mobs: {pirate_melee: 68, tail_shark_basic: 30, crab_blue: 14, pirate_undead_melee: 14, pirate_cannoneer: 12, tail_shark_caster: 7, shadow_knight: 4, pirate_undead_cannoneer: 3}   # Seen DW: the isle lairs' 152 residents
     lots: 0.0
     dungeons: *flood_lairs
-  # Zone 7's lairs are its isle layer's (notes/water/plan.md D9a): the isles' lairs and mobs; zone 8 lists no lair layer,
-  # so stands none. The dragons are their lairs' (D15).
+  # Zone 7's lairs are its isle layer's: the isles' lairs and mobs; zone 8 lists no lair layer,
+  # so places none. The dragons are their lairs'.
   flood_dragonlair: *flood_isles
   flood_regret: *flood_placeholder
   # The Cursed Skylands' own seven biomes (data/adventure2/skylands.yaml): nothing of their own until their units fill
-  # them (ours); density 1 and no skulls, as in every gem world (notes/gems C27). Its Radiant Ruins zones are the Sky
-  # Realm's two rows above. A lair's residents of no kit row (skylands.yaml `kits`) are its zone's family's
-  # `dungeon_mobs`: OBSERVED the lairs' form-B residents (notes/sky/mobs-bosses.md section 2), the beehive's and the
-  # undead mushroom kit's left to their rows; its boss is its controller's quest's (libretrv_world::dungeon_runs::KitPlan).
+  # them; density 1 and no skulls, as in every gem world.
   islands_highlands_bigisland_01: &islands_inert
     open_ground: []
-    bosses: {shadow_knight: 1}                      # ours: no dungeon stands yet
-    dungeon_mobs: {shadow_knight: 1}                # ours
+    bosses: {shadow_knight: 1}                      # no dungeon stands yet
+    dungeon_mobs: {shadow_knight: 1}
     lots: 0.0
     dungeons: {lairs: [1], large: 0, density: 1, skulls: {lair: 0, lesser: 0}}
   islands_highlands_01: &islands_highlands_lairs
     open_ground: []
-    bosses: {shadow_knight: 1}                      # ours: a gem kit's boss is its quest's
-    dungeon_mobs: {skeleton: 36, wraith: 21, shadow_knight: 3}   # OBSERVED: 13 highland lairs' residents
+    bosses: {shadow_knight: 1}                      # a gem kit's boss is its quest's
+    dungeon_mobs: {skeleton: 36, wraith: 21, shadow_knight: 3}   # 13 highland lairs' residents
     lots: 0.0
     dungeons: {lairs: [1], large: 0, density: 1, skulls: {lair: 0, lesser: 0}}
   islands_highlands_islandlakes_01: *islands_highlands_lairs
   islands_undead_bigisland_01: *islands_inert
   islands_undead_01: &islands_undead_lairs
     open_ground: []
-    bosses: {shadow_knight: 1}                      # ours: a gem kit's boss is its quest's
-    dungeon_mobs: {wraith: 49, skeleton_noble: 28, wraith_boneblade: 28, shadow_knight: 7}   # OBSERVED: 24 undead lairs' residents
+    bosses: {shadow_knight: 1}                      # a gem kit's boss is its quest's
+    dungeon_mobs: {wraith: 49, skeleton_noble: 28, wraith_boneblade: 28, shadow_knight: 7}   # 24 undead lairs' residents
     lots: 0.0
     dungeons: {lairs: [1], large: 0, density: 1, skulls: {lair: 0, lesser: 0}}
   islands_undead_small_01: *islands_undead_lairs
   empty: *islands_inert
 props:
   chests:                                            # a dungeon boss's chest by its kit's class
-    lair: gameplay/chest_quest_standard_small        # OBSERVED: the chest S1's cleared lair left
-    recipe: gameplay/chest_quest_recipe              # FACT the prefab (3 hits, loot tags recipe, recipe_event); OBSERVED in captured recipe lairs' boxes
-    large: gameplay/chest_quest_standard_large       # FACT the prefab; OBSERVED closing an Uber 9 dungeon
-    # The chests a boss's kill row names in place of its class's (world_quests.yaml `chest`), which its end stands with
-    # its class's credit (libretrv_world::dungeon_runs::Prop::OwnChest): OBSERVED DW c6, the sea dragon's egg chest at
-    # its Large's end (notes/water/sea-dragon.md) and c5's Snowfest chest, FACT the prefabs.
+    lair: gameplay/chest_quest_standard_small        # The chest S1's cleared lair left
+    recipe: gameplay/chest_quest_recipe              # The prefab (3 hits, loot tags recipe, recipe_event)
+    large: gameplay/chest_quest_standard_large       # The prefab
+    # The chests a boss's kill row names in place of its class's (world_quests.yaml `chest`). Its
+    # end places them with its class's credit (libretrv_world::dungeon_runs::Prop::OwnChest). Seen
+    # DW c6, the sea dragon's egg chest at its Large's end and c5's Snowfest chest, the prefabs.
     own: [gameplay/chest_quest_dragonegg_water, gameplay/chest_quest_snowfest]
-  chest_per_hit: 1                                   # OBSERVED: S1's chest lost 1 a hit
-  completion: portal_questcompleted                  # OBSERVED: S1's lair; FACT "Dungeon Exit Portal", a quest's kind 1 on tag 8
-  outside: portal_questoutside                       # FACT "Dungeon Complete Portal", a quest's kind 2 on tag 11 (FUN_14093d310); OBSERVED beside each cleared dungeon's questcompleted
-  teleporter: portal_dungeonbasic                    # FACT: the install's dungeon portal, on tag 7 (FUN_1407e32a0); OBSERVED 0x68 f4 false
-  shadow_chest: gameplay/chest_quest_shadow          # FACT the prefab; INFERRED from its name, a Shadow Tower room's
-  quest_chest: gameplay/chest_quest_standard_small   # OBSERVED: the chest S1's and c1's 3 Cursed Skulls ends left; ours, a tower room's first skulls'
-  skulls: quest_assault_trigger                      # FACT "Cursed Skulls"; OBSERVED S1's lair: a spawned entity players interact with
-  dark_heart: quest_spawn_trigger_radiant            # FACT "Dark Heart", "Press [HK:Loot] to shatter."; OBSERVED its 27-character path at every Radiant lair's boss spot
-  prism: gameplay/radiantprism                       # FACT the prefab (0x4E, tag harvestingradiantprism); OBSERVED 185 births on the Dark Hearts' tag-10 cells
-  vault: gameplay/chest_quest_shadow_tower           # FACT "Shadow Tower Vault", its lock; WIKI ST: the Pinnacle's, after the Titan
+  chest_per_hit: 1                                   # S1's chest lost 1 a hit
+  completion: portal_questcompleted                  # S1's lair; "Dungeon Exit Portal", a quest's kind 1 on tag 8
+  outside: portal_questoutside                       # "Dungeon Complete Portal", a quest's kind 2 on tag 11 (FUN_14093d310)
+  teleporter: portal_dungeonbasic                    # The install's dungeon portal, on tag 7 (FUN_1407e32a0)
+  shadow_chest: gameplay/chest_quest_shadow          # The prefab
+  quest_chest: gameplay/chest_quest_standard_small   # The chest S1's and c1's 3 Cursed Skulls ends left, a tower room's first skulls'
+  skulls: quest_assault_trigger                      # "Cursed Skulls"
+  dark_heart: quest_spawn_trigger_radiant            # "Dark Heart", "Press [HK:Loot] to shatter."
+  prism: gameplay/radiantprism                       # The prefab (0x4E, tag harvestingradiantprism)
+  vault: gameplay/chest_quest_shadow_tower           # "Shadow Tower Vault", its lock; wiki ST: the Pinnacle's, after the Titan
 # What the client shows of a biome's zones, its ground, what grows there and what lies under it
-# (libretrv_world::worlds::BiomeGen); a value a row leaves out is the `default` row's. Its zones' `look`: `objective`
-# an `$Objective_*` key of the install's language table (FACT, the keys; the choice ours); `lighting` one
-# of its 36 `prefabs/zonelighting` prefabs and `weather` one of its 15 `prefabs/zonefx` or none (FACT, the
-# prefabs, research/w3-world-data-and-content.md section 2; the choice ours); `colour` the map's (f11),
-# `0xRRGGBBAA` with red in the high byte as the official zones hold it, some with alpha 0, which the map's
-# fill drops (OBSERVED, the zones of the official adventure worlds of four goldens, each biome's alike;
-# FACT, the fill takes three bytes and an opaque alpha, research/w2-zone-layout-and-map.md section 5);
-# `sprite` the map's (f13), a `KWorldMapSpriteType` (FACT, the enum's names in the exe at `0x141365a98`:
-# 18 `biome_forest`, 19 `biome_candy`, 20 `biome_fae`, 21 `biome_frontier`, 24 `biome_tundra`, 25
-# `biome_peaceful`, 26 `biome_dragon`, 27 `biome_undead`, 28 `biome_radiant`, 29 `biome_dinosaur`, 35
-# `biome_giantland`; the map draws a biome's sprite at each of its zone's cells, `FUN_14052e530`);
-# `music` (f5) a state of the exe's music table (FACT, the table at `0x1410cea20` names each state's
-# biome: 01 Highlands, 02 Frontier, 03 Tundra, 04 Fae, 05 Undead, 06 Dragon, 08 Candoria, 09 Radiant, 10
-# Dinosaur, 12 Giantlands). Ground (libretrv_world::adventure::BiomeGround): its cells `[kind, value]` are the
-# install's natural blocks, 2 grass, 1 dirt, 3 stone (FACT, the `placeable/block/natural/` items,
-# docs/worldgen.md section 2); its heights are ours, near the official worlds' where a capture holds the
-# biome (docs/worldgen.md section 6). Its `hills` (ours) are set so that the biomes the goldens hold
-# measure as theirs do: the surface's tenth percentile, median and ninetieth within a few blocks of theirs
-# and its highest near theirs, a step of a block or none between 96 and 99 % of neighbouring columns and
-# of nine or more (a cliff) between 0.4 and 1.7 % (OBSERVED, docs/worldgen.md section 6); the highlands'
-# hills are ridged, the peaceful hills' rare and steep over dells, the frontier's mesas, the tundra's and
-# the candy's lone peaks, the rest ours. `plants` are `[kind, value, share]`, model cells of the install's
-# `smalldeco` items (FACT, each item names a kind and a value): where a capture holds the biome the
-# official worlds' plants on their share of its block columns (OBSERVED, docs/worldgen.md section 7),
-# elsewhere the biome's items, ours. `growth` is decorations per 10,000 block columns and blueprints with
-# their weights, in order (the draw takes them by index): where a capture holds the biome what grows there
-# in the official worlds, the objects above the ground matched to a blueprint by colour and size, counted
-# (OBSERVED, docs/worldgen.md section 7); elsewhere ours, from the install's blueprints of the biome's
-# family. `ground` gives a biome's cells (`surface`, `soil`, `stone`), which its shape family takes (data/shapes/,
-# docs/worldgen.md section 6); its heights (`base`, `relief`, `wavelength`, `hills`) and `caves` (the tunnels' radius)
-# are the legacy shape's, which only the zones no family holds take: the sea's and the Radiant Ruins' land's
-# (libretrv_world::adventure, `shapes::legacy`), and `base` a club world's surface. A ground that `floods` holds the
-# sea's water up to y 60, and so does the land its field reaches across a border; a ground with a `shore` is a sea's,
-# its sand on its shore and floor (none: a bed under water shows its soil), its field reaching only 24 blocks into the
-# land beside it (libretrv_world::adventure::SHORE_BLEND); dry ground below y 60 shows its stone (OBSERVED,
-# docs/worldgen.md section 6).
-# A row whose key names no biome is an official biome path's (its last part, `dinosaur_forest_01`): its zones take it
-# where their path's official ground differs from its family's (OBSERVED, docs/worldgen.md section 6), each value it
-# leaves out its family's row's; the numbers are tuned so that trvd's ground measures as the official one does.
+# (libretrv_world::worlds::BiomeGen). A value a row leaves out is the `default` row's. Its zones'
+# `look`: `objective` is an `$Objective_*` key of the install's language table, and trvd picks
+# which. `lighting` is one of its 36 `prefabs/zonelighting` prefabs and `weather` one of its 15
+# `prefabs/zonefx` or none, both picked by trvd. `colour` is the map's (f11), `0xRRGGBBAA` with red
+# in the high byte as the official zones hold it. Some have alpha 0, which the map's fill drops. The
+# fill takes three bytes and an opaque alpha. `sprite` is the map's (f13), a `KWorldMapSpriteType`.
+# The enum's names are in the exe at `0x141365a98`: 18 `biome_forest`, 19 `biome_candy`, 20
+# `biome_fae`, 21 `biome_frontier`, 24 `biome_tundra`, 25 `biome_peaceful`. Also 26 `biome_dragon`,
+# 27 `biome_undead`, 28 `biome_radiant`, 29 `biome_dinosaur` and 35 `biome_giantland`. The map draws
+# a biome's sprite at each of its zone's cells (`FUN_14052e530`). `music` (f5) is a state of the
+# exe's music table. The table at `0x1410cea20` names each state's biome: 01 Highlands, 02 Frontier,
+# 03 Tundra, 04 Fae, 05 Undead, 06 Dragon, 08 Candoria, 09 Radiant, 10 Dinosaur, 12 Giantlands.
+# Ground (libretrv_world::adventure::BiomeGround): its cells `[kind, value]` are the install's
+# natural blocks, 2 grass, 1 dirt, 3 stone (the `placeable/block/natural/` items). Its heights are
+# trvd's, near the official worlds' where those were measured. Its `hills` are set so that the
+# measured biomes match the official ones. The surface's tenth percentile, median and ninetieth are
+# within a few blocks of theirs, and its highest near theirs. A step of a block or none is between
+# 96 and 99 % of neighbouring columns. A step of nine or more (a cliff) is between 0.4 and 1.7 %.
+# The highlands' hills are ridged, the peaceful hills' rare and steep over dells, the frontier's
+# mesas, the tundra's and the candy's lone peaks. The rest are guesses. `plants` are `[kind, value,
+# share]`, model cells of the install's `smalldeco` items (each item names a kind and a value). For
+# measured biomes they're the official worlds' plants on their share of its block columns;
+# elsewhere, the biome's items. `growth` is decorations per 10,000 block columns and blueprints with
+# their weights, in order (the draw takes them by index). For measured biomes it's what grows there
+# in the official worlds. Elsewhere it's picked from the install's blueprints of the biome's family.
+# `ground` gives a biome's cells (`surface`, `soil`, `stone`), which its shape family takes
+# (data/shapes/). Its heights (`base`, `relief`, `wavelength`, `hills`) and `caves` (the tunnels'
+# radius) are the legacy shape's. Only the zones no family holds take it: the sea's and the Radiant
+# Ruins' land's (libretrv_world::adventure, `shapes::legacy`). `base` is a club world's surface as
+# well. A ground that `floods` holds the sea's water up to y 60, and so does the land its field
+# reaches across a border. A ground with a `shore` is a sea's, its sand on its shore and floor
+# (none: a bed under water shows its soil). Its field reaches only 24 blocks into the land beside it
+# (libretrv_world::adventure::SHORE_BLEND). Dry ground below y 60 shows its stone. A row whose key
+# names no biome is an official biome path's (its last part, `dinosaur_forest_01`). Its zones take
+# it where their path's official ground differs from its family's, each value it leaves out its
+# family's row's. The numbers are tuned so that trvd's ground measures as the official one does.
 worldgen:
   default:
-    caves: 0.185          # the tunnels' radius in the fields' units, 0 for none (ours, set so that a land biome's covered air holds some 4 % of its ground, as the official worlds' hold 0.6 to 10 %; OBSERVED, the peaceful hills' and the tundra's hold the most, the sea's none, and the two-level biome's 25 % is its upper level's overhang, which trvd's heightmap does not have)
-    # The ore layers (data/ore_layers.yaml; docs/worldgen.md section 8) of a zone of trvd's own recipes, whose zones
-    # list no layer: the layer the official zones of its family list (OBSERVED, data/adventure_worlds.yaml); an
+    caves: 0.185          # the tunnels' radius in the fields' units, 0 for none (set so that a land biome's covered air holds some 4 % of its ground, as the official worlds' hold 0.6 to 10 %; seen, the peaceful hills' and the tundra's hold the most, the sea's none, and the two-level biome's 25 % is its upper level's overhang, which trvd's heightmap does not have)
+    # The ore layers (data/ore_layers.yaml) of a zone of trvd's own recipes, whose zones
+    # list no layer: the layer the official zones of its family list (data/adventure_worlds.yaml); an
     # official zone's own layers name its ore.
     ore: [ore_standard]
-    two_levels: false     # whether the map draws its zones' dungeons with a marker per level (zone f29; FACT, `FUN_1407cd070`; OBSERVED only in the zones of the official two-level biome, research/w2-zone-layout-and-map.md section 6)
+    two_levels: false     # whether the map draws its zones' dungeons with a marker per level (zone f29; `FUN_1407cd070`)
   sea:
     # sprite the field's default (`tower`), as the official sea zones hold it, which the map does not mark; music the
-    # undead's, as the official sea's (OBSERVED).
+    # undead's, as the official sea's.
     look: {objective: $Objective_SeaofRegret, lighting: prefabs/zonelighting/default, weather: prefabs/zonefx/rain, colour: 0x3b89a200, sprite: 4, music: Set_State_mus_biome_05}
-    # The sea's floor: sand over stone, some 20 blocks under the water (OBSERVED: the capture's sea, 20 blocks deep at the median).
+    # The sea's floor: sand over stone, some 20 blocks under the water (the capture's sea, 20 blocks deep at the median).
     ground: {base: 40, relief: 6, wavelength: 128, surface: [20, 1], soil: [20, 1], stone: [3, 0], floods: true, shore: [20, 1],
       hills: {height: 0, dells: 0, wavelength: 128, level: 1, rise: 1, ridges: 0, terrace: 0, cliffs: 0}}
     plants: []                      # none on the sea's floor
     growth: {density: 0, kinds: []}   # nothing above its water
     caves: 0
-    ore: []                         # OBSERVED: the Sea of Regret lists no ore layer
+    ore: []                         # The Sea of Regret lists no ore layer
   highlands:
     look: {objective: $Objective_MedievalHighlands, lighting: prefabs/zonelighting/forest, colour: 0x49ad12ff, sprite: 18, music: Set_State_mus_biome_01}
-    # OBSERVED, the highlands of three worlds: a median surface of 99 to 108; biome/highlands02 in five worlds of the
+    # The highlands of three worlds: a median surface of 99 to 108; biome/highlands02 in five worlds of the
     # adventure worlds' capture 96 to 125, 109 in the largest sample.
     ground: {base: 104, relief: 12, wavelength: 112, surface: [2, 0], soil: [1, 0], stone: [3, 0],
       hills: {height: 40, dells: 0, wavelength: 160, level: 0.15, rise: 0.4, ridges: 30, terrace: 12, cliffs: 0.5}}
-    plants: [[8, 0, 0.013], [34, 0, 0.006]]   # OBSERVED, three worlds: highlands grass 1.24 to 1.33 %, flowers 0.59 to 0.62 %
-    # OBSERVED: 1,033 objects on 589,468 block columns of three worlds' highlands; the rock `e_f_rock_01` counts the 75
+    plants: [[8, 0, 0.013], [34, 0, 0.006]]   # Three worlds: highlands grass 1.24 to 1.33 %, flowers 0.59 to 0.62 %
+    # 1,033 objects on 589,468 block columns of three worlds' highlands; the rock `e_f_rock_01` counts the 75
     # matched to a test piece of its shape and colours.
     growth: {density: 17, kinds: [[e_f_tree_02, 190], [e_f_rock_01, 185], [e_f_tree_01, 151], [e_f_pinetree_01, 121], [e_f_tree_03, 99],
       [e_f_rock_02, 64], [e_f_pinetree_02, 57], [e_f_rock_03, 43], [e_f_tree_small_01, 42], [e_f_tree_04, 28], [e_f_tree_05, 24],
       [e_f_tree_small_02, 24], [e_f_tree_06, 4]]}
-    caves: 0.185                   # ours: OBSERVED covered air 4.2 % of the ground (resources research, aw), but a wider radius leaves floating slabs on its hills (docs/worldgen.md section 8), so 2.2 % here
+    caves: 0.185                   # seen covered air 4.2 % of the ground (resources research, aw), but a wider radius leaves floating slabs on its hills, so 2.2 % here
   peaceful:
-    # music the highlands', as the official peaceful hills' (OBSERVED).
+    # music the highlands', as the official peaceful hills'.
     look: {objective: $Objective_PeacefulHills, lighting: prefabs/zonelighting/peaceful, colour: 0x476100ff, sprite: 25, music: Set_State_mus_biome_01}
-    # OBSERVED, the peaceful hills of three worlds: a median of 83 or 84.
-    # Its ponds at the sea's level (OBSERVED: 0 to 2.5 % of its columns water, its top at 60).
+    # The peaceful hills of three worlds: a median of 83 or 84.
+    # Its ponds at the sea's level (0 to 2.5 % of its columns water, its top at 60).
     ground: {base: 84, relief: 6, wavelength: 128, surface: [2, 2], soil: [1, 2], stone: [3, 2], floods: true,
       hills: {height: 54, dells: 18, wavelength: 96, level: 0.37, rise: 0.3, ridges: 0, terrace: 12, cliffs: 1}}
-    plants: [[8, 10, 0.0169], [9, 1, 0.0029]]   # OBSERVED (aw, nine worlds): peaceful grass 1.69 %, bushes 0.29 %
-    # OBSERVED (aw): 728 objects matched on 1,316,025 land columns of the peaceful hills, 5.5 per 10,000.
+    plants: [[8, 10, 0.0169], [9, 1, 0.0029]]   # Seen (aw, nine worlds): peaceful grass 1.69 %, bushes 0.29 %
+    # Seen (aw): 728 objects matched on 1,316,025 land columns of the peaceful hills, 5.5 per 10,000.
     growth: {density: 5.5, kinds: [[e_fl_tree_orange_01, 154], [e_fl_rock_medium_01, 125], [e_fl_tree_orange_04, 119], [e_fl_tree_orange_02, 85],
       [e_fl_rock_large_01, 72], [e_fl_tree_orange_03, 63], [e_fl_tree_orange_05, 58], [e_fl_tree_red_02, 25], [e_fl_tree_red_01, 16],
       [e_fl_tree_red_04, 5], [e_fl_tree_red_03, 4], [e_fl_tree_red_05, 1]]}
-    caves: 0.20                    # OBSERVED covered air 2.7 % of the ground (resources research, aw); 2.9 % here
-    ore: []                         # OBSERVED: no ore layer in its zones but the Novice outpost's
+    caves: 0.20                    # Seen covered air 2.7 % of the ground (resources research, aw); 2.9 % here
+    ore: []                         # No ore layer in its zones but the Novice outpost's
   undead:
     look: {objective: $Objective_CursedVale, lighting: prefabs/zonelighting/undead, colour: 0x3f4874ff, sprite: 27, music: Set_State_mus_biome_05}
     ground: {base: 90, relief: 12, wavelength: 96, surface: [2, 1], soil: [1, 1], stone: [3, 1],
       hills: {height: 36, dells: 10, wavelength: 144, level: 0.15, rise: 0.35, ridges: 20, terrace: 12, cliffs: 0.3}}
-    plants: [[8, 1, 0.0176]]        # OBSERVED (aw, five worlds): the undead grass 1.76 %, no skulls
-    # OBSERVED (the wg2 capture stores, objects matched to their blueprints): the weights, 1155 objects of
+    plants: [[8, 1, 0.0176]]        # Seen (aw, five worlds): the undead grass 1.76 %, no skulls
+    # Seen (the capture stores, objects matched to their blueprints): the weights, 1155 objects of
     # highlands_undead; the density tuned so that as many stand per block column.
     growth: {density: 23, kinds: [[e_a2_u_tree_dead_04, 406], [e_u_tree_01, 134], [e_u_tree_06, 126],
       [e_u_tree_03, 79], [e_a2_u_tree_04, 75], [e_u_tree_02, 75], [e_a2_u_tree_02, 62], [e_u_tree_04, 59],
       [e_a2_u_tree_05, 41], [e_a2_u_tree_03, 38], [e_u_tree_05, 30], [e_a2_u_tree_06, 20], [e_a2_u_tree_01, 8],
       [e_a2_u_tree_dead_03, 2]]}
-    ore: [ore_dark]                 # OBSERVED: the cursed vale's and the viking burial grounds'
-    caves: 0.25                    # OBSERVED covered air 4.5 % of the ground (resources research, aw); the radius tuned to it, at most 0.25 (ours: wider tunnels join into halls)
+    ore: [ore_dark]                 # The cursed vale's and the viking burial grounds'
+    caves: 0.25                    # Seen covered air 4.5 % of the ground (resources research, aw); the radius tuned to it, at most 0.25 (wider tunnels join into halls)
   fae:
     look: {objective: $Objective_FaeForest, lighting: prefabs/zonelighting/fae, weather: prefabs/zonefx/pollen, colour: 0x0c3325ff, sprite: 20, music: Set_State_mus_biome_04}
     ground: {base: 94, relief: 14, wavelength: 96, surface: [2, 4], soil: [1, 3], stone: [3, 3],
       hills: {height: 36, dells: 0, wavelength: 128, level: 0.10, rise: 0.4, ridges: 0, terrace: 12, cliffs: 0.15}}
-    # OBSERVED (aw, the three fae paths alike): the fae grasses 0.44, 0.33 and 0.26 %, bushes 0.15 and 0.10 %.
+    # Seen (aw, the three fae paths alike): the fae grasses 0.44, 0.33 and 0.26 %, bushes 0.15 and 0.10 %.
     plants: [[8, 6, 0.0044], [8, 7, 0.0033], [8, 8, 0.0026], [34, 5, 0.0015], [34, 6, 0.0010]]
-    # OBSERVED (the wg2 capture stores, objects matched to their blueprints): the weights, 1623 objects of
+    # Seen (the capture stores, objects matched to their blueprints): the weights, 1623 objects of
     # faewilds01, faewilds02, faewilds03; the density tuned so that as many stand per block column.
     growth: {density: 39, kinds: [[e_fae_tree_small_01, 520], [e_fae_tree_small_02, 317],
       [e_fae_tree_med_02, 277], [e_fae_tree_med_01, 127], [e_fae_rock_01, 115], [e_fae_rock_02, 55],
       [e_a2_fae_tree_small_02, 44], [e_fae_tree_large_02, 44], [e_a2_fae_tree_small_01, 42], [e_fae_tree_large_01, 39],
       [e_a2_fae_tree_med_02, 15], [e_a2_fae_tree_med_01, 10], [e_a2_fae_tree_large_02, 8], [e_fae_rock_03, 5],
       [e_a2_fae_tree_large_01, 3], [e_fae_bush_01, 2]]}
-    caves: 0.25                    # OBSERVED covered air 4.6 % of faewilds01's ground (resources research, aw); the radius tuned to it, at most 0.25 (ours: wider tunnels join into halls)
+    caves: 0.25                    # Seen covered air 4.6 % of faewilds01's ground (resources research, aw); the radius tuned to it, at most 0.25 (wider tunnels join into halls)
   frontier:
     look: {objective: $Objective_DesertFrontier, lighting: prefabs/zonelighting/desert, weather: prefabs/zonefx/duststorm, colour: 0xff4a24ff, sprite: 21, music: Set_State_mus_biome_02}
-    # OBSERVED, the frontier of three worlds: a median of 78 to 93; biome/frontier02 in two worlds of the adventure
+    # The frontier of three worlds: a median of 78 to 93; biome/frontier02 in two worlds of the adventure
     # worlds' capture 92 (79 to 86 at the tenth percentile, 101 to 105 at the ninetieth).
     ground: {base: 91, relief: 8, wavelength: 96, surface: [2, 6], soil: [1, 5], stone: [3, 5],
       hills: {height: 22, dells: 10, wavelength: 128, level: 0.15, rise: 0.15, ridges: 0, terrace: 12, cliffs: 0.6}}
-    # OBSERVED, two worlds: pebbles 1.19 to 1.39 %, grass of value 19 0.44 to 0.55 %, the frontier grass and stones
+    # Two worlds: pebbles 1.19 to 1.39 %, grass of value 19 0.44 to 0.55 %, the frontier grass and stones
     # 0.02 to 0.06 % each.
-    plants: [[34, 32, 0.012], [8, 19, 0.0048], [8, 2, 0.00014], [34, 33, 0.00016]]   # the last two OBSERVED (aw) 0.014 and 0.016 %
-    # OBSERVED: 158 objects on 298,128 block columns of two worlds' frontier.
+    plants: [[34, 32, 0.012], [8, 19, 0.0048], [8, 2, 0.00014], [34, 33, 0.00016]]   # the last two seen (aw) 0.014 and 0.016 %
+    # 158 objects on 298,128 block columns of two worlds' frontier.
     growth: {density: 5, kinds: [[e_d_rock_small, 71], [e_d_skull_polish, 27], [e_d_rib_01, 24], [e_d_rock_small_02, 19], [e_d_cactus_large, 14],
       [e_d_rock_pillar_02, 1], [e_d_rock_pillar_05, 1], [e_d_watertower_01, 1]]}
-    caves: 0.25                    # OBSERVED covered air 4.8 % of frontier02's ground (resources research, aw); the radius tuned to it, at most 0.25 (ours: wider tunnels join into halls)
+    caves: 0.25                    # Seen covered air 4.8 % of frontier02's ground (resources research, aw); the radius tuned to it, at most 0.25 (wider tunnels join into halls)
   tundra:
     look: {objective: $Objective_Permafrost, lighting: prefabs/zonelighting/frost, weather: prefabs/zonefx/snow, colour: 0xdae8f0ff, sprite: 24, music: Set_State_mus_biome_03}
-    # Snow (kind 100) over tundra dirt (kind 102), the install's tundra blocks (FACT); OBSERVED, the capture's tundra: a
+    # Snow (kind 100) over tundra dirt (kind 102), the install's tundra blocks; seen, the capture's tundra: a
     # median of 104, snow on 93 % of its tops.
     ground: {base: 104, relief: 6, wavelength: 128, surface: [100, 0], soil: [102, 0], stone: [3, 6],
       hills: {height: 50, dells: 0, wavelength: 144, level: 0.36, rise: 0.3, ridges: 20, terrace: 12, cliffs: 1}}
-    plants: []                      # none on the official tundra's snow (OBSERVED)
-    # OBSERVED (aw): 19.4 to 20.6 matched objects per 10,000 land columns of the tundra paths, most of kind-18 glass.
+    plants: []                      # none on the official tundra's snow
+    # Seen (aw): 19.4 to 20.6 matched objects per 10,000 land columns of the tundra paths, most of kind-18 glass.
     # Not e_s_icespikes_01 (23 matched by size alone): its glass holds 500 colours, and no kind-18 object of the
-    # official tundra holds more than 8 (OBSERVED, aw, every tundra map column).
+    # official tundra holds more than 8 (aw, every tundra map column).
     growth: {density: 20, kinds: [[e_s_ice_spike_01, 843], [e_s_ice_spike_03, 477], [e_s_ice_spike_02, 366], [e_s_ice_plume_01, 161],
       [e_s_ice_plume_02, 52], [e_s_ice_hill_01, 12], [e_s_icewall_01, 8]]}
-    caves: 0.207                   # OBSERVED covered air 3.0 % of tundra02's ground (resources research, aw); the radius tuned to it
-    ore: [ore_ice]                  # OBSERVED: the Permafrost's
+    caves: 0.207                   # Seen covered air 3.0 % of tundra02's ground (resources research, aw); the radius tuned to it
+    ore: [ore_ice]                  # The Permafrost's
   candy:
     look: {objective: $Objective_Candoria, lighting: prefabs/zonelighting/candy, colour: 0xefa7c300, sprite: 19, music: Set_State_mus_biome_08}
-    # OBSERVED, two candy biomes: a median of 102 to 104. Their stone is the install's candy stone (ours: the official
+    # Two candy biomes: a median of 102 to 104. Their stone is the install's candy stone (the official
     # candy ground lies on coloured blocks).
     ground: {base: 102, relief: 14, wavelength: 48, surface: [2, 7], soil: [1, 6], stone: [3, 7],
       hills: {height: 50, dells: 0, wavelength: 144, level: 0.20, rise: 0.35, ridges: 10, terrace: 12, cliffs: 0.7}}
-    # OBSERVED, two candy biomes: the candy stones 0.26 to 0.32 % each, the gumdrops 0.02 to 0.04 % each.
+    # Two candy biomes: the candy stones 0.26 to 0.32 % each, the gumdrops 0.02 to 0.04 % each.
     plants: [[34, 24, 0.003], [34, 25, 0.003], [34, 26, 0.0004], [34, 27, 0.0003], [34, 28, 0.0004], [34, 29, 0.0003]]
-    # OBSERVED (the wg2 capture stores, objects matched to their blueprints): the weights, 609 objects of
+    # Seen (the capture stores, objects matched to their blueprints): the weights, 609 objects of
     # candy01, candy02, candy03; the density tuned so that as many stand per block column.
     growth: {density: 19, kinds: [[e_candy_prop_tree_01, 109], [e_candy_prop_creamcandy, 98],
       [e_candy_prop_tree_02, 92], [e_candy_prop_mint_stick_01, 71], [e_candy_prop_tree_03, 42],
       [e_candy_prop_lollipop_01, 40], [e_candy_prop_mint_stick_02, 40], [e_candy_prop_lollipop_03, 26],
       [e_candy_prop_lollipop_02, 25], [e_candy_prop_icecream_01, 19], [e_candy_prop_gumdrop_hill_02, 16],
       [e_candy_prop_gumdrop_hill_01, 14], [e_candy_prop_gumdrop_hill_03, 11], [e_candy_prop_icecream_02, 6]]}
-    caves: 0.235                   # OBSERVED covered air 4.3 to 4.8 % of candy01's and candy02's ground (resources research, aw); the radius tuned to it
+    caves: 0.235                   # Seen covered air 4.3 to 4.8 % of candy01's and candy02's ground (resources research, aw); the radius tuned to it
   dragon:
     look: {objective: $Objective_DragonfirePeaks, lighting: prefabs/zonelighting/dragon, weather: prefabs/zonefx/embers, colour: 0x53251000, sprite: 26, music: Set_State_mus_biome_06}
     ground: {base: 70, relief: 6, wavelength: 144, surface: [2, 5], soil: [1, 4], stone: [3, 4],
       hills: {height: 40, dells: 0, wavelength: 192, level: 0.25, rise: 0.4, ridges: 20, terrace: 12, cliffs: 0.5}}
-    # OBSERVED (aw, the three dragon paths): grass and bushes 0.43 to 0.46, 0.32 to 0.36, 0.20 and 0.10 to 0.12 %.
+    # Seen (aw, the three dragon paths): grass and bushes 0.43 to 0.46, 0.32 to 0.36, 0.20 and 0.10 to 0.12 %.
     plants: [[34, 7, 0.0045], [34, 8, 0.0034], [34, 9, 0.0020], [34, 10, 0.0011]]
-    # OBSERVED (the wg2 capture stores, objects matched to their blueprints): the weights, 423 objects of
-    # dragon01, dragon02, dragon03. The density is each path's, tuned on its own shape's ground so that as many stand
-    # per block column (lava, pillar edges, cover and facet steps refuse a share of the candidates): dragon02's
-    # here, about 5 a 10,000 (2.7 matched, its cover's spikes join and hide about half), dragon01's and dragon03's
-    # in their rows.
+    # Seen (the capture stores, objects matched to their blueprints): the weights, 423 objects of
+    # dragon01, dragon02, dragon03.
     growth: {density: 10.9, kinds: &dragon_growth [[e_dragon_spike_02, 133], [e_dragon_spike_01, 93], [e_dragon_pillar_01, 85],
       [e_dragon_pillar_02, 42], [e_dragon_med_rock_01, 20], [e_dragon_lava_pool_03, 12], [e_dragon_lava_pool_02, 12],
       [e_dragon_lava_pool_01, 11], [e_dragon_med_rock_02, 9], [e_dragon_pillar_03, 6]]}
-    ore: [ore_fire]                 # OBSERVED: the Dragonfire Peaks'
-    caves: 0.25                    # OBSERVED covered air 4.9 % of dragon02's ground (resources research, aw); the radius tuned to it, at most 0.25 (ours: wider tunnels join into halls)
+    ore: [ore_fire]                 # The Dragonfire Peaks'
+    caves: 0.25                    # Seen covered air 4.9 % of dragon02's ground (resources research, aw); the radius tuned to it, at most 0.25 (wider tunnels join into halls)
   radiant:
-    # colour ours: no golden holds the biome.
+    # colour is a guess: the official one is unknown.
     look: {objective: $Objective_RadiantRuins, lighting: prefabs/zonelighting/radiant, colour: 0xe8c55aff, sprite: 28, music: Set_State_mus_biome_09}
     ground: {base: 92, relief: 12, wavelength: 96, surface: [2, 9], soil: [1, 8], stone: [3, 9],
       hills: {height: 36, dells: 10, wavelength: 144, level: 0.15, rise: 0.35, ridges: 20, terrace: 12, cliffs: 0.3}}
-    plants: [[8, 11, 0.01], [8, 12, 0.003], [8, 13, 0.003]]   # ours: the radiant grass and flowers
+    plants: [[8, 11, 0.01], [8, 12, 0.003], [8, 13, 0.003]]   # the radiant grass and flowers
     # Ours: the install's radiant trees and rocks.
     growth: {density: 10, kinds: [[e_radiant_tree_01, 3], [e_radiant_tree_02, 3], [e_radiant_tree_03, 3], [e_radiant_tree_04, 3],
       [e_radiant_tree_06, 3], [e_radiant_rock_01, 2], [e_radiant_tree_05, 1]]}
   dino:
     look: {objective: $Objective_SaurianSwamp, lighting: prefabs/zonelighting/dinosaur, colour: 0x217434ff, sprite: 29, music: Set_State_mus_biome_10}
-    # The swamp (biome/dinosaur_swamp_01; OBSERVED, two worlds): grass of value 12 over dirt of value 10 over stone of
+    # The swamp (biome/dinosaur_swamp_01; seen, two worlds): grass of value 12 over dirt of value 10 over stone of
     # value 0.
     ground: {base: 61.2, relief: 1.6, wavelength: 64, surface: [2, 12], soil: [1, 10], stone: [3, 0],
       hills: {height: 30, dells: 0, wavelength: 160, level: 0.52, rise: 0.3, ridges: 0, terrace: 12, cliffs: 0.3}}
-    # OBSERVED (aw, the swamp): its plants 1.25 and 0.49 % (the lily pads on its water, 0.03 and 0.01 %, left out).
+    # Seen (aw, the swamp): its plants 1.25 and 0.49 % (the lily pads on its water, 0.03 and 0.01 %, left out).
     plants: [[8, 23, 0.0125], [8, 24, 0.0049]]
-    # OBSERVED (the wg2 capture stores, objects matched to their blueprints): the weights, 1181 objects of
+    # Seen (the capture stores, objects matched to their blueprints): the weights, 1181 objects of
     # dinosaur_swamp_01; the density tuned so that as many stand per block column.
     growth: {density: 71, kinds: [[e_dino_forest_tree_small_01, 316], [e_dino_canopy_grass_02, 227],
       [e_dino_forest_tree_medium_01, 201], [e_dino_forest_tree_small_02, 199], [e_dino_forest_tree_medium_02, 98],
@@ -518,17 +489,17 @@ worldgen:
       [e_dino_swamp_clutter_knee_01, 6]]}
     caves: 0.17
   giantlands:
-    # lighting the official two-level biome's (OBSERVED in the capture of 2026-10-26).
+    # lighting the official two-level biome's.
     look: {objective: $Objective_Giantlands, lighting: prefabs/zonelighting/dinosaur, colour: 0x289b85ff, sprite: 35, music: Set_State_mus_biome_12}
     two_levels: true
-    # The plates: grass of value 9 over the install's giantlands stone (value 17), the floor giantlands stone (OBSERVED).
+    # The plates: grass of value 9 over the install's giantlands stone (value 17), the floor giantlands stone.
     ground: {base: 129, relief: 3, wavelength: 96, surface: [2, 9], soil: [3, 17], stone: [3, 17],
       hills: {height: 0, dells: 0, wavelength: 128, level: 1, rise: 1, ridges: 0, terrace: 0, cliffs: 0}}
-    # OBSERVED (aw, two worlds): the radiant grass and flowers 0.52, 0.46 and 0.44 % (the upper level), the giantlands
+    # Seen (aw, two worlds): the radiant grass and flowers 0.52, 0.46 and 0.44 % (the upper level), the giantlands
     # grasses and reeds 0.25 % each (the lower), its small rocks and shrooms (`giantlands_smalldeco`) 0.16 % each.
     plants: [[8, 11, 0.0052], [8, 13, 0.0046], [8, 12, 0.0044], [8, 28, 0.0025], [8, 29, 0.0025], [106, 4, 0.0025], [34, 235, 0.0016],
       [34, 236, 0.0016], [34, 237, 0.0016]]
-    # OBSERVED (the wg2 capture stores, objects matched to their blueprints), on 965,925 block columns
+    # Seen (the capture stores, objects matched to their blueprints), on 965,925 block columns
     # of giantlands_01: 493 rocks on its floor, 532 trees and updraft devices on its plates.
     growth: {density: 5.8, kinds: [[e_giantlands_rock_04, 171], [e_giantlands_rock_01, 85],
       [e_giantlands_rock_05, 77], [e_giantlands_rock_03, 72], [e_giantlands_rock_06, 58], [e_giantlands_rock_02, 30]],
@@ -536,31 +507,30 @@ worldgen:
       [e_giantlands_topdevice_03, 67], [e_giantlands_topdevice_02, 57], [e_giantlands_tree_03, 52],
       [e_giantlands_tree_02, 44], [e_giantlands_topdevice_05, 43], [e_giantlands_topdevice_04, 24]]}}
     caves: 0
-    ore: [ore_giantlands]           # OBSERVED
+    ore: [ore_giantlands]
   pirate:
-    # The Lost Isles (biome/pirate01; OBSERVED, eleven worlds): water on 81 to 98 % of the columns, its top at 60, 18 to
-    # 32 deep at the median (10 to 15 at the tenth percentile, 41 at the ninetieth), on sand two deep; small islands of
-    # grass of value 10 over dirt of value 9, their tops a median 61 to 66, a few to 90 and more; nothing under it.
+    # The Lost Isles (biome/pirate01; seen, eleven worlds). Water is on 81 to 98 % of the columns,
+    # its top at 60. It is 18 to 32 deep at the median (10 to 15 at the tenth percentile, 41 at the
+    # ninetieth), on sand two deep. Small islands of grass of value 10 over dirt of value 9, their
+    # tops a median 61 to 66, a few to 90 and more. Nothing under it.
     look: {objective: $Objective_TheLostIsles, lighting: prefabs/zonelighting/isletreasure, colour: 0x45b7bf00, sprite: 22, music: Set_State_mus_biome_00}
     ground: {base: 30, relief: 16, wavelength: 192, surface: [2, 10], soil: [1, 9], stone: [3, 0], floods: true, shore: [20, 1],
       hills: {height: 32, dells: 0, wavelength: 128, level: 0.42, rise: 0.06, ridges: 14, terrace: 0, cliffs: 0}}
-    plants: [[34, 32, 0.0068], [8, 18, 0.0043], [8, 17, 0.0020]]   # OBSERVED (aw, per land column): 0.68, 0.43 and 0.20 %
-    # OBSERVED (aw): 130 objects matched on 256,441 land columns of the isles, 5.1 per 10,000.
+    plants: [[34, 32, 0.0068], [8, 18, 0.0043], [8, 17, 0.0020]]   # Seen (aw, per land column): 0.68, 0.43 and 0.20 %
+    # Seen (aw): 130 objects matched on 256,441 land columns of the isles, 5.1 per 10,000.
     growth: {density: 5.1, kinds: [[e_pirate_rock_structure_02, 28], [e_pirate_tree_02, 25], [e_pirate_tree_03, 25], [e_pirate_tree_01, 21],
       [e_pirate_rock_cave_01, 19], [e_pirate_rock_structure_03, 6], [e_pirate_rock_structure_04, 3], [e_pirate_rock_structure_01, 2]]}
-    caves: 0                        # OBSERVED: 0.3 % covered air
-    ore: []                         # OBSERVED: no ore layer in its zones (a levelbanded one only)
+    caves: 0                        # 0.3 % covered air
+    ore: []                         # No ore layer in its zones (a levelbanded one only)
   spires:
-    # Ancient Heights (biome/spires01; OBSERVED, four worlds): grass of value 14 over dirt of value 12 and stone of value
+    # Ancient Heights (biome/spires01; seen, four worlds): grass of value 14 over dirt of value 12 and stone of value
     # 0.
     look: {objective: $Objective_ForbiddenSpires, lighting: prefabs/zonelighting/spires, weather: prefabs/zonefx/pollen, colour: 0xefb82f00, sprite: 30, music: Set_State_mus_biome_11}
     ground: {base: 63, relief: 4, wavelength: 96, surface: [2, 14], soil: [1, 12], stone: [3, 0],
       hills: {height: 30, dells: 6, wavelength: 160, level: 0.25, rise: 0.3, ridges: 10, terrace: 12, cliffs: 0.4}}
-    plants: [[8, 25, 0.0074], [106, 0, 0.0069]]   # OBSERVED (aw, spires01): 0.74 and 0.69 %
-    # OBSERVED (the wg2 capture stores, objects matched to their blueprints): the weights, 1834 objects of
+    plants: [[8, 25, 0.0074], [106, 0, 0.0069]]   # Seen (aw, spires01): 0.74 and 0.69 %
+    # Seen (the capture stores, objects matched to their blueprints): the weights, 1834 objects of
     # spires01; the density tuned so that as many stand per block column.
-    # The spires stand 3 blocks lower than the trees do (OBSERVED: the official spire_small_02 to 05 and
-    # medium_03 objects' origins 3 under trvd's against the ground around them, the trees' level).
     growth: {density: 34, kinds: [[e_china_spire_small_02, 204], [e_china_spire_small_07, 157],
       [e_china_spire_small_03, 144], [e_china_spire_small_04, 142], [e_china_large_tree_05, 125],
       [e_china_large_tree_07, 124], [e_china_spire_small_05, 114], [e_china_large_tree_06, 105],
@@ -581,15 +551,15 @@ worldgen:
       e_china_spire_small_02: 3, e_china_spire_small_03: 3, e_china_spire_small_04: 3,
       e_china_spire_small_05: 3, e_china_spire_small_06: 3, e_china_spire_small_07: 3,
       e_china_spire_small_08: 3, e_china_spire_small_09: 3}}
-    caves: 0.04                     # ours: some 0.2 to 0.6 % covered air (OBSERVED)
-    ore: [ore_spires]               # OBSERVED: the Forbidden Spires' (a Novice zone's ore_commononly or ore_spires)
+    caves: 0.04                     # some 0.2 to 0.6 % covered air
+    ore: [ore_spires]               # The Forbidden Spires' (a Novice zone's ore_commononly or ore_spires)
   neoncity:
-    # Neon City (biome/neoncity01; OBSERVED, four worlds): grass of value 8 over dirt of value 7 and stone of value 8.
+    # Neon City (biome/neoncity01; seen, four worlds): grass of value 8 over dirt of value 7 and stone of value 8.
     look: {objective: $Objective_NeonCity, lighting: prefabs/zonelighting/neon, weather: prefabs/zonefx/matrix_rain, colour: 0x303337ff, sprite: 23, music: Set_State_mus_biome_07}
     ground: {base: 65.5, relief: 2.5, wavelength: 128, surface: [2, 8], soil: [1, 7], stone: [3, 8],
       hills: {height: 24, dells: 0, wavelength: 160, level: 0.5, rise: 0.2, ridges: 0, terrace: 12, cliffs: 0.6}}
-    plants: [[34, 19, 0.0015], [34, 21, 0.0005], [34, 20, 0.0005], [34, 22, 0.0003], [34, 18, 0.0002]]   # OBSERVED (aw, four worlds)
-    # OBSERVED (the wg2 capture stores, objects matched to their blueprints): the weights, 1050 objects of
+    plants: [[34, 19, 0.0015], [34, 21, 0.0005], [34, 20, 0.0005], [34, 22, 0.0003], [34, 18, 0.0002]]   # Seen (aw, four worlds)
+    # Seen (the capture stores, objects matched to their blueprints): the weights, 1050 objects of
     # neoncity01; the density tuned so that as many stand per block column.
     growth: {density: 12, kinds: [[e_neonsub_tree_02, 166], [e_n_tower_02, 126], [e_neonsub_tree_03, 114],
       [e_n_tower_01, 105], [e_neon_tree_05, 90], [e_neon_tree_02, 86], [e_neonsub_tree_04, 61], [e_neon_tree_01, 48],
@@ -600,13 +570,13 @@ worldgen:
       [e_neonsub_tallbuilding_01, 6], [e_neon_tree_03, 5], [e_neonsub_tallbuilding_03, 3],
       [e_neonsub_tallbuilding_06, 3], [e_neon_tree_04, 2], [e_neonsub_narrowbuilding_07, 2], [e_n_grass_01, 1],
       [e_nc_comp_medium_01, 1], [e_neonsub_tree_01, 1]]}
-    caves: 0.05                     # ours: some 0.8 % covered air (OBSERVED)
-    ore: [ore_fire_cryptic]         # OBSERVED: Data Spires' and Luminopolis'
-  # The official biome paths whose ground differs from their family's (OBSERVED, the adventure worlds' capture, docs/worldgen.md
+    caves: 0.05                     # some 0.8 % covered air
+    ore: [ore_fire_cryptic]         # Data Spires' and Luminopolis'
+  # The official biome paths whose ground differs from their family's (the adventure worlds' capture
   # section 6; tuned as the rows above). Their zones show their official look (data/adventure_worlds.yaml).
   spires02:
-    plants: [[8, 25, 0.0185]]       # OBSERVED (aw): 1.85 %
-    # OBSERVED (the wg2 capture stores, objects matched to their blueprints): the weights, 1768 objects of
+    plants: [[8, 25, 0.0185]]       # Seen (aw): 1.85 %
+    # Seen (the capture stores, objects matched to their blueprints): the weights, 1768 objects of
     # spires02; the density tuned so that as many stand per block column.
     growth: {density: 59, kinds: [[e_china_small_bamboo_02, 1155], [e_china_small_mtncover_09, 165],
       [e_china_small_mtncover_04, 84], [e_china_small_mtncover_03, 69], [e_china_small_mtncover_01, 59],
@@ -616,10 +586,11 @@ worldgen:
     # Restless Range (one world): high, a median of 100 (66 to 113).
     ground: {base: 99, relief: 8, hills: {height: 30, dells: 26, level: 0.2}}
   dinosaur_forest_01:
-    plants: [[8, 23, 0.0092]]       # OBSERVED (aw): 0.92 % (half of it on the canopy, which trvd's plants do not take)
-    # OBSERVED (the wg2 capture stores, objects matched to their blueprints), on 109,767 block columns
-    # of dinosaur_forest_01: 322 on its floor, 54 on its canopy and 124 stalactites (here under the canopy); the air
-    # trees with sources weighted 2 times their matches, near the 68.6 sources per 10,000 seen.
+    plants: [[8, 23, 0.0092]]       # Seen (aw): 0.92 % (half of it on the canopy, which trvd's plants do not take)
+    # Seen (the capture stores, objects matched to their blueprints), on 109,767 block columns of
+    # dinosaur_forest_01. There are 322 on its floor, 54 on its canopy and 124 stalactites (here
+    # under the canopy). The air trees with sources are weighted 2 times their matches, near the
+    # 68.6 sources per 10,000 seen.
     growth: {density: 55, kinds: [[e_dino_forest_tree_small_01, 80], [e_dino_forest_tree_small_02, 73],
       [e_dino_forest_tree_small_03, 42], [e_dino_forest_tree_medium_02, 32], [e_dino_airtree_02, 30],
       [e_dino_airtree_noair_02, 23], [e_dino_forest_tree_medium_01, 19], [e_dino_canopy_grass_02, 15],
@@ -637,119 +608,114 @@ worldgen:
   dragon01:
     # Blazing Emberlands (one world): a median of 69 (56 to 78).
     ground: {base: 69, relief: 8, hills: {height: 30, level: 0.3, ridges: 16}}
-    growth: {density: 8, kinds: *dragon_growth}   # OBSERVED 5.1 objects a 10,000 block columns; tuned
-    caves: 0.25                    # OBSERVED covered air 2.0 % of the ground (resources research, aw); the radius tuned to it, at most 0.25 (ours: wider tunnels join into halls)
+    growth: {density: 8, kinds: *dragon_growth}   # Seen 5.1 objects a 10,000 block columns; tuned
+    caves: 0.25                    # Seen covered air 2.0 % of the ground (resources research, aw); the radius tuned to it, at most 0.25 (wider tunnels join into halls)
   dragon03:
     # Volcanic Fields (one world): a median of 85 (55 to 99).
     ground: {base: 82, relief: 10, hills: {height: 45, level: 0.2, ridges: 30}}
-    growth: {density: 10.5, kinds: *dragon_growth}   # OBSERVED 7.0 objects a 10,000 block columns; tuned
-    caves: 0.25                    # OBSERVED covered air 22.2 % of the ground with its caverns (resources research, aw); the radius tuned to it, at most 0.25 (ours: wider tunnels join into halls)
+    growth: {density: 10.5, kinds: *dragon_growth}   # Seen 7.0 objects a 10,000 block columns; tuned
+    caves: 0.25                    # Seen covered air 22.2 % of the ground with its caverns (resources research, aw); the radius tuned to it, at most 0.25 (wider tunnels join into halls)
   highlands_oxbow:
     # Frigga's Fjord (four worlds): higher than the highlands, a median of 110 to 116.
     ground: {base: 112, relief: 6}
-    caves: 0.126                   # OBSERVED covered air 1.2 % of the ground (resources research, aw); the radius tuned to it
+    caves: 0.126                   # Seen covered air 1.2 % of the ground (resources research, aw); the radius tuned to it
   tundra03:
     # Frozen Wastes (two worlds): higher than the tundra's other paths, a median of 118 to 121 (105 to 152).
     ground: {base: 119, hills: {height: 40, level: 0.2}}
-    caves: 0.213                   # OBSERVED covered air 2.5 % of the ground (resources research, aw); the radius tuned to it
+    caves: 0.213                   # Seen covered air 2.5 % of the ground (resources research, aw); the radius tuned to it
   faewilds02:
     # Spellbound Thicket (two worlds).
-    caves: 0.213                   # OBSERVED covered air 3.3 % of the ground (resources research, aw); the radius tuned to it
+    caves: 0.213                   # Seen covered air 3.3 % of the ground (resources research, aw); the radius tuned to it
   frontier01:
     # Alkali Flats and the Abandoned Boneyard (four worlds): lower and flatter than the Desert of Secrets, a median of 74
     # to 83 (67 to 78 at the tenth percentile, 78 to 88 at the ninetieth).
     ground: {base: 77, hills: {height: 16}}
-    caves: 0.184                   # OBSERVED covered air 1.4 % of the ground (resources research, aw); the radius tuned to it
+    caves: 0.184                   # Seen covered air 1.4 % of the ground (resources research, aw); the radius tuned to it
   tundra01:
     # Icy Hills: fewer caves than the tundra's other paths.
-    caves: 0.147                   # OBSERVED covered air 1.4 % of the ground (resources research, aw); the radius tuned to it
+    caves: 0.147                   # Seen covered air 1.4 % of the ground (resources research, aw); the radius tuned to it
   faewilds03:
     # Uncanny Valley: fewer caves than the Bewitching Wood (faewilds01).
-    caves: 0.245                   # OBSERVED covered air 2.8 % of the ground (resources research, aw); the radius tuned to it
+    caves: 0.245                   # Seen covered air 2.8 % of the ground (resources research, aw); the radius tuned to it
   candy03:
     # Cocoa Craters: fewer caves than the Sugar Steppes and the Cupcake Canyon (candy01, candy02).
-    caves: 0.124                   # OBSERVED covered air 1.0 % of the ground (resources research, aw); the radius tuned to it
-  # The Sky Realm's biomes (OBSERVED, the Radiant Ruins capture's zones: their biome paths, lighting, music, sprite,
-  # clouds and colours). Their ground is the sky's (libretrv_world::adventure::sky), which takes only the cells of
-  # `ground`: grass and stone of value 9 and dirt of value 8 (OBSERVED); its heights are unused. `sky` holds its
-  # land (libretrv_world::adventure::sky::land): the shapes are ours, the numbers the capture's (docs/worldgen.md
-  # section 11), the rest tuned so trvd's ground measures as the capture's.
+    caves: 0.124                   # Seen covered air 1.0 % of the ground (resources research, aw); the radius tuned to it
+  # The Sky Realm's biomes (the Radiant Ruins capture's zones: their biome paths, lighting, music, sprite,
+  # clouds and colours).
   radiant01:
     look: {objective: $Objective_RadiantRuins, lighting: prefabs/zonelighting/radiant, colour: 0x87cefa00, sprite: 28, music: Set_State_mus_biome_09,
       clouds: prefabs/zoneclouds/radiant}
     ground: {base: 100, relief: 0, wavelength: 128, surface: [2, 9], soil: [1, 8], stone: [3, 9],
       hills: {height: 0, dells: 0, wavelength: 128, level: 1, rise: 1, ridges: 0, terrace: 0, cliffs: 0}}
-    # OBSERVED, per natural block column with ground: radiant grass 1.34 %, the two flowers 0.37 and 0.17 %, the four
+    # Per natural block column with ground: radiant grass 1.34 %, the two flowers 0.37 and 0.17 %, the four
     # turns alike; 37 moon bulbs (kind 63, their block entity naming `plant/bulb_moon`) on 979,422 columns.
     plants: [[8, 11, 0.0134], [8, 12, 0.0037], [8, 13, 0.0017], [63, 0, 0.00004, plant/bulb_moon]]
-    # OBSERVED, the install's blueprints matched to the 1,536 objects standing off the lairs on 979,422 natural block
-    # columns with ground, both zones alike and even across island sizes: 15.7 per 10,000, weighted by those counts;
-    # no tree_06. density tuned: 17.3 drawn leave about 15.1 standing once those over an edge, under an island or by a
-    # lot are refused (private_sky_of_the_official_worlds); a grid square holds one at most (17.4).
+    # The install's blueprints matched to the 1,536 objects standing off the lairs on 979,422
+    # natural block columns with ground. Both zones are alike and even across island sizes: 15.7 per
+    # 10,000, weighted by those counts. No tree_06. density tuned: 17.3 drawn leave about 15.1
+    # standing once those over an edge, under an island or by a lot are refused
+    # (private_sky_of_the_official_worlds). A grid square holds one at most (17.4).
     growth: {density: 17.3, kinds: [[e_radiant_tree_02, 227], [e_radiant_tree_01, 218], [e_radiant_tree_05, 207],
       [e_radiant_rock_01, 187], [e_radiant_tree_04, 161], [e_radiant_tower_boost_01, 152], [e_radiant_rock_water_02, 126],
       [e_radiant_tree_03, 117], [e_radiant_rock_water_01, 55], [e_radiant_tower_boost_03, 53], [e_radiant_tower_boost_02, 33]]}
     caves: 0
-    ore: [ore_sky]                  # OBSERVED: the islands' zone lists `biome/gen/ore_sky`, the only one (WORLD_DATA)
+    ore: [ore_sky]                  # The islands' zone lists `biome/gen/ore_sky`, the only one (WORLD_DATA)
     sky:
       islands:
-        grid: 128                                    # ours
-        per: 6100                                    # tuned: islands of 1,000 cells or more, 1 per 7,200 columns (OBSERVED)
-        spacing: 22                                  # tuned: nearest centre p10 24, median 49, p90 76 (OBSERVED)
-        area: [240, 470, 1100, 1250, 1600, 2100, 2530, 3500, 4470, 6500, 11500]   # tuned: the official deciles measured (docs/worldgen.md)
-        level: [41, 66.5, 103, 108, 116, 124.5, 131, 135, 142, 171, 194]        # OBSERVED deciles and range
-        lobes: 0.12                                  # tuned: roundness 0.44 to 0.78 (OBSERVED)
-        bend: [0.15, 24]                             # ours
-        relief: [5, 20]                              # tuned: the top's p90 - p10 2 to 6 within an island (OBSERVED)
-        rim: [2, 1]                                  # OBSERVED: the top 2 down at the edge, 1 one column in
-        thickness: [2, 6, 10, 11, 12]                # OBSERVED medians by columns from the edge
-        lumps: [14, 11]                              # tuned: p10 7, p90 17 or 18 four columns in (OBSERVED)
-        thickest: 24                                 # OBSERVED: the thickest column of an island 18 to 24
-        grass: [1, 8, 0.33, 1.5]                     # tuned: 1 to 8 deep, a median of 2, 4 and 6 at thickness 4, 12, 20 (OBSERVED)
-        dirt: {level: 0.42, wave: 12, depth: 9}      # tuned: dirt on 9.9 % of the tops, 1 to 9 deep (OBSERVED)
-        floor: 26                                    # OBSERVED: the lowest ground at y 26
+        grid: 128
+        per: 6100                                    # tuned: islands of 1,000 cells or more, 1 per 7,200 columns
+        spacing: 22                                  # tuned: nearest centre p10 24, median 49, p90 76
+        area: [240, 470, 1100, 1250, 1600, 2100, 2530, 3500, 4470, 6500, 11500]   # tuned: the official deciles measured
+        level: [41, 66.5, 103, 108, 116, 124.5, 131, 135, 142, 171, 194]        # Seen deciles and range
+        lobes: 0.12                                  # tuned: roundness 0.44 to 0.78
+        bend: [0.15, 24]
+        relief: [5, 20]                              # tuned: the top's p90 - p10 2 to 6 within an island
+        rim: [2, 1]                                  # The top 2 down at the edge, 1 one column in
+        thickness: [2, 6, 10, 11, 12]                # Seen medians by columns from the edge
+        lumps: [14, 11]                              # tuned: p10 7, p90 17 or 18 four columns in
+        thickest: 24                                 # The thickest column of an island 18 to 24
+        grass: [1, 8, 0.33, 1.5]                     # tuned: 1 to 8 deep, a median of 2, 4 and 6 at thickness 4, 12, 20
+        dirt: {level: 0.42, wave: 12, depth: 9}      # tuned: dirt on 9.9 % of the tops, 1 to 9 deep
+        floor: 26                                    # The lowest ground at y 26
   radiant_bigisland:
     look: {objective: $Objective_RadiantRuins, lighting: prefabs/zonelighting/radiant, colour: 0x09a34f00, sprite: 28, music: Set_State_mus_biome_09,
       clouds: prefabs/zoneclouds/radiant}
     ground: {base: 100, relief: 0, wavelength: 128, surface: [2, 9], soil: [1, 8], stone: [3, 9],
       hills: {height: 0, dells: 0, wavelength: 128, level: 1, rise: 1, ridges: 0, terrace: 0, cliffs: 0}}
-    plants: [[8, 11, 0.0134], [8, 12, 0.0037], [8, 13, 0.0017], [63, 0, 0.00004, plant/bulb_moon]]   # as the islands' (OBSERVED, both zones alike)
-    growth: {density: 17.3, kinds: [[e_radiant_tree_02, 227], [e_radiant_tree_01, 218], [e_radiant_tree_05, 207],   # as the islands' (OBSERVED; tuned)
+    plants: [[8, 11, 0.0134], [8, 12, 0.0037], [8, 13, 0.0017], [63, 0, 0.00004, plant/bulb_moon]]   # as the islands' (both zones alike)
+    growth: {density: 17.3, kinds: [[e_radiant_tree_02, 227], [e_radiant_tree_01, 218], [e_radiant_tree_05, 207],   # as the islands' (tuned)
       [e_radiant_rock_01, 187], [e_radiant_tree_04, 161], [e_radiant_tower_boost_01, 152], [e_radiant_rock_water_02, 126],
       [e_radiant_tree_03, 117], [e_radiant_rock_water_01, 55], [e_radiant_tower_boost_03, 53], [e_radiant_tower_boost_02, 33]]}
     caves: 0
-    ore: []                         # OBSERVED: no ore on the big island, whose zone names no ore layer
+    ore: []                         # No ore on the big island, whose zone names no ore layer
     sky:
       slab:
-        top: 102                                     # tuned: top p10 94, median 101, p90 108 (OBSERVED)
+        top: 102                                     # tuned: top p10 94, median 101, p90 108
         relief: [19, 128]                            # tuned, as the top
-        edge: 6                                      # tuned: a median 7 within 8 blocks of the border (OBSERVED)
-        steep: 15                                    # OBSERVED: a block per block for 15 blocks
-        slope: 0.5                                   # OBSERVED: half a block per block after
-        deepest: 42                                  # OBSERVED: a median 40 to 48 from 40 blocks in
-        swell: [1.1, 64]                             # tuned: p10 26, p90 60 from 40 blocks in (OBSERVED)
-        thickest: 67                                 # OBSERVED
-        ragged: [16, 4]                              # tuned: bottom steps of 1 or none 71 %, of 5 or more 2.2 % (OBSERVED)
-        grass: [1, 12, 5, 12]                        # tuned: 1 to 12 deep (OBSERVED)
-        dirt: {level: 0.68, wave: 12, depth: 4}      # tuned: grass on 98.9 % of the tops (OBSERVED)
-        floor: 26                                    # OBSERVED: the lowest ground at y 26
-        lot_sink: 1                                  # OBSERVED: a lot's base tops out a median 2 under the ground around it, a block deeper than the land worlds' (docs/worldgen.md section 10)
-        lot_reach: 2048                              # ours: lots within this of the spawn along x and z, some 600 plots (OBSERVED 167 lots on 2.4 million columns streamed)
-  # The Shores of the Everdark's four biomes (data/adventure2/everdark.yaml; notes/geodes/everdark-ground.md, OBSERVED c1101b conn 9
-  # unless marked). Each zone shows its WORLD_DATA look (data/adventure2/everdark.yaml), these looks the same. Their heights are the
-  # shapes of data/adventure2/everdark.yaml's `ground`; `ground` here gives their cells: 104:0 everdarkgrass, 1:4 and 1:7 dirt, 3:0
-  # stone (FACT, the install's blocks). No ore under any (OBSERVED: 409k block columns, no ore kind), no caves (OBSERVED:
-  # stone down to the floor under every natural column).
+        edge: 6                                      # tuned: a median 7 within 8 blocks of the border
+        steep: 15                                    # A block per block for 15 blocks
+        slope: 0.5                                   # Half a block per block after
+        deepest: 42                                  # A median 40 to 48 from 40 blocks in
+        swell: [1.1, 64]                             # tuned: p10 26, p90 60 from 40 blocks in
+        thickest: 67
+        ragged: [16, 4]                              # tuned: bottom steps of 1 or none 71 %, of 5 or more 2.2 %
+        grass: [1, 12, 5, 12]                        # tuned: 1 to 12 deep
+        dirt: {level: 0.68, wave: 12, depth: 4}      # tuned: grass on 98.9 % of the tops
+        floor: 26                                    # The lowest ground at y 26
+        lot_sink: 1                                  # A lot's base tops out a median 2 under the ground around it, a block deeper than the land worlds'
+        lot_reach: 2048                              # lots within this of the spawn along x and z, some 600 plots (167 lots on 2.4 million columns streamed)
+  # The Shores of the Everdark's four biomes (data/adventure2/everdark.yaml), matching the
+  # official ones unless marked.
   shadow_01_groundclutter:
     look: {objective: $Objective_ForbiddenShadows, lighting: prefabs/zonelighting/shadow, weather: prefabs/zonefx/realitytearing, colour: 0x320f55ff, sprite: 31, music: Set_State_mus_biome_06,
       clouds: prefabs/zoneclouds/adventure2_highlands}
     # Grass is its soil: 104:0 from the top 4 to 11 deep, then stone.
     ground: {base: 120, relief: 0, wavelength: 128, surface: [104, 0], soil: [104, 0], stone: [3, 0],
       hills: {height: 0, dells: 0, wavelength: 128, level: 1, rise: 1, ridges: 0, terrace: 0, cliffs: 0}}
-    # Kind 34 values 34 and 35 at 72:28 on 2.29 % of its natural columns (OBSERVED; their names INFERRED shadowbloom and
-    # shadowgrass, which is which UNKNOWN).
+    # Kind 34 values 34 and 35 at 72:28 on 2.29 % of its natural columns. They're probably
+    # shadowbloom and shadowgrass, but which is which is unknown.
     plants: [[34, 34, 0.0166], [34, 35, 0.0063]]
-    # OBSERVED: 172 rocks matched to the install's e_shadow_rock_* (28.2 per 10k land columns, a lower bound), their
+    # 172 rocks matched to the install's e_shadow_rock_* (28.2 per 10k land columns, a lower bound), their
     # weights each one's count; no tree, pebbles or starting area.
     growth: {density: 28.2, kinds: [[e_shadow_rock_mini_01, 935], [e_shadow_rock_mini_02, 771], [e_shadow_rock_mini_03, 328],
       [e_shadow_rock_small_02, 213], [e_shadow_rock_small_01, 148], [e_shadow_rock_small_03, 148], [e_shadow_rock_med_01, 115],
@@ -762,8 +728,8 @@ worldgen:
     # Grass one cell, then dirt 1:4 3 to 10 deep, then stone.
     ground: {base: 108, relief: 0, wavelength: 128, surface: [104, 0], soil: [1, 4], stone: [3, 0],
       hills: {height: 0, dells: 0, wavelength: 128, level: 1, rise: 1, ridges: 0, terrace: 0, cliffs: 0}}
-    plants: [[34, 34, 0.0143], [34, 35, 0.0054]]   # OBSERVED: 1.97 % of its natural columns, 72:28
-    # OBSERVED: 475 rocks (27.0 per 10k land columns), their weights each one's count.
+    plants: [[34, 34, 0.0143], [34, 35, 0.0054]]   # 1.97 % of its natural columns, 72:28
+    # 475 rocks (27.0 per 10k land columns), their weights each one's count.
     growth: {density: 27.0, kinds: [[e_shadow_rock_mini_01, 910], [e_shadow_rock_mini_02, 609], [e_shadow_rock_mini_03, 501],
       [e_shadow_rock_small_02, 273], [e_shadow_rock_small_01, 148], [e_shadow_rock_small_03, 91], [e_shadow_rock_med_01, 68],
       [e_shadow_rock_med_02, 34], [e_shadow_rock_small_04, 34], [e_shadow_rock_large_01, 23], [e_shadow_rock_large_02, 11]]}
@@ -775,25 +741,21 @@ worldgen:
     # The sea floor: grass one cell, then dirt 1:7 3 to 10 deep, then stone (99.0 % of its interior).
     ground: {base: 76, relief: 0, wavelength: 128, surface: [104, 0], soil: [1, 7], stone: [3, 0],
       hills: {height: 0, dells: 0, wavelength: 128, level: 1, rise: 1, ridges: 0, terrace: 0, cliffs: 0}}
-    plants: []                      # OBSERVED: none on its floor
-    growth: {density: 0, kinds: []}   # OBSERVED: no rock in the sea
+    plants: []                      # None on its floor
+    growth: {density: 0, kinds: []}   # No rock in the sea
     caves: 0
     ore: []
   flood_ocean_lava_01:
     look: {objective: $Objective_StygianSea, lighting: prefabs/zonelighting/shadow, weather: prefabs/zonefx/realitytearing, colour: 0x904d19ff, sprite: 0, music: Set_State_mus_biome_06,
       clouds: prefabs/zoneclouds/adventure2_highlands}
-    # Never in view (UNKNOWN): stone under lava (INFERRED, the homeworld's lava sea).
+    # Never in view (unknown): stone under lava.
     ground: {base: 76, relief: 0, wavelength: 128, surface: [3, 0], soil: [3, 0], stone: [3, 0],
       hills: {height: 0, dells: 0, wavelength: 128, level: 1, rise: 1, ridges: 0, terrace: 0, cliffs: 0}}
     plants: []
     growth: {density: 0, kinds: []}
     caves: 0
     ore: []
-  # The Drowned World's seven biomes (data/adventure2/drowned.yaml). Each zone shows its WORLD_DATA look (the file's),
-  # these the look of its first zone (OBSERVED). Their heights are the shapes of the file's `ground` rows; `ground`
-  # here gives their cells: each land biome its family's grass, dirt and stone (OBSERVED grass values 0, 1, 4 and 10,
-  # notes/water/gap-1-6.md section 2.2 c), the seas sand over stone (ours). Plants and growth per biome as their studies
-  # found them (notes/water/plan.md D7 to D9a).
+  # The Drowned World's seven biomes (data/adventure2/drowned.yaml).
   flood_ocean:
     look: {objective: $Objective_OpenSeas, lighting: prefabs/zonelighting/forest, colour: 0x45b7bf00, sprite: 0, music: Set_State_mus_biome_05,
       clouds: prefabs/zoneclouds/adventure2_highlands}
@@ -809,14 +771,14 @@ worldgen:
     ground: {base: 67, relief: 0, wavelength: 128, surface: [2, 0], soil: [1, 0], stone: [3, 0],
       hills: {height: 0, dells: 0, wavelength: 128, level: 1, rise: 1, ridges: 0, terrace: 0, cliffs: 0}}
     plants: []                      # its shapes' own, by the top's cap (data/adventure2/drowned.yaml)
-    # OBSERVED c4: 616 objects, 23.7 per 10k dry columns at 37 % dry, so about 9 per 10k of all; each one's count its
-    # weight (notes/water/gen-flood-highlands.md section 7). Rocks and pines stand on 3:2 and sand, trees on grass there;
+    # Seen c4: 616 objects, 23.7 per 10k dry columns at 37 % dry, so about 9 per 10k of all; each one's count its
+    # weight. Rocks and pines stand on 3:2 and sand, trees on grass there;
     # here on any dry top.
     growth: {density: 9, kinds: [[e_f_rock_01, 178], [e_f_pinetree_01, 132], [e_f_pinetree_02, 83], [e_f_rock_02, 63],
       [e_f_rock_03, 45], [e_f_tree_01, 29], [e_a2_f_tree_04, 28], [e_f_tree_02, 24], [e_f_tree_03, 20], [e_a2_f_tree_05, 14]]}
     caves: 0
     ore: []
-  # The Haunted Isles and their shallows (OBSERVED, notes/water/gen-flood-undead.md sections 6 and 9): grass 2:1 over dirt
+  # The Haunted Isles and their shallows: grass 2:1 over dirt
   # 1:1, stone 3:0 under the soil (3:1 only the caves' floor cell).
   flood_undead:
     look: {objective: $Objective_HauntedIsles, lighting: prefabs/zonelighting/undead, colour: 0x6b95b400, sprite: 27, music: Set_State_mus_biome_05,
@@ -824,14 +786,15 @@ worldgen:
     ground: {base: 67, relief: 0, wavelength: 128, surface: [2, 1], soil: [1, 1], stone: [3, 0],
       hills: {height: 0, dells: 0, wavelength: 128, level: 1, rise: 1, ridges: 0, terrace: 0, cliffs: 0}}
     plants: []                      # its shapes' own, by the top's cap (data/adventure2/drowned.yaml)
-    # OBSERVED conn 6: 235 objects, 29.6 per 10k land columns at 37 % dry, so about 11 per 10k of all; each one's count its
-    # weight. Dead trees stand on stone and sand, live trees and the skull rock on grass there; here on any dry top.
+    # Officially 29.6 objects stand per 10k land columns at 37 % dry, so about 11 per 10k of all;
+    # each one's official count is its weight. In the official worlds dead trees stand on stone and
+    # sand, and live trees and the skull rock on grass. trvd places them on any dry top.
     growth: {density: 11, kinds: [[e_a2_u_tree_dead_04, 82], [e_a2_u_tree_dead_01, 49], [e_a2_u_tree_04, 32], [e_a2_u_tree_dead_02, 27],
       [e_u_tree_02, 13], [e_a2_u_tree_01, 10], [e_a2_u_tree_dead_03, 9], [e_u_tree_03, 6], [e_a2_u_rockskull, 3], [e_u_tree_05, 2],
       [e_u_tree_04, 1], [e_a2_u_tree_02, 1]]}
     caves: 0
     ore: []
-  # The Magical Atoll and its shallows (OBSERVED, notes/water/gen-flood-fae.md sections 3 and 9): grass 2:4 over dirt 1:3,
+  # The Magical Atoll and its shallows: grass 2:4 over dirt 1:3,
   # stone 3:0 under the soil (3:3 only the caps').
   flood_fae:
     look: {objective: $Objective_MagicalAtoll, lighting: prefabs/zonelighting/fae, colour: 0x349aa500, sprite: 20, music: Set_State_mus_biome_04,
@@ -839,26 +802,25 @@ worldgen:
     ground: {base: 67, relief: 0, wavelength: 128, surface: [2, 4], soil: [1, 3], stone: [3, 0],
       hills: {height: 0, dells: 0, wavelength: 128, level: 1, rise: 1, ridges: 0, terrace: 0, cliffs: 0}}
     plants: []                      # its shapes' own, by the top's cap (data/adventure2/drowned.yaml)
-    # OBSERVED conn 6: 402 e_fae_* objects, 53.7 per 10k dry columns at 35-41 % dry, so about 20 per 10k of all; each one's
-    # count its weight. None in water.
+    # The official e_fae_* objects stand 53.7 per 10k dry columns at 35-41 % dry, so about 20 per
+    # 10k of all; each one's count is its weight. None stand in water.
     growth: {density: 20, kinds: [[e_fae_tree_small_01, 191], [e_fae_tree_small_02, 123], [e_fae_rock_01, 57], [e_fae_tree_med_02, 14],
       [e_fae_tree_med_01, 7], [e_fae_rock_02, 4], [e_fae_tree_large_01, 3], [e_fae_tree_large_02, 1], [e_fae_rock_03, 1], [e_fae_bush_01, 1]]}
     caves: 0
     ore: []
-  # The Treasure Isles (OBSERVED c4 and c6, notes/water/gen-flood-isletreasure.md sections 3 and 8): grass 2:10 over dirt
-  # 1:9, sand 20:1 two deep on the beach and under the sea; plants on sand and grass alike, per land column; the
-  # e_pirate_* rocks and trees, 41 and 19 objects on 44,365 and 22,541 land columns (9.2 and 8.4 per 10,000); no caves,
-  # no ore.
+  # The Treasure Isles: grass 2:10 over dirt 1:9, sand 20:1 two deep on the beach and under the sea.
+  # Plants on sand and grass alike, per land column. The e_pirate_* rocks and trees, 41 and 19
+  # objects on 44,365 and 22,541 land columns (9.2 and 8.4 per 10,000). No caves, no ore.
   flood_isletreasure:
     look: {objective: $Objective_TreasureIsles, lighting: prefabs/zonelighting/isletreasure, colour: 0x45b7bf00, sprite: 22, music: Set_State_mus_biome_00}
     ground: {base: 67, relief: 0, wavelength: 128, surface: [2, 10], soil: [1, 9], stone: [3, 0], shore: [20, 1],
       hills: {height: 0, dells: 0, wavelength: 128, level: 1, rise: 1, ridges: 0, terrace: 0, cliffs: 0}}
-    plants: [[34, 32, 0.0105], [8, 18, 0.0063], [8, 17, 0.0028]]   # OBSERVED: 1.00-1.18, 0.61-0.64, 0.27-0.28 %
+    plants: [[34, 32, 0.0105], [8, 18, 0.0063], [8, 17, 0.0028]]   # 1.00-1.18, 0.61-0.64, 0.27-0.28 %
     growth: {density: 9.0, kinds: [[e_pirate_tree_01, 13], [e_pirate_tree_02, 11], [e_pirate_tree_03, 11], [e_pirate_rock_structure_03, 11],
       [e_pirate_rock_cave_01, 10], [e_pirate_rock_structure_02, 7], [e_pirate_rock_structure_04, 3], [e_pirate_rock_structure_01, 1]]}
     caves: 0
     ore: []
-  # The dragon lairs' sea floor (OBSERVED zone 8, notes/water/gen-flood-dragonlair.md section 4.3): sand 20:1 two deep,
+  # The dragon lairs' sea floor: sand 20:1 two deep,
   # then dirt 1:9 to the soil tree's depth, then stone; nothing on it.
   flood_dragonlair:
     look: {objective: $Objective_OpenSeas, lighting: prefabs/zonelighting/forest, colour: 0x3f56bfff, sprite: 29, music: Set_State_mus_biome_05,
@@ -869,7 +831,7 @@ worldgen:
     growth: {density: 0, kinds: []}
     caves: 0
     ore: []
-  # The Sea of Regret (OBSERVED, notes/water/gen-endoftheworld.md section 3.1): bare stone 3:0 from the floor down, no
+  # The Sea of Regret: bare stone 3:0 from the floor down, no
   # sand or soil; its floor the shape's (median 16).
   flood_regret:
     look: {objective: $Objective_SeaofRegret, lighting: prefabs/zonelighting/forest, weather: prefabs/zonefx/rain, colour: 0x3b89a200, sprite: 4, music: Set_State_mus_biome_05}
@@ -880,9 +842,9 @@ worldgen:
     caves: 0
     ore: []
   # The Cursed Skylands' own seven biomes (data/adventure2/skylands.yaml). Each zone shows its WORLD_DATA look (the file's),
-  # these the look of its first zone (OBSERVED) but its weather: the 103-457 install has no prefabs/zonefx/lightning. Their ground is the sky's (libretrv_world::adventure::sky), which takes
-  # only the cells of `ground`: the highlands' grass 2:0, dirt 1:0 and stone 3:11, the undead's 2:1, 1:1 and 3:12
-  # (OBSERVED, notes/sky/plan.md U5); its heights are unused. Plants, growth and ore are their files' and layers'.
+  # these the look of its first zone but its weather: the 103-457 install has no prefabs/zonefx/lightning. Their ground is the sky's (libretrv_world::adventure::sky), which takes
+  # only the cells of `ground`: the highlands' grass 2:0, dirt 1:0 and stone 3:11, the undead's 2:1, 1:1 and 3:12;
+  # its heights are unused. Plants, growth and ore are their files' and layers'.
   islands_highlands_bigisland_01: &islands_highlands_gen
     look: {objective: $Objective_TheHighLands, lighting: prefabs/zonelighting/forest, colour: 0x41b04600, sprite: 18,
       music: Set_State_mus_biome_01, clouds: prefabs/zoneclouds/adventure2_islands}
@@ -905,7 +867,7 @@ worldgen:
     ore: []
   islands_undead_01: *islands_undead_gen
   islands_undead_small_01: *islands_undead_gen
-  # The Abyss: no ground (its cells ours, never stood).
+  # The Abyss: no ground. Its cells are placeholders, never stood on.
   empty:
     look: {objective: $Objective_TheAbyss, lighting: prefabs/zonelighting/default, colour: 0x9191e600, sprite: 0, music: Set_State_mus_biome_05,
       clouds: prefabs/zoneclouds/adventure2_islands}

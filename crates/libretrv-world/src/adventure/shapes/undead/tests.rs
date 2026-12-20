@@ -1,4 +1,4 @@
-//! The Cursed Vale's own tests (design wg2 sections 6.3 and 9): the capture's rules and
+//! The Cursed Vale's own tests: the capture's rules and
 //! distributions its fixture keeps (tests/fixtures/biome_acceptance/undead.yaml), and arrivals
 //! over solid ground.
 
@@ -17,13 +17,13 @@ use crate::worlds::Biome;
 /// The kinds the toolkit leaves out of the ground: glass, trees, prefabs, glows, updrafts.
 const DROP: [u16; 7] = [18, 21, 23, 54, 55, 56, 159];
 
-/// The least gap a cave holds, in cells (survey-undead 1.3).
+/// The least gap a cave holds, in cells.
 const CAVE: i32 = 4;
 
 /// The lags of the roughness rows, in blocks.
 const LAGS: [i32; 3] = [16, 64, 128];
 
-/// A pit's ring: 24 points 12 blocks out (survey-undead 1.4's "12-block ring").
+/// A pit's ring: 24 points 12 blocks out (the capture study's "12-block ring").
 fn ring() -> Vec<[i32; 2]> {
     // The points of a 24-gon of radius 12, rounded: (12 cos, 12 sin) at every 15 degrees.
     const R: [[i32; 2]; 7] = [[12, 0], [12, 3], [10, 6], [8, 8], [6, 10], [3, 12], [0, 12]];
@@ -185,7 +185,7 @@ fn pct(n: usize, of: usize, empty: f64) -> f64 {
     }
 }
 
-/// Local depressions (survey-undead 1.4): 8-connected regions of 20 or more columns standing 5
+/// Local depressions: 8-connected regions of 20 or more columns standing 5
 /// or more under the median of their ring; each one's depth under its ring and its bottom.
 fn pits(cols: &HashMap<[i32; 2], Col>) -> Vec<(i32, i32)> {
     let ring = ring();
@@ -409,12 +409,12 @@ impl Extra for Vale {
 
 #[test]
 fn the_cursed_vale_matches_the_capture() {
-    // Quick rows with every cargo test, all rows under TRV_BIOME_FULL=1 (design wg2 6.1).
+    // Quick rows with every cargo test, all rows under TRV_BIOME_FULL=1.
     harness::check("undead", &Vale);
 }
 
 #[test]
-fn an_arrival_in_the_cursed_vale_stands_over_solid_ground() {
+fn vale_arrival_over_solid_ground() {
     // A world that starts in the vale: its caves and their mouths keep off the spawn, the plateau
     // and its ramp, though they run on past the clearance.
     let g = (1..=15)

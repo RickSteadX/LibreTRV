@@ -1,29 +1,26 @@
-# What trvd makes of a kit folder (libretrv_world::dungeons, docs/worldgen.md section 9): which folders of the dungeon
-# archive it reads, the biome of a land folder, the class of an archive path, the kits out of the draw, the events and
-# how a captured lair finds the kit it was cut from.
-# A kit data/shadow_tower.yaml places (its rooms, Pinnacles and lobby) is in no draw (libretrv_world::dungeons).
-# Names are archive paths (lair/candy/cookie) or world.dungeons folder names; `*` matches any run of characters, `/`
-# included; in classes the first row that matches wins, and left_out gives the reason of any row that matches.
-kinds: [lair, shrine]                # ours: the folders of the archive's poi folder trvd reads
+# What trvd makes of a kit folder (libretrv_world::dungeons): which folders of the dungeon archive
+# it reads, the biome of a land folder and the class of an archive path. Also the kits out of the
+# draw, the events, and how a captured lair finds the kit it was cut from.
+kinds: [lair, shrine]                # the folders of the archive's poi folder trvd reads
 folders:                             # a land word (an archive path's second part, a world.dungeons kit's parent folder): its biome, or its biomes
-  highlands: highlands               # OBSERVED: its kits stood in highlands02 zones
-  undead: undead                     # INFERRED by name: no capture
-  death: undead                      # INFERRED: shrine/death holds the Cursed Vale's recipe lair
-  fae: fae                           # OBSERVED: the Drowned World's flood_fae_01 zone, whose lists are adventure2 ones
-  frontier: frontier                 # OBSERVED
-  tundra: tundra                     # OBSERVED
-  candy: candy                       # OBSERVED
-  dragon: dragon                     # OBSERVED
-  dino: dino                         # INFERRED by name: no capture
-  giantlands: giantlands             # OBSERVED; world.dungeons' giantlands folder too (larvaeparty, supplyship)
-  radiant: [radiant, radiant01]      # OBSERVED: the Radiant Ruins' 45 fitted lairs are the six lair/radiant kits, in the islands' zones; the land radiant ours
-  isletreasure: pirate               # INFERRED by name: the Lost Isles (adventure/isletreasure, OBSERVED)
-  neoncity: neoncity                 # INFERRED by name
-  luminopolis: neoncity              # OBSERVED: a Neon City sub-zone
-  ncn: neoncity                      # as neoncity; INFERRED a Luminopolis cut
-  spires: spires                     # INFERRED by name: the Forbidden Spires (their zones' lists dungeonlist_spires01 and 02, OBSERVED)
-  shadow: shadow_01                  # OBSERVED: the Everdark's obelisk lairs and Colosseums, all in shadow_01 zones (c1101b)
-name_words:                          # a world.dungeons kit kit_biomes lacks: its biome by a word its name holds, the first that matches winning ("candy" before "ice"); ours: the download names no biome, but darktemple's and the seven pirate kits' from crescentisle to lighthouseisland are OBSERVED (aw: their official places, all in the Lost Isles; none in peaceful)
+  highlands: highlands               # Its kits were in highlands02 zones
+  undead: undead                     # Inferred by name: no capture
+  death: undead                      # Inferred: shrine/death holds the Cursed Vale's recipe lair
+  fae: fae                           # The Drowned World's flood_fae_01 zone, whose lists are adventure2 ones
+  frontier: frontier
+  tundra: tundra
+  candy: candy
+  dragon: dragon
+  dino: dino                         # Inferred by name: no capture
+  giantlands: giantlands             # World.dungeons' giantlands folder too (larvaeparty, supplyship)
+  radiant: [radiant, radiant01]      # The Radiant Ruins' 45 fitted lairs are the six lair/radiant kits, in the islands' zones; the land radiant chosen here
+  isletreasure: pirate               # Inferred by name: the Lost Isles (adventure/isletreasure, seen)
+  neoncity: neoncity                 # Inferred by name
+  luminopolis: neoncity              # A Neon City sub-zone
+  ncn: neoncity                      # as neoncity
+  spires: spires                     # Inferred by name: the Forbidden Spires (their zones' lists dungeonlist_spires01 and 02, seen)
+  shadow: shadow_01                  # The Everdark's obelisk lairs and Colosseums, all in shadow_01 zones (c1101b)
+name_words:                          # a world.dungeons kit kit_biomes lacks: its biome by a word its name holds, the first that matches winning ("candy" before "ice"); the download names no biome, but darktemple's and the seven pirate kits' from crescentisle to lighthouseisland are seen (aw: their official places, all in the Lost Isles; none in peaceful)
   [[snowfest, tundra], [candy, candy], [muffin, candy], [lollipop, candy], [bunfest, candy], [dino, dino],
   [tarpit, dino], [fae, fae], [natura, fae], [dragon, dragon],
   [lava, dragon], [volcano, dragon], [forge, dragon], [ashen, dragon], [spires, spires], [frigid, tundra],
@@ -37,87 +34,87 @@ name_words:                          # a world.dungeons kit kit_biomes lacks: it
   [jellyfish, pirate], [floatingdock, pirate], [warship, pirate], [piratecove, pirate], [lighthouseisland, pirate],
   [lighthouse, peaceful], [pirate, pirate],
   [luminopolis, neoncity], [luminsquare, neoncity], [cybercore, neoncity], [giantlands, giantlands]]
-kit_biomes:                          # a world.dungeons kit's biome by its exact name, before name_words: its official land, WIKI (trovesaurus's page of the dungeon, by its title) or OBSERVED (dgarchive's goldens)
-  alligatorisland: pirate            # WIKI "Alligator Island", Treasure Isles
-  ancienttemple: undead              # ours: its manifest's name, trovianancienttempleundead; no page found
-  arcanium: frontier                 # WIKI "Arcanium Museum", Desert Frontier; OBSERVED whole in frontier01
-  arcbreak: tundra                   # WIKI "Arkbreak", Permafrost
-  bathhouse: undead                  # WIKI "Cursed Bathhouse", Cursed Vale
-  bitcastle: neoncity                # WIKI "Bit Castle", Neon City; OBSERVED a part in neoncity01
-  cloudislands: tundra               # WIKI "Cloud Dungeon", Permafrost; OBSERVED whole in tundra02
-  craterisland: pirate               # WIKI "Crater Island", Treasure Isles
-  d_mkii_annihilation_vessel: neoncity  # WIKI "MKII Annihilation Vessel", Neon City
-  domeofcreation: highlands          # WIKI "Dome of the creators", Medieval Highlands
-  dragonlair_pirate: pirate          # WIKI "Dragon Lair - Flakbeard, the Relentless", Treasure Isles
-  dragonlair_sea: pirate             # WIKI "Dragon Lair - Thallasion, Shaper of the Currents", Treasure Isles
-  factory: dragon                    # WIKI "Condemned Factory Zone", Dragonfire Peaks
-  frogpond: highlands                # WIKI "The Pond", Medieval Highlands
-  hedgemaze: fae                     # WIKI "Hedge Maze", Fae Forest
-  hydrotechlab: neoncity             # WIKI "Hydrotech Lab", Neon City
-  kingtomb: undead                   # INFERRED: its rework's (kingtomb2)
-  kingtomb2: undead                  # WIKI "Crypt" (KingsTombRework), Cursed Vale
-  lostcove: pirate                   # WIKI "Treasure Lake Isle", Treasure Isles
-  meteor: frontier                   # WIKI "Comet Impact", Desert Frontier
-  nighttemple: fae                   # WIKI "The Night Temple", Fae Forest
-  powergenerator: neoncity           # WIKI "Power Generator", Neon City
-  regaltower: frontier               # WIKI "Regal Tower", Desert Frontier
-  rubikscube: neoncity               # WIKI "Rubix Neon Cube", Neon City
-  spires_dragon_castle: spires       # WIKI "Dragon Keep", Forbidden Spires
-  spires_flying_dragon: spires       # WIKI "Ruler of the skies", Forbidden Spires
-  thorvianmound: undead              # WIKI "Thorvian's Burial Mound", Cursed Vale
-  treefort: highlands                # OBSERVED a part in highlands02 (WIKI's "Tree Fort" is another builder's Jurassic Jungle lair)
-  trovestation2600: neoncity         # WIKI "Trovestation 2600", Neon City
-lair_words: []                      # a captured lair's first word that names no biome of trvd's, with the biome it stands in (ours); none today
+kit_biomes:                          # a world.dungeons kit's biome by its exact name, before name_words: its official land, wiki (trovesaurus's page of the dungeon, by its title) or seen (dgarchive's captures)
+  alligatorisland: pirate            # Wiki "Alligator Island", Treasure Isles
+  ancienttemple: undead              # its manifest's name, trovianancienttempleundead; no page found
+  arcanium: frontier                 # Wiki "Arcanium Museum", Desert Frontier
+  arcbreak: tundra                   # Wiki "Arkbreak", Permafrost
+  bathhouse: undead                  # Wiki "Cursed Bathhouse", Cursed Vale
+  bitcastle: neoncity                # Wiki "Bit Castle", Neon City
+  cloudislands: tundra               # Wiki "Cloud Dungeon", Permafrost
+  craterisland: pirate               # Wiki "Crater Island", Treasure Isles
+  d_mkii_annihilation_vessel: neoncity  # Wiki "MKII Annihilation Vessel", Neon City
+  domeofcreation: highlands          # Wiki "Dome of the creators", Medieval Highlands
+  dragonlair_pirate: pirate          # Wiki "Dragon Lair - Flakbeard, the Relentless", Treasure Isles
+  dragonlair_sea: pirate             # Wiki "Dragon Lair - Thallasion, Shaper of the Currents", Treasure Isles
+  factory: dragon                    # Wiki "Condemned Factory Zone", Dragonfire Peaks
+  frogpond: highlands                # Wiki "The Pond", Medieval Highlands
+  hedgemaze: fae                     # Wiki "Hedge Maze", Fae Forest
+  hydrotechlab: neoncity             # Wiki "Hydrotech Lab", Neon City
+  kingtomb: undead                   # Inferred: its rework's (kingtomb2)
+  kingtomb2: undead                  # Wiki "Crypt" (KingsTombRework), Cursed Vale
+  lostcove: pirate                   # Wiki "Treasure Lake Isle", Treasure Isles
+  meteor: frontier                   # Wiki "Comet Impact", Desert Frontier
+  nighttemple: fae                   # Wiki "The Night Temple", Fae Forest
+  powergenerator: neoncity           # Wiki "Power Generator", Neon City
+  regaltower: frontier               # Wiki "Regal Tower", Desert Frontier
+  rubikscube: neoncity               # Wiki "Rubix Neon Cube", Neon City
+  spires_dragon_castle: spires       # Wiki "Dragon Keep", Forbidden Spires
+  spires_flying_dragon: spires       # Wiki "Ruler of the skies", Forbidden Spires
+  thorvianmound: undead              # Wiki "Thorvian's Burial Mound", Cursed Vale
+  treefort: highlands                # Seen a part in highlands02 (wiki's "Tree Fort" is another builder's Jurassic Jungle lair)
+  trovestation2600: neoncity         # Wiki "Trovestation 2600", Neon City
+lair_words: []                      # a captured lair's first word that names no biome of trvd's, with the biome it is in; none today
 classes:                             # an archive path: its class
-  - {path: "shrine/*/recipe*", class: recipe}     # OBSERVED: map type 3 records are these
-  - {path: "shrine/unity", class: crowd}          # OBSERVED: type 5
-  - {path: "shrine/*/outpost/*", class: outpost}  # OBSERVED: type 6
-  - {path: "shrine/*", class: none}               # ours: no known use (the spawn pads are no kits of a folder: spawn_shrines reads them)
-  - {path: "lair/shadow/shadowcollosseum", class: large}   # OBSERVED: the Everdark's Colosseum, one a shadow_01 hex (its manifest's type dungeon)
-  - {path: "lair/*", class: lair}                 # OBSERVED: type 2
+  - {path: "shrine/*/recipe*", class: recipe}     # Map type 3 records are these
+  - {path: "shrine/unity", class: crowd}          # Type 5
+  - {path: "shrine/*/outpost/*", class: outpost}  # Type 6
+  - {path: "shrine/*", class: none}               # no known use (the spawn pads are no kits of a folder: spawn_shrines reads them)
+  - {path: "lair/shadow/shadowcollosseum", class: large}   # The Everdark's Colosseum, one a shadow_01 hex (its manifest's type dungeon)
+  - {path: "lair/*", class: lair}                 # Type 2
 left_out:                            # never drawn, placeable by name; why: owner or test
   shrine/unity: owner                # a lair holding an install blueprint whole is not cut (shrine_unity_three)
-  lair/shadow/shadowrocket: owner    # OBSERVED: none stood in the Everdark's shadow_01 (c1101b), where its folder would draw it
-  lair/candy/gumballmachine: owner   # the same (fw_candy_lair_gumball, FACT 100 %)
-  lair/candy/cakecandle: owner       # the same (fw_candy_lair_cake, FACT 100 %)
-  lair/candy/popsicle: owner         # the same (fw_candy_lair_popsicle, FACT 99.6 %)
-  "*_test": test                     # ours: developer copies (dragonpalace/dragonpalace_test)
-  "*_debug": test                    # ours (fivestar_miningdrones/dungeon_miningdrones_debug)
-events:                              # an event's kits stand only while world.live_events names it
-  shadowseve: ["lair/*/shadowseve_pumpkin"]                    # OBSERVED: the October worlds' lair layers
-  snowfest: ["lair/holiday/snowfest", "snowfest_tree_*"]       # FACT: "Present Dungeons", "Snowfest Tree Dungeons"
-  sunfest: ["lair/holiday/sunfest", "shadowdungeon_sunfest"]   # ARCHIVE names; shadowdungeon_sunfest has no manifest, so no kit yet; lair/holiday/sunfest is test-sized: one plate, one case
-  bunfest: ["lair/candy/bunfest_egghunt", "bunfest_egghunt"]   # ARCHIVE names
-event_biomes:                        # an event's kit, by its exact name: where it stands, where its folder or name says otherwise
-  snowfest_tree_candy: candy         # ARCHIVE: the tree's land word
-  snowfest_tree_dino: dino           # ARCHIVE: the same
-  snowfest_tree_dragon: dragon       # ARCHIVE: the same
-  snowfest_tree_fae: fae             # ARCHIVE: the same
-  snowfest_tree_frontier: frontier   # ARCHIVE: the same
-  snowfest_tree_highlands: highlands # ARCHIVE: the same
-  snowfest_tree_tundra: tundra       # ARCHIVE: the same
-  snowfest_tree_undead: undead       # ARCHIVE: the same
-  snowfest_tree_isletreasure: pirate     # ARCHIVE: the same (folders: isletreasure)
-  snowfest_tree_neoncity: neoncity       # ARCHIVE: the same
-  snowfest_tree_spires: spires           # ARCHIVE: the same
-  lair/holiday/snowfest: tundra          # ours
-  lair/holiday/sunfest: frontier         # ARCHIVE: its manifest's plate is the desert's
-  shadowdungeon_sunfest: undead          # ours: the biome its shadowdungeon name word gave it
+  lair/shadow/shadowrocket: owner    # None was in the Everdark's shadow_01 (c1101b), where its folder would draw it
+  lair/candy/gumballmachine: owner   # the same (fw_candy_lair_gumball, 100 %)
+  lair/candy/cakecandle: owner       # the same (fw_candy_lair_cake, 100 %)
+  lair/candy/popsicle: owner         # the same (fw_candy_lair_popsicle, 99.6 %)
+  "*_test": test                     # developer copies (dragonpalace/dragonpalace_test)
+  "*_debug": test                    # chosen here (fivestar_miningdrones/dungeon_miningdrones_debug)
+events:                              # an event's kits are placed only while world.live_events names it
+  shadowseve: ["lair/*/shadowseve_pumpkin"]                    # The October worlds' lair layers
+  snowfest: ["lair/holiday/snowfest", "snowfest_tree_*"]       # "Present Dungeons", "Snowfest Tree Dungeons"
+  sunfest: ["lair/holiday/sunfest", "shadowdungeon_sunfest"]   # the dungeon archive: names; shadowdungeon_sunfest has no manifest, so no kit yet; lair/holiday/sunfest is test-sized: one plate, one case
+  bunfest: ["lair/candy/bunfest_egghunt", "bunfest_egghunt"]   # the dungeon archive: names
+event_biomes:                        # an event's kit, by its exact name: where it is placed, where its folder or name says otherwise
+  snowfest_tree_candy: candy         # the dungeon archive: the tree's land word
+  snowfest_tree_dino: dino           # the dungeon archive: the same
+  snowfest_tree_dragon: dragon       # the dungeon archive: the same
+  snowfest_tree_fae: fae             # the dungeon archive: the same
+  snowfest_tree_frontier: frontier   # the dungeon archive: the same
+  snowfest_tree_highlands: highlands # the dungeon archive: the same
+  snowfest_tree_tundra: tundra       # the dungeon archive: the same
+  snowfest_tree_undead: undead       # the dungeon archive: the same
+  snowfest_tree_isletreasure: pirate     # the dungeon archive: the same (folders: isletreasure)
+  snowfest_tree_neoncity: neoncity       # the dungeon archive: the same
+  snowfest_tree_spires: spires           # the dungeon archive: the same
+  lair/holiday/snowfest: tundra
+  lair/holiday/sunfest: frontier         # the dungeon archive: its manifest's plate is the desert's
+  shadowdungeon_sunfest: undead          # the biome its shadowdungeon name word gave it
 pieces_added:                        # the pieces a kit's .dungeon file leaves out, by the kit's name: each read from its folder as a section of the file, of its weight (1 when left out)
-  lair/isletreasure/ship_vendor: [{blueprint: ship_base_03_template, quantity: 1, weight: 0.5, src: "OBSERVED: hull 03 out-fits 02 at two live vendor ships, each with its capacitor record (notes/water/gap-2-5.md section 3.2); the manifest names 01 and 02 at 0.5, so 03 at 0.5 (INFERRED: equal thirds, plan D13b)"}]
-  darktemple: [{blueprint: darktemple_fakeroof, quantity: 1, src: "OBSERVED: the official stands darktemple twice (aw, Fae Wilds, tier 4); its root's socket 16 takes no piece but this one, which muradin.dungeon leaves out, and the client's solver takes out a piece whose socket finds no child (FACT, FUN_1407e5890)"}]
+  lair/isletreasure/ship_vendor: [{blueprint: ship_base_03_template, quantity: 1, weight: 0.5, src: "seen: hull 03 out-fits 02 at two live vendor ships, each with its capacitor record; the manifest names 01 and 02 at 0.5, so 03 at 0.5 (inferred: equal thirds)"}]
+  darktemple: [{blueprint: darktemple_fakeroof, quantity: 1, src: "seen: the official stands darktemple twice (aw, Fae Wilds, tier 4); its root's socket 16 takes no piece but this one, which muradin.dungeon leaves out, and the client's solver takes out a piece whose socket finds no child (FUN_1407e5890)"}]
 cut_lairs:                           # how a lair of world.lairs finds the kit it was cut from, by its cells
-  share: 0.9                         # OBSERVED: each cut lair holds a piece of its kit at 90 % or more of the piece's cells
-  piece_cells: [200, 60000]          # ours: the pieces compared, by the cells they write
-  samples: 64                        # ours: a piece's cells that vote for where it lies, the lair's rarest keys first
-  votes: 32768                       # ours: the most votes those cells cast a turn; a piece whose rarest cell casts more scores 0
-  work: 4000000                      # ours: the most votes a lair's match casts; past it, no link
-  box_cells: 4000000                 # ours: the most cells of a lair's box matched (16 MB of grid); past it, no link
-  same: [[21, 23, 24], [1, 50], [3, 51]]  # OBSERVED: kinds compared as one: trvcap lairs writes 23 as 21, kit dirt and stone stand hard
-spawn_shrines:                       # each starting zone's outpost (libretrv_world::adventure::shrines; docs/worldgen.md section 6)
-  turns: 2                           # the facing of the world spawn's shrine's plug (OBSERVED: the Highlands pad, plug facing 0, turned 180° in 6 of 6 worlds; the tutorial's village, plug facing 2, unturned: INFERRED the plug's facing is what is fixed); the other starting zones' turn is drawn (ours)
-  fallback: highlands                # ours: the pad of an outpost without its own
-  pads:                              # an outpost's pad by its word in `lists`: the archive's poi/<path>.blueprint, read in place (FACT, one per folder); a row {path, turn, record} where the pad has its own quarter turns or its record at its box's centre (`record: box_centre`, else at its beam)
+  share: 0.9                         # Each cut lair holds a piece of its kit at 90 % or more of the piece's cells
+  piece_cells: [200, 60000]          # the pieces compared, by the cells they write
+  samples: 64                        # a piece's cells that vote for where it lies, the lair's rarest keys first
+  votes: 32768                       # the most votes those cells cast a turn; a piece whose rarest cell casts more scores 0
+  work: 4000000                      # the most votes a lair's match casts; past it, no link
+  box_cells: 4000000                 # the most cells of a lair's box matched (16 MB of grid); past it, no link
+  same: [[21, 23, 24], [1, 50], [3, 51]]  # Kinds compared as one: trvcap lairs writes 23 as 21, kit dirt and stone count as hard
+spawn_shrines:                       # each starting zone's outpost (libretrv_world::adventure::shrines)
+  turns: 2                           # the facing of the world spawn's shrine's plug (the Highlands pad, plug facing 0, turned 180 degrees in 6 of 6 worlds; the tutorial's village, plug facing 2, unturned: inferred the plug's facing is what is fixed); the other starting zones' turn is drawn
+  fallback: highlands                # the pad of an outpost without its own
+  pads:                              # an outpost's pad by its word in `lists`: the archive's poi/<path>.blueprint, read in place (one per folder); a row {path, turn, record} where the pad has its own quarter turns or its record at its box's centre (`record: box_centre`, else at its beam)
     highlands: shrine/highlands/spawn_pad_01
     death: shrine/death/spawn_pad_01         # the Cursed Vale's
     fae: shrine/fae/spawn_pad_01
@@ -126,82 +123,82 @@ spawn_shrines:                       # each starting zone's outpost (libretrv_wo
     candy: shrine/candy/spawn_pad_01
     dragon: shrine/dragon/spawn_pad_01
     dino: shrine/dino/spawn_pad_01
-    giantlands: shrine/giantlands/spawn_pad_01 # FACT: the starting zone's buff merchant in the giver's place
+    giantlands: shrine/giantlands/spawn_pad_01 # The starting zone's buff merchant in the giver's place
     neoncity: shrine/neoncity/spawn_pad_01
     spires: shrine/spires/spawn_pad_01
-    adventure_start_tutorial: tutorial/e_g_start_adventure_tutorial  # the tutorial's start village (OBSERVED: its anchors at the na capture's places, its plug on the spawn column (64, -64))
-    everdark_start: spawn_pad_ruins_01       # the Shores of the Everdark's start (data/adventure2/everdark.yaml `outpost`): OBSERVED, the archive's pad matched the capture at 0.991, turned 180°, its five stations
-    islands: {path: shrine/islands/spawn_pad_01, turn: 2, record: box_centre, src: "OBSERVED the Cursed Skylands' (-4,0): turn 2 (fit 1.000), its record origin + (-1, 22, -1), the box's centre (notes/sky/gap-1-6.md section 3.8, gap-1-1 section 4)"}
-    flood_start: {path: shrine/flood/spawn_pad_ship_start, turn: 0, record: box_centre, src: "OBSERVED 3 of 3 seeds: turn 0, its record plug + (0, 20, -2), the box's centre (notes/water/gap-2-10.md section 2)"}
-    flood: {path: shrine/flood/spawn_pad_ship_01, src: "OBSERVED: the Drowned World's flood outposts, turned any way, their type-6 records at its origin (notes/water/gap-1-4.md section 8, gap-2-10 section 3)"}
-    ship_wonder: {path: lair/isletreasure/ship_wonder/ship_wonder, src: "ARCHIVE: the Trove of Wonders ship, a lone blueprint (no .dungeon), which the Drowned World's ships layer stands by its path (data/adventure2/drowned.yaml lists)"}
+    adventure_start_tutorial: tutorial/e_g_start_adventure_tutorial  # the tutorial's start village (its anchors at the na capture's places, its plug on the spawn column (64, -64))
+    everdark_start: spawn_pad_ruins_01       # the Shores of the Everdark's start (data/adventure2/everdark.yaml `outpost`): seen, the archive's pad matched the capture at 0.991, turned 180 degrees, its five stations
+    islands: {path: shrine/islands/spawn_pad_01, turn: 2, record: box_centre, src: "seen in the Cursed Skylands' (-4,0): turn 2 (fit 1.000), its record origin + (-1, 22, -1), the box's centre"}
+    flood_start: {path: shrine/flood/spawn_pad_ship_start, turn: 0, record: box_centre, src: "seen 3 of 3 seeds: turn 0, its record plug + (0, 20, -2), the box's centre"}
+    flood: {path: shrine/flood/spawn_pad_ship_01, src: "seen: the Drowned World's flood outposts, turned any way, their type-6 records at its origin"}
+    ship_wonder: {path: lair/isletreasure/ship_wonder/ship_wonder, src: "the dungeon archive: the Trove of Wonders ship, a lone blueprint (no .dungeon), which the Drowned World's ships layer stands by its path (data/adventure2/drowned.yaml lists)"}
     # The Drowned World's UGC props (data/adventure2/drowned.yaml `placement.props`): lone blueprints with no plug, rooted at their origins.
-    ugc_updrafthouse: {path: shrine/highlands/e_higlands_updrafthouse_succoz, src: "OBSERVED c6 (-5,-7), fit 0.74 (notes/water/gap-2-5.md section 6.1)"}
-    ugc_crypt: {path: shrine/death/e_undead_crypt_vl_squish_lv, src: "OBSERVED c4, 3 crypts (gap-2-5 section 6.1)"}
-    ugc_roundhouse: {path: shrine/fae/e_fae_tree_roundhouse_kn_piplup, src: "OBSERVED c1101a (-5,1) (gap-2-5 section 6.1)"}
-    ugc_duck: {path: shrine/islands/e_isles_duck_cerkaz, src: "OBSERVED c4 (-12,14) (gap-2-5 section 6.1)"}
+    ugc_updrafthouse: {path: shrine/highlands/e_higlands_updrafthouse_succoz, src: "seen in c6 (-5,-7), fit 0.74"}
+    ugc_crypt: {path: shrine/death/e_undead_crypt_vl_squish_lv, src: "seen in c4, 3 crypts"}
+    ugc_roundhouse: {path: shrine/fae/e_fae_tree_roundhouse_kn_piplup, src: "seen in c1101a (-5,1)"}
+    ugc_duck: {path: shrine/islands/e_isles_duck_cerkaz, src: "seen in c4 (-12,14)"}
   targets:                           # a biome zone's points of interest by their word in `lists`: their pads, each count times in each of the zone's hexes within the map's rings, the first on its site
     peaceful_tutorial_sebastian:     # the tutorial's peaceful zone
-      - {pad: tutorial/peaceful_sebastian, count: 1, src: "OBSERVED: Sebastian and his horse in each of the 3 hexes of the village's ring seen"}
-      - {pad: tutorial/mining_pit/mining_pit, count: 3, src: "OBSERVED: 9 mining carts in those hexes (its layer peaceful_tutorial_pois)"}
-      - {pad: tutorial/mining_pit/mining_pit_rock, count: 3, src: "INFERRED: 26 mining signs, the carts' 9 and 17 on the rocks, split between the two rocks"}
-      - {pad: tutorial/mining_pit/mining_pit_smallrock, count: 3, src: "INFERRED: as the rock"}
-  # What stands for each dungeon list (zone f8) of the world recipes (data/adventure_worlds.yaml, data/adventure2/*.yaml after a
-  # file's own `lists`, the Sky Realm's), by its path under biome/gen/; a recipe naming a list this lacks does not load. One
-  # of: `spawn` the starting zone's spawn pad (a word of `pads`); `targets` points of interest (a word of `targets`); `outposts` a
-  # word of `pads` stood `count` times in the world, each in its own hex of the zones naming the list, the nearest
-  # the spawn first; `lairs` the zone's biome's dungeons and outposts (data/biomes.yaml `dungeons`) and nothing more;
-  # `none` nothing, and why.
+      - {pad: tutorial/peaceful_sebastian, count: 1, src: "seen: Sebastian and his horse in each of the 3 hexes of the village's ring seen"}
+      - {pad: tutorial/mining_pit/mining_pit, count: 3, src: "seen: 9 mining carts in those hexes (its layer peaceful_tutorial_pois)"}
+      - {pad: tutorial/mining_pit/mining_pit_rock, count: 3, src: "inferred: 26 mining signs, the carts' 9 and 17 on the rocks, split between the two rocks"}
+      - {pad: tutorial/mining_pit/mining_pit_smallrock, count: 3, src: "inferred: as the rock"}
+  # What fills each dungeon list (zone f8) of the world recipes (data/adventure_worlds.yaml,
+  # data/adventure2/*.yaml after a file's own `lists`, the Sky Realm's), by its path under
+  # biome/gen/. A recipe naming a list this lacks does not load. One of: `spawn` the starting zone's
+  # spawn pad (a word of `pads`). `targets` points of interest (a word of `targets`). `outposts` a
+  # word of `pads` placed `count` times in the world, each in its own hex of the zones naming the
+  # list, the nearest the spawn first. `lairs` the zone's biome's dungeons and outposts
+  # (data/biomes.yaml `dungeons`) and nothing more. `none` nothing, and why.
   lists:
-    target_outpost_highlands: {spawn: highlands, src: OBSERVED}
-    target_outpost_death: {spawn: death, src: OBSERVED}
-    target_outpost_fae: {spawn: fae, src: OBSERVED}
-    target_outpost_frontier: {spawn: frontier, src: OBSERVED}
-    target_outpost_tundra: {spawn: tundra, src: OBSERVED}
-    target_outpost_candy: {spawn: candy, src: OBSERVED}
-    target_outpost_dragon: {spawn: dragon, src: OBSERVED}
-    target_outpost_dino: {spawn: dino, src: OBSERVED}
-    target_outpost_giantlands: {spawn: giantlands, src: OBSERVED}
-    target_outpost_neoncity: {spawn: neoncity, src: OBSERVED}
-    target_outpost_spires: {spawn: spires, src: OBSERVED}
-    target_adventure_start_tutorial: {spawn: adventure_start_tutorial, src: "OBSERVED: the tutorial's start village"}
-    adventure2/shadow/shadow_target_start: {spawn: everdark_start, src: "OBSERVED: the Everdark's start pad (c1101b)"}
-    adventure2/islands/islands_target_highlands_start: {spawn: islands, src: "OBSERVED: the Cursed Skylands' starts, the islands pad at (-4,0) (notes/sky/gap-1-6.md section 3.8)"}
-    target_peaceful_tutorial_sebastian: {targets: peaceful_tutorial_sebastian, src: "OBSERVED: the tutorial's peaceful zone"}
-    lair_highlands_outpost_plugsocket: {outposts: highlands, count: 3, src: "OBSERVED na (tutorial.md 1.3): the tutorial world's highlands zones held 3 outposts, each the Highlands pad's objects (highlands_qubesly_scriptable_01, highlands_adventure, the Rally Blade); which hexes ours"}
-    dungeonlist_highlands: {lairs: "its biome's", src: OBSERVED}
-    dungeonlist_undead: {lairs: "its biome's", src: OBSERVED}
-    dungeonlist_fae: {lairs: "its biome's", src: OBSERVED}
-    dungeonlist_frontier: {lairs: "its biome's", src: OBSERVED}
-    dungeonlist_tundra: {lairs: "its biome's", src: OBSERVED}
-    dungeonlist_candy: {lairs: "its biome's", src: OBSERVED}
-    dungeonlist_dragon: {lairs: "its biome's", src: OBSERVED}
-    dungeonlist_dino: {lairs: "its biome's", src: OBSERVED}
-    dungeonlist_dino_forest: {lairs: "its biome's", src: OBSERVED}
-    dungeonlist_giantlands: {lairs: "its biome's and the shroom outposts (data/biomes.yaml)", src: OBSERVED}
-    dungeonlist_isletreasure: {lairs: "its biome's", src: OBSERVED}
-    dungeonlist_neoncity: {lairs: "its biome's", src: OBSERVED}
-    dungeonlist_neoncity_luminopolis: {lairs: "its biome's and the Luminopolis kami outposts (data/biomes.yaml)", src: OBSERVED}
-    dungeonlist_spires01: {lairs: "its biome's", src: OBSERVED}
-    dungeonlist_spires02: {lairs: "its biome's", src: OBSERVED}
-    adventure2/shadow/shadow_target_arena: {lairs: "the Everdark's obelisk lairs and Colosseums (data/adventure2/everdark.yaml)", src: OBSERVED}
-    adventure2/dungeonlist_highlands: {lairs: "an adventure2 world's Larges by large_pools, its lairs by its zone's f9 lair layers (libretrv_world::adventure::dungeons)", src: "OBSERVED: the Drowned World's zone 1 and the Skylands'"}
-    adventure2/dungeonlist_undead: {lairs: "as adventure2/dungeonlist_highlands", src: "OBSERVED: the Drowned World's zone 2 and the Skylands'"}
-    target_adventure_radiant: {none: "the Sky Realm's arrival island stands there (libretrv_world::adventure::sky)", src: OBSERVED}
+    target_outpost_highlands: {spawn: highlands, src: capture}
+    target_outpost_death: {spawn: death, src: capture}
+    target_outpost_fae: {spawn: fae, src: capture}
+    target_outpost_frontier: {spawn: frontier, src: capture}
+    target_outpost_tundra: {spawn: tundra, src: capture}
+    target_outpost_candy: {spawn: candy, src: capture}
+    target_outpost_dragon: {spawn: dragon, src: capture}
+    target_outpost_dino: {spawn: dino, src: capture}
+    target_outpost_giantlands: {spawn: giantlands, src: capture}
+    target_outpost_neoncity: {spawn: neoncity, src: capture}
+    target_outpost_spires: {spawn: spires, src: capture}
+    target_adventure_start_tutorial: {spawn: adventure_start_tutorial, src: "seen: the tutorial's start village"}
+    adventure2/shadow/shadow_target_start: {spawn: everdark_start, src: "seen: the Everdark's start pad (c1101b)"}
+    adventure2/islands/islands_target_highlands_start: {spawn: islands, src: "seen: the Cursed Skylands' starts, the islands pad at (-4,0)"}
+    target_peaceful_tutorial_sebastian: {targets: peaceful_tutorial_sebastian, src: "seen: the tutorial's peaceful zone"}
+    lair_highlands_outpost_plugsocket: {outposts: highlands, count: 3, src: "seen in na: the tutorial world's highlands zones held 3 outposts, each the Highlands pad's objects (highlands_qubesly_scriptable_01, highlands_adventure, the Rally Blade); which hexes chosen here"}
+    dungeonlist_highlands: {lairs: "its biome's", src: capture}
+    dungeonlist_undead: {lairs: "its biome's", src: capture}
+    dungeonlist_fae: {lairs: "its biome's", src: capture}
+    dungeonlist_frontier: {lairs: "its biome's", src: capture}
+    dungeonlist_tundra: {lairs: "its biome's", src: capture}
+    dungeonlist_candy: {lairs: "its biome's", src: capture}
+    dungeonlist_dragon: {lairs: "its biome's", src: capture}
+    dungeonlist_dino: {lairs: "its biome's", src: capture}
+    dungeonlist_dino_forest: {lairs: "its biome's", src: capture}
+    dungeonlist_giantlands: {lairs: "its biome's and the shroom outposts (data/biomes.yaml)", src: capture}
+    dungeonlist_isletreasure: {lairs: "its biome's", src: capture}
+    dungeonlist_neoncity: {lairs: "its biome's", src: capture}
+    dungeonlist_neoncity_luminopolis: {lairs: "its biome's and the Luminopolis kami outposts (data/biomes.yaml)", src: capture}
+    dungeonlist_spires01: {lairs: "its biome's", src: capture}
+    dungeonlist_spires02: {lairs: "its biome's", src: capture}
+    adventure2/shadow/shadow_target_arena: {lairs: "the Everdark's obelisk lairs and Colosseums (data/adventure2/everdark.yaml)", src: capture}
+    adventure2/dungeonlist_highlands: {lairs: "an adventure2 world's Larges by large_pools, its lairs by its zone's f9 lair layers (libretrv_world::adventure::dungeons)", src: "seen: the Drowned World's zone 1 and the Skylands'"}
+    adventure2/dungeonlist_undead: {lairs: "as adventure2/dungeonlist_highlands", src: "seen: the Drowned World's zone 2 and the Skylands'"}
+    target_adventure_radiant: {none: "the Sky Realm's arrival island stands there (libretrv_world::adventure::sky)", src: capture}
   left_out:                          # a pad's objects not placed, by pattern
-    - sign_tutorial_tip              # FACT: a sign record (title and text keys), no prefab
-    - "npc/events/*"                 # ours: an event's NPC
+    - sign_tutorial_tip              # A sign record (title and text keys), no prefab
+    - "npc/events/*"                 # an event's NPC
 # The Larges of each adventure2 dungeon list (zone f8) both gem worlds name, by its path under biome/gen/: each kit (a
-# world.dungeons name) and its weight, the draws seen in both worlds' captures (ours, notes/gems/build.md C10 and C11;
-# OBSERVED the draws, notes/sky/gap-1-1.md section 9 and gap-1-6 section 5). A list only one world names stands in its
+# world.dungeons name) and its weight, the draws seen in both worlds' captures. A list only one world names is in its
 # file's `lists`. An adventure2 world's hex holds one of these where the Large rule says (libretrv_world::adventure::dungeons).
 large_pools:
   adventure2/dungeonlist_highlands: {mansion: 3, rainbowtree: 3, skyfortress: 2, domeofcreation: 1, medievalcastle: 1, treefort: 1, frogpond: 1}
   adventure2/dungeonlist_undead: {thorvianmound: 3, kingtomb2: 1, hauntedmansion2: 1, lichcrypt: 1, catacomb: 1}
-# The lairs of each adventure2 lair layer (zone f9) both gem worlds name, by its path under biome/gen/: each kit (an
-# archive path) and its weight, the draws seen in both worlds' captures (ours, C11: the Skylands' census, notes/sky/
-# gap-1-6.md section 4, and the Drowned World's three seeds, water/gap-1-4.md section 3 and gap-2-10 section 3), an archive
-# folder seen in neither at 0.5 (INFERRED, notes/gems GQ7). lair/fae/cauldron joins the undead layer (OBSERVED in both).
+# The lairs of each adventure2 lair layer (zone f9) both gem worlds name, by its path under
+# biome/gen/. Each kit (an archive path) has its weight: the draws seen in both worlds' captures
+# (the Skylands' census and the Drowned World's three seeds). An archive folder seen in neither is
+# at 0.5. lair/fae/cauldron joins the undead layer.
 layer_pools:
   adventure2/lair_highlands: {lair/highlands/forgottenstair: 9, lair/highlands/floatingcastle: 10, lair/highlands/helmet: 6,
     lair/highlands/keep: 6, lair/highlands/waterartifact: 9, lair/highlands/maneatingplant: 10, lair/highlands/zeustemple: 6,

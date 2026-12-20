@@ -1,15 +1,5 @@
-//! Alkali Flats and the Abandoned Boneyard (biome/frontier01; survey-frontier 2 and 6.1), shape
-//! `mesa_plain`:
-//! - a near-flat plain whose regional swell moves it a few blocks either way, and shallow closed
-//!   bowls in it, both in the blend ([`Shape::field`]);
-//! - flat-topped mesas of desert rock on a jittered lattice thinned by a slow noise: vertical
-//!   walls from the column's own plain to a flat top at an absolute 100 to 108, stone under the
-//!   rock. A mesa is a column's height ([`Shape::settle`]) and its plain, which the planners read,
-//!   is kept in its `extra`; within [`MesaPlain::keep_out`] blocks of a dungeon, a shrine or a lot
-//!   the floors ease from the plain, so no mesa stands there (OBSERVED: none on a structure);
-//! - a patchy desert-rock stratum at y 52 to 68, buried where the ground stands higher and the
-//!   surface where it dips to it: the coast's rock beach, low flats, the floors of bowls;
-//! - the cave layer ([`Caves`]), capped by the low plain.
+//! Alkali Flats and the Abandoned Boneyard (biome/frontier01), shape
+//! `mesa_plain`.
 
 use serde::Deserialize;
 
@@ -24,7 +14,7 @@ use crate::adventure::shapes::{
 use crate::columns::column_origin;
 use crate::worldgen::{mix, smoothstep};
 
-/// The salts of its noises and lattices (ours).
+/// The salts of its noises and lattices.
 const PLAIN: u64 = 0xF2_01A1_0000;
 const BOWLS: u64 = 0xF2_01B0_0001;
 const MESAS: u64 = 0xF2_01E5_0001;
@@ -50,9 +40,9 @@ struct Params {
     keep_out: i32,
 }
 
-/// Closed bowls in the plain (survey 2.4, 6.1.2): one per cell of a jittered lattice at the
-/// rate `presence`, `depth[0] + depth[1] u` deep at its point, `radius[0] + radius[1] u'`
-/// across, a smoothstep dish; their depth faded in over `fade` blocks from another zone.
+/// Closed bowls in the plain: one per cell of a jittered lattice at the rate `presence`.
+/// Each is `depth[0] + depth[1] u` deep at its point and `radius[0] + radius[1] u'`
+/// across, a smoothstep dish. Their depth fades in over `fade` blocks from another zone.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Bowls {
@@ -92,11 +82,11 @@ impl Bowls {
     }
 }
 
-/// The mesas (survey 2.2, 6.1.3): at most one per cell of a jittered lattice, present at the rate
-/// `presence · smoothstep((region − level) / width)` (so whole stretches hold none); an ellipse
-/// of radius `radius[0] + radius[1] u^1.5`, axis ratio `aspect[0] + aspect[1] u'`, any
-/// direction, its outline wobbled `wobble` by a fine noise; a flat top at `top[0] +
-/// floor(top[1] (u'' + u'''))`; standing only where the top is `least` over the plain.
+/// The mesas: at most one per cell of a jittered lattice, present at the rate `presence *
+/// smoothstep((region - level) / width)`. So whole stretches hold none. Each is an ellipse of
+/// radius `radius[0] + radius[1] u^1.5`, axis ratio `aspect[0] + aspect[1] u'`, in any
+/// direction. Its outline is wobbled `wobble` by a fine noise. It has a flat top at `top[0] +
+/// floor(top[1] (u'' + u'''))`. It stands only where the top is `least` over the plain.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Mesas {
@@ -167,11 +157,10 @@ impl Mesas {
     }
 }
 
-/// The desert-rock stratum (survey 2.3, 6.1.4): where `field` runs over a level that falls by
-/// `coast` within `near` blocks of the sea, easing back over `far`, every ground cell from `B`
-/// to `T` is rock: `T = top + top_relief · top_field`, `B = T − 1 − round(depth ·
-/// smoothstep((field − level) / ramp))`. Where the plain dips under `T`, the rock holds it up
-/// to `T` ([`MesaPlain::settle`]).
+/// The desert-rock stratum: where `field` runs over a level, every ground cell from `B` to `T`
+/// is rock. The level falls by `coast` within `near` blocks of the sea and eases back over
+/// `far`. `T = top + top_relief * top_field`, and `B = T - 1 - round(depth * smoothstep((field -
+/// level) / ramp))`.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Stratum {
@@ -260,12 +249,10 @@ impl Shape for MesaPlain {
         self.plain.at(self.seed, PLAIN, x, z) - bowl
     }
 
-    /// Where the plain dips under the stratum, the rock holds it up to the stratum's top (the
-    /// coast's rock beach at 63 to 68, rock floors in deep bowls; OBSERVED: no natural ground
-    /// under 60), faded toward another zone's warped outline and the plateau (design wg2 3.11).
-    /// Then a mesa over the column, where one covers it and its top stands far enough over the
-    /// plain: the top is the column's height, the plain kept in `extra`. A mesa's walls are its
-    /// own: the zone's warped outline cuts it like any other wall.
+    /// Where the plain dips under the stratum, the rock holds it up to the stratum's top.
+    /// That is the coast's rock beach at 63 to 68, and rock floors in deep bowls (captured:
+    /// no natural ground under 60). It is faded toward another zone's warped outline and the
+    /// plateau.
     fn settle(&self, at: &SettleAt<'_>) -> Settled {
         let mut plain = Settled::plain(at.blended);
         let sea = || {
@@ -296,8 +283,9 @@ impl Shape for MesaPlain {
     }
 
     /// A mesa column is desert rock from its plain to its top over the stone, where no floor
-    /// moved it; a plain column the frontier's soil, the stratum's rock where it reaches the
-    /// column (its top where the column dips to it); the cave layer under both.
+    /// moved it. A plain column is the frontier's soil, with the stratum's rock where it
+    /// reaches the column (its top where the column dips to it). The cave layer lies under
+    /// both.
     fn compose(&self, at: &mut ComposeAt<'_, '_>) -> Layers {
         let mesa = Self::plain_under(&at.natural).filter(|_| at.height == at.natural.height);
         let plain = mesa.unwrap_or(at.height);
@@ -336,7 +324,7 @@ impl Shape for MesaPlain {
             let mesa = mesa.is_some();
             if !mesa && (bottom..=top).contains(&at.height) {
                 // The column dips to it: its top is the rock, over what is left of its soil
-                // (OBSERVED: rock over dirt over stone on most low-rock columns, the beach).
+                // (rock over dirt over stone on most low-rock columns, the beach).
                 let (rock, soil) = (at.height - bottom + 1, layers.soil_depth);
                 layers.alt[1] = (soil > rock).then_some(AltStone {
                     from_depth: rock,
@@ -386,7 +374,7 @@ impl Shape for MesaPlain {
         super::VERSION
     }
 
-    /// No water of its own (OBSERVED: its water is structures' and neighbours' spill).
+    /// No water of its own (its water is structures' and neighbours' spill).
     fn floods(&self) -> bool {
         false
     }

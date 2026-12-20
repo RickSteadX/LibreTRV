@@ -13,7 +13,7 @@ use libretrv_world::lootbox::{LOCKBOX_KARMA_BAR, LootboxBook, LootboxData};
 /// Chaos Chest's tables, its Karma bar full after 10 free opens, and no loot table of trvd's
 /// still dropping its prefab.
 #[test]
-fn the_libre_crate_opens_with_the_chaos_chests_tables() {
+fn libre_crate_uses_chaos_tables() {
     let Some(root) = crate::common::install_root() else {
         return;
     };
@@ -60,11 +60,11 @@ fn the_libre_crate_opens_with_the_chaos_chests_tables() {
 }
 
 /// The Dreadnought Mk IV over the install: the retired alien mecha, a mount whose keys are its own,
-/// rides as the Dreadnought (its polymorph the titan's rig and parts, the Dino Tamer's no-ride),
-/// throwing the Worldender at the row's numbers from its feet, its blast and danger circle the
+/// rides as the Dreadnought. Its polymorph is the titan's rig and parts, the Dino Tamer's no-ride.
+/// It throws the Worldender at the row's numbers from its feet, its blast and danger circle the
 /// titan's own.
 #[test]
-fn the_dreadnought_mk4_rides_as_the_dreadnought_with_the_worldender() {
+fn dreadnought_mk4_rides_as_dreadnought() {
     let Some(root) = crate::common::install_root() else {
         return;
     };

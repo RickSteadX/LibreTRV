@@ -1,23 +1,4 @@
 //! World likes and the own world log, 0x114 (`crate::protocol`'s `world_log` module).
-//!
-//! A Homeworld Heart's use in a club's world likes that world, or unlikes it when the player likes
-//! it already (FACT, the heart's interaction `FUN_14071f5e0`). A like is stored
-//! (libretrv-store's `likes`) and answered, in the observed order, with `LikeStatusChanged` on the
-//! heart, the world's definition with its new like count to everyone in it, and the liker's 0x114
-//! with the world among its favourites (OBSERVED 2). `AddToFavorites ()` likes the world the
-//! player stands in, as the heart's use does; `RemoveFromFavorites (world)`, the heart's unlike and
-//! the Liked Worlds window's delete, unlikes it wherever the player is. The window's GO TO WORLD is
-//! `SD_JOIN_WORLD {0: 4, 2: world}` (FACT, `FUN_1403684c0`), which `crate::travel` serves.
-//!
-//! A refusal is told as its official text: `$WorldLike_Error_DuplicateLike`,
-//! `$WorldLike_Error_LikeNotFoundToRemove` and `$WorldLike_Error_Throttled` (FACT, the install's
-//! texts), the last for an unlike within [`UNLIKE_WINDOW_MS`] of the one before (ours: the window
-//! is the official server's own).
-//!
-//! At each world entry the history gains the world (FACT, `FUN_1407ff790`), kept in the profile's
-//! extra, and the player is told its history and favourites, the favourites' f5 now (OBSERVED at
-//! the login). Hubs, tutorials, runs, games and cornerstones are left out of the history (ours:
-//! the authority skips the worlds a flag marks, UNKNOWN which).
 
 use std::time::Instant;
 
@@ -31,16 +12,16 @@ use tracing::{debug, warn};
 use super::{Delivery, WorldHost};
 use crate::protocol::{self, LogEntry};
 
-/// The Homeworld Heart's interactive object (OBSERVED, cl).
+/// The Homeworld Heart's interactive object (cl).
 const HEART: &str = "placeable/homeworldheart_interactive";
 
-/// The profile extra holding the world history (ours).
+/// The profile extra holding the world history.
 const HISTORY_KEY: &str = "world_history";
 
-/// The profile extra holding when the account last unliked a world, Unix ms (ours).
+/// The profile extra holding when the account last unliked a world, Unix ms.
 const UNLIKED_KEY: &str = "world_unliked_at";
 
-/// How long after an unlike another is refused `$WorldLike_Error_Throttled` (ours).
+/// How long after an unlike another is refused `$WorldLike_Error_Throttled`.
 pub(crate) const UNLIKE_WINDOW_MS: i64 = 30_000;
 
 /// Why a like or an unlike was refused.
@@ -76,16 +57,14 @@ impl LikeRefusal {
 struct Visit {
     /// Its key in 0x114's f0.
     key: u64,
-    /// The world on the wire.
     world: i64,
-    /// Its name.
     name: String,
     /// When it was entered, Unix ms.
     at: i64,
 }
 
 /// `history` with `world` (named `name`) entered at `at`: its old entry out, the new one after the
-/// last key, the oldest dropped past [`protocol::HISTORY_LENGTH`] (FACT, `FUN_1407ff790`).
+/// last key, the oldest dropped past [`protocol::HISTORY_LENGTH`] (`FUN_1407ff790`).
 fn visited(mut history: Vec<Visit>, world: i64, name: String, at: i64) -> Vec<Visit> {
     history.retain(|visit| visit.world != world);
     let key = history.iter().map(|visit| visit.key + 1).max().unwrap_or(0);
@@ -102,7 +81,7 @@ fn visited(mut history: Vec<Visit>, world: i64, name: String, at: i64) -> Vec<Vi
 
 impl WorldHost {
     /// The own 0x114 of `session`'s player, entering `world`: its history, `world` added and
-    /// stored, and its favourites (module docs); `None` while both are empty.
+    /// stored, and its favourites; `None` while both are empty.
     pub(super) fn world_log_at_join(
         &mut self,
         store: &mut Store,
@@ -149,7 +128,7 @@ impl WorldHost {
     }
 
     /// `world`'s id on the wire and the name its history entry shows, `None` for a world the
-    /// history leaves out (module docs).
+    /// history leaves out.
     fn history_name(&self, world: WorldId) -> Option<(i64, String)> {
         let instance = self.registry.instance(world)?;
         let row = instance.world();
@@ -176,7 +155,7 @@ impl WorldHost {
     }
 
     /// The favourites of `account` as 0x114 shows them, seen `now`: each liked world of a live
-    /// club, `None` when the store does not read.
+    /// club, `None` when the store doesn't read.
     fn favourites(&self, store: &mut Store, account: AccountId, now: i64) -> Option<Vec<LogEntry>> {
         let liked = store.likes().liked(account);
         let liked = liked
@@ -197,7 +176,7 @@ impl WorldHost {
     }
 
     /// Whether `subject` is a Homeworld Heart in the club's world of `session`'s player: its use
-    /// likes the world or unlikes it (module docs); a refused one is told and cancelled.
+    /// likes the world or unlikes it; a refused one is told and cancelled.
     pub(super) fn heart_interaction(
         &mut self,
         store: &mut Store,
@@ -267,7 +246,7 @@ impl WorldHost {
     }
 
     /// `session`'s player likes the club's world it stands in, at its heart `heart` if a heart's
-    /// use (module docs).
+    /// use.
     fn like(
         &mut self,
         store: &mut Store,
@@ -315,7 +294,7 @@ impl WorldHost {
         Ok(())
     }
 
-    /// `session`'s player unlikes `world`, at its heart `heart` if a heart's use (module docs).
+    /// `session`'s player unlikes `world`, at its heart `heart` if a heart's use.
     fn unlike(
         &mut self,
         store: &mut Store,
@@ -373,9 +352,9 @@ impl WorldHost {
         liked.map(|liked| liked.len()).unwrap_or_default()
     }
 
-    /// Tells a like (`liked`) or an unlike of `world` by `session`'s player, at `heart` if a heart's
-    /// use, in the observed order: `LikeStatusChanged` on the heart, the world's definition to
-    /// everyone in it when it is here, and the player's 0x114 `update`.
+    /// Tells a like (`liked`) or an unlike of `world` by `session`'s player, at `heart` if a
+    /// heart's use, in the observed order. First `LikeStatusChanged` on the heart, then the world's
+    /// definition to everyone in it when it is here, and the player's 0x114 `update`.
     fn like_changed(
         &mut self,
         store: &mut Store,
@@ -435,7 +414,7 @@ impl WorldHost {
     }
 }
 
-/// `WORLD_ENTITY_UPDATE` of the own entity `entity` with `delta`.
+/// `WORLD_ENTITY_UPDATE` of the player's own entity `entity` with `delta`.
 fn own_update(entity: EntityId, delta: &Delta) -> RawMessage {
     let mut update = UpdateBuilder::new();
     update.push_delta(delta);
@@ -447,7 +426,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_history_keeps_ten_worlds_each_once_the_last_entered_last() {
+    fn history_keeps_ten_worlds() {
         let mut history = Vec::new();
         for world in 0..12 {
             history = visited(history, -world, format!("w{world}"), world);

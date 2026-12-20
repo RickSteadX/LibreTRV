@@ -12,7 +12,7 @@ const HOUR: i64 = 3_600_000;
 
 /// Content whose seed `seed` grows in four hours into the garden plant `plant`, which needs no
 /// water and is ready each game day, its upkeep the install's 0x1DE: setany(clubpermission 27,
-/// worldtype but 11). The seed holds the install's seeds' placement rules, 5 (OBSERVED).
+/// worldtype but 11). The seed holds the install's seeds' placement rules, 5.
 fn garden_content(seed: &str, plant: &str) -> Arc<libretrv_world::WorldContent> {
     let mut plants = seeds(&[seed, plant]);
     plants.items[1].kind = 64;
@@ -68,11 +68,11 @@ fn garden_content(seed: &str, plant: &str) -> Arc<libretrv_world::WorldContent> 
 /// max-gardening text, and another member, its rank's Gardening taken, cannot harvest the ready
 /// plant, which the planter then harvests (logged 48).
 #[test]
-fn a_member_plants_to_the_cap_and_one_without_gardening_cannot_harvest() {
+fn member_plants_to_cap() {
     let (seed, flower) = ("item/plantseed/zq_flower", "plant/zq_flower");
     let (mut f, [master, member, captain], club, world, _) =
         clubs_fixture_over(garden_content(seed, flower));
-    // The cap lowered to 2 (data/clubs.yaml world.garden_cap: 500, OBSERVED).
+    // The cap lowered to 2 (data/clubs.yaml world.garden_cap: 500, seen).
     let clubs = Arc::clone(f.host.clubs.as_ref().unwrap());
     let mut data = clubs.read().unwrap().data().clone();
     data.world.garden_cap = 2;

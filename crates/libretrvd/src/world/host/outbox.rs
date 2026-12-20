@@ -1,22 +1,5 @@
 //! The outboxes that carry the world host's frames to each player's game and map-data
 //! connections.
-//!
-//! Events go back through each player's [`Outbox`], bounded in frames and bytes, which the host
-//! fills through a [`Lane`] and never waits on. Past half the outbox's frames or bytes, or past
-//! [`LaneSettings::latency`] of what the connection drains a second ([`OutboxReader::wrote`]),
-//! messages wait in the lane, and go out joined, in order, as soon as it is back under; the host
-//! flushes every lane at each tick. While they wait, a newer movement relay replaces the older one
-//! of the same entity ([`relay_key`]): its velocity, its turn, its transform or a health step,
-//! nothing else. So a client that keeps reading misses nothing. Only once what waits passes the
-//! outbox's byte limit (the client stopped reading) are its lossy messages dropped, and if that is
-//! not enough the connection closes; the client reconnects with a fresh view. One slow client
-//! therefore never stalls the others. Each lane counts what it did, for `server.metrics`
-//! ([`Lane::take_counts`]).
-//!
-//! A lane sends what it is given at once, or, with [`LaneSettings::per_think`]
-//! (`network.frame_per_think`), only at the tick's flush: a player's world events of one think then
-//! go in one frame, as the official server sent one world frame per tick of about 40.7 ms
-//! (OBSERVED, docs/research/s7-net-events.md section 3.5).
 
 use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
@@ -36,22 +19,22 @@ use crate::world::net_event;
 pub(crate) const OUTBOX_MESSAGES: usize = 512;
 
 /// Most bytes (encoded messages) one player's outbox holds: 1 MiB. A transform update is under 64
-/// bytes and a class change some kilobytes; ours, not a protocol value.
+/// bytes and a class change some kilobytes, not a protocol value.
 pub(crate) const OUTBOX_BYTES: usize = 1024 * 1024;
 
-/// Most frames one player's map-data outbox holds ([`map_outbox`]); ours.
+/// Most frames one player's map-data outbox holds ([`map_outbox`]).
 pub(crate) const MAP_OUTBOX_FRAMES: usize = 1024;
 
-/// Most bytes one player's map-data outbox holds: a map column is 1.7 to 7.6 KB compressed
-/// (OBSERVED), so this is a few hundred of them; ours.
+/// Most bytes one player's map-data outbox holds: a map column is 1.7 to 7.6 KB compressed,
+/// so this is a few hundred of them.
 pub(crate) const MAP_OUTBOX_BYTES: usize = 2 * 1024 * 1024;
 
-/// Most bytes of the messages a [`Lane`] joins in one frame (ours). The official world frames
-/// reached 1.37 MB before deflating (OBSERVED, the S1 golden).
+/// Most bytes of the messages a [`Lane`] joins in one frame. The official world frames
+/// reached 1.37 MB before deflating (the S1 capture).
 pub(crate) const FRAME_BYTES: usize = crate::world::build::MAP_FRAME_BYTES;
 
 /// Most messages a [`Lane`] joins in one frame: the official server sent up to 431 in a world
-/// frame and 423 in a map-data frame (OBSERVED, the S1 and hub-world goldens); ours, under both.
+/// frame and 423 in a map-data frame (the S1 and hub-world captures), under both.
 pub(crate) const FRAME_MESSAGES: usize = 400;
 
 /// How a [`Lane`] hands its messages to the outbox.
@@ -114,11 +97,11 @@ struct DrainMeter {
     busy: Duration,
 }
 
-/// How often the drain is measured anew ([`OutboxReader::wrote`]); ours.
+/// How often the drain is measured anew ([`OutboxReader::wrote`]).
 const DRAIN_WINDOW: Duration = Duration::from_secs(1);
 
 /// The share of a window the connection must spend in its writes for the socket to count as what
-/// holds it back, as a divisor: a tenth; ours. Below it the drain counts as unknown and binds
+/// holds it back, as a divisor: a tenth. Below it the drain counts as unknown and binds
 /// nothing.
 const DRAIN_BUSY_DIVISOR: u32 = 10;
 
@@ -214,7 +197,7 @@ impl Outbox {
     }
 }
 
-/// The host's end of a player's outbox, with the messages waiting for it (module docs).
+/// The host's end of a player's outbox, with the messages waiting for it.
 pub(crate) struct Lane {
     outbox: Outbox,
     settings: LaneSettings,
@@ -292,9 +275,7 @@ impl Lane {
     }
 
     /// Sends what waits while the outbox holds at most half its frames and bytes and drains within
-    /// [`LaneSettings::latency`], in order ([`Lane::take_frame`]). When what is left passes the
-    /// outbox's byte limit, drops the lossy messages, and closes the connection if that is not
-    /// enough: the client stopped reading.
+    /// [`LaneSettings::latency`], in order ([`Lane::take_frame`]).
     pub(crate) fn flush(&mut self) -> Pushed {
         let pushed = self.push_waiting();
         if self.settings.per_think {
@@ -473,10 +454,7 @@ impl OutboxReader {
     }
 
     /// The connection wrote frames of `bytes` (their messages' bytes, as the outbox counts them)
-    /// in `took`: what the host's lane measures [`LaneSettings::latency`] against. Over each
-    /// [`DRAIN_WINDOW`], the bytes written per second spent writing, while the writes took at
-    /// least a [`DRAIN_BUSY_DIVISOR`]th of it (the socket held the connection back); otherwise
-    /// none, and nothing binds.
+    /// in `took`: what the host's lane measures [`LaneSettings::latency`] against.
     pub(crate) fn wrote(&mut self, bytes: usize, took: Duration) {
         let meter = &mut self.meter;
         meter.bytes = meter.bytes.saturating_add(bytes as u64);
@@ -499,7 +477,7 @@ impl OutboxReader {
         };
     }
 
-    /// Cancelled when the client stopped reading (module docs): the connection closes.
+    /// Cancelled when the client stopped reading: the connection closes.
     pub(crate) fn fell_behind(&self) -> &CancellationToken {
         &self.behind
     }
@@ -527,7 +505,7 @@ mod tests {
     /// `network.frame_per_think`: what a think gives a lane goes at the tick's flush, in one
     /// frame, a newer relay of an entity in place of the older one.
     #[test]
-    fn a_per_think_lane_sends_a_think_s_messages_in_one_frame_at_the_flush() {
+    fn think_lane_sends_one_frame() {
         let (outbox, mut reader) = outbox();
         let settings = LaneSettings {
             per_think: true,
@@ -552,7 +530,7 @@ mod tests {
     /// wait in the lane, where a newer one replaces the older; nothing reliable is lost, and once
     /// the connection took what was queued, what waits goes.
     #[test]
-    fn past_the_latency_bound_relays_wait_and_are_replaced() {
+    fn late_relays_are_replaced() {
         let (outbox, mut reader) = outbox();
         let settings = LaneSettings {
             per_think: false,

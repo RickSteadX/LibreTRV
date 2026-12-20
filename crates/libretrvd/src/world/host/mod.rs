@@ -1,67 +1,7 @@
-//! The world host: libretrv-world's [`Registry`] with every world instance, plus what trvd adds
-//! around it: the outbox that carries each player's events to its game connection, the movement
-//! relay, and the translation of libretrv-world's events into wire messages ([`crate::protocol`]).
-//!
-//! The host is split by concern: the outboxes (the `outbox` module), the encode table and what
-//! the others are shown of a player (`encode`), the map data and the cells shown (`mapdata`), a
-//! player's craft (`crafting`) and upgrade (`forge`), and the pass-throughs of the admin socket,
-//! trvd's domain operations and the admin chat commands (`admin`). The players' requests and
-//! the delivery of the encode table's frames are here.
-//!
-//! # Threading and flow control
-//!
-//! The host lives on the store thread ([`crate::store_actor`]) next to the store it writes, so
-//! world logic and SQLite never run on the async runtime. A connection awaits its requests, one in
-//! flight, and posts its movement ticks, at most [`TICKS_IN_FLIGHT`] per session.
-//!
-//! # Movement
-//!
-//! The real client moves with the `MovementUpdate` net event (OBSERVED,
-//! docs/research/s1-gameplay-messages.md section 3.1), which the game connection posts as a
-//! [`Tick`]; libretrv-world keeps the position and names who should hear of it. They get a
-//! `SetVelocity` of the mover once its velocity differs from the one they were last told by more
-//! than [`Relaying::velocity_deadband`] (1 block a second, the client authority's own rule, FACT
-//! `FUN_1408fa410` and `DAT_141364138`; 99.7 % of the official relays' consecutive pairs differ by
-//! more, OBSERVED in the 103-473 capture of 2026-11-26) and once at its stop (the client's motion
-//! step moves the player by it, FACT, `FUN_1408fa410`; the official relay sent it about every
-//! 41 ms while the player moved, OBSERVED, docs/research/s7-net-events.md section 3.5), and
-//! its transform at the first update, at a stop and every [`TRANSFORM_PERIOD`], or at once past
-//! [`MAX_DRIFT`]. A velocity goes along only when finite and at most [`MAX_SPEED`]. The mover's
-//! relay is built once and given to each player in range.
-//!
-//! # Block edits
-//!
-//! A player's build requests ([`build::BuildRequest`]) reach [`WorldHost::build`]: a block placed
-//! or taken away is libretrv-world's edit, sent to every player of the world on its map-data
-//! connection, and a refused edit sends the editor alone the cell as the world holds it
-//! ([`libretrv_world::Instance::cell_at`]): where the world shows its generated terrain and the hub
-//! has the entry's columns ([`MapStream`], with or without streaming), the model's own cell, in the
-//! variant in force. The entry's map data holds none of the world's stored edits, so a player
-//! entering gets them after it, nearest first, at most [`build::MAX_ENTRY_EDITS`]. libretrv-world
-//! decides damage and regrowth ([`libretrv_world::wear`]); the host gives it the block tool
-//! ([`BlockTool`]), keeps the reach and sends the events.
-//!
-//! # Placed objects
-//!
-//! A held item that places an object reaches [`WorldHost::build`] as [`BuildRequest::PlaceObject`]:
-//! libretrv-world places and stores it, and every player of the world gets its spawn, the placer too
-//! (OBSERVED: the official server spawned the placed station for its placer). Objects follow their
-//! map column, as stored edits do ([`Registry::show_objects`]), and survive a restart.
-//!
-//! # Mobs alive, and combat
-//!
-//! Every [`libretrv_world::mobs::TICK`] the store thread runs [`WorldHost::think`], which runs
-//! libretrv-world's tick ([`Registry::tick`]), and the host sends its events as the encode table says.
-//! A player's attacks reach the host as [`Strike`]s, and libretrv-world decides every hit
-//! ([`Registry::strike`]); the host tells it which players the attacker sees.
-//!
-//! # Game actions
-//!
-//! What a player's actions show the others (jumps, facing, conveyances, interactions;
-//! `crate::world::actions`) is built by its game connection and handed to [`WorldHost::relay`],
-//! which delivers it to the other players of its world within libretrv-world's interest radius. An
-//! outbox holds frames, so messages that share a frame on the official wire (a jump's two events)
-//! share one here too.
+//! The world host wraps the libretrv-world [`Registry`], which holds every world instance, and adds
+//! what trvd needs around it. That is an outbox per player that carries the player's events to the
+//! game connection, and the movement relay. Also the translation of libretrv-world events into wire
+//! messages ([`crate::protocol`]).
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -239,39 +179,40 @@ pub(crate) use progress::{
 pub(crate) use tally::{DRAGONS, SOULS_ROW, row_name};
 pub(crate) use wallet::ClassBought;
 
-/// Most movement ticks of one session waiting for the store thread; ours.
+/// Maximum number of movement ticks of one session that may wait for the store thread.
 pub(crate) const TICKS_IN_FLIGHT: usize = 32;
 
-/// Fastest velocity passed on to other players, in blocks per second (the vector's length); ours.
-/// S1's falls reached about 25 blocks per second (docs/research/s1-gameplay-messages.md section
-/// 7). A client's velocity above it, or not finite, is not passed on.
+/// Fastest velocity passed on to other players, in blocks per second (the length of the vector). In
+/// S1, falls reached about 25 blocks per second.
+/// A client velocity above this, or one that is not finite, is not passed on.
 pub(crate) const MAX_SPEED: f32 = 512.0;
 
-/// How often the others get a moving player's transform: about once a second, as the official
-/// server sent a moving player's 0x2E every 1.06 s (OBSERVED, docs/research/s7-net-events.md
-/// section 3.5); one with every `MovementUpdate` rubber-banded a puppet.
+/// How often other players get a moving player's transform. The official server sent a moving
+/// player's 0x2E every 1.06 s, so we send it about
+/// once a second; sending one with every `MovementUpdate` made a puppet rubber-band.
 pub(crate) const TRANSFORM_PERIOD: std::time::Duration = std::time::Duration::from_millis(1050);
 
-/// How far, in blocks, a player may stand from where the others' clients carry it (its last
-/// transform along the velocities told since) before its transform goes at once, a teleport say;
-/// ours.
+/// How far, in blocks, a player may be from where the other clients place it (its last transform
+/// moved along the velocities sent since) before we send its transform at once, for example after a
+/// teleport.
 pub(crate) const MAX_DRIFT: f32 = 1.0;
 
-/// How the host relays movement and hands each player's world events to its connection
+/// How the host relays movement and hands each player's world events to the player's connection
 /// (`network` in trvd.yaml).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct Relaying {
-    /// The players' world lanes ([`LaneSettings`]); their map-data lanes always send at once.
+    /// The players' world lanes ([`LaneSettings`]). Their map-data lanes always send at once.
     pub(crate) lanes: LaneSettings,
-    /// A moving player's velocity goes to the others once it differs from the one they were last
-    /// told by more than this, in blocks per second (`network.velocity_deadband`); `None` sends it
-    /// with every update while the player moves. A stop always goes.
+    /// A moving player's velocity is sent to the others once it differs from the last one sent by
+    /// more than this, in blocks per second (`network.velocity_deadband`). `None` sends it with
+    /// every update while the player moves. A stop is always sent.
     pub(crate) velocity_deadband: Option<f32>,
 }
 
 impl Default for Relaying {
-    /// trvd.yaml's defaults: lanes that send at once, held back past
-    /// [`DEFAULT_OUTBOX_LATENCY`] of the drain, and the authority's deadband of 1 block a second.
+    /// The trvd.yaml defaults: lanes that send at once and are held back past
+    /// [`DEFAULT_OUTBOX_LATENCY`] of the drain, and the client authority's deadband of 1 block per
+    /// second.
     fn default() -> Self {
         Self {
             lanes: LaneSettings {
@@ -283,18 +224,17 @@ impl Default for Relaying {
     }
 }
 
-/// The client authority's `SetVelocity` threshold, in blocks per second (FACT, `FUN_1408fa410`,
-/// `DAT_141364138`): `network.velocity_deadband`'s default.
+/// The `SetVelocity` threshold of the client authority, in blocks per second (`FUN_1408fa410`,
+/// `DAT_141364138`). This is the default of `network.velocity_deadband`.
 pub(crate) const DEFAULT_VELOCITY_DEADBAND: f32 = 1.0;
 
-/// `network.outbox_latency_ms`'s default: about a quarter second of what the connection drains
-/// (potato study net.md section 2, finding 4; ours).
+/// The default of `network.outbox_latency_ms`: about a quarter second of what the connection drains.
 pub(crate) const DEFAULT_OUTBOX_LATENCY: std::time::Duration =
     std::time::Duration::from_millis(250);
 
-/// Whether a velocity `now` must be told to the others, who were last told `told` (`f32` bits):
-/// at the first, at a stop, and past `deadband` of difference, or at any change without one
-/// ([`Relaying::velocity_deadband`]).
+/// Returns whether the velocity `now` must be sent to the others, who last got `told` (`f32` bits).
+/// It is due at the first update, at a stop, and past `deadband` of difference, or at any change
+/// when there is no deadband ([`Relaying::velocity_deadband`]).
 fn velocity_due(told: Option<[u32; 3]>, now: [f32; 3], deadband: Option<f32>) -> bool {
     let Some(told) = told else {
         return true;
@@ -309,7 +249,7 @@ fn velocity_due(told: Option<[u32; 3]>, now: [f32; 3], deadband: Option<f32>) ->
     }
 }
 
-/// One movement tick on its way to the host. Holding it holds one of its session's
+/// One movement tick on its way to the host. Holding it holds one of the session's
 /// [`TICKS_IN_FLIGHT`] slots.
 pub(crate) struct Tick {
     session: SessionId,
@@ -320,7 +260,7 @@ pub(crate) struct Tick {
     time: f64,
     /// Whether a teleport, a respawn or an interaction just before excuses a far move (`motion`).
     excused: bool,
-    /// When its `MovementUpdate` arrived.
+    /// When the `MovementUpdate` arrived.
     arrived: Instant,
     _slot: TickSlot,
 }
@@ -330,7 +270,7 @@ impl Tick {
         self.arrived
     }
 
-    /// This tick, its move excused when `excused` (`motion`).
+    /// Returns this tick with its move excused when `excused` is set (`motion`).
     #[must_use]
     pub(crate) fn excused(mut self, excused: bool) -> Self {
         self.excused = excused;
@@ -351,8 +291,8 @@ impl Drop for TickSlot {
 pub(crate) struct TickGate(Arc<AtomicUsize>);
 
 impl TickGate {
-    /// A tick for the host from a `MovementUpdate`, or `None` when [`TICKS_IN_FLIGHT`] are
-    /// already waiting.
+    /// Returns a tick for the host from a `MovementUpdate`, or `None` when [`TICKS_IN_FLIGHT`]
+    /// ticks are already waiting.
     pub(crate) fn tick(&self, session: SessionId, update: &MovementUpdate) -> Option<Tick> {
         if self.0.fetch_add(1, Ordering::AcqRel) >= TICKS_IN_FLIGHT {
             self.0.fetch_sub(1, Ordering::AcqRel);
@@ -371,8 +311,8 @@ impl TickGate {
     }
 }
 
-/// `velocity` if it is finite and at most [`MAX_SPEED`] long. libretrv-world checks the position;
-/// the velocity goes to the other players unread, so it is checked here.
+/// Returns `velocity` if it is finite and at most [`MAX_SPEED`] long. libretrv-world checks the
+/// position, but the velocity goes to the other players unread, so we check it here.
 fn plausible_velocity(velocity: [f32; 3]) -> Option<[f32; 3]> {
     let [x, y, z] = velocity;
     let speed = (x * x + y * y + z * z).sqrt();
@@ -384,12 +324,12 @@ fn plausible_velocity(velocity: [f32; 3]) -> Option<[f32; 3]> {
 pub(crate) enum Seat {
     /// A game client.
     Client,
-    /// A puppet trvd runs itself (`crate::world::puppets`); a hidden one is shown to puppets
-    /// only.
+    /// A puppet that trvd runs (`crate::world::puppets`). A hidden puppet is shown only to other
+    /// puppets.
     Puppet { visible: bool },
 }
 
-/// A player entering a world at its `WORLD_READY`, or a puppet.
+/// A player entering a world at `WORLD_READY`, or a puppet.
 pub(crate) struct Join {
     pub(crate) world: WorldId,
     pub(crate) session: SessionId,
@@ -397,90 +337,90 @@ pub(crate) struct Join {
     /// The entity id handed out at the world login (unique across worlds).
     pub(crate) entity: EntityId,
     pub(crate) outbox: Outbox,
-    /// The map-data connection's outbox ([`map_outbox`]); `None` for a puppet.
+    /// The outbox of the map-data connection ([`map_outbox`]); `None` for a puppet.
     pub(crate) map: Option<Outbox>,
     pub(crate) seat: Seat,
-    /// The ids of the entities its own entity's bar embeds (its abilities and chosen
-    /// collectables), the same the others' entity of it names ([`HubEntry::others_entity`]).
+    /// The ids of the entities embedded in the bar of the player's own entity (its abilities and
+    /// chosen collectables). The entity that other players see for this player names the same ids
+    /// ([`HubEntry::others_entity`]).
     pub(crate) embedded: Vec<u64>,
-    /// The name the others' view shows instead of the account's display name (a puppet's
-    /// `puppet.add` name); `None` for a client.
+    /// The name other players see instead of the account's display name (a puppet's `puppet.add`
+    /// name); `None` for a client.
     pub(crate) shown_name: Option<String>,
-    /// Its world's clock (a client's instance's); `None` for a puppet. The host keeps the first it
-    /// gets of each world for the spawns that carry the world's time
+    /// The world clock of the client's instance; `None` for a puppet. The host keeps the first
+    /// clock it gets for each world, for the spawns that carry the world time
     /// ([`WorldHost::world_time_at`]).
     pub(crate) clock: Option<Arc<WorldClock>>,
-    /// When its login began, its AS session's start; `None` for a puppet, whose login is now.
+    /// When the login began (the start of the AS session); `None` for a puppet, which logs in now.
     pub(crate) started: Option<std::time::SystemTime>,
 }
 
 /// What the adventure world of a tier and the Sky Realm are made of besides their tier, seed and
-/// recipe (docs/worldgen.md sections 6 to 8 and 11): the fixed parts of its
-/// columns' chunks, the decorations its ground grows, the Sky Realm's arrival island, and how far
-/// its columns stream.
+/// recipe. That is the fixed parts of the column chunks, the decorations the ground grows, the
+/// arrival island of the Sky Realm, and how far columns stream.
 #[derive(Clone)]
 pub(crate) struct AdventureGrounds {
-    /// The fixed parts: the hub's model's when the hub has map columns, else blank ones.
+    /// The fixed parts: those of the hub model when the hub has map columns, else blank ones.
     pub(crate) template: ShellTemplate,
     /// The install's decorations; none on content without them.
     pub(crate) decorations: Arc<Decorations>,
-    /// The dungeon kits its ground places; none on content without them.
+    /// The dungeon kits the ground places; none on content without them.
     pub(crate) dungeons: Kits,
-    /// The Shadow Tower, whose lobby a [`WorldKind::TowerLobby`] world stands on.
+    /// The Shadow Tower. A [`WorldKind::TowerLobby`] world is built on its lobby.
     pub(crate) tower: Option<Arc<Tower>>,
-    /// The Sky Realm's arrival island, the dungeon archive's blueprint read as a one-piece kit,
-    /// with where its cells come from; without it the Sky Realm stands on a stand-in
+    /// The arrival island of the Sky Realm (the dungeon archive's blueprint read as a one-piece
+    /// kit) with the source of its cells. Without it the Sky Realm uses a stand-in
     /// (`libretrv_world::adventure::sky`).
     pub(crate) arrival: Option<(Arc<libretrv_content::dungeon::Kit>, Arc<dyn PieceSource>)>,
     /// The blueprint stamped over a Sky Realm lair whose quest ends, and over a Large in a world
-    /// whose file says (`libretrv_world::dungeon_runs::end_marks`).
+    /// whose file asks for it (`libretrv_world::dungeon_runs::end_marks`).
     pub(crate) marker: Option<Arc<libretrv_content::blueprint::Blueprint>>,
-    /// The spawn pads of its starting zones (`libretrv_world::adventure::shrines`); without
-    /// them no shrine stands.
+    /// The spawn pads of the starting zones (`libretrv_world::adventure::shrines`). Without them
+    /// there are no shrines.
     pub(crate) shrines: Option<Arc<libretrv_world::adventure::shrines::ShrinePads>>,
-    /// The delves' room templates (`world.delve_rooms`); without them trvd's own
+    /// The delve room templates (`world.delve_rooms`). Without them trvd uses its built-in rooms
     /// (`libretrv_world::delves::ground::fallback`).
     pub(crate) delve_rooms: Option<Arc<libretrv_world::delves::ground::templates::Rooms>>,
-    /// The caves' kits (`world.dungeon_archive`, with `world.geode_caves` on); without them a
-    /// cave stands on its ground's own (`libretrv_world::geode::ground`).
+    /// The cave kits (`world.dungeon_archive`, with `world.geode_caves` on). Without them a cave
+    /// falls back to the default of its ground (`libretrv_world::geode::ground`).
     pub(crate) cave_kits: Option<Arc<libretrv_world::geode::ground::CaveKits>>,
-    /// `world.geode_caves`: the geode hub's cave portals lead in (`geode::travel`).
+    /// `world.geode_caves`: whether the cave portals of the geode hub lead anywhere
+    /// (`geode::travel`).
     pub(crate) geode_caves: bool,
-    /// The adventure2 worlds whose placed portals lead in (`world.everdark`, `world.drowned`,
+    /// The adventure2 worlds that placed portals lead into (`world.everdark`, `world.drowned`,
     /// `world.skylands`; [`crate::travel::portal_destination`]).
     pub(crate) adventure2: Vec<libretrv_world::worlds::WorldKey>,
-    /// The event calendar, whose live events at a world's making are in force in its zones
-    /// ([`AdventureGround::with_events`]) and its dungeons' draw.
+    /// The event calendar. The events live when a world is made apply in its zones
+    /// ([`AdventureGround::with_events`]) and in the draw of its dungeons.
     pub(crate) calendar: Arc<Calendar>,
-    /// Its columns past the entry's go to a player as it walks, within this radius.
+    /// Columns past the entry's are streamed to a walking player within this radius.
     pub(crate) stream: StreamSettings,
-    /// The size of its ore nodes, the config's in place of data/tuning.yaml's.
+    /// The size of ore nodes. The config value replaces the one in data/tuning.yaml.
     pub(crate) ore_scale: Option<libretrv_world::adventure::ore::NodeScale>,
-    /// The threads that make its generated columns ahead of the stream
-    /// ([`libretrv_world::ground_pool`]); none in tests, which make a column when it is sent.
+    /// The threads that generate columns ahead of the stream ([`libretrv_world::ground_pool`]).
+    /// None in tests, which make a column when it is sent.
     pub(crate) pool: Option<Arc<GroundPool>>,
-    /// The deflate level of the columns its terrains encode (`world.column_deflate_level`).
+    /// The deflate level of the columns the terrains encode (`world.column_deflate_level`).
     pub(crate) column_level: u32,
-    /// The geode hub (`world.geode_hub`), which the factory makes beside these; without it a
-    /// geode hub world is no instance and its visits are refused (`crate::travel`).
+    /// The geode hub (`world.geode_hub`), which the factory makes beside these. Without it a geode
+    /// hub world has no instance and visits to it are refused (`crate::travel`).
     pub(crate) geode: Option<GeodeGround>,
 }
 
-/// The geode hub trvd serves when `world.geode_hub` names its capture (`crate::travel`): its
-/// entry with the players built in, and its ground, the entry's and the captured columns with
-/// flat ground beyond, as the hub's (no generated ground), every block protected and no mob.
+/// The geode hub that trvd serves when `world.geode_hub` names its capture (`crate::travel`): the
+/// entry with players built in, and the ground.
 #[derive(Clone)]
 pub(crate) struct GeodeGround {
-    /// What a player entering it gets: its captured entry ([`HubEntry::sibling`]).
+    /// What a player entering the geode hub gets: its captured entry ([`HubEntry::sibling`]).
     pub(crate) entry: Arc<HubEntry>,
-    /// Its terrain and its columns' block-entity updates, streamed as the hub's are.
+    /// The terrain and the block-entity updates of the columns, streamed like the hub's.
     pub(crate) map: MapStream,
-    /// The blocks its columns cover ([`columns::extent`]): its bounds and its one protected area.
+    /// The blocks the columns cover ([`columns::extent`]): the bounds and the one protected area.
     pub(crate) bounds: Aabb,
 }
 
 impl AdventureGrounds {
-    /// Blank fixed parts, no decorations and the default radius: trvd's tests.
+    /// Blank fixed parts, no decorations and the default radius, for trvd's tests.
     #[cfg(test)]
     pub(crate) fn blank() -> Self {
         Self {
@@ -504,8 +444,8 @@ impl AdventureGrounds {
         }
     }
 
-    /// `terrain`, with its generated columns made by the pool, if there is one, at the column
-    /// deflate level.
+    /// Returns `terrain` with its generated columns made by the pool, if there is one, at the
+    /// column deflate level.
     fn pooled(&self, terrain: ColumnTerrain) -> ColumnTerrain {
         if let Some(pool) = &self.pool {
             terrain.attach_pool(pool);
@@ -514,12 +454,9 @@ impl AdventureGrounds {
         terrain
     }
 
-    /// The terrain of the adventure world `world`: its ground ([`AdventureGround`]), its ore
-    /// nodes at the config's scale or `content`'s tuning's, with its cornerstone lots by
-    /// `content`'s data, a Sky Realm's arrival island and an adventure world's spawn shrines,
-    /// behind a model of
-    /// map columns of `content`'s blocks, whose entry sends the columns around the spawn
-    /// ([`columns::adventure_entry`]).
+    /// Returns the terrain of the adventure world `world`: the ground ([`AdventureGround`]), ore
+    /// nodes at the configured scale or at `content`'s tuning, cornerstone lots from `content`'s
+    /// data, a Sky Realm's arrival island and an adventure world's spawn shrines.
     pub(crate) fn terrain(
         &self,
         world: TierWorld,
@@ -527,7 +464,8 @@ impl AdventureGrounds {
         content: &WorldContent,
     ) -> Result<ColumnTerrain, WorldError> {
         let scale = (self.ore_scale).unwrap_or(content.data.tuning().ore.node_scale);
-        // The events on at its making, the entry's too (`crate::world::adventure_entry`).
+        // The events live when the world is made; the entry uses them too
+        // (`crate::world::adventure_entry`).
         let live = self.calendar.live_at(crate::tower::now_ms());
         let mut ground = AdventureGround::new(world, self.template.clone())?
             .with_ore_scale(scale)
@@ -570,9 +508,9 @@ impl AdventureGrounds {
     }
 }
 
-/// The setup of the geode hub, `geode`: the hub's `config` within its columns' extent, its
-/// captured terrain, streamed as the hub's are when streaming is on, every block protected (ours:
-/// the official one refused building, INFERRED as in the hub), nothing placed and no residents.
+/// Returns the setup of the geode hub `geode`: the hub's `config` within the extent of its columns,
+/// its captured terrain (streamed like the hub's when streaming is on), every block protected,
+/// nothing placed and no residents.
 fn geode_setup(
     geode: &GeodeGround,
     config: &libretrv_world::InstanceConfig,
@@ -593,9 +531,9 @@ fn geode_setup(
     }
 }
 
-/// The creatures of `entry` that walk about, on the hub's captured ground
-/// ([`libretrv_world::npcs`]): its spawns whose prefab has the `wanderer` brain, with their
-/// entity and where they stand.
+/// Returns the creatures of `entry` that walk about on the hub's captured ground
+/// ([`libretrv_world::npcs`]): the spawns whose prefab has the `wanderer` brain, with their entity
+/// and position.
 fn entry_walkers(entry: &HubEntry, content: &WorldContent) -> Vec<(EntityId, [f32; 3])> {
     let walks = |prefab: String| {
         let prefab = prefab.trim_start_matches('!').to_owned();
@@ -610,13 +548,8 @@ fn entry_walkers(entry: &HubEntry, content: &WorldContent) -> Vec<(EntityId, [f3
         .collect()
 }
 
-/// The setup of a club's world `spec`, made with the template of `version` and its terraformed
-/// zones ([`libretrv_world::club_world`], [`libretrv_world::terraform`]), streamed as an
-/// adventure world within `config`'s settings, with no residents, dungeons or traps: template 1's
-/// flat ground, template 2's land and sea from the adventure world-gen with `adventure`'s
-/// decorations and ore nodes at an adventure world's scale, or a vault club's island on empty sky.
-/// A vault club's world holds data/clubs.yaml's `vault_objects` and has every block protected, as
-/// the Shadow Tower's lobby is (WIKI: a vault club's world is not modifiable).
+/// Returns the setup of the club world `spec`, made with the template of `version` and its
+/// terraformed zones ([`libretrv_world::club_world`], [`libretrv_world::terraform`]).
 fn club_setup(
     content: &WorldContent,
     adventure: &AdventureGrounds,
@@ -629,7 +562,7 @@ fn club_setup(
     let vault = spec.kind == WorldKind::VaultClub;
     let terraformed = libretrv_world::terraform::zones_of(spec.terraformed);
     let template = ClubTemplate::of(data, version, vault)?.with_terraformed(terraformed);
-    // A club's world's row holds its club's id as its seed (libretrv-store).
+    // The row of a club world holds the club id as its seed (libretrv-store).
     let club = libretrv_world::clubs::ClubId(spec.seed.unwrap_or_default());
     let column = template.spawn_column(club);
     let entry = columns::adventure_entry(column);
@@ -678,8 +611,8 @@ fn club_setup(
     })
 }
 
-/// What a host is made of and set up with (`crate::server`): the store thread's, and each world
-/// thread's, which [`HostRecipe::build`] makes alike. Cheap to clone.
+/// What a host is made of and set up with (`crate::server`). [`HostRecipe::build`] makes the store
+/// thread's host and each world thread's host the same way. Cheap to clone.
 #[derive(Clone)]
 pub(crate) struct HostRecipe {
     pub(crate) content: Arc<WorldContent>,
@@ -688,7 +621,8 @@ pub(crate) struct HostRecipe {
     pub(crate) map: Option<MapStream>,
     pub(crate) adventure: AdventureGrounds,
     pub(crate) starter_class: Option<ClassId>,
-    /// libretrv-world's one counter of entity ids, shared by every host ([`WorldHost::start`]).
+    /// The single libretrv-world counter of entity ids, shared by every host
+    /// ([`WorldHost::start`]).
     pub(crate) ids: EntityIds,
     pub(crate) lifetime: Option<std::time::Duration>,
     pub(crate) stream_pacing: StreamPacing,
@@ -704,16 +638,17 @@ pub(crate) struct HostRecipe {
     pub(crate) snap_back: bool,
     /// `world.email_opt_in` (`adventures`).
     pub(crate) email_opt_in: bool,
-    /// The config switches on (`crate::reach::on`), which `auto_complete` rows wait for.
+    /// The config switches that are on (`crate::reach::on`), which `auto_complete` rows wait for.
     pub(crate) switches: BTreeSet<Switch>,
     pub(crate) contests: Option<Arc<Contests>>,
     pub(crate) admins: Vec<AccountId>,
     pub(crate) catalog: Arc<Catalog>,
     pub(crate) mobs: Option<Arc<MobCatalog>>,
     pub(crate) tower: Option<(Arc<Tower>, UnboundedSender<crate::tower::Ask>)>,
-    /// Where the world changes placed portals ask for go ([`crate::travel::serve_trips`]).
+    /// Where world changes requested by placed portals go ([`crate::travel::serve_trips`]).
     pub(crate) trips: UnboundedSender<crate::travel::Trip>,
-    /// Where the clubs whose fixtures a host changed go ([`crate::clubs::serve_fixture_news`]).
+    /// Where the clubs whose fixtures a host changed are sent
+    /// ([`crate::clubs::serve_fixture_news`]).
     pub(crate) club_news: UnboundedSender<libretrv_store::ClubId>,
     /// Where the lines for every player go ([`crate::broadcasts::serve`]).
     pub(crate) shouts: crate::broadcasts::Shouts,
@@ -725,17 +660,17 @@ pub(crate) struct HostRecipe {
     pub(crate) served: libretrv_world::ServedWorlds,
     /// The club book, shared with `crate::clubs` ([`WorldHost::set_clubs`]).
     pub(crate) clubs: libretrv_world::clubs::SharedClubs,
-    /// Where the hosts' club log entries and club experience go (`crate::clubs::serve_posts`).
+    /// Where club log entries and club experience from the hosts go (`crate::clubs::serve_posts`).
     pub(crate) club_posts: UnboundedSender<crate::clubs::ClubPost>,
-    /// The hourly challenges' schedule, built once at the start, and the admin's hold on it, one
-    /// cell for every host.
+    /// The schedule of the hourly challenges, built once at the start, and the admin's hold on it;
+    /// one cell shared by every host.
     pub(crate) schedule: Arc<Schedule>,
     pub(crate) challenge_override: Arc<Mutex<Override>>,
-    /// The PvP match whose lobby the hub's portal leads to, one cell for every host (`pvp`).
+    /// The PvP match whose lobby the hub portal leads to; one cell shared by every host (`pvp`).
     pub(crate) pvp_open: Arc<Mutex<Option<OpenMatch>>>,
-    /// The live events, built once at the start from the hub entry's; `None` without them.
+    /// The live events, built once at the start from the hub entry; `None` without them.
     pub(crate) live_events: Option<Arc<EventSchedule>>,
-    /// The coin games trvd plays, `None` without the dungeon archive.
+    /// The coin games trvd runs; `None` without the dungeon archive.
     pub(crate) minigames: Option<Arc<crate::world::content::Minigames>>,
     /// The server's telemetry, which each host counts into ([`WorldHost::set_telemetry`]).
     pub(crate) telemetry: Arc<crate::telemetry::Telemetry>,
@@ -746,9 +681,9 @@ pub(crate) struct HostRecipe {
 }
 
 impl HostRecipe {
-    /// A host with no world loaded ([`WorldHost::empty`]), set up.
+    /// Builds a host with no world loaded ([`WorldHost::empty`]) and sets it up.
     pub(crate) fn build(&self, store: &mut Store) -> Result<WorldHost, WorldError> {
-        // Players at any distance, as the official server replicates them.
+        // Replicate players at any distance, as the official server does.
         let mut host = WorldHost::empty(
             Arc::clone(&self.content),
             Arc::clone(&self.entry),
@@ -799,15 +734,16 @@ impl HostRecipe {
     }
 }
 
-/// What a joining player is sent before anything of its outbox ([`WorldHost::join_deferred`]):
-/// a message, or a present player's arrival still to be built.
+/// What a joining player is sent before anything from its outbox ([`WorldHost::join_deferred`]): a
+/// message, or the arrival of a present player that is still to be built.
 pub(crate) enum Direct {
     Message(RawMessage),
     Arrival(Box<Arrival>),
 }
 
 impl Direct {
-    /// The message; `None` for an arrival whose entity does not build (a bug, logged).
+    /// Builds the message; `None` for an arrival whose entity does not build (a bug, which is
+    /// logged).
     pub(crate) fn build(self) -> Option<RawMessage> {
         match self {
             Self::Message(message) => Some(message),
@@ -816,8 +752,8 @@ impl Direct {
     }
 }
 
-/// A player's `WORLD_PLAYER_FULL_DATA` before it is built ([`Arrival::build`]): what the hub
-/// entry builds the others' entity of the player from. It builds on any thread.
+/// A player's `WORLD_PLAYER_FULL_DATA` before it is built ([`Arrival::build`]): the data the hub
+/// entry builds the others' view of the player from. It can be built on any thread.
 pub(crate) struct Arrival {
     entry: Arc<HubEntry>,
     entity: u64,
@@ -827,52 +763,52 @@ pub(crate) struct Arrival {
 }
 
 impl Arrival {
-    /// The message ([`HubEntry::others_entity`], [`protocol::player_full_data_of`]); `None` when
-    /// the builder fails (a bug, logged).
+    /// Builds the message ([`HubEntry::others_entity`], [`protocol::player_full_data_of`]); `None`
+    /// when the builder fails (a bug, which is logged).
     pub(crate) fn build(&self) -> Option<RawMessage> {
         let entity = (self.entry).others_entity(&self.profile, &self.ids, self.social_id)?;
         Some(protocol::player_full_data_of(self.entity, &entity))
     }
 }
 
-/// A world as the host reports it: its store row and the block players appear on, `None` when
-/// it could not be loaded (it is then not served).
+/// A world as the host reports it: the store row and the block where players appear, which is
+/// `None` when the world could not be loaded (it is then not served).
 #[derive(Debug, Clone)]
 pub(crate) struct HostedWorld {
     pub(crate) world: World,
     pub(crate) spawn: Option<[i32; 3]>,
-    /// For an adventure world of a tier, its map's dungeons as its entry lists them
+    /// For an adventure world of a tier, the dungeons on its map as the entry lists them
     /// ([`WorldHost::entry_dungeon_map`]).
     pub(crate) dungeon_map: Option<Vec<u8>>,
-    /// For a run's world, its floor's zone level, which its entry's definition gives
+    /// For a run's world, the zone level of its floor, given by the definition in its entry
     /// (`crate::protocol::WorldDefinition::tower`).
     pub(crate) level: Option<ZoneLevel>,
-    /// The world services its entry adds to the hub's: a club's world's chests
-    /// ([`WorldHost::club_services`]), a coin game's game and scoreboard.
+    /// The world services the entry adds to the hub's: the chests of a club world
+    /// ([`WorldHost::club_services`]), and the game and scoreboard of a coin game.
     pub(crate) services: Vec<crate::world::content::ServiceEntity>,
-    /// For a coin game's or a PvP match's world, its map, which its entry's definition gives
+    /// For a coin game or PvP match world, its map, given by the definition in its entry
     /// ([`crate::world::minigame_entry`]).
     pub(crate) map: Option<GameMap>,
-    /// For a run's world, its Pinnacle's pad, zone name and lighting
-    /// ([`libretrv_world::pads::Pads::pinnacle_zone`]), which its entry's definition gives.
+    /// For a run's world, the pad, zone name and lighting of its Pinnacle
+    /// ([`libretrv_world::pads::Pads::pinnacle_zone`]), given by the definition in its entry.
     pub(crate) pinnacle: Option<libretrv_world::tower::PinnacleZone>,
-    /// For a club's world, its terraformed zones (`libretrv_world::terraform`), which its entry's
-    /// definition lists.
+    /// For a club world, its terraformed zones (`libretrv_world::terraform`), listed by the
+    /// definition in its entry.
     pub(crate) terraformed: Vec<libretrv_world::club_world::ClubZone>,
 }
 
-/// A coin game's or a PvP match's map and look, for its entry ([`crate::world::minigame_entry`]).
+/// The map and look of a coin game or PvP match, for its entry ([`crate::world::minigame_entry`]).
 #[derive(Debug, Clone)]
 pub(crate) struct GameMap {
-    /// The map's path: the challenge table's, or the archive's for a match.
+    /// The path of the map: from the challenge table, or from the archive for a match.
     pub(crate) path: String,
     /// A PvP match's scenario key and display name; `None` for a coin game.
     pub(crate) pvp: Option<[String; 2]>,
-    /// Its `pvpteams` teams.
+    /// The `pvpteams` teams of the map.
     pub(crate) teams: Vec<crate::protocol::minigames::Team>,
 }
 
-/// The client's text of placement bit 0x04 (FACT, "There is a limit to how many plants can be
+/// The client's text of placement bit 0x04 ("There is a limit to how many plants can be
 /// placed in a club").
 const MAX_GARDENING: &str = "$PlaceableNotWhenAtMaxGardening";
 
@@ -912,8 +848,8 @@ pub(crate) const COSTUMES_KEY: &str = "costumes";
 /// object from the class wire number (as text) to the list of their stems (`WorldHost::costume`).
 pub(crate) const SECONDARY_SKINS_KEY: &str = "secondary_skins";
 
-/// `profile`, whose active class is at `progress` after a level up of `levels`, as it was before:
-/// that class at the level it came from ([`HubEntry::changes`] lays both out).
+/// Returns `profile` as it was before a level up of `levels` brought its active class to
+/// `progress`: that class at the level it came from ([`HubEntry::changes`] lays out both).
 pub(crate) fn before_level_up(
     profile: &PlayerProfile,
     progress: Progress,
@@ -984,28 +920,28 @@ pub(crate) enum ClassRefusal {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ClassSwitch {
     pub(crate) class: ClassId,
-    /// Its wire number ([`ClassNumbering`]).
+    /// The wire number of the class ([`ClassNumbering`]).
     pub(crate) wire: i64,
     /// The class file stem (game vocabulary, safe to log).
     pub(crate) key: String,
     /// Whether the class changed (false when the player already had it).
     pub(crate) changed: bool,
-    /// The class's subclass, its wire number, -1 for none: the reply's `OnSubclassChangeComplete`
-    /// ([`protocol::class_switch_reply`]).
+    /// The wire number of the class's subclass, -1 for none: the `OnSubclassChangeComplete` of the
+    /// reply ([`protocol::class_switch_reply`]).
     pub(crate) subclass: i64,
-    /// The ids of the player's own entity from the switch on: its entity id and those of the
-    /// entities it embeds, fresh from the counter for the items the new class replaced
-    /// ([`HubEntry::renewed_roles`]), the others kept.
+    /// The ids of the player's own entity from the switch on: its entity id and the ids of the
+    /// entities it embeds. Items the new class replaced get fresh ids from the counter
+    /// ([`HubEntry::renewed_roles`]); the others keep theirs.
     pub(crate) ids: OwnIds,
-    /// The switcher's own update ([`HubEntry::changes`]), which its connection sends after the
-    /// reply (`crate::world::game`): empty when the class did not change, or without the
-    /// player's profile.
+    /// The update of the switcher's own entity ([`HubEntry::changes`]), which the connection sends
+    /// after the reply (`crate::world::game`). It is empty when the class did not change or there
+    /// is no player profile.
     pub(crate) own: Vec<(u64, Vec<u8>)>,
 }
 
 impl ClassSwitch {
-    /// The update of the switcher's own entity ([`ClassSwitch::own`]); `None` when the class did
-    /// not change or nothing was built.
+    /// Builds the update of the switcher's own entity ([`ClassSwitch::own`]); `None` when the class
+    /// did not change or nothing was built.
     pub(crate) fn own_update(&self) -> Option<RawMessage> {
         (self.changed && !self.own.is_empty())
             .then(|| class_switch_update(self.ids.entity, self.own.clone()))
@@ -1015,280 +951,278 @@ impl ClassSwitch {
 /// Who hears a player speak ([`WorldHost::listeners`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Listeners {
-    /// The name the others know the speaker by: its entity's, the one their clients look a chat
-    /// line's sender up by (`crate::protocol::player_line`).
+    /// The name the others know the speaker by: the name of its entity, which their clients use to
+    /// look up the sender of a chat line (`crate::protocol::player_line`).
     pub(crate) name: String,
-    /// The accounts of the game clients that hear it, in no order.
+    /// The accounts of the game clients that hear the speaker, in no order.
     pub(crate) accounts: Vec<AccountId>,
 }
 
-/// A player's attack, as its game connection reports it (module docs): libretrv-world's
-/// ([`libretrv_world::Strike`]).
+/// A player's attack as the game connection reports it ([`libretrv_world::Strike`]).
 pub(crate) use libretrv_world::Strike;
 
 /// A player's last melee swing on a bone ([`WorldHost::melee_of`]).
 #[derive(Debug, Clone, PartialEq)]
 struct LastSwing {
-    /// The ability prefab whose swings it played.
+    /// The ability prefab whose swings were played.
     ability: String,
-    /// Which of them.
+    /// Which swing of the ability.
     variant: usize,
-    /// When it began.
     began: Instant,
-    /// How fast its animation played ([`WorldHost::attack_rate`]).
+    /// How fast the animation played ([`WorldHost::attack_rate`]).
     rate: f32,
 }
 
 impl LastSwing {
-    /// How far into its animation it is at `now`, in seconds at speed 1.
+    /// Returns how far into its animation the swing is at `now`, in seconds at speed 1.
     fn elapsed(&self, now: Instant) -> f32 {
         now.saturating_duration_since(self.began).as_secs_f32() * self.rate
     }
 }
 
-/// The attack speed stat, `AttackSpeed` (FACT, the stat names of `FUN_140873600`).
+/// The attack speed stat, `AttackSpeed` (the stat names of `FUN_140873600`).
 const ATTACK_SPEED: usize = 15;
 
 /// A player in a world, as the host tracks it.
 struct Member {
     account: AccountId,
     entity: EntityId,
-    /// Its world connection's outbox.
+    /// The outbox of the world connection.
     world: Lane,
-    /// How often its lossy messages were dropped because its client stopped reading.
+    /// How often lossy messages were dropped because the client stopped reading.
     dropped: u64,
-    /// Since its world last counted it ([`WorldHost::metrics`]), beside its lanes' counts: the
-    /// movement relays its movement ticks sent ...
+    /// Since the world last counted this member ([`WorldHost::metrics`]), beside the lane counts:
+    /// the movement relays sent for its movement ticks ...
     relayed: u64,
     /// ... the map columns streamed to it ...
     streamed: u64,
-    /// ... and the times streaming found its map-data outbox too full ([`WorldTraffic`]).
+    /// ... and the times streaming found the map-data outbox too full ([`WorldTraffic`]).
     held_back: u64,
     seat: Seat,
-    /// When its login began, in milliseconds since the epoch ([`Join::started`]): what its bait is
-    /// kept with across a world change (`lootbox::BAIT_KEY`); `None` for a puppet.
+    /// When the login began, in milliseconds since the epoch ([`Join::started`]). The bait is kept
+    /// under this across a world change (`lootbox::BAIT_KEY`); `None` for a puppet.
     login: Option<u64>,
-    /// The yaw its last movement update carried (`f32` bits), so a turn goes out once.
+    /// The yaw of the last movement update (`f32` bits), so a turn is sent once.
     told_yaw: Option<u32>,
-    /// The velocity the others were last told of (`f32` bits), so a change goes out once.
+    /// The velocity last sent to the others (`f32` bits), so a change is sent once.
     told_velocity: Option<[u32; 3]>,
-    /// When the others were last told its transform ([`TRANSFORM_PERIOD`]).
+    /// When the others last got this player's transform ([`TRANSFORM_PERIOD`]).
     transform_at: Option<Instant>,
-    /// Where the others' clients have it, and when: its last transform carried along the
-    /// velocities told since ([`MAX_DRIFT`]).
+    /// Where the other clients place this player, and when: the last transform moved along the
+    /// velocities sent since ([`MAX_DRIFT`]).
     carried: Option<([f32; 3], Instant)>,
-    /// Its map-data connection's outbox, `None` for a puppet.
+    /// The outbox of the map-data connection; `None` for a puppet.
     map: Option<Lane>,
-    /// When it joined: map streaming holds its columns for a while after ([`StreamPacing`]).
+    /// When the player joined. Map streaming holds back columns for a while after that
+    /// ([`StreamPacing`]).
     joined: Instant,
-    /// When map streaming last sent it columns ([`StreamPacing::period`]).
+    /// When map streaming last sent columns ([`StreamPacing::period`]).
     streamed_at: Option<Instant>,
-    /// A teleport's columns still to go at once, as the ground pool makes them
+    /// A teleport's columns still to be sent at once, as the ground pool makes them
     /// ([`WorldHost::send_burst`]).
     burst: Option<mapdata::Burst>,
-    /// A dungeon portal's trip it took, when it goes and where ([`WorldHost::portal_trip`]).
+    /// A dungeon portal trip the player took: when it goes and where ([`WorldHost::portal_trip`]).
     trip: Option<(Instant, [f32; 3])>,
-    /// The ids of the entities its own entity embeds ([`Join::embedded`]): a class switch renews
-    /// those of the class abilities it replaces ([`ClassSwitch::ids`]), a level up those of the
-    /// abilities it unlocks, and a newly chosen collectable its own alone ([`WorldHost::equip`]).
+    /// The ids of the entities embedded in the player's own entity ([`Join::embedded`]).
     embedded: Vec<u64>,
-    /// While a level up is told: the ids its own entity had before it, which the own client and
-    /// the others still hold ([`WorldHost::strike`]).
+    /// While a level up is being sent: the ids the player's own entity had before it, which the
+    /// player's client and the others still hold ([`WorldHost::strike`]).
     level_up_ids: Option<OwnIds>,
-    /// The swaps its bar was last built with ([`WorldHost::swap_ins`]), against which an
-    /// effect's swap is told ([`WorldHost::follow_swaps`]).
+    /// The swaps the bar was last built with ([`WorldHost::swap_ins`]). An effect's swap is
+    /// compared against these ([`WorldHost::follow_swaps`]).
     swaps: BTreeMap<String, Equippable>,
-    /// What its pickers play ([`WorldHost::picks_now`]), with no slot swap laid over.
+    /// What the pickers play ([`WorldHost::picks_now`]), with no slot swap laid over.
     picks: BTreeMap<String, Pick>,
-    /// The slot swaps its player held when its bar was last told
+    /// The slot swaps the player held when the bar was last sent
     /// ([`WorldHost::follow_slot_swaps`]).
     slot_swaps: Vec<HeldSwap>,
-    /// The polymorph its player wore when its look was last told ([`WorldHost::follow_form`]).
+    /// The polymorph the player wore when its look was last sent ([`WorldHost::follow_form`]).
     form: Option<Polymorph>,
-    /// The key of the conveyance form its player holds ([`WorldHost::start_form`]).
+    /// The key of the conveyance form the player holds ([`WorldHost::start_form`]).
     shape: Option<String>,
-    /// Its client mounted in the form, which then ends when the client is off again
+    /// Whether the client mounted while in the form. The form then ends when the client dismounts
     /// ([`WorldHost::ride_while_blocked`]).
     leaving: bool,
-    /// What its fuel pickers were last told to play, by key, none when absent
+    /// What the fuel pickers were last sent to play, by key; none when absent
     /// ([`WorldHost::follow_fuel_picks`]).
     fuel_picks: BTreeMap<String, String>,
-    /// The use its last picker's begin started ([`WorldHost::picked_begin`]).
+    /// The use that the last picker begin started ([`WorldHost::picked_begin`]).
     picked: Option<PickedUse>,
     /// The name the others see instead of the display name ([`Join::shown_name`]).
     shown_name: Option<String>,
-    /// Its last melee swing on a bone ([`WorldHost::melee_of`]).
+    /// The last melee swing on a bone ([`WorldHost::melee_of`]).
     swing: Option<LastSwing>,
-    /// The collectables it chose, by kind, as the store keeps them ([`COLLECTIONS_KEY`]): read
-    /// at the join and kept with each choice, so that its own entity and the others' view of it
-    /// hold the same ones.
+    /// The collectables the player chose, by kind, as the store keeps them ([`COLLECTIONS_KEY`]).
+    /// They are read at the join and stored with each choice, so the player's own entity and the
+    /// others' view of it hold the same ones.
     selected: BTreeMap<i64, String>,
-    /// The collectables it starred, as the store keeps them (`collections`'s
-    /// [`collections::FAVORITES_KEY`]): read at the join and kept with each star.
+    /// The collectables the player starred, as the store keeps them
+    /// ([`collections::FAVORITES_KEY`]). Read at the join and stored with each star.
     favorites: crate::world::content::Favorites,
-    /// The emblems it put in the flask's two slots, as the store keeps them (`flask`'s
-    /// [`flask::FLASK_KEY`]): read at the join and kept with each placement.
+    /// The emblems in the flask's two slots, as the store keeps them ([`flask::FLASK_KEY`]). Read
+    /// at the join and stored with each placement.
     emblems: [String; 2],
-    /// The styles it put over its gear, as the store keeps them ([`STYLES_KEY`]).
+    /// The styles put over the player's gear, as the store keeps them ([`STYLES_KEY`]).
     styles: Styles,
-    /// The looks it put on its ally by class, as the store keeps them (`collections`'s
-    /// [`collections::ALLY_LOOKS_KEY`]).
+    /// The looks put on the player's ally, by class, as the store keeps them
+    /// ([`collections::ALLY_LOOKS_KEY`]).
     ally_looks: BTreeMap<i64, crate::world::content::AllyLook>,
-    /// Its Recently Acquired and Recently Equipped lists, as the store keeps them (`collections`'s
-    /// [`collections::RECENT_KEY`]).
+    /// The Recently Acquired and Recently Equipped lists, as the store keeps them
+    /// ([`collections::RECENT_KEY`]).
     recent: crate::world::content::RecentLists,
-    /// The geode companions its bags took that it had not earned, collected at the next think
-    /// ([`WorldHost::collect_companions`]).
+    /// The geode companions the player's bags took that the player had not earned, collected at the
+    /// next think ([`WorldHost::collect_companions`]).
     companions: Vec<String>,
-    /// Its classes' barbershop heads, as the store keeps them (`barbershop`'s
-    /// [`barbershop::HEADS_KEY`]), and the head its open preview has chosen so far.
+    /// The barbershop heads of the player's classes, as the store keeps them
+    /// ([`barbershop::HEADS_KEY`]), and the head the open preview has chosen so far.
     heads: (
         crate::world::content::CustomHeads,
         Option<crate::world::content::CustomHead>,
     ),
-    /// Its weapon slot's hide mask, as its client last set it ([`WorldHost::hide_weapon`]).
+    /// The hide mask of the weapon slot, as the client last set it ([`WorldHost::hide_weapon`]).
     weapon_hidden: i64,
-    /// The item and interaction counter of the use waiting for its client's answer
-    /// (`lootbox`'s [`WorldHost::use_box`], [`WorldHost::answer_use`]).
+    /// The item and interaction counter of the use waiting for the client's answer
+    /// ([`WorldHost::use_box`] in `lootbox`, [`WorldHost::answer_use`]).
     asking: Option<(i64, i64)>,
-    /// The slot of the conveyance it rides, through a glide the one it rode before, as its client
-    /// last told it ([`WorldHost::ride`]).
+    /// The slot of the conveyance the player rides (during a glide, the one ridden before), as the
+    /// client last sent it ([`WorldHost::ride`]).
     riding: Option<i64>,
-    /// What it rides as a newcomer's copy of it is spawned with it ([`WorldHost::ride`],
-    /// [`WorldHost::shown_profile`]).
+    /// What the player rides, so that a newcomer's copy of the player spawns with it
+    /// ([`WorldHost::ride`], [`WorldHost::shown_profile`]).
     mount: protocol::MountState,
-    /// While it rides: the kind and key of each collectable it rides (the conveyance, the wings
-    /// through a glide), which its bar keeps showing and owns until the ride ends, whatever its
-    /// account's ownership says (`collections`).
+    /// While the player rides: the kind and key of each collectable ridden (the conveyance, and the
+    /// wings during a glide). The bar keeps showing and owning them until the ride ends, whatever
+    /// the account's ownership says (`collections`).
     ride_pin: Vec<(i64, String)>,
-    /// The launchers on its bar while it rides that conveyance ([`PlayerProfile::launchers`]).
+    /// The launchers on the bar while the player rides that conveyance
+    /// ([`PlayerProfile::launchers`]).
     launchers: Vec<Equippable>,
-    /// The block converters that conveyance gives it, which wear what it passes
+    /// The block converters that conveyance gives the player, which wear the blocks it passes
     /// ([`WorldHost::ride`]).
     converters: Vec<BlockConverter>,
     /// The riding abilities of that conveyance that water or harvest what it passes (`garden`).
     tenders: Vec<garden::Tender>,
-    /// The tenders its chosen ally's effects give it, ridden or not (`garden`).
+    /// The tenders that the chosen ally's effects give the player, riding or not (`garden`).
     ally_tenders: Vec<garden::Tender>,
-    /// Its watering can's or Insta-Grower's hold under way (`garden`).
+    /// The hold of a watering can or Insta-Grower under way (`garden`).
     hold: Option<garden::Hold>,
-    /// The particle mappings of the boat it sails ([`PlayerProfile::boat`]).
+    /// The particle mappings of the boat the player sails ([`PlayerProfile::boat`]).
     boat: EffectMappings,
-    /// The costume it chose per class, as the store keeps them ([`COSTUMES_KEY`]).
+    /// The costume chosen per class, as the store keeps them ([`COSTUMES_KEY`]).
     costumes: BTreeMap<i64, String>,
-    /// The secondary skins it put on per class, as the store keeps them
-    /// ([`SECONDARY_SKINS_KEY`]).
+    /// The secondary skins put on per class, as the store keeps them ([`SECONDARY_SKINS_KEY`]).
     secondary: BTreeMap<i64, Vec<String>>,
-    /// Its look as its own client and the others were last told it (`crate::world::content`'s look
-    /// of gear): what an equip's look is told against ([`WorldHost::keep_look`]).
+    /// The look last sent to the player's own client and to the others (the look of gear from
+    /// `crate::world::content`). An equip's look is compared against it ([`WorldHost::keep_look`]).
     look: Option<Look>,
-    /// Its TRV mastery, as the store keeps it (`progress::MASTERY_KEY`).
+    /// The TRV mastery, as the store keeps it (`progress::MASTERY_KEY`).
     mastery: libretrv_world::progress::Mastery,
-    /// Its Geode mastery, as the store keeps it (`progress::GEODE_MASTERY_KEY`).
+    /// The Geode mastery, as the store keeps it (`progress::GEODE_MASTERY_KEY`).
     geode_mastery: libretrv_world::progress::Mastery,
-    /// Its Battle Level, as the store keeps it (`progress::BATTLE_MASTERY_KEY`).
+    /// The Battle Level, as the store keeps it (`progress::BATTLE_MASTERY_KEY`).
     battle_mastery: libretrv_world::progress::Mastery,
-    /// Its loot-all rarity, as the store keeps it ([`LOOT_RARITY_KEY`]): `Loot (0)` takes gear
-    /// from it up.
+    /// The loot-all rarity, as the store keeps it ([`LOOT_RARITY_KEY`]). `Loot (0)` takes gear from
+    /// this rarity up.
     loot_rarity: i64,
-    /// Its class list's sort, as the store keeps it (`progress::CLASS_SORT_KEY`).
+    /// The sort order of the class list, as the store keeps it (`progress::CLASS_SORT_KEY`).
     class_sort: i64,
-    /// Its privilege level, as the store keeps it (`progress::PRIVILEGE_KEY`); 0 a player's.
+    /// The privilege level, as the store keeps it (`progress::PRIVILEGE_KEY`); 0 for a player.
     privilege: i64,
-    /// When its account's Patron ends, Unix milliseconds by the registry's wall clock
-    /// ([`WorldHost::patron_at_join`]); `None` when it is no Patron.
+    /// When the account's Patron ends, in Unix milliseconds by the registry's wall clock
+    /// ([`WorldHost::patron_at_join`]); `None` when the account is not a Patron.
     patron: Option<i64>,
-    /// Its Chaos Factor, as the store keeps it (`chaos_factor::CHAOS_FACTOR_KEY`).
+    /// The Chaos Factor, as the store keeps it (`chaos_factor::CHAOS_FACTOR_KEY`).
     chaos_factor: chaos_factor::ChaosRecord,
-    /// Its Star Bar, as the store keeps it (`star_bar::STAR_BAR_KEY`), on its day; `None` when the
-    /// stored one did not read, its chests then giving it nothing ([`WorldHost::chest_rewards`]).
+    /// The Star Bar for the current day, as the store keeps it (`star_bar::STAR_BAR_KEY`). `None`
+    /// when the stored one didn't read; the player's chests then give nothing
+    /// ([`WorldHost::chest_rewards`]).
     star_bar: Option<star_bar::StarBar>,
-    /// The weekday its Daily Bonus is of (`daily_bonus`).
+    /// The weekday the Daily Bonus belongs to (`daily_bonus`).
     bonus_day: i64,
-    /// Its account's rested pool (`rested`).
+    /// The account's rested pool (`rested`).
     rested: rested::Pool,
-    /// Its tome bars, as the store keeps them (`tomes::TOMES_KEY`), in this week; `None` when the
-    /// stored ones did not read, its chests then charging nothing.
+    /// The tome bars for this week, as the store keeps them (`tomes::TOMES_KEY`). `None` when the
+    /// stored ones didn't read; chests then charge nothing.
     tomes: Option<protocol::Tomes>,
-    /// Its hourly challenges (`challenges::CHALLENGES_KEY`), as its own 0x250 holds them; `None`
-    /// when the stored ones did not read, its player then taking no part.
+    /// The hourly challenges (`challenges::CHALLENGES_KEY`) as the player's own 0x250 holds them.
+    /// `None` when the stored ones didn't read; the player then takes no part.
     challenger: Option<challenges::Challenger>,
-    /// Its quest record and its owner (`quest_ledger`), as its own 0x23A holds it; `None` when
-    /// the store could not be read, its player then taking none.
+    /// The quest record and its owner (`quest_ledger`), as the player's own 0x23A holds them.
+    /// `None` when the store could not be read; the player then takes no quests.
     quests: Option<quest_ledger::QuestLedger>,
-    /// Whether it came back after Welcome Back's absence and is put on its effect once in play
+    /// Whether the player came back after the Welcome Back absence and gets its effect once in play
     /// (`welcome_back`).
     welcome_due: bool,
-    /// Where it last moved and the blocks walked since its last `walk` step
+    /// Where the player last moved, and the blocks walked since the last `walk` step
     /// ([`WorldHost::walked`]).
     walk: Option<([f32; 3], f32)>,
-    /// Its New Player Rewards' days (`new_player::NEW_PLAYER_KEY`); `None` when the schedule does
-    /// not run or the stored days did not read, its window then shut.
+    /// The New Player Rewards days (`new_player::NEW_PLAYER_KEY`). `None` when the schedule
+    /// doesn't run or the stored days didn't read; the window is then shut.
     new_player: Option<protocol::LoginDays>,
-    /// Whether its account holds hidden waiting claims, which its
-    /// chests retry until they pay ([`WorldHost::pay_hidden`]).
+    /// Whether the account holds hidden waiting claims, which the player's chests retry until they
+    /// pay ([`WorldHost::pay_hidden`]).
     hidden: bool,
-    /// The community chest whose window it opened last ([`WorldHost::world_interaction`]): the
-    /// one its moves on the world's `gmworldinventory` service go to.
+    /// The community chest whose window the player opened last ([`WorldHost::world_interaction`]).
+    /// Moves on the world's `gmworldinventory` service go to this chest.
     open_chest: Option<EntityId>,
-    /// What its account earned of the collectables, and its all-collections switch
+    /// What the account earned of the collectables, and its all-collections switch
     /// ([`WorldHost::stored_collected`]).
     collected: crate::world::content::Collected,
     /// The recipes its account unlocked ([`WorldHost::stored_recipes`]).
     recipes: std::collections::BTreeSet<String>,
-    /// Its lockbox karma, as the store keeps it (`lootbox::KARMA_KEY`), kept with each open that
-    /// changes it; `None` when the stored value did not read, its opens then storing nothing.
+    /// The lockbox karma, as the store keeps it (`lootbox::KARMA_KEY`), stored with each open that
+    /// changes it. `None` when the stored value didn't read; opens then store nothing.
     karma: Option<libretrv_world::lootbox::Karma>,
-    /// The claims its Claims window lists, as its client was told them ([`WorldHost::listed_claims`]).
+    /// The claims the Claims window lists, as last sent to the client
+    /// ([`WorldHost::listed_claims`]).
     claims: Vec<claims::Listed>,
     /// When its last CLAIM was paid or refused ([`WorldHost::claim`]).
     claimed: Option<Instant>,
     /// When its last CLAIM ALL was answered ([`WorldHost::claim_all`]).
     claimed_all: Option<Instant>,
-    /// When it last typed `/redeem` ([`WorldHost::redeem_code`]).
+    /// When the player last typed `/redeem` ([`WorldHost::redeem_code`]).
     redeemed: Option<Instant>,
-    /// Its counters (`tally`); `None` when the stored ones did not read, its play then counting
-    /// nothing.
+    /// The counters (`tally`). `None` when the stored ones didn't read; play then counts nothing.
     tally: Option<tally::Tally>,
-    /// Its leaderboard requests (`boards`).
+    /// The leaderboard requests (`boards`).
     asks: boards::Asks,
-    /// Its ability inputs, which its game connection fills ([`WorldHost::drain_inbox`]).
+    /// The ability inputs, which the game connection fills ([`WorldHost::drain_inbox`]).
     inbox: Inbox,
-    /// What its client was told of the maps whose deltas carry their size (`encode::Told`).
+    /// What the client was sent of the maps whose deltas carry their size (`encode::Told`).
     told: encode::Told,
-    /// Its progression statuses by system, as the store keeps them (`progression`'s
-    /// [`progression::PROGRESSION_KEY`]).
+    /// The progression statuses by system, as the store keeps them
+    /// ([`progression::PROGRESSION_KEY`]).
     progression: BTreeMap<String, libretrv_world::progression::Status>,
-    /// The merchant's hub-entry spawn whose store it has open (`merchants`), until its
-    /// `NotifyFinished` or its leave.
+    /// The hub-entry spawn of the merchant whose store the player has open (`merchants`), until
+    /// `NotifyFinished` or until the player leaves.
     merchant: Option<EntityId>,
-    /// The gated entities its client holds, by entity id, and its own entries there
+    /// The gated entities the client holds, by entity id, and the player's own entries there
     /// (`visibility`).
     gated: BTreeMap<u64, visibility::Gated>,
-    /// Its account's NPC store purchases by offer key, as the store keeps them (`merchants`'
-    /// [`merchants::NPC_PURCHASES_KEY`]).
+    /// The account's NPC store purchases by offer key, as the store keeps them
+    /// ([`merchants::NPC_PURCHASES_KEY`]).
     npc_purchases: BTreeMap<String, i64>,
-    /// What its own Marketplace slots were told (`market`).
+    /// What was last sent for the player's Marketplace slots (`market`).
     market: market::MarketView,
-    /// The fixture buffs of its primary club it was last given (`club_fixtures`).
+    /// The fixture buffs of the primary club last given to the player (`club_fixtures`).
     club_buffs: Vec<libretrv_content::tables::Modifier>,
-    /// The fixture effects beyond buffs it last wore (`club_fixtures`,
+    /// The fixture effects beyond buffs that the player last wore (`club_fixtures`,
     /// [`libretrv_world::abilities::FIXTURE_WORN`]).
     club_worn: Vec<String>,
-    /// Its titles and name colours, as the store keeps them (`titles`).
+    /// The titles and name colours, as the store keeps them (`titles`).
     titles: titles::Held,
-    /// The flags its client set, as the store keeps them (`prefs`).
+    /// The flags the client set, as the store keeps them (`prefs`).
     flags: crate::world::content::ClientFlags,
-    /// Its movement checks in this world (`motion`).
+    /// The movement checks in this world (`motion`).
     moves: motion::MoveCheck,
 }
 
-/// The connections a [`Member`]'s lanes feed, as its logs name them ([`Member::note`]).
+/// The names the logs use for the connections that a [`Member`]'s lanes feed ([`Member::note`]).
 const WORLD: &str = "world";
 const MAP_DATA: &str = "map-data";
 
 impl Member {
-    /// Its mastery of `track`.
+    /// Returns the player's mastery of `track`.
     fn track(&self, track: Track) -> libretrv_world::progress::Mastery {
         match track {
             Track::Trv => self.mastery,
@@ -1297,7 +1231,7 @@ impl Member {
         }
     }
 
-    /// Its mastery of `track`, to change.
+    /// Returns the player's mastery of `track` for changing.
     fn track_mut(&mut self, track: Track) -> &mut libretrv_world::progress::Mastery {
         match track {
             Track::Trv => &mut self.mastery,
@@ -1317,7 +1251,6 @@ impl Member {
         });
     }
 
-    /// Its outboxes now.
     fn outboxes(&self) -> OutboxRow {
         OutboxRow {
             world: self.world.occupancy(),
@@ -1325,7 +1258,7 @@ impl Member {
         }
     }
 
-    /// Counts and logs what a send to its `connection`'s lane did ([`Lane::send`]).
+    /// Counts and logs what a send to the lane of `connection` did ([`Lane::send`]).
     fn note(&mut self, connection: &'static str, pushed: Pushed) {
         match pushed {
             Pushed::Queued => {}
@@ -1350,121 +1283,116 @@ impl Member {
     }
 }
 
-/// A kill's experience for its killer's own client, as libretrv-world's `ExperienceGained` gives it
-/// ([`WorldHost::route_with_progress`]).
+/// A kill's experience for the killer's own client, as the libretrv-world `ExperienceGained` event
+/// gives it ([`WorldHost::route_with_progress`]).
 struct Gain {
     amount: u32,
     progress: Progress,
     levels: u32,
 }
 
-/// libretrv-world's registry and trvd's delivery around it (module docs).
+/// The libretrv-world registry with trvd's delivery around it.
 pub(crate) struct WorldHost {
     registry: Registry,
     classes: ClassNumbering,
     members: HashMap<SessionId, Member>,
-    /// Each member's session by its player's entity.
+    /// The session of each member, by the entity of its player.
     by_entity: HashMap<EntityId, SessionId>,
-    /// The entities of the hidden puppets, which only puppets are told of
-    /// ([`WorldHost::shown_to`]).
+    /// The entities of the hidden puppets, which only puppets see ([`WorldHost::shown_to`]).
     hidden: HashSet<u64>,
-    /// Each world's clock, from the first client that joined it ([`Join::clock`]).
+    /// The clock of each world, from the first client that joined it ([`Join::clock`]).
     clocks: HashMap<WorldId, Arc<WorldClock>>,
-    /// The maximum health the players get at their entry, in their seeds' base stats (module
-    /// docs); their stats' modifiers add to it ([`libretrv_world::stats`]).
+    /// The maximum health players get at their entry, in the base stats of their seeds (see the
+    /// module docs). Their stat modifiers add to it ([`libretrv_world::stats`]).
     player_health: f64,
-    /// Whether the hubs' terrain is the entry's map columns (module docs): a hub's columns are
-    /// then streamed and sent again after a protection switch, and its entry's map data encoded
-    /// for the map-data connections ([`WorldHost::entry_map_data`]). Every hub is the entry's: a
-    /// hub that takes over from an expired one is the same hub anew.
+    /// Whether the hub terrain is the entry's map columns.
     hub_columns: bool,
-    /// The hub's columns' block-entity updates, which the model does not hold and every message
-    /// of their column carries ([`columns::block_entity_overrides`]).
+    /// The block-entity updates of the hub's columns. The model does not hold them, and every
+    /// message of their column carries them ([`columns::block_entity_overrides`]).
     block_entities: BlockEntities,
-    /// No block-entity updates, those of every other world's columns.
+    /// No block-entity updates: what the columns of every other world carry.
     no_block_entities: BlockEntities,
-    /// The geode hub (`world.geode_hub`): its entry, whose spawns its players see, and its
-    /// columns' block-entity updates.
+    /// The geode hub (`world.geode_hub`): its entry, whose spawns its players see, and the
+    /// block-entity updates of its columns.
     geode: Option<GeodeGround>,
-    /// The caves' doors (`geode::travel`): `world.geode_caves`, and whether the caves' kits were
-    /// read.
+    /// The cave doors (`geode::travel`): `world.geode_caves`, and whether the cave kits were read.
     caves: geode::travel::Doors,
-    /// The adventure2 worlds whose placed portals lead in ([`AdventureGrounds::adventure2`]).
+    /// The adventure2 worlds that placed portals lead into ([`AdventureGrounds::adventure2`]).
     adventure2: Vec<libretrv_world::worlds::WorldKey>,
-    /// The hub stations' upgrades under way (`upgrades`, G9a).
+    /// The upgrades of hub stations under way (`upgrades`).
     upgrades: upgrades::Upgrades,
-    /// Each player's Egg Incubator and Reliquary Revealer (`timed_loot`, G9b).
+    /// Each player's Egg Incubator and Reliquary Revealer (`timed_loot`).
     timed_loot: timed_loot::TimedLootHost,
-    /// The block tool of every player, as libretrv-world decides its hits with it
+    /// The block tool every player uses, as libretrv-world decides hits with it
     /// ([`Registry::hit_blocks`]): its power ([`build::BLOCK_TOOL_POWER`]) and what one hit does
-    /// ([`build::hit_damage`]), the same for all, since every player trvd builds has trvd's
-    /// base stats, stat 14 among them ([`BaseStats::of`]).
+    /// ([`build::hit_damage`]).
     tool: BlockTool,
     /// The hub entry: how the players see each other and each other's class switches
     /// ([`WorldHost::arrival`], [`WorldHost::class_change`]).
     entry: Arc<HubEntry>,
-    /// The mob catalog that builds the births of `!spawn`'s mobs from the install's prefabs
+    /// The mob catalog that builds the births of mobs for `!spawn` from the install's prefabs
     /// ([`WorldHost::set_mobs`]); `None` on content without them.
     mobs: Option<Arc<MobCatalog>>,
     /// Each admin's last blueprint stamp, for `!unstamp`; in memory only ([`WorldHost::stamp`]).
     stamps: HashMap<AccountId, LastStamp>,
     /// The accounts that may take any placed object away (`admin.chat_accounts`).
     admins: HashSet<AccountId>,
-    /// How often a moving player's transform goes to the others ([`TRANSFORM_PERIOD`]; the
-    /// host's tests set it to 0, a transform with every tick).
+    /// How often a moving player's transform is sent to the others ([`TRANSFORM_PERIOD`]). The
+    /// host's tests set it to 0, which sends a transform with every tick.
     transform_period: std::time::Duration,
-    /// How map streaming paces the columns past a player's entry ([`StreamPacing::OFFICIAL`];
-    /// trvd's tests stream at once).
+    /// How map streaming paces the columns past a player's entry ([`StreamPacing::OFFICIAL`]);
+    /// trvd's tests stream at once.
     stream_pacing: StreamPacing,
     /// How movement is relayed and world events handed out ([`WorldHost::set_relaying`]).
     relaying: Relaying,
-    /// The messages of the engine pass under way, by player, which go out at its end
-    /// ([`WorldHost::route_engine`]); `None` outside one.
+    /// The messages of the engine pass under way, by player, sent at its end
+    /// ([`WorldHost::route_engine`]); `None` outside a pass.
     pass: Option<BTreeMap<SessionId, Pass>>,
-    /// The Shadow Tower, and where its stations' uses go ([`WorldHost::set_tower`]).
+    /// The Shadow Tower, and where the uses of its stations go ([`WorldHost::set_tower`]).
     tower: Option<(Arc<Tower>, UnboundedSender<crate::tower::Ask>)>,
-    /// The Delve Gateways standing in this host's hubs, and the desk ([`delves::gateway`]).
+    /// The Delve Gateways placed in this host's hubs, and the desk ([`delves::gateway`]).
     gateways: delves::gateway::Gateways,
-    /// Where the world changes its placed portals ask for go ([`WorldHost::set_trips`]).
+    /// Where world changes requested by placed portals go ([`WorldHost::set_trips`]).
     trips: Option<UnboundedSender<crate::travel::Trip>>,
     /// The terraformers' picks and the map columns of their areas still to send
     /// ([`terraform::Terraforms`]).
     terraforms: terraform::Terraforms,
-    /// The store's catalogue, whose claims play pays ([`WorldHost::set_catalog`]).
+    /// The store catalogue, whose claims are paid out by play ([`WorldHost::set_catalog`]).
     catalog: Option<Arc<Catalog>>,
-    /// Whether the players were last told a flash deal is live ([`WorldHost::tell_flash`]).
+    /// Whether the last notice to the players said a flash deal is live
+    /// ([`WorldHost::tell_flash`]).
     flash: bool,
     /// What the NPC stores' clock last saw ([`WorldHost::follow_store_clock`]).
     store_clock: merchants::StoreClock,
-    /// The hub entries' gated spawns and when the gates are next tested (`visibility`).
+    /// The gated spawns of the hub entries, and when the gates are tested next (`visibility`).
     entry_gates: visibility::EntryGates,
-    /// The hub entries' store catalogs by prefab, read at their first use
+    /// The store catalogs of the hub entries by prefab, read at first use
     /// ([`WorldHost::hub_stores`]).
     hub_stores: std::sync::OnceLock<merchants::HubStores>,
-    /// How many times the store's books had changed when the players were last told
+    /// How many times the store's books had changed when the players were last notified
     /// ([`WorldHost::tell_store`]); `None` before the first tick.
     store_changes: Option<usize>,
-    /// The times of [`WorldHost::think`]'s phases, for `server.metrics`.
+    /// The times of the phases of [`WorldHost::think`], for `server.metrics`.
     think_phases: ThinkPhases,
     /// When the members' counters are written next (`tally`); `None` before the first timer.
     tallies_due: Option<Instant>,
-    /// The class progress of members the store has not been given yet, by account and class
-    /// wire number: written on the store thread's timer, at a leave and at shutdown
+    /// The class progress of members not yet handed to the store, by account and class wire number.
+    /// It is written on the store thread's timer, at a leave and at shutdown
     /// ([`WorldHost::write_progress`]), not at each kill.
     progress_due: BTreeMap<(AccountId, u32), Progress>,
-    /// The seats of the accounts whose changes a leave left unsaved, held until they are written
+    /// The seats of accounts whose changes a leave left unsaved, held until the changes are written
     /// (`unsaved`).
     held_seats: BTreeMap<AccountId, crate::world_threads::SeatGuard>,
-    /// When the members were last told their changed counters (`tally`).
+    /// When the members last got their changed counters (`tally`).
     tallies_told: Option<Instant>,
-    /// The recipes the gardening badge's tier asks known (`badges`); none when its items teach
-    /// none.
+    /// The recipes that the tier of the gardening badge requires the player to know (`badges`);
+    /// none when its items teach none.
     badge_recipes: Option<BTreeSet<String>>,
-    /// What each loaded world's players were sent, as its members last counted it
+    /// What the players of each loaded world were sent, as their members last counted it
     /// ([`WorldHost::metrics`]).
     traffic: HashMap<WorldId, WorldTraffic>,
-    /// The leaderboards tracked (`boards`), the first end of their periods to come, their
-    /// rankings as last read, each with when, and whether it removes their old periods' scores
+    /// The tracked leaderboards (`boards`), the next end of their periods, their rankings as last
+    /// read with the time of each read, and whether old period scores are removed
     /// ([`WorldHost::prune_board_scores`]).
     boards: Arc<boards::Boards>,
     boards_end: Option<i64>,
@@ -1473,53 +1401,54 @@ pub(crate) struct WorldHost {
     /// Whether an impossible teleport is put back (`world.snap_back`, `motion`); off in the
     /// host's tests.
     snap_back: bool,
-    /// Whether every player counts as opted in to the e-mails (`world.email_opt_in`), which its
+    /// Whether every player counts as opted in to the e-mails (`world.email_opt_in`), which the
     /// `emailoptinstatus` objectives read (`adventures`).
     pub(crate) email_opt_in: bool,
-    /// The config switches on (`crate::reach::on`): a data/golden_thread.yaml `auto_complete`
-    /// step that waits for one's world completes at once only while it is off (`quest_ledger`).
-    /// None in a host of the tests unless set.
+    /// The config switches that are on (`crate::reach::on`). A data/golden_thread.yaml
+    /// `auto_complete` step that waits for the world of a switch completes at once only while that
+    /// switch is off (`quest_ledger`). None in a test host unless set.
     pub(crate) switches: BTreeSet<Switch>,
-    /// The quest records of players who left that a leave could not write, by account
-    /// (`quest_ledger`): written at each flush, handed over with the account's seat (`unsaved`).
+    /// The quest records that a leave could not write, of players who left, by account
+    /// (`quest_ledger`). They are written at each flush and handed over with the account's seat
+    /// (`unsaved`).
     quests_due: BTreeMap<AccountId, libretrv_world::adventures::Adventurer>,
     rankings: HashMap<i64, (Instant, Arc<Vec<protocol::BoardRow>>)>,
     prunes_boards: bool,
-    /// The contests it lists and pays and since when they pay, `None` while they are off
-    /// ([`WorldHost::set_contests`]), when the next pays every member, and the ended periods'
-    /// rankings they paid by, by board and end (`contests`).
+    /// The contests the host lists and pays, and since when they pay; `None` while they are off
+    /// ([`WorldHost::set_contests`]). Then when the next payout to every member is due, and the
+    /// rankings of ended periods that were paid out, by board and end (`contests`).
     contests: Option<(Arc<Contests>, i64)>,
     contests_at: Option<i64>,
     contest_rankings: HashMap<(i64, i64), Arc<Vec<protocol::BoardRow>>>,
-    /// The hourly challenges' schedule, trvd's one ([`WorldHost::set_schedule`]), the admin's
-    /// hold on it, shared by every host, and what each world's players were last told of it
+    /// The schedule of the hourly challenges (trvd has one, [`WorldHost::set_schedule`]) and the
+    /// admin's hold on it, both shared by every host, and what each world's players last got of it
     /// (`challenges`).
     schedule: Arc<Schedule>,
     challenge_override: Arc<Mutex<Override>>,
     challenge_runs: HashMap<WorldId, challenges::Told>,
-    /// The live events, which each entry shows at its time and a craft is checked by
-    /// ([`WorldHost::set_live_events`]); `None` without the entry's, when no event is on.
+    /// The live events, which each entry shows at their time and which a craft is checked against
+    /// ([`WorldHost::set_live_events`]); `None` without the entry's events, when no event is on.
     live_events: Option<Arc<EventSchedule>>,
-    /// The event calendar, what it has on today ([`WorldHost::follow_calendar`]), the hub
-    /// entry's invasion service, which warns of each invader, and the worlds (with their seeds)
+    /// The event calendar, what it has on today ([`WorldHost::follow_calendar`]), the invasion
+    /// service of the hub entry (which warns of each invader), and the worlds, with their seeds,
     /// whose invasion is decided (`calendar`).
     calendar: Arc<Calendar>,
     today: content::Today,
-    /// The wall time the host first followed the calendar, Unix ms: the cleanup lists dated
+    /// The wall time when the host first followed the calendar, in Unix ms. Cleanup lists dated
     /// before it are not run (`calendar`).
     calendar_since: Option<i64>,
     invasion_service: Option<u64>,
     invasions_decided: HashSet<(WorldId, Option<i64>)>,
     /// Whether the Chaos Forge's weekly event is on ([`WorldHost::set_chaos_forge_event`]).
     chaos_forge_event: bool,
-    /// The coin games trvd plays, `None` without the dungeon archive
-    /// ([`WorldHost::set_minigames`]), the game of each coin game's world here, and the portal
-    /// the hub here stands for its challenge (`minigame`).
+    /// The coin games trvd runs, `None` without the dungeon archive ([`WorldHost::set_minigames`]);
+    /// the game of each coin game world here, and the portal placed in the hub here for the current
+    /// challenge (`minigame`).
     minigames: Option<Arc<crate::world::content::Minigames>>,
     games: HashMap<WorldId, minigame::Game>,
     minigame_portal: Option<Option<String>>,
-    /// The PvP match of each match's world here, the cell naming the one whose lobby the hub's
-    /// portal leads to, and the portal the hub here stands for it (`pvp`).
+    /// The PvP match of each match world here, the cell naming the match whose lobby the hub portal
+    /// leads to, and the portal placed in the hub here for it (`pvp`).
     matches: HashMap<WorldId, pvp::Match>,
     /// The tether groups of each world here (`tether`).
     tethers: HashMap<WorldId, tether::Tethers>,
@@ -1529,12 +1458,12 @@ pub(crate) struct WorldHost {
     delve_sign: Option<delves::public::Sign>,
     pvp_open: Arc<Mutex<Option<OpenMatch>>>,
     pvp_portal: Option<Option<String>>,
-    /// The yearly events whose daily adventures the players and the hub here were last shown
+    /// The yearly events whose daily adventures were last shown to the players and the hub here
     /// (`adventures`).
     events_shown: adventures::EventsShown,
-    /// What the givers were last told offering (`adventures`).
+    /// What the givers were last set to offer (`adventures`).
     givers_told: adventures::GiversTold,
-    /// How far each Geode cave's events were read (`adventures`, G12).
+    /// How far each Geode cave's events were read (`adventures`).
     caves_read: adventures::CavesRead,
     /// The server's telemetry and what this host counted for it since the last metrics copy,
     /// `None` while it is off ([`WorldHost::merge_telemetry`]).
@@ -1546,8 +1475,8 @@ pub(crate) struct WorldHost {
     club_posts: Option<UnboundedSender<crate::clubs::ClubPost>>,
     /// The hub's club portals (`club_hq`).
     club_hq: club_hq::ClubHq,
-    /// Where the clubs whose fixtures this host changed go, for `crate::clubs` to tell their
-    /// members ([`WorldHost::set_club_news`]); none in a test.
+    /// Where the clubs whose fixtures this host changed are sent, so that `crate::clubs` can notify
+    /// their members ([`WorldHost::set_club_news`]); none in a test.
     club_news: Option<UnboundedSender<libretrv_store::ClubId>>,
     /// Where the lines for every player go ([`WorldHost::set_shouts`]); none in a test.
     shouts: Option<crate::broadcasts::Shouts>,
@@ -1558,15 +1487,15 @@ pub(crate) struct WorldHost {
     last_think: ([std::time::Duration; 4], usize),
     /// The columns the worlds had made at the last metrics copy, while telemetry is on.
     columns_at_copy: u64,
-    /// The titles of the hub entry's `TitleService` (`titles`).
+    /// The titles of the `TitleService` in the hub entry (`titles`).
     titles: Arc<libretrv_content::tables::TitleBook>,
-    /// Each loaded world's ended quests, by quest entity id: their cell and region shape, as 0xC6
-    /// f6 lists them (`golden_thread`'s `note_quest_end`).
+    /// The ended quests of each loaded world, by quest entity id: their cell and region shape, as
+    /// 0xC6 f6 lists them (`note_quest_end` in `golden_thread`).
     quests_done: HashMap<libretrv_store::WorldId, BTreeMap<u64, ([i32; 3], i64)>>,
 }
 
-/// One player's messages of an engine pass: its world events, its block hits and regrowth, which
-/// go lossy, and its block changes, which go reliably.
+/// One player's messages from an engine pass: world events, block hits and regrowth, which are sent
+/// lossy, and block changes, which are sent reliably.
 #[derive(Default)]
 struct Pass {
     world: Vec<(RawMessage, Delivery)>,
@@ -1577,19 +1506,18 @@ struct Pass {
 /// The use a picker's begin started ([`WorldHost::picked_begin`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct PickedUse {
-    /// Its interaction's counter.
     counter: i64,
-    /// The entity id of the item it plays.
+    /// The entity id of the item the picker plays.
     item: u64,
-    /// That item's slot type, which `VerifySlot` should name.
+    /// The slot type of that item, which `VerifySlot` should name.
     slot: i64,
-    /// The slot type of the weapon that chose it (the 0x224's f1); `None` for a bare picker's,
-    /// which no 0x224 follows.
+    /// The slot type of the weapon that chose the use (f1 of the 0x224); `None` for a bare picker's
+    /// use, which no 0x224 follows.
     weapon_slot: Option<i64>,
-    /// Whether the game connection swings it ([`WorldHost::picked_swings`]), so the host tells
-    /// the others of it, and the use lasts until its end.
+    /// Whether the game connection swings it ([`WorldHost::picked_swings`]). The host then tells
+    /// the others about it, and the use lasts until its end.
     melee: bool,
-    /// Whether it plays a charged shooter (0xBE), which a slot swap's start or end releases
+    /// Whether it plays a charged shooter (0xBE), which the start or end of a slot swap releases
     /// ([`WorldHost::follow_slot_swaps`]).
     charged: bool,
 }
@@ -1631,28 +1559,28 @@ pub(crate) enum GemRequest {
 }
 
 /// The world service whose `ServiceInventory` the client's community chest window uses
-/// ([`WorldHost::chest_service`]; OBSERVED, the hub's entry and the rig).
+/// ([`WorldHost::chest_service`]; seen in the hub entry and with the real client).
 const CHEST_SERVICE: &str = "gmworldinventory";
 
-/// Whether a placed object of prefab `path` is a chest whose window the client opens: the
-/// personal chest (FACT, the install's one prefab with 0xF0), a community chest or a club's
+/// Returns whether a placed object of prefab `path` is a chest whose window the client opens: the
+/// personal chest (the only prefab in the install with 0xF0), a community chest or a club chest
 /// (`libretrv_world::chests`).
 fn is_chest(content: &libretrv_world::WorldContent, path: &str) -> bool {
     path.eq_ignore_ascii_case(PERSONAL_CHEST) || content.chest_kind(path).is_some()
 }
 
-/// The personal chest's prefab (FACT, the install: the only prefab with component 0xF0, which
-/// names PersonalChest1).
+/// The prefab of the personal chest: in the install, the only prefab with component 0xF0, which
+/// names PersonalChest1.
 const PERSONAL_CHEST: &str = "placeable/chest_personal_basic_interactive";
 
-/// How far `at` is from the middle of `cell`, in blocks.
+/// Returns how far `at` is from the middle of `cell`, in blocks.
 fn away(cell: BlockPos, at: Position) -> f32 {
     let [x, y, z] = cell.to_array().map(|at| at as f32 + 0.5);
     ((x - at.x).powi(2) + (y - at.y).powi(2) + (z - at.z).powi(2)).sqrt()
 }
 
-/// The portal data of the captured spawn `spawn`: its prefab's in `book` when it names one (`!`
-/// before its path, as captured), else its own entity's 0x134.
+/// Returns the portal data of the captured spawn `spawn`: the data of its prefab in `book` when it
+/// names one (`!` before its path), else the 0x134 of the spawn's entity.
 fn spawn_portal(
     spawn: &protocol::messages::WorldSpawnEntity,
     book: &PortalBook,
@@ -1666,23 +1594,24 @@ fn spawn_portal(
     }
 }
 
-/// The block a position stands in, as spawn coordinates (`[0, 0, 0]` for one outside the `i32`
-/// range, which libretrv-world never lets a player reach).
+/// Returns the block a position is in, as spawn coordinates (`[0, 0, 0]` for a position outside the
+/// `i32` range, which libretrv-world never lets a player reach).
 fn block_of(position: Position) -> [i32; 3] {
     position.block().map_or([0, 0, 0], BlockPos::to_array)
 }
 
-/// An entity id as an int64 parameter or field: its eight bytes as they are.
+/// Returns an entity id as an int64 parameter or field, with its eight bytes unchanged.
 fn id64(entity: EntityId) -> i64 {
     entity.0 as i64
 }
 
-/// `time` in nanoseconds, as `server.metrics` gives times.
+/// Converts `time` to nanoseconds, the unit `server.metrics` uses for times.
 fn nanos(time: std::time::Duration) -> u64 {
     u64::try_from(time.as_nanos()).unwrap_or(u64::MAX)
 }
 
-/// The world map's dungeons of the loaded adventure world `world` ([`WorldHost::entry_dungeon_map`]).
+/// Returns the dungeons on the world map of the loaded adventure world `world`
+/// ([`WorldHost::entry_dungeon_map`]).
 fn dungeon_map_of(registry: &Registry, world: WorldId) -> Option<Vec<u8>> {
     let ground = registry.instance(world)?.adventure_ground()?;
     let mapped = crate::world::content::map_records(&ground);
@@ -1690,8 +1619,8 @@ fn dungeon_map_of(registry: &Registry, world: WorldId) -> Option<Vec<u8>> {
     Some(crate::world::content::dungeon_map_body(&mapped))
 }
 
-/// [`dungeon_map_of`] with the dungeons found since after it and the cleared ones marked: the
-/// body every whole update of the map sends ([`WorldHost::dungeon_marks`]), the arrival still
+/// Returns [`dungeon_map_of`] with the dungeons found since then and the cleared ones marked: the
+/// body every full update of the map sends ([`WorldHost::dungeon_marks`]), with the arrival still
 /// first.
 fn marked_map_of(registry: &Registry, world: WorldId) -> Option<Vec<u8>> {
     let (mapped, cleared) = map_now(registry, world)?;
@@ -1700,8 +1629,9 @@ fn marked_map_of(registry: &Registry, world: WorldId) -> Option<Vec<u8>> {
     ))
 }
 
-/// The world map's records of the loaded adventure world `world` now, the dungeons found since its
-/// load after its own (`Instance::found_dungeons`), and the origins of those cleared.
+/// Returns the current world map records of the loaded adventure world `world`: the dungeons found
+/// since it loaded, after the world's own dungeons (`Instance::found_dungeons`), and the origins of
+/// the cleared ones.
 fn map_now(
     registry: &Registry,
     world: WorldId,
@@ -1717,9 +1647,9 @@ fn map_now(
     Some((mapped, cleared))
 }
 
-/// Each player and delve mob of `events` whose asset-form birth (`libretrv_world::delves`'
-/// `SpawnForm::Asset`) the player is told with its activation later in the same events
-/// ([`WorldHost::route`]).
+/// Returns each player and delve mob of `events` whose asset-form birth (`SpawnForm::Asset` in
+/// `libretrv_world::delves`) the player is sent together with its activation later in the same
+/// events ([`WorldHost::route`]).
 fn riding_births(events: &[Outgoing]) -> HashSet<(SessionId, EntityId)> {
     use libretrv_world::delves::types::SpawnForm;
     let mut born = HashSet::new();
@@ -1740,9 +1670,9 @@ fn riding_births(events: &[Outgoing]) -> HashSet<(SessionId, EntityId)> {
     riding
 }
 
-/// Where the grants of the first quest's end in `events` stop: after the last experience gained
-/// between its `QuestCompleted` and the next prop's spawn, its chest; `None` for no quest's end
-/// with experience.
+/// Returns where the grants of the first quest end in `events` stop: after the last experience
+/// gained between its `QuestCompleted` and the spawn of the next prop (its chest). `None` when no
+/// quest end carries experience.
 fn quest_grants_end(events: &[Outgoing]) -> Option<usize> {
     let ended = |out: &Outgoing| matches!(out.event, WorldEvent::QuestCompleted { .. });
     let first = events.iter().position(ended)?;
@@ -1754,7 +1684,7 @@ fn quest_grants_end(events: &[Outgoing]) -> Option<usize> {
     Some(first + last + 1)
 }
 
-/// The player entity an event is about, if it is about one.
+/// Returns the player entity an event is about, if any.
 fn event_subject(event: &WorldEvent) -> Option<u64> {
     match event {
         WorldEvent::PlayerSpawned(view) => Some(view.entity.0),
@@ -1795,7 +1725,8 @@ fn event_subject(event: &WorldEvent) -> Option<u64> {
     }
 }
 
-/// libretrv-world's event names, for logs (events can hold display names; only kinds are logged).
+/// Returns the libretrv-world event name for logs (events can hold display names, so only kinds are
+/// logged).
 fn event_kind(event: &WorldEvent) -> &'static str {
     match event {
         WorldEvent::Joined { .. } => "joined",
@@ -1831,16 +1762,8 @@ fn event_kind(event: &WorldEvent) -> &'static str {
 }
 
 impl WorldHost {
-    /// Sets the worlds up: the hub (created on first start, its protected centre defined once,
-    /// both audited as the server), then every other world of the store, loaded now so that one
-    /// whose saved edits cannot be read is found at startup (reported with no spawn, not served;
-    /// the hub must load).
-    ///
-    /// Movement reaches the players within `interest_radius` blocks, or everyone with `None`, as
-    /// the official server replicates players at any distance (s1-gameplay-messages section 3.5).
-    /// With `map`, the hub's terrain is the entry's columns' (the `mapdata` module's docs); with
-    /// `starter_class`, classes are owned ([`RegistryOptions::starter_class`]). Every entity id
-    /// comes from `ids`, libretrv-world's one counter ([`Registry::new`]).
+    /// Sets the worlds up: the hub (created on first start, with its protected centre defined once,
+    /// both audited as the server), then every other world of the store.
     #[cfg(test)]
     #[allow(clippy::too_many_arguments)] // the host's parts, each a separate input
     pub(crate) fn start(
@@ -1868,9 +1791,9 @@ impl WorldHost {
         Ok((host, worlds))
     }
 
-    /// [`WorldHost::start`] without a world loaded: a world thread's host before its world
-    /// ([`WorldHost::serve_world`] and the other `serve_` methods), and the store thread's, which
-    /// serves no world (`crate::store_actor`).
+    /// Builds a host like [`WorldHost::start`] but with no world loaded. This is a world thread's
+    /// host before its world is served ([`WorldHost::serve_world`] and the other `serve_` methods),
+    /// and the store thread's host, which serves no world (`crate::store_actor`).
     #[allow(clippy::too_many_arguments)] // the host's parts, each a separate input
     pub(crate) fn empty(
         world_content: Arc<WorldContent>,
@@ -1905,9 +1828,9 @@ impl WorldHost {
                 let walkers = entry_walkers(&entry, &world_content);
                 Box::new(move |spec: &WorldSpec<'_>| {
                     let mut setup = flat.setup(spec)?;
-                    // Every hub is the entry's, with its plots and the plaza blueprint's objects:
-                    // libretrv-world keeps the columns its players hold, streams them and sends
-                    // them again after a switch.
+                    // Every hub uses the entry, with its plots and the objects of the plaza
+                    // blueprint. libretrv-world keeps the columns its players hold, streams them
+                    // and sends them again after a switch.
                     if spec.kind == WorldKind::Hub {
                         setup.generator = Box::new(terrain.clone());
                         setup.config.stream = settings;
@@ -1919,10 +1842,7 @@ impl WorldHost {
                 })
             }
         };
-        // An adventure world of a tier is generated; a run's world
-        // is its rooms on their pads, and the Shadow Tower's lobby the tower's lobby with its
-        // objects, each streamed as an adventure world, every block protected; a club's world is
-        // its template's ground, streamed alike ([`club_setup`]).
+        // An adventure world of a tier is generated.
         let content = Arc::clone(&world_content);
         let geode = adventure.geode.clone();
         let caves = geode::travel::Doors {
@@ -1987,8 +1907,8 @@ impl WorldHost {
                 return factory.setup(spec);
             };
             let terrain = adventure.terrain(world, spec.placed, &content)?;
-            // The Sky Realm's arrival places its stations, an adventure world's spawn shrines
-            // their NPCs and stations.
+            // The Sky Realm arrival places its stations, and an adventure world's spawn shrines
+            // place their NPCs and stations.
             let ground = (terrain.set()).and_then(ColumnSet::adventure_ground);
             let mut config = tiered.adventure.config.clone();
             let (min, max) = match world.realm {
@@ -1998,7 +1918,7 @@ impl WorldHost {
                 Realm::Sky => columns::SKY_STREAM_BOUNDS,
             };
             config.bounds = Aabb::from_corners(min, max);
-            // The Good Karma NPCs stand beside the shrines' (libretrv_world::npcs).
+            // The Good Karma NPCs go beside the shrines (libretrv_world::npcs).
             let initial_objects = ground
                 .map(|ground| match ground.sky() {
                     Some(sky) => sky.objects().to_vec(),
@@ -2026,10 +1946,11 @@ impl WorldHost {
         let mut registry = Registry::new(world_content, factory, options, ids);
         // A fresh account starts as the official new account does (libretrv_world::new_start).
         registry.set_new_start(entry.new_start().cloned());
-        // The wall clock, by which the crafting histories reset (libretrv_world::crafting) and the
-        // store's books change (`deals`), keeps to the system clock.
+        // The wall clock follows the system clock. Crafting histories reset by it
+        // (libretrv_world::crafting), and the store's books change by it (`deals`).
         registry.set_system_clock(Instant::now(), crate::tower::now_ms());
-        // The class inventory's blocks go by the client's class numbers, trvd's wire numbers.
+        // The blocks of the class inventory use the client's class numbers, which are trvd's wire
+        // numbers.
         registry.set_class_blocks(
             classes
                 .iter()
@@ -2151,10 +2072,8 @@ impl WorldHost {
         Ok(host)
     }
 
-    /// The worlds [`WorldHost::start`] loads: the hub, then every other world of the store but the
-    /// clubs' (served on demand) and the runs' (deleted); with
-    /// `warm`, the entries' columns of the adventure worlds encoded ([`WorldHost::warm_adventure`]),
-    /// which a world thread does when it loads its own ([`WorldHost::serve_world`]).
+    /// Loads the worlds that [`WorldHost::start`] loads: the hub, then every other world in the
+    /// store except club worlds (served on demand) and run worlds (deleted).
     pub(crate) fn load_all(
         &mut self,
         store: &mut Store,
@@ -2165,16 +2084,16 @@ impl WorldHost {
         let mut worlds = Vec::new();
         let mut tier_worlds = Vec::new();
         for world in store.worlds().list()? {
-            // A run or a coin game does not outlive trvd: what is left of one goes.
+            // A run or a coin game does not outlive trvd, so whatever is left of one is removed.
             if matches!(world.kind, WorldKind::Run | WorldKind::Minigame) {
                 if let Err(error) = store.worlds().delete(Actor::server(), world.id) {
                     warn!(world = %world.id, %error, "a run's world left from before stays");
                 }
                 continue;
             }
-            // A club's world is served on demand, on its first entry, so that
-            // every club ever made does not cost a thread and a port at boot; the geode hub on
-            // its first visit, when trvd serves it (`crate::travel`).
+            // A club world is served on demand, at its first entry, so that every club ever made
+            // does not cost a thread and a port at boot. The geode hub is served at its first
+            // visit, when trvd serves it at all (`crate::travel`).
             if world.kind.is_club() || world.kind == WorldKind::GeodeHub {
                 continue;
             }
@@ -2230,19 +2149,16 @@ impl WorldHost {
         Ok(worlds)
     }
 
-    /// The world map's dungeons of the loaded adventure world `world` as its entry lists them
-    /// (`worldmapdungeon`, [`crate::world::content::dungeon_map_body`]): those its ground places,
-    /// an admin's among them. `None` for any other world.
+    /// Returns the dungeons on the world map of the loaded adventure world `world` as its entry
+    /// lists them (`worldmapdungeon`, [`crate::world::content::dungeon_map_body`]): those its
+    /// ground places, including any an admin placed. `None` for any other world.
     pub(crate) fn entry_dungeon_map(&self, world: WorldId) -> Option<Vec<u8>> {
         dungeon_map_of(&self.registry, world)
     }
 
-    /// Encodes the entry's columns of the adventure world `world` once, when it is loaded, so that
-    /// its entry's map data is made at once ([`WorldHost::entry_map_data`], within the map-data
-    /// connection's wait): a column of generated ground takes about a millisecond in a release
-    /// build (docs/worldgen.md section 8), made on the ground pool's threads and this one
-    /// together; the terrain's memo keeps what it encodes. Nothing for a world without map
-    /// columns.
+    /// Encodes the entry columns of the adventure world `world` once, when it is loaded, so that
+    /// its entry's map data is ready at once ([`WorldHost::entry_map_data`], within the wait of the
+    /// map-data connection).
     pub(crate) fn warm_adventure(&self, world: WorldId) {
         let Some(terrain) = self
             .registry
@@ -2253,8 +2169,9 @@ impl WorldHost {
         };
         let origins = terrain.set().map(|set| set.entry_origins().to_vec());
         let origins = origins.unwrap_or_default();
-        // A delve's region 0 is dressed when first made (D1b, about 55 ms in a release build):
-        // the pool makes its entry columns while its players are told and moved, not this thread.
+        // A delve's region 0 is dressed when first made (about 55 ms in a release build). The pool
+        // makes its entry columns while its players are notified and moved, so this thread does
+        // not.
         if terrain
             .set()
             .is_some_and(|set| set.beyond().delve().is_some())
@@ -2273,8 +2190,8 @@ impl WorldHost {
         debug!(world = %world, encoded, "the adventure world's entry columns encoded");
     }
 
-    /// The block-entity updates the columns of `world` carry: the hub's captured ones in the hub
-    /// with map columns, the geode hub's in it, none elsewhere.
+    /// Returns the block-entity updates that the columns of `world` carry: the hub's captured ones
+    /// in a hub with map columns, the geode hub's in the geode hub, and none elsewhere.
     pub(crate) fn block_entities_of(&self, world: WorldId) -> &BlockEntities {
         if self.column_hub(world) {
             return &self.block_entities;
@@ -2285,20 +2202,21 @@ impl WorldHost {
         }
     }
 
-    /// Whether `world` is the geode hub.
+    /// Returns whether `world` is the geode hub.
     fn is_geode(&self, world: WorldId) -> bool {
         (self.registry.instance(world))
             .is_some_and(|instance| instance.kind() == WorldKind::GeodeHub)
     }
 
-    /// Whether trvd serves the geode hub (`world.geode_hub`).
+    /// Returns whether trvd serves the geode hub (`world.geode_hub`).
     pub(crate) fn serves_geode(&self) -> bool {
         self.geode.is_some()
     }
 
-    /// The spawn of the captured entity `id` that `session`'s player's world shows: the geode
-    /// hub's entry's in the geode hub, the hub entry's in every other world whose entry holds
-    /// it, all but a tier's and the Sky Realm's ground; `None` for any other id.
+    /// Returns the spawn of the captured entity `id` as the world of `session`'s player shows it.
+    /// It comes from the geode hub entry in the geode hub. It comes from the hub entry in every
+    /// other world whose entry holds it (all but a tier's ground and the Sky Realm's). `None` for
+    /// any other id.
     fn entry_spawn(
         &self,
         session: SessionId,
@@ -2307,7 +2225,8 @@ impl WorldHost {
         (self.shown_entry(session)?.spawn_burst()).find(|spawn| spawn.entity_id == Some(id))
     }
 
-    /// The entry whose spawns `session`'s player's world shows ([`WorldHost::entry_spawn`]).
+    /// Returns the entry whose spawns the world of `session`'s player shows
+    /// ([`WorldHost::entry_spawn`]).
     fn shown_entry(&self, session: SessionId) -> Option<&HubEntry> {
         let instance = self.registry.instance(self.registry.world_of(session)?)?;
         if instance.adventure_ground().is_some() {
@@ -2319,44 +2238,40 @@ impl WorldHost {
         })
     }
 
-    /// Gives players `max` health from their entry on, the maximum the hub entry's players have
-    /// (module docs): each player's seed names it, and libretrv-world keeps the player's health from
-    /// then on ([`Registry::player_health`]). Until then they have trvd's base stats' maximum
-    /// ([`BaseStats::of`]). A value that is not finite and positive leaves the maximum as it
-    /// is.
+    /// Gives players `max` health from their entry on: the maximum that the hub entry's players
+    /// have.
     pub(crate) fn set_player_health(&mut self, max: f64) {
         if max.is_finite() && max > 0.0 {
             self.player_health = max;
         }
     }
 
-    /// Whether a hit that takes a player to 0 kills it or knocks it out (`world.player_death`;
-    /// [`libretrv_world::Registry::set_player_death`]).
+    /// Sets whether a hit that takes a player to 0 kills the player or knocks it out
+    /// (`world.player_death`; [`libretrv_world::Registry::set_player_death`]).
     pub(crate) fn set_player_death(&mut self, on: bool) {
         self.registry.set_player_death(on);
     }
 
-    /// The accounts that may take any placed object away (`admin.chat_accounts`).
+    /// Sets the accounts that may take any placed object away (`admin.chat_accounts`).
     pub(crate) fn set_admins(&mut self, admins: impl IntoIterator<Item = AccountId>) {
         self.admins = admins.into_iter().collect();
     }
 
-    /// The registry, for reads.
     pub(crate) fn registry(&self) -> &Registry {
         &self.registry
     }
 
-    /// The look of gear and its styles, for the gear grants.
+    /// Returns the look of gear and its styles, for the gear grants.
     pub(crate) fn looks(&self) -> &crate::world::content::GearLooks {
         self.entry.players().looks()
     }
 
-    /// The class numbering in force.
+    /// Returns the class numbering in force.
     pub(crate) fn classes(&self) -> &ClassNumbering {
         &self.classes
     }
 
-    /// The session of `account`'s player, when it is in a world.
+    /// Returns the session of `account`'s player when the player is in a world.
     pub(crate) fn session_of_account(&self, account: AccountId) -> Option<SessionId> {
         self.members
             .iter()
@@ -2364,7 +2279,7 @@ impl WorldHost {
             .map(|(session, _)| *session)
     }
 
-    /// Players in `world` (0 when it is not loaded).
+    /// Returns the number of players in `world` (0 when it is not loaded).
     pub(crate) fn player_count(&self, world: WorldId) -> usize {
         self.registry
             .instance(world)
@@ -2373,20 +2288,7 @@ impl WorldHost {
 
     // players
 
-    /// Puts a player into its world. Returns the messages for the newcomer (the players already
-    /// there, with their classes, its worn items' effects ([`WorldHost::worn`]), its boosts
-    /// with their time left (`lootbox::BOOSTS_KEY`) and the bait it held in its last world of
-    /// this login (`lootbox::BAIT_KEY`), then the placed
-    /// objects in the columns it holds and the world's spawned mobs), which its connection sends
-    /// after `WORLD_LOCAL_PLAYER_LOADED`; the others are told through their outboxes.
-    ///
-    /// A previous session of the same account still in a world is taken out first: trvd's
-    /// session registry keeps one session per account, so that one was replaced and its
-    /// connection is closing.
-    ///
-    /// The players present are built here, on the world's thread; [`WorldHost::join_deferred`]
-    /// leaves them to the caller. A cave explorer's follower comes first
-    /// ([`WorldHost::join_deferred`]'s entry frame).
+    /// Puts a player into its world.
     pub(crate) fn join(
         &mut self,
         store: &mut Store,
@@ -2397,13 +2299,7 @@ impl WorldHost {
         Ok(before.into_iter().chain(direct).collect())
     }
 
-    /// [`WorldHost::join`], the players present left unbuilt ([`Direct::Arrival`]): building
-    /// their entities took the world's thread about 3 ms a player (a benchmark: a join
-    /// held a world of 64 for about 0.4 s), so the game connection builds them off it, before it
-    /// sends anything of its outbox. First, apart, the frame its connection sends before the
-    /// entry frame: a cave explorer's follower's spawn and first update
-    /// (`libretrv_world::geode::companion::split_entry_spawn`; OBSERVED companions-eggs §3), none
-    /// in any other world.
+    /// Like [`WorldHost::join`], but leaves the players present unbuilt ([`Direct::Arrival`]).
     pub(crate) fn join_deferred(
         &mut self,
         store: &mut Store,
@@ -2416,13 +2312,14 @@ impl WorldHost {
             );
             self.leave(store, stale);
         }
-        // What the calendar has on: the cleanup at the registry's join, the bonuses at the seed.
+        // What the calendar has on: the cleanup runs at the registry's join, the bonuses at the
+        // seed.
         self.follow_calendar(Instant::now());
         // A fresh account goes on the new-account start first, so that everything the join
         // reads sees its marker (libretrv_world::new_start).
         self.registry.on_new_start(store, join.account)?;
-        // A player with a map-data connection holds map columns, the entry's from its entry on
-        // (libretrv-world's column view of it, the `mapdata` module's docs); a puppet holds every
+        // A player with a map-data connection holds map columns, those of the entry from its entry
+        // on (the libretrv-world column view; see the `mapdata` module docs). A puppet holds every
         // column.
         let collected = self.stored_collected(store, join.account);
         let emblems = self.stored_emblems(store, join.account);
@@ -2446,8 +2343,8 @@ impl WorldHost {
             ))
             .with_starter_items(self.entry.starter_items())
             .with_columns(join.map.is_some())
-            // A client shows a loading screen first; no mob fights it until it has loaded
-            // (`WorldHost::client_loaded`). A puppet loads nothing.
+            // A client shows a loading screen first, and no mob fights the player until the client
+            // has loaded (`WorldHost::client_loaded`). A puppet loads nothing.
             .with_loading(join.map.is_some())
             .with_progress(self.stored_progress(store, join.account))
             .with_subclasses(self.stored_subclasses(store, join.account));
@@ -2457,7 +2354,8 @@ impl WorldHost {
         self.pay_mastery(store, join.account, Track::Geode, geode_mastery.level);
         let battle_mastery = self.stored_track(store, join.account, Track::Pvp);
         self.pay_mastery(store, join.account, Track::Pvp, battle_mastery.level);
-        // Not yet in the world, its Boosts not yet held: nothing is doubled, nothing ends.
+        // The player is not in the world yet and holds no Boosts, so nothing is doubled and nothing
+        // ends.
         let (_, doubled, hidden) = self.pay_hidden(store, join.account);
         self.end_doubled(join.session, doubled);
         let patron = self.patron_at_join(store, join.account);
@@ -2690,10 +2588,11 @@ impl WorldHost {
         direct.extend(self.route(zoned, Some(join.session)));
         let counts = self.doublers_at_join(store, join.session, join.account);
         direct.extend(counts.into_iter().map(Direct::Message));
-        // Its own Marketplace slots, which the own entity holds at the client's defaults.
+        // Its own Marketplace slots, which the player's own entity holds at the client's defaults.
         let listings = self.market_at_join(store, join.session, now);
         direct.extend(listings.into_iter().map(Direct::Message));
-        // Its world history, this world added, and its liked worlds, on the own 0x114 (`likes`).
+        // Its world history, this world added, and its liked worlds, on the player's own 0x114
+        // (`likes`).
         let log = self.world_log_at_join(store, join.session, join.world);
         direct.extend(log.into_iter().map(Direct::Message));
         let baited = self.resume_bait(store, join.session, now);
@@ -2725,7 +2624,8 @@ impl WorldHost {
             Ok(shown) => direct.extend(self.route(shown, Some(join.session))),
             Err(error) => debug!(session = %join.session, %error, "no mobs shown at the join"),
         }
-        // The others' allies as they are, then its own, which every player present is shown.
+        // Show the allies of the other players as they are, then the joining player's allies, which
+        // every player present sees.
         match self.registry.show_allies(join.session, now) {
             Ok(shown) => direct.extend(self.route(shown, Some(join.session))),
             Err(error) => debug!(session = %join.session, %error, "no allies shown at the join"),
@@ -2739,14 +2639,11 @@ impl WorldHost {
         Ok((before, direct))
     }
 
-    /// The player of `session` as its own entity shows it, once [`WorldHost::join`] took it in:
-    /// the name libretrv-world gave it (the account's display name, from the accounts table), its
-    /// class (stored in `profile_meta`, or the starter) and position, the classes its account
-    /// owns, as wire numbers, and what it owns of the store (their products and its buy-once
-    /// keys), its classes' progress, the collectables it chose, the recipes it unlocked, what it
-    /// holds (`Registry::inventory`), its swaps ([`WorldHost::swap_ins`]), its cornerstones
-    /// ([`WorldHost::held_cornerstones`]) and its fuel pools, without what it does not own and with
-    /// what it rides held (`collections`). `None` when it is in no world or its class has no wire number.
+    /// Builds the player of `session` as the player's own entity shows it, once [`WorldHost::join`]
+    /// took the player in. It has the name libretrv-world gave it (the account's display name, from
+    /// the accounts table), and its class (stored in `profile_meta`, or the starter) and position.
+    /// Also the classes the account owns as wire numbers, and what the account owns of the store
+    /// (the products and the buy-once keys).
     pub(crate) fn player_profile(
         &self,
         store: &mut Store,
@@ -2903,9 +2800,9 @@ impl WorldHost {
         )
     }
 
-    /// [`WorldHost::player_profile`] with its Shadow Tower floors ([`WorldHost::tower_shown`]),
-    /// its Loot Collector records, its lockbox karma, its wallet, its claims and its Star Bar,
-    /// which only its own entity's spawn carries.
+    /// Builds [`WorldHost::player_profile`] plus the Shadow Tower floors
+    /// ([`WorldHost::tower_shown`]), the Loot Collector records, the lockbox karma, the wallet, the
+    /// claims and the Star Bar, which only the spawn of the player's own entity carries.
     pub(crate) fn own_profile(
         &mut self,
         store: &mut Store,
@@ -2963,20 +2860,9 @@ impl WorldHost {
         Some(profile.with_deconstructed(records))
     }
 
-    /// `session`'s player began an interaction `counter` with the world entity `subject`
-    /// (`BeginOrQueueInteraction` with an empty path, `crate::world::actions`), or the use of its
-    /// key `subject`: a key a vault within reach takes stands ([`Registry::use_key`]), a personal
-    /// or community chest's stands, its window the client's, as does a crafting
-    /// station's ([`WorldHost::station_at`]), a refiller's fills its flask and health
-    /// ([`Registry::refill`]), a progression bench's stands, its window the client's
-    /// (`progression`), as does the store of a merchant data/merchants.yaml names (`merchants`), a
-    /// plot's is a claim (the `plots` module), a ready
-    /// garden plant's upkeep entity's in its own lot its harvest (`garden`), a Homeworld Heart's a
-    /// like or unlike of its club's world (`likes`), a placed portal's
-    /// leading to a world trvd serves a world change there (`crate::travel`), an Origin Portal
-    /// Potion's portal the teleport to its world's starting point, and anything else
-    /// trvd does not serve is cancelled, for the player and those shown it
-    /// (`CancelInteractionRPC (counter)`).
+    /// Handles the interaction `counter` that `session`'s player began with the world entity
+    /// `subject` (`BeginOrQueueInteraction` with an empty path, `crate::world::actions`), or the
+    /// use of the key `subject`.
     pub(crate) fn world_interaction(
         &mut self,
         store: &mut Store,
@@ -2991,7 +2877,8 @@ impl WorldHost {
         // (`golden_thread`).
         let prefab = self.subject_prefab(session, subject);
         if let Some(prefab) = &prefab {
-            // A stand-in's talk is its step's own NPC's too (data/golden_thread.yaml `stand_ins`).
+            // Talking to a stand-in also counts as talking to the NPC of its step
+            // (data/golden_thread.yaml `stand_ins`).
             let thread = libretrv_world::golden_thread::ThreadData::builtin();
             let member = self.members.get(&session);
             let holds =
@@ -3064,7 +2951,7 @@ impl WorldHost {
             }
             return;
         }
-        // A club fixture's object: the donation box stands, the Clubit Stand pays
+        // A club fixture's object: the donation box is not cancelled, and the Clubit Stand pays
         // (`club_fixtures`).
         match self.club_fixture_interaction(store, session, subject) {
             Some(Ok(())) => return,
@@ -3188,7 +3075,7 @@ impl WorldHost {
         if self.claim_on_wire(store, session, subject) {
             return;
         }
-        // A Qubesly's, the Rally Blade's or a hub board's begin stands (`golden_thread`).
+        // A Qubesly, the Rally Blade or a hub board leaves its begin unanswered (`golden_thread`).
         if prefab.is_some_and(|prefab| self.leaves_unanswered(&prefab)) {
             trace!(session = %session, "a begin left unanswered, as the official server left it");
             return;
@@ -3212,9 +3099,9 @@ impl WorldHost {
     }
 
     /// The id of the world's `gmworldinventory` service entity, whose `ServiceInventory` (0x822)
-    /// the client's community chest window shows and its `GiveTo` and `TakeFrom` name (OBSERVED
-    /// on the rig: `GiveTo (35, ..., 1041, ...)`, 35 that service's id in the hub's
-    /// entry); `None` when the entry has no such service.
+    /// the client's community chest window shows and its `GiveTo` and `TakeFrom` name. With the
+    /// real client: `GiveTo (35, ..., 1041, ...)`, 35 that service's id in the hub's entry.
+    /// `None` when the entry has no such service.
     fn chest_service(&self) -> Option<u64> {
         self.entry
             .services()
@@ -3224,9 +3111,8 @@ impl WorldHost {
 
     /// Remembers `chest` as the chest `session`'s player has open and shows it a community
     /// chest's slots in the chest service's `ServiceInventory` ([`WorldHost::chest_service`];
-    /// ours: one service shows the chest each player opened, which the store keeps per placed
-    /// chest). A club's, for a rank that opens it, is shown nothing: its service holds its slots
-    /// since the entry (OBSERVED: no 0x1A6 at 2 of 2 uses, `WorldHost::club_entry_bodies`).
+    /// one service shows the chest each player opened, which the store keeps per placed
+    /// chest).
     fn show_open_chest(&mut self, store: &mut Store, session: SessionId, chest: EntityId) {
         let shown = self.registry.chest(store, session, chest);
         if let Err(error) = &shown {
@@ -3252,14 +3138,10 @@ impl WorldHost {
         }
     }
 
-    /// `session`'s player moves items into or out of the community chest shown as `chest`
-    /// (`GiveTo`, `TakeFrom`; `libretrv_world::chests`): libretrv-world applies it
-    /// ([`Registry::chest_move`]) and the player is told its containers' change and every player
-    /// shown the chest the chest's slots; a refusal changes nothing and tells nobody.
-    ///
-    /// # Errors
-    ///
-    /// The refusal ([`libretrv_world::chests::ChestError`]).
+    /// Moves items of `session`'s player into or out of the community chest shown as `chest`
+    /// (`GiveTo`, `TakeFrom`; `libretrv_world::chests`). libretrv-world applies the move
+    /// ([`Registry::chest_move`]). The player gets the change to its containers, and every player
+    /// who sees the chest gets the chest's slots.
     pub(crate) fn chest_move(
         &mut self,
         store: &mut Store,
@@ -3286,11 +3168,9 @@ impl WorldHost {
         Ok(())
     }
 
-    /// `session`'s player loots at `now` (`Loot (cube)`, crate::world::game): the cube of that
-    /// entity, or with 0 every cube in reach, gear from its loot-all rarity up, as libretrv-world
-    /// decides it ([`Registry::loot`]); the cubes fly to it, every player present is told, and its
-    /// inventory's change and notice follow as a drop's do. Nothing to loot answers nothing.
-    /// Returns how many cubes it looted.
+    /// Loots for `session`'s player at `now` (`Loot (cube)`, crate::world::game): the cube of that
+    /// entity, or with 0 every cube in reach, taking gear from the player's loot-all rarity up, as
+    /// libretrv-world decides ([`Registry::loot`]).
     pub(crate) fn loot(&mut self, session: SessionId, cube: i64, now: Instant) -> usize {
         let Some(member) = self.members.get(&session) else {
             return 0;
@@ -3306,8 +3186,8 @@ impl WorldHost {
                 let looted = outcome.cubes.len();
                 debug!(session = %session, looted, "loot");
                 self.route(outcome.events, None);
-                // The Loot key at a run's room's Cursed Skulls or a dungeon's exit portal, when it
-                // looted nothing (libretrv_world::skulls, libretrv_world::dungeon_runs).
+                // The Loot key at the Cursed Skulls of a run's room or at a dungeon's exit portal,
+                // when it looted nothing (libretrv_world::skulls, libretrv_world::dungeon_runs).
                 let named = u64::try_from(cube).ok().filter(|&id| id != 0).map(EntityId);
                 if looted == 0 {
                     if let Some(events) = self.registry.use_skulls(session, named, now) {
@@ -3330,8 +3210,7 @@ impl WorldHost {
 
     /// `session`'s client ended its interaction `counter`, a key's use
     /// (`EndOrQueueInteraction`, `crate::world::actions`): the vault's opening it began ends with
-    /// nothing, the key kept ([`Registry::end_key`]); the tick tells the lock. A watering can's or
-    /// Insta-Grower's hold it names ends (`garden`).
+    /// nothing, the key kept ([`Registry::end_key`]); the tick tells the lock.
     pub(crate) fn end_key(&mut self, store: &mut Store, session: SessionId, counter: i64) {
         self.end_hold(store, session, counter);
         if self.registry.end_key(session, counter, Instant::now()) {
@@ -3344,13 +3223,13 @@ impl WorldHost {
         self.catalog = Some(catalog);
     }
 
-    /// The content of the worlds made from now on, and of the registry's own reads; a running
-    /// world keeps its own (`crate::reload`).
+    /// Sets the content of the worlds made from now on and of the registry's own reads; a running
+    /// world keeps the content it has (`crate::reload`).
     pub(crate) fn set_content(&mut self, content: Arc<WorldContent>) {
         self.registry.set_content(content);
     }
 
-    /// Counts into `telemetry`, with a tally of its own on the thread.
+    /// Sets the telemetry to count into, with a separate tally on the thread.
     pub(crate) fn set_telemetry(&mut self, telemetry: Arc<crate::telemetry::Telemetry>) {
         self.tally = telemetry.host_tally();
         self.telemetry = telemetry;
@@ -3374,8 +3253,9 @@ impl WorldHost {
         book.badge(account)
     }
 
-    /// `account`'s 0x188 changed to `badge` (`crate::clubs`): its own client gets every field, the
-    /// players who see it f0 and f1, and its `clubMembership` objectives move to its clubs' count.
+    /// Sends the change of `account`'s 0x188 to `badge` (`crate::clubs`): the account's own client
+    /// gets every field and the players who see it get f0 and f1, and its `clubMembership`
+    /// objectives move to its count of clubs.
     pub(crate) fn club_badge_changed(
         &mut self,
         account: AccountId,
@@ -3435,9 +3315,9 @@ impl WorldHost {
         }
     }
 
-    /// A think took `took`, after the job `before`: one over `slow_think_ms` counts for the
-    /// telemetry by its longest phase, with its phases, the players and awake mobs, the columns
-    /// made since the last metrics copy and the engine events it routed.
+    /// A think took `took`, after the job `before`. One over `slow_think_ms` counts for the
+    /// telemetry by its longest phase. It comes with its phases, the players and awake mobs,
+    /// the columns made since the last metrics copy and the engine events it routed.
     pub(crate) fn after_think(&mut self, took: std::time::Duration, before: &'static str) {
         let slow = std::time::Duration::from_millis(self.telemetry.thresholds().slow_think_ms);
         if self.tally.is_none() || took <= slow {
@@ -3500,11 +3380,11 @@ impl WorldHost {
         self.trips = Some(trips);
     }
 
-    /// Where the object shown as `subject` in `session`'s player's world leads, when it is a
-    /// portal of the install's whose world trvd serves ([`crate::travel::portal_destination`]): a
-    /// placed one, or a hub portal among its world's entry's spawns ([`WorldHost::entry_spawn`]:
-    /// the geode hub's to the hub, the hub's to the geode hub). A captured spawn of another type
-    /// stays unserved: a type-14 one may be another world's than the Radiant Ruins' (ours).
+    /// Returns where the object shown as `subject` in the world of `session`'s player leads, when
+    /// it is one of the install's portals and trvd serves its world
+    /// ([`crate::travel::portal_destination`]). It is a placed portal, or a hub portal among the
+    /// spawns of the world's entry ([`WorldHost::entry_spawn`]). The geode hub's portal leads to
+    /// the hub, the hub's to the geode hub.
     fn placed_portal(
         &self,
         session: SessionId,
@@ -3531,8 +3411,8 @@ impl WorldHost {
         crate::travel::portal_destination(&portal, self.serves_geode(), &self.adventure2)
     }
 
-    /// Asks for `session`'s player's world change to `to` ([`crate::travel::serve_trips`]);
-    /// whether it went to be carried out.
+    /// Asks for the world change of `session`'s player to `to` ([`crate::travel::serve_trips`]) and
+    /// returns whether it went ahead.
     fn take_trip(&self, session: SessionId, to: crate::travel::Destination) -> bool {
         let account = self.members.get(&session).map(|member| member.account);
         let (Some(trips), Some(account)) = (&self.trips, account) else {
@@ -3549,9 +3429,9 @@ impl WorldHost {
         }
     }
 
-    /// The Shadow Tower's open station at hand for `session`'s player, in the lobby or a run's
-    /// Pinnacle, the placed object `named` or the nearest of the stations' open portals within the
-    /// dungeons' interact reach: an entry there ([`crate::tower`]).
+    /// Enters the Shadow Tower's open station at hand for `session`'s player, in the lobby or a
+    /// run's Pinnacle: the placed object `named`, or the nearest open station portal within the
+    /// dungeons' interact reach ([`crate::tower`]).
     fn tower_portal(&self, session: SessionId, named: Option<EntityId>) {
         let world = self.registry.world_of(session);
         let Some(world) = world.filter(|&world| self.registry.has_portals(world)) else {
@@ -3590,11 +3470,11 @@ impl WorldHost {
         }
     }
 
-    /// `InteractWithBlock` of `session`'s player at `cell` (`crate::world::game`): an entry at an
-    /// open station there, the client's tower window its own; at a liquid source the source
-    /// turned off or on ([`Registry::press_source`]; INFERRED that the press is this message); at
-    /// an LED, a Numbers, an Instrument or a Music Note block its press ([`Registry::press_block`],
-    /// FACT 457 the client's handlers); else nothing.
+    /// Handles `InteractWithBlock` of `session`'s player at `cell` (`crate::world::game`). At an
+    /// open station, an entry (the client opens its tower window itself). At a liquid source, the
+    /// source turned off or on ([`Registry::press_source`]); that this message is the press is a
+    /// guess. At an LED, a Numbers, an Instrument or a Music Note block, its press
+    /// ([`Registry::press_block`]). Else nothing.
     pub(crate) fn use_station(&mut self, session: SessionId, cell: BlockPos) {
         let world = self.registry.world_of(session);
         let portal = world.and_then(|world| self.registry.portal(world, cell));
@@ -3627,10 +3507,10 @@ impl WorldHost {
         });
     }
 
-    /// `session`'s player's trip through a dungeon's portal used at `now`, to `to` after `after`
-    /// ([`Registry::portal_trip`]): at once with no delay, else at the first think past it
-    /// ([`WorldHost::trips_due`]; OBSERVED, the sea dragon's lair: TeleportTo 118 ms after the
-    /// top portal's use).
+    /// Starts the trip of `session`'s player through a dungeon portal used at `now`, to `to` after
+    /// `after` ([`Registry::portal_trip`]). It starts at once with no delay, else at the first
+    /// think past it ([`WorldHost::trips_due`]). Seen at the sea dragon's lair: TeleportTo 118 ms
+    /// after the top portal's use.
     fn portal_trip(
         &mut self,
         session: SessionId,
@@ -3660,9 +3540,9 @@ impl WorldHost {
         }
     }
 
-    /// `session`'s player goes through a dungeon's exit portal to `to`, the dungeon's start
+    /// Sends `session`'s player through a dungeon's exit portal to `to`, the dungeon's start
     /// (`libretrv_world::dungeon_runs`), or through a linked portal to its partner
-    /// (`linked_portals`): `TeleportTo`, as an admin's teleport within a world.
+    /// (`linked_portals`), with `TeleportTo`, like an admin's teleport within a world.
     fn through_portal(&mut self, session: SessionId, to: [f32; 3]) {
         let Some(entity) = self.members.get(&session).map(|member| member.entity.0) else {
             return;
@@ -3676,13 +3556,9 @@ impl WorldHost {
         self.send_burst(session, to);
     }
 
-    /// `session`'s player's loot-all rarity (`SetMinLootAllRarity`): kept for its `Loot (0)` and
-    /// in the store ([`LOOT_RARITY_KEY`]), shown in its own entity at its next entry. The client
-    /// keeps it itself, so nothing is sent.
-    ///
-    /// # Errors
-    ///
-    /// [`StoreError`] when the store refuses the write; the member keeps the rarity anyway.
+    /// Sets the loot-all rarity of `session`'s player (`SetMinLootAllRarity`): it is kept for the
+    /// player's `Loot (0)` and in the store ([`LOOT_RARITY_KEY`]), and shown in the player's own
+    /// entity at its next entry. The client keeps it itself, so nothing is sent.
     pub(crate) fn set_loot_all_rarity(
         &mut self,
         store: &mut Store,
@@ -3697,15 +3573,8 @@ impl WorldHost {
         self.store_extra(store, account, LOOT_RARITY_KEY, &rarity)
     }
 
-    /// `session`'s player's inventory request (`crate::world::inventory`), as libretrv-world applies
-    /// it ([`Registry::inventory_request`]) at `now`: the slots that changed go to the player, and
-    /// those of the containers others are shown to the other players of its world, as the encode
-    /// table sends `InventoryChanged`; the registry writes the change at its next flush. A refused
-    /// request changes nothing and tells nobody (the client changed nothing of its own).
-    ///
-    /// # Errors
-    ///
-    /// [`InventoryError`], why nothing changed.
+    /// Applies the inventory request of `session`'s player (`crate::world::inventory`) as
+    /// libretrv-world applies it ([`Registry::inventory_request`]) at `now`.
     pub(crate) fn inventory_request(
         &mut self,
         session: SessionId,
@@ -3724,7 +3593,7 @@ impl WorldHost {
         Ok(())
     }
 
-    /// After a change of `session`'s player's items: when what it wears of foods is not its
+    /// Runs after a change to the items of `session`'s player: when the food it wears is not its
     /// equipped food, what it wears follows ([`Registry::food_changed`]).
     fn follow_food(&mut self, session: SessionId) {
         if self.registry.food_changed(session) {
@@ -3732,15 +3601,10 @@ impl WorldHost {
         }
     }
 
-    /// `session`'s player's equip request (`EquipItem`, `UnequipItem` or `UnequipAndRemove`;
-    /// `crate::world::game`) for the item in global inventory slot `slot`, as libretrv-world applies
-    /// it ([`Registry::equip`], [`Registry::unequip`], [`Registry::unequip_and_remove`]): the
-    /// change goes to the player and the others as the encode table sends `EquipmentChanged`. A
-    /// refused request changes nothing and tells nobody (the client changed nothing itself).
-    ///
-    /// # Errors
-    ///
-    /// [`libretrv_world::EquipRefusal`], why nothing changed.
+    /// Applies the equip request of `session`'s player (`EquipItem`, `UnequipItem` or
+    /// `UnequipAndRemove`; `crate::world::game`) for the item in global inventory slot `slot`, as
+    /// libretrv-world applies it ([`Registry::equip`], [`Registry::unequip`],
+    /// [`Registry::unequip_and_remove`]).
     pub(crate) fn equip_request(
         &mut self,
         store: &mut Store,
@@ -3761,8 +3625,8 @@ impl WorldHost {
             self.rewear(session);
             return Ok(());
         };
-        // The bar's patches go in the equip's frame, after its update (the official update held
-        // both, OBSERVED; nothing depends on their order, INFERRED).
+        // The bar's patches go in the equip's frame, after its update; the official update
+        // holds both. Their order is assumed not to matter.
         self.end_pass();
         self.pass = Some(BTreeMap::new());
         self.route(events, None);
@@ -3780,15 +3644,10 @@ impl WorldHost {
         Ok(())
     }
 
-    /// A request of `session`'s player's gem window (`libretrv_world::sockets`): the gem socketed or
-    /// removed as libretrv-world decides it, and every player of its world told in place
-    /// (`WorldEvent::EquipmentChanged`: the slots, 0x0E), then the bar the gems' swaps make
-    /// ([`WorldHost::follow_gems`]). A refusal changes nothing and gets no answer, as the client
-    /// changed nothing itself.
-    ///
-    /// # Errors
-    ///
-    /// [`libretrv_world::sockets::SocketRefusal`], why nothing changed.
+    /// Applies a request from the gem window of `session`'s player (`libretrv_world::sockets`). The
+    /// gem is socketed or removed as libretrv-world decides. Every player in the world gets the
+    /// change in place (`WorldEvent::EquipmentChanged`: the slots, 0x0E). Then the bar that the gem
+    /// swaps make follows ([`WorldHost::follow_gems`]).
     pub(crate) fn gem_request(
         &mut self,
         store: &mut Store,
@@ -3822,8 +3681,8 @@ impl WorldHost {
         Ok(())
     }
 
-    /// `session`'s player's profile and its own entity's ids, before a change of its gems
-    /// ([`WorldHost::follow_gems`]).
+    /// Returns the profile of `session`'s player and the ids of the player's own entity, before a
+    /// change to its gems ([`WorldHost::follow_gems`]).
     fn before_gems(
         &self,
         store: &mut Store,
@@ -3834,10 +3693,10 @@ impl WorldHost {
     }
 
     /// After a level change of `session`'s player, which unlocks, locks or takes away items of
-    /// its bar: a live ability whose item left the usable bar is cancelled as a gem's removal
-    /// cancels it ([`WorldHost::follow_gems`]), what it wears follows the bar
-    /// ([`Registry::wear`]), its swaps in turn ([`WorldHost::follow_swaps`]); the Dino Tamer's
-    /// level-3 passive and the Boomeranger's bomb.
+    /// its bar. A live ability whose item left the usable bar is cancelled as a gem's removal
+    /// cancels it ([`WorldHost::follow_gems`]). What it wears follows the bar
+    /// ([`Registry::wear`]), its swaps in turn ([`WorldHost::follow_swaps`]). This covers the
+    /// Dino Tamer's level-3 passive and the Boomeranger's bomb.
     pub(super) fn follow_level(&mut self, store: &mut Store, session: SessionId) {
         let now = Instant::now();
         if let Some(bar) = self.usable_bar(session) {
@@ -3853,12 +3712,12 @@ impl WorldHost {
         self.level_reached(session);
     }
 
-    /// After a change of `session`'s player's gems from `before`: each item a swap, or its
-    /// removal, puts on the bar gets a fresh id
-    /// ([`HubEntry::renewed_roles`]), a live ability whose item left the bar is cancelled, sending
-    /// nothing, as the clients cancel theirs at the removal ([`Registry::cancel_gone`]), the bar
-    /// and its bindings change in place for the player and the others
-    /// ([`WorldHost::send_changes`]), and the worn items' effects follow ([`Registry::wear`]).
+    /// Runs after a change to the gems of `session`'s player from `before`. Each item that a swap,
+    /// or a swap's removal, puts on the bar gets a fresh id ([`HubEntry::renewed_roles`]). A live
+    /// ability whose item left the bar is cancelled without sending anything, as the clients cancel
+    /// theirs at the removal ([`Registry::cancel_gone`]). The bar and its bindings change in place
+    /// for the player and the others ([`WorldHost::send_changes`]). The effects of the worn items
+    /// follow ([`Registry::wear`]).
     fn follow_gems(
         &mut self,
         store: &mut Store,
@@ -3891,10 +3750,9 @@ impl WorldHost {
         self.follow_bar(store, session, (&before, &self.own_ids(entity)), &after);
     }
 
-    /// `session`'s player's bar changed from `before`'s, whose own entity had `before_ids`, to
-    /// `after`'s: told as [`WorldHost::follow_gems`] says, `after`'s swaps kept as built
-    /// ([`Member::swaps`]). What the worn items' change did to the swaps then follows in turn (a
-    /// removed gem's held 0x282 ends with its wear; [`WorldHost::follow_swaps`]).
+    /// Sends the change of `session`'s player's bar from `before` (whose player's own entity had
+    /// `before_ids`) to `after`, as [`WorldHost::follow_gems`] describes, and keeps the swaps of
+    /// `after` as built ([`Member::swaps`]).
     fn follow_bar(
         &mut self,
         store: &mut Store,
@@ -3917,17 +3775,8 @@ impl WorldHost {
         self.follow_swaps(store, session);
     }
 
-    /// After the engine added or ended an effect on `session`'s player, or a begin gave a picker
-    /// back: when that changed the slot swaps it holds ([`Member::slot_swaps`]), its pickers play
-    /// anew, the owner told by the bar's patch, the others by its touch. The picked use of what a
-    /// new swap's picker played before it then ends (FACT `FUN_1407a1880`, its start's end of the
-    /// f10 item's use), and so does that of what a swap that went played (FACT `FUN_1407a0e10`:
-    /// the picker back, then that interaction ended), both by trvd's cancel, which tells
-    /// nothing of a use a begin already interrupted, such as the cast that
-    /// applied the swap. A charged shooter's use runs on instead: the client's local end of it
-    /// sends its shot, which fires it as a release (FACT `FUN_140764390`). A swap with f2
-    /// cancels nothing at its end: a begin of what it plays gave the picker
-    /// back, and the exe ends it only after that item's cancel.
+    /// Runs after the engine added or ended an effect on `session`'s player, or a begin gave a
+    /// picker back.
     fn follow_slot_swaps(&mut self, store: &mut Store, session: SessionId) {
         let Some(member) = self.members.get(&session) else {
             return;
@@ -3973,13 +3822,13 @@ impl WorldHost {
         }
     }
 
-    /// After the engine added or ended an effect on `session`'s player: when that changed the
-    /// polymorph it wears ([`Member::form`]), its look changes in place
-    /// for the player and the others ([`HubEntry::changes`]: 0x52, 0x50, whole on another
-    /// skeleton, 0xB8, and 0x178 whole when the body it is dressed with changes; its hides go
-    /// with the effect, `libretrv_world`'s `SlotHidden`), and the end of the one it wore ends its use
-    /// in progress, as trvd's cancel (FACT `FUN_14072b450`), but a charged shooter's, whose
-    /// client's own end sends its shot ([`WorldHost::follow_slot_swaps`]).
+    /// After the engine added or ended an effect on `session`'s player. When that changed the
+    /// polymorph it wears ([`Member::form`]), its look changes in place for the player and the
+    /// others ([`HubEntry::changes`]). That is 0x52, 0x50, whole on another skeleton, 0xB8, and
+    /// 0x178 whole when the body it is dressed with changes. Its hides go with the effect
+    /// (`libretrv_world`'s `SlotHidden`). The end of the one it wore ends its use in progress, as
+    /// trvd's cancel (`FUN_14072b450`). A charged shooter's is the exception: its client's own end
+    /// sends its shot ([`WorldHost::follow_slot_swaps`]).
     fn follow_form(&mut self, store: &mut Store, session: SessionId) {
         // A conveyance form whose effects a death took ends first, telling the look itself.
         if self.form_lost(store, session) {
@@ -4031,9 +3880,9 @@ impl WorldHost {
         self.laid(session, picks, &self.held_swaps(session))
     }
 
-    /// `picks` with the slot swaps `held` laid over them: the picker of
-    /// each swap's slot type plays what the newest swap names, unless a begin gave it back, while
-    /// `session`'s player's bar holds an item of that slot type (FACT `FUN_1407a1300` needs it).
+    /// `picks` with the slot swaps `held` laid over them. The picker of each swap's slot type
+    /// plays what the newest swap names, unless a begin gave it back. This holds while
+    /// `session`'s player's bar holds an item of that slot type (`FUN_1407a1300` needs it).
     fn laid(
         &self,
         session: SessionId,
@@ -4072,9 +3921,8 @@ impl WorldHost {
     }
 
     /// What `session`'s player's picker of slot type `picker` plays with no slot swap laid over,
-    /// which a swap saves as its f10 (FACT `FUN_1407a1300` saves the picker's f0); `None`
-    /// for no such picker, or for a class not in [`actions::ENGINE_CLASSES`], whose pickers no
-    /// swap moves.
+    /// which a swap saves as its f10 (`FUN_1407a1300` saves the picker's f0). `None` for no such
+    /// picker, or for a class not in [`actions::ENGINE_CLASSES`], whose pickers no swap moves.
     fn unswapped(&self, session: SessionId, picker: i64) -> Option<i64> {
         if !self.engine_class(session) {
             return None;
@@ -4161,7 +4009,7 @@ impl WorldHost {
     }
 
     /// The frame `session`'s world connection sends right after its `WORLD_TRANSFER`: in a delve's
-    /// world everything its client holds told gone ([`Registry::depart`], gap-2-9 rule 8); empty
+    /// world everything its client holds sent as gone ([`Registry::depart`]); empty
     /// in another world and for one not here. Its leave follows when the connection ends.
     pub(crate) fn depart(&mut self, session: SessionId) -> Vec<RawMessage> {
         if !self.members.contains_key(&session) {
@@ -4179,9 +4027,9 @@ impl WorldHost {
     }
 
     /// What goes before a world change's `WORLD_TRANSFER` to the kind `to` (its f4) in its frame,
-    /// out of an adventure2 world (OBSERVED, notes/water/travel-entry.md sections 3 and 4): to
-    /// another adventure world the own `Confirm` of the world's `time`, to the hub
-    /// `SetLightingEnabled (on)` on each plot the player holds there; nothing elsewhere.
+    /// out of an adventure2 world. To another adventure world, the own `Confirm` of the world's
+    /// `time`. To the hub, `SetLightingEnabled (on)` on each plot the player holds there. Nothing
+    /// elsewhere.
     pub(crate) fn depart_lead(
         &self,
         session: SessionId,
@@ -4279,7 +4127,6 @@ impl WorldHost {
         }
     }
 
-    /// A movement tick (module docs).
     pub(crate) fn tick(&mut self, tick: Tick) {
         let Tick {
             session,
@@ -4300,11 +4147,11 @@ impl WorldHost {
         if velocity.is_none() {
             self.count_desync("velocity_implausible");
         }
-        // MovementUpdate carries no facing (s1-gameplay-messages section 3.1): the one
+        // MovementUpdate carries no facing: the one
         // `SetInput` gave ([`WorldHost::face`]).
         let rotation = self.current_rotation(session).unwrap_or_default();
         // A rider's block converters wear what it passes on the way from where it was
-        // (`libretrv_world::attack`). The client predicts none of it (FACT, the exe has no
+        // (`libretrv_world::attack`). The client predicts none of it (the exe has no
         // `Destroyer`), so trvd sends every damage and change.
         let moving = velocity.is_some_and(|velocity| velocity != [0.0; 3]);
         let riding = self
@@ -4380,8 +4227,8 @@ impl WorldHost {
             due
         });
         // The transform goes at the first update, at a stop and then every TRANSFORM_PERIOD, as
-        // the official relay sent it, or at once when the player stands more than MAX_DRIFT from
-        // where the others' clients have it; in between, they carry it along its velocity.
+        // the official relay sent it. It goes at once when the player stands more than MAX_DRIFT
+        // from where the others' clients have it. In between, they carry it along its velocity.
         let stopped = sped == Some([0.0; 3]);
         let moving = velocity.filter(|velocity| *velocity != [0.0; 3]);
         let drifted = carried.is_some_and(|carried| {
@@ -4478,7 +4325,7 @@ impl WorldHost {
     }
 
     /// `SetVelocity` of every other player of `world` shown to `session` that moves, as the
-    /// others were last told: for a newcomer, after their arrivals (module docs).
+    /// others were last told: for a newcomer, after their arrivals.
     fn velocities_for(&self, session: SessionId, world: WorldId) -> Vec<RawMessage> {
         let Some(instance) = self.registry.instance(world) else {
             return Vec::new();
@@ -4537,9 +4384,7 @@ impl WorldHost {
     }
 
     /// A player's facing from its `SetInput` ([`super::actions`]), each new one at once: kept by
-    /// libretrv-world, so its hits, its next movement update and its arrival elsewhere carry it. The
-    /// others see the turn as `SetRotationLocal`, at most every quarter second, so the events of
-    /// the turn itself are not sent.
+    /// libretrv-world, so its hits, its next movement update and its arrival elsewhere carry it.
     pub(crate) fn face(&mut self, session: SessionId, yaw: f32) {
         if !yaw.is_finite() {
             return;
@@ -4554,8 +4399,7 @@ impl WorldHost {
 
     /// Moves `walker` on by `seconds` over the blocks of `session`'s world, as the client moves a
     /// player there ([`crate::world::walker`]): through the cells the world shows its players, in
-    /// the variant its protection switch puts in force ([`libretrv_world::Instance::blocks`]). `None`
-    /// when the session is in no world.
+    /// the variant its protection switch puts in force ([`libretrv_world::Instance::blocks`]).
     pub(crate) fn walk(&self, session: SessionId, walker: Walker, seconds: f32) -> Option<Walker> {
         let world = self.registry.world_of(session)?;
         let instance = self.registry.instance(world)?;
@@ -4565,9 +4409,8 @@ impl WorldHost {
     }
 
     /// Where `session`'s player stands once the world has moved it from `feet`, as a blink, a
-    /// grapple's pull or a leap's flight recorded it: a puppet's own move after its Blink, and its
-    /// ride of the pull or the flight. `None` when the world kept it at `feet`, as a refused blink
-    /// does, or it is in no world.
+    /// grapple's pull or a leap's flight recorded it. That is a puppet's own move after its Blink,
+    /// and its ride of the pull or the flight.
     pub(crate) fn moved_to(&self, session: SessionId, feet: [f32; 3]) -> Option<[f32; 3]> {
         let world = self.registry.world_of(session)?;
         let at = self.registry.instance(world)?.player(session)?.position;
@@ -4591,11 +4434,10 @@ impl WorldHost {
 
     /// The items of `session`'s player's bar its level has unlocked, the collectables it chose
     /// among them, each ability's prefab path and the entity id it has
-    /// ([`HubEntry::usable_bar_at`]): what it may begin and wear, and what a puppet uses and shows
-    /// to the others as a client's are relayed (`BeginInteraction` with that id,
-    /// [`crate::world::actions`]); a cave explorer's without the items at the slot types its 0x14
-    /// f7 locks ([`WorldHost::stripped`]). `None` when it is in no world or its class has no wire
-    /// number.
+    /// ([`HubEntry::usable_bar_at`]). This is what it may begin and wear. It is also what a puppet
+    /// uses and shows to the others as a client's are relayed (`BeginInteraction` with that id,
+    /// [`crate::world::actions`]). A cave explorer's is without the items at the slot types its
+    /// 0x14 f7 locks ([`WorldHost::stripped`]).
     pub(crate) fn usable_bar(&self, session: SessionId) -> Option<Vec<(String, u64)>> {
         let world = self.registry.world_of(session)?;
         let view = self.registry.instance(world)?.player(session)?;
@@ -4624,7 +4466,7 @@ impl WorldHost {
 
     /// The slot type at which `session`'s player's usable bar binds `path`
     /// ([`crate::world::content::PlayerBuilder::usable_slot_type`]): an Other's
-    /// ([`AbilityInput::Other`]), `None` off the bar or at 0 or below (FACT `FUN_140654f20`).
+    /// ([`AbilityInput::Other`]), `None` off the bar or at 0 or below (`FUN_140654f20`).
     pub(crate) fn bar_slot_type(&self, session: SessionId, path: &str) -> Option<i64> {
         let world = self.registry.world_of(session)?;
         let view = self.registry.instance(world)?.player(session)?;
@@ -4654,10 +4496,9 @@ impl WorldHost {
     }
 
     /// What `session`'s player's pickers play with `kept` their last, as the worn 0x224s write it
-    /// on the authority (FACT `FUN_1406cc050`), for a class the engine runs alone: each picker of
-    /// its active class plays the variant its bound weapon lists; with no weapon or no match it
-    /// plays what it played, at first its prefab's, as a bare picker of the class's list does.
-    /// Another class's stay for its return.
+    /// on the authority (`FUN_1406cc050`), for a class the engine runs alone. Each picker of its
+    /// active class plays the variant its bound weapon lists. With no weapon or no match it plays
+    /// what it played, at first its prefab's, as a bare picker of the class's list does.
     fn picks_now(
         &self,
         session: SessionId,
@@ -4715,8 +4556,8 @@ impl WorldHost {
     }
 
     /// After an equip: when `weapon`, what chose the picked use before it, came off, the use is
-    /// cancelled, even for a swap of the same type (FACT `FUN_1406cc330` takes the removed
-    /// weapon's variant; an equip on a filled slot unequips first, INFERRED).
+    /// cancelled, even for a swap of the same type. `FUN_1406cc330` takes the removed weapon's
+    /// variant. An equip on a filled slot is assumed to unequip first.
     fn follow_weapon(
         &mut self,
         store: &mut Store,
@@ -4775,8 +4616,7 @@ impl WorldHost {
 
     /// Whether the begin of `item`, the picker `path`, plays an item the game connection swings:
     /// a melee one the engine calls ready, whether while held ([`actions::picked_held`]), and how
-    /// its swings fall ([`WorldHost::swing_plan`]). `None` for anything else, which the inbox's
-    /// begin settles ([`WorldHost::picked_begin`]).
+    /// its swings fall ([`WorldHost::swing_plan`]).
     pub(crate) fn picked_swings(
         &mut self,
         session: SessionId,
@@ -4803,11 +4643,7 @@ impl WorldHost {
 
     /// The input the begin of `item`, the picker `path`, makes: the item it plays, under that
     /// item's id and path ([`AbilityInput::Picked`]), a melee one's swings run by the game
-    /// connection ([`WorldHost::picked_swings`]). `None`, which cancels it, when the picker is not
-    /// on the bar, it plays an item the engine cannot run, or a shooter, a charged shooter or a
-    /// channel with no weapon (FACT `FUN_14078d4f0`, `FUN_1406420b0`, `FUN_1406d82b0`, for a picked
-    /// one alone: the client refuses first; a bomb or a swing runs on the last pick, INFERRED), a
-    /// bare picker's in 0x84 slot 0.
+    /// connection ([`WorldHost::picked_swings`]).
     fn picked_begin(
         &mut self,
         session: SessionId,
@@ -4861,8 +4697,8 @@ impl WorldHost {
         })
     }
 
-    /// Takes back `session`'s player's picked use, if it still runs: the engine cancels it (FACT
-    /// `FUN_1408cd4a0`: cancel, and `CancelInteractionRPC` to all), and any swings stop.
+    /// Takes back `session`'s player's picked use, if it still runs: the engine cancels it
+    /// (`FUN_1408cd4a0`: cancel, and `CancelInteractionRPC` to all), and any swings stop.
     fn cancel_picked(&mut self, store: &mut Store, session: SessionId, at: Instant) {
         let Some(member) = self.members.get_mut(&session) else {
             return;
@@ -4894,13 +4730,13 @@ impl WorldHost {
     }
 
     /// The class abilities that `session`'s player's socketed gems and held effects swap
-    /// ([`Registry::swaps`]), each by its prefab key to the item that takes its bar slot, with that
-    /// item's slot type ([`PlayerProfile::swaps`]): for a class in [`actions::ENGINE_CLASSES`]
-    /// alone, every other keeping its bar, and none whose item the
+    /// ([`Registry::swaps`]). Each goes by its prefab key to the item that takes its bar slot, with
+    /// that item's slot type ([`PlayerProfile::swaps`]). This is for a class in
+    /// [`actions::ENGINE_CLASSES`] alone, every other keeping its bar. It holds none whose item the
     /// engine cannot run, which stays off the bar until it can.
     fn swap_ins(&self, session: SessionId) -> BTreeMap<String, Equippable> {
-        // A cave explorer's gems are off (FACT `FUN_140670a60`; OBSERVED entry.md §7.6: slot 0
-        // basic_attack, not the gem's basic_attack_fast).
+        // A cave explorer's gems are off (`FUN_140670a60`). Officially slot 0
+        // holds basic_attack, not the gem's basic_attack_fast.
         if !self.engine_class(session) || self.stripped(session).is_some() {
             return BTreeMap::new();
         }
@@ -4919,18 +4755,17 @@ impl WorldHost {
         swaps.collect()
     }
 
-    /// The items `session`'s player wears ([`Registry::wear`]): those of its bar
-    /// ([`WorldHost::usable_bar`]), then its socketed class gems ([`Registry::class_gems`]),
-    /// whose use is a 0x12A, or a 0x6C or a drinkable flask's 0x10E with one beside it, or a 0x9A
-    /// the engine can run (a vial, an emblem or the chosen ally by each ready effect of its list,
-    /// `libretrv_world::flask::in_flask`, [`libretrv_content::tables::AbilityUses::ally`]) and the
-    /// equipment whose list its wearer wears ([`Registry::gear_worn`]), each by its id and path,
-    /// then the class's own f30
-    /// ([`CLASS_WORN`]), then its held progression upgrades
-    /// (`progression`), then its primary club's fixture effects (`club_fixtures`), for a class in
-    /// [`actions::ENGINE_CLASSES`], with its equipped food's 0x12A ([`Registry::class_food`]);
-    /// none otherwise. A cave explorer goes without its bar's locked items, its gems, its
-    /// equipment and its class's own ([`WorldHost::stripped`]).
+    /// The items `session`'s player wears ([`Registry::wear`]). First those of its bar
+    /// ([`WorldHost::usable_bar`]), then its socketed class gems ([`Registry::class_gems`]). Their
+    /// use is a 0x12A, or a 0x6C or a drinkable flask's 0x10E with one beside it, or a 0x9A the
+    /// engine can run. A 0x9A one is a vial, an emblem or the chosen ally by each ready effect of
+    /// its list (`libretrv_world::flask::in_flask`,
+    /// [`libretrv_content::tables::AbilityUses::ally`]). Also the equipment whose list its wearer
+    /// wears ([`Registry::gear_worn`]). Each goes by its id and path. Then the class's own f30
+    /// ([`CLASS_WORN`]), then its held progression upgrades (`progression`), then its primary
+    /// club's fixture effects (`club_fixtures`). This is for a class in
+    /// [`actions::ENGINE_CLASSES`], with its equipped food's 0x12A ([`Registry::class_food`]).
+    /// None otherwise.
     fn worn(&self, session: SessionId) -> Vec<(u64, String)> {
         let Some(class) = self.engine_class_key(session) else {
             return Vec::new();
@@ -4948,8 +4783,8 @@ impl WorldHost {
                     ability.worn_effects().is_some() || ability.familiar.is_some()
                 })
         };
-        // A cave explorer goes without its stripped sources (`WorldHost::stripped`; OBSERVED
-        // entry.md §7.5: no class, subclass, equipment or gem effect in a cave's 0x102).
+        // A cave explorer goes without its stripped sources (`WorldHost::stripped`). An
+        // official cave's 0x102 has no class, subclass, equipment or gem effect.
         let strip = self.stripped(session).map_or(&[][..], |(_, strip)| strip);
         let kept = |source| !strip.contains(&source);
         let bar = self.usable_bar(session).unwrap_or_default().into_iter();
@@ -5022,8 +4857,7 @@ impl WorldHost {
 
     /// The progress the store holds of `account`'s classes ([`libretrv_store::Character`], whose
     /// class ids are wire numbers), as libretrv-world's classes; a class the numbering lacks is left
-    /// out, and a store that cannot be read gives none, logged. The progress waiting for the store
-    /// is written first, and what still waits goes over what was read.
+    /// out, and a store that cannot be read gives none, logged.
     fn stored_progress(
         &mut self,
         store: &mut Store,
@@ -5137,8 +4971,8 @@ impl WorldHost {
     }
 
     /// The entity of the player of `session`'s world, itself left out, that is shown under `name`
-    /// (a puppet's `puppet.add` name, else its display name), matched without regard to case; a
-    /// refusal, which does not repeat the name, when none or more than one is.
+    /// (a puppet's `puppet.add` name, else its display name). It is matched without regard to
+    /// case. A refusal, which does not repeat the name, when none or more than one is.
     pub(crate) fn player_named(&self, session: SessionId, name: &str) -> Result<u64, String> {
         let world = self
             .registry
@@ -5173,8 +5007,7 @@ impl WorldHost {
 
     /// Switches the player's class to the one wire number `wire` names (through
     /// [`ClassNumbering`]): libretrv-world stores it and the others are told as of every class change
-    /// ([`WorldHost::class_change`]). The switch reports the ids the player's own entity has from
-    /// now on ([`ClassSwitch::ids`]), for the switcher's own update (`crate::world::game`).
+    /// ([`WorldHost::class_change`]).
     pub(crate) fn switch_class(
         &mut self,
         store: &mut Store,
@@ -5194,10 +5027,7 @@ impl WorldHost {
     /// A `SetClass` (`crate::world::game`): the switch ([`WorldHost::switch_class`]), then its
     /// reply ([`protocol::class_switch_reply`]) with the switcher's own update
     /// ([`ClassSwitch::own_update`]) in its world outbox, behind what the switch sent before them:
-    /// a conveyance form's end, the fuel resets. Sent on the connection at once, they overtook
-    /// those, and the client met the form's end, the old class's look and item, after the switch,
-    /// and crashed (the owner's Dreadnought Mk IV, 2026-12-06; INFERRED the use of a freed item,
-    /// docs/research/client-crashes.md sections 2 and 6).
+    /// a conveyance form's end, the fuel resets.
     pub(crate) fn set_class(
         &mut self,
         store: &mut Store,
@@ -5219,12 +5049,11 @@ impl WorldHost {
         }
     }
 
-    /// A class given free, as a puppet's switch to a class it lacks gives it (the store's
-    /// purchase takes its price, [`WorldHost::buy_class`]): the class of file stem `key` is granted
-    /// to the player of `session` with its starter weapon in its empty weapon slot
-    /// ([`Registry::grant_class`]) and made active, the others told and the ids reported as for a
-    /// switch ([`WorldHost::switch_class`]), the weapon's slot in the switch's own update. `None`
-    /// when the player owned the class already: nothing changes.
+    /// A class given free, as a puppet's switch to a class it lacks gives it (the store's purchase
+    /// takes its price, [`WorldHost::buy_class`]). The class of file stem `key` is granted to the
+    /// player of `session` with its starter weapon in its empty weapon slot
+    /// ([`Registry::grant_class`]) and made active. The others are told and the ids reported as for
+    /// a switch ([`WorldHost::switch_class`]). The weapon's slot goes in the switch's own update.
     pub(crate) fn purchase_class(
         &mut self,
         store: &mut Store,
@@ -5263,21 +5092,7 @@ impl WorldHost {
     }
 
     /// Makes `class` (wire number `wire`) the class of `session`'s player in libretrv-world and tells
-    /// the others. When the class changes, it changes the player in place, as a level up does
-    /// ([`HubEntry::changes`]): the items the new class replaces on the bar, its class abilities,
-    /// get fresh ids from the counter ([`HubEntry::renewed_roles`]), and every item that stays
-    /// (the generic abilities, the collectables) keeps its slot and its id, as the official
-    /// switch kept the generic abilities (OBSERVED, every switch of the goldens). A client
-    /// destroys the item a new one replaces, and the real client crashed on a freed listener
-    /// after a switch that renewed every item (docs/research/client-crashes.md section 6). The
-    /// others get the same changes as their view of them, the switcher its own in
-    /// [`ClassSwitch::own`]. When the class changed, the owner also gets the switch's cooldowns
-    /// ([`Registry::switch_cooldowns`]), and every player the change of its worn items' effects
-    /// ([`Registry::wear`]) with the new bar's ids. An attached familiar goes and comes in the
-    /// frame of the fuel resets, before the update ([`Registry::switch_familiar`]). The slots of
-    /// `granted`, a new class's starter items, go in the update of a switch that changed the
-    /// class, as the game's `SetClass` grants them before it loads the equipment (components.md
-    /// 0x14, FACT `FUN_1406469c0`).
+    /// the others.
     fn switch_to(
         &mut self,
         store: &mut Store,
@@ -5311,9 +5126,9 @@ impl WorldHost {
         let mut granted = granted.clone();
         granted.merge(started);
         self.keep_trial(session, class, wire);
-        // Its fuel resets go before its update, as in the official switch frame, where both share
-        // one frame (OBSERVED); the separate frame is ours. An attached
-        // familiar goes or comes after them in that frame (OBSERVED).
+        // Its fuel resets go before its update, as in the official switch frame. The official
+        // frame holds both, but here the resets get a separate frame. An attached familiar goes
+        // or comes after them in that frame.
         let (fuel, events) = events.into_iter().partition(|out| {
             matches!(
                 out.event,
@@ -5413,7 +5228,7 @@ impl WorldHost {
         self.keep_look(session);
         self.keep_swaps(session, swaps.unwrap_or_default());
         // A switch that changed the class tells its own stats and effects in its own update
-        // (`WorldHost::end_fold`), as the official switch did (OBSERVED aw, 1 switch).
+        // (`WorldHost::end_fold`), as the official switch did.
         if changed {
             self.begin_fold();
         }
@@ -5426,10 +5241,10 @@ impl WorldHost {
             .get(class)
             .map(|entry| entry.key.clone())
             .unwrap_or_default();
-        // What was pending completes at every switch that changed
-        // the class, an engine class's slots start (`actions::ENGINE_CLASSES`; the subclass's
-        // slot 34 too in the exe, FACT `FUN_140647c70`, but trvd leaves its lone passive out,
-        // ours), and the worn items' effects follow the new bar.
+        // What was pending completes at every switch that changed the class. An engine
+        // class's slots start (`actions::ENGINE_CLASSES`). The exe starts the subclass's slot
+        // 34 too (`FUN_140647c70`), but trvd leaves its lone passive out by choice. The worn
+        // items' effects follow the new bar.
         if changed {
             let slots = if actions::ENGINE_CLASSES.contains(&key.as_str()) {
                 let (level, swaps) = (self.level(session), self.swap_ins(session));
@@ -5446,7 +5261,7 @@ impl WorldHost {
                 .switch_wear(session, worn, bar, Instant::now());
             self.route(effects, None);
             // The flask's and its emblems' lists go on again after the switch's cooldowns, their
-            // 0x322 starting the flask's 5 s (FACT `FUN_14064e6f0`, `libretrv_world::flask`).
+            // 0x322 starting the flask's 5 s (`FUN_14064e6f0`, `libretrv_world::flask`).
             let refit = self.registry.refit_flask(session, Instant::now());
             self.route(refit, None);
             own.extend(self.end_fold(session, entity.0));
@@ -5483,29 +5298,23 @@ impl WorldHost {
 
     // mobs alive, and combat
 
-    /// The store thread's timer ([`libretrv_world::mobs::TICK`]): first the wall clock keeps to the
-    /// system's ([`Registry::follow_system_clock`]), the boards whose period ended start the next
-    /// before anything counts ([`WorldHost::roll_boards`]), and every player's ability inbox is
-    /// drained, in session order ([`WorldHost::drain_inbox`]), then libretrv-world's tick
-    /// ([`Registry::tick`]) moves the mobs, lands their swings, takes the dead away, heals hurt
-    /// players, runs the abilities, effects and bullets of the engine, which never become
-    /// [`Strike`]s, and regrows worn blocks; the run's rooms it cleared open their next portals
-    /// ([`Registry::open_next_portals`]), the Patrons that ended end
-    /// ([`WorldHost::expire_patrons`]), the rested pools drain ([`WorldHost::follow_rested`]), the
-    /// Marketplace slots of a listing that ended are told
-    /// again ([`WorldHost::follow_listings`]), the Star Bars whose day ended start anew
-    /// ([`WorldHost::new_star_days`]) and the Daily Bonuses theirs
-    /// ([`WorldHost::new_bonus_days`]), the hourly challenge's start or end is told
-    /// ([`WorldHost::follow_challenges`]), the items that decayed go ([`Registry::decay`]), and a
-    /// flash deal's start or end and a change of the store's books are told
-    /// ([`WorldHost::tell_flash`], [`WorldHost::tell_store`]), a teleport's columns the ground
-    /// pool made since go at once ([`WorldHost::send_bursts`]), and the players whose map columns
-    /// still wait are streamed them ([`WorldHost::stream_waiting`]). Its events go out as the encode
-    /// table says ([`WorldHost::encode`]): a mob's moves, states and swings must not be missed (a
-    /// lost stop would leave it walking on in that client), the positions on the way may be. A
-    /// block a bullet or a blast wore out goes after them ([`WorldHost::route_engine`]). Last,
-    /// what waits for each player's outboxes goes as they drain ([`Lane::flush`]). Each phase is
-    /// timed ([`WorldHost::think_phases`]).
+    /// The store thread's timer ([`libretrv_world::mobs::TICK`]). First the wall clock keeps to the
+    /// system's ([`Registry::follow_system_clock`]). The boards whose period ended start the next
+    /// before anything counts ([`WorldHost::roll_boards`]). Every player's ability inbox is
+    /// drained, in session order ([`WorldHost::drain_inbox`]). Then libretrv-world's tick
+    /// ([`Registry::tick`]) moves the mobs, lands their swings, takes the dead away and heals hurt
+    /// players. It runs the abilities, effects and bullets of the engine, which never become
+    /// [`Strike`]s, and regrows worn blocks. The run's rooms it cleared open their next portals
+    /// ([`Registry::open_next_portals`]). The Patrons that ended end
+    /// ([`WorldHost::expire_patrons`]), and the rested pools drain ([`WorldHost::follow_rested`]).
+    /// The Marketplace slots of a listing that ended are told again
+    /// ([`WorldHost::follow_listings`]). The Star Bars whose day ended start anew
+    /// ([`WorldHost::new_star_days`]) and the Daily Bonuses theirs ([`WorldHost::new_bonus_days`]).
+    /// The hourly challenge's start or end is told ([`WorldHost::follow_challenges`]), and the
+    /// items that decayed go ([`Registry::decay`]). A flash deal's start or end and a change of the
+    /// store's books are told ([`WorldHost::tell_flash`], [`WorldHost::tell_store`]). A teleport's
+    /// columns the ground pool made since go at once ([`WorldHost::send_bursts`]). The players
+    /// whose map columns still wait are streamed them ([`WorldHost::stream_waiting`]).
     pub(crate) fn think(&mut self, store: &mut Store, now: Instant) {
         let began = Instant::now();
         // A pass a panic left open goes out now, late rather than lost (`WorldHost::end_pass`).
@@ -5595,10 +5404,8 @@ impl WorldHost {
     }
 
     /// When the host must think next ([`Rest`]): at every tick while a member is here, a pass is
-    /// open or a coin game runs; else as its worlds say (`Registry::rest`), and at the latest at
-    /// the boards' period end ([`WorldHost::roll_boards`]). What the thinks between would only
-    /// have told members catches up at the next think, which the store thread runs before it
-    /// hands the host anything (`crate::store_actor`).
+    /// open or a coin game runs. Else as its worlds say (`Registry::rest`), and at the latest at
+    /// the boards' period end ([`WorldHost::roll_boards`]).
     pub(crate) fn rest(&self, now: Instant) -> Rest {
         if !self.members.is_empty()
             || self.pass.is_some()
@@ -5677,19 +5484,18 @@ impl WorldHost {
     }
 
     /// The ability inputs waiting in `session`'s player's inbox, handed to libretrv-world in their
-    /// order ([`Registry::ability_input`], `crate::world::inbox`), each at its arrival: a begin
-    /// only when its item is that ability, unlocked, on its bar, a thrower of that prefab the
-    /// player holds, or what the conveyance it rides attaches ([`WorldHost::rides`]), else
-    /// `CancelInteractionRPC (counter)` to the player alone, trvd's own refusal
-    /// ("trvd never refuses what the client allows on its own");
-    /// a throw after its take ([`WorldHost::take_thrown`]), made only when the engine awaits it
-    /// ([`Registry::awaits_throw`]); a picker's begin as what it plays
+    /// order ([`Registry::ability_input`], `crate::world::inbox`), each at its arrival. A begin
+    /// goes only when its item is that ability, unlocked, on its bar, or a thrower of that prefab
+    /// the player holds. It also goes for what the conveyance it rides attaches
+    /// ([`WorldHost::rides`]). Else `CancelInteractionRPC (counter)` goes to the player alone,
+    /// trvd's own refusal ("trvd never refuses what the client allows on its own"). A throw goes
+    /// after its take ([`WorldHost::take_thrown`]), made only when the engine awaits it
+    /// ([`Registry::awaits_throw`]). A picker's begin goes as what it plays
     /// ([`WorldHost::picked_begin`]), a `VerifySlot` of another slot cancelling it
-    /// ([`WorldHost::cancel_picked`]), a fan's shot under its item's path on the bar, whose
-    /// data says its draws, and a pole's begin only for the bar's slot-27 pole, with the poles
-    /// its account owns ([`WorldHost::pole_begin`]), else `CancelInteractionRPC (counter)` and
-    /// `CancelFishing` to the player alone. Their events go out as the tick's
-    /// ([`WorldHost::route_engine`]).
+    /// ([`WorldHost::cancel_picked`]). A fan's shot goes under its item's path on the bar, whose
+    /// data says its draws. A pole's begin goes only for the bar's slot-27 pole, with the poles
+    /// its account owns ([`WorldHost::pole_begin`]). Else `CancelInteractionRPC (counter)` and
+    /// `CancelFishing` go to the player alone.
     pub(crate) fn drain_inbox(&mut self, store: &mut Store, session: SessionId) {
         let Some(member) = self.members.get(&session) else {
             return;
@@ -5830,8 +5636,8 @@ impl WorldHost {
     }
 
     /// The poles `session`'s player's account owns, when `item` of `pole` is its bar's slot-27
-    /// pole: their liquids are what its casts fish (FACT
-    /// `FUN_1406d3800`); `None` for another item.
+    /// pole: their liquids are what its casts fish
+    /// (`FUN_1406d3800`); `None` for another item.
     fn pole_begin(&self, session: SessionId, item: u64, pole: &str) -> Option<Vec<String>> {
         let slot = self.bar_slot_type(session, pole);
         if !self.on_bar(session, item, pole) || slot != Some(fishing::POLE_SLOT) {
@@ -5846,11 +5652,10 @@ impl WorldHost {
     }
 
     /// The tier the item RPC of `session`'s player's picked use `counter` names, `item`, when the
-    /// client plays another than trvd picked: a tier of the same fuel picker whose threshold its
-    /// stored pool reaches, which the use then plays from its first shot, its begin queued or not
-    /// ("trvd never refuses what the client allows on its own"); `None`
-    /// for any other, which keeps trvd's pick. It comes with the use's counter alone
-    /// (`crate::world::actions`).
+    /// client plays another than trvd picked. It is a tier of the same fuel picker whose
+    /// threshold its stored pool reaches. The use then plays it from its first shot, its begin
+    /// queued or not ("trvd never refuses what the client allows on its own"). `None` for any
+    /// other, which keeps trvd's pick.
     fn retiered(&self, session: SessionId, counter: i64, item: u64) -> Option<String> {
         let picked = self.members.get(&session)?.picked;
         let picked = picked.filter(|use_| use_.counter == counter && use_.item != item)?;
@@ -5890,7 +5695,7 @@ impl WorldHost {
     }
 
     /// Whether `session`'s player holds `item`, a thrower of the prefab `path`, in its inventory: a
-    /// thrown item's begin (docs/research/strikes.md section 6).
+    /// thrown item's begin.
     fn holds(&self, session: SessionId, item: u64, path: &str) -> bool {
         let content = self.registry.content();
         let thrower = content.abilities.get(path).map(|use_| &use_.kind);
@@ -5947,10 +5752,9 @@ impl WorldHost {
     }
 
     /// The take a throw of `item` makes first: whether it may fire, the item a thrower held in
-    /// `container`, the RPC's, and one of its stack taken when it consumes (f9) through
-    /// [`Registry::take_items`], which tells the slot's change (FACT `FUN_1407a9b70`: a failed
-    /// consume stops the throw). A class's throw on the bar holds no stack: it fires unless it
-    /// consumes.
+    /// `container`, the RPC's. One of its stack is taken when it consumes (f9) through
+    /// [`Registry::take_items`], which tells the slot's change. A failed consume stops the
+    /// throw (`FUN_1407a9b70`).
     fn take_thrown(
         &mut self,
         store: &mut Store,
@@ -5997,8 +5801,7 @@ impl WorldHost {
     /// Routes the engine's `events` ([`WorldHost::route_with_progress`]), then takes away each
     /// block its bullets and blasts wore out ([`WorldEvent::BlockWornOut`]) as an attack's
     /// ([`WorldHost::take_worn`]): once per block of a world, for a hitter still in one, each
-    /// hitter's blocks together. Each player's world events of the pass go in one world frame,
-    /// and its map messages in one map-data frame ([`WorldHost::end_pass`]).
+    /// hitter's blocks together.
     fn route_engine(&mut self, store: &mut Store, events: Vec<Outgoing>, now: Instant) {
         // Passes never nest: one still open is one a panic left, which goes out now.
         self.end_pass();
@@ -6066,12 +5869,10 @@ impl WorldHost {
         self.end_pass();
     }
 
-    /// Closes the engine pass under way ([`WorldHost::route_engine`]): each player's world events
-    /// go out in order, and its map messages with the hits and regrowth first, then the block
-    /// changes, reliable when it holds a change, as the official server sent a blast's (OBSERVED:
-    /// docs/research/strikes.md section 4), each joined in frames by its lane ([`Lane::send`]);
-    /// nothing outside a pass. The store's actor catches a panic inside one, so a pass may be left
-    /// open until the next pass or tick closes it.
+    /// Closes the engine pass under way ([`WorldHost::route_engine`]). Each player's world events
+    /// go out in order. Its map messages go with the hits and regrowth first, then the block
+    /// changes, reliable when it holds a change, as the official server sent a blast's. Each is
+    /// joined in frames by its lane ([`Lane::send`]). Nothing outside a pass.
     fn end_pass(&mut self) {
         for (session, pass) in self.pass.take().unwrap_or_default() {
             if !pass.world.is_empty() {
@@ -6086,10 +5887,10 @@ impl WorldHost {
     }
 
     /// Routes `events` ([`WorldHost::route`]) as one pass ([`WorldHost::end_pass`]): each player's
-    /// world events joined in frames, then its map messages, so that a lot's garden plants' upkeep
-    /// entities, up to tuning.yaml's `gardening.max_plants_per_lot` at a claim, a pick-up or an
-    /// Insta-Grower's use, take few of its outbox's frames (docs/research/client-crashes.md; the
-    /// official server sent them in their block change's frame).
+    /// world events joined in frames, then its map messages. That way a lot's garden plants'
+    /// upkeep entities take few of its outbox's frames. There are up to tuning.yaml's
+    /// `gardening.max_plants_per_lot` at a claim, a pick-up or an Insta-Grower's use. The official
+    /// server sent them in their block change's frame.
     fn route_joined(&mut self, events: Vec<Outgoing>) {
         self.end_pass();
         self.pass = Some(BTreeMap::new());
@@ -6123,18 +5924,10 @@ impl WorldHost {
             .map(|member| member.inbox.clone())
     }
 
-    /// A player's attack (module docs), as libretrv-world works it out ([`Registry::strike`]): the
-    /// mobs of its world it hits lose health, chase the attacker or die, and in a PvP world the
-    /// other players it sees are hurt too; a hidden puppet is no target of a client's
-    /// ([`WorldHost::shown_to`]). What each hit takes is the client's formula with the ability's
-    /// damage (`ability`, the prefab path of the class ability, whose `DamageInfo` the install's
-    /// attacks give, [`crate::world::content::PlayerBuilder::attacks`]; one trvd knows no
-    /// damage of, or none, hits as `libretrv_world::combat::unknown_attack`; one that hurts nothing
-    /// itself or through what it spawns, a heal or a shield, strikes nothing) and the stats of the
-    /// striker and its targets; its fuel, a melee's f16 and f20 and its hit override, only for an
-    /// engine-ready item of a class the engine runs ([`WorldHost::engine_class`]). A kill's
-    /// experience is kept in the store, and the striker's own client gets its class's progress
-    /// after the kill ([`WorldHost::progress_made`]). Returns how many mobs and players it hit.
+    /// A player's attack, as libretrv-world works it out ([`Registry::strike`]). The mobs of
+    /// its world it hits lose health, chase the attacker or die. In a PvP world the other
+    /// players it sees are hurt too. A hidden puppet is no target of a client's
+    /// ([`WorldHost::shown_to`]).
     pub(crate) fn strike(
         &mut self,
         store: &mut Store,
@@ -6201,9 +5994,9 @@ impl WorldHost {
         outcome.hits
     }
 
-    /// Whether an attack of `ability` in `session`'s player's interaction `counter` is an engine-run
-    /// 0x6C's, of a class the engine runs, that the engine does not run as swings: its begin
-    /// refused or cancelled before the game connection's swings heard, it strikes nothing.
+    /// Whether an attack of `ability` in `session`'s player's interaction `counter` is an
+    /// engine-run 0x6C's, of a class the engine runs, that the engine does not run as swings. Its
+    /// begin refused or cancelled before the game connection's swings heard, it strikes nothing.
     pub(crate) fn unrun_melee(
         &self,
         session: SessionId,
@@ -6219,17 +6012,10 @@ impl WorldHost {
         melee && self.engine_class(session) && !swings
     }
 
-    /// Routes `events` of a hit's, a strike's, an ability input's or the tick's, with each kill's
-    /// experience told after the kill's frames to its killer's own client and kept
-    /// ([`WorldHost::progress_made`]), and, after a level up, the restat after those: the unlocked
-    /// abilities renewed first ([`WorldHost::renew_unlocked`]). The skills of a craft that ended
-    /// or passed a profession tier are kept first (`crafting`), then the floors cleared
-    /// ([`WorldHost::keep_clears`]); a tier's mastery is paid once the events are routed, and the
-    /// dungeon chests broken are counted last ([`WorldHost::chest_rewards`]), the world quests
-    /// that ended paid ([`WorldHost::world_quests_done`]), then the chests' hourly challenge's
-    /// points ([`WorldHost::challenge_chests`]), the delves' records
-    /// ([`WorldHost::keep_delve_records`]) and their bosses' quests
-    /// ([`WorldHost::delve_quests_done`]), then their lairs' QuestRewardsGranted.
+    /// Routes `events` of a hit's, a strike's, an ability input's or the tick's. Each kill's
+    /// experience is told after the kill's frames to its killer's own client and kept
+    /// ([`WorldHost::progress_made`]). After a level up, the restat comes after those: the
+    /// unlocked abilities renewed first ([`WorldHost::renew_unlocked`]).
     fn route_with_progress(&mut self, store: &mut Store, events: Vec<Outgoing>) {
         let broke = events.iter().filter_map(|out| match out.event {
             WorldEvent::ChestBroken { role, at, biome } => Some((out.to, role, at, biome)),
@@ -6244,9 +6030,9 @@ impl WorldHost {
         let ended = adventures::quests_ended(&events);
         let quests = adventures::delve_quests(&events);
         // A lair's QuestRewardsGranted goes after the kill's experience and what its quest
-        // completes (OBSERVED delves conn 18: GrantExperience, the adventure's GrantExperience,
-        // OnCompletedObjective, QuestRewardsGranted; without a completion GrantExperience then
-        // QuestRewardsGranted).
+        // completes. That's GrantExperience, the adventure's GrantExperience,
+        // OnCompletedObjective, then QuestRewardsGranted. Without a completion it's
+        // GrantExperience then QuestRewardsGranted.
         let (granted, events): (Vec<Outgoing>, Vec<Outgoing>) =
             events.into_iter().partition(adventures::is_lair_rewards);
         self.route_gains(store, events);
@@ -6261,10 +6047,7 @@ impl WorldHost {
         }
     }
 
-    /// [`WorldHost::route_with_progress`] but the chests' rewards. A quest's end tells its
-    /// experience before its chest (OBSERVED DW: `$Quest_Complete`, GrantExperience, the chest,
-    /// `QuestRewardsGranted`; water/gap-1-2 §9.3): the events up to its last grant go first,
-    /// with their progress.
+    /// [`WorldHost::route_with_progress`] but the chests' rewards.
     fn route_gains(&mut self, store: &mut Store, mut events: Vec<Outgoing>) {
         if let Some(cut) = quest_grants_end(&events)
             && cut < events.len()
@@ -6323,7 +6106,7 @@ impl WorldHost {
         self.earn_tier_mastery(store, &tiers);
         for (killer, mine) in gains {
             // A frame's grants go each with its GrantExperience, its class progression once, after
-            // the last (OBSERVED delves run 2: 18 + 16 + 18 in one 0x14 of +52).
+            // the last (delves run 2: 18 + 16 + 18 in one 0x14 of +52).
             let last = mine.len().saturating_sub(1);
             for (at, gain) in mine.into_iter().enumerate() {
                 let told = at == last;
@@ -6338,10 +6121,7 @@ impl WorldHost {
 
     /// Before a level up of `levels` to `progress` is told: the abilities it unlocks get fresh
     /// ids ([`HubEntry::renewed_roles`]), the ids its own entity had kept for the telling
-    /// ([`Member::level_up_ids`]). An unlocked ability is a new entity to the client: its bar
-    /// draws a slot's lock only when the slot's item changes (FACT, `FUN_14033d4d0`, which keeps
-    /// each slot's item id), and the locked one it replaces cannot be in use (OBSERVED on the
-    /// rig: the key of a locked ability does nothing). Every other item keeps its id.
+    /// ([`Member::level_up_ids`]).
     fn renew_unlocked(
         &mut self,
         store: &mut Store,
@@ -6365,16 +6145,15 @@ impl WorldHost {
     }
 
     /// `session`'s player's active class gained `amount` experience and is at `progress` now,
-    /// `levels` higher (libretrv_world::progress): the store keeps it (a level up at once, before
-    /// the mastery it pays; else at the next flush), and its own client gets
-    /// `GrantExperience`, its class progression and, after a level up, `ApplyLevelUpEffects` and
-    /// what the new level changes in place ([`HubEntry::changes`]): the class progression, the
-    /// abilities it unlocks as new items at their slots ([`WorldHost::renew_unlocked`]) and the
-    /// skin of the level, every other item it held kept with its id, then what it wears follows
+    /// `levels` higher (libretrv_world::progress). The store keeps it (a level up at once, before
+    /// the mastery it pays; else at the next flush). Its own client gets `GrantExperience` and its
+    /// class progression. After a level up, it also gets `ApplyLevelUpEffects` and what the new
+    /// level changes in place ([`HubEntry::changes`]). That is the class progression, the abilities
+    /// it unlocks as new items at their slots ([`WorldHost::renew_unlocked`]) and the skin of the
+    /// level. Every other item it held is kept with its id. Then what it wears follows
     /// ([`WorldHost::follow_level`]) and the levels pay their mastery
-    /// ([`WorldHost::class_mastery`]); Paragon levels pay their claims ([`WorldHost::pay_paragon`]).
-    /// The others are told of the level up as the encode table says. Without `told` a gain with
-    /// no level up leaves its class progression to a later one of its frame's.
+    /// ([`WorldHost::class_mastery`]). Paragon levels pay their claims
+    /// ([`WorldHost::pay_paragon`]).
     fn progress_made(&mut self, store: &mut Store, session: SessionId, gain: Gain, told: bool) {
         let Gain {
             amount,
@@ -6441,15 +6220,12 @@ impl WorldHost {
     }
 
     /// `session`'s player chose the collectable `key` of kind `kind` (a `KCollectionType`) in its
-    /// collections window (`Equip`, `crate::world::game`): the store keeps the choice
-    /// (`profile_meta`'s `extra`, [`COLLECTIONS_KEY`]), the collectable takes a fresh id in the
-    /// kind's bar slot, and one `WORLD_ENTITY_UPDATE` goes to the player's own client (0x1BC, the
-    /// slot and its binding) and one to the others of its world (the slot and its binding), every
-    /// other item kept with its id ([`HubEntry::changes`]), as the official server answered
-    /// `Equip` (OBSERVED, s7-net-events section 8). The key it holds already changes nothing. A
-    /// collectable the player does not own is refused (`collections`), and so is an emblem, as the
-    /// client refuses it here: it goes into the flask by 0x22E's `Equip`
-    /// ([`WorldHost::place_emblem`]).
+    /// collections window (`Equip`, `crate::world::game`). The store keeps the choice
+    /// (`profile_meta`'s `extra`, [`COLLECTIONS_KEY`]). The collectable takes a fresh id in the
+    /// kind's bar slot. One `WORLD_ENTITY_UPDATE` goes to the player's own client (0x1BC, the
+    /// slot and its binding) and one to the others of its world (the slot and its binding). Every
+    /// other item is kept with its id ([`HubEntry::changes`]), as the official server answered
+    /// `Equip`.
     pub(crate) fn equip(
         &mut self,
         store: &mut Store,
@@ -6458,7 +6234,7 @@ impl WorldHost {
         key: &str,
     ) -> Result<(), EquipRefusal> {
         let member = self.members.get(&session).ok_or(EquipRefusal::NotInWorld)?;
-        // The emblems are not chosen this way (FACT, `FUN_14064e1e0` refuses their kind on both
+        // The emblems are not chosen this way (`FUN_14064e1e0` refuses their kind on both
         // sides), and an account chooses only what it owns.
         if kind == crate::world::content::EMBLEM_KIND
             || !self.entry.is_collectable(kind, key)
@@ -6471,7 +6247,7 @@ impl WorldHost {
         }
         self.choose(store, session, kind, key)?;
         // The `equipped` objectives of the collection type (`golden_thread`), and of the bar slot
-        // it binds (ours: the fishing tutorial's step 01 names slot 27, the pole's).
+        // it binds (the fishing tutorial's step 01 names slot 27, the pole's).
         self.adventure_event(session, &libretrv_world::adventures::Event::Chose { kind });
         let bar = crate::world::content::COLLECTION_KINDS.iter();
         if let Some(of) = bar.into_iter().find(|of| of.kind == kind) {
@@ -6482,10 +6258,9 @@ impl WorldHost {
     }
 
     /// `session`'s player took the collectable `key` of kind `kind` off in its collections window
-    /// (`Unequip`, `crate::world::game`): when it stands on the bar, the kind's choice is cleared
-    /// and stored, its bar slot empties in place for the player and the others, every id kept,
-    /// and its stats and ally follow ([`WorldHost::equip`]'s way). Anything else changes nothing,
-    /// an emblem too: 0x22E's `Unequip` takes it out ([`WorldHost::place_emblem`]).
+    /// (`Unequip`, `crate::world::game`). When it stands on the bar, the kind's choice is cleared
+    /// and stored. Its bar slot empties in place for the player and the others, every id kept.
+    /// Its stats and ally follow ([`WorldHost::equip`]'s way).
     pub(crate) fn unequip_collectable(
         &mut self,
         store: &mut Store,
@@ -6508,10 +6283,11 @@ impl WorldHost {
         self.choose(store, session, kind, "")
     }
 
-    /// `session`'s player's choice of kind `kind` becomes `key` (empty: none), as [`WorldHost::equip`]
-    /// and [`WorldHost::unequip_collectable`] decided it: stored, a new one on its Recently
-    /// Equipped list (`collections`), the bar's slot in place (a fresh id for a new collectable),
-    /// the stats ([`WorldHost::regrant`]) and the ally ([`WorldHost::sync_ally`]).
+    /// `session`'s player's choice of kind `kind` becomes `key` (empty: none), as
+    /// [`WorldHost::equip`] and [`WorldHost::unequip_collectable`] decided it. It is stored, a new
+    /// one goes on its Recently Equipped list (`collections`), and the bar's slot changes in place
+    /// (a fresh id for a new collectable). Also the stats ([`WorldHost::regrant`]) and the ally
+    /// ([`WorldHost::sync_ally`]).
     fn choose(
         &mut self,
         store: &mut Store,
@@ -6535,7 +6311,7 @@ impl WorldHost {
         if !key.is_empty() {
             self.recently_equipped(store, session, (kind, key));
         }
-        // A change of the bar's pole ends a cast (FACT 0x202 slot 34, `FUN_1406d4c90`).
+        // A change of the bar's pole ends a cast (0x202 slot 34, `FUN_1406d4c90`).
         if kind == collection_type::FISHING_POLE {
             let stopped = self.registry.stop_fishing(session);
             self.route(stopped, None);
@@ -6564,7 +6340,7 @@ impl WorldHost {
     }
 
     /// What `session`'s player wears follows its bar, which the engine holds first, after a choice
-    /// and its stats: a new vial's or emblem's 0x322 starts the vial's own 5 s (OBSERVED, the new
+    /// and its stats: a new vial's or emblem's 0x322 starts the vial's own 5 s (the new
     /// vial got the entry; `libretrv_world::flask`).
     fn rewear(&mut self, session: SessionId) {
         self.hold_grants(session);
@@ -6584,9 +6360,9 @@ impl WorldHost {
     }
 
     /// What changed of `session`'s player's entity from the player of `before`, whose own entity
-    /// had `before_ids`, to that of `after` with the ids it has now ([`HubEntry::changes`]): one
-    /// update to its own client and one to each of the others of its world, in the order of a
-    /// class switch's ([`class_switch_update`]).
+    /// had `before_ids`, to that of `after` with the ids it has now ([`HubEntry::changes`]). One
+    /// update goes to its own client and one to each of the others of its world, in the order of
+    /// a class switch's ([`class_switch_update`]).
     fn send_changes(
         &mut self,
         session: SessionId,
@@ -6660,9 +6436,9 @@ impl WorldHost {
     }
 
     /// What an equip changed of the look of `entity`'s player, against the look its clients
-    /// were told ([`Member::look`]), which it then becomes: the overrides its styled class
-    /// inventory pieces take and the deltas of its rig, face hide and head (empty for a player
-    /// the host does not hold).
+    /// were told ([`Member::look`]), which it then becomes. That is the overrides its styled
+    /// class inventory pieces take and the deltas of its rig, face hide and head. Empty for a
+    /// player the host does not hold.
     fn look_change(&mut self, entity: EntityId) -> (protocol::SlotOverrides, protocol::LookDelta) {
         let Some(session) = self.session_of_entity(entity) else {
             return Default::default();
@@ -6702,21 +6478,11 @@ impl WorldHost {
         (extra, delta)
     }
 
-    /// `session`'s player rides as its client told it (`crate::world::actions`): the conveyance's
-    /// slot is kept for its launcher's begins ([`WorldHost::rides`]) and the ride for a newcomer's
-    /// copy of the player ([`protocol::MountState`]), and while it moves as the
-    /// kind the launcher works in (its f4, −1 any), the engine-ready launcher the conveyance
-    /// attaches (0xA0 f4) stands on its bar with a fresh id (OBSERVED: the dragons' cannon, kind
-    /// 2, 8 of 8 take-offs). What it passes wears by the block converters in the conveyance's 0xA0
-    /// f3, a harvester or a destroyer (FACT: a galleon's or clipper's f3 is empty, 5 amphibious
-    /// hulls hold the harvester; OBSERVED: the harvester came with every raptor and dragon mount,
-    /// never with a boat), and a sailed boat's particle mappings follow its own in 0x1CA ([`boat_mappings`]). A
-    /// change of the bar or of 0x1CA comes back as the updates for the player and the others
-    /// ([`HubEntry::changes`]), with the conveyance's when `riding` joins them, in the official
-    /// order ([`class_switch_update`]). The engine hears the ride first
-    /// ([`actions::Riding::ride`]). While it rides, the collectable it rides stays on its bar,
-    /// owned ([`Member::ride_pin`]); at the ride's end its slot shows what it owns now, under a
-    /// fresh id when that changed, its stats and ally after.
+    /// `session`'s player rides as its client told it (`crate::world::actions`). The conveyance's
+    /// slot is kept for its launcher's begins ([`WorldHost::rides`]), and the ride for a
+    /// newcomer's copy of the player ([`protocol::MountState`]). While it moves as the kind the
+    /// launcher works in (its f4, -1 any), the engine-ready launcher the conveyance attaches (0xA0
+    /// f4) stands on its bar with a fresh id. This is the dragons' cannon (kind 2).
     pub(crate) fn ride(
         &mut self,
         store: &mut Store,
@@ -6817,10 +6583,11 @@ impl WorldHost {
         ])
     }
 
-    /// What [`Member::ride_pin`] holds once `session`'s player rides as `riding` says: for the
-    /// slot of its conveyance, and for the wings' slot through any glide (a glide from a mount
-    /// keeps the mount's slot, [`actions::Riding::slot`]), the pin it holds already for that
-    /// slot's kind, else what its bar shows there now; empty on foot.
+    /// What [`Member::ride_pin`] holds once `session`'s player rides as `riding` says. It
+    /// covers the slot of its conveyance, and the wings' slot through any glide (a glide from
+    /// a mount keeps the mount's slot, [`actions::Riding::slot`]). For each it holds the pin
+    /// it holds already for that slot's kind, else what its bar shows there now. Empty on
+    /// foot.
     fn ride_pin(
         &self,
         store: &mut Store,
@@ -6851,11 +6618,10 @@ impl WorldHost {
     }
 
     /// `session`'s player's client set its weapon slot's hide mask to `mask` (it mounted,
-    /// dismounted, glided, built; `crate::world::actions`): while any bit is set the weapon's
-    /// parts are off the rig, and when none is they come back at their keys, an update of the rig
-    /// to the player and the others of its world, as the official server took the weapon off for
-    /// a ride and put it back after (OBSERVED, docs/research/gear-items.md section 3.4). The mask
-    /// itself went with the action's own answer.
+    /// dismounted, glided, built; `crate::world::actions`). While any bit is set the weapon's
+    /// parts are off the rig. When none is they come back at their keys. Each is an update of the
+    /// rig to the player and the others of its world. This is how the official server took the
+    /// weapon off for a ride and put it back.
     pub(crate) fn hide_weapon(&mut self, session: SessionId, mask: i64) {
         let Some(member) = self.members.get_mut(&session) else {
             return;
@@ -6891,16 +6657,11 @@ impl WorldHost {
     }
 
     /// `session`'s player put the style `name` over its gear (`Equip (0, name)` from its
-    /// collections window, `EquipAppearanceServer (name)`), or took it off (`on` false:
-    /// `UnequipAppearanceServer (name)`), as the authority does (FACT `FUN_1406cda20`,
-    /// `FUN_1406ce460`; docs/research/gear-items.md section 4.1): the name goes at its active
-    /// class and the style's item type in 0x1B6, or goes from there when it is the one there; the
-    /// store keeps it ([`STYLES_KEY`]); the class inventory's piece of that type shows it, and its
-    /// part with it, the stats unchanged. One update goes to the own client and one to the others
-    /// of its world ([`HubEntry::changes`]): the piece changed in place (its new look to the owner
-    /// alone), the rig's part at its key, 0x1B6's class, the head. A style already on, or not on,
-    /// changes nothing. Refused: a name no loot pool holds, a style put on that the player does
-    /// not own (`collections`), and an item type the class hangs no part of.
+    /// collections window, `EquipAppearanceServer (name)`). Or it took it off (`on` false:
+    /// `UnequipAppearanceServer (name)`). This works as the authority does (`FUN_1406cda20`,
+    /// `FUN_1406ce460`). The name goes at its active class and the style's item type in 0x1B6, or
+    /// goes from there when it is the one there. The store keeps it ([`STYLES_KEY`]). The class
+    /// inventory's piece of that type shows it, and its part with it, the stats unchanged.
     pub(crate) fn style(
         &mut self,
         store: &mut Store,
@@ -6985,16 +6746,11 @@ impl WorldHost {
     }
 
     /// `session`'s player put the costume or secondary skin `name` on (`Equip (4 or 17, name)` from
-    /// its collections window, `EquipSkin (name)`) or took it off (`on` false: `UnequipSkin (name)`,
-    /// `Unequip (4 or 17, name)`), as the authority does (FACT `FUN_140728aa0`; docs/research/
-    /// gear-items.md section 4.3): a costume, a skin of its active class, goes at the class in
-    /// 0x1AC field 1, and taken off the class wears the skin of its level again; a secondary skin
-    /// goes into the class's list in field 2, in place of the one of its group. The store keeps
-    /// them ([`COSTUMES_KEY`], [`SECONDARY_SKINS_KEY`]), and one update goes to the own client and
-    /// one to the others of its world ([`HubEntry::changes`]): the skin's parts replaced at their
-    /// keys, 0x1AC's class, 0x178 and 0x1CA, every id kept. What it holds already, or does not
-    /// hold, changes nothing. Refused: a name no skin has, a skin put on that the player does not
-    /// own (`collections`), and another class's costume.
+    /// its collections window, `EquipSkin (name)`). Or it took it off (`on` false: `UnequipSkin
+    /// (name)`, `Unequip (4 or 17, name)`). This works as the authority does (`FUN_140728aa0`). A
+    /// costume, a skin of its active class, goes at the class in 0x1AC field 1. Taken off, the
+    /// class wears the skin of its level again. A secondary skin goes into the class's list in
+    /// field 2, in place of the one of its group.
     pub(crate) fn costume(
         &mut self,
         store: &mut Store,
@@ -7084,7 +6840,7 @@ impl WorldHost {
     }
 
     /// The value `profile_meta`'s `extra` keeps under `key` for `account`, read as a `T`; the
-    /// default when there is none or it does not read.
+    /// default when there's none or it doesn't read.
     fn stored_extra<T: serde::de::DeserializeOwned + Default>(
         &self,
         store: &mut Store,
@@ -7115,11 +6871,10 @@ impl WorldHost {
         self.stored_extra(store, account, CLEARS_KEY)
     }
 
-    /// Keeps each floor that `events` tell a player it cleared, at the wall clock, and
-    /// its time with its floor set's board (`boards`), and counts its boss's kills
-    /// (`tally`); its own client is told the clear (`OnFloorSetCompleted`, with its
-    /// floor's `clear_list`) and its own 0x272 goes again after it, for the Pinnacle's tower
-    /// window.
+    /// Keeps each floor that `events` tell a player it cleared, at the wall clock, and its
+    /// time with its floor set's board (`boards`). It counts its boss's kills (`tally`). Its
+    /// own client is told the clear (`OnFloorSetCompleted`, with its floor's `clear_list`).
+    /// Its own 0x272 goes again after it, for the Pinnacle's tower window.
     fn keep_clears(&mut self, store: &mut Store, events: &[Outgoing]) {
         let mut cleared = Vec::new();
         for outgoing in events {
@@ -7176,10 +6931,10 @@ impl WorldHost {
         self.count_floors(&cleared);
     }
 
-    /// What the tower window reads of `account`'s clears ([`Times::shown`]) of the
-    /// host's tower's floors (the built-in data's without one, trvd's tests): an account of
+    /// What the tower window reads of `account`'s clears ([`Times::shown`]) of the host's
+    /// tower's floors (the built-in data's without one, trvd's tests). An account of
     /// `admin.chat_accounts` has every floor but the last at every difficulty too, so all open
-    /// (ours, as `!floor`'s rule).
+    /// (as `!floor`'s rule).
     fn tower_shown(&self, store: &mut Store, account: AccountId) -> Vec<(usize, Difficulty, f32)> {
         let tower = self.tower.as_ref().map(|(tower, _)| tower.data());
         let floors = tower.unwrap_or(TowerData::builtin()).floors.len();
@@ -7193,10 +6948,10 @@ impl WorldHost {
         times.shown(&clears, floors, open, crate::tower::now_ms())
     }
 
-    /// Gives each player through a vault among `vaults` its floor's souls at `now`,
-    /// on its first `souls_per_week` openings of the week for that floor and difficulty, which
-    /// the store counts ([`SOULS_KEY`]): dropped at the vault, theirs, each with the install's
-    /// reward line, {0} its name and {1} its count.
+    /// Gives each player through a vault among `vaults` its floor's souls at `now`. This is on
+    /// its first `souls_per_week` openings of the week for that floor and difficulty, which
+    /// the store counts ([`SOULS_KEY`]). They are dropped at the vault, theirs, each with the
+    /// install's reward line, {0} its name and {1} its count.
     fn give_souls(&mut self, store: &mut Store, vaults: Vec<Outgoing>, now: Instant) {
         for Outgoing { to, event } in vaults {
             let WorldEvent::VaultOpened {
@@ -7328,14 +7083,11 @@ impl WorldHost {
 
     // block edits (crate::world::build)
 
-    /// A player's build request ([`build`]): a block placed or taken away goes through
-    /// libretrv-world's edit (bounds, protected areas, cornerstones), and every player of the world
-    /// with a map-data connection gets the block change, the editor included (OBSERVED: the
-    /// change reaches the editor too); a refused or impossible one gives the editor alone the block
-    /// back as the world holds it. Damage wears blocks down as libretrv-world decides it and is shown
-    /// to every player of the world. Requests beyond [`build::BUILD_REACH`] of where libretrv-world
-    /// has the player are refused the same way. A held object is placed, and the block tool picks
-    /// a placed object up (module docs).
+    /// A player's build request ([`build`]). A block placed or taken away goes through
+    /// libretrv-world's edit (bounds, protected areas, cornerstones). Every player of the world
+    /// with a map-data connection gets the block change, the editor included (the change reaches
+    /// the editor too). A refused or impossible one gives the editor alone the block back as the
+    /// world holds it.
     pub(crate) fn build(
         &mut self,
         store: &mut Store,
@@ -7459,12 +7211,10 @@ impl WorldHost {
         }
     }
 
-    /// `DamageBlocks` (module docs): the block tool's hits within [`build::BREAK_REACH`], as
+    /// `DamageBlocks`: the block tool's hits within [`build::BREAK_REACH`], as
     /// libretrv-world decides them, first on the blocks ([`Registry::hit_blocks`]), then on the
     /// placed objects the player may take, any for an admin (`takes_any`,
-    /// [`Registry::hit_objects`]). Every player of the world is shown the hits, and what they wore
-    /// out goes: a block as the block tool takes one away ([`WorldHost::take_block`]), an object
-    /// as its break does ([`WorldHost::break_object`]).
+    /// [`Registry::hit_objects`]).
     #[allow(clippy::too_many_arguments)] // the request's fields, its world, session and clock
     fn damage(
         &mut self,
@@ -7505,14 +7255,11 @@ impl WorldHost {
         }
     }
 
-    /// What `session`'s player's attack does to blocks (`libretrv_world::attack`): the strike's
+    /// What `session`'s player's attack does to blocks (`libretrv_world::attack`). The strike's
     /// blocks take a hit of the power and damage of the ability's prefab
     /// ([`crate::world::content::PlayerBuilder::attacks`], its mining part from trvd's stat 14,
-    /// [`BaseStats::of`]): a swing the blocks before the player, a class ability those
-    /// around it, a shot the first block on its line. Every player of the world is shown the
-    /// hits, and what they wear out goes as the block tool takes a block away
-    /// ([`WorldHost::take_block`]), its item to the player's bag. An ability trvd knows no
-    /// attack of, or one that does nothing to blocks, hits none.
+    /// [`BaseStats::of`]). A swing hits the blocks before the player, a class ability those
+    /// around it, a shot the first block on its line.
     pub(crate) fn attack_blocks(
         &mut self,
         session: SessionId,
@@ -7545,12 +7292,12 @@ impl WorldHost {
     }
 
     /// How the client times the swings of `session`'s player's attack of `path` begun at `now`
-    /// ([`SwingPlan`]: a held basic attack's swings, a class ability's one), when the ability's
-    /// swings were read from the install and hold a hit event
-    /// ([`crate::world::content::PlayerBuilder::swing_set`]): each variant at its attack speed if
-    /// the set scales it, else at speed 1 (the knight's slam, the whirlwind;
-    /// `libretrv_content::granny::gsf::scaled_variants`), from the variant after the player's last
-    /// swing while that one's animation still plays, else the state's start
+    /// ([`SwingPlan`]: a held basic attack's swings, a class ability's one). This holds when the
+    /// ability's swings were read from the install and hold a hit event
+    /// ([`crate::world::content::PlayerBuilder::swing_set`]). Each variant goes at its attack
+    /// speed if the set scales it, else at speed 1 (the knight's slam, the whirlwind;
+    /// `libretrv_content::granny::gsf::scaled_variants`). It starts from the variant after the
+    /// player's last swing while that one's animation still plays, else the state's start
     /// (`libretrv_content::granny::gsf::state_cycle`).
     pub(crate) fn swing_plan(
         &mut self,
@@ -7602,10 +7349,11 @@ impl WorldHost {
         })
     }
 
-    /// How fast `session`'s player's client plays its swings: its attack speed stat × 0.01
-    /// (FACT, `FUN_140777aa0`: stat 15 times 0.01 at `0x14077860d` into the animation set's
-    /// "Attack Speed" parameter, which scales the swings' `Time shift`; rig 2: 1.79 at a stat of
-    /// 179, the swings' events 1.79 times as fast). 1 without stats; at least 0.1 (ours).
+    /// How fast `session`'s player's client plays its swings: its attack speed stat * 0.01.
+    /// `FUN_140777aa0` puts stat 15 times 0.01 at `0x14077860d` into the animation set's
+    /// "Attack Speed" parameter, which scales the swings' `Time shift`. Seen with the real
+    /// client: 1.79 at a stat of 179, the swings' events 1.79 times as fast. 1 without stats,
+    /// at least 0.1.
     fn attack_rate(&self, session: SessionId) -> f32 {
         let rate = self
             .registry
@@ -7620,16 +7368,9 @@ impl WorldHost {
 
     /// `strike` of `session`'s player at `now` with the melee volume of its ability (`ability`,
     /// its prefab path), when the install gives one
-    /// ([`libretrv_content::tables::BlockAttacks::melee`]): a swing of any, a class ability of one
-    /// on the attacker itself (the knight's smash) or of one on a bone whose swing was read,
-    /// facing `yaw`. A shape on a bone sweeps the swing the client plays
-    /// ([`crate::world::content::PlayerBuilder::swing_set`]): for a held attack's hit `timed` by
-    /// its [`SwingPlan`], that swing's hit window or pose; otherwise the whole of the variant
-    /// after the player's last one while that one's animation plays, else the first (the
-    /// animation set's state machine, `libretrv_content::granny::gsf::state_cycle`). Another
-    /// ability's strike between them starts the cycle again, as the client's state machine
-    /// leaves the swing for it. A class ability whose shape hangs on a bone without a read swing
-    /// keeps hitting all around; a swing without a volume keeps S1's rule.
+    /// ([`libretrv_content::tables::BlockAttacks::melee`]). Any volume for a swing. For a class
+    /// ability, one on the attacker itself (the knight's smash) or one on a bone whose swing was
+    /// read, facing `yaw`.
     pub(crate) fn melee_of(
         &mut self,
         session: SessionId,
@@ -7743,9 +7484,9 @@ impl WorldHost {
     }
 
     /// The blocks `worn` that an attack, a mount, a bullet or a blast wore out, each with its
-    /// tool, go (module docs): libretrv-world's edits to air, then what they give, the build bag's
-    /// items in one change ([`Registry::break_blocks`]); every player learns of the changes
-    /// through their events, and the hitter gets the cells as the world now holds them, in one
+    /// tool, go. First libretrv-world's edits to air, then what they give: the build bag's
+    /// items in one change ([`Registry::break_blocks`]). Every player learns of the changes
+    /// through their events. The hitter gets the cells as the world now holds them, in one
     /// show.
     fn take_worn(
         &mut self,
@@ -7782,8 +7523,7 @@ impl WorldHost {
 
     /// A held item's object placed on `pos` ([`BuildRequest::PlaceObject`]): spawned from the prefab
     /// the item names, through libretrv-world's guard, one of the item taken from the build bag
-    /// ([`Registry::place_held_object`]); every player of the world is shown it (route). A refused
-    /// one gives the placer the cell back, as a refused block does.
+    /// ([`Registry::place_held_object`]); every player of the world is shown it (route).
     #[allow(clippy::too_many_arguments)] // the request's fields, its world, session and clock
     fn place_object(
         &mut self,
@@ -7848,10 +7588,9 @@ impl WorldHost {
         }
     }
 
-    /// The block tool broke the placed object on `pos` at `now` (module docs): its owner takes it
+    /// The block tool broke the placed object on `pos` at `now`: its owner takes it
     /// away (not audited) and gets its item back ([`Registry::remove_object`]); an admin takes
-    /// anyone's, audited as the server naming the account, for nothing. Anyone else's break
-    /// leaves it, and the breaker gets the cell it holds back.
+    /// anyone's, audited as the server naming the account, for nothing.
     fn break_object(
         &mut self,
         store: &mut Store,
@@ -7907,12 +7646,10 @@ impl WorldHost {
     }
 
     /// A framework placed by a build request ([`build`]'s frameworks), `held` the item, its
-    /// blueprint's name and the blueprint as read: its blocks planned as a stamp's
-    /// ([`crate::world::stamp::plan_stamp`]) with the model origin on `pos`, turned by `rotation`,
-    /// and built by libretrv-world ([`Registry::build_framework`]), one item from the build bag.
-    /// Refused whole, the placer getting the cell back, out of reach, against the item's placement
-    /// rules, without its blueprint, past a stamp's size or where a cell is refused. The
-    /// blueprint's objects are left out (ours).
+    /// blueprint's name and the blueprint as read. Its blocks are planned as a stamp's
+    /// ([`crate::world::stamp::plan_stamp`]) with the model origin on `pos`, turned by `rotation`.
+    /// They are built by libretrv-world ([`Registry::build_framework`]), one item from the build
+    /// bag.
     fn build_framework(
         &mut self,
         world: WorldId,
@@ -7958,17 +7695,17 @@ impl WorldHost {
     }
 
     /// Tells `session`'s player that its club's world's garden is full, the client's own text of
-    /// placement bit 0x04 (FACT `$PlaceableNotWhenAtMaxGardening`; ours that trvd sends it, as its
-    /// count holds sprouts, which the client's does not).
+    /// placement bit 0x04 (`$PlaceableNotWhenAtMaxGardening`). It's sent by trvd, as trvd's
+    /// count holds sprouts and the client's doesn't.
     fn max_gardening_told(&mut self, session: SessionId) {
         let line = protocol::keyed_world_line(MAX_GARDENING, &[]);
         self.deliver_frame(session, vec![line], Delivery::Reliable);
     }
 
-    /// The first of the placement rules of the held item at `item` (its 0x64 section 1 field 4)
-    /// that refuses it at `pos` for `session`'s player, as its bit
-    /// ([`libretrv_world::placement_rules`]; the client checks them first, so trvd's refusal is
-    /// silent).
+    /// The first placement rule of the held item at `item` (its 0x64 section 1 field 4) that
+    /// refuses it at `pos` for `session`'s player, as its bit
+    /// ([`libretrv_world::placement_rules`]). The client checks them first, so trvd's refusal
+    /// is silent.
     fn placement_refused(&self, session: SessionId, item: &[u8], pos: [i32; 3]) -> Option<i64> {
         let path = std::str::from_utf8(item).ok()?;
         let rules = self.registry.content().items.get(path)?.placement_rules;
@@ -7981,9 +7718,9 @@ impl WorldHost {
     }
 
     /// How many cells a dragged line of the held item at `item`, which places `block`, may place
-    /// for `session`'s player (crate::world::build, FACT 457 `FUN_14077ef20`): its build bag's
-    /// count of it, at most [`build::MAX_LINE`]; at most 1 for a block of [`build::SINGLE_KIND`]
-    /// or an item with [`build::SINGLE_COMPONENT`].
+    /// for `session`'s player (crate::world::build, build 457 `FUN_14077ef20`). It is its build
+    /// bag's count of it, at most [`build::MAX_LINE`]. At most 1 for a block of
+    /// [`build::SINGLE_KIND`] or an item with [`build::SINGLE_COMPONENT`].
     fn line_cap(&self, session: SessionId, item: &[u8], block: Option<BlockId>) -> usize {
         let path = String::from_utf8_lossy(item);
         let content = self.registry.content();
@@ -7996,10 +7733,10 @@ impl WorldHost {
     }
 
     /// A block placed by a build request from the held item at `item`, its cell's data word
-    /// carrying the building tool's bits `tool` ([`build::placed_word`]): libretrv-world's edit,
-    /// which takes one from the build bag ([`Registry::place_held_block`]) and ends any wear of
-    /// the cell when it changes it; the others learn of a change through its events
-    /// ([`WorldHost::route`]), and the editor gets the cell as the world now holds it
+    /// carrying the building tool's bits `tool` ([`build::placed_word`]). libretrv-world's edit
+    /// takes one from the build bag ([`Registry::place_held_block`]) and ends any wear of the
+    /// cell when it changes it. The others learn of a change through its events
+    /// ([`WorldHost::route`]). The editor gets the cell as the world now holds it
     /// ([`WorldHost::edited`]).
     fn place_block(
         &mut self,
@@ -8039,11 +7776,11 @@ impl WorldHost {
         self.edited(world, session, pos, placed);
     }
 
-    /// The block tool takes the block at `pos` away, confirmed broken by the client or worn out
-    /// (module docs): libretrv-world's edit to air, with the last hit of the rest of the block's
-    /// health before the change ([`Registry::break_block`]), and what the block gives for the
-    /// player at `now`; every player learns of the hit and the others of the change through its
-    /// events, and the editor gets the cell as the world now holds it ([`WorldHost::edited`]).
+    /// The block tool takes the block at `pos` away, confirmed broken by the client or worn out.
+    /// It is libretrv-world's edit to air, with the last hit of the rest of the block's health
+    /// before the change ([`Registry::break_block`]). Also what the block gives for the player
+    /// at `now`. Every player learns of the hit and the others of the change through its events.
+    /// The editor gets the cell as the world now holds it ([`WorldHost::edited`]).
     fn take_block(&mut self, world: WorldId, session: SessionId, pos: [i32; 3], now: Instant) {
         let taken = self
             .registry
@@ -8052,8 +7789,8 @@ impl WorldHost {
     }
 
     /// Sends what a block edit of a build request did: its events, as the encode table makes them
-    /// ([`WorldHost::route`]), and to the editor the cell at `pos` as the world now holds it,
-    /// whether the edit changed it, changed nothing or was refused.
+    /// ([`WorldHost::route`]). To the editor it sends the cell at `pos` as the world now holds
+    /// it, whether the edit changed it, changed nothing or was refused.
     fn edited(
         &mut self,
         world: WorldId,
@@ -8087,8 +7824,7 @@ impl WorldHost {
 
     /// The stored edits of `world` the player of `session` has not seen: those in the columns it
     /// holds ([`libretrv_world::Instance::has_column`]: all of them without streaming), nearest
-    /// first, at most [`build::MAX_ENTRY_EDITS`] (module docs). The entry's map data does not hold
-    /// them; a column the host sends later does.
+    /// first, at most [`build::MAX_ENTRY_EDITS`].
     fn send_stored_edits(&mut self, session: SessionId, world: WorldId) {
         let Some(instance) = self.registry.instance(world) else {
             return;
@@ -8129,7 +7865,7 @@ impl WorldHost {
     // game actions (crate::world::actions)
 
     /// Delivers the frames of an action of `from`'s player to the other players of its world
-    /// within the interest radius of where libretrv-world last placed it (module docs), in order,
+    /// within the interest radius of where libretrv-world last placed it, in order,
     /// each frame whole.
     pub(crate) fn relay(&mut self, from: SessionId, frames: Vec<(Vec<RawMessage>, Delivery)>) {
         let Some(world) = self.registry.world_of(from) else {
@@ -8166,13 +7902,7 @@ impl WorldHost {
 
     /// Delivers libretrv-world's events as the encode table makes them ([`WorldHost::encode`]):
     /// each frame on the connection and with the delivery the table names, but the frames for the
-    /// world connection of `newcomer`, which are returned for its join to send. An event about a
-    /// player reaches only the players it is shown to ([`WorldHost::shown_to`]: the hidden-puppet
-    /// rule, a delivery policy). After the events, each recipient gets one update per holder of the
-    /// fuel pools they changed, as the official frame ends with the holder's update (OBSERVED),
-    /// and then each holder's fuel pickers follow
-    /// ([`WorldHost::follow_fuel_picks`]). Before the events go the trade ends that a removal of a
-    /// post or a player queued ([`WorldHost::send_trade_ends`]).
+    /// world connection of `newcomer`, which are returned for its join to send.
     fn route(&mut self, events: Vec<Outgoing>, newcomer: Option<SessionId>) -> Vec<Direct> {
         // The trade ends a removal made go first, before its despawns (`trade`).
         self.send_trade_ends();
@@ -8191,9 +7921,8 @@ impl WorldHost {
         // The players who died, by their own copy of the death, and their killers.
         let mut died: Vec<(SessionId, EntityId)> = Vec::new();
         // An asset-form delve birth activated in its own batch: the adds the batch made on it
-        // ride in its activation, held here until it comes (`encode`'s `activation_with_adds`;
-        // OBSERVED delves capture, 41 of 41). No other world's mob is activated in its birth's
-        // batch.
+        // ride in its activation, held here until it comes (`encode`'s
+        // `activation_with_adds`). No other world's mob is activated in its birth's batch.
         let mut riding = riding_births(&events);
         let mut held: HashMap<(SessionId, EntityId), Vec<(WorldEvent, u64)>> = HashMap::new();
         // And a cast's begin's and reset's, the pole in the hand or gone (`encode`'s
@@ -8425,13 +8154,11 @@ impl WorldHost {
         direct
     }
 
-    /// After `session`'s player's fuel changed at `at`: each fuel picker on its bar whose pick
-    /// changed tells its owner the tier it plays, or "" for none, after the event (FACT
-    /// `FUN_1406dd2c0`, mode 1), and the picked use of what it played
-    /// before ends as its end would, with no `CancelInteractionRPC` (FACT, the exe releases
-    /// that use), its client stopping at the event; a pick that does not swing outlives its use's
-    /// end here, and the engine drops a second end. For a class in [`actions::ENGINE_CLASSES`]
-    /// alone.
+    /// After `session`'s player's fuel changed at `at`. Each fuel picker on its bar whose pick
+    /// changed tells its owner the tier it plays, or "" for none, after the event
+    /// (`FUN_1406dd2c0`, mode 1). The picked use of what it played before ends as its end would,
+    /// with no `CancelInteractionRPC` (the exe releases that use). Its client stops at the event.
+    /// A pick that does not swing outlives its use's end here, and the engine drops a second end.
     fn follow_fuel_picks(&mut self, session: SessionId, at: Instant) {
         let engine = self.engine_class(session);
         let bar = self.usable_bar(session).filter(|_| engine);
@@ -8474,9 +8201,9 @@ impl WorldHost {
     }
 
     /// Logs `session`'s player's power rank and its stats as its client computes them, each as a
-    /// whole number (`libretrv_world::stats::StatSheet::integer`), the stats the base and the
-    /// modifiers leave at 0 and its maximum health (stat 2) left out: for the check against the
-    /// client's HUD and character sheet.
+    /// whole number (`libretrv_world::stats::StatSheet::integer`). The stats the base and the
+    /// modifiers leave at 0 and its maximum health (stat 2) are left out. It is for the check
+    /// against the client's HUD and character sheet.
     fn log_stats(&self, session: SessionId) {
         let Some(stats) = self.registry.stats(session) else {
             return;

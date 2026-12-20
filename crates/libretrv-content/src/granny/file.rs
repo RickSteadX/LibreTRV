@@ -1,19 +1,11 @@
 //! A Granny 2 file: its header, its sections (decompressed), the pointer fixups between them, and
-//! a view of its objects through the type definitions the file carries
-//! (docs/research/w13c-granny-swings.md section 1).
-//!
-//! Only the layout the install uses is read: the little-endian 32-bit magic, file format 7, the
-//! header of `0x1C8` bytes with 8 section headers, compression 0 (stored) or 4 (BitKnit 2,
-//! [`super::bitknit`]). A pointer is 4 bytes in the section data; its target comes from the
-//! section's fixup table (12 bytes each: the offset in the section, then the target's section and
-//! offset), and a pointer with no fixup is null. The mixed-marshalling tables only say which
-//! objects to byte-swap on a big-endian reader and are not read.
+//! a view of its objects through the type definitions the file carries.
 
 use std::collections::BTreeMap;
 
 use super::{GrannyError, Limits, bitknit};
 
-/// The little-endian, 32-bit pointer magic (FACT, every `.gr2` and `.gsf` of the install; the
+/// The little-endian, 32-bit pointer magic (every `.gr2` and `.gsf` of the install; the
 /// Granny 2.11 runtime in the exe).
 pub const MAGIC_LE32: [u8; 16] = [
     0x29, 0xDE, 0x6C, 0xC0, 0xBA, 0xA4, 0x53, 0x2B, 0x25, 0xF5, 0xB7, 0xA5, 0xF6, 0x66, 0xE2, 0xEE,
@@ -32,9 +24,7 @@ const BITKNIT2: u32 = 4;
 /// A place in a section.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Ref {
-    /// Section index.
     pub section: u32,
-    /// Byte offset in it.
     pub offset: u32,
 }
 
@@ -50,7 +40,7 @@ impl Ref {
     }
 }
 
-/// The kinds of member a Granny type definition has (FACT, the exe's type names
+/// The kinds of member a Granny type definition has (the exe's type names
 /// `granny_transform`, `granny_real32`... at `0x141233668`; numbers as libbg3 lists them).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
@@ -113,7 +103,6 @@ impl Kind {
 pub struct Member {
     /// What it is.
     pub kind: Kind,
-    /// Its name.
     pub name: String,
     /// The type of what it holds or points to, for the kinds that have one.
     pub of: Option<Ref>,
@@ -130,9 +119,7 @@ pub struct GrannyFile {
     sections: Vec<Vec<u8>>,
     /// Every pointer that is not null: where it is, where it points.
     fixups: BTreeMap<Ref, Ref>,
-    /// The root object's type.
     pub root_type: Ref,
-    /// The root object.
     pub root: Ref,
     limits: Limits,
 }
@@ -154,20 +141,11 @@ fn usize_of(value: u32) -> usize {
 
 impl GrannyFile {
     /// Parses `data` with the default [`Limits`].
-    ///
-    /// # Errors
-    ///
-    /// [`GrannyError`] for any layout the module docs do not describe, a limit exceeded or a
-    /// section that does not decompress.
     pub fn parse(data: &[u8]) -> Result<Self, GrannyError> {
         Self::parse_with(data, Limits::default())
     }
 
     /// Parses `data` under `limits`.
-    ///
-    /// # Errors
-    ///
-    /// As [`GrannyFile::parse`].
     pub fn parse_with(data: &[u8], limits: Limits) -> Result<Self, GrannyError> {
         if data.len() > limits.file_bytes {
             return Err(GrannyError::Limit("file size"));
@@ -280,10 +258,6 @@ impl GrannyFile {
     }
 
     /// `len` bytes at `at`.
-    ///
-    /// # Errors
-    ///
-    /// [`GrannyError::Bounds`] when they are not all in the section.
     pub fn bytes(&self, at: Ref, len: u32) -> Result<&[u8], GrannyError> {
         let section = self
             .sections
@@ -296,29 +270,16 @@ impl GrannyFile {
     }
 
     /// The `u32` at `at`.
-    ///
-    /// # Errors
-    ///
-    /// [`GrannyError::Bounds`].
     pub fn u32(&self, at: Ref) -> Result<u32, GrannyError> {
         u32_at(self.bytes(at, 4)?, 0)
     }
 
     /// The `f32` at `at`.
-    ///
-    /// # Errors
-    ///
-    /// [`GrannyError::Bounds`].
     pub fn f32(&self, at: Ref) -> Result<f32, GrannyError> {
         self.u32(at).map(f32::from_bits)
     }
 
     /// The pointer stored at `at`: its fixup's target, `None` for null.
-    ///
-    /// # Errors
-    ///
-    /// [`GrannyError::Bounds`] when `at` is outside its section, or a pointer without a fixup
-    /// is not zero.
     pub fn pointer(&self, at: Ref) -> Result<Option<Ref>, GrannyError> {
         let raw = self.u32(at)?;
         match self.fixups.get(&at) {
@@ -329,10 +290,6 @@ impl GrannyFile {
     }
 
     /// The NUL-terminated string at `at`, at most 1 KiB, ASCII or UTF-8.
-    ///
-    /// # Errors
-    ///
-    /// [`GrannyError::Bounds`] or [`GrannyError::Type`] for an unterminated or invalid string.
     pub fn string(&self, at: Ref) -> Result<&str, GrannyError> {
         let section = self
             .sections
@@ -350,10 +307,6 @@ impl GrannyFile {
     }
 
     /// The members of the type definition at `ty`.
-    ///
-    /// # Errors
-    ///
-    /// [`GrannyError`] for an unknown kind, a bad name or more members than the limit.
     pub fn members(&self, ty: Ref) -> Result<Vec<Member>, GrannyError> {
         let mut members = Vec::new();
         for i in 0..=self.limits.members {
@@ -385,10 +338,6 @@ impl GrannyFile {
     }
 
     /// The size in bytes of an object of the type at `ty`.
-    ///
-    /// # Errors
-    ///
-    /// As [`GrannyFile::members`], or [`GrannyError::Limit`] past the depth limit.
     pub fn type_size(&self, ty: Ref) -> Result<u32, GrannyError> {
         self.type_size_at(ty, 0)
     }
@@ -432,7 +381,6 @@ impl GrannyFile {
         Object { file: self, ty, at }
     }
 
-    /// The root object.
     #[must_use]
     pub fn root_object(&self) -> Object<'_> {
         self.object(self.root_type, self.root)
@@ -469,7 +417,7 @@ impl SectionHeader {
             }
             BITKNIT2 => {
                 // One stream for the whole section, as the exe's incremental file decompression
-                // reads it (FUN_1400d0ec0, FUN_1400d16a0; OBSERVED, every BitKnit file).
+                // reads it (FUN_1400d0ec0, FUN_1400d16a0; seen in every BitKnit file).
                 Ok(bitknit::decode(packed, self.size, 0)?.0)
             }
             OODLE1 => super::oodle1::decode(packed, self.first16, self.first8, self.size),
@@ -478,8 +426,8 @@ impl SectionHeader {
     }
 
     /// The fixup table's bytes: stored as they are, or for a BitKnit section a `u32` length and
-    /// one BitKnit stream (OBSERVED, libbg3's reader and the install; an Oodle 1 section's table
-    /// is stored, OBSERVED: its length fills the gap to the next table).
+    /// one BitKnit stream (as libbg3's reader has it). An Oodle 1 section's table is stored. In
+    /// the game's files its length fills the gap to the next table.
     fn fixup_table(&self, data: &[u8]) -> Result<Vec<u8>, GrannyError> {
         let len = self
             .fixups
@@ -526,17 +474,12 @@ pub struct Field<'a> {
 }
 
 impl<'a> Object<'a> {
-    /// The file it is in.
     #[must_use]
     pub fn file(&self) -> &'a GrannyFile {
         self.file
     }
 
     /// Every member with where its value lies.
-    ///
-    /// # Errors
-    ///
-    /// As [`GrannyFile::members`] and [`GrannyFile::type_size`].
     pub fn fields(&self) -> Result<Vec<Field<'a>>, GrannyError> {
         let mut at = self.at;
         let mut fields = Vec::new();
@@ -554,19 +497,11 @@ impl<'a> Object<'a> {
     }
 
     /// The member named `name`, if the type has one.
-    ///
-    /// # Errors
-    ///
-    /// As [`Object::fields`].
     pub fn field(&self, name: &str) -> Result<Option<Field<'a>>, GrannyError> {
         Ok(self.fields()?.into_iter().find(|f| f.member.name == name))
     }
 
     /// The member named `name`, which must exist with the kind `kind`.
-    ///
-    /// # Errors
-    ///
-    /// [`GrannyError::Missing`] when it does not.
     pub fn expect(&self, name: &'static str, kind: Kind) -> Result<Field<'a>, GrannyError> {
         self.field(name)?
             .filter(|f| f.member.kind == kind)
@@ -574,28 +509,16 @@ impl<'a> Object<'a> {
     }
 
     /// The string member `name`, empty when null.
-    ///
-    /// # Errors
-    ///
-    /// As [`Object::expect`].
     pub fn string(&self, name: &'static str) -> Result<&'a str, GrannyError> {
         self.expect(name, Kind::String)?.as_string()
     }
 
     /// The `f32` member `name`.
-    ///
-    /// # Errors
-    ///
-    /// As [`Object::expect`].
     pub fn real(&self, name: &'static str) -> Result<f32, GrannyError> {
         self.file.f32(self.expect(name, Kind::Real32)?.at)
     }
 
     /// The 32-bit integer member `name`.
-    ///
-    /// # Errors
-    ///
-    /// As [`Object::expect`].
     pub fn int(&self, name: &'static str) -> Result<i32, GrannyError> {
         let raw = self.file.u32(self.expect(name, Kind::Int32)?.at)?;
         Ok(i32::from_le_bytes(raw.to_le_bytes()))
@@ -604,10 +527,6 @@ impl<'a> Object<'a> {
 
 impl<'a> Field<'a> {
     /// A string member's text, empty when null.
-    ///
-    /// # Errors
-    ///
-    /// [`GrannyError`] for a bad pointer or string.
     pub fn as_string(&self) -> Result<&'a str, GrannyError> {
         match self.file.pointer(self.at)? {
             Some(at) => self.file.string(at),
@@ -616,10 +535,6 @@ impl<'a> Field<'a> {
     }
 
     /// An inline member's object.
-    ///
-    /// # Errors
-    ///
-    /// [`GrannyError::Type`] when it is not inline.
     pub fn as_inline(&self) -> Result<Object<'a>, GrannyError> {
         match (self.member.kind, self.member.of) {
             (Kind::Inline, Some(ty)) => Ok(self.file.object(ty, self.at)),
@@ -628,10 +543,6 @@ impl<'a> Field<'a> {
     }
 
     /// A reference member's object, `None` when null.
-    ///
-    /// # Errors
-    ///
-    /// [`GrannyError::Type`] when it is not a reference with a type.
     pub fn as_reference(&self) -> Result<Option<Object<'a>>, GrannyError> {
         let (Kind::Reference, Some(ty)) = (self.member.kind, self.member.of) else {
             return Err(GrannyError::Type("not a reference member"));
@@ -643,10 +554,6 @@ impl<'a> Field<'a> {
     }
 
     /// A variant reference's object, of the type it names; `None` when either is null.
-    ///
-    /// # Errors
-    ///
-    /// [`GrannyError::Type`] when it is not a variant reference.
     pub fn as_variant(&self) -> Result<Option<Object<'a>>, GrannyError> {
         if self.member.kind != Kind::VariantReference {
             return Err(GrannyError::Type("not a variant reference"));
@@ -658,10 +565,6 @@ impl<'a> Field<'a> {
 
     /// The objects of a reference-to-array member (in a row) or an array-of-references member
     /// (each through its pointer; null ones left out).
-    ///
-    /// # Errors
-    ///
-    /// [`GrannyError`] for another kind, a count above the limit or a bad pointer.
     pub fn as_array(&self) -> Result<Vec<Object<'a>>, GrannyError> {
         let ty = self
             .member
@@ -710,10 +613,6 @@ impl<'a> Field<'a> {
 
     /// The `f32`s of a reference-to-array member whose type is one real (curve knots and
     /// controls).
-    ///
-    /// # Errors
-    ///
-    /// As [`Field::as_scalars`].
     pub fn as_reals(&self) -> Result<Vec<f32>, GrannyError> {
         Ok(self
             .as_scalars(4)?
@@ -724,10 +623,6 @@ impl<'a> Field<'a> {
 
     /// The raw values (`width` bytes each, little endian) of a reference-to-array member of
     /// scalars.
-    ///
-    /// # Errors
-    ///
-    /// [`GrannyError`] for another kind or width, a count above the limit or a bad pointer.
     pub fn as_scalars(&self, width: u32) -> Result<Vec<u32>, GrannyError> {
         if self.member.kind != Kind::ReferenceToArray {
             return Err(GrannyError::Type("not a reference to an array"));
@@ -763,10 +658,6 @@ impl<'a> Field<'a> {
     }
 
     /// A transform member's value.
-    ///
-    /// # Errors
-    ///
-    /// [`GrannyError::Type`] when it is not a transform.
     pub fn as_transform(&self) -> Result<super::Transform, GrannyError> {
         if self.member.kind != Kind::Transform {
             return Err(GrannyError::Type("not a transform"));

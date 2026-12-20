@@ -1,10 +1,10 @@
--- Schema version 32: club fixtures (clubs part E). A club's Clubit vault and the game day its Clubit Stand last paid
--- (club_vaults, a row once either changes); each fixture it owns past its starting two, or one of those once it
--- changed, by its slot of the club's `clubfixtures`: its tier, the end of the last rent period paid (Unix ms) and,
--- placed, its place (KFixtureType and index) with its blueprint's origin, turns and placer; and each member's Clubits
--- donated. One fixture of each prefab per club (WIKI), one fixture per place. Plain REFERENCES, no ON DELETE, as
--- every other table: a disband keeps these rows (the Clubits are the club's, as its chests' items), a purge deletes
--- them (`Clubs::purge`).
+-- Schema version 32: club fixtures. A club's Clubit vault and the game day its Clubit Stand last paid
+-- (club_vaults, a row once either changes); each fixture it owns past its starting two, or one of
+-- those once it changed, by its slot of the club's `clubfixtures`: its tier, the end of the last rent
+-- period paid (Unix ms) and, placed, its place (KFixtureType and index) with its blueprint's origin,
+-- turns and placer; and each member's Clubits donated. One fixture of each prefab per club (wiki),
+-- one fixture per place. Plain REFERENCES, no ON DELETE, as every other table: a disband keeps these
+-- rows (the Clubits are the club's, as its chests' items), a purge deletes them (`Clubs::purge`).
 CREATE TABLE club_vaults (
     club_id   INTEGER PRIMARY KEY REFERENCES clubs (id),
     clubits   INTEGER NOT NULL DEFAULT 0 CHECK (clubits >= 0),

@@ -1,13 +1,8 @@
-//! The flags a player's client sets and trvd keeps between logins ([`ClientFlags`]): its tutorial
-//! steps (`SetTriggeredByIndex (int index, bool on)` on 0x1FE: bit `index` of f0, FACT
-//! `FUN_1407b5f40`), its flagged achievements (`SetFlaggedAchievement (int n)`: bit `n` of the
-//! entity's owner-only s1 f22, FACT `FUN_1408d0a70`) and whether its weapons show while it rides
-//! (`SetWeaponsVisible (bool)` on 0xA2: f3, which hides a rider's weapon slot when false, FACT
-//! `FUN_140771b00`). Each is kept under [`CLIENT_FLAGS_KEY`], told to the player's own entity as
-//! the official server told the tutorial's (OBSERVED na: the own 0x1FE `{0: mask}` 105 ms after the
-//! event), the weapons' to the others too, and shown in its entity from the next entry. A change
-//! that changes nothing tells nobody. Steam achievements are never unlocked (owner decision 7,
-//! ours: `UNLOCK_ACHIEVEMENT` would touch real Steam accounts); f22 is all trvd keeps of them.
+//! The flags a player's client sets and trvd keeps between logins ([`ClientFlags`]). Its tutorial
+//! steps (`SetTriggeredByIndex (int index, bool on)` on 0x1FE: bit `index` of f0, `FUN_1407b5f40`).
+//! Its flagged achievements (`SetFlaggedAchievement (int n)`: bit `n` of the entity's owner-only s1
+//! f22, `FUN_1408d0a70`). Whether its weapons show while it rides (`SetWeaponsVisible (bool)` on
+//! 0xA2: f3, which hides a rider's weapon slot when false, `FUN_140771b00`).
 
 use libretrv_codec::RawMessage;
 use libretrv_entity::{Body, Delta, UpdateBuilder, Val, wires};
@@ -27,7 +22,6 @@ pub(crate) const CLIENT_FLAGS_KEY: &str = "client_flags";
 pub(crate) enum FlagChange {
     /// A tutorial step's bit, on or off.
     TutorialStep(u32, bool),
-    /// An achievement flagged.
     FlaggedAchievement(u32),
     /// The weapons shown, or not, while riding.
     WeaponsVisible(bool),
@@ -94,11 +88,7 @@ impl FlagChange {
 }
 
 impl WorldHost {
-    /// `session`'s player's client set a flag (module docs): kept, told, and stored.
-    ///
-    /// # Errors
-    ///
-    /// [`StoreError`] when the store refuses the write; the member keeps the flag anyway.
+    /// `session`'s player's client set a flag: kept, told, and stored.
     pub(crate) fn client_flag(
         &mut self,
         store: &mut Store,
@@ -151,7 +141,7 @@ mod tests {
             FlagChange::of(net_event::SET_WEAPONS_VISIBLE, &shown),
             Some(FlagChange::WeaponsVisible(true))
         );
-        // The official answer's bytes (OBSERVED na): 0x1FE {0: 2}.
+        // The official answer's bytes: 0x1FE {0: 2}.
         let update = step(1, true).update(9, &flags);
         let bytes = update
             .field(1)

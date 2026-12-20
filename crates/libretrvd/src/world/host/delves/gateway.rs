@@ -1,26 +1,4 @@
-//! The private Delve Gateways on their hub (D7, plan §D7; hub-flow §3, gap-1-9 §3, gap-2-2 §1.3).
-//!
-//! A gateway item (one of [`crate::delves::private::GatewayKinds`]) placed in its owner's own
-//! Cornerstone lot stands as a live fixture that is never saved, the owner queued at its group's
-//! head. The host keeps its 0x3b4 s1 ([`GatewayFields`]) and answers on the world's tick, each
-//! answer the data's delay after what it answers (gateways.yaml `replies`):
-//!
-//! | request | answer |
-//! |---|---|
-//! | placement | the spawn with its 0x3b4 off the prefab's defaults, own 0x2f0 f1 {now, the level} and the place effects; then `$Matchmaker_Delve_Queued`, the queued effect and own 0x7d6 {1: true} |
-//! | `UpdateDepth (id, d)` | from a player in the Public Delve Queue: `$Matchmaker_UpdateQueue_Failure_Public`; else d ≠ s7 within [s16/50, s15/50]: {s2 50·d, s7 d} at the matchmaker's next tick, then `UpdateQueue_Success`; the same depth: nothing; else `$Matchmaker_UpdateQueue_Failure` |
-//! | `OnReady (id, d)` | GetReady (without f0) to every member and {s3 true}, a stepped depth in the same update; then `UpdateQueue_Success` to the owner |
-//! | `OnRush (id)` | the owner's with s3 set, else `$Matchmaker_ForcedQueueFailure`: {s4 [], s14 true}; the desk's #INFO and launch; {s8 true}, the used cell, RemovedFromQueue to each member and ForcedQueueSuccessful to the rusher, the queued effect off and 0x7d6 {1: false}; the transfer about 2 s after the rush |
-//! | the owner's interaction | with the selector (s13) nothing: the client opens it; without, Ready, then Rush |
-//! | another's interaction | joins the group (Queued), or leaves it (RemovedFromQueue); the 9th gets `$Matchmaker_Delve_MatchmakerFull`, one queued elsewhere `$Matchmaker_Delve_AlreadyQueued` |
-//!
-//! Ours (gap-2-2 §1.3): a join or a leave sets s15 to the group's Σ; a depth never stepped
-//! follows it, a stepped one is held within it. A gateway placed while its owner's world-creation
-//! throttle is full stands bricked (s8 true, s17 1), its sign the throttled text with the minutes
-//! the client works out from own 0x2f0; its owner is told `$WorldAccessDenied_Throttled_DelveMatchmaker`
-//! with them. A placer whose private Σ is below the gateway's least (s15 < s16) keeps the item and
-//! is told the refund's line. The group's members each take +1 on their throttle at the rush.
-//! A gateway whose object is gone (its lot picked up, its owner's break) drops its group.
+//! The private Delve Gateways on their hub.
 
 use std::collections::{BTreeMap, HashMap};
 use std::time::Instant;
@@ -75,7 +53,6 @@ enum Step {
     Removed,
 }
 
-/// One gateway.
 #[derive(Debug)]
 struct Gateway {
     world: WorldId,
@@ -85,7 +62,7 @@ struct Gateway {
     fields: GatewayFields,
     /// A depth stepped but not shown yet.
     pending: Option<i64>,
-    /// Whether the owner ever stepped the depth (ours: then a regroup holds it).
+    /// Whether the owner ever stepped the depth (then a regroup holds it).
     stepped: bool,
     /// When its rush was asked, from then on.
     rushed_at: Option<Instant>,
@@ -104,7 +81,7 @@ impl Gateway {
         self.fields.members.contains(&account.0)
     }
 
-    /// The depths the selector allows: (int)(s16·0.02) to (int)(s15·0.02) (FACT `FUN_1401413f0`).
+    /// The depths the selector allows: (int)(s16 * 0.02) to (int)(s15 * 0.02) (`FUN_1401413f0`).
     fn range(&self) -> (i64, i64) {
         let rating = RatingData::builtin();
         (
@@ -119,8 +96,8 @@ fn per_depth() -> f32 {
     super::data().creation.score_per_depth
 }
 
-/// The private Σ of `accounts`, each its record's private pair (D0c), the data's default for one
-/// never rated: one member's own score, a group's [`RatingData::group_score`] (ours, gap-2-2).
+/// The private Σ of `accounts`, each its record's private pair, the data's default for one
+/// never rated: one member's own score, a group's [`RatingData::group_score`].
 fn private_score(store: &mut Store, accounts: &[AccountId]) -> f32 {
     let rating = RatingData::builtin();
     let pairs: Vec<_> = (accounts.iter())
@@ -151,7 +128,7 @@ impl WorldHost {
         link.kinds.get(item).cloned()
     }
 
-    /// Places the gateway `object` (module docs) at `cell`, `rotation`, for `session`'s player;
+    /// Places the gateway `object` at `cell`, `rotation`, for `session`'s player;
     /// `false`, and nothing done, when its item is none.
     pub(in crate::world::host) fn place_gateway(
         &mut self,
@@ -167,7 +144,7 @@ impl WorldHost {
             return true;
         };
         let (now, data) = (Instant::now(), GatewayData::builtin());
-        // Seen only in the owner's own Cornerstone lot (O 3 of 3): elsewhere it is not placed (ours).
+        // Placed only in the owner's own Cornerstone lot, nowhere else.
         let stone =
             (self.registry.instance(world)).and_then(|instance| instance.cornerstone(account));
         if !stone.is_some_and(|stone| stone.band.contains(cell.x, cell.y, cell.z)) {
@@ -195,7 +172,7 @@ impl WorldHost {
             self.deliver_frame(session, vec![refund], Delivery::Reliable);
             return true;
         }
-        // The world-creation throttle, checked and settled at the placement (gap-1-9 §3.2).
+        // The world-creation throttle, checked and settled at the placement.
         let (now_ms, bucket) = (crate::tower::now_ms(), data.throttle.bucket());
         let mut record = DelveRecord::load(store, account).unwrap_or_default();
         let allowed = record.throttle.allows(now_ms, bucket);
@@ -288,7 +265,7 @@ impl WorldHost {
                 Step::Queued,
             );
         } else {
-            // The minutes of the owner's sign (FACT `FUN_140258d30`), told too (ours).
+            // The minutes of the owner's sign (`FUN_140258d30`), told too.
             let minutes = (wait_s / 60.0).ceil().max(0.0) as u64;
             self.refuse_gateway(session, Refusal::Throttled, &[name, minutes.to_string()]);
         }
@@ -307,7 +284,7 @@ impl WorldHost {
         Some(wire::gateway_update(entity.0, fields, &fields.placed()))
     }
 
-    /// `session`'s interaction with `entity` at `now` (module docs); `false` for an entity that is
+    /// `session`'s interaction with `entity` at `now`; `false` for an entity that is
     /// no gateway.
     pub(in crate::world::host) fn gateway_interaction(
         &mut self,
@@ -344,7 +321,7 @@ impl WorldHost {
     }
 
     /// The gateway request `name` with `params` from `session`'s player at `now` (the 0x7d6
-    /// events, module docs).
+    /// events).
     pub(crate) fn gateway_event(
         &mut self,
         session: SessionId,
@@ -463,7 +440,7 @@ impl WorldHost {
         self.gateway_due(entity, now + Replies::wait(replies.removed), Step::Removed);
     }
 
-    /// `account` (`session`'s player) joins the group of `entity` (module docs).
+    /// `account` (`session`'s player) joins the group of `entity`.
     fn join_gateway(
         &mut self,
         store: &mut Store,
@@ -516,7 +493,7 @@ impl WorldHost {
         self.regroup(store, entity);
     }
 
-    /// The group of `entity` changed: s15 its Σ, s2 and s7 after it (module docs), and s4, to
+    /// The group of `entity` changed: s15 its Σ, s2 and s7 after it, and s4, to
     /// every player of its world.
     fn regroup(&mut self, store: &mut Store, entity: EntityId) {
         let Some(gateway) = self.gateways.by_entity.get(&entity) else {
@@ -559,7 +536,7 @@ impl WorldHost {
         self.tell_world(world, &update);
     }
 
-    /// `account`'s queued frame (module docs).
+    /// `account`'s queued frame.
     fn queue_member(&mut self, entity: EntityId, account: AccountId, now: Instant) {
         let Some((session, own)) = self.present(entity, account) else {
             return;
@@ -627,7 +604,7 @@ impl WorldHost {
     }
 
     /// The gateways' answers due by `now`, in time order, then their groups' players gone and
-    /// the gateways whose object is gone (module docs): on the world's tick.
+    /// the gateways whose object is gone: on the world's tick.
     pub(in crate::world::host) fn tend_gateways(&mut self, store: &mut Store, now: Instant) {
         if self.gateways.by_entity.is_empty() {
             return;
@@ -748,7 +725,7 @@ impl WorldHost {
         }
     }
 
-    /// The delve order of the rushed gateway `entity` (plan §D7 Launch): depth s7, score s2, cap
+    /// The delve order of the rushed gateway `entity`: depth s7, score s2, cap
     /// s18, the gateway and its hub, its owner, the group at the rush, the forced entries.
     fn gateway_order(&self, entity: EntityId) -> Option<DelveOrder> {
         let gateway = self.gateways.by_entity.get(&entity)?;
@@ -764,7 +741,7 @@ impl WorldHost {
         Some(order)
     }
 
-    /// The removal (module docs): s8, the used cell, the group's lines and flags, the index left,
+    /// The removal: s8, the used cell, the group's lines and flags, the index left,
     /// each member's throttle +1.
     fn gateway_launched(&mut self, store: &mut Store, entity: EntityId, now: Instant) {
         let Some(gateway) = self.gateways.by_entity.get_mut(&entity) else {
@@ -778,7 +755,7 @@ impl WorldHost {
         self.tell_world(world, &update);
         let used = self.registry.mark_used(world, cell);
         self.route(used, None);
-        // Its owner takes it away for nothing now (ours).
+        // Its owner takes it away for nothing now.
         self.registry.live_fixture(world, object, false);
         let data = GatewayData::builtin();
         let (now_ms, bucket) = (crate::tower::now_ms(), data.throttle.bucket());

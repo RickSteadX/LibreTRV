@@ -1,9 +1,6 @@
-//! The module tools on the wire (G10a): a cave's Begin and End of the Vaca-matic, the Pathpainter,
-//! the Barrier Generator and the Climbing Claw go to the abilities engine, which runs them
-//! (`libretrv_world::geode::tools`); the claw's `SetProjectileOrigin` on 318 is its grapple's Shot.
-//! The omni tool's Begin goes today's path (its `Other` starts the world's hold), its End as
-//! today's with the world told (G5's routes, [`super::gather`]). The Rocket Boots have no Begin
-//! (G2c's jumps).
+//! The module tools on the wire. A cave's Begin and End of the Vaca-matic, the Pathpainter, the
+//! Barrier Generator and the Climbing Claw go to the abilities engine, which runs them
+//! (`libretrv_world::geode::tools`). The claw's `SetProjectileOrigin` on 318 is its grapple's Shot.
 use std::time::Instant;
 
 use libretrv_content::tables::prefab_key;

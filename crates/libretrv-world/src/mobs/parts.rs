@@ -1,17 +1,4 @@
-//! A mob's parts that come off as its health falls (0x1B2). Once a tick its health over its most
-//! (FACT `FUN_140704660`) is set against each entry in list order: one still on whose share is
-//! above it comes off (FACT `FUN_140704790`). This runs at the tick's start, after the triggers'
-//! fires (INFERRED), and the losses are told after the births of the waves those fires bear, in
-//! one frame (OBSERVED 103-463 capture).
-//!
-//! It is a state, not an edge: a mob born below a share sheds those parts at its first tick, a dead
-//! one every part still on (FACT; OBSERVED). A part takes its compound body's shape on that bone
-//! with it (FACT `FUN_1408c7330`), and every player present is told
-//! ([`WorldEvent::MobPartsLost`]); a later arrival is told all it lost. No part comes back, though
-//! the exe puts one back once health rises past its share (FACT `FUN_140704170`), so of mobs only
-//! a boss, which never walks home to heal, has parts (ours). A player's minion has its prefab's
-//! too (FACT `FUN_140704790` runs on any holder with health); its owner's skin dresses its rig, so
-//! each lost part's piece is found there ([`Dressed`]).
+//! A mob's parts that come off as its health falls (0x1B2).
 
 use libretrv_content::tables::{PartEntry, Prefab};
 

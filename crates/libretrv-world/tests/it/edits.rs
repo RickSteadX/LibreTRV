@@ -18,7 +18,7 @@ fn rejection(result: Result<libretrv_world::EditApplied, WorldError>) -> EditRej
 }
 
 #[test]
-fn edits_outside_the_protected_centre_replicate_and_inside_are_refused() {
+fn centre_refuses_edits() {
     let mut t = Harness::new();
     let (alice, bob) = (t.account("Alice"), t.account("Bob"));
     t.join(1, alice);
@@ -100,7 +100,7 @@ fn edits_outside_the_protected_centre_replicate_and_inside_are_refused() {
 }
 
 #[test]
-fn edits_are_refused_outside_the_bounds_and_for_unknown_blocks() {
+fn refuses_out_of_bounds_edits() {
     let mut t = Harness::new();
     let alice = t.account("Alice");
     t.join(1, alice);
@@ -138,7 +138,7 @@ fn edits_are_refused_outside_the_bounds_and_for_unknown_blocks() {
 }
 
 #[test]
-fn an_edit_that_changes_nothing_replicates_nothing() {
+fn noop_edit_replicates_nothing() {
     let mut t = Harness::new();
     let (alice, bob) = (t.account("Alice"), t.account("Bob"));
     t.join(1, alice);
@@ -235,7 +235,7 @@ fn edits_are_written_in_batches() {
 }
 
 #[test]
-fn many_unsaved_cells_are_written_at_the_next_tick() {
+fn unsaved_cells_flush_next_tick() {
     let mut t = Harness::new();
     let alice = t.account("Alice");
     t.join(1, alice);

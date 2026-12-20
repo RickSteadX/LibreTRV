@@ -1,6 +1,6 @@
 # A made-up adventure2 world for the loader's tests (libretrv_world::worlds::adventure2; libretrvd's world): the corner
 # zone test, alternates on, two fixed starts, a scattered zone of two hexes with its own loot, world f28 and the other
-# shared keys, no Colosseum. The Everdark's biomes and looks; every value ours.
+# shared keys, no Colosseum. The Everdark's biomes and looks; every value chosen here.
 key: synthetic
 levels:
   12: {src: ours}

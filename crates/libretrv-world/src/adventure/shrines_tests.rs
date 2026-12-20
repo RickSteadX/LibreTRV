@@ -66,10 +66,10 @@ fn pad(
     })
 }
 
-/// The tutorial's start village as the archive lays it out (grass on two layers of dirt, its
-/// plug in the dirt facing 2, its stations on the grass, the Qubesly's kind-76 anchor in the
-/// dirt under it), and a mining rock (shapestone around Shapestone ore, its sign on top, its plug
-/// in it) for every point of interest of the peaceful tutorial zone.
+/// The tutorial's start village as the archive lays it out. It is grass on two layers of dirt,
+/// with its plug in the dirt facing 2 and its stations on the grass. The Qubesly's kind-76 anchor
+/// is in the dirt under it. And a mining rock (shapestone around Shapestone ore, its sign on top,
+/// its plug in it) for every point of interest of the peaceful tutorial zone.
 fn tutorial_pads() -> ShrinePads {
     let mut source = MemoryPieces::new();
     let qubesly = [0, 12, 0];
@@ -146,12 +146,12 @@ fn pits(g: &AdventureGround) -> impl Iterator<Item = &super::Shrine> {
     (g.shrines().iter()).filter(|shrine| shrine.pad.starts_with("tutorial/mining_pit/"))
 }
 
-/// The tutorial village's bench and signs stand on its grass, in their anchors' cells, the how-to
-/// sign anchored a cell over it as the official one hangs; the Qubesly, born over its anchor in
-/// the dirt, stands on the grass, and the rooster, over its anchor left out, drops onto it; each
-/// mining sign stands on its rock (OBSERVED, the new-account capture's spawns over its columns).
+/// The tutorial village's bench and signs stand on its grass, in their anchors' cells. The how-to
+/// sign is anchored a cell over it, as the official one hangs. The Qubesly, born over its anchor
+/// in the dirt, stands on the grass. The rooster, over its anchor left out, drops onto it. Each
+/// mining sign stands on its rock (the new-account capture's spawns over its columns).
 #[test]
-fn a_shrines_stations_signs_and_npcs_stand_on_the_blocks_under_them() {
+fn shrine_parts_stand_on_blocks() {
     let g = tutorial_ground();
     let ([sx, sz], floor) = (g.spawn_column(), g.plateau());
     // The village unturned, its plug on the spawn's column a cell over the plateau.
@@ -197,10 +197,10 @@ fn a_shrines_stations_signs_and_npcs_stand_on_the_blocks_under_them() {
 }
 
 /// A mining pit's Shapestone ore breaks under the block tool and gives its ore, while the
-/// shapestone around it stays whole, as the official pits' do (OBSERVED: their ore with neither
+/// shapestone around it stays whole, as the official pits' do (their ore with neither
 /// mark, their rock with both).
 #[test]
-fn a_mining_pits_ore_breaks_and_gives_its_ore_while_its_rock_stays_whole() {
+fn pit_ore_breaks_rock_stays() {
     let g = tutorial_ground();
     let (mut ore, mut rock) = (0, 0);
     for pit in pits(&g) {

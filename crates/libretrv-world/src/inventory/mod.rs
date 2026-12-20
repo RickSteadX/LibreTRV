@@ -1,15 +1,5 @@
 //! A player's inventory: its containers, their slots and the moves the client's inventory makes,
-//! with the authority's rules (docs/research/gear-inventory.md sections 2 and 3).
-//!
-//! Every held item is an entity of its own ([`Item`]) that keeps its id while it stays in its
-//! container; a move to another container, a split and a pick-up make a clone under a new id, as
-//! the official server's did (FACT `FUN_1408c5e00`, `FUN_14074b920`; OBSERVED, section 3.1). An
-//! operation returns what it changed ([`InventoryUpdate`]), which goes out as deltas of those
-//! slots alone. The operations follow the authority's code (FACT): [`Inventory::swap_within`]
-//! `FUN_1408d0c20`, [`Inventory::give_to`] `FUN_14074b920`, [`Inventory::add`] `FUN_140744150`,
-//! [`Inventory::take_prefab`] `FUN_1407ec9c0` (which bags, and their order, INFERRED),
-//! [`Inventory::trash`] `FUN_140749ea0`, [`Inventory::sort`] `FUN_140746080` and
-//! [`Inventory::set_quick_slot`] `FUN_1407896f0`.
+//! with the authority's rules.
 
 mod container;
 mod decay;
@@ -38,21 +28,20 @@ pub use slots::{
 use crate::events::{EntityId, EntityIds};
 use crate::loot::ItemStack;
 
-/// The reason the Deleted list notes for a trash (FACT, `FUN_140749ea0` passes 2 to
+/// The reason the Deleted list notes for a trash (`FUN_140749ea0` passes 2 to
 /// `FUN_140706860`).
 pub const TRASH_REASON: i64 = 2;
 
-/// The reason the Deleted list notes for an item the Loot Collector took (OBSERVED 1 of 1, the
-/// copy's `DeletedMetaData`). Such a copy never leaves the list (ours: else every collect could be
-/// had again for free).
+/// The reason the Deleted list notes for an item the Loot Collector took, in the copy's
+/// `DeletedMetaData`. Such a copy never leaves the list, else every collect could be had
+/// again for free.
 pub const DECONSTRUCT_REASON: i64 = 1;
 
 /// The age past which the Deleted list, when full, gives up its oldest item whatever its rarity
-/// (FACT, `FUN_140706460`; the 168 is FACT, its unit, hours, INFERRED from the call that makes
-/// the duration).
+/// (`FUN_140706460`). The 168 is taken to be in hours.
 pub const DELETED_KEEP_SECS: u64 = 168 * 3600;
 
-/// The least time between two sorts of a container (FACT, `FUN_140746080`).
+/// The least time between two sorts of a container (`FUN_140746080`).
 pub const SORT_GAP: Duration = Duration::from_secs(1);
 
 /// Why an operation changed nothing. The client's result codes are [`InventoryRefusal::code`].
@@ -92,10 +81,10 @@ pub enum InventoryRefusal {
     #[error("a sort range outside the container")]
     InvalidRange,
     /// A quick slot of a mode that does not take the item ([`QuickSlotMode::takes`]): the
-    /// authority leaves the index as it was and answers nothing (FACT, `FUN_1407896f0`).
+    /// authority leaves the index as it was and answers nothing (`FUN_1407896f0`).
     #[error("the quick slot does not take the item")]
     NotForQuickSlot,
-    /// More than the item's carry limit lets the player hold ([`crate::item_limits`]; ours, with
+    /// More than the item's carry limit lets the player hold ([`crate::item_limits`], with
     /// no result code).
     #[error("past the item's carry limit")]
     OverLimit,
@@ -120,9 +109,8 @@ impl InventoryRefusal {
 /// order.
 #[derive(Clone, Debug, PartialEq)]
 pub struct InventoryChange {
-    /// The container.
     pub container: ContainerKind,
-    /// Its size, which a delta of it carries (docs/research/gear-inventory.md section 3.1).
+    /// Its size, which a delta of it carries.
     pub size: usize,
     /// Each changed slot and what it holds now.
     pub slots: Vec<(usize, Option<Slot>)>,
@@ -304,14 +292,11 @@ impl Touched {
     }
 
     /// The quick slots after the touched slots' items changed, as the authority's 0x5E hears of
-    /// each slot whose entity changed (FACT: every container's `FUN_14074ca90` tells the 0x10
-    /// PlayerInventory's listeners, which tell its own with the global slot, `FUN_1408d5900`,
-    /// `FUN_1408d59c0`): the item that left clears every index of every mode naming the slot
-    /// (`FUN_140789050`, `FUN_140788960`); the item that came fills the current mode's first
-    /// empty index that takes it (`FUN_140789010`, `FUN_1407887e0`, [`QuickSlots::fill`]). A
-    /// count change of the same entity does nothing (its listener's +0x18 does nothing), nor do a
-    /// swap's own notices: a swap is its two slots' changes. trvd clears every slot's indices
-    /// before it fills any, in slot order (ours: the authority takes one slot at a time).
+    /// each slot whose entity changed. Every container's `FUN_14074ca90` tells the 0x10
+    /// PlayerInventory's listeners, which tell its own with the global slot (`FUN_1408d5900`,
+    /// `FUN_1408d59c0`). The item that left clears every index of every mode naming the slot
+    /// (`FUN_140789050`, `FUN_140788960`). The item that came fills the current mode's first
+    /// empty index that takes it (`FUN_140789010`, `FUN_1407887e0`, [`QuickSlots::fill`]).
     fn settle_quick_slots(&mut self, inventory: &mut Inventory) {
         let mut changed = Vec::new();
         for (&kind, slots) in &self.slots {
@@ -453,11 +438,11 @@ impl FromIterator<(ContainerKind, Container)> for Held {
     }
 }
 
-/// What an inventory held at its last report: each prefab's count and the access it was read
-/// at (`None` before the first report, which only reads), and what it was told of the items that
-/// came since ([`Inventory::mark_looted`], [`Inventory::mark_unplayed`]); the items used on grant
-/// that it took in no slot since, to use ([`Inventory::add`], [`Inventory::divert_held`]), and how
-/// many of each of those came.
+/// What an inventory held at its last report. It has each prefab's count and the access it was
+/// read at (`None` before the first report, which only reads). It has what it was told of the
+/// items that came since ([`Inventory::mark_looted`], [`Inventory::mark_unplayed`]). It has the
+/// items used on grant that it took in no slot since, to use ([`Inventory::add`],
+/// [`Inventory::divert_held`]). Last, how many of each of those came.
 #[derive(Clone, Debug, Default)]
 struct Reported {
     at: Option<u64>,
@@ -468,10 +453,10 @@ struct Reported {
     came: BTreeMap<String, u64>,
 }
 
-/// What reached or left a player's bag since its last report ([`Inventory::take_report`]), the
-/// one account of its items that the quest framework's objectives read (C3): each prefab whose
-/// count changed in every container but the ability bar, and by how much, and the loot among
-/// what came.
+/// What reached or left a player's bag since its last report ([`Inventory::take_report`]). It
+/// is the one account of its items that the quest framework's objectives read. It has each
+/// prefab whose count changed in every container but the ability bar, and by how much. Then
+/// the loot among what came.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct BagReport {
     /// Each prefab whose count changed, and by how much, in prefab order.
@@ -538,8 +523,7 @@ impl Inventory {
 
     /// What the other players are shown of it: each container whose slots they see
     /// ([`ContainerKind::shown_to_others`]) as it is, every other one emptied
-    /// ([`Container::emptied`]). The others' entity of a player builds the same from it as from
-    /// the whole, at a fraction of a copy's memory.
+    /// ([`Container::emptied`]).
     #[must_use]
     pub fn seen_by_others(&self) -> Self {
         let seen = |(kind, held): (&ContainerKind, &Container)| {
@@ -581,7 +565,6 @@ impl Inventory {
         }
     }
 
-    /// The quick slots.
     #[must_use]
     pub fn quick_slots(&self) -> &QuickSlots {
         &self.quick_slots
@@ -635,10 +618,6 @@ impl Inventory {
     /// What reached or left it since its last report ([`BagReport`]); the first report only reads
     /// what it holds (a join takes it, so that what a player brings is never news). Cheap when
     /// nothing changed: a container's change needs a mutable access, which the report counts.
-    ///
-    /// The items used on grant it took since are reported apart, to use, and those that reached it
-    /// count as came; the first report leaves them to the next, which a join's held ones wait for
-    /// ([`Inventory::divert_held`]).
     pub fn take_report(&mut self) -> BagReport {
         let touched = self.containers.touched;
         let Some(at) = self.reported.at else {
@@ -732,14 +711,9 @@ impl Inventory {
         self.reported.used.splice(0..0, used);
     }
 
-    /// Puts the items used on grant it took in no slot since its last report into their
-    /// containers after all, as [`Inventory::add`] would put any item: an inventory no world
-    /// holds keeps them for its player's next join ([`Inventory::divert_held`]), whose report uses
-    /// them. All of them or nothing.
-    ///
-    /// # Errors
-    ///
-    /// As [`Inventory::add`]: no room among them.
+    /// Puts the items used on grant it took in no slot since its last report into their containers
+    /// after all, as [`Inventory::add`] would put any item. An inventory no world holds keeps them
+    /// for its player's next join ([`Inventory::divert_held`]), whose report uses them.
     pub fn keep_diverted(
         &mut self,
         items: &ItemCatalog,
@@ -782,8 +756,9 @@ impl Inventory {
     }
 
     /// The item whose entity id is `id` where a use may take it (an open, a boost, a bait, a key,
-    /// a pouch, a consume): not in the Deleted list or the overflow, which hold what went, nor in
-    /// the Escrow, whose offer stays as the partner accepted it ([`ContainerKind::Escrow`]).
+    /// a pouch, a consume). It is not looked for in the Deleted list or the overflow, which hold
+    /// what went. Nor is it looked for in the Escrow, whose offer stays as the partner accepted
+    /// it ([`ContainerKind::Escrow`]).
     #[must_use]
     pub fn usable(&self, id: EntityId) -> Option<(ContainerKind, usize, &Slot)> {
         let unusable = [
@@ -813,9 +788,9 @@ impl Inventory {
             .ok_or(InventoryRefusal::NoContainer)
     }
 
-    /// Swaps two slots of `kind` (FACT, `FUN_1407468c0`): each slot's item changes, which the quick
-    /// slots follow when the operation is done ([`Touched::settle_quick_slots`]; OBSERVED: a quick
-    /// slot pointed at a stack moved to an empty slot, docs/research/gear-inventory.md section 2.6).
+    /// Swaps two slots of `kind` (`FUN_1407468c0`): each slot's item changes, which the quick
+    /// slots follow when the operation is done ([`Touched::settle_quick_slots`]). On the
+    /// official server a quick slot pointed at a stack follows it to an empty slot.
     fn swap_slots(&mut self, kind: ContainerKind, a: usize, b: usize, touched: &mut Touched) {
         if a == b {
             return;
@@ -828,17 +803,9 @@ impl Inventory {
         touched.slot(kind, b);
     }
 
-    /// `SwapItemsWithinInventory` on `kind` (FACT, `FUN_1408d0c20`): the count moves to `to` where
+    /// `SwapItemsWithinInventory` on `kind` (`FUN_1408d0c20`): the count moves to `to` where
     /// it may (`Container::can_place`), else the two slots swap, each stack keeping its entity, the
-    /// quick slots following. In the Deleted list a part keeps its slot's note, onto an empty slot
-    /// or a stack noted for the same reason only (ours: a collected copy stays one).
-    ///
-    /// # Errors
-    ///
-    /// [`InventoryRefusal::NoContainer`], [`InventoryRefusal::NoAccess`],
-    /// [`InventoryRefusal::BadCount`] for a count of 0 and [`InventoryRefusal::InvalidSlot`],
-    /// where the client's authority does nothing; [`InventoryRefusal::CannotHold`] in a container
-    /// that takes no plain move ([`ContainerKind::takes_plain_moves`]).
+    /// quick slots following.
     pub fn swap_within(
         &mut self,
         kind: ContainerKind,
@@ -897,27 +864,10 @@ impl Inventory {
     }
 
     /// `GiveTo (target, slot, count, target container, requester, target slot)` from `from`'s
-    /// slot `at` to `to`, both the player's own (FACT, `FUN_14074b920`): `count` of the item goes
-    /// to `target`, or with `None` (the client's −1) wherever it goes (`Container::fits`,
-    /// `Container::add_anywhere`), as a clone under a new id or onto a stack of the same item,
-    /// which keeps its entity; the source keeps the rest. `TakeFrom` is the same move started from
-    /// the target (`FUN_14074b710`).
-    ///
-    /// The item may go when one of the two is a personal chest, the Deleted list (but for a
-    /// collected item's copy, [`DECONSTRUCT_REASON`]) or the overflow, or a crafting material goes
-    /// from the bag to the currency bag (FACT, the same-owner cases of `FUN_140749530`); and a
-    /// target bag takes only what its category puts there: the build, geode and discovery bags
-    /// their own, the bag its own and the currency bag's (FACT, `FUN_14074b920`). Neither side may
-    /// be the class gear or the gems ([`ContainerKind::takes_plain_moves`]): the equip and socket
-    /// requests change those, with their checks. Not modelled: items that may move anywhere.
-    /// Another entity's containers go through [`Inventory::give_to_container`].
-    ///
-    /// # Errors
-    ///
-    /// [`InventoryRefusal::NoItem`], [`InventoryRefusal::BadCount`],
-    /// [`InventoryRefusal::CannotHold`], [`InventoryRefusal::NoAccess`],
-    /// [`InventoryRefusal::NoContainer`], and what the target slot refuses
-    /// (`Container::can_place`) or [`InventoryRefusal::NoRoom`].
+    /// slot `at` to `to`, both the player's own (`FUN_14074b920`). `count` of the item goes to
+    /// `target`. With `None` (the client's -1) it goes wherever it can (`Container::fits`,
+    /// `Container::add_anywhere`). It goes as a clone under a new id or onto a stack of the
+    /// same item, which keeps its entity. The source keeps the rest.
     #[allow(clippy::too_many_arguments)] // the request's own fields, then the catalog and the ids
     pub fn give_to(
         &mut self,
@@ -967,12 +917,8 @@ impl Inventory {
     }
 
     /// Moves `count` of the item in slot `at` of `from` into `chest`, another entity's storage
-    /// (`crate::chests`), as [`Inventory::give_to`] moves it (FACT, `FUN_14074b920`;
-    /// `FUN_140749530`'s rules unread, ours); returns the player's change and the chest's.
-    ///
-    /// # Errors
-    ///
-    /// As [`Inventory::give_to`].
+    /// (`crate::chests`), as [`Inventory::give_to`] moves it (`FUN_14074b920`;
+    /// `FUN_140749530`'s rules unread); returns the player's change and the chest's.
     #[allow(clippy::too_many_arguments)] // as give_to
     pub fn give_to_container(
         &mut self,
@@ -1019,10 +965,6 @@ impl Inventory {
     /// Moves `count` of the item in slot `at` of `chest` into the player's `to`, at `target` or
     /// wherever it goes ([`Inventory::give_to_container`]'s way back): the player's container
     /// takes only what its category allows, as a move between its own containers.
-    ///
-    /// # Errors
-    ///
-    /// As [`Inventory::give_to`].
     #[allow(clippy::too_many_arguments)] // as give_to
     pub fn take_from_container(
         &mut self,
@@ -1073,19 +1015,9 @@ impl Inventory {
         ))
     }
 
-    /// Puts a stack into the container its category names (FACT, `FUN_1408d4bd0`), wherever it
-    /// goes there (`Container::add_anywhere`, FACT, `FUN_140744150`), all of it or nothing (FACT,
-    /// `FUN_140744710`); `now` in Unix milliseconds. An item used on grant
-    /// (`ItemDef::used_on_grant`) takes no slot and always fits: the next report has it to use
-    /// ([`Inventory::take_report`]), and the update is empty, as the official server sends no bag
-    /// add of one (OBSERVED, data/used_on_grant.yaml).
-    ///
-    /// # Errors
-    ///
-    /// [`InventoryRefusal::UnknownItem`] for a prefab the catalog lacks,
-    /// [`InventoryRefusal::BadCount`] for a count of 0, [`InventoryRefusal::NoContainer`] when the
-    /// category's container is not here (an item of the bar's), and
-    /// [`InventoryRefusal::NoRoom`].
+    /// Puts a stack into the container its category names (`FUN_1408d4bd0`), wherever it
+    /// goes there (`Container::add_anywhere`, `FUN_140744150`), all of it or nothing
+    /// (`FUN_140744710`); `now` in Unix milliseconds.
     pub fn add(
         &mut self,
         stack: &ItemStack,
@@ -1144,10 +1076,6 @@ impl Inventory {
     }
 
     /// Whether [`Inventory::add`] would take `stack`, with its refusals.
-    ///
-    /// # Errors
-    ///
-    /// As [`Inventory::add`].
     pub fn fits(&self, stack: &ItemStack, items: &ItemCatalog) -> Result<(), InventoryRefusal> {
         self.fitting(stack, items).map(|_| ())
     }
@@ -1195,12 +1123,8 @@ impl Inventory {
     }
 
     /// Takes `count` of the prefab `prefab` (ASCII case ignored) for a craft, all of it or nothing,
-    /// from the open containers of [`ContainerKind::CRAFTING`]: the one its category names first,
-    /// then the others in their order, each from its first slot (INFERRED).
-    ///
-    /// # Errors
-    ///
-    /// [`InventoryRefusal::NoItem`] when they hold fewer ([`Inventory::crafting_count`]).
+    /// from the open containers of [`ContainerKind::CRAFTING`]. It takes from the one its category
+    /// names first, then the others in their order, each from its first slot.
     pub fn take_prefab(
         &mut self,
         prefab: &str,
@@ -1249,13 +1173,7 @@ impl Inventory {
 
     /// Takes `count` of the item in slot `at` of `kind` away for good, the Deleted list keeping
     /// nothing: an admin's removal (the client has no such request), or what a placement or a use
-    /// takes. Never from the Escrow, which only the trade's own moves empty
-    /// (`Inventory::take_offer`).
-    ///
-    /// # Errors
-    ///
-    /// [`InventoryRefusal::NoContainer`], [`InventoryRefusal::NoItem`],
-    /// [`InventoryRefusal::BadCount`] and [`InventoryRefusal::CannotHold`] for the Escrow.
+    /// takes.
     pub fn take(
         &mut self,
         kind: ContainerKind,
@@ -1292,18 +1210,8 @@ impl Inventory {
     }
 
     /// Moves the item in slot `from` into slot `to` of another container, and what `to` held, if
-    /// anything, back into `from`: an equip's move (FACT, the PlayerInventory's vtable +0x138 from
-    /// `FUN_1407c2400`, docs/research/gear-items.md section 2.4). Each item moved becomes a new
-    /// entity under an id from `ids`, as every move between containers does (OBSERVED, section
-    /// 3.4), the quick slots following the two slots' items, as every operation's do.
-    /// Of a stack, `count` goes alone into an empty `to`, the rest staying.
-    ///
-    /// # Errors
-    ///
-    /// [`InventoryRefusal::NoContainer`], [`InventoryRefusal::InvalidSlot`],
-    /// [`InventoryRefusal::NoItem`], [`InventoryRefusal::BadCount`] for a count of 0 or above the
-    /// stack, [`InventoryRefusal::NoRoom`] for part of a stack onto a filled slot and
-    /// [`InventoryRefusal::CannotHold`] for a collected item's copy ([`DECONSTRUCT_REASON`]).
+    /// anything, back into `from`: an equip's move (the PlayerInventory's vtable +0x138 from
+    /// `FUN_1407c2400`).
     pub fn move_across(
         &mut self,
         from: (ContainerKind, usize),
@@ -1354,12 +1262,7 @@ impl Inventory {
     }
 
     /// Moves the whole stack in slot `at` of `kind` into the bag wherever it goes, under an id from
-    /// `ids` or onto a stack: an unequip's return of a piece (FACT, `FUN_1407c33e0`).
-    ///
-    /// # Errors
-    ///
-    /// [`InventoryRefusal::NoContainer`], [`InventoryRefusal::NoItem`] and
-    /// [`InventoryRefusal::NoRoom`] when the bag cannot take it.
+    /// `ids` or onto a stack: an unequip's return of a piece (`FUN_1407c33e0`).
     pub fn return_to_bag(
         &mut self,
         kind: ContainerKind,
@@ -1397,12 +1300,8 @@ impl Inventory {
     }
 
     /// Puts `data` in place of the values of the item in slot `at` of `kind`, which keeps its
-    /// entity and count: an upgrade's change, sent as a patch of that entity (OBSERVED, S1's gem
+    /// entity and count: an upgrade's change, sent as a patch of that entity (S1's gem
     /// upgrade).
-    ///
-    /// # Errors
-    ///
-    /// [`InventoryRefusal::NoContainer`] and [`InventoryRefusal::NoItem`].
     pub fn replace_data(
         &mut self,
         kind: ContainerKind,
@@ -1412,14 +1311,10 @@ impl Inventory {
         self.patch(kind, at, |item| item.data = data)
     }
 
-    /// Sets the Loot Collector lock of the item in slot `at` of `kind` (`SetDeconstructLocked`),
-    /// kept only when it is not the item's default ([`crate::deconstruct::lock_default`] by its
-    /// prefab in `items`), so a default is never taken for a choice; sent as a patch of that
-    /// entity (OBSERVED, its 0x62 field 22 alone).
-    ///
-    /// # Errors
-    ///
-    /// As [`Inventory::replace_data`].
+    /// Sets the Loot Collector lock of the item in slot `at` of `kind` (`SetDeconstructLocked`).
+    /// The lock is kept only when it is not the item's default
+    /// ([`crate::deconstruct::lock_default`] by its prefab in `items`). So a default is never
+    /// taken for a choice. It is sent as a patch of that entity (its 0x62 field 22 alone).
     pub fn set_locked(
         &mut self,
         kind: ContainerKind,
@@ -1460,12 +1355,6 @@ impl Inventory {
     /// Puts `stack` into the empty slot `at` of `kind` as a new entity under an id from `ids`: the
     /// server's own placements, a new player's starter items among them
     /// ([`crate::PlayerSeed::starter_items`]).
-    ///
-    /// # Errors
-    ///
-    /// [`InventoryRefusal::NoContainer`], [`InventoryRefusal::InvalidSlot`],
-    /// [`InventoryRefusal::BadCount`] for a count of 0 and [`InventoryRefusal::NoRoom`] for a
-    /// filled slot.
     pub fn put_new(
         &mut self,
         kind: ContainerKind,
@@ -1519,12 +1408,8 @@ impl Inventory {
         touched.finish(self)
     }
 
-    /// `TrashItem (slot, count)` on `kind` (FACT, `FUN_140749ea0`): [`Inventory::destroy`] for
+    /// `TrashItem (slot, count)` on `kind` (`FUN_140749ea0`): [`Inventory::destroy`] for
     /// [`TRASH_REASON`].
-    ///
-    /// # Errors
-    ///
-    /// As [`Inventory::destroy`].
     pub fn trash(
         &mut self,
         kind: ContainerKind,
@@ -1537,17 +1422,7 @@ impl Inventory {
         self.destroy(kind, at, count, TRASH_REASON, items, ids, now)
     }
 
-    /// `count` of the item in slot `at` of `kind` goes, a trash's or the Loot Collector's. An
-    /// equippable item (with 0x82) of a rarity above Resplendent, or a geode companion, waits in
-    /// the Deleted list as a clone of that count under a new id, noted with `now` (seconds since
-    /// the Unix epoch) and `reason` (FACT, `FUN_140706860`), in its first empty slot. A full list
-    /// first gives up its oldest item when that one is older than [`DELETED_KEEP_SECS`], else the
-    /// oldest of its lowest rarity (FACT, `FUN_140705d40`, `FUN_140706460`).
-    ///
-    /// # Errors
-    ///
-    /// [`InventoryRefusal::NoContainer`], [`InventoryRefusal::NoItem`] and
-    /// [`InventoryRefusal::BadCount`].
+    /// `count` of the item in slot `at` of `kind` goes, a trash's or the Loot Collector's.
     #[allow(clippy::too_many_arguments)] // a trash's fields, the reason, the catalog and the ids
     pub fn destroy(
         &mut self,
@@ -1623,15 +1498,8 @@ impl Inventory {
         kind == ContainerKind::Deleted && note.is_some_and(|note| note.reason == DECONSTRUCT_REASON)
     }
 
-    /// `ReorderAndCleanUp (first, end, order)` on `kind` (FACT, `FUN_140746080`), at most once a
-    /// [`SORT_GAP`]: `order`'s swaps (`FUN_140746200`; INFERRED the pair's meaning), then the
+    /// `ReorderAndCleanUp (first, end, order)` on `kind` (`FUN_140746080`), at most once a
     /// merges (`FUN_140744e80`) and the close-up (`FUN_140744d80`).
-    ///
-    /// # Errors
-    ///
-    /// [`InventoryRefusal::NoContainer`], [`InventoryRefusal::TooSoon`],
-    /// [`InventoryRefusal::InvalidRange`] and [`InventoryRefusal::CannotHold`] for a container that
-    /// takes no plain move ([`ContainerKind::takes_plain_moves`]).
     pub fn sort(
         &mut self,
         kind: ContainerKind,
@@ -1704,7 +1572,7 @@ impl Inventory {
     }
 
     /// The range's stacks of each stackable item, the first ones filled from the later ones up to
-    /// the stack limit, in slot order (FACT, `FUN_140744e80`); in the Deleted list only stacks
+    /// the stack limit, in slot order (`FUN_140744e80`); in the Deleted list only stacks
     /// noted for the same reason (`Container::same_reason`).
     fn merge_stacks(
         &mut self,
@@ -1758,18 +1626,9 @@ impl Inventory {
         }
     }
 
-    /// `SetQuickSlot (mode, index, global slot)` (FACT, `FUN_1407896f0`): −1 clears the index, else
+    /// `SetQuickSlot (mode, index, global slot)` (`FUN_1407896f0`): -1 clears the index, else
     /// the mode's other indices naming that slot clear and the index takes it, when the mode takes
-    /// the item there (`FUN_140788f10`, [`QuickSlotMode::takes`]). The authority clears the other
-    /// indices before its check; trvd checks first, so that a refusal changes nothing (ours: they
-    /// differ only where a quick slot already names an item the check refuses, which every world
-    /// entry clears, [`Inventory::check_quick_slots`]).
-    ///
-    /// # Errors
-    ///
-    /// [`InventoryRefusal::InvalidSlot`] for an index the mode lacks, [`InventoryRefusal::NoItem`]
-    /// for a global slot that holds nothing, [`InventoryRefusal::NotForQuickSlot`] for an item the
-    /// mode does not take.
+    /// the item there (`FUN_140788f10`, [`QuickSlotMode::takes`]).
     pub fn set_quick_slot(
         &mut self,
         mode: QuickSlotMode,
@@ -1804,8 +1663,8 @@ impl Inventory {
         Ok(touched.finish(self))
     }
 
-    /// The quick slots checked as the authority checks them when its player enters a world (FACT,
-    /// `FUN_140789b50`, the 0x5E component's slot 17): each index that names a slot holding
+    /// The quick slots checked as the authority checks them when its player enters a world
+    /// (`FUN_140789b50`, the 0x5E component's slot 17): each index that names a slot holding
     /// nothing, or an item its mode does not take ([`QuickSlotMode::takes`]), clears.
     pub fn check_quick_slots(&mut self, items: &ItemCatalog) -> InventoryUpdate {
         let mut touched = Touched::of(self);
@@ -1847,7 +1706,7 @@ fn may_move(from: ContainerKind, to: ContainerKind, def: Option<&ItemDef>) -> bo
         _ => true,
     };
     // The pairs FUN_140749530 lets through for one owner; a community chest's storage as a
-    // personal chest (ours: the rules for another entity's storage were not read).
+    // personal chest. The rules for another entity's storage are unread.
     let pair = [from, to].into_iter().any(|kind| {
         kind.is_personal_chest()
             || matches!(
@@ -1863,7 +1722,7 @@ fn may_move(from: ContainerKind, to: ContainerKind, def: Option<&ItemDef>) -> bo
     takes && pair
 }
 
-/// Whether a trashed item waits in the Deleted list (FACT, `FUN_140706860`): it is equippable
+/// Whether a trashed item waits in the Deleted list (`FUN_140706860`): it is equippable
 /// (0x82) and of a rarity above Resplendent (0x62 field 9, its own when it has one), or a geode
 /// companion.
 fn kept_when_trashed(item: &Item, def: Option<&ItemDef>) -> bool {
@@ -1876,7 +1735,7 @@ fn kept_when_trashed(item: &Item, def: Option<&ItemDef>) -> bool {
             || def.item_type == item_type::GEODE_COMPANION)
 }
 
-/// The slot a full Deleted list gives up (FACT, `FUN_140706460`): its oldest item when that one is
+/// The slot a full Deleted list gives up (`FUN_140706460`): its oldest item when that one is
 /// older than [`DELETED_KEEP_SECS`], else the oldest of those of its lowest rarity; the first of
 /// equals.
 fn given_up(deleted: &Container, items: &ItemCatalog, now: u64) -> Option<usize> {

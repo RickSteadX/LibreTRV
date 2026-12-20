@@ -1,7 +1,7 @@
-//! The ground's cells (D1a; gap-1-4 §2, gap-2-12 §2-3 and §7-8, gap-2-7 §3-4): a column made of
-//! the filler (stone below y 50, void air above), the region's placements in chain order (the later
-//! write wins, with the bodies of its cells), their markers, and the light; the chunk word and byte; the block tier; the light of
-//! a dug cell.
+//! Builds the ground's cells. A column is made of the filler (stone below y 50, void air above).
+//! Then come the region's placements in chain order (the later write wins, with the bodies of its
+//! cells), their markers, and the light. It also gives the chunk word and byte, the block tier
+//! and the light of a dug cell.
 
 use libretrv_content::kiwi::{Anchor, Cell};
 
@@ -9,15 +9,15 @@ use super::{DelveGround, Region};
 use crate::columns::{COLUMN_EDGE, COLUMN_HEIGHT, ColumnData};
 use crate::error::WorldError;
 
-/// The chunk word of a run whose first depth is `depth`: 16·t, t = min(t_max, floor(depth /
-/// t_divisor)) (gap-2-12 §7; ours the divisor).
+/// The chunk word of a run whose first depth is `depth`: 16 * t, t = min(t_max, floor(depth /
+/// t_divisor)). The divisor is a guess.
 #[must_use]
 pub fn tier_of(depth: u32, divisor: u32, max: u32) -> u8 {
     u8::try_from((depth / divisor.max(1)).min(max)).unwrap_or(u8::MAX)
 }
 
-/// The maximum health `base` of a block of a scaled kind at block tier `t` (FACT, gap-1-5 §10):
-/// doubled t >> 1 times, then × 99 / 70 (integer) when t is odd.
+/// The maximum health `base` of a block of a scaled kind at block tier `t`:
+/// doubled t >> 1 times, then * 99 / 70 (integer) when t is odd.
 #[must_use]
 pub fn tiered_health(base: u32, t: u8) -> u32 {
     let doubled = u64::from(base) << (t >> 1);
@@ -29,9 +29,9 @@ pub fn tiered_health(base: u32, t: u8) -> u32 {
     u32::try_from(scaled).unwrap_or(u32::MAX)
 }
 
-/// The light words of cells a change turns to air, in the change's order (gap-2-12 §3, OBSERVED):
-/// per nibble the largest of the six neighbours' less one, at least 0; a cell earlier in the same
-/// change counts with its new word. `light_at` gives the world's light at a cell.
+/// The light words of cells a change turns to air, in the change's order. Per nibble it's the
+/// largest of the six neighbours' less one, at least 0. A cell earlier in the same change counts
+/// with its new word. `light_at` gives the world's light at a cell.
 #[must_use]
 pub fn dug_lights(dug: &[[i32; 3]], light_at: impl Fn([i32; 3]) -> u16) -> Vec<u16> {
     let mut lights: Vec<([i32; 3], u16)> = Vec::with_capacity(dug.len());
@@ -310,7 +310,7 @@ pub(super) fn body(ground: &DelveGround, p: [i32; 3]) -> Option<std::sync::Arc<[
     marked.or_else(dressed).or_else(written)
 }
 
-/// `anchor` as a column lists it: its tag zigzag-coded (gap-2-12 §1.1).
+/// `anchor` as a column lists it: its tag zigzag-coded.
 pub(super) fn listed(tag: u8, pos: [i32; 3]) -> Anchor {
     Anchor {
         tag: tag.wrapping_mul(2),

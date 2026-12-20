@@ -1,6 +1,6 @@
-//! Fishing through the game actions, the inbox and the world host on a stepped clock: a cast with
-//! the Basic Fishing Pole into placed water, its resets and its catch, a cast into flowed water
-//! and a pool fished until it empties.
+//! Fishing through the game actions, the inbox and the world host on a stepped clock. It covers a
+//! cast with the Basic Fishing Pole into placed water, its resets and its catch. Then a cast into
+//! flowed water, and a pool fished until it empties.
 
 use super::*;
 
@@ -17,13 +17,13 @@ const POOL: &str = "placeable/fishingpools/water/normal_shark_rare";
 const SHARK: &str = "item/fish/water/rare_shark";
 const POLE_MODEL: &str = "basic_pole.blueprint";
 
-/// The placeholder content with water and the Face of Flow in its palette, the shark pool as a
-/// placeable item, the Basic Fishing Pole's chain, the Lure and its bait, a water fish, the pool's
-/// shark, and the book of their fields, each as the 103-457 install holds it (FACT, the dump:
-/// speed 36, gravity −46, the projectile's 5 s life, mask 0x40F and group 0x40, the bait's 7,200
-/// s, 100 uses and speed key 3, speed rows 0 and 3, the shark pool's 3 to 5 catches in water at
-/// rarity row 8, always rare; `common_01` an uncommon rarity of 1 here, so that its sound is not
-/// the boot's 0; the pool's body a stand-in, [`POOL_BODY`]).
+/// The placeholder content with water and the Face of Flow in its palette. It has the shark pool
+/// as a placeable item and the Basic Fishing Pole's chain. Then the Lure and its bait, a water
+/// fish, the pool's shark, and the book of their fields. Each is as the 103-457 install holds it.
+/// The dump has speed 36, gravity -46, the projectile's 5 s life, mask 0x40F and group 0x40. The
+/// bait has 7,200 s, 100 uses and speed key 3, and there are speed rows 0 and 3. The shark pool
+/// has 3 to 5 catches in water at rarity row 8, always rare. `common_01` is an uncommon rarity of
+/// 1 here, so that its sound is not the boot's 0. The pool's body is a stand-in, [`POOL_BODY`].
 fn fishing_content() -> libretrv_world::WorldContent {
     use libretrv_content::tables::{
         BAIT_COMPONENT, Bait, Effect, EffectBase, EffectDetail, ItemCatalog, ItemDef,
@@ -271,9 +271,9 @@ fn lures(messages: &[RawMessage]) -> Vec<i64> {
     messages.iter().filter_map(lure).collect()
 }
 
-/// The fishing updates of the player entity 41 among `messages`, in order: each one's state, what
-/// its rig's delta does with the pole ("in" an entry of its model, "out" an entry removed, "" no
-/// delta) and its weapon's hide element.
+/// The fishing updates of the player entity 41 among `messages`, in order. For each: its state
+/// and what its rig's delta does with the pole ("in" an entry of its model, "out" an entry
+/// removed, "" no delta). Then its weapon's hide element.
 fn looks(messages: &[RawMessage]) -> Vec<(i64, &'static str, Option<i64>)> {
     let shown = |message: &RawMessage| {
         let run = message.field(1)?.value.as_bytes()?;
@@ -433,7 +433,7 @@ impl Pond {
     }
 }
 #[test]
-fn a_cast_left_alone_or_left_by_the_client_ends_with_cancel_fishing_and_no_catch() {
+fn abandoned_cast_cancels_fishing() {
     let mut p = Pond::new();
     // Monday 2026-12-07 12:00 UTC: Tuesday's Gathering Day halves the bite range (data/fishing.yaml).
     p.f.host
@@ -481,9 +481,10 @@ fn a_cast_left_alone_or_left_by_the_client_ends_with_cancel_fishing_and_no_catch
     assert!(!names(&every).contains(&"SpawnedLoot".to_owned()));
     assert!(p.f.host.registry.cast(SessionId(1)).is_none());
 
-    // Again; then, as after its client's own cancel on a small move, a new cast's begin and
-    // SetClientCasting (true) while the bobber floats: the begin reels, the true is a mismatch,
-    // and the server resets with CancelFishing ahead of the removals and no catch.
+    // Again. Then, as after its client's own cancel on a small move, a new cast's begin and
+    // SetClientCasting (true) while the bobber floats. The begin reels and the true is a
+    // mismatch. The server resets with CancelFishing ahead of the removals, and there is no
+    // catch.
     p.cast(2);
     p.think_for(2.0);
     let mine = drain(&mut p.to_alice);
@@ -530,13 +531,11 @@ fn sounds(messages: &[RawMessage]) -> Vec<i64> {
     messages.iter().filter_map(sound).collect()
 }
 
-/// A reel in the bite window lands a catch: the reel's
-/// begin, `SetClientCasting (false)` and its end bring Bob states 3 and then 0 with the pole gone,
-/// the bobber goes after that update, and Alice gets the water fish as loot and then
-/// `SpawnedLoot` of its rarity with no `CancelFishing`. The Lure loses a use and her
-/// `ItemsFished` counts 1.
+/// A reel in the bite window lands a catch. The reel's begin, `SetClientCasting (false)` and its
+/// end bring Bob states 3 and then 0 with the pole gone. The bobber goes after that update. Alice
+/// gets the water fish as loot and then `SpawnedLoot` of its rarity, with no `CancelFishing`.
 #[test]
-fn a_cast_and_a_reel_in_the_window_land_a_fish() {
+fn timely_reel_lands_fish() {
     let mut p = Pond::new();
     p.cast(1);
     p.think_for(2.0);
@@ -621,10 +620,10 @@ impl Pond {
 }
 
 /// A cast into flowed water fishes it, and a pool gives its rares until its count runs out and
-/// it is water. On the real client a cast at a pool is unsettled (UNKNOWN): its cast list has
+/// it is water. On the real client a cast at a pool is unsettled (unknown): its cast list has
 /// no 179.
 #[test]
-fn a_cast_into_flowed_water_and_a_pool_until_it_empties() {
+fn cast_into_flow_and_pool() {
     // A Face of Flow four cells short of the landing pours a sheet that is level 5 there; a cast
     // floats on it and a reel lands a water fish.
     let mut p = Pond::with(|f| place(f, [LANDING[0] - 4, 85, LANDING[2]], 66));
@@ -682,11 +681,12 @@ fn bobber_fields(messages: &[RawMessage]) -> Option<(i32, i32, f32, f32)> {
     })
 }
 
-/// A Patron's cast on a Tuesday, Gathering Day: its bobber's bite range a third of the Lure's 8
-/// to 13 s (FACT the exe's day and Patron rule, `FUN_140663b80`; data/fishing.yaml's `bite`),
-/// sent in its spawn and judged by the same, so a reel at the dip the client shows is caught.
+/// A Patron's cast on a Tuesday, Gathering Day. Its bobber's bite range is a third of the
+/// Lure's 8 to 13 s (the exe's day and Patron rule, `FUN_140663b80`; data/fishing.yaml's
+/// `bite`). The range is sent in its spawn and judged by the same, so a reel at the dip the
+/// client shows is caught.
 #[test]
-fn a_patrons_bite_window_is_scaled_and_judged_the_same() {
+fn patron_bite_window_scaled() {
     use crate::world::content::{Catalog, Cost, PlayerBuilder, StoreData};
 
     let mut p = Pond::new();

@@ -1,21 +1,5 @@
 //! Making a piece of gear: its rarity, level, stats and look, each given or rolled by the game's
 //! rules.
-//!
-//! The official server rolls gear, and the client holds only the primary stat of some prefabs
-//! (docs/research/gear-items.md section 2.1). The rules below are what all 7,526 official pieces
-//! of the goldens showed (OBSERVED, counts and forms; section 2.5 there):
-//! - The primary stat by the item's kind, then Light on Crystal and Mystic pieces; secondary stats
-//!   0 to 3 by rarity, 1 on a ring, at most 3 (FACT, `FUN_14078a5e0` case 0), alternating between
-//!   two groups ([`secondary_groups`]), none twice.
-//! - The rarity rolled for a loot piece, else its prefab's, 0x62 field 17 overriding it (FACT,
-//!   `FUN_140768630`); the level 0 to 5; the look from its item type's loot pool.
-//!
-//! The values are the official ones where data/gear_values.yaml has a row (Common to Shadow 2 as
-//! the new-account and adventure captures' drops show them, from Radiant up as the goldens do;
-//! [`GearValues`]), else trvd's (Shadow 3 to 5 and a stat without a row, data/tuning.yaml's
-//! `gear`), a roll landing in the top tenth; within a group the stats are drawn alike (INFERRED).
-//! What the admin gives is checked against these rules ([`PieceRefusal`]); a roll's amount
-//! follows the client's formula ([`GearData::restat`]).
 
 use std::fmt;
 
@@ -34,7 +18,6 @@ use crate::stats::op;
 /// as 0x82 field 1's modifiers).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct StatKind {
-    /// The stat (docs/research/gear-items.md section 7).
     pub stat: i64,
     /// The operation: [`op::ADD`], or [`op::MULTIPLY_SUM`] for a percent.
     pub op: i64,
@@ -84,7 +67,7 @@ impl fmt::Display for StatKind {
     }
 }
 
-/// The stats gear and gems roll (the stat numbers FACT, `FUN_140873600`).
+/// The stats gear and gems roll (the stat numbers `FUN_140873600`).
 pub mod stat_kind {
     use super::StatKind;
 
@@ -127,7 +110,7 @@ use stat_kind::{
 };
 
 /// trvd's names of the stats gear and gems roll, as the admin gives them (`trvctl gear grant
-/// --stat`); ours, after the game's own words.
+/// --stat`), after the game's own words.
 pub const STAT_NAMES: [(StatKind, &str); 15] = [
     (PHYSICAL_DAMAGE, "physical_damage"),
     (MAGIC_DAMAGE, "magic_damage"),
@@ -149,33 +132,29 @@ pub const STAT_NAMES: [(StatKind, &str); 15] = [
 /// The tier-1 value of a stat without a range of its own (tuning.yaml's gear `ranges`).
 const DEFAULT_UNIT: f32 = 1.0;
 
-/// The most secondary stats a piece holds (FACT, `FUN_14078a5e0` case 0).
+/// The most secondary stats a piece holds (`FUN_14078a5e0` case 0).
 pub(crate) const SECONDARIES_MAX: usize = 3;
 
-/// The highest level of a piece (FACT, `FUN_14078a5e0` case 1).
+/// The highest level of a piece (`FUN_14078a5e0` case 1).
 pub const LEVEL_MAX: i64 = 5;
 
-/// The highest rarity, Mystic5 (FACT, `KItemRarity`).
+/// The highest rarity, Mystic5 (`KItemRarity`).
 pub const RARITY_MAX: i64 = item_rarity::MYSTIC5;
 
-/// The share of a roll's range between its 0-star and 5-star values a level adds (FACT, the
+/// The share of a roll's range between its 0-star and 5-star values a level adds (the
 /// client's `FUN_14078aa10`).
 const LEVEL_SHARE: f32 = 0.2;
 
-/// What a roll's amount is multiplied by for 0, 1 and 2 boosts (FACT, the client's
+/// What a roll's amount is multiplied by for 0, 1 and 2 boosts (the client's
 /// `FUN_14078a4e0`).
 const BOOST_FACTORS: [f32; 3] = [1.0, 1.1, 1.3];
 
-/// The kinds of gear the rules know (module docs).
+/// The kinds of gear the rules know.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GearKind {
-    /// A hat.
     Hat,
-    /// A face.
     Face,
-    /// A weapon.
     Weapon,
-    /// A ring.
     Ring,
 }
 
@@ -209,7 +188,7 @@ impl GearKind {
     }
 }
 
-/// The primary stat of a piece of `item_type` (module docs), `None` for an item type the rules do
+/// The primary stat of a piece of `item_type`, `None` for an item type the rules do
 /// not cover.
 #[must_use]
 pub fn primary(item_type: i64) -> Option<StatKind> {
@@ -222,13 +201,13 @@ pub fn primary(item_type: i64) -> Option<StatKind> {
     }
 }
 
-/// Whether a piece of `rarity` rolls light second: Crystal and Mystic ones (module docs).
+/// Whether a piece of `rarity` rolls light second: Crystal and Mystic ones.
 #[must_use]
 pub(crate) fn has_light(rarity: i64) -> bool {
     rarity >= item_rarity::CRYSTAL1
 }
 
-/// How many secondary stats a piece of `kind` and `rarity` drops with (module docs).
+/// How many secondary stats a piece of `kind` and `rarity` drops with.
 #[must_use]
 pub(crate) fn dropped_secondaries(kind: GearKind, rarity: i64) -> usize {
     if kind == GearKind::Ring {
@@ -287,8 +266,7 @@ const RING_CRYSTAL: [StatKind; 4] = [ENERGY_REGEN, CRITICAL_HIT, JUMP, MAGIC_FIN
 
 /// The two groups the secondary stats of a piece of `kind` and `rarity` alternate between, the
 /// first and third secondary from the first group, the second from the other; a ring's two are
-/// its one group (OBSERVED, module docs). Magic find joins a face's and a weapon's second group
-/// from Crystal on, and a ring's group loses health regeneration and stability there.
+/// its one group.
 #[must_use]
 pub fn secondary_groups(kind: GearKind, rarity: i64) -> [&'static [StatKind]; 2] {
     let crystal = rarity >= item_rarity::CRYSTAL1;
@@ -309,7 +287,7 @@ fn rarity_name(rarity: i64) -> String {
 }
 
 /// Whether `def` is a loot piece, one the loot system makes at any rarity: its name key is a
-/// `$prefabs_loot_` one (FACT, the install's 826 equipment prefabs; STUB the reading,
+/// `$prefabs_loot_` one (the install's 826 equipment prefabs; STUB the reading,
 /// `captures/source_py/loot.py`, whose other pieces exist at one rarity).
 #[must_use]
 pub fn is_loot(def: &ItemDef) -> bool {
@@ -328,11 +306,7 @@ pub(crate) fn generated_rings() -> impl Iterator<Item = ItemDef> {
     (item_type::RING_MAX_HEALTH..=item_type::RING_MAGIC_DAMAGE).filter_map(generated_ring)
 }
 
-/// The item of `item_type`'s generated rings, `None` for no ring type. No install prefab holds a
-/// ring (FACT, the 103-457 install), and every official ring came whole, its look and names its
-/// own, of the category Equipment, the ring slot type and class −1 (OBSERVED, S1: 12 of 12): an
-/// item sent whole ([`ItemDef::whole`]) at its ring pool's path (FACT, `prefabs/loot/<type>`), a
-/// loot piece, its name key its type's first.
+/// The item of `item_type`'s generated rings, `None` for no ring type.
 #[must_use]
 pub fn generated_ring(item_type: i64) -> Option<ItemDef> {
     let path = generated_ring_path(item_type)?;
@@ -400,9 +374,10 @@ impl WorldContent {
     }
 }
 
-/// Where a roll of `kind` on a piece of `item_type` at `rarity` and `level` lands (module docs):
-/// with a row of data/gear_values.yaml the official amount at that level, no spread; else
-/// trvd's range by `tuning`'s ranges, from its roll floor (the top tenth) up to the top.
+/// Where a roll of `kind` on a piece of `item_type` at `rarity` and `level` lands. With a
+/// row of data/gear_values.yaml it is the official amount at that level, no spread. Else
+/// it is trvd's range by `tuning`'s ranges, from its roll floor (the top tenth) up to the
+/// top.
 #[must_use]
 pub fn range(kind: StatKind, item_type: i64, rarity: i64, level: i64, tuning: &Gear) -> (f32, f32) {
     let making = Making::of(kind, item_type, rarity, tuning);
@@ -411,9 +386,9 @@ pub fn range(kind: StatKind, item_type: i64, rarity: i64, level: i64, tuning: &G
 }
 
 /// The 5-star value of a new roll of `kind` on a piece of `item_type` at `rarity` whose 0-star
-/// value is `value`: `value` times its star gain, a row's 5-star value over its 0-star one (so the
-/// row's own 5-star value for its 0-star one), else forge.yaml's official star gain, else 1 + 5 ×
-/// tuning's `level_gain`.
+/// value is `value`. It is `value` times its star gain. The gain is a row's 5-star value over its
+/// 0-star one (so the row's own 5-star value for its 0-star one). Else it is forge.yaml's official
+/// star gain, else 1 + 5 * tuning's `level_gain`.
 #[must_use]
 pub fn top_of(value: f32, kind: StatKind, item_type: i64, rarity: i64, tuning: &Gear) -> f32 {
     (f64::from(value) * Making::of(kind, item_type, rarity, tuning).star_gain) as f32
@@ -445,7 +420,7 @@ struct Making {
 impl Making {
     /// A row of data/gear_values.yaml's own values ([`GearValues`]); else `tuning`'s range a
     /// tier. The star gain is the row's 5-star value over its 0-star one, else the official one
-    /// where forge.yaml's `star_gain` has it, else tuning's `level_gain` a level (ours).
+    /// where forge.yaml's `star_gain` has it, else tuning's `level_gain` a level.
     fn of(kind: StatKind, item_type: i64, rarity: i64, tuning: &Gear) -> Self {
         let levels = LEVEL_MAX as f64;
         let star_gain = || {
@@ -495,7 +470,6 @@ pub struct GivenStat {
 /// What the admin gives of a piece; the rest is rolled ([`make`]).
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct PieceSpec {
-    /// The rarity.
     pub rarity: Option<i64>,
     /// The level, 0 to [`LEVEL_MAX`].
     pub level: Option<i64>,
@@ -535,7 +509,6 @@ pub enum PieceRefusal {
     NotRolled {
         /// The piece's kind and rarity, `a Crystal2 hat`.
         noun: String,
-        /// The stat.
         stat: StatKind,
         /// What it rolls.
         allowed: String,
@@ -554,7 +527,6 @@ pub enum PieceRefusal {
     /// An amount outside the stat's range.
     #[error("{stat} must be from {low} to {high} at {rarity} and level {level}")]
     Amount {
-        /// The stat.
         stat: StatKind,
         /// The lowest.
         low: f32,
@@ -572,10 +544,6 @@ pub enum PieceRefusal {
 
 /// A piece of `def` made by `spec`, what it leaves out rolled from `seed` by the rules (module
 /// docs); a loot piece without a look given takes one of `looks`, the styles of its item type.
-///
-/// # Errors
-///
-/// The first [`PieceRefusal`] that applies.
 pub fn make(
     def: &ItemDef,
     spec: &PieceSpec,
@@ -679,11 +647,9 @@ impl GearData {
     }
 
     /// Raises each roll of this piece, of `item_type`, that lies below its official row
-    /// (data/gear_values.yaml) to it, from Radiant up: its 0-star value the row's, its 5-star value
-    /// a new roll's ([`top_of`]), its boosts and level kept and its stats written again
-    /// ([`GearData::restat`]). A roll without a row stays, and so does one at or above its row (a
-    /// new piece's, or one a forge's rarity step carried up). Returns whether a roll changed: the
-    /// admin's restat of gear stored with trvd's old values (`gear.restat`, the owner's D10).
+    /// (data/gear_values.yaml) to it, from Radiant up. Its 0-star value becomes the row's, and its
+    /// 5-star value a new roll's ([`top_of`]). Its boosts and level are kept and its stats written
+    /// again ([`GearData::restat`]).
     pub fn raise_to_rows(&mut self, item_type: i64, tuning: &Gear) -> bool {
         if self.rarity < item_rarity::RADIANT1 {
             return false;
@@ -714,7 +680,7 @@ impl GearData {
     }
 
     /// How many rolls lead it, those 0x100 field 8 marks in field 4: its primary and, from Crystal
-    /// on, light (OBSERVED on 775 of 775 official pieces; field 3 counts the rest).
+    /// on, light.
     #[must_use]
     pub fn leading(&self) -> usize {
         let light = has_light(self.rarity)
@@ -726,10 +692,10 @@ impl GearData {
     }
 }
 
-/// The amount `roll` gives at `level` (FACT, the client's preview, `FUN_14078aa10` and
-/// `FUN_14078a4e0`): its 0-star value and a fifth of its range a level, times its boosts' factor
-/// (for a Multiply the part above 1), at least that plus each boost, a hundredth of one for a
-/// percent or a Multiply.
+/// The amount `roll` gives at `level` (the client's preview, `FUN_14078aa10` and
+/// `FUN_14078a4e0`). It is its 0-star value and a fifth of its range a level, times its boosts'
+/// factor (for a Multiply the part above 1). It is at least that plus each boost, a hundredth of
+/// one for a percent or a Multiply.
 #[must_use]
 pub fn amount(roll: &StatRoll, level: i64) -> f32 {
     let stars = level.clamp(0, LEVEL_MAX) as f32;
@@ -760,7 +726,7 @@ fn modifier(roll: &StatRoll, amount: f32) -> Modifier {
     }
 }
 
-/// The piece's rarity (module docs): its prefab's override always, a loot piece's given or
+/// The piece's rarity: its prefab's override always, a loot piece's given or
 /// rolled, any other piece's its prefab's.
 fn rarity_of(
     def: &ItemDef,
@@ -790,8 +756,9 @@ fn rarity_of(
 }
 
 /// The kinds of the piece's rolls, in order: the primary, light from Crystal on, then the
-/// secondaries, the prefab's own when its roll definitions name more than the primary and light,
-/// else the given ones in their groups' places and the rest rolled (module docs).
+/// secondaries. The secondaries are the prefab's own when its roll definitions name more than
+/// the primary and light. Else they are the given ones in their groups' places and the rest
+/// rolled.
 fn kinds_of(
     def: &ItemDef,
     gear: &libretrv_content::tables::Gear,

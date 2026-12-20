@@ -1,10 +1,4 @@
 //! trvctl: admin CLI for trvd, speaking the `libretrv-admin` protocol over trvd's admin socket.
-//!
-//! The binary is a thin wrapper around [`run`], which takes the arguments and the standard
-//! streams ([`Io`]) so tests can drive it end to end. Results print as aligned tables, or as
-//! JSON with `--json` (one document per RPC result, in the order received).
-
-#![warn(missing_docs)]
 
 pub mod cli;
 mod render;
@@ -1416,10 +1410,10 @@ where
 /// Most items a numbered list offers; more words narrow the rest.
 const CHOICES_MAX: usize = 30;
 
-/// The one of `found` that the words name: the one match, or the one exact match, else the one
-/// chosen from a numbered list on a terminal, of the exact matches when there are several, of
-/// the first [`CHOICES_MAX`] otherwise; several without a terminal are an error that lists them,
-/// so that a script never waits.
+/// The one of `found` that the words name: the one match, or the one exact match. Else it is the
+/// one chosen from a numbered list on a terminal, of the exact matches when there are several,
+/// of the first [`CHOICES_MAX`] otherwise. Several without a terminal are an error that lists
+/// them, so that a script never waits.
 fn pick<O, E, R>(
     io: &mut Io<O, E, R>,
     words: &str,
@@ -1919,7 +1913,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn unexpected_result_shapes_fall_back_to_json() {
+    fn unexpected_shape_prints_json() {
         let mut out = Vec::new();
         let mut err = Vec::new();
         print_result(
@@ -1940,7 +1934,7 @@ mod tests {
     }
 
     #[test]
-    fn net_shows_each_player_the_totals_and_the_budget() {
+    fn net_shows_totals_and_budget() {
         use libretrv_admin::results::{AccountLabel, NetBudget, NetBytes, NetPlayer, NetReport};
         let bytes = |inbound, outbound| NetBytes { inbound, outbound };
         let report = NetReport {
@@ -2187,8 +2181,7 @@ mod tests {
 
     /// Each verb form, through parse and plan: the request trvctl sends; for words, the search
     /// (`resolve`, `kind`) and the request the item found completes (`then`); or the usage
-    /// refusal. Then what the parser refuses, without echoing a pasted email or a refused line,
-    /// emote or class.
+    /// refusal.
     #[test]
     fn each_verb_form_plans_its_request() {
         let rows = rows! {
@@ -2407,7 +2400,7 @@ mod tests {
     }
 
     #[test]
-    fn puppet_values_out_of_range_are_usage_errors() {
+    fn puppet_range_is_usage_error() {
         for (args, rule) in [
             (
                 &["puppet", "act", "2", "goto", "2e6", "0", "0"][..],

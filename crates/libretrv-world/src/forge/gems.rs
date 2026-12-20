@@ -1,10 +1,5 @@
-//! What the Gem Forge does to a gem: which types it allows on the roll the window names (FACT,
-//! 0x2D2's rule, `FUN_140682660`) and what each changes. A changed roll's amount then follows from
-//! its fractions and steps ([`GemRoll::value`]). The Gems tab's level-up is a try that may fail
-//! ([`level`]); its tier-up is sure ([`tier_up`]).
-//!
-//! The window counts the rolls in 0x2D2 field 5's order, which is the gem's stats' as trvd sends
-//! them ([`roll_at`]); a stat without a roll (an admin's override) allows nothing.
+//! What the Gem Forge does to a gem: which types it allows on the roll the window names
+//! (0x2D2's rule, `FUN_140682660`) and what each changes.
 
 use libretrv_content::tables::{
     GemTier, ItemDef, Material, gem_tier_upgrade, gem_upgrade_cost, gem_upgrade_result,
@@ -18,22 +13,22 @@ use crate::gear::{Dice, StatKind};
 use crate::gems::weighted;
 use crate::inventory::{GemData, GemRoll};
 
-/// The karma bar: a gem whose karma fills it succeeds at its next try (FACT, the constant at
+/// The karma bar: a gem whose karma fills it succeeds at its next try (the constant at
 /// `0x141357428` the window shows it against; its text "Guarantees a successful upgrade if the
 /// bar fills up").
 const KARMA_BAR: i64 = 125;
 
-/// The foci Improve Stat takes one of (FACT, the window's fixed options at `0x141328650`).
+/// The foci Improve Stat takes one of (the window's fixed options at `0x141328650`).
 const FOCI: [&str; 3] = [
     "item/gem/booster/augment1",
     "item/gem/booster/augment2",
     "item/gem/booster/augment3",
 ];
 
-/// Reroll Stat's option, which the tier's cost holds (FACT, the same options).
+/// Reroll Stat's option, which the tier's cost holds (the same options).
 pub(super) const CHAOS_SPARK: &str = "item/gem/booster/chaosspark";
 
-/// Move Boost's option, which the station's cost holds (FACT, the same options).
+/// Move Boost's option, which the station's cost holds (the same options).
 pub(super) const CHAOS_FLARE: &str = "item/gem/booster/chaosflare";
 
 /// The share of a range the focus `booster` adds to each fraction, its 0x2DE field 5; `None` for
@@ -46,9 +41,9 @@ pub(super) fn focus(booster: &str, content: &WorldContent) -> Option<f32> {
     Some(def.booster?.augment)
 }
 
-/// Whether `gem` of `def` allows the request's type: a level-up below its tier's highest, a tier-up
-/// at it, Improve Stat, Reroll Stat ([`rerolls`], ours) and Move Boost (ours) on a roll that may
-/// take them; false for the types trvd does not forge.
+/// Whether `gem` of `def` allows the request's type. It allows a level-up below its tier's highest
+/// and a tier-up at it. It allows Improve Stat, Reroll Stat ([`rerolls`]) and Move Boost on a roll
+/// that may take them. It is false for the types trvd does not forge.
 pub(super) fn allows(
     gem: &GemData,
     def: &ItemDef,
@@ -73,8 +68,8 @@ pub(super) fn allows(
     match request.upgrade {
         upgrade_type::ADD_GEM_STAT_BONUS => gem.stats[named].amount < roll.high,
         upgrade_type::RESELECT_GEM_STATS => {
-            // FACT the rule; INFERRED that the exe counts each stat and operation once (for a
-            // gem of three rolls the count of entries gives the same answer).
+            // The rule, assuming the exe counts each stat and operation once. For a gem
+            // of three rolls the count of entries gives the same answer.
             let offered = def.gem.as_ref().map_or(0, |made| made.offered().len());
             roll.stat != LIGHT.stat
                 && gem.stats.len() < offered
@@ -85,12 +80,11 @@ pub(super) fn allows(
     }
 }
 
-/// `request`'s upgrade, which `gem` of `def` allows ([`allows`]), done to it: Improve Stat raises
-/// each fraction of the roll by the focus's share, at most to 1 (INFERRED: the shown percent rises
-/// by the share); Reroll Stat gives the roll a stat of [`rerolls`] drawn from `dice` by weight, its
-/// fractions and steps kept (ours: what was paid for keeps its worth); Move Boost moves the roll's
-/// last fraction to another roll drawn from `dice` (ours: the request names only the source). Each
-/// changed roll's range and amount follow ([`restat`]).
+/// `request`'s upgrade, which `gem` of `def` allows ([`allows`]), done to it. Improve Stat raises
+/// each fraction of the roll by the focus's share, at most to 1. Reroll Stat gives the roll a stat
+/// of [`rerolls`] drawn from `dice` by weight, its fractions and steps kept. What was paid for
+/// keeps its worth. Move Boost moves the roll's last fraction to another roll drawn from `dice`
+/// (the request names only the source).
 pub(super) fn apply(
     gem: &mut GemData,
     def: &ItemDef,
@@ -136,10 +130,10 @@ pub(super) fn apply(
     }
 }
 
-/// What a try at `gem`'s next level costs (FACT, `FUN_140682c20`): the dust and the amber of
-/// `def`'s first colour its level record asks, each less `efficiency` percent of it rounded down,
-/// then the record's materials, and the booster named (ours: a boosted try is not free); nothing at
-/// the highest level.
+/// What a try at `gem`'s next level costs (`FUN_140682c20`). First the dust and the amber of
+/// `def`'s first colour its level record asks, each less `efficiency` percent of it rounded down.
+/// Then the record's materials, and the booster named (a boosted try is not free). Nothing at the
+/// highest level.
 pub(super) fn level_cost(
     gem: &GemData,
     def: &ItemDef,
@@ -174,8 +168,8 @@ pub(super) fn level_cost(
     cost
 }
 
-/// A try at `gem`'s next level, its cost taken: success at the level's chance × the booster's 0x2DE
-/// field 2, or once the karma bar is full; GreatSuccess by field 1 (INFERRED); a failure fills the
+/// A try at `gem`'s next level, its cost taken: success at the level's chance * the booster's 0x2DE
+/// field 2, or once the karma bar is full; GreatSuccess by field 1; a failure fills the
 /// bar.
 pub(super) fn level(
     gem: &mut GemData,
@@ -210,15 +204,15 @@ pub(super) fn level(
     }
 }
 
-/// What `gem` going up a tier costs: its tier's converter (FACT, the record's field 9).
+/// What `gem` going up a tier costs: its tier's converter (the record's field 9).
 pub(super) fn converter<'c>(gem: &GemData, content: &'c WorldContent) -> &'c [Material] {
     let tier = content.gem_tiers.get(gem.tier);
     tier.map_or(&[][..], |tier| tier.converter.as_slice())
 }
 
-/// `gem`, which allows it ([`allows`]), a tier up (INFERRED): the next tier, of the rarity its
-/// tier's record names, its level and each roll's fractions and steps kept over the next tier's
-/// ranges ([`restat`]); it keeps its prefab, as the record naming a rarity suggests.
+/// `gem`, which allows it ([`allows`]), a tier up. It goes to the next tier, of the rarity its
+/// tier's record names. Its level and each roll's fractions and steps are kept over the next
+/// tier's ranges ([`restat`]). It keeps its prefab, as the record naming a rarity suggests.
 pub(super) fn tier_up(gem: &mut GemData, content: &WorldContent) {
     let tiers = &content.gem_tiers;
     let (Some(from), Some(to)) = (tiers.get(gem.tier), tiers.get(gem.tier + 1)) else {
@@ -234,7 +228,7 @@ pub(super) fn tier_up(gem: &mut GemData, content: &WorldContent) {
 }
 
 /// The place of the stat the window names `arg` among the gem's stats, and of its roll among its
-/// rolls (module docs).
+/// rolls.
 fn roll_at(gem: &GemData, arg: i64) -> Option<(usize, usize)> {
     let named = usize::try_from(arg).ok()?;
     let stat = gem.stats.get(named)?;
@@ -243,12 +237,13 @@ fn roll_at(gem: &GemData, arg: i64) -> Option<(usize, usize)> {
     Some((named, at))
 }
 
-/// The stats Reroll Stat may give roll `at` of `gem` of `def`, each with its weight: those its
-/// prefab offers ([`libretrv_content::tables::Gem::offered`]; INFERRED that the official server drew
-/// from them, so a Fierce gem rerolls to its second list's health) with a weight and a range at its
-/// tier (FACT weights; health regeneration's 0 fits WIKI "removed permanently"), but none the gem
-/// holds, the rerolled one included (WIKI "a pool of stats that the gem does not previously have"),
-/// nor a variant of another one it holds (data/forge.yaml's `gem_reroll`).
+/// The stats Reroll Stat may give roll `at` of `gem` of `def`, each with its weight. They are those
+/// its prefab offers ([`libretrv_content::tables::Gem::offered`]) with a weight and a range at its
+/// tier. The official server is assumed to draw from them, so a Fierce gem rerolls to its second
+/// list's health. Health regeneration's weight is 0, as the wiki says it was "removed permanently".
+/// None is one the gem holds, the rerolled one included (wiki "a pool of stats that the gem does
+/// not previously have"). None is a variant of another one it holds (data/forge.yaml's
+/// `gem_reroll`).
 fn rerolls(
     gem: &GemData,
     def: &ItemDef,

@@ -1,6 +1,6 @@
 //! The persisted voxel format, used for block edits (`chunk_edits.edit_blob`) and cornerstone
 //! revisions (`cornerstones.voxel_blob`). libretrv-store leaves both formats to trvd; this module is
-//! that format. It is ours, not the game's, so it stays stable when the wire mapping changes.
+//! that format. It is trvd's, not the game's, so it stays stable when the wire mapping changes.
 //!
 //! ```text
 //! blob  = "tvox" version:u8 (1 or 2) dims:uleb x3 nkeys:uleb key x nkeys nvox:uleb voxel x nvox
@@ -10,14 +10,14 @@
 //! word  = gap:uleb data:uleb
 //! ```
 //!
-//! `uleb` is unsigned LEB128 (at most 10 bytes); `dims` each in `1..=MAX_DIM`, indices X fastest,
-//! then Z, then Y; a key names a block by its prefab path and the fields `mask` lists
-//! ([`BlockKey`]), in order of first use; voxel `k` sits at the sum of the gaps, which strictly
+//! `uleb` is unsigned LEB128 (at most 10 bytes). `dims` are each in `1..=MAX_DIM`, indices X
+//! fastest, then Z, then Y. A key names a block by its prefab path and the fields `mask` lists
+//! ([`BlockKey`]), in order of first use. Voxel `k` sits at the sum of the gaps, which strictly
 //! increase, `code` 0 air and `k + 1` key `k`. Version 2 adds the data words of some solid voxels
 //! (a turned or pressed block's map cell, [`VoxelSet::words`]), at indices that strictly increase
-//! the same way; a blob with no words is written as version 1, so the format older trvd reads is
+//! the same way. A blob with no words is written as version 1, so the format older trvd reads is
 //! the one it keeps getting. Nothing follows the last voxel or word. Decoding validates everything
-//! and never panics or allocates more than the input justifies; a key no current palette entry has
+//! and never panics or allocates more than the input justifies. A key no current palette entry has
 //! is counted in [`VoxelSet::unresolved`], not an error, and a word on no solid voxel is dropped.
 
 use std::collections::{BTreeMap, HashMap};
@@ -109,7 +109,6 @@ pub enum BlobError {
     /// A voxel code names a key the blob does not declare.
     #[error("voxel code {code} names no key (the blob declares {keys})")]
     BadCode {
-        /// The code.
         code: u64,
         /// Number of declared keys.
         keys: u64,
@@ -155,7 +154,7 @@ pub fn encode(
     encode_with_words(dims, voxels, &BTreeMap::new(), catalog)
 }
 
-/// [`encode`] with the data words `words` of solid voxels (module docs): version 2 with them,
+/// [`encode`] with the data words `words` of solid voxels: version 2 with them,
 /// version 1 without; a word on no solid voxel is left out.
 pub fn encode_with_words(
     dims: [u32; 3],
@@ -393,7 +392,7 @@ pub fn decode(bytes: &[u8], catalog: &BlockCatalog) -> Result<VoxelSet, BlobErro
     })
 }
 
-/// A version 2 blob's words (module docs), those on a solid voxel of `voxels` kept.
+/// A version 2 blob's words, those on a solid voxel of `voxels` kept.
 fn read_words(
     reader: &mut Reader<'_>,
     volume: u64,
@@ -478,7 +477,7 @@ mod tests {
     }
 
     #[test]
-    fn words_ride_version_2_and_only_on_solid_voxels() {
+    fn words_only_on_solid_v2() {
         let catalog = catalog();
         let words = BTreeMap::from([(0, 0x0300_2c70), (1, 5), (300, 0x0100_0000), (301, 9)]);
         let blob = encode_with_words([32, 32, 32], &sample(), &words, &catalog).unwrap();
@@ -494,7 +493,7 @@ mod tests {
             plain.unwrap(),
             encode([32, 32, 32], &sample(), &catalog).unwrap()
         );
-        // A truncated words section does not read.
+        // A truncated words section doesn't read.
         assert!(decode(&blob[..blob.len() - 1], &catalog).is_err());
     }
 
@@ -660,7 +659,7 @@ mod tests {
     }
 
     #[test]
-    fn decode_resolves_keys_by_path_and_fields() {
+    fn decode_resolves_key_paths() {
         let catalog = catalog();
         // One key: textured/stone_01 with no fields; voxel 0 uses it.
         let path = b"placeable/block/textured/stone_01";
@@ -681,7 +680,7 @@ mod tests {
         }
 
         #[test]
-        fn decode_never_panics_after_a_valid_header(tail in proptest::collection::vec(any::<u8>(), 0..256)) {
+        fn decode_tail_never_panics(tail in proptest::collection::vec(any::<u8>(), 0..256)) {
             let _ = decode(&blob([32, 32, 32], &tail), &catalog());
         }
 

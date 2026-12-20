@@ -1,22 +1,4 @@
 //! The recipe registry: every recipe the client knows, read the way the client reads it.
-//!
-//! FACT, the 103-457 exe: the client loads `prefabs/collections/collection_recipe` and, for each
-//! recipe id of each of its groups, `prefabs/recipes/{id}` into a map keyed by that id
-//! (`FUN_1405afd50`). A recipe file the collection does not name does not exist for the client,
-//! and the loader names each recipe after its collection id. A recipe (`FUN_140839070`) holds its
-//! ingredients (field 0) and results (field 1) as `RecipeItem`s, the seconds one item takes (2),
-//! whether it needs a station (3) and unlocking (5; the authority gives every player the recipes
-//! that do not, `FUN_1407599d0`), the live event it needs (9), its requirement (10, which 15
-//! repeats), its reset kind and limit (13, 14), the most items one request makes (17) and the
-//! effects the server runs at each item made (19 f0, `RecipeCompletionEffects`: a gearcraft's
-//! choosers, `libretrv_world::gearcraft`). Its other fields change only what the client shows.
-//!
-//! OBSERVED, the 103-457 install (459 is the same): 6,596 recipe files (6,622 in 103-475), all
-//! parsing to the end. A
-//! requirement written as an object of several sections splits a recipe into 1, 3 or 5 top-level
-//! sections, and no field number repeats across them, so they are read as one object. The
-//! collection's root field 0 lists its groups, each its entries in field 3 with the recipe id in
-//! field 0; it spells 67 ids in mixed case, where the files are lower case.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -37,7 +19,7 @@ pub const RECIPE_DIR: &str = "prefabs/recipes";
 /// A collectable reference: `{0 KCollectionType, 1 key}`.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 pub struct Collectable {
-    /// Field 0, [`super::collection_type`]; −1 when unused.
+    /// Field 0, [`super::collection_type`]; -1 when unused.
     pub kind: i64,
     /// Field 1: its key.
     pub key: String,
@@ -52,7 +34,7 @@ impl Collectable {
     }
 }
 
-/// An ingredient or a result (`RecipeItem`, FACT `FUN_140839830`).
+/// An ingredient or a result (`RecipeItem`, `FUN_140839830`).
 #[derive(Debug, Clone, Default, PartialEq, Serialize)]
 pub struct RecipeItem {
     /// Field 0: the prefab taken or made, relative to `prefabs/`; empty on a result that is no
@@ -66,7 +48,7 @@ pub struct RecipeItem {
     pub collectable: Collectable,
     /// Field 4, [`super::recipe_item_type`].
     pub kind: i64,
-    /// Field 5: the title a title result grants, by the TitleService's id (FACT, the install's
+    /// Field 5: the title a title result grants, by the TitleService's id (the install's
     /// 198 title results: `recipe_title_class_knight_30` names `class_knight_30`, its field 0 the
     /// title's item for the window to show).
     pub title: String,
@@ -100,7 +82,7 @@ impl RecipeItem {
         self.op != repeat_increase_type::NONE
     }
 
-    /// How many it takes once `steps` crafts are counted in its period (FACT, `FUN_14083a010`):
+    /// How many it takes once `steps` crafts are counted in its period (`FUN_14083a010`):
     /// the count plus or less `steps` times the factor (never below 0), or the count times the
     /// factor to the power `steps`, rounded.
     #[must_use]
@@ -116,12 +98,8 @@ impl RecipeItem {
     }
 }
 
-/// A requirement: a recipe's field 10, and the nodes a component 0x1DE lists (FACT,
-/// `FUN_140758870` tests the player against it). A node is its type name (field 0), its failure
-/// text (field 1, an object) and its type's own fields after them, numbered from 0 again
-/// (OBSERVED, every node of the install's recipes and 0x1DE components): the sets list their
-/// children in field 0, `recipe` holds its child in field 2. Kept as read, for the evaluator to
-/// test by type.
+/// A requirement: a recipe's field 10, and the nodes a component 0x1DE lists
+/// (`FUN_140758870` tests the player against it).
 #[derive(Debug, Clone, Default, PartialEq, Serialize)]
 pub struct Requirement {
     /// The type name, lower-cased (the install spells `PersonalObjective`, `ZoneLevel` and `Stat`
@@ -214,7 +192,7 @@ impl Requirement {
     }
 
     /// The requirements of an interaction requirement component 0x1DE's `body`: its fields 0 and
-    /// 1, every one of which must pass (FACT, `FUN_1407354b0`).
+    /// 1, every one of which must pass (`FUN_1407354b0`).
     #[must_use]
     pub fn list(body: &[u8]) -> Vec<Self> {
         let root = merged(body);
@@ -236,7 +214,6 @@ impl Requirement {
     }
 }
 
-/// One recipe (module docs).
 #[derive(Debug, Clone, Default, PartialEq, Serialize)]
 pub struct Recipe {
     /// Its id as the collection spells it, which goes on the wire.
@@ -248,21 +225,21 @@ pub struct Recipe {
     /// Field 2: the seconds one item takes, before the player's crafting speed.
     pub seconds: f32,
     /// Field 3: whether it needs a station; one that does not and has no profession is crafted
-    /// anywhere (FACT, `FUN_140758490`).
+    /// anywhere (`FUN_140758490`).
     pub needs_station: bool,
     /// Field 5: whether it needs unlocking; every player knows those that do not.
     pub needs_unlock: bool,
     /// Field 9: the event it needs; empty for none. The client lists it while the world's
-    /// component 0x2FA holds that event, live or past ([`Recipe::live_only`]; FACT,
+    /// component 0x2FA holds that event, live or past ([`Recipe::live_only`],
     /// `FUN_1407586d0`).
     pub event: String,
     /// Field 11: whether its event must be live, in 0x2FA's map of the events on now; without
-    /// it, an event 0x2FA holds anywhere does (FACT, `FUN_1407586d0`: `FUN_14069ce10` against
+    /// it, an event 0x2FA holds anywhere does (`FUN_1407586d0`: `FUN_14069ce10` against
     /// `FUN_14069cf50`).
     pub live_only: bool,
     /// Field 10: what the player must meet; `None` for the type `null`.
     pub requirement: Option<Requirement>,
-    /// Field 13, its `KResetType`: the period its limit counts over (FACT, the table at
+    /// Field 13, its `KResetType`: the period its limit counts over (the table at
     /// `0x141351400`: 0 none, 1 daily, 2 weekly, 4 a season, among others).
     pub reset: i64,
     /// Field 14: the crafts allowed in each period.
@@ -270,12 +247,12 @@ pub struct Recipe {
     /// Field 17: the most items one request makes.
     pub batch_max: i64,
     /// Field 19 f0: the effects each item made runs, by path ([`super::prefab_key`]); a
-    /// gearcraft's three (FACT, the install's 72 gear recipes).
+    /// gearcraft's three (the install's 72 gear recipes).
     pub completion: Vec<String>,
-    /// Field 19 f1: the effects each item made runs on its station, by path (INFERRED from what
-    /// they are: the June 2026 sad book's put `sadbookread` on it, which the same recipe's
-    /// `recipe` requirement asks its station not to hold, then make it cry and despawn; the Depths
-    /// benches' summon invaders around it; 65 of the 103-475 install's recipes).
+    /// Field 19 f1: probably the effects each item made runs on its station, by path. The June
+    /// 2026 sad book's put `sadbookread` on it, which the same recipe's `recipe` requirement asks
+    /// its station not to hold. They then make it cry and despawn. The Depths benches' summon
+    /// invaders around it.
     pub station_completion: Vec<String>,
 }
 
@@ -334,7 +311,7 @@ pub(super) fn merged(data: &[u8]) -> Object<'_> {
 }
 
 /// The groups of a collection table (`prefabs/collections/collection_<kind>`, the recipes' among
-/// them): each group's name and the keys of its entries, in file order (module docs).
+/// them): each group's name and the keys of its entries, in file order.
 #[must_use]
 pub fn collection_groups(collection: &[u8]) -> Vec<(String, Vec<String>)> {
     let doc = binfab::parse_sections(collection);
@@ -343,7 +320,7 @@ pub fn collection_groups(collection: &[u8]) -> Vec<(String, Vec<String>)> {
     groups.map(|group| (text(group, 0), keys(group))).collect()
 }
 
-/// The recipe registry (module docs).
+/// The recipe registry.
 #[derive(Debug, Clone, Default, PartialEq, Serialize)]
 pub struct RecipeBook {
     /// The recipes by lower-cased id.
@@ -361,10 +338,6 @@ pub struct RecipeBook {
 
 impl RecipeBook {
     /// Reads [`RECIPE_COLLECTION_PATH`] and every file of [`RECIPE_DIR`] ([`RecipeBook::parse`]).
-    ///
-    /// # Errors
-    ///
-    /// [`Error`] when the collection is missing or a file cannot be read.
     pub fn load(install: &Install) -> Result<Self, Error> {
         let collection = install.read(RECIPE_COLLECTION_PATH)?;
         let mut files = BTreeMap::new();
@@ -523,10 +496,10 @@ mod tests {
     }
 
     #[test]
-    fn a_recipe_file_reads_as_its_fields() {
-        // Two sections, as a recipe with a requirement is written: 20 shards (5 more for each
-        // craft counted) and 3 primal blocks make a pet, 2.5 s an item, 4 a day, at most 9,999 a
-        // request, for a player at class level 30.
+    fn recipe_file_reads_fields() {
+        // Two sections, as a recipe with a requirement is written. 20 shards (5 more for each
+        // craft counted) and 3 primal blocks make a pet. Each item takes 2.5 s. The limits are 4
+        // a day and at most 9,999 a request, for a player at class level 30.
         let level = node("ClassLevel", vec![int(0, 30)]);
         let pet = obj(vec![
             field(
@@ -586,7 +559,7 @@ mod tests {
     }
 
     #[test]
-    fn the_registry_holds_the_collections_recipes_that_have_a_file() {
+    fn registry_holds_filed_collection_recipes() {
         let group = |name, ids: [&'static str; 2]| {
             let ids = ids.map(|id| obj(vec![string(0, id)])).to_vec();
             obj(vec![string(0, name), list(3, ids)])

@@ -1,36 +1,4 @@
 //! Connection safety and the framed connection every role speaks over.
-//!
-//! - [`Acl`]: `access.allowed_cidrs`, checked on the peer address of every accepted connection
-//!   before a byte is read; IPv4-mapped IPv6 peers (`::ffff:a.b.c.d`) are checked as IPv4.
-//! - [`ConnLimiter`]: at most `limits.connections_per_ip` live connections per source address.
-//! - [`Conn`]: one TCP connection with its frame-layer state (libretrv-frame, [`Role::Server`]),
-//!   split into messages (libretrv-codec). Client-to-server frames get the lower body and inflate
-//!   limit `limits.max_client_frame`; server frames keep the frame layer's 16 MiB cap. Until
-//!   the connection has logged in ([`Conn::logged_in`]), a frame above `limits.max_login_frame`
-//!   closes it unparsed; anomalies are counted, and past `limits.max_anomalies` close it.
-//! - Parsing: messages are split and decoded within [`crate::protocol::PRE_AUTH_LIMITS`] until
-//!   the connection has logged in and [`crate::protocol::IN_GAME_LIMITS`] afterwards
-//!   (libretrv-codec's parse limits: fields per message, nesting depth, messages per frame, each
-//!   counted before anything is allocated). A message over the field or nesting limit and the
-//!   rest of a frame past the message limit count as anomalies. Before the login so does a
-//!   message whose fields do not parse; after it, such a message is skipped and only counted for
-//!   the log (`Conn::log_unparsed`): the real client sends messages a codec may not read (S1 showed
-//!   a whole type of AS pings, docs/research/s2b-s7a-login-anatomy.md section 3.5), and nothing of
-//!   them is kept. Anomalies are logged by kind and offset, never with numbers read from the
-//!   payload.
-//! - Bytes: every connection counts what its socket took and gave, after deflate, encryption and
-//!   framing, into its [`Link`] (`crate::traffic`, `trvctl net`).
-//! - Joined frames: [`Conn::queue`] holds the connection's own answers (a `Confirm`, a `Ping`
-//!   answer) for its next frame, at most [`JOIN_WINDOW`] later, and [`Conn::send_packed`] joins
-//!   messages in frames within the limits of the world host's lanes, as the official server joined
-//!   its world messages (OBSERVED: 49 to 347 messages an entry frame, up to 431 in one).
-//! - Dead peers: [`tune_socket`] sets `SO_KEEPALIVE` and `TCP_USER_TIMEOUT` on every accepted
-//!   socket from `timeouts.dead_peer`. trvd writes on the AS (keepalives every 30 s) and map data
-//!   (pings every 0.527 s) at its own cadence, so a peer that vanished (power loss, a dropped
-//!   link) leaves that data unacknowledged and the kernel ends the connection after the dead-peer
-//!   time; the probes cover a connection trvd has nothing to write on, such as a quiet world
-//!   connection. A live client that says nothing acknowledges at the TCP level and stays
-//!   connected.
 
 use std::collections::{HashMap, VecDeque};
 use std::fmt;
@@ -66,11 +34,11 @@ use crate::traffic::{Link, Role, Traffic};
 use crate::world::host::{FRAME_BYTES, FRAME_MESSAGES};
 
 /// How long [`Conn::queue`] holds the connection's own answers for its next frame at most: one
-/// think, the official server's frame cadence (OBSERVED: one world frame about every 40.7 ms).
+/// think, the official server's frame cadence (one world frame about every 40.7 ms).
 pub(crate) const JOIN_WINDOW: Duration = libretrv_world::mobs::TICK;
 
 /// Most messages [`Conn::queue`] holds: more go at once, so that a joined frame stays within the
-/// official server's largest (431 messages, OBSERVED) whatever the client sends; ours.
+/// official server's largest (431 messages, seen) whatever the client sends.
 const QUEUED_MAX: usize = 16;
 
 /// The address a peer is checked and counted by: IPv4-mapped IPv6 addresses become IPv4.
@@ -192,21 +160,7 @@ const KEEPALIVE_PROBES: u32 = 3;
 /// `MAX_TCP_KEEPIDLE` and `MAX_TCP_KEEPINTVL`); it refuses a longer one with `EINVAL`.
 const MAX_PROBE_SECS: u64 = 32_767;
 
-/// The kernel settings that find a dead peer within `dead_peer` (module docs):
-///
-/// - `TCP_NODELAY`: small messages (keepalives, movement) go out at once;
-/// - `SO_KEEPALIVE`, first probe after half of `dead_peer` without traffic, then every sixth, three
-///   probes, each at least a second and at most [`MAX_PROBE_SECS`] apart (the kernel refuses a
-///   longer idle time or interval, and `timeouts.dead_peer` may be up to a day);
-/// - `TCP_USER_TIMEOUT` = `dead_peer`: data trvd wrote that stays unacknowledged that long ends
-///   the connection, and so do unanswered probes.
-///
-/// Every option is set even when the kernel refuses another, so one refusal never leaves the
-/// socket without the rest.
-///
-/// # Errors
-///
-/// The first option the kernel refused.
+/// The kernel settings that find a dead peer within `dead_peer`.
 pub(crate) fn tune_socket(stream: &TcpStream, dead_peer: Duration) -> io::Result<()> {
     let socket = SockRef::from(stream);
     let (floor, ceiling) = (
@@ -289,8 +243,6 @@ pub(crate) struct ConnSettings {
 }
 
 /// Bytes a login-phase frame body may exceed `limits.max_login_frame` by: its padding (at most
-/// 16) and, for a deflated frame of incompressible data, zlib's framing (a few bytes per 64 KiB
-/// stored block plus the sync flush). The payload itself is held to the limit exactly.
 const LOGIN_BODY_SLACK: u32 = 1024;
 
 /// Why a connection stopped.
@@ -365,11 +317,6 @@ impl ConnError {
 
 /// A [`FrameDecoder`] that moves each whole frame into an allocation of its own before
 /// decrypting it.
-///
-/// libretrv-frame decrypts a frame in place, inside the read buffer's allocation, which the rest
-/// of the stream keeps alive; the decrypted login could then not be wiped. Copying the still
-/// encrypted frame out (and zeroing its old place) first makes every decrypted buffer uniquely
-/// owned, so [`Conn::scrub_last_segment`] can wipe it.
 pub(crate) struct OwnedFrameDecoder {
     inner: FrameDecoder,
     /// The body limit in force: at most the inner decoder's, lower before login.
@@ -660,8 +607,7 @@ impl Conn {
 
     /// Re-keys both directions with `keys`, the client's key exchange (`crate::kx`): the next
     /// frame each way goes under them, each direction's register starting at their IV, as the
-    /// client re-creates both its cipher contexts (FACT `FUN_1404e4b50`). Only right after the
-    /// exchange's message, before any deflated frame: each direction's zlib stream starts anew.
+    /// client re-creates both its cipher contexts (`FUN_1404e4b50`).
     pub(crate) fn rekey(&mut self, keys: &FramingKeys) {
         let recv = RecvDirection::new(keys, Direction::ClientToServer, &self.recv_config);
         let limit = self.reader.decoder().max_body_len;
@@ -871,10 +817,7 @@ impl Conn {
     }
 
     /// Wipes the plaintext of the most recent segment (a login): the decrypted frame body and,
-    /// for a compressed frame, the inflated messages. A buffer can only be wiped when nothing
-    /// else references it, so callers drop the decoded message first; one still shared is
-    /// reported at trace level. Out of reach: the zlib inflater's 32 KiB history, which keeps
-    /// the last inflated bytes until the connection's inflater is dropped.
+    /// for a compressed frame, the inflated messages.
     pub(crate) fn scrub_last_segment(&mut self) {
         for payload in self.last_payloads.drain(..) {
             wipe(payload);
@@ -889,7 +832,7 @@ impl Conn {
     }
 
     /// From now on, sends every frame compressed (flag 1), as the official world server does from
-    /// its `WORLD_HANDSHAKE_ACK` on (docs/research/s2b-s7a-login-anatomy.md section 4.1, step 2).
+    /// its `WORLD_HANDSHAKE_ACK` on (step 2).
     pub(crate) fn deflate_sends(&mut self) {
         self.send_flag = Flag::Deflated;
     }
@@ -902,7 +845,7 @@ impl Conn {
     }
 
     /// Sends several messages in one frame, within the send timeout: how the official AS
-    /// sends messages it queued together (docs/research/s2b-s7a-login-anatomy.md section 8);
+    /// sends messages it queued together;
     /// what [`Conn::queue`] holds goes first in it.
     pub(crate) async fn send_frame(&mut self, messages: &[RawMessage]) -> Result<(), ConnError> {
         let sent = self.write_frames(&[messages]).await;
@@ -988,15 +931,14 @@ impl Conn {
 
     /// Sends `messages` in order, joined in frames of at most [`FRAME_MESSAGES`] and
     /// [`FRAME_BYTES`] (a longer message alone), with a single flush, all within the send timeout:
-    /// the official server joined its world messages so (module docs). What [`Conn::queue`] holds
-    /// goes first.
+    /// the official server joined its world messages so.
     pub(crate) async fn send_packed(&mut self, messages: &[RawMessage]) -> Result<(), ConnError> {
         let frames = packed(messages, self.queued.len());
         let sent = self.write_frames(&frames).await;
         self.noted(sent)
     }
 
-    /// Holds `message`, an answer of the connection's own, for its next frame (module docs): it
+    /// Holds `message`, an answer of the connection's own, for its next frame: it
     /// goes first in whatever it sends next, or alone at [`Conn::queued_due`]. Past
     /// [`QUEUED_MAX`] held, what is held goes now.
     pub(crate) async fn queue(&mut self, message: RawMessage) -> Result<(), ConnError> {
@@ -1135,7 +1077,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn mapped_ipv6_peers_are_checked_as_ipv4() {
+    fn mapped_ipv6_checked_as_ipv4() {
         let acl = Acl::new(vec![
             "127.0.0.0/8".parse().unwrap(),
             "10.0.1.0/24".parse().unwrap(),
@@ -1158,7 +1100,7 @@ mod tests {
     }
 
     #[test]
-    fn frames_get_their_own_allocation_and_can_be_wiped() {
+    fn frames_own_wipeable_buffers() {
         use tokio_util::codec::Encoder;
         let keys = FramingKeys::new([7; 16], [9; 16]);
         let mut client = libretrv_frame::FrameCodec::new(&keys, libretrv_frame::Role::Client);
@@ -1226,7 +1168,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn the_longest_configurable_dead_peer_time_still_tunes_the_socket() {
+    async fn max_dead_peer_tunes_socket() {
         // timeouts.dead_peer may be a day; half of it is more keepalive idle time than the kernel
         // takes (32767 s), and that refusal must not cost the other settings.
         let listener = tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
@@ -1303,7 +1245,7 @@ mod tests {
     /// A send waiting for a client that stopped reading gives up as trvd shuts down, long before
     /// its send timeout: its connection ends and posts its leave within the grace.
     #[tokio::test]
-    async fn a_send_stuck_on_a_client_that_stopped_reading_ends_at_the_shutdown() {
+    async fn stuck_send_ends_at_shutdown() {
         let listener = tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
             .await
             .unwrap();
@@ -1348,7 +1290,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn own_answers_join_the_next_frame_and_packed_messages_share_frames() {
+    async fn answers_share_next_frame() {
         let traffic = Arc::new(Traffic::new(None, None));
         let (mut conn, mut client, mut codec) = loopback(&traffic).await;
         let message = |n: u64| crate::protocol::confirm_event(n, n as f64);
@@ -1380,7 +1322,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn before_login_a_deflated_frame_inflates_no_further_than_the_login_limit() {
+    async fn prelogin_inflate_is_capped() {
         use tokio::io::AsyncWriteExt;
         use tokio_util::codec::Encoder;
         let traffic = Arc::new(Traffic::new(None, None));
@@ -1402,7 +1344,7 @@ mod tests {
     }
 
     #[test]
-    fn anomalies_are_described_without_payload_numbers() {
+    fn anomalies_omit_payload() {
         // 0x41424344 would be four bytes of whatever the peer sent ("ABCD", say a ticket's).
         let total = 0x4142_4344u32;
         let described = [
@@ -1437,7 +1379,7 @@ mod tests {
     }
 
     #[test]
-    fn only_messages_whose_fields_do_not_parse_count_as_unparsed() {
+    fn only_bad_fields_count_unparsed() {
         let body = |error| Anomaly::Body {
             offset: 0,
             type_id: 1,

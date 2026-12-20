@@ -1,8 +1,7 @@
-//! The quest framework's signals (C3, target/agents/notes/quests2/plan.md): what a request puts in
-//! a bag or takes from it is told to the objectives from the bag, by its cause (`bag`); every
-//! binding of a slot type, whatever request made it, raises `Equipped`; each served world is
-//! entered as the official server named it (`identity`); a begin on a wild plant names its
-//! interactive.
+//! The quest framework's signals. What a request puts in a bag or takes from it is reported to
+//! the objectives from the bag, by its cause (`bag`). Every binding of a slot type, whatever
+//! request made it, raises `Equipped`. Each served world is entered as the official server named
+//! it (`identity`). A begin on a wild plant names its interactive.
 
 use std::collections::BTreeMap;
 
@@ -124,7 +123,7 @@ fn stack_of(f: &Fixture, session: SessionId, prefab: &str) -> (i64, u32) {
 /// F3, F14: a box opened under its Key rule takes the box and its key, both uses; what it holds
 /// comes. An admin's grant of them is no play.
 #[test]
-fn a_boxs_key_and_contents_are_told_from_the_bag() {
+fn box_key_and_contents_told() {
     use libretrv_content::tables::{ItemCatalog, ItemDef, Material, lockbox_rule};
     const KEY: &str = "item/key/zq_heap_key";
     let key = ItemDef {
@@ -175,7 +174,7 @@ fn a_boxs_key_and_contents_are_told_from_the_bag() {
 
 /// F5 and crafts: a lesson learnt is a use; a craft's materials are used and its results come.
 #[test]
-fn a_lesson_learnt_and_a_craft_are_told_from_the_bag() {
+fn lesson_and_craft_told() {
     let mut f = crafting_fixture(bench(&["recipe_zq_lamp"]));
     let (station, mut to_alice, _) = at_station(&mut f, 3);
     let session = SessionId(1);
@@ -201,7 +200,7 @@ fn a_lesson_learnt_and_a_craft_are_told_from_the_bag() {
 /// F1: the Reliquary Revealer's slot takes its reliquary, a use; the Space Expander that opens a
 /// slot too.
 #[test]
-fn a_timed_loot_slot_takes_its_item_as_a_use() {
+fn timed_loot_slot_counts_use() {
     use super::geode_timed_loot::{GLOWING, UNLOCKER, at, call, row, timed_fixture};
     use crate::world::host::geode::REVEALER_COMPONENT;
     use crate::world::host::timed_loot;
@@ -226,7 +225,7 @@ fn a_timed_loot_slot_takes_its_item_as_a_use() {
 
 /// F4, loot: a block placed from the bag is a use of it; broken, its item comes back as loot.
 #[test]
-fn a_block_placed_is_a_use_and_broken_comes_back_as_loot() {
+fn block_place_and_break_signals() {
     use libretrv_content::tables::{
         ItemCatalog, ItemDef, PlaceableItem, PlaceableItems, PlacementMaterial,
     };
@@ -290,7 +289,7 @@ fn a_block_placed_is_a_use_and_broken_comes_back_as_loot() {
 
 /// An inventory's own moves and trashes, and an admin's grant and take, tell nothing.
 #[test]
-fn moves_trashes_and_admin_changes_tell_nothing() {
+fn moves_and_trashes_stay_silent() {
     let mut f = Fixture::new();
     let alice = f.account("Alice");
     let (mut to_alice, _) = f.join(1, alice, 41);
@@ -333,7 +332,7 @@ fn moves_trashes_and_admin_changes_tell_nothing() {
 /// F2: each slot type bound by its own path raises `Equipped`: gear by an equip, a collectable
 /// chosen, the geode loadout's module.
 #[test]
-fn each_slot_type_bound_by_its_own_path_raises_equipped() {
+fn every_slot_raises_equipped() {
     use crate::world::content::SYNTHETIC_MARK;
     let equipped = |slot: i64| Objective {
         slots: vec![slot],
@@ -386,9 +385,10 @@ fn each_slot_type_bound_by_its_own_path_raises_equipped() {
     assert_eq!(progress(&f, session, "module"), 1);
 }
 
-/// A world of each kind trvd serves, as the store holds it, and a delve's current zone level: an
-/// adventure world of a tier, the Everdark at both its levels, the Sky Realm, the tutorial world,
-/// the Shadow Tower's lobby and a run, a delve at level 2, a cave, the others of their kinds.
+/// A world of each kind trvd serves, as the store holds it, and a delve's current zone level.
+/// These are an adventure world of a tier, the Everdark at both its levels, the Sky Realm and the
+/// tutorial world. Then the Shadow Tower's lobby and a run, a delve at level 2, a cave, and the
+/// others of their kinds.
 pub(super) fn served_worlds() -> Vec<(World, Option<ZoneLevel>)> {
     let everdark = |n| {
         let key = libretrv_world::worlds::WorldKey::everdark();
@@ -444,12 +444,12 @@ fn world_row(kind: WorldKind, name: &str, tier: Option<u8>) -> World {
     }
 }
 
-/// F10: every served world kind's identity is the official server's: its world type's name, its
-/// zone level and its portal key (the Everdark `Adventure` at adventure2portal_shadow, 11 or 12,
-/// FACT expertise_gems_42 and data/adventure2/everdark.yaml); entered, it moves the
+/// F10: every served world kind's identity is the official server's. That is its world type's
+/// name, its zone level and its portal key (the Everdark `Adventure` at adventure2portal_shadow,
+/// 11 or 12, Expertise_gems_42 and data/adventure2/everdark.yaml). Entered, it moves the
 /// `requestWorld` steps that name it.
 #[test]
-fn each_served_world_kind_is_entered_as_the_official_server_named_it() {
+fn world_kinds_use_official_names() {
     let expected = [
         ("Hub", None, None),
         ("Hub", None, Some("geode_hub")),
@@ -525,10 +525,10 @@ fn each_served_world_kind_is_entered_as_the_official_server_named_it() {
     assert_eq!(progress(&f, session, "adventure"), 0);
 }
 
-/// QF5: a gems step that asks for Everdark (data/golden_thread.yaml `waits: world.everdark`)
+/// A gems step that asks for Everdark (data/golden_thread.yaml `waits: world.everdark`)
 /// completes as soon as held while trvd serves no Everdark, and waits for its world while it does.
 #[test]
-fn an_everdark_step_completes_at_once_only_while_everdark_is_off() {
+fn everdark_step_skips_when_off() {
     use libretrv_world::golden_thread::Switch;
     let mut f = Fixture::new();
     let alice = f.account("Alice");
@@ -545,10 +545,10 @@ fn an_everdark_step_completes_at_once_only_while_everdark_is_off() {
     assert!(f.host.due_now(session).is_empty());
 }
 
-/// D2: a begin on a wild plant (its id computed from its cell, no object) moves the `interacted`
+/// A begin on a wild plant (its id computed from its cell, no object) moves the `interacted`
 /// steps that name its interactive.
 #[test]
-fn a_wild_plants_begin_moves_the_interacted_steps_of_its_interactive() {
+fn wild_plant_begin_moves_steps() {
     use libretrv_world::adventure::harvest::{Form, wild_entity};
     let grounds = AdventureGrounds::blank();
     let content = tables::placeholder();
@@ -595,12 +595,12 @@ fn level_one() -> ZoneLevel {
 }
 
 /// Items used on grant (data/used_on_grant.yaml) are never held, whatever gives them, and the
-/// client hears of none in a bag (OBSERVED, no bag add): a donation an admin grants is used at the
-/// job's end, its drop's give come; a tutorial goal item a craft makes counts as come, then is
-/// gone, its use empty; a donation granted offline is kept in the stored bag, taken out at the
-/// join and used at its first report.
+/// client hears of none in a bag (no bag add). A donation an admin grants is used at the job's
+/// end, its drop's give come. A tutorial goal item a craft makes counts as come, then is gone,
+/// its use empty. A donation granted offline is kept in the stored bag, taken out at the join
+/// and used at its first report.
 #[test]
-fn items_used_on_grant_are_counted_used_and_never_held() {
+fn grant_used_items_count_used() {
     use libretrv_content::tables::{
         Effect, EffectBase, EffectDetail, ItemCatalog, ItemDef, PickupDrop, Prefab, Prefabs,
         Recipe, RecipeItem, recipe_item_type,

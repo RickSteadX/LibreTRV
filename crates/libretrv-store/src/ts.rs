@@ -28,9 +28,6 @@ pub(crate) fn now() -> OffsetDateTime {
 }
 
 /// Formats `value` in the storage format (converted to UTC, truncated to microseconds).
-///
-/// Only UTC years 0000 to 9999 are accepted: other years would be written with a sign and could
-/// not be parsed back as RFC 3339, leaving a row that can never be read again.
 pub(crate) fn format(value: OffsetDateTime) -> Result<String, TimestampError> {
     let utc = value
         .checked_to_offset(UtcOffset::UTC)
@@ -111,7 +108,7 @@ mod tests {
     }
 
     #[test]
-    fn parse_accepts_any_rfc3339_and_normalises_to_utc() {
+    fn parse_normalises_rfc3339_to_utc() {
         let parsed = parse("2026-10-18T21:23:00+02:00").unwrap();
         assert_eq!(parsed, datetime!(2026-10-18 19:23:00 UTC));
         assert_eq!(parsed.offset(), UtcOffset::UTC);
@@ -124,7 +121,7 @@ mod tests {
     }
 
     #[test]
-    fn only_years_that_parse_back_are_formatted() {
+    fn formats_only_reparseable_years() {
         for value in [
             datetime!(-0001-06-01 0:00 UTC),
             datetime!(-9999-01-01 0:00 UTC),

@@ -1,18 +1,4 @@
 //! Typed messages: the traits and helper types the generated code (`crate::generated`) implements.
-//!
-//! Decoding is lenient where the protocol is: integers accept wires 0 to 3, floats, doubles and bytes
-//! accept wires 0 and 1 for 0 and 1, constants are not enforced, fields the schema does not name (and
-//! repeats of non-repeated fields) are kept in `unknown_fields`, and an absent field with a schema default
-//! takes it. Encoding is canonical: schema order, value-rule wires unless the schema forces one, the exe's
-//! rule for floats, doubles and bytes (0 as wire 0, 1 as wire 1, bit for bit), every field written even
-//! when it holds its default, then the unknown fields in their original order.
-//!
-//! Decoding takes its fields from a [`FieldSource`]. An owned source keeps the unknown fields in the
-//! vector they came in, without copying one: [`Message::from_raw_owned`], nested structs and envelope
-//! inner messages decode this way. A borrowed source ([`Message::from_raw`], [`Message::from_raw_with`])
-//! copies them into exactly as many slots, and so does an embedded struct (wire 23), whose fields stay in
-//! the message that holds it. Nested sequences are parsed through a [`FieldBudget`], so [`ParseLimits`]
-//! bound a whole message, its nested levels, structs and lists included (see `crate::limits`).
 
 use std::fmt;
 
@@ -35,7 +21,7 @@ pub enum FieldSource<'a> {
 }
 
 impl FieldSource<'_> {
-    /// The fields, in wire order.
+    /// Returns the fields, in wire order.
     pub fn fields(&self) -> &[RawField] {
         match self {
             Self::Borrowed(fields) => fields,
@@ -43,10 +29,7 @@ impl FieldSource<'_> {
         }
     }
 
-    /// The fields a type does not name, in wire order. `known` lists the field numbers the type names
-    /// and whether each repeats. The type owns the first occurrence of a non-repeated number and every
-    /// occurrence of a repeated one; the rest, repeats included, are unknown. Owned fields are kept in
-    /// place; borrowed ones are counted, then copied into exactly that many slots.
+    /// Returns the fields a type does not name, in wire order.
     pub fn into_unknown(self, known: &[(u32, bool)]) -> Vec<RawField> {
         match self {
             Self::Owned(mut fields) => {
@@ -125,7 +108,6 @@ pub trait FieldSet: Sized {
 pub trait Message: FieldSet {
     /// Schema name, e.g. `AUTH_LOGIN`.
     const NAME: &'static str;
-    /// Type id.
     const TYPE_ID: u32;
 
     /// Decodes a raw message of this type, without limits (unknown fields are copied).
@@ -135,13 +117,7 @@ pub trait Message: FieldSet {
 
     /// Decodes a raw message of this type within `limits`: its own field slots (top level, structs and
     /// lists) and those of every nested sequence decoded count against [`ParseLimits::max_fields`], nested
-    /// sequences, structs and lists against [`ParseLimits::max_depth`]. Unknown fields are copied (at most
-    /// as many as the top level holds).
-    ///
-    /// # Errors
-    ///
-    /// [`TypedError::TooManyFields`] when the message itself holds more field slots than the limit, and
-    /// the errors of [`Message::from_raw`].
+    /// sequences, structs and lists against [`ParseLimits::max_depth`].
     fn from_raw_with(raw: &RawMessage, limits: ParseLimits) -> Result<Self, TypedError> {
         check_type(Self::TYPE_ID, raw.type_id)?;
         let mut budget = message_budget(raw.type_id, raw.slots(), limits)?;
@@ -150,10 +126,6 @@ pub trait Message: FieldSet {
 
     /// [`Message::from_raw_with`] taking the message: unknown fields stay in the message's own vector, so
     /// decoding copies no field.
-    ///
-    /// # Errors
-    ///
-    /// As [`Message::from_raw_with`].
     fn from_raw_owned(raw: RawMessage, limits: ParseLimits) -> Result<Self, TypedError> {
         check_type(Self::TYPE_ID, raw.type_id)?;
         let mut budget = message_budget(raw.type_id, raw.slots(), limits)?;
@@ -198,12 +170,11 @@ fn message_budget(
 pub struct Blob {
     /// Codec name, e.g. `NetEventParams`.
     pub codec: &'static str,
-    /// The blob bytes.
     pub bytes: Bytes,
 }
 
 impl Blob {
-    /// A blob with these bytes.
+    /// Creates a blob with these bytes.
     pub fn new(codec: &'static str, bytes: impl Into<Bytes>) -> Self {
         Self {
             codec,
@@ -219,14 +190,11 @@ impl fmt::Debug for Blob {
 }
 
 /// The payload of an envelope: an encoded inner field sequence, its `0x0F` included.
-///
-/// Kept as bytes so that an envelope decodes even when its payload does not parse; the generated
-/// `inner()` method of each envelope decodes it according to the type field.
 #[derive(Clone, PartialEq, Eq, Hash)]
 pub struct EnvelopePayload(pub Bytes);
 
 impl EnvelopePayload {
-    /// An empty inner sequence (just `0x0F`).
+    /// Creates an empty inner sequence (just `0x0F`).
     pub fn empty() -> Self {
         Self(Bytes::from_static(&[crate::wire::END_MARKER]))
     }
@@ -242,8 +210,8 @@ impl EnvelopePayload {
         parse_fields(&self.0)
     }
 
-    /// [`EnvelopePayload::parse`] within `limits` ([`parse_fields_with`]): a sequence over them
-    /// is refused before its fields are allocated.
+    /// Like [`EnvelopePayload::parse`], within `limits` ([`parse_fields_with`]). A sequence over
+    /// the limits is refused before its fields are allocated.
     pub fn parse_with(&self, limits: ParseLimits) -> Result<Vec<RawField>, FieldsError> {
         parse_fields_with(&self.0, limits)
     }
@@ -258,12 +226,12 @@ impl EnvelopePayload {
         parse_fields_hinted(&self.0, type_id, hints)
     }
 
-    /// Payload size in bytes.
+    /// Returns the payload size in bytes.
     pub fn len(&self) -> usize {
         self.0.len()
     }
 
-    /// Whether the payload has no bytes at all (not even the end marker).
+    /// Returns whether the payload has no bytes at all (not even the end marker).
     pub fn is_empty(&self) -> bool {
         self.0.is_empty()
     }
@@ -284,15 +252,12 @@ impl fmt::Debug for EnvelopePayload {
 /// One net event as a generated module lists it (`net_events::SIGNATURES`, from the schema set's
 /// `netevents.yaml`, [`libretrv_schema::NetEventDef`]): the name, the handling component where known,
 /// and the parameter lists the client's handlers read and its senders write.
-///
-/// The lists describe events; they are not for refusing one. Where the exe extraction could not finish
-/// a list it is empty, or holds [`ParamKind::UintOrBool`] for a kind-1 read it cannot name.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct NetEventSignature {
     /// The event name, the string the client compares.
     pub name: &'static str,
-    /// The handling component, field 4 of `WORLD_NET_EVENT`: its registry index (INFERRED,
-    /// docs/research/protocol-map/net-events.md).
+    /// The handling component, field 4 of `WORLD_NET_EVENT`: probably its
+    /// registry index.
     pub component: Option<u32>,
     /// The parameter lists the client's handlers read, one per distinct list.
     pub handled: &'static [&'static [ParamKind]],
@@ -314,29 +279,21 @@ pub enum TypedError {
     /// A required field is absent.
     #[error("{message}: required field `{field}` is missing")]
     MissingField {
-        /// Message name.
         message: &'static str,
-        /// Field name.
         field: &'static str,
     },
     /// A field arrived with a wire that cannot carry its kind.
     #[error("{message}.{field}: wire {wire} does not carry {kind}")]
     WireMismatch {
-        /// Message name.
         message: &'static str,
-        /// Field name.
         field: &'static str,
-        /// The wire seen.
         wire: u8,
-        /// The kind expected.
         kind: &'static str,
     },
     /// An integer does not fit the field's type.
     #[error("{message}.{field}: value does not fit {ty}")]
     OutOfRange {
-        /// Message name.
         message: &'static str,
-        /// Field name.
         field: &'static str,
         /// The field type.
         ty: &'static str,
@@ -344,27 +301,20 @@ pub enum TypedError {
     /// A string field is not UTF-8.
     #[error("{message}.{field}: text is not valid UTF-8")]
     InvalidUtf8 {
-        /// Message name.
         message: &'static str,
-        /// Field name.
         field: &'static str,
     },
     /// A nested field sequence does not parse.
     #[error("{message}.{field}: nested field sequence does not parse: {error}")]
     Nested {
-        /// Message name.
         message: &'static str,
-        /// Field name.
         field: &'static str,
-        /// The parse error.
         error: FieldsError,
     },
     /// A nested message does not fit its typed form.
     #[error("{message}.{field}: {inner}")]
     NestedField {
-        /// Message name.
         message: &'static str,
-        /// Field name.
         field: &'static str,
         /// The nested error.
         inner: Box<TypedError>,
@@ -373,12 +323,7 @@ pub enum TypedError {
     /// contents of their structs and lists); a nested sequence over the limit is a [`TypedError::Nested`]
     /// holding [`FieldsError::TooManyFields`] instead.
     #[error("message 0x{type_id:08X} holds more fields than the parse limit of {limit}")]
-    TooManyFields {
-        /// Type id of the message.
-        type_id: u32,
-        /// The limit.
-        limit: usize,
-    },
+    TooManyFields { type_id: u32, limit: usize },
 }
 
 /// Helpers called by generated code. Not a stable API.
@@ -403,7 +348,6 @@ pub mod rt {
     pub trait IntValue: Copy {
         /// Schema spelling.
         const TY: &'static str;
-        /// Whether the type is signed.
         const SIGNED: bool;
         /// Narrows, `None` when out of range.
         fn from_wide(value: i128) -> Option<Self>;
@@ -438,7 +382,7 @@ pub mod rt {
         int_from(message, field, &raw.value)
     }
 
-    /// [`int`] for a value without its tag (a list item).
+    /// Like [`int`], for a value without its tag (a list item).
     pub fn int_from<T: IntValue>(
         message: &'static str,
         field: &'static str,
@@ -469,7 +413,7 @@ pub mod rt {
         boolean_from(message, field, &raw.value)
     }
 
-    /// [`boolean`] for a value without its tag.
+    /// Like [`boolean`], for a value without its tag.
     pub fn boolean_from(
         message: &'static str,
         field: &'static str,
@@ -492,7 +436,7 @@ pub mod rt {
         }
     }
 
-    /// The bytes of a wire-6 field.
+    /// Decodes the bytes of a wire-6 field.
     pub fn bytes(
         message: &'static str,
         field: &'static str,
@@ -501,7 +445,7 @@ pub mod rt {
         bytes_from(message, field, &raw.value)
     }
 
-    /// [`bytes`] for a value without its tag.
+    /// Like [`bytes`], for a value without its tag.
     pub fn bytes_from(
         message: &'static str,
         field: &'static str,
@@ -515,7 +459,7 @@ pub mod rt {
         })
     }
 
-    /// A wire-6 field as UTF-8 text.
+    /// Decodes a wire-6 field as UTF-8 text.
     pub fn text(
         message: &'static str,
         field: &'static str,
@@ -524,7 +468,7 @@ pub mod rt {
         text_from(message, field, &raw.value)
     }
 
-    /// [`text`] for a value without its tag.
+    /// Like [`text`], for a value without its tag.
     pub fn text_from(
         message: &'static str,
         field: &'static str,
@@ -534,7 +478,7 @@ pub mod rt {
         String::from_utf8(bytes.to_vec()).map_err(|_| TypedError::InvalidUtf8 { message, field })
     }
 
-    /// A wire-6 field as secret UTF-8 text.
+    /// Decodes a wire-6 field as secret UTF-8 text.
     pub fn secret_text(
         message: &'static str,
         field: &'static str,
@@ -543,7 +487,7 @@ pub mod rt {
         secret_text_from(message, field, &raw.value)
     }
 
-    /// [`secret_text`] for a value without its tag.
+    /// Like [`secret_text`], for a value without its tag.
     pub fn secret_text_from(
         message: &'static str,
         field: &'static str,
@@ -552,7 +496,7 @@ pub mod rt {
         text_from(message, field, value).map(Secret::new)
     }
 
-    /// A wire-6 field as secret bytes.
+    /// Decodes a wire-6 field as secret bytes.
     pub fn secret_bytes(
         message: &'static str,
         field: &'static str,
@@ -561,7 +505,7 @@ pub mod rt {
         secret_bytes_from(message, field, &raw.value)
     }
 
-    /// [`secret_bytes`] for a value without its tag.
+    /// Like [`secret_bytes`], for a value without its tag.
     pub fn secret_bytes_from(
         message: &'static str,
         field: &'static str,
@@ -570,7 +514,7 @@ pub mod rt {
         bytes_from(message, field, value).map(|b| Secret::new(b.to_vec()))
     }
 
-    /// A wire-6 field as a blob.
+    /// Decodes a wire-6 field as a blob.
     pub fn blob(
         message: &'static str,
         field: &'static str,
@@ -580,7 +524,7 @@ pub mod rt {
         blob_from(message, field, codec, &raw.value)
     }
 
-    /// [`blob`] for a value without its tag.
+    /// Like [`blob`], for a value without its tag.
     pub fn blob_from(
         message: &'static str,
         field: &'static str,
@@ -590,7 +534,7 @@ pub mod rt {
         bytes_from(message, field, value).map(|bytes| Blob { codec, bytes })
     }
 
-    /// A wire-6 field as an envelope payload (not parsed here).
+    /// Decodes a wire-6 field as an envelope payload (not parsed here).
     pub fn envelope_payload(
         message: &'static str,
         field: &'static str,
@@ -599,8 +543,9 @@ pub mod rt {
         bytes(message, field, raw).map(EnvelopePayload)
     }
 
-    /// A wire-6 field as a nested typed struct, parsed one level below `budget`'s current one and
-    /// charged to it. The parsed fields are handed over, so the struct's unknown fields are not copied.
+    /// Decodes a wire-6 field as a nested typed struct, parsed one level below `budget`'s current
+    /// level and charged to it. The parsed fields are moved, so the struct's unknown fields are not
+    /// copied.
     pub fn nested<T: FieldSet>(
         message: &'static str,
         field: &'static str,
@@ -610,7 +555,7 @@ pub mod rt {
         nested_from(message, field, &raw.value, budget)
     }
 
-    /// [`nested`] for a value without its tag.
+    /// Like [`nested`], for a value without its tag.
     pub fn nested_from<T: FieldSet>(
         message: &'static str,
         field: &'static str,
@@ -639,8 +584,8 @@ pub mod rt {
             })
     }
 
-    /// A double: eight bytes on wire 5, or 0.0 and 1.0 on wires 0 and 1, as the exe's writers send them
-    /// (FACT, docs/research/protocol-map/encoding.md section 2).
+    /// Decodes a double: eight bytes on wire 5, or 0.0 and 1.0 on wires 0 and 1, as the exe's
+    /// writers send them.
     pub fn f64_from(
         message: &'static str,
         field: &'static str,
@@ -659,9 +604,9 @@ pub mod rt {
         }
     }
 
-    /// A float: four bytes on wire 5, as a parse under [`crate::Hint::Float`] reads them, or 0.0 and 1.0
-    /// on wires 0 and 1 (FACT, as [`f64_from`]). A wire-5 double, an unhinted parse's eight bytes, does
-    /// not fit.
+    /// Decodes a float: four bytes on wire 5, as a parse under [`crate::Hint::Float`] reads them,
+    /// or 0.0 and 1.0 on wires 0 and 1 (as [`f64_from`]). A wire-5 double (the eight bytes of an
+    /// unhinted parse) does not fit.
     pub fn f32_from(
         message: &'static str,
         field: &'static str,
@@ -680,7 +625,7 @@ pub mod rt {
         }
     }
 
-    /// A byte: one byte on wire 4, or 0 and 1 on wires 0 and 1 (FACT, as [`f64_from`]).
+    /// Decodes a byte: one byte on wire 4, or 0 and 1 on wires 0 and 1 (as [`f64_from`]).
     pub fn byte_from(
         message: &'static str,
         field: &'static str,
@@ -699,9 +644,9 @@ pub mod rt {
         }
     }
 
-    /// A result: a code and a text on wire 6, as a parse under [`crate::Hint::Result`] reads them. The
-    /// exe writes a Result on wire 6 only (FACT, as [`f64_from`]), so wires 0 and 1 do not fit, and
-    /// neither does an unhinted parse's length and bytes.
+    /// Decodes a result: a code and a text on wire 6, as a parse under [`crate::Hint::Result`]
+    /// reads them. The exe writes a Result on wire 6 only (as [`f64_from`]), so wires 0 and 1 do
+    /// not fit, and neither does the length and bytes of an unhinted parse.
     pub fn result_from(
         message: &'static str,
         field: &'static str,
@@ -718,9 +663,9 @@ pub mod rt {
         }
     }
 
-    /// A wire-23 value as the typed message `T`, whose type id it must carry. Its fields were charged
-    /// with the sequence that holds them; they are decoded one level below `budget`'s current one, and
-    /// its unknown fields are copied.
+    /// Decodes a wire-23 value as the typed message `T`, whose type id it must carry. Its fields
+    /// were charged with the sequence that holds them. They are decoded one level below
+    /// `budget`'s current level, and the unknown fields are copied.
     pub fn embedded_from<T: Message>(
         message: &'static str,
         field: &'static str,
@@ -756,7 +701,7 @@ pub mod rt {
             .map_err(nested)
     }
 
-    /// A wire-23 value of a type the schema does not name, kept as it came.
+    /// Decodes a wire-23 value of a type the schema does not name, kept as it came.
     pub fn raw_struct_from(
         message: &'static str,
         field: &'static str,
@@ -770,8 +715,8 @@ pub mod rt {
         })
     }
 
-    /// A wire-31 value, each item decoded by `item` one level below `budget`'s current one. The items
-    /// were charged with the sequence that holds the list.
+    /// Decodes a wire-31 value, each item with `item`, one level below `budget`'s current level.
+    /// The items were charged with the sequence that holds the list.
     pub fn list_from<T>(
         message: &'static str,
         field: &'static str,
@@ -801,13 +746,14 @@ pub mod rt {
         })
     }
 
-    /// An envelope's inner message, whose fields `budget` already charged at the level below the
-    /// envelope's body: decoded one level deeper, its fields handed over.
+    /// Decodes an envelope's inner message, whose fields `budget` already charged at the level
+    /// below the envelope's body. It is decoded one level deeper and its fields are moved.
     pub fn inner<T: FieldSet>(raw: RawMessage, budget: &mut FieldBudget) -> Result<T, TypedError> {
         budget.descend(|budget| T::from_source(FieldSource::Owned(raw.fields), budget))
     }
 
-    /// The budget of an envelope's inner message: the envelope's own `slots` charged first.
+    /// Returns the budget for an envelope's inner message, with the envelope's own `slots`
+    /// charged first.
     pub fn envelope_budget(
         type_id: u32,
         slots: usize,
@@ -816,18 +762,19 @@ pub mod rt {
         message_budget(type_id, slots, limits)
     }
 
-    /// Field slots of fields kept as they came (unknown fields), structs and lists included.
+    /// Returns the field slots of fields kept as they came (unknown fields), including structs
+    /// and lists.
     pub fn slots(fields: &[RawField]) -> usize {
         fields.iter().map(RawField::slots).sum()
     }
 
-    /// A message of a type the schema set does not name, kept as it came, within `limits`.
+    /// Keeps a message of a type the schema set does not name as it came, within `limits`.
     pub fn unknown_message(raw: RawMessage, limits: ParseLimits) -> Result<RawMessage, TypedError> {
         message_budget(raw.type_id, raw.slots(), limits)?;
         Ok(raw)
     }
 
-    /// A copy of a message of a type the schema set does not name, within `limits`; the copy's top
+    /// Copies a message of a type the schema set does not name, within `limits`. The copy's top
     /// level takes exactly as many slots as the message has fields.
     pub fn copy_unknown_message(
         raw: &RawMessage,
@@ -842,7 +789,6 @@ pub mod rt {
         })
     }
 
-    /// A required field's value.
     pub fn required<T>(
         message: &'static str,
         field: &'static str,
@@ -851,12 +797,12 @@ pub mod rt {
         value.ok_or(TypedError::MissingField { message, field })
     }
 
-    /// An integer field, by the value rule or on a forced wire.
+    /// Encodes an integer field, by the value rule or on a forced wire.
     pub fn int_field<T: IntValue>(num: u32, value: T, force: Option<ForceWire>) -> RawField {
         RawField::new(num, int_raw(value, force))
     }
 
-    /// An integer value, by the value rule or on a forced wire.
+    /// Encodes an integer value, by the value rule or on a forced wire.
     pub fn int_raw<T: IntValue>(value: T, force: Option<ForceWire>) -> RawValue {
         let wide = value.to_wide();
         let raw = match force {
@@ -867,54 +813,54 @@ pub mod rt {
         raw.or_else(|| RawValue::from_int(wide)).unwrap_or_default()
     }
 
-    /// A boolean field (wire 0 or 1).
+    /// Encodes a boolean field (wire 0 or 1).
     pub fn bool_field(num: u32, value: bool) -> RawField {
         RawField::new(num, bool_raw(value))
     }
 
-    /// A boolean value (wire 0 or 1).
+    /// Encodes a boolean value (wire 0 or 1).
     pub fn bool_raw(value: bool) -> RawValue {
         if value { RawValue::One } else { RawValue::Zero }
     }
 
-    /// A wire-6 field holding a copy of `bytes`.
+    /// Encodes a wire-6 field holding a copy of `bytes`.
     pub fn bytes_field(num: u32, bytes: &[u8]) -> RawField {
         RawField::new(num, bytes_raw(bytes))
     }
 
-    /// A wire-6 value holding a copy of `bytes`.
+    /// Encodes a wire-6 value holding a copy of `bytes`.
     pub fn bytes_raw(bytes: &[u8]) -> RawValue {
         RawValue::Bytes(Bytes::copy_from_slice(bytes))
     }
 
-    /// A wire-6 field sharing `bytes`.
+    /// Encodes a wire-6 field that shares `bytes`.
     pub fn shared_bytes_field(num: u32, bytes: &Bytes) -> RawField {
         RawField::bytes(num, bytes.clone())
     }
 
-    /// A wire-6 value sharing `bytes`.
+    /// Encodes a wire-6 value that shares `bytes`.
     pub fn shared_bytes_raw(bytes: &Bytes) -> RawValue {
         RawValue::Bytes(bytes.clone())
     }
 
-    /// A wire-6 field holding a nested struct.
+    /// Encodes a wire-6 field holding a nested struct.
     pub fn nested_field<T: FieldSet>(num: u32, value: &T) -> RawField {
         RawField::new(num, nested_raw(value))
     }
 
-    /// A wire-6 value holding a nested struct.
+    /// Encodes a wire-6 value holding a nested struct.
     pub fn nested_raw<T: FieldSet>(value: &T) -> RawValue {
         RawValue::Bytes(Bytes::from(encode_fields(&value.to_fields())))
     }
 
-    /// A wire-23 value embedding a typed message.
+    /// Encodes a wire-23 value embedding a typed message.
     pub fn embedded_raw<T: Message>(value: &T) -> RawValue {
         RawValue::Struct(value.to_raw())
     }
 
-    /// A double by the exe's rule: 0.0 as wire 0, 1.0 as wire 1, anything else as wire 5 (FACT,
-    /// docs/research/protocol-map/encoding.md section 2). The comparison is of the bits, so negative zero
-    /// stays wire 5.
+    /// Encodes a double by the exe's rule: 0.0 as wire 0, 1.0 as wire 1, anything else as wire 5.
+    /// The comparison is on the bits, so
+    /// negative zero stays wire 5.
     pub fn f64_raw(value: F64Bits) -> RawValue {
         match value.to_bits() {
             0 => RawValue::Zero,
@@ -923,7 +869,8 @@ pub mod rt {
         }
     }
 
-    /// A float by the exe's rule, as [`f64_raw`]: 0.0 as wire 0, 1.0 as wire 1, else four bytes on wire 5.
+    /// Encodes a float by the exe's rule, as [`f64_raw`]: 0.0 as wire 0, 1.0 as wire 1, anything
+    /// else as four bytes on wire 5.
     pub fn f32_raw(value: F32Bits) -> RawValue {
         match value.to_bits() {
             0 => RawValue::Zero,
@@ -932,8 +879,8 @@ pub mod rt {
         }
     }
 
-    /// A byte by the exe's rule: 0 as wire 0, 1 as wire 1, else one byte on wire 4 (FACT, as
-    /// [`f64_raw`]).
+    /// Encodes a byte by the exe's rule: 0 as wire 0, 1 as wire 1, anything else as one byte on
+    /// wire 4 (as [`f64_raw`]).
     pub fn byte_raw(value: u8) -> RawValue {
         match value {
             0 => RawValue::Zero,
@@ -942,12 +889,13 @@ pub mod rt {
         }
     }
 
-    /// A result on wire 6: its code, then its text.
+    /// Encodes a result on wire 6: the code, then the text.
     pub fn result_raw(value: &ResultValue) -> RawValue {
         RawValue::Result(Box::new(value.clone()))
     }
 
-    /// The event named `name` in `table`, a generated `net_events::SIGNATURES` (sorted by name).
+    /// Looks up the event named `name` in `table`, a generated `net_events::SIGNATURES` (sorted
+    /// by name).
     pub fn net_event<'t>(
         table: &'t [NetEventSignature],
         name: &str,
@@ -958,7 +906,7 @@ pub mod rt {
             .and_then(|at| table.get(at))
     }
 
-    /// A field with a raw value of any wire.
+    /// Creates a field with a raw value of any wire.
     pub fn any_field(num: u32, value: &RawValue) -> RawField {
         RawField::new(num, value.clone())
     }

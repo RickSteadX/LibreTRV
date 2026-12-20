@@ -1,43 +1,7 @@
-//! The companion in a cave and its follower NPC (G8b, plan §2 G8b). data/geode/companion.yaml
-//! holds its numbers ([`CompanionData`]); each companion's NPC and its node effects' module values
-//! are the install's ([`CompanionContent`]), its level mods and node effects its upgrades'
-//! (`WorldContent::suit`), each node effect a 0x108 whose child and period its prefab gives.
-//!
-//! - **Rows.** The item in 0x3AA's companion slot (`slot_type`, loadout.yaml's `equipped`) gives,
-//!   while its player explores a cave, rows on its sheet ([`Source::Companion`]): its tree root's
-//!   and its unlocked nodes' `stats`, in node order (level_01's {36 +300 f5 20}), then each node
-//!   effect's 0x110 child's mods (mining_02_effect's {14 ×1.15 f5 16}), never as an effect
-//!   (OBSERVED entry 150 and 151, companions-eggs §2). They go on at the join, before the entry,
-//!   G.A.S. full at the new maximum, and at a swap in the loadout's answer (G8a), where G.A.S. is
-//!   rescaled (`super::explorer::restated`).
-//! - **Node effects.** Each node effect is a spawner: its child goes on every `period` (2.0 s),
-//!   the first a period after the follower came, never at a choice (OBSERVED gap-2-11 §6: the
-//!   triad 218, 136, 453 every 2.0 s). A 0x110 child is its rows, and its `ResetActivationTime`
-//!   of an id of its own (136); any other the engine puts on its player at the join, with its
-//!   follower (told in 0x102 for `told` kinds, the 0x38A boots', which the official entry's 0x102
-//!   holds, OBSERVED entry.md §7.5; else as the server's own, the 0x1B4 intercept), and refreshes
-//!   at each fire, its `ResetActivationTime` (with its 0x102 patch when told). A 0x38A
-//!   child's values also go on its module's 0x382 entries after the module's own
-//!   (`module_values`, loadout's patches; OBSERVED gap-2-11 §4: qubrik out takes the jump
-//!   thruster's key 2). Ours: the spawner's finder (a friend within a chunk, at random) is not
-//!   run; the child goes on the holder alone.
-//! - **The follower.** At the join its NPC (its item's 0x378 f0) comes beside its player, an ally
-//!   that follows it (`crate::allies`). Its player is told it in the asset form with no cell and no
-//!   place (OBSERVED entry.md §2), its first update with it (0x26 f1 `entry_ground`), in a frame of
-//!   their own after `WORLD_READY` and before the entry frame (OBSERVED companions-eggs §3, A1 fr 48
-//!   against LPL's 51; trvd's game connection sends them so, [`split_entry_spawn`]), its
-//!   next state `next.after_ms` on, its place `place_ms` on. The others whose column view holds it see it
-//!   (`audience: in_range`, owner question 10; OBSERVED gap-1-12 §6), in the asset form with its
-//!   place and cell, when it comes and as it comes into their view (`instance::sight::columns`);
-//!   `audience: owner` shows it to its player alone. The entry's own entity names it in its item's
-//!   0x378 f1 ([`entry_named`]; OBSERVED entry.md §6, 20524 in C2).
-//! - **The swap.** A rebind whose companion slot holds another item (G8a's answer, near Pell): the
-//!   new NPC's spawn where the old stood, in the asset form with its cell, the old one's removal,
-//!   the new one's first update (0x26 f1 `swap_ground`), the children that changed off and on,
-//!   all before the answer; after it, the item's 0x378 f1 the new NPC (OBSERVED A1, 4 swaps; the
-//!   old item comes back as its prefab makes it, f1 0).
-//! - **The leave.** A transfer tells its player its follower gone with the rest, in the frame after
-//!   `WORLD_TRANSFER` (`Instance::view_left`); the leave takes it away, told to those shown it.
+//! Runs the companion in a cave and its follower NPC. data/geode/companion.yaml holds its numbers
+//! ([`CompanionData`]). Each companion's NPC and its node effects' module values are the
+//! install's ([`CompanionContent`]). Its level mods and node effects are its upgrades'
+//! (`WorldContent::suit`). Each node effect is a 0x108 whose child and period its prefab gives.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -57,12 +21,12 @@ use crate::instance::{Instance, Player};
 use crate::inventory::{ContainerKind, Inventory, Item};
 use crate::stats::{Source, StatChange};
 
-/// The item component naming a companion's NPC, s0 f0 its prefab, f1 its entity (FACT, index 444).
+/// The item component naming a companion's NPC, s0 f0 its prefab, f1 its entity (index 444).
 const NPC_COMPONENT: u64 = 0x378;
-/// The module effect: s1 f0 its values, f1 its module (FACT, index 453).
+/// The module effect: s1 f0 its values, f1 its module (index 453).
 const MODULE_EFFECT_COMPONENT: u64 = 0x38A;
 
-/// data/geode/companion.yaml (module docs; each value's mark is the file's).
+/// data/geode/companion.yaml (each value's mark is the file's).
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CompanionData {
@@ -74,7 +38,7 @@ pub struct CompanionData {
     pub items: String,
     /// The folder of the node effects' children.
     pub effects: String,
-    /// The child kinds told in 0x102.
+    /// The child kinds sent in 0x102.
     pub told: Vec<u64>,
     /// Who sees a follower.
     pub audience: Audience,
@@ -129,7 +93,7 @@ fn data() -> &'static CompanionData {
     &super::GeodeData::builtin().companion
 }
 
-/// The install's companions (module docs).
+/// The install's companions.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct CompanionContent {
     /// Each companion item's NPC prefab, its 0x378 s0 f0, by the item's prefab.
@@ -147,7 +111,7 @@ pub struct ModuleMods {
     pub values: Vec<UpgradeValue>,
 }
 
-/// [`CompanionContent`] from `install`'s `items` and `effects` folders; what does not read is
+/// [`CompanionContent`] from `install`'s `items` and `effects` folders; what doesn't read is
 /// left out.
 pub(crate) fn read_content(install: &libretrv_content::Install) -> CompanionContent {
     let data = data();
@@ -207,13 +171,12 @@ fn sections_of(bytes: &[u8], kind: u64) -> Vec<Object<'_>> {
 pub struct Follower {
     /// Its player.
     pub(crate) owner: SessionId,
-    /// The companion item.
     pub(crate) item: EntityId,
     /// Its node effects' spawners, in node order.
     spawners: Vec<Spawner>,
     /// Its updates still to go, each with when.
     due: Vec<(Instant, Due)>,
-    /// Whether its player was dressed: its item's 0x378 f1 told, its children on.
+    /// Whether its player was dressed: its item's 0x378 f1 sent, its children on.
     named: bool,
 }
 
@@ -245,27 +208,23 @@ struct Spawner {
 enum Due {
     /// Its next state.
     State,
-    /// Its place.
     Place,
 }
 
-/// A follower's own wire item (module docs).
+/// A follower's own wire item.
 #[derive(Debug, Clone, PartialEq)]
 pub enum CompanionEvent {
     /// Its spawn, in `form`.
     Spawned {
-        /// The follower.
         follower: EntityId,
         /// Its player's entity, 0x0C f0.
         owner: EntityId,
         /// Its NPC prefab.
         npc: String,
-        /// Its form.
         form: Form,
     },
     /// Its first update: 0x58 f0 8, 0x26 f1 `ground`, the npcmovement slow, 0x9E f0 `state`.
     First {
-        /// The follower.
         follower: EntityId,
         /// 0x26 f1.
         ground: i64,
@@ -274,14 +233,12 @@ pub enum CompanionEvent {
     },
     /// Its state: 0x9E f0.
     State {
-        /// The follower.
         follower: EntityId,
         /// 0x9E f0.
         state: i64,
     },
     /// Its place: 0x2E f0.
     Placed {
-        /// The follower.
         follower: EntityId,
         /// Where it stands.
         at: [f32; 3],
@@ -294,7 +251,6 @@ pub enum CompanionEvent {
         slot: usize,
         /// 0x3AA's size, for its delta's count.
         size: usize,
-        /// The NPC.
         npc: EntityId,
     },
 }
@@ -302,7 +258,7 @@ pub enum CompanionEvent {
 /// A follower spawn's form.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Form {
-    /// The entry's: no place, no cell, its home 0 (OBSERVED entry.md §2).
+    /// The entry's: no place, no cell, its home 0.
     Entry,
     /// Any other: its place, its home's block and its cell.
     At([f32; 3]),
@@ -341,7 +297,7 @@ fn child_of(content: &WorldContent, path: &str) -> Option<Child> {
     })
 }
 
-/// What `item` gives (module docs): its rows, then its node effects' children, in node order.
+/// What `item` gives: its rows, then its node effects' children, in node order.
 fn gives(content: &WorldContent, item: &Item) -> (Vec<Modifier>, Vec<Child>) {
     let def = content.items.get(&item.prefab);
     let tree = def.and_then(|def| def.upgrade_tree.as_deref());
@@ -381,7 +337,7 @@ pub(crate) fn restat(player: &mut Player, content: &WorldContent) -> StatChange 
 }
 
 /// The values the 0x38A children of `inventory`'s companion add to their modules' 0x382
-/// entries, each with its module's prefab, in node order (module docs).
+/// entries, each with its module's prefab, in node order.
 pub(crate) fn module_values(
     inventory: &Inventory,
     content: &WorldContent,
@@ -424,7 +380,7 @@ fn held_children(children: impl IntoIterator<Item = (String, u64)>) -> Vec<(Stri
         .collect()
 }
 
-/// `paths` put on `entity` at `now` (module docs): told for a `told` kind, else the server's own.
+/// `paths` put on `entity` at `now`: sent for a `told` kind, else the server's own.
 fn put_on(
     instance: &mut Instance,
     entity: EntityId,
@@ -445,7 +401,7 @@ fn put_on(
     events
 }
 
-/// The effects of `paths` on `entity` ended, told.
+/// The effects of `paths` on `entity` ended, and the change sent.
 fn take_off(instance: &mut Instance, entity: EntityId, paths: &[(String, u64)]) -> Vec<Outgoing> {
     let held = instance.sim.effects.on(entity);
     let gone = held.filter(|effect| paths.iter().any(|(path, _)| *path == effect.prefab));
@@ -453,7 +409,7 @@ fn take_off(instance: &mut Instance, entity: EntityId, paths: &[(String, u64)]) 
     instance.sim.end_effects(ids, true)
 }
 
-/// A follower's coming, told: its spawns, then its first updates.
+/// A follower's coming, as sent: its spawns, then its first updates.
 #[derive(Default)]
 struct Brought {
     id: Option<EntityId>,
@@ -546,7 +502,7 @@ fn bring(
     brought
 }
 
-/// The follower `id` goes at `now`, told to those shown it but `except`.
+/// The follower `id` goes at `now`, sent to those shown it but `except`.
 fn take_away(
     instance: &mut Instance,
     id: EntityId,
@@ -568,7 +524,7 @@ fn take_away(
 }
 
 /// `session`'s player joined at `now` (the join hook, after the loadout's bind): its companion's
-/// rows on, G.A.S. full at a new maximum, its follower beside it and its children on, told; its
+/// rows on, G.A.S. full at a new maximum, its follower beside it and its children on, sent; its
 /// entry names the follower ([`entry_named`]).
 pub fn joined(instance: &mut Instance, session: SessionId, now: Instant) -> Vec<Outgoing> {
     let content = Arc::clone(instance.content());
@@ -603,7 +559,7 @@ pub fn joined(instance: &mut Instance, session: SessionId, now: Instant) -> Vec<
 }
 
 /// `events` of `session`'s join split: its follower's entry spawn and first update, which its game
-/// connection sends in their own frame before the entry frame (module docs), and the rest, each in
+/// connection sends in their own frame before the entry frame, and the rest, each in
 /// order.
 #[must_use]
 pub fn split_entry_spawn(
@@ -633,7 +589,7 @@ pub fn split_entry_spawn(
 }
 
 /// The 0x3AA slot of `session`'s companion and its follower, which its entry's item names in
-/// 0x378 f1 (module docs); `None` without one.
+/// 0x378 f1; `None` without one.
 #[must_use]
 pub fn entry_named(instance: &Instance, session: SessionId) -> Option<(usize, EntityId)> {
     let player = instance.sim.players.get(&session)?;
@@ -644,7 +600,7 @@ pub fn entry_named(instance: &Instance, session: SessionId) -> Option<(usize, En
     Some((slot()?, id))
 }
 
-/// `session`'s player leaves at `now`: its follower goes, told to the others shown it.
+/// `session`'s player leaves at `now`: its follower goes, sent to the others shown it.
 pub fn left(instance: &mut Instance, session: SessionId, now: Instant) -> Vec<Outgoing> {
     let mut events = Vec::new();
     for id in followers_of(instance, session) {
@@ -653,7 +609,7 @@ pub fn left(instance: &mut Instance, session: SessionId, now: Instant) -> Vec<Ou
     events
 }
 
-/// `session`'s companion after a rebind at `now` (module docs): before the answer, a swap's spawn,
+/// `session`'s companion after a rebind at `now`: before the answer, a swap's spawn,
 /// removal and first update and its children's changes; after it, the new item's 0x378 f1.
 pub(crate) fn rebound(
     instance: &mut Instance,
@@ -727,7 +683,7 @@ pub(crate) fn rebound(
     (before, after)
 }
 
-/// The followers' clock at `now`: their updates due, then their spawners' fires (module docs).
+/// The followers' clock at `now`: their updates due, then their spawners' fires.
 pub fn tick(instance: &mut Instance, now: Instant) -> Vec<Outgoing> {
     let ids: Vec<EntityId> = instance
         .sim

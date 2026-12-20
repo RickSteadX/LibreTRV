@@ -1,6 +1,6 @@
--- Schema version 41 (moderation, part 2): trade blocks among the sanctions, the notes admins keep on an account,
--- the addresses accounts logged in from (for alt links, kept a limited time), and the addresses no one may connect
--- from. Times are RFC 3339 UTC text.
+-- Schema version 41: trade blocks among the sanctions, the notes admins keep on an account, the
+-- addresses accounts logged in from (for alt links, kept a limited time), and the addresses no one may
+-- connect from. Times are RFC 3339 UTC text.
 
 -- 0037's sanctions, with a fourth kind: `trade`, the account may not trade at a trading post or in the Marketplace.
 CREATE TABLE sanctions_v41 (

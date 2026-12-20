@@ -1,6 +1,5 @@
 //! The world change: what the old world connection and the AS send when a player goes from one
-//! world to another, in the official order (docs/research/w1-world-change-and-atlas.md sections 1,
-//! 2 and 6; docs/flows.md section 7).
+//! world to another, in the official order.
 //!
 //! ```text
 //! old world:  WORLD_TRANSFER {0: 3, 3: old kind, 4: new kind, 6: the new world's portal key}
@@ -8,7 +7,7 @@
 //! AS:         NM_CHANNEL_LEFT $Channel_World#<old>                                  (one frame)
 //!             NM_CHANNEL_LEFT $Channel_Say#<old>, CHANNEL_JOIN $Channel_World#<new>,
 //!             CHANNEL_JOIN $Channel_Say#<new>, NM_WORLD_INFO <new>                  (one frame)
-//! client:     the world login of docs/flows.md section 2, with the session's AUTH_RESP1 token
+//! client:     the world login of, with the session's AUTH_RESP1 token
 //! ```
 //!
 //! A refused change is `NM_WORLD_INFO {0: code}` on the AS alone, the old world kept.
@@ -24,63 +23,60 @@ use super::auth::{
 };
 use super::world_kind_number;
 
-/// `WORLD_TRANSFER` field 0 of a world change, 3 in S1's portal trip (OBSERVED); the client keeps
-/// the transfer's fields for its loading screen when field 0 is 3 or 6 (FACT `FUN_140440ed0`).
+/// `WORLD_TRANSFER` field 0 of a world change, 3 in S1's portal trip; the client keeps
+/// the transfer's fields for its loading screen when field 0 is 3 or 6 (`FUN_140440ed0`).
 pub const TRANSFER_KIND: u32 = 3;
 
 /// How long after `WORLD_TRANSFER` the AS sends the channels and the new `NM_WORLD_INFO`: 1.33 s
-/// in S1, once the server had closed the old world's connections at 0.29 and 0.35 s (OBSERVED,
-/// w1 section 1).
+/// in S1, once the server had closed the old world's connections at 0.29 and 0.35 s.
 pub const WORLD_INFO_AFTER_TRANSFER: Duration = Duration::from_millis(1_330);
 
-/// `NM_WORLD_INFO` field 0 of a refusal: the world was not found, `$WorldNotFound` (FACT, the
-/// receive handler `FUN_1404406a0`, w1 section 6).
+/// `NM_WORLD_INFO` field 0 of a refusal: the world was not found, `$WorldNotFound` (the
+/// receive handler `FUN_1404406a0`).
 pub const WORLD_NOT_FOUND: i32 = 5;
 
-/// `NM_WORLD_INFO` field 0 of a refusal: the world is full, `$WorldFullError` (FACT, as
+/// `NM_WORLD_INFO` field 0 of a refusal: the world is full, `$WorldFullError` (as
 /// [`WORLD_NOT_FOUND`]).
 pub const WORLD_FULL: i32 = 1;
 
-/// `NM_WORLD_INFO` field 0 of a refusal: access denied, `$WorldAccessDenied` (FACT, as
+/// `NM_WORLD_INFO` field 0 of a refusal: access denied, `$WorldAccessDenied` (as
 /// [`WORLD_NOT_FOUND`]).
 pub const WORLD_ACCESS_DENIED: i32 = 2;
 
 /// `NM_WORLD_INFO` field 0 of a refusal: the player is blocked from the world,
 /// `$WorldAccessDenied_Blocked`, "You have been specifically blocked from entering this world."
-/// (FACT, as [`WORLD_NOT_FOUND`]): a club's world whose club blocked it.
+/// (as [`WORLD_NOT_FOUND`]): a club's world whose club blocked it.
 pub const WORLD_BLOCKED: i32 = 8;
 
 /// `NM_WORLD_INFO` field 0 of a refusal: the world's requirements are not met,
-/// `$WorldAccessDenied_RequirementsNotMet` (FACT, as [`WORLD_NOT_FOUND`]): a join of a tier above
+/// `$WorldAccessDenied_RequirementsNotMet` (as [`WORLD_NOT_FOUND`]): a join of a tier above
 /// the player's power rank.
 pub const WORLD_REQUIREMENTS_NOT_MET: i32 = 9;
 
 /// `NM_WORLD_INFO` field 0 of a refusal: too many worlds made too soon,
-/// `$WorldAccessDenied_Throttled_Minutes`, its minutes the own 0x2F0's wait (FACT, as
-/// [`WORLD_NOT_FOUND`]; gap-2-6 §4.1): a cave the throttle does not let a player make.
+/// `$WorldAccessDenied_Throttled_Minutes`, its minutes the player's own 0x2F0's wait (as
+/// [`WORLD_NOT_FOUND`]): a cave the throttle does not let a player make.
 pub const WORLD_THROTTLED: i32 = 11;
 
-/// `WORLD_TRANSFER` field 2 of a change into the geode hub: 1 (OBSERVED, the 2026-11 sweep's
-/// join from an adventure world; INFERRED the atlas item's f28, which its `SD_JOIN_WORLD` f5
-/// carries too).
+/// `WORLD_TRANSFER` field 2 of a change into the geode hub: 1, as from an adventure world.
+/// It's probably the atlas item's f28, which its `SD_JOIN_WORLD` f5 carries too.
 pub const TRANSFER_GEODE_HUB: i32 = 1;
 
-/// `WORLD_TRANSFER` field 1 of a change out of the geode hub: 1 (OBSERVED, the new-account
-/// capture's one change from the geode hub to the hub, 2026-11-28; INFERRED the old world's mark
-/// as field 2 is the new one's).
+/// `WORLD_TRANSFER` field 1 of a change out of the geode hub: 1. It's probably the
+/// old world's mark, as field 2 is the new one's.
 pub const TRANSFER_FROM_GEODE_HUB: i32 = 1;
 
-/// The geode hub's portal key, which its `WORLD_TRANSFER` names (OBSERVED, as
+/// The geode hub's portal key, which its `WORLD_TRANSFER` names (as
 /// [`TRANSFER_GEODE_HUB`]).
 pub const GEODE_PORTAL_KEY: &str = "geode_hub";
 
 /// `WORLD_TRANSFER {0: 3, 3: old kind, 4: new kind, 6: portal key}` on the old world connection:
-/// the world kinds as `NM_WORLD_INFO` field 4 names them, 10 the hub and 12 an adventure world, and
-/// the new world's portal key, its `WORLD_DATA` f10 (OBSERVED, S1's portal trip; fields 1, 2 and 5
-/// left out, as there); into the geode universe (the geode hub and its caves, [`geode_universe`])
-/// field 2 is [`TRANSFER_GEODE_HUB`] and out of it field 1 is [`TRANSFER_FROM_GEODE_HUB`], both
-/// between the geode hub and a cave (OBSERVED); out of a tutorial world, kind 0, field 3 is left
-/// out (OBSERVED, `world_kind_number`).
+/// the world kinds as `NM_WORLD_INFO` field 4 names them, 10 the hub and 12 an adventure world. It
+/// also carries the new world's portal key, its `WORLD_DATA` f10 (S1's portal trip; fields 1, 2 and
+/// 5 left out, as there). Into the geode universe (the geode hub and its caves, [`geode_universe`])
+/// field 2 is [`TRANSFER_GEODE_HUB`]. Out of it field 1 is [`TRANSFER_FROM_GEODE_HUB`], both
+/// between the geode hub and a cave. Out of a tutorial world, kind 0, field 3 is left out
+/// (`world_kind_number`).
 #[must_use]
 pub fn world_transfer(from: WorldKind, to: WorldKind, portal_key: &str) -> RawMessage {
     wire::WorldTransfer {
@@ -96,15 +92,15 @@ pub fn world_transfer(from: WorldKind, to: WorldKind, portal_key: &str) -> RawMe
 }
 
 /// Whether `kind` is of the geode universe, which `WORLD_TRANSFER` f1 and f2 name: the geode hub
-/// and its caves (OBSERVED: `{0: 3, 1: 1, 2: 1, 3: 10, 4: 16}` into a cave, the same f1 and f2
-/// back; data/geode/world.yaml `wire.transfer`).
+/// and its caves. A transfer into a cave is `{0: 3, 1: 1, 2: 1, 3: 10, 4: 16}`, the same f1 and
+/// f2 back (data/geode/world.yaml `wire.transfer`).
 #[must_use]
 pub fn geode_universe(kind: WorldKind) -> bool {
     matches!(kind, WorldKind::GeodeHub | WorldKind::GeodeCave)
 }
 
 /// A chat channel the server takes the client out of: `NM_CHANNEL_LEFT {0: "<class>#<world id>"}`
-/// in `NET_NM` (OBSERVED, w1 section 1).
+/// in `NET_NM`.
 #[must_use]
 pub fn channel_left(connection: u64, class: &str, world_id: i64) -> RawMessage {
     net_nm(
@@ -117,8 +113,8 @@ pub fn channel_left(connection: u64, class: &str, world_id: i64) -> RawMessage {
 }
 
 /// What the AS sends once a world change's transfer went out, frame by frame, as S1's AS did
-/// (OBSERVED, w1 section 1, step 7): the old world's channel left, then the old say channel left,
-/// the new world's two channels joined (`muted`: the player is muted in the world and the say
+/// (step 7). First the old world's channel left, then the old say channel left. Then the new
+/// world's two channels joined (`muted`: the player is muted in the world and the say
 /// channel, [`muted_flag`](super::muted_flag)) and the new world assignment.
 #[must_use]
 pub fn world_change_notices(
@@ -139,8 +135,8 @@ pub fn world_change_notices(
 }
 
 /// A refused world change: `NM_WORLD_INFO {0: code}` in `NET_NM`, which the client shows as the
-/// code's text and connects nowhere (FACT `FUN_1404406a0`, w1 section 6; the official server never
-/// refused in a capture, so the rest of the form is ours: no other field).
+/// code's text and connects nowhere (`FUN_1404406a0`). No official refusal has been seen, so
+/// the rest of the form is a guess: no other field.
 #[must_use]
 pub fn world_change_refused(connection: u64, code: i32) -> RawMessage {
     net_nm(

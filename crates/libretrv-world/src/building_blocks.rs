@@ -1,7 +1,7 @@
 //! Building blocks the server changes on their own, by data/building_blocks.yaml (its header says
-//! what each row is and where it was read): the monorail's switches, which a press turns
-//! ([`switched`], the instance's press), and the mimic block, which becomes a copy of a neighbour
-//! as it is placed ([`mimicked`]).
+//! what each row is and where it was read). They are the monorail's switches, which a press turns
+//! ([`switched`], the instance's press), and the mimic block. The mimic becomes a copy of a
+//! neighbour as it is placed ([`mimicked`]).
 
 use std::collections::BTreeMap;
 use std::sync::LazyLock;
@@ -68,7 +68,7 @@ pub fn mimic_kind() -> u16 {
     table().mimic.kind
 }
 
-/// The six neighbours a mimic looks at, the four sides first, then above and below (FACT 457,
+/// The six neighbours a mimic looks at, the four sides first, then above and below (build 457,
 /// the offsets at 0x141363B50).
 const NEIGHBOURS: [(i32, i32, i32); 6] = [
     (0, 0, -1),
@@ -79,10 +79,10 @@ const NEIGHBOURS: [(i32, i32, i32); 6] = [
     (0, -1, 0),
 ];
 
-/// What a mimic placed at `pos` holding `own` becomes, by the cells about it (`cell_at`): the
-/// neighbour's cell as it shows, with the copy's data word, a protected one's copy giving no item
-/// when it breaks (its bit 30 moved to [`NO_ITEM_CELL_BIT`]); `None` when no neighbour can be
-/// copied, and it stays a mimic.
+/// What a mimic placed at `pos` holding `own` becomes, by the cells about it (`cell_at`). It
+/// becomes the neighbour's cell as it shows, with the copy's data word. A protected one's copy
+/// gives no item when it breaks (its bit 30 moved to [`NO_ITEM_CELL_BIT`]). It is `None` when no
+/// neighbour can be copied, and it stays a mimic.
 pub fn mimicked(
     pos: BlockPos,
     own: Cell,
@@ -100,7 +100,7 @@ pub fn mimicked(
     let sides: Vec<_> = copyable[..4].iter().flatten().collect();
     let &cell = match sides.len() {
         0 => copyable[5].as_ref().or(copyable[4].as_ref())?,
-        // The client draws one at random; ours, the cell's position.
+        // The client draws one at random, the cell's position.
         n => sides[draw(pos) % n],
     };
     let data = if cell.data & PROTECTED_CELL_BIT != 0 {
@@ -111,7 +111,7 @@ pub fn mimicked(
     Some(Cell { data, ..cell })
 }
 
-/// A number drawn from `pos` (ours).
+/// A number drawn from `pos`.
 fn draw(pos: BlockPos) -> usize {
     let mixed = (pos.x as u32).wrapping_mul(73_856_093)
         ^ (pos.y as u32).wrapping_mul(19_349_663)
@@ -124,7 +124,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_monorail_switches_and_the_mimic_copies_a_neighbour() {
+    fn monorail_switches_and_mimic_copies() {
         // The intersections swap, a turned one too, its turn and flags kept; the toggles go round.
         assert_eq!(switched(121, 10), Some(14));
         assert_eq!(

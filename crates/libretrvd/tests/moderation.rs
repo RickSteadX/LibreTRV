@@ -1,6 +1,6 @@
-//! Moderation and server operations end to end (crate::moderation): bans, the maintenance lock,
-//! the word list and the message of the day at login; mutes, spam reports, announcements and
-//! kicks in chat; the shutdown countdown, its stop, and backups; the moderator's role, notes,
+//! Moderation and server operations end to end (crate::moderation). Bans, the maintenance lock,
+//! the word list and the message of the day at login. Mutes, spam reports, announcements and
+//! kicks in chat. The shutdown countdown, its stop, and backups. The moderator's role, notes,
 //! alts and the address deny list.
 
 mod support;
@@ -51,7 +51,7 @@ async fn chat_error(conn: &mut Client) -> i32 {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn bans_the_lock_the_word_list_and_the_message_of_the_day_meet_a_login() {
+async fn login_checks_bans_and_motd() {
     let mut harness = Harness::start().await;
     let alpha = harness.allow_and_skip(ALPHA, "Alpha").await;
     let staff = harness.allow_and_skip(BETA, "Staffer").await;
@@ -138,7 +138,7 @@ async fn bans_the_lock_the_word_list_and_the_message_of_the_day_meet_a_login() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn mutes_reports_announcements_and_kicks_reach_players() {
+async fn moderation_reaches_players() {
     // Beta, the second account, is a chat admin: it hears of spam reports.
     let harness = Harness::start_with(Options {
         chat_accounts: vec![2],
@@ -273,7 +273,7 @@ async fn mutes_reports_announcements_and_kicks_reach_players() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_countdown_locks_and_stops_and_a_backup_is_kept() {
+async fn countdown_locks_and_backs_up() {
     let mut harness = Harness::start().await;
     harness.allow_and_skip(ALPHA, "Alpha").await;
     let mut admin = harness.admin().await;
@@ -286,7 +286,7 @@ async fn a_countdown_locks_and_stops_and_a_backup_is_kept() {
     assert_eq!(path.parent().unwrap(), harness.dir.path().join("backups"));
     assert!(backup.bytes > 0 && path.exists());
 
-    // 16 s, within the last minute: logins locked at once, our line now and the official
+    // 16 s, within the last minute: logins locked at once, trvd's line now and the official
     // 15-second line a second on; called off, the lock goes.
     let counting: ServerState = admin
         .call_as(&Request::ServerShutdown(ShutdownParams {
@@ -332,10 +332,10 @@ async fn a_countdown_locks_and_stops_and_a_backup_is_kept() {
 }
 
 /// A moderator, on the moderator socket or in chat, mutes, notes and kicks but may not grant
-/// items, announce or deny addresses; the record keeps the note and the alt link, and an admin's
+/// items, announce or deny addresses. The record keeps the note and the alt link. An admin's
 /// address ban logs a player off and refuses its address until lifted.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_moderator_mutes_and_kicks_but_does_not_grant() {
+async fn moderator_cannot_grant() {
     // Beta, the second account, moderates in chat.
     let harness = Harness::start_with(Options {
         moderators: vec![2],

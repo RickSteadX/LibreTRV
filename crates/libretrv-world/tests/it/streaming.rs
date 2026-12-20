@@ -1,7 +1,7 @@
-//! Map streaming as the registry decides it: the columns each player
-//! of a hub made of map columns holds, those due as it moves, those that go again after a
-//! protection switch, the entry's variant checked at the join, and the placed objects that follow
-//! their columns. The columns are the made-up ones of `columns.rs`; nothing comes from a capture.
+//! Map streaming as the registry decides it: the columns each player of a hub made of map columns
+//! holds, and those due as it moves. Also those that go again after a protection switch, the
+//! entry's variant checked at the join, and the placed objects that follow their columns. The
+//! columns are the made-up ones of `columns.rs`; nothing comes from a capture.
 
 use std::collections::HashSet;
 
@@ -99,7 +99,7 @@ fn cell_in(origin: [i32; 2]) -> BlockPos {
 }
 
 #[test]
-fn columns_stream_nearest_first_within_the_budget_and_the_radius() {
+fn columns_stream_nearest_first() {
     let mut t = streaming(32);
     let alice = t.account("Alice");
     t.join(1, alice);
@@ -147,7 +147,7 @@ fn columns_stream_nearest_first_within_the_budget_and_the_radius() {
 }
 
 #[test]
-fn columns_that_leave_the_circle_are_forgotten_and_go_again_when_they_come_back() {
+fn departed_columns_resend_on_return() {
     let mut t = streaming(16);
     let alice = t.account("Alice");
     t.join(1, alice);
@@ -183,7 +183,7 @@ fn columns_that_leave_the_circle_are_forgotten_and_go_again_when_they_come_back(
 }
 
 #[test]
-fn a_protection_switch_queues_every_held_column_nearest_first() {
+fn protection_switch_requeues_columns() {
     let mut t = streaming(32);
     let (alice, bob) = (t.account("Alice"), t.account("Bob"));
     t.join(1, alice);
@@ -247,7 +247,7 @@ fn a_protection_switch_queues_every_held_column_nearest_first() {
 }
 
 #[test]
-fn a_requested_column_goes_again_first_when_the_player_holds_it() {
+fn requested_held_column_goes_first() {
     let mut t = streaming(32);
     let (alice, bob) = (t.account("Alice"), t.account("Bob"));
     t.join(1, alice);
@@ -296,7 +296,7 @@ fn a_requested_column_goes_again_first_when_the_player_holds_it() {
 }
 
 #[test]
-fn a_switch_while_a_player_entered_sends_its_entry_again_from_its_join() {
+fn switch_mid_entry_resends_entry() {
     let mut t = harness(None, true);
     let hub = t.hub;
     let accounts: Vec<_> = ["Alice", "Bob"]
@@ -339,7 +339,7 @@ fn a_switch_while_a_player_entered_sends_its_entry_again_from_its_join() {
 }
 
 #[test]
-fn a_world_that_keeps_no_column_views_streams_and_queues_nothing() {
+fn viewless_world_streams_nothing() {
     let mut t = harness(Some(StreamSettings::default()), false);
     let alice = t.account("Alice");
     t.join(1, alice);
@@ -358,7 +358,7 @@ fn a_world_that_keeps_no_column_views_streams_and_queues_nothing() {
 }
 
 #[test]
-fn placed_objects_follow_their_columns_with_one_entity_id() {
+fn placed_objects_keep_entity_id() {
     let mut t = streaming(32);
     let (alice, bob) = (t.account("Alice"), t.account("Bob"));
     t.join(1, alice);
@@ -471,9 +471,9 @@ fn reported(radius: u32, draw: u32) -> Harness {
 }
 
 #[test]
-fn a_held_column_is_forgotten_only_once_the_client_may_have_dropped_it() {
+fn held_column_forgotten_after_drop() {
     // Radius 32, the circle of two columns; the client's draw distance 96 drops a column past
-    // 1.15 x 96^2 = 10,598 blocks squared, origin to origin (FACT).
+    // 1.15 x 96^2 = 10,598 blocks squared, origin to origin.
     let mut t = reported(32, 96);
     assert_eq!(stream_all(&mut t, 1, 16).len(), 13 - ENTRY.len());
     // 64 east, in the column (96, 32): the circle's new part comes. The column (16, 32), five
@@ -492,7 +492,7 @@ fn a_held_column_is_forgotten_only_once_the_client_may_have_dropped_it() {
 }
 
 #[test]
-fn the_reported_draw_distance_sets_the_radius_and_a_change_streams_or_forgets_the_ring() {
+fn draw_distance_sets_radius() {
     let reach = |origins: &[[i32; 2]]| {
         origins
             .iter()
@@ -521,7 +521,7 @@ fn the_reported_draw_distance_sets_the_radius_and_a_change_streams_or_forgets_th
 }
 
 #[test]
-fn a_streaming_radius_past_the_largest_is_refused() {
+fn refuses_oversized_stream_radius() {
     let mut config = InstanceConfig::hub();
     config.stream = Some(StreamSettings {
         radius: libretrv_world::stream::MAX_STREAM_RADIUS,

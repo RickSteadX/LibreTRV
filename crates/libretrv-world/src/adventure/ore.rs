@@ -1,47 +1,6 @@
-//! One ore generator for every adventure zone and the Sky Realm (docs/worldgen.md section 8): ore
-//! lies in nodes, each grown from a seed cell by a star walk of pairs, laid by the ore layers its
-//! zone lists ([`OreTable`], data/ore_layers.yaml, keyed by the official layers' names, WORLD_DATA
-//! zone f9). The land worlds and the Sky Realm share it; only where a seed may stand
-//! ([`OreGround::anchor`]) and which cells of a node show differ.
-//!
-//! - **Kinds**: a layer is a list of node kinds ([`NodeKind`]), each its own values, shape, place
-//!   and rate (OBSERVED, the official nodes: big mounds of one value with a hard cap, small ones of
-//!   the fire and ice ores apart, a single cell of a soul or of fire ore in some big ones). No tier
-//!   changes a layer; a mix-in may start at a zone level ([`MixIn::from`]).
-//! - **Growth** (ours, fitted to the Radiant Ruins capture's 975 nodes, OBSERVED: 460 of exactly
-//!   35 cells, none above, 3 or 4 layers, built of horizontal pairs): from the seed, walks of
-//!   [`Shape::walk`] steps start at a layer of [`Shape::start`]; each step stamps its cell and one of
-//!   its four horizontal neighbours, then moves to one of its 18 face-or-edge neighbours inside the
-//!   band [`Shape::band`]. It stops at the node's cap of cells or after its budget of stamps
-//!   ([`Shape::budget`] stamps a cell of the cap), so some nodes stop short of the cap, as the
-//!   official ones do.
-//! - **Size**: a fixed cap, or a geometric draw of a mean up to it ([`NodeSize`]).
-//! - **Placement** (the spaced sampler, [`super::spaced`], which the harvest layers share): per
-//!   64-block square, candidate seeds at random block columns, a count of a
-//!   mean set so that, once a candidate within [`NodeKind::spacing`] of one of higher priority is
-//!   dropped, [`NodeKind::rate`] nodes stand per 1,000 eligible columns (OBSERVED for the sky: no
-//!   two nodes' centres within 11). The result depends on no order. A seed stands only where its
-//!   column's zone lists the layer and the ground takes it ([`OreGround::anchor`]); a layer's
-//!   candidates are the same in every zone that lists it, so nodes keep their spacing across a
-//!   border.
-//! - **Values**: one per node by weight ([`NodeKind::values`]), then the mix-ins' cells, each a
-//!   chain of neighbours from a cell of the node ([`NodeKind::mix`]).
-//! - **Node size option** ([`NodeScale`], data/tuning.yaml `ore.node_scale`, a world's
-//!   `world.ore_node_scale`): at a scale `s` a cap and a mean become `s` times as large; the
-//!   walks, the band and the spacing grow by the cube root of `s`, each rounded up by the chance
-//!   of its fraction, so the shape stays the official one (ours). Nodes stand as often per area as
-//!   at the official size, up to the most their spacing leaves room for, so ore per column grows
-//!   with `s`.
-//! - **A world's own rows** ([`GroundOre`], an adventure2 file's `ore`): the official worlds lay
-//!   one layer at other rates on other grounds (OBSERVED, the Cursed Skylands: `ore_standard` 0.20
-//!   per 1,000 land columns on the highland big island, 0.21 to 0.25 in the High Lands), so a
-//!   ground may stand a share of a layer's nodes ([`OreGround::rate_scale`]: the candidates drawn
-//!   at the world's highest share, then each kept by its ground's share of that) and mix more
-//!   cells into its big nodes ([`OreGround::extra_mix`]). The rows in data/ore_layers.yaml stay
-//!   every world's.
-//!
-//! Every draw is an integer hash and every number an `f64` operation exact under IEEE 754, so
-//! the ore is the same on every machine.
+//! One ore generator for every adventure zone and the Sky Realm. Ore lies in nodes, each grown
+//! from a seed cell by a star walk of pairs. They are laid by the ore layers its zone lists
+//! ([`OreTable`], data/ore_layers.yaml, keyed by the official layers' names, WORLD_DATA zone f9).
 
 use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, LazyLock, Mutex, PoisonError};
@@ -54,7 +13,7 @@ use crate::worlds::{Biome, Realm, Recipe, WorldKey, ZoneLevel, ZoneRecipe};
 /// data/ore_layers.yaml.
 const ORE_LAYERS_YAML: &str = include_str!("../../../../data/ore_layers.yaml");
 
-/// Where a layer name without a slash lies (OBSERVED, the official zones' f9 paths).
+/// Where a layer name without a slash lies (the official zones' f9 paths).
 const GEN: &str = "biome/gen/";
 
 /// Where a node kind's seeds stand.
@@ -80,7 +39,7 @@ pub struct NodeSize {
     pub mean: Option<f64>,
 }
 
-/// How a node kind's nodes grow (module docs). data/ore_layers.yaml gives each value's source.
+/// How a node kind's nodes grow. data/ore_layers.yaml gives each value's source.
 #[derive(Debug, Clone, PartialEq, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Shape {
@@ -107,7 +66,6 @@ pub struct Shape {
 #[derive(Debug, Clone, PartialEq, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct MixIn {
-    /// Their value.
     pub value: u32,
     /// The chance a node holds them.
     pub chance: f64,
@@ -123,7 +81,7 @@ fn one_cell() -> BTreeMap<u32, u32> {
     BTreeMap::from([(1, 1)])
 }
 
-/// One kind of a layer's ore nodes (module docs). data/ore_layers.yaml gives each value's source.
+/// One kind of a layer's ore nodes. data/ore_layers.yaml gives each value's source.
 #[derive(Debug, Clone, PartialEq)]
 pub struct NodeKind {
     /// How its nodes grow.
@@ -183,10 +141,6 @@ struct KindRow {
 
 impl OreTable {
     /// data/ore_layers.yaml, read once.
-    ///
-    /// # Panics
-    ///
-    /// Never: the built-in table is read by the tests.
     #[must_use]
     pub fn builtin() -> &'static Self {
         static BUILTIN: LazyLock<OreTable> = LazyLock::new(|| {
@@ -197,11 +151,6 @@ impl OreTable {
     }
 
     /// The table `text` holds.
-    ///
-    /// # Errors
-    ///
-    /// Its first fault: an unknown shape, a value without an ore model, or a number out of its
-    /// range.
     pub fn parse(text: &str) -> Result<Self, String> {
         let file: OreFile = serde_norway::from_str(text).map_err(|error| error.to_string())?;
         for (name, shape) in &file.shapes {
@@ -261,7 +210,6 @@ impl OreTable {
     }
 }
 
-/// A shape's first fault.
 fn shape_fault(shape: &Shape) -> Option<String> {
     let NodeSize { cap, mean } = shape.size;
     let [low, high] = shape.band;
@@ -315,7 +263,7 @@ fn mix_fault(mix: &MixIn) -> Option<String> {
     (mix.from > ZoneLevel::MAX.get()).then(|| format!("a mix-in from zone level {}", mix.from))
 }
 
-/// A world's own ore rows (module docs): an adventure2 file's `ore` block, by a ground's biome
+/// A world's own ore rows: an adventure2 file's `ore` block, by a ground's biome
 /// and a layer's name, `{<biome>: {<layer>: {scale, mix_add, src}}}`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct GroundOre {
@@ -330,7 +278,7 @@ pub struct GroundOre {
 pub struct GroundRow {
     /// The share of the layer's nodes that stand on the ground, 0 to [`GroundOre::MOST`].
     pub scale: f64,
-    /// Cells mixed into its big nodes, a kind's with mix-ins of its own (OBSERVED: the small
+    /// Cells mixed into its big nodes, a kind's with mix-ins of its own (the small
     /// nodes hold one value), beside the kind's.
     #[serde(default)]
     pub mix_add: Vec<MixIn>,
@@ -339,14 +287,10 @@ pub struct GroundRow {
 }
 
 impl GroundOre {
-    /// The highest share a row gives (ours).
+    /// The highest share a row gives.
     pub const MOST: f64 = 4.0;
 
     /// The rows of `recipe`'s world: its adventure2 file's, if it is a built-in one with rows.
-    ///
-    /// # Panics
-    ///
-    /// Never: the built-in files' rows are read by the tests.
     #[must_use]
     pub fn of(recipe: &Recipe) -> Option<&'static Self> {
         static FILES: LazyLock<BTreeMap<&'static str, GroundOre>> = LazyLock::new(|| {
@@ -365,11 +309,6 @@ impl GroundOre {
     }
 
     /// The rows the `ore` block `block` holds (none for a null one).
-    ///
-    /// # Errors
-    ///
-    /// Its first fault: a layer data/ore_layers.yaml lacks, a share past 0 to [`GroundOre::MOST`]
-    /// or a faulty mix-in.
     pub fn parse(block: &serde_norway::Value) -> Result<Self, String> {
         let mut own = Self {
             rows: BTreeMap::new(),
@@ -412,7 +351,7 @@ impl GroundOre {
     }
 }
 
-/// The size of a world's ore nodes against the official size, 0.25 to 8 (module docs).
+/// The size of a world's ore nodes against the official size, 0.25 to 8.
 #[derive(Debug, Clone, Copy, serde::Deserialize)]
 #[serde(try_from = "f64")]
 pub struct NodeScale {
@@ -428,7 +367,7 @@ impl NodeScale {
         root: 1.0,
     };
 
-    /// The smallest and largest scale (ours).
+    /// The smallest and largest scale.
     pub const RANGE: [f64; 2] = [0.25, 8.0];
 
     /// The scale.
@@ -732,7 +671,7 @@ pub trait OreGround {
 /// The nodes of each square worked out, by layer, kind and square.
 type SquareMemo = HashMap<(&'static str, usize, i32, i32), Arc<[Arc<OreNode>]>>;
 
-/// The squares of each of [`OreField`]'s memo's generations (ours): some thousands around the
+/// The squares of each of [`OreField`]'s memo's generations: some thousands around the
 /// players.
 const MEMO: usize = 4_096;
 
@@ -927,10 +866,10 @@ fn pick(values: &[(u32, u32)], draw: u64) -> u32 {
     values.first().map_or(0, |&(value, _)| value)
 }
 
-/// `count` cells of `value` mixed into a node's `cells` of `main`: from one of its cells `draw`
-/// picks, each next one a neighbour of the last that the node holds and nothing has mixed into,
-/// until none is left (ours; OBSERVED, a soul lies inside its node, 43 of 46 golden ones, and
-/// the somber soul's two or three cells side by side).
+/// `count` cells of `value` mixed into a node's `cells` of `main`. It starts from one of its
+/// cells `draw` picks. Each next one is a neighbour of the last that the node holds and nothing
+/// has mixed into, until none is left. On the official server a soul lies inside its node, and
+/// the somber soul's two or three cells lie side by side.
 fn mix_in(cells: &mut [([i32; 3], u32)], main: u32, value: u32, count: usize, draw: u64) {
     let free: Vec<usize> = (0..cells.len()).filter(|&i| cells[i].1 == main).collect();
     if free.is_empty() {
@@ -967,16 +906,15 @@ mod tests {
     use crate::worlds::{Biome, TierWorld, WorldKey, ZoneLevel};
     use crate::zones::Hex;
 
-    /// The Cursed Skylands' captured seed (OBSERVED, conn 4 world f4).
+    /// The Cursed Skylands' captured seed (world f4).
     const SEED: u32 = 676_893_758;
 
-    /// Sky plan U12 test 1, the Cursed Skylands at level 8 of the captured seed: no node on the
-    /// starts or zone 11, whose zones list no ore layer; 0.20 ± 0.05 nodes per 1,000 land columns
-    /// on the highland alternates and 0.42 ± 0.08 on zone 8's islands (OBSERVED 0.204 and 0.40,
-    /// notes/sky/gen-highlands_bigisland.md section 8, gen-undead.md section 10). Every built-in
-    /// file's ore rows read. The prime worlds and the Sky Realm keep their ore (their ground pins).
+    /// The Cursed Skylands at level 8 of the captured seed. There is no node on the starts or
+    /// zone 11, whose zones list no ore layer. There are 0.20 +/- 0.05 nodes per 1,000 land columns
+    /// on the highland alternates, and 0.42 +/- 0.08 on zone 8's islands (0.204 and 0.40 in the
+    /// capture).
     #[test]
-    fn the_skylands_ore_stands_by_its_ground() {
+    fn skylands_ore_follows_ground() {
         for key in WorldKey::all() {
             GroundOre::parse(&key.file().ore).unwrap_or_else(|error| panic!("{key}: {error}"));
         }

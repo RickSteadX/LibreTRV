@@ -1,13 +1,6 @@
-//! A cave's ground (G3; B and C passes G4): the kits the walk lays room by room, the airlocks, the
+//! Builds a cave's ground: the kits the walk lays room by room, the airlocks, the
 //! spokes, branches and ends, the air and plates, the dressing and the sites. [`CaveGround`] is
 //! what `crate::columns` asks for a column ([`column()`], [`cell()`], [`body()`]).
-//!
-//! Build order (plan §2 G3): the tree of slots ([`walk`], [`spokes`], [`branches`]); a kit per
-//! room by its faces under one of the 8 transforms ([`ends`] for the arms' last rooms); the rooms
-//! written in a seeded order, each over its whole slot ([`plates`]); the airlocks stamped
-//! ([`airlocks`]); the air rule where no room writes ([`air`]); the dressing over it ([`dress`]).
-//! A cave whose data names no kits, or whose kits lack its entrance, stands on G0's stub: stone up
-//! to y [`STUB_TOP`] and air above, no sites, every tier 1.
 
 pub mod air;
 pub mod airlocks;
@@ -54,10 +47,9 @@ const STONE: Cell = Cell {
 /// A cell laid and its block-entity body.
 pub type Put = (Cell, Option<Arc<[u8]>>);
 
-/// data/geode/caves/cave_x.yaml (G3; B and C G4).
+/// data/geode/caves/cave_x.yaml.
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
-#[allow(missing_docs)]
 pub struct CaveData {
     pub letter: String,
     pub kits: KitsData,
@@ -86,7 +78,6 @@ pub struct CaveData {
 /// cave_x.yaml `kits`.
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
-#[allow(missing_docs)]
 pub struct KitsData {
     pub folder: String,
     pub anchor: u16,
@@ -100,7 +91,6 @@ pub struct KitsData {
 /// cave_x.yaml `blocks`.
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
-#[allow(missing_docs)]
 pub struct BlocksData {
     pub dirt: String,
     pub shell: String,
@@ -114,7 +104,6 @@ pub struct BlocksData {
 /// The stone no room writes.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
-#[allow(missing_docs)]
 pub struct Stone {
     pub kind: u16,
     pub top: i32,
@@ -123,7 +112,6 @@ pub struct Stone {
 /// The void's air: its data word and its light under the open sky.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
-#[allow(missing_docs)]
 pub struct AirWords {
     pub void: u32,
     pub sky: u16,
@@ -132,7 +120,6 @@ pub struct AirWords {
 /// cave_x.yaml `entrance`.
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
-#[allow(missing_docs)]
 pub struct EntranceData {
     pub slot: [i32; 3],
     pub src: String,
@@ -141,7 +128,6 @@ pub struct EntranceData {
 /// A range and its source.
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
-#[allow(missing_docs)]
 pub struct RangeData {
     pub range: [i32; 2],
     pub src: String,
@@ -150,7 +136,6 @@ pub struct RangeData {
 /// cave_x.yaml `fixed`: the WORLD_DATA layer, not built.
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
-#[allow(missing_docs)]
 pub struct Fixed {
     pub layer: String,
     pub src: String,
@@ -200,7 +185,6 @@ impl CaveData {
 /// A room laid in the ground.
 #[derive(Debug, Clone)]
 pub struct Placed {
-    /// Its kit.
     pub kit: Arc<Kit>,
     /// The transform that places it.
     pub orient: Orient,
@@ -219,7 +203,6 @@ pub struct Placed {
 /// What the ground was built from and laid.
 #[derive(Debug)]
 struct Laid {
-    /// The rooms by slot.
     rooms: HashMap<[i32; 3], Placed>,
     /// The airlocks' cells by world cell.
     stamps: HashMap<[i32; 3], Put>,
@@ -229,7 +212,6 @@ struct Laid {
     stone: Stone,
     /// The kinds that close the air rule.
     room_kinds: Vec<u16>,
-    /// The void's air.
     air: AirWords,
     /// The shell's kind (bits 29-30 on every cell of it).
     shell: Option<u16>,
@@ -242,7 +224,6 @@ struct Laid {
 pub struct CaveGround {
     /// Its cave.
     letter: char,
-    /// Its seed.
     seed: u64,
     /// The chunks' fixed parts.
     shell: ShellTemplate,
@@ -253,11 +234,8 @@ pub struct CaveGround {
 /// What [`CaveGround::build`] makes: the ground, its sites and its tiers, which the cave keeps.
 #[derive(Debug, Clone)]
 pub struct Built {
-    /// The ground.
     pub ground: CaveGround,
-    /// Its sites.
     pub sites: CaveSites,
-    /// Its tiers.
     pub tiers: CaveTiers,
 }
 
@@ -400,7 +378,7 @@ fn lay(
             continue;
         };
         let protected = room.role == Role::Entrance;
-        // Bits 27-28: the room's yaw (−o) and a fair coin for the half turn (OBSERVED gap-2-7 §13).
+        // Bits 27-28: the room's yaw (-o) and a fair coin for the half turn.
         let b = if protected {
             0
         } else {
@@ -432,9 +410,9 @@ fn lay(
 }
 
 impl Placed {
-    /// The data word of the kit's cell of `kind` with `word` laid in this room: bits 27-28 the
-    /// kit's quarter plus the room's yaw, bits 29-30 on the shell and on every cell of the
-    /// entrance (OBSERVED gen-a §6, gen-b §5.1).
+    /// The data word of the kit's cell of `kind` with `word` laid in this room. Bits 27-28 are
+    /// the kit's quarter plus the room's yaw, and bits 29-30 are on for the shell and every
+    /// cell of the entrance.
     fn word(&self, kind: u16, word: u32, shell: Option<u16>, protect: u32) -> u32 {
         let flags = word >> 24;
         let hi = if self.protected {
@@ -514,7 +492,7 @@ impl Laid {
         }
     }
 
-    /// The cell at `p` before the air rule: the dressing's (OBSERVED gen-a §5: ore and pickups
+    /// The cell at `p` before the air rule: the dressing's (captured: ore and pickups
     /// over the airlocks), an airlock's, the rooms'; and the kind a room or an airlock wrote there
     /// (`None`: no one).
     fn base(&self, p: [i32; 3]) -> (Option<Put>, Option<u16>) {
@@ -533,10 +511,6 @@ impl Laid {
 }
 
 /// The map column of `ground` at `origin`.
-///
-/// # Errors
-///
-/// [`WorldError::InvalidContent`] for an origin off the grid.
 pub fn column(ground: &CaveGround, origin: [i32; 2]) -> Result<ColumnData, WorldError> {
     let Some(laid) = &ground.laid else {
         return ColumnData::generated(origin, &ground.shell, None, |_, y, _| {

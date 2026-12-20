@@ -1,9 +1,7 @@
-//! What trvd logs of the game actions, at trace level: an event it does not handle is logged
-//! once per name with its parameter kinds, and no parameter value of any event (here an item path,
-//! a seed-like integer and a string of an unknown event, each a marker) reaches a log line
-//! (docs/research/s7-net-events.md section 15: "log the parameter kinds of unknown events").
-//!
-//! This test installs the process-wide tracing subscriber, so it lives in its own test binary.
+//! What trvd logs of the game actions, at trace level. An event it does not handle is logged once
+//! per name with its parameter kinds. No parameter value of any event (here an item path, a
+//! seed-like integer and a string of an unknown event, each a marker) reaches a log line. The rule
+//! is "log the parameter kinds of unknown events".
 
 mod support;
 
@@ -55,7 +53,7 @@ fn client_event(actor: u64, name: &str, params: &[Param], component: Option<u32>
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn unknown_events_are_logged_by_their_kinds_and_no_value_is_logged() {
+async fn unknown_events_log_kinds_only() {
     let captured = Captured::default();
     let sink = captured.clone();
     tracing_subscriber::registry()

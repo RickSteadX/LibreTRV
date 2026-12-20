@@ -1,7 +1,7 @@
-//! The Primal Preserve's canopy (survey-dino 2.2, 4.6): its floor raised, kind 30 from `over[0]`
-//! to `over[1]` blocks over each column's floor, so it follows every bump, dip and border ramp of
-//! the floor with the same air under it everywhere; pockets carved out of it where the exe's 3D
-//! simplex, stretched flat, passes `level`. No noise holes: only decorations pierce it.
+//! The Primal Preserve's canopy: its floor raised, kind 30 from `over[0]` to `over[1]` blocks
+//! over each column's floor. So it follows every bump, dip and border ramp of the floor, with the
+//! same air under it everywhere. Pockets are carved out of it where the exe's 3D simplex,
+//! stretched flat, passes `level`. No noise holes: only decorations pierce it.
 
 use libretrv_content::kiwi::Cell;
 use serde::Deserialize;
@@ -11,8 +11,7 @@ use super::super::toolbox::noise::simplex3;
 use crate::adventure::solid;
 use crate::worldgen::mix;
 
-/// The salt of the carve's offset (ours: whether the official carve is seeded is UNKNOWN, survey
-/// 2.3).
+/// The salt of the carve's offset (whether the official carve is seeded is unknown).
 const CARVE: u64 = 0xD140_0000_0000_0010;
 
 /// A row's `canopy` block.

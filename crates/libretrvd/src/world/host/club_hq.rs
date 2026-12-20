@@ -1,24 +1,6 @@
-//! The hub's club portals (data/club_hq.yaml; `crate::club_hq`), the plan's decision 11: the hub
+//! The hub's club portals (data/club_hq.yaml; `crate::club_hq`): the hub
 //! entry's "Currently Active NPC" portals (`placeable/portal/activenpc_interactive`, 0x134 type 7)
 //! lead to the top clubs of board 1100 and to the club world with the most players now.
-//!
-//! - **Picks.** Every `refresh_s` the host looks again ([`WorldHost::follow_club_hq`]): a `board`
-//!   portal gets the best club of board 1100 ([`WorldHost::club_ranked`]) an earlier one does not
-//!   lead to, then the clubs the board does not rank by id; the `trending` portal the club world
-//!   with the most players ([`WorldHost::set_club_players`]), else the board's best. A club opted
-//!   out of the Club HQ portals (`SetAllowInClubHQ`, FACT) or a vault club, whose world takes its
-//!   members alone, is never picked.
-//! - **Shown.** A portal's 0x134 f10 is its club world's id and f11 its name, as the official hub
-//!   carried them (OBSERVED, the October hub), which the client shows as "Currently Active NPC -
-//!   {f11}" and "Press [HK:Loot] to enter this world.", and with no world "Add an NPC to your club
-//!   to appear here!" (FACT `FUN_1407cffc0`, `FUN_14038d290`). The spawns are the entry's, the same
-//!   for every player, so each player in play in a hub gets the picks its spawns do not show as an
-//!   update of the portals' 0x134 ([`WorldHost::club_hq_entered`]), and every such player a change
-//!   at the look that finds it. No capture holds an update of a 0x134 (OBSERVED); that the client
-//!   reads f10 and f11 from one is INFERRED from the component's reader (FACT `FUN_1407d0840`).
-//! - **Use.** A begin on a portal that leads somewhere is ENTER CLUB of its club
-//!   (`crate::travel`'s `Destination::Club`): the club's world, served on its first entry, the
-//!   club's blocks and the world's room applied.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::OnceLock;
@@ -59,7 +41,6 @@ struct Target {
     club: ClubId,
     /// Its world's id on the wire.
     world: i64,
-    /// Its world's name.
     name: String,
 }
 
@@ -79,12 +60,12 @@ struct Portal {
     spawned: Label,
 }
 
-/// Whether `club` may be led to (module docs).
+/// Whether `club` may be led to.
 fn eligible(club: &Club) -> bool {
     !club.hq_opt_out && club.kind != ClubType::Storage
 }
 
-/// What the spawn shows in its 0x134 (the October hub's carried a club, OBSERVED).
+/// What the spawn shows in its 0x134 (the October hub's carried a club, seen).
 fn spawned_label(spawn: &wire::WorldSpawnEntity) -> Label {
     let components = spawn_components(spawn);
     let placed = (components.iter()).find(|c| c.wire() == protocol::PLACED_OBJECT_COMPONENT);
@@ -139,7 +120,7 @@ impl WorldHost {
         })
     }
 
-    /// What each of [`WorldHost::club_portals`] leads to now (module docs).
+    /// What each of [`WorldHost::club_portals`] leads to now.
     fn club_picks(&mut self, store: &mut Store) -> Vec<Option<Target>> {
         let picks = &data().picks;
         let Some(clubs) = self.clubs.clone() else {
@@ -183,7 +164,7 @@ impl WorldHost {
     }
 
     /// Every `refresh_s`, the club portals looked at again, and each hub's players in play shown
-    /// what changed (module docs).
+    /// what changed.
     pub(super) fn follow_club_hq(&mut self, store: &mut Store, now: Instant) {
         if !data().on || self.club_hq.next.is_some_and(|next| now < next) {
             return;
@@ -227,7 +208,7 @@ impl WorldHost {
 
     /// `session`'s player is in play in a hub: the club portals' picks its entry's spawns do not
     /// show already, shown it in one frame, an empty one too, which clears the club a spawn may
-    /// carry (module docs).
+    /// carry.
     pub(super) fn club_hq_entered(&mut self, session: SessionId) {
         let world = self.registry.world_of(session);
         let instance = world.and_then(|world| self.registry.instance(world));
@@ -257,7 +238,7 @@ impl WorldHost {
     }
 
     /// Where a begin on `subject` takes `session`'s player when it is a club portal of its hub
-    /// that leads somewhere: the club's world (module docs).
+    /// that leads somewhere: the club's world.
     pub(super) fn club_hq_portal(
         &self,
         session: SessionId,

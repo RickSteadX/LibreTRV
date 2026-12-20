@@ -1,22 +1,5 @@
-//! Costumes and secondary skins (docs/research/gear-items.md section
-//! 4.3): the skin a player's class wears, its parts in the rig, the attachments 0x178 and the
-//! effect mappings 0x1CA it brings, and the choices 0x1AC keeps.
-//!
-//! | What | How | Basis |
-//! |---|---|---|
-//! | a costume | a skin prefab of `prefabs/skins` whose class is the player's (its root's field 0), by its file stem; the class's own level skins are costumes too | FACT `FUN_140728990`, `FUN_140868f50`; OBSERVED: 0x1AC field 1 at the active class was a skin stem of the class in 257 of 259 player entities of the goldens, 81 of them level skins |
-//! | the skin worn | the costume chosen for the active class, else the skin of the class's level | FACT the class switch's default (`FUN_140644650`); trvd's level skins as before |
-//! | the rig | the worn skin's first object's parts, after the gear's (`super::look`) | OBSERVED: the rig's other parts were the costume's in every player |
-//! | a minion's rig | the worn skin's object of the minion's skeleton, when it has one (`super::mobs::minion_birth`) | OBSERVED: the gatling plant's 4 parts, 9 of 9 births in golden C |
-//! | 0x178 | field 1 the skin's parts, field 2 its head scale, field 3 its effect mappings | OBSERVED: equal in every player |
-//! | 0x1CA | fields 2 and 3, maps keyed 0, 1, ... of the particle and sound mappings: the class file's own (field 14, the dodge's sound in every class), the skin's, then each secondary skin's | FACT the adders take the highest key plus one (`FUN_140798190`, `FUN_1407981f0`) and a secondary skin's mappings go there (`FUN_14086f370`); OBSERVED dense keys in every player, one sound more than the skin's (`$SFX_DODGE`) |
-//! | 0x1AC | field 1 the worn skin's name per class, field 2 per class `{f0: the secondary skins}` | FACT `FUN_140728aa0`, `FUN_140728ee0`; OBSERVED |
-//! | a sailed boat's | after those, while it is sailed: the wading of every boat, then a `galleon`'s wake and splash or a `clipper`'s small splash ([`boat_mappings`]) | FACT the authority adds them as the boat starts and removes them as it stops (`FUN_14062e750`, `FUN_14062f270`); OBSERVED 18 added after the player's own in a delta of field 2 (op 1, the map's size after), 5 of 5 mounts, and removed (op 3) at each dismount ([`boat_change`]); trvd's whole write at a costume or class change keeps them |
-//! | a secondary skin | one of `prefabs/skins/secondary` per group (`basic_bomb`, ...) and class: a new one of a group replaces the old | FACT `FUN_140728aa0` |
-//!
-//! A change of the costume replaces the skin's parts in the rig at their keys, as the official
-//! server did (OBSERVED: eighteen parts replaced at their known keys, with 0x1AC's class, 0x178
-//! and 0x1CA, docs/research/gear-items.md section 3.4).
+//! Costumes and secondary skins: the skin a player's class wears, its parts in the rig, the
+//! attachments 0x178 and the effect mappings 0x1CA it brings, and the choices 0x1AC keeps.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -30,7 +13,7 @@ use libretrv_world::inventory::CLASS_COUNT;
 use super::PlayerProfile;
 use super::look::{GearLooks, Part, Style, short_name};
 
-/// The loot pools' costume group of each class, by its wire number (FACT, the install's hat pool
+/// The loot pools' costume group of each class, by its wire number (the install's hat pool
 /// holds one `<class>Costume` group per class in the class enum's order, 103-475): where a
 /// costume's hat and weapon styles are ([`Costumes::pieces_by_name`]).
 const COSTUME_GROUPS: [&str; CLASS_COUNT] = [
@@ -70,7 +53,7 @@ pub const ATTACHMENTS: u64 = 0x178;
 /// The effect mappings component, 0x1CA.
 pub const EFFECTS: u64 = 0x1ca;
 
-/// The skins there are, the secondary skins and each class's own effect mappings (module docs).
+/// The skins there are, the secondary skins and each class's own effect mappings.
 #[derive(Debug, Clone, Default)]
 pub struct Costumes {
     skins: BTreeMap<String, Skin>,
@@ -96,10 +79,6 @@ impl Costumes {
 
     /// Reads them from the install: every skin and secondary skin, and the class files of
     /// `classes`.
-    ///
-    /// # Errors
-    ///
-    /// [`libretrv_content::Error`] when an archive entry cannot be read.
     pub fn load(
         install: &Install,
         classes: &[(i64, &str)],
@@ -132,12 +111,11 @@ impl Costumes {
     }
 
     /// The styles of the costume `name` (ASCII case ignored) by its name, for a store row that
-    /// lists none (INFERRED: it gives exactly what 72 of the 73 one-costume products of S1's
-    /// books list, 103-475, the miss a sword not named after its costume): those of its class's
-    /// costume group in the loot pools (`COSTUME_GROUPS`) whose short names, without `_`, hold
-    /// the costume's theme, its name's words but its class's (those of the class's level skins'
-    /// names, alone or two joined: `neon_ninja_lunar`'s `lunar`), in pool order, each once. None
-    /// for a level skin, a skin of no class, and a costume whose name is its class's words alone.
+    /// lists none. This is a heuristic: it matches all but one of S1's one-costume products, a
+    /// sword not named after its costume. They are those of its class's costume group in the
+    /// loot pools (`COSTUME_GROUPS`) whose short names, without `_`, hold the costume's theme.
+    /// The theme is its name's words but its class's (those of the class's level skins' names,
+    /// alone or two joined: `neon_ninja_lunar`'s `lunar`). They come in pool order, each once.
     #[must_use]
     pub fn pieces_by_name<'a>(&self, looks: &'a GearLooks, name: &str) -> Vec<&'a str> {
         let found = self
@@ -202,7 +180,7 @@ impl Costumes {
     }
 
     /// The effect mappings of the class of wire number `class` wearing `skin` with `profile`'s
-    /// secondary skins: the class's own, the skin's, then each secondary skin's (module docs).
+    /// secondary skins: the class's own, the skin's, then each secondary skin's.
     #[must_use]
     pub fn mappings<'a>(
         &'a self,
@@ -226,9 +204,9 @@ impl Costumes {
 }
 
 /// The liquids of a boat's particle mappings: the suffix of the name and the infix of the file,
-/// in the order the official boat's ran in each group (FACT the strings, the exe's
+/// in the order the official boat's ran in each group. The strings are the client's
 /// `$VFX_ENVIRONMENT_WADING_*`, `$VFX_BOAT_WAKE_*`, `$VFX_ENVIRONMENT_SPLASH_*` and
-/// `Particles/character_boat_*`; OBSERVED the order, and each file's length, 5 of 5 mounts).
+/// `Particles/character_boat_*`.
 const BOAT_LIQUIDS: [(&str, &str); 6] = [
     ("BALEFIRE", "_balefire"),
     ("CHOCOLATE", "_chocolate"),
@@ -238,8 +216,8 @@ const BOAT_LIQUIDS: [(&str, &str); 6] = [
     ("WATER", ""),
 ];
 
-/// The particle mappings a boat of `tags` adds while it is sailed (module docs; FACT
-/// `FUN_14062e820`, the tag test `FUN_14062f470`): every boat's wading, then a `galleon`'s wake
+/// The particle mappings a boat of `tags` adds while it is sailed
+/// (`FUN_14062e820`, the tag test `FUN_14062f470`): every boat's wading, then a `galleon`'s wake
 /// and splash, or a `clipper`'s small splash.
 #[must_use]
 pub fn boat_mappings(tags: &[String]) -> EffectMappings {
@@ -273,11 +251,7 @@ pub fn boat_mappings(tags: &[String]) -> EffectMappings {
 }
 
 /// The delta of 0x1CA that takes a sailed boat's particle mappings from `was` to `now`, after the
-/// player's own `first` (module docs), and the map's size after.
-///
-/// # Errors
-///
-/// [`BuildError`] when the delta does not fit the client's class, a bug here.
+/// player's own `first`, and the map's size after.
 pub fn boat_change(
     first: u64,
     was: &EffectMappings,
@@ -342,11 +316,7 @@ fn sound(mapping: &SoundMapping) -> Val {
 }
 
 /// The attachments component of a player wearing a skin of `parts`, head scale `head_scale` and
-/// effect mappings `effects` (module docs).
-///
-/// # Errors
-///
-/// [`BuildError`] when the body does not fit the client's class, a bug here.
+/// effect mappings `effects`.
 pub fn attachments_body(
     parts: &[Part],
     head_scale: Option<f32>,
@@ -372,11 +342,7 @@ pub fn attachments_body(
 }
 
 /// The effect mappings component of `mappings`, in order: field 2 the particle mappings and
-/// field 3 the sound mappings, each a map keyed from 0 (module docs).
-///
-/// # Errors
-///
-/// [`BuildError`] when the body does not fit the client's class, a bug here.
+/// field 3 the sound mappings, each a map keyed from 0.
 pub fn effects_body(mappings: &[&EffectMappings]) -> Result<Body, BuildError> {
     let mut body = Body::new(EFFECTS)?;
     let particles = mappings.iter().flat_map(|m| &m.particles).map(particle);
@@ -387,11 +353,7 @@ pub fn effects_body(mappings: &[&EffectMappings]) -> Result<Body, BuildError> {
 }
 
 /// The costume component: field 1 each class's worn skin (`worn`, empty for none), field 2 each
-/// class's secondary skins (module docs).
-///
-/// # Errors
-///
-/// [`BuildError`] when the body does not fit the client's class, a bug here.
+/// class's secondary skins.
 pub fn costume_body(
     profile: &PlayerProfile,
     worn: impl Fn(i64) -> String,
@@ -424,10 +386,6 @@ fn costume_fields(profile: &PlayerProfile, worn: impl Fn(i64) -> String) -> (Vec
 
 /// The delta of 0x1AC between `before` and `after`, whose worn skins `worn_before` and
 /// `worn_after` give: each class's element that changed; `None` when none did.
-///
-/// # Errors
-///
-/// [`BuildError`] when the delta does not fit the client's class, a bug here.
 pub fn costume_change(
     before: &PlayerProfile,
     worn_before: impl Fn(i64) -> String,
@@ -452,7 +410,7 @@ pub fn costume_change(
 }
 
 /// The secondary skins of a class after `name` (of group `group`) is put on: the one of its group
-/// replaced, then it at the end (FACT, `FUN_140728aa0`).
+/// replaced, then it at the end (`FUN_140728aa0`).
 #[must_use]
 pub fn with_secondary(
     current: &[String],
@@ -543,7 +501,7 @@ mod tests {
     }
 
     #[test]
-    fn a_costume_of_the_class_is_worn_and_brings_its_mappings() {
+    fn class_costume_brings_mappings() {
         let costumes = costumes();
         let mut profile = PlayerProfile::new("Zq", 1, [0.0; 3]);
         assert!(costumes.chosen(&profile, 1).is_none());
@@ -590,7 +548,7 @@ mod tests {
     }
 
     #[test]
-    fn a_costume_change_patches_its_class_alone() {
+    fn costume_change_patches_class() {
         let before = PlayerProfile::new("Zq", 1, [0.0; 3]);
         let mut after = before.clone();
         after.costumes.insert(1, "zq_pirate".into());
@@ -619,7 +577,7 @@ mod tests {
     }
 
     #[test]
-    fn a_secondary_skin_replaces_the_one_of_its_group() {
+    fn secondary_skin_replaces_group() {
         let costumes = costumes();
         let group = |name: &str| costumes.secondary(name).map(|found| found.group.clone());
         let held = vec!["zq_bomb_lava".to_owned(), "zq_unknown".to_owned()];

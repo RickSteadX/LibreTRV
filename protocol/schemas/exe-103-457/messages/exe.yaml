@@ -1,36 +1,34 @@
 # Messages of the types the 103-457 exe registers that p1-103-455 does not name: names proposed from
-# the client's code (INFERRED, see types.yaml) or EXE_<type id>. Field numbers and kinds are FACT from the
-# exe (protocol/seeds/exe-103-457/messages.json); every field is `unknown_<n>` and optional, since the
-# exe's writers leave out a field equal to its default. Written by the protocol map's export_schema.py.
-# Since condense C38 the notes and cite each message had are said once here: each layout was read from the
-# reader, writer and descriptors of the type in Trove_x64.exe of STABLE-103-457-A-339204 (FACT); meanings are
-# UNKNOWN, so strings, bytes and results are marked personal until a meaning is known. See
-# docs/research/protocol-map/messages.md. A message whose notes say more keeps them; a rerun of the script
-# writes the per-message notes and cite again.
+# the client's code or EXE_<type id>. Field numbers and kinds are from the exe
+# (protocol/seeds/exe-103-457/messages.json). Every field is `unknown_<n>` and optional, since the
+# exe's writers leave out a field equal to its default. Unless a message's notes say more, each
+# layout was read from the reader, writer and descriptors of the type in Trove_x64.exe of
+# STABLE-103-457-A-339204. Its meanings are unknown, so strings, bytes and results are marked
+# personal until a meaning is known. See.
 CHAT_CHANNEL_LIST:
   fields:
     - {num: 0, name: channel_name, kind: string, optional: true, sensitive: personal, notes: 'the channel, the {0} of $Chat_ListHeading
-        (FACT FUN_1404bfdc0)'}
+        (FUN_1404bfdc0)'}
     - {num: 1, name: players, kind: list, items: {kind: string}, optional: true, sensitive: personal, notes: 'the names in it, a line
-        each (FACT FUN_1404bfdc0)'}
+        each (FUN_1404bfdc0)'}
 CHAT_CHANNEL_LIST_REQUEST:
   fields:
     - {num: 0, name: channel_name, kind: string, optional: true, sensitive: personal, notes: 'the channel /chatlist names, else the
-        chat''s current one (FACT FUN_1401f73d0)'}
+        chat''s current one (FUN_1401f73d0)'}
 CHAT_ERROR:
   fields:
     - {num: 0, name: code, kind: int, int: i32, optional: true, notes: 'the error the client shows in #INFO: 0 ChannelDoesNotExist,
         1 PlayerOffline, 2 TargetDND, 3 MasteryRequiredForChat, 4 InvalidForChannel, 5 SpamReported, 6 TooManyChannels,
-        7 MasteryRequiredToJoin, 8 TooManyMessages, 9 MuteInChannel, 10 TextTooLong, 11 UnknownError (FACT FUN_1404bf840)'}
-    - {num: 1, name: argument, kind: string, optional: true, sensitive: personal, notes: 'the {0} of the error''s text (FACT FUN_1404bf840)'}
+        7 MasteryRequiredToJoin, 8 TooManyMessages, 9 MuteInChannel, 10 TextTooLong, 11 UnknownError (FUN_1404bf840)'}
+    - {num: 1, name: argument, kind: string, optional: true, sensitive: personal, notes: 'the {0} of the error''s text (FUN_1404bf840)'}
     - {num: 2, name: unknown_2, kind: int, int: i32, optional: true}
 CLUB_COMMAND:
   fields:
     - {num: 0, name: word, kind: int, int: i32, optional: true, notes: 'the /club word: join 1, leave 2, new 3, invite 4, acceptinvite
         5, promote 6, demote 7, kick 8, newworld 9, joinbyid 11, add, remove and clear rank permissions 15 to 17, block 18,
-        unblock 19 (FACT FUN_140485b90, FUN_14010c310)'}
+        unblock 19 (FUN_140485b90, FUN_14010c310)'}
     - {num: 1, name: rest, kind: string, optional: true, sensitive: personal, notes: 'the text after the word; 15 to 17 rebuild
-        it as "<club>" <rank> <permissions> (FACT FUN_140483450)'}
+        it as "<club>" <rank> <permissions> (FUN_140483450)'}
 CLUB_INVITE_ACCEPT:
   fields:
     - {num: 0, name: unknown_0, kind: int, int: i64, optional: true}
@@ -41,14 +39,14 @@ CLUB_INVITE_DECLINE:
     - {num: 1, name: unknown_1, kind: int, int: i64, optional: true}
 CLUB_STATE:
   fields:
-    - {num: 0, name: club_id, kind: int, int: i64, optional: true, notes: the club's id (FACT FUN_1402357c0)}
+    - {num: 0, name: club_id, kind: int, int: i64, optional: true, notes: the club's id (FUN_1402357c0)}
     - {num: 1, name: club, kind: bytes, optional: true, sensitive: personal, notes: 'the whole club, the component schema''s
-        class Club as a reflection blob, read over the defaults (FACT FUN_1402357c0, FUN_140591870)'}
+        class Club as a reflection blob, read over the defaults (FUN_1402357c0, FUN_140591870)'}
     - {num: 2, name: removed, kind: bool, optional: true, notes: 'true: the local player is out of the club, which the client
-        drops with $Club_LocalPlayerRemoved; false or absent: the club is added or replaced in the cache (FACT FUN_1402357c0)'}
+        drops with $Club_LocalPlayerRemoved; false or absent: the club is added or replaced in the cache (FUN_1402357c0)'}
 DO_NOT_DISTURB:
   fields: [{num: 0, name: on, kind: bool, optional: true, notes: 'the mode asked (/dnd sends the opposite of the client''s), and
-        the mode the answer sets (FACT FUN_14046acb0, FUN_14024dfa0)'}]
+        the mode the answer sets (FUN_14046acb0, FUN_14024dfa0)'}]
 DO_NOT_DISTURB_STATUS:
   fields:
     - {num: 0, name: unknown_0, kind: string, optional: true, sensitive: personal}
@@ -1007,7 +1005,7 @@ EXE_08EC16F1:
       kind: result
       optional: true
       sensitive: personal
-      notes: Result from the 103-457 exe's writer FUN_1409f7300, the Result writer; no descriptor was found (FACT, protocol/seeds/exe-103-457/messages.json)
+      notes: Result from the 103-457 exe's writer FUN_1409f7300, the Result writer; no descriptor was found (protocol/seeds/exe-103-457/messages.json)
 EXE_08FB6893:
   fields:
     - {num: 0, name: unknown_0, kind: int, int: i64, optional: true}
@@ -1169,9 +1167,8 @@ EXE_0A39720B:
       name: unknown_1
       kind: bytes
       optional: true
-      notes: the column bytes of a WORLD_ZONE_STATE element, which the client hands to the map column its f0 names (FACT, FUN_140527140,
-        FUN_140935700; this type as the element INFERRED, docs/research/protocol-map/encoding.md section 2.1); marked none
-        by the policy of step 1.4
+      notes: the column bytes of a WORLD_ZONE_STATE element, which the client hands to the map column its f0 names (FUN_140527140,
+        FUN_140935700; this type as the element inferred); marked none by the policy of step 1.4
 EXE_0A55C26E:
   fields:
     - {num: 0, name: unknown_0, kind: int, int: i64, optional: true}
@@ -1794,12 +1791,12 @@ FRIEND_ADD:
 FRIEND_ERROR:
   fields:
     - {num: 0, name: code, kind: int, int: i32, optional: true, notes: '0 $FriendError_AddFriendTargetDND, 1 _TargetDoesNotExist, 2
-        _RelationshipExists, 3 _AlreadyFriends, 4 _PendingAccept, 5 _AddedIgnore, 6 _SelfFriend1 to 6 at random (FACT FUN_14024e050)'}
+        _RelationshipExists, 3 _AlreadyFriends, 4 _PendingAccept, 5 _AddedIgnore, 6 _SelfFriend1 to 6 at random (FUN_14024e050)'}
     - {num: 1, name: name, kind: string, optional: true, sensitive: personal, notes: 'the line''s {0}, the player named'}
 FRIEND_SET_STATE:
   fields:
     - {num: 0, name: account, kind: int, int: i64, optional: true, notes: 'the entry''s SOCIAL_ENTRY f1'}
-    - {num: 1, name: state, kind: int, int: i32, optional: true, notes: '3 accept, 4 decline or cancel, 5 remove (FACT)'}
+    - {num: 1, name: state, kind: int, int: i32, optional: true, notes: '3 accept, 4 decline or cancel, 5 remove'}
 FRIEND_STATUS:
   fields:
     - {num: 0, name: unknown_0, kind: int, int: i64, optional: true}
@@ -1851,26 +1848,23 @@ PVP_INVITE:
   fields:
     - {num: 0, name: code, kind: int, int: i32, optional: true, notes: 'a PvP team invite''s outcome: 0 accepted (to the invitee:
         $PVPInviteAccepted, then OnJoinPVPResponse), 2 $PVPInvitePlayerNotFound, 3 $PVPInviteBusy, 4 $FailForDND,
-        5 $WorldAccessDenied, 12 $PVPInviteRejected, 13 $PVPInviteAlreadyInPVP, 15 $PVPInvitePlayerLeftTeam (FACT FUN_140255610)'}
-    - {num: 1, name: name, kind: string, optional: true, sensitive: personal, notes: 'the other player, the texts'' {0} (FACT
-        FUN_140255610)'}
-    - {num: 2, name: invite, kind: int, int: i64, optional: true, notes: 'the invite, OnJoinPVPResponse''s first (FACT
-        FUN_140255610)'}
+        5 $WorldAccessDenied, 12 $PVPInviteRejected, 13 $PVPInviteAlreadyInPVP, 15 $PVPInvitePlayerLeftTeam (FUN_140255610)'}
+    - {num: 1, name: name, kind: string, optional: true, sensitive: personal, notes: 'the other player, the texts'' {0} (FUN_140255610)'}
+    - {num: 2, name: invite, kind: int, int: i64, optional: true, notes: 'the invite, OnJoinPVPResponse''s first (FUN_140255610)'}
     - {num: 3, name: player, kind: int, int: i64, optional: true, notes: 'code 0 goes on only when it is the own player''s id
-        (FACT FUN_140255610; INFERRED the account''s, the social id)'}
-    - {num: 4, name: unknown_4, kind: string, optional: true, sensitive: personal, notes: 'OnJoinPVPResponse''s third (FACT)'}
-    - {num: 5, name: unknown_5, kind: int, int: i64, optional: true, notes: 'OnJoinPVPResponse''s second (FACT)'}
+        (FUN_140255610; inferred the account''s, the social id)'}
+    - {num: 4, name: unknown_4, kind: string, optional: true, sensitive: personal, notes: 'OnJoinPVPResponse''s third'}
+    - {num: 5, name: unknown_5, kind: int, int: i64, optional: true, notes: 'OnJoinPVPResponse''s second'}
 PVP_INVITE_EXPIRED:
   fields:
-    - {num: 0, name: code, kind: int, int: i32, optional: true, notes: '3 shows $PVPInviteExpired, any other nothing (FACT
-        FUN_1402560e0)'}
-    - {num: 1, name: name, kind: string, optional: true, sensitive: personal, notes: 'the text''s {0} (FACT FUN_1402560e0)'}
+    - {num: 0, name: code, kind: int, int: i32, optional: true, notes: '3 shows $PVPInviteExpired, any other nothing (FUN_1402560e0)'}
+    - {num: 1, name: name, kind: string, optional: true, sensitive: personal, notes: 'the text''s {0} (FUN_1402560e0)'}
     - {num: 2, name: unknown_2, kind: int, int: i64, optional: true}
     - {num: 3, name: unknown_3, kind: int, int: i64, optional: true}
 PVP_INVITE_RESULT:
   fields:
     - {num: 0, name: invite, kind: int, int: i64, optional: true, notes: 'an incoming PvP team invite, queued once by it and
-        answered by RespondToPVPInvite (invite, code) (FACT FUN_140256390, FUN_140255610)'}
+        answered by RespondToPVPInvite (invite, code) (FUN_140256390, FUN_140255610)'}
     - {num: 1, name: inviter_name, kind: string, optional: true, sensitive: personal}
     - {num: 2, name: unknown_2, kind: string, optional: true, sensitive: personal}
     - {num: 3, name: unknown_3, kind: int, int: i64, optional: true}
@@ -1887,7 +1881,7 @@ REPORT_SPAM:
   fields:
     - {num: 0, name: name, kind: string, optional: true, sensitive: personal, notes: the reported player's name}
     - {num: 1, name: line, kind: string, optional: true, sensitive: personal, free_text: true, notes: 'a second string the chat menu
-        keeps of the clicked line (FACT FUN_1404c0190); INFERRED the line itself'}
+        keeps of the clicked line (FUN_1404c0190); inferred the line itself'}
 REQUEST_FAILED:
   fields:
     - {num: 0, name: unknown_0, kind: int, int: i64, optional: true}
@@ -1895,16 +1889,16 @@ REQUEST_FAILED:
 SLASH_COMMAND:
   fields:
     - {num: 0, name: command, kind: string, optional: true, sensitive: personal, notes: 'the typed command''s name, lowercased;
-        one the client has no command of its own for, so any word typed after a slash (FACT FUN_14043f280, FUN_140404650)'}
+        one the client has no command of its own for, so any word typed after a slash (FUN_14043f280, FUN_140404650)'}
     - {num: 1, name: arguments, kind: string, optional: true, sensitive: personal, free_text: true, notes: 'the rest of the
-        typed line after the name, trimmed (FACT FUN_14043f280)'}
+        typed line after the name, trimmed (FUN_14043f280)'}
 SLASH_COMMAND_LIST:
   fields:
     - {num: 0, name: commands, kind: list, items: {kind: string}, optional: true, sensitive: personal, notes: 'the server''s command names, which
-        the chat autocomplete adds to the client''s own (FACT FUN_1403076f0)'}
-    - {num: 1, name: unknown_1, kind: list, items: {kind: struct}, optional: true, notes: not read by the client (FACT FUN_1403076f0)}
+        the chat autocomplete adds to the client''s own (FUN_1403076f0)'}
+    - {num: 1, name: unknown_1, kind: list, items: {kind: struct}, optional: true, notes: not read by the client (FUN_1403076f0)}
 SLASH_COMMAND_LIST_REQUEST:
-  fields: [{num: 0, name: unknown_0, kind: int, int: i32, optional: true, notes: 0 (FACT FUN_1403077f0)}]
+  fields: [{num: 0, name: unknown_0, kind: int, int: i32, optional: true, notes: 0 (FUN_1403077f0)}]
 SOCIAL_CHANGE:
   fields:
     - {num: 0, name: unknown_0, kind: string, optional: true, sensitive: personal}
@@ -1924,34 +1918,33 @@ WORLD_COLUMN_REQUEST:
       kind: int
       int: i32
       optional: true
-      notes: the missing column's origin x, in blocks, a multiple of 16 (FACT, the builder)
+      notes: the missing column's origin x, in blocks, a multiple of 16 (the builder)
     - {num: 1, name: unknown_1, kind: int, int: i32, optional: true, notes: 'its origin z, in blocks'}
   notes: 'Layout read from Trove_x64.exe of STABLE-103-457-A-339204: field numbers and kinds from the type''s reader, writer
-    and descriptors (FACT); the meaning from its builder (FACT, see the type''s notes in types.yaml): the client lacks the
+    and descriptors; the meaning from its builder (see the type''s notes in types.yaml): the client lacks the
     map column at (x, z) and holds the four beside it.'
-  cite: protocol/seeds/exe-103-457/messages.json; docs/research/protocol-map/messages.md
+  cite: protocol/seeds/exe-103-457/messages.json
 WORLD_FULL:
   fields:
     - {num: 0, name: unknown_0, kind: int, int: i64, optional: true}
     - {num: 1, name: unknown_1, kind: int, int: i64, optional: true}
 WORLD_INVITE:
   fields:
-    - {num: 0, name: inviter, kind: int, int: i64, optional: true, notes: 'the inviter''s social id, the queue''s key (FACT FUN_140256690)'}
+    - {num: 0, name: inviter, kind: int, int: i64, optional: true, notes: 'the inviter''s social id, the queue''s key (FUN_140256690)'}
     - {num: 1, name: inviter_name, kind: string, optional: true, sensitive: personal, notes: 'the prompt''s {0}, and the name its
-        JOIN sends in JoinPlayer (FACT FUN_140254a30)'}
+        JOIN sends in JoinPlayer (FUN_140254a30)'}
     - {num: 2, name: world_name, kind: string, optional: true, sensitive: personal, notes: 'the prompt''s {1}, localized when a key
-        (FACT FUN_140254a30)'}
+        (FUN_140254a30)'}
     - {num: 3, name: unknown_3, kind: string, optional: true, sensitive: personal}
-    - {num: 4, name: unknown_4, kind: int, int: i64, optional: true, notes: INFERRED the world's id}
-    - {num: 5, name: difficulty, kind: int, int: i32, optional: true, notes: 'a Shadow Tower difficulty named after the world (FACT
-        FUN_140254a30)'}
+    - {num: 4, name: unknown_4, kind: int, int: i64, optional: true, notes: Inferred the world's id}
+    - {num: 5, name: difficulty, kind: int, int: i32, optional: true, notes: 'a Shadow Tower difficulty named after the world (FUN_140254a30)'}
     - {num: 6, name: unknown_6, kind: int, int: i32, optional: true}
 WORLD_JOIN_RESULT:
   fields:
     - {num: 0, name: code, kind: int, int: i32, optional: true, notes: '1 $JoinInvitationSent, 0 2 14 $CannotJoinTarget, 3 a cooldown
         ($AbilityCooldown with f3 above 0, else $ActionDisabled), 4 $FailForDND, 5 $WorldAccessDenied, 6 $WorldFullError, 7 no line,
         8 $ServersLocked, 9 _Blocked, 10 _RequirementsNotMet, 11 _LacksPrivilege, 12 _NotInvited, 13 $WorldPVPRestricted, 16 and
-        17 delve restrictions, 18 $Delve_TargetCannotPvPWhileDelveQueued, 19 $WorldAccessDenied_TutorialWorld (FACT FUN_1402568e0)'}
+        17 delve restrictions, 18 $Delve_TargetCannotPvPWhileDelveQueued, 19 $WorldAccessDenied_TutorialWorld (FUN_1402568e0)'}
     - {num: 1, name: unknown_1, kind: int, int: i64, optional: true}
     - {num: 2, name: unknown_2, kind: int, int: i64, optional: true}
     - {num: 3, name: unknown_3, kind: int, int: i32, optional: true}

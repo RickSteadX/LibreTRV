@@ -9,7 +9,6 @@ use std::sync::OnceLock;
 use libretrv_codec::bytes::Bytes;
 use libretrv_codec::schema::{Catalog, SchemaSet};
 
-/// The workspace root.
 pub fn workspace() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..")
 }
@@ -78,9 +77,9 @@ pub fn temp_set(
     SchemaSet::load(&set_dir).unwrap_or_else(|err| panic!("{err}"))
 }
 
-/// A set whose top-level `HOLDER` (type 1) holds a `CHAT` struct (inner type 0x100, embedded only) with a
-/// personal text, a list of them, a double, a struct marked personal whose type the set does not name, a
-/// list of account ids and a struct marked secret.
+/// A set whose top-level `HOLDER` (type 1) holds a `CHAT` struct (inner type 0x100, embedded only)
+/// with a personal text. It also holds a list of them, a double and a struct marked personal whose
+/// type the set does not name. Last are a list of account ids and a struct marked secret.
 pub fn struct_set(dir: &std::path::Path) -> SchemaSet {
     temp_set(
         dir,

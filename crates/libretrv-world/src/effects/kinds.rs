@@ -1,24 +1,14 @@
-//! Where the kinds' own rules meet the store: the state each kind keeps on a held effect, and the
-//! start and end of a stun ([`super::stun`]) and of a damage over time ([`super::dot`]) at the
-//! store's add and end, a taunt's end ([`super::taunt`]), those of fuel tiers, which follow their
-//! pool's changes too, and those of an energy set (0x7D8), each a set of its player holder's
-//! energy, told to it when the whole number changed and heard by its triggers then, its start's
-//! heard always (ours: a switch back in at 0 energy ends a form left on), its end at a bulk end, a
-//! class switch's, a death's or a leave's, setting nothing (ours: a class switch leaves the next
-//! class its energy), and of a grapple's attach (0x27E), which holds its owner's grapple
-//! (`Sim::hold_grapple`), and the starts of a ride trigger (0x5A) and a block trigger (0x310),
-//! their fires at their adds (`super::trigger`). A cooldown watcher (0x2B0) on a player hears, at
-//! the effects' next tick, its add while the cooldown of its key runs, no charge and time left, and
-//! each start of it, which apply its s1 through CanApply, cast as s1 says, its child, and each
-//! completion, which ends its children, told, in the order the cooldowns went (FACT
-//! `FUN_14065dae0`, `FUN_14065c660`, `FUN_14065d930`, the listener slots `0x14065d830` and
-//! `0x14065d7b0`; the key compared as [`prefab_key`]s, the exe's without case); a mob's hears
-//! nothing (FACT: it needs 0x112). A shield ([`super::shield`]) needs no start of its own beyond
-//! its state: it acts in the instance's hit application, as a death-save block (0x2C4) does in
-//! `Sim::wound`. A player's first no-ride (0x300) and the end of its last tell it
-//! [`WorldEvent::RideBlocked`], which trvd keeps its rides to.
-//! A tier manager (0x37E) puts on and takes off its tiers' effects as fuel tiers do, and its end
-//! ends them ([`super::tiers`]).
+//! Where the kinds' own rules meet the store. It holds the state each kind keeps on a held
+//! effect. It covers the start and end of a stun ([`super::stun`]) and of a damage over time
+//! ([`super::dot`]) at the store's add and end. It covers a taunt's end ([`super::taunt`]), and
+//! those of fuel tiers, which follow their pool's changes too. It covers those of an energy set
+//! (0x7D8), each a set of its player holder's energy. The set is sent to it when the whole number
+//! changed and heard by its triggers then. Its start's is heard always (a switch back in at 0
+//! energy ends a form left on). Its end at a bulk end, a class switch's, a death's or a leave's
+//! sets nothing (a class switch leaves the next class its energy). It covers those of a grapple's
+//! attach (0x27E), which holds its owner's grapple (`Sim::hold_grapple`). Last come the starts of
+//! a ride trigger (0x5A) and a block trigger (0x310), their fires at their adds
+//! (`super::trigger`).
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -36,11 +26,11 @@ use crate::events::{EntityId, Outgoing, WorldEvent};
 use crate::instance::{Landed, Sim};
 
 impl KindState {
-    /// The state of an effect of kind `detail` added at `start`: a damage over time's first tick
-    /// ([`super::dot::first_tick`]), a stun holding, a shield registered with no hit counted, a
-    /// periodic self-apply's, spawner's or converter's first fire ([`super::periodic`]) or a
-    /// drain's first take, at its start ([`super::drain`]), a taunt's first find
-    /// ([`super::taunt`]), a scale by health's factor (`super::scale`).
+    /// The state of an effect of kind `detail` added at `start`. It may be a damage over time's
+    /// first tick ([`super::dot::first_tick`]), a stun holding, or a shield registered with no
+    /// hit counted. It may be a periodic self-apply's, spawner's or converter's first fire
+    /// ([`super::periodic`]), or a drain's first take, at its start ([`super::drain`]). Or it is
+    /// a taunt's first find ([`super::taunt`]) or a scale by health's factor (`super::scale`).
     #[must_use]
     pub(crate) fn starting(found: &Prefab, start: Instant) -> Self {
         let Some(component) = &found.effect else {
@@ -145,7 +135,7 @@ impl Sim {
         }
     }
 
-    /// The polymorph `holder` wears, its newest held one the engine runs (FACT `FUN_14072afc0`
+    /// The polymorph `holder` wears, its newest held one the engine runs (`FUN_14072afc0`
     /// writes its rig over the last).
     #[must_use]
     pub(crate) fn form(&self, holder: EntityId) -> Option<&Polymorph> {
@@ -156,10 +146,10 @@ impl Sim {
         forms.last()
     }
 
-    /// Whether `effect`, past its end, is a polymorph its player holder keeps: while the player is
-    /// mounted, or runs a live use whose slot type is not one of [`POLYMORPH_FREE_USE_SLOTS`]
-    /// (FACT `FUN_14072b8d0`; its third hold, fishing, trvd keeps no state of; ours: a use of no
-    /// slot type holds nothing).
+    /// Whether `effect`, past its end, is a polymorph its player holder keeps. It keeps it while
+    /// the player is mounted, or runs a live use whose slot type is not one of
+    /// [`POLYMORPH_FREE_USE_SLOTS`] (`FUN_14072b8d0`). Its third hold, fishing, trvd keeps no
+    /// state of. A use of no slot type holds nothing.
     pub(crate) fn holds_form(&self, effect: &Effect) -> bool {
         let form = self
             .content
@@ -200,7 +190,7 @@ impl Sim {
     }
 
     /// A begin of `holder`'s item of `slot_type`: each slot swap it holds that plays that slot type
-    /// with its f2 gives the picker back (module docs).
+    /// with its f2 gives the picker back.
     pub(crate) fn give_back_swaps(&mut self, holder: EntityId, slot_type: i64) {
         let gives_back = |prefab: &str| {
             let swap = self.content.prefabs.get(prefab).and_then(Prefab::slot_swap);
@@ -220,8 +210,8 @@ impl Sim {
     }
 
     /// A begin of `holder`'s item `item`: unless the item catalog tags it
-    /// [`NO_INTERACTION_DESPAWN`], each held 0x5C with s1.f6 ends at the next tick (module docs;
-    /// an item the catalog lacks holds no tag).
+    /// [`NO_INTERACTION_DESPAWN`], each held 0x5C with s1.f6 ends at the next tick
+    /// (an item the catalog lacks holds no tag).
     pub(crate) fn despawn_at_begin(&mut self, holder: EntityId, item: &str) {
         let item = self.content.items.get(&prefab_key(item));
         let tags = item.map_or(&[][..], |def| &def.tags[..]);
@@ -250,7 +240,7 @@ impl Sim {
     }
 
     /// A told `change`, old to new, of `holder`'s pool of `kind`: each fuel tiers of that type it
-    /// holds follows it (module docs).
+    /// holds follows it.
     pub(crate) fn follow_tiers(
         &mut self,
         (holder, kind): (EntityId, u32),
@@ -269,9 +259,9 @@ impl Sim {
         events
     }
 
-    /// The listener of the fuel tiers `id` at a change from `old` to `new` (FACT `FUN_1406dea80`): a
-    /// tier whose level the change crosses up, or one below `old` it falls to, goes on; with s1.f2
-    /// each such tier, else the last of them with every other off, and a drop takes off a tier
+    /// The listener of the fuel tiers `id` at a change from `old` to `new` (`FUN_1406dea80`). A
+    /// tier whose level the change crosses up, or one below `old` it falls to, goes on. With s1.f2
+    /// each such tier goes on, else the last of them with every other off. A drop takes off a tier
     /// above `new`.
     fn cross_tiers(
         &mut self,
@@ -304,9 +294,9 @@ impl Sim {
     }
 
     /// Puts on the tier `index`'s `effects` of the fuel tiers or tier manager `id`, each as a
-    /// hit's, cast by its holder from `id` (FACT `FUN_1406deda0` → `FUN_1406c21c0`), its child, so
-    /// that a stats one tells its mods alone (`super`); their spawns wait for the tick
-    /// ([`crate::fuel`]).
+    /// hit's. Each is cast by its holder from `id` (`FUN_1406deda0` -> `FUN_1406c21c0`) as its
+    /// child, so that a stats one tells its mods alone (`super`). Their spawns wait for the
+    /// tick ([`crate::fuel`]).
     pub(super) fn put_on_tier(
         &mut self,
         id: EntityId,
@@ -340,8 +330,8 @@ impl Sim {
         }
     }
 
-    /// Takes off what the tier `index` of the fuel tiers or tier manager `id` put on (FACT
-    /// `FUN_1406debf0`).
+    /// Takes off what the tier `index` of the fuel tiers or tier manager `id` put on
+    /// (`FUN_1406debf0`).
     pub(super) fn take_off_tier(&mut self, id: EntityId, index: usize, events: &mut Vec<Outgoing>) {
         let put = (self.effects.get_mut(id)).and_then(|tiers| tiers.state.tiers.remove(&index));
         for effect in put.into_iter().flatten() {
@@ -349,7 +339,7 @@ impl Sim {
         }
     }
 
-    /// The held fuel tiers `id` applied again at `now` (ours): what its
+    /// The held fuel tiers `id` applied again at `now`: what its
     /// tiers put on comes off and its start runs again, so that the tier its pool meets goes on
     /// fresh.
     pub(super) fn restart_tiers(&mut self, id: EntityId, now: Instant, events: &mut Vec<Outgoing>) {
@@ -370,7 +360,7 @@ impl Sim {
     }
 
     /// Whether `holder` holds fuel tiers with s1.f4 one of whose tiers is on, so that it begins
-    /// nothing (FACT `FUN_1406deda0`; until the tier comes off, INFERRED).
+    /// nothing until the tier comes off (`FUN_1406deda0`).
     pub(crate) fn tiers_hold(&self, holder: EntityId) -> bool {
         let holds = |prefab: &str| {
             let tiers = (self.content.prefabs.get(prefab)).and_then(Prefab::fuel_tiers);
@@ -429,7 +419,7 @@ impl Sim {
         self.effects.spawns.extend(fired.spawns);
     }
 
-    /// Sets the energy of `holder`, where it is a player, to `value` (module docs): at a start, at
+    /// Sets the energy of `holder`, where it is a player, to `value`: at a start, at
     /// `start`, heard whether it changed or not; at an end, as the tick left it.
     fn set_energy(
         &mut self,
@@ -493,8 +483,8 @@ impl Sim {
     }
 
     /// Tells the player holder of the no-ride `effect`, just added (`on`) or ended, that its rides
-    /// are blocked, when it is its first held one, or free, when none is left: on every end path,
-    /// a silent one too, whose gone session drops it.
+    /// are blocked, when it is its first held one. Or it tells it they are free, when none is
+    /// left. This runs on every end path, a silent one too, whose gone session drops it.
     fn tell_ride_block(&self, effect: &Effect, on: bool, events: &mut Vec<Outgoing>) {
         if effect.component != NO_RIDE_COMPONENT {
             return;
@@ -515,7 +505,7 @@ impl Sim {
     }
 
     /// The cooldown watcher `watcher` just added: due at the next tick when its player holder's
-    /// cooldown of its key runs, and deaf to what that cooldown did before it (module docs).
+    /// cooldown of its key runs, and deaf to what that cooldown did before it.
     fn watch_added(&mut self, watcher: &Effect) {
         let Some((_, key)) = watch_of(self.content.prefabs.get(&watcher.prefab)) else {
             return;
@@ -530,7 +520,7 @@ impl Sim {
         self.effects.watches.push((watcher.id, running, before));
     }
 
-    /// The cooldown watchers' part of the effects' tick at `now` (module docs): what their fires
+    /// The cooldown watchers' part of the effects' tick at `now`: what their fires
     /// and ends tell; their spawns wait for the tick's.
     pub(super) fn hear_cooldowns(&mut self, now: Instant) -> Vec<Outgoing> {
         let mut watched: BTreeMap<EntityId, Vec<Watched>> = BTreeMap::new();
@@ -582,7 +572,7 @@ impl Sim {
     }
 
     /// The fire of the cooldown watcher `watcher` on `holder` at `now`: `applies` goes on it
-    /// through CanApply, its child (module docs).
+    /// through CanApply, its child.
     fn fire_watch(
         &mut self,
         (watcher, holder): (EntityId, EntityId),

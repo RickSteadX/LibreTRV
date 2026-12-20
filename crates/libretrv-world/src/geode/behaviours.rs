@@ -1,28 +1,4 @@
-//! The critters' species behaviours (G7c, plan §2): their brains and what their own prefabs do.
-//!
-//! - **Who is a critter.** A creature of a cave whose prefab holds the tag
-//!   [`CRITTER_TAG`]: the nine critters and the howlug's babies (FACT, the install's 0xD4 f0;
-//!   gap-1-9 §6). [`tick`] gives each one its brain ([`crate::mobs::Critter`]) before its first
-//!   think: a `skittish`'s escape, a `wanderer`'s idlewander from its 0xDE, a chasing kind's the
-//!   engine's `meleeBoss` numbers (OBSERVED gap-1-9 §5, their states' params). Nothing outside a
-//!   cave changes.
-//! - **Harmless.** A critter's melee never lands ([`crate::mobs`]' `harmless`), and a hit of its
-//!   chain that deals nothing on a player is still felt (`grazed`): the critter's
-//!   `OnDamageDealt` of 0, the push its hit's knockback gives at 0 damage, and `CancelFishing`,
-//!   to that player (OBSERVED mobs-critters §4: the gleemur's frame, push (−0.5, 2.5, −0.02),
-//!   which `crate::combat::knockback` gives its f9 1, f10 0.1, f14 0.1, f23 0.5; the
-//!   cragglepod's, with no push).
-//! - **Species behaviours** are the prefabs' own chains, the engine's: the gleemur's knock aoe,
-//!   the cragglepod's shot and milk, the jelotl's N-Charge aura (an energy restore, which mode 3
-//!   routes to an explorer's N-Charge, G2c; not checked), the zepperay's and howlug's fuel
-//!   managers. The qubrik's
-//!   antigravity aura (a 0x108 of 1 s) applies `behavior_qubrik_filter_antigravity`, whose own
-//!   finder's filter and sort are the class `null`, which the engine does not run elsewhere: in a
-//!   cave it is no filter and no sort ([`NULL_CLASS`], [`runs`]), and such a fire's targets are
-//!   that finder's about the holder, the holder kept (`null_found`), so the qubrik holds its
-//!   own converter (INFERRED gap-2-8 §3.2: the holder is the qubrik in 36 of 37 acts, and its
-//!   puts follow at the next second's fire after each 8 s restore). Its block, of an anchor kind,
-//!   joins the block catalog with its body ([`converted_blocks`]).
+//! Runs the critters' species behaviours: their brains and what their own prefabs do.
 
 use std::time::Instant;
 
@@ -38,23 +14,22 @@ use crate::events::{EntityId, Outgoing, WorldEvent};
 use crate::instance::{Hit, Instance, Sim};
 use crate::mobs::{Critter, Escape, Idle, WANDER_RADIUS, WANDER_TURNS, WANDER_WALKS};
 
-/// The tag every critter's prefab holds (FACT gap-1-9 §6: the nine critters and
+/// The tag every critter's prefab holds (the nine critters and
 /// `behavior_howlug_baby`, and no other creature).
 pub const CRITTER_TAG: &str = "noMilkGeodeCritter";
 
-/// The finder class that is no filter and no sort in a cave (module docs).
+/// The finder class that is no filter and no sort in a cave.
 pub const NULL_CLASS: &str = "null";
 
-/// A `skittish` brain's idlewander: {radius 0.002, walks 0, turns 1} (OBSERVED gap-1-9 §5, the
-/// froleek's full58).
+/// A `skittish` brain's idlewander: {radius 0.002, walks 0, turns 1}.
 const SKITTISH_IDLE: [f32; 3] = [0.002, 0.0, 1.0];
 
 /// A `wanderer` brain's idlewander radius where its 0xDE f2 is left out; its {radius, walks,
-/// turns} are its 0xDE {f2, f1, f0} (OBSERVED gap-1-9 §5: the jelotl's full58 params {8.0, 0.25,
+/// turns} are its 0xDE {f2, f1, f0} (captured: the jelotl's full58 params {8.0, 0.25,
 /// 0.0}, its prefab's f2 an f32 8.0).
 const WANDERER_RADIUS: f32 = 8.0;
 
-/// The walking pace a brain holds where its 0x56 leaves f12 out (FACT, the schema's default).
+/// The walking pace a brain holds where its 0x56 leaves f12 out (the schema's default).
 const IDLE_PACE: f32 = 0.3;
 
 /// What a critter's hit on a player that deals nothing tells it (`grazed`).
@@ -71,7 +46,7 @@ pub enum CritterEvent {
     },
 }
 
-/// Whether `prefab` is a critter's (module docs).
+/// Whether `prefab` is a critter's.
 #[must_use]
 pub fn is_critter(prefab: &Prefab) -> bool {
     prefab
@@ -80,7 +55,7 @@ pub fn is_critter(prefab: &Prefab) -> bool {
         .any(|tag| tag.eq_ignore_ascii_case(CRITTER_TAG))
 }
 
-/// The brain of a critter of `prefab` (module docs).
+/// The brain of a critter of `prefab`.
 #[must_use]
 pub fn critter_of(prefab: &Prefab) -> Critter {
     let pace = prefab.idle_pace.unwrap_or(IDLE_PACE);
@@ -107,7 +82,7 @@ pub fn critter_of(prefab: &Prefab) -> Critter {
 }
 
 /// Whether the chain from `path` runs in a cave: the engine's whole, or but for its finders'
-/// [`NULL_CLASS`] (module docs).
+/// [`NULL_CLASS`].
 #[must_use]
 pub fn runs(path: &str, prefabs: &Prefabs) -> bool {
     let mut ready = Readiness::of_chain(path, prefabs);
@@ -118,14 +93,14 @@ pub fn runs(path: &str, prefabs: &Prefabs) -> bool {
 }
 
 /// Whether a finder's filter class `name` passes every candidate in `sim`'s world: the
-/// [`NULL_CLASS`] in a cave's (module docs).
+/// [`NULL_CLASS`] in a cave's.
 pub(crate) fn passes_all(sim: &Sim, name: &str) -> bool {
     sim.world_type == super::WORLD_TYPE && name.eq_ignore_ascii_case(NULL_CLASS)
 }
 
 /// The targets of a 0x108 fire of `holder` in a cave whose applied effect has a finder of the
-/// [`NULL_CLASS`]: that finder's, about the holder, the holder kept (module docs); `None` for any
-/// other fire, which finds as the engine's.
+/// [`NULL_CLASS`]. They are that finder's, about the holder, with the holder kept. `None` for
+/// any other fire, which finds as the engine's.
 pub(crate) fn null_found(
     sim: &mut Sim,
     holder: EntityId,
@@ -142,10 +117,10 @@ pub(crate) fn null_found(
     null.then(|| finder::find_leaving(sim, holder, finder, leaves, now))
 }
 
-/// The blocks of an anchor kind ([`ANCHOR_TYPES`](libretrv_content::tables::ANCHOR_TYPES)) that
-/// a converter run in a cave puts, the qubrik's `anti_gravity_up` (kind 174), each with its cell's
-/// body, its 0x64 material's f2 (FACT gap-2-8 §2.2: every 174 put carries it): the block catalog
-/// leaves anchor kinds to the objects, so without these the converter would put nothing.
+/// The blocks of an anchor kind ([`ANCHOR_TYPES`](libretrv_content::tables::ANCHOR_TYPES)) that a
+/// converter run in a cave puts, the qubrik's `anti_gravity_up` (kind 174). Each comes with its
+/// cell's body, its 0x64 material's f2 (every 174 put carries it). The block catalog leaves anchor
+/// kinds to the objects, so without these the converter would put nothing.
 pub fn converted_blocks(
     install: &Install,
     prefabs: &Prefabs,
@@ -201,7 +176,7 @@ pub fn tick(instance: &mut Instance, _now: Instant) -> Vec<Outgoing> {
     Vec::new()
 }
 
-/// A critter's hit `hit` on the player `target` at `feet` that dealt nothing (module docs): what
+/// A critter's hit `hit` on the player `target` at `feet` that dealt nothing: what
 /// that player is told, nothing for any other hit.
 pub(crate) fn grazed(sim: &Sim, hit: &Hit<'_>, target: EntityId, feet: [f32; 3]) -> Vec<Outgoing> {
     let dealer = &hit.dealer;

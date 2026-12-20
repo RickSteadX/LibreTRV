@@ -1,15 +1,6 @@
 //! The Marketplace on the wire. The official market ran outside the world server, so the exe
 //! holds the client's side only: what it sends on its own 0x290 (f4 328), and what it reads back
-//! (FACT, its senders and readers).
-//!
-//! - A search is answered by `WORLD_MARKET_LISTINGS` ([`market_listings`]), the records written by
-//!   hand as the client's reader takes them.
-//! - The own 0x290 f0 holds the seller's 36 listing slots ([`own_listings`]); f1 and f3 hold the
-//!   saved filters, echoed as they came ([`filter_echo`]).
-//! - Every other request is answered by an `On<Request>Success` or `On<Request>Failure` net event
-//!   echoing its request id ([`market_success`], [`market_failure`], [`listing_details`]); a seller
-//!   is told of a sale by [`listing_purchased`].
-//! - A search's filter is read by [`search_filter`].
+//! (its senders and readers).
 
 use libretrv_codec::wire::{put_varint, zigzag_encode};
 use libretrv_codec::{Message, RawMessage, Secret};
@@ -25,32 +16,32 @@ use crate::world::net_event::{
     LISTING_PURCHASED, MARKET_COMPONENT_ID, PURCHASE_LISTING, Param,
 };
 
-/// The own entity's Marketplace (FACT, component 0x290, index 328).
+/// The own entity's Marketplace (component 0x290, index 328).
 const MARKET_COMPONENT: u64 = 0x290;
 
-/// The own 0x290 field of the saved search filter (FACT, `SetDefaultSearchFilters` stores into it).
+/// The own 0x290 field of the saved search filter (`SetDefaultSearchFilters` stores into it).
 pub const SEARCH_FILTERS_FIELD: u64 = 1;
 
-/// The own 0x290 field of the saved sell filter (FACT, `SetDefaultSellFilters` stores into it).
+/// The own 0x290 field of the saved sell filter (`SetDefaultSellFilters` stores into it).
 pub const SELL_FILTERS_FIELD: u64 = 3;
 
-/// "$Marketplace_GeneralFailure" (FACT, `FUN_1402eb890`: codes 1, 2 and any it does not name).
+/// "$Marketplace_GeneralFailure" (`FUN_1402eb890`: codes 1, 2 and any it does not name).
 pub const MARKET_GENERAL_FAILURE: i32 = 1;
 
-/// "$Marketplace_ServerUnavailable" (FACT, codes 5 and 12), trvd's answer to a store error.
+/// "$Marketplace_ServerUnavailable" (codes 5 and 12), trvd's answer to a store error.
 pub const MARKET_SERVER_UNAVAILABLE: i32 = 12;
 
-/// The search filter's class, `class_14054a0f0` (FACT, the 0x290 f1 object).
+/// The search filter's class, `class_14054a0f0` (the 0x290 f1 object).
 const SEARCH_FILTER_CLASS: &str = "class_14054a0f0";
 
-/// The sell filter's class, `class_14054a580` `{0: string currency}` (FACT, the 0x290 f3 object).
+/// The sell filter's class, `class_14054a580` `{0: string currency}` (the 0x290 f3 object).
 const SELL_FILTER_CLASS: &str = "class_14054a580";
 
-/// The answer to search `request` of the player whose account value is `account` (the value
-/// trvd puts in `WORLD_PERMISSION_STATE` f0, which the client checks against its player's +0x530
-/// and drops a mismatch on): `records`, and `collected`, the filter's f0, which the client applies
-/// itself (FACT, the handler `FUN_140203740`). f0 and f3 are left out when 0, as the official
-/// answers left f0 (OBSERVED).
+/// The answer to search `request` of the player whose account value is `account`. That is the
+/// value trvd puts in `WORLD_PERMISSION_STATE` f0, which the client checks against its player's
+/// +0x530 and drops a mismatch on. It holds `records`, and `collected`, the filter's f0, which the
+/// client applies itself (the handler `FUN_140203740`). f0 and f3 are left out when 0, as the
+/// official answers left f0.
 #[must_use]
 pub fn market_listings(
     request: i64,
@@ -60,7 +51,7 @@ pub fn market_listings(
 ) -> RawMessage {
     let tallied = crate::telemetry::lists::List::MarketListings;
     crate::telemetry::lists::listed(tallied, records.len(), None);
-    // FACT, the reader `FUN_14054a8d0`: a u32 LE count, then per record the quantity and the
+    // The reader `FUN_14054a8d0`: a u32 LE count, then per record the quantity and the
     // total price as zigzag varints, and the listing id, the item path and the currency path, each
     // with a varint length. The schema's MarketRecords gives a u8 length, wrong above 127 bytes.
     let mut blob = u32::try_from(records.len())
@@ -86,15 +77,8 @@ pub fn market_listings(
 }
 
 /// The own 0x290 f0 of a seller holding `listings` at Unix ms `now`: 36 elements of
-/// `class_1405fe180` (FACT, the ctor sizes it so), the first `open_slots` unlocked (f7 false),
+/// `class_1405fe180` (the ctor sizes it so), the first `open_slots` unlocked (f7 false),
 /// the rest at the client's defaults, locked.
-///
-/// A listing sits in its slot so: f0 its id, f1 the item, f2 the count, f3 the
-/// currency, f4 the price, f5 open and not expired (the client sends a cancel only then), f6 sold,
-/// f8 its end as a `timepoint` in Unix seconds, f9 expired or revoked (the client claims it
-/// back only then), f11 what a sale owes (the price less the cut plus the fee), −1 otherwise.
-/// A slot holding a listing is always unlocked, past `open_slots` too, so that a seller whose
-/// slots were cut keeps its listings in reach (ours).
 #[must_use]
 pub fn own_listings(open_slots: u32, listings: &[Listing], now: i64) -> Val {
     let mut slots: Vec<Obj> = (0..LISTING_SLOTS)
@@ -138,26 +122,13 @@ pub fn own_listings(open_slots: u32, listings: &[Listing], now: i64) -> Val {
 
 /// The own entity `own`'s update of its 0x290 field `field` to `value` whole: f0 the listings
 /// ([`own_listings`]), f1 or f3 a filter ([`filter_echo`]).
-///
-/// # Errors
-///
-/// [`BuildError`] when the value does not fit the field, a bug here.
 pub fn market_update(own: u64, field: u64, value: Val) -> Result<RawMessage, BuildError> {
     let mut delta = Delta::new(MARKET_COMPONENT)?;
     delta.set(field, value)?;
     Ok(delta_update(own, &delta))
 }
 
-/// The own entity `own`'s 0x290 at its entry: `slots` in f0 ([`own_listings`]) and f2 true. The
-/// official server sent `{f2: true}` at every entry (OBSERVED: 5 of 5 na and 6 aw entries, the own
-/// entity's first update after `WORLD_LOCAL_PLAYER_LOADED`). Its only reader is the component's
-/// after-read slot (FACT `FUN_140206fd0`): with f2 true it tells `$Marketplace_ItemSoldLogin`
-/// once, when a slot holds a sale (`FUN_1402064e0`); the window's opening reads it not. Sent with
-/// f0, the slots are there when it reads them.
-///
-/// # Errors
-///
-/// [`BuildError`] when the slots do not fit f0, a bug here.
+/// The own entity `own`'s 0x290 at its entry: `slots` in f0 ([`own_listings`]) and f2 true.
 pub fn market_at_entry(own: u64, slots: Val) -> Result<RawMessage, BuildError> {
     let mut delta = Delta::new(MARKET_COMPONENT)?;
     delta.set(0, slots)?;
@@ -165,7 +136,7 @@ pub fn market_at_entry(own: u64, slots: Val) -> Result<RawMessage, BuildError> {
     Ok(delta_update(own, &delta))
 }
 
-/// What trvd reads of a search's filter, `class_14054a0f0` (FACT, its ctor `FUN_14054a0f0`; the
+/// What trvd reads of a search's filter, `class_14054a0f0` (its ctor `FUN_14054a0f0`; the
 /// price sorting f5 and the unknown f4 and f6 are not read).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct SearchFilter {
@@ -216,9 +187,9 @@ pub fn search_filter(filter: &[u8]) -> Option<SearchFilter> {
 }
 
 /// The 0x290 value of a `SetDefaultSearchFilters` (`field` [`SEARCH_FILTERS_FIELD`]) or a
-/// `SetDefaultSellFilters` ([`SELL_FILTERS_FIELD`]) whose text parameter holds `filter`: the object
-/// as it came, for [`market_update`] (OBSERVED, the official server answered every search
-/// filter with an f1 delta); `None` for another field, or an object that does not read whole.
+/// `SetDefaultSellFilters` ([`SELL_FILTERS_FIELD`]) whose text parameter holds `filter`. It's the
+/// object as it came, for [`market_update`]. The official server answers every search filter with
+/// an f1 delta. `None` for another field, or an object that doesn't read whole.
 #[must_use]
 pub fn filter_echo(field: u64, filter: &[u8]) -> Option<Val> {
     let class = match field {
@@ -323,7 +294,7 @@ pub enum MarketAnswer<'a> {
     },
 }
 
-/// The own entity `own`'s answer to request `request` done (FACT, the readers `FUN_1407bd6e0`,
+/// The own entity `own`'s answer to request `request` done (the readers `FUN_1407bd6e0`,
 /// `FUN_1402043d0`, `FUN_140203f20` and `FUN_140204040`).
 #[must_use]
 pub fn market_success(own: u64, request: i64, answer: &MarketAnswer<'_>) -> RawMessage {
@@ -360,10 +331,10 @@ pub fn market_success(own: u64, request: i64, answer: &MarketAnswer<'_>) -> RawM
     net_event_message(own, name, &params, MARKET_COMPONENT_ID)
 }
 
-/// The own entity `own`'s answer to `kind`'s request `request` refused with `code`,
-/// in the reader's layout (FACT): `(req, int code)` for a search, `(req, int code, string, string,
-/// int)` for a purchase (`FUN_140204710`), `(req, int code, string)` for the rest
-/// (`FUN_140204620`), the texts empty (the client shows the code's own text).
+/// The own entity `own`'s answer to `kind`'s request `request` refused with `code`, in the
+/// reader's layout. A search gets `(req, int code)`, a purchase `(req, int code, string,
+/// string, int)` (`FUN_140204710`), the rest `(req, int code, string)` (`FUN_140204620`).
+/// The texts are empty: the client shows the code's own text.
 #[must_use]
 pub fn market_failure(own: u64, kind: MarketRequest, request: i64, code: i32) -> RawMessage {
     let mut params = vec![Param::Int64(request), Param::Int(code.into())];
@@ -375,10 +346,10 @@ pub fn market_failure(own: u64, kind: MarketRequest, request: i64, code: i32) ->
     net_event_message(own, kind.failure(), &params, MARKET_COMPONENT_ID)
 }
 
-/// The sell tab's price comparison for `item` in `currency`, answering request `request`: the
-/// lowest, mean and highest unit price of `prices` and the listings they come from, `count`, all 0
-/// when none (FACT, the reader `FUN_1402044d0`: `(req, string, string, float, float, float,
-/// int, bool)`, the bool false).
+/// The sell tab's price comparison for `item` in `currency`, answering request `request`. It gives
+/// the lowest, mean and highest unit price of `prices` and the listings they come from, `count`,
+/// all 0 when none. The reader is `FUN_1402044d0`: `(req, string, string, float, float, float,
+/// int, bool)`, the bool false.
 #[must_use]
 pub fn listing_details(
     own: u64,
@@ -402,7 +373,7 @@ pub fn listing_details(
 }
 
 /// `OnListingPurchased (id)` to the seller `own`: its client marks the slot sold, works out f11
-/// itself and shows "$Marketplace_ItemSold" (FACT, `FUN_140206340`).
+/// itself and shows "$Marketplace_ItemSold" (`FUN_140206340`).
 #[must_use]
 pub fn listing_purchased(own: u64, id: &str) -> RawMessage {
     net_event_message(own, LISTING_PURCHASED, &[text(id)], MARKET_COMPONENT_ID)
@@ -461,7 +432,7 @@ mod tests {
     }
 
     #[test]
-    fn the_market_answer_parses_as_the_client_reads_it() {
+    fn market_answer_parses_like_client() {
         // A search's answer: three records, one with an item path past 127 bytes.
         let long = format!("item/{}", "a".repeat(140));
         let records = [

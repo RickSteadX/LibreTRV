@@ -1,21 +1,24 @@
-# The frontier family's ground shapes (libretrv_world::adventure::shapes, docs/worldgen.md section 6). A row's key is a
+# The frontier family's ground shapes (libretrv_world::adventure::shapes). A row's key is a
 # biome path's last part or the family's biome name; a zone takes its path's row, else its family's, else its
 # data/biomes.yaml `ground` row (the legacy shape). Keys: shape, blend, tunnels, soil, wedge, plants, params.
 #
-# Fitted to the capture of 2026-11-26 (survey-frontier sections 2 to 6: frontier01 four worlds, 366 k natural block
-# columns; frontier02 effectively one world, 275 k) with the wg2 toolkit, OBSERVED unless marked: the numbers quoted are the
-# pure map columns' natural block columns (tests/fixtures/biome_acceptance/frontier.yaml), the parameters the fits to them.
-# The noises are trvd's value-noise fractals (`f` in the survey); the fits are statistical, not the official node trees.
+# Fitted to the capture (survey-frontier sections 2 to 6: frontier01 four worlds, 366 k natural
+# block columns; frontier02 effectively one world, 275 k) with the wg2 toolkit, seen unless marked.
+# The numbers quoted are the pure map columns' natural block columns
+# (tests/fixtures/biome_acceptance/frontier.yaml), the parameters the fits to them. The noises are
+# trvd's value-noise fractals (`f` in the survey). The fits are statistical, not the official node
+# trees.
 rows:
   # Alkali Flats and the Abandoned Boneyard (biome/frontier01): a near-flat plain with closed bowls, flat-topped desert-rock
   # mesas, a patchy rock stratum that shows at the coast, and a few flat-floored caves.
   frontier01:
     shape: mesa_plain
-    # How far its neighbours reach in, a fifth of it the fall-off (design 3.12 as built): the coast falls from ~79 to 66
-    # over the last 16 blocks with a rock beach on the lowest 10 (land side q50 at 0-1 / 4-5 / 8-11 / 12-15 blocks from
-    # the isles 66 / 68 / 75 / 78), while a higher land neighbour reaches 8-12 blocks in (87 / 83 / 80 / 79). Fitted: 32
-    # puts the coast at 58 / 65 / 69 / 72 under an interior of 75 and the land side at 87 / 85 / 82 / 81; 20 left the
-    # beach to 0.3 % of the columns (official 1.46 %).
+    # How far its neighbours reach in, a fifth of it the fall-off (design 3.12 as built). The coast
+    # falls from ~79 to 66 over the last 16 blocks with a rock beach on the lowest 10. The land
+    # side's q50 at 0-1 / 4-5 / 8-11 / 12-15 blocks from the isles is 66 / 68 / 75 / 78. A higher
+    # land neighbour reaches 8-12 blocks in (87 / 83 / 80 / 79). Fitted: 32 puts the coast at 58 /
+    # 65 / 69 / 72 under an interior of 75 and the land side at 87 / 85 / 82 / 81. 20 left the beach
+    # to 0.3 % of the columns (official 1.46 %).
     blend: 32
     # 3:0 under the soil on 22.8 % of the columns, a median 13 cells thick, deepest at the hex borders. The survey's
     # 30 - 1.75 e is the seam's thickness under the soil; as a depth from the top (design 2.2's form) it is about
@@ -32,11 +35,12 @@ rows:
           - {amp: 0.9, wave: 10, octaves: 2}
       # Closed bowls 21 a 100 k columns, a median 10 deep (to 19), 20-30 across, grass dishes, not tied to the mesas.
       bowls: {cell: 64, jitter: 0.8, presence: 0.85, radius: [10, 6], depth: [6, 8], fade: 12}
-      # Mesas 26.1 a 100 k columns on 4.9 % of the ground; footprint q10/50/90 32/129/424 columns, axis ratio q50 1.69;
-      # tops flat at 101-109 (q10/50/90 102/105/107) whatever the ground, a median 24 over it; nearest mesa q10/50/90
-      # 24/38/84 blocks (more regular than at random, with empty stretches: a jittered lattice thinned by a slow noise).
-      # Fitted: the survey's presence (0.9 at 256, a 0.7 ramp from -0.45) kept the nearest q90 at 50-56; tops one lower
-      # (100 + floor(4.5 (u + u'))) put the height over the plain at the official's.
+      # Mesas 26.1 a 100 k columns on 4.9 % of the ground. Footprint q10/50/90 32/129/424 columns,
+      # axis ratio q50 1.69. Tops flat at 101-109 (q10/50/90 102/105/107) whatever the ground, a
+      # median 24 over it. Nearest mesa q10/50/90 24/38/84 blocks (more regular than at random, with
+      # empty stretches: a jittered lattice thinned by a slow noise). Fitted: the survey's presence
+      # (0.9 at 256, a 0.7 ramp from -0.45) kept the nearest q90 at 50-56. Tops one lower (100 +
+      # floor(4.5 (u + u'))) put the height over the plain at the official's.
       mesas:
         cell: 48
         jitter: 0.65
@@ -50,10 +54,10 @@ rows:
         outline: {wave: 16}
         top: [100, 4.5]
         least: 4
-      # Desert rock at y 52-68 (top mode 64-65), the surface on 1.5 % of the columns and buried on 3.2 %, most of it near the
-      # sea. No natural ground lies under 60 and the low ground at 61-68 is rock-topped on 40-80 %, so where the plain dips
-      # under the rock's top the rock holds it up (ours: the coast's rock beach, the floors of deep bowls). Levels fitted
-      # to the two shares.
+      # Desert rock at y 52-68 (top mode 64-65), the surface on 1.5 % of the columns and buried on
+      # 3.2 %, most of it near the sea. No natural ground lies under 60, and the low ground at 61-68
+      # is rock-topped on 40-80 %. So where the plain dips under the rock's top the rock holds it up
+      # (the coast's rock beach, the floors of deep bowls). Levels fitted to the two shares.
       stratum:
         field: {wave: 160}
         level: 0.7
@@ -76,7 +80,7 @@ rows:
         ceiling: {y: 79, relief: 4, noise: {wave: 64}, rim: 5}
         roof: 4
         least: 6
-      # No mesa on a structure: within 8 blocks of a dungeon, shrine or lot the floors ease from the plain (ours, design 3.9).
+      # No mesa on a structure: within 8 blocks of a dungeon, shrine or lot the floors ease from the plain (design 3.9).
       keep_out: 8
   # The Desert of Secrets (biome/frontier02, the Master starting zone): a plateau with sharp straight-flanked ridges and a
   # flat-floored cave layer under them.
@@ -89,10 +93,11 @@ rows:
     # less what the cave layer takes of it.
     wedge: {depth: [42, 1.75], same_zone: 0.8}
     params:
-      # The plain under the ridges: q10/25/50/75/90 86/88/91/94/96, E|dh| 0.26/0.92/2.45/4.33 at lags 1/4/16/64, saturating
-      # by 64 (no regional offset). Fitted with the coast at its official width: the 48-block term's 8 gives 0.23 / 0.82 /
-      # 2.07 / 3.42 and surface q10/25/50/75 89/90/93/96 (6 gave 0.21 / 0.75 / 1.82 / 2.96 and 90/91/93/95; 9 joined more
-      # of the plateau to a taller neighbour's blend in 104+ strips along the border).
+      # The plain under the ridges: q10/25/50/75/90 86/88/91/94/96, E|dh| 0.26/0.92/2.45/4.33 at
+      # lags 1/4/16/64, saturating by 64 (no regional offset). Fitted with the coast at its official
+      # width: the 48-block term's 8 gives 0.23 / 0.82 / 2.07 / 3.42 and surface q10/25/50/75
+      # 89/90/93/96. 6 gave 0.21 / 0.75 / 1.82 / 2.96 and 90/91/93/95. 9 joined more of the plateau
+      # to a taller neighbour's blend in 104+ strips along the border.
       plain:
         base: 92
         terms:
@@ -102,9 +107,9 @@ rows:
       # 0.79, elongation 2.1; keeping off the zone's borders (q90 96 at a border, 116 64 blocks in). Fitted: the survey's
       # crest at 0.35 gave flanks of 1.0-1.1; a two-octave crest keeps its facets planar.
       ridges: {height: 50, width: 0.45, crest: {wave: 160, octaves: 2}, mask: {wave: 160}, level: 0.08, rise: 0.4, fade: 48}
-      # Caves on 17.0 % of the columns, most in broad chambers; interior floor q10/50/90 61/62/66, ceiling 76/79/86,
-      # rising with the ground (roof 10 under the plain, 58 under 140+); 13-19 % of the plain over them, 45-87 % of ground
-      # at 128-143.
+      # Caves on 17.0 % of the columns, most in broad chambers. Interior floor q10/50/90 61/62/66,
+      # ceiling 76/79/86, rising with the ground (roof 10 under the plain, 58 under 140+). 13-19 %
+      # of the plain over them, 45-87 % of ground at 128-143.
       caves:
         region: {wave: 56}
         level: 0.35

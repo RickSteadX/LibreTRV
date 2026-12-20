@@ -1,4 +1,4 @@
-//! The Geode caves' host tests of G9a (plan §1.1): the Module Forge's and the Companion Trainer's
+//! Host tests for the Geode caves: the Module Forge's and the Companion Trainer's
 //! upgrades with their answer and the slot's reset, and the hub's other stations: the Forever Home
 //! Finder's level, Thundros and the Workbench.
 
@@ -16,8 +16,8 @@ use super::*;
 use crate::world::host::geode::Route;
 use crate::world::host::upgrades::{self, ModuleUpgrade};
 
-/// The hub's stations as the geode hub spawns them (OBSERVED ids 150, 125 and 135; the Forever
-/// Home Finder's ours).
+/// The hub's stations as the geode hub spawns them (ids 150, 125 and 135). The Forever
+/// Home Finder's id is made up.
 const MODULE_FORGE: (u64, &str) = (150, "placeable/crafting/geode/module_interactive");
 const TRAINER: (u64, &str) = (125, "placeable/crafting/geode/companion_interactive");
 const FOREVER_HOME: (u64, &str) = (
@@ -40,7 +40,7 @@ const BOND: &str = "item/crafting/bond_crystalizer";
 const COGWINE: &str = "item/crafting/cogwine";
 const INERT: &str = "item/currency/delve_basic";
 const TOKEN: &str = "item/currency/geode_tutorial";
-/// Thundros' four offers (OBSERVED, reliquary-guild §3): the reliquary and its price.
+/// Thundros' four offers: the reliquary and its price.
 const RELIQUARIES: [(&str, &str, i64); 4] = [
     ("item/reliquary/merchant_common", CRYSTAL, 100),
     ("item/reliquary/merchant_uncommon", CRYSTAL, 700),
@@ -105,9 +105,10 @@ fn thundros_spawn() -> wire::WorldSpawnEntity {
     }
 }
 
-/// A hub of the geode stations and Thundros, its content the trees, the items, the tracks' points
-/// for source 28, the Forever Home Finder's companion yields by level and the Workbench's recipe;
-/// Alice (session 1, entity 41) and Bob (2, 42) beside the stations, Alice holding `held`.
+/// A hub of the geode stations and Thundros. Its content is the trees, the items, the tracks'
+/// points for source 28, the Forever Home Finder's companion yields by level and the Workbench's
+/// recipe. Alice (session 1, entity 41) and Bob (2, 42) stand beside the stations, Alice holding
+/// `held`.
 fn stations_fixture(held: &[ItemRow]) -> (Fixture, OutboxReader, OutboxReader) {
     use libretrv_content::tables::ItemDef;
 
@@ -182,7 +183,7 @@ fn stations_fixture(held: &[ItemRow]) -> (Fixture, OutboxReader, OutboxReader) {
             UpgradeTree::chain("qubrik_common_level_01", qubrik),
         ),
     ]);
-    // Source 28's points in both tracks, 50 (FACT, the 475 tables); a TRV level at 25.
+    // Source 28's points in both tracks, 50 (the 475 tables); a TRV level at 25.
     let track = |deltas: Vec<u32>| MasteryTable {
         level_rewards: vec![Vec::new(); deltas.len()],
         deltas,
@@ -198,7 +199,7 @@ fn stations_fixture(held: &[ItemRow]) -> (Fixture, OutboxReader, OutboxReader) {
         }),
         ..Station::default()
     };
-    // The Workbench lists its module recipes (FACT: category "Advanced Modules", Vision's 130
+    // The Workbench lists its module recipes (category "Advanced Modules", Vision's 130
     // crystal among its inputs; the test's recipe takes crystal alone).
     let workbench = Station {
         profession: -1,
@@ -220,7 +221,7 @@ fn stations_fixture(held: &[ItemRow]) -> (Fixture, OutboxReader, OutboxReader) {
         ),
         (WORKBENCH.1.into(), workbench),
     ]);
-    // The companions' crystal by level (FACT, deconstruct_geode's common rule: 200 to 1,000).
+    // The companions' crystal by level (deconstruct_geode's common rule: 200 to 1,000).
     let by_level = (0..5).map(|level| (level, vec![material(CRYSTAL, 200 * (level + 1))]));
     let rule = YieldRule {
         by_level: by_level.collect(),
@@ -299,15 +300,14 @@ fn upgrade_slots(messages: &[RawMessage], entity: u64) -> Vec<Val> {
     bodies.iter().filter_map(field).collect()
 }
 
-/// UpgradeItem of the Module Forge's form (OBSERVED `(8, 442, "vacuum_04", 150)`): its answer
-/// 131 ms on in one frame with both tracks' 50 points under source 28 and detail 4, the TRV
-/// level's effects, the costs taken from the currency and Geode bags, the node in the module's
-/// 0x370 and 0x372 {0: 8}, which Bob sees too; Alice's reset clears it 126 ms on for both, its
-/// repeats swallowed, and a reset naming another entity is not hers to answer. A skipped node,
-/// the wrong station and a cost the bags lack change nothing; the trainer trains a companion along
-/// its tree.
+/// UpgradeItem of the Module Forge's form (`(8, 442, "vacuum_04", 150)`). Its answer comes 131
+/// ms on in one frame with both tracks' 50 points under source 28 and detail 4. The frame also
+/// has the TRV level's effects and the costs taken from the currency and Geode bags. Then the
+/// node in the module's 0x370 and 0x372 {0: 8}, which Bob sees too. Alice's reset clears it
+/// 126 ms on for both, its repeats swallowed. A reset naming another entity is not hers to
+/// answer.
 #[test]
-fn the_module_forge_and_the_trainer_upgrade_along_the_tree_and_clear_the_slot() {
+fn forge_and_trainer_upgrade() {
     let rows = [
         row(
             ContainerKind::Discovery,
@@ -340,7 +340,7 @@ fn the_module_forge_and_the_trainer_upgrade_along_the_tree_and_clear_the_slot() 
     let later = |at: Instant, ms: u64| at + Duration::from_millis(ms);
     let t0 = Instant::now();
 
-    // Both stations' windows stand (OBSERVED: the Module Forge's interaction got no answer).
+    // Both stations' windows stand (the Module Forge's interaction got no answer).
     for (station, counter) in [(MODULE_FORGE, 2), (TRAINER, 3)] {
         let subject = i64::try_from(station.0).unwrap();
         f.host
@@ -478,11 +478,11 @@ fn the_module_forge_and_the_trainer_upgrade_along_the_tree_and_clear_the_slot() 
     );
 }
 
-/// The hub's other stations: the Forever Home Finder collects a companion with three upgrades at
-/// level 3's yield; Thundros' window stands and he sells his common reliquary for 100 crystal and
-/// the tutorial one for its token; the Workbench crafts a module into the Discovery bag (0x374).
+/// The hub's other stations. The Forever Home Finder collects a companion with three upgrades at
+/// level 3's yield. Thundros' window stands and he sells his common reliquary for 100 crystal and
+/// the tutorial one for its token. The Workbench crafts a module into the Discovery bag (0x374).
 #[test]
-fn the_forever_home_finder_thundros_and_the_workbench_serve_the_hub() {
+fn hub_stations_serve() {
     let three = [
         "qubrik_common_level_02",
         "qubrik_common_level_03",

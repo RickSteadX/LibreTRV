@@ -1,23 +1,5 @@
 //! Delve ratings: the math the steppers, the public queue and the tiers share
 //! (data/delves/rating.yaml).
-//!
-//! - **Pairs.** An account has one private [`Pair`] and one public pair per class
-//!   (crate::delves::store), each the path and boss ratings DelvePlayerData f3 and f4 show
-//!   (OBSERVED: the private pair runs on unbroken across a class switch, and the public run started
-//!   from another pair).
-//! - **Score.** Σ = 400·log2(2^(Rp/400) + 2^(Rb/400)) ([`RatingData::score`]), worked in f32 steps:
-//!   this reproduces the private gateways' s15 and the public f28.f0 to the bit, where f64 is one
-//!   ulp off (OBSERVED, 4 of 4). Its depth is Σ·0.02, cut, as the stepper reads it (FACT). A
-//!   group's is the mean strength's (ours).
-//! - **Path share.** f28.f4 = 2^((Rp − Σ)/400) ([`RatingData::share`]), the form that gives the
-//!   observed bits.
-//! - **Tier update.** Each part moves its own rating: R += K·(S − E) ([`RatingData::rated`]). S
-//!   comes from the part's seconds ([`Curve::score`]; OBSERVED to 285 s on the path, ours past it).
-//!   E is ours: a base-10 logistic with an offset per part, fitted to the 14 private updates
-//!   ([`RatingData::expected`]).
-//! - **DSVC f4.** P and B, the seconds where S meets E ([`RatingData::target`]; INFERRED, clamped).
-//! - **Boards.** The DelveDepth value, depth + 1 − √(t/10800) ([`RatingData::board_value`];
-//!   OBSERVED 9 of 9).
 
 use std::sync::LazyLock;
 
@@ -87,9 +69,9 @@ impl Pair {
 /// A tier's rated parts.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Part {
-    /// The path: rated in the postpath frame, its seconds T.f1 − T.f0.
+    /// The path: rated in the postpath frame, its seconds T.f1 - T.f0.
     Path,
-    /// The boss: rated in the boss-death frame, its seconds T.f3 − T.f2.
+    /// The boss: rated in the boss-death frame, its seconds T.f3 - T.f2.
     Boss,
 }
 
@@ -123,13 +105,12 @@ pub struct RatingData {
     pub horizon_s: f64,
 }
 
-/// E = 1/(1 + base^((depth_unit·depth + c − R)/scale)), `c` by part.
+/// E = 1/(1 + base^((depth_unit * depth + c - R)/scale)), `c` by part.
 #[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Expected {
     /// The logistic's base.
     pub base: f64,
-    /// Its scale.
     pub scale: f64,
     /// The path's offset.
     pub c_path: f64,
@@ -138,7 +119,7 @@ pub struct Expected {
 }
 
 /// A part's score S from its seconds t: 1 up to `full_s`, then down `1/slope_s` a second to 0.5 at
-/// `knee_s`, then 0.5·(1 − (t − knee_s)/tail_s), never below 0.
+/// `knee_s`, then 0.5 * (1 - (t - knee_s)/tail_s), never below 0.
 #[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Curve {
@@ -166,7 +147,7 @@ impl Curve {
         score.max(0.0) as f32
     }
 
-    /// The seconds whose S is `expected` (S⁻¹), each line carried on past its ends: `full_s` at 1
+    /// The seconds whose S is `expected` (S^-1), each line carried on past its ends: `full_s` at 1
     /// and above, past `knee_s + tail_s` below 0.
     #[must_use]
     pub fn seconds(&self, expected: f64) -> f64 {
@@ -198,10 +179,6 @@ const RATING_YAML: &str = include_str!("../../../../data/delves/rating.yaml");
 
 impl RatingData {
     /// The data file built into the binary.
-    ///
-    /// # Panics
-    ///
-    /// Never: this module's test reads it.
     pub fn builtin() -> &'static Self {
         static BUILTIN: LazyLock<RatingData> =
             LazyLock::new(|| RatingData::parse(RATING_YAML).expect("built-in delve rating data"));
@@ -209,11 +186,6 @@ impl RatingData {
     }
 
     /// The data of the file's text.
-    ///
-    /// # Errors
-    ///
-    /// A [`DataError`] for a text that does not parse, a scale, unit or base not above 0, a curve
-    /// [`Curve::seconds`] cannot invert, or a clamp whose low end is above its high one.
     pub fn parse(text: &str) -> Result<Self, DataError> {
         let data: Self = serde_norway::from_str(text)
             .map_err(|error| DataError(format!("delves/rating.yaml: {error}")))?;
@@ -257,7 +229,7 @@ impl RatingData {
         f64::from(rating / self.score_scale).exp2() as f32
     }
 
-    /// The score of strengths summing to `sum` over `count` pairs, scale·log2(sum/count) in f32
+    /// The score of strengths summing to `sum` over `count` pairs, scale * log2(sum/count) in f32
     /// steps; `None` when the sum is out of f32's reach.
     fn score_of(&self, sum: f32, count: usize) -> Option<f32> {
         let mean = sum / count as f32;
@@ -287,14 +259,14 @@ impl RatingData {
         self.score_of(sum, 1).unwrap_or_else(wide)
     }
 
-    /// A pair's path share, f28.f4: 2^((Rp − Σ)/scale), which is Qp/(Qp + Qb) and gives the
+    /// A pair's path share, f28.f4: 2^((Rp - Σ)/scale), which is Qp/(Qp + Qb) and gives the
     /// observed bits.
     #[must_use]
     pub fn share(&self, pair: Pair) -> f32 {
         f64::from((pair.path - self.score(pair)) / self.score_scale).exp2() as f32
     }
 
-    /// The score of a group, scale·log2 of its pairs' mean strength (ours, gap-2-2 §1.2); a lone
+    /// The score of a group, scale * log2 of its pairs' mean strength; a lone
     /// pair's is its [`RatingData::score`] to the bit. `None` for no pair.
     #[must_use]
     pub fn group_score(&self, pairs: &[Pair]) -> Option<f32> {
@@ -313,7 +285,7 @@ impl RatingData {
         Some(self.score_of(sum, pairs.len()).unwrap_or_else(wide))
     }
 
-    /// A group's path share, its path strength over its whole (ours); a lone pair's is its
+    /// A group's path share, its path strength over its whole; a lone pair's is its
     /// [`RatingData::share`] to the bit. `None` for no pair.
     #[must_use]
     pub fn group_share(&self, pairs: &[Pair]) -> Option<f32> {
@@ -341,14 +313,14 @@ impl RatingData {
         Some(score + self.public_offset - self.depth_unit * offset_depths as f32)
     }
 
-    /// The depth of a score as the stepper reads it, score·(1/depth_unit) in f32, cut (FACT:
-    /// (int)(s15·0.02)); 0 below 0.
+    /// The depth of a score as the stepper reads it, score * (1/depth_unit) in f32, cut
+    /// ((int)(s15 * 0.02)); 0 below 0.
     #[must_use]
     pub fn depth(&self, score: f32) -> u32 {
         (score * (1.0 / self.depth_unit)).max(0.0) as u32
     }
 
-    /// K of a tier of `kind`; `None` for a Challenge delve, which moves no rating (ours, not
+    /// K of a tier of `kind`; `None` for a Challenge delve, which moves no rating (not
     /// built).
     #[must_use]
     pub fn k(&self, kind: DelveKind) -> Option<f32> {
@@ -387,7 +359,7 @@ impl RatingData {
         1.0 / (1.0 + form.base.powf(power))
     }
 
-    /// The rating after `part` of a tier of `kind` at `depth`, scored `score`: R + K·(S − E),
+    /// The rating after `part` of a tier of `kind` at `depth`, scored `score`: R + K * (S - E),
     /// worked in f64 and kept in f32. `None` for a Challenge delve. The caller writes
     /// DelvePlayerData f3 or f4 only when the f32 changed.
     #[must_use]
@@ -405,7 +377,7 @@ impl RatingData {
     }
 
     /// DSVC f4's offset of `part` for a player expected to score `expected`: P (path) or B (boss),
-    /// the curve's seconds at E rounded and held within the part's clamp (INFERRED, gap-2-11 §1.5).
+    /// the curve's seconds at E rounded and held within the part's clamp.
     #[must_use]
     pub fn target(&self, part: Part, expected: f64) -> u32 {
         let [low, high] = match part {
@@ -425,8 +397,8 @@ impl RatingData {
         self.target(part, self.expected(part, depth, rating))
     }
 
-    /// The DelveDepth boards' value of a tier at `depth` done in `seconds` (the f32 of (T.f3 −
-    /// T.f0)/1000): depth + 1 − √(seconds/horizon).
+    /// The DelveDepth boards' value of a tier at `depth` done in `seconds` (the f32 of (T.f3 -
+    /// T.f0)/1000): depth + 1 - sqrt(seconds/horizon).
     #[must_use]
     pub fn board_value(&self, depth: u32, seconds: f32) -> f64 {
         f64::from(depth) + 1.0 - (f64::from(seconds) / self.horizon_s).sqrt()
@@ -440,11 +412,11 @@ mod tests {
     use super::*;
     use crate::delves::store::{Bucket, DelveRecord};
 
-    /// The capture's numbers come out of the data (gap-2-2 §1.2, §1.5; gap-2-11 §2): Σ and the
-    /// public start to the bit, S of run 3's late boss, P and B at their ends, the two depth-126
-    /// updates; and an account's record keeps its private pair apart from each class's public one.
+    /// The capture's numbers come out of the data: Σ and the public start to the bit, and S of run
+    /// 3's late boss. So do P and B at their ends, and the two depth-126 updates. An account's
+    /// record keeps its private pair apart from each class's public one.
     #[test]
-    fn ratings_reproduce_the_capture_and_the_record_keeps_each_pair() {
+    fn ratings_match_capture() {
         let data = RatingData::builtin();
 
         // Σ: the three private gateways' s15 (conns 04, 08, 12) and the public pair's, to the bit.
@@ -495,7 +467,7 @@ mod tests {
         assert_eq!(data.target(Part::Boss, -0.1), 300);
         assert_eq!(data.target_at(Part::Path, 23, 5902.946), 85, "run 1: E = 1");
 
-        // Run 3's tier 126, private K 25: path 5871.9336 → 5880.5615 (S 0.77347), boss 5968.936 →
+        // Run 3's tier 126, private K 25: path 5871.9336 -> 5880.5615 (S 0.77347), boss 5968.936 ->
         // 5955.0957.
         let path = data.rated(DelveKind::Private, Part::Path, 5871.9336, 126, 0.77347);
         assert_eq!(path.map(f32::to_bits), Some(5880.5615_f32.to_bits()));

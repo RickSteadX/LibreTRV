@@ -5,10 +5,6 @@ use crate::padding::PaddingError;
 use crate::zlib::InflateErrorKind;
 
 /// A frame could not be split, opened or sealed.
-///
-/// On a connection in [`Strictness::Strict`](crate::Strictness::Strict) mode every error is
-/// fatal: the direction refuses further frames ([`FrameError::Poisoned`]) and the connection
-/// should be closed.
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum FrameError {
@@ -36,14 +32,10 @@ pub enum FrameError {
     },
     /// The body length is not a multiple of 16, which no conforming sender produces.
     #[error("frame body length {body_len} is not a multiple of 16")]
-    Misaligned {
-        /// The body length.
-        body_len: u32,
-    },
+    Misaligned { body_len: u32 },
     /// The decrypted body does not end in valid X9.23 padding.
     #[error("invalid padding in a {body_len}-byte frame body: {reason}")]
     Padding {
-        /// The body length.
         body_len: u32,
         /// Which padding rule was broken.
         reason: PaddingError,
@@ -61,10 +53,7 @@ pub enum FrameError {
     },
     /// A frame inflates to more than the configured maximum.
     #[error("frame inflates to more than {limit} bytes")]
-    InflateLimit {
-        /// The limit in force.
-        limit: usize,
-    },
+    InflateLimit { limit: usize },
     /// The compressor failed; the direction's zlib stream is unusable afterwards.
     #[error("zlib deflate failed on a {input_len}-byte payload")]
     Deflate {

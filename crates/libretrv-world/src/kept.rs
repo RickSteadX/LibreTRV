@@ -75,7 +75,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_keep_past_the_cap_drops_the_least_recently_read() {
+    fn cap_evicts_least_recent() {
         let mut kept = Kept::default();
         for key in 0..8 {
             kept.keep(key, key * 10, Some(8));

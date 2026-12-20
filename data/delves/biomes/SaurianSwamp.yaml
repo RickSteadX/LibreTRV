@@ -1,25 +1,25 @@
-# SaurianSwamp: its delve tier dressing (D1b), its own row; the rules every row shares are data/delves/dressing.yaml.
-# Read off the capture tier T64. Marks per value: OBSERVED (the 2026-12-08 capture) | FACT | INFERRED | ours.
-src: worldgen-biomes §6, gap-2-5 §2, gap-2-12 §1.2, gap-1-8 §5.3-5.5
+# SaurianSwamp: its delve tier dressing, its own row; the rules every row shares are data/delves/dressing.yaml.
+# Read off the capture tier T64; the comment beside a value says where it comes from.
+src: the delve capture, tier T64
 key: SaurianSwamp
 dressing: observed
-colour: 0x2E2C29          # OBSERVED the chunk colour (its varint is RGB << 8)
-tint: [[0.458, 0.534], [0.950, 0.984]]   # OBSERVED the two fields' ranges
-liquid: {still: 95, flowing: 96, bits: 0, flowed: 962}   # OBSERVED milk 95/96: 40 still, 962 flowing
-ornaments:            # tag 9: a hanger of a set, grown down from the slot (the shape ours)
-  fill: 0.21             # OBSERVED 18 of 87; ~46 cells a stamp
+colour: 0x2E2C29          # Seen the chunk colour (its varint is RGB << 8)
+tint: [[0.458, 0.534], [0.950, 0.984]]   # Seen the two fields' ranges
+liquid: {still: 95, flowing: 96, bits: 0, flowed: 962}   # Seen milk 95/96: 40 still, 962 flowing
+ornaments:            # tag 9: a hanger of a set, grown down from the slot
+  fill: 0.21             # Seen 18 of 87; ~46 cells a stamp
   size: [20, 70]
   hangers:
-    - {weight: 0.43, parts: [{kind: 21, colours: [0xDEDBD3, 0xEFECE6, 0xC4C2BC]}]}   # OBSERVED colours: dino_bones
-    - {weight: 0.31, parts: [{kind: 21, colours: [0x344338, 0x635B54, 0x5B544E, 0x6A625A]}]}   # OBSERVED colours: dino_branches
-    - {weight: 0.26, parts: [{kind: 21, colours: [0x306A2F, 0x388337]}]}   # OBSERVED colours: dino_liana
-sources: 0.8            # tag 10: OBSERVED 40 of 50
+    - {weight: 0.43, parts: [{kind: 21, colours: [0xDEDBD3, 0xEFECE6, 0xC4C2BC]}]}   # Seen colours: dino_bones
+    - {weight: 0.31, parts: [{kind: 21, colours: [0x344338, 0x635B54, 0x5B544E, 0x6A625A]}]}   # Seen colours: dino_branches
+    - {weight: 0.26, parts: [{kind: 21, colours: [0x306A2F, 0x388337]}]}   # Seen colours: dino_liana
+sources: 0.8            # tag 10: seen 40 of 50
 lights:               # tag 11
-  fill: 0.74             # OBSERVED 121 of 163
+  fill: 0.74             # Seen 121 of 163
   pick:
     - {taglight: white_dim, weight: 69}
     - {taglight: green, weight: 52}
-# decor: OBSERVED cells (stacks) a tier, mount, rotation and high bits
+# decor: seen cells (stacks) a tier, mount, rotation and high bits
 decor:
   - {at: wall, kind: 34, value: 0x83, rot: 1, n: 29}
   - {at: wall, kind: 34, value: 0x8D, rot: 1, n: 25}

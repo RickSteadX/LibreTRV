@@ -1,16 +1,5 @@
 //! Lockboxes: an item with 0x1E2 ([`Lockbox`]) whose use opens the client's
-//! LOOT BOX window, each click of which sends `Upgrade (int rule kind)` for one open (FACT;
-//! OBSERVED 44 of 44). The install gives each box its rules and one loot tag per tier; the tables
-//! behind the tags were the server's, and trvd's are data/lootboxes.yaml's ([`LootboxData`]),
-//! checked against the item catalog at load ([`LootboxBook::load`]).
-//!
-//! An open ([`Registry::open_box`]) takes the box's first rule of the kind asked (FACT, the client
-//! finds a rule by its kind), refused with nothing changed ([`WorldEvent::LockboxRefused`]) unless
-//! the player holds its costs and has room; else it draws a tier, a row ([`Row`]) and its reward
-//! ([`WorldEvent::LockboxOpened`]). Free opens fill the Karma bar ([`Karma`],
-//! [`LOCKBOX_KARMA_BAR`]). Ring boxes ([`Registry::use_ring_box`], [`RingRule`]), donations
-//! (`donation`), recipe stashes ([`draw_evenly`]), piñatas ([`thrown_creatures`],
-//! [`PinataRule`]) and an effect tag's rolls ([`LootboxBook::roll_tag`]) are here too.
+//! LOOT BOX window, each click of which sends `Upgrade (int rule kind)` for one open.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, LazyLock};
@@ -36,8 +25,8 @@ use crate::moves::{InventoryError, inventory_events};
 use crate::registry::Registry;
 use crate::{WorldContent, ability_entities};
 
-/// Whether a use of `def` gives what its drop names (`donation`), its begin then served: its
-/// use (0x10E) puts on a drop (0x1D4 with its 0x4E). FACT the install: the donations, the weekly
+/// Whether a use of `def` gives what its drop names (`donation`), its begin then served. Its
+/// use (0x10E) puts on a drop (0x1D4 with its 0x4E). The install: the donations, the weekly
 /// and daily boxes, the beacons and 15 other items (`item/consumable/donation/*`, the Depths'
 /// weekly net boxes among them).
 #[must_use]
@@ -51,10 +40,10 @@ pub fn donated(prefabs: &Prefabs, def: &ItemDef) -> bool {
 }
 
 /// What a use of the item `prefab` gives, drawn from `seed`, when its use (0x10E) puts on a drop
-/// (0x1D4 with its 0x4E): f0 of the drop's f5 item, else the first stack data/loot_tags.yaml gives
-/// its 0xD4 tag (FACT the install: the Nautical Assembler's donations,
-/// `item_consumable_donation_auto_fishing_progression_coin` and its siblings; the weekly net
-/// boxes, `item_lootbox_weekly_fishing_net`); `None` for any other item or a tag the file lacks,
+/// (0x1D4 with its 0x4E). It is f0 of the drop's f5 item, else the first stack data/loot_tags.yaml
+/// gives its 0xD4 tag. In the install: the Nautical Assembler's donations,
+/// `item_consumable_donation_auto_fishing_progression_coin` and its siblings, and the weekly net
+/// boxes, `item_lootbox_weekly_fishing_net`. `None` for any other item or a tag the file lacks,
 /// whose use is refused and keeps the item.
 pub(crate) fn donation(content: &WorldContent, prefab: &str, seed: u64) -> Option<ItemStack> {
     let def = content.items.get(prefab)?;
@@ -79,25 +68,26 @@ const WEIGHT_PER_PERCENT: f64 = 1_000_000.0;
 /// How many rows one draw follows: past them it finds nothing, a loop of `table:` rows.
 const NESTING: usize = 4;
 
-/// The quality the answer gives a made gem or piece (OBSERVED 2 on 3 of 3 gems; ours for a piece).
+/// The quality the answer gives a made gem or piece (2 on gems; a guess for a piece).
 const GENERATED_QUALITY: i64 = 2;
 
-/// The start of the gem boxes' tags ([`GemTierRule`]; FACT, the install's).
+/// The start of the gem boxes' tags ([`GemTierRule`]; the install's).
 const GEM_TAGS: &str = "lockbox_gems_";
 
-/// The start of the ring boxes' tags ([`RingRule`]; FACT, the install's).
+/// The start of the ring boxes' tags ([`RingRule`]; the install's).
 const RING_TAGS: &str = "ring";
 
-/// The karma bar of a box with a Karma rule, which the window draws and the rule tests (FACT, the
-/// constant at `0x141358b80`); DOC-OFFICIAL "a guaranteed rare result every 70 boxes".
+/// The karma bar of a box with a Karma rule, which the window draws and the rule tests (the
+/// constant at `0x141358b80`); the odds document's official tables: "a guaranteed rare result
+/// every 70 boxes".
 pub const LOCKBOX_KARMA_BAR: i64 = 70;
 
-/// A player's lockbox karma: each box's count by its path, its own 0x2A4 entries (FACT,
-/// `FUN_1406ec090`).
+/// A player's lockbox karma: each box's count by its path, its own 0x2A4 entries
+/// (`FUN_1406ec090`).
 pub type Karma = BTreeMap<String, i64>;
 
 /// One of `of`, each as likely, drawn with `seed`: a recipe stash's pick among the recipes of its
-/// groups its player lacks (FACT, the install's odds string gives each group
+/// groups its player lacks (the install's odds string gives each group
 /// the share of its size); `None` when it is empty.
 #[must_use]
 pub fn draw_evenly<T>(of: &[T], seed: u64) -> Option<&T> {
@@ -167,11 +157,10 @@ impl TaggedTable {
     }
 }
 
-/// The piñatas' loot: up to `others` of the other players within its creature's 0x4E f19
-/// (loot.yaml's `near.reach` for one with none) and a broken piñata's thrower each roll the
-/// `anyone` rows of its creature's first tag the rule names, the thrower its `thrower` rows too, a
-/// throw of an item the tag does not list being cancelled. Each row is its own roll: its `p` a percent chance, then its item,
-/// piece or one row of its table by weight, of the drawn row's `n`, else the roll's, else one.
+/// The piñatas' loot. A broken piñata's thrower and up to `others` of the other players within its
+/// creature's 0x4E f19 each roll. For one with none, the reach is loot.yaml's `near.reach`. They
+/// roll the `anyone` rows of its creature's first tag the rule names. The thrower rolls its
+/// `thrower` rows too. A throw of an item the tag does not list is cancelled.
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PinataRule {
@@ -202,11 +191,10 @@ pub struct PinataRolls {
     pub hatted: Vec<Row>,
 }
 
-/// A piñata born of a throw: its thrower, its creature's tag ([`LootboxBook::pinata_tag`]),
-/// whether the creature also carries the tag's `_hat` ([`PinataRolls::hatted`]) and how near the
-/// other players stand to roll, its creature's 0x4E f19 (FACT 45 on `npc/pinata_prestige`;
-/// INFERRED pinatas §5.2, loot at 20 to 30 blocks, none at 48), loot.yaml's `near.reach` for one
-/// with no 0x4E.
+/// A piñata born of a throw: its thrower, its creature's tag ([`LootboxBook::pinata_tag`])
+/// and whether the creature also carries the tag's `_hat` ([`PinataRolls::hatted`]). Also
+/// how near the other players stand to roll, its creature's 0x4E f19. That's 45 on
+/// `npc/pinata_prestige`, a guess. It's loot.yaml's `near.reach` for one with no 0x4E.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Pinata {
     pub(crate) thrower: SessionId,
@@ -215,12 +203,10 @@ pub(crate) struct Pinata {
     pub(crate) reach: Option<f32>,
 }
 
-/// The ring boxes' rings: a box whose use spawns an entity of the tag
-/// `ring<Rarity><Stat>` of a rarity word the rule names gives a generated ring of the stat's item
-/// type ([`crate::gear::generated_ring`]), rolled at the rule's level at the word's rarity, else
-/// at the box's own. Its look is the word's blueprint, and its names
-/// `$prefabs_loot_<item type>_<n>_<quality>_name` and `_desc`, n the word's `name` plus its
-/// rarity's level less one, the quality drawn alike.
+/// The ring boxes' rings. A box whose use spawns an entity of the tag `ring<Rarity><Stat>`, of a
+/// rarity word the rule names, gives a generated ring of the stat's item type
+/// ([`crate::gear::generated_ring`]). It is rolled at the rule's level at the word's rarity, else
+/// at the box's own.
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RingRule {
@@ -252,12 +238,10 @@ pub struct RingRarity {
 }
 
 /// The gem boxes' tables, made at load from each tag `lockbox_gems_<colour>_tier<N>[_<M>_Mix]
-/// [_nodust]` of a colour it names that the file has no table of: a plain
-/// gem of 0x2D2 tier N, or N or M alike, of each of the colour's elements; without `_nodust`
-/// each element's dust too, `dust`'s amount for tier N, and its sparks from the
-/// colour's `sparks` tier on. The gems take `split.gem` of the weight, the dust and the sparks
-/// `split.dust`, each row of a share alike. A tier with no plain gem of an element takes its
-/// concentrated gems ([`GemRow::concentrated`]); one with neither gets no table.
+/// [_nodust]` of a colour it names that the file has no table of. Each is a plain gem of
+/// 0x2D2 tier N, or N or M alike, of each of the colour's elements. Without `_nodust` each
+/// element's dust is in too, `dust`'s amount for tier N, and its sparks from the colour's
+/// `sparks` tier on.
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct GemTierRule {
@@ -278,7 +262,6 @@ pub struct GemTierRule {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct GemSplit {
-    /// The gems'.
     pub gem: f64,
     /// The dust's and the sparks'.
     pub dust: f64,
@@ -288,9 +271,7 @@ pub struct GemSplit {
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Dusts {
-    /// The dust.
     pub dust: String,
-    /// The sparks.
     pub sparks: String,
 }
 
@@ -298,34 +279,40 @@ pub struct Dusts {
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Colour {
-    /// Its elements.
     pub elements: Vec<GemElement>,
     /// The lowest tier N whose tags give sparks.
     pub sparks: i64,
 }
 
-/// Where a figure comes from.
+/// Where a figure comes from. Each also reads under its older spelling (`FACT`, `OBSERVED`,
+/// `DOC-OFFICIAL`, `DOC-COMMUNITY`, `DOC-ESTIMATE`, `WIKI`, `INFERRED`, `ours`).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
-#[serde(rename_all = "SCREAMING-KEBAB-CASE")]
+#[serde(rename_all = "kebab-case")]
 pub enum Source {
     /// The exe or the install.
-    Fact,
-    /// The goldens.
-    Observed,
+    #[serde(alias = "FACT")]
+    Client,
+    #[serde(alias = "OBSERVED")]
+    Capture,
     /// The odds document, its OFFICIAL tables.
-    DocOfficial,
+    #[serde(alias = "DOC-OFFICIAL")]
+    OddsOfficial,
     /// The odds document, COMMUNITY.
-    DocCommunity,
+    #[serde(alias = "DOC-COMMUNITY")]
+    OddsCommunity,
     /// The odds document, ESTIMATE.
-    DocEstimate,
+    #[serde(alias = "DOC-ESTIMATE")]
+    OddsEstimate,
     /// A wiki page.
+    #[serde(alias = "WIKI")]
     Wiki,
     /// Read from what the sources say.
+    #[serde(alias = "INFERRED")]
     Inferred,
     /// trvd's own choice.
     #[default]
-    #[serde(rename = "ours")]
-    Ours,
+    #[serde(alias = "ours")]
+    Chosen,
 }
 
 /// A figure for each tier.
@@ -356,14 +343,14 @@ impl<T> Tiers<T> {
 }
 
 /// The amounts, lowest and highest, of the rows that give none (the defaults by kind and
-/// tier, ours).
+/// tier).
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Amounts {
     /// Their source.
     pub src: Source,
     /// A material's: a stackable item, neither a lockbox nor a collectable's unlock (0x1BE), of the
-    /// category Crafting, Currency or Geode (FACT, 0x62 field 2).
+    /// category Crafting, Currency or Geode (0x62 field 2).
     pub material: Tiers<[u32; 2]>,
     /// An item's own, over a material's.
     #[serde(default)]
@@ -394,7 +381,6 @@ impl Amounts {
 pub struct Table {
     /// Its source.
     pub src: Source,
-    /// Its rows.
     pub rows: Vec<Row>,
 }
 
@@ -424,14 +410,14 @@ pub struct Row {
     #[serde(default)]
     pub n: Option<[u32; 2]>,
     /// The step its `n` goes up by from its lowest (1 when left out): the Neon City Scrap Case's
-    /// "in increments of 100" (WIKI). One that does not reach the highest is left out at load.
+    /// "in increments of 100" (wiki). One that does not reach the highest is left out at load.
     #[serde(default)]
     pub step: Option<u32>,
     /// Its source, when not its table's.
     #[serde(default)]
     pub src: Option<Source>,
     /// A roll's row only ([`PinataRule`], [`LootboxData::rolls`]): what it gives falls as stacks
-    /// of one (OBSERVED pinatas §6.3: the Primal Paragon thrower's "2 Mount" as two cubes of 1).
+    /// of one.
     #[serde(default)]
     pub apart: bool,
 }
@@ -472,7 +458,7 @@ pub struct GemRow {
     #[serde(default)]
     pub tier: Option<i64>,
     /// A plain gem's concentrated forms (`<colour>_t<n>_concat<k>`) in place of the plain ones:
-    /// the gem tier rule's for a tier no plain gem is of (the cosmic 49 to 52, ours).
+    /// the gem tier rule's for a tier no plain gem is of (the cosmic 49 to 52).
     #[serde(default)]
     pub concentrated: bool,
 }
@@ -485,7 +471,7 @@ pub struct GearRow {
     /// The prefab.
     #[serde(default)]
     pub item: Option<String>,
-    /// Whether the prefab's piece holds its rolls at 0, at every level (OBSERVED: the Radiant
+    /// Whether the prefab's piece holds its rolls at 0, at every level (the Radiant
     /// Corona from a Radiant Cache).
     #[serde(default)]
     pub blank: bool,
@@ -494,7 +480,7 @@ pub struct GearRow {
     #[serde(default)]
     pub vault: bool,
     /// The table drawn instead when the vault gives the opener no piece, so the open still gives
-    /// something (ours).
+    /// something.
     #[serde(default)]
     pub otherwise: Option<String>,
 }
@@ -541,10 +527,6 @@ const LOOTBOXES_YAML: &str = include_str!("../../../data/lootboxes.yaml");
 
 impl LootboxData {
     /// The data file built into the binary.
-    ///
-    /// # Panics
-    ///
-    /// Never: the lockbox tests read it.
     pub fn builtin() -> &'static Self {
         static BUILTIN: LazyLock<LootboxData> =
             LazyLock::new(|| LootboxData::parse(LOOTBOXES_YAML).expect("built-in lootbox data"));
@@ -552,10 +534,6 @@ impl LootboxData {
     }
 
     /// The data of the file's text.
-    ///
-    /// # Errors
-    ///
-    /// A [`DataError`] for a text that does not parse.
     pub fn parse(text: &str) -> Result<Self, DataError> {
         serde_norway::from_str(text).map_err(|error| DataError(format!("lootboxes.yaml: {error}")))
     }
@@ -569,11 +547,11 @@ pub struct LootboxBook {
 }
 
 impl LootboxBook {
-    /// `data`'s tables checked against `items` and the gem tiers' `records`,
-    /// its gem tier rule's tables joining the file's: a row of no weight, that gives nothing or
-    /// names no table, is left out with a warning, as is an item's amount one slot does not hold;
-    /// a table a row's leaving empties is dropped with the rows that draw from it, and a table no
-    /// box's tag and no row names is warned of; one line says how many boxes open.
+    /// `data`'s tables checked against `items` and the gem tiers' `records`, its gem tier rule's
+    /// tables joining the file's. A row of no weight, that gives nothing or names no table, is
+    /// left out with a warning. So is an item's amount one slot does not hold. A table a row's
+    /// leaving empties is dropped with the rows that draw from it. A table no box's tag and no
+    /// row names is warned of. One line says how many boxes open.
     #[must_use]
     pub fn load(items: &ItemCatalog, records: &GemTiers, data: &LootboxData) -> Self {
         let mut tables = data.tables.clone();
@@ -760,10 +738,10 @@ impl LootboxBook {
         kinds
     }
 
-    /// A draw of `lockbox`'s served `rule` from `seed`: the stack it gives, the answer's reward
-    /// and whether it is a Gearcrafter's Vault's Lucky! piece; `None` only for a split of no weight
-    /// over the rule's tiers, a loop of `table:` rows or a gem or piece that cannot be made, a
-    /// vault's with no `otherwise`.
+    /// A draw of `lockbox`'s served `rule` from `seed`: the stack it gives, the answer's reward and
+    /// whether it is a Gearcrafter's Vault's Lucky! piece. `None` only for a split of no weight
+    /// over the rule's tiers or a loop of `table:` rows. Also for a gem or piece that cannot be
+    /// made, or a vault's with no `otherwise`.
     fn draw(
         &self,
         content: &WorldContent,
@@ -814,11 +792,10 @@ impl LootboxBook {
         None
     }
 
-    /// What `row` gives: a stack of its item of its amount, else of `amount`'s; one of its gems
-    /// ([`gems`]) made at level 1, as the forge
-    /// makes a gem with no values of its own (ours); or its piece rolled at the prefab's rarity and
-    /// level 0; its draws with `dice`, a gem's or piece's values from `seed`. A vault piece is
-    /// `opener`'s ([`crate::gearcraft::vault_piece`]); none without an opener.
+    /// What `row` gives: a stack of its item of its amount, else of `amount`'s. Or one of its
+    /// gems ([`gems`]) made at level 1, as the forge makes a gem with no values of its own. Or
+    /// its piece rolled at the prefab's rarity and level 0. Its draws are with `dice`, and a
+    /// gem's or piece's values from `seed`.
     fn given(
         &self,
         content: &WorldContent,
@@ -892,10 +869,7 @@ impl LootboxBook {
     }
 
     /// What one player of `pinata` rolls with `seed` ([`PinataRule`]): its tag's anyone rows,
-    /// its hatted rows for a hatted one, and its `thrower`'s rows for its thrower. A list's rows
-    /// through its last sure one (`p` 100) roll first, the anyone list's then the thrower's, then
-    /// the rest alike (OBSERVED pinatas §5.2, 118 of 118: an egg, the anyone common, the thrower
-    /// common, then the others).
+    /// its hatted rows for a hatted one, and its `thrower`'s rows for its thrower.
     pub(crate) fn roll_pinata(
         &self,
         content: &WorldContent,
@@ -1048,16 +1022,16 @@ impl LootboxBook {
 }
 
 /// The creatures of `prefabs` a throw of the bag item at `path` of `abilities` may bear where it
-/// lands: its bullet's 0x146 (a piñata's), else the creatures of the 0x11A
-/// effects the 0x146's 0x140 applies, through 0x226 picks (a Bobble Pod's: FACT, one of ten
-/// spawns of its nine pods); none for any other item, a class's throw too.
+/// lands. That is its bullet's 0x146 (a piñata's). Else it is the creatures of the 0x11A effects
+/// the 0x146's 0x140 applies, through 0x226 picks (a Bobble Pod's: one of ten spawns of its nine
+/// pods). None for any other item, a class's throw too.
 #[must_use]
 pub fn thrown_creatures<'a>(
     abilities: &AbilityUses,
     prefabs: &'a Prefabs,
     path: &str,
 ) -> Vec<&'a Prefab> {
-    // A bag item never equips (0x82 f0 none, 0 or −1).
+    // A bag item never equips (0x82 f0 none, 0 or -1).
     let bag = abilities
         .get(path)
         .filter(|a| a.slot_type.is_none_or(|slot| slot <= 0));
@@ -1102,11 +1076,9 @@ pub fn thrown_creatures<'a>(
     creatures
 }
 
-/// Whether a throw of the bag item at `path` of `content` bears piñatas: each creature it may
+/// Whether a throw of the bag item at `path` of `content` bears piñatas. Each creature it may
 /// bear ([`thrown_creatures`]) is a mob of the roster, which a birth needs (data/mobs.yaml), and
-/// its tags name a piñata's rolls of the item; `None` for an item whose throw bears no creature.
-/// The engine bears them where the item's world types allow (`Instance::bears_pinata`), else
-/// cancels the throw, and the shop sells such an item.
+/// its tags name a piñata's rolls of the item. `None` for an item whose throw bears no creature.
 #[must_use]
 pub fn thrown_pinatas(content: &WorldContent, path: &str) -> Option<bool> {
     let creatures = thrown_creatures(&content.abilities, &content.prefabs, path);
@@ -1143,9 +1115,9 @@ pub fn unborn_pinatas(content: &WorldContent) -> Vec<(&str, Vec<&str>)> {
 }
 
 impl crate::Instance {
-    /// Whether the world bears as piñatas the creatures a throw of the bag item at `path` may bear:
-    /// they are piñatas of the item ([`thrown_pinatas`]) and the item's own 0x1DE world types
-    /// allow the world ([`crate::requirements::world_allows`]); `None` for an item whose throw
+    /// Whether the world bears as piñatas the creatures a throw of the bag item at `path` may bear.
+    /// They are piñatas of the item ([`thrown_pinatas`]), and the item's own 0x1DE world types
+    /// allow the world ([`crate::requirements::world_allows`]). `None` for an item whose throw
     /// bears no creature.
     pub(crate) fn bears_pinata(&self, path: &str) -> Option<bool> {
         let content = self.content();
@@ -1156,10 +1128,10 @@ impl crate::Instance {
     }
 }
 
-/// The items `row` gives one of, a `table:` row's not followed: its `item`, given as a stack
-/// ([`stacked`]); its `gem`'s gems ([`gems`]); its `gear` prefab, which must be gear; none when
-/// it gives none of these or gives an amount of a gem or piece; a vault piece's, every loot
-/// piece.
+/// The items `row` gives one of, a `table:` row's not followed. That is its `item`, given as a
+/// stack ([`stacked`]), its `gem`'s gems ([`gems`]) and its `gear` prefab, which must be gear.
+/// None when it gives none of these, or gives an amount of a gem or piece. A vault piece's
+/// items are every loot piece.
 fn gives<'a>((items, records): (&'a ItemCatalog, &GemTiers), row: &Row) -> Vec<&'a ItemDef> {
     let one = |def: Option<&'a ItemDef>| def.into_iter().collect();
     match (&row.item, &row.gem, &row.gear) {
@@ -1200,9 +1172,9 @@ fn class_items<'a>(items: &'a ItemCatalog, path: &str) -> Vec<&'a ItemDef> {
 }
 
 /// The gems of `gem`: the install's gems its prefab names ([`GemName`]) of its element, plain or
-/// empowered as it says, whose rarity's tag (FACT, [`rarity_tag`] of
-/// [`ItemDef::effective_rarity`]) begins with its rarity's word and of its tier, a tier `records`
-/// holds, so that each can be made.
+/// empowered as it says. Their rarity's tag ([`rarity_tag`] of [`ItemDef::effective_rarity`])
+/// begins with its rarity's word. They are of its tier, a tier `records` holds, so that each can
+/// be made.
 fn gems<'a>(
     (items, records): (&'a ItemCatalog, &GemTiers),
     gem: &GemRow,
@@ -1231,9 +1203,9 @@ fn gems<'a>(
 }
 
 /// The table `rule` makes of the gem box tag `tag` ([`GemTierRule`]), of plain gems, or the
-/// concentrated ones of a tier no plain gem is of: `None` for a tag of no colour of the rule's, or
-/// of a tier no gem of `items` of one of the colour's elements that `records` holds is of, which
-/// leaves a tier mixed of two closed too.
+/// concentrated ones of a tier no plain gem is of. `None` for a tag of no colour of the rule's, or
+/// of a tier that no gem of `items` of one of the colour's elements that `records` holds is of.
+/// That leaves a tier mixed of two closed too.
 fn gem_tier_table(
     (items, records): (&ItemCatalog, &GemTiers),
     rule: &GemTierRule,
@@ -1323,11 +1295,10 @@ fn pick<'a, T>(dice: &mut Dice, of: &'a [T], percent: impl Fn(&T) -> f64) -> Opt
     })
 }
 
-/// An open of `lockbox`, held in slot `at` of `bag` of `inventory`, by its served `rule`:
-/// the box taken, the quick slots naming its slot cleared when it empties (OBSERVED 2 of
-/// 44), and the rule's costs taken, the room checked, the reward drawn with `seed` and given;
-/// `None`, to refuse, when a cost is not held or a container has no free slot. The reward is given
-/// at `now` ([`Inventory::add`]).
+/// An open of `lockbox`, held in slot `at` of `bag` of `inventory`, by its served `rule`. The
+/// box is taken, and the quick slots naming its slot are cleared when it empties. The rule's
+/// costs are taken, the room checked, and the reward drawn with `seed` and given. `None`, to
+/// refuse, when a cost isn't held or a container has no free slot.
 fn open(
     inventory: &mut Inventory,
     (bag, at): (ContainerKind, usize),
@@ -1363,7 +1334,7 @@ fn open(
     };
     update.merge(added);
     // A Lucky! Vault's bonus Vaults go to the bag beside the reward, the window showing the
-    // reward alone; one that finds no room is not given (ours).
+    // reward alone; one that finds no room is not given.
     if lucky {
         let subject = opener.subject.as_ref();
         let bonus = subject
@@ -1406,11 +1377,6 @@ impl Registry {
     /// `session`'s player's open of its lockbox `item` in the container of registry index
     /// `container` with the box's rule of `kind`, its draws from `seed`, its `karma`
     /// as a Patron's when `patron`.
-    ///
-    /// # Errors
-    ///
-    /// [`InventoryError::NotInWorld`], and [`InventoryRefusal::NoItem`] when that container holds
-    /// no lockbox of that id: the client would drop any answer (FACT, `FUN_14074aca0`).
     pub fn open_box(
         &mut self,
         session: SessionId,
@@ -1431,7 +1397,7 @@ impl Registry {
         let lockbox = def.and_then(|def| def.lockbox.as_ref());
         let lockbox = lockbox.ok_or(InventoryRefusal::NoItem)?;
         // A Free open of a box with a served Karma rule counts; one that fills the bar runs that
-        // rule, which the window never asks for (FACT).
+        // rule, which the window never asks for.
         let path = slot.item.prefab.clone();
         let pity = lockbox
             .rules
@@ -1445,7 +1411,7 @@ impl Registry {
         let due = pity.filter(|_| counted.is_some_and(|counted| counted >= LOCKBOX_KARMA_BAR));
         let rule = lockbox.rules.iter().find(|rule| rule.kind == kind);
         let rule = due.or(rule.filter(|rule| rule.kind != lockbox_rule::KARMA));
-        // A trashed box, one in the overflow or an offered one is refused (ours).
+        // A trashed box, one in the overflow or an offered one is refused.
         let usable = player.inventory.usable(slot.item.id).is_some();
         let rule = rule.filter(|rule| usable && book.serves(lockbox, rule));
         let wearer = self.wearer(session);
@@ -1487,7 +1453,7 @@ impl Registry {
         self.note_inventory(account, &update, quick);
         let mut changed = false;
         if let Some(counted) = counted {
-            // A rare empties the bar (INFERRED), anything else adds the step (OBSERVED +1).
+            // A rare empties the bar, anything else adds the step.
             let counted = if reward.tier == 2 { 0 } else { counted };
             changed = karma.insert(path, counted) != Some(counted);
         }
@@ -1512,13 +1478,7 @@ impl Registry {
     }
 
     /// `session`'s player's use at `now` of its ring box `item`, its ring from
-    /// `seed`, given by a cube that flies to it at once (OBSERVED 5 of 5, S1).
-    ///
-    /// # Errors
-    ///
-    /// [`InventoryError::NotInWorld`]; [`InventoryRefusal::NoItem`] when it holds no such box out
-    /// of the Deleted list and the overflow, or the box gives no ring; the bag's refusal for want
-    /// of room.
+    /// `seed`, given by a cube that flies to it at once.
     pub fn use_ring_box(
         &mut self,
         session: SessionId,

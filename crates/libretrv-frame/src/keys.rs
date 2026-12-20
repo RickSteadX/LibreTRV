@@ -1,8 +1,4 @@
-//! The game channel's AES-128 key and fixed IV (p1-frame-layer.md section 5).
-//!
-//! No key material lives in this crate. The values come from `secrets/framing-p1.yaml`
-//! (git-ignored) or are read at runtime from the user's own client install; callers hand the
-//! bytes to [`FramingKeys::new`].
+//! The game channel's AES-128 key and fixed IV.
 
 use std::fmt;
 
@@ -12,9 +8,6 @@ use zeroize::{Zeroize, ZeroizeOnDrop};
 pub const KEY_LEN: usize = 16;
 
 /// The AES-128 key and the fixed IV that seeds every direction of every connection.
-///
-/// `Debug` is redacted, the bytes are wiped when the value is dropped, and there is no public
-/// accessor: the bytes only ever reach the cipher.
 #[derive(Clone)]
 pub struct FramingKeys {
     key: [u8; KEY_LEN],

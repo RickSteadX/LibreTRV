@@ -1,16 +1,5 @@
-//! The world's shutdown at 0x3AC f13 (D3c; plan D3c "Shutdown", gap-2-4 §2; ours where the
-//! capture is silent).
-//!
-//! - f13 is a tier start's world clock + 3600 (D0a's entry, D3a's tier start); nothing else moves
-//!   it, so a tier's boss must die and the station be used before it.
-//! - On the first heartbeat at or after each of run.yaml's points before f13 (900, 600, 300, 120,
-//!   60, 30, 10 s), one `#INFO $Delve_TierShutdown_*` to every player (`beat`), its args the
-//!   point's whole minutes, or minutes and seconds, or seconds under a minute; the plain keys
-//!   while f15 or f16 is set (the boss can still be beaten), `_unstoppable_` otherwise.
-//! - A player who joins inside the window gets one line with the exact remainder (`joined`):
-//!   the only `_InMinutesAndSeconds` but a point's.
-//! - At f13 the world closes (`Refusal::Closed` to a join) and every player goes back to its
-//!   delve's hub (`DelveEvent::Transfer` of none); the empty world then ends as any delve's.
+//! Runs the world's shutdown at 0x3AC f13. Where the official behaviour is unknown, the
+//! rules are trvd's own.
 
 use serde::Deserialize;
 
@@ -44,12 +33,12 @@ pub struct Keys {
     pub seconds: String,
 }
 
-/// What the shutdown keeps: the f13 its lines count to, and how many of its points they told.
+/// What the shutdown keeps: the f13 its lines count to, and how many of its points they sent.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct ShutdownState {
-    /// The f13 of the points told.
+    /// The f13 of the points sent.
     at: f64,
-    /// How many of the points were told.
+    /// How many of the points were sent.
     told: usize,
 }
 
@@ -90,8 +79,8 @@ fn left(instance: &Instance, now: std::time::Instant) -> Option<(f64, f64, bool)
     Some((at, at - path::world_s(delve, now), unstoppable))
 }
 
-/// The shutdown's part of a heartbeat at `now` (module docs): the line of the last point passed
-/// when it was not told, or at f13 the close and the players' transfers.
+/// The shutdown's part of a heartbeat at `now`: the line of the last point passed
+/// when it was not sent, or at f13 the close and the players' transfers.
 pub(crate) fn beat(instance: &mut Instance, now: std::time::Instant) -> Vec<Outgoing> {
     let Some((at, left, unstoppable)) = left(instance, now) else {
         return Vec::new();
@@ -125,8 +114,7 @@ pub(crate) fn beat(instance: &mut Instance, now: std::time::Instant) -> Vec<Outg
     instance.to_all(&WorldEvent::Delve(DelveEvent::Info { key, args }))
 }
 
-/// `session`'s player joined at `now`: inside the window, one line to it of the exact remainder
-/// (module docs).
+/// `session`'s player joined at `now`: inside the window, one line to it of the exact remainder.
 pub(crate) fn joined(
     instance: &mut Instance,
     session: SessionId,

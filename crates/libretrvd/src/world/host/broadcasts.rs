@@ -1,18 +1,5 @@
-//! What the world hosts tell every player of the server (docs/flows.md "Broadcasts"), shouted to
-//! `crate::broadcasts`, which puts each line in every live session's chat:
-//!
-//! - a rare loot from a box ([`WorldHost::announce_loot`], data/broadcasts.yaml `loot`);
-//! - a class at its max level or a prime Paragon level ([`WorldHost::broadcast_levels`]);
-//! - a phone's line ([`WorldHost::use_phone`]): a used item of 0x1F0
-//!   ([`libretrv_content::tables::BroadcastItem`]) sends `BroadcastMessage (string)` on it, a
-//!   Proclaim-a-Phone's line, or `BroadcastForFriend (int64 friend)`, a Heart-a-Phone's,
-//!   Fishy-Phone's or Hart-a-Phone's, as the client asks for a text or a friend by the item's kind
-//!   (FACT `FUN_140211870`: a text of 140 characters at most, the friends list's picker). A use
-//!   asks the player's Trove Mastery Rank to reach the item's, a friend phone a friend; a line is
-//!   refused within the cooldown of the account's last ([`PhonesData::cooldown_s`]) or while it is
-//!   muted on the global channels, the phone kept. A line takes one phone; a friend phone leaves
-//!   its colour on the friend's name for hours (`WorldHost::mark_name`). The Club Phone and the
-//!   PvP-a-Phone place portals, which trvd does not serve: refused, the phone kept.
+//! What the world hosts send every player of the server, shouted to
+//! `crate::broadcasts`, which puts each line in every live session's chat.
 
 use std::sync::{Arc, LazyLock};
 use std::time::{Duration, Instant};
@@ -91,10 +78,6 @@ pub(crate) struct Mark {
 
 impl BroadcastsData {
     /// The data file built into the binary.
-    ///
-    /// # Panics
-    ///
-    /// Never: the broadcasts test reads it.
     pub(crate) fn builtin() -> &'static Self {
         static DATA: LazyLock<BroadcastsData> = LazyLock::new(|| {
             serde_norway::from_str(BROADCASTS_YAML).expect("data/broadcasts.yaml reads")
@@ -145,14 +128,13 @@ pub(crate) enum PhoneUse {
     PvpPortal,
 }
 
-/// The key of a free-form phone's line, "{0} proclaims, \"{1}\"" (FACT, languages/en; INFERRED
-/// that the official server sent it, the captured lines' keys being redacted but the
-/// Heart-a-Phone's).
+/// The key of a free-form phone's line, "{0} proclaims, \"{1}\"" (languages/en). That
+/// the official server sends it is a guess.
 pub(crate) const PROCLAIM_KEY: &str = "$Broadcast_Proclaim";
 /// The line that refuses a phone within its cooldown, "Please wait a bit before sending this
-/// message again." (FACT, languages/en; the exe never names it, so the server sent it).
+/// message again." (languages/en; the exe never names it, so the server sent it).
 pub(crate) const TOO_SPAMMY_KEY: &str = "$Broadcast_TooSpammy";
-/// The most UTF-16 units of a free-form phone's text (FACT `FUN_140211870`: the prompt's 0x8C).
+/// The most UTF-16 units of a free-form phone's text (`FUN_140211870`: the prompt's 0x8C).
 pub(crate) const MOST_TEXT: usize = 140;
 
 /// Why a phone's use was refused ([`WorldHost::use_phone`]); the phone is kept. Messages hold no
@@ -206,7 +188,7 @@ impl WorldHost {
         self.listeners(session).map(|listeners| listeners.name)
     }
 
-    /// `session`'s player's open of its box `source` (module docs), whose events are `events`.
+    /// `session`'s player's open of its box `source`, whose events are `events`.
     pub(super) fn announce_loot(
         &self,
         session: SessionId,
@@ -241,7 +223,7 @@ impl WorldHost {
     }
 
     /// `session`'s player's class `class` went from level `before` and Paragon level
-    /// `paragon` to `after` (module docs): its max level reached, else the last prime Paragon
+    /// `paragon` to `after`: its max level reached, else the last prime Paragon
     /// level passed, told as the HUD shows it, modulo the rollover.
     pub(super) fn broadcast_levels(
         &self,
@@ -291,12 +273,8 @@ impl WorldHost {
         });
     }
 
-    /// `session`'s player's use `phone` of its phone `item` (module docs), its client `muted` on
+    /// `session`'s player's use `phone` of its phone `item`, its client `muted` on
     /// the global channels.
-    ///
-    /// # Errors
-    ///
-    /// The [`PhoneRefusal`]; nothing is told or taken then.
     pub(crate) fn use_phone(
         &mut self,
         store: &mut Store,

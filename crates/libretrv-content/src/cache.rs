@@ -1,8 +1,4 @@
 //! Byte-bounded least-recently-used cache of inflated archives.
-//!
-//! P4 caches every archive it touches without a bound (doc §1.6); here the budget bounds the bytes the
-//! cache itself holds. Callers may keep `Bytes` handles past eviction, which keeps that one buffer
-//! alive until they drop it.
 
 use std::collections::{BTreeMap, HashMap};
 
@@ -12,11 +8,8 @@ use serde::Serialize;
 /// Counters of the inflated-archive cache.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
 pub struct CacheStats {
-    /// Configured budget in bytes.
     pub budget_bytes: u64,
-    /// Bytes currently held.
     pub held_bytes: u64,
-    /// Archives currently held.
     pub archives_held: u64,
     /// Lookups served from the cache.
     pub hits: u64,

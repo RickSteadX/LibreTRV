@@ -1,75 +1,47 @@
-# What a loot item's tags hold (libretrv_world::loot_tags): by tag, its rolls, each drawn on its own. The official tables
-# were the server's (UNKNOWN). A roll's difficulty (0 Normal, 1 Hard, 2 Ultra) is the Shadow Tower vault item's, its
-# zones the lowest and highest zone level it holds at (any when left out), its chance a percent (100 when left out), its
-# gear loot pieces of a rarity between the two (one, or a vault loot item's 0x4E f7), its items each a count between the
-# two (going up by its step, 1 when left out), its gem_box a count between the two of data/loot.yaml's gem_boxes box for
-# the zone level (a gem world's in its colour, gem_box_colours), its biomes the dungeon chest's biomes it holds in alone
-# (any when left out), its found what its finder is told when it hits, its days the game weekdays it holds on alone
-# (Monday 0; every day in a Bonus Week), its daily the most times a player finds it a game day and a Patron's, counted
-# by its first item across worlds (a chest's and a mob's loot only). A dungeon chest's prefab's tags roll too (a Radiant
-# prism's among them), and a dead mob's for its killer and each player near it (but a noloot mob, one with no 0x4E and
-# one in a Shadow Tower room). Tags the file lacks give nothing:
-# chaoschestdroplong, astralechoesdroplong, later eras' tables, and the Daughter's rareloot, her
-# page naming no mount (WIKI).
-#
-# WIKI ST: the vault holds gear of any rarity above Legendary and Shadow Shards (Shadow Caches for higher
-# difficulties); ours: the rarities and counts.
+# What a loot item's tags hold (libretrv_world::loot_tags): by tag, its rolls, each drawn on its own.
 shadowchest:
   - {difficulty: 0, gear: [Relic, Relic], items: {item/crafting/shadowshard: [3, 5]}}
   - {difficulty: 1, gear: [Shadow1, Shadow2], items: {item/lootbox/shadow: [1, 1]}}
   - {difficulty: 2, gear: [Shadow3, Shadow5], items: {item/lootbox/shadow: [1, 1]}}
-# The install's Chaos Chest drop, on the dungeon and lair chests and the vaults' loot items, gives nothing: the owner
-# turned it off (2026-12-06), so a dungeon's Chaos Chests come from the Chaos Factor alone, and the Credit Pouch that
-# rode it is now an upgrade to the Chaos Factor's chest (data/store.yaml chaos_factor). Its OBSERVED rate, for a switch
-# back: 7 %, 2 of 30 small chests at zones 4 and up (the goldens 2 of 6, 103-455 to 459; aw 0 of 24, 103-473), its
-# found the particles character_common_chaoschest_acquire_01, the sound Play_ui_magic_find and the text
-# $ChaosChestDrop (c1, hub-world).
+# The install's Chaos Chest drop, on the dungeon and lair chests and the vaults' loot items, gives
+# nothing: it is turned off. So a dungeon's Chaos Chests come from the Chaos Factor alone. The
+# Credit Pouch that rode it is now an upgrade to the Chaos Factor's chest (data/store.yaml
+# chaos_factor).
 chaoschestdrop: []
 # Astral Echoes, the Celestial's currency for the star chart's spheres:
-# FACT text "obtained from Dungeon Chests", the tag on every dungeon and lair chest prefab (68 holders, 0xD4). OBSERVED
-# 2 of 37 chests, one cube each, of 20 and 35: 1 of 13 at zones 0 to 2 (the new-account capture's 10, aw's 3) and 1 of
-# 24 at zones 4 to 13 (aw); one rate for every zone, the amounts between the two seen. Its found: OBSERVED the text (aw
-# 1, na 1, an ApplyEffects at the cube like the Chaos Chest's), the particles and the sound (DW c6, the large chest and
-# the egg, water/gap-2-9 §1 row 10).
+# Text "obtained from Dungeon Chests", the tag on every dungeon and lair chest prefab (68 holders, 0xD4).
 astralechoesdrop:
   - chance: 5
     items: {item/currency/progression/progression_essence: [20, 35]}
     found: {particles: Particles/character_mount_star_jump_01.pkfx, sound: Play_ui_magic_find,
             text: $AstralEchoesDrop}
 # A lair's and a dungeon's chest: each prefab carries raredrop,
-# chaoschestdrop and the three fluxrock tags, beside lairchest or dungeonchest (FACT 0xD4); ours: no Radiant Cache
-# from chests. A lair chest gives three cubes of Glim and 2 to 4 Delve Key Fragments (one cube each there; one stack
-# here), though trvd serves no Delve: OBSERVED in the new-account capture's 10 chests at zones 0 to 2 (Glim 10 of 10,
-# fragments 9 of 10) and aw's 27 at zones 2 to 13 (27 of 27 both).
+# chaoschestdrop and the three fluxrock tags, beside lairchest or dungeonchest (0xD4); no Radiant Cache
+# from chests.
 lairchest:
   - {items: {item/crafting/warpseed: [1, 1]}}
   - {items: {item/crafting/warpseed: [1, 1]}}
   - {items: {item/crafting/warpseed: [1, 1]}}
   - {chance: 97, items: {item/crafting/delvekey_01_fragment: [2, 4]}}
-  - {zones: [4, 15], items: {item/lootbox/gearcrafting: [1, 3]}}  # FACT text "Uber (4) or higher"; OBSERVED 1 to 3
-  - {zones: [4, 15], chance: 65, gem_box: [1, 1]}                 # OBSERVED 0 to 2 a roll, mean 0.8; the split ours
+  - {zones: [4, 15], items: {item/lootbox/gearcrafting: [1, 3]}}  # Text "Uber (4) or higher"
+  - {zones: [4, 15], chance: 65, gem_box: [1, 1]}                 # Seen 0 to 2 a roll, mean 0.8; the split chosen here
   - {zones: [4, 15], chance: 10, gem_box: [1, 1]}
-  # The Cursed Skylands' E.G.G. Fragment (FACT text: "found rarely from Dungeons in the Cursed Skylands"): OBSERVED 1 of
-  # 2 quest chests at level 8 (notes/sky/resources-loot.md section 8), the half ours.
+  # The Cursed Skylands' E.G.G. Fragment (text: "found rarely from Dungeons in the Cursed
+  # Skylands"). It drops from quest chests at level 8; the half chance is a guess.
   - {table: LootTable_World_Curselands, chance: 50, items: {item/dragon/egg/atmos_notrade_fragment: [1, 1]}}
 dungeonchest:
-  - {zones: [4, 15], items: {item/lootbox/gearcrafting: [2, 3]}}  # OBSERVED 2; WIKI-pn "at least 1" at Uber 9
-  - {zones: [4, 15], gem_box: [1, 2]}                             # OBSERVED 1; WIKI-x "a variable number"
-# A large chest's beside dungeonchest (FACT 0xD4: chest_quest_standard_large, the egg chests and the Snowfest chest
-# carry largechest). OBSERVED DW c6 (notes/water/sea-dragon.md): the sea dragon's egg chest gave 7 Glim, 15 Delve Key
-# Fragments (8 + 7) and 4 gem boxes, the pirate captain's standard large chest Glim, fragments (counts not told) and 2
-# gem boxes. The counts the egg's, INFERRED for every large chest; the gem boxes' split with dungeonchest ours.
+  - {zones: [4, 15], items: {item/lootbox/gearcrafting: [2, 3]}}  # Seen 2; wiki "at least 1" at Uber 9
+  - {zones: [4, 15], gem_box: [1, 2]}                             # Seen 1; wiki "a variable number"
+# A large chest's beside dungeonchest (0xD4: chest_quest_standard_large, the egg chests and the Snowfest chest
+# carry largechest).
 largechest:
   - {items: {item/crafting/warpseed: [7, 7]}}
   - {items: {item/crafting/delvekey_01_fragment: [15, 15]}}
   - {zones: [4, 15], gem_box: [1, 2]}
-# A recipe lair's chest (gameplay/chest_quest_recipe: its only tags recipe and recipe_event, no pieces, 0x4E f7 0;
-# FACT): its biome's Recipe, which teaches one of the biome's recipes its player lacks (the items FACT; WIKI "Highlands
-# Recipes are gained by completing Recipe Lairs in Medieval Highlands"), and rarely an LED Block Recipe (WIKI, Recipe
-# Lair; the 5 % ours). OBSERVED none: no recipe lair was cleared in aw or na (aw's 44 Shadow Knights never fought). The
-# Sundered Uplands' upper level takes this chest and its lower one chest_quest_recipe_gl_lower (OBSERVED, aw's offers: 6
-# of 7 and 7 of 7), whose recipe_gllower is the Ashen Recipe; the Peaceful Hills have no recipe lair (WIKI). The event
-# tags give nothing: a yearly event's drops are data/events.yaml `loot`, beside every chest's and mob's own.
+# A recipe lair's chest (gameplay/chest_quest_recipe: its only tags recipe and recipe_event, no
+# pieces, 0x4E f7 0) gives its biome's Recipe. That teaches one of the biome's recipes its player
+# lacks (wiki: "Highlands Recipes are gained by completing Recipe Lairs in Medieval Highlands").
+# Rarely it gives an LED Block Recipe (wiki, Recipe Lair); the 5 % is a guess.
 recipe:
   - {biomes: [highlands], items: {item/unlocker/recipe_highlands: [1, 1]}}
   - {biomes: [undead], items: {item/unlocker/recipe_undead: [1, 1]}}
@@ -84,23 +56,23 @@ recipe:
   - {biomes: [pirate], items: {item/unlocker/recipe_isletreasure: [1, 1]}}
   - {biomes: [spires], items: {item/unlocker/recipe_spires: [1, 1]}}
   - {biomes: [neoncity], items: {item/unlocker/recipe_neoncity: [1, 1]}}
-  # A Spires recipe lair's Advanced Framework recipe (WIKI; FACT the item, its group's 8 recipes), the chance ours. The
-  # Luminopolis Recipe (recipe_neoncity_resistor) is left out: its group "Luminopolis" names no recipe (FACT).
+  # A Spires recipe lair's Advanced Framework recipe (wiki; the item, its group's 8 recipes). The
+  # chance is a guess. The Luminopolis Recipe (recipe_neoncity_resistor) is left out: its group
+  # "Luminopolis" names no recipe.
   - {biomes: [spires], chance: 10, items: {item/unlocker/recipe_spires_advanced: [1, 1]}}
   - {chance: 5, items: {item/unlocker/recipe_block_led: [1, 1]}}
 recipe_gllower:
   - {items: {item/unlocker/recipe_giantlands_lower: [1, 1]}}
   - {chance: 5, items: {item/unlocker/recipe_block_led: [1, 1]}}
-# FACT the items and their 100, 200 and 500 flux. OBSERVED a Crystal, a Relic and an Artifact in 6, 1 and 1 of 58
-# small chests, rounded: the goldens 5, 1 and 0 of 21 (103-455 to 459, three of the Crystals a Sunday's), aw 0 of 27
-# and the new-account capture 1, 0 and 1 of 10 (103-473).
+# The items and their 100, 200 and 500 flux. Small chests give a Crystal, a Relic or an Artifact
+# about 6, 1 and 1 times in 58, rounded.
 fluxrockcommon: [{chance: 10, items: {item/fluxrock_01: [1, 1]}}]
 fluxrockuncommon: [{chance: 2, items: {item/fluxrock_02: [1, 1]}}]
 fluxrockrare: [{chance: 2, items: {item/fluxrock_03: [1, 1]}}]
-# The Lustrous Gem Box, Wednesday's Gem Day: the tag on every lair and dungeon chest, key vault and world boss chest
-# (FACT 0xD4, 44 holders); "3 drops maximum on Wednesday. 6 if you have Patron Pass active" (WIKI Lustrous Gem Box,
-# Daily Bonus); "You found a Lustrous Gem Box!" (FACT $SparkChestDrop), with the Chaos Chest's particles and sound
-# (INFERRED: the install's only acquire particles). The chance a chest ours, until Wednesday's capture.
+# The Lustrous Gem Box, Wednesday's Gem Day: the tag on every lair and dungeon chest, key vault and
+# world boss chest (0xD4, 44 holders). "3 drops maximum on Wednesday. 6 if you have Patron Pass
+# active" (wiki Lustrous Gem Box, Daily Bonus). "You found a Lustrous Gem Box!" ( $SparkChestDrop),
+# with the Chaos Chest's particles and sound.
 foci_gem_box_timer:
   - days: [2]
     chance: 20
@@ -108,9 +80,10 @@ foci_gem_box_timer:
     items: {item/lootbox/gems/foci: [1, 1]}
     found: {particles: Particles/character_common_chaoschest_acquire_01.pkfx, sound: Play_ui_magic_find,
             text: $SparkChestDrop}
-# The world bosses' egg fragments, by zone level (WIKI Dracocolatl, Thallasion: Uber 2 to 4 one, 5 and 6 two, 7 three,
-# 8 four, 9 five; Uber N zone N + 3), always; below Uber 2 one and past Uber 9 five (ours), Flakbeard's as
-# Dracocolatl's (ours: its page gives "1-5" alone). The tags on the bosses and their dungeon chests (FACT).
+# The world bosses' egg fragments, by zone level, always. Wiki Dracocolatl, Thallasion: Uber 2 to 4
+# one, 5 and 6 two, 7 three, 8 four, 9 five. Uber N is zone N + 3. Below Uber 2 one and past Uber 9
+# five, Flakbeard's as Dracocolatl's (its page gives "1-5" alone). The tags on the bosses and their
+# dungeon chests.
 candydragonfragment:
   - {zones: [0, 7], items: {item/dragon/egg/choko_notrade_fragment: [1, 1]}}   # Candorian Dragon Egg Fragment
   - {zones: [8, 9], items: {item/dragon/egg/choko_notrade_fragment: [2, 2]}}
@@ -129,31 +102,23 @@ waterdragonfragment:   # Deep Sea Dragon Egg Fragment; Uber 3 one, 4 to 6 two
   - {zones: [10, 10], items: {item/dragon/egg/deepsea_notrade_fragment: [3, 3]}}
   - {zones: [11, 11], items: {item/dragon/egg/deepsea_notrade_fragment: [4, 4]}}
   - {zones: [12, 15], items: {item/dragon/egg/deepsea_notrade_fragment: [5, 5]}}
-# A mob's drops, rolled for its killer and each player near
-# it: Glim, OBSERVED about 27 of 155 own-hit kills; its family's material, OBSERVED (mushroom men gave mushroom
-# chunks, skeletons bones, bugs bug goo, robots robot parts, candy mobs cupcakes, fae faerie dust), the 8 % ours. The
-# tags FACT (the install's 0xD4 on 839 mobs and the families'); one no served mob carries is a load warning. A new
-# family tag here also goes into libretrv_world::MOB_DROPS, the list that check reads. Mushroom men: OBSERVED DW 2 on 3
-# of 3 kills (notes/water/resources-loot.md), which the 8 % would give 1 in 2,000 times; 100 % for 2 ours from that.
+# A mob's drops, rolled for its killer and each player near it: Glim, and its family's material.
+# Mushroom men give mushroom chunks, skeletons bones, bugs bug goo, robots robot parts, candy mobs
+# cupcakes and fae faerie dust. The 8 % is a guess.
 commondrop_npc: [{chance: 17, items: {item/crafting/warpseed: [1, 1]}}]
 mushroomman: [{items: {item/crafting/mushroomparts: [2, 2]}}]
-# The gem worlds' mana mobs, each by its prefab's own tag (FACT): the Drowned World's moray 2 Crystallized Aquatic Mana
-# (OBSERVED 1 kill, the rate ours), the Skylands' diatryma 2 to 8 Crystallized Air Mana (OBSERVED 3 kills: 8, 5, 2) and
-# its beeniebot 7 Wild Trovian Mana (OBSERVED 1 kill; notes/sky/resources-loot.md).
-# krampus_angry's trophy tag (FACT, its prefab's tags0), the Drowned World's isle Larges' Snowfest resident (data/adventure2/
-# drowned.yaml `kits`, born only in a world made during Snowfest): a Happiness about 5 kills in 8, 1 or 2 (OBSERVED DW
-# c4 and c6, notes/water/plan.md D14).
+# The gem worlds' mana mobs, each by its prefab's own tag. The Drowned World's moray gives 2
+# Crystallized Aquatic Mana; the rate is a guess. The Skylands' diatryma gives 2 to 8 Crystallized
+# Air Mana, and its beeniebot 7 Wild Trovian Mana. Then krampus_angry's trophy tag (its prefab's
+# tags0). It's the Drowned World's isle Larges' Snowfest resident (data/adventure2/drowned.yaml
+# `kits`), born only in a world made during Snowfest. Its drop: a Happiness about 5 kills in 8, 1
+# or 2.
 krampustrophy: [{chance: 62.5, items: {item/consumable/happiness: [1, 2]}}]
 moray_mana_water_trophy: [{items: {item/currency/mysticism/trovian_mana_water: [2, 2]}}]
 diatryma_mana_air_trophy: [{items: {item/currency/mysticism/trovian_mana_air: [2, 8]}}]
 beeniebot_mana_trophy: [{items: {item/currency/mysticism/wild_trovian_mana: [7, 7]}}]
 # A world boss's bundle beside its lairchest (the tags spawn_layers.yaml's promotion adds; the dragons' prefabs carry
-# them too). OBSERVED DW, 3 world bosses at zones 6 and 12: Glim 4 to 6, delve fragments 3 to 7, gearcrafting 1 to 2,
-# gem boxes 1 to 2, Mana Maximizer 2 to 3 and 2 gear (notes/water/resources-loot.md). What lairchest does not give is
-# here, INFERRED on worldboss: smallchest is on every lair chest too (FACT) and the DW small chests gave lairchest's
-# alone. The gear left out, its rarity UNKNOWN. The Drowned World's alone, by the ground it fell on (the other worlds'
-# world bosses' loot UNKNOWN; gems G18, G22): the sea dragon (worldboss by its prefab, its lair's zone flood_dragonlair)
-# gave lairchest's and 3 Mana Maximizers (OBSERVED c6, 1 kill), so the rest holds off flood_dragonlair.
+# them too).
 worldboss:
   - {biomes: &dw_open [flood_ocean, flood_highlands, flood_undead, flood_fae, flood_isletreasure, flood_regret],
      items: {item/crafting/warpseed: [1, 3]}}
@@ -161,10 +126,9 @@ worldboss:
   - {biomes: *dw_open, zones: [4, 15], gem_box: [1, 1]}
   - {biomes: [flood_ocean, flood_highlands, flood_undead, flood_fae, flood_isletreasure, flood_dragonlair, flood_regret],
      items: {item/unlocker/mysticism/mana_expansion: [2, 3]}}
-  # The Cursed Skylands' (its scenario's LootTable_World_Curselands): OBSERVED 3 world bosses at level 8 (notes/sky/
-  # resources-loot.md section 7), each Glim 4 to 5, Delve Key Fragments 2 to 4, gearcrafting 2, one Air gem box, Mana
-  # Maximizers 2 to 3 and E.G.G. Fragments 1, 0 and 2. Beside lairchest's (its fragment's half included), INFERRED: Glim
-  # 1 to 2, the Maximizers and a second half for the fragment.
+  # The Cursed Skylands' (its scenario's LootTable_World_Curselands): seen 3 world bosses at level 8,
+  # each Glim 4 to 5, Delve Key Fragments 2 to 4, gearcrafting 2, one Air gem box, Mana
+  # Maximizers 2 to 3 and E.G.G.
   - {table: LootTable_World_Curselands, items: {item/crafting/warpseed: [1, 2]}}
   - {table: LootTable_World_Curselands, items: {item/unlocker/mysticism/mana_expansion: [2, 3]}}
   - {table: LootTable_World_Curselands, chance: 50, items: {item/dragon/egg/atmos_notrade_fragment: [1, 1]}}
@@ -173,25 +137,23 @@ bug: [{chance: 8, items: {item/crafting/buggoo: [1, 2]}}]
 robot: [{chance: 8, items: {item/crafting/robotparts: [1, 2]}}]
 candynpc: [{chance: 8, items: {item/crafting/cupcake: [1, 1]}}]
 fae: [{chance: 8, items: {item/crafting/faeriedust: [1, 1]}}]
-# The Sky Realm's (OBSERVED, the Radiant Ruins capture, one player). A Radiant prism's: a Radiant Shard every break (110
-# of 110) and a Radiant Cache 1 in 110, the round figure ours. A Radiant Giant's: one cube of 18, 20, 22 or 24 shards
-# (28 of 28: 11, 3, 7, 7; only even stacks, a doubler UNKNOWN) and a Radiant Cache (5 of 28); its trophy none in 28,
-# ours 1 %. Its affixes, bindingdarkness and constellation_dragon_fragment tags gave nothing (0 of 28).
+# The Sky Realm's (the Radiant Ruins capture, one player).
 harvestingradiantprism: [{items: {item/crafting/radiantshard: [1, 1]}},
                          {chance: 1, items: {item/lootbox/radiant: [1, 1]}}]
 radiantgiant: [{items: {item/crafting/radiantshard: [18, 24]}, step: 2},
                {chance: 18, items: {item/lootbox/radiant: [1, 1]}}]
 radiantgianttrophy: [{chance: 1, items: {placeable/deco/trophy_giant_radiant: [1, 1]}}]
-# On 875 mobs and on both chests (FACT); ours, from Uber 5 (zone 8), with no OBSERVED basis.
+# On 875 mobs and on both chests, from Uber 5 (zone 8), with no seen basis.
 raredrop:
   - {zones: [8, 15], chance: 1, items: {item/lootbox/gearcrafting: [1, 1]}}
   - {zones: [8, 15], chance: 1, gem_box: [1, 1]}
-# A gearcraft's progression leaf (libretrv_world::gearcraft): FACT text that crafting at the
-# Gearcrafting Forge sometimes gives a Gearcrafter's Vault; ours the 5 %.
+# A gearcraft's progression leaf (libretrv_world::gearcraft). The item text says
+# crafting at the Gearcrafting Forge sometimes gives a Gearcrafter's Vault; the 5 % is
+# a guess.
 gearcrafting_lootbox_oncraft_default: [{chance: 5, items: {item/lootbox/gearcrafting: [1, 1]}}]
 # The Gearcrafting progression's Vault leaves (libretrv_world::gearcraft): the Forge's, a dungeon chest's and a Lucky!
-# Vault's, each needing its upgrade. Chances and the Lucky! counts FACT (the upgrades' texts); ours the dungeon's
-# "1 or more" as 1 or 2.
+# Vault's, each needing its upgrade. Chances and the Lucky! counts (the upgrades' texts); the dungeon's
+# "1 or more" made 1 or 2 here.
 gearcrafting_lootbox_oncraft_prog_01: [{chance: 2, items: {item/lootbox/gearcrafting: [1, 1]}}]
 gearcrafting_lootbox_oncraft_prog_02: [{chance: 1, items: {item/lootbox/gearcrafting: [1, 1]}}]
 gearcrafting_lootbox_oncraft_prog_03: [{chance: 0.5, items: {item/lootbox/gearcrafting: [1, 1]}}]
@@ -202,10 +164,10 @@ gearcrafting_lootbox_lootbox_prog_01: [{items: {item/lootbox/gearcrafting: [1, 1
 gearcrafting_lootbox_lootbox_prog_02: [{items: {item/lootbox/gearcrafting: [1, 1]}}]
 gearcrafting_lootbox_lootbox_prog_03: [{items: {item/lootbox/gearcrafting: [2, 2]}}]
 # The Drop Booster's table: its effect (effects/gearcrafting/gearcrafting_dropbooster, 3,600 s) adds it to lairchest and
-# dungeonchest loot while it runs (FACT, its 0x394); the official table was the server's (UNKNOWN). Ours, the owner's
-# choice: one Gearcrafter's Vault a chest, at any zone.
+# dungeonchest loot while it runs (its 0x394); the official table was the server's (unknown). Here
+# it is one Gearcrafter's Vault a chest, at any zone.
 LootTable_Gearcrafting_Dropbooster: [{items: {item/lootbox/gearcrafting: [1, 1]}}]
-# WIKI, the Titans' drop tables: each one's mount caches, a second "very rare"; ours: 5 / 8 / 12 %, a fifth of that.
+# Wiki, the Titans' drop tables: each one's mount caches, a second "very rare"; 5 / 8 / 12 %, a fifth of that.
 shadowtitan_spikewalker_rareloot: [{chance: 5, items: {item/lootbox/tower/spider_spikewalker: [1, 1]}}]
 shadowtitan_spikewalker_rareloot_hard: [{chance: 8, items: {item/lootbox/tower/spider_spikewalker: [1, 1]}}]
 shadowtitan_spikewalker_rareloot_ultra: [{chance: 12, items: {item/lootbox/tower/spider_spikewalker: [1, 1]}}]
@@ -227,7 +189,7 @@ shadowtitan_dreadnought_rareloot_hard: [{chance: 8, items: {item/lootbox/tower/l
                                         {chance: 1.6, items: {item/lootbox/tower/mechquad_dreadnought: [1, 1]}}]
 shadowtitan_dreadnought_rareloot_ultra: [{chance: 12, items: {item/lootbox/tower/log_worldender: [1, 1]}},
                                          {chance: 2.4, items: {item/lootbox/tower/mechquad_dreadnought: [1, 1]}}]
-# WIKI: each Titan's trophy, "rare", and the Hydrakken's Hydrasnek Wall Trophy; ours: 5 %.
+# Wiki: each Titan's trophy, "rare", and the Hydrakken's Hydrasnek Wall Trophy; 5 %.
 shadowtitan_spikewalker_trophy: [{chance: 5, items: {placeable/deco/trophy_boss_spikewalker: [1, 1]}}]
 shadowtitan_prophet_trophy: [{chance: 5, items: {placeable/deco/trophy_boss_prophet: [1, 1]}}]
 shadowtitan_pinatagod_trophy: [{chance: 5, items: {placeable/deco/trophy_boss_pinatagod: [1, 1]}}]
@@ -235,12 +197,8 @@ shadowtitan_hydra_trophy: [{chance: 5, items: {placeable/deco/trophy_boss_hydra_
 shadowtitan_dreadnought_trophy: [{chance: 5, items: {placeable/deco/trophy_boss_dreadnought_darknik: [1, 1]}}]
 moontitan_luna_trophy: [{chance: 5, items: {placeable/deco/trophy_boss_luna: [1, 1]}}]
 hydrasnektrophy: [{chance: 5, items: {placeable/deco/trophy_hydrasnek: [1, 1]}}]
-#
 # Gardening's harvests (libretrv_world::garden): a garden plant's harvest
-# tag, then its plant item's 0xD4 tags, and a grown resource plant's break tag (FACT names, the install's rows).
-# Each vegetable: WIKI its produce and count (ts:goinggreen/plants); the tomato's OBSERVED (49 cubes: 7 to 9); ours its
-# decoration at 2 % (the OBSERVED tomato rate, 1 in 49) and Organic Refuse at 50 % (FACT text "harvesting plants", no
-# count).
+# tag, then its plant item's 0xD4 tags, and a grown resource plant's break tag (names, the install's rows).
 harvesting_vegetable_plant_cabbage: [{items: {item/crafting/gardening/vegetable_cabbage: [1, 1]}},
   &refuse {chance: 50, items: {item/crafting/gardening/compost_material_01: [1, 1]}},
   {chance: 2, items: {placeable/deco/gardening_deco_cabbage: [1, 1]}}]
@@ -262,7 +220,7 @@ harvesting_vegetable_plant_carrot: [{items: {item/crafting/gardening/vegetable_c
   {chance: 2, items: {placeable/deco/gardening_deco_carrot: [1, 1]}}]
 harvesting_vegetable_plant_corn: [{items: {item/crafting/gardening/vegetable_corn: [1, 2]}}, *refuse,
   {chance: 2, items: {placeable/deco/gardening_deco_corn: [1, 1]}}]
-# Each alchemy plant: WIKI its material and count (ts:goinggreen/plants; fandom gives 150 lures, ts 3).
+# Each alchemy plant: wiki its material and count (ts:goinggreen/plants; fandom gives 150 lures, ts 3).
 harvestingtomegardeningshapestone: [{items: {item/crafting/ore_common: [400, 400]}}]
 harvestingtomegardeningformicite: [{items: {item/crafting/ore_uncommon: [350, 350]}}]
 harvestingtomegardeninginfinium: [{items: {item/crafting/ore_rare: [425, 425]}}]
@@ -287,24 +245,23 @@ harvestingtomegardeninggemdustopal: [{items: {item/crafting/gemdust_opal: [750, 
 harvestingtomegardeningpearlofwisdom: [{items: {item/crafting/pearl: [4, 4]}}]
 harvestingtomegardeningchaoschest: [{items: {item/lootbox/chaoschest: [1, 1]}}]
 harvestingtomegardeninggoldenwateringcan: [{items: {item/gardening/wateringcan_golden: [1, 1]}}]
-# The alchemy plants' 0xD4 tag: Superior Organic Refuse, its N a count (INFERRED; WIKI 2 to 7).
+# The alchemy plants' 0xD4 tag: Superior Organic Refuse, its N a count.
 harvestingtome_superiororganicrefuse_2: [{items: {item/crafting/gardening/compost_material_03: [2, 2]}}]
 harvestingtome_superiororganicrefuse_3: [{items: {item/crafting/gardening/compost_material_03: [3, 3]}}]
 harvestingtome_superiororganicrefuse_4: [{items: {item/crafting/gardening/compost_material_03: [4, 4]}}]
 harvestingtome_superiororganicrefuse_5: [{items: {item/crafting/gardening/compost_material_03: [5, 5]}}]
 harvestingtome_superiororganicrefuse_7: [{items: {item/crafting/gardening/compost_material_03: [7, 7]}}]
-# The 39 plants' 0xD4 tag: a Bobble Pod Plant seed, ours 2 % (WIKI "rarely from any harvest").
+# The 39 plants' 0xD4 tag: a Bobble Pod Plant seed, 2 % here (wiki "rarely from any harvest").
 popperpodchance: [{chance: 2, items: {item/plantseed/popper_01: [1, 1]}}]
-# FACT text: "harvested once for a Bobble Pod".
+# Text: "harvested once for a Bobble Pod".
 harvesting_popper_01: [{items: {item/consumable/gardening_popper_01: [1, 1]}}]
-# Resource plants broken: OBSERVED (drops P2, 9 of 9), the bottle's "one to two" its FACT text.
+# Resource plants broken. The bottle's "one to two" is its text's.
 harvestingmushroom: [{items: {item/crafting/mushroomparts: [2, 2]}}]
 harvestingstump: [{items: {item/crafting/enchwood: [1, 1]}}]
 harvestingbottle: [{items: {item/crafting/bottle: [1, 2]}}]
-# The adventure worlds' plants (OBSERVED, aw: a loot cube at the broken cell's centre, one item each): a Sunlight Bulb
-# from each bulb_sun (36 of 36), a Moonlight Bulb from each bulb_moon (6 of 6), a Bleached Bone from each dragon skull
-# (3 of 3), an Ashen Fern from the fern (1 of 1). The meteor fragment, the irradiant powercell and the ashen device were
-# never broken: one of the item each names (FACT, the install's items), INFERRED.
+# The adventure worlds' plants: a loot cube at the broken cell's centre, one item each. A Sunlight
+# Bulb comes from each bulb_sun, a Moonlight Bulb from each bulb_moon. A Bleached Bone comes from
+# each dragon skull, an Ashen Fern from the fern.
 harvestingsun: [{items: {item/crafting/bulb_sun: [1, 1]}}]
 harvestingmoon: [{items: {item/crafting/bulb_moon: [1, 1]}}]
 harvestingskull: [{items: {item/crafting/bones: [1, 1]}}]
@@ -312,12 +269,8 @@ harvestingfern: [{items: {item/crafting/gl_ashen_fern: [1, 1]}}]
 harvestingmeteorfragment: [{items: {item/crafting/meteor_fragment: [1, 1]}}]
 harvestingpowercell: [{items: {item/crafting/gl_irradiant_powercell: [1, 1]}}]
 harvestingdevice: [{items: {item/crafting/gl_ashen_device: [1, 1]}}]
-# The delves' geode cave plants, kind 63, the dressing's plant/geode_cave_<name> (FACT, prefabs/blocks/plants f5: its
-# tag harvesting<name>). OBSERVED, the delve capture's 46 breaks: the item of the plant's name (item/crafting/<name>), a
-# cube of one at the break, a second cube of one in 10 of 45, none once. Breaks seen: builders blossom 6, cavebirds red
-# 10, cavekelp green 3, cogwine 10, dreamdew 4, fireheart flower 2, moonlit moss 5, sunsap 4, wallflowers 2. Acrobat
-# bark, day drop and queen trumpets were never broken: the same rule with the item of their name (FACT, the install's
-# items), INFERRED. Honeyhex has no item (FACT: no item/crafting/honeyhex, no name key), so it has no row.
+# The delves' geode cave plants, kind 63, the dressing's plant/geode_cave_<name> (prefabs/blocks/plants f5: its
+# tag harvesting<name>).
 harvestingacrobatbark:
   - {items: {item/crafting/acrobatbark: [1, 1]}}
   - {chance: 22, items: {item/crafting/acrobatbark: [1, 1]}}
@@ -354,22 +307,23 @@ harvestingsunsap:
 harvestingwallflowers:
   - {items: {item/crafting/wallflowers: [1, 1]}}
   - {chance: 22, items: {item/crafting/wallflowers: [1, 1]}}
-# The plants whose tag is commondrop (FACT: the wisps, flowers, cacti, the sunshrine): Glim, the small plants' one rate
-# (OBSERVED 66 of 183 small plants, 36 %; the commondrop plants themselves 1 of 3 of 7).
+# The plants whose tag is commondrop (the wisps, flowers, cacti, the sunshrine): Glim, at the small
+# plants' one rate of 36 %.
 commondrop: [{chance: 36, items: {item/crafting/warpseed: [1, 1]}}]
-# The wild plants' harvests (OBSERVED, aw): two Wild Trovian Mana from a mana plant (1 of 1, both cubes), a Good Karma
-# from the weeds 2 of 3 times.
+# The wild plants' harvests: two Wild Trovian Mana from a mana plant, as two cubes, and a Good Karma
+# from the weeds two times in three.
 harvestingwildtrovianmana: [{items: {item/currency/mysticism/wild_trovian_mana: [2, 2]}}]
 harvesting_good_karma_weeds: [{chance: 67, items: {item/currency/martialarts/karma_positive: [1, 1]}}]
-# The event plants' (data/harvest.yaml): each the item of its plant's name (FACT the names; INFERRED the 2024 Lunar
-# Drops, the install's only ones), one each (ours).
+# The event plants' (data/harvest.yaml): each gives the item of its plant's name, one each. The
+# lunar plants' items are taken to be the 2024 Lunar Drops, the install's only ones.
 harvesting_lunarstar_spin: [{items: {item/crafting/events/august2024_lunar_drop: [1, 1]}}]
 harvesting_lunarstar_tainted: [{items: {item/crafting/events/august2024_tainted_lunar_drop: [1, 1]}}]
 harvesting_vial_2022: [{items: {item/crafting/events/oct2022_vial: [1, 1]}}]
 harvesting_wolfsbane_2022: [{items: {item/crafting/events/oct2022_wolfsbane: [1, 1]}}]
 harvesting_ash_trail_01: [{items: {item/crafting/ash_trail: [1, 1]}}]
 harvesting_ash_trail_02: [{items: {item/crafting/ash_trail: [1, 1]}}]
-# FACT texts, one each (WIKI one Steed Feed); the fertilizers' and primal blocks' texts name the item, the count ours.
+# Texts, one each (the wiki gives one Steed Feed). The fertilizers' and primal blocks' texts name
+# the item; their count is a guess.
 harvestingmushroomsmall: [{items: {item/crafting/mushroomparts: [1, 1]}}]
 harvestingcupcake: [{items: {item/crafting/cupcake: [1, 1]}}]
 harvestingpumpkin: [{items: {item/crafting/pumpkin: [1, 1]}}]
@@ -386,18 +340,14 @@ harvestinggreenblock: [{items: {placeable/block/primal/green: [1, 1]}}]
 harvestingblueblock: [{items: {placeable/block/primal/blue: [1, 1]}}]
 harvestingpurpleblock: [{items: {placeable/block/primal/purple: [1, 1]}}]
 # The Nautical Assembler's donations (libretrv_world::lootbox::donation): the Basic Canned Fish donation's use
-# (500 Basic Canned Fish, FACT the recipe) gives Marks of the Angler, one (WIKI). The Marks donations for lures,
-# Premium Canned Fish and Turtle Shells (1,500 Marks, FACT) name tags no source gives a count for
-# (fishing_progression_donation_bait, _crafting, _liquids): their use is refused and keeps the item.
+# (500 Basic Canned Fish, the recipe) gives Marks of the Angler, one (wiki).
 item_consumable_donation_auto_fishing_progression_coin: [{items: {item/currency/progression/fishing_coin: [1, 1]}}]
-# The weekly net boxes of the Depths' recipes (FACT recipe_item_fishing_net_weekly_01..03, 500 Marks each, and the
-# boxes' drop tag): one Master Angler's Fishing Net (WIKI the weekly recipes give a net), the bound one as the box is
-# bound (ours).
+# The weekly net boxes of the Depths' recipes (recipe_item_fishing_net_weekly_01..03, 500 Marks each, and the
+# boxes' drop tag): one Master Angler's Fishing Net (wiki the weekly recipes give a net), the bound one as the box is
+# bound.
 item_lootbox_weekly_fishing_net: [{items: {item/fishing/nets/all_liquids_all_pools/net_notrade: [1, 1]}}]
-# A delve path mob's (npc/delve/path/*, FACT the tag on all of them): a single Inert Geode in a share of its kills,
-# each looter its own roll. OBSERVED the share of kill frames that held one (gap-2-8 §5): 11 % at zone 1, 32 % at 7,
-# 43 % at 12, 44 % at 13; ours the zones between, linear, and 44 % past 13. The delve's chests and vault are
-# data/delves/loot.yaml's, its trophies there too.
+# A delve path mob's (npc/delve/path/*, the tag on all of them): a single Inert Geode in a share of its kills,
+# each looter its own roll.
 delveLootCommon:
   - {zones: [0, 1], chance: 11, items: {item/currency/delve_basic: [1, 1]}}
   - {zones: [2, 2], chance: 14.5, items: {item/currency/delve_basic: [1, 1]}}
@@ -412,8 +362,8 @@ delveLootCommon:
   - {zones: [11, 11], chance: 40.8, items: {item/currency/delve_basic: [1, 1]}}
   - {zones: [12, 12], chance: 43, items: {item/currency/delve_basic: [1, 1]}}
   - {zones: [13, 15], chance: 44, items: {item/currency/delve_basic: [1, 1]}}
-# A buoy's (harvesting/buoy_*, each prefab's one tag, FACT): one cube of five of its item at its death, each looter its
-# own. OBSERVED 24 of 24 kills of the three kinds, the boat cannon's too (notes/water/resources-loot.md, Buoys).
+# A buoy's (harvesting/buoy_*, each prefab's one tag): one cube of five of its item at its death,
+# each looter its own. A boat cannon's kill counts too (Buoys).
 buoyflux: [{items: {item/crafting/flux: [5, 5]}}]
 buoyglim: [{items: {item/crafting/warpseed: [5, 5]}}]
 buoyshell: [{items: {item/crafting/seashell: [5, 5]}}]

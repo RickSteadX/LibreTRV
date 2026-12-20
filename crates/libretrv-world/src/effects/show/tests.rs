@@ -1,4 +1,4 @@
-//! What a later arrival is shown of the effects held (module docs), on made-up prefabs in a hub
+//! What a later arrival is shown of the effects held, on made-up prefabs in a hub
 //! of the registry with made-up players and a made-up mob.
 
 use crate::data::Data;
@@ -165,7 +165,7 @@ impl Rig {
 }
 
 #[test]
-fn a_later_arrival_is_shown_each_mobs_effects_and_their_entries_after_its_activation() {
+fn late_arrival_sees_mob_effects() {
     let mut rig = Rig::new();
     let (alice, mob) = (rig.alice, rig.mob);
     let snared = rig.apply(mob, alice, None, SNARE, Via::Hit, 100);
@@ -237,7 +237,7 @@ fn a_later_arrival_is_shown_each_mobs_effects_and_their_entries_after_its_activa
 }
 
 #[test]
-fn a_fighting_shooters_effects_come_before_its_slows_whose_counts_take_them() {
+fn shooter_effects_precede_slows() {
     let mut rig = Rig::new();
     let alice = rig.alice;
     let seed = MobSeed::new("testfly", Data::builtin(), 1000.0)
@@ -309,7 +309,7 @@ fn a_fighting_shooters_effects_come_before_its_slows_whose_counts_take_them() {
 }
 
 #[test]
-fn a_later_arrival_is_shown_the_effects_of_the_players_present_with_their_mods() {
+fn late_arrival_sees_player_effects() {
     let mut rig = Rig::new();
     let (alice, bob) = (rig.alice, rig.bob);
     let warded = rig.apply(bob, alice, Some(WARD_ITEM), WARD, Via::Applier, 200);

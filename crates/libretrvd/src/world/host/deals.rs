@@ -1,9 +1,9 @@
-//! A player's store books and its purchases, by one clock, the registry's wall clock: its books
-//! ([`WorldHost::product_list`]), its Deals tab's list from the deals the store keeps for it
-//! ([`DEALS_KEY`]), rolled when it looks ([`WorldHost::deals`]); a purchase of what its books list,
-//! a deal's claim marked in the purchase's commit ([`WorldHost::buy`]) at its price then, a sale's
-//! ([`crate::world::content::Sales`]); the flash deal its own 0xA6 f14 shows while it is live
-//! ([`WorldHost::tell_flash`]); and `HandleMTXScheduledEvent` when the books change
+//! A player's store books and its purchases, by one clock, the registry's wall clock. Its books
+//! ([`WorldHost::product_list`]), and its Deals tab's list from the deals the store keeps for it
+//! ([`DEALS_KEY`]), rolled when it looks ([`WorldHost::deals`]). A purchase of what its books list,
+//! a deal's claim marked in the purchase's commit ([`WorldHost::buy`]). The purchase is at its
+//! price then, a sale's ([`crate::world::content::Sales`]). The flash deal its own 0xA6 f14 shows
+//! while it is live ([`WorldHost::tell_flash`]). `HandleMTXScheduledEvent` when the books change
 //! ([`WorldHost::tell_store`]).
 
 use std::time::Instant;
@@ -77,11 +77,6 @@ impl WorldHost {
     /// `session`'s player's purchase of the product `id` in the currency `code` at `now`: one of
     /// its books' ([`crate::world::content::Catalog::resolve`]), given for its price then. Returns
     /// the product's tab and the answer.
-    ///
-    /// # Errors
-    ///
-    /// The [`PurchaseRefusal`] the purchase gets: the catalogue's, `InvalidCurrency` for a currency
-    /// it is not priced in, [`WorldHost::grant_product`]'s.
     pub(crate) fn buy(
         &mut self,
         store: &mut Store,
@@ -126,7 +121,7 @@ impl WorldHost {
         ))
     }
 
-    /// `account`'s deals as the store keeps them, `None` when they do not read, and its list of
+    /// `account`'s deals as the store keeps them, `None` when they don't read, and its list of
     /// `catalog`'s Deals tab at `now`.
     fn deal_view(
         &self,
@@ -159,9 +154,9 @@ impl WorldHost {
         }
     }
 
-    /// Tells each player in a world `HandleMTXScheduledEvent`, on which an open store asks for its
-    /// page again (FACT), when a sale or a product's window began or ended since the last tick
-    /// (its use ours). The first tick only counts.
+    /// Tells each player in a world `HandleMTXScheduledEvent` when a sale or a product's window
+    /// began or ended since the last tick. On it an open store asks for its page again. This use
+    /// of it is a guess. The first tick only counts.
     pub(super) fn tell_store(&mut self, now: Instant) {
         let wall = self.registry.wall_ms(now);
         let catalog = self.catalog.as_deref();

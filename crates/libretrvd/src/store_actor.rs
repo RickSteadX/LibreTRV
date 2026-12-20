@@ -1,33 +1,5 @@
 //! The store and the worlds on their own thread, so database work and world logic never block
 //! the async runtime.
-//!
-//! [`StoreActor`] owns the one [`Store`] (libretrv-store's ownership rule: a single connection,
-//! never used concurrently) and, once [`StoreHandle::start_worlds`] ran, the [`WorldHost`] with
-//! libretrv-world's registry, on a dedicated OS thread. It runs what it is sent one at a time, in
-//! order:
-//!
-//! - jobs a caller awaits ([`StoreHandle::call`] for the store, [`StoreHandle::call_world`] for
-//!   the worlds); a caller that stops waiting does not cancel its job, so a write that was sent
-//!   always finishes;
-//! - jobs nobody awaits ([`StoreHandle::post_world`], a player leaving);
-//! - movement ticks ([`StoreHandle::post_tick`]), bounded per session by the caller
-//!   ([`crate::world::host::TickGate`]).
-//!
-//! Every queued item is either awaited by its sender (one per connection or admin request) or one
-//! of a session's bounded ticks, so the queue stays small whatever the clients do. Between items,
-//! and at least every [`FLUSH_TICK`], the thread writes the world edits that are due
-//! (`Registry::flush_due`), and every [`libretrv_world::mobs::TICK`] it runs libretrv-world's tick
-//! (`WorldHost::think`, which calls `Registry::tick`: the mobs think, players heal, worn blocks
-//! regrow). [`StoreActor::shutdown`] runs everything already queued, takes the players still in
-//! its worlds out as their leaves would, writes every unsaved world change (`Registry::flush_all`),
-//! then closes the database (SQLite checkpoints the WAL on close).
-//!
-//! A host whose worlds rest (`WorldHost::rest`: no member, nothing moving or queued) is thought
-//! only when something it holds comes due, and the thread sleeps on its queue in between, waking
-//! for the edit writes only while something is unsaved. A job on the host wakes it with a think
-//! first, so that what came due while it rested is current; the world watch's chores
-//! ([`WorldHandle::call_chore`]) and the store's own jobs do not. While it rests, its numbers stay
-//! as they were copied when it fell asleep, which [`StoreHandle::metrics`] reads as current.
 
 use std::any::type_name;
 use std::fmt;
@@ -64,15 +36,15 @@ type Job = Box<dyn FnOnce(&mut Core) + Send>;
 enum Msg {
     /// A job and its label: the type name of its sender's closure, which names the function it
     /// was written in; and whether it reads or changes the worlds, so that a resting host
-    /// thinks before it (module docs).
+    /// thinks before it.
     Job(&'static str, Job, bool),
     Tick(Tick),
     Stop,
 }
 
-/// What the store thread shows other threads: the items waiting, counted up by their senders
-/// and down by the thread, and its numbers as it last copied them, with the instant of the copy;
-/// whether it rests, and when it started.
+/// What the store thread shows other threads: the items waiting, counted up by their senders and
+/// down by the thread. Also its numbers as it last copied them, with the instant of the copy.
+/// Whether it rests, and when it started.
 struct Watch {
     waiting: AtomicU64,
     copy: Mutex<(Instant, Metrics)>,
@@ -133,7 +105,7 @@ impl WorldHandle {
     }
 
     /// [`WorldHandle::call_world`] for a chore of the world watch, which needs no think of a
-    /// resting host first (module docs).
+    /// resting host first.
     pub(crate) fn call_chore<T, F>(
         &self,
         job: F,
@@ -565,7 +537,7 @@ mod tests {
     use super::*;
 
     #[tokio::test]
-    async fn jobs_run_in_order_and_shutdown_finishes_the_queue() {
+    async fn shutdown_drains_ordered_jobs() {
         let actor = StoreActor::spawn(Store::open_in_memory().unwrap()).unwrap();
         let handle = actor.handle();
         let version = handle.call(|store| store.schema_version().unwrap()).await;

@@ -1,43 +1,5 @@
 //! The column view of a delve's world: which mobs and devices each player is shown, when, and in
-//! which form (D9; gap-2-9 §8, plan D9; delves only, plan §3 Q10). data/delves/view.yaml holds its
-//! numbers ([`ViewData`]).
-//!
-//! - A column is the 16-block horizontal cell (floor(x/16), floor(z/16)); y does not count. A
-//!   player sees the columns within d² ≤ `max_d2` (29) of its own, d counted in columns, and stops
-//!   seeing them by the same test: no hysteresis (OBSERVED gap-2-9 §1).
-//! - A pass runs every `pass_ticks` ticks (13, about 0.52 s) for every player, where the player
-//!   and each mob and device stand then. Nothing is sent between passes: a mob that changes column
-//!   waits for the next one (§2).
-//! - Frame k, the pass's tick: the entities of the columns that came into view awake, in the awake
-//!   form ([`SpawnForm::Awake`]; a mob as a newcomer is shown it), then the removals of those whose
-//!   columns left the view (§2).
-//! - Frame k + 1, the next tick: the entities of the columns that came into view asleep, column by
-//!   column. A column's turns go first ([`DelveEvent::Turn`], for each entity whose yaw is not 0),
-//!   then its spawns in the woken (create) form ([`SpawnForm::Full`]) (§2, §5.1, §5.2).
-//! - A column sleeps once it has been out of every player's view for `sleep_passes` passes (10,
-//!   about 5.2 s). A column nobody saw yet is asleep. The player's own arrival column at a join or
-//!   a teleport is always awake (§4, §5.5).
-//! - A join, and the end of a teleport, run the player's pass at once ([`Instance::view_arrived`]):
-//!   its arrival column awake, the old area swept, the woken a tick later (§4). A join's awake
-//!   entities go out with the host's `show_mobs` ([`Instance::shown_devices`]).
-//! - What is made where players see it goes at once to those whose view holds its column: a mob's
-//!   birth (`Sim::admit_near`), a device's asset form ([`Instance::show_created`]) (rule 9).
-//! - A transfer tells the leaver everything its client holds gone in one frame, and the view sees
-//!   nothing more for it ([`Instance::view_left`], rule 8): trvd's world connection asks for the
-//!   frame before it sends the transfer, and sends both in one write.
-//! - The first send of a device to a client runs the `first_sent` hook once; each send of a device
-//!   whose column slept (the woken form, or the arrival column's awake form) runs `woken_sent`
-//!   (rules 10, 11; the checkpoint's reset after a wake, §5.4). A device's parts are its owner's
-//!   (`delves::hooks::view_parts`).
-//!
-//! - A cave companion's follower is seen as a device is, where it stands as it follows
-//!   (`crate::geode::companion`): sent in its own form, told gone as an ally, and shown to its
-//!   own player alone under `audience: owner`; its spawn's audience is
-//!   [`Instance::admit_follower`]'s.
-//!
-//! Cost: a pass indexes the mobs and devices by column once, then each player looks up the 97
-//! columns it sees and checks what it was shown: O(entities + players · (97 + shown)) every 13
-//! ticks, and a stamp of each player's 97 columns.
+//! which form (delves only). data/delves/view.yaml holds its numbers ([`ViewData`]).
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::time::{Duration, Instant};
@@ -52,10 +14,9 @@ use crate::delves::types::{SpawnForm, SpawnRecord};
 use crate::events::{EntityId, Outgoing, SessionId, WorldEvent};
 use crate::mobs::TICK;
 
-/// data/delves/view.yaml: the column view's numbers (D9). Its file holds each value's source.
+/// data/delves/view.yaml: the column view's numbers. Its file holds each value's source.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
-#[allow(missing_docs)]
 pub struct ViewData {
     pub src: String,
     pub max_d2: i64,
@@ -81,7 +42,7 @@ fn shifted(centre: Column, offset: Column) -> Column {
     (centre.0 + offset.0, centre.1 + offset.1)
 }
 
-/// The column view's state (module docs).
+/// The column view's state.
 #[derive(Clone, Debug)]
 pub(crate) struct Columns {
     max_d2: i64,
@@ -201,7 +162,6 @@ impl Columns {
 struct Index {
     /// Each column's entities but those of the world health bar, in id order.
     by_column: HashMap<Column, Vec<EntityId>>,
-    /// Each entity's column.
     column_of: HashMap<EntityId, Column>,
     /// The mobs of the world health bar, shown to every player wherever they stand.
     everywhere: HashSet<EntityId>,
@@ -243,9 +203,10 @@ impl Sim {
         index
     }
 
-    /// The pass of the player of `session` over `index` at `now` (module docs): its column noted,
-    /// the asleep columns' entities queued for the next tick, and what it now sees in awake
-    /// columns (its own too after an `arrival`) and no longer sees. `None` for one not here.
+    /// The pass of the player of `session` over `index` at `now`. Its column is noted, and
+    /// the asleep columns' entities are queued for the next tick. It gives what it now sees
+    /// in awake columns (its own too after an `arrival`) and no longer sees. `None` for one
+    /// not here.
     fn find(
         &mut self,
         session: SessionId,
@@ -265,7 +226,7 @@ impl Sim {
             .filter(|&&(to, ..)| to == session)
             .flat_map(|(_, _, ids)| ids.iter().copied())
             .collect();
-        // Another player's Personalized Chest is not this one's (D6a).
+        // Another player's Personalized Chest is not this one's.
         let hidden = |id: &EntityId| {
             let device = ents.device.get(id);
             device.is_some_and(|device| crate::delves::chests::hidden_from(device, session))
@@ -310,7 +271,7 @@ impl Sim {
 }
 
 impl Instance {
-    /// The column view's part of the tick at `now` (module docs): the last pass's woken columns,
+    /// The column view's part of the tick at `now`: the last pass's woken columns,
     /// then, every `pass_ticks` ticks, a pass for every player.
     pub(super) fn sweep_columns(&mut self, now: Instant) -> Vec<Outgoing> {
         let mut events = self.flush_woken(now);
@@ -327,7 +288,7 @@ impl Instance {
 
     /// The player of `session` arrived where it stands, at a teleport's end (or as a tier's start
     /// moved it): its pass at once, its own column awake, the old area told gone, the woken at
-    /// the next tick (gap-2-9 §4). Nothing outside a delve's world.
+    /// the next tick. Nothing outside a delve's world.
     pub fn view_arrived(&mut self, session: SessionId, now: Instant) -> Vec<Outgoing> {
         if self.sim.sights.columns.is_none() {
             return Vec::new();
@@ -399,10 +360,11 @@ impl Instance {
         events
     }
 
-    /// The join of `session`'s player at `now` (`Instance::sight_at_join`): its pass, its arrival
-    /// column awake, those it is shown now admitted alone for the host's `show_mobs` to send
-    /// ([`Instance::shown_devices`]), their devices' `first_sent` and `woken_sent` at the next tick;
-    /// in a cave the columns of its first view entered (`view_moved`).
+    /// The join of `session`'s player at `now` (`Instance::sight_at_join`). It makes its pass, and
+    /// its arrival column is awake. Those it is shown now are admitted alone for the host's
+    /// `show_mobs` to send ([`Instance::shown_devices`]). Their devices' `first_sent` and
+    /// `woken_sent` go at the next tick. In a cave the columns of its first view are entered
+    /// (`view_moved`).
     pub(super) fn join_columns(&mut self, session: SessionId, now: Instant) -> Vec<Outgoing> {
         let index = self.sim.column_index(now);
         let before = (self.sim.sights.columns.as_deref())
@@ -436,9 +398,10 @@ impl Instance {
         columns.prune(now);
     }
 
-    /// Frame k + 1 of the last pass at `now`: each queued column of each player, column by column,
-    /// its turns then its woken sends, of what is still there, in the player's view and not shown
-    /// to it; then the devices' hooks. Then the hooks of the devices a join showed.
+    /// Frame k + 1 of the last pass at `now`. Each queued column of each player goes, column by
+    /// column, its turns then its woken sends. It sends what is still there, in the player's view
+    /// and not shown to it. Then come the devices' hooks. Then the hooks of the devices a join
+    /// showed.
     fn flush_woken(&mut self, now: Instant) -> Vec<Outgoing> {
         let Some(columns) = self.sim.sights.columns.as_deref_mut() else {
             return Vec::new();
@@ -494,7 +457,7 @@ impl Instance {
     }
 
     /// The yaw in radians a woken send of `id` turns it by first: a mob's birth yaw, a device's
-    /// own; `None` at 0 (the identity, which the official never sends, gap-2-9 §5.2).
+    /// own; `None` at 0 (the identity, which the official never sends).
     fn turn_of(&self, id: EntityId) -> Option<f32> {
         let ents = &self.sim.ents;
         let yaw = match ents.brain.get(&id) {
@@ -596,10 +559,10 @@ impl Instance {
         hooks::first_sent(self, id, session)
     }
 
-    /// The device `id` as the column view sends it: the full form, `awake` or woken, of its kind's
-    /// wire kind (its prefab's, a drop's 46 for the vault key, 39 without a prefab; view.yaml),
-    /// its 0x00 of its prefab first, then its owner's parts (`hooks::view_parts`, `woke` when its
-    /// column slept). `None` for no device.
+    /// The device `id` as the column view sends it. It is the full form, `awake` or woken, of its
+    /// kind's wire kind (its prefab's, a drop's 46 for the vault key, 39 without a prefab;
+    /// view.yaml). Its 0x00 of its prefab comes first, then its owner's parts
+    /// (`hooks::view_parts`, `woke` when its column slept). `None` for no device.
     pub(crate) fn device_record(
         &self,
         id: EntityId,
@@ -659,7 +622,7 @@ impl Instance {
 
     /// The device `id`, made now where players may see it (a chest, the station, trigger #2):
     /// its asset-form `record` to every player whose view holds its column, now shown it, then
-    /// its `first_sent` to each (gap-2-9 rule 9). Outside the column view, to every player.
+    /// its `first_sent` to each. Outside the column view, to every player.
     pub fn show_created(&mut self, id: EntityId, record: SpawnRecord) -> Vec<Outgoing> {
         let viewers = match self.sim.sights.columns.as_deref() {
             Some(columns) => columns.viewers(column_at(record.at)),
@@ -686,9 +649,10 @@ impl Instance {
         events
     }
 
-    /// The cave follower `id` of `owner`'s player, come where it stands at `now`: shown to its
-    /// owner, and with `others` to each player whose view holds its column (outside the column
-    /// view, every player present); those now shown it, its owner first.
+    /// The cave follower `id` of `owner`'s player, come where it stands at `now`. It is shown
+    /// to its owner. With `others` it is shown to each player whose view holds its column
+    /// (outside the column view, every player present). Then those now shown it, its owner
+    /// first.
     pub(crate) fn admit_follower(
         &mut self,
         id: EntityId,
@@ -731,15 +695,12 @@ impl Instance {
         self.sim.to_all(&gone)
     }
 
-    /// The client of `session`'s player is told at `now` that it leaves, its `WORLD_TRANSFER`
-    /// going out next: everything it holds told gone to it, in one frame, and no pass sees for it
-    /// after, until it leaves (gap-2-9 rule 8; OBSERVED, all four runs: the frame after the
-    /// transfer, within 2 ms, despawns every entity the client held but its players, the mobs,
-    /// the devices, the pet, the loot cubes; in no order we can name, neither id nor spawn order).
-    /// Ours the order: every mob (with its standing casts) and device it was shown, then
-    /// [`Instance::held_gone`]'s, each part in id order. Its leave tells it nothing more; one with
-    /// no transfer (its connection ended) is told the same at its leave, which goes nowhere.
-    /// Nothing outside the column view.
+    /// The client of `session`'s player is told at `now` that it leaves. Its `WORLD_TRANSFER`
+    /// goes out next. Everything it holds is sent as gone, in one frame. No pass sees for it
+    /// after, until it leaves. This was seen in all four captured runs. The frame after the
+    /// transfer, within 2 ms, despawns every entity the client held but its players. That is the
+    /// mobs, the devices, the pet and the loot cubes, in no recognisable order, neither id nor
+    /// spawn order.
     pub(crate) fn view_left(&mut self, session: SessionId, now: Instant) -> Vec<Outgoing> {
         let columns = self.sim.sights.columns.as_deref();
         if columns.is_none_or(|columns| columns.departed(session)) {
@@ -758,8 +719,8 @@ impl Instance {
     }
 
     /// What else the client of `session` holds at `now`, told gone to it ([`Instance::view_left`]),
-    /// each part in id order: the followers present it was told of (every player's ally and
-    /// familiar, its own companion), the ability entities it was told of, then the loot cubes
+    /// each part in id order. First the followers present it was told of (every player's ally and
+    /// familiar, its own companion). Then the ability entities it was told of. Then the loot cubes
     /// (those in flight or waiting, which every player was told of, the drops' it was told of and
     /// its coins').
     fn held_gone(&mut self, session: SessionId, now: Instant) -> Vec<Outgoing> {

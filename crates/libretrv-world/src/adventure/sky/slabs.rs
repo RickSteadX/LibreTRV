@@ -1,28 +1,6 @@
-//! The Cursed Skylands' slabs (notes/sky/plan.md U5, gems G32): the highland and the undead big
-//! islands, on their start hexes and on the zones' odd-odd alternates, and the radiant home island
-//! (zone 11). Each is one slab per warped hex, its numbers the file's `ground` block (`fields`,
-//! `ramps`, `rows.<biome>`).
-//!
-//! - **The big islands** (OBSERVED, gap-1-4 §3, one rim rule for both). The stone top is the
-//!   family's field right up to the outline, never lowered. A column's thickness T is
-//!   smin(T_full·d/20, T_full, 0.135·T_full), at least 1, with d the distance from its corner to
-//!   its hex's warped outline ([`Outline::distance`]). Grass 1 on top, the dirt under it, stone
-//!   under that.
-//!   - Highland: stone top S; T_full = S_in + D_in + 1, S_in 68 to 70 in patches and D_in its own
-//!     smooth field; the dirt round(D_in·clamp((d − 2.4)/18, 0, 1)).
-//!   - Undead: stone top H − 3; T_full 37; the dirt 0 → 1 → 2 by d, drawn against a smooth noise.
-//! - **The radiant home** (OBSERVED, gen-radiant_bigisland §4 and §10). Three independent world
-//!   fields: the stone level S (terraces at 92 and 101), the grass G over it and the underside A
-//!   under a core of 21, each a fractal's rank through the capture's histogram ([`Ranked`]).
-//!   The stone's 22 + A cells and the grass's G scale by r: stone from S − round((22 + A)·r) + 1
-//!   to S, grass from S + 1 to S + max(1, round(G·r)), none where G is 0. r = clamp(d/20, 0, 1)
-//!   towards every other hex, the clump's other hexes too, but 1 in a map column more than 44
-//!   from every foreign zone's column: the bridge. A column is empty where both products round
-//!   to 0.
-//!
-//! Ours in the home: the notes scale U = 21 + A on the column distance d_col, r = (d_col −
-//! 0.5)/20. Here the whole stone count scales, so the outermost columns thin to 1 or 2 cells as
-//! §4.3's do, and r runs on the outline distance, which lies about a quarter block under d_col.
+//! Grows the Cursed Skylands' slabs: the highland and the undead big islands, on their start
+//! hexes and on the zones' odd-odd alternates, and the radiant home island
+//! (zone 11).
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -36,7 +14,7 @@ use crate::columns::COLUMN_EDGE;
 use crate::worldgen::mix;
 use crate::zones::Hex;
 
-/// The rims' numbers, the file's `ground.ramps` (sky plan U5), shared with the discs.
+/// The rims' numbers, the file's `ground.ramps`, shared with the discs.
 #[derive(Debug, Clone, Copy, PartialEq, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Ramps {
@@ -66,7 +44,7 @@ pub(crate) struct DiscRamp {
     pub(crate) width: f64,
 }
 
-/// A field drawn through a histogram (ours, as gen-radiant_bigisland §10.3 maps its fields): the
+/// A field drawn through a histogram (as the capture's fields map): the
 /// uniform rank of the fractal of `wave` ([`fields::fractal_rank`]) falls in one value's share of
 /// the cumulative `shares`, the values rising from `from`. Flat on a pile, smooth between.
 #[derive(Debug, Clone, PartialEq, serde::Deserialize)]
@@ -97,7 +75,7 @@ impl Ranked {
     }
 }
 
-/// The highland big island's row (gen-highlands_bigisland §3 and §6, gap-1-4 §3).
+/// The highland big island's row.
 #[derive(Debug, Clone, PartialEq, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 struct HighlandRow {
@@ -111,7 +89,7 @@ struct HighlandRow {
     dirt_ramp: [f64; 2],
 }
 
-/// The undead big island's row (gap-1-4 §3 and §9.4).
+/// The undead big island's row.
 #[derive(Debug, Clone, PartialEq, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 struct UndeadRow {
@@ -125,7 +103,7 @@ struct UndeadRow {
     dirt: Vec<Vec<[f64; 2]>>,
 }
 
-/// The radiant home's row (gen-radiant_bigisland §4 and §10).
+/// The radiant home's row.
 #[derive(Debug, Clone, PartialEq, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 struct RadiantRow {
@@ -135,11 +113,11 @@ struct RadiantRow {
     grass: Ranked,
     /// The underside A under the core.
     under: Ranked,
-    /// The core: the stone cells from S − core to S, under A's.
+    /// The core: the stone cells from S - core to S, under A's.
     core: i32,
 }
 
-/// The slabs' own noises' salts (ours).
+/// The slabs' own noises' salts.
 const STONE_IN: u64 = 0x534C_5349;
 const DIRT_IN: u64 = 0x534C_4449;
 const UNDEAD_DIRT: u64 = 0x534C_5544;
@@ -147,7 +125,7 @@ const LEVEL: u64 = 0x5248_534C;
 const GRASS: u64 = 0x5248_4752;
 const UNDER: u64 = 0x5248_554E;
 
-/// The bridge tests kept so far before they start anew (ours).
+/// The bridge tests kept so far before they start anew.
 const MEMO: usize = 4_096;
 
 /// `islands_highlands_bigisland_01`'s model: the highland big island.
@@ -187,10 +165,6 @@ fn big_island(spec: Spec<'_>, field: &str, family: Family) -> Arc<dyn Shape> {
 }
 
 /// The value at `path` in the file's `ground` block.
-///
-/// # Panics
-///
-/// Where it is missing or does not read: the built-in file's (the tests build its ground).
 fn read<T: serde::de::DeserializeOwned>(spec: Spec<'_>, path: &[&str]) -> T {
     let at = || format!("ground.{}", path.join("."));
     let value = (path.iter()).try_fold(spec.ground, |value, key| value.get(key));
@@ -243,7 +217,7 @@ enum Family {
     Undead(UndeadRow),
 }
 
-/// A big island's model (module docs).
+/// A big island's model.
 #[derive(Debug)]
 struct BigIsland {
     family: Family,
@@ -302,7 +276,7 @@ impl std::fmt::Debug for Bridges {
     }
 }
 
-/// The radiant home's model (module docs).
+/// The radiant home's model.
 #[derive(Debug)]
 struct RadiantHome {
     row: RadiantRow,
@@ -379,7 +353,7 @@ mod tests {
     use crate::worlds::{Biome, TierWorld, WorldKey, ZoneLevel};
     use crate::zones::ZoneLayout;
 
-    /// The Cursed Skylands' captured seed (OBSERVED, conn 4 world f4 read plain).
+    /// The Cursed Skylands' captured seed (world f4 read plain).
     const SEED: u32 = 676_893_758;
 
     /// The captured world's ground at level 8.
@@ -433,11 +407,10 @@ mod tests {
             .collect()
     }
 
-    /// Sky plan U5 test 1 (gap-1-4 §3 and §9): at the captured seed, the highland slab's mean
-    /// stone count by floor(d) over its five captured hexes and the undead slab's mean thickness
-    /// by half-block bin of d over its four are the capture's within 0.5, over the columns holding
-    /// stone; the undead alternate (−5, 3) is land on 0.97 or more of its columns at every floor(d)
-    /// from 0 to 6.
+    /// At the captured seed, the highland slab's mean stone count by floor(d) over its five
+    /// captured hexes is the capture's within 0.5. So is the undead slab's mean thickness by
+    /// half-block bin of d over its four. Both are over the columns holding stone. The undead
+    /// alternate (-5, 3) is land on 0.97 or more of its columns at every floor(d) from 0 to 6.
     #[test]
     fn the_slab_rims_match_the_capture() {
         let ground = ground();
@@ -482,15 +455,10 @@ mod tests {
         assert!(share.iter().all(|&s| s >= 0.97), "(-5, 3) land {share:.3?}");
     }
 
-    /// Sky plan U5 test 2 (gen-radiant_bigisland §4): the radiant home on the captured two-hex
-    /// clump (−5, 2) + (−6, 3). Pooled over noise seeds on the captured layout (one clump's
-    /// patches are too few for a share): its interior's stone level is 92 on 44 % and 101 on
-    /// 35 %, ±3 points; off the inner edge's pinch, its median thickness by the distance to
-    /// another zone's column (the capture's chamfer, floored) tracks §4.3's within 2 from 1 to 20.
-    /// At the captured seed, on the inner edge, a map column more than 44 from every foreign
-    /// column is full (U = S − bottom ≥ 21), and some map column there is not (the pinch).
+    /// The radiant home on the captured two-hex
+    /// clump (-5, 2) + (-6, 3).
     #[test]
-    fn the_radiant_home_stands_on_its_two_hex_clump() {
+    fn radiant_home_spans_two_hexes() {
         let key = WorldKey::of(SKYLANDS).unwrap();
         let world = TierWorld::adventure2(key, ZoneLevel::new(8).unwrap(), SEED);
         let (recipe, layout) = (world.recipe().unwrap(), world.layout().unwrap());
@@ -507,7 +475,7 @@ mod tests {
             .collect();
         let foreign = |x: i32, z: i32| layout.zone_of(hexes[index(x, z)]) != home;
         // Each column's distance to the nearest column whose hex `source` takes, by the capture's
-        // 8-neighbour chamfer (1, √2): a pass down the grid, then one back up.
+        // 8-neighbour chamfer (1, sqrt(2)): a pass down the grid, then one back up.
         let inner: Vec<(i32, i32)> = (low[0] + 1..high[0])
             .flat_map(|x| (low[1] + 1..high[1]).map(move |z| (x, z)))
             .collect();

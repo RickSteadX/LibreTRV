@@ -46,7 +46,7 @@ fn catalog_loads() {
 }
 
 #[test]
-fn type_ids_and_exe_hits_match_the_seed() {
+fn type_ids_match_seed() {
     let catalog = catalog();
     let set = catalog.schema_set("p1-103-453").expect("set");
     let seed = seed();
@@ -274,7 +274,7 @@ fn profile_lookups() {
 /// exe-103-457 by its exe digest and its version check; that set names every id the exe registers,
 /// so the profile's registry lists none unnamed.
 #[test]
-fn the_457_profile_resolves_to_exe_103_457() {
+fn profile_457_resolves_exe() {
     let catalog = catalog();
     let build = "STABLE-103-457-A-339204";
     let profile = catalog.profile(build).expect("profile");

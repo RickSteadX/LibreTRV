@@ -1,23 +1,6 @@
 //! A zone's player effects: what every living player in an official zone wears, its template's
-//! f28 `playereffects` (data/adventure_worlds.yaml `player_effects`; OBSERVED aw, the two Uplands
-//! templates' `effects/giantlands/periodic_glide_reduction`).
-//!
-//! A player wears its zone's effects from its join and its respawn, and at each move into another
-//! zone the effects of the one it left end and those of the one it entered go on, cast by itself
-//! as an applier's, in the same frame, even between two zones holding the same effect (OBSERVED
-//! aw, conn 32: the periodic ended and put on again in one frame twice, 00:58:38 and 00:58:43, and
-//! ended at 00:58:26 and put on again 4.7 s later, INFERRED out of the Uplands and back). A dead
-//! player wears none; its respawn puts them on again.
-//!
-//! The Uplands' periodic applies `glide_reduction_chooser` every 1.5 s, which applies
-//! `glide_reduction_low`, `_med` or `_high` by the zone's level (0 to 10, 11 to 13, 14 and up) to a
-//! player without the tag `gl_glide_reduction_immunity`: Glide (stat 26) set to 15, 10 or 5 for 5 s,
-//! refreshed at each tick (FACT, the install; OBSERVED aw: the chooser every 1.50 to 1.54 s, low in
-//! a level-10 world and the middle one in a level-13 world). The effect engine runs that chain
-//! whole. A mount's or wings' riding abilities (0xA0 f3) hold the tag and end the reduction while
-//! ridden (FACT, the install: 8 mounts, 4 wings and a boat; OBSERVED aw: low ended in the frame of
-//! the ride and back at the next tick after the dismount), and the Freedom of Flight scrolls for
-//! their time ([`crate::boosts`]).
+//! f28 `playereffects` (data/adventure_worlds.yaml `player_effects`). The two Uplands templates'
+//! is `effects/giantlands/periodic_glide_reduction`.
 
 use std::time::Instant;
 
@@ -35,7 +18,7 @@ pub(crate) struct Worn {
 }
 
 impl Instance {
-    /// The zone effects of `session`'s player where it stands at `now` (module docs): nothing when
+    /// The zone effects of `session`'s player where it stands at `now`: nothing when
     /// it is in the zone it wears those of, else the old zone's ended and the new one's put on, to
     /// every player present.
     pub(crate) fn follow_zone(&mut self, session: SessionId, now: Instant) -> Vec<Outgoing> {

@@ -1,13 +1,9 @@
 //! The zone grid's hexes: axial coordinates, the rounding of a position to a hex, a hex's centre,
-//! hex distance and the two ring walks of the client (FACT, docs/research/w2-zone-layout-and-map.md
-//! section 4.1).
-//!
-//! Every float is an `f32` computed in the order of the exe's instructions, so that a position
-//! rounds to the hex the client rounds it to.
+//! hex distance and the two ring walks of the client.
 
 use std::cmp::Ordering;
 
-/// √3 as the exe holds it (`0x141362ea0`).
+/// sqrt(3) as the exe holds it (`0x141362ea0`).
 pub(crate) const SQRT3: f32 = f32::from_bits(0x3FDD_B3D7);
 
 /// One third (`0x140fe8754`).
@@ -17,7 +13,7 @@ const THIRD: f32 = f32::from_bits(0x3EAA_AAAB);
 const TWO_THIRDS: f32 = f32::from_bits(0x3F2A_AAAB);
 
 /// A hex of the zone grid in axial coordinates: pointy-top hexes whose axes are the world's x and
-/// z (FACT, `FUN_14088a4a0`). Hex (0, 0) is centred on the world's origin.
+/// z (`FUN_14088a4a0`). Hex (0, 0) is centred on the world's origin.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct Hex {
     /// The axis along x.
@@ -36,7 +32,7 @@ impl Hex {
         Self { q, r }
     }
 
-    /// The hex distance to `other`: `(|dq + dr| + |dq| + |dr|) / 2` (FACT, `FUN_14088a5c0`).
+    /// The hex distance to `other`: `(|dq + dr| + |dq| + |dr|) / 2` (`FUN_14088a5c0`).
     #[must_use]
     pub fn distance(self, other: Self) -> i32 {
         let dq = self.q - other.q;
@@ -45,7 +41,7 @@ impl Hex {
     }
 
     /// The key the client stores a cell under, `(r << 16) | (q & 0xFFFF)` with each half an
-    /// `i16` (FACT, `FUN_140952c30`): the keys of the `worldmapdungeon` service's map.
+    /// `i16` (`FUN_140952c30`): the keys of the `worldmapdungeon` service's map.
     #[must_use]
     pub fn key(self) -> u32 {
         (u32::from(self.r as u16) << 16) | u32::from(self.q as u16)
@@ -60,8 +56,8 @@ impl Hex {
         }
     }
 
-    /// The hex's centre in blocks for a hex size of `size` (x, z): `x = √3 (r/2 + q) s_x` and
-    /// `z = 1.5 r s_z` (FACT, `FUN_140951bc0`; `FUN_140952800` gives the same values).
+    /// The hex's centre in blocks for a hex size of `size` (x, z): `x = sqrt(3) (r/2 + q) s_x` and
+    /// `z = 1.5 r s_z` (`FUN_140951bc0`; `FUN_140952800` gives the same values).
     #[must_use]
     pub fn centre(self, size: [f32; 2]) -> [f32; 2] {
         let r = self.r as f32;
@@ -70,16 +66,16 @@ impl Hex {
     }
 
     /// The hex holding the position (x, z) for a hex size of `size`, as the client rounds it
-    /// (FACT, `FUN_14088a4a0`): the fractional axial coordinates, then cube rounding.
+    /// (`FUN_14088a4a0`): the fractional axial coordinates, then cube rounding.
     #[must_use]
     pub fn at(x: f32, z: f32, size: [f32; 2]) -> Self {
         round(x / size[0], z / size[1])
     }
 
     /// The cells at distance `n` in the order the client's map and its scattered zones walk a ring
-    /// (FACT, `FUN_1409051a0`): ring 0 is the hex itself; otherwise the walk starts at `(q + n, r)`
-    /// and takes `n` steps along each of `(0, -1)`, `(-1, 0)`, `(-1, 1)`, `(0, 1)`, `(1, 0)` and
-    /// `(1, -1)`, keeping the cell after each step, so the start comes last.
+    /// (`FUN_1409051a0`). Ring 0 is the hex itself. Otherwise the walk starts at `(q + n, r)` and
+    /// takes `n` steps along each of `(0, -1)`, `(-1, 0)`, `(-1, 1)`, `(0, 1)`, `(1, 0)` and `(1,
+    /// -1)`. It keeps the cell after each step, so the start comes last.
     #[must_use]
     pub fn ring(self, n: u32) -> Vec<Self> {
         const SIDES: [(i32, i32); 6] = [(0, -1), (-1, 0), (-1, 1), (0, 1), (1, 0), (1, -1)];
@@ -116,9 +112,9 @@ impl Hex {
     }
 
     /// The hex and the cells of its site rings 1 and 2, in the order of the client's site
-    /// neighbourhood (FACT, `FUN_14088a600`): ring `n`'s walk starts at `(q - n, r + n)`, keeps
-    /// the cell and then steps, `n` times along each of `(1, 0)`, `(1, -1)`, `(0, -1)`,
-    /// `(-1, 0)`, `(-1, 1)` and `(0, 1)`.
+    /// neighbourhood (`FUN_14088a600`). Ring `n`'s walk starts at `(q - n, r + n)`. It
+    /// keeps the cell and then steps, `n` times along each of `(1, 0)`, `(1, -1)`, `(0,
+    /// -1)`, `(-1, 0)`, `(-1, 1)` and `(0, 1)`.
     #[must_use]
     pub(crate) fn within_two(self) -> [Self; NEIGHBOURHOOD] {
         let mut out = [self; NEIGHBOURHOOD];
@@ -144,9 +140,10 @@ pub(crate) const NEIGHBOURHOOD: usize = 19;
 const SITE_SIDES: [(i32, i32); 6] = [(1, 0), (1, -1), (0, -1), (-1, 0), (-1, 1), (0, 1)];
 
 /// Rounds fractional grid coordinates (a position divided by the hex size) to a hex, as
-/// `FUN_14088a4a0` does: `q = (√3/3) x − z/3`, `r = (2/3) z`, `s = −q − r`, each rounded half
-/// away from zero; the coordinate with the largest error is then made the sum of the other two,
-/// q when its error beats both others, else r unless s's error beats r's.
+/// `FUN_14088a4a0` does. It takes `q = (sqrt(3)/3) x - z/3`, `r = (2/3) z` and `s = -q - r`, each
+/// rounded half away from zero. The coordinate with the largest error is then made the sum of
+/// the other two. That is q when its error beats both others, else r unless s's error beats
+/// r's.
 fn round(x: f32, z: f32) -> Hex {
     let qf = (SQRT3 * THIRD) * x - z * THIRD;
     let rf = z * TWO_THIRDS;
@@ -173,7 +170,7 @@ mod tests {
     const SIZE: [f32; 2] = [115.0, 115.0];
 
     #[test]
-    fn every_centre_rounds_to_its_own_hex() {
+    fn centres_round_to_own_hex() {
         for q in -40..=40 {
             for r in -40..=40 {
                 let hex = Hex::new(q, r);
@@ -184,8 +181,8 @@ mod tests {
     }
 
     #[test]
-    fn the_hexes_are_pointy_top_on_the_world_axes() {
-        // Neighbours along q sit √3 sizes apart on x at the same z; along r, 1.5 sizes on z.
+    fn hexes_are_pointy_top() {
+        // Neighbours along q sit sqrt(3) sizes apart on x at the same z; along r, 1.5 sizes on z.
         let a = Hex::new(0, 0).centre(SIZE);
         let b = Hex::new(1, 0).centre(SIZE);
         let c = Hex::new(0, 1).centre(SIZE);
@@ -198,7 +195,7 @@ mod tests {
     }
 
     #[test]
-    fn a_position_rounds_to_the_hex_of_the_nearest_centre() {
+    fn position_rounds_to_nearest_hex() {
         // Hex cells are the Voronoi cells of their centres, so cube rounding must agree with the
         // nearest centre wherever the two nearest are not within a hair of each other.
         let mut checked = 0;
@@ -240,7 +237,7 @@ mod tests {
     }
 
     #[test]
-    fn the_map_ring_walks_from_the_q_axis_and_ends_there() {
+    fn map_ring_starts_at_q() {
         assert_eq!(Hex::ORIGIN.ring(0), vec![Hex::ORIGIN]);
         let ring = Hex::ORIGIN.ring(2);
         assert_eq!(ring.len(), 12);
@@ -255,7 +252,7 @@ mod tests {
     }
 
     #[test]
-    fn the_site_ring_walks_from_the_other_corner() {
+    fn site_ring_starts_opposite() {
         assert!(Hex::ORIGIN.site_ring(0).is_empty());
         let ring = Hex::new(5, 5).site_ring(1);
         assert_eq!(

@@ -1,4 +1,4 @@
-//! The Delves' world (plan D0a): an admin's `/delve` takes the player into a world of kind 17 with
+//! The Delves' world: an admin's `/delve` takes the player into a world of kind 17 with
 //! the delve's entry, and out again to the hub; a closed delve takes nobody.
 
 use std::sync::Arc;
@@ -16,12 +16,12 @@ use crate::protocol::{self, WorldTime};
 use crate::sessions::{AccountInfo, Assignment};
 use crate::travel::{self, Destination};
 
-/// `/delve 23` of an admin in the hub: the transfer `{0: 3, 3: 10, 4: 17, 6: "geode_delve"}` and
-/// `NM_WORLD_INFO {4: 17, 5: 3, 7: 8}`, no f6 (O 4/4); f28 of run 1's values (gap-1-12); the 0x3AC
-/// entry state (gap-2-11 §0); the clock at W 6.2758; the way out 17 → 10, 161-226 ms after the
-/// ask; a closed delve refused `Closed`.
+/// `/delve 23` of an admin in the hub. The transfer is `{0: 3, 3: 10, 4: 17, 6: "geode_delve"}`
+/// and `NM_WORLD_INFO {4: 17, 5: 3, 7: 8}`, with no f6 (O 4/4). f28 is of run 1's values. Then
+/// come the 0x3AC entry state and the clock at W 6.2758. The way out is 17 -> 10, 161-226 ms
+/// after the ask. A closed delve is refused `Closed`.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn an_admins_delve_takes_the_player_into_a_world_of_kind_17_and_out() {
+async fn admin_delve_round_trip() {
     let mut store = Store::open_in_memory().unwrap();
     let admin = Actor::Admin { uid: 1, pid: 1 };
     let delver = store.accounts().allow(admin, "test-glyph-delver", None);
@@ -90,7 +90,7 @@ async fn an_admins_delve_takes_the_player_into_a_world_of_kind_17_and_out() {
     );
     assert_eq!(info, (Some(17), Some(3), None, Some(8)));
 
-    // WORLD_DATA f28: f0 50·23, f2 1 (private), f4 0.5, f5 the creator, f6 −1, f7 77, f8 no
+    // WORLD_DATA f28: f0 50 * 23, f2 1 (private), f4 0.5, f5 the creator, f6 -1, f7 77, f8 no
     // gateway, f9 the hub, f10 0 (the f3 bytes: `entry`'s test).
     let entry = delve.current_entry();
     let definition = entry.descriptor().unwrap().world.to_vec();
@@ -135,7 +135,7 @@ async fn an_admins_delve_takes_the_player_into_a_world_of_kind_17_and_out() {
     assert!((at.hour() - hour).abs() < 1e-9 && (hour - 12.313_79).abs() < 1e-9);
     assert_eq!(at.day(), 0);
 
-    // Out to the hub: 17 → 10, its key the hub's, 161-226 ms after the ask.
+    // Out to the hub: 17 -> 10, its key the hub's, 161-226 ms after the ask.
     let in_delve = (shared.registry)
         .world_login(glyph, world, *resp1, 1, 1, None)
         .unwrap();

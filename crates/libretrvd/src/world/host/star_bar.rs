@@ -1,24 +1,6 @@
-//! A player's Star Bar: the stars its quests give it each game
-//! day, from 11:00 UTC by the registry's wall clock, kept in its profile's `extra`
-//! ([`STAR_BAR_KEY`]) and cached on its member from the join. A quest's end gives each player it
-//! credits (`libretrv_world::WorldEvent::QuestCompleted`) data/rewards.yaml's stars for the role
-//! of the chest it left, in its `QuestRewardsGranted` frame, not at the chest's break (OBSERVED:
-//! a lair +6, a room +2, a large dungeon's boss +10, 36 of 36 ends, water/gap-2-9 §2), up to a
-//! group's daily cap where its row has one, none once the day's fills are done; a delve tier's
-//! end gives its own. Each 50 stars fill it, paying its tier, the day's last data/rewards.yaml's
-//! `star_bar` credits instead (the owner's 50, a Patron's `patron_times` that, twice in a Double
-//! Star Bar week), in the commit that keeps the bar, with no receipt: the Claims window lists only
-//! install claims and items, and no install claim gives 50 credits (FACT, 103-475's 22 claim
-//! files: those of credits give 100). The HUD's next reward, 0x148 f5, names an install claim,
-//! whose amount and icon the client reads from its own files (INFERRED, `FUN_14058b3d0` looks it
-//! up in the claims' registry; `FUN_1403655b0`), so before the last fill the HUD still shows that
-//! tier's own reward (cubits, a piñata and a Diamond Dragonite), not the credits. The same cap
-//! holds the charge the chest gives the tome on the bar (the `tomes` module), with nothing past
-//! it. A gain alone is written (`Profiles::set_extras`, the tome bars with it) and told in
-//! one own update of 0x148 and 0x66, nothing else (OBSERVED: an update at every gain, none
-//! without). A day that ends while its player is in a world starts anew at the tick, told and
-//! not written (ours). On the day the shop's older daily claim paid, the bar has done one fill,
-//! so tier 1 is not paid twice.
+//! A player's Star Bar: the stars its quests give it each game day, from 11:00 UTC by the
+//! registry's wall clock, kept in its profile's `extra` ([`STAR_BAR_KEY`]) and cached on its member
+//! from the join.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -52,7 +34,7 @@ pub(super) const STAR_BAR_KEY: &str = "star_bar";
 /// for that day.
 const DAILY_CLAIM_PAID_KEY: &str = "daily_claim";
 
-/// The ledger's product of the credits the day's last fill pays (ours).
+/// The ledger's product of the credits the day's last fill pays.
 const LAST_FILL_PRODUCT: &str = "star_bar_last_fill";
 
 /// A player's Star Bar.
@@ -94,7 +76,7 @@ impl StarBar {
         bar
     }
 
-    /// The stars of a chest of `role` added, as `data` gives them (module docs); returns the
+    /// The stars of a chest of `role` added, as `data` gives them; returns the
     /// charge it gives the tome on the bar, none unless it `takes` it, counted against the same cap.
     fn gain(&mut self, role: ChestRole, data: &RewardsData, takes: bool) -> u32 {
         let Some(row) = data.chests.get(&role) else {
@@ -132,7 +114,7 @@ impl StarBar {
     }
 
     /// The claim of this bar's next fill, a `patron`'s own, and the bar after it, once its stars
-    /// reach the goal and fills remain (FACT, `FUN_14082a860`: the goal's stars go, all of them
+    /// reach the goal and fills remain (`FUN_14082a860`: the goal's stars go, all of them
     /// with the last fill).
     fn filled(&self, tiers: &StarBarTiers, patron: bool) -> Option<(String, Self)> {
         if self.stars < STAR_BAR_GOAL || self.fills >= STAR_BAR_FILLS {
@@ -181,7 +163,7 @@ impl WorldHost {
     }
 
     /// `account`'s Star Bar for its player entering a world, on today; `None`, its chests then
-    /// giving it nothing, when the stored one does not read.
+    /// giving it nothing, when the stored one doesn't read.
     pub(super) fn star_bar_at_join(
         &self,
         store: &mut Store,
@@ -198,7 +180,7 @@ impl WorldHost {
         })
     }
 
-    /// What `session`'s player's Star Bar shows; `None` when it did not read.
+    /// What `session`'s player's Star Bar shows; `None` when it didn't read.
     pub(super) fn star_bar_shown(&self, session: SessionId) -> Option<StarBarShown> {
         let member = self.members.get(&session)?;
         Some(self.shown(member.star_bar.as_ref()?, member.patron.is_some()))
@@ -245,7 +227,7 @@ impl WorldHost {
         let Some(member) = self.members.get(&session) else {
             return;
         };
-        // A bar that did not read gives nothing; a full one fills, if it did not, and so
+        // A bar that didn't read gives nothing; a full one fills, if it didn't, and so
         // does a full tome or auto-use item.
         let gained = member.star_bar.as_ref().and_then(|before| {
             let mut after = before.clone().on(ends, None);
@@ -304,8 +286,8 @@ impl WorldHost {
                 let mark = serde_json::to_value(&filled).unwrap_or_default();
                 let mut marks = vec![(STAR_BAR_KEY, &mark)];
                 marks.extend(charged_mark.as_ref().map(|mark| (TOMES_KEY, mark)));
-                // A Double Star Bar week pays the fill's claim twice (FACT "DOUBLE STAR BAR";
-                // ours, two receipts), the last fill's credits twice.
+                // A Double Star Bar week pays the fill's claim twice ("DOUBLE STAR BAR";
+                // two receipts), the last fill's credits twice.
                 let twice = self.bonus_on(Bonus::DoubleStarBar);
                 let last = filled.fills == STAR_BAR_FILLS;
                 let credits =
@@ -395,8 +377,7 @@ impl WorldHost {
         }
     }
 
-    /// Pays `account` `credits` of play, the day's last fill's, with `marks` in their commit
-    /// (module docs).
+    /// Pays `account` `credits` of play, the day's last fill's, with `marks` in their commit.
     fn pay_credits(
         &mut self,
         store: &mut Store,
@@ -464,8 +445,7 @@ impl WorldHost {
         }
     }
 
-    /// The Star Bars of the players in a world whose day ended, each started anew and told whole
-    /// (module docs).
+    /// The Star Bars of the players in a world whose day ended, each started anew and told whole.
     pub(super) fn new_star_days(&mut self, now: Instant) {
         let wall = self.registry.wall_ms(now);
         let Some(ends) = libretrv_world::crafting::next_reset(wallet::DAILY, wall) else {
@@ -519,9 +499,9 @@ impl WorldHost {
     }
 }
 
-/// `tomes` with a chest's `charge` added to each of `bars`, the tome on their bar and the auto-use
-/// item, that takes it, and the fills it brings them to, the tome's first, each from the tome bars
-/// the one before it left.
+/// `tomes` with a chest's `charge` added to each of `bars` that takes it: the tome on their bar
+/// and the auto-use item. Also the fills it brings them to, the tome's first, each from the tome
+/// bars the one before it left.
 fn tome_gain(
     bars: &[Option<OnBar>; 2],
     tomes: Option<Tomes>,

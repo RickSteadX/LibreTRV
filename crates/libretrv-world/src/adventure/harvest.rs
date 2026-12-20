@@ -1,26 +1,7 @@
-//! The harvest layers of the adventure worlds (docs/worldgen.md section 7): resource plants
-//! (kind 63), wild plants (kind 64) and harvesting entities, laid by the layers each official zone
-//! lists (WORLD_DATA zone f9) that data/harvest.yaml has a row for ([`HarvestTable`]), one pass a
-//! layer, on the shared spaced sampler ([`super::spaced`]).
-//!
-//! - **Where**: a layer's plants stand on the ground's top, on the canopy (the Primal Preserve's,
-//!   OBSERVED: all its plants stand there), on a cave's covered floor, or at the sea's top over
-//!   water ([`Spot`]); [`HarvestGround::seat`] finds the cell, off the spawn's plateau, a cave's
-//!   opening, a lot and a dungeon's ground.
-//! - **How many**: a layer's rate per 10,000 eligible block columns (per 1,000 covered floors in
-//!   caves), a path's own where data gives one, its plants no two within its spacing; a plant of a
-//!   group brings the rest of its group around it ([`HarvestPlant::group`]).
-//! - **What a cell holds** ([`Grown::cell`], [`Grown::body`]): a resource plant's value 0 and a
-//!   drawn quarter turn, its block entity naming its item (OBSERVED, every kind-63 cell); a wild
-//!   plant's state 2 and value, its block entity the garden form naming its interactive and its
-//!   harvest tag (OBSERVED, every kind-64 cell), its interactive shown as an object whose entity id
-//!   is the cell's own ([`wild_entity`]) so the world needs no table of them.
-//! - **Live entities** (a harvesting entity of `live`, the Everdark's bomb plants, the gem
-//!   worlds' buoys): no object, but the ability engine's entity of its prefab, born near the
-//!   players (`crate::live_plants`); one of a `health` a hit takes, whose prefab's loot falls
-//!   at its death.
-//!
-//! Every draw is an integer hash, so the plants are the same on every machine and run.
+//! The harvest layers of the adventure worlds: resource plants (kind 63), wild plants (kind 64)
+//! and harvesting entities. They are laid by the layers each official zone lists (WORLD_DATA zone
+//! f9) that data/harvest.yaml has a row for ([`HarvestTable`]). There is one pass a layer, on the
+//! shared spaced sampler ([`super::spaced`]).
 
 use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, LazyLock, Mutex, PoisonError};
@@ -36,30 +17,30 @@ use crate::worlds::ZoneRecipe;
 /// data/harvest.yaml.
 const HARVEST_YAML: &str = include_str!("../../../../data/harvest.yaml");
 
-/// Where a layer name without a slash lies (OBSERVED, the official zones' f9 paths).
+/// Where a layer name without a slash lies (the official zones' f9 paths).
 const GEN: &str = "biome/gen/";
 
-/// The resource plants' block kind (FACT, `prefabs/blocks/plants`).
+/// The resource plants' block kind (`prefabs/blocks/plants`).
 pub const RESOURCE_KIND: u16 = 63;
 
-/// The garden plants' block kind, the wild ones' too (FACT, `prefabs/blocks/gardening`).
+/// The garden plants' block kind, the wild ones' too (`prefabs/blocks/gardening`).
 pub const WILD_KIND: u16 = 64;
 
-/// A wild plant's cell holds state 2, ready, from bit 16 (OBSERVED: 3,953 of 3,953 mana and
-/// 1,251 of 1,251 weeds; the states FACT, crate::garden).
+/// A wild plant's cell holds state 2, ready, from bit 16 (the states are in
+/// crate::garden).
 const READY_STATE: u32 = 2 << 16;
 
-/// The covered floors of a column a cave plant's candidate counts at most (ours): a candidate
-/// stands with the chance of its column's floors over this many, so caves of up to this many
+/// The covered floors of a column a cave plant's candidate counts at most. A candidate
+/// stands with the chance of its column's floors over this many. So caves of up to this many
 /// floors a column hold their rate per floor.
 const FLOORS: u32 = 4;
 
 /// The first entity id of a wild plant's interactive or a harvesting entity ([`wild_entity`]):
-/// far past the ids a world draws (ours).
+/// far past the ids a world draws.
 const WILD_BASE: u64 = 1 << 40;
 
 /// How far from the origin a cell's x and z may lie for [`wild_entity`], in blocks: past the
-/// official land's 5,976 and the sea ring's half hex (ours).
+/// official land's 5,976 and the sea ring's half hex.
 const WILD_REACH: i32 = 8_192;
 
 /// Where a layer's plants stand.
@@ -112,7 +93,7 @@ pub struct HarvestPlant {
     /// How far from its group's first the rest stand at most, in blocks.
     pub reach: i32,
     /// The health a live entity whose prefab is no body stands with, a player's hit taking it
-    /// (`crate::live_plants`): a buoy's 1 (FACT); `None` for its prefab's own.
+    /// (`crate::live_plants`): a buoy's 1; `None` for its prefab's own.
     pub health: Option<u32>,
 }
 
@@ -148,7 +129,6 @@ impl HarvestLayer {
         self.rates.values().copied().fold(self.rate, f64::max)
     }
 
-    /// Its plants.
     pub fn plants(&self) -> impl Iterator<Item = &Arc<HarvestPlant>> {
         self.plants.iter().map(|(plant, _)| plant)
     }
@@ -236,15 +216,11 @@ struct LayerRow {
     plants: Vec<(String, u32)>,
 }
 
-/// The spacing of a layer that names none (OBSERVED, data/harvest.yaml).
+/// The spacing of a layer that names none (data/harvest.yaml).
 const SPACING: f64 = 6.0;
 
 impl HarvestTable {
     /// data/harvest.yaml, read once.
-    ///
-    /// # Panics
-    ///
-    /// Never: the built-in table is read by the tests.
     #[must_use]
     pub fn builtin() -> &'static Self {
         static BUILTIN: LazyLock<HarvestTable> = LazyLock::new(|| {
@@ -265,11 +241,6 @@ impl HarvestTable {
     }
 
     /// The table `text` holds.
-    ///
-    /// # Errors
-    ///
-    /// Its first fault: a layer naming a plant the file lacks, a plant of no kind it knows, or a
-    /// number out of its range.
     pub fn parse(text: &str) -> Result<Self, String> {
         let file: HarvestFile = serde_norway::from_str(text).map_err(|error| error.to_string())?;
         let mut plants = BTreeMap::new();
@@ -414,19 +385,17 @@ pub struct Grown {
     pub layer: &'static str,
     /// Its cell.
     pub at: [i32; 3],
-    /// Its plant.
     pub plant: Arc<HarvestPlant>,
     /// Its quarter turn, 0 to 3.
     pub turn: u8,
-    /// Whether it stands in a cave's covered air, whose light is 0 (OBSERVED: 1,995 of 2,664 cave
-    /// mushrooms at light 0, the open ones at 15).
+    /// Whether it stands in a cave's covered air, whose light is 0 (open-air ones are
+    /// at 15).
     pub cave: bool,
 }
 
 /// An object a harvest layer shows: a wild plant's interactive or a harvesting entity.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HarvestObject {
-    /// Its cell.
     pub cell: [i32; 3],
     /// Its prefab.
     pub path: String,
@@ -474,7 +443,7 @@ impl Grown {
         }
     }
 
-    /// The object it shows: a wild plant's interactive, turned as its cell (OBSERVED, the garden
+    /// The object it shows: a wild plant's interactive, turned as its cell (the garden
     /// plants' upkeep entities: turn 2 unturned), or a harvesting entity; `None` for a resource
     /// plant.
     #[must_use]
@@ -494,9 +463,9 @@ impl Grown {
     }
 }
 
-/// The garden form of a wild plant's body (OBSERVED, every kind-64 cell of the capture; the form
-/// crate::garden writes): `{0: interactive, 1: its entity, 2: plant} {0: grow 0, 1: 2, 2: stamp
-/// 0, 3: tag, 4: count 0, 5: 0.0}`.
+/// The garden form of a wild plant's body (every kind-64 cell of the capture; the form
+/// crate::garden writes). It is `{0: interactive, 1: its entity, 2: plant} {0: grow 0, 1: 2, 2:
+/// stamp 0, 3: tag, 4: count 0, 5: 0.0}`.
 fn wild_body(interactive: &str, entity: u64, plant: &str, tag: &str) -> Vec<u8> {
     let field = |number, value| Field { number, value };
     let s0 = Object {
@@ -552,10 +521,9 @@ pub trait HarvestGround {
     /// Every harvest layer a zone within some hundred blocks of `(x, z)` lists.
     fn harvest_near(&self, x: i32, z: i32) -> Vec<&'static HarvestLayer>;
 
-    /// The cell a plant of `spot` stands in on the block column `at`, within `heights` (a
-    /// plant's [`HarvestPlant::heights`]: on a column of two levels, the level that holds it), its
-    /// draw `draw`, and whether it is a cave's: none where none may stand. A cave floor's chance
-    /// of `floors / FLOORS` is the caller's: this returns the floors' count beside.
+    /// The cell a plant of `spot` stands in on the block column `at`, within `heights`. That is a
+    /// plant's [`HarvestPlant::heights`]: on a column of two levels, the level that holds it. With
+    /// it come its draw `draw`, and whether it is a cave's. None where none may stand.
     fn seat(&self, spot: Spot, draw: u64, at: [i32; 2], heights: Option<[i32; 2]>) -> Option<Seat>;
 }
 
@@ -573,7 +541,7 @@ pub struct Seat {
 /// The plants of each square worked out, by layer and square.
 type SquareMemo = HashMap<(&'static str, i32, i32), Arc<[Grown]>>;
 
-/// The squares of each of [`HarvestField`]'s memo's generations (ours).
+/// The squares of each of [`HarvestField`]'s memo's generations.
 const MEMO: usize = 4_096;
 
 /// A world's harvest: its plants, a pure function of its seed and the ground
@@ -745,7 +713,7 @@ mod tests {
     /// The tutorial's start and peaceful zones lay sun bulbs, which its feed trough's recipe asks
     /// (data/harvest.yaml's tutorial rows).
     #[test]
-    fn the_tutorial_zones_lay_the_sun_bulbs_its_feed_trough_asks() {
+    fn tutorial_lays_trough_sun_bulbs() {
         use crate::worlds::{Recipe, TUTORIAL_RECIPE_VERSION, ZoneRecipe, ZoneRole};
         let recipe = Recipe::tutorial(TUTORIAL_RECIPE_VERSION).unwrap();
         let bulbs = |zone: &ZoneRecipe| {
@@ -763,17 +731,17 @@ mod tests {
         assert!(bulbs(peaceful.unwrap()));
     }
 
-    /// D13b test 2 (ground): the Drowned World's buoys stand on its isle hexes' sea alone, about
+    /// The Drowned World's buoys stand on its isle hexes' sea alone, about
     /// 1.6 a 10,000 wet columns, 6 or more apart, shell, glim and flux about 81 : 56 : 39, live
-    /// with their one health (OBSERVED, notes/water/gap-2-5.md section 5).
+    /// with their one health.
     #[test]
-    fn the_drowned_worlds_isles_lay_their_buoys_on_the_sea() {
+    fn drowned_isles_lay_buoys() {
         use crate::worlds::{TierWorld, WorldKey, ZoneLevel};
         use crate::zones::Hex;
         let key = WorldKey::of("drowned").unwrap();
         let (mut wet, mut shares) = (0_usize, BTreeMap::<String, usize>::new());
         let mut count = 0;
-        // The captured c4 and c6 seeds (notes/water/gap-2-10.md section 1).
+        // The captured c4 and c6 seeds.
         for seed in [2_058_216_969, 2_832_657_604] {
             let world = TierWorld::adventure2(key, ZoneLevel::new(12).unwrap(), seed);
             let template = crate::adventure::tests::template();
@@ -832,7 +800,7 @@ mod tests {
     }
 
     #[test]
-    fn a_wild_plants_entity_id_names_its_cell() {
+    fn wild_plant_id_names_cell() {
         for cell in [
             [0, 0, 0],
             [-5_975, 61, 4_000],
@@ -848,7 +816,7 @@ mod tests {
     }
 
     #[test]
-    fn every_layer_names_known_plants_and_the_wild_ones_their_interactives() {
+    fn layers_name_known_plants() {
         let table = HarvestTable::builtin();
         assert!(table.layer("biome/gen/caves01_harvesting").is_some());
         assert!(table.layer("mana_active").is_some());

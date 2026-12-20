@@ -1,9 +1,7 @@
-//! A leaderboard's answer, `WORLD_LEADERBOARD_ENTRIES` (FACT, its
-//! handler `FUN_14025a710`): f1 the request's id, f3 the board, f4 the rows of the
-//! board, f5 the rows sent, f6 to f8 the player's score, position and shown rank, f9 the result,
-//! f10 false (the ids are accounts, not clubs). f0 and f2 are left out (UNKNOWN). The own 0x2D4
-//! holds the player's favourite boards in f1; its f0 stays empty. The `leaderboardcontest`
-//! service's 0x2E6 lists the contests.
+//! A leaderboard's answer, `WORLD_LEADERBOARD_ENTRIES` (its handler `FUN_14025a710`). f1 is the
+//! request's id, f3 the board, f4 the rows of the board and f5 the rows sent. f6 to f8 are the
+//! player's score, position and shown rank, f9 the result, and f10 false (the ids are accounts,
+//! not clubs). f0 and f2 are left out (unknown).
 
 use libretrv_codec::wire::{put_varint, zigzag_encode};
 use libretrv_codec::{F64Bits, Message, RawMessage, Secret};
@@ -11,21 +9,17 @@ use libretrv_entity::{Body, BuildError, Delta, Obj, Val};
 
 use super::wire;
 
-/// f9 when the request was answered (FACT).
+/// f9 when the request was answered.
 pub const BOARD_OK: i32 = 0;
-/// f9 when the store could not be read: "$Leaderboard_ServerUnavailable" (FACT).
+/// f9 when the store could not be read: "$Leaderboard_ServerUnavailable".
 pub const BOARD_UNAVAILABLE: i32 = 1;
-/// f9 past the rate limit: "$Leaderboard_Throttled" (FACT).
+/// f9 past the rate limit: "$Leaderboard_Throttled".
 pub const BOARD_THROTTLED: i32 = 3;
 
-/// The own entity's leaderboards (FACT, component 0x2D4, index 362).
+/// The own entity's leaderboards (component 0x2D4, index 362).
 pub const LEADERBOARDS_COMPONENT: u64 = 0x2D4;
 
 /// The own entity's 0x2D4 at its entry: f1 the favourite boards `favorites`.
-///
-/// # Errors
-///
-/// [`BuildError`] when a field does not fit the client's class, a bug here.
 pub fn board_favorites_body(favorites: &[i64]) -> Result<Body, BuildError> {
     let mut body = Body::new(LEADERBOARDS_COMPONENT)?;
     body.set(1, favorites_list(favorites))?;
@@ -33,30 +27,22 @@ pub fn board_favorites_body(favorites: &[i64]) -> Result<Body, BuildError> {
 }
 
 /// The own entity's 0x2D4 delta to the favourite boards `favorites`: f1 whole.
-///
-/// # Errors
-///
-/// [`BuildError`] when a field does not fit the client's class, a bug here.
 pub fn board_favorites_delta(favorites: &[i64]) -> Result<Delta, BuildError> {
     let mut delta = Delta::new(LEADERBOARDS_COMPONENT)?;
     delta.set(1, favorites_list(favorites))?;
     Ok(delta)
 }
 
-/// The `leaderboardcontest` service's component (FACT, 0x2E6, index 371).
+/// The `leaderboardcontest` service's component (0x2E6, index 371).
 pub const CONTESTS_COMPONENT: u64 = 0x2E6;
 
 /// A contest's reward tier: its claim key, the least score, the worst rank (below 1 any) and an
-/// int (UNKNOWN).
+/// int (unknown).
 pub type ContestTier = (String, f64, i64, i64);
 
 /// The 0x2E6 of `periods`, per `KLeaderboardResetType` (never, daily, weekly) its contests, each
-/// a board and its tiers, ending at `ends` (Unix ms; 0 for none): f2 0.0 (OBSERVED), f3 the
-/// contests `{0: board, 1: board, 2: tiers}` (OBSERVED f0 the board), f4 the ends.
-///
-/// # Errors
-///
-/// [`BuildError`] when a field does not fit the client's class, a bug here.
+/// a board and its tiers, ending at `ends` (Unix ms; 0 for none): f2 0.0, f3 the
+/// contests `{0: board, 1: board, 2: tiers}`, f4 the ends.
 pub fn contests_body(
     periods: [Vec<(i64, &[ContestTier])>; 3],
     ends: [i64; 3],
@@ -89,12 +75,10 @@ fn favorites_list(favorites: &[i64]) -> Val {
     Val::List(favorites.iter().copied().map(Val::I64).collect())
 }
 
-/// One row of a board.
 #[derive(Debug, Clone, PartialEq)]
 pub struct BoardRow {
-    /// Its account, the player's social id (FACT, 0x00 s1 f3).
+    /// Its account, the player's social id (0x00 s1 f3).
     pub id: i64,
-    /// Its score.
     pub score: f64,
     /// Its position, unique, from 1.
     pub position: i32,
@@ -117,7 +101,7 @@ pub fn board_entries(
 }
 
 /// [`board_entries`] of a board of clubs (board 1100): each row a club, `own` the player's
-/// primary club's, f10 true (FACT `FUN_140349be0`: the ids are clubs, the own one the 0xC4's
+/// primary club's, f10 true (`FUN_140349be0`: the ids are clubs, the own one the 0xC4's
 /// primary club).
 #[must_use]
 pub fn club_board_entries(
@@ -135,7 +119,7 @@ fn entries(
     result: i32,
     clubs: bool,
 ) -> RawMessage {
-    // FACT, the reader `FUN_1407f37f0`: a u32 count, then per row a zigzag id, an f64, the zigzag
+    // The reader `FUN_1407f37f0`: a u32 count, then per row a zigzag id, an f64, the zigzag
     // position and rank, and the name with a varint length.
     let rows_list = crate::telemetry::lists::List::LeaderboardRows;
     crate::telemetry::lists::listed(rows_list, rows.len(), None);

@@ -1,7 +1,7 @@
-# The highlands family's ground shapes (libretrv_world::adventure::shapes, docs/worldgen.md section 6). A row's key is a
+# The highlands family's ground shapes (libretrv_world::adventure::shapes). A row's key is a
 # biome path's last part or the family's biome name; a zone takes its path's row, else its family's, else its
 # data/biomes.yaml `ground` row (the legacy shape). Keys: shape, blend, tunnels, soil, wedge, plants, params.
-# Fitted to the capture of 2026-11-26 (survey-highlands sections 1, 2 and 4), OBSERVED unless marked; the noises are
+# Fitted to the capture (survey-highlands sections 1, 2 and 4); the noises are
 # trvd's value noise, octaves `[weight in blocks, wavelength]`.
 rows:
   # The Medieval Highlands (biome/highlands02): smooth rolling ground, no ridge, terrace or cliff, over a cave band.
@@ -16,14 +16,15 @@ rows:
         base: 108
         low_side: 0.5
         octaves: [[33, 512], [22, 256], [13, 128], [11, 64], [6.5, 32], [3.5, 16]]
-      # One band of caves on 27 % of the columns: the first air flat at 72 to 75, the last some 90 and never within 10
-      # of the surface; chambers 20 to 50 across, regions of 100 to 200 blocks without any.
+      # One band of caves on 27 % of the columns: the first air flat at 72 to 75, the last some 90
+      # and never within 10 of the surface. Chambers 20 to 50 across, regions of 100 to 200 blocks
+      # without any.
       caves:
         region: {octaves: [[1, 256], [0.5, 128]], level: -0.33, rise: 0.30}
         footprint: {octaves: [[1, 20], [0.5, 10]], cut: 1.2, edge: 0.35}
         floor: {y: 72.6, rise: 9, jitter: [1.5, 16]}
         roof: {y: 90, from: 112, lift: 0.2, most: 6, pinch: 5, cover: 10, jitter: [2, 24]}
-        # None near the spawn, as the legacy caves (ours).
+        # None near the spawn, as the legacy caves.
         clear: [52, 16]
   # trvd's own recipes' highlands zones.
   highlands: *highlands02
@@ -39,8 +40,9 @@ rows:
       # Flat-top hexes 37.5 apart along x, 50 along z, edges wobbling a block or two; the offset's spread grows with the
       # height over the plain (median edge step 0.586 x spread x (F - 110)).
       hexes: {across: 37.5, down: 50, wobble: [0.5, 16], spread: 0.75, from: 110, fade: 8}
-      # Water on 12 to 18 % of the columns in every world, its top at 106, channels 60 to 150 apart, 7 to 17 wide; water 3
-      # deep at the bank, 4 at 2-3 in, 6 from 4 in on stone at 100 (the shallows' bed dirt); the bank's lip over the water
-      # to 111, 112-115 at 2-3 in, then air to 122: open channels on the plain, tunnels under the uplands.
+      # Water on 12 to 18 % of the columns in every world, its top at 106, channels 60 to 150 apart,
+      # 7 to 17 wide. Water 3 deep at the bank, 4 at 2-3 in, 6 from 4 in on stone at 100 (the
+      # shallows' bed dirt). The bank's lip over the water to 111, 112-115 at 2-3 in, then air to
+      # 122: open channels on the plain, tunnels under the uplands.
       rivers: {warp: [40, 96], octaves: [[1, 96], [0.5, 48]], width: [4, 5, 192], fade: [2, 8], ground: [107.5, 2],
         water: 106, beds: [[1, 103], [3, 102]], deep: 100, vaults: [[1, 110], [3, 112]], vault: 122}

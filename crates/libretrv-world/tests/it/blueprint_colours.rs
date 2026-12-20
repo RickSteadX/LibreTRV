@@ -1,5 +1,5 @@
 //! Every kind a stamp places from the game's `e_` environment blueprints finds a catalog block
-//! ([`BlockCatalog::nearest`], docs/research/s9-map-columns.md section 13). Install-backed.
+//! ([`BlockCatalog::nearest`]). Install-backed.
 
 use std::collections::BTreeMap;
 

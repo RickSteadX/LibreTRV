@@ -1,14 +1,4 @@
-//! The levels of a block column (design wg2 3.5), in two forms. Whatever plans (dungeons'
-//! floors and lairs, lots, shrines) reads [`AdventureGround::levels_planned`], from the column's
-//! `Natural` alone: planning runs lazily while the ground is read, and a planner that read the
-//! profile would recurse through the floors it is planning (profile -> floors -> the hex's
-//! dungeons -> their ground -> profile). Whatever stands on the ground once planned (spawner,
-//! harvest, decorations, ore) reads [`AdventureGround::levels`], the profile's, floors included.
-//!
-//! On a column of two levels (the Sundered Uplands' floor and plates, a canopy over a forest
-//! floor, a cavern floor under a crust) each of those picks one: the levels that suit it, rising
-//! ([`Levels::tops`]), one of them by a draw ([`chosen`]). Where one level suits, the draw is not
-//! read, so a column of one level stands everything where it stood before the levels.
+//! The levels of a block column, in two forms.
 
 use super::shapes::{Level, Levels};
 use super::{AdventureGround, Profile};
@@ -113,8 +103,8 @@ impl AdventureGround {
     }
 
     /// The floor of the lower level of the column of `profile` at `(x, z)`, where its shape gives
-    /// it one: its highest void band's floor, while a band is left there (none under a dungeon,
-    /// a lot or a floor that lowered the column; design wg2 3.4).
+    /// it one. It is its highest void band's floor, while a band is left there. None under a
+    /// dungeon, a lot or a floor that lowered the column.
     pub(super) fn lower_of(&self, profile: &Profile, x: i32, z: i32) -> Option<i32> {
         let natural = self.natural_at(x, z);
         self.shape_of(natural.zone).lower(&natural)?;

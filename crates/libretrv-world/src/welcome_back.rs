@@ -1,8 +1,7 @@
 //! Welcome Back: data/welcome_back.yaml, Cranny's crates' pools, and what trvd's world host asks
 //! of a world for a returning player: the lapse effect put on it ([`crate::Registry::put_on_player`])
-//! and its companion ([`crate::Registry::set_companion`], a follower told to its player alone,
-//! `crate::allies`). The rule of who is lapsed and the thread's reset are the host's
-//! (libretrvd's `welcome_back`, `golden_thread`).
+//! and its companion ([`crate::Registry::set_companion`], a follower sent to its player alone,
+//! `crate::allies`).
 
 use std::collections::BTreeMap;
 use std::sync::LazyLock;
@@ -17,7 +16,6 @@ use crate::events::{Outgoing, SessionId};
 
 const WELCOME_BACK_YAML: &str = include_str!("../../../data/welcome_back.yaml");
 
-/// A day in milliseconds.
 const DAY_MS: i64 = 86_400_000;
 
 /// What data/welcome_back.yaml holds (its comments say what each is).
@@ -30,7 +28,6 @@ pub struct WelcomeBack {
     pub away_days: u32,
     /// The effect a returning player is put on.
     pub lapse_effect: String,
-    /// The companion.
     pub companion: Companion,
     /// Cranny's crates by item path.
     pub crates: BTreeMap<String, Crate>,
@@ -56,10 +53,6 @@ pub struct Crate {
 
 impl WelcomeBack {
     /// The built-in file.
-    ///
-    /// # Panics
-    ///
-    /// When data/welcome_back.yaml does not read, which its test catches.
     #[must_use]
     pub fn builtin() -> &'static Self {
         static DATA: LazyLock<WelcomeBack> = LazyLock::new(|| {
@@ -84,12 +77,8 @@ impl WelcomeBack {
 }
 
 /// Each crate's collectables, `KCollectionType` and key, by the crate's item path: the
-/// `hascollection` lists of its pool effect's interaction requirement (module docs); a crate whose
+/// `hascollection` lists of its pool effect's interaction requirement; a crate whose
 /// pool the install lacks lists none.
-///
-/// # Errors
-///
-/// [`libretrv_content::Error`] when a pool is there but cannot be read.
 pub fn crate_pools(
     install: &Install,
     data: &WelcomeBack,
@@ -165,7 +154,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_file_reads_and_a_return_is_thirty_days_away() {
+    fn return_is_thirty_days_away() {
         let data = WelcomeBack::builtin();
         assert_eq!(data.away_days, 30);
         let now = 1_800_000_000_000;

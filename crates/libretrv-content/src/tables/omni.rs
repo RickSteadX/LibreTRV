@@ -1,15 +1,11 @@
 //! The omni tool's component, 0x36A (index 437): what the Geode suit's mining beam
 //! (`abilities/discovery/omni_tool`) does to blocks, how far it reaches and what a pulse costs.
-//!
-//! FACT, the 475 install: section 1 f0 is its `DamageParameters` (f2 power 250, f11 type 3, f12
-//! factor 1.5, f31 0), f1 the range 4.5, f8 the use cost 2, f9 the pulse interval 0.25 and f10 its
-//! `KShape` (f1 the radius 0.45); target/agents/notes/geodes/gap-1-7.md §1.
 
 use crate::binfab::{self, Value};
 
 use super::BlockAttack;
 
-/// The omni tool component (wire 0x36A, registry index 437; FACT exe.md §7.2).
+/// The omni tool component (wire 0x36A, registry index 437).
 pub const OMNI_COMPONENT: u64 = 0x36A;
 
 /// What the omni tool does ([`omni`]).
@@ -55,7 +51,7 @@ mod tests {
     use crate::Install;
 
     #[test]
-    fn the_installs_omni_tool_mines_at_power_250() {
+    fn omni_tool_mines_at_250() {
         let Some(root) = std::env::var_os("TRV_INSTALL") else {
             return;
         };

@@ -17,8 +17,8 @@ const SAM: &str = "npc/merchant_hubpirate";
 const SAM_ID: u64 = 900_003;
 
 /// Saltwater Sam over his prefab, his store and behaviour host the overrides `trvcap world-entry
-/// --services-from` cut into the November hub: one catalog, the Lure for 40 Flux, plain and
-/// unlimited, as the October hub's sixth offer (OBSERVED), and a running behaviour, with
+/// --services-from` cut into the November hub. There is one catalog, the Lure for 40 Flux, plain
+/// and unlimited, as the October hub's sixth offer. There is also a running behaviour, with
 /// `behaviour`.
 fn sam_spawn(behaviour: bool) -> wire::WorldSpawnEntity {
     let none = Obj::new()
@@ -56,11 +56,9 @@ fn sam_spawn(behaviour: bool) -> wire::WorldSpawnEntity {
 }
 
 /// Saltwater Sam of the hub, a data/merchants.yaml row, sells from his spawn's override: his
-/// interaction stands, and the Lure takes 40 Flux and comes in one frame, its answer last. Over
-/// his prefab without a running behaviour his window would end the client's game, so he is not
-/// served there.
+/// interaction stands, and the Lure takes 40 Flux and comes in one frame, its answer last.
 #[test]
-fn saltwater_sam_sells_a_lure_for_flux() {
+fn sam_sells_lure_for_flux() {
     let still = HubEntry::synthetic(None)
         .unwrap()
         .with_spawn(sam_spawn(false));
@@ -125,7 +123,7 @@ fn saltwater_sam_sells_a_lure_for_flux() {
 /// The Vanguardian bought on the store's class page in the hub pays its badge, whose tier is met
 /// by the class's entitlement, at the next think, not at the next join.
 #[test]
-fn a_class_bought_in_a_world_pays_the_vanguardian_badge_at_once() {
+fn class_buy_pays_vanguardian_badge() {
     use crate::world::content::testing::{built, entry};
     use crate::world::content::{Catalog, PlayerBuilder, StoreData};
     use libretrv_content::tables::{BadgeGroup, BadgeTable, BadgeTier, Claim, Claims, Goal};
@@ -193,7 +191,7 @@ fn a_class_bought_in_a_world_pays_the_vanguardian_badge_at_once() {
 /// deal's key pending in 0xA6 f12 and not in f8, and the next frame moves it to f8 and empties
 /// f12.
 #[test]
-fn the_free_class_coin_deal_passes_its_pending_stage_as_na() {
+fn free_coin_deal_skips_pending() {
     use crate::world::content::{Catalog, PlayerBuilder, StoreData};
     use crate::world::shop::{self, Bought};
     use libretrv_content::tables::StoreItem;
@@ -265,11 +263,11 @@ fn the_free_class_coin_deal_passes_its_pending_stage_as_na() {
     assert!(held.contains(DEAL));
 }
 
-/// A product of a bound item whose tradable copy trvd sells is offered for trade: its book lists
-/// the copy as its tradable grant (f15) and, with a cubit price, f21; bought as `<id>_TRADABLE`
+/// A product of a bound item whose tradable copy trvd sells is offered for trade. Its book lists
+/// the copy as its tradable grant (f15) and, with a cubit price, f21. Bought as `<id>_TRADABLE`
 /// it gives the copy, bought as itself the bound item.
 #[test]
-fn a_tradable_product_gives_the_tradable_item() {
+fn tradable_product_gives_tradable() {
     use crate::world::content::{Catalog, PlayerBuilder, StoreData};
     use libretrv_content::binfab::{self, Value};
     use libretrv_content::tables::{Recipe, RecipeBook, RecipeItem, recipe_item_type};
@@ -358,11 +356,11 @@ new: []
     assert_eq!(f.store.wallets().get(alice).unwrap().credits, 0);
 }
 
-/// A locked listing slot's buy button buys the UNLOCKS book's `MARKETPLACE_SLOT` (FACT, the
-/// window's lookup): its AuctionSlot grant opens one more slot, told at once in the own 0x290 f0
-/// and kept for the next entry, where a listing in it was refused before.
+/// A locked listing slot's buy button buys the UNLOCKS book's `MARKETPLACE_SLOT` (the window's
+/// lookup). Its AuctionSlot grant opens one more slot, told at once in the own 0x290 f0 and kept
+/// for the next entry. A listing in it was refused before.
 #[test]
-fn a_bought_slot_opens_one_more_listing() {
+fn bought_slot_adds_listing() {
     use crate::world::content::{Catalog, PlayerBuilder, StoreData};
     use crate::world::net_event::AddListing;
     use libretrv_entity::ComponentView;
@@ -463,12 +461,12 @@ fn a_bought_slot_opens_one_more_listing() {
     assert_eq!(kept, 1);
 }
 
-/// The store sells what the install holds, built or not (the owner, 2026-12-05): a product of an
-/// item trvd runs no use of yet is listed and buying it puts the item in the bag; a pack the
-/// official books list on its tab and on Deals is in both books, with its row's home in each; a
-/// product of an item the install lacks is left out.
+/// The store sells what the install holds, built or not. A product of an item trvd runs no use
+/// of yet is listed, and buying it puts the item in the bag. A pack the official books list on
+/// its tab and on Deals is in both books, with its row's home in each. A product of an item the
+/// install lacks is left out.
 #[test]
-fn the_store_sells_an_item_trvd_runs_no_use_of() {
+fn sells_item_without_use() {
     use crate::world::content::{Catalog, PlayerBuilder, StoreData, item_refusal};
     use libretrv_content::binfab::{self, Value};
     use libretrv_store::Currency;
@@ -533,11 +531,11 @@ new: []
 }
 
 /// A progression purchase of data/store.yaml pays in the currency the buyer names and gives what
-/// it names: an emblem bought for cubits joins the account's emblems, and an Inventory Expander
-/// bought for credits, used from the bag, grows a new account's bags by a row, as the bag window's
-/// own expansion does, and is used up.
+/// it names. An emblem bought for cubits joins the account's emblems. An Inventory Expander bought
+/// for credits, used from the bag, grows a new account's bags by a row, as the bag window's own
+/// expansion does. It is used up.
 #[test]
-fn a_progression_purchase_pays_in_either_currency_and_gives_what_it_names() {
+fn progression_buy_either_currency() {
     use crate::world::content::{
         COLLECTION_KINDS, Catalog, EMBLEM_KIND, Equippable, PlayerBuilder, StoreData,
     };
@@ -617,7 +615,7 @@ fn a_progression_purchase_pays_in_either_currency_and_gives_what_it_names() {
 const LUNAR: &str = "neon_ninja_lunar";
 const LUNAR_HELM: &str = "equipment_helm_neon_ninja_lunar[Thelgmo].blueprint";
 const LUNAR_SWORD: &str = "equipment_weapon_1h_sword_neon_ninja_lunar[Thelgmo].blueprint";
-/// The Neon Ninja's costume group in the loot pools (FACT, the install).
+/// The Neon Ninja's costume group in the loot pools.
 const NINJA_GROUP: &str = "NeonNinjaCostume";
 
 /// The synthetic builder with the Neon Ninja's (4) level skin `neon_ninja_lvl1`, whose words are
@@ -682,12 +680,12 @@ fn costume_store(
     (f, catalog)
 }
 
-/// A store costume comes with its pieces (the owner, 2026-12-05): buying the Lunar Ronin of
-/// data/store.yaml gives the skin, its helm style and its sword style in the one purchase, as the
-/// official product lists them (OBSERVED, S1's books), and an admin's grant of the product
-/// (`trvctl store grant`) gives an account in no world the same.
+/// A store costume comes with its pieces. Buying the Lunar Ronin of data/store.yaml gives the
+/// skin, its helm style and its sword style in the one purchase, as the official product lists
+/// them (S1's books). An admin's grant of the product (`trvctl store grant`) gives an account in
+/// no world the same.
 #[test]
-fn the_lunar_ronin_gives_its_skin_helm_and_sword() {
+fn lunar_ronin_gives_skin_set() {
     use crate::world::content::Cost;
     use libretrv_content::tables::item_type;
     use libretrv_store::Currency;
@@ -727,13 +725,11 @@ fn the_lunar_ronin_gives_its_skin_helm_and_sword() {
     assert!(pieces.iter().all(|(kind, key)| stored.holds(*kind, key)));
 }
 
-/// A store costume's earlier owners get its pieces (the owner, 2026-12-05): at trvd's start, an
-/// account that holds the Lunar Ronin without its styles gets the helm and the sword
-/// data/store.yaml's row lists, audited as the server's `collection.grant`, and a second start
-/// grants nothing. A costume row that lists no styles gives, from the load, those of its class's
-/// costume group named after it (INFERRED), and its owners get them at the start too.
+/// A store costume's earlier owners get its pieces. At trvd's start, an account that holds the
+/// Lunar Ronin without its styles gets the helm and the sword data/store.yaml's row lists. The
+/// grant is audited as the server's `collection.grant`, and a second start grants nothing.
 #[test]
-fn a_costume_s_earlier_owner_gets_its_pieces_at_the_start() {
+fn costume_owner_gets_pieces() {
     use libretrv_admin::CollectionKindName;
     use libretrv_content::tables::item_type;
 
@@ -801,7 +797,7 @@ fn a_costume_s_earlier_owner_gets_its_pieces_at_the_start() {
 /// through the store only to a player holding them all: refused with one held, sold for its
 /// credits with both.
 #[test]
-fn an_offer_listing_collectables_sells_only_to_a_holder_of_them_all() {
+fn collectables_offer_needs_all() {
     use crate::world::content::{Catalog, PlayerBuilder, PurchaseRefusal, StoreData};
     use libretrv_entity::EntityBuilder;
     use libretrv_store::Currency;
@@ -891,12 +887,12 @@ fn an_offer_listing_collectables_sells_only_to_a_holder_of_them_all() {
     assert_eq!(held(&mut f), (500, 1));
 }
 
-/// The MYSTICISM questline's Mana Maximizer (`carry`): at the wild mana's carry limit of 1,000 a
-/// harvest gives nothing; the Maximizer's use (its product's grant 29) raises the limit by 100,
-/// kept with the account and shown in its own 0x3C4, so the next harvest of 150 gives 100 and
-/// loses 50; a use past the row's most adds nothing and keeps the item.
+/// The MYSTICISM questline's Mana Maximizer (`carry`). At the wild mana's carry limit of 1,000 a
+/// harvest gives nothing. The Maximizer's use (its product's grant 29) raises the limit by 100,
+/// kept with the account and shown in its own 0x3C4. So the next harvest of 150 gives 100 and
+/// loses 50. A use past the row's most adds nothing and keeps the item.
 #[test]
-fn a_mana_maximizer_raises_the_wild_mana_carry_limit() {
+fn mana_maximizer_raises_limit() {
     use crate::world::content::{Catalog, PlayerBuilder, StoreData};
     use libretrv_content::tables::StoreItem;
     use libretrv_world::ItemStack;
@@ -928,7 +924,7 @@ fn a_mana_maximizer_raises_the_wild_mana_carry_limit() {
     let content = f.host.registry().content();
     let catalog = Catalog::load(class_page(), StoreData::builtin(), content, &players).unwrap();
     f.host.set_catalog(Arc::new(catalog));
-    // The hub entry's row (OBSERVED): 1,000, and at most 99,000 more.
+    // The hub entry's row: 1,000, and at most 99,000 more.
     f.host
         .registry
         .set_item_limits(ItemLimits::new([(MANA.to_owned(), 1000, 99_000)]));
@@ -1063,12 +1059,11 @@ fn earned(
     players.earned_of(&collected, kind, key)
 }
 
-/// Every product of data/store.yaml passes the install's load check, and an admin's grant of
-/// each to a new account gives every entry it lists: its items in the bag, its class owned, its
-/// recipes known and its collectables earned (the owner's report of 2026-12-11: a pack must give
-/// all it lists). Install-gated.
+/// Every product of data/store.yaml passes the install's load check. An admin's grant of each
+/// to a new account gives every entry it lists: its items in the bag, its class owned, its
+/// recipes known and its collectables earned. A pack must give all it lists. Install-gated.
 #[test]
-fn every_store_product_gives_every_entry_it_lists() {
+fn products_give_listed_entries() {
     let Some((mut f, catalog, players)) = install_store() else {
         return eprintln!("TRV_INSTALL is not set: skipped");
     };
@@ -1130,12 +1125,10 @@ fn every_store_product_gives_every_entry_it_lists() {
 }
 
 /// The Amperium Dragon Pack bought for credits gives its Golden Dragon Egg, told in the
-/// purchase's bag change, as the official pack did (its entitlement an Item grant); the egg used
-/// unlocks Rhom-10, told in the collections (0x1BC), the egg gone. The Dragon Weekly Deal's Golden Dragon Effigy used unlocks one of its
-/// dragons the same way, and a pack of each other kind of unlock tells each collectable it gives.
-/// Install-gated.
+/// purchase's bag change, as the official pack did (its entitlement an Item grant). The egg used
+/// unlocks Rhom-10, told in the collections (0x1BC), the egg gone.
 #[test]
-fn a_dragon_pack_s_dragon_and_each_kind_of_unlock_reach_the_client() {
+fn dragon_pack_unlocks_reach_client() {
     use crate::world::shop::Bought;
     use libretrv_content::tables::collection_type::MOUNT;
     use libretrv_store::Currency;
@@ -1249,11 +1242,11 @@ fn a_dragon_pack_s_dragon_and_each_kind_of_unlock_reach_the_client() {
     );
 }
 
-/// The Master's Good Karma crystals (data/merchants.yaml, the hub entry's offers): one behind a
+/// The Master's Good Karma crystals (data/merchants.yaml, the hub entry's offers). One behind a
 /// `PersonalObjective` sells only once the player completed that objective, once a day by its
-/// key; another of the same requirement stays refused for a player without it.
+/// key. Another of the same requirement stays refused for a player without it.
 #[test]
-fn a_good_karma_crystal_sells_once_its_objective_is_done() {
+fn karma_crystal_needs_objective() {
     use libretrv_entity::{EntityBuilder, ObjectBuilder, POLYMORPHIC};
 
     const MASTER: &str = "npc/hub/martialarts_master";
@@ -1360,12 +1353,12 @@ fn a_good_karma_crystal_sells_once_its_objective_is_done() {
     assert_eq!(bag.count_of(CRYSTAL), 1);
 }
 
-/// The Jump Starter Pack (data/store.yaml), a money product only an admin grants (the owner's
-/// default): its player cannot buy it in credits, it being in no book, and a Steam purchase of it
-/// is refused in S1's form; an admin's grant gives its contents' items and its two mounts, told
-/// the player, and holds its buy-once key, so that a second grant is refused.
+/// The Jump Starter Pack (data/store.yaml), a money product only an admin grants (the default
+/// one). Its player cannot buy it in credits, since it is in no book. A Steam purchase of it is
+/// refused in S1's form. An admin's grant gives its contents' items and its two mounts, told the
+/// player. It holds its buy-once key, so that a second grant is refused.
 #[test]
-fn an_admin_grant_of_the_starter_pack_gives_its_items() {
+fn admin_grants_starter_pack() {
     use crate::world::content::{COLLECTION_KINDS, Equippable};
     use crate::world::net_event::Param;
     use crate::world::shop;
@@ -1377,7 +1370,7 @@ fn an_admin_grant_of_the_starter_pack_gives_its_items() {
         "collections/mount/rocket_trove",
         "collections/mount/dragon_friend_03",
     ];
-    // Its contents entitlement's (OBSERVED, the Deals book of 2026-12-16).
+    // Its contents entitlement's (from the Deals book).
     let items = [
         ("item/lootbox/chaoschest_notrade", 10),
         ("item/lootbox/dragon/generic_greater_notrade", 10),

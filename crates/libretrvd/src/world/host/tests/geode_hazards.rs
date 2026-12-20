@@ -1,4 +1,4 @@
-//! The Geode caves' host tests of G6 (plan §2): a blastflower's aggro, gate, fuse and blast, and a
+//! Host tests for the Geode caves: a blastflower's aggro, gate, fuse and blast, and a
 //! wall turret's muzzle, shot and cloud. The prefabs mirror the 103-475 install's under its paths
 //! (libretrv-content's gated test reads the real ones).
 
@@ -70,9 +70,9 @@ fn over_time(start: DamageInfo, tick: DamageInfo, interval: f64) -> EffectDetail
     }))
 }
 
-/// The flower (aggro 14), its explode ability (a finder sphere of 4.0), its fuse (0x138: 10 s, a
-/// tick of 1/6 each 0.5 s) and its explosion (0xB2: sphere 4.0 at (0, 1.3, 0), power 500, a
-/// quarter); the turret's shot (0xAE group 64, its 0x146 the cloud), the cloud (0x142 6 s, its
+/// The flower (aggro 14), its explode ability (a finder sphere of 4.0) and its fuse (0x138: 10
+/// s, a tick of 1/6 each 0.5 s). Its explosion (0xB2: sphere 4.0 at (0, 1.3, 0), power 500, a
+/// quarter). The turret's shot (0xAE group 64, its 0x146 the cloud). The cloud (0x142 6 s, its
 /// 0x140 a 0.5 s pulse of radius 3.0 of the damage) and the damage (start hit flat 2, energy 6).
 fn prefabs() -> Prefabs {
     let flower = Prefab {
@@ -211,7 +211,7 @@ fn cave_fixture(cells: &[([i32; 3], Cell)], turret: Option<TurretSite>) -> (Fixt
         .with_items(ItemCatalog::from_items(vec![ItemDef::new(ORE)]))
         .with_prefabs(prefabs());
     let mut f = Fixture::start_with_content(None, synthetic(), None, FIRST_ID, Arc::new(world));
-    // As G1 opens a cave: the column view on.
+    // As a cave portal opens a cave: the column view on.
     let cave = f.host.registry.open_cave(&mut f.store, 'b', 7).unwrap();
     assert!(clouds::put_cells(&mut f.host.registry, cave, cells).is_empty());
     if let Some(site) = turret {
@@ -256,13 +256,13 @@ fn ore_cell() -> Cell {
     }
 }
 
-/// A purple flower 2 blocks off Alice takes her at once, lights at the gate's 0.25 s, takes 183
-/// each 0.5 s to its seventh tick, its death; the tick after, its green explosion; 50 ms on, the
-/// flower and the explosion go, the ore beside it takes what it has left, actor the flower, goes
-/// to air in the same frame and is asked of G5 for Alice, and Alice loses a quarter of her most
-/// G.A.S. The trigger's frame is the official's: UseItemInSlot (0) and the 0x16 touch.
+/// A purple flower 2 blocks off Alice takes her at once and lights at the gate's 0.25 s. It takes
+/// 183 each 0.5 s to its seventh tick, its death. The tick after comes its green explosion. 50 ms
+/// on, the flower and the explosion go. The ore beside it takes what it has left, actor the flower.
+/// It goes to air in the same frame and goes to the gather code for Alice. Alice loses a quarter of
+/// her most G.A.S. The trigger's frame is the official's: UseItemInSlot (0) and the 0x16 touch.
 #[test]
-fn a_blastflower_lights_burns_and_its_blast_breaks_ore_and_takes_a_quarter_of_the_gas() {
+fn blastflower_blast_breaks_ore() {
     let base = ARRIVAL.map(|v| v.floor() as i32);
     let foot = [ARRIVAL[0], ARRIVAL[1], ARRIVAL[2] + 2.0];
     let ore = [base[0] + 1, base[1], base[2] + 2];
@@ -373,14 +373,12 @@ fn a_blastflower_lights_burns_and_its_blast_breaks_ore_and_takes_a_quarter_of_th
     assert_eq!(update_components(&frame[1])[0].0, 0x16);
 }
 
-/// A green wall turret 5 blocks off Alice, facing her, is armed when its column enters her view,
-/// its first look its slot (4 s) in the cave's next 15 s period; that look finds an ore in its
-/// muzzle, which takes what it has left from power 500, actor 0, and goes to air in the same
-/// frame, no shot; the next, 15 s on, shoots at 7 from 0.6 out of its face. The shot's cloud
-/// takes Alice's 2 G.A.S. and 6 N-Charge at its birth and each 0.527 s after, the damage effect
-/// shown 0.2 s each time.
+/// A green wall turret 5 blocks off Alice, facing her, is armed when its column enters her view.
+/// Its first look is its slot (4 s) in the cave's next 15 s period. That look finds an ore in
+/// its muzzle. The ore takes what it has left from power 500, actor 0, and goes to air in the
+/// same frame, with no shot. The next look, 15 s on, shoots at 7 from 0.6 out of its face.
 #[test]
-fn a_wall_turret_clears_its_muzzle_then_shoots_and_its_cloud_takes_gas_and_ncharge() {
+fn wall_turret_clears_muzzle_first() {
     let base = ARRIVAL.map(|v| v.floor() as i32);
     let cell = [base[0], base[1], base[2] + 5];
     let muzzle = [cell[0], cell[1], cell[2] - 1];

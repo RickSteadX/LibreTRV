@@ -1,7 +1,7 @@
-//! Combat and the tick: players' strikes wear mobs down and kill them, in a PvP world players hit
-//! each other down to a death, mobs' swings cost players health that comes back and can kill them,
-//! a dead player is out of the fight until its respawn (in its next world too, after a transfer),
-//! and worn blocks regrow.
+//! Combat and the tick: players' strikes wear mobs down and kill them, and in a PvP world players
+//! hit each other down to a death. Mobs' swings cost players health that comes back and can kill
+//! them. A dead player is out of the fight until its respawn (in its next world too, after a
+//! transfer), and worn blocks regrow.
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -21,7 +21,7 @@ use crate::common::{
     server, to, tuning,
 };
 
-/// A mob's health at birth in these tests, the hub fae's (OBSERVED in S1's births).
+/// A mob's health at birth in these tests, the hub fae's (as in the first capture's births).
 const HEALTH: f64 = 1100.0;
 
 /// A fae spawned beside the player of session 1 at `now`, the world's next entity after its
@@ -64,7 +64,7 @@ fn everyone(_: EntityId) -> bool {
 }
 
 #[test]
-fn swings_wear_a_mob_down_kill_it_and_it_goes_away() {
+fn swings_kill_and_remove_mob() {
     // A Novice kill's experience, slowed (tuning.yaml's xp).
     let kill = tuning().xp.slowed(f64::from(tuning().xp.kill[0]));
     let combat = tuning().combat.clone();
@@ -208,7 +208,7 @@ fn swings_wear_a_mob_down_kill_it_and_it_goes_away() {
 }
 
 #[test]
-fn a_strike_hits_and_removes_its_mobs_in_id_order_told_in_session_order() {
+fn strike_removes_mobs_by_id() {
     let mut t = Harness::new();
     let (bob, alice) = (t.account("Bob"), t.account("Alice"));
     // Bob joins first, as session 3: the session order is not the join order.
@@ -247,7 +247,7 @@ fn a_strike_hits_and_removes_its_mobs_in_id_order_told_in_session_order() {
 }
 
 #[test]
-fn in_a_pvp_world_players_hit_each_other_down_to_a_death_and_respawn() {
+fn pvp_players_kill_and_respawn() {
     let combat = tuning().combat.clone();
     let mut t = Harness::new();
     let (alice, bob, carol) = (t.account("Alice"), t.account("Bob"), t.account("Carol"));
@@ -269,8 +269,8 @@ fn in_a_pvp_world_players_hit_each_other_down_to_a_death_and_respawn() {
     assert_eq!((pve.hits, pve.events.len()), (0, 0));
 
     // PvP on: the ability, which trvd knows no damage of, costs Bob ability_factor times
-    // player_damage (Alice's base stats add no physical damage, nor a chance of a critical or a
-    // double hit), and every player of the world is told.
+    // player_damage. Alice's base stats add no physical damage, nor a chance of a critical or a
+    // double hit. Every player of the world is told.
     let hub = t.hub;
     t.registry
         .set_pvp(&mut t.store, server(), hub, true, None)
@@ -429,7 +429,7 @@ fn in_a_pvp_world_players_hit_each_other_down_to_a_death_and_respawn() {
 }
 
 #[test]
-fn a_mobs_hits_cost_a_player_health_that_comes_back() {
+fn mob_hits_cost_regenerating_health() {
     let mut t = Harness::new();
     let alice = t.account("Alice");
     // trvd's base stats (tuning.yaml's), whose HealthRegen of 25 regenerates.
@@ -439,7 +439,7 @@ fn a_mobs_hits_cost_a_player_health_that_comes_back() {
         .join_hub(&mut t.store, SessionId(1), seed)
         .unwrap();
     let start = Instant::now();
-    // A fae of zone level 2: its swing is its stat 0 times 1 times its stat 12 (12 × 1 × 5.52,
+    // A fae of zone level 2: its swing is its stat 0 times 1 times its stat 12 (12 * 1 * 5.52,
     // whole), then her side (her incoming factor 1, no Light or Dark): 66 a hit.
     let spawned = t
         .registry
@@ -474,7 +474,7 @@ fn a_mobs_hits_cost_a_player_health_that_comes_back() {
     assert!(healths.len() >= 2, "{healths:?}");
     assert_eq!(healths[0], 934.0);
     assert!(healths.windows(2).all(|pair| pair[1] < pair[0]));
-    // Far away, health comes back at the client's 7.5 a second (0.1 × HealthRegen 25 + 0.005 ×
+    // Far away, health comes back at the client's 7.5 a second (0.1 * HealthRegen 25 + 0.005 *
     // 1,000), told every regen_period, up to the maximum, then rests.
     step(&mut t, 1, [at[0] + 200.0, at[1], at[2]]);
     let mut regen = Vec::new();
@@ -510,7 +510,7 @@ fn damaged_blocks_regrow_unless_they_go() {
     t.join(2, bob);
     let hub = t.hub;
     let start = Instant::now();
-    // Stone of 1,200 (mining.md section 2.1), 100 a hit, as trvd works the hits out.
+    // Stone of 1,200, 100 a hit, as trvd works the hits out.
     let stone = BlockPos::new(40, SURFACE - 1, 40);
     assert_eq!(t.registry.wear_block(hub, stone, 1200, 100, start), 100);
     // Another hit 3 s later, then 5 s of quiet: the damage, under a fifth of the stone's 1,200,
@@ -548,7 +548,7 @@ fn damaged_blocks_regrow_unless_they_go() {
 }
 
 #[test]
-fn mobs_can_kill_a_player_who_leaves_a_tombstone_and_leave_the_dead_alone() {
+fn mobs_kill_player_leaving_tombstone() {
     let mut t = Harness::new();
     let alice = t.account("Alice");
     t.join(1, alice);
@@ -620,10 +620,10 @@ fn mobs_can_kill_a_player_who_leaves_a_tombstone_and_leave_the_dead_alone() {
     ));
 }
 
-/// A player's hit that a mob lives through knocks it back by the hit's f10 (FACT `FUN_1408bfb90`):
+/// A player's hit that a mob lives through knocks it back by the hit's f10 (`FUN_1408bfb90`):
 /// it flies off away from her and up, told after the hit, and lands further off.
 #[test]
-fn a_players_hit_knocks_a_mob_back() {
+fn player_hit_knocks_mob_back() {
     let mut t = Harness::new();
     let alice = t.account("Alice");
     t.join(1, alice);
@@ -656,8 +656,8 @@ fn a_players_hit_knocks_a_mob_back() {
     else {
         unreachable!();
     };
-    // 100 of 1,100 is a share of 1.36 (15 × 100 / 1,100), within 0.75 and 1.25 at 1.25: 5 × 1.25
-    // less its stability's share along +x, away from her, and up 5 × 0.33 × that.
+    // 100 of 1,100 is a share of 1.36 (15 * 100 / 1,100), within 0.75 and 1.25 at 1.25. That's
+    // 5 * 1.25 less its stability's share along +x, away from her, and up 5 * 0.33 * that.
     assert_eq!(pushed, mob);
     assert!(velocity[0] > 5.0 && velocity[0] <= 6.25, "{velocity:?}");
     assert!(
@@ -694,7 +694,7 @@ fn a_players_hit_knocks_a_mob_back() {
 }
 
 #[test]
-fn in_a_pvp_world_a_player_still_loading_the_world_takes_no_strike() {
+fn pvp_spares_loading_player() {
     let mut t = Harness::new();
     let (alice, bob) = (t.account("Alice"), t.account("Bob"));
     t.join(1, alice);
@@ -727,7 +727,7 @@ fn in_a_pvp_world_a_player_still_loading_the_world_takes_no_strike() {
 }
 
 #[test]
-fn with_deaths_off_a_hit_to_0_is_a_knockout() {
+fn deaths_off_hit_knocks_out() {
     let mut t = Harness::new();
     let (alice, bob) = (t.account("Alice"), t.account("Bob"));
     t.join(1, alice);
@@ -768,7 +768,7 @@ fn with_deaths_off_a_hit_to_0_is_a_knockout() {
 }
 
 #[test]
-fn a_lethal_hit_is_saved_from_half_health_or_after_10_s_and_else_kills() {
+fn lethal_hit_saved_or_kills() {
     let mut t = Harness::new();
     let (alice, bob) = (t.account("Alice"), t.account("Bob"));
     t.join(1, alice);
@@ -825,7 +825,7 @@ fn a_lethal_hit_is_saved_from_half_health_or_after_10_s_and_else_kills() {
 }
 
 #[test]
-fn a_hit_that_leaves_a_player_less_than_1_is_saved_or_kills_it() {
+fn fractional_health_saved_or_kills() {
     let mut t = Harness::new();
     let (alice, bob) = (t.account("Alice"), t.account("Bob"));
     // Alice never hits critically or twice; Bob's most is half a point over a whole number.
@@ -875,7 +875,7 @@ fn a_hit_that_leaves_a_player_less_than_1_is_saved_or_kills_it() {
 /// and counts her `Revives` and his `Revived`; from beyond the reach, or on no tombstone (Bob's
 /// own entity among them), nothing.
 #[test]
-fn a_revive_raises_the_tombstones_player_in_reach_and_counts_both() {
+fn revive_raises_tombstone_player() {
     let combat = tuning().combat.clone();
     let mut t = Harness::new();
     let (alice, bob) = (t.account("Alice"), t.account("Bob"));
@@ -943,7 +943,7 @@ fn a_revive_raises_the_tombstones_player_in_reach_and_counts_both() {
 }
 
 #[test]
-fn a_dead_players_transfer_arrives_dead_and_may_respawn_in_its_new_world() {
+fn dead_transfer_arrives_dead() {
     let combat = tuning().combat.clone();
     let mut t = Harness::new();
     let (alice, bob) = (t.account("Alice"), t.account("Bob"));
@@ -1023,7 +1023,7 @@ fn a_dead_players_transfer_arrives_dead_and_may_respawn_in_its_new_world() {
 }
 
 #[test]
-fn a_kill_near_the_next_level_takes_the_class_up() {
+fn kill_levels_up_class() {
     let mut t = Harness::new();
     let (alice, bob) = (t.account("Alice"), t.account("Bob"));
     // Alice and Bob join with their class a Novice kill short of level 4 (120 takes level 3 to
@@ -1087,7 +1087,7 @@ fn a_kill_near_the_next_level_takes_the_class_up() {
 }
 
 #[test]
-fn a_fireflys_bullet_keeps_its_timings_and_stops_at_its_target() {
+fn firefly_bullet_keeps_timings() {
     use libretrv_world::ability_entities::sweep::Capsule;
     use libretrv_world::mobs::firefly_shooter;
     use libretrv_world::{MOB_TEAM, MobAttack};
@@ -1223,7 +1223,7 @@ fn a_fireflys_bullet_keeps_its_timings_and_stops_at_its_target() {
 }
 
 #[test]
-fn no_mob_fights_a_player_whose_client_still_loads_the_world() {
+fn mobs_ignore_loading_player() {
     let mut t = Harness::new();
     let alice = t.account("Alice");
     t.registry
@@ -1264,7 +1264,7 @@ fn no_mob_fights_a_player_whose_client_still_loads_the_world() {
 
 /// Each install class swing on a bone sweeps its bone's path within its reach; prints counts only.
 #[test]
-fn the_installs_class_swings_sweep_their_bones_paths() {
+fn class_swings_sweep_bone_paths() {
     use libretrv_content::tables::{BlockAttacks, Swings};
     use libretrv_world::combat::{MeleeReach, Sweep, TARGET_RADIUS};
     let Some(root) = install_root() else {
@@ -1332,7 +1332,7 @@ fn the_installs_class_swings_sweep_their_bones_paths() {
 
 /// A swing fills its swinger's fuel by each mob it hits, and a shot empties it after its bullet.
 #[test]
-fn a_swing_fills_fuel_by_each_mob_it_hits_and_a_shot_empties_it_after_its_bullet() {
+fn swing_fills_fuel_per_mob() {
     use libretrv_content::tables::{
         AbilityUse, AbilityUses, FuelDef, FuelDefs, FuelMode, MeleeShape, Prefab, Prefabs,
         Projectile, Shooter, UseKind,
@@ -1467,7 +1467,7 @@ fn a_swing_fills_fuel_by_each_mob_it_hits_and_a_shot_empties_it_after_its_bullet
 
 /// A player's swing is placed at its drawn scale and meets each mob by its 0x0A capsule.
 #[test]
-fn a_players_swing_is_placed_at_its_drawn_scale_and_meets_each_mobs_capsule() {
+fn swing_scaled_meets_mob_capsules() {
     use libretrv_content::tables::MeleeShape;
     use libretrv_world::ability_entities::sweep::{Body, Capsule, Shape};
     use libretrv_world::combat::{Anchor, MeleeReach, Sweep};
@@ -1516,13 +1516,13 @@ fn a_players_swing_is_placed_at_its_drawn_scale_and_meets_each_mobs_capsule() {
     }
 }
 
-/// A creature on the players' side whose brain is `immobile`, a delve's NPC (FACT: every
-/// `npc/delve` NPC's prefab, team 1, `immobile`), takes no player's swing, ability or shot and no
-/// target, and never moves, turns or attacks; a `turret` stands where it is born with no target,
-/// takes Alice, turns to her and swings from where it stands, and gives up there, never
-/// stepping (FACT `FUN_14074f4a0`, `FUN_140619360`; OBSERVED delves capture).
+/// A creature on the players' side whose brain is `immobile`, a delve's NPC (every `npc/delve`
+/// NPC's prefab, team 1, `immobile`), takes no player's swing, ability or shot and no target. It
+/// never moves, turns or attacks. A `turret` stands where it is born with no target, takes Alice,
+/// turns to her and swings from where it stands. It gives up there, never stepping
+/// (`FUN_14074f4a0`, `FUN_140619360`; as the delves capture shows).
 #[test]
-fn an_npc_on_the_players_side_is_never_fought_and_a_turret_only_turns() {
+fn friendly_npc_never_fought() {
     use libretrv_world::MobState;
     use libretrv_world::mobs::{MobKind, Stance};
     type Seen = Vec<(WorldEvent, Option<[f32; 3]>)>;

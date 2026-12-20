@@ -1,23 +1,5 @@
-//! Dungeons (docs/research/w11-dungeons.md): kits of pieces joined
-//! plug to socket, assembled by the client's generator's rules and placed in adventure worlds.
-//!
-//! # The assembler
-//!
-//! [`assemble`] follows the rules of the generator the client ships (FACT, w11 section 2): the
-//! root is a piece whose plug is number 0, its plug at the layout's origin, turned a quarter turn
-//! drawn at random; then each socket, depth first, takes a piece whose plug has the socket's number,
-//! turned so that its plug faces the way the socket does (`turn = socket's turn + inverse(plug's
-//! turn)`) and moved so that its plug cell lies on the socket cell. The candidates of a socket are
-//! the pieces with uses left, tried in the order of a random draw times their weight, best first;
-//! a piece that has sockets only while the layout holds fewer than [`MAX_PIECES`] pieces; the
-//! used-up pieces when none has uses left. A candidate fits when its turned box lies inside the
-//! kit type's bounds ([`Bounds::of`]) and none of its collision volumes (its tags 5 and 6, radius 2
-//! and 9, 8 cells high; FACT `FUN_1407e5180`, `FUN_1407e54e0`) meets one placed before; every one of
-//! its sockets must then take a piece, or it is taken out again and the next candidate tried. After [`MAX_QUERIES`] fit tests the assembly
-//! gives up, as the client's does.
-//!
-//! The draws are ours (splitmix64 of the seed), so a kit and a seed give trvd's layout, the same
-//! on every run, not the official one.
+//! Dungeons: kits of pieces joined plug to socket, assembled by the
+//! rules of the client's generator and placed in adventure worlds.
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
@@ -42,14 +24,14 @@ use crate::tower::TowerData;
 use crate::worldgen::mix;
 use crate::worlds::Biome;
 
-/// The most fit tests an assembly makes (FACT, the client's generator: "too many queries").
+/// The most fit tests an assembly makes (the client's generator: "too many queries").
 pub const MAX_QUERIES: u32 = 5_000;
 
-/// The most pieces a layout takes pieces with sockets up to (ours, the stub's; the client's limit
-/// is a field of its generator, UNKNOWN).
+/// The most pieces a layout takes pieces with sockets up to (the stub's; the client's limit
+/// is a field of its generator, unknown).
 pub const MAX_PIECES: usize = 60;
 
-/// A quarter turn about the vertical axis, as the client turns a piece (FACT, `FUN_140918cb0`):
+/// A quarter turn about the vertical axis, as the client turns a piece (`FUN_140918cb0`):
 /// one maps `(x, z)` to `(z, -x)`, two to `(-x, -z)`, three to `(-z, x)`.
 #[must_use]
 pub const fn turn(p: [i32; 3], turns: u8) -> [i32; 3] {
@@ -62,7 +44,7 @@ pub const fn turn(p: [i32; 3], turns: u8) -> [i32; 3] {
     }
 }
 
-/// The turn that undoes `turns` (FACT, `FUN_140918770`).
+/// The turn that undoes `turns` (`FUN_140918770`).
 #[must_use]
 pub const fn inverse(turns: u8) -> u8 {
     (4 - (turns & 3)) & 3
@@ -78,12 +60,7 @@ pub struct Bounds {
 }
 
 impl Bounds {
-    /// A lair: 42 × 96 × 42, 21 either side, 32 down and 64 up (FACT, `FUN_140529ee0`). A dungeon:
-    /// 128 × 256 × 128 (FACT), its root's plug at the middle of its floor plan, 64 either side
-    /// inclusive. The client puts the plug at (64, 100, 64) in that box, 100 down and 156 up
-    /// (FACT, `FUN_140528540`, `FUN_140529ee0`, `FUN_1407e6780`); trvd puts it 96 above the
-    /// bottom (ours), so that a Shadow Tower pad's box fits the world's 256 cells. The kits
-    /// reach 86 below their root's plug (frozenmines).
+    /// A lair: 42 * 96 * 42, 21 either side, 32 down and 64 up (`FUN_140529ee0`).
     #[must_use]
     pub const fn of(kind: KitKind) -> Self {
         match kind {
@@ -106,10 +83,6 @@ impl Bounds {
 /// Where a piece's cells come from when a layout needs them.
 pub trait PieceSource: Send + Sync {
     /// The piece's cells.
-    ///
-    /// # Errors
-    ///
-    /// [`WorldError::InvalidContent`] when they cannot be read.
     fn cells(&self, shape: &PieceShape) -> Result<Arc<PieceCells>, WorldError>;
 }
 
@@ -208,8 +181,8 @@ impl PieceSource for FilePieces {
     }
 }
 
-/// Two sources' pieces: the first's, else the second's ([`Kits::join`]); the first's error when
-/// neither has them.
+/// The pieces of two sources: the first source's, otherwise the second's ([`Kits::join`]), with the
+/// first's error when neither has them.
 struct Joined(Arc<dyn PieceSource>, Arc<dyn PieceSource>);
 
 impl PieceSource for Joined {
@@ -246,14 +219,15 @@ impl PieceSource for MemoryPieces {
     }
 }
 
-/// A piece in a layout: which of the kit's pieces, its turn and where its own origin lies.
+/// A piece in a layout: which of the kit's pieces it is, its turn and the position of its own
+/// origin.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Placed {
     /// Its index in [`Kit::pieces`].
     pub piece: usize,
     /// Its quarter turns.
     pub turns: u8,
-    /// Where its own origin lies, from the root's plug.
+    /// The position of its own origin, relative to the root's plug.
     pub offset: [i32; 3],
 }
 
@@ -322,7 +296,7 @@ impl Layout {
     }
 }
 
-/// The draws of an assembly: splitmix64 of a counter (ours).
+/// The draws of an assembly: splitmix64 of a counter.
 struct Draws {
     state: u64,
 }
@@ -396,7 +370,7 @@ impl Assembly<'_> {
         scored.into_iter().map(|(_, piece)| piece).collect()
     }
 
-    /// A placed piece's collision volumes, half open (FACT, `FUN_1407e54e0`: `x - r` to `x + r`,
+    /// A placed piece's collision volumes, half open (`FUN_1407e54e0`: `x - r` to `x + r`,
     /// `y` to `y + 8`, `z - r` to `z + r`, at the tag's turned cell).
     fn volumes(shape: &PieceShape, placed: &Placed) -> Vec<([i32; 3], [i32; 3])> {
         shape
@@ -498,7 +472,8 @@ impl Assembly<'_> {
     }
 }
 
-/// The bounds `kit`'s layouts keep inside: its own, else its kind's ([`Bounds::of`]).
+/// Returns the bounds that `kit`'s layouts stay inside: its own, otherwise its kind's
+/// ([`Bounds::of`]).
 fn bounds_of(kit: &Kit) -> Bounds {
     kit.bounds.map_or(Bounds::of(kit.kind), |own| Bounds {
         min: own.min,
@@ -506,13 +481,10 @@ fn bounds_of(kit: &Kit) -> Bounds {
     })
 }
 
-/// Whether a layout of `kit` may be assembled: one of its roots (a plug-0 piece), turned some way,
-/// lies inside its bounds, and a piece's plug answers each of that root's sockets (FACT, the
-/// client's solver: a piece outside the bounds does not fit, and one whose socket finds no child
-/// is taken out again, w11-dungeons.md section 2). OBSERVED, the archive: `darktemple`'s root
-/// holds a socket 16 only a piece its manifest leaves out answers (data/kits.yaml `pieces_added`
-/// adds it), and `lair/ncn/conquest/bsodtower`'s one piece rises 86 cells over its plug, the
-/// lair's bounds 64.
+/// Whether a layout of `kit` may be assembled. One of its roots (a plug-0 piece), turned some way,
+/// must lie inside its bounds, and a piece's plug must answer each of that root's sockets. That is
+/// the client's solver: a piece outside the bounds does not fit, and one whose socket finds no
+/// child is taken out again.
 #[must_use]
 pub fn may_assemble(kit: &Kit) -> bool {
     let bounds = bounds_of(kit);
@@ -539,7 +511,7 @@ pub fn may_assemble(kit: &Kit) -> bool {
         })
 }
 
-/// Assembles `kit` with the draws of `seed` (module docs); `None` when no layout was found within
+/// Assembles `kit` with the draws of `seed`; `None` when no layout was found within
 /// [`MAX_QUERIES`] fit tests.
 #[must_use]
 pub fn assemble(kit: &Kit, seed: u64) -> Option<Layout> {
@@ -558,7 +530,7 @@ pub fn assemble_with_stats(kit: &Kit, seed: u64) -> (Option<Layout>, AssemblySta
         volumes: Vec::new(),
         stats: AssemblyStats::default(),
     };
-    // The root's facing, drawn (FACT: the client draws 0 to 3 when it is given none).
+    // The root's facing, drawn (the client draws 0 to 3 when it is given none).
     let facing = u8::try_from(assembly.draws.next() % 4).unwrap_or(0);
     let found = assembly.fill(0, [0, 0, 0], facing);
     let stats = assembly.stats;
@@ -569,7 +541,7 @@ pub fn assemble_with_stats(kit: &Kit, seed: u64) -> (Option<Layout>, AssemblySta
     (found.then_some(layout), stats)
 }
 
-/// What a kit is in the game (docs/worldgen.md section 9): it chooses the draw a kit enters. The
+/// What a kit is in the game: it chooses the draw a kit enters. The
 /// kit's [`KitKind`] keeps choosing the assembler's bounds, as in the client.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -594,11 +566,10 @@ pub enum KitClass {
     FiveStar,
     /// A trader ship on the sea (the Drowned World's `lair_isletreasure_vendor`): placed by its
     /// layer alone, never drawn, with no map record and no mob, its merchants standing as a
-    /// mob-less dungeon's stations (notes/water/plan.md D13b). Listed last for [`Kits::digest`]'s
-    /// bytes.
+    /// mob-less dungeon's stations.
     Ship,
     /// A UGC prop (a zone's `*_ugc_props` layer, the archive's `poi/shrine/*/e_*`): placed by its
-    /// layer alone, never drawn, with no map record and no mob (notes/water/plan.md D13a). Listed
+    /// layer alone, never drawn, with no map record and no mob. Listed
     /// last for [`Kits::digest`]'s bytes.
     Prop,
 }
@@ -612,7 +583,7 @@ impl KitClass {
 }
 
 /// Why the adventure placement never picks a kit, which stays placeable by name: the draw rules of
-/// docs/worldgen.md section 9, in their order.
+/// in their order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum OutOfDraw {
@@ -620,8 +591,8 @@ pub enum OutOfDraw {
     NoBiome,
     /// No boss spot (tag 3 or 4), so it could never be cleared.
     NoBoss,
-    /// An archive kit with a piece that did not load: the client refuses such a kit (FACT,
-    /// `FUN_140529490`, "One or more pieces failed to load").
+    /// An archive kit with a piece that did not load: the client refuses such a kit
+    /// (`FUN_140529490`, "One or more pieces failed to load").
     PieceMissing,
     /// A five-star kit, holding [`MASTER_QUEST`]: trvd has no five-star mode.
     FiveStar,
@@ -633,20 +604,20 @@ pub enum OutOfDraw {
     Event,
     /// An exact copy of a kit an earlier source holds.
     Copy,
-    /// A kit the Shadow Tower places itself (data/shadow_tower.yaml: its rooms, Pinnacles and
-    /// lobby), none of which stands in an adventure world. Tested first, listed last
-    /// so that the other reasons keep their bytes in [`Kits::digest`].
+    /// A kit that the Shadow Tower places itself (data/shadow_tower.yaml: its rooms, Pinnacles and
+    /// lobby), none of which appears in an adventure world. It is tested first and listed last so
+    /// that the other reasons keep their bytes in [`Kits::digest`].
     Tower,
     /// No layout can be assembled from it ([`may_assemble`]). Listed last for
     /// [`Kits::digest`]'s bytes.
     NoLayout,
 }
 
-/// The master quest's tag, which marks a five-star kit (FACT, the exe's tag names).
+/// The master quest's tag, which marks a five-star kit (the exe's tag names).
 pub const MASTER_QUEST: u8 = 77;
 
 /// Hard dirt and hard stone, the kinds an adventure dungeon's dirt (1) and stone (3) take
-/// (FACT, the exe's block types).
+/// (the exe's block types).
 pub const HARD_DIRT_KIND: u16 = 50;
 /// See [`HARD_DIRT_KIND`].
 pub const HARD_STONE_KIND: u16 = 51;
@@ -654,7 +625,7 @@ pub const HARD_STONE_KIND: u16 = 51;
 /// How the adventure placement takes a kit.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct KitDraw {
-    /// The biomes it stands in.
+    /// The biomes it is placed in.
     pub biomes: Vec<Biome>,
     /// What it is in the game.
     pub class: KitClass,
@@ -725,8 +696,8 @@ impl KitDraw {
 }
 
 /// Whether `a`, whose cells `a_cells` gives, and `b`, whose cells `b_cells` gives, are one kit
-/// read twice: one type and the same pieces, each with its name, uses, weight, joints, bounds,
-/// collisions and cells, read only where all else is the same.
+/// read twice. They must have one type and the same pieces, each with its name, uses, weight,
+/// joints, bounds, collisions and cells. The cells are read only where all else is the same.
 fn same_kit(a: &Kit, b: &Kit, a_cells: &dyn PieceSource, b_cells: &dyn PieceSource) -> bool {
     fn shape(piece: &KitPiece) -> impl PartialEq + '_ {
         let s = &piece.shape;
@@ -787,10 +758,10 @@ impl Kits {
         }
     }
 
-    /// `kits`, those of `world.dungeons`, whose cells `source` gives, each in its official biome
-    /// or the one its name says ([`kit_biome`]) or else its parent folder's word (data/kits.yaml
-    /// `folders`), `live`
-    /// the events on, with the pieces data/kits.yaml's `pieces_added` names for it.
+    /// `kits`, those of `world.dungeons`, whose cells `source` gives. Each is in its official
+    /// biome or the one its name says ([`kit_biome`]), or else its parent folder's word
+    /// (data/kits.yaml `folders`). `live` is the events on. Each comes with the pieces
+    /// data/kits.yaml's `pieces_added` names for it.
     #[must_use]
     pub fn new(kits: Vec<Kit>, source: Arc<dyn PieceSource>, live: &[String]) -> Self {
         let folders = &KitData::builtin().folders;
@@ -851,9 +822,7 @@ impl Kits {
         Self::of(kits, source)
     }
 
-    /// These kits and `other`'s, by name; a piece's cells come from this set's source, or else
-    /// from `other`'s. A kit of `other` that is one of these read again stays out of the draw and
-    /// takes that one's design, so that a captured lair cut from either is drawn as one design.
+    /// Returns these kits and `other`'s, by name.
     #[must_use]
     pub fn join(self, other: Self) -> Self {
         let mut kits: Vec<(Arc<Kit>, KitDraw)> = self.kits.into_iter().zip(self.draws).collect();
@@ -951,7 +920,7 @@ impl Kits {
     }
 
     /// These captured lairs ([`Kits::lairs`]), each joined to the kit of `kits` it was cut from
-    /// (docs/worldgen.md section 9; data/kits.yaml's `cut_lairs.share`), drawn as its design's
+    /// (data/kits.yaml's `cut_lairs.share`), drawn as its design's
     /// variation where `live` lets it; with each its link.
     #[must_use]
     pub fn linked(mut self, kits: &Self, live: &[String]) -> (Self, Vec<Link>) {
@@ -1052,7 +1021,7 @@ impl Kits {
 }
 
 /// `kit` with the pieces data/kits.yaml's `pieces_added` names for it, read from its folder
-/// ([`with_pieces`]), each of its row's weight, else 1 (ours, as a section without one).
+/// ([`with_pieces`]), each of its row's weight, else 1 (as a section without one).
 fn with_added_pieces(kit: Kit) -> Kit {
     let Some(added) = KitData::builtin().pieces_added.get(&kit.name) else {
         return kit;
@@ -1075,7 +1044,7 @@ pub struct Link {
     pub lair: String,
     /// The kit it was cut from and the share of that kit's piece it holds, if any.
     pub kit: Option<(String, f64)>,
-    /// Whether its match gave up, so that it links to none: a piece of it did not read, or it
+    /// Whether its match gave up, so that it links to none: a piece of it didn't read, or it
     /// passed data/kits.yaml's `cut_lairs.box_cells` or `cut_lairs.work`.
     pub gave_up: bool,
 }
@@ -1084,10 +1053,10 @@ mod cuts;
 #[cfg(test)]
 mod tests;
 
-/// The biome `name`'s kit stands in: its official land by its exact name (data/kits.yaml
-/// `kit_biomes`, WIKI or OBSERVED), else by the words of its name (`name_words`; ours: the
-/// download names no biome), the first word the name holds deciding; a kit neither names stands
-/// nowhere.
+/// Returns the biome that `name`'s kit is placed in. It is its official land by its exact name
+/// (`kit_biomes` in data/kits.yaml, from the wiki or seen). Otherwise it goes by the words of
+/// its name (`name_words`; the download names no biome), where the first word the name holds
+/// decides.
 #[must_use]
 pub fn kit_biome(name: &str) -> Option<Biome> {
     let name = name.to_ascii_lowercase();
@@ -1101,9 +1070,9 @@ pub fn kit_biome(name: &str) -> Option<Biome> {
         .map(|&(_, biome)| biome)
 }
 
-/// The biome a captured lair stands in by its name, `{biome}_{number}_{letter}` (`trvcap
-/// lairs`): its first part a biome's [`Biome::name`] or a word of data/kits.yaml `lair_words`.
-/// An outpost (`outpost_...`) or a name of another form stands nowhere, placeable by name only.
+/// Returns the biome a captured lair is placed in, from its name `{biome}_{number}_{letter}`
+/// (`trvcap lairs`): its first part is a biome's [`Biome::name`] or a word of `lair_words` in
+/// data/kits.yaml.
 #[must_use]
 pub fn lair_biome(name: &str) -> Option<Biome> {
     let (word, _) = lair_name(name)?;
@@ -1136,31 +1105,29 @@ fn lair_name(name: &str) -> Option<(&str, &str)> {
     (letter && number && !word.is_empty()).then_some((word, design))
 }
 
-/// The block tag of a stationary target (FACT: `BlockTag_Stationary_Target`, 63, in the exe's
-/// block-tag table; INFERRED that a server entity stood at it).
+/// The block tag of a stationary target (`BlockTag_Stationary_Target`, 63, in the exe's
+/// block-tag table). A server entity is assumed to stand at it.
 pub const STATIONARY_TAG: u8 = 63;
 
-/// A tag's meaning to trvd: the exe's `KBlockTag` names (FACT, the table at `0x14135a220`: 0
-/// Lighting, 1 NPC, 2 Treasure, 3 Quest, 4 BossQuest, 5 SmallBlocker, 6 LargeBlocker, 7 Teleporter,
-/// 8 QuestTeleporter, 9 Sign, 10 QuestSpawnLocation, 11 QuestTeleporterOutside); 5 and 6 are
-/// collision volumes and mean nothing here. A tag's number is its voxel's blue byte, red and green
-/// 0 (OBSERVED, all 1,283 tag-7 voxels of the archive): a portal's link comes from the layout
-/// ([`crate::dungeon_runs::PortalPlan`]).
+/// A tag's meaning to trvd: the exe's `KBlockTag` names. The table at `0x14135a220` reads 0
+/// Lighting, 1 NPC, 2 Treasure, 3 Quest, 4 BossQuest, 5 SmallBlocker, 6 LargeBlocker and 7
+/// Teleporter. It goes on with 8 QuestTeleporter, 9 Sign, 10 QuestSpawnLocation and 11
+/// QuestTeleporterOutside. Tags 5 and 6 are collision volumes and mean nothing here.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Spot {
-    /// 1 (NPC): a mob stands here.
+    /// 1 (NPC): a mob is placed here.
     Enemy,
     /// 3 (Quest): a lesser boss.
     Quest,
     /// 4 (BossQuest): the dungeon's boss.
     Boss,
-    /// 7 (Teleporter): a teleporter stands here.
+    /// 7 (Teleporter): a teleporter is placed here.
     Teleporter,
     /// 8 (QuestTeleporter): the "Dungeon Exit Portal" comes here at the quest's end.
     Completion,
-    /// 10 (QuestSpawnLocation): a Radiant Ruins prism stands here while its Dark Heart runs
-    /// (OBSERVED: 680 of the 680 prism cells in fitted lair pieces lay on tag 10, and each Dark
-    /// Heart's prisms were as many as its layout's tag 10).
+    /// 10 (QuestSpawnLocation): a Radiant Ruins prism is placed here while its Dark Heart runs. All
+    /// 680 prism cells in fitted lair pieces lay on tag 10. Each Dark Heart had as many prisms as
+    /// its layout had tag 10 cells.
     Prism,
     /// 11 (QuestTeleporterOutside): the "Dungeon Complete Portal" comes here at the quest's end,
     /// outside the dungeon.
@@ -1187,11 +1154,9 @@ impl Spot {
 /// A dungeon placed in a world: its kit's layout with the root's plug at `origin`.
 #[derive(Debug, Clone)]
 pub struct PlacedDungeon {
-    /// The kit.
     pub kit: Arc<Kit>,
-    /// Its layout.
     pub layout: Layout,
-    /// Where the root's plug lies in the world: the cell above the ground the dungeon stands on.
+    /// The position of the root's plug in the world: the cell above the ground the dungeon sits on.
     pub origin: [i32; 3],
     /// What it is in the game: its kit's class in the kits a ground placed it from
     /// ([`Kits::class_of`]), else its type's.
@@ -1201,19 +1166,19 @@ pub struct PlacedDungeon {
     extent: ([i32; 2], [i32; 2]),
     /// How far around its footprints the ground eases back to the natural ground, in blocks.
     ramp: i32,
-    /// Whether it stands in the air ([`PlacedDungeon::at_height`]).
+    /// Whether it is in the air ([`PlacedDungeon::at_height`]).
     in_air: bool,
-    /// Whether it stands on the sea ([`PlacedDungeon::afloat`]).
+    /// Whether it is on the sea ([`PlacedDungeon::afloat`]).
     afloat: bool,
     /// Whether its floor lies on its ground's upper level ([`PlacedDungeon::upper`]).
     upper: bool,
-    /// Whether its record stands at its union box's centre ([`PlacedDungeon::with_box_record`]).
+    /// Whether its record is at the centre of its union box ([`PlacedDungeon::with_box_record`]).
     box_record: bool,
     /// Whether its cells fill whole spans of its block columns ([`PlacedDungeon::with_whole_spans`]).
     whole_spans: bool,
-    /// Whether its carves stand as fake air ([`PlacedDungeon::with_fake_air`]).
+    /// Whether its carves are written as fake air ([`PlacedDungeon::with_fake_air`]).
     fake_air: bool,
-    /// Whether its record stands at its first quest spot ([`PlacedDungeon::with_quest_record`]).
+    /// Whether its record is at its first quest spot ([`PlacedDungeon::with_quest_record`]).
     quest_record: bool,
 }
 
@@ -1250,10 +1215,10 @@ impl PlacedDungeon {
         }
     }
 
-    /// This dungeon with its map record at its union box's centre ([`PlacedDungeon::box_centre`]):
-    /// an adventure2 world's large dungeons and its pads with `record: box_centre` (OBSERVED,
-    /// notes/sky/gap-1-1.md section 4: exact on 9 Skylands and the Drowned World's Larges, the
-    /// record not one offset per kit).
+    /// This dungeon with its map record at its union box's centre ([`PlacedDungeon::box_centre`]).
+    /// That is for an adventure2 world's large dungeons and its pads with `record: box_centre`.
+    /// It's exact on the official Skylands and Drowned World Larges; the record isn't one offset
+    /// per kit.
     #[must_use]
     pub fn with_box_record(self) -> Self {
         Self {
@@ -1262,11 +1227,9 @@ impl PlacedDungeon {
         }
     }
 
-    /// This dungeon with its cells filling the whole span of each block column they stand in, from
-    /// its lowest cell to its highest, and nothing cleared outside the spans: an adventure2
-    /// world's large dungeons and dragon lairs, placed whole, foundations included
-    /// (notes/water/plan.md D10; OBSERVED, the Drowned World's crescentisle: air between its cells
-    /// under its floor).
+    /// Returns this dungeon with its cells filling the whole span of each block column they are in,
+    /// from its lowest cell to its highest, and nothing cleared outside the spans. This is for an
+    /// adventure2 world's large dungeons and dragon lairs, placed whole with their foundations.
     #[must_use]
     pub fn with_whole_spans(self) -> Self {
         Self {
@@ -1275,9 +1238,9 @@ impl PlacedDungeon {
         }
     }
 
-    /// This dungeon with its map record at its first quest spot (tag 3), else its first boss spot
-    /// (tag 4): an adventure2 world's lairs (OBSERVED, notes/sky/gap-1-6.md section 3.4: tag 3,
-    /// tag 4 in the two kits without one, `radiant/water` and `undead/mushroom`).
+    /// Returns this dungeon with its map record at its first quest spot (tag 3), otherwise its
+    /// first boss spot (tag 4). This is for an adventure2 world's lairs (tag 3, or tag 4 in the two
+    /// kits without one, `radiant/water` and `undead/mushroom`).
     #[must_use]
     pub fn with_quest_record(self) -> Self {
         Self {
@@ -1286,16 +1249,15 @@ impl PlacedDungeon {
         }
     }
 
-    /// Whether its record stands at its union box's centre ([`PlacedDungeon::with_box_record`]).
+    /// Whether its record is at the centre of its union box ([`PlacedDungeon::with_box_record`]).
     #[must_use]
     pub fn box_record(&self) -> bool {
         self.box_record
     }
 
-    /// This dungeon with its carves (kind 39) standing as fake air ([`FAKE_AIR`]) in place of plain
-    /// air: an adventure2 world's pads (OBSERVED, the Drowned World's start pad's 834 kind-39 cells
-    /// sent as kind 0, data `0x60000000`, in the chunks holding other cells, notes/water/gap-2-10.md
-    /// section 12).
+    /// Returns this dungeon with its carves (kind 39) written as fake air ([`FAKE_AIR`]) in place
+    /// of plain air. This is for an adventure2 world's pads (the Drowned World's start pad's 834
+    /// kind-39 cells were sent as kind 0, data `0x60000000`, in the chunks holding other cells).
     #[must_use]
     pub fn with_fake_air(self) -> Self {
         Self {
@@ -1304,10 +1266,10 @@ impl PlacedDungeon {
         }
     }
 
-    /// The union of its pieces' boxes in the world, its lowest corner and its highest, the highest
-    /// exclusive: each piece's local `[min, max + 1]` with both corners turned as points about the
-    /// piece's origin (notes/sky/gap-1-1.md section 4, OBSERVED: the death-knight dungeon's quest
-    /// box is exactly this union).
+    /// Returns the union of its pieces' boxes in the world, as its lowest corner and its highest,
+    /// the highest exclusive. Each piece gives its local `[min, max + 1]`, with both corners
+    /// turned as points about the piece's origin. The official death-knight dungeon's quest box
+    /// is exactly this union.
     #[must_use]
     pub fn union_box(&self) -> ([i32; 3], [i32; 3]) {
         let (mut low, mut high) = ([i32::MAX; 3], [i32::MIN; 3]);
@@ -1361,12 +1323,8 @@ impl PlacedDungeon {
         }
     }
 
-    /// This dungeon standing on the sea, whose top cell lies at `top`: its floor there, its root's
-    /// plug one cell above it, and no ramp. The ground under it stays its own, under the sea, but
-    /// where its cells and the air between them stand ([`PlacedDungeon::cells`]; OBSERVED, the aw
-    /// capture: the plugs of the 8 matched roots of the Lost Isles' large dungeons at y 61; under
-    /// crescentisle's floor, 2,650 and 2,637 cells of air between its cells and 3 and 16 of
-    /// water). Its footprints, in x and z only, stay.
+    /// Returns this dungeon placed on the sea, whose top cell lies at `top`: its floor there, its
+    /// root's plug one cell above it, and no ramp.
     #[must_use]
     pub(crate) fn on_sea(self, top: i32) -> Self {
         let [x, _, z] = self.origin;
@@ -1378,13 +1336,14 @@ impl PlacedDungeon {
         }
     }
 
-    /// Whether it stands on the sea (`PlacedDungeon::on_sea`): no ground is flattened under it.
+    /// Whether it is on the sea (`PlacedDungeon::on_sea`): no ground is flattened under it.
     #[must_use]
     pub fn afloat(&self) -> bool {
         self.afloat
     }
 
-    /// The box its pieces fill in the world, its lowest cell and its highest, both inclusive.
+    /// Returns the box its pieces fill in the world, as its lowest cell and its highest, both
+    /// inclusive.
     #[must_use]
     pub fn bounds(&self) -> ([i32; 3], [i32; 3]) {
         let (low, high) = self.layout.bounds(&self.kit);
@@ -1401,7 +1360,7 @@ impl PlacedDungeon {
     }
 
     /// Whether its kit is a five-star dungeon's: a piece holds the master quest's tag
-    /// [`MASTER_QUEST`] (FACT, the exe's tag names). The draw never picks one
+    /// [`MASTER_QUEST`] (the exe's tag names). The draw never picks one
     /// ([`OutOfDraw::FiveStar`]); an admin places one by name (`trvctl world dungeon place`).
     #[must_use]
     pub fn five_star(&self) -> bool {
@@ -1410,8 +1369,8 @@ impl PlacedDungeon {
     }
 
     /// Whether its floor lies on its ground's upper level, a slab over the ground's lower one (the
-    /// Sundered Uplands' plates): the world map's record then sets f6 (INFERRED, research w2
-    /// section 6: 4 of the 5 records of the two-level zones that set it stood over y 100).
+    /// Sundered Uplands' plates). The world map's record then sets f6. This reading of f6 is a
+    /// guess.
     #[must_use]
     pub fn upper(&self) -> bool {
         self.upper
@@ -1443,14 +1402,7 @@ impl PlacedDungeon {
             .unwrap_or(i32::MAX)
     }
 
-    /// Where its record on the world map stands (docs/worldgen.md section 9): a large dungeon's at
-    /// its root's plug (its official anchor holds no tag or plug, OBSERVED; the rule is UNKNOWN),
-    /// an outpost's at its root piece's own origin (OBSERVED aw: 42 of 42 of the Uplands' shroom
-    /// outposts' records, 12 or 10 cells under their plugs), any other's at its boss
-    /// ([`crate::dungeon_runs::boss_of`]; OBSERVED, the official record is its quest chest's cell,
-    /// in 95 of 131 matched lairs their tag 3's), else at its plug.
-    /// One with [`PlacedDungeon::with_box_record`] at its box's centre, one with
-    /// [`PlacedDungeon::with_quest_record`] at its first quest spot.
+    /// Returns the position of its record on the world map.
     #[must_use]
     pub fn record_spot(&self) -> [i32; 3] {
         if self.box_record {
@@ -1477,7 +1429,7 @@ impl PlacedDungeon {
         self.kit.kind
     }
 
-    /// Whether it stands in the air, with no floor (an admin's placing at a height).
+    /// Whether it is in the air, with no floor (an admin placing it at a height).
     #[must_use]
     pub fn in_air(&self) -> bool {
         self.in_air
@@ -1508,9 +1460,9 @@ impl PlacedDungeon {
             .collect()
     }
 
-    /// Its first boss spot (tag 4) in the world, in placing order, and the yaw it faces: its tag's
-    /// quarter turns plus its piece's, each turning +z as [`turn`] does (0 faces +z, 1 +x;
-    /// INFERRED: the one reading under which the four Pinnacle kits' Titans face their rooms).
+    /// Its first boss spot (tag 4) in the world, in placing order, and the yaw it faces. The yaw
+    /// is its tag's quarter turns plus its piece's, each turning +z as [`turn`] does (0 faces +z,
+    /// 1 +x). It's the one reading under which the four Pinnacle kits' Titans face their rooms.
     #[must_use]
     pub fn boss_spot(&self) -> Option<([i32; 3], f32)> {
         let tags = self.layout.placed.iter().flat_map(|placed| {
@@ -1524,8 +1476,8 @@ impl PlacedDungeon {
         Some((self.world(placed.at(tag.pos)), yaw))
     }
 
-    /// Its prism spots (tag 10) in the world, in placing order, each with its quarter turns: its
-    /// tag's plus its piece's, as [`PlacedDungeon::boss_spot`]'s.
+    /// Returns its prism spots (tag 10) in the world, in placing order, each with its quarter
+    /// turns: its tag's plus its piece's, as for [`PlacedDungeon::boss_spot`].
     #[must_use]
     pub fn prism_spots(&self) -> Vec<([i32; 3], u8)> {
         let tags = self.layout.placed.iter().flat_map(|placed| {
@@ -1549,8 +1501,8 @@ impl PlacedDungeon {
         spots.collect()
     }
 
-    /// The box of its first part that holds a spot at `at`, in the world, its lowest cell and its
-    /// highest; `None` when no part does.
+    /// Returns the box, in the world, of its first part that holds a spot at `at`, as its lowest
+    /// cell and its highest; `None` when no part does.
     #[must_use]
     pub fn part_box(&self, at: [i32; 3]) -> Option<([i32; 3], [i32; 3])> {
         let parts = self.layout.placed.iter().enumerate();
@@ -1573,12 +1525,10 @@ impl PlacedDungeon {
         spots.collect()
     }
 
-    /// Where its stationary targets stand ([`crate::ability_entities::finder`]): one a part that
-    /// holds a [`STATIONARY_TAG`] cell, at the centre of its such cell on the column of the part's
-    /// boss spot, else of its first, at the cell's own height (ours: the Dreadnought's arena holds
-    /// two, both at its centre, FACT; one keeps one bomb). OBSERVED 103-463
-    /// capture: its 3 reticles stood on the boss spot's column, 1 over its floor, and
-    /// its 4 leaps landed there (INFERRED the kit's cell from the chest's).
+    /// Returns the positions of its stationary targets ([`crate::ability_entities::finder`]): one
+    /// per part that holds a [`STATIONARY_TAG`] cell. Each is at the centre of that cell on the
+    /// column of the part's boss spot, otherwise of its first, at the cell's own height. The
+    /// Dreadnought's arena holds two, both at its centre, and one keeps one bomb.
     #[must_use]
     pub fn stationary_targets(&self) -> Vec<[f32; 3]> {
         let parts = self.layout.placed.iter().enumerate();
@@ -1629,10 +1579,6 @@ impl PlacedDungeon {
 
     /// The objects its pieces place ([`libretrv_content::dungeon::PieceObject`]), in the world, each
     /// turned with its piece.
-    ///
-    /// # Errors
-    ///
-    /// [`WorldError::InvalidContent`] when a piece's cells cannot be read.
     pub fn objects(&self, source: &dyn PieceSource) -> Result<Vec<ObjectSpec>, WorldError> {
         let mut objects = Vec::new();
         for placed in &self.layout.placed {
@@ -1650,12 +1596,8 @@ impl PlacedDungeon {
         Ok(objects)
     }
 
-    /// Its pieces' switchable portals ([`PieceSwitch`]), each where it stands in the world, as the
-    /// cell [`PlacedDungeon::cells`] would write turned with its piece.
-    ///
-    /// # Errors
-    ///
-    /// [`WorldError::InvalidContent`] when a piece's cells cannot be read.
+    /// Returns its pieces' switchable portals ([`PieceSwitch`]), each at its position in the world,
+    /// as the cell that [`PlacedDungeon::cells`] would write, turned with its piece.
     pub fn switches(
         &self,
         source: &dyn PieceSource,
@@ -1671,15 +1613,10 @@ impl PlacedDungeon {
         Ok(switches)
     }
 
-    /// Its cells in the world as a POI's stamp writes them, by block column with their records:
-    /// every voxel of its own kind and colour, turned with its piece, with the no-item and
-    /// protected bits (OBSERVED: a minigame map's 776 columns hold the archive blueprint's kinds
-    /// unchanged, each cell with bits 29 and 30), its tags left out, a carve's air kept, and a
-    /// record as `record` gives it from the cell's kind and its blueprint body.
-    ///
-    /// # Errors
-    ///
-    /// [`WorldError::InvalidContent`] when a piece's cells cannot be read.
+    /// Returns its cells in the world as a POI's stamp writes them, by block column with their
+    /// records. Every voxel keeps its own kind and colour, turned with its piece, with the no-item
+    /// and protected bits. A minigame map's 776 columns hold the archive blueprint's kinds
+    /// unchanged, each cell with bits 29 and 30.
     pub fn poi_cells(
         &self,
         source: &dyn PieceSource,
@@ -1725,7 +1662,7 @@ impl PlacedDungeon {
         })
     }
 
-    /// Where its tags of `number` stand in the world, in placing order.
+    /// Returns the positions of its tags of `number` in the world, in placing order.
     #[must_use]
     pub fn tagged(&self, number: u8) -> Vec<[i32; 3]> {
         (self.layout.tags(&self.kit).into_iter())
@@ -1734,18 +1671,8 @@ impl PlacedDungeon {
             .collect()
     }
 
-    /// Its cells in the world by block column, with their records and where its traps stand, in
-    /// which part: `Some` a block, `None` air: a carve's, a spot's (INFERRED: a mob or the boss
-    /// stands at its tag) or, `on_ground`, a cell at or under the floor between its block column's
-    /// lowest and highest block or carve that no piece writes (not for a [`Kit::captured`] lair). A
-    /// later piece's cell or carve takes an earlier one's place, so a carve cuts an earlier piece's
-    /// blocks and a block fills an earlier piece's carve. `on_ground` on an
-    /// adventure world's ground, where also a kit's dirt and stone stand as hard dirt and hard
-    /// stone ([`HARD_DIRT_KIND`], [`HARD_STONE_KIND`]); a Shadow Tower room's keep their kinds.
-    ///
-    /// # Errors
-    ///
-    /// [`WorldError::InvalidContent`] when a piece's cells cannot be read.
+    /// Returns its cells in the world by block column, with their records and the positions of its
+    /// traps and the part each is in.
     pub fn cells(
         &self,
         source: &dyn PieceSource,
@@ -1785,23 +1712,18 @@ impl PlacedDungeon {
                 if TRAP_KINDS.contains(&cell.kind) {
                     parts.insert([x, y, z], part);
                 }
-                // A cell's record goes with it, so a later piece's cell takes the earlier one's.
+                // A cell's record goes with it, so a later piece's cell replaces the earlier one's.
                 match cells.records.get(&cell.pos) {
                     Some(record) => records.insert([x, y, z], record.clone()),
                     None => records.remove(&[x, y, z]),
                 };
             }
         }
-        // FACT (exe 103-457, `FUN_1408b5040`): the stamper records each block and carve it writes
-        // by column, not a tag, and makes air of every cell between them; OBSERVED, 99.3 % of such
-        // cells under the official ground are air and none is terrain. Ours: only on a ground, at
-        // or under the floor, where nothing else leaves air there, and not for a captured lair,
-        // whose air there is all carves. The exe's fill skips the 15/26/60 guard its piece writes
-        // keep; `fits` keeps pieces at y 4 and up, so that cannot matter here.
-        // In the air the whole span, as the exe's stamper does: no floor stands for the rooms over
-        // it, and an island the dungeon meets is cut where its cells stand over and under it
-        // (OBSERVED: no Radiant Ruins air current over a lair's source ran into an island's
-        // stone).
+        // (exe 103-457, `FUN_1408b5040`): the stamper records each block and carve it writes by
+        // column, not a tag. It makes air of every cell between them. Under the official ground
+        // 99.3 % of such cells are air and none is terrain. trvd fills only on a ground, at or
+        // under the floor, where nothing else leaves air there. It doesn't fill for a captured
+        // lair, whose air there is all carves.
         if on_ground && !self.kit.captured {
             let whole = self.in_air || self.whole_spans;
             let top = if whole { i32::MAX } else { self.floor() };
@@ -1855,25 +1777,9 @@ fn rising<T>(cells: impl IntoIterator<Item = (i32, T)>) -> Vec<(i32, T)> {
     cells
 }
 
-/// The cell a piece's voxel writes in the world, its piece turned `turns`: a colour voxel (21, 24)
-/// as a structure, kind 23, so that only a blast breaks it, and every cell with the no-item bit,
-/// whatever its kind, but the ore ([`stamp_marks`]). OBSERVED: the official dungeons hold kind-23
-/// cells, all with the bit, and no kind 24, where the kits hold types 21 and 24 and no 23; voxel
-/// by voxel, 241 kit pieces matched at 140 places of the aw capture stood kind 23 at 96.8 % of
-/// their 678,018 type-21 and 98.7 % of their 4,075 type-24 voxels (the client exe maps neither:
-/// FACT, its one dungeon stamper is a developer tool that writes them unchanged); inside
-/// the dungeons' boxes 66 to 96 % of
-/// the grass carries the bit against 0.7 % outside, and snow and ice carry it inside the tundra
-/// boxes (docs/research/drops.md section 1). A kit's dirt and stone get it too and, `hardened`,
-/// become hard dirt and hard stone, 500 hardness where theirs is 200 ([`block_kinds`]): OBSERVED,
-/// 78 % of the kits' dirt and 99.3 % of their stone voxels in 48 matched official lairs stood so,
-/// with the bit, and the boxes' plain dirt and stone never carry it; what the official Shadow
-/// Tower writes is UNKNOWN.
-///
-/// Its quarter turn, wire bits 27 and 28, turns with its piece (INFERRED from the captured lairs).
-/// Small spikes (value 0) are written hard, as the official dungeons' are (OBSERVED), and a
-/// switched trap starts on: being off is a state of the running world, not of a piece
-/// ([`block_kinds::SWITCHED_TRAPS`]).
+/// The cell a piece's voxel writes in the world, its piece turned `turns`. A colour voxel (21, 24)
+/// goes as a structure, kind 23, so that only a blast breaks it. Every cell gets the no-item bit,
+/// whatever its kind, but the ore ([`stamp_marks`]).
 fn world_cell(cell: &PieceCell, turns: u8, hardened: bool) -> Cell {
     let kind = match cell.kind {
         21 | 24 => HARD_PLAZA_KIND,
@@ -1896,9 +1802,9 @@ fn world_cell(cell: &PieceCell, turns: u8, hardened: bool) -> Cell {
     }
 }
 
-/// A carve standing as fake air ([`PlacedDungeon::with_fake_air`]): kind 0 with the protected and
-/// no-item bits, as the official server sends a pad's kind-39 cells (OBSERVED, module docs of
-/// [`PlacedDungeon::with_fake_air`]); a chunk holding nothing else goes without cells, as the
+/// A carve as fake air ([`PlacedDungeon::with_fake_air`]): kind 0 with the protected and no-item
+/// bits. That is how the official server sends a pad's kind-39 cells (module docs of
+/// [`PlacedDungeon::with_fake_air`]). A chunk holding nothing else goes without cells, as the
 /// packer sends any chunk of no solid cell (`crate::columns`).
 pub const FAKE_AIR: Cell = Cell {
     kind: 0,
@@ -1906,18 +1812,12 @@ pub const FAKE_AIR: Cell = Cell {
     light: crate::columns::SKY_LIGHT,
 };
 
-/// Kinds no later write of a stamp takes the place of: bedrock and the indestructibles (FACT, exe
+/// Kinds no later write of a stamp takes the place of: bedrock and the indestructibles (exe
 /// 103-457, `FUN_1408b5540` with the dungeon builder's flags).
 const STAMP_KEEPS: [u16; 3] = [15, 26, 60];
 
-/// Writes `cell` (`None` a carve's air) at `y` of a stamp's block column over whatever an earlier
-/// piece wrote there, but a kind of [`STAMP_KEEPS`]; whether it wrote. FACT (exe 103-457,
-/// `FUN_1408b5540`): the stamper writes a carve (FakeAir, 39) as air by the same write as a block,
-/// piece by piece in placing order, root first and each piece before its children, so a later
-/// piece's carve cuts an earlier piece's blocks and its block fills an earlier carve. OBSERVED,
-/// the aw capture's one Lair_Spire, placed by its joints from its matched root: its boss room cut
-/// 3,542 of its 3,743 carves out of the spire, and 169 of the other 200 stand under the room's own
-/// later pillars and stalactites; its three rooms' 1,818 carves through the spire are all air.
+/// Writes `cell` (`None` for a carve's air) at `y` of a stamp's block column over whatever an
+/// earlier piece wrote there, except a kind of [`STAMP_KEEPS`]. Returns whether it wrote.
 fn stamp(column: &mut HashMap<i32, Option<Cell>>, y: i32, cell: Option<Cell>) -> bool {
     let kept = column
         .get(&y)
@@ -1943,7 +1843,7 @@ pub struct DungeonCells {
 }
 
 impl DungeonCells {
-    /// Where its trap cells stand ([`TRAP_KINDS`]), in order, and the part each is of
+    /// Returns the positions of its trap cells ([`TRAP_KINDS`]), in order, and the part each is in
     /// ([`PlacedDungeon::spots_of`]).
     #[must_use]
     pub fn traps(&self) -> &[([i32; 3], usize)] {
@@ -1962,7 +1862,7 @@ impl DungeonCells {
             .filter_map(|(&at, cells)| Some((at, [cells.first()?.0, cells.last()?.0])))
     }
 
-    /// Where its cells of `kind` stand.
+    /// Returns the positions of its cells of `kind`.
     #[must_use]
     pub fn of_kind(&self, kind: u16) -> Vec<[i32; 3]> {
         let mut found: Vec<[i32; 3]> = (self.columns.iter())
@@ -2023,7 +1923,8 @@ impl DungeonCells {
         self.columns.is_empty()
     }
 
-    /// About the bytes it holds: its maps' slots, its columns' rows, its records and its traps.
+    /// Returns roughly the bytes it holds: its maps' slots, its columns' rows, its records and its
+    /// traps.
     #[must_use]
     pub fn bytes(&self) -> usize {
         use std::mem::size_of;
@@ -2041,7 +1942,7 @@ impl DungeonCells {
     }
 }
 
-/// trvd's own lairs, for worlds when no kit folder is configured (ours): one install blueprint
+/// trvd's own lairs, for worlds when no kit folder is configured: one install blueprint
 /// each, standing in the biomes given.
 pub const OWN_LAIRS: [(&str, &[Biome]); 2] = [
     (
@@ -2064,17 +1965,13 @@ pub const OWN_LAIRS: [(&str, &[Biome]); 2] = [
     ),
 ];
 
-/// How far in front of an own lair its boss stands, and how far around it its mobs, in blocks
-/// past its footprint (ours).
+/// How far in front of an own lair its boss is placed, and how far around it its mobs, in blocks
+/// past its footprint.
 const OWN_LAIR_REACH: i32 = 3;
 
 /// One of trvd's own lairs from `blueprint`: its plug at the middle of its lowest layer; the
 /// boss and the completion portal on the ground in front of it, four mobs on the ground around
-/// it (ours).
-///
-/// # Errors
-///
-/// [`WorldError::InvalidContent`] when the blueprint holds no cell.
+/// it.
 fn own_lair(
     name: &str,
     path: &str,

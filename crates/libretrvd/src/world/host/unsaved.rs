@@ -1,15 +1,5 @@
 //! What a leave's writes left unsaved goes with the account's seat to the store thread's host
 //! (`crate::world_threads`).
-//!
-//! A leave writes the player's inventory changes, class progress and quest record
-//! (`quest_ledger`); a write that fails keeps them pending. Left on the world's thread, they would be retried there after the player joined
-//! another world on another thread: the new world would load the store's older rows, and the
-//! retry would later write the old rows over the new world's. So once the player has left a world
-//! for good, its world hands what is still unsaved over ([`WorldHost::hand_over`]) to the store
-//! thread's host, together with the account's seat ([`WorldHost::carry`]). That host writes them
-//! at each flush and gives the seat back once all is written; the account's next join waits for
-//! the seat, so it reads what was written. While the store keeps refusing, the account stays out
-//! of the worlds.
 
 use libretrv_store::{AccountId, Store};
 use libretrv_world::{Progress, UnsavedItems};
@@ -50,7 +40,7 @@ impl WorldHost {
         })
     }
 
-    /// Takes over `unsaved` with the account's `seat` (module docs): written at once, else at
+    /// Takes over `unsaved` with the account's `seat`: written at once, else at
     /// each flush, the seat held until all of it is written.
     pub(crate) fn carry(&mut self, store: &mut Store, unsaved: Unsaved, seat: Option<SeatGuard>) {
         let account = unsaved.account;
@@ -76,7 +66,7 @@ impl WorldHost {
         }
     }
 
-    /// Gives back the seats of the accounts whose writes are all stored now (module docs).
+    /// Gives back the seats of the accounts whose writes are all stored now.
     pub(super) fn release_seats(&mut self) {
         let written: Vec<AccountId> = (self.held_seats.keys())
             .filter(|account| !self.holds_unsaved(**account))

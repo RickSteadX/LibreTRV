@@ -1,7 +1,7 @@
-//! data/minigames.yaml and the coin games trvd can play: the install's `minigame` challenges of
-//! the collect prefix whose map the dungeon archive holds ([`Minigames::new`]), which join the
-//! hourly rotation ([`super::Schedule::new`]); and the PvP matches an admin opens on the
-//! archive's PvP maps ([`PvpData`], [`Minigames::pvp_map`]).
+//! data/minigames.yaml and the coin games trvd can play. These are the install's `minigame`
+//! challenges of the collect prefix whose map the dungeon archive holds ([`Minigames::new`]),
+//! which join the hourly rotation ([`super::Schedule::new`]). Also the PvP matches an admin
+//! opens on the archive's PvP maps ([`PvpData`], [`Minigames::pvp_map`]).
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -172,7 +172,6 @@ pub struct PvpMode {
     pub scenario: String,
     /// The hub portal while a match's lobby takes players.
     pub portal: String,
-    /// Its name.
     pub name: String,
     /// The header the announcer shows at the start.
     pub info: String,
@@ -217,10 +216,6 @@ impl PvpData {
 
 impl MinigamesData {
     /// The data file built into the binary.
-    ///
-    /// # Panics
-    ///
-    /// Never: the tests read it.
     pub fn builtin() -> &'static Self {
         static BUILTIN: LazyLock<MinigamesData> =
             LazyLock::new(|| MinigamesData::parse(MINIGAMES_YAML).expect("built-in minigame data"));
@@ -230,10 +225,6 @@ impl MinigamesData {
     /// The minigame data of `text`; a lobby, game or countdown of no time, a warning past the
     /// game's length, no capacity, a spawn after the countdown's first second or a respawn wait
     /// below 0 refuses it.
-    ///
-    /// # Errors
-    ///
-    /// What is wrong, in words.
     pub fn parse(text: &str) -> Result<Self, String> {
         let data: Self = serde_norway::from_str(text).map_err(|error| error.to_string())?;
         let wrong = if data.lobby_s <= 0.0 || data.play_s <= 0.0 || data.countdown_s == 0 {
@@ -272,7 +263,7 @@ impl MinigamesData {
 pub struct Game {
     /// The challenge key.
     pub key: String,
-    /// The hub portal's placeable (the challenge's show, FACT).
+    /// The hub portal's placeable (the challenge's show).
     pub portal: String,
     /// The map's path in the table (`poi/E_G_minigame_collect_...`), which the game world's
     /// `WORLD_DATA` f26 and the 0x286 f5 name.
@@ -379,7 +370,7 @@ impl Minigames {
 }
 
 /// The archive file of the map path `map` under the archive's `poi` folder `root`, when it is
-/// there: its name in lower case with `.blueprint` (the archive's names, OBSERVED).
+/// there: its name in lower case with `.blueprint` (the archive's names, seen).
 fn map_file(root: &Path, map: &str) -> Option<PathBuf> {
     let name = map.strip_prefix(MAP_FOLDER).unwrap_or(map);
     if name.is_empty() || name.contains(['/', '\\']) || name.contains("..") {
@@ -389,7 +380,7 @@ fn map_file(root: &Path, map: &str) -> Option<PathBuf> {
     file.is_file().then_some(file)
 }
 
-/// The number of levels a score of `score` reaches of `thresholds` (FACT: a minigame level's
+/// The number of levels a score of `score` reaches of `thresholds` (a minigame level's
 /// threshold is the points to reach, type 0).
 #[must_use]
 pub fn levels_reached(thresholds: &[f32], score: i64) -> usize {
@@ -404,7 +395,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_builtin_data_reads_and_a_score_reaches_its_levels() {
+    fn score_reaches_levels() {
         let data = MinigamesData::builtin();
         assert_eq!(data.points_of(2), 1);
         assert_eq!(data.points_of(3), 5);

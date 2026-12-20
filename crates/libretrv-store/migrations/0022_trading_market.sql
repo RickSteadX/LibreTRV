@@ -1,5 +1,4 @@
--- Schema version 22 (19 to 21 are the clubs'): player trading and the Marketplace
--- (target/agents/notes/trading design section 3.2).
+-- Schema version 22: player trading and the Marketplace.
 -- `trade_log` holds every finished trade: the two accounts and what each gave the other, as JSON
 -- [{prefab, count, data}]. `market_listings` holds one row per used listing slot of a seller until
 -- the slot is freed (claimed, cancelled or reclaimed): the stack, its data (decay clocks included),

@@ -1,15 +1,8 @@
-//! The Public Delve Queue on the hub (plan D8; public-queue.md §3-§5): the sign's Loot goes to the
-//! desk with the class the player is on, its begin left standing (OBSERVED: no cancel, no echo),
-//! and the desk's answers come back as one frame each ([`WorldHost::public_queue_frame`]): the
-//! matchmaker's notice, then the player's update, the queue effect added (its own id, from the
-//! counter, its start on the world clock) or removed, and 0x7D6 f1 (OBSERVED). Those who see the
-//! player get the update too, the effect's pointer in the compact form (ours: the official sent
-//! them the effect's whole entity, OBSERVED). A frame older than the last one shown is dropped, so
-//! a quick join and leave end left. The sign is the hub entry's spawn, never updated (OBSERVED).
-//!
-//! Also here: a publicly queued player's class switch and leave told to the desk, a queued player's
-//! PvP refused, a member's row read at the launch, and a delve's ninth player refused
-//! ([`WorldHost::delve_full`]).
+//! The Public Delve Queue on the hub: the sign's Loot goes to the desk with the class the
+//! player is on, its begin left standing (no cancel, no echo). The desk's answers come back as
+//! one frame each ([`WorldHost::public_queue_frame`]). First the matchmaker's notice. Then the
+//! player's update: the queue effect added (its own id, from the counter, its start on the
+//! world clock) or removed, and 0x7D6 f1.
 
 use std::collections::HashMap;
 use std::time::Instant;
@@ -116,7 +109,7 @@ impl WorldHost {
         }
     }
 
-    /// The queue effect on `session`'s player `entity`, from now (module docs): its id and its
+    /// The queue effect on `session`'s player `entity`, from now: its id and its
     /// add; none when the install has no such effect.
     fn queue_effect(
         &self,
@@ -165,7 +158,7 @@ impl WorldHost {
         }
     }
 
-    /// `session`'s player switched class: out of the public queue, told (module docs).
+    /// `session`'s player switched class: out of the public queue, told.
     pub(in crate::world::host) fn delve_class_changed(&self, session: SessionId) {
         let Some(account) = self.members.get(&session).map(|member| member.account) else {
             return;
@@ -179,7 +172,7 @@ impl WorldHost {
     }
 
     /// A PvP use of `session`'s player: refused [`Refusal::PvpWhileQueued`] while it is in a delve
-    /// queue, told as a matchmaker notice (ours); whether it was.
+    /// queue, told as a matchmaker notice; whether it was.
     pub(in crate::world::host) fn delve_queued_refuses_pvp(&mut self, session: SessionId) -> bool {
         let Some(account) = self.members.get(&session).map(|member| member.account) else {
             return false;
@@ -217,7 +210,7 @@ impl WorldHost {
     }
 
     /// Whether the delve `world` is full for `account`'s player: as many players as a delve takes
-    /// in it, the player not among them (FACT `$EnterWorldFail_FullDelve`, 8).
+    /// in it, the player not among them (`$EnterWorldFail_FullDelve`, 8).
     pub(crate) fn delve_full(&self, world: WorldId, account: AccountId) -> bool {
         let max = super::data().world.members_max;
         let here = (self.members.iter())

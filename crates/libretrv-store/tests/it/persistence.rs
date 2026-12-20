@@ -6,7 +6,7 @@ use serde_json::json;
 use crate::common::*;
 
 #[test]
-fn reopening_a_file_database_preserves_everything() {
+fn reopen_preserves_everything() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("trvd.db");
 

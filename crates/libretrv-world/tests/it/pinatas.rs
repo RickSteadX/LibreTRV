@@ -1,7 +1,5 @@
 //! Piñatas: a throw bears one where its item may be used, which breaks after its hits and drops
-//! its rolls for those near it and its thrower; the hub's loot notices on their cadence. Made-up
-//! prefabs and rolls; the creature stands at the roster's Spring Piñata path, the roster being
-//! built in.
+//! its rolls for those near it and its thrower; the hub's loot notices on their cadence.
 
 use std::collections::BTreeSet;
 use std::sync::Arc;
@@ -64,7 +62,7 @@ fn pinata_content() -> Arc<libretrv_world::WorldContent> {
         })),
         ..Prefab::default()
     };
-    // MaxHealth, and the damage taken factors at 1 (FACT, the install's piñatas).
+    // MaxHealth, and the damage taken factors at 1 (the install's piñatas).
     let mut stats = vec![0.0; 47];
     (stats[2], stats[11], stats[12]) = (20.0, 1.0, 1.0);
     let creature = Prefab {
@@ -150,8 +148,8 @@ fn pinata_content() -> Arc<libretrv_world::WorldContent> {
 }
 
 /// Alice (session 1) throws a piñata in the hub, the players of `offsets` stand that far along x
-/// from where it is born, and she hits it 20 times: the cubes she is told of, in order, and who
-/// gained experience. Nothing falls before the 20th hit.
+/// from where it is born, and she hits it 20 times. Returns the cubes she is told of, in order,
+/// and who gained experience. Nothing falls before the 20th hit.
 fn throw_and_break(t: &mut Harness, offsets: &[(u64, f32)]) -> (Vec<LootCube>, BTreeSet<EntityId>) {
     let now = Instant::now();
     let (item, counter, path) = (9_000, 1, THROWN.to_owned());
@@ -209,13 +207,12 @@ fn throw_and_break(t: &mut Harness, offsets: &[(u64, f32)]) -> (Vec<LootCube>, B
     (cubes, gained)
 }
 
-/// One throw with 3 bystanders (pinatas §5): Bob, Carol and Dave, near, get the egg first, then
-/// the anyone common of 20, in the world's player order; Alice, the thrower, last, her anyone
-/// rolls, her common of 140 and the mount as two cubes of 1; Erin, 60 blocks off, beyond the
-/// creature's reach (loot.yaml's `near.reach`, it having no 0x4E), none. Every cube appears at the
-/// centre of the block it broke in, and its kill's experience is Alice's alone.
+/// One throw with 3 bystanders. Bob, Carol and Dave, near, get the egg first, then the anyone
+/// common of 20, in the world's player order. Alice, the thrower, comes last: her anyone
+/// rolls, her common of 140 and the mount as two cubes of 1. Erin, 60 blocks off, beyond the
+/// creature's reach (loot.yaml's `near.reach`, it having no 0x4E), gets none.
 #[test]
-fn one_throw_drops_for_three_bystanders_then_the_thrower_at_the_block_centre() {
+fn throw_drops_for_bystanders_first() {
     let content = pinata_content();
     let factory = Box::new(flat_worlds(&content.blocks));
     let mut t = Harness::with_factory(Store::open_in_memory().unwrap(), content, factory);
@@ -255,10 +252,10 @@ fn one_throw_drops_for_three_bystanders_then_the_thrower_at_the_block_centre() {
     assert_eq!(gained, BTreeSet::from([alice]));
 }
 
-/// Nine players in range (pinatas §5.2): Alice throws among eight others, and seven of them,
-/// drawn, get their rolls, then Alice.
+/// Nine players in range: Alice throws among eight others, and seven of them, drawn, get
+/// their rolls, then Alice.
 #[test]
-fn with_nine_in_range_seven_others_are_drawn_then_the_thrower() {
+fn nine_in_range_draws_seven() {
     let content = pinata_content();
     let factory = Box::new(flat_worlds(&content.blocks));
     let mut t = Harness::with_factory(Store::open_in_memory().unwrap(), content, factory);
@@ -284,10 +281,10 @@ fn with_nine_in_range_seven_others_are_drawn_then_the_thrower() {
 }
 
 /// The hub's loot notices go on Alice's own cadence of tuning.yaml's `loot.notice_every` from her
-/// start (pinatas §5.1): three items within 2 s give one notice at its next tick, sorted by name
-/// key; one more half a period later waits for the tick after, not a period after it came.
+/// start. Three items within 2 s give one notice at its next tick, sorted by name key. One more
+/// half a period later waits for the tick after, not a period after it came.
 #[test]
-fn the_hubs_notices_batch_on_a_fixed_cadence_sorted_by_name_key() {
+fn hub_notices_batch_on_cadence() {
     let content = pinata_content();
     let every = content.data.tuning().loot.notice_every;
     let factory = Box::new(flat_worlds(&content.blocks));
@@ -327,7 +324,7 @@ fn the_hubs_notices_batch_on_a_fixed_cadence_sorted_by_name_key() {
 /// A piñata given (`Registry::give_pinata`, a club adventure's pick) is born at its player's feet
 /// as theirs: broken, it drops their thrower's roll as one they threw does.
 #[test]
-fn a_given_pinata_is_born_at_its_player_and_breaks_for_them() {
+fn given_pinata_breaks_for_player() {
     let content = pinata_content();
     let factory = Box::new(flat_worlds(&content.blocks));
     let mut t = Harness::with_factory(Store::open_in_memory().unwrap(), content, factory);
@@ -360,12 +357,12 @@ fn a_given_pinata_is_born_at_its_player_and_breaks_for_them() {
     );
 }
 
-/// The install holds what trvd rolls the Clubit piñatas and the flask fixture from: the creature
-/// `npc/pinata_clubit` tagged `clubitpinata`, the Mint's and the Grand Mint's auto-use items among
-/// their recipes' results beside the Clubit, and each tier's flask fixture listener a ready consume
-/// trigger of 1, 2 and 3 % (data/adventures.yaml, data/club_fixtures.yaml).
+/// The install holds what trvd rolls the Clubit piñatas and the flask fixture from. That is the
+/// creature `npc/pinata_clubit` tagged `clubitpinata`, and the Mint's and the Grand Mint's auto-use
+/// items among their recipes' results beside the Clubit. Each tier's flask fixture listener is a
+/// ready consume trigger of 1, 2 and 3 % (data/adventures.yaml, data/club_fixtures.yaml).
 #[test]
-fn the_installs_clubit_pinatas_and_flask_fixture_read_as_trvd_rolls_them() {
+fn clubit_pinatas_read_as_rolled() {
     use libretrv_content::tables::{EffectDetail, Readiness};
     let Some(root) = crate::common::install_root() else {
         return;
@@ -417,14 +414,12 @@ fn the_installs_clubit_pinatas_and_flask_fixture_read_as_trvd_rolls_them() {
     }
 }
 
-/// The install's piñatas are each born of their throw: the world bears every item of
-/// data/lootboxes.yaml's piñatas, the roster holding each creature it may bear, at its prefab's
-/// own MaxHealth outside a tiered world (FACT the Spring piñata's 20, the Yaba-Nata's 15 and the
-/// Pinzata's 150), and the Primal Paragon Piñata's reach and commons. Alice's Starglint
-/// Pinata, thrown in the hub, lands as its creature and breaks after 20 hits for her own rolls and
-/// every player's (it was thrown and gone, its creature off the roster).
+/// The install's piñatas are each born of their throw. The world bears every item of
+/// data/lootboxes.yaml's piñatas, the roster holding each creature it may bear. They are born
+/// at their prefab's own MaxHealth outside a tiered world (the Spring piñata's 20, the
+/// Yaba-Nata's 15 and the Pinzata's 150). Then the Primal Paragon Piñata's reach and commons.
 #[test]
-fn every_installed_pinata_is_born_of_its_throw_and_the_starglint_breaks_for_its_rolls() {
+fn installed_pinatas_spawn_on_throw() {
     use libretrv_world::lootbox::unborn_pinatas;
     let Some(root) = crate::common::install_root() else {
         return;
@@ -437,7 +432,7 @@ fn every_installed_pinata_is_born_of_its_throw_and_the_starglint_breaks_for_its_
     let own = |name: &str| content.own_health(content.data.find(name).unwrap());
     let healths = ["spring_pinata", "yaba_nata_pinata", "pinzata"].map(own);
     assert_eq!(healths, [Some(20.0), Some(15.0), Some(150.0)]);
-    // The Primal Paragon Piñata's reach, its 0x4E f19 (FACT 45), and its commons, every row kept.
+    // The Primal Paragon Piñata's reach, its 0x4E f19 (45), and its commons, every row kept.
     let prestige = content.prefabs.get("npc/pinata_prestige");
     let reach = prestige.and_then(|own| own.loot).map(|loot| loot.reach);
     assert_eq!(reach, Some(45.0));

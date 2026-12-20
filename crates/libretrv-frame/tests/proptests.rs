@@ -85,7 +85,7 @@ proptest! {
     #![proptest_config(ProptestConfig::with_cases(128))]
 
     #[test]
-    fn sealed_frames_open_to_the_same_payloads(
+    fn sealed_frames_open_to_payloads(
         key in any::<[u8; 16]>(),
         iv in any::<[u8; 16]>(),
         level in 0u32..=9,
@@ -141,7 +141,7 @@ proptest! {
     }
 
     #[test]
-    fn a_zlib_stream_decodes_wherever_frames_cut_it(
+    fn zlib_decodes_across_frame_cuts(
         key in any::<[u8; 16]>(),
         iv in any::<[u8; 16]>(),
         level in 0u32..=9,

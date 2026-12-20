@@ -1,4 +1,4 @@
-//! Command-line definition.
+//! The trvctl command line, defined with clap. The doc comments here are the `--help` text.
 
 use std::ffi::OsStr;
 use std::marker::PhantomData;
@@ -121,7 +121,7 @@ pub enum Command {
         #[arg(value_parser = quiet::<ChatText>())]
         line: ChatText,
     },
-    /// Show what trvd measured of its own work.
+    /// Show trvd's measurements of its own work.
     #[command(subcommand)]
     Server(ServerCommand),
     /// Show the bytes each player's connections moved on the wire, their round trips and
@@ -194,10 +194,10 @@ pub enum Command {
     /// world sees it at once).
     #[command(subcommand)]
     Store(StoreCommand),
-    /// Give or take away a player's collectables (mounts, wings, styles, ...; a player owns what
-    /// the game gives every player and what it earned, or every one while `account collections`
-    /// has its test switch on) or unlock and lock its recipes, or list what it owns; a player in
-    /// a world sees its collections, bar and power rank change at once.
+    /// Give or take away a player's collectables (mounts, wings, styles, ...), or unlock and
+    /// lock its recipes, or list what it owns. A player owns what the game gives every player
+    /// and what it earned, or every one while `account collections` has its test switch on. A
+    /// player in a world sees its collections, bar and power rank change at once.
     #[command(subcommand)]
     Collection(CollectionCommand),
     /// Put a build into a player's cornerstone slot.
@@ -281,11 +281,10 @@ pub enum Command {
 pub enum ServerCommand {
     /// Show how busy the world thread was since trvd started, and on what; it only reads.
     Metrics,
-    /// Read trvd.yaml and the data files of world.data_dir again: the keys that may change live
+    /// Read trvd.yaml and the data files of world.data_dir again. The keys that may change live
     /// take effect (access.allowed_cidrs, admin.chat_accounts, store.item_log_days,
-    /// world.chaos_forge_event, world.data_dir), the others are listed as taking a restart; the
-    /// worlds made from now on run with the new data; a patched client build is let in. As
-    /// SIGHUP does.
+    /// world.chaos_forge_event, world.data_dir). The others are listed as taking a restart. The
+    /// worlds made from now on run with the new data, and a patched client build is let in.
     Reload,
     /// Show the maintenance lock, the message of the day, a shutdown counting down and the open
     /// spam reports; it only reads.
@@ -308,8 +307,9 @@ pub enum ServerCommand {
         #[arg(long, conflicts_with = "text")]
         clear: bool,
     },
-    /// Keep logins to staff (privilege 400 or more) and admin.chat_accounts; everyone else is
-    /// told the servers are locked. Kept over a restart; players online stay.
+    /// Allow logins only for staff (privilege 400 or more) and admin.chat_accounts; everyone else
+    /// is told the servers are locked. The lock survives a restart, and players already online
+    /// stay.
     Lock,
     /// Open logins again.
     Unlock,
@@ -412,8 +412,8 @@ pub enum ModCommand {
         #[arg(long)]
         outcome: String,
     },
-    /// Keep an account from trading at trading posts and in the Marketplace, for good or for
-    /// some minutes; it is told "your account has been blocked from trading".
+    /// Stop an account from trading at trading posts and in the Marketplace, permanently or for
+    /// some minutes. The player sees "your account has been blocked from trading".
     TradeBlock {
         /// Local account id, or else its display name.
         #[arg(value_parser = quiet::<AccountRef>())]
@@ -486,7 +486,6 @@ pub enum MuteChannelArg {
     Global,
     /// Club channels.
     Club,
-    /// Whispers.
     Whisper,
 }
 
@@ -514,7 +513,6 @@ pub enum ItemCommand {
         /// Local account id, or else its display name.
         #[arg(value_parser = quiet::<AccountRef>())]
         account: AccountRef,
-        /// The container.
         #[arg(value_parser = quiet::<ContainerName>())]
         container: ContainerName,
         /// The slot, from 0.
@@ -556,7 +554,6 @@ pub enum ItemKindArg {
     Any,
     /// Gear `gear grant` rolls.
     Gear,
-    /// Gems.
     Gem,
     /// What a player equips.
     Equipment,
@@ -672,10 +669,7 @@ impl From<ProgressionVerb> for libretrv_admin::ProgressionAction {
     }
 }
 
-/// `collection` verbs. KIND is one of recipe, mount, magrider, flask, wings, tome, boat, sail,
-/// fishing_pole, fish, emblem, badge, aura, style, costume, secondary_skin, geode_companion,
-/// memento. A recipe is named recipes/ID; every player knows the recipes that need no unlocking
-/// and the collectables the game gives every player, and those are refused.
+/// `collection` verbs.
 #[derive(Debug, Subcommand)]
 pub enum CollectionCommand {
     /// Give a collectable, or with --kind alone every one of the kind.
@@ -710,7 +704,6 @@ pub enum CollectionCommand {
         /// Local account id, or else its display name.
         #[arg(value_parser = quiet::<AccountRef>())]
         account: AccountRef,
-        /// One kind.
         #[arg(long, value_name = "KIND", value_parser = quiet::<CollectionKindName>())]
         kind: Option<CollectionKindName>,
     },
@@ -720,13 +713,12 @@ pub enum CollectionCommand {
 #[derive(Debug, Subcommand)]
 pub enum CornerstoneCommand {
     /// Save a trv-cornerstone/1 file (trvcap cornerstone) as a new revision of a player's
-    /// slot, which the slot's next claim raises; refused while that slot's cornerstone stands in
-    /// a world. trvctl reads the file and sends its text.
+    /// slot, which is built the next time the slot is claimed. Refused while that slot's
+    /// cornerstone is placed in a world. trvctl reads the file and sends its text.
     Import {
         /// Local account id, or else its display name.
         #[arg(value_parser = quiet::<AccountRef>())]
         account: AccountRef,
-        /// The file.
         file: PathBuf,
         /// The slot, 0 to 3; the player's selected slot without it.
         #[arg(long, value_name = "N", value_parser = clap::value_parser!(u8).range(0..=3))]
@@ -814,7 +806,6 @@ pub enum MetricsCommand {
         account: AccountRef,
         /// The counter's name, such as BoxesOpened or DragonSouls4, or its number.
         metric: String,
-        /// Its value.
         value: i64,
     },
 }
@@ -934,7 +925,7 @@ pub enum BoardsCommand {
         #[arg(long)]
         last: bool,
     },
-    /// Remove a leaderboard's scores of this period, every player's or one's.
+    /// Remove a leaderboard's scores for the current period, for every player or for one.
     Clear {
         /// The board's id.
         #[arg(allow_negative_numbers = true)]
@@ -981,7 +972,7 @@ pub enum ChallengeCommand {
         #[arg(long, value_name = "N")]
         minutes: Option<u32>,
     },
-    /// End the run on now; a scheduled one stays off until its own end.
+    /// End the current run. A scheduled run stays off until its scheduled end.
     Stop,
 }
 
@@ -1077,7 +1068,7 @@ pub enum ClubCommand {
         /// The club's id, or else its name.
         club: String,
     },
-    /// Disband a club as its Master would: its members are told, and its rows and its world stay
+    /// Disband a club as its Master would. Its members are notified, and its rows and world stay
     /// in the store.
     Disband {
         /// The club's id, or else its name.
@@ -1105,7 +1096,7 @@ pub enum ClubCommand {
 /// `crafting` verbs.
 #[derive(Debug, Subcommand)]
 pub enum CraftingCommand {
-    /// Set a player's skill in one profession, told at once to a player in a world.
+    /// Set a player's skill in one profession; a player in a world sees it at once.
     Skill {
         /// Local account id, or else its display name.
         #[arg(value_parser = quiet::<AccountRef>())]
@@ -1113,7 +1104,6 @@ pub enum CraftingCommand {
         /// The profession: gardening, ringcrafting, runecrafting, crystallogy, mysticism,
         /// martial_arts or gearcrafting.
         profession: String,
-        /// The skill.
         skill: u32,
     },
 }
@@ -1212,7 +1202,6 @@ pub enum WalletCommand {
         /// Local account id, or else its display name.
         #[arg(value_parser = quiet::<AccountRef>())]
         account: AccountRef,
-        /// The currency.
         currency: Currency,
         /// How much; below 0 takes it back.
         #[arg(
@@ -1290,8 +1279,7 @@ pub enum GearCommand {
         style: Option<StyleName>,
         /// Skip the game's rules (an admin's override): a stat the piece does not roll, an amount
         /// outside its range, a fixed piece's rarity, light below Crystal, another type's style,
-        /// more stats than it holds. Only what is given skips them; what is rolled still follows
-        /// them.
+        /// more stats than it holds.
         #[arg(long)]
         force: bool,
     },
@@ -1337,7 +1325,7 @@ pub enum GemCommand {
         #[arg(long, value_name = "WORDS", value_parser = quiet::<ItemQuery>())]
         ability: Option<ItemQuery>,
         /// The tier: with ELEMENT or no GEM, the gem's (1 to 12 for plain gems, 109 to 112 for
-        /// empowered ones; a cosmic gem's tier 11 is also its 53); else the tier the gem gets
+        /// empowered ones). A cosmic gem's tier 11 is also its 53. Else the tier the gem gets
         /// instead of its own.
         #[arg(
             long,
@@ -1451,7 +1439,7 @@ pub enum AuthCommand {
         account: Option<AccountRef>,
     },
     /// Issue a ticket for an account as the login endpoint signs one, bound to no address, and
-    /// write it to a file (mode 0600) for a test client's -T; it logs in as the account until it
+    /// write it to a file (mode 0600) for a test client's -T. It logs in as the account until it
     /// expires or is revoked.
     Ticket {
         /// Local account id, or else its display name.
@@ -1489,10 +1477,9 @@ pub enum AccountCommand {
         #[arg(value_parser = quiet::<AccountRef>())]
         account: AccountRef,
     },
-    /// Rename an account's player by the game's name rules (3 to 19 letters, digits or '_', held
-    /// by no other account whatever the letter case), or with --next-login free its name for the
-    /// player to choose at its next login. A player online logs off to come back under it.
-    /// Audited.
+    /// Rename an account's player by the game's name rules: 3 to 19 letters, digits or '_', held
+    /// by no other account whatever the letter case. Or with --next-login free its name for the
+    /// player to choose at its next login.
     Rename {
         /// Local account id, or else its display name.
         #[arg(value_parser = quiet::<AccountRef>())]
@@ -1525,9 +1512,9 @@ pub enum AccountCommand {
         #[arg(long, value_name = "N", value_parser = quiet::<DisplayName>())]
         name: Option<DisplayName>,
     },
-    /// Make a one-use code that sets an existing account's login (a Glyph-era account's first):
-    /// its player types a new login name and password in the game's login window, then this code
-    /// in the box that opens, and keeps the account's profile. Shown this once.
+    /// Make a one-use code that sets an existing account's login (a Glyph-era account's first).
+    /// Its player types a new login name and password in the game's login window, then this code
+    /// in the box that opens. It keeps the account's profile. Shown this once.
     SetupCode {
         /// Local account id, or else its display name.
         #[arg(value_parser = quiet::<AccountRef>())]
@@ -1536,9 +1523,9 @@ pub enum AccountCommand {
         #[arg(long, default_value_t = 7, value_name = "D")]
         days: u32,
     },
-    /// Make a one-use reset code for an account whose player forgot its password: the player
+    /// Make a one-use reset code for an account whose player forgot its password. The player
     /// types its login name and a new password in the game's login window, then this code in the
-    /// box that opens, and the new password is set. Shown this once.
+    /// box that opens. The new password is set. Shown this once.
     PasswordReset {
         /// Local account id, or else its display name.
         #[arg(value_parser = quiet::<AccountRef>())]
@@ -1548,8 +1535,8 @@ pub enum AccountCommand {
         days: u32,
     },
     /// Make an account's player staff (privilege 400, which the client needs to open a community
-    /// chest), a developer (1000, which its extended `/club` commands need) or a player again
-    /// (100); audited, and seen at once by a player in a world.
+    /// chest). Or make it a developer (1000, which its extended `/club` commands need) or a
+    /// player again (100). Audited, and seen at once by a player in a world.
     Privilege {
         /// Local account id, or else its display name.
         #[arg(value_parser = quiet::<AccountRef>())]
@@ -1558,10 +1545,9 @@ pub enum AccountCommand {
         #[arg(value_enum)]
         level: Privilege,
     },
-    /// Turn an account's all-collections test switch on (`all`: every collectable but the
-    /// recipes and the badges play earns) or off (`earned`, the default: what the game gives
-    /// every player and what it earned); its own collectables are kept either way. Audited, and
-    /// seen at once by a player in a world.
+    /// Turn an account's all-collections test switch on (`all`: every collectable except recipes
+    /// and the badges earned through play) or off (`earned`, the default: what the game gives
+    /// every player plus what the account earned).
     Collections {
         /// Local account id, or else its display name.
         #[arg(value_parser = quiet::<AccountRef>())]
@@ -1572,8 +1558,7 @@ pub enum AccountCommand {
     },
     /// Wipe an account's profile (characters, inventory, collections and owned classes,
     /// profile metadata, held items) after snapshotting it; its next login starts from the
-    /// generic profile with the starter class. Cornerstones are kept; refused while the account
-    /// is online. Requires --yes.
+    /// generic profile with the starter class.
     ResetProfile {
         /// Local account id, or else its display name.
         #[arg(value_parser = quiet::<AccountRef>())]
@@ -1799,8 +1784,7 @@ pub enum WorldCommand {
     },
     /// Place an object as the server's, at a block cell of a loaded world: a placeable item's
     /// object (placeable/chest_community) or the object itself, through the protection checks a
-    /// stamp passes, audited. For what the game refuses a player there (a community chest on a
-    /// public world).
+    /// stamp passes, audited.
     Place {
         /// World id or name.
         world: WorldRef,
@@ -1908,9 +1892,7 @@ pub enum CollectionsMode {
 /// A currency of the store.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
 pub enum Currency {
-    /// Credits.
     Credits,
-    /// Cubits.
     Cubits,
 }
 
@@ -1919,7 +1901,6 @@ pub enum Currency {
 pub enum OnOff {
     /// On.
     On,
-    /// Off.
     Off,
 }
 
@@ -2054,7 +2035,7 @@ pub enum ActionArg {
     },
     /// Shoot once where it faces.
     Shoot,
-    /// Fight the nearest living mob it sees, then the next, until told to stop.
+    /// Fight the nearest living mob the puppet sees, then the next one, until stopped.
     Fight,
     /// Walk after an entity (a player or a mob), or a player by name.
     Follow {
@@ -2095,22 +2076,20 @@ pub enum ActionArg {
         #[arg(long)]
         world: bool,
     },
-    /// Jump where it stands.
+    /// Jump in place.
     Jump,
     /// Play an emote: sit, stand, wave, sleep, dance, laugh, shrug, cry, pose or bow.
     Emote {
-        /// The emote.
         #[arg(value_name = "EMOTE", value_parser = quiet::<Emote>())]
         emote: Emote,
     },
     /// Switch to a class, by its file stem (knight, icemage, ...), granting it to the account
     /// first when it does not own it.
     Class {
-        /// The class.
         #[arg(value_name = "CLASS", value_parser = quiet::<ClassName>())]
         class: ClassName,
     },
-    /// Walk about at random near where it stands, until told otherwise.
+    /// Walk around at random near the current position, until given another action.
     Wander {
         /// How far from its spot, in blocks (above 0, at most 32).
         #[arg(value_name = "BLOCKS", default_value_t = 6.0)]
@@ -2304,9 +2283,9 @@ fn parse_xyz(text: &str) -> Result<[i32; 3], String> {
     Ok([coordinate(x)?, coordinate(y)?, coordinate(z)?])
 }
 
-/// A value parser whose errors never repeat the rejected value, for Glyph ids and names, and for
-/// account and token arguments where a Glyph id or an email may be pasted by mistake: none of
-/// them may be echoed into terminals or logs.
+/// A value parser whose errors never repeat the rejected value. It is for Glyph ids and names,
+/// and for account and token arguments where a Glyph id or an email may be pasted by mistake.
+/// None of them may be echoed into terminals or logs.
 #[derive(Debug)]
 pub struct Quiet<T>(PhantomData<fn() -> T>);
 
@@ -2360,7 +2339,7 @@ mod tests {
     }
 
     #[test]
-    fn an_accounts_privilege_is_staff_or_player() {
+    fn privilege_is_staff_or_player() {
         let parsed = Cli::try_parse_from(["trvctl", "account", "privilege", "3", "staff"]).unwrap();
         assert!(matches!(
             parsed.command,
@@ -2427,7 +2406,7 @@ mod tests {
     }
 
     #[test]
-    fn world_pvp_takes_a_world_and_on_or_off() {
+    fn parses_world_pvp() {
         for (word, state) in [("on", OnOff::On), ("off", OnOff::Off)] {
             let cli = Cli::try_parse_from(["trvctl", "world", "pvp", "hub", word]).unwrap();
             match cli.command {
@@ -2443,7 +2422,7 @@ mod tests {
     }
 
     #[test]
-    fn world_protection_takes_a_world_and_on_or_off() {
+    fn parses_world_protection() {
         for (word, state) in [("on", OnOff::On), ("off", OnOff::Off)] {
             let cli = Cli::try_parse_from(["trvctl", "world", "protection", "1", word]).unwrap();
             match cli.command {

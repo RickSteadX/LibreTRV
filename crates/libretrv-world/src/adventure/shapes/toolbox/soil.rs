@@ -1,16 +1,14 @@
-//! The soil tree (design wg2 2.1): a column's grass plus dirt (snow plus permafrost in the tundra,
-//! sand plus dirt in the isles) is `floor(sampler(simplex, scale 100, out 4..12))` at its absolute
-//! block `(x, z)`, no seed: exact on 95.5 to 100 % of the official columns of 20 of the 25 paths
-//! (OBSERVED, the surveys and their review). The spires take an offset variant: the same value
-//! moved before the floor (`floor(v + 0.77)`, exact or one deeper on 99.8 %).
+//! The soil tree: a column's grass plus dirt (snow plus permafrost in the tundra, sand plus dirt
+//! in the isles). It's `floor(sampler(simplex, scale 100, out 4..12))` at its absolute block `(x,
+//! z)`, no seed. It's exact on 95.5 to 100 % of official columns on most paths, not all.
 
 use std::sync::LazyLock;
 
 use super::noise::{Sampler, simplex_sampler};
 use crate::adventure::shapes::data::Soil;
 
-/// The tree: the exe's default `sampler` of a default `simplex`, out 4 to 12 (FACT, the node
-/// defaults; OBSERVED, its fit).
+/// The tree: the exe's default `sampler` of a default `simplex`, out 4 to 12 (the node
+/// defaults, which fit the capture).
 static TREE: LazyLock<Sampler> = LazyLock::new(|| simplex_sampler(1, 100.0, 4.0, 12.0));
 
 /// The tree's value at the block column `(x, z)`, before the floor: 4 to 12.
@@ -50,7 +48,7 @@ mod tests {
     ];
 
     #[test]
-    fn the_tree_gives_the_exe_ports_values_and_the_offset_deepens_it() {
+    fn soil_tree_matches_exe() {
         for (x, z, bits) in TREE_BITS {
             let v = tree(x, z);
             assert_eq!(v.to_bits(), bits, "{x} {z}");

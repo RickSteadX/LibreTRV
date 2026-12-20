@@ -1,6 +1,7 @@
--- Schema version 34 (clubs wave 1, part G): a club's Club HQ opt-out (`SetAllowInClubHQ`) and its world's own name
--- (`/renameworld`, NULL for the club's name); each club account's last primary-club change, Unix seconds (the 24 h
--- primary cooldown, kept over a restart); each member's last time online seeded; and the old rank defaults pinned.
+-- Schema version 34: a club's Club HQ opt-out (`SetAllowInClubHQ`) and its world's name
+-- (`/renameworld`, NULL for the club's name); each club account's last primary-club change, Unix
+-- seconds (the 24 h primary cooldown, kept over a restart); each member's last time online seeded;
+-- and the old rank defaults pinned.
 ALTER TABLE clubs ADD COLUMN hq_opt_out INTEGER NOT NULL DEFAULT 0 CHECK (hq_opt_out IN (0, 1));
 ALTER TABLE clubs ADD COLUMN world_name TEXT CHECK (world_name IS NULL OR length(world_name) BETWEEN 1 AND 30);
 

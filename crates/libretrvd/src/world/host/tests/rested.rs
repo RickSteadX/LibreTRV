@@ -40,10 +40,10 @@ fn paid(percent: f64) -> u64 {
     u64::from(xp.slowed(f64::from(xp.kill[0]) * (1.0 + percent / 100.0)))
 }
 
-/// A new account's pool is full: its kill pays ×3 (+200 %), and after 10 minutes of play ×2.67
+/// A new account's pool is full: its kill pays * 3 (+200 %), and after 10 minutes of play * 2.67
 /// (+167 %).
 #[test]
-fn a_full_pool_pays_a_kill_three_times_and_two_and_two_thirds_after_ten_minutes() {
+fn full_pool_triples_kill_xp() {
     let mut f = Fixture::new();
     adventure(&mut f);
     let alice = f.account("Alice");
@@ -59,7 +59,7 @@ fn a_full_pool_pays_a_kill_three_times_and_two_and_two_thirds_after_ten_minutes(
 /// 30 minutes in the hub drain nothing and pay nothing: the pool is full at the next world's
 /// kill.
 #[test]
-fn thirty_minutes_in_the_hub_drain_nothing() {
+fn hub_time_drains_nothing() {
     let mut f = Fixture::new();
     let alice = f.account("Alice");
     let _ = f.join(1, alice, 41);
@@ -77,7 +77,7 @@ fn thirty_minutes_in_the_hub_drain_nothing() {
 
 /// 12 hours away refill a spent pool to its 60 minutes.
 #[test]
-fn twelve_hours_away_refill_a_spent_pool() {
+fn twelve_hours_refill_pool() {
     let mut f = Fixture::new();
     adventure(&mut f);
     let alice = f.account("Alice");

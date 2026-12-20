@@ -1,15 +1,8 @@
-//! The TRV Marketplace's rules, the five `prefabs/auction/*` files the client loads too (FACT,
-//! the loader `FUN_14054c410`): the currencies a listing may ask
-//! (`currency`, flux alone in 103-457), the items listed though untransferable (`whitelist`, the
-//! Credit Pouch) and those never listed though transferable (`blacklist`, the Worldlink Portal),
-//! the search's categories (`category`) and the listing fee and sale cut (`tax`).
-//!
-//! | File | Fields | [`Auction`] |
-//! |---|---|---|
-//! | `currency` | 0 item paths | `currencies` |
-//! | `whitelist`, `blacklist` | 0 item paths | `whitelist`, `blacklist` |
-//! | `category` | 0 `KCollectionType` ids, 1 `KItemCategory` ids | `categories` |
-//! | `tax` | 0 the cut in percent (a double), 1 to 5 the fee curve's points (ints) | [`Tax`] |
+//! The TRV Marketplace's rules, the five `prefabs/auction/*` files the client loads too (the
+//! loader `FUN_14054c410`). They hold the currencies a listing may ask (`currency`, flux alone
+//! in 103-457). They hold the items listed though untransferable (`whitelist`, the Credit Pouch)
+//! and those never listed though transferable (`blacklist`, the Worldlink Portal). Last are the
+//! search's categories (`category`) and the listing fee and sale cut (`tax`).
 
 use super::catalog::strings;
 use super::effects::{double, whole, wholes};
@@ -19,21 +12,21 @@ use crate::{Error, Install};
 /// The folder of the Marketplace's files.
 pub const AUCTION_DIR: &str = "prefabs/auction";
 
-/// The highest total price a listing may ask, and the fee curve's highest point (FACT
-/// `FUN_1405ff7c0` and the loader's clamp, the SWF's `MAX_SELL_PRICE`).
+/// The highest total price a listing may ask, and the fee curve's highest point
+/// (`FUN_1405ff7c0` and the loader's clamp, the SWF's `MAX_SELL_PRICE`).
 pub const MAX_PRICE: i32 = 50_000_000;
 
-/// The tax file of 103-457 (FACT dump:8684): the cut and the fields 1 to 5,
+/// The tax file of 103-457 (dump:8684): the cut and the fields 1 to 5,
 /// each field the install's file lacks taking its value here.
 const TAX_FILE: (f64, [i32; 5]) = (10.0, [25, 32_500, 750, 3_000, 20_000_000]);
 
-/// The Marketplace's files, read (module docs); empty lists and the 103-457 tax when the install
+/// The Marketplace's files, read; empty lists and the 103-457 tax when the install
 /// lacks them.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Auction {
     /// `currency` field 0: the currencies a listing may ask, item paths.
     pub currencies: Vec<String>,
-    /// `whitelist` field 0: items listed whatever the other rules say (FACT `FUN_14054c0c0`).
+    /// `whitelist` field 0: items listed whatever the other rules say (`FUN_14054c0c0`).
     pub whitelist: Vec<String>,
     /// `blacklist` field 0: items never listed.
     pub blacklist: Vec<String>,
@@ -58,10 +51,6 @@ impl Default for Auction {
 
 impl Auction {
     /// Reads the five files; a missing file leaves its part at the default.
-    ///
-    /// # Errors
-    ///
-    /// [`Error`] when a file that is there cannot be read.
     pub fn load(install: &Install) -> Result<Self, Error> {
         let read = |name: &str| -> Result<Option<Vec<u8>>, Error> {
             let path = format!("{AUCTION_DIR}/{name}.binfab");
@@ -111,8 +100,8 @@ impl Auction {
     }
 }
 
-/// The listing fee and the sale cut, as the client's loader clamps the tax file (FACT
-/// `FUN_14054c410`).
+/// The listing fee and the sale cut, as the client's loader clamps the tax file
+/// (`FUN_14054c410`).
 #[derive(Debug, Clone, PartialEq)]
 pub struct Tax {
     /// Field 0, clamped to 0 to 100 and rounded to two decimals: the cut of a sale, in percent.
@@ -124,9 +113,9 @@ pub struct Tax {
 
 impl Tax {
     /// The tax of a file whose field 0 is `cut` and fields 1 to 5 are `fields`, clamped as the
-    /// loader clamps them (FACT `FUN_14054c410`, its comparisons kept: t2's is unsigned):
-    /// t0 = f1; t1 = f1 when f2 is below it, else f2 at most [`MAX_PRICE`]; t2 = f3, or t0 when
-    /// f3 is below it; t3 = f4 within t2 and t1; t4 = f5.
+    /// loader clamps them (`FUN_14054c410`). Its comparisons are kept: t2's is unsigned. t0 =
+    /// f1. t1 = f1 when f2 is below it, else f2 at most [`MAX_PRICE`]. t2 = f3, or t0 when f3
+    /// is below it. t3 = f4 within t2 and t1. t4 = f5.
     #[must_use]
     pub fn from_file(cut: f64, fields: [i32; 5]) -> Self {
         let [f1, f2, f3, f4, f5] = fields;
@@ -151,10 +140,9 @@ impl Tax {
         }
     }
 
-    /// The fee to list for `price` in all (FACT `FUN_14054c2f0`, bit for bit): the cubic curve
-    /// through t0, t2, t3 and t1 at x = (price − 1) / (t4 − 1), clamped to 0 to 1, each of its
-    /// lerps truncated to an int as the exe's are. Price 1 costs 25, 20,000,000 and more 32,500
-    /// with the 103-457 file.
+    /// The fee to list for `price` in all (`FUN_14054c2f0`, bit for bit). It is the cubic
+    /// curve through t0, t2, t3 and t1 at x = (price - 1) / (t4 - 1), clamped to 0 to 1. Each
+    /// of its lerps is truncated to an int as the exe's are.
     #[must_use]
     pub fn fee(&self, price: i64) -> i64 {
         let int = |value: i64| {
@@ -175,8 +163,8 @@ impl Tax {
         i64::from(lerp(ab, bc))
     }
 
-    /// The Marketplace's cut of a sale for `price`, truncated: price × (cut × 0.01), the exe's
-    /// order (FACT `FUN_1405ffe40`, `FUN_14054be60`). 100 of 1,000 and 0 of 1 at 10 %.
+    /// The Marketplace's cut of a sale for `price`, truncated: price * (cut * 0.01), the exe's
+    /// order (`FUN_1405ffe40`, `FUN_14054be60`). 100 of 1,000 and 0 of 1 at 10 %.
     #[must_use]
     pub fn cut(&self, price: i64) -> i64 {
         // Prices stay below 2^31, so the casts lose nothing.

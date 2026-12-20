@@ -1,35 +1,5 @@
 //! Blueprint stamps: an admin's `!stamp` places one of the game's blueprints into the world as
 //! blocks, and `!unstamp` takes the last one back ([`crate::chat`]).
-//!
-//! # From voxels to blocks
-//!
-//! [`plan_stamp`] turns a decoded blueprint (`libretrv_content::blueprint`) into the blocks of a
-//! stamp:
-//!
-//! - Anchor voxels (`libretrv_content::tables::ANCHOR_TYPES`, which carry the blueprint's placed
-//!   objects) and the internal markers ([`MARKER_KINDS`]: 38 trigger, 39 deco placeholder) are
-//!   left out as blocks. The blueprint's entities, its placed objects, become objects of the stamp:
-//!   each record that names a prefab (`BlueprintEntity::prefab_path`, the rule of
-//!   docs/research/s9-map-columns.md section 14) on its anchor's cell, facing as the anchor
-//!   voxel's `w` bits 3 and 4 say (`blueprint::anchor_object_turns`, OBSERVED) turned with the
-//!   stamp ([`QuarterTurn::object_turns`]). Bare records are counted and left out.
-//! - Every other voxel becomes the catalog block `libretrv_world::BlockCatalog::nearest` picks for
-//!   its material, the one place of that rule (docs/research/s9-map-columns.md section 13). A
-//!   voxel no block stands for is left out and counted.
-//! - A blueprint's voxels sit relative to its model origin (FACT-P4: v5 `pos` plus the local cell;
-//!   v3 and v4 store origin-relative cells). The stamp turns them a [`QuarterTurn`] about the
-//!   vertical axis through the origin, then moves the origin to the stamp's.
-//! - A blueprint stores only its solid voxels, so a stamp places blocks and clears nothing.
-//! - At most [`MAX_STAMP_VOXELS`] blocks; a larger blueprint is refused whole.
-//!
-//! # Where a stamp goes
-//!
-//! At the admin's feet, facing its yaw: the origin's height is the admin's feet, so the
-//! blueprint's floor (y 0, the bottom of 489 of the 966 `e_` pieces, OBSERVED) stands on the ground
-//! the admin stands on, and the turned blueprint lies [`STAMP_GAP`] blocks in front of the admin,
-//! centred on its line of sight ([`front_origin`]; ours, so that the admin is not walled in).
-//! Without a turn in the command the blueprint turns with the admin: its +z, forward (INFERRED,
-//! docs/research/p4-content-formats.md section 2.6), points where the admin looks.
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
@@ -40,15 +10,14 @@ use libretrv_content::blueprint::{self, Blueprint};
 use libretrv_content::tables::ANCHOR_TYPES;
 use libretrv_world::{Block, BlockCatalog, BlockChange, BlockPos, ObjectSpec, voxel_material};
 
-/// Most blocks one stamp places: libretrv-world's [`libretrv_world::MAX_STAMP_CELLS`], 65,536 (ours).
+/// Most blocks one stamp places: libretrv-world's [`libretrv_world::MAX_STAMP_CELLS`], 65,536.
 pub(crate) const MAX_STAMP_VOXELS: usize = libretrv_world::MAX_STAMP_CELLS;
 
 /// Internal blueprint kinds a stamp leaves out besides the anchors: 38 trigger and 39 deco
-/// placeholder (P4's names, docs/research/p4-content-formats.md section 5; both are markers the
-/// game does not draw, INFERRED).
+/// placeholder (P4's names). Both are presumably markers the game doesn't draw.
 pub(crate) const MARKER_KINDS: [u16; 2] = [38, 39];
 
-/// How far in front of the admin's feet a stamp begins, in blocks; ours.
+/// How far in front of the admin's feet a stamp begins, in blocks.
 pub(crate) const STAMP_GAP: i32 = 2;
 
 /// Where the install keeps its blueprints.
@@ -57,7 +26,7 @@ pub(crate) const BLUEPRINT_PATTERN: &str = "blueprints/**/*.blueprint";
 /// The file extension of a blueprint.
 const EXTENSION: &str = ".blueprint";
 
-/// A turn about the vertical axis, a multiple of 90 degrees. INFERRED: yaw 0 faces +z and grows
+/// A turn about the vertical axis, a multiple of 90 degrees. Yaw 0 is taken to face +z and grow
 /// towards +x (as `crate::world::host::object_place`), so a quarter turn takes +z to +x.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum QuarterTurn {
@@ -88,7 +57,7 @@ impl QuarterTurn {
         }
     }
 
-    /// The quarter turn nearest a yaw in radians (module docs); 0 for a yaw that is not finite.
+    /// The quarter turn nearest a yaw in radians; 0 for a yaw that is not finite.
     pub(crate) fn of_yaw(yaw: f32) -> Self {
         if !yaw.is_finite() {
             return Self::R0;
@@ -103,8 +72,8 @@ impl QuarterTurn {
         }
     }
 
-    /// The turn as a placed object's quarter turns, each −90° of yaw (`crate::protocol::placed_object_yaw`),
-    /// while this turn's quarters are +90° (INFERRED, module docs).
+    /// The turn as a placed object's quarter turns, each -90 degrees of yaw (`crate::protocol::placed_object_yaw`),
+    /// while this turn's quarters are +90 degrees.
     pub(crate) fn object_turns(self) -> u8 {
         match self {
             Self::R0 => 0,
@@ -138,7 +107,7 @@ pub(crate) struct StampPlan {
     pub(crate) stand_ins: usize,
     /// The blueprint's entity records, its placed objects.
     pub(crate) entities: usize,
-    /// The records that name a prefab, as objects of the stamp, in record order (module docs).
+    /// The records that name a prefab, as objects of the stamp, in record order.
     pub(crate) objects: Vec<ObjectSpec>,
 }
 
@@ -151,18 +120,12 @@ pub(crate) enum PlanError {
     OutOfRange,
 }
 
-/// Whether a stamp leaves out voxels of `kind` (module docs).
+/// Whether a stamp leaves out voxels of `kind`.
 pub(crate) fn skips(kind: u16) -> bool {
     ANCHOR_TYPES.contains(&i64::from(kind)) || MARKER_KINDS.contains(&kind)
 }
 
-/// The blocks that stamp `blueprint` with its model origin at `origin`, turned by `rotation`
-/// (module docs).
-///
-/// # Errors
-///
-/// [`PlanError::TooLarge`] for more than [`MAX_STAMP_VOXELS`] blocks to place,
-/// [`PlanError::OutOfRange`] when one would lie outside the `i32` range.
+/// The blocks that stamp `blueprint` with its model origin at `origin`, turned by `rotation`.
 pub(crate) fn plan_stamp(
     blueprint: &Blueprint,
     origin: [i32; 3],
@@ -257,7 +220,7 @@ pub(crate) fn turned_extent(
 }
 
 /// The model origin that puts a blueprint whose turned voxels fill `extent` in front of the feet
-/// at `feet`, facing `facing` (module docs): its origin's height at the feet, its near side
+/// at `feet`, facing `facing`: its origin's height at the feet, its near side
 /// [`STAMP_GAP`] blocks ahead, centred across. `None` outside the `i32` range.
 pub(crate) fn front_origin(
     feet: [i32; 3],
@@ -392,7 +355,7 @@ impl Eq for Loaded {}
 
 /// The stamp turn of a framework placed with `SetPlacement`'s `rotation`: the inverse of
 /// [`QuarterTurn::object_turns`] of its quarter turns, so that it turns as an object placed with
-/// the same int does (INFERRED, `crate::world::build`'s frameworks).
+/// the same int does.
 pub(crate) fn framework_turn(rotation: i64) -> QuarterTurn {
     match super::build::quarter_turns(rotation) {
         1 => QuarterTurn::R270,
@@ -403,7 +366,7 @@ pub(crate) fn framework_turn(rotation: i64) -> QuarterTurn {
 }
 
 /// The blueprint `name` of `blueprints`, read off the async runtime for a framework; `None` when
-/// there are none or it does not read (logged).
+/// there are none or it doesn't read (logged).
 pub(crate) async fn load_framework(
     blueprints: Option<Arc<Blueprints>>,
     name: String,
@@ -643,7 +606,7 @@ mod tests {
     }
 
     #[test]
-    fn voxels_become_the_nearest_blocks_and_anchors_and_markers_stay_out() {
+    fn voxels_map_to_nearest_blocks() {
         let shape = blueprint(
             vec![
                 voxel([0, 0, 0], 21, [250, 0, 0], 0),
@@ -688,7 +651,7 @@ mod tests {
     }
 
     #[test]
-    fn entities_become_objects_on_their_anchors_turned_with_the_stamp() {
+    fn entities_become_turned_objects() {
         let mut shape = blueprint(
             vec![
                 voxel([0, 0, 0], 21, [250, 0, 0], 0),
@@ -739,7 +702,7 @@ mod tests {
     }
 
     #[test]
-    fn turns_go_about_the_origin_and_the_yaw_picks_the_nearest() {
+    fn yaw_snaps_to_nearest_turn() {
         let arrow = blueprint(
             vec![
                 voxel([0, 0, 0], 21, [255, 0, 0], 0),
@@ -791,7 +754,7 @@ mod tests {
     }
 
     #[test]
-    fn a_stamp_lies_in_front_of_the_admin_whichever_way_it_looks() {
+    fn stamp_lands_in_front() {
         // A 5 wide (x), 3 deep (z) footprint from x -2 and z 0.
         let extent = ([-2, 0, 0], [2, 4, 2]);
         let feet = [100, 85, 50];
@@ -870,7 +833,7 @@ mod tests {
     }
 
     #[test]
-    fn the_index_finds_stems_without_regard_to_case_and_lists_by_prefix() {
+    fn index_finds_stems_any_case() {
         let index = BlueprintIndex::from_paths([
             "blueprints/a/e_f_castle_01.blueprint",
             "blueprints/b/E_F_Castle_01.blueprint",
@@ -921,7 +884,7 @@ mod tests {
     }
 
     #[test]
-    fn the_owners_castle_plans_from_the_install() {
+    fn owner_castle_plans_from_install() {
         let Some(root) = install_root() else {
             return;
         };
@@ -941,8 +904,7 @@ mod tests {
         let extent = turned_extent(&castle, rotation).unwrap();
         let origin = front_origin([100, 85, 100], QuarterTurn::R0, extent).unwrap();
         let plan = plan_stamp(&castle, origin, rotation, &content.blocks).unwrap();
-        // Counts only (docs/research/s9-map-columns.md section 13 on 103-455: 38,292 solid
-        // voxels, all colour blocks).
+        // Counts only (on 103-455: 38,292 solid voxels, all colour blocks).
         assert_eq!(
             plan.cells.len() + plan.skipped + plan.unmapped,
             castle.voxels.len()
@@ -954,7 +916,7 @@ mod tests {
     }
 
     #[test]
-    fn a_fixed_set_loads_and_lists_by_name() {
+    fn fixed_set_lists_by_name() {
         let set = Blueprints::from_blueprints([
             ("Tower", blueprint(Vec::new(), 0)),
             ("tower", blueprint(Vec::new(), 3)),
@@ -981,7 +943,7 @@ mod tests {
     }
 
     #[test]
-    fn the_install_is_kept_open_only_while_a_use_holds_it() {
+    fn install_open_only_while_used() {
         use libretrv_content::{inflate, trv_hash, varint};
         let dir = tempfile::tempdir().unwrap();
         let folder = dir.path().join("blueprints");

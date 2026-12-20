@@ -1,11 +1,6 @@
-//! Glyph auth tickets: parsing the identity out of one, minting placeholder tickets for our own test
+//! Glyph auth tickets: parsing the identity out of one, minting placeholder tickets for the test
 //! client and for redacted captures, and the tickets trvd issues and signs itself
 //! ([`mint_signed_ticket`], [`verify_signed_ticket`]).
-//!
-//! A ticket is an optional `Signature: <base64>` line followed by an `authTicket` XML document
-//! (docs/research/glyph-ticket-and-handoff.md section 2). The parser is re-derived from that note and the
-//! game binary's element names; no prior-art parser code is used. Ticket text is a session secret: nothing
-//! here logs it, and errors never quote it.
 
 use std::fmt;
 
@@ -35,12 +30,7 @@ pub const TICKET_LIFETIME: Duration = Duration::hours(48);
 pub enum TicketError {
     /// The XML is malformed.
     #[error("ticket XML is malformed (line {line}, column {column})")]
-    Xml {
-        /// Line of the problem.
-        line: u32,
-        /// Column of the problem.
-        column: u32,
-    },
+    Xml { line: u32, column: u32 },
     /// The root element is not `authTicket`.
     #[error("ticket root element is not authTicket")]
     NotATicket,
@@ -75,7 +65,7 @@ impl fmt::Debug for TicketParts<'_> {
     }
 }
 
-/// What our servers need from a ticket. The account id and email identify the player; neither appears in
+/// What trvd needs from a ticket. The account id and email identify the player; neither appears in
 /// [`fmt::Debug`] output.
 #[derive(Clone)]
 pub struct TicketIdentity {
@@ -148,7 +138,7 @@ impl GlyphTicket {
     }
 
     /// Parses the identity out of a ticket text (signature line optional, never verified: the official AS
-    /// checks signatures, our servers accept tickets on identity alone).
+    /// checks signatures, trvd accepts tickets on identity alone).
     pub fn parse(text: &str) -> Result<TicketIdentity, TicketError> {
         let parts = Self::split(text);
         let doc = roxmltree::Document::parse(parts.xml).map_err(|err| {
@@ -204,8 +194,7 @@ impl GlyphTicket {
 
 /// Values of a ticket text that identify the session or the player and may reappear elsewhere in a
 /// capture, so that the redactor can scrub them there too: the signature, the ticket's `<token>` and the
-/// client's public `<ipAddress>`. The account id and email come from [`GlyphTicket::parse`]. Empty when the
-/// XML does not parse.
+/// client's public `<ipAddress>`.
 pub(crate) fn scrub_candidates(text: &str) -> Vec<Secret<String>> {
     signature_and_ticket_values(text, &["token", "ipAddress"])
 }
@@ -254,7 +243,7 @@ fn child_text<'a>(node: roxmltree::Node<'a, '_>, name: &str) -> Option<&'a str> 
         .filter(|t| !t.is_empty())
 }
 
-/// A minted placeholder ticket: our own signature placeholder and an `authTicket` XML that satisfies the
+/// A minted placeholder ticket: a placeholder signature and an `authTicket` XML that satisfies the
 /// real client's parser (every element it requires is present and non-empty).
 #[derive(Clone)]
 pub struct LocalTicket {
@@ -342,11 +331,9 @@ fn xml_escape(text: &str) -> String {
     out
 }
 
-/// Mints a placeholder ticket for our own test client (or a redacted capture), in the shape of the
-/// research note's section 2.5 sample: every element the real client requires, `ACTIVE` status, the
-/// `TROVELIVE` opt-in, placeholder token and signature. The login and modification dates are
-/// [`TICKET_LIFETIME`] before `expiry`. Only our own servers accept it: the signature is a placeholder and
-/// nothing minted here is ever sent to official servers.
+/// Mints a placeholder ticket for the test client (or a redacted capture) with every element the
+/// real client requires, `ACTIVE` status, the `TROVELIVE` opt-in, placeholder token and
+/// signature.
 pub fn mint_local_ticket(account_id: u64, email: &str, expiry: OffsetDateTime) -> LocalTicket {
     let issued = expiry.checked_sub(TICKET_LIFETIME).unwrap_or(expiry);
     let fields = TicketFields {
@@ -365,7 +352,7 @@ pub fn mint_local_ticket(account_id: u64, email: &str, expiry: OffsetDateTime) -
 }
 
 /// `accountStatus` of a ticket the client logs in with; any other value makes it show "You are
-/// not authorized to play this game" and stay at its login window (OBSERVED, spike S0).
+/// not authorized to play this game" and stay at its login window (spike S0).
 pub const ACTIVE: &str = "ACTIVE";
 
 /// What a ticket says, as [`mint_local_ticket`] and [`mint_signed_ticket`] write it.
@@ -374,7 +361,7 @@ pub struct TicketFields<'a> {
     /// `account/accountId`: the client account id.
     pub account_id: u64,
     /// `account/email`. The client saves it as the user name its login window shows next time
-    /// (OBSERVED, spike S0), so trvd puts the login name here, never an address.
+    /// (spike S0), so trvd puts the login name here, never an address.
     pub email: &'a str,
     /// `ticket/token`: the ticket's own id.
     pub token: &'a str,
@@ -397,8 +384,8 @@ impl fmt::Debug for TicketFields<'_> {
     }
 }
 
-/// The `authTicket` XML of `fields`, with every element the real client requires (the research
-/// note's section 2.5 sample) and the `TROVELIVE` opt-in.
+/// The `authTicket` XML of `fields`, with every element the real client requires and the
+/// `TROVELIVE` opt-in.
 fn ticket_xml(fields: &TicketFields<'_>) -> String {
     let expiration = ticket_timestamp(fields.expiry);
     let issued = ticket_timestamp(fields.issued);
@@ -494,10 +481,6 @@ pub enum SignedTicketError {
 /// The identity of a ticket trvd issued and signed under `key`: its XML (as `AUTH_LOGIN` field 0
 /// and `WORLD_LOGIN` field 7 carry it) and its signature (field 1 and field 6). The comparison
 /// takes the same time wherever the signatures differ.
-///
-/// # Errors
-///
-/// [`SignedTicketError`].
 pub fn verify_signed_ticket(
     xml: &str,
     signature: &str,
@@ -588,7 +571,7 @@ mod tests {
     }
 
     #[test]
-    fn a_signed_ticket_verifies_only_under_its_key_and_unaltered() {
+    fn ticket_verify_rejects_tampering() {
         let at = time::macros::datetime!(2099-01-02 03:04:05 UTC);
         let fields = TicketFields {
             account_id: (1 << 52) + 7,

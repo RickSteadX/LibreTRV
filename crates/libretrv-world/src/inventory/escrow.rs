@@ -1,12 +1,7 @@
-//! The Escrow's own moves: what a player offers in a trade waits in
-//! its Escrow ([`ContainerKind::Escrow`]), a stored container, so an offer survives a crash with
-//! no table of its own and goes back to its owner's bag at the next join or post use, as the
-//! client's own session start empties it (FACT `FUN_1406d05e0`).
-//!
-//! The Escrow is kept compact, its stacks from slot 0 with no gap: [`Inventory::into_escrow`]
-//! merges onto a stack of the same item or appends after the last stack, and
-//! [`Inventory::out_of_escrow`] takes a stack and closes the gap (ours; a valid container state
-//! whether the client reads a fixed 16 or a growing list).
+//! The Escrow's own moves. What a player offers in a trade waits in its Escrow
+//! ([`ContainerKind::Escrow`]), a stored container. So an offer survives a crash with no table
+//! of its own. It goes back to its owner's bag at the next join or post use, as the client's own
+//! session start empties it (`FUN_1406d05e0`).
 
 use libretrv_content::tables::ItemCatalog;
 
@@ -17,18 +12,9 @@ use crate::loot::ItemStack;
 const ESCROW: ContainerKind = ContainerKind::Escrow;
 
 impl Inventory {
-    /// Moves `count` of the item in slot `at` of `from` into the Escrow: onto its first stack of
-    /// the same item that stacks and has room (that stack keeps its entity), else as a clone under
-    /// a new id from `ids` after its last stack. The quick slots that named the slot clear when it
-    /// empties. Whether the item may trade is the caller's ([`crate::trade::tradable`]).
-    ///
-    /// # Errors
-    ///
-    /// [`InventoryRefusal::NoContainer`], [`InventoryRefusal::NoAccess`],
-    /// [`InventoryRefusal::NoItem`], [`InventoryRefusal::BadCount`] for a count of 0 or above the
-    /// stack, [`InventoryRefusal::CannotHold`] from a container that takes no plain move (the
-    /// Escrow itself, the class gear, the gems) or for a collected item's copy, and
-    /// [`InventoryRefusal::NoRoom`] when the Escrow's slots are all taken.
+    /// Moves `count` of the item in slot `at` of `from` into the Escrow. It goes onto its first
+    /// stack of the same item that stacks and has room (that stack keeps its entity). Else it goes
+    /// as a clone under a new id from `ids` after its last stack.
     pub fn into_escrow(
         &mut self,
         from: ContainerKind,
@@ -77,12 +63,6 @@ impl Inventory {
     /// Moves `count` of the Escrow's slot `at` back into the container its category names, as
     /// [`Inventory::add`] puts it (its data and decay statuses kept, `now` in Unix milliseconds),
     /// all of it or nothing; a slot it empties closes up.
-    ///
-    /// # Errors
-    ///
-    /// [`InventoryRefusal::NoContainer`], [`InventoryRefusal::NoItem`],
-    /// [`InventoryRefusal::BadCount`], and what [`Inventory::add`] refuses
-    /// ([`InventoryRefusal::NoRoom`], [`InventoryRefusal::UnknownItem`]).
     pub fn out_of_escrow(
         &mut self,
         at: usize,
@@ -125,10 +105,6 @@ impl Inventory {
 
     /// Takes `count` of the Escrow's slot `at` away for good: a done trade's offer, which the
     /// partner receives.
-    ///
-    /// # Errors
-    ///
-    /// As [`Inventory::take`].
     pub(crate) fn take_offer(
         &mut self,
         at: usize,

@@ -9,10 +9,6 @@ use crate::choices::Vec3;
 use crate::trace::{Conn, hex_id};
 
 /// Something the server sent, read as far as the client understands it.
-///
-/// Entity events carry `is_self`, true when the entity is the player's own (from
-/// `WORLD_LOCAL_PLAYER_LOADED`), so that "another player arrived or moved" is `!is_self`. The
-/// layouts are those of the S1 capture; see [`crate::choices`].
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(tag = "event", rename_all = "snake_case")]
 #[non_exhaustive]
@@ -28,9 +24,8 @@ pub enum Event {
         /// Whether this is the player's own entity.
         is_self: bool,
     },
-    /// `WORLD_ENTITY_POSITION`: a non-player entity left this client's view (INFERRED meaning).
+    /// `WORLD_ENTITY_POSITION`: a non-player entity left this client's view.
     EntityLeft {
-        /// The entity.
         entity_id: u64,
         /// The 16-block cell it was in.
         cell: [i32; 3],
@@ -39,7 +34,6 @@ pub enum Event {
     },
     /// `WORLD_PLAYER_FULL_DATA`: another player arrived.
     PlayerArrived {
-        /// The player's entity.
         entity_id: u64,
         /// Where it is, when its entity could be read.
         position: Option<Vec3>,
@@ -48,14 +42,12 @@ pub enum Event {
     },
     /// `WORLD_PLAYER_REMOVED`: a player left.
     PlayerLeft {
-        /// The player's entity.
         entity_id: u64,
         /// Whether this is the player's own entity.
         is_self: bool,
     },
     /// `WORLD_ENTITY_UPDATE` with a transform component: an entity moved or turned.
     EntityMoved {
-        /// The entity.
         entity_id: u64,
         /// Where it is, when the update says.
         position: Option<Vec3>,
@@ -103,8 +95,8 @@ pub enum Event {
         /// Whether the client echoed it.
         answered: bool,
     },
-    /// `WORLD_MAP_DATA` on the map-data connection: a map column, 16 × 256 × 16 blocks with its
-    /// minimum corner at `x`, `z` (docs/research/s9-map-columns.md). The entry's own columns come
+    /// `WORLD_MAP_DATA` on the map-data connection: a map column, 16 * 256 * 16 blocks with its
+    /// minimum corner at `x`, `z`. The entry's own columns come
     /// before the client is in game, so these are the ones streamed after it.
     MapColumn {
         /// Field 0, 0 when left out.
@@ -115,21 +107,19 @@ pub enum Event {
         column: ColumnBlob,
         /// Whether field 3, the 16 chunks' overrides, came with it.
         overrides: bool,
-        /// Whether field 4, the column's owner (an entity id, applied with field 5; FACT,
-        /// docs/research/protocol-map/mining.md section 2.3), came and is not 0: the official hub
-        /// entry's columns carry 1 (OBSERVED).
+        /// Whether field 4, the column's owner (an entity id, applied with field 5), came and is
+        /// not 0: the official hub entry's columns carry 1.
         entry: bool,
     },
     /// `MAPDATA_COLUMN_NOTICE {0: x, 1: z}`: the owner of the column at `x`, `z` changes, to field
-    /// 2, 0 without it (FACT, the real client's handler, docs/research/protocol-map/world.md
-    /// section 2.4); it unloads nothing.
+    /// 2, 0 without it (the real client's handler); it unloads nothing.
     ColumnNotice {
         /// Field 0, 0 when left out.
         x: i32,
         /// Field 1, 0 when left out.
         z: i32,
     },
-    /// `MAPDATA_BLOCK_CHANGE`: cells of one 16³ chunk changed.
+    /// `MAPDATA_BLOCK_CHANGE`: cells of one 16^3 chunk changed.
     BlockChanged {
         /// The chunk's minimum corner, in blocks (fields 0 to 2).
         chunk: [i32; 3],
@@ -138,18 +128,15 @@ pub enum Event {
     },
     /// A later `NM_WORLD_INFO` named a different world address without a `WORLD_TRANSFER`
     /// before it. The client does not follow it.
-    WorldReassigned {
-        /// The new address.
-        address: String,
-    },
+    WorldReassigned { address: String },
     /// `WORLD_TRANSFER` on the world connection: a world change begins, and the server closes
-    /// this world's connections (docs/flows.md section 7).
+    /// this world's connections.
     WorldTransfer {
         /// Field 3, the old world's kind (10 the hub, 12 an adventure world).
         from_kind: Option<u32>,
         /// Field 4, the new world's kind.
         to_kind: Option<u32>,
-        /// Field 2: 1 into the geode hub (OBSERVED), else left out; INFERRED the atlas item's
+        /// Field 2: 1 into the geode hub, else left out; probably the atlas item's
         /// f28.
         hub: Option<i32>,
         /// Field 6, the new world's portal key.
@@ -159,20 +146,14 @@ pub enum Event {
     /// until the caller logs it in to the new world ([`crate::Session::login`]), with the
     /// session's token.
     WorldChanged {
-        /// The new address.
         address: String,
-        /// The new world's id.
         world_id: Option<i64>,
-        /// The new world's kind.
         world_kind: Option<u32>,
-        /// The new world's field 6, INFERRED its zone level.
+        /// The new world's field 6.
         zone_level: Option<i32>,
     },
     /// `0x0726950E` refusing the name typed at the name prompt: the client types its next name.
-    NameRefused {
-        /// The result's code.
-        code: i64,
-    },
+    NameRefused { code: i64 },
     /// `0x0726950E {}`: the server took the name typed at the name prompt.
     NameAccepted,
     /// `NM_WORLD_INFO {0: code}`: the server refused a world change; the client stays where it
@@ -185,10 +166,8 @@ pub enum Event {
     Message {
         /// The connection.
         conn: Conn,
-        /// The type id.
         #[serde(serialize_with = "hex_id")]
         type_id: u32,
-        /// The schema name.
         name: &'static str,
         /// Message length in bytes, header included.
         len: usize,
@@ -197,7 +176,6 @@ pub enum Event {
     Unknown {
         /// The connection.
         conn: Conn,
-        /// The type id.
         #[serde(serialize_with = "hex_id")]
         type_id: u32,
         /// Message length in bytes, header included.
@@ -210,7 +188,7 @@ pub enum Event {
         /// Why: closed by the server, an i/o error or a frame error.
         reason: String,
         /// Whether the session is over (the AS or world connection ended). The map-data
-        /// connection may end on its own after the map data (INFERRED, msg §4.3).
+        /// connection may end on its own after the map data.
         session_ended: bool,
     },
     /// Events were dropped because the caller did not take them fast enough.
@@ -230,7 +208,6 @@ impl ColumnBlob {
         Self(bytes)
     }
 
-    /// The bytes.
     #[must_use]
     pub fn as_bytes(&self) -> &[u8] {
         &self.0
@@ -264,14 +241,13 @@ impl Serialize for ColumnBlob {
 /// One entry of a `MAPDATA_CHUNK_OVERRIDES`: list 0 to 3 at the same position, reported as sent.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 pub struct CellChange {
-    /// List 0: the cell's index in the chunk, `y·256 + z·16 + x`.
+    /// List 0: the cell's index in the chunk, `y * 256 + z * 16 + x`.
     pub cell: u32,
-    /// List 1: the kind (INFERRED).
+    /// List 1: the kind.
     pub kind: u32,
-    /// List 2: the whole data word (FACT for 103-457, docs/research/protocol-map/world.md section
-    /// 2.2; the name is older).
+    /// List 2: the whole data word (for 103-457; the name is older).
     pub data_high: u32,
-    /// List 3: the light (INFERRED, docs/research/s9-map-columns.md section 6).
+    /// List 3: the light.
     pub light: u32,
 }
 

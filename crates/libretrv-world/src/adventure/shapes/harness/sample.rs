@@ -1,15 +1,8 @@
-//! The wg2probe sample of a path (design wg2 6.2; `wg2probe trvd` in /dev/shm/wg2/tools): the
-//! tiers of the official columns whose recipe lists the path, seeds `7919 (k + 1) ^ 0x5EED0000`,
-//! the path's hexes walked breadth first in patches from an Lcg start, and in each hex the map
-//! columns whose centre lies in it and 90 % of whose block columns are the path's, as many as the
-//! quota; their cells read as trvd streams them (`AdventureGround::column`). No dungeons, lots or
-//! events; no decorations but where the caller reads them from an install, as `wg2probe trvd`
-//! (else as `wg2probe trvd --no-decor`).
-//!
-//! An adventure2 ground's sample ([`take_adventure2`], notes/water/plan.md D4b) reads the worlds
-//! its file makes, each of a key, a level and a seed, and picks by ground: zone and slot, so a
-//! shallow ground (`flood_highlands_shallow_01`) takes only its zone's odd-odd hexes
-//! ([`crate::zones::ground_slot`]).
+//! The capture toolkit's sample of a path (`wg2probe trvd`). It takes the tiers of the official
+//! columns whose recipe lists the path, with seeds `7919 (k + 1) ^ 0x5EED0000`. The path's hexes
+//! are walked breadth first in patches from an Lcg start. In each hex it takes the map columns
+//! whose centre lies in it and 90 % of whose block columns are the path's. It takes as many as
+//! the quota. Their cells are read as trvd streams them (`AdventureGround::column`).
 
 use std::collections::{HashSet, VecDeque};
 use std::sync::Mutex;
@@ -26,11 +19,10 @@ use crate::zones::{Hex, Slot, ZoneLayout, ground_slot};
 /// The share of a map column's block columns its path holds for it to count (the toolkit's).
 const PURE_SHARE: f64 = 0.9;
 
-/// The block columns of a map column.
 pub(crate) const BLOCK_COLUMNS: usize = (COLUMN_EDGE * COLUMN_EDGE) as usize;
 
 /// How far from its hex's warped outline a block column can be a flood border band's, in blocks:
-/// none at 10 or more (OBSERVED, notes/water/gap-1-5.md section 3: 4 % at 9, 0 % from 10).
+/// none at 10 or more (4 % at 9, 0 % from 10).
 const BAND_REACH: f64 = 10.0;
 
 /// How much of a path a sample takes.
@@ -193,12 +185,8 @@ impl Lcg {
 }
 
 /// The sample of the path whose last part is `name`, from the official columns' `tiers` and
-/// `official` pure map columns (OBSERVED, its fixture's), in `mode`; `excluded(ground, x, z)`
+/// `official` pure map columns (its fixture's), in `mode`; `excluded(ground, x, z)`
 /// leaves block columns out of the metrics.
-///
-/// # Panics
-///
-/// When no tier's recipe holds the path.
 pub(crate) fn take(
     name: &str,
     tiers: &[u8],
@@ -289,8 +277,7 @@ pub(crate) struct Adventure2World {
 
 /// The sample of the ground whose path's last part is `name` in each of `worlds`, from `official`
 /// pure official map columns, in `mode` (its quota a world); `excluded` and `decorations` as
-/// [`take`]'s. A map column is the ground's where 90 % of its block columns are: their hexes'
-/// zone, and their slot in it ([`ground_path`]).
+/// [`take`]'s.
 pub(crate) fn take_adventure2(
     name: &str,
     worlds: &[Adventure2World],
@@ -357,16 +344,14 @@ fn ground_path<'a>(recipe: &'a Recipe, layout: &ZoneLayout, hex: Hex) -> Option<
 }
 
 /// Whether the block column `(x, z)` of a flood ground may stand in a border band (the `band`
-/// exclusion; OBSERVED, notes/water/gap-1-5.md section 3): its warped hex is not the plain hex at
-/// its map column's centre, and it lies within [`BAND_REACH`] of its hex's warped outline. Wider
-/// than the band itself, which a side holds only about one time in three between like grounds.
+/// exclusion). It may when its warped hex isn't the plain hex at its map column's centre, and
+/// it lies within [`BAND_REACH`] of its hex's warped outline.
 pub(crate) fn in_band(ground: &AdventureGround, x: i32, z: i32) -> bool {
     let plain = crate::adventure::shapes::toolbox::band::home(ground, x, z);
     ground.layout().column_hex(x, z) != plain
         && GroundCtx::new(ground, None).borders(x, z).warped_hex < BAND_REACH
 }
 
-/// A path's last part.
 fn last_part(path: &str) -> &str {
     path.rsplit('/').next().unwrap_or(path)
 }

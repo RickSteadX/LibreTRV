@@ -1,101 +1,6 @@
-//! The NPC stores trvd serves: one model of
-//! the NPC store component 0x218, generic over its holders and shared with the fishing run,
-//! serving only the merchants data/merchants.yaml names, by prefab
-//! ([`WorldHost::merchant_at`]).
-//!
-//! A world interaction with a named merchant's hub-entry spawn stays unanswered: the client runs
-//! the store's interact slot itself, points its own 0x21C at the NPC and opens the window from the
-//! NPC's 0x218 (FACT `FUN_1406fe2a0`, `FUN_140700800`). The session remembers that merchant until
-//! `NotifyFinished`, the leave or a world change (which is a leave). trvd never sends the
-//! player's 0x21C: the client makes the missing component itself (FACT `FUN_1408c50c0`). Every
-//! other 0x218 holder of the hub entry keeps the cancelled interaction.
-//!
-//! A placed store (the adventure worlds' spawn shrines' Outpost Merchant, catastrophe pentapod
-//! and armor forge) is served the same way from data/merchants.yaml's `placed` catalogs: its
-//! prefab names a catalog and holds no offer (FACT), the client reads its first catalog
-//! unchecked when the window opens (FACT `FUN_1403537b0`), and the official server sent the
-//! catalogs in the spawn (OBSERVED, c1 and the hub-world golden). Its form-A spawn therefore
-//! carries them in 0x218 s1 f0 ([`placed_store_component`]), built as the official bytes are
-//! (checked offline against both goldens), and a placed store trvd has no catalog for is not
-//! shown at all ([`shows_placed`]). A row marked `one` gives each spawn one of its catalogs, by
-//! its cell, and sells from that one (OBSERVED aw: each Uplands buff and materials merchant
-//! carried one of its prefab's catalogs, the same at its every respawn; ours the pick).
-//!
-//! A hub merchant standing as a placed object elsewhere, as the club market fixture's blueprints
-//! stand the hub's flask, chaos, dragon and other merchants beside its own (FACT, the 475
-//! `fixtures/fixture_market_0N` blueprints), carries its hub spawn's catalogs, the hub entry's or
-//! the geode hub entry's ([`HubStores`]; INFERRED: the same prefab names the same catalogs), with
-//! this period's keys, and sells from them when data/merchants.yaml serves it, as in the hub; one
-//! the hub entries hold no catalog for is not shown. A store whose prefab's interaction
-//! requirement asks `ClubMember` (FACT: the club merchants', the Travelling Club Merchant's and the
-//! Club Merchant Prince's 0x1DE; [`libretrv_content::tables::NpcStores::members_only`]) serves only
-//! a member of the club whose world it stands in, as the requirement `clubmember` holds
-//! (`libretrv_world::requirements`): another player's interaction is cancelled and its `Purchase`
-//! refused.
-//!
-//! The catalogs are the spawn's own inline 0x218 f0, read with the component schema
-//! ([`Catalog`]): a whole entity's, or a spawn over its prefab's override, which the entry cut
-//! takes by prefab from an earlier entry where a contributor's capture kit blanked it (the
-//! November hub's; `trvcap world-entry --services-from`), with its behaviour host, without which
-//! the window ends the client's game ([`runs_behaviour`]). A merchant's prefab names its catalogs
-//! and holds no offer (FACT, 103-457), so a named merchant whose spawn carries no inline 0x218
-//! sells nothing and is logged. The fields read, as the Celestial's spawn holds them in the hub entry (OBSERVED,
-//! forms only; the offsets FACT, `FUN_1406ff3a0` and `FUN_140700140`):
-//!
-//! | Field | Read as |
-//! |---|---|
-//! | `NPCStoreCatalog` f0 | its offers |
-//! | `NPCStoreCatalog` f1 | offer key to limit, `{0: int}` (the first catalog's, as the authority reads it) |
-//! | `NPCStoreCatalog` f4 | -1 on every catalog trvd sells from (a page or class index on the costume merchant's 17, UNKNOWN) |
-//! | `NPCStoreOffer` f0, f1 | the item given and how many (+0x68, +0xB0) |
-//! | `NPCStoreOffer` f2, f3 | the price's item and amount (+0xE0, +0x128) |
-//! | `NPCStoreOffer` f4 | another container than the bag (+0x158); false everywhere but on the club fixture merchants' (OBSERVED), whose fixtures go to the club ([`WorldHost::purchase_fixture`]) |
-//! | `NPCStoreOffer` f5 | the live event the offer is sold under (+0x188): Freshwater Fran's typed orders name `<liquid>_fishing_dailies`, the day's liquid (OBSERVED `lava_fishing_dailies` live in the October entry's schedule), the turtle trader's `turtle_trader_<stock>_day` its day's stock, Cranny's `cranny_<set>_set` the month's set (OBSERVED in the schedules of the October entry and tf; `live_events`, `calendar`) |
-//! | `NPCStoreOffer` f9, f15 | a store product sold for a wallet currency instead (f15 1 credits `TWC`, 2 cubits `TWP`, FACT the names at `0x1410a2a00`): the window buys it with the store's `RequestPurchase` of f9 from its NPC_STORE_* book (FACT `FUN_140353080` code 10, `FUN_14040f390`) |
-//! | `NPCStoreOffer` f10 | the reset kind (+0x278), as FACT `FUN_140758d60` numbers them: 1 daily, 2 weekly, 3 monthly, 4 season, 5 never, 6 hourly, 7 three-hourly, 8 six-hourly |
-//! | `NPCStoreOffer` f6, f11 | the key its count and limit go by: f6 (+0x4D8) with f10 0, else f11 (+0x520) (FACT `FUN_1406fdb70`), f11 `<f6>-<year>-<month>-<day>-<kind>Reset` of the next reset's date, unpadded ([`reset_key`]) |
-//! | `NPCStoreOffer` f16 | collectables `{0: kind, 1: key}` the offer needs held: Cranny's and Granny's last of a set lists the set's other five, its price 0 (INFERRED: the S1 book's f18 on the same products) |
-//! | `NPCStoreOffer` f17 | a requirement (`none` on the Celestial's; `personalobjective` of `expertise_mysticism_08` on the deco merchants' Mana Maximizers; the Master's Good Karma crystals: objectives, `Profession` 5 ranks 2 to 4, `setany`) |
-//!
-//! `Purchase (catalog, offer)` is checked as the authority does (`FUN_1406ff3a0`): an open store
-//! of that merchant, the offer there, a plain one (f4 false, f9 empty, f15 0, f17 of the kinds
-//! trvd tests and met by the player (`none`, the sets, `personalobjective`, `profession`;
-//! `libretrv_world::requirements`), a known f10, its catalog's f4 -1: ours, the others refused
-//! and logged),
-//! its f5 event live now (the schedule trvd sends, `live_events`: the Radiant merchant's
-//! seasonal offers by `seasonal_<season>_empty`, the turtle trader's day, Cranny's month), every
-//! collectable of its f16 held, the count of its key below its limit, the
-//! price held, the item known, within its carry limit (`libretrv_world::item_limits`) and room
-//! for it. An offer with a reset counts under its period's
-//! key at the purchase ([`period_key`]), its limit that key's, else its spawn's f11's, else f6's
-//! (FACT `FUN_1406fe400`), and the past periods' keys are dropped from the counts at the next
-//! purchase. Then the price goes and the item comes in one
-//! change of the bag, its count (+1 a purchase, FACT `FUN_1407bee10`) kept per account
-//! ([`NPC_PURCHASES_KEY`]) in the same step; one frame tells `OnPurchaseCompleted (offer, true)`,
-//! then the containers, then 0xA6 f15 (OBSERVED wg: the answer, then one own update of the bag
-//! and the materials alone, for unkeyed offers; f15 last ours). An offer with no key (f6 and f11
-//! empty, OBSERVED on the Radiant Sovereign merchant's 8 plain ones and the trader ships') has no
-//! limit and is not counted (ours), so its frame carries no f15, and its true is written 2 as the
-//! official server's ([`protocol::purchase_completed_official`]); a keyed one's stays 1, as no
-//! capture holds the answer to one (the hub goldens hold no purchase). A refusal gets
-//! `OnPurchaseCompleted (offer, false)` alone, so the window never stays pending.
-//!
-//! A currency offer sells through the store ([`WorldHost::npc_sale`]): a product of an
-//! NPC_STORE_* book (data/store.yaml) sells only while a merchant trvd serves is open with an
-//! offer of it (ours), checked and counted as above in the purchase's commit, its count shown in
-//! 0xA6 f15; its `Purchase`, if one follows, is answered `true` with nothing more (ours).
-//!
-//! The hub entry's spawns hold the capture's keys. Once a player's client has loaded, and at each
-//! daily reset, its hub's served stores get `OnDailyReset` and their catalogs with this period's
-//! keys ([`store_reset_frame`]); a placed store its reset once a player, with its spawn or at the
-//! entry ([`WorldHost::store_shown`]); and when an event an offer names starts or ends, its store
-//! gets `OnEventStarted` or `OnEventEnded` ([`WorldHost::follow_store_clock`]).
-//!
-//! A placed store NPC's spawn is followed in its frame by its activation
-//! ([`protocol::store_activation`]). A begin on a wandering one (the `wanderer` brain) holds it
-//! still (`libretrv_world::npcs`) and its 0x21A goes to `idleimmobile` on the next tick;
-//! `NotifyFinished` or another begin sets `idlewander` again, and the leave lets it turn
-//! (OBSERVED wg; only the opener is told, the others UNKNOWN).
+//! The NPC stores trvd serves: one model of the NPC store component 0x218, generic over its holders
+//! and shared with the fishing run. It serves only the merchants that data/merchants.yaml names, by
+//! prefab ([`WorldHost::merchant_at`]).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::LazyLock;
@@ -126,19 +31,19 @@ pub(crate) const NPC_PURCHASES_KEY: &str = "npc_purchases";
 /// (`club_fixtures`).
 const FIXTURE_PREFABS: &str = "placeable/fixture/";
 
-/// The NPC store component (FACT, index 268).
+/// The NPC store component (index 268).
 const NPC_STORE_COMPONENT: u64 = 0x218;
 
-/// f10's never-reset kind (FACT `FUN_140758d60`).
+/// f10's never-reset kind (`FUN_140758d60`).
 const NEVER: i64 = 5;
 
-/// f15's wallet currencies: credits (`TWC`) and cubits (`TWP`) (FACT, the client's currency
+/// f15's wallet currencies: credits (`TWC`) and cubits (`TWP`) (the client's currency
 /// names by f15 at `0x1410a2a00`).
 const CREDITS: i64 = 1;
 const CUBITS: i64 = 2;
 
-/// The store tabs whose products only an open merchant's offer sells (the client asks for its
-/// NPC_STORE_* book when the window opens, OBSERVED; ours the rule).
+/// The store tabs whose products only an open merchant's offer sells. The client asks for its
+/// NPC_STORE_* book when the window opens; the rule itself is a guess.
 const NPC_BOOKS: &str = "NPC_STORE_";
 
 #[derive(Deserialize)]
@@ -171,7 +76,7 @@ struct Placed {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct PlacedCatalog {
-    /// Its f3 (UNKNOWN).
+    /// Its f3 (unknown).
     #[serde(default)]
     shown: bool,
     offers: Vec<PlacedOffer>,
@@ -208,7 +113,7 @@ fn one() -> i64 {
     1
 }
 
-/// An offer's reset kind (f10), as FACT `FUN_140758d60` numbers them (0 none and 5 never keep
+/// An offer's reset kind (f10), as `FUN_140758d60` numbers them (0 none and 5 never keep
 /// the offer's own key).
 #[derive(Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
@@ -238,7 +143,7 @@ impl Reset {
         Self::ALL.into_iter().find(|reset| *reset as i64 == kind)
     }
 
-    /// Its name, the last part of a key of its period (FACT, the exe's `KResetType` strings).
+    /// Its name, the last part of a key of its period (the exe's `KResetType` strings).
     fn name(self) -> &'static str {
         match self {
             Self::Daily => "DailyReset",
@@ -282,11 +187,11 @@ fn served(prefab: &str) -> Option<&'static Served> {
 }
 
 /// The key of the offer key `key` in the period of `reset` at `now` (Unix ms):
-/// `<key>-<year>-<month>-<day>-<name>`, the date the next reset's in UTC
+/// `<key>-<year>-<month>-<day>-<name>`. The date is the next reset's in UTC
 /// (`libretrv_world::crafting::next_reset`), its numbers unpadded and no hour even for the
-/// hourly kinds (FACT: `FUN_1406fe530` formats `{0}-{1}-{2}-{3}-{4}` from the next reset's date;
-/// OBSERVED `2026-11-1-MonthlyReset` and `2026-10-22-DailyReset` in the October hub entry, tf's
-/// `2026-12-7-WeeklyReset`).
+/// hourly kinds. `FUN_1406fe530` formats `{0}-{1}-{2}-{3}-{4}` from the next reset's date.
+/// Seen `2026-11-1-MonthlyReset` and `2026-10-22-DailyReset` in the October hub entry, tf's
+/// `2026-12-7-WeeklyReset`.
 fn reset_key(key: &str, reset: Reset, now: i64) -> String {
     let next = libretrv_world::crafting::next_reset(reset as i64, now).unwrap_or(now);
     let date = time::OffsetDateTime::from_unix_timestamp(next.div_euclid(1000))
@@ -297,10 +202,10 @@ fn reset_key(key: &str, reset: Reset, now: i64) -> String {
 }
 
 /// The key the count and limit of an offer of own key `own` (f6) and reset kind `reset` (f10) go
-/// by at `now`: `own` for no reset, never or an unknown kind (FACT, `FUN_1406fe530` sets f11 to
-/// f6 then, and `FUN_1406fdb70` counts by f6 under f10 0), else its period's key
-/// ([`reset_key`]); empty for an offer without a key (ours: OBSERVED on the Radiant Sovereign
-/// merchant's 8 plain offers, uncounted).
+/// by at `now`. It's `own` for no reset, never or an unknown kind (`FUN_1406fe530` sets f11 to
+/// f6 then, and `FUN_1406fdb70` counts by f6 under f10 0). Else it's its period's key
+/// ([`reset_key`]). It's empty for an offer without a key, such as the Radiant Sovereign
+/// merchant's plain offers, which go uncounted.
 fn period_key(own: &str, reset: i64, now: i64) -> String {
     match Reset::of(reset) {
         Some(reset) if !own.is_empty() => reset_key(own, reset, now),
@@ -319,11 +224,11 @@ fn drop_past_periods(counts: &mut BTreeMap<String, i64>, now: i64) {
     });
 }
 
-/// The catalogs of `placed` at `now` as its spawn's 0x218 s1 f0 holds them, field for field as
-/// the official spawn's (data/merchants.yaml): after its reset, each keyed offer's f11 its key and
-/// the limits under the reset keys too; `fresh`, before it, every f11 empty and the limits under
-/// the offers' own keys alone (OBSERVED wg, the Pinzo store's spawn; the hub-world golden's
-/// pentapod).
+/// The catalogs of `placed` at `now` as its spawn's 0x218 s1 f0 holds them, field for field as the
+/// official spawn's (data/merchants.yaml). After its reset, each keyed offer's f11 is its key and
+/// the limits are under the reset keys too. `fresh`, before it, every f11 is empty and the limits
+/// are under the offers' own keys alone. Seen wg, the Pinzo store's spawn; the hub-world capture's
+/// pentapod.
 fn placed_catalogs(placed: &Placed, now: i64, fresh: bool) -> Vec<Obj> {
     let text = |text: &str| Val::Str(text.to_owned());
     let catalog = |catalog: &PlacedCatalog| {
@@ -374,7 +279,7 @@ fn placed_catalogs(placed: &Placed, now: i64, fresh: bool) -> Vec<Obj> {
 }
 
 /// An offer's f17: `none`, or a `Stat` requirement with its base's text, the stat and its least
-/// value (comparison 0, Min: FACT, the enum table at 0x141362240), as the armor forge's.
+/// value (comparison 0, Min: the enum table at 0x141362240), as the armor forge's.
 fn requirement(requires: Option<&StatRequirement>) -> Val {
     const IN_SCHEMA: &str = "a Stat requirement is of the component schema";
     let Some(requires) = requires else {
@@ -396,9 +301,10 @@ fn requirement(requires: Option<&StatRequirement>) -> Val {
 }
 
 /// The catalogs of the placed store `prefab` standing in `cell` at `now` (Unix ms) as its spawn's
-/// 0x218 s1 f0 holds them: its data/merchants.yaml row's ([`placed_catalogs`], `fresh` before its
-/// reset), one of them by the cell for a row marked `one` (ours: an FNV digest of the cell), else
-/// its hub spawn's in `hub` with this period's keys ([`renew_keys`]); `None` for neither.
+/// 0x218 s1 f0 holds them. They are its data/merchants.yaml row's ([`placed_catalogs`], `fresh`
+/// before its reset). For a row marked `one`, one of them by the cell (an FNV digest of the
+/// cell). Else its hub spawn's in `hub` with this period's keys ([`renew_keys`]). `None` for
+/// neither.
 fn placed_store_catalogs(
     prefab: &str,
     cell: [i32; 3],
@@ -421,10 +327,10 @@ fn placed_store_catalogs(
     Some(catalogs)
 }
 
-/// The 0x218 of the placed store `prefab` standing in `cell` over its prefab's, its catalogs at
-/// `now` (Unix ms) in s1 f0 ([`placed_store_catalogs`], `hub` the hub entries', `fresh` before its
-/// reset to the player), framed as an update's component for its form-A spawn; `None` for a
-/// prefab trvd has no catalogs for.
+/// The 0x218 of the placed store `prefab` standing in `cell` over its prefab's. Its catalogs at
+/// `now` (Unix ms) go in s1 f0 ([`placed_store_catalogs`], `hub` the hub entries', `fresh` before
+/// its reset to the player). It is framed as an update's component for its form-A spawn. `None`
+/// for a prefab trvd has no catalogs for.
 pub(super) fn placed_store_component(
     prefab: &str,
     cell: [i32; 3],
@@ -444,8 +350,7 @@ pub(super) fn placed_store_component(
 
 /// Whether the placed object `prefab` may be shown: anything but a store that holds no catalog of
 /// its own and has none in data/merchants.yaml or in a hub entry (`hub`), whose window would end
-/// the client's game (FACT `FUN_1403537b0`). `stores` is the install's
-/// ([`libretrv_content::tables::NpcStores`]).
+/// the client's game (`FUN_1403537b0`).
 pub(super) fn shows_placed(
     stores: &libretrv_content::tables::NpcStores,
     hub: &HubStores,
@@ -455,8 +360,8 @@ pub(super) fn shows_placed(
 }
 
 /// The catalogs of the hub's and the geode hub's stores by prefab, ASCII lower case, as their
-/// entries' spawns carry them inline ([`raw_catalogs_of`]), each prefab's first: what the same
-/// merchant carries and sells from where it stands as a placed object (module docs).
+/// entries' spawns carry them inline ([`raw_catalogs_of`]), each prefab's first. This is what
+/// the same merchant carries and sells from its spot as a placed object.
 #[derive(Debug, Default)]
 pub(crate) struct HubStores(BTreeMap<String, Vec<Val>>);
 
@@ -480,7 +385,7 @@ impl HubStores {
     }
 }
 
-/// An offer of a catalog (module docs).
+/// An offer of a catalog.
 #[derive(Debug, Clone, PartialEq)]
 struct Offer {
     item: String,
@@ -497,12 +402,12 @@ struct Offer {
     /// and a requirement trvd tests ([`Offer::requires`]).
     plain: bool,
     /// Its f17 requirement, which the player must meet (`libretrv_world::requirements`), when it
-    /// is one of [`TESTED`]'s kinds: the deco merchants' Mana Maximizers' `personalobjective` of
-    /// `expertise_mysticism_08`, the Master's Good Karma crystals' objectives, `Profession` ranks
-    /// and `setany` (FACT the hub entry); `None` for `none`.
+    /// is one of [`TESTED`]'s kinds. These are the deco merchants' Mana Maximizers'
+    /// `personalobjective` of `expertise_mysticism_08`, the Master's Good Karma crystals'
+    /// objectives, `Profession` ranks and `setany` (the hub entry). `None` for `none`.
     requires: Option<Requirement>,
     /// The collectables a player must hold for it to sell (f16, `{0: KCollectionType, 1: key}`):
-    /// Cranny's and Granny's last of a set, free once the set's other five are held (INFERRED).
+    /// Cranny's and Granny's last of a set, free once the set's other five are held.
     needs: Vec<(i64, String)>,
     /// The store product it sells for a wallet currency instead (f9, with f15 1 credits or 2
     /// cubits, otherwise plain), which the window buys through the store's `RequestPurchase` of
@@ -513,7 +418,7 @@ struct Offer {
     fixture: bool,
 }
 
-/// A catalog of a merchant's 0x218 (module docs).
+/// A catalog of a merchant's 0x218.
 #[derive(Debug, Clone, PartialEq)]
 struct Catalog {
     offers: Vec<Offer>,
@@ -545,7 +450,7 @@ fn raw_catalogs_of(spawn: &wire::WorldSpawnEntity) -> Option<(String, Vec<Val>)>
     Some((prefab, catalogs))
 }
 
-/// The catalogs of a 0x218 s1 f0 (module docs).
+/// The catalogs of a 0x218 s1 f0.
 fn parsed(catalogs: &[Val]) -> Vec<Catalog> {
     let catalogs = catalogs.iter().filter_map(|catalog| match catalog {
         Val::Obj(catalog) => Some(catalog_of(catalog)),
@@ -554,14 +459,14 @@ fn parsed(catalogs: &[Val]) -> Vec<Catalog> {
     catalogs.collect()
 }
 
-/// The behaviour host component (FACT, index 111), whose f1 names the component that runs the
+/// The behaviour host component (index 111), whose f1 names the component that runs the
 /// NPC's behaviour.
 const BEHAVIOUR_HOST: u64 = 0xde;
 
-/// Whether `components` hold a behaviour host whose f1 names a component: the store's window sets
-/// its NPC's behaviour through it the first time it opens, and ends the game where f1 is the
-/// prefab's -1 (FACT `FUN_1406fe2a0`, `FUN_14074d310`; rig 2026-12-03, a spawn over its prefab
-/// whose behaviour a capture kit had blanked).
+/// Whether `components` hold a behaviour host whose f1 names a component. The store's window sets
+/// its NPC's behaviour through it the first time it opens. It ends the game where f1 is the
+/// prefab's -1 (`FUN_1406fe2a0`, `FUN_14074d310`). Seen with the real client: a spawn over its
+/// prefab whose behaviour a capture kit had blanked.
 fn runs_behaviour(components: &[libretrv_entity::ComponentView<'_>]) -> bool {
     let host = components.iter().find(|view| view.wire() == BEHAVIOUR_HOST);
     matches!(host.and_then(|host| host.get(0, 1)), Some(Val::Int(index)) if index >= 0)
@@ -627,7 +532,7 @@ fn offer_of(offer: &Val) -> Option<Offer> {
     let fixture = elsewhere && rest_plain && text(0).starts_with(FIXTURE_PREFABS);
     let product = (sold && !elsewhere && !empty(9) && matches!(currency, CREDITS | CUBITS))
         .then(|| text(9).to_owned());
-    // The key the counts go by (FACT `FUN_1406fdb70`).
+    // The key the counts go by (`FUN_1406fdb70`).
     let key = if reset == 0 { text(6) } else { text(11) };
     Some(Offer {
         own: text(6).to_owned(),
@@ -649,8 +554,9 @@ fn offer_of(offer: &Val) -> Option<Offer> {
 }
 
 /// The requirement kinds an offer may ask and still sell, which trvd tests as the client does
-/// (`libretrv_world::requirements`): `setnone` holds with no children (OBSERVED on Granny's offers;
-/// INFERRED none); any other kind (the stance recipes' `HasCollection`) is refused (ours).
+/// (`libretrv_world::requirements`). `setnone` holds with no children, as on Granny's offers;
+/// that it means none is a guess. Any other kind (the stance recipes' `HasCollection`) is
+/// refused.
 const TESTED: [&str; 6] = [
     "none",
     "setnone",
@@ -666,10 +572,7 @@ fn tests(node: &Requirement) -> bool {
 }
 
 /// The requirement a polymorphic f17 `held` holds, its kind lower-cased (`None` for one with no
-/// kind). The holder reads as one section: the type's name (f0), its base object (f1, the failure
-/// text), then its own fields; a set's f0 lists its children, each held the same way (OBSERVED, the
-/// hub entry: the deco offers' `{0: "expertise_mysticism_08", 1: "", 2: 0, 3: 0}`, the Master's
-/// `Profession {0: 5, 1: 2.0, 2: 0.0, 3: 0}` and `setany [PersonalObjective ...]`).
+/// kind).
 fn requirement_of(held: &Obj) -> Option<Requirement> {
     let fields = held.fields(0);
     let kind = match fields.first() {
@@ -729,7 +632,7 @@ enum Refusal {
     NoStore,
     /// The merchant has no such catalog or offer.
     NoOffer,
-    /// An offer of a kind trvd does not sell (module docs).
+    /// An offer of a kind trvd does not sell.
     NotPlain,
     /// Its key's count is at its limit.
     Limit,
@@ -754,7 +657,7 @@ impl WorldHost {
         let instance = self.registry.instance(self.registry.world_of(session)?)?;
         let entity = Some(EntityId(merchant));
         if let Some(object) = instance.objects().find(|object| object.entity == entity) {
-            // Its row's, or a hub merchant's that trvd serves (module docs).
+            // Its row's, or a hub merchant's that trvd serves.
             let prefab = object.path.as_str();
             let sold = placed(prefab).is_some() || served(prefab).is_some();
             if !sold || !self.may_use(session, prefab) {
@@ -813,7 +716,7 @@ impl WorldHost {
 
     /// Whether `session`'s player may use the store `prefab`: one asking `ClubMember`
     /// ([`libretrv_content::tables::NpcStores::members_only`]) only a member of the club whose
-    /// world it stands in, as the requirement `clubmember` holds (module docs).
+    /// world it stands in, as the requirement `clubmember` holds.
     fn may_use(&self, session: SessionId, prefab: &str) -> bool {
         if !self.registry.content().npc_stores.members_only(prefab) {
             return true;
@@ -864,7 +767,7 @@ impl WorldHost {
     }
 
     /// Remembers `merchant` as the store `session`'s player has open, closing the one it had
-    /// open before; a wandering store stands still for it (module docs).
+    /// open before; a wandering store stands still for it.
     pub(super) fn open_merchant(&mut self, session: SessionId, merchant: u64) {
         let Some(member) = self.members.get_mut(&session) else {
             return;
@@ -912,7 +815,7 @@ impl WorldHost {
         self.store_clock.due.push((session, merchant.0, state));
     }
 
-    /// `session`'s player's `Purchase (catalog, offer)` (module docs).
+    /// `session`'s player's `Purchase (catalog, offer)`.
     pub(crate) fn purchase(
         &mut self,
         store: &mut Store,
@@ -939,7 +842,7 @@ impl WorldHost {
         }
         // A currency offer was paid and counted at the store's purchase of its product
         // (`WorldHost::npc_sale`); its `Purchase`, which the authority answers without charging
-        // (FACT `FUN_140700140`, f15 non-zero), changes nothing more (ours).
+        // (`FUN_140700140`, f15 non-zero), changes nothing more.
         let keyed = !offer.key.is_empty();
         let done = if keyed {
             protocol::purchase_completed(own, at, true)
@@ -1023,11 +926,11 @@ impl WorldHost {
     }
 
     /// `offer` of `catalogs` with its key its period's at `now`, if it is on sale to `session`'s
-    /// player and the count `counts` hold for that key is below its limit: its f5 event live now
-    /// (the schedule trvd sends, `live_events`), every collectable of its f16 held, the limit the
-    /// first catalog's map gives the key (the authority reads the first's, FACT `FUN_1406ff3a0`),
-    /// else the spawn's own f11's, else f6's (FACT `FUN_1406fe400` copies f6's limit to a new
-    /// period's key).
+    /// player and the count `counts` hold for that key is below its limit. On sale means its f5
+    /// event is live now (the schedule trvd sends, `live_events`) and every collectable of its
+    /// f16 is held. The limit is the one the first catalog's map gives the key (the authority
+    /// reads the first's, `FUN_1406ff3a0`). Else it is the spawn's own f11's, else f6's
+    /// (`FUN_1406fe400` copies f6's limit to a new period's key).
     fn sellable(
         &self,
         session: SessionId,
@@ -1068,16 +971,8 @@ impl WorldHost {
     }
 
     /// The counts of `session`'s player after it buys the store product `product` of the tab
-    /// `tab` at `now` (Unix ms), for [`WorldHost::buy`] to write with the purchase: `None` for a
-    /// product of no NPC store's book, or one whose offer has no key. A book's product sells only
-    /// while a merchant trvd serves is open and has an offer of it for a wallet currency (ours),
-    /// on sale and below its limit as a `Purchase` is ([`WorldHost::sellable`]), whose key's count
-    /// goes up by one, the past periods' keys dropped.
-    ///
-    /// # Errors
-    ///
-    /// [`PurchaseRefusal::ProductNotFound`] for a book's product no open merchant sells,
-    /// [`PurchaseRefusal::NotAllowed`] for one off sale or at its limit.
+    /// `tab` at `now` (Unix ms), for [`WorldHost::buy`] to write with the purchase. `None` for a
+    /// product of no NPC store's book, or one whose offer has no key.
     pub(super) fn npc_sale(
         &mut self,
         session: SessionId,
@@ -1154,7 +1049,7 @@ impl WorldHost {
     }
 
     /// The spawns of the merchants trvd serves that `session`'s player's world shows: the hub
-    /// entry's in the hub, the geode hub entry's in the geode hub, none elsewhere (ours).
+    /// entry's in the hub, the geode hub entry's in the geode hub, none elsewhere.
     fn shown_merchants(&self, session: SessionId) -> Vec<&wire::WorldSpawnEntity> {
         let world = self.registry.world_of(session);
         let Some(instance) = world.and_then(|world| self.registry.instance(world)) else {
@@ -1205,12 +1100,9 @@ impl WorldHost {
     }
 
     /// What follows the spawn of the placed object `object` to `to` in its frame where it is a
-    /// store: a store NPC's activation ([`protocol::store_activation`]), then, the first time `to`
-    /// is shown it, `OnDailyReset` and the update of the keys its reset renews
-    /// ([`placed_reset_frame`]). A placeable store shown before `to`'s entry (its client's load)
-    /// is told its reset with the entry instead ([`WorldHost::tell_stores`]); a re-sent spawn gets
-    /// none (OBSERVED wg: one reset a store and player, 0 to 1.18 s after the spawn, the Pinzo's
-    /// event before its update; the start pad's forge with the entry, its merchant before it).
+    /// store. First a store NPC's activation ([`protocol::store_activation`]). Then, the first
+    /// time `to` is shown it, `OnDailyReset` and the update of the keys its reset renews
+    /// ([`placed_reset_frame`]).
     pub(super) fn store_shown(&mut self, to: SessionId, object: &ObjectView) -> Vec<RawMessage> {
         let (Some(entity), prefab) = (object.entity, object.path.as_str()) else {
             return Vec::new();
@@ -1242,12 +1134,13 @@ impl WorldHost {
         after
     }
 
-    /// Follows the stores' clock at `now`, every [`STORE_LOOK`] at most: at each daily reset
+    /// Follows the stores' clock at `now`, every [`STORE_LOOK`] at most. At each daily reset
     /// every player of a world with served merchants is told their stores' reset (as
-    /// [`WorldHost::tell_stores`]; FACT, the authority's `FUN_1406fe100` sends `OnDailyReset`
-    /// and renews every offer's key at the daily reset), and when an event an offer of a store
-    /// names starts or ends, `OnEventStarted (name)` or `OnEventEnded (name)` on that store (FACT,
-    /// `FUN_1406fded0`: once a store, for the first offer naming it). The first look only reads.
+    /// [`WorldHost::tell_stores`]). The authority's `FUN_1406fe100` sends `OnDailyReset` and
+    /// renews every offer's key at the daily reset. When an event an offer of a store names
+    /// starts or ends, `OnEventStarted (name)` or `OnEventEnded (name)` goes on that store.
+    /// `FUN_1406fded0` sends it once a store, for the first offer naming it. The first look only
+    /// reads.
     pub(super) fn follow_store_clock(&mut self, now: std::time::Instant) {
         // The wandering stores' states, a tick after their begins and ends (`merchant_state`).
         for (session, store, state) in std::mem::take(&mut self.store_clock.due) {
@@ -1330,7 +1223,7 @@ impl WorldHost {
     }
 }
 
-/// How often the stores' clock is looked at, in ms ([`WorldHost::follow_store_clock`]; ours).
+/// How often the stores' clock is looked at, in ms ([`WorldHost::follow_store_clock`]).
 const STORE_LOOK: i64 = 10_000;
 
 /// What the stores' clock last saw ([`WorldHost::follow_store_clock`]), and what each player was
@@ -1366,9 +1259,10 @@ fn offer_events_of(spawn: &wire::WorldSpawnEntity) -> BTreeSet<String> {
 }
 
 /// What tells the store of `spawn` its reset at `now`: `OnDailyReset ()`, then an update of its
-/// 0x218 s1 f0, its catalogs with each keyed offer's f11 this period's key and the first catalog's
-/// limits holding it ([`refreshed_catalogs`]), when its spawn holds another (OBSERVED tf: on every
-/// hub store 0 to 1.4 s after its spawn; wg: the event before the update).
+/// 0x218 s1 f0. That holds its catalogs with each keyed offer's f11 this period's key and the
+/// first catalog's limits holding it ([`refreshed_catalogs`]). The update goes when its spawn
+/// holds another. Seen tf: on every hub store 0 to 1.4 s after its spawn. Seen wg: the event
+/// before the update.
 fn store_reset_frame(spawn: &wire::WorldSpawnEntity, now: i64) -> Vec<RawMessage> {
     let Some(entity) = spawn.entity_id else {
         return Vec::new();
@@ -1395,9 +1289,8 @@ fn refreshed_catalogs(spawn: &wire::WorldSpawnEntity, now: i64) -> Option<Vec<Va
 }
 
 /// `catalogs`, a store's 0x218 s1 f0, with each offer of a key and a reset kind keyed by its
-/// period's at `now` ([`period_key`]), the first catalog's limits holding that key at the limit of
-/// its f6 (else its old f11's) where they hold none (FACT, `FUN_1406fe400`); and whether a key
-/// changed.
+/// period's at `now` ([`period_key`]). The first catalog's limits hold that key at the limit of
+/// its f6 (else its old f11's) where they hold none (`FUN_1406fe400`). Also whether a key changed.
 fn renew_keys(mut catalogs: Vec<Val>, now: i64) -> (Vec<Val>, bool) {
     let mut changed = false;
     let mut renewed: Vec<(String, String, String)> = Vec::new();
@@ -1447,9 +1340,9 @@ fn renew_keys(mut catalogs: Vec<Val>, now: i64) -> (Vec<Val>, bool) {
 }
 
 /// What tells the placed store `prefab` of `entity` standing in `cell` its reset at `now`:
-/// `OnDailyReset ()`, then the update of its 0x218 s1 f0 after the reset where its keys differ
-/// from its spawn's pre-reset ones ([`placed_catalogs`]; OBSERVED wg: the Pinzo store's f11 and
-/// monthly limits; none for the merchants and the forge, whose keys were current).
+/// `OnDailyReset ()`. Then the update of its 0x218 s1 f0 after the reset where its keys differ
+/// from its spawn's pre-reset ones ([`placed_catalogs`]). Seen wg: the Pinzo store's f11 and
+/// monthly limits. None for the merchants and the forge, whose keys were current.
 fn placed_reset_frame(entity: u64, prefab: &str, cell: [i32; 3], now: i64) -> Vec<RawMessage> {
     let reset = protocol::npc_store_event(entity, ON_DAILY_RESET, "");
     let hub = HubStores::default();
@@ -1472,10 +1365,10 @@ mod tests {
     use super::*;
     use crate::world::content::{CapturedEntryContent, HubEntry, PlayerBuilder};
 
-    /// The install `TRV_INSTALL` names and the hub entry `TRV_PRIVATE_ENTRY` names, if both are
-    /// set and there: the October hub's `.built.` entry, whose merchants are whole entities, or the
-    /// December one (2026-12-05), whose merchants are spawns over their prefabs carrying their
-    /// catalogs and behaviour host as overrides. Both stand the same merchants.
+    /// The install `TRV_INSTALL` names and the hub entry `TRV_PRIVATE_ENTRY` names, if both are set
+    /// and there. The entry is the October hub's `.built.` entry, whose merchants are whole
+    /// entities. Or it is the December one, whose merchants are spawns over their prefabs carrying
+    /// their catalogs and behaviour host as overrides. Both stand the same merchants.
     fn install_and_entry() -> Option<(PathBuf, HubEntry)> {
         let (Some(root), Some(entry)) = (
             std::env::var_os("TRV_INSTALL"),
@@ -1523,7 +1416,7 @@ mod tests {
     /// An Uplands buff merchant carries one of its five scroll catalogs, by its cell: the same at
     /// every spawn there, each of the five somewhere.
     #[test]
-    fn a_one_catalog_merchant_carries_its_cells_catalog() {
+    fn single_catalog_merchant_uses_cell() {
         let hub = HubStores::default();
         let prefab = "npc/giantlands/merchant_lower_buffs";
         let first_item = |cell: [i32; 3]| {
@@ -1538,12 +1431,13 @@ mod tests {
         assert_eq!(kinds.len(), 5, "{kinds:?}");
     }
 
-    /// Every fishing and Good Karma adventure crystal of the install (an item with an adventure
-    /// under `item/consumable/fishingdailies/` or `item/consumable/martialarts/dailies/`: the
-    /// census's 15 fishing dailies and 12 Good Karma crystals) is a plain offer of a merchant
-    /// trvd serves in the hub entry: Freshwater Fran's and the Master's, the official sources.
+    /// Every fishing and Good Karma adventure crystal of the install is a plain offer of a
+    /// merchant trvd serves in the hub entry. Such a crystal is an item with an adventure under
+    /// `item/consumable/fishingdailies/` or `item/consumable/martialarts/dailies/`: the
+    /// census's 15 fishing dailies and 12 Good Karma crystals. The merchants are Freshwater
+    /// Fran's and the Master's, the official sources.
     #[test]
-    fn every_daily_crystal_is_sold_by_a_served_merchant() {
+    fn daily_crystals_are_sold() {
         const CRYSTALS: [&str; 2] = [
             "item/consumable/fishingdailies/",
             "item/consumable/martialarts/dailies/",
@@ -1570,16 +1464,15 @@ mod tests {
         assert!(unsold.is_empty(), "no served merchant sells {unsold:?}");
     }
 
-    /// Every merchant data/merchants.yaml serves stands in the hub entry with a catalog of f4 -1
-    /// whose first offer trvd sells gives an item the install holds or a collectable trvd grants:
-    /// a plain one for an item it holds, or one for a wallet currency whose product
-    /// data/store.yaml's NPC_STORE_* books hold; every currency offer of a served merchant is in
-    /// those books at its price in its own currency (f15 1 credits, 2 cubits), so the store's
-    /// purchase in the currency the window sends takes the price the window showed; and every
-    /// book product gives items the install holds and collectables trvd grants. Every problem
-    /// is listed, so a new hub entry shows all its gaps in one run.
+    /// Every merchant data/merchants.yaml serves stands in the hub entry with a catalog of f4 -1.
+    /// Its first offer trvd sells gives an item the install holds or a collectable trvd grants.
+    /// That is a plain one for an item it holds, or one for a wallet currency whose product
+    /// data/store.yaml's NPC_STORE_* books hold. Every currency offer of a served merchant is in
+    /// those books at its price in its own currency (f15 1 credits, 2 cubits). So the store's
+    /// purchase in the currency the window sends takes the price the window showed. Every book
+    /// product gives items the install holds and collectables trvd grants.
     #[test]
-    fn every_served_row_sells_its_first_offer() {
+    fn served_rows_sell_first_offer() {
         use libretrv_content::tables::collection_type::{MOUNT, PET, SKIN, WINGS};
         // The rows read without the install.
         assert!(merchants().iter().all(|row| !row.reason.is_empty()));
@@ -1687,9 +1580,9 @@ mod tests {
     }
 
     /// The deco merchants' Mana Maximizer sells once the MYSTICISM questline's step 08 is done:
-    /// its f17 `personalobjective` reads as that objective (FACT, the entry).
+    /// its f17 `personalobjective` reads as that objective (the entry).
     #[test]
-    fn the_deco_mana_maximizers_need_the_mysticism_questline() {
+    fn mana_maximizers_need_questline() {
         let Some((_, entry)) = install_and_entry() else {
             return;
         };

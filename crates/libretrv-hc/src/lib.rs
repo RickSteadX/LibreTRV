@@ -1,4 +1,4 @@
-//! trv-hc's library: how its binary picks the build profile and loads the framing keys, shared
-//! with the load benchmark (`trv-bench`) so both load them exactly as trvd does.
+//! Picks the build profile and loads the framing keys for `trv-hc`. The load benchmark
+//! (`trv-bench`) uses it too, so both load the keys exactly as trvd does.
 
 pub mod keys;

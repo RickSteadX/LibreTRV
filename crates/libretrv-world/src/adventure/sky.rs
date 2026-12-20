@@ -1,46 +1,6 @@
-//! The Sky Realm's ground (docs/worldgen.md section 11): air of light 15 over the void, with no
-//! bedrock, sea, cave or floor; floating islands and the big island's slab ([`land`]); and the
-//! arrival island at the spawn. Its recipe is the official world's
-//! ([`crate::worlds::Recipe::sky`]); its ground has its own profile id, so a stored Sky Realm
-//! never stands on an adventure world's ground.
-//!
-//! - **The arrival island** is the dungeon archive's blueprint [`ARRIVAL_BLUEPRINT`] (read in
-//!   place, never shipped), stamped with its origin at [`ARRIVAL_ORIGIN`], turned
-//!   [`ARRIVAL_TURNS`] quarter turns, its stone and dirt hardened and its colours made structure as
-//!   a kit's are ([`crate::dungeons::PlacedDungeon::cells`]), every cell protected
-//!   ([`PROTECTED_CELL_BIT`]). OBSERVED, the Radiant Ruins capture: 1,627 of 1,627 column tops and
-//!   20,537 of 20,537 placed voxels, its cells carrying bits 29 and 30. Its stations are objects
-//!   ([`SkyGround::objects`]), spawned as their interactive forms; its map record an outpost's at
-//!   [`ARRIVAL_RECORD`] from its origin. The arrival's hex holds nothing else (OBSERVED).
-//! - **Without the archive**, a stand-in of the island's size and height ([`stand_in`], ours):
-//!   no station.
-//! - **The natural ground** of the other zones ([`land::Land`]): islands and slabs by the zones'
-//!   biome rows, with their ore ([`super::ore`]: the islands' layer, mounds sunk into their
-//!   tops, hanging over an edge where they meet one), their plants on the grass, their trees,
-//!   rocks and pillars ([`SkyGround::with_decorations`]) and the big island's cornerstone lots
-//!   ([`SkyGround::with_lots`]).
-//! - **The decorations** stand as the land's do (docs/worldgen.md section 7): one at most a grid
-//!   square, at its biome's density per block column of natural grass or dirt, its origin a cell
-//!   above that top, its base on the ground within a block of it, its footprint in its zone under
-//!   open sky, none in a lot. Their cells fill the air only. OBSERVED: no official updraft ran
-//!   into an island's stone, so no pillar stands under one. A pillar's updraft source keeps its
-//!   strength, its turn and bits 29 and 30 (OBSERVED, 4,014 of the 4,014 sources off the lairs).
-//! - **The water** ([`water`]): the still water of the water rocks and the lairs pours at
-//!   generation by the run-time flow's rules, its falls and channels in the columns, a few of its
-//!   still cells fishing pools.
-//! - **The air currents** ([`lift`]) rise over every upward source (kind [`UPDRAFT_SOURCE`])
-//!   once everything stands, the Dark Heart lairs too ([`super::AdventureGround`]): kind
-//!   [`AIR_CURRENT`] in every air cell above it, its value the source's strength less one, less
-//!   one more each cell up, until the value runs out, a cell that is not air or the top of the
-//!   world (OBSERVED: 5,881 of the 5,881 runs over a source so, 5,161 of them to `y` 255; every
-//!   cell of a run with a block entity, the empty object). A stamped current (one with the
-//!   no-item bit, which no run carries) stays as it stands and lifts the air over it as a source
-//!   of its value: the Cursed Skylands' shafts and their updraft house's currents (OBSERVED,
-//!   notes/sky/gap-1-7.md section 5: 798 seeds, 48 house cells; none in the Sky Realm's inputs).
-//!
-//! The Cursed Skylands stand on this ground's parts without the arrival island
-//! ([`SkyGround::bare`]), their block columns made by the stages of their own pipeline
-//! (`islands`; notes/sky/plan.md U14).
+//! Generates the Sky Realm's ground: air of light 15 over the void, with no bedrock, sea, cave or
+//! floor; floating islands and the big island's slab ([`land`]); and the arrival island at the
+//! spawn.
 
 mod carve;
 mod decor;
@@ -78,15 +38,15 @@ use land::Land;
 /// The sky ground's version, in its profile id (`sky/5`): a change to what it makes bumps it.
 pub const SKY_VERSION: u32 = 5;
 
-/// The air current (FACT, the exe's block 159, "Air Current"): what [`lift`] fills above a source.
+/// The air current (the exe's block 159, "Air Current"): what [`lift`] fills above a source.
 pub const AIR_CURRENT: u16 = 159;
 
-/// The air current's source (FACT, the exe's block 158, the install's
+/// The air current's source (the exe's block 158, the install's
 /// `gameplay/air_current_source_up`, `_down` and `_horizontal`, flags 0, 1 and 2): its value its
-/// strength, the cells of air current it makes (OBSERVED, module docs).
+/// strength, the cells of air current it makes.
 pub const UPDRAFT_SOURCE: u16 = 158;
 
-/// The bits of a source's data word that say which way it blows (FACT, its flags in wire bits 24
+/// The bits of a source's data word that say which way it blows (its flags in wire bits 24
 /// to 26): 0 up, the only way [`lift`] follows.
 const SOURCE_WAY: u32 = 7 << 24;
 
@@ -100,36 +60,36 @@ pub fn lifts(cell: Cell) -> bool {
 }
 
 /// The arrival island's blueprint in the dungeon archive's `poi` folder, without `.blueprint`
-/// (OBSERVED: the one archive blueprint that fits the capture's arrival island).
+/// (the one archive blueprint that fits the capture's arrival island).
 pub const ARRIVAL_BLUEPRINT: &str = "e_g_start_adventure_radiant";
 
 /// The blueprint in the dungeon archive's `poi` folder, without `.blueprint`, stamped over a Dark
-/// Heart's lair when its quest ends ([`crate::dungeon_runs::end_marks`]; OBSERVED: the red and
+/// Heart's lair when its quest ends ([`crate::dungeon_runs::end_marks`]; captured: the red and
 /// black X of 1,120 cells built at both ends the capture holds).
 pub const QUEST_MARKER_BLUEPRINT: &str = "red_x";
 
-/// Where the arrival blueprint's own origin stands in the world (OBSERVED, a chunk corner).
+/// Where the arrival blueprint's own origin stands in the world (a chunk corner).
 pub const ARRIVAL_ORIGIN: [i32; 3] = [64, 76, -64];
 
-/// The arrival blueprint's quarter turns (OBSERVED: turned 180°).
+/// The arrival blueprint's quarter turns (turned 180 degrees).
 pub const ARRIVAL_TURNS: u8 = 2;
 
-/// Where the arrival's outpost record stands on the world map, from its origin (OBSERVED: the
+/// Where the arrival's outpost record stands on the world map, from its origin (the
 /// type-6 record at (63, 107, -65)).
 pub const ARRIVAL_RECORD: [i32; 3] = [-1, 31, -1];
 
-/// The stand-in island's top (OBSERVED, the arrival island's: its grass at `y` 95 to 98).
+/// The stand-in island's top (the arrival island's: its grass at `y` 95 to 98).
 pub const STAND_IN_TOP: i32 = 95;
 
-/// The stand-in island's half widths along x and z (ours: an ellipse of about the arrival island's
-/// 1,627 block columns in its 51 × 43 box, OBSERVED).
+/// The stand-in island's half widths along x and z (an ellipse of about the arrival island's
+/// 1,627 captured block columns in its 51 * 43 box).
 pub const STAND_IN_RADII: [f64; 2] = [25.5, 20.5];
 
-/// The stand-in island's thickness at its middle and at its rim (ours).
+/// The stand-in island's thickness at its middle and at its rim.
 pub const STAND_IN_DEPTH: [f64; 2] = [16.0, 4.0];
 
 /// A cell of the arrival island: protected and with the no-item bit, as the official island's
-/// (OBSERVED, bits 29 and 30 on all its hard stone and grass).
+/// (bits 29 and 30 on all its hard stone and grass).
 fn protected(cell: Cell) -> Cell {
     Cell {
         data: cell.data | NO_ITEM_CELL_BIT | PROTECTED_CELL_BIT,
@@ -143,17 +103,17 @@ type Columns<T> = HashMap<(i32, i32), Vec<(i32, T)>>;
 /// The cells of a block column that are not air, rising.
 pub type ColumnCells = Arc<[(i32, Cell)]>;
 
-/// Whether `cell` is a stamped air current, which [`lift`] keeps and lifts air over: kind
-/// [`AIR_CURRENT`] with the no-item bit, which a blueprint's stamp gives and no run (OBSERVED,
-/// notes/sky/gap-1-7.md section 5: the shafts' seeds and the updraft house's 24 currents carry
-/// it, none of 67,923 lifted cells).
+/// Whether `cell` is a stamped air current, which [`lift`] keeps and lifts air over. That
+/// is kind [`AIR_CURRENT`] with the no-item bit, which a blueprint's stamp gives and no
+/// run does. In the capture the shafts' seeds and the updraft house's 24 currents carry
+/// it, and none of 67,923 lifted cells do.
 fn stamped(cell: Cell) -> bool {
     cell.kind == AIR_CURRENT && cell.data & NO_ITEM_CELL_BIT != 0
 }
 
 /// The air currents of the block column `cells`, its cells that are not air, rising (module
-/// docs): those it held go but the stamped ones, and each upward source's run and each stamped
-/// current's stands anew, stopped by the first cell over it, so that a column whose cells changed
+/// docs). Those it held go, but the stamped ones stay. Each upward source's run and each stamped
+/// current's stands anew, stopped by the first cell over it. So a column whose cells changed
 /// lifts again.
 pub fn lift(cells: &mut Vec<(i32, Cell)>) {
     cells.retain(|&(_, cell)| cell.kind != AIR_CURRENT || stamped(cell));
@@ -183,12 +143,11 @@ pub fn lift(cells: &mut Vec<(i32, Cell)>) {
     }
 }
 
-/// The Sky Realm's ground (module docs).
+/// The Sky Realm's ground.
 #[derive(Debug, Clone)]
 pub struct SkyGround {
     /// Its natural ground.
     land: Arc<Land>,
-    /// Its ore.
     ore: OreField,
     /// Its cornerstone lots' floors, by their map columns' origins.
     lots: HashMap<[i32; 2], i32>,
@@ -226,9 +185,9 @@ pub(super) struct Made {
 }
 
 impl Made {
-    /// The column with `built`'s cells in place of its own at their heights, `None` air, and the
-    /// block entities `records` in place of its own there, its air currents lifted anew: a
-    /// structure's that takes the place of whatever it meets.
+    /// The column with `built`'s cells in place of its own at their heights, `None` air. The
+    /// block entities `records` take the place of its own there, and its air currents are lifted
+    /// anew. It is the column of a structure that takes the place of whatever it meets.
     pub(super) fn built(&self, built: &[(i32, Option<Cell>)], records: &[(i32, Vec<u8>)]) -> Self {
         let taken = |y: &i32| built.binary_search_by_key(y, |(at, _)| *at).is_ok();
         let mut cells: Vec<(i32, Cell)> = (self.cells.iter())
@@ -278,7 +237,7 @@ impl Made {
 #[derive(Debug, Default)]
 struct ColumnMemo(Mutex<[HashMap<(i32, i32), Made>; 2]>);
 
-/// The block columns of each of [`ColumnMemo`]'s generations (ours): some dozens of map columns'
+/// The block columns of each of [`ColumnMemo`]'s generations: some dozens of map columns'
 /// worth around the players and the mobs.
 const COLUMN_MEMO: usize = 16_384;
 
@@ -292,7 +251,7 @@ impl Clone for ColumnMemo {
 #[derive(Default)]
 struct GrownMemo(Mutex<HashMap<(i32, i32), Option<Grown>>>);
 
-/// The grid squares [`GrownMemo`] keeps before it starts anew (ours): some hundred map columns'
+/// The grid squares [`GrownMemo`] keeps before it starts anew: some hundred map columns'
 /// worth.
 const GROWN_MEMO: usize = 16_384;
 
@@ -328,7 +287,7 @@ impl SkyGround {
     }
 
     /// The ground of `land` and `ore` with no island at the spawn's block column `spawn`: the
-    /// Skylands', whose starts stand on their own ground (notes/sky/plan.md U14).
+    /// Skylands', whose starts stand on their own ground.
     #[must_use]
     pub fn bare(land: Land, ore: OreField, spawn: [i32; 2]) -> Self {
         Self {
@@ -351,10 +310,6 @@ impl SkyGround {
 
     /// The ground with its arrival island stamped from `kit`, the archive's [`ARRIVAL_BLUEPRINT`]
     /// read as a one-piece kit, its cells from `source`, in place of the stand-in.
-    ///
-    /// # Errors
-    ///
-    /// [`WorldError::InvalidContent`] when the kit has no piece or its cells cannot be read.
     pub fn with_arrival(self, kit: Arc<Kit>, source: &dyn PieceSource) -> Result<Self, WorldError> {
         let shape = &kit
             .pieces
@@ -423,7 +378,7 @@ impl SkyGround {
         }
     }
 
-    /// The ground with `decorations` standing on it (module docs): those its biomes' growth
+    /// The ground with `decorations` standing on it: those its biomes' growth
     /// names; a name `decorations` lacks does not grow.
     #[must_use]
     pub fn with_decorations(self, decorations: Arc<Decorations>, reach: i32) -> Self {
@@ -436,7 +391,7 @@ impl SkyGround {
         }
     }
 
-    /// The decoration of the grid square `(gx, gz)`, if one stands there (module docs).
+    /// The decoration of the grid square `(gx, gz)`, if one stands there.
     fn grown(&self, gx: i32, gz: i32) -> Option<Grown> {
         let lock = || self.grown.0.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some(found) = lock().get(&(gx, gz)) {
@@ -583,7 +538,7 @@ impl SkyGround {
     /// Works out the spawn's floor and the digest once the arrival's cells stand.
     fn finish(&mut self) {
         // The highest block of the spawn's column that carries no block entity: the arrival's
-        // beam marker stands high above its ground (ours).
+        // beam marker stands high above its ground.
         let [sx, sz] = self.spawn;
         let records = self.records.get(&(sx, sz)).map_or(&[][..], Vec::as_slice);
         let marked = |y: i32| records.iter().any(|(at, _)| *at == y);
@@ -766,7 +721,7 @@ impl SkyGround {
         self.arrival.as_ref()
     }
 
-    /// Where the arrival's map record stands (OBSERVED, [`ARRIVAL_RECORD`]).
+    /// Where the arrival's map record stands ([`ARRIVAL_RECORD`]).
     #[must_use]
     pub fn arrival_record(&self) -> [i32; 3] {
         std::array::from_fn(|axis| ARRIVAL_ORIGIN[axis] + ARRIVAL_RECORD[axis])
@@ -798,10 +753,6 @@ impl SkyGround {
     }
 
     /// The column at `origin`, its chunks' fixed parts from `template`, with `tint`.
-    ///
-    /// # Errors
-    ///
-    /// As [`ColumnData::generated`].
     pub fn column(
         &self,
         origin: [i32; 2],
@@ -815,10 +766,6 @@ impl SkyGround {
 /// The column at `origin`, its chunks' fixed parts from `template`, with `tint`, its block columns
 /// as `made` gives them: their cells, and the block entities their cells, their plants and their
 /// air currents carry.
-///
-/// # Errors
-///
-/// As [`ColumnData::generated`].
 pub(super) fn column_of(
     origin: [i32; 2],
     template: &ShellTemplate,
@@ -861,7 +808,7 @@ pub(super) fn column_of(
     Ok(column)
 }
 
-/// The stand-in island's block columns and their depths (ours): an ellipse of [`STAND_IN_RADII`]
+/// The stand-in island's block columns and their depths: an ellipse of [`STAND_IN_RADII`]
 /// about the arrival's origin, a bowl from [`STAND_IN_DEPTH`]'s middle to its rim.
 #[must_use]
 pub fn stand_in() -> Vec<(i32, i32, i32)> {

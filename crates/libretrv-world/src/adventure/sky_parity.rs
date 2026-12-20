@@ -1,14 +1,14 @@
-//! The Cursed Skylands' parity report (notes/sky/plan.md U13, gems G40): the capture's world (seed
-//! 676,893,758, level 8) made as trvd serves it, with the install's decorations, the dungeons'
-//! and the archive's kits, the archive's pads and its lots, and each acceptance row of the gen
-//! notes (notes/sky/gen-*.md, with the units' tests' rows in notes/sky/plan.md) printed beside
-//! what trvd makes: the family fields, each ground's land, tops, slabs, plants, decorations and
-//! ore, the lots, the kits with their records, crews and portals, the shafts, the mana points and
-//! the gem boxes.
+//! Prints the Cursed Skylands' parity report. It makes the capture's world (seed 676,893,758,
+//! level 8) as trvd serves it. That world has the install's decorations, the dungeons' and the
+//! archive's kits, the archive's pads and its lots. It prints each acceptance row beside what
+//! trvd makes. The rows are the family fields and each ground's land, tops, slabs, plants,
+//! decorations and ore. Then come the lots, the kits with their records, crews and portals, the
+//! shafts, the mana points and the gem boxes.
 //!
-//! A report, not a check: `within` says whether ours falls within the row's tolerance and
-//! nothing fails on it (the units' tests hold the thresholds); the run fails only when a row
-//! measures nothing. Run it by hand, not in CI (a few minutes in a debug build):
+//! It is a report, not a check: `within` says whether trvd's value falls within the row's
+//! tolerance, and nothing fails on it (the ground modules' tests hold the thresholds). The run
+//! fails only when a row measures nothing. Run it by hand, not in CI (a few minutes in a debug
+//! build):
 //!
 //! ```text
 //! TRV_INSTALL=<a 103-475 install> TRV_DUNGEONS=<the dungeons folder> \
@@ -41,7 +41,7 @@ type Natural = Vec<(i32, Cell)>;
 /// One of the report's sections, writing its rows.
 type Section<'a> = Box<dyn FnOnce(&mut Report) + Send + 'a>;
 
-/// An ore row: its note, its name, the zones it reads (by what a hex holds and its zone's role),
+/// An ore row: its group, its name, the zones it reads (by what a hex holds and its zone's role),
 /// the capture's rate and its tolerance.
 type OreRow = (
     &'static str,
@@ -51,21 +51,21 @@ type OreRow = (
     f64,
 );
 
-/// The capture's seed (OBSERVED, conn 4 world f4) and level.
+/// The capture's seed (world f4) and level.
 const SEED: u32 = 676_893_758;
 const LEVEL: u8 = 8;
 
 /// The rings round the centre the report reads: the world inside the Abyss.
 const RINGS: u32 = 15;
 
-/// The slabs' hexes the capture holds (gap-1-4 §3, §9): the highland and the undead big
+/// The slabs' hexes the capture holds: the highland and the undead big
 /// islands', and the radiant home's two.
 const HIGHLAND_SLABS: [(i32, i32); 5] = [(-4, 0), (-7, 7), (-9, 9), (-9, 11), (-11, 15)];
 const UNDEAD_SLABS: [(i32, i32); 4] = [(-5, 3), (-5, 1), (-7, 5), (-9, 13)];
 const RADIANT_HOME: [(i32, i32); 2] = [(-5, 2), (-6, 3)];
 
-/// One row: the note it comes from, what it measures, the capture's value, ours, and whether
-/// ours falls within the row's tolerance (`None`: no tolerance, read it by eye).
+/// One row: its group, what it measures, the capture's value, and whether
+/// trvd's value falls within the row's tolerance (`None`: no tolerance, read it by eye).
 struct Row {
     note: &'static str,
     name: String,
@@ -90,7 +90,7 @@ impl Report {
         });
     }
 
-    /// A rule the capture holds everywhere, `held` of `of` of ours holding it.
+    /// A rule the capture holds everywhere, `held` of trvd's `of` holding it.
     fn rule(&mut self, note: &'static str, name: &str, capture: &str, (held, of): (usize, usize)) {
         self.0.push(Row {
             note,
@@ -145,7 +145,7 @@ impl Report {
         self.text(note, name, &format!("{least} or more"), ours, ok);
     }
 
-    /// Anything else: the capture's and ours as text, and whether they agree.
+    /// Anything else: the capture's value and trvd's as text, and whether they agree.
     fn text(&mut self, note: &'static str, name: &str, capture: &str, ours: String, ok: bool) {
         self.0.push(Row {
             note,
@@ -168,7 +168,7 @@ impl Report {
         println!("The Cursed Skylands, seed {SEED}, level {LEVEL}: the capture against trvd");
         println!(
             "{:n$}  {:r$}  {:c$}  {:o$}  within",
-            "note", "row", "capture", "ours"
+            "group", "row", "capture", "ours"
         );
         for row in &self.0 {
             let within = match row.within {
@@ -289,9 +289,9 @@ fn share(n: usize, of: usize) -> f64 {
     n as f64 / of as f64
 }
 
-/// The run (module docs).
+/// The run.
 #[test]
-fn the_skylands_parity_report_prints_every_row_on_the_capture_seed() {
+fn parity_report_prints_all_rows() {
     let Some(g) = world() else {
         return;
     };
@@ -334,12 +334,13 @@ fn the_skylands_parity_report_prints_every_row_on_the_capture_seed() {
     assert!(unmeasured.is_empty(), "measured nothing: {unmeasured:?}");
 }
 
-/// The family fields (gap-1-4 §5's pooled targets; skylands.yaml's `ground.fields`) as the world
-/// draws them, its land's seed, pooled as the note pooled them over every class of a family: S
-/// over the highland grounds' hexes (the starts, zones 6 and 7 and their slabs), H over the
-/// undead grounds' (zones 8-10 and their slabs), every eighth column each way.
+/// The family fields (pooled targets in skylands.yaml's `ground.fields`) as the world draws
+/// them, at its land's seed. They are pooled over every class of a family as the targets
+/// were. S is over the highland grounds' hexes (the starts, zones 6 and 7 and their slabs).
+/// H is over the undead grounds' (zones 8-10 and their slabs). Every eighth column each
+/// way.
 fn fields_rows(g: &AdventureGround, all: &[(Hex, ZoneOf)], report: &mut Report) {
-    const NOTE: &str = "gap-1-4 §5";
+    const NOTE: &str = "fields";
     let ground = &WorldKey::of(SKYLANDS).unwrap().file().ground;
     let field = |name: &str| -> Field {
         let value = ground.get("fields").and_then(|fields| fields.get(name));
@@ -376,11 +377,10 @@ fn fields_rows(g: &AdventureGround, all: &[(Hex, ZoneOf)], report: &mut Report) 
     report.near(NOTE, "undead top H at 85", (0.084, 0.01), h_85);
 }
 
-/// A slab's rim and interior: per column the corner test puts in one of `hexes`, its distance
-/// in from the hex's warped outline (0 outside), whether it lies on the lattice of every
-/// `stride`th column each way, and its natural cells; every column within 26 of the outline (the
-/// rims' bins), the lattice's further in. An interior row reads the lattice's alone, so that each
-/// of its columns weighs alike, as the notes' do.
+/// A slab's rim and interior. For each column the corner test puts in one of `hexes`, it holds
+/// the distance in from the hex's warped outline (0 outside). It also holds whether the column
+/// lies on the lattice of every `stride`th column each way, and its natural cells. It takes
+/// every column within 26 of the outline (the rims' bins), and the lattice's further in.
 fn slab(g: &AdventureGround, hexes: &[Hex], stride: i32) -> Vec<(f64, bool, Natural)> {
     let land = g.sky().unwrap().land();
     let mut found = Vec::new();
@@ -397,12 +397,11 @@ fn slab(g: &AdventureGround, hexes: &[Hex], stride: i32) -> Vec<(f64, bool, Natu
     found
 }
 
-/// The slabs' rims, interiors and tops (gen-highlands_bigisland §3-§4, gen-undead_bigisland
-/// §3-§4, gen-radiant_bigisland §4.1; plan U5's rows).
+/// The slabs' rims, interiors and tops of the highland, undead and radiant big islands.
 fn slab_rows(g: &AdventureGround, report: &mut Report) {
     let stone = |cells: &[(i32, Cell)]| cells.iter().filter(|(_, cell)| cell.kind == 3).count();
     // The highland slab: stone cells by floor(d), its interior's thickness, its tops.
-    const HIGH: &str = "gen-highlands_bigisland";
+    const HIGH: &str = "highlands_bigisland";
     let columns = slab(g, &HIGHLAND_SLABS.map(|(q, r)| Hex::new(q, r)), 3);
     let rim = |bin: i32| {
         let near = columns
@@ -438,7 +437,7 @@ fn slab_rows(g: &AdventureGround, report: &mut Report) {
     let tops = inside.filter_map(|(.., cells)| cells.last().map(|&(y, _)| y));
     report.span(HIGH, "interior ground top, least-most", [81, 99], tops);
     // The undead slab: thickness by half-bin of d, its interior's, its tops.
-    const UNDEAD: &str = "gen-undead_bigisland";
+    const UNDEAD: &str = "undead_bigisland";
     let columns = slab(g, &UNDEAD_SLABS.map(|(q, r)| Hex::new(q, r)), 3);
     let rim = |bin: i32| {
         let near = columns
@@ -476,7 +475,7 @@ fn slab_rows(g: &AdventureGround, report: &mut Report) {
         quantile(&mut tops, 0.5),
     );
     // The radiant home: its interior's stone level S (22 or more in from either hex's outline).
-    const RADIANT: &str = "gen-radiant_bigisland";
+    const RADIANT: &str = "radiant_bigisland";
     let columns = slab(g, &RADIANT_HOME.map(|(q, r)| Hex::new(q, r)), 3);
     let levels: Vec<i32> = (columns.iter())
         .filter(|(d, lattice, _)| *d >= 22.0 && *lattice)
@@ -503,11 +502,11 @@ fn slab_rows(g: &AdventureGround, report: &mut Report) {
     );
 }
 
-/// The island grounds' land, tops and thickness (gen-highlands §3-§5, gen-highlands_lakes
-/// §1-§7, gen-undead §1-§5, gen-undead_small §2), as the grounds' tests measure them: every sixth
-/// column within 136 of each of their hexes' sites; zone 7's whole hexes, as its note counts
-/// them (its land's share rises towards every border, gap-1-4 §2, and a square round the site
-/// leaves the corners out).
+/// The island grounds' land, tops and thickness (highlands, highland lakes, undead, small
+/// undead), as the grounds' tests measure them. They read every sixth column within 136 of
+/// each of their hexes' sites. Zone 7's are whole hexes, as the capture counts them. Its
+/// land's share rises towards every border, and a square round the site leaves the corners
+/// out.
 fn island_rows(g: &AdventureGround, all: &[(Hex, ZoneOf)], report: &mut Report) {
     let land = g.sky().unwrap().land();
     let sample = |biome: Biome, reach: i32| -> Vec<(i32, i32, Natural)> {
@@ -515,15 +514,15 @@ fn island_rows(g: &AdventureGround, all: &[(Hex, ZoneOf)], report: &mut Report) 
         let columns = hexes.iter().flat_map(|&hex| columns(g, hex, reach, 6));
         columns.map(|(x, z)| (x, z, land.column(x, z))).collect()
     };
-    // Zone 7: natural ground on 188,001 of its 377,927 columns (gen-highlands §1).
-    const HL: &str = "gen-highlands";
+    // Zone 7: natural ground on 188,001 of its 377,927 columns.
+    const HL: &str = "highlands";
     let zone7 = sample(Biome::IslandsHighlands, 200);
     let held = zone7.iter().filter(|(.., cells)| !cells.is_empty()).count();
     report.near(HL, "land share", (0.497, 0.03), share(held, zone7.len()));
     let tops = zone7.iter().filter_map(|(.., c)| c.last().map(|&(y, _)| y));
     report.span(HL, "ground top, least-most", [80, 98], tops);
     // Zone 6: the low ground under y 110 and the pond plates over it.
-    const LAKES: &str = "gen-highlands_lakes";
+    const LAKES: &str = "highlands_lakes";
     let zone6 = sample(Biome::IslandsLakes, 136);
     let low_cells = |cells: &[(i32, Cell)]| cells.iter().filter(|(y, _)| *y < 110).count();
     let low = zone6
@@ -569,7 +568,7 @@ fn island_rows(g: &AdventureGround, all: &[(Hex, ZoneOf)], report: &mut Report) 
         quantile(&mut tops, 0.5),
     );
     // Zone 8.
-    const UD: &str = "gen-undead";
+    const UD: &str = "undead";
     let zone8 = sample(Biome::IslandsUndead, 136);
     let held: Vec<_> = zone8
         .iter()
@@ -581,8 +580,8 @@ fn island_rows(g: &AdventureGround, all: &[(Hex, ZoneOf)], report: &mut Report) 
         (0.618, 0.03),
         share(held.len(), zone8.len()),
     );
-    // The top, not H: §4's H (mean 97.84) less its terraces' drops, two on S (19.8 %) and one on
-    // G1 (26.3 %), 97.18, the capture's clean tops' mean.
+    // The top, not H: the capture's H (mean 97.84) less its terraces' drops, two on S (19.8 %)
+    // and one on G1 (26.3 %), 97.18, the capture's clean tops' mean.
     let tops: Vec<f64> = held
         .iter()
         .map(|(.., c)| f64::from(c.last().unwrap().0))
@@ -596,7 +595,7 @@ fn island_rows(g: &AdventureGround, all: &[(Hex, ZoneOf)], report: &mut Report) 
         quantile(&mut thick, 0.5),
     );
     // Zones 9 and 10.
-    const SMALL: &str = "gen-undead_small";
+    const SMALL: &str = "undead_small";
     let small = sample(Biome::IslandsUndeadSmall, 136);
     let held: Vec<_> = small
         .iter()
@@ -617,25 +616,25 @@ fn island_rows(g: &AdventureGround, all: &[(Hex, ZoneOf)], report: &mut Report) 
     );
 }
 
-/// What the capture saw of each ground's top layer (skylands.yaml's OBSERVED rows, gap-1-3): its
+/// What the capture holds of each ground's top layer (skylands.yaml's captured rows): its
 /// note, the f9 layer whose rows draw it, its plants' share of its open tops, and its decorations
 /// per 10,000 clean grass tops.
 #[rustfmt::skip]
 const TOP_LAYER: [(Biome, &str, &str, f64, f64); 8] = [
-    (Biome::IslandsHighlandsBig, "gen-highlands_bigisland", "/islands_highlands", 0.0220, 13.0),
-    (Biome::IslandsHighlands, "gen-highlands", "/islands_highlands", 0.0242, 11.4),
-    (Biome::IslandsLakes, "gen-highlands_lakes", "/islands_highlands", 0.0208, 8.33),
-    (Biome::IslandsUndeadBig, "gen-undead_bigisland", "/islands_undead", 0.0216, 13.03),
-    (Biome::IslandsUndead, "gen-undead", "/islands_undead", 0.0211, 15.1),
-    (Biome::IslandsUndeadSmall, "gen-undead_small", "/islands_undead_small", 0.0225, 1.4),
-    (Biome::RadiantBigIsland, "gen-radiant_bigisland", "/radiant01", 0.0228, 25.54),
-    (Biome::RadiantIslands, "gen-radiant", "/radiant01", 0.0200, 21.11),
+    (Biome::IslandsHighlandsBig, "highlands_bigisland", "/islands_highlands", 0.0220, 13.0),
+    (Biome::IslandsHighlands, "highlands", "/islands_highlands", 0.0242, 11.4),
+    (Biome::IslandsLakes, "highlands_lakes", "/islands_highlands", 0.0208, 8.33),
+    (Biome::IslandsUndeadBig, "undead_bigisland", "/islands_undead", 0.0216, 13.03),
+    (Biome::IslandsUndead, "undead", "/islands_undead", 0.0211, 15.1),
+    (Biome::IslandsUndeadSmall, "undead_small", "/islands_undead_small", 0.0225, 1.4),
+    (Biome::RadiantBigIsland, "radiant_bigisland", "/radiant01", 0.0228, 25.54),
+    (Biome::RadiantIslands, "radiant", "/radiant01", 0.0200, 21.11),
 ];
 
-/// Each ground's plants and decorations, as the top layer's tests measure them (gems G37): in
-/// a window of 100 round its first hexes' sites, the plants on every second column's open top
-/// (the plant rows' `on`), the decorations' pivots (not the props') per clean grass top (no lot,
-/// kit or plate, 6 or more from another hex), ± 15 %.
+/// Each ground's plants and decorations, as the top layer's tests measure them, in a window of
+/// 100 round its first hexes' sites. The plants are counted on every second column's open top
+/// (the plant rows' `on`). The decorations' pivots (not the props') are counted per clean grass
+/// top (no lot, kit or plate, 6 or more from another hex), +/- 15 %.
 fn top_layer_rows(g: &AdventureGround, all: &[(Hex, ZoneOf)], report: &mut Report) {
     const HALF: i32 = 92;
     let sky: &SkyGround = g.sky().unwrap();
@@ -719,48 +718,48 @@ fn top_layer_rows(g: &AdventureGround, all: &[(Hex, ZoneOf)], report: &mut Repor
         .extend(grounds.into_iter().flat_map(|ground| ground.0));
 }
 
-/// Ore nodes per 1,000 land columns by ground (gen notes; skylands.yaml `ore`): none on the
+/// Ore nodes per 1,000 land columns by ground (skylands.yaml `ore`): none on the
 /// starts and zone 11, every sixth column of every hex of a ground within the rings.
 fn ore_rows(g: &AdventureGround, all: &[(Hex, ZoneOf)], report: &mut Report) {
     let land = g.sky().unwrap().land();
     let rows: [OreRow; 6] = [
         (
-            "gen-highlands_bigisland",
+            "highlands_bigisland",
             "starts and zone 11 (none)",
             |of, role| role == ZoneRole::Start || of.host == 11,
             0.0,
             0.0,
         ),
         (
-            "gen-highlands_bigisland",
+            "highlands_bigisland",
             "zones 6-7 alternates",
             |of, _| of.alt && of.ground == Biome::IslandsHighlandsBig,
             0.204,
             0.05,
         ),
         (
-            "gen-highlands",
+            "highlands",
             "zone 7",
             |of, _| of.ground == Biome::IslandsHighlands,
             0.29,
             0.05,
         ),
         (
-            "gen-undead_bigisland",
+            "undead_bigisland",
             "zones 8-10 alternates",
             |of, _| of.alt && of.ground == Biome::IslandsUndeadBig,
             0.30,
             0.05,
         ),
         (
-            "gen-undead",
+            "undead",
             "zone 8",
             |of, _| of.ground == Biome::IslandsUndead,
             0.42,
             0.08,
         ),
         (
-            "gen-undead_small",
+            "undead_small",
             "zones 9-10",
             |of, _| of.ground == Biome::IslandsUndeadSmall,
             0.28,
@@ -795,8 +794,7 @@ fn ore_rows(g: &AdventureGround, all: &[(Hex, ZoneOf)], report: &mut Report) {
     }
 }
 
-/// The lots (gen-highlands_bigisland §11, gen-radiant_bigisland §6, gen-highlands §9; plan U9
-/// test 2).
+/// The lots of the highland and radiant big islands and the highlands.
 fn lot_rows(g: &AdventureGround, all: &[(Hex, ZoneOf)], report: &mut Report) {
     let origins: BTreeSet<[i32; 2]> = g.plots().iter().map(|plot| plot.origin).collect();
     let layout = g.layout();
@@ -820,7 +818,7 @@ fn lot_rows(g: &AdventureGround, all: &[(Hex, ZoneOf)], report: &mut Report) {
         let lots = found.iter().filter(|at| origins.contains(*at)).count();
         (lots, found.len())
     };
-    const HIGH: &str = "gen-highlands_bigisland";
+    const HIGH: &str = "highlands_bigisland";
     let (lots, of) = whole(&[Hex::new(-4, 0)]);
     report.near(
         HIGH,
@@ -828,7 +826,7 @@ fn lot_rows(g: &AdventureGround, all: &[(Hex, ZoneOf)], report: &mut Report) {
         (0.113, 0.02),
         share(lots, of),
     );
-    const RADIANT: &str = "gen-radiant_bigisland";
+    const RADIANT: &str = "radiant_bigisland";
     let home = of_ground(all, Biome::RadiantBigIsland);
     let (lots, of) = whole(&home);
     report.near(
@@ -848,7 +846,7 @@ fn lot_rows(g: &AdventureGround, all: &[(Hex, ZoneOf)], report: &mut Report) {
         edges.to_string(),
         edges == 0,
     );
-    const HL: &str = "gen-highlands";
+    const HL: &str = "highlands";
     let zone7: Vec<Hex> = (all.iter())
         .filter(|(_, of)| of.ground == Biome::IslandsHighlands)
         .map(|&(hex, _)| hex)
@@ -865,10 +863,9 @@ fn lot_rows(g: &AdventureGround, all: &[(Hex, ZoneOf)], report: &mut Report) {
     );
 }
 
-/// The kits and their records, crews and portals (gap-1-6 §3, mobs-bosses §2 and §5; plan U9
-/// test 1, U10), every kit of the rings.
+/// The kits and their records, crews and portals, every kit of the rings.
 fn kit_rows(g: &AdventureGround, all: &[(Hex, ZoneOf)], report: &mut Report) {
-    const NOTE: &str = "gap-1-6";
+    const NOTE: &str = "kits";
     let land = g.sky().unwrap().land();
     let (mut larges, mut odd, mut plugs) = (0, 0, Vec::new());
     let mut lairs_by: [(usize, usize); 3] = [(0, 0); 3];
@@ -974,7 +971,7 @@ fn kit_rows(g: &AdventureGround, all: &[(Hex, ZoneOf)], report: &mut Report) {
     let large_crews = of_class(KitClass::Large).filter(|d| crewed(d)).count();
     let name = "Larges whose boss controller runs a quest";
     report.rule(
-        "mobs-bosses §5",
+        "crews",
         name,
         "all",
         (large_crews, of_class(KitClass::Large).count()),
@@ -984,12 +981,7 @@ fn kit_rows(g: &AdventureGround, all: &[(Hex, ZoneOf)], report: &mut Report) {
         of_class(KitClass::Lair).filter(|d| !d.kit.name.starts_with("lair/radiant/"));
     let lair_crews = crewed_lairs.clone().filter(|d| crewed(d)).count();
     let name = "highland and undead lairs with a quest controller and residents";
-    report.rule(
-        "mobs-bosses §2",
-        name,
-        "all",
-        (lair_crews, crewed_lairs.count()),
-    );
+    report.rule("crews", name, "all", (lair_crews, crewed_lairs.count()));
     // The portals: each one's destination open for a player's feet and head, over a floor of
     // some height, not into the ground or over the void.
     let chunks: Vec<&[Arc<PlacedDungeon>]> = placed.chunks(placed.len().div_ceil(8)).collect();
@@ -1011,12 +1003,11 @@ fn kit_rows(g: &AdventureGround, all: &[(Hex, ZoneOf)], report: &mut Report) {
     report.rule("playtest 1", name, "all", (landing, portals));
 }
 
-/// The shafts (gen-undead §1, gen-undead_small §4.1; plan U11 test 1): the 2 × 2 bases of
+/// The shafts of the undead grounds: the 2 * 2 bases of
 /// kind 159 at `y` 0 (`e_a2_pit_aircurrent`), one sample of each on every second column, in a
-/// window of 128 round a zone-7 and a zone-8 hex's sites. They read the pipeline's `shafts`
-/// stage (G39).
+/// window of 128 round a zone-7 and a zone-8 hex's sites.
 fn shaft_rows(g: &AdventureGround, all: &[(Hex, ZoneOf)], report: &mut Report) {
-    const NOTE: &str = "gen-undead";
+    const NOTE: &str = "undead";
     let hexes =
         [Biome::IslandsHighlands, Biome::IslandsUndead].map(|biome| of_ground(all, biome)[0]);
     let (mut bases, mut columns) = (Vec::new(), 0);
@@ -1039,11 +1030,11 @@ fn shaft_rows(g: &AdventureGround, all: &[(Hex, ZoneOf)], report: &mut Report) {
     report.spaced(NOTE, "shafts' least spacing", 13, &bases);
 }
 
-/// The mana points of `islands_aircurrents` on the start (-4, 0) (gap-1-7 §9; plan U10 test 2):
-/// their rate per land column, their roster, each at its column's top + 1 (+ 2 over a plant), and
+/// The mana points of `islands_aircurrents` on the start (-4, 0). It counts their rate per land
+/// column and their roster, each at its column's top plus 1 (plus 2 over a plant). It also counts
 /// those on a tree's top (kind 21), which stand there too.
 fn mana_rows(g: &AdventureGround, report: &mut Report) {
-    const NOTE: &str = "gap-1-7 §9";
+    const NOTE: &str = "mana";
     static SEARCH: fn(crate::data::MobId) -> Option<f32> = |_| Some(14.0);
     let data = Data::builtin();
     let mana = ["diatryma_mana_air", "beeniebot_mana"].map(|name| data.find(name).unwrap());
@@ -1125,10 +1116,10 @@ fn mana_rows(g: &AdventureGround, report: &mut Report) {
 }
 
 /// The gem boxes a `gem_box` roll gives in the Skylands (data/loot.yaml `gem_box_colours`):
-/// OBSERVED the quest chest's `tier5_yellow` at level 8; FACT the world's adventure counts
-/// `tier5_yellow` to `tier12_yellow` (notes/sky/resources-loot.md).
+/// the capture shows the quest chest's `tier5_yellow` at level 8; the world's adventure counts
+/// `tier5_yellow` to `tier12_yellow`.
 fn gem_box_rows(report: &mut Report) {
-    const NOTE: &str = "resources-loot";
+    const NOTE: &str = "gem boxes";
     let loot = Data::builtin().loot();
     let at = |level: u8| loot.gem_box(level, Some(SKYLANDS)).unwrap_or_default();
     let eight = at(LEVEL);

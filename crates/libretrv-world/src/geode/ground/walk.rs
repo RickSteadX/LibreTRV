@@ -1,10 +1,5 @@
-//! The cave's tree of room slots (G3, plan §2 G3 "Main path"): the [`Layout`] the walk, the spokes
-//! and the branches lay, and the main path. Slots are (x, cy, z), cy 0 to 3; a step is a
-//! [`Face`] (+x E, −x W, +z S, −z N, +y U, −y D). The main path leaves the entrance by +z and
-//! never steps −z; each step is drawn from the row of the step before it (gap-2-5 §8), the +z
-//! share of the other rows scaled by `airlock_scale`. A tier walks `rooms` rooms and takes its
-//! airlock on the step out of that room when it is +z, else on a +z forced out of room
-//! `force_at`; the last tier ends in a dead end instead (INFERRED).
+//! Walks the cave's tree of room slots: the [`Layout`] the walk, the spokes
+//! and the branches lay, and the main path.
 
 use std::collections::{BTreeMap, HashMap};
 
@@ -17,7 +12,6 @@ use crate::delves::ground::templates::Face;
 /// cave_x.yaml `walk`.
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
-#[allow(missing_docs)]
 pub struct WalkData {
     pub rows: BTreeMap<String, Row>,
     pub airlock_scale: f64,
@@ -28,7 +22,6 @@ pub struct WalkData {
 /// A row of the walk: the next step's weights after a step.
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
-#[allow(missing_docs)]
 pub struct Row {
     pub to: BTreeMap<String, f64>,
     pub n: u32,
@@ -38,7 +31,6 @@ pub struct Row {
 /// The walk's +z shares with the airlocks, for the share test.
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
-#[allow(missing_docs)]
 pub struct Targets {
     pub z_after_z: f64,
     pub z_after_other: f64,
@@ -47,7 +39,6 @@ pub struct Targets {
 /// cave_x.yaml `tier`.
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
-#[allow(missing_docs)]
 pub struct TierData {
     pub rooms: u32,
     pub force_at: u32,
@@ -83,7 +74,7 @@ pub fn key_of(step: Face) -> &'static str {
     }
 }
 
-/// `step` turned `turns` quarters (E → S → W → N).
+/// `step` turned `turns` quarters (E -> S -> W -> N).
 #[must_use]
 pub fn turn(step: Face, turns: u32) -> Face {
     (0..turns % 4).fold(step, |face, _| face.turned())
@@ -92,7 +83,6 @@ pub fn turn(step: Face, turns: u32) -> Face {
 /// A room's role.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Role {
-    /// The entrance.
     Entrance,
     /// On the main path.
     Main,
@@ -121,13 +111,10 @@ impl Role {
 /// A room slot of the tree.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Room {
-    /// Its slot.
     pub slot: [i32; 3],
     /// The faces its links open.
     pub faces: Vec<Face>,
-    /// Its role.
     pub role: Role,
-    /// Its tier.
     pub tier: u8,
     /// Whether it lies behind a branch sign.
     pub signed: bool,
@@ -143,7 +130,6 @@ pub struct Room {
 pub struct Airlock {
     /// The near room's slot.
     pub near: [i32; 3],
-    /// The step.
     pub step: Face,
     /// The far tier, `None` for a branch's.
     pub tier: Option<u8>,
@@ -169,7 +155,6 @@ pub struct Layout {
     pub rooms: Vec<Room>,
     /// Each slot's room.
     pub at: HashMap<[i32; 3], usize>,
-    /// The airlocks.
     pub airlocks: Vec<Airlock>,
     /// The main path's steps, in order.
     pub steps: Vec<Face>,
@@ -308,9 +293,9 @@ pub fn main_path(layout: &mut Layout, data: &CaveData, dice: &mut Dice) {
 }
 
 /// The rooms of an arm from room `from`: its first step `first`, at most `length` rooms (the last
-/// its end), the later steps drawn from the walk's rows turned to `first` and never against it,
-/// within tier `tier`'s band; `role` for its rooms before the end, `signed` behind a sign. `None`
-/// when the first slot is taken.
+/// its end). The later steps are drawn from the walk's rows turned to `first` and never against
+/// it, within tier `tier`'s band. `role` is for its rooms before the end, and `signed` behind a
+/// sign.
 #[allow(clippy::too_many_arguments)]
 pub fn arm(
     layout: &mut Layout,

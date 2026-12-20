@@ -1,24 +1,7 @@
-//! The blocks a player presses (`InteractWithBlock` at their cell): each kind's handler rewrites
-//! the cell's data word, on the client that pressed and on the authority alike (FACT 457, the
-//! handlers of the block type table at 0x1413CFF30, slot 14 after the can-interact slot 12; the
-//! client sends the press from `FUN_1408cf860`).
-//!
-//! | Kind | Block | Press | Source |
-//! |---:|---|---|---|
-//! | 90 | Music Note | the value (bits 0-23) becomes the next pitch of [`NEXT_PITCH`] at `min(value, 71)`; bits 24-26 set to 1 when they are not | FACT `FUN_14055e9a0`, `FUN_14055f230`, the table at 0x1413501F4 |
-//! | 91 | Instrument | the value becomes `(value + 1) % 19` | FACT `FUN_14055e8e0` |
-//! | 92 | Numbers | the value becomes `(value + 1) % 10` | FACT `FUN_14055f890` |
-//! | 94 | LED | bits 16-17 swap 0 and 1, 2 and 3 | FACT `FUN_14055cc00` |
-//! | 121 | Monorail track | a switch piece's value becomes the next of its ring of data/building_blocks.yaml | FACT `FUN_140581ba0` |
-//!
-//! The new word is the cell's own from then on ([`Instance::write_word`]), told to every player
-//! present (INFERRED: `InteractWithBlock` was never captured, so the official answer is unseen;
-//! ours that the others see it). A press where its player may not build is refused as a liquid
-//! source's is: its cell as shown goes to that player again (ours). The LEDs are placed objects
-//! (all 75 kind-94 items of the 475 install place themselves on an anchor cell): their anchor
-//! cell keeps the press while the world is loaded, as does a generated cell, the server's change
-//! (`crate::traps::Transient`); both are back to their own after a restart (ours). The sound a
-//! press plays is the client's own.
+//! The blocks a player presses (`InteractWithBlock` at their cell). Each kind's handler rewrites
+//! the cell's data word, on the client that pressed and on the authority alike. In build 457
+//! these are the handlers of the block type table at 0x1413CFF30, slot 14 after the can-interact
+//! slot 12. The client sends the press from `FUN_1408cf860`.
 
 use libretrv_content::kiwi::Cell;
 use tracing::debug;
@@ -38,15 +21,15 @@ pub const NUMBERS: u16 = 92;
 /// The LED block's kind.
 pub const LED: u16 = 94;
 
-/// The Music Note's next pitch by its value, 0 to 71: the first int of each of the 72 entries of
-/// 0x20 bytes at 0x1413501F4 (FACT, static data of the 457 exe; INFERRED the same in 475).
+/// The Music Note's next pitch by its value, 0 to 71. It's the first int of each of the 72
+/// entries of 0x20 bytes at 0x1413501F4 in the 457 exe. The 475 exe is assumed to match.
 pub const NEXT_PITCH: [u32; 72] = [
     1, 12, 3, 14, 16, 6, 17, 8, 19, 21, 11, 22, 13, 24, 15, 26, 28, 18, 29, 20, 31, 33, 23, 34, 25,
     36, 27, 38, 40, 30, 41, 32, 62, 64, 35, 65, 37, 67, 39, 69, 71, 42, 60, 44, 62, 64, 47, 65, 49,
     67, 51, 69, 71, 54, 5, 56, 7, 9, 59, 10, 61, 53, 63, 55, 57, 66, 58, 68, 0, 70, 2, 4,
 ];
 
-/// The data word a press makes of a cell of `kind` holding `data` (module docs); `None` for a
+/// The data word a press makes of a cell of `kind` holding `data`; `None` for a
 /// kind no press changes.
 #[must_use]
 pub fn pressed(kind: u16, data: u32) -> Option<u32> {
@@ -56,7 +39,7 @@ pub fn pressed(kind: u16, data: u32) -> Option<u32> {
         MUSIC_NOTE => {
             let pitch = NEXT_PITCH[value.min(71) as usize];
             let word = with_value(pitch);
-            // Bits 24-26 at 1 (FACT `FUN_14055f230(cell, 1)`).
+            // Bits 24-26 at 1 (`FUN_14055f230(cell, 1)`).
             Some((word & !0x0700_0000) | 0x0100_0000)
         }
         INSTRUMENT => Some(with_value((value + 1) % 19)),
@@ -67,10 +50,9 @@ pub fn pressed(kind: u16, data: u32) -> Option<u32> {
 }
 
 impl Instance {
-    /// `session`'s player pressed the block at `pos` (module docs): its new word kept and told to
+    /// `session`'s player pressed the block at `pos`: its new word kept and told to
     /// every player present, or, where the player may not build there, its cell as shown sent to
-    /// that player again. `None` where no block a press changes shows there, or the player is not
-    /// here.
+    /// that player again.
     pub(crate) fn press_block(
         &mut self,
         session: SessionId,
@@ -107,7 +89,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn each_press_rewrites_the_cell_as_the_clients_handler_does() {
+    fn press_rewrites_like_client() {
         // The LED: bit 16 flips, nothing else moves.
         assert_eq!(pressed(LED, 0x0300_0000), Some(0x0301_0000));
         assert_eq!(pressed(LED, 0x0003_0005), Some(0x0002_0005));

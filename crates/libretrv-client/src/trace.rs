@@ -1,12 +1,9 @@
 //! The stage-by-stage trace of a login: which messages went out and came in, on which connection,
 //! when, and how long each stage took.
-//!
-//! Records hold type ids, names, lengths and frame kinds only, never message contents, so a trace
-//! can be printed or stored without leaking the ticket or a session token.
 
 use serde::{Serialize, Serializer};
 
-/// One of the three connections of a session (docs/research/p1-message-layer.md section 2.1).
+/// One of the three connections of a session.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Conn {
@@ -139,7 +136,6 @@ pub struct MessageRecord {
     pub conn: Conn,
     /// Milliseconds since the session started.
     pub at_ms: u64,
-    /// The type id.
     #[serde(serialize_with = "hex_id")]
     pub type_id: u32,
     /// The schema name; `None` for an unknown type.
@@ -168,7 +164,6 @@ impl MessageRecord {
 /// What happened in one stage.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct StageRecord {
-    /// The stage.
     pub stage: Stage,
     /// When the stage began, in milliseconds since the session started.
     pub started_ms: Option<u64>,

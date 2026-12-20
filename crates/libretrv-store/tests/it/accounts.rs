@@ -5,7 +5,7 @@ use libretrv_store::{AccountId, CollectionEntry, ImportState, StoreError};
 use crate::common::*;
 
 #[test]
-fn allow_creates_then_re_enables_the_same_account() {
+fn allow_reenables_same_account() {
     let mut store = store();
     let created = store
         .accounts()
@@ -94,7 +94,7 @@ fn allow_creates_then_re_enables_the_same_account() {
 }
 
 #[test]
-fn display_and_debug_mask_the_glyph_id() {
+fn glyph_id_masked_in_output() {
     let mut store = store();
     let account = store
         .accounts()
@@ -119,7 +119,7 @@ fn display_and_debug_mask_the_glyph_id() {
 }
 
 #[test]
-fn no_audit_row_contains_a_full_glyph_id() {
+fn audit_rows_mask_glyph_id() {
     let (mut store, account) = store_with_account();
     first_import(&mut store, account);
     store.import().arm(admin(), account).unwrap();
@@ -196,7 +196,7 @@ fn invalid_input_and_unknown_accounts() {
 }
 
 #[test]
-fn local_upserts_mark_rows_and_validate_input() {
+fn local_upserts_mark_and_validate() {
     let (mut store, account) = store_with_account();
     store
         .profile()

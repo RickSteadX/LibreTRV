@@ -1,17 +1,6 @@
-//! LibreTRV's own items (data/custom_items.yaml): each is served under an install prefab no player
-//! can get any more, so the client's model, icon and behaviour of that prefab carry it, with its
+//! LibreTRV's own items (data/custom_items.yaml). Each is served under an install prefab no player
+//! can get any more. So the client's model, icon and behaviour of that prefab carry it. It has its
 //! own name, description and, for a lockbox, loot tables and Karma bar.
-//!
-//! - [`CustomItems::apply`] writes a lockbox's loot tags and Karma step into the item catalog at
-//!   load, so the lootbox book sees the custom item.
-//! - Its name and description are the prefab's own keys with new text: `libretrvd` redefines them
-//!   at every world entry with `WORLD_LOCALIZED_NOTICE {locale, key, text}`
-//!   ([`CustomItems::notices`]), which the client takes into its string table when the locale is
-//!   its own (FACT `FUN_1407f74d0`; every `$key` lookup reads that table, FACT `FUN_1407f8330`).
-//!   So every screen that names it, the item held and the screens that read its prefab (the
-//!   Marketplace's search and listings), shows the new text; the finder's names take it too
-//!   ([`CustomItems::english_names`]).
-//! - [`of`] gives `crate::trade::trade_flag` an item's own `tradable`.
 
 use std::collections::BTreeMap;
 use std::sync::LazyLock;
@@ -33,7 +22,6 @@ pub struct CustomItems {
     pub items: Vec<CustomItem>,
 }
 
-/// One custom item.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CustomItem {
@@ -73,10 +61,6 @@ impl CustomLootbox {
 
 impl CustomItems {
     /// The data file built into the binary.
-    ///
-    /// # Panics
-    ///
-    /// Never: its test reads it.
     pub fn builtin() -> &'static Self {
         static BUILTIN: LazyLock<CustomItems> =
             LazyLock::new(|| CustomItems::parse(CUSTOM_ITEMS_YAML).expect("built-in custom items"));
@@ -84,12 +68,6 @@ impl CustomItems {
     }
 
     /// The data of the file's text.
-    ///
-    /// # Errors
-    ///
-    /// A [`DataError`] for a text that does not parse, an item without an `en` name or
-    /// description, a key that is not lowercase ASCII letters, digits and `_`, two items of one
-    /// prefab or key, or a Karma bar outside 1 to 70.
     pub fn parse(text: &str) -> Result<Self, DataError> {
         let data: Self = serde_norway::from_str(text)
             .map_err(|error| DataError(format!("custom_items.yaml: {error}")))?;
@@ -132,7 +110,7 @@ impl CustomItems {
         (self.items.iter()).find(|item| item.prefab.eq_ignore_ascii_case(prefab))
     }
 
-    /// `catalog` with these items' lockboxes written in (module docs). An item whose prefab the
+    /// `catalog` with these items' lockboxes written in. An item whose prefab the
     /// catalog lacks, or whose lootbox's prefab or `tables_of` is no lockbox, is left out with a
     /// warning, and so is a rename of a key another item shares (that item would be renamed too).
     #[must_use]
@@ -201,7 +179,7 @@ impl CustomItems {
     }
 
     /// The `(locale, key, text)` of every name and description over the prefabs' own keys in
-    /// `catalog`, which redefine them on the client (module docs).
+    /// `catalog`, which redefine them on the client.
     pub fn notices<'a>(
         &'a self,
         catalog: &'a ItemCatalog,
@@ -265,7 +243,7 @@ mod tests {
     }
 
     #[test]
-    fn the_libre_crate_takes_the_chaos_chests_tables_and_a_bar_of_ten() {
+    fn libre_crate_uses_chaos_tables() {
         let items = CustomItems::builtin();
         let crate_item = items.get("item/lootbox/holiday/sunfest_boss_2019").unwrap();
         assert_eq!(crate_item.name["en"], "Libre Crate");

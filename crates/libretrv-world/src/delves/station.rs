@@ -1,24 +1,5 @@
-//! The ready station, the next-tier portal, the tier start, the depth cap and the laggards (D4;
-//! plan D4, gap-2-4 §3-4, floors-boss-chest §6, gap-1-10 §2). data/delves/station.yaml holds
-//! its numbers.
-//!
-//! - **Station** (0x3BE): the boss death stands it (`stand`) with s1 f7 the next depth and s2 f1
-//!   the players in the world. It ticks on its own phase from then: its first tick makes it ready
-//!   (f9 1, s2 f2 the next tier's point) once the next tier's record is in (ours); a use makes it
-//!   summon (f0 the user, f9 2, s2 f0 the time); each tick while it summons adds the members' rate
-//!   times the time since the last ([`rate`], [`summon`]), a pulse at most, and the tick that starts
-//!   with every pulse done completes it.
-//! - **Tier start** (the done tick's frame): the portal on the station's spot, every flask
-//!   refilled, the blob, then the updates in the data's order: the 0x3AC tier start, the tier's own
-//!   (its start through `path::start_tier`), the station's f9 3, the portalservice's two new
-//!   entries (the destination's key a fresh id). The station leaves a moment later.
-//! - **Portal**: a use takes its player to the next tier's start (`TeleportTo`, the player moved,
-//!   the column view's pass at once); the portal leaves once no player stands behind it.
-//! - **Depth cap** ([`at_cap`]): the station stands at f9 4 and never ticks; lair.yaml's cap set
-//!   has no sign and no cannot-advance NPC.
-//! - **Zones**: the own 0x37C (the region, the one before) a moment after each region change.
-//! - **Laggards** (ours): `TELEPORT_TO_LAIR_PROMPT` to a player behind the furthest player's tier,
-//!   once a tier; its answer (0x06DA29F6, [`crate::Registry::delve_ahead`]) takes it there.
+//! Runs the ready station, the next-tier portal, the tier start, the depth cap and the laggards.
+//! data/delves/station.yaml holds the numbers.
 
 use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
@@ -43,7 +24,7 @@ pub enum StationPart {
     /// 0x3BE: the fields given.
     Station(StationView),
     /// portalservice 0xAC f0: `entries` {key: {f0 the point, f1 the key}} added, `count` the
-    /// map's size after (OBSERVED 2, then 4; trvd's host names the service).
+    /// map's size after (2, then 4; trvd's host names the service).
     Portals {
         /// f0's count after.
         count: u64,
@@ -57,7 +38,7 @@ pub enum StationPart {
         /// f1.
         was: i64,
     },
-    /// `TELEPORT_TO_LAIR_PROMPT`, no fields (FACT handler FUN_1404413f0).
+    /// `TELEPORT_TO_LAIR_PROMPT`, no fields (handler FUN_1404413f0).
     LairPrompt,
 }
 
@@ -144,7 +125,6 @@ pub enum StationStep {
     Tick(EntityId),
     /// `session`'s use of the station, answered.
     Use {
-        /// The station.
         station: EntityId,
         /// Its user.
         session: SessionId,
@@ -231,8 +211,8 @@ fn update(instance: &Instance, id: EntityId, view: StationView) -> Vec<Outgoing>
     }))
 }
 
-/// Whether tier `n`'s boss death is the depth cap's: `n` at the order's Max Floors (f28 f7; plan
-/// D4, gap-2-4 §3.5), or the last region of a delve's ground.
+/// Whether tier `n`'s boss death is the depth cap's: `n` at the order's Max Floors (f28 f7), or
+/// the last region of a delve's ground.
 #[must_use]
 pub fn at_cap(instance: &Instance, n: u32) -> bool {
     let Some(delve) = instance.delve() else {
@@ -249,9 +229,10 @@ pub fn at_cap(instance: &Instance, n: u32) -> bool {
 
 // the station
 
-/// The device of `kind` tier `n`'s boss death stands at `spot`, facing `yaw`, at `now` (D3b's ring
-/// spawns): the ready station with its spawn's fields, at f9 4 at the depth cap, else ticking from
-/// a moment on; the cannot-advance sign bare. Its spawn to those who see its column.
+/// The device of `kind` tier `n`'s boss death stands at `spot`, facing `yaw`, at `now` (the lair's
+/// ring spawns). The ready station comes with its spawn's fields, at f9 4 at the depth cap, else
+/// ticking from a moment on. The cannot-advance sign is bare. Its spawn goes to those who see its
+/// column.
 pub(crate) fn stand(
     instance: &mut Instance,
     n: u32,
@@ -300,8 +281,8 @@ pub(crate) fn stand(
     instance.show_created(id, record)
 }
 
-/// The station's spawn over its prefab (OBSERVED gap-2-4 §3.1): s1 f7 (and f9 when not 0), s2 f1,
-/// then 0x02 f22.
+/// The station's spawn over its prefab: s1 f7 (and f9 when not 0), s2 f1, then 0x02
+/// f22.
 fn spawn_parts(state: &StationState) -> Vec<Part> {
     let view = StationView {
         depth: Some(state.depth),
@@ -346,7 +327,8 @@ pub fn view_parts(instance: &Instance, id: EntityId) -> Vec<Part> {
 }
 
 /// The summoning rate a second of members `distances` from the station, `None` for one gone:
-/// 1/`close` within `radius`, else 1/`far` (gap-2-4 §3.3, ours for groups; FACT the client's r).
+/// 1/`close` within `radius`, else 1/`far`. The radius is the client's; the group rule is a
+/// guess.
 #[must_use]
 pub fn rate(distances: &[Option<f32>], radius: f32, close: i64, far: i64) -> f64 {
     let per = |seconds: i64| {
@@ -361,10 +343,8 @@ pub fn rate(distances: &[Option<f32>], radius: f32, close: i64, far: i64) -> f64
         .sum()
 }
 
-/// One summoning tick of `dt` seconds at `rate` (gap-2-4 §3.1): the progress and the pulses after
-/// it, and whether it completed. A tick that starts with all `total` pulses completes, its progress
-/// not held; any other holds it at `cap` and pulses towards all of them at the cap, else
-/// floor(progress · total), one at most.
+/// One summoning tick of `dt` seconds at `rate`: the progress and the pulses after
+/// it, and whether it completed.
 #[must_use]
 pub fn summon(
     progress: f64,
@@ -386,7 +366,7 @@ pub fn summon(
     (progress, pulses + i64::from(pulses < target), false)
 }
 
-/// The station `id`'s tick at `now` (module docs).
+/// The station `id`'s tick at `now`.
 fn tick(instance: &mut Instance, id: EntityId, now: Instant) -> Vec<Outgoing> {
     let row = &data().station;
     let states = &row.states;
@@ -469,7 +449,7 @@ fn tick(instance: &mut Instance, id: EntityId, now: Instant) -> Vec<Outgoing> {
     update(instance, id, view)
 }
 
-/// `session`'s use of the station `id` at `now`, answered (gap-2-4 §3.2 CanInteract): a ready
+/// `session`'s use of the station `id` at `now`, answered (CanInteract): a ready
 /// station summons with it alone; one summoning takes it too when f8 is false.
 fn used(instance: &mut Instance, id: EntityId, session: SessionId, now: Instant) -> Vec<Outgoing> {
     let states = &data().station.states;
@@ -504,7 +484,7 @@ fn used(instance: &mut Instance, id: EntityId, session: SessionId, now: Instant)
 }
 
 /// The station `station` of tier `n` at `spot` is done at `now`, its update `done`: the next
-/// tier's start in one frame (module docs; plan D4 "Tier-start frame").
+/// tier's start in one frame.
 fn complete(
     instance: &mut Instance,
     station: EntityId,
@@ -524,7 +504,7 @@ fn complete(
     device.state = DeviceState::Portal(PortalState { to: next });
     instance.spawn_device(portal, device, spot, None);
     let mut events = instance.show_created(portal, record);
-    // The flasks, before the blob (OBSERVED OnFuelChanged where a pool changes).
+    // The flasks, before the blob (captures show OnFuelChanged where a pool changes).
     let sessions: Vec<SessionId> = instance.sim.players.keys().copied().collect();
     for session in sessions {
         events.extend(super::mods::refill(instance, session, false, now));
@@ -576,10 +556,10 @@ fn arrival(n: u32) -> [f32; 3] {
     [origin(n) + x, y, z]
 }
 
-/// `session`'s player taken to tier `to`'s start at `now`: `TeleportTo` to its client, the player
-/// moved there, its region entered (the 0x37C follows the TeleportTo, OBSERVED) and the column
-/// view's pass at once; then every portal no player stands behind leaves a moment later. Nothing
-/// for a player already there.
+/// `session`'s player taken to tier `to`'s start at `now`. `TeleportTo` goes to its client, the
+/// player is moved there, and its region is entered (the 0x37C follows the TeleportTo). The
+/// column view's pass runs at once. Then every portal no player stands behind leaves a moment
+/// later.
 fn teleport(instance: &mut Instance, session: SessionId, to: u32, now: Instant) -> Vec<Outgoing> {
     let portal = &data().portal;
     let at = arrival(to);
@@ -662,8 +642,7 @@ fn zone(instance: &Instance, session: SessionId, now: u32, was: u32) -> Vec<Outg
     vec![Outgoing::new(session, WorldEvent::Delve(update))]
 }
 
-/// `TELEPORT_TO_LAIR_PROMPT` to each player behind the furthest player's tier, once a tier (ours;
-/// gap-1-10 §2).
+/// `TELEPORT_TO_LAIR_PROMPT` to each player behind the furthest player's tier, once a tier.
 fn prompt(instance: &mut Instance) -> Vec<Outgoing> {
     if !data().lair_prompt {
         return Vec::new();
@@ -701,10 +680,6 @@ pub(crate) fn ahead(instance: &mut Instance, session: SessionId, now: Instant) -
 impl crate::Registry {
     /// `session`'s client answered the lair prompt (0x06DA29F6) at `now`: its player taken
     /// ahead (`ahead`). Nothing outside a delve's world.
-    ///
-    /// # Errors
-    ///
-    /// [`WorldError::UnknownSession`] for a session in no world.
     pub fn delve_ahead(
         &mut self,
         session: SessionId,
@@ -763,7 +738,7 @@ pub(crate) fn step(instance: &mut Instance, step: StationStep, now: Instant) -> 
 }
 
 /// The players in the world changed to `players`: s2 f1 of every station standing, and without
-/// `gone` among its members (ours, gap-2-4 §3.3-3.4).
+/// `gone` among its members.
 fn recount(instance: &mut Instance, players: i64, gone: Option<EntityId>) -> Vec<Outgoing> {
     let ids: Vec<EntityId> = (instance.devices())
         .filter(|(_, device)| device.kind == DeviceKind::Station)
@@ -824,7 +799,6 @@ pub(crate) fn left(instance: &mut Instance, session: SessionId) -> Vec<Outgoing>
 /// data/delves/station.yaml. Its file holds each value's source.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
-#[allow(missing_docs)]
 pub struct StationData {
     pub src: String,
     pub prefabs: Prefabs,
@@ -837,7 +811,6 @@ pub struct StationData {
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
-#[allow(missing_docs)]
 pub struct Prefabs {
     pub station: String,
     pub portal: String,
@@ -845,7 +818,6 @@ pub struct Prefabs {
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
-#[allow(missing_docs)]
 pub struct StationRow {
     pub first_tick_ms: [u64; 2],
     pub tick_ms: [u64; 2],
@@ -863,7 +835,6 @@ pub struct StationRow {
 /// 0x3BE f9's values.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
-#[allow(missing_docs)]
 pub struct States {
     pub building: i64,
     pub ready: i64,
@@ -875,7 +846,6 @@ pub struct States {
 /// A group of the tier start's updates.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Deserialize)]
 #[serde(rename_all = "snake_case")]
-#[allow(missing_docs)]
 pub enum FramePart {
     Dsvc,
     Own,
@@ -885,7 +855,6 @@ pub enum FramePart {
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
-#[allow(missing_docs)]
 pub struct PortalRow {
     pub yaw: f32,
     pub teleport_ms: [u64; 2],
@@ -945,13 +914,13 @@ mod tests {
         found.unwrap_or_else(|| panic!("not told: {told:#?}"))
     }
 
-    /// The station's numbers (plan D4 test 1): the six observed summonings (gap-2-4 §3.1, the use
-    /// to the first tick as observed, the later dts as the progress and the use → done time give
-    /// them) give their f1/f5 rows and done values; the group rate; at the depth cap the station
-    /// stands at f9 4 and never ticks, with the chest, no sign, no cannot-advance NPC, the stopped
+    /// The station's numbers. The six observed summonings give their f1/f5 rows and done values.
+    /// For them the use to the first tick is as observed, and the later dts as the progress and
+    /// the use -> done time give them. Then the group rate. At the depth cap the station stands at
+    /// f9 4 and never ticks. It has the chest, no sign, no cannot-advance NPC, the stopped
     /// requirement and the next record.
     #[test]
-    fn the_station_summons_as_observed_and_stands_still_at_the_cap() {
+    fn station_summons_until_cap() {
         type Row = (f64, &'static [(f64, i64)], f64, f64);
         let rows: [Row; 6] = [
             (
@@ -1155,14 +1124,14 @@ mod tests {
         (store, registry, world)
     }
 
-    /// The tier start and the portal on a delve's ground (plan D4 test 2): the ready station
-    /// summons with both players; its done tick's frame is the portal's spawn, the flask's refill,
-    /// the blob, then the 0x3AC tier start, the station's f9 3 and the portalservice's two entries
-    /// (the destination's key not the portal's + 1); the station leaves; the portal takes alice to
-    /// tier 1, her 0x37C (1, 0) follows, bob is prompted once and taken ahead by his answer, and
-    /// the portal leaves once nobody stands behind it.
+    /// The tier start and the portal on a delve's ground. The ready station summons with both
+    /// players. Its done tick's frame is the portal's spawn, the flask's refill and the blob. Then
+    /// come the 0x3AC tier start, the station's f9 3 and the portalservice's two entries (the
+    /// destination's key, not the portal's plus 1). The station leaves. The portal takes alice to
+    /// tier 1, and her 0x37C (1, 0) follows. Then bob is prompted once and taken ahead by his
+    /// answer. The portal leaves once nobody stands behind it.
     #[test]
-    fn the_station_starts_the_next_tier_and_its_portal_takes_the_group_there() {
+    fn station_starts_next_tier() {
         let (_store, mut registry, world) = real_world();
         let mut now = Instant::now();
         let _ = registry.delve_tier_start(world, 0, now);

@@ -1,20 +1,5 @@
-//! A player's own inventory requests: the moves its client asks for (docs/research/gear-inventory.md
-//! section 3), applied by the authority's rules of [`crate::inventory`]
-//! and told as [`WorldEvent::InventoryChanged`].
-//!
-//! | Request | Client event | Rules |
-//! |---|---|---|
-//! | [`InventoryRequest::Swap`] | `SwapItemsWithinInventory` | [`Inventory::swap_within`] |
-//! | [`InventoryRequest::Give`] | `GiveTo`, `TakeFrom` | [`Inventory::give_to`] |
-//! | [`InventoryRequest::Trash`] | `TrashItem` | [`Inventory::trash`] |
-//! | [`InventoryRequest::Sort`] | `ReorderAndCleanUp` | [`Inventory::sort`] |
-//! | [`InventoryRequest::QuickSlot`] | `SetQuickSlot` | [`Inventory::set_quick_slot`] |
-//!
-//! A request the rules refuse changes nothing and tells nobody: the client changes nothing of its
-//! own (FACT, the client only asks), so it keeps showing what it held. One that changes something
-//! tells its player every slot that changed and the other players of its world the slots of the
-//! containers they are shown, as the official answers did (OBSERVED, section 3.1), and the
-//! registry writes the change at its next flush ([`Registry::flush_due`]).
+//! A player's own inventory requests: the moves its client asks for, applied by the authority's
+//! rules of [`crate::inventory`] and sent as [`WorldEvent::InventoryChanged`].
 
 use std::time::Instant;
 
@@ -28,7 +13,6 @@ use crate::registry::Registry;
 pub enum InventoryRequest {
     /// `SwapItemsWithinInventory`: `count` from slot `from` of `container` to slot `to`.
     Swap {
-        /// The container.
         container: ContainerKind,
         /// The source slot.
         from: usize,
@@ -48,12 +32,11 @@ pub enum InventoryRequest {
         count: u32,
         /// The target container.
         to: ContainerKind,
-        /// The target slot; `None` for the client's −1.
+        /// The target slot; `None` for the client's -1.
         target: Option<usize>,
     },
     /// `TrashItem`: `count` of slot `at` of `container` goes.
     Trash {
-        /// The container.
         container: ContainerKind,
         /// The slot.
         at: usize,
@@ -63,7 +46,6 @@ pub enum InventoryRequest {
     /// `ReorderAndCleanUp`: the slots `first..end` of `container` sorted, `order` the client's
     /// wish, each a slot and the entity id of the item it wants there.
     Sort {
-        /// The container.
         container: ContainerKind,
         /// The range's first slot.
         first: usize,
@@ -72,13 +54,13 @@ pub enum InventoryRequest {
         /// The client's order.
         order: Vec<(usize, EntityId)>,
     },
-    /// `SetQuickSlot`: index `index` of mode `mode` names the global slot `global`, −1 for none.
+    /// `SetQuickSlot`: index `index` of mode `mode` names the global slot `global`, -1 for none.
     QuickSlot {
         /// The quick slot mode.
         mode: QuickSlotMode,
         /// The index within the mode.
         index: usize,
-        /// The global slot, or −1.
+        /// The global slot, or -1.
         global: i64,
     },
 }
@@ -97,15 +79,7 @@ pub enum InventoryError {
 
 impl Registry {
     /// Applies `request` of `session`'s player at `now`, `unix_secs` the wall clock's
-    /// seconds, which the Deleted list notes for a kept item. Returns the events for the players
-    /// present: to the player its [`WorldEvent::InventoryChanged`] with every slot that changed,
-    /// to the others the slots of the containers they are shown, when there are any; none when
-    /// nothing changed (a quick slot set to what it named).
-    ///
-    /// # Errors
-    ///
-    /// [`InventoryError::NotInWorld`], and [`InventoryError::Refused`] with the rules' reason;
-    /// nothing changes then.
+    /// seconds, which the Deleted list notes for a kept item.
     pub fn inventory_request(
         &mut self,
         session: SessionId,
@@ -164,8 +138,9 @@ impl Registry {
 }
 
 /// What the players present are told of `update`, a change of `owner`'s inventory, whose player
-/// entity is `entity`: the owner every slot, each of `others` the slots of the containers they are
-/// shown ([`InventoryUpdate::for_others`]) when there are any; nothing for an empty update.
+/// entity is `entity`. The owner is told every slot. Each of `others` is told the slots of the
+/// containers they are shown ([`InventoryUpdate::for_others`]), when there are any. Nothing for an
+/// empty update.
 pub(crate) fn inventory_events(
     owner: SessionId,
     entity: EntityId,

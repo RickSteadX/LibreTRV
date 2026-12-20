@@ -1,38 +1,40 @@
 # The NPC stores trvd serves (trvd's world host, `merchants`), each with its reason. The model is generic over the
 # NPC store component 0x218 and shared with the fishing run, whose traders are 0x218 holders too.
 #
-# `served`: merchants of the hub entry, by prefab. Each sells the plain offers of its spawn's own inline catalogs,
-# read from the entry with the component schema (a whole entity's, or a spawn over its prefab's override, which
-# `trvcap world-entry --services-from` takes by prefab where a capture kit blanked it). Every other hub 0x218 holder
-# keeps trvd's cancelled interaction until its offers are checked against what trvd serves: Froleek, the collection,
-# costume, bomber and Paragon (`biped_tail`) merchants, Luxion Lands', the events', and the geode hub's PvP merchant (no
-# unscrubbed entry holds its catalog). A daily offer (f10 1) sells once a day from 11:00 UTC; an offer naming a live
-# event (f5) sells while the schedule trvd sends holds it; an offer listing collectables (f16) sells to a player holding
-# them all (trvd's world host, `merchants`). A gated merchant (its 0x1DE) is shown by the client to the players who meet
-# its gate; trvd checks only `ClubMember`. A row's first offer trvd sells gives an item the install holds or a
-# collectable trvd grants, and its currency offers are in data/store.yaml's books at their price
-# (`every_served_row_sells_its_first_offer`, run with the install and either hub entry). Offers are OBSERVED in the
-# October and December (2026-12-05) hub entries, which stand the same merchants with the same catalogs but for the
-# mysticism chest's product id; the list is ours.
+# `served`: merchants of the hub entry, by prefab. Each sells the plain offers of its spawn's own
+# inline catalogs. They're read from the entry with the component schema (a whole entity's, or a
+# spawn over its prefab's override). `trvcap world-entry --services-from` takes the override by
+# prefab where a capture kit blanked it. Every other hub 0x218 holder keeps trvd's cancelled
+# interaction until its offers are checked against what trvd serves. Those are Froleek, the
+# collection, costume, bomber and Paragon (`biped_tail`) merchants, Luxion Lands', the events', and
+# the geode hub's PvP merchant. The PvP merchant's catalog is unknown. A daily offer (f10 1) sells
+# once a day from 11:00 UTC. An offer naming a live event (f5) sells while the schedule trvd sends
+# holds it. An offer listing collectables (f16) sells to a player holding them all (trvd's world
+# host, `merchants`). A gated merchant (its 0x1DE) is shown by the client to the players who meet
+# its gate. trvd checks only `ClubMember`. A row's first offer trvd sells gives an item the install
+# holds or a collectable trvd grants. Its currency offers are in data/store.yaml's books at their
+# price (`served_rows_sell_first_offer`, run with the install and either hub entry). The October and
+# December hub entries place the same merchants with the same catalogs, but for the mysticism
+# chest's product id. The list is trvd's own.
 #
 # `placed`: stores that stand as a world's placed objects (the adventure worlds' spawn shrines,
-# libretrv_world::adventure::shrines). Their prefabs name a catalog and hold no offer (FACT, 103-457), and the client
-# reads a store's first catalog unchecked when its window opens (FACT `FUN_1403537b0`), so trvd's spawn carries the
-# catalogs below in 0x218 s1 f0 as the official server's did, and a placed store with none here is not shown.
-# Every value is OBSERVED: the stores' form-B spawns in the c1 golden (an Uber world) and the hub-world golden
-# (Novice, Master and Uber 9 worlds), the same in every world but for the weekly key's date. An offer:
+# libretrv_world::adventure::shrines). Their prefabs name a catalog and hold no offer (103-457). The client reads a
+# store's first catalog unchecked when its window opens (`FUN_1403537b0`), so trvd's spawn carries the catalogs
+# below in 0x218 s1 f0, as the official server's does. A placed store with none here isn't shown. The values are
+# the official stores' in Novice, Master and Uber 9 worlds, the same in every world but for the weekly key's date.
+# An offer:
 #   item, count (f0, f1, default 1); price, cost (f2, f3: the item paid and how many);
 #   key (f6, the offer's own; f11 too unless `reset`); reset: weekly (f10 2, f11 `<key>-<date>-WeeklyReset`, the date
-#   the next Monday 11:00 UTC reset's: OBSERVED 2026-10-26 on a Friday before it, INFERRED the rule);
-#   limit (the catalog's f1 map, under f6 and the reset key alike, as observed);
+#   the next Monday 11:00 UTC reset's, a rule read off one Friday's key);
+#   limit (the catalog's f1 map, under f6 and the reset key alike);
 #   currency, currency_kind (f9, f15: a price in a wallet currency instead of an item);
 #   requires (f17 `Stat`: the stat, its least value and the refusal text; absent = `none`).
 #   elsewhere (f4: the item goes elsewhere than the bag, true on the club fixture merchants' offers, whose fixtures go
 #   to the club's `clubfixtures` and are paid from its vault: libretrv_world::club_fixtures).
-# A catalog: shown (its f3, UNKNOWN; default false), offers. f2 is `$NPCStore_WinTitle` and f4 -1 on all of them.
+# A catalog: shown (its f3, unknown; default false), offers. f2 is `$NPCStore_WinTitle` and f4 -1 on all of them.
 # A store's first spawn to a player is pre-reset (every f11 empty, the limits under the own keys alone); its reset,
-# OnDailyReset then the 0x218 update of f11 and the reset keys, follows (OBSERVED wg, the Pinzo store).
-# WIKI (trove.fandom.com, Outpost Merchant) agrees with the Outpost Merchant's three trades.
+# OnDailyReset then the 0x218 update of f11 and the reset keys, follows.
+# Wiki (trove.fandom.com, Outpost Merchant) agrees with the Outpost Merchant's three trades.
 served:
   - prefab: npc/chloromancer_progression_hub
     reason: The Celestial, the star chart's Celestial Spheres and Constellation Keys for flux and Astral Echoes
@@ -42,17 +44,17 @@ served:
       piñatas (version 1, 10 a month; the winter, spring, summer and Shadows Eve ones, 5 a month, each while its
       season's `seasonal_<season>_empty` event is live)"
   - prefab: npc/merchant_club_male_01
-    reason: "The hub's club merchant, for Adventurine (OBSERVED, the hub entry's inline catalog, every offer plain and
+    reason: "The hub's club merchant, for Adventurine (seen in the hub entry's inline catalog, every offer plain and
       unlimited): the LED block recipe, the Platypus Éclair and Peppermint Panda mounts, the Clubit face, helm, spear and
       bow, three llama pets and the Stellar Atomic aura"
   - prefab: npc/merchant_club_female_01
-    reason: "The hub's club decoration merchant, for Adventurine (OBSERVED, as above): the club banners, carpets, fan
+    reason: "The hub's club decoration merchant, for Adventurine (seen as above): the club banners, carpets, fan
       and statue"
   - prefab: npc/merchant_hubpirate
-    reason: "Saltwater Sam of the hub, for Flux and Warpseed (OBSERVED, as above, every offer plain and unlimited): the
+    reason: "Saltwater Sam of the hub, for Flux and Warpseed (seen as above, every offer plain and unlimited): the
       starter clipper and three sails, the Basic Fishing Pole and the Lure for 40 Flux"
   - prefab: npc/hub/merchant_martialarts
-    reason: "The Neon Punch Club's merchant, for Flux (OBSERVED, as above): the three martial arts benches and the
+    reason: "The Neon Punch Club's merchant, for Flux (seen as above): the three martial arts benches and the
       incense, Incense of Brilliance x100 for 100 and Incense of Insight for 1,000; its two stance recipes are refused"
   - prefab: npc/hub/merchant_martialarts_deco_1
     reason: The Neon Punch Club's banners, chair and tables for Flux; its first offer, a karma recipe, is refused
@@ -60,7 +62,7 @@ served:
     reason: The Neon Punch Club's chains, platform and poles for Flux
   - prefab: npc/hub/martialarts_master
     reason: "The Neon Punch Club's master, the Good Karma crystals for 10,000 Flux each, 1 a day (the one source of
-      item/consumable/martialarts/dailies/*, OBSERVED both entries): the day's daily (its f5 `daily_delve_bosses_0N`,
+      item/consumable/martialarts/dailies/*, seen in both entries): the day's daily (its f5 `daily_delve_bosses_0N`,
       Monday 01: walk, critters, ice ore, build, fire ore, fish food, Nitro Glitterine) and the weeds daily, behind
       expertise_martialarts 10, 13 or 14 or the matching Overtasked Disciple gathering; the four one-offs (1 ever) at
       Profession 5 rank 2 (Fae King), 3 (snowman, pirate) and 4 (Pinzo)"
@@ -98,11 +100,11 @@ served:
       for credits, the uncommon token for cubits (5 in all, its key resets never); its pets, gated on a collection
       requirement trvd does not read, are refused"
   - prefab: npc/spirittank_fishing_hub
-    reason: "Murkwater Mark, for Marks of the Angler (OBSERVED, as above, every offer plain): the Depths' node tokens
+    reason: "Murkwater Mark, for Marks of the Angler (seen as above, every offer plain): the Depths' node tokens
       (250 Marks for the first 3, then 500, 1,000 and 2,000) and branch unlockers (2,000, 5,000, 10,000), each
       limited by its key, the Lure for 40 Flux, Murkwater Mark's Mucker for 5,000 and the Capricorn fragments for 7,500"
   - prefab: npc/fishing/biped_saltwatersam_common
-    reason: "Freshwater Fran's Orders (OBSERVED, as above): one order a day of each rarity her tree node opens, any
+    reason: "Freshwater Fran's Orders (seen as above): one order a day of each rarity her tree node opens, any
       pool for 2,000 to 4,000 Flux, or the day's liquid (its offer's f5 `<liquid>_fishing_dailies` live)"
   - prefab: npc/fishing/biped_saltwatersam_uncommon
     reason: Freshwater Fran's second form, as above with the uncommon orders
@@ -170,10 +172,9 @@ placed:
           - {item: item/consumable/armor_500, price: item/crafting/gearcrafting/block_element, cost: 5000, requires: {stat: 44, min: 500, text: $NPCStoreProduct_insufficient_maxarmor}}
           - {item: item/consumable/armor_100, price: item/crafting/gearcrafting/block_element, cost: 1000, requires: {stat: 44, min: 25, text: $NPCStoreProduct_insufficient_maxarmor}}
           - {item: placeable/armorforge, price: item/crafting/gearcrafting/block_element, cost: 50000}
-  # The Sundered Uplands' merchants (FACT, the archive's shroom outposts and its spawn pad stand them; their catalog
-  # names the prefabs'): offers OBSERVED aw (level 10 and 13 worlds, byte for byte the same), their keys and product ids
-  # masked there, so ours. Left out: the September 2024 event's food offers and the lower merchant's Viking griffon
-  # (f16 collectables). A row marked `one` gives each spawn one of its catalogs (OBSERVED, one per spawn).
+  # The Sundered Uplands' merchants (the archive's shroom outposts and its spawn pad place them;
+  # their catalog names the prefabs'). Their offers are the official ones, the same in level 10 and
+  # 13 worlds. Their keys and product ids are trvd's own, since the official ones are unknown.
   - prefab: npc/giantlands/merchant_upper
     reason: Fungi Thingshaper of the topside outposts, clam chowder and irradiant boxes for Ashfern Sporelings
     catalogs:
@@ -239,8 +240,8 @@ placed:
     catalogs:
       - offers:
           - {item: item/consumable/giantlands/scroll_flightrestritions_gold, cost: 5000, currency: NPC_GIANTLANDS_SCROLL_FLIGHTRESTRICTIONS_GOLD, currency_kind: 2}
-  # The club fixture merchants, which the Trovian Clubit Union's blueprints stand in a club's world (FACT, every
-  # tier's). OBSERVED 1: their spawns in a club's world on 2026-12-05, each offer one fixture at its T1 cost in
+  # The club fixture merchants, which the Trovian Clubit Union's blueprints place in a club's world (every
+  # tier's). Seen 1: their spawns in a club's world, each offer one fixture at its T1 cost in
   # Clubits with f4 true; the Effigy of Familiar Friendship (`allies`) is sold by none.
   - prefab: npc/merchant_club_male_02_clubfixture_combat
     reason: The combat fixture merchant
@@ -271,16 +272,14 @@ placed:
           - {item: placeable/fixture/flask, price: item/currency/clubit, cost: 7000, elsewhere: true}
           - {item: placeable/fixture/gem, price: item/currency/clubit, cost: 5000, elsewhere: true}
           - {item: placeable/fixture/generator_general, price: item/currency/clubit, cost: 10000, elsewhere: true}
-  # The club market fixture's own merchants (FACT, the 475 blueprints `fixtures/fixture_market_0N`: T1 stands
-  # `npc/merchant_club_male_01`, T2 the Travelling Club Merchant, T3 the Club Merchant Prince, each beside the hub's
-  # flask, collection, chaos, costume, dragon, geode, Paragon and bomber merchants, which sell their hub catalogs:
-  # trvd's world host, `merchants`). The Prince's and the Travelling Merchant's prefabs ask ClubMember (FACT, their
-  # 0x1DE), so only a member of the world's club buys. Neither offer has a key or a limit, as the Prince's and the hub
-  # Club Merchant's (OBSERVED).
+  # The club market fixture's own merchants (the 475 blueprints `fixtures/fixture_market_0N`). T1
+  # places `npc/merchant_club_male_01`, T2 the Travelling Club Merchant, T3 the Club Merchant
+  # Prince. Each is beside the hub's flask, collection, chaos, costume, dragon, geode, Paragon and
+  # bomber merchants, which sell their hub catalogs (trvd's world host, `merchants`).
   - prefab: npc/merchant_club_female_02
-    reason: "The Travelling Club Merchant of a T2 market, for Adventurine: WIKI (trove.fandom.com, Travelling Club
-      Merchant (NPC), 2018), 21 offers at its prices, which the Prince's OBSERVED catalog holds at the same prices; the
-      order and the item ids the Prince's (OBSERVED, the WIKI's names matched to the install's)"
+    reason: "The Travelling Club Merchant of a T2 market, for Adventurine: the wiki (trove.fandom.com, Travelling Club
+      Merchant (NPC), 2018), 21 offers at its prices, which the Prince's captured catalog holds at the same prices; the
+      order and the item ids the Prince's (seen, the wiki's names matched to the install's)"
     catalogs:
       - offers:
           - {item: item/unlocker/recipe_block_led_notrade, price: item/currency/adventurine_01, cost: 60}
@@ -305,7 +304,7 @@ placed:
           - {item: item/aura/aura_stellar_atomic_01_notrade, price: item/currency/adventurine_01, cost: 600}
           - {item: item/aura/aura_stellar_onibi_01_notrade, price: item/currency/adventurine_01, cost: 600}
   - prefab: npc/merchant_club_clubace
-    reason: "The Club Merchant Prince of a T3 market, for Adventurine: OBSERVED 1, his spawn in a club's world on
+    reason: "The Club Merchant Prince of a T3 market, for Adventurine: seen once, his spawn in a club's world on
       2026-12-05, 28 offers (the Travelling Merchant's 21, the jet and block dragon egg fragments, the Clubit pistol
       and four more llamas)"
     catalogs:
@@ -338,9 +337,9 @@ placed:
           - {item: item/pet/llama_radish_notrade, price: item/currency/adventurine_01, cost: 4000}
           - {item: item/aura/aura_stellar_atomic_01_notrade, price: item/currency/adventurine_01, cost: 600}
           - {item: item/aura/aura_stellar_onibi_01_notrade, price: item/currency/adventurine_01, cost: 600}
-  # The Drowned World's trader ships' merchants and the Pinzo dragon lairs' store: their spawns' catalogs, OBSERVED wg
-  # (2026-12-16; ships-traders section 5, gap-2-8 section 6), each the same at every spawn and in both worlds but the Glim
-  # merchant's, which carried one of two. Its prefab names 17 pools; the other 15 were not seen (answers GQ2: backlog).
+  # The Drowned World's trader ships' merchants and the Pinzo dragon lairs' store: their spawns'
+  # official catalogs. Each is the same at every spawn, but for the Glim merchant's, which carries
+  # one of two. Its prefab names 17 pools; the other 15 are unknown.
   - prefab: npc/merchant_shippirate_glim
     reason: The trader ships' Glim merchant, sails for Warpseed, one pool a spawn
     one: true

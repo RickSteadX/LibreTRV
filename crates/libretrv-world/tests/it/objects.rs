@@ -59,7 +59,7 @@ fn audit_actions(store: &mut Store) -> Vec<(String, Option<String>)> {
 }
 
 #[test]
-fn a_placed_object_reaches_every_player_and_occupies_its_cell() {
+fn placed_object_occupies_cell() {
     let mut t = Harness::plotted();
     let (alice, bob) = (t.account("Alice"), t.account("Bob"));
     t.join(1, alice);
@@ -139,7 +139,7 @@ fn a_placed_object_reaches_every_player_and_occupies_its_cell() {
 }
 
 #[test]
-fn the_owner_takes_its_object_away_and_an_admin_any() {
+fn owner_or_admin_removes_object() {
     let mut t = Harness::new();
     let (alice, bob) = (t.account("Alice"), t.account("Bob"));
     t.join(1, alice);
@@ -215,7 +215,7 @@ fn the_owner_takes_its_object_away_and_an_admin_any() {
 }
 
 #[test]
-fn an_admins_objects_pass_the_guard_and_one_row_audits_them() {
+fn admin_objects_audited_once() {
     let mut t = Harness::plotted();
     let (alice, bob) = (t.account("Alice"), t.account("Bob"));
     t.join(1, alice);
@@ -287,7 +287,7 @@ fn an_admins_objects_pass_the_guard_and_one_row_audits_them() {
 }
 
 #[test]
-fn objects_survive_a_restart_and_a_newcomer_is_shown_them() {
+fn objects_survive_restart() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("trvd.db");
     let placed;
@@ -320,7 +320,7 @@ fn objects_survive_a_restart_and_a_newcomer_is_shown_them() {
 }
 
 #[test]
-fn an_object_is_shown_with_one_entity_id_of_the_registrys_counter() {
+fn object_gets_registry_entity_id() {
     let mut t = Harness::new();
     let alice = t.account("Alice");
     let alice_entity = joined_entity(&t.join(1, alice), 1);
@@ -384,7 +384,7 @@ fn an_object_is_shown_with_one_entity_id_of_the_registrys_counter() {
 }
 
 #[test]
-fn an_admin_reset_takes_the_objects_away() {
+fn admin_reset_clears_objects() {
     let mut t = Harness::new();
     let alice = t.account("Alice");
     t.join(1, alice);
@@ -408,7 +408,7 @@ fn an_admin_reset_takes_the_objects_away() {
 /// A hub whose setup holds one station and, on the station's cell, a plant: the station stands
 /// from its first load, and anew after a reset, for the player in it too.
 #[test]
-fn a_worlds_initial_objects_stand_again_after_a_reset() {
+fn reset_restores_initial_objects() {
     let content = content();
     let flat = flat_worlds(&content.blocks);
     let factory: Box<dyn WorldFactory> = Box::new(move |spec: &WorldSpec<'_>| {
@@ -444,11 +444,11 @@ fn a_worlds_initial_objects_stand_again_after_a_reset() {
 }
 
 /// A world's initial object whose content now faces another way is turned in place at the next
-/// load, its id kept (a kit object's facing, `libretrv_content::blueprint::anchor_object_turns`);
-/// one whose content now stands lower in its column moves there, not left standing twice (a
+/// load, its id kept (a kit object's facing, `libretrv_content::blueprint::anchor_object_turns`).
+/// One whose content now stands lower in its column moves there, not left standing twice (a
 /// shrine's stations, once raised over their floor).
 #[test]
-fn an_initial_object_turns_and_moves_in_its_column_with_its_content() {
+fn initial_object_turns_with_column() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("trvd.db");
     let open = |rotation: u8, lower: i32| {
@@ -483,11 +483,11 @@ fn an_initial_object_turns_and_moves_in_its_column_with_its_content() {
     assert_eq!(t.hub().objects().count(), 1);
 }
 
-/// The tutorial village's NPCs as placed objects: the chicken, a `wanderer`, walks about where it
-/// was placed, told as a mob's starts and stops to the player who holds its column, never farther
-/// than the brain's radius; the rooster, `immobile`, stands and is told nothing.
+/// The tutorial village's NPCs as placed objects. The chicken, a `wanderer`, walks about where it
+/// was placed, told as a mob's starts and stops to the player who holds its column. It never goes
+/// farther than the brain's radius. The rooster, `immobile`, stands and is told nothing.
 #[test]
-fn the_tutorial_villages_wanderers_walk_and_idlers_stand() {
+fn village_wanderers_walk() {
     use libretrv_content::tables::NpcBrains;
     use libretrv_world::mobs::WANDER_RADIUS;
     const CHICKEN: &str = "npc/tutorial/chicken_wanderer_01";
@@ -562,7 +562,7 @@ fn the_tutorial_villages_wanderers_walk_and_idlers_stand() {
 /// stands at the hub's speed, every walk told to every player present, and a player who joins later
 /// is told where one stands away from home.
 #[test]
-fn the_entrys_wanderers_walk_at_the_hubs_speed_and_a_newcomer_is_told_where() {
+fn wanderers_walk_at_hub_speed() {
     use libretrv_world::mobs::WANDER_RADIUS;
     use libretrv_world::npcs::HUB_WALK_SPEED;
     let penguin = EntityId(9_000_001);

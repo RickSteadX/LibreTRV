@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# libretrv: install and run a LibreTRV server from this checkout (deploy/INSTALL.md).
+# Installs and runs a LibreTRV server from this checkout (deploy/INSTALL.md).
 #
 #   ./libretrv import PATH...   bring in the game files and the content trvd reads (folders or zips)
 #   ./libretrv run              build trvd, configure it on the first run, start it in the foreground
@@ -155,7 +155,6 @@ newest_mtime() {
 }
 count_files() { find "$1" "${@:2}" -type f -printf '.' 2>/dev/null | wc -c; }
 
-# ---------------------------------------------------------------------------------------------
 # import
 
 # What a folder holds, checked before looking inside it.
@@ -411,7 +410,6 @@ cmd_import() {
 	fi
 }
 
-# ---------------------------------------------------------------------------------------------
 # build
 
 build() {
@@ -441,7 +439,6 @@ build() {
 		die "the build failed (above). A Rust older than the code needs is the usual cause: rustup update"
 }
 
-# ---------------------------------------------------------------------------------------------
 # run: server/trvd.yaml from the record, then trvd
 
 CONFIG='' GEN='' FIRST_RUN=0
@@ -483,7 +480,7 @@ yq() {
 	local v=${1//\\/\\\\}
 	printf '"%s"' "${v//\"/\\\"}"
 }
-# A value of the configuration as it is now, the owner's edits included: KEY at two spaces' indent.
+# A value of the configuration as it is now, local edits included: KEY at two spaces' indent.
 cfg_value() {
 	local v
 	v=$(sed -n "s/^  $1: *//p" "$CONFIG" 2>/dev/null | sed -n 1p) || v=''
@@ -870,7 +867,6 @@ EOF
 	fi
 }
 
-# ---------------------------------------------------------------------------------------------
 # proxy: everything for a separate server that holds the players' public address, as the potato
 # runbook's VPS does (docs/runbooks/potato.md): a WireGuard tunnel, TCP 6560 and 37001-37999
 # forwarded through it by destination NAT without masquerade, so trvd sees each player's own
@@ -987,8 +983,8 @@ cmd_proxy() {
 		[[ $k =~ ^[A-Za-z0-9+/]{43}=$ ]] || die "proxy: a WireGuard key in $(show "$p/keys") is not 32 bytes of base64; $self proxy --new-keys $addr makes new ones"
 	done
 
-	# The proxy's end and this machine's, from the potato's files: their own header in place of
-	# the templates', and a preshared key added to the peer.
+	# Write the proxy's end of the tunnel and this machine's end from the potato files, each
+	# with its own header instead of the template's, and add a preshared key to the peer.
 	{
 		printf '# /etc/wireguard/trv0.conf of the LibreTRV proxy, its end of the tunnel to trvd, written by\n'
 		printf '# ./libretrv proxy from deploy/potato/vps/wg0.conf; setup.sh places it. It holds a private\n'

@@ -1,14 +1,6 @@
-//! The synthetic test archive (G0, plan §1.2 "Fixture"): stand-in cave kits in the dungeon
-//! archive's layout and names, written with [`blueprint::encode`], and stand-in airlocks, for the
-//! tests of a machine without the owner's archive or the install. Made up: no archive file is
-//! copied; it follows only the names and facts below.
-//!
-//! A kit is a box shell in the archive's kit frame, x and z −32 to 31 and y 0 to 63 (OBSERVED
-//! gen-c; the template frame is that plus 32 on x and z). Its floor is at y [`FLOOR_Y`]. Its walls
-//! and ceiling enclose the cave up to y [`CEILING_Y`], with a door hole of [`DOOR`] on each face its
-//! name opens. The name's faces are the archive's: north +z, south −z, east −x, west +x (FACT
-//! gap-1-2 C10). The floor carries the slot markers 0x45 to 0x4E and the dress anchors 6, 7 and 8,
-//! all of kind [`ANCHOR`].
+//! Builds the synthetic test archive: stand-in cave kits in the dungeon archive's layout and
+//! names, written with [`blueprint::encode`], and stand-in airlocks, for the tests of a machine
+//! without the archive or the install.
 
 use std::io;
 use std::path::Path;
@@ -17,31 +9,30 @@ use libretrv_content::blueprint::{self, Blueprint, BlueprintEntity, Colour, Voxe
 
 /// The caves' letters, in order.
 pub const LETTERS: [char; 3] = ['a', 'b', 'c'];
-/// A kit's floor, in its frame (OBSERVED gen-c: the entrance at slot y 3 has its floor at y 216).
+/// A kit's floor, in its frame (captured: the entrance at slot y 3 has its floor at y 216).
 pub const FLOOR_Y: i32 = 24;
-/// The stand-in kit's ceiling (ours).
+/// The stand-in kit's ceiling.
 pub const CEILING_Y: i32 = 45;
-/// A door hole's cells across its face, in the template frame (OBSERVED gen-c: the 26-cell mouth).
+/// A door hole's cells across its face, in the template frame (captured: the 26-cell mouth).
 pub const DOOR: [i32; 2] = [19, 44];
-/// The shell's block kind (OBSERVED: every shell cell of the delve rooms, archive.rs).
+/// The shell's block kind (every shell cell of the delve rooms, archive.rs).
 pub const SHELL: u16 = 26;
-/// The anchor block kind; the colour's blue byte is its code (FACT dungeon.rs TAG).
+/// The anchor block kind; the colour's blue byte is its code (dungeon.rs TAG).
 pub const ANCHOR: u16 = 38;
-/// The slot markers' codes (gap-1-2 §6) and the dress anchors' (gen-c).
+/// The slot markers' codes and the dress anchors'.
 pub const CODES: [u8; 13] = [
     0x45, 0x46, 0x47, 0x48, 0x49, 0x4A, 0x4B, 0x4C, 0x4D, 0x4E, 6, 7, 8,
 ];
-/// The LED block kind and the sign's (FACT install, gen-c §airlocks).
+/// The LED block kind and the sign's (the install's).
 pub const LED: u16 = 94;
-/// The branch sign's block kind (FACT install).
+/// The branch sign's block kind (install).
 pub const SIGN: u16 = 59;
-/// The branch sign's prefab (FACT install).
+/// The branch sign's prefab (install).
 pub const SIGN_PREFAB: &str = "placeable/deco/geode_sign_branch";
 
 /// Each cave's kits: the folder below `geode/cave_<x>` (empty: the cave's own) and the name after
 /// `cave_<x>_`. Every face set the walk can ask for once (the archive's name where it has only a
-/// suffixed one), the entrance, the plain ends, the dead ends and two lairs (FACT archive names,
-/// gap-1-2 §6).
+/// suffixed one), the entrance, the plain ends, the dead ends and two lairs (archive names).
 pub const KITS: [(&str, &str); 32] = [
     ("", "east_south"),
     ("", "east_south_down"),
@@ -84,12 +75,8 @@ pub fn faces(name: &str) -> Vec<&str> {
     name.split('_').take_while(face).collect()
 }
 
-/// Writes the synthetic archive under `dir` (a `poi` folder): `geode/cave_<x>/…` for every
+/// Writes the synthetic archive under `dir` (a `poi` folder): `geode/cave_<x>/...` for every
 /// letter of [`LETTERS`] and kit of [`KITS`].
-///
-/// # Errors
-///
-/// A folder or a file that does not write.
 pub fn write_archive(dir: &Path) -> io::Result<()> {
     // The three caves' stand-ins are alike.
     for (folder, name) in KITS {
@@ -165,8 +152,8 @@ fn voxel([x, y, z]: [i32; 3], block_type: u16, colour: Colour) -> Voxel {
 }
 
 /// Stand-in airlocks `e_cave_<x>_airlock_{tier2..5,branch}` for a content pack without the
-/// install: each an LED cell of its cave's LED (FACT gap-1-2 §cave tables) and a sign cell at the
-/// branch sign's place (−3, 4, −3) (FACT gen-c), each with its prefab's record.
+/// install: each an LED cell of its cave's LED and a sign cell at the branch sign's place
+/// (-3, 4, -3), each with its prefab's record.
 #[must_use]
 pub fn airlocks() -> Vec<(String, Blueprint)> {
     let mut out = Vec::new();
@@ -216,7 +203,7 @@ mod tests {
 
     use super::*;
 
-    /// The archive's face words as the delve reader's faces (FACT gap-1-2 C10).
+    /// The archive's face words as the delve reader's faces.
     fn face(word: &str) -> Face {
         match word {
             "north" => Face::S,
@@ -229,7 +216,7 @@ mod tests {
     }
 
     #[test]
-    fn the_fixture_archive_reads_back_with_every_kits_faces() {
+    fn fixture_archive_round_trips() {
         let dir = tempfile::tempdir().unwrap();
         write_archive(dir.path()).unwrap();
         let delve = DelveData::builtin();

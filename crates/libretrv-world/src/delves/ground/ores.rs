@@ -1,10 +1,7 @@
-//! Ores in the ground (D1b; gap-1-8 §5.5): nodes of kind 27 in a tier's dirt, their values the
-//! depth band's set and the biome row's extras, their count a share of the dirt (0.05-0.13 %,
-//! OBSERVED), each node 1-20 cells joined by face, edge or corner (OBSERVED); then 4-12 builders'
-//! singles a tier (box, chest, vault by depth; OBSERVED). An ore cell carries no bits 27-28
-//! (OBSERVED). A node or single starts a few cells into the dirt from the cave, its depth drawn by
-//! `seed_depth` (OBSERVED: the capture's ores lie within 10 cells of the cave, a fifth of them
-//! showing, none deeper; the caller's `draw`).
+//! Places ores in the ground: nodes of kind 27 in a tier's dirt. Their values are the depth
+//! band's set and the biome row's extras. Their count is 0.05-0.13 % of the dirt. Each node is
+//! 1-20 cells joined by face, edge or corner. Then come 4-12 builders' singles a tier (box,
+//! chest, vault by depth).
 
 use std::collections::HashSet;
 
@@ -15,7 +12,6 @@ use super::Dice;
 /// dressing.yaml `ores`.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
-#[allow(missing_docs)]
 pub struct OreRules {
     pub kind: u16,
     pub host: u16,
@@ -30,7 +26,6 @@ pub struct OreRules {
 /// A depth band and the ore values it holds.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
-#[allow(missing_docs)]
 pub struct Band {
     pub depth: [u32; 2],
     pub values: Vec<u32>,
@@ -39,7 +34,6 @@ pub struct Band {
 /// A biome row's `ores`.
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
-#[allow(missing_docs)]
 pub struct OreRow {
     #[serde(default)]
     pub extra: Vec<u32>,

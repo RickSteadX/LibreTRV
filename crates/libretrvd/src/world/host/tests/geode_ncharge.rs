@@ -1,4 +1,4 @@
-//! The Geode caves' host tests of G2c (plan §1.1): N-Charge, the Rocket Boots' thrust and the
+//! Host tests for the Geode caves: N-Charge, the Rocket Boots' thrust and the
 //! falls.
 
 use libretrv_content::tables::{Equip, ItemCatalog, Modifier, PlacementMaterial, Thruster};
@@ -13,7 +13,6 @@ use crate::world::host::geode::ncharge::energy_set;
 use crate::world::host::geode::world::ARRIVAL;
 use crate::world::net_event::{Param, parse_params};
 
-/// The Rocket Boots.
 const BOOTS: &str = "abilities/discovery/jump_thruster";
 
 /// A host whose placeholder content has water and the boots' rate, a cave b-1 it loaded, and
@@ -42,7 +41,7 @@ fn cave_fixture() -> (Fixture, WorldId, OutboxReader) {
     content.thruster = Some(Thruster {
         energy_per_second: 18.0,
     });
-    // Alice's boots, without which a thrust spends nothing (G8a).
+    // Alice's boots, without which a thrust spends nothing.
     let boots = ItemDef {
         category: "Discovery".into(),
         equip: Some(Equip {
@@ -90,10 +89,10 @@ fn ncharge_sets(messages: &[RawMessage]) -> Vec<i64> {
 }
 
 /// N-Charge is energy in mode 3, changed by whole points and told only then, regenerated
-/// untold; the boots spend 18 a second from Begin + 0.143 s to End + 0.1 s, a ground hop
-/// nothing, and the steps run on through a death.
+/// untold. The boots spend 18 a second from Begin + 0.143 s to End + 0.1 s, a ground hop
+/// nothing. The steps run on through a death.
 #[test]
-fn ncharge_changes_by_whole_points_and_the_boots_spend_it_while_they_thrust() {
+fn boots_spend_ncharge_thrusting() {
     let (mut f, cave, mut to_alice) = cave_fixture();
     let a = SessionId(1);
     let t0 = Instant::now();
@@ -112,7 +111,7 @@ fn ncharge_changes_by_whole_points_and_the_boots_spend_it_while_they_thrust() {
     );
     drain(&mut to_alice);
 
-    // From 100: −80 is 20, −80 again −60; then 8 a second (stat 43 80) that nobody is told.
+    // From 100: -80 is 20, -80 again -60; then 8 a second (stat 43 80) that nobody is told.
     let mut events = change_in(&mut f.host.registry, a, -80.0, ms(200));
     events.extend(change_in(&mut f.host.registry, a, -80.0, ms(200)));
     f.host.route_engine(&mut f.store, events, ms(200));
@@ -178,7 +177,7 @@ fn ncharge_changes_by_whole_points_and_the_boots_spend_it_while_they_thrust() {
 /// A fall costs from 20 blocks on (30 is 168 of 1200, kind 0), counted from the highest report
 /// since the ground or from a teleport's end, and nothing into water.
 #[test]
-fn a_fall_of_twenty_blocks_or_more_costs_gas_but_not_after_a_teleport_or_into_water() {
+fn long_fall_costs_gas() {
     let (mut f, _, mut to_alice) = cave_fixture();
     let a = SessionId(1);
     let gas = Modifier {

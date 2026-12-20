@@ -1,10 +1,8 @@
-//! A player's stats end to end: libretrv-client logs in, and its own entity's stats component 0x0E
+//! A player's stats end to end: libretrv-client logs in. Its own entity's stats component 0x0E
 //! carries the base, the modifiers of its class level, its weapon and the collection bonus of a
-//! dragon it earned, and the context of an owned class, from which it computes the power rank and
-//! stats trvd holds; before it earned the dragon, its power rank lacked the dragon's. An admin
-//! takes the weapon from its class slot, and a delta of 0x0E removes the weapon's modifiers by
-//! their keys. The class levels, items and bonus are made up; the players are the synthetic
-//! builder's.
+//! dragon it earned. It also carries the context of an owned class, from which it computes the
+//! power rank and stats trvd holds. Before it earned the dragon, its power rank lacked the
+//! dragon's.
 
 mod support;
 
@@ -37,7 +35,6 @@ const EMAIL: &str = "zq.stats@example.invalid";
 fn dragon() -> String {
     format!("collections/mount/{SYNTHETIC_MARK}_2")
 }
-/// The stats component.
 const STATS: u64 = 0x0e;
 
 fn modifier(stat: i64, op: i64, amount: f32, label: &str, flags: i64) -> Modifier {
@@ -53,9 +50,9 @@ fn modifier(stat: i64, op: i64, amount: f32, label: &str, flags: i64) -> Modifie
     }
 }
 
-/// The placeholder content with: the synthetic builder's blocks, and its weapons as common gear
-/// that adds 12 to stat 0; its second mount, which no player owns until it earns it ([`dragon()`]),
-/// as a dragon of 500 health and the `Dragon` key; every class's first level 30 % more health; a
+/// The placeholder content with the synthetic builder's blocks, and its weapons as common gear that
+/// adds 12 to stat 0. Its second mount, which no player owns until it earns it ([`dragon()`]), is a
+/// dragon of 500 health and the `Dragon` key. Every class's first level has 30 % more health. A
 /// table of 1 for a common piece and 30 for a dragon.
 fn content() -> Arc<WorldContent> {
     let mut items: Vec<ItemDef> = PlayerBuilder::synthetic()
@@ -153,7 +150,7 @@ fn read_modifier(value: &Val) -> Modifier {
     }
 }
 
-/// The sheet the client builds from the own entity's 0x0E, and the map's keys.
+/// The sheet the client builds from the player's own entity's 0x0E, and the map's keys.
 fn sheet_of(entity: &[u8]) -> (StatSheet, Vec<u64>) {
     let view = EntityView::parse(entity).unwrap();
     let stats = view.component(STATS).unwrap();
@@ -216,7 +213,7 @@ fn stats_updates(tap: &Tap, entity: u64) -> Vec<Vec<u8>> {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn the_own_entity_carries_the_stats_and_a_change_goes_by_its_keys() {
+async fn own_entity_carries_stats() {
     let mut harness = Harness::start_with(Options {
         world_content: Some(content()),
         ..Options::default()
@@ -235,7 +232,7 @@ async fn the_own_entity_carries_the_stats_and_a_change_goes_by_its_keys() {
     let session = login_with(tap.as_addr(), client_config(GLYPH)).await;
     let own = session.own_entity_id().unwrap();
 
-    // 15 for the class level, 1 for the common weapon, 30 for the dragon; (1,000 + 500) × 1.3
+    // 15 for the class level, 1 for the common weapon, 30 for the dragon; (1,000 + 500) * 1.3
     // health and the weapon's 12 over trvd's base 100; the context of a trvd world and an
     // owned class.
     let entity = own_entity(&tap);

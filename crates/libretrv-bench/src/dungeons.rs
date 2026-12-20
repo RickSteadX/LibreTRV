@@ -1,23 +1,6 @@
-//! The dungeon sweep (`trv-dungeon-sweep`): every overworld dungeon kit spawned in a real trvd,
-//! its boss killed, and what a test-client player standing at it was sent, checked against the
-//! dungeon's portal plan.
-//!
-//! The sweep starts its own trvd on [`SWEEP_ADDRESS`] with a trvd.yaml of the kits' folders,
-//! loads the kits as trvd does (`libretrv_world::dungeons::Kits`) and takes those of the draw:
-//! every class trvd places in an adventure world (a large dungeon, a lair, a recipe lair). Each
-//! kit goes to the lowest tier above Novice whose world holds a zone of one of its biomes (Novice
-//! when only it does), into a hex of that biome round the spawn (`world.dungeon_place`), while
-//! the world is empty. Then one player enters the world and, dungeon by dungeon:
-//! - stands at its boss's spot (`world.tp`, then its movement there), which wakes it and stands
-//!   its teleporters;
-//! - kills its boss (`mob.kill`, the dungeon's bosses alone);
-//! - waits for the portals its quest's end stands, then goes to each one not yet sent and
-//!   waits for it there, as a column it now holds brings it.
-//!
-//! A row per kit (`sweep.tsv` in the run's folder, printed too): the kit, its class and biome,
-//! whether its exit portal stood and was sent, whether its boss room is sealed (no walk from the
-//! open air meets the boss's spot, `libretrv_world::dungeon_reach`) and whether a linked portal
-//! leads into it, and why a check failed.
+//! The dungeon sweep (`trv-dungeon-sweep`). It spawns every overworld dungeon kit in a real
+//! trvd, kills each boss, and checks what a test-client player at the dungeon was sent against
+//! the dungeon's portal plan.
 
 use std::collections::{BTreeMap, HashMap};
 use std::fmt::Write as _;
@@ -50,11 +33,11 @@ use crate::folder::{private_dir, write_private};
 
 pub mod tower;
 
-/// The sweep trvd's address: loopback, apart from the bench's and the live server's.
+/// Address of the sweep's trvd: a loopback address separate from the bench's and the live
+/// server's.
 pub const SWEEP_ADDRESS: Ipv4Addr = Ipv4Addr::new(127, 0, 0, 4);
 /// Its AS port; the worlds' follow from [`WORLD_PORT_BASE`].
 pub const AS_PORT: u16 = 28_560;
-/// Its first world port.
 pub const WORLD_PORT_BASE: u16 = 28_601;
 
 /// The highest tier of an adventure world (`world.create`).
@@ -63,17 +46,14 @@ const TIER_MAX: u8 = libretrv_admin::WORLD_TIER_MAX;
 const GLYPH: u64 = 900_000_000_004_001;
 /// How long trvd may take to start: it reads every kit.
 const START: Duration = Duration::from_secs(600);
-/// How long a dungeon may take to wake once its player stands at its boss: past the 60 s a dungeon
-/// stays awake once its player left (data/tuning.yaml `dungeons.sleep_after_ms`), since a boss
-/// that finds no room under the world's `max_mobs` waits for the dungeons the sweep left awake to
-/// sleep (`libretrv_world::instance`, the dungeon's wake).
+/// How long a dungeon may take to wake once the player is at its boss.
 const WAKE: Duration = Duration::from_secs(75);
-/// How long its quest portals may take after its boss's death: the dungeons are looked at
+/// How long the quest portals may take to appear after the boss dies. The dungeons are checked
 /// every `dungeons.check` (data/tuning.yaml).
 const CLEAR: Duration = Duration::from_secs(6);
-/// How long a portal not yet sent may take once the player stands at it.
+/// How long a portal that has not been sent yet may take once the player is at its position.
 const LATE: Duration = Duration::from_secs(4);
-/// How far a seen entity may stand from a planned place and still be it.
+/// How far a seen entity may be from a planned position and still count as the planned one.
 const SAME_PLACE: f32 = 0.05;
 /// How far from the player `mob.kill` reaches for the boss.
 const KILL_REACH: f32 = 24.0;
@@ -81,7 +61,6 @@ const KILL_REACH: f32 = 24.0;
 /// What a sweep is given.
 #[derive(Debug, Clone)]
 pub struct Options {
-    /// The trvd binary.
     pub trvd: PathBuf,
     /// The install's `Live` folder.
     pub install: PathBuf,
@@ -147,15 +126,10 @@ fn tier_order(tier: u8) -> u8 {
 /// The sweep's row of a kit.
 #[derive(Debug, Clone, Default)]
 pub struct Row {
-    /// The kit.
     pub kit: String,
-    /// Its class.
     pub class: String,
-    /// The biome it stood in.
     pub biome: String,
-    /// The tier of its world.
     pub tier: u8,
-    /// Whether its boss was killed.
     pub killed: bool,
     /// Whether its exit portal stood and was sent: a quest portal sent after its boss's death
     /// that takes a player elsewhere.
@@ -207,12 +181,8 @@ impl Row {
 pub const HEADER: &str = "kit\tclass\tbiome\ttier\tboss killed\texit portal\tquest portals sent\t\
                           teleporters sent\tboss room sealed\tlinked portal in\tresult\twhy";
 
-/// Runs the sweep (module docs); returns its rows, also written to `sweep.tsv` in the run's
+/// Runs the sweep; returns its rows, also written to `sweep.tsv` in the run's
 /// folder.
-///
-/// # Errors
-///
-/// A folder, trvd or its admin socket failing; a kit's own failure is its row's.
 pub async fn sweep(options: &Options) -> Result<Vec<Row>> {
     private_dir(&options.out, true)?;
     if std::fs::read_dir(&options.out)?.next().is_some() {
@@ -280,7 +250,7 @@ pub async fn sweep(options: &Options) -> Result<Vec<Row>> {
     Ok(rows)
 }
 
-/// The kits of the draw, each with the biome and tier it goes to (module docs).
+/// The kits of the draw, each with the biome and tier it goes to.
 fn plan(options: &Options) -> Result<Vec<Planned>> {
     let limits = KitLimits::DEFAULT;
     let files = Arc::new(FilePieces::new(limits));
@@ -500,7 +470,7 @@ async fn place(
     bail!("world {world} stayed busy for 30 s")
 }
 
-/// The player enters `world` and checks each of `placed` in turn (module docs); after a check
+/// The player enters `world` and checks each of `placed` in turn; after a check
 /// that failed it enters again, its session perhaps ended.
 async fn visit(
     admin: &mut AdminClient,
@@ -551,8 +521,8 @@ async fn visit(
     Ok(rows)
 }
 
-/// The player logged in to its assigned world and its client's load told (its first movement
-/// where it entered).
+/// Logs the player in to its assigned world and reports the client's load as done, by sending
+/// its first movement at the entry point.
 async fn enter(player: &Player) -> Result<(Session, Seen)> {
     let config = ClientConfig::new(TestIdentity::new(GLYPH)?, player.version.clone());
     let mut session =
@@ -623,7 +593,7 @@ impl Seen {
     }
 }
 
-/// The player's checks of one dungeon (module docs).
+/// The player's checks of one dungeon.
 async fn check(
     admin: &mut AdminClient,
     session: &mut Session,
@@ -680,7 +650,7 @@ async fn check(
         sent(seen, quest) == quest.len()
     })
     .await?;
-    // Those not sent yet, where they stand: a column the player now holds brings them.
+    // Go to each portal not sent yet: a column the player now holds will bring it.
     for portal in portals.quest.iter().chain(&portals.teleporters) {
         if !seen.holds(&portal.prefab, portal.at) {
             go(admin, session, seen, account, world, portal.at).await?;
@@ -747,8 +717,8 @@ async fn go(
     Ok(())
 }
 
-/// The player stands at `at` for up to `time`, sending its movement there as the real client does
-/// and taking what it is sent, until `done` holds; whether it did.
+/// Keeps the player at `at` for up to `time`, sending its movement there as the real client does
+/// and taking in what it is sent, until `done` holds. Returns whether it did.
 async fn stay(
     session: &mut Session,
     seen: &mut Seen,

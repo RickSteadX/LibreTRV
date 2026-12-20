@@ -1,13 +1,6 @@
 //! The longest lists trvd built for the client, counted by the encoders that hold their
-//! length anyway, one compare each: a store tab's products, the own entity's claims, a
-//! leaderboard's rows and a Marketplace search's records. The client draws a long list in one frame, and 670 Style tiles ran its
-//! frame past its watchdog (docs/research/client-crashes.md section 9), so the element count is
-//! the risk, not the frame's bytes.
-//!
-//! The encoders know no server, so the counts are the process's, like the callsite table
-//! ([`super::layer`]): the book takes the longest since its last take and the lists past their
-//! bound (`long_list` and `crash_risk`/`long_list/<list>`). Only tests run two servers in one
-//! process.
+//! length anyway, one compare each: a store tab's products, the player's own entity's claims, a
+//! leaderboard's rows and a Marketplace search's records.
 
 use std::sync::atomic::{AtomicU64, Ordering};
 

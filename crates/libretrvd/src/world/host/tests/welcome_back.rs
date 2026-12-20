@@ -16,13 +16,12 @@ fn spawns_companion(messages: &[RawMessage]) -> bool {
     paths.any(|path| String::from_utf8_lossy(path).contains(COMPANION))
 }
 
-/// With the install `TRV_INSTALL` names: Alice, last in a world 31 days ago, is put on the lapse
-/// effect as her client loads the hub; within its 0.15 s she holds the thread again, its nameless
-/// first step completed and its Patron pass claimed, Complete Dungeons held and tracked, and her
+/// With the install `TRV_INSTALL` names. Alice, last in a world 31 days ago, is put on the lapse
+/// effect as her client loads the hub. Within its 0.15 s she holds the thread again, its nameless
+/// first step completed and its Patron pass claimed. Complete Dungeons is held and tracked. Her
 /// companion stands, shown to her alone (not to Bob, there before, nor Carol, who comes after).
-/// Bob, back after a day, still holds the first step and has no companion.
 #[test]
-fn a_player_back_after_a_month_gets_welcome_back_and_its_companion() {
+fn month_away_grants_welcome_back() {
     let Some(root) = std::env::var_os("TRV_INSTALL") else {
         eprintln!("TRV_INSTALL is not set: skipped");
         return;
@@ -88,7 +87,7 @@ fn a_player_back_after_a_month_gets_welcome_back_and_its_companion() {
 /// Alice, last in a world 31 days ago, joins and leaves on the loading screen: her return stays
 /// due at her next join, and once her client loads it is spent.
 #[test]
-fn a_return_left_before_its_load_is_still_due_at_the_next_join() {
+fn early_leave_keeps_return_due() {
     let mut f =
         Fixture::start_with_content(None, synthetic(), None, FIRST_ID, tables::placeholder());
     let alice = f.account("Alice");
@@ -123,7 +122,7 @@ fn a_return_left_before_its_load_is_still_due_at_the_next_join() {
 /// A Cranny crate whose pool lists two collectables gives one Alice lacks at each use, then,
 /// both owned, stays in her bag and its use is cancelled.
 #[test]
-fn a_cranny_crate_opens_once_per_collectable_lacked_then_stays() {
+fn cranny_crate_opens_per_missing() {
     use crate::world::content::{PlayerBuilder, SYNTHETIC_MARK};
     use libretrv_content::tables::{ItemCatalog, ItemDef, collection_type::MEMENTO};
 

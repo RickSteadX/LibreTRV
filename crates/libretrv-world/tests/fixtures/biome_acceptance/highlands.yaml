@@ -1,12 +1,12 @@
-# Acceptance statistics of the highlands family (design wg2 section 6.3; the highlands unit). OBSERVED values of the
-# capture of 2026-11-26 (survey-highlands section 5, the toolkit's metrics.py and hl_check.py), metric names as the
-# wg2 toolkit's or the family's own (adventure::shapes::highlands::tests). Statistics only: no column, map or position.
+# Acceptance statistics of the highlands family: captured values (the toolkit's metrics.py and hl_check.py), metric
+# names as the capture toolkit's or the family's own (adventure::shapes::highlands::tests). Statistics only: no
+# column, map or position.
 #
 # quick: per-column rules that hold on any sample, checked by the default `cargo test`.
 # full: distributions over the full sample, 4 seeds (TRV_BIOME_FULL=1).
 #
 # The official columns of each path are mostly one world's (highlands02: world 04 holds 81 % of them), while the
-# sample takes four worlds alike, each on its own regional swell (OBSERVED per-world medians 97 to 128). The upper
+# sample takes four worlds alike, each on its own regional swell (captured per-world medians 97 to 128). The upper
 # surface quantiles of four swells spread more than one world's, so they are the toolkit's to report, not rows here.
 # Rows marked "no content" are measured on the official block columns without prefabs, lots or kind 4 (the toolkit's
 # hl_check reading), as the sample holds no dungeon, lot or decoration.

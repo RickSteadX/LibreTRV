@@ -1,6 +1,6 @@
-//! Gathering on the wire (G5): the omni tool's block pulses and confirms on 437, carried out by
+//! Gathering on the wire: the omni tool's block pulses and confirms on 437, carried out by
 //! `libretrv_world::geode::gather`, and each cave claim's own update with its tome charge
-//! ([`claimed`]). The omni tool's Begin is today's path, its End its hold's (G10a, `module_tools`).
+//! ([`claimed`]).
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -17,17 +17,17 @@ use crate::protocol;
 use crate::world::actions::{Answer, Context};
 use crate::world::net_event::{CONFIRM_BLOCK_DESTRUCTION, Param};
 
-/// The omni tool's block hit RPC (FACT exe.md §7.2; OBSERVED tools-explorer §4.1).
+/// The omni tool's block hit RPC.
 const ON_PULSE_DAMAGE: &str = "OnPulseDamage";
 
-/// The omni tool's `BeginOrQueueInteraction` ([`super::tools::begin`]): today's path, whose
-/// `Other` the world takes for its hold (G10a).
+/// The omni tool's `BeginOrQueueInteraction` ([`super::tools::begin`]): the ordinary path, whose
+/// `Other` the world takes for its hold.
 pub(in crate::world) fn omni_begin(context: &Context<'_>, params: &[Param]) -> Route<Answer> {
     let _ = (context, params);
     Route::NotHandled
 }
 
-/// Its `EndOrQueueInteraction` ([`super::tools::end`]): its hold's end (G10a).
+/// Its `EndOrQueueInteraction` ([`super::tools::end`]): its hold's end.
 pub(in crate::world) fn omni_end(context: &Context<'_>, params: &[Param]) -> Route<Answer> {
     super::module_tools::omni_end(context, params)
 }
@@ -49,9 +49,9 @@ fn pulse_of(params: &[Param]) -> (Vec<[f32; 3]>, Option<i64>) {
     (hits, target)
 }
 
-/// An item RPC on 437: an `OnPulseDamage` on blocks (entity 0) is G5's, and so is its
+/// An item RPC on 437: an `OnPulseDamage` on blocks (entity 0) is handled here, and so is its
 /// `ConfirmBlockDestruction (list[vec3])`, each cell confirmed ([`confirm`]); the rest, an
-/// entity's pulse among them (G7b), are not.
+/// entity's pulse among them, are not.
 pub(crate) fn omni_rpc(
     world: &mut WorldHost,
     store: &mut Store,
@@ -74,8 +74,8 @@ pub(crate) fn omni_rpc(
     Route::Handled(())
 }
 
-/// The omni tool's `ConfirmBlockDestruction (list[vec3])` of `session`'s player (OBSERVED: on 437,
-/// one to two cells a call, exe.md §7.2): each cell confirmed in its cave ([`confirm`]); outside
+/// The omni tool's `ConfirmBlockDestruction (list[vec3])` of `session`'s player (on 437,
+/// one to two cells a call): each cell confirmed in its cave ([`confirm`]); outside
 /// a cave, or with no cell, not the cave's.
 fn confirm_all(
     world: &mut WorldHost,
@@ -131,7 +131,7 @@ pub(crate) fn confirm(
 
 /// The cave claims' own updates ([`GatherEvent::Claimed`], the engine pass's): each its player's
 /// bag deltas, then its tome's charge and a fill's claim, in one update; a sleeping tome's
-/// `TomeXPNag` or a fill's `ApplyLootEffects` before it (OBSERVED gap-1-10 §4-§5).
+/// `TomeXPNag` or a fill's `ApplyLootEffects` before it.
 pub(crate) fn claimed(world: &mut WorldHost, store: &mut Store, claims: Vec<Outgoing>) {
     for Outgoing { to, event } in claims {
         let WorldEvent::Gather(GatherEvent::Claimed {

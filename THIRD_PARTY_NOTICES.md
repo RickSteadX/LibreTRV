@@ -8,7 +8,7 @@ header comment. Projects used for knowledge only (no code copied) are listed at 
 
 Source: https://github.com/NepoOwen/trove-network-client at commit `aa286acc11c8436e4ac7015558404b04848be644`.
 Used for: frame layer (AES-128-CFB framing, per-connection DEFLATE; `crates/libretrv-frame`), message envelope and type
-table (`crates/libretrv-codec`, `protocol/`). The same knowledge, through `docs/research/p1-*.md` and `protocol/`, also
+table (`crates/libretrv-codec`, `protocol/`). The same knowledge, through `protocol/`, also
 shapes the login conversation of `crates/libretrv-client` and `crates/libretrvd`, trvcap's protocol checks
 (`crates/libretrv-tools`) and the provisional wire values of `crates/libretrv-world`. Key material is never copied into this
 repository.
@@ -70,7 +70,7 @@ SOFTWARE.
 
 Source: https://github.com/eiz/pybg3 at commit `3b02e59bb4484c27e49e51ee9d83e8a9d09df4ed`, `src/rans.h`.
 Used for: the BitKnit 2 decoder of Granny sections (`crates/libretrv-content/src/granny/bitknit.rs`), checked against
-the 103-457 exe (docs/research/w13c-granny-swings.md).
+the 103-457 exe.
 
 ```
 Copyright (C) 2024 Mackenzie Straight.
@@ -132,7 +132,7 @@ DEALINGS IN THE SOFTWARE.
 
 - NepoOwen/rose-launcher (P2, MIT), commit `569c98d6db08f8aa3d247ae2759e885766f68796`: launcher hand-off.
 - Zheneq/EvoS (P5, AGPL-3.0), commit `72ba65d972efc59ecf6ba3aa651b1d62f5ffe518`: Glyph ticket XML structure.
-- The PS4 private-server stub in `captures/source_py` (MIT-0, docs/research/ps4-stub.md): the key exchange's order,
+- The PS4 private-server stub (MIT-0): the key exchange's order,
   `KEY_EXCHANGE_DATA`, both directions re-keyed, `KEY_EXCHANGE` (`crates/libretrvd/src/kx.rs`).
 - eiz/libbg3 (MIT), commit `23c701a943a189a789163af40b0398e290d2681a`: `docs/bitknit2.txt` (the BitKnit 2 sketch) and
   the Granny reader in `libbg3.h` (section headers, compressed fixup tables).

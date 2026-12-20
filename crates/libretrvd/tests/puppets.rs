@@ -1,10 +1,7 @@
 //! What a real client is shown of a visible puppet's actions, through `trvctl puppet act`'s
-//! admin method: its chat lines on the AS connection (over its head on the say channel), its
-//! emotes, swings, jumps, walks and class switches as another player's on the world connection,
-//! and nothing of a hidden puppet.
-//!
-//! The class runs are install-gated: `TRV_INSTALL=<a 103-457 install> cargo test -p libretrvd
-//! --test puppets <name>`; without it they print that they skipped.
+//! admin method. Its chat lines come on the AS connection (over its head on the say channel).
+//! Its emotes, swings, jumps, walks and class switches come as another player's on the world
+//! connection. Nothing of a hidden puppet is shown.
 
 mod support;
 
@@ -126,7 +123,7 @@ async fn until_velocity(conn: &mut Client, actor: u64) -> [f32; 3] {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_client_sees_a_visible_puppet_speak_emote_swing_jump_walk_and_switch() {
+async fn client_sees_puppet_actions() {
     let harness = Harness::start().await;
     assert_eq!(harness.allow_and_skip(PLAYER, "Watcher").await, 1);
     assert_eq!(harness.allow_and_skip(PUPPET_ACCOUNT, "Played").await, 2);
@@ -213,8 +210,8 @@ async fn a_client_sees_a_visible_puppet_speak_emote_swing_jump_walk_and_switch()
     );
     while until_velocity(&mut player.world, entity).await != [0.0; 3] {}
 
-    // A walk 3 blocks along +x: it faces +x (a yaw of 90°) and takes forward, locomotion state
-    // 2, in one frame; it walks, SetVelocity along the ground; it lets go (8) where its slide
+    // A walk 3 blocks along +x. It faces +x (a yaw of 90 degrees) and takes forward, locomotion state
+    // 2, in one frame. It walks, SetVelocity along the ground. It lets go (8) where its slide
     // ends at the point, and stops there, SetVelocity 0.
     let at = puppet.position;
     act(
@@ -333,9 +330,9 @@ async fn a_client_sees_a_visible_puppet_speak_emote_swing_jump_walk_and_switch()
     .await;
     assert!(said.note.unwrap().contains("nobody heard it"));
 
-    // The arms no other test drives, each by its answer: a shot, a fight, a Titan through the
-    // chat command, the synthetic content's style on and off, and a style and a costume the
-    // content has none of, on and off.
+    // The arms no other test drives, each by its answer: a shot, a fight and a Titan through
+    // the chat command. Then the synthetic content's style on and off, and a style and a
+    // costume the content has none of, on and off.
     let shot = act(&harness, hidden.id, PuppetAction::Shoot).await;
     assert_eq!(shot.note.as_deref(), Some("the shot hit 0 mob(s)"));
     let fighting = act(&harness, hidden.id, PuppetAction::Fight).await;
@@ -401,7 +398,7 @@ async fn a_client_sees_a_visible_puppet_speak_emote_swing_jump_walk_and_switch()
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_puppet_is_granted_a_class_its_account_does_not_own() {
+async fn puppet_gets_unowned_class() {
     // Classes are owned: a new account owns the starter class alone.
     let harness = Harness::start_with(Options {
         content: Some(std::sync::Arc::new(
@@ -436,7 +433,7 @@ async fn a_puppet_is_granted_a_class_its_account_does_not_own() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_puppet_killed_in_pvp_respawns_by_itself() {
+async fn pvp_puppet_respawns_itself() {
     use libretrv_admin::results::WorldPvpReport;
     use libretrv_admin::{WorldName, WorldPvpParams, WorldRef};
     use libretrv_codec::Blob;
@@ -512,11 +509,11 @@ fn write_pvp_map(poi: &std::path::Path, name: &str) {
     std::fs::write(poi.join(format!("{name}.blueprint")), bytes).unwrap();
 }
 
-/// Two puppets in an admin-opened match: the full lobby starts it, the kills count, the match
-/// ends at its kills, the winner's 750 Battle XP take it to Battle Level 2 (700), the loser's
-/// 500 leave it at 1, and both go back to the hub.
+/// Two puppets in an admin-opened match. The full lobby starts it, the kills count, and the
+/// match ends at its kills. The winner's 750 Battle XP take it to Battle Level 2 (700). The
+/// loser's 500 leave it at 1, and both go back to the hub.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn an_opened_pvp_match_plays_to_its_kills_pays_battle_xp_and_goes_home() {
+async fn pvp_match_pays_battle_xp() {
     use libretrv_admin::results::{MasteryReport, MetricsReport, PvpReport};
     use libretrv_admin::{AccountParams, MasteryGrantParams, MasteryTrackName};
     use libretrv_admin::{PvpOpenParams, WorldRef};
@@ -524,7 +521,7 @@ async fn an_opened_pvp_match_plays_to_its_kills_pays_battle_xp_and_goes_home() {
 
     let archive = tempfile::tempdir().unwrap();
     write_pvp_map(archive.path(), "e_g_pvp_test");
-    // The install's first Battle Levels and its win and loss points (FACT, pvpmeta.binfab).
+    // The install's first Battle Levels and its win and loss points (pvpmeta.binfab).
     let battle = MasteryTable {
         deltas: vec![0, 0, 700, 1000],
         level_rewards: vec![Vec::new(); 4],
@@ -660,7 +657,7 @@ async fn an_opened_pvp_match_plays_to_its_kills_pays_battle_xp_and_goes_home() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_puppets_ally_comes_beside_it_and_goes_when_taken_off() {
+async fn puppet_ally_follows_and_goes() {
     use libretrv_admin::{CollectionKindName, PrefabPath};
     use libretrv_content::tables::{Equip, ItemCatalog, ItemDef};
     use libretrvd::world::content::SYNTHETIC_MARK;
@@ -748,8 +745,8 @@ async fn until_found<T>(
 }
 
 /// The data rewrites of faes that neither die, walk nor fly off a hit, and hurt little
-/// ([`Stage::retune`]): the level 0 row's health (mob_tiers.yaml), their speed, the row's stat 12,
-/// so that a swing (stat 0, 6, times it) deals 1, and its Stability.
+/// ([`Stage::retune`]). They rewrite the level 0 row's health (mob_tiers.yaml), their speed, and
+/// the row's stat 12, so that a swing (stat 0, 6, times it) deals 1, and its Stability.
 const STILL_FAES: [(&str, &str); 4] = [
     (
         "{level: 0, health: 1100, ",
@@ -757,15 +754,15 @@ const STILL_FAES: [(&str, &str); 4] = [
     ),
     ("    8: 68.0 ", "    8: 0.01 "),
     ("outgoing: 0.95, ", "outgoing: 0.17, "),
-    // A Stability that takes the whole of a knockback's strength (FACT `FUN_1408c0d70`).
+    // A Stability that takes the whole of a knockback's strength (`FUN_1408c0d70`).
     ("stability: 5, ", "stability: 100000, "),
 ];
 const STILL_TUNING: [(&str, &str); 1] = [("walk_speed: 2.04 ", "walk_speed: 0.0003 ")];
 
-/// What a class run starts from: the install at `TRV_INSTALL`, its content and the base stats;
-/// the hub's class (`Some(n)` starts newcomers as class n and the level set names no class; `None`
-/// starts them as knights and the level set names the run's class), whether a friend puppet
-/// comes, and the store's preparation.
+/// What a class run starts from: the install at `TRV_INSTALL`, its content and the base stats.
+/// Then the hub's class. `Some(n)` starts newcomers as class n and the level set names no class.
+/// `None` starts them as knights and the level set names the run's class. Also whether a friend
+/// puppet comes, and the store's preparation.
 struct Stage {
     install: libretrv_content::Install,
     content: Arc<libretrv_world::WorldContent>,
@@ -1051,7 +1048,7 @@ async fn away(harness: &Harness, puppet: &PuppetStatus) -> [f32; 3] {
 
 /// The chloromancer's Green Gatling is born, heals to full, hurts a mob and goes.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_puppet_chloromancers_gatling_grows_shoots_a_mob_and_goes() {
+async fn chloromancer_gatling_shoots_mob() {
     use libretrv_admin::{MobName, MobSpawnParams};
     let Some(mut stage) = Stage::open() else {
         return;
@@ -1120,7 +1117,7 @@ async fn a_puppet_chloromancers_gatling_grows_shoots_a_mob_and_goes() {
 
 /// Each Boomeranger use, on a bow and on a sword, hurts a fae by its variant's own damage.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_puppet_boomeranger_deals_each_variants_own_damage_on_either_weapon() {
+async fn boomeranger_variant_damage() {
     use libretrv_admin::MobName;
     const REVAMP: &str = "abilities/adventurer/revamp";
     // A class switch reads its bar anew, the level's unlocks on it.
@@ -1378,7 +1375,7 @@ async fn energy_told(harness: &Harness, puppet: u32) -> u64 {
 
 /// The neon ninja fills its stars, flips to a decoy and throws the third tier's shuriken.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_puppet_neon_ninja_fills_its_stars_flips_to_a_decoy_and_throws_the_third_tier() {
+async fn neon_ninja_stars_and_decoy() {
     const NINJA: &str = "abilities/neonninja";
     // A sword with every stat given, so that it rolls none; the shuriken wants a weapon.
     let sword = Gear::given("equipment/adventure/weapon_1h_sword_clubits_01");
@@ -1476,9 +1473,9 @@ async fn a_puppet_neon_ninja_fills_its_stars_flips_to_a_decoy_and_throws_the_thi
     // The third tier's bullet, then the stars' end.
     let bullet = at(&spawned("shadow_flip_effect_bullet_3"));
     assert!(bullet < at(&|m| stars(m) == Some((3.0, 0.0))));
-    // Its hit is ×9.75 of the damage stat each swing's ×2.85 + 250 shows, or a critical hit of it
-    // (the tier's f25 1.5; stat 22 the Boomeranger puppet's 84, the same sword, stats and level,
-    // since neither class's level stats add to it before level 30, FACT the install).
+    // Its hit is * 9.75 of the damage stat each swing's * 2.85 + 250 shows, or a critical hit of it
+    // (the tier's f25 1.5). Stat 22 is the Boomeranger puppet's 84, the same sword, stats and
+    // level, since neither class's level stats add to it before level 30.
     let stat = swung
         .iter()
         .map(|dealt| (dealt - 250.0) / 2.85)
@@ -1493,7 +1490,7 @@ async fn a_puppet_neon_ninja_fills_its_stars_flips_to_a_decoy_and_throws_the_thi
 
 /// The gunslinger fires its full charge, slows its fall, blast-jumps and dodges.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_puppet_gunslinger_charges_a_full_shot_slows_its_fall_blasts_and_dodges() {
+async fn gunslinger_charges_and_dodges() {
     use libretrv_entity::{UpdateView, Val, wires::TRANSFORM};
     const GUN: &str = "abilities/gunslinger/revamp";
     // A plain pistol, which the charged shot wants.
@@ -1610,7 +1607,7 @@ async fn a_puppet_gunslinger_charges_a_full_shot_slows_its_fall_blasts_and_dodge
 
 /// The Dracolyte flames, spits fire, sets off its idol and becomes the dragon.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_puppet_dracolyte_flames_spits_fire_sets_off_its_idol_and_becomes_the_dragon() {
+async fn dracolyte_becomes_dragon() {
     use libretrv_entity::wires::{STATS, TAGS, TEAM, TRANSFORM};
     use libretrv_entity::{Change, UpdateView, Val};
     use libretrv_world::stats::op::MULTIPLY;
@@ -1734,7 +1731,7 @@ async fn a_puppet_dracolyte_flames_spits_fire_sets_off_its_idol_and_becomes_the_
     );
     let changes: Vec<(f32, f32)> = log.iter().filter_map(power).collect();
     assert_eq!(changes.last().map(|change| change.1), Some(4.0));
-    // The slow, a ×0.6 of the move speed (stat 8), added and then removed.
+    // The slow, a * 0.6 of the move speed (stat 8), added and then removed.
     let slowed = log.iter().enumerate().find_map(|(i, m)| {
         let (added, _) = modifiers(m)?;
         let slow = added
@@ -1848,7 +1845,7 @@ async fn a_puppet_dracolyte_flames_spits_fire_sets_off_its_idol_and_becomes_the_
 
 /// The knight debuffs, spends its third glow, taunts, shields a friend and charges.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_puppet_knight_debuffs_glows_spends_taunts_shields_and_charges() {
+async fn knight_taunts_shields_charges() {
     const KNIGHT: &str = "abilities/knight";
     // Its bar and its maximum health as the switch builds them, at its level.
     let sword = Gear::plain("equipment/adventure/weapon_1h_sword_clubits_01");
@@ -1986,9 +1983,7 @@ async fn a_puppet_knight_debuffs_glows_spends_taunts_shields_and_charges() {
     })
     .await;
     // Polled a little, as the puppet reads its own frames apart from the watcher's: regen gives
-    // back 1 % a second, too slow to fake the heal. The heal's SetHealthLocal tells a whole
-    // number (OBSERVED), so full is within half a point of the most, 0.03 % of this knight's
-    // 1619.44 (2026-12-04).
+    // back 1 % a second, too slow to fake the heal.
     let deadline = std::time::Instant::now() + Duration::from_millis(500);
     loop {
         let healed = health().await;
@@ -2044,7 +2039,7 @@ async fn a_puppet_knight_debuffs_glows_spends_taunts_shields_and_charges() {
 
 /// The Tomb Raiser haunts, leeches, summons and possesses, and its golem takes the possessions.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_puppet_tomb_raiser_haunts_leeches_summons_possesses_and_brings_the_golem() {
+async fn tomb_raiser_brings_golem() {
     const TOMB: &str = "abilities/tombraiser";
     let staff = Gear::plain("equipment/adventure/weapon_staff_clubits_01");
     let run = ClassRun::start("tombraiser", 5, Some(staff), |stage| {
@@ -2149,8 +2144,7 @@ async fn a_puppet_tomb_raiser_haunts_leeches_summons_possesses_and_brings_the_go
     let first = skeletons(&log);
     // Faes for the skeletons, whose deaths about the puppet bring souls; at 3, right mouse again:
     // the recount finds the 3, 3 more come, and the possession takes the 3 that stood, the new
-    // ones not (OBSERVED 1, hub 182.766). The 3 souls must come within 20 s, before the skeletons'
-    // own drain ends them at about 30 s: the passive's ticks alone would take about 30 s.
+    // ones not (1, hub 182.766).
     let fae = libretrv_admin::MobName::new("fae").unwrap();
     act(
         &harness,
@@ -2187,7 +2181,7 @@ async fn a_puppet_tomb_raiser_haunts_leeches_summons_possesses_and_brings_the_go
 
 /// The Solarion's phoenix follows, dies to an egg, hatches and comes back after a respawn.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_puppet_solarions_phoenix_follows_dies_to_an_egg_hatches_and_comes_back() {
+async fn solarion_phoenix_rebirths() {
     use libretrv_admin::MobName;
     const SOL: &str = "abilities/solarion";
     let Some(mut stage) = Stage::open() else {
@@ -2293,8 +2287,8 @@ async fn a_puppet_solarions_phoenix_follows_dies_to_an_egg_hatches_and_comes_bac
     let a_phoenix = |m: &RawMessage| !phoenixes(std::slice::from_ref(m)).is_empty();
     let mut seen = Vec::new();
 
-    // The switch: a volley at radiance 0 flies one arrow, and one phoenix comes 4 s on (OBSERVED
-    // 4.08 s), at the puppet, with `noloot`. The class and its level set again wear nothing anew.
+    // The switch: a volley at radiance 0 flies one arrow, and one phoenix comes 4 s on
+    // (4.08 s), at the puppet, with `noloot`. The class and its level set again wear nothing anew.
     // The watcher reads while the admin calls run, so that the phoenix's time is when it came.
     act(&harness, puppet.id, class("solarion")).await;
     let switched = std::time::Instant::now();
@@ -2347,9 +2341,9 @@ async fn a_puppet_solarions_phoenix_follows_dies_to_an_egg_hatches_and_comes_bac
     assert!(spawns(&log, "familiar_egg").is_empty());
     let phoenix = phoenixes(&log).last().unwrap().0;
 
-    // Prismatic Blast with the gem at no energy, 4 blocks on from where the phoenix was born: the
-    // spawner's 0x13C blasts at the puppet at its add, the gem's first pulse at the phoenix and at
-    // the puppet, and the drain's first take ends both spawners at the next tick.
+    // Prismatic Blast with the gem at no energy, 4 blocks on from where the phoenix was born. The
+    // spawner's 0x13C blasts at the puppet at its add, and the gem's first pulse at the phoenix
+    // and at the puppet. The drain's first take ends both spawners at the next tick.
     act(
         &harness,
         puppet.id,
@@ -2499,13 +2493,13 @@ async fn a_puppet_solarions_phoenix_follows_dies_to_an_egg_hatches_and_comes_bac
 
 /// Two Bards riff, dance to Melody 3, pop a crystal and reach a fae with the gem's swing.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_puppet_bard_riffs_dances_to_melody_3_pops_its_crystal_and_reaches_with_the_gem() {
+async fn bard_riffs_to_melody_3() {
     use libretrv_admin::MobName;
     use libretrv_content::tables::{EffectDetail, Prefabs};
     use libretrv_entity::{Change, Val};
     const BARD: &str = "abilities/bard";
-    // A little past the switch's start of Epic Riff, a tier of the ultimate: its own 10 s (FACT
-    // `FUN_1406dd9a0`).
+    // A little past the switch's start of Epic Riff, a tier of the ultimate: its own 10 s
+    // (`FUN_1406dd9a0`).
     const SWITCHED: Duration = Duration::from_millis(10_500);
     let Some(mut stage) = Stage::open() else {
         return;
@@ -2690,7 +2684,7 @@ async fn a_puppet_bard_riffs_dances_to_melody_3_pops_its_crystal_and_reaches_wit
 
 /// The Fae Trickster shoots weakly once hit, glides, blinks, glitterbombs and dances.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_puppet_fae_trickster_shoots_weakly_when_hit_glides_blinks_bombs_and_dances() {
+async fn fae_trickster_blinks_and_bombs() {
     use libretrv_admin::MobName;
     const FAE: &str = "abilities/trickster";
     let run = ClassRun::start("faetrickster", 5, None, |stage| {
@@ -2811,7 +2805,7 @@ async fn a_puppet_fae_trickster_shoots_weakly_when_hit_glides_blinks_bombs_and_d
     act(&harness, puppet.id, ability("basic_attack", None)).await;
     until_seen(world, TIMEOUT, |log| first(log, "bullet_basic_attack")).await;
 
-    // Faerie Dance, once the switch's start of its own 30 s has run (FACT `FUN_1406479d0`): 3
+    // Faerie Dance, once the switch's start of its own 30 s has run (`FUN_1406479d0`): 3
     // staves, gone 15 s on.
     tokio::time::sleep(Duration::from_secs(31).saturating_sub(switched.elapsed())).await;
     act(&harness, puppet.id, ability("summon_turrets", None)).await;
@@ -2854,7 +2848,7 @@ async fn until_seen<T>(
 
 /// The Lunar Lancer fills its moon, grapples, leaps and plays Lunarform until its drain ends it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_puppet_lunar_lancer_fills_the_moon_grapples_leaps_and_plays_lunarform() {
+async fn lunar_lancer_plays_lunarform() {
     use libretrv_admin::MobName;
     use libretrv_entity::wires::STATS;
     use libretrv_entity::{Change, UpdateView, Val};
@@ -2882,10 +2876,10 @@ async fn a_puppet_lunar_lancer_fills_the_moon_grapples_leaps_and_plays_lunarform
         aim,
     };
     let teleport = |[x, y, z]: [f32; 3]| PuppetAction::Teleport { x, y, z };
-    // The first spawn of `name` in `log`; the entry of the effect `name` that `log` adds to
-    // `holder`, and whether it removes `entry`; whether `log` tells fuel 7 at `want`; the form's
+    // The first spawn of `name` in `log`. The entry of the effect `name` that `log` adds to
+    // `holder`, and whether it removes `entry`. Whether `log` tells fuel 7 at `want`. The form's
     // head on the puppet's rig at its body's scale, under 1, and its box (0x2A f0) made 1.5 times
-    // the player's; the friends' aura's +1000 Stability on the friend's stats.
+    // the player's. The friends' aura's +1000 Stability on the friend's stats.
     let born = |log: &[RawMessage], name: &str| {
         let path = Some(format!("{LANCER}/{name}"));
         let mut shown = log.iter().filter_map(reading::parse_object_spawn);
@@ -3111,7 +3105,7 @@ async fn a_puppet_lunar_lancer_fills_the_moon_grapples_leaps_and_plays_lunarform
 
 /// The Vanguardian punches, blasts, pulls a fae, leaps to range and charges back.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_puppet_vanguardian_punches_blasts_pulls_leaps_to_range_and_charges_back() {
+async fn vanguardian_leaps_and_charges() {
     use libretrv_admin::MobName;
     use libretrv_content::tables;
     use libretrv_entity::wires::STATS;
@@ -3123,7 +3117,7 @@ async fn a_puppet_vanguardian_punches_blasts_pulls_leaps_to_range_and_charges_ba
     const WALK: f32 = 2.04;
     let fists = Gear::starter("equipment/starterweapon_crimefighter");
     let run = ClassRun::start("crimefighter", 5, Some(fists), |stage| {
-        // Force Flash unlocks at level 3 (FACT), one of the three reasons key 1 looks dead.
+        // Force Flash unlocks at level 3, one of the three reasons key 1 looks dead.
         let class = (stage.install).read(&format!("{}/crimefighter.binfab", tables::CLASS_DIR));
         let look = tables::class_look(&class.expect("the class reads")).expect("its look");
         let flash = tables::prefab_key(&format!("{CF}/super_buff"));
@@ -3159,9 +3153,9 @@ async fn a_puppet_vanguardian_punches_blasts_pulls_leaps_to_range_and_charges_ba
         aim,
     };
     let teleport = |[x, y, z]: [f32; 3]| PuppetAction::Teleport { x, y, z };
-    // Whether `log` spawns `name`; the entry of the effect `name` that `log` adds to `holder`;
-    // whether it tells fuel 9 at `want`; a modifier of stat `stat` by `amount` added to the
-    // puppet's stats; a velocity of `mob` told faster than a fae walks, towards `to` from `from`.
+    // Whether `log` spawns `name`. The entry of the effect `name` that `log` adds to `holder`.
+    // Whether it tells fuel 9 at `want`. A modifier of stat `stat` by `amount` added to the
+    // puppet's stats. A velocity of `mob` told faster than a fae walks, towards `to` from `from`.
     let born = |log: &[RawMessage], name: &str| {
         let path = Some(format!("{CF}/{name}"));
         let mut shown = log.iter().filter_map(reading::parse_object_spawn);
@@ -3271,8 +3265,8 @@ async fn a_puppet_vanguardian_punches_blasts_pulls_leaps_to_range_and_charges_ba
     until_seen(world, TIMEOUT, third).await;
     assert_eq!(hits_reach(before + 3).await - before, 3);
 
-    // Force Flash 5 s after the switch, past the picker's 4 s but not its tier's 20 s (FACT
-    // `FUN_1406479d0`): cancelled to the puppet, and nothing told.
+    // Force Flash 5 s after the switch, past the picker's 4 s but not its tier's 20 s
+    // (`FUN_1406479d0`): cancelled to the puppet, and nothing told.
     let mut watched = Watched::default();
     tokio::time::sleep(Duration::from_millis(5_000).saturating_sub(switched.elapsed())).await;
     let cancels = async || {
@@ -3298,9 +3292,8 @@ async fn a_puppet_vanguardian_punches_blasts_pulls_leaps_to_range_and_charges_ba
     .await;
 
     // Force Flash 6 blocks from the fae, once the switch's 20 s for its melee tier have run
-    // (FACT `FUN_1406dd9a0`): it is told coming faster than it walks, and comes within 1 block in
-    // 1.5 s. Over its 6 s: its buff's three mods, six explosions 1 s apart give or take a tick,
-    // and one hit on the fae from each.
+    // (`FUN_1406dd9a0`): it is told coming faster than it walks, and comes within 1 block in
+    // 1.5 s.
     tokio::time::sleep(Duration::from_millis(20_500).saturating_sub(switched.elapsed())).await;
     act(&harness, puppet.id, teleport(six_off)).await;
     let from = watched.log.len();
@@ -3514,7 +3507,7 @@ fn received_by(message: &RawMessage, target: u64) -> Option<Vec<Param>> {
 
 /// The Revenant drains for its spears, heals by its stab, taunts and storms; health as shares.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_puppet_revenant_drains_for_its_spears_heals_by_its_stab_taunts_and_storms() {
+async fn revenant_drains_heals_storms() {
     use libretrv_admin::MobName;
     const RV: &str = "abilities/spirittank";
     // A fae's walk in the data (tuning.yaml), which the test turns down.
@@ -3526,7 +3519,7 @@ async fn a_puppet_revenant_drains_for_its_spears_heals_by_its_stab_taunts_and_st
         // No regeneration, so that a told health that rises is a heal.
         stage.base.0[libretrv_world::stats::HEALTH_REGEN] = 0.0;
         let players = stage.players();
-        // Main's swing of the stab at attack speed 1, beside the goldens' 0.73 s apart.
+        // Main's swing of the stab at attack speed 1, beside the captures' 0.73 s apart.
         let (_, stab) = players
             .swing_set(&format!("{RV}/basic_melee"))
             .expect("the stab's swing is read");
@@ -3762,11 +3755,12 @@ async fn a_puppet_revenant_drains_for_its_spears_heals_by_its_stab_taunts_and_st
     let cancelled = cancels().await > cancelled;
     assert!(cancelled, "the refused Bash was not cancelled");
 
-    // Spirit Storm, once the switch's 30 s have run and the Bash's leech has gone, 4 blocks past
-    // the second fae towards the third, 6 blocks off, out of the faes' reach and pressed once a
-    // hit window of their last swings has closed, so that none takes its cost (`hit_window_ms`):
-    // the third told coming in faster than a fae walks, a blast born at the head's height, the
-    // first delayed hit on a fae beside it 1.9 to 2.5 s on, and 15 % of the most taken.
+    // Spirit Storm, once the switch's 30 s have run and the Bash's leech has gone. It is used 4
+    // blocks past the second fae towards the third, 6 blocks off, out of the faes' reach. It is
+    // pressed once a hit window of their last swings has closed, so that none takes its cost
+    // (`hit_window_ms`). The third is told coming in faster than a fae walks, and a blast is
+    // born at the head's height. The first delayed hit on a fae beside it comes 1.9 to 2.5 s on,
+    // and 15 % of the most is taken.
     let wait = Duration::from_millis(30_500).saturating_sub(switched.elapsed());
     let wait = wait.max(Duration::from_millis(1_500).saturating_sub(bashed.elapsed()));
     watched.read_for(world, wait).await;
@@ -3863,7 +3857,7 @@ fn cube_at(message: &RawMessage) -> Option<[f32; 3]> {
 
 /// The Candy Barbarian spins, crashes and cones for candies and scoops a pack; health as shares.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_puppet_candy_barbarian_spins_crashes_and_cones_for_candies_and_scoops_a_pack() {
+async fn candy_barbarian_scoops_pack() {
     use libretrv_admin::MobName;
     const CB: &str = "abilities/candybarbarian";
     // A fae's walk in the data (tuning.yaml), which the test turns down.
@@ -3872,14 +3866,12 @@ async fn a_puppet_candy_barbarian_spins_crashes_and_cones_for_candies_and_scoops
         return;
     };
     // Faes that neither die nor walk, and hit for 60 (6 times a stat 12 of 10), a few % of the
-    // puppet's most as the share once dealt: of three standing 2 apart, one or two reach the
+    // puppet's most as the share once dealt. Of three standing 2 apart, one or two reach the
     // puppet by their swings' shapes.
     let hitting = ("outgoing: 0.95, ", "outgoing: 10.0, ");
     stage.retune(&[STILL_FAES[0], STILL_FAES[1], hitting], &STILL_TUNING);
     // No health regeneration, so that a told health that rises is a heal, and the energy full
-    // again at once, so that each spend tells the maximum less its cost. The class's own levels
-    // give HealthRegen too (+50 a level from level 2, 200 at level 5, in 103-457 and 103-475),
-    // which a heal's told health would carry from the last regeneration update on.
+    // again at once, so that each spend tells the maximum less its cost.
     stage.base.0[libretrv_world::stats::HEALTH_REGEN] = 0.0;
     let regen = libretrv_world::stats::HEALTH_REGEN as i64;
     let class = Arc::make_mut(&mut stage.content)
@@ -4015,9 +4007,9 @@ async fn a_puppet_candy_barbarian_spins_crashes_and_cones_for_candies_and_scoops
     let (pack, ahead, behind) = (&seen[..3], seen[3].clone(), seen[4].clone());
     let centre = [0, 1, 2].map(|k| pack.iter().map(|fae| fae.position[k]).sum::<f32>() / 3.0);
 
-    // Sugar Crash, once the switch's 4 s have run, at the pack from 6 blocks off: the watcher
-    // told the leap, a Sour Candy of the puppet's own for each fae its landing hits, the puppet
-    // then off out of reach, holding the buff about 4 s.
+    // Sugar Crash, once the switch's 4 s have run, at the pack from 6 blocks off. The watcher
+    // is told the leap. There is a Sour Candy of the puppet's own for each fae its landing
+    // hits. The puppet then goes off out of reach, holding the buff about 4 s.
     let wait = Duration::from_millis(4_500).saturating_sub(switched.elapsed());
     watched.read_for(world, wait).await;
     let start = [centre[0], centre[1], centre[2] - 6.0];
@@ -4147,9 +4139,9 @@ async fn a_puppet_candy_barbarian_spins_crashes_and_cones_for_candies_and_scoops
         "{heals:?}"
     );
 
-    // Eis-Crom Cone at the pack, once the switch's 35 s have run, from out of the faes' reach:
-    // 40 spent, 8 Sweet and 1 Sour Candy of the puppet's own and 4 and 1 the watcher's; a second
-    // at once is refused: cancelled, and no cone falls.
+    // Eis-Crom Cone at the pack, once the switch's 35 s have run, from out of the faes' reach.
+    // 40 is spent, with 8 Sweet and 1 Sour Candy of the puppet's own and 4 and 1 the watcher's.
+    // A second at once is refused: cancelled, and no cone falls.
     let wait = Duration::from_millis(35_500).saturating_sub(switched.elapsed());
     watched.read_for(world, wait).await;
     let off = [centre[0], centre[1], centre[2] - 4.5];
@@ -4229,9 +4221,9 @@ async fn a_puppet_candy_barbarian_spins_crashes_and_cones_for_candies_and_scoops
     assert!(held(&watched.log, me, trigger).is_none());
 }
 
-/// Two Shadow Hunters mark, blast, seek, snare and stack arrows; the mark's ×1.05 is not checked.
+/// Two Shadow Hunters mark, blast, seek, snare and stack arrows; the mark's * 1.05 is not checked.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_puppet_shadow_hunter_marks_blasts_for_whispers_seeks_snares_and_stacks_arrows() {
+async fn shadow_hunter_stacks_arrows() {
     use libretrv_admin::MobName;
     const SH: &str = "abilities/shadowhunter/revamp";
     let Some(mut stage) = Stage::open() else {
@@ -4391,7 +4383,7 @@ async fn a_puppet_shadow_hunter_marks_blasts_for_whispers_seeks_snares_and_stack
     let picked = |log: &[RawMessage]| fuels(log).last().copied().filter(|f| *f == orbs as f32);
     let fuel = watched.until(world, from, picked).await;
 
-    // Shadow Seekers: that many seekers, up to 5, at the hunter's feet in its 45° fan, fuel 14 at
+    // Shadow Seekers: that many seekers, up to 5, at the hunter's feet in its 45 degrees fan, fuel 14 at
     // 0, and as many blasts as they reach the faes; a press at 0 is cancelled and brings none.
     assert!(fuel >= 2.0, "orbs picked {fuel}");
     let count = (fuel as usize).min(5);
@@ -4491,7 +4483,7 @@ async fn a_puppet_shadow_hunter_marks_blasts_for_whispers_seeks_snares_and_stack
 
 /// The Pirate Captain lures, shoots for Doubloons, feeds its turrets and bursts them.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_puppet_pirate_captain_lures_shoots_for_doubloons_feeds_its_turrets_and_bursts_them() {
+async fn pirate_captain_bursts_turrets() {
     use libretrv_admin::{MobName, WorldName, WorldPvpParams, WorldRef};
     let Some(mut stage) = Stage::open() else {
         return;
@@ -4621,9 +4613,9 @@ async fn a_puppet_pirate_captain_lures_shoots_for_doubloons_feeds_its_turrets_an
     let centre = [0, 1, 2].map(|k| pack.iter().map(|fae| fae.position[k]).sum::<f32>() / 3.0);
     let off = |dz: f32| [centre[0], centre[1], centre[2] + dz];
 
-    // Pretend Pirate into the pack once the switch's 4 s have run: 65 of the full energy spent;
-    // the decoy loses its health in thirds and its 16 parts to the faes' hits, and its blast at
-    // its death hits them.
+    // Pretend Pirate into the pack once the switch's 4 s have run: 65 of the full energy spent.
+    // The decoy loses its health in thirds and its 16 parts to the faes' hits. Its blast at its
+    // death hits them.
     let wait = Duration::from_millis(4_500).saturating_sub(switched.elapsed());
     watched.read_for(world, wait).await;
     stand(puppet, off(-6.0), centre).await;
@@ -4707,9 +4699,9 @@ async fn a_puppet_pirate_captain_lures_shoots_for_doubloons_feeds_its_turrets_an
         shoot(&mut watched, world, 1).await;
     }
 
-    // A second First Mate 16 blocks from the faes: the first goes; the second's fuel reaches 3
-    // by the tag; one speed buff and one tag held; the shotgun for 3.5 s, and it stands until 8 s
-    // after its last Doubloon, past its 10 s.
+    // A second First Mate 16 blocks from the faes. The first goes. The second's fuel reaches 3 by
+    // the tag. One speed buff and one tag are held. The shotgun for 3.5 s, and it stands until 8
+    // s after its last Doubloon, past its 10 s.
     let far = off(-16.0);
     stand(puppet, off(-14.0), far).await;
     let second_from = watched.log.len();
@@ -4789,9 +4781,9 @@ async fn a_puppet_pirate_captain_lures_shoots_for_doubloons_feeds_its_turrets_an
     watched.read_for(world, Duration::from_millis(1_000)).await;
     assert!(born(&watched.log[again..], "man_o_war_effect_turret").is_empty());
 
-    // Razing Tide, once the captain's Man o' War has gone: the first gemmed captain's First Mate
-    // bursts at its birth, a fae hit after it and before its turret's first bullet, and its Man o'
-    // War fires the PvE blast alone; with PvP on, the second's the PvP blast alone.
+    // Razing Tide, once the captain's Man o' War has gone. The first gemmed captain's First Mate
+    // bursts at its birth, a fae hit after it and before its turret's first bullet. Its Man o' War
+    // fires the PvE blast alone. With PvP on, the second's fires the PvP blast alone.
     let wait = Duration::from_millis(15_500).saturating_sub(mow_born.elapsed());
     watched.read_for(world, wait).await;
     assert!(gone(&watched.log[from..], mow).is_some());
@@ -4826,7 +4818,7 @@ async fn a_puppet_pirate_captain_lures_shoots_for_doubloons_feeds_its_turrets_an
     assert!(born(&watched.log[from..], &pve).is_empty());
 
     // The watcher is told the Doubloon's three effects on the captain, as any effect's add (the
-    // official's UNKNOWN).
+    // official's unknown).
     let effects = "heal upgrade_turret_spawner upgrade_turret_lifetime_spawner";
     for name in effects
         .split(' ')
@@ -4838,7 +4830,7 @@ async fn a_puppet_pirate_captain_lures_shoots_for_doubloons_feeds_its_turrets_an
 
 /// The Dino Tamer nets for meat, calls a dino and rides the mount, and Dino Time holds its mount.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_puppet_dino_tamer_nets_for_meat_calls_a_dino_and_rides_the_mount() {
+async fn dino_tamer_rides_dino() {
     use libretrv_admin::MobName;
     let Some(mut stage) = Stage::open() else {
         return;
@@ -4985,9 +4977,9 @@ async fn a_puppet_dino_tamer_nets_for_meat_calls_a_dino_and_rides_the_mount() {
         .await;
     spawn("spider", 1, 1.0).await;
 
-    // The second net, once the first throw's 4 s have run, on the pack: the faes rooted and under
-    // its damage over time, and the spider's death a meat of the puppet's own, picked, one of the
-    // gemmed Dino Tamer's within 20 blocks and none the watcher's; a dart then
+    // The second net, once the first throw's 4 s have run, on the pack. The faes are rooted and
+    // under its damage over time. The spider's death gives a meat of the puppet's own, picked,
+    // one of the gemmed Dino Tamer's within 20 blocks and none the watcher's. A dart then
     // restarts the middle fae's damage over time.
     let wait = Duration::from_millis(4_200).saturating_sub(thrown.elapsed());
     watched.read_for(world, wait).await;

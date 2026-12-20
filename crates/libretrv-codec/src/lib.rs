@@ -1,32 +1,9 @@
 //! TRV wire protocol: the message envelope and fields, raw and schema-driven decoding, generated message
 //! types, Glyph ticket parsing, redaction and framing-key loading.
 //!
-//! Layers, bottom up:
-//!
-//! - [`wire`]: varints, zigzag, tags, length-delimited payloads, and the payload of each wire;
-//! - [`raw`]: [`RawMessage`] keeps every field with its exact wire, so parse then encode is
-//!   byte-exact, floats and results read where [`WireHints`] from the schema say so;
-//!   [`split_messages`] walks a segment payload and reports anomalies instead of panicking;
-//! - [`limits`]: [`ParseLimits`] bound the memory parsing hostile input may take, with a strict
-//!   preset for input that arrives before authentication;
-//! - [`decode`](mod@decode): schema-driven decoding for tools and logs, sensitive values redacted in every output;
-//! - [`blob`]: the marked parts of typed blobs (an entity's name inside a zlib blob, say), which decoding
-//!   seals and redaction learns and overwrites;
-//! - [`typed`] and [`generated`]: one Rust type per message, generated from `protocol/`, with each
-//!   set's `HINTS` and its net events ([`NetEventSignature`]);
-//! - [`netevent`]: the parameters of a net event (`WORLD_NET_EVENT` field 1), the one codec trvd,
-//!   libretrv-client and libretrv-tools read and write them with;
-//! - [`redact`]: per-message capture redaction with capture-wide [`Pseudonyms`];
-//! - [`ticket`]: Glyph ticket parsing and placeholder tickets for our own test client;
-//! - [`keys`]: the frame layer's AES key and IV, read from the user's install and checked against the
-//!   profile's digests.
-//!
-//! The frame layer itself (AES-CFB, padding, zlib) lives in `libretrv-frame`; this crate starts at segment
-//! plaintext.
-//!
-//! Message layout knowledge is ported from NepoOwen/trove-network-client (MIT, Copyright (c) 2026 NepoOwen,
-//! commit aa286acc11c8436e4ac7015558404b04848be644) through docs/research/p1-message-layer.md; see
-//! THIRD_PARTY_NOTICES.md. No code was copied.
+//! Message layout knowledge is ported from NepoOwen/trove-network-client (MIT, Copyright (c) 2026
+//! NepoOwen, commit aa286acc11c8436e4ac7015558404b04848be644); see THIRD_PARTY_NOTICES.md. No code
+//! was copied.
 
 // Lets generated code use `::libretrv_codec::...` paths both here and in other crates.
 extern crate self as libretrv_codec;

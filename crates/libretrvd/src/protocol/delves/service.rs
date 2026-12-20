@@ -1,15 +1,6 @@
-//! The delve_service 0x3AC deltas (D0b; exe.md "Delve service 0x3ac"): a [`ServiceDelta`] of the
+//! The delve_service 0x3AC deltas: a [`ServiceDelta`] of the
 //! world's model ([`libretrv_world::delves::service`]) as one `WORLD_ENTITY_UPDATE` of the
-//! service's entity, in the official forms (OBSERVED, the delve captures):
-//!
-//! - an append to f0 or f1: the count, `reset@from`, the new elements from `from` (a whole vector
-//!   from 0);
-//! - a change in place: the elements by index, each its changed fields; a tier's new players (f6,
-//!   a `bigmap`) in the op-1 form, a changed player in the op-2 form (op 2 for all when both, which
-//!   makes a missing entry at the client's defaults as op 1 does);
-//! - f3, f9, f17 and f19 whole; the requirement tree's nodes as polymorphic objects {f0 key, f1
-//!   {section 0 empty, section 1 the node's fields, a set's children in its f0}};
-//! - the single fields alone.
+//! service's entity, in the official forms (the delve captures).
 
 use libretrv_codec::RawMessage;
 use libretrv_content::binfab::{self, Value};
@@ -43,7 +34,7 @@ fn object(fields: &Fields, more: Vec<(u64, Val)>) -> Obj {
         .fold(Obj::new(), |obj, (num, value)| obj.with(num, value))
 }
 
-/// A requirement node as its polymorphic object (module docs).
+/// A requirement node as its polymorphic object.
 fn requirement(node: &Requirement) -> Val {
     let mut inner = Obj::new();
     let own = node.fields.iter().map(|(num, v)| (*num, val(v)));
@@ -100,11 +91,7 @@ fn appended(count: u64, from: u64, items: Vec<Val>) -> Val {
     }
 }
 
-/// The 0x3AC delta of `changes` (module docs), its component `data`'s delve_service.
-///
-/// # Errors
-///
-/// A value the schema refuses, which the model's types rule out.
+/// The 0x3AC delta of `changes`, its component `data`'s delve_service.
 pub fn delta(data: &WorldData, changes: &[ServiceChange]) -> Result<Delta, BuildError> {
     let mut delta = Delta::new(data.services.delve_service.component)?;
     for change in changes {
@@ -188,15 +175,10 @@ pub fn delta(data: &WorldData, changes: &[ServiceChange]) -> Result<Delta, Build
     Ok(delta)
 }
 
-/// The whole 0x3AC of `state`, as an entry holds it (D4: a late joiner's entry, from what the
-/// players already in the world hold): every vector whole; a tier's players (f6) a whole bigmap
-/// in the official form (`whole_bigmaps`), its accomplishments (f7) empty and its f8 and f10
-/// given; the single fields all but the empty strings. The entry's state gives the entry's own
-/// body (`entry::service_body`).
-///
-/// # Errors
-///
-/// A value the schema refuses, which the model's types rule out.
+/// The whole 0x3AC of `state`, as an entry holds it (a late joiner's entry, from what the
+/// players already in the world hold). Every vector is whole. A tier's players (f6) are a whole
+/// bigmap in the official form (`whole_bigmaps`), its accomplishments (f7) empty and its f8 and
+/// f10 given. The single fields are all there but the empty strings.
 pub fn body(data: &WorldData, state: &ServiceState) -> Result<Vec<u8>, BuildError> {
     let mut body = Body::new(data.services.delve_service.component)?;
     let spawns = (state.spawns.iter()).map(|row| Val::Obj(object(&row.fields(), Vec::new())));
@@ -238,8 +220,9 @@ pub fn body(data: &WorldData, state: &ServiceState) -> Result<Vec<u8>, BuildErro
 }
 
 /// `bytes`, a whole 0x3AC, with each tier record's players (f1's elements' f6), which the entity
-/// crate writes in the map form, in the official whole form of a bigmap: H, X X2, then `01`, the
-/// zigzag key and the element for each, then `04 00` (OBSERVED, the hub's portalservice 0xAC).
+/// crate writes in the map form. They are put in the official whole form of a bigmap: H, X X2,
+/// then `01`, the zigzag key and the element for each, then `04 00` (the hub's portalservice
+/// 0xAC).
 fn whole_bigmaps(bytes: Vec<u8>) -> Vec<u8> {
     let mut doc = binfab::parse_sections(&bytes);
     if doc.failure.is_some() {
@@ -276,10 +259,6 @@ fn whole_bigmaps(bytes: Vec<u8>) -> Vec<u8> {
 }
 
 /// `WORLD_ENTITY_UPDATE {0: the service's entity, 1: its 0x3AC delta}` of `delta`.
-///
-/// # Errors
-///
-/// As [`delta`].
 pub fn update(data: &WorldData, service: &ServiceDelta) -> Result<RawMessage, BuildError> {
     let mut run = UpdateBuilder::new();
     run.push_delta(&delta(data, &service.changes)?);
@@ -381,12 +360,11 @@ mod tests {
         out
     }
 
-    /// Each change the model makes goes out as the official form, byte for byte, and the 457
-    /// schema's reader takes it back with exe.md's field numbers: an f1 append, a T.f6 op-1 entry,
-    /// f17 replaced (13 rooms, f1 12), f0 appended at reset 13, f3 a `setall`. A run of ids from
-    /// `next_run` stays whole while another thread draws.
+    /// Each change the model makes goes out as the official form, byte for byte. The 457 schema's
+    /// reader takes it back with the exe's field numbers. The changes are an f1 append, a T.f6 op-1
+    /// entry, f17 replaced (13 rooms, f1 12), f0 appended at reset 13, f3 a `setall`.
     #[test]
-    fn the_service_deltas_are_the_official_forms_and_ids_come_in_runs() {
+    fn service_deltas_match_official() {
         let state = ServiceState {
             tiers: vec![TierRecord {
                 tier: 0,
@@ -400,7 +378,7 @@ mod tests {
         service.set_entity(EntityId(41));
         assert!(service.take_deltas().is_empty(), "nothing changed");
 
-        // f1 append: {f4 1, f11 the music}, reset@1 (exe.md f1; no f7, as the official append).
+        // f1 append: {f4 1, f11 the music}, reset@1 (the exe's f1; no f7, as the official append).
         service.state_mut().tiers.push(TierRecord {
             tier: 1,
             music: "Set_State_mus_biome_00".into(),
@@ -438,7 +416,7 @@ mod tests {
         want.extend(PLAYER.to_le_bytes());
         want.push(0x26);
         want.extend(entered.to_le_bytes());
-        // f7-f9, uints: wire 1, plain varints (FACT bytes, gap-1-12 §7: `42`, `43`, `a702`).
+        // f7-f9, uints: wire 1, plain varints (bytes: `42`, `43`, `a702`).
         want.extend([0x72, 0x42, 0x82, 0x01, 0x43, 0x92, 0x01, 0xA7, 0x02]);
         want.extend([0xD0, 0x01, 0x06, 0x1E, 0x04, 0x00, 0x1E, 0x08, 0x1E]);
         assert_eq!(body, want, "{changes:?}");
@@ -585,11 +563,11 @@ mod tests {
         assert_eq!(all.len(), drawn, "no id drawn twice");
     }
 
-    /// A late joiner's 0x3AC (D4): the entry's state gives the entry's own bytes; a state past a
+    /// A late joiner's 0x3AC: the entry's state gives the entry's own bytes; a state past a
     /// tier start holds both records, the second's players, the requirement and the new
     /// scalars.
     #[test]
-    fn a_late_joiners_entry_holds_what_the_others_hold() {
+    fn late_joiner_entry_matches_others() {
         let data = &DelveData::builtin().world;
         let order = libretrv_world::delves::DelveOrder::private(data, 23, Vec::new());
         let entry = ServiceState::entry(data, &order, 100.0, 1_000);

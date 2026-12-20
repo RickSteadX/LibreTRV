@@ -1,16 +1,6 @@
 //! A mob's leap: its brain's use of a dash 0x78 of movement type 2
-//! ([`LeapUse`]; FACT `FUN_14075cd50`, `FUN_14075a930`, `FUN_14075d820`, `FUN_14075bfc0` but where
+//! ([`LeapUse`]; `FUN_14075cd50`, `FUN_14075a930`, `FUN_14075d820`, `FUN_14075bfc0` but where
 //! marked).
-//!
-//! - Its begin plays f13 and puts f4 on its MovementSpeed ([`CHARGE_LABEL`]), its aim told to no
-//!   one (OBSERVED 103-463 capture: no `SetPositionTarget` in 4 of 4 leaps).
-//! - At `leap` it takes its gate finder's first find (asm `0x14075ab83`); within [`NO_JUMP`] it
-//!   lands at once with no hit (asm `0x14075b418`), else it lobs at f20 (`FUN_140886900`,
-//!   `FUN_1408865d0`), with none found rising at f21 (FACT, exe reads row 12); its players are told
-//!   `SetLeapVelocity`, then its move (OBSERVED the same capture, 4 of 4).
-//! - It flies as a thrown mob ([`Brain::leap`](super::Brain::leap)), and its landing's `hit` within
-//!   f23 (at least [`SWEEP_LEAST`]) of a block, or past [`LEAP_LONGEST`], hits each hostile within
-//!   f3 once with f1 and ends its use.
 
 use std::sync::Arc;
 use std::time::Instant;
@@ -26,19 +16,19 @@ use crate::instance::Sim;
 use crate::motion::Blocks;
 use crate::traps::lob;
 
-/// The label of a leap's slow from its begin to its jump (FACT `FUN_14075cd50`).
+/// The label of a leap's slow from its begin to its jump (`FUN_14075cd50`).
 pub(crate) const CHARGE_LABEL: &str = "charge";
 
-/// A leap does not jump at a target this near, in blocks (FACT `FUN_14075a930`: `1.0 < d²`).
+/// A leap does not jump at a target this near, in blocks (`FUN_14075a930`: `1.0 < d^2`).
 pub(crate) const NO_JUMP: f32 = 1.0;
 
-/// The least seconds of flight a landing looks ahead (FACT `FUN_14075d820`).
+/// The least seconds of flight a landing looks ahead (`FUN_14075d820`).
 const SWEEP_LEAST: f32 = 0.01;
 
-/// A leap hits this many seconds after its jump if it has not landed (FACT `FUN_14075d820`).
+/// A leap hits this many seconds after its jump if it has not landed (`FUN_14075d820`).
 pub(super) const LEAP_LONGEST: f32 = 5.0;
 
-/// The lob rule of a leap: the high arc (FACT ctor `FUN_140759e10`: +0x12A8 = 2).
+/// The lob rule of a leap: the high arc (ctor `FUN_140759e10`: +0x12A8 = 2).
 const HIGH_ARC: i64 = 2;
 
 /// Where a leap's use stands, by the state it plays.
@@ -53,7 +43,7 @@ pub(crate) enum Leg {
 }
 
 impl Leg {
-    /// The event of its state it acts at: f13's `leap`, f15's `hit` (FACT event codes 15 and 2).
+    /// The event of its state it acts at: f13's `leap`, f15's `hit` (event codes 15 and 2).
     pub(crate) fn cue(self) -> Option<&'static str> {
         match self {
             Self::Begin => Some(LEAP_EVENTS[0]),

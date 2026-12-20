@@ -1,7 +1,4 @@
 //! Loading and validating schema sets and profiles from YAML.
-//!
-//! Loading never stops at the first problem: every file is read and checked, and all problems come back
-//! together in [`LoadError::Invalid`], each naming its file and key path.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -339,9 +336,9 @@ fn build_const(
     }
 }
 
-/// The `default:` of a field of kind `kind`: an integer that fits the field, a boolean, a string, hex text
-/// for bytes, a number for a float (rounded to the nearest float) or a double, an integer from 0 to 255
-/// for a byte.
+/// The `default:` of a field of kind `kind`: an integer that fits the field, a boolean, a string,
+/// or hex text for bytes. It is a number for a float (rounded to the nearest float) or a double,
+/// and an integer from 0 to 255 for a byte.
 fn build_default(
     value: &serde_norway::Value,
     kind: &FieldKind,
@@ -410,11 +407,7 @@ fn build_default(
     }
 }
 
-/// Whether `kind` can carry `sensitive`. On a struct or a list the mark applies to every value inside, so
-/// a list takes the marks its items can carry. Under `personal` the redactor rewrites text and bytes only
-/// (integers only where they equal a known account id or token), so a list of integers, booleans or doubles
-/// cannot be personal; a struct can, for the text it holds, and a result for its text. Booleans, bytes,
-/// floats and doubles take no mark: the redactor has no pseudonym for them.
+/// Whether `kind` can carry `sensitive`.
 fn check_sensitivity(kind: &FieldKind, sensitive: Sensitivity) -> bool {
     if let FieldKind::List { items } = kind {
         return check_sensitivity(items, sensitive);
@@ -1215,9 +1208,10 @@ pub(crate) fn load_set(dir: &Path) -> Result<SchemaSet, LoadError> {
     })
 }
 
-/// Checks that every Float and Result field ([`FieldKind::hinted`]) can be hinted: a parse asks for its
-/// hint by the type id of the sequence it reads ([`MessageRole`]), so such a field must sit in a type with
-/// an id, and the types that share an id must agree on how each field they both name is read.
+/// Checks that every Float and Result field ([`FieldKind::hinted`]) can be hinted. A parse asks for
+/// its hint by the type id of the sequence it reads ([`MessageRole`]). So such a field must sit in
+/// a type with an id. The types that share an id must agree on how each field they both name is
+/// read.
 fn check_hints(messages: &BTreeMap<String, MessageDef>, issues: &mut Issues) {
     let hinted_field =
         |msg: &MessageDef, field: &FieldDef| format!("{}.fields (num {})", msg.name, field.num);

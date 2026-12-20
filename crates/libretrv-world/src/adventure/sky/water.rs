@@ -1,29 +1,6 @@
-//! The Sky Realm's water (docs/worldgen.md section 11): at generation the still water of its water
-//! rocks and lairs pours as the run-time flow pours a liquid ([`crate::flow`]'s rules, settled at
-//! once), so its ponds and falls stand in the columns as the official world sends them.
-//!
-//! - **Springs.** Each still water cell (kind 19) a decoration or a lair leaves standing in the
-//!   ground is a spring, but a share of them (tuning.yaml's `sky_water.pool_share`) that is a
-//!   fishing pool instead: the pool item's cell with its body. OBSERVED: 6 pools (kind 179) among
-//!   6,335 still cells, each in a rock's water beside still water; their bodies masked, so which
-//!   pool is ours.
-//! - **The pour** of one rock's or lair's springs: a cell over open air pours down, the cells under
-//!   it falling ([`FALLING`]) to the first block, or out of the world under `y` 0; a cell that rests
-//!   feeds each open cell beside it one level below its own feed (a spring 9, a falling cell 8, a
-//!   flowing cell its level), down to the liquid's lowest level (1, water's reach of 8 in
-//!   data/liquids.yaml); each cell takes its highest feed. OBSERVED: 1,022 of the 1,022 cells under
-//!   a still cell over air falling, a cell deep onto the ground beside the rocks; the flowing cells
-//!   on the ground of levels 1 to 7 in like numbers (3,599 to 2,818); 97 % of the flowing cells in
-//!   pours fed by still water. Ours: no still cell forms between two still sides as the run-time
-//!   flow forms one, and two pours do not meet: where they cross, the higher form stands.
-//! - **Bounds** (tuning.yaml's `sky_water`): a pour lays cells within `reach` of the box of its
-//!   rock's or lair's springs, and `cells_most` at most.
-//! - The water fills air and air currents only, and the currents lift anew over it
-//!   ([`super::lift`]).
-//! - **The Skylands** pour by the same rule over their own block columns through their kits, their
-//!   springs their own decorations' (`super::islands`); after the pour, where their layer services
-//!   run, the land worlds' fishing pools stand in its still water's surface (the pools' hook,
-//!   `AdventureGround::sky_surface`).
+//! Pours the Sky Realm's water. At generation the still water of its water rocks and lairs pours
+//! as the run-time flow pours a liquid ([`crate::flow`]'s rules, settled at once). So its ponds
+//! and falls stand in the columns as the official world sends them.
 
 use std::cmp::Reverse;
 use std::collections::{BinaryHeap, HashMap, HashSet};
@@ -39,23 +16,22 @@ use crate::columns::{COLUMN_EDGE, FNV_START, column_origin, fnv, material_cell};
 use crate::data::Data;
 use crate::worldgen::mix;
 
-/// Flowing water's kind (FACT, data/liquids.yaml's water row).
+/// Flowing water's kind (data/liquids.yaml's water row).
 pub const FLOWING_WATER: u16 = 65;
 
-/// A falling cell's data word: level 8 with the falling bit (FACT, [`crate::flow`]; OBSERVED on
+/// A falling cell's data word: level 8 with the falling bit ([`crate::flow`]; on
 /// 76,755 of the capture's flowing cells).
 pub const FALLING: u32 = 0x18;
 
 /// The feed of a spring, a still cell (as [`crate::flow`]'s).
 const SPRING_FEED: u8 = 9;
 
-/// The feed of a falling cell.
 const FALLING_FEED: u8 = 8;
 
-/// The pours and the map columns' water kept before each memo starts anew (ours).
+/// The pours and the map columns' water kept before each memo starts anew.
 const MEMO: usize = 4_096;
 
-/// How the Sky Realm's water pours (module docs).
+/// How the Sky Realm's water pours.
 #[derive(Debug, Clone)]
 pub struct WaterRule {
     /// How far from its springs' box a pour lays cells.
@@ -128,7 +104,6 @@ impl Form {
         }
     }
 
-    /// Its cell.
     fn cell(self) -> Cell {
         let data = match self {
             Self::Falling => FALLING,
@@ -185,7 +160,7 @@ fn drop_within(
     None
 }
 
-/// The cells `springs` pour (module docs) within `reach` of the box from `low` to `high`, `most`
+/// The cells `springs` pour within `reach` of the box from `low` to `high`, `most`
 /// at most, down to `lowest`; `air` says whether the ground's cell at a position in `0..256` is
 /// open.
 fn pour(
@@ -297,7 +272,6 @@ impl Water {
         }
     }
 
-    /// Its rule.
     pub(crate) fn rule(&self) -> &WaterRule {
         &self.rule
     }
@@ -353,7 +327,7 @@ impl Made {
 }
 
 impl AdventureGround {
-    /// The ground with the Sky Realm's water poured by `rule` (module docs); a land world's ground
+    /// The ground with the Sky Realm's water poured by `rule`; a land world's ground
     /// is left as it is.
     #[must_use]
     pub fn with_water(mut self, rule: WaterRule) -> Self {
@@ -467,7 +441,7 @@ impl AdventureGround {
         found
     }
 
-    /// The pools' hook (module docs): the `y` of the highest surface of `liquid` in the sky's
+    /// The pools' hook: the `y` of the highest surface of `liquid` in the sky's
     /// block column `(x, z)` as its water left it, its still cell with air over it.
     pub(in crate::adventure) fn sky_surface(
         &self,
@@ -498,7 +472,7 @@ impl AdventureGround {
         made.cell(y).kind == liquid.still() && made.cell(y + 1).kind == 0
     }
 
-    /// The pour of the springs `springs` of the rock or lair at `key` (module docs): those still
+    /// The pour of the springs `springs` of the rock or lair at `key`: those still
     /// standing in the ground, a share of them fishing pools.
     fn poured(
         &self,
@@ -569,11 +543,11 @@ mod tests {
         }
     }
 
-    /// A spring a block over a floor at `y` 10: a fall under it, then on a floor without a drop
-    /// near the levels 7 down to 1 every way; with a drop 4 blocks off, a channel to it and a fall
-    /// over the edge to the void.
+    /// A spring a block over a floor at `y` 10. A fall runs under it. Then, on a floor without a
+    /// drop near, the levels go 7 down to 1 every way. With a drop 4 blocks off, there is a
+    /// channel to it and a fall over the edge to the void.
     #[test]
-    fn a_spring_falls_spreads_and_pours_off_an_edge() {
+    fn spring_spreads_and_pours_off() {
         let spring = [[0, 12, 0]];
         let flat = pour(&spring, ([0, 0], [0, 0]), &rule(), |[_, y, _]| y > 10);
         assert_eq!(flat.get(&[0, 11, 0]), Some(&Form::Falling));

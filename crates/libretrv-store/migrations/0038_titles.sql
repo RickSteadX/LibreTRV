@@ -1,6 +1,7 @@
--- Schema version 38 (titles): the titles each account owns, as its titles component 0x80A lists them, and the name
--- colours it holds (the player entity's s1 f25). `worn` is where a title is worn: 0 not, 1 as the prefix, 2 as the
--- suffix, 3 both (a title of either location may be both). Times are Unix milliseconds.
+-- Schema version 38: the titles each account owns, as its titles component 0x80A lists them, and the
+-- name colours it holds (the player entity's s1 f25). `worn` is where a title is worn: 0 not, 1 as
+-- the prefix, 2 as the suffix, 3 both (a title of either location may be both). Times are Unix
+-- milliseconds.
 CREATE TABLE titles (
     account_id INTEGER NOT NULL REFERENCES accounts (id),
     title      TEXT    NOT NULL,

@@ -1,43 +1,6 @@
-//! A gem world's dungeons: the adventure2 kit rules (notes/sky/plan.md U3) and the Drowned World's
-//! structures (notes/water/plan.md D10), for a world whose file has a `placement` block
-//! ([`GemRules`]). Its zones' lists say what stands ([`KitList::of`]):
-//!
-//! - **Larges.** A hex holds one where [`holds_large`] says, its plug on its site's 128-square's
-//!   centre ([`square_centre`]) at the median top of the square, the sea's where it covers it, + 1,
-//!   within the file's `large_plug` range; its root's turn drawn; placed whole, its record at its
-//!   union box's centre (OBSERVED, notes/water/gap-1-4.md section 5, notes/sky/gap-1-1.md
-//!   sections 3-4).
-//! - **Lairs.** The biome row's count, each a kit of the zone's lair layers (f9) on a ring anchor
-//!   ([`ring_anchor`]) inside the hex's straight cell, off a Large's square, its plug at the median
-//!   top 2 blocks around it + 1 and its record its quest spot, records `spacing` apart, a land
-//!   lair's ring at most `wet_ring` sea (OBSERVED, gap-1-4 section 6).
-//! - **Outposts.** The flood pad on a ring anchor whose ring is mostly sea, near land, a Poisson
-//!   count of the zone's rate a hex (gap-1-4 section 8).
-//! - **Dragon lairs.** A `lair` list's one piece alone in each hex of its zone, on the site's
-//!   square's centre, buried at the median natural floor around it + 1 (water/plan.md D10).
-//! - **Trader ships.** A `ships` layer's kits ([`ShipRules`]) in a share of its zone's hexes but
-//!   the odd/odd ones, at most one a 128-square about the site, each on its square's ring
-//!   anchor, its plug at the median top 2 blocks around it + 1, apart from the hex's other ships
-//!   and its lairs' records; no map record and no mob, its merchants its blueprints' objects
-//!   (OBSERVED, notes/water/gap-2-5.md section 3, ships-traders.md section 3; water/plan.md D13b).
-//! - **Props.** The UGC blueprints of a zone's props layers ([`PropRules`]), a Poisson count a
-//!   hex, more in an alternate ground's (a shallow hex), each on a ring anchor its origin, its
-//!   ring 2 mostly dry, apart from the hex's records, clear of what stands; its lowest layer on
-//!   the median top 2 blocks around it; no map record and no mob (OBSERVED, notes/water/gap-2-5.md
-//!   section 6; water/plan.md D13a).
-//!
-//! No neighbour's draw weighs on a hex's: its lairs, ships and props keep inside its cell.
-//!
-//! An island world (the Cursed Skylands, notes/sky/plan.md U9) reads its sky's land in place of a
-//! sea: a Large's plug on its slab's natural top at its square's centre, within `large_plug`, none
-//! over the void; a lair layer with a row of its own ([`LayerLairs`]) its own count a hex and
-//! height rule; a lair's plug on the median, over the block columns 1 to 2 around it, of the top of
-//! the natural segment nearest its anchor's natural top ([`nearest_top`]), + 1; its anchor on land
-//! and its ring at least `land_ring` land; an `air` layer's record at a height its deciles draw,
-//! the lair refused where a block column of it holds natural ground from its lowest cell to its
-//! highest or touching them, so that no island is cut and no portal lands in its stone (OBSERVED,
-//! notes/sky/gen-radiant.md sections 16 and 19: the captured lair whose box overlaps an island
-//! touches no natural cell; the touch INFERRED).
+//! Places a gem world's dungeons: the adventure2 kit rules and the Drowned World's structures, for
+//! a world whose file has a `placement` block
+//! ([`GemRules`]). Its zones' lists say what stands ([`KitList::of`]).
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -55,11 +18,10 @@ use crate::worlds::official::KitList;
 use crate::worlds::{Realm, ZoneRecipe, ZoneRole};
 use crate::zones::{Hex, Placement};
 
-/// A gem world's file's `placement` block: where its kits stand (module docs).
+/// A gem world's file's `placement` block: where its kits stand.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct GemRules {
-    /// Its lairs'.
     pub lairs: LairRules,
     /// Its Larges' plug heights.
     pub large_plug: PlugRange,
@@ -80,7 +42,7 @@ pub struct GemRules {
     pub island_lots: Option<crate::adventure::lots::IslandLots>,
 }
 
-/// Where a gem world's UGC props stand (module docs).
+/// Where a gem world's UGC props stand.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PropRules {
@@ -109,7 +71,7 @@ pub struct HexRates {
     pub shallow: f64,
 }
 
-/// Where a gem world's trader ships stand (module docs).
+/// Where a gem world's trader ships stand.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ShipRules {
@@ -195,9 +157,7 @@ pub struct Ring {
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PlugRange {
-    /// Its least.
     pub least: i32,
-    /// Its most.
     pub most: i32,
     #[serde(rename = "src")]
     _src: String,
@@ -221,8 +181,8 @@ pub struct OutpostRules {
     _src: String,
 }
 
-/// The zone f22 of a zone whose odd hexes hold Larges (OBSERVED, both gem worlds: the weighted
-/// zones of f22 2 hold them, those of f22 1 none; notes/sky/layout.md section 3).
+/// The zone f22 of a zone whose odd hexes hold Larges (both gem worlds: the weighted
+/// zones of f22 2 hold them, those of f22 1 none).
 pub const LARGE_F22: i32 = 2;
 
 /// What the Large rule reads of a zone.
@@ -248,18 +208,18 @@ impl LargeFlags {
     }
 }
 
-/// Whether `hex`, of a zone of `flags`, holds a Large: both its coordinates odd, its zone
-/// weighted, of f22 [`LARGE_F22`] and listing Larges (OBSERVED: 9 of 9 covered odd-odd hexes of
-/// the Skylands' zones 6-10 and 16 of 16 of the Drowned World's zones 1-4 held one, no other hex;
-/// a zone's f21 is not in it, notes/sky/gap-1-1.md section 2).
+/// Whether `hex`, of a zone of `flags`, holds a Large. Both its coordinates must be odd, and its
+/// zone weighted, of f22 [`LARGE_F22`] and listing Larges. In the official Skylands' zones 6-10
+/// and Drowned World's zones 1-4, every such hex held one and no other did. A zone's f21 isn't in
+/// it.
 #[must_use]
 pub fn holds_large(hex: Hex, flags: LargeFlags) -> bool {
     let odd = |v: i32| v.rem_euclid(2) == 1;
     odd(hex.q) && odd(hex.r) && flags.weighted && flags.f22 == LARGE_F22 && flags.listed
 }
 
-/// The centre column of the world-aligned 128-square holding `site` (OBSERVED 10 of 10 Skylands
-/// and 16 of 16 Drowned World Larges' plugs, notes/sky/gap-1-1.md section 3).
+/// The centre column of the world-aligned 128-square holding `site`, where official
+/// Skylands and Drowned World Larges have their plugs.
 #[must_use]
 pub fn square_centre(site: [f32; 2]) -> [i32; 2] {
     // Within the world: the conversion is exact after the floor.
@@ -295,7 +255,8 @@ pub fn on_ring(ring: Ring, [x, z]: [i32; 2]) -> bool {
     (near(lx) && within(lz)) || (near(lz) && within(lx))
 }
 
-/// A Poisson draw of `mean` by the uniform `u` (INFERRED: the outposts' count a hex, 0 to 2 seen).
+/// A Poisson draw of `mean` by the uniform `u`, a guess for the outposts' count a hex (0 to 2
+/// on the official server).
 pub(crate) fn poisson(mean: f64, u: f64) -> u64 {
     let (mut k, mut p) = (0, (-mean).exp());
     let mut sum = p;
@@ -340,10 +301,10 @@ pub(crate) fn lone_layout(kit: &Kit, turns: u8) -> Option<Layout> {
     })
 }
 
-/// The top of the natural segment of `column` (its cells rising: runs of cells but liquids, the
-/// runs touching joined) nearest the height `reference`, the higher of two as near; `None` for a
-/// column of none (OBSERVED, notes/sky/gap-1-6.md section 3.3: the lairs' plugs fit the merged
-/// segment nearest the plug, rings 1 and 2; the reference the anchor's natural top, ours).
+/// The top of the natural segment of `column` nearest the height `reference`, the higher of two
+/// as near. The column's cells rise: runs of cells but liquids, the runs touching joined.
+/// `None` for a column of none. The lairs' plugs fit the merged segment nearest the plug, rings
+/// 1 and 2. The reference is the anchor's natural top.
 #[must_use]
 pub fn nearest_top(column: &[(i32, Cell)], reference: i32) -> Option<i32> {
     let mut best: Option<(i32, i32)> = None;
@@ -374,7 +335,7 @@ pub fn nearest_top(column: &[(i32, Cell)], reference: i32) -> Option<i32> {
 }
 
 impl AdventureGround {
-    /// Its file's `placement` where it is a gem world's (module docs).
+    /// Its file's `placement` where it is a gem world's.
     #[must_use]
     pub fn gem_rules(&self) -> Option<&'static GemRules> {
         match self.recipe.realm {
@@ -392,8 +353,8 @@ impl AdventureGround {
         KitList::of(own, list)
     }
 
-    /// Whether its pads' carves stand as fake air: a gem world's on the sea (UNKNOWN for an island
-    /// world's pads; plain air keeps its sky's columns' air, ours).
+    /// Whether its pads' carves stand as fake air: a gem world's on the sea (unknown for an island
+    /// world's pads; plain air keeps its sky's columns' air).
     pub(crate) fn fake_air(&self) -> bool {
         self.gem_rules().is_some() && self.sky.is_none()
     }
@@ -433,7 +394,7 @@ impl AdventureGround {
         mix(self.seed ^ mix(0x6E_D000 ^ salt ^ mix(hex.q as u64 ^ mix(hex.r as u64))))
     }
 
-    /// `hex`'s Large in a gem world (module docs).
+    /// `hex`'s Large in a gem world.
     pub(super) fn gem_large(&self, hex: Hex) -> Option<PlacedDungeon> {
         let rules = self.gem_rules()?;
         let [x, z] = self.gem_large_column(hex)?;
@@ -445,8 +406,8 @@ impl AdventureGround {
         let kit = pool_kit(&pool, |name| kits.named(name), unit(self.gem_draw(hex, 1)))?;
         let layout = (0..ASSEMBLY_TRIES).find_map(|n| assemble(kit, self.gem_draw(hex, 3 + n)))?;
         let plug = match self.sky.as_ref() {
-            // On its slab's natural top at its anchor, none over the void (INFERRED,
-            // notes/sky/gap-1-6.md section 3.7: the rule UNKNOWN, plugs at 82 to 95).
+            // On its slab's natural top at its anchor, none over the void. The official
+            // rule is unknown; official plugs lie at 82 to 95.
             Some(sky) => sky.land().natural_top(x, z)?.0,
             None => {
                 // The square's tops every 8 blocks.
@@ -466,7 +427,7 @@ impl AdventureGround {
         Some(placed.with_whole_spans().with_box_record())
     }
 
-    /// `hex`'s dungeons in a gem world (module docs; [`Drawn`]).
+    /// `hex`'s dungeons in a gem world ([`Drawn`]).
     pub(super) fn gem_dungeons(&self, hex: Hex, rules: &GemRules) -> Drawn {
         let mut drawn = Drawn {
             air: true,
@@ -614,10 +575,10 @@ impl AdventureGround {
         low.map(|v| v - LARGE_SQUARE)
     }
 
-    /// The top a lair `lair` stands on in an island world (module docs): the median, over the block
-    /// columns 1 to 2 around its footprints, of the top of the natural segment nearest its anchor's
-    /// natural top ([`nearest_top`]); `None` where its anchor stands over the void or less than
-    /// `land` of those columns hold land.
+    /// The top a lair `lair` stands on in an island world. It is the median, over the block columns
+    /// 1 to 2 around its footprints, of the top of the natural segment nearest its anchor's natural
+    /// top ([`nearest_top`]). `None` where its anchor stands over the void or less than `land` of
+    /// those columns hold land.
     fn island_top(
         &self,
         sky: &crate::adventure::sky::SkyGround,
@@ -639,9 +600,10 @@ impl AdventureGround {
     }
 
     /// Whether a lair in the air, `lair`, meets the natural ground of an island world, its ore
-    /// included: a natural cell in one of its block columns from its lowest cell or carve to its
-    /// highest, the air its stamp fills between them ([`PlacedDungeon::cells`]), or touching them
-    /// over or under (module docs). One whose pieces do not read meets it.
+    /// included. A natural cell meets it in one of its block columns, from its lowest cell or
+    /// carve to its highest. That span is the air its stamp fills between them
+    /// ([`PlacedDungeon::cells`]). So does a natural cell touching them over or under. One whose
+    /// pieces do not read meets it.
     fn meets_land(&self, sky: &crate::adventure::sky::SkyGround, lair: &PlacedDungeon) -> bool {
         let Ok(cells) = lair.cells(self.dungeons.kits.source().as_ref(), true) else {
             return true;
@@ -698,7 +660,7 @@ impl AdventureGround {
     }
 
     /// `hex`'s trader ships in a gem world, `placed` what stands in it so far and `records` its
-    /// lairs' records (module docs).
+    /// lairs' records.
     pub(super) fn gem_ships(
         &self,
         hex: Hex,
@@ -770,7 +732,7 @@ impl AdventureGround {
         ships
     }
 
-    /// `hex`'s UGC props in a gem world, `placed` what stands in it so far (module docs).
+    /// `hex`'s UGC props in a gem world, `placed` what stands in it so far.
     fn gem_props(
         &self,
         hex: Hex,
@@ -847,7 +809,7 @@ impl AdventureGround {
         props
     }
 
-    /// `hex`'s outposts in a gem world, `placed` what stands in it so far (module docs).
+    /// `hex`'s outposts in a gem world, `placed` what stands in it so far.
     fn gem_outposts(
         &self,
         hex: Hex,
@@ -923,7 +885,7 @@ impl AdventureGround {
         })
     }
 
-    /// `hex`'s dragon lair: the piece of `kit` whose name ends `piece`, alone (module docs).
+    /// `hex`'s dragon lair: the piece of `kit` whose name ends `piece`, alone.
     fn dragon_lair(&self, hex: Hex, kit: &str, piece: &str) -> Option<PlacedDungeon> {
         let [x, z] = self.gem_dragon_column(hex)?;
         let kit = self.piece_kit(kit, piece)?;
@@ -938,7 +900,7 @@ impl AdventureGround {
     }
 
     /// The one-piece kit of `name`'s blueprint whose name ends `piece`, read from the kit's folder
-    /// once a ground (OBSERVED: the Drowned World's sea dragon lair is `_base_pinzo`, a blueprint
+    /// once a ground (the Drowned World's sea dragon lair is `_base_pinzo`, a blueprint
     /// its manifest does not name).
     fn piece_kit(&self, name: &str, piece: &str) -> Option<Arc<Kit>> {
         let key = (name.to_owned(), piece.to_owned());

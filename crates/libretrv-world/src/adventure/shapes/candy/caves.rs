@@ -1,7 +1,6 @@
-//! The cave band of the Sugar Steppes and the Cupcake Canyon (survey-candy 1.5 and 4.4.3): one
-//! flat void under the ground, its floor near y 77, its roof under the soil, never into it, in a
-//! network of rooms and tunnels over about a third of the columns. A lens at its rim: within a
-//! few blocks of the network's edge the floor rises and the roof comes down. No tunnels else.
+//! The cave band of the Sugar Steppes and the Cupcake Canyon: one flat void under the ground.
+//! Its floor lies near y 77, and its roof stays under the soil, never into it. It forms a
+//! network of rooms and tunnels over about a third of the columns.
 
 use serde::Deserialize;
 
@@ -9,7 +8,7 @@ use super::heights::Noise;
 use crate::adventure::shapes::toolbox::fbm::value_noise_grad;
 use crate::worldgen::mix;
 
-/// The salts of the band's noises (ours).
+/// The salts of the band's noises.
 const ROOMS: u64 = 0xCA4E_0001;
 const TUNNELS: u64 = 0xCA4E_0002;
 const FLOOR: u64 = 0xCA4E_0003;
@@ -112,7 +111,7 @@ mod tests {
     use crate::adventure::shapes::toolbox::fbm::fbm_at;
 
     #[test]
-    fn the_noise_and_its_gradient_are_the_ground_noises() {
+    fn noise_gradient_matches_ground() {
         let noise = Noise {
             amp: 1.5,
             wave: 64.0,

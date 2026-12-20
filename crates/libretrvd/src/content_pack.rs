@@ -1,16 +1,5 @@
 //! `trvd content-pack`: a mini-install of only what trvd reads from the configured install
 //! (libretrv-content's [`pack`]), for a small machine's disk.
-//!
-//! trvd loads everything a start loads ([`startup::prepare`]) while every entry read is noted,
-//! then writes into a new folder: those entries whole, plus every prefab, blueprint (an admin's
-//! `!stamp` reads them while trvd runs) and English language file; the names alone of the
-//! models, the ui and the particles, and of every other entry of a directory it keeps, since trvd
-//! lists them (the store's images, the auras' particles); and the root files of the build
-//! fingerprint. Textures, audio, movies, the other languages and the client's programs stay out.
-//! Pointing `install.path` at the pack, trvd starts as from the install.
-//!
-//! The pack is game content: each operator makes their own from their own install and never
-//! shares it. A game patch needs a new pack.
 
 use std::collections::{BTreeSet, HashSet};
 use std::io::Write;
@@ -159,7 +148,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_pack_inside_the_install_is_refused_however_it_is_spelled() {
+    fn refuses_pack_inside_install() {
         let dir = tempfile::tempdir().unwrap();
         let install = dir.path().join("Live");
         let beside = dir.path().join("elsewhere");

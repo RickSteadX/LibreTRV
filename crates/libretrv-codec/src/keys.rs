@@ -1,8 +1,4 @@
 //! Loading the frame layer's AES key and IV from the user's install or from `secrets/framing-p1.yaml`.
-//!
-//! The bytes never come from this repository: the profile only says where they sit in `Trove_x64.exe` and
-//! what their SHA-256 digests are, and every load checks both digests. The bytes are zeroed on drop and
-//! never printed: [`fmt::Debug`] is redacted and errors name files, offsets and items, never bytes.
 
 use std::fmt;
 use std::fs::File;
@@ -177,9 +173,6 @@ fn read_location(
 }
 
 /// Reads key and IV from the user's install at the profile's offsets and checks both SHA-256 digests.
-///
-/// `install_dir` is the folder holding `Trove_x64.exe` (`.../Games/Trove/Live`). A digest mismatch means
-/// the install is a different build than the profile describes.
 pub fn load_framing_keys(
     profile: &Profile,
     install_dir: impl AsRef<Path>,
@@ -210,14 +203,6 @@ pub struct FoundOffsets {
 
 /// Finds key and IV in the user's install by the profile's SHA-256 digests, wherever they sit in the
 /// profile's files.
-///
-/// For a patched exe that moves the bytes (103-457 moved both 0x500 bytes down): the IV is looked
-/// for right after the key, else at 16-aligned offsets, then at every offset. Only bytes whose
-/// digest matches are kept; the file buffers are zeroed.
-///
-/// # Errors
-///
-/// [`KeyError::WrongLength`], [`KeyError::UnsafePath`], [`KeyError::Io`] or [`KeyError::NotFound`].
 pub fn find_framing_keys(
     profile: &Profile,
     install_dir: impl AsRef<Path>,

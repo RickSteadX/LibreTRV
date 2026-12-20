@@ -1,5 +1,5 @@
 // Message-layer format knowledge from NepoOwen/trove-network-client (MIT, Copyright (c) 2026 NepoOwen,
-// commit aa286acc11c8436e4ac7015558404b04848be644) via docs/research/p1-message-layer.md; no code copied.
+// commit aa286acc11c8436e4ac7015558404b04848be644); no code copied.
 // See THIRD_PARTY_NOTICES.md.
 
 //! Schema-free message model that keeps every field in order with its exact wire.
@@ -16,9 +16,8 @@
 //! whose single canonical `0x0F` sits exactly at `total + 4`. Compare [`RawMessage::encode`] with the input
 //! to detect anything else.
 //!
-//! The wires and their values ([`RawValue`]; docs/research/s1-gameplay-messages.md section 8 for 5, 23 and
-//! 31, OBSERVED in S1; docs/research/protocol-map/encoding.md section 2 for 4, 5 and 6, FACT from the
-//! exe's readers and writers):
+//! The wires and their values ([`RawValue`] for 5, 23 and 31 for 4, 5 and 6, from the exe's readers and
+//! writers):
 //!
 //! - 0 and 1: no payload, the values 0 and 1; 2: a zigzag varint; 3: an unsigned varint;
 //! - 4: exactly one byte, a Byte other than 0 and 1 ([`RawValue::Byte`]);
@@ -61,28 +60,25 @@ use crate::wire::{self, Reader, WireError, put_varint, wires};
 
 /// A wire-5 double, kept as its bits: equality, hashing and re-encoding are exact for every value,
 /// negative zero and NaN payloads included.
-///
-/// [`fmt::Debug`] prints the number; [`RawValue`]'s own `Debug` never does.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub struct F64Bits(u64);
 
 impl F64Bits {
-    /// The double with these bits.
+    /// Creates the double with these bits.
     pub const fn from_bits(bits: u64) -> Self {
         Self(bits)
     }
 
-    /// The bits of `value`.
+    /// Creates the value from the bits of `value`.
     pub fn from_f64(value: f64) -> Self {
         Self(value.to_bits())
     }
 
-    /// The bits.
     pub const fn to_bits(self) -> u64 {
         self.0
     }
 
-    /// The number.
+    /// Returns the number.
     pub fn to_f64(self) -> f64 {
         f64::from_bits(self.0)
     }
@@ -102,28 +98,25 @@ impl fmt::Debug for F64Bits {
 
 /// A four-byte wire-5 float, kept as its bits: equality, hashing and re-encoding are exact for every
 /// value, negative zero and NaN payloads included. Only a [`Hint::Float`] makes a parse read one.
-///
-/// [`fmt::Debug`] prints the number; [`RawValue`]'s own `Debug` never does.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub struct F32Bits(u32);
 
 impl F32Bits {
-    /// The float with these bits.
+    /// Creates the float with these bits.
     pub const fn from_bits(bits: u32) -> Self {
         Self(bits)
     }
 
-    /// The bits of `value`.
+    /// Creates the value from the bits of `value`.
     pub fn from_f32(value: f32) -> Self {
         Self(value.to_bits())
     }
 
-    /// The bits.
     pub const fn to_bits(self) -> u32 {
         self.0
     }
 
-    /// The number.
+    /// Returns the number.
     pub fn to_f32(self) -> f32 {
         f32::from_bits(self.0)
     }
@@ -143,12 +136,9 @@ impl fmt::Debug for F32Bits {
 
 /// A Result field's value: a code and a text. On the wire (6, under a [`Hint::Result`]): the code as a
 /// zigzag varint, then the text's length as a varint and the text, with no length in front of the whole
-/// (FACT, `FUN_1409fa050`, docs/research/protocol-map/encoding.md section 2).
-///
-/// [`fmt::Debug`] shows the code and the text's size, never the text.
+/// (`FUN_1409fa050`).
 #[derive(Clone, PartialEq, Eq, Hash, Default)]
 pub struct ResultValue {
-    /// The code.
     pub code: i64,
     /// The text as it travelled, not checked to be UTF-8.
     pub text: Bytes,
@@ -195,7 +185,6 @@ pub enum RawValue {
 }
 
 impl RawValue {
-    /// The wire this value travels as.
     pub fn wire(&self) -> u8 {
         match self {
             Self::Zero => wires::ZERO,
@@ -210,7 +199,8 @@ impl RawValue {
         }
     }
 
-    /// The integer value of wires 0 to 3 (`None` for the others, a wire-4 byte included).
+    /// Returns the integer value of wires 0 to 3 (`None` for the other wires, including a wire-4
+    /// byte).
     pub fn as_int(&self) -> Option<i128> {
         match self {
             Self::Zero => Some(0),
@@ -227,7 +217,7 @@ impl RawValue {
         }
     }
 
-    /// The byte of a wire-4 value.
+    /// Returns the byte of a wire-4 value.
     pub fn as_byte(&self) -> Option<u8> {
         match self {
             Self::Byte(v) => Some(*v),
@@ -235,7 +225,7 @@ impl RawValue {
         }
     }
 
-    /// The number of a four-byte wire-5 value.
+    /// Returns the number in a four-byte wire-5 value.
     pub fn as_f32(&self) -> Option<f32> {
         match self {
             Self::F32(v) => Some(v.to_f32()),
@@ -243,7 +233,7 @@ impl RawValue {
         }
     }
 
-    /// The code and text of a wire-6 Result.
+    /// Returns the code and text of a wire-6 Result.
     pub fn as_result(&self) -> Option<&ResultValue> {
         match self {
             Self::Result(r) => Some(r),
@@ -251,7 +241,7 @@ impl RawValue {
         }
     }
 
-    /// The bytes of a wire-6 value.
+    /// Returns the bytes of a wire-6 value.
     pub fn as_bytes(&self) -> Option<&Bytes> {
         match self {
             Self::Bytes(b) => Some(b),
@@ -259,7 +249,7 @@ impl RawValue {
         }
     }
 
-    /// The number of a wire-5 value.
+    /// Returns the number in a wire-5 value.
     pub fn as_f64(&self) -> Option<f64> {
         match self {
             Self::F64(v) => Some(v.to_f64()),
@@ -267,7 +257,7 @@ impl RawValue {
         }
     }
 
-    /// The embedded message of a wire-23 value.
+    /// Returns the embedded message of a wire-23 value.
     pub fn as_struct(&self) -> Option<&RawMessage> {
         match self {
             Self::Struct(m) => Some(m),
@@ -275,7 +265,7 @@ impl RawValue {
         }
     }
 
-    /// The items of a wire-31 value.
+    /// Returns the items of a wire-31 value.
     pub fn as_list(&self) -> Option<&[RawValue]> {
         match self {
             Self::List(items) => Some(items),
@@ -283,8 +273,9 @@ impl RawValue {
         }
     }
 
-    /// The value rule P1 and the official encoders follow: 0 as wire 0, 1 as wire 1, negatives as wire 2,
-    /// anything else as wire 3. `None` outside the i64 and u64 ranges.
+    /// Encodes `value` by the value rule that P1 and the official encoders follow: 0 as wire 0, 1
+    /// as wire 1, negatives as wire 2 and anything else as wire 3. Returns `None` outside the i64
+    /// and u64 ranges.
     pub fn from_int(value: i128) -> Option<Self> {
         match value {
             0 => Some(Self::Zero),
@@ -294,8 +285,8 @@ impl RawValue {
         }
     }
 
-    /// `value` on a forced wire: wire 3 writes negatives as their 64-bit two's complement, wire 2 zigzags.
-    /// `None` when the value does not fit.
+    /// Encodes `value` on a forced wire. Wire 3 writes negatives as their 64-bit two's
+    /// complement, and wire 2 zigzags. Returns `None` when the value does not fit.
     pub fn forced(value: i128, force: ForceWire) -> Option<Self> {
         match force {
             ForceWire::Varint if value < 0 => {
@@ -306,7 +297,7 @@ impl RawValue {
         }
     }
 
-    /// Size of the encoded payload (without the tag).
+    /// Returns the size of the encoded payload (without the tag).
     pub fn payload_len(&self) -> usize {
         match self {
             Self::Zero | Self::One => 0,
@@ -337,9 +328,8 @@ impl RawValue {
         }
     }
 
-    /// Field slots the value's struct or list holds: its fields or items, and theirs, at every level
-    /// (0 for the other wires). A parse allocates exactly these, and they count against
-    /// [`ParseLimits::max_fields`] with the sequence that holds the value.
+    /// Returns the number of field slots in the value's struct or list: its fields or items and
+    /// theirs, at every level (0 for the other wires).
     pub fn inner_slots(&self) -> usize {
         match self {
             Self::Struct(m) => m.slots(),
@@ -368,21 +358,16 @@ impl fmt::Debug for RawValue {
 }
 
 /// One field: number, wire and value, as it travelled.
-///
-/// `wire` always equals `value.wire()` for fields this crate builds or parses; the encoder writes
-/// `value.wire()`.
 #[derive(Clone, PartialEq, Eq, Hash)]
 pub struct RawField {
     /// Field number.
     pub num: u32,
-    /// Wire number.
     pub wire: u8,
-    /// The value.
     pub value: RawValue,
 }
 
 impl RawField {
-    /// A field with the wire its value implies.
+    /// Creates a field with the wire its value implies.
     pub fn new(num: u32, value: RawValue) -> Self {
         Self {
             num,
@@ -391,7 +376,7 @@ impl RawField {
         }
     }
 
-    /// An integer field written by the value rule.
+    /// Creates an integer field, encoded by the value rule.
     pub fn uint(num: u32, value: u64) -> Self {
         Self::new(
             num,
@@ -399,7 +384,7 @@ impl RawField {
         )
     }
 
-    /// A signed integer field written by the value rule.
+    /// Creates a signed integer field, encoded by the value rule.
     pub fn int(num: u32, value: i64) -> Self {
         Self::new(
             num,
@@ -407,37 +392,37 @@ impl RawField {
         )
     }
 
-    /// A wire-5 field.
+    /// Creates a wire-5 field.
     pub fn f64(num: u32, value: f64) -> Self {
         Self::new(num, RawValue::F64(F64Bits::from_f64(value)))
     }
 
-    /// A wire-6 field.
+    /// Creates a wire-6 field.
     pub fn bytes(num: u32, bytes: impl Into<Bytes>) -> Self {
         Self::new(num, RawValue::Bytes(bytes.into()))
     }
 
-    /// A wire-6 field holding UTF-8 text.
+    /// Creates a wire-6 field holding UTF-8 text.
     pub fn text(num: u32, text: &str) -> Self {
         Self::bytes(num, Bytes::copy_from_slice(text.as_bytes()))
     }
 
-    /// A wire-6 field holding a nested field sequence (the fields followed by `0x0F`).
+    /// Creates a wire-6 field holding a nested field sequence (the fields followed by `0x0F`).
     pub fn nested(num: u32, fields: &[RawField]) -> Self {
         Self::bytes(num, encode_fields(fields))
     }
 
-    /// A wire-23 field: an embedded typed message.
+    /// Creates a wire-23 field: an embedded typed message.
     pub fn embedded(num: u32, message: RawMessage) -> Self {
         Self::new(num, RawValue::Struct(message))
     }
 
-    /// A wire-31 field: a list.
+    /// Creates a wire-31 field: a list.
     pub fn list(num: u32, items: Vec<RawValue>) -> Self {
         Self::new(num, RawValue::List(items))
     }
 
-    /// Encoded size of the field, tag included.
+    /// Returns the encoded size of the field, including the tag.
     pub fn encoded_len(&self) -> usize {
         let wire = self.value.wire();
         let tag = if wire::is_extended_wire(wire) {
@@ -448,7 +433,8 @@ impl RawField {
         wire::varint_len(tag) + self.value.payload_len()
     }
 
-    /// Field slots the field takes: one, plus those of its struct or list ([`RawValue::inner_slots`]).
+    /// Returns the field slots the field takes: one, plus those of its struct or list
+    /// ([`RawValue::inner_slots`]).
     pub fn slots(&self) -> usize {
         1 + self.value.inner_slots()
     }
@@ -479,8 +465,7 @@ impl fmt::Debug for RawMessage {
     }
 }
 
-/// What the schema says about a field whose wire alone does not tell its payload (FACT,
-/// docs/research/protocol-map/encoding.md section 2).
+/// What the schema says about a field whose wire alone does not tell its payload.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Hint {
     /// A Float: its wire 5 carries four bytes, not a double's eight ([`RawValue::F32`]).
@@ -535,29 +520,14 @@ pub enum FieldsError {
     /// The sequence or a struct ends with a wire-15 tag other than the single byte `0x0F` (P1 would accept
     /// it).
     #[error("non-canonical end tag at offset {offset}")]
-    NonCanonicalEnd {
-        /// Offset of the tag.
-        offset: usize,
-    },
+    NonCanonicalEnd { offset: usize },
     /// A wire whose payload shape is unknown (the extended wires other than 15, 23 and 31); parsing stops
     /// because a wrong guess would desynchronize the rest.
     #[error("field {field} at offset {offset} uses wire {wire}, whose payload is unknown")]
-    UnknownWire {
-        /// Offset of the tag.
-        offset: usize,
-        /// Field number.
-        field: u64,
-        /// Wire number.
-        wire: u8,
-    },
+    UnknownWire { offset: usize, field: u64, wire: u8 },
     /// A field number beyond 32 bits.
     #[error("field number {field} at offset {offset} does not fit 32 bits")]
-    FieldNumberTooLarge {
-        /// Offset of the tag.
-        offset: usize,
-        /// Field number.
-        field: u64,
-    },
+    FieldNumberTooLarge { offset: usize, field: u64 },
     /// The type id of a struct (wire 23) does not fit 32 bits.
     #[error("struct type id at offset {offset} does not fit 32 bits")]
     StructTypeTooLarge {
@@ -567,7 +537,6 @@ pub enum FieldsError {
     /// A list (wire 31) counts more items than bytes are left; every item takes at least one.
     #[error("list count at offset {offset} exceeds the {available} byte(s) left")]
     ListOverrun {
-        /// Offset of the count.
         offset: usize,
         /// The count read (input data: the message leaves it out).
         count: u64,
@@ -579,15 +548,11 @@ pub enum FieldsError {
     ListItemField {
         /// Offset of the item's tag.
         offset: usize,
-        /// Its field number.
         field: u64,
     },
     /// An end marker (wire 15) where a list item belongs.
     #[error("end marker at offset {offset} where a list item belongs")]
-    EndInList {
-        /// Offset of the tag.
-        offset: usize,
-    },
+    EndInList { offset: usize },
     /// The sequence would take the message past [`ParseLimits::max_fields`]; nothing beyond the
     /// limit is allocated.
     #[error("more fields than the parse limit of {limit} per message")]
@@ -1123,9 +1088,7 @@ pub fn scan_fields(bytes: &Bytes) -> FieldScan {
 
 /// [`scan_fields`] keeping at most [`ParseLimits::max_fields`] field slots, the contents of structs and
 /// lists included; a field beyond them ends the scan with [`FieldsError::TooManyFields`], and `consumed` is
-/// where it starts. The sequence counts as level 0: its structs and lists may nest down to
-/// [`ParseLimits::max_depth`]. [`ParseLimits::max_messages`] does not apply (see [`crate::FieldBudget`] for
-/// nested sequences).
+/// where it starts.
 pub fn scan_fields_with(bytes: &Bytes, limits: ParseLimits) -> FieldScan {
     scan_fields_capped(bytes, Caps::at(0, limits.max_fields, limits), Ctx::UNHINTED).0
 }
@@ -1154,8 +1117,7 @@ pub fn parse_fields(bytes: &Bytes) -> Result<Vec<RawField>, FieldsError> {
 
 /// [`parse_fields`] refusing a sequence of more than [`ParseLimits::max_fields`] field slots with
 /// [`FieldsError::TooManyFields`], and structs or lists below [`ParseLimits::max_depth`] with
-/// [`FieldsError::TooDeep`], before anything is allocated. The sequence counts as level 0;
-/// [`ParseLimits::max_messages`] does not apply (see [`crate::FieldBudget`] for nested sequences).
+/// [`FieldsError::TooDeep`], before anything is allocated.
 pub fn parse_fields_with(bytes: &Bytes, limits: ParseLimits) -> Result<Vec<RawField>, FieldsError> {
     let caps = Caps::at(0, limits.max_fields, limits);
     parse_fields_capped(bytes, caps, Ctx::UNHINTED).map(|(fields, _)| fields)
@@ -1341,8 +1303,6 @@ impl RawMessage {
 }
 
 /// Something in a segment payload that is not a well-formed message.
-///
-/// Display output names offsets, sizes and type ids only, never payload bytes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum Anomaly {
     /// The message's `total + 4` runs past the end of the payload; the rest of the payload is dropped.
@@ -1350,44 +1310,29 @@ pub enum Anomaly {
         "message at offset {offset}: total {total} runs past the end of the payload ({available} bytes after the length)"
     )]
     Overrun {
-        /// Offset of the message.
         offset: usize,
-        /// Its total.
         total: u32,
         /// Bytes after the total field.
         available: usize,
     },
     /// A total of 0 (P1 reads it as "to the end of the segment"); the rest of the payload is dropped.
     #[error("message at offset {offset} has total 0")]
-    ZeroTotal {
-        /// Offset of the message.
-        offset: usize,
-    },
+    ZeroTotal { offset: usize },
     /// Bytes that do not form a message: fewer than 8 at the end of a payload (too few for a
-    /// header), or those after the last item a walk may yield. [`RawMessage::parse`] yields one
-    /// message; [`split_messages_with`] yields [`ParseLimits::max_messages`] items, and
-    /// [`SplitMessages::stopped_at_limit`] tells when it stopped there.
+    /// header), or those after the last item a walk may yield.
     #[error("{len} trailing byte(s) at offset {offset} do not form a message")]
     Trailing {
-        /// Offset of the bytes.
         offset: usize,
         /// How many.
         len: usize,
     },
     /// A total smaller than the 4-byte type id; the message's extent is skipped.
     #[error("message at offset {offset}: total {total} cannot hold a type id")]
-    TooShort {
-        /// Offset of the message.
-        offset: usize,
-        /// Its total.
-        total: u32,
-    },
+    TooShort { offset: usize, total: u32 },
     /// The message is framed correctly but its fields do not parse; its extent is skipped.
     #[error("message 0x{type_id:08X} at offset {offset}: {error} (offsets from byte {offset} + 8)")]
     Body {
-        /// Offset of the message.
         offset: usize,
-        /// Its type id.
         type_id: u32,
         /// What is wrong with the field sequence.
         error: FieldsError,
@@ -1426,27 +1371,11 @@ impl fmt::Debug for Split {
 }
 
 /// Walks a segment payload message by message.
-///
-/// Each message is framed by its `total`: one whose fields do not parse yields an [`Anomaly::Body`]
-/// and the walk goes on; an overrun, a total of 0 or fewer than 8 trailing bytes end it. Never
-/// panics, and no limits apply beyond the payload's size ([`split_messages_with`]). A `Vec<u8>` or
-/// [`Bytes`] payload is used without copying.
 pub fn split_messages(payload: impl Into<Bytes>) -> SplitMessages {
     split_messages_with(payload, ParseLimits::UNLIMITED)
 }
 
-/// [`split_messages`] within `limits`:
-///
-/// - a message with more than [`ParseLimits::max_fields`] field slots (its fields and the contents of
-///   their structs and lists) is an [`Anomaly::Body`] holding [`FieldsError::TooManyFields`], found by
-///   counting before anything is allocated; the walk continues after it;
-/// - a struct or list nested below [`ParseLimits::max_depth`] (the body is level 0, the contents of a
-///   top-level struct level 1) makes its message an [`Anomaly::Body`] holding [`FieldsError::TooDeep`];
-/// - after [`ParseLimits::max_messages`] items (messages and anomalies alike), the rest of the payload is
-///   one [`Anomaly::Trailing`] that ends the walk, without being split
-///   ([`SplitMessages::stopped_at_limit`] is then true).
-///
-/// Wire-6 nested sequences stay bytes: splitting parses message bodies only.
+/// [`split_messages`] within `limits`.
 pub fn split_messages_with(payload: impl Into<Bytes>, limits: ParseLimits) -> SplitMessages {
     split_messages_hinted_with(payload, NoHints, limits)
 }
@@ -1634,7 +1563,7 @@ mod tests {
     }
 
     #[test]
-    fn wire_5_is_an_eight_byte_double() {
+    fn wire_5_reads_f64() {
         // field 0 wire 5 (tag 0x05): 0.5; field 2 wire 5: a NaN with a payload, kept bit for bit.
         let nan = 0x7FF8_0000_DEAD_BEEFu64;
         let mut body = vec![0x05];
@@ -1671,7 +1600,7 @@ mod tests {
     }
 
     #[test]
-    fn wire_5_is_four_bytes_under_a_float_hint() {
+    fn wire_5_f32_under_hint() {
         // Type 0x12345678 (as `message_bytes` frames it): field 1 a Float, 10.5 in four bytes; field 2
         // unhinted, 0.5 in eight.
         let hints = Table(&[(0x1234_5678, 1, Hint::Float)]);
@@ -1720,7 +1649,7 @@ mod tests {
     }
 
     #[test]
-    fn wire_6_is_a_result_under_a_result_hint() {
+    fn wire_6_result_under_hint() {
         // Type 0x12345678: field 0 a Result, code -2 (zigzag 3) and the text "no"; field 1 bytes, "ab".
         let hints = Table(&[(0x1234_5678, 0, Hint::Result)]);
         let body = hex("06 03 02 6e 6f 0e 02 61 62 0f");
@@ -1853,7 +1782,7 @@ mod tests {
     }
 
     #[test]
-    fn wire_23_is_an_embedded_typed_message() {
+    fn wire_23_reads_typed_message() {
         // field 0 wire 23 (tag 0x17): type 0x0C4FBF93, {0: "ab", 1: 300}, its own 0x0F; then field 1 = 1.
         let body = hex("17 93 ff be 62 06 02 61 62 0b ac 02 0f 09 0f");
         let fields = parse_fields(&body).expect("parses");
@@ -2002,7 +1931,7 @@ mod tests {
 
     #[test]
     fn unknown_wires_stop_the_sequence() {
-        // Wire 4 (field 1, tag 0x0c) is one byte (FACT, encoding.md section 2); cut off, it fails.
+        // Wire 4 (field 1, tag 0x0c) is one byte; cut off, it fails.
         let fields = parse_fields(&hex("0c 05 0f")).expect("parses");
         assert_eq!(fields, vec![RawField::new(1, RawValue::Byte(5))]);
         assert_eq!((fields[0].wire, fields[0].value.as_byte()), (4, Some(5)));
@@ -2062,7 +1991,7 @@ mod tests {
     }
 
     #[test]
-    fn struct_and_list_contents_count_against_the_limits() {
+    fn nested_contents_count_to_limits() {
         // {0: struct {0, 1, 2}, 1: list [3 items]}: 2 fields, 8 slots.
         let body = hex("17 01 01 09 11 0f 5f 03 01 01 01 0f");
         assert_eq!(parse_fields(&body).map(|f| f.len()), Ok(2));
@@ -2139,7 +2068,7 @@ mod tests {
     }
 
     #[test]
-    fn split_stops_on_overrun_and_zero_total() {
+    fn split_stops_on_overrun() {
         let items: Vec<Split> = split_messages(hex("09 00 00 00 15 61 fd 01 0f")).collect();
         assert_eq!(
             items.iter().map(|i| i.message.clone()).collect::<Vec<_>>(),

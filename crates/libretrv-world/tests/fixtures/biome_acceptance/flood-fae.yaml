@@ -1,6 +1,6 @@
-# Acceptance statistics of the Magical Atoll's grounds (notes/water/plan.md D8 tests 3 and 4; notes/water/gen-flood-fae.md,
-# gen-flood-fae-shallow.md). OBSERVED values of the 2026-12-16 capture: conn 4 the level 6 visit, its floor capped, conn 6
-# the level 12 visit, open (the fae ground only in conn 6). The metrics are the flood land grounds' own
+# Acceptance statistics of the Magical Atoll's grounds. Captured values: the level 6 visit, its floor capped,
+# and the level 12 visit, open (the fae ground only in the level 12 visit). The metrics are the flood land
+# grounds' own
 # (adventure::shapes::flood::undead::tests): both visits' interior block columns (24 or more from another ground, off
 # the border bands) on a 12-block grid; cells read without decorations. Statistics only.
 flood_fae_01:
@@ -10,22 +10,22 @@ flood_fae_01:
   exclude: [band]
   adventure2: {key: drowned, seeds: [2058216969, 2832657604], floor_capped: [true, false]}
   quick:
-    # The interior table (section 2), domes aside: q 1, 5, 10, 20, 30, 40, 50, 60, 70, 80, 90, 95, 99.
+    # The interior table, domes aside: q 1, 5, 10, 20, 30, 40, 50, 60, 70, 80, 90, 95, 99.
     top_q: {official: [62, 63, 64, 66, 67, 69, 77, 97, 102, 114, 130, 137, 143], tol: [2, 2, 2, 2, 2, 3, 6, 6, 3, 6, 6, 6, 8]}
     dry_pct: {official: 38, range: [26, 50]}                       # 41.3 % of the interior, 35.4 % of all (section 1)
-    # Dry tops, q 1 to 99, and wet beds (section 2); the dry q99 the domes' (2.6 % of the dry columns there).
+    # Dry tops, q 1 to 99, and wet beds; the dry q99 the domes' (2.6 % of the dry columns there).
     land_q: {official: [100, 100, 101, 103, 115, 130, 139, 143, 170], tol: [1, 1, 1, 2, 5, 6, 6, 6, "<= 200"]}
     bed_q: {official: [62, 63, 64, 66, 68, 75, 90, 95, 99], tol: [2, 2, 2, 2, 2, 5, 6, 4, "<= 99"]}
     steps_dry_0_1_2_3up: {official: [62.0, 29.4, 6.5, 2.1], tol: [8, 6, 3, 2]}                           # section 5
-    # Caps by height (section 3): sand at 101-104, fae stone at 104-140.
+    # Caps by height: sand at 101-104, fae stone at 104-140.
     sand_pct_101_104: {official: [100, 83, 27, 2.3], tol: [3, 12, 12, 5]}
     stone_pct_104_140: {official: 99.6, min: 97}
-    # Plants on sand and fae stone (section 10: 8:9 on sand, the fae grasses 0.45 % of the dry columns).
+    # Plants on sand and fae stone (8:9 on sand, the fae grasses 0.45 % of the dry columns).
     plant_pct_sand_stone_grass: {official: [0.04, 0.59], tol: [0.1, 0.3], note: "INFERRED shares of their caps"}
     soil_tree_pct_dry: {official: 99.3, min: 97}                    # section 3
     cave_pct_wet_dry: {official: [0, 0.01], tol: "<= 0.5"}           # none but the dome's (section 10)
-    # The coast, as flood-highlands.yaml reads it: OBSERVED conn 6 alone, its 4,447 to 8,779 columns a bin; the tolerances
-    # INFERRED from the highlands' two visits' spread.
+    # The coast, as flood-highlands.yaml reads it: the level 12 visit alone, its 4,447 to 8,779 columns a bin; the
+    # tolerances inferred from the highlands' two visits' spread.
     coast_dry_pct: {official: [3.8, 9.8, 15.0, 20.0, 23.8], tol: [4, 6, 6, 8, 8]}
 flood_fae_shallow_01:
   status: active
@@ -34,15 +34,15 @@ flood_fae_shallow_01:
   exclude: [band]
   adventure2: {key: drowned, seeds: [2058216969, 2832657604], floor_capped: [true, false]}
   quick:
-    # The interior heights row, both visits (section 5.1), never under 98.
+    # The interior heights row, both visits, never under 98.
     top_q: {official: [98, 98, 98, 98, 98, 99, 99, 101, 124, 135, 146, 149, 153], tol: [0, 0, 0, 0, 1, 1, 1, 2, 6, 6, 6, 6, 6]}
     dry_pct: {official: 49.8, range: [35, 65]}
     bed_99_pct: {official: 39, tol: 20}                             # 98 30.5 %, 99 19.7 % of the interior (section 5.1)
     steps_dry_0_1_2_3up: {official: [55.4, 33.2, 8.5, 2.9], tol: [8, 8, 4, 2.5]}                          # c4 and c6 (section 5.3)
-    # Caps by height (section 6): sand at 101-104, grass at 113-125 every other block.
+    # Caps by height: sand at 101-104, grass at 113-125 every other block.
     sand_pct_101_104: {official: [99, 92, 18, 1], tol: [3, 10, 12, 5]}
     grass_pct_ys: {official: [0, 5, 25, 50, 70, 90, 99], tol: 20}
     plant_pct_sand_stone_grass: {official: [0.08, 1.15, 1.15], tol: [0.2, 0.6, 0.6], note: "INFERRED shares of their caps, section 7"}
     soil_tree_pct_dry: {official: 99.6, min: 97}                    # section 6
-    # Caves only under hills: 1.5 % of the columns, about 3 % of the dry; none under water (section 10).
+    # Caves only under hills: 1.5 % of the columns, about 3 % of the dry; none under water.
     cave_pct_wet_dry: {official: [0, 3], tol: ["<= 0.1", 2.5]}

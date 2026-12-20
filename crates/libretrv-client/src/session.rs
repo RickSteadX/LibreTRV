@@ -1,14 +1,4 @@
 //! The async driver: owns the connections, feeds the state machine, performs its actions.
-//!
-//! A session only does I/O while one of its methods runs. During login the step methods drive
-//! it; in game, [`Session::poll_event`] and [`Session::next_event`] read every connection, answer
-//! the AS keepalives and the map-data pings and hand out events, and [`Session::send_movement`]
-//! sends. Poll regularly while in game, or the server's keepalives wait for their answers.
-//!
-//! Cancel safety: `poll_event`, `next_event` and `send_movement` can be dropped at any await
-//! point (inside `tokio::select!`, under a timeout) without losing a received message, an event
-//! or part of a frame. The login methods (`advance_to`, `step`, `login`) can be cancelled too, but
-//! a connect they were in the middle of is lost, so drop the session after cancelling one.
 
 use std::net::SocketAddr;
 use std::time::Duration;
@@ -31,7 +21,6 @@ use crate::trace::{Conn, Stage, StageRecord, Trace};
 pub struct CloseSummary {
     /// Milliseconds since the session started.
     pub elapsed_ms: u64,
-    /// The stage the session was in.
     pub stage: Stage,
     /// Events dropped because the queue was full and never handed out.
     pub events_dropped: u64,
@@ -44,7 +33,6 @@ pub struct CloseSummary {
 pub struct Flow {
     /// Frames, empty lead frames too.
     pub frames: u64,
-    /// Their bytes.
     pub bytes: u64,
 }
 
@@ -53,7 +41,6 @@ pub struct Flow {
 pub struct Flows {
     /// What the client sent.
     pub sent: Flow,
-    /// What it received.
     pub received: Flow,
 }
 
@@ -63,7 +50,6 @@ pub struct Flows {
 pub struct Traffic {
     /// The AS connection.
     pub auth: Flows,
-    /// The world connection.
     pub world: Flows,
     /// The map-data connection.
     pub mapdata: Flows,
@@ -93,7 +79,7 @@ enum Input {
     Deadline,
 }
 
-/// A test-client session against our own server.
+/// A test-client session against trvd.
 ///
 /// ```no_run
 /// # async fn demo(keys: libretrv_frame::FramingKeys) -> Result<(), libretrv_client::ClientError> {
@@ -143,10 +129,6 @@ impl std::fmt::Debug for Session {
 impl Session {
     /// A session that will connect to `as_target` (already checked by the guard). No I/O yet;
     /// [`Session::login`] or [`Session::advance_to`] starts it.
-    ///
-    /// # Errors
-    ///
-    /// [`ClientError::Config`] for invalid settings.
     pub fn new(
         as_target: CheckedTarget,
         keys: FramingKeys,
@@ -177,11 +159,6 @@ impl Session {
 
     /// Checks `as_addr` (`ip:port`, `[ipv6]:port` or `host:port`) with the guard, resolving a
     /// host name once, and connects to the auth server.
-    ///
-    /// # Errors
-    ///
-    /// [`ClientError::Guard`] when the address is refused (the rule is named), otherwise any
-    /// error of [`Session::advance_to`].
     pub async fn connect(
         as_addr: &str,
         keys: FramingKeys,
@@ -214,7 +191,6 @@ impl Session {
         self.machine.trace()
     }
 
-    /// The record of one stage.
     #[must_use]
     pub fn stage_record(&self, stage: Stage) -> Option<&StageRecord> {
         self.machine.trace().stage(stage)
@@ -233,13 +209,13 @@ impl Session {
         self.machine.own_position()
     }
 
-    /// Where the last portal the own player took (the server's `TeleportTo`) takes it, once:
+    /// Where the last portal the local player took (the server's `TeleportTo`) takes it, once:
     /// `None` until another. The player is not moved: its caller sends its movement there.
     pub fn take_teleport(&mut self) -> Option<Vec3> {
         self.machine.take_teleport()
     }
 
-    /// The slots of the own player's container `wire` (a component of
+    /// The slots of the local player's container `wire` (a component of
     /// [`crate::choices::OWN_CONTAINERS`]) as `WORLD_LOCAL_PLAYER_LOADED` gave them; `None`
     /// before it came, or for a container its entity does not hold.
     #[must_use]
@@ -275,7 +251,7 @@ impl Session {
     }
 
     /// The origins of the columns the first `MAPDATA_COLUMN_MANIFEST` listed, `(x, z)` in blocks
-    /// in the order listed, the columns the entry's map data sends (OBSERVED, once per map-data
+    /// in the order listed, the columns the entry's map data sends (once per map-data
     /// connection before the first `WORLD_MAP_DATA`).
     #[must_use]
     pub fn column_manifest(&self) -> Option<&[(i32, i32)]> {
@@ -318,19 +294,13 @@ impl Session {
     /// Runs the login until `target` is reached: every stage before it, in order, each within
     /// the stage timeout. Nothing of a later stage is sent. Returns at once when `target` is
     /// already reached.
-    ///
-    /// # Errors
-    ///
-    /// The first [`ClientError`] of the login; it is also recorded in the stage's trace record,
-    /// and the session cannot continue afterwards ([`ClientError::Ended`]).
     pub async fn advance_to(&mut self, target: Stage) -> Result<(), ClientError> {
         if self.failed {
             return Err(ClientError::Ended);
         }
         // Always widen the range first: that also moves the stage marker past stages whose facts
         // came in while an earlier stage ran (a player loaded before WORLD_READY went out), so
-        // `stage` and `step` keep up with the facts. `drive` returns at once when `target` is
-        // already reached.
+        // `stage` and `step` keep up with the facts.
         self.machine.allow(target, Instant::now());
         let result = self.drive(target).await;
         if let Err(error) = &result {
@@ -342,10 +312,6 @@ impl Session {
     }
 
     /// Runs the next login stage and returns the stage reached.
-    ///
-    /// # Errors
-    ///
-    /// As [`Session::advance_to`]; [`ClientError::WrongStage`] when already in game.
     pub async fn step(&mut self) -> Result<Stage, ClientError> {
         let stage = self.machine.current();
         if stage == Stage::InGame {
@@ -359,10 +325,6 @@ impl Session {
     }
 
     /// Runs the whole login to [`Stage::InGame`] and returns the trace.
-    ///
-    /// # Errors
-    ///
-    /// As [`Session::advance_to`].
     pub async fn login(&mut self) -> Result<&Trace, ClientError> {
         self.advance_to(Stage::InGame).await?;
         Ok(self.machine.trace())
@@ -446,12 +408,6 @@ impl Session {
 
     /// The next event, or `None` when `deadline` passes first. Answers keepalives and map-data
     /// pings on the way.
-    ///
-    /// # Errors
-    ///
-    /// [`ClientError::WrongStage`] before the login is complete, [`ClientError::Ended`] after
-    /// the session ended (the [`Event::Disconnected`] that ended it is handed out first), and
-    /// fatal protocol errors (an XC challenge, a malformed message, a broken limit).
     pub async fn poll_event(&mut self, deadline: Instant) -> Result<Option<Event>, ClientError> {
         if let Some(event) = self.machine.pop_event() {
             return Ok(Some(event));
@@ -490,10 +446,6 @@ impl Session {
     }
 
     /// [`Session::poll_event`] with a timeout instead of a deadline.
-    ///
-    /// # Errors
-    ///
-    /// As [`Session::poll_event`].
     pub async fn poll_event_for(
         &mut self,
         timeout: Duration,
@@ -503,10 +455,6 @@ impl Session {
     }
 
     /// The next event within `timeout`.
-    ///
-    /// # Errors
-    ///
-    /// [`ClientError::Timeout`] when none arrives in time, otherwise as [`Session::poll_event`].
     pub async fn next_event(&mut self, timeout: Duration) -> Result<Event, ClientError> {
         self.poll_event_for(timeout)
             .await?
@@ -519,11 +467,6 @@ impl Session {
 
     /// Waits up to `timeout` for an event matching `wanted`, answering keepalives and map-data
     /// pings and skipping other events on the way.
-    ///
-    /// # Errors
-    ///
-    /// [`ClientError::Timeout`] when no matching event arrives in time, otherwise as
-    /// [`Session::poll_event`].
     pub async fn wait_for_event(
         &mut self,
         timeout: Duration,
@@ -547,13 +490,7 @@ impl Session {
 
     /// Sends one movement step: the `MovementUpdate` net event with the position, the velocity,
     /// the client's clock and the time since the previous step
-    /// ([`NetEvent::movement_update`]). The real client sends one about every 0.2 s
-    /// ([`choices::MOVEMENT_INTERVAL`]); the official server answers each with a `Confirm` event.
-    ///
-    /// # Errors
-    ///
-    /// [`ClientError::WrongStage`] before the login is complete, [`ClientError::Ended`] after,
-    /// or a send error.
+    /// ([`NetEvent::movement_update`]).
     pub async fn send_movement(&mut self, step: &Movement) -> Result<(), ClientError> {
         if self.failed {
             return Err(ClientError::Ended);
@@ -562,12 +499,7 @@ impl Session {
         self.send_queued().await
     }
 
-    /// Sends a net event (`WORLD_NET_EVENT`, msg §3.2) with the player's own entity as the actor.
-    ///
-    /// # Errors
-    ///
-    /// [`ClientError::WrongStage`] before the login is complete, [`ClientError::Ended`] after,
-    /// or a send error.
+    /// Sends a net event (`WORLD_NET_EVENT`) with the player's own entity as the actor.
     pub async fn send_net_event(&mut self, event: &NetEvent) -> Result<(), ClientError> {
         if self.failed {
             return Err(ClientError::Ended);
@@ -576,13 +508,9 @@ impl Session {
         self.send_queued().await
     }
 
-    /// Asks for the map column at `(x, z)`, its origin in blocks, as the real client asks for a
+    /// Asks for the map column at `(x, z)`, its origin in blocks. The real client asks so for a
     /// column it lacks while it holds the four beside it (`WORLD_COLUMN_REQUEST`,
-    /// [`choices::column_request`]); the server sends it again on the map-data connection.
-    ///
-    /// # Errors
-    ///
-    /// As [`Session::send_net_event`].
+    /// [`choices::column_request`]). The server sends it again on the map-data connection.
     pub async fn request_column(&mut self, x: i32, z: i32) -> Result<(), ClientError> {
         if self.failed {
             return Err(ClientError::Ended);
@@ -594,10 +522,6 @@ impl Session {
     /// Tells the server the player changed its draw distance to `blocks`
     /// (`WORLD_CHANNEL_JOIN2`, [`choices::draw_distance`]), as the real client does on every change
     /// of the setting; map streaming follows it.
-    ///
-    /// # Errors
-    ///
-    /// As [`Session::send_net_event`].
     pub async fn set_draw_distance(&mut self, blocks: i32) -> Result<(), ClientError> {
         if self.failed {
             return Err(ClientError::Ended);
@@ -607,25 +531,14 @@ impl Session {
     }
 
     /// Switches the player's class: `SetClass` with `(int class, uint 0)` ([`NetEvent::set_class`]),
-    /// the class as its wire number ([`choices::CLASS_NUMBERS`]). The official server answers the
-    /// switcher with `PlayInitSound`, `OnClassChangeComplete` and `OnSubclassChangeComplete`, which
-    /// the client hands out as [`Event::ClassChanged`] on its own entity.
-    ///
-    /// # Errors
-    ///
-    /// As [`Session::send_net_event`].
+    /// the class as its wire number ([`choices::CLASS_NUMBERS`]).
     pub async fn switch_class(&mut self, class: i64) -> Result<(), ClientError> {
         self.send_net_event(&NetEvent::set_class(class)).await
     }
 
     /// Begins an interaction with `subject`, an item (a bar ability's entity id) or a world entity,
     /// as `counter`, the path the item's prefab path or empty for a world entity
-    /// ([`NetEvent::begin_interaction`]). The real client counts interactions from 1 on each world
-    /// connection; the caller keeps the count.
-    ///
-    /// # Errors
-    ///
-    /// As [`Session::send_net_event`].
+    /// ([`NetEvent::begin_interaction`]).
     pub async fn begin_interaction(
         &mut self,
         subject: i64,
@@ -639,10 +552,6 @@ impl Session {
     /// Sends the item RPC `rpc` of `item` with the parameters `params` as its payload, on the
     /// component `component` and the interaction `counter`, field 4 the item's `container`
     /// ([`NetEvent::item_rpc`]; [`choices::ABILITY_BAR_CONTAINER`] for a bar ability).
-    ///
-    /// # Errors
-    ///
-    /// As [`Session::send_net_event`].
     pub async fn item_rpc(
         &mut self,
         container: u32,
@@ -657,10 +566,6 @@ impl Session {
     }
 
     /// Ends the held interaction `counter` begun on `path` ([`NetEvent::end_interaction`]).
-    ///
-    /// # Errors
-    ///
-    /// As [`Session::send_net_event`].
     pub async fn end_interaction(&mut self, counter: i64, path: &str) -> Result<(), ClientError> {
         self.send_net_event(&NetEvent::end_interaction(counter, path))
             .await
@@ -668,13 +573,7 @@ impl Session {
 
     /// Joins an atlas item, as the atlas's enter button does: `SD_ATLAS_JOIN` on the AS
     /// ([`choices::atlas_join`]), `item_id` and `level` the item's, `other_world` for an item of
-    /// type 14. The server answers with a world change ([`Event::WorldTransfer`], then
-    /// [`Event::WorldChanged`], after which [`Session::login`] enters the new world) or a refusal
-    /// ([`Event::WorldChangeRefused`]).
-    ///
-    /// # Errors
-    ///
-    /// As [`Session::send_net_event`].
+    /// type 14.
     pub async fn join_atlas(
         &mut self,
         item_id: i32,
@@ -688,51 +587,30 @@ impl Session {
 
     /// Says `text` on `channel`, as the chat box does: `SD_SEND_CHAT` on the AS
     /// ([`choices::chat_line`]).
-    ///
-    /// # Errors
-    ///
-    /// As [`Session::send_net_event`].
     pub async fn send_chat(&mut self, text: &str, channel: &str) -> Result<(), ClientError> {
         self.send_session_data(choices::chat_line(text, channel))
             .await
     }
 
     /// Joins the atlas's hub item: `SD_JOIN_WORLD {0: 2}` on the AS ([`choices::hub_join`]).
-    ///
-    /// # Errors
-    ///
-    /// As [`Session::send_net_event`].
     pub async fn join_hub(&mut self) -> Result<(), ClientError> {
         self.send_session_data(choices::hub_join()).await
     }
 
     /// Joins the atlas's geode hub item: `SD_JOIN_WORLD {0: 2, 5: 1}` on the AS
     /// ([`choices::geode_hub_join`]).
-    ///
-    /// # Errors
-    ///
-    /// As [`Session::send_net_event`].
     pub async fn join_geode_hub(&mut self) -> Result<(), ClientError> {
         self.send_session_data(choices::geode_hub_join()).await
     }
 
     /// Enters the club's world `world` (its id on the wire), as the club window's ENTER CLUB does:
     /// `SD_JOIN_WORLD {0: 4, 2: world}` on the AS ([`choices::club_join`]).
-    ///
-    /// # Errors
-    ///
-    /// As [`Session::send_net_event`].
     pub async fn join_club_world(&mut self, world: i64) -> Result<(), ClientError> {
         self.send_session_data(choices::club_join(world)).await
     }
 
     /// Asks for the hub as the game menu's hub entry does: the net event `AssignToHubWorld` on the
-    /// own player, without parameters or field 4 (FACT, docs/research/w1-world-change-and-atlas.md
-    /// section 3.3).
-    ///
-    /// # Errors
-    ///
-    /// As [`Session::send_net_event`].
+    /// own player, without parameters or field 4.
     pub async fn request_hub(&mut self) -> Result<(), ClientError> {
         let event = NetEvent {
             name: choices::ASSIGN_TO_HUB_WORLD.to_owned(),
@@ -757,9 +635,7 @@ impl Session {
     }
 
     /// Ends the session with the logout notice `AUTH_LOGOUT {0: reason}` on the AS, then closes
-    /// every connection as [`Session::abandon`] does. The real client sends nothing on the world
-    /// or map-data connection first (docs/research/s2b-s7a-login-anatomy.md section 3.4). The
-    /// notice goes out only when the AS connection is open and `AUTH_LOGIN` went out on it.
+    /// every connection as [`Session::abandon`] does.
     pub async fn logout(mut self, how: Logout) -> CloseSummary {
         if self.machine.queue_logout(how, Instant::now()) {
             tracing::debug!(?how, "logout notice queued");
@@ -769,8 +645,7 @@ impl Session {
 
     /// Closes every connection without a logout notice: queued frames are written, then each
     /// socket is shut down (FIN) and drained until the server closes its side, all within one
-    /// close timeout. A server that does not close its side after the FIN makes the summary say
-    /// `clean: false`.
+    /// close timeout.
     pub async fn abandon(mut self) -> CloseSummary {
         let stage = self.machine.current();
         let _ = self.seal_outgoing();
@@ -894,10 +769,7 @@ impl Session {
                 if let Some(connection) = self.slot(conn).as_mut() {
                     connection.stop_reading();
                 }
-                // In game the end of any connection is an event. During the login only the
-                // map-data connection may end, once WORLD_POST_LOGIN_ACK_ACK arrived: P1 then just
-                // stops reading it (msg §3.3, frame §7), however it ended (close, reset or a bad
-                // frame), so it is handled like a close here too.
+                // In game the end of any connection is an event.
                 let survivable = self.machine.in_game()
                     || (conn == Conn::MapData && self.machine.mapdata_acked());
                 if !survivable {

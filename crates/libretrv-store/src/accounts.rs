@@ -1,9 +1,4 @@
 //! Accounts and the allow-list.
-//!
-//! An account is keyed by the Glyph account id taken from the login ticket. That id is treated as
-//! sensitive: it is stored (the login path must look accounts up by it) but it never appears in
-//! `Display`/`Debug` output, error messages, audit rows or logs at info level and above. Everything
-//! else names accounts by their local [`AccountId`] or by [`mask_glyph_id`].
 
 use std::fmt;
 
@@ -212,8 +207,8 @@ fn validate_display_name(display_name: &str) -> Result<()> {
 }
 
 /// The shortest and longest name a player chooses in game ([`Accounts::choose_name`]): at most
-/// 19, what the client's name box takes (FACT, docs/flows.md section 1c); at least 3 (ours: the
-/// official minimum is UNKNOWN, the language holds `$Name_TooShort`).
+/// 19, what the client's name box takes; at least 3 (the
+/// official minimum is unknown, the language holds `$Name_TooShort`).
 pub const CHOSEN_NAME_LEN: std::ops::RangeInclusive<usize> = 3..=19;
 
 /// [`Accounts::choose_name`] within `conn`'s transaction, which the caller commits on `Ok(Ok)`.
@@ -264,10 +259,11 @@ pub enum RenameBy {
     Admin,
 }
 
-/// Renames `id` to `name` within `conn`'s transaction, which the caller commits on `Ok(Ok)`: a
-/// chosen name's form ([`NameRefusal::of_form`]), held by no other account whatever its letter
-/// case; the account's own name again, letter for letter, is refused as taken (a change of its
-/// case is not). Clears [`Account::rename_due`]. Audited as `account.rename`.
+/// Renames `id` to `name` within `conn`'s transaction, which the caller commits on `Ok(Ok)`.
+/// The name must have a chosen name's form ([`NameRefusal::of_form`]) and be held by no other
+/// account whatever its letter case. The account's own name again, letter for letter, is
+/// refused as taken (a change of its case is not). Clears [`Account::rename_due`]. Audited as
+/// `account.rename`.
 pub(crate) fn rename_in(
     conn: &Connection,
     actor: Actor,
@@ -341,9 +337,7 @@ pub struct Accounts<'s> {
 
 impl Accounts<'_> {
     /// Allow-lists a Glyph account: creates it (import state `never`) or re-enables an existing
-    /// one, updating the display name when one is given. A display name is an in-game style name:
-    /// at most 64 characters, no `@` (never an email) and no control characters. Audited as
-    /// `account.allow`.
+    /// one, updating the display name when one is given.
     pub fn allow(
         &mut self,
         actor: Actor,
@@ -390,8 +384,7 @@ impl Accounts<'_> {
 
     /// Gives `id`, an account without a display name, the name its player chose in game at its
     /// first login: [`CHOSEN_NAME_LEN`] ASCII letters, digits or underscores, held by no other
-    /// account whatever its letter case. Audited as `account.name`. The inner `Err` is the
-    /// refusal, nothing written then.
+    /// account whatever its letter case.
     pub fn choose_name(
         &mut self,
         actor: Actor,
@@ -409,8 +402,7 @@ impl Accounts<'_> {
 
     /// Renames `id` to `name`, an admin's rename: a chosen name's form
     /// ([`NameRefusal::of_form`]), held by no other account whatever its letter case; the account's
-    /// own name again, letter for letter, is refused as taken. Clears [`Account::rename_due`].
-    /// Audited as `account.rename`. The inner `Err` is the refusal, nothing written then.
+    /// own name again, letter for letter, is refused as taken.
     pub fn rename(
         &mut self,
         actor: Actor,
@@ -428,8 +420,7 @@ impl Accounts<'_> {
 
     /// Renames `id` to `name` as [`Accounts::rename`] does with a gameplay write of its slots
     /// ([`crate::Items::write`]: `filled` and `emptied`) in the same transaction, all or none: the
-    /// Name Change Card the rename uses, taken. The inner `Err` is the refusal, nothing written
-    /// then.
+    /// Name Change Card the rename uses, taken.
     pub fn rename_with_items(
         &mut self,
         actor: Actor,
@@ -478,9 +469,9 @@ impl Accounts<'_> {
     }
 
     /// The named accounts whose last login (or, never logged in, whose making) is before
-    /// `before`, by id; with `apply` each name is freed as [`Accounts::require_rename`] frees it,
-    /// audited as `account.reclaim_name` (WIKI: names unused for over a year were freed,
-    /// "Name Reclaim", 2018-01).
+    /// `before`, by id. With `apply` each name is freed as [`Accounts::require_rename`] frees it,
+    /// audited as `account.reclaim_name`. Wiki: names unused for over a year were freed ("Name
+    /// Reclaim", 2018-01).
     pub fn reclaim_names(
         &mut self,
         actor: Actor,
@@ -557,7 +548,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn mask_shows_at_most_four_trailing_characters_and_never_half() {
+    fn mask_limits_trailing_chars() {
         assert_eq!(mask_glyph_id("1234567890"), "***7890");
         assert_eq!(mask_glyph_id("12345678"), "***5678");
         assert_eq!(mask_glyph_id("123456"), "***456");

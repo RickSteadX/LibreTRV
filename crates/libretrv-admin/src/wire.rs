@@ -1,9 +1,4 @@
 //! Line framing: error codes, request and response envelopes, and the capped line reader.
-//!
-//! Each line is one JSON object terminated by `\n`. Requests are
-//! `{"id": <u64>, "method": "...", "params": {...}}` (an optional `"jsonrpc"` member is ignored);
-//! responses are `{"id": <u64>, "result": ...}` or `{"id": <u64>, "error": {"code", "message"}}`,
-//! with `"id": null` when the request line was unreadable.
 
 use std::fmt;
 use std::io;
@@ -22,9 +17,6 @@ pub const MAX_LINE_BYTES: usize = 1 << 20;
 pub(crate) const MAX_RESPONSE_BYTES: usize = 64 << 20;
 
 /// An error result: one of the code constants below and a message for the admin.
-///
-/// Messages are shown as they are, so trvd keeps Glyph ids, emails, tickets and tokens out of
-/// them.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AdminError {
     /// Error code ([`AdminError::NOT_FOUND`], ...).
@@ -205,10 +197,6 @@ struct RequestLine<'a> {
 }
 
 /// Encodes a request as one line, including the trailing newline.
-///
-/// # Errors
-///
-/// Serialization errors from `serde_json` (none occur for well-formed requests).
 pub(crate) fn encode_request(id: u64, request: &Request) -> Result<Vec<u8>, serde_json::Error> {
     let mut line = serde_json::to_vec(&RequestLine { id, request })?;
     line.push(b'\n');
@@ -216,16 +204,6 @@ pub(crate) fn encode_request(id: u64, request: &Request) -> Result<Vec<u8>, serd
 }
 
 /// Decodes and validates one request line (without its newline).
-///
-/// Errors carry the code to answer with: [`AdminError::PARSE_ERROR`] for invalid JSON,
-/// [`AdminError::INVALID_REQUEST`] for a malformed envelope or an object (at any depth) that
-/// repeats a member, [`AdminError::UNKNOWN_METHOD`], and
-/// [`AdminError::INVALID_PARAMS`] for parameters that do not decode or fail
-/// [`Request::validate`].
-///
-/// # Errors
-///
-/// A [`RejectedRequest`] with the id when one could be read.
 pub(crate) fn decode_request(line: &[u8]) -> Result<(u64, Request), RejectedRequest> {
     let reject = |id: Option<u64>, error: AdminError| RejectedRequest { id, error };
     let StrictValue(value) = serde_json::from_slice(line).map_err(|error| {
@@ -277,9 +255,9 @@ pub(crate) fn decode_request(line: &[u8]) -> Result<(u64, Request), RejectedRequ
     Ok((id, request))
 }
 
-/// A JSON value read like [`Value`], except that an object repeating a key is an error: with
+/// A JSON value read like [`Value`], except that an object repeating a key is an error. With
 /// `{"dry_run": true, ..., "dry_run": false}` the caller and trvd could disagree about what was
-/// asked, so such a request is refused instead of keeping whichever member came last.
+/// asked. Such a request is refused instead of keeping whichever member came last.
 struct StrictValue(Value);
 
 impl<'de> Deserialize<'de> for StrictValue {
@@ -375,10 +353,6 @@ pub(crate) fn encode_response(response: &Response) -> Vec<u8> {
 }
 
 /// Decodes one response line (without its newline).
-///
-/// # Errors
-///
-/// When the line is not a response object.
 pub(crate) fn decode_response(line: &[u8]) -> Result<Response, serde_json::Error> {
     serde_json::from_slice(line)
 }
@@ -440,7 +414,7 @@ mod tests {
     }
 
     #[test]
-    fn invalid_json_is_a_parse_error_without_id() {
+    fn invalid_json_errors_without_id() {
         let rejected = decode("{\"id\": 1, nope").unwrap_err();
         assert_eq!(rejected.id, None);
         assert_eq!(rejected.error.code, AdminError::PARSE_ERROR);
@@ -469,7 +443,7 @@ mod tests {
     }
 
     #[test]
-    fn method_and_param_errors_keep_the_id() {
+    fn method_param_errors_keep_id() {
         let rejected = decode("{\"id\": 2, \"method\": \"world.nuke\"}").unwrap_err();
         assert_eq!(rejected.id, Some(2));
         assert_eq!(rejected.error.code, AdminError::UNKNOWN_METHOD);
@@ -489,7 +463,7 @@ mod tests {
     }
 
     #[test]
-    fn repeated_members_are_refused_at_any_depth() {
+    fn refuses_repeated_members_any_depth() {
         for line in [
             r#"{"id": 1, "id": 2, "method": "status"}"#,
             r#"{"id": 1, "method": "status", "method": "world.list"}"#,
@@ -570,7 +544,7 @@ mod tests {
     }
 
     #[test]
-    fn error_display_names_the_category_and_code() {
+    fn error_display_names_category_code() {
         let error = AdminError::not_found("account #9 does not exist");
         assert_eq!(
             error.to_string(),
@@ -580,7 +554,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn line_reader_splits_caps_and_handles_eof() {
+    async fn line_reader_splits_caps_eof() {
         let input: &[u8] = b"one\ntwo\n\nlast";
         let mut reader = BufReader::with_capacity(3, input);
         let mut buf = Vec::new();

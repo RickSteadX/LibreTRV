@@ -1,25 +1,21 @@
-# The forges' rules no install table holds (libretrv_world::forge). The
-# comment beside a value says its source: FACT (exe or install 103-457), OBSERVED (the goldens), INFERRED or ours.
+# The forges' rules no install table holds (libretrv_world::forge). The comment beside a value says
+# its source: the exe or install 103-457, seen on the official server, inferred, or chosen here.
 
 # The Enchanted Forge's auras: Change Aura moves a piece to the next entry of its list that the
-# player owns (the install's default auras, or one it earned), and to none after the last. The lists hold every aura
-# collectable but those with no particle file by name (INFERRED). The order is ours; edit both lists freely.
-# An entry <name> is worn as 0x100 f10 collections/aura/aura_<name> and f9 its particle file; trvd leaves out, with
-# a warning, an entry whose collectable or particle file the install lacks. Left out: balefire_01, heckbug and
-# stellar_souls_01 (no particle file by name), stellar_blank_01 (hats wear blank_01 as none, OBSERVED).
+# player owns (the install's default auras, or one it earned), and to none after the last.
 auras:
-  weapon_kinds: {4: pistol, 5: bow, 6: staff, 8: spear, 9: fist, 14: melee}  # OBSERVED: f9 by item type, 133 pieces
-  fallback_kind: melee     # OBSERVED: spears wore melee heart, magic, ice and fire, which have no spear file (FACT)
-  none: {name: blank_01, file: weapon_aura_blank_01}  # OBSERVED as "no aura" on weapons and hats
+  weapon_kinds: {4: pistol, 5: bow, 6: staff, 8: spear, 9: fist, 14: melee}  # F9 by item type, 133 pieces
+  fallback_kind: melee     # Spears wore melee heart, magic, ice and fire, which have no spear file
+  none: {name: blank_01, file: weapon_aura_blank_01}  # Seen as "no aura" on weapons and hats
   # weapon entry: f9 particles/weapon_aura_<kind>_<file>.pkfx, the piece's kind's when the install has it, else the
   # fallback kind's; file = name when left out
   weapon:
     - acid_01
     - ancient_01
-    - {name: berserker_weapon, file: bomberRoyale_berserker}  # OBSERVED on bows and fists, spelt bomberRoyale
+    - {name: berserker_weapon, file: bomberRoyale_berserker}  # Seen on bows and fists, spelt bomberRoyale
     - bone_01
     - corruption_01
-    - {name: dour_weapon, file: bomberRoyale_dour}            # OBSERVED on bows and fists, spelt bomberRoyale
+    - {name: dour_weapon, file: bomberRoyale_dour}            # Seen on bows and fists, spelt bomberRoyale
     - fire_01
     - flower_01
     - flux_01
@@ -43,7 +39,8 @@ auras:
     - vengeance_01
     - water_01
     - winter_2015_01
-  # hat entry: f9 particles/<file>.pkfx; (O) the pair OBSERVED in the goldens, (I) INFERRED by name
+  # hat entry: f9 particles/<file>.pkfx; (O) a pair the official server sends, (I) guessed from
+  # the name
   hat:
     - {name: stellar_atomic_01, file: character_aura_stellar_atomic_01}
     - {name: stellar_bomb_01, file: character_aura_pvp_bomb_01}                                # (I)
@@ -78,25 +75,23 @@ auras:
     - {name: dour_head, file: character_bomberRoyale_ability_helm_dour_01}                     # (O)
 
 # The Gem Forge's Reroll Stat: the new stat is drawn by weight from the gem's pool, never one the
-# gem holds nor a variant of another stat it holds; the rerolled stat's own variant may come (WIKI Gem Forge).
+# gem holds nor a variant of another stat it holds; the rerolled stat's own variant may come (wiki Gem Forge).
 gem_reroll:
-  variants: [[physical_damage, magic_damage]]  # WIKI Gem Forge (its one example); OBSERVED 0 of 98 own gems hold both
+  variants: [[physical_damage, magic_damage]]  # Wiki Gem Forge (its one example)
 
 # The Gems tab's level-ups (the game's odds). A try costs its
-# level's materials, dust and amber whether it succeeds or not; a failure fills the gem's karma bar (125, FACT), and a
+# level's materials, dust and amber whether it succeeds or not; a failure fills the gem's karma bar (125), and a
 # full bar makes the next try succeed.
 gem_levels:
-  chance: install          # install: the level's chance (FACT, gem_upgradedata), times a booster's; always: every try
-  # ours: five failures in a row fill the bar, so the sixth try succeeds. No file holds what a failure adds (FACT, the
-  # install: gem_upgradedata and gem_insurancedata have no such field); WIKI 2016 says it was "based on success
-  # chance", which would make the high levels about nine times dearer, so it stays a flat 25 until a capture shows it.
+  chance: install          # install: the level's chance (gem_upgradedata), times a booster's; always: every try
+  # five failures in a row fill the bar, so the sixth try succeeds. No file holds what a failure
+  # adds (the install: gem_upgradedata and gem_insurancedata have no such field). Wiki 2016 says it
+  # was "based on success chance", which would make the high levels about nine times dearer. So it
+  # stays a flat 25 until a capture shows it.
   karma_per_failure: 25
 
 # The official star gains: a new roll's 5-star value over its 0-star value (0x100 field 8's f9 over
-# f8), by trvd's stat name, then rarity: ratio. Every row OBSERVED, the five goldens read in place: 775 pieces, each
-# (stat, rarity) held by at least 3, in which the ratio is one constant whatever the item type. A new roll (a drop, a
-# grant, a stat the Chaos or Enchanted Forge gives) and the rarity step take it; a stat or rarity not listed takes
-# tuning's 1 + 5 × gear.level_gain. A stored piece keeps its own.
+# f8), by trvd's stat name, then rarity: ratio.
 star_gain:
   physical_damage: {0: 1.2857, 1: 1.75, 2: 1.7692, 5: 1.2543, 6: 1.1909, 7: 1.2202, 8: 1.2095, 13: 1.6294,
                     17: 1.0115, 19: 1.0113, 22: 1.1905, 23: 1.25, 24: 1.4159, 25: 1.6296, 26: 1.8519, 27: 1.1667}
@@ -126,6 +121,6 @@ star_gain:
 # The Loot Collector's Buy Back: each account's records, kept in memory while
 # trvd runs. The yields stay the install's own tables.
 deconstruct:
-  log_size: 100       # ours: records kept per account, the oldest dropped. OBSERVED: at most 13 held, no cap seen
-  log_minutes: 60     # ours: how long a record can be bought back. OBSERVED: a log outlived a world change 30 min
-                      # later, and 13 of 14 later logins had none
+  log_size: 100       # records kept per account, the oldest dropped. Seen: at most 13 held, no cap seen
+  log_minutes: 60     # how long a record can be bought back. Seen: a log outlived a world change 30 min
+                      # later, and most later logins had none

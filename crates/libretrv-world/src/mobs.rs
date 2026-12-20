@@ -1,41 +1,6 @@
-//! What a spawned mob does between its birth and its removal: it idles and wanders about its home,
-//! chases a player who comes near, swings at one in reach, gives up after a while and walks home,
-//! and dies when a hit takes its vitals to 0.
-//!
-//! The official server moves a mob; the client only shows what it is told and carries the mob along
-//! its last velocity in between (OBSERVED). So each mob has a mind that decides, every [`TICK`],
-//! what the players should be told. [`crate::Registry::tick`] runs them and turns what they decide
-//! into events ([`crate::WorldEvent::MobMoved`] and the variants after it).
-//!
-//! The official mobs wander on a 1.335 s think, take the nearest player within about 13.5 blocks
-//! (trvd: its 0x56 f6), chase at 6.8 blocks/s, swing in reach, give up 5 s after the aggro and
-//! walk home, and trvd's do the same; the tuning is data/tuning.yaml's `ai`, which each mob's
-//! seed carries ([`MobSeed`]). Mobs live in memory with their instance and do not survive a
-//! restart. The sources of the rules:
-//! - A player holding `noaggro` is out of the fight (FACT `FUN_14077a7c0`; at once, INFERRED); a
-//!   lure is picked before the nearest and one whose lure goes picks anew (FACT `FUN_14077a140`); a
-//!   player's minion the mobs fight stands after the lures (`Sim::fought`; INFERRED);
-//!   a taunt turns the chase to the taunter (FACT `FUN_1407a2780`, `FUN_1407a2ba0`; its order
-//!   and pins INFERRED).
-//! - A mob moves by the client's motion rules ([`crate::motion`]), as the official server simulated
-//!   its mobs (INFERRED); in the air with a target its give-up's clock stands (FACT
-//!   `FUN_140612f90`); a chaser but a Titan walks its chase walk's path
-//!   ([`crate::walks::Query::chase`]; FACT `FUN_1406130a0`).
-//! - The client moves a creature along its facing (FACT), so a moving shooter faces its way.
-//! - A `meleeBoss`, a Titan, draws a sequence ([`BossPlan`]) at the first due tick with no use
-//!   running (OBSERVED 103-463 capture), at any distance (FACT); with no target it turns
-//!   and sometimes steps every [`NO_TARGET_THINK`] (FACT `FUN_14061de30`, `FUN_140613300`,
-//!   `FUN_140613750`, `FUN_140613240`); it turns only while its 0x56 f17 word is 0 ([`ROTATE_OFF`],
-//!   [`NO_ROTATE`]; FACT `FUN_14077ae10`, `FUN_14077bff0`, `FUN_14077b280`); each drawn ability's
-//!   cooldown is told at its end (OBSERVED 103-463 capture); its 0x270 phase is not sent
-//!   (FACT, the schema), the client running its own copy (INFERRED).
-//! - A `throwerBasic` backs off facing one nearer than f0 with chance f3 for [`BACK_OFF`] at most
-//!   (FACT `FUN_14061afc0`, `FUN_14061b2b0`); the use gates are read at the tick's start (OBSERVED
-//!   103-463 capture: a Titan's summons used first the tick after their targets).
-//! - A `meleeBoss`'s 0x10E use ends at its state's [`INTERRUPTIBLE`] (FACT `FUN_1407426d0`), its
-//!   0x72's there once it has thrown (FACT `LAB_1407aa750`).
-//!
-//! Research: docs/research/s8-mob-motion.md and docs/research/s8-mob-attacks.md.
+//! Mob behaviour from spawn to removal. A mob idles and wanders near its home, chases a player who
+//! comes near, swings at a player in reach, gives up after a while and walks home, and dies when a
+//! hit takes its vitals to 0.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::sync::Arc;
@@ -70,44 +35,43 @@ pub mod sheet;
 
 pub use critter::{Critter, Escape, Idle};
 
-/// A mob's heal at home raises its HealthRegen (stat 4) by this many times its most (OBSERVED: aw
-/// and na, 175 of 175 heals, `HealingState`).
+/// A mob's heal at home raises its HealthRegen (stat 4) by this many times its most
+/// (`HealingState`).
 pub const HEAL_REGEN: f64 = 2.0;
 
-/// The share of its most a healing mob regains a second: a tenth of its HealthRegen a second (FACT
-/// `FUN_1408c2810`, the client's rate; OBSERVED: aw's damaged arrivals ended when that rate
-/// made them whole, 0.889 s for 0.875 s predicted).
+/// The share of its most a healing mob regains a second: a tenth of its HealthRegen a second
+/// (`FUN_1408c2810`, the client's rate). Official damaged arrivals stop healing once that
+/// rate makes them whole: 0.889 s against 0.875 s predicted.
 pub const HEAL_SHARE: f64 = HEAL_REGEN * 0.1;
 
-/// How often the mobs think: the official server's tick (OBSERVED, frames every 40.7 ms median,
-/// s8-mob-motion section 1). trvd runs [`crate::Registry::tick`] this often.
+/// How often the mobs think: the official server's tick (frames every 40.7 ms
+/// median). trvd runs [`crate::Registry::tick`] this often.
 pub const TICK: Duration = Duration::from_millis(40);
 
-/// How much a pull's velocity changes, in blocks a second, before its mob's velocity is told anew
-/// (ours), and so the least pull that moves it (ours).
+/// How much a pull's velocity must change, in blocks a second, before the mob's velocity is sent
+/// again; so also the smallest pull that moves it.
 const PULL_STEP: f32 = 0.5;
 
-/// How long after a swing its hit lands: 0.32 s from `UseItemInSlot` to the damage in the one melee
-/// hit the PS4 server stub measured (INFERRED for PC, docs/research/ps4-stub.md section 3; S1 caught
-/// no clean melee hit, s8-mob-attacks section 3), for a mob that draws nothing and a move the engine
-/// does not run; a drawn swing hits in its animation's window.
+/// How long after a swing its hit lands: 0.32 s from `UseItemInSlot` to the damage. The value comes
+/// from the PS4 server stub and is unconfirmed on PC. It holds for a mob that draws nothing and a
+/// move the engine doesn't run. A drawn swing hits in its animation's window.
 pub const HIT_DELAY: Duration = Duration::from_millis(320);
 
-/// The search of a mob of no prefab, in blocks: the roster `meleeBasic`'s 0x56 f6 (FACT, 46 of
-/// them). A known tension: the idle aggro OBSERVED came at 13.6 at most and none at 13.9.
+/// The search of a mob of no prefab, in blocks: the roster `meleeBasic`'s 0x56 f6 (46 of
+/// them). A known tension: the idle aggro seen came at 13.6 at most and none at 13.9.
 pub const ROSTER_SEARCH: f32 = 14.0;
 
-/// How often an idle mob looks for a target (ours: the exe's think period is unread; OBSERVED
-/// aggro delays of 0.2 to 2.6 s fit).
+/// How often an idle mob looks for a target. The exe's think period is unread;
+/// official aggro delays of 0.2 to 2.6 s fit.
 const IDLE_PICK: Duration = Duration::from_millis(200);
 
-/// A chaser asks its path anew this long after its last ask once its target moved more than √2,
-/// and [`ROUTE_LATE`] past that whatever it did (FACT `FUN_1406138f0`: its stamp now + 0.5, then
-/// stamp + 2); one whose walk found none waits for the late one (ours).
+/// A chaser asks for its path again this long after its last ask once its target moved more than
+/// sqrt(2). It asks [`ROUTE_LATE`] after the last ask whatever the target did (`FUN_1406138f0`: its
+/// stamp now + 0.5, then stamp + 2). A chaser whose walk found no path waits for the late ask.
 const ROUTE_SOON: Duration = Duration::from_millis(500);
 const ROUTE_LATE: Duration = Duration::from_secs(2);
 
-/// A brain's path: a chaser's to its target ([`Brain::route`]), or one's home after its give-up
+/// A brain's path: a chaser's path to its target ([`Brain::route`]), or a path home after a give-up
 /// ([`Brain::route_home`]).
 #[derive(Debug, Clone, PartialEq)]
 struct Route {
@@ -116,34 +80,32 @@ struct Route {
     /// Its ask plus [`ROUTE_SOON`], and where its target or its home stood then.
     stamp: Instant,
     asked_at: [f32; 3],
-    /// Its cells from its start's, `None` for none found; empty for its goal's cell its own.
+    /// The path's cells from the start cell; `None` when no path was found, empty when the goal's
+    /// cell is the start cell.
     cells: Option<Vec<[i32; 3]>>,
     /// The cell it heads for next, and where it last set its course ([`Brain::set_motion`]).
     next: usize,
     steered_at: [f32; 3],
 }
 
-/// A mob on its way home that a block stops this near its home is there, and stops where it
-/// stands (ours: 8 of the 9 official returns ended within 0.35 of the home block's middle,
-/// OBSERVED s8-mob-motion 6.3).
+/// A mob on its way home that a block stops this near its home counts as home and stops where it
+/// is.
 const HOME_REACHED: f32 = 0.5;
 
-/// Whether a mob at `here` stands at a walk's point `to` (a cell's foot middle): in its column,
-/// within a step of its height (ours: a body wider than a block rests on a ledge a step over the
-/// cell the walk picked, and two mobs that head for one cell's middle push each other off it for
-/// good, as their crowd's push does; either way a pass by distance alone never comes).
+/// Whether a mob at `here` has reached a walk's point `to` (a cell's foot middle): it is in that
+/// column, within a step of the cell's height.
 fn stands_at(here: [f32; 3], to: [f32; 3]) -> bool {
     let column = |k: usize| here[k].floor() == to[k].floor();
     column(0) && column(2) && (here[1] - to[1]).abs() <= STEP_DOWN
 }
 
-/// A back-off picks its next spot this long after its last pick, once it passed that one (FACT
-/// `FUN_140613a40`: world time + 0.5).
+/// A back-off picks its next spot this long after its last pick, once it passed that one
+/// (`FUN_140613a40`: world time + 0.5).
 const FLEE_PICK: Duration = Duration::from_millis(500);
 
-/// A back-off's leg (FACT `FUN_140613a40`, `FUN_140704e10`): the spot it heads for, `None` with
-/// none found, once it passed it, or once a block held it (ours), where it stands
-/// (`FUN_140705220`); where it set off; and when it may pick anew.
+/// A back-off's leg (`FUN_140613a40`, `FUN_140704e10`). It holds the spot it heads for: `None` when
+/// none was found, once the mob passed it, or once a block held the mob where it is
+/// (`FUN_140705220`). It also holds where it set off, and when it may pick again.
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct FleeLeg {
     spot: Option<[f32; 3]>,
@@ -162,9 +124,8 @@ pub(crate) struct FleeAsk {
 }
 
 /// The place of the mob `index` of the `count` that chase one player, by entity id, so they do
-/// not bunch into one spot: an offset from the player on the ground plane, `[dx, dz]`, the places
-/// evenly around it at `radius`, the first at +z. `None` for a mob that chases alone, which runs
-/// straight at the player and stops within its `close_in`.
+/// not bunch into one spot. It is an offset from the player on the ground plane, `[dx, dz]`. The
+/// places sit evenly around it at `radius`, the first at +z.
 pub fn surround_offset(index: usize, count: usize, radius: f32) -> Option<[f32; 2]> {
     if count < 2 || index >= count {
         return None;
@@ -180,10 +141,7 @@ pub enum MobState {
     /// Idle or wandering, back home.
     Idle,
     /// Chasing the player entity `target`.
-    Chase {
-        /// The target.
-        target: EntityId,
-    },
+    Chase { target: EntityId },
     /// It gave up and walks home.
     GiveUp,
     /// A walking minion goes to its owner (`Leader`).
@@ -202,9 +160,9 @@ pub enum MobState {
     },
 }
 
-/// The owner a walking minion follows at a tick ([`Brain::lead`]): where it stands, the distance
-/// it stops within, the one past which it sets off from standing, and the pace it goes at, in
-/// blocks a second.
+/// The owner a walking minion follows at a tick ([`Brain::lead`]): the owner's position, the
+/// distance the minion stops within, the distance past which it sets off from standing, and the
+/// pace it moves at, in blocks a second.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct Leader {
     pub(crate) at: [f32; 3],
@@ -213,41 +171,35 @@ pub(crate) struct Leader {
     pub(crate) speed: f32,
 }
 
-/// The collision box of a mob whose host gives none, in blocks (width, height, depth): 0x2A field
-/// 0 of the prefab of every mob trvd spawns, the fae's, the spider's and the T-rex's alike
-/// (OBSERVED in the install).
+/// The collision box of a mob whose host gives none, in blocks (width, height, depth). This is 0x2A
+/// field 0 of the prefab of every mob trvd spawns, the fae's, the spider's and the T-rex's alike.
 pub const MOB_BOUNDS: [f32; 3] = [0.5, 1.5, 0.5];
 
 /// The gravity of a mob whose host gives none, in blocks per second squared: 0x2E field 3 of the
-/// prefab of every mob trvd spawns (OBSERVED in the install), and the official mobs'
-/// falls (29.0 median, s8-mob-motion section 7).
+/// prefab of every mob trvd spawns, and the official mobs'
+/// falls (29.0 median).
 pub const MOB_GRAVITY: f32 = -29.0;
 
-/// A shooting mob picks its tactic anew this often (FACT: the `shootattack` state's 6 s timer,
+/// A shooting mob picks its tactic anew this often (the `shootattack` state's 6 s timer,
 /// `FUN_140612be0`).
 pub const TACTIC_PERIOD: Duration = Duration::from_secs(6);
 
 /// Each pick of circling multiplies circling's weight by this, and a pick of standing sets it back
-/// to 1 (FACT: `FUN_14061e570`).
+/// to 1 (`FUN_14061e570`).
 pub const CIRCLE_DECAY: f32 = 0.7;
 
-/// How near a mob crowding pushes it from, in blocks (FACT `FUN_14077b610`; [`crowding`]).
+/// How near a mob crowding pushes it from, in blocks (`FUN_14077b610`; [`crowding`]).
 pub const CROWD_RADIUS: f32 = 2.0;
 
-/// The most crowding pushes it on the ground plane (FACT `FUN_14077b610`), in blocks a second
-/// (INFERRED: the exe adds the push to its motion input).
+/// The most crowding pushes it on the ground plane (`FUN_14077b610`), in blocks a second.
 pub const CROWD_PUSH: f32 = 3.0;
 
-/// Nearer than this a crowding neighbour gives no direction, though it counts (FACT
-/// `FUN_14077b610`).
+/// Nearer than this a crowding neighbour gives no direction, though it counts
+/// (`FUN_14077b610`).
 pub const CROWD_SAME_SPOT: f32 = 1e-5;
 
-/// The push crowding gives a mob at `here` from the crowding live mobs at `others`, its own side's
-/// (FACT `FUN_14077b610`): the average, over those within [`CROWD_RADIUS`], of the unit direction
-/// away from each over its distance, on the ground plane at most [`CROWD_PUSH`] long, `[x, z]`.
-/// One where it stands, within [`CROWD_SAME_SPOT`], gives no direction but counts in the
-/// average (FACT; the exe's count takes every crowding creature its sphere's query finds, ours
-/// those within its radius).
+/// Returns the push that crowding gives a mob at `here` from the crowding live mobs of its own side
+/// at `others` (`FUN_14077b610`), as `[x, z]`.
 #[must_use]
 pub fn crowding(here: [f32; 3], others: impl IntoIterator<Item = [f32; 3]>) -> [f32; 2] {
     let (mut sum, mut near) = ([0.0f32; 2], 0.0f32);
@@ -271,8 +223,8 @@ pub fn crowding(here: [f32; 3], others: impl IntoIterator<Item = [f32; 3]>) -> [
     }
 }
 
-/// The live mobs by the square of [`CROWD_RADIUS`] they stand in on the ground plane: what may
-/// crowd a mob stands in the squares about its own ([`crowding`] counts none farther).
+/// The live mobs by the [`CROWD_RADIUS`] square they occupy on the ground plane. The mobs that may
+/// crowd a mob are in the squares around its own square ([`crowding`] counts none farther away).
 pub(crate) struct CrowdSquares(HashMap<[i32; 2], Vec<usize>>);
 
 impl CrowdSquares {
@@ -318,52 +270,52 @@ pub enum MobAttack {
 /// What a shooting mob's attack takes.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Ranged {
-    /// It shoots at a target this near (3D), and chases one farther away, in blocks (FACT: the
+    /// It shoots at a target this near (3D), and chases one farther away, in blocks (the
     /// `shootattack` state's +0x180, `shooterBasic` field 1; the firefly's 12).
     pub range: f32,
-    /// A target nearer than this, in blocks, may be backed away from (FACT: the state's +0x150,
+    /// A target nearer than this, in blocks, may be backed away from (the state's +0x150,
     /// `shooterBasic` field 0; the firefly's 8).
     pub keep_away: f32,
-    /// The chance that a pick of its tactic with the target that near backs away (FACT: the
+    /// The chance that a pick of its tactic with the target that near backs away (the
     /// state's +0x1B0, `shooterBasic` field 3; the firefly's 0.2).
     pub back_away: f32,
-    /// A chase ends this long after its aggro or its last shot (FACT: the state's +0x120,
+    /// A chase ends this long after its aggro or its last shot (the state's +0x120,
     /// `shooterBasic` field 2; the firefly's 10 s).
     pub give_up: Duration,
-    /// Time between two shots (OBSERVED: the firefly's shots 1.94 to 2.03 s apart).
+    /// Time between two shots (the firefly's shots 1.94 to 2.03 s apart).
     pub period: Duration,
-    /// From the shot to its bullet's spawn (OBSERVED: the firefly's 0.525 to 0.528 s).
+    /// From the shot to its bullet's spawn (the firefly's 0.525 to 0.528 s).
     pub wind_up: Duration,
-    /// The bullet's speed, in blocks per second: its ability's shooter's, 0xBA s1 f0 (FACT, the
-    /// install: the firefly's 45; OBSERVED, each of its bullets in S1).
+    /// The bullet's speed, in blocks per second: that of its ability's shooter, 0xBA s1 f0 (in the
+    /// install, the firefly's 45; seen for each of its bullets in S1).
     pub speed: f32,
-    /// The bullet's prefab: its ability's shooter's first, 0xBA s1 f8 (FACT, the install: the
+    /// The bullet's prefab: the first of its ability's shooter, 0xBA s1 f8 (in the install, the
     /// firefly's `abilities/npc/firefly_shoot_bullet`).
     pub bullet: Arc<str>,
-    /// How long a bullet flies at most, in seconds: its ability's shooter's life, 0xBA s1 f1 (FACT,
-    /// the install: the firefly's 1 s; the client removes it 1 s later as a fallback,
+    /// How long a bullet flies at most, in seconds: its ability's shooter's life, 0xBA s1 f1
+    /// (the install: the firefly's 1 s; the client removes it 1 s later as a fallback,
     /// `FUN_140787340`).
     pub life: f32,
     /// Its walking slow in a fight: round its target or away from it, it walks at
-    /// its AI's chase speed times this (OBSERVED: the firefly's ×0.4, 2.72 blocks/s, where its
-    /// activation's and a give-up's slow is ×0.3).
+    /// its AI's chase speed times this (the firefly's * 0.4, 2.72 blocks/s, where its
+    /// activation's and a give-up's slow is * 0.3).
     pub walk_slow: f32,
-    /// How long each shot slows it, from the shot (OBSERVED: the firefly's 0.84 to 0.85 s, four
+    /// How long each shot slows it, from the shot (the firefly's 0.84 to 0.85 s, four
     /// shots).
     pub cast: Duration,
-    /// The slow of a shot while it lasts, on top of its walking slow (OBSERVED: the firefly's
-    /// ×0.6, 1.63 blocks/s).
+    /// The slow of a shot while it lasts, on top of its walking slow (the firefly's *
+    /// 0.6, 1.63 blocks/s).
     pub cast_slow: f32,
     /// Its ability, whose 0x11E gate its due shot asks (`Sim::gate`).
     pub ability: Arc<str>,
-    /// Its shooter's f26: its aim leads its target by the target's velocity times this (FACT
-    /// `FUN_14078d860`).
+    /// Its shooter's f26: its aim leads its target by the target's velocity times this
+    /// (`FUN_14078d860`).
     pub lead: f32,
 }
 
 /// The numbers of a mob prefab's `shooterBasic` behaviour, 0xDE f0's f1, as the client's
-/// `shootattack` state takes them (FACT, docs/research/s8-mob-attacks.md section 8.2); trvd
-/// reads them from the install.
+/// `shootattack` state reads them. trvd reads them
+/// from the install.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ShooterBasic {
     /// Field 0: a target nearer than this, in blocks, may be backed away from.
@@ -376,7 +328,7 @@ pub struct ShooterBasic {
     pub back_away: f32,
 }
 
-/// The firefly's shooter, 0xBA s1 of `abilities/npc/firefly_shoot` (FACT, the install: 45
+/// The firefly's shooter, 0xBA s1 of `abilities/npc/firefly_shoot` (the install: 45
 /// blocks/s, a life of 1 s, [`firefly_bullet`], a lead of 1), for content of no install: tests
 /// and trvd's placeholder, as [`ShooterBasic::FIREFLY`].
 #[must_use]
@@ -390,7 +342,7 @@ pub fn firefly_shooter() -> Shooter {
     }
 }
 
-/// The firefly's bullet, `abilities/npc/firefly_shoot_bullet` (FACT, the install: its 0xAE's
+/// The firefly's bullet, `abilities/npc/firefly_shoot_bullet` (the install: its 0xAE's
 /// mask 0x40F, group 0x40, life 10, pierce 0 and no area; gravity 0), as [`firefly_shooter`].
 #[must_use]
 pub fn firefly_bullet() -> Prefab {
@@ -404,7 +356,7 @@ pub fn firefly_bullet() -> Prefab {
 }
 
 impl ShooterBasic {
-    /// The firefly's (FACT, its prefab: 8, 12, 10.0 and 0.2), for content of no install.
+    /// The firefly's (its prefab: 8, 12, 10.0 and 0.2), for content of no install.
     pub const FIREFLY: Self = Self {
         keep_away: 8.0,
         range: 12.0,
@@ -453,8 +405,8 @@ impl Ranged {
         }
     }
 
-    /// A mob that fires `shot` of `ability` with its prefab's `shooterBasic` numbers, its
-    /// ability's `shooter`'s first bullet flying at its speed for its life; `None` unless it has a
+    /// A mob that fires `shot` of `ability` with its prefab's `shooterBasic` numbers. Its
+    /// ability's `shooter`'s first bullet flies at its speed for its life. `None` unless it has a
     /// bullet, the speed is finite and above 0 and the life a `Duration` above 0.
     #[must_use]
     pub fn of(ability: &str, shot: &Shot, basic: &ShooterBasic, shooter: &Shooter) -> Option<Self> {
@@ -490,8 +442,8 @@ pub(crate) fn firefly_attack() -> Ranged {
 /// What kind of mob [`crate::Registry::spawn_mobs`] brings into being.
 #[derive(Debug, Clone, PartialEq)]
 pub struct MobSeed {
-    /// The host's name for the kind (trvd: the data's roster's name, `fae`), kept in every
-    /// [`MobView`].
+    /// The host's name for the kind (trvd uses the roster name from the data, such as `fae`), kept
+    /// in every [`MobView`].
     pub kind: String,
     /// Its health at birth, which is also its most: finite and above 0
     /// ([`crate::WorldError::InvalidMaxHealth`]).
@@ -505,21 +457,22 @@ pub struct MobSeed {
     /// How it attacks ([`MobAttack::Melee`] unless the host says it shoots).
     pub attack: MobAttack,
     /// It swings at a target this near, in blocks: its prefab's `meleeBasic` f1, else the
-    /// constructor's 2 ([`Behaviour::DEFAULT`]; FACT s8-mob-attacks section 8.1).
+    /// constructor's 2 ([`Behaviour::DEFAULT`]).
     pub reach: f32,
-    /// It backs away from a target nearer than this, in blocks (FACT `FUN_140613750`): a walking
-    /// minion's brain's f0, 0 for a mob (ours, mobs as they were).
+    /// It backs away from a target nearer than this, in blocks (`FUN_140613750`): a walking
+    /// minion's brain's f0, 0 for a mob (mobs as they were).
     pub near: f32,
-    /// It looks for a target this near, in blocks: its prefab's 0x56 f6 ([`MobSeed::with_kind`]),
-    /// else [`ROSTER_SEARCH`]; a drawing Titan's or zone spawn's its plan's ([`BossPlan`]).
+    /// How near it looks for a target, in blocks: its prefab's 0x56 f6 ([`MobSeed::with_kind`]),
+    /// otherwise [`ROSTER_SEARCH`]. A drawing Titan or a zone spawn uses its plan's value
+    /// ([`BossPlan`]).
     pub search: f32,
     /// Its stats in a hit, as attacker and as target ([`crate::combat::damage_dealt`],
-    /// [`crate::combat::damage_taken`]; [`base_stats`] unless a tier's are given, [`TierStats`],
-    /// or its own numbers, [`MobSeed::with_numbers`]).
+    /// [`crate::combat::damage_taken`]). These are [`base_stats`] unless a tier's stats
+    /// ([`TierStats`]) or its own numbers ([`MobSeed::with_numbers`]) are given.
     pub stats: CombatStats,
-    /// The stats of `stats` its birth tells over mobs.yaml's `birth_stats` (0x0E f0): a tiered
-    /// mob's [`TierStats::told`], a Titan's and its summons' own numbers, a ranked creature's
-    /// copies; none for any other mob, whose birth tells the data's (OBSERVED: S1's births).
+    /// The stats of `stats` that its birth sends on top of `birth_stats` in mobs.yaml (0x0E f0): a
+    /// tiered mob's [`TierStats::told`], the own numbers of a Titan and its summons, and a ranked
+    /// creature's copies.
     pub told: BTreeSet<usize>,
     /// What one of its swings or shots deals: its kind's attack's [`DamageInfo`]
     /// ([`MobSeed::with_kind`]), else [`mob_swing`].
@@ -530,7 +483,7 @@ pub struct MobSeed {
     /// Its moves ([`BossMove`]) when its prefab has several ability sequences; for one with one,
     /// its move where [`MobKind::of`] gives one, else none: it swings its basic attack.
     pub moves: Vec<BossMove>,
-    /// A `meleeBoss`'s, a `meleeBasic`'s or a `throwerBasic`'s brain, which draws its sequences
+    /// The brain of a `meleeBoss`, `meleeBasic` or `throwerBasic`, which draws its sequences
     /// instead ([`BossPlan`]).
     pub plan: Option<Arc<BossPlan>>,
     /// Its health at birth when below its most (`!titan`'s share).
@@ -538,44 +491,42 @@ pub struct MobSeed {
     /// Whether it is a boss ([`MobRole::is_boss`]): as the client's `meleeboss` it neither
     /// wanders nor walks home.
     pub boss: bool,
-    /// Its prefab, which its kind gives ([`MobKind::of`]); `None` by [`MobSeed::new`]. Its birth
-    /// takes the prefab's own tags, 0xD4 f0 and f1, which an effect's immunity tags are checked
-    /// against beside the tags of the effects it holds (FACT `FUN_1407a2200`; [`crate::effects`]):
-    /// a piñata's `pinata_abuse_prevention` keeps the iceshards explosion off it (INFERRED,
-    /// docs/research/abilities-icemage.md section 4.1).
+    /// Its prefab, which its kind gives ([`MobKind::of`]); `None` by [`MobSeed::new`].
     pub prefab: Option<Arc<Prefab>>,
     /// What a player's bullet, swing and blast can touch of it: its prefab's capsule or compound,
-    /// mask and group when its kind gives them ([`MobKind::of`]), else [`Body::MOB`] (ours).
+    /// mask and group when its kind gives them ([`MobKind::of`]), else [`Body::MOB`].
     pub body: Body,
-    /// The tags its birth adds to its prefab's: a Titan's floor set's world tags.
+    /// The tags its birth adds to its prefab's tags: a Titan's floor set's world tags.
     pub tags: Vec<String>,
     /// The name key its birth gives it, for a prefab that holds none (0x56 f4).
     pub name: Option<String>,
-    /// The level its birth tells (0x56 f10): a tiered mob's zone level ([`MobSeed::of_tier`]), a
-    /// Titan's its floor set's, and the same for the mobs its zone spawns bear, −1 for a creature
-    /// its chain's ranked impact bears (OBSERVED: the official births of hostile mobs and their
-    /// summons told their zone level, the ability-made ones −1); none at level 0.
+    /// The level its birth sends (0x56 f10). A tiered mob sends its zone level
+    /// ([`MobSeed::of_tier`]), and a Titan its floor set's level. The mobs its zone spawns bear
+    /// send the same, and a creature borne by a ranked impact in its chain sends -1. The official
+    /// births of hostile mobs and their summons sent their zone level, and the ability-made ones
+    /// -1. None at level 0.
     pub level: Option<i32>,
     /// Its owner, a zone spawn's caster (0x11A f3; `MobSeed::zoned`).
     pub owner: Option<EntityId>,
-    /// What a hit takes of it, its prefab's 0x02 clamp: a Titan's and a mob's a chain bears;
-    /// no other's (ours: 292 creatures hold an f24 of 0, the hub's too).
+    /// What a hit takes of it, its prefab's 0x02 clamp: set for a Titan and for a mob a chain
+    /// bears, and for no other (292 creatures hold an f24 of 0, the hub's too).
     pub clamp: Option<HitClamp>,
     /// Whether crowding pushes it ([`crowding`]): its prefab's 0x56 f16 ([`MobSeed::with_kind`];
-    /// FACT `FUN_14077b3c0`, 907 of the install's 1,619 npc creatures), a Titan's and its zone
-    /// summons' only as shadow_tower.yaml's `crowding` says (ours).
+    /// `FUN_14077b3c0`, 907 of the install's 1,619 npc creatures), a Titan's and its zone
+    /// summons' only as shadow_tower.yaml's `crowding` says.
     pub crowds: bool,
-    /// Whether it walks ([`MobKind::walks`]), never where its brain stands ([`Stance`]).
+    /// Whether it walks ([`MobKind::walks`]); never true for a brain that stands still
+    /// ([`Stance`]).
     pub walks: bool,
     /// What its brain lets it do ([`MobKind::stance`]; [`Stance::Walks`] by [`MobSeed::new`]).
     pub stance: Stance,
-    /// Its side, 0x0C f1 as the world holds it: the mobs' ([`crate::effects::MOB_TEAM`]) but for a
-    /// delve's NPC, which keeps its prefab's, the players' ([`crate::delves::births::seed`]):
-    /// a player's hit takes no creature on the players' side and no chain counts it a foe.
+    /// Its side, 0x0C f1 as the world holds it. It is the mobs' ([`crate::effects::MOB_TEAM`]) but
+    /// for a delve's NPC, which keeps its prefab's, the players'
+    /// ([`crate::delves::births::seed`]). A player's hit takes no creature on the players' side,
+    /// and no chain counts it a foe.
     pub team: i64,
     /// Whether a mob's chain's ranked impact bears it: one that never
-    /// walks stays where it is when it loses its target, never walking home to be made whole
-    /// (ours).
+    /// walks stays where it is when it loses its target, never walking home to be made whole.
     pub ranked: bool,
     /// Whether its birth spot takes a stationary target that goes with it
     /// ([`crate::ability_entities::finder`]): trvd's `!titan`, as data/shadow_tower.yaml's
@@ -587,15 +538,14 @@ pub struct MobSeed {
     /// The boss modification its birth takes by name (mob_tiers.yaml's `mods`), in place of the
     /// draw an affixed birth makes ([`affixes`]); one the table lacks takes none.
     pub affix: Option<String>,
-    /// A delve birth's own ([`crate::delves::births`]): its form, Dark and spawn effects; its
-    /// `told` the stats over its prefab's own.
+    /// A delve birth's own data ([`crate::delves::births`]): its form, Dark and spawn effects; its
+    /// `told` holds the stats sent on top of its prefab's own.
     pub delve: Option<Box<crate::delves::births::DelveBirth>>,
 }
 
-/// A seed's stats without a tier, [`MobSeed::new`]'s (a player's walker's brain, a host's own
-/// seed): the incoming and outgoing factors at 1, every other stat 0, so that a hit on it is the
-/// attacker's side alone and its swing deals its [`DamageInfo`] as it is (ours). A roster mob is
-/// born of its tier ([`TierStats`]), an untiered one of level 0's.
+/// Returns a seed's stats without a tier, as [`MobSeed::new`] uses them (a player's walker's brain,
+/// a host's own seed). The incoming and outgoing factors are at 1 and every other stat 0. That way
+/// a hit on it is the attacker's side alone, and its swing deals its [`DamageInfo`] unchanged.
 #[must_use]
 pub fn base_stats() -> CombatStats {
     let mut values = [0.0; crate::stats::STAT_COUNT];
@@ -604,12 +554,10 @@ pub fn base_stats() -> CombatStats {
     CombatStats::from_values(values)
 }
 
-/// A mob's swing where its kind gives no attack: `abilities/npc/basic_attack_melee`'s DamageInfo,
-/// physical damage times 1 with no share of the target's health and no flat amount (FACT, the
-/// install: f11 0, f12 1, f5 0; every roster mob's attack but the firefly's spell bullet holds the
-/// same). A hit makes it the mob's stat 0 times its stat 12 before the target's side (FACT
-/// `FUN_1408bfb90`, [`crate::combat::damage_dealt`] and [`crate::combat::damage_taken`]; OBSERVED
-/// 1 : 2 : 4 hits at Uber 9).
+/// A mob's swing where its kind gives no attack: `abilities/npc/basic_attack_melee`'s DamageInfo.
+/// That is physical damage times 1, with no share of the target's health and no flat amount (the
+/// install: f11 0, f12 1, f5 0). Every roster mob's attack but the firefly's spell bullet holds
+/// the same.
 #[must_use]
 pub fn mob_swing() -> DamageInfo {
     DamageInfo {
@@ -619,15 +567,13 @@ pub fn mob_swing() -> DamageInfo {
     }
 }
 
-/// One of a boss's moves. FACT the install: a boss prefab's brain (0x56) holds its ability
-/// sequences in f19, each `{0: [ability paths], 2: an int, 4: a condition}`, and its ability
-/// slots (0x16) are empty: the server fills them, slot `i` with the `i`th distinct ability of the
-/// sequences (FACT `FUN_14077a9e0`). How the server picks a sequence is UNKNOWN; ours: a
-/// sequence's int is its weight in a draw among the moves whose reach covers the target, and a
-/// move's reach, area, delay and power come from its ability's prefab.
+/// One of a boss's moves. In the install, a boss prefab's brain (0x56) holds its ability
+/// sequences in f19, each `{0: [ability paths], 2: an int, 4: a condition}`. Its ability slots
+/// (0x16) are empty. The server fills them, slot `i` with the `i`th distinct ability of the
+/// sequences (`FUN_14077a9e0`).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct BossMove {
-    /// The ability slot its ability stands in, which `UseItemInSlot` names.
+    /// The ability slot its ability is in, which `UseItemInSlot` names.
     pub slot: u8,
     /// Its weight in a draw (its sequence's f2).
     pub weight: u32,
@@ -639,29 +585,31 @@ pub struct BossMove {
     pub area: f32,
     /// From the move to its hit.
     pub delay: Duration,
-    /// Its ability throws or shoots: off the engine, it fires its projectile at its delay
-    /// (`Act::Fire`); any other lands where the boss stands.
+    /// Whether its ability throws or shoots: off the engine, it fires its projectile at its delay
+    /// (`Act::Fire`). Any other ability lands where the boss is.
     pub thrown: bool,
     /// Its hit as a multiple of the boss's swing.
     pub power: f32,
-    /// From the move to its use's end, when its sequence's next starts: a 0x6C's `interruptible`
-    /// in its swing, else its end (FACT `FUN_14076f890`); a 0x184's release
-    /// ([`libretrv_content::tables::ChannelUse::release`]); a 0x164's [`TimedUse::lasts`]; a 0x78's
-    /// latest, its hit ending it sooner (`Brain::end_leap`); else its hit and the AI's
-    /// `boss_recovery` (ours, until the 0x10E is timed).
+    /// The time from the move to its use's end, when the next move of its sequence starts. For a
+    /// 0x6C it is the `interruptible` in its swing, otherwise its end (`FUN_14076f890`). For a
+    /// 0x184 it is its release ([`libretrv_content::tables::ChannelUse::release`]), and for a 0x164
+    /// its [`TimedUse::lasts`]. For a 0x78 it is its latest end, with its hit ending it sooner
+    /// (`Brain::end_leap`). Otherwise it is its hit plus the AI's `boss_recovery` (until the 0x10E
+    /// is timed).
     pub lasts: Duration,
     /// How long its ability cools from the move: 0x6C f23, 0x10E s1 f3, 0x184 s1 f17 or 0x78 s1
-    /// f24, or a 0x164's s1 f8 from its use's end (FACT `FUN_14063b1b0`, `FUN_14075cd50`).
+    /// f24, or a 0x164's s1 f8 from its use's end (`FUN_14063b1b0`, `FUN_14075cd50`).
     pub cooldown: Duration,
-    /// Whether a mob uses it on the engine (`crate::ability_entities`), drawn or picked: its
-    /// sequence's every ability a mob's use the engine runs whole, with its swing read, its shots
-    /// read whole ([`libretrv_content::tables::ShotTimes::whole`]) or its 0x164's states read,
-    /// each key its states fire run whole ([`Readiness::of_brain_use`], [`CreatureKeys::runs`]),
-    /// and each creature its chain bears as a mob ([`Prefabs::reach_mob`]) one of the roster's,
-    /// which alone can be born; else it lands as above (ours, the gate per sequence).
+    /// Whether a mob uses it on the engine (`crate::ability_entities`), drawn or picked. Every
+    /// ability of its sequence is a mob's use the engine runs whole. That use has its swing read,
+    /// its shots read whole ([`libretrv_content::tables::ShotTimes::whole`]) or its 0x164's
+    /// states read. Each key its states fire is run whole ([`Readiness::of_brain_use`],
+    /// [`CreatureKeys::runs`]). Each creature its chain bears as a mob ([`Prefabs::reach_mob`])
+    /// is one of the roster's, which alone can be born. Else it lands as above (the gate per
+    /// sequence).
     pub engine: bool,
-    /// Whether it aims at nothing, a 0x10E with no 0x1B0 of its own: its sequence goes on to it
-    /// when its target is lost (ours).
+    /// Whether it aims at nothing (a 0x10E with no 0x1B0 of its own): its sequence goes on to it
+    /// when its target is lost.
     pub aimless: bool,
 }
 
@@ -669,12 +617,12 @@ pub struct BossMove {
 /// spawn's mob.
 #[derive(Debug, Clone, PartialEq)]
 pub struct BossSequence {
-    /// f2; 0, never drawn, for one holding a swing whose state its creature's set lacks (FACT
-    /// `FUN_14076dda0`).
+    /// f2; 0, never drawn, for one holding a swing whose state its creature's set lacks
+    /// (`FUN_14076dda0`).
     pub weight: u32,
     /// f4, what must hold for its draw.
     pub condition: Option<Condition>,
-    /// Its first ability's 0x11E shape, which must find the target where it stands
+    /// Its first ability's 0x11E shape, which must find the target where the target is
     /// (`Sim::gate_anchors`); `None` always finds it.
     pub gate: Option<BrainShape>,
     /// Its first ability, whose 0x11E gate of no shape, `Shoot`, `Throw` or `finder`, must find
@@ -691,45 +639,40 @@ pub struct BossPlan {
     pub sequences: Vec<BossSequence>,
     /// 0x56 f3: seconds between draws, times its stat 24.
     pub action: f32,
-    /// 0x56 f6 + 10: it takes a target this near (FACT `FUN_14061de30`); ours for its first one
-    /// too, which `idlewander` may take within f6 alone (INFERRED).
+    /// 0x56 f6 + 10: it takes a target this near (`FUN_14061de30`); trvd uses it for its first
+    /// one too, which `idlewander` may take within f6 alone.
     pub search: f32,
     /// 0xDE f2: how often it takes the nearest player anew.
     pub retarget: Duration,
     /// 0xDE f0: it backs away from a target nearer.
     pub near: f32,
-    /// 0x56 f13: the share of its speed it backs away at, facing its way, its flee path's next
-    /// cell (FACT `FUN_140613240`, speed mode 4; `FUN_140612780`, `FUN_140705120`).
+    /// 0x56 f13: the share of its speed it backs away at, facing its direction of travel toward its
+    /// flee path's next cell (`FUN_140613240`, speed mode 4; `FUN_140612780`, `FUN_140705120`).
     pub back: f32,
     /// It holds within this of a moving target, and within its reach of a standing one:
-    /// √(reach² − 0.3 × (reach² − f0²)) (FACT `FUN_140613750`).
+    /// sqrt(reach^2 - 0.3 * (reach^2 - f0^2)) (`FUN_140613750`).
     pub hold: f32,
-    /// Its prefab holds [`STAY_IN_COMBAT`]; a roster birth gives up as one without (ours, where
-    /// FACT `FUN_140612f90` stops its give-up's clock: the tower's roster spider walks home).
+    /// Its prefab holds [`STAY_IN_COMBAT`]; a roster birth gives up as one without (where
+    /// `FUN_140612f90` stops its give-up's clock: the tower's roster spider walks home).
     pub stays: bool,
     /// A `throwerBasic`'s 0xDE f3: the chance at a pick that it backs off ([`BACK_OFF`]); it holds
     /// within f1 of any target.
     pub throws: Option<f32>,
-    /// A `shooterBasic`'s moves, the firefly's by its 0xDE f0, f1 and f3, walking at 0x56 f13 (FACT
-    /// `FUN_140613240` backing off; the firefly's OBSERVED ×0.4 circling is its f13 too).
+    /// A `shooterBasic`'s moves, the firefly's by its 0xDE f0, f1 and f3, walking at 0x56 f13
+    /// (`FUN_140613240` backing off; the firefly's seen * 0.4 circling is its f13 too).
     pub shoots: Option<Tactics>,
-    /// Its brain's give-up state is `return` (FACT `FUN_14074daf0`, `FUN_14074f1a0`: a
+    /// Its brain's give-up state is `return` (`FUN_14074daf0`, `FUN_14074f1a0`: a
     /// `meleeBasic`'s or `shooterBasic`'s state 6): past its leash it walks back to where it took
-    /// its target, then takes the nearest player anew (ours, the roster's walk home).
+    /// its target, then takes the nearest player anew (the roster's walk home).
     pub returns: bool,
-    /// A zone spawn's `meleeBasic`'s: its next draw comes [`BossPlan::action`] after its use's
-    /// end, not after its draw (OBSERVED 103-463 capture: the pinmen's slams 3.04 s
-    /// apart in 8 of 19 gaps, the rest retries, and a swipe to a slam 1.66 s; INFERRED the brain's
-    /// rule, as the pinfae, a `shooterBasic`, drew every 2.02 s from their draws).
+    /// Set for a zone spawn's `meleeBasic`: its next draw comes [`BossPlan::action`] after its
+    /// use's end, not after its draw. The brain's rule is a guess.
     pub from_end: bool,
-    /// A roster birth's, a `meleeBasic`'s: its draw timer re-arms as a Titan's
-    /// (`Brain::rearm_draws`; OBSERVED the roster's basic uses 1.31 to 1.34 s apart, 9 gaps of 6
-    /// kinds), its take and its picks leave its home at its spawner's, and its first target is
-    /// within its seed's search (OBSERVED 8 of 9 returns to the home block, idle aggro at
-    /// 13.6 at most).
+    /// Set for a roster birth's `meleeBasic`: its draw timer re-arms as a Titan's does
+    /// (`Brain::rearm_draws`; the roster's basic uses were seen 1.31 to 1.34 s apart, over 9 gaps
+    /// of 6 kinds).
     pub roster: bool,
-    /// Its 0x270 phases' ways on, by phase; `None` without 0x270. It is born in phase 0
-    /// (INFERRED).
+    /// Its 0x270 phases' ways on, by phase; `None` without 0x270. It is born in phase 0.
     pub phases: Option<Vec<Vec<BossWay>>>,
     /// A `meleeBoss`'s `idlewander`, its state past its leash; `None` for any other brain.
     pub wander: Option<Wander>,
@@ -743,21 +686,17 @@ impl BossPlan {
     }
 }
 
-/// A `meleeBoss`'s `idlewander` (FACT SW exe reads row 18): each AI `wander_think`
-/// it walks to a random point within [`WANDER_RADIUS`] with chance [`WANDER_WALKS`], standing
-/// within [`WANDER_REACHED`] of it, else stands, turning with chance [`WANDER_TURNS`]. A walk
-/// thinks nothing until it stands (INFERRED, the walk step `FUN_14061cd00`), one a block stops
-/// stands there, and its next think comes a `wander_think` after it stands (ours).
+/// A `meleeBoss`'s `idlewander` (SW exe reads row 18).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Wander {
-    /// 0x56 f6: it takes a target this near (INFERRED `FUN_14077a590`).
+    /// 0x56 f6: it takes a target this near.
     pub sight: f32,
-    /// 0x56 f12: the share of its speed it walks at (FACT `FUN_14061ca00`, `FUN_14077af10`).
+    /// 0x56 f12: the share of its speed it walks at (`FUN_14061ca00`, `FUN_14077af10`).
     pub pace: f32,
 }
 
 /// A way on from a `meleeBoss`'s phase ([`PhaseWay`]): to `next` when its condition holds on it,
-/// or when its use of the ability in slot `used` ends (INFERRED); with neither, never.
+/// or when its use of the ability in slot `used` ends; with neither, never.
 #[derive(Debug, Clone, PartialEq)]
 pub struct BossWay {
     /// The phase it leads to.
@@ -787,70 +726,59 @@ impl BossWay {
     }
 }
 
-/// The tag that keeps a mob's attack state from giving up by time (FACT `FUN_140612f90`).
+/// The tag that keeps a mob's attack state from giving up by time (`FUN_140612f90`).
 pub const STAY_IN_COMBAT: &str = "stay in combat";
 
-/// A `meleeBoss` with no target thinks this often (FACT `FUN_140613300`).
+/// A `meleeBoss` with no target thinks this often (`FUN_140613300`).
 pub const NO_TARGET_THINK: Duration = Duration::from_millis(750);
 
 /// The bit of a mob's 0x56 f17 turn word its played state's `rotate_off` sets and its
-/// `rotate_on` clears (FACT `FUN_14077ae10`).
+/// `rotate_on` clears (`FUN_14077ae10`).
 pub const ROTATE_OFF: u32 = 1;
 
-/// The bit of that word a prefab tagged [`NO_ROTATE_TAG`] holds from its birth (FACT
-/// `FUN_14077bff0`).
+/// The bit of that word a prefab tagged [`NO_ROTATE_TAG`] holds from its birth
+/// (`FUN_14077bff0`).
 pub const NO_ROTATE: u32 = 1 << 3;
 
 /// The tag of a mob that never turns.
 pub const NO_ROTATE_TAG: &str = "norotate";
 
-/// One of this many of those thinks steps (FACT `FUN_140613300`, `FUN_140905e00(5)`).
+/// One of this many of those thinks steps (`FUN_140613300`, `FUN_140905e00(5)`).
 pub const NO_TARGET_STEP: f32 = 5.0;
 
-/// A think of [`Wander`] walks with this chance, its f1 (FACT `FUN_14061cbb0`; `meleeBoss` keeps
+/// A think of [`Wander`] walks with this chance, its f1 (`FUN_14061cbb0`; `meleeBoss` keeps
 /// `idlewander`'s defaults).
 pub const WANDER_WALKS: f32 = 0.2;
 
-/// A think of [`Wander`] that stands turns with this chance, its f2 (FACT `FUN_14061cbb0`).
+/// A [`Wander`] think that stands still turns with this chance, its f2 (`FUN_14061cbb0`).
 pub const WANDER_TURNS: f32 = 0.1;
 
-/// A walk of [`Wander`] goes to a random point this near, its f0 (FACT `FUN_14061cbb0`).
+/// A walk of [`Wander`] goes to a random point this near, its f0 (`FUN_14061cbb0`).
 pub const WANDER_RADIUS: f32 = 5.0;
 
-/// A walk of [`Wander`] stands this near its point, √0.1 (FACT `FUN_14061cd00`).
+/// A [`Wander`] walk stops this near its point, sqrt(0.1) (`FUN_14061cd00`).
 pub const WANDER_REACHED: f32 = 0.316_227_77;
 
 /// A thrower backs off from a target nearer than its 0xDE f0 for at most this, then picks again
-/// (FACT `FUN_14061b180`); it picks every [`TACTIC_PERIOD`] (FACT `FUN_140612be0`).
+/// (`FUN_14061b180`); it picks every [`TACTIC_PERIOD`] (`FUN_140612be0`).
 pub const BACK_OFF: Duration = Duration::from_secs(2);
 
-/// The brain whose attack state is `throwattack` (FACT `FUN_14074f380`).
+/// The brain whose attack state is `throwattack` (`FUN_14074f380`).
 const THROWER_BRAIN: &str = "throwerBasic";
 
 /// The brains whose state 6 is `return` ([`BossPlan::returns`]).
 const RETURN_BRAINS: [&str; 2] = ["meleeBasic", "shooterBasic"];
 
-/// What a mob's brain class, 0xDE f0, lets it do beside its attack ([`MobKind::stance`]). The
-/// client builds a brain's states from its class (FACT `FUN_14074f4a0` for `turret`,
-/// `FUN_14074de00` for `immobile`); a delve's births carried those states (OBSERVED delves
-/// capture: the spitsFire turrets' `idleimmobilehostile` and `shootattackimmobile`, 100 of 100;
-/// the NPCs' `idleimmobile` and `emote`, Pell's 9 of 9 and the cannot-advance one's 1 of 1).
+/// What a mob's brain class, 0xDE f0, lets it do beside its attack ([`MobKind::stance`]).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum Stance {
     /// It walks: it wanders, chases, backs off and walks home (every other brain).
     #[default]
     Walks,
-    /// A `turret`'s: it never steps. It turns to its target alone and attacks from where it
-    /// stands, within its gate's reach ([`MobKind::of`]); with no target it neither turns nor
-    /// steps; it drops a target when no player is within its search, and gives up where it
-    /// stands (FACT `FUN_14077a140`; `FUN_140619360`: its attack state turns only to its target
-    /// and has no move step; no `return` state). Its sheet holds no walking slow (OBSERVED: 118
-    /// of 118 turrets' activations without 0x0E).
+    /// A `turret`'s stance: it never steps.
     Turret,
-    /// An `immobile`'s, where its birth keeps its brain's states, a delve's ([`Stance::roster`]):
-    /// no attack state, so it never takes a target, steps, turns or attacks, and a hit does not
-    /// provoke it (FACT `FUN_14074de00`: `idleimmobile` and `emote` alone). Its sheet holds no
-    /// walking slow (OBSERVED: 10 of 10 NPCs' activations without 0x0E).
+    /// An `immobile`'s stance, where its birth keeps its brain's states, as in a delve
+    /// ([`Stance::roster`]).
     Immobile,
 }
 
@@ -871,11 +799,10 @@ impl Stance {
         self == Self::Walks
     }
 
-    /// The stance of a roster birth of this brain ([`MobKind::all`]). trvd tells a roster birth
-    /// the mob states (`idlewander`, its attack, `heal`, `return`; OBSERVED hub captures, the
-    /// greybox hoppets among them, whose prefab's brain is `immobile`), so an `immobile` brain
-    /// walks and fights there as a mob; a `turret` still stands, its class having no move step
-    /// (FACT `FUN_140619360`). A delve birth keeps its brain's own ([`crate::delves::births`]).
+    /// Returns the stance of a roster birth of this brain ([`MobKind::all`]). trvd sends a roster
+    /// birth the mob states (`idlewander`, its attack, `heal`, `return`). That was seen in hub
+    /// captures, among them the greybox hoppets, whose prefab's brain is `immobile`. So an
+    /// `immobile` brain walks and fights there as a mob.
     #[must_use]
     pub fn roster(self) -> Self {
         match self {
@@ -885,11 +812,11 @@ impl Stance {
     }
 }
 
-/// How far a `turret`'s first ability's gate finds a target from where it stands: the extent of
-/// its 0x11E shape, else of its gate finder's (FACT `FUN_140619360`: its attack state uses its
-/// sequence once the gate finds its target; ours the extent from its feet, its bone's offset left
-/// out: 4 for the spitsFire turret's capsule and the blastflowers' sphere). `None` for one of no
-/// shaped gate.
+/// Returns how far a `turret`'s first ability gate finds a target from where the turret is.
+/// That is the extent of its 0x11E shape, otherwise of its gate finder's shape
+/// (`FUN_140619360`). Its attack state uses its sequence once the gate finds its target. trvd
+/// measures the extent from the turret's feet, leaving out its bone's offset: 4 for the
+/// spitsFire turret's capsule and the blastflowers' sphere. `None` when the gate has no shape.
 fn gate_reach(prefab: &Prefab, prefabs: &Prefabs) -> Option<f32> {
     let first = prefabs.get(prefab.sequences.first()?.abilities.first()?)?;
     let gate = first.brain_shape.as_ref().map(|gate| gate.shape.extent());
@@ -905,7 +832,7 @@ fn gate_reach(prefab: &Prefab, prefabs: &Prefabs) -> Option<f32> {
         .filter(|reach| reach.is_finite() && *reach > 0.0)
 }
 
-/// How many halvings find where a drive's box leaves the ground ([`Brain::drive`]; ours, to a
+/// How many halvings find where a drive's box leaves the ground ([`Brain::drive`], to a
 /// 256th of its way).
 const EDGE_STEPS: usize = 8;
 
@@ -917,15 +844,13 @@ pub struct MobKind {
     pub attack: MobAttack,
     /// Its collision box.
     pub bounds: [f32; 3],
-    /// Its gravity.
     pub gravity: f32,
     /// Its melee reach ([`MobSeed::reach`]).
     pub reach: f32,
     /// A boss's moves ([`BossMove`]), its sequences' first, or the one move thrown on the engine
     /// of a mob of one sequence and no plan; empty for any other mob.
     pub moves: Vec<BossMove>,
-    /// A `meleeBoss`'s, a `meleeBasic`'s or a `throwerBasic`'s brain, which a roster birth draws
-    /// by.
+    /// The brain of a `meleeBoss`, `meleeBasic` or `throwerBasic`, which a roster birth draws by.
     pub plan: Option<Arc<BossPlan>>,
     /// Another brain's, whose every sequence runs on the engine, which a zone spawn's birth draws
     /// by (`MobSeed::zoned`).
@@ -935,7 +860,7 @@ pub struct MobKind {
     /// Its prefab's body, when its rigid body 0x0A is a capsule or a box, or a compound's shapes
     /// in its skeleton's rest pose ([`MobSeed::body`]).
     pub body: Option<Body>,
-    /// Its ability's hit (a shooter's, its bullet's), which its swing is.
+    /// Its ability's hit (for a shooter, its bullet's hit), which is what its swing deals.
     pub hit: Option<DamageInfo>,
     /// Whether it walks ([`CreatureKeys::walks`]).
     pub walks: bool,
@@ -952,18 +877,18 @@ pub type KindTables<'a> = (
     &'a CreatureShots,
 );
 
-/// The thrower component, which a boss's thrown move's ability holds (FACT, the install:
+/// The thrower component, which a boss's thrown move's ability holds (the install:
 /// `abilities/NPC/spike_bomb`).
 const THROWER: u64 = 0x72;
 
-/// The entity kind of a creature's prefab, a mob's among them (OBSERVED: 1,619 of the 1,629 npc
-/// prefabs, and every full-form npc spawn, docs/research/s7-mob-assets.md sections 1.3 and 2).
+/// The entity kind of a creature's prefab, a mob's among them.
 pub const CREATURE_KIND: u8 = 0x58;
 
 impl MobKind {
-    /// The kind of each mob of `data`'s roster whose prefab in `prefabs` is a creature's: the
-    /// mobs the world spawns, each in its roster stance ([`Stance::roster`]). trvd's births check more of a prefab (its components and counts),
-    /// and its startup warns of a mob of a kind whose birth it refuses, which no player would see.
+    /// The kind of each mob of `data`'s roster whose prefab in `prefabs` is a creature's. These are
+    /// the mobs the world spawns, each in its roster stance ([`Stance::roster`]). trvd's births
+    /// check more of a prefab (its components and counts). Its startup warns of a mob of a kind
+    /// whose birth it refuses, which no player would see.
     #[must_use]
     pub fn all(
         data: &Data,
@@ -986,17 +911,17 @@ impl MobKind {
             .collect()
     }
 
-    /// The kind of `mob` born from `prefab`: its attack, from afar ([`Ranged::of`]) when the data
-    /// gives it a shot, its prefab's behaviour is `shooterBasic` and its ability's shooter a speed,
-    /// a life and a first bullet with a projectile, else in melee; its box and gravity
-    /// ([`MOB_BOUNDS`] and [`MOB_GRAVITY`] where the prefab has no bounds or transform; a transform
-    /// without f3 gives the schema's −10, as the client reads it); its `meleeBasic` or `meleeBoss`
-    /// reach (f1, which both copy into their attack state, FACT `FUN_14074daf0`, `FUN_14074d7d0`),
-    /// a `turret`'s its first ability's gate's, its brain's [`Stance`], the prefab itself, for a
-    /// prefab of more than one ability sequence a boss's moves ([`BossMove`]), and a `meleeBoss`'s
-    /// or a `meleeBasic`'s brain ([`BossPlan`], its uses timed by `swings` and `shots`, and a timed
-    /// use's states by `keys`, whose keys are its work), and another brain's for a zone spawn's
-    /// births.
+    /// The kind of `mob` born from `prefab`. Its attack is from afar ([`Ranged::of`]) when the data
+    /// gives it a shot and its prefab's behaviour is `shooterBasic`. Its ability's shooter must
+    /// also have a speed, a life and a first bullet with a projectile. Else it attacks in melee. It
+    /// holds its box and gravity, with [`MOB_BOUNDS`] and [`MOB_GRAVITY`] where the prefab has no
+    /// bounds or transform. A transform without f3 gives the schema's -10, as the client reads it.
+    /// It holds its `meleeBasic` or `meleeBoss` reach (f1, which both copy into their attack state,
+    /// `FUN_14074daf0`, `FUN_14074d7d0`), or for a `turret` its first ability's gate's. It holds
+    /// its brain's [`Stance`] and the prefab itself. For a prefab of more than one ability sequence
+    /// it holds a boss's moves ([`BossMove`]). It holds a `meleeBoss`'s or a `meleeBasic`'s brain
+    /// ([`BossPlan`], its uses timed by `swings` and `shots`, and a timed use's states by `keys`,
+    /// whose keys are its work). It also holds another brain's for a zone spawn's births.
     #[must_use]
     pub fn of(
         mob: &crate::data::Mob,
@@ -1010,7 +935,7 @@ impl MobKind {
         let reach = behaviour
             .filter(|behaviour| behaviour.is("meleeBasic") || behaviour.is("meleeBoss"))
             .map_or(Behaviour::DEFAULT.reach, |melee| melee.reach);
-        // A turret attacks from where it stands, as far as its gate finds its target.
+        // A turret attacks from where it is, as far as its gate finds its target.
         let gate = (stance == Stance::Turret).then(|| gate_reach(prefab, prefabs));
         let reach = gate.flatten().unwrap_or(reach);
         // Each sequence's abilities in turn: every ability has a slot, so they line up.
@@ -1082,7 +1007,7 @@ impl MobKind {
             Vec::new()
         };
         // One sequence's move thrown on the engine, which a mob of no plan shoots or throws as a
-        // mob of moves picks them rather than swing its plain attack (ours: a `shooterBasic`'s
+        // mob of moves picks them rather than swing its plain attack (a `shooterBasic`'s
         // roster birth, which does not draw).
         let single = match &sequences[..] {
             [only] => only
@@ -1139,9 +1064,8 @@ impl MobKind {
             }
         });
         // A roster birth draws as a `meleeBoss`, a `meleeBasic` or a `throwerBasic`, its period
-        // from its draw (OBSERVED aw and na: lair and mini bosses' uses f3 × stat 24 apart from
-        // draw to draw, 13 gaps at 1.3 s and 5 at 2.0 s, the mushroom cave boss's throws among
-        // them), a zone spawn's where whole.
+        // from its draw, a zone spawn's where whole. Lair and mini bosses' uses come f3 * stat
+        // 24 apart from draw to draw.
         let zone_plan = (plan.clone()).filter(|_| !boss && whole).map(Arc::new);
         let (roster, from_end) = (!boss, false);
         let plan = plan.filter(|_| boss || melee || throws.is_some());
@@ -1200,20 +1124,20 @@ impl MobKind {
 }
 
 /// Within this of a moving target a mob of `reach` that backs off nearer than `near` holds:
-/// √(reach² − 0.3 × (reach² − near²)) (FACT `FUN_140613750`).
+/// sqrt(reach^2 - 0.3 * (reach^2 - near^2)) (`FUN_140613750`).
 fn hold(reach: f32, near: f32) -> f32 {
     (reach * reach - HOLD_SHARE * (reach * reach - near * near)).sqrt()
 }
 
-/// A boss's moves from `prefab`'s ability sequences ([`BossMove`]), each sequence's abilities in
-/// turn in their slots, its int their weight: one of the basic attack (`mob`'s, data/mobs.yaml's
-/// `ability`, where a sequence holds it, else slot 0's but for a `meleeBoss`, so that the roster
-/// bosses keep their tuning) its basic move (its melee `reach`, the area and delay of its hit);
-/// the others thrown when their prefab throws or shoots (a thrower
-/// 0x72, a shooter 0xBA or a projectile 0xAE, FACT the install), else strong (`data`'s boss
-/// moves); each move's power its ability's damage against the basic attack's, where `attacks`
-/// gives both, else the data's, within 0.5 to 4; its use's end and cooldown by `swings` and the
-/// prefab ([`BossMove`]).
+/// A boss's moves from `prefab`'s ability sequences ([`BossMove`]). Each sequence's abilities go
+/// in turn in their slots, and its int is their weight. One move is of the basic attack:
+/// `mob`'s, data/mobs.yaml's `ability`, where a sequence holds it. Else it is slot 0's, but for
+/// a `meleeBoss`, so that the roster bosses keep their tuning. That one is its basic move (its
+/// melee `reach`, the area and delay of its hit). The others are thrown when their prefab throws
+/// or shoots (a thrower 0x72, a shooter 0xBA or a projectile 0xAE, the install), else strong
+/// (`data`'s boss moves). Each move's power is its ability's damage against the basic attack's,
+/// where `attacks` gives both, else the data's, within 0.5 to 4. Its use's end and cooldown come
+/// by `swings` and the prefab ([`BossMove`]).
 fn boss_moves(
     mob: &crate::data::Mob,
     prefab: &Prefab,
@@ -1325,19 +1249,20 @@ fn boss_moves(
         .collect()
 }
 
-/// When `creature`'s use of `used`'s throw ends, its state read: at its `interruptible` once its
-/// `throw` has fired (FACT `LAB_1407aa750`); `None` for a state of neither, which holds its use.
+/// Returns when `creature`'s use of `used`'s throw ends, from its state: at its `interruptible`
+/// once its `throw` has fired (`LAB_1407aa750`). `None` for a state with neither, which holds its
+/// use.
 fn throw_ends(keys: &CreatureKeys, creature: &Prefab, used: &Prefab) -> Option<f32> {
     let times = keys.get(&creature.path, &used.thrower.as_deref()?.state)?;
     let [throw, end] = THROW_EVENTS.map(|event| times.first(event));
     Some(throw?.max(end?))
 }
 
-/// When `creature`'s use of `used`'s spawn pattern spawns and when it ends, its state read: it
-/// spawns at the state's `hit_begin`, else at its `interruptible` (FACT `FUN_1407966b0`: events 0
-/// and 3), at its begin for one of no state (FACT `FUN_140796990`), and ends at its
-/// `interruptible`, else at its state's end, not before it spawned (ours, as a mob's use is
-/// released at it); `None` for a state of neither key.
+/// When `creature`'s use of `used`'s spawn pattern spawns and when it ends, its state read. It
+/// spawns at the state's `hit_begin`, else at its `interruptible` (`FUN_1407966b0`: events 0
+/// and 3), and at its begin for one of no state (`FUN_140796990`). It ends at its
+/// `interruptible`, else at its state's end, not before it spawned (as a mob's use is released
+/// at it). `None` for a state of neither key.
 pub(crate) fn pattern_times(
     keys: &CreatureKeys,
     creature: &str,
@@ -1354,8 +1279,9 @@ pub(crate) fn pattern_times(
     Some((spawns, end.unwrap_or(whole).max(spawns)))
 }
 
-/// The latest `creature`'s use of `used`'s leap ends, its states read: at its landing's hit after
-/// its jump and its flight's [`leap::LEAP_LONGEST`] (FACT `FUN_14075d820`, `FUN_14075bfc0`).
+/// Returns the latest time `creature`'s use of `used`'s leap ends, from its states: at its
+/// landing's hit after its jump and its flight's [`leap::LEAP_LONGEST`] (`FUN_14075d820`,
+/// `FUN_14075bfc0`).
 fn leap_ends(keys: &CreatureKeys, creature: &Prefab, used: &Prefab) -> Option<f32> {
     let [begin, flight, landing] = &used.leap.as_deref()?.states;
     let jump = keys.get(&creature.path, begin)?.first(LEAP_EVENTS[0])?;
@@ -1364,16 +1290,14 @@ fn leap_ends(keys: &CreatureKeys, creature: &Prefab, used: &Prefab) -> Option<f3
     Some(jump + leap::LEAP_LONGEST + hit)
 }
 
-/// When `creature`'s use of the self-cast `cast` ends: at its state's [`INTERRUPTIBLE`] (FACT
-/// `FUN_1407426d0`, with f11 false, [`libretrv_content::tables::SelfCast::runs_on_mob`]).
+/// When `creature`'s use of the self-cast `cast` ends: at its state's [`INTERRUPTIBLE`]
+/// (`FUN_1407426d0`, with f11 false, [`libretrv_content::tables::SelfCast::runs_on_mob`]).
 fn cast_ends(keys: &CreatureKeys, creature: &Prefab, cast: &SelfCast) -> Option<f32> {
     keys.get(&creature.path, &cast.state)?.first(INTERRUPTIBLE)
 }
 
-/// What a mob is where it is born, which its tier's stats scale by (mob_tiers.yaml's `roles`,
-/// [`TierStats::of`]). The official server's rule for a spawn's role was not found (UNKNOWN);
-/// trvd's is each caller's, from the births' tags. Data names a role as mob_tiers.yaml's `roles`
-/// do (`mini_boss`).
+/// What a mob is where it is born, which scales its tier's stats (`roles` in mob_tiers.yaml,
+/// [`TierStats::of`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum MobRole {
@@ -1388,8 +1312,8 @@ pub enum MobRole {
     /// A lair's boss, any dungeon's boss but a large one's, a Shadow Titan (until the Titans take
     /// their own table).
     Boss,
-    /// A large dungeon's boss (INFERRED from the births' tags: `elite boss dungeon killquest
-    /// quest` and a trophy tag).
+    /// A large dungeon's boss, whose births carry `elite boss dungeon killquest quest` and a
+    /// trophy tag.
     DungeonBoss,
     /// A world boss (`affixes elite worldboss`): an open-ground mob promoted or of a world boss's
     /// prefab ([`crate::spawner::SpawnLayers::birth`]).
@@ -1405,7 +1329,7 @@ pub enum MobRole {
 
 impl MobRole {
     /// The boss of a dungeon of `class`: a large dungeon's [`MobRole::DungeonBoss`], any other's
-    /// [`MobRole::Boss`] (INFERRED).
+    /// [`MobRole::Boss`].
     #[must_use]
     pub fn boss_of(class: crate::dungeons::KitClass) -> Self {
         if class == crate::dungeons::KitClass::Large {
@@ -1438,9 +1362,8 @@ impl MobRole {
     }
 }
 
-/// The stats a tiered mob's birth tells over mobs.yaml's `birth_stats` ([`TierStats::told`]):
-/// PhysicalDamage, SpellDamage, Stability and stat 12 (OBSERVED: every official birth told its
-/// tier's).
+/// The stats a tiered mob's birth sends on top of `birth_stats` in mobs.yaml ([`TierStats::told`]):
+/// PhysicalDamage, SpellDamage, Stability and stat 12 (every official birth sent its tier's).
 pub const TIER_TOLD: [usize; 4] = [
     crate::combat::PHYSICAL_DAMAGE,
     crate::combat::SPELL_DAMAGE,
@@ -1452,23 +1375,19 @@ pub const TIER_TOLD: [usize; 4] = [
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct TierStats {
     /// The zone level its numbers are of: the world's, clamped to the table, or Novice's for an
-    /// `untiered` prefab, which its birth tells in 0x56 f10 (OBSERVED: every tiered world's npc
-    /// births, aw 5,781 and na 210; the untiered ones 0).
+    /// `untiered` prefab. Its birth tells it in 0x56 f10, as every official npc birth in a
+    /// tiered world does; untiered ones send 0.
     pub level: u8,
     /// Its health at birth.
     pub max_health: f64,
     /// Its stats: its level's physical and spell damage, stability and Dark, its stat 12 by its
-    /// level, prefab and role, its incoming factor at 1.
+    /// level, prefab and role, and its incoming factor at 1.
     pub stats: CombatStats,
 }
 
 impl TierStats {
-    /// A mob of `role` with `prefab` at zone level `level` (mob_tiers.yaml): the level's row (level
-    /// 0's for an `untiered` prefab, level 15's past it), its health the row's times the prefab's
-    /// health factor plus the role's `health_add`, its stat 12 the row's times the prefab's and
-    /// the role's damage factors, its stats 0, 1 and 6 the row's, and 40 the row's times the
-    /// role's Dark factor. A prefab no row fits, or
-    /// none, has factors 1 and 1.
+    /// Returns the stats of a mob of `role` with `prefab` at zone level `level` (mob_tiers.yaml),
+    /// from the level's row (level 0's for an `untiered` prefab, level 15's past it).
     #[must_use]
     pub fn of(data: &Data, level: u8, role: MobRole, prefab: Option<&Prefab>) -> Self {
         let tiers = data.mob_tiers();
@@ -1498,9 +1417,9 @@ impl TierStats {
         }
     }
 
-    /// The stats of its sheet its birth tells over mobs.yaml's `birth_stats` ([`MobSeed::told`]):
-    /// [`TIER_TOLD`], and its Dark where it has any (ours: the official births of levels 0 to 12
-    /// told none, OBSERVED, and carried none).
+    /// Returns the stats of its sheet that its birth sends on top of `birth_stats` in mobs.yaml
+    /// ([`MobSeed::told`]): [`TIER_TOLD`], plus its Dark where it has any (the official births of
+    /// levels 0 to 12 sent none, seen, and carried none).
     pub fn told(&self) -> impl Iterator<Item = usize> {
         let dark = self.stats.stat(crate::combat::DARK) > 0.0;
         TIER_TOLD
@@ -1549,8 +1468,8 @@ impl MobSeed {
         }
     }
 
-    /// Its 0x56 f17 turn word at birth: [`NO_ROTATE`] for one tagged [`NO_ROTATE_TAG`], by its
-    /// prefab or its own tags (FACT `FUN_14077bff0`), else 0.
+    /// Returns its 0x56 f17 turn word at birth: [`NO_ROTATE`] when its prefab or its own tags carry
+    /// [`NO_ROTATE_TAG`] (`FUN_14077bff0`), otherwise 0.
     #[must_use]
     pub fn turn_word(&self) -> u32 {
         let tags = self.prefab.iter().flat_map(|prefab| &prefab.tags);
@@ -1559,12 +1478,12 @@ impl MobSeed {
         if never_turns { NO_ROTATE } else { 0 }
     }
 
-    /// This seed born of a zone spawn (`crate::ability_entities`): with no `meleeBoss` brain, a
+    /// This seed born of a zone spawn (`crate::ability_entities`). With no `meleeBoss` brain, a
     /// roster birth's dropped ([`BossPlan::roster`]), it draws by `plan`, its kind's
-    /// [`MobKind::zone_plan`] (ours), a thrower holding within its f1, else only chases
-    /// ([`MobAttack::Chase`]), closing to its hold of its reach, either rather than to a place
-    /// round its target (FACT `FUN_140613750`); with [`STAY_IN_COMBAT`] it never gives up by time
-    /// (FACT `FUN_140612f90`).
+    /// [`MobKind::zone_plan`], a thrower holding within its f1. Else it only chases
+    /// ([`MobAttack::Chase`]), closing to its hold of its reach. Either closes to that rather
+    /// than to a place round its target (`FUN_140613750`). With [`STAY_IN_COMBAT`] it never
+    /// gives up by time (`FUN_140612f90`).
     #[must_use]
     pub(crate) fn zoned(mut self, plan: Option<&Arc<BossPlan>>) -> Self {
         if self.plan.take_if(|plan| plan.roster).is_some() {
@@ -1587,13 +1506,10 @@ impl MobSeed {
         self
     }
 
-    /// This seed with its kind: its attack, its box, its reach, its brain's stance (one that
-    /// stands never walks), its prefab, its body, its swing
-    /// (its attack's [`DamageInfo`] whole, [`MobKind::hit`]), a boss's moves, a `meleeBoss`'s or
-    /// `meleeBasic`'s brain with its search, hold and give-up, and its prefab's stats (0x0E)
-    /// under its own MaxHealth, PhysicalDamage, SpellDamage and the stats it tells
-    /// ([`MobSeed::told`], a tier's Dark; FACT: the Titans' and the roster's hold stats 11, 12,
-    /// 24, 45 and 46 at 1), stat 27 at 1 where they give 0.
+    /// Returns this seed with its kind: its attack, box, reach, brain stance (a mob that stands
+    /// still never walks), prefab and body. Also its swing (its attack's whole [`DamageInfo`],
+    /// [`MobKind::hit`]), a boss's moves, and a `meleeBoss` or `meleeBasic` brain with its search,
+    /// hold and give-up.
     #[must_use]
     pub fn with_kind(self, kind: &MobKind) -> Self {
         let mut seed = self
@@ -1629,8 +1545,8 @@ impl MobSeed {
             let most = seed.max_health as f32;
             values[crate::stats::MAX_HEALTH] = most;
         }
-        // Its bullets fly at their shooter's speed (ours; OBSERVED: the official births set
-        // stat 27 to 1, mobs.yaml's `birth_stats`).
+        // Its bullets fly at their shooter's speed: official births set stat 27
+        // to 1 (mobs.yaml's `birth_stats`).
         if values[PROJECTILE_SPEED] == 0.0 {
             values[PROJECTILE_SPEED] = 1.0;
         }
@@ -1639,9 +1555,9 @@ impl MobSeed {
     }
 
     /// This seed drawing by `plan`, with its search, hold and give-up, and a Titan's steer
-    /// period; a roster birth ([`BossPlan::roster`]) keeps its AI's search for its first target
-    /// and its give-up ([`BossPlan::stays`]), and closes to its
-    /// hold with no place round its target (FACT `FUN_140613750`, as [`MobSeed::zoned`]).
+    /// period. A roster birth ([`BossPlan::roster`]) keeps its AI's search for its first target
+    /// and its give-up ([`BossPlan::stays`]). It closes to its hold with no place round its
+    /// target (`FUN_140613750`, as [`MobSeed::zoned`]).
     fn draws(&mut self, plan: &Arc<BossPlan>) {
         self.near = plan.near;
         if plan.roster {
@@ -1659,9 +1575,9 @@ impl MobSeed {
         self.plan = Some(Arc::clone(plan));
     }
 
-    /// This seed's brain with `f6` as its 0x56 f6 (a Pinnacle's Titan's, shadow_tower.yaml's
-    /// `search`): it takes a target within `f6` plus 10 (`SEARCH_MARGIN`), and in its `idlewander`
-    /// within `f6` alone ([`BossPlan::search`], [`Wander::sight`]).
+    /// Returns this seed with `f6` as its brain's 0x56 f6 (a Pinnacle Titan's, `search` in
+    /// shadow_tower.yaml). It takes a target within `f6` plus 10 (`SEARCH_MARGIN`), and within `f6`
+    /// alone in its `idlewander` ([`BossPlan::search`], [`Wander::sight`]).
     #[must_use]
     pub fn searching(mut self, f6: f32) -> Self {
         if let Some(plan) = &self.plan {
@@ -1676,8 +1592,8 @@ impl MobSeed {
     }
 
     /// A melee mob of `kind` of `role` with `prefab` at zone level `level` ([`TierStats::of`]),
-    /// telling its tier's level but 0, which a birth leaves out (OBSERVED: Novice births of form A
-    /// without 0x56 f10, aw 269 and na 40).
+    /// telling its tier's level but 0, which a birth leaves out. Official Novice births of form
+    /// A come without 0x56 f10.
     pub fn of_tier(
         kind: impl Into<String>,
         data: &Data,
@@ -1708,8 +1624,8 @@ impl MobSeed {
         self
     }
 
-    /// This seed with `numbers` in place of its tier's health and stats, each on its sheet and
-    /// told at its birth ([`MobSeed::told`]; a Titan's and its summons',
+    /// Returns this seed with `numbers` in place of its tier's health and stats, each on its sheet
+    /// and sent at its birth ([`MobSeed::told`]; for a Titan and its summons,
     /// [`crate::tower::TitanStats::at`]).
     #[must_use]
     pub fn with_numbers(mut self, numbers: &crate::tower::MobNumbers) -> Self {
@@ -1728,9 +1644,9 @@ impl MobSeed {
         self
     }
 
-    /// This seed born affixed (mob_tiers.yaml's `fixed` affixes): drawn `scale` times as large,
-    /// its box with it, and with an affix kind's `numbers` in place of its own, its MovementSpeed
-    /// its chase and walk at that speed.
+    /// Returns this seed born affixed (the `fixed` affixes in mob_tiers.yaml): drawn `scale` times
+    /// as large, with its box scaled too, and with an affix kind's `numbers` in place of its own.
+    /// Its MovementSpeed sets its chase and walk speed.
     #[must_use]
     pub fn affixed(mut self, scale: f32, numbers: Option<&crate::tower::MobNumbers>) -> Self {
         if let Some(numbers) = numbers {
@@ -1749,11 +1665,8 @@ impl MobSeed {
         self
     }
 
-    /// This seed, of its level's row `tier`, with the boss modification `row`'s tags and numbers
-    /// ([`affixes`]): the row's `health_add` and `damage_add` added to its role's factors, so its
-    /// MaxHealth and stat 12 gain them times the level's health and outgoing (OBSERVED: mods add,
-    /// they do not multiply; a brute quest elite's 2.8 is 4.8), its MovementSpeed (its chase and
-    /// walk with it) times the row's `speed`; each told where it changes.
+    /// Returns this seed, of its level's row `tier`, with the tags and numbers of the boss
+    /// modification `row` ([`affixes`]).
     #[must_use]
     pub fn modded(mut self, row: &crate::data::BossMod, tier: &crate::data::MobTier) -> Self {
         for tag in &row.tags {
@@ -1821,9 +1734,9 @@ impl MobSeed {
     }
 }
 
-/// Where a mob of `bounds` born at `at` stands: lifted out of the blocks it would stand in, by up
-/// to its AI's `birth_rise`, then set down on the ground under it within its `birth_drop`; `at`
-/// when it finds no room or no ground.
+/// Returns where a mob of `bounds` born at `at` ends up: lifted out of any blocks it would be
+/// inside, by up to its AI's `birth_rise`, then set down on the ground under it within its
+/// `birth_drop`. Returns `at` when it finds no room or no ground.
 pub fn settle(at: [f32; 3], bounds: [f32; 3], ai: &Ai, terrain: &impl Terrain) -> [f32; 3] {
     let mut feet = at;
     let mut rise = 0.0;
@@ -1841,12 +1754,12 @@ pub fn settle(at: [f32; 3], bounds: [f32; 3], ai: &Ai, terrain: &impl Terrain) -
     feet
 }
 
-/// A spawned mob as it was born: what the players are told of its birth.
+/// A spawned mob as it was born: what the players are sent about its birth.
 #[derive(Debug, Clone, PartialEq)]
 pub struct MobView {
     /// Its entity id.
     pub entity: EntityId,
-    /// The entity id of the ability in its slot 0: the one after its own.
+    /// The entity id of the ability in its slot 0: the id after the mob's own.
     pub ability: EntityId,
     /// Its kind ([`MobSeed::kind`]).
     pub kind: String,
@@ -1856,13 +1769,13 @@ pub struct MobView {
     pub home: [i32; 3],
     /// The way it faced at birth, in radians (0 faces +z, growing towards +x).
     pub yaw: f32,
-    /// How it was thrown at birth, 0x2E f1: a zone spawn's mob's launch, else 0 (OBSERVED
-    /// 103-463 capture: the Pinata God's minions' spawns).
+    /// How it was thrown at birth, 0x2E f1: a zone spawn's mob's launch, else 0
+    /// (103-463 capture: the Pinata God's minions' spawns).
     pub velocity: [f32; 3],
     /// Its health at birth and most ([`MobSeed::max_health`]): its MaxHealth, 0x0E f0.
     pub max_health: f64,
-    /// The health its spawn tells, 0x02 f22: its most with its own effects' mods on
-    /// ([`MobView::mods`]), `max_health` where they change none.
+    /// The health its spawn sends, 0x02 f22: its maximum with its own effects' mods applied
+    /// ([`MobView::mods`]), or `max_health` where they change nothing.
     pub health: f64,
     /// Its own effects' mods at its birth, which its spawn carries in 0x0E f1 under their keys
     /// ([`sheet`]).
@@ -1872,7 +1785,8 @@ pub struct MobView {
     pub slots: Vec<(u8, EntityId)>,
     /// Its MovementSpeed (stat 8) at birth: its AI's ([`crate::data::Ai::speed`]).
     pub speed: f32,
-    /// The stats its birth tells over mobs.yaml's `birth_stats`, by index ([`MobSeed::told`]).
+    /// The stats its birth sends on top of `birth_stats` in mobs.yaml, by index
+    /// ([`MobSeed::told`]).
     pub told: Vec<(usize, f32)>,
     /// [`MobSeed::tags`].
     pub tags: Vec<String>,
@@ -1882,12 +1796,12 @@ pub struct MobView {
     pub level: Option<i32>,
     /// [`MobSeed::owner`].
     pub owner: Option<EntityId>,
-    /// The entity it came from, 0x0C f2 with an owner: a zone spawn's holder, a zone impact's
-    /// caster (OBSERVED 103-463 capture: the Hydrakken's pool snakes their pool, its
-    /// spray snakes and the other summons their Titan); `None` names its owner there.
+    /// The entity it came from, 0x0C f2 with an owner: a zone spawn's holder, or a zone impact's
+    /// caster (103-463 capture: the Hydrakken's pool snakes named their pool, and its spray snakes
+    /// and the other summons named their Titan). `None` names its owner there.
     pub from: Option<EntityId>,
     /// Its 0x56 f17 at birth, its turn word ([`MobSeed::turn_word`]): [`NO_ROTATE`] for one that
-    /// never turns, else 0 (OBSERVED 103-463 capture: 8 in the Hydrakken's spawn).
+    /// never turns, else 0 (103-463 capture: 8 in the Hydrakken's spawn).
     pub ai_flags: i64,
     /// [`MobSeed::scale`].
     pub scale: f32,
@@ -1900,17 +1814,14 @@ pub struct MobView {
     pub delve: Option<Box<crate::delves::births::DelveBirth>>,
     /// [`MobSeed::team`]: trvd's birth names it in 0x0C f1 where its prefab holds another.
     pub team: i64,
-    /// [`MobSeed::stance`]: one that stands is told its brain's states and no walking slow.
+    /// [`MobSeed::stance`]: a mob that stands still is sent its brain's states and no walking slow.
     pub stance: Stance,
 }
 
-/// Where a mob placed `offset` from a player at `at` stands: on the centre of its block, at the
-/// player's feet height (OBSERVED: births stand on a block centre at a whole-number height,
-/// docs/research/s7-spawn-and-chat.md section 3.5), its home block (the floor of that), and the
-/// yaw that faces the player.
-///
-/// INFERRED: yaw 0 faces +z and grows towards +x (`atan2(dx, dz)`); S1 shows only that a
-/// quaternion of 90 degrees goes with a yaw of pi/2 (section 3.2).
+/// Returns where a mob placed `offset` from a player at `at` goes. It goes on the centre of its
+/// block at the player's feet height (births are placed on a block centre at a whole-number
+/// height). Also returned: its home block (the floor of that position), and the yaw that faces
+/// the player.
 pub fn mob_place(at: Position, offset: [f32; 3]) -> ([f32; 3], [i32; 3], f32) {
     let block = |value: f32| f64::from(value).floor();
     let x = block(at.x + offset[0]);
@@ -1923,11 +1834,11 @@ pub fn mob_place(at: Position, offset: [f32; 3]) -> ([f32; 3], [i32; 3], f32) {
     (position, home, yaw)
 }
 
-/// What the players should be told of one mob.
+/// What the players should be sent about one mob.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum Act {
     /// The mob turns to `yaw` and moves at `velocity` from `position` (a zero velocity: it stops
-    /// there), looking towards `look` (docs/research/s8-mob-attacks.md section 8.2; `yaw` when it
+    /// there), looking towards `look` (`yaw` when it
     /// looks ahead).
     Move {
         position: [f32; 3],
@@ -1935,7 +1846,7 @@ pub(crate) enum Act {
         look: f32,
         velocity: [f32; 3],
     },
-    /// The mob turns where it stands.
+    /// The mob turns on the spot.
     Turn { yaw: f32 },
     /// The mob's velocity changed on its way, a fall or a block in its way.
     Velocity { velocity: [f32; 3] },
@@ -1956,12 +1867,12 @@ pub(crate) enum Act {
     /// The mob swings at the player entity `target`, facing it, with the ability of `slot` (0,
     /// its basic attack, but for a boss's moves); a shooting mob shoots at it.
     Swing { target: EntityId, slot: u8 },
-    /// The mob begins the use of its ability of `slot` on the engine, facing `target`, else at
-    /// nothing ([`BossMove::engine`]): told as a swing.
+    /// The mob begins the use of its ability in `slot` on the engine, facing `target`, or facing
+    /// nothing ([`BossMove::engine`]). Sent as a swing.
     Use { target: Option<EntityId>, slot: u8 },
-    /// The mob's pace changes: a shooting mob runs (its walking slow off, `None`), or walks round
+    /// The mob's pace changes: a shooting mob runs (its walking slow off, `None`), or walks around
     /// its target or away from it (`Some` slow), and a Titan past its leash walks at its
-    /// [`Wander::pace`]; `casting` says whether a shot's slow is on beside it ([`Act::Cast`]).
+    /// [`Wander::pace`]. `casting` says whether a shot's slow also applies ([`Act::Cast`]).
     Pace { slow: Option<f32>, casting: bool },
     /// A shooting mob's shot slows it (`Some` slow) or stops slowing it (`None`); `walking` says
     /// whether its walking slow is on beside it ([`Act::Pace`]).
@@ -1982,8 +1893,8 @@ pub(crate) enum Act {
 }
 
 impl Act {
-    /// What the players are told of this act of the mob or walker `mob` where it is a motion:
-    /// Move, Turn, Velocity, Push, Position and Placed; `None` for any other act.
+    /// Returns what the players are sent for this act of the mob or walker `mob` when it is a
+    /// motion (Move, Turn, Velocity, Push, Position and Placed); `None` for any other act.
     pub(crate) fn motion(&self, mob: EntityId) -> Option<WorldEvent> {
         Some(match *self {
             Act::Move {
@@ -2025,23 +1936,26 @@ enum State {
     /// Walking a wander leg.
     Walk,
     /// Running after the player entity `target`, or standing and swinging at it.
-    Chase { target: EntityId },
+    Chase {
+        target: EntityId,
+    },
     /// Walking back home (no aggro on the way).
     Return,
-    /// Home from its give-up, healing until it is whole ([`Brain::healed`]); it takes a target as
-    /// when idle, but neither wanders nor draws (OBSERVED aw: a heal held its mob in state 3 until
-    /// its health was full or its next aggro).
+    /// Home from its give-up, healing until it's whole ([`Brain::healed`]). It takes a target as
+    /// when idle, but neither wanders nor draws. A heal holds its mob in state 3 until its health
+    /// is full or its next aggro.
     Heal,
     /// A walking minion on its way to its owner ([`Leader`]).
     Follow,
     /// In a `meleeBoss`'s `idlewander` past its leash ([`Wander`]), walking to `to` or standing.
-    Wander { to: Option<[f32; 3]> },
-    /// Dead.
+    Wander {
+        to: Option<[f32; 3]>,
+    },
     Dead,
 }
 
-/// How a shooting mob fights while its target is in range (module docs; the `shootattack` state's
-/// sub-states 0 to 2, FACT).
+/// How a shooting mob fights while its target is in range (the `shootattack` state's
+/// sub-states 0 to 2).
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Tactic {
     /// It stands, facing its target.
@@ -2058,26 +1972,27 @@ struct Drawing {
     plan: Arc<BossPlan>,
     /// Its plan's action times its stat 24 at birth: from one draw to the next.
     action: Duration,
-    /// Whether each sequence's condition holds and its `Shoot` gate finds its target, told each
+    /// Whether each sequence's condition holds and its `Shoot` gate finds its target, updated each
     /// tick ([`Brain::hold`]).
     holds: Vec<bool>,
-    /// Where each sequence's gate stands in its frame, told each tick ([`Brain::gates`]); `None`
-    /// at its feet.
+    /// Where each sequence's gate is in the mob's frame, updated each tick ([`Brain::gates`]);
+    /// `None` at its feet.
     gates: Vec<Option<Anchor>>,
-    /// Its target as its gates meet it, told with them.
+    /// Its target as its gates see it, updated with them.
     foe: Option<Target>,
-    /// Whether its target stands, told each tick ([`Brain::target_stands`]).
+    /// Whether its target is standing still, updated each tick ([`Brain::target_stands`]).
     stands: bool,
     /// The drawn sequence's moves to come.
     next: VecDeque<BossMove>,
     /// When the use under way ends.
     ends: Instant,
-    /// The slot of the use under way, until its end is told to its phase ([`Brain::step_phase`]).
+    /// The slot of the use under way, until its phase learns of its end ([`Brain::step_phase`]).
     using: Option<u8>,
     /// Whether the last use began at a draw, not as its sequence's next move
     /// ([`Brain::drawn_use`]).
     drawn: bool,
-    /// Until when each slot's ability cools; its end is told and forgets it ([`Act::Cooled`]).
+    /// Until when each slot's ability cools down; its end is sent and the entry forgotten
+    /// ([`Act::Cooled`]).
     cooling: BTreeMap<u8, Instant>,
     /// When it next takes the nearest player anew.
     picks: Instant,
@@ -2088,7 +2003,6 @@ struct Drawing {
 }
 
 impl Drawing {
-    /// The ways on from its phase.
     fn ways(&self) -> Option<&[BossWay]> {
         let phases = self.plan.phases.as_ref()?;
         phases
@@ -2166,31 +2080,31 @@ pub(crate) struct Brain {
     tactic: Tactic,
     tactic_until: Instant,
     circle_weight: f32,
-    /// Whether the players were last told it runs (its chase, the walking modifier off) rather
-    /// than walks (its birth's activation and a give-up, the modifier on).
+    /// Whether the players were last told it runs (its chase, with the walking modifier off) rather
+    /// than walks (its birth's activation and a give-up, with the modifier on).
     running: bool,
-    /// Whether a shooter's walking slow was last told negated, as its back-off's
+    /// Whether a shooter's walking slow was last sent negated, as for its back-off
     /// ([`Brain::walking_slow`]).
     backs: bool,
-    /// Where a shooting mob looks while it fights: its target's bearing
-    /// (docs/research/s8-mob-attacks.md section 8.2); `None` when it looks ahead.
+    /// Where a shooting mob looks while it fights: its target's bearing;
+    /// `None` when it looks ahead.
     look: Option<f32>,
     /// Until when a shooting mob's last shot slows it ([`Ranged::cast`]).
     cast_until: Option<Instant>,
     /// When its chase began, aggro or provoked (its AI's `engage`).
     fight_from: Instant,
-    /// The ground speed it was last told to move at.
+    /// The ground speed it was last sent to move at.
     told_speed: f32,
-    /// When its chase began or it last swung, moved on while it is in the air (FACT
-    /// `FUN_140612f90`).
+    /// When its chase began or it last swung, moved on while it is in the air
+    /// (`FUN_140612f90`).
     engaged: Instant,
     /// When it last thought, from which that move is timed.
     thought: Instant,
     /// Whether its gate found its target for its shot due at that tick ([`Brain::sight`]).
     sighted: Option<(Instant, bool)>,
     /// How long after its gate refused its shot it tries again: [`RETRY_SHARE`] of its action
-    /// time, its prefab's 0x56 f3 × its stat 24 (FACT `FUN_1406126c0`, `FUN_14077a410`), else of
-    /// its shot's period (ours).
+    /// time, its prefab's 0x56 f3 * its stat 24 (`FUN_1406126c0`, `FUN_14077a410`), else of
+    /// its shot's period.
     shot_retry: Duration,
     /// Its place around its target while others chase the same one ([`surround_offset`]).
     place: Option<[f32; 2]>,
@@ -2199,7 +2113,7 @@ pub(crate) struct Brain {
     gravity: f32,
     reach: f32,
     near: f32,
-    /// Whether it stands on the ground; it falls when not.
+    /// Whether it is on the ground; it falls when not.
     grounded: bool,
     /// Since when a block stops its move altogether, while one does.
     held: Option<Instant>,
@@ -2228,19 +2142,19 @@ pub(crate) struct Brain {
     /// Its 0x56 f17 turn word ([`ROTATE_OFF`], [`NO_ROTATE`]): while it is not 0 it neither
     /// turns nor heads anew.
     turn_word: u32,
-    /// Its 0x56 f17 as its players were last told it, its birth's first
+    /// Its 0x56 f17 as its players last saw it, starting with its birth's
     /// ([`Brain::flags_to_tell`]).
     told_flags: i64,
     /// A `meleeBoss`'s [`BossPlan::back`]; `None` turns any other mob round to back away.
     back: Option<f32>,
     /// The velocity its played state's root motion moves it at (`played`), whatever its mods: its
-    /// mind waits while it holds, and a wall or a drop's edge stops it (ours).
+    /// mind waits while it holds, and a wall or a drop's edge stops it.
     drive: Option<[f32; 3]>,
     /// Whether it leaps (`leap`): its mind waits and no crowd pushes it from its jump to its use's
-    /// end (FACT `FUN_14075a930`: 0x58 +0x2AC |= 7).
+    /// end (`FUN_14075a930`: 0x58 +0x2AC |= 7).
     leaping: bool,
     /// The point its last leap aimed at (`leap`), which one with no target turns to and tests
-    /// (FACT `FUN_14075a930`: +0x1460).
+    /// (`FUN_14075a930`: +0x1460).
     leap_mark: Option<[f32; 3]>,
     /// The factor its velocity was last set with ([`Brain::set_motion`]).
     velocity_factor: f32,
@@ -2267,7 +2181,7 @@ pub(crate) struct Brain {
     pull: [f32; 2],
     /// The pull in its velocity, which [`Brain::own`] leaves out too.
     pulled: [f32; 2],
-    /// Per axis, the way (−1 or 1) a block stopped its pull since it last set off, 0 where none did.
+    /// Per axis, the way (-1 or 1) a block stopped its pull since it last set off, 0 where none did.
     pull_blocked: [f32; 2],
     /// Whether a block stopped its push since it last set off.
     walled: bool,
@@ -2304,8 +2218,8 @@ pub(crate) struct Brain {
 }
 
 impl Brain {
-    /// A mob of `seed` born at `position` facing `yaw` at `now`, on the ground; its home is where
-    /// it stands.
+    /// Creates a mob of `seed` born at `position` facing `yaw` at `now`, on the ground, with its
+    /// home where it is.
     pub(crate) fn new(
         entity: EntityId,
         position: [f32; 3],
@@ -2421,14 +2335,14 @@ impl Brain {
     }
 
     /// This mind moving in its fight as a `shootattack` does by `tactics` ([`Brain::tactics`]): a
-    /// walking minion's `minionShooter`, whose state 2 is that node (FACT `FUN_14074ed20`).
+    /// walking minion's `minionShooter`, whose state 2 is that node (`FUN_14074ed20`).
     pub(crate) fn shooting(mut self, tactics: Tactics) -> Self {
         self.shooting = Some(tactics);
         self
     }
 
-    /// How it moves in its fight when it shoots: a drawing `shooterBasic`'s plan, else its own
-    /// ([`Brain::shooting`]).
+    /// Returns how it moves in its fight when it shoots: a drawing `shooterBasic`'s plan, otherwise
+    /// its own tactics ([`Brain::shooting`]).
     fn shoots(&self) -> Option<Tactics> {
         self.plan().and_then(|plan| plan.shoots).or(self.shooting)
     }
@@ -2494,12 +2408,8 @@ impl Brain {
         }
     }
 
-    /// Whether a target with feet at `at` stands within `reach` of it, with feet at `here`, for a
-    /// swing or move it lands itself rather than on the engine: on the ground plane, its body (a
-    /// column of [`MOB_HEIGHT`]) overlapping its own box's height. Ours, the tightest rule that
-    /// still lets a level mob hit, for a shape of no read: the exe's melee hit is its shape met by
-    /// the body in space, with no test of the blocks between (FACT 0x6C, `FUN_14076e360`,
-    /// `FUN_14076f060`).
+    /// Whether a target with feet at `at` is within `reach` of this mob, with feet at `here`, for a
+    /// swing or move it lands itself rather than on the engine.
     fn within(&self, here: [f32; 3], at: [f32; 3], reach: f32) -> bool {
         let overlaps = at[1] <= here[1] + self.bounds[1] && here[1] <= at[1] + MOB_HEIGHT;
         distance(here, at) <= reach && overlaps
@@ -2522,15 +2432,16 @@ impl Brain {
     }
 
     /// The lures among those it may take at this tick: bodies holding `redirectaggro`, which its
-    /// pick takes within its search before the nearest (FACT `FUN_14077a140`).
+    /// pick takes within its search before the nearest (`FUN_14077a140`).
     pub(crate) fn lure(&mut self, lures: &[EntityId]) {
         self.lures.clear();
         self.lures.extend_from_slice(lures);
     }
 
-    /// The radius it looks for a target within at `now`, when it looks at this tick:
-    /// idle every [`IDLE_PICK`]; in a chase between its sequences once its retarget is
-    /// due, its taunt ended or chasing a lure; never for an [`Stance::Immobile`].
+    /// The radius it looks for a target within at `now`, when it looks at this tick.
+    /// Idle, it looks every [`IDLE_PICK`]. In a chase between its sequences it looks
+    /// once its retarget is due, its taunt ended or it is chasing a lure. Never for an
+    /// [`Stance::Immobile`].
     pub(crate) fn picks(&self, now: Instant) -> Option<f32> {
         let busy = self.drive.is_some() || self.leaping || self.stance == Stance::Immobile;
         if self.dead() || self.stunned || now < self.awake || busy {
@@ -2586,11 +2497,10 @@ impl Brain {
         }
     }
 
-    /// Whether it asks its chase's path at `now`, its target at `at` (FACT `FUN_1406138f0`): a
-    /// chaser that walks, on the ground (ours: one thrown or falling keeps its course), but a
-    /// Titan (ours), with none for its target yet,
-    /// [`ROUTE_SOON`] on from its last once its target moved more than √2, or past
-    /// [`ROUTE_LATE`] after that.
+    /// Whether it asks its chase's path at `now`, its target at `at` (`FUN_1406138f0`). A
+    /// chaser that walks asks, on the ground (one thrown or falling keeps its course),
+    /// but a Titan does not. It asks with none for its target yet, [`ROUTE_SOON`] on from
+    /// its last once its target moved more than sqrt(2), or past [`ROUTE_LATE`] after that.
     pub(crate) fn route_due(&self, now: Instant, at: [f32; 3]) -> bool {
         let free = self.grounded && !self.stunned && self.drive.is_none() && !self.leaping;
         let chases = self.walks && free && !self.titan();
@@ -2621,13 +2531,8 @@ impl Brain {
         });
     }
 
-    /// Where its path has it head from `here` (FACT `FUN_1406130a0`, `FUN_140705120`,
-    /// `FUN_140705260`): the foot of its next cell's middle, which it passes once it went farther
-    /// from where it last steered than that lies, or once it stands at it ([`stands_at`], ours);
-    /// `Some(None)` with none found, where it holds and faces its target
-    /// (`FUN_140705220`, `FUN_140612a30`). `None` with none for its target yet,
-    /// on a straight one, past its end or with its target's cell its own (ours, so that it stands
-    /// at its place round its target), or in the air, where it runs at its target or its place.
+    /// Returns where its path has it head from `here` (`FUN_1406130a0`, `FUN_140705120`,
+    /// `FUN_140705260`): the foot of its next cell's middle.
     fn route_aim(&mut self, here: [f32; 3]) -> Option<Option<[f32; 3]>> {
         let target = self.target().filter(|_| self.grounded)?;
         self.path_aim(Some(target), here)
@@ -2660,9 +2565,9 @@ impl Brain {
         self.route.take_if(|route| !asked(route));
     }
 
-    /// Whether it asks its walk home at `now`, and to where (ours: the official mob walks home
-    /// along a path, OBSERVED s8-mob-motion 6.3): one on its way home that walks, on the ground,
-    /// with none asked since its give-up, or a block holding it [`ROUTE_LATE`] on its last.
+    /// Whether it asks its walk home at `now`, and to where (the official mob walks home
+    /// along a path). One on its way home that walks, on the ground, asks with none asked
+    /// since its give-up. It also asks with a block holding it [`ROUTE_LATE`] on its last.
     pub(crate) fn home_due(&self, now: Instant) -> Option<[f32; 3]> {
         let free = self.grounded && !self.stunned && self.drive.is_none() && !self.leaping;
         if !matches!(self.state, State::Return) || !self.walks || !free {
@@ -2710,8 +2615,8 @@ impl Brain {
         self.route.is_some()
     }
 
-    /// Whether it walks home, and the pace its last course told, its effects' factor on it (a
-    /// test's view).
+    /// Returns whether it walks home, and the pace of its last course with its effects' factor
+    /// applied (a test's view).
     #[cfg(test)]
     pub(crate) fn course(&self) -> (bool, f32) {
         (
@@ -2729,8 +2634,8 @@ impl Brain {
         self.plan().is_some_and(BossPlan::titan)
     }
 
-    /// How far its target at `at` is from `here` for its chase's band: in space (FACT
-    /// `FUN_1406129b0`), a Titan's on the ground plane (ours).
+    /// How far its target at `at` is from `here` for its chase's band: in space
+    /// (`FUN_1406129b0`), a Titan's on the ground plane.
     fn band(&self, here: [f32; 3], at: [f32; 3]) -> f32 {
         if self.titan() {
             distance(here, at)
@@ -2739,9 +2644,9 @@ impl Brain {
         }
     }
 
-    /// The owner it follows at this tick, a walking minion's (`walker`): it is its home, and with
-    /// no target it sets off to it past its `starts`, goes while farther than its `within`, then
-    /// stands.
+    /// Sets the owner a walking minion (`walker`) follows at this tick. The owner is its home: with
+    /// no target, the minion sets off toward it when farther than its `starts`, keeps going while
+    /// farther than its `within`, then stands.
     pub(crate) fn lead(&mut self, leader: Option<Leader>) {
         if let Some(leader) = leader {
             self.home = leader.at;
@@ -2749,8 +2654,8 @@ impl Brain {
         self.leader = leader;
     }
 
-    /// The taunter it chases at this tick, while a taunt holds it (`Sim::taunters`): its chase
-    /// takes it, and neither its picks, a lure's pull, its give-up nor its leash drop it.
+    /// Sets the taunter it chases at this tick while a taunt holds it (`Sim::taunters`). Its chase
+    /// takes the taunter, and neither its picks, a lure's pull, its give-up nor its leash drop it.
     pub(crate) fn taunt(&mut self, taunter: Option<EntityId>) {
         // A taunt that holds it again takes back the repick of the one before, which a stun, a
         // drive or a leap kept it from making.
@@ -2766,21 +2671,22 @@ impl Brain {
     }
 
     /// Its last taunt ended: a chase's target is cleared, and it picks anew at its next chase tick
-    /// (FACT `FUN_1407a2ba0`).
+    /// (`FUN_1407a2ba0`).
     pub(crate) fn untaunt(&mut self) {
         self.untaunted = matches!(self.state, State::Chase { .. });
     }
 
-    /// Whether its target stands now, for a `meleeBoss`: it holds within its reach of one that
-    /// stands, and closes to its hold on one that moves (FACT `FUN_140613750`).
+    /// Records whether its target is standing still now, for a `meleeBoss`: it holds within its
+    /// reach of a target that stands still, and closes to its hold on one that moves
+    /// (`FUN_140613750`).
     pub(crate) fn target_stands(&mut self, stands: bool) {
         if let Some(drawing) = &mut self.drawing {
             drawing.stands = stands;
         }
     }
 
-    /// Where each of its plan's sequences' gates stands now, in its frame (`Sim::gate_anchors`),
-    /// and its target as they meet it.
+    /// Records where the gates of each of its plan's sequences are now, in its frame
+    /// (`Sim::gate_anchors`), and its target as they see it.
     pub(crate) fn gates(&mut self, gates: Vec<Option<Anchor>>, foe: Option<Target>) {
         if let Some(drawing) = &mut self.drawing {
             (drawing.gates, drawing.foe) = (gates, foe);
@@ -2797,13 +2703,13 @@ impl Brain {
         }
     }
 
-    /// Whether it may turn: its turn word is 0 (FACT `FUN_14077b280`).
+    /// Whether it may turn: its turn word is 0 (`FUN_14077b280`).
     fn turns(&self) -> bool {
         self.turn_word == 0
     }
 
     /// Its 0x56 f17, a word of flags: its turn word, and the stun's bit while a stun holds it
-    /// (`crate::effects::STUN_AI_FLAG`). OBSERVED 103-463 capture: 1 from a use's
+    /// (`crate::effects::STUN_AI_FLAG`). Seen in a 103-463 capture: 1 from a use's
     /// `rotate_off` to its `rotate_on` (every Titan), 8 in a `norotate` Titan's spawn.
     pub(crate) fn ai_flags(&self) -> i64 {
         let stun = if self.stunned {
@@ -2814,8 +2720,8 @@ impl Brain {
         i64::from(self.turn_word) | stun
     }
 
-    /// Its 0x56 f17 where it changed since its players were last told it, now told; `None` where
-    /// it did not.
+    /// Returns its 0x56 f17 if it changed since its players last saw it, marking it as sent; `None`
+    /// if it did not change.
     pub(crate) fn flags_to_tell(&mut self) -> Option<i64> {
         let flags = self.ai_flags();
         (flags != self.told_flags).then(|| {
@@ -2840,8 +2746,8 @@ impl Brain {
         self.drawing.as_deref().filter(|_| !self.dead())?.ways()
     }
 
-    /// Its phase moves on at `now` where the first of its ways on that holds leads (FACT
-    /// `FUN_140727600`): one whose condition holds (`holds`, by way) or whose slot's use has just
+    /// Its phase moves on at `now` where the first of its ways on that holds leads
+    /// (`FUN_140727600`): one whose condition holds (`holds`, by way) or whose slot's use has just
     /// ended. The phase it moved to.
     pub(crate) fn step_phase(&mut self, now: Instant, holds: &[bool]) -> Option<i64> {
         if self.dead() {
@@ -2862,9 +2768,9 @@ impl Brain {
     }
 
     /// A boss's move for a target at `at` from `here`: a draw by weight among the moves whose
-    /// reach covers it ([`BossMove`]), [`Brain::within`] it too but for a thrown one, and whose
-    /// gate finds it where `Sim` read them ([`Brain::hold`]); none at the tick it took its target,
-    /// its gates read without one.
+    /// reach covers it ([`BossMove`]). The moves are also [`Brain::within`] it, but for a thrown
+    /// one, and their gate finds it where `Sim` read them ([`Brain::hold`]). None at the tick it
+    /// took its target, its gates read without one.
     fn pick_move(&mut self, here: [f32; 3], at: [f32; 3]) -> Option<BossMove> {
         let gates = self.move_gates.as_deref();
         if gates.is_some_and(|gates| gates.len() != self.moves.len()) {
@@ -2952,8 +2858,8 @@ impl Brain {
         self.state == State::Dead
     }
 
-    /// Its AI state as the players see it, when it is not idle: what a player who comes later
-    /// must be told.
+    /// Returns its AI state as the players see it, when it is not idle: what a player who arrives
+    /// later must be sent.
     pub(crate) fn shown_state(&self) -> Option<MobState> {
         match self.state {
             State::Chase { target } => Some(MobState::Chase { target }),
@@ -2964,9 +2870,9 @@ impl Brain {
         }
     }
 
-    /// A fighting shooter's slows as the players were last told them, beyond its chase's state:
-    /// its walking slow while it walks, and a shot's slow while one lasts; `None` for any other
-    /// mob. What a player who comes later must be told.
+    /// Returns a fighting shooter's slows as the players were last sent them, beyond its chase
+    /// state: its walking slow while it walks, and a shot's slow while one lasts. `None` for any
+    /// other mob. A player who arrives later must be sent these.
     pub(crate) fn shown_slows(&self) -> Option<(Option<f32>, Option<f32>)> {
         let ranged = match &self.attack {
             MobAttack::Ranged(ranged) => ranged.tactics(),
@@ -2985,7 +2891,7 @@ impl Brain {
         self.ai.attack_period = period;
     }
 
-    /// Its time between swings: its 0x56 f3 × stat 24, a walker's.
+    /// Its time between swings: its 0x56 f3 * stat 24, a walker's.
     pub(crate) fn attack_period(&self) -> Duration {
         self.ai.attack_period
     }
@@ -3023,11 +2929,11 @@ impl Brain {
             return false;
         }
         let provoked = !matches!(self.state, State::Chase { .. });
-        // A stunned mind's clock stands.
+        // A stunned mind's clock stops.
         let clock = self.mind_clock(now);
         if provoked {
             if matches!(self.state, State::Wander { .. }) {
-                // Its leash runs from here, as from an aggro (FACT `FUN_140613620`).
+                // Its leash runs from here, as from an aggro (`FUN_140613620`).
                 self.home = self.position(now);
             }
             // The hit's frame tells the chase, the walking modifier off with it.
@@ -3055,8 +2961,8 @@ impl Brain {
     }
 
     /// Moves the mob to `now` over `terrain` and decides what it does, given the players of its
-    /// world (entity id, position); returns what the players should be told, a critter's less
-    /// what would hurt ([`critter`]).
+    /// world (entity id, position). Returns what the players should be sent, leaving out for a
+    /// critter anything that would hurt ([`critter`]).
     pub(crate) fn think(
         &mut self,
         now: Instant,
@@ -3095,14 +3001,14 @@ impl Brain {
         if !self.dead() {
             self.over_terrain(now, terrain, &mut acts);
         }
-        // In the air with a target, its give-up's clock stands (FACT `FUN_140612f90`).
+        // In the air with a target, its give-up clock stops (`FUN_140612f90`).
         let frame = now.saturating_duration_since(self.thought);
         self.thought = now;
         if !self.grounded && self.target().is_some() && !self.stunned {
             self.engaged = self.engaged.checked_add(frame).unwrap_or(self.engaged);
         }
         if self.stunned && !self.dead() {
-            // Its mind stands, and its course stops: a stun's factor is 0. A pull still moves it.
+            // Its mind stops, and so does its course: a stun's factor is 0. A pull still moves it.
             self.follow_factor(now, &mut acts);
             self.follow_crowd(now, &mut acts);
             self.follow_pull(now, &mut acts);
@@ -3115,7 +3021,7 @@ impl Brain {
             self.rearm_draws(now);
         }
         let here = self.position(now);
-        // A taunt holds it: its chase takes the taunter (FACT `FUN_1407a2780`).
+        // A taunt holds it: its chase takes the taunter (`FUN_1407a2780`).
         if let Some(taunter) = self.taunter.filter(|&t| {
             !self.dead() && self.target() != Some(t) && self.stance != Stance::Immobile
         }) {
@@ -3182,10 +3088,7 @@ impl Brain {
             }
             State::Chase { .. } => self.chase(now, here, players, &mut acts),
             State::Return => {
-                // Held on its way home this long, it makes its home where it stands. One back from
-                // its leash waits its AI's `return_held`, as it never gives up by time, and stops
-                // over its home at its own height, as it may have taken its target in the air
-                // (ours).
+                // Held on its way home this long, it makes its home where it is.
                 let back = self
                     .plan()
                     .filter(|plan| plan.returns && !plan.roster)
@@ -3194,9 +3097,9 @@ impl Brain {
                 if (self.held).is_some_and(|since| now.saturating_duration_since(since) >= wait) {
                     self.home = here;
                 }
-                // Its way home: along its path; straight on a straight one, past its end, or with
-                // none found, where the first block that stops it ends its way (INFERRED: the
-                // official spider that fell ended its return 11 blocks short, s8-mob-motion 6.3).
+                // Its way home: along its path. It goes straight on a straight one, past its end,
+                // or with none found, and there the first block that stops it ends its way. This
+                // is a guess.
                 let next = self.route.as_ref().map(|route| route.next);
                 let aim = match self.path_aim(None, here) {
                     Some(Some(cell)) => cell,
@@ -3220,7 +3123,7 @@ impl Brain {
                     self.set_motion(now, stop, [0.0; 3], &mut acts);
                     // It heals there until it is whole, then idles ([`Brain::healed`]).
                     self.state = State::Heal;
-                    // A roster birth home wanders again (ours).
+                    // A roster birth home wanders again.
                     if let Some(drawing) = self.drawing.as_deref_mut() {
                         drawing.fought &= !drawing.plan.roster;
                     }
@@ -3245,8 +3148,8 @@ impl Brain {
         acts
     }
 
-    /// Where it is, told again once its AI's `transform_period` passed since it last was, unless a
-    /// move told it at this tick.
+    /// Sends its position again once its AI's `transform_period` has passed since the last time,
+    /// unless a move sent it at this tick.
     fn follow_position(&mut self, now: Instant, acts: &mut Vec<Act>) {
         if now.saturating_duration_since(self.told_position) >= self.ai.transform_period
             && !acts.iter().any(|act| matches!(act, Act::Move { .. }))
@@ -3256,10 +3159,9 @@ impl Brain {
         }
     }
 
-    /// Its move since the last tick against `terrain`: the client's sweep of its box,
-    /// one axis at a time, with the climb of a one-block step, the step down one, the fall under its
-    /// gravity and the landing. On flat ground and in the air with nothing in the way the course it
-    /// set stays as it was, and nothing is told.
+    /// Applies its move since the last tick against `terrain`: the client's sweep of its box, one
+    /// axis at a time, with the climb of a one-block step, the step down, the fall under its
+    /// gravity and the landing.
     fn over_terrain(&mut self, now: Instant, terrain: &impl Terrain, acts: &mut Vec<Act>) {
         let dt = now.saturating_duration_since(self.since).as_secs_f32();
         if dt <= 0.0 {
@@ -3341,7 +3243,8 @@ impl Brain {
                 at[1] += drop;
                 stepped = true;
             } else if self.drive.is_some() {
-                // A drive stops at the edge: where its box last stands on ground on its way.
+                // A drive stops at the edge: the last position on its way where its box is on
+                // ground.
                 let from = self.origin;
                 let way = |share: f32| std::array::from_fn(|k| from[k] + (at[k] - from[k]) * share);
                 let (mut on, mut off) = (0.0, 1.0);
@@ -3386,7 +3289,7 @@ impl Brain {
         self.grounded = grounded;
         if velocity != self.velocity {
             self.velocity = velocity;
-            // A drive's velocity is not told (`played`).
+            // A drive's velocity is not sent (`played`).
             if self.drive.is_none() {
                 acts.push(Act::Velocity { velocity });
             }
@@ -3406,7 +3309,7 @@ impl Brain {
         self.next_swing = self.next_swing.max(now);
         (self.running, self.backs) = (true, false);
         if let Some(drawing) = &mut self.drawing {
-            // Its leash runs from here (FACT `FUN_140613620`), a roster birth's from its home.
+            // Its leash runs from here (`FUN_140613620`), a roster birth's from its home.
             if !drawing.plan.roster {
                 self.home = here;
             }
@@ -3450,7 +3353,7 @@ impl Brain {
     }
 
     /// Whether a `turret` drops its target at `now`: at its pick, between sequences where it draws
-    /// ([`Brain::draw`]), no player is within its search (FACT `FUN_14077a140`).
+    /// ([`Brain::draw`]), no player is within its search (`FUN_14077a140`).
     fn drops(&self, now: Instant, players: &[(EntityId, [f32; 3])]) -> bool {
         let picks = (self.drawing.as_deref()).is_none_or(|drawing| {
             drawing.next.is_empty() && now >= drawing.ends.max(drawing.picks)
@@ -3459,7 +3362,6 @@ impl Brain {
         turret && picks && self.candidates(now, self.search(), players).is_empty()
     }
 
-    /// One wander think.
     fn wander(&mut self, now: Instant, here: [f32; 3], acts: &mut Vec<Act>) {
         let roll = self.unit();
         let walking = self.state == State::Walk;
@@ -3492,8 +3394,9 @@ impl Brain {
         self.state = State::Walk;
     }
 
-    /// One tick of its follow from `here` ([`Brain::lead`]): on to its owner, steering anew when
-    /// its owner moved off its line or its pace changed, or a stop within its `within`, standing.
+    /// Runs one tick of its follow from `here` ([`Brain::lead`]): it goes on toward its owner,
+    /// steering again when the owner moved off its line or its pace changed, or it stops within its
+    /// `within` and stands.
     fn follow(&mut self, now: Instant, here: [f32; 3], acts: &mut Vec<Act>) {
         let Some(leader) = self
             .leader
@@ -3533,8 +3436,8 @@ impl Brain {
             return;
         };
         if let Some(to) = to {
-            // A walk runs to its point, thinking nothing on its way, and one a block stops ends
-            // where it stands ([`Wander`]).
+            // A walk runs to its point without thinking on the way, and a walk a block stops ends
+            // where the mob is ([`Wander`]).
             let walks_on = !self.arrived_within(here, to, WANDER_REACHED) && self.held.is_none();
             if walks_on && self.on_course() {
                 return;
@@ -3549,7 +3452,8 @@ impl Brain {
         self.next_think = now + self.ai.wander_think;
         if self.unit() < WANDER_WALKS && self.walks && self.turns() {
             let bearing = self.unit() * std::f32::consts::TAU;
-            // Ours: `FUN_14080a4e0`'s draw of a reachable point (16 tries) was not read.
+            // `FUN_14080a4e0`'s draw of a reachable point (16 tries) is unread, so this is
+            // trvd's own.
             let reach = self.unit() * WANDER_RADIUS;
             let [x, y, z] = here;
             let to = [x + bearing.sin() * reach, y, z + bearing.cos() * reach];
@@ -3563,7 +3467,7 @@ impl Brain {
         }
     }
 
-    /// A boss's part of a chase tick ([`BossMove`]): its move on its way lands, and when it may it
+    /// A boss's part of a chase tick ([`BossMove`]). Its move on its way lands. When it may, it
     /// draws its next for the target at `at` and stops to make it, on the engine where it runs
     /// there, standing to its use's end. Returns whether it made one.
     fn boss_move(
@@ -3599,7 +3503,7 @@ impl Brain {
             return false;
         }
         if self.boss_swing.is_some() || now < self.next_swing {
-            // It stands in its move.
+            // It stands still during its move.
             return self.boss_swing.is_some();
         }
         let Some(mv) = self.pick_move(here, at) else {
@@ -3623,8 +3527,8 @@ impl Brain {
         true
     }
 
-    /// A drawing mob's part of a chase tick: with no use under way it takes the
-    /// nearest player anew every 0xDE f2 between sequences, then starts its sequence's next
+    /// A drawing mob's part of a chase tick. With no use under way it takes the nearest
+    /// player anew every 0xDE f2 between sequences. Then it starts its sequence's next
     /// ability, or draws one when its timer is out, but for a thrower backing off.
     fn draw(
         &mut self,
@@ -3655,7 +3559,7 @@ impl Brain {
                 return;
             }
         }
-        // A thrower backing off takes the no-target step, not its attack (FACT `FUN_14061afc0`).
+        // A thrower backing off takes the no-target step, not its attack (`FUN_14061afc0`).
         let backs =
             self.tactic == Tactic::BackAway && self.plan().is_some_and(|p| p.throws.is_some());
         if between && backs {
@@ -3717,7 +3621,7 @@ impl Brain {
         Some(mv)
     }
 
-    /// The cooldowns of its drawn abilities that ended by `now`, each told and forgotten
+    /// Handles the cooldowns of its drawn abilities that ended by `now`: each is sent and forgotten
     /// ([`Act::Cooled`]).
     fn cooled(&mut self, now: Instant, acts: &mut Vec<Act>) {
         let Some(drawing) = self.drawing.as_deref_mut() else {
@@ -3732,9 +3636,10 @@ impl Brain {
         });
     }
 
-    /// The moves of a sequence drawn by weight among those whose condition holds, none of whose
-    /// abilities cools at `now` and whose gate finds the target at `at` from `here`, its body
-    /// where told ([`crate::ability_entities::Target::reached`]).
+    /// Returns the moves of a sequence drawn by weight among those whose condition holds and none
+    /// of whose abilities is cooling at `now`. Their gate also finds the target at `at` from
+    /// `here`, with its body where it was last seen
+    /// ([`crate::ability_entities::Target::reached`]).
     fn pick_sequence(
         &mut self,
         now: Instant,
@@ -3798,8 +3703,8 @@ impl Brain {
             .iter()
             .find(|(entity, _)| *entity == target)
             .map(|(_, at)| *at);
-        // Its taunt over, it picks anew: the nearest, else none, and it gives up (FACT
-        // `FUN_1407a2ba0`); where its walk waited, at the next tick.
+        // Its taunt over, it picks anew: the nearest, else none, and it gives up
+        // (`FUN_1407a2ba0`); where its walk waited, at the next tick.
         let repick = (self.untaunted && self.looked(now)).then(|| self.aggro(now));
         self.untaunted &= repick.is_none();
         if let Some(Some(next)) = repick
@@ -3808,7 +3713,7 @@ impl Brain {
             self.retarget(now, next, acts);
             return;
         }
-        // Its lure gone, it takes its pick anew before it gives up (FACT `FUN_14077a140`), holding
+        // Its lure gone, it takes its pick anew before it gives up (`FUN_14077a140`), holding
         // while its walk waits.
         let lost_lure = found.is_none() && self.lured;
         if lost_lure && !self.looked(now) {
@@ -3824,8 +3729,7 @@ impl Brain {
             MobAttack::Ranged(ranged) => ranged.give_up,
         };
         let wander = self.plan().and_then(|plan| plan.wander);
-        // A `meleeBoss`'s leash is the exe's sphere (FACT `FUN_140613620`), any other's flat
-        // (ours).
+        // A `meleeBoss`'s leash is the exe's sphere (`FUN_140613620`), any other's flat.
         let measure: fn([f32; 3], [f32; 3]) -> f32 = match wander {
             Some(_) => distance_3d,
             None => distance,
@@ -3857,22 +3761,22 @@ impl Brain {
             // turret has no `return` state ([`Stance::Turret`]).
             let stays = stays || (self.ranked && !self.walks) || !self.stance.walks();
             if let Some(drawing) = &mut self.drawing {
-                // Its next an aimless use on the engine, it still comes where it stays (ours).
+                // Its next an aimless use on the engine, it still comes where it stays.
                 let next = drawing.next.front();
                 let on = stays && !wanders && next.is_some_and(|mv| mv.engine && mv.aimless);
                 drawing.next.truncate(usize::from(on));
             }
             if stays {
-                // `meleeboss` has no `return` state (FACT, [`BossMove`]), and `stay in combat`
-                // keeps it in its attack state (FACT `FUN_140612f90`) but for a leash that takes
+                // `meleeboss` has no `return` state ([`BossMove`]), and `stay in combat`
+                // keeps it in its attack state (`FUN_140612f90`) but for a leash that takes
                 // it to its `return` ([`BossPlan::returns`]) or `idlewander`: it stays where it is.
                 self.home = here;
                 self.set_motion(now, here, [0.0; 3], acts);
                 self.state = State::Idle;
                 acts.push(Act::State(MobState::Idle));
                 if let Some(wander) = wander.filter(|_| wanders) {
-                    // `idlewander` walks at its f12 (FACT `FUN_14061ca00`): the client is told,
-                    // as its chase took the walking slow off.
+                    // `idlewander` walks at its f12 (`FUN_14061ca00`): the client is sent this,
+                    // since the chase took the walking slow off.
                     self.state = State::Wander { to: None };
                     self.next_think = now + self.ai.wander_think;
                     acts.push(Act::Pace {
@@ -3899,7 +3803,7 @@ impl Brain {
             && now >= lands
         {
             self.swing = None;
-            // A turret's gate is its whole reach ([`gate_reach`]; ours).
+            // A turret's gate is its whole reach ([`gate_reach`]).
             let reach = match self.stance {
                 Stance::Turret => self.ai.hit_reach.max(self.reach),
                 _ => self.ai.hit_reach,
@@ -3931,7 +3835,8 @@ impl Brain {
             self.tactics(now, here, at, &tactics, acts);
             return;
         }
-        // Alone, at the player; with others, at its own place around it; too near, away from it.
+        // Alone, it goes at the player; with others, at its own place around the player; too near,
+        // away from the player.
         let backs = match self.plan().and_then(|plan| plan.throws) {
             Some(chance) => self.throw_pick(now, away, chance),
             None => away < self.near,
@@ -3947,7 +3852,7 @@ impl Brain {
             None => [at[0], self.home[1], at[2]],
         };
         // Its target overhead, within its hold on the ground plane but past its reach in space, it
-        // holds and faces rather than head for its place (INFERRED).
+        // holds and faces rather than head for its place.
         let overhead = !self.titan() && distance(here, at) <= self.ai.close_in && away > self.reach;
         let there = match self.place {
             _ if overhead => true,
@@ -3957,11 +3862,7 @@ impl Brain {
             }
             None => away <= self.ai.close_in,
         };
-        // A played state's pace of 0 stands it too, facing its target where it may turn.
-        // The exe's move step runs at every update, during uses too
-        // (`FUN_140613750`), and turns it by its chase (`FUN_1406130a0`, to the path) or its hold
-        // (`FUN_140612a30`, to the target; FACT, SW reads); `movespeed_0` as standing is ours, and
-        // so is a mob that never walks standing.
+        // A played state's pace of 0 also stops it, facing its target where it may turn.
         if there || self.pace <= 0.0 || !self.walks {
             self.face(now, here, at, acts);
             return;
@@ -3990,10 +3891,10 @@ impl Brain {
         }
     }
 
-    /// A thrower's pick at `now` of its target `away` (FACT `FUN_140612be0`, `FUN_14061b220`,
-    /// `FUN_14061b180`): every [`TACTIC_PERIOD`], and at once when a back-off ends, it backs off
-    /// from one nearer than its near with `chance`, for [`BACK_OFF`] at most while the target stays
-    /// that near. Whether it backs off.
+    /// A thrower's pick at `now` of its target `away` (`FUN_140612be0`, `FUN_14061b220`,
+    /// `FUN_14061b180`). Every [`TACTIC_PERIOD`], and at once when a back-off ends, it backs off
+    /// with `chance` from one nearer than its near. It does so for [`BACK_OFF`] at most while the
+    /// target stays that near. Whether it backs off.
     fn throw_pick(&mut self, now: Instant, away: f32, chance: f32) -> bool {
         let near = away < self.near;
         if self.tactic == Tactic::BackAway && !near {
@@ -4011,12 +3912,7 @@ impl Brain {
         self.tactic == Tactic::BackAway
     }
 
-    /// A chase tick from `here` of a mob that backs off from its target at `at`: it walks its
-    /// back-off's legs ([`Brain::flee_leg`]) at `share` of its chase speed (FACT `FUN_140613240`:
-    /// speed mode 4, MovementSpeed × −f13), facing its way where it may turn, and stands facing
-    /// its target between them (`FUN_140705220`). Standing, it turns to its way first and sets
-    /// off at the next tick, and its stop turns it back to its target (OBSERVED 103-463 capture:
-    /// the Dreadnought's 9 of 9 steps; INFERRED for a thrower's). It steers anew as a chase does.
+    /// Runs a chase tick from `here` for a mob that backs off from its target at `at`.
     fn back_off(
         &mut self,
         now: Instant,
@@ -4059,11 +3955,8 @@ impl Brain {
         }
     }
 
-    /// The spot its back-off heads for from `here`, its target at `at` (FACT `FUN_140613a40`,
-    /// `FUN_140612780`): its leg's until it passes it (`FUN_140705260`) or stands at it
-    /// ([`stands_at`], ours); then none until its next pick, [`FLEE_PICK`] after its last, which it asks of the terrain ([`Brain::flee_due`]):
-    /// whole blocks `√(range² − d²)` away, `d` its target's distance, on the half turn away from
-    /// its target. In the air, straight away from its target.
+    /// Returns the spot its back-off heads for from `here`, with its target at `at`
+    /// (`FUN_140613a40`, `FUN_140612780`).
     fn flee_leg(
         &mut self,
         now: Instant,
@@ -4072,7 +3965,7 @@ impl Brain {
         range: f32,
     ) -> Option<[f32; 3]> {
         // In the air it backs straight away, as a chase runs straight at its target there: a
-        // walk sets off from the ground (ours).
+        // walk sets off from the ground.
         if !self.grounded {
             self.end_flee();
             return Some([2.0 * here[0] - at[0], here[1], 2.0 * here[2] - at[2]]);
@@ -4102,9 +3995,9 @@ impl Brain {
         None
     }
 
-    /// A block stops it on its back-off's leg at `here`, its course or an axis of it: the leg
-    /// ends, and it stands until its next (ours: a straight cell walk clears the way for a body a
-    /// block wide).
+    /// Handles a block stopping it at `here` on its back-off leg, on its course or one axis of it.
+    /// The leg ends, and it stands until its next leg (a straight cell walk clears the way for a
+    /// body a block wide).
     fn flee_held(&mut self, now: Instant, here: [f32; 3], acts: &mut Vec<Act>) {
         if self.held.is_some() || (self.walled && self.flee.is_some_and(|leg| leg.spot.is_some())) {
             self.flee.iter_mut().for_each(|leg| leg.spot = None);
@@ -4112,20 +4005,20 @@ impl Brain {
         }
     }
 
-    /// Its back-off ends: its next begins with a pick (FACT `FUN_140613a40`).
+    /// Its back-off ends: its next begins with a pick (`FUN_140613a40`).
     fn end_flee(&mut self) {
         (self.flee, self.flee_ask) = (None, None);
     }
 
-    /// How far a back-off's legs reach, as its attack state's +0x180 (FACT `FUN_140612780`): a
+    /// How far a back-off's legs reach, as its attack state's +0x180 (`FUN_140612780`): a
     /// thrower's hold, any other's reach.
     fn flee_range(&self) -> f32 {
         let thrower = self.plan().filter(|plan| plan.throws.is_some());
         thrower.map_or(self.reach, |plan| plan.hold)
     }
 
-    /// One tick of a shooting mob's chase of `target` at `at`: its bullet when the
-    /// wind-up is over, a shot when one is due within range, and its way: after a target out of
+    /// One tick of a shooting mob's chase of `target` at `at`: its bullet when the wind-up is
+    /// over, and a shot when one is due within range. Then its way: after a target out of
     /// range, away from one too near, round one between.
     #[allow(clippy::too_many_arguments)] // the chase's tick state: the clock, the two places, the target
     fn shoot(
@@ -4166,15 +4059,15 @@ impl Brain {
         let due = away <= ranged.range && now >= self.next_swing;
         let sighted = self.sighted.filter(|&(asked, _)| asked == now);
         if due && sighted == Some((now, false)) {
-            // Its gate refused: it tries again later, its give-up running on (FACT
-            // `FUN_1406126c0`); unasked, at the next tick.
+            // Its gate refused: it tries again later, its give-up running on
+            // (`FUN_1406126c0`); unasked, at the next tick.
             self.next_swing = now + self.shot_retry;
         } else if due && sighted.is_some() {
             self.next_swing = now + ranged.period;
             self.engaged = now;
             self.swing = Some((now + ranged.wind_up, target));
             acts.push(Act::Swing { target, slot: 0 });
-            // Each shot slows it for a while, moving or not (OBSERVED).
+            // Each shot slows it for a while, moving or not.
             if self.cast_until.is_none() {
                 acts.push(Act::Cast {
                     slow: Some(ranged.cast_slow),
@@ -4216,17 +4109,15 @@ impl Brain {
         }
         let way = if self.tactic == Tactic::BackAway {
             if backs {
-                // It backs away for as long as the target stays near (FACT), facing its way: its
-                // back-off leg's spot ([`Brain::flee_leg`]; FACT `FUN_140612780`,
-                // `FUN_140705120`), which the client shows walking backwards, its model turned to
-                // the target by locomotion 6 (FACT `FUN_140778750`), its walking slow negated
-                // ([`Brain::walking_slow`]); it stands between legs.
+                // It backs away for as long as the target stays near, facing its direction of
+                // travel toward its back-off leg's spot ([`Brain::flee_leg`]; `FUN_140612780`,
+                // `FUN_140705120`).
                 self.tactic_until = now + TACTIC_PERIOD;
                 self.flee_held(now, here, acts);
                 let spot = self.flee_leg(now, here, at, ranged.range);
                 spot.map(|spot| (yaw_to(here, spot), walk))
             } else {
-                // Far enough: it picks again at the next tick (FACT).
+                // Far enough: it picks again at the next tick.
                 self.tactic_until = now;
                 None
             }
@@ -4287,14 +4178,14 @@ impl Brain {
         }
     }
 
-    /// The walking slow a shooter of `slow` is told while it walks, `None` while it runs: negated
-    /// while it backs away, its speed mode 4 (FACT `FUN_14077af10`: MovementSpeed × −0x56 f13;
-    /// OBSERVED aw, 6 of 6 back-offs told ×−0.4 with locomotion 6, facing their way).
+    /// The walking slow sent for a shooter of `slow` while it walks, `None` while it runs. It's
+    /// negated while it backs away, its speed mode 4 (`FUN_14077af10`: MovementSpeed * -0x56 f13).
+    /// Back-offs send x -0.4 with locomotion 6, facing their way.
     fn walking_slow(&self, slow: f32) -> Option<f32> {
         (!self.running).then_some(if self.backs { -slow } else { slow })
     }
 
-    /// A shooting mob's pick of its tactic (FACT, `FUN_14061e570`), which holds
+    /// A shooting mob's pick of its tactic (`FUN_14061e570`), which holds
     /// [`TACTIC_PERIOD`].
     fn pick_tactic(&mut self, now: Instant, away: f32, ranged: &Tactics) {
         self.tactic_until = now + TACTIC_PERIOD;
@@ -4365,9 +4256,9 @@ impl Brain {
             velocity[2] * factor + push[1] + pull[1],
         ];
         (self.velocity_factor, self.pushed, self.walled) = (factor, push, false);
-        // A steer of a moving mob leaves its transform to the timer where tuning.yaml's
-        // `ai.transform_on_steer` is off (`crate::instance`'s `steered`); a start restarts the
-        // timer, a stop tells where it stands.
+        // A steer of a moving mob leaves its transform to the timer when `ai.transform_on_steer` in
+        // tuning.yaml is off (`crate::instance`'s `steered`); a start restarts the timer, and a
+        // stop sends where the mob is.
         let steers = was_moving && velocity[0].hypot(velocity[2]) > 0.0;
         if self.ai.transform_on_steer || !steers {
             self.told_position = now;
@@ -4417,8 +4308,8 @@ impl Brain {
 // Stuns and roots
 
 impl Brain {
-    /// A stun holds it from `now`: its mind stands from its next think, and its
-    /// timers stand from `now`; a stun on a mind that already stands keeps the time it began to.
+    /// Stuns it from `now`: its mind stops from its next think, and its timers stop from `now`. A
+    /// stun on a mind that is already stopped keeps the time it stopped at.
     pub(crate) fn stun(&mut self, now: Instant) {
         self.stunned = true;
         if self.stunned_since.is_none() {
@@ -4435,15 +4326,15 @@ impl Brain {
         self.stunned
     }
 
-    /// Whether a hit's knockback moves it: not while a stun holds it, on a drive or in a leap,
-    /// which lock it as they lock its crowd's push ([`Brain::push`]; ours for the knockback, as
-    /// the wiki's stasis that keeps a mob from being knocked back).
+    /// Whether a hit's knockback moves it: not while a stun holds it, on a drive or in a leap.
+    /// Those lock it as they lock its crowd's push ([`Brain::push`]). That is trvd's choice
+    /// for the knockback, after the wiki's stasis that keeps a mob from being knocked back.
     pub(crate) fn knockable(&self) -> bool {
         !self.stunned && self.drive.is_none() && !self.leaping
     }
 
     /// The factor on the course it means: its effects' ([`Brain::set_speed_factor`]) times its
-    /// played state's pace, 0 while a stun holds it (FACT: the stun blocks its locomotion,
+    /// played state's pace, 0 while a stun holds it (the stun blocks its locomotion,
     /// whatever its mods); 1 on a drive ([`Brain::drive`]).
     fn factor(&self) -> f32 {
         if self.drive.is_some() {
@@ -4452,10 +4343,9 @@ impl Brain {
         self.pace * if self.stunned { 0.0 } else { self.speed_factor }
     }
 
-    /// Its played state's root motion moves it at `velocity` from `now` on, whatever its mods
-    /// (ours: the roll follows its state, not its MovementSpeed × 0), or no longer
-    /// (`None`), where it then stands. Its client plays the root motion itself, so its move is not
-    /// told (`played`): where it stands when the drive ends, [`Act::Placed`].
+    /// Makes its played state's root motion move it at `velocity` from `now` on, whatever its mods
+    /// (the roll follows its state, not its MovementSpeed * 0), or stops the drive (`None`),
+    /// leaving it standing.
     pub(crate) fn drive(&mut self, now: Instant, velocity: Option<[f32; 3]>) -> Option<Act> {
         if self.drive == velocity || self.dead() {
             return None;
@@ -4466,8 +4356,8 @@ impl Brain {
         velocity.is_none().then_some(Act::Placed { position: here })
     }
 
-    /// Where it is at `now` between its moves, as its players are told it: with its velocity and
-    /// yaw, but on a drive its place alone (`played`).
+    /// Returns its position between its moves, as its players are sent it: with its velocity and
+    /// yaw, but on a drive only its position (`played`).
     fn told_place(&self, position: [f32; 3]) -> Act {
         if self.drive.is_some() {
             Act::Placed { position }
@@ -4496,9 +4386,9 @@ impl Brain {
         self.gravity
     }
 
-    /// It leaps from where it is at `now` at `velocity`, facing `yaw` whatever holds its turn (FACT
-    /// `FUN_14075a930`: a direct set): it flies under its gravity as a thrown mob, its course gone,
-    /// until its use ends ([`Brain::end_leap`]); the move as players are told it.
+    /// Leaps from where it is at `now` at `velocity`, facing `yaw` whatever holds its turn
+    /// (`FUN_14075a930`: a direct set). It flies under its gravity like a thrown mob, its course
+    /// gone, until its use ends ([`Brain::end_leap`]). Returns the move as players are sent it.
     pub(crate) fn leap(&mut self, now: Instant, velocity: [f32; 3], yaw: f32) -> Act {
         let position = self.position(now);
         self.throw(position, velocity);
@@ -4512,8 +4402,8 @@ impl Brain {
         }
     }
 
-    /// It is put at `to` at `now`, still, to fall from there if it stands on nothing (a boss
-    /// mod's teleport, `super::affixes`); the move as players are told it.
+    /// Puts it at `to` at `now`, still, to fall from there if it is on nothing (a boss mod's
+    /// teleport, `super::affixes`). Returns the move as players are sent it.
     pub(crate) fn teleport(&mut self, now: Instant, to: [f32; 3]) -> Act {
         self.throw(to, [0.0; 3]);
         (self.since, self.told_position) = (now, now);
@@ -4527,8 +4417,8 @@ impl Brain {
         }
     }
 
-    /// It is launched from where it is at `now` at `velocity` (an air vent, `crate::traps`): it
-    /// flies under its gravity until it lands, its course gone; the move as players are told it.
+    /// Launches it from where it is at `now` at `velocity` (an air vent, `crate::traps`). It flies
+    /// under its gravity until it lands, its course gone. Returns the move as players are sent it.
     pub(crate) fn launch(&mut self, now: Instant, velocity: [f32; 3]) -> Act {
         let position = self.position(now);
         self.throw(position, velocity);
@@ -4542,16 +4432,16 @@ impl Brain {
         }
     }
 
-    /// Whether it stands at `now`, or falls and its box meets a block within the next `secs` of
-    /// its flight (FACT `FUN_14075d820`, `FUN_14075e030`: a sweep along its velocity; ours, an axis
-    /// at a time, blocks alone).
+    /// Whether at `now` it is standing, or falling with its box meeting a block within the next
+    /// `secs` of its flight (`FUN_14075d820`, `FUN_14075e030`: a sweep along its velocity, one axis
+    /// at a time, against blocks only).
     pub(crate) fn lands_within(&self, now: Instant, secs: f32, terrain: &impl Terrain) -> bool {
         let at = body_box(self.position(now), self.bounds);
         let meets = |axis: usize| sweep(at, axis, self.velocity[axis] * secs, terrain).1;
         self.grounded || (self.velocity[1] <= 0.0 && (0..3).any(meets))
     }
 
-    /// Its leap's use ends at `now`: its mind goes on (FACT `FUN_14075c4a0`).
+    /// Its leap's use ends at `now`: its mind goes on (`FUN_14075c4a0`).
     pub(crate) fn end_leap(&mut self, now: Instant) {
         self.leaping = false;
         if let Some(drawing) = &mut self.drawing {
@@ -4559,7 +4449,8 @@ impl Brain {
         }
     }
 
-    /// Whether the factor on its course is 0, a root: it stands without heading anew.
+    /// Whether the factor on its course is 0 (a root): it stands still without heading anywhere
+    /// new.
     fn rooted(&self) -> bool {
         self.factor() <= 0.0
     }
@@ -4577,7 +4468,7 @@ impl Brain {
         [x - push[0] - pull[0], y, z - push[1] - pull[1]]
     }
 
-    /// The time its mind reads at `now`: while it stands, the time it began to.
+    /// Returns the time its mind reads at `now`: while its mind is stopped, the time it stopped at.
     fn mind_clock(&self, now: Instant) -> Instant {
         self.stunned_since.map_or(now, |since| since.min(now))
     }
@@ -4594,15 +4485,16 @@ impl Brain {
         }
     }
 
-    /// Whether crowding pushes it now, and counts it in a neighbour's crowd ([`Brain::crowd`]):
-    /// alive with its 0x56 f16 (FACT `FUN_14077b610` counts a neighbour by its own f16).
+    /// Whether crowding pushes it now and counts it in a neighbour's crowd ([`Brain::crowd`]): when
+    /// it is alive with its 0x56 f16 (`FUN_14077b610` counts a neighbour by the neighbour's own
+    /// f16).
     pub(crate) fn crowds(&self) -> bool {
         self.crowds && !self.dead()
     }
 
-    /// Its crowd at `now`, the live crowding mobs but itself at `others`: the push it gives a mob
-    /// crowding pushes ([`crowding`]), which its think takes up; none while a stun holds it (FACT:
-    /// the stun's lock bit returns `FUN_14077b610` at once).
+    /// Its crowd at `now`, the live crowding mobs but itself at `others`. It is the push it gives
+    /// a mob crowding pushes ([`crowding`]), which its think takes up. None while a stun holds it
+    /// (the stun's lock bit returns `FUN_14077b610` at once).
     pub(crate) fn crowd(&mut self, now: Instant, others: impl IntoIterator<Item = [f32; 3]>) {
         if self.crowds() {
             self.crowd = if self.stunned {
@@ -4613,11 +4505,7 @@ impl Brain {
         }
     }
 
-    /// The push its velocity takes: its crowd's, a rooted or standing mob's too, but none while a
-    /// stun holds it (FACT: the stun sets the lock bit, `FUN_14079dda0`, by which
-    /// `FUN_14077b610` skips it), on a drive or a leap (FACT: a 0x78 leap sets that bit too,
-    /// `FUN_14075a930`), in the air (ours: its fall and its throw stand as they are) or for a
-    /// Titan that stands ([`Brain::standing_titan`]).
+    /// Returns the push its velocity takes: its crowd's push, even for a rooted or standing mob.
     fn push(&self) -> [f32; 2] {
         let free = self.grounded && self.drive.is_none() && !self.leaping && !self.stunned;
         if free && !self.standing_titan() {
@@ -4627,18 +4515,16 @@ impl Brain {
         }
     }
 
-    /// Whether it is a Titan whose course stands, or is held at 0: no
-    /// crowd pushes it (OBSERVED 103-463 capture: the Pinata God got no `SetVelocity`
-    /// in 6 of 6 stands with its minions 0.1 to 2.6 blocks off). One that walks is pushed
-    /// (INFERRED from the Daughter's walk).
+    /// Whether it's a Titan whose course is stopped or held at 0. No crowd pushes such a Titan. A
+    /// Titan that walks is pushed.
     fn standing_titan(&self) -> bool {
         let still = (self.meant[0] == 0.0 && self.meant[2] == 0.0) || self.rooted();
         still && self.plan().is_some_and(BossPlan::titan)
     }
 
-    /// Its velocity takes its crowd's push anew when that went, or changed by more than its AI's
-    /// `crowd_step` and no block stopped it since it set off (ours: the exe pushes every update),
-    /// told as [`Act::Push`] while it moves on, else as the stop it is.
+    /// Updates its velocity with its crowd's push when the push went away, or changed by more than
+    /// its AI's `crowd_step` with no block having stopped it since it set off (the exe pushes every
+    /// update). Sent as [`Act::Push`] while it keeps moving, otherwise as the stop it is.
     fn follow_crowd(&mut self, now: Instant, acts: &mut Vec<Act>) {
         let push = self.push();
         let change = (push[0] - self.pushed[0]).hypot(push[1] - self.pushed[1]);
@@ -4657,11 +4543,9 @@ impl Brain {
         }
     }
 
-    /// The pull its velocity takes: its pulls', stunned, rooted, a Titan that stands and blocked
-    /// too (INFERRED: the exe adds it to its motion input, which the stun's lock bit does not
-    /// stop), but none on a drive or a leap, whose root motion or throw moves it, nor in the air
-    /// (ours: it pulls along the ground alone); none into a block that stopped it on its axis, and
-    /// none of [`PULL_STEP`] or less (ours: a pull told stale by that much carries it no further).
+    /// Returns the pull its velocity takes: the sum of its pulls, even when stunned, rooted, a
+    /// standing Titan or blocked. The exe adds it to its motion input, which the stun's lock bit
+    /// doesn't stop.
     fn pulling(&self) -> [f32; 2] {
         if !self.grounded || self.drive.is_some() || self.leaping {
             return [0.0; 2];
@@ -4675,10 +4559,8 @@ impl Brain {
         }
     }
 
-    /// Its velocity takes its pulls' pull anew when that starts, stops or changed by more than
-    /// [`PULL_STEP`] (ours: the crowd's gate would lose the ramp), told as [`Brain::follow_crowd`]
-    /// tells it, with where it is at a stop that leaves it standing. An axis's block holds while
-    /// its pull heads into it.
+    /// Updates its velocity with its pulls when the pull starts, stops or changed by more than
+    /// [`PULL_STEP`] (the crowd's gate would lose the ramp).
     fn follow_pull(&mut self, now: Instant, acts: &mut Vec<Act>) {
         for k in 0..2 {
             if self.pull[k] * self.pull_blocked[k] <= 0.0 {
@@ -4700,8 +4582,8 @@ impl Brain {
         }
     }
 
-    /// Its velocity from `now`, the course it means at its factor with the push and the pull in it,
-    /// told as [`Act::Push`] while it moves on, else as the stop it is.
+    /// Sends its velocity from `now`: the course it means at its factor, with the push and the pull
+    /// in it, as [`Act::Push`] while it keeps moving, otherwise as the stop it is.
     fn tell_terms(&mut self, now: Instant, acts: &mut Vec<Act>) {
         (self.origin, self.since) = (self.position(now), now);
         let [push, pull] = [self.pushed, self.pulled];
@@ -4715,8 +4597,8 @@ impl Brain {
         });
     }
 
-    /// Its mind goes on after it stood for `paused`: its swing's, shot's, tactic's, give-up's,
-    /// wander's and engagement's times move on by it, so they stand where they stood.
+    /// Resumes its mind after it was stopped for `paused`: the times of its swing, shot, tactic,
+    /// give-up, wander and engagement move on by that much, so they stay where they were.
     fn resume(&mut self, paused: Duration) {
         let later = |at: &mut Instant| *at = at.checked_add(paused).unwrap_or(*at);
         later(&mut self.next_swing);
@@ -4764,7 +4646,7 @@ pub(crate) struct Mind {
     /// Whether a Titan's zone spawn bore it: it counts against tuning.yaml's
     /// `world.titan_summons`, not its `max_mobs`.
     pub(crate) summoned: bool,
-    /// Whether a mob's chain's ranked impact bore it: its 0x140's
+    /// Whether a ranked impact in a mob's chain bore it: its 0x140's
     /// [`libretrv_content::tables::RANKED_INLINE_CLASS`] runs at its birth.
     pub(crate) ranked: bool,
     /// Its prefab is `WorldHealth` ([`Prefab::world_health`]): the world health bar lists it.
@@ -4798,7 +4680,7 @@ impl Mind {
             .zip(abilities.unwrap_or_default())
             .map(|(id, path)| (id, path.to_owned()))
             .collect();
-        // Its boss modification's, past its prefab's, each at its own slot.
+        // The abilities its boss modification added past its prefab's, each in its own slot.
         for (slot, path) in &view.added {
             let id = view.slots.iter().find(|(held, _)| held == slot);
             if let Some(&(_, id)) = id.filter(|_| usize::from(*slot) == items.len()) {
@@ -4840,12 +4722,13 @@ impl Mind {
         !self.used.is_empty()
     }
 
-    /// The share of its `HealingState`'s regeneration its effects leave it: its HealthRegen (stat
-    /// 4) over the heal's own with their mods on, an 0x102's x0 holding its heal at home
-    /// (FACT the client's `FUN_1408c2810` runs stat 4 as it is; 0x102 entries of op 4 and amount
-    /// 0, the lava's `dot_lava` and the world bosses' `*_disable_regen`); 1 where none touches it.
+    /// Returns the share of its `HealingState` regeneration that its effects leave it. That is
+    /// its HealthRegen (stat 4) with their mods on, over the heal's own, where an 0x102 x0 holds
+    /// its heal at home. The client's `FUN_1408c2810` runs stat 4 as it is. Such are 0x102
+    /// entries of op 4 and amount 0, the lava's `dot_lava` and the world bosses'
+    /// `*_disable_regen`.
     pub(crate) fn heal_factor(&self) -> f64 {
-        // Within the client's bound on a stat (ours: a share alone is asked).
+        // Within the client's bound on a stat (a share alone is asked).
         let heal = (crate::mobs::HEAL_REGEN * self.view.max_health).min(1e6) as f32;
         let factor = self.sheet.value(crate::stats::HEALTH_REGEN, heal) / heal;
         if factor.is_finite() {
@@ -4874,21 +4757,16 @@ impl Mind {
 }
 
 /// The components of a mob's ability whose first use touches the slot's item, each with its
-/// `ModDataGroup` field, in its second section (FACT the fields, the component schema): 0x6C f19
-/// and 0xBA f11 (OBSERVED, docs/research/s8-mob-attacks.md section 2.2: 8 of 8 first uses, 0 of 2
-/// repeats), 0x184 f14 (OBSERVED 103-463 capture that the Pinata God's breath touched
-/// its slot at its first use; INFERRED the field, by the touch's length). A 0x164's, a 0x72's and
-/// a 0x10E's first use touch nothing here (OBSERVED none for the Prophet's and the Daughter's
-/// 0x164s and her 0x72; her 0x10E's 2-byte touch UNKNOWN, as the s8 bee's `nova_stinger` showed
-/// none).
+/// `ModDataGroup` field in its second section. They are 0x6C f19 and 0xBA f11, and 0x184 f14. The
+/// field is a guess from the touch's length.
 pub const TOUCHED_GROUPS: [(u64, u64); 3] = [
     (MELEE_COMPONENT, 19),
     (SHOOTER_COMPONENT, 11),
     (CHANNEL_USE, 14),
 ];
 
-/// What a mob's first use of a slot touches of the slot's item, told in that use's frame:
-/// its `ModDataGroup`'s f2 set to the item's own id ([`TOUCHED_GROUPS`]).
+/// What a mob's first use of a slot touches of the slot's item, sent in that use's frame: its
+/// `ModDataGroup`'s f2 set to the item's own id ([`TOUCHED_GROUPS`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SlotTouch {
     /// The slot's item, the ability's entity.

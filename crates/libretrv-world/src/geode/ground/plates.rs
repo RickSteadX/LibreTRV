@@ -1,8 +1,4 @@
-//! The plates (G3, gap-2-7 §10, gap-1-5 §7): a kit's 65th layer spills into the next slot. Each
-//! room write replaces its whole slot, so a plate survives when its room was written after the
-//! room of the slot it spills into (INFERRED; about 47 % OBSERVED). The rooms are written in a
-//! seeded shuffled order, the entrance after its −x and −z neighbours and before its +x and +z
-//! ones (OBSERVED).
+//! Writes the plates: a kit's 65th layer spills into the next slot.
 
 use super::walk::Layout;
 use crate::delves::ground::Dice;

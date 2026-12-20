@@ -1,26 +1,26 @@
-# Candoria: its delve tier dressing (D1b), its own row; the rules every row shares are data/delves/dressing.yaml.
-# Read off the capture tier T65. Marks per value: OBSERVED (the 2026-12-08 capture) | FACT | INFERRED | ours.
-src: worldgen-biomes §6, gap-2-5 §2, gap-2-12 §1.2, gap-1-8 §5.3-5.5
+# Candoria: its delve tier dressing, its own row; the rules every row shares are data/delves/dressing.yaml.
+# Read off the capture tier T65; the comment beside a value says where it comes from.
+src: the delve capture, tier T65
 key: Candoria
 dressing: observed
-colour: 0x31200B          # OBSERVED the chunk colour (its varint is RGB << 8)
-tint: [[0.857, 0.940], [0.087, 0.183]]   # OBSERVED the two fields' ranges
-liquid: {still: 80, flowing: 81, bits: 0, flowed: 860}   # OBSERVED chocolate 80/81: 42 still, 860 flowing
-ornaments:            # tag 9: a hanger of a set, grown down from the slot (the shape ours)
-  fill: 0.46             # OBSERVED 42 of 92; ~36 cells a stamp
+colour: 0x31200B          # Seen the chunk colour (its varint is RGB << 8)
+tint: [[0.857, 0.940], [0.087, 0.183]]   # Seen the two fields' ranges
+liquid: {still: 80, flowing: 81, bits: 0, flowed: 860}   # Seen chocolate 80/81: 42 still, 860 flowing
+ornaments:            # tag 9: a hanger of a set, grown down from the slot
+  fill: 0.46             # Seen 42 of 92; ~36 cells a stamp
   size: [16, 56]
   hangers:
-    - {weight: 0.3, parts: [{kind: 21, colours: [0xFFC619, 0xFFAA00, 0xFF7700], rot: 3}]}   # OBSERVED colours: candy_candycorn
-    - {weight: 0.35, parts: [{kind: 56, colours: [0xF5062D, 0xFE8FBD, 0xF92447], rot: 6, high: 1}]}   # OBSERVED colours: candy_cane, candy_lolipop
-    - {weight: 0.2, parts: [{kind: 18, colours: [0xE90202, 0x30E34F, 0x4C008D], rot: 6, high: 1}]}   # OBSERVED colours: candy_gumdrop
-    - {weight: 0.15, parts: [{kind: 21, colours: [0xE8F9FF, 0xF5D6B4]}]}   # OBSERVED colours: candy_cottoncandy
-sources: 0.81            # tag 10: OBSERVED 42 of 52
+    - {weight: 0.3, parts: [{kind: 21, colours: [0xFFC619, 0xFFAA00, 0xFF7700], rot: 3}]}   # Seen colours: candy_candycorn
+    - {weight: 0.35, parts: [{kind: 56, colours: [0xF5062D, 0xFE8FBD, 0xF92447], rot: 6, high: 1}]}   # Seen colours: candy_cane, candy_lolipop
+    - {weight: 0.2, parts: [{kind: 18, colours: [0xE90202, 0x30E34F, 0x4C008D], rot: 6, high: 1}]}   # Seen colours: candy_gumdrop
+    - {weight: 0.15, parts: [{kind: 21, colours: [0xE8F9FF, 0xF5D6B4]}]}   # Seen colours: candy_cottoncandy
+sources: 0.81            # tag 10: seen 42 of 52
 lights:               # tag 11
-  fill: 0.95             # OBSERVED 172 of 181
+  fill: 0.95             # Seen 172 of 181
   pick:
     - {taglight: white_dim, weight: 172}
-ores: {extra: [11, 12]}   # INFERRED the biome's extra ore values (gap-1-8 §5.5)
-# decor: OBSERVED cells (stacks) a tier, mount, rotation and high bits
+ores: {extra: [11, 12]}   # Inferred the biome's extra ore values
+# decor: seen cells (stacks) a tier, mount, rotation and high bits
 decor:
   - {at: wall, kind: 34, value: 0x78, rot: 1, n: 31}
   - {at: wall, kind: 34, value: 0x6C, rot: 1, n: 28}

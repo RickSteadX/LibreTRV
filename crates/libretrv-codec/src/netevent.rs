@@ -1,23 +1,6 @@
 //! The parameters of a net event: the `NetEventParams` blob in field 1 of `WORLD_NET_EVENT`
-//! (`protocol/schemas/exe-103-457/blobs.yaml`, docs/research/p1-message-layer.md section 1.11).
+//! (`protocol/schemas/exe-103-457/blobs.yaml`).
 //! trvd, libretrv-client and libretrv-tools read and write it with this one codec.
-//!
-//! A blob is `[kind as zigzag varint][value]` pairs up to its end, with no count and no
-//! terminator; [`Kind`] lists the kinds and their values (FACT, the client's readers and writers,
-//! docs/research/protocol-map/net-events.md). Kind 11 is a list: `16`, the count as a tagged
-//! kind-1 parameter, then that many tagged parameters of any kind. All 337,318 net events of S1
-//! and s1b parse this way, with kinds 0, 1, 3 to 9 and 11 (OBSERVED, docs/research/s7-net-events.md
-//! section 3.1); kinds 10 and 12 come from the exe only.
-//!
-//! One parameter carries no kind: the Result that `OnTransferItemResponse` sends second, a zigzag
-//! code, a varint length and the text, as the message layer writes a Result (FACT, net-events.md).
-//! A blob does not say where such a Result stands, so only [`parse_params_as`] reads one, where a
-//! signature of a schema set's `net_events::SIGNATURES` puts it.
-//!
-//! An empty blob is no parameters (P1's parser refuses it), and parsing stops at [`MAX_PARAMS`]
-//! parameters, [`MAX_PARAMS_IN_ALL`] in all and lists nested [`MAX_LIST_DEPTH`] deep. A text can
-//! hold a player's name, so [`Param::Text`] keeps it in a [`Secret`] whose `Debug` shows its length
-//! only, and [`kind_names`] and [`describe_kinds`] name kinds, never a value.
 
 use std::fmt;
 
@@ -27,21 +10,21 @@ use crate::secret::Secret;
 use crate::wire::{Reader, Writer};
 
 /// Most parameters read from one blob. The client's events carry at most eleven
-/// (`NotifyStartQuest`); anything longer is refused rather than parsed (our own bound).
+/// (`NotifyStartQuest`); anything longer is refused rather than parsed.
 pub const MAX_PARAMS: usize = 64;
 
-/// Most parameters read from one blob counting those inside lists, so that memory stays bounded
-/// whatever the blob's size (our own bound; S1's largest list held a few vectors).
+/// Most parameters read from one blob, counting those inside lists. This keeps memory bounded
+/// whatever the blob's size. S1's largest list held a few vectors.
 pub const MAX_PARAMS_IN_ALL: usize = 4096;
 
-/// Deepest nesting of lists (kind 11) read: a list at the top is depth 1. S1 shows no nested list;
-/// our own bound, which keeps the reader's recursion short.
+/// Deepest nesting of lists (kind 11) read: a list at the top is depth 1. S1 has no nested list,
+/// and the bound keeps the reader's recursion short.
 pub const MAX_LIST_DEPTH: usize = 8;
 
 /// The kind of a tagged parameter, the number in front of its value: the values of the enum
 /// `net_event_param_kind` of exe-103-457, with its names. p1-103-455's enum has all of them but
-/// [`Kind::Color4`] and [`Kind::Matrix`], which P1 did not know and the 103-457 exe's readers show
-/// (a test pins both sets).
+/// [`Kind::Color4`] and [`Kind::Matrix`]. P1 did not know those two, and the 103-457 exe's readers
+/// show them (a test pins both sets).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Kind {
     /// 0, `int`: a signed integer as a zigzag varint.
@@ -62,11 +45,11 @@ pub enum Kind {
     Vec3 = 8,
     /// 9, `quaternion`: four `f32`, a unit rotation.
     Quaternion = 9,
-    /// 10, `color4`: four single bytes, a colour (INFERRED).
+    /// 10, `color4`: four single bytes, a colour.
     Color4 = 10,
     /// 11, `list`: the count as a tagged kind-1 parameter, then that many tagged parameters.
     List = 11,
-    /// 12, `matrix`: a 3×3 matrix of nine `f32`.
+    /// 12, `matrix`: a 3x3 matrix of nine `f32`.
     Matrix = 12,
 }
 
@@ -155,34 +138,23 @@ pub enum Param {
     Vec3f([f32; 3]),
     /// Kind 8: three zigzag varints.
     Vec3([i64; 3]),
-    /// Kind 9: four `f32`, 16 bytes little-endian, a unit quaternion (OBSERVED in S1's
-    /// `SetRotationLocal`; P1 does not know the kind).
+    /// Kind 9: four `f32`, 16 bytes little-endian, a unit quaternion (as in
+    /// `SetRotationLocal`). P1 doesn't know the kind.
     Quat([f32; 4]),
-    /// Kind 10: four single bytes, a colour (INFERRED; the client's reader `FUN_1409210d0` and
-    /// writer `FUN_1409215e0` are FACT, net-events.md). No capture shows one.
+    /// Kind 10: four single bytes, probably a colour. The client's reader is `FUN_1409210d0`
+    /// and its writer `FUN_1409215e0`. It hasn't been seen on the wire.
     Color4([u8; 4]),
     /// Kind 11: a list, `16`, the count as a tagged kind-1 parameter (`02 <n>`), then n tagged
-    /// parameters of any kind (OBSERVED, s7-net-events section 3.1: `Deconstruct`'s `(list[int],
+    /// parameters of any kind (`Deconstruct`'s `(list[int],
     /// list[int], i64)` and `DamageBlocks`' `(list[vec3])`).
-    ///
-    /// A list of pairs (`list[int,string]` and `list[int,int64]` in the signatures) counts its
-    /// pairs, two parameters each, by the exe's writers (FACT, net-events.md); a blob does not say
-    /// which a list is, so a list of pairs reads as its first half here, the rest as parameters
-    /// after it. No capture shows one, and nothing reads the two client events that send one
-    /// (`NotifyStartQuest`, `ReorderAndCleanUp`).
     List(Vec<Param>),
-    /// Kind 12: a 3×3 matrix of nine `f32`, 36 bytes little-endian (the client's reader
-    /// `FUN_140921340` and writer `FUN_1409217c0` are FACT, net-events.md). No capture shows one.
+    /// Kind 12: a 3x3 matrix of nine `f32`, 36 bytes little-endian (the client's reader
+    /// `FUN_140921340` and writer `FUN_1409217c0` are). No capture shows one.
     Matrix([f32; 9]),
     /// A Result, with no kind in front: a zigzag code, a varint length and the text, as the
-    /// message layer writes one (FACT, `OnTransferItemResponse`'s second parameter, net-events.md).
-    /// Only [`parse_params_as`] reads one; the text is never shown.
-    Result {
-        /// The code.
-        code: i64,
-        /// The text, as it travelled.
-        text: Secret<Vec<u8>>,
-    },
+    /// message layer writes one (`OnTransferItemResponse`'s second parameter). Only
+    /// [`parse_params_as`] reads one; the text is never shown.
+    Result { code: i64, text: Secret<Vec<u8>> },
 }
 
 impl fmt::Debug for Param {
@@ -266,12 +238,11 @@ impl Param {
 /// Why a parameter blob does not read. Messages name positions and kinds, never values.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum ParamsError {
-    /// A kind no known parameter uses: 2, 13 and up, or negative (msg §1.11, [`Kind`]).
+    /// A kind no known parameter uses: 2, 13 and up, or negative ([`Kind`]).
     #[error("parameter {index} has kind {kind}, which no known parameter uses")]
     UnknownKind {
         /// The parameter's position.
         index: usize,
-        /// The kind read.
         kind: i64,
     },
     /// The blob ends inside a parameter.
@@ -304,27 +275,14 @@ pub enum ParamsError {
     },
 }
 
-/// Reads a `NetEventParams` blob, every parameter by its kind. Never panics, whatever the input;
-/// work and memory are bounded by the blob's size, [`MAX_PARAMS`], [`MAX_PARAMS_IN_ALL`] and
-/// [`MAX_LIST_DEPTH`]. A kind-less Result cannot be told from the blob alone: read a blob that
-/// may hold one with [`parse_params_as`].
-///
-/// # Errors
-///
-/// [`ParamsError`] for an unknown kind, a cut-short value, too many parameters, or a list that is
-/// malformed, too long or nested too deep.
+/// Reads a `NetEventParams` blob, every parameter by its kind.
 pub fn parse_params(blob: &[u8]) -> Result<Vec<Param>, ParamsError> {
     parse_params_as(blob, &[])
 }
 
 /// Reads a `NetEventParams` blob laid out as `signature`, a list of a schema set's
 /// `net_events::SIGNATURES`, as [`parse_params`] does, but a parameter where the signature has a
-/// [`ParamKind::Result`] is read as the kind-less Result ([`Param::Result`]). Every other parameter
-/// is read by its own kind: the signatures describe events, they do not refuse them.
-///
-/// # Errors
-///
-/// As [`parse_params`]; a Result cut short is [`ParamsError::Truncated`].
+/// [`ParamKind::Result`] is read as the kind-less Result ([`Param::Result`]).
 pub fn parse_params_as(blob: &[u8], signature: &[ParamKind]) -> Result<Vec<Param>, ParamsError> {
     let mut reader = Reader::new(blob);
     let mut budget = MAX_PARAMS_IN_ALL;
@@ -450,9 +408,9 @@ fn vec3(reader: &mut Reader<'_>, index: usize) -> Result<[i64; 3], ParamsError> 
     Ok(out)
 }
 
-/// Writes a `NetEventParams` blob, the inverse of [`parse_params`] and, for a list holding a
-/// Result, of [`parse_params_as`]. An empty list gives an empty blob, as P1's encoder writes it
-/// (msg §1.11).
+/// Writes a `NetEventParams` blob, the inverse of [`parse_params`], for a list holding a
+/// Result, of [`parse_params_as`]. An empty list gives an empty blob, as P1's encoder writes
+/// it.
 #[must_use]
 pub fn encode_params(params: &[Param]) -> Vec<u8> {
     let mut out = Writer::with_capacity(4 * params.len());
@@ -527,8 +485,8 @@ pub fn kind_names(params: &[Param]) -> String {
         .join(", ")
 }
 
-/// The kinds of a `NetEventParams` blob for a log line: [`kind_names`], `none` for an empty blob,
-/// or why the blob does not read (positions and kinds only).
+/// The kinds of a `NetEventParams` blob for a log line. That's [`kind_names`], `none` for an
+/// empty blob, or why the blob doesn't read (positions and kinds only).
 #[must_use]
 pub fn describe_kinds(blob: &[u8]) -> String {
     match parse_params(blob) {
@@ -548,7 +506,7 @@ mod tests {
     }
 
     #[test]
-    fn kinds_are_both_sets_net_event_param_kinds() {
+    fn kinds_cover_both_param_sets() {
         // Every number the sets' enums could name, and some they cannot.
         for number in -16..=64i32 {
             let ours = Kind::from_number(i64::from(number));
@@ -621,8 +579,8 @@ mod tests {
     }
 
     #[test]
-    fn kind_11_is_a_list_of_tagged_parameters() {
-        // s7-net-events section 3.1: Deconstruct is (list[int], list[int], i64 station),
+    fn kind_11_is_tagged_list() {
+        // Deconstruct is (list[int], list[int], i64 station),
         // `16 02 01 00 <slot> 16 02 01 00 <n> 06 <i64>`.
         let mut deconstruct = vec![0x16, 0x02, 0x01, 0x00, 0x0a, 0x16, 0x02, 0x01, 0x00, 0x06];
         deconstruct.push(0x06);
@@ -663,9 +621,9 @@ mod tests {
     }
 
     #[test]
-    fn a_kindless_result_reads_where_the_signature_puts_it() {
+    fn kindless_result_follows_signature() {
         // OnTransferItemResponse as the client sends it: (int64, result), the Result a zigzag
-        // code, a length and the text with no kind in front (net-events.md).
+        // code, a length and the text with no kind in front.
         let signature = exe_103_457::net_events::SIGNATURES
             .iter()
             .find(|event| event.name == "OnTransferItemResponse")
@@ -720,7 +678,7 @@ mod tests {
     }
 
     #[test]
-    fn a_signature_without_a_result_reads_as_the_kinds_do() {
+    fn resultless_signature_reads_kinds() {
         let signatures: [&[ParamKind]; 4] = [
             &[],
             &[ParamKind::Int, ParamKind::Uint],

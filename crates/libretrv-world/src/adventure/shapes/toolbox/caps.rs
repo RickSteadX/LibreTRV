@@ -1,19 +1,15 @@
-//! A ground's height-banded caps with noisy cuts (notes/water/gap-2-7.md section 4): its top's
-//! cell switches where the top crosses a line `T + amp · simplex2` of the family's `shared.cuts`,
-//! one seeded noise for every line of the world. OBSERVED lines: highlands and highlands_sh's
-//! grass at 119 ± 4, undead_sh's at 118.5, fae's near 150, highlands' sand at 102.5 ± 1; their
-//! agreement falls from 0.94 at a block apart to chance by 16 to 32, and no seed-free simplex
-//! fits. INFERRED: a simplex at scale 24 to 32 with seed-drawn offsets.
+//! A ground's height-banded caps with noisy cuts: its top's
+//! cell switches where the top crosses a line `T + amp * simplex2` of the family's `shared.cuts`,
+//! one seeded noise for every line of the world.
 
 use serde::Deserialize;
 
 use super::noise::simplex2;
 use crate::worldgen::mix;
 
-/// The salt of the cuts' offsets (ours).
 const OFFSET_SALT: u64 = 0xCA95_C075;
 
-/// The span the seeded offsets are drawn in, in blocks (ours).
+/// The span the seeded offsets are drawn in, in blocks.
 const OFFSET_SPAN: u64 = 1 << 16;
 
 /// A family file's `shared.cuts`.
@@ -40,10 +36,6 @@ pub(crate) struct Cuts {
 
 impl Cuts {
     /// The cuts of `row` in the world whose family seed is `seed`.
-    ///
-    /// # Errors
-    ///
-    /// When the scale is not positive or the amplitude negative.
     pub(crate) fn new(row: &CutsRow, seed: u64) -> Result<Self, String> {
         if !(row.scale > 0.0 && row.amp >= 0.0) {
             return Err("cuts: a positive scale and an amplitude of 0 or more".to_owned());

@@ -1,6 +1,6 @@
-//! The adventure worlds of a tier: one per tier, made on first need
-//! and kept, made anew only by an admin, or by a visit once it has expired (`world_lifetime`);
-//! and, against the user's install, the names and assets the built-in recipes take.
+//! The adventure worlds of a tier: one per tier, made on first need and kept. One is made anew
+//! only by an admin, or by a visit once it has expired (`world_lifetime`). Against the user's
+//! install, the names and assets the built-in recipes take.
 
 use std::collections::BTreeSet;
 use std::sync::{Arc, Mutex};
@@ -34,7 +34,7 @@ fn recording(
 }
 
 #[test]
-fn the_world_of_a_tier_is_made_once_and_kept() {
+fn tier_world_made_once() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("trvd.db");
     let options = RegistryOptions {
@@ -99,7 +99,7 @@ fn the_world_of_a_tier_is_made_once_and_kept() {
 /// audited; an expired one keeps its name, and the hub made at that start to take over gets the
 /// plain one.
 #[test]
-fn a_numbered_hub_takes_the_plain_name_back_at_startup() {
+fn numbered_hub_reclaims_name() {
     const LIFETIME: i64 = 2 * 60 * 60;
     let start = |name: &str, age: i64| {
         let mut store = Store::open_in_memory().unwrap();
@@ -127,7 +127,7 @@ fn a_numbered_hub_takes_the_plain_name_back_at_startup() {
 }
 
 #[test]
-fn an_expired_world_hands_newcomers_to_a_fresh_one_and_goes_once_empty() {
+fn expired_world_hands_off() {
     const LIFETIME: i64 = 2 * 60 * 60;
     let options = RegistryOptions {
         world_lifetime: Some(std::time::Duration::from_secs(LIFETIME as u64)),
@@ -229,7 +229,7 @@ fn an_expired_world_hands_newcomers_to_a_fresh_one_and_goes_once_empty() {
 }
 
 #[test]
-fn a_tier_admits_a_player_whose_power_rank_reaches_its_own() {
+fn tier_admits_by_power_rank() {
     let (mut t, _) = recording(Store::open_in_memory().unwrap(), options());
     let adept = ZoneLevel::new(1).unwrap();
     let elite = ZoneLevel::new(2).unwrap();
@@ -275,7 +275,7 @@ fn a_tier_admits_a_player_whose_power_rank_reaches_its_own() {
 }
 
 #[test]
-fn only_an_admin_makes_a_world_of_a_tier_anew_and_not_with_players_in_it() {
+fn only_admin_remakes_empty_tier() {
     let (mut t, seen) = recording(Store::open_in_memory().unwrap(), options());
     let tier = ZoneLevel::new(2).unwrap();
     let world = t.registry.fixed_tier_world(&mut t.store, tier).unwrap();
@@ -333,7 +333,7 @@ fn only_an_admin_makes_a_world_of_a_tier_anew_and_not_with_players_in_it() {
 }
 
 #[test]
-fn the_recipes_take_names_and_assets_the_install_has() {
+fn recipes_use_install_assets() {
     let Some(root) = install_root() else { return };
     let install = Install::open(root).expect("the install opens");
     let names = install
@@ -365,7 +365,7 @@ fn the_recipes_take_names_and_assets_the_install_has() {
 }
 
 #[test]
-fn the_ground_takes_the_installs_natural_blocks() {
+fn ground_uses_natural_blocks() {
     let Some(root) = install_root() else { return };
     let install = Install::open(root).expect("the install opens");
     let items = libretrv_content::tables::load_placeable_items(&install).expect("the block items");
@@ -387,7 +387,7 @@ fn the_ground_takes_the_installs_natural_blocks() {
         let ground = &row.ground;
         // Its grass, dirt and stone.
         for cell in [ground.surface, ground.soil, ground.stone] {
-            // The Lost Isles' grass and dirt: no item of the 103-457 install, OBSERVED in the
+            // The Lost Isles' grass and dirt: no item of the 103-457 install, seen in the
             // official worlds' ground (the adventure worlds' capture, client 103-473); the Cursed
             // Skylands' highland and undead stone so too (its capture, client 103-475).
             let observed = [(2, 10), (1, 9), (3, 11), (3, 12)].contains(&(cell.kind, cell.data));
@@ -417,7 +417,7 @@ fn every_biome_grows_the_installs_blueprints() {
             let decoration = decorations
                 .get(name)
                 .unwrap_or_else(|| panic!("{biome}: no blueprint {name} keeps a cell"));
-            // A tree reaches no farther than the official ones (OBSERVED, aw: the Forbidden
+            // A tree reaches no farther than the official ones (aw: the Forbidden
             // Spires' e_china_spire_large_01 reaches 32 and stands cell for cell), so a column's
             // read looks over few grid squares; its cells are of the kept kinds.
             assert!(decoration.reach() <= 32, "{name}: {}", decoration.reach());
@@ -478,11 +478,11 @@ pub(crate) fn template() -> libretrv_world::ShellTemplate {
     libretrv_world::ShellTemplate::from_shells(&[data.shell()])
 }
 
-/// U4 (notes/sky/plan.md): in a synthetic two-start adventure2 world a player joining in the first
-/// slot arrives at the spawn, one joining in the next slot at the second start's arrival column,
-/// and each comes back after a death at its own arrival raised by the file's `respawn_plus`.
+/// In a synthetic two-start adventure2 world a player joining in the first slot arrives at the
+/// spawn. One joining in the next slot arrives at the second start's arrival column. Each comes
+/// back after a death at its own arrival raised by the file's `respawn_plus`.
 #[test]
-fn an_adventure2_world_picks_each_players_start_by_its_age_and_respawns_it_there() {
+fn adventure2_start_by_age() {
     use libretrv_world::worlds::adventure2::{Adventure2, WorldKey};
     use libretrv_world::{AdventureGround, ColumnSet, ColumnTerrain, Position, WorldEvent};
     use std::time::{Duration, Instant};

@@ -1,30 +1,30 @@
 // Ported from AallynReed/BetterTroveTools (P4), https://github.com/AallynReed/BetterTroveTools,
 // commit 2f9e1a853dc3392aca22ee8a6c75b05c16f340fb, MIT License, Copyright (c) 2026-Present Aallyn Reed:
 // utils/kiwi_blueprint/codec.py (blueprint_version, inflate_v5, is_empty_blueprint, _decode_v34,
-// _decode_v5, decode_full, read_entity_records). See THIRD_PARTY_NOTICES.md. Format restated in
-// docs/research/p4-content-formats.md §2, including this project's local checks (exact lengths, empty
-// placeholders, the v4 tail) and its port notes (no X mirror, no synthetic v3/v4 origin).
+// _decode_v5, decode_full, read_entity_records). See THIRD_PARTY_NOTICES.md. The port adds local
+// checks (exact lengths, empty placeholders, the v4 tail) and leaves out P4's X mirror and its
+// synthetic v3/v4 origin.
 
 //! Blueprints (`.blueprint`, magic `kiwib`): voxel models in versions 3, 4 and 5.
 //!
 //! ```text
 //! header = "kiwib" u32le version
 //! v3     = uleb count, count x { svarint x, y, z, u16 type, u8 b, g, r, w }
-//! v4     = v3, then one 0x00 byte (INFERRED: an empty entity list)
+//! v4     = v3, then one 0x00 byte
 //! v5     = zlib (unfinished, like the archives) of
 //!          i32 pos[3], i32 size[3], i32 count, i32 start, i32 delta[count-1],
 //!          u16 type[count], u32 colour[count] (b, g, r, w), u32 n_entities, entity records
 //!          count == 0: the payload is exactly 32 zero bytes (an empty placeholder)
 //! ```
 //!
-//! Decoding is strict: every length must come out exactly (no bytes left over, the entity section
-//! ends at the last byte, a placeholder is exactly 32 zero bytes), and everything is bounds-checked,
-//! so a malformed file gives a [`BlueprintError`] rather than a panic. [`encode`] writes v5 back as
-//! the game does.
+//! Decoding is strict: every length must come out exactly. No bytes are left over, the entity
+//! section ends at the last byte, and a placeholder is exactly 32 zero bytes. Everything is
+//! bounds-checked, so a malformed file gives a [`BlueprintError`] rather than a panic. [`encode`]
+//! writes v5 back as the game does.
 //!
 //! Coordinates are origin-relative in all versions: v5 stores local grid coordinates plus `pos`, the
 //! position of local (0,0,0) relative to the model origin, and this module returns `pos + local`;
-//! v3/v4 store origin-relative coordinates directly and no `pos` (doc §2.6). There is no X mirror.
+//! v3/v4 store origin-relative coordinates directly and no `pos`. There is no X mirror.
 
 use std::collections::{BTreeMap, HashSet};
 
@@ -59,7 +59,7 @@ pub struct Blueprint {
     /// Format version: 3, 4 or 5.
     pub version: u32,
     /// v5 `pos`: where local (0,0,0) sits relative to the model origin. P4 treats the model origin as
-    /// the attachment point (doc §2.6). `None` for v3/v4, which store none; no origin is synthesised.
+    /// the attachment point. `None` for v3/v4, which store none; no origin is synthesised.
     pub origin: Option<[i32; 3]>,
     /// Origin-relative box: for v5 the declared grid `[pos, pos + size)`, for v3/v4 the extent of the
     /// voxels. `None` for an empty blueprint.
@@ -71,8 +71,8 @@ pub struct Blueprint {
 }
 
 impl BlueprintEntity {
-    /// The placed prefab named by the sub-message (doc §2.7), as [`anchor_prefab`] reads it; `None`
-    /// for bare records (`1E`).
+    /// The placed prefab named by the sub-message, as [`anchor_prefab`] reads it; `None` for bare
+    /// records (`1E`).
     pub fn prefab_path(&self) -> Option<&str> {
         let doc = crate::binfab::parse_sections(&self.data);
         anchor_prefab(doc.root()?)
@@ -80,8 +80,7 @@ impl BlueprintEntity {
 }
 
 /// The prefab an anchor's sub-message names: the first non-empty string of its fields 6, 0 and 2,
-/// the form blueprint entities and placement materials share (docs/research/s9-map-columns.md
-/// section 14). `None` for a bare record.
+/// the form blueprint entities and placement materials share. `None` for a bare record.
 #[must_use]
 pub fn anchor_prefab<'a>(record: &crate::binfab::Object<'a>) -> Option<&'a str> {
     [6, 0, 2]
@@ -91,15 +90,9 @@ pub fn anchor_prefab<'a>(record: &crate::binfab::Object<'a>) -> Option<&'a str> 
 }
 
 /// The facing of an object on an anchor whose `w` bits 3 and 4 hold `turns`, in the blueprint's
-/// frame, as a placed object's quarter turns of −90° of yaw each (trvd's `placed_object_yaw`):
-/// the anchor's turns are quarters of +90° from a yaw of 180°, so 0 faces 180°, 1 faces 270°, 2
-/// faces 0° and 3 faces 90°.
-///
-/// OBSERVED, the goldens s1 and c1: 48 of 48 spawn-shrine objects (5 shrines, 2 pads) spawned
-/// with a yaw of `90° · turns + 180°` plus the pad's own turn (4 turned 180°, 1 a quarter); the
-/// wall sign `placeable/sign/static/howto_adv_world_interactive`, unturned on its anchor with its
-/// wall on the anchor's +z, faced 0° on a pad turned 180°, its plate (z −0.45 in its model)
-/// against that wall.
+/// frame. It is given as a placed object's quarter turns of -90 degrees of yaw each (trvd's
+/// `placed_object_yaw`). The anchor's turns are quarters of +90 degrees from a yaw of 180 degrees. So 0 faces
+/// 180 degrees, 1 faces 270 degrees, 2 faces 0 degrees and 3 faces 90 degrees.
 #[must_use]
 pub const fn anchor_object_turns(turns: u8) -> u8 {
     (6 - (turns & 3)) & 3
@@ -159,20 +152,19 @@ impl BoundingBox {
     }
 }
 
-/// One voxel.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
 pub struct Voxel {
-    /// Origin-relative cell (x, y, z). INFERRED: Y is up and Z points forward (doc §2.6).
+    /// Origin-relative cell (x, y, z). Y is up and Z points forward.
     pub pos: [i32; 3],
     /// Block (material) type, an open set: 21 solid, 18 glass, 54 tiled glass, 55 glowing solid,
-    /// 56 glowing glass and internal types such as entity anchors (doc §5).
+    /// 56 glowing glass and internal types such as entity anchors.
     pub block_type: u16,
     /// Stored colour. For most non-authored types a near-black colour is a placeholder the game
-    /// tints at runtime (doc §5).
+    /// tints at runtime.
     pub colour: Colour,
-    /// The fourth colour byte (`w` in P4): specular index on solids, opacity level on glass, and on
-    /// entity anchors values 0, 1, 8, 9, 16, 17, 24, 25 (bits 3-4 a quarter turn,
-    /// [`anchor_object_turns`]; INFERRED: bit 0 a flag). Carried through unchanged.
+    /// The fourth colour byte (`w` in P4): specular index on solids and opacity level on glass. On
+    /// entity anchors it holds 0, 1, 8, 9, 16, 17, 24 or 25. Bits 3-4 are a quarter turn
+    /// ([`anchor_object_turns`]) and bit 0 is probably a flag. It's carried through unchanged.
     pub flags: u8,
 }
 
@@ -184,10 +176,11 @@ pub struct Colour {
     pub b: u8,
 }
 
-/// A placed-object record of a v5 blueprint (doc §2.7).
+/// A placed-object record of a v5 blueprint.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct BlueprintEntity {
-    /// Origin-relative cell, in the same frame as the voxels (LOCAL: always on an occupied anchor voxel).
+    /// Origin-relative cell, in the same frame as the voxels (in the install, always on an occupied
+    /// anchor voxel).
     pub pos: [i32; 3],
     /// The record's sub-message, a binfab object: usually field 6 = a `placeable/...` prefab path
     /// (see [`crate::binfab::parse_sections`]).
@@ -252,19 +245,14 @@ pub enum BlueprintError {
     /// A v5 linear index outside the grid.
     #[error("voxel {voxel}: linear index {index} outside the {volume}-cell grid")]
     IndexOutOfRange {
-        /// Voxel number.
         voxel: usize,
-        /// The linear index.
         index: i64,
         /// Cells in the grid.
         volume: i64,
     },
-    /// A v5 gap of zero or less (LOCAL: indices always strictly increase).
+    /// A v5 gap of zero or less (in the install, indices always strictly increase).
     #[error("voxel {voxel}: linear index does not increase")]
-    IndexNotIncreasing {
-        /// Voxel number.
-        voxel: usize,
-    },
+    IndexNotIncreasing { voxel: usize },
     /// An origin-relative coordinate does not fit in 32 bits.
     #[error("coordinate outside the 32-bit range")]
     CoordinateOverflow,
@@ -413,7 +401,7 @@ pub fn decode_v5_payload(payload: &[u8]) -> Result<Blueprint, BlueprintError> {
     let pos = [px, py, pz];
     let size = [sx, sy, sz];
     if count == 0 {
-        // LOCAL: all 6,114 placeholders in 103-455 are exactly 32 zero bytes, with no entity section.
+        // All 6,114 placeholders in 103-455 are exactly 32 zero bytes, with no entity section.
         if payload.len() == V5_PLACEHOLDER_LEN && payload.iter().all(|&b| b == 0) {
             return Ok(Blueprint {
                 version: 5,
@@ -563,9 +551,7 @@ fn decode_entities(
 }
 
 /// Encodes a v5 blueprint as the game writes one: the payload [`decode`] reads, compressed at
-/// level 9 into a zlib stream that ends in a sync flush and is never finished. The box must start
-/// at the origin, the voxels must lie in it in file order and every entity must stand on a voxel;
-/// [`Blueprint::from_voxels`] builds such a blueprint. No voxels give the 32-byte placeholder.
+/// level 9 into a zlib stream that ends in a sync flush and is never finished.
 pub fn encode(bp: &Blueprint) -> Result<Vec<u8>, EncodeError> {
     if bp.version != 5 {
         return Err(EncodeError::Version(bp.version));
@@ -818,7 +804,7 @@ mod tests {
     }
 
     #[test]
-    fn encode_then_decode_gives_the_same_blueprint() {
+    fn blueprint_round_trips() {
         // Out of file order, one cell given twice (the later wins), an entity on its anchor.
         let voxel = |pos, block_type, flags| Voxel {
             pos,

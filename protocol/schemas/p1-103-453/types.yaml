@@ -1,9 +1,9 @@
 # Top-level message types of schema set p1-103-453: name -> 32-bit type id (little-endian on the wire).
 # Keep entries sorted by name. Ids are "0x" and eight hex digits. exe_hits counts little-endian
-# occurrences in Trove_x64.exe of STABLE-103-455-A-339046 (docs/research/s2-static-exe-check.md);
-# verified_on lists builds whose captures confirmed the entry.
-# Derived from NepoOwen/trove-network-client @ aa286acc11c8436e4ac7015558404b04848be644
-# (MIT, Copyright (c) 2026 NepoOwen) via protocol/seeds/p1-messages.yaml; see THIRD_PARTY_NOTICES.md.
+# occurrences in Trove_x64.exe of STABLE-103-455-A-339046; verified_on lists builds whose captures
+# confirmed the entry. Derived from NepoOwen/trove-network-client @
+# aa286acc11c8436e4ac7015558404b04848be644 (MIT, Copyright (c) 2026 NepoOwen) via
+# protocol/seeds/p1-messages.yaml; see THIRD_PARTY_NOTICES.md.
 AUTH_HANDSHAKE:
   id: '0x0609C1E0'
   direction: c2s
@@ -45,7 +45,7 @@ AUTH_RECV_LOGIN:
     source: P1/src/utils/proto/type_names.hpp:29, label RecvLogin; P1 only names it
     exe_hits: 10
     verified_on: []
-  notes: 'The same id is the NET_NM inner type NM_RECV_LOGIN. INFERRED: an inner message rather than a top-level one.'
+  notes: 'The same id is the NET_NM inner type NM_RECV_LOGIN. Inferred: an inner message rather than a top-level one.'
 AUTH_RESP1:
   id: '0x0840F2E7'
   direction: s2c
@@ -97,7 +97,7 @@ AUTH_VERSION_REJECTED:
     source: P1/src/utils/proto/type_names.hpp:30, label VersionRejected; P1 only names it
     exe_hits: 0
     verified_on: []
-  notes: 'Absent from the 103-455 exe; WORLD_HANDSHAKE_ACK''s id with the nibbles of bits 8-15 swapped. INFERRED: a P1 typo
+  notes: 'Absent from the 103-455 exe; WORLD_HANDSHAKE_ACK''s id with the nibbles of bits 8-15 swapped. Inferred: a P1 typo
     or a dead id.'
 NET_KEEPALIVE:
   id: '0x024ECA24'
@@ -115,7 +115,7 @@ NET_NM:
     source: P1/src/utils/proto/type_names.hpp:17, label NM(channel); P1 decodes it (reads fields 1, 2)
     exe_hits: 10
     verified_on: []
-  notes: Envelope (see messages/net.yaml). The id's little-endian bytes start 4E 4D ('NM'), INFERRED as the source of P1's label.
+  notes: Envelope (see messages/net.yaml). The id's little-endian bytes start 4E 4D ('NM'), inferred as the source of P1's label.
 WORLD_CHANNEL_JOIN:
   id: '0x0F99AE77'
   direction: c2s
@@ -148,7 +148,7 @@ WORLD_ENTITY_POSITION:
     source: P1/src/utils/proto/type_names.hpp:59, label EntityPosition; P1 only names it
     exe_hits: 10
     verified_on: []
-  notes: Direction s2c is INFERRED from the exe hit pattern.
+  notes: Direction s2c is inferred from the exe hit pattern.
 WORLD_ENTITY_UPDATE:
   id: '0x0C814638'
   direction: s2c
@@ -157,7 +157,7 @@ WORLD_ENTITY_UPDATE:
     source: P1/src/utils/proto/type_names.hpp:54, label EntityUpdate; P1 only names it
     exe_hits: 10
     verified_on: []
-  notes: Direction s2c is INFERRED from the exe hit pattern.
+  notes: Direction s2c is inferred from the exe hit pattern.
 WORLD_HANDSHAKE:
   id: '0x0644CC1E'
   direction: c2s
@@ -255,7 +255,7 @@ WORLD_PACKET_DISPATCH:
     source: P1/src/utils/proto/type_names.hpp:48, label WorldPacketDispatch; P1 only names it
     exe_hits: 0
     verified_on: []
-  notes: 'Absent from the 103-455 exe. INFERRED: a P1 transcription error; 0x01AE72B3 (14 hits, 3 bits away) is the best lead.'
+  notes: 'Absent from the 103-455 exe. Inferred: a P1 transcription error; 0x01AE72B3 (14 hits, 3 bits away) is the best lead.'
 WORLD_PLAYER_FULL_DATA:
   id: '0x0E3E4612'
   direction: s2c

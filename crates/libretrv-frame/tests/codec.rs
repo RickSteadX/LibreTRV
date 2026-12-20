@@ -179,7 +179,7 @@ fn decoder_refuses_oversized_headers() {
 }
 
 #[tokio::test]
-async fn framed_read_and_write_over_a_duplex_pipe() {
+async fn framed_round_trip_over_duplex() {
     let keys = keys();
     let (client_io, server_io) = tokio::io::duplex(64);
     let (_, client_encoder) = FrameCodec::new(&keys, Role::Client).into_split();

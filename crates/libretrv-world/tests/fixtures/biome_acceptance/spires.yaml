@@ -1,5 +1,4 @@
-# Acceptance statistics of the spires family (design wg2 section 6.3; the spires unit). OBSERVED values of the capture of
-# 2026-11-26 (survey-spires section 6; notes/wg2/spires-tools summary.py, peaks.py, caps.py, grad.py), metric names as
+# Acceptance statistics of the spires family: captured values, metric names as
 # the toolkit's or the family's own (adventure::shapes::spires::tests, the checkers' measures in Rust). Statistics only:
 # no column, map or position.
 #
@@ -10,7 +9,7 @@
 # quick: per-column rules that hold on any sample, checked by the default `cargo test`.
 # full: distributions over the full sample, 4 seeds (TRV_BIOME_FULL=1). The `pending: spires` rows wait for the ground's own
 # overhangs: metrics.py leaves the decorations (kind 21) out, and the official top runs over a gap are grass 2:14, dirt
-# 1:12 and stone 3:0 (OBSERVED, spires01), not a blueprint's.
+# 1:12 and stone 3:0 (spires01), not a blueprint's.
 spires01:
   status: active
   tiers: [0, 1, 5, 6, 7, 9]   # the official columns' tiers

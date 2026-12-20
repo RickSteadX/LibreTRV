@@ -1,10 +1,4 @@
-//! AES-128-CFB128 with OpenSSL streaming semantics (p1-frame-layer.md section 3).
-//!
-//! Each direction is one continuous CFB stream over the concatenation of its frame bodies; the
-//! clear-text headers are not part of it. `cfb-mode`'s buffered types keep the feedback
-//! register and the position inside the current keystream block across calls, as OpenSSL's EVP
-//! CFB128 (the cipher the client uses, NID 421) does. For 16-aligned bodies this equals P1's
-//! partial-block rule; for unaligned ones only the OpenSSL behaviour is ported.
+//! AES-128-CFB128 with OpenSSL streaming semantics.
 
 use aes::Aes128;
 use cfb_mode::{BufDecryptor, BufEncryptor};
@@ -91,7 +85,7 @@ mod tests {
     }
 
     #[test]
-    fn any_split_gives_the_one_shot_stream() {
+    fn any_split_matches_one_shot() {
         let key = [0x5a; 16];
         let iv = core::array::from_fn(|i| i as u8);
         let data: Vec<u8> = (0..100u8).collect();

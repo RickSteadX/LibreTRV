@@ -1,7 +1,6 @@
-//! The highlands' own tests (design wg2 sections 6.3 and 9): the capture's per-column rules and
+//! The highlands' own tests: the capture's per-column rules and
 //! distributions their fixture keeps (tests/fixtures/biome_acceptance/highlands.yaml) and the
-//! fjord's rivers held by their banks. The measures are survey-highlands section 5's B checks as
-//! the toolkit's hl_check.py takes them.
+//! fjord's rivers held by their banks. The measures are the capture study's B checks.
 
 use std::collections::{HashMap, VecDeque};
 
@@ -364,10 +363,10 @@ fn the_highlands_match_the_capture() {
 }
 
 #[test]
-fn the_fjords_rivers_are_held_by_their_banks() {
+fn fjord_rivers_stay_banked() {
     // Water stands at y 106 in the fjord's channels, open on the plain and in tunnels under the
     // uplands, and nowhere against air: each water cell's neighbours at its level are water or
-    // ground. Uber 5's worlds hold Frigga's Fjord (OBSERVED, its zone list).
+    // ground. Uber 5's worlds hold Frigga's Fjord (its zone list).
     let g = ground(8, 4242);
     let fjord: Vec<usize> = (0..g.recipe().zones.len())
         .filter(|&zone| g.recipe().zones[zone].biome_path() == "biome/highlands_oxbow")

@@ -1,4 +1,4 @@
-//! A cave's world (G1): its setup from the factory's cave line, its ground grown on the cave
+//! A cave's world: its setup from the factory's cave line, its ground grown on the cave
 //! kits ([`libretrv_world::geode::ground::CaveGround::build`]), and its cave kept by the instance.
 //! Its entry's columns are the manifest's ([`super::entry::manifest`]); no protected area.
 
@@ -13,18 +13,15 @@ use libretrv_world::{
 
 use super::super::AdventureGrounds;
 
-/// Where a made cave's first player arrives: over the entrance's floor (OBSERVED; the value is
+/// Where a made cave's first player arrives: over the entrance's floor (the value is
 /// data/geode/world.yaml's `arrival.fresh`, which a test holds this to).
 #[cfg(test)]
 pub(crate) const ARRIVAL: [f32; 3] = [32.5, 217.001, 31.5];
 
 /// A cave's world's setup (the factory's cave line): cave `<x>` of its name, its ground of its
-/// seed on `adventure`'s cave kits (none read: the stub's), streamed as an adventure world's
-/// columns, its entry the manifest's columns, its players standing on the arrival.
-///
-/// # Errors
-///
-/// [`WorldError::InvalidConfig`] for a world whose name names no cave.
+/// seed on `adventure`'s cave kits (none read: the stub's). The ground is streamed as an
+/// adventure world's columns. Its entry is the manifest's columns, its players standing on the
+/// arrival.
 pub(crate) fn setup(
     spec: &WorldSpec<'_>,
     content: &libretrv_world::WorldContent,

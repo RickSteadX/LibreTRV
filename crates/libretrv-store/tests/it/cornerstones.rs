@@ -58,7 +58,7 @@ fn saves_are_monotonic_revisions() {
 }
 
 #[test]
-fn saves_prune_beyond_the_configured_retention_but_never_reuse_numbers() {
+fn saves_prune_past_retention() {
     let mut store = store_keeping(3);
     let account = store.accounts().allow(admin(), GLYPH_ID, None).unwrap().id;
     for fill in 1..=5u8 {
@@ -89,7 +89,7 @@ fn saves_prune_beyond_the_configured_retention_but_never_reuse_numbers() {
 }
 
 #[test]
-fn each_slot_keeps_its_own_revisions_and_name() {
+fn slots_keep_own_revisions() {
     let mut store = store_keeping(2);
     let account = store.accounts().allow(admin(), GLYPH_ID, None).unwrap().id;
     let save = |store: &mut Store, slot, over, fill| {
@@ -131,7 +131,7 @@ fn each_slot_keeps_its_own_revisions_and_name() {
 }
 
 #[test]
-fn an_imported_cornerstone_never_prunes_local_revisions() {
+fn import_never_prunes_local() {
     let mut store = store_keeping(1);
     let account = store.accounts().allow(admin(), GLYPH_ID, None).unwrap().id;
     store

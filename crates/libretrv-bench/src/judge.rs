@@ -1,9 +1,4 @@
-//! A step's numbers and the rules that judge them. A [`Summary`] is
-//! what a window measured: the difference of two of the sampler's snapshots, with the worst
-//! gauges of its seconds. [`judge`] gives its outcome: pass, fail or no data, or, apart from
-//! trvd's limit, invalid (the load generator was the limit) or contended (the machine was
-//! busy). [`early_stop`] ends a step by its last 10 s, and [`abort`] ends the run to keep the
-//! machine safe.
+//! A step's numbers and the rules that judge them.
 
 use std::cmp::Reverse;
 use std::collections::BTreeMap;
@@ -71,9 +66,7 @@ pub struct Summary {
     pub map_bytes: u64,
 
     /// trvd's own numbers, and the seconds whose `server.metrics` did not answer, whose last
-    /// answer stood in. The store thread's busy share of its own clock (with world threads, the
-    /// busiest one's), the time that is, and the 95th percentile of its seconds; whether one copy of its numbers was over 2 s old (an item
-    /// held it); the most items waiting.
+    /// answer stood in.
     pub metrics_missed: u64,
     pub store_busy: Option<f64>,
     pub store_busy_ns: u64,
@@ -348,9 +341,9 @@ impl Summary {
         window
     }
 
-    /// trvd's own numbers from `was` to `now`: the store thread's, or with world threads (trvd
-    /// runs each world on a thread of its own when its store is a file) theirs, the busiest
-    /// one's busy share, their ticks, waits and times added up.
+    /// trvd's own numbers from `was` to `now`: the store thread's, or with world threads
+    /// theirs. trvd runs each world on a thread of its own when its store is a file. The
+    /// numbers are the busiest one's busy share, and their ticks, waits and times added up.
     fn add_store(&mut self, was: &Metrics, now: &Metrics) {
         let pairs: Vec<(&StoreMetrics, &StoreMetrics)> = if now.threads.is_empty() {
             vec![(&was.store, &now.store)]

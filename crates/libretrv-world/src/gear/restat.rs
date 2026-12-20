@@ -1,11 +1,4 @@
-//! The admin's restat of stored gear (`gear.restat`, the owner's decision D10 of backlog 2).
-//!
-//! New pieces from Radiant up roll data/gear_values.yaml's official values, but pieces stored
-//! before those rows keep trvd's old ones, a quarter (hats) to about a thirty-fifth (Mystic rings)
-//! of a new piece's. The restat raises each such roll to its row ([`GearData::raise_to_rows`]) in
-//! every store of items: the players' containers and the community and club chests (the
-//! Marketplace lists no gear, the trade rules lock it). A dry run reports what would change and
-//! writes nothing; the run writes every change in one transaction, audited.
+//! The admin's restat of stored gear (`gear.restat`).
 
 use libretrv_content::tables::{GemTiers, ItemCatalog};
 use libretrv_store::{Actor, ItemHolder, Store, StoreError};
@@ -24,22 +17,14 @@ pub struct Restatted {
     pub holder: ItemHolder,
     /// Its slot there.
     pub slot: u32,
-    /// Its prefab.
     pub prefab: String,
-    /// Its rarity.
     pub rarity: i64,
     /// Each stat it gives, before and after: its stat, operation and the two amounts.
     pub stats: Vec<(i64, i64, f32, f32)>,
 }
 
-/// Raises every stored piece from Radiant up whose rolls lie below their rows (module docs), or
-/// with `apply` false only finds them. `items` names each piece's item type, `tiers` settles a row
-/// stored in an older form first, and `tuning` gives a raised roll its 5-star value. Returns the
-/// pieces.
-///
-/// # Errors
-///
-/// The store's; nothing is written then.
+/// Raises every stored piece from Radiant up whose rolls lie below their rows, or
+/// with `apply` false only finds them.
 pub fn restat_stored(
     store: &mut Store,
     (items, tiers, tuning): (&ItemCatalog, &GemTiers, &Gear),

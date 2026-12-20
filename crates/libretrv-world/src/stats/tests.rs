@@ -1,5 +1,5 @@
 //! The sheet's recompute and the sources' modifiers, against values worked out by hand from the
-//! FACT rules (module docs). Every value is made up.
+//! Rules. Every value is made up.
 
 use std::collections::BTreeMap;
 
@@ -36,8 +36,8 @@ fn sheet(base: f32, modifiers: Vec<Modifier>) -> StatSheet {
 }
 
 #[test]
-fn the_first_stage_adds_then_multiplies_by_its_factors_and_sums() {
-    // (100 + 20) × 2 × (1 + 0.5 + 0.25) = 420.
+fn first_stage_adds_then_multiplies() {
+    // (100 + 20) * 2 * (1 + 0.5 + 0.25) = 420.
     let first = vec![
         modifier(0, op::ADD, 20.0, "a", 1),
         modifier(0, op::MULTIPLY, 2.0, "b", 1),
@@ -45,7 +45,7 @@ fn the_first_stage_adds_then_multiplies_by_its_factors_and_sums() {
         modifier(0, op::MULTIPLY_SUM, 0.25, "d", 1),
     ];
     assert_eq!(sheet(100.0, first.clone()).value(0), 420.0);
-    // The second stage (flag 0x40) after it: (420 + 10) × 0.5 × (1 + 1) = 430.
+    // The second stage (flag 0x40) after it: (420 + 10) * 0.5 * (1 + 1) = 430.
     let mut both = first;
     both.extend([
         modifier(0, op::ADD, 10.0, "e", 0x41),
@@ -61,7 +61,7 @@ fn the_first_stage_adds_then_multiplies_by_its_factors_and_sums() {
 }
 
 #[test]
-fn floors_ceilings_and_sets_bound_the_value() {
+fn floors_ceilings_and_sets_bound() {
     // The largest floor and the smallest ceiling count.
     let floors = vec![
         modifier(0, op::MINIMUM, 300.0, "a", 1),
@@ -88,7 +88,7 @@ fn floors_ceilings_and_sets_bound_the_value() {
         modifier(0, op::ADD, 5.0, "d", 0x41),
     ];
     assert_eq!(sheet(100.0, set_then_add).value(0), 45.0);
-    // Every running value stays within ±1e9.
+    // Every running value stays within +/-1e9.
     let huge = vec![
         modifier(0, op::MULTIPLY, 1e6, "a", 1),
         modifier(0, op::MULTIPLY, 1e6, "b", 1),
@@ -97,7 +97,7 @@ fn floors_ceilings_and_sets_bound_the_value() {
 }
 
 #[test]
-fn a_nullify_drops_the_modifiers_of_its_label() {
+fn nullify_drops_label_modifiers() {
     let modifiers = vec![
         modifier(0, op::ADD, 50.0, "slow", 1),
         modifier(0, op::MULTIPLY, 3.0, "slow", 1),
@@ -144,7 +144,7 @@ fn the_context_decides_which_modifiers_count() {
 }
 
 #[test]
-fn the_power_rank_is_stat_25_rounded_half_up() {
+fn power_rank_rounds_half_up() {
     let mut sheet = StatSheet::new([0.0; STAT_COUNT]);
     sheet.set(
         Source::Class,
@@ -167,7 +167,7 @@ fn the_power_rank_is_stat_25_rounded_half_up() {
 }
 
 #[test]
-fn a_source_s_modifiers_are_replaced_under_fresh_keys_and_the_others_keep_theirs() {
+fn source_modifiers_replaced_alone() {
     let mut sheet = StatSheet::new([0.0; STAT_COUNT]);
     let class = vec![power_rank_modifier(15, CLASS_LABEL)];
     let added = sheet.set(Source::Class, class.clone());
@@ -208,7 +208,7 @@ fn a_source_s_modifiers_are_replaced_under_fresh_keys_and_the_others_keep_theirs
 }
 
 #[test]
-fn the_class_adds_its_levels_records_and_15_a_level() {
+fn class_adds_level_records() {
     let levels = ClassGear {
         level_stats: BTreeMap::from([
             (1, vec![modifier(2, op::MULTIPLY_SUM, 0.3, "", 3)]),
@@ -237,9 +237,9 @@ fn the_class_adds_its_levels_records_and_15_a_level() {
 }
 
 #[test]
-fn modifiers_alike_are_merged_as_the_authority_s_adder_merges_them() {
-    // The same stat, operation, label, flags and depth mode make one modifier (FACT,
-    // FUN_1408f17e0): adds and sums added, factors multiplied, a set replaced, a floor dropped.
+fn like_modifiers_merge() {
+    // The same stat, operation, label, flags and depth mode make one modifier
+    // (FUN_1408f17e0): adds and sums added, factors multiplied, a set replaced, a floor dropped.
     let apart = Modifier {
         depth_mode: 1,
         ..modifier(2, op::ADD, 1.0, CLASS_LABEL, 3)
@@ -295,7 +295,7 @@ fn modifiers_alike_are_merged_as_the_authority_s_adder_merges_them() {
 }
 
 #[test]
-fn gear_power_rank_follows_the_rarity_its_boosts_and_its_level() {
+fn gear_power_rank_by_rarity() {
     let roll = |boosts| StatRoll {
         stat: 0,
         op: 1,
@@ -305,14 +305,14 @@ fn gear_power_rank_follows_the_rarity_its_boosts_and_its_level() {
     };
     // A common piece of no roll at level 0: its rarity's power rank.
     assert_eq!(gear_power_rank(1, &[], false, 0), 1);
-    // 43 × (1 + 0.0375 × 2) = 46.225; level 2: max(46.225 × 1.12, 48.225) = 51.77, 52.
+    // 43 * (1 + 0.0375 * 2) = 46.225; level 2: max(46.225 * 1.12, 48.225) = 51.77, 52.
     assert_eq!(gear_power_rank(43, &[roll(1), roll(1)], false, 2), 52);
-    // A ring counts twice its rolls: 43 × 1.225 = 52.675, 53.
+    // A ring counts twice its rolls: 43 * 1.225 = 52.675, 53.
     assert_eq!(
         gear_power_rank(43, &[roll(0), roll(0), roll(0)], true, 0),
         53
     );
-    // At a low rarity the level adds more than its share: 7 × 1.06 = 7.42 against 7 + 1 = 8.
+    // At a low rarity the level adds more than its share: 7 * 1.06 = 7.42 against 7 + 1 = 8.
     assert_eq!(gear_power_rank(7, &[], false, 1), 8);
 }
 
@@ -323,7 +323,7 @@ fn ranks() -> PowerRankTable {
 }
 
 #[test]
-fn an_equipped_item_adds_its_stats_and_power_rank_under_its_slot_s_name() {
+fn equipped_item_adds_under_slot() {
     let weapon = ItemDef {
         rarity: item_rarity::COMMON,
         equip: Some(Equip {
@@ -362,7 +362,7 @@ fn an_equipped_item_adds_its_stats_and_power_rank_under_its_slot_s_name() {
     });
     let own = item_modifiers(&weapon, &rolled, &ranks(), "Weapon");
     assert_eq!((own[0].stat, own[0].amount), (2, 300.0));
-    // 55 × 1.12 = 61.6 against 57: 62.
+    // 55 * 1.12 = 61.6 against 57: 62.
     assert_eq!(own[1].amount, 62.0);
     // An ally names a power rank key and is no gear.
     let ally = ItemDef {
@@ -379,7 +379,7 @@ fn an_equipped_item_adds_its_stats_and_power_rank_under_its_slot_s_name() {
 }
 
 #[test]
-fn a_collection_bonus_needs_an_owned_class() {
+fn collection_bonus_needs_owned_class() {
     let bonus = CollectionBonus {
         modifiers: vec![modifier(2, op::ADD, 500.0, "zq_dragon_maxhealth", 1)],
         power_rank_key: 500,
@@ -407,7 +407,7 @@ fn a_collection_bonus_needs_an_owned_class() {
 }
 
 #[test]
-fn a_chosen_collectable_adds_its_power_rank_under_its_bar_slot_types_name() {
+fn collectable_adds_power_rank() {
     // A flask of the key FlaskVialGood's (300) and an emblem of FlaskEmblemGood's (310), each 50.
     let ranks = PowerRankTable {
         rows: BTreeMap::from([(300, 50), (310, 50)]),
@@ -431,7 +431,7 @@ fn a_chosen_collectable_adds_its_power_rank_under_its_bar_slot_types_name() {
 }
 
 #[test]
-fn a_conveyance_s_speed_counts_untold_for_the_kind_it_moves_as() {
+fn conveyance_speed_is_untold() {
     use libretrv_content::tables::MountMovement;
     let movement = |kind, modifiers| MountMovement { kind, modifiers };
     let set = |stat, amount, label| modifier(stat, op::SET, amount, label, 3);
@@ -474,7 +474,7 @@ fn a_conveyance_s_speed_counts_untold_for_the_kind_it_moves_as() {
 }
 
 #[test]
-fn a_rescalers_row_curves_floors_and_eases_a_stat_past_its_soft_cap_till_it_stops() {
+fn rescaler_eases_past_soft_cap() {
     // PvP's physical damage row: the curve from 168 at 0.666, a soft cap of 600 easing to 780.
     let range = StatRange {
         stat: 0,
@@ -490,7 +490,7 @@ fn a_rescalers_row_curves_floors_and_eases_a_stat_past_its_soft_cap_till_it_stop
         sheet.rescale(ranges.clone());
         sheet
     };
-    // √(10,000 − 168) × 0.666 + 168; far past the cap it nears the limit; below the curve's start
+    // sqrt(10,000 - 168) * 0.666 + 168; far past the cap it nears the limit; below the curve's start
     // it stays, with no raise.
     assert!((rescaled(10_000.0).value(0) - 234.04).abs() < 0.01);
     assert!((779.9..780.0).contains(&rescaled(10_000_000.0).value(0)));

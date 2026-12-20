@@ -1,8 +1,7 @@
-//! The air rule (G3; gap-2-2 §3, gap-2-7 §12): a cell no room writes is the cave's air (data 0,
-//! light 0) when a room cell of a room kind (dirt, shell, path: not ore, not a turret) lies both
-//! below and above it in its world column; else stone up to the stone's top, the void's air above
-//! it (data 1, the sky's light under nothing written). OBSERVED: 2.44 M enclosed cells all air,
-//! none stone; the mixed class above the kit's top is kept stone (INFERRED, 1.2 % wrong).
+//! Applies the air rule. A cell no room writes is the cave's air when a room cell of a room kind
+//! lies both below and above it in its world column. That air is data 0, light 0. The room kinds
+//! are dirt, shell and path: not ore, not a turret. Else it is stone up to the stone's top, and
+//! the void's air above it (data 1, the sky's light under nothing written).
 
 use libretrv_content::kiwi::{COLUMN_HEIGHT, Cell};
 

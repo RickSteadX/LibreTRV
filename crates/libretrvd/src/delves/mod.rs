@@ -1,15 +1,5 @@
-//! The Delves' desk (plan §1.8): every ask that makes a delve's world goes through one queue,
-//! answered one at a time, as the Shadow Tower's are (`crate::tower`). It keeps one membership
-//! index over the private gateways' groups ([`private`], D7) and the Public Delve Queue
-//! ([`public`], D8), so that an account is in one queue at most ([`Refusal::AlreadyQueued`]); the
-//! delves it made and their modes; and each account's rolling list of the delve worlds it
-//! entered, which the own 0x2F0 of a delve's entry carries (`crate::world::host::delves::touch`).
-//!
-//! The players reach the Delves only with `world.delves`; an admin's `/delve <depth> [public]`
-//! launches one either way, with no stepper ([`Ask::Launch`]).
-//!
-//! A hub's world host reaches the desk through a [`DeskLink`]: the membership index, which a
-//! gateway's group joins and leaves on the host's thread, at once (D7), and the asks.
+//! The Delves' desk: every ask that makes a delve's world goes through one queue, answered one at a
+//! time, as the Shadow Tower's are (`crate::tower`).
 
 pub(crate) mod private;
 pub(crate) mod public;
@@ -31,41 +21,41 @@ use crate::net::lock;
 use crate::server::Shared;
 use crate::travel;
 
-/// One ask of the desk. The sign's asks are D8's. A private gateway's placement, depth and Ready
-/// are answered on its hub's world host, which joins the index itself ([`DeskLink`]); its rush
-/// comes here (D7).
+/// One ask of the desk. The sign's asks belong to the public queue. A private gateway's placement,
+/// depth and Ready are answered on its hub's world host, which joins the index itself
+/// ([`DeskLink`]); its rush comes here.
 #[derive(Debug)]
 #[allow(
     dead_code,
-    reason = "every ask is declared up front (plan §1.8); D7 and D8 send theirs"
+    reason = "every ask is declared up front; the later steps send theirs"
 )]
 pub(crate) enum Ask {
     /// The creator's Rush at a gateway: its group is told the delve generates, and goes in at
-    /// the rush's time ([`private::rush`], D7).
+    /// the rush's time ([`private::rush`]).
     Rush(Box<private::Rush>),
-    /// A player joins a gateway's group (D7).
+    /// A player joins a gateway's group.
     JoinPrivate {
         account: AccountId,
         gateway: EntityId,
     },
-    /// A player leaves its gateway's group (D7).
+    /// A player leaves its gateway's group.
     LeavePrivate { account: AccountId },
     /// A player's Loot on the Public Delve Queue's sign, on class `class` (wire number, -1 for
-    /// none), at `at`: it joins the queue, or leaves it when it is in (D8).
+    /// none), at `at`: it joins the queue, or leaves it when it is in.
     JoinPublic {
         account: AccountId,
         class: i64,
         at: Instant,
     },
-    /// A player leaves the Public Delve Queue (D8).
+    /// A player leaves the Public Delve Queue.
     LeavePublic { account: AccountId },
-    /// A queued player switched class (D8: its rating pair changes).
+    /// A queued player switched class (its rating pair changes).
     ClassChanged { account: AccountId },
     /// A queued player's session ended.
     Disconnected { account: AccountId },
     /// A queued player left the hub.
     HubLeft { account: AccountId },
-    /// The public queue's matching pass at `now` (D8; a test's clock may run ahead).
+    /// The public queue's matching pass at `now` (a test's clock may run ahead).
     PublicTick { now: Instant },
     /// A delve of an order made now and its members taken in.
     Launch(Box<Launch>),
@@ -87,7 +77,7 @@ pub(crate) enum Queue {
     Public,
 }
 
-/// The one membership index over both queues (plan §1.8).
+/// The one membership index over both queues.
 #[derive(Debug, Default)]
 pub(crate) struct Members {
     of: HashMap<AccountId, Queue>,
@@ -95,10 +85,6 @@ pub(crate) struct Members {
 
 impl Members {
     /// Puts `account` in `queue`.
-    ///
-    /// # Errors
-    ///
-    /// [`Refusal::AlreadyQueued`] while it is in a queue, this one too.
     pub(crate) fn join(&mut self, account: AccountId, queue: Queue) -> Result<(), Refusal> {
         if self.of.contains_key(&account) {
             return Err(Refusal::AlreadyQueued);
@@ -118,7 +104,7 @@ impl Members {
     }
 }
 
-/// What a world host holds of the desk (module docs): `world.delves`, the asks, the one
+/// What a world host holds of the desk: `world.delves`, the asks, the one
 /// membership index and the gateways served.
 #[derive(Debug, Clone)]
 pub(crate) struct DeskLink {
@@ -137,10 +123,6 @@ impl DeskLink {
     }
 
     /// [`Members::join`] of the one index.
-    ///
-    /// # Errors
-    ///
-    /// [`Refusal::AlreadyQueued`] while `account` is in a queue.
     pub(crate) fn join(&self, account: AccountId, queue: Queue) -> Result<(), Refusal> {
         lock(&self.members).join(account, queue)
     }
@@ -169,7 +151,7 @@ pub(crate) struct Desk {
     kinds: Arc<private::GatewayKinds>,
     /// The delves made and served, by world, with their modes.
     worlds: Mutex<HashMap<WorldId, DelveKind>>,
-    /// Each account's delve worlds entered, on the wire, the newest last (gap-1-9 §3).
+    /// Each account's delve worlds entered, on the wire, the newest last.
     entered: Mutex<HashMap<AccountId, VecDeque<i64>>>,
 }
 
@@ -325,7 +307,7 @@ pub(crate) fn serve(shared: &Arc<Shared>, mut asks: UnboundedReceiver<Ask>) {
                 }
                 Some(Ask::LeavePrivate { account })
                 | Some(Ask::Disconnected { account } | Ask::HubLeft { account }) => {
-                    // Silent: the player is gone from the sign's world (D8).
+                    // Silent: the player is gone from the sign's world.
                     public::leave(&served, &mut queue, account, false);
                     lock(&members).leave(account);
                 }
@@ -356,8 +338,8 @@ pub(crate) fn serve(shared: &Arc<Shared>, mut asks: UnboundedReceiver<Ask>) {
     });
 }
 
-/// `account` put in `queue` when it is in none; a refusal is counted (its answer to the player is
-/// D7's and D8's).
+/// `account` put in `queue` when it is in none; a refusal is counted (the queues' modules answer
+/// the player).
 fn joined(shared: &Shared, members: &mut Members, account: AccountId, queue: Queue) {
     if let Err(refusal) = members.join(account, queue) {
         debug!(%account, ?queue, %refusal, "a delve queue's join refused");

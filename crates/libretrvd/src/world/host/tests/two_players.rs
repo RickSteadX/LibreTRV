@@ -21,7 +21,7 @@ fn on_tether(messages: &[RawMessage], entity: u64, name: &str) -> Vec<Vec<Param>
 /// Alice's moves Bob's adventure while he stands near, not once he is far. Carol, declining twice,
 /// holds Alice's third invite back; Bob's leave disbands a group of two.
 #[test]
-fn a_tether_group_forms_by_invite_shares_kills_near_and_disbands() {
+fn tether_group_lifecycle() {
     let giver = 900_010_u64;
     let (mut f, mut to_alice) = pebble_host(giver, content());
     let (bob, carol) = (f.account("Bob"), f.account("Carol"));
@@ -96,11 +96,9 @@ fn a_tether_group_forms_by_invite_shares_kills_near_and_disbands() {
 }
 
 /// Crossed invites: Bob's accept makes Alice a leader, which voids Carol's invite to her, so her
-/// accept of it changes nothing. Dave, coming in later, is shown the group's members. Carol's
-/// invite goes with her leave, its accept doing nothing (as the exe's); Alice's leave disbands
-/// the group and the world keeps no tether state.
+/// accept of it changes nothing.
 #[test]
-fn a_tether_member_holds_no_invite_and_late_comers_see_the_group() {
+fn latecomers_see_tether_group() {
     let mut f = Fixture::start(None);
     let (alice, bob, carol, dave) = (
         f.account("Alice"),
@@ -155,7 +153,7 @@ fn a_tether_member_holds_no_invite_and_late_comers_see_the_group() {
 /// Bob's and hers again fill it, and the last to queue asks for a private match of `dm_2` with
 /// the other.
 #[test]
-fn a_private_matchmaker_pairs_two_players_into_their_own_match() {
+fn matchmaker_pairs_two_players() {
     use libretrv_content::tables::{
         ItemCatalog, ItemDef, PlaceableItem, PlaceableItems, PlacementMaterial,
     };
@@ -236,10 +234,10 @@ fn a_private_matchmaker_pairs_two_players_into_their_own_match() {
     assert!(cancelled.contains(&"CancelInteractionRPC".to_owned()));
 }
 
-/// A team match seats a PvP team's players on one side while it has room: Alice and Bob on team
-/// 0 of a match of two a side, Carol, their mate too, on team 1 once team 0 is full.
+/// A team match seats a PvP team's players on one side while it has room. Alice and Bob go on
+/// team 0 of a match of two a side. Carol, their mate too, goes on team 1 once team 0 is full.
 #[test]
-fn a_team_match_seats_mates_on_one_side_while_it_has_room() {
+fn team_match_seats_mates_together() {
     let mut f = Fixture::start(None);
     let minigames = crate::world::content::Minigames::new(
         crate::world::content::MinigamesData::builtin(),

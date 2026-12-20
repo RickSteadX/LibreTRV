@@ -39,7 +39,7 @@ const ABILITY2: &str = "abilities/zq/ability2";
 const TITAN_SOUNDS: &str = "fts_hg_zq_titan";
 /// The mount's ground speed, MovementSpeed set to 90 (the Mk IV's mecha's).
 const MOUNT_SPEED: f32 = 90.0;
-/// The row's ground speed over it (the owner's).
+/// The row's ground speed over it.
 const FORM_SPEED: f32 = 65.0;
 /// The throw's speed and gravity, the row's.
 const SPEED: f32 = 29.0;
@@ -82,10 +82,10 @@ fn row() -> String {
     )
 }
 
-/// The prefabs the row names: the polymorph and the no-ride, the look it copies (no throw bone:
-/// its rider throws from its feet), the bullet and
-/// its blast (the Worldender's: a sphere of 29, 999 times physical, no block broken), and the
-/// marker, which neither flies nor ends of itself (the titan's reticle).
+/// The prefabs the row names: the polymorph and the no-ride, and the look it copies (no throw
+/// bone: its rider throws from its feet). Then the bullet and its blast (the Worldender's: a
+/// sphere of 29, 999 times physical, no block broken). Last, the marker, which neither flies
+/// nor ends of itself (the titan's reticle).
 fn prefabs() -> Vec<Prefab> {
     let effect = |path, component, detail| effect_prefab(path, vec![component], -1.0, detail);
     let part = SkinPart {
@@ -413,9 +413,8 @@ fn s1_field(overrides: &[(u64, Vec<u8>)], wire: u64, field: u64) -> Option<Val> 
 }
 
 /// [`form_kit`] with Alice standing still at the hub's spawn and Bob 40 blocks off, all told so
-/// far drained,
-/// then Alice mounted into the form: the fixture, her client, both outboxes, what the mount told
-/// her and Bob, the throw's bar slot and id, and where she stands.
+/// far drained. Then Alice is mounted into the form. Returns the fixture, her client, both
+/// outboxes, what the mount told her and Bob, the throw's bar slot and id, and where she stands.
 struct Mounted {
     f: Fixture,
     client: PickerClient,
@@ -499,13 +498,12 @@ impl Mounted {
     }
 }
 
-/// The form's throw goes on Alice's bar as a ridden conveyance's launcher does, in a slot of its
-/// own with the row's 0x72 (unpredicted) and BasicAbility (17) in 0x82 over it, and 0x84 binds 17,
-/// the left mouse button, to it rather than to her basic attack; her class's items keep their
-/// slots, keys and locks, so no visible ability changes. At the form's end the slot empties and 17
-/// goes back to the basic.
+/// The form's throw goes on Alice's bar as a ridden conveyance's launcher does. It has a slot of
+/// its own, with the row's 0x72 (unpredicted) and BasicAbility (17) in 0x82 over it. 0x84 binds
+/// 17, the left mouse button, to it rather than to her basic attack. Her class's items keep their
+/// slots, keys and locks, so no visible ability changes.
 #[test]
-fn the_form_s_throw_takes_the_left_button_and_leaves_the_class_bar_as_it_is() {
+fn form_throw_uses_left_button() {
     let (mut f, mut to_alice, _to_bob) = form_kit();
     let bar_before = f.host.ability_bar(SessionId(1)).unwrap();
     let usable_before = f.host.usable_bar(SessionId(1)).unwrap();
@@ -549,12 +547,12 @@ fn the_form_s_throw_takes_the_left_button_and_leaves_the_class_bar_as_it_is() {
     assert_eq!(f.host.ability_bar(SessionId(1)).unwrap(), bar_before);
 }
 
-/// The Dreadnought Mk IV's throw, on a made-up row: the mount puts Alice in the form, its look
-/// told to Bob, its 60 s cooldown of op 1 told before any throw; her left button's begin at 30 s
-/// is refused; at 61 s the bullet leaves her feet along her aim lifted as her client's arc, and
-/// its blast kills a mob 20 blocks from where it lands.
+/// The Dreadnought Mk IV's throw, on a made-up row. The mount puts Alice in the form, its look
+/// told to Bob and its 60 s cooldown of op 1 told before any throw. Her left button's begin at
+/// 30 s is refused. At 61 s the bullet leaves her feet along her aim lifted as her client's arc.
+/// Its blast kills a mob 20 blocks from where it lands.
 #[test]
-fn a_form_mount_walks_in_the_form_and_throws_after_the_cooldown_it_starts() {
+fn form_mount_throws_after_cooldown() {
     let mut kit = mounted();
     let at = kit.at;
     let (added, _) = f1_patches(&kit.told, 41);
@@ -647,11 +645,11 @@ fn a_form_mount_walks_in_the_form_and_throws_after_the_cooldown_it_starts() {
     assert!(killed && names(&told).iter().any(|name| name == "PlayDyingEffects"));
 }
 
-/// The throw is not single use: each throw ends the client's use by a cancel to Alice alone,
-/// whose client otherwise waits for a key its look never plays, so the button begins it again; a
-/// begin within the 60 s is refused and throws nothing, and the next one 60 s on throws again.
+/// The throw is not single use. Each throw ends the client's use by a cancel to Alice alone,
+/// whose client otherwise waits for a key its look never plays. So the button begins it again. A
+/// begin within the 60 s is refused and throws nothing. The next one 60 s on throws again.
 #[test]
-fn the_form_s_throw_goes_again_every_60_s_and_is_refused_in_between() {
+fn form_throw_cools_60_s() {
     let mut kit = mounted();
     let mut shots = Vec::new();
     for (counter, late) in [
@@ -680,13 +678,11 @@ fn the_form_s_throw_goes_again_every_60_s_and_is_refused_in_between() {
     assert_eq!(shots, expected);
 }
 
-/// The bullet as Alice and Bob are told of it (item a): her client predicted nothing (the row's
-/// f12 false), so her copy leaves out fields 6 and 7 and her client builds it as anyone's, and
-/// the throw draws nothing; Bob's names her as any player's bullet does. Both carry the same rotation, its nose (+z) turned onto
-/// its velocity, yaw and pitch, and 0xAE f14, with which the client turns it so at each step of
-/// its flight (FACT `FUN_140786630`), so no move update is told.
+/// The bullet as Alice and Bob are told of it (item a). Her client predicted nothing (the row's
+/// f12 false). So her copy leaves out fields 6 and 7, her client builds it as anyone's, and the
+/// throw draws nothing. Bob's names her as any player's bullet does.
 #[test]
-fn the_form_s_bullet_faces_its_flight_and_is_told_to_its_shooter_as_anyone_s() {
+fn form_bullet_faces_flight() {
     let mut kit = mounted();
     kit.throw(1, 61_000, [0.6, -0.2, -0.8]);
     let [mine] = &spawns(&kit.told, BULLET)[..] else {
@@ -713,7 +709,7 @@ fn the_form_s_bullet_faces_its_flight_and_is_told_to_its_shooter_as_anyone_s() {
         panic!("no velocity or rotation");
     };
     let speed = velocity.iter().map(|v| v * v).sum::<f32>().sqrt();
-    // +z turned by q: z + w t + q × t, t = 2 q × z.
+    // +z turned by q: z + w t + q * t, t = 2 q * z.
     let cross = |a: [f32; 3], b: [f32; 3]| {
         [
             a[1] * b[2] - a[2] * b[1],
@@ -734,13 +730,13 @@ fn the_form_s_bullet_faces_its_flight_and_is_told_to_its_shooter_as_anyone_s() {
     assert_eq!(faces, Some(Val::Bool(true)));
 }
 
-/// Where the bomb lands (items b and c): Alice's client draws the throw's arc from her feet at
-/// the row's speed along her aim lifted by 0.4 of up, under the row's gravity (FACT
-/// `FUN_14029e0a0`, `FUN_1407aa350`), so the aim that draws an arc down to the ground 10, 25 and
-/// 40 blocks out lands the blast in that cell, give or take a block, and the danger circle stands
-/// in it, one block over, for her and for Bob, until it goes before the blast.
+/// Where the bomb lands (items b and c). Alice's client draws the throw's arc from her feet at
+/// the row's speed along her aim lifted by 0.4 of up. The arc is under the row's gravity
+/// (`FUN_14029e0a0`, `FUN_1407aa350`). So the aim that draws an arc down to the ground 10, 25 and
+/// 40 blocks out lands the blast in that cell, give or take a block. The danger circle stands in
+/// it, one block over, for her and for Bob, until it goes before the blast.
 #[test]
-fn the_form_s_throw_lands_where_its_drawn_arc_does_with_its_danger_circle() {
+fn form_throw_lands_on_arc() {
     let mut kit = mounted();
     let at = kit.at;
     let g = -GRAVITY;
@@ -790,11 +786,11 @@ fn the_form_s_throw_lands_where_its_drawn_arc_does_with_its_danger_circle() {
     }
 }
 
-/// The left button shows no cooldown, so an effect does: at the mount Alice wears the row's timer
-/// for the 60 s, its add carrying 60 (over the prefab's 30), the icon and the mount's name; it goes
+/// The left button shows no cooldown, so an effect does. At the mount Alice wears the row's timer
+/// for the 60 s. Its add carries 60 (over the prefab's 30), the icon and the mount's name. It goes
 /// as the nuke is ready, comes back for the 60 s after a throw, and goes at the form's end.
 #[test]
-fn the_form_shows_its_throw_s_cooldown_as_an_effect_until_it_is_ready() {
+fn form_shows_throw_cooldown() {
     let mut kit = mounted();
     let (base, ms) = (kit.client.base, Duration::from_millis);
     let timers = |told: &[RawMessage]| {
@@ -854,13 +850,13 @@ fn the_form_shows_its_throw_s_cooldown_as_an_effect_until_it_is_ready() {
     assert!(timers(&told).1.contains(third));
 }
 
-/// The form on its rider and the way out of it (bugs 2, 3 and 5 and the steps of the owner's
-/// second ride): no head drawn and silent steps, the titan's own jumps and landings, to Alice and
-/// to Bob; her client taken off its mount by the bar, which lifts at its word, so that her mount
-/// key works; that key's mount barred off again, and at the client's word the form ends on foot,
-/// the head and the steps given back. The next mount starts it again.
+/// The form on its rider and the way out of it. No head is drawn and the steps are silent, with
+/// the titan's own jumps and landings, to Alice and to Bob. Her client is taken off its mount by
+/// the bar, which lifts at its word, so that her mount key works. That key's mount is barred off
+/// again. At the client's word the form ends on foot, the head and the steps given back. The
+/// next mount starts it again.
 #[test]
-fn the_form_hides_the_head_silences_its_steps_and_ends_on_foot_at_the_mount_key() {
+fn form_hides_head_and_steps() {
     let (mut f, mut to_alice, mut to_bob) = form_kit();
     let mut client = PickerClient::new(&f);
     let mount = |state| [Param::Uint(state), Param::Int(12)];
@@ -911,11 +907,11 @@ fn the_form_hides_the_head_silences_its_steps_and_ends_on_foot_at_the_mount_key(
     assert_eq!(cooldowns_started(&told, 41), [(prefab_key(THROW), 60.0)]);
 }
 
-/// A class switch in the form (bug 4): the form's end, its effects off and its bar lifted, reaches
+/// A class switch in the form: the form's end, its effects off and its bar lifted, reaches
 /// Alice before the switch's reply, `OnClassChangeComplete`, and the switch's own update after
 /// it, all in her world outbox in that order.
 #[test]
-fn a_class_switch_in_the_form_is_answered_after_the_form_s_end() {
+fn switch_answered_after_form_ends() {
     let (mut f, mut to_alice, _to_bob) = form_kit();
     let mut client = PickerClient::new(&f);
     let mount = [Param::Uint(1), Param::Int(12)];
@@ -958,11 +954,11 @@ fn stat_changes(told: &[RawMessage]) -> (Vec<[Val; 4]>, Vec<u64>) {
     (added, removed)
 }
 
-/// The form moves at the row's ground speed (item d): the mount's Set MovementSpeed
-/// `ground_movespeed` at the row's 65 over its 90 goes into Alice's own 0x0E f1 at the mount,
-/// holds after her client's tick takes her off the mount, and goes at the form's end.
+/// The form moves at the row's ground speed (item d). The mount's Set MovementSpeed
+/// `ground_movespeed` at the row's 65 over its 90 goes into Alice's own 0x0E f1 at the mount.
+/// It holds after her client's tick takes her off the mount, and goes at the form's end.
 #[test]
-fn the_form_moves_at_its_row_s_ground_speed_until_it_ends() {
+fn form_moves_at_row_speed() {
     let (mut f, mut to_alice, _to_bob) = form_kit();
     let mut client = PickerClient::new(&f);
     let mount = |state| [Param::Uint(state), Param::Int(12)];
@@ -996,8 +992,8 @@ fn the_form_moves_at_its_row_s_ground_speed_until_it_ends() {
     assert_eq!(speed(&f), on_foot);
 }
 
-/// A press of the mount key as the real client sends it in one frame (OBSERVED, R0 rig run
-/// 2026-12-03; `riding`'s `Rider::press`): the begin of the form's mount by `counter`, the
+/// A press of the mount key as the real client sends it in one frame (`riding`'s
+/// `Rider::press`): the begin of the form's mount by `counter`, the
 /// weapon's hide and `SetClientMounted (state, 12)`. What the game actions relay to the others.
 fn press(client: &mut PickerClient, f: &mut Fixture, counter: i64, state: u64) -> Vec<RawMessage> {
     let mount = format!("collections/mount/{SYNTHETIC_MARK}_1");
@@ -1021,7 +1017,7 @@ fn press(client: &mut PickerClient, f: &mut Fixture, counter: i64, state: u64) -
 }
 
 /// Her client's tick taking her off the mount by the no-ride, and its word `SetClientMounted (0)`
-/// (FACT `FUN_140771e20`, `FUN_140771220`): what the game actions relay to the others.
+/// (`FUN_140771e20`, `FUN_140771220`): what the game actions relay to the others.
 fn taken_off(client: &mut PickerClient, f: &mut Fixture) -> Vec<RawMessage> {
     let off = [Param::Uint(0), Param::Int(12)];
     let others = client.answer(f, net_event::SET_CLIENT_MOUNTED, &off).others;
@@ -1047,16 +1043,10 @@ fn copy_of(entity: &EntityView<'_>) -> (Option<Val>, Option<Val>, Option<Val>, O
     (ride.field(0), ride.field(2), flags, rig)
 }
 
-/// What everyone sees of the form (the owner's report: the others saw her form ridden on a small
-/// mecha, and she saw her banner where the head had been). A copy's 0xA2 f0 is set at its spawn
-/// alone and toggled at each relayed begin of the mount (FACT `FUN_1404ec3a0`, `FUN_140773730`),
-/// so no begin of the form's mount is relayed, at its mount nor at its way out, nor a ride: Bob,
-/// there at the mount, and Carol, who comes in the form, see her on foot in the form all along.
-/// The Dreadnought has no `AP_flag` to hang her banner at (FACT `FUN_1407c0df0`), so the banner's
-/// slot is hidden for her and the others while the form holds, in Carol's spawn too, and shown
-/// again at its end.
+/// What everyone sees of the form (not the form ridden on a small mecha, and not the rider's
+/// banner where the head had been).
 #[test]
-fn everyone_sees_the_form_on_foot_without_its_mount_or_banner() {
+fn others_see_form_on_foot() {
     let (mut f, mut to_alice, mut to_bob) = form_kit();
     let mut client = PickerClient::new(&f);
     let mut relays = press(&mut client, &mut f, 1, 1);
@@ -1107,13 +1097,12 @@ fn everyone_sees_the_form_on_foot_without_its_mount_or_banner() {
     }
 }
 
-/// A throw other than the form's (the owner's bomb, which softlocked the form): its client's use
-/// would wait for a key of the throw's animations that the Dreadnought never plays (FACT
-/// `FUN_1407aa970`), holding the nuke and the mount key behind it, so its begin is cancelled to
-/// Alice at once and its throw throws nothing; the nuke throws right after. Off the form the
-/// bomb's begin is not refused.
+/// A throw other than the form's (a bomb, which softlocked the form). Its client's use would
+/// wait for a key of the throw's animations that the Dreadnought never plays (`FUN_1407aa970`).
+/// That holds the nuke and the mount key behind it. So its begin is cancelled to Alice at once
+/// and its throw throws nothing. The nuke throws right after.
 #[test]
-fn a_bomb_in_the_form_is_refused_and_the_nuke_still_throws() {
+fn form_refuses_bomb_allows_nuke() {
     let mut kit = mounted();
     let (base, ms) = (kit.client.base, Duration::from_millis);
     // Two bombs in her bag.
@@ -1159,11 +1148,11 @@ fn a_bomb_in_the_form_is_refused_and_the_nuke_still_throws() {
     assert!(!told.contains(&protocol::cancel_interaction(41, 3)));
 }
 
-/// A world change or a queue in the form drops her from the world whole, so the form ends there
-/// and is not carried: shown back as her class on foot, banner and all, she mounts the form's
-/// mount again and the form starts again, its throw on her bar.
+/// A world change or a queue in the form drops her from the world whole. So the form ends there
+/// and is not carried. Shown back as her class on foot, banner and all, she mounts the form's
+/// mount again. The form starts again, its throw on her bar.
 #[test]
-fn a_world_change_ends_the_form_and_its_mount_starts_it_again() {
+fn world_change_ends_form() {
     let mut kit = mounted();
     let account = kit.f.host.members[&SessionId(1)].account;
     kit.f.host.leave(&mut kit.f.store, SessionId(1));

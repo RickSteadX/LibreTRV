@@ -1,15 +1,6 @@
 //! Items used the moment they reach a player, never held (data/used_on_grant.yaml): the day's
 //! login crystal, an adventure's or a Clubit mint's donation, a crafted ring box or weekly box,
-//! the tutorial's goal items, the donations. The install marks none of them (FACT); the official
-//! server put each in the claim's receipt and in no bag (OBSERVED), so the data names them and
-//! [`UsedOnGrant::apply`] marks their items (`ItemDef::used_on_grant`).
-//!
-//! The rule is one, whatever gives the item (a claim, a quest's pay, a craft, loot, an admin's
-//! grant, the inbox): [`crate::inventory::Inventory::add`] puts it in no slot and its bag's next
-//! report has it to use ([`crate::inventory::BagReport::used`]), counted as came, so the
-//! objectives hear of it first. Then trvd's world host runs its use, [`use_of`]'s, the world's
-//! part here ([`Registry::use_on_grant`]). One held from before is taken out of the bag at the
-//! join ([`crate::inventory::Inventory::divert_held`]) and used at the first report.
+//! the tutorial's goal items, the donations.
 
 use std::collections::BTreeSet;
 use std::sync::{Arc, LazyLock};
@@ -31,7 +22,7 @@ use crate::registry::Registry;
 const USED_ON_GRANT_YAML: &str = include_str!("../../../data/used_on_grant.yaml");
 
 /// The sources a group may give.
-const SOURCES: [&str; 4] = ["FACT", "OBSERVED", "INFERRED", "ours"];
+const SOURCES: [&str; 4] = ["client", "capture", "inferred", "chosen"];
 
 /// data/used_on_grant.yaml, read.
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
@@ -45,7 +36,8 @@ pub struct UsedOnGrant {
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Group {
-    /// FACT, OBSERVED, INFERRED or ours.
+    /// Where it comes from: `client` (the game files or the exe), `capture`, `inferred` or
+    /// `chosen`.
     pub src: String,
     /// Why trvd does not serve its items' use, which [`use_of`] finds [`Use::Unserved`]; they are
     /// taken all the same.
@@ -57,10 +49,6 @@ pub struct Group {
 
 impl UsedOnGrant {
     /// The data file built into the binary.
-    ///
-    /// # Panics
-    ///
-    /// Never: its test reads it.
     pub fn builtin() -> &'static Self {
         static BUILTIN: LazyLock<UsedOnGrant> = LazyLock::new(|| {
             UsedOnGrant::parse(USED_ON_GRANT_YAML).expect("built-in used-on-grant items")
@@ -69,11 +57,6 @@ impl UsedOnGrant {
     }
 
     /// The data of the file's text.
-    ///
-    /// # Errors
-    ///
-    /// A [`DataError`] for a text that does not parse, a source not FACT, OBSERVED, INFERRED or ours, an empty
-    /// group, an `unserved` with no reason, or an item named twice (ASCII case ignored).
     pub fn parse(text: &str) -> Result<Self, DataError> {
         let data: Self = serde_norway::from_str(text)
             .map_err(|error| DataError(format!("used_on_grant.yaml: {error}")))?;
@@ -156,9 +139,9 @@ impl Use<'_> {
     }
 }
 
-/// The use of `def` on grant (module docs): its adventure (0x336), data/welcome_back.yaml's crate,
-/// its store product (0x26C), data/adventures.yaml's pick, its ring box rule, else what its 0x10E
-/// and 0x31C put on: a drop and the effects that run alone, the empty effects aside.
+/// The use of `def` on grant: its adventure (0x336), data/welcome_back.yaml's crate, its store
+/// product (0x26C), data/adventures.yaml's pick or its ring box rule. Else what its 0x10E and
+/// 0x31C put on: a drop and the effects that run alone, the empty effects aside.
 #[must_use]
 pub fn use_of<'a>(content: &'a WorldContent, def: &'a ItemDef) -> Use<'a> {
     if let Some(source) = &def.adventure {
@@ -199,7 +182,7 @@ pub fn use_of<'a>(content: &'a WorldContent, def: &'a ItemDef) -> Use<'a> {
 }
 
 /// Whether the effect at `path` does nothing: the empty effect, or a bare one that never lasts
-/// and carries no tag for the server to read (FACT, `effects/effect_empty`).
+/// and carries no tag for the server to read (`effects/effect_empty`).
 fn inert(content: &WorldContent, path: &str) -> bool {
     if path.eq_ignore_ascii_case(EMPTY_EFFECT) {
         return true;
@@ -215,11 +198,9 @@ fn inert(content: &WorldContent, path: &str) -> bool {
 
 impl Registry {
     /// Runs at `now` the world's part of the use of one `prefab` used on grant by `session`'s
-    /// player ([`use_of`]): a pick rolled from its world's dice, its give and its piñata, where its
-    /// world type lets it; a ring box's ring; a drop's give; the effects that run alone, put on.
-    /// What it gives goes to the bag (a give that does not fit is lost, as a craft's tag rolls
-    /// are). What the players are told; nothing for the world host's uses, an item it does not
-    /// serve, or a player in no world.
+    /// player ([`use_of`]). That is a pick rolled from its world's dice, its give and its piñata,
+    /// where its world type lets it. Or a ring box's ring, a drop's give, or the effects that run
+    /// alone, put on.
     pub fn use_on_grant(
         &mut self,
         session: SessionId,
@@ -298,11 +279,11 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_builtin_file_parses_and_refuses_a_twice_named_item() {
+    fn builtin_file_refuses_duplicate_item() {
         assert!(UsedOnGrant::builtin().items().count() > 0);
-        let twice = "groups:\n  - {src: ours, items: [item/a, item/A]}\n";
+        let twice = "groups:\n  - {src: chosen, items: [item/a, item/A]}\n";
         assert!(UsedOnGrant::parse(twice).is_err());
-        let no_reason = "groups:\n  - {src: ours, unserved: ' ', items: [item/a]}\n";
+        let no_reason = "groups:\n  - {src: chosen, unserved: ' ', items: [item/a]}\n";
         assert!(UsedOnGrant::parse(no_reason).is_err());
     }
 }

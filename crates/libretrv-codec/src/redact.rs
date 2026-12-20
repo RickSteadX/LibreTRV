@@ -1,45 +1,4 @@
-//! Per-message redaction for captures and goldens.
-//!
-//! [`Redactor::apply`] rewrites a message so that no ticket, signature, session token, account id or email
-//! survives, while the result still parses and decodes with the same schema:
-//!
-//! - secret ticket XML becomes a placeholder ticket minted for the pseudonymised identity
-//!   ([`crate::ticket::mint_local_ticket`]), other secret text a same-length run of `A`, secret
-//!   integers (session tokens) stable placeholders from 20000001;
-//! - account ids map to stable pseudonyms 10000001, 10000002, ... per distinct value;
-//! - personal text becomes `player<k>@example.invalid` when it is one email address
-//!   ([`is_email_address`]), otherwise `player<k>`;
-//! - envelope payloads, nested messages, embedded structs (wire 23) and list items (wire 31) are
-//!   redacted with their own schema ([`nested_type_id`],
-//!   [`libretrv_schema::SchemaSet::embedded_message`]), parsed under the set's hints; a mark on a
-//!   struct or list field applies to every value inside it, and a struct of another type id than
-//!   its field names takes the strongest mark that type carries
-//!   ([`libretrv_schema::SchemaSet::strongest_sensitivity`]). Under `personal` only text and bytes are
-//!   rewritten; under `secret` or `account_id` a double, a float or a single byte becomes 0;
-//! - a blob whose layout marks parts of itself ([`crate::blob`]) has them learned and overwritten
-//!   in place with the same length, and one whose marked parts cannot be found is dropped;
-//! - as a second line of defence, every other wire-6 value is scanned for the original values seen
-//!   so far in the capture (not free text too short to be specific, [`is_specific_free_text`]) and
-//!   for ticket-shaped text, overwritten in place with the same length, and integers equal to a
-//!   known account id or token are replaced too.
-//!
-//! Unknown wire-6 values that parse as field sequences are read as such by both passes alike,
-//! without hints. A nested sequence that is not its own canonical encoding and has to be re-encoded
-//! is counted in [`RedactionReport::non_canonical`], so that a caller that must keep every other
-//! byte can drop the message.
-//!
-//! [`Pseudonyms`] is shared across a capture, so values stay consistent across messages and
-//! connections; [`Redactor::learn`] runs the first pass alone, so that a tool learning from every
-//! message first also scrubs values that appear unmarked before their marked occurrence.
-//! [`Redactor::apply_payload`] redacts a whole segment payload and drops what does not parse. Known
-//! limits: values inside zlib-compressed blobs are not scanned (only their marked parts are found),
-//! and a sensitive value the schema does not mark is only caught when the same value also appears
-//! in a marked field.
-//!
-//! The `_with_limits` variants enforce [`ParseLimits`] (see `crate::limits`): what lies beyond is
-//! dropped and reported, since it may hold integers only a parse replaces, and a value marked only
-//! there is not learned from the message. One message costs at most three times `max_fields` field
-//! slots.
+//! Per-message redaction for captures, raw and kept.
 
 use std::collections::HashMap;
 use std::collections::hash_map::RandomState;
@@ -92,10 +51,6 @@ pub const MIN_SCANNED_FREE_TEXT: usize = 8;
 const MAX_DEPTH: usize = 8;
 
 /// Stable replacements for the sensitive values of one capture.
-///
-/// Holds the original values (to keep replacements consistent and to scan for them); they are zeroed on
-/// drop and never shown: [`fmt::Debug`] prints counts only. Lookups go through indexes keyed by a keyed hash
-/// of the original, never the original itself, so learning many values stays linear.
 #[derive(Default)]
 pub struct Pseudonyms {
     /// What the redaction removes ([`Scope`]); every redaction sharing this set has it.
@@ -198,26 +153,24 @@ fn find<T>(
 }
 
 impl Pseudonyms {
-    /// An empty set, for a redaction of [`Scope::Full`].
+    /// Creates an empty set for a redaction of [`Scope::Full`].
     pub fn new() -> Self {
         Self::default()
     }
 
-    /// An empty set, for a redaction of `scope`.
+    /// Creates an empty set for a redaction of `scope`.
     pub fn with_scope(scope: Scope) -> Self {
         let mut set = Self::default();
         set.scope = scope;
         set
     }
 
-    /// The scope of the redactions sharing this set.
+    /// Returns the scope of the redactions that share this set.
     pub fn scope(&self) -> Scope {
         self.scope
     }
 
-    /// For an input redacted before: a marked value of `x` alone is that redaction's blank (the
-    /// form it gives text it cannot pseudonymize), so it is neither learned nor rewritten. Taken
-    /// for a name, it would become a shorter pseudonym and the message would change for nothing.
+    /// Use this for input that was already redacted.
     pub fn keep_earlier_blanks(&mut self) {
         self.earlier_blanks = true;
     }
@@ -262,7 +215,7 @@ impl Pseudonyms {
         }
     }
 
-    /// The pseudonym of an account id (assigned on first sight: 10000001, 10000002, ...).
+    /// Returns the pseudonym for an account id (assigned on first sight: 10000001, 10000002, ...).
     pub fn account_id(&mut self, original: u64) -> u64 {
         let key = self.index.key(&original);
         if let Some(at) = find(&self.index.accounts, key, &self.accounts, |(o, _)| {
@@ -283,7 +236,7 @@ impl Pseudonyms {
         pseudonym
     }
 
-    /// The placeholder of a session token (assigned on first sight: 20000001, 20000002, ...).
+    /// Returns the placeholder for a session token (assigned on first sight: 20000001, 20000002,...).
     pub fn token(&mut self, original: i128) -> u64 {
         let key = self.index.key(&original);
         if let Some(at) = find(&self.index.tokens, key, &self.tokens, |(o, _)| {
@@ -301,7 +254,7 @@ impl Pseudonyms {
         placeholder
     }
 
-    /// The pseudonym of an email: `player<k>@example.invalid`.
+    /// Returns the pseudonym for an email: `player<k>@example.invalid`.
     pub fn email(&mut self, original: &str) -> String {
         let key = self.index.key(original);
         if let Some(at) = find(&self.index.emails, key, &self.emails, |(o, _)| {
@@ -340,7 +293,7 @@ impl Pseudonyms {
         pseudonym
     }
 
-    /// The pseudonym of a player name or other personal text: `player<k>`.
+    /// Returns the pseudonym for a player name or other personal text: `player<k>`.
     pub fn name(&mut self, original: &str) -> String {
         let pseudonym = self.name_pseudonym(original);
         // Also when the text came as free text first, which may not have been searched for.
@@ -348,8 +301,9 @@ impl Pseudonyms {
         pseudonym
     }
 
-    /// The pseudonym of free personal text such as a chat line: `player<k>`, from the same series as
-    /// names. It is searched for elsewhere only when it is specific enough ([`is_specific_free_text`]).
+    /// Returns the pseudonym for free personal text such as a chat line: `player<k>`, from the
+    /// same series as names. The original is searched for elsewhere only when it is specific
+    /// enough ([`is_specific_free_text`]).
     pub fn free_text(&mut self, original: &str) -> String {
         let pseudonym = self.name_pseudonym(original);
         if is_specific_free_text(original) {
@@ -380,7 +334,7 @@ impl Pseudonyms {
             .map(|at| self.tokens[at].1)
     }
 
-    /// Number of distinct account ids, tokens, emails and names seen.
+    /// Returns the number of distinct account ids, tokens, emails and names seen.
     pub fn counts(&self) -> (usize, usize, usize, usize) {
         (
             self.accounts.len(),
@@ -416,9 +370,9 @@ impl fmt::Debug for Pseudonyms {
     }
 }
 
-/// `value` in decimal, padded on the left with `0` to `len` digits, so that a decimal account id in
-/// text is replaced by its pseudonym, which parses to the same number; all `0` when the pseudonym
-/// has more digits than `len`.
+/// Writes `value` in decimal, padded on the left with `0` to `len` digits, so that a decimal
+/// account id in text can be replaced by a pseudonym that parses to the same number. Returns all
+/// `0` when the pseudonym has more digits than `len`.
 #[must_use]
 pub fn padded_digits(value: u64, len: usize) -> Vec<u8> {
     let digits = value.to_string();
@@ -435,9 +389,9 @@ fn distinct_bytes(bytes: &[u8]) -> usize {
     seen.iter().filter(|s| **s).count()
 }
 
-/// Whether `text`, trimmed, is one email address and nothing else: a local part, `@`, and a host name
-/// with a dot and a top-level label of two or more letters, without whitespace. Personal text that only
-/// holds an address among other words (a chat line) is not one.
+/// Returns whether `text`, trimmed, is one email address and nothing else: a local part, `@`, and
+/// a host name with a dot and a top-level label of two or more letters, without whitespace.
+/// Personal text that contains an address among other words (a chat line) does not count.
 pub fn is_email_address(text: &str) -> bool {
     let text = text.trim();
     let Some((local, host)) = text.split_once('@') else {
@@ -461,16 +415,15 @@ pub fn is_email_address(text: &str) -> bool {
     local_ok && host_ok
 }
 
-/// The words of `text` that are email addresses by themselves ([`is_email_address`]), split at
-/// whitespace and at `<>"'(),;`.
+/// Returns the words of `text` that are email addresses by themselves ([`is_email_address`]),
+/// splitting at whitespace and at `<>"'(),;`.
 pub fn email_words(text: &str) -> impl Iterator<Item = &str> {
     text.split(|c: char| c.is_whitespace() || "<>\"'(),;".contains(c))
         .filter(|word| is_email_address(word))
 }
 
-/// Whether free personal text (a chat line) is specific enough to be searched for in unmarked data: at
-/// least [`MIN_SCANNED_FREE_TEXT`] bytes, or more than one word. A shorter line is pseudonymised where it
-/// is marked but not searched for elsewhere, where it would mostly hit unrelated data.
+/// Returns whether free personal text (a chat line) is specific enough to search for in unmarked
+/// data: at least [`MIN_SCANNED_FREE_TEXT`] bytes, or more than one word.
 pub fn is_specific_free_text(text: &str) -> bool {
     text.len() >= MIN_SCANNED_FREE_TEXT || text.split_whitespace().count() > 1
 }
@@ -484,10 +437,10 @@ pub struct RedactionReport {
     pub tickets: usize,
     /// Known values overwritten in unmarked fields.
     pub scrubbed: usize,
-    /// Unparseable bytes dropped: tails of nested sequences that may hold sensitive fields, structs and
-    /// lists nested deeper than the redactor walks, blobs whose marked parts were not found, and (from
-    /// [`Redactor::apply_payload`]) payload bytes that do not form a well-formed message. With limits
-    /// ([`Redactor::apply_with_limits`]), also what lies beyond them.
+    /// Unparseable bytes dropped. These are tails of nested sequences that may hold sensitive
+    /// fields, and structs and lists nested deeper than the redactor walks. They are also blobs
+    /// whose marked parts were not found, and (from [`Redactor::apply_payload`]) payload bytes that
+    /// do not form a well-formed message.
     pub dropped_bytes: usize,
     /// Nested sequences re-encoded that were not their own canonical encoding (a non-minimal varint, say):
     /// the rewritten message changed bytes that redaction did not target.
@@ -496,10 +449,11 @@ pub struct RedactionReport {
     pub notes: Vec<String>,
 }
 
-/// A schema set's own hints, the ones its generated `HINTS` table holds: a field of a type is a Float
-/// or a Result where a type with that id names it `f32` or `result`, or a list of them
-/// ([`FieldKind::hinted`]). libretrv-schema makes the types that share an id agree on the fields they both
-/// name, so the first that names the field answers: the top-level type, else an inner type.
+/// A schema set's own hints, the ones its generated `HINTS` table holds. A field of a type is a
+/// Float or a Result where a type with that id names it `f32` or `result`. The same holds for a
+/// list of them ([`FieldKind::hinted`]). libretrv-schema makes the types that share an id agree on
+/// the fields they both name. So the first that names the field answers: the top-level type, else
+/// an inner type.
 impl WireHints for SchemaSet {
     fn kind(&self, type_id: u32, field: u32) -> Option<Hint> {
         // The top-level type with the id, else the first inner type; the other inner types with the
@@ -529,7 +483,6 @@ pub enum Scope {
     /// The Glyph ticket alone: the ticket XML and its signature where the schema marks them secret
     /// ([`TICKET_FIELDS`]), its signature and `<token>` wherever else they appear, and
     /// ticket-shaped text, the placeholder ticket carrying [`TICKET_ONLY_PLACEHOLDER_EMAIL`].
-    /// Nothing else is learned or rewritten.
     TicketOnly,
     /// The Glyph ticket as under [`Scope::TicketOnly`], and every value marked `account_id` as
     /// under [`Scope::Full`] (the player's own Glyph account id and social id), as its pseudonym
@@ -539,6 +492,7 @@ pub enum Scope {
 }
 
 /// The email of the placeholder ticket a [`Scope::TicketOnly`] redaction writes, with the account id
+///
 /// [`ACCOUNT_PSEUDONYM_BASE`]: a fixed placeholder identity, never learned or searched for.
 pub const TICKET_ONLY_PLACEHOLDER_EMAIL: &str = "player@example.invalid";
 
@@ -556,7 +510,7 @@ impl Redactor {
         Self::apply_with_report(schema, raw, pseudonyms).0
     }
 
-    /// [`Redactor::apply`], also reporting what was replaced.
+    /// Like [`Redactor::apply`], and also reports what was replaced.
     pub fn apply_with_report(
         schema: &SchemaSet,
         raw: &RawMessage,
@@ -565,11 +519,7 @@ impl Redactor {
         Self::apply_with_limits(schema, raw, pseudonyms, ParseLimits::UNLIMITED)
     }
 
-    /// [`Redactor::apply_with_report`] within `limits`. Each pass (learning, then rewriting) parses at
-    /// most [`ParseLimits::max_fields`] fields of the message, its top level included, down to
-    /// [`ParseLimits::max_depth`] nested levels. What the rewriting pass cannot parse within the limits
-    /// is dropped: top-level fields beyond the limit, and the part of a nested sequence beyond them.
-    /// The report counts and names each case.
+    /// Like [`Redactor::apply_with_report`], within `limits`.
     pub fn apply_with_limits(
         schema: &SchemaSet,
         raw: &RawMessage,
@@ -617,15 +567,12 @@ impl Redactor {
     }
 
     /// Learns the sensitive values of `raw` and assigns their pseudonyms, without rewriting anything.
-    ///
-    /// A tool redacting a stored capture calls this on every message before [`Redactor::apply`], so
-    /// that a value unmarked before its first marked occurrence does not survive.
     pub fn learn(schema: &SchemaSet, raw: &RawMessage, pseudonyms: &mut Pseudonyms) {
         Self::learn_with_limits(schema, raw, pseudonyms, ParseLimits::UNLIMITED);
     }
 
-    /// [`Redactor::learn`] within `limits`, as the learning pass of [`Redactor::apply_with_limits`]:
-    /// what does not fit is not learned.
+    /// Like [`Redactor::learn`], within `limits`, as the learning pass of
+    /// [`Redactor::apply_with_limits`]. Anything beyond the limits is not learned.
     pub fn learn_with_limits(
         schema: &SchemaSet,
         raw: &RawMessage,
@@ -648,11 +595,6 @@ impl Redactor {
     }
 
     /// Redacts a whole segment payload (messages back to back, see [`crate::split_messages`]).
-    ///
-    /// The payload is split under the schema set's own hints ([`WireHints`] for [`SchemaSet`]);
-    /// every message that parses is learned from, then rewritten as by [`Redactor::apply`]. Bytes
-    /// that do not form a well-formed message are dropped and reported, since without a parse
-    /// nothing tells which of them are sensitive.
     pub fn apply_payload(
         schema: &SchemaSet,
         payload: impl Into<Bytes>,
@@ -661,10 +603,7 @@ impl Redactor {
         Self::apply_payload_with_limits(schema, payload, pseudonyms, ParseLimits::UNLIMITED)
     }
 
-    /// [`Redactor::apply_payload`] within `limits`. The payload is split with
-    /// [`split_messages_hinted_with`] under the set's hints, so a message with too many fields, and
-    /// everything after [`ParseLimits::max_messages`] items, is dropped and reported like any bytes that
-    /// do not parse. Each message is redacted as by [`Redactor::apply_with_limits`].
+    /// Like [`Redactor::apply_payload`], within `limits`.
     pub fn apply_payload_with_limits(
         schema: &SchemaSet,
         payload: impl Into<Bytes>,
@@ -814,9 +753,8 @@ fn type_field_id(def: &MessageDef, fields: &[RawField]) -> Option<u32> {
         .and_then(|v| u32::try_from(v).ok())
 }
 
-/// The type id the nested field sequence of field `fd` is laid out as, in a sequence laid out as
-/// `def` whose fields are `siblings`: for an envelope's payload the inner type its type field
-/// names, for a `message` field the type it names when that type has an id; `None` otherwise.
+/// Returns the type id that the nested field sequence of field `fd` is laid out as, in a sequence
+/// laid out as `def` whose fields are `siblings`.
 pub fn nested_type_id(
     schema: &SchemaSet,
     def: &MessageDef,
@@ -830,9 +768,9 @@ pub fn nested_type_id(
     }
 }
 
-/// [`nested_type_id`] for field `num` of a sequence of type `type_id` whose fields are `siblings`, laid
-/// out as [`SchemaSet::embedded_message`] gives the id: for walkers that know a sequence by its type id
-/// alone (a message, a struct, an envelope's inner message).
+/// Like [`nested_type_id`], for field `num` of a sequence of type `type_id` whose fields are
+/// `siblings`, laid out as [`SchemaSet::embedded_message`] gives the id. This is for walkers that
+/// know a sequence only by its type id (a message, a struct, an envelope's inner message).
 pub fn nested_type_id_in(
     schema: &SchemaSet,
     type_id: u32,
@@ -861,9 +799,10 @@ fn nested_def<'s>(
     }
 }
 
-/// The definition of an embedded struct and the mark it is redacted under at least: the message its
-/// `struct` kind names when the type ids agree; else the type its id names in the schema set, under the
-/// strongest mark the named type carries (its fields could be the named type's).
+/// The definition of an embedded struct and the mark it is redacted under at least. That is the
+/// message its `struct` kind names when the type ids agree. Else it is the type its id names in the
+/// schema set. It is then redacted under the strongest mark the named type carries, as its fields
+/// could be the named type's.
 fn struct_def<'s>(
     schema: &'s SchemaSet,
     kind: Option<&FieldKind>,
@@ -1518,9 +1457,6 @@ impl Ctx<'_, '_> {
     }
 
     /// Redacts a nested field sequence laid out as `def` (parsed as type `layout`) under `floor`.
-    /// When it does not parse, the parsed prefix is redacted and the rest dropped if it may hold
-    /// sensitive fields, else kept after a scan; what the parse limits stopped is always dropped. A
-    /// non-canonical sequence re-encoded is counted in [`RedactionReport::non_canonical`].
     fn rewrite_nested(
         &mut self,
         def: Option<&MessageDef>,

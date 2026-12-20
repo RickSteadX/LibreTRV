@@ -1,15 +1,4 @@
-//! The players: a libretrv-client session per player on a task of its own, on the caller's tokio
-//! runtime, logging in, walking ([`crate::walker`]) at the real client's cadence and counting
-//! what it sees, and a thread of the swarm's own that samples every 200 ms how old each player's
-//! view of each other player of its world is.
-//!
-//! Every transform trvd relays carries the tag of its `MovementUpdate` ([`Walker::movement`]),
-//! which the mover's ring of its last 256 sends (about 52 s) resolves to the instant it went. An
-//! observer keeps, per mover, the send instant of the newest it received, and its receipt latency
-//! is the same match's receive time minus that instant. The sampler reads those instants on its
-//! own clock whether receipts come or not, so a backlog or a relay replaced or dropped shows as
-//! age: the staleness. `Confirm` and the world `Ping` answers are matched first in, first out.
-//! Players are indices: no account id, ticket or health value is kept.
+//! The players.
 
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::net::SocketAddr;
@@ -33,14 +22,13 @@ use tokio::time::Instant;
 use crate::walker::{Walk, Walker, tag_of};
 
 /// The client's world ping, `(f64 client clock, f64 0.0)`, and trvd's answer of the same name;
-/// `FinishPing` closes the answer. Field 4 of both, 84 (OBSERVED, docs/research/s7-net-events.md
-/// section 5.1).
+/// `FinishPing` closes the answer. Field 4 of both, 84.
 const PING: &str = "Ping";
 const FINISH_PING: &str = "FinishPing";
 const PING_CONSTANT: u32 = 84;
 const PING_PERIOD: Duration = Duration::from_millis(204);
 /// The facing and keys, `(f32 0.0, f32 yaw, int keys, f32 1.0, f32 0.0)`, field 4 18, every
-/// 0.25 s changed or not (OBSERVED, section 5.3).
+/// 0.25 s changed or not.
 const SET_INPUT: &str = "SetInput";
 const SET_INPUT_CONSTANT: u32 = 18;
 const INPUT_PERIOD: Duration = Duration::from_millis(250);
@@ -64,7 +52,7 @@ const SETTLE: Duration = Duration::from_millis(500);
 /// How often the sampler looks, and how many pairs of one world at most.
 const SAMPLE_PERIOD: Duration = Duration::from_millis(200);
 const MAX_PAIRS: usize = 4096;
-/// The longest an explorer stands at a hop for its ground.
+/// The longest an explorer waits at a hop for the ground there to arrive.
 pub const HOP_WAIT: Duration = Duration::from_secs(30);
 /// A pair's view this old counts as silent, in nanoseconds.
 const SILENT: u64 = 2_500_000_000;
@@ -91,9 +79,9 @@ pub struct Plan {
     pub walk: Walk,
     /// The run's seed, which each player's walk and the sampled pairs follow.
     pub seed: u64,
-    /// The ground of each world by the run's world index, whose edge the rays stop at
-    /// ([`Walk::rays`], [`crate::walker::edge_of`]) and whose surface ground walkers stand on
-    /// ([`Walk::ground`]); none for a flat world or without either.
+    /// The ground of each world, by the run's world index. Rays stop at its edge ([`Walk::rays`],
+    /// [`crate::walker::edge_of`]) and ground walkers stay on its surface ([`Walk::ground`]).
+    /// `None` for a flat world, or when neither is used.
     pub grounds: Vec<Option<Arc<AdventureGround>>>,
 }
 
@@ -114,14 +102,13 @@ pub enum State {
 /// One player's numbers, counted since it was seated; times in nanoseconds.
 #[derive(Debug, Clone, Default, Serialize)]
 pub struct Numbers {
-    /// The world it was assigned to.
     pub world: usize,
     pub state: State,
     /// Logins tried, and how long the one that got in took.
     pub login_attempts: u32,
     pub login: Option<u64>,
-    /// `MovementUpdate`s sent, and those with a velocity trvd tells the others (its default
-    /// `network.velocity_deadband`).
+    /// `MovementUpdate`s sent, and those whose velocity trvd relays to the other players (with
+    /// its default `network.velocity_deadband`).
     pub updates: u64,
     pub moving_updates: u64,
     /// How late each update went against its schedule.
@@ -157,7 +144,8 @@ pub struct Numbers {
     /// columns in reach, summed; their ratio is the coverage.
     pub held: u64,
     pub in_reach: u64,
-    /// `DamageReceived`, `SetHealthLocal` and `TeleportTo` naming its own entity: counts only.
+    /// `DamageReceived`, `SetHealthLocal` and `TeleportTo` naming the player's entity; only the
+    /// counts are kept.
     pub damage: u64,
     pub health: u64,
     pub teleports: u64,
@@ -273,16 +261,14 @@ impl Swarm {
         })
     }
 
-    /// Logs player `index` in and walks it until [`Swarm::stop`], on a task of its own; at most
-    /// 8 players log in at once. Each player joins once.
+    /// Logs player `index` in and walks it until [`Swarm::stop`], in a separate task. At most 8
+    /// players log in at once. Each player joins once.
     pub fn join(&mut self, index: usize) {
         self.explore(index, Vec::new());
     }
 
-    /// Logs player `index` in as [`Swarm::join`] does, but has it hop first over `hops`, offsets
-    /// from its world's spawn, for trvd to make their ground: it stands at each until 95 % of
-    /// the columns in stream reach have come, or 30 s, and goes on only while the swarm is not
-    /// paused. Then it walks.
+    /// Logs player `index` in as [`Swarm::join`] does, but first moves it over `hops`, offsets
+    /// from its world's spawn, so that trvd generates the ground there.
     pub fn explore(&mut self, index: usize, hops: Vec<[f32; 2]>) {
         let (plan, board) = (Arc::clone(&self.plan), Arc::clone(&self.board));
         let (logins, (stop, stopped)) = (Arc::clone(&self.logins), watch::channel(false));
@@ -456,7 +442,7 @@ struct Player<'a> {
     walker: Walker,
     own: u64,
     tag: u8,
-    /// The velocity trvd last told the others of this player ([`velocity_due`]).
+    /// The velocity of this player that trvd last relayed to the others ([`velocity_due`]).
     told: Option<Vec3>,
     entered: Instant,
     /// When each update and each world ping still unanswered went.
@@ -467,7 +453,7 @@ struct Player<'a> {
     /// The map columns held, by origin, and how many lie in stream reach.
     held: HashSet<[i32; 2]>,
     in_reach: u64,
-    /// The pre-explore hops left after the one it stands at, and when it got there.
+    /// The pre-explore hops left after the current one, and when the player reached it.
     hops: VecDeque<[f32; 2]>,
     hopped: Instant,
     /// The ray restarts it followed ([`Swarm::restart_rays`]).
@@ -710,8 +696,8 @@ impl<'a> Player<'a> {
         self.seat.newest[mover].fetch_max(sent.at, Relaxed);
     }
 
-    /// A net event of `entity`: the player's own answers matched to its sends, another player's
-    /// `SetVelocity` told from a mob's.
+    /// Handles a net event of `entity`. Answers to the player are matched to its sends, and a
+    /// `SetVelocity` of another player is counted apart from a mob's.
     async fn net_event(
         &mut self,
         entity: Option<u64>,
@@ -757,10 +743,8 @@ impl<'a> Player<'a> {
         Ok(())
     }
 
-    /// Once a second, from the first column on: the columns held within stream reach of where
-    /// the player stands. Those past the client's drop distance for the draw distance it reported
-    /// are forgotten, as the real client drops them and trvd counts them dropped
-    /// ([`libretrv_world::stream::drop_limit`]); those between are kept, not counted.
+    /// Counts, once a second from the first column on, the columns held within stream reach of
+    /// the player's position.
     fn count_reach(&mut self) {
         let traffic = self.session.traffic();
         let here = self.here();
@@ -781,7 +765,7 @@ impl<'a> Player<'a> {
         }
     }
 
-    /// The origin of the column the player stands in.
+    /// Returns the origin of the column the player is in.
     fn here(&self) -> [i32; 2] {
         let at = self.walker.movement(0).position;
         libretrv_world::column_origin(at.x.floor() as i32, at.z.floor() as i32)
@@ -847,9 +831,9 @@ pub(crate) fn next_due(due: Instant, period: Duration, now: Instant) -> Instant 
     if next > now { next } else { now + period }
 }
 
-/// Every [`SAMPLE_PERIOD`] on its own clock until the swarm stops: for every pair of players of
-/// a world, or [`MAX_PAIRS`] of them spread evenly when it has more, the age of the newest
-/// transform the observer received of the mover.
+/// Samples every [`SAMPLE_PERIOD`], on the sampler's own clock, until the swarm stops. For every
+/// pair of players in a world (or [`MAX_PAIRS`] pairs spread evenly when there are more), it
+/// records the age of the newest transform of the mover that the observer received.
 fn sample(board: &Board, seed: u64) {
     let mut next = Instant::now();
     while board.running.load(Relaxed) {
@@ -898,9 +882,8 @@ async fn tick(board: Arc<Board>) {
     }
 }
 
-/// Whether trvd tells the others a moving player's velocity `now`, `told` the last it told: at
-/// the first, and past 1 block a second of difference (trvd's default
-/// `network.velocity_deadband`; a smaller one tells more, so the count stays a floor).
+/// Returns whether trvd relays a moving player's velocity `now` to the others, given `told`, the
+/// last velocity it relayed.
 fn velocity_due(told: Option<Vec3>, now: Vec3) -> bool {
     let Some(told) = told else {
         return true;

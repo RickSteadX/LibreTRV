@@ -1,7 +1,6 @@
 //! Failure cases against the scripted fake server: version rejection, login refusal, a world
 //! address outside the allowed ranges, silence, server challenges, malformed frames and
-//! messages, and broken limits. Each must end the login with a clear error, recorded in the
-//! trace, without hanging.
+//! messages, and broken limits.
 
 mod support;
 
@@ -44,7 +43,7 @@ async fn login_error(as_addr: SocketAddr, config: ClientConfig) -> (ClientError,
 }
 
 #[tokio::test]
-async fn version_rejected_by_a_handshake_ack_without_field_0() {
+async fn rejects_ack_without_field_0() {
     let server = FakeServer::bind().await;
     let as_addr = server.as_addr();
     let script = tokio::spawn(async move {
@@ -97,7 +96,7 @@ async fn version_rejected_by_the_world() {
 }
 
 #[tokio::test]
-async fn as_closing_after_the_login_is_a_refused_login() {
+async fn as_close_after_login_refuses() {
     let server = FakeServer::bind().await;
     let as_addr = server.as_addr();
     let script = tokio::spawn(async move {
@@ -116,10 +115,10 @@ async fn as_closing_after_the_login_is_a_refused_login() {
 }
 
 /// trvd's refusal: field 0 a result with code 1 and no text. The 103-457 client fails the login
-/// on any code but 0 (FACT, its handler `FUN_14043b5d0`); the official form was never seen (login
-/// §12, item 1). P1's `00 00` reads as the same code (the unit tests of `choices`).
+/// on any code but 0 (its handler `FUN_14043b5d0`); the official form was never seen. P1's `00
+/// 00` reads as the same code (the unit tests of `choices`).
 #[tokio::test]
-async fn world_login_finished_with_a_result_code_is_a_refused_login() {
+async fn world_login_result_code_refuses() {
     let server = FakeServer::bind().await;
     let as_addr = server.as_addr();
     let script = tokio::spawn(async move {
@@ -158,7 +157,7 @@ async fn world_login_finished_with_a_result_code_is_a_refused_login() {
 /// These are reserved ranges that route nowhere; the official addresses (51.77.91.76,
 /// 13.115.152.46) are covered by the guard's unit tests, which never open a socket.
 #[tokio::test]
-async fn world_address_outside_the_allowed_ranges_is_refused_before_connecting() {
+async fn refuses_disallowed_world_address() {
     for (address, rule) in [
         ("192.0.2.10", "documentation TEST-NET-1 192.0.2.0/24"),
         ("0.0.0.0", "unspecified address 0.0.0.0"),
@@ -196,7 +195,7 @@ async fn world_address_outside_the_allowed_ranges_is_refused_before_connecting()
 }
 
 #[tokio::test]
-async fn world_address_with_an_invalid_port_is_a_protocol_error() {
+async fn invalid_port_is_protocol_error() {
     let server = FakeServer::bind().await;
     let as_addr = server.as_addr();
     let script = tokio::spawn(async move {
@@ -216,7 +215,7 @@ async fn world_address_with_an_invalid_port_is_a_protocol_error() {
 /// A `NET_NM` whose inner body does not fit its type is noted and passed over, as P1 ignores
 /// what it cannot read; the login goes on with the next one.
 #[tokio::test]
-async fn a_net_nm_that_does_not_decode_is_noted_and_passed_over() {
+async fn skips_undecodable_net_nm() {
     let server = FakeServer::bind().await;
     let as_addr = server.as_addr();
     let script = tokio::spawn(async move {
@@ -313,7 +312,7 @@ async fn serve_until(server: &FakeServer, at: SilentAfter) -> Vec<ServerConn> {
 }
 
 #[tokio::test]
-async fn a_silent_server_times_out_in_every_stage() {
+async fn silent_server_times_out() {
     for (at, stage, waiting_for) in [
         (
             SilentAfter::Accept,
@@ -372,7 +371,7 @@ async fn a_silent_server_times_out_in_every_stage() {
 /// it. Regression: on the AS connection it was taken for an ordinary message and the login
 /// waited for a world assignment until it timed out.
 #[tokio::test]
-async fn an_xc_challenge_ends_the_login_on_any_connection() {
+async fn xc_challenge_ends_login() {
     for (at, conn, stage) in [
         (SilentAfter::Login, Conn::As, Stage::AsLogin),
         (SilentAfter::WorldHandshake, Conn::World, Stage::WorldLogin),
@@ -445,7 +444,7 @@ async fn send_garbage(conn: &mut ServerConn, garbage: Garbage) {
 }
 
 #[tokio::test]
-async fn malformed_frames_and_messages_end_the_login() {
+async fn malformed_frames_end_login() {
     for garbage in [
         Garbage::Text,
         Garbage::BadFlag,
@@ -495,7 +494,7 @@ async fn malformed_frames_and_messages_end_the_login() {
 }
 
 #[tokio::test]
-async fn a_server_with_other_keys_is_a_frame_error() {
+async fn wrong_server_keys_frame_error() {
     let server = FakeServer::bind_with(support::other_keys()).await;
     let as_addr = server.as_addr();
     let script = tokio::spawn(async move {
@@ -585,7 +584,7 @@ async fn frame_and_message_limits_hold() {
 /// A server message with more fields than the client's limit ends the login with a limit error;
 /// the fields are counted before any is allocated.
 #[tokio::test]
-async fn a_message_over_the_field_limit_is_a_limit_error() {
+async fn message_over_field_limit() {
     let server = FakeServer::bind().await;
     let as_addr = server.as_addr();
     let script = tokio::spawn(async move {
@@ -631,7 +630,7 @@ async fn nothing_listening_is_a_connect_error() {
 }
 
 #[tokio::test]
-async fn the_as_address_itself_must_pass_the_guard() {
+async fn as_address_must_pass_guard() {
     for refused in [
         "51.77.91.76:6560",
         "13.115.152.46:80",

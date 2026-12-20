@@ -1,35 +1,6 @@
 //! The Depths of the Angler's catch procs: what a fisher's held fishing upgrades add to its catches
-//! (FACT the install's `abilities/progression/fishing`,
+//! (the install's `abilities/progression/fishing`,
 //! [`ProcPrefab`](libretrv_content::tables::ProcPrefab)).
-//!
-//! A held upgrade's effects ([`crate::progression::worn_effects`]) are followed through the effect
-//! lists (0x5C) whose conditions hold to the catch procs (0x7FA) they put on. A catch is
-//! [`CAUGHT`] to every proc that hears it where it was caught (f5: open liquid, a pool) and of its
-//! fish (f6, any when empty); each rolls its chance, waits out its cooldown (f0, INFERRED) and runs
-//! its effect: a weighted pick (0x226, an empty entry is none) or an effect list (0x5C), each link
-//! only when its 0x1DE conditions hold on the fisher, down to a drop (0x1D4 with its 0x4E). A drop
-//! gives f0 of f5's item; a drop of the loot tag `<liquid>_<common|uncommon>_bonus_loot` one more
-//! fish of that rarity from the catch's liquid or pool (ours, from the name; WIKI "a chance of an
-//! extra fish"); any other tag what data/loot_tags.yaml gives it (`fishing_progression_tome`, the
-//! Aura's tome, is none: no file defines it). What a catch's procs give drops beside it for its
-//! fisher, as its loot. So the Aura of the Angler (`coin_multi_spawner`) gives Marks of the
-//! Angler on 10 % of catches, one or two, and more with each of its three improvements' tags
-//! (FACT the picks' gates).
-//!
-//! A pool's last catch is [`POOL_EMPTIED`] to the procs that hear it (the Pool Reset, 15 %, 300 s
-//! apart): one that fires keeps the pool, its count drawn anew (INFERRED: its effect's 0x7FC
-//! places kind 179, a pool block, where the pool was).
-//!
-//! On a Gathering Day (data/fishing.yaml `daily`, Tuesday; every day of a Bonus Week) every
-//! fisher's catches go to the daily splitter's procs too (FACT
-//! `abilities/daily/daily_fish_spawners_splitter`): per liquid, open or pool, 20 %, a Patron's 40 %
-//! (their 0x1DE `patron`, a Patron's stat source), a pick of a drop of
-//! `<liquid>_<pools|nonpools>_daily_<common|uncommon|rare>_loot` at 86, 13.5 and 0.5, read as one
-//! more fish of that rarity (ours, from the name; WIKI "20 % Bonus Fish Chance").
-//!
-//! The conditions are tested once a catch for every prefab of the book against the tags of the
-//! fisher's worn progression upgrades ([`Registry::progression_tags`]); a condition of another type
-//! fails closed (`crate::requirements`).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::{Duration, Instant};
@@ -43,13 +14,13 @@ use crate::abilities::PROGRESSION_WORN;
 use crate::combat::Dice;
 use crate::{Registry, SessionId};
 
-/// `KFishingEvent` 3: a pool's last catch (INFERRED, module docs).
+/// `KFishingEvent` 3: a pool's last catch.
 pub const POOL_EMPTIED: i64 = 3;
 
-/// How many links a chain is followed (ours; the install's go four deep).
+/// How many links a chain is followed (the install's go four deep).
 const DEPTH: usize = 8;
 
-/// A fisher's Depths as its catches test them (module docs).
+/// A fisher's Depths as its catches test them.
 #[derive(Debug, Default, Clone)]
 pub(crate) struct Angler {
     /// Its catch procs, each under its prefab key.
@@ -58,7 +29,7 @@ pub(crate) struct Angler {
     allowed: BTreeSet<String>,
 }
 
-/// What a proc gives (module docs).
+/// What a proc gives.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Extra {
     /// This many of an item.
@@ -118,7 +89,7 @@ impl Angler {
         out
     }
 
-    /// The effect `path` run: what it gives added to `out` (module docs).
+    /// The effect `path` run: what it gives added to `out`.
     fn run(
         &self,
         book: &FishingBook,
@@ -165,7 +136,7 @@ impl Angler {
 }
 
 /// The rarity of a bonus fish tag of `liquid`: a Depths' `<liquid>_<common|uncommon>_bonus_loot`
-/// or a daily's `<liquid>_<pools|nonpools>_daily_<rarity>_loot` (module docs).
+/// or a daily's `<liquid>_<pools|nonpools>_daily_<rarity>_loot`.
 fn bonus_rarity(tag: &str, liquid: &str) -> Option<i64> {
     let rest = tag.strip_prefix(liquid)?.strip_prefix('_')?;
     let daily = ["pools_daily_", "nonpools_daily_"]
@@ -339,7 +310,7 @@ mod tests {
     /// A catch fires the chain down the gate its tags open, and a pool's last catch refills
     /// only through a proc that hears it, once a cooldown.
     #[test]
-    fn a_catch_runs_the_procs_down_the_gates_its_tags_open() {
+    fn catch_procs_follow_tag_gates() {
         let book = book();
         let allowed = |tagged: bool| -> BTreeSet<String> {
             let shut = if tagged { "random_01" } else { "random_02" };
@@ -421,7 +392,7 @@ mod tests {
             Some(1)
         );
         assert_eq!(bonus_rarity("chocolate_uncommon_bonus_loot", "water"), None);
-        // The daily bonus fish's drops (FACT `abilities/daily/*_loot`).
+        // The daily bonus fish's drops (`abilities/daily/*_loot`).
         assert_eq!(
             bonus_rarity("water_nonpools_daily_rare_loot", "water"),
             Some(2)

@@ -1,8 +1,8 @@
 //! Friends, ignores, spam reports, world invites and joins end to end (crate::friends), with two
-//! and three test clients: a request by name and its refusals, an accept and its online entries,
-//! presence on hiding and on logging out, the login list of a player asked while offline and its
-//! decline; an ignore with its whisper, request and invite blocks, the unignore and a spam report;
-//! an invite with its pace and refusals, and a join beside the inviter.
+//! and three test clients. A request by name and its refusals, an accept and its online entries,
+//! and presence on hiding and on logging out. The login list of a player asked while offline, and
+//! its decline. An ignore with its whisper, request and invite blocks, the unignore and a spam
+//! report. An invite with its pace and refusals, and a join beside the inviter.
 
 mod support;
 
@@ -17,7 +17,7 @@ const ALPHA: u64 = 900_000_000_000_701;
 const BETA: u64 = 900_000_000_000_702;
 const GAMMA: u64 = 900_000_000_000_703;
 
-/// The world invites' component, 0x2F0's index (FACT).
+/// The world invites' component, 0x2F0's index.
 const SOCIAL: u32 = 376;
 
 /// The next `NET_NM` inner on the AS.
@@ -121,7 +121,7 @@ fn plain(name: &str, id: u64, relation: u32) -> (String, u64, u32, i32, Option<S
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn friends_ask_accept_see_each_other_and_part() {
+async fn friend_request_lifecycle() {
     let harness = Harness::start().await;
     let alpha_id = harness.allow_and_skip(ALPHA, "Alpha").await;
     let beta_id = harness.allow_and_skip(BETA, "Beta").await;
@@ -201,7 +201,7 @@ async fn friends_ask_accept_see_each_other_and_part() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn an_ignore_blocks_whispers_requests_and_invites_and_spam_is_reported() {
+async fn ignore_blocks_whispers_and_invites() {
     let harness = Harness::start().await;
     harness.allow_and_skip(ALPHA, "Alpha").await;
     let beta_id = harness.allow_and_skip(BETA, "Beta").await;
@@ -255,7 +255,7 @@ async fn an_ignore_blocks_whispers_requests_and_invites_and_spam_is_reported() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn an_invite_reaches_its_target_and_a_join_lands_beside_the_inviter() {
+async fn join_lands_beside_inviter() {
     let harness = Harness::start().await;
     let alpha_id = harness.allow_and_skip(ALPHA, "Alpha").await;
     harness.allow_and_skip(BETA, "Beta").await;

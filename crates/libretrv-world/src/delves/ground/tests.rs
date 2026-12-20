@@ -1,6 +1,6 @@
-//! The ground's behaviour (plan §D1a tests): the walk and the rooms keep the layout rules, and
-//! the cells carry the chunk word, the values, the markers, the god strike, the dug light and the
-//! block tier. `TRV_DELVE_ROOMS`, the owner's archive folder, runs the same rules over its rooms.
+//! Tests the ground: the walk and the rooms keep the layout rules, and the cells carry the chunk
+//! word, the values, the markers, the god strike, the dug light and the block tier.
+//! `TRV_DELVE_ROOMS`, the archive folder, runs the same rules over its rooms.
 
 use std::collections::BTreeSet;
 use std::sync::Arc;
@@ -36,7 +36,7 @@ fn ground_of(rooms: Arc<Rooms>, run: DelveRun) -> DelveGround {
     DelveGround::new(rooms, run, &ShellTemplate::blank())
 }
 
-/// The chevron of each side exit as gap-2-7 §2.2 tabulates it (apex first), (dx, dz).
+/// The chevron of each side exit as the capture tabulates it (apex first), (dx, dz).
 fn table(exit: Face) -> [[i32; 2]; 5] {
     match exit {
         Face::E => [[1, 0], [0, -1], [0, 1], [-1, -2], [-1, 2]],
@@ -46,7 +46,7 @@ fn table(exit: Face) -> [[i32; 2]; 5] {
     }
 }
 
-/// The walk's rules on `chain` (gap-1-8 §3).
+/// The walk's rules on `chain`.
 fn check_chain(chain: &Chain, rule: &WalkRule) {
     let cells = &chain.cells;
     assert_eq!(cells.len(), rule.moves + 2, "start, block 1, 12 moves");
@@ -212,8 +212,8 @@ fn check_region(ground: &DelveGround, n: u32) -> BTreeSet<Face> {
     assert!(lair.deltaliths.iter().all(|d| d[1] < trophy[1]));
     assert!(index.start.checkpoint.is_some());
     assert_eq!(index.start.slots.len(), 6);
-    // The owner's "deltaliths at spawn placed 1 block above the ground": every start sign place
-    // is air on the floor, as the lair's A-D are.
+    // Deltaliths at spawn stand on the ground, not 1 block above it: every start sign place is
+    // air on the floor, as the lair's A-D are.
     let start = &index.start;
     let signs = (start.creature_signs.iter().map(|&(cell, _)| cell))
         .chain(start.other_signs.clone())
@@ -257,9 +257,9 @@ fn t00_places() -> (Vec<[i32; 3]>, Vec<[i32; 3]>) {
 }
 
 #[test]
-fn walks_and_rooms_keep_the_layout_rules() {
+fn walks_rooms_keep_layout_rules() {
     let data = &super::super::DelveData::builtin().ground;
-    // 200 walks obey the move rules (gap-1-8 §3).
+    // 200 walks obey the move rules.
     let mut downs = 0;
     for seed in 0..200 {
         let chain = walk::walk(&data.walk, &mut Dice::new(hash(&[seed])));
@@ -370,9 +370,9 @@ fn hub_on_ground(ground: Arc<DelveGround>) -> (crate::Registry, Store, libretrv_
 }
 
 #[test]
-fn cells_carry_the_tier_values_markers_strikes_and_dug_light() {
+fn cells_carry_tier_values() {
     let data = &super::super::DelveData::builtin().ground;
-    // The chunk word 16·t of the run's first depth and the byte, 0 in the 4 origin columns.
+    // The chunk word 16 * t of the run's first depth and the byte, 0 in the 4 origin columns.
     let ground = Arc::new(ground_of(fallback::rooms(), run(3, 114)));
     assert_eq!(ground.tier(), 5);
     for (origin, flag) in [([0, 0], 0), ([-16, -16], 0), ([64, 0], 1), ([832, 16], 1)] {
@@ -499,7 +499,7 @@ fn cells_carry_the_tier_values_markers_strikes_and_dug_light() {
     let dug = [[0, 0, 0], [1, 0, 0], [2, 0, 0]];
     assert_eq!(cells::dug_lights(&dug, lit), [0x00EE, 0x00DD, 0x00CC]);
 
-    // The block tier (FACT): dirt 150 and path 330 as the four runs' clients broke them.
+    // The block tier: dirt 150 and path 330 as the four runs' clients broke them.
     for (t, dirt, path) in [(0, 150, 330), (1, 212, 466), (3, 424, 933), (5, 848, 1866)] {
         assert_eq!(cells::tiered_health(150, t), dirt);
         assert_eq!(cells::tiered_health(330, t), path);
@@ -549,10 +549,10 @@ fn cells_carry_the_tier_values_markers_strikes_and_dug_light() {
     assert_eq!(chevrons::strike_cell([10.6, 20.4, -3.5]), [11, 20, -3]);
 }
 
-/// The owner's archive (`TRV_DELVE_ROOMS`, its folder): every family meets the opening contract
+/// The archive (`TRV_DELVE_ROOMS`, its folder): every family meets the opening contract
 /// under all 8 orientations, and runs on its rooms keep the layout rules of the capture.
 #[test]
-fn the_archive_rooms_keep_the_captured_layout() {
+fn archive_rooms_keep_captured_layout() {
     let Some(dir) = std::env::var_os("TRV_DELVE_ROOMS") else {
         return;
     };
@@ -563,7 +563,7 @@ fn the_archive_rooms_keep_the_captured_layout() {
     for name in [&data.start_variant.public, &data.start_variant.private] {
         assert_eq!(rooms.named(name).unwrap().class, Class::Start);
     }
-    // The tuples the capture's own squares show (gap-2-7 §2.2: T02 (0, 2, 2, 5, 5)).
+    // The tuples the capture's own squares show (T02 (0, 2, 2, 5, 5)).
     assert_eq!(
         rooms.named("turn_02").unwrap().chevron,
         Some([0, 2, 2, 5, 5])
@@ -633,8 +633,8 @@ fn the_archive_rooms_keep_the_captured_layout() {
             };
             assert_eq!(&index.start.block.family, want);
             families.extend(index.blocks.iter().map(|b| b.family.clone()));
-            // The deltaliths' places where the capture's stood, in the start's frame (OBSERVED
-            // gap-1-8 §4.1: T00 as mods.yaml's places, the S15 variant's in its placed frame):
+            // The deltaliths' places where the capture's stood, in the start's frame
+            // (T00 as mods.yaml's places, the S15 variant's in its placed frame):
             // the creatures' one out from their trophy's wall and one down, on the floor.
             let (creatures, others) = sign_places(&ground, n);
             let (t00, t00_others) = t00_places();
@@ -708,12 +708,12 @@ fn check_set_region(ground: &DelveGround, n: u32, set: &str) -> Vec<String> {
     placements.iter().map(|p| p.template.name.clone()).collect()
 }
 
-/// The archive's rooms (`TRV_DUNGEON_ARCHIVE`, its `poi` folder; D1c): every room loads into a
-/// template, every set holds every class, the default set keeps the capture's layout rules and
-/// each mode's start, and a CastleCatastra and a TheDepths tier stand on their own sets, the
+/// The archive's rooms (`TRV_DUNGEON_ARCHIVE`, its `poi` folder). Every room loads into a
+/// template, and every set holds every class. The default set keeps the capture's layout rules
+/// and each mode's start. A CastleCatastra and a TheDepths tier stand on their own sets, the
 /// castle's flat, with their stalactites and the castle's plugins.
 #[test]
-fn the_dungeon_archive_rooms_make_every_biome_set() {
+fn archive_rooms_cover_every_biome() {
     let Some(root) = std::env::var_os("TRV_DUNGEON_ARCHIVE") else {
         return;
     };
@@ -762,7 +762,7 @@ fn the_dungeon_archive_rooms_make_every_biome_set() {
             let (creatures, others) = sign_places(&ground, n);
             let (t00, t00_others) = t00_places();
             match mode {
-                // The blueprint's own frame: the capture placed the variant o6, z → 63 − z.
+                // The blueprint's own frame: the capture placed the variant o6, z -> 63 - z.
                 DelveKind::Public => {
                     assert_eq!(
                         creatures,
@@ -824,10 +824,10 @@ fn the_dungeon_archive_rooms_make_every_biome_set() {
     );
 }
 
-/// The capture's families (`TRV_DELVE_ROOMS`) against the archive (`TRV_DUNGEON_ARCHIVE`): each is
-/// an archive room in one orientation, anchor for anchor, its box's inside cell for cell but the
-/// start structure the cut took for air and the path shades the markers left; so the cut adds
-/// none.
+/// The capture's families (`TRV_DELVE_ROOMS`) against the archive (`TRV_DUNGEON_ARCHIVE`). Each is
+/// an archive room in one orientation, anchor for anchor. Its box's inside matches cell for cell,
+/// but the start structure the cut took for air and the path shades the markers left. So the cut
+/// adds none.
 #[test]
 fn the_capture_families_are_archive_rooms() {
     let (Some(root), Some(cut)) = (
@@ -889,15 +889,15 @@ fn the_capture_families_are_archive_rooms() {
     assert_eq!((added, matched.len()), (0, 36), "the cut adds no shape");
 }
 
-/// A room's cells and plugins under each of the 8 orientations (the owner's "decorations sometimes
-/// have incorrect rotation"): a wall model's quarter turn turns with its room, mirrored or not, so
-/// it still looks away from its wall; air keeps data 0 and a valued kind takes the placement's
-/// value; a plugin's piece faces out as its slot faces in the placed room, never mirrored.
+/// A room's cells and plugins under each of the 8 orientations, so decorations never face the
+/// wrong way. A wall model's quarter turn turns with its room, mirrored or not, so it still
+/// looks away from its wall. Air keeps data 0, and a valued kind takes the placement's value.
+/// A plugin's piece faces out as its slot faces in the placed room, never mirrored.
 #[test]
-fn a_room_turns_its_wall_decor_and_plugins_with_it_under_every_orientation() {
+fn room_rotates_decor_and_plugins() {
     let data = &super::super::DelveData::builtin().ground;
     let mut grid = templates::Grid::new();
-    // A wall model by each side wall, looking away from it (OBSERVED: wall +x 3, −x 1, +z 2, −z 0).
+    // A wall model by each side wall, looking away from it (wall +x 3, -x 1, +z 2, -z 0).
     let at = |k: usize| [10 + 8 * k as i32, 20, 30];
     let past = |c: [i32; 3], face: Face| {
         let [dx, _, dz] = face.step();

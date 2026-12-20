@@ -1,19 +1,6 @@
-//! Cornerstone files, `trv-cornerstone/1`: a build in a lot's own frame ([`LOT_DIMS`]: facing
-//! 0, the floor at y [`BAND_BELOW`]) and the objects standing in it, as `trvcap cornerstone` cuts
-//! it from a claim of a capture, for trvd to import into a slot.
-//!
-//! JSON lines, like the other content files; readers ignore keys they do not know.
-//!
-//! | `type` | Keys | Meaning |
-//! |---|---|---|
-//! | `meta` | `format` ([`FORMAT`]), `lot` {`dims`, `floor`}, `counts` {`cells`, `fixtures`}, and where the file came from ([`CornerstoneFile::about`]) | first line |
-//! | `cell` | `cell` [x, y, z], `kind`, `data` (the map cell's kind and data word; kind 0 is air) | one cell, by `cell` |
-//! | `fixture` | `path`, `cell`, `turn`, `item` (absent when unknown) | one object, a [`Fixture`] |
-//! | `end` | `cells`, `fixtures` | last line; a file without it is incomplete |
-//!
-//! [`CornerstoneFile::build`] makes a file a slot's content in the install's terms, which trvd
-//! saves as a revision of the slot (`trvctl cornerstone import`); a slot never saved could
-//! start from one the same way.
+//! Cornerstone files, `trv-cornerstone/1`: a build in a lot's own frame ([`LOT_DIMS`]: facing 0,
+//! the floor at y [`BAND_BELOW`]) and the objects standing in it. `trvcap cornerstone` cuts it
+//! from a claim of a capture, for trvd to import into a slot.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{self, Write};
@@ -54,7 +41,7 @@ pub struct CornerstoneFile {
     pub fixtures: Vec<Fixture>,
 }
 
-/// Why a cornerstone file does not read: the line (from 1) and what is wrong with it.
+/// Why a cornerstone file doesn't read: the line (from 1) and what is wrong with it.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[error("line {0}: {1}")]
 pub struct FileError(pub usize, pub &'static str);
@@ -90,7 +77,6 @@ pub enum BuildError {
     WrongItem {
         /// The fixture's prefab.
         path: String,
-        /// Its item.
         item: String,
     },
 }
@@ -126,9 +112,9 @@ enum Record {
 }
 
 impl CornerstoneFile {
-    /// Reads `text`. Refuses a file of another format or lot, a cell outside the lot's frame or
-    /// given twice, a fixture that is no valid object in the lot or on a cell another fixture
-    /// holds, and a file without its `end`.
+    /// Reads `text`. Refuses a file of another format or lot, or a cell outside the lot's frame
+    /// or given twice. It also refuses a fixture that is no valid object in the lot or on a
+    /// cell another fixture holds, and a file without its `end`.
     pub fn read(text: &str) -> Result<Self, FileError> {
         let mut file = Self::default();
         let (mut cells, mut fixture_cells) = (BTreeSet::new(), BTreeSet::new());
@@ -169,12 +155,7 @@ impl CornerstoneFile {
         ended.then_some(file).ok_or(incomplete)
     }
 
-    /// Its build in `content`'s terms. A cell of kind 0 is air, any other the block
-    /// [`crate::BlockCatalog::nearest`] picks for its material, read as `crate::drops` reads a
-    /// cell's: its kind, wire bits 24 to 26 as the flags and its variant as the value. A fixture
-    /// keeps the item it names, which must place its object, else takes the one that does
-    /// ([`crate::ObjectCatalog::placing`]), and its cell is air, as a fixture placed in a lot
-    /// leaves it. Reports the stand-ins and how far the colours moved.
+    /// Its build in `content`'s terms.
     pub fn build(&self, content: &WorldContent) -> Result<LotBuild, BuildError> {
         let mut build = LotBuild::default();
         for cell in &self.cells {
@@ -259,7 +240,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_written_file_reads_back_and_a_broken_one_is_refused() {
+    fn file_round_trips_refuses_broken() {
         let cell = |cell, kind, data| LotCell { cell, kind, data };
         let path = "placeable/crafting/forge_basic_interactive".to_owned();
         let file = CornerstoneFile {

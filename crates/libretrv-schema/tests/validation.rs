@@ -554,7 +554,7 @@ fn doubles_structs_and_lists_load() {
 
 /// An envelope counts one budget slot per field of its own, so it takes no struct or list field.
 #[test]
-fn envelopes_take_no_struct_or_list_fields() {
+fn envelopes_refuse_struct_list_fields() {
     for field in [
         "    - {num: 3, name: tags, kind: list, items: {kind: int, int: u32}}\n",
         "    - {num: 3, name: tag, kind: struct, optional: true}\n",
@@ -764,7 +764,7 @@ fn assert_field_problems(cases: &[(&str, &str)]) {
 /// no pseudonym for a number); a result takes `secret` and `personal`, which cover its text, and not
 /// `account_id`.
 #[test]
-fn floats_bytes_and_results_load_with_their_marks() {
+fn floats_bytes_results_load_marks() {
     use libretrv_schema::{FieldKind, Sensitivity};
 
     let (inner, messages) = struct_files(
@@ -1102,11 +1102,11 @@ OnTransfer:
     }
 }
 
-/// A float or a result needs a type id for its hint, so a nested message without one cannot hold it;
-/// and the types that share an id must read the fields they both name alike, since one hint table
+/// A float or a result needs a type id for its hint, so a nested message without one cannot hold
+/// it. The types that share an id must read the fields they both name alike, since one hint table
 /// serves them.
 #[test]
-fn floats_and_results_need_a_place_for_their_hints() {
+fn floats_results_need_hint_slot() {
     let messages = MESSAGES.replace(
         "    - {num: 0, name: account, kind: int, int: u64, sensitive: account_id}\n",
         "    - {num: 0, name: account, kind: int, int: u64, sensitive: account_id}\n    - {num: 1, name: speeds, kind: list, items: {kind: f32}}\n",

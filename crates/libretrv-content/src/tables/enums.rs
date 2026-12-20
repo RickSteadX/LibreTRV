@@ -1,13 +1,7 @@
-//! The exe's enums that items, equipment and recipes hold, as named constants: `KItemType`,
-//! `KItemRarity`, the appearance types, `KCollectionType`, the Marketplace's `KItemCategory`, the
-//! equipment slot types, the recipes' item types and count increases, the professions, the forges'
-//! upgrade enums and the lockboxes' rule types.
-//!
-//! FACT: each is a reflected table of the 103-457 exe, entries of `{name pointer, value, 0}` ending
-//! in `None` = −1 (docs/research/gear-items.md section 2.2; docs/research/s7-action-content.md
-//! section 13 says how to read such a table). The constants are in value order; a value no entry
-//! names has none (item types 0 to 3, 7, 10 and 11). The power rank keys are
-//! [`super::power_rank_key`].
+//! The exe's enums that items, equipment and recipes hold, as named constants. They are
+//! `KItemType`, `KItemRarity`, the appearance types, `KCollectionType`, the Marketplace's
+//! `KItemCategory` and the equipment slot types. They also include the recipes' item types and
+//! count increases, the professions, the forges' upgrade enums and the lockboxes' rule types.
 
 /// One enum module: a constant per value, `ALL` and `name`.
 macro_rules! exe_enum {
@@ -30,8 +24,8 @@ macro_rules! exe_enum {
 }
 
 exe_enum! {
-    /// `KItemType`, an item's 0x62 field 10 (FACT, the table at `0x1413526B0`, whose first entry
-    /// names −1 `Invalid`).
+    /// `KItemType`, an item's 0x62 field 10 (the table at `0x1413526B0`, whose first entry
+    /// names -1 `Invalid`).
     item_type {
         NONE = -1 "None",
         WEAPON_PISTOL = 4 "Weapon_Pistol",
@@ -62,7 +56,7 @@ exe_enum! {
 }
 
 exe_enum! {
-    /// `KItemRarity`, an item's 0x62 field 9 and field 17 (FACT, the table at `0x1413543D0`).
+    /// `KItemRarity`, an item's 0x62 field 9 and field 17 (the table at `0x1413543D0`).
     item_rarity {
         NONE = -1 "None",
         COMMON = 0 "Common",
@@ -101,8 +95,8 @@ exe_enum! {
 }
 
 exe_enum! {
-    /// The appearance types, an appearance's field 3 (0x1BA field 0, the loot pools; FACT, the
-    /// table at `0x14135CB90`, whose first entry names −1 `Invalid`).
+    /// The appearance types, an appearance's field 3 (0x1BA field 0, the loot pools; the
+    /// table at `0x14135CB90`, whose first entry names -1 `Invalid`).
     appearance_type {
         NONE = -1 "None",
         FACE = 0 "Face",
@@ -123,7 +117,7 @@ exe_enum! {
 }
 
 exe_enum! {
-    /// `KCollectionType`, the kinds of the collections 0x1BC (FACT, the table at `0x14134E7C0`).
+    /// `KCollectionType`, the kinds of the collections 0x1BC (the table at `0x14134E7C0`).
     collection_type {
         NONE = -1 "None",
         EQUIPMENT_APPEARANCE = 0 "EquipmentAppearance",
@@ -149,8 +143,8 @@ exe_enum! {
 }
 
 exe_enum! {
-    /// `KItemCategory`, the Marketplace's item types of `prefabs/auction/category` field 1 (FACT,
-    /// the table at `0x14134E9A0`), each the name of an item's 0x62 field 2 display
+    /// `KItemCategory`, the Marketplace's item types of `prefabs/auction/category` field 1
+    /// (the table at `0x14134E9A0`), each the name of an item's 0x62 field 2 display
     /// category and of a `$AuctionItemCategory_*` text.
     item_category {
         CRAFTING = 0 "Crafting",
@@ -162,10 +156,8 @@ exe_enum! {
 }
 
 exe_enum! {
-    /// The equipment slot types, an item's 0x82 field 0 and the index of 0x84 field 0 (FACT, the
-    /// table at `0x141351520`, whose first entry names −1 `Invalid`;
-    /// docs/research/protocol-map/player-build.md section 2.3). Equipment labels the modifiers of
-    /// an equipped item with its slot type's name (docs/research/gear-items.md section 7.2).
+    /// The equipment slot types, an item's 0x82 field 0 and the index of 0x84 field 0 (the
+    /// table at `0x141351520`, whose first entry names -1 `Invalid`).
     slot_type {
         NONE = -1 "None",
         WEAPON = 0 "Weapon",
@@ -225,7 +217,7 @@ exe_enum! {
 }
 
 exe_enum! {
-    /// `KRecipeItemType`, a recipe item's field 4 (FACT, the table at `0x141361760`).
+    /// `KRecipeItemType`, a recipe item's field 4 (the table at `0x141361760`).
     recipe_item_type {
         PREFAB = 0 "Prefab",
         CLAIM = 1 "Claim",
@@ -236,7 +228,7 @@ exe_enum! {
 
 exe_enum! {
     /// `KRepeatIncreaseType`, a recipe item's field 7: how its count grows with the crafts counted
-    /// (FACT, the table at `0x1413617e0`).
+    /// (the table at `0x1413617e0`).
     repeat_increase_type {
         NONE = 0 "None",
         SUM = 1 "Sum",
@@ -247,7 +239,7 @@ exe_enum! {
 
 exe_enum! {
     /// `KProfession`, a crafting station's 0x98 field 2 and the index of the crafting component's
-    /// field 13 (FACT, the table at `0x14135b530`); each loads from `prefabs/professions/{name}`.
+    /// field 13 (the table at `0x14135b530`); each loads from `prefabs/professions/{name}`.
     profession {
         NONE = -1 "None",
         GARDENING = 0 "Gardening",
@@ -262,7 +254,7 @@ exe_enum! {
 
 exe_enum! {
     /// `KItemUpgradeType`, what an upgrade does: `UpgradeItem`'s third int and the index of an
-    /// upgrade station's 0x124 field 1 (FACT, the table at `0x141358970`).
+    /// upgrade station's 0x124 field 1 (the table at `0x141358970`).
     upgrade_type {
         ADD_STAT = 0 "AddStat",
         ADD_QUALITY = 1 "AddQuality",
@@ -283,7 +275,7 @@ exe_enum! {
 
 exe_enum! {
     /// `KItemUpgradeStation`, an upgrade station's 0x124 field 0, which names the window the
-    /// client opens at it (FACT, the table at `0x141352c00`; `FUN_140252690`).
+    /// client opens at it (the table at `0x141352c00`; `FUN_140252690`).
     upgrade_station {
         FORGE = 0 "Forge",
         CHAOS_FORGE = 1 "ChaosForge",
@@ -300,7 +292,7 @@ exe_enum! {
 }
 
 exe_enum! {
-    /// `KGemUpgradeResult`, the int of a gem's `OnUpgradeFinished` (FACT, the table at
+    /// `KGemUpgradeResult`, the int of a gem's `OnUpgradeFinished` (the table at
     /// `0x141357540`).
     gem_upgrade_result {
         GREAT_FAILURE = 0 "GreatFailure",
@@ -312,7 +304,7 @@ exe_enum! {
 }
 
 exe_enum! {
-    /// `KGemLevelRewardType`, what a gem tier's level record gives at that level (FACT, the table
+    /// `KGemLevelRewardType`, what a gem tier's level record gives at that level (the table
     /// at `0x14135d1e0`; `super::GemLevel`).
     gem_level_reward {
         ADD_STAT = 0 "AddStat",
@@ -324,7 +316,7 @@ exe_enum! {
 }
 
 exe_enum! {
-    /// `KUpgradeType`, whether a gem level costs dust, amber or both (FACT, the table at
+    /// `KUpgradeType`, whether a gem level costs dust, amber or both (the table at
     /// `0x14135d270`; `super::GemLevel`).
     gem_upgrade_cost {
         DUST = 0 "Dust",
@@ -334,8 +326,9 @@ exe_enum! {
 }
 
 exe_enum! {
-    /// `KGemTierUpgradeType`, whether a gem at its tier's highest level may go up a tier (FACT, the
-    /// table at `0x14135d2d0`, names paired by string order, INFERRED; `super::GemTier`).
+    /// `KGemTierUpgradeType`, whether a gem at its tier's highest level may go up a tier (the
+    /// table at `0x14135d2d0`; `super::GemTier`). The names are paired with values by string
+    /// order, which is a guess.
     gem_tier_upgrade {
         CANNOT_UPGRADE = 0 "CannotUpgrade",
         MAX_TIER = 1 "MaxTier",
@@ -344,7 +337,7 @@ exe_enum! {
 }
 
 exe_enum! {
-    /// `KLockboxRuleType`, how a lockbox's unlock rule opens it (FACT, the table at `0x141358bd0`,
+    /// `KLockboxRuleType`, how a lockbox's unlock rule opens it (the table at `0x141358bd0`,
     /// names paired by string order; `super::UnlockRule`). The LOOT BOX window sends Free and Key.
     lockbox_rule {
         FREE = 0 "Free",
@@ -353,10 +346,10 @@ exe_enum! {
     }
 }
 
-/// `KPlayerMetric`, the player counters of 0x1F2 field 0, by value; 0 names none (FACT, the
-/// reflected table of the 103-457 exe: its order is not the names' string order, PVPPointsScored
-/// is 28; the 103-475 exe's table at `0x1413BB2F0` adds 147 and 148, the Luxion Lands' events).
-/// Badge goals and leaderboards read them.
+/// `KPlayerMetric`, the player counters of 0x1F2 field 0, by value. 0 names none. The source is
+/// the reflected table of the 103-457 exe: its order is not the names' string order, and
+/// PVPPointsScored is 28. The 103-475 exe's table at `0x1413BB2F0` adds 147 and 148, the Luxion
+/// Lands' events.
 #[rustfmt::skip]
 pub const PLAYER_METRICS: [&str; 149] = [
     "", "EnemyKills", "Deaths", "Revives", "Revived", "BlocksDestroyed", "BlocksPlaced",
@@ -409,7 +402,7 @@ pub fn player_metric(name: &str) -> Option<i64> {
     i64::try_from(at + 1).ok()
 }
 
-/// The slot types: [`slot_type::ALL`] without `None` (FACT; trvd's `SLOT_TYPES`, the length of
+/// The slot types: [`slot_type::ALL`] without `None` (trvd's `SLOT_TYPES`, the length of
 /// 0x84 field 0).
 pub const SLOT_TYPE_COUNT: usize = 53;
 

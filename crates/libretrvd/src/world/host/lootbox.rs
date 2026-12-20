@@ -1,10 +1,7 @@
-//! A player's lockbox open: each OPEN or Use Key of the LOOT BOX window is an
-//! `Upgrade (int rule kind)` on the box, which libretrv-world answers
-//! ([`libretrv_world::Registry::open_box`]) with the player's karma ([`KARMA_KEY`]), read at the join
-//! and kept with each open that changes it. A ring box's use ([`WorldHost::use_box`]) has no
-//! window. Neither has a boost's, whose time left is kept ([`BOOSTS_KEY`]), a bait's
-//! (`libretrv_world::baits`), kept across a world change within one login ([`BAIT_KEY`]), nor a
-//! gearcraft item's.
+//! A player's lockbox open: each OPEN or Use Key of the LOOT BOX window is an `Upgrade (int rule
+//! kind)` on the box. libretrv-world answers it ([`libretrv_world::Registry::open_box`]) with the
+//! player's karma ([`KARMA_KEY`]). The karma is read at the join and kept with each open that
+//! changes it.
 
 use std::collections::BTreeMap;
 use std::time::{Instant, SystemTime};
@@ -33,8 +30,8 @@ pub(crate) const BOOSTS_KEY: &str = "boosts";
 pub(crate) const OFFLINE_BOOSTS_KEY: &str = "offline_boosts";
 
 /// The key of `profile_meta`'s `extra` under which trvd keeps a player's bait from its leave to
-/// its next join ([`KeptBaitRow`]): put back only at a join of the same login, so that a bait
-/// lasts until disconnect (WIKI, the regular Lure; `libretrv_world::baits`).
+/// its next join ([`KeptBaitRow`]). It is put back only at a join of the same login, so that a
+/// bait lasts until disconnect (wiki, the regular Lure; `libretrv_world::baits`).
 pub(crate) const BAIT_KEY: &str = "fishing_bait";
 
 /// What [`BAIT_KEY`] holds: the login it was kept in and the bait, if any.
@@ -67,12 +64,7 @@ pub(crate) enum OpenRefusal {
 
 impl WorldHost {
     /// `session`'s player's open of its lockbox `item` in the container of registry index
-    /// `container` with the box's rule of `kind`; a karma that did not read is not stored.
-    ///
-    /// # Errors
-    ///
-    /// [`OpenRefusal::Inventory`] when nothing is answered, [`OpenRefusal::NotOpened`] when the
-    /// refusal was.
+    /// `container` with the box's rule of `kind`; a karma that didn't read isn't stored.
     pub(crate) fn open_box(
         &mut self,
         store: &mut Store,
@@ -118,13 +110,12 @@ impl WorldHost {
     }
 
     /// `session`'s player's use of its gearcraft item, boost, bait, item used by its effects, title
-    /// item (`super::titles`) or ring box `item` with its interaction `counter` ([`libretrv_world::Registry::use_gearcraft_item`],
-    /// [`libretrv_world::Registry::use_boost`], [`libretrv_world::Registry::use_bait`],
-    /// [`libretrv_world::Registry::use_effect_item`], [`libretrv_world::Registry::use_ring_box`]);
-    /// a refused use cancels the interaction, but a 0x31C item's whose effects CanApply refuses
-    /// and a gearcraft item's that gives nothing, which libretrv-world answers `OnBlocked`. An
-    /// adventure crystal's use gets no answer (`request_adventure`), nor one whose client asks
-    /// first ([`libretrv_world::Registry::use_asks`]), which waits for [`WorldHost::answer_use`].
+    /// item (`super::titles`) or ring box `item` with its interaction `counter`
+    /// ([`libretrv_world::Registry::use_gearcraft_item`], [`libretrv_world::Registry::use_boost`],
+    /// [`libretrv_world::Registry::use_bait`], [`libretrv_world::Registry::use_effect_item`],
+    /// [`libretrv_world::Registry::use_ring_box`]). A refused use cancels the interaction. The
+    /// exceptions are a 0x31C item's whose effects CanApply refuses and a gearcraft item's that
+    /// gives nothing, which libretrv-world answers `OnBlocked`.
     pub(crate) fn use_box(
         &mut self,
         store: &mut Store,
@@ -160,7 +151,7 @@ impl WorldHost {
 
     /// `session`'s player's answer to the question its client asked about its use of `item`
     /// (`libretrv_world::baits`): `SpawnEffects` on a Yes uses it ([`WorldHost::use_box`]
-    /// without the question), `Cancel` on a No cancels the interaction (ours, as a refused use
+    /// without the question), `Cancel` on a No cancels the interaction (as a refused use
     /// does). An answer for no waiting use, or for another item, is dropped.
     pub(crate) fn answer_use(
         &mut self,
@@ -233,8 +224,6 @@ impl WorldHost {
 
     /// Keeps the time left at `now` of each boost `session`'s player runs ([`BOOSTS_KEY`]), when
     /// it kept any since its join.
-    /// Those whose time runs offline are kept by their ends on the wall clock
-    /// ([`OFFLINE_BOOSTS_KEY`]).
     pub(crate) fn keep_boosts(&self, store: &mut Store, session: SessionId, now: Instant) {
         let account = self.members.get(&session).map(|member| member.account);
         let Some((account, left)) = account.zip(self.registry.boosts(session, now)) else {
@@ -260,8 +249,8 @@ impl WorldHost {
     }
 
     /// Keeps the bait `session`'s player holds at `now` for its next join in this login
-    /// ([`BAIT_KEY`]): written when it holds one or the row kept one of this login; nothing for a
-    /// puppet or a store that did not read.
+    /// ([`BAIT_KEY`]). It's written when it holds one or the row kept one of this login. Nothing
+    /// for a puppet or a store that didn't read.
     pub(crate) fn keep_bait(&self, store: &mut Store, session: SessionId, now: Instant) {
         let Some((account, login)) =
             (self.members.get(&session)).and_then(|member| Some((member.account, member.login?)))

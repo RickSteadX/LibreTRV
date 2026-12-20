@@ -1,32 +1,5 @@
-//! Delve modifiers at run time (D5b): what the mods a tier's plan holds (D2, [`super::plan`]) do.
-//! The data is data/delves/mods.yaml ([`ModsData`]); each effect it names is the install's.
-//!
-//! - Creature, path and lair mods: a delve birth ([`super::births::spawn`]) holds its mods'
-//!   effects in 0x102 f0 from its birth's frame (`born`): the creature mods' by its mod ids,
-//!   the path mod's by its mob tag (`flaskRefiller`), a boss's lair mod's by its tier's plan. A
-//!   Vulnerable boss's stat 11 is set at its birth ([`incoming`]). A clone and a summon hold none
-//!   (OBSERVED: no mod tag on them, gap-2-10 §4.2).
-//! - The engine runs their triggers: f32 (an ally's death within 20 blocks, the holder's own
-//!   included) and f11 (an aggro) beside the others (`crate::effects`), a creature's trigger
-//!   cooldown on its mind, and a trigger's first activation marked
-//!   ([`crate::WorldEvent::EffectMarked`], the `0100`; never an f11's; gap-2-10 §3).
-//! - Summons: a spawn under `summons_under` that bears creatures or a clone is a delve birth
-//!   (`SimMods::summons`, born by `bear_summons` in the tick): the asset form, at its place
-//!   (RandomVelocity thrown, RandomInRadius at a distance), its owner the holder, its f14 effects
-//!   on it in its frame, a clone its holder's birth ([`super::births::Birth::clone_of`]); its
-//!   activation a moment later, in an update of its own (OBSERVED: 100 of 100 turrets' and 172 of
-//!   172 chickens' asset births, 39 ms on at the median, their births' effects told before it).
-//! - Tier mutators ([`mutator_on`], [`mutator_off`]): on every player at the tier's start, tier
-//!   0's one frame later; off at its boss's death. Terror and Thirsty put their stat modifiers
-//!   alone, the Nullify dropped (OBSERVED: no effect, no op 3 on the wire); vampirism its effect,
-//!   its source the service entity (OBSERVED 0x232 f1 = 41).
-//! - The flask refill ([`refill`]): the pool to floor(stat 16) at the entry, each tier start and
-//!   each boss birth, when it changes; a boss birth clears pool 2 (OBSERVED).
-//! - Under Pressure ([`pressure`]): from depth 160 a region entry adds its effect; the leave takes
-//!   it off (gap-2-10 §6).
-//! - Deltaliths ([`entry_signs`], [`lair_signs`]): devices of
-//!   `placeable/deco/delve/<deco>_interactable`, sent by the column view in their prefab's form
-//!   (`view_parts`); the lair's fourth sign 0.5 s after the rest (`later`).
+//! Runs delve modifiers: what the mods in a tier's plan ([`super::plan`]) do. The data is
+//! data/delves/mods.yaml ([`ModsData`]), and each effect it names comes from the install.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -46,13 +19,12 @@ use crate::effects::{Outcome, SpawnRequest, Via};
 use crate::events::{EntityId, Outgoing, SessionId, WorldEvent};
 use crate::instance::{Instance, Sim};
 
-/// A creature's prefab kind (FACT, the install's 0x58).
+/// A creature's prefab kind (the install's 0x58).
 const CREATURE: u8 = 0x58;
 
-/// data/delves/mods.yaml (module docs). Its file holds each value's source.
+/// data/delves/mods.yaml. Its file holds each value's source.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
-#[allow(missing_docs)]
 pub struct ModsData {
     pub src: String,
     pub creature_mods: BTreeMap<String, Vec<String>>,
@@ -82,20 +54,17 @@ pub struct LairRow {
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct MutatorRow {
-    /// The effect.
     pub effect: String,
     /// Whether its stat modifiers go on alone.
     #[serde(default)]
     pub stats: bool,
 }
 
-/// Under Pressure.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct UnderPressure {
     /// The least depth.
     pub from: u32,
-    /// The effect.
     pub effect: String,
 }
 
@@ -111,10 +80,8 @@ pub struct Refill {
     pub cleared: u32,
 }
 
-/// The deltaliths.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
-#[allow(missing_docs)]
 pub struct Deltaliths {
     pub prefab: String,
     pub yaw: f32,
@@ -159,7 +126,7 @@ pub enum ModsPart {
         /// f6's turn.
         yaw: f32,
     },
-    /// 0x60, sent empty (OBSERVED on every deltalith).
+    /// 0x60, sent empty (on every captured deltalith).
     Interactable,
     /// 0x4A: its model's blueprint and scale.
     Model {
@@ -200,7 +167,6 @@ pub enum ModsStep {
     LairSign {
         /// The tier.
         n: u32,
-        /// Its deco.
         deco: String,
         /// Where.
         at: [f32; 3],
@@ -221,9 +187,7 @@ pub struct Summoned {
 /// The tier mutator on now.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Mutator {
-    /// Its tier.
     tier: u32,
-    /// Its row's deco.
     deco: String,
     /// Each player's hold: the effect, or the server id of its stat modifiers.
     held: BTreeMap<SessionId, EntityId>,
@@ -250,7 +214,7 @@ pub struct SimMods {
 }
 
 impl Sim {
-    /// Whether `request` of `spawn` is a delve summon (module docs), queued for its birth.
+    /// Whether `request` of `spawn` is a delve summon, queued for its birth.
     pub(crate) fn delve_summon(&mut self, request: &SpawnRequest, spawn: &SpawnPrefabs) -> bool {
         if self.delve_mods.is_none() || !request.prefab.starts_with(&data().summons_under) {
             return false;
@@ -292,8 +256,7 @@ fn put_on(
     (events, added)
 }
 
-/// The delve mob `entity`, just born of `birth` at `now`: its birth kept, then its mods' effects
-/// (module docs).
+/// The delve mob `entity`, just born of `birth` at `now`: its birth kept, then its mods' effects.
 pub(crate) fn born(
     instance: &mut Instance,
     entity: EntityId,
@@ -333,7 +296,7 @@ pub(crate) fn gone(instance: &mut Instance, entity: EntityId) {
     }
 }
 
-/// The summons queued since the last tick, born at `now` (module docs).
+/// The summons queued since the last tick, born at `now`.
 pub(crate) fn bear_summons(instance: &mut Instance, now: Instant) -> Vec<Outgoing> {
     let requests = (instance.sim.delve_mods.as_mut())
         .map(|mods| std::mem::take(&mut mods.summons))
@@ -413,9 +376,10 @@ fn summon(instance: &mut Instance, request: &SpawnRequest, now: Instant) -> Vec<
     events
 }
 
-/// A summon's 0x162 at its birth, as a minion's (FACT `FUN_1406f4960`): while its cap or more
-/// others of its prefab (or holding its tag), of its owner when f3, stand within its radius, the
-/// oldest goes, told gone (spitsFire's turrets, 3 within 32 blocks; ours the removal's wire).
+/// A summon's 0x162 at its birth, as a minion's (`FUN_1406f4960`). While its cap or more others
+/// of its prefab (or holding its tag), of its owner when f3, stand within its radius, the oldest
+/// goes. It's sent as gone (spitsFire's turrets, 3 within 32 blocks). The removal's wire form is
+/// a guess.
 fn cap(instance: &mut Instance, id: EntityId, prefab: &str, now: Instant) -> Vec<Outgoing> {
     let content = Arc::clone(instance.content());
     let cap = content
@@ -470,11 +434,11 @@ fn cap(instance: &mut Instance, id: EntityId, prefab: &str, now: Instant) -> Vec
     events
 }
 
-/// Where a summon of `spawn` held at `at` is born, and the velocity it is thrown at: a
-/// RandomVelocity's at its holder's feet and offset, its velocity × a factor in its range, turned
-/// by a yaw in its range and a bearing the run draws (OBSERVED a chicken's (0.55, 8.25, 9.62),
-/// up 6 × 1.375, out 7 × 1.375); a RandomInRadius's at a distance in its range, a bearing drawn
-/// (ours: level); any other's at the holder.
+/// Where a summon of `spawn` held at `at` is born, and the velocity it is thrown at. A
+/// RandomVelocity's is born at its holder's feet and offset. Its velocity is multiplied by a
+/// factor in its range, turned by a yaw in its range and a bearing the run draws. A chicken's is
+/// (0.55, 8.25, 9.62), up 6 * 1.375, out 7 * 1.375. A RandomInRadius's is born at a distance in
+/// its range, a bearing drawn (level). Any other's is born at the holder.
 fn placed(
     instance: &mut Instance,
     spawn: &SpawnPrefabs,
@@ -503,7 +467,7 @@ fn placed(
 }
 
 /// The stat modifiers of the mutator effect `path` that go on alone: its stat effect's, the
-/// Nullify dropped (module docs).
+/// Nullify dropped.
 fn mutator_mods(instance: &Instance, path: &str) -> Vec<Modifier> {
     let prefab = instance.content().prefabs.get(path);
     let detail = prefab.and_then(|prefab| Some(&prefab.effect.as_ref()?.detail));
@@ -574,7 +538,7 @@ fn unhold(
     events
 }
 
-/// Tier `n`'s mutator on every player at `now` (module docs); nothing for a tier without one, or
+/// Tier `n`'s mutator on every player at `now`; nothing for a tier without one, or
 /// one whose deco mods.yaml lacks.
 pub fn mutator_on(instance: &mut Instance, n: u32, now: Instant) -> Vec<Outgoing> {
     let mut events = mutator_off(instance, now);
@@ -602,7 +566,7 @@ pub fn mutator_on(instance: &mut Instance, n: u32, now: Instant) -> Vec<Outgoing
     events
 }
 
-/// The mutator on now off every player at `now` (module docs).
+/// The mutator on now off every player at `now`.
 pub fn mutator_off(instance: &mut Instance, now: Instant) -> Vec<Outgoing> {
     let _ = now;
     let Some(mutator) = instance
@@ -622,7 +586,7 @@ pub fn mutator_off(instance: &mut Instance, now: Instant) -> Vec<Outgoing> {
     events
 }
 
-/// `session`'s player's flask refilled at `now` (module docs): the pool to floor(stat 16) when it
+/// `session`'s player's flask refilled at `now`: the pool to floor(stat 16) when it
 /// changes; at a boss's birth (`boss`) pool 2 cleared first.
 pub fn refill(
     instance: &mut Instance,
@@ -654,7 +618,7 @@ fn refill_all(instance: &mut Instance, boss: bool, now: Instant) -> Vec<Outgoing
         .collect()
 }
 
-/// Under Pressure on `session`'s player, come into tier region `n` at `now` (module docs): from
+/// Under Pressure on `session`'s player, come into tier region `n` at `now`: from
 /// its depth, the players' sheets at it first (0x3AC f7 no later than the add).
 pub fn pressure(
     instance: &mut Instance,
@@ -715,7 +679,7 @@ pub fn left(instance: &mut Instance, session: SessionId, now: Instant) -> Vec<Ou
     events
 }
 
-/// `session`'s player joined at `now`: its entry refill, and the mutator on now (ours: a late
+/// `session`'s player joined at `now`: its entry refill, and the mutator on now (a late
 /// joiner holds it as the others do).
 pub fn joined(instance: &mut Instance, session: SessionId, now: Instant) -> Vec<Outgoing> {
     let mut events = refill(instance, session, false, now);
@@ -788,7 +752,7 @@ fn sign(instance: &mut Instance, n: u32, deco: &str, at: [f32; 3]) -> Vec<Outgoi
         deco: deco.to_owned(),
     });
     instance.spawn_device(id, device, at, None);
-    // The full form, as every deltalith's send (OBSERVED 200 of 200, none in the asset form).
+    // The full form, as every deltalith's send; none uses the asset form.
     let Some(record) = instance.device_record(id, false, false) else {
         return Vec::new();
     };
@@ -796,7 +760,7 @@ fn sign(instance: &mut Instance, n: u32, deco: &str, at: [f32; 3]) -> Vec<Outgoi
 }
 
 /// The creature deltaliths of `plan` (one per creature type and mod pair, a shared mod again),
-/// then the others (its mutator, its loot tag, its path mod), each a deco (module docs).
+/// then the others (its mutator, its loot tag, its path mod), each a deco.
 fn entry_decos(plan: &TierPlan) -> (Vec<String>, Vec<String>) {
     let rows = &DelveData::builtin().plan;
     let deco = |id: &str| rows.creature_mod(id).and_then(|row| row.deco.clone());
@@ -834,12 +798,12 @@ pub type SignPlace = ([f32; 3], [f32; 3]);
 /// A start room's sign places from its ground: the creatures' and the others'.
 pub type EntrySlots<'a> = (&'a [SignPlace], &'a [SignPlace]);
 
-/// The step along a wall at ±z (the start room's walls in its o0 frame).
+/// The step along a wall at +/-z (the start room's walls in its o0 frame).
 const ALONG_X: [f32; 3] = [1.0, 0.0, 0.0];
 
-/// Tier `n`'s start-room deltaliths made at `now` (module docs), at `slots` when the ground gives
-/// them (its creature places, then its other places), else mods.yaml's template o0 places: their
-/// sends to those who see them; the creature signs' order a draw of the run.
+/// Tier `n`'s start-room deltaliths made at `now`. They stand at `slots` when the ground gives
+/// them (its creature places, then its other places), else at mods.yaml's template o0 places. It
+/// gives their sends to those who see them. The creature signs' order is a draw of the run.
 pub fn entry_signs(
     instance: &mut Instance,
     n: u32,
@@ -869,7 +833,7 @@ pub fn entry_signs(
         Some((first, second)) => (first.to_vec(), second.to_vec()),
         None => (local(&rule.entry_creature), local(&rule.entry_other)),
     };
-    // The creatures' places in an order the run draws (OBSERVED random).
+    // The creatures' places in an order the run draws (random in captures).
     for k in (1..first.len()).rev() {
         let pick = (instance.sim.dice.unit() * (k + 1) as f32) as usize;
         first.swap(k, pick.min(k));
@@ -887,11 +851,10 @@ pub fn entry_signs(
         .collect()
 }
 
-/// Tier `n`'s start-room deltaliths at `now` on the ground's start places (D10;
-/// `StartIndex::creature_signs` and `other_signs`, OBSERVED): the creatures' in front of their
-/// trophies on the floor, the others' on the floor's tag-16 cells (by x, then z: the first at the
-/// lower z, ours), each sign at its cell's centre on its floor. A start with no trophy slot gives
-/// the creatures the floor's places too. Nothing without the ground's index (a hand-built tier).
+/// Tier `n`'s start-room deltaliths at `now` on the ground's start places
+/// (`StartIndex::creature_signs` and `other_signs`). The creatures' stand in front of their
+/// trophies on the floor. The others' stand on the floor's tag-16 cells (by x, then z: the first
+/// at the lower z). Each sign is at its cell's centre on its floor.
 pub fn ground_entry_signs(instance: &mut Instance, n: u32, now: Instant) -> Vec<Outgoing> {
     let Some(index) = super::timers::ground_index(instance, n) else {
         return Vec::new();
@@ -911,7 +874,7 @@ pub fn ground_entry_signs(instance: &mut Instance, n: u32, now: Instant) -> Vec<
     entry_signs(instance, n, Some((&creatures, &others)), now)
 }
 
-/// Tier `n`'s lair deltaliths at `now` on the ground's lair slots A-D (D10: when the lair's
+/// Tier `n`'s lair deltaliths at `now` on the ground's lair slots A-D (when the lair's
 /// controller is first sent, the lair room streaming in), each at its cell's centre on its
 /// floor. Nothing without the ground's index.
 pub fn ground_lair_signs(instance: &mut Instance, n: u32, now: Instant) -> Vec<Outgoing> {
@@ -934,7 +897,7 @@ fn centre([x, y, z]: [i32; 3]) -> [f32; 3] {
 }
 
 /// The lair deltaliths of `plan`: its mutator, its loot tag, its lair mod, then its boss's mods
-/// but the placebo; past `most`, the boss's second mod dropped (OBSERVED; module docs).
+/// but the placebo; past `most`, the boss's second mod dropped.
 fn lair_decos(plan: &TierPlan, most: usize) -> Vec<String> {
     let rows = &DelveData::builtin().plan;
     let mut decos: Vec<String> = plan.mutator.iter().map(|(_, deco)| deco.clone()).collect();
@@ -953,7 +916,7 @@ fn lair_decos(plan: &TierPlan, most: usize) -> Vec<String> {
     decos
 }
 
-/// Tier `n`'s lair deltaliths at `now` (module docs), at `slots` A-D when the ground gives them,
+/// Tier `n`'s lair deltaliths at `now`, at `slots` A-D when the ground gives them,
 /// else mods.yaml's places from the lair cell's least corner `origin`: A-C now, sent to those who
 /// see them, D `lair_late_ms` later.
 pub fn lair_signs(
@@ -991,7 +954,7 @@ pub fn lair_signs(
 }
 
 /// The parts the column view's send of the deltalith `entity` carries after its 0x00: its
-/// transform, 0x60, its prefab's model, sign and particle (OBSERVED, its prefab's values FACT);
+/// transform, 0x60, its prefab's model, sign and particle (its prefab's values);
 /// none for any other device.
 pub(crate) fn view_parts(instance: &Instance, entity: EntityId) -> Vec<Part> {
     let Some(device) = instance.sim.ents.device.get(&entity) else {
@@ -1086,7 +1049,8 @@ mod tests {
     const BEE: &str = "npc/delve/path/bee_taseroid";
     const PLAYER: SessionId = SessionId(1);
 
-    /// The install's prefabs these tests need, in their shapes (FACT chains, ours the bodies).
+    /// The install's prefabs these tests need, in their shapes (the chains as installed, the
+    /// bodies made up here).
     fn prefabs() -> Vec<Prefab> {
         let mut chickens = spawner(CHICKENS_SPAWN, CHICKEN, &[]);
         let mut clone = spawner(CLONE_SPAWN, CHICKEN, &[]);
@@ -1171,7 +1135,7 @@ mod tests {
                 false,
             ),
         ];
-        // berserkerHard's chain and a bee_taseroid's size (FACT gap-2-10 §2.1 and §2.3).
+        // berserkerHard's chain and a bee_taseroid's size.
         let splitter = ApplyEffects {
             effects: vec![STACKING_SCALEUP.to_owned(), STACKING_STATS.to_owned()],
             ..ApplyEffects::default()
@@ -1310,7 +1274,7 @@ mod tests {
     }
 
     #[test]
-    fn creature_mods_fire_mark_and_summon_as_observed() {
+    fn creature_mods_fire_mark_summon() {
         let (_store, mut registry, world) = world(23);
         let t0 = Instant::now();
         let instance = registry.instance_mut(world).unwrap();
@@ -1492,12 +1456,12 @@ mod tests {
         assert!(held(instance, clone.entity).is_empty());
     }
 
-    /// berserkerHard's growth, a bee_taseroid's numbers (OBSERVED gap-2-10 §2.3, run 4): its add
-    /// frame rewrites the capsule's height alone, h + 1, after the adds and the mod; the next
-    /// frame grows it ×1.1 at once; a later stack's add restates its box alone, its next frame
-    /// grows it ×1.1 again.
+    /// berserkerHard's growth, a bee_taseroid's numbers. Its add frame rewrites the capsule's
+    /// height alone, h + 1, after the adds and the mod. The next frame grows it *
+    /// 1.1 at once. A later stack's add restates its box alone, and its next frame grows it *
+    /// 1.1 again.
     #[test]
-    fn berserker_growth_goes_out_in_its_frames_as_observed() {
+    fn berserker_growth_frames() {
         let (_store, mut registry, world) = world(114);
         let t0 = Instant::now();
         let instance = registry.instance_mut(world).unwrap();
@@ -1588,7 +1552,7 @@ mod tests {
             matches!((stats_added, modded, rewrote), (Some(a), Some(b), Some(c)) if a < b && b < c),
             "{told:?}"
         );
-        // The next frame: ×1.1, its capsule rebuilt, (h + 1)·F.
+        // The next frame: * 1.1, its capsule rebuilt, (h + 1) * F.
         let grown = registry.tick(t1 + Duration::from_millis(80));
         let (reshaped, scaled) = sizes(&grown);
         assert!(reshaped.is_empty());
@@ -1596,7 +1560,7 @@ mod tests {
         assert!(near(&scaled, &[first]), "{scaled:?}");
 
         // A later stack, past its 1 s cooldown: its add restates the box alone, its next frame
-        // grows it ×1.1 again.
+        // grows it * 1.1 again.
         let t2 = t1 + Duration::from_millis(1_500);
         let (reshaped, scaled) = sizes(&kill(&mut registry, allies[1], t2));
         assert!(scaled.is_empty(), "{scaled:?}");
@@ -1615,7 +1579,7 @@ mod tests {
     }
 
     #[test]
-    fn path_lair_mods_and_deltaliths_as_observed() {
+    fn path_lair_mods_and_deltaliths() {
         let (_store, mut registry, world) = world(23);
         let now = Instant::now();
         let instance = registry.instance_mut(world).unwrap();
@@ -1782,7 +1746,7 @@ mod tests {
             .map(Part::Mods)
         );
 
-        // The lair's signs go in the full form, as every deltalith's send (OBSERVED 200 of 200).
+        // The lair's signs go in the full form, as every deltalith's send does.
         let out = lair_signs(instance, 0, None, [40.0, 219.0, 24.0], now);
         let forms: Vec<SpawnForm> = (out.iter())
             .filter_map(|out| match &out.event {
@@ -1853,7 +1817,7 @@ mod tests {
         let _ = boss_died(instance, terror.n, now);
         assert_eq!(stat(instance, 11), base);
 
-        // The flask: floor(stat 16) at the entry, told only on a change.
+        // The flask: floor(stat 16) at the entry, sent only on a change.
         let id = instance.sim.ids.next();
         let mut sink = Vec::new();
         instance.sim.put_mods(

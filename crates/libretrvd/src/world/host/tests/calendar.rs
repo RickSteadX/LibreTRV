@@ -25,12 +25,12 @@ fn row(stat: i64, amount: f32) -> Modifier {
     }
 }
 
-/// A Bonus Week, a Bonus XP and an Extra Jump week, as `world.bonuses` turns them on: every
-/// day's rows with +10 Jump (and no experience row, OBSERVED tf), the service's f3 true, the Star
-/// Bar's factor 2.0, an objective's experience twice, and the registry's Double Ore, Double
-/// Piñata and free listing on; none without them.
+/// A Bonus Week, a Bonus XP and an Extra Jump week, as `world.bonuses` turns them on. Every
+/// day's rows hold +10 Jump (and no experience row, seen tf), and the service's f3 is true.
+/// The Star Bar's factor is 2.0 and an objective's experience twice. The registry's Double
+/// Ore, Double Piñata and free listing are on. None without them.
 #[test]
-fn the_weeks_bonuses_ride_the_daily_bonus_the_star_bar_and_the_registry() {
+fn weekly_bonuses_apply() {
     let mut content = Arc::unwrap_or_clone(tables::placeholder());
     let days = [(2, vec![row(33, 10.0)]), (3, vec![row(34, 50.0)])];
     content.daily_bonus = DailyBonuses {
@@ -127,10 +127,10 @@ fn the_weeks_bonuses_ride_the_daily_bonus_the_star_bar_and_the_registry() {
 }
 
 /// In Turkeytopia's fortnight the registry rolls November's rows (data/events.yaml `loot`) for
-/// each looter of a kill or a chest: over 40,000 looters a Plumed Chest about 1 time in 100 and
-/// a Turkeytopia Mystery Box about 3 in 1,000; the day after it ends, none.
+/// each looter of a kill or a chest. Over 40,000 looters: a Plumed Chest about 1 time in 100
+/// and a Turkeytopia Mystery Box about 3 in 1,000. The day after it ends, none.
 #[test]
-fn turkeytopias_boxes_fall_at_their_rates_while_it_runs() {
+fn turkeytopia_boxes_drop() {
     use libretrv_world::loot_tags::{LootTags, RollAt};
     let calendar = Calendar::new(CalendarData::builtin(), true, Vec::new(), BTreeSet::new());
     let grounds = AdventureGrounds {
@@ -169,11 +169,11 @@ fn turkeytopias_boxes_fall_at_their_rates_while_it_runs() {
 }
 
 /// In Turkeytopia's month a joining player wears the fall's effect, and an Elite world made then
-/// runs the turkey invasion: in a Fast Invasions week every 150 s each player's world is told
-/// `WillSpawnInvader` on the invasion service with a point 27 to 42 blocks from it, and 4 s
-/// later a turkey tagged `invader` is born there.
+/// runs the turkey invasion. In a Fast Invasions week, every 150 s each player's world is told
+/// `WillSpawnInvader` on the invasion service with a point 27 to 42 blocks from it. A turkey
+/// tagged `invader` is born there 4 s later.
 #[test]
-fn an_elite_world_in_an_invasion_warns_each_player_and_its_invader_comes() {
+fn elite_invasion_warns_players() {
     use libretrv_content::tables::{BARE_EFFECT_COMPONENT, EffectDetail, Prefabs};
     // The hub's invasion service, its 0x18A the hub's form.
     const SERVICE: u64 = 41;
@@ -277,10 +277,10 @@ fn an_elite_world_in_an_invasion_warns_each_player_and_its_invader_comes() {
 }
 
 /// With no event's invasion on (the calendar off), an Elite world runs none, and an Uber world
-/// runs the standard one: every 300 s each living player's world is told `WillSpawnInvader` with
-/// a point 27 to 42 blocks from it, and 4 s later a Shadow Giant tagged `invader` is born there.
+/// runs the standard one. Every 300 s each living player's world is told `WillSpawnInvader` with
+/// a point 27 to 42 blocks from it. A Shadow Giant tagged `invader` is born there 4 s later.
 #[test]
-fn an_uber_world_without_an_event_warns_each_player_and_a_shadow_giant_comes() {
+fn uber_world_summons_shadow_giant() {
     use libretrv_world::worlds::ZoneLevel;
     const SERVICE: u64 = 41;
     const GIANT: &str = "npc/giant_shadow";
@@ -373,7 +373,7 @@ fn an_uber_world_without_an_event_warns_each_player_and_a_shadow_giant_comes() {
 /// UTC the player in the hub wears its visibility effect beside the season's, and at the next
 /// day's turn it is taken off.
 #[test]
-fn a_visits_effect_goes_on_and_off_a_player_online_at_the_turn() {
+fn visit_effect_toggles_at_turn() {
     use libretrv_content::tables::{BARE_EFFECT_COMPONENT, EffectDetail, Prefabs};
     let (fall, visit) = (
         "effects/seasonal_fall",
@@ -419,16 +419,13 @@ fn a_visits_effect_goes_on_and_off_a_player_online_at_the_turn() {
     assert_eq!(worn(&f), [fall]);
 }
 
-/// With the install `TRV_INSTALL` names, the calendar's effects read as its prefabs: a player
+/// With the install `TRV_INSTALL` names, the calendar's effects read as its prefabs. A player
 /// joining on Saturday 2026-12-12 wears the winter's, Saturday's and the week's featured biome's
-/// effects, so the titles merchants' gates show Markos Ybarra and not Stampy, as the client tests
-/// them, and Saturday's RenewUs quest recipe asks what it holds (Thursday's not); at Sunday's
-/// turn the player, still online, wears Sunday's effect in Saturday's place. In Turkeytopia
-/// a player wears the donation drive's tag: the hub's donation station lets it in, and a turkey
-/// coin given there is used up, nothing coming to the bag (one a craft: its price grows with each
-/// of the day's); after Turkeytopia the station refuses.
+/// effects. So the titles merchants' gates show Markos Ybarra and not Stampy, as the client tests
+/// them. Saturday's RenewUs quest recipe asks what it holds (Thursday's not). At Sunday's turn
+/// the player, still online, wears Sunday's effect in Saturday's place.
 #[test]
-fn the_installs_day_and_drive_effects_open_their_merchants_recipes_and_station() {
+fn day_effects_open_merchants() {
     use libretrv_content::tables::{RecipeItem, Requirement, interaction_requirements};
     use libretrv_world::{CraftRequest, ItemStack};
     const STATION: &str = "placeable/crafting/events/community_donation_drive_station_interactable";

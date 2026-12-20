@@ -1,27 +1,5 @@
 //! Placed objects: decorations, crafting stations and the other placeables that are entities
 //! rather than blocks.
-//!
-//! An object stands on one block cell, which it occupies: no block may be placed there and no
-//! other object, and an object is placed only on a cell that holds air ([`RejectReason::Occupied`];
-//! the size of the object's model is not modelled). It names the prefab it is spawned from
-//! ([`ObjectView::path`]; trvd picks it from the held item, [`ObjectCatalog`]), its turn about
-//! the vertical axis in quarter turns, and the account that placed it, `None` for the server (a
-//! stamp). Objects are written to libretrv-store when they are placed or removed, not batched like
-//! block edits, and every instance loads its world's objects.
-//!
-//! [`ObjectCatalog`] is the content side: which held items place objects and what each one's
-//! object is spawned from. The rule is docs/research/s9-map-columns.md section 14: an item places
-//! an object when it places no block and its placement material is a blueprint anchor type or
-//! names a prefab in its field 2; the object's prefab is the one field 2 names, else the item's
-//! own ([`libretrv_content::tables::PlaceableItem::spawn_path`]).
-//!
-//! A player's object holds its cell as its item's material: the cell of the material's block type
-//! and value, its quarter turns in wire bits 27 and 28 ([`ObjectCatalog::anchor`]). OBSERVED: every
-//! station of the goldens' claim raise (24 of 24) came as such a cell under its spawn, kind 5 (the
-//! client's "With Game Object") or 61 for the chests, as their items' materials say, with the
-//! turn there; FACT: the client's building tool writes that word for a placement (`FUN_14077f260`),
-//! and its block tool targets map cells alone (`FUN_140273530`), so an object stood on air is out
-//! of its reach.
 
 use std::collections::HashMap;
 
@@ -35,18 +13,18 @@ use crate::error::RejectReason;
 use crate::events::EntityId;
 use crate::geom::BlockPos;
 
-/// Most objects one world holds; ours (a world's objects go to every player who enters it).
+/// Most objects one world holds. A world's objects go to every player who enters it.
 pub const MAX_WORLD_OBJECTS: usize = 4096;
 
 /// Where an object's cell carries its quarter turns: wire bits 27 and 28, the building tool's
-/// placement value (FACT `FUN_14077f260`; docs/research/protocol-map/world.md section 2.1).
+/// placement value (`FUN_14077f260`).
 const ANCHOR_TURN_SHIFT: u32 = 27;
 
 /// The bits of [`ANCHOR_TURN_SHIFT`].
 const ANCHOR_TURN_MASK: u32 = 0b11 << ANCHOR_TURN_SHIFT;
 
 /// The cell bit of a used Delve Gateway, set beside its turns at the rush: data 0x08000000 at the
-/// placement, 0x28000000 once its delve generates (OBSERVED, hub-flow §3, 3 of 3).
+/// placement, 0x28000000 once its delve generates.
 pub(crate) const ANCHOR_USED: u32 = 1 << 29;
 
 /// A placed object as the world shows it.
@@ -59,13 +37,13 @@ pub struct ObjectView {
     /// The block cell it stands on.
     pub cell: BlockPos,
     /// Quarter turns about the vertical axis, below [`OBJECT_ROTATIONS`] (what a turn means on the
-    /// wire is trvd's: docs/research/s9-map-columns.md section 14).
+    /// wire is trvd's:).
     pub rotation: u8,
     /// The account that placed it; `None` for the server.
     pub owner: Option<AccountId>,
-    /// The entity id it is shown with: drawn from the registry's counter the first time a player
-    /// is shown it ([`crate::WorldEvent::ObjectPlaced`]), then the same while it stands; `None`
-    /// until then, and in memory only, so it is drawn again after a restart.
+    /// The entity id it is shown with. It is drawn from the registry's counter the first time a
+    /// player is shown it ([`crate::WorldEvent::ObjectPlaced`]), then the same while it stands.
+    /// `None` until then. It is in memory only, so it is drawn again after a restart.
     pub entity: Option<EntityId>,
 }
 
@@ -130,16 +108,16 @@ pub struct ObjectItem {
 pub struct ObjectCatalog {
     /// ASCII-lowercased item path to the item.
     by_item: HashMap<String, ObjectItem>,
-    /// ASCII-lowercased spawn path to its item's material cell, unturned (module docs); the
+    /// ASCII-lowercased spawn path to its item's material cell, unturned; the
     /// first of the items placing a spawn wins, in the items' order.
     anchors: HashMap<String, Cell>,
 }
 
 impl ObjectCatalog {
-    /// The object items among `items`: those that place no block of `blocks` and
-    /// whose material is an anchor type or names a prefab, each spawned from
-    /// `PlaceableItem::spawn_path`, kept only when `exists` says that prefab is in the install
-    /// (it is given the path relative to `prefabs/`) and the path fits an object's.
+    /// The object items among `items`: those that place no block of `blocks` and whose
+    /// material is an anchor type or names a prefab. Each is spawned from
+    /// `PlaceableItem::spawn_path`. It is kept only when `exists` says that prefab is in the
+    /// install (it is given the path relative to `prefabs/`) and the path fits an object's.
     pub fn from_items(
         items: &PlaceableItems,
         blocks: &BlockCatalog,
@@ -182,8 +160,8 @@ impl ObjectCatalog {
         }
     }
 
-    /// The cell a player's object spawned from `spawn` holds, turned `rotation` quarter turns
-    /// (module docs): its item's material, the turns in wire bits 27 and 28. `None` when no item
+    /// The cell a player's object spawned from `spawn` holds, turned `rotation` quarter turns:
+    /// its item's material, the turns in wire bits 27 and 28. `None` when no item
     /// with a material places it.
     #[must_use]
     pub fn anchor(&self, spawn: &str, rotation: u8) -> Option<Cell> {
@@ -250,7 +228,7 @@ mod tests {
     }
 
     #[test]
-    fn items_that_place_no_block_and_name_an_object_are_object_items() {
+    fn object_items_place_no_block() {
         let blocks = BlockCatalog::from_keys([BlockKey::with_material(
             "placeable/block/color/blue",
             PlacementMaterial {

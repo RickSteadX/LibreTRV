@@ -1,40 +1,5 @@
-//! The mobs of an adventure world's open ground: each map column gets its residents once, when it
-//! is first made for the world, and keeps them while the world is loaded.
-//!
-//! A column's residents ([`populate`]) are drawn from the world's seed and the column alone, when
-//! it first lies in a living player's stream circle: up to `populate_per_tick` columns a tick,
-//! nearest first, and at each check every column a waking player might reach at once. An official adventure zone's come from the
-//! spawn layers its template lists (WORLD_DATA f9; data/spawn_layers.yaml, [`SpawnLayers`]): each
-//! layer lays its density of single-mob points per column, 6 or more blocks apart, each mob drawn
-//! by weight, on the ground's top, the canopy's within a layer's band, or the sea floor; some are
-//! promoted to world bosses and quest elites by the zone level, and the shadow invasion lays its
-//! packs and knights beside them. Any other zone (trvd's own recipes, the Sky Realm) takes its
-//! biome's rule (data/biomes.yaml's `open_ground` and `residents`). None stands nearer the world's
-//! spawn than `points.arrival_clear` or than its mob searches.
-//!
-//! A resident is a mob only while a living player is within `wake_radius` of its home (in 3D),
-//! the nearest first, up to `awake_per_player` a living player and `awake_cap` in all, and sleeps
-//! again after `sleep_after` with none within `sleep_radius` (data/tuning.yaml's `spawner`). Every
-//! layer's birth carries its zone's tags. A killed one is gone for good, across restarts too
-//! (libretrv-store's `dead_residents`), until the world is reset or made anew; only a biome rule's
-//! `respawn` brings one back (the Sky Realm's giants).
-//!
-//! The official worlds (OBSERVED, the aw capture; data/spawn_layers.yaml's header): spawner
-//! entities (kind 0x50 with component 0x8C, which the client drops) stood all over the open
-//! ground, one prefab each, their shares the births'; births came singly, 0 to about 66 blocks from
-//! the player and ahead of it. The client holds none of the spawner's rules: the exe's metadata of
-//! "a component that spawns prefabs" holds no count or respawn time (FACT, the help texts at
-//! `0x14113a650` on).
-//!
-//! The points model (a layer row's `grounds`, the Drowned World's; notes/water/plan.md D11): on
-//! the grounds it names a layer lays its points by the natural top under them, each top its rate
-//! per 256 columns, `spacing` apart within the layer and `cross_zone` from another zone's
-//! (`column_points`); its mob is drawn by that top. A point is the server's alone, never sent
-//! (FACT: the client has no factory for one). At each wake (`Spawner::wake`) it is stamped the
-//! world day + 1 (0x8C f3, OBSERVED) and, with no live creature within the row's `block`, births at
-//! its ground's `birth` chance (OBSERVED per unblocked wake, gap-2-2 §8), once a world day
-//! (INFERRED), within 5.83 of the point (OBSERVED). Named points with no mob ([`Prop`]) never
-//! birth. Every other row and ground keeps the model above, as it was.
+//! Mobs on an adventure world's open ground. Each map column gets its residents once, when it is
+//! first made for the world, and keeps them while the world is loaded.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::time::{Duration, Instant};
@@ -49,24 +14,24 @@ use crate::mobs::{MobRole, MobSeed};
 use crate::worldgen::mix;
 use crate::worlds::{Biome, Realm, Recipe, ZoneRecipe};
 
-/// The tag that makes a prefab's mob a world boss wherever it is born (FACT: the dragoni, the giant
+/// The tag that makes a prefab's mob a world boss wherever it is born (the dragoni, the giant
 /// terracotta, the t-rex and the candy egg keeper carry it, 0xD4).
 pub const WORLD_BOSS_TAG: &str = "worldboss";
 
 /// Where the table's layers lie among a zone's generation layers.
 const GEN: &str = "biome/gen/";
 
-/// The block kind of a decoration's cells (OBSERVED, the map columns: kind 21 "solid").
+/// The block kind of a decoration's cells (the map columns: kind 21 "solid").
 const DECORATION_KIND: u16 = 21;
 
 /// Any height: a layer without a band.
 const ANY_HEIGHT: [i32; 2] = [i32::MIN, i32::MAX];
 
-/// How far from its pack's point a shadow invasion pack's other members stand, in blocks (ours).
+/// How far from its pack's point a shadow invasion pack's other members are placed, in blocks.
 const PACK_SPREAD: i32 = 3;
 
-/// How far above or below its pack's point a member stands at most, in blocks, so that it stands
-/// on the point's level of a column of two (ours: a ground's levels lie 25 or more apart).
+/// How far above or below its pack's point a member may be placed, in blocks, so that it stays on
+/// the point's level of a two-level column (a ground's levels lie 25 or more apart).
 const PACK_RISE: i32 = 8;
 
 /// The spots of a column whose zones are read for its spawn layers: its corners and its middle.
@@ -77,7 +42,7 @@ const SAMPLES: [[i32; 2]; 5] = [[0, 0], [15, 0], [0, 15], [15, 15], [8, 8]];
 pub struct Resident {
     /// Its kind, a mob of the data.
     pub kind: MobId,
-    /// Its home: the block it stands in, on the ground's top.
+    /// Its home: the block it is in, on the ground's top.
     pub home: [i32; 3],
     /// Which way it faces when it wakes, in radians.
     pub yaw: f32,
@@ -85,7 +50,7 @@ pub struct Resident {
     pub respawn: Option<Duration>,
     /// What it is born as beside its kind.
     pub rank: Rank,
-    /// A point of the points model's (module docs): its chance to birth at a wake and its block
+    /// A point of the points model's: its chance to birth at a wake and its block
     /// radius; `None` for a resident born at every wake.
     pub point: Option<Wake>,
 }
@@ -95,17 +60,17 @@ pub struct Resident {
 pub struct Wake {
     /// Its chance to birth at a wake with no live creature within `block`.
     pub chance: f32,
-    /// No birth while a live creature stands this near, in blocks (3D).
+    /// No birth happens while a live creature is this near, in blocks (3D).
     pub block: f32,
 }
 
 /// A named point of the points model that never births (data/spawn_layers.yaml's `props`): the
-/// server's alone, never sent (OBSERVED: 0 of 37 woken E_ points born).
+/// server's alone, never sent.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Prop {
-    /// What it names (OBSERVED: an install blueprint, `E_pirate_rock_structure_02`).
+    /// What it names (an install blueprint, `E_pirate_rock_structure_02`).
     pub name: String,
-    /// Where it stands: the block over its natural top.
+    /// Its position: the block over its natural top.
     pub at: [i32; 3],
 }
 
@@ -124,7 +89,7 @@ pub enum Rank {
     InvasionElite,
 }
 
-/// Where a resident is (module docs).
+/// Where a resident is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum State {
     /// At home, no mob of the world.
@@ -152,7 +117,7 @@ impl State {
     }
 }
 
-/// Where a layer's points stand (data/spawn_layers.yaml's `place`).
+/// Where a layer's points are placed (`place` in data/spawn_layers.yaml).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Place {
@@ -175,19 +140,21 @@ pub enum Spawns<'a> {
 
 /// What [`populate`] needs to know of the world's ground.
 pub trait Ground {
-    /// The block a mob placed as `place` stands in at the block column `(x, z)`, its `y` from
-    /// `band[0]` to before `band[1]`, if it may stand there (out of the caves' mouths and `clear`
-    /// blocks or more from the dungeons).
+    /// Returns the block that a mob placed as `place` occupies at the block column `(x, z)`, with
+    /// its `y` from `band[0]` up to before `band[1]`. Only if it may be placed there (away from
+    /// the caves' mouths and `clear` blocks or more from the dungeons).
     fn floor(&self, x: i32, z: i32, clear: i32, place: Place, band: [i32; 2]) -> Option<i32>;
     /// What the zone at the block column `(x, z)` spawns.
     fn spawns(&self, x: i32, z: i32) -> Spawns<'_>;
-    /// The block column `(x, z)`'s zone index and its ground's key (its biome path's last part,
-    /// data/spawn_layers.yaml's `grounds`); none off the zones, and by default.
+    /// Returns the zone index of the block column `(x, z)` and its ground's key (the last part of
+    /// its biome path, `grounds` in data/spawn_layers.yaml). Returns none off the zones, and by
+    /// default.
     fn ground(&self, _x: i32, _z: i32) -> Option<(usize, &str)> {
         None
     }
-    /// The natural top a point of the points model stands on at the block column `(x, z)`,
-    /// `clear` blocks or more from the dungeons; none where none may stand, and by default.
+    /// Returns the natural top that a point of the points model sits on at the block column
+    /// `(x, z)`, `clear` blocks or more from the dungeons. Returns none where no point may be
+    /// placed, and by default.
     fn top(&self, _x: i32, _z: i32, _clear: i32) -> Option<PointTop> {
         None
     }
@@ -196,7 +163,7 @@ pub trait Ground {
 /// A block column's natural top as the points model reads it ([`Ground::top`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PointTop {
-    /// Where a point stands: the block over the top cell.
+    /// The position of a point: the block over the top cell.
     pub y: i32,
     /// The top cell's kind and value (`3:2`, peaceful stone).
     pub cell: [u32; 2],
@@ -225,7 +192,7 @@ pub struct SpawnLayers {
     invasion: Invasion,
 }
 
-/// Where points stand (data/spawn_layers.yaml's `points`).
+/// Where points are placed (`points` in data/spawn_layers.yaml).
 #[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Points {
@@ -236,7 +203,7 @@ struct Points {
     darts: u32,
 }
 
-/// One spawn layer: its points' density, where they stand and their mobs; on the grounds its
+/// One spawn layer: its points' density, where they are placed and their mobs; on the grounds its
 /// points model names, that model's rule.
 #[derive(Debug, Clone, PartialEq)]
 struct Layer {
@@ -259,7 +226,7 @@ impl Layer {
     }
 }
 
-/// A layer's points model (data/spawn_layers.yaml's `grounds`; module docs).
+/// A layer's points model (data/spawn_layers.yaml's `grounds`).
 #[derive(Debug, Clone, PartialEq)]
 struct PointsRule {
     spacing: i32,
@@ -523,12 +490,8 @@ pub struct Birth<'a> {
 }
 
 impl SpawnLayers {
-    /// The layers of data/spawn_layers.yaml's `text`, each mob by its name in the roster (`find`).
-    ///
-    /// # Errors
-    ///
-    /// A [`DataError`]: a text that does not parse, a name that is no mob, a layer `same_as` one
-    /// that is not a row of its own, or a number out of its range.
+    /// Parses the layers of the data/spawn_layers.yaml `text`, finding each mob by its name in the
+    /// roster (`find`).
     pub(crate) fn parse(
         text: &str,
         find: &dyn Fn(&str) -> Option<MobId>,
@@ -549,7 +512,8 @@ impl SpawnLayers {
                 })
         };
         let points = file.points;
-        // A point stands half the gap inside its column, so that two columns' stand the gap apart.
+        // A point lies half the gap inside its column, so that the points of two columns are the
+        // gap apart.
         if !(1..COLUMN_EDGE / 2).contains(&points.gap)
             || points.tries == 0
             || points.darts == 0
@@ -676,7 +640,8 @@ impl SpawnLayers {
         layers.chain([self.invasion.packs.mob, self.invasion.elites.mob])
     }
 
-    /// How near the world's spawn no point stands, in blocks (but a mob that searches farther).
+    /// Returns how near the world's spawn no point is placed, in blocks (except for a mob that
+    /// searches farther).
     #[must_use]
     pub fn arrival_clear(&self) -> f32 {
         self.points.arrival_clear
@@ -689,7 +654,8 @@ impl SpawnLayers {
         self.row(layer).is_some_and(|row| row.density.is_some())
     }
 
-    /// Where `layer`'s points stand, and their band of heights, if it is a row of the table.
+    /// Returns where `layer`'s points are placed and their band of heights, if it is a row of the
+    /// table.
     #[must_use]
     pub fn stand(&self, layer: &str) -> Option<(Place, [i32; 2])> {
         self.row(layer).map(|row| (row.place, row.band))
@@ -707,8 +673,8 @@ impl SpawnLayers {
     }
 
     /// How a resident of `rank` is born at zone level `level`, `world_boss` where its prefab
-    /// carries [`WORLD_BOSS_TAG`]: a world boss's or a quest elite's role, size and tags, affixed
-    /// from `affixes.from`; an invader's role and tags; else an ordinary mob's.
+    /// carries [`WORLD_BOSS_TAG`]. It takes a world boss's or a quest elite's role, size and
+    /// tags, affixed from `affixes.from`. Or an invader's role and tags, else an ordinary mob's.
     #[must_use]
     pub fn birth(&self, rank: Rank, world_boss: bool, level: u8) -> Birth<'_> {
         let row = match rank {
@@ -733,11 +699,8 @@ impl SpawnLayers {
     }
 
     /// `seed`, a lair's, a dungeon's or a lesser boss at zone level `level`, affixed from the
-    /// affixes' level as a world boss is: tagged their tags first (INFERRED their `affixes` tag,
-    /// which the aw capture masks; OBSERVED gap-1-9 §2: every DW dungeon and kill-quest boss with
-    /// mods). One whose prefab carries [`WORLD_BOSS_TAG`] is drawn at a world boss's scale, its
-    /// role's numbers kept (OBSERVED DW c6: the sea dragon, a Large's boss at `dungeon_boss`'s
-    /// 5.8 and 1.2, drawn 2.25 times its prefab with its mods; notes/water/sea-dragon.md).
+    /// affixes' level as a world boss is. It's tagged their tags first. Their `affixes` tag is
+    /// a guess. Every Drowned World dungeon and kill-quest boss has mods.
     #[must_use]
     pub fn boss_affixed(&self, mut seed: MobSeed, level: u8) -> MobSeed {
         let prefab = seed.prefab.as_deref();
@@ -777,8 +740,8 @@ impl SpawnLayers {
     }
 
     /// The rank a layer's ordinary birth of the world `laying` takes for a draw of `unit` (0 to
-    /// below 1): a world boss, a quest elite where the world has them, or none, each by its share
-    /// at the world's zone level.
+    /// below 1). It is a world boss, a quest elite where the world has them, or none, each by its
+    /// share at the world's zone level.
     fn promote(&self, laying: &Laying<'_>, unit: f32) -> Rank {
         let level = laying.level;
         let boss = (laying.world_boss).unwrap_or_else(|| self.world_boss.share(level));
@@ -898,7 +861,7 @@ pub struct Laying<'a> {
     pub spawn: [f32; 3],
     /// The world's zone level.
     pub level: u8,
-    /// Whether the world lists the adventure worlds' `worldnpctags` service (OBSERVED from
+    /// Whether the world lists the adventure worlds' `worldnpctags` service (seen from
     /// Elite): its layers' births promoted ([`crate::worlds::Recipe::lists_npc_tags`]).
     pub npc_tags: bool,
     /// Whether those births are promoted to kill-quest elites too, else to world bosses alone
@@ -908,8 +871,7 @@ pub struct Laying<'a> {
     /// ([`crate::worlds::Recipe::world_boss_share`]), else the table's by the zone level.
     pub world_boss: Option<f32>,
     /// Whether the world lists their `invasion_standard` service: the shadow invasion laid
-    /// ([`crate::worlds::Recipe::lists_invasion`]). The Shores of the Everdark lists neither
-    /// (OBSERVED, c1101b).
+    /// ([`crate::worlds::Recipe::lists_invasion`]). The Shores of the Everdark lists neither.
     pub invasion: bool,
     /// The data: the layers' table, the biomes' rules and the roster.
     pub data: &'a Data,
@@ -918,7 +880,7 @@ pub struct Laying<'a> {
     pub search: &'a dyn Fn(MobId) -> Option<f32>,
 }
 
-/// The residents of the column at `origin` of the world `laying` tells (module docs): an
+/// The residents of the column at `origin` of the world `laying` tells: an
 /// official adventure zone's from its spawn layers and the shadow invasion, any other zone's from
 /// the biome at the column's middle. The same for the same world and column, every time.
 #[must_use]
@@ -999,7 +961,7 @@ fn props_with(
     named
 }
 
-/// The salts of the points model's draws (ours): the points, their mobs, the props' names, a
+/// The salts of the points model's draws: the points, their mobs, the props' names, a
 /// wake's roll and a birth's spot.
 const POINTS: u64 = 0x504F_494E_5453;
 const POINT_MOBS: u64 = 0x4D4F_4253_3131;
@@ -1007,16 +969,15 @@ const PROP_NAMES: u64 = 0x4E41_4D45_5321;
 const WAKE_ROLL: u64 = 0x524F_4C4C_3131;
 const BIRTH_SPOT: u64 = 0x5350_4F54_3131;
 
-/// The block columns a column's expected points are read from, a 4 x 4 grid each standing for 16
-/// (ours).
+/// The block columns a column's expected points are read from, a 4 x 4 grid each standing for 16.
 const POINT_SAMPLES: [i32; 4] = [2, 6, 10, 14];
 
-/// How far from its point a birth stands at most, squared: OBSERVED every one of 634 births within
-/// sqrt 34 = 5.83 on the ground plane, an integer offset; and up or down (OBSERVED -5 to +5).
+/// How far from its point a birth may be at most, squared: every one of 634 births was seen within
+/// sqrt 34 = 5.83 on the ground plane, at an integer offset, and up or down.
 const SPOT_REACH: i32 = 34;
 const SPOT_RISE: i32 = 5;
 
-/// The spots a birth tries before it stands on its point (ours).
+/// The number of spots a birth tries before it falls back to its point.
 const SPOT_TRIES: u32 = 4;
 
 /// A block column some layer of the points model lays on ([`column_points`]): its zone, its
@@ -1048,7 +1009,7 @@ struct Point {
 type PointMemo = HashMap<[i32; 2], Vec<Point>>;
 
 /// Which of four the column at `origin` is, by its column x and z being odd: a column lays its
-/// points after its neighbours of a lower one, and two of one are never neighbours (ours).
+/// points after its neighbours of a lower one, and two of one are never neighbours.
 fn class(origin: [i32; 2]) -> u8 {
     let [x, z] = origin.map(|v| u8::from(v.div_euclid(COLUMN_EDGE).rem_euclid(2) == 1));
     x + 2 * z
@@ -1062,7 +1023,7 @@ fn lists(listed: &[&str], name: &str) -> bool {
 }
 
 /// Whether another zone's ground (or none) lies within `near` of the block column `at` of the
-/// zone `zone`, read along eight rays at a third, two thirds and all of it (ours).
+/// zone `zone`, read along eight rays at a third, two thirds and all of it.
 fn near_border(ground: &dyn Ground, at: [i32; 2], zone: usize, near: i32) -> bool {
     const RAYS: [[i32; 2]; 8] = [
         [5, 0],
@@ -1102,12 +1063,7 @@ fn class_of<'r>(
     Some((rates, key.as_str(), class, rate))
 }
 
-/// The points of the points model's layers in the column at `origin` (module docs). Each layer's count by ground and top class is its rate over
-/// the column's tops (read at [`POINT_SAMPLES`]); each point, in a drawn order, takes the first of
-/// `points.darts` spots of the column on its ground and class, `spacing` from the layer's other
-/// points and `cross_zone` from another zone's where both rows give it, those of the column's
-/// neighbours of a lower [`class`] laid first. So a column lays the same points whichever is laid
-/// first; `memo` holds the columns laid so far.
+/// The points of the points model's layers in the column at `origin`.
 fn column_points<'g>(
     origin: [i32; 2],
     ground: &'g dyn Ground,
@@ -1178,8 +1134,8 @@ fn column_points<'g>(
     }
     let mut draws = Draws::of_column(laying.seed ^ POINTS, origin);
     let mut placed: Vec<Point> = Vec::new();
-    // Each point on a spot of its own ground and top class, so that a crowded class keeps its
-    // shortfall rather than handing it to another, the classes' points in a drawn order.
+    // Each point goes on a spot of its own ground and top class, so that a crowded class keeps its
+    // shortfall rather than handing it to another; the classes' points go in a drawn order.
     let mut slots = Vec::new();
     for (&slot, &count) in &expected {
         slots.extend(std::iter::repeat_n(slot, draws.count(count) as usize));
@@ -1277,10 +1233,10 @@ impl Column<'_> {
         }
     }
 
-    /// The points model's points of the column ([`column_points`]), each a resident of a mob drawn
-    /// by its top (or its ground's own mobs) and promoted by the zone level's shares, but one of a
-    /// kind the world does not know or near the spawn; a mob's `standing` share of them standing
-    /// creatures, no points.
+    /// The points model's points of the column ([`column_points`]). Each is a resident of a mob
+    /// drawn by its top (or its ground's own mobs) and promoted by the zone level's shares. That
+    /// leaves out one of a kind the world does not know or one near the spawn. A mob's `standing`
+    /// share of them are standing creatures, no points.
     fn lay_points(&mut self, memo: &mut PointMemo) {
         let laying = self.laying;
         let table = laying.data.spawn_layers();
@@ -1415,9 +1371,10 @@ impl Column<'_> {
     }
 
     /// One point of `kind` and `rank` placed as `place`, at a spot of the column half the gap or
-    /// more inside it, `points.gap` or more from the column's other residents and clear of the
-    /// spawn: up to `points.tries` spots, none if one falls where `fits` does not take its zone
-    /// (so that a layer keeps its density over its zones' share of the column). Its home.
+    /// more inside it. The spot is `points.gap` or more from the column's other residents and
+    /// clear of the spawn. Up to `points.tries` spots are tried, none if one falls where `fits`
+    /// does not take its zone. That way a layer keeps its density over its zones' share of the
+    /// column. Its home.
     fn lay(
         &mut self,
         kind: MobId,
@@ -1460,8 +1417,8 @@ impl Column<'_> {
         None
     }
 
-    /// A shadow invasion pack's member of `kind` beside its point `point`, on the ground within
-    /// [`PACK_SPREAD`] of it, on its level ([`PACK_RISE`]), at a home of its own.
+    /// Places a shadow invasion pack's member of `kind` beside its point `point`, on the ground
+    /// within [`PACK_SPREAD`] of it, on its level ([`PACK_RISE`]), at a home of its own.
     fn lay_beside(&mut self, kind: MobId, point: [i32; 3]) {
         let points = self.laying.data.spawn_layers().points;
         for _ in 0..points.tries {
@@ -1489,8 +1446,8 @@ impl Column<'_> {
         }
     }
 
-    /// Whether a mob of `kind` at `home` stands `points.arrival_clear` or more from the world's
-    /// spawn on the ground plane, and farther than it searches.
+    /// Whether a mob of `kind` at `home` is `points.arrival_clear` or more from the world's spawn
+    /// on the ground plane, and farther than it searches.
     fn clear_of_spawn(&self, kind: MobId, home: [i32; 3]) -> bool {
         let points = self.laying.data.spawn_layers().points;
         let search = (self.laying.search)(kind).unwrap_or(0.0);
@@ -1501,13 +1458,10 @@ impl Column<'_> {
 }
 
 /// Flakbeard, the Drowned World's open-isles world boss, a mini-boss in dragon form with no lair
-/// (tuning.yaml's `flakbeard`): in a world whose roll of `world_rate` takes him, one resident on
-/// the land of a zone whose ground is `ground`, in a moderately open spot: every column within
-/// `open_radius` of him dry, bare, of no dungeon and within `open_rise` of his top. The hexes in a
-/// draw of the world's seed, `tries` spots drawn about each one's site, each `lair_gap` or more
-/// from every dungeon's record of its hex and the hexes around it; a world boss by his prefab,
-/// never back once killed (ours). OBSERVED c5: on zone 4's sand, open so to 8 blocks and not to
-/// 10, 93 from the nearest lair, no spawn point. None in a world with no such ground.
+/// (tuning.yaml's `flakbeard`). In a world whose roll of `world_rate` takes him, he is one
+/// resident on the land of a zone whose ground is `ground`, in a moderately open spot. That is
+/// every column within `open_radius` of him dry, bare, of no dungeon and within `open_rise` of
+/// his top.
 #[must_use]
 pub fn flakbeard(
     ground: &crate::AdventureGround,
@@ -1528,7 +1482,7 @@ pub fn flakbeard(
     let rings = (0..=rule.rings).flat_map(|ring| Hex::ORIGIN.ring(ring));
     let mut hexes: Vec<Hex> = rings.filter(|&hex| isle(layout.zone_of(hex))).collect();
     hexes.sort_by_key(|hex| draw(u64::from(hex.key())));
-    // The trader ships and props hold no record and are no lair: he stands near them (ours).
+    // The trader ships and props hold no record and are not lairs, so he may be placed near them.
     let far = |[x, z]: [i32; 2], hex: Hex| {
         let dungeons = ground.dungeons_of(hex);
         let lairs = dungeons.iter().filter(|d| !d.class.unmapped());
@@ -1573,10 +1527,10 @@ pub fn flakbeard(
     })
 }
 
-/// The key of [`flakbeard`]'s roll among the world seed's draws (ours).
+/// The key of [`flakbeard`]'s roll among the world seed's draws.
 const FLAKBEARD_KEY: u64 = 0xF1A4_BEA4_D000_0001;
 
-/// A world's residents (module docs): the populated columns, and which residents are awake.
+/// A world's residents: the populated columns, and which residents are awake.
 #[derive(Debug, Default)]
 pub(crate) struct Spawner {
     pub(crate) next_check: Option<Instant>,
@@ -1610,28 +1564,26 @@ pub(crate) struct Spawner {
 
 /// What a point's wake reads ([`Spawner::wake`]).
 pub(crate) struct Waking<'a> {
-    /// The world's seed.
     pub(crate) seed: u64,
     /// The world day ([`world_day`]).
     pub(crate) day: u32,
     /// The live creatures' places.
     pub(crate) creatures: &'a [[f32; 3]],
-    /// The open ground.
     pub(crate) ground: &'a dyn Ground,
     /// The table, whose `points.clear` a birth's spot keeps from the dungeons.
     pub(crate) layers: &'a SpawnLayers,
 }
 
-/// The world day at the world's age `age` in seconds: floor((age + 240) / 480), the clock's
-/// (OBSERVED: a point's 0x8C f3 is it + 1 at the wake, 339 of 339; gap-1-3 §4).
+/// The world day at the world's age `age` in seconds: floor((age + 240) / 480), the
+/// clock's. A point's 0x8C f3 is it + 1 at the wake.
 #[must_use]
 pub(crate) fn world_day(age: f64) -> u32 {
     ((age.max(0.0) + 240.0) / 480.0).floor() as u32
 }
 
-/// Where a point at `home` births (module docs): a spot within [`SPOT_REACH`] of it on the
-/// ground plane and [`SPOT_RISE`] up or down, on the ground or the sea floor and `clear` from the
-/// dungeons, the first of [`SPOT_TRIES`] drawn from the world's `seed`; else the point.
+/// Where a point at `home` births: a spot within [`SPOT_REACH`] of it on the ground plane and
+/// [`SPOT_RISE`] up or down. It is on the ground or the sea floor and `clear` from the dungeons,
+/// the first of [`SPOT_TRIES`] drawn from the world's `seed`. Else the point.
 fn birth_spot(home: [i32; 3], seed: u64, clear: i32, ground: &dyn Ground) -> [i32; 3] {
     let [x, y, z] = home;
     let key = |v: i32| u64::from(v.cast_unsigned());
@@ -1697,10 +1649,10 @@ impl Spawner {
     }
 
     /// Where the resident at `slot` (its column and index), which [`State::wakes`] on the world
-    /// day, is born now that a living player came near (module docs): at home, but a point of the
-    /// points model at its birth's spot ([`birth_spot`]), where a point not born, stamped the day +
-    /// 1, births only with no live creature within its block and by its chance, one roll for the
-    /// point and the day. `None`: no birth.
+    /// day, is born now that a living player came near. It is born at home, but a point of the
+    /// points model at its birth's spot ([`birth_spot`]). A point not born, stamped the day + 1,
+    /// births only with no live creature within its block and by its chance. That is one roll for
+    /// the point and the day. `None`: no birth.
     pub(crate) fn wake(&mut self, slot: ([i32; 2], usize), waking: &Waking) -> Option<[i32; 3]> {
         let (resident, state) = self.columns.get_mut(&slot.0)?.get_mut(slot.1)?;
         let Some(point) = resident.point else {
@@ -1795,20 +1747,18 @@ impl Spawner {
 
 /// The open ground of an adventure world as [`populate`] reads it.
 pub struct OpenGround<'a> {
-    /// The ground.
     pub ground: &'a crate::AdventureGround,
     /// The world's bounds.
     pub bounds: &'a libretrv_store::Aabb,
 }
 
 impl Ground for OpenGround<'_> {
-    /// Inside the world's bounds, `clear` blocks or more from the dungeons and the spawn shrines:
-    /// on one of the column's levels within the band ([`Place::Ground`]: the dry ground's top
-    /// where no cave opens it, an upper level's (a slab, a canopy), a lower level's floor (a
-    /// cavern's under a crust); a draw of the column's picks one where two or more are, design
-    /// wg2 3.5), or on the ground under the water ([`Place::SeaFloor`]), with no decoration's
-    /// block at its feet or head; in the Sky Realm on an island's grass or dirt with nothing over
-    /// it.
+    /// Inside the world's bounds, `clear` blocks or more from the dungeons and the spawn shrines.
+    /// It is on one of the column's levels within the band ([`Place::Ground`]), or on the ground
+    /// under the water ([`Place::SeaFloor`]). A level is the dry ground's top where no cave opens
+    /// it, an upper level's (a slab, a canopy), or a lower level's floor (a cavern's under a
+    /// crust). A draw of the column's picks one where two or more are. No decoration's block is at
+    /// its feet or head. In the Sky Realm it is on an island's grass or dirt with nothing over it.
     fn floor(&self, x: i32, z: i32, clear: i32, place: Place, band: [i32; 2]) -> Option<i32> {
         let within = |y: &i32| (band[0]..band[1]).contains(y);
         let stand = match self.ground.sky() {
@@ -1837,8 +1787,8 @@ impl Ground for OpenGround<'_> {
                     }
                     Place::SeaFloor => (water && !open).then_some(height + 1),
                 };
-                // Not where a decoration stands over the floor, its feet or head in a block
-                // (notes wg2 x.md: a Good Karma monkey born in a Neon City decoration's block).
+                // Not where a decoration rises over the floor, with its feet or head in a block (a
+                // Good Karma monkey was once born in a Neon City decoration's block).
                 let decorated = |y| self.ground.decoration_collides(x, y, z);
                 let blocked = |y: i32| decorated(y) || decorated(y + 1);
                 stand.filter(|&y| !blocked(y))
@@ -1860,8 +1810,8 @@ impl Ground for OpenGround<'_> {
         }
     }
 
-    /// Its zone and its official ground's path's last part (an f20 alternate's for an alternate
-    /// ground); none in the Sky Realm.
+    /// Returns its zone and the last part of its official ground's path (an f20 alternate's for an
+    /// alternate ground); none in the Sky Realm.
     fn ground(&self, x: i32, z: i32) -> Option<(usize, &str)> {
         if self.ground.recipe().realm == Realm::Sky {
             return None;
@@ -1871,13 +1821,9 @@ impl Ground for OpenGround<'_> {
         Some((self.ground.zone_at(x, z)?, key))
     }
 
-    /// Its ground's top cell (but a cave's mouth or a liquid not water), inside the world's bounds
-    /// and `clear` blocks or more from the dungeons and the spawn shrines; a decoration's when one
-    /// stands over it or its roots are the top cell. In the Skylands, the highest cell of its
-    /// final column that is not an air current or water, a plant's too (OBSERVED gap-1-7 §9: 287
-    /// of 292 mana points over the top of grass 245, stone 29, kind 21 14, lot 2, kit 2, and 5
-    /// two over it, INFERRED over a plant, which `top_solid` leaves out); none under water or
-    /// over the void; none in the Sky Realm.
+    /// Returns its ground's top cell (except a cave's mouth, or a liquid that is not water). It is
+    /// inside the world's bounds and `clear` blocks or more from the dungeons and the spawn
+    /// shrines. It is a decoration's when one is over it or its roots are the top cell.
     fn top(&self, x: i32, z: i32, clear: i32) -> Option<PointTop> {
         if self.ground.recipe().realm == Realm::Sky {
             return None;
@@ -1921,7 +1867,7 @@ impl Ground for OpenGround<'_> {
     }
 }
 
-/// The draws of one column: splitmix64 seeded by the world's seed and the column (ours).
+/// The draws of one column: splitmix64 seeded by the world's seed and the column.
 struct Draws(u64);
 
 impl Draws {
@@ -1965,9 +1911,9 @@ impl Draws {
 mod tests {
     use super::*;
 
-    /// Two zones at 10, split at x 0: west of it the highlands' biome rule's (land from x -400,
-    /// sea past it), east of it an official zone whose layers are `LAYERS`, its ground dry west of
-    /// x 400 and sea floor at 30 east of it.
+    /// Two zones at 10, split at x 0. West of it is the highlands' biome rule's (land from x -400,
+    /// sea past it). East of it is an official zone whose layers are `LAYERS`, its ground dry west
+    /// of x 400 and sea floor at 30 east of it.
     struct Flat;
 
     const LAYERS: [&str; 2] = ["fae_spawns", "isletreasure_underwaterspawns"];
@@ -2012,7 +1958,7 @@ mod tests {
         std::sync::LazyLock::new(|| &Data::builtin().biome(Biome::Highlands).residents);
 
     #[test]
-    fn a_biome_rule_s_column_has_the_same_residents_every_time_in_it() {
+    fn biome_column_residents_stable() {
         let mut groups = 0;
         let mut mobs = 0;
         let columns = 2000;
@@ -2059,11 +2005,11 @@ mod tests {
     }
 
     #[test]
-    fn a_layer_lays_its_density_of_single_points_apart_on_its_place_and_promotes_by_level() {
+    fn layer_spaces_points_by_density() {
         let table = Data::builtin().spawn_layers();
         let gap = table.points.gap as f32;
         let fae = &table.layers["fae_spawns"];
-        // The pirate-hat pebble's layer stands on the sea floor (crate::npcs::good_karma).
+        // The pirate-hat pebble's layer is placed on the sea floor (crate::npcs::good_karma).
         let mut karma = Data::builtin().good_karma().iter();
         let pebble = karma.find(|row| row.prefab.ends_with("pebble_piratehat"));
         let layer = &pebble.unwrap().layers[0];
@@ -2113,7 +2059,7 @@ mod tests {
                 }
             }
         }
-        // Each layer on its own place, by its density (none from the sea-floor layer on land).
+        // Each layer in its own place, by its density (none from the sea-floor layer on land).
         let fae_mobs: Vec<MobId> = fae.mobs.mobs().collect();
         assert!(land.iter().all(|kind| fae_mobs.contains(kind)));
         let isles = &table.layers["isletreasure_underwaterspawns"];
@@ -2141,12 +2087,13 @@ mod tests {
         );
     }
 
-    /// Playtest 1 issue 2 (OBSERVED c4 and c6: the 24 kill-quest births counted as the Drowned
-    /// World's open elites each stood on a lair's quest controller; the Skylands' 32 too, G36):
+    /// Seen in two Drowned World captures: the 24 kill-quest births counted as the Drowned
+    /// World's open elites each stood on a lair's quest controller (the Skylands' 32 too). So
     /// both gem worlds' layers' births are promoted to world bosses alone, at their file's
-    /// worldnpctags share (0.025); an adventure world's to quest elites too, at the table's.
+    /// worldnpctags share (0.025). An adventure world's are promoted to quest elites too, at
+    /// the table's.
     #[test]
-    fn the_gem_worlds_open_ground_promotes_no_quest_elite() {
+    fn gem_world_skips_quest_elite() {
         use crate::worlds::adventure2::WorldKey;
         use crate::worlds::{TierWorld, ZoneLevel};
         let table = Data::builtin().spawn_layers();
@@ -2200,7 +2147,7 @@ mod tests {
         }
     }
 
-    /// D11 test 3: the old model's placements, hashed, are main's at 2aa8441f.
+    /// The old model's placements, hashed, match the model's output before the points model.
     #[test]
     fn the_old_model_places_as_before() {
         use crate::columns::{FNV_START, fnv};
@@ -2225,11 +2172,10 @@ mod tests {
         assert_eq!(hash, 0xa69a_7bac_73a0_b2fa);
     }
 
-    /// A synthetic Drowned World, every block column's top cell at y 100 on land and 60 under
-    /// the sea: the undead zone (1) from x -512, its 01 ground north of z 0 and its shallow ground
-    /// south; the highlands (2) from x 512; the isles (3) from x 1024, land in a quarter of its
-    /// 32-squares. Each land top by a mosaic of the zone's three cells and decorations, a quarter
-    /// each.
+    /// A synthetic Drowned World, every block column's top cell at y 100 on land and 60 under the
+    /// sea. The undead zone (1) runs from x -512, its 01 ground north of z 0 and its shallow
+    /// ground south. The highlands (2) run from x 512. The isles (3) run from x 1024, land in a
+    /// quarter of its 32-squares.
     struct Flood;
 
     const UNDEAD: [&str; 1] = ["biome/gen/adventure2/flood/flood_undead_spawns"];
@@ -2325,11 +2271,11 @@ mod tests {
         points
     }
 
-    /// D11 test 1: on the undead ground and its shallow one each top's points come to its rate
-    /// within 10 % (a decoration's few within 35 %), a layer's points stand 6 or more apart
-    /// across the columns, and none of a land zone within 10 of another's.
+    /// On the undead ground and its shallow one, each top's points come to its rate within 10 % (a
+    /// decoration's few within 35 %). A layer's points are 6 or more apart across the columns, and
+    /// none of a land zone's are within 10 of another's.
     #[test]
-    fn the_points_model_lays_each_tops_rate_apart_and_clear_of_another_zones() {
+    fn points_spaced_by_top_rate() {
         let table = Data::builtin().spawn_layers();
         let rule = table.row("adventure2/flood/flood_undead_spawns").unwrap();
         let rule = rule.points.as_ref().unwrap();
@@ -2390,11 +2336,11 @@ mod tests {
         }
     }
 
-    /// D11 test 2: a woken flood_undead_01 point with no creature within 20 births at 0.36 ± 0.05
-    /// over 2,000 wakes, within 5.83 of it, stamped the day + 1 whether born or not; with a creature
-    /// within 20, none births; a stamped point wakes again only the next day.
+    /// A woken flood_undead_01 point with no creature within 20 births at 0.36 +/- 0.05 over 2,000
+    /// wakes, within 5.83 of it. It is stamped the day + 1 whether born or not. With a creature
+    /// within 20, none births. A stamped point wakes again only the next day.
     #[test]
-    fn a_woken_point_births_by_its_chance_unless_a_creature_stands_near() {
+    fn woken_point_births_by_chance() {
         let data = Data::builtin();
         let mut spawner = Spawner::default();
         let mut slots = Vec::new();
@@ -2451,10 +2397,10 @@ mod tests {
         }
     }
 
-    /// D11 test 4: the isles' named points stand 13 or more apart on its land, are kept beside the
-    /// residents and are none of them: no mob of the roster, never woken, never sent.
+    /// The isles' named points are 13 or more apart on its land, are kept beside the residents and
+    /// are none of them: no mob of the roster, never woken, never sent.
     #[test]
-    fn the_isles_named_points_stand_apart_and_never_birth() {
+    fn isle_named_points_never_birth() {
         let data = Data::builtin();
         let mut spawner = Spawner::default();
         let mut named = Vec::new();
@@ -2488,10 +2434,10 @@ mod tests {
         assert!(!homes.is_empty() && named.iter().all(|prop| !homes.contains(&prop.at)));
     }
 
-    /// D11 test 5 and U12's drops: a moray's kill gives 2 Crystallized Aquatic Mana, a mushroom
+    /// The Skylands' mana drops: a moray's kill gives 2 Crystallized Aquatic Mana, a mushroom
     /// man's always 2 mushroom parts, the diatryma 2 to 8 air mana and the beeniebot 7 wild mana.
     #[test]
-    fn the_mana_mobs_and_the_mushroom_men_drop_theirs() {
+    fn mana_and_mushroom_mobs_drop() {
         use crate::loot_tags::{LootTags, RollAt};
         let content = crate::WorldContent::new(
             crate::BlockCatalog::from_keys([crate::BlockKey::path("placeable/block/zq_stone")])
@@ -2533,7 +2479,7 @@ mod tests {
     }
 
     #[test]
-    fn a_world_boss_is_born_larger_and_tagged_affixes_from_its_level() {
+    fn world_boss_is_larger_tagged() {
         let table = Data::builtin().spawn_layers();
         let plain = table.birth(Rank::Plain, false, 9);
         assert_eq!(
@@ -2586,12 +2532,12 @@ mod tests {
         (edge(x).flat_map(|cx| edge(z).map(move |cz| [cx * 16, cz * 16]))).collect()
     }
 
-    /// U10 test 1 (G36): in a zone-7 chunk of the Skylands (`islands_highlands_01`), its
-    /// points draw the highland roster within the §3 bands of its births (OBSERVED
-    /// notes/sky/mobs-bosses.md §3: spider 38, mushroom 28, fae 14 of 80; ± 0.08) and 2.5 % ± 1
-    /// of them are world bosses (the worldnpctags share), none a quest elite, over 2,000 or more.
+    /// In a zone-7 chunk of the Skylands (`islands_highlands_01`), its points draw the highland
+    /// roster. They fall within the official bands (spider 38, mushroom 28, fae 14 of 80; +/-
+    /// 0.08). Of them, 2.5 % +/- 1 are world bosses (the worldnpctags share) and none a quest
+    /// elite, over 2,000 or more.
     #[test]
-    fn a_skylands_highland_chunk_draws_its_roster_and_a_world_boss_in_forty() {
+    fn skylands_highland_roster() {
         let ground = skylands(676_893_758);
         let recipe = ground.recipe();
         let zone = (recipe.zones.iter())
@@ -2645,13 +2591,12 @@ mod tests {
         assert_eq!(elites, 0);
     }
 
-    /// U10 test 2 (G36): in generated Skylands start hexes, the mana points of
-    /// `islands_aircurrents` stand at 2.49 ± 0.6 per 10,000 land columns (OBSERVED gap-1-7 §9:
-    /// 292 on 1,172,732), diatryma_mana_air : beeniebot_mana 229 : 63 ± 10 %, each on its
-    /// column's top + 1, over a plant + 2 (no tree or plant stands there until the decor stage,
-    /// G37).
+    /// In generated Skylands start hexes, the mana points of `islands_aircurrents` occur at 2.49 +/-
+    /// 0.6 per 10,000 land columns. The ratio diatryma_mana_air : beeniebot_mana is 229 : 63 +/- 10
+    /// %. Each is on its column's top + 1, or + 2 over a plant (no tree or plant is placed there
+    /// until the decor stage).
     #[test]
-    fn the_skylands_mana_points_stand_at_their_rate_on_the_top_plus_one() {
+    fn skylands_mana_points_rate() {
         let data = Data::builtin();
         let mana = ["diatryma_mana_air", "beeniebot_mana"].map(|name| data.find(name).unwrap());
         let bounds = libretrv_store::Aabb::from_corners([-8_192, 0, -8_192], [8_192, 255, 8_192]);

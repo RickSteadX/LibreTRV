@@ -1,17 +1,19 @@
-//! Dungeon kits: a `.dungeon` file and the piece blueprints beside it (docs/research/w11-dungeons.md).
+//! Dungeon kits: a `.dungeon` file and the piece blueprints beside it.
 //!
 //! ```text
 //! <folder>/<any>.dungeon   INI: [Dungeon] Type = Dungeon | Lair; [<piece section>] Blueprint, Quantity, Weight
 //! <folder>/<name>.blueprint  a piece: kiwib v5 voxels, with the special blocks below
 //! ```
 //!
-//! A piece's special blocks (FACT, the client's generator, w11 section 2; OBSERVED): a plug (type [`PLUG`]) joins the piece to a socket (type [`SOCKET`]) of another one
-//! with the same number, a tag (type [`TAG`] or [`TAG_OTHER`]) marks a gameplay spot or, numbered 5
-//! or 6, a collision volume, a carve (type [`CARVE`]) is air the piece cuts. Each one's number is its colour's blue byte and its quarter turn
-//! bits 3 and 4 of the fourth byte ([`Joint`]). Every other voxel is the piece's own block, an
-//! entity record standing on it its block entity, except an anchor of a kind trvd leaves out
-//! ([`LEFT_OUT_ANCHORS`]), a switchable portal's kept aside ([`PieceSwitch`]); a record that names
-//! a prefab and stands on no cell kept is an object the piece places ([`PieceObject`]).
+//! A piece's special blocks (the client's generator). A plug (type [`PLUG`]) joins the piece to a
+//! socket (type [`SOCKET`]) of another one with the same number. A tag (type [`TAG`] or
+//! [`TAG_OTHER`]) marks a gameplay spot or, numbered 5 or 6, a collision volume. A carve (type
+//! [`CARVE`]) is air the piece cuts. Each one's number is its colour's blue byte and its quarter
+//! turn bits 3 and 4 of the fourth byte ([`Joint`]). Every other voxel is the piece's own block,
+//! and an entity record standing on it is its block entity. The exception is an anchor of a kind
+//! trvd leaves out ([`LEFT_OUT_ANCHORS`]), with a switchable portal's kept aside ([`PieceSwitch`]).
+//! A record that names a prefab and stands on no cell kept is an object the piece places
+//! ([`PieceObject`]).
 //!
 //! A lone blueprint holding a plug 0 is a one-piece lair kit ([`load_lairs`]), a folder without a
 //! `.dungeon` file a kit rooted at a named piece ([`load_rooted`]), and a `blueprints/poi` layout
@@ -36,41 +38,36 @@ pub const PLUG: u16 = 57;
 pub const SOCKET: u16 = 58;
 /// A tag: a gameplay spot (an enemy, the boss, the completion portal...) or a collision volume.
 pub const TAG: u16 = 38;
-/// The other type the client's generator reads tags of (FACT, `FUN_1407e5180`: 37 and 38).
+/// The other type the client's generator reads tags of (`FUN_1407e5180`: 37 and 38).
 pub const TAG_OTHER: u16 = 37;
-/// The tag of a small collision volume, and its radius (FACT, `FUN_1407e5180`).
+/// The tag of a small collision volume, and its radius (`FUN_1407e5180`).
 pub const COLLISION_SMALL: (u8, i32) = (5, 2);
-/// The tag of a large collision volume, and its radius (FACT).
+/// The tag of a large collision volume, and its radius.
 pub const COLLISION_LARGE: (u8, i32) = (6, 9);
-/// A collision volume's height from its tag's cell up (FACT, `FUN_1407e54e0`).
+/// A collision volume's height from its tag's cell up (`FUN_1407e54e0`).
 pub const COLLISION_HEIGHT: i32 = 8;
 /// A carve: air the piece cuts out of what lies there.
 pub const CARVE: u16 = 39;
-/// The trap block types, spikes (150) to the air current source (158) (FACT, the client's block
+/// The trap block types, spikes (150) to the air current source (158) (the client's block
 /// registrations).
 pub const TRAP_KINDS: std::ops::RangeInclusive<u16> = 150..=158;
 
-/// The anchor kinds a piece leaves out, cell and record together (ours): the game-object block (5) and the chest (61), whose records name stations and
-/// NPCs, the sign (7), kind 76 and the switchable portal (77), whose records hold two sections,
-/// and the LED (94); and, until a capture shows them drawn, the unnamed kinds 66, 72 and 82, which
-/// collide (ours: a cell the client drew nothing for would be an invisible wall). Every other
-/// anchor stands with its record, as the official map's decorations, plants and traps do
-/// (OBSERVED, the lairs research).
+/// The anchor kinds a piece leaves out, cell and record together. They are the game-object block
+/// (5) and the chest (61), whose records name stations and NPCs. They also include the sign (7),
+/// kind 76 and the switchable portal (77), whose records hold two sections, and the LED (94). Until
+/// a capture shows them drawn, the unnamed kinds 66, 72 and 82 are left out too. They collide, and
+/// a cell the client drew nothing for would be an invisible wall.
 pub const LEFT_OUT_ANCHORS: [u16; 9] = [5, 7, 61, 66, 72, 76, 77, 82, 94];
 
-/// The anchor kind whose object is born in the cell over it: the official server writes the
-/// anchor as a block and stands its NPC on it (OBSERVED, the new-account capture: the tutorial
-/// village's rooster at y 92.001 over its kind-76 cell at 91, two of the Highlands outposts'
-/// Qubesly one cell over their anchors, unsettled; every kind-5 and kind-61 object in its anchor's
-/// cell).
+/// The anchor kind whose object spawns in the cell above it.
 pub const STANDING_ANCHOR: u16 = 76;
 
-/// The switchable portal (FACT, the exe's block 77, `$Block_Portal_Switchable_name`): the Shadow
+/// The switchable portal (the exe's block 77, `$Block_Portal_Switchable_name`): the Shadow
 /// Tower's stations and next portals.
 pub const SWITCHABLE_PORTAL: u16 = 77;
 
-/// What a kit's reading may take; ours, each well above the kits seen (largest piece
-/// 127 × 182 × 126, at most a few hundred piece sections a kit).
+/// What a kit's reading may take, each well above the kits seen (largest piece
+/// 127 * 182 * 126, at most a few hundred piece sections a kit).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct KitLimits {
     /// The largest `.dungeon` file.
@@ -102,16 +99,13 @@ impl KitLimits {
     };
 }
 
-/// The head of a section that is no piece, whatever it names (INFERRED: thor_crypt's sixth section,
-/// headed `[Peice6]`, names `thor_crypt_boss_room2`, which its folder lacks, and the official's
-/// four thor_crypts all stood `thor_crypt_boss_room`, OBSERVED, notes/sky/gap-1-6.md section 6;
-/// no other kit of the archive heads one so). Only `[Piece…]` headers being pieces is no rule:
-/// 31 kits head pieces otherwise (`[SW_Shack]`, `[AllAboutThatBase]`), the official's shackisland
-/// and books among them.
+/// The head of a section that is no piece, whatever it names. The sixth section of thor_crypt,
+/// headed `[Peice6]`, names `thor_crypt_boss_room2`, which its folder lacks. The official server's
+/// thor_crypts all placed `thor_crypt_boss_room`. No other kit of the archive heads one so.
 pub const MISSPELT_PIECE: &str = "Peice";
 
-/// A piece section's uses when its `Quantity` is absent (FACT, `FUN_140528640`) or not a whole
-/// number (ours, until `FUN_140a00e40`, which converts the value, is read).
+/// A piece section's uses when its `Quantity` is absent (`FUN_140528640`) or not a whole
+/// number (until `FUN_140a00e40`, which converts the value, is read).
 pub const DEFAULT_QUANTITY: u32 = 100;
 
 /// The longest kit name trvd takes: the store keeps placed kits' names of 1 to 64 bytes.
@@ -138,11 +132,8 @@ pub enum KitError {
     /// A file is over its limit.
     #[error("{what} over its limit ({size} > {limit})")]
     TooLarge {
-        /// What.
         what: &'static str,
-        /// Its size.
         size: u64,
-        /// The limit.
         limit: u64,
     },
     /// The `.dungeon` file is not text the reader takes.
@@ -185,24 +176,19 @@ pub struct KitFile {
 /// One piece section.
 #[derive(Debug, Clone, PartialEq)]
 pub struct KitEntry {
-    /// The section's name.
     pub section: String,
     /// `Blueprint`: the piece file's name without `.blueprint`.
     pub blueprint: String,
     /// `Quantity`: how often the piece may be used; `None` when absent or not a whole number.
     pub quantity: Option<u32>,
-    /// `Weight`, 1 when absent or not a finite number at least 0 (ours: the client's default is
-    /// UNKNOWN).
+    /// `Weight`, 1 when absent or not a finite number at least 0 (the client's default is
+    /// Unknown).
     pub weight: f32,
 }
 
 /// Reads a `.dungeon` file: `[section]` lines and `key = value` lines, keys without regard to
 /// case, `;` and `#` comments. A section that names no blueprint is no piece, nor is one headed
 /// [`MISSPELT_PIECE`]; `[Dungeon]` holds the type.
-///
-/// # Errors
-///
-/// [`KitError::Syntax`] for a line that is neither, or a key before any section.
 pub fn parse_kit(text: &str, limits: &KitLimits) -> Result<KitFile, KitError> {
     let mut kind = None;
     let mut sections: Vec<(String, BTreeMap<String, String>)> = Vec::new();
@@ -296,7 +282,7 @@ pub struct PieceShape {
     /// The box of its cells, carves and tags.
     pub bounds: BoundingBox,
     /// Its collision volumes: the cell of a tag [`COLLISION_SMALL`] or [`COLLISION_LARGE`] and the
-    /// radius; each covers `x ± r`, `z ± r` and [`COLLISION_HEIGHT`] cells from `y` up.
+    /// radius; each covers `x +/- r`, `z +/- r` and [`COLLISION_HEIGHT`] cells from `y` up.
     pub collisions: Vec<([i32; 3], i32)>,
     /// How many cells it writes.
     pub cells: usize,
@@ -310,9 +296,8 @@ pub struct PieceCell {
     pub pos: [i32; 3],
     /// The voxel's type.
     pub kind: u16,
-    /// `0xRRGGBB`, and the fourth byte's bits 0 to 4 in bits 24 to 28, its quarter turn in 27 and
-    /// 28, as the official map's cells hold them (INFERRED from the captured lairs, the traps
-    /// research).
+    /// `0xRRGGBB`, and the fourth byte's bits 0 to 4 in bits 24 to 28, its quarter turn in 27
+    /// and 28. That's how the official map's cells hold them.
     pub data: u32,
 }
 
@@ -330,13 +315,11 @@ pub struct PieceObject {
 }
 
 /// A switchable portal's anchor, which a piece leaves out and keeps aside: its cell, colour and
-/// turn as [`PieceCell`] holds them, and its record, whose first section names the open prefab
-/// and the base item, its second the closed prefab (FACT, the exe's record of block 77).
+/// turn as [`PieceCell`] holds them, and its record. The record's first section names the open
+/// prefab and the base item, its second the closed prefab (the exe's record of block 77).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PieceSwitch {
-    /// Its cell.
     pub cell: PieceCell,
-    /// Its record.
     pub record: Vec<u8>,
 }
 
@@ -359,7 +342,6 @@ pub struct PieceCells {
     pub carves: Vec<[i32; 3]>,
     /// The entity records its cells carry, by cell: each one's block entity body.
     pub records: BTreeMap<[i32; 3], Vec<u8>>,
-    /// The objects it places.
     pub objects: Vec<PieceObject>,
     /// Its switchable portals' anchors, left out of its cells.
     pub switches: Vec<PieceSwitch>,
@@ -374,8 +356,8 @@ fn joint(voxel: &blueprint::Voxel) -> Joint {
 }
 
 /// A piece's cells and carves from its blueprint: every voxel but the special ones and the
-/// anchors left out ([`LEFT_OUT_ANCHORS`]), a switchable portal's kept aside; and its objects,
-/// the records that name a prefab and stand on no cell kept.
+/// anchors left out ([`LEFT_OUT_ANCHORS`]), a switchable portal's kept aside. Also its
+/// objects, the records that name a prefab and stand on no cell kept.
 #[must_use]
 pub fn piece_cells(blueprint: &Blueprint) -> PieceCells {
     let anchors: BTreeMap<[i32; 3], &[u8]> = blueprint
@@ -438,10 +420,6 @@ pub fn piece_cells(blueprint: &Blueprint) -> PieceCells {
 }
 
 /// A piece's shape from its blueprint.
-///
-/// # Errors
-///
-/// [`KitError::NoPlug`] when it holds no plug.
 pub fn piece_shape(name: &str, path: &Path, blueprint: &Blueprint) -> Result<PieceShape, KitError> {
     let mut plug = None;
     let mut sockets = Vec::new();
@@ -496,12 +474,12 @@ pub fn piece_shape(name: &str, path: &Path, blueprint: &Blueprint) -> Result<Pie
     })
 }
 
-/// A kit's type: the client's generator's two (FACT, w11 section 2).
+/// A kit's type, one of the two the client's generator uses.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum KitKind {
-    /// `Lair`: 42 × 96 × 42.
+    /// `Lair`: 42 * 96 * 42.
     Lair,
-    /// `Dungeon`, and the client's default: 128 × 256 × 128.
+    /// `Dungeon`, and the client's default: 128 * 256 * 128.
     Dungeon,
 }
 
@@ -524,7 +502,6 @@ pub struct KitPiece {
     pub shape: Arc<PieceShape>,
     /// How often it may be used ([`DEFAULT_QUANTITY`] when the section gives no whole number).
     pub quantity: u32,
-    /// Its weight.
     pub weight: f32,
 }
 
@@ -639,11 +616,6 @@ fn read_blueprint(path: &Path, name: &str, limits: &KitLimits) -> Result<Bluepri
 /// Reads the kits in `folder`: one per `.dungeon` file, named after the folder, or after the
 /// folder and the file where the folder holds several (they share its pieces). A piece that cannot
 /// be read is skipped and listed in [`Kit::skipped`].
-///
-/// # Errors
-///
-/// [`KitError`] when the folder cannot be listed or holds no `.dungeon` file; each kit that cannot be
-/// read (its file over the limits or malformed, no piece with plug 0) is returned with its error.
 pub fn load_kit(folder: &Path, limits: &KitLimits) -> Result<Vec<Result<Kit, KitError>>, KitError> {
     let files = files_in(folder)?;
     let kit_files = files
@@ -745,9 +717,9 @@ fn read_piece(files: &Files, piece: &str, limits: &KitLimits) -> Result<Arc<Piec
         .map_err(|error| error.to_string())
 }
 
-/// `kit` with the pieces of `entries`, which its `.dungeon` file leaves out, read as its sections
-/// would be from the folder its first piece was read from (the caller's data names them). A piece
-/// that does not read is listed in [`Kit::skipped`] under its entry's section.
+/// `kit` with the pieces of `entries`, which its `.dungeon` file leaves out. They're read as its
+/// sections would be, from the folder its first piece was read from (the caller's data names
+/// them). A piece that doesn't read is listed in [`Kit::skipped`] under its entry's section.
 #[must_use]
 pub fn with_pieces(mut kit: Kit, entries: &[KitEntry], limits: &KitLimits) -> Kit {
     let folder = kit
@@ -777,10 +749,6 @@ pub fn with_pieces(mut kit: Kit, entries: &[KitEntry], limits: &KitLimits) -> Ki
 /// Reads every kit folder under `root` (its subfolders, and theirs, at most two levels down), in
 /// name order. Folders that hold no `.dungeon` file are passed over; a kit that cannot be read is
 /// returned with why.
-///
-/// # Errors
-///
-/// [`KitError::Io`] when `root` cannot be listed, [`KitError::TooLarge`] past `max_kits` folders.
 pub fn load_kits(root: &Path, limits: &KitLimits) -> Result<KitsRead, KitError> {
     let mut folders = Vec::new();
     let mut walk = vec![(root.to_owned(), 0u8)];
@@ -839,15 +807,9 @@ pub fn load_kits(root: &Path, limits: &KitLimits) -> Result<KitsRead, KitError> 
     Ok((kits, failed))
 }
 
-/// Reads the kits of an archive laid out as the game's `blueprints/poi` folder, untrusted data:
-/// those under its folders `kinds` down to [`ARCHIVE_DEPTH`] levels, following no link, in name
-/// order, named by their folder's path (and stem where it holds several). A refused name
-/// ([`KitError::Name`]), an unlistable folder and an unreadable kit are returned with why.
-///
-/// # Errors
-///
-/// [`KitError::Io`] when a folder of `kinds` cannot be listed, [`KitError::TooLarge`] past
-/// `max_kits` kit folders or `max_dirs` folders seen.
+/// Reads the kits of an archive laid out as the game's `blueprints/poi` folder, untrusted data.
+/// It reads those under its folders `kinds` down to [`ARCHIVE_DEPTH`] levels, following no
+/// link, in name order. Each is named by its folder's path (and stem where it holds several).
 pub fn load_archive(
     root: &Path,
     kinds: &[String],
@@ -917,11 +879,6 @@ pub fn load_archive(
 /// The folders directly in the archive's `folder`, named `name`, each named `<name>/<its name>`
 /// in lower case, and its files ([`files_in`]'s); a folder whose name is not UTF-8 is refused
 /// into `failed`. Each folder counts towards `seen`.
-///
-/// # Errors
-///
-/// [`KitError::Io`] when `folder` cannot be listed, [`KitError::TooLarge`] past `max_dirs`
-/// folders seen.
 fn archive_folder(
     folder: &Path,
     name: &str,
@@ -968,13 +925,10 @@ fn archive_folder(
     Ok((inner, files))
 }
 
-/// Reads the lone lair blueprints in `folder`, in name order: each regular file directly in it
-/// whose name ends in `.blueprint` and that holds a plug of number 0 is a one-piece lair kit named
-/// by its stem, in lower case, held by its own box. A file that cannot be read is returned with why.
-///
-/// # Errors
-///
-/// [`KitError::Io`] when `folder` cannot be listed, [`KitError::TooLarge`] past `max_kits` files.
+/// Reads the lone lair blueprints in `folder`, in name order. Each regular file directly in it
+/// whose name ends in `.blueprint` and that holds a plug of number 0 is a one-piece lair kit. The
+/// kit is named by its stem, in lower case, and held by its own box. A file that cannot be read is
+/// returned with why.
 pub fn load_lairs(folder: &Path, limits: &KitLimits) -> Result<KitsRead, KitError> {
     let files = files_in(folder)?;
     let lairs: Vec<(&str, &PathBuf)> = files
@@ -1004,11 +958,6 @@ pub fn load_lairs(folder: &Path, limits: &KitLimits) -> Result<KitsRead, KitErro
 
 /// Reads the lone blueprint at `path` as a one-piece kit, as [`load_lairs`] reads each of its
 /// folder's: named by its stem in lower case, held by its own box.
-///
-/// # Errors
-///
-/// [`KitError`] when the file does not read within `limits`, or holds no plug of number 0
-/// ([`KitError::NoRoot`]).
 pub fn load_lone(path: &Path, limits: &KitLimits) -> Result<Kit, KitError> {
     let stem = path.file_stem().unwrap_or_default();
     let Some(name) = stem.to_str() else {
@@ -1023,14 +972,9 @@ pub fn load_lone(path: &Path, limits: &KitLimits) -> Result<Kit, KitError> {
     Ok(lair_kit(shape))
 }
 
-/// Reads the lone POI blueprint at `path` as a one-piece kit, as [`load_lone`] does, rooted at
-/// the blueprint's own origin when it holds no plug (ours: a minigame map has none, and the game
-/// stamps it at an offset from that origin).
-///
-/// # Errors
-///
-/// [`KitError`] when the file does not read within `limits`, or holds a plug of a number other
-/// than 0 ([`KitError::NoRoot`]).
+/// Reads the lone POI blueprint at `path` as a one-piece kit, as [`load_lone`] does. It is
+/// rooted at the blueprint's own origin when it holds no plug. A minigame map has none, and
+/// the game stamps it at an offset from that origin.
 pub fn load_poi(path: &Path, limits: &KitLimits) -> Result<Kit, KitError> {
     let stem = path.file_stem().unwrap_or_default();
     let Some(name) = stem.to_str() else {
@@ -1087,14 +1031,8 @@ fn lair_kit(shape: PieceShape) -> Kit {
 }
 
 /// Reads a folder without a `.dungeon` file as a dungeon kit rooted at its piece `root` (the
-/// Shadow Tower boss rooms): each blueprint directly in it is a piece of one use, and of
-/// the pieces with plug 0 only `root` is kept, so the others join on its sockets by plug number.
-/// A piece that cannot be read is skipped and listed in [`Kit::skipped`].
-///
-/// # Errors
-///
-/// [`KitError`] when the folder cannot be listed, holds more blueprints than `max_pieces`, or
-/// `root` is not a readable piece with plug 0.
+/// Shadow Tower boss rooms). Each blueprint directly in it is a piece of one use. Of the pieces
+/// with plug 0 only `root` is kept, so the others join on its sockets by plug number.
 pub fn load_rooted(folder: &Path, root: &str, limits: &KitLimits) -> Result<Kit, KitError> {
     let files = files_in(folder)?;
     let blueprints: Vec<(&str, &PathBuf)> = files
@@ -1142,10 +1080,6 @@ pub fn load_rooted(folder: &Path, root: &str, limits: &KitLimits) -> Result<Kit,
 }
 
 /// Reads a piece's cells again from its file (the kit keeps shapes only).
-///
-/// # Errors
-///
-/// [`KitError`] when the file no longer reads within the limits.
 pub fn load_piece_cells(shape: &PieceShape, limits: &KitLimits) -> Result<PieceCells, KitError> {
     let blueprint = read_blueprint(&shape.path, &shape.name, limits)?;
     Ok(piece_cells(&blueprint))

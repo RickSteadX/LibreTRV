@@ -1,57 +1,7 @@
-//! A walking minion's brain (0xDE f0 `meleeBasic`, a chicken's, `minionMelee`, a phoenix's,
-//! `throwerBasic`, a flask's floating eye's, or `minionShooter`, the Tomb Raiser's pet3's;
-//! [`libretrv_content::tables::Behaviour::walks`]): a mob's mind ([`crate::mobs`]) kept on the
-//! minion store so that `Sim::hostile` never takes it for a mob. Its motion is told as a mob's
-//! (OBSERVED, chickens: their velocities, 0x58, 0x2E and state keys are the mobs').
-//!
-//! It is born where its spawn throws it, whole for a −1 and told (OBSERVED 24 of 24), and falls
-//! steering as it falls (OBSERVED: 2.4 up 0.16 s after 4 up, under −10), its walking slow on
-//! (OBSERVED 24 of 24). Its mind is a mob's with the prefab's numbers: 0x0E's MovementSpeed its
-//! chase, that × the AI's `walk_slow` its wander (OBSERVED 6.8 and 2.04 blocks/s), no leash (FACT
-//! `FUN_14061de30`); what it takes passes `Sim::valid_target`. A `minionMelee`'s map has no
-//! `return` state, and what its give-up does then is UNKNOWN, so it never gives up by time. The
-//! sources of the rules:
-//! - It takes the nearest foe within 0x56 f6 + [`SEARCH_MARGIN`], anew every 0xDE f2 seconds,
-//!   keeping its target when none is near (FACT `FUN_14061de30`, `FUN_14077a140`), and holds and
-//!   backs away about 0xDE f0 ([`HOLD_SHARE`]; FACT `FUN_140613750`).
-//! - A `minionMelee` with no target follows its owner past 0xDE f5 in state 5 and stands in state 1
-//!   (FACT the state map, `FUN_14074eb30`; OBSERVED the phoenix's 2.45 blocks for its 2.5), at its
-//!   owner's speed, told as its `MatchOwnerSpeed` set (OBSERVED); its state goes out on 0x25C on a
-//!   change only (FACT `FUN_14074eb30`; the official 0.04 s flicker between 1 and 2 and between 1
-//!   and 5 left out, OBSERVED, unexplained).
-//! - It swings by drawing a sequence of its brain's ([`Prefab::brain_abilities`]; ours, the exe's
-//!   pick is not in the client, `FUN_1406126c0`); its 0x6C's f19 slows it to the animation's end
-//!   (OBSERVED: off 1.3 s on, the chicken's 1.33 s), and its hit windows hit as a player's 0x6C
-//!   (FACT; OBSERVED 149 hits, 121 within 0.4 s of a use, none past 1.0 s, the chicken's window
-//!   0.33 to 1 s), each target once a use (FACT `FUN_14076f7f0`, `FUN_14076e410`); a
-//!   0xBA fires one bullet at each shot event at its target, the turret's volley (INFERRED, a
-//!   creature's never seen), slowed by its f11's lone MovementSpeed multiply as by a 0x6C's f19
-//!   (FACT the install, the floating eyes' ×0.6; INFERRED that it acts the same).
-//! - A `throwerBasic`, a mob's ranged brain on a flask's floating eye, takes,
-//!   chases and gives up as a `meleeBasic`; it holds within its 0xDE f1 and shoots in it (FACT
-//!   `FUN_14061afc0` for the hold), but never backs off: the mob's chance to back off from one
-//!   nearer than f0 (FACT `FUN_14061b2b0`) is left out (ours, a 10 s life). Its states are a
-//!   mob's (FACT `FUN_14074f380` its `throwattack`; OBSERVED the Titans' throwers' births), none
-//!   a follow, so it does not follow its owner (INFERRED).
-//! - A `minionShooter`, the Tomb Raiser's pet3, is a `minionMelee` that shoots within its 0xDE
-//!   f1: its map is `minionMelee`'s but for state 2, a `shooterBasic`'s `shootattack` (FACT
-//!   `FUN_14074ed20`), so it moves there as the firefly does ([`crate::mobs`]'s tactics): every
-//!   6 s it stands or circles its target at its 0x56 f13 of its speed, the circling's weight
-//!   falling by 0.7 at each pick of it, backs away from one nearer than f0 by its f3 chance
-//!   (pet3's 0), and goes back to chasing past f1 (FACT `FUN_14061e670`, `FUN_14061e570`,
-//!   `FUN_14061e770`; docs/research/s8-mob-attacks.md section 8.2).
-//! - An `AreaPhysics` 0x11E gate draws its sequence only while its shape meets the target
-//!   (`Sim::gate`; FACT `FUN_140702120` runs the shape as a finder, INFERRED as the server's pick),
-//!   and a 0x6C whose state its set lacks never (FACT `FUN_14076dda0` plays nothing for it).
-//! - A 0x10E puts its f2 on itself at once (FACT `FUN_140742d50`), tried at each think, not again
-//!   for [`RETRY_SHARE`] of its action time (FACT `FUN_1406126c0`, `FUN_14077a410`); a cooled 0x6C
-//!   or 0x184 tells `CooldownComplete` with two empty strings (OBSERVED 5 of 5 on phoenixes), and
-//!   its mind waits for it (OBSERVED, a phoenix's next use in the frame of that
-//!   `CooldownComplete`). Left out: the animation's `movespeed_` and `rotate_off` events, and the
-//!   `redirectaggro` pick (FACT `FUN_14077a140`), which matters only in PvP.
-//! - Its spawn's 0x11A f14 stat effects go on its sheet, told in its birth's frame, no 0x102 naming
-//!   them (OBSERVED 21 of 21, whose keys start at 0), each only if its 0x1DE holds
-//!   ([`Sim::meets_as`]).
+//! A walking minion's brain: 0xDE f0 `meleeBasic`, a chicken's, `minionMelee`, a phoenix's,
+//! `throwerBasic`, a flask's floating eye's, or `minionShooter`, the Tomb Raiser's pet3's
+//! ([`libretrv_content::tables::Behaviour::walks`]). It is a mob's mind ([`crate::mobs`]) kept
+//! on the minion store, so that `Sim::hostile` never takes it for a mob.
 
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::Arc;
@@ -74,19 +24,19 @@ use crate::mobs::{Act, Brain, Leader, MOB_BOUNDS, MOB_GRAVITY, MobSeed, Tactics,
 use crate::motion::{Blocks, body_box, overlaps};
 use crate::stats::{STAT_COUNT, Source, StatSheet};
 
-/// How much beyond its 0x56 f6 a melee brain looks for a target, in blocks (FACT `FUN_14061de30`).
+/// How much beyond its 0x56 f6 a melee brain looks for a target, in blocks (`FUN_14061de30`).
 pub(crate) const SEARCH_MARGIN: f32 = 10.0;
 
-/// The share of the gap between reach² and near² inside reach where a melee brain holds (FACT
-/// `FUN_140613750`).
+/// The share of the gap between reach^2 and near^2 inside reach where a melee brain holds
+/// (`FUN_140613750`).
 pub(crate) const HOLD_SHARE: f32 = 0.3;
 
-/// 0x56 f13's default, the share of its speed a brain walks at in a fight (FACT, the field's
+/// 0x56 f13's default, the share of its speed a brain walks at in a fight (the field's
 /// default; [`Prefab::back_pace`]).
 const DEFAULT_BACK_PACE: f32 = 0.4;
 
 /// The share of a walker's action time after which a refused `finder`-gated use is tried again
-/// (FACT `FUN_14077a410`).
+/// (`FUN_14077a410`).
 pub(crate) const RETRY_SHARE: f32 = 0.25;
 
 fn stat_effect<'a>(content: &'a WorldContent, path: &str) -> Option<&'a StatEffect> {
@@ -97,7 +47,7 @@ fn stat_effect<'a>(content: &'a WorldContent, path: &str) -> Option<&'a StatEffe
     }
 }
 
-/// `sheet` under the stat effects `mods` (module docs).
+/// `sheet` under the stat effects `mods`.
 pub(super) fn under_mods(
     sheet: [f32; STAT_COUNT],
     content: &WorldContent,
@@ -116,7 +66,7 @@ pub(super) fn under_mods(
     stats.values()
 }
 
-/// The entries the stat effects `mods` of the minion `id` take on its 0x0E f1 (module docs).
+/// The entries the stat effects `mods` of the minion `id` take on its 0x0E f1.
 pub(super) fn mods_told(
     id: EntityId,
     content: &WorldContent,
@@ -164,7 +114,7 @@ pub(crate) struct Walker {
     pub(super) uses: Uses,
     /// Whether its mind would swing, and it has not yet.
     asked: bool,
-    /// When it next tries its `finder`-gated uses (module docs).
+    /// When it next tries its `finder`-gated uses.
     retry: Instant,
     /// The slots its sequence uses still.
     next: VecDeque<usize>,
@@ -174,7 +124,7 @@ pub(crate) struct Walker {
 
 impl Walker {
     /// The mind of `id` of `prefab`, thrown at `now` as `spawn` says over the ground `stands`, its
-    /// home, with the 0x0E `sheet` its birth sends and the AI of `data` to start from (module docs).
+    /// home, with the 0x0E `sheet` its birth sends and the AI of `data` to start from.
     pub(super) fn born(
         id: EntityId,
         prefab: &Prefab,
@@ -188,7 +138,7 @@ impl Walker {
         let (reach, near, period) = behaviour.map_or((0.0, 0.0, 0.0), |behaviour| {
             (behaviour.reach, behaviour.near, behaviour.give_up)
         });
-        // A thrower or a minion shooter holds within its f1 and never backs off (module docs).
+        // A thrower or a minion shooter holds within its f1 and never backs off.
         let throws = behaviour.is_some_and(Behaviour::holds_at_reach);
         let near = if throws { 0.0 } else { near };
         let speed = sheet[MOVEMENT_SPEED];
@@ -221,7 +171,7 @@ impl Walker {
             reach,
             near,
             search,
-            // As a boss's, no `return` state (module docs).
+            // As a boss's, no `return` state.
             boss: !returns,
             ..MobSeed::new("", data, 1.0).with_body(
                 prefab.bounds.unwrap_or(MOB_BOUNDS),
@@ -267,7 +217,7 @@ impl Walker {
     }
 
     /// Its speed from now on under its use's `slow` and its `sheet`'s factor: the count of its
-    /// 0x0E map, the sheet's with its slows (module docs).
+    /// 0x0E map, the sheet's with its slows.
     pub(crate) fn pace(&mut self, slow: Option<f32>, sheet: &MobSheet) -> usize {
         self.slow = slow;
         let factor = slow.unwrap_or(1.0) * sheet.movement_factor();
@@ -344,7 +294,7 @@ impl Walker {
         due.then_some(self.search).or_else(|| self.brain.picks(now))
     }
 
-    /// Its pick at `now` among `foes` (module docs): nothing while idle, where its mind takes
+    /// Its pick at `now` among `foes`: nothing while idle, where its mind takes
     /// the target it is offered, or taunted, where it takes its taunter.
     fn pick(&mut self, now: Instant, foes: &[(EntityId, [f32; 3])], acts: &mut Vec<Act>) {
         let Some(held) = self.brain.target().filter(|_| !self.brain.taunted()) else {
@@ -379,8 +329,8 @@ impl Sim {
         Some(&mut self.ents.minion.get_mut(&id)?.walker.as_mut()?.brain)
     }
 
-    /// The stat effects of `mods` that the minion `id` of `owner` takes at its birth at `now`
-    /// (module docs): those whose own 0x1DE holds, a one-shot 0x5C's list in its place.
+    /// The stat effects of `mods` that the minion `id` of `owner` takes at its birth at `now`:
+    /// those whose own 0x1DE holds, a one-shot 0x5C's list in its place.
     pub(super) fn folded_mods(
         &self,
         mods: &[String],
@@ -408,7 +358,7 @@ impl Sim {
     }
 
     /// The walker `id`'s brain at `now` over `blocks`, its `taunts` at this tick
-    /// ([`Sim::walker_taunts`]; module docs): what it tells; nothing for one not yet active, dead
+    /// ([`Sim::walker_taunts`]): what it tells; nothing for one not yet active, dead
     /// or of another class.
     pub(super) fn walker(
         &mut self,
@@ -448,7 +398,7 @@ impl Sim {
         let content = Arc::clone(&self.content);
         let spawned = self.ents.spawned.get(&id).map_or("", |s| s.prefab.as_str());
         let creature = content.prefabs.get(spawned);
-        // A self-cast behind a `finder` gate, tried without its mind's ask (module docs).
+        // A self-cast behind a `finder` gate, tried without its mind's ask.
         let seeks = |sequence: &Sequence| {
             let first = sequence.abilities.first();
             let used = first.and_then(|first| content.prefabs.get(first));
@@ -527,7 +477,7 @@ impl Sim {
             place.yaw = Some(yaw);
         }
         // Each sequence asked or tried whose first ability's gate finds the target and whose every
-        // ability's state the creature plays (module docs).
+        // ability's state the creature plays.
         let opens: Vec<bool> = if draws {
             let sequences = creature.iter().flat_map(|c| &c.sequences);
             sequences
@@ -618,7 +568,7 @@ impl Sim {
         events
     }
 
-    /// The walker `id`'s use of `item` slows it by `slow`, or no longer (module docs): told as a mob's
+    /// The walker `id`'s use of `item` slows it by `slow`, or no longer: told as a mob's
     /// shot's.
     pub(super) fn swing_slow(
         &mut self,

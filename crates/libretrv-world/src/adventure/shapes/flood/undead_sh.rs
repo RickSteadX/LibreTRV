@@ -1,13 +1,5 @@
-//! The Haunted Isles' shallows, its zone's odd-odd hexes (`flood_undead_shallow_01`;
-//! notes/water/plan.md D8, notes/water/gen-flood-undead-shallow.md section 15): low domed land on
-//! a bed one or two cells under the sea.
-//!
-//! - **Field.** A seeded simplex at the row's `land.wave` (OBSERVED: about 150 to 200 blocks
-//!   across) mapped onto the capture's tops ([`Land`]), over a bed of 99 or 98 by a patch noise
-//!   ([`Bed`]; OBSERVED 60 % at 99, the patches about 16 blocks). No deep floor: the world's floor
-//!   field is the deep grounds'.
-//! - **Caves** as the main ground's ([`Caves`]), on more of the land and sealed under the sea.
-//! - **Caps** as the main ground's ([`Caps`]), the grass line at 118.5.
+//! The Haunted Isles' shallows, its zone's odd-odd hexes (`flood_undead_shallow_01`): low domed
+//! land on a bed one or two cells under the sea.
 
 use std::sync::Arc;
 
@@ -21,7 +13,7 @@ use super::Pieces;
 use super::highlands::{Caps, CapsRow};
 use super::undead::{BAND, CaveRow, Caves, Land, LandRow, offset};
 
-/// The salt of the bed's noise's offset (ours).
+/// The salt of the bed's noise's offset.
 const BED: u64 = 0xF1_0D31;
 
 /// The row's `params` block.
@@ -79,7 +71,6 @@ pub(super) fn build(build: &Build) -> Result<Arc<dyn Shape>, String> {
     Ok(Arc::new(Shallows::new(build)?))
 }
 
-/// The shallows.
 #[derive(Debug)]
 struct Shallows {
     row: &'static ShapeRow,

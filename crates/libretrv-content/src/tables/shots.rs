@@ -1,11 +1,7 @@
 //! When a creature's shooter fires: the [`SHOT_EVENT`] text events of the animation its shooter's
-//! state (0xBA s1 f5) plays in the creature's animation set (0x52 f0), and where the shooter's bone
-//! (f24) is at each, in the creature's model frame (as in `super::swing`: y up, +z the facing, +x
-//! its left, one model unit one block before its scale). The authority runs a creature's shooter
-//! on its own animation, one shot per shot event (FACT `FUN_14078df20`, `FUN_140819d60`,
-//! docs/research/abilities-icemage.md section 4.1). OBSERVED: the firefly's one event at 0.5 s
-//! against its bullets 0.525 s after its use, and the chloromancer gatling's eleven from 0.567 s to
-//! 2.067 s against its volleys from 0.57 s to 2.07 s.
+//! state (0xBA s1 f5) plays in the creature's animation set (0x52 f0). Also where the shooter's
+//! bone (f24) is at each, in the creature's model frame. As in `super::swing`, y is up, +z the
+//! facing, +x its left, and one model unit is one block before its scale.
 
 use std::collections::BTreeMap;
 
@@ -15,12 +11,12 @@ use crate::granny::{self, Animation, GrannyFile};
 use super::swing::class_rig;
 use super::{Prefabs, prefab_key};
 
-/// The text of a shot event (OBSERVED, the `char:root_JNT|Shoot` track of the firefly's and the
+/// The text of a shot event (the `char:root_JNT|Shoot` track of the firefly's and the
 /// gatling's shooting animations).
 pub const SHOT_EVENT: &str = "shoot";
 
-/// The texts of the shot events of an 0xBA's other barrels, its f22 and f23 bones (FACT
-/// `FUN_14078df20`), which the table does not read.
+/// The texts of the shot events of an 0xBA's other barrels, its f22 and f23 bones
+/// (`FUN_14078df20`), which the table does not read.
 pub const SIDE_SHOT_EVENTS: [&str; 2] = ["shoot_left", "shoot_right"];
 
 /// One shot event of a creature's shooting animation.
@@ -28,8 +24,8 @@ pub const SIDE_SHOT_EVENTS: [&str; 2] = ["shoot_left", "shoot_right"];
 pub struct ShotEvent {
     /// Seconds from the use.
     pub time: f32,
-    /// The shooter's bone then, in the model's frame; the model's origin when its skeleton lacks
-    /// the bone.
+    /// The position of the shooter's bone at that time, in the model's frame, or the model's
+    /// origin when its skeleton lacks the bone.
     pub origin: [f32; 3],
 }
 
@@ -38,7 +34,7 @@ pub struct ShotEvent {
 pub struct ShotTimes {
     /// The animation's length in seconds: the use lasts that long.
     pub duration: f32,
-    /// Its first [`super::INTERRUPTIBLE`] event, where a mob's use ends (FACT `FUN_14078dfb0`).
+    /// Its first [`super::INTERRUPTIBLE`] event, where a mob's use ends (`FUN_14078dfb0`).
     pub interruptible: Option<f32>,
     /// Its shot events, in time order.
     pub shots: Vec<ShotEvent>,
@@ -70,8 +66,7 @@ impl CreatureShots {
 
     /// Reads, for each prefab of `prefabs` with a skeleton and an animation set ([`super::Prefab::rig`])
     /// and each ability of its brain's sequences that is a shooter in `prefabs`, the first
-    /// animation of the shooter's state. A creature whose rig cannot be read, or an ability whose
-    /// state the set lacks or whose animation cannot be read, is left out.
+    /// animation of the shooter's state.
     #[must_use]
     pub fn load(install: &Install, prefabs: &Prefabs) -> Self {
         let mut by = BTreeMap::new();

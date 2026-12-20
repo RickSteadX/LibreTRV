@@ -1,29 +1,4 @@
-//! The Sundered Uplands' helical stone ramps (design wg2 section 4, unit G2; the connectors survey,
-//! section 6): the only terrain that joins the floor to the slab. Each is a helicoid of giantlands
-//! stone standing in a round shaft cut through the slab, climbing from the floor to a head about
-//! six blocks over the plate tops.
-//!
-//! - **Where** (OBSERVED: 45 of 47 wholly giantlands 128-cells hold exactly one, none holds two):
-//!   one per world-aligned [`CELL`], its axis anywhere in the cell with its disc ([`Helix::disc`],
-//!   the radius plus 2) inside it, so a column reads its own cell's ramp only. A cell keeps its
-//!   ramp where the disc lies in giantlands zones (INFERRED: no official disc reaches another
-//!   zone), off the spawn's plateau and off the starting hexes' shrine points (ours). Lots keep off
-//!   the discs ([`reserved`]); dungeons ignore them, their cells going over everything (OBSERVED:
-//!   15 of 80 official ramps meet a prefab).
-//! - **Shape** (OBSERVED-fitted, 70 clean ramps): outer radius 8.5 to 14 and twist 6.8 to 10.2
-//!   degrees a block of rise, each about uniform and independent; either hand; any phase. The
-//!   tread is 1.5 either side of the mid-surface, tapering elliptically to the rim and to the open
-//!   axis, its top and bottom jittered by up to half a block per column. The mid-surface ends a
-//!   little over y 134 (OBSERVED: the head is at 135 in 52 % of ramps, 133-136 in 76 %); below the
-//!   floor the ramp is buried.
-//! - **The shaft**: the slab is cut within 1.5 blocks inside the tread's rim (OBSERVED, the shaft
-//!   wall minus the rim's radius a median -1.48), so the tread's outer edge passes under the
-//!   plates and meets them at their height.
-//!
-//! A cell's ramp reads the zone layout, the recipe's starting hexes and the spawn only, never a
-//! height, a plan or a profile, so a settle or a planner may read it as safely as a compose (design
-//! wg2 3.9). It is decided once per cell and kept in the stamp memo; a column then does arithmetic:
-//! one distance and, inside the disc, one `atan2` and up to three turns.
+//! The Sundered Uplands' helical stone ramps: the only terrain that joins the floor to the slab.
 
 use libretrv_content::kiwi::Cell;
 
@@ -35,7 +10,7 @@ use crate::worldgen::mix;
 use crate::worlds::{Biome, ZoneRole};
 use crate::zones::{Hex, Placement};
 
-/// The side of the ramps' cells, in blocks, aligned on the world's origin (OBSERVED: the centres
+/// The side of the ramps' cells, in blocks, aligned on the world's origin (the centres
 /// modulo 128 leave an empty band 23-26 blocks wide across the multiples of 128).
 pub(crate) const CELL: i32 = 128;
 
@@ -43,21 +18,19 @@ pub(crate) const CELL: i32 = 128;
 const RADIUS: [f64; 2] = [8.5, 14.0];
 /// The twist's range, degrees of turn a block of rise (a turn rises 35 to 53 blocks).
 const TWIST: [f64; 2] = [6.8, 10.2];
-/// Half the tread's thickness, either side of its mid-surface (OBSERVED: 3 thick at 66 % of
+/// Half the tread's thickness, either side of its mid-surface (3 thick at 66 % of
 /// columns between r 3 and R - 4, 2 at 16 %, 4 at 17 %).
 const HALF: f64 = 1.5;
-/// How far in from the rim and out from the axis the tread thins (OBSERVED: mean thickness 1.6 at
+/// How far in from the rim and out from the axis the tread thins (mean thickness 1.6 at
 /// the rim, 3.0 six blocks in; about 2.1 at r 1).
 const TAPER_RIM: f64 = 5.0;
 const TAPER_AXIS: f64 = 2.0;
-/// The open axis's radius: no tread nearer (OBSERVED fill 0.006 at r < 1).
+/// The open axis's radius: no tread nearer (captured fill 0.006 at r < 1).
 const AXIS: f64 = 1.0;
 /// How far a column's tread top and bottom stray, either way.
 const JITTER: f64 = 0.5;
-/// The mid-surface's highest `y`: the head (OBSERVED, 1-3 columns reach the head's cell, so the
-/// end follows the mid-surface, not a flat cut). The survey's 134.0 puts the highest cell at 134
-/// or 135 about evenly; a quarter block more makes 135 the mode at about 80 %, as the official
-/// heads have it (52 %, the rest mostly lower).
+/// The mid-surface's highest `y`: the head (1-3 columns reach the head's cell, so the
+/// end follows the mid-surface, not a flat cut).
 const HEAD: f64 = 134.25;
 /// The highest tread cell.
 const HEAD_CELL: i32 = 135;
@@ -67,22 +40,22 @@ const BURIED: f64 = 4.0;
 const SHAFT: f64 = 1.5;
 /// The disc's radius, this far outside the rim: what lots keep off and what lies in its cell.
 const DISC: f64 = 2.0;
-/// The plates' middle: a tread top from here up takes the plate's top cell (OBSERVED: tread tops
+/// The plates' middle: a tread top from here up takes the plate's top cell (tread tops
 /// at y >= 127 are grass or stone as the plate tops are).
 const PLATE_TOP: i32 = 127;
-/// How far a disc keeps from a starting hex's site and centre, where its shrine stands (ours: a
+/// How far a disc keeps from a starting hex's site and centre, where its shrine stands (a
 /// pad's footprint and its ramp).
 const SHRINE_CLEAR: f64 = 40.0;
 /// The lattice's salt, its key in the stamp memo.
 const SALT: u64 = 0x5EA1_4E11_C000_0128;
 /// The points on a disc's edge whose zones are read, and the turn between them: cos and sin of
-/// 360° / 32.
+/// 360 degrees / 32.
 const RING: usize = 32;
 const RING_STEP: [f64; 2] = [0.980_785_280_403_230_4, 0.195_090_322_016_128_25];
 
-/// A ramp: its axis, its radius, its twist in degrees a block, its hand (1: the angle grows with
-/// `y`; -1), its phase (the mid-surface's `y` at angle 0, modulo a turn's rise) and the salt of its
-/// columns' jitter.
+/// A ramp: its axis, its radius, its twist in degrees a block, and its hand (1 where the angle
+/// grows with `y`, else -1). Then its phase (the mid-surface's `y` at angle 0, modulo a turn's
+/// rise), and the salt of its columns' jitter.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct Helix {
     pub(crate) centre: [f64; 2],
@@ -116,7 +89,7 @@ pub(crate) fn reserved(ctx: &GroundCtx<'_>, low: [i32; 2], high: [i32; 2]) -> bo
 }
 
 impl Helix {
-    /// The cell `cell`'s candidate in the world of the ground seed `seed` (connectors survey 6.1).
+    /// The cell `cell`'s candidate in the world of the ground seed `seed`.
     fn drawn(seed: u64, cell: [i32; 2]) -> Self {
         let lattice = Lattice {
             cell: CELL,
@@ -183,10 +156,10 @@ impl Helix {
         giantlands(self.centre[0], self.centre[1])
     }
 
-    /// The solid runs of its treads in the block column `(x, z)` over a floor at `floor`, rising:
-    /// each turn of the mid-surface that crosses the column, from `floor - 4` to the head, gives the
-    /// cells between its jittered bottom and top, above the floor and at the head's cell at most.
-    /// Where more than three turns would show (a floor under about y 30), the highest three.
+    /// The solid runs of its treads in the block column `(x, z)` over a floor at `floor`, rising.
+    /// Each turn of the mid-surface that crosses the column, from `floor - 4` to the head, gives
+    /// the cells between its jittered bottom and top. They lie above the floor and at the head's
+    /// cell at most.
     pub(crate) fn treads(&self, x: i32, z: i32, floor: i32) -> [Option<(i32, i32)>; 3] {
         let mut runs = [None; 3];
         let [dx, dz] = self.offset(x, z);

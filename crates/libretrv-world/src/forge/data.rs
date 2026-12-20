@@ -38,12 +38,12 @@ pub struct DeconstructLog {
 }
 
 /// The official star gains: by stat and rarity, what a roll's 5-star value is over its 0-star value
-/// (0x100 field 8's field 9 over field 8, OBSERVED).
+/// (0x100 field 8's field 9 over field 8, seen).
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct StarGains(BTreeMap<(StatKind, i64), f64>);
 
 impl StarGains {
-    /// The ratio of `kind` at `rarity`, where the goldens show one.
+    /// The ratio of `kind` at `rarity`, where the captures show one.
     #[must_use]
     pub fn of(&self, kind: StatKind, rarity: i64) -> Option<f64> {
         self.0.get(&(kind, rarity)).copied()
@@ -85,7 +85,7 @@ pub struct GemLevels {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum GemChance {
-    /// The level's own, times a booster's (the install).
+    /// The level's own, times a booster's.
     Install,
     /// Every try succeeds.
     Always,
@@ -116,10 +116,6 @@ const FORGE_YAML: &str = include_str!("../../../../data/forge.yaml");
 
 impl ForgeData {
     /// The data file built into the binary.
-    ///
-    /// # Panics
-    ///
-    /// Never: the forge's test reads it.
     pub fn builtin() -> &'static Self {
         static BUILTIN: LazyLock<ForgeData> =
             LazyLock::new(|| ForgeData::parse(FORGE_YAML).expect("built-in forge data"));
@@ -127,10 +123,6 @@ impl ForgeData {
     }
 
     /// The data of the file's text.
-    ///
-    /// # Errors
-    ///
-    /// A [`DataError`] for a text that does not parse.
     pub fn parse(text: &str) -> Result<Self, DataError> {
         serde_norway::from_str(text).map_err(|error| DataError(format!("forge.yaml: {error}")))
     }

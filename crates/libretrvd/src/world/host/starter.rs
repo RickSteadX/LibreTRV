@@ -1,20 +1,4 @@
-//! The tutorial's starter class pick (account.md N3, tutorial.md T5).
-//!
-//! A new account that begins in the tutorial (`world.tutorial`) enters its tutorial world owning
-//! no class: it shows the configured starter class at level 0 with 0x14 f3 true, and the client
-//! opens its class picker on the `PLAYERCLASS` book when the golden thread tracks the `starterclass`
-//! step (FACT `FUN_1403c28e0`; OBSERVED, the new-account capture's entry). The pick comes as one
-//! batch on the own 0x14 (field 4 = 10, OBSERVED 00:27.449):
-//!
-//! | Client event | Answer |
-//! |---|---|
-//! | `UnlockStarterClass (string product)`, `PLAYERCLASS_<class>` | the class granted, as a class row (so its `PLAYERCLASS_*` entitlement in 0xA6 f8), with its featured loadout, the class file's starter weapon at class x 6 + 3; for the class shown already, the own entity's change (the class owned, f3 false) |
-//! | `SetClass (int class, uint)` | the class switch as any (`crate::world::game`), whose update tells the class owned and f3 false |
-//! | `SetStarterClassSelected ()` | the golden thread's `starterclass` step completes ([`Event::StarterClassChosen`]) |
-//!
-//! Any class of the class table is taken (ours: trvd's `PLAYERCLASS` book lists every class; the
-//! official book is masked in the capture, and the free class coin offered five). An account
-//! that owns a class already is refused: the pick is made once.
+//! The tutorial's starter class pick (account.md N3).
 
 use libretrv_store::Store;
 use libretrv_world::SessionId;
@@ -42,8 +26,8 @@ pub(crate) enum StarterRefusal {
 }
 
 impl WorldHost {
-    /// `session`'s player's `UnlockStarterClass (product)` (module docs): the class `product`
-    /// names granted while it waits for its pick, the own entity told.
+    /// `session`'s player's `UnlockStarterClass (product)`: the class `product`
+    /// names granted while it waits for its pick, the player's own entity told.
     pub(crate) fn unlock_starter_class(
         &mut self,
         store: &mut Store,
@@ -66,9 +50,9 @@ impl WorldHost {
             .player_profile(store, session)
             .ok_or(StarterRefusal::NotInWorld)?;
         let ids = self.own_ids(self.members[&session].entity);
-        // The class's featured loadout, its starter weapon in its empty weapon slot (OBSERVED: the
+        // The class's featured loadout, its starter weapon in its empty weapon slot (the
         // pick's zeroed class frame left `starterweapon_candybarbarian` at slot 33, class x 6 + 3,
-        // the face slot empty; FACT the class file names that one starter item).
+        // the face slot empty; the class file names that one starter item).
         let weapon = self.starter_weapon(class);
         match self
             .registry
@@ -84,10 +68,7 @@ impl WorldHost {
         }
         info!(account = %account, class = key, "a new player picked its starter class");
         // The pick's `SetClass` tells the class owned, f3 false, in its switch's update, as the
-        // official class frame did (OBSERVED: no update between the pick and it). A pick of the
-        // class shown already switches nothing, so it is told here. Telling a pick of another
-        // class here would show the shown class owned first, and the client's HUD then kept its
-        // name (OBSERVED on the rig).
+        // official class frame did (no update between the pick and it).
         if self.classes.wire(class) == Some(before.active_class) {
             self.show_unlocked(store, session, (&before, &ids), (&[], &[]), false);
         }
@@ -95,7 +76,7 @@ impl WorldHost {
     }
 
     /// `session`'s player's `SetStarterClassSelected ()`: its golden thread's `starterclass` step
-    /// completes once it owns a class (module docs).
+    /// completes once it owns a class.
     pub(crate) fn starter_class_selected(&mut self, store: &mut Store, session: SessionId) {
         let Some(account) = self.members.get(&session).map(|member| member.account) else {
             return;

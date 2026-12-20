@@ -1,10 +1,7 @@
-//! An account's collections end to end: a new account's 0x1BC lists only what the game gives
-//! every player; an admin's `collection.grant`
-//! reaches the player at once and is stored, so the next entry holds it too; `collection.remove`
-//! deletes it, a default cannot be removed, and a prefab trvd does not give is refused. An
-//! admin's all-collections switch (`account.collections`) owns every collectable at once, power
-//! rank included, through a rejoin, and turned off leaves the account's own rows; each turn is
-//! audited. Every value is made up (the synthetic builder's two mounts, `_1` the default).
+//! An account's collections end to end. A new account's 0x1BC lists only what the game gives
+//! every player. An admin's `collection.grant` reaches the player at once and is stored, so the
+//! next entry holds it too. `collection.remove` deletes it, a default cannot be removed, and a
+//! prefab trvd does not give is refused.
 
 mod support;
 
@@ -84,7 +81,7 @@ fn mounts(body: &[u8]) -> Vec<Val> {
     owned.clone()
 }
 
-/// The 0x1BC of the own entity `player` entered with.
+/// The 0x1BC of the player's own entity `player` entered with.
 fn entered(player: &Player) -> Vec<u8> {
     let blob = player.loaded.field(2).unwrap().value.as_bytes().unwrap();
     let entity = EntityView::parse(blob).unwrap();
@@ -92,7 +89,7 @@ fn entered(player: &Player) -> Vec<u8> {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_new_account_owns_the_defaults_and_a_grant_is_seen_stored_and_removed() {
+async fn new_account_owns_defaults() {
     let harness = Harness::start().await;
     let id = harness.allow_and_skip(GLYPH, "Zq Collections").await;
     let account = || AccountRef::Id(AccountId(id));
@@ -114,7 +111,7 @@ async fn a_new_account_owns_the_defaults_and_a_grant_is_seen_stored_and_removed(
     let player = enter(&harness, GLYPH, EMAIL, 1).await;
     assert_eq!(mounts(&entered(&player)), [Val::Str(mount(1))]);
 
-    // A grant is seen at once: an update of the own entity with its collections.
+    // A grant is seen at once: an update of the player's own entity with its collections.
     let mut player = player;
     let granted: CollectionReport = admin.call_as(&change(&mount(2), true)).await.unwrap();
     assert_eq!((granted.online, granted.changed), (true, vec![mount(2)]));
@@ -157,7 +154,7 @@ async fn a_new_account_owns_the_defaults_and_a_grant_is_seen_stored_and_removed(
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn the_all_collections_switch_owns_everything_at_once_and_earned_keeps_the_rows() {
+async fn all_collections_switch() {
     let harness = Harness::start_with(Options {
         world_content: Some(bonus_content()),
         ..Options::default()
@@ -276,7 +273,7 @@ fn starred_badges(body: &[u8]) -> Vec<(u64, String)> {
 /// place after a fresh entry: the HUD tracker and the Journal read 0x1BC f15 f2 in rising
 /// position, and a swap of a badge that is no favourite fails.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_starred_badge_stays_first_after_reentry() {
+async fn starred_badge_stays_first() {
     use libretrv_codec::{Blob, RawMessage};
     use libretrvd::world::content::PlayerBuilder;
     use libretrvd::world::net_event::{self, Param};

@@ -1,17 +1,19 @@
-# Club fixtures (libretrv_world::club_fixtures): what a club buys, places and rents, and what each tier gives the
-# members whose primary club it is. Every value is FACT, from the 103-475 install, unless it is marked: each
-# fixture prefab's 0x332 (minimum level f0; per tier the Clubit cost f0, the weekly rent f2 and the blueprint f3;
-# KFixtureType f4) and its tiers' effect prefabs `abilities/fixture/<name>_effect_N` (0x110 f4: stat, operation,
-# amount, label, flags). The generators' upkeep modifiers are their tiers' `UpkeepMod` bonus (f4).
+# Club fixtures (libretrv_world::club_fixtures): what a club buys, places and rents, and what each
+# tier gives the members whose primary club it is. Every value is from the 103-475 install, unless
+# it is marked. That covers each fixture prefab's 0x332 (minimum level f0; per tier the Clubit cost
+# f0, the weekly rent f2 and the blueprint f3; KFixtureType f4). It also covers its tiers' effect
+# prefabs `abilities/fixture/<name>_effect_N` (0x110 f4: stat, operation, amount, label, flags). The
+# generators' upkeep modifiers are their tiers' `UpkeepMod` bonus (f4).
 #
 # KFixtureType: 0 Base, 1 Combat, 2 Utility, 3 Ultimate, 4 Event.
 #
-# `level` is the fixture's 0x332 f0 on the `club/levels` row scale. A club of level L reads row L + 1 (INFERRED,
-# research3: a level-0 club already holds row 1's places, 2 Base and 1 Event).
+# `level` is the fixture's 0x332 f0 on the `club/levels` row scale. A club of level L reads row L +
+# 1: a level-0 club already holds row 1's places, 2 Base and 1 Event.
 
-# The `club/levels` row that opens each place, per KFixtureType and in place order (WIKI's slot table: L1 Base 1
-# and 2, L2 Combat 1, L3 Utility 1, L4 Combat 2, L5 Ultimate 1, L6 Utility 2, L7 Combat 3, L8 Utility 3, L9 Combat
-# 4, L10 Ultimate 2). The Event place is open from row 1 (OBSERVED: every new club's record lists it).
+# The `club/levels` row that opens each place, per KFixtureType and in place order. Wiki's slot
+# table: L1 Base 1 and 2, L2 Combat 1, L3 Utility 1, L4 Combat 2, L5 Ultimate 1, L6 Utility 2. Then
+# L7 Combat 3, L8 Utility 3, L9 Combat 4, L10 Ultimate 2. The Event place is open from row 1 (every
+# new club's record lists it).
 places:
   - [1, 1]
   - [2, 4, 7, 9]
@@ -19,24 +21,26 @@ places:
   - [5, 10]
   - [1]
 
-# The fixtures every club owns from its start, in 0x330 slots 0 and 1 (OBSERVED, two new clubs' worlds).
+# The fixtures every club owns from its start, in 0x330 slots 0 and 1 (two new clubs' worlds).
 starting: [placeable/fixture/adventure, placeable/fixture/vault]
 
-# The Clubit vault's cap by the Trovian Clubit Union's tier, -1 for none (FACT the Union's description; OBSERVED
+# The Clubit vault's cap by the Trovian Clubit Union's tier, -1 for none (the Union's description; seen
 # 3,000 in a new club and -1 in a club whose Union is at T3).
 vault_caps: [3000, 9000, -1]
 
-# What the Clubit Stand pays the vault once a day by the market's tier (FACT `market_bonus_N` 0x34A; OBSERVED 300 at
-# T3, logged as type 39). Once a day per club is INFERRED from the log (one type-39 line a day).
+# What the Clubit Stand pays the vault once a day by the market's tier (`market_bonus_N` 0x34A). It
+# pays 300 at T3, logged as type 39. Once a day per club is a guess from the log's one type-39 line
+# a day.
 stand: [100, 200, 300]
 
-# Each fixture: `kind` its KFixtureType, `blueprint` the stem of its tiers' blueprints (`<stem>_0N.blueprint`),
-# `sold` false for one no fixture merchant sells (OBSERVED: the merchants' catalogs; WIKI "not available"),
-# `stats` per tier, `effects` per tier the effect beyond stats its members wear (the flask's consume listener,
-# `abilities/fixture/flask_effect_N`: a charge back on 1, 2 or 3 % of drinks, FACT inst), `upkeep` the generators'
-# {types, factors}. The fixtures without stats act elsewhere or not yet: the dormitory and the Rally through the heroes
-# (part F), the market through the stand and its merchants (data/merchants.yaml), the spotlight's beams and the
-# stable's leashes as switches (not built).
+# Each fixture: `kind` its KFixtureType, `blueprint` the stem of its tiers' blueprints
+# (`<stem>_0N.blueprint`). `sold` is false for one no fixture merchant sells (the merchants'
+# catalogs; wiki "not available"). `stats` per tier. `effects` per tier is the effect beyond stats
+# its members wear (the flask's consume listener, `abilities/fixture/flask_effect_N`: a charge back
+# on 1, 2 or 3 % of drinks, inst). `upkeep` is the generators' {types, factors}. The fixtures
+# without stats act elsewhere or not yet. The dormitory and the Rally act through the heroes, the
+# market through the stand and its merchants (data/merchants.yaml). The spotlight's beams and the
+# stable's leashes act as switches (not built).
 fixtures:
   - {prefab: placeable/fixture/vault, kind: 0, level: 1, costs: [0, 1000, 5000], rents: [0, 0, 0], blueprint: fixtures/fixture_vault, sold: false}
   - {prefab: placeable/fixture/adventure, kind: 0, level: 1, costs: [0, 2500, 10000], rents: [0, 0, 0], blueprint: fixtures/fixture_adventure, sold: false}
@@ -156,7 +160,7 @@ fixtures:
     stats:
       - [[33, 1, 5.0, gem1fixturemods, 51]]
       - [[33, 1, 10.0, gem2fixturemods, 51]]
-      # FACT: the install's T3 effect keeps T2's label.
+      # The install's T3 effect keeps T2's label.
       - [[33, 1, 20.0, gem2fixturemods, 51]]
   - prefab: placeable/fixture/flask
     kind: 3

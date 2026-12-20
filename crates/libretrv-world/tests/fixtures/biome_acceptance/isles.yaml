@@ -1,7 +1,7 @@
-# Acceptance statistics of the Lost Isles (design wg2 section 6.3; the isles unit). OBSERVED values of the capture of
-# 2026-11-26 (biome/pirate01, eleven worlds; survey-pirate sections 2 and 5), metric names as the wg2 toolkit's or the
+# Acceptance statistics of the Lost Isles (the isles family): captured values
+# (biome/pirate01, eleven worlds), metric names as the capture toolkit's or the
 # family's own (adventure::shapes::isles::tests). Statistics only: no column, map or position. The coast's profile
-# needs border columns the harness does not sample: the toolkit checks it (survey-pirate 5, coast.py).
+# needs border columns the harness does not sample: the toolkit checks it (coast.py).
 #
 # quick: per-column rules that hold on any sample, checked by the default `cargo test`.
 # full: distributions over the full sample, 4 seeds (TRV_BIOME_FULL=1).
@@ -18,7 +18,7 @@ pirate01:
     # Away from islands and other zones the ground is the two floors and the walls between them, y 18 to 46 (far
     # field: 0.1 % at 47-59).
     open_sea_floor_pct: {official: 99.9, min: 99.5, where: "no island's flank, >= 40 from other zones"}
-    # No hills: land tops 65 and up are prefabs or border blends (survey 2.5).
+    # No hills: land tops 65 and up are prefabs or border blends.
     top_over_64_pct:    {official: 0, max: 0, within: 40}
     layers_major:       {official: [98.8], tol: [">= 98"]}
   full:

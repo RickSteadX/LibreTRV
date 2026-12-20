@@ -1,10 +1,8 @@
 //! Worley cells over a jittered lattice ([`Lattice`]: one feature point per square), as the
-//! surveys specify them (spires' channels `F2 − F1` on a 150-block lattice, jitter 0.9; dragon's
-//! facets, the feature point of the cell holding a column, on a jittered grid): the distances to
-//! the nearest and second nearest points, and the nearest one's square and place. The exe's
-//! Poisson Worley (`crate::zones`' weighted-zone pick) gives only the nearest id in its own
-//! units, so this works on the toolbox's lattice instead. Exact: squares further out are read
-//! until none can hold a nearer point.
+//! surveys specify them. Spires' channels are `F2 - F1` on a 150-block lattice, jitter 0.9.
+//! Dragon's facets are the feature point of the cell holding a column, on a jittered grid. The
+//! cells give the distances to the nearest and second nearest points, and the nearest one's
+//! square and place.
 
 use super::lattice::Lattice;
 
@@ -17,7 +15,6 @@ pub(crate) struct Cells {
     pub(crate) f2: f64,
     /// The square of the nearest point (its draws from 2 up are the cell's own values).
     pub(crate) cell: [i32; 2],
-    /// The nearest point.
     pub(crate) point: [f64; 2],
 }
 
@@ -82,7 +79,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_nearest_two_points_are_those_a_wide_search_finds() {
+    fn nearest_two_match_wide_search() {
         for jitter in [0.0, 0.5, 0.9, 1.0] {
             let lattice = Lattice {
                 cell: 150,

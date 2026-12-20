@@ -1,45 +1,45 @@
-# The Geode caves (plan §1.3), G1's file: wire, respawn point, arrival points, scenario, zone strings per cave, services, 0x804, Pell, placement, hub settle, transfer, the map manifest, exits.
-# One owner (G1); read by libretrv-world's geode::data. Marks per value: FACT (exe, install, wire bytes) |
-# OBSERVED (the 2026-12 cave captures) | WIKI | ARCHIVE | INFERRED | ours. Prefab facts are named, never copied.
-src: entry.md §1-7, hub-flow.md §2-5, gap-2-6 §3 §11, gap-2-4 §8-11, gap-1-12 §7-9, plan §2 G1
+# The Geode caves: wire, respawn point, arrival points, scenario, zone strings per cave, services, 0x804, Pell,
+# placement, hub settle, transfer, the map manifest, exits; read by libretrv-world's geode::data. Prefab facts are
+# named, never copied.
+src: the Geode cave entry and hub captures; the rest chosen here
 
 wire:
-  world_type: 16           # FACT the exe's world types (0x1413455C0): 16 Discovery; OBSERVED transfer f4, info f4
-  info: {f5: 3, f7: 32}    # OBSERVED NM_WORLD_INFO {4: 16, 5: 3, 7: 32}, no f6 (six of six)
-  transfer: {f1: 1, f2: 1} # OBSERVED WORLD_TRANSFER f1 and f2 both ways between the geode hub and a cave
+  world_type: 16           # The exe's world types (0x1413455C0): 16 Discovery
+  info: {f5: 3, f7: 32}    # Seen NM_WORLD_INFO {4: 16, 5: 3, 7: 32}, no f6 (six of six)
+  transfer: {f1: 1, f2: 1} # Seen WORLD_TRANSFER f1 and f2 both ways between the geode hub and a cave
 
-respawn_point: [31, 217, 31]  # OBSERVED WORLD_DATA f15 and respawn_controller 0x18E f3 as floats (six of six)
+respawn_point: [31, 217, 31]  # Seen WORLD_DATA f15 and respawn_controller 0x18E f3 as floats (six of six)
 
 arrival:
-  fresh: {at: [32.5, 217.001, 31.5], yaw: 0.0}  # OBSERVED the first own position of a made cave (C2, B2, A2)
-  joined: [[30.5, 217.001, 32.5], [32.5, 217.001, 30.5]]  # OBSERVED the joined arrivals (A1, C1, B1); the pick uniform, ours
+  fresh: {at: [32.5, 217.001, 31.5], yaw: 0.0}  # Seen the first own position of a made cave
+  joined: [[30.5, 217.001, 32.5], [32.5, 217.001, 30.5]]  # Seen the joined arrivals; the pick uniform
 
 scenario:
-  name: First Scenario     # OBSERVED scenario f0
+  name: First Scenario     # Seen scenario f0
   loot: [LootTable_GlobalDrops, LootTable_Cubits, LootTable_NPCType, LootTable_GlobalHarvesting,
-         LootTable_GlobalHoliday, LootTable_Pickups]  # OBSERVED scenario f1, in this order
-  f3: true                 # OBSERVED
-  hex: [115.0, 115.0]      # OBSERVED scenario f5
-  respawn: respawn_geode   # OBSERVED scenario f6's service and respawn_controller's 0x0 path end
-  f7: [300.0, 300.0]       # OBSERVED scenario f7
-  f9: 3                    # OBSERVED (the geode hub's 0), meaning UNKNOWN
-  f12: 1.0                 # OBSERVED
-  f22: 1                   # OBSERVED
-  f23: true                # OBSERVED
-  tiers: [tier1, tier2, tier3, tier4, tier5]  # OBSERVED scenario f24
-  f26: [0.0, 0.0]          # OBSERVED (the geode hub's [1, 1]), meaning UNKNOWN
-  f27: [0.0, 0.0]          # OBSERVED (the geode hub's [124, 124]), meaning UNKNOWN
+         LootTable_GlobalHoliday, LootTable_Pickups]  # Seen scenario f1, in this order
+  f3: true
+  hex: [115.0, 115.0]      # Seen scenario f5
+  respawn: respawn_geode   # Seen scenario f6's service and respawn_controller's 0x0 path end
+  f7: [300.0, 300.0]       # Seen scenario f7
+  f9: 3                    # Seen (the geode hub's 0), meaning unknown
+  f12: 1.0
+  f22: 1
+  f23: true
+  tiers: [tier1, tier2, tier3, tier4, tier5]  # Seen scenario f24
+  f26: [0.0, 0.0]          # Seen (the geode hub's [1, 1]), meaning unknown
+  f27: [0.0, 0.0]          # Seen (the geode hub's [124, 124]), meaning unknown
 
 world_data:
-  f1: 19                   # OBSERVED, as every world's
-  f13: true                # OBSERVED integer cell seeds
-  f14: 0                   # OBSERVED zone level (the geode hub's -1)
-  f25: 0                   # OBSERVED (the geode hub's -1)
-  # f28: the empty rating record, its eleven fields written whole (OBSERVED six of six)
+  f1: 19                   # As every world's
+  f13: true                # Seen integer cell seeds
+  f14: 0                   # Seen zone level (the geode hub's -1)
+  f25: 0                   # Seen (the geode hub's -1)
+  # f28: the empty rating record, its eleven fields written whole
   record: {f0: 1501.0, f2: -1, f4: 0.5, f5: -1, f6: -1, f7: 77, f8: -1, f9: -1, f10: 0}
 
-# The three caves, by letter. `portal` the geode hub's portal entity (OBSERVED 54, 60, 117); the strings are the
-# zone's (OBSERVED scenario f2's one zone, entry.md §3.2.1; FACT the install ships the paths named).
+# The three caves, by letter. `portal` the geode hub's portal entity (54, 60, 117); the strings are the
+# zone's.
 caves:
   a: {key: geode_cave_a, portal: 54, title: $Cave_A, biome: biome/geode_cave_a, music: Set_State_mus_geode_caves_A,
       lighting: prefabs/zonelighting/geode_cave_a, layers: [biome/gen/geode_cave_a_fixed, biome/gen/geode_cave_a],
@@ -51,54 +51,54 @@ caves:
       lighting: prefabs/zonelighting/geode_cave_c, layers: [biome/gen/geode_cave_c_fixed, biome/gen/geode_cave_c],
       fx: prefabs/zonefx/geode_cave_c, adventure: adventure/geode_cave_c, pell_z: 36.5}
 
-# The zone's fields every cave shares (OBSERVED six of six, entry.md §3.2.1).
+# The zone's fields every cave shares.
 zone:
-  loot: [LootTable_Geode]  # OBSERVED zone f10
-  f3: [0, 0]               # OBSERVED (the geode hub's [2, 2])
-  f4: 2                    # OBSERVED placement mode
-  colour: 0x303337ff       # OBSERVED zone f11
-  sprite: 23               # OBSERVED zone f13
-  on_map: true             # OBSERVED zone f14
-  clouds: None             # OBSERVED zone f18, the string
-  f19: 1                   # OBSERVED
-  f22: 2                   # OBSERVED
+  loot: [LootTable_Geode]  # Seen zone f10
+  f3: [0, 0]               # Seen (the geode hub's [2, 2])
+  f4: 2                    # Seen placement mode
+  colour: 0x303337ff       # Seen zone f11
+  sprite: 23               # Seen zone f13
+  on_map: true             # Seen zone f14
+  clouds: None             # Seen zone f18, the string
+  f19: 1
+  f22: 2
 
-# The geode hub's 26 services in its order, three replaced (OBSERVED entry.md §5.2, six of six).
+# The geode hub's 26 services in its order, three replaced.
 services:
-  respawn_rule: 2          # OBSERVED 0x18E f0 (as the hub's)
-  linked_portals: LinkedPortalService  # OBSERVED its 0x29C f0 a cleared map
-  portals: portalservice   # OBSERVED its 0xAC f0 a cleared bigmap
+  respawn_rule: 2          # Seen 0x18E f0 (as the hub's)
+  linked_portals: LinkedPortalService  # Seen its 0x29C f0 a cleared map
+  portals: portalservice   # Seen its 0xAC f0 a cleared bigmap
 
-# CommunityLeaderboardService 0x804 (OBSERVED entry.md §5.3, gap-2-6 §5).
+# CommunityLeaderboardService 0x804.
 leaderboard:
-  entity: 18               # OBSERVED the service's entity, the fill's
-  fill_at_world_s: 30.6    # OBSERVED a made cave's fill, frames 440-490
-  ranks_after_ms: [40, 160]   # OBSERVED f1 [1] and [2] after the reset to [0]
-  open_after_ms: [1000, 1100] # OBSERVED {f2 true, f3 reset [0, 1, 2]} after those
+  entity: 18               # Seen the service's entity, the fill's
+  fill_at_world_s: 30.6    # Seen a made cave's fill, frames 440-490
+  ranks_after_ms: [40, 160]   # Seen f1 [1] and [2] after the reset to [0]
+  open_after_ms: [1000, 1100] # Seen {f2 true, f3 reset [0, 1, 2]} after those
 
 pell:
-  prefab: npc/pebble_pell  # OBSERVED; FACT the install's prefab
-  id: 41                   # OBSERVED the first spawn of every cave
-  cell: [16, 208, 32]      # OBSERVED
-  at: [29.5, 217.0]        # OBSERVED x and y; z per cave (`pell_z`)
-  settled_y: 217.001007    # OBSERVED y in joined caves
+  prefab: npc/pebble_pell  # The install's prefab
+  id: 41                   # Seen the first spawn of every cave
+  cell: [16, 208, 32]
+  at: [29.5, 217.0]        # Seen x and y; z per cave (`pell_z`)
+  settled_y: 217.001007    # Seen y in joined caves
 
 placement:
-  join_window_s: 840       # INFERRED gap-2-6 §3, §11: T in (821, 889]
-  skip_last_left: true     # INFERRED gap-2-6 §11: C2 and B2 fit both rules
-  players: 14              # ours (owner question 3's default)
-  list_len: 21             # OBSERVED own 0x2F0 f0, 21 world ids, the newest last
+  join_window_s: 840       # Inferred: T in (821, 889]
+  skip_last_left: true     # Inferred: C2 and B2 fit both rules
+  players: 14
+  list_len: 21             # Seen own 0x2F0 f0, 21 world ids, the newest last
 
 hub_settle:
-  stamp_after_ms: [26, 73] # OBSERVED own 0x2F0 f1 f2 after the begin (hub-flow §3)
-  send_after_ms: [75, 128] # OBSERVED the frame after the begin's tick
+  stamp_after_ms: [26, 73] # Seen own 0x2F0 f1 f2 after the begin
+  send_after_ms: [75, 128] # Seen the frame after the begin's tick
 
 transfer:
-  after_ms: [169, 310]     # OBSERVED WORLD_TRANSFER after the begin (six of six)
-  touch_before_s: [0.21, 0.24]  # OBSERVED a made cave's 0x2F0 f1 f2 before the entry frame
+  after_ms: [169, 310]     # Seen WORLD_TRANSFER after the begin (six of six)
+  touch_before_s: [0.21, 0.24]  # Seen a made cave's 0x2F0 f1 f2 before the entry frame
 
 exits:
-  death_ms: [124, 142]     # OBSERVED WORLD_TRANSFER after the death frame (gap-2-4 §9)
+  death_ms: [124, 142]     # Seen WORLD_TRANSFER after the death frame
 
 map:
-  manifest_cells: 64       # OBSERVED the manifest: the first 64 of the 192-cell spiral around the arrival column
+  manifest_cells: 64       # Seen the manifest: the first 64 of the 192-cell spiral around the arrival column

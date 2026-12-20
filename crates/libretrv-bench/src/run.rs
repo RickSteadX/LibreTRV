@@ -1,11 +1,4 @@
-//! `trv-bench run`, the sweep, in the driver's scope tools/bench.sh
-//! made. It puts the slice at idle weight, reads its own caps back and takes the run's lock, then
-//! runs each column of the profile on a fresh trvd in a unit of its own: worlds and accounts
-//! made, a fresh idle baseline, pre-explore of tier ground, the ladder of steps (ramp, warm-up,
-//! steady window, judgement) with at most one refining step after a recovery wait, the logout, a
-//! used idle baseline and trvd's stop. Each phase is a line of steps.jsonl, each second a line of
-//! the column's samples.jsonl as it comes. A signal, the time cap or an abort ends the run the same
-//! way: the players log out, trvd stops, the lock goes, and what was measured stays.
+//! `trv-bench run`, the sweep, running in the driver scope that tools/bench.sh created.
 
 use std::collections::BTreeMap;
 use std::net::SocketAddr;
@@ -93,7 +86,6 @@ pub struct Phase {
     pub kind: Kind,
     pub worlds: usize,
     pub players: usize,
-    /// A step's judgement.
     pub judgement: Option<Judgement>,
     /// A step's `unsettled`, `after-overload`, `early-stop` or `not-recovered`, a step or setup
     /// not started for the time cap's `past-cap`; a stop's end.
@@ -296,7 +288,7 @@ struct Driver {
     options: Options,
     windows: Windows,
     run: RunFolder,
-    /// The run's stamp, which names its units, and the driver's scope's cgroup.
+    /// The run's stamp, which is used in its unit names, and the cgroup of the driver's scope.
     stamp: String,
     bench_cgroup: PathBuf,
     keys: FramingKeys,
@@ -369,8 +361,9 @@ impl Driver {
         served
     }
 
-    /// The preflight before a column, past what the run holds itself: its own units and lock, and
-    /// the CPU pressure its last column left, which each step's contended rule judges instead.
+    /// Runs the preflight before a column, ignoring what the run itself holds: its own units and
+    /// lock, and the CPU pressure left by its previous column, which each step's contended rule
+    /// judges instead.
     fn preflight(&mut self) -> Result<()> {
         let options = &self.options;
         let (root, ports) = (&options.root, options.ports);
@@ -610,8 +603,6 @@ impl Driver {
 
     /// One step: its players added, or for a refining step logged out and trvd given time to
     /// recover; the warm-up; the steady window; the judgement, an early stop cutting either.
-    /// `counts` are the players joined and the failed logins counted before it, both brought up
-    /// to date. Gives the outcome; none when trvd did not recover.
     async fn step(
         &mut self,
         swarm: &mut Swarm,
@@ -744,8 +735,8 @@ impl Driver {
     }
 
     /// Waits up to 60 s for trvd to recover: under 100 items waiting, the store under 80 % busy
-    /// and no frame waiting in any lane, by trvd's own numbers of that second, each for 5 of the
-    /// sampler's seconds running.
+    /// and no frame waiting in any lane. These go by trvd's own numbers of that second, each for
+    /// 5 of the sampler's seconds running.
     async fn recover(&self, sampler: &Sampler) -> Result<bool> {
         let (began, mut running, mut seen) = (Instant::now(), 0, None);
         while began.elapsed() < RECOVERY {
@@ -911,9 +902,8 @@ async fn timed<T: DeserializeOwned>(
 }
 
 /// The ground of the world `world` of a column of `series` as trvd makes it, from the same tier
-/// and seed ([`world_params`]), for the rays' stops ([`Walk::rays`]) and the ground walkers'
-/// height ([`Walk::ground`]); none for a flat world or without either. Its zones and heights are
-/// all they read, so its fixed parts are blank.
+/// and seed ([`world_params`]). It is for the rays' stops ([`Walk::rays`]) and the ground
+/// walkers' height ([`Walk::ground`]). None for a flat world or without either.
 fn ground_of(
     series: Series,
     world: usize,
@@ -985,19 +975,18 @@ async fn account(
     Ok(account.id)
 }
 
-/// The fight profile's mob: the hub's fae, which every install's `!spawn` builds.
+/// The mob for the fight profile: the hub's fae, which `!spawn` can build on every install.
 const FIGHT_MOB: &str = "fae";
-/// A fighter is given 5 more mobs beside it when it sees fewer than 2 alive within 24 blocks,
-/// looked at every 5 s.
+/// A fighter gets 5 more mobs next to it when it sees fewer than 2 alive within 24 blocks,
+/// checked every 5 s.
 const FIGHT_FEW: usize = 2;
 const FIGHT_REACH: f32 = 24.0;
 const FIGHT_CHECK: Duration = Duration::from_secs(5);
-/// The fighters stand on a ring this far round the spawn.
+/// Radius of the ring around the spawn on which the fighters are placed.
 const FIGHT_RING: f32 = 12.0;
 
-/// The fighters of `world` ([`Profile::fighters`]): a puppet of each of `accounts`, shown to the
-/// players, on a ring round the spawn, fighting the fae it spawns beside it, supplied with more
-/// every 5 s until the task ends. Errors end it, and the steps then measure no fight.
+/// The fighters of `world` ([`Profile::fighters`]): one puppet per account in `accounts`,
+/// visible to the players and placed on a ring around the spawn.
 async fn fight(socket: PathBuf, accounts: Vec<AccountId>, world: WorldId) -> Result<()> {
     let mut admin = ready(&socket).await?;
     let mob = MobName::new(FIGHT_MOB.to_owned())?;

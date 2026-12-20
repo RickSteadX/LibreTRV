@@ -1,8 +1,6 @@
 //! Map parity against the real client: the zone the 103-457 client gave each cell of a world
 //! trvd made, logged with gdb on `FUN_140947320` with the world map open
-//! (`tests/fixtures/map_parity`), against [`libretrv_world::zones::ZoneLayout::zone_of`]. The
-//! fixtures hold only our own values: a tier's recipe, a seed, the cells' axial coordinates and
-//! the zone indices in the world definition's zone-list order.
+//! (`tests/fixtures/map_parity`), against [`libretrv_world::zones::ZoneLayout::zone_of`].
 
 use std::fs;
 use std::path::Path;
@@ -56,7 +54,7 @@ fn read(path: &Path) -> Fixture {
 }
 
 #[test]
-fn the_port_gives_every_cell_the_zone_the_client_gave_it() {
+fn port_matches_client_zones() {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/map_parity");
     let mut paths: Vec<_> = fs::read_dir(&dir)
         .unwrap()

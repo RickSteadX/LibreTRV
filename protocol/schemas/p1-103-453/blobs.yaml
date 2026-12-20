@@ -26,13 +26,13 @@ ReflectionBody:
     = value & 7. Types: 0 zigzag varint; 1 varint; 2 f32, 4 bytes LE; 3 a varint in P1''s code (its comment says 8-byte
     int64); 4 varint length + bytes, a string when printable, else a nested struct; 6 varint length + opaque bytes; 7 8
     bytes LE in P1''s code (its comment says nested struct). Type 5 and a negative key make P1 give up.'
-  notes: 'P1 has this decoder but never calls it. INFERRED: the serializer behind .binfab files. P4''s reader (key = uleb128,
+  notes: 'P1 has this decoder but never calls it. Inferred: the serializer behind .binfab files. P4''s reader (key = uleb128,
     field = key >> 4, wt = key & 0xF) agrees on P1 types 2 and 4, swaps the signedness of types 0 and 1, and reads P1 types
     5 and 6 as payload-less markers; S7a should try both readings on a real WORLD_PLAYER_FULL_DATA.'
   cite: P1/src/utils/proto/proto.hpp:532-627; P4/utils/binfab_reader.py:6-12 (AallynReed/BetterTroveTools @ 2f9e1a853dc3392aca22ee8a6c75b05c16f340fb,
     MIT)
 ZlibReflectionBody:
-  layout: a zlib stream (RFC 1950 framing INFERRED; P1 only says zlib) whose inflated bytes are a ReflectionBody
+  layout: a zlib stream (RFC 1950 framing inferred; P1 only says zlib) whose inflated bytes are a ReflectionBody
   wraps: ReflectionBody
   transform: zlib
   notes: WORLD_PLAYER_FULL_DATA field 1.

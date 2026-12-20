@@ -1,10 +1,4 @@
-//! `DelveGround`: the delve's ground, grown region by region (plan §1.2; D1a geometry, D1b
-//! dressing). Region n (x from 832·n) holds one tier: a walk of 14 grid cells of 64³
-//! ([`walk`]), a room template placed on each in one of 8 orientations ([`templates`]; the dungeon
-//! archive's rooms in its tier's biome set ([`archive`], D1c), else [`fallback`]), the exit
-//! markers ([`chevrons`]) and the cells around them ([`cells`]). A region is made once, when first asked for, from the run's seed and its number
-//! alone, so region n is the same whatever was made before it; [`DelveGround::index`] gives what
-//! the other units need of it ([`GroundIndex`]), every cell from the placed template's anchors.
+//! Grows `DelveGround`, the delve's ground, region by region (geometry, then dressing).
 
 pub mod archive;
 pub mod cells;
@@ -35,7 +29,6 @@ use crate::error::WorldError;
 /// data/delves/ground.yaml. Its file holds each value's source.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
-#[allow(missing_docs)]
 pub struct GroundData {
     pub src: String,
     pub entry_columns: Vec<[i32; 2]>,
@@ -49,10 +42,9 @@ pub struct GroundData {
     pub god_strike: GodStrikeData,
 }
 
-/// ground.yaml `contract`: the openings every template meets (gap-1-8 §2).
+/// ground.yaml `contract`: the openings every template meets.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
-#[allow(missing_docs)]
 pub struct Contract {
     pub side: [i32; 2],
     pub floor_y: i32,
@@ -64,7 +56,6 @@ pub struct Contract {
 /// ground.yaml `filler`.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
-#[allow(missing_docs)]
 pub struct Filler {
     pub stone: u16,
     pub stone_below: i32,
@@ -75,7 +66,6 @@ pub struct Filler {
 /// ground.yaml `cells`.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
-#[allow(missing_docs)]
 pub struct CellRules {
     pub valued_kinds: Vec<u16>,
     pub start_two: f64,
@@ -86,7 +76,6 @@ pub struct CellRules {
 /// ground.yaml `chunk`.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
-#[allow(missing_docs)]
 pub struct ChunkRules {
     pub t_divisor: u32,
     pub t_max: u32,
@@ -97,7 +86,6 @@ pub struct ChunkRules {
 /// ground.yaml `start_variant`: the start family per run mode.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
-#[allow(missing_docs)]
 pub struct StartVariant {
     pub public: String,
     pub private: String,
@@ -106,7 +94,6 @@ pub struct StartVariant {
 /// ground.yaml `chevrons`.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
-#[allow(missing_docs)]
 pub struct ChevronData {
     pub square_shade: u8,
     pub default_tuple: [u8; 5],
@@ -120,14 +107,13 @@ pub struct ChevronData {
 /// ground.yaml `god_strike`.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
-#[allow(missing_docs)]
 pub struct GodStrikeData {
     pub kind: u16,
     pub data: u32,
     pub prefab: String,
 }
 
-/// The draws of the ground: splitmix64 of a counter (ours).
+/// The draws of the ground: splitmix64 of a counter.
 #[derive(Clone, Debug)]
 pub struct Dice(u64);
 
@@ -171,7 +157,7 @@ impl Dice {
     }
 }
 
-/// One number of `parts` (ours).
+/// One number of `parts`.
 #[must_use]
 pub fn hash(parts: &[u64]) -> u64 {
     parts.iter().fold(0x5DE1_7E00_D1A0_0001, |h, &p| {
@@ -179,8 +165,8 @@ pub fn hash(parts: &[u64]) -> u64 {
     })
 }
 
-/// How a tier's exits are marked: D2's tier plan says, from its path modifier (gap-2-7 §2;
-/// plan.yaml's `path_mods` `marker`, [`crate::delves::plan::marks`]).
+/// How a tier's exits are marked: the tier plan says, from its path modifier (plan.yaml's
+/// `path_mods` `marker`, [`crate::delves::plan::marks`]).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Marker {
@@ -193,7 +179,7 @@ pub enum Marker {
     Chroma,
 }
 
-/// The marker of region n (D2 plugs its tier plan in; [`DelveGround::with_marks`]).
+/// The marker of region n (the tier plan plugs in here; [`DelveGround::with_marks`]).
 pub type Marks = Arc<dyn Fn(u32) -> Marker + Send + Sync>;
 
 /// What of a delve's order its ground is made from.
@@ -256,9 +242,9 @@ impl Placement {
         self.orient.unplace([p[0] - o[0], p[1] - o[1], p[2] - o[2]])
     }
 
-    /// The cell it writes at the world cell `p` (light 0), its value in bits 27-28 of the kinds that
-    /// carry one, any other block's quarter turn turned with the room ([`Orient::yaw`]; air keeps
-    /// data 0); `None` where it writes nothing.
+    /// The cell it writes at the world cell `p` (light 0), its value in bits 27-28 of the kinds
+    /// that carry one. Any other block's quarter turn is turned with the room ([`Orient::yaw`]; air
+    /// keeps data 0). It is `None` where it writes nothing.
     #[must_use]
     pub fn cell_at(&self, p: [i32; 3], data: &GroundData) -> Option<Cell> {
         let o = self.origin;
@@ -341,10 +327,10 @@ impl Region {
     }
 }
 
-/// One block of a region as the other units need it (plan §D1a interface).
+/// One block of a region as the other modules need it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct BlockIndex {
-    /// Its room id, depth·256 + k (k 0-11 the path, 12 the lair); `None` for the start.
+    /// Its room id, depth * 256 + k (k 0-11 the path, 12 the lair); `None` for the start.
     pub room: Option<u32>,
     /// Its grid cell, region frame.
     pub cell: [i32; 3],
@@ -360,7 +346,7 @@ pub struct BlockIndex {
     pub out: Option<Face>,
     /// Its bits 27-28 value.
     pub value: u32,
-    /// Its 64³ box, both corners inside.
+    /// Its 64^3 box, both corners inside.
     pub bounds: ([i32; 3], [i32; 3]),
     /// Its room point, the tag-15 cell: the god strike's cell, the lair's respawn point.
     pub room_point: [i32; 3],
@@ -368,7 +354,7 @@ pub struct BlockIndex {
     pub slots: Vec<[i32; 3]>,
     /// Every slot anchor (tags 9, 10, 11, 14, 15, 16), in its family's order.
     pub anchors: Vec<(u8, [i32; 3])>,
-    /// Where its path mobs may be born (gap-1-8 §5.1): cave air over path (weight 4) or dirt
+    /// Where its path mobs may be born: cave air over path (weight 4) or dirt
     /// (weight 1), inside its box.
     pub homes: Vec<([i32; 3], u8)>,
 }
@@ -395,25 +381,22 @@ impl BlockIndex {
 /// The start block's slots.
 #[derive(Clone, Debug, PartialEq)]
 pub struct StartIndex {
-    /// The block.
     pub block: BlockIndex,
     /// The checkpoint's cell, its tag-14 anchor.
     pub checkpoint: Option<[i32; 3]>,
-    /// The deltalith and trophy slots, its tag-16 anchors (gap-1-8 §4.1).
+    /// The deltalith and trophy slots, its tag-16 anchors.
     pub slots: Vec<[i32; 3]>,
     /// The creature deltaliths' places, one a trophy slot (a tag-16 cell on a wall, nothing
     /// under it): the cell one out from its wall, down to the floor, and the step along the wall
-    /// to a pair's places. OBSERVED: all 4 runs' 39 creature deltaliths in front of a trophy, one
-    /// cell out and one down, a pair beside each other along the wall.
+    /// to a pair's places.
     pub creature_signs: Vec<([i32; 3], [i32; 3])>,
-    /// The other deltaliths' places: the tag-16 cells on the floor (OBSERVED: all 4 runs' 15).
+    /// The other deltaliths' places: the tag-16 cells on the floor (all 4 runs' 15).
     pub other_signs: Vec<[i32; 3]>,
 }
 
-/// The lair block's slots (gap-2-12 §1.2, gap-1-8 §4.2).
+/// The lair block's slots.
 #[derive(Clone, Debug, PartialEq)]
 pub struct LairIndex {
-    /// The block.
     pub block: BlockIndex,
     /// P, the lair controller's point: the tag-14 cell with ground under it.
     pub p: [i32; 3],
@@ -421,16 +404,16 @@ pub struct LairIndex {
     pub floating: Option<[i32; 3]>,
     /// The respawn point, its tag-15 cell.
     pub respawn: [i32; 3],
-    /// Deltaliths A to D: its tag-16 cells below the highest, from the highest down (OBSERVED
-    /// A y 15, B 14, C 13, D 12 in T01).
+    /// Deltaliths A to D: its tag-16 cells below the highest, from the highest down
+    /// (A y 15, B 14, C 13, D 12 in T01).
     pub deltaliths: Vec<[i32; 3]>,
-    /// The boss trophy: its highest tag-16 cell (OBSERVED y 29 in T01).
+    /// The boss trophy: its highest tag-16 cell (y 29 in captured tier T01).
     pub trophy: Option<[i32; 3]>,
     /// The centre of its cell.
     pub centre: [f32; 3],
 }
 
-/// What region n holds for the other units (plan §D1a): pure, made once.
+/// What region n holds for the other modules: pure, made once.
 #[derive(Clone, Debug, PartialEq)]
 pub struct GroundIndex {
     /// n.
@@ -439,7 +422,6 @@ pub struct GroundIndex {
     pub depth: u32,
     /// How its exits are marked.
     pub marker: Marker,
-    /// The start.
     pub start: StartIndex,
     /// The 12 path blocks, k 0 to 11.
     pub blocks: Vec<BlockIndex>,
@@ -534,7 +516,6 @@ impl DelveGround {
         self.run
     }
 
-    /// Its rooms.
     #[must_use]
     pub fn rooms(&self) -> &Arc<Rooms> {
         &self.rooms
@@ -546,7 +527,7 @@ impl DelveGround {
         &self.data
     }
 
-    /// Its block tier t (the chunk word is 16·t).
+    /// Its block tier t (the chunk word is 16 * t).
     #[must_use]
     pub fn tier(&self) -> u8 {
         self.tier
@@ -603,8 +584,7 @@ impl DelveGround {
 
     /// The plant prefab the cell at `(x, y, z)` is, by the body its column carries
     /// ([`crate::adventure::decorations::body_prefab`]): a dressing's resource plant
-    /// (`plant/geode_cave_*`, kind 63) or a room's; `None` for any other cell. Its break gives
-    /// that plant's loot tag (`prefabs/blocks/plants` f5).
+    /// (`plant/geode_cave_*`, kind 63) or a room's; `None` for any other cell.
     #[must_use]
     pub fn plant_at(&self, x: i32, y: i32, z: i32) -> Option<String> {
         if i64::from(self.cell(x, y, z).kind) != crate::garden::RESOURCE_PLANT_KIND {
@@ -615,10 +595,6 @@ impl DelveGround {
     }
 
     /// The map column at `origin`.
-    ///
-    /// # Errors
-    ///
-    /// [`WorldError::InvalidContent`] for an origin off the grid.
     pub fn column(&self, origin: [i32; 2]) -> Result<ColumnData, WorldError> {
         cells::column(self, origin)
     }
@@ -678,7 +654,7 @@ impl DelveGround {
     fn build(&self, n: u32) -> Region {
         let data = &self.data;
         let base = hash(&[self.run.seed, u64::from(n)]);
-        // The tier's biome picks its room set (D1c), and its set may walk flat.
+        // The tier's biome picks its room set, and its set may walk flat.
         let look = self.tiers.as_ref().map(|tiers| tiers(n));
         let set = match &look {
             Some(look) => self.rooms.set_for(&look.biome),

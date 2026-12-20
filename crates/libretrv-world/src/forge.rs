@@ -1,14 +1,4 @@
 //! Item upgrades at the forges.
-//!
-//! Every forge window sends one request, `UpgradeItem (slot, container, type, station, booster,
-//! arg)`, and applies nothing itself (FACT). [`Registry::upgrade_item`] redoes the client's check
-//! in its order (FACT, `FUN_1406ebbf0`), then takes the cost and puts the new values in the item's
-//! slot in one transaction ([`Inventory::replace_data`]); a refusal changes and sends nothing
-//! (ours: no refusal answer is OBSERVED). A piece with no stats has them rolled at its first
-//! upgrade (OBSERVED, 775 of 775 official pieces carried rolled values); a gem's upgrade is
-//! answered first with `OnUpgradeFinished` (OBSERVED S1). The gear window's preview
-//! ([`Registry::preview_upgrade`]) is the item as the upgrade would make it, carried in the
-//! player's own 0x126 (FACT, `FUN_140336a90`; the answer's form INFERRED).
 
 mod auras;
 mod data;
@@ -34,11 +24,11 @@ use crate::inventory::{
 };
 use crate::registry::Registry;
 
-/// The PlayerInventory's registry index: a request naming it names a global slot (FACT, the gear
+/// The PlayerInventory's registry index: a request naming it names a global slot (the gear
 /// window's `UpgradeItem`, `FUN_140335590`).
 pub const PLAYER_INVENTORY: i64 = 8;
 
-/// The upgrade types that need no station (FACT, `FUN_1407f00f0`).
+/// The upgrade types that need no station (`FUN_1407f00f0`).
 const WITHOUT_STATION: [i64; 4] = [
     upgrade_type::ADD_GEM_QUALITY,
     upgrade_type::REPAIR_GEM,
@@ -46,7 +36,7 @@ const WITHOUT_STATION: [i64; 4] = [
     upgrade_type::UPGRADE_GEM_TIER,
 ];
 
-/// The slot types an upgrade takes, besides gems (FACT, `FUN_1406ebb10`).
+/// The slot types an upgrade takes, besides gems (`FUN_1406ebb10`).
 const UPGRADED: [i64; 4] = [
     slot_type::WEAPON,
     slot_type::HAT,
@@ -54,7 +44,7 @@ const UPGRADED: [i64; 4] = [
     slot_type::RING,
 ];
 
-/// The types a ring is refused (FACT, `FUN_1406ebbf0`).
+/// The types a ring is refused (`FUN_1406ebbf0`).
 const NOT_FOR_RINGS: [i64; 4] = [
     upgrade_type::ADD_STAT,
     upgrade_type::REDUCE_MINIMUM_LEVEL,
@@ -62,7 +52,7 @@ const NOT_FOR_RINGS: [i64; 4] = [
     upgrade_type::ADD_STAT_BONUS,
 ];
 
-/// The types the gear window previews (FACT, `FUN_140337e20`).
+/// The types the gear window previews (`FUN_140337e20`).
 const PREVIEWED: [i64; 2] = [
     upgrade_type::INCREASE_RARITY,
     upgrade_type::PICK_NEW_PARTICLES,
@@ -82,7 +72,7 @@ pub struct UpgradeRequest<'a> {
     pub station: Option<(Position, &'a Station)>,
     /// The booster's prefab the window names, or empty.
     pub booster: &'a str,
-    /// The gem roll the window names, or −1.
+    /// The gem roll the window names, or -1.
     pub arg: i64,
     /// The seed of what the upgrade rolls.
     pub seed: u64,
@@ -124,13 +114,9 @@ pub enum ForgeRefusal {
 }
 
 impl Registry {
-    /// `UpgradeItem` of `session`'s player (module docs): checked as the client checks it, its
-    /// cost taken and the item changed in place; every player present is told, as of a change of
-    /// its gems, and a preview the player's window shows of the item comes again.
-    ///
-    /// # Errors
-    ///
-    /// The [`ForgeRefusal`] of the first check that fails.
+    /// `UpgradeItem` of `session`'s player: checked as the client checks it, its cost taken and
+    /// the item changed in place. Every player present is told, as of a change of its gems. A
+    /// preview the player's window shows of the item comes again.
     pub fn upgrade_item(
         &mut self,
         session: SessionId,
@@ -215,14 +201,9 @@ impl Registry {
         cost.into_iter().map(|material| material.prefab).collect()
     }
 
-    /// `PreviewUpgradeItem` of `session`'s player for the types that roll nothing (FACT,
-    /// `FUN_140337e20`): the item as [`Registry::upgrade_item`] would make it, held by the window
+    /// `PreviewUpgradeItem` of `session`'s player for the types that roll nothing
+    /// (`FUN_140337e20`): the item as [`Registry::upgrade_item`] would make it, held by the window
     /// until [`Registry::clear_stored_item`].
-    ///
-    /// # Errors
-    ///
-    /// [`ForgeRefusal::NotAllowed`] for a type the window does not preview, or
-    /// [`ForgeRefusal::NotInWorld`].
     pub fn preview_upgrade(
         &mut self,
         session: SessionId,
@@ -239,7 +220,7 @@ impl Registry {
         Ok(vec![Outgoing::new(session, event)])
     }
 
-    /// `ClearStoredItem` of `session`'s player: its window clears its preview itself (FACT), so
+    /// `ClearStoredItem` of `session`'s player: its window clears its preview itself, so
     /// the preview is forgotten and nothing is sent.
     pub fn clear_stored_item(&mut self, session: SessionId) {
         if let Some(player) = self.player_mut(session) {
@@ -270,10 +251,10 @@ impl Registry {
     }
 
     /// What an upgrade of `session`'s player's item in slot `at` of `kind`, `update`, tells the
-    /// players present: as a change of its gems does, the stats and power rank of a worn piece
-    /// rebuilt in place, and its look with them (an aura's particles); but a worn piece the active
-    /// class may no longer wear is unbound, as the authority checks it again (FACT, `FUN_14078a8c0`
-    /// → `FUN_1407c0fe0`, which rebuilds the look too).
+    /// players present. As a change of its gems does, it rebuilds the stats and power rank of a
+    /// worn piece in place, and its look with them (an aura's particles). But a worn piece the
+    /// active class may no longer wear is unbound, as the authority checks it again. That is
+    /// `FUN_14078a8c0` -> `FUN_1407c0fe0`, which rebuilds the look too.
     fn forge_outcome(
         &mut self,
         session: SessionId,
@@ -290,10 +271,11 @@ impl Registry {
     }
 }
 
-/// The station's offer of the request's type (FACT, `FUN_1406eaf30`; check step 1): within reach,
-/// as a craft's station ([`crate::crafting`]), with its flag set and its listed cost not empty,
-/// the upgrade table's Common key 0 for the stars and the rarity step, gem tier 1's Reroll Stat
-/// cost for that (FACT, `FUN_1407efc40`); `None` for a type that needs no station.
+/// The station's offer of the request's type (`FUN_1406eaf30`; check step 1). It must be within
+/// reach, as a craft's station ([`crate::crafting`]), with its flag set and its listed cost not
+/// empty. The cost is the upgrade table's Common key 0 for the stars and the rarity step, and
+/// gem tier 1's Reroll Stat cost for that (`FUN_1407efc40`). It is `None` for a type that needs
+/// no station.
 fn offer<'a>(
     at: Position,
     request: &UpgradeRequest<'a>,
@@ -374,10 +356,11 @@ fn checked<'a, 'c>(
     Ok((&held.item, def, data))
 }
 
-/// Whether the request's booster is the one its type takes (check step 6; FACT, the gem window's
-/// fixed options): a focus for Improve Stat, the Chaos Spark for Reroll Stat, the Chaos Flare for
-/// Move Boost, none or one the Gems tab offers for it (`gem_insurancedata`) for a gem's level-up,
-/// one it offers that is the tier's converter for its tier-up, none for the others.
+/// Whether the request's booster is the one its type takes (check step 6; the gem window's fixed
+/// options). It is a focus for Improve Stat, the Chaos Spark for Reroll Stat and the Chaos Flare
+/// for Move Boost. For a gem's level-up it is none or one the Gems tab offers for it
+/// (`gem_insurancedata`). For its tier-up it is one it offers that is the tier's converter. It is
+/// none for the others.
 fn fits(request: &UpgradeRequest<'_>, data: &ItemData, content: &WorldContent) -> bool {
     let insured = content
         .gem_insurance
@@ -395,10 +378,10 @@ fn fits(request: &UpgradeRequest<'_>, data: &ItemData, content: &WorldContent) -
     }
 }
 
-/// The values an upgrade works on (check step 2): a rolled piece's or a gem's own, or, for a
-/// piece with no stats of its own, its stats rolled at its prefab's rarity and level from its id,
-/// so that a preview and the upgrade roll the same, and for a gem with none, the gem made at level
-/// 1 of its prefab's tier from its id.
+/// The values an upgrade works on (check step 2): a rolled piece's or a gem's own. For a piece
+/// with no stats of its own, they are its stats rolled at its prefab's rarity and level from its
+/// id. So a preview and the upgrade roll the same. For a gem with none, they are the gem made at
+/// level 1 of its prefab's tier from its id.
 fn upgradable(
     def: &ItemDef,
     item: &Item,
@@ -446,7 +429,7 @@ fn allows(
 
 /// `request`'s upgrade, which the item allows ([`allows`]), done to its values, its draws from the
 /// request's seed; the result a gem's answer carries, a level-up's own ([`gems::level`]), else
-/// Success (INFERRED).
+/// Success.
 fn apply(
     data: &mut ItemData,
     def: &ItemDef,
@@ -471,9 +454,9 @@ fn apply(
     gem_upgrade_result::SUCCESS
 }
 
-/// What the request's upgrade of the item of `data` costs (FACT, `FUN_1406eb030`; `FUN_1407efe80`,
+/// What the request's upgrade of the item of `data` costs (`FUN_1406eb030`; `FUN_1407efe80`,
 /// `FUN_1407eff10`, `FUN_14019d330`; [`gems::level_cost`] less `efficiency`, [`gems::converter`]),
-/// Improve Stat its focus too (ours, FACT the window lists it).
+/// Improve Stat its focus too (the window lists it).
 fn cost(
     request: &UpgradeRequest<'_>,
     (def, data): (&ItemDef, &ItemData),
@@ -518,7 +501,7 @@ fn cost(
 }
 
 /// Takes `cost` from `inventory` (check step 7), each material over the containers a craft takes
-/// from, as the client counts them (FACT, `FUN_1407ec9c0`; [`Inventory::take_prefab`]).
+/// from, as the client counts them (`FUN_1407ec9c0`; [`Inventory::take_prefab`]).
 pub(crate) fn take(
     inventory: &mut Inventory,
     cost: &[Material],

@@ -1,32 +1,26 @@
-//! The per-world schedule of delayed delve steps, `Later {at, what}` (D0b; plan §1.1).
-//!
-//! A step a unit means to take a moment after an event ("+0.16-1.17 s later", its delay drawn
-//! from the observed range in its data) waits here; the tick runs every due step, earliest first
-//! and in push order at one time, before the heartbeat (`hooks::run_due`), and each
-//! pushes its `Outgoing` as a hook does. A min-heap by time, kept as an ordered map so that the
-//! world's state stays comparable.
+//! Schedules delayed delve steps per world, `Later {at, what}`.
 
 use std::collections::BTreeMap;
 use std::time::Instant;
 
-/// A delayed step: each unit adds its own variants, and their arm in `hooks::step`.
+/// A delayed step: each delve module adds its own variants, and their arm in `hooks::step`.
 #[derive(Debug, Clone, PartialEq)]
 pub enum What {
-    /// D3a's ([`super::path::PathStep`]).
+    /// A path step ([`super::path::PathStep`]).
     Path(super::path::PathStep),
-    /// A modifier's step (D5b, [`super::mods::ModsStep`]).
+    /// A modifier's step ([`super::mods::ModsStep`]).
     Mods(super::mods::ModsStep),
-    /// A records step (D6c, [`super::records::RecordsStep`]).
+    /// A records step ([`super::records::RecordsStep`]).
     Records(super::records::RecordsStep),
-    /// D3b's ([`super::lair::LairStep`]).
+    /// A lair step ([`super::lair::LairStep`]).
     Lair(super::lair::LairStep),
-    /// D6a's ([`super::chests::LootStep`]).
+    /// A loot step ([`super::chests::LootStep`]).
     Loot(super::chests::LootStep),
-    /// D4's ([`super::station::StationStep`]).
+    /// A station step ([`super::station::StationStep`]).
     Station(super::station::StationStep),
 }
 
-/// A world's delayed delve steps (module docs).
+/// A world's delayed delve steps.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Later {
     steps: BTreeMap<(Instant, u64), What>,

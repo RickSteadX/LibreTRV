@@ -1,15 +1,8 @@
-//! The hub's plots on the wire (`libretrv_world::cornerstone`): a raw client enters a hub whose
-//! shared entry holds two captured plots, form-B spawns with their own 0x92, beside their lots'
-//! columns, each owned by its captured plot id. trvd spawns the plots itself, free, with its own
-//! ids, and gives each lot column that id; the lot the capture holds a cornerstone on comes
-//! without its build. The block tool's hit on a free lot is refused, with no damage message, with
-//! the hub's protection off too. A plot past the entry comes from the map-column file, as the walk
-//! captured it. A claim gets the official reply, and a second player who holds the plot sees it
-//! and the move to the other plot. A player's own entity shows its cornerstone slots, and a player
-//! who comes later sees the cornerstone standing on its owner. The slot events are answered on the
-//! own 0x96, a switch replaces the lot, and the next entry shows what they changed. A hut file an
-//! admin imports into a slot rises on the slot's next claim. The entry, its columns, its plots,
-//! the saved build, the slots and the hut file are made up here.
+//! The hub's plots on the wire (`libretrv_world::cornerstone`). A raw client enters a hub whose
+//! shared entry holds two captured plots, form-B spawns with their own 0x92. They sit beside
+//! their lots' columns, each owned by its captured plot id. trvd spawns the plots itself, free,
+//! with its own ids, and gives each lot column that id. The lot the capture holds a cornerstone
+//! on comes without its build.
 
 mod support;
 
@@ -172,7 +165,7 @@ async fn entry_columns(player: &mut Player) -> Vec<([i32; 2], Option<u64>, bool,
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn entering_the_hub_shows_its_plots_free_and_their_lots_owned_by_them() {
+async fn hub_shows_plot_ownership() {
     let harness = hub().await;
     harness.allow_and_skip(900_000_000_000_701, "Visitor").await;
     let mut player = enter(&harness, 900_000_000_000_701, "visitor@example.invalid", 61).await;
@@ -235,7 +228,7 @@ const FAR: PlotSpec = PlotSpec {
 const FAR_CAPTURED: u64 = 5_000_003;
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_plot_past_the_entry_comes_from_the_map_column_file() {
+async fn far_plot_from_column_file() {
     // The entry holds no plot; the walk's map-column file holds the far lot and its plot.
     let dir = tempfile::tempdir().unwrap();
     let entry = dir.path().join("entry.jsonl");
@@ -325,7 +318,7 @@ fn hit(actor: u64, counter: i64, pos: [i64; 3]) -> RawMessage {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn the_block_tool_does_not_hit_a_free_lot() {
+async fn block_tool_skips_free_lot() {
     // The protection off releases every column's owner but not a plot's policy.
     let harness = hub().await;
     let report: WorldProtectionReport = harness
@@ -494,9 +487,9 @@ fn update(message: &RawMessage) -> (u64, Vec<u8>) {
     (u64::try_from(entity.unwrap()).unwrap(), run)
 }
 
-/// The claim's frame on `lot` as one who holds it reads it: `PlayClaimEffect`, the lights on,
-/// off, off, the owner's update (its lot's centre, then 0x96 with `plot` in and `gone` out) and
-/// the plot's (the owner's, state 2, the sign).
+/// The claim's frame on `lot` as one who holds it reads it: `PlayClaimEffect`, and the lights
+/// on, off, off. Then the owner's update (its lot's centre, then 0x96 with `plot` in and `gone`
+/// out) and the plot's (the owner's, state 2, the sign).
 fn check_claim(frame: &[RawMessage], plot: u64, lot: PlotSpec, owner: u64, gone: Option<u64>) {
     let events: Vec<(String, Vec<Param>)> =
         frame[..4].iter().map(|m| plot_event(m, plot)).collect();
@@ -583,7 +576,7 @@ async fn check_tail(conn: &mut Client, plot: u64) {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_claim_gets_its_frame_then_the_build_layer_by_layer_then_ready_and_the_lights() {
+async fn claim_builds_layer_by_layer() {
     let harness = hub_with(Some(Box::new(|store: &mut Store| {
         builder_with_a_build(store);
     })))
@@ -629,7 +622,7 @@ async fn a_claim_gets_its_frame_then_the_build_layer_by_layer_then_ready_and_the
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_player_who_holds_the_plot_sees_the_claim_its_tail_and_the_move() {
+async fn plot_holder_sees_claim() {
     let harness = hub().await;
     harness.allow_and_skip(900_000_000_000_704, "Watcher").await;
     harness.allow_and_skip(900_000_000_000_705, "Owner").await;
@@ -678,7 +671,7 @@ async fn a_player_who_holds_the_plot_sees_the_claim_its_tail_and_the_move() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn the_own_entity_shows_the_slots_and_a_newcomer_the_cornerstone_on_its_owner() {
+async fn newcomer_sees_cornerstone() {
     let harness = hub_with(Some(Box::new(builder_with_slots))).await;
     let mut builder = enter(&harness, BUILDER, "builder@example.invalid", 67).await;
 
@@ -803,7 +796,7 @@ async fn answer(conn: &mut Client, owner: u64) -> Vec<u8> {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn the_slot_events_are_answered_a_switch_replaces_the_lot_and_the_next_entry_shows_them() {
+async fn slot_switch_replaces_lot() {
     let harness = hub_with(Some(Box::new(builder_with_two_slots))).await;
     let mut builder = enter(&harness, BUILDER, "builder@example.invalid", 69).await;
     let plots = entered(&mut builder).await;
@@ -928,10 +921,10 @@ async fn the_slot_events_are_answered_a_switch_replaces_the_lot_and_the_next_ent
     );
 }
 
-/// The text of a hut file in the lot's frame: glass on the floor at (2, 3), a block of kind 21,
-/// which has no blocks of its own, over it, air for the grass under the floor at (9, 9), and the
-/// placeholder station on the floor at (6, 6), turned 1, without its item; with `unknown`, a
-/// station no item places.
+/// The text of a hut file in the lot's frame: glass on the floor at (2, 3). Over it is a block
+/// of kind 21, which has no blocks of its own. Then air for the grass under the floor at (9, 9),
+/// and the placeholder station on the floor at (6, 6), turned 1, without its item. With
+/// `unknown`, a station no item places.
 fn hut_file(unknown: bool) -> String {
     let cell = |cell, kind, data| LotCell { cell, kind, data };
     let station = match unknown {
@@ -959,7 +952,7 @@ fn hut_file(unknown: bool) -> String {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn an_imported_hut_rises_on_its_slots_next_claim_and_is_refused_while_it_stands() {
+async fn imported_hut_rises_on_claim() {
     let harness = hub_with(Some(Box::new(|store: &mut Store| {
         builder_with_a_build(store);
     })))
@@ -979,9 +972,9 @@ async fn an_imported_hut_rises_on_its_slots_next_claim_and_is_refused_while_it_s
     let refused = unknown.unwrap_err().rpc().unwrap().clone();
     assert!(refused.message.contains("no item places"), "{refused}");
 
-    // The hut goes into the selected slot, 0, as its revision 2, audited: four cells, the one of
-    // kind 21 a stand-in, colours off by 236 at most among the test's few blocks, and the
-    // station, its item found in the install.
+    // The hut goes into the selected slot, 0, as its revision 2, audited. It has four cells, the
+    // one of kind 21 a stand-in, and colours off by 236 at most among the test's few blocks. It
+    // also has the station, its item found in the install.
     let hut = hut_file(false);
     let imported: CornerstoneImported = admin.call_as(&import(hut.clone(), None)).await.unwrap();
     let counts = (imported.cells, imported.stand_ins, imported.items_found);

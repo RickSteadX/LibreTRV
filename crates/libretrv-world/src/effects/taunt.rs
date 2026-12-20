@@ -1,16 +1,6 @@
-//! The taunt (0x296) on its holder (FACT `FUN_1407a2840`, `FUN_1407a2780`,
-//! `FUN_1407a2ba0`): at each tick a mob holds one, its chase takes the taunt's caster wherever that
-//! is a valid target, one the mobs may take ([`crate::mobs`]); the newest held whose caster is
-//! valid wins (INFERRED: the last to run). Its end clears the mob's target, so that it picks anew
-//! by its own rule, unless another taunt still holds it. On a player it does nothing. One naming
-//! its parent (f3 1) is a minion's swing's, whose caster is the minion.
-//!
-//! One with a finder of its own (FACT the same functions) runs it about
-//! its caster at its add and every [`FIND_PERIOD`] after, and keeps the minds found, the mobs and
-//! the walking minions ([`crate::ability_entities`]'s walker). At each tick each of them takes the
-//! taunt's holder as its target where that is a valid one for it, the newest such taunt winning,
-//! and a walker's picks wait meanwhile. The holder's own target is left alone until the end, which
-//! clears it as above; what was found keeps its target then.
+//! The taunt (0x296) on its holder (`FUN_1407a2840`, `FUN_1407a2780`, `FUN_1407a2ba0`). At each
+//! tick a mob holds one, its chase takes the taunt's caster wherever that is a valid target, one
+//! the mobs may take ([`crate::mobs`]). The newest held whose caster is valid wins.
 
 use std::cmp::Reverse;
 use std::collections::BTreeMap;
@@ -22,12 +12,12 @@ use crate::ability_entities::finder;
 use crate::events::EntityId;
 use crate::instance::Sim;
 
-/// How often a taunt's finder runs anew (FACT `FUN_1407a2840`, its period at +0x6C0).
+/// How often a taunt's finder runs anew (`FUN_1407a2840`, its period at +0x6C0).
 pub(crate) const FIND_PERIOD: Duration = Duration::from_secs(1);
 
 impl Sim {
     /// The taunter each mob chases at this tick, of those `quarry` holds (`Sim::quarry`): the
-    /// newest taunt's whose taunter is there (module docs).
+    /// newest taunt's whose taunter is there.
     pub(crate) fn taunters(&self, quarry: &[(EntityId, [f32; 3])]) -> BTreeMap<EntityId, EntityId> {
         let valid = |taunter: EntityId| quarry.iter().any(|&(id, _)| id == taunter);
         let mut newest: BTreeMap<EntityId, (&Effect, EntityId)> = BTreeMap::new();
@@ -45,8 +35,8 @@ impl Sim {
             .collect()
     }
 
-    /// The holders each walking minion's taunts turn it to at this tick, the newest taunt's first
-    /// (module docs): `Sim::walker` takes the first of its foes.
+    /// The holders each walking minion's taunts turn it to at this tick, the newest taunt's first:
+    /// `Sim::walker` takes the first of its foes.
     pub(crate) fn walker_taunts(&self) -> BTreeMap<EntityId, Vec<EntityId>> {
         let mut held: BTreeMap<EntityId, Vec<(&Effect, EntityId)>> = BTreeMap::new();
         let walks = |mind: &EntityId| {
@@ -76,7 +66,7 @@ impl Sim {
         })
     }
 
-    /// The find at `now` of the held taunt `id`'s finder about its caster (module docs): the minds
+    /// The find at `now` of the held taunt `id`'s finder about its caster: the minds
     /// it keeps, its next a period on.
     pub(super) fn find_turned(&mut self, id: EntityId, now: Instant) {
         let content = Arc::clone(&self.content);

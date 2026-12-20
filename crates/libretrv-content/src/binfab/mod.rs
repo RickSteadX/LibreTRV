@@ -1,29 +1,12 @@
 // Ported from AallynReed/BetterTroveTools (P4), https://github.com/AallynReed/BetterTroveTools,
-// commit 2f9e1a853dc3392aca22ee8a6c75b05c16f340fb, MIT License, Copyright (c) 2026-Present Aallyn Reed:
-// utils/binfab_reader.py (content_start, the key layout field = key >> 4 / wire = key & 0xF, unzig,
-// parse_flat) and utils/kiwi_blueprint/binfab.py. See THIRD_PARTY_NOTICES.md. The component framing and
-// the composite grammar are not in P4: they are this project's own analysis of build 103-455
-// (docs/research/p4-content-formats.md §4.4-§4.5, INFERRED with LOCAL coverage figures).
+// commit 2f9e1a853dc3392aca22ee8a6c75b05c16f340fb, MIT License, Copyright (c) 2026-Present Aallyn
+// Reed: utils/binfab_reader.py (content_start, the key layout field = key >> 4 / wire = key & 0xF,
+// unzig, parse_flat) and utils/kiwi_blueprint/binfab.py. See THIRD_PARTY_NOTICES.md. The component
+// framing and the composite grammar are not in P4. They're this project's own analysis of build
+// 103-455.
 
 //! Binfab (`.binfab`): the client's serialized prefabs and data tables, a tag-length-value token
 //! stream.
-//!
-//! A token `T` is a uleb. Its low nibble `t` is the wire type: 0 varint, 2 zigzag varint, 4 fixed32,
-//! 6 fixed64, 8 length-prefixed bytes, C fixed array, A class-tagged object, E composite. For `t != E`
-//! the field number is `T >> 4`; for `t == E` the composite kind is `(T >> 4) & 7` and the field
-//! number `T >> 7`. `0x1E` (E, kind 1, field 0) ends an object section.
-//!
-//! Two file layouts exist (doc §4.4-§4.5): entity prefabs, `kind:u8 0x00 total_len:uleb` then
-//! components `comp_type:uleb body_len:uleb body`, each body END-terminated sections, so unknown
-//! components can be skipped; and header-less files (language tables, class files, the block
-//! palette, ...), END-terminated objects to the end of the file. The entity framing is the game's
-//! general one ([`parse_entity`], [`Entity`]; docs/research/s1-gameplay-messages.md §12.2).
-//!
-//! [`parse`] and [`parse_sections`] read the doc §4.5 grammar into a value tree and the position of
-//! the first failure, [`encode_document`] and [`encode_value`] write a tree back byte for byte, and
-//! [`parse_sections_delta`] reads the delta forms of updates and spawns
-//! (docs/research/protocol-map/encoding.md §3.1). [`harvest_strings`] is the census's desync-proof
-//! scan for length-prefixed strings.
 
 mod delta;
 mod entity;
@@ -75,7 +58,7 @@ impl Token {
     }
 
     /// For wire type E, the composite kind `(T >> 4) & 7`: 1 END, 2 object, 3 vector, 4 map,
-    /// 5 pointer, 6 int map, 7 string map (doc §4.5).
+    /// 5 pointer, 6 int map, 7 string map.
     pub fn composite_kind(self) -> Option<u8> {
         self.is_composite().then_some(((self.0 >> 4) & 7) as u8)
     }
@@ -89,7 +72,6 @@ impl Token {
         }
     }
 
-    /// Whether this is the END token.
     pub fn is_end(self) -> bool {
         self.0 == END
     }
@@ -131,7 +113,6 @@ pub struct Component<'a> {
     pub kind: u64,
     /// Offset of the body in the file.
     pub body_start: usize,
-    /// Body length.
     pub body_len: usize,
 }
 
@@ -147,7 +128,6 @@ impl fmt::Debug for Component<'_> {
 }
 
 impl<'a> Component<'a> {
-    /// The body bytes.
     pub fn body(&self) -> &'a [u8] {
         self.file.get(self.body_range()).unwrap_or_default()
     }
@@ -204,7 +184,7 @@ pub fn components(data: &[u8], header: EntityHeader) -> (Vec<Component<'_>>, Opt
     (out, None)
 }
 
-/// A binfab file read with the doc §4.5 grammar.
+/// A binfab file read with the grammar.
 #[derive(Debug, Clone)]
 pub enum Binfab<'a> {
     /// A header-less file: a sequence of END-terminated objects.
@@ -212,9 +192,7 @@ pub enum Binfab<'a> {
     /// An entity prefab: its header and components (bodies are parsed on demand with
     /// [`Component::parse`]).
     Entity {
-        /// The header.
         header: EntityHeader,
-        /// The components framed.
         components: Vec<Component<'a>>,
         /// Where the framing broke, if it did.
         framing_failure: Option<Failure>,

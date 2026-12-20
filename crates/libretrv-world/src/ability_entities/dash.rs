@@ -1,14 +1,5 @@
-//! A player's teleport's hits on its way (the neon ninja's Stasis Blade; FACT
-//! `FUN_14075cf80`, `FUN_14075b990`, `FUN_14075b790`). At its end ([`crate::abilities`]) the line
-//! runs from where the authority had the player to where it lands. Each hostile body within
-//! [`DASH_RADIUS`] of it is hit once with the dash's f1, its f16 on each as a hit's, and
-//! each block on it that bullets meet takes f1's block damage
-//! (ours: the exe's block query is unread, as for the others). A charge's flight (FACT
-//! `FUN_14075bd30`, `FUN_14075bfc0`, `FUN_14075b990`) hits about its player's box centre on its way
-//! and where it stops. A leap's slam (FACT `FUN_14075bfc0`, `FUN_14075bdb0`, `FUN_14075bc40`) hits
-//! within its f3, wearing blocks under [`SLAM_WEAR_REACH`] ([`super::cells::shape_cells`]). A
-//! blink's paid move (FACT `FUN_1407a4990`, `FUN_140885d60`) bears its 0x146 where its player stood
-//! and sweeps its box to the first block ([`crate::motion::blink_stop`]), hitting nothing.
+//! A player's teleport's hits on its way (the neon ninja's Stasis Blade;
+//! `FUN_14075cf80`, `FUN_14075b990`, `FUN_14075b790`).
 
 use std::collections::BTreeSet;
 use std::sync::Arc;
@@ -23,16 +14,16 @@ use crate::geom::Position;
 use crate::instance::Sim;
 use crate::motion::{Blocks, PLAYER_BOUNDS, blink_stop};
 
-/// The radius of a teleport's way, in blocks: its path query is a capsule of 1.0 about it (FACT
-/// `FUN_14075cf80` → `FUN_14090ca10`, `FUN_140f56830`).
+/// The radius of a teleport's way, in blocks: its path query is a capsule of 1.0 about it
+/// (`FUN_14075cf80` -> `FUN_14090ca10`, `FUN_140f56830`).
 pub(crate) const DASH_RADIUS: f32 = 1.0;
 
-/// A leap's slam wears blocks when its f3 is under this (FACT `FUN_14075bc40`: `f3 < 15`).
+/// A leap's slam wears blocks when its f3 is under this (`FUN_14075bc40`: `f3 < 15`).
 const SLAM_WEAR_REACH: f32 = 15.0;
 
 impl Sim {
-    /// The hits of `owner`'s teleport at `path` on its way `(from, to)` at `now` over `blocks`
-    /// (module docs): what they tell.
+    /// The hits of `owner`'s teleport at `path` on its way `(from, to)` at `now` over `blocks`:
+    /// what they tell.
     pub(crate) fn dash(
         &mut self,
         blocks: &Blocks,
@@ -61,7 +52,7 @@ impl Sim {
         events
     }
 
-    /// `owner`'s blink at `path` along the unit `direction` at `now` over `blocks` (module docs):
+    /// `owner`'s blink at `path` along the unit `direction` at `now` over `blocks`:
     /// what its 0x146's birth tells, and where its player stops; nothing for no blink or no owner.
     pub(crate) fn blink(
         &mut self,
@@ -98,7 +89,7 @@ impl Sim {
     }
 
     /// The path hit of `owner`'s charge `rush` at `now`, its feet gone from `from` to `to` over
-    /// `blocks` (module docs): each hostile not in `hit`, which takes them in. What it tells.
+    /// `blocks`: each hostile not in `hit`, which takes them in. What it tells.
     pub(crate) fn rush_path(
         &mut self,
         blocks: &Blocks,
@@ -150,7 +141,7 @@ impl Sim {
         events
     }
 
-    /// The slam of `owner`'s leap at `path` where it stands at `now` over `blocks` (module docs):
+    /// The slam of `owner`'s leap at `path` where it stands at `now` over `blocks`:
     /// what it tells.
     pub(crate) fn leap_slam(
         &mut self,

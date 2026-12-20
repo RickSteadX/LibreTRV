@@ -1,15 +1,5 @@
 //! What a PvP match pays each player still in at its end ([`Placing`]; data/minigames.yaml
-//! `pvp:`'s `xp`, `placement` and `daily`), at the tick after the end:
-//!
-//! - Battle XP on the PvP track (`super::progress`, Battle Level): a winner the `win` source's
-//!   points, twice while the calendar's `pvp_xp` holds, every other player the `loss` source's,
-//!   divided by data/tuning.yaml's `mastery.slowdown` as every track's points are;
-//! - its place's claim, and to the player of the first kill first blood's, paid at once (the
-//!   claims are the install's auto ones): Battle Coins, which move the daily "earn Battle Coins"
-//!   adventure (`itemacquired`) and which the coin Boosts double (`super::doublers`);
-//! - the day's first match completed and first match won, once each a game day (from 11:00 UTC),
-//!   kept under [`PVP_DAILY_KEY`] in the commit of their pay;
-//! - its counters: a match played, won, and its seconds of play (`super::tally`).
+//! `pvp:`'s `xp`, `placement` and `daily`), at the tick after the end.
 
 use std::sync::Arc;
 use std::time::Instant;
@@ -38,7 +28,7 @@ struct PvpDay {
 }
 
 impl WorldHost {
-    /// Pays `placing`'s player its match at `now` (module docs).
+    /// Pays `placing`'s player its match at `now`.
     pub(super) fn pay_placing(&mut self, store: &mut Store, placing: &Placing, now: Instant) {
         let Some(data) = self.pvp_data() else {
             return;

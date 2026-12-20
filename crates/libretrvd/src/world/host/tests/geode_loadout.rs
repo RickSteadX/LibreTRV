@@ -1,4 +1,4 @@
-//! The Geode caves' host tests of G8a (plan §1.1): the suit loadout's choices, the bound modules'
+//! Host tests for the Geode caves: the suit loadout's choices, the bound modules'
 //! upgrades, the Space Expander and the Discovery quick slots.
 
 use libretrv_content::tables::{ArmorStat, ClassGear, Equip, ItemCatalog, Modifier};
@@ -96,7 +96,7 @@ pub(super) fn loadout_fixture() -> (Fixture, WorldId) {
         .into(),
         unlockers: vec![EXPANDER.into()],
     };
-    // The knight's square root of maximum health at 0.125 (FACT, docs/research/gear-items.md).
+    // The knight's square root of maximum health at 0.125.
     let armor = ArmorStat {
         kind: ArmorStat::EQUIPPED_STATS.into(),
         profession: String::new(),
@@ -285,12 +285,12 @@ fn bound_set(messages: &[RawMessage]) -> Vec<(u64, Val)> {
     entries.map(value).collect()
 }
 
-/// A choice near Pell binds 91 ms on in one own update, ArmorMods moved to a new key the first
-/// time and told again under it after; a module chosen for 42 out of 43 leaves 43 empty; far from
-/// Pell, or in the hub, the choice is stored, nothing is told, and the next cave entry binds it;
-/// a fixed type is refused; the list outlives a logout.
+/// A choice near Pell binds 91 ms on in one own update. ArmorMods moves to a new key the first
+/// time and is told again under it after. A module chosen for 42 out of 43 leaves 43 empty. Far
+/// from Pell, or in the hub, the choice is stored, nothing is told, and the next cave entry binds
+/// it. A fixed type is refused. The list outlives a logout.
 #[test]
-fn choices_are_stored_anywhere_and_bound_near_pell() {
+fn choices_bind_near_pell() {
     let (mut f, cave) = loadout_fixture();
     let alice = f.account("Alice");
     write_rows(&mut f, alice);
@@ -393,10 +393,10 @@ fn choices_are_stored_anywhere_and_bound_near_pell() {
 }
 
 /// A bound module's upgrades are its 0x382 entries, in the entry over its prefab, and rows on the
-/// sheet; displaced, its entries go; a Space Expander opens 49, which then binds a second
-/// reliquary; an item of no unlocker is refused; SetQuickSlot in mode 3 is told back unchanged.
+/// sheet. Displaced, its entries go. A Space Expander opens 49, which then binds a second
+/// reliquary. An item of no unlocker is refused. SetQuickSlot in mode 3 is told back unchanged.
 #[test]
-fn bound_modules_carry_their_upgrades_and_a_space_expander_opens_slot_49() {
+fn bound_modules_keep_upgrades() {
     let (mut f, cave) = loadout_fixture();
     let alice = f.account("Alice");
     write_rows(&mut f, alice);

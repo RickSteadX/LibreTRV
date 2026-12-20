@@ -1,8 +1,4 @@
 //! The in-memory protocol model that the YAML under `protocol/` loads into.
-//!
-//! Everything here is plain data: the loader in [`crate::load`] builds it and checks its invariants, and the
-//! codec and the code generator read it. None of it is secret; key and IV bytes never enter this model, only
-//! where to find them and their SHA-256 digests.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -74,13 +70,12 @@ pub struct Provenance {
 }
 
 /// Where a build's exe implements a message type: the addresses the exe extraction found
-/// (docs/research/protocol-map/messages.md, "Exe (FACT)"). Every one is optional, since an extraction
+/// ("Exe"). Every one is optional, since an extraction
 /// may not reach all of them.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct ExeProvenance {
     /// The message constructor.
     pub ctor: Option<u64>,
-    /// The message's vtable.
     pub vtable: Option<u64>,
     /// The vtable of the type's typed struct (its slots name the type id, writer, reader and descriptors).
     pub struct_vtable: Option<u64>,
@@ -112,7 +107,6 @@ pub struct TypeDef {
     pub scope: TypeScope,
     /// Who sends it.
     pub direction: Direction,
-    /// Main connection.
     pub connection: Connection,
     /// Other connections where it was also seen.
     pub also_on: Vec<Connection>,
@@ -175,7 +169,6 @@ impl IntType {
         (self.min()..=self.max()).contains(&value)
     }
 
-    /// Whether the type is signed.
     pub fn is_signed(self) -> bool {
         matches!(self, Self::I8 | Self::I16 | Self::I32 | Self::I64)
     }
@@ -202,10 +195,6 @@ impl fmt::Display for IntType {
 }
 
 /// A wire that a sender always uses for an integer field, overriding the value rule.
-///
-/// The value rule writes 0 as wire 0, 1 as wire 1, negatives as wire 2 and everything else as wire 3. Some
-/// senders ignore it for some fields (P1 writes the AUTH_LOGIN account id with tag `0x13`, wire 3, whatever
-/// the value), and the schema records that here.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum ForceWire {
@@ -216,7 +205,6 @@ pub enum ForceWire {
 }
 
 impl ForceWire {
-    /// The wire number.
     pub fn wire(self) -> u8 {
         match self {
             Self::Varint => 3,
@@ -307,16 +295,16 @@ pub enum FieldKind {
     /// The payload of an envelope: an inner field sequence whose schema the envelope's type field selects.
     EnvelopePayload,
     /// A float in a wire-5 field: exactly four bytes, little-endian IEEE-754; 0.0 and 1.0 travel as wires
-    /// 0 and 1 (FACT, docs/research/protocol-map/encoding.md section 2). The wire does not tell four
+    /// 0 and 1. The wire does not tell four
     /// bytes from a double's eight, so a parse needs the hint [`FieldKind::hinted`] gives.
     F32,
     /// A double in a wire-5 field: exactly eight bytes, little-endian IEEE-754; 0.0 and 1.0 travel as
-    /// wires 0 and 1 (FACT, as [`FieldKind::F32`]).
+    /// wires 0 and 1 (as [`FieldKind::F32`]).
     F64,
-    /// A single byte in a wire-4 field; 0 and 1 travel as wires 0 and 1 (FACT, as [`FieldKind::F32`]).
+    /// A single byte in a wire-4 field; 0 and 1 travel as wires 0 and 1 (as [`FieldKind::F32`]).
     Byte,
     /// A result in a wire-6 field: a zigzag code, then a varint length and the text, with no length in
-    /// front of the whole (FACT, as [`FieldKind::F32`]). A parse needs the hint [`FieldKind::hinted`]
+    /// front of the whole (as [`FieldKind::F32`]). A parse needs the hint [`FieldKind::hinted`]
     /// gives.
     Result,
     /// An embedded typed message in a wire-23 field: a varint type id, then that type's field sequence
@@ -376,9 +364,9 @@ impl FieldKind {
         }
     }
 
-    /// The kind a hinted parse must be told about to read a value of this kind, [`FieldKind::F32`] or
-    /// [`FieldKind::Result`], also as the items of a list at any depth (a list's items take its field's
-    /// hint); `None` for every other kind, whose wire alone tells its payload.
+    /// The kind a hinted parse must be told about to read a value of this kind, [`FieldKind::F32`]
+    /// or [`FieldKind::Result`]. The same holds as the items of a list at any depth (a list's items
+    /// take its field's hint). `None` for every other kind, whose wire alone tells its payload.
     pub fn hinted(&self) -> Option<&FieldKind> {
         match self.with_items().last() {
             Some(kind @ (Self::F32 | Self::Result)) => Some(kind),
@@ -410,8 +398,6 @@ impl FieldKind {
 }
 
 /// A fixed value a field always carried, in prior art or in a capture (the field's notes say which).
-///
-/// Decoders do not reject other values (they only flag them); encoders use the constant as the default.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ConstValue {
     /// Integer constant (fits the field's [`IntType`]).
@@ -439,11 +425,8 @@ impl fmt::Display for ConstValue {
 }
 
 /// The value a field holds when it is absent: the default of the client's typed struct. The client's
-/// writer leaves out a field equal to it (FACT, docs/research/protocol-map/encoding.md section 2), so a
+/// writer leaves out a field equal to it, so a
 /// decoder takes it for an absent field, and the field needs no `optional`.
-///
-/// Floats and doubles are kept as their bits, so that every value compares exactly (negative zero
-/// included).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DefaultValue {
     /// Integer default (fits the field's [`IntType`]).
@@ -525,8 +508,6 @@ pub struct FieldDef {
 }
 
 /// A field that prior art describes without a field number (for example "the third parsed field").
-///
-/// Kept for documentation only; codecs never match on it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UnnumberedField {
     /// snake_case name.
@@ -576,7 +557,6 @@ pub enum MessageRole {
 pub struct MessageDef {
     /// SCREAMING_SNAKE_CASE name; equals the [`TypeDef`] name unless the role is [`MessageRole::Struct`].
     pub name: String,
-    /// Role in the set.
     pub role: MessageRole,
     /// Numbered fields in ascending order.
     pub fields: Vec<FieldDef>,
@@ -629,9 +609,8 @@ pub enum BlobTransform {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum BlobPart {
-    /// The name of an entity laid out as `[kind u8][zigzag id][uleb length][component*]`: the string of
-    /// field 2 in the second section of component 0, the first component (S1,
-    /// docs/research/s1-gameplay-messages.md section 12.2).
+    /// The name of an entity laid out as `[kind u8][zigzag id][uleb length][component*]`. It's the
+    /// string of field 2 in the second section of component 0, the first component.
     EntityName,
 }
 
@@ -653,7 +632,6 @@ impl fmt::Display for BlobPart {
 /// A mark on a part of a blob: decoders and the redactor treat that part as a value with this mark.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BlobMark {
-    /// Which part.
     pub part: BlobPart,
     /// Its sensitivity (never [`Sensitivity::None`]).
     pub sensitive: Sensitivity,
@@ -666,7 +644,6 @@ pub struct BlobMark {
 pub struct BlobDef {
     /// UpperCamelCase codec name.
     pub name: String,
-    /// Layout description.
     pub layout: String,
     /// Enum naming the blob's tags or kinds, if any.
     pub enum_name: Option<String>,
@@ -687,7 +664,6 @@ pub struct BlobDef {
 pub struct EnumValue {
     /// snake_case name.
     pub name: String,
-    /// The value.
     pub value: i128,
     /// Free-text notes.
     pub notes: String,
@@ -719,7 +695,7 @@ impl EnumDef {
 }
 
 /// The kind of one net-event parameter as `netevents.yaml` spells it: the kinds of the client's
-/// `NetEventParams` reader and writer (FACT, docs/research/protocol-map/net-events.md), and
+/// `NetEventParams` reader and writer, and
 /// `uint_or_bool` where the exe does not say which of two it is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum ParamKind {
@@ -746,9 +722,9 @@ pub enum ParamKind {
     Vec3i,
     /// `quaternion`: kind 9, four floats.
     Quaternion,
-    /// `color4`: kind 10, four single bytes (a colour, INFERRED).
+    /// `color4`: kind 10, four single bytes (probably a colour).
     Color4,
-    /// `matrix`: kind 12, a 3×3 matrix of nine floats.
+    /// `matrix`: kind 12, a 3x3 matrix of nine floats.
     Matrix,
     /// `result`: a Result with no kind in front, the message layer's form: a zigzag code, a varint
     /// length and the text.
@@ -834,7 +810,7 @@ pub struct NetEventDef {
     /// The event name, the string the client compares.
     pub name: String,
     /// The component that handles the event, where known: field 4 of `WORLD_NET_EVENT`, the
-    /// component's registry index (INFERRED, docs/research/protocol-map/net-events.md).
+    /// component's registry index.
     pub component: Option<u32>,
     /// The parameter lists the client's handlers read, one per distinct list; empty when no handler is
     /// known.
@@ -851,7 +827,6 @@ pub struct NetEventDef {
 pub struct SetMeta {
     /// Set name; equals the directory name.
     pub name: String,
-    /// One-paragraph description.
     pub description: String,
     /// Support level.
     pub status: Status,
@@ -934,9 +909,8 @@ impl SchemaSet {
     }
 
     /// The message definition a wire-23 struct with type id `id` decodes as when its field does not
-    /// name one: the top-level type with that id, else the inner type with that id (the first by name
-    /// when several share it). One type id names one message class wherever it travels (INFERRED from
-    /// S1, docs/research/s1-gameplay-messages.md section 8.4).
+    /// name one. That is the top-level type with that id, else the inner type with that id (the
+    /// first by name when several share it).
     pub fn embedded_message(&self, id: u32) -> Option<&MessageDef> {
         self.top_by_id
             .get(&id)
@@ -1005,8 +979,7 @@ impl SchemaSet {
 
     /// Whether a field sequence laid out as `def` can carry a sensitive value: a marked field, sensitive
     /// unknown fields, a marked blob part, or a nested struct, embedded struct, list item or envelope inner
-    /// type that can. Codecs use it to decide what to do with bytes that should follow `def` but do not
-    /// parse.
+    /// type that can.
     pub fn holds_sensitive(&self, def: &MessageDef) -> bool {
         self.strongest_sensitivity(def).is_sensitive()
     }
@@ -1104,7 +1077,6 @@ pub struct KeyLocation {
     pub source: KeySource,
     /// File relative to the install directory (the `Live` folder), e.g. `Trove_x64.exe`.
     pub file: String,
-    /// File offset.
     pub offset: u64,
     /// Length in bytes.
     pub len: u32,
@@ -1115,15 +1087,11 @@ pub struct KeyLocation {
 /// Frame-layer parameters of a build.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Framing {
-    /// Cipher.
     pub cipher: Cipher,
-    /// Padding.
     pub padding: Padding,
-    /// Compression.
     pub compression: Compression,
     /// AES key location.
     pub key: KeyLocation,
-    /// IV location.
     pub iv: KeyLocation,
     /// How well the framing is established for this build.
     pub status: Confidence,
@@ -1163,7 +1131,6 @@ pub struct Profile {
     pub manifest_version: String,
     /// Support level.
     pub status: Status,
-    /// Name of the schema set.
     pub schema_set: String,
     /// Install files (relative to the `Live` folder) and their lowercase hex SHA-256 digests.
     pub executables: BTreeMap<String, String>,
@@ -1181,10 +1148,6 @@ pub struct Profile {
 
 /// The version-check string a build sends, derived from its manifest version: the first three dash-separated
 /// parts, upper-cased (`STABLE-103-455-A-339046` gives `STABLE-103-455`).
-///
-/// This is the rule read from the 103-455 exe's static initializer (format `{0}-{1}-{2}` over the upper-cased
-/// branch, the major and the minor; docs/research/s2-static-exe-check.md section 3). It is INFERRED until a
-/// capture confirms it. Returns `None` when the version has fewer than three parts.
 pub fn derive_version_check(manifest_version: &str) -> Option<String> {
     let mut parts = manifest_version.trim().split('-');
     let branch = parts.next().filter(|p| !p.is_empty())?;

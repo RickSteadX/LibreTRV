@@ -1,22 +1,4 @@
-//! The zone layout of a world as the client computes it from `WORLD_DATA`, ported bit for bit
-//! (FACT, docs/research/w2-zone-layout-and-map.md sections 3 and 4).
-//!
-//! The client works out which zone every position lies in by itself, from the world definition's
-//! seed and its scenario's zone list, and its world map draws those zones. Adventure-world terrain
-//! made from the zone this layout gives each block column therefore agrees with the map everywhere.
-//! A position belongs to the hex ([`Hex`]) whose jittered site
-//! ([`CellSeeds`]) is nearest ([`ZoneLayout::cell_at`]; the client's Voronoi test `FUN_140953170`,
-//! `FUN_140951bc0`, picks the same except on a border, INFERRED, w2 section 4.1), and a hex takes
-//! its zone by the first rule of [`ZoneLayout::zone_of`] (`FUN_140947320`): fixed, scattered, ring,
-//! weighted, else the first zone. Each quirk of the exe is kept; not ported: the last bit of
-//! `atan2f` (INFERRED equal).
-//!
-//! The client's borders are not the straight Voronoi edges but wavy lines: it warps every cell's
-//! outline ([`warp`]). [`ZoneLayout::warped_cell_at`] gives the cell whose warped outline holds a
-//! position, which is what the client shows there; [`ZoneLayout::cell_at`] the straight one. The
-//! client tests a block column at its corner; trvd tests the prime worlds' and the Sky Realm's
-//! at its centre, the adventure2 files' as they say ([`ZoneTest`], [`ZoneLayout::column_hex`]).
-//! Within its zone a hex takes the main ground or an alternate ([`ground_slot`], [`ZoneOf`]).
+//! The zone layout of a world as the client computes it from `WORLD_DATA`, ported bit for bit.
 
 mod hex;
 mod rng;
@@ -32,13 +14,13 @@ use rng::{Draw, TinyMt32, XorShift128, lcg};
 pub use warp::warp;
 use warp::{BORDER_REACH, Outline};
 
-/// The grid's base hex size and jitter: the jitter is 120 × (size x / 290) and
-/// 200 × (size z / 290), times the scenario's jitter factor (FACT, `0x1413664a0`,
+/// The grid's base hex size and jitter: the jitter is 120 * (size x / 290) and
+/// 200 * (size z / 290), times the scenario's jitter factor (`0x1413664a0`,
 /// `FUN_140952e80`, `FUN_140952e10`).
 const BASE_SIZE: f32 = 290.0;
 const BASE_JITTER: [f32; 2] = [120.0, 200.0];
 
-/// 2⁻³², the scale of a jitter draw (`0x1410e77b4`).
+/// 2^-32, the scale of a jitter draw (`0x1410e77b4`).
 const TWO_POW_M32: f32 = f32::from_bits(0x2F80_0000);
 
 /// The float cell seed's multipliers (`0x141169134`, `0x141169138`).
@@ -53,7 +35,7 @@ const RING_SEED: [u32; 2] = [12_345, 1_103_515_245];
 /// The rings a scattered zone may draw from, at most (`FUN_140946180`).
 const MAX_SCATTER_RING: i32 = 50;
 
-/// How a zone places itself: the scenario zone's f4 (FACT, `FUN_140947320`).
+/// How a zone places itself: the scenario zone's f4 (`FUN_140947320`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Placement {
     /// Mode 0: the rings `a` to `b` around the origin; the outermost ring zone also takes every
@@ -123,11 +105,11 @@ impl ZoneRule {
     }
 }
 
-/// How a hex's seed is made (FACT, `FUN_140951800`): the world definition's f13 true picks
+/// How a hex's seed is made (`FUN_140951800`): the world definition's f13 true picks
 /// [`CellSeeds::Integer`], as in every world S1 holds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum CellSeeds {
-    /// `fx × 0x29DDB2C5 + fz × 0x36913FED + seed`, fx and fz the hex centre over the hex size,
+    /// `fx * 0x29DDB2C5 + fz * 0x36913FED + seed`, fx and fz the hex centre over the hex size,
     /// truncated and 1 less when negative.
     #[default]
     Integer,
@@ -140,13 +122,13 @@ pub enum CellSeeds {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum ZoneTest {
-    /// At its centre (x + 0.5, z + 0.5): trvd's test of the prime worlds and the Sky Realm (ours,
-    /// their goldens' until a re-baseline).
+    /// At its centre (x + 0.5, z + 0.5): trvd's test of the prime worlds and the Sky Realm
+    /// (their captures' until a re-baseline).
     #[default]
     Centre,
-    /// At its corner (x, z), as the client tests it (FACT, the layout port: the block corner;
-    /// OBSERVED, the corner labels agree with the ground's family on 99.55 % of the border columns
-    /// against 91.38 % at the centre, notes/sky/gap-1-4.md section 1).
+    /// At its corner (x, z), as the client tests it (the layout port: the block corner;
+    /// The corner labels agree with the ground's family on 99.55 % of the border columns
+    /// against 91.38 % at the centre).
     Corner,
 }
 
@@ -159,10 +141,10 @@ pub enum Slot {
     Alternate(usize),
 }
 
-/// The ground slot of `hex` in a zone of `f21` with `alternates` f20 entries (FACT
-/// `FUN_140946b00`): with f21 2, a hex whose q and r are both odd takes an f20 entry, drawn by
-/// xorshift128 from 12345 r + 1103515245 q (the draw INFERRED as the ring draw's range; with one
-/// entry no draw counts); every other hex the main ground.
+/// The ground slot of `hex` in a zone of `f21` with `alternates` f20 entries (`FUN_140946b00`).
+/// With f21 2, a hex whose q and r are both odd takes an f20 entry, drawn by xorshift128 from
+/// 12345 r + 1103515245 q. The draw's range is assumed to match the ring draw's. With one entry
+/// no draw counts. Every other hex takes the main ground.
 #[must_use]
 pub fn ground_slot(hex: Hex, f21: i32, alternates: usize) -> Slot {
     let odd = |v: i32| v.rem_euclid(2) == 1;
@@ -178,7 +160,7 @@ pub fn ground_slot(hex: Hex, f21: i32, alternates: usize) -> Slot {
 
 /// A hex's zone and its ground there (`crate::worlds::Recipe::zone_of_hex`): its zone (`host`),
 /// the ground it takes, and whether that is the zone's alternate ([`ground_slot`]). At a border
-/// an alternate is its own zone: the margin's identity is (`host`, `alt`) (notes/sky/plan.md U1).
+/// an alternate is its own zone: the margin's identity is (`host`, `alt`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ZoneOf {
     /// The zone's index.
@@ -198,7 +180,7 @@ pub struct ScenarioSpec {
     /// The jitter factor (scenario f12).
     pub jitter_factor: f32,
     /// The scale of the weighted zones' noise along x and z (scenario f7; the client's default
-    /// is 100 × 100).
+    /// is 100 * 100).
     pub noise_scale: [f32; 2],
     /// Whether ring zones share a ring by a random draw (true) or by angle (scenario f3).
     pub ring_random: bool,
@@ -234,7 +216,7 @@ impl Grid {
         }
     }
 
-    /// The seed of the hex centred at `centre` (FACT, `FUN_140951800`).
+    /// The seed of the hex centred at `centre` (`FUN_140951800`).
     fn cell_seed(&self, centre: [f32; 2]) -> u32 {
         match self.cell_seeds {
             CellSeeds::Integer => {
@@ -267,7 +249,7 @@ impl Grid {
         }
     }
 
-    /// The hex's site: its centre and the two jitter draws (FACT, `FUN_140951bc0`).
+    /// The hex's site: its centre and the two jitter draws (`FUN_140951bc0`).
     fn site(&self, hex: Hex) -> [f32; 2] {
         let centre = hex.centre(self.size);
         let u = lcg(self.cell_seed(centre));
@@ -297,7 +279,7 @@ pub struct ZoneLayout {
     outlines: Arc<Mutex<HashMap<Hex, Arc<Outline>>>>,
 }
 
-/// The most outlines a layout keeps before it starts anew (ours): some hundreds of hexes around
+/// The most outlines a layout keeps before it starts anew: some hundreds of hexes around
 /// the players, each a few dozen points.
 const OUTLINES: usize = 4_096;
 
@@ -345,8 +327,7 @@ impl ZoneLayout {
 
     /// The hex whose cell holds the position (x, z): the nearest site among the hex the position
     /// rounds to and the hexes the client tests after it, the hexes of the sites within two rings
-    /// (`FUN_140952720`). On a tie the earlier of them wins, as the client takes the first polygon
-    /// that holds the point.
+    /// (`FUN_140952720`).
     #[must_use]
     pub fn cell_at(&self, x: f32, z: f32) -> Hex {
         self.nearest(&Around::new(&self.grid, x, z), x, z)
@@ -376,10 +357,8 @@ impl ZoneLayout {
     }
 
     /// The hex whose warped outline holds the position (x, z), as the client finds it
-    /// (`FUN_140953170`, module docs): the hex the position rounds to, else the first of the hexes
-    /// within two rings around it whose outline holds it. Farther than the warp reaches from every
-    /// straight border, that is the nearest site's ([`ZoneLayout::cell_at`]), which needs no
-    /// outline; in a gap between outlines (a hair wide at most) it is too.
+    /// (`FUN_140953170`): the hex the position rounds to, else the first of the hexes
+    /// within two rings around it whose outline holds it.
     #[must_use]
     pub fn warped_cell_at(&self, x: f32, z: f32) -> Hex {
         let around = Around::new(&self.grid, x, z);
@@ -453,7 +432,7 @@ impl ZoneLayout {
     }
 
     /// The warped outline of `hex`'s cell: its Voronoi cell among the sites within two rings,
-    /// clipped to its centre ± two sizes (FACT, w2 section 4.1), warped ([`warp`]).
+    /// clipped to its centre +/- two sizes, warped ([`warp`]).
     fn outline(&self, hex: Hex) -> Arc<Outline> {
         let lock = || self.outlines.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some(outline) = lock().get(&hex) {
@@ -485,7 +464,7 @@ impl ZoneLayout {
         self.zone_of(self.cell_at(x, z))
     }
 
-    /// The index of the zone `hex` takes (FACT, `FUN_140947320`; module docs), `None` when the
+    /// The index of the zone `hex` takes (`FUN_140947320`), `None` when the
     /// scenario has no zones.
     #[must_use]
     pub fn zone_of(&self, hex: Hex) -> Option<usize> {
@@ -603,7 +582,7 @@ fn squared_to([sx, sz]: [f32; 2], x: f32, z: f32) -> f64 {
 
 /// The weighted walk of `FUN_140947520`: the draw is reduced by each weight in turn and the first
 /// weight that brings it below 1 wins, the last when none does. So the first of the weights gets
-/// one value more than its weight and the last one value less (FACT, a quirk the port keeps).
+/// one value more than its weight and the last one value less (a quirk the port keeps).
 fn weighted_pick(weights: &[i32], drawn: i32) -> usize {
     let mut left = drawn;
     for (i, &weight) in weights.iter().enumerate() {
@@ -616,7 +595,7 @@ fn weighted_pick(weights: &[i32], drawn: i32) -> usize {
 }
 
 /// The outermost ring: the largest `b` of the ring zones, i32::MIN without one, and 0 when it is
-/// i32::MAX (FACT, `FUN_140947f30`, which tests for i32::MAX, not for its own start value).
+/// i32::MAX (`FUN_140947f30`, which tests for i32::MAX, not for its own start value).
 fn outer_ring(zones: &[ZoneRule]) -> i32 {
     let outer = zones
         .iter()
@@ -626,7 +605,7 @@ fn outer_ring(zones: &[ZoneRule]) -> i32 {
 }
 
 /// The sector of a ring that the angle split gives `hex` (`FUN_1409477b0`): `int((atan2(1.5 r,
-/// √3 (r/2 + q)) + π) / 2π × 6d) mod count`, in f32.
+/// sqrt(3) (r/2 + q)) + π) / 2π * 6d) mod count`, in f32.
 fn angle_sector(hex: Hex, d: i32, count: usize) -> usize {
     let r = hex.r as f32;
     let q = hex.q as f32;
@@ -638,12 +617,7 @@ fn angle_sector(hex: Hex, d: i32, count: usize) -> usize {
     (sector % count as u64) as usize
 }
 
-/// The hexes the scattered zones draw, to their zone's index (FACT, `FUN_140946180`). For each
-/// scattered zone in order: the cells of its rings in the map's ring order, a TinyMT32 seeded
-/// with the world seed, one draw for the first candidate, then for each of its `count` hexes a
-/// redraw while the candidate is taken (by a fixed zone or an earlier draw), at most
-/// max(4, hexes taken so far) redraws; a candidate found free only by the redraw past that limit
-/// is dropped, and one more draw gives the next hex's candidate.
+/// The hexes the scattered zones draw, to their zone's index (`FUN_140946180`).
 fn scatter(zones: &[ZoneRule], seed: u32) -> HashMap<Hex, usize> {
     scatter_with(zones, |_| TinyMt32::new(seed))
 }

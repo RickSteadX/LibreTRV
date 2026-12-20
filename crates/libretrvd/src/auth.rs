@@ -1,5 +1,4 @@
-//! The AuthServer role (AS, port 6560, lobby stage included), as the official AS spoke it in S1
-//! (docs/research/s2b-s7a-login-anatomy.md sections 1 to 3):
+//! The AuthServer role (AS, port 6560, lobby stage included), as the official AS spoke it in S1:
 //!
 //! ```text
 //! client                                        trvd
@@ -22,17 +21,17 @@
 //!   AUTH_LOGOUT {0: reason}                 ->   the session ends cleanly
 //! ```
 //!
-//! In glyph mode (`auth.mode`, the default) the ticket is read for its account id only and a
-//! refusal closes the connection without a reply (PROVISIONAL: S1 shows no refusal). In libre mode
-//! only a ticket trvd signed logs in: its signature, its row in the store (live, issued to that
-//! account and, with `auth.bind_ticket_address`, asked from this address) and the account are
-//! checked (`crate::identity::tickets`), and a refusal after the login message is told to the
-//! player: throwaway `AUTH_RESP1` and `AUTH_RESP2`, then, after the follow-up,
+//! In glyph mode (`auth.mode`, the default) the ticket is read for its account id only. A refusal
+//! closes the connection without a reply (PROVISIONAL: S1 shows no refusal). In libre mode only a
+//! ticket that trvd signed logs in. Its signature, its row in the store and the account are checked
+//! (`crate::identity::tickets`). The row is checked as live, issued to that account and, with
+//! `auth.bind_ticket_address`, requested from this address. A refusal after the login message is
+//! sent to the player as throwaway `AUTH_RESP1` and `AUTH_RESP2`. After the follow-up comes
 //! `NM_REQUEST_NAME {0: 2}`, which the client shows as "$LoginGenericError", "The server
-//! encountered a problem while logging you in." (FACT the handler `FUN_1400fbbb0`; OBSERVED on the
-//! rig, 103-473). The connection stays open for the
-//! life of its session (s2b-s7a section 3.4). The ticket and the signature are never stored or
-//! logged; of a libre ticket the session keeps the digest of its token for the world logins.
+//! encountered a problem while logging you in." The handler is `FUN_1400fbbb0` (seen with the real
+//! client, 103-473). The connection stays open for the life of its session. The ticket and the
+//! signature are never stored or logged. For a libre ticket, the session keeps the digest of its
+//! token for the world logins.
 
 use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
@@ -60,7 +59,6 @@ use crate::token::Token;
 use crate::world::log_end;
 use crate::{printable, protocol, sleep_until_opt, travel, type_name};
 
-/// Serves one AS connection.
 pub(crate) async fn serve(
     shared: Arc<Shared>,
     stream: TcpStream,
@@ -443,10 +441,10 @@ enum Naming {
     Chosen,
 }
 
-/// Whether `account`'s player chooses its name in game at this login (auth.md P5, the owner's
-/// answer): it has no display name and either a sign-up made it (its client id is a libre one,
-/// `libretrv_store::LIBRE_ID_BASE` on), an admin freed its name (`libretrv_store::Account::
-/// rename_due`, `crate::renames`) or it is new, made under the new-account start or holding
+/// Whether `account`'s player chooses its name in game at this login (auth.md P5). It has no
+/// display name, and either a sign-up made it (its client id is a libre one,
+/// `libretrv_store::LIBRE_ID_BASE` on), or an admin freed its name (`libretrv_store::Account::
+/// rename_due`, `crate::renames`). Or it is new, made under the new-account start or holding
 /// nothing its first join would put on it (`start`: the start is configured;
 /// [`libretrv_world::new_start`]). An older Glyph-era account without a name keeps `Player<id>`.
 fn needs_name(store: &mut Store, account: &AccountInfo, start: bool) -> bool {
@@ -605,15 +603,16 @@ async fn login(
     drop((resp1, followup));
     conn.send_all(&answer).await?;
     drop(answer);
-    // The official AS sends its NET_NM only once the follow-up came (s2b-s7a section 1.1).
+    // The official AS sends its NET_NM only once the follow-up came.
     await_followup(conn).await?;
     Ok(ready)
 }
 
-/// Places a login of `account` and makes its session under `reserved`: the hub, the world an
-/// admin sent the account to (`world.assign`), the world it left at an unclean end or a tutorial
-/// world (`Shared::assigned`); no idle stop lands before the session is assigned there
-/// (`crate::travel::end_idle_worlds`). Its name stage is `naming`, or else [`needs_name`]'s.
+/// Places a login of `account` and makes its session under `reserved`. It goes to the hub, the
+/// world an admin sent the account to (`world.assign`), or the world it left at an unclean end
+/// or a tutorial world (`Shared::assigned`). No idle stop lands before the session is assigned
+/// there (`crate::travel::end_idle_worlds`). Its name stage is `naming`, or else
+/// [`needs_name`]'s.
 async fn place(
     shared: &Arc<Shared>,
     claim: LoginClaim,
@@ -678,10 +677,11 @@ async fn place(
     })
 }
 
-/// Sends an accepted login's notices (`protocol::login_notices`): the first frame unless a gate
-/// sent it, then, for a player who chooses its name ([`Naming::Ask`]), the name prompt (unless a
-/// gate left the box open) and its answers until a name is taken ([`choose_name`], each entry
-/// within `crate::signup::ENTRY_WAIT`), then the rest with the world assignment.
+/// Sends an accepted login's notices (`protocol::login_notices`). The first frame goes first,
+/// unless a gate sent it. Then, for a player who chooses its name ([`Naming::Ask`]), the name
+/// prompt (unless a gate left the box open) and its answers until a name is taken. That is
+/// [`choose_name`], each entry within `crate::signup::ENTRY_WAIT`. Then the rest with the world
+/// assignment.
 async fn notify(shared: &Arc<Shared>, conn: &mut Conn, login: &Accepted) -> Result<(), ConnError> {
     let session = &login.session;
     let mut name = login.name.clone();
@@ -716,8 +716,8 @@ async fn notify(shared: &Arc<Shared>, conn: &mut Conn, login: &Accepted) -> Resu
     for frame in notices.iter().skip(1) {
         conn.send_frame(frame).await?;
     }
-    // The friends list, in a frame of its own after the world's (OBSERVED; crate::friends),
-    // then the word list in one of its own (OBSERVED) and the message of the day.
+    // The friends list, in a frame of its own after the world's (crate::friends),
+    // then the word list in one of its own and the message of the day.
     let list = crate::friends::login_list(shared, session).await;
     conn.send_frame(&[list]).await?;
     conn.send_frame(&[protocol::word_list(session.id, &session.language())])
@@ -806,10 +806,9 @@ pub(crate) fn inappropriate(name: &str) -> Option<libretrv_store::NameRefusal> {
 }
 
 /// What the client shows of a refused name: the install's key of the refusal, which the client
-/// shows in its language. FACT: the keys are in the language file and in no exe string, so the
-/// official server sent them; the dialog that shows the text (`FUN_14034ea80`, from
-/// `FUN_140363520`) also takes `NM_RECV_LOGIN`'s bare `$LoginRejected`, so it looks a key up
-/// (INFERRED). An account named already gets `$PlayerName_ErrorUnknown` (ours).
+/// shows in its language. The keys are in the language file and in no exe string, so the
+/// official server sent them. The dialog that shows the text (`FUN_14034ea80`, from
+/// `FUN_140363520`) also takes `NM_RECV_LOGIN`'s bare `$LoginRejected`, so it looks a key up.
 pub(crate) fn name_refusal_text(refusal: libretrv_store::NameRefusal) -> &'static str {
     use libretrv_store::NameRefusal;
     match refusal {
@@ -850,9 +849,7 @@ async fn await_followup(conn: &mut Conn) -> Result<(), Refusal> {
 }
 
 /// The ticket of an `AUTH_LOGIN`, whose `accountId` must equal the message's own field 2; in
-/// libre mode (`key`) its signature must be this server's. The ticket and signature are dropped
-/// (and wiped) on return; the client constant is never decoded
-/// ([`protocol::without_client_constant`]).
+/// libre mode (`key`) its signature must be this server's.
 fn read_login(
     message: RawMessage,
     limits: ParseLimits,
@@ -879,8 +876,7 @@ type Checked = Result<(AccountDecision, Option<Admitted>), TicketRefusal>;
 
 /// The store's view of a login: in libre mode (`libre`, the peer's address and whether tickets
 /// are bound to it) the ticket's row first ([`tickets::check_login`]), then the account by the
-/// ticket's id ([`check_account`]), which must be the row's. Returns the decision and, in libre
-/// mode, the ticket as it was let in.
+/// ticket's id ([`check_account`]), which must be the row's.
 fn check_login(
     store: &mut Store,
     identity: &TicketIdentity,
@@ -916,10 +912,10 @@ enum Told {
     Locked,
 }
 
-/// Tells a refused login it was refused, as far as the client can show it (module docs):
-/// throwaway `AUTH_RESP1` and `AUTH_RESP2` (a ban's result in it, [`Told::Banned`]), the
-/// follow-up awaited, then `NM_REQUEST_NAME {0: 2}` or `NM_WORLD_INFO {0: 3}`, and the connection
-/// kept until the client closes it or [`REFUSAL_LINGER`] passes.
+/// Tells a refused login it was refused, as far as the client can show it. It sends throwaway
+/// `AUTH_RESP1` and `AUTH_RESP2` (a ban's result in it, [`Told::Banned`]) and awaits the
+/// follow-up. Then it sends `NM_REQUEST_NAME {0: 2}` or `NM_WORLD_INFO {0: 3}`. It keeps the
+/// connection until the client closes it or [`REFUSAL_LINGER`] passes.
 async fn tell_refused(shared: &Shared, conn: &mut Conn, conn_id: u64, told: Told) {
     let (Ok(resp1), Ok(followup)) = (
         Token::positive_i63(),
@@ -1123,8 +1119,8 @@ async fn on_message(
             shared.logged_out(session);
             conn.end_reason(match reason {
                 Some(1) => "logged_out_exit",
-                // Reason 2, the client's "log off", which a window close sends too (OBSERVED, R0
-                // rig n=1, 103-457): not the menu's alone.
+                // Reason 2, the client's "log off", which a window close sends too (seen with
+                // the real client, 103-457): not the menu's alone.
                 Some(2) => "logged_out_log_off",
                 _ => "logged_out_other",
             });
@@ -1199,9 +1195,8 @@ async fn too_many_channels(
 }
 
 /// `AUTH_SESSION_DATA` after the login: a request to join a global chat channel is confirmed as
-/// the official AS did (s2b-s7a section 2.6), past the most a session keeps refused, a chat line
-/// answered or relayed ([`crate::chat`]). How it met the inner goes into `outcome`
-/// (`crate::telemetry`).
+/// the official AS did, past the most a session keeps refused, a chat line
+/// answered or relayed ([`crate::chat`]).
 async fn session_data(
     shared: &Arc<Shared>,
     conn: &mut Conn,

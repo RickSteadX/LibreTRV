@@ -26,7 +26,7 @@ fn rolled() -> serde_json::Value {
 }
 
 #[test]
-fn slots_are_written_and_read_back_by_container_and_slot() {
+fn slots_round_trip_by_container() {
     let (mut store, account) = store_with_account();
     assert!(store.items().load(account).unwrap().is_empty());
     let hat = ItemRow {
@@ -127,7 +127,7 @@ fn items_survive_a_restart() {
 }
 
 #[test]
-fn the_reset_snapshots_the_items_and_removes_them() {
+fn reset_snapshots_then_removes() {
     let (mut store, account) = store_with_account();
     let other = store
         .accounts()

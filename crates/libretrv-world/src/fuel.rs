@@ -1,24 +1,4 @@
-//! Fuel pools, the counters some abilities fill and spend, the neon ninja's shurikens first. Only
-//! the authority writes a pool (FACT), so `Fuel` is trvd's copy, one per instance, by holder and
-//! fuel type, with the exe's rules over the install's definitions
-//! ([`libretrv_content::tables::FuelDefs`]). The rules (FACT but where marked):
-//! - add, min(old + n, max), `FUN_1406db9a0`; spend, −1 to 0, else max(old − n, 0),
-//!   `FUN_1406dbbc0`, `FUN_1406dbb10`; a 0x20C's start `FUN_1406de0e0`; a 0x260's start
-//!   `FUN_1405f2f70`.
-//! - A hit's landing adds f17's type by f15 to its dealer's pool
-//!   ([`libretrv_content::tables::DamageInfo::fuel_gain`]; OBSERVED, the meaning INFERRED; the spend
-//!   `FUN_1406dc000`); a shot spends f15's type by f16
-//!   ([`libretrv_content::tables::Shooter::fuel_spend`], `FUN_14078d6f0`).
-//! - The tick: mode 1 spends rate × dt, mode 2 resets after rate seconds, `FUN_1406dc2f0`; a class
-//!   switch resets the types of f4 1, `FUN_1406469c0`, and drops the 0x1CC f1 pools without it
-//!   ([`WorldEvent::FuelDropped`]; OBSERVED 3 of 3 for type 4, the others INFERRED).
-//! - A minion's 0x20E follows its own pool from its birth (FACT `FUN_1406e0480`, `FUN_1406e01a0`;
-//!   OBSERVED the golem's birth holding its first upgrade's mod), a MaxHealth rise raising its
-//!   health (INFERRED).
-//! - Every other call tells every player present ([`WorldEvent::FuelChanged`]), one that changed
-//!   nothing too (FACT `FUN_1406dc030`, mode 3; OBSERVED 3 to 3, and 0 to 0 at every switch), then
-//!   its holder's fuel tiers follow it ([`crate::effects`]). Nothing here saves the pools;
-//!   trvd keeps the flask's ([`crate::flask`]).
+//! Fuel pools, the counters some abilities fill and spend, the neon ninja's shurikens first.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -31,23 +11,21 @@ use crate::effects::{MAX_DEPTH, SpawnRequest, Via};
 use crate::events::{EntityId, Outgoing, WorldEvent};
 use crate::instance::Sim;
 
-/// One pool.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Pool {
-    /// Its amount.
     pub amount: f32,
     /// When a call last wrote its time.
     pub changed: Option<Instant>,
 }
 
-/// An instance's pools (module docs).
+/// An instance's pools.
 #[derive(Debug, Default)]
 pub(crate) struct Fuel {
     pools: BTreeMap<(EntityId, u32), Pool>,
     ticked: Option<Instant>,
     /// How many tiers' changes of a pool are being followed within each other.
     following: u8,
-    /// The spawns the tiers' effects asked for, which the tick makes (module docs).
+    /// The spawns the tiers' effects asked for, which the tick makes.
     pub(crate) spawns: Vec<SpawnRequest>,
 }
 
@@ -119,7 +97,7 @@ impl Fuel {
 
 impl Sim {
     /// Tells every player present of `event`, a pool's change, then has its holder's fuel tiers
-    /// follow it (module docs), as deep as [`MAX_DEPTH`] within each other (ours: content that
+    /// follow it, as deep as [`MAX_DEPTH`] within each other (content that
     /// loops).
     fn tell_fuel(&mut self, event: &WorldEvent, now: Instant) -> Vec<Outgoing> {
         let mut events = self.to_all(event);
@@ -146,7 +124,7 @@ impl Sim {
     }
 
     /// The upgrades of the minion `id`'s 0x20E its pool now reaches and it has not had, in file
-    /// order (module docs); their effects' spawns wait for the tick.
+    /// order; their effects' spawns wait for the tick.
     pub(crate) fn upgrade(&mut self, id: EntityId, now: Instant) -> Vec<Outgoing> {
         let content = Arc::clone(&self.content);
         let spawned = self.ents.spawned.get(&id);
@@ -182,7 +160,7 @@ impl Sim {
         events
     }
 
-    /// A 0x20C's start on `holder`, or a hit's gain for it (module docs); nothing for a type with
+    /// A 0x20C's start on `holder`, or a hit's gain for it; nothing for a type with
     /// no definition.
     pub(crate) fn change_fuel(
         &mut self,
@@ -204,7 +182,7 @@ impl Sim {
     }
 
     /// Sets `holder`'s pool of `kind` to `amount`, at most its type's most, adding or spending the
-    /// difference (FACT `FUN_1406dc270`; a flask's consume, [`crate::flask`]); nothing for a type
+    /// difference (`FUN_1406dc270`; a flask's consume, [`crate::flask`]); nothing for a type
     /// with no definition.
     pub(crate) fn set_fuel(
         &mut self,
@@ -220,7 +198,7 @@ impl Sim {
         self.tell_fuel(&event, now)
     }
 
-    /// A shot's spend of `n` of `holder`'s pool of `kind` (module docs); nothing for a type with
+    /// A shot's spend of `n` of `holder`'s pool of `kind`; nothing for a type with
     /// no definition.
     pub(crate) fn spend_fuel(
         &mut self,
@@ -235,7 +213,7 @@ impl Sim {
         self.tell_fuel(&event, now)
     }
 
-    /// A class switch's resets of `holder`'s pools, then its drops (module docs), by rising type.
+    /// A class switch's resets of `holder`'s pools, then its drops, by rising type.
     pub(crate) fn switch_fuel(&mut self, holder: EntityId, now: Instant) -> Vec<Outgoing> {
         let content = Arc::clone(&self.content);
         let reset = content
@@ -251,7 +229,7 @@ impl Sim {
         };
         let drops: Vec<u32> = self.fuel.of(holder).map(|(kind, _)| kind).collect();
         // A dropped pool goes: the official map keeps its key at the defaults, named at no later
-        // switch (OBSERVED, golden `s1`).
+        // switch (capture `s1`).
         for kind in drops.into_iter().filter(dropped) {
             if let Some(pool) = self.fuel.pools.remove(&(holder, kind)) {
                 told.push(WorldEvent::FuelDropped {
@@ -268,7 +246,7 @@ impl Sim {
         events
     }
 
-    /// The pools' own changes at the tick (module docs); a holder's that went go with it.
+    /// The pools' own changes at the tick; a holder's that went go with it.
     pub(crate) fn tick_fuel(&mut self, now: Instant) -> Vec<Outgoing> {
         let (holders, minions) = (&self.ents.holder, &self.ents.minion);
         self.fuel

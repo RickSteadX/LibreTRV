@@ -1,25 +1,6 @@
-//! The fishing pools of the land worlds (tuning.yaml's `land_pools`): the `fishingpools_*` layers
-//! a zone lists (WORLD_DATA zone f9) turn a still liquid's surface cell into a pool item's cell
-//! (kind 179) with its body, which [`crate::fishing`] fishes as any placed pool.
-//!
-//! - **Where**: a cell of the layer's still liquid with air or covered air over it, every column
-//!   within the layer's `reach` holding the same liquid's surface at the same height, off the
-//!   spawn's plateau, a lot and a dungeon's ground. OBSERVED (aw and na, 103-473, 1,483 pools in
-//!   28 worlds): every pool cell stands at a liquid's surface, 1,436 with air over them; 98 % of
-//!   the water and chocolate pools in bodies of 100 surface cells or more, the plasma ones in
-//!   bodies of any size; the lava ones in dragon03's covered lava.
-//! - **How many**: a layer's rate per 10,000 block columns of that surface, a biome path's own
-//!   where the row gives one (an alternate ground's by its own path), on the shared spaced sampler
-//!   ([`super::spaced`]), no two within `spacing` (ours, under the observed nearest pools' tenth
-//!   percentiles of 9 to 21) or a path's own; the paths of one spacing share a sampler. A path's
-//!   `shore` keeps its pools that far from any column without the surface.
-//! - **Which pool**: a weighted draw of the path's families, else the layer's, else
-//!   `land_pools.pools`, under `placeable/fishingpools/<liquid>/` (ours: the capture masks the
-//!   pools' bodies); a family the install lacks lays nothing.
-//! - **On**: any surface of the liquid, or a layer's `sea_top` only (OBSERVED, the Drowned World:
-//!   every pool in place of the sea's top water cell).
-//!
-//! Every draw is an integer hash, so the pools are the same on every machine and run.
+//! Lays the fishing pools of the land worlds (tuning.yaml's `land_pools`). The `fishingpools_*`
+//! layers a zone lists (WORLD_DATA zone f9) turn a still liquid's surface cell into a pool item's
+//! cell (kind 179) with its body. [`crate::fishing`] fishes it as any placed pool.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -34,7 +15,7 @@ use crate::columns::{FNV_START, fnv, material_cell};
 use crate::data::{Data, LandPoolsTuning, PoolSurface};
 use crate::worldgen::mix;
 
-/// Where a layer name without a slash lies (OBSERVED, the official zones' f9 paths).
+/// Where a layer name without a slash lies (the official zones' f9 paths).
 const GEN: &str = "biome/gen/";
 
 /// A pool item's cell and body, and its weight in the draw.
@@ -304,10 +285,10 @@ impl LandPools {
         found
     }
 
-    /// The pool the candidate `c` of `layer`'s `sampler` lays: none where its zone does not list
-    /// the layer, its path's rule takes another sampler or thins it to its own rate, or no wide
-    /// surface of the layer's liquid lies there, as far from a column without it as the rule's
-    /// shore.
+    /// The pool the candidate `c` of `layer`'s `sampler` lays. None where its zone does not list
+    /// the layer, or its path's rule takes another sampler or thins it to its own rate. None
+    /// either where no wide surface of the layer's liquid lies there, as far from a column
+    /// without it as the rule's shore.
     fn candidate(
         ground: &impl PoolGround,
         layer: &PoolLayer,
@@ -371,7 +352,7 @@ impl LandPools {
 mod tests {
     use super::*;
 
-    /// A made-up Drowned World strip (notes/water/plan.md D4d test 4): fae under x -400, with
+    /// A made-up Drowned World strip: fae under x -400, with
     /// square islands of dry land, fae's shallows to 0, the ocean past it; the sea's top at 100.
     struct Strip;
 
@@ -406,7 +387,7 @@ mod tests {
     }
 
     #[test]
-    fn the_flood_grounds_lay_their_own_pools() {
+    fn flood_grounds_lay_pools() {
         // Every family an item: kind 179, its path for a body.
         let pools = LandPools::from_tuning(&Data::builtin().tuning().land_pools, |path| {
             let cell = Cell {
@@ -419,7 +400,7 @@ mod tests {
         let laid = pools.laid_in(&Strip, 5, [-1_200, -800], [1_199, 799]);
         let (fae, rest): (Vec<&Pool>, Vec<&Pool>) = laid.iter().partition(|p| p.at[0] < -400);
         let (shallow, ocean): (Vec<&Pool>, Vec<&Pool>) = rest.iter().partition(|p| p.at[0] < 0);
-        // The fae shallows lay none (OBSERVED), the fae and the ocean some, on the sea's top.
+        // The fae shallows lay none, the fae and the ocean some, on the sea's top.
         assert!(shallow.is_empty(), "{} in the shallows", shallow.len());
         assert!(
             fae.len() > 40 && ocean.len() > 100,

@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use crate::types::{InvalidValue, string_conversions};
 
 /// A stat a piece of gear or a gem rolls, by trvd's name of it (after the game's words; the
-/// stat numbers are the exe's, docs/research/gear-items.md section 7).
+/// stat numbers are the exe's).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum StatName {
@@ -231,7 +231,7 @@ impl GearType {
         }
     }
 
-    /// The game's item type (`KItemType`, FACT, the table at `0x1413526B0`).
+    /// The game's item type (`KItemType`, the table at `0x1413526B0`).
     pub fn item_type(self) -> i64 {
         match self {
             Self::Hat => 12,
@@ -379,7 +379,7 @@ impl FromStr for GemShorthand {
     }
 }
 
-/// Longest gem ability name, in characters; ours.
+/// Longest gem ability name, in characters.
 pub const MAX_GEM_ABILITY_CHARS: usize = 64;
 
 /// An empowered gem's ability as its prefabs name it (`nova_stun` of
@@ -420,7 +420,7 @@ impl fmt::Display for GemAbility {
     }
 }
 
-/// The rarities' names by number (FACT, `KItemRarity`, the table at `0x1413543D0`).
+/// The rarities' names by number (`KItemRarity`, the table at `0x1413543D0`).
 pub const RARITY_NAMES: [&str; 32] = [
     "Common",
     "Uncommon",
@@ -485,7 +485,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn stats_parse_by_name_or_alias_with_an_amount() {
+    fn stat_parses_alias_and_amount() {
         assert_eq!(
             "critical_damage=45".parse::<StatGiven>().unwrap(),
             StatGiven {

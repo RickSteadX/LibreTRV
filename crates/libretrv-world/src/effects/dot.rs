@@ -17,18 +17,18 @@ use crate::content::WorldContent;
 use crate::events::{EntityId, GrownHit};
 use crate::instance::{Landed, Sim};
 
-/// The damage over time's wire id (FACT, the schema; libretrv-content's).
+/// The damage over time's wire id (the schema; libretrv-content's).
 pub(crate) const DAMAGE_OVER_TIME: u64 = DAMAGE_OVER_TIME_COMPONENT;
 
-/// The bit the effect path ors into a hit's flags, `DamageParameters` f18 (FACT
-/// `FUN_1406699a0`; OBSERVED the 4th parameter 1 in 61 of 61 effect hits, the note's section 3.8).
+/// The bit the effect path ors into a hit's flags, `DamageParameters` f18
+/// (`FUN_1406699a0`).
 pub(crate) const EFFECT_HIT_FLAG: i64 = 1;
 
-/// The most effect hits one landing lands, and the most ticks one effect gives at one tick (ours,
-/// against content that loops and against a tick after a long stall).
+/// The most effect hits one landing lands, and the most ticks one effect gives at one tick
+/// (against content that loops and against a tick after a long stall).
 pub(crate) const MAX_EFFECT_HITS: usize = 256;
 
-/// Which of a damage over time's three hits (FACT, the note's section 4.3).
+/// Which of a damage over time's three hits.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum DotPart {
     /// s1.f1, at its start (`FUN_14066a110`).
@@ -40,7 +40,7 @@ pub(crate) enum DotPart {
 }
 
 impl DotPart {
-    /// Its place in [`KindState::grown`], its s1 field − 1.
+    /// Its place in [`KindState::grown`], its s1 field - 1.
     fn index(self) -> usize {
         match self {
             Self::Start => 0,
@@ -98,7 +98,7 @@ fn grown(effect: &Effect, part: DotPart) -> Option<DamageInfo> {
 }
 
 /// One refresh of `damage` on the hits `state` holds grown, under its own rules: the hits it
-/// changed, each with only what changed (FACT `FUN_140669c90`: each written alone, and only when
+/// changed, each with only what changed (`FUN_140669c90`: each written alone, and only when
 /// it changes; exe reads row 7).
 pub(crate) fn grow(damage: &DamageOverTime, state: &mut KindState) -> Vec<GrownHit> {
     if damage.growth == 0.0 {
@@ -133,9 +133,9 @@ pub(super) fn of(prefab: &Prefab) -> Option<&DamageOverTime> {
     }
 }
 
-/// The first tick of `damage` started at `start`: the start + s1.f5, the grid's step in seconds
-/// (FACT `FUN_14066a110`; OBSERVED s1.f7 the start + 0.5 in freezeblast's adds, the note's
-/// section 4.3); `None` for a step that is not finite and above 0, which ticks never (ours).
+/// The first tick of `damage` started at `start`: the start plus s1.f5, the grid's step in seconds.
+/// In `FUN_14066a110`, f7 is the start plus 0.5 in freezeblast's adds. It is `None` for a step that
+/// is not finite and above 0, which ticks never.
 pub(crate) fn first_tick(damage: &DamageOverTime, start: Instant) -> Option<Instant> {
     period(damage.interval).and_then(|step| start.checked_add(step))
 }
@@ -160,9 +160,9 @@ impl Sim {
         });
     }
 
-    /// The end of the damage over time `effect`, already out of the store: its end hit waits to
-    /// land at a told end of a live holder; a dead holder's (FACT `FUN_14066a210`: skipped when
-    /// its +0x58 is set) and a silent end give none.
+    /// The end of the damage over time `effect`, already out of the store. Its end hit waits to
+    /// land at a told end of a live holder. A dead holder's (`FUN_14066a210`: skipped when its
+    /// +0x58 is set) and a silent end give none.
     pub(super) fn end_damage(&mut self, effect: &Effect, told: bool) {
         if !told || !self.live(effect.holder) {
             return;
@@ -210,10 +210,9 @@ impl Sim {
         application
     }
 
-    /// Queues the ticks each damage over time among `ids` owes at `now`: one for each point of its
-    /// grid that `now` reached before its end, a live holder's, its grid moved on; one whose
-    /// caster is missing, but no one's on a player, ticks no more. A minion of a player's chain is
-    /// a caster too, as its hits are its owner's.
+    /// Queues the ticks each damage over time among `ids` owes at `now`. There is one for each
+    /// point of its grid that `now` reached before its end, a live holder's, and its grid moves
+    /// on. One whose caster is missing, but no one's on a player, ticks no more.
     pub(super) fn owe_ticks(&mut self, ids: &[EntityId], now: Instant) {
         let mut due = Vec::new();
         let mut moved = Vec::new();

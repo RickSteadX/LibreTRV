@@ -1,8 +1,7 @@
-//! Dungeons of real kits (docs/research/w11-dungeons.md), when `TRV_DUNGEONS` names
-//! the folder, joined as trvd joins them by the archive's and the cut lairs' when
-//! `TRV_DUNGEON_ARCHIVE` and `TRV_LAIRS` name theirs: every kit read and assembled, and
-//! adventure worlds of four tiers placing them. Counts only: nothing of the kits is printed or
-//! kept. And a made-up dungeon archive's kits, and made-up cut lairs of them.
+//! Dungeons of real kits, when `TRV_DUNGEONS` names the folder. They are joined, as
+//! trvd joins them, by the archive's and the cut lairs' when `TRV_DUNGEON_ARCHIVE` and
+//! `TRV_LAIRS` name theirs. Every kit is read and assembled, and adventure worlds of
+//! four tiers place them.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -23,7 +22,7 @@ use libretrv_world::worlds::{Biome, TierWorld, ZoneLevel, ZoneRole};
 use libretrv_world::zones::Hex;
 
 #[test]
-fn private_dungeon_kits_assemble_and_stand_in_the_worlds() {
+fn private_kits_assemble_in_worlds() {
     let Ok(dir) = std::env::var("TRV_DUNGEONS") else {
         return;
     };
@@ -211,11 +210,11 @@ fn private_dungeon_kits_assemble_and_stand_in_the_worlds() {
     }
 }
 
-/// A starting zone takes its outpost's pad, as the official worlds' starting zones name theirs
-/// (OBSERVED): the Highlands' at Novice, the Cursed Vale's at Elite, Neon City's at Uber 3, the
-/// Sundered Uplands' from Uber 7; trvd's own recipes' starting zones their tier's.
+/// A starting zone takes its outpost's pad, as the official worlds' starting zones name theirs.
+/// That is the Highlands' at Novice, the Cursed Vale's at Elite, Neon City's at Uber 3 and the
+/// Sundered Uplands' from Uber 7. trvd's own recipes' starting zones take their tier's.
 #[test]
-fn a_starting_zone_takes_its_outposts_pad() {
+fn starting_zone_takes_outpost_pad() {
     use libretrv_world::worlds::ZoneLevel;
     use libretrv_world::worlds::official::AdventureWorlds;
     let data = &KitData::builtin().spawn_shrines;
@@ -229,11 +228,11 @@ fn a_starting_zone_takes_its_outposts_pad() {
     assert_eq!(pad(15), "shrine/giantlands/spawn_pad_01");
 }
 
-/// The archive's spawn pads, when `TRV_DUNGEON_ARCHIVE` names its `poi` folder: every pad
-/// data/kits.yaml names reads, and the Highlands pad places its adventure giver, its stations and
-/// its tutorial NPCs, not its sign record; the tutorial's start village its NPCs and stations.
+/// The archive's spawn pads, when `TRV_DUNGEON_ARCHIVE` names its `poi` folder. Every pad
+/// data/kits.yaml names reads. The Highlands pad places its adventure giver, its stations and its
+/// tutorial NPCs, not its sign record. The tutorial's start village places its NPCs and stations.
 #[test]
-fn private_spawn_pads_read_with_their_objects() {
+fn private_spawn_pads_read_objects() {
     use libretrv_world::adventure::shrines::ShrinePads;
     let Ok(root) = std::env::var("TRV_DUNGEON_ARCHIVE") else {
         return;
@@ -263,7 +262,7 @@ fn private_spawn_pads_read_with_their_objects() {
     }
     assert!(!placed.contains("sign_tutorial_tip"));
 
-    // The tutorial's start village places the tutorial's NPCs and stations (OBSERVED, the
+    // The tutorial's start village places the tutorial's NPCs and stations (the
     // new-account capture's village, tutorial.md 1.3).
     let kit = pads.kit("tutorial/e_g_start_adventure_tutorial").unwrap();
     let cells = pads.source().cells(&kit.pieces[0].shape).unwrap();
@@ -289,12 +288,12 @@ fn private_spawn_pads_read_with_their_objects() {
 }
 
 /// The tutorial world with the archive's pads (`TRV_DUNGEON_ARCHIVE`) stands every target its
-/// golden-thread steps name in it (OBSERVED, na tutorial.md 1.3): the start village's NPCs and
-/// stations, Sebastian in the peaceful zone, and 3 highlands outposts, each the Highlands pad's
-/// Qubesly ("Find Qubesly in the Medieval Highlands"), adventure giver, Rally Blade and
-/// deconstructor, over several seeds.
+/// golden-thread steps name in it, over several seeds. That is the start village's NPCs and
+/// stations, and Sebastian in the peaceful zone. It is also 3 highlands outposts, each the
+/// Highlands pad's Qubesly ("Find Qubesly in the Medieval Highlands"), adventure giver, Rally
+/// Blade and deconstructor.
 #[test]
-fn private_the_tutorial_world_stands_its_steps_targets() {
+fn private_tutorial_stands_step_targets() {
     use libretrv_world::adventure::shrines::ShrinePads;
     let Ok(root) = std::env::var("TRV_DUNGEON_ARCHIVE") else {
         return;
@@ -337,13 +336,13 @@ fn private_the_tutorial_world_stands_its_steps_targets() {
 }
 
 /// The portals of every kit of the dungeons, the archive and the cut lairs, when `TRV_DUNGEONS`,
-/// `TRV_DUNGEON_ARCHIVE` and `TRV_LAIRS` name them, over 8 layouts a kit (libretrv_world::dungeon_runs::PortalPlan): a
-/// layout of 2 or more teleporter spots stands one teleporter on each, its quest portals one on
-/// each completion and outside spot; each ring is one cycle over all of its portals, each
-/// leading to another's place, never its own (a lone quest portal its own), no two on one cell.
-/// Counts only.
+/// `TRV_DUNGEON_ARCHIVE` and `TRV_LAIRS` name them, over 8 layouts a kit
+/// (libretrv_world::dungeon_runs::PortalPlan). A layout of 2 or more teleporter spots stands one
+/// teleporter on each, and its quest portals one on each completion and outside spot. Each ring is
+/// one cycle over all of its portals, each leading to another's place, never its own (a lone quest
+/// portal its own). No two stand on one cell.
 #[test]
-fn private_kits_portals_ring_and_each_lands_on_its_partner() {
+fn private_kit_portals_reach_partner() {
     use libretrv_world::dungeon_runs::{Portal, PortalPlan, Prop};
     use libretrv_world::dungeons::PlacedDungeon;
     let mut kits: Vec<Arc<Kit>> = Vec::new();
@@ -428,7 +427,7 @@ fn private_kits_portals_ring_and_each_lands_on_its_partner() {
 /// trvd's own lairs from the install, when `TRV_INSTALL` names one: both read, assemble and
 /// stand in a world's biomes.
 #[test]
-fn trvds_own_lairs_stand_in_a_world() {
+fn trvd_lairs_stand_in_world() {
     let Some(root) = crate::common::install_root() else {
         return;
     };
@@ -502,7 +501,7 @@ fn made_up_archive(root: &Path, more: &[(&str, &str)]) {
 }
 
 #[test]
-fn an_archives_kits_load_by_path_into_their_draws_and_an_admin_places_one() {
+fn archive_kits_load_by_path() {
     let root = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
     made_up_archive(root.path(), &[]);
     let kinds = &KitData::builtin().kinds;
@@ -576,7 +575,7 @@ fn an_archives_kits_load_by_path_into_their_draws_and_an_admin_places_one() {
 }
 
 #[test]
-fn an_archives_lairs_stand_in_their_biomes_and_an_events_kits_only_while_it_is_live() {
+fn archive_lairs_follow_biomes() {
     let root = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
     let more = [
         ("lair/frontier/shadowseve_pumpkin", "pumpkin"),
@@ -669,7 +668,7 @@ fn blueprint(path: &Path, voxels: Vec<Voxel>) {
 }
 
 #[test]
-fn a_cut_lair_is_drawn_as_a_variation_of_the_kit_it_holds_and_a_cut_pumpkin_waits_for_its_event() {
+fn cut_lair_drawn_as_variation() {
     let root = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
     let (poi, cut) = (root.path().join("poi"), root.path().join("lairs"));
     let (plug, boss) = (voxel([0, 0, 0], PLUG, 0), voxel([0, 0, 2], TAG, 3));
@@ -764,12 +763,11 @@ fn a_cut_lair_is_drawn_as_a_variation_of_the_kit_it_holds_and_a_cut_pumpkin_wait
 
 /// Every overworld kit of the dungeons and the archive, when `TRV_DUNGEONS` and
 /// `TRV_DUNGEON_ARCHIVE` name them, every event live, over 2 layouts a kit
-/// (libretrv_world::dungeon_runs::PortalPlan::of): a quest portal in its boss's room takes a
-/// player out, and a sealed boss room has a teleporter that leads into it; no boss lies buried in
-/// its blocks. The Shadow Colosseum stands no portal, as the official (OWNER 2026-12-15): its arena
-/// opens to the air.
+/// (libretrv_world::dungeon_runs::PortalPlan::of). A quest portal in its boss's room takes a
+/// player out, and a sealed boss room has a teleporter that leads into it. No boss lies buried in
+/// its blocks.
 #[test]
-fn private_kits_every_boss_leaves_an_exit_and_every_sealed_room_a_way_in() {
+fn private_kits_bosses_leave_exits() {
     use libretrv_world::dungeon_reach::DungeonReach;
     use libretrv_world::dungeon_runs::PortalPlan;
     use libretrv_world::dungeons::PlacedDungeon;
@@ -831,15 +829,12 @@ fn private_kits_every_boss_leaves_an_exit_and_every_sealed_room_a_way_in() {
     );
 }
 
-/// Every name a dungeon quest gives its mob is a key of the install's English, so its HUD line
-/// reads "Slay the Dark Fae King!" and never the key (the owner's "Slay the
-/// $fae_darkfae_mwarrior": a fae lesser boss drawn from the dungeon mobs, which no language names;
-/// FACT the client shows a missing key as it is, `WorldContent::mob_name`). A quest's mob is its
-/// biome's draw for the role whatever the kit, so this goes over each biome's lairs' bosses and,
-/// where its hexes hold large dungeons, a large dungeon's boss and lesser bosses, and over the
-/// biomes and classes of the archive's dungeons when `TRV_DUNGEON_ARCHIVE` names it.
+/// Every name a dungeon quest gives its mob is a key of the install's English. So its HUD line
+/// reads "Slay the Dark Fae King!" and never the key. A playtest showed "Slay the
+/// $fae_darkfae_mwarrior": a fae lesser boss drawn from the dungeon mobs, which no language names.
+/// The client shows a missing key as it is (`WorldContent::mob_name`).
 #[test]
-fn every_dungeon_quest_names_its_mob_by_a_key_of_the_installs_english() {
+fn quest_mobs_use_english_keys() {
     use libretrv_content::Install;
     use libretrv_content::tables::LanguageTable;
     let Some(root) = crate::common::install_root() else {

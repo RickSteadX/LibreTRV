@@ -18,10 +18,10 @@ pub enum Role {
     Moderator,
 }
 
-/// What a moderator may do (ours): read an account's record, the reports, the audit log, the
-/// trades (running and finished), an account's item and currency flow and where a player is;
-/// ban, mute, trade-block, kick and note an account; resolve a report. Granting, server switches,
-/// worlds and the address list stay with full admins.
+/// What a moderator may do. It may read an account's record, the reports, the audit log and
+/// the trades (running and finished). It may read an account's item and currency flow and
+/// where a player is. It may ban, mute, trade-block, kick and note an account, and resolve a
+/// report.
 pub const MODERATOR_METHODS: [&str; 22] = [
     "status",
     "admin.role",
@@ -68,11 +68,6 @@ impl Role {
 /// Access rule for an admin endpoint: root, the daemon's own uid, and members of its groups (the
 /// admin socket's `trvd-admin`; the moderator socket's `trvd-mod`, beside the admin group), each
 /// with the policy's [`Role`].
-///
-/// Membership is checked against the peer's effective gid and, through `/proc/<pid>/status`, its
-/// supplementary groups. Access is denied when the supplementary groups cannot be determined: no
-/// pid, `/proc` hidden from trvd (`hidepid=`, `ProtectProc=invisible`), or a process whose
-/// current ids no longer match the ids it connected with (such as a reused pid).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct AccessPolicy {
     daemon_uid: u32,
@@ -137,10 +132,6 @@ impl AccessPolicy {
     }
 
     /// A policy whose daemon uid is this process's effective uid.
-    ///
-    /// # Errors
-    ///
-    /// When `/proc/self/status` cannot be read or parsed.
     pub fn for_current_process(admin_gid: Option<u32>) -> io::Result<Self> {
         Ok(Self::new(current_euid()?, admin_gid))
     }
@@ -197,10 +188,6 @@ impl AccessPolicy {
 }
 
 /// Effective uid of this process, from `/proc/self/status`.
-///
-/// # Errors
-///
-/// When `/proc/self/status` cannot be read or parsed.
 pub fn current_euid() -> io::Result<u32> {
     let status = fs::read_to_string("/proc/self/status")?;
     ProcCreds::parse(&status)
@@ -214,10 +201,6 @@ pub fn current_euid() -> io::Result<u32> {
 }
 
 /// Looks up a group id by name in `/etc/group` (e.g. to resolve `trvd-admin` from config).
-///
-/// # Errors
-///
-/// When `/etc/group` cannot be read.
 pub fn group_id_by_name(name: &str) -> io::Result<Option<u32>> {
     Ok(find_group(&fs::read_to_string("/etc/group")?, name))
 }
@@ -325,7 +308,7 @@ mod tests {
     }
 
     #[test]
-    fn ids_alone_admit_root_daemon_and_primary_group() {
+    fn ids_admit_root_daemon_group() {
         let policy = AccessPolicy::new(990, Some(975));
         assert_eq!(policy.check_ids(&actor(0, 0)), Some(Access::Root));
         assert_eq!(policy.check_ids(&actor(990, 990)), Some(Access::DaemonUser));
@@ -365,7 +348,7 @@ mod tests {
     /// The moderator socket admits its own group beside the admin group, every peer as a
     /// moderator, who may moderate but not grant or switch the server.
     #[test]
-    fn the_moderator_socket_admits_its_group_to_the_moderation_methods() {
+    fn moderator_socket_admits_group() {
         let policy = AccessPolicy::moderators(990, Some(974), Some(975));
         assert_eq!(policy.role(), Role::Moderator);
         assert_eq!(

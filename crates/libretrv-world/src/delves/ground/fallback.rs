@@ -1,9 +1,6 @@
-//! trvd's own rooms (D1a), carved by recipe when the owner's archive is absent
+//! Carves trvd's own rooms by recipe when the dungeon archive is absent
 //! (data/delves/fallback_rooms.yaml): one family per class, each meeting the opening contract, with
-//! its anchors. A recipe's air is its rooms and openings less its steps and pedestals; around the
-//! air a lining of dirt, then shell (dirt within 2 cells of the box's planes: the face plane is dirt
-//! to the edge, gap-1-8 §2); path on every solid cell the air stands on; then the anchors it lists
-//! and those it draws from the cave by their tags' rules (gap-2-12 §1.2).
+//! its anchors.
 
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::{Arc, LazyLock};
@@ -16,7 +13,6 @@ use super::{Dice, GroundData, hash};
 /// data/delves/fallback_rooms.yaml. Its file holds each value's source.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
-#[allow(missing_docs)]
 pub struct FallbackData {
     pub src: String,
     pub lining: Lining,
@@ -34,7 +30,6 @@ pub struct FallbackData {
 /// fallback_rooms.yaml `lining`: cells of dirt, then of shell, around the air.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
-#[allow(missing_docs)]
 pub struct Lining {
     pub dirt: u8,
     pub shell: u8,
@@ -43,7 +38,6 @@ pub struct Lining {
 /// One family's recipe.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
-#[allow(missing_docs)]
 pub struct Recipe {
     pub name: String,
     pub class: Class,
@@ -59,7 +53,6 @@ pub struct Recipe {
 /// A box of cells, both corners inside.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
-#[allow(missing_docs)]
 pub struct Bx {
     pub min: [i32; 3],
     pub max: [i32; 3],
@@ -78,17 +71,12 @@ impl Bx {
 /// path floor, U's and D's hole.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
-#[allow(missing_docs)]
 pub struct Opening {
     pub face: Face,
     pub depth: i32,
 }
 
 /// The fallback rooms of the built-in data, carved once.
-///
-/// # Panics
-///
-/// Never: the built-in recipes carve (tested).
 #[must_use]
 pub fn rooms() -> Arc<Rooms> {
     static ROOMS: LazyLock<Arc<Rooms>> = LazyLock::new(|| {
@@ -99,10 +87,6 @@ pub fn rooms() -> Arc<Rooms> {
 }
 
 /// Every family of `data`.
-///
-/// # Errors
-///
-/// A recipe that does not carve ([`carve`]), or a set of rooms short of a class.
 pub fn carve_all(data: &FallbackData, ground: &GroundData) -> Result<Rooms, String> {
     let templates = data
         .families
@@ -119,7 +103,7 @@ fn near_plane(p: [i32; 3]) -> bool {
     p.iter().any(|&v| v <= 1 || v >= EDGE - 2)
 }
 
-/// The flat index of `p` in the region, `None` outside −1..=64.
+/// The flat index of `p` in the region, `None` outside -1..=64.
 fn at(p: [i32; 3]) -> Option<usize> {
     let inside = |v: i32| (-1..=EDGE).contains(&v);
     p.iter().all(|&v| inside(v)).then(|| {
@@ -175,10 +159,6 @@ fn opening_cells(data: &FallbackData, floor: i32, opening: Opening) -> Vec<[i32;
 }
 
 /// The family of `recipe`.
-///
-/// # Errors
-///
-/// A face letter that does not read, or an anchor tag past a byte.
 pub fn carve(
     data: &FallbackData,
     ground: &GroundData,
@@ -312,10 +292,10 @@ fn pack([x, y, z]: [i32; 3]) -> u64 {
     v(x) | v(y) << 8 | v(z) << 16
 }
 
-/// `count` anchors of `tag` drawn from the cave of `grid` by the tag's rule (gap-2-12 §1.2),
-/// `spacing` apart, none on an anchor of `taken`: 9 a ceiling cell (air under a solid), 10 a
-/// liquid source (air over path, air above), 11 a tag light (air with air above and below), 16 a
-/// prop slot (air over path, outside the marker square of the room point).
+/// `count` anchors of `tag` drawn from the cave of `grid` by the tag's rule, `spacing` apart,
+/// none on an anchor of `taken`. Tag 9 is a ceiling cell (air under a solid). Tag 10 is a liquid
+/// source (air over path, air above). Tag 11 is a tag light (air with air above and below). Tag
+/// 16 is a prop slot (air over path, outside the marker square of the room point).
 fn pick(
     grid: &Grid,
     name: &str,

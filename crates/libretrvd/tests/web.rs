@@ -14,7 +14,7 @@ use support::*;
 const TICKET_KEY: [u8; libretrv_codec::SIGNING_KEY_LEN] = [9; libretrv_codec::SIGNING_KEY_LEN];
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn the_login_endpoint_speaks_the_clients_contract() {
+async fn login_endpoint_matches_client() {
     let prepare: Prepare = Box::new(|store| {
         let invite = NewCode {
             kind: CodeKind::Invite,
@@ -76,7 +76,7 @@ async fn the_login_endpoint_speaks_the_clients_contract() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn an_invite_is_spent_once_and_audited() {
+async fn invite_spent_once_and_audited() {
     use libretrv_admin::results::{
         AccountSummary, AuditEntry, AuthStatus, CodeIssued, PendingLogin,
     };
@@ -193,7 +193,7 @@ async fn an_invite_is_spent_once_and_audited() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_new_name_and_password_begin_a_sign_up_that_lapses_and_frees_its_name() {
+async fn lapsed_sign_up_frees_name() {
     use libretrv_admin::results::AuthStatus;
     use libretrv_admin::{AuthSignupParams, Request, SignupMode};
 
@@ -247,7 +247,7 @@ async fn a_new_name_and_password_begin_a_sign_up_that_lapses_and_frees_its_name(
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn the_page_signs_up_only_when_asked_and_a_reset_code_sets_a_new_password() {
+async fn reset_code_sets_password() {
     use argon2::PasswordHasher;
     use libretrv_admin::results::CodeIssued;
     use libretrv_admin::{AccountId, AccountRef, Request, SetupCodeParams};

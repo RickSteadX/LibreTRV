@@ -1,10 +1,8 @@
-//! Moderation and server operations (docs/flows.md "Moderation"): bans and the maintenance lock
-//! at login, chat mutes, the spam reports admins hear of, announcements, the message of the day,
-//! the scheduled shutdown and the database's backups; the addresses of logins, kept
+//! Moderation and server operations: bans and the maintenance lock at login, chat mutes, the
+//! spam reports admins hear and announcements. Then the message of the day, the scheduled
+//! shutdown and the database's backups. Also the addresses of logins, kept
 //! `admin.address_days` for alt links, and the live list of denied addresses (`access.deny`),
-//! checked as each connection is taken. The admin methods that drive them are in
-//! `crate::admin::moderation`; the store keeps the sanctions, reports, notes, addresses and
-//! switches (`libretrv_store::Moderation`).
+//! checked as each connection is taken.
 
 use std::net::IpAddr;
 use std::path::PathBuf;
@@ -26,9 +24,9 @@ use crate::protocol;
 use crate::server::Shared;
 use crate::sessions::Session;
 
-/// The official countdown before an update: the seconds left at each line and its key, which the
-/// install's language file holds and the exe does not, so the server sent them (FACT; the
-/// carrier, a keyed `#INFO` line, INFERRED).
+/// The official countdown before an update: the seconds left at each line and its key. The
+/// game's language file holds them and the client doesn't, so the server sends them. The
+/// carrier, a keyed `#INFO` line, is a guess.
 pub(crate) const MARKS: [(u64, &str); 12] = [
     (4 * 3600, "$ScheduledShutdown_InFourHours"),
     (2 * 3600, "$ScheduledShutdown_InTwoHours"),
@@ -45,7 +43,7 @@ pub(crate) const MARKS: [(u64, &str); 12] = [
 ];
 
 /// The seconds left from which a countdown locks logins: its one-minute line says "starting
-/// player disconnections" (FACT, the line; ours, the lock).
+/// player disconnections" (the line, the lock).
 pub(crate) const LOCK_AT: u64 = 60;
 
 /// The exit status of a stop an admin asked to be a restart (`server.shutdown` with `restart`):
@@ -101,7 +99,6 @@ pub(crate) struct Moderation {
     countdown: Mutex<Option<Countdown>>,
     /// Cancelled when a countdown comes due: `RunningServer::run_until` stops then.
     pub(crate) stop: CancellationToken,
-    /// Whether that stop is a restart.
     restart: Arc<AtomicBool>,
     pub(crate) backups: BackupPlan,
     /// The database's file; `None` for a store in memory, which has no backups.
@@ -204,10 +201,6 @@ impl Moderation {
 }
 
 /// Whether `account` is banned now (`account.ban`); a login of it gets `$LoginBanned`.
-///
-/// # Errors
-///
-/// The store's.
 pub(crate) fn banned(store: &mut Store, account: AccountId) -> Result<bool, StoreError> {
     let now = OffsetDateTime::now_utc();
     let bans = store
@@ -266,7 +259,7 @@ pub(crate) async fn load_mutes(shared: &Shared, session: &Session) {
 }
 
 /// Whether `session` is muted in its world's world and say channels: the `CHANNEL_JOIN` f2 of
-/// their joins (FACT `FUN_1404c0850`: the client prints `$Chat_JoinedMuteChannelFormat`, "Can
+/// their joins (`FUN_1404c0850`: the client prints `$Chat_JoinedMuteChannelFormat`, "Can
 /// listen to channel {0}").
 pub(crate) fn muted_world_channels(session: &Session) -> [bool; 2] {
     [
@@ -275,8 +268,8 @@ pub(crate) fn muted_world_channels(session: &Session) -> [bool; 2] {
     ]
 }
 
-/// The line that tells a muted player online of its mute (ours: the official server's is
-/// UNKNOWN; `CHAT_ERROR` 9 answers each line it says after).
+/// The line that tells a muted player online of its mute (the official server's is
+/// Unknown; `CHAT_ERROR` 9 answers each line it says after).
 pub(crate) fn muted_line(channel: Option<MuteChannel>, ends: Option<OffsetDateTime>) -> String {
     let scope = channel.map_or_else(
         || "chat".to_owned(),
@@ -305,7 +298,7 @@ pub(crate) fn utc_minute(at: OffsetDateTime) -> String {
 }
 
 /// The lines after the login's notices: the message of the day as a system line, when one is
-/// set (OBSERVED: one or two `#INFO` lines in every official login, their text redacted).
+/// set (one or two `#INFO` lines in every official login, their text redacted).
 pub(crate) fn login_lines(shared: &Shared, connection: u64) -> Vec<RawMessage> {
     shared
         .moderation
@@ -335,7 +328,7 @@ pub(crate) fn announce(
 }
 
 /// Tells the chat admins and moderators online (`admin.chat_accounts`, `admin.moderators`) `text`:
-/// a spam report came in, a move past a player's speed (ours).
+/// a spam report came in, a move past a player's speed.
 pub(crate) fn tell_admins(shared: &Shared, text: &str) {
     for session in shared.registry.live_sessions() {
         let account = session.account.id;
@@ -346,8 +339,8 @@ pub(crate) fn tell_admins(shared: &Shared, text: &str) {
 }
 
 /// Starts the countdown to a stop in `seconds` (a restart with `restart`), calling off one that
-/// runs: the official lines at the marks still ahead, a line of ours first when `seconds` is no
-/// mark, logins locked from [`LOCK_AT`] seconds on, then the stop.
+/// runs. The official lines go at the marks still ahead, with a line of trvd's own first when
+/// `seconds` is no mark. Logins are locked from [`LOCK_AT`] seconds on, then the stop comes.
 pub(crate) fn schedule_shutdown(shared: &Arc<Shared>, seconds: u64, restart: bool) {
     let at = OffsetDateTime::now_utc() + Duration::from_secs(seconds);
     let cancel = CancellationToken::new();
@@ -402,7 +395,7 @@ pub(crate) fn schedule_shutdown(shared: &Arc<Shared>, seconds: u64, restart: boo
     });
 }
 
-/// Calls the countdown off: its lock is lifted and the players are told (ours); `false` when
+/// Calls the countdown off: its lock is lifted and the players are told; `false` when
 /// none ran.
 pub(crate) fn cancel_shutdown(shared: &Shared) -> bool {
     let Some(countdown) = lock(&shared.moderation.countdown).take() else {
@@ -613,7 +606,7 @@ mod tests {
     /// A chosen name is held to the official length, then to the word list; each refusal
     /// answers with the install's key.
     #[test]
-    fn names_are_refused_with_the_official_keys() {
+    fn refusals_use_official_keys() {
         use libretrv_store::NameRefusal;
         let refusal = |name: &str| {
             NameRefusal::of_form(name)

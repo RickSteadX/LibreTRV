@@ -1,49 +1,5 @@
 //! The gem slots a class has, `prefabs/gems/meta/gem_gemuserinfo.binfab`, and the levels of each
 //! gem tier, `prefabs/gems/meta/gem_upgradedata.binfab`.
-//!
-//! FACT, the 103-457 install: the root's field 0 is a list of groups, each `{0: slot definitions}`,
-//! four groups of three slots. A slot's index counts through the groups in order (FACT,
-//! `FUN_1407e1490`), so group 0 holds slots 0 to 2; a gem slot's id in the gem inventory is
-//! `class × 0x10000 + index` (docs/research/gear-inventory.md section 2.5).
-//!
-//! FACT, the socket check `FUN_140691180` (0x2D6's vtable +0xC8) and `FUN_140692580`: a slot takes a
-//! gem whose tier lies in its field 0 to field 1 (below: `$GemDialog_RequiresNormalSlot`, above:
-//! `$GemDialog_RequiresEmpoweredSlot`), that lists the slot's colour, field 6, among its own (unless
-//! the slot's is −1), and only once the active class's level reaches field 2 (`$GemDialog_SlotLocked`;
-//! a slot with field 3 set also needs a condition of `FUN_140698aa0`, UNKNOWN). Fields 4 and 5 are
-//! UNKNOWN and left out.
-//!
-//! FACT, the 103-457 install and `FUN_1407e1cb0`: the upgrade table's root field 0 is a map from a
-//! gem's tier (0x2D2 field 0) to its record, 27 tiers in 103-457, the same 27 the gem prefabs
-//! carry. A record's field 2 is a map keyed by level, from 1; the client keeps its highest key
-//! (`FUN_1407e1f10`) and shows it as the gem's highest level, "Level 3 / 8" (`FUN_1407e1700` in the
-//! inventory's details, `FUN_140327a50`).
-//!
-//! FACT, the install: a record's field 0 lists the stats of the tier, each `{0: stat, 1: the
-//! operation of its modifier, 2: 0, 3: {0: low, 1: high, 2: step}}`, every stat a gem's pool names
-//! (`super::Gem::pool`) with health regeneration, and light and dark for the cosmic tiers; its
-//! field 5 is 3 for every tier but 150's 2, which lists two stats. INFERRED: a gem rolls field 5's
-//! number of stats, each from low to high, and a level up adds a step to one of them.
-//!
-//! FACT, the install and the gem power rank (`FUN_140682b00`, `FUN_1407ddde0`, which read the
-//! record's field 4 at `FUN_1407e1720`'s +0x3A0): field 4's fields 0 to 4 are power rank keys,
-//! a `GemTier<n>Stat`, `…StatUpgradeMin`, `…StatUpgradeMax`, `…StatUpgradeFixed` and the tier's
-//! own key (tier 1: 600, 601, 602, 603, 600; tier 3: 604, 609, 610, 611, 604)
-//! ([`GemTier::power_rank_keys`]).
-//!
-//! FACT, the install: a level record's field 5 lists what reaching the level gives, each a
-//! `KGemLevelRewardType` ([`gem_level_reward`](super::gem_level_reward)), and level 1's field 9
-//! more of them, each list with its chance (`{0: chance, 1: [reward]}`) ([`GemLevel`]). A record's
-//! field 6 is what the Gem Forge's Reroll Stat costs, Glim 75 and a Chaos Spark, empty on tier 150
-//! (FACT, `FUN_14019d330`). What reaching a level costs is its field 0's materials and its field 7
-//! dust and field 11 amber of the gem's first colour, as its field 10 asks (FACT, `FUN_140682c20`),
-//! the colour's dust and amber those of `gem_upgradematerialslist` ([`GemDusts`]); its fields 4 and
-//! 3 are the chance a try succeeds and the chance it goes two levels (INFERRED).
-//! `gem_insurancedata` lists the boosters the Gems tab offers ([`GemInsurance`]).
-//! A record's field 8 says whether a gem at its highest level may go up a tier (FACT,
-//! `FUN_140682660`) and the rarity it takes then, 22 or 27 where it may (INFERRED: the next tier's
-//! prefabs are of that rarity), and its field 9 what that costs, a converter (FACT). The records'
-//! other fields (repairs, field 4's fields 5 to 9) are left out.
 
 use std::collections::BTreeMap;
 
@@ -66,7 +22,6 @@ pub const GEM_DUSTS_PATH: &str = "prefabs/gems/meta/gem_upgradematerialslist.bin
 /// Where the Gems tab's boosters live.
 pub const GEM_INSURANCE_PATH: &str = "prefabs/gems/meta/gem_insurancedata.binfab";
 
-/// One gem slot (module docs).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct GemSlot {
     /// Field 0: the lowest tier it takes.
@@ -75,16 +30,15 @@ pub struct GemSlot {
     pub max_tier: i64,
     /// Field 2: the class level it unlocks at.
     pub unlock_level: i64,
-    /// Field 3: whether it also needs the condition of `FUN_140698aa0` (UNKNOWN).
+    /// Field 3: whether it also needs the condition of `FUN_140698aa0` (unknown).
     pub needs_unlock: bool,
-    /// Field 6: the colour a gem must list, −1 for any.
+    /// Field 6: the colour a gem must list, -1 for any.
     pub colour: i64,
 }
 
 /// The gem slots, in index order.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 pub struct GemSlots {
-    /// The groups' slots, group by group.
     pub groups: Vec<Vec<GemSlot>>,
 }
 
@@ -112,10 +66,6 @@ impl GemSlots {
     }
 
     /// Reads [`GEM_SLOTS_PATH`]; no slots when the file does not parse.
-    ///
-    /// # Errors
-    ///
-    /// [`Error`] when the file is missing or cannot be read.
     pub fn load(install: &Install) -> Result<Self, Error> {
         Ok(Self::parse(&install.read(GEM_SLOTS_PATH)?).unwrap_or_default())
     }
@@ -144,7 +94,7 @@ impl GemSlots {
     }
 }
 
-/// The range of one stat of a gem tier (module docs).
+/// The range of one stat of a gem tier.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize)]
 pub struct GemStatRange {
     /// Field 0: the stat.
@@ -155,33 +105,33 @@ pub struct GemStatRange {
     pub low: f32,
     /// Field 3, field 1: the highest roll.
     pub high: f32,
-    /// Field 3, field 2: what a level up adds (INFERRED).
+    /// Field 3, field 2: what a level up adds.
     pub step: f32,
 }
 
-/// One gem tier's record (module docs).
+/// One gem tier's record.
 #[derive(Debug, Clone, Default, PartialEq, Serialize)]
 pub struct GemTier {
     /// Field 2's highest key: the highest level.
     pub highest_level: i64,
-    /// Field 5: how many stats a gem of the tier rolls (INFERRED).
+    /// Field 5: how many stats a gem of the tier rolls.
     pub stat_count: i64,
     /// Field 0: the stats' ranges.
     pub ranges: Vec<GemStatRange>,
-    /// Field 4's fields 0 to 4: the power rank keys of the gem power rank (module docs).
+    /// Field 4's fields 0 to 4: the power rank keys of the gem power rank.
     pub power_rank_keys: [i64; 5],
     /// Field 2: each level's record, by level.
     pub levels: BTreeMap<i64, GemLevel>,
-    /// Field 6: what Reroll Stat costs (module docs).
+    /// Field 6: what Reroll Stat costs.
     pub reroll: Vec<Material>,
     /// Field 8: whether a gem at the highest level goes up a tier, a
-    /// [`gem_tier_upgrade`](super::gem_tier_upgrade), and the rarity it takes then (module docs).
+    /// [`gem_tier_upgrade`](super::gem_tier_upgrade), and the rarity it takes then.
     pub tier_up: (i64, i64),
-    /// Field 9: what going up a tier costs (module docs).
+    /// Field 9: what going up a tier costs.
     pub converter: Vec<Material>,
 }
 
-/// What reaching a level of a gem tier gives (module docs).
+/// What reaching a level of a gem tier gives.
 #[derive(Debug, Clone, Default, PartialEq, Serialize)]
 pub struct GemLevel {
     /// Field 5: each reward once, a [`gem_level_reward`](super::gem_level_reward).
@@ -226,10 +176,8 @@ impl GemTier {
     }
 }
 
-/// The gem tiers (module docs).
 #[derive(Debug, Clone, Default, PartialEq, Serialize)]
 pub struct GemTiers {
-    /// Each tier's record, by tier.
     pub tiers: BTreeMap<i64, GemTier>,
 }
 
@@ -331,10 +279,6 @@ impl GemTiers {
     }
 
     /// Reads [`GEM_TIERS_PATH`]; no tiers when the file does not parse.
-    ///
-    /// # Errors
-    ///
-    /// [`Error`] when the file is missing or cannot be read.
     pub fn load(install: &Install) -> Result<Self, Error> {
         Ok(Self::parse(&install.read(GEM_TIERS_PATH)?).unwrap_or_default())
     }
@@ -358,7 +302,7 @@ impl GemTiers {
     }
 }
 
-/// The dust and the amber of each gem colour (module docs).
+/// The dust and the amber of each gem colour.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 pub struct GemDusts {
     /// The root's fields 0 to 5, each `{0: dust, 1: amber}`.
@@ -381,16 +325,12 @@ impl GemDusts {
     }
 
     /// Reads [`GEM_DUSTS_PATH`]; none when the file does not parse.
-    ///
-    /// # Errors
-    ///
-    /// [`Error`] when the file is missing or cannot be read.
     pub fn load(install: &Install) -> Result<Self, Error> {
         Ok(Self::parse(&install.read(GEM_DUSTS_PATH)?).unwrap_or_default())
     }
 
     /// The dust and the amber of `colour`, a `KGemColor`: field `colour`, but Dull's 4 reads field
-    /// 5 and Opal's 5 field 4 (FACT, `FUN_1407e1900`, `FUN_1407e19f0`).
+    /// 5 and Opal's 5 field 4 (`FUN_1407e1900`, `FUN_1407e19f0`).
     #[must_use]
     pub fn of(&self, colour: i64) -> Option<&(String, String)> {
         let field = match colour {
@@ -402,11 +342,11 @@ impl GemDusts {
     }
 }
 
-/// The boosters the Gems tab offers (module docs).
+/// The boosters the Gems tab offers.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 pub struct GemInsurance {
-    /// The root's field 0: each entry's field 0, the booster's prefab, and its field 5, the
-    /// [`upgrade_type`](super::upgrade_type) it is for.
+    /// The root's field 0. Each entry holds the booster's prefab (field 0) and the
+    /// [`upgrade_type`](super::upgrade_type) it applies to (field 5).
     pub entries: Vec<(String, i64)>,
 }
 
@@ -422,10 +362,6 @@ impl GemInsurance {
     }
 
     /// Reads [`GEM_INSURANCE_PATH`]; none when the file does not parse.
-    ///
-    /// # Errors
-    ///
-    /// [`Error`] when the file is missing or cannot be read.
     pub fn load(install: &Install) -> Result<Self, Error> {
         Ok(Self::parse(&install.read(GEM_INSURANCE_PATH)?).unwrap_or_default())
     }
@@ -522,7 +458,7 @@ mod tests {
     }
 
     #[test]
-    fn a_tier_s_highest_level_is_its_level_map_s_highest_key() {
+    fn tier_max_level_from_map() {
         let map = |entries: Vec<(u64, Value<'static>)>| Value::Map {
             entries,
             element: Element::Composite(2),

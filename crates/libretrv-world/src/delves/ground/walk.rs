@@ -1,8 +1,5 @@
-//! The walk of a tier region (D1a; gap-1-8 §3): the start at (0, 3, 0) exits E, block 1 is
-//! (1, 3, 0), then 12 moves; the last block is the lair. A move goes straight on, turns, or goes
-//! down; never up, never onto an earlier cell, never beside one but its predecessor (above and
-//! below count), within the band, and never down or west into the lair. A walk that traps itself
-//! is walked again.
+//! The walk of a tier region: the start at (0, 3, 0) exits E, block 1 is
+//! (1, 3, 0), then 12 moves; the last block is the lair.
 
 use serde::Deserialize;
 
@@ -12,7 +9,6 @@ use super::templates::Face;
 /// ground.yaml `walk`.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
-#[allow(missing_docs)]
 pub struct WalkRule {
     pub start: [i32; 3],
     pub moves: usize,
@@ -80,7 +76,7 @@ pub fn walk(rule: &WalkRule, dice: &mut Dice) -> Chain {
             return chain;
         }
     }
-    // Never seen: a straight run east, then north into the lair.
+    // Never captured: a straight run east, then north into the lair.
     let mut cells = vec![rule.start];
     let mut moves = Vec::new();
     for k in 0..=rule.moves {

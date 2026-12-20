@@ -1,32 +1,5 @@
 //! What a block converter in its `TransformerPrefab` or `Transformer` mode does to the world's
-//! cells (`libretrv_content::tables::converter`). Each act the effects queued ([`crate::effects`])
-//! puts its block in each cell its shape meets about its holder (`cells::overlaps`) that its
-//! `Supported` filter takes, when it holds one ([`block_kinds::supported`]), its kinds let in (FACT
-//! `FUN_140624200`) and whose stored flags hold none its `Flags` refuses, while its holder lives
-//! (ours), turned to its caster's facing (FACT, exe 103-457 `FUN_1406279d0`, `FUN_1408f9540`;
-//! INFERRED that the caster is its holder), in a world type it allows ([`world_type`]). The cells
-//! go in the world's transient layer, never saved, and with `lasts` go back unless they changed
-//! (FACT: a change of kind cancels it, `FUN_1409268a0`); a cell an edit, a cornerstone, an object
-//! or a protected area holds is not taken (ours). A `Transformer`'s cell keeps its quarter turn,
-//! and one that spares its holder skips the cells the holder's box meets, a player's box at its
-//! size (ours for any other holder).
-//!
-//! A converter of the chosen block (`transformerprefabequipped`, the Bovine Buildmaster's and the
-//! Seed Sower's) lays the block its holder's player chose in build mode on the cells of its
-//! `groundpath`: across the way its player moves, a row 1.5 blocks behind it, in each column the
-//! air cell over a ground of the kinds its filter lets in (INFERRED that it lays over the ground,
-//! not in it: the sower's seeds, of kind 62, and the Buildmaster's "trail of the blocks", FACT its
-//! text), none while it stands (FACT `FUN_140628870`, under 0.1 blocks² a second²). Each cell is
-//! its player's own placing from the build bag (`crate::Registry::lay_chosen`): the world's edit,
-//! the block's own value under the converter's turn and flags (as the building tool keeps it),
-//! refused where it may not build or where its item's placement rules refuse it
-//! ([`crate::placement_rules`]), a seed planted as a seed is, the bag spent, its player told too.
-//!
-//! A liquid's cells wake the one liquid flow ([`crate::flow`]) as their holder's patch, by its row
-//! of data/liquids.yaml (OBSERVED, 103-463 capture: an isolated Hydrakken pool's 12 cells
-//! grew to 26 in 1.5 s; two pools side by side to about 48 over 5 s; flowing acid's bits 27 to 31
-//! zero), and the cells the patch flowed go back with its first cells that do (OBSERVED: every cell
-//! of a patch, the flowed ones too, 155, in one batch 12 s and a tick on).
+//! cells (`libretrv_content::tables::converter`).
 
 use std::collections::HashSet;
 use std::time::{Duration, Instant};
@@ -48,7 +21,7 @@ use crate::inventory::ContainerKind;
 use crate::motion::{PLAYER_BOUNDS, body_box};
 use crate::worldgen::MATERIAL_BITS;
 
-/// An act the effects queued (module docs): the converter's, its holder and where it stood and
+/// An act the effects queued: the converter's, its holder and where it stood and
 /// faced.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Conversion {
@@ -58,7 +31,7 @@ pub(crate) struct Conversion {
     pub(crate) yaw: f32,
 }
 
-/// A cell a converter of the chosen block lays (module docs): its holder's player, where, and the
+/// A cell a converter of the chosen block lays: its holder's player, where, and the
 /// turn and flags its cell gets over the chosen block's own (wire bits 27 to 31).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Laying {
@@ -68,14 +41,14 @@ pub(crate) struct Laying {
 }
 
 /// What an act puts in each cell it takes: a block of its kind, or its player's chosen block,
-/// which its player places (module docs).
+/// which its player places.
 #[derive(Clone, Copy)]
 enum Put {
     Block(Block, u16),
     Chosen(SessionId),
 }
 
-/// A converted cell that goes back (module docs): when, its holder, where, the cell put there, the
+/// A converted cell that goes back: when, its holder, where, the cell put there, the
 /// transient one it replaced and the cell shown before it, which it shows again.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Revert {
@@ -90,19 +63,16 @@ pub(crate) struct Revert {
 /// A minigame world's type in the exe's table ([`world_type`]).
 pub(crate) const MINIGAME_WORLD_TYPE: i64 = 14;
 
-/// The world type of a delve's world (FACT, the exe's world types).
+/// The world type of a delve's world (the exe's world types).
 const DELVE_WORLD_TYPE: i64 = 17;
 
-/// The world type of `kind`'s worlds in the exe's table (FACT, `0x1413455C0`: 10 Hub, 11 Home,
-/// 12 Adventure, 15 Storage): a run, the tower's lobby and the Sky Realm are served as adventure
-/// worlds (`WORLD_DATA` mode 12, OBSERVED the Sky Realm's); a club's world is Home, the type the files' club rules name (FACT:
-/// fishing refuses it, `$FishFail_InClubWorld`), and a vault club's Storage; a
-/// cornerstone world is a player's own (INFERRED; never an instance); a minigame's world is
-/// Minigame, 14 (OBSERVED its `WORLD_DATA` mode); the geode hub is a Hub (OBSERVED, its
-/// `WORLD_TRANSFER` f4 10); the tutorial world is Tutorial, 0 (FACT, the same table; OBSERVED its
-/// `WORLD_DATA` mode 0). So a piñata, of "Hub and Club worlds" and Home in its 0x1DE, may be
-/// thrown in a club's world. A delve's world is Delve, 17 (FACT, the same table; OBSERVED its
-/// `WORLD_DATA` mode), a geode cave's Discovery, 16.
+/// The world type of `kind`'s worlds in the exe's table (`0x1413455C0`: 10 Hub, 11 Home, 12
+/// Adventure, 15 Storage). A run, the tower's lobby and the Sky Realm are served as adventure
+/// worlds (`WORLD_DATA` mode 12, seen the Sky Realm's). A club's world is Home, the type the files'
+/// club rules name (fishing refuses it, `$FishFail_InClubWorld`), and a vault club's Storage. A
+/// cornerstone world is a player's own. A minigame's world is Minigame, 14 (its `WORLD_DATA` mode).
+/// The geode hub is a Hub (its `WORLD_TRANSFER` f4 10). The tutorial world is Tutorial, 0 (the same
+/// table; seen its `WORLD_DATA` mode 0).
 pub fn world_type(kind: WorldKind) -> i64 {
     match kind {
         WorldKind::Hub | WorldKind::GeodeHub => 10,
@@ -116,7 +86,7 @@ pub fn world_type(kind: WorldKind) -> i64 {
     }
 }
 
-/// The name of world type `world_type` in the exe's table (FACT, `0x1413455C0`), the world a
+/// The name of world type `world_type` in the exe's table (`0x1413455C0`), the world a
 /// `requestWorld` objective names; `None` for a number the table lacks.
 #[must_use]
 pub const fn world_type_name(world_type: i64) -> Option<&'static str> {
@@ -141,8 +111,8 @@ pub const fn world_type_name(world_type: i64) -> Option<&'static str> {
 /// A cell's quarter turn, wire data bits 27 and 28.
 const TURN_BITS: u32 = 3 << 27;
 
-/// The quarter turn of a cell put by a holder facing `yaw`, wire data bits 27 and 28 (FACT,
-/// `FUN_1408f9540`): 0 or 2 along ±z, else 1 or 3 along ±x.
+/// The quarter turn of a cell put by a holder facing `yaw`, wire data bits 27 and 28
+/// (`FUN_1408f9540`): 0 or 2 along +/-z, else 1 or 3 along +/-x.
 fn quarter(yaw: f32) -> u32 {
     let (x, z) = yaw.sin_cos();
     match (z.abs() >= x.abs(), z >= 0.0, x >= 0.0) {
@@ -154,7 +124,7 @@ fn quarter(yaw: f32) -> u32 {
 }
 
 impl Instance {
-    /// The converters' part of the tick at `now` (module docs): the cells due go back, then each
+    /// The converters' part of the tick at `now`: the cells due go back, then each
     /// act queued puts its cells.
     pub(crate) fn tick_converters(&mut self, now: Instant) -> Vec<Outgoing> {
         let back = self.revert_due(now);
@@ -182,7 +152,7 @@ impl Instance {
         self.sim.live(holder) && self.sim.ents.end(holder).is_none_or(|end| end > now)
     }
 
-    /// The cell at `pos` and the one under it where a converter may put a cell (module docs): in
+    /// The cell at `pos` and the one under it where a converter may put a cell: in
     /// the world's bounds, with no object, and, unless a player `places` it, of the world's
     /// generated terrain and in no protected area.
     fn convertible(&self, pos: BlockPos, places: bool) -> Option<(Cell, Cell)> {
@@ -194,7 +164,7 @@ impl Instance {
         free.then_some((cell, under))
     }
 
-    /// The cells `act` puts at `now` (module docs).
+    /// The cells `act` puts at `now`.
     fn convert(&mut self, act: &Conversion, now: Instant) -> Vec<BlockChange> {
         let transformer = &act.transformer;
         let world = world_type(self.kind());
@@ -239,9 +209,9 @@ impl Instance {
         };
         let lasts = transformer.lasts.map(Duration::try_from_secs_f32);
         let back = lasts.and_then(|lasts| now.checked_add(lasts.ok()?));
-        // A cave's converters take their cells in (y, x, z) order, a cap the first of them
-        // (OBSERVED gap-2-8; crate::geode::clouds::restores_listed). A capped one (the cave
-        // pathpainter's, the Mysticism vent scroll's) does nothing elsewhere, as before G6.
+        // A cave's converters take their cells in (y, x, z) order, a cap the first of them.
+        // A capped one (the cave
+        // pathpainter's, the Mysticism vent scroll's) does nothing outside a cave.
         let listed = crate::geode::clouds::restores_listed(world);
         if transformer.cap.is_some() && !listed {
             return Vec::new();
@@ -328,10 +298,10 @@ impl Instance {
         }
     }
 
-    /// The open cells of a `groundpath` (module docs): across the way `holder` moves, a row of
-    /// `width` cells 1.5 blocks behind it, in each the first cell over a ground of `ground`'s
-    /// kinds within `depth` under its feet; none while it stands (moves under 0.1 blocks² a
-    /// second²).
+    /// The open cells of a `groundpath`: across the way `holder` moves, a row of `width`
+    /// cells 1.5 blocks behind it. In each it is the first cell over a ground of `ground`'s
+    /// kinds within `depth` under its feet. There are none while it stands (moves under 0.1
+    /// blocks^2 a second^2).
     fn ground_path(
         &self,
         holder: EntityId,
@@ -404,8 +374,9 @@ impl Instance {
     }
 
     /// The restores to come in the column at `origin`, which its blob lists in a world type
-    /// [`crate::geode::clouds::restores_listed`] names: each cell still holding what was put, the
-    /// cell it shows again, at the cave's age when it goes back (ours for the world clock).
+    /// [`crate::geode::clouds::restores_listed`] names. For each cell still holding what was put,
+    /// it gives the cell it shows again. Each comes at the cave's age when it goes back (trvd's
+    /// rule for the world clock).
     pub(crate) fn scheduled_in(&self, origin: [i32; 2]) -> Vec<crate::columns::Scheduled> {
         let Some(cave) = self.geode.as_ref() else {
             return Vec::new();
@@ -433,7 +404,7 @@ impl Instance {
     }
 
     /// The converted cells due by `now` go back where they still hold what was put, and the cells
-    /// their holders' patches flowed with them (module docs): those a player is shown.
+    /// their holders' patches flowed with them: those a player is shown.
     fn revert_due(&mut self, now: Instant) -> Vec<BlockChange> {
         let due: Vec<Revert> = self.reverts.extract_if(.., |r| r.at <= now).collect();
         let mut holders = Vec::new();

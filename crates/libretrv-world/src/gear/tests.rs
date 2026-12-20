@@ -77,7 +77,7 @@ fn knight() -> ClassGear {
 }
 
 #[test]
-fn a_rarity_asks_for_its_class_level() {
+fn rarity_needs_class_level() {
     let levels: Vec<i64> = [0, 1, 2, 3, 4, 5, 7, 21, 22, 26, 27, 31, 32, -1]
         .into_iter()
         .map(rarity_level)
@@ -94,7 +94,7 @@ fn a_rarity_asks_for_its_class_level() {
 }
 
 #[test]
-fn the_check_follows_the_type_the_class_the_binding_and_the_level() {
+fn check_covers_class_binding_level() {
     let gear = knight();
     // Any class wears a hat; only the knight's list holds the melee weapon.
     assert_eq!(check(&hat(0), &ItemData::Plain, None, 0, 1), Ok(()));
@@ -144,7 +144,7 @@ fn the_check_follows_the_type_the_class_the_binding_and_the_level() {
 }
 
 #[test]
-fn a_roll_values_the_stats_by_rarity_and_level() {
+fn roll_scales_by_rarity_level() {
     // Maximum health: 105 a tier where data/gear_values.yaml has no row; a Shadow2 hat (tier 9)
     // has a 0-star value of 850.5 to 945, and a 5-star value its star gain times that
     // (forge.yaml's, else tuning's 1.5).
@@ -180,9 +180,9 @@ fn a_roll_values_the_stats_by_rarity_and_level() {
 }
 
 #[test]
-fn a_dropped_piece_below_radiant_rolls_the_official_values() {
+fn below_radiant_drop_rolls_official() {
     use stat_kind::{MAXIMUM_HEALTH, PHYSICAL_DAMAGE};
-    // A zone-1 lair chest's Rare hat (OBSERVED, the new-account capture's 9 Rare hats and faces):
+    // A zone-1 lair chest's Rare hat (the new-account capture's 9 Rare hats and faces):
     // maximum health 91 at 0 stars and 137 at 5, no spread, and one secondary of its first group.
     let mut sword = sword();
     sword.gear.as_mut().unwrap().rolls[0].stat = PHYSICAL_DAMAGE.stat;
@@ -205,11 +205,11 @@ fn a_dropped_piece_below_radiant_rolls_the_official_values() {
     }
 }
 
-/// A zone-9 drop's Legendary hat and weapon roll aw's values (OBSERVED, 26 hats and faces and 17
-/// weapons at zones 2 to 13, one range whatever the zone), and so do Relic to Shadow 2's
+/// A zone-9 drop's Legendary hat and weapon roll aw's values (26 hats and faces and 17
+/// weapons at zones 2 to 13, one range whatever the zone). So do Relic to Shadow 2's
 /// primaries, a ladder that tuning's own Shadow 3 still tops.
 #[test]
-fn a_zone_9_legendary_rolls_in_the_aw_range() {
+fn zone9_legendary_in_aw_range() {
     use stat_kind::{MAXIMUM_HEALTH, PHYSICAL_DAMAGE};
     let mut sword = sword();
     sword.gear.as_mut().unwrap().rolls[0].stat = PHYSICAL_DAMAGE.stat;
@@ -236,9 +236,9 @@ fn a_zone_9_legendary_rolls_in_the_aw_range() {
 }
 
 #[test]
-fn a_new_roll_takes_its_stats_official_star_gain() {
+fn roll_takes_official_star_gain() {
     // A Shadow3 hat's maximum health, which data/gear_values.yaml has no row for: its 5-star value
-    // over its 0-star one is the goldens' for that stat at Shadow3 (forge.yaml); at Shadow4, where
+    // over its 0-star one is the captures' for that stat at Shadow3 (forge.yaml); at Shadow4, where
     // they show none, 1.5 (tuning's).
     let gains = &crate::forge::ForgeData::builtin().star_gain;
     let health = stat_kind::MAXIMUM_HEALTH;
@@ -317,7 +317,7 @@ fn every_rolled_piece_keeps_the_rules() {
 }
 
 #[test]
-fn what_the_admin_gives_is_taken_and_checked() {
+fn admin_gift_is_checked() {
     use stat_kind::{
         ATTACK_SPEED, CRITICAL_DAMAGE, JUMP, LIGHT, MAGIC_FIND, MAXIMUM_HEALTH,
         MAXIMUM_HEALTH_PERCENT, MOVEMENT_SPEED, STABILITY,
@@ -453,7 +453,7 @@ fn what_the_admin_gives_is_taken_and_checked() {
 }
 
 #[test]
-fn a_piece_that_is_not_loot_keeps_its_rarity_and_its_own_stats() {
+fn non_loot_piece_keeps_stats() {
     use stat_kind::{CRITICAL_HIT, JUMP, MAXIMUM_HEALTH, STABILITY};
     // Not a loot piece: its prefab's rarity, which a given one must match.
     let mut unique = hat(item_rarity::EPIC);
@@ -503,7 +503,7 @@ fn a_piece_that_is_not_loot_keeps_its_rarity_and_its_own_stats() {
 }
 
 #[test]
-fn a_loot_piece_takes_a_look_of_its_type_or_the_one_given() {
+fn loot_piece_takes_type_look() {
     let look = |blueprint: &str| Appearance {
         blueprint: blueprint.into(),
         name_key: format!("${blueprint}_name"),
@@ -538,7 +538,7 @@ fn a_loot_piece_takes_a_look_of_its_type_or_the_one_given() {
 }
 
 #[test]
-fn the_override_takes_what_the_rules_refuse() {
+fn override_bypasses_rules() {
     use stat_kind::{MAGIC_DAMAGE, MAXIMUM_HEALTH};
     let spec = |unchecked| PieceSpec {
         rarity: Some(item_rarity::CRYSTAL1),
@@ -571,9 +571,9 @@ fn the_override_takes_what_the_rules_refuse() {
 }
 
 #[test]
-fn a_new_crystal_piece_rolls_the_official_light_and_a_mystic2_one_trvds() {
+fn crystal_piece_rolls_official_light() {
     use stat_kind::LIGHT;
-    // data/gear_values.yaml (OBSERVED): each row's 5-star value over its 0-star one is forge.yaml's
+    // data/gear_values.yaml: each row's 5-star value over its 0-star one is forge.yaml's
     // star gain wherever it has one, as it has for every Light row.
     let gains = &crate::forge::ForgeData::builtin().star_gain;
     for row in GearValues::builtin().rows.iter() {
@@ -612,7 +612,7 @@ fn a_new_crystal_piece_rolls_the_official_light_and_a_mystic2_one_trvds() {
 }
 
 #[test]
-fn a_new_stellar3_weapon_rolls_the_official_values_and_a_stored_one_keeps_its_own() {
+fn stellar3_weapon_rolls_official() {
     use crate::EntityIds;
     use crate::inventory::{Item, ItemData, row_data, row_item};
     use stat_kind::{ATTACK_SPEED, CRITICAL_HIT, PHYSICAL_DAMAGE};
@@ -620,7 +620,7 @@ fn a_new_stellar3_weapon_rolls_the_official_values_and_a_stored_one_keeps_its_ow
     if let Some(gear) = sword.gear.as_mut() {
         gear.rolls[0].stat = PHYSICAL_DAMAGE.stat;
     }
-    // data/gear_values.yaml (OBSERVED): a Stellar3 weapon's physical damage is 4,331 at 0 stars and
+    // data/gear_values.yaml: a Stellar3 weapon's physical damage is 4,331 at 0 stars and
     // 4,381 at 5, its critical hit 31 and attack speed 22 at every star.
     let given = |kind| GivenStat { kind, amount: None };
     let spec = PieceSpec {
@@ -662,11 +662,11 @@ fn a_new_stellar3_weapon_rolls_the_official_values_and_a_stored_one_keeps_its_ow
     assert_eq!(loaded.data, ItemData::Gear(stored));
 }
 
-/// The admin's restat (D10): a Radiant hat stored with trvd's old health is raised to its row,
+/// The admin's restat: a Radiant hat stored with trvd's old health is raised to its row,
 /// 5,266.2 at 0 stars and 5,290.8 at 5, in the store, its level and boosts kept. A dry run first
 /// finds it and writes nothing, and a second run finds nothing more.
 #[test]
-fn restat_rescales_a_stored_radiant_hat_and_a_dry_run_changes_nothing() {
+fn restat_rescales_radiant_hat() {
     use libretrv_content::tables::{GemTiers, ItemCatalog};
     use libretrv_store::{Actor, ItemHolder, ItemRow, Store};
 

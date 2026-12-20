@@ -1,9 +1,8 @@
-//! The Desert of Secrets (biome/frontier02, the Master starting zone; survey-frontier 3 and 6.2),
-//! shape `ridge_plateau`: a plateau at 87 to 96, and sharp-crested ridges with straight flanks
-//! along the zero lines of a slow noise, `height · m · (1 − |f| / width)` where a mask `m` lets
-//! them stand, faded out toward the zone's borders (OBSERVED: the surface's q90 rises from 96 at
-//! a border to 116 64 blocks in). Its row's short reach keeps its coasts steep. Under it the cave
-//! layer ([`Caves`]), under the ridges most of all.
+//! The Desert of Secrets (biome/frontier02, the Master starting zone), shape `ridge_plateau`.
+//! It is a plateau at 87 to 96, and sharp-crested ridges with straight flanks along the zero
+//! lines of a slow noise. The ridges are `height * m * (1 - |f| / width)` where a mask `m` lets
+//! them stand, faded out toward the zone's borders. The surface's q90 rises from 96 at a border
+//! to 116, 64 blocks in.
 
 use serde::Deserialize;
 
@@ -12,7 +11,7 @@ use super::{Fractal, Ground, Plain, clear_of_spawn};
 use crate::adventure::shapes::{Band, BandKind, Build, ComposeAt, Layers, Shape, ShapeRow};
 use crate::worldgen::smoothstep;
 
-/// The salts of its noises (ours).
+/// The salts of its noises.
 const PLAIN: u64 = 0xF2_02A1_0000;
 const CREST: u64 = 0xF2_02C0_0001;
 const MASK: u64 = 0xF2_02C0_0002;
@@ -26,8 +25,8 @@ struct Params {
     caves: Caves,
 }
 
-/// The ridges (survey 3.2, 6.2.2): `height · m · max(0, 1 − |crest| / width)`, `m =
-/// smoothstep((mask − level) / rise)`, times `smoothstep(inner / fade)` (`inner` twice the
+/// The ridges: `height * m * max(0, 1 - |crest| / width)`, `m =
+/// smoothstep((mask - level) / rise)`, times `smoothstep(inner / fade)` (`inner` twice the
 /// distance into the zone).
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -91,7 +90,7 @@ impl Shape for RidgePlateau {
     }
 
     /// The frontier's soil, and the cave layer, its chambers more common the higher the ground
-    /// over the plateau (OBSERVED: 13 to 19 % of the columns under the plain, 45 to 87 % under
+    /// over the plateau (13 to 19 % of the columns under the plain, 45 to 87 % under
     /// ground at 128 to 143).
     fn compose(&self, at: &mut ComposeAt<'_, '_>) -> Layers {
         let mut layers = self.ground.layers(at);
@@ -121,7 +120,7 @@ impl Shape for RidgePlateau {
         super::VERSION
     }
 
-    /// No water of its own (OBSERVED: its water is structures' and neighbours' spill).
+    /// No water of its own (its water is structures' and neighbours' spill).
     fn floods(&self) -> bool {
         false
     }

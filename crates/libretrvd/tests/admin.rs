@@ -97,7 +97,7 @@ fn account(id: u64) -> AccountParams {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn every_method_end_to_end_with_audit_rows() {
+async fn every_method_writes_audit() {
     let mut harness = Harness::start_with(Options {
         prepare: Some(Box::new(prepare)),
         ..Options::default()
@@ -489,7 +489,7 @@ fn prepare_denied_with_a_staged_first_import(store: &mut Store) {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_denied_accounts_staged_first_import_waits_until_it_is_allowed() {
+async fn denied_import_waits_for_allow() {
     let harness = Harness::start_with(Options {
         prepare: Some(Box::new(prepare_denied_with_a_staged_first_import)),
         ..Options::default()
@@ -588,7 +588,7 @@ async fn world_creation_has_no_port_limit() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn an_account_may_be_named_by_its_display_name() {
+async fn account_named_by_display_name() {
     let mut harness = Harness::start_with(Options {
         prepare: Some(Box::new(prepare)),
         ..Options::default()

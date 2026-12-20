@@ -6,7 +6,6 @@ use std::path::{Path, PathBuf};
 /// One problem found while loading the catalog, located by file and key path.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Issue {
-    /// File the problem is in.
     pub file: PathBuf,
     /// Dotted key path inside the file (`AUTH_LOGIN.fields[2].const`), or empty for the whole file.
     pub key_path: String,
@@ -36,7 +35,6 @@ pub enum LoadError {
     /// A file or directory could not be read.
     #[error("{}: {source}", path.display())]
     Io {
-        /// The path.
         path: PathBuf,
         /// The underlying error.
         #[source]

@@ -1,16 +1,6 @@
-//! The Geode caves: one world per cave instance ([`libretrv_store::WorldKind::GeodeCave`], world
-//! type 16 Discovery on the wire), made when a cave portal of the geode hub finds none to join.
-//!
-//! Every file of the module map is declared here (plan §1.1), each its unit's: G0 this file,
-//! [`data`], [`hooks`], [`events`], [`refusal`] and [`ground::fixture`]; G1 [`visits`]; G2a
-//! [`explorer`]; G2b [`drain`]; G2c [`ncharge`] and [`falls`]; G3 [`ground`] and [`tiers`]; G4
-//! `ground::{cave_b, cave_c}`; G5 [`gather`] and [`coins`]; G6 [`flowers`], [`turrets`] and
-//! [`clouds`]; G7a [`spawners`]; G7b [`care`]; G7c [`behaviours`]; G8a [`loadout`]; G8b
-//! [`companion`]; G9a [`stations`]; G9b [`timed_loot`]; G10a [`tools`]; G10b [`reveal`] and
-//! [`throws`].
-//!
-//! This file holds what a cave world keeps while it runs, [`Cave`]: each field is typed in its
-//! owner's file.
+//! Runs the Geode caves: one world per cave instance ([`libretrv_store::WorldKind::GeodeCave`],
+//! world type 16 Discovery on the wire), made when a cave portal of the geode hub finds none to
+//! join.
 
 pub mod behaviours;
 pub mod care;
@@ -51,10 +41,10 @@ pub use refusal::Refusal;
 
 use crate::events::{EntityId, SessionId};
 
-/// The wire's world type of a cave, Discovery (FACT exe.md §1).
+/// The wire's world type of a cave, Discovery.
 pub const WORLD_TYPE: i64 = crate::stats::DISCOVERY_WORLD_TYPE;
 
-/// What a cave world keeps while it runs (plan §1.2).
+/// What a cave world keeps while it runs.
 #[derive(Debug)]
 pub struct Cave {
     /// Its cave, `a`, `b` or `c`, from its name `geode_cave_<x>-<n>` ([`Cave::letter_of`]).
@@ -63,31 +53,29 @@ pub struct Cave {
     pub seed: u64,
     /// When it was made.
     pub created: Instant,
-    /// Its ground (G3).
     pub ground: Arc<ground::CaveGround>,
-    /// Its coin cells, spawner sites, turret cells and rooms (G3).
+    /// Its coin cells, spawner sites, turret cells and rooms.
     pub sites: ground::CaveSites,
-    /// The tier of each place (G3).
+    /// The tier of each place.
     pub tiers: tiers::CaveTiers,
-    /// Its coins and their reveal entries (G5).
+    /// Its coins and their reveal entries.
     pub coins: coins::CoinState,
-    /// Its wall turrets' clocks (G6).
+    /// Its wall turrets' clocks.
     pub turrets: turrets::Turrets,
-    /// Its blastflowers' fuses (G6).
+    /// Its blastflowers' fuses.
     pub flowers: flowers::Flowers,
-    /// Its spawners (G7a).
     pub spawners: spawners::Spawners,
-    /// Its Thumper totems (G10b).
+    /// Its Thumper totems.
     pub totems: reveal::Totems,
-    /// Each player's suit loadout (G8a).
+    /// Each player's suit loadout.
     pub loadout: loadout::Loadouts,
-    /// The module tools' answers on the cave's clock and their harvests (G10a).
+    /// The module tools' answers on the cave's clock and their harvests.
     pub tools: tools::Tools,
-    /// The world each account left last, for a return (G1).
+    /// The world each account left last, for a return.
     pub left_last: HashMap<AccountId, WorldId>,
     /// Which entity each player was first sent, for `hooks::first_sent`.
     pub(crate) sent: BTreeSet<(EntityId, SessionId)>,
-    /// What happened, for the guild and the metrics (G12), each with its player.
+    /// What happened, for the guild and the metrics, each with its player.
     events: Vec<(SessionId, CaveEvent)>,
     /// The hooks that ran in it ([`Cave::hooks_called`]).
     pub(crate) hooks: BTreeSet<&'static str>,
@@ -126,7 +114,7 @@ impl Cave {
         }
     }
 
-    /// The cave letter of a cave world's name `geode_cave_<x>-<n>` (trvd-fit §2), `None` for
+    /// The cave letter of a cave world's name `geode_cave_<x>-<n>`, `None` for
     /// another name.
     #[must_use]
     pub fn letter_of(name: &str) -> Option<char> {

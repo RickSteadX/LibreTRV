@@ -1,11 +1,4 @@
 //! The power rank table, `prefabs/meta/powerrank.binfab`, and the keys it maps.
-//!
-//! FACT (docs/research/gear-items.md section 8): the power rank the client shows is stat 25, the
-//! sum of the power rank modifiers the authority writes, one per source. Each amount comes from this
-//! table, which maps a key ([`power_rank_key`]) to a power rank: the client loads it into a hash
-//! map (`FUN_140814da0`) and looks a key up with `FUN_140814be0`, which gives 0 for a key the table
-//! lacks. The file's root field 0 is a vector of `{0: key, 1: power rank}`, both zigzag ints; the
-//! 103-457 install has 124 rows, key 0 among them at 0.
 
 use std::collections::BTreeMap;
 
@@ -17,9 +10,8 @@ use crate::{Error, Install};
 /// Where the table lives.
 pub const POWER_RANK_PATH: &str = "prefabs/meta/powerrank.binfab";
 
-/// The power rank keys (FACT, the exe's table at `0x141355B98`; its name `KPowerRank` is INFERRED,
-/// a string beside it). The table's rows use these keys and the gem tiers' upgrade data names them
-/// (docs/research/gear-items.md sections 2.2 and 5.4).
+/// The power rank keys (the exe's table at `0x141355B98`). Its name `KPowerRank` is a guess from a
+/// string beside it. The table's rows use these keys and the gem tiers' upgrade data names them.
 pub mod power_rank_key {
     use super::super::item_rarity;
 
@@ -61,7 +53,7 @@ pub mod power_rank_key {
     pub const NONE: i64 = -1;
 
     /// `EquipmentRarity<rarity>`, the key of a `KItemRarity` value: the rarity + 1, `None` outside
-    /// Common to Mystic5, where the client takes key 0 (FACT, `FUN_140814aa0`, which gear's power
+    /// Common to Mystic5, where the client takes key 0 (`FUN_140814aa0`, which gear's power
     /// rank calls with 0x62 field 9, `FUN_14078aa90`).
     #[must_use]
     pub const fn equipment_rarity(rarity: i64) -> Option<i64> {
@@ -73,7 +65,6 @@ pub mod power_rank_key {
     }
 }
 
-/// The power rank table (module docs).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 pub struct PowerRankTable {
     /// Key to power rank (the 103-457 file names each key once).
@@ -101,10 +92,6 @@ impl PowerRankTable {
     }
 
     /// Reads [`POWER_RANK_PATH`]; an empty table when the file does not parse.
-    ///
-    /// # Errors
-    ///
-    /// [`Error`] when the file is missing or cannot be read.
     pub fn load(install: &Install) -> Result<Self, Error> {
         Ok(Self::parse(&install.read(POWER_RANK_PATH)?).unwrap_or_default())
     }

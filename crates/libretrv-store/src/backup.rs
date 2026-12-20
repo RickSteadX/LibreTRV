@@ -1,12 +1,5 @@
 //! Online backups of the database (docs/runbooks/backups.md): a consistent copy written while trvd
 //! runs, checked, and kept with the newest few.
-//!
-//! The copy is SQLite's `VACUUM INTO` on a read-only connection of its own: in WAL mode it reads
-//! one snapshot while the store's own connection goes on writing, and it writes a compact file
-//! with every committed row of that snapshot. The file is made empty with mode 0600 first (the
-//! database's own mode), then filled, then checked with `PRAGMA quick_check`. Backups are named
-//! `trvd-<UTC time>.db`, so their names sort by age; once a backup is written, all but the newest
-//! `keep` of them are removed. Files of any other name in the folder are left alone.
 
 use std::path::{Path, PathBuf};
 
@@ -52,10 +45,6 @@ pub fn file_name(now: OffsetDateTime) -> String {
 }
 
 /// The backups in `dir`, newest first.
-///
-/// # Errors
-///
-/// [`StoreError::Backup`] when the folder cannot be read.
 pub fn list(dir: &Path) -> Result<Vec<PathBuf>> {
     let entries = std::fs::read_dir(dir).map_err(|error| failed("cannot read", dir, error))?;
     let mut found: Vec<PathBuf> = entries
@@ -74,12 +63,6 @@ pub fn list(dir: &Path) -> Result<Vec<PathBuf>> {
 
 /// Writes a backup of the database `db` into `dir` (made with mode 0700 when missing) as made at
 /// `now`, checks it, then removes all but the newest `keep` backups (at least this one).
-///
-/// # Errors
-///
-/// [`StoreError::Backup`] when the folder or the file cannot be made, a backup of that name
-/// exists, or the copy fails its check (the file is removed then); [`StoreError::Sqlite`] when
-/// the database cannot be read.
 pub fn write(db: &Path, dir: &Path, keep: usize, now: OffsetDateTime) -> Result<Written> {
     make_dir(dir)?;
     let path = dir.join(file_name(now));
@@ -161,7 +144,7 @@ mod tests {
     /// A backup is a whole copy the store opens with every row; the folder keeps the newest
     /// `keep`, and nothing else in it is touched.
     #[test]
-    fn a_backup_copies_the_live_database_and_keeps_the_newest() {
+    fn backup_copies_and_keeps_newest() {
         let dir = tempfile::tempdir().unwrap();
         let db = dir.path().join("trvd.db");
         let backups = dir.path().join("backups");

@@ -1,17 +1,5 @@
 //! The store's class page end to end: libretrv-client sessions send the store events with
-//! `send_net_event`; a tap between them and trvd reads what trvd answers. The class page is
-//! the one trvd builds from its class table; the harness is also given a synthetic product-book
-//! file (support::store), which trvd loads and does not answer from. trvd serves the
-//! harness's synthetic entry here, with every class available: a class bought for its price
-//! in credits (data/store.yaml's class_page row; another currency is refused) gets the grant's
-//! events and the update of the buyer's own entity, its class rebuilt as after a switch, and the
-//! watcher gets the switch's components.
-//!
-//! An admin's credits reach the player's 0xA6 at once and at its next entry, and buy a store
-//! product; an admin's grant of a pack gives its class unswitched, its items and its credits, and
-//! so does a named list of the store file; a class coin gives the class it picks, and nothing of
-//! another page; a mastery level pays its rewards' credits and cubits once. The Claims window
-//! lists a waiting claim of the store's, and its look marks it seen.
+//! `send_net_event`; a tap between them and trvd reads what trvd answers.
 
 mod support;
 
@@ -124,7 +112,7 @@ fn own_switches(events: &[Event]) -> Vec<Option<i64>> {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn the_class_page_sells_classes_for_credits_and_a_bought_class_switches() {
+async fn class_page_sells_for_credits() {
     let mut harness = Harness::start_with(Options::default()).await;
     let account_a = harness.allow_and_skip(GLYPH_A, "Zq Buyer").await;
     harness.allow_and_skip(GLYPH_B, "Zq Watcher").await;
@@ -208,10 +196,10 @@ async fn the_class_page_sells_classes_for_credits_and_a_bought_class_switches() 
     assert_eq!(root.get(3).and_then(Value::as_zigzag), Some(6));
     assert_eq!(count_events(&tap_a, "ReceiveItemRPC"), 0);
 
-    // Bought in credits: the purchase update with the price paid, then in one frame the grant's
-    // class events, OnGrantComplete, the own update of the buyer's items and wallet, the 500
-    // credits taken, and the update of the buyer's own entity, its class rebuilt by the builder;
-    // the watcher learns of it as of any class switch.
+    // Bought in credits: the purchase update with the price paid. Then in one frame the grant's
+    // class events, OnGrantComplete, and the update of the player's own entity of the buyer's items
+    // and wallet, the 500 credits taken. The frame ends with the update of the buyer's own entity,
+    // its class rebuilt by the builder. The watcher learns of it as of any class switch.
     a.send_net_event(&purchase_in(ICEMAGE_PRODUCT, CREDITS))
         .await
         .unwrap();
@@ -325,7 +313,7 @@ const GLYPH_WALLET: u64 = 900_000_000_000_723;
 const WALLET_EMAIL: &str = "zq.wallet@example.invalid";
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn an_admins_credits_show_at_once_and_at_the_next_entry() {
+async fn admin_credits_show_at_once() {
     let harness = Harness::start().await;
     let id = harness.allow_and_skip(GLYPH_WALLET, "Zq Wallet").await;
     let mut player = enter(&harness, GLYPH_WALLET, WALLET_EMAIL, 1).await;
@@ -519,8 +507,9 @@ new: []
 const CRYSTAL: &str = "item/lootbox/zq_crystal";
 const ICEMAGE_HELD: &str = "PLAYERCLASS_ICESAGE";
 
-/// What the own updates of `entity` among `messages` give: the boxes set in the bag, 0xA6's
-/// credits, 0x14's active class and owned classes, and whether one names the icemage's product.
+/// What the updates of the player's own entity of `entity` among `messages` give: the boxes set in
+/// the bag, 0xA6's credits, 0x14's active class and owned classes, and whether one names the
+/// icemage's product.
 #[derive(Debug, Default)]
 struct Given {
     boxes: Vec<i64>,
@@ -626,7 +615,7 @@ async fn pack_harness(data: StoreData) -> Harness {
 
 /// An admin's pack owns its class unswitched, with its items and credits, stored if offline.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn an_admins_pack_owns_its_class_unswitched_with_its_items_and_credits() {
+async fn admin_pack_owns_class_unswitched() {
     let harness = pack_harness(StoreData::parse(PACK_STORE).unwrap()).await;
     let id = harness.allow_and_skip(GLYPH_PACK, "Zq Pack").await;
     let tap = Tap::start(&harness, untouched()).await;
@@ -711,7 +700,7 @@ entitlements:
 
 /// An admin's named list of the store file shows at once and at the next entry.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn an_admins_named_list_of_the_store_file_shows_at_once_and_at_the_next_entry() {
+async fn admin_named_list_shows_now() {
     let data = StoreData::parse(PACK_STORE).unwrap().with_file(LIST_FILE);
     let harness = pack_harness(data.unwrap()).await;
     let id = harness.allow_and_skip(GLYPH_LIST, "Zq List").await;
@@ -758,7 +747,7 @@ const COIN: &str = "item/unlocker/zq_class_coin";
 /// A made-up Credit Pouch: its 0x26C gives data/store.yaml's pouch product.
 const POUCH: &str = "item/consumable/zq_pouch";
 
-/// `ReceiveItemRPCFromClient (item, "Grant", 254, 0, (string pick)·00)` in the bag, a coin's
+/// `ReceiveItemRPCFromClient (item, "Grant", 254, 0, (string pick) * 00)` in the bag, a coin's
 /// pick; without one an unlocker's `Grant ()` on 310.
 fn pick(item: i64, product: Option<&str>) -> libretrv_client::NetEvent {
     let mut payload = encode_params(&product.into_iter().map(NetParam::text).collect::<Vec<_>>());
@@ -777,8 +766,8 @@ fn pick(item: i64, product: Option<&str>) -> libretrv_client::NetEvent {
     }
 }
 
-/// The bag slots the own updates of `entity` among `messages` set: each slot and its item's id,
-/// `None` once emptied.
+/// The bag slots the updates of the player's own entity of `entity` among `messages` set: each slot
+/// and its item's id, `None` once emptied.
 fn bag(messages: &[RawMessage], entity: u64) -> Vec<(u64, Option<i64>)> {
     let updates = messages
         .iter()
@@ -823,7 +812,7 @@ async fn grant_answer(tap: &Tap, n: usize, rpc: &str) -> (Param, Vec<RawMessage>
 
 /// A class coin gives the class it picks and nothing of another page.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_class_coin_gives_the_class_it_picks_and_nothing_of_another_page() {
+async fn class_coin_gives_picked_class() {
     let coin = ItemDef {
         category: "Items".into(),
         store_item: Some(StoreItem::Coin("PLAYERCLASS".into())),
@@ -934,7 +923,7 @@ fn mastery_and_wallet(
 
 /// Mastery levels pay their rewards' credits and cubits.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn mastery_levels_pay_their_rewards_credits_and_cubits() {
+async fn mastery_levels_pay_rewards() {
     let mut level_rewards = vec![Vec::new(); 35];
     (level_rewards[31], level_rewards[33]) = (vec![31], vec![33]);
     let deltas = vec![10; 35];
@@ -1035,7 +1024,7 @@ const CLAIMS_EMAIL: &str = "zq.claims@example.invalid";
 
 /// The claims window lists a waiting claim, and its look marks it seen.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn the_claims_window_lists_a_waiting_claim_and_its_look_marks_it_seen() {
+async fn claims_window_marks_seen() {
     let (key, id) = ("tome_flux", "0a1b2c3d-4e5f-1a2b-8c3d-4e5f6a7b8c9d");
     let text = Val::List(vec![Val::Str("$Claims_TomeDescription".into())]);
     let flux = Obj::new().with(0, Val::Str("item/crafting/flux".into()));
@@ -1127,7 +1116,7 @@ fn text(text: &str) -> Param {
     Param::Text(text.as_bytes().to_vec().into())
 }
 
-/// `name` with one text parameter `id`, or none, on the own 0x2E8 (FACT, field 4 372).
+/// `name` with one text parameter `id`, or none, on the player's own 0x2E8 (field 4 372).
 fn claim_event(entity: u64, name: &str, id: Option<&str>) -> Vec<u8> {
     let id = id.map(text);
     let event = wire::WorldNetEvent {
@@ -1183,8 +1172,8 @@ fn told(frame: &[RawMessage]) -> Told {
         .collect()
 }
 
-/// The next frame that carries the event `name`: its events and the own updates, each the
-/// components it changes.
+/// The next frame that carries the event `name`: its events and the updates of the player's own
+/// entity, each the components it changes.
 async fn claim_frame(player: &mut Player, name: &str) -> Told {
     told(&frame_with(player, name).await)
 }
@@ -1206,7 +1195,7 @@ fn claim_in(message: &RawMessage) -> Option<(u64, Obj)> {
     Some((*key, claim.clone()))
 }
 
-/// The claim the own 0x2E8 changes in `player`'s next update of it: its key and its first
+/// The claim the player's own 0x2E8 changes in `player`'s next update of it: its key and its first
 /// section's fields.
 async fn claim_change(player: &mut Player) -> (u64, Obj) {
     loop {
@@ -1222,7 +1211,7 @@ async fn claim_change(player: &mut Player) -> (u64, Obj) {
 
 /// A gift waits in the claims window, and its claim pays or fails.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_gift_waits_in_the_claims_window_and_its_claim_pays_or_fails() {
+async fn gift_waits_in_claims_window() {
     const FLUX: &str = "item/crafting/flux";
     const PINATA: &str = "item/pinata_starbar_notrade";
     const JUNK: &str = "item/equipment/zq_junk";
@@ -1398,7 +1387,7 @@ const DAYS_EMAIL: &str = "zq.days@example.invalid";
 
 /// The New Player window's opening pays the first day.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn the_new_player_windows_opening_pays_the_first_day() {
+async fn new_player_window_pays_first() {
     use libretrv_content::tables::LoginSchedule;
     use libretrvd::world::net_event::{LOGIN_REWARDS_COMPONENT_ID, NOTIFY_OPENED_UI};
 

@@ -1,8 +1,4 @@
 //! Human-readable output: aligned tables and one-line summaries.
-//!
-//! Every string that comes from trvd passes through [`clean`], so control characters in
-//! labels or notes cannot drive the terminal; `--json` output goes through
-//! [`terminal_safe_json`] for the same reason.
 
 use std::fmt::Write as _;
 use std::io::{self, Write};
@@ -1773,9 +1769,9 @@ pub(crate) fn collections_changed(
     Ok(())
 }
 
-/// `collection list`: the all-collections switch, then per kind how many the player owns of
-/// how many and those it owns of its own, the game's marked `default` (for recipes, those it
-/// unlocked).
+/// `collection list`: the all-collections switch, then for each kind how many the player owns
+/// out of the total, followed by the entries the player owns itself, with the game's defaults
+/// marked `default` (for recipes, the ones it unlocked).
 pub(crate) fn collections_held(
     out: &mut dyn Write,
     report: &CollectionListReport,
@@ -1826,7 +1822,8 @@ pub(crate) fn mastery(out: &mut dyn Write, report: &MasteryReport) -> io::Result
     )
 }
 
-/// A made piece or gem: its name and values, then its stats, each said to be given or rolled.
+/// Prints a piece or gem made by a grant: its name and values, then its stats, each marked as
+/// given or rolled.
 fn made_item(out: &mut dyn Write, made: &MadeItem) -> io::Result<()> {
     let mut values = Vec::new();
     if let Some(rarity) = &made.rarity {
@@ -2369,7 +2366,7 @@ mod tests {
     }
 
     #[test]
-    fn json_output_escapes_what_serde_json_leaves_raw() {
+    fn json_escapes_raw_chars() {
         let value = serde_json::json!({
             "name": "\u{202e}evil\u{9b}31m\u{7f}\u{1b}[2J",
             "fine": "Ríck",
@@ -2439,7 +2436,7 @@ mod tests {
     }
 
     #[test]
-    fn puppet_status_renders_a_summary_its_mobs_and_messages() {
+    fn puppet_status_renders_summary() {
         let mut out = Vec::new();
         puppet(&mut out, &sample_puppet()).unwrap();
         assert_eq!(
@@ -2482,7 +2479,7 @@ mod tests {
     }
 
     #[test]
-    fn puppet_status_lists_the_top_received_messages_only() {
+    fn puppet_status_lists_top_messages() {
         let received = (0..20u64)
             .map(|n| MessageCount {
                 name: format!("M{n:02}"),

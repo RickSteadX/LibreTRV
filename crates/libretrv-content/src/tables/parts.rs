@@ -1,19 +1,16 @@
-//! A creature's parts that come off as its health falls (0x1B2): its f0, a
-//! list of `PartEntry` {f0 the attach point, f1 the model once lost, f2 the share, f3 a sound}
-//! (FACT class `0x14021dfa0`), each read with the piece its rig 0x50 hangs there, the
-//! `PartAttachment` of 0x50 f1 whose f1 is that attach point (FACT `FUN_14077daa0`, which returns
-//! its f0, the model). Every mob's entries have an empty f1, so a birth has every part on, and
-//! their pieces an empty f2, so a loss erases the piece (FACT, the install; `FUN_14077dd40` keeps
-//! a piece that has an f2, its model emptied).
+//! A creature's parts that come off as its health falls (0x1B2). Its f0 is a list of
+//! `PartEntry` {f0 the attach point, f1 the model once lost, f2 the share, f3 a sound} (class
+//! `0x14021dfa0`). Each is read with the piece its rig 0x50 hangs there. That is the
+//! `PartAttachment` of 0x50 f1 whose f1 is that attach point (`FUN_14077daa0`, which returns
+//! its f0, the model).
 
 use crate::binfab::{Object, Value};
 
 use super::catalog::{float, objects, text};
 
-/// The part loss component.
 pub(super) const PARTS_COMPONENT: u64 = 0x1B2;
 
-/// One entry of a creature's 0x1B2 f0 (module docs).
+/// One entry of a creature's 0x1B2 f0.
 #[derive(Debug, Clone, PartialEq)]
 pub struct PartEntry {
     /// f0: the attach point its piece hangs on, a bone of the skeleton.
@@ -29,7 +26,6 @@ pub struct PartEntry {
 /// A piece of a creature's rig, an entry of 0x50 f1.
 #[derive(Debug, Clone, PartialEq)]
 pub struct RigPiece {
-    /// Its key in the map.
     pub key: u64,
     /// f0: its model.
     pub model: String,

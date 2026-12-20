@@ -1,12 +1,4 @@
-//! Gardening. A player gardens on its own cornerstone, in a hub or adventure plot, nowhere else. A
-//! seed is a block item ([`crate::BlockCatalog::with_plants`]); planted, it stands as a sprout
-//! (kind 62) whose cell carries the seed's body ([`crate::Instance::body_at`]). The cornerstone
-//! keeps a [`GardenEntry`] per planted cell and saves it in its fixtures column. A sprout grows on
-//! the wall clock (`grow`), swept every tuning.yaml `gardening.sweep_ms`; a model cell carries the
-//! empty body [`PLANT_BODY`] (FACT, the chunk reader `FUN_14094f170`; OBSERVED, every model cell of
-//! the official columns). A garden plant (kind 64) keeps its [`Tending`], its state in its cell's
-//! data word ([`Tending::word`]); a watering reaches the plants its [`Reach`] meets, and the client
-//! works every timer out itself. A club's world keeps a garden of its own (crate::club_garden).
+//! Gardening.
 
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
@@ -35,24 +27,24 @@ use crate::objects::ObjectView;
 /// The key of a garden element in a cornerstone's fixtures column.
 const GARDEN_KEY: &str = "garden";
 
-/// 0x64 s1 f4 bit 2: the client refuses the item in a public world (FACT `FUN_14080cc40`), which
+/// 0x64 s1 f4 bit 2: the client refuses the item in a public world (`FUN_14080cc40`), which
 /// every world trvd serves is.
 pub(crate) const REFUSED_IN_PUBLIC_WORLDS: i64 = 2;
 
-/// The resource plants' block kind (FACT, `prefabs/blocks/plants`).
+/// The resource plants' block kind (`prefabs/blocks/plants`).
 pub(crate) const RESOURCE_PLANT_KIND: i64 = 63;
 
-/// The garden plants' block kind (FACT, `prefabs/blocks/gardening`), which lets the sky through.
+/// The garden plants' block kind (`prefabs/blocks/gardening`), which lets the sky through.
 pub(crate) const GARDEN_PLANT_KIND: i64 = 64;
 
 /// A garden plant's cell data word holds its state from bit 16, its again flag in bit 20 and its
-/// facing from bit 27, and has bit 23 set (OBSERVED, 586 plants; the state FACT `FUN_14055c030`).
+/// facing from bit 27, and has bit 23 set (586 plants; the state `FUN_14055c030`).
 const STATE_SHIFT: u32 = 16;
 const AGAIN_BIT: u32 = 1 << 20;
 const PLAYER_PLANT_BIT: u32 = 1 << 23;
 const FACING_SHIFT: u32 = 27;
 
-/// The states (FACT writes `FUN_14055ab40`, the withered test `FUN_14055b9d0`): growing (not fully
+/// The states (writes `FUN_14055ab40`, the withered test `FUN_14055b9d0`): growing (not fully
 /// watered, or just harvested), fully watered and waiting for its period, a tag rolled (ready),
 /// withered.
 const GROWING: u32 = 0;
@@ -60,13 +52,13 @@ const WATERED: u32 = 1;
 const READY: u32 = 2;
 const WITHERED: u32 = 3;
 
-/// A new plant's stamp is its period's start less this, in ms (OBSERVED, 327 bodies).
+/// A new plant's stamp is its period's start less this, in ms (327 bodies).
 const STAMP_LEAD: i64 = 1000;
 
 /// The sunlight of a cell under open sky, the most a light bound names.
 pub(crate) const OPEN_SKY: u32 = 15;
 
-/// The facing whose upkeep entity stands unturned (OBSERVED, 702 spawns; [`upkeep_view`]): a
+/// The facing whose upkeep entity stands unturned (702 spawns; [`upkeep_view`]): a
 /// saved plant's when its save names none.
 const UNTURNED: u32 = 2;
 
@@ -75,7 +67,7 @@ const UNTURNED: u32 = 2;
 pub struct GardenEntry {
     /// Its cell in the lot's frame.
     pub cell: [u32; 3],
-    /// The seed planted there, which stands as a sprout.
+    /// The seed planted there, shown as a sprout.
     pub seed: String,
     /// When it was planted, Unix ms.
     pub planted: i64,
@@ -132,7 +124,6 @@ pub struct Tending {
     /// Whether it was harvested, so needs its row's waterings again (f10).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub again: bool,
-    /// Its state.
     #[serde(default)]
     pub state: u32,
     /// Its facing, 0 to 3.
@@ -165,7 +156,7 @@ impl Tending {
     }
 
     /// A player's record of this plant when it is not shared ([`shared`]): its stamp the grow
-    /// start (FACT `FUN_140681310`), nothing given or rolled.
+    /// start (`FUN_140681310`), nothing given or rolled.
     pub(crate) fn record(&self) -> Self {
         Self {
             grow: self.grow,
@@ -211,10 +202,9 @@ impl Tending {
         }
     }
 
-    /// Tends it at `now`: watered and untagged, it rolls its harvest once its period has started
-    /// since its stamp, each of `row`'s entries kept by its chance and one kept drawn with `dice`,
-    /// its stamp now; past its lifetime it withers (the extra seconds 0). Returns when it is next
-    /// due (`i64::MAX` for never).
+    /// Tends it at `now`. Watered and untagged, it rolls its harvest once its period has started
+    /// since its stamp. Each of `row`'s entries is kept by its chance, and one kept is drawn with
+    /// `dice`. Its stamp is set to now. Past its lifetime it withers (the extra seconds 0).
     pub(crate) fn tend(&mut self, row: &GardenPlant, now: i64, dice: &mut Dice) -> i64 {
         let period = row.period.filter(|period| period.length() > 0);
         let Some(period) = period.filter(|_| self.state != WITHERED) else {
@@ -252,9 +242,7 @@ impl Tending {
 
     /// Waters it at `now` with `give`: refused (`false`) when it is withered or has the waterings
     /// it needs, or, unless `give` fills, when its stamp is not before the start of the period
-    /// holding `now`. Else its stamp becomes now if a period started since it, and its count grows
-    /// by the amount or to its need (the roll the exe runs first needs a full count, which a plant
-    /// that takes water never has).
+    /// holding `now`.
     pub(crate) fn water(&mut self, row: &GardenPlant, give: Give, now: i64) -> bool {
         let Some(period) = row.period.filter(|period| period.length() > 0) else {
             return false;
@@ -276,12 +264,7 @@ impl Tending {
         true
     }
 
-    /// Harvests it at `now`: refused (`None`) unless a tag was rolled and it has not withered. A
-    /// one-harvest plant (f6) withers, its grow start cleared; any other needs its waterings again
-    /// (f10) from count 0, its stamp a second before the start of the period holding `now`, so it
-    /// takes water at once, or now when it needs none (its roll's own stamp; ours: the second's
-    /// lead was seen only on plants that need water), so it rolls again once the next period
-    /// starts, not at the next sweep. Returns the tag, which it gives up.
+    /// Harvests it at `now`: refused (`None`) unless a tag was rolled and it has not withered.
     pub(crate) fn harvest(&mut self, row: &GardenPlant, now: i64) -> Option<String> {
         let period = row.period.filter(|period| period.length() > 0)?;
         let withered = self.state == WITHERED || self.withers(row, period) < now;
@@ -311,9 +294,7 @@ pub(crate) struct Harvested {
     pub(crate) pos: BlockPos,
     /// Its plant, whose item's tags (0xD4) give loot too.
     pub(crate) plant: String,
-    /// The tag it gave.
     pub(crate) tag: String,
-    /// Its state since.
     pub(crate) state: u32,
 }
 
@@ -325,10 +306,9 @@ pub(crate) enum Give {
 }
 
 /// What `source` (a can's item or a riding ability) gives a garden plant whose upkeep interactive
-/// is `upkeep`: the amount its 0x3A2 f0 lists for it, when `allowed` names that interactive (its
-/// 0x1DE met), or its need when f1 lists it, whatever the period (FACT `FUN_14067f630`,
-/// `FUN_14067f730`, `FUN_140680f50`, paths matched without case). `None` otherwise: it does not
-/// water that plant.
+/// is `upkeep`. It is the amount its 0x3A2 f0 lists for it, when `allowed` names that interactive
+/// (its 0x1DE met). Or it is its need when f1 lists it, whatever the period (`FUN_14067f630`,
+/// `FUN_14067f730`, `FUN_140680f50`, paths matched without case).
 pub(crate) fn gives(
     upkeep: &str,
     source: &str,
@@ -354,7 +334,7 @@ pub(crate) fn interactive(template: &[u8]) -> Option<String> {
 }
 
 /// Whether a garden plant whose body is `template` is shared (s1 f1, default true): false keeps
-/// each player's upkeep in its own 0x3A0 record, in a world with an owner (FACT `FUN_14055bb00`;
+/// each player's upkeep in its own 0x3A0 record, in a world with an owner (`FUN_14055bb00`;
 /// the `allyhouse_*` and three `gardentest_*` plants, crate::club_garden).
 pub(crate) fn shared(template: &[u8]) -> bool {
     let doc = binfab::parse_sections(template);
@@ -363,10 +343,7 @@ pub(crate) fn shared(template: &[u8]) -> bool {
 }
 
 /// Where a watering reaches: axis-aligned boxes of one whole size, each about one of its centres,
-/// which meet a garden plant when they overlap its cell, taken as its upkeep entity's bounds. The
-/// 103-463 water capture supports the cell and the box about the player over the WIKI's "in front":
-/// a golden can's box from inside a 2 × 3 patch watered all 6, where centre points would reach 4
-/// (OBSERVED once).
+/// which meet a garden plant when they overlap its cell, taken as its upkeep entity's bounds.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Reach {
     centres: Vec<[f32; 3]>,
@@ -375,10 +352,11 @@ pub struct Reach {
 
 impl Reach {
     /// A box of whole size `size` swept from `from` to `to`, its centre `offset` from them turned
-    /// by `yaw` and the box itself not turned, standing every half of its least width, at most
-    /// `most` times past its start (tuning.yaml's `gardening.max_sweep_steps`, so that a stalled
-    /// client's long way costs no more): a can's box about its user, `from` and `to` the same (FACT
-    /// `FUN_140680640`), or a waterer mount's along its way since its last act (INFERRED).
+    /// by `yaw` and the box itself not turned. It stands every half of its least width, at most
+    /// `most` times past its start. The cap is tuning.yaml's `gardening.max_sweep_steps`, so that
+    /// a stalled client's long way costs no more. It is a can's box about its user, `from` and
+    /// `to` the same (`FUN_140680640`). Or it is a waterer mount's along its way since its last
+    /// act.
     #[must_use]
     pub fn swept(
         from: [f32; 3],
@@ -424,11 +402,11 @@ impl Reach {
     }
 }
 
-/// The body of the cell of a garden plant `plant` shown with its upkeep entity `entity`: its item's
-/// `template` with s0 f1 the entity, f2 the plant, and s1 f0 the grow start, f2 the stamp, f3 the
-/// tag and f4 the count of `tending`, in the goldens' forms (the entity and the times eight bytes,
-/// the times whole ms, the count a zigzag varint, OBSERVED 586 plants), the template's other fields
-/// as it has them. `None` for a template not of two sections.
+/// The body of the cell of a garden plant `plant` shown with its upkeep entity `entity`. It is its
+/// item's `template` with s0 f1 the entity and f2 the plant. Then s1 f0 is the grow start, f2 the
+/// stamp, f3 the tag and f4 the count of `tending`. They are in the captures' forms (the entity and
+/// the times eight bytes, the times whole ms, the count a zigzag varint, seen 586 plants). The
+/// template's other fields stay as it has them. It is `None` for a template not of two sections.
 pub(crate) fn plant_body(
     template: &[u8],
     entity: EntityId,
@@ -462,10 +440,9 @@ fn with<'a, const N: usize>(object: &Object<'a>, set: [(u64, binfab::Value<'a>);
 }
 
 /// The upkeep entity `entity` of `owner`'s garden plant at `cell`, whose item's body names the
-/// interactive `upkeep` (s0 f0): that interactive at the cell's centre, turned by its facing
-/// (OBSERVED, 702 spawns: facing 2 unturned, 0 a half turn, 1 and 3 a placed object's quarter turns
-/// 1 and 3). It travels as a placed object the world does not hold, its id the negative of its
-/// entity's as a fixture's, so its cell stays the plant's.
+/// interactive `upkeep` (s0 f0). It is that interactive at the cell's centre, turned by its
+/// facing. The 702 spawns show facing 2 unturned, 0 a half turn, and 1 and 3 a placed object's
+/// quarter turns 1 and 3.
 pub(crate) fn upkeep_view(
     upkeep: &str,
     cell: BlockPos,
@@ -484,8 +461,8 @@ pub(crate) fn upkeep_view(
 }
 
 /// Whether a plant item whose 0x64 refusals are `refusals` may be planted on a cell, `own_lot` when
-/// the cell is in the planter's own lot: only there, and never an item the client refuses in a
-/// public world (ours: a lot is trvd's only group-access location).
+/// the cell is in the planter's own lot. It may be planted only there. An item the client refuses
+/// in a public world never may (a lot is trvd's only group-access location).
 pub fn plantable(refusals: i64, own_lot: bool) -> bool {
     own_lot && refusals & REFUSED_IN_PUBLIC_WORLDS == 0
 }
@@ -634,7 +611,6 @@ pub(crate) struct Tended {
 }
 
 impl Tended {
-    /// Whether anything changed.
     pub(crate) fn changed(&self) -> bool {
         !self.cells.is_empty() || !self.plants.is_empty()
     }

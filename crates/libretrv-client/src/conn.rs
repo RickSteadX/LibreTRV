@@ -1,10 +1,4 @@
 //! One TCP connection with its frame-layer state.
-//!
-//! Frames are sealed synchronously, in the order the machine queued them, into an output buffer;
-//! [`Connection::flush`] writes that buffer out and can be cancelled and resumed without losing
-//! or tearing a frame (each `write` either takes some bytes or none, and the buffer only advances
-//! past bytes the socket took). Reading goes through `FramedRead`, which keeps partial frames in
-//! its buffer, so a cancelled read loses nothing either.
 
 use std::net::SocketAddr;
 
@@ -32,8 +26,8 @@ pub(crate) struct Connection {
 }
 
 impl Connection {
-    /// Fresh frame-layer state for the client's end of a new connection (frame §7: never reuse
-    /// a direction's state across connections).
+    /// Fresh frame-layer state for the client's end of a new connection (never reuse a
+    /// direction's state across connections).
     pub fn new(
         kind: Conn,
         stream: TcpStream,
@@ -53,10 +47,10 @@ impl Connection {
         }
     }
 
-    /// Runs the key exchange before anything else on this connection ([`crate::KeyExchange`]):
-    /// a fresh key and IV sealed to `public` and sent as `KEY_EXCHANGE_DATA` under the static
-    /// key, both directions re-keyed, then the server's `KEY_EXCHANGE {}` awaited within `wait`
-    /// under the new key. `Err` names what failed.
+    /// Runs the key exchange before anything else on this connection ([`crate::KeyExchange`]).
+    /// A fresh key and IV are sealed to `public` and sent as `KEY_EXCHANGE_DATA` under the
+    /// static key. Both directions are re-keyed, then the server's `KEY_EXCHANGE {}` is awaited
+    /// within `wait` under the new key. `Err` names what failed.
     pub async fn key_exchange(
         &mut self,
         public: &rsa::PublicKey,

@@ -1,39 +1,6 @@
-//! World generation behind the plaza (docs/worldgen.md): the hub keeps its protected plaza as
-//! captured, and every other map column is generated, a pure function of a seed, the plaza and
-//! the column's position.
-//!
-//! [`plaza`] finds the plaza among the captured columns ([`PlazaCut`]), and [`Generator`] makes the
-//! ground behind it; [`crate::ColumnSet::with_plaza`] puts the two together. Nothing of a capture
-//! goes into the code. The ground is the same on every run and machine (`crate::terrain`): integer
-//! hashing, exact `f64` arithmetic only (no `sin`, `exp`, `powf` or `mul_add`) and sorted loops; a
-//! change to the algorithm bumps [`GEN_VERSION`].
-//!
-//! The height: `h = round(Hs + s * (H0 + rise + A * n(x, z) - Hs))`, `s = smoothstep(min(d, R) /
-//! R)`, with `n` octaves of value noise, `H0` the plaza edge's median ground and `d`, `Hs` from the
-//! seam field. The relief's numbers, the soil, the decorations, the lots and the tint's noise are
-//! the plaza's season's row of data/hub_ground.yaml ([`crate::hub_ground`]), picked by the edge's
-//! ground cell; the default row's relief is [`WAVELENGTH`], [`AMPLITUDE`], [`RAMP`] and
-//! [`OCTAVES`] (ours, docs/worldgen.md decision D3), its soil the edge's layers, and it has no
-//! decorations, lots or tint noise.
-//!
-//! The seam field ([`SeamField`]): 1. the edge cells, the plaza's columns next to a generated one;
-//! 2. their ground, the top solid cell past [`DECORATION_KINDS`] when unprotected and of
-//! [`GROUND_KINDS`]; 3. their seam height, kept within [`SEAM_RANGE`] of `H0` and averaged over
-//! [`SEAM_SMOOTHING`] blocks; 4. a raster of the Chebyshev distance `d` to the nearest edge cell,
-//! up to `R`.
-//!
-//! The layers ([`Recipe`]): the most common edge cell at each depth, its data words' bits 0 to 23
-//! ([`MATERIAL_BITS`]; FACT for the bit order, docs/research/protocol-map/world.md section 2.1),
-//! solid cells at light 0 (OBSERVED: 0 in all but 60,798 of 141 million solid cells,
-//! docs/research/s9-map-columns.md section 3).
-//!
-//! The tint ([`TintField`]): a chunk's fixed part starts with two fields at its 8 corners, the
-//! client's tint of its blocks (FACT, docs/research/protocol-map/world.md section 2.4), which
-//! neighbouring chunks share (OBSERVED: 99.6 % of the sideways pairs of the hub capture); generated
-//! corners take the plaza's values or their `1/d^4` mean (OBSERVED in the hub capture: 0.02 to 0.03
-//! per corner sideways, up to 0.24 between two heights), blended into the row's noise over its
-//! ramp when it has one. A world whose file has a `tint` table (the Drowned World's) takes each
-//! corner from its ground family's noise instead (`FamilyTable`).
+//! Generates the hub's ground behind its plaza. The hub keeps its protected plaza as the official
+//! server sends it. Every other map column is a pure function of a seed, the plaza and the
+//! column's position.
 
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -62,31 +29,31 @@ use crate::zones::{Hex, ZoneLayout};
 /// rows).
 pub const GEN_VERSION: u32 = 2;
 
-/// λ, the longest wavelength of the noise, in blocks: hills about 100 blocks apart; ours (D3).
+/// λ, the longest wavelength of the noise, in blocks: hills about 100 blocks apart.
 pub const WAVELENGTH: f64 = 96.0;
 
-/// A, how far the ground rises and falls around `H0`, in blocks; ours (D3).
+/// A, how far the ground rises and falls around `H0`, in blocks.
 pub const AMPLITUDE: f64 = 16.0;
 
-/// R, the blocks of gentle ground from the plaza's edge to the full relief; ours (D3).
+/// R, the blocks of gentle ground from the plaza's edge to the full relief.
 pub const RAMP: i32 = 48;
 
-/// Octaves of the noise: wavelengths λ, λ/2, λ/4, weights 1, 1/2, 1/4; ours.
+/// Octaves of the noise: wavelengths λ, λ/2, λ/4, weights 1, 1/2, 1/4.
 pub const OCTAVES: u32 = 3;
 
-/// The highest ground; ours, below the column's 256 so that the air above shows.
+/// The highest ground, below the column's 256 so that the air above shows.
 pub const MAX_GROUND: i32 = 240;
 
-/// The lowest ground lies this many blocks above the recipe's bottom layers; ours.
+/// The lowest ground lies this many blocks above the recipe's bottom layers.
 pub const BOTTOM_MARGIN: i32 = 4;
 
-/// `H0` comes from the edge only when at least this many edge cells have ground; ours.
+/// `H0` comes from the edge only when at least this many edge cells have ground.
 pub const MIN_EDGE_GROUND: usize = 32;
 
-/// The seam height is kept within this many blocks of `H0`; ours.
+/// The seam height is kept within this many blocks of `H0`.
 pub const SEAM_RANGE: i32 = 16;
 
-/// The seam height is averaged over the edge cells within this many blocks (Chebyshev); ours.
+/// The seam height is averaged over the edge cells within this many blocks (Chebyshev).
 pub const SEAM_SMOOTHING: i32 = 4;
 
 /// The depths with a cell of their own in the recipe: 0 (the ground) to 8.
@@ -102,18 +69,15 @@ pub const BOTTOM_CELLS: usize = 4;
 const AIR_HEIGHTS: RangeInclusive<i32> = 1..=8;
 
 /// The small decorations the edge's ground is found under: grass tufts, bushes, flowers and reeds
-/// (FACT: the kinds of hardness 100 and maximum health 1, [`crate::block_kinds`];
-/// docs/research/protocol-map/mining.md section 2.1).
+/// (the kinds of hardness 100 and maximum health 1, [`crate::block_kinds`]).
 pub const DECORATION_KINDS: [u16; 4] = [8, 9, 34, 106];
 
-/// The kinds of ground: dirt, grass, stone, sand, snow and glowing grass (FACT for 1, 2, 3, 20 and
-/// 104, mining.md section 2.1; INFERRED for 100, which the install's tundra snow uses,
-/// docs/worldgen.md section 2).
+/// The kinds of ground: dirt, grass, stone, sand, snow and glowing grass. Snow's 100 is a
+/// guess, the kind the game's tundra snow uses.
 pub const GROUND_KINDS: [u16; 6] = [1, 2, 3, 20, 100, 104];
 
-/// The data bits a generated cell keeps: 0 to 23, the material value (FACT for the bit order,
-/// docs/research/protocol-map/world.md section 2.1). No wire bit 30, so no protection, and no
-/// rotation.
+/// The data bits a generated cell keeps: 0 to 23, the material value (for the bit order). No
+/// wire bit 30, so no protection, and no rotation.
 pub const MATERIAL_BITS: u32 = 0x00FF_FFFF;
 
 /// What the generator is given besides the plaza (trvd: `world.map_seed`); its other parameters
@@ -160,7 +124,7 @@ pub(crate) fn value_noise(seed: u64, octave: u32, x: f64, z: f64, wave: f64) -> 
     near + (far - near) * tz
 }
 
-/// `n(x, z)` (module docs): `relief`'s octaves of value noise, in -1 to 1.
+/// `n(x, z)`: `relief`'s octaves of value noise, in -1 to 1.
 fn noise(seed: u64, x: i32, z: i32, relief: &Relief) -> f64 {
     let (x, z) = (f64::from(x), f64::from(z));
     let (mut sum, mut weight, mut total, mut wave) = (0.0, 1.0, 0.0, relief.wavelength);
@@ -188,7 +152,8 @@ fn solid_cell(cell: Cell) -> Cell {
     }
 }
 
-/// An air cell as the recipe holds it: its material bits and its light as captured.
+/// An air cell as the recipe holds it: its material bits and its light, as the
+/// official server sends them.
 fn air_cell(cell: Cell) -> Cell {
     Cell {
         kind: 0,
@@ -213,7 +178,7 @@ impl PlazaCells<'_> {
         column.cell(lx, usize::try_from(y).ok()?, lz)
     }
 
-    /// The ground of the block column `(x, z)` (module docs, the seam field's step 2).
+    /// The ground of the block column `(x, z)` (the seam field's step 2).
     fn ground(&self, x: i32, z: i32) -> Option<i32> {
         for y in (0..COLUMN_HEIGHT).rev() {
             let cell = self.cell(x, y, z)?;
@@ -256,7 +221,6 @@ fn columns_apart(a: [i32; 2], b: [i32; 2]) -> u32 {
 /// One 8-connected component of protected columns ([`plaza`]), by counts.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ProtectedComponent {
-    /// Its columns.
     pub columns: usize,
     /// Its Chebyshev distance in columns from the spawn's column: 0 for the spawn's own.
     pub distance: u32,
@@ -264,11 +228,12 @@ pub struct ProtectedComponent {
     pub spawn: bool,
 }
 
-/// Where the plaza lies among captured columns ([`plaza`]; docs/worldgen.md section 1).
+/// Where the plaza lies among captured columns ([`plaza`]).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct PlazaCut {
-    /// The origins kept as captured: the spawn's protected component and the holes in it that a
-    /// captured column holds; empty when the spawn's column is not protected.
+    /// The origins kept as the official server sends them: the spawn's protected component and
+    /// the holes in it that an official column holds. Empty when the spawn's column isn't
+    /// protected.
     pub kept: BTreeSet<[i32; 2]>,
     /// Every protected component: the spawn's first, then the others by distance from the
     /// spawn's column, the largest first.
@@ -289,11 +254,9 @@ impl PlazaCut {
 }
 
 /// The plaza among `columns`, captured column origins each with whether its column is protected
-/// ([`ColumnData::is_protected`]): the 8-connected component of protected columns that holds the
-/// column origin `spawn`, plus every origin the outside cannot reach from it in 4-connected steps
-/// (the holes) that a column holds (docs/worldgen.md section 1, rules 1 and 2). Every protected
-/// component is counted. When `spawn` is not a protected column, nothing is kept; the caller
-/// falls back to the entry's columns (rule 3).
+/// ([`ColumnData::is_protected`]). It is the 8-connected component of protected columns that
+/// holds the column origin `spawn`. It also holds every origin the outside cannot reach from it
+/// in 4-connected steps (the holes) that a column holds (rules 1 and 2).
 pub fn plaza(columns: &BTreeMap<[i32; 2], bool>, spawn: [i32; 2]) -> PlazaCut {
     let protected = |origin: &[i32; 2]| columns.get(origin) == Some(&true);
     // The components, in the order of their lowest origin.
@@ -443,7 +406,7 @@ fn holes_of(component: &BTreeSet<[i32; 2]>) -> BTreeSet<[i32; 2]> {
     holes
 }
 
-/// One edge cell of the plaza (module docs, the seam field).
+/// One edge cell of the plaza (the seam field).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct EdgeCell {
     /// Its block column's x.
@@ -488,7 +451,7 @@ fn edge_cells(columns: &HashMap<[i32; 2], Arc<ColumnData>>) -> Vec<(i32, i32)> {
 /// A raster cell's distance when no edge cell lies within [`RAMP`].
 const FAR: u8 = u8::MAX;
 
-/// The distance to the plaza and the seam height there (module docs, the seam field), made once
+/// The distance to the plaza and the seam height there (the seam field), made once
 /// from the plaza's edge.
 #[derive(Clone)]
 pub struct SeamField {
@@ -578,7 +541,7 @@ impl SeamField {
         (rx < self.size[0] && rz < self.size[1]).then(|| rz * self.size[0] + rx)
     }
 
-    /// The breadth-first spread from every edge cell (module docs, step 4), layer by layer, so
+    /// The breadth-first spread from every edge cell (step 4), layer by layer, so
     /// that a cell takes the lowest edge cell of those at its distance whatever the order.
     fn spread(&mut self) {
         let mut frontier: Vec<usize> = Vec::with_capacity(self.edges.len());
@@ -679,7 +642,7 @@ impl Tally {
     }
 }
 
-/// Grass, the default ground: kind 2, value 0 (the highlands variant, docs/worldgen.md section 2).
+/// Grass, the default ground: kind 2, value 0 (the highlands variant).
 const GRASS: Cell = Cell {
     kind: 2,
     data: 0,
@@ -700,7 +663,7 @@ const STONE: Cell = Cell {
     light: SOLID_LIGHT,
 };
 
-/// The layers of the generated ground (module docs, the layers), copied from the plaza's edge.
+/// The layers of the generated ground (the layers), copied from the plaza's edge.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Recipe {
     /// The cells at depth 0 (the ground) to 8 below the ground.
@@ -717,7 +680,7 @@ pub struct Recipe {
 
 impl Recipe {
     /// The layers without edge ground (synthetic tests): grass, three dirt, stone, all of value 0
-    /// (the highlands variants), and air with sky light 15 (docs/worldgen.md section 2).
+    /// (the highlands variants), and air with sky light 15.
     pub const DEFAULT: Self = Self {
         depths: [GRASS, DIRT, DIRT, DIRT, STONE, STONE, STONE, STONE, STONE],
         deep: STONE,
@@ -730,7 +693,7 @@ impl Recipe {
         sources: 0,
     };
 
-    /// The recipe of the edge cells `edges` of the plaza whose cells `cells` reads (module docs):
+    /// The recipe of the edge cells `edges` of the plaza whose cells `cells` reads:
     /// each slot the most common of its cells, [`Recipe::DEFAULT`]'s where the edge has none (a
     /// bottom cell then is the deep one).
     fn from_edge(cells: &PlazaCells<'_>, edges: &[EdgeCell]) -> Self {
@@ -808,7 +771,7 @@ impl Recipe {
         self.bottom_layers() + BOTTOM_MARGIN
     }
 
-    /// The cell at height `y` of a cell column whose ground is at `height` (module docs).
+    /// The cell at height `y` of a cell column whose ground is at `height`.
     pub fn cell(&self, height: i32, y: i32) -> Cell {
         if y > height || y < 0 {
             return self.air;
@@ -861,7 +824,7 @@ impl Recipe {
     }
 }
 
-/// The generated ground behind a plaza (module docs): a pure function of its settings, the plaza
+/// The generated ground behind a plaza: a pure function of its settings, the plaza
 /// and the position.
 #[derive(Clone)]
 pub struct Generator {
@@ -904,7 +867,7 @@ fn add_cells(cells: &mut Vec<(i32, Cell)>, column: impl Iterator<Item = (i32, Ce
 /// The decorations of grid squares a generator read, by square.
 type PlacedMemo = HashMap<(i32, i32), Arc<[HubPlaced]>>;
 
-/// The map columns whose highest ground a generator keeps before it starts anew (ours).
+/// The map columns whose highest ground a generator keeps before it starts anew.
 const TOPS_MEMO: usize = 4_096;
 
 impl fmt::Debug for Generator {
@@ -923,16 +886,9 @@ impl fmt::Debug for Generator {
 }
 
 impl Generator {
-    /// The generator behind the plaza `columns` (module docs), with `fallback` as `H0` when fewer
+    /// The generator behind the plaza `columns`, with `fallback` as `H0` when fewer
     /// than [`MIN_EDGE_GROUND`] edge cells have ground (trvd: the flat column's top), the lowest
-    /// ground without one. The shells' fixed parts come from the plaza's columns, the one with the
-    /// most edge ground first ([`ShellTemplate::from_shells`], no records first). Its row is the
-    /// one of the recipe's ground cell ([`HubGround::of`]); it grows no decorations until
-    /// [`Generator::with_decorations`].
-    ///
-    /// # Errors
-    ///
-    /// [`WorldError::InvalidContent`] without columns.
+    /// ground without one.
     pub fn new(
         settings: GenSettings,
         columns: &HashMap<[i32; 2], Arc<ColumnData>>,
@@ -1023,7 +979,7 @@ impl Generator {
         self
     }
 
-    /// The ground's height at the block column `(x, z)` (module docs, the height), lots and
+    /// The ground's height at the block column `(x, z)` (the height), lots and
     /// decorations aside.
     pub fn height(&self, x: i32, z: i32) -> i32 {
         let relief = &self.row.relief;
@@ -1072,10 +1028,10 @@ impl Generator {
         }
     }
 
-    /// The decorations of the grid square `(gx, gz)`, kept for the next reads: each stands on
-    /// generated ground, its footprint's map columns clear of the plaza, its origin and base out
-    /// of the lots, which it may reach over (OBSERVED: 37 of the 2026-12-05 hub's 73 lots hold
-    /// ice over their base) ([`HubGrowth::square`]).
+    /// The decorations of the grid square `(gx, gz)`, kept for the next reads. Each stands on
+    /// generated ground, its footprint's map columns clear of the plaza. Its origin and base are
+    /// out of the lots, which it may reach over (37 of the hub's 73 lots hold ice over their
+    /// base) ([`HubGrowth::square`]).
     fn placed(&self, gx: i32, gz: i32) -> Arc<[HubPlaced]> {
         let Some(growth) = &self.growth else {
             return Arc::from(Vec::new());
@@ -1141,12 +1097,11 @@ impl Generator {
     }
 
     /// The generated cell at the world position `(x, y, z)` (0 to 255), as the column there holds
-    /// it ([`Generator::column`]): a decoration's, which the official stamper writes into the
-    /// ground too (OBSERVED: the 2026-12-05 hub's ice spikes stand whole, 131 of 154 of the
-    /// 243-cell one, on ground that rises a block within their footprints); else the ground's at
-    /// and below its top (a lot's base, the recipe's by the row's soil), the recipe's air in a
-    /// chunk with a block and [`crate::AIR_CELL`] in a chunk without one, which has no cells
-    /// ([`ColumnData::generated`]).
+    /// it ([`Generator::column`]). It's a decoration's, which the official stamper writes into
+    /// the ground too. The hub's ice spikes stand whole on ground that rises a block within their
+    /// footprints. Else it's the ground's at and below its top (a lot's base, the recipe's by the
+    /// row's soil). Else it's the recipe's air in a chunk with a block, and [`crate::AIR_CELL`]
+    /// in a chunk without one, which has no cells ([`ColumnData::generated`]).
     pub fn cell(&self, x: i32, y: i32, z: i32) -> Cell {
         if let Some(&(_, cell)) = (self.decoration_cells(x, z).iter()).find(|&&(at, _)| at == y) {
             return cell;
@@ -1216,14 +1171,9 @@ impl Generator {
         top
     }
 
-    /// The generated column at `origin` (a multiple of 16 on both axes): its 16 × 16 heights,
+    /// The generated column at `origin` (a multiple of 16 on both axes): its 16 * 16 heights,
     /// lots and decorations, then [`ColumnData::generated`] with their cells and the template's
     /// fixed parts.
-    ///
-    /// # Errors
-    ///
-    /// [`WorldError::InvalidContent`] when `origin` is not a multiple of 16, or the template has
-    /// no fixed part of the sort a chunk needs.
     pub fn column(&self, origin: [i32; 2]) -> Result<ColumnData, WorldError> {
         let edge = COLUMN_EDGE as usize;
         let mut heights = [[0i32; COLUMN_EDGE as usize]; COLUMN_EDGE as usize];
@@ -1288,7 +1238,6 @@ impl Generator {
         )
     }
 
-    /// Its settings.
     pub fn settings(&self) -> GenSettings {
         self.settings
     }
@@ -1339,8 +1288,8 @@ impl Generator {
     }
 }
 
-/// The two tint fields of the generated ground's chunks (module docs, the tint), in corner steps:
-/// the corner bits `(bx, by, bz)` of the chunk `k` of the column at `(ox, oz)` lie at
+/// The two tint fields of the generated ground's chunks (the tint), in corner steps.
+/// The corner bits `(bx, by, bz)` of the chunk `k` of the column at `(ox, oz)` lie at
 /// `(ox / 16 + bx, k + by, oz / 16 + bz)`.
 #[derive(Clone)]
 pub struct TintField {
@@ -1395,16 +1344,16 @@ impl TintField {
         }
     }
 
-    /// A field of 0.5 at every corner, both values: the tint of generated ground without a plaza
-    /// (ours), the same at every chunk so that no seam shows.
+    /// A field of 0.5 at every corner, both values: the tint of generated ground without a plaza,
+    /// the same at every chunk so that no seam shows.
     pub fn flat() -> Self {
         Self::from_columns(&HashMap::new())
     }
 
-    /// The tint of a world laid out by `layout` whose file has the table `table`: each corner its
-    /// ground family's ([`FamilyTable`]), `alternates` its zones' f21 and alternates' ground
-    /// indices ([`ground_in`]), `grounds` each ground's path's last part; a ground no family lists
-    /// keeps 0.5.
+    /// The tint of a world laid out by `layout` whose file has the table `table`. Each corner
+    /// takes its ground family's ([`FamilyTable`]). `alternates` holds its zones' f21 and
+    /// alternates' ground indices ([`ground_in`]), and `grounds` each ground's path's last part. A
+    /// ground no family lists keeps 0.5.
     pub(crate) fn by_family(
         table: &'static FamilyTable,
         layout: ZoneLayout,
@@ -1446,11 +1395,10 @@ impl TintField {
         (bit(2) as i64, bit(1), bit(0) as i64)
     }
 
-    /// The two values at the corner `(x, y, z)`: the plaza's when it has the corner, else the
+    /// The two values at the corner `(x, y, z)`: the plaza's when it has the corner. Else the
     /// mean of the plaza's at height `y` weighted by `1/d^4`, `d` the distance in corners (module
-    /// docs), blended into the row's noise over its ramp from the nearest when it has one; 0.5
-    /// each at a height the plaza has no corner at, or the noise. A world's with a `tint` table,
-    /// its ground family's.
+    /// docs). That is blended into the row's noise over its ramp from the nearest when it has
+    /// one. It is 0.5 each at a height the plaza has no corner at, or the noise.
     pub fn at(&self, x: i64, y: usize, z: i64) -> [f32; 2] {
         if let Some(families) = &self.families {
             return families.at(x, y, z);
@@ -1487,7 +1435,7 @@ impl TintField {
     }
 
     /// The sixteen floats of the fixed part of chunk `k` of the column at `origin`, in the order
-    /// the client reads them (module docs): the first field at the 8 corners, then the second.
+    /// the client reads them: the first field at the 8 corners, then the second.
     pub fn chunk_floats(&self, origin: [i32; 2], k: usize) -> [f32; 16] {
         let (cx, cz) = Self::corner_of(origin);
         let mut floats = [0f32; 16];
@@ -1501,19 +1449,18 @@ impl TintField {
     }
 }
 
-/// A world file's chunk tint per ground family (`tint`; notes/water/plan.md D12): a corner's two
-/// fields, each `lo + (hi − lo)·u` with `u = clamp01((S + 1)/2)` of the exe's 3D simplex node at
-/// one octave ([`Simplex::eval3`]) of `(c + offset)·(1/scale)` per axis, `f32` at each step as
-/// the client's default `Biome` computes it (FACT, worldgen-probe/exe-noise.md section 5.2).
+/// A world file's chunk tint per ground family (`tint`): a corner's two fields, each `lo + (hi -
+/// lo) * u`. Here `u = clamp01((S + 1)/2)` of the exe's 3D simplex node at one octave
+/// ([`Simplex::eval3`]) of `(c + offset) * (1/scale)` per axis. It is `f32` at each step, as the
+/// client's default `Biome` computes it.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct FamilyTable {
     /// The noises by name: per field, A and B, each axis' offset and scale.
     noises: BTreeMap<String, FamilyNoise>,
-    /// The families by name.
     families: BTreeMap<String, FamilyRow>,
     /// Within half this of another family's warped cell, a corner is `w` of its own family's
-    /// values and `1 − w` of the other's, `w = clamp01(0.5 + s/blend)`, `s` its distance to that
+    /// values and `1 - w` of the other's, `w = clamp01(0.5 + s/blend)`, `s` its distance to that
     /// cell.
     blend: f32,
     #[serde(default, rename = "src")]
@@ -1532,7 +1479,6 @@ struct FamilyNoise {
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct FamilyRow {
-    /// Its noise's name.
     noise: String,
     /// The grounds it holds, by their paths' last parts.
     grounds: Vec<String>,
@@ -1542,10 +1488,6 @@ struct FamilyRow {
 
 impl FamilyTable {
     /// Whether it reads: each family's noise named, its rows from `y` 0 up; the blend above 0.
-    ///
-    /// # Errors
-    ///
-    /// What does not.
     pub(crate) fn check(&self) -> Result<(), String> {
         if self.blend.is_nan() || self.blend <= 0.0 {
             return Err("tint: blend not above 0".to_owned());
@@ -1608,18 +1550,17 @@ struct Mix {
     other: Option<(usize, f32)>,
 }
 
-/// The most corner columns a [`FamilyTint`] keeps before it starts anew (ours): some players'
+/// The most corner columns a [`FamilyTint`] keeps before it starts anew: some players'
 /// draw distances.
 const MIXES: usize = 16_384;
 
-/// How far the warp moves an outline's point, in blocks, at most, with a margin (FACT: 10 along
+/// How far the warp moves an outline's point, in blocks, at most, with a margin (10 along
 /// x and 10 along z, `crate::zones`).
 const WARP_SHIFT: f64 = 15.0;
 
 impl FamilyTint {
-    /// The corner `(x, y, z)` in corner steps (FACT, notes/water/gap-1-5.md section 2): computed
-    /// from its position alone, so the slices that share it hold it bit for bit alike (OBSERVED,
-    /// gap-2-7 section 2.3).
+    /// The corner `(x, y, z)` in corner steps: computed
+    /// from its position alone, so the slices that share it hold it bit for bit alike.
     fn at(&self, x: i64, y: usize, z: i64) -> [f32; 2] {
         let edge = i64::from(COLUMN_EDGE);
         // Corners lie within the world's bounds and the column's height: the conversions are
@@ -1657,9 +1598,9 @@ impl FamilyTint {
         mix
     }
 
-    /// The family of the warped cell at the corner point `(px, pz)` (OBSERVED, gap-2-7 section
-    /// 2.3), none where no family holds its ground; and the nearest other family's warped cell
-    /// within half the blend, by the distance to its outline (INFERRED: the weight's rule).
+    /// The family of the warped cell at the corner point `(px, pz)`, none where no family holds
+    /// its ground; and the nearest other family's warped cell
+    /// within half the blend, by the distance to its outline.
     fn mix_anew(&self, px: f32, pz: f32) -> Option<Mix> {
         let cell = self.layout.warped_cell_at(px, pz);
         let own = self.family_of(cell)?;
@@ -1713,12 +1654,12 @@ impl FamilyTint {
 }
 
 /// What [`crate::ColumnSet::with_plaza`] made of a world entry's and a file's captured columns,
-/// by counts and heights (docs/worldgen.md sections 1 and 2; safe to log).
+/// by counts and heights (safe to log).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct PlazaSummary {
     /// Whether the spawn's column is protected, so that the plaza lies around it; when not, the
-    /// plaza is the entry's columns (docs/worldgen.md section 1, rule 3).
+    /// plaza is the entry's columns (rule 3).
     pub around_spawn: bool,
     /// Columns the entry sends.
     pub entry_columns: usize,
@@ -1864,9 +1805,9 @@ pub(crate) mod tests {
         out
     }
 
-    /// A synthetic captured column at `origin` whose cell at local `(x, y, z)` is `cell(x, y, z)`:
-    /// a chunk without a block has no cells, as the captured chunks above the ground; fixed parts
-    /// of their own per chunk, seeded with the origin, and one record in chunk 0.
+    /// A synthetic captured column at `origin` whose cell at local `(x, y, z)` is `cell(x, y, z)`.
+    /// A chunk without a block has no cells, as the captured chunks above the ground. It has fixed
+    /// parts of their own per chunk, seeded with the origin, and one record in chunk 0.
     pub(crate) fn captured(
         origin: [i32; 2],
         owner: Option<u64>,
@@ -1958,12 +1899,9 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn the_plaza_is_the_protected_columns_around_the_spawn() {
+    fn plaza_protects_spawn_columns() {
         // The spawn's column (48, 64) in a 3 x 3 of protected columns, x 48 to 80, z 64 to 96,
-        // whose centre is not: a hole. Protected three ways: bit 30 and kind 23 cells, bit 30
-        // cells alone, an owner alone. A ring of plain columns around it, one with an owner the
-        // client does not apply; a diagonal neighbour that is protected, which 8-connects; an
-        // island away.
+        // whose centre is not: a hole.
         let plain = |origin| captured(origin, None, false, layered(40));
         let mut list = Vec::new();
         for x in (32..=96).step_by(16) {
@@ -2101,7 +2039,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_winter_plaza_grows_the_winter_rows_soil_lots_and_decorations() {
+    fn winter_plaza_grows_winter_rows() {
         use crate::adventure::decorations::Decoration;
         use crate::adventure::lots::{LOT_BASE, LOT_DEPTH};
 
@@ -2270,7 +2208,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn the_ground_meets_the_plaza_at_the_seam() {
+    fn ground_meets_plaza_at_seam() {
         // A plaza of 3 x 3 columns: its west column with its ground at 70, the rest at 90 but the
         // middle column of the east side, at 80. H0 is the median of the edge's ground, 80, and
         // the seam height is 70 in the west, 90, 80 and 90 in the east.
@@ -2322,7 +2260,7 @@ pub(crate) mod tests {
         assert!(east.windows(2).all(|w| (w[0] - w[1]).abs() <= 10.0 / 8.0));
         let (_, at_step) = seam.at(47, 47).unwrap();
         assert!(at_step > 70.0 && at_step < 90.0, "{at_step}");
-        // Past R: within H0 ± A, varying.
+        // Past R: within H0 +/- A, varying.
         let far: Vec<i32> = (0..300)
             .map(|i| generator.height(200 + i * 3, 64))
             .collect();
@@ -2377,7 +2315,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn the_tint_runs_on_from_the_plaza_and_across_generated_chunks() {
+    fn tint_continues_past_plaza() {
         let plaza = columns_of(vec![
             tinted([48, 64], layered(50)),
             tinted([64, 64], layered(50)),
@@ -2579,7 +2517,7 @@ pub(crate) mod tests {
         assert!(Generator::new(GenSettings::default(), &HashMap::new(), None).is_err());
     }
 
-    /// The Drowned World of the 2026-12-16 capture's seed `seed` at `level` (OBSERVED, world f4:
+    /// The Drowned World of the capture's seed `seed` at `level` (world f4:
     /// c4 at 6, c6 at 12).
     fn drowned(seed: u32, level: u8) -> crate::adventure::AdventureGround {
         use crate::worlds::{TierWorld, WorldKey, ZoneLevel};
@@ -2591,12 +2529,12 @@ pub(crate) mod tests {
     const C4: u32 = 2_058_216_969;
     const C6: u32 = 2_832_657_604;
 
-    /// The Drowned World's chunk tint per ground family (notes/water/plan.md D12): its 13 OBSERVED
-    /// corners within 0.001, each 48 or more from another family so that none blends, each of the
-    /// family its row names; and every ground of the world has a family.
+    /// The Drowned World's chunk tint per ground family: its 13 captured corners within 0.001.
+    /// Each is 48 or more from another family so that none blends, and each is of the family its
+    /// row names. Every ground of the world has a family.
     #[test]
-    fn the_drowned_worlds_corners_take_their_ground_familys_tint() {
-        // (seed, family, corner in blocks, A, B): gap-2-7's corner sets as D12 reads them.
+    fn drowned_corners_take_family_tint() {
+        // (seed, family, corner in blocks, A, B): the capture's corner sets.
         let corners: [(u32, &str, [i64; 3], f32, f32); 13] = [
             (C4, "ocean", [-1104, 80, 0], 0.1407392, 0.2108637),
             (C6, "ocean", [-1216, 240, -96], 0.6834302, 0.5309148),
@@ -2631,11 +2569,11 @@ pub(crate) mod tests {
         }
     }
 
-    /// A corner within the blend of two families (notes/water/plan.md D12): the same bits in the 8
-    /// slices that share it and in a fresh field, between its two families' values; the own
-    /// family's weight 0.5 at s = 0 and 1 from half the blend.
+    /// A corner within the blend of two families: the same bits in the 8 slices that share
+    /// it and in a fresh field, between its two families' values. The own family's weight
+    /// is 0.5 at s = 0 and 1 from half the blend.
     #[test]
-    fn a_border_corner_blends_its_families_and_every_slice_holds_it_alike() {
+    fn border_corner_blends_families() {
         let (g, fresh) = (drowned(C6, 12), drowned(C6, 12));
         let field = g.tint();
         let families = field.families.as_ref().unwrap();

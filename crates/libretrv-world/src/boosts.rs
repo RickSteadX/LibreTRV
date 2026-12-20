@@ -1,59 +1,15 @@
-//! Timed boosts: a consumable (0x31C) whose use spawns a stat effect
-//! (0x110) of a positive duration with an ExperienceBoost modifier ([`boost`]), on 103-457 the
-//! Double Experience Potion's `effects/effect_xp_boost`, 3,600 s of stat 21 MultiplySum 1.0 (FACT),
-//! or unique, the Adventurine Boost's `effects/effect_adventurine_50`, 3,600 s of stat 34
-//! AdventurineGainBoost +50, and the Magic Find potions' and Lucky Clover's, of stat 13 (FACT,
-//! the install: the four unique timed stat effects of its consumables but the mysticism potions'),
-//! a claim modifier (0x39A) of a positive duration, the Dragon Coin Boosts'
-//! `effects/effect_dragoncoin_double_*`, 72 h to 30 d (FACT), or a unique bare effect (0x1D2) of a
-//! positive duration, the Gearcrafting Enhancer's `effects/gearcrafting/enhancer/gearcrafting_enhancer`,
-//! 180 s, unique, holding the tag `gearcrafting_enhancer` that switches a gearcraft to its enhancer
-//! tree (FACT; of the install's 0x31C items only the Enhancer spawns a unique bare one,
-//! `crate::gearcraft`). The client's
-//! active-boost test takes both alike: an item with 0x62 f23 and a 0x31C whose effect its player
-//! holds (FACT `FUN_1407be580`). What a held claim modifier gives is the host's
-//! ([`Registry::claim_modifiers`], [`Registry::end_boost`]).
-//!
-//! A use ([`Registry::use_boost`]) takes one of the stack and puts the effect on its player, cast
-//! by itself as an applier's; a unique one held (f10, FACT) refuses it. The player keeps when each
-//! of its boosts ends, and the time runs only while it is in a world (FACT, "Potions last 1 hour
-//! of in-game time. If you exit the game, the effects will resume upon login!"): the host keeps
-//! what is left at the leave ([`Registry::boosts`]) and puts it back at the join, and a respawn
-//! puts back what the death ended. An effect put back starts as long before as it has run (ours),
-//! so that the client counts it to its end from its start (f5) and duration (f4, FACT), and ends
-//! when the player's boost does, also where the clock cannot go back so far. A Dragon Coin Boost's
-//! time runs the same way (ours: its texts say only "This effect lasts 7 days").
-//!
-//! A mysticism potion (an item tagged [`POTION_TAG`], 27 of 103-457, FACT) drunk from the bag
-//! ([`Registry::use_potion`]) takes one of the stack and puts on each effect its use spawns, cast
-//! by its player as an applier's: the removal of the potions held (`remove_mysticism_potions`),
-//! then its own 4-hour effect (FACT, the install), as a Marketplace buy's auto-use does.
-//!
-//! A loot modifier (0x394) of a positive duration, unique, every table of which data/loot_tags.yaml
-//! serves, is a boost too: the Drop Booster's `effects/gearcrafting/gearcrafting_dropbooster`,
-//! 3,600 s (FACT), whose `LootTable_Gearcrafting_Dropbooster` at a lair or dungeon chest the
-//! official server rolled (UNKNOWN) and trvd rolls as one more Gearcrafter's Vault (ours, the
-//! owner's choice): while it is held, loot from a source carrying one of its entries' tags (any,
-//! for an empty one) also rolls that entry's table (`Instance::modifier_tables`).
-//!
-//! Any other 0x31C item ([`effect_use`]) whose spawns are each an effect the engine runs whole
-//! (`runs_alone`: stats, a scale, a bare effect, a removal, a served loot modifier, a list of
-//! those, a pulse putting those on its player's allies) or a metric increment (0x810, which the
-//! host adds to its player's counter, [`WorldEvent::MetricAdded`]; ours) is used the official way
-//! ([`Registry::use_effect_item`]): CanApply of every spawn on its player first, then all of them
-//! put on and one taken (FACT `FUN_140675090`): the Ego Potion, the Lucky Doubloon, the wish
-//! scrolls, the Downfeather, Ally Up, Warm Fuzzy Feeling and the like. A refused one is kept and
-//! answered `OnBlocked (bool held, reason)`: `held` whether its player holds an effect it spawns,
-//! the reason the failure texts of the requirements that fail (FACT, the same function and
-//! `FUN_140735250`; the Downfeather's `$prefabs_item_consumable_meta_800_use_requirement` outside
-//! an Adventure world). A boost refused the same way gets the same answer (OBSERVED tf: `(true,
-//! "")` to 2 of 2 Lucky Clover uses while one ran). Neither keeps its time across a leave but a
-//! boost (ours), and an effect whose time runs online or offline ([`runs_offline`]): the
-//! Sundered Uplands scrolls' (FACT, their texts: "Duration: 1 hour, online or offline", "Must be
-//! in Sundered Uplands to consume"; their `apply_scroll_*` lists' requirements refuse a use
-//! outside the Uplands or under a higher tier's, and their removals end the kind's other tiers).
-//! Such an effect held after a use is kept as a boost, one its player no longer holds forgotten,
-//! and the host keeps its end on the wall clock across leaves.
+//! Timed boosts: a consumable (0x31C) whose use spawns a timed effect. One kind is a stat effect
+//! (0x110) of a positive duration with an ExperienceBoost modifier ([`boost`]). On 103-457 that is
+//! the Double Experience Potion's `effects/effect_xp_boost`, 3,600 s of stat 21 MultiplySum 1.0. Or
+//! the stat effect is unique. They are the Adventurine Boost's `effects/effect_adventurine_50`,
+//! 3,600 s of stat 34 AdventurineGainBoost +50, and the Magic Find potions' and Lucky Clover's, of
+//! stat 13. In the install these are the four unique timed stat effects of its consumables but the
+//! mysticism potions'. Another kind is a claim modifier (0x39A) of a positive duration, the Dragon
+//! Coin Boosts' `effects/effect_dragoncoin_double_*`, 72 h to 30 d. The last is a unique bare
+//! effect (0x1D2) of a positive duration. That is the Gearcrafting Enhancer's
+//! `effects/gearcrafting/enhancer/gearcrafting_enhancer`, 180 s, unique. It holds the tag
+//! `gearcrafting_enhancer` that switches a gearcraft to its enhancer tree. Of the install's 0x31C
+//! items only the Enhancer spawns a unique bare one (`crate::gearcraft`).
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -74,11 +30,11 @@ use crate::moves::{InventoryError, inventory_events};
 use crate::registry::Registry;
 use crate::stats::EXPERIENCE_BOOST;
 
-/// The boost an item of `def` gives (module docs): the first entity its use spawns that is an
-/// effect of a positive duration, a stat effect with an ExperienceBoost modifier or a unique one,
-/// a claim modifier, a unique bare effect or a unique loot modifier whose tables `tables` all
-/// serve; `None` for a mysticism potion ([`potion`]), whose use puts on every effect it spawns,
-/// and for any other item.
+/// The boost an item of `def` gives: the first entity its use spawns that is an effect of a
+/// positive duration. That is a stat effect with an ExperienceBoost modifier or a unique one, a
+/// claim modifier, or a unique bare effect. It may also be a unique loot modifier whose tables
+/// `tables` all serve. It is `None` for a mysticism potion ([`potion`]), whose use puts on every
+/// effect it spawns, and for any other item.
 #[must_use]
 pub fn boost<'a>(prefabs: &'a Prefabs, tables: &LootTags, def: &ItemDef) -> Option<&'a Prefab> {
     if potion(def) {
@@ -110,8 +66,8 @@ fn served(tables: &LootTags, entries: &[libretrv_content::tables::LootModifier])
         .all(|entry| !tables.rolls(&entry.table).is_empty())
 }
 
-/// The starts of the paths of the effects whose time runs online or offline (module docs; FACT,
-/// the 24 `item/consumable/giantlands/scroll_*` texts and the `effects/giantlands/scroll_*` they
+/// The starts of the paths of the effects whose time runs online or offline
+/// (the 24 `item/consumable/giantlands/scroll_*` texts and the `effects/giantlands/scroll_*` they
 /// put on).
 pub const OFFLINE_EFFECTS: [&str; 1] = ["effects/giantlands/scroll_"];
 
@@ -125,10 +81,9 @@ pub fn runs_offline(path: &str) -> bool {
 const LIST_DEPTH: u8 = 8;
 
 /// Whether the engine runs all of the effect at `path` with nothing left to its caller (module
-/// docs): stats, a scale, a bare effect of a positive duration, a removal, a loot modifier
-/// `tables` serve, or a list of those; not a spawn, a drop or a kind it does not read, among
-/// others. A bare effect that never ends or ends at once is left out: only the official server's
-/// code reading its tags gave it a meaning (ours; the September donations' 0x1D2s, FACT).
+/// docs). It does for stats, a scale, a bare effect of a positive duration, a removal, a loot
+/// modifier `tables` serve, or a list of those. It doesn't for a spawn, a drop or a kind it
+/// doesn't read, among others.
 pub(crate) fn runs_alone(prefabs: &Prefabs, tables: &LootTags, path: &str, depth: u8) -> bool {
     let prefab = prefabs.get(path);
     // A metric increment of a counter the client knows, told to the host (`Registry::use_effects`).
@@ -141,7 +96,7 @@ pub(crate) fn runs_alone(prefabs: &Prefabs, tables: &LootTags, path: &str, depth
     };
     match &effect.detail {
         // A pulse of a positive duration that finds its player's allies, putting on them what runs
-        // alone or a random pick of those: Ally Up's (ours).
+        // alone or a random pick of those: Ally Up's.
         EffectDetail::Pulse(pulse) => {
             let finder = prefab.and_then(|prefab| prefab.finder.as_deref());
             let put = &pulse.applies.effect;
@@ -169,9 +124,8 @@ pub(crate) fn runs_alone(prefabs: &Prefabs, tables: &LootTags, path: &str, depth
         EffectDetail::Apply(list) => {
             (list.effects.iter()).all(|path| runs_alone(prefabs, tables, path, depth + 1))
         }
-        // A periodic or a trigger of what runs alone: the Uplands' Jump++ and Defense++ scrolls'
-        // 1.5 s periodics, their Physical and Magic Damage++ scrolls' hit triggers (FACT, the
-        // install).
+        // A periodic or a trigger of what runs alone. The Uplands' Jump++ and Defense++ scrolls
+        // have 1.5 s periodics, and their Physical and Magic Damage++ scrolls hit triggers.
         EffectDetail::Periodic(periodic) => {
             runs_alone(prefabs, tables, &periodic.applies.effect, depth + 1)
         }
@@ -194,10 +148,10 @@ fn metric_of(prefab: &Prefab) -> Option<(usize, i64)> {
     (known && amount > 0).then_some((metric, amount))
 }
 
-/// Whether an item of `def` is used by its effects alone (module docs): a 0x31C item that is no
-/// boost ([`boost`]) nor mysticism potion ([`potion`]), each of whose spawns the engine runs whole
-/// (`runs_alone`) and is not the empty effect, which only the official server's code behind it
-/// gave a meaning (the Litany's, FACT).
+/// Whether an item of `def` is used by its effects alone. It is a 0x31C item that is no boost
+/// ([`boost`]) nor mysticism potion ([`potion`]). The engine runs each of its spawns whole
+/// (`runs_alone`). None is the empty effect, which only the official server's code behind it gave
+/// a meaning (the Litany's).
 #[must_use]
 pub fn effect_use(prefabs: &Prefabs, tables: &LootTags, def: &ItemDef) -> bool {
     let whole = |path: &String| {
@@ -209,11 +163,11 @@ pub fn effect_use(prefabs: &Prefabs, tables: &LootTags, def: &ItemDef) -> bool {
         && def.spawns.iter().all(whole)
 }
 
-/// The tag of the mysticism potions (FACT, 27 items of 103-457), which a Marketplace buy also
+/// The tag of the mysticism potions (27 items of 103-457), which a Marketplace buy also
 /// uses at once (`$Marketplace_PurchaseConfirmAutoConsumeTagged`).
 pub const POTION_TAG: &str = "auctionautoconsume";
 
-/// Whether an item of `def` is a mysticism potion (module docs).
+/// Whether an item of `def` is a mysticism potion.
 #[must_use]
 pub fn potion(def: &ItemDef) -> bool {
     def.tags.iter().any(|tag| tag == POTION_TAG) && !def.spawns.is_empty()
@@ -231,7 +185,7 @@ pub struct HeldModifier {
 }
 
 /// Whether `player` runs at `now` a boost of the kind of the effect `path`: the path without the
-/// digits it ends in, as the client's active-boost test compares them (FACT `FUN_1407be580`).
+/// digits it ends in, as the client's active-boost test compares them (`FUN_1407be580`).
 fn runs(player: &Player, path: &str, now: Instant) -> bool {
     let digit = |c: char| c.is_ascii_digit();
     let mut running = player.boosts.iter().filter(|(_, end)| **end > now);
@@ -263,7 +217,7 @@ impl Registry {
     }
 
     /// Whether `session`'s player runs at `now` a boost of the kind the item at `prefab` gives: a
-    /// purchase of it is refused (FACT, `$Store_Error_CurrentlyActive`).
+    /// purchase of it is refused (`$Store_Error_CurrentlyActive`).
     #[must_use]
     pub fn boosting(&self, session: SessionId, prefab: &str, now: Instant) -> bool {
         let content = self.content();
@@ -275,15 +229,8 @@ impl Registry {
             .is_some_and(|(effect, p)| runs(p, &effect.path, now))
     }
 
-    /// `session`'s player's use at `now` of its boost `item` (module docs): one taken, a quick slot
+    /// `session`'s player's use at `now` of its boost `item`: one taken, a quick slot
     /// naming its emptied slot cleared, its effect put on.
-    ///
-    /// A use its effect's CanApply refuses keeps it and is answered `OnBlocked` (module docs).
-    ///
-    /// # Errors
-    ///
-    /// [`InventoryError::NotInWorld`]; [`InventoryRefusal::NoItem`] when it holds no such boost out
-    /// of the Deleted list and the overflow, or its effect does not go on.
     pub fn use_boost(
         &mut self,
         session: SessionId,
@@ -344,8 +291,8 @@ impl Registry {
     }
 
     /// The `OnBlocked` answer to `session`'s player's use at `now` of the 0x31C item `used` in the
-    /// container of registry index `container`, whose use spawns `spawns`, when CanApply refuses
-    /// any of them (module docs); `None` when all would go on, or out of a world.
+    /// container of registry index `container`. Its use spawns `spawns`, and the answer comes when
+    /// CanApply refuses any of them. It is `None` when all would go on, or out of a world.
     fn blocked_use(
         &self,
         session: SessionId,
@@ -367,7 +314,7 @@ impl Registry {
         let mut held = instance.sim.effects.on(entity);
         let applied =
             held.any(|effect| (spawns.iter()).any(|path| effect.prefab.eq_ignore_ascii_case(path)));
-        // The texts joined by a space (ours: the exe's joint, `DAT_141234a8c`, was not read).
+        // The texts joined by a space. The exe's separator, `DAT_141234a8c`, is unread.
         let reason = refusals.concat().join(" ");
         let blocked = WorldEvent::ConsumableBlocked {
             player: entity,
@@ -389,13 +336,9 @@ impl Registry {
     }
 
     /// `session`'s player's use at `now` of its item `item`, used by its effects alone (module
-    /// docs): one taken, a quick slot naming its emptied slot cleared, each effect its use spawns
-    /// put on; or, when CanApply refuses any of them, nothing taken and `OnBlocked` answered.
-    ///
-    /// # Errors
-    ///
-    /// [`InventoryError::NotInWorld`]; [`InventoryRefusal::NoItem`] when it holds no such item out
-    /// of the Deleted list and the overflow.
+    /// docs). One is taken, a quick slot naming its emptied slot is cleared, and each effect its
+    /// use spawns is put on. When CanApply refuses any of them, nothing is taken and `OnBlocked`
+    /// is answered.
     pub fn use_effect_item(
         &mut self,
         session: SessionId,
@@ -450,13 +393,8 @@ impl Registry {
         self.kept_item_def(session, item).is_some_and(potion)
     }
 
-    /// `session`'s player drinks at `now` its mysticism potion `item` (module docs): one taken, a
+    /// `session`'s player drinks at `now` its mysticism potion `item`: one taken, a
     /// quick slot naming its emptied slot cleared, each effect its use spawns put on.
-    ///
-    /// # Errors
-    ///
-    /// [`InventoryError::NotInWorld`]; [`InventoryRefusal::NoItem`] when it holds no such potion
-    /// out of the Deleted list and the overflow.
     pub fn use_potion(
         &mut self,
         session: SessionId,
@@ -501,8 +439,7 @@ impl Registry {
 
     /// Puts on `session`'s player at `now` what a use of an item spawning `spawns` puts on: each
     /// of them that is an effect, cast by the player itself as an applier's, as a boost's use
-    /// does ([`crate::boosts`]). A mysticism potion's are two (FACT, the install): one that
-    /// removes the effects tagged `mysticism_potion`, then its own, applied 0.1 s later, for 4 h.
+    /// does ([`crate::boosts`]).
     pub(crate) fn use_effects(
         &mut self,
         session: SessionId,
@@ -544,7 +481,7 @@ impl Registry {
     }
 
     /// The time left of each boost `session`'s player runs at `now`, in milliseconds, by its
-    /// effect's path: what the host keeps (module docs); `None` when it kept none since its join.
+    /// effect's path: what the host keeps; `None` when it kept none since its join.
     #[must_use]
     pub fn boosts(&self, session: SessionId, now: Instant) -> Option<BTreeMap<String, u64>> {
         let player = self.player(session).filter(|p| !p.boosts.is_empty())?;
@@ -555,7 +492,7 @@ impl Registry {
         Some(left.collect())
     }
 
-    /// The claim modifiers `session`'s player holds, in the order they went on (FACT: the exe runs
+    /// The claim modifiers `session`'s player holds, in the order they went on (the exe runs
     /// its holder's list, `FUN_1405d43f0`, filled at each one's start, `FUN_1405d4360`); none out of
     /// a world.
     #[must_use]
@@ -585,7 +522,7 @@ impl Registry {
     }
 
     /// Ends `session`'s player's boost `path`: kept no more, and its held effects ended and told,
-    /// as a timed end is (a claim modifier's whose count ran out, FACT `FUN_1405d4810`).
+    /// as a timed end is (a claim modifier's whose count ran out, `FUN_1405d4810`).
     pub fn end_boost(&mut self, session: SessionId, path: &str) -> Vec<Outgoing> {
         let Ok(instance) = self.located_mut(session) else {
             return Vec::new();
@@ -604,7 +541,7 @@ impl Registry {
     }
 
     /// Puts on `session`'s player at its join at `now` the boosts `left` keeps, each with its
-    /// milliseconds left (module docs).
+    /// milliseconds left.
     pub fn resume_boosts(
         &mut self,
         session: SessionId,
@@ -627,11 +564,10 @@ impl Registry {
 
 impl Registry {
     /// Puts on `session`'s player at `now` the calendar's effects `paths` (trvd's season, event
-    /// and visit effects, `effects/seasonal_<season>` and the like): each an effect prefab of the
-    /// install, cast by the player itself as an applier's, so told to its world with its tags,
-    /// one of each (a path it already wears is not put on again), and put on again at its
-    /// respawn. A path that is no effect is left out, and a calendar effect it wears that `paths`
-    /// no longer holds is taken off.
+    /// and visit effects, `effects/seasonal_<season>` and the like). Each is an effect prefab of
+    /// the install, cast by the player itself as an applier's. So it is told to its world with
+    /// its tags. There is one of each (a path it already wears is not put on again), and each is
+    /// put on again at its respawn.
     pub fn put_on_calendar(
         &mut self,
         session: SessionId,
@@ -667,7 +603,7 @@ impl Registry {
 
 impl Instance {
     /// Keeps as boosts the effects running offline ([`runs_offline`]) that `session`'s player
-    /// holds, each to its end, and forgets those it no longer holds (module docs).
+    /// holds, each to its end, and forgets those it no longer holds.
     pub(crate) fn keep_offline(&mut self, session: SessionId) {
         let Some(holder) = self.player_state(session).map(|player| player.entity) else {
             return;
@@ -683,7 +619,7 @@ impl Instance {
     }
 
     /// The tables the loot modifiers (0x394) `holder` holds add to loot from a source tagged
-    /// `tags` (module docs): each entry's whose tag is empty or one of them, once for each copy
+    /// `tags`: each entry's whose tag is empty or one of them, once for each copy
     /// held, in the order they went on.
     pub(crate) fn modifier_tables(&self, holder: EntityId, tags: &[String]) -> Vec<String> {
         let content = Arc::clone(self.content());
@@ -735,7 +671,7 @@ impl Instance {
     }
 
     /// Puts on `session`'s player at `now` each boost it keeps that has time left, started as long
-    /// before as it has run and ending with it (module docs): at its join and its respawn.
+    /// before as it has run and ending with it: at its join and its respawn.
     pub(crate) fn put_on_boosts(&mut self, session: SessionId, now: Instant) -> Vec<Outgoing> {
         let Some(player) = self.player_mut(session) else {
             return Vec::new();
@@ -749,7 +685,7 @@ impl Instance {
     }
 
     /// Puts the effect `path` on `holder` at `now` as an applier's, started as long before as it
-    /// has run to end at `end`, and ending then (module docs): a boost's or a bait's
+    /// has run to end at `end`, and ending then: a boost's or a bait's
     /// (`crate::baits`) put back.
     pub(crate) fn put_on_until(
         &mut self,

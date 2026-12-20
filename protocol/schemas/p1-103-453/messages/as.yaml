@@ -7,7 +7,7 @@ AUTH_HANDSHAKE:
     - num: 0
       name: version
       kind: string
-      notes: version-check string; P1 sends STABLE-103-453, build 103-455 is expected to send STABLE-103-455 (H11, INFERRED)
+      notes: version-check string; P1 sends STABLE-103-453, build 103-455 is expected to send STABLE-103-455 (H11, inferred)
     - {num: 1, name: unknown_1, kind: string, const: '1', notes: always the one-character string 1; meaning unknown}
     - {num: 2, name: unknown_2, kind: int, int: u32, const: 1, notes: always 1 (tag 0x11); meaning unknown}
   examples:
@@ -56,7 +56,7 @@ AUTH_QUEUE:
   cite: P1/src/auth/auth_handler.cpp:209
 AUTH_RECV_LOGIN:
   fields: []
-  notes: 'Named only; never dispatched by P1 at top level. INFERRED: an inner message (NM_RECV_LOGIN).'
+  notes: 'Named only; never dispatched by P1 at top level. Inferred: an inner message (NM_RECV_LOGIN).'
   cite: P1/src/utils/proto/type_names.hpp:29
 AUTH_RESP1:
   fields:
@@ -65,7 +65,7 @@ AUTH_RESP1:
       kind: int
       int: i64
       sensitive: secret
-      notes: 'session token echoed as WORLD_LOGIN field 1; P1 takes the first field 0 whatever its wire. INFERRED: issue values
+      notes: 'session token echoed as WORLD_LOGIN field 1; P1 takes the first field 0 whatever its wire. Inferred: issue values
         below 2^63 (P1 stores an i64)'
   notes: P1 logs LS_RecvLogin. P1 copies the token into the world connection when it finds the world address, so RESP1 must
     be parsed before the segment that carries the address.
@@ -74,7 +74,7 @@ AUTH_RESP2:
   fields: []
   unknown_fields_sensitive: secret
   notes: 'Field layout unknown. P1 copies the 10 bytes after the header (segment bytes 8..17, so only when RESP2 opens its segment)
-    as token2 and echoes them inside SD_LOGIN_FOLLOWUP. INFERRED: RESP2''s leading encoded fields. All its fields are treated
+    as token2 and echoes them inside SD_LOGIN_FOLLOWUP. Inferred: RESP2''s leading encoded fields. All its fields are treated
     as a session secret.'
   cite: P1/src/auth/auth_handler.cpp:79-86, P1/src/utils/proto/type_names.hpp:24
 AUTH_SESSION_DATA:

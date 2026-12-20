@@ -59,7 +59,7 @@ fn rejection(result: Result<impl std::fmt::Debug, WorldError>) -> CornerstoneRej
 }
 
 #[test]
-fn place_edit_save_and_restore_somewhere_else() {
+fn place_edit_save_restore_elsewhere() {
     let mut t = Harness::plotted();
     let (alice, bob) = (t.account("Alice"), t.account("Bob"));
     t.join(1, alice);
@@ -156,7 +156,7 @@ fn place_edit_save_and_restore_somewhere_else() {
 }
 
 #[test]
-fn placement_needs_a_free_plot_clear_of_protected_areas() {
+fn placement_needs_free_plot() {
     let mut t = Harness::plotted();
     let (alice, bob) = (t.account("Alice"), t.account("Bob"));
     t.join(1, alice);
@@ -217,7 +217,7 @@ fn save_build(t: &mut Harness, session: u64, origin: [i32; 2], build: &[(BlockPo
 }
 
 #[test]
-fn a_claim_raises_its_build_layer_by_layer_and_turns_ready_on_time() {
+fn claim_raises_build_by_layer() {
     let mut t = Harness::plotted();
     let (alice, bob) = (t.account("Alice"), t.account("Bob"));
     t.join(1, alice);
@@ -361,7 +361,7 @@ fn a_second_claim_moves_the_build() {
 }
 
 #[test]
-fn the_plot_policy_closes_the_column_but_to_its_owner_inside_the_band() {
+fn plot_column_owner_only() {
     let mut t = Harness::plotted();
     let (alice, bob) = (t.account("Alice"), t.account("Bob"));
     t.join(1, alice);
@@ -410,7 +410,7 @@ fn the_plot_policy_closes_the_column_but_to_its_owner_inside_the_band() {
 }
 
 #[test]
-fn a_damageable_cornerstone_takes_its_owners_hits_of_every_damage_type() {
+fn damageable_cornerstone_takes_owner_hits() {
     let mut t = Harness::plotted();
     let (alice, bob) = (t.account("Alice"), t.account("Bob"));
     t.join(1, alice);
@@ -464,7 +464,7 @@ fn a_damageable_cornerstone_takes_its_owners_hits_of_every_damage_type() {
 }
 
 #[test]
-fn clearing_the_standing_slot_empties_the_lot_and_keeps_the_older_revisions() {
+fn clearing_slot_keeps_revisions() {
     let mut t = Harness::plotted();
     let alice = t.account("Alice");
     t.join(1, alice);
@@ -503,7 +503,7 @@ fn clearing_the_standing_slot_empties_the_lot_and_keeps_the_older_revisions() {
 }
 
 #[test]
-fn an_area_protected_after_placement_also_stops_the_owner() {
+fn later_protection_stops_owner() {
     let mut t = Harness::plotted();
     let alice = t.account("Alice");
     t.join(1, alice);
@@ -573,7 +573,7 @@ fn leaving_saves_and_removes_the_cornerstone() {
 }
 
 #[test]
-fn a_build_comes_back_turned_on_a_plot_facing_another_way_in_another_world() {
+fn build_rotates_to_plot_facing() {
     let mut t = Harness::plotted();
     let alice = t.account("Alice");
     let adventure = t
@@ -630,7 +630,7 @@ fn a_build_comes_back_turned_on_a_plot_facing_another_way_in_another_world() {
 }
 
 #[test]
-fn the_store_keeps_the_newest_twenty_revisions() {
+fn store_keeps_twenty_revisions() {
     let mut t = Harness::plotted();
     let alice = t.account("Alice");
     t.join(1, alice);
@@ -658,7 +658,7 @@ fn the_store_keeps_the_newest_twenty_revisions() {
 }
 
 #[test]
-fn an_object_placed_in_the_lot_goes_with_the_build_and_comes_back_turned() {
+fn lot_objects_travel_with_build() {
     let mut t = Harness::plotted();
     let (alice, bob) = (t.account("Alice"), t.account("Bob"));
     let adventure = t
@@ -738,7 +738,7 @@ fn an_unreadable_save_refuses_placement() {
 }
 
 #[test]
-fn plots_off_the_grid_in_a_taken_column_or_protected_never_load() {
+fn invalid_plots_never_load() {
     let content = crate::common::content();
     let mut flat = crate::common::flat_worlds(&content.blocks);
     let plot = |origin| PlotSpec {
@@ -759,7 +759,7 @@ fn broken_store() -> libretrv_store::Store {
 }
 
 #[test]
-fn a_failed_save_on_leave_is_kept_and_used_by_the_next_placement() {
+fn failed_save_used_by_placement() {
     let mut t = Harness::plotted();
     let alice = t.account("Alice");
     t.join(1, alice);
@@ -802,7 +802,7 @@ fn a_failed_save_on_leave_is_kept_and_used_by_the_next_placement() {
 }
 
 #[test]
-fn a_failed_save_on_leave_is_retried_by_the_next_flush() {
+fn failed_save_retried_on_flush() {
     let mut t = Harness::plotted();
     let alice = t.account("Alice");
     t.join(1, alice);
@@ -866,7 +866,7 @@ fn lotted() -> Harness {
 }
 
 #[test]
-fn a_plot_of_a_generated_world_takes_a_claim_and_its_lot_comes_back_at_the_pick_up() {
+fn generated_world_plot_takes_claim() {
     use libretrv_world::PlayerSeed;
     use libretrv_world::adventure::{LOT_BASE, LOT_DEPTH};
     use libretrv_world::worlds::ZoneLevel;

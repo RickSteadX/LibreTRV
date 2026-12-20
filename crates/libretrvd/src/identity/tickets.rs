@@ -1,9 +1,6 @@
-//! The tickets trvd issues: the shape the client's login window parses (glyph-ticket-and-handoff.md
-//! section 8.2), signed with the key `trvd auth init` wrote, and a row in the store under the
-//! SHA-256 of a random token, which the AS login then checks ([`check_login`]).
-//!
-//! A ticket's `email` is the login name: the client saves it as the user name its login window
-//! shows next time (OBSERVED, spike S0). Its `ipAddress` is the address it was asked from.
+//! The tickets trvd issues: the shape the client's login window parses, signed with the key `trvd
+//! auth init` wrote, and a row in the store under the SHA-256 of a random token, which the AS login
+//! then checks ([`check_login`]).
 
 use std::net::IpAddr;
 
@@ -17,7 +14,7 @@ use crate::token::fill_random;
 
 /// `accountStatus` of a ticket that tells the player the account may not play now: the client
 /// then shows "You are not authorized to play this game" under its login form, which stays
-/// filled (OBSERVED, spike S0). Any value but `ACTIVE` does it; the client never shows it.
+/// filled. Any value but `ACTIVE` does it; the client never shows it.
 pub(crate) const NOT_AUTHORIZED: &str = "SUSPENDED";
 
 /// `ipAddress` of a ticket bound to no address (an admin's `trvctl auth ticket`).
@@ -26,7 +23,6 @@ const NO_ADDRESS: &str = "0.0.0.0";
 /// Random bytes in a ticket's token (written as hex).
 const TOKEN_BYTES: usize = 32;
 
-/// A fresh token.
 fn new_token() -> Result<Zeroizing<String>, StoreError> {
     let mut bytes = Zeroizing::new([0u8; TOKEN_BYTES]);
     fill_random(bytes.as_mut())
@@ -35,9 +31,7 @@ fn new_token() -> Result<Zeroizing<String>, StoreError> {
 }
 
 /// Issues a ticket to `account` (client id `wire_id`, shown as `name`): a row in the store and the
-/// ticket signed under `key`, living `lifetime` from `now` and bound to `address` when given. A
-/// reset ticket carries the hash of the new password typed (`resets`), which its AS login sets
-/// once the account's setup code is typed in the name box.
+/// ticket signed under `key`, living `lifetime` from `now` and bound to `address` when given.
 pub(crate) fn issue(
     store: &mut Store,
     key: &[u8],

@@ -1,20 +1,5 @@
-//! The Leafy Archipelago's ground (`flood_highlands_01`, zone 1 but its odd-odd hexes;
-//! notes/water/plan.md D7, notes/water/gen-flood-highlands.md section 13): islands on the sea.
-//!
-//! - **Field.** One seeded simplex at the row's `wave` (OBSERVED: height correlation 0.46 to 0.50
-//!   at 64 blocks) mapped onto the capture's height quantiles, both visits pooled ([`Field`]);
-//!   under it the world's floor ([`super::Pieces`]) through the row's open or capped quantiles, so
-//!   the quantiles' floor share is the floor's. The shelf, the beach flat at 100 to 102, the rise,
-//!   the slabs' clamp at 148 to 150 and the knolls to 195 are the quantiles' (OBSERVED shares;
-//!   INFERRED one field).
-//! - **Void.** Under tops of 130 or more, air over a floor at about 119 under a roof at about 132,
-//!   in a share of the columns that rises with the top, pillars between ([`Void`]); its floor
-//!   bare stone, the soil the slab's alone (OBSERVED 94 %).
-//! - **Caps.** By the top and the world's noisy cut lines ([`Caps`]): sand two cells under 102.5
-//!   ± 1, peaceful stone two cells under 119 ± 4, grass one cell above; a top under the sea sand
-//!   two cells; dirt to the soil tree's depth under them, stone below. A border band's wet column
-//!   lays its sand straight on its stone.
-//! - **Plants** by the top's cap, one model cell turned at random ([`Caps::plant`]).
+//! The Leafy Archipelago's ground (`flood_highlands_01`, zone 1 but its odd-odd hexes): islands on
+//! the sea.
 
 use std::sync::Arc;
 
@@ -37,7 +22,7 @@ use crate::worldgen::mix;
 /// A band column's bit in its `Natural`'s `extra`.
 const BAND: u32 = 1;
 
-/// The salts of the noises' offsets and the plants' draw (ours).
+/// The salts of the noises' offsets and the plants' draw.
 const FIELD: u64 = 0xF1_0D01;
 const VOID_FLOOR: u64 = 0xF1_0D02;
 const VOID_ROOF: u64 = 0xF1_0D03;
@@ -99,7 +84,6 @@ impl Field {
         self.map.kept(self.noise.eval2(x as f32, z as f32), kept)
     }
 
-    /// Its median height.
     pub(super) fn median(&self) -> f64 {
         self.map.height(self.map.value_at(0.5))
     }
@@ -310,7 +294,7 @@ impl Caps {
     }
 
     /// The plant on the block column `(x, z)` capped `cap`, if one grows there: by its cap's
-    /// shares, turned at random (OBSERVED: the four turns alike).
+    /// shares, turned at random (the four turns alike).
     pub(super) fn plant(&self, cap: &Cap, x: i32, z: i32) -> Option<Cell> {
         // The sign extensions are the hash's own.
         let draw = mix(self.seed ^ mix(PLANTS ^ mix((x as u64) ^ mix(z as u64))));
@@ -326,9 +310,9 @@ impl Caps {
         None
     }
 
-    /// The layers of the block column `(x, z)` topped `top` and capped `cap`, `depth` its soil
-    /// tree's (its cap's cells and the dirt under them): no dirt where it is `bare`, no soil
-    /// under its `void`, its plant over a dry natural top.
+    /// The layers of the block column `(x, z)` topped `top` and capped `cap`. `depth` is its
+    /// soil tree's (its cap's cells and the dirt under them). No dirt where it is `bare`, and
+    /// no soil under its `void`. Its plant goes over a dry natural top.
     pub(super) fn layers(
         &self,
         at: &ComposeAt<'_, '_>,
@@ -467,12 +451,12 @@ mod tests {
     use crate::adventure::shapes::harness::{self, Extra};
     use crate::adventure::shapes::toolbox::soil;
 
-    /// The quantiles the notes' height tables share.
+    /// The quantiles the capture's height tables share.
     const QS: [f64; 12] = [
         0.05, 0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 0.95, 0.99,
     ];
 
-    /// The tops whose caps the notes' tables give by height: sand's at 101 to 104, grass's at
+    /// The tops whose caps the capture's tables give by height: sand's at 101 to 104, grass's at
     /// 113 to 125 every other block.
     const SAND_YS: [i32; 4] = [101, 102, 103, 104];
     const GRASS_YS: [i32; 7] = [113, 115, 117, 119, 121, 123, 125];
@@ -604,9 +588,9 @@ mod tests {
     }
 
     #[test]
-    fn the_leafy_archipelago_and_its_shallows_match_the_capture() {
-        // notes/water/plan.md D7 tests 2 and 3: the height quantiles, the dry share, the caps by
-        // height, the plants, the voids; the shallows' bed.
+    fn leafy_archipelago_matches_capture() {
+        // The height quantiles, the dry share, the caps by height, the plants, the voids; the
+        // shallows' bed.
         harness::check("flood-highlands", &Archipelago);
     }
 }

@@ -1,5 +1,5 @@
-//! Where a run's files go: `~/.local/share/trv/bench/<UTC stamp>-<short commit>/`, on disk and
-//! private to the user, with the run.json that names, among the rest, every unit the run made.
+//! The run folder, `~/.local/share/trv/bench/<UTC stamp>-<short commit>/`, on disk and private
+//! to the user. Its run.json records, among other things, every unit the run created.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -69,16 +69,16 @@ pub struct RunRecord {
     pub split_from: Option<SplitFrom>,
     pub cpus: (Vec<u32>, Vec<u32>),
     pub workers: (usize, usize),
-    /// The command line's flags, the seed, the profile's windows, the walk and a step's limits.
+    /// The command-line flags, the seed, the profile's windows, the walk and the step limits.
     pub flags: Vec<String>,
     pub seed: u64,
     pub windows: Option<Windows>,
     pub walk: Option<Walk>,
     pub limits: Option<Limits>,
-    /// trvd's unit properties and the driver's scope's, each read back before any login.
+    /// The unit properties of trvd and of the driver's scope, each read back before any login.
     pub caps: (Vec<String>, Vec<String>),
-    /// The sha256 of trvd's binary and the bench's, by name; the install's build; the CPU and
-    /// memory of the machine.
+    /// The sha256 of the trvd and bench binaries, by name; the install's build; and the
+    /// machine's CPU and memory.
     pub binaries: BTreeMap<String, String>,
     pub install: String,
     pub machine: String,

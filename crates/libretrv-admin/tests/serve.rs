@@ -243,7 +243,7 @@ async fn read_json(reader: &mut BufReader<tokio::net::unix::OwnedReadHalf>) -> V
 }
 
 #[tokio::test]
-async fn dispatches_requests_with_the_kernel_reported_actor() {
+async fn dispatches_with_kernel_actor() {
     let server = Server::start_open().await;
     let mut client = server.client().await;
 
@@ -269,7 +269,7 @@ async fn dispatches_requests_with_the_kernel_reported_actor() {
 }
 
 #[tokio::test]
-async fn backend_errors_reach_the_client_and_keep_the_connection() {
+async fn backend_error_keeps_connection() {
     let server = Server::start_open().await;
     let mut client = server.client().await;
 
@@ -289,7 +289,7 @@ async fn backend_errors_reach_the_client_and_keep_the_connection() {
 }
 
 #[tokio::test]
-async fn malformed_lines_get_errors_and_the_connection_stays_usable() {
+async fn malformed_line_keeps_connection() {
     let server = Server::start_open().await;
     let (mut reader, mut writer) = server.raw().await;
 
@@ -329,7 +329,7 @@ async fn malformed_lines_get_errors_and_the_connection_stays_usable() {
 }
 
 #[tokio::test]
-async fn import_skip_without_confirm_never_reaches_the_backend() {
+async fn import_skip_needs_confirm() {
     let server = Server::start_open().await;
     let (mut reader, mut writer) = server.raw().await;
 
@@ -398,7 +398,7 @@ async fn pipelined_requests_are_answered_in_order() {
 }
 
 #[tokio::test]
-async fn oversized_line_gets_an_error_then_the_connection_closes() {
+async fn oversized_line_closes_connection() {
     let server = Server::start_open().await;
     let (mut reader, mut writer) = server.raw().await;
     let flood = tokio::spawn(async move {
@@ -498,7 +498,7 @@ async fn shutdown_closes_idle_connections() {
 }
 
 #[tokio::test]
-async fn shutdown_lets_a_busy_request_finish_then_closes_its_connection() {
+async fn shutdown_finishes_busy_request() {
     let backend = Arc::new(Gated::new());
     let (_dir, socket, stop, mut task) = serve_in_tempdir(Arc::clone(&backend));
     let mut client = AdminClient::connect(&socket).await.unwrap();
@@ -530,7 +530,7 @@ async fn shutdown_lets_a_busy_request_finish_then_closes_its_connection() {
 }
 
 #[tokio::test]
-async fn a_client_that_disconnects_does_not_cancel_its_request() {
+async fn disconnect_does_not_cancel() {
     let backend = Arc::new(Gated::new());
     let (_dir, socket, stop, task) = serve_in_tempdir(Arc::clone(&backend));
     let mut raw = UnixStream::connect(&socket).await.unwrap();
@@ -552,7 +552,7 @@ async fn a_client_that_disconnects_does_not_cancel_its_request() {
 }
 
 #[tokio::test]
-async fn repeated_members_and_wrongly_typed_ids_are_refused_without_echo() {
+async fn refuses_bad_ids_without_echo() {
     let server = Server::start_open().await;
     let (mut reader, mut writer) = server.raw().await;
 
@@ -588,7 +588,7 @@ async fn repeated_members_and_wrongly_typed_ids_are_refused_without_echo() {
 }
 
 #[tokio::test]
-async fn client_refuses_oversized_requests_and_reports_connect_failures() {
+async fn client_refuses_oversized_requests() {
     let server = Server::start_open().await;
     let mut client = server.client().await;
     let huge = Request::AuditTail(AuditTailParams {
@@ -644,7 +644,7 @@ async fn client_rejects_mismatched_response_ids() {
 }
 
 #[tokio::test]
-async fn socket_gets_mode_0660_and_the_requested_group() {
+async fn socket_mode_and_group() {
     let dir = short_tempdir();
     let (_, gid) = own_ids(dir.path());
     let path = dir.path().join("admin.sock");
@@ -662,7 +662,7 @@ async fn socket_gets_mode_0660_and_the_requested_group() {
 }
 
 #[tokio::test]
-async fn stale_sockets_are_replaced_but_live_sockets_and_other_files_are_not() {
+async fn replaces_only_stale_sockets() {
     let dir = short_tempdir();
 
     let stale = dir.path().join("stale.sock");

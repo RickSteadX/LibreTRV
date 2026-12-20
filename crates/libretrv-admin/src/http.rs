@@ -1,8 +1,6 @@
 //! The little HTTP/1.1 that trv-admin-gui and trvd's login endpoint speak: one request per
 //! connection, a head of at most [`MAX_HEAD_BYTES`], a body only by `Content-Length` and of at
-//! most [`MAX_BODY_BYTES`], and an answer that closes the connection. Chunked bodies, duplicate
-//! `Host`, `Content-Length`, `Cookie`, token or `X-Forwarded-For` headers and anything that is not
-//! `GET` or `POST` are refused. Nothing here logs a header or a body.
+//! most [`MAX_BODY_BYTES`], and an answer that closes the connection.
 
 use std::time::Duration;
 
@@ -100,10 +98,6 @@ impl ParseError {
 }
 
 /// Reads one request from `stream`, within [`READ_TIMEOUT`].
-///
-/// # Errors
-///
-/// A [`ParseError`] for a request too large, malformed, unsupported, late or cut off.
 pub async fn read_request<S: AsyncRead + Unpin>(stream: &mut S) -> Result<Request, ParseError> {
     tokio::time::timeout(READ_TIMEOUT, read_untimed(stream))
         .await
@@ -177,10 +171,6 @@ fn body_length(request: &Request) -> Result<usize, ParseError> {
 }
 
 /// Parses a request head: the request line and the headers, without the blank line.
-///
-/// # Errors
-///
-/// [`ParseError::Malformed`] or [`ParseError::Unsupported`].
 pub fn parse_head(head: &[u8]) -> Result<Request, ParseError> {
     let head = std::str::from_utf8(head).map_err(|_| ParseError::Malformed("not UTF-8"))?;
     let mut lines = head.split("\r\n");
@@ -350,7 +340,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_post_is_read_with_its_body_and_headers() {
+    async fn reads_post_body_and_headers() {
         let request = read(
             b"POST /api/call?x=1 HTTP/1.1\r\nHost: 127.0.0.1:8790\r\nContent-Length: 3\r\n\
               X-TRV-Token: abc\r\n\r\n{\"a\"",
@@ -376,7 +366,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn what_this_server_does_not_take_is_refused() {
+    async fn refuses_unsupported_requests() {
         let cases: [(&[u8], ParseError); 8] = [
             (b"PUT / HTTP/1.1\r\n\r\n", ParseError::Unsupported("method")),
             (b"GET / HTTP/2\r\n\r\n", ParseError::Malformed("version")),
@@ -417,7 +407,7 @@ mod tests {
     }
 
     #[test]
-    fn every_answer_carries_the_policy_and_closes() {
+    fn responses_carry_policy_and_close() {
         let bytes = Response::text(404, "no").to_bytes();
         let text = String::from_utf8(bytes).unwrap();
         assert!(text.starts_with("HTTP/1.1 404 Not Found\r\n"));

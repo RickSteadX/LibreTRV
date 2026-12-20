@@ -1,6 +1,6 @@
 # Acceptance statistics of the Treasure Isles' ground (biome/adventure2/flood/flood_isletreasure, the Drowned World's
-# zone 4; notes/water/plan.md D9a test 1). OBSERVED values of the capture of 2026-12-16 (c4 at level 6, c6 at level
-# 12; notes/water/gen-flood-isletreasure.md sections 3 to 8), metric names the toolkit's or the family's own
+# zone 4): captured values (c4 at level 6, c6 at level
+# 12), metric names the toolkit's or the family's own
 # (adventure::shapes::flood::isles::tests). "Far" is 64 or more from other zones. Statistics only.
 #
 # quick: per-column rules that hold on any sample, checked by the default `cargo test`.
@@ -13,7 +13,7 @@ flood_isletreasure:
   exclude: [band]
   quick:
     # Sand two deep (under the sea, on the beach) or grass one, then dirt 1:9 to the soil tree's depth, then stone
-    # (OBSERVED far: 96.9 + 2.0 %, decorations' footprints and lots cutting the rest).
+    # (captured far: 96.9 + 2.0 %, decorations' footprints and lots cutting the rest).
     stack_rule_pct:   {official: 98.9, min: 97}
     sea_top_pct:      {official: 99.9, min: 99}             # the water's top at y 100
     top_over_104_pct: {official: 0, max: 0, note: "104 the far maximum"}
@@ -26,6 +26,6 @@ flood_isletreasure:
     sand_by_top:      {official: [95, 99, 81.5, 25.5, 0.5], tol: [">= 94", ">= 98", 5, 5, 1], note: "tops 100 to 104; at 100 the rest dirt under decorations"}
     plants_pct:       {official: [1.09, 0.63, 0.28], tol: [0.3, 0.2, 0.12], note: "34:32, 8:18, 8:17 per land column; c5 1.00 / 0.64 / 0.28, c7 1.18 / 0.61 / 0.27"}
     # Dry columns whose natural ground stands 1, and 2 or more, over all eight around, per 10,000 dry ones: none of the
-    # 95,200 and 59,834 of c4 and c6 (decorations' and kits' columns aside). Ours 0.7 / 0 here (a few columns beside other
-    # grounds); 2.1 / 0 here and 2-4 two-high pillars a world before the islands' depth was bounded (playtest issue 9).
+    # 95,200 and 59,834 of c4 and c6 (decorations' and kits' columns aside). trvd's 0.7 / 0 here (a few columns beside
+    # other grounds); 2.1 / 0 here and 2-4 two-high pillars a world before the islands' depth was bounded.
     lone_per_10k:     {official: [0, 0], tol: [1, 0]}

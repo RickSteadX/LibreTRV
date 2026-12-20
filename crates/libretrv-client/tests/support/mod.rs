@@ -1,18 +1,4 @@
 //! A scripted fake server for the integration tests.
-//!
-//! It plays the server side of the conversation as the official server did in the S1 capture
-//! (docs/research/s2b-s7a-login-anatomy.md sections 1 to 5, docs/research/s1-gameplay-messages.md
-//! sections 3 to 5), built from `libretrv-frame` (`Role::Server`) and the generated messages of
-//! `libretrv-codec`'s `exe-103-457` set: the AS sends flag-0 frames only, the `NET_NM` sequence comes
-//! after the client's follow-up, world and map data send flag-1 frames except `WORLD_MAP_DATA` and
-//! `WORLD_PLAYER_FULL_DATA`, and there is no keepalive on world or map data. It never sends
-//! `WORLD_XC_CHALLENGE` except where a test checks that the client refuses one. It listens on
-//! 127.0.0.1 port 0 only and uses arbitrary test keys, never the game's. Every value is fake. Each
-//! step is a small async function, so a test can follow the standard script and deviate wherever
-//! its case needs to.
-//!
-//! The server side checks what it receives as it goes (frames, flags, fields) and panics with a
-//! description when the client deviates; the test then fails when it joins the server task.
 // Each test binary uses its own subset of this shared module.
 #![allow(dead_code)]
 
@@ -36,11 +22,11 @@ use tokio_util::codec::{Encoder, Framed};
 pub const ACCOUNT: u64 = 12_345_678;
 /// The world id the fake AS assigns: negative, as the official ones.
 pub const WORLD_ID: i64 = -123;
-/// The world kind of the hub (login §3.1).
+/// The world kind of the hub.
 pub const HUB_KIND: u32 = 10;
 /// Entity id the fake world hands out.
 pub const ENTITY: u64 = 4242;
-/// Where the fake world puts the player (the official hub spawn, game §3.4).
+/// Where the fake world puts the player (the official hub spawn).
 pub const SPAWN: Vec3 = Vec3::new(63.5, 85.0, 64.5);
 /// `AUTH_RESP1` token.
 pub const RESP1_TOKEN: u64 = 777_000_111;
@@ -55,7 +41,7 @@ pub const NM_SESSION: u64 = 31_337;
 /// The cluster name of `NM_RECV_LOGIN`.
 pub const CLUSTER: &str = "cluster-test";
 /// The 20 constant bytes of `WORLD_PRE_CHALLENGE` field 0, identical in all three logins of S1
-/// and game-generic (login §5).
+/// and game-generic.
 pub const PRE_CHALLENGE: [u8; 20] = [
     0x3e, 0x50, 0x00, 0x04, 0x00, 0x14, 0x02, 0x24, 0x0a, 0x34, 0x12, 0x44, 0x14, 0x08, 0xbe, 0x01,
     0x00, 0x00, 0x08, 0x1e,
@@ -102,7 +88,6 @@ pub fn quick_config(stage: Duration) -> ClientConfig {
 /// One frame the server received.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FrameSeen {
-    /// Its flag.
     pub flag: Flag,
     /// Type ids of its messages; empty for an empty (padding-only) frame.
     pub types: Vec<u32>,
@@ -122,7 +107,7 @@ pub struct Got {
     pub bytes: Bytes,
 }
 
-/// How a connection ended, seen from the server.
+/// How a connection ended.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum End {
     /// Clean end of stream (the client sent FIN).
@@ -394,7 +379,7 @@ pub fn raw(type_id: u32, fields: Vec<RawField>) -> RawMessage {
 
 // Server messages in their observed forms
 
-/// An accepting handshake ack, `{0: 1}` as wire 1 (login §2.1, §5).
+/// An accepting handshake ack, `{0: 1}` as wire 1.
 pub fn ack(type_id: u32) -> RawMessage {
     raw(type_id, vec![RawField::new(0, RawValue::One)])
 }
@@ -407,7 +392,7 @@ pub fn resp1() -> RawMessage {
     )
 }
 
-/// `AUTH_RESP2 {1: follow-up token, 2: another value}` (login §2.3).
+/// `AUTH_RESP2 {1: follow-up token, 2: another value}`.
 pub fn resp2() -> RawMessage {
     msgs::AuthResp2 {
         followup_token: Some(FOLLOWUP_TOKEN),
@@ -417,14 +402,14 @@ pub fn resp2() -> RawMessage {
     .to_raw()
 }
 
-/// `NET_NM {0: the AS session's number, 1: inner body, 2: inner type}` (login §2.4).
+/// `NET_NM {0: the AS session's number, 1: inner body, 2: inner type}`.
 pub fn nm(inner: impl Into<msgs::NetNmInner>) -> RawMessage {
     let mut envelope = msgs::NetNm::wrap(inner);
     envelope.unknown_0 = Some(NM_SESSION);
     envelope.to_raw()
 }
 
-/// `NM_WORLD_INFO {1: address, 2: world id, 3: "*", 4: 10, 6: -1, 7: 32}` (login §3.1).
+/// `NM_WORLD_INFO {1: address, 2: world id, 3: "*", 4: 10, 6: -1, 7: 32}`.
 pub fn world_info(address: &str) -> RawMessage {
     world_info_for(address, Some(WORLD_ID))
 }
@@ -466,7 +451,7 @@ pub fn say_channel() -> String {
     format!("$Channel_Say#{WORLD_ID}")
 }
 
-/// A system chat line, as the one each login gets (login §2.5).
+/// A system chat line, as the one each login gets.
 pub fn system_line() -> RawMessage {
     nm(msgs::ChatMessage {
         line_kind: Some(-65536),
@@ -479,7 +464,7 @@ pub fn system_line() -> RawMessage {
     })
 }
 
-/// A social list of one fake entry: a wire-31 list of wire-23 structs (game §8.2).
+/// A social list of one fake entry: a wire-31 list of wire-23 structs.
 pub fn social_list() -> RawMessage {
     nm(msgs::NmSocialList {
         entries: vec![msgs::SocialEntry {
@@ -498,7 +483,7 @@ pub fn keepalive() -> RawMessage {
     raw(msgs::NetKeepalive::TYPE_ID, vec![])
 }
 
-/// A map-data ping: empty first, then `{0: f64}` (capture §4.2).
+/// A map-data ping: empty first, then `{0: f64}`.
 pub fn mapdata_ping(seconds: Option<f64>) -> RawMessage {
     raw(
         msgs::MapdataPing::TYPE_ID,
@@ -547,7 +532,7 @@ pub fn map_column(x: i32, z: i32) -> RawMessage {
     .to_raw()
 }
 
-/// A transform component (0x2E): position, velocity and rotation (game §3.2).
+/// A transform component (0x2E): position, velocity and rotation.
 pub fn transform_component(position: Vec3, velocity: Vec3) -> Vec<u8> {
     let mut body = vec![0x0c, 0x34];
     body.extend(position.to_le_bytes());
@@ -561,7 +546,7 @@ pub fn transform_component(position: Vec3, velocity: Vec3) -> Vec<u8> {
     component(0x2e, &body)
 }
 
-/// A class component (0x14) carrying only the active class in field 2 (game §12.3).
+/// A class component (0x14) carrying only the active class in field 2.
 pub fn class_component(class: i64) -> Vec<u8> {
     let mut body = vec![0x22];
     libretrv_codec::wire::put_varint(&mut body, libretrv_codec::wire::zigzag_encode(class));
@@ -577,8 +562,8 @@ fn component(kind: u64, body: &[u8]) -> Vec<u8> {
     out
 }
 
-/// An entity container `[0x00][zigzag id][length][components]` with a transform at `position`
-/// (game §12.2): the layout of `WORLD_LOCAL_PLAYER_LOADED` field 2.
+/// An entity container `[0x00][zigzag id][length][components]` with a transform at
+/// `position`: the layout of `WORLD_LOCAL_PLAYER_LOADED` field 2.
 pub fn entity_blob(entity: u64, position: Vec3) -> Vec<u8> {
     let components = transform_component(position, Vec3::default());
     let mut out = vec![0x00];
@@ -605,7 +590,7 @@ pub fn local_player_loaded(entity: u64) -> RawMessage {
 }
 
 /// The frame that ends the world entry in S1: the permission state, two world services and the
-/// local player, in that order (login §4.1 step 19).
+/// local player, in that order (step 19).
 pub fn entry_frame(entity: u64) -> Vec<RawMessage> {
     vec![
         msgs::WorldPermissionState {
@@ -644,7 +629,7 @@ pub fn entity_update(entity: u64, components: Vec<u8>) -> RawMessage {
     .to_raw()
 }
 
-/// Another entity's transform, as the official server moves others (game §3.2).
+/// Another entity's transform, as the official server moves others.
 pub fn moved(entity: u64, position: Vec3, velocity: Vec3) -> RawMessage {
     entity_update(entity, transform_component(position, velocity))
 }
@@ -668,7 +653,7 @@ pub fn zlib_unfinished(data: &[u8]) -> Vec<u8> {
 }
 
 /// `WORLD_PLAYER_FULL_DATA {0: entity, 1: zlib state}`: another player at `position`, its state
-/// an entity holding only its transform (game §5, §12.1).
+/// an entity holding only its transform.
 pub fn player_full_data(entity: u64, position: Vec3) -> RawMessage {
     msgs::WorldPlayerFullData {
         entity_id: Some(entity),
@@ -681,7 +666,7 @@ pub fn player_full_data(entity: u64, position: Vec3) -> RawMessage {
     .to_raw()
 }
 
-/// The server's three replies to a `SetClass` on `entity` (game §4.3).
+/// The server's three replies to a `SetClass` on `entity`.
 pub fn class_replies(entity: u64, class: i64) -> Vec<RawMessage> {
     let reply = |name: &str, params| {
         choices::net_event(
@@ -737,11 +722,11 @@ pub async fn as_handshake_of(conn: &mut ServerConn, version: &str) {
     conn.send(&ack(msgs::AuthHandshakeAck::TYPE_ID)).await;
 }
 
-/// Server side of the AS login up to the world assignment, in the order of login §1.1:
-/// `AUTH_LOGIN`, `AUTH_RESP1`, `AUTH_RESP2`, the follow-up, three `NET_NM`, the presence and the
-/// language, `NM_USERNAME` and its ack, the global channel request, the account id, then one frame
-/// with the world and say channels, `assignment` and a system chat line, then the social list and
-/// the confirmation of the global channel.
+/// Server side of the AS login up to the world assignment. The order is `AUTH_LOGIN`,
+/// `AUTH_RESP1`, `AUTH_RESP2`, the follow-up, three `NET_NM`, the presence and the language, and
+/// `NM_USERNAME` and its ack. Then come the global channel request and the account id. Then one
+/// frame carries the world and say channels, `assignment` and a system chat line. Last come the
+/// social list and the confirmation of the global channel.
 pub async fn as_login(conn: &mut ServerConn, assignment: &RawMessage) -> AsSeen {
     let login = conn.expect(msgs::AuthLogin::TYPE_ID).await;
     let login_frames = conn.last_frames(2);
@@ -909,17 +894,13 @@ pub async fn world_entry(world: &mut ServerConn, mapdata: &mut ServerConn) {
 pub struct LoggedIn {
     /// AS connection.
     pub as_conn: ServerConn,
-    /// World connection.
     pub world: ServerConn,
     /// Map-data connection.
     pub mapdata: ServerConn,
     /// AS observations.
     pub as_seen: AsSeen,
-    /// The world handshake.
     pub world_hs: msgs::WorldHandshake,
-    /// World-login observations.
     pub world_login: WorldLoginSeen,
-    /// The post-login ack.
     pub post_login_ack: msgs::WorldPostLoginAck,
     /// The channel the client joined.
     pub channel_join: msgs::WorldChannelJoin,

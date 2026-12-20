@@ -72,7 +72,7 @@ fn body(wire: &[u8]) -> &[u8] {
 }
 
 #[test]
-fn plain_and_deflated_round_trip_in_both_roles() {
+fn plain_and_deflated_round_trip() {
     let keys = keys();
     for role in [Role::Client, Role::Server] {
         let mut me = ConnectionCrypto::new(&keys, role);
@@ -136,7 +136,7 @@ fn register_carries_across_frames() {
 }
 
 #[test]
-fn frames_out_of_order_do_not_decode() {
+fn out_of_order_frames_fail() {
     // CFB decrypts each block from the previous ciphertext block, so a frame opened with the
     // wrong register loses exactly its first block; padding in a later block still checks out.
     let (mut send, _) = c2s(&strict());
@@ -269,7 +269,7 @@ fn zlib_history_crosses_frames() {
 }
 
 #[test]
-fn empty_leads_leave_the_zlib_stream_alone() {
+fn empty_lead_keeps_zlib_stream() {
     let (mut send, mut recv) = c2s(&strict());
     let a = text(700, 40);
     let b = text(30, 41);
@@ -313,7 +313,7 @@ fn empty_leads_leave_the_zlib_stream_alone() {
 }
 
 #[test]
-fn empty_lead_bytes_are_one_padding_block() {
+fn empty_lead_is_padding_block() {
     let (mut send, mut recv) = c2s(&strict());
     let lead = send.seal_empty(Flag::Deflated);
     assert_eq!(&lead[..HEADER_LEN], &[16, 0, 0, 0, 1]);
@@ -327,7 +327,7 @@ fn empty_lead_bytes_are_one_padding_block() {
 }
 
 #[test]
-fn zero_length_body_is_an_anomaly_and_keeps_the_register() {
+fn zero_length_body_is_anomaly() {
     for config in [strict(), lenient()] {
         let (mut send, mut recv) = c2s(&config);
         let mut wire = send.seal(Flag::Plain, b"before").unwrap().to_vec();
@@ -657,10 +657,10 @@ fn lenient_restarts_are_bounded_per_frame() {
 }
 
 #[test]
-fn relay_reseals_received_frames_byte_for_byte() {
+fn relay_reseals_frames_exactly() {
     // A relay that opens each frame and seals it again from its own register reproduces the
     // wire bytes, compressed frames included, when it re-seals the compressed chunk instead of
-    // recompressing the payload (p1-frame-layer.md section 7).
+    // recompressing the payload.
     let (mut send, mut recv) = c2s(&strict());
     let login = text(700, 90);
     let mut wire = Vec::new();
@@ -715,11 +715,11 @@ fn relay_reseals_received_frames_byte_for_byte() {
 }
 
 #[test]
-fn own_and_precompressed_chunks_do_not_mix() {
+fn precompressed_chunks_do_not_mix() {
     let chunks = sync_flushed(1, &[b"first message", b"first message, again"]);
     assert_eq!(chunks[0][..2], [0x78, 0x01], "P1's zlib header");
 
-    // Chunks compressed elsewhere go out unchanged; the own deflater would start a second
+    // Chunks compressed elsewhere go out unchanged; our own deflater would start a second
     // stream inside the same direction, so it is refused and nothing is sent.
     let (mut send, mut recv) = c2s(&strict());
     let mut wire = send.seal_precompressed(&chunks[0]).unwrap().to_vec();
@@ -809,7 +809,7 @@ fn length_mismatch_is_refused() {
 }
 
 #[test]
-fn stream_fed_one_byte_at_a_time() {
+fn stream_fed_byte_by_byte() {
     let (mut send, mut recv) = c2s(&strict());
     let payloads: Vec<(Flag, Vec<u8>)> = (0..12u32)
         .map(|i| {

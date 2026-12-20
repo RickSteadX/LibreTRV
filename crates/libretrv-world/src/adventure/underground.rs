@@ -1,96 +1,82 @@
-//! What lies under an adventure world's ground and on it (docs/worldgen.md section 8):
+//! What lies under an adventure world's ground and on it:
 //! caves and ore.
-//!
-//! - **Caves** are tunnels where two fields of 3D value noise both lie near 0 (`CaveField`),
-//!   sampled on a [`CAVE_STEP`] lattice, in cave regions ([`CAVE_REGION_LEVEL`],
-//!   [`BiomeGen::caves`]), under a roof that thins where the ground slopes ([`CAVE_SLOPE`]); a
-//!   mouth's cells open to the sky take the sky's light (ours; INFERRED, the official worlds'
-//!   covered air is mostly dark).
-//! - **Ore** is the install's resource block, kind 27 ([`ORE_KIND`]), its value the ore's model
-//!   (FACT, the client registers the models of 34 ores by value, `FUN_140454310`), in nodes on
-//!   the ground and on the caves' floors by the ore layers each zone lists ([`super::ore`]).
-//!
-//! OBSERVED in the official worlds (docs/worldgen.md section 8): covered air holds 0.2 to 5 % of
-//! the land paths' ground, mostly at light 0; ore cells number 0.0002 to 0.019 per land column.
-//!
-//! [`BiomeGen::caves`]: crate::worlds::BiomeGen::caves
 
 use libretrv_content::kiwi::Cell;
 
 use crate::columns::SOLID_LIGHT;
 use crate::worldgen::{mix, smoothstep};
 
-/// The resource block's kind (FACT, the exe's `$Block_Resource_name` type; the install's
+/// The resource block's kind (the exe's `$Block_Resource_name` type; the install's
 /// `placeable/block/resource/ore_common` is kind 27, value 0).
 pub const ORE_KIND: u16 = 27;
 
-/// The lattice of the cave fields' samples, in blocks (ours).
+/// The lattice of the cave fields' samples, in blocks.
 pub const CAVE_STEP: i32 = 4;
 
-/// How far under the surface caves reach, in blocks (ours; OBSERVED, the official covered air
+/// How far under the surface caves reach, in blocks (in captures the official covered air
 /// lies at the ninetieth percentile 22 to 48 blocks under the surface).
 pub(crate) const CAVE_DEPTH: i32 = 44;
 
-/// The lowest cave cell (ours): two blocks above the floor's four layers.
+/// The lowest cave cell: two blocks above the floor's four layers.
 pub(crate) const CAVE_FLOOR: i32 = 6;
 
-/// The longest wavelength of the noise that marks the cave regions, in blocks (ours).
+/// The longest wavelength of the noise that marks the cave regions, in blocks.
 pub(crate) const CAVE_REGION_WAVE: f64 = 224.0;
 
-/// The noise level above which a cave region lies (ours, set so that the regions take 12 to 17 %
+/// The noise level above which a cave region lies (set so that the regions take 12 to 17 %
 /// of the land, measured on four worlds: fewer caves and
 /// bigger ones).
 pub const CAVE_REGION_LEVEL: f64 = 0.27;
 
-/// Over how much of the noise a region's caves narrow to nothing at its edge (ours).
+/// Over how much of the noise a region's caves narrow to nothing at its edge.
 pub(crate) const CAVE_REGION_EDGE: f64 = 0.08;
 
-/// How much wider caves run inside their regions than a biome's radius gives (ours): fewer caves,
+/// How much wider caves run inside their regions than a biome's radius gives: fewer caves,
 /// bigger ones.
 pub(crate) const CAVE_SIZE: f64 = 1.9;
 
-/// How far above its ground's sea level the lowest surface caves run under lies (ours): none
+/// How far above its ground's sea level the lowest surface caves run under lies: none
 /// under the plains by the sea. Over 8 blocks above that they grow to their width.
 pub(crate) const CAVE_ABOVE_SEA: i32 = 12;
 
-/// The caves' roof under flat ground, in blocks (ours): no cave runs less deep there, so that a
+/// The caves' roof under flat ground, in blocks: no cave runs less deep there, so that a
 /// tunnel that only nears a flat surface carves nothing.
 pub const CAVE_ROOF: i32 = 6;
 
 /// The ground's slope over which the caves' roof thins from [`CAVE_ROOF`] to nothing, least and
-/// most, in blocks up for every block along (ours): a cave opens only a hillside, a cliff or a
-/// valley's side, never flat ground. The slope is the steeper of the rises across
-/// [`CAVE_SLOPE_SPAN`] blocks either side along x and along z.
+/// most, in blocks up for every block along: a cave opens only a hillside, a cliff or a
+/// valley's side, never flat ground.
 pub const CAVE_SLOPE: [f64; 2] = [0.45, 0.9];
 
-/// How far either side of a block column the slope that thins its roof is read, in blocks (ours).
+/// How far either side of a block column the slope that thins its roof is read, in blocks.
 pub const CAVE_SLOPE_SPAN: i32 = 2;
 
-/// The deepest a cave's opening drops from its column's surface, in blocks (ours): a column whose
-/// cells would open deeper keeps a lintel over the rest, as thick as the excess, at least
-/// [`CAVE_LINTEL`] and at most the roof, so that a mouth is walked into, never fallen into.
+/// The deepest a cave's opening drops from its column's surface, in blocks. A column whose
+/// cells would open deeper keeps a lintel over the rest, as thick as the excess. The lintel
+/// is at least [`CAVE_LINTEL`] and at most the roof. So a mouth is walked into, never
+/// fallen into.
 pub(crate) const CAVE_MOUTH_DROP: i32 = 6;
 
-/// The most block columns a mouth opens (ours): openings joined beyond this make none.
+/// The most block columns a mouth opens: openings joined beyond this make none.
 pub(crate) const CAVE_MOUTH_SPAN: usize = 400;
 
-/// The thinnest lintel over a mouth and the thinnest roof, in blocks (ours): a thinner one would
+/// The thinnest lintel over a mouth and the thinnest roof, in blocks: a thinner one would
 /// float where the columns around it open.
 pub(crate) const CAVE_LINTEL: i32 = 3;
 
 /// The thickest sheet of ground between a cave's cells above and below that the cave carves
-/// through, in blocks (ours): the fields leave such sheets inside a hall, where they float.
+/// through, in blocks: the fields leave such sheets inside a hall, where they float.
 pub(crate) const CAVE_SHEET: i32 = 3;
 
 /// How deep under a column's surface beside an opening a cave makes its top a pillar, when
-/// nothing uphill holds it, in blocks (ours): the roof and the deepest opening.
+/// nothing uphill holds it, in blocks: the roof and the deepest opening.
 pub(crate) const CAVE_PILLAR_REACH: i32 = CAVE_ROOF + CAVE_MOUTH_DROP;
 
-/// The shallowest a cave's opening is, in blocks (ours): a column whose cells would open less
+/// The shallowest a cave's opening is, in blocks: a column whose cells would open less
 /// deep keeps them, so that a tunnel that only grazes the hillside leaves no dent in it.
 pub(crate) const CAVE_MOUTH_LEAST: i32 = 3;
 
-/// Covered air: a carved cell, no block and no light (OBSERVED: light 0 in 89 % of the official
+/// Covered air: a carved cell, no block and no light (light 0 in 89 % of the official
 /// caves' cells).
 pub(crate) const CAVE_AIR: Cell = Cell {
     kind: 0,
@@ -98,10 +84,10 @@ pub(crate) const CAVE_AIR: Cell = Cell {
     light: 0,
 };
 
-/// Each ore model's value and name (FACT, the models `FUN_140454310` registers by value): the
-/// value the resource block's cell holds, and the name of its models `ore_<name>_00` to `_02`;
-/// the star has `_00` alone, the somber soul one model `ore_darksoul_face` and the bard's two,
-/// `ore_bard_top` and `ore_bard_side`.
+/// Each ore model's value and name (the models `FUN_140454310` registers by value). The value
+/// is what the resource block's cell holds, and the name is that of its models `ore_<name>_00`
+/// to `_02`. The star has `_00` alone. The somber soul has one model `ore_darksoul_face` and
+/// the bard's two, `ore_bard_top` and `ore_bard_side`.
 pub const ORE_MODELS: [(u32, &str); 34] = [
     (0, "common"),
     (1, "uncommon"),
@@ -139,13 +125,13 @@ pub const ORE_MODELS: [(u32, &str); 34] = [
     (33, "maxuber3"),
 ];
 
-/// The golden soul's ore, value 4 (OBSERVED: 6 cells of value 4 mined in the aw capture gave 6
-/// `item/crafting/goldensoul` cubes; FACT, the install's Golden Soul is "found rarely within ore
+/// The golden soul's ore, value 4 (6 cells of value 4 mined in the adventure-worlds capture gave 6
+/// `item/crafting/goldensoul` cubes; the install's Golden Soul is "found rarely within ore
 /// nodes in most biomes").
 pub(crate) const GOLDEN_SOUL: u32 = 4;
 
-/// The somber soul's ore, value 7 (FACT, the model `ore_darksoul_face`; the install's Somber Soul,
-/// item `crafting/darksoul`, is "found in ore veins in the Cursed Vale biome"; OBSERVED, 4 cells of
+/// The somber soul's ore, value 7 (the model `ore_darksoul_face`; the install's Somber Soul,
+/// item `crafting/darksoul`, is "found in ore veins in the Cursed Vale biome"; captured, 4 cells of
 /// value 7 mined gave 4 of it).
 pub(crate) const SOMBER_SOUL: u32 = 7;
 
@@ -209,11 +195,11 @@ fn fractal3(seed: u64, at: [f64; 3], wave: f64, rise: f64) -> f64 {
     (first + 0.5 * second) / 1.5
 }
 
-/// The longest wavelength of the cave fields along x and z, in blocks (ours, set so that the
+/// The longest wavelength of the cave fields along x and z, in blocks (set so that the
 /// caves number as the official ones do).
 const CAVE_WAVE: f64 = 36.0;
 
-/// The longest wavelength of the cave fields along y, in blocks (ours): flatter than wide.
+/// The longest wavelength of the cave fields along y, in blocks: flatter than wide.
 const CAVE_RISE: f64 = 24.0;
 
 /// The two cave fields of a world, sampled on the lattice of [`CAVE_STEP`] blocks.
@@ -254,7 +240,7 @@ impl CaveField {
 }
 
 /// How much a cave narrows towards its end: its radius's factor at `depth` blocks under the
-/// surface (ours): the whole down to 12 blocks before [`CAVE_DEPTH`], fading to nothing there.
+/// surface: the whole down to 12 blocks before [`CAVE_DEPTH`], fading to nothing there.
 pub(crate) fn narrowing(depth: i32) -> f64 {
     smoothstep(f64::from(CAVE_DEPTH - depth) / 12.0)
 }

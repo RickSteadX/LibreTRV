@@ -1,26 +1,4 @@
-//! The explorer (G2a, plan §2): a player in a world of `explorer.yaml worlds` (the caves, type 16).
-//!
-//! - **Join.** Its sheet's maximum health becomes the G.A.S. battery, stat 36 (FACT `FUN_1408c0ff0`),
-//!   over the base array's G.A.S., N-Charge and N-Charge regen, with the two `discoverymod` rows;
-//!   its health is the whole battery. Nothing is told: its own entity, built after the join, shows
-//!   it all ([`own_parts`], the parts trvd's builder puts on it, the fixed module slots bound by
-//!   item).
-//! - **What it goes without** ([`stripped`]): the bar's items at the slot types its 0x14 f7 locks
-//!   (shown locked where they have an item core, never begun nor worn) and the worn sources of
-//!   `strip` (its class's own, its equipment's, its gems' and their swaps); trvd's worn list and
-//!   usable bar leave them out (OBSERVED entry.md §7.5-§7.6).
-//! - **SetMode 3** (FACT exe.md §2.1: it cannot be left in a cave) is answered by one own update
-//!   `setmode.answer_ms` after the tick that saw it, no event ([`tick`]).
-//! - **G.A.S. as health.** No regen (its HealthRegen row), no save, no knockout refill
-//!   (`instance::hits`); a stat-36 change rescales it to `floor(h × new / old)`, at least 1, one
-//!   `SetHealthLocal` for the removals' step and one for the additions' (`restated`, FACT
-//!   `FUN_1408c25c0`), and a stat-42 change rescales N-Charge ([`super::ncharge::rescale`]). The
-//!   current N-Charge and G.A.S. go out in its own 0x02 f21 and f22 every `publish_ms`, each only
-//!   when it changed.
-//! - **Death.** [`gas_damage`] at or below 0 is the drain kind's frame (`death.drain_kind`) and its
-//!   next one `death.next_frame_ms` later, or another kind's one frame; a hit's death in a cave
-//!   (`Sim::fell`, `death_handling`) gets the hit kind's tail at the next tick ([`died`]). Each
-//!   tells the cave [`CaveEvent::Died`] and calls `visits::cave_exit(Death)` (G1 sends it home).
+//! Runs the explorer: a player in a world of `explorer.yaml worlds` (the caves, type 16).
 use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
 
@@ -35,7 +13,7 @@ use super::events::{CaveEvent, CaveExit};
 use super::hooks::DeathHandling;
 use super::ncharge::NCHARGE_STAT;
 
-/// data/geode/explorer.yaml (module docs; each value's mark is the file's).
+/// data/geode/explorer.yaml (each value's mark is the file's).
 #[derive(Debug, Clone, Default, PartialEq, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ExplorerData {
@@ -184,25 +162,24 @@ fn data() -> &'static ExplorerData {
 /// A player's explorer state, on its record while it explores.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Explorer {
-    /// Its battery and tier ([`super::drain`], G2b).
+    /// Its battery and tier ([`super::drain`]).
     pub(crate) battery: super::drain::Battery,
     /// The tick that first saw its mode at SetMode's, until the answer went.
     mode_seen: Option<Instant>,
-    /// Whether SetMode was answered.
     answered: bool,
-    /// Its 0x84 f2 element 0 as last told.
+    /// Its 0x84 f2 element 0 as last sent.
     hide: i64,
     /// When the next publish is due.
     publish_at: Option<Instant>,
-    /// The N-Charge and the G.A.S. its client was last told (0x02 f21, f22).
+    /// The N-Charge and the G.A.S. its client was last sent (0x02 f21, f22).
     published: (f32, f64),
-    /// Its thrust while its Rocket Boots run (G2c, [`super::ncharge`]).
+    /// Its thrust while its Rocket Boots run ([`super::ncharge`]).
     pub(crate) thrust: Option<super::ncharge::Thrust>,
-    /// Its fall's start and footing (G2c, [`super::falls`]).
+    /// Its fall's start and footing ([`super::falls`]).
     pub(crate) fall: super::falls::Fall,
     /// When the drain death's next frame is due.
     after_death: Option<Instant>,
-    /// Whether its death was told.
+    /// Whether its death was sent.
     dead: bool,
 }
 
@@ -253,7 +230,7 @@ pub struct OwnUpdate {
     pub mode: Option<i64>,
     /// 0x0A f11.
     pub collision: Option<i64>,
-    /// 0x37C f0 and f1, the tier and the one before (G2b's tier frame).
+    /// 0x37C f0 and f1, the tier and the one before (the drain's tier frame).
     pub tier: Option<[i64; 2]>,
 }
 
@@ -276,19 +253,19 @@ pub struct OwnParts {
     pub loadout: (bool, bool, i64),
     /// 0x37C f0, f1.
     pub tier: [i64; 2],
-    /// 0x84 f0's fixed slot types and the global slot each binds (−1 for none), in type order; a
+    /// 0x84 f0's fixed slot types and the global slot each binds (-1 for none), in type order; a
     /// discovery type with no held item is not among them ([`own_parts`]).
     pub bindings: Vec<(usize, i64)>,
     /// The bound 0x374 items as the entry shows them over their prefabs: 0x82 f0 and the 0x382
-    /// entries ([`super::loadout::entry_modules`], G8a).
+    /// entries ([`super::loadout::entry_modules`]).
     pub modules: Vec<super::loadout::ModulePatch>,
     /// The companion's 0x3AA slot and its follower, the item's 0x378 f1
-    /// ([`super::companion::entry_named`], G8b).
+    /// ([`super::companion::entry_named`]).
     pub companion: Option<(usize, EntityId)>,
 }
 
 /// What `session`'s explorer goes without in its cave: the bar's items at the slot types its 0x14
-/// f7 locks (`parts.locked_slots`, FACT `FUN_140670a60`) and the worn sources of `strip`; `None`
+/// f7 locks (`parts.locked_slots`, `FUN_140670a60`) and the worn sources of `strip`; `None`
 /// for a player not exploring.
 #[must_use]
 pub fn stripped(
@@ -339,7 +316,7 @@ pub(crate) fn death_handling(sim: &mut Sim, session: SessionId, at: [f32; 3]) ->
     }
 }
 
-/// `session`'s player died of a hit at `at` (`Sim::fell`; its `PlayerHurt` told the hit), noted
+/// `session`'s player died of a hit at `at` (`Sim::fell`; its `PlayerHurt` sent the hit), noted
 /// before the tick at `now`: the hit kind's tail, the dead hide bit and collision mask.
 pub fn died(
     instance: &mut Instance,
@@ -357,10 +334,9 @@ pub fn died(
     events
 }
 
-/// `amount` of G.A.S. taken from `session`'s player by a hit of `kind` at `now` (G2b's drain,
-/// G2c's falls, G6's clouds): its `SetHealthLocal`, with `DamageReceived` and `CancelFishing`
-/// unless the drain's; at or below 0 its death frame instead. Nothing for one not exploring or
-/// dead.
+/// `amount` of G.A.S. taken from `session`'s player by a hit of `kind` at `now` (the drain, the
+/// falls, the clouds): its `SetHealthLocal`, with `DamageReceived` and `CancelFishing`
+/// unless the drain's; at or below 0 its death frame instead.
 pub fn gas_damage(
     instance: &mut Instance,
     session: SessionId,
@@ -508,9 +484,9 @@ pub(crate) fn before_restat(instance: &Instance, session: SessionId) -> Option<B
 }
 
 /// `session`'s explorer's stats changed by `change` from `before`, at `now` (the stat listener,
-/// FACT `FUN_1408c25c0`): a new stat 36 rescales its living G.A.S. by `new / old`, floored and
-/// at least 1, one `SetHealthLocal` after the removals and one after the additions (a companion
-/// swap's two, OBSERVED A1); a new stat 42 is N-Charge's to rescale.
+/// `FUN_1408c25c0`). A new stat 36 rescales its living G.A.S. by `new / old`, floored and at
+/// least 1. One `SetHealthLocal` goes after the removals and one after the additions. A new
+/// stat 42 is N-Charge's to rescale.
 pub(crate) fn restated(
     instance: &mut Instance,
     session: SessionId,
@@ -557,12 +533,9 @@ pub(crate) fn restated(
     events
 }
 
-/// The own entity's explorer parts of `session`'s player, `None` for one not exploring: the
-/// fixed module slots bound to the global slot of the item whose 0x82 is their type, in the
-/// discovery bag or the equipped modules, and the loadout's own (G8a). A discovery type no held
-/// item has is left out, so it keeps the binding the entity has: the exe's re-registration binds
-/// only the discovery items it finds (FACT `FUN_14066ff10`), so a player without Rocket Boots
-/// keeps its jump (slot type 40) on the bar's jump.
+/// The own entity's explorer parts of `session`'s player, `None` for one not exploring.
+/// They are the fixed module slots bound to the global slot of the item whose 0x82 is their
+/// type, in the discovery bag or the equipped modules. It also has the loadout's own.
 #[must_use]
 pub fn own_parts(instance: &Instance, session: SessionId) -> Option<OwnParts> {
     let data = data();
@@ -651,7 +624,7 @@ fn dying(instance: &mut Instance, session: SessionId) -> Option<(EntityId, i64)>
     Some((entity, explorer.hide))
 }
 
-/// The cave told of `session`'s death of `cause`, then its exit by death (G1's to carry out).
+/// The cave is sent `session`'s death of `cause`, then its exit by death (for visits to carry out).
 fn gone(instance: &mut Instance, session: SessionId, cause: &str, now: Instant) -> Vec<Outgoing> {
     if let Some(cave) = instance.geode_mut() {
         cave.tell(
@@ -664,8 +637,8 @@ fn gone(instance: &mut Instance, session: SessionId, cause: &str, now: Instant) 
     super::visits::cave_exit(instance, session, CaveExit::Death, now)
 }
 
-/// [`gas_damage`] of `session`'s player in its world: trvd's door (G2b, G2c and G6 call
-/// [`gas_damage`] from their own ticks); nothing for a player in no world.
+/// [`gas_damage`] of `session`'s player in its world: trvd's door (the drain, the falls and the
+/// clouds call [`gas_damage`] from their own ticks); nothing for a player in no world.
 pub fn take_gas(
     registry: &mut crate::Registry,
     session: SessionId,

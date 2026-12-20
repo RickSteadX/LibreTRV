@@ -1,15 +1,6 @@
 //! A summon's release (a 0x16E with its 0x146, Ice Crash's): at its end the authority summons its
-//! f0 entities of the 0x146's prefab, each at a point that is climbed and raised (FACT
-//! `FUN_14079f270`, the note's section 4.2), as `Sim::summon` does at the hand-off.
-//!
-//! The point is the target clamped about the caster's feet (`FUN_14079e690`) from [`NEAREST`] to f1
-//! blocks out, or without f17 evenly along the spread; no aim at all is a zero target (INFERRED).
-//! The climb (`FUN_14079e7c0`) goes up out of blocks, at most [`CLIMB_STEPS`], then f15 up or
-//! [`CEILING_GAP`] below a ceiling, or for an f15 of 0 or less onto the first floor from
-//! [`DROP_FROM`] to [`DROP_TO`] (what the exe's ray meets is UNKNOWN). Each entity is born there
-//! with the mask [`TERRAIN_MASK`] (FACT), its caster's team and stats ([`super::InheritedStats`]),
-//! facing its caster's yaw (INFERRED from the icicle: 24 of 33 within 5°), with f8 armed
-//! ([`super::MinionView::armed`]).
+//! f0 entities of the 0x146's prefab, each at a point that is climbed and raised
+//! (`FUN_14079f270`), as `Sim::summon` does at the hand-off.
 
 use std::sync::Arc;
 use std::time::Instant;
@@ -24,30 +15,30 @@ use crate::geom::BlockPos;
 use crate::instance::Sim;
 use crate::motion::{Blocks, Terrain};
 
-/// The least distance of a summon's point from its caster on the ground plane, in blocks (FACT
-/// `FUN_14079e690`).
+/// The least distance of a summon's point from its caster on the ground plane, in blocks
+/// (`FUN_14079e690`).
 pub(crate) const NEAREST: f32 = 1.0;
 
 /// The most blocks the climb steps up through: its counter starts at 10 and is taken down before
-/// each test (FACT `FUN_14079e7c0`).
+/// each test (`FUN_14079e7c0`).
 pub(crate) const CLIMB_STEPS: u32 = 9;
 
-/// How far below the face of a ceiling the climb leaves the point, in blocks (FACT
-/// `FUN_14079e7c0`: the hit point − (0, 1, 0)).
+/// How far below the face of a ceiling the climb leaves the point, in blocks
+/// (`FUN_14079e7c0`: the hit point - (0, 1, 0)).
 pub(crate) const CEILING_GAP: f32 = 1.0;
 
-/// For an f15 of 0 or less, how far above the point the climb's ray down starts, in blocks (FACT
-/// `FUN_14079e7c0`).
+/// For an f15 of 0 or less, how far above the point the climb's ray down starts, in blocks
+/// (`FUN_14079e7c0`).
 pub(crate) const DROP_FROM: f32 = 4.0;
 
-/// For an f15 of 0 or less, how far below the point that ray ends, in blocks (FACT
-/// `FUN_14079e7c0`).
+/// For an f15 of 0 or less, how far below the point that ray ends, in blocks
+/// (`FUN_14079e7c0`).
 pub(crate) const DROP_TO: f32 = 1.0;
 
 impl Sim {
-    /// The release `release` at `now` over `blocks` (module docs): what the players are told of
-    /// each entity it summons and of what those spawn and hit; nothing for an ability that is no
-    /// summon with a 0x146, or a caster that is gone.
+    /// The release `release` at `now` over `blocks`: what the players are told of each entity it
+    /// summons and of what those spawn and hit. Nothing for an ability that is no summon with a
+    /// 0x146, or a caster that is gone.
     pub(crate) fn summon(
         &mut self,
         blocks: &Blocks,
@@ -67,7 +58,7 @@ impl Sim {
             debug!(%owner, "a release of a caster that is gone; nothing summoned");
             return Vec::new();
         };
-        // Ours: a non-finite aim counts as none.
+        // A non-finite aim counts as none.
         let finite = |a: &Aim| a.direction.iter().chain(&a.target).all(|v| v.is_finite());
         let (direction, target) = release
             .aim
@@ -79,7 +70,7 @@ impl Sim {
         let spread = Spread::of(summon, feet, direction);
         let scale = summon.scale.then(|| self.scale_of(owner));
         let inherit = (!spawner.stats.is_empty()).then(|| spawner.stats.clone());
-        // Ours: no more than an instance holds.
+        // No more than an instance holds.
         let count = usize::try_from(summon.count).unwrap_or(0).min(MAX_ENTITIES);
         let mut point = spread.left;
         let mut events = Vec::new();
@@ -105,7 +96,7 @@ impl Sim {
     }
 }
 
-/// A release's spread without f17 (module docs): its centre and its two ends.
+/// A release's spread without f17: its centre and its two ends.
 struct Spread {
     centre: [f32; 3],
     left: [f32; 3],
@@ -139,8 +130,8 @@ impl Spread {
     }
 }
 
-/// `target` clamped about `feet` on the ground plane within `range` (FACT `FUN_14079e690`, module
-/// docs), `fallback` the way for a target on the caster's feet (ours).
+/// `target` clamped about `feet` on the ground plane within `range` (`FUN_14079e690`, module
+/// docs), `fallback` the way for a target on the caster's feet.
 fn clamp(range: f32, feet: [f32; 3], target: [f32; 3], fallback: [f32; 3]) -> [f32; 3] {
     let flat = [target[0] - feet[0], 0.0, target[2] - feet[2]];
     let squared = flat[0] * flat[0] + flat[2] * flat[2];
@@ -155,7 +146,7 @@ fn clamp(range: f32, feet: [f32; 3], target: [f32; 3], fallback: [f32; 3]) -> [f
     [feet[0] + way[0] * reach, feet[1], feet[2] + way[2] * reach]
 }
 
-/// `point` climbed over `blocks` and raised by `height`, f15 (FACT `FUN_14079e7c0`, module docs).
+/// `point` climbed over `blocks` and raised by `height`, f15 (`FUN_14079e7c0`).
 fn climb(point: &mut [f32; 3], height: f32, blocks: &Blocks) {
     let (x, z) = (point[0].floor() as i32, point[2].floor() as i32);
     if height <= 0.0 {

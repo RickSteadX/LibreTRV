@@ -1,20 +1,6 @@
-//! The cave hooks the simulation calls (plan §1.2), each calling its owners' stubs in a fixed
-//! order and returning what they tell, in that order, into the world's one output. Outside a
-//! cave's world the drivers (`joined`, `moved`, ...) call none of them.
-//!
-//! | hook | called from | owners, in order |
-//! |---|---|---|
-//! | [`on_join`] | `Registry::join` | G1 entry state, G2a explorer state, G8a bind, G8b follower, G7a first check |
-//! | [`on_leave`] | `Registry::leave`, before the player goes | G1 `left_last`, G8b follower removal |
-//! | [`on_move`] | `Registry::moved` | G2b tier check, G2c fall start, G5 coin walk-over, G7a activation |
-//! | [`on_teleport_finished`] | `Registry::teleport_finished` | G2c fall start |
-//! | [`on_interact`] | `Registry::delve_interaction`, after the delve's | G8a Pell |
-//! | [`on_mob_death`] | `Registry::settle_deaths` | G6 flower blast, G7b `CritterDied` |
-//! | `on_player_death` | `Sim::fell` | G2a: `Handled` in a cave, else `Default` |
-//! | [`on_landed`] | `Actions::landed` through `Registry::geode_landed` | G2c falls |
-//! | [`on_column_view`] | the column view's pass (`instance::sight::columns`) | G6 turret arming |
-//! | [`first_sent`], [`view_parts`] | the column view's sends | G7a creature re-send, G8b follower audience |
-//! | [`on_tick`] | `Registry::tick`, before the delve's | G2a deaths and clock, G2b, G2c, G5, G6, G7a, G7b, G9b, G10b, G10a, G8a, G8b |
+//! Defines the cave hooks the simulation calls. Each calls the cave modules in a fixed order and
+//! returns what they send, in that order, into the world's one output. Outside a cave's world the
+//! drivers (`joined`, `moved`, ...) call none of them.
 
 use std::time::Instant;
 
@@ -27,7 +13,7 @@ use crate::instance::{Instance, Sim};
 pub enum DeathHandling {
     /// The world's own: a tombstone where it fell and the respawn.
     Default,
-    /// The cave's: no tombstone, no respawn; its owner's frames at the next tick (G2a).
+    /// The cave's: no tombstone, no respawn; the explorer's death frames at the next tick.
     Handled,
 }
 
@@ -74,7 +60,7 @@ pub fn on_teleport_finished(
 }
 
 /// `session`'s player began an interaction with `entity`, its request `seq`, at `now`: `None` when
-/// no owner serves `entity`, whose interaction is the world's own.
+/// no cave module serves `entity`, whose interaction is the world's own.
 pub fn on_interact(
     instance: &mut Instance,
     session: SessionId,
@@ -130,7 +116,7 @@ pub fn first_sent(instance: &mut Instance, entity: EntityId, session: SessionId)
     events
 }
 
-/// The parts the column view's send of the device `entity` carries after the delve owners', in
+/// The parts the column view's send of the device `entity` carries after the delve modules', in
 /// wire order, `awake` and `woke` as `crate::delves::hooks::view_parts` takes them.
 #[must_use]
 pub fn view_parts(instance: &Instance, entity: EntityId, awake: bool, woke: bool) -> Vec<Part> {
@@ -140,7 +126,7 @@ pub fn view_parts(instance: &Instance, entity: EntityId, awake: bool, woke: bool
 }
 
 /// The cave's part of the world's tick at `now`: the deaths noted since the last
-/// (`on_player_death`), then each owner's clock.
+/// (`on_player_death`), then each module's clock.
 pub fn on_tick(instance: &mut Instance, now: Instant) -> Vec<Outgoing> {
     let deaths = instance.sim.player_deaths.clone();
     let mut events = Vec::new();
@@ -230,7 +216,8 @@ pub(crate) fn teleported(
     on_teleport_finished(instance, session, at, now)
 }
 
-/// [`on_interact`] of `session` with `entity`; `None` outside a cave or for no owner's entity.
+/// [`on_interact`] of `session` with `entity`; `None` outside a cave or for an entity no module
+/// serves.
 pub(crate) fn interacted(
     instance: &mut Instance,
     session: SessionId,

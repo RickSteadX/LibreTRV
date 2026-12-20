@@ -1,18 +1,4 @@
-//! Gardening in a club's world (crate::garden is a cornerstone's).
-//!
-//! | What | Rule | Source |
-//! |---|---|---|
-//! | who plants | a member whose rank holds Gardening (27), on a cell it may build | WIKI "a club world where you have Gardening privileges"; FACT the permission |
-//! | how many | clubs.yaml `world.garden_cap` planted cells, sprouts counted; the next refused with `$PlaceableNotWhenAtMaxGardening` | OBSERVED 500 (every world's `gardeningservice` f2); FACT the text, placement bit 0x04; ours that sprouts count |
-//! | the cell | a world edit, a garden plant's state in its data word ([`crate::garden::Tending::word`]) | as a cornerstone's |
-//! | growth | a sprout under open sky, on the wall clock, the world loaded or not (caught up at its next sweep) | WIKI "plants in Club Worlds will always continue to grow" |
-//! | water, harvest | by the upkeep's 0x1DE, which in a club's world is clubpermission 27, so a member without Gardening and a visitor do neither; a golden can fills whatever | FACT (install, `FUN_140680f50`) |
-//! | not shared | a plant whose body's s1 f1 is false keeps each player's upkeep in its own 0x3A0 record, made at its first `TouchGardening` and rolled at the next; watered and harvested there | FACT `FUN_14055bb00`, `FUN_140681310` |
-//! | the service | `gardeningservice` 0x39E: f2 the cap, f5 the shared garden plants, f4 the others, each by its upkeep entity with its chunk | FACT the fields and the client's count; INFERRED which map is which and the chunk, club C's 270 f5 entries |
-//! | logs | 50 per watering act, 48 per harvest act, 49 per rare plant harvested, 46 per break of a planted cell, 47 of a rare one | FACT the texts; ours the rare rule (the plant item's rarity Rare and up) |
-//!
-//! The world keeps a [`ClubPlant`] per planted cell, saved whole at each flush (store
-//! `world_garden`, migration 0040).
+//! Gardening in a club's world (`crate::garden` covers a cornerstone's).
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -29,7 +15,7 @@ use crate::geom::BlockPos;
 pub struct ClubPlant {
     /// The account that planted it.
     pub planter: i64,
-    /// The seed planted there, which stands as a sprout.
+    /// The seed planted there, shown as a sprout.
     pub seed: String,
     /// When it was planted, Unix ms.
     pub planted: i64,

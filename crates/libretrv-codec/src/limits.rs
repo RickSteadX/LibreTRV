@@ -1,37 +1,4 @@
 //! Parse limits: how much memory parsing hostile input may take.
-//!
-//! Parsing keeps one field slot per field it reads, whatever the field's own size on the wire: a
-//! [`RawField`] (48 bytes each on 64-bit targets), or a [`crate::RawValue`] (40 bytes) for a list
-//! item. A one-byte field therefore costs about fifty times its wire size. A 1 MiB payload of
-//! one-byte fields costs about 48 MiB, and a 32 MiB inflated payload about 1.5 GiB. [`ParseLimits`]
-//! bounds that cost before anything is allocated:
-//!
-//! - [`ParseLimits::max_fields`]: field slots one message may hold: its fields, those of its nested
-//!   sequences and structs, and the items of its lists. Every parser counts a sequence's slots
-//!   before it allocates them, so a sequence over the limit costs a scan and no allocation;
-//! - [`ParseLimits::max_depth`]: levels of nested field sequences, structs and lists parsed below a
-//!   message body (the body is level 0; an envelope's inner message, a nested sequence (wire 6)
-//!   and the contents of a top-level wire-23 struct or wire-31 list are level 1);
-//! - [`ParseLimits::max_messages`]: items (messages and anomalies) one payload yields.
-//!
-//! Structs (wire 23) and lists (wire 31) carry no length: their contents are parsed with the
-//! sequence that holds them, and their slots count against `max_fields` together with that
-//! sequence's own. Whatever the limits, they nest at most [`MAX_INLINE_DEPTH`] levels inside one
-//! sequence ([`FieldsError::InlineTooDeep`]), so that no parser, encoder or walker over a parsed
-//! value recurses without bound.
-//!
-//! Each layer reports a limit reached as its own error or anomaly: schema decoding keeps what it
-//! stopped as sealed bytes, and redaction drops it, since a scan of its bytes would miss the
-//! integers (account ids, tokens) a parse replaces.
-//!
-//! [`ParseLimits::UNLIMITED`] (the default) bounds nothing beyond the input's own size and
-//! [`MAX_INLINE_DEPTH`]; it is what the functions without limits (`split_messages`,
-//! `parse_fields`, `from_raw`, `decode`, `Redactor::apply`, ...) use. [`ParseLimits::PRE_AUTH`] is
-//! the strict preset for input that arrives before a peer has authenticated.
-//!
-//! The property tests count every field slot the parsers allocate. The numbers of
-//! [`ParseLimits::PRE_AUTH`] are INFERRED from the schema set's login messages (prior art P1), not
-//! from a capture.
 
 use bytes::Bytes;
 
@@ -43,17 +10,14 @@ use crate::raw::{self, Caps, Ctx, FieldScan, FieldsError, RawField, RawValue, Wi
 pub const MAX_INLINE_DEPTH: usize = 16;
 
 /// Bounds on what parsing may allocate: per message (fields, nesting) and per payload (messages).
-///
-/// The fields are public; build a custom set with struct update syntax, for example
-/// `ParseLimits { max_fields: 4096, ..ParseLimits::PRE_AUTH }`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct ParseLimits {
     /// Most field slots one message may hold, counting the fields of every nested sequence parsed
     /// for it, of its structs and the items of its lists together with its top level.
     pub max_fields: usize,
-    /// Most levels of nested field sequences, structs and lists parsed below a message body: 0
-    /// parses none, 1 an envelope's inner message, a nested sequence (wire 6) or the contents of a
-    /// top-level wire-23 struct or wire-31 list, and so on.
+    /// Most levels of nested field sequences, structs and lists parsed below a message body. 0
+    /// parses none. 1 parses an envelope's inner message, a nested sequence (wire 6) or the
+    /// contents of a top-level wire-23 struct or wire-31 list, and so on.
     pub max_depth: usize,
     /// Most items (messages and anomalies) one payload yields; the rest of the payload is reported
     /// as one trailing anomaly without being split.
@@ -71,13 +35,6 @@ impl ParseLimits {
 
     /// The strict preset for parsing before the peer has authenticated: the AS handshake and
     /// login, the world handshake and login, and the map-data connection's first message.
-    ///
-    /// INFERRED from schema set `p1-103-453` (prior art P1, msg §3.1 to §3.3): the largest login
-    /// message, `WORLD_LOGIN`, has at most 8 fields, and `AUTH_SESSION_DATA` holds 6 over two
-    /// levels. The preset allows eight times those fields, four levels and 16 messages a payload; a
-    /// real client's message that needs more is refused with a typed error naming the limit.
-    ///
-    /// Bound: one payload costs at most `16 × 64` field slots (48 KiB) whatever its size.
     pub const PRE_AUTH: Self = Self {
         max_fields: 64,
         max_depth: 4,
@@ -93,11 +50,6 @@ impl Default for ParseLimits {
 
 /// What one message may still allocate while its nested sequences are parsed: the field slots left
 /// of [`ParseLimits::max_fields`] and the nesting level reached.
-///
-/// A budget starts at level 0, the message body, with nothing charged. Callers charge the slots
-/// they hold ([`FieldBudget::charge`]), parse nested sequences through
-/// [`FieldBudget::parse_nested`] or [`FieldBudget::scan_nested`], which count before they allocate,
-/// and decode one level deeper in [`FieldBudget::descend`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FieldBudget {
     limits: ParseLimits,
@@ -141,10 +93,6 @@ impl FieldBudget {
     }
 
     /// Charges `slots` already held (a message's own, for instance: [`crate::RawMessage::slots`]).
-    ///
-    /// # Errors
-    ///
-    /// [`FieldsError::TooManyFields`] when they do not fit; nothing is charged then.
     pub fn charge(&mut self, slots: usize) -> Result<(), FieldsError> {
         if slots > self.remaining() {
             return Err(FieldsError::TooManyFields {
@@ -177,10 +125,6 @@ impl FieldBudget {
     /// Whether what lies one level below the current one may be read: a nested sequence, or the
     /// contents of a struct or list held at the current level. The latter were charged with their
     /// sequence, so descending into them charges nothing more.
-    ///
-    /// # Errors
-    ///
-    /// [`FieldsError::TooDeep`] below [`ParseLimits::max_depth`].
     pub fn check_child_depth(&self) -> Result<(), FieldsError> {
         if self.depth >= self.limits.max_depth {
             Err(FieldsError::TooDeep {
@@ -199,22 +143,12 @@ impl FieldBudget {
     /// Parses a nested field sequence one level below the current one and charges its slots, those
     /// of its structs and lists included. The sequence is counted first: one that does not fit
     /// allocates nothing and charges nothing.
-    ///
-    /// # Errors
-    ///
-    /// [`FieldsError::TooDeep`] when the sequence, or a struct or list in it, lies below
-    /// [`ParseLimits::max_depth`], [`FieldsError::TooManyFields`] when its slots do not fit, or why
-    /// the sequence does not parse.
     pub fn parse_nested(&mut self, bytes: &Bytes) -> Result<Vec<RawField>, FieldsError> {
         self.parse_nested_in(bytes, Ctx::UNHINTED)
     }
 
     /// [`FieldBudget::parse_nested`] for a sequence laid out as type `type_id`, asking `hints`
     /// which of its fields, and of its structs', are Floats and Results.
-    ///
-    /// # Errors
-    ///
-    /// As [`FieldBudget::parse_nested`].
     pub fn parse_nested_hinted(
         &mut self,
         bytes: &Bytes,
@@ -342,7 +276,7 @@ mod tests {
     }
 
     #[test]
-    fn struct_contents_are_charged_with_their_sequence() {
+    fn struct_charged_with_sequence() {
         // A sequence of one field holding a struct of two: three slots, the struct one level down.
         let fields = vec![RawField::embedded(
             0,
@@ -377,7 +311,7 @@ mod tests {
     }
 
     #[test]
-    fn a_budget_charges_and_refuses_without_charging() {
+    fn budget_refusal_charges_nothing() {
         let limits = ParseLimits {
             max_fields: 5,
             ..ParseLimits::UNLIMITED

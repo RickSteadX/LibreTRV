@@ -1,18 +1,7 @@
-//! The walk a brain asks of the terrain before it takes a target and on its chase (FACT, exe
-//! 103-457 `FUN_140902440` and its helpers): from the mob's cell to its
-//! target's cell snapped onto standable ground, the nearer found within the drop below or the climb
-//! above, the climb on a tie (`FUN_1407da1e0`). Standable is the clearance of free cells over a
-//! walk-solid one, an unsent cell being ground below and a stop above (`FUN_1407da480`). A move
-//! goes to one of four neighbours, +x, +z, −x, −z (`0x141364260`), onto the first standable cell
-//! down within the drop and the first up within the climb, each with the move's room
-//! (`FUN_1407da0d0`); none goes straight up. A straight cell walk between the cells' centres comes
-//! first (`FUN_140903c60`, `FUN_140902e10`), which alone a kind that refuses a walk stops
-//! ([`crate::block_kinds::refuses_walk`]; its struct's +8 is 0, the A*'s 1); else an A* by
-//! g + d², a move costing 1 and a step up of one 1 more, block costs 0 (vt+0x138 unread), with no
-//! partial path, gives up after the query's limit of pops (`FUN_140901cf0`).
-//!
-//! A world's walks take at most tuning's `walks.pops_per_tick` A* pops a tick, a birth's aside
-//! ([`Budget`]; ours); the straight try counts none.
+//! The walk a brain asks of the terrain before it takes a target and on its chase (exe 103-457
+//! `FUN_140902440` and its helpers). It goes from the mob's cell to its target's cell snapped onto
+//! standable ground. The nearer found within the drop below or the climb above is taken, the climb
+//! on a tie (`FUN_1407da1e0`).
 
 use std::cmp::{Ordering, Reverse};
 use std::collections::{BTreeMap, BinaryHeap, HashMap, HashSet};
@@ -43,7 +32,7 @@ pub fn cell(at: [f32; 3]) -> [i32; 3] {
 }
 
 /// The cell over the first below `at` that stops a player, down to height 1, where a brain's
-/// walk aims for a target in the air (FACT `FUN_140583a70`): `at` itself over nothing, or where
+/// walk aims for a target in the air (`FUN_140583a70`): `at` itself over nothing, or where
 /// an unsent cell comes first.
 pub fn dropped(cells: &mut impl WalkCells, [x, y, z]: [i32; 3]) -> [i32; 3] {
     let mut below = (1..y)
@@ -54,7 +43,6 @@ pub fn dropped(cells: &mut impl WalkCells, [x, y, z]: [i32; 3]) -> [i32; 3] {
 
 /// A walk's rules: its most A* pops, the highest climb and the deepest drop of a move, and the
 /// free cells over a standable cell.
-#[allow(missing_docs)] // the struct's doc names each field
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Query {
     pub limit: usize,
@@ -64,17 +52,17 @@ pub struct Query {
 }
 
 impl Query {
-    /// Whether a brain may take a target (FACT, `FUN_140779bb0`).
+    /// Whether a brain may take a target (`FUN_140779bb0`).
     pub const VALIDITY: Self = Self::of(64, 5, 5);
 
-    /// A chase's walk (FACT, `FUN_140704b20` over `FUN_1409014d0`'s defaults), whose drop is 1
+    /// A chase's walk (`FUN_140704b20` over `FUN_1409014d0`'s defaults), whose drop is 1
     /// when its target is off the ground.
     #[must_use]
     pub fn chase(target_grounded: bool) -> Self {
         Self::of(1024, 1, if target_grounded { 5 } else { 1 })
     }
 
-    /// Both queries' clearance is 2 (FACT, `FUN_1407da0a0`).
+    /// Both queries' clearance is 2 (`FUN_1407da0a0`).
     const fn of(limit: usize, up: i32, down: i32) -> Self {
         let clearance = 2;
         Self {
@@ -88,7 +76,6 @@ impl Query {
 
 /// A walk's answer: its path, its start first and its goal last (the straight try's two ends, or
 /// every cell of the A*'s), `None` where none was found; and the A* pops it took.
-#[allow(missing_docs)] // the struct's doc names each field
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Walked {
     pub path: Option<Vec<[i32; 3]>>,
@@ -110,14 +97,14 @@ pub fn walk(cells: &mut impl WalkCells, from: [i32; 3], to: [i32; 3], query: Que
     Walked { path, pops }
 }
 
-/// The points a back-off tries ([`flee_spot`]; FACT `FUN_140704e10`).
+/// The points a back-off tries ([`flee_spot`]; `FUN_140704e10`).
 pub const FLEE_TRIES: usize = 8;
 
-/// Where a brain at `from` that backs off along the heading `away` goes (FACT `FUN_14080a4e0`, by
-/// [`Query::chase`]'s rules): of [`FLEE_TRIES`] points `radius` from it at its height, their
-/// headings evenly over the half turn round `away` from its left on, the `first` tried first,
-/// the first whose snapped cell a straight cell walk from its own reaches and is not its own; the
-/// middle of that cell's foot.
+/// Where a brain at `from` that backs off along the heading `away` goes (`FUN_14080a4e0`, by
+/// [`Query::chase`]'s rules). It tries [`FLEE_TRIES`] points `radius` from it at its height,
+/// their headings evenly over the half turn round `away` from its left on, the `first` tried
+/// first. It takes the first whose snapped cell a straight cell walk from its own reaches and is
+/// not its own. It goes to the middle of that cell's foot.
 #[must_use]
 pub fn flee_spot(
     cells: &mut impl WalkCells,
@@ -193,10 +180,10 @@ impl<C: WalkCells> Rules<'_, C> {
         Some([x, height, z])
     }
 
-    /// Whether a move from `at` to `to` in a neighbouring column has room: the clearance at `at`'s
-    /// height there, else for a climb free cells over the walker's head as high as it, for a drop
-    /// a free column from `to` up to the walker's head; in a straight try (`kinds`), `to`'s kind
-    /// must not refuse a walk.
+    /// Whether a move from `at` to `to` in a neighbouring column has room. That is the clearance
+    /// at `at`'s height there. Else, for a climb, free cells over the walker's head as high as it,
+    /// and for a drop a free column from `to` up to the walker's head. In a straight try
+    /// (`kinds`), `to`'s kind must not refuse a walk.
     fn room(&mut self, at: [i32; 3], to: [i32; 3], kinds: bool) -> bool {
         if kinds && self.cells.refuses_walk(to) {
             return false;
@@ -248,9 +235,9 @@ impl<C: WalkCells> Rules<'_, C> {
     }
 
     /// The straight walk's step into `cell` (`FUN_140902e10`), which moves the walker `at` and its
-    /// `ground`: in its own column within the climb above its ground or the drop below it, or at
-    /// its ground; into a new column onto the first standable cell searching up within what is
-    /// left of the climb, else down within the drop, with the move's room.
+    /// `ground`. In its own column it moves within the climb above its ground or the drop below
+    /// it, or at its ground. Into a new column it goes onto the first standable cell searching up
+    /// within what is left of the climb, else down within the drop, with the move's room.
     fn visit(&mut self, at: &mut [i32; 3], ground: &mut i32, cell: [i32; 3]) -> bool {
         let (query, [x, y, z]) = (self.query, cell);
         if x == at[0] && z == at[2] {
@@ -318,7 +305,7 @@ impl<C: WalkCells> Rules<'_, C> {
     }
 }
 
-/// A world's A* pops for a tick (ours: tuning's `walks.pops_per_tick`), served first
+/// A world's A* pops for a tick (tuning's `walks.pops_per_tick`), served first
 /// to the brains whose walks have waited longest, mobs and minions alike, so that none starves
 /// whichever phase of the tick it asks in.
 #[derive(Debug, Clone)]
@@ -380,7 +367,7 @@ impl Budget {
     }
 
     /// The walk the brain `brain` asks ([`walk`]), run while the query's whole limit is left this
-    /// tick past the pops held for those that have waited longer; `None` when it waits for the
+    /// tick past the pops held for those that have waited longer. `None` when it waits for the
     /// next, its brain keeping its last answer.
     pub fn walk(
         &mut self,
@@ -458,7 +445,7 @@ mod tests {
     const VALID: Query = Query::VALIDITY;
 
     #[test]
-    fn a_walk_goes_straight_round_walls_and_up_ramps_never_into_a_sealed_room_or_the_air() {
+    fn walk_routes_round_walls() {
         let (mut open, far) = (Cells::default(), [12, 1, 5]);
         let straight = walk(&mut open, START, far, VALID);
         assert_eq!(straight.path, Some(vec![START, far]), "open ground, 13 off");
@@ -494,7 +481,7 @@ mod tests {
     }
 
     #[test]
-    fn a_world_spends_its_pops_a_tick_and_serves_the_longest_waiting_brain_first() {
+    fn pops_serve_longest_wait_first() {
         let mut block = solid(Cells::default(), [7, 1, -3], [13, 7, 3]);
         let mut budget = Budget::new(100);
         let mut ask = |budget: &mut Budget, brain| {

@@ -580,7 +580,7 @@ fn json_documents(text: &str) -> Vec<Value> {
 }
 
 #[tokio::test]
-async fn allow_then_list_masks_the_glyph_id() {
+async fn list_masks_glyph_id() {
     let h = Harness::start().await;
 
     let allowed = h
@@ -626,7 +626,7 @@ async fn allow_then_list_masks_the_glyph_id() {
 }
 
 #[tokio::test]
-async fn import_apply_refuses_without_a_terminal_or_yes() {
+async fn apply_needs_tty_or_yes() {
     let h = Harness::start().await;
     let result = h.run(&["import", "apply", "3"]).await;
     assert_eq!(result.code, EXIT_USAGE);
@@ -643,7 +643,7 @@ async fn import_apply_refuses_without_a_terminal_or_yes() {
 }
 
 #[tokio::test]
-async fn import_apply_asks_on_a_terminal_and_applies_on_yes() {
+async fn apply_prompts_on_tty() {
     let h = Harness::start().await;
     let result = h
         .run_with(
@@ -684,7 +684,7 @@ async fn import_apply_asks_on_a_terminal_and_applies_on_yes() {
 }
 
 #[tokio::test]
-async fn import_apply_declined_or_unanswered_applies_nothing() {
+async fn declined_apply_does_nothing() {
     for answer in ["n\n", "\n", "", "yes please\n"] {
         let h = Harness::start().await;
         let result = h.run_with(&["import", "apply", "3"], answer, true).await;
@@ -696,7 +696,7 @@ async fn import_apply_declined_or_unanswered_applies_nothing() {
 }
 
 #[tokio::test]
-async fn import_apply_with_yes_skips_the_prompt() {
+async fn apply_yes_skips_prompt() {
     let h = Harness::start().await;
     let result = h.run(&["import", "apply", "3", "--yes"]).await;
     assert_eq!(result.code, EXIT_OK, "{}", result.err);
@@ -720,7 +720,7 @@ async fn import_apply_with_yes_skips_the_prompt() {
 }
 
 #[tokio::test]
-async fn import_apply_by_display_name_applies_the_account_the_dry_run_named() {
+async fn apply_by_display_name() {
     let h = Harness::start().await;
     let result = h.run(&["import", "apply", "Rick", "--yes"]).await;
     assert_eq!(result.code, EXIT_OK, "{}", result.err);
@@ -739,7 +739,7 @@ async fn import_apply_by_display_name_applies_the_account_the_dry_run_named() {
 }
 
 #[tokio::test]
-async fn import_apply_dry_run_sends_only_the_dry_run() {
+async fn dry_run_sends_only_preview() {
     let h = Harness::start().await;
     let result = h.run(&["import", "apply", "3", "--dry-run"]).await;
     assert_eq!(result.code, EXIT_OK, "{}", result.err);
@@ -824,7 +824,7 @@ async fn account_reset_profile_needs_yes() {
 }
 
 #[tokio::test]
-async fn cornerstone_import_sends_the_files_text_and_the_slot() {
+async fn cornerstone_import_sends_text_slot() {
     let h = Harness::start().await;
     let dir = tempfile::tempdir().unwrap();
     let file = dir.path().join("zq.jsonl");
@@ -861,7 +861,7 @@ async fn cornerstone_import_sends_the_files_text_and_the_slot() {
 }
 
 #[tokio::test]
-async fn protect_accepts_negative_coordinates_and_audit_output_is_escaped() {
+async fn protect_takes_negative_coords() {
     let h = Harness::start().await;
     let result = h
         .run(&[
@@ -956,7 +956,7 @@ async fn exit_codes() {
 }
 
 #[tokio::test]
-async fn import_apply_stops_unless_the_preview_is_a_dry_run_of_the_request() {
+async fn apply_requires_matching_preview() {
     for (fault, expected) in [
         (
             ApplyFault::IgnoresDryRun,
@@ -1014,7 +1014,7 @@ async fn unreadable_answers_apply_nothing() {
 }
 
 #[tokio::test]
-async fn pending_logins_are_escaped_and_allow_pending_sends_the_token() {
+async fn pending_logins_are_escaped() {
     let h = Harness::start().await;
     let pending = h.run(&["account", "pending"]).await;
     assert_eq!(pending.code, EXIT_OK, "{}", pending.err);
@@ -1055,7 +1055,7 @@ async fn pending_logins_are_escaped_and_allow_pending_sends_the_token() {
 }
 
 #[tokio::test]
-async fn puppet_act_sends_the_action_and_shows_the_puppet() {
+async fn puppet_act_sends_action() {
     let h = Harness::start().await;
     let acted = h
         .run(&["puppet", "act", "1", "goto", "-10.5", "64", "3"])
@@ -1142,7 +1142,7 @@ async fn puppet_act_sends_the_action_and_shows_the_puppet() {
 
 /// The real binary: socket from TRVD_ADMIN_SOCK, stdin not a terminal, process exit codes.
 #[tokio::test]
-async fn binary_uses_the_environment_socket_and_its_exit_codes() {
+async fn binary_uses_env_socket() {
     let h = Harness::start().await;
     let missing = h.dir.path().join("missing.sock");
     let trvctl = |socket: &std::path::Path, args: &[&str]| {
@@ -1191,7 +1191,7 @@ fn granted_requests(seen: &[Request]) -> Vec<&Request> {
 }
 
 #[tokio::test]
-async fn several_matches_are_chosen_from_on_a_terminal_and_refused_otherwise() {
+async fn ambiguous_match_needs_tty() {
     let h = Harness::start().await;
     // One match is taken at once, as an exact one among several is.
     for (words, prefab) in [
@@ -1274,7 +1274,7 @@ async fn several_matches_are_chosen_from_on_a_terminal_and_refused_otherwise() {
 }
 
 #[tokio::test]
-async fn gear_gems_and_equips_match_as_items_do() {
+async fn gear_matches_like_items() {
     let h = Harness::start().await;
     // A piece by words, its values given; the report says what it got.
     let result = h
@@ -1327,7 +1327,7 @@ async fn gear_gems_and_equips_match_as_items_do() {
 }
 
 #[tokio::test]
-async fn xp_grant_and_level_set_name_the_class_and_show_the_progress() {
+async fn xp_grant_shows_progress() {
     let h = Harness::start().await;
     let granted = h.run(&["xp", "grant", "Rick", "500"]).await;
     assert_eq!(granted.code, EXIT_OK, "{}", granted.err);
@@ -1366,7 +1366,7 @@ async fn xp_grant_and_level_set_name_the_class_and_show_the_progress() {
 }
 
 #[tokio::test]
-async fn mastery_grant_and_set_send_the_amount_and_level_and_show_the_power_rank() {
+async fn mastery_grant_shows_power_rank() {
     let h = Harness::start().await;
     let granted = h.run(&["mastery", "grant", "3", "580"]).await;
     assert_eq!(granted.code, EXIT_OK, "{}", granted.err);
@@ -1393,7 +1393,7 @@ async fn mastery_grant_and_set_send_the_amount_and_level_and_show_the_power_rank
 }
 
 #[tokio::test]
-async fn collection_grant_remove_and_list_name_a_prefab_or_a_kind() {
+async fn collection_commands_take_prefab() {
     let h = Harness::start().await;
     let removed = h
         .run(&["collection", "remove", "3", "collections/mount/dragon_zq"])
@@ -1442,7 +1442,7 @@ async fn collection_grant_remove_and_list_name_a_prefab_or_a_kind() {
 }
 
 #[tokio::test]
-async fn account_collections_turns_the_test_switch_all_or_earned() {
+async fn account_collections_switch() {
     let h = Harness::start().await;
     let all = h.run(&["account", "collections", "3", "all"]).await;
     assert_eq!(all.code, EXIT_OK, "{}", all.err);

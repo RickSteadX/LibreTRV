@@ -1,23 +1,14 @@
 //! The wire ids of the components trvd, libretrv-client and libretrv-tools name, in one place.
-//!
-//! A wire id is twice the component's registry index: entities and `WORLD_ENTITY_UPDATE` write a
-//! component's type with the zigzag reader's encoding (FACT, docs/research/protocol-map/encoding.md
-//! section 3). Each id below has an entry in the [`crate::Schema`], and its doc starts with the
-//! schema's reading (a test pins both); each but [`ENTITY`] is a registered component.
 
 /// The player entity's own sections (entity kind 0; type 0 is not a registered component, and
-/// other kinds have their own): type 0 is an entity's reflected fields (FACT, encoding.md section
-/// 3). The schema's entry is the player class's, hand-written from
-/// docs/research/protocol-map/player-build.md section 1 (FACT, the visitor `FUN_1408d19c0` after
-/// its base `FUN_1408c5700`): s0 the base entity's fields, s1 the player's, f2 the name and f3 the
-/// social id; s1 f21, f22, f26 and f28 only the owner gets.
+/// other kinds have their own): type 0 is an entity's reflected fields.
 pub const ENTITY: u64 = 0x00;
 /// Health: f22 the current health, f5 the current energy.
 pub const HEALTH: u64 = 0x02;
 /// Rigid body (collision shape and physics): f11 the collision mask, f12 the collision group.
 pub const RIGID_BODY: u64 = 0x0A;
 /// Team (allegiance): f1 the team or faction; a mob's bullet carries its shooter in f0 and team 2
-/// in f1 (OBSERVED, docs/research/s8-mob-attacks.md section 8.2).
+/// in f1.
 pub const TEAM: u64 = 0x0C;
 /// Stats: f0 the base values, f1 the modifiers (`ModData`).
 pub const STATS: u64 = 0x0E;
@@ -26,7 +17,7 @@ pub const CLASS: u64 = 0x14;
 /// `FlatInventory`: a mob's ability slots.
 pub const ABILITY_SLOTS: u64 = 0x16;
 /// Player input: f0 the movement keys of `SetInput`, f2 and f3 its two axes; the official server
-/// sent other players' input in it (OBSERVED, docs/research/s7-net-events.md section 3.5).
+/// sent other players' input in it.
 pub const INPUT: u64 = 0x24;
 /// Ground and liquid state: f1 the kind of the block the entity is in or on.
 pub const GROUND: u64 = 0x26;
@@ -50,8 +41,8 @@ pub const BEHAVIOUR: u64 = 0x76;
 pub const MINION_BEHAVIOUR: u64 = 0x25C;
 /// A `wanderer` brain's behaviour state machine, a wandering NPC's: as [`BEHAVIOUR`].
 pub const WANDER_BEHAVIOUR: u64 = 0x21A;
-/// A cave companion's follower's behaviour state machine: as [`BEHAVIOUR`] (OBSERVED, its spawn's
-/// 0xDE f1 79 and its states, target/agents/notes/geodes companions-eggs section 3).
+/// The behaviour state machine of a cave companion's follower: as [`BEHAVIOUR`] (its spawn's
+/// 0xDE f1 is 79, seen with its states in the geode captures).
 pub const FOLLOW_BEHAVIOUR: u64 = 0x9E;
 /// Equipment (equipped-slot map): f0 the key bindings, f2 the hide flags.
 pub const EQUIPMENT: u64 = 0x84;
@@ -82,7 +73,7 @@ mod tests {
     use crate::{FieldDef, Schema};
 
     #[test]
-    fn every_wire_is_the_schemas_component_of_that_reading() {
+    fn wires_match_schema_components() {
         let schema = Schema::get();
         for (wire, reading) in [
             (
@@ -127,11 +118,10 @@ mod tests {
     }
 
     #[test]
-    fn the_players_own_sections_are_player_build_section_1() {
-        // FACT (docs/research/protocol-map/player-build.md section 1): two sections, the base
-        // entity's three fields and the player's nineteen; the name and the social id travel to
-        // everyone, s1 f21, f22, f26 and f28 to the owner only (OBSERVED: absent from every
-        // stranger, entities.md section 1), s0 f1 and s1 f27 never.
+    fn player_sections_follow_build() {
+        // A player has two sections, the base entity's three fields and the player's nineteen.
+        // The name and the social id travel to everyone. s1 f21, f22, f26 and f28 travel to the
+        // owner only (absent from every stranger), and s0 f1 and s1 f27 never.
         let entity = Schema::get()
             .component(ENTITY)
             .expect("the entity's own sections");

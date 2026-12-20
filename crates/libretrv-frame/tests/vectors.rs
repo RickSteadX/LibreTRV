@@ -1,10 +1,4 @@
 //! Known-answer tests from `secrets/framing-p1-vectors.yaml` (git-ignored; skipped when absent).
-//!
-//! Follows the file's `meta.conventions` and p1-frame-layer.md section 6: decoding the wire
-//! bytes must give each frame's messages, and padding plus encrypting each payload from the
-//! carried register must give the wire bytes. Compressed payloads come from Python's zlib, so
-//! flag-1 frames are encoded from the given zlib bytes (`seal_precompressed`) instead of from
-//! flate2's output.
 
 mod support;
 
@@ -265,9 +259,8 @@ fn p1_selftest_through_the_public_api() {
 }
 
 #[test]
-fn every_server_frame_resyncs_from_the_previous_ciphertext() {
-    let Some((secret, file)) = load("every_server_frame_resyncs_from_the_previous_ciphertext")
-    else {
+fn frames_resync_from_prior_ciphertext() {
+    let Some((secret, file)) = load("frames_resync_from_prior_ciphertext") else {
         return;
     };
     let keys = framing(&secret);

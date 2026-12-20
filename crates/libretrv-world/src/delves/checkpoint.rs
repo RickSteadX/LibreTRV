@@ -1,16 +1,4 @@
-//! The tier checkpoint (D3a; gap-1-10 §2, gap-2-4 §4, gap-2-9 §5.4).
-//!
-//! - It stands at the start's tag-14 cell + (0.5, 0, 0.5) facing 180° (`stand`), sent by the
-//!   column view: 0x3BC s1 {f0 active, f1 its first tick seen}, 0x52 f2 4 in the awake form,
-//!   0xCE {f0 `$DelveCheckpoint_Title`, f1 the text} ([`view_parts`]).
-//! - A woken send carries f1 false and `$DelveCheckpoint_Text`; 0.03-1.13 s later an update to
-//!   that client restores f1 true and `_Inactive` or `_Active` (`woken`, `restore`).
-//! - The tier's first clear activates it 0.24-1.25 s later (`cleared`, `activate`): f0 true
-//!   and `_Active` to each client shown it (f1 too where its restore is still due). It never
-//!   deactivates.
-//! - A use (`interact`) before any clear tells `$DelveCheckpoint_NotSet` (a system LOC);
-//!   after one, the next frame moves the player to the highest cleared room's tag-15 cell +
-//!   (0.5, 0, 0.5) facing π/2: `TeleportTo` (`teleport`), the client's FinishTeleport after.
+//! The tier checkpoint.
 
 use std::collections::BTreeMap;
 use std::time::Instant;
@@ -24,7 +12,7 @@ use crate::Position;
 use crate::events::{EntityId, Outgoing, SessionId, WorldEvent};
 use crate::instance::Instance;
 
-/// The LOC's field 3 of a system line (OBSERVED −65536).
+/// The LOC's field 3 of a system line (-65536 in captures).
 const SYSTEM_LINE: i32 = -65536;
 
 /// A checkpoint's state.
@@ -36,7 +24,7 @@ pub struct CheckpointState {
     pub ticked: BTreeMap<SessionId, bool>,
 }
 
-/// Tier `n`'s checkpoint stands on the start's tag-14 cell `cell` (module docs).
+/// Tier `n`'s checkpoint stands on the start's tag-14 cell `cell`.
 pub(crate) fn stand(instance: &mut Instance, n: u32, cell: [i32; 3]) {
     let data = &DelveData::builtin().path.checkpoint;
     let at = [0, 1, 2].map(|i| cell[i] as f32 + data.offset[i]);
@@ -76,7 +64,7 @@ fn text(active: bool, ticked: bool) -> String {
     key.clone()
 }
 
-/// The parts of the checkpoint `id`'s send (module docs); none for another entity.
+/// The parts of the checkpoint `id`'s send; none for another entity.
 #[must_use]
 pub fn view_parts(instance: &Instance, id: EntityId, awake: bool, woke: bool) -> Vec<Part> {
     let Some(state) = state_of(instance, id) else {
@@ -99,7 +87,7 @@ pub fn view_parts(instance: &Instance, id: EntityId, awake: bool, woke: bool) ->
 }
 
 /// The checkpoint `id` went to `session` from a column that slept at `now`: its restore waits
-/// 0.03-1.13 s (module docs). Nothing for another entity.
+/// 0.03-1.13 s. Nothing for another entity.
 pub(crate) fn woken(instance: &mut Instance, id: EntityId, session: SessionId, now: Instant) {
     let Some(state) = state_mut(instance, id) else {
         return;
@@ -140,7 +128,7 @@ pub(crate) fn restore(instance: &mut Instance, id: EntityId, session: SessionId)
 }
 
 /// The tier of the checkpoint `id` had its first clear at `now`: its activation waits
-/// 0.24-1.25 s (module docs).
+/// 0.24-1.25 s.
 pub(crate) fn cleared(instance: &mut Instance, id: EntityId, now: Instant) -> Vec<Outgoing> {
     let seed = instance.delve().map_or(0, |delve| delve.plans.run().seed);
     let range = DelveData::builtin().path.checkpoint.activate_ms;
@@ -181,7 +169,7 @@ pub(crate) fn activate(instance: &mut Instance, id: EntityId) -> Vec<Outgoing> {
     events
 }
 
-/// `session`'s use of the checkpoint `id` at `now` (module docs); `None` when `id` is no
+/// `session`'s use of the checkpoint `id` at `now`; `None` when `id` is no
 /// checkpoint.
 pub(crate) fn interact(
     instance: &mut Instance,

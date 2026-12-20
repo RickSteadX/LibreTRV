@@ -1,18 +1,5 @@
-//! The binfab writer, the inverse of the doc §4.5 reader ([`super::parse_sections`]) and of the
-//! delta reader ([`super::parse_sections_delta`]).
-//!
-//! Every varint is written in its shortest form, the only form the reader accepts, and every other
-//! choice the reader meets is kept in the tree: element types, the header varints `X` and `X2`,
-//! multi-section elements, pointer payloads, the framing of embedded entities and a delta's counts
-//! and ops. So a complete document is written back byte for byte:
-//! `encode_document(&parse_sections(x)) == x`, and the same for `parse_sections_delta`.
-//!
-//! The writer trusts the tree. Elements must have the type their composite names
-//! ([`Value::element`]), a [`Value::Sections`] belongs in a vector or map only, and its sections
-//! after the first must not start with the token that follows the element (the next index token,
-//! key token, `01`, or the terminator; in a delta any key token or op), or it reads back
-//! differently. A delta's indices must rise below its count, and its forms read back only through
-//! the delta reader.
+//! The binfab writer, the inverse of the reader ([`super::parse_sections`]) and of the delta
+//! reader ([`super::parse_sections_delta`]).
 
 use super::entity::write_entity;
 use super::tree::{Document, Field, Object, Pointer, Value, index_token};
@@ -350,7 +337,7 @@ mod tests {
         // The pointer framing: `5E 01 00` for null.
         let null = encode_sections(&[object(vec![field(0, Value::Pointer(Pointer::Null))])]);
         assert_eq!(null, [0x5E, 0x01, 0x00, 0x1E]);
-        // The empty kind-6 and kind-7 forms are `2E 00 00 04 00` (doc §4.5).
+        // The empty kind-6 and kind-7 forms are `2E 00 00 04 00`.
         let empty = encode_sections(&[object(vec![field(
             0,
             Value::StringMap {
@@ -363,7 +350,7 @@ mod tests {
     }
 
     #[test]
-    fn encode_value_writes_the_bytes_after_the_token() {
+    fn encode_value_writes_after_token() {
         let mut out = Vec::new();
         encode_value(&Value::Varint(0), &mut out);
         encode_value(&Value::Signed(-1), &mut out);

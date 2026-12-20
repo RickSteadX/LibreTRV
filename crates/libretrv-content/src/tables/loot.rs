@@ -1,15 +1,4 @@
 //! The appearance pools generated gear takes its look from: `prefabs/loot/<pool>.binfab`.
-//!
-//! FACT, the 103-457 install (docs/research/s7-action-content.md section 4.1): 14 files, one per
-//! kind of gear (`hat`, `face`, `weapon_<type>` for the six weapon types, `ring_<type>` for the four
-//! rings, `pvpbanner`) and `dailybonus`. A file's root field 0 is a list of groups, each `{0: name,
-//! 1: appearances}`, named after a status, a biome, an event or a costume set (`InProgress`,
-//! `ReadyForGame`, `GearcraftingPhysical`, ...); an appearance is the class of 0x1BA field 0
-//! ([`Appearance`]), and 114 of the 183 in `pvpbanner` name a banner prefab in field 6 instead of a
-//! blueprint. The root's fields 1 to 3 are floats (UNKNOWN). The ring pools and `dailybonus` have
-//! groups but no appearances. A style is a blueprint name (docs/research/gear-items.md section 4.2),
-//! which [`AppearancePools::find`] looks up here. `dailybonus`'s days are read as
-//! [`DailyBonuses`] too.
 
 use std::collections::BTreeMap;
 
@@ -75,10 +64,6 @@ pub struct AppearancePools {
 
 impl AppearancePools {
     /// Reads every binfab directly in [`LOOT_DIR`]; files without groups are skipped.
-    ///
-    /// # Errors
-    ///
-    /// [`Error`] when an archive entry cannot be read.
     pub fn load(install: &Install) -> Result<Self, Error> {
         let selected = install
             .entries_in_dir(LOOT_DIR)
@@ -113,12 +98,11 @@ impl AppearancePools {
 pub const DAILY_BONUS_PATH: &str = "prefabs/loot/dailybonus.binfab";
 
 /// The stat rows, claim factors and loot tables of each weekday's Daily Bonus,
-/// [`DAILY_BONUS_PATH`] (FACT, 103-457 and 103-475: root field 0 holds a day `{0: weekday,
-/// Monday 0, ..., 4: its global loot table, 7: its world loot tables, 8: effects}`, an effect
-/// `{0: kind, 1: its data}`, a `stats` effect's data the `ModData`s of its field 0; a `claim`
-/// effect's data `{0: factor, 1: claim key}`, Friday's doubling the challenge claims). The
-/// tables are names alone (`LootTable_Global_Mon`, ..., Wednesday's `LootTable_World_*`): their
-/// rows were the official server's, which data/loot.yaml's `daily_bonus` gives.
+/// [`DAILY_BONUS_PATH`] (103-457 and 103-475). Root field 0 holds a day `{0: weekday, Monday
+/// 0, ..., 4: its global loot table, 7: its world loot tables, 8: effects}`. An effect is
+/// `{0: kind, 1: its data}`. A `stats` effect's data is the `ModData`s of its field 0. A
+/// `claim` effect's data is `{0: factor, 1: claim key}`, Friday's doubling the challenge
+/// claims.
 #[derive(Debug, Clone, Default, PartialEq, Serialize)]
 pub struct DailyBonuses {
     /// The stat rows by weekday, the days with any.
@@ -170,10 +154,6 @@ impl DailyBonuses {
     }
 
     /// Reads [`DAILY_BONUS_PATH`]; none when the install lacks it.
-    ///
-    /// # Errors
-    ///
-    /// [`Error`] when it cannot be read.
     pub fn load(install: &Install) -> Result<Self, Error> {
         if install.entry(DAILY_BONUS_PATH).is_none() {
             return Ok(Self::default());

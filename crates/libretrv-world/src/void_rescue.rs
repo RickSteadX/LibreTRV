@@ -1,40 +1,4 @@
 //! A player who falls out of the world is put back where it last stood.
-//!
-//! The Sky Realm's islands float over nothing (OBSERVED, the Radiant Ruins capture: no solid cell
-//! below y 20, only falling water below it), and the client falls on at 30 blocks a second for
-//! as long as nothing stops it. What the official server does then is UNKNOWN: the capture holds
-//! no such fall. trvd's rule is ours (`world.void_rescue` in its config, tuning.yaml's `void`):
-//! - each move of a living player that stands on a block keeps that place: its feet at most
-//!   `void.stand_slack` above a whole block height, on a cell that stops a player
-//!   ([`block_kinds::collides`]; an air current does not count), in one that does not;
-//! - a move of a living player reported below `void.below`, within the world's width and its
-//!   movement margin, puts it back there with a
-//!   `TeleportTo` ([`WorldEvent::PlayerTaken`]), or at the world's spawn when it has not stood
-//!   yet or that ground has gone since. The move itself is dropped, and the next rescue waits `void.again_after_ms`, while the
-//!   client takes the first.
-//!
-//! `off` leaves the player falling, as before.
-//!
-//! A world whose adventure2 file names a kill plane ([`KillPlane`], its `void` block; the Cursed
-//! Skylands') has no rescue: a move of a living player reported below the plane takes all its
-//! health, never saved (the Death-Defying Vial with it, WIKI), its `DamageReceived`
-//! `(0, 0, 0, cause)` with its hit window and its dying effects facing nowhere
-//! (`Sim::fall_into_void`), and it respawns at its own arrival as after any death (OBSERVED,
-//! notes/sky/timeline.md section 6.6: nothing below `y` 0 for 45 s, then that frame 0.044 s after
-//! the first report below −50, `RequestImmediateRespawn` answered at the arrival + 0.1). The
-//! plane's height is INFERRED from that one death; the tombstone stands at the reported place (the
-//! official's lay between the last two reports, INFERRED its own copy of the fall). The mobs never
-//! fall there (ours: none leaves its ground).
-//!
-//! A minigame's map floats too (a coin game's or a PvP match's, [`crate::minigame`]), and there a
-//! fall out of it kills: a move of a living player reported `void.below_map` below the map's
-//! lowest cell takes all its health, hit by no one and never saved, and its death follows as a
-//! hit's would, or with the deaths switch off its knockout to its comeback (`Sim::fall_out`); the
-//! rest of the move is not run. No fall kills it again until it has stood on a block, so a late
-//! move of its fall after its respawn does not. Its respawn is then any death's, at its side's
-//! spawn or the map's arrival. The kill is FACT for the game (the client's PvP feed has "{0} fell
-//! to their doom! How clumsy.", `$PVP_OtherFell`, a death cause of its own) and the height ours
-//! (UNKNOWN).
 
 use std::sync::{Mutex, OnceLock, PoisonError};
 use std::time::Instant;
@@ -54,20 +18,20 @@ use crate::worlds::adventure2::Adventure2;
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum VoidRescue {
-    /// The player is put back where it last stood (module docs).
+    /// The player is put back where it last stood.
     #[default]
     Teleport,
     /// Nothing: it falls on.
     Off,
 }
 
-/// A world file's kill plane (its `void` block; module docs): below `below` a player dies, its
+/// A world file's kill plane (its `void` block): below `below` a player dies, its
 /// `DamageReceived`'s fourth int `cause`.
 #[derive(Clone, Copy, Debug, PartialEq, Deserialize)]
 pub struct KillPlane {
     /// The height a move is reported below to die.
     pub below: f32,
-    /// The fourth int of its death's `DamageReceived` (OBSERVED 4).
+    /// The fourth int of its death's `DamageReceived` (4).
     pub cause: i64,
 }
 
@@ -93,10 +57,6 @@ enum VoidRule {
 impl KillPlane {
     /// The kill plane of the built-in adventure2 file `file`, read once; `None` where its `void`
     /// block is empty.
-    ///
-    /// # Panics
-    ///
-    /// On a `void` block that does not read: the files are built in.
     #[must_use]
     pub fn of_file(file: &'static Adventure2) -> Option<Self> {
         type Read = Vec<(&'static Adventure2, Option<KillPlane>)>;
@@ -124,7 +84,7 @@ impl KillPlane {
     }
 }
 
-/// Where a player last stood, and when the void last let it go (module docs).
+/// Where a player last stood, and when the void last let it go.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(crate) struct Footing {
     /// Its last standing place.
@@ -142,7 +102,7 @@ impl Instance {
         self.void_rescue = rescue;
     }
 
-    /// The rescue of `session`'s player, reported at `position` at `now` (module docs): `None`
+    /// The rescue of `session`'s player, reported at `position` at `now`: `None`
     /// when the move goes on as any other; else what the rescue tells, the move dropped.
     pub(crate) fn rescue_from_void(
         &mut self,
@@ -184,8 +144,8 @@ impl Instance {
     }
 
     /// The fall of `session`'s player out of its minigame's map or below its world's kill plane,
-    /// reported at `position` at `now` (module docs): `None` when the move goes on as any other, a
-    /// dead player's too; else its death or knockout, the move dropped.
+    /// reported at `position` at `now`. `None` when the move goes on as any other, a dead
+    /// player's too. Else its death or knockout, the move dropped.
     pub(crate) fn fall_out_of_map(
         &mut self,
         session: SessionId,
@@ -217,12 +177,12 @@ impl Instance {
         })
     }
 
-    /// Its world's kill plane, an adventure2 world's whose file names one (module docs).
+    /// Its world's kill plane, an adventure2 world's whose file names one.
     fn kill_plane(&self) -> Option<KillPlane> {
         KillPlane::of_file(self.adventure2()?.file())
     }
 
-    /// Below what height a minigame's player falls out of its map (module docs); `None` in any
+    /// Below what height a minigame's player falls out of its map; `None` in any
     /// other world.
     fn map_floor(&self) -> Option<f32> {
         if self.sim.world_type != MINIGAME_WORLD_TYPE {
@@ -233,7 +193,7 @@ impl Instance {
         Some(low[1] as f32 - below)
     }
 
-    /// Keeps `session`'s player's place when it stands on a block there (module docs).
+    /// Keeps `session`'s player's place when it stands on a block there.
     pub(crate) fn keep_footing(&mut self, session: SessionId) {
         let Some(player) = self.sim.players.get(&session) else {
             return;
@@ -248,7 +208,7 @@ impl Instance {
         }
     }
 
-    /// Whether feet at `at` stand on a block (module docs).
+    /// Whether feet at `at` stand on a block.
     fn stands_at(&self, at: Position) -> bool {
         let slack = self.content().data.tuning().void.stand_slack;
         let Some(feet) = at.block().filter(|_| at.y - at.y.floor() <= slack) else {

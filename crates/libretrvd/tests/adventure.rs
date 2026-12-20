@@ -1,12 +1,10 @@
-//! An adventure world of a tier served end to end: an admin makes the
-//! Novice world (`world.create` with a tier) and sends an account's logins there
-//! (`world.assign`), and a libretrv-client logs in: the assignment names the world as an adventure
-//! world, `WORLD_DATA` carries the world's definition from its recipe, the column manifest lists
-//! the 64 columns around the spawn and the map data sends each from the world's ground, and a walk
-//! across a border between two biomes' zones is sent the columns along the way, the surface
-//! switching where the client's layout puts the border, and the plots of the lots among them. The
-//! world, its seed and its account are made up; the ground is trvd's own (no install: no
-//! decorations, blank fixed parts).
+//! An adventure world of a tier served end to end. An admin makes the Novice world (`world.create`
+//! with a tier) and sends an account's logins there (`world.assign`), and a libretrv-client logs
+//! in. The assignment names the world as an adventure world. `WORLD_DATA` carries the world's
+//! definition from its recipe. The column manifest lists the 64 columns around the spawn, and the
+//! map data sends each from the world's ground. A walk across a border between two biomes' zones
+//! is sent the columns along the way. The surface switches where the client's layout puts the
+//! border. The plots of the lots among them are sent too.
 
 mod support;
 
@@ -69,7 +67,7 @@ fn columns(events: &[Event]) -> Vec<(bool, (i32, i32), KiwiColumn)> {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_player_enters_an_adventure_world_and_walks_into_another_biome() {
+async fn player_walks_into_next_biome() {
     let harness = Harness::start_with(Options {
         adventure_stream: Some(MapStreamSettings { radius: 32 }),
         ..Options::default()
@@ -259,7 +257,7 @@ async fn a_player_enters_an_adventure_world_and_walks_into_another_biome() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn an_assignment_back_to_the_hub_and_a_world_not_served_are_handled() {
+async fn hub_and_unserved_assignments() {
     let harness = Harness::start().await;
     let mut admin = harness.admin().await;
     let glyph = 900_000_000_000_702;

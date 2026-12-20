@@ -2,42 +2,6 @@
 //! progress, players' held items, the shop's wallets, player trades and the Marketplace,
 //! cornerstones, worlds and protected areas, chunk edits, placed objects, and the append-only
 //! audit log.
-//!
-//! # Ownership and concurrency
-//!
-//! [`Store`] owns exactly one [`rusqlite::Connection`] and has a synchronous API. trvd keeps a
-//! single `Store` behind a `std::sync::Mutex` and calls it only from `tokio::task::spawn_blocking`,
-//! and nothing else writes the database while trvd runs (trvctl goes through trvd's admin
-//! socket, and [`backup`] reads a snapshot on a connection of its own). Every mutating method commits before
-//! returning, a multi-statement change in one `BEGIN IMMEDIATE` transaction with its audit row.
-//!
-//! Operations are grouped behind short-lived handles: [`Store::accounts`], [`Store::profile`],
-//! [`Store::items`], [`Store::wallets`], [`Store::trades`], [`Store::market`],
-//! [`Store::import`], [`Store::cornerstones`], [`Store::worlds`], [`Store::clubs`],
-//! [`Store::chunk_edits`], [`Store::objects`] and [`Store::audit`].
-//!
-//! # Import policy
-//!
-//! The one-time import and the admin-only re-import are a state machine on each account; see
-//! [`import`] for the transitions, who may trigger them and the merge policy.
-//!
-//! # Sensitive data
-//!
-//! No password, Glyph ticket, signature or session token is ever stored: trvd's own logins keep an
-//! argon2id hash of the password, its tickets and codes a SHA-256 digest ([`auth`]). Glyph account ids are
-//! stored (the login path looks accounts up by them) but are never part of `Display`/`Debug`
-//! output, errors, audit rows or logs at info level and above; see [`Account`].
-//! The database file is created with mode 0600.
-//!
-//! # Conventions
-//!
-//! Timestamps are RFC 3339 UTC text with microsecond precision; values passed in are converted to
-//! UTC, truncated to microseconds and must fall in UTC years 0000 to 9999. JSON-valued columns are
-//! exposed as `Option<`[`serde_json::Value`]`>`; a JSON `null` is stored as SQL NULL and reads back
-//! as `None`. JSON numbers round-trip exactly (serde_json's `float_roundtrip`), so a stored value
-//! compares equal to the value written.
-
-#![warn(missing_docs)]
 
 use std::fmt;
 use std::num::NonZeroU32;
@@ -504,7 +468,7 @@ mod tests {
     }
 
     #[test]
-    fn file_database_uses_wal_normal_sync_foreign_keys_and_busy_timeout() {
+    fn file_db_sets_pragmas() {
         let dir = tempfile::tempdir().unwrap();
         let store = Store::open(dir.path().join("trvd.db")).unwrap();
         let pragma = |name: &str| -> String {
@@ -528,7 +492,7 @@ mod tests {
     }
 
     #[test]
-    fn a_connection_without_automatic_checkpoints_leaves_them_to_another() {
+    fn checkpoints_left_to_other_connection() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("trvd.db");
         let mut world = Store::open(&path).unwrap();

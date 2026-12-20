@@ -1,45 +1,43 @@
-# The liquid flow (libretrv_world::flow). step_ms: the delay, drawn evenly in [min, max], of a look at a cell that
-# shows the liquid still or an on source, or at an open cell woken by such a change; flow_step_ms (step_ms where left
-# out): the delay of a look at a cell that shows it flowing or falling, or at an open cell woken by such a change;
-# reach: how many cells a sheet runs sideways from a feed; levels: whether a flowing cell's data word carries its level
-# and falling bit (else every flowing cell carries data 0); falls: whether it falls into open air below (else it
-# spreads only onto cells standing on a colliding block); cells_most: the cells one disturbance may lay; stands: data
-# bits that make a still or flowing cell of the row a variant that sits still, feeding no flow and taking none;
-# seeks: how far a sheet looks for a drop, spreading only toward the nearest within that many blocks, every way where
-# none lies so near (0 or left out: every way, always; flow.rs).
-# The aw capture (103-473, 12 adventure worlds, 248,641 liquid cell changes, ticks of 40.5 ms), each change against
-# the one neighbour that changed before it: water 4 ticks at an air cell beside a still one (2,703 of 5,942) and for a
-# cover under a flowing one (308 of 406); 7 ticks at an air cell beside a flowing one (11,011 of 14,534 falls, 2,464 of
-# 3,669 sides) and at a flowing cell (629 of 808 level changes). Falls: lava median 3.0 s, q05 1.74, q95 4.57, least
-# 1.54 (n 8,821); plasma median 2.7, q05 1.62, q95 4.33 (n 235); chocolate median 1.17, q05 0.85, q95 1.58 (n 195).
-# INFERRED: an even draw from about the least, its middle at the median.
-# seeks 4 (OBSERVED aw, notes wg2 f.md): re-flowed from their still cells on the capture's own ground, Dragon's Teeth's
-# lava tops 13.6 % of the block columns with it (35.0 % every way, the capture 12.5 %) and Neon City's plasma 3.5 % (6.2,
-# the capture 2.9 %); 4 fits best, as Minecraft's slope search. Water's the same, per biome (notes missing
-# build-u40.md; block columns topped by flowing water, the capture / every way / 4): Sundered Uplands 0.36 / 2.20 /
-# 1.01 %; Highlands oxbow's four worlds 2.01 / 7.76 / 4.03, 0.89 / 3.16 / 2.53, 5.54 / 11.07 / 6.58, 4.81 / 7.91 /
-# 3.79; Peaceful Hills' 0.01 / 0.20 / 0.13, 4.65 / 19.18 / 5.14, 3.20 / 15.12 / 3.48 (and four of near none); Fae
-# Wilds 0.39 / 2.74 / 0.54; Lost Isles' 11 worlds 0.00-0.27 / 0.03-2.44 / 0.02-2.30; 4 nearer the capture in every one.
-# The Uplands' and the Isles' water still overflows with 4: another rule of theirs, unmeasured.
+# The liquid flow (libretrv_world::flow). step_ms: the delay, drawn evenly in [min, max], of a look
+# at a cell that shows the liquid still or an on source. It's also the delay at an open cell woken
+# by such a change. flow_step_ms (step_ms where left out): the delay of a look at a cell that shows
+# it flowing or falling. It's also the delay at an open cell woken by such a change. reach: how many
+# cells a sheet runs sideways from a feed. levels: whether a flowing cell's data word carries its
+# level and falling bit (else every flowing cell carries data 0). falls: whether it falls into open
+# air below (else it spreads only onto cells standing on a colliding block). cells_most: the cells
+# one disturbance may lay. stands: data bits that make a still or flowing cell of the row a variant
+# that sits still, feeding no flow and taking none. seeks: how far a sheet looks for a drop. It
+# spreads only toward the nearest within that many blocks, every way where none lies so near (0 or
+# left out: every way, always; flow.rs). On the official server (103-473, ticks of 40.5 ms), water
+# takes 4 ticks at an air cell beside a still one and for a cover under a flowing one. It takes 7
+# ticks at an air cell beside a flowing one, falling or sideways, and at a flowing cell. Falls: lava
+# median 3.0 s, q05 1.74, q95 4.57, least 1.54. Plasma median 2.7, q05 1.62, q95 4.33. Chocolate
+# median 1.17, q05 0.85, q95 1.58. trvd draws each evenly from about the least, its middle at the
+# median; the official law is unknown. seeks 4 fits best, as Minecraft's slope search does.
+# Re-flowed on official ground, every biome's lava, plasma or water tops nearer the official share
+# of columns with 4 than spreading every way. The Sundered Uplands' and the Lost Isles' water still
+# overflows with 4, so some other rule of theirs is still unmeasured.
 liquids:
-  water:     {still: 19, flowing: 65, sources: [66], reach: 8, step_ms: [160, 160],   flow_step_ms: [280, 280], levels: true,  falls: true,  seeks: 4, src: "OBSERVED aw (header, seeks); WIKI reach"}
-  lava:      {still: 67, flowing: 69, sources: [],   reach: 8, step_ms: [1500, 4500], levels: true,  falls: true,  seeks: 4, src: "OBSERVED aw (header, seeks); WIKI 8 blocks"}
-  plasma:    {still: 70, flowing: 71, sources: [72], reach: 8, step_ms: [1500, 4500], levels: true,  falls: true,  seeks: 4, src: "OBSERVED aw (header, seeks), as lava"}
-  chocolate: {still: 80, flowing: 81, sources: [82], reach: 8, step_ms: [800, 1600],  levels: true,  falls: true,  stands: 0x20, src: "OBSERVED aw (header); WIKI 8 blocks; ours that honey (bit 5, FACT FUN_1406d5470) stands, as no flow keeps the bit"}
-  acid:      {still: 83, flowing: 84, sources: [85], reach: 1, step_ms: [500, 500],   levels: false, falls: false, cells_most: 256, src: "OBSERVED 103-463 Hydrakken: one ring, growth by the two-source rule, every acid cell's data bits 0, no 84 below a source; ours the shipped 500 ms and 256 cells"}
-  balefire:  {still: 86, flowing: 87, sources: [],   reach: 8, step_ms: [1500, 4500], levels: true,  falls: true,  seeks: 4, src: "ours: as lava, no sample"}
-  milk:      {still: 95, flowing: 96, sources: [97], reach: 8, step_ms: [730, 730],   flow_step_ms: [860, 860], levels: true,  falls: true,  src: "OBSERVED the caves' milk puts, about 0.73 s a step sideways and 0.86 s falling (gap-2-8 §5.3); ours the rest, as water; no mesher pair in the exe's list, so its look is UNKNOWN"}
-# What a body whose box meets a liquid's cell is given (libretrv_world::liquids): each liquid type's enter and stay hooks,
-# its vtable +0x28 and +0x30, which component 0x26 runs when the box first meets the cell and every second while it does
-# (FACT 103-457 FUN_1408f7070, FUN_1408f6da0, DAT_141364100), each started by no one where the body may take it (FACT,
-# `FUN_1406bbd80` then `FUN_1406c2720` with no caster). kinds: the cells' kinds; player: a player's; npc: a mob's (entity
-# kind 0x2C), none where left out; variant: a value holding `bits` gives these instead.
+  water:     {still: 19, flowing: 65, sources: [66], reach: 8, step_ms: [160, 160],   flow_step_ms: [280, 280], levels: true,  falls: true,  seeks: 4, src: "seen in aw (header, seeks); the wiki: reach"}
+  lava:      {still: 67, flowing: 69, sources: [],   reach: 8, step_ms: [1500, 4500], levels: true,  falls: true,  seeks: 4, src: "seen in aw (header, seeks); the wiki: 8 blocks"}
+  plasma:    {still: 70, flowing: 71, sources: [72], reach: 8, step_ms: [1500, 4500], levels: true,  falls: true,  seeks: 4, src: "seen in aw (header, seeks), as lava"}
+  chocolate: {still: 80, flowing: 81, sources: [82], reach: 8, step_ms: [800, 1600],  levels: true,  falls: true,  stands: 0x20, src: "seen in aw (header); the wiki: 8 blocks; chosen here: that honey (bit 5, FUN_1406d5470) stands, as no flow keeps the bit"}
+  acid:      {still: 83, flowing: 84, sources: [85], reach: 1, step_ms: [500, 500],   levels: false, falls: false, cells_most: 256, src: "seen 103-463 Hydrakken: one ring, growth by the two-source rule, every acid cell's data bits 0, no 84 below a source; the shipped 500 ms and 256 cells chosen here"}
+  balefire:  {still: 86, flowing: 87, sources: [],   reach: 8, step_ms: [1500, 4500], levels: true,  falls: true,  seeks: 4, src: "chosen here: as lava, no sample"}
+  milk:      {still: 95, flowing: 96, sources: [97], reach: 8, step_ms: [730, 730],   flow_step_ms: [860, 860], levels: true,  falls: true,  src: "seen in the caves' milk puts, about 0.73 s a step sideways and 0.86 s falling; the rest chosen here, as water; no mesher pair in the exe's list, so its look is unknown"}
+# What a body whose box meets a liquid's cell is given (libretrv_world::liquids). Each liquid type
+# has enter and stay hooks, its vtable +0x28 and +0x30. Component 0x26 runs them when the box first
+# meets the cell and every second while it does (103-457 FUN_1408f7070, FUN_1408f6da0,
+# DAT_141364100). Each is started by no one where the body may take it (`FUN_1406bbd80` then
+# `FUN_1406c2720` with no caster). kinds: the cells' kinds. player: a player's. npc: a mob's (entity
+# kind 0x2C), none where left out. variant: a value holding `bits` gives these instead. src: the
+# exe, a capture ("seen"), or a choice made here.
 contact:
-  lava:      {kinds: [67, 69], player: abilities/environment/lava_damage, npc: abilities/environment/lava_damage_npc, src: "FACT FUN_14055ca00, the hook of two types"}
-  balefire:  {kinds: [86, 87], player: abilities/environment/balefire_damage, npc: abilities/environment/balefire_damage_npc, src: "FACT FUN_14055ca00: balefire for kinds 0x56 and 0x57"}
-  chocolate: {kinds: [80, 81], player: abilities/environment/chocolate_slow, npc: abilities/environment/chocolate_slow_npc, variant: {bits: 32, player: abilities/environment/honey_slow, npc: abilities/environment/honey_slow_npc}, src: "FACT FUN_140557010: honey by the in-client word's bit 13, the value's bit 5"}
-  plasma:    {kinds: [70, 71], player: abilities/environment/plasma_damage, npc: abilities/environment/plasma_damage, src: "FACT FUN_1405618d0: players and mobs alone"}
-  milk:      {kinds: [95, 96], player: abilities/environment/milk_effect_player, npc: abilities/environment/milk_effect_npc, src: "FACT FUN_14055dd70; INFERRED both kinds, as lava's hook serves its flowing kind"}
-  painwater: {kinds: [68], player: abilities/environment/painwater_damage, src: "FACT FUN_14055fa80 (vtable slots 49 and 50): players alone"}
-  painlava:  {kinds: [73], player: abilities/environment/painlava_damage, src: "FACT FUN_14055f950: players alone"}
-budget: {evals_per_tick: 512, writes_per_tick: 64, queue_most: 16384, cells_most: 4096, layer_most: 65536, src: ours}
+  lava:      {kinds: [67, 69], player: abilities/environment/lava_damage, npc: abilities/environment/lava_damage_npc, src: "FUN_14055ca00, the hook of two types"}
+  balefire:  {kinds: [86, 87], player: abilities/environment/balefire_damage, npc: abilities/environment/balefire_damage_npc, src: "FUN_14055ca00: balefire for kinds 0x56 and 0x57"}
+  chocolate: {kinds: [80, 81], player: abilities/environment/chocolate_slow, npc: abilities/environment/chocolate_slow_npc, variant: {bits: 32, player: abilities/environment/honey_slow, npc: abilities/environment/honey_slow_npc}, src: "FUN_140557010: honey by the in-client word's bit 13, the value's bit 5"}
+  plasma:    {kinds: [70, 71], player: abilities/environment/plasma_damage, npc: abilities/environment/plasma_damage, src: "FUN_1405618d0: players and mobs alone"}
+  milk:      {kinds: [95, 96], player: abilities/environment/milk_effect_player, npc: abilities/environment/milk_effect_npc, src: "FUN_14055dd70; inferred both kinds, as lava's hook serves its flowing kind"}
+  painwater: {kinds: [68], player: abilities/environment/painwater_damage, src: "FUN_14055fa80 (vtable slots 49 and 50): players alone"}
+  painlava:  {kinds: [73], player: abilities/environment/painlava_damage, src: "FUN_14055f950: players alone"}
+budget: {evals_per_tick: 512, writes_per_tick: 64, queue_most: 16384, cells_most: 4096, layer_most: 65536, src: chosen here}

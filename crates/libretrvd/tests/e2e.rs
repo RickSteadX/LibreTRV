@@ -1,23 +1,5 @@
 //! End to end: the headless test client (libretrv-client) against trvd in-process, on loopback
 //! with OS-assigned ports and made-up framing keys.
-//!
-//! Each test drives the real client through trvd's AS, world and map-data roles and checks
-//! the outcome on both sides: what the client reached (its stage trace and events) and what
-//! trvd reports over the admin socket. The conversation these tests walk through is written
-//! down step by step in docs/flows.md; [`login_reaches_in_game`] checks it message by message as
-//! the client recorded it, and [`the_wire_framing_matches_docs_flows`] frame by frame as it
-//! crossed the wire.
-//!
-//! Some tests put a [`Tap`] between client and trvd: it records the conversation (the session
-//! tokens a test needs to know) and can change a message on the way, which is the only way to
-//! make an unmodified client present a wrong token ([`wrong_token_refused`]).
-//!
-//! The world side runs on libretrv-world, hosted in trvd: [`class_switch_all_classes`] switches
-//! through every class with a known wire number and restarts trvd on the same database file,
-//! and [`a_silent_p1_like_client_stays_connected`] holds trvd to its idle policy.
-//!
-//! Every value is obviously fake: Glyph account ids from `900_000_000_001_000` up, placeholder
-//! emails under `example.invalid`, tickets minted by libretrv-codec.
 
 mod support;
 
@@ -120,10 +102,7 @@ async fn login_reaches_in_game() {
     assert_eq!(session.world_id(), Some(protocol::wire_world_id(hub.id)));
     assert_eq!(session.world_kind(), Some(10));
 
-    // The conversation, connection by connection (docs/flows.md). The client marks itself online
-    // when NM_RECV_LOGIN arrives and asks for its global chat channel when NM_USERNAME does; trvd's
-    // answers, the online line and the channel's confirmation, the last two NET_NMs, may still be
-    // on their way when the client is in game.
+    // The conversation, connection by connection.
     use FrameKind::{Deflated, LoginPair, Plain, RawPair};
     assert_eq!(
         conversation(trace, Conn::As, true),
@@ -196,8 +175,8 @@ async fn login_reaches_in_game() {
             ("WORLD_MAP_DATA", Plain)
         ])
     );
-    // Across the connections, the entry in S1's order (login §4.1): WORLD_DATA, then the map
-    // data, then WORLD_READY.
+    // Across the connections, the entry in S1's order: WORLD_DATA, then the map data, then
+    // WORLD_READY.
     let received: Vec<_> = trace
         .stages
         .iter()
@@ -245,10 +224,10 @@ fn frames(expected: &[(Flag, &[&str])]) -> Vec<(Flag, Vec<String>)> {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_wire_framing_matches_docs_flows() {
-    // The frames as they cross the wire, seen from the server's side through a tap: flags, the
-    // padding-only leads of the login and raw pairs, trvd's messages one per frame except the
-    // AS's NET_NM groups and the world entry's, which share frames (docs/flows.md, the frame
-    // table and sections 1 to 3).
+    // The frames as they cross the wire, seen from the server's side through a tap: flags, and
+    // the padding-only leads of the login and raw pairs. Then trvd's messages, one per frame
+    // except the AS's NET_NM groups and the world entry's, which share frames (the frame table
+    // and sections 1 to 3).
     let harness = Harness::start().await;
     let glyph = 900_000_000_001_003;
     harness.allow_and_skip(glyph, "Framed").await;
@@ -316,7 +295,7 @@ async fn the_wire_framing_matches_docs_flows() {
     assert_eq!(
         tap.framing(Leg::World, Dir::ToClient),
         frames(&[
-            // The world server compresses every frame from its ack on, as in S1 (login section 4.1).
+            // The world server compresses every frame from its ack on, as in the S1 login.
             (Deflated, &["WORLD_HANDSHAKE_ACK"]),
             (Deflated, &["WORLD_PRE_CHALLENGE"]),
             (Deflated, &["WORLD_LOGIN_FINISHED"]),
@@ -460,7 +439,7 @@ async fn wrong_token_refused() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_negative_client_constant_still_logs_in() {
+async fn negative_constant_logs_in() {
     // The client constant (AUTH_LOGIN field 3, WORLD_LOGIN field 4) lost its wire and width to
     // redaction. trvd never reads it, so one the schema's u64 cannot hold, here a negative
     // zigzag value, refuses nothing.
@@ -498,7 +477,7 @@ async fn a_negative_client_constant_still_logs_in() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_silent_p1_like_client_stays_connected() {
+async fn silent_client_stays_connected() {
     // trvd's own defaults, with the keepalive and dead-peer timers scaled down; in particular
     // there is no client-silence limit (`timeouts.idle`).
     let keepalive = Duration::from_millis(200);
@@ -656,7 +635,7 @@ async fn class_switch_all_classes() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_replaced_class_table_maps_the_numbers() {
+async fn replaced_class_table_maps() {
     // The class table is one replaceable value: with another numbering (another build's enum),
     // the client's number 1 names whatever class the table says, and only listed numbers work.
     let content = libretrvd::world::tables::placeholder();

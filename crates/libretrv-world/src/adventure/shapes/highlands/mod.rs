@@ -1,14 +1,5 @@
-//! The highlands family's shapes (design wg2 section 5, survey-highlands section 4): two paths
+//! The highlands family's shapes: two paths
 //! that share a palette and nothing else.
-//! - `rolling_band` ([`rolling`]), the Medieval Highlands (biome/highlands02, the Novice
-//!   highlands): smooth rolling ground, skewed up, over a flat-floored cave band at y 72 to 90
-//!   that regions switch on and off, its roof held under the surface.
-//! - `hexfjord` ([`fjord`]), Frigga's Fjord (biome/highlands_oxbow): a flat plain at 110 to 112,
-//!   uplands of flat-topped hexagonal columns whose offsets grow with their height, and rivers
-//!   at a fixed water level in vaulted channels, tunnels under the uplands.
-//!
-//! Both take the soil tree (grass one cell, dirt to the tree's depth, stone), no wedge (their
-//! stone is 3:0 already) and no tunnels.
 
 mod fjord;
 mod rolling;
@@ -67,8 +58,7 @@ impl Ground {
     }
 
     /// The column `at`'s cells under its top: grass, the tree's dirt, stone; a bed under its
-    /// liquid shows its dirt, dry ground under the sea's level its stone, as the legacy ground's
-    /// (OBSERVED, docs/worldgen.md section 6).
+    /// liquid shows its dirt, dry ground under the sea's level its stone, as the legacy ground's.
     fn layers(&self, at: &ComposeAt<'_, '_>) -> Layers {
         let (height, depth) = (at.height, self.depth(at.x, at.z));
         if height < at.water {
@@ -80,9 +70,9 @@ impl Ground {
         }
     }
 
-    /// The cells of a river's bed at `height`, carved down from a top at `uncarved`: dirt down to
-    /// `deep + 1` (OBSERVED: the shallow beds are dirt to y 101, survey-highlands 2.2), or as deep
-    /// as the uncarved column's soil reaches; stone under it.
+    /// The cells of a river's bed at `height`, carved down from a top at `uncarved`. Dirt down to
+    /// `deep + 1` (the shallow beds are dirt to y 101), or as deep as the uncarved column's soil
+    /// reaches. Stone under it.
     fn carved(&self, x: i32, z: i32, uncarved: i32, height: i32, deep: i32) -> Layers {
         let left = (self.depth(x, z) - (uncarved - height)).max(height - deep);
         if left > 0 {
@@ -93,7 +83,7 @@ impl Ground {
     }
 }
 
-/// `Σ weight · v_k(wavelength)` over `octaves` (`[weight, wavelength]`), octave `k` its own
+/// `Σ weight * v_k(wavelength)` over `octaves` (`[weight, wavelength]`), octave `k` its own
 /// lattice of `seed`'s value noise: the survey's fitted sums (amplitudes in blocks, not
 /// normalised).
 fn octaves(seed: u64, octaves: &[[f64; 2]], x: f64, z: f64) -> f64 {

@@ -25,7 +25,7 @@ const RED: &str = "item/gem/small/zq_red_t3";
 const SWAP: &str = "item/gem/large/zq_blue_swap_t110";
 const AUGMENT: &str = "abilities/gems/zq_swap";
 
-/// The bag's registry index (0x196, FACT).
+/// The bag's registry index (0x196).
 const BAG: i64 = 203;
 
 fn gem_def(path: &str, tier: i64, colour: i64, augments: &[&str]) -> ItemDef {
@@ -149,7 +149,7 @@ fn alice_and_bob(t: &mut Harness) -> (libretrv_world::EntityId, usize) {
 }
 
 #[test]
-fn a_socketed_gem_moves_adds_its_stats_and_power_rank_and_comes_back() {
+fn socketed_gem_adds_stats() {
     let mut t = harness();
     let (alice, block) = alice_and_bob(&mut t);
     let before = t.registry.power_rank(SessionId(1)).unwrap();
@@ -231,7 +231,7 @@ fn a_socketed_gem_moves_adds_its_stats_and_power_rank_and_comes_back() {
 }
 
 #[test]
-fn refused_gems_change_nothing_and_a_gem_not_kept_is_destroyed() {
+fn refused_gem_changes_nothing() {
     let mut t = harness();
     let (_, block) = alice_and_bob(&mut t);
     let held = t.registry.inventory(SessionId(1)).unwrap().clone();
@@ -285,7 +285,7 @@ fn refused_gems_change_nothing_and_a_gem_not_kept_is_destroyed() {
 /// A socketed gem trashed from its slot (`TrashItem` on the gems) takes its stats and power rank
 /// with it, as a removal does.
 #[test]
-fn a_gem_trashed_from_its_slot_takes_its_stats() {
+fn trashed_gem_takes_stats() {
     let mut t = harness();
     let (_, block) = alice_and_bob(&mut t);
     let stood = |t: &Harness| {
@@ -311,10 +311,10 @@ fn a_gem_trashed_from_its_slot_takes_its_stats() {
     assert_eq!(stood(&t), before);
 }
 
-/// An empowered gem, bound to no class (0x2D2 f2 −1), is worn once socketed
+/// An empowered gem, bound to no class (0x2D2 f2 -1), is worn once socketed
 /// (`Registry::class_gems`), which the engine runs when its power is ready.
 #[test]
-fn an_empowered_all_class_gem_socketed_is_worn() {
+fn empowered_gem_is_worn() {
     let mut t = harness();
     alice_and_bob(&mut t);
     assert!(t.registry.class_gems(SessionId(1)).is_empty());

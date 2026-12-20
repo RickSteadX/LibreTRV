@@ -1,15 +1,6 @@
-//! The sea dragon's and Flakbeard's ground (`flood_dragonlair`, zones 8 and 7; notes/water/plan.md
-//! D9a, notes/water/gen-flood-dragonlair.md sections 4 and 9): a flat sea floor at 61 to 65 under
-//! the Drowned World's sea, sand two deep, the soil tree's dirt under it, then stone. Nothing
-//! else: no land, plant, rock, cave or ore (OBSERVED, zone 8).
-//!
-//! Zone 7's WORLD_DATA names this biome's path (OBSERVED), so it reads this row, the isles' layers
-//! adding what they place at sea. The floor: the row's shares of each level, a noise cut at its
-//! quantiles; the world's floor cap picks the open or capped shares. INFERRED fit (the noise
-//! UNKNOWN, not a seedless exe simplex): the exe's simplex of 5 octaves at scale 112 with a world
-//! offset, whose autocorrelation and steps match the capture's (0.955 at lag 1 to 0.17 at 32; 92 %
-//! of the steps 0). Shared with the flood grounds ([`Pieces`]): the sea, and the border band, where
-//! the sand lies straight on the stone.
+//! The sea dragon's and Flakbeard's ground (`flood_dragonlair`, zones 8 and 7): a flat sea floor
+//! at 61 to 65 under
+//! the Drowned World's sea, sand two deep, the soil tree's dirt under it, then stone.
 
 use std::sync::Arc;
 
@@ -26,7 +17,7 @@ use super::Pieces;
 use crate::adventure::SAND_DEPTH;
 use crate::worldgen::mix;
 
-/// The salt of the floor noise's offset (ours).
+/// The salt of the floor noise's offset.
 const FLOOR: u64 = 0xF100_D1A1;
 
 /// A row's `params` block.
@@ -47,8 +38,8 @@ struct Params {
     _src: String,
 }
 
-/// The heights a floor's quantiles map to for `shares` of its levels from `base` up: each level
-/// from half a block under it to half over, so that the field rounds to it on its share and runs
+/// The heights a floor's quantiles map to for `shares` of its levels from `base` up. Each level
+/// runs from half a block under it to half over. So the field rounds to it on its share and runs
 /// on without a step.
 fn heights(base: f64, shares: &[f64]) -> Vec<(f64, f64)> {
     let total: f64 = shares.iter().sum();
@@ -134,7 +125,7 @@ impl Shape for Dragonlair {
     }
 
     /// Sand two deep, then the soil tree's dirt (the sand counts), then stone; in the band the
-    /// sand on the stone (OBSERVED, sections 4.3 and 4.4).
+    /// sand on the stone.
     fn compose(&self, at: &mut ComposeAt<'_, '_>) -> Layers {
         let (x, z, top) = (at.x, at.z, at.natural.height);
         let mut layers = Layers::plain(self.sand, self.sand, SAND_DEPTH, self.stone);
@@ -184,7 +175,7 @@ impl Shape for Dragonlair {
 
 #[cfg(test)]
 mod tests {
-    //! The dragon lairs' ground against the capture (D9a test 2; the fixture
+    //! The dragon lairs' ground against the capture (the fixture
     //! tests/fixtures/biome_acceptance/flood-dragonlair.yaml), and zone 7 on it.
 
     use crate::adventure::shapes::GroundCtx;
@@ -200,14 +191,13 @@ mod tests {
     use crate::worlds::{TierWorld, WorldKey, ZoneLevel};
     use crate::zones::Hex;
 
-    /// The sea's top (OBSERVED).
     const SEA: i32 = 100;
 
     /// The zones' keys: Flakbeard's (7) and the sea dragon's (8).
     const FLAKBEARD: &str = "adventure2/flood/flood_isletreasure_flakbeard";
     const DRAGON: &str = "adventure2/flood/flood_dragonlair";
 
-    /// The interior: this far inside the zone's border (the note's 24, section 4).
+    /// The interior: this far inside the zone's border (24 in the captures).
     const INTERIOR: f64 = 24.0;
 
     /// The index of the zone `key` of `g`.
@@ -339,8 +329,8 @@ mod tests {
     }
 
     #[test]
-    fn zone_7_stands_on_the_dragonlair_ground() {
-        // c6's world (OBSERVED seed, level 12): zone 7's WORLD_DATA names flood_dragonlair's
+    fn zone_7_uses_dragonlair_ground() {
+        // c6's world (captured seed, level 12): zone 7's WORLD_DATA names flood_dragonlair's
         // path, so its ground is that row's, one field with zone 8's.
         let key = WorldKey::of(crate::worlds::adventure2::DROWNED).unwrap();
         let world = TierWorld::adventure2(key, ZoneLevel::new(12).unwrap(), 2_832_657_604);

@@ -1,6 +1,6 @@
--- Schema version 43 (operations): each account's item gains and losses, by prefab, as every
--- write of its held items nets them (`crate::ledger`). Kept for `store.item_log_days`, then pruned;
--- unlike wallet_ledger it is not append-only. Times are RFC 3339 UTC text.
+-- Schema version 43: each account's item gains and losses, by prefab, as every write of its held
+-- items nets them (`crate::ledger`). Kept for `store.item_log_days`, then pruned; unlike
+-- wallet_ledger it is not append-only. Times are RFC 3339 UTC text.
 CREATE TABLE item_ledger (
     id         INTEGER PRIMARY KEY AUTOINCREMENT,
     account_id INTEGER NOT NULL REFERENCES accounts (id),

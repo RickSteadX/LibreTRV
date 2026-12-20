@@ -1,15 +1,6 @@
 //! Invite and setup codes as an admin hands them out, made to be typed in the game's name box:
-//! that box takes at most 19 characters of `A-Za-z0-9_` (FACT, 103-457: the name prompt
-//! `FUN_1400fbe70` sets `SET_RESTRICTION` "A-Za-z0-9_" and `SET_MAX_INPUT_SIZE` 19). A code is
-//! [`CODE_CHARS`] characters of [`ALPHABET`], digits and capitals without the ones read alike
-//! (0 O, 1 I L, U V), some 48 random bits, shown as two groups of five (`7KQ2M-9XD4R`). A typed
-//! code is read without regard to case, dashes, spaces or underscores, and stored and looked up
-//! only as the SHA-256 of that reading ([`libretrv_store::auth::digest`]). The 16-character
-//! Crockford codes of the first build still read ([`read`]).
-//!
-//! A redeem code, typed after `/redeem`, is made the same way or chosen by its admin (a word, as the
-//! official codes were); it reads as its letters and digits in upper case, dashes, spaces and
-//! underscores aside ([`redeem_digest`]), so a made one reads as [`read`] reads it.
+//! that box takes at most 19 characters of `A-Za-z0-9_` (103-457: the name prompt
+//! `FUN_1400fbe70` sets `SET_RESTRICTION` "A-Za-z0-9_" and `SET_MAX_INPUT_SIZE` 19).
 
 use zeroize::Zeroizing;
 
@@ -95,10 +86,10 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_code_fits_the_name_box_and_reads_back_as_typed_there() {
+    fn code_fits_name_box() {
         for _ in 0..64 {
             let code = new_code().unwrap();
-            // What the box keeps of it: letters, digits and underscores, 19 at most (FACT).
+            // What the box keeps of it: letters, digits and underscores, 19 at most.
             let typed: String = code.chars().filter(char::is_ascii_alphanumeric).collect();
             assert!(typed.len() <= 19, "{code}");
             assert!(

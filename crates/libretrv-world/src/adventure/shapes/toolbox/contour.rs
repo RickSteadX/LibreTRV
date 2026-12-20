@@ -1,11 +1,10 @@
-//! The distance to a noise's zero line, `|n| / |∇n|` (design wg2 3.14): the surveys that give
+//! The distance to a noise's zero line, `|n| / |grad n|`: the surveys that give
 //! rivers, channels and ridges as bands along a field's zero contour (oxbow rivers, dragon
-//! channels and ridges). The frontier02 ridges and the spires rivers keep their own fitted forms in
-//! their families.
+//! channels and ridges).
 
 /// The distance from a point to the zero line of a smooth field whose value there is `n` and
-/// gradient `gradient` (per block): `|n| / |∇n|`, exact for a plane and close near the line;
-/// infinite where the field is flat and not 0.
+/// gradient `gradient` (per block): `|n| / |grad n|`. It is exact for a plane and close near the
+/// line. It is infinite where the field is flat and not 0.
 pub(crate) fn distance(n: f64, gradient: [f64; 2]) -> f64 {
     let slope = (gradient[0] * gradient[0] + gradient[1] * gradient[1]).sqrt();
     if n == 0.0 {
@@ -30,7 +29,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn it_gives_the_distance_to_a_lines_and_a_circles_zero() {
+    fn distance_to_line_and_circle() {
         // A plane at any slope: exact.
         let plane = |x: f64, z: f64| 0.03 * (x - 10.0) - 0.04 * (z + 5.0);
         assert!((distance_of(plane, 10.0 + 40.0, -5.0) - 24.0).abs() < 1e-9);

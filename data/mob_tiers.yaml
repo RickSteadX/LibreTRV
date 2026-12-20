@@ -1,128 +1,92 @@
 # A tiered mob's strength by its zone level, its role and its prefab (libretrv_world::mobs::TierStats).
-# Each value with its source: FACT (exe or install 103-457), OBSERVED (the captures, game-wide values only),
-# INFERRED or ours. No file or exe table holds any of it (FACT: the only modifier scaling of mobs is Delve depth); the
-# aw capture holds the official births at zone levels 0 to 10 and 13, the goldens at 0, 3, 5 and 12.
-#
-# A mob's health (stat 2, MaxHealth) = its level's health x (its prefab's health + its role's health_add); its stat
-# 12 (outgoing) = its level's outgoing x its prefab's damage x its role's damage (OBSERVED: health factors add, a
-# robot cannon of 0.75 as a mini boss 2.55, 2 of 2; damage factors multiply). Its stats 0 and 1 (physical = spell),
-# 6 (stability) and 40 (Dark) are its level's alone. Its birth tells all of them (0x0E f0), Dark where it is not 0.
 
 # One row a zone level, 0 Novice to 15 Uber 12, each the mode of the level's ordinary mobs' births (0x56 f10 the
 # level on every tiered birth).
 # - health: the ordinary mob's MaxHealth. Level 11 (no capture) takes the geometric mean of 10 and 12; levels 14 and
-#   15 carry on 12 to 13's x1.5 a level (INFERRED).
-# - outgoing: stat 12, which scales the mob's every hit (FACT FUN_1408bfb90); 11, 14 and 15 as health (INFERRED).
-# - stability: stat 6, which takes from a knockback: a step, not a fit (OBSERVED 123 at 7 and 8, 212 from 9 to 13);
-#   11, 14 and 15 take 212 (INFERRED).
-# - physical: stats 0 and 1, physical and spell damage, the same (OBSERVED: 6 at 0, 12 from 1 on).
-# - dark: stat 40, Dark, which the hit's light factor sets against the player's Light (FACT FUN_140931e50). No mob
-#   up to level 12 carries any (OBSERVED: none in the aw capture to 10 nor in 4,806 golden births to 12). Level 13's
-#   7,620 is OBSERVED (163 births; older ones 1 % more, cause UNKNOWN; quest bosses 7 or 8 % more, the roles' `dark`), 3.586 times the level's
-#   Light minimum (FACT DAT_1411692b0, 2,125); 14 and 15 take that ratio of theirs, 6,100 and 10,000 (INFERRED).
+#   15 carry on 12 to 13's x1.5 a level.
+# - outgoing: stat 12, which scales the mob's every hit (FUN_1408bfb90); 11, 14 and 15 as health.
+# - stability: stat 6, which takes from a knockback: a step, not a fit (123 at 7 and 8, 212 from 9 to 13);
+#   11, 14 and 15 take 212.
+# - physical: stats 0 and 1, physical and spell damage, the same (6 at 0, 12 from 1 on).
+# - dark: stat 40, Dark, which the hit's light factor sets against the player's Light
+#   (FUN_140931e50). No mob up to level 12 carries any. Level 13's is 7,620; older mobs carry 1 %
+#   more for an unknown cause, and quest bosses 7 or 8 % more (the roles' `dark`). It's 3.586 times
+#   the level's Light minimum (DAT_1411692b0, 2,125). Levels 14 and 15 take that ratio of theirs,
+#   6,100 and 10,000.
 levels:
-  - {level: 0, health: 1100, outgoing: 0.95, stability: 5, physical: 6, dark: 0, source: "OBSERVED, 362 births (aw) and 164 (goldens)"}
-  - {level: 1, health: 3794, outgoing: 1.5, stability: 26, physical: 12, dark: 0, source: "OBSERVED, 338 births (aw)"}
-  - {level: 2, health: 5480, outgoing: 5.52, stability: 41, physical: 12, dark: 0, source: "OBSERVED, 409 births (aw)"}
-  - {level: 3, health: 8794, outgoing: 7.56, stability: 56, physical: 12, dark: 0, source: "OBSERVED, 258 births (aw) and 36 (goldens)"}
-  - {level: 4, health: 12500, outgoing: 17.3, stability: 71, physical: 12, dark: 0, source: "OBSERVED, 329 births (aw)"}
-  - {level: 5, health: 20000, outgoing: 32.5, stability: 86, physical: 12, dark: 0, source: "OBSERVED, 439 births (aw) and 119 (goldens)"}
-  - {level: 6, health: 40000, outgoing: 57.24, stability: 101, physical: 12, dark: 0, source: "OBSERVED, 334 births (aw)"}
-  - {level: 7, health: 93000, outgoing: 130, stability: 123, physical: 12, dark: 0, source: "OBSERVED, 371 births (aw)"}
-  - {level: 8, health: 250000, outgoing: 180, stability: 123, physical: 12, dark: 0, source: "OBSERVED, 496 births (aw)"}
-  - {level: 9, health: 450000, outgoing: 415, stability: 212, physical: 12, dark: 0, source: "OBSERVED, 458 births (aw)"}
-  - {level: 10, health: 1125000, outgoing: 1000, stability: 212, physical: 12, dark: 0, source: "OBSERVED, 961 births (aw)"}
-  - {level: 11, health: 3824000, outgoing: 2449, stability: 212, physical: 12, dark: 0, source: "INFERRED: health and outgoing the geometric mean of 10 and 12, stability the step's, no Dark below 13"}
-  - {level: 12, health: 13000000, outgoing: 6000, stability: 212, physical: 12, dark: 0, source: "OBSERVED, 268 births (goldens)"}
-  - {level: 13, health: 19500000, outgoing: 9000, stability: 212, physical: 12, dark: 7620, source: "OBSERVED, 190 births (aw)"}
-  - {level: 14, health: 29250000, outgoing: 13500, stability: 212, physical: 12, dark: 21875, source: "INFERRED: health and outgoing x1.5 a level as from 12 to 13, stability the step's, Dark 3.586 x the level's Light minimum"}
-  - {level: 15, health: 43875000, outgoing: 20250, stability: 212, physical: 12, dark: 35860, source: "INFERRED: health and outgoing x1.5 a level as from 12 to 13, stability the step's, Dark 3.586 x the level's Light minimum"}
+  - {level: 0, health: 1100, outgoing: 0.95, stability: 5, physical: 6, dark: 0, source: "seen in 362 births (aw) and 164 (goldens)"}
+  - {level: 1, health: 3794, outgoing: 1.5, stability: 26, physical: 12, dark: 0, source: "seen in 338 births (aw)"}
+  - {level: 2, health: 5480, outgoing: 5.52, stability: 41, physical: 12, dark: 0, source: "seen in 409 births (aw)"}
+  - {level: 3, health: 8794, outgoing: 7.56, stability: 56, physical: 12, dark: 0, source: "seen in 258 births (aw) and 36 (goldens)"}
+  - {level: 4, health: 12500, outgoing: 17.3, stability: 71, physical: 12, dark: 0, source: "seen in 329 births (aw)"}
+  - {level: 5, health: 20000, outgoing: 32.5, stability: 86, physical: 12, dark: 0, source: "seen in 439 births (aw) and 119 (goldens)"}
+  - {level: 6, health: 40000, outgoing: 57.24, stability: 101, physical: 12, dark: 0, source: "seen in 334 births (aw)"}
+  - {level: 7, health: 93000, outgoing: 130, stability: 123, physical: 12, dark: 0, source: "seen in 371 births (aw)"}
+  - {level: 8, health: 250000, outgoing: 180, stability: 123, physical: 12, dark: 0, source: "seen in 496 births (aw)"}
+  - {level: 9, health: 450000, outgoing: 415, stability: 212, physical: 12, dark: 0, source: "seen in 458 births (aw)"}
+  - {level: 10, health: 1125000, outgoing: 1000, stability: 212, physical: 12, dark: 0, source: "seen in 961 births (aw)"}
+  - {level: 11, health: 3824000, outgoing: 2449, stability: 212, physical: 12, dark: 0, source: "inferred: health and outgoing the geometric mean of 10 and 12, stability the step's, no Dark below 13"}
+  - {level: 12, health: 13000000, outgoing: 6000, stability: 212, physical: 12, dark: 0, source: "seen in 268 births (goldens)"}
+  - {level: 13, health: 19500000, outgoing: 9000, stability: 212, physical: 12, dark: 7620, source: "seen in 190 births (aw)"}
+  - {level: 14, health: 29250000, outgoing: 13500, stability: 212, physical: 12, dark: 21875, source: "inferred: health and outgoing x1.5 a level as from 12 to 13, stability the step's, Dark 3.586 x the level's Light minimum"}
+  - {level: 15, health: 43875000, outgoing: 20250, stability: 212, physical: 12, dark: 35860, source: "inferred: health and outgoing x1.5 a level as from 12 to 13, stability the step's, Dark 3.586 x the level's Light minimum"}
 
 # A role's factors (libretrv_world::mobs::MobRole): what it adds to its prefab's health factor and what it multiplies its
-# stat 12 by. OBSERVED, each the birth's value over the level's ordinary mob's, the same at every level where it was
-# seen. `dark` multiplies its level's Dark (1 where left out): OBSERVED at level 13 (aw), x1.07 on 8 of 8 births tagged
-# as a quest's (lair and mini bosses, quest elites) and x1.08 on 5 of 5 with one more tag (large-dungeon bosses among
-# them); INFERRED per role from those tags, which the capture masks. Which spawn gets which role is trvd's (libretrv_world::mobs::MobRole); the official server's
-# table was not found (UNKNOWN, a capture settles its source).
+# stat 12 by.
 roles:
-  normal: {health_add: 0, damage: 1, source: "OBSERVED: an ordinary mob, 4,016 births at 4 to 13 and every one at 0 to 3 (aw), about 170 at 0, 3, 5 and 12 (goldens)"}
-  wave: {health_add: 0, damage: 0.5, source: "OBSERVED: a lair or assault wave's mob, 25 births at 0, 3, 5 and 12 (goldens), 7 at 4 to 13 (aw)"}
-  mini_boss: {health_add: 1.8, damage: 0.85, dark: 1.07, source: "OBSERVED: a lair mini boss or a quest elite, 3 births at 0, 5 and 12 (goldens), 121 at 4 to 13 (aw); the robot cannon's 2.55 = 0.75 + 1.8"}
-  boss: {health_add: 2.8, damage: 1.1, dark: 1.07, source: "OBSERVED: a lair's boss, 10 births at 0, 5 and 12 (goldens), 107 at 4 to 13 (aw)"}
-  dungeon_boss: {health_add: 4.8, damage: 1.2, dark: 1.08, source: "OBSERVED: a large dungeon's boss, 2 births at 12 (goldens), 25 at 4 to 13 (aw)"}
-  world_boss: {health_add: 2.8, damage: 0.85, source: "OBSERVED: a world boss, 2 births at 5 and 12 (goldens), 116 at 4 to 13 (aw)"}
-  clone: {health_add: 1.0, damage: 1.25, source: "OBSERVED: a boss's clone (spawnclonemultiple), 3 births at 12"}
-  elite: {health_add: 1.0, damage: 1.25, source: "OBSERVED: the shadow invasion's shadow_knight (FACT tag elite), 182 births at 0 to 13 (aw)"}
-  boss_minion: {health_add: 2.0, damage: 0.6, source: "OBSERVED: a large dungeon boss's adds (tags quest boss minion), pirate_cannoneer x2 at 3.0 / 0.6 (DW L12); the robot cannons' 2.75 / 0.6 = 0.75 + 2.0 fits"}
+  normal: {health_add: 0, damage: 1, source: "seen: an ordinary mob, 4,016 births at 4 to 13 and every one at 0 to 3 (aw), about 170 at 0, 3, 5 and 12 (goldens)"}
+  wave: {health_add: 0, damage: 0.5, source: "seen: a lair or assault wave's mob, 25 births at 0, 3, 5 and 12 (goldens), 7 at 4 to 13 (aw)"}
+  mini_boss: {health_add: 1.8, damage: 0.85, dark: 1.07, source: "seen: a lair mini boss or a quest elite, 3 births at 0, 5 and 12 (goldens), 121 at 4 to 13 (aw); the robot cannon's 2.55 = 0.75 + 1.8"}
+  boss: {health_add: 2.8, damage: 1.1, dark: 1.07, source: "seen: a lair's boss, 10 births at 0, 5 and 12 (goldens), 107 at 4 to 13 (aw)"}
+  dungeon_boss: {health_add: 4.8, damage: 1.2, dark: 1.08, source: "seen: a large dungeon's boss, 2 births at 12 (goldens), 25 at 4 to 13 (aw)"}
+  world_boss: {health_add: 2.8, damage: 0.85, source: "seen: a world boss, 2 births at 5 and 12 (goldens), 116 at 4 to 13 (aw)"}
+  clone: {health_add: 1.0, damage: 1.25, source: "seen: a boss's clone (spawnclonemultiple), 3 births at 12"}
+  elite: {health_add: 1.0, damage: 1.25, source: "seen: the shadow invasion's shadow_knight (tag elite), 182 births at 0 to 13 (aw)"}
+  boss_minion: {health_add: 2.0, damage: 0.6, source: "seen: a large dungeon boss's adds (tags quest boss minion), pirate_cannoneer x2 at 3.0 / 0.6 (DW L12); the robot cannons' 2.75 / 0.6 = 0.75 + 2.0 fits"}
 
 # A prefab's factors, the first row that fits a mob's prefab (by its path, `*` any text, or by its behaviour host's
 # class, 0xDE f0); every other prefab's are 1 and 1. `untiered` takes the level 0 row whatever the world's level.
 # The robot cannons as quest minions (2.75 and 0.6, 2 births) are shooters of the `boss_minion` role.
 prefabs:
-  - {prefab: "npc/affix_chicken_shadow", health: 1, damage: 1, source: "OBSERVED: an affix's summon at an ordinary mob's numbers, 10 births at 13 (aw)"}
-  - {prefab: "npc/affix_fae_shadow_caster", health: 1, damage: 1, source: "OBSERVED: as the chicken, a shooter at 1, 1 birth at 13 (aw)"}
-  - {prefab: "npc/affix_*", health: 0.4, damage: 0.35, source: "OBSERVED: an affix's summon, 5 births at 12 and 3 at 4 to 13 (aw)"}
-  - {prefab: "npc/*caterpillar*small*", health: 0.25, damage: 0.6, source: "OBSERVED: a large caterpillar's split, 4 births at 5 (goldens) and 10 at 4 to 13 (aw)"}
-  - {prefab: "npc/turkey*", health: 2.8, damage: 0.6, source: "OBSERVED: the Turkeytopia turkeys, 40 births at 8 to 13 (aw), drawn 1.5 times as large"}
-  - {prefab: "npc/giant_shadow", health: 3.8, damage: 1.1, source: "ours: WIKI 'similar in strength to bosses', a lair boss's numbers (1 + 2.8, 1.1); no capture holds one"}
-  - {prefab: "npc/giantlands/biped_golem_ashen_basic", health: 4.5, source: "OBSERVED: 134 births at 10 and 13 (aw)"}
-  - {prefab: "npc/giantlands/biped_golem_ashen_caster", health: 3.5, source: "OBSERVED: 102 births at 10 and 13 (aw), a shooter"}
-  - {prefab: "npc/giantlands/tripod_radiant", health: 3.5, source: "OBSERVED: 75 births at 10 and 13 (aw)"}
-  - {prefab: "npc/giantlands/hellbug_ashen", health: 6.0, source: "OBSERVED: 4 births at 10 and 13 (aw)"}
-  - {prefab: "npc/giantlands/giant_radiant_admiral", health: 4.5, source: "OBSERVED: 2 births at 10 and 13 (aw)"}
-  - {prefab: "npc/giantlands/pentapod_radiant", health: 1, source: "OBSERVED: a shooter at 1, 156 births at 10 and 13 (aw)"}
-  - {prefab: "npc/giantlands/airfish_radiant", health: 1, source: "OBSERVED: a shooter at 1, 30 births at 10 and 13 (aw)"}
-  - {prefab: "npc/giantlands/robot_cannon_biped_radiant", health: 1, source: "OBSERVED: a shooter at 1, 25 births at 10 and 13 (aw)"}
-  - {prefab: "npc/biped_pirate_*cannoneer", health: 1, source: "OBSERVED: the pirate cannoneers, shooters at 1, 5 births at 4 to 13 (aw)"}
-  - {prefab: "npc/outpost/*", untiered: true, source: "OBSERVED: born at the Novice values at every level"}
-  - {prefab: "npc/noncombat/*", untiered: true, source: "OBSERVED: born at the Novice values at every level"}
-  - {prefab: "npc/*merchant*", untiered: true, source: "OBSERVED: the merchants, born at the Novice values at every level"}
-  - {prefab: "npc/moray_*", health: 1, source: "OBSERVED: moray_mana_water, a shooterBasic at 1 (DW, water/mobs-bosses.md 9)"}
-  - {host: shooterBasic, health: 0.75, source: "OBSERVED: 40 births of shooters and cannons at 0.75 at 0, 5 and 12 (goldens), about 150 at 4 to 13 (aw); WIKI: ranged about 0.75"}
+  - {prefab: "npc/affix_chicken_shadow", health: 1, damage: 1, source: "seen: an affix's summon at an ordinary mob's numbers, 10 births at 13 (aw)"}
+  - {prefab: "npc/affix_fae_shadow_caster", health: 1, damage: 1, source: "seen: as the chicken, a shooter at 1, 1 birth at 13 (aw)"}
+  - {prefab: "npc/affix_*", health: 0.4, damage: 0.35, source: "seen: an affix's summon, 5 births at 12 and 3 at 4 to 13 (aw)"}
+  - {prefab: "npc/*caterpillar*small*", health: 0.25, damage: 0.6, source: "seen: a large caterpillar's split, 4 births at 5 (goldens) and 10 at 4 to 13 (aw)"}
+  - {prefab: "npc/turkey*", health: 2.8, damage: 0.6, source: "seen: the Turkeytopia turkeys, 40 births at 8 to 13 (aw), drawn 1.5 times as large"}
+  - {prefab: "npc/giant_shadow", health: 3.8, damage: 1.1, source: "chosen here from the wiki's 'similar in strength to bosses': a lair boss's numbers (1 + 2.8, 1.1); no capture holds one"}
+  - {prefab: "npc/giantlands/biped_golem_ashen_basic", health: 4.5, source: "seen in 134 births at 10 and 13 (aw)"}
+  - {prefab: "npc/giantlands/biped_golem_ashen_caster", health: 3.5, source: "seen in 102 births at 10 and 13 (aw), a shooter"}
+  - {prefab: "npc/giantlands/tripod_radiant", health: 3.5, source: "seen in 75 births at 10 and 13 (aw)"}
+  - {prefab: "npc/giantlands/hellbug_ashen", health: 6.0, source: "seen in 4 births at 10 and 13 (aw)"}
+  - {prefab: "npc/giantlands/giant_radiant_admiral", health: 4.5, source: "seen in 2 births at 10 and 13 (aw)"}
+  - {prefab: "npc/giantlands/pentapod_radiant", health: 1, source: "seen: a shooter at 1, 156 births at 10 and 13 (aw)"}
+  - {prefab: "npc/giantlands/airfish_radiant", health: 1, source: "seen: a shooter at 1, 30 births at 10 and 13 (aw)"}
+  - {prefab: "npc/giantlands/robot_cannon_biped_radiant", health: 1, source: "seen: a shooter at 1, 25 births at 10 and 13 (aw)"}
+  - {prefab: "npc/biped_pirate_*cannoneer", health: 1, source: "seen: the pirate cannoneers, shooters at 1, 5 births at 4 to 13 (aw)"}
+  - {prefab: "npc/outpost/*", untiered: true, source: "seen: born at the Novice values at every level"}
+  - {prefab: "npc/noncombat/*", untiered: true, source: "seen: born at the Novice values at every level"}
+  - {prefab: "npc/*merchant*", untiered: true, source: "seen: the merchants, born at the Novice values at every level"}
+  - {prefab: "npc/moray_*", health: 1, source: "seen: moray_mana_water, a shooterBasic at 1 (DW)"}
+  - {host: shooterBasic, health: 0.75, source: "seen in 40 births of shooters and cannons at 0.75 at 0, 5 and 12 (goldens), about 150 at 4 to 13 (aw); the wiki: ranged about 0.75"}
 
 # A mob born at its own numbers whatever its world's level, in place of its tier's: the level its birth tells (0x56
-# f10), its MaxHealth and the stats by index it tells (0x0E f0). Of its births, `affixes.share` are born affixed:
-# drawn `scale` times as large (0x2E f4 and the box 0x2A), and of those each `kinds` row's share with that row's
-# health and stats in place of the row's (stat 8, MovementSpeed, its chase speed x 10). Its kill gives `experience`
-# before tuning.yaml's xp.slowdown, in place of xp.kill's, when the row gives one.
+# f10), its MaxHealth and the stats by index it tells (0x0E f0).
 fixed:
   - prefab: npc/giant_radiant
     level: 8
     health: 184999
     stats: {0: 12, 1: 12, 6: 7170.29, 12: 22.49, 18: 100}
     affixes:
-      share: 0.45        # OBSERVED: 23 of 51 giants born at scale 1.5, each with an 0x102 effect
-      scale: 1.5         # OBSERVED: 0x2E f4 1.23 = the prefab's 0.82 x 1.5, 0x2A (0.75, 2.25, 0.75); FACT affix_scale's 1.5
+      share: 0.45        # 23 of 51 giants born at scale 1.5, each with an 0x102 effect
+      scale: 1.5         # 0x2E f4 1.23 = the prefab's 0.82 x 1.5, 0x2A (0.75, 2.25, 0.75); affix_scale's 1.5
       kinds:
-        - {share: 0.043, health: 209999, stats: {8: 34, 12: 25.085}}   # OBSERVED 1 of the 23 (INFERRED tags_brute)
-        - {share: 0.043, stats: {8: 102, 12: 26.815}}                  # OBSERVED 1 of the 23 (INFERRED tags_agile)
-    experience: 115      # OBSERVED: 28 of 28 kills, plain and affixed alike; on no row of xp.kill
-    source: "OBSERVED: the Radiant Ruins capture, 77 births of 51 giants alike in a level-4 world; their source UNKNOWN"
+        - {share: 0.043, health: 209999, stats: {8: 34, 12: 25.085}}   # Seen 1 of the 23
+        - {share: 0.043, stats: {8: 102, 12: 26.815}}                  # Seen 1 of the 23
+    experience: 115      # 28 of 28 kills, plain and affixed alike; on no row of xp.kill
+    source: "seen: the Radiant Ruins capture, 77 births of 51 giants alike in a level-4 world; their source unknown"
 
 
-# The boss modifications (crate::mobs::affixes). A birth tagged `affixes` (spawn_layers.yaml's `affixes`: world bosses,
-# quest elites, and lair, dungeon and lesser bosses from that level) and neither it nor its prefab `noaffix` draws
-# distinct mods by `share` until their entries reach its level's `affixes.count` (OBSERVED gap-1-9 §1: 0 repeats in 206
-# bosses; the shares ours, equal, as no file or exe table gives them; FACT component 0x140 "mob affixes" is the
-# server's alone), never two mods `apart`, the same at its home at every waking (ours). Its parts are the FACT prefabs of
-# abilities/NPC/affixes:
-# - tags: added to its birth's tags (0xD4 f1); speed: its MovementSpeed factor; health_add, damage_add: what it adds to
-#   its role's health and stat 12 factors, times its level's row (OBSERVED water/mobs-bosses.md 6: mods add, they do
-#   not multiply; brute bat_gloomwing kq 2.8 / 0.85 to 4.8 / 1.0, agile 0.85 to 1.1 on 4 births and 1.2 to 1.45 on
-#   the L12 mushroom_boss; the Radiant Ruins giant's 209,999 - 184,999 = 2.0 x 12,500 fits).
-# - entries: its 0x102 f0 entries in the boss's spawn, each counting one (none counts one): an effect of prefab
-#   abilities/npc/affixes/affix with its trigger component `comp`, section 2 `s2`, and its 0x14C `particle` at `at` or a
-#   pulse's `tint` bytes (OBSERVED gap-1-9 §4, the 25 mods' form-A entries in DW conn 4 and 6).
-# - held: effects it holds from its birth, untold, their mods in its spawn.
-# - every: effects it puts on itself each `seconds` while it chases a target, the first a period after it took it
-#   (OBSERVED gap-1-9 §5: the entry's 0x13C s2 f0 period; the first cast one period plus a tick after the target).
-# - slots: abilities it takes in its free slots past its prefab's (FACT the addability_* effects name them), each used at
-#   its own cooldown (0x10E f3, 0x246 f4) while its target is within its 0x11E shape (FACT); OBSERVED affixed mini bosses
-#   drew 4 of 14 uses from such slots.
-# - struck: what its `trigger` sets off: on a hit it takes, on its striker (a teleport there), on a hit it deals, on
-#   itself; at `chance`, `cooldown` seconds apart (OBSERVED the entry's 0x12C s2 f4 and f5, gap-1-9 §4; INFERRED their
-#   meaning and the events, f0 2 a hit taken, f1 2 an attack). Without a trigger, every hit it takes.
-# A part the engine does not run whole is skipped at its use (logged); a mod none of whose parts runs is not drawn.
+# The boss modifications (crate::mobs::affixes).
 mods:
   - name: tank
     tags: [brute]
@@ -133,14 +97,14 @@ mods:
     entries:
       - {comp: 0x13a, particle: pulse, tint: [0x00, 0xfa, 0x41, 0x2d]}
       - {comp: 0x13a, particle: pulse, tint: [0x00, 0x0a, 0x00, 0xfa]}
-    apart: [speedy]      # OBSERVED gap-1-9 §1.4: 14 bosses held one of them, none both
-    source: "WIKI Tank (Bulky); FACT tags_brute; OBSERVED the DW's brutes (+2.0 health, +0.15 damage, stat 8 68 to 34; bat_gloomwing kq, bee_firefly wb) and the Radiant Ruins brute giant (209999 - 184999 = 2.0 x 12500); OBSERVED its 0x13a pair, gap-1-9 §4"
+    apart: [speedy]      # Seen: 14 bosses held one of them, none both
+    source: "the wiki: Tank (Bulky); tags_brute; seen in the DW's brutes (+2.0 health, +0.15 damage, stat 8 68 to 34; bat_gloomwing kq, bee_firefly wb) and the Radiant Ruins brute giant (209999 - 184999 = 2.0 x 12500); seen: its 0x13a pair"
   - name: hard_hitter
-    share: 0             # OBSERVED 0 of 206 bosses (gap-1-9 §4; INFERRED out of the server's pool)
+    share: 0             # Seen 0 of 206 bosses
     tags: [berserk]
     damage_add: 0.25
     held: [abilities/npc/affixes/knockback, abilities/npc/affixes/tags_berserk]
-    source: "WIKI Hard Hitter; FACT knockback, tags_berserk; the damage add ours"
+    source: "the wiki: Hard Hitter; knockback, tags_berserk; the damage add chosen here"
   - name: speedy
     tags: [agile]
     speed: 1.5
@@ -149,106 +113,106 @@ mods:
     entries:
       - {comp: 0x13a, particle: pulse, tint: [0x00, 0x0a, 0x00, 0xfa]}
       - {comp: 0x13a, particle: pulse, tint: [0x00, 0xfa, 0x41, 0x2d]}
-    source: "WIKI Speedy; FACT tags_agile; OBSERVED the DW's agiles (+0.25 damage, stat 8 68 to 102; 4 births and the L12 mushroom_boss) and the Radiant Ruins agile giant (26.815 - 22.49 = 0.25 x 17.3); OBSERVED its 0x13a pair, gap-1-9 §4"
+    source: "the wiki: Speedy; tags_agile; seen in the DW's agiles (+0.25 damage, stat 8 68 to 102; 4 births and the L12 mushroom_boss) and the Radiant Ruins agile giant (26.815 - 22.49 = 0.25 x 17.3); seen: its 0x13a pair"
   - name: ignite
     struck: [abilities/npc/affixes/damage_shield]
     trigger: {dealt: false, cooldown: 0.1, chance: 1.0}
     entries: [{comp: 0x12c, particle: particles/character_common_status_burning_01, at: vfx_head}]
-    source: "WIKI Ignite!; FACT damage_shield, a damage over time; OBSERVED it on the player attacker 3 times (abilities-icemage.md 4.4), its 0x12C s2 f0 2, f4 0.1, f5 1.0 (gap-1-9 §4)"
-  # Teleport and its reverse are two mods (OBSERVED gap-1-9 §4: 10 and 14 of 206 bosses, both on one).
+    source: "the wiki: Ignite!; damage_shield, a damage over time; seen: it on the player attacker 3 times (abilities-icemage.md 4.4), its 0x12C s2 f0 2, f4 0.1, f5 1.0"
+  # Teleport and its reverse are two mods.
   - name: teleport
     struck: [abilities/npc/affixes/teleport]
     trigger: {dealt: false, cooldown: 4.0, chance: 0.25}
     entries: [{comp: 0x12c, particle: particles/character_npc_affix_teleport_01, at: vfx_body}]
-    source: "WIKI Teleport, 'teleports directly in front of the attacker'; FACT teleport (kind 0x14A, the mover the boss: FACT FUN_1407a2f30); OBSERVED its 0x12C s2 f0 2, f4 4.0, f5 0.25 (gap-1-9 §4)"
+    source: "the wiki: Teleport, 'teleports directly in front of the attacker'; teleport (kind 0x14A, the mover the boss: FUN_1407a2f30); seen: its 0x12C s2 f0 2, f4 4.0, f5 0.25"
   - name: teleport_summon
     struck: [abilities/npc/affixes/teleport_summon]
     trigger: {dealt: false, cooldown: 7.0, chance: 0.15}
     entries: [{comp: 0x12c, particle: particles/character_npc_affix_teleport_summon_ambient_01.pkfx, at: vfx_body}]
-    source: "WIKI Teleport's alternate version, 'teleports a player in front of the boss'; FACT teleport_summon (kind 0x14A, s1 f7 swaps: the mover its target); OBSERVED its 0x12C s2 f0 2, f4 7.0, f5 0.15 (gap-1-9 §4)"
+    source: "the wiki: Teleport's alternate version, 'teleports a player in front of the boss'; teleport_summon (kind 0x14A, s1 f7 swaps: the mover its target); seen: its 0x12C s2 f0 2, f4 7.0, f5 0.15"
   - name: toxic
     struck: [abilities/npc/affixes/stink_cloud]
     trigger: {dealt: true, cooldown: 6.0, chance: 0.33}
     entries: [{comp: 0x12c, particle: particles/character_npc_affix_stinky_01, at: vfx_body}]
-    source: "WIKI Toxic; FACT stink_cloud, its stink_cloud_area pulsing stink_cloud_damage each 0.5 s in 2.5; OBSERVED its 0x12C s2 f1 2, f4 6.0, f5 0.33 (gap-1-9 §4)"
+    source: "the wiki: Toxic; stink_cloud, its stink_cloud_area pulsing stink_cloud_damage each 0.5 s in 2.5; seen: its 0x12C s2 f1 2, f4 6.0, f5 0.33"
   - name: bees
     every: [{effect: abilities/npc/affixes/spawn_bee, seconds: 4}]
     entries: [{comp: 0x13c, particle: particles/character_npc_affix_bee_01.pkfx, at: vfx_top}]
-    source: "WIKI Bees!; FACT spawn_bee, two npc/affix_bee for 30 s; OBSERVED its 0x13C period 4 (gap-1-9 §4)"
+    source: "the wiki: Bees!; spawn_bee, two npc/affix_bee for 30 s; seen: its 0x13C period 4"
   - name: mirror
     slots: [abilities/npc/affixes/spawn_clone]
     entries: [{comp: 0x236, particle: particles/character_npc_affix_mirrorImage_ambient_01.pkfx, at: vfx_top}]
-    source: "WIKI Mirror (Cloning); FACT addability_spawn_clone, spawn_clone (cooldown 5.5 s, reach 6), its clone tagged noaffix; OBSERVED its entry (gap-1-9 §4)"
+    source: "the wiki: Mirror (Cloning); addability_spawn_clone, spawn_clone (cooldown 5.5 s, reach 6), its clone tagged noaffix; seen: its entry"
   - name: mirror_multiple
     slots: [abilities/npc/affixes/spawn_clone_multiple]
     entries: [{comp: 0x236, particle: particles/character_npc_affix_clone_01.pkfx, at: vfx_top}]
-    source: "OBSERVED 11 of 206 bosses, a mod beside Mirror (gap-1-9 §4); FACT addability_spawn_clone_multiple, spawn_clone_multiple (its effects unread: not run)"
+    source: "seen 11 of 206 bosses, a mod beside Mirror; addability_spawn_clone_multiple, spawn_clone_multiple (its effects unread: not run)"
   - name: gravity_well
     held: [abilities/npc/affixes/aura_gravity_well]
     entries: [{comp: 0x108, particle: particles/character_npc_affix_gravityWell_01.pkfx, at: vfx_ground, s2: {1: 0.066667}}]
-    source: "WIKI Gravity Well; FACT aura_gravity_well (its aura unread: not run); OBSERVED its 0x108 entry with s2 f1 0.066667 (gap-1-9 §4)"
+    source: "the wiki: Gravity Well; aura_gravity_well (its aura unread: not run); seen: its 0x108 entry with s2 f1 0.066667"
   - name: gravity_pylon
     every: [{effect: abilities/npc/affixes/pylon_gravity, seconds: 8}]
     entries: [{comp: 0x13c, particle: particles/character_npc_affix_gravitypylon_ambient_01.pkfx, at: vfx_top}]
-    source: "OBSERVED 13 of 206 bosses, never with Gravity Well (gap-1-9 §4), its 0x13C period 8; FACT pylon_gravity (its pylon and aura unread: not run)"
+    source: "seen 13 of 206 bosses, never with Gravity Well, its 0x13C period 8; pylon_gravity (its pylon and aura unread: not run)"
   - name: vortex
     every: [{effect: abilities/npc/affixes/magnet_attract, seconds: 7}]
     entries: [{comp: 0x13c, particle: particles/character_npc_affix_vortex_ambient_01.pkfx, at: vfx_top}]
-    source: "WIKI Vortex; FACT magnet_attract, a pulse pulling within 10; OBSERVED its 0x13C period 7, magnet_attract added to the boss 7.07 s after its target (gap-1-9 §5)"
+    source: "the wiki: Vortex; magnet_attract, a pulse pulling within 10; seen: its 0x13C period 7, magnet_attract added to the boss 7.07 s after its target"
   - name: nova
     slots: [abilities/npc/affixes/nova]
     entries: [{comp: 0x236, particle: particles/character_npc_affix_nova_ambient_01.pkfx, at: vfx_head}]
-    source: "WIKI Nova; FACT addability_nova, nova (8 bullets in an arc, cooldown 5 s, reach 10); OBSERVED its entry (gap-1-9 §4)"
+    source: "the wiki: Nova; addability_nova, nova (8 bullets in an arc, cooldown 5 s, reach 10); seen: its entry"
   - name: meteor
     every: [{effect: abilities/npc/affixes/spawn_meteor, seconds: 4}]
     entries: [{comp: 0x13c, particle: particles/character_npc_affix_meteor_ambient_01.pkfx, at: vfx_top}]
-    source: "WIKI Meteor; FACT spawn_meteor, scattered 1 to 4 about it; OBSERVED its 0x13C period 4, casts 4.012 s apart (gap-1-9 §5)"
+    source: "the wiki: Meteor; spawn_meteor, scattered 1 to 4 about it; seen: its 0x13C period 4, casts 4.012 s apart"
   - name: spiders
     every: [{effect: abilities/npc/affixes/spawn_spiders, seconds: 8}]
     entries: [{comp: 0x13c, particle: particles/character_npc_affix_spiders_01.pkfx, at: vfx_body}]
-    source: "WIKI Spiders!; FACT spawn_spiders, three npc/affix_spider_brown for 30 s; OBSERVED its 0x13C period 8, 3 spiders a cast (gap-1-9 §5)"
+    source: "the wiki: Spiders!; spawn_spiders, three npc/affix_spider_brown for 30 s; seen: its 0x13C period 8, 3 spiders a cast"
   - name: mushroom_master
     every: [{effect: abilities/npc/affixes/spawn_mushrooms, seconds: 8}]
     entries: [{comp: 0x13c, particle: particles/character_npc_affix_mushrooms_ambient_01.pkfx, at: vfx_top}]
-    source: "WIKI Mushroom Master; FACT spawn_mushrooms (its mushroom unread: not run); OBSERVED its 0x13C period 8 (gap-1-9 §4)"
+    source: "the wiki: Mushroom Master; spawn_mushrooms (its mushroom unread: not run); seen: its 0x13C period 8"
   - name: thorns
     every: [{effect: abilities/npc/affixes/spikes_effect_spawn, seconds: 11}]
     entries: [{comp: 0x13c, particle: particles/character_npc_affix_spikes_ambient_01.pkfx, at: vfx_ground}]
-    source: "WIKI Thorns; FACT spikes_effect_spawn: 4 s of returned damage (spikes_returndamage_effect); OBSERVED its 0x13C period 11 (gap-1-9 §4)"
+    source: "the wiki: Thorns; spikes_effect_spawn: 4 s of returned damage (spikes_returndamage_effect); seen: its 0x13C period 11"
   - name: laser
     slots: [abilities/npc/affixes/beam_magic]
     entries: [{comp: 0x236, particle: particles/character_npc_affix_beam_magic_ambient_01.pkfx, at: vfx_top}]
-    source: "WIKI Laser; FACT addability_beam_magic, beam_magic (two beams, cooldown 6 s, reach 6); OBSERVED its entry (gap-1-9 §4)"
+    source: "the wiki: Laser; addability_beam_magic, beam_magic (two beams, cooldown 6 s, reach 6); seen: its entry"
   - name: turret
     slots: [abilities/npc/affixes/turret]
     entries: [{comp: 0x236, particle: particles/character_npc_affix_turret_ambient_01.pkfx, at: vfx_top}]
-    source: "WIKI Turret; FACT addability_turret, turret (cooldown 11 s, reach 10); OBSERVED its entry (gap-1-9 §4)"
+    source: "the wiki: Turret; addability_turret, turret (cooldown 11 s, reach 10); seen: its entry"
   - name: flamethrower_turret
     slots: [abilities/npc/affixes/flamethrower]
     entries: [{comp: 0x236, particle: particles/character_npc_affix_turret_flamethrower_ambient_01.pkfx, at: vfx_top}]
-    source: "OBSERVED the most common mod, 19 of 206 bosses (gap-1-9 §4); FACT addability_flamethrower, flamethrower (its kind 0x184 unread: not run)"
+    source: "seen: the most common mod, 19 of 206 bosses; addability_flamethrower, flamethrower (its kind 0x184 unread: not run)"
   - name: healing_totem
-    share: 0             # OBSERVED 0 of 206 bosses (gap-1-9 §4; INFERRED out of the server's pool)
+    share: 0             # Seen 0 of 206 bosses
     every: [{effect: abilities/npc/affixes/pylon_healing, seconds: 15}]
-    source: "WIKI Healing Totem; FACT pylon_healing (its pylon unread: not run)"
+    source: "the wiki: Healing Totem; pylon_healing (its pylon unread: not run)"
   - name: ice_comet
     every: [{effect: abilities/npc/affixes/spawn_icecomet, seconds: 2}]
     entries: [{comp: 0x13c, particle: particles/character_npc_affix_meteor_ice_ambient_01.pkfx, at: vfx_top}]
-    source: "WIKI Ice Comet; FACT spawn_icecomet, scattered 0.75 to 4.5 about it; OBSERVED its 0x13C period 2, casts 2.02 s apart (gap-1-9 §5)"
+    source: "the wiki: Ice Comet; spawn_icecomet, scattered 0.75 to 4.5 about it; seen: its 0x13C period 2, casts 2.02 s apart"
   - name: shadow_chickens
     slots: [abilities/npc/affixes/spawn_shadowchickens]
     entries: [{comp: 0x236, particle: particles/character_npc_affix_shadowchick_01.pkfx, at: vfx_top}]
-    source: "WIKI Shadow Chicken (trovesaurus Empowered Enemies); FACT addability_spawn_shadowchickens (five for 60 s, cooldown 5.5 s, reach 6); OBSERVED its entry (gap-1-9 §4)"
+    source: "the wiki: Shadow Chicken (trovesaurus Empowered Enemies); addability_spawn_shadowchickens (five for 60 s, cooldown 5.5 s, reach 6); seen: its entry"
   - name: shadow_caster
     every: [{effect: abilities/npc/affixes/spawn_fae_shadow_caster, seconds: 6.5}]
     entries: [{comp: 0x13c, particle: particles/character_npc_affix_shadrone_01.pkfx, at: vfx_top}]
-    source: "WIKI Shadow Knight (trovesaurus Empowered Enemies); FACT spawn_fae_shadow_caster, one npc/affix_fae_shadow_caster for 60 s; OBSERVED its 0x13C period 6.5 (gap-1-9 §4)"
+    source: "the wiki: Shadow Knight (trovesaurus Empowered Enemies); spawn_fae_shadow_caster, one npc/affix_fae_shadow_caster for 60 s; seen: its 0x13C period 6.5"
   - name: frozen_touch
     struck: [abilities/npc/affixes/frost_debuff_effect]
     trigger: {dealt: false, cooldown: 0.1, chance: 0.2}
     entries: [{comp: 0x12c, particle: particles/weapon_aura_bow_ice_01.pkfx, at: vfx_top}]
-    source: "WIKI Frozen Touch (trovesaurus Empowered Enemies); FACT frost_debuff_effect, 1 s slow; on the attacker as Ignite's (INFERRED); OBSERVED its 0x12C s2 f0 2, f4 0.1, f5 0.2 (gap-1-9 §4)"
+    source: "the wiki: Frozen Touch (trovesaurus Empowered Enemies); frost_debuff_effect, 1 s slow; on the attacker as Ignite's (inferred); seen: its 0x12C s2 f0 2, f4 0.1, f5 0.2"
   - name: saw_blade
     every: [{effect: abilities/npc/affixes/spawn_sawblade, seconds: 8}]
     entries: [{comp: 0x13c, particle: particles/character_npc_affix_sawblade_ambient_01.pkfx, at: vfx_top}]
-    source: "WIKI Saw Blade (trovesaurus Empowered Enemies); FACT spawn_sawblade (a ranked shooterBasic: not run); OBSERVED its 0x13C period 8 (gap-1-9 §4)"
+    source: "the wiki: Saw Blade (trovesaurus Empowered Enemies); spawn_sawblade (a ranked shooterBasic: not run); seen: its 0x13C period 8"

@@ -1,35 +1,5 @@
-//! Players built by trvd: each player's own entity made from the game's
-//! data, trvd's records and trvd's rules, with no captured profile.
-//!
-//! The entity carries the components the official server gives an own player ([`OWN_COMPONENTS`],
-//! in its order and with its section counts on the wire; OBSERVED structure of the s1b own entity).
-//! Each is built with [`libretrv_entity::Body`], which takes only fields the client's class has in
-//! the type it reads; a field left out keeps the client's constructor default (FACT,
-//! docs/research/protocol-map/encoding.md section 3). Among what the builder sets:
-//!
-//! | Component | Fields | Source |
-//! |---|---|---|
-//! | 0x0C team | 0 to 3, f1 the players' team | [`protocol::PLAYER_TEAM`], all four fields as official players wrote them (OBSERVED); at the default 0 the own client's predicted bullets hit their own shooter (FACT `FUN_1408d9500`) |
-//! | 0xA2 mount state | 0 mounted, 1 slot, 2 kind, in the others' view of a player only | [`PlayerProfile::mount`], what its client last told ([`protocol::MountState`]: a copy toggles f0 itself, FACT); the own entity keeps the client's defaults |
-//! | 0x178 attachments | 2 the head's scale | the skin's field 2 (the head is drawn at 0x50 f3 × 0x178 f7 × f2, FACT `FUN_14026fb00`) |
-//! | 0x194 ability bar | 0 slots: every one of the class's abilities, each at its own slot (or the item a socketed gem swaps it for, [`PlayerProfile::swaps`]), locked (0x68 field 1) until the level that unlocks it (and for a cave explorer each one at a slot type its 0x14 f7 locks whose prefab has the item core, [`PlayerBuilder::explorer_locks`]) and empty from the level whose field 0 takes it away (the Dino Tamer's stand-in passive), then, at slots no class changes (after as many as the largest class has), dodge, jump, the block tool, homeworld, reviver and friend finder, then the chosen collectables and, while it rides it, its conveyance's launcher at the slot type the conveyance gives it, then the passive of its active class's subclass at slot type 34 (the subclass class's file's subclass item), then, for a class the engine runs, the tier items of its fuel pickers, unbound ([`PlayerProfile::tiers`]), a class ability that is one of them there alone (OBSERVED 3 of 3 Tomb Raiser bars), each built by the client from its prefab with the item component's field 22 at 1, and a picker's 0x144 when the weapon has it play another than its prefab's ([`PlayerProfile::picks`]) | the class prefab's field 7 ([`libretrv_content::tables::ClassLook::abilities_at`]) |
-//!
-//! Every other component goes out at the client's defaults, an END per section; the head (0xDC)
-//! thus takes the default head, hair and eyes (FACT, symptom.md section 2). FACT behind the
-//! choices: actions need current health above zero (`FUN_1408cfd90`); the HUD shows the level from
-//! 0x14 field 0 and ownership from field 4 (symptom.md section 4); maximum health and energy are
-//! stats 2 and 3 computed from 0x0E (section 3); the class switch writes the skeleton into 0x50 and
-//! the animation set into 0x52 (entities.md section 7); a key press uses the item in the global
-//! inventory slot equipment 0x84 field 0 names at the key's slot type (400 + i ability bar slot i,
-//! 700 + i class inventory slot i, 200 + i block inventory slot i), and the jump needs
-//! `abilities/jump/multi` bound at slot type 40, which only the authority does (player-build.md
-//! sections 1 to 3).
-//!
-//! Every item keeps its bar slot and its entity id while the player holds it, and a change patches
-//! only the slots it fills ([`PlayerBuilder::changes`]; OBSERVED: one bar element and one binding
-//! patched, s7-net-events section 8): an update that rebuilt the bar under fresh ids crashed the
-//! real client (`FUN_140766850`, `FUN_140763d50`; FACT, docs/research/client-crashes.md). The rule
-//! is OBSERVED on strangers' entities; that the real client takes this entity is UNKNOWN.
+//! Builds each player's own entity from the game data, trvd's records and trvd's rules, without a
+//! captured profile.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -58,8 +28,8 @@ use crate::world::host::geode::explorer;
 use crate::world::tables::{PLACEHOLDER_BLOCKS, PLACEHOLDER_OBJECTS};
 
 /// The components of an own player, in the official server's order, each with its section count
-/// on the wire (OBSERVED, the s1b own entity; types and counts only); 0x00 is the entity's own
-/// fields, two sections (FACT, the visitor `FUN_1408d19c0`).
+/// on the wire (the s1b own entity; types and counts only); 0x00 is the entity's own
+/// fields, two sections (the visitor `FUN_1408d19c0`).
 pub const OWN_COMPONENTS: [(u64, usize); 130] = [
     (0x0, 2),
     (0x2e, 1),
@@ -195,46 +165,46 @@ pub const OWN_COMPONENTS: [(u64, usize); 130] = [
 
 /// The entries of the per-class vectors of 0x14: the exe's class enum has 18 classes.
 const CLASS_COUNT: usize = 18;
-/// The stat types of 0x0E's base array (entities.md section 5).
+/// The stat types of 0x0E's base array.
 pub const STAT_COUNT: usize = 47;
 /// Stat 2, MaxHealth, and stat 3, MaxEnergy.
 const MAX_HEALTH: usize = 2;
 const MAX_ENERGY: usize = 3;
-/// The kind byte of a player entity (OBSERVED: the own entity's).
+/// The kind byte of a player entity (the player's own entity's).
 const PLAYER_KIND: u8 = 0;
 
-/// Field 2 of the character motion 0x22: 2 in every player entity of the goldens (OBSERVED). With
-/// the client's default, 0, a fall of 20 blocks hurts a player (FACT, `FUN_1408d8790`,
+/// Field 2 of the character motion 0x22: 2 in every player entity of the captures. With
+/// the client's default, 0, a fall of 20 blocks hurts a player (`FUN_1408d8790`,
 /// `FUN_1408d8870`).
 pub const MOTION_MODE: i64 = 2;
 /// The level a newly owned class starts at.
 pub const START_LEVEL: i64 = 1;
-/// The ability bar's slots (FACT, its constructor `FUN_140705b40`).
+/// The ability bar's slots (its constructor `FUN_140705b40`).
 pub const BAR_SLOTS: usize = 60;
 
 /// The most launchers a ridden conveyance puts on its bar: a two-headed dragon's two cannons
-/// (FACT, the install: `dragon_twoheads_*` attach `two_head_red_cannon` at slot type 35 and
+/// (the install: `dragon_twoheads_*` attach `two_head_red_cannon` at slot type 35 and
 /// `two_head_blue_cannon` at 29, both of kind 2; no conveyance attaches more).
 pub const MOST_LAUNCHERS: usize = 2;
-/// The equipment's slot types (FACT, the table at `0x141351520`).
+/// The equipment's slot types (the table at `0x141351520`).
 pub const SLOT_TYPES: usize = 53;
-/// The global inventory slot of ability bar slot 0 (FACT, `FUN_1408d5060`).
+/// The global inventory slot of ability bar slot 0 (`FUN_1408d5060`).
 pub const BAR_BASE: i64 = 400;
-/// Field 22 of the item component (0x62) of every item on the official bar: 1 (OBSERVED, every
-/// slot of the own bar at the entity's load and in every delta of the goldens); meaning UNKNOWN.
+/// Field 22 of the item component (0x62) of every item on the official bar: 1 (every
+/// slot of the own bar at the entity's load and in every delta of the captures); meaning unknown.
 pub const BAR_ITEM_F22: i64 = 1;
-/// The item core, whose field 1 is a bar item's lock (FACT, the bar's `FUN_14033d4d0`).
+/// The item core, whose field 1 is a bar item's lock (the bar's `FUN_14033d4d0`).
 const ITEM_CORE: u64 = 0x68;
 /// Where the blocks a new player holds are, below `prefabs/`: the Primal set, every block of the
 /// directory (seven colours in 103-457: blue, green, grey, orange, purple, red and yellow).
 pub const STARTER_BLOCKS_DIR: &str = "placeable/block/primal";
-/// The colours of the Primal set in 103-457 (FACT, the install), which the made-up blocks of
+/// The colours of the Primal set in 103-457, which the made-up blocks of
 /// [`PlayerBuilder::synthetic`] take.
 const SYNTHETIC_PRIMAL: [&str; 7] = ["blue", "green", "grey", "orange", "purple", "red", "yellow"];
 /// How many of each block of [`STARTER_BLOCKS_DIR`] a new player holds.
 pub const STARTER_BLOCK_COUNT: u32 = 100;
 /// The slot types the class inventory holds, each at its own slot of every class
-/// ([`class_slot`]): hat, face, ring, weapon, banner and food (FACT, `FUN_1406492a0`).
+/// ([`class_slot`]): hat, face, ring, weapon, banner and food (`FUN_1406492a0`).
 const CLASS_GEAR: [i64; 6] = [
     slot_type::HAT,
     slot_type::FACE,
@@ -245,8 +215,8 @@ const CLASS_GEAR: [i64; 6] = [
 ];
 /// The slot type of a chosen block (Placeable).
 pub const PLACEABLE_SLOT_TYPE: usize = 9;
-/// The abilities every player has besides its class's (OBSERVED on the official bar; slot types
-/// dodge 20, jump 40, block tool 10, homeworld 16, reviver 21, friend finder 25).
+/// The abilities every player has besides its class's, as on the official bar. Their slot
+/// types: dodge 20, jump 40, block tool 10, homeworld 16, reviver 21, friend finder 25.
 pub const GENERIC_ABILITIES: [&str; 6] = [
     "ability_dodge",
     "abilities/jump/multi",
@@ -255,11 +225,11 @@ pub const GENERIC_ABILITIES: [&str; 6] = [
     "ability_reviver",
     "ability_friend_finder",
 ];
-/// The slot types of [`GENERIC_ABILITIES`], in their order (OBSERVED on the official bar), which
+/// The slot types of [`GENERIC_ABILITIES`], in their order, which
 /// [`PlayerBuilder::synthetic`] gives them; [`PlayerBuilder::load`] reads each from its prefab.
 const GENERIC_SLOT_TYPES: [usize; 6] = [20, 40, 10, 16, 21, 25];
-/// The slot types whose items a class switch starts, the exe's "slots 1, 2 and 3" (INFERRED: as
-/// slot types they fit the OBSERVED icicledrop, freezeblast and iceward of 3 of 3 switches).
+/// The slot types whose items a class switch starts, the game's "slots 1, 2 and 3". Reading
+/// them as slot types is a guess that fits icicledrop, freezeblast and iceward.
 const SWITCH_SLOT_TYPES: [i64; 3] = [
     slot_type::PRIMARY_ABILITY,
     slot_type::ABILITY1,
@@ -289,15 +259,12 @@ pub struct Pick {
     pub default: i64,
 }
 
-/// A player's base stats: the 47 values of 0x0E field 0. The official array is one constant for
-/// every player (OBSERVED: every own entity and stranger of the goldens, 259 players, counts only)
-/// that no install file holds (FACT), read from `world.base_stats` ([`BaseStats::load`]), else
-/// trvd's own ([`libretrv_world::data::Data::player_base_stats`]).
+/// A player's base stats: the 47 values of 0x0E field 0.
 #[derive(Clone, PartialEq)]
 pub struct BaseStats(pub [f32; STAT_COUNT]);
 
 impl BaseStats {
-    /// trvd's own, `data`'s player base stats (type docs).
+    /// trvd's own, `data`'s player base stats.
     #[must_use]
     pub fn of(data: &libretrv_world::data::Data) -> Self {
         Self(data.player_base_stats())
@@ -342,10 +309,6 @@ pub enum BaseStatsError {
 impl BaseStats {
     /// The base stats of a `trv-base-stats/1` file (`trvcap base-stats`): a `meta` record
     /// naming the format, a `base` record of 47 numbers, an `end` record.
-    ///
-    /// # Errors
-    ///
-    /// [`BaseStatsError`] for a file that cannot be read or is not one.
     pub fn load(path: &std::path::Path) -> Result<Self, BaseStatsError> {
         let text = std::fs::read_to_string(path)?;
         let mut base = None;
@@ -453,7 +416,7 @@ pub struct Changes {
 }
 
 impl Changes {
-    /// `body` of component `wire` for the own entity and the others' view alike.
+    /// `body` of component `wire` for the player's own entity and the others' view alike.
     fn both(&mut self, wire: u64, body: Vec<u8>) {
         self.own.push((wire, body.clone()));
         self.others.push((wire, body));
@@ -468,7 +431,7 @@ fn unreadable<E: fmt::Display>(path: &str) -> impl FnOnce(E) -> PlayerBuilderErr
     }
 }
 
-/// Builds players' own entities (module docs).
+/// Builds players' own entities.
 #[derive(Debug, Clone)]
 pub struct PlayerBuilder {
     classes: BTreeMap<i64, ClassBody>,
@@ -526,7 +489,6 @@ struct Tiers {
 /// [`tables::Swings::get`]'s order, and the order the client plays them in.
 #[derive(Debug, Clone, PartialEq)]
 pub struct SwingSet {
-    /// Its variants.
     pub variants: Vec<VariantSwing>,
     /// The order of the variants; `None` for one variant.
     pub cycle: Option<tables::SwingCycle>,
@@ -540,9 +502,9 @@ pub struct VariantSwing {
     /// Whether the client plays it at the attack speed, else at speed 1
     /// (`tables::SwingPath::at_attack_speed`).
     pub at_attack_speed: bool,
-    /// When a held attack's next swing begins: its `interruptible` event, else its end
-    /// (OBSERVED, rig 2: the knight's swings began 0.243 and 0.283 s apart at attack speed 179,
-    /// which is `interruptible` less the hit, then the next one's hit, over 1.79).
+    /// When a held attack's next swing begins: its `interruptible` event, else its end. With
+    /// the real client the knight's swings began 0.243 and 0.283 s apart at attack speed 179.
+    /// That is `interruptible` less the hit, then the next one's hit, over 1.79.
     pub next_at: f32,
     /// Its hits, in time order: each hit window's end with that window's sweep, each single
     /// `hit` with its pose's ([`Sweep::of_window`], [`Sweep::of_hit`]).
@@ -555,9 +517,9 @@ pub struct VariantSwing {
 
 impl VariantSwing {
     /// The variant of `path`, each of its sweeps holding the same moments of `second`, the swing
-    /// at its ability's second bone (`tables::Swings::second`): both passes one sweep, a target
-    /// struck once per hit across them (FACT for a creature's, `FUN_14076e360`; INFERRED for a
-    /// player's, one code path in the exe).
+    /// at its ability's second bone (`tables::Swings::second`). Both passes are one sweep, a
+    /// target struck once per hit across them. This is `FUN_14076e360` for a creature's, and
+    /// presumably a player's (one code path in the client).
     #[must_use]
     pub fn of(path: &tables::SwingPath, second: Option<&tables::SwingPath>) -> Self {
         let passes: Vec<&tables::SwingPath> = std::iter::once(path).chain(second).collect();
@@ -640,15 +602,15 @@ fn swing_sets(swings: &tables::Swings) -> BTreeMap<String, SwingSet> {
 /// in 0x1BC, the equipment slot type the chosen one binds to, and where the collectables are.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CollectionKind {
-    /// The `KCollectionType`, as `Equip`'s first parameter names it (OBSERVED: 2 mount, 5
-    /// magrider, 7 wings, docs/research/s7-net-events.md section 8; FACT the exe's enum for the
+    /// The `KCollectionType`, as `Equip`'s first parameter names it (2 mount, 5
+    /// magrider, 7 wings; the exe's enum for the
     /// rest, `libretrv_content::tables::collection_type`).
     pub kind: i64,
-    /// Its object in 0x1BC: the type itself below 6, one more from 6 on (OBSERVED: mounts f2,
-    /// magriders f5, flasks f7, wings f8 in S1's own entity; FACT `FUN_14064ee90` for the rest,
-    /// docs/research/gear-items.md section 6.1).
+    /// Its object in 0x1BC: the type itself below 6, one more from 6 on (mounts f2,
+    /// magriders f5, flasks f7, wings f8 in S1's own entity; `FUN_14064ee90` for the
+    /// rest).
     pub field: u64,
-    /// The slot type its chosen collectable binds on the bar (OBSERVED: S1's strangers bound 7,
+    /// The slot type its chosen collectable binds on the bar (S1's strangers bound 7,
     /// 8, 11, 12, 13, 14, 22, 26, 27, 30 and 31 into the bar).
     pub slot_type: usize,
     /// What stands on the bar when none is chosen: 0, the kind's default when the player owns
@@ -657,9 +619,9 @@ pub struct CollectionKind {
     pub pick: usize,
     /// Their directory below `prefabs/`; a key is the prefab's path below `prefabs/`.
     pub dir: &'static str,
-    /// The slot type their 0x82 names (FACT, the install: 1,200 mounts at 12, 73 magriders at
-    /// 22, 97 wings at 13, 23 flasks at 7 and 26 emblems at 30 in `collections/flask`, 75 tomes
-    /// at 8, 70 boats at 14, 94 sails at 26, 24 fishing poles at 27).
+    /// The slot type their 0x82 names. In the install: 1,200 mounts at 12, 73 magriders at 22,
+    /// 97 wings at 13, 23 flasks at 7 and 26 emblems at 30 in `collections/flask`. Also 75
+    /// tomes at 8, 70 boats at 14, 94 sails at 26, 24 fishing poles at 27.
     pub prefab_slot_type: usize,
 }
 
@@ -679,15 +641,12 @@ impl CollectionKind {
 /// The [`CollectionKind::pick`] of a kind with nothing on the bar until the player chooses.
 pub const NONE_BY_DEFAULT: usize = usize::MAX;
 
-/// The allies' `KCollectionType`, `Pet` (FACT, the exe's enum).
+/// The allies' `KCollectionType`, `Pet` (the exe's enum).
 pub const ALLY_KIND: i64 = 3;
 
-/// The collection kinds trvd puts on the bar, in the order of their bar slots, each player's
-/// chosen one of those it owns ([`PlayerBuilder::owns`]) bound on its bar
-/// (OBSERVED: slot types 12, 22 and 13 bound to bar slots 13, 15 and 17 in the hub capture's own
-/// entity). The emblems' two entries are the flask's two slots, [`EMBLEM_SLOT_TYPES`]: they are
-/// chosen not by 0x1BC's `Equip`, which the client refuses for their kind (FACT,
-/// `FUN_14064e1e0`), but by 0x22E's, into [`PlayerProfile::emblems`].
+/// The collection kinds trvd puts on the bar, in the order of their bar slots. Each player's
+/// chosen one of those it owns ([`PlayerBuilder::owns`]) is bound on its bar. In the hub
+/// capture's own entity, slot types 12, 22 and 13 are bound to bar slots 13, 15 and 17.
 pub const COLLECTION_KINDS: [CollectionKind; 11] = [
     CollectionKind::new(2, 2, 12, "collections/mount"),
     CollectionKind::new(5, 5, 22, "collections/magrider"),
@@ -704,7 +663,7 @@ pub const COLLECTION_KINDS: [CollectionKind; 11] = [
     },
     CollectionKind {
         pick: NONE_BY_DEFAULT,
-        // Every emblem's 0x82 names slot type 30 (FACT); slot 31's item says 31 in an override.
+        // Every emblem's 0x82 names slot type 30; slot 31's item says 31 in an override.
         prefab_slot_type: 30,
         ..CollectionKind::new(EMBLEM_KIND, 14, 31, "collections/flask")
     },
@@ -716,25 +675,25 @@ pub const COLLECTION_KINDS: [CollectionKind; 11] = [
     },
 ];
 
-/// The emblems' `KCollectionType`, `FlaskEffect` (FACT, the exe's enum), which 0x1BC's `Equip`
-/// cannot choose (FACT, `FUN_14064e1e0` refuses kinds 1 and 13): 0x22E's `Equip` puts them in the
+/// The emblems' `KCollectionType`, `FlaskEffect` (the exe's enum), which 0x1BC's `Equip`
+/// cannot choose (`FUN_14064e1e0` refuses kinds 1 and 13): 0x22E's `Equip` puts them in the
 /// flask ([`EMBLEM_SLOT_TYPES`]).
 pub const EMBLEM_KIND: i64 = 13;
 
-/// The slot types of the flask's two emblem slots, 0x22E's index 0 and 1 (FACT `FUN_1406d9c70`:
+/// The slot types of the flask's two emblem slots, 0x22E's index 0 and 1 (`FUN_1406d9c70`:
 /// the emblem's item is built with 0x82 f0 30 or 31), each of [`PlayerProfile::emblems`].
 pub const EMBLEM_SLOT_TYPES: [usize; 2] = [30, 31];
 
-/// 0x22E `FlaskUserComponent`, the flask's emblems per class (FACT `FUN_1406da3b0`; its index,
+/// 0x22E `FlaskUserComponent`, the flask's emblems per class (`FUN_1406da3b0`; its index,
 /// 279, is the field 4 of its `Equip` and `Unequip`).
 pub const FLASK_USER: u64 = 0x22e;
 
-/// The collection kinds trvd fills with nothing on the bar: their `KCollectionType`, 0x1BC
-/// field and source (FACT, gear-items.md section 6.1): fish, keyed by their item paths
-/// (`collections/collection_fish`; a fish joins at the Loot Collector), badges and auras, every
-/// prefab of their directory; the geode companions and the mementos, every key of their
-/// collection table (a `.binfab` source, [`tables::collection_groups`]): the companions' item
-/// paths, the mementos' unlockers' (FACT, `collection_geodecompanion`, `collection_memento`).
+/// The collection kinds trvd fills with nothing on the bar, with their `KCollectionType`,
+/// 0x1BC field and source. Fish are keyed by their item paths (`collections/collection_fish`;
+/// a fish joins at the Loot Collector). Badges and auras take every prefab of their
+/// directory. The geode companions and the mementos take every key of their collection table
+/// (a `.binfab` source, [`tables::collection_groups`]). That is the companions' item paths
+/// and the mementos' unlockers' (`collection_geodecompanion`, `collection_memento`).
 pub const OWNED_KINDS: [(i64, u64, &str); 5] = [
     (12, 13, "item/fish"),
     (14, 15, "collections/badge"),
@@ -744,8 +703,7 @@ pub const OWNED_KINDS: [(i64, u64, &str); 5] = [
 ];
 
 /// 0x1BC's field of the kind object of `KCollectionType` `kind`: the kind below 6, one more up to
-/// the auras' 16, then 21 to 23 for kinds 16 to 18 (FACT, `FUN_14064ee90`; gear-items.md section
-/// 6.1).
+/// the auras' 16, then 21 to 23 for kinds 16 to 18 (`FUN_14064ee90`).
 #[must_use]
 pub const fn collection_field(kind: i64) -> Option<u64> {
     match kind {
@@ -756,7 +714,7 @@ pub const fn collection_field(kind: i64) -> Option<u64> {
     }
 }
 
-/// A kind object's f2: each favourite's position to `{0: key}` (FACT, the element's visitor
+/// A kind object's f2: each favourite's position to `{0: key}` (the element's visitor
 /// `FUN_1407cd5d0`).
 #[must_use]
 pub fn favorites_map(keys: &BTreeMap<u64, String>) -> Val {
@@ -767,8 +725,8 @@ pub fn favorites_map(keys: &BTreeMap<u64, String>) -> Val {
     Val::Map(entries.collect())
 }
 
-/// 0x1BC's f19 or f20 of `recent`: each entry's number to `{0: kind, 1: key}` (OBSERVED, the
-/// `Collectable` entries of aw and na held those two fields alone).
+/// 0x1BC's f19 or f20 of `recent`: each entry's number to `{0: kind, 1: key}`.
+/// Official `Collectable` entries hold those two fields alone.
 fn recent_map(recent: &super::Recent) -> Val {
     let entries = recent.entries().map(|(at, kind, key)| {
         let element = Obj::new()
@@ -779,21 +737,19 @@ fn recent_map(recent: &super::Recent) -> Val {
     Val::Map(entries.collect())
 }
 
-/// How many classes 0x1BC's per-class selections hold (OBSERVED: 18 entries in every kind).
+/// How many classes 0x1BC's per-class selections hold (18 entries in every kind).
 const SELECTION_SLOTS: usize = 18;
 
-/// The mount every new player owns, "Slow Sebastian": ours, for the Golden Thread tutorial trvd
-/// does not run, whose claim `golden_thread_adventureworld_craft_shoes` gives it (FACT).
+/// The mount every new player owns, "Slow Sebastian". It stands in for the Golden Thread tutorial
+/// trvd doesn't run, whose claim `golden_thread_adventureworld_craft_shoes` gives it.
 pub const DEFAULT_MOUNT: &str = "collections/mount/horse_starter";
 
-/// The magrider every new player owns, "Rickety Minecart": ours, for the tutorial's cart station
-/// trvd does not run, whose recipe `recipe_magrider_starter` makes it (FACT).
+/// The magrider every new player owns, "Rickety Minecart". It stands in for the tutorial's cart
+/// station trvd doesn't run, whose recipe `recipe_magrider_starter` makes it.
 pub const DEFAULT_MAGRIDER: &str = "collections/magrider/starter";
 
-/// The fishing pole every player owns, data/fishing.yaml's `starter_pole` (103-457: the Basic
-/// Fishing Pole): ours, until Saltwater Sam's store, which sells it, is served. It pays no mastery,
-/// as the mount's does not, and a player who owns poles but never chose one sees it on the bar's
-/// slot 27 where the first it owned stood (cosmetic).
+/// The fishing pole every player owns, data/fishing.yaml's `starter_pole`, the Basic Fishing
+/// Pole. It's given until Saltwater Sam's store, which sells it, is served.
 #[must_use]
 pub fn default_pole() -> &'static str {
     &libretrv_world::data::Data::builtin().fishing().starter_pole
@@ -802,11 +758,6 @@ pub fn default_pole() -> &'static str {
 impl PlayerBuilder {
     /// The builder for the classes of [`CLASS_NUMBERS`], read from `install`, with `stats`; what
     /// the abilities' attacks do comes from the world content ([`PlayerBuilder::with_attacks`]).
-    ///
-    /// # Errors
-    ///
-    /// [`PlayerBuilderError::Content`] when a class prefab or one of its skins is missing or does
-    /// not read.
     pub fn load(install: &Install, stats: BaseStats) -> Result<Self, PlayerBuilderError> {
         let equippable = |path: &str| {
             let path = path.strip_suffix(".prefab").unwrap_or(path);
@@ -974,9 +925,9 @@ impl PlayerBuilder {
         self
     }
 
-    /// This builder with the world content's attacks ([`PlayerBuilder::with_attacks`]), player
-    /// scale, so that a player is drawn at the scale its throws are worked out at, the recipes
-    /// every player knows ([`PlayerBuilder::with_recipes`]) and the item catalog
+    /// This builder with the world content's attacks ([`PlayerBuilder::with_attacks`]) and
+    /// player scale, so that a player is drawn at the scale its throws are worked out at. With
+    /// the recipes every player knows ([`PlayerBuilder::with_recipes`]) and the item catalog
     /// ([`PlayerBuilder::with_items`]), its fuel pickers' tiers ([`PlayerBuilder::with_tiers`])
     /// and its flasks' charges ([`PlayerBuilder::with_charges`]).
     #[must_use]
@@ -993,9 +944,9 @@ impl PlayerBuilder {
     }
 
     /// This builder with the charges 0x174 of the items of `abilities` whose use consumes them
-    /// (`libretrv_world::flask`): a bar slot of one holds the count its holder's pool and stats show
-    /// ([`PlayerProfile::fuel`], [`PlayerProfile::stats`]; OBSERVED, every own entry and 183 of
-    /// 183 strangers).
+    /// (`libretrv_world::flask`). A bar slot of one holds the count its holder's pool and stats
+    /// show ([`PlayerProfile::fuel`], [`PlayerProfile::stats`]). The official server sends it in
+    /// every own entry and for every stranger.
     #[must_use]
     pub fn with_charges(mut self, abilities: &tables::AbilityUses) -> Self {
         let charged = abilities.iter().filter(|item| item.consumes_charges());
@@ -1024,9 +975,9 @@ impl PlayerBuilder {
     }
 
     /// This builder with the tier items of the engine-ready fuel pickers on `abilities`' class
-    /// lists, each unbound in 0x84, as the authority adds them (FACT `FUN_1406dd0b0`), and an id
-    /// role for each a class's bar may hold at once, its pickers' most per slot type, appended
-    /// after every other role so that no id moves.
+    /// lists, each unbound in 0x84, as the authority adds them (`FUN_1406dd0b0`). It adds an
+    /// id role for each a class's bar may hold at once, its pickers' most per slot type. The
+    /// roles are appended after every other role so that no id moves.
     #[must_use]
     pub fn with_tiers(mut self, abilities: &tables::AbilityUses) -> Self {
         let mut most = 0;
@@ -1077,10 +1028,9 @@ impl PlayerBuilder {
     }
 
     /// This builder with the swings too of what swaps put on the listed classes' bars
-    /// (`ENGINE_CLASSES`, `world/actions.rs`), `abilities`' class lists beyond the class
-    /// prefabs' own, read from `install`: the knight's horse shot then hits 0.17 s into its
-    /// animation, not at the 0.3 s of an unread one. An unlisted class's swapped melee keeps the
-    /// fixed delay.
+    /// (`ENGINE_CLASSES`, `world/actions.rs`). These are `abilities`' class lists beyond
+    /// the class prefabs' own, read from `install`. The knight's horse shot then hits 0.17
+    /// s into its animation, not at the 0.3 s of an unread one.
     #[must_use]
     pub fn with_swapped_swings(
         mut self,
@@ -1160,12 +1110,11 @@ impl PlayerBuilder {
         self
     }
 
-    /// A builder without an install, for tests: every class of [`CLASS_NUMBERS`] with a made-up
-    /// body named after its stem, the generic abilities at the official bar's slot types, a
-    /// made-up block of each Primal colour ([`STARTER_BLOCKS_DIR`]), the placeholder content's
-    /// blocks and object items ([`crate::world::tables`]) and trvd's base stats. Every made-up
-    /// name carries [`SYNTHETIC_MARK`]. Its players keep the client's rules in every class
-    /// ([`libretrv_entity::rules::check_own_player`]).
+    /// A builder without an install, for tests. It has every class of [`CLASS_NUMBERS`] with a
+    /// made-up body named after its stem, and the generic abilities at the official bar's slot
+    /// types. Also a made-up block of each Primal colour ([`STARTER_BLOCKS_DIR`]), the
+    /// placeholder content's blocks and object items ([`crate::world::tables`]) and trvd's base
+    /// stats.
     #[must_use]
     pub fn synthetic() -> Self {
         let classes = CLASS_NUMBERS
@@ -1235,12 +1184,11 @@ impl PlayerBuilder {
             .with_unlocks(&unlocks)
     }
 
-    /// This builder with what `unlocks` gives (`libretrv_content::tables::Unlocks`): its defaults
-    /// what every player owns and [`DEFAULT_MOUNT`], [`DEFAULT_MAGRIDER`] and [`default_pole`]
-    /// what every player owns but one that begins in the tutorial
-    /// ([`PlayerBuilder::is_stand_in`]), each with what it brings, and its rules what owning a
-    /// collectable brings. A collectable the builder lacks is left out, logged once (103-457: the
-    /// misspelt `crimefigter_lvl1`).
+    /// This builder with what `unlocks` gives (`libretrv_content::tables::Unlocks`). Its defaults
+    /// are what every player owns. [`DEFAULT_MOUNT`], [`DEFAULT_MAGRIDER`] and [`default_pole`]
+    /// are what every player owns but one that begins in the tutorial
+    /// ([`PlayerBuilder::is_stand_in`]). Each comes with what it brings. Its rules are what
+    /// owning a collectable brings.
     #[must_use]
     pub fn with_unlocks(mut self, unlocks: &tables::Unlocks) -> Self {
         let resolve = |builder: &Self, found: &tables::Collectable| {
@@ -1308,9 +1256,9 @@ impl PlayerBuilder {
     }
 
     /// What `given` (each `(KCollectionType, key)`) gives a player to keep: each collectable
-    /// the builder has, as it spells it, with what it brings, each once, the defaults left out
-    /// (every player owns them already); a stand-in stays, which a player that begins in the
-    /// tutorial lacks.
+    /// the builder has, as it spells it, with what it brings, each once. The defaults are left
+    /// out (every player owns them already). A stand-in stays, which a player that begins in
+    /// the tutorial lacks.
     #[must_use]
     pub fn collectables_given<'a>(
         &self,
@@ -1344,12 +1292,7 @@ impl PlayerBuilder {
     }
 
     /// Whether `profile`'s player owns the collectable of kind `kind` keyed `key`, as the builder
-    /// spells it: the one ownership test. A collectable is owned when the game gives it every
-    /// player ([`PlayerBuilder::with_unlocks`]), when it is a level skin of an owned class at or
-    /// below the class's level (FACT, the class switch unlocks it, `FUN_140644650`), when the
-    /// account earned it ([`super::Collected`]), or when the account's all-collections switch is
-    /// on and covers it: every collectable but the recipes and the badges play earns, which stay
-    /// earned under it.
+    /// spells it: the one ownership test.
     #[must_use]
     pub fn owns(&self, profile: &PlayerProfile, kind: i64, key: &str) -> bool {
         self.owns_of(&profile.collected, kind, key) || self.class_skin_of(profile, kind, key)
@@ -1424,11 +1367,11 @@ impl PlayerBuilder {
     }
 
     /// `profile` as its player is shown: without the styles, costumes, secondary skins and ally
-    /// looks it no longer owns ([`PlayerBuilder::owns`]), which its store keeps, so that the
-    /// switch or a grant brings them back; and with `ridden`, the collectables it rides (each kind
-    /// and key: the conveyance, the wings through a glide), held on its bar and owned while it
-    /// rides them, whatever its ownership says, since a ride ends only on the client
-    /// (docs/research/client-crashes.md).
+    /// looks it no longer owns ([`PlayerBuilder::owns`]). Its store keeps them, so that the switch
+    /// or a grant brings them back. It is shown with `ridden`, the collectables it rides (each
+    /// kind and key: the conveyance, the wings through a glide). These are held on its bar and
+    /// owned while it rides them, whatever its ownership says, since a ride ends only on the
+    /// client.
     #[must_use]
     pub fn owned_view(
         &self,
@@ -1517,9 +1460,9 @@ impl PlayerBuilder {
     }
 
     /// The key under which a built player owns the collectable of the `KCollectionType` `kind`
-    /// keyed `key` (ASCII case ignored): a style (also by its short name,
+    /// keyed `key` (ASCII case ignored). It is a style (also by its short name,
     /// [`GearLooks::style_named`]), a costume, a secondary skin, or one of [`COLLECTION_KINDS`] and
-    /// [`OWNED_KINDS`]; `None` for any other.
+    /// [`OWNED_KINDS`]. `None` for any other.
     #[must_use]
     pub fn collectable_key(&self, kind: i64, key: &str) -> Option<&str> {
         use tables::collection_type::{EQUIPMENT_APPEARANCE, SECONDARY_SKIN, SKIN};
@@ -1532,10 +1475,10 @@ impl PlayerBuilder {
         }
     }
 
-    /// The `KCollectionType` of the collectable keyed `key`, when a built player may own it: one
+    /// The `KCollectionType` of the collectable keyed `key`, when a built player may own it. One
     /// of [`COLLECTION_KINDS`] and [`OWNED_KINDS`] by its prefab path, else a costume, a secondary
-    /// skin or a style by its name ([`PlayerBuilder::collectable_key`]), a costume's name before a
-    /// style's short name.
+    /// skin or a style by its name ([`PlayerBuilder::collectable_key`]). A costume's name goes
+    /// before a style's short name.
     #[must_use]
     pub fn kind_of(&self, key: &str) -> Option<i64> {
         use tables::collection_type::{EQUIPMENT_APPEARANCE, SECONDARY_SKIN, SKIN};
@@ -1586,12 +1529,10 @@ impl PlayerBuilder {
         }
     }
 
-    /// The collectable `profile` has on the bar for the kind at `index` of [`COLLECTION_KINDS`]:
-    /// the one it chose when it owns it, none when its choice is empty (it took it off, or an
-    /// admin took the chosen one away), else the kind's [`CollectionKind::pick`]: its default
-    /// when it owns that, else the first it owns. Without a profile it owns the defaults alone.
-    /// An emblem slot's choice is its [`PlayerProfile::emblems`] entry: the one pair, filtered
-    /// by ownership here, that the bar, the power rank and 0x22E show alike.
+    /// The collectable `profile` has on the bar for the kind at `index` of [`COLLECTION_KINDS`].
+    /// It is the one it chose when it owns it. None when its choice is empty (it took it off, or
+    /// an admin took the chosen one away). Else the kind's [`CollectionKind::pick`]: its default
+    /// when it owns that, else the first it owns.
     fn selected(&self, profile: Option<&PlayerProfile>, index: usize) -> Option<&Equippable> {
         let items = self.collections.get(index)?;
         let kind = COLLECTION_KINDS.get(index)?;
@@ -1624,13 +1565,12 @@ impl PlayerBuilder {
         }
     }
 
-    /// The collectables a player holds on its bar, one place per kind of [`COLLECTION_KINDS`]
-    /// the builder holds any of, in order: `profile`'s choices, the kinds' fallbacks without one
-    /// ([`PlayerBuilder::selected`]), none where it has none; then its first launcher
-    /// ([`PlayerProfile::launchers`]), then its subclass's passive ([`PlayerBuilder::subclass_item`]),
-    /// then its other launchers, a two-headed dragon's second head (after the passive, so that every
-    /// slot laid before keeps its place). Each keeps the same bar slot and binding whatever stands
-    /// there.
+    /// The collectables a player holds on its bar, one place per kind of [`COLLECTION_KINDS`] the
+    /// builder holds any of, in order. First `profile`'s choices, the kinds' fallbacks without one
+    /// ([`PlayerBuilder::selected`]), none where it has none. Then its first launcher
+    /// ([`PlayerProfile::launchers`]), then its subclass's passive
+    /// ([`PlayerBuilder::subclass_item`]). Then its other launchers, a two-headed dragon's second
+    /// head. They go after the passive, so that every slot laid before keeps its place.
     fn chosen<'a>(&'a self, profile: Option<&'a PlayerProfile>) -> Vec<Option<&'a Equippable>> {
         let launcher = |k: usize| profile.and_then(|profile| profile.launchers.get(k));
         (0..COLLECTION_KINDS.len())
@@ -1664,9 +1604,8 @@ impl PlayerBuilder {
     }
 
     /// 0x22E of `profile`: its [`PlayerBuilder::emblems`] in each of the 18 classes' entries,
-    /// always two strings (FACT `FUN_1406d9630` makes the array of 2), since trvd's players
-    /// choose their collectables for every class at once (docs/research/client-crashes.md
-    /// section 6).
+    /// always two strings (`FUN_1406d9630` makes the array of 2), since trvd's players choose
+    /// their collectables for every class at once.
     fn flask_user(&self, profile: &PlayerProfile) -> Result<Body, BuildError> {
         let pair: Vec<Val> = self.emblems(profile).into_iter().map(Val::Str).collect();
         let class = Val::Obj(Obj::new().with(0, Val::List(pair)));
@@ -1687,15 +1626,11 @@ impl PlayerBuilder {
             .collect()
     }
 
-    /// The collections component's body (0x1BC) of the player of `profile`: per kind of
+    /// The collections component's body (0x1BC) of the player of `profile`. Per kind of
     /// [`COLLECTION_KINDS`], every collectable it owns (field 0, [`PlayerBuilder::owns`]) and the
-    /// chosen one for each of the 18 classes (field 1), the styles, costumes, secondary skins,
-    /// badges and auras it owns, the recipes it knows (kind 1), the other kinds at the client's
-    /// defaults.
-    ///
-    /// # Errors
-    ///
-    /// [`BuildError`] when the body does not fit the client's class, a bug here.
+    /// chosen one for each of the 18 classes (field 1). Also the styles, costumes, secondary
+    /// skins, badges and auras it owns, and the recipes it knows (kind 1). The other kinds are at
+    /// the client's defaults.
     pub fn collections_body(&self, profile: &PlayerProfile) -> Result<Vec<u8>, BuildError> {
         Ok(self
             .collections(profile, self.knows_recipes(profile))?
@@ -1735,14 +1670,14 @@ impl PlayerBuilder {
                 .collect()
         };
         // The styles, kind 0 at field 0, none chosen there, since a style is put on at its class
-        // and item type in 0x1B6 (OBSERVED: the official own entities' field 1 held 18 empty
+        // and item type in 0x1B6 (the official own entities' field 1 held 18 empty
         // names).
         let styles = owned(
             EQUIPMENT_APPEARANCE,
             &mut self.looks.styles().map(look::Style::name),
         );
         // The costumes, kind 4 at field 4, and the secondary skins, kind 17 at field 22, none
-        // chosen there: 0x1AC holds them per class (OBSERVED: the official own entities' field 1
+        // chosen there: 0x1AC holds them per class (the official own entities' field 1
         // held 18 empty names in both).
         let costumes = owned(SKIN, &mut self.costumes.skin_names());
         let secondary = owned(SECONDARY_SKIN, &mut self.costumes.secondary_names());
@@ -1797,7 +1732,7 @@ impl PlayerBuilder {
                 .filter(|item| self.owns(profile, kind.kind, &item.path))
                 .map(|item| Val::Str(item.path.clone()))
                 .collect();
-            // The emblems' choice lives in 0x22E, f14.f1 empty (OBSERVED, every own entry).
+            // The emblems' choice lives in 0x22E, f14.f1 empty (every own entry).
             let chosen = (self.selected(Some(profile), index))
                 .filter(|_| kind.kind != EMBLEM_KIND)
                 .map(|item| item.path.clone())
@@ -1843,10 +1778,9 @@ impl PlayerBuilder {
     }
 
     /// What a new player holds (libretrv-world's `PlayerSeed::starter_items`): the starter class's
-    /// starter weapon ([`PlayerBuilder::starter_weapon`]; every class's without one, as in
-    /// trvd's tests, where every class is available) and the blocks in the build bag,
-    /// [`STARTER_BLOCK_COUNT`] of each block of [`STARTER_BLOCKS_DIR`], in path order. Another
-    /// class's weapon comes when the class is granted (`libretrv_world::Registry::grant_class`).
+    /// starter weapon ([`PlayerBuilder::starter_weapon`]). Without one, every class's, as in
+    /// trvd's tests, where every class is available. It also holds the blocks in the build bag,
+    /// [`STARTER_BLOCK_COUNT`] of each block of [`STARTER_BLOCKS_DIR`], in path order.
     #[must_use]
     pub fn starter_items(&self, starter: Option<i64>) -> Vec<(ContainerKind, usize, ItemStack)> {
         let classes: Vec<i64> = match starter {
@@ -1866,11 +1800,10 @@ impl PlayerBuilder {
         weapons.chain(blocks).collect()
     }
 
-    /// The starter weapon of `class` (a wire number) at its class inventory slot,
-    /// `class × 6 + 3` (FACT, `FUN_1406492a0`; OBSERVED in the strangers of S1,
-    /// docs/research/gear-inventory.md section 2.4): the class prefab's first starter item, which
-    /// the game's `SetClass` grants on the class's first play (components.md 0x14, FACT
-    /// `FUN_1406469c0`). `None` for a class the builder lacks or one without a weapon.
+    /// The starter weapon of `class` (a wire number) at its class inventory slot, `class * 6 + 3`
+    /// (`FUN_1406492a0`; seen in the strangers of S1). It is the class prefab's first starter
+    /// item, which the game's `SetClass` grants on the class's first play (14, `FUN_1406469c0`).
+    /// `None` for a class the builder lacks or one without a weapon.
     #[must_use]
     pub fn starter_weapon(&self, class: i64) -> Option<(ContainerKind, usize, ItemStack)> {
         let weapon = self.classes.get(&class)?.weapon.as_ref()?;
@@ -1896,10 +1829,6 @@ impl PlayerBuilder {
 
     /// The equipment component's body of the player of `profile`, whose chosen block is at global
     /// slot `placeable` (none for `None`): the host checks that the slot holds one.
-    ///
-    /// # Errors
-    ///
-    /// [`BuildError`] when the body does not fit the client's class, a bug here.
     pub fn equipment_body(
         &self,
         profile: &PlayerProfile,
@@ -1922,15 +1851,13 @@ impl PlayerBuilder {
     }
 
     /// Where a player of class `class` at `level` holds its bar's items, each with the id of its
-    /// role from `ids` ([`PlayerBuilder::max_embedded`]): the class's abilities at their own slots,
-    /// locked until the level unlocks them (OBSERVED: the level-1 trial held all eleven, six
-    /// locked), a `swaps` item in an ability's place with its role and lock (FACT `FUN_1407a0390`),
-    /// none from the level that takes it away ([`ClassLook::removed_at`]); then, at slots no class
-    /// changes, the generic abilities and the `chosen` collectables ([`PlayerBuilder::chosen`]);
-    /// then with `tiers` each unlocked fuel picker's tier items at the last roles
-    /// ([`PlayerBuilder::with_tiers`]), a class item that is one of them laid once, as the tier.
-    /// An item keeps its slot and id while held, across class switches and level ups too (OBSERVED,
-    /// every switch of the goldens).
+    /// role from `ids` ([`PlayerBuilder::max_embedded`]). First the class's abilities at their own
+    /// slots, locked until the level unlocks them (the level-1 trial held all eleven, six locked).
+    /// A `swaps` item goes in an ability's place with its role and lock (`FUN_1407a0390`), none
+    /// from the level that takes it away ([`ClassLook::removed_at`]). Then, at slots no class
+    /// changes, the generic abilities and the `chosen` collectables ([`PlayerBuilder::chosen`]).
+    /// Then with `tiers` each unlocked fuel picker's tier items at the last roles
+    /// ([`PlayerBuilder::with_tiers`]). A class item that is one of them is laid once, as the tier.
     fn layout<'a>(
         &'a self,
         class: i64,
@@ -1983,7 +1910,7 @@ impl PlayerBuilder {
             self.tiers.items.get(&key)
         });
         let held: Vec<&Equippable> = held.flatten().take(self.tiers.most).collect();
-        // A class item that is one of them is laid once, as the tier (OBSERVED, 3 of 3 bars).
+        // A class item that is one of them is laid once, as the tier.
         let tier_keys: BTreeSet<String> =
             held.iter().map(|i| tables::prefab_key(&i.path)).collect();
         bar.retain(|(slot, item, _)| {
@@ -1998,12 +1925,9 @@ impl PlayerBuilder {
     }
 
     /// The id roles ([`PlayerBuilder::max_embedded`]) whose item differs between the player of
-    /// `before` and of `after`, or is locked in one and not in the other: after a class switch,
-    /// those of the class abilities the classes do not share at the same slot; after a level up,
-    /// those of the abilities it unlocks; after a gem's swap, those it swaps. Each needs a fresh
-    /// id, since the client takes it as a new item; every other role keeps its id, and the client
-    /// its entity (the generic abilities and the collectables, which trvd's players choose for
-    /// every class at once).
+    /// `before` and of `after`, or is locked in one and not in the other. After a class switch,
+    /// those of the class abilities the classes do not share at the same slot. After a level up,
+    /// those of the abilities it unlocks. After a gem's swap, those it swaps.
     #[must_use]
     pub fn renewed_roles(&self, before: &PlayerProfile, after: &PlayerProfile) -> Vec<usize> {
         // With each role's index as its id, the layout gives every item's role.
@@ -2038,11 +1962,9 @@ impl PlayerBuilder {
     }
 
     /// `layout` of `profile`'s player with, for a cave explorer, the bar's items at the slot types
-    /// its 0x14 f7 locks ([`libretrv_world::geode::explorer::OwnParts::locked_slots`], FACT
-    /// `FUN_140670a60`) locked too, each whose prefab has the item core that holds the lock (FACT:
-    /// every ability item but a passive has it, [`tables::ITEM_COMPONENTS`]). OBSERVED entry.md
-    /// §7.6, the Shadow Hunter's cave bar: slots 0, 1, 9, 10 and 15 (types 17, 1, 2, 3 and the
-    /// flask's 7) locked, its passive, subclass, pet, flask effects and tome not, nor the mounts.
+    /// its 0x14 f7 locks locked too ([`libretrv_world::geode::explorer::OwnParts::locked_slots`],
+    /// `FUN_140670a60`). That is each whose prefab has the item core that holds the lock. Every
+    /// ability item but a passive has it ([`tables::ITEM_COMPONENTS`]).
     fn explorer_locks(&self, profile: &PlayerProfile, layout: &mut Layout<'_>) {
         let Some(parts) = &profile.explorer else {
             return;
@@ -2081,9 +2003,8 @@ impl PlayerBuilder {
     }
 
     /// The id role of the collectable bound at slot type `slot_type`, one entry of
-    /// [`COLLECTION_KINDS`] (an emblem kind has two): the index into [`OwnIds::embedded`] of the
-    /// id the one there has; `None` for an entry the builder holds none of. A newly chosen
-    /// collectable takes a fresh id there, the one id that changes.
+    /// [`COLLECTION_KINDS`] (an emblem kind has two). It is the index into [`OwnIds::embedded`]
+    /// of the id the one there has. `None` for an entry the builder holds none of.
     #[must_use]
     pub fn collectable_role(&self, slot_type: usize) -> Option<usize> {
         let index = COLLECTION_KINDS
@@ -2099,10 +2020,10 @@ impl PlayerBuilder {
         Some(self.ability_roles() + self.generic.len() + rank)
     }
 
-    /// The most entities a built player's bar embeds, one per role (`PlayerBuilder::layout`): as
-    /// many abilities as the largest class has, the generic abilities, one collectable per kind,
-    /// a ridden conveyance's launchers, the subclass's passive and the most tier items a bar holds.
-    /// The items it holds have libretrv-world's ids.
+    /// The most entities a built player's bar embeds, one per role (`PlayerBuilder::layout`). That
+    /// is as many abilities as the largest class has, the generic abilities and one collectable per
+    /// kind. Also a ridden conveyance's launchers, the subclass's passive and the most tier items a
+    /// bar holds.
     #[must_use]
     pub fn max_embedded(&self) -> usize {
         let (launcher, subclass) = (MOST_LAUNCHERS, 1);
@@ -2115,10 +2036,9 @@ impl PlayerBuilder {
     }
 
     /// The ability bar of a player of class `class` whose own entity got `ids`, in slot order,
-    /// without gem swaps ([`PlayerBuilder::usable_bar_at`] has them): each ability's prefab path
-    /// below `prefabs/` and the entity id its own entity, and so the others' entity of it, gives
-    /// the ability. A player shows its use of one to the others by that id (`BeginInteraction`,
-    /// s7-net-events section 7.4).
+    /// without gem swaps ([`PlayerBuilder::usable_bar_at`] has them). Each ability's prefab path
+    /// below `prefabs/`, and the entity id that its own entity gives the ability. So does the
+    /// others' entity of it.
     #[must_use]
     pub fn bar(&self, class: i64, ids: &OwnIds) -> Vec<(String, u64)> {
         self.bar_at(class, START_LEVEL.unsigned_abs(), ids)
@@ -2138,10 +2058,10 @@ impl PlayerBuilder {
     }
 
     /// [`PlayerBuilder::bar_at`] with `swaps` in place ([`PlayerProfile::swaps`]) and with
-    /// `tiers` its tier items ([`PlayerProfile::tiers`]), the collectables `choices` chose
+    /// `tiers` its tier items ([`PlayerProfile::tiers`]). Also the collectables `choices` chose
     /// ([`PlayerProfile::selected`], [`PlayerProfile::collected`]; the defaults without it), as
-    /// its built bar has them, without the items `level` has not unlocked: what the player can
-    /// begin and wear.
+    /// its built bar has them. It leaves out the items `level` has not unlocked: this is what
+    /// the player can begin and wear.
     #[must_use]
     pub fn usable_bar_at(
         &self,
@@ -2180,13 +2100,9 @@ impl PlayerBuilder {
     }
 
     /// 0x194's in-place change, of `profile`'s bar, of the count shown by each item fed by a pool
-    /// of `kinds` (`<0x174 f0>` alone in its slot, a pick's form, which keeps the entity), when its
-    /// bar holds one ([`PlayerBuilder::with_charges`]): sent with the pool's 0x1CC (OBSERVED, every
-    /// drink and refill of the goldens, to the owner and the others alike).
-    ///
-    /// # Errors
-    ///
-    /// [`BuildError`] when the schema lacks the fields, a bug here.
+    /// of `kinds`. It is `<0x174 f0>` alone in its slot, a pick's form, which keeps the entity,
+    /// when its bar holds one ([`PlayerBuilder::with_charges`]). It is sent with the pool's 0x1CC
+    /// (every drink and refill of the captures, to the owner and the others alike).
     pub fn charges_patch(
         &self,
         profile: &PlayerProfile,
@@ -2237,11 +2153,12 @@ impl PlayerBuilder {
     }
 
     /// The items a switch to class `class` at `level` starts the cooldowns of
-    /// ([`libretrv_world::Registry::switch_cooldowns`]): for each of slot types 1, 2 and 3 in order
-    /// (`SWITCH_SLOT_TYPES`), the first item of that slot type on the bar `swaps` and `tiers` lay
-    /// out ([`PlayerBuilder::usable_bar_at`]), a gem's swap too, unless the level has not unlocked
-    /// it (FACT: the bar's item, a locked one skipped, `FUN_1406479d0`), with `tiers` a fuel
-    /// picker's tier items after it (FACT, its 0x1D0 list, `FUN_1406dd9a0`), each once (ours).
+    /// ([`libretrv_world::Registry::switch_cooldowns`]). It goes over each of slot types 1, 2 and 3
+    /// in order (`SWITCH_SLOT_TYPES`). Each gives the first item of that slot type on the bar
+    /// `swaps` and `tiers` lay out ([`PlayerBuilder::usable_bar_at`]), a gem's swap too, unless the
+    /// level has not unlocked it. That is the bar's item, a locked one skipped (`FUN_1406479d0`).
+    /// With `tiers`, a fuel picker's tier items come after it (its 0x1D0 list, `FUN_1406dd9a0`),
+    /// each once.
     #[must_use]
     pub fn switch_slots(
         &self,
@@ -2294,10 +2211,6 @@ impl PlayerBuilder {
 
     /// The player's own entity, as `WORLD_LOCAL_PLAYER_LOADED` field 2 carries it; `social_id` is
     /// the id the client compares with friend lists and owner ids (the local account id).
-    ///
-    /// # Errors
-    ///
-    /// [`BuildError`] when a body does not fit the client's class, which is a bug here.
     pub fn own(
         &self,
         profile: &PlayerProfile,
@@ -2316,8 +2229,7 @@ impl PlayerBuilder {
     }
 
     /// The most energy `profile`'s player has: stat 3 of its stats, else of the base stats. The
-    /// official own entity carried it as its current energy, its class's records and gear in it
-    /// (OBSERVED, the goldens' own entities, counts only).
+    /// official own entity carried it as its current energy, its class's records and gear in it.
     fn full_energy(&self, profile: &PlayerProfile) -> f32 {
         profile
             .stats
@@ -2325,16 +2237,10 @@ impl PlayerBuilder {
             .map_or_else(|| self.stats.max_energy(), StatSheet::max_energy)
     }
 
-    /// The entity other players get of the player (module docs), as `WORLD_PLAYER_FULL_DATA`
-    /// field 1 carries it: its own entity ([`PlayerBuilder::own`]) with the profile's current
-    /// health in 0x02 field 22 (full when it has none) and its facing in 0x2E field 6, without
-    /// what only its owner gets ([`libretrv_entity::others_view`]). The ids are the own entity's, so
-    /// that every client names the player's abilities alike.
-    ///
-    /// # Errors
-    ///
-    /// [`PlayerBuilderError::Build`] when a body does not fit the client's class and
-    /// [`PlayerBuilderError::Read`] when one does not read back, both bugs here.
+    /// The entity other players get of the player, as `WORLD_PLAYER_FULL_DATA` field 1 carries it.
+    /// It is its own entity ([`PlayerBuilder::own`]) with the profile's current health in 0x02
+    /// field 22 (full when it has none) and its facing in 0x2E field 6. What only its owner gets
+    /// is left out ([`libretrv_entity::others_view`]).
     pub fn others_entity(
         &self,
         profile: &PlayerProfile,
@@ -2350,14 +2256,9 @@ impl PlayerBuilder {
     }
 
     /// The components a class switch rewrites ([`PlayerBuilder::class_switch`]) as the other
-    /// players get them, for a `WORLD_ENTITY_UPDATE` of the player's entity: each body without
-    /// what only its owner gets ([`libretrv_entity::others_body`]), so 0x14 holds the active class
-    /// alone and the others are the switcher's. Each is the body the others' entity
-    /// ([`PlayerBuilder::others_entity`]) then holds.
-    ///
-    /// # Errors
-    ///
-    /// As [`PlayerBuilder::others_entity`].
+    /// players get them, for a `WORLD_ENTITY_UPDATE` of the player's entity. Each body is without
+    /// what only its owner gets ([`libretrv_entity::others_body`]). So 0x14 holds the active class
+    /// alone and the others are the switcher's.
     pub fn class_change_components(
         &self,
         profile: &PlayerProfile,
@@ -2394,7 +2295,7 @@ impl PlayerBuilder {
             .collect();
         let mut entity = EntityBuilder::new(PLAYER_KIND, id);
         for (wire, sections) in OWN_COMPONENTS {
-            // A cave explorer's parts over the builder's (G2a, 0x35C and the rest).
+            // A cave explorer's parts over the builder's (0x35C and the rest).
             if let Some(parts) = &profile.explorer
                 && let Some(body) = explorer::dress(parts, wire, &mut by_class, health)?
             {
@@ -2562,7 +2463,7 @@ impl PlayerBuilder {
                         entity.push_raw(wire, ends(sections));
                     }
                 },
-                // The own entity's alone: the others' 0x250 stays END (OBSERVED).
+                // The own entity's alone: the others' 0x250 stays END.
                 protocol::challenges::CHALLENGES_COMPONENT => match &profile.challenges {
                     Some(shown) => {
                         entity.push(&protocol::challenges::challenges_body(shown)?);
@@ -2681,24 +2582,9 @@ impl PlayerBuilder {
     }
 
     /// The components a class decides, whole, for a player now in `profile.active_class`, as
-    /// `(wire, body)` pairs for a `WORLD_ENTITY_UPDATE` of the own entity: the class progression,
-    /// the rig, the animation set, the head's scale, the ability bar and the bindings. A switch
-    /// from a class the player held sends what changed alone ([`PlayerBuilder::changes`]); this
-    /// is for one from a class without a wire number, whose bar trvd cannot compare. FACT: the
-    /// client derives none of them from `SetClass`; the authority writes the class progression,
-    /// the skeleton, the animation set, the gear's bindings and the bar (entities.md section 7,
-    /// player-build.md section 2). The abilities get the ids of `ids`.
-    ///
-    /// The class inventory stays as it is: every class's gear is held at once, each at its
-    /// class's slots, and the bindings move to the new class's (docs/research/gear-inventory.md
-    /// section 2.4). The official update also patched the old and the new class's filled slots in
-    /// place, each keeping its entity, with the items' looks (OBSERVED, the same section);
-    /// INFERRED that the class's styles were put on again there, which trvd's items have none
-    /// of.
-    ///
-    /// # Errors
-    ///
-    /// [`BuildError`] when a body does not fit the client's class, which is a bug here.
+    /// `(wire, body)` pairs for a `WORLD_ENTITY_UPDATE` of the player's own entity. They are the
+    /// class progression, the rig, the animation set, the head's scale, the ability bar and the
+    /// bindings.
     pub fn class_switch(
         &self,
         profile: &PlayerProfile,
@@ -2720,48 +2606,20 @@ impl PlayerBuilder {
     }
 
     /// The class progression of the player (0x14): each owned class's level and experience, as a
-    /// `WORLD_ENTITY_UPDATE` of the own entity carries it after experience it gained.
-    ///
-    /// # Errors
-    ///
-    /// [`BuildError`] when the body does not fit the client's class, a bug here.
+    /// `WORLD_ENTITY_UPDATE` of the player's own entity carries it after experience it gained.
     pub fn class_progress_body(&self, profile: &PlayerProfile) -> Result<Vec<u8>, BuildError> {
         Ok(class_progress(profile)?.encode())
     }
 
     /// The body of a mastery component `wire`, [`MASTERY`], [`GEODE_MASTERY`] or [`PVP_MASTERY`],
-    /// of `mastery` for the own entity.
-    ///
-    /// # Errors
-    ///
-    /// [`BuildError`] when the body does not fit the client's class, a bug here.
+    /// of `mastery` for the player's own entity.
     pub fn mastery_body(&self, wire: u64, mastery: &MasteryShown) -> Result<Vec<u8>, BuildError> {
         Ok(mastery_component(wire, mastery)?.encode())
     }
 
     /// What changes of the player's entity when the player of `before`, whose own entity got
     /// `before_ids`, becomes the player of `after` with `after_ids`: a level up, a newly chosen
-    /// collectable, a gem's swap or a class switch (module docs). Each item that stays keeps its
-    /// slot and its id, and only what differs goes:
-    ///
-    /// - 0x194: a delta of the bar slots whose item or id changed, each slot whole (an item with
-    ///   its id, or empty), as the official answer to `Equip` patched one element and the
-    ///   official switch the elements of the class's items, leaving the generic abilities
-    ///   untouched (OBSERVED);
-    /// - 0x84: a delta of the bindings that changed, and of the slot type of each item placed
-    ///   anew even when its binding stays, as that answer rebound the new item's slot type;
-    /// - after a class switch, 0x52 (the animation set) whole;
-    /// - 0x50 (the rig) and 0x178 (the head's scale) whole when the class or the level's skin
-    ///   did;
-    /// - 0x14 whole when the class progression changed, for the own entity, and for the others
-    ///   as their view of it (the active class alone) when the active class did; 0x1BC whole,
-    ///   owner-only, when the collections did, with the recipes (field 1) only when they did;
-    ///   0xA6 field 8 whole, owner-only, when what the account owns of the store did; 0x22E
-    ///   whole, owner-only, when the emblems in the flask did.
-    ///
-    /// # Errors
-    ///
-    /// As [`PlayerBuilder::others_entity`].
+    /// collectable, a gem's swap or a class switch.
     pub fn changes(
         &self,
         before: &PlayerProfile,
@@ -2827,9 +2685,8 @@ impl PlayerBuilder {
             }
             let (own, seen) = match (&was, new.bar.iter().find(|(slot, _, _)| *slot == index)) {
                 // The same item, locked or unlocked now, or playing another: changed in place,
-                // keeping its entity and its id, the item core's lock
-                // (client-crashes.md), and for the owner the 0x144, the others
-                // getting an empty change (INFERRED, the official 0x12E swaps' touches).
+                // keeping its entity and its id, the item core's lock, and for the owner the
+                // 0x144, the others getting an empty change.
                 (Some((path, id, was_locked, was_pick)), Some((_, item, new_id)))
                     if *path == item.path && id == new_id =>
                 {
@@ -2863,7 +2720,7 @@ impl PlayerBuilder {
             changes.own.push((0x194, bar.encode()));
             changes.others.push((0x194, seen_bar.encode()));
         }
-        // The emblems' 0x22E, whole and the owner's alone (OBSERVED in the reply to an `Equip` on
+        // The emblems' 0x22E, whole and the owner's alone (seen in the reply to an `Equip` on
         // 0x22E, between the bar and the binding; the update frames it after the class switch's
         // leading components).
         let flask = self.flask_user(after)?.encode();
@@ -2880,8 +2737,7 @@ impl PlayerBuilder {
             },
             _ => protocol::LookDelta::default(),
         };
-        // A class switch sends its rig whole: the official switch replaced every part (OBSERVED,
-        // docs/research/gear-items.md section 3.4).
+        // A class switch sends its rig whole: the official switch replaced every part.
         let rig = match self.look(after) {
             Some(now) if switched => Some(now.rig()?.encode()),
             _ => look.rig,
@@ -2947,7 +2803,7 @@ impl PlayerBuilder {
             changes.both(look::HEAD, head);
         }
         // The recipes go only when they changed: over 4,000 ids, which the client keeps while a
-        // 0x1BC change leaves field 1 out (OBSERVED: no official 0x1BC update carried it).
+        // 0x1BC change leaves field 1 out (no official 0x1BC update carried it).
         let recipes = before.recipes != after.recipes;
         let collections = self.collections(after, recipes)?.encode();
         if recipes || self.collections(before, false)?.encode() != collections {
@@ -2990,11 +2846,11 @@ impl PlayerBuilder {
         Ok(changes)
     }
 
-    /// The class inventory's pieces of `after` whose style differs from `before`'s while they
-    /// stay where they were, changed in place (`01 00`): the owner gets the components of the look
-    /// they show now (0x4A and 0x62, the style's or their own), the others the change with no
-    /// component, as the official server sent a style's (OBSERVED, docs/research/gear-items.md
-    /// section 3.4). A piece that moved goes with its container's delta.
+    /// The class inventory's pieces of `after` whose style differs from `before`'s while they stay
+    /// where they were, changed in place (`01 00`). The owner gets the components of the look they
+    /// show now (0x4A and 0x62, the style's or their own). The others get the change with no
+    /// component, as the official server sent a style's. A piece that moved goes with its
+    /// container's delta.
     fn restyle_changes(
         &self,
         before: &PlayerProfile,
@@ -3052,7 +2908,7 @@ impl PlayerBuilder {
         Some(form.unwrap_or(&class.look.animation_set))
     }
 
-    /// The components the player's class decides (module docs).
+    /// The components the player's class decides.
     fn class_bodies(
         &self,
         profile: &PlayerProfile,
@@ -3113,14 +2969,14 @@ impl PlayerBuilder {
     }
 
     /// The attachments 0x178 of `profile`'s player: the worn skin's parts, head scale and effect
-    /// mappings (`super::costume`); in a polymorph the parts, head scale and mappings of the skin's
-    /// body for the form's costume key (f15, else its skeleton f2: the Lunar Lancer's transform
-    /// body, the Dracolyte's dragon, the Dino Tamer's dino), as the form's start dresses it again
-    /// (FACT `FUN_1407293d0`, `FUN_140729120`, `FUN_14077dc40`, `FUN_14073ee90`); a form with
-    /// parts of its own (a copied look's, [`Polymorph::copying`]) its parts alone, at a head scale
-    /// of 1 with no mappings, as its start builds that body on every copy (FACT `FUN_14072afc0`,
-    /// f18); the class's when the skin has no such body (ours: the exe takes the player prefab's,
-    /// `FUN_14073eb80`); `None` without a skin.
+    /// mappings (`super::costume`). In a polymorph, the parts, head scale and mappings of the
+    /// skin's body for the form's costume key, as the form's start dresses it again
+    /// (`FUN_1407293d0`, `FUN_140729120`, `FUN_14077dc40`, `FUN_14073ee90`). The costume key is
+    /// f15, else its skeleton f2: the Lunar Lancer's transform body, the Dracolyte's dragon, the
+    /// Dino Tamer's dino. A form with parts of its own (a copied look's, [`Polymorph::copying`])
+    /// gets its parts alone, at a head scale of 1 with no mappings. That is how its start builds
+    /// that body on every copy (`FUN_14072afc0`, f18). The class's when the skin has no such body
+    /// (the exe takes the player prefab's, `FUN_14073eb80`). `None` without a skin.
     fn attachments(&self, profile: &PlayerProfile) -> Result<Option<Body>, BuildError> {
         let Some((_, skin)) = self.worn_skin(profile, profile.active_class) else {
             return Ok(None);
@@ -3158,14 +3014,9 @@ impl PlayerBuilder {
         self.costumes.mappings(profile, class, skin)
     }
 
-    /// The look of `profile`'s player (`super::look`): on its class's skeleton, the parts of its
-    /// gear and of the skin it wears (its costume, else the skin of its level), the head's hat and
-    /// face and the face a helmet hides; `None` for a class the builder lacks. In a polymorph
-    /// ([`PlayerProfile::form`]) its rig is the form's skeleton with the parts of the skin's body
-    /// for its costume alone, the head and the face's hide as they were (the Dracolyte's), but the
-    /// head not drawn when the form hides the hat and the face (`super::look`, 0xDC f4). Each
-    /// body is `dressed`. While it fishes its pole's part comes after them all
-    /// ([`PlayerProfile::pole`]).
+    /// The look of `profile`'s player (`super::look`), on its class's skeleton. It holds the parts
+    /// of its gear and of the skin it wears (its costume, else the skin of its level). Also the
+    /// head's hat and face and the face a helmet hides. `None` for a class the builder lacks.
     #[must_use]
     pub fn look(&self, profile: &PlayerProfile) -> Option<Look> {
         let body = self.classes.get(&profile.active_class)?;
@@ -3226,10 +3077,9 @@ impl PlayerBuilder {
         scale.unwrap_or(1.0)
     }
 
-    /// The parts the skin `profile`'s player wears in its class hangs on a creature of
-    /// `skeleton` (its abilities' minions, `libretrv_content::tables::Skin::creature`, `dressed`),
-    /// empty when it dresses none; without the priorities, as the official plants' births
-    /// (OBSERVED 9 of 9 in golden C).
+    /// The parts the skin `profile`'s player wears in its class hangs on a creature of `skeleton`
+    /// (its abilities' minions, `libretrv_content::tables::Skin::creature`, `dressed`). Empty when
+    /// it dresses none. Without the priorities, as the official plants' births are.
     #[must_use]
     pub fn creature_parts(&self, profile: &PlayerProfile, skeleton: &str) -> Vec<Part> {
         self.worn_skin(profile, profile.active_class)
@@ -3243,10 +3093,10 @@ impl PlayerBuilder {
             .collect()
     }
 
-    /// The part an armed summon of `profile`'s player carries (a 0x16E's f8): the blueprint its
-    /// look shows at its class's first weapon entry, empty while its weapon is hidden, at
-    /// `AP_weapon` in the entry's mode (FACT `FUN_14079f270`, `FUN_14077daa0`); `None` for a
-    /// class without one.
+    /// The part an armed summon of `profile`'s player carries (a 0x16E's f8). It is the
+    /// blueprint its look shows at its class's first weapon entry, empty while its weapon is
+    /// hidden. It goes at `AP_weapon` in the entry's mode (`FUN_14079f270`, `FUN_14077daa0`).
+    /// `None` for a class without one.
     #[must_use]
     pub fn summoned_weapon(&self, profile: &PlayerProfile) -> Option<Part> {
         let entry = self.looks.weapon_entry(profile.active_class)?;
@@ -3282,7 +3132,7 @@ impl PlayerBuilder {
 }
 
 /// A skin body's `parts` as a rig hangs them: one at a [`tables::HEAD_POINTS`] point at the body's
-/// `head_scale` (1 when unset), not its own (FACT `FUN_14073e820`).
+/// `head_scale` (1 when unset), not its own (`FUN_14073e820`).
 fn dressed(parts: &[SkinPart], head_scale: Option<f32>) -> impl Iterator<Item = Part> + '_ {
     let head = |point: &str| (tables::HEAD_POINTS.iter()).any(|p| p.eq_ignore_ascii_case(point));
     parts.iter().map(skin_part).map(move |mut part| {
@@ -3306,19 +3156,19 @@ fn skin_part(part: &SkinPart) -> Part {
     }
 }
 
-/// The own player's objectives (0x23A, "objectives and adventures"; f8 the completed ones by
-/// name, each an `ObjectiveCompletion {0: when, a Unix time in milliseconds}`, OBSERVED: 171 and
-/// 172 of them in the goldens' own players, each with its time).
+/// The own player's objectives (0x23A, "objectives and adventures"). f8 holds the completed
+/// ones by name, each an `ObjectiveCompletion {0: when, a Unix time in milliseconds}`. Every
+/// official entry carries its time.
 pub const OBJECTIVES_COMPONENT: u64 = 0x23a;
 
-/// The own player's tutorial steps (0x1FE, "tutorial progress"; f0 a bit per step, FACT
+/// The own player's tutorial steps (0x1FE, "tutorial progress"; f0 a bit per step,
 /// `FUN_1407b5f40`).
 pub const TUTORIAL_COMPONENT: u64 = 0x1fe;
 
-/// The footsteps component, its f0 the steps' kind (FACT, the polymorph's start writes it).
+/// The footsteps component, its f0 the steps' kind (the polymorph's start writes it).
 const FOOTSTEPS: u64 = 0xb8;
 /// The steps' kind of a player out of a polymorph: 0xB8 f0's default, which the built player keeps
-/// (FACT, the schema; the polymorph's end gives back what its start found).
+/// (the schema; the polymorph's end gives back what its start found).
 const PLAYER_FOOTSTEPS: i64 = 1;
 
 /// The steps of `profile`'s player: its polymorph's f8 and sounds, else [`PLAYER_FOOTSTEPS`] and
@@ -3331,9 +3181,7 @@ fn footsteps(profile: &PlayerProfile) -> (i64, tables::StepSounds) {
 }
 
 /// 0xB8 f7 (`FootstepSounds`) with the names of `sounds` in f3, f4 and f5 alone: the client reads
-/// them at each step, jump and landing (`tables::StepSounds`). Its loops (f0 to f2) stay empty, as
-/// the client starts f2 only when the component starts and stops it only when it stops (FACT
-/// `FUN_140274ea0`, `FUN_140275590`), which a form's start and end are not.
+/// them at each step, jump and landing (`tables::StepSounds`).
 fn step_sounds(sounds: &tables::StepSounds) -> Val {
     let name = |name: &String| Val::Str(name.clone());
     let set = Obj::new()
@@ -3342,16 +3190,14 @@ fn step_sounds(sounds: &tables::StepSounds) -> Val {
     Val::Obj(set.with(5, name(&sounds.steps)))
 }
 
-/// The objective that, done, lets a player use the recall (`ability_homeworld`): the item's
+/// The objective that, done, lets a player use the recall (`ability_homeworld`). The item's
 /// interaction requirements (0x1DE) are any of this personal objective done and a TRV mastery
-/// (`MetaLevel`) of 5 (FACT, the install's prefab; the client checks them before it sends the
-/// interaction, `FUN_1407354b0`). The official players of the goldens pass by their mastery
-/// (OBSERVED). trvd runs no golden thread, its new-player guide, so its players hold this
-/// objective done (ours): otherwise a new player's recall stays locked below mastery 5.
+/// (`MetaLevel`) of 5 (the install's prefab). The client checks them before it sends the
+/// interaction (`FUN_1407354b0`).
 pub const RECALL_OBJECTIVE: &str = "golden_thread_adventureworld_apply_style";
 
-/// When trvd's players count [`RECALL_OBJECTIVE`] done, a Unix time in milliseconds (ours:
-/// 2026-10-26, so that a player's entity is the same at every build).
+/// When trvd's players count [`RECALL_OBJECTIVE`] done, a Unix time in milliseconds (2026-10-26,
+/// so that a player's entity is the same at every build).
 pub const RECALL_OBJECTIVE_DONE_MS: i64 = 1_792_972_800_000;
 
 /// The objectives component of a player: [`RECALL_OBJECTIVE`] done, every other field at the
@@ -3368,13 +3214,13 @@ fn objectives_body() -> Result<Body, BuildError> {
     Ok(body)
 }
 
-/// The own player's Shadow Tower record (0x272; FACT, the tower window reads its f0).
+/// The own player's Shadow Tower record (0x272; the tower window reads its f0).
 pub const TOWER_COMPONENT: u64 = 0x272;
 
-/// The Shadow Tower record of a player's floors `tower` (floor, difficulty, seconds): f0 holds
-/// each as {0: its floor set, the floor less 1, 1: the difficulty, 3: the seconds}, f2 and f5 at
-/// the client's defaults (FACT, `FUN_1407b0650` and `FUN_1407b06e0`; a time of 0 and up is a
-/// clear, `FUN_1407b0b50`).
+/// The Shadow Tower record of a player's floors `tower` (floor, difficulty, seconds). f0 holds
+/// each as {0: its floor set, the floor less 1, 1: the difficulty, 3: the seconds}. f2 and f5
+/// are at the client's defaults (`FUN_1407b0650` and `FUN_1407b06e0`). A time of 0 and up is a
+/// clear (`FUN_1407b0b50`).
 fn tower_body(tower: &[(usize, Difficulty, f32)]) -> Result<Body, BuildError> {
     let entry = |&(floor, difficulty, seconds): &(usize, Difficulty, f32)| {
         let set = i64::try_from(floor - 1).unwrap_or_default();
@@ -3389,10 +3235,6 @@ fn tower_body(tower: &[(usize, Difficulty, f32)]) -> Result<Body, BuildError> {
 
 /// The own entity `entity`'s update to its player's Shadow Tower floors `tower`, its 0x272 whole
 /// as its spawn has it: sent after a floor's clear, so a Pinnacle's tower window shows it.
-///
-/// # Errors
-///
-/// [`BuildError`] when the body does not fit the client's class, a bug here.
 pub fn tower_update(
     entity: u64,
     tower: &[(usize, Difficulty, f32)],
@@ -3441,25 +3283,17 @@ fn transform(position: [f32; 3], yaw: f32, scale: f32) -> Result<Body, BuildErro
 /// The TRV mastery component.
 pub const MASTERY: u64 = 0x1c4;
 
-/// The Geode mastery component, of the TRV mastery's layout (FACT, the shared visitor
+/// The Geode mastery component, of the TRV mastery's layout (the shared visitor
 /// `0x1406f7000`; the schema's fields).
 pub const GEODE_MASTERY: u64 = 0x360;
 
-/// Battle Level, the PvP track, of the TRV mastery's layout (FACT, the shared visitor `0x1406f7000`
-/// and `pvpmetamods` in its vtable; OBSERVED, other players' field 1 in 90 official views, 11
+/// Battle Level, the PvP track, of the TRV mastery's layout (the shared visitor `0x1406f7000`
+/// and `pvpmetamods` in its vtable; seen, other players' field 1 in 90 official views, 11
 /// values).
 pub const PVP_MASTERY: u64 = 0x2c2;
 
 /// The TRV mastery (0x1C4) of `mastery`: field 0 the reward ids of every level reached, 1 and 2
-/// the level, 3 the experience into it, 5 the experience in all. OBSERVED: every official own
-/// entity of the five goldens of 2026-10 carried these five fields, field 1 equal to field 2,
-/// field 0 as long as the install's rewards of the levels 1 to it and field 3 below what the
-/// level takes (14 of 14); the others' view holds field 1 alone (245 of 245), as its flags say
-/// (FACT, protocol-map components.md). That field 3 is the experience into the level is
-/// INFERRED (`FUN_14035d3a0`), field 5's meaning UNKNOWN (trvd's total; the official one was it
-/// in 8 of 14 and above it in the rest). The Geode mastery (`wire` [`GEODE_MASTERY`]) and Battle
-/// Level ([`PVP_MASTERY`]) are built the same over their own tracks (INFERRED from the shared
-/// layout).
+/// the level, 3 the experience into it, 5 the experience in all.
 fn mastery_component(wire: u64, mastery: &MasteryShown) -> Result<Body, BuildError> {
     let rewards = mastery
         .rewards
@@ -3479,17 +3313,15 @@ fn mastery_component(wire: u64, mastery: &MasteryShown) -> Result<Body, BuildErr
 }
 
 /// The class progression: the active class, every owned class and the active one at its level
-/// (the start level without progress) with its experience into the level, the owned ones marked
-/// owned in f4 (a trial's active class not: the HUD then adds `$ClassNameTrialSuffix`, FACT
-/// `FUN_1406462e0`), the starter class chosen
-/// (while it waits to be picked, f3 true and no class owned or levelled, the active one shown at
-/// 0: OBSERVED, the tutorial's entry; FACT, the client opens its class picker then);
-/// at the cap its Paragon levels (field 9, which the HUD shows there in place of the level) and
-/// the experience into the next (field 10; FACT, `FUN_140645500`, `FUN_14035e840`;
-/// `libretrv_world::progress`); each class's subclass, field 8 whole, -1 for none (FACT
-/// `FUN_1406469c0`; OBSERVED, 18 entries in every own login of the goldens); the class list's
-/// sort, f13, when not the default 0 (FACT `FUN_1406468e0`; OBSERVED `SetClassSortOption` 0 and 1
-/// with no answer, na and aw).
+/// (the start level without progress) with its experience into the level. The owned ones are
+/// marked owned in f4. A trial's active class isn't: the HUD then adds `$ClassNameTrialSuffix`
+/// (`FUN_1406462e0`). Also the starter class chosen. At the tutorial's entry it waits to be
+/// picked: f3 is true, no class is owned or levelled and the active one is shown at 0. The
+/// client opens its class picker then. At the cap, its Paragon levels (field 9, which the HUD
+/// shows there in place of the level). Also the experience into the next (field 10;
+/// `FUN_140645500`, `FUN_14035e840`; `libretrv_world::progress`). Each class's subclass, field 8
+/// whole, -1 for none (`FUN_1406469c0`; 18 entries in every own login). The class list's sort,
+/// f13, when not the default 0 (`FUN_1406468e0`; `SetClassSortOption` 0 and 1 get no answer).
 fn class_progress(profile: &PlayerProfile) -> Result<Body, BuildError> {
     let mut levels = vec![Val::Int(0); CLASS_COUNT];
     let mut experience = vec![Val::Int(0); CLASS_COUNT];
@@ -3538,14 +3370,13 @@ fn class_progress(profile: &PlayerProfile) -> Result<Body, BuildError> {
     Ok(body)
 }
 
-/// The entity's own fields (type 0x00): an empty base section, then the player's section with the
-/// name (field 2) and the social id (field 3, an int64 the client compares with friend lists, party
-/// members and owner ids), the loot-all rarity (field 28, an enum, when not the default 0; FACT,
-/// `SetMinLootAllRarity` writes it, `FUN_1408d0b30`), the privilege level (field 4, when not 0:
-/// an admin's `account.privilege`; FACT, player-build.md section 1, 400 or more is staff), the
-/// Patron level (field 26, owner only, when not 0; FACT `FUN_1403112b0`), the name colours held
-/// and preferred (fields 25 and 29, when not at their defaults; `protocol::write_held_colours`);
-/// every other field at the default.
+/// The entity's own fields (type 0x00): an empty base section, then the player's section. It holds
+/// the name (field 2) and the social id (field 3, an int64 the client compares with friend lists,
+/// party members and owner ids). The loot-all rarity is field 28, an enum, when not the default 0
+/// (`SetMinLootAllRarity` writes it, `FUN_1408d0b30`). The privilege level is field 4, when not 0:
+/// an admin's `account.privilege`, 400 or more is staff. The Patron level is field 26, owner only,
+/// when not 0 (`FUN_1403112b0`). The name colours held and preferred are fields 25 and 29, when not
+/// at their defaults (`protocol::write_held_colours`). Every other field is at the default.
 fn entity_section(
     name: &str,
     social_id: i64,
@@ -3637,9 +3468,8 @@ fn prefabs_in(install: &Install, dir: &str) -> Vec<String> {
 }
 
 /// Every collectable of `kind` in the install: the prefabs of its directory whose 0x82 names its
-/// prefabs' slot type, keyed by their path below `prefabs/`, sorted, each to bind the kind's bar
-/// slot type (the directories also hold effects and helpers without it, OBSERVED,
-/// docs/research/s7-action-content.md section 5).
+/// prefabs' slot type. They are keyed by their path below `prefabs/`, sorted, each to bind the
+/// kind's bar slot type. The directories also hold effects and helpers without it (seen).
 fn collectables(install: &Install, kind: &CollectionKind) -> Vec<Equippable> {
     let dir = format!("prefabs/{}", kind.dir);
     let mut items: Vec<Equippable> = install
@@ -3657,8 +3487,8 @@ fn collectables(install: &Install, kind: &CollectionKind) -> Vec<Equippable> {
     items
 }
 
-/// The slot type an item prefab names: its component 0x82's field 0 (FACT, player-build.md
-/// section 2.4), when below [`SLOT_TYPES`].
+/// The slot type an item prefab names: its component 0x82's field 0, when below
+/// [`SLOT_TYPES`].
 fn slot_type(prefab: &[u8]) -> Option<usize> {
     let libretrv_content::binfab::Binfab::Entity { components, .. } =
         libretrv_content::binfab::parse(prefab)
@@ -3695,10 +3525,7 @@ impl Layout<'_> {
     }
 }
 
-/// The container of `inventory` whose component is `wire`, when it holds one. An empty Escrow
-/// (0xE2) stays at the client's default: the join pours it back first, and a trade's changes come
-/// as deltas. One a full bag kept a stack in goes whole, so that the client's copy matches what the
-/// pour back at a later post use takes out of it.
+/// The container of `inventory` whose component is `wire`, when it holds one.
 fn container_of(inventory: &Inventory, wire: u64) -> Option<&Container> {
     let kind = ContainerKind::ALL
         .into_iter()
@@ -3709,15 +3536,9 @@ fn container_of(inventory: &Inventory, wire: u64) -> Option<&Container> {
 }
 
 /// A bar slot holding one of the item the client builds from `item`'s prefab with `id`, with the
-/// official bar's overrides: the item component's field 22 [`BAR_ITEM_F22`], and for an ability
-/// the level has not unlocked the item core's field 1, locked (OBSERVED, the level-1 trial:
-/// `0x62 {22: 1}` on every slot, `0x68 {1: true}` on each locked ability). The
-/// client draws a slot's lock from that field (FACT, the bar's `FUN_14033d4d0`, item core +0x108).
-/// A picker playing another than its prefab's says so in its 0x144 (OBSERVED: 4 of 4 melee bars, no
-/// bow bar), and an item whose use consumes charges holds the count it shows, `charges`, in its
-/// 0x174 f0 (OBSERVED: the flask of every own entry; [`PlayerBuilder::with_charges`]). An emblem
-/// in the flask's second slot says slot type 31 in its 0x82 f0, which its prefab gives as 30
-/// (FACT `FUN_1407612e0`; OBSERVED in the reply to an `Equip` at index 1).
+/// official bar's overrides. These are the item component's field 22 [`BAR_ITEM_F22`], and for
+/// an ability the level has not unlocked the item core's field 1, locked. The level-1 trial:
+/// `0x62 {22: 1}` on every slot, `0x68 {1: true}` on each locked ability.
 fn slot(
     item: &Equippable,
     id: i64,
@@ -3775,10 +3596,10 @@ fn item_field_22() -> Result<Vec<u8>, BuildError> {
 /// ([`PlayerProfile::form_throw`]).
 type FormThrow = (String, tables::Thrower);
 
-/// A throw's 0x72 with the s1 fields a conveyance form's row gives it: f0 the bullet, f1 the
-/// speed, f2 the gravity, f9 whether it consumes, f10 the slow, f11 the cost, f12 whether its
-/// client predicts it and f16 the cooldown (FACT, the shared ctor `FUN_1407a8ba0`; the client reads
-/// a bar item's overrides as its own, `FUN_140762660`).
+/// A throw's 0x72 with the s1 fields a conveyance form's row gives it. f0 is the bullet, f1
+/// the speed, f2 the gravity, f9 whether it consumes, f10 the slow and f11 the cost. f12 is
+/// whether its client predicts it and f16 the cooldown (the shared ctor `FUN_1407a8ba0`). The
+/// client reads a bar item's overrides as its own (`FUN_140762660`).
 fn form_throw(throw: &tables::Thrower) -> Result<Vec<u8>, BuildError> {
     let mut body = Body::new(tables::THROWER_USE)?;
     body.set_in(1, 0, Val::Str(throw.bullet.clone()))?
@@ -3843,11 +3664,7 @@ fn ability_bar(
 }
 
 /// The equipment of the player of `profile`: its [`bindings`], the chosen block (`placeable`) at
-/// the Placeable slot type; all 53 flag words 0. No block is chosen until the player picks one:
-/// the official own entity entered with slot type 9 at -1 (OBSERVED), and with a block bound at
-/// entry the real client kept a placement cursor up outside build mode (INFERRED to be the
-/// cause). The client only asks with `EquipItem`; the authority
-/// writes the binding (FACT, `FUN_1407c13f0`, player-build.md section 2.5).
+/// the Placeable slot type; all 53 flag words 0.
 fn equipment(
     layout: &Layout<'_>,
     profile: &PlayerProfile,
@@ -3880,13 +3697,12 @@ fn equipment(
 }
 
 /// The bindings of [`equipment`] without a chosen block: every slot type bound to the global slot
-/// of the first item of the bar that names it, a conveyance form's throw first
-/// ([`PlayerProfile::form_throw`], at BasicAbility: the left mouse button begins it in the
-/// class's basic attack's stead), then the rest in slot order, then each of the class inventory's
-/// slot types ([`CLASS_GEAR`]) to the active class's slot of it when that holds an item the
-/// player did not unbind ([`PlayerProfile::unbound`]), as the official players' 0x84 bound them
-/// to `700 + class × 6 + offset` (OBSERVED, docs/research/gear-inventory.md section 2.4); the
-/// rest -1.
+/// of the first item of the bar that names it. A conveyance form's throw comes first
+/// ([`PlayerProfile::form_throw`], at BasicAbility). The left mouse button begins it in the
+/// class's basic attack's stead. Then the rest in slot order. Then each of the class inventory's
+/// slot types ([`CLASS_GEAR`]) goes to the active class's slot of it when that holds an item the
+/// player did not unbind ([`PlayerProfile::unbound`]). The official players' 0x84 bound them so,
+/// to `700 + class * 6 + offset`. The rest are -1.
 fn bindings(layout: &Layout<'_>, profile: &PlayerProfile) -> [i64; SLOT_TYPES] {
     let mut bindings = [-1i64; SLOT_TYPES];
     let form = profile.form_throw.as_ref().map(|(path, _)| path.as_str());
@@ -3919,9 +3735,9 @@ fn bindings(layout: &Layout<'_>, profile: &PlayerProfile) -> [i64; SLOT_TYPES] {
 }
 
 /// The made-up body of class `stem` of [`PlayerBuilder::synthetic`], every name of it carrying
-/// [`SYNTHETIC_MARK`] and the stem: a skeleton and an animation set, a level-1 skin of two parts
-/// with the head at half scale, the basic ability at slot type 17 and a passive at 15, a starter
-/// weapon at slot type 0 and a subclass passive at 34.
+/// [`SYNTHETIC_MARK`] and the stem. It has a skeleton and an animation set, and a level-1 skin
+/// of two parts with the head at half scale. Also the basic ability at slot type 17 and a
+/// passive at 15, a starter weapon at slot type 0 and a subclass passive at 34.
 fn synthetic_class(stem: &str) -> ClassBody {
     let name = format!("{SYNTHETIC_MARK}_{stem}");
     let skeleton = format!("{name}_medium.skeleton.gr2");
@@ -3974,9 +3790,9 @@ fn synthetic_class(stem: &str) -> ClassBody {
     }
 }
 
-/// The look of gear of [`PlayerBuilder::synthetic`]: every class names a melee weapon's part at
-/// `AP_r_prop` with its effects there, a hat's and a face's, as the knight's file does; each
-/// class's starter weapon has a made-up blueprint of its own; one melee style,
+/// The look of gear of [`PlayerBuilder::synthetic`]. Every class names a melee weapon's part at
+/// `AP_r_prop` with its effects there, a hat's and a face's, as the knight's file does. Each
+/// class's starter weapon has a made-up blueprint of its own. There is one melee style,
 /// `<SYNTHETIC_MARK>_blade.blueprint`. Its costumes are [`synthetic_costumes`].
 fn synthetic_looks() -> GearLooks {
     let entries = CLASS_NUMBERS
@@ -4061,9 +3877,9 @@ pub(crate) mod testing {
 
     use super::*;
 
-    /// A made-up class body: the medium skeleton and animation set of a class named `zq`, a skin
-    /// of two parts with the head at half scale, two abilities (slot types 17 and 15) and a
-    /// starter weapon (slot type 0).
+    /// A made-up class body: the medium skeleton and animation set of a class named `zq`, and
+    /// a skin of two parts with the head at half scale. It has two abilities (slot types 17
+    /// and 15) and a starter weapon (slot type 0).
     pub(crate) fn knight() -> ClassBody {
         let part = |model: &str, point: &str| SkinPart {
             model: model.into(),
@@ -4167,7 +3983,7 @@ mod tests {
     use libretrv_world::data::Data;
 
     #[test]
-    fn the_own_section_carries_a_privilege_only_when_one_is_set() {
+    fn privilege_sent_only_when_set() {
         let field_4 = |privilege| {
             let body = entity_section("Zq", 7, 0, privilege, 0, 0, &(Vec::new(), -1));
             let doc = binfab::parse_sections(&body);
@@ -4180,10 +3996,10 @@ mod tests {
         assert_eq!(field_4(0), None, "a player's comes from the entry's event");
     }
 
-    /// The components the others' view of a built player holds less of than its own entity: the
-    /// private containers trvd fills (the twelve but the auction's), the quick slots, the
-    /// crafting skills, the cornerstone slots, the class progression, the objectives, the
-    /// collections, the flask's emblems and the health, in the entity's order.
+    /// The components the others' view of a built player holds less of than its own entity, in
+    /// the entity's order. First the private containers trvd fills (the twelve but the
+    /// auction's), the quick slots, the crafting skills and the cornerstone slots. Then the
+    /// class progression, the objectives, the collections, the flask's emblems and the health.
     const OWNER_ONLY: [u64; 19] = [
         0x192, 0x120, 0x5e, 0x7a, 0x96, 0x14, 0x23a, 0xf2, 0xf4, 0xf6, 0xf8, 0x390, 0x82e, 0x2aa,
         0x1bc, 0x150, 0x22e, 0x2d8, 0x02,
@@ -4224,12 +4040,10 @@ mod tests {
         doc
     }
 
-    /// What reading `blob`, an entity trvd built, against the schema finds that does not fit: a
-    /// value of another type than its field's, a container under another element tag than the
-    /// client's reader takes (libretrv-entity's `Note::Mistyped`), a part no value holds. Empty for
-    /// every entity the builders write: none writes an empty array of an element type the schema
-    /// does not know, which the builder refuses (`BuildError::UnknownElement`), and every container
-    /// carries the tag its element type travels in.
+    /// What reading `blob`, an entity trvd built, against the schema finds that does not fit.
+    /// That is a value of another type than its field's, or a container under another element
+    /// tag than the client's reader takes (libretrv-entity's `Note::Mistyped`). Or a part no
+    /// value holds.
     fn misfits(blob: &[u8]) -> Vec<(u64, libretrv_entity::Note)> {
         let entity = EntityView::parse(blob).expect("the entity parses");
         entity
@@ -4265,7 +4079,7 @@ mod tests {
     }
 
     #[test]
-    fn the_others_build_the_same_entity_from_what_they_are_shown() {
+    fn others_rebuild_same_entity() {
         let players = PlayerBuilder::synthetic();
         let inventory = starters(&players);
         // The block inventory holds the starter blocks, and its slots are the owner's alone.
@@ -4314,9 +4128,9 @@ mod tests {
                 .iter()
                 .all(|block| block.slot_type == Some(PLACEABLE_SLOT_TYPE))
         );
-        // What every player owns: the unlocks' defaults the builder has (FACT 103-457: 73 rows,
-        // the Destral bow's twice and `crimefigter_lvl1` misspelt, so 71), and the stand-ins, the
-        // default mount, magrider and pole, each resolved; of the 1,000 and more styles, only
+        // What every player owns: the unlocks' defaults the builder has (103-457: 73 rows, the
+        // Destral bow's twice and `crimefigter_lvl1` misspelt, so 71). Also the stand-ins, the
+        // default mount, magrider and pole, each resolved. Of the 1,000 and more styles, only
         // those.
         assert!(players.looks().styles().count() > 1_000);
         let defaults: usize = players.defaults.values().map(BTreeSet::len).sum();
@@ -4411,7 +4225,7 @@ mod tests {
     }
 
     #[test]
-    fn the_synthetic_builder_keeps_the_clients_rules_in_every_class() {
+    fn synthetic_builder_obeys_client() {
         // No install: every class of the exe's enum from a made-up body, and the player keeps
         // the client's rules in each (trvd's test harness builds its
         // players with it).
@@ -4449,9 +4263,9 @@ mod tests {
             let own = EntityView::parse(&blob).unwrap_or_else(|e| panic!("{stem}: {e}"));
             let wires: Vec<u64> = OWN_COMPONENTS.iter().map(|(w, _)| *w).collect();
             assert_eq!(own.wires().collect::<Vec<_>>(), wires, "{stem}");
-            // The bar: the class's basic ability first, bound at slot type 17, and the jump at
-            // 40; the class inventory holds every class's weapon, each at its class's weapon
-            // slot, and the class's is bound; the block inventory holds every block.
+            // The bar: the class's basic ability first, bound at slot type 17, and the jump
+            // at 40. The class inventory holds every class's weapon, each at its class's
+            // weapon slot, and the class's is bound. The block inventory holds every block.
             let Some(Val::List(bindings)) = own.component(0x84).unwrap().get(0, 0) else {
                 panic!("{stem}: the bindings");
             };
@@ -4535,7 +4349,7 @@ mod tests {
     }
 
     #[test]
-    fn a_built_player_has_every_component_in_order() {
+    fn player_components_in_order() {
         let profile = PlayerProfile::new("Zq Player", 0, [63.5, 91.0, 64.5]).facing(1.0);
         let ids = OwnIds {
             entity: 77,
@@ -4558,7 +4372,7 @@ mod tests {
     }
 
     #[test]
-    fn abilities_are_bound_and_the_weapon_equipped() {
+    fn abilities_bound_weapon_equipped() {
         let players = builder();
         let profile =
             PlayerProfile::new("Zq", 0, [0.0, 0.0, 0.0]).with_inventory(starters(&players));
@@ -4652,9 +4466,9 @@ mod tests {
     }
 
     #[test]
-    fn a_new_player_holds_its_starter_class_weapon_and_the_blocks() {
-        // The starter class's weapon at its class's weapon slot, class × 6 + 3 (FACT,
-        // FUN_1406492a0), and the blocks in the build bag, a stack each.
+    fn new_player_holds_starter_kit() {
+        // The starter class's weapon at its class's weapon slot, class * 6 + 3
+        // (FUN_1406492a0), and the blocks in the build bag, a stack each.
         let players = builder_of(&[0, 6]);
         let stack = |path: &str, count| ItemStack::new(path, count);
         let weapon = |at| {
@@ -4705,7 +4519,7 @@ mod tests {
     }
 
     #[test]
-    fn a_class_switch_rebinds_the_gear_and_keeps_every_held_item() {
+    fn class_switch_keeps_held_items() {
         // Every class's gear is held at once: a switch leaves the containers alone (no 0x1C0 in
         // it), keeps every item's id, and binds the new class's weapon slot.
         let players = builder_of(&[0, 6]);
@@ -4756,9 +4570,10 @@ mod tests {
     }
 
     #[test]
-    fn every_container_reads_back_with_its_size() {
-        // Each container the model holds goes into the own entity whole, the client's reader
-        // taking every slot (libretrv-entity's reader against the component schema), at its size.
+    fn containers_keep_their_size() {
+        // Each container the model holds goes into the player's own entity whole, the client's
+        // reader taking every slot (libretrv-entity's reader against the component schema), at its
+        // size.
         let players = PlayerBuilder::synthetic();
         let inventory = starters(&players);
         let profile = PlayerProfile::new("Zq", 0, [0.0; 3]).with_inventory(inventory.clone());
@@ -4800,7 +4615,7 @@ mod tests {
     }
 
     #[test]
-    fn the_head_takes_the_skins_scale_and_a_switch_rebuilds_the_class() {
+    fn head_takes_skin_scale() {
         let profile = PlayerProfile::new("Zq", 0, [0.0, 0.0, 0.0]);
         let ids = OwnIds {
             entity: 5,
@@ -4839,8 +4654,8 @@ mod tests {
     }
 
     /// The [`builder`] with the look of gear of a knight-like class 0: its melee weapon's part at
-    /// `AP_r_prop` with the effects there, a hat and a face; a made-up weapon, hat, helmet and
-    /// face; a hat style and a helmet style.
+    /// `AP_r_prop` with the effects there, a hat and a face. Also a made-up weapon, hat, helmet
+    /// and face, and a hat style and a helmet style.
     fn dressed() -> PlayerBuilder {
         use super::super::look::{GearLooks, ItemLook, Style};
         use libretrv_content::tables::{Appearance, AttachPoint, appearance_type, item_type};
@@ -4928,7 +4743,7 @@ mod tests {
     }
 
     #[test]
-    fn a_built_player_wears_its_gear_and_styles_and_the_others_see_them() {
+    fn others_see_gear_and_styles() {
         let players = dressed();
         let crown = [(
             0,
@@ -5014,7 +4829,7 @@ mod tests {
     }
 
     #[test]
-    fn a_style_and_a_helmet_change_the_player_in_place() {
+    fn style_and_helmet_patch_player() {
         let players = dressed();
         let ids = OwnIds {
             entity: 5,
@@ -5131,7 +4946,7 @@ mod tests {
     }
 
     #[test]
-    fn a_costume_replaces_the_skins_parts_in_place() {
+    fn costume_replaces_skin_parts() {
         let players = costumed();
         let ids = OwnIds {
             entity: 5,
@@ -5203,9 +5018,9 @@ mod tests {
     }
 
     #[test]
-    fn a_banner_hangs_by_its_own_rig_and_the_others_get_its_entity() {
+    fn banner_hangs_on_own_rig() {
         // A banner is not a part of the player's rig: the client hangs the bound banner's own rig
-        // at `AP_flag` (FACT, `FUN_1407c2b70`, `FUN_1407c0df0`). The others' view holds it in the
+        // at `AP_flag` (`FUN_1407c2b70`, `FUN_1407c0df0`). The others' view holds it in the
         // class inventory, bound by slot type 33, and the rig no `AP_flag` part.
         let players = dressed();
         let profile = wearing(
@@ -5236,8 +5051,8 @@ mod tests {
     }
 
     #[test]
-    fn the_player_is_alive_with_full_health_and_energy() {
-        // Actions need current health above zero (FACT, FUN_1408cfd90); full means the stats'
+    fn player_starts_full_health() {
+        // Actions need current health above zero (FUN_1408cfd90); full means the stats'
         // maximum.
         let profile = PlayerProfile::new("Zq", 0, [0.0, 0.0, 0.0]);
         let ids = OwnIds {
@@ -5258,7 +5073,7 @@ mod tests {
     }
 
     #[test]
-    fn the_player_has_done_the_objective_that_unlocks_the_recall() {
+    fn recall_objective_is_done() {
         // The recall's requirements are that objective done or a mastery of 5, which trvd's
         // players do not have (RECALL_OBJECTIVE).
         let profile = PlayerProfile::new("Zq", 0, [0.0, 0.0, 0.0]);
@@ -5286,7 +5101,7 @@ mod tests {
     }
 
     #[test]
-    fn a_base_stats_file_gives_its_array_and_a_bad_one_is_refused() {
+    fn base_stats_file_parses() {
         // Made-up values: stat i at i + 0.5.
         let dir = tempfile::tempdir().unwrap();
         let write = |name: &str, lines: &[serde_json::Value]| {
@@ -5321,7 +5136,7 @@ mod tests {
     }
 
     #[test]
-    fn a_player_with_modifiers_is_alive_with_its_stats_maximum() {
+    fn modified_player_at_stat_max() {
         // Level-1 records of 50 % more health and 20 more energy, and a power rank: the entity
         // carries the sheet libretrv-world holds, full health and energy are the sheet's stats 2
         // and 3, and the client's rules hold.
@@ -5380,9 +5195,9 @@ mod tests {
     }
 
     #[test]
-    fn a_player_falls_is_drawn_and_collides_as_the_official_players_did() {
-        // The gravity, scale, collision box and motion field every player entity of the goldens
-        // carried, own and others' (OBSERVED); the client's defaults are -10, 1, (1, 1, 1) and 0.
+    fn player_physics_match_official() {
+        // The gravity, scale, collision box and motion field every player entity of the captures
+        // carried, own and others'; the client's defaults are -10, 1, (1, 1, 1) and 0.
         let profile = PlayerProfile::new("Zq", 0, [1.0, 2.0, 3.0]);
         let ids = OwnIds {
             entity: 5,
@@ -5407,7 +5222,7 @@ mod tests {
 
     /// 0x0C {f0 0, f1 1, f2 0, f3 0}, as official players have it; a puppet's entity is the others'.
     #[test]
-    fn the_own_and_the_others_entity_carry_the_players_team() {
+    fn both_views_carry_team() {
         let ids = OwnIds {
             entity: 5,
             embedded: Vec::new(),
@@ -5432,7 +5247,7 @@ mod tests {
     }
 
     #[test]
-    fn the_class_shows_its_level_ownership_and_body() {
+    fn class_shows_level_and_body() {
         let profile = PlayerProfile::new("Zq", 0, [0.0, 0.0, 0.0]).with_owned([4]);
         let ids = OwnIds {
             entity: 5,
@@ -5476,7 +5291,7 @@ mod tests {
     }
 
     #[test]
-    fn a_class_shows_its_progress_and_its_abilities_locked_above_its_level() {
+    fn abilities_locked_above_level() {
         // The knight with a third ability that level 5 unlocks.
         let mut knight = knight();
         knight
@@ -5612,7 +5427,7 @@ mod tests {
     }
 
     #[test]
-    fn a_level_up_unlocks_its_abilities_and_keeps_every_other_id() {
+    fn level_up_keeps_other_ids() {
         use libretrv_entity::Change;
 
         // The knight with a third ability (slot type 18) and a second skin, both from level 5.
@@ -5669,10 +5484,10 @@ mod tests {
         };
         assert_eq!(skins(4), listed(&["zq_lvl1"]));
         assert_eq!(skins(5), listed(&["zq_lvl1", "zq_lvl5"]));
-        // From 4 to 5: the class progression, the third ability unlocked in place, its entity
-        // kept (`01 00`, the item core's lock alone), and the rig, the worn skin's name and the
-        // attachments of the new skin; the others the same but the class progression. Its
-        // binding stays.
+        // From 4 to 5: the class progression, and the third ability unlocked in place, its
+        // entity kept (`01 00`, the item core's lock alone). Also the rig, the worn skin's name
+        // and the attachments of the new skin. The others get the same but the class
+        // progression.
         let changes = builder.changes(&at(4), &ids, &at(5), &ids).unwrap();
         assert_eq!(wires(&changes.own), [0x14, 0x194, 0x50, 0x1ac, 0x178]);
         assert_eq!(wires(&changes.others), [0x194, 0x50, 0x1ac, 0x178]);
@@ -5729,7 +5544,7 @@ mod tests {
     }
 
     #[test]
-    fn a_level_that_takes_an_item_away_empties_its_slot_and_keeps_every_other_id() {
+    fn level_item_loss_empties_slot() {
         use libretrv_entity::Change;
 
         // A stand-in passive P0 from level 1 that level 3 takes away, giving P and D.
@@ -5821,10 +5636,10 @@ mod tests {
     }
 
     #[test]
-    fn no_level_up_of_any_class_replaces_an_item() {
-        // The install's classes when there is one, else the synthetic ones: from each level to
+    fn level_up_never_replaces_item() {
+        // The install's classes when there is one, else the synthetic ones. From each level to
         // the next every item held stays at its slot with its id, but one the level takes away
-        // (the Dino Tamer's level 3 alone, FACT), and the changes build.
+        // (the Dino Tamer's level 3 alone). The changes build.
         let install = install();
         let real = install.is_some();
         let players = install.map_or_else(PlayerBuilder::synthetic, |install| {
@@ -5876,7 +5691,7 @@ mod tests {
     }
 
     #[test]
-    fn a_class_switch_replaces_the_class_s_abilities_alone() {
+    fn class_switch_replaces_abilities() {
         use libretrv_entity::Change;
 
         // The synthetic knight to the synthetic ice mage, each with two abilities of its own.
@@ -5902,7 +5717,7 @@ mod tests {
         let changes = players
             .changes(&knight, &before_ids, &icemage, &after_ids)
             .unwrap();
-        // The head's f7, the class (OBSERVED aw's switch).
+        // The head's f7, the class.
         let switched = [0x14, 0x52, 0x194, 0x50, 0x178, 0x84, 0xdc];
         assert_eq!(wires(&changes.own), switched);
         assert_eq!(wires(&changes.others), switched);
@@ -5941,7 +5756,7 @@ mod tests {
     }
 
     #[test]
-    fn no_class_switch_replaces_a_generic_ability_or_a_collectable() {
+    fn class_switch_keeps_generics() {
         // The install's classes when there is one, else the synthetic ones: from every class to
         // every other, the roles renewed are the class abilities', and the bar's delta touches
         // their slots alone.
@@ -5994,7 +5809,7 @@ mod tests {
     }
 
     #[test]
-    fn a_newly_chosen_collectable_replaces_its_slot_alone() {
+    fn new_collectable_replaces_slot() {
         use libretrv_entity::Change;
 
         let players = PlayerBuilder::synthetic();
@@ -6012,7 +5827,7 @@ mod tests {
             .changes(&before, &before_ids, &after, &after_ids)
             .unwrap();
         // The magrider's slot with the new one and its fresh id, the slot type 22 bound to it
-        // again, and the collections for the own entity alone.
+        // again, and the collections for the player's own entity alone.
         assert_eq!(wires(&changes.own), [0x194, 0x84, 0x1bc]);
         assert_eq!(wires(&changes.others), [0x194, 0x84]);
         let [(slot, Change::Update(Val::Obj(held)))] = &patched(&changes.own, 0x194)[..] else {
@@ -6035,7 +5850,7 @@ mod tests {
     }
 
     #[test]
-    fn a_swap_takes_its_from_s_slot_under_a_fresh_id_and_gives_it_back() {
+    fn swap_uses_fresh_id() {
         use libretrv_entity::Change;
 
         // The synthetic knight's basic attack (slot type 17) and passive (15), each swapped for a
@@ -6113,7 +5928,7 @@ mod tests {
     /// A gem's swap of the class's fuel picker for another
     /// of its slot type lays the other's tiers at the tier roles, in place of the picker's own.
     #[test]
-    fn a_swapped_fuel_picker_lays_its_own_tiers_at_the_tier_roles() {
+    fn swapped_fuel_picker_tiers() {
         use tables::{AbilityUse, AbilityUses, FUEL_PICK_USE, FuelPick, MELEE_COMPONENT, UseKind};
         let ability = |n: &str| format!("abilities/{SYNTHETIC_MARK}/knight/{n}");
         let tier = |n: &&str| AbilityUse {
@@ -6192,7 +6007,7 @@ mod tests {
     }
 
     #[test]
-    fn a_player_owns_the_defaults_and_what_it_earned_and_holds_the_chosen_ones() {
+    fn player_owns_defaults_and_earned() {
         use tables::collection_type::{EQUIPMENT_APPEARANCE, RECIPE, SKIN};
 
         let players = PlayerBuilder::synthetic();
@@ -6378,11 +6193,11 @@ mod tests {
     }
 
     /// A player arriving beside another (`WORLD_PLAYER_FULL_DATA`) holds the official arrivals'
-    /// components in their order and sections, and the head's f7 is its class, 0x14 f2's
-    /// (OBSERVED 190 arrivals, aw and na, 103-473; they also held an empty 0x33C in 77 and 0x21C
-    /// in 3, and a third section of 0x00 nothing reads, none of them kept).
+    /// components in their order and sections. The head's f7 is its class, 0x14 f2's. Some
+    /// official arrivals also hold an empty 0x33C or 0x21C, and a third section of 0x00 nothing
+    /// reads. None of them is kept.
     #[test]
-    fn an_arrival_entity_holds_the_official_component_set() {
+    fn arrival_has_official_components() {
         let players = builder_of(&[0, 6]);
         let profile = PlayerProfile::new("Zq", 6, [0.0; 3])
             .with_owned([6])
@@ -6406,7 +6221,7 @@ mod tests {
     }
 
     #[test]
-    fn the_others_see_the_player_without_what_only_it_gets() {
+    fn others_miss_owner_only_data() {
         let players = builder();
         let profile = PlayerProfile::new("Zq Player", 0, [63.5, 91.0, 64.5])
             .facing(1.0)
@@ -6432,7 +6247,7 @@ mod tests {
             assert_eq!(component.notes(), notes, "{wire:#x}");
         }
         // The private containers, the class progression and the health lose what only the owner
-        // gets; the others are the own entity's.
+        // gets; the others are the player's own entity's.
         assert_eq!(differing(&own, &others), owner_only_without_collections());
         let class = others.component(0x14).unwrap();
         assert_eq!(
@@ -6454,7 +6269,7 @@ mod tests {
         }
         // Still there: the name and the social id, the place and the facing, the bar's
         // abilities and the held items of the public containers, built by the client from their
-        // prefabs with the own entity's ids.
+        // prefabs with the player's own entity's ids.
         let entity = others.component(0x00).unwrap();
         assert_eq!(entity.get(1, 2), Some(Val::Str("Zq Player".into())));
         assert_eq!(entity.get(1, 3), Some(Val::I64(7)));
@@ -6509,7 +6324,7 @@ mod tests {
     }
 
     #[test]
-    fn a_class_change_sends_the_others_what_their_view_then_holds() {
+    fn class_change_updates_others() {
         let profile = PlayerProfile::new("Zq", 0, [0.0, 0.0, 0.0]);
         let ids = OwnIds {
             entity: 5,
@@ -6535,9 +6350,9 @@ mod tests {
     }
 
     #[test]
-    fn no_field_the_others_get_holds_a_nested_owner_only_field() {
+    fn no_nested_owner_only_field() {
         // The projection leaves out a component's own fields (the census counts no other), so it
-        // relies on this: no field of a player's components that the others get holds, at any
+        // relies on this. No field of a player's components that the others get holds, at any
         // depth, a nested class with an owner-only field (libretrv-entity's project.rs).
         let schema = Schema::get();
         fn holds(schema: &Schema, class: &str, seen: &mut Vec<String>) -> bool {
@@ -6585,7 +6400,7 @@ mod tests {
     }
 
     #[test]
-    fn every_class_is_seen_by_the_others_as_built() {
+    fn others_see_every_class() {
         // The install's classes: the others' entity of every one reads whole, differs from the
         // own one in what only the owner gets, and holds the class change's components.
         let Some(install) = install() else { return };

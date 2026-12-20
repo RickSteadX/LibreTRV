@@ -1,4 +1,4 @@
-//! The Geode caves' host tests of G2a (plan §1.1): the explorer's entry and SetMode, its G.A.S. as
+//! Host tests for the Geode caves: the explorer's entry and SetMode, its G.A.S. as
 //! health and its deaths.
 
 use libretrv_content::tables::{Equip, ItemCatalog, Modifier, Prefabs, RecipeBook};
@@ -103,7 +103,7 @@ fn body(body: &Body) -> Vec<u8> {
 /// lie; SetMode 3 is answered once, 66-164 ms later, any other refused; a hub entry builds
 /// without them.
 #[test]
-fn an_explorer_enters_with_its_parts_and_keeps_mode_three() {
+fn explorer_keeps_mode_three() {
     let (mut f, cave) = cave_fixture();
     let (alice, bob) = (f.account("Alice"), f.account("Bob"));
     let row = |kind: ContainerKind, slot: u32, (prefab, _): (&str, i64)| ItemRow {
@@ -168,9 +168,9 @@ fn an_explorer_enters_with_its_parts_and_keeps_mode_three() {
         .map(|m| (m.stat, m.op, m.amount))
         .collect();
     assert_eq!(rows, [(4, 2, 0.0), (9, 1, -1.0)]);
-    // Slot types 40-49: battery at discovery slot 1, thruster 3, omni 7, ncharge 9; the
-    // companion at module slot 1, the reliquary 0; 42-44 and 49 the loadout's (G8a): 43 filled
-    // with the barrier at slot 5, no module of type 42.
+    // Slot types 40-49: battery at discovery slot 1, thruster 3, omni 7, ncharge 9. The
+    // companion is at module slot 1, the reliquary 0. 42-44 and 49 are the loadout's: 43
+    // filled with the barrier at slot 5, no module of type 42.
     let Some(Val::List(bound)) = field(0x84, 0) else {
         panic!("0x84 f0 is a list");
     };
@@ -243,14 +243,11 @@ fn an_explorer_enters_with_its_parts_and_keeps_mode_three() {
     assert_eq!(answers[0].1, answer);
 }
 
-/// G.A.S. is the explorer's health: stat 36 and its rows, rescaled in two steps by a swap,
-/// published on its tick only after a change; a drain to 0 is the drain's death and its tail,
-/// another kind's the hit's, no tombstone, the cave told.
-/// An explorer without Rocket Boots keeps the jump its bar binds at slot type 40, as the exe's
-/// re-registration binds only the discovery items it finds (FACT `FUN_14066ff10`); its other
-/// fixed modules are bound by item.
+/// G.A.S. is the explorer's health: stat 36 and its rows. It is rescaled in two steps by a
+/// swap and published on its tick only after a change. A drain to 0 is the drain's death and
+/// its tail, another kind's the hit's. There is no tombstone, and the cave is told.
 #[test]
-fn an_explorer_without_rocket_boots_keeps_its_jump() {
+fn bootless_explorer_keeps_jump() {
     let (mut f, cave) = cave_fixture();
     let (alice, bob) = (f.account("Alice"), f.account("Bob"));
     let held: Vec<ItemRow> = (0..)
@@ -283,7 +280,7 @@ fn an_explorer_without_rocket_boots_keeps_its_jump() {
 }
 
 #[test]
-fn gas_is_health_rescaled_published_and_its_end_is_the_caves_death() {
+fn gas_is_rescaled_health() {
     let (mut f, cave) = cave_fixture();
     let (alice, bob) = (f.account("Alice"), f.account("Bob"));
     let mut to_alice = join_in(&mut f, cave, 1, alice);
@@ -473,12 +470,12 @@ fn bar_locks(blob: &[u8]) -> Vec<(String, bool)> {
     slots.iter().filter_map(item).collect()
 }
 
-/// An explorer's bar locks the slot types of its 0x14 f7: the basic attack (17), whose prefab has
-/// an item core, shows its lock, the passive (15), which has none, does not, the dodge (20) is
-/// free; neither is begun or worn, nor the class's own effects. A hub player keeps them all.
+/// An explorer's bar locks the slot types of its 0x14 f7. The basic attack (17), whose prefab has
+/// an item core, shows its lock. The passive (15), which has none, does not. The dodge (20) is
+/// free. Neither is begun or worn, nor the class's own effects. A hub player keeps them all.
 #[test]
-fn an_explorer_goes_without_its_class_and_shows_its_bar_locked() {
-    // Every synthetic class's basic attack with an item core, its passive without (FACT, the
+fn explorer_bar_shows_locked() {
+    // Every synthetic class's basic attack with an item core, its passive without (the
     // install's ability items: all but the passive carry 0x68).
     let ability = |stem: &str, name: &str, slot_type: i64, components: Vec<u64>| ItemDef {
         equip: Some(Equip {

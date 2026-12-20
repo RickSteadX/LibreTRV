@@ -1,23 +1,4 @@
-//! A cave world's entry (G1; entry.md §2-7, gap-2-6), every value from data/geode/world.yaml:
-//!
-//! - `WORLD_DATA` of [`definition`]: f1 19, f4 the seed, f13 true, f14 0, f15 the respawn point,
-//!   f25 0, f28 the empty rating record written whole; the scenario `First Scenario` with the
-//!   cave's one zone (its f7, `$Cave_X` again, left out: the schema's zone has no f7); f9 the
-//!   clock, stamped as the entry goes out (noon, day 0, for a made cave);
-//! - the geode hub's `WORLD_ZONE_STATE`, notices, permission state, privilege and its 26
-//!   services in its order, three replaced ([`entry`]): respawn_controller
-//!   (`respawn_geode`, 0x18E {f0 2, f3 the respawn point}), LinkedPortalService (0x29C cleared)
-//!   and portalservice (0xAC cleared); CommunityLeaderboardService's 0x804 empty in a made cave
-//!   ([`Form::Fresh`]) and filled from world 30.6 s on ([`fill_steps`]), the geode hub's in a
-//!   joined one;
-//! - Pell (`npc/pebble_pell`, entity 41, cell (16, 208, 32)) the one spawn before `WORLD_READY`,
-//!   at y 217.0 in a made cave and 217.001007 in a joined one; sent in the prefab form, the
-//!   client building it from its own prefab (ours: the official 2447 B snapshot is not built);
-//! - the map manifest: the first 64 cells of the official square spiral around the arrival's
-//!   column ([`manifest`]);
-//! - in the frame after `WORLD_LOCAL_PLAYER_LOADED`, the own update 0x36 {f1 true}, with 0x2F0
-//!   {f0 the made worlds, f1 {f2 0.21-0.24 s before, f3 the level}} for the player the cave was
-//!   made for ([`touch`]).
+//! A cave world's entry, every value from data/geode/world.yaml.
 
 use std::time::Duration;
 
@@ -37,34 +18,34 @@ use crate::world::content::HubEntry;
 /// Why a body here is never refused: its fields are the schema's, of their types.
 const IN_SCHEMA: &str = "the cave entry's fields are in the component schema, of their types";
 
-/// The world definition's field of the rating record (FACT, gap-1-12 §2.1).
+/// The world definition's field of the rating record.
 const RECORD_FIELD: u64 = 28;
 
-/// The scenario services' paths, their 0x0 f0 before the service's own name (OBSERVED).
+/// The scenario services' paths, their 0x0 f0 before the service's own name.
 const SERVICES_PATH: &str = "/kiwi/bin/server_data/scenario/services/";
 
-/// The service holding the respawn rule (OBSERVED).
+/// The service holding the respawn rule.
 const RESPAWN_SERVICE: &str = "respawn_controller";
 
-/// The respawn rule's component (FACT, index 199).
+/// The respawn rule's component (index 199).
 const RESPAWN_RULE: u64 = 0x18E;
 
-/// LinkedPortalService's component (OBSERVED).
+/// LinkedPortalService's component.
 const LINKED_PORTALS: u64 = 0x29C;
 
-/// CommunityLeaderboardService's component (FACT, index 1026).
+/// CommunityLeaderboardService's component (index 1026).
 const LEADERBOARD: u64 = 0x804;
 
-/// The respawn gate, own 0x36 (FACT, index 27).
+/// The respawn gate, own 0x36 (index 27).
 const RESPAWN_GATE: u64 = 0x36;
 
-/// The world-creation throttle and made-worlds list, own 0x2F0 (FACT, index 376).
+/// The world-creation throttle and made-worlds list, own 0x2F0 (index 376).
 const THROTTLE: u64 = 0x2F0;
 
-/// The service entity's 0x0 f2 (OBSERVED, every service's 2).
+/// The service entity's 0x0 f2 (every service's 2).
 const SERVICE_F2: i64 = 2;
 
-/// The geode hub's leaderboard service by name (OBSERVED).
+/// The geode hub's leaderboard service by name.
 const LEADERBOARD_SERVICE: &str = "CommunityLeaderboardService";
 
 /// The entry's form: a made cave's, or a joined one's.
@@ -76,7 +57,6 @@ pub(crate) enum Form {
     Joined,
 }
 
-/// The data file's.
 pub(crate) fn data() -> &'static WorldData {
     WorldData::builtin()
 }
@@ -88,7 +68,7 @@ pub(crate) fn arrival_column() -> [i32; 2] {
 }
 
 /// The map manifest's column origins: the first `map.manifest_cells` of the official square
-/// spiral around the arrival's column (OBSERVED, the six entries).
+/// spiral around the arrival's column (the six entries).
 pub(crate) fn manifest() -> Vec<[i32; 2]> {
     let [cx, cz] = arrival_column();
     let offsets = libretrv_world::stream::spiral_offsets(192);
@@ -98,13 +78,12 @@ pub(crate) fn manifest() -> Vec<[i32; 2]> {
         .collect()
 }
 
-/// A binfab field.
 fn field(number: u64, value: Value<'_>) -> Field<'_> {
     Field { number, value }
 }
 
-/// WORLD_DATA f28 of a cave: the empty rating record, its eleven fields written whole
-/// (entry.md §3.1), f1 an empty vector and f3 an empty bigmap in the official forms.
+/// WORLD_DATA f28 of a cave: the empty rating record, its eleven fields written whole,
+/// f1 an empty vector and f3 an empty bigmap in the official forms.
 fn record(data: &WorldData) -> Vec<u8> {
     let row = &data.world_data.record;
     let int = |n: u64, v: i64| field(n, Value::Varint(zigzag(v)));
@@ -141,7 +120,7 @@ fn record(data: &WorldData) -> Vec<u8> {
     binfab::encode_sections(&[record])
 }
 
-/// The scenario, definition f8 (entry.md §3.2), of cave `row`.
+/// The scenario, definition f8, of cave `row`.
 fn scenario(data: &WorldData, row: &CaveRow) -> Val {
     let scenario_row = &data.scenario;
     let strings = |list: &[String]| Val::List(list.iter().cloned().map(Val::Str).collect());
@@ -180,7 +159,7 @@ fn scenario(data: &WorldData, row: &CaveRow) -> Val {
     scenario.into_val()
 }
 
-/// The scenario's one zone (entry.md §3.2.1), of cave `row`.
+/// The scenario's one zone, of cave `row`.
 fn zone(data: &WorldData, row: &CaveRow) -> Val {
     let shared = &data.zone;
     let strings = |list: &[String]| Val::List(list.iter().cloned().map(Val::Str).collect());
@@ -209,8 +188,8 @@ fn zone(data: &WorldData, row: &CaveRow) -> Val {
     zone.into_val()
 }
 
-/// The world definition of cave `letter`'s world `id` on the wire, of `seed`, WORLD_DATA f1
-/// (entry.md §3.1); `None` for a letter the data has no row of. The clock (f9) is the entry's
+/// The world definition of cave `letter`'s world `id` on the wire, of `seed`, WORLD_DATA f1;
+/// `None` for a letter the data has no row of. The clock (f9) is the entry's
 /// to stamp as it goes out.
 pub(crate) fn definition(id: i64, seed: u32, letter: char) -> Option<Vec<u8>> {
     let data = data();
@@ -286,7 +265,6 @@ struct HubLeaderboard {
     id: u64,
     /// The body's fields, read.
     fields: Vec<(u64, Val)>,
-    /// The body as captured.
     body: Vec<u8>,
 }
 
@@ -307,10 +285,8 @@ fn hub_leaderboard(base: &HubEntry) -> Option<HubLeaderboard> {
     })
 }
 
-/// 0x804 of a made cave: the geode hub's `body` with f1 and f3 empty and f2 false, f0 as captured
-/// (OBSERVED: f1 [], f2 false, f3 []; the rest byte for byte the hub's). Edited in its binfab
-/// tree, not rebuilt through the schema: the hub's f0 holds lists where the schema's classes name
-/// objects, so a typed rebuild refuses it.
+/// 0x804 of a made cave is the geode hub's `body` with f1 and f3 empty and f2 false, as the
+/// official server sends it. The rest is byte for byte the hub's.
 fn leaderboard_fresh(body: &[u8]) -> Option<Vec<u8>> {
     let mut doc = binfab::parse_sections(body);
     if !doc.is_complete() {
@@ -327,7 +303,7 @@ fn leaderboard_fresh(body: &[u8]) -> Option<Vec<u8>> {
 }
 
 /// The entry of cave `letter`'s world `id` on the wire, of `seed`, made from `base`, the geode
-/// hub's entry (module docs), in `form`; `None` for a letter the data has no row of.
+/// hub's entry, in `form`; `None` for a letter the data has no row of.
 pub(crate) fn entry(
     base: &HubEntry,
     id: i64,
@@ -374,7 +350,7 @@ pub(crate) fn entry(
 
 /// The own update of the frame after `WORLD_LOCAL_PLAYER_LOADED` in a cave: 0x36 {f1 true}, and
 /// for the player the cave was made for 0x2F0 {f0 `made`, the made worlds on the wire, f1 {f2
-/// `at`, a FILETIME, f3 `level`}} (gap-2-6 §11 step 5).
+/// `at`, a FILETIME, f3 `level`}}.
 pub(crate) fn touch(own: u64, made: Option<(&[i64], i64, f32)>) -> RawMessage {
     let mut gate = Delta::new(RESPAWN_GATE).expect(IN_SCHEMA);
     gate.set(1, Val::Bool(true)).expect(IN_SCHEMA);
@@ -395,7 +371,7 @@ pub(crate) fn touch(own: u64, made: Option<(&[i64], i64, f32)>) -> RawMessage {
 }
 
 /// The hub's own 0x2F0 at a cave portal's begin: f1 {f2 `at`, a FILETIME, f3 `level` when it
-/// changed} (hub-flow §3).
+/// changed}.
 pub(crate) fn settled(own: u64, at: i64, level: Option<f32>) -> RawMessage {
     let mut bucket = libretrv_entity::Obj::new().with(2, Val::I64(at));
     if let Some(level) = level {
@@ -408,10 +384,9 @@ pub(crate) fn settled(own: u64, at: i64, level: Option<f32>) -> RawMessage {
     protocol::entity_update(own, &[run.bytes()])
 }
 
-/// The made cave's leaderboard fill on the service's entity (gap-2-6 §5): f1 reset to its first
+/// The made cave's leaderboard fill on the service's entity: f1 reset to its first
 /// vote, then its others `ranks_after_ms` later, then {f2 true, f3 reset to all} `open_after_ms`
-/// after those; each step with its delay after the one before. Empty when `base` holds no
-/// leaderboard.
+/// after those; each step with its delay after the one before.
 pub(crate) fn fill_steps(base: &HubEntry, roll: u64) -> Vec<(Duration, RawMessage)> {
     let data = data();
     let Some(HubLeaderboard {
@@ -459,8 +434,8 @@ pub(crate) fn fill_steps(base: &HubEntry, roll: u64) -> Vec<(Duration, RawMessag
 }
 
 /// The made cave world `instance`'s entry (cave `letter`, `seed`), of the geode hub's entry or,
-/// without one, the hub's: the made form now; from world `fill_at_world_s` on the joined form,
-/// and its players then are sent the leaderboard's fill ([`fill_steps`]).
+/// without one, the hub's. It is the made form now. From world `fill_at_world_s` on it is the
+/// joined form, and its players then are sent the leaderboard's fill ([`fill_steps`]).
 pub(crate) fn install(
     shared: &std::sync::Arc<crate::server::Shared>,
     instance: &std::sync::Arc<crate::world::Instance>,
@@ -556,7 +531,7 @@ mod tests {
     }
 
     #[test]
-    fn a_made_caves_leaderboard_empties_the_hubs_and_keeps_its_f0_as_captured() {
+    fn caves_leaderboard_keeps_f0() {
         // f0 {0: [{2: {1: a list}}]}: a list where the schema names an object, as in the geode
         // hub's.
         let inner = Object {

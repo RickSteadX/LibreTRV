@@ -1,49 +1,5 @@
-//! The entity other players get of a player: its own entity without what only its owner gets
+//! The entity other players get of a player: its entity without what only its owner gets
 //! ([`others_view`]), and one component of it for an update ([`others_body`]).
-//!
-//! # What strangers get
-//!
-//! OBSERVED, the own entity of s1b against the 90 strangers of S1 (docs/research/protocol-map/
-//! entities.md section 2, and the strangers' column of components.md, which counts for every field
-//! of every component the strangers that hold it, values never shown):
-//!
-//! - Every field whose flag word has bit 0x2 ([`FieldDef::owner_only`]) is absent from every
-//!   stranger and present in the own entity: 0x02 fields 5, 9, 11, 12 and 21, 0x14 all but 2 and 6,
-//!   0x00 section 1 fields 21, 22, 26 and 28 among them.
-//! - Among the other fields of the own entity's components that travel at all (no bit 0x1), the
-//!   only ones no stranger holds are the slots (section 0, field 0, flag word 0) of twelve slot
-//!   containers, [`PRIVATE_SLOTS`]. For eleven of them the class's predicate (vtable +0x218) makes
-//!   the slots owner-only, and 0x2D8's depends on an argument (FACT, entities.md section 6).
-//! - Every other field reaches strangers, the ability bar 0x194 with the ability entities it
-//!   embeds and the class inventory 0x1C0 with its gear among them (OBSERVED,
-//!   docs/research/showcase-profile-template.md section 7.3).
-//!
-//! # The projection
-//!
-//! | What the own entity holds | What the others get |
-//! |---|---|
-//! | a component's own field with flag bit 0x2 | left out |
-//! | the slots of a [`PRIVATE_SLOTS`] container | left out |
-//! | any other field | as it came: a pointer with the entity it embeds, an object with every field it holds |
-//! | a section | kept with its END, so a component whose fields all go shrinks to its ENDs |
-//! | a section or field the schema does not have | as it came |
-//! | a component the schema does not have | its sections' ENDs alone: no factory registers it, so the client skips its body (FACT, entities.md section 6, 0x3F2), and nothing only the owner should get can pass in it |
-//! | the kind byte, the id, the components and their order | kept |
-//!
-//! A field inside a nested object stays whatever its flags: none of a player's components holds an
-//! owner-only nested field under a field the others get (a test in trvd's `content/built.rs` pins
-//! it).
-//!
-//! Component 0 is the entity's own fields, and the schema's entry for it describes a player's
-//! (entity kind 0, [`wires::ENTITY`]): it is projected in an entity of kind 0 only, and another
-//! kind's stays as it came.
-//!
-//! Leaving out the fields with bit 0x2 is OBSERVED for every (component, field) that reaches
-//! strangers. That an all-owner-only component shrinks to its ENDs is INFERRED (entities.md
-//! section 2); that the real client takes such an entity is UNKNOWN.
-//!
-//! Every body is read with the full grammar first: bytes it cannot read are a [`ReadError`], never
-//! passed on.
 
 use libretrv_content::binfab::{self, Object};
 
@@ -51,17 +7,14 @@ use crate::schema::{ComponentDef, FieldDef};
 use crate::view::{ComponentView, EntityView, ReadError};
 use crate::wires;
 
-/// The kind byte of a player entity, whose component 0 the schema's entry describes (FACT,
-/// docs/research/protocol-map/entities.md section 1: kind 0 is the player class).
+/// The kind byte of a player entity, whose component 0 the schema's entry describes
+/// (kind 0 is the player class).
 const PLAYER_KIND: u8 = 0;
 
-/// The slot containers whose slots, section 0 field 0 with flag word 0, only the owner gets:
-/// PersonalChest1 to 4 (0xF2 to 0xF8), CurrencyInventory 0x120, OverflowInventory
-/// 0x150, BuildInventory 0x192 (the block bag), Deleted 0x2AA, AuctionInventory 0x2CA, GemInventory
-/// 0x2D8, PersonalChest5 0x390 and PersonalChest6 0x82E. For all but 0x2D8 the class's predicate
-/// at vtable +0x218 makes the slots owner-only, and 0x2D8's depends on an argument (FACT,
-/// entities.md section 6). OBSERVED for all twelve: no stranger of the census holds the slots
-/// (the strangers' column of components.md).
+/// The slot containers whose slots, section 0 field 0 with flag word 0, only the owner gets. They
+/// are PersonalChest1 to 4 (0xF2 to 0xF8), CurrencyInventory 0x120, OverflowInventory 0x150 and
+/// BuildInventory 0x192 (the block bag). The rest are Deleted 0x2AA, AuctionInventory 0x2CA,
+/// GemInventory 0x2D8, PersonalChest5 0x390 and PersonalChest6 0x82E.
 pub const PRIVATE_SLOTS: [u64; 12] = [
     0xf2, 0xf4, 0xf6, 0xf8, 0x120, 0x150, 0x192, 0x2aa, 0x2ca, 0x2d8, 0x390, 0x82e,
 ];
@@ -69,11 +22,6 @@ pub const PRIVATE_SLOTS: [u64; 12] = [
 /// The entity other players get of the player whose own entity is `entity`, in the same framing,
 /// `[kind][zigzag id][uleb length][components]`, as `WORLD_PLAYER_FULL_DATA` field 1
 /// carries it deflated.
-///
-/// # Errors
-///
-/// [`ReadError::Framing`] when the framing does not parse, [`ReadError::Body`] for the first body
-/// the grammar cannot read.
 pub fn others_view(entity: &[u8]) -> Result<Vec<u8>, ReadError> {
     let view = EntityView::parse(entity)?;
     let player = view.kind() == PLAYER_KIND;
@@ -99,10 +47,6 @@ pub fn others_view(entity: &[u8]) -> Result<Vec<u8>, ReadError> {
 /// One whole component body of a player's entity as the other players get it, for a
 /// `WORLD_ENTITY_UPDATE` that rewrites the player's components, such as a class switch. Component
 /// 0 is read as a player's own sections.
-///
-/// # Errors
-///
-/// [`ReadError::Body`] where the grammar of [`binfab::parse_sections`] stops.
 pub fn others_body(wire: u64, body: &[u8]) -> Result<Vec<u8>, ReadError> {
     Ok(project(&ComponentView::parse(wire, body)?))
 }
@@ -149,7 +93,7 @@ fn project(component: &ComponentView<'_>) -> Vec<u8> {
 
 /// Whether the `rank`-th field numbered `num` of section `section` (0 the first) is one only the
 /// owner gets. A class may list a number more than once, and the client takes a body's fields
-/// against its descriptors in order (FACT, docs/research/protocol-map/encoding.md section 3).
+/// against its descriptors in order.
 fn owner_only(def: &ComponentDef, section: usize, num: u64, rank: usize) -> bool {
     if section == 0 && num == 0 && PRIVATE_SLOTS.contains(&def.wire) {
         return true;
@@ -273,7 +217,7 @@ mod tests {
     }
 
     #[test]
-    fn the_others_lose_what_only_the_owner_gets() {
+    fn others_lose_owner_only_fields() {
         let blob = own_entity();
         let own = EntityView::parse(&blob).unwrap();
         let others = others_view(&blob).unwrap();
@@ -348,7 +292,7 @@ mod tests {
     }
 
     #[test]
-    fn another_kinds_own_sections_stay_as_they_came() {
+    fn other_kind_sections_pass_through() {
         // Component 0 of an ability entity (kind byte 0x36) is not a player's: s1 f21 (token
         // `d0 02`, the value 3), which a player's entry flags owner-only, stays; its health still
         // loses the energy.
@@ -380,7 +324,7 @@ mod tests {
     }
 
     #[test]
-    fn what_the_grammar_cannot_read_is_refused() {
+    fn refuses_unparseable_grammar() {
         // A transform cut inside its position, between two bodies that read.
         let mut health = Body::new(wires::HEALTH).unwrap();
         health.set(5, Val::F32(1.0)).unwrap();
@@ -417,7 +361,7 @@ mod tests {
     }
 
     #[test]
-    fn every_mockup_keeps_exactly_what_strangers_get() {
+    fn mockups_keep_stranger_view() {
         // The protocol map's mockups: a made-up body for every component class the exe
         // registers, owner-only fields in (view.rs reads them all as their classes).
         let fixtures =

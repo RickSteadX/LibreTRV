@@ -1,26 +1,26 @@
-# FaeWild: its delve tier dressing (D1b), its own row; the rules every row shares are data/delves/dressing.yaml.
-# Read off the capture tier T115. Marks per value: OBSERVED (the 2026-12-08 capture) | FACT | INFERRED | ours.
-src: worldgen-biomes §6, gap-2-5 §2, gap-2-12 §1.2, gap-1-8 §5.3-5.5
+# FaeWild: its delve tier dressing, its own row; the rules every row shares are data/delves/dressing.yaml.
+# Read off the capture tier T115; the comment beside a value says where it comes from.
+src: the delve capture, tier T115
 key: FaeWild
 dressing: observed
-colour: 0x473529          # OBSERVED the chunk colour (its varint is RGB << 8)
-tint: [[0.422, 0.543], [0.946, 0.999]]   # OBSERVED the two fields' ranges
-liquid: {still: 95, flowing: 96, bits: 0, flowed: 914}   # OBSERVED milk 95/96: 42 still, 914 flowing
-ornaments:            # tag 9: a hanger of a set, grown down from the slot (the shape ours)
-  fill: 0.47             # OBSERVED 53 of 112; ~24 cells a stamp
+colour: 0x473529          # Seen the chunk colour (its varint is RGB << 8)
+tint: [[0.422, 0.543], [0.946, 0.999]]   # Seen the two fields' ranges
+liquid: {still: 95, flowing: 96, bits: 0, flowed: 914}   # Seen milk 95/96: 42 still, 914 flowing
+ornaments:            # tag 9: a hanger of a set, grown down from the slot
+  fill: 0.47             # Seen 53 of 112; ~24 cells a stamp
   size: [10, 38]
   hangers:
-    - {weight: 0.3, parts: [{kind: 21, colours: [0xE52222, 0xE44949, 0x9D3DAD, 0x79361A, 0xF8BEBE], high: 2}]}   # OBSERVED colours: fae_shroom
-    - {weight: 0.12, parts: [{kind: 21, colours: [0x0C3325, 0x225622, 0x0C3F2D]}]}   # OBSERVED colours: fae_vine
-    - {weight: 0.4, parts: [{kind: 55, colours: [0xF0F0F0, 0xE5E5E5, 0xF9F9F9, 0xFFFFFF, 0xD6D6D6], high: 1}]}   # OBSERVED colours: rock_white
-    - {weight: 0.18, parts: [{kind: 56, colours: [0x5CDCDB, 0xD14BDC], rot: 6, high: 1}]}   # OBSERVED colours: fae_glow_flower
-sources: 0.82            # tag 10: OBSERVED 42 of 51
+    - {weight: 0.3, parts: [{kind: 21, colours: [0xE52222, 0xE44949, 0x9D3DAD, 0x79361A, 0xF8BEBE], high: 2}]}   # Seen colours: fae_shroom
+    - {weight: 0.12, parts: [{kind: 21, colours: [0x0C3325, 0x225622, 0x0C3F2D]}]}   # Seen colours: fae_vine
+    - {weight: 0.4, parts: [{kind: 55, colours: [0xF0F0F0, 0xE5E5E5, 0xF9F9F9, 0xFFFFFF, 0xD6D6D6], high: 1}]}   # Seen colours: rock_white
+    - {weight: 0.18, parts: [{kind: 56, colours: [0x5CDCDB, 0xD14BDC], rot: 6, high: 1}]}   # Seen colours: fae_glow_flower
+sources: 0.82            # tag 10: seen 42 of 51
 lights:               # tag 11
-  fill: 0.96             # OBSERVED 227 of 236
+  fill: 0.96             # Seen 227 of 236
   pick:
     - {taglight: white_dim, weight: 227}
-ores: {extra: [16, 19, 22, 25]}   # INFERRED the biome's extra ore values (gap-1-8 §5.5)
-# decor: OBSERVED cells (stacks) a tier, mount, rotation and high bits
+ores: {extra: [16, 19, 22, 25]}   # Inferred the biome's extra ore values
+# decor: seen cells (stacks) a tier, mount, rotation and high bits
 decor:
   - {at: wall, kind: 59, high: 1, stack: [deco/banner_fae_top, deco/banner_fae_mid, deco/banner_fae_bot], mids: [3, 6], n: 344}
   - {at: wall, kind: 59, high: 1, stack: [deco/fae_banner_trickster_top, deco/fae_banner_trickster_mid, deco/fae_banner_trickster_bot], mids: [0, 2], n: 58}
@@ -34,7 +34,7 @@ decor:
   - {at: floor, kind: 4, high: 1, stack: [deco/deco_fae_flowerstalk_bot_01, deco/deco_fae_flowerstalk_mid_01, deco/deco_fae_flowerstalk_top_03], mids: [1, 3], n: 28}
   - {at: floor, kind: 4, high: 1, stack: [deco/deco_fae_flowerstalk_bot_02, deco/deco_fae_flowerstalk_mid_02, deco/deco_fae_flowerstalk_top_04], mids: [1, 3], n: 31}
   - {at: wall, kind: 63, rot: 1, plant: geode_cave_wallflowers, n: 77}
-  - {at: floor, kind: 63, plant: geode_cave_sunsap, n: 13}   # OBSERVED the six floor plants too: 72 cells of kind 63 rotation 0 on path or dirt
+  - {at: floor, kind: 63, plant: geode_cave_sunsap, n: 13}   # Seen the six floor plants too: 72 cells of kind 63 rotation 0 on path or dirt
   - {at: floor, kind: 63, plant: geode_cave_fireheartflower, n: 13}
   - {at: floor, kind: 63, plant: geode_cave_cavekelp_green, n: 12}
   - {at: floor, kind: 63, plant: geode_cave_moonlitmoss, n: 12}
@@ -53,4 +53,4 @@ decor:
   - {at: floor, kind: 4, high: 1, stack: [deco/delve/big_mushroom_brown_bot, deco/delve/big_mushroom_brown_mid, deco/delve/big_mushroom_brown_top], mids: [1, 2], ring: true, n: 6}
   - {at: floor, kind: 8, value: 0x1A, n: 14}
 passes:
-  - {pass: curtain, kind: 34, values: [[0xE0, 0.86], [0xE1, 0.14]], high: 1, chains: 2800, length: [1, 14], ceiling: 0.74}   # OBSERVED vine chains hang down the walls: 15,580 + 2,524 cells, ~2,040 chains (2,378 of 2,393 at a wall, 1,752 under a ceiling: 0.74), each facing away from its wall; the counts ours
+  - {pass: curtain, kind: 34, values: [[0xE0, 0.86], [0xE1, 0.14]], high: 1, chains: 2800, length: [1, 14], ceiling: 0.74}   # Seen vine chains hang down the walls: 15,580 + 2,524 cells, ~2,040 chains (2,378 of 2,393 at a wall, 1,752 under a ceiling: 0.74), each facing away from its wall; the counts chosen here

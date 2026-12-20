@@ -1,12 +1,4 @@
 //! data/challenges.yaml and the hourly schedule it makes of the install's challenges.
-//!
-//! The rotation is every `quest` challenge of the table whose biome paths name a trvd biome
-//! ([`Biome::of_official_path`]), and every coin game trvd plays (`super::Minigames`, only with
-//! the dungeon archive, whose maps they are played on), in the table's order, less the file's
-//! `off` keys: those trvd can score, a dungeon cleared in one of its biomes or a game's points. A run starts every `period_s`, `starts_s`
-//! past the hour, and lasts `lasts_s`; each period's key is drawn from the keys that fit the
-//! world's tier by the period's number alone, so every world and every restart agrees with no
-//! shared state ([`Schedule::run_at`]).
 
 use std::collections::BTreeMap;
 use std::sync::LazyLock;
@@ -52,10 +44,6 @@ pub struct ChallengesData {
 
 impl ChallengesData {
     /// The data file built into the binary.
-    ///
-    /// # Panics
-    ///
-    /// Never: the schedule's tests read it.
     pub fn builtin() -> &'static Self {
         static BUILTIN: LazyLock<ChallengesData> = LazyLock::new(|| {
             ChallengesData::parse(CHALLENGES_YAML).expect("built-in challenges data")
@@ -65,10 +53,6 @@ impl ChallengesData {
 
     /// The challenge data of `text`; a period of 0, a run longer than its period, a start past
     /// it, a points table not of 16 levels, a factor below 1 or a tier past Uber 12 refuses it.
-    ///
-    /// # Errors
-    ///
-    /// What is wrong, in words.
     pub fn parse(text: &str) -> Result<Self, String> {
         let data: Self = serde_norway::from_str(text).map_err(|error| error.to_string())?;
         let top = ZoneLevel::MAX.get();
@@ -173,10 +157,10 @@ impl Schedule {
         }
     }
 
-    /// The schedule of `data` over the table `challenges`: every `quest` whose biome paths name a
-    /// trvd biome and every `minigame` that `plays` takes (a coin game whose map trvd has), its
-    /// levels' claims templates of `claims`, and not `off`, in the table's order. Each quest left
-    /// out, and each `off` or `tiers` key the table lacks, is logged once.
+    /// The schedule of `data` over the table `challenges`, in the table's order. It holds every
+    /// `quest` whose biome paths name a trvd biome and every `minigame` that `plays` takes (a
+    /// coin game whose map trvd has). Its levels' claims are templates of `claims`. Those `off`
+    /// are left out.
     #[must_use]
     pub fn new(
         data: &ChallengesData,
@@ -263,9 +247,9 @@ impl Schedule {
         }
     }
 
-    /// The run on at `now_ms` in a world of zone level `tier`, `None` for the hub: the period's key
-    /// among those that fit the tier (a key with a `tiers` row only in its tiers, never the hub),
-    /// drawn by the period's number; `None` between runs and when no key fits.
+    /// The run on at `now_ms` in a world of zone level `tier`, `None` for the hub. It is the
+    /// period's key among those that fit the tier, drawn by the period's number. A key with a
+    /// `tiers` row fits only in its tiers, never the hub. `None` between runs and when no key fits.
     #[must_use]
     pub fn run_at(&self, now_ms: i64, tier: Option<ZoneLevel>) -> Option<Run> {
         let (number, starts_ms) = self.period_at(now_ms);
@@ -332,8 +316,8 @@ impl Schedule {
         self.data.roles.contains(&role)
     }
 
-    /// Whether a status at `level` counts in a world of zone level `tier` (FACT,
-    /// `FUN_140635940`).
+    /// Whether a status at `level` counts in a world of zone level `tier`
+    /// (`FUN_140635940`).
     #[must_use]
     pub fn gate_ok(&self, level: i64, tier: ZoneLevel) -> bool {
         (self.data.gates.iter())
@@ -352,7 +336,7 @@ impl Schedule {
         Some(&rotating.biomes)
     }
 
-    /// The bonus classes each player draws a run of `key`: none for a coin game (OBSERVED: 0x250
+    /// The bonus classes each player draws a run of `key`: none for a coin game (0x250
     /// f1 empty at its start, where a dungeon run's holds 2).
     #[must_use]
     pub fn bonus_classes(&self, key: &str) -> usize {
@@ -458,7 +442,7 @@ mod tests {
     }
 
     #[test]
-    fn a_run_starts_on_the_hour_and_lasts_twenty_minutes() {
+    fn run_starts_hourly_lasts_twenty() {
         let tier = |level| ZoneLevel::new(level);
         let table = || {
             vec![
@@ -503,7 +487,7 @@ mod tests {
     }
 
     #[test]
-    fn the_installs_rotation_is_ten_dungeon_challenges() {
+    fn rotation_has_ten_dungeons() {
         let Some(install) = install() else { return };
         let challenges = Challenges::load(&install).expect("the table reads");
         let claims = Claims::load(&install).expect("the claims read");

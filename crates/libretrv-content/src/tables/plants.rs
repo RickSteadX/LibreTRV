@@ -1,22 +1,6 @@
-//! Gardening's tables (FACT, the 103-457 exe and install): the block tables of the three plant
+//! Gardening's tables (the 103-457 exe and install): the block tables of the three plant
 //! kinds, the seed and plant items' placements, the upkeep interactives and the period rules the
 //! client works its timers out by.
-//!
-//! - `prefabs/blocks/sprouts` (kind 62): per seed its grow time in seconds and its outcomes, each
-//!   a light range, a cell `[kind, 0, value]` or a path, and a weight.
-//! - `prefabs/blocks/gardening` (kind 64): per plant, in its third section, the period kind, the
-//!   waterings needed (again after a harvest when f10 ≥ 0), the lifetime in periods, the harvest
-//!   list and whether one harvest ends it (FACT `FUN_14055c360`).
-//! - `prefabs/blocks/plants` (kind 63): per plant the loot tag its break gives (f5).
-//!
-//! The three roots are `{0: kind, 1: rows}` and each row is several sections, so they are read
-//! as tables ([`binfab::parse_table`]): the general grammar loses the last row of the latter two.
-//!
-//! A seed (`item/plantseed/*`) or plant item (`plant/*`) places through 0x64 as other block items
-//! do ([`super::placement`]); its material's field 2 is the cell's body, which goes to the client
-//! as it stands. A kind-64 body has two sections (FACT `FUN_140559fa0`); the grammar reads
-//! a field's object as one, so the second's fields follow field 2 in the material, numbered anew,
-//! and the 0x64 section's own fields from f3 on follow in a section of their own.
 
 use serde::Serialize;
 
@@ -38,29 +22,27 @@ pub const PLANTS_PATH: &str = "prefabs/blocks/plants.binfab";
 pub const SEED_PREFABS: &str = "prefabs/item/plantseed/";
 /// Where the plant items and the upkeep interactives live.
 pub const PLANT_PREFABS: &str = "prefabs/plant/";
-/// The sprout's block kind, which every seed places (FACT: every seed's 0x64 material f0, 158
-/// of 158 on 103-457).
+/// The sprout's block kind, which every seed places (every seed's 0x64 material f0).
 pub const SPROUT_KIND: i64 = 62;
-/// The gardening plant, `GardeningInteractable` (index 0x1D1; FACT `FUN_14067f8a0`).
+/// The gardening plant, `GardeningInteractable` (index 0x1D1; `FUN_14067f8a0`).
 pub const UPKEEP_COMPONENT: u64 = 0x3A2;
-/// The gardening effect (index 0x1D2; FACT `FUN_14067ee90`).
+/// The gardening effect (index 0x1D2; `FUN_14067ee90`).
 pub const GARDENING_COMPONENT: u64 = 0x3A4;
-/// The watering can's use (index 0x1D7; FACT `FUN_140680ae0`).
+/// The watering can's use (index 0x1D7; `FUN_140680ae0`).
 pub const WATERING_CAN_COMPONENT: u64 = 0x3AE;
-/// The Insta-Grower's use (FACT, the install: `item/consumable/instagrower`).
+/// The Insta-Grower's use (the install: `item/consumable/instagrower`).
 pub const INSTA_GROWER_COMPONENT: u64 = 0x1C6;
 /// A thrown sponge's pick-up, on the four `item/sponge/*_explosion` prefabs alone (index 208;
-/// FACT, the 103-457 install).
+/// The 103-457 install).
 pub const SPONGE_COMPONENT: u64 = 0x1A0;
 
-/// A day in milliseconds.
 const DAY: i64 = 86_400_000;
-/// The day starts at 11:00 in the zone the exe names "UTC" (FACT `FUN_140588480`).
+/// The day starts at 11:00 in the zone the exe names "UTC" (`FUN_140588480`).
 pub const DAY_START: i64 = 11 * 3_600_000;
 /// Days from 1601-01-01, the exe's FILETIME epoch, to 1970-01-01.
 const FILETIME_DAYS: i64 = 134_774;
 
-/// `KGardeningUpkeepType`, its values 0 to 7 in this order (FACT, names `0x1410ea5c0`, lengths
+/// `KGardeningUpkeepType`, its values 0 to 7 in this order (names `0x1410ea5c0`, lengths
 /// `FUN_1407dd430`, starts `FUN_1407dd0f0`). Once and Wild have no period.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 pub enum Period {
@@ -75,7 +57,7 @@ pub enum Period {
 }
 
 impl Period {
-    /// The period of the kind `kind`; `None` for −1 (no gardening) or an unknown kind.
+    /// The period of the kind `kind`; `None` for -1 (no gardening) or an unknown kind.
     #[must_use]
     pub fn of(kind: i64) -> Option<Self> {
         let all = [
@@ -105,10 +87,9 @@ impl Period {
         }
     }
 
-    /// The start of the period holding `at` (Unix ms): the minute or hour cut; the day start;
-    /// Monday's day start (INFERRED, as crafting's weekly reset); the day start moved back whole
-    /// days until its FILETIME day number divides by 2 or 3 (FACT, the asm at 0x1407dd25f). 0 for
-    /// Once and Wild.
+    /// The start of the period holding `at` (Unix ms). It is the minute or hour cut, the day
+    /// start, or Monday's day start. Or it is the day start moved back whole days until its
+    /// FILETIME day number divides by 2 or 3 (the asm at 0x1407dd25f). 0 for Once and Wild.
     #[must_use]
     pub fn start(self, at: i64) -> i64 {
         let day = (at - DAY_START).div_euclid(DAY);
@@ -129,7 +110,7 @@ impl Period {
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Outcome {
     /// f0 and f1: the least and most light it grows under, bytes R, G, B and S (sunlight, the low
-    /// byte), each 0 to 15 (INFERRED).
+    /// byte), each 0 to 15.
     pub light: [u32; 2],
     /// f2: the cell it becomes, `[kind, 0, value]`.
     pub cell: Vec<i64>,
@@ -144,13 +125,13 @@ pub struct Outcome {
 pub struct Sprout {
     /// s0 f0: the seed.
     pub seed: String,
-    /// s1 f1: the seconds it grows for (INFERRED, "Sprouts in {0}").
+    /// s1 f1: the seconds it grows for.
     pub seconds: i64,
     /// s1 f2.
     pub outcomes: Vec<Outcome>,
 }
 
-/// A row of `prefabs/blocks/gardening`, its third section (defaults FACT `FUN_14055bcb0`).
+/// A row of `prefabs/blocks/gardening`, its third section (defaults `FUN_14055bcb0`).
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct GardenPlant {
     /// s0 f0: the plant.
@@ -159,7 +140,7 @@ pub struct GardenPlant {
     pub period: Option<Period>,
     /// f1 (default 3): the waterings needed.
     pub waterings: i64,
-    /// f10 (default −1): the waterings needed once harvested, used when ≥ 0.
+    /// f10 (default -1): the waterings needed once harvested, used when >= 0.
     pub again: i64,
     /// f2 (default 6): the lifetime in periods.
     pub lifetime: f32,
@@ -174,21 +155,21 @@ pub struct GardenPlant {
 pub struct ResourcePlant {
     /// s0 f0: the plant.
     pub plant: String,
-    /// s1 f5: the loot tag its break gives (INFERRED, the exe's `LootTag`).
+    /// s1 f5: the loot tag its break gives.
     pub tag: String,
 }
 
-/// A seed or plant item's placement (module docs).
+/// A seed or plant item's placement.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct PlantItem {
     /// The item, relative to `prefabs/`.
     pub path: String,
-    /// The material's f0: the block kind, 62 a seed's, 63 or 64 a plant's.
+    /// Field 0 of the material: the block kind, 62 for a seed and 63 or 64 for a plant.
     pub kind: i64,
-    /// The material's f1: the cell's value (256 on some seeds, UNKNOWN meaning).
+    /// The material's f1: the cell's value (256 on some seeds, unknown meaning).
     pub value: i64,
     /// 0x64 s1 f4: where the client refuses it (bit 1 outside a group-access location); read
-    /// from the last section holding an f4, as a kind-64 body pushes it into a third (module docs).
+    /// from the last section holding an f4, as a kind-64 body pushes it into a third.
     pub refusals: i64,
     /// The material's f2: the cell's body, every section with its END.
     pub body: Vec<u8>,
@@ -203,11 +184,11 @@ pub struct Upkeep {
     pub waters: Vec<(String, i64)>,
     /// f1: what fills it to the need, whatever the period.
     pub fills: Vec<String>,
-    /// Its 0x1DE: what a player must meet to water it by an amount (FACT `FUN_140680f50`).
+    /// Its 0x1DE: what a player must meet to water it by an amount (`FUN_140680f50`).
     pub requirements: Vec<Requirement>,
 }
 
-/// A watering can's 0x3AE (FACT `FUN_140680640`).
+/// A watering can's 0x3AE (`FUN_140680640`).
 #[derive(Debug, Clone, Copy, PartialEq, Serialize)]
 pub struct WateringCan {
     /// s1 f0: how long it is held, in seconds.
@@ -272,11 +253,11 @@ impl Gardening {
     }
 }
 
-/// A 0x1A0: the liquid a thrown sponge takes about where it lands (FACT, the install: 0.3, one
+/// A 0x1A0: the liquid a thrown sponge takes about where it lands (the install: 0.3, one
 /// liquid, its flowing kind and 179 on each of the four sponges).
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Sponge {
-    /// f0: how near a cell it takes lies, in blocks (INFERRED).
+    /// f0: how near a cell it takes lies, in blocks.
     pub radius: f32,
     /// f1: the liquid kinds it takes as they are (19 water, 67 lava, 70 plasma, 80 chocolate).
     pub liquids: Vec<i64>,
@@ -314,7 +295,7 @@ fn hold_and_area<'d, 'a>(doc: &'d Document<'a>) -> (f64, &'d Object<'a>) {
     (hold.unwrap_or(0.0), doc.sections.get(2).unwrap_or(&EMPTY))
 }
 
-/// The gardening tables of an install (module docs), the block tables in file order.
+/// The gardening tables of an install, the block tables in file order.
 #[derive(Debug, Clone, Default, PartialEq, Serialize)]
 pub struct Plants {
     /// `prefabs/blocks/sprouts`.
@@ -331,11 +312,6 @@ pub struct Plants {
 
 impl Plants {
     /// Reads the three block tables and the prefabs under [`SEED_PREFABS`] and [`PLANT_PREFABS`].
-    ///
-    /// # Errors
-    ///
-    /// [`Error`] when an archive entry cannot be read, or [`Error::Malformed`] when a table does
-    /// not read to its end.
     pub fn load(install: &Install) -> Result<Self, Error> {
         let read = |path| install.read(path);
         let mut plants = Self {
@@ -548,7 +524,7 @@ mod tests {
     }
 
     #[test]
-    fn reads_the_last_row_of_a_table() {
+    fn reads_last_table_row() {
         // Two garden rows whose second section opens with the model, a string f0.
         let row = |plant: &'static str, period: i64, single: i64| {
             vec![
@@ -580,9 +556,9 @@ mod tests {
     }
 
     #[test]
-    fn a_plant_items_body_keeps_both_sections() {
+    fn plant_body_keeps_both_sections() {
         // A kind-64 plant item: the material {0: 64, 1: 0, 2: body s0, body s1, 3: 0}, then the
-        // section's own f3 and f4 (module docs).
+        // section's own f3 and f4.
         let interactive = object(vec![
             string(0, "plant/meta/garden_upkeep_interactive"),
             field(1, Value::Fixed64(u64::MAX)),
@@ -612,16 +588,16 @@ mod tests {
     }
 
     #[test]
-    fn periods_start_as_the_exe_counts_them() {
+    fn periods_start_like_exe() {
         const HOUR: i64 = 3_600_000;
-        // 2026-11-08 (Unix day 20,765, odd, ≡ 2 mod 3) at 16:00 UTC, a Sunday.
+        // 2026-11-08 (Unix day 20,765, odd, = 2 mod 3) at 16:00 UTC, a Sunday.
         let day = 20_765 * DAY;
         let at = day + 16 * HOUR;
         assert_eq!(Period::Daily.start(at), day + DAY_START);
         assert_eq!(Period::Daily.start(day + 10 * HOUR), day - DAY + DAY_START);
         assert_eq!(Period::Hourly.start(at + 59_999), at);
         assert_eq!(Period::Minute.start(at + 61_000), at + 60_000);
-        // A TwoDay period starts on an even day, a ThreeDay one on a day ≡ 1 mod 3.
+        // A TwoDay period starts on an even day, a ThreeDay one on a day = 1 mod 3.
         assert_eq!(Period::TwoDay.start(at), day - DAY + DAY_START);
         assert_eq!(Period::ThreeDay.start(at), day - DAY + DAY_START);
         assert_eq!(

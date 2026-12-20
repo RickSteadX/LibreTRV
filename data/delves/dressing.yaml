@@ -1,83 +1,79 @@
-# What every biome's dressing shares (D1b): the spans, coins, ores, liquid flow, tag lights and light; each biome's own
-# row is data/delves/biomes/<key>.yaml. One owner (D1b).
-# Marks per value: FACT (exe, install, wire) | OBSERVED (the 2026-12-08 capture, 10 tiers) | INFERRED | ours.
-src: plan §D1b, gap-1-8 §5.2-5.5, gap-2-1 §2.1, gap-2-5 §2 and §6, gap-2-12 §1.3-1.5, worldgen-biomes §6
+# What every biome's dressing shares: the spans, coins, ores, liquid flow, tag lights and light; each biome's own row is
+# data/delves/biomes/<key>.yaml. The comment beside a value says where it comes from (the capture: 10 tiers).
+src: the delve capture (10 tiers) and the install; each value's comment says which
 
 spans:
-  keep_vertical: 0.11        # OBSERVED about 11 % of a block's closed vertical runs carry anchors 7/6
-  horizontal_per_block: 217  # OBSERVED anchor-8 pairs a block (5.4-8.2k ends a tier)
-  top_tag: 7                 # OBSERVED a vertical span's top end
-  bottom_tag: 6              # OBSERVED its bottom end
-  side_tag: 8                # OBSERVED a horizontal span's ends
+  keep_vertical: 0.11        # Seen about 11 % of a block's closed vertical runs carry anchors 7/6
+  horizontal_per_block: 217  # Seen anchor-8 pairs a block (5.4-8.2k ends a tier)
+  top_tag: 7                 # Seen a vertical span's top end
+  bottom_tag: 6              # Seen its bottom end
+  side_tag: 8                # Seen a horizontal span's ends
 
 coins:
-  kind: 160                  # OBSERVED
-  data: 2                    # OBSERVED value 2
-  high: 2                    # OBSERVED bit 30 (d >> 29 = 2)
-  light: 0x20                # OBSERVED a coin cell's light word
-  zone_from: 12              # ours on O: geode coins at depths 23-65, delve coins at 114-126; zone 12 = depth 106
-  below: [72, 98]            # OBSERVED tier totals 72, 98, 93, 88, 85, 89 (zones 1 and 7)
-  from: [50, 63]             # OBSERVED 63, 50, 58 (zones 12-13)
-  bottom: [0.62, 0.67]       # OBSERVED a span's bottom end coined after its top (top share 60-62 %)
-  small: geode_crystal_small # OBSERVED
-  deep_small: delve_crystal_small  # OBSERVED
-  large: delve_crystal_large # OBSERVED 7 at depth 116, a vault tier
-  vault_large: 7             # OBSERVED (3 top, 4 bottom); the rule ours (answers Q13)
-  prefab: placeable/block/gameplay/pickup_coin_   # OBSERVED the body's prefab path
-  tail: 1e6e2e000004001e     # OBSERVED the body after the path, the same for every coin
+  kind: 160
+  data: 2                    # Seen value 2
+  high: 2                    # Seen bit 30 (d >> 29 = 2)
+  light: 0x20                # Seen a coin cell's light word
+  zone_from: 12              # chosen here from what was seen: geode coins at depths 23-65, delve coins at 114-126; zone 12 = depth 106
+  below: [72, 98]            # Seen tier totals 72, 98, 93, 88, 85, 89 (zones 1 and 7)
+  from: [50, 63]             # Seen 63, 50, 58 (zones 12-13)
+  bottom: [0.62, 0.67]       # Seen a span's bottom end coined after its top (top share 60-62 %)
+  small: geode_crystal_small
+  deep_small: delve_crystal_small
+  large: delve_crystal_large # Seen 7 at depth 116, a vault tier
+  vault_large: 7             # Seen (3 top, 4 bottom); the rule chosen here
+  prefab: placeable/block/gameplay/pickup_coin_   # Seen the body's prefab path
+  tail: 1e6e2e000004001e     # Seen the body after the path, the same for every coin
 
 ores:
-  kind: 27                   # FACT ore values: 3 fire, 11 gleamstone, 12 builderite, 13 ancientgears, 14 moonstone,
+  kind: 27                   # Ore values: 3 fire, 11 gleamstone, 12 builderite, 13 ancientgears, 14 moonstone,
                              # 15 quirkstone, 16 lunarium, 17 blazine, 18 sparkzite, 19 everlight, 20 geminite,
                              # 21 chronozine, 22 mightstone, 23 buildersbox, 24 builderschest, 25 buildersvault
-  host: 1                    # OBSERVED nodes stand in dirt
-  density: 0.0008            # OBSERVED 0.05-0.13 % of the dirt; the default ours
-  node: [1, 20]              # OBSERVED node sizes, 26-connected
-  bands:                     # OBSERVED by depth (gap-1-8 §5.5)
+  host: 1                    # Seen nodes stand in dirt
+  density: 0.0008            # Seen 0.05-0.13 % of the dirt; the default chosen here
+  node: [1, 20]              # Seen node sizes, 26-connected
+  bands:                     # Seen by depth
     - {depth: [0, 62], values: [14, 20, 17]}
     - {depth: [63, 99], values: [14, 20, 17, 15, 21, 18, 12]}
     - {depth: [100, 100000], values: [21, 15, 18, 16, 19, 13, 22]}
-  singles: [4, 12]           # OBSERVED builders' singles a tier
-  builders:                  # OBSERVED box at 23-65, chest from 64, vault from 115
+  singles: [4, 12]           # Seen builders' singles a tier
+  builders:                  # Seen box at 23-65, chest from 64, vault from 115
     - {depth: [23, 65], values: [23]}
     - {depth: [64, 100000], values: [24]}
     - {depth: [115, 100000], values: [25]}
   # A node's or single's first cell: its depth in the dirt from the cave (1 = beside it), drawn by these weights.
-  # OBSERVED the capture's ore by depth: 21, 20, 16, 13, 10, 8, 5, 3, 1.5 cells a 10,000 dirt cells at depth 1-9,
-  # none past 10, a fifth of it showing, 59 % of nodes reaching depth 1; the 70 builders' singles (each its own
-  # first cell) at depth 1-8 as 17, 15, 16, 10, 5, 6, 0, 1. The weights ours, fitted to those on the archive's rooms.
   seed_depth: [0.34, 0.19, 0.18, 0.12, 0.07, 0.07, 0.02, 0.01]
 
 liquid:
-  falling: 16                # FACT bit 4 of a flowing cell: it falls (0x18 = 16 | 8, OBSERVED)
-  full: 8                    # FACT the highest flowing level
-  covered: 16                # FACT bit 4 of a still cell: a liquid lies on it (OBSERVED Pirate 24, its source under a fall 0x30)
+  falling: 16                # Bit 4 of a flowing cell: it falls (0x18 = 16 | 8, seen)
+  full: 8                    # The highest flowing level
+  covered: 16                # Bit 4 of a still cell: a liquid lies on it
   # The most cells one source lays flowing to rest. Ours: a guard over the capture's largest pool, 62 flowing cells a
-  # source (OBSERVED, 10 tiers: the official pools are sunk into the floor and full), which only trvd's own rooms reach.
+  # source (10 tiers: the official pools are sunk into the floor and full), which only trvd's own rooms reach.
   most: 64
 
 taglights:
-  kind: 105                  # FACT every taglight prefab is kind 105
-  prefab: deco/taglight_     # FACT placeable/deco/taglight_<colour>
+  kind: 105                  # Every taglight prefab is kind 105
+  prefab: deco/taglight_     # placeable/deco/taglight_<colour>
   colours:                   # a cell's data and light colour, R G B nibbles
-    - [purple, 0x71E]        # OBSERVED
-    - [white_dim, 0xBBB]     # OBSERVED
-    - [orange, 0xA62]        # OBSERVED
-    - [yellow, 0xC84]        # OBSERVED
-    - [red, 0xE11]           # OBSERVED
-    - [green, 0x1E1]         # OBSERVED
-    - [blue, 0x22E]          # ours, by name
-    - [chartreuse_yellow, 0xBE1]  # ours, by name
-    - [pink, 0xE6A]          # ours, by name
-    - [sail_blue, 0x6AE]     # ours, by name
-    - [white, 0xDDD]         # ours, by name
-    - [white_bright, 0xFFF]  # ours, by name
+    - [purple, 0x71E]
+    - [white_dim, 0xBBB]
+    - [orange, 0xA62]
+    - [yellow, 0xC84]
+    - [red, 0xE11]
+    - [green, 0x1E1]
+    - [blue, 0x22E]          # by name
+    - [chartreuse_yellow, 0xBE1]  # by name
+    - [pink, 0xE6A]          # by name
+    - [sail_blue, 0x6AE]     # by name
+    - [white, 0xDDD]         # by name
+    - [white_bright, 0xFFF]  # by name
 
 light:
-  through: [0, 4, 8, 34, 59, 63, 105, 106, 107, 160]  # ours: air, decor and coins pass light (the liquids too)
-  sky: 15                    # OBSERVED open air's sky nibble
+  through: [0, 4, 8, 34, 59, 63, 105, 106, 107, 160]  # air, decor and coins pass light (the liquids too)
+  sky: 15                    # Seen open air's sky nibble
 
-tint_wave: 3.0               # ours: the noise's wavelength in chunk corners (the capture's fields vary over ~4)
-empty_body: [8, 34, 106]     # OBSERVED these kinds carry an empty block entity body (1e)
-wall_rotation: 1             # OBSERVED a decor cell of rotation 1 (bits 24-26) stands against a wall and faces away from it
+tint_wave: 3.0               # the noise's wavelength in chunk corners (the capture's fields vary over ~4)
+empty_body: [8, 34, 106]     # Seen these kinds carry an empty block entity body (1e)
+wall_rotation: 1             # Seen a decor cell of rotation 1 (bits 24-26) stands against a wall and faces away from it
                              # (every one in the 10 tiers); so does any decor at a wall end (bits 27-28: wall +x 3, -x 1, +z 2, -z 0)

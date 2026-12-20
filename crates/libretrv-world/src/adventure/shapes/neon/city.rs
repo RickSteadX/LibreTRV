@@ -1,21 +1,12 @@
-//! The city's heights (survey-neoncity 2.2 and 2.3): flat plots on a 40-block lattice and raised
+//! The city's heights: flat plots on a 40-block lattice and raised
 //! blocks on a 10-block one, each lattice's phase the world's own.
-//!
-//! - A plot is flat at one of ten levels (OBSERVED: 98 % of the official squares' modes in 61,
-//!   62, 64, 65, 67, 68, 69, 71, 72, 74), picked by the exe's two-octave simplex read at its
-//!   centre and cut at the level shares' quantiles; equal neighbours make larger flat areas.
-//! - A raised block stands where a faster simplex at its centre, jittered by a draw, passes a
-//!   level: a tenth of the squares, in clusters (OBSERVED: 9.5 % of them 2 or more over their
-//!   plot, a raised square's neighbour raised 56 to 59 % of the time). Its top is the plot at its
-//!   centre plus a rise drawn from the official's quantiles (1 to 44, median 10), one height over
-//!   the whole square, as 92 of the 102 official squares across a plot's edge keep.
 
 use serde::Deserialize;
 
 use crate::adventure::shapes::toolbox::noise::Simplex;
 use crate::worldgen::mix;
 
-/// The salts of the world's draws (ours).
+/// The salts of the world's draws.
 const PHASES: u64 = 0x0E0_C17E_0001;
 const OFFSETS: u64 = 0x0E0_C17E_0002;
 const DRAWS: u64 = 0x0E0_C17E_0003;
@@ -72,9 +63,9 @@ pub(super) struct Blocks {
     rise: Vec<[f64; 2]>,
     /// The highest top a block reaches.
     top: i32,
-    /// How far into the city a block's centre lies at least: the straight distance to its
-    /// nearest site of another path's zone less that to its nearest of the city's, in blocks
-    /// (twice the distance to that border; the blend's band, survey 4.1).
+    /// How far into the city a block's centre lies at least. It is the straight distance to
+    /// its nearest site of another path's zone less that to its nearest of the city's, in
+    /// blocks. That is twice the distance to that border, the blend's band.
     pub(super) inner: f64,
 }
 
@@ -93,7 +84,7 @@ pub(super) struct City {
 }
 
 impl City {
-    /// The city of the world whose row seed is `seed` (OBSERVED: the official phases and plots
+    /// The city of the world whose row seed is `seed` (the official phases and plots
     /// differ from world to world).
     pub(super) fn new(plots: Plots, blocks: Blocks, seed: u64) -> Result<Self, String> {
         let rising = plots.steps.windows(2).all(|pair| pair[0] < pair[1]);

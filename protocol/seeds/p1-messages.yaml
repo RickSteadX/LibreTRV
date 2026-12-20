@@ -1,7 +1,6 @@
-# Seed for protocol/ schemas: the message layer and type table of prior art P1.
-# Source: NepoOwen/trove-network-client @ aa286acc11c8436e4ac7015558404b04848be644
-#         MIT License, Copyright (c) 2026 NepoOwen. Knowledge extracted by reading; no P1 code copied or run.
-# Companion spec with citations: docs/research/p1-message-layer.md
+# Seed for protocol/ schemas: the message layer and type table of prior art P1. Source:
+# NepoOwen/trove-network-client @ aa286acc11c8436e4ac7015558404b04848be644 MIT License, Copyright (c) 2026
+# NepoOwen. Knowledge extracted by reading; no P1 code copied or run. Companion spec with citations
 #
 # Nothing in this file is confirmed on a 103-455 capture: verified is false everywhere.
 # exe_le32_hits comes from a local byte scan of this host's Trove_x64.exe (see local_check).
@@ -20,7 +19,7 @@
 #                      first sends a 16-byte lead segment. null: P1 does not know (it accepts 0 and 1 on receive).
 #   Optional keys beyond the requested shape: also_on, p1_label, exe_le32_hits, fields_read, const, cite,
 #   raw_layout, example_hex, body_decoder, trigger, codec, p1_examples, note, optional (in sequences).
-#   "INFERRED" inside a note marks a reading of P1's behaviour, not something P1 states.
+#   "inferred" inside a note marks a reading of P1's behaviour, not something P1 states.
 #   "UNVERIFIED" inside a note marks a claim that a review against P1's source could not confirm.
 #   Citations use P1/<path>:<line> (P4/<path>:<line> for the one cross-reference) at the pinned commits.
 #   All example values are fake placeholders; no ticket, signature, account id or email appears here.
@@ -50,7 +49,7 @@ local_check:
     four compares (three 'cmp dword [reg+disp8], imm32', one 'cmp dword [rbx], imm32') and at least three
     stores ('mov dword [reg], imm32' twice, plus one to [rsp+0x20] or [reg+disp8]).
   interpretation: >-
-    INFERRED: 2 hits means the client registers the type but has no receive dispatch for it (client-sent or
+    inferred: 2 hits means the client registers the type but has no receive dispatch for it (client-sent or
     unused); 10 or more hits means the client dispatches it on receipt (server-sent or both; the pattern
     cannot show whether the client also sends it). Every type P1 only encodes has 2 hits; every type P1
     decodes has 10 or more.
@@ -123,7 +122,7 @@ wire_types:
   - {id: 3, name: varint, encoding: "unsigned LEB128, 7 bits per byte, low group first; P1 reads at most 64 bits (10 bytes) with no overflow check and writes minimal encodings; used for integers >= 2"}
   - {id: 4, name: unknown4, encoding: "never produced by P1; its decoder reads an unsigned varint payload (a guess)"}
   - {id: 5, name: unknown5, encoding: "never produced by P1; its decoder reads an unsigned varint payload (a guess)"}
-  - {id: 6, name: bytes, encoding: "varint byte length, then the bytes: a string (no terminator, no charset marker; P1 passes raw bytes, ASCII in its own literals, UTF-8 for non-ASCII INFERRED), opaque bytes that may hold NULs, a typed blob, or a nested field sequence that ends with its own 0x0F inside the length"}
+  - {id: 6, name: bytes, encoding: "varint byte length, then the bytes: a string (no terminator, no charset marker; P1 passes raw bytes, ASCII in its own literals, UTF-8 for non-ASCII inferred), opaque bytes that may hold NULs, a typed blob, or a nested field sequence that ends with its own 0x0F inside the length"}
   - {id: 7, name: ext7, encoding: "extended tag form, like 31, 39, 47, 55 and 63; P1 never mentions them; its decoder would read an unsigned varint payload"}
   - {id: 15, name: end, encoding: "the byte 0x0F; ends the current field sequence (top level or nested); P1 stops at any wire-15 tag"}
   - {id: 23, name: ext23, encoding: "extended tag form that P1's comment says real SessionData bodies use (P1/src/api/api_messages.hpp:36-38); P1's decoder reads an unsigned varint payload, and its unused sdf_raw helper would write one (UNVERIFIED beyond that comment)"}
@@ -171,21 +170,21 @@ types:
   - {name: WORLD_ENTITY_POSITION, id: 0x0460DFBC, direction: s2c, connection: world, p1_support: named, verified: false, p1_label: EntityPosition, exe_le32_hits: 10, cite: "P1/src/utils/proto/type_names.hpp:59"}
 
 type_notes:
-  NET_NM: "The id's little-endian bytes start 4E 4D ('NM'), INFERRED as the source of P1's label."
+  NET_NM: "The id's little-endian bytes start 4E 4D ('NM'), inferred as the source of P1's label."
   AUTH_SESSION_DATA: "P1 also lists it in the AS receive switch as a no-op (P1/src/auth/auth_handler.cpp:210); the exe shows no receive path."
   AUTH_USER_ACK_REQ: "Same id is used as an inner id inside NET_NM and AUTH_SESSION_DATA (see inner_types). P1's comment 'unused by this client' is stale: auth_handler.cpp:208 handles it."
   AUTH_QUEUE: "P1's comment 'unused by this client' is stale: auth_handler.cpp:209 handles it."
   AUTH_VERSION_ERROR: "Name suggests s2c, but the exe has no receive path for it (2 hits)."
-  AUTH_RECV_LOGIN: "Never dispatched at top level by P1; the same value 6021128 is a NET_NM inner op in P1's disabled auto-name code. INFERRED: it is an inner message carried by NET_NM."
-  AUTH_VERSION_REJECTED: "Absent from the 103-455 exe. It is WORLD_HANDSHAKE_ACK (0x0C66AF4F) with the nibbles of bits 8-15 swapped (FA against AF); INFERRED: a P1 typo or a dead id."
+  AUTH_RECV_LOGIN: "Never dispatched at top level by P1; the same value 6021128 is a NET_NM inner op in P1's disabled auto-name code. Inferred: it is an inner message carried by NET_NM."
+  AUTH_VERSION_REJECTED: "Absent from the 103-455 exe. It is WORLD_HANDSHAKE_ACK (0x0C66AF4F) with the nibbles of bits 8-15 swapped (FA against AF); inferred: a P1 typo or a dead id."
   WORLD_PACKET_DISPATCH: "Absent from the 103-455 exe."
   WORLD_LOCAL_PLAYER_LOADED: "The only one of the 40 ids without a label in proto::type_name(). P1 sees it only after the first WORLD_DATA, when its API callback exists (P1/src/world/world_handler.cpp:73-74, 147-153)."
   WORLD_SPAWN_ENTITY: "Dispatched to P1's API callback, which ignores it. P1/src/network/log.cpp:17 would leave it out of the receive log, but log_recv returns early for every type at this commit (P1/src/network/log.cpp:16)."
-  WORLD_ENTITY_UPDATE: "Direction s2c is INFERRED from the exe hit pattern; P1's comment gives none."
+  WORLD_ENTITY_UPDATE: "Direction s2c is inferred from the exe hit pattern; P1's comment gives none."
   WORLD_POSITION_UPDATE: "direction both comes from P1's comment (SEND+RECV); the exe pattern shows only the receive side."
   WORLD_ROTATION_UPDATE: "direction both comes from P1's comment (SEND+RECV); the exe pattern shows only the receive side."
   WORLD_PLAYER_FULL_DATA: "Not dispatched by P1; only its body decoder exists."
-  WORLD_ENTITY_POSITION: "Direction s2c is INFERRED from the exe hit pattern; P1's comment gives none."
+  WORLD_ENTITY_POSITION: "Direction s2c is inferred from the exe hit pattern; P1's comment gives none."
 
 inner_types:
   - {name: SD_LOGIN_FOLLOWUP, id: 0x0B2BFF4C, carried_in: AUTH_SESSION_DATA, direction: c2s, connection: as, p1_support: encode, verified: false, exe_le32_hits: 2, cite: "P1/src/auth/auth_messages.cpp:63-85"}
@@ -198,7 +197,7 @@ inner_types:
   - {name: NM_WORLD_INFO, id: 0x0AB913FB, carried_in: NET_NM, direction: s2c, connection: as, p1_support: decode, verified: false, exe_le32_hits: 18, cite: "P1/src/auth/auth_handler.cpp:120-121"}
 
 inner_type_notes: >-
-  P1 has no names for these ids; the names here are INFERRED from how P1 uses them. P1 writes them as decimal
+  P1 has no names for these ids; the names here are inferred from how P1 uses them. P1 writes them as decimal
   constants (6021128, 142529108, 17551750, 179901435, 103867405, 55894304) plus 0x0B2BFF4C. All NM handling and
   the username/join SessionData sit in code compiled out by default (AUTO_SET_NAME_ENABLED 0,
   AUTO_JOIN_WORLD_ENABLED 0, P1/src/auth/auth_handler.cpp:14-16); SD_JOIN_WORLD and SD_ATLAS_JOIN are also on
@@ -238,7 +237,7 @@ messages:
     notes: >-
       P1 logs LS_RecvLogin. P1 copies the token into the world connection when it finds the world address, so
       RESP1 must be parsed before P1 scans the segment holding the address: in an earlier segment or as the
-      first message of that segment; otherwise WORLD_LOGIN carries 0. INFERRED: issue tokens below 2^63; P1
+      first message of that segment; otherwise WORLD_LOGIN carries 0. Inferred: issue tokens below 2^63; P1
       stores them as i64 and would send a larger wire-3 value back as a negative zigzag.
     cite: "P1/src/auth/auth_handler.cpp:74-77, P1/src/auth/auth_handler.cpp:141-160, P1/src/utils/proto/type_names.hpp:23, P1/src/world/world_messages.cpp:87"
   AUTH_RESP2:
@@ -247,7 +246,7 @@ messages:
       P1 copies segment payload bytes 8..17 (the first 10 bytes after the 8-byte header, assuming RESP2 is the
       first message of its segment) as token2, if the segment payload is at least 18 bytes long.
     notes: >-
-      INFERRED: those 10 bytes are RESP2's leading encoded fields, echoed unchanged inside SD_LOGIN_FOLLOWUP between
+      inferred: those 10 bytes are RESP2's leading encoded fields, echoed unchanged inside SD_LOGIN_FOLLOWUP between
       field 0 and field 4. P1 logs LS_UserAck and LS_LoginFinished.
     cite: "P1/src/auth/auth_handler.cpp:79-86, P1/src/utils/proto/type_names.hpp:24"
   AUTH_SESSION_DATA:
@@ -321,7 +320,7 @@ messages:
   WORLD_XC_CHALLENGE:
     fields:
       - {num: 0, wire: int, name: challenge_id, type: u32, repeated: false, optional: false, notes: "per-challenge counter, echoed in the response"}
-      - {num: 1, wire: bytes, name: challenge, type: string, repeated: false, optional: false, notes: "sizes only: 8 hex characters, then a Z85 blob that P1 decodes to at least 932 bytes, into a fixed 932-byte buffer (about 1,173 characters in all, INFERRED); P1 also defines an unused A2_BODY_LEN = 1166"}
+      - {num: 1, wire: bytes, name: challenge, type: string, repeated: false, optional: false, notes: "sizes only: 8 hex characters, then a Z85 blob that P1 decodes to at least 932 bytes, into a fixed 932-byte buffer (about 1,173 characters in all, inferred); P1 also defines an unused A2_BODY_LEN = 1166"}
     notes: >-
       The official server's challenge; knowledge only, our server never sends it. Arrives on the world and
       mapdata sockets. P1 ignores a challenge without a non-empty wire-6 field 1, and takes field 0 from any
@@ -351,7 +350,7 @@ messages:
     notes: >-
       First client message on the mapdata socket; the only other one P1 sends there is WORLD_XC_RESPONSE, in
       answer to a challenge. No handshake precedes it; the socket starts with fresh cipher and inflate state.
-      One flag-0 segment. P1 opens the socket to the world socket's own IP and port, so INFERRED: a world
+      One flag-0 segment. P1 opens the socket to the world socket's own IP and port, so inferred: a world
       listener must tell mapdata from world connections by this first message.
     example_hex: "0e 00 00 00 bf 5c dc 05 03 ce c2 f1 05 0a 09 13 4d 0f  (fake: account 12345678, nonce -5, token 77)"
     cite: "P1/src/world/world_messages.cpp:99-109, P1/src/world/post_login_handler.cpp:32-39"
@@ -440,7 +439,7 @@ messages:
     fields:
       - {num: 0, wire: unknown, name: entity_or_container_id, type: unknown, repeated: false, optional: false, notes: "P1 comment only"}
       - {num: 1, wire: unknown, name: state, type: bytes, repeated: false, optional: false, notes: "P1 comment: serialized state"}
-    notes: "Named only. INFERRED: state may use the ReflectionBody serializer."
+    notes: "Named only. Inferred: state may use the ReflectionBody serializer."
     cite: "P1/src/utils/proto/type_names.hpp:54"
   WORLD_LOCALIZED_NOTICE:
     fields: []
@@ -456,7 +455,7 @@ messages:
     cite: "P1/src/utils/proto/type_names.hpp:57"
   WORLD_PLAYER_FULL_DATA:
     fields:
-      - {num: 1, wire: bytes, name: state, type: bytes, codec: "zlib then ReflectionBody (RFC 1950 framing INFERRED; P1 only says zlib)", repeated: false, optional: false, notes: "P1 comments: the joining player's full serialized state, zlib-compressed inside the message"}
+      - {num: 1, wire: bytes, name: state, type: bytes, codec: "zlib then ReflectionBody (RFC 1950 framing inferred; P1 only says zlib)", repeated: false, optional: false, notes: "P1 comments: the joining player's full serialized state, zlib-compressed inside the message"}
     notes: "Not dispatched by P1; only the body decoder exists. Other fields unknown."
     cite: "P1/src/utils/proto/type_names.hpp:58, P1/src/utils/proto/proto.hpp:532-537, P1/src/utils/proto/proto.hpp:602-627"
   WORLD_ENTITY_POSITION:
@@ -468,7 +467,7 @@ inner_messages:
   SD_LOGIN_FOLLOWUP:
     fields:
       - {num: 0, wire: varint, name: account_id, type: u64, repeated: false, optional: false, notes: "tag byte 0x03"}
-      - {num: null, wire: unknown, name: resp2_echo, type: bytes, repeated: false, optional: false, notes: "10 raw bytes copied from AUTH_RESP2; INFERRED to be encoded fields 1..3"}
+      - {num: null, wire: unknown, name: resp2_echo, type: bytes, repeated: false, optional: false, notes: "10 raw bytes copied from AUTH_RESP2; inferred to be encoded fields 1..3"}
       - {num: 4, wire: one, name: unknown_4, type: u32, const: 1, repeated: false, optional: false, notes: "tag byte 0x21"}
     notes: >-
       P1 hard-codes the body length as 17, so it is only well-formed when the account id varint is 4 bytes
@@ -566,7 +565,7 @@ codecs:
       - {type: 7, value: "P1 code reads 8 bytes LE; P1 comment says nested struct"}
     unknown_types: "5 makes P1's parser fail, and so does a key whose zigzag value is negative (an odd varint)"
     p4_cross_reference: >-
-      INFERRED: same serializer as .binfab files. P4/utils/binfab_reader.py:6-12 (BetterTroveTools @
+      inferred: same serializer as .binfab files. P4/utils/binfab_reader.py:6-12 (BetterTroveTools @
       2f9e1a853dc3392aca22ee8a6c75b05c16f340fb, MIT) reads key = uleb128, field = key >> 4, wt = key & 0xF with
       wt 0 unsigned varint, 2 zigzag, 4 fixed32, 6 fixed64, 8 length-prefixed, 0xE composite, and a header
       <u8 fmt> 00 <uleb content_len>. Because zigzag(n) = 2n for n >= 0, P1's (field << 3 | type) is P4's

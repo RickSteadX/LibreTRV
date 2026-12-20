@@ -1,11 +1,4 @@
-//! The next tier record (D3b; plan D3b "Next record", gap-1-3 §3, gap-1-6 §7).
-//!
-//! 0.11-1.21 s after a boss's death, a continued or a stopped tier alike (OBSERVED run 3 fr
-//! 10287): tier n + 1's record appended to 0x3AC f1 with its music and a copy of each player's
-//! record but f2, its f5 and f6 a step on (D3c, [`super::dpd::carried`]; [`super::plan::announce`]
-//! writes f2, f5 and f7, f6 where the zone changes), f14 now + 450 and f4 now + P(next), which the
-//! heartbeat then tracks ([`super::timers::Track::Next`]; recomputed at the tier's start). Where the
-//! zone level changes, the respawn blob goes in the same frame. Then the record hook.
+//! Appends the next tier record.
 
 use std::time::Instant;
 
@@ -17,7 +10,7 @@ use super::timers::{self, Track};
 use crate::events::Outgoing;
 use crate::instance::Instance;
 
-/// Tier `n + 1`'s record appended at `now` (module docs).
+/// Tier `n + 1`'s record appended at `now`.
 pub(crate) fn append(instance: &mut Instance, n: u32, now: Instant) -> Vec<Outgoing> {
     let timers_data = &DelveData::builtin().world.timers;
     let next = n + 1;

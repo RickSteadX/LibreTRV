@@ -23,10 +23,9 @@ fn walk_slow() -> f32 {
     libretrv_world::data::Data::builtin().tuning().ai.walk_slow
 }
 
-// The byte constants the builders wrote before they built their bodies
-// with libretrv-entity, kept as fixtures: OBSERVED forms of the official server already in the
-// repository (s1-gameplay-messages sections 3.2 and 12.3, s7-net-events section 8,
-// s8-mob-motion section 3.3), not goldens.
+// The byte constants the builders wrote before they built their bodies with
+// libretrv-entity, kept as fixtures: seen forms of the official server already in the
+// repository, not captures.
 
 /// 0x2E: field 0 (the position) and field 1 (the velocity), each a fixed array of three f32,
 /// field 6 (the rotation) of four; the END of a body.
@@ -44,7 +43,7 @@ const VECTOR_END: u8 = 0x08;
 /// 0x58 section 0 field 0, raw: a mob that moves, one that stands.
 const MOB_MOVING: u8 = 4;
 const MOB_STANDING: u8 = 16;
-/// 0x0E field 1: modifier 0 added, the `npcmovement` slow (×0.3 on stat 8), and removed.
+/// 0x0E field 1: modifier 0 added, the `npcmovement` slow ( * 0.3 on stat 8), and removed.
 const SLOW_ON: [u8; 41] = [
     0xce, 0x01, 0xae, 0x01, 0x02, 0x00, 0x10, 0x10, 0x08, 0x24, 0x9a, 0x99, 0x99, 0x3e, 0x38, 0x0b,
     b'n', b'p', b'c', b'm', b'o', b'v', b'e', b'm', b'e', b'n', b't', 0x46, 0xff, 0xff, 0xff, 0xff,
@@ -121,7 +120,7 @@ fn transform_as_before(
 
 #[test]
 fn builders_reproduce_the_observed_bytes() {
-    // The builders' outputs at commit 1ba4ff7, for inputs
+    // The builders' outputs as first pinned, for inputs
     // whose bytes do not hang on the platform's sine: every component builder and the
     // messages around them.
     let (p, v) = ([63.5f32, 85.0, 64.5], [0.5f32, -9.8, 0.0]);
@@ -523,8 +522,7 @@ fn version_check_ignores_case_and_whitespace() {
 }
 
 #[test]
-fn the_handshake_acks_are_the_official_bytes() {
-    // s2b-s7a sections 2.1 and 5.
+fn handshake_acks_match_official() {
     assert_eq!(
         hex(&auth_handshake_accepted().encode().unwrap()),
         "06 00 00 00 93 58 91 0b 01 0f"
@@ -538,8 +536,7 @@ fn the_handshake_acks_are_the_official_bytes() {
 }
 
 #[test]
-fn the_world_entry_constants_are_the_official_bytes() {
-    // s2b-s7a section 5.
+fn entry_constants_match_official() {
     let pre = pre_challenge_bytes();
     assert_eq!(
         hex(&pre),
@@ -558,7 +555,7 @@ fn pre_challenge_bytes() -> Vec<u8> {
 }
 
 #[test]
-fn resp2_carries_two_fields_and_leads_with_a_ten_byte_one() {
+fn resp2_leads_with_ten_bytes() {
     let token = RESP2_TOKEN_MIN + 12_345;
     let bytes = auth_resp2(token, 99).encode().unwrap();
     assert_eq!(bytes[8], 0x0b, "field 1, wire 3");
@@ -623,9 +620,9 @@ fn world_info_has_the_official_fields() {
 }
 
 #[test]
-fn the_world_info_body_matches_the_official_layout() {
+fn world_info_matches_official() {
     // The S1 hub body is `0e 2b <43-byte host:port> 12 b3 f9 09 1e 01 2a 23 0a 32 01 3b 20 0f`
-    // for world -81498 (s2b-s7a section 3.1); the same with a fake host here.
+    // for world -81498; the same with a fake host here.
     let body = world_info(&WorldInfo {
         host: "game.example.invalid".to_owned(),
         port: 37000,
@@ -640,7 +637,7 @@ fn the_world_info_body_matches_the_official_layout() {
 }
 
 #[test]
-fn the_login_notices_follow_the_official_order() {
+fn login_notices_in_official_order() {
     let world = info("10.0.1.12", WorldKind::Hub);
     let frames = login_notices(&LoginNotices {
         connection: 3,
@@ -721,7 +718,7 @@ fn the_login_notices_follow_the_official_order() {
 }
 
 #[test]
-fn world_ids_are_negative_on_the_wire() {
+fn world_ids_negative_on_wire() {
     assert_eq!(wire_world_id(1), -80_001);
     assert_eq!(wire_world_id(0), -80_000);
     assert!(wire_world_id(i64::MAX) < 0);
@@ -731,9 +728,9 @@ fn world_ids_are_negative_on_the_wire() {
 }
 
 #[test]
-fn every_entered_kind_has_a_wire_number() {
+fn entered_kinds_have_wire_numbers() {
     // A world players enter must name its type in NM_WORLD_INFO f4, but a tutorial world, whose
-    // kind 0 is the field left out (OBSERVED).
+    // kind 0 is the field left out.
     for &kind in WorldKind::ALL {
         let entered = ![WorldKind::Cornerstone, WorldKind::Tutorial].contains(&kind);
         assert_eq!(world_kind_number(kind).is_some(), entered, "{kind}");
@@ -743,7 +740,7 @@ fn every_entered_kind_has_a_wire_number() {
 }
 
 #[test]
-fn the_auth_ping_answer_adds_ten_milliseconds() {
+fn auth_ping_adds_ten_ms() {
     let answer = round_trip(&auth_ping_answer(110_000.25));
     let ping = wire::AuthPing::from_raw(&answer).unwrap();
     assert!((ping.clock.to_f64() - 110_000.26).abs() < 1e-6);
@@ -754,7 +751,7 @@ fn the_auth_ping_answer_adds_ten_milliseconds() {
 }
 
 #[test]
-fn map_data_pings_are_empty_first_then_carry_an_f32_round_trip() {
+fn map_pings_carry_round_trip() {
     let first = mapdata_ping(None).encode().unwrap();
     assert_eq!(hex(&first), "05 00 00 00 71 66 5e 0d 0f", "9 B in S1");
     let later = round_trip(&mapdata_ping(Some(Duration::from_millis(110))));
@@ -769,7 +766,7 @@ fn map_data_pings_are_empty_first_then_carry_an_f32_round_trip() {
 
 #[test]
 fn transform_updates_have_the_official_sizes() {
-    // s1-gameplay-messages section 3.2: position-only updates are 32 B (a three-byte id).
+    // position-only updates are 32 B (a three-byte id).
     let update = transform_update(70_000, [63.5, 85.0, 64.5], None, None);
     assert_eq!(update.encoded_len(), 32);
     assert_eq!(
@@ -790,7 +787,7 @@ fn transform_updates_have_the_official_sizes() {
 }
 
 #[test]
-fn a_players_facing_rides_in_its_transform() {
+fn facing_rides_in_transform() {
     // A turn adds field 6 after the velocity, as in the mobs' 49-byte form: 18 bytes more.
     let turned = transform_update(70_000, [63.5, 85.0, 64.5], None, Some(1.25));
     assert_eq!(turned.encoded_len(), 32 + 18);
@@ -819,7 +816,7 @@ fn a_players_facing_rides_in_its_transform() {
 }
 
 #[test]
-fn map_data_builders_give_the_schema_examples() {
+fn map_builders_match_schema() {
     // The fake examples of protocol/schemas/exe-103-457/messages/mapdata.yaml, built.
     let cell = CellOverride {
         cell: 1878,
@@ -884,7 +881,7 @@ fn map_data_builders_give_the_schema_examples() {
 }
 
 #[test]
-fn an_encoded_column_is_world_map_data_without_cell_overrides() {
+fn column_encodes_without_overrides() {
     let blob: std::sync::Arc<[u8]> = vec![0x78, 0x01, 0x03, 0x00, 0x00, 0x00, 0x00, 0x01].into();
     let column = |owner, apply_owner| libretrv_world::EncodedColumn {
         x: 16,
@@ -930,7 +927,8 @@ fn an_encoded_column_is_world_map_data_without_cell_overrides() {
         ..column(None, false)
     };
     assert_eq!(numbers(&encoded_column(&at_origin)), [2]);
-    // Block-entity updates go in field 3, before the owner, as captured.
+    // Block-entity updates go in field 3, before the owner, as the official
+    // server sends them.
     let update = wire::MapdataChunkOverrides {
         cells: None,
         kinds: None,
@@ -956,7 +954,7 @@ fn an_encoded_column_is_world_map_data_without_cell_overrides() {
 }
 
 #[test]
-fn override_lists_carry_whole_words_and_read_back() {
+fn override_lists_round_trip() {
     let cells = [
         // Air lit by the sky, and a solid block in the dark.
         CellOverride {
@@ -992,7 +990,7 @@ fn override_lists_carry_whole_words_and_read_back() {
 }
 
 #[test]
-fn set_mode_is_answered_with_the_quick_slot_mode() {
+fn set_mode_answers_quick_slot() {
     for (mode, tail) in [(1, "5e 03 10 02 1e"), (0, "5e 03 10 00 1e")] {
         let update = round_trip(&build_mode_update(70_000, mode));
         assert_eq!(update.type_id, wire::WorldEntityUpdate::TYPE_ID);
@@ -1015,7 +1013,7 @@ fn shown_entity(id: i64, position: [f32; 3], yaw: f32, class: Option<i64>) -> Ve
 }
 
 #[test]
-fn players_arrive_as_full_data_and_leave_as_removed() {
+fn players_arrive_full_leave_removed() {
     let full = round_trip(&player_full_data_of(
         42,
         &shown_entity(42, [63.5, 85.0, 64.5], 0.5, Some(7)),
@@ -1076,7 +1074,7 @@ fn players_arrive_as_full_data_and_leave_as_removed() {
 }
 
 #[test]
-fn system_lines_are_chat_messages_on_the_info_channel() {
+fn system_lines_use_info_channel() {
     let line = round_trip(&system_line(7, "Spawned 2 dummy beside you."));
     let nm = wire::NetNm::from_raw(&line).unwrap();
     assert_eq!(
@@ -1090,7 +1088,7 @@ fn system_lines_are_chat_messages_on_the_info_channel() {
     assert_eq!(chat.channel, "#INFO");
     assert_eq!(chat.text.expose(), "Spawned 2 dummy beside you.");
     // Only fields 0, 7 and 9, as the official system lines: no sender, no field 10. The body
-    // and envelope byte for byte as in s7-spawn-and-chat section 6.2.
+    // and envelope byte for byte.
     assert_eq!(
         hex(&nm.body.0),
         format!(
@@ -1121,7 +1119,7 @@ fn system_lines_are_chat_messages_on_the_info_channel() {
 }
 
 #[test]
-fn player_lines_have_the_echo_form_on_a_world_channel() {
+fn player_lines_echo_on_world() {
     let channel = world_channel_name(SAY_CHANNEL, -80_001);
     assert_eq!(channel, "$Channel_Say#-80001");
     let line = round_trip(&player_line(7, "Dummy", "hello there", &channel));
@@ -1130,8 +1128,8 @@ fn player_lines_have_the_echo_form_on_a_world_channel() {
         (nm.unknown_0, nm.inner_type),
         (Some(7), wire::ChatMessage::TYPE_ID)
     );
-    // Fields 0, 1, 7, 9 and 10 in this order, as the official player lines (s7-spawn-and-chat
-    // section 6.2): `02 ff 03`, the sender, the text, the channel and `51`.
+    // Fields 0, 1, 7, 9 and 10 in this order, as the official player lines: `02 ff 03`, the
+    // sender, the text, the channel and `51`.
     assert_eq!(
         hex(&nm.body.0),
         format!(
@@ -1154,7 +1152,7 @@ fn player_lines_have_the_echo_form_on_a_world_channel() {
 }
 
 #[test]
-fn movement_keys_reach_the_others_as_input_and_locomotion_state() {
+fn movement_keys_reach_others() {
     // The pairs of the hub capture: no key stands, the four keys and their diagonals.
     for (keys, state) in [
         (0, 8),
@@ -1187,7 +1185,7 @@ fn movement_keys_reach_the_others_as_input_and_locomotion_state() {
 }
 
 #[test]
-fn an_emote_is_start_emote_on_the_locomotion_component() {
+fn emote_is_start_emote() {
     let emote = round_trip(&start_emote(41, 5));
     let event = wire::WorldNetEvent::from_raw(&emote).unwrap();
     assert_eq!(event.event_name, "StartEmote");
@@ -1214,7 +1212,7 @@ fn cells_are_the_16_aligned_origins() {
 }
 
 #[test]
-fn mobs_are_born_in_form_a_activated_and_removed() {
+fn mob_lifecycle_in_form_a() {
     // A made-up override list: a transform at (66.5, 85, 3.5) and one other component.
     let mut transform = vec![0x2e, 0x0f, 0x0c, 0x34];
     for value in [66.5f32, 85.0, 3.5] {
@@ -1290,7 +1288,7 @@ fn mobs_are_born_in_form_a_activated_and_removed() {
 /// A station's open portal spawns with its 0x134 over its prefab's, as
 /// the exe's fill writes it: the floor set, floor 0, the difficulty, the levels and the opener.
 #[test]
-fn an_open_station_spawns_with_its_portals_floor_difficulty_levels_and_opener() {
+fn open_station_spawn_form() {
     use libretrv_world::tower::{Difficulty, Portal};
     let portal = Portal {
         run: Some(libretrv_store::WorldId(9)),
@@ -1313,9 +1311,9 @@ fn an_open_station_spawns_with_its_portals_floor_difficulty_levels_and_opener() 
 }
 
 #[test]
-fn placed_objects_spawn_from_their_prefab_with_a_transform_alone() {
+fn placed_objects_spawn_from_prefab() {
     // A quarter turn: the 33-byte transform of S1's placed station, its facing the quaternion
-    // (0, 0.707, 0, -0.707) (docs/research/s9-map-columns.md section 14).
+    // (0, 0.707, 0, -0.707).
     let spawn = round_trip(&placed_object_spawn(
         70_001,
         "placeable/crafting/forge_interactive",
@@ -1359,8 +1357,8 @@ fn placed_objects_spawn_from_their_prefab_with_a_transform_alone() {
 }
 
 #[test]
-fn the_class_switch_reply_has_the_official_sizes() {
-    // s1-gameplay-messages section 4.3: 34, 40 and 45 B with a three-byte entity id.
+fn class_switch_reply_sizes() {
+    // 34, 40 and 45 B with a three-byte entity id.
     let entity = 70_000;
     let reply = class_switch_reply(entity, 7, -1);
     let sizes: Vec<usize> = reply.iter().map(RawMessage::encoded_len).collect();
@@ -1388,7 +1386,7 @@ fn the_class_switch_reply_has_the_official_sizes() {
         net_event::parse_params(&sound.params.bytes).unwrap(),
         [Param::Int(7)]
     );
-    // Confirm is 35 B with a three-byte entity id (s1-gameplay-messages section 3.1).
+    // Confirm is 35 B with a three-byte entity id.
     let confirm = confirm_event(entity, 1234.5);
     assert_eq!(confirm.encoded_len(), 35);
     let event = wire::WorldNetEvent::from_raw(&confirm).unwrap();
@@ -1403,7 +1401,7 @@ fn the_class_switch_reply_has_the_official_sizes() {
 }
 
 #[test]
-fn the_parse_limits_are_strict_before_login() {
+fn prelogin_parse_limits_strict() {
     assert_eq!(PRE_AUTH_LIMITS, ParseLimits::PRE_AUTH);
     let (pre, game) = (PRE_AUTH_LIMITS, IN_GAME_LIMITS);
     assert!(pre.max_fields < game.max_fields);
@@ -1441,8 +1439,8 @@ fn event_parts(message: &RawMessage) -> (String, u64, Option<u32>, Vec<Param>) {
 }
 
 #[test]
-fn a_players_death_and_respawn_events_have_the_stubs_forms() {
-    // docs/research/ps4-stub.md section 4: the names and components FACT, the forms the stub's.
+fn death_and_respawn_forms() {
+    // the names and components the forms the stub's.
     assert_eq!(
         event_parts(&on_death_save(41)),
         ("OnDeathSave".to_owned(), 41, Some(1), vec![])
@@ -1455,7 +1453,7 @@ fn a_players_death_and_respawn_events_have_the_stubs_forms() {
         event_parts(&on_player_resurrect(41)),
         ("OnPlayerResurrect".to_owned(), 41, None, vec![])
     );
-    // Every PC death's ends 4.0 (OBSERVED: the club world's, the minigame's, the Pinnacle's).
+    // Every PC death's ends 4.0 (the club world's, the minigame's, the Pinnacle's).
     assert_eq!(
         event_parts(&player_dying_effects(41, [0.6, 0.0, 0.8])),
         (
@@ -1474,7 +1472,7 @@ fn a_players_death_and_respawn_events_have_the_stubs_forms() {
 
 /// A mob's lost parts each detach on 0x1B2, then one update sets its list and its rig.
 #[test]
-fn a_mobs_lost_parts_detach_then_update_its_list_and_rig() {
+fn lost_parts_detach_then_update() {
     use libretrv_content::tables::{PartEntry, RigPiece};
     use libretrv_entity::Change;
     let part = |name: &str, key| PartEntry {
@@ -1513,7 +1511,7 @@ fn a_mobs_lost_parts_detach_then_update_its_list_and_rig() {
 
 /// A mob's leap tells its velocity and a dash its aim as item RPCs, in the schema's kinds.
 #[test]
-fn a_mobs_leap_tells_its_velocity_and_a_dash_its_aim_in_the_schemas_kinds() {
+fn leap_and_dash_wire_kinds() {
     use libretrv_codec::generated::exe_103_457::net_events::SIGNATURES;
     let ([target, start], velocity) = ([[1.0, 2.0, 3.0], [4.0, 5.0, 6.0]], [0.5, 10.0, -0.5]);
     let mob_slots = net_event::MOB_SLOTS_COMPONENT_ID;
@@ -1558,13 +1556,13 @@ fn a_mobs_leap_tells_its_velocity_and_a_dash_its_aim_in_the_schemas_kinds() {
 }
 
 #[test]
-fn the_death_update_and_the_respawn_gate_read_back_through_the_schema() {
+fn death_and_respawn_round_trip() {
     let read = |message: &RawMessage| {
         let message = round_trip(message);
         assert_eq!(message.field(0).unwrap().value.as_int(), Some(41));
         message.field(1).unwrap().value.as_bytes().unwrap().to_vec()
     };
-    // A save's: 0x02 f11 alone, in the 13 bytes of its OBSERVED form.
+    // A save's: 0x02 f11 alone, in the 13 bytes of its seen form.
     let mut saved = vec![0x02, 0x0b, 0xb6, 0x01];
     saved.extend(12.5f64.to_le_bytes());
     saved.push(0x1e);
@@ -1590,7 +1588,7 @@ fn the_death_update_and_the_respawn_gate_read_back_through_the_schema() {
     );
     assert!(view.components().iter().all(|c| c.notes().is_empty()));
     // The stub's bytes of the respawn gate (less the stray zero its hex holds), the hide mask,
-    // health f11 and the collision mask (ps4-stub.md section 4).
+    // health f11 and the collision mask.
     assert!(
         hex(&own).starts_with("36 0a 06 00 00 00 00 00 00 f0 bf 1e"),
         "{}",
@@ -1612,14 +1610,14 @@ fn the_death_update_and_the_respawn_gate_read_back_through_the_schema() {
         [wires::EQUIPMENT, wires::RIGID_BODY]
     );
     // The gate as an entry opens it, a hold closes it and a respawn resets the death's f0, each
-    // alone (OBSERVED: an entry's `10 02 1e`, the respawn's f0 0.0).
+    // alone (an entry's `10 02 1e`, the respawn's f0 0.0).
     assert_eq!(hex(&read(&respawn_gate_open(41))), "36 03 10 02 1e");
     assert_eq!(hex(&read(&respawn_gate_held(41))), "36 03 10 00 1e");
     assert_eq!(
         hex(&read(&respawn_gate_reset(41))),
         "36 0a 06 00 00 00 00 00 00 00 00 1e"
     );
-    // What a respawn puts back: the hide mask, then the collision mask 0xF0 (OBSERVED 3 of 3).
+    // What a respawn puts back: the hide mask, then the collision mask 0xF0.
     let alive = read(&alive_update(41));
     let view = UpdateView::parse(&alive).unwrap();
     assert_eq!(
@@ -1636,7 +1634,7 @@ fn the_death_update_and_the_respawn_gate_read_back_through_the_schema() {
         "{}",
         hex(&alive)
     );
-    // The tombstone, in the 47 bytes of the club world's (OBSERVED, these values made up): its
+    // The tombstone, in the 47 bytes of the club world's (these values made up): its
     // place and facing, then its owner.
     let spawn = round_trip(&tombstone_spawn(
         186_747,
@@ -1662,7 +1660,7 @@ fn the_death_update_and_the_respawn_gate_read_back_through_the_schema() {
 }
 
 #[test]
-fn experience_and_level_ups_go_on_the_class_progression() {
+fn experience_on_class_progression() {
     assert_eq!(
         event_parts(&grant_experience(41, 6)),
         (
@@ -1672,7 +1670,7 @@ fn experience_and_level_ups_go_on_the_class_progression() {
             vec![Param::Int(6)]
         )
     );
-    // 36 B with a three-byte entity id, as S1's grants (s1-gameplay-messages section 2).
+    // 36 B with a three-byte entity id, as S1's grants.
     assert_eq!(grant_experience(100_000, 6).encode().unwrap().len(), 36);
     assert_eq!(
         event_parts(&apply_level_up_effects(41, 4)),
@@ -1693,7 +1691,7 @@ fn firefly_shot() -> (String, Duration) {
 }
 
 #[test]
-fn a_mobs_pace_is_the_slow_of_its_chase_or_its_give_up() {
+fn mob_pace_follows_chase() {
     // The 0x0E component of an update; a pace's update holds it alone.
     let stats = |message: &RawMessage| {
         let run = message.field(1).unwrap().value.as_bytes().unwrap().to_vec();
@@ -1711,7 +1709,7 @@ fn a_mobs_pace_is_the_slow_of_its_chase_or_its_give_up() {
     let give_up = mob_state(9, MobState::GiveUp { slow });
     assert_eq!(stats(&mob_pace(9, None, 0)), stats(&chase));
     assert_eq!(stats(&mob_pace(9, Some(slow), 1)), stats(&give_up));
-    // A shooter's ×0.4 (`cd cc cc 3e`) beside a shot's slow: the map holds two after it, as the
+    // A shooter's * 0.4 (`cd cc cc 3e`) beside a shot's slow: the map holds two after it, as the
     // official server's did.
     let mut walking = SLOW_ON.to_vec();
     walking[2..4].copy_from_slice(&[0xae, 0x02]);
@@ -1726,7 +1724,7 @@ fn a_mobs_pace_is_the_slow_of_its_chase_or_its_give_up() {
 }
 
 #[test]
-fn a_shot_slows_its_mob_from_its_ability_as_the_official_server_sent_it() {
+fn shot_slows_mob_like_official() {
     let stats = |message: &RawMessage| {
         let run = message.field(1).unwrap().value.as_bytes().unwrap().to_vec();
         let view = UpdateView::parse(&run).unwrap();
@@ -1758,9 +1756,9 @@ fn a_shot_slows_its_mob_from_its_ability_as_the_official_server_sent_it() {
 }
 
 #[test]
-fn a_mobs_first_use_of_a_slot_touches_its_item_as_the_official_server_did() {
-    // Slot 2 of 16, its 0x6C's f19 group taking the item's own id: s8-mob-attacks section 2.2's
-    // bytes, the slot's token `24`.
+fn first_slot_use_touches_item() {
+    // Slot 2 of 16, its 0x6C's f19 group taking the item's own id,
+    // the slot's token `24`.
     let item: u64 = 0x0001_2345;
     let run = run_of(&slot_touch(9, (2, 16), item, (0x6c, 19)));
     let view = UpdateView::parse(&run).unwrap();
@@ -1778,11 +1776,11 @@ fn a_mobs_first_use_of_a_slot_touches_its_item_as_the_official_server_did() {
 }
 
 #[test]
-fn a_mobs_locomotion_state_is_where_it_looks_against_its_facing() {
+fn mob_look_against_facing() {
     use std::f32::consts::{FRAC_PI_2, PI};
 
     let walking = [0.0, 0.0, 2.04];
-    // Facing +z (yaw 0): looking ahead, to +x (yaw +90°), behind and to -x; standing, and a fall
+    // Facing +z (yaw 0): looking ahead, to +x (yaw +90 degrees), behind and to -x; standing, and a fall
     // alone, whatever it looks at.
     assert_eq!(mob_locomotion(0.0, 0.0, walking), 2);
     assert_eq!(mob_locomotion(0.0, FRAC_PI_2, walking), 4);
@@ -1791,7 +1789,7 @@ fn a_mobs_locomotion_state_is_where_it_looks_against_its_facing() {
     assert_eq!(mob_locomotion(0.0, FRAC_PI_2, [0.0; 3]), 8);
     assert_eq!(mob_locomotion(0.0, PI, [0.0, -5.0, 0.0]), 8);
     // The same against any facing, the diagonals between: the angle the client takes a state
-    // for, `state × 45° − 90°` (FUN_140778750).
+    // for, `state * 45 degrees - 90 degrees` (FUN_140778750).
     for yaw in [-PI, -1.0, 0.3, FRAC_PI_2, 3.0] {
         for state in 0..8i64 {
             let a = (state as f32).mul_add(PI / 4.0, -FRAC_PI_2);
@@ -1802,8 +1800,8 @@ fn a_mobs_locomotion_state_is_where_it_looks_against_its_facing() {
             );
         }
     }
-    // The official firefly's circling (S1): facing its way with its target 92° to its left, and
-    // 90° to its right.
+    // The official firefly's circling: facing its way with its target 92 degrees to its left, and
+    // 90 degrees to its right.
     let degrees = f32::to_radians;
     assert_eq!(mob_locomotion(degrees(131.0), degrees(39.1), walking), 0);
     assert_eq!(mob_locomotion(degrees(336.8), degrees(67.2), walking), 4);
@@ -1904,9 +1902,9 @@ fn made_up_world() -> WorldDefinition {
 }
 
 /// An Uplands zone's invaders (f27) and player effects (f28) go as the official server wrote
-/// them, byte for byte (OBSERVED aw, both Uplands templates), and read back.
+/// them, byte for byte, and read back.
 #[test]
-fn an_uplands_zones_invaders_and_player_effects_go_as_the_official_wrote_them() {
+fn uplands_invaders_match_official() {
     let mut world = made_up_world();
     let admiral = "npc/giantlands/giant_radiant_admiral".to_owned();
     let periodic = "effects/giantlands/periodic_glide_reduction".to_owned();
@@ -1985,7 +1983,7 @@ fn world_data_carries_the_world_definition() {
 }
 
 #[test]
-fn world_data_reads_what_it_leaves_out_as_the_client_does() {
+fn world_data_defaults_like_client() {
     use libretrv_content::binfab::{self, Field, Object, Value};
     use libretrv_world::zones::{CellSeeds, Placement};
 
@@ -2058,7 +2056,7 @@ fn world_data_reads_what_it_leaves_out_as_the_client_does() {
 }
 
 #[test]
-fn an_adventure_world_of_a_tier_is_defined_by_its_recipe() {
+fn tier_world_defined_by_recipe() {
     use libretrv_world::worlds::{Biome, TierWorld, ZoneLevel};
     use libretrv_world::zones::ZoneLayout;
 
@@ -2066,7 +2064,7 @@ fn an_adventure_world_of_a_tier_is_defined_by_its_recipe() {
     let world = TierWorld::new(ZoneLevel::new(12).unwrap(), 0x8000_0007);
     let recipe = world.recipe().unwrap();
     let definition = WorldDefinition::adventure(wire_world_id(9), &world, &recipe, [3, -4]);
-    // The official worlds' forms (OBSERVED).
+    // The official worlds' forms.
     assert_eq!(definition.name, "$ZoneLevel_Uber_9 $AdventureWorld");
     assert_eq!(definition.scenario_name, "adventureportal_zonelevel_12");
     assert_eq!(definition.scenario.display, ADVENTURE_DISPLAY);
@@ -2120,7 +2118,7 @@ fn an_adventure_world_of_a_tier_is_defined_by_its_recipe() {
 }
 
 #[test]
-fn the_sky_realm_lays_out_the_official_worlds_zones() {
+fn sky_realm_zones_match_official() {
     use libretrv_world::worlds::{SKY_SPAWN, TierWorld};
     use libretrv_world::zones::{Hex, Placement, ZoneLayout};
 
@@ -2132,7 +2130,7 @@ fn the_sky_realm_lays_out_the_official_worlds_zones() {
     let message = round_trip(&world_data(&definition));
     let read = crate::reading::parse_world_data(&message).unwrap();
     assert_eq!(read, definition);
-    // The official world's names, level and spawn column (OBSERVED, the Radiant Ruins capture).
+    // The official world's names, level and spawn column (the Radiant Ruins capture).
     let names = (read.name.as_str(), read.scenario_name.as_str());
     assert_eq!(names, ("$SkyRealm", "skyrealm"));
     assert_eq!((read.level, read.requirement_level), (4, 4));
@@ -2220,17 +2218,17 @@ fn the_sky_realm_lays_out_the_official_worlds_zones() {
     assert_eq!(big + islands, hexes.len());
     let share = big as f64 / hexes.len() as f64;
     assert!((0.08..0.3).contains(&share), "{share}");
-    // Its assignment names its kind and level as the official one did (OBSERVED: 12 and 4).
+    // Its assignment names its kind and level as the official one did (12 and 4).
     let info = world_info(&info("10.0.1.12", WorldKind::SkyRealm));
     assert_eq!((info.world_kind, info.unknown_6), (Some(12), Some(4)));
 }
 
-/// A new club's world and a new vault club's, as the 2026-12-05 capture shows the official ones
-/// (OBSERVED, three `WORLD_DATA`, four `WORLD_TRANSFER` and four `NM_WORLD_INFO`): the club's
-/// name, its portal key and scenario, the template-2 grid and zones, the spawn on the land's site,
-/// and the assignment's 60.
+/// A new club's world and a new vault club's, as the capture shows the official ones (three
+/// `WORLD_DATA`, four `WORLD_TRANSFER` and four `NM_WORLD_INFO`). They carry the club's name, its
+/// portal key and scenario, the template-2 grid and zones, the spawn on the land's site, and the
+/// assignment's 60.
 #[test]
-fn club_world_entry_has_the_official_form() {
+fn club_entry_matches_official() {
     use libretrv_world::club_world::{ClubTemplate, UNMODIFIABLE};
     use libretrv_world::clubs::ClubId;
     use libretrv_world::zones::{CellSeeds, Hex, Placement, ZoneLayout, ZoneRule};
@@ -2328,7 +2326,7 @@ fn club_world_entry_has_the_official_form() {
         assert_eq!(layout.cell_at(x, z), Hex::ORIGIN);
         assert_eq!(layout.zone_at(x + 300.0, z), Some(1));
     }
-    // The official new club's spawn is its origin site's block with these seeds (OBSERVED).
+    // The official new club's spawn is its origin site's block with these seeds.
     let official = ZoneLayout::new(&world.layout(), 2_175_358_493).site(Hex::ORIGIN);
     assert_eq!(official.map(|at| at.floor() as i32), [-12, -21]);
 
@@ -2353,7 +2351,7 @@ fn club_world_entry_has_the_official_form() {
 }
 
 #[test]
-fn the_tutorial_world_lays_out_the_official_tutorials_zones() {
+fn tutorial_zones_match_official() {
     use libretrv_world::worlds::{TUTORIAL_SPAWN, TierWorld};
     use libretrv_world::zones::{Hex, Placement, ZoneLayout};
 
@@ -2365,7 +2363,7 @@ fn the_tutorial_world_lays_out_the_official_tutorials_zones() {
     let message = round_trip(&world_data(&definition));
     let read = crate::reading::parse_world_data(&message).unwrap();
     assert_eq!(read, definition);
-    // The official world's names, mode, level and spawn column (OBSERVED, the new-account
+    // The official world's names, mode, level and spawn column (the new-account
     // capture's $Tutorial WORLD_DATA).
     let names = (read.name.as_str(), read.scenario_name.as_str());
     assert_eq!(names, ("$Tutorial", "adventureportal_tutorial"));
@@ -2446,8 +2444,8 @@ fn the_tutorial_world_lays_out_the_official_tutorials_zones() {
 // The world change
 
 #[test]
-fn leaving_the_geode_hub_sends_world_transfer_f1_1() {
-    // Out of the geode hub to the hub: {0: 3, 1: 1, 3: 10, 4: 10, 6: "hub"} (OBSERVED, the
+fn geode_exit_sends_f1_1() {
+    // Out of the geode hub to the hub: {0: 3, 1: 1, 3: 10, 4: 10, 6: "hub"} (the
     // new-account capture); into it field 2 instead, and neither between other worlds.
     let out =
         wire::WorldTransfer::from_raw(&world_transfer(WorldKind::GeodeHub, WorldKind::Hub, "hub"))
@@ -2475,8 +2473,8 @@ fn leaving_the_geode_hub_sends_world_transfer_f1_1() {
 }
 
 #[test]
-fn a_world_change_takes_the_official_forms() {
-    // WORLD_TRANSFER {0: 3, 3: 10, 4: 12, 6: key}, fields 1, 2 and 5 left out (OBSERVED form).
+fn world_change_matches_official() {
+    // WORLD_TRANSFER {0: 3, 3: 10, 4: 12, 6: key}, fields 1, 2 and 5 left out.
     let transfer = round_trip(&world_transfer(
         WorldKind::Hub,
         WorldKind::Adventure,
@@ -2554,7 +2552,7 @@ fn a_world_change_takes_the_official_forms() {
 }
 
 #[test]
-fn an_ally_spawns_from_its_npc_prefab_with_its_player_and_a_mobs_stats() {
+fn ally_spawns_from_npc_prefab() {
     use libretrv_entity::Change;
     let data = libretrv_world::data::Data::builtin();
     let health = data.tuning().allies.health;
@@ -2589,7 +2587,7 @@ fn an_ally_spawns_from_its_npc_prefab_with_its_player_and_a_mobs_stats() {
 
 /// An ally's pace changes only its MovementSpeed modifiers that change, in the official shapes.
 #[test]
-fn an_allys_pace_changes_its_modifiers_as_the_official_server_did() {
+fn ally_pace_sets_modifiers() {
     use libretrv_world::allies::Pace;
     /// The entries' keys and amounts, the keys removed and the count.
     type Shape = (Vec<(u64, Option<Val>)>, Vec<u64>, u64);
@@ -2662,12 +2660,12 @@ fn an_allys_pace_changes_its_modifiers_as_the_official_server_did() {
 }
 
 #[test]
-fn a_dungeons_props_spawn_in_the_official_form() {
+fn dungeon_props_match_official() {
     use libretrv_world::dungeon_runs::Prop;
     use libretrv_world::skulls::Stage;
     use libretrv_world::worlds::Biome;
     let data = libretrv_world::data::Data::builtin();
-    // A completion portal: its transform alone, as S1's (OBSERVED: `2e 0f 0c 34 <x y z> 1e`).
+    // A completion portal: its transform alone, as S1's (`2e 0f 0c 34 <x y z> 1e`).
     let at = [-1752.0f32, 134.0, 341.5];
     let portal = data.prop_prefab(Prop::Completion);
     let portal = round_trip(&prop_spawn(90_001, portal, Prop::Completion, at, 0, None));
@@ -2718,8 +2716,8 @@ fn a_dungeons_props_spawn_in_the_official_form() {
         assert_eq!(view.component(0x02).unwrap().field(22), Some(Val::F64(3.0)));
         assert!(view.component(0x166).is_none(), "a chest names no quest");
     }
-    // A Shadow Tower room's Cursed Skulls: S1's lair's totem (OBSERVED), naming its quest in 0x166
-    // s1 f0, the id the client looks up at the Loot key (FACT).
+    // A Shadow Tower room's Cursed Skulls: S1's lair's totem, naming its quest in 0x166
+    // s1 f0, the id the client looks up at the Loot key.
     let (totem_id, quest_id) = (90_004, 90_005);
     let skulls = data.prop_prefab(Prop::Skulls);
     let skulls = prop_spawn(totem_id, skulls, Prop::Skulls, at, 0, Some(quest_id));
@@ -2769,8 +2767,8 @@ fn a_dungeons_props_spawn_in_the_official_form() {
     };
     let waves = vec![(0, wave(&["npc/zq_mob"; 2])), (1, wave(&["npc/zq_boss"]))];
     assert_eq!(assault.get(1, 0), Some(Val::Map(waves)));
-    // Its texts, every official assault's (OBSERVED: 29 of 29 in the Drowned World's map data,
-    // 0xEE s1 f7 to f9): the HUD's "Activate the cursed skulls" until its totem starts it.
+    // Its texts, every official assault's (0xEE s1 f7 to f9): the HUD's "Activate the
+    // cursed skulls" until its totem starts it.
     let texts = [
         (7, "$Quest_ActivateSkulls"),
         (8, "$Quest_Assault_Active"),
@@ -2780,7 +2778,7 @@ fn a_dungeons_props_spawn_in_the_official_form() {
         assert_eq!(assault.get(1, num), Some(Val::Str(text.into())), "f{num}");
     }
     // Its first wave: the quest's s1 f1 0, the totem's mask 0 and its sign on; a wipe: -1, which
-    // takes the Loot key again, the prefab's mask, 209 (FACT), and the sign off; its end: 0xC0 f12,
+    // takes the Loot key again, the prefab's mask, 209, and the sign off; its end: 0xC0 f12,
     // -1 again.
     let changes = |stage| {
         let frame = quest_change(quest_id, totem_id, &stage, Some(209)).into_iter();
@@ -2815,7 +2813,7 @@ fn a_dungeons_props_spawn_in_the_official_form() {
     assert_eq!(field(&ended[0].1, 0xc0, 0, 12), Some(Val::Bool(true)));
     assert_eq!(field(&ended[0].1, 0xee, 1, 1), Some(Val::Int(-1)));
 
-    // A floor's vault, as boom's Everdark vault spawned (OBSERVED): its health 1, its
+    // A floor's vault, as boom's Everdark vault spawned: its health 1, its
     // sign, and its lock with its keys and f4's members, `ae 04 ae 01 3e 16 00 04 <id> 08 1e 1e`.
     let member = libretrv_world::EntityId(278_607);
     let id = hex(&member.0.to_le_bytes());
@@ -2859,9 +2857,9 @@ fn a_dungeons_props_spawn_in_the_official_form() {
     assert!(through.contains(&format!("be 0b 16 00 04 {id} 08")));
 }
 
-/// A totem's quest goes out in boom's official forms, which the HUD's quest line reads (FACT).
+/// A totem's quest goes out in boom's official forms, which the HUD's quest line reads.
 #[test]
-fn a_totems_quest_shows_its_region_its_waves_kills_and_end_as_the_official_server_sent_them() {
+fn totem_quest_matches_official() {
     use libretrv_world::EntityId;
     use libretrv_world::skulls::Stage;
 
@@ -2883,7 +2881,7 @@ fn a_totems_quest_shows_its_region_its_waves_kills_and_end_as_the_official_serve
     let centre = Val::Floats(vec![-1752.0, 134.0, 341.0]);
     let region_of = Obj::new().with(2, Val::Int(2)).with(3, centre);
     assert_eq!(region, Some(Val::Obj(region_of)));
-    // A Pinnacle's (OBSERVED 103-463 capture): its floor's text, s1 f2 128, no circle,
+    // A Pinnacle's (103-463 capture): its floor's text, s1 f2 128, no circle,
     // and a box of its floor's size over the arena, from the floor under the totem up.
     let titan = libretrv_world::tower::FloorQuest {
         text: "$Quest_zq".into(),
@@ -2945,14 +2943,14 @@ fn a_totems_quest_shows_its_region_its_waves_kills_and_end_as_the_official_serve
     assert_eq!(end.len(), 2, "then the quest's update");
 }
 
-/// The Shadow Colosseum's quest goes in the official invasion form, 0x2DC (OBSERVED c1101b conn
-/// 8), in place of the assault's: its spawn names its trigger and cell, its invaders, its golem,
-/// three of them, 60 s and its texts, the HUD's "Survive" and the golems' count; its start sets
-/// s0 f4 (which hides the skull on the client) and the skull's body and sign; each call its time,
-/// each birth an invader added fresh to f10 and each death one removed, a golem's with the count
-/// in f16; a wipe s0 f4 -1 and the skull back; its end no trigger cell and s1 f13.
+/// The Shadow Colosseum's quest goes in the official invasion form, 0x2DC, in place of the
+/// assault's. Its spawn names its trigger and cell, its invaders, its golem, three of them, 60 s
+/// and its texts, the HUD's "Survive" and the golems' count. Its start sets s0 f4 (which hides
+/// the skull on the client) and the skull's body and sign. Each call sets its time. Each birth
+/// adds an invader fresh to f10 and each death removes one, a golem's with the count in f16. A
+/// wipe sets s0 f4 -1 and brings the skull back. Its end sets no trigger cell and s1 f13.
 #[test]
-fn the_colosseums_quest_is_the_official_invasion_form() {
+fn colosseum_quest_is_invasion() {
     use libretrv_world::EntityId;
     use libretrv_world::dungeon_runs::Prop;
     use libretrv_world::invasions::{InvasionChange, InvasionQuest};
@@ -3083,15 +3081,11 @@ fn the_colosseums_quest_is_the_official_invasion_form() {
     );
 }
 
-/// G27: a lair's swarm quest goes in the official form (OBSERVED DW, every swarm controller's
-/// spawn): 0x2AC in place of 0xC2, section 0 its totem's prefab and cell, section 1 its mob, its
-/// 30/10/10, radius, circle, texts, out of range and count 0, then its tag `swarmer`. Its change
-/// (INFERRED) lists an entry per mob alive in s1 f4, f7 false while it runs and its count in f13,
-/// the totem passing hits with its sign on, and a wipe empties them and arms the totem; its end
-/// (G5's frame) leaves no trigger cell, no mob alive and its count at its kills, the client's own
-/// test of the end; an ended quest's spawn the same.
+/// A lair's swarm quest goes in the official form (seen DW, every swarm controller's spawn):
+/// 0x2AC in place of 0xC2. Section 0 holds its totem's prefab and cell. Section 1 holds its mob,
+/// its 30/10/10, radius, circle, texts, out of range and count 0. Then comes its tag `swarmer`.
 #[test]
-fn a_swarm_quest_is_the_official_form_and_ends_at_its_kills() {
+fn swarm_quest_ends_at_kills() {
     use libretrv_world::EntityId;
     use libretrv_world::dungeon_runs::Prop;
     use libretrv_world::dungeons::KitClass;
@@ -3185,7 +3179,7 @@ fn a_swarm_quest_is_the_official_form_and_ends_at_its_kills() {
     assert_eq!(field(&waiting[0], 0x2ac, 1, 13), Some(Val::Int(0)));
     assert_eq!(field(&waiting[1], 0x0a, 0, 11), Some(Val::Int(209)));
     assert_eq!(field(&waiting[1], 0xce, 0, 2), Some(Val::Bool(false)));
-    // Its end in G5's frame: the rewards, then no trigger cell, none alive, its count at 30.
+    // Its end's frame: the rewards, then no trigger cell, none alive, its count at 30.
     let end = kill_end(&quest, [-796.5, 77.0, 1504.5]);
     let event = <wire::WorldNetEvent as libretrv_codec::typed::Message>::from_raw(&end[0]).unwrap();
     assert_eq!(event.event_name, "QuestRewardsGranted");
@@ -3206,7 +3200,7 @@ fn a_swarm_quest_is_the_official_form_and_ends_at_its_kills() {
 }
 
 #[test]
-fn the_zone_state_is_the_official_form() {
+fn zone_state_matches_official() {
     use libretrv_world::explored::Region;
     let mut mask = [0u8; 32];
     mask[30] = 0x81;
@@ -3216,7 +3210,7 @@ fn the_zone_state_is_the_official_form() {
     }]);
     let bytes = message.encode().unwrap();
     // `1f 01`, a list of one; `17 <0x0A39720B>` the element, `17 <0x07EFB5D8> 03 80 08 0f` its
-    // corner (x 1024, z left out), `0e 20 <32 bytes>` its mask, `0f` its end (OBSERVED form).
+    // corner (x 1024, z left out), `0e 20 <32 bytes>` its mask, `0f` its end.
     let mut expected = vec![0x1f, 0x01, 0x17, 0x8b, 0xe4, 0xe5, 0x51];
     expected.extend([
         0x17, 0xd8, 0xeb, 0xbe, 0x3f, 0x03, 0x80, 0x08, 0x0f, 0x0e, 0x20,
@@ -3265,7 +3259,7 @@ fn a_mobs_bullet_keeps_its_bytes() {
 }
 
 #[test]
-fn a_players_bullet_names_its_owner_its_draw_and_team_1() {
+fn player_bullet_names_owner() {
     // A made-up shot of player 70,000: a draw above i64::MAX, as half the official ones were.
     let shot = BulletSpawn {
         bullet: 70_020,
@@ -3323,7 +3317,7 @@ fn a_players_bullet_names_its_owner_its_draw_and_team_1() {
 }
 
 #[test]
-fn a_returners_spawn_holds_0x22a_with_its_turn_and_its_turn_tells_one_update_and_no_velocity() {
+fn returner_spawn_holds_0x22a() {
     let spawn = round_trip(&bullet_spawn_of(&BulletSpawn {
         bullet: 70_021,
         owner: 70_000,
@@ -3386,11 +3380,10 @@ fn a_returners_spawn_holds_0x22a_with_its_turn_and_its_turn_tells_one_update_and
 }
 
 /// 0xA6 f15's element is written in the form a store catalog's limits map holds in the hub entry
-/// (OBSERVED, the Celestial's `NPCStoreCatalog` f1, forms only:
-/// `fe 01 ae 0d 00 00 (01 <len> <key> 00 <zigzag limit> 1e)×13 04 00`). This is a synthetic copy
-/// of that form for one key, under f15's own field key.
+/// (the Celestial's `NPCStoreCatalog` f1, forms only:
+/// `fe 01 ae 0d 00 00 (01 <len> <key> 00 <zigzag limit> 1e) * 13 04 00`).
 #[test]
-fn npc_purchase_counts_write_the_catalog_limits_form() {
+fn purchase_counts_use_limits_form() {
     let key = b"purchase_nodes_free";
     // f15, a string map (kind 7): (15 << 7) | (7 << 4) | 0xE; one object element (kind 2).
     let mut form = vec![0xfe, 0x0f, 0xae, 0x01, 0x00, 0x00, 0x01, key.len() as u8];
@@ -3416,11 +3409,11 @@ fn npc_purchase_counts_write_the_catalog_limits_form() {
     );
 }
 
-/// A Dark Heart's quest spawns whole in the official order of its components, a refuge's with
-/// its portals; its start sets its 0x1EE s0 f4 and its trigger's sign, its end grants its rewards
-/// and sets the flags; a prism is born turned with its zone's tag, its health 1 and its lifetime.
+/// A Dark Heart's quest spawns whole in the official order of its components, a refuge's with its
+/// portals. Its start sets its 0x1EE s0 f4 and its trigger's sign. Its end grants its rewards and
+/// sets the flags. A prism is born turned with its zone's tag, its health 1 and its lifetime.
 #[test]
-fn a_dark_hearts_quest_and_prisms_spawn_in_the_official_form() {
+fn dark_heart_quest_matches_official() {
     use libretrv_world::dark_hearts::HeartQuest;
     let quest = HeartQuest {
         quest: libretrv_world::EntityId(90_010),
@@ -3527,13 +3520,13 @@ fn a_dark_hearts_quest_and_prisms_spawn_in_the_official_form() {
     );
 }
 
-/// A run's world data names its Pinnacle's pad by its floor's zone, the rest of the run the Shadow
-/// Dungeon, as the client finds a position's zone, with one to five rooms before it, on hexes no
-/// deeper than twice their width; the Pinnacle's zone has the official biome, music and its
-/// floor's lighting; a run of a Pinnacle alone is its zone throughout, and the Daughter's floor
+/// A run's world data names its Pinnacle's pad by its floor's zone, and the rest of the run the
+/// Shadow Dungeon, as the client finds a position's zone. One to five rooms come before it, on
+/// hexes no deeper than twice their width. The Pinnacle's zone has the official biome, music and
+/// its floor's lighting. A run of a Pinnacle alone is its zone throughout. The Daughter's floor
 /// names the Altar of the Moon, lit `lunar`.
 #[test]
-fn the_pinnacles_world_data_names_its_zone() {
+fn pinnacle_world_data_names_zone() {
     use libretrv_world::pads::PAD;
     use libretrv_world::tower::{PINNACLE_LIGHTING, PINNACLE_ZONE, PinnacleZone, TowerData};
     use libretrv_world::worlds::ZoneLevel;

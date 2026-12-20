@@ -16,21 +16,21 @@
 //! cell    = y * 256 + z * 16 + x, with x, y, z local to the chunk
 //! ```
 //!
-//! The chunk layout is FACT for build 103-457: it is what the client's column reader
-//! (`FUN_14094f5b0`) and chunk reader (`FUN_14094f170`) read (docs/research/protocol-map/world.md
-//! section 2.1).
+//! The chunk layout is for build 103-457: it is what the client's column reader (`FUN_14094f5b0`)
+//! and chunk reader (`FUN_14094f170`) read.
 //!
-//! OBSERVED in the official columns of the S1 and s1b captures: version 29 in every column and
-//! chunk, and a colour varint of 5 bytes in every chunk. What most parts mean is UNKNOWN or
-//! INFERRED and noted on each field; the fixed part and the records are kept as raw bytes, so
-//! [`KiwiColumn::encode`] gives back exactly what [`KiwiColumn::decode`] read.
+//! Official columns hold version 29 in every column and chunk, and a colour varint of 5 bytes
+//! in every chunk. What most parts mean is unknown or a guess, noted on each field. The fixed
+//! part and the records are kept as raw bytes. So [`KiwiColumn::encode`] gives back exactly
+//! what [`KiwiColumn::decode`] read.
 //!
 //! The records after the cells (the chunk's "tail") are two counted lists, so their length comes
-//! from their structure: block entities, whose body the client reads with the reflection reader
-//! into an object of the cell's block type, and entities in the network framing (INFERRED: the
-//! placed objects). [`KiwiChunk::tail`] keeps them as raw bytes, counts included;
-//! [`KiwiChunk::records`] reads them. The encoder refuses what would not decode back to itself:
-//! cells that disagree with the fixed part's cell count, and records that do not parse.
+//! from their structure. The first holds block entities, whose body the client reads with the
+//! reflection reader into an object of the cell's block type. The second holds entities in the
+//! network framing, probably the placed objects. [`KiwiChunk::tail`] keeps them as raw bytes,
+//! counts included; [`KiwiChunk::records`] reads them. The encoder refuses what wouldn't decode
+//! back to itself: cells that disagree with the fixed part's cell count, and records that don't
+//! parse.
 //!
 //! Decoding is strict and bounded: every malformed or truncated column gives a [`KiwiError`], never
 //! a panic; the anchor count is checked against the bytes left before anything is reserved, and
@@ -48,7 +48,7 @@ use crate::varint::{self, VarintError};
 pub const COLUMN_MAGIC: &[u8; 5] = b"kiwid";
 /// The magic at the start of every chunk.
 pub const CHUNK_MAGIC: &[u8; 5] = b"kiwic";
-/// The format version of columns and chunks (OBSERVED: 29 in every column and chunk of s1 and s1b).
+/// The format version of columns and chunks (29 in every column and chunk of s1 and s1b).
 pub const KIWI_VERSION: u32 = 29;
 /// Chunks per column, bottom first.
 pub const COLUMN_CHUNKS: usize = 16;
@@ -56,7 +56,6 @@ pub const COLUMN_CHUNKS: usize = 16;
 pub const CHUNK_EDGE: usize = 16;
 /// Blocks in a column, from y 0 up: 16 chunks of 16.
 pub const COLUMN_HEIGHT: usize = COLUMN_CHUNKS * CHUNK_EDGE;
-/// Cells in a chunk.
 pub const CHUNK_CELLS: usize = CHUNK_EDGE * CHUNK_EDGE * CHUNK_EDGE;
 /// Length of a chunk's fixed part, after its magic and version: sixteen words, the colour varint (5
 /// bytes), a byte, a word and the cell count.
@@ -66,7 +65,7 @@ pub const NO_RECORDS: [u8; 2] = [0, 0];
 /// Length of a chunk without cells or records: magic, version, fixed part and two zero counts.
 pub const EMPTY_CHUNK_LEN: usize = CHUNK_MAGIC.len() + 4 + CHUNK_FIXED_LEN + NO_RECORDS.len();
 /// Offset in the fixed part of the cell count, which is non-zero exactly when the chunk has cells
-/// (FACT: the chunk reader reads the cells when it is not 0).
+/// (the chunk reader reads the cells when it is not 0).
 pub const FIXED_CELLS_WORD: usize = 74;
 /// Offset in the fixed part of the colour varint, which must take exactly 5 bytes here.
 const FIXED_COLOUR: usize = 64;
@@ -101,34 +100,31 @@ const MIN_ANCHOR_LEN: usize = 4;
 pub struct KiwiColumn {
     /// Format version, [`KIWI_VERSION`].
     pub version: u32,
-    /// The low half of the column's owner, an entity id: FACT, the client reads this word and
-    /// [`KiwiColumn::reserved`] as one `u64` and stores it as the column's owner, which
-    /// `WORLD_MAP_DATA` fields 4 and 5 override (docs/research/protocol-map/world.md section 2.4).
-    /// OBSERVED: 0 in most columns; 1 in most columns of a world entry, which also carry field 4;
-    /// otherwise values from about 5,000 to 350,000 (INFERRED: entity ids). Named before the
-    /// client's reader was known.
+    /// The low half of the column's owner, an entity id. The client reads this word and
+    /// [`KiwiColumn::reserved`] as one `u64` and stores it as the column's owner.
+    /// `WORLD_MAP_DATA` fields 4 and 5 override it. 0 in most columns, and 1 in most
+    /// columns of a world entry, which also carry field 4. Otherwise values from about
+    /// 5,000 to 350,000.
     pub stamp: u32,
-    /// The high half of the owner ([`KiwiColumn::stamp`]). OBSERVED: always 0.
+    /// The high half of the owner ([`KiwiColumn::stamp`]). It's always 0 in the
+    /// official data.
     pub reserved: u32,
     /// Block positions listed before the chunks.
     pub anchors: Vec<Anchor>,
-    /// The four bytes after the anchors: FACT, the client reads them as the count of a list of
-    /// scheduled cell changes that follows. OBSERVED: always zero; a column with a non-zero count
-    /// fails to decode here.
+    /// The four bytes after the anchors: the client reads them as the count of a list of
+    /// scheduled cell changes that follows. Official columns always hold zero; a column with
+    /// a non-zero count fails to decode here.
     pub anchor_pad: [u8; 4],
     /// The [`COLUMN_CHUNKS`] chunks, bottom first.
     pub chunks: Vec<KiwiChunk>,
 }
 
 /// A block position listed in a column's header.
-///
-/// OBSERVED: absolute block coordinates inside the column, three in four on the terrain's top
-/// solid cell or the one below it. Meaning UNKNOWN; they are not the entity anchors of blueprints.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Anchor {
-    /// The record's first byte, a zigzag varint to the client (FACT), so one byte only while the
-    /// tag is below 64. OBSERVED: 8 (mostly on dirt or grass), 6 (mostly on stone) or 14 (mostly
-    /// on air), which are 4, 3 and 7; meaning UNKNOWN.
+    /// The record's first byte, a zigzag varint to the client, so one byte only while the
+    /// tag is below 64. Official records hold 8 (mostly on dirt or grass), 6 (mostly on
+    /// stone) or 14 (mostly on air), which are 4, 3 and 7. Its meaning is unknown.
     pub tag: u8,
     /// x, y, z: absolute block coordinates, zigzag varints on the wire.
     pub pos: [i32; 3],
@@ -142,7 +138,7 @@ pub struct KiwiChunk {
     /// The fixed part, kept raw (see [`KiwiChunk::fixed_f32`] and [`KiwiChunk::fixed_parts`]). Its
     /// cell count at [`FIXED_CELLS_WORD`] is non-zero exactly when the chunk has cells.
     pub fixed: [u8; CHUNK_FIXED_LEN],
-    /// The cells; `None` for a chunk without (INFERRED: all air).
+    /// The cells; `None` for a chunk without.
     pub cells: Option<ChunkCells>,
     /// The records after the cells (or after the fixed part in a chunk without cells), raw, their
     /// two counts included: [`NO_RECORDS`] in a chunk without any. See [`KiwiChunk::records`].
@@ -172,8 +168,8 @@ impl KiwiChunk {
         }
     }
 
-    /// Whether the fixed part says the chunk has cells: its cell count at [`FIXED_CELLS_WORD`] is
-    /// not zero. OBSERVED: it is at least the non-air cell count.
+    /// Whether the fixed part says the chunk has cells: its cell count at [`FIXED_CELLS_WORD`]
+    /// isn't zero. In official chunks that count is at least the non-air cell count.
     pub fn fixed_says_cells(&self) -> bool {
         fixed_says_cells(&self.fixed)
     }
@@ -196,17 +192,16 @@ impl KiwiChunk {
         Ok(records)
     }
 
-    /// The fixed part's first 64 bytes as sixteen little-endian `f32`. OBSERVED: all between 0 and
-    /// 1, sixteen different values in every chunk, empty ones included; meaning UNKNOWN.
+    /// The fixed part's first 64 bytes as sixteen little-endian `f32`. They're all between 0
+    /// and 1, sixteen different values in every official chunk, empty ones included. Meaning
+    /// unknown.
     pub fn fixed_f32(&self) -> [f32; 16] {
         let (words, _) = self.fixed.as_chunks::<4>();
         std::array::from_fn(|i| words.get(i).map_or(0.0, |w| f32::from_le_bytes(*w)))
     }
 
-    /// The fixed part after its sixteen words (FACT, the chunk reader): the colour varint (the
-    /// client stores it byte-swapped), a byte, a word and the cell count. OBSERVED in s1b: the
-    /// colour is the same in every chunk; the cell count is at least the non-air cell count.
-    /// Meanings of the byte and the word UNKNOWN.
+    /// The fixed part after its sixteen words (the chunk reader): the colour varint (the
+    /// client stores it byte-swapped), a byte, a word and the cell count.
     pub fn fixed_parts(&self) -> FixedParts {
         let colour = Reader::at(&self.fixed, FIXED_COLOUR)
             .uleb()
@@ -236,11 +231,9 @@ impl KiwiChunk {
 /// The parts of a chunk's fixed part after its sixteen words ([`KiwiChunk::fixed_parts`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct FixedParts {
-    /// The colour varint's value.
     pub colour: u32,
     /// The byte after it.
     pub flag: u8,
-    /// The word after that.
     pub word: u32,
     /// The cell count: non-zero exactly when the chunk has cells.
     pub cell_count: u32,
@@ -256,11 +249,10 @@ pub struct ChunkRecords {
 }
 
 impl ChunkRecords {
-    /// The records as a chunk's tail holds them (FACT, the client's chunk reader,
-    /// docs/research/protocol-map/world.md section 2.1): the block entities' count, each as its
-    /// position's three zigzag varints, its body's length and its body, then the entities' count,
-    /// each as its kind, its zigzag id, its body's length and its body. No records encode as
-    /// [`NO_RECORDS`]; [`KiwiChunk::records`] reads them back.
+    /// The records as a chunk's tail holds them (the client's chunk reader). First comes the
+    /// block entities' count, each as its position's three zigzag varints, its body's length and
+    /// its body. Then comes the entities' count, each as its kind, its zigzag id, its body's
+    /// length and its body.
     #[must_use]
     pub fn encode(&self) -> Vec<u8> {
         let mut out = Vec::new();
@@ -286,8 +278,8 @@ impl ChunkRecords {
 /// One block entity of a chunk.
 #[derive(Clone, PartialEq, Eq)]
 pub struct BlockEntityRecord {
-    /// x, y, z (zigzag varints on the wire), the cell's within the chunk, 0 to 15 each (OBSERVED:
-    /// every block entity of a capture, each on a cell of the chunk).
+    /// x, y, z (zigzag varints on the wire), the cell's within the chunk, 0 to 15 each. Every
+    /// official block entity sits on a cell of its own chunk.
     pub pos: [i32; 3],
     /// The body, a binfab object (the client reads it with the reflection reader).
     pub body: Vec<u8>,
@@ -331,17 +323,13 @@ impl fmt::Debug for EntityRecord {
 /// One cell's three values.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
 pub struct Cell {
-    /// The block kind; 0 is air. INFERRED: the voxel type of blueprints (1 dirt, 2 grass, 3 stone,
-    /// 21 solid, 18 glass, ...; docs/research/p4-content-formats.md section 5), not an index into
-    /// the block palette.
+    /// The block kind; 0 is air. It's the voxel type of blueprints (1 dirt, 2 grass, 3 stone, 21
+    /// solid, 18 glass, ...), not an index into the block palette.
     pub kind: u16,
-    /// A colour or variant and a fourth byte. OBSERVED on the terrain kinds: the low three bytes
-    /// are a placement material's value (`0xRRGGBB`) with its bytes in the order r, g, b from the
-    /// low byte up, and the fourth byte is 0 (docs/research/s9-map-columns.md section 12); types
-    /// without a real colour hold a dark placeholder.
+    /// A colour or variant and a fourth byte.
     pub data: u32,
-    /// OBSERVED: the low nibble is 15 in most air cells and 0 in almost every solid one; INFERRED:
-    /// sky light.
+    /// The low nibble is sky light: 15 in most air cells and 0 in almost every solid
+    /// one.
     pub light: u16,
 }
 
@@ -356,11 +344,8 @@ impl Cell {
 /// [`ChunkCells::index`].
 #[derive(Clone, PartialEq, Eq)]
 pub struct ChunkCells {
-    /// Block kinds.
     pub kind: Box<[u16; CHUNK_CELLS]>,
-    /// Data words.
     pub data: Box<[u32; CHUNK_CELLS]>,
-    /// Light words.
     pub light: Box<[u16; CHUNK_CELLS]>,
 }
 
@@ -380,10 +365,8 @@ impl ChunkCells {
         }
     }
 
-    /// The array index of the cell at local `(x, y, z)`: `y * 256 + z * 16 + x` (OBSERVED: entities
-    /// and anchors stand on the terrain in this order far more often than with x and z swapped,
-    /// docs/research/s9-map-columns.md). `None` unless every
-    /// coordinate is below 16.
+    /// The array index of the cell at local `(x, y, z)`: `y * 256 + z * 16 + x` (entities and
+    /// anchors stand on the terrain in this order far more often than with x and z swapped).
     pub fn index(x: usize, y: usize, z: usize) -> Option<usize> {
         (x < CHUNK_EDGE && y < CHUNK_EDGE && z < CHUNK_EDGE)
             .then_some((y * CHUNK_EDGE + z) * CHUNK_EDGE + x)
@@ -460,7 +443,6 @@ pub enum KiwiError {
     TooLarge {
         /// The column's length.
         len: usize,
-        /// The limit.
         limit: usize,
     },
     /// A column that does not start with `kiwid`, or a chunk that does not start with `kiwic`.
@@ -478,7 +460,6 @@ pub enum KiwiError {
         what: &'static str,
         /// Where the column or chunk starts.
         offset: usize,
-        /// The version read.
         version: u32,
     },
     /// The data ends inside a field.
@@ -520,7 +501,6 @@ pub enum KiwiError {
         chunk: usize,
         /// The tail's length.
         len: usize,
-        /// The limit.
         limit: usize,
     },
     /// Encoding only: cells on a chunk whose fixed part says it has none, or none where it says
@@ -559,17 +539,17 @@ pub fn inflate_column(blob: &[u8]) -> Result<Vec<u8>, KiwiError> {
     Ok(inflated.data)
 }
 
-/// The deflate level the official server sends columns at (OBSERVED: the `78 9c` header).
+/// The deflate level the official server sends columns at (the `78 9c` header).
 pub const COLUMN_DEFLATE_LEVEL: u32 = 6;
 
-/// Compresses a column the way the official server sends it (OBSERVED): a zlib stream ending in a
+/// Compresses a column the way the official server sends it: a zlib stream ending in a
 /// sync flush, without a final block, at [`COLUMN_DEFLATE_LEVEL`].
 pub fn deflate_column(column: &[u8]) -> Result<Vec<u8>, KiwiError> {
     deflate_column_at(column, COLUMN_DEFLATE_LEVEL)
 }
 
 /// [`deflate_column`] at deflate level `level` (at most 9): the client inflates any level
-/// (OBSERVED: the official columns came at fast and default levels, `78 5e` and `78 9c`).
+/// (the official columns came at fast and default levels, `78 5e` and `78 9c`).
 pub fn deflate_column_at(column: &[u8], level: u32) -> Result<Vec<u8>, KiwiError> {
     inflate::deflate_unfinished(column, level).map_err(|e| KiwiError::Deflate(e.to_string()))
 }
@@ -654,11 +634,6 @@ impl KiwiColumn {
     }
 
     /// Encodes the column, byte for byte as [`KiwiColumn::decode`] read it.
-    ///
-    /// Refused, so that the result always decodes back to `self`: a version other than
-    /// [`KIWI_VERSION`], a chunk count other than [`COLUMN_CHUNKS`], cells that disagree with the
-    /// fixed part, a tail longer than [`MAX_CHUNK_TAIL`] or holding the chunk marker, and a result
-    /// longer than [`MAX_COLUMN_INFLATED`].
     pub fn encode(&self) -> Result<Vec<u8>, KiwiError> {
         if self.version != KIWI_VERSION {
             return Err(KiwiError::UnsupportedVersion {
@@ -734,7 +709,6 @@ impl KiwiColumn {
         Ok(out)
     }
 
-    /// Encoded length.
     pub fn encoded_len(&self) -> usize {
         let anchors: usize = self
             .anchors
@@ -1056,7 +1030,7 @@ mod tests {
                 ground(1),
                 &records(&[([0, 80, 0], &[0x1E; 300])], &[(27, -5, b"\x00\x01\x1e")]),
             ),
-            // Records on a chunk without cells (OBSERVED twice in s1).
+            // Records on a chunk without cells.
             9 => KiwiChunk {
                 tail: records(&[], &[(0x36, 7, b"\x62\x01\x1e")]),
                 ..KiwiChunk::empty(fixed(9, 0))
@@ -1181,7 +1155,7 @@ mod tests {
     }
 
     #[test]
-    fn records_encode_as_the_chunk_reads_them() {
+    fn records_encode_as_chunk_reads() {
         assert_eq!(ChunkRecords::default().encode(), NO_RECORDS);
         let records = ChunkRecords {
             block_entities: vec![

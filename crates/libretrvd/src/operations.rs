@@ -1,4 +1,4 @@
-//! Operations (ours): the numbers of `trvctl server metrics` and of the scrape endpoint
+//! Operations: the numbers of `trvctl server metrics` and of the scrape endpoint
 //! (`listen.metrics`, `GET /metrics` in Prometheus text), and the item ledger's pruning
 //! (`store.item_log_days`, `libretrv_store::Ledger`).
 
@@ -16,10 +16,10 @@ use tracing::{debug, info, warn};
 
 use crate::server::Shared;
 
-/// How often the item ledger drops its rows older than `store.item_log_days` (ours).
+/// How often the item ledger drops its rows older than `store.item_log_days`.
 const PRUNE_EVERY: Duration = Duration::from_secs(3600);
 
-/// Scrapes answered at once (ours).
+/// Scrapes answered at once.
 const SCRAPES: usize = 8;
 
 /// The numbers of `server.metrics`: the store thread's, each world thread's and each world's.

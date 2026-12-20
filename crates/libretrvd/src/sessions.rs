@@ -1,25 +1,4 @@
 //! The session registry: who is logged in, with which tokens, in memory only.
-//!
-//! A session starts when the AS accepts a login, and it holds the tokens of the next steps: the
-//! `AUTH_RESP1` token the client presents in every `WORLD_LOGIN` of the session, then per world
-//! login the `WORLD_LOGIN_FINISHED` token and the client's nonce that the map-data connection
-//! presents in `WORLD_POST_LOGIN_ACK`. Tokens are compared in constant time ([`crate::token`]),
-//! wiped when consumed or when the session ends, and never persisted or logged.
-//!
-//! # Lifetime
-//!
-//! - Phase *awaiting world*: from the AS login until the first `WORLD_LOGIN` succeeds. The AS
-//!   connection owns the session in this phase: if it closes, or no world login arrives within
-//!   `timeouts.world_login`, the session ends. OBSERVED: the client keeps its AS connection open
-//!   for the whole session and closes it only after its logout notice
-//!   (docs/research/s2b-s7a-login-anatomy.md section 3.4).
-//!
-//! # One session per account
-//!
-//! Per Glyph account: a new AS login is refused (the connection is closed) while another login
-//! of the account is being checked or its session is still awaiting the world login. Otherwise
-//! the new login proceeds, and once it is accepted its session replaces the older one, whose
-//! connections close.
 
 use std::collections::{BTreeMap, HashMap};
 use std::fmt;
@@ -164,11 +143,11 @@ fn random_tag() -> u64 {
     }
 }
 
-/// Most lines waiting for a session's AS connection ([`Session::post_line`]); ours.
+/// Most lines waiting for a session's AS connection ([`Session::post_line`]).
 pub(crate) const LINES_WAITING: usize = 16;
 
 /// Most frames of world changes waiting for a session's AS connection ([`Session::post_travel`]);
-/// ours: a change sends two, a refusal one.
+/// a change sends two, a refusal one.
 pub(crate) const TRAVEL_WAITING: usize = 8;
 
 /// A session's queue for its AS connection: the sending side, and the receiving side until the
@@ -220,8 +199,7 @@ struct WorldState {
 }
 
 /// A world change's word to the world connection it ends, shared between the session and that
-/// ([`WorldGrant::departure`]): the `WORLD_TRANSFER` to send, in the official order (OBSERVED,
-/// docs/research/w1-world-change-and-atlas.md section 1).
+/// ([`WorldGrant::departure`]): the `WORLD_TRANSFER` to send, in the official order.
 #[derive(Default)]
 pub(crate) struct Departure {
     transfer: Mutex<Option<RawMessage>>,
@@ -302,9 +280,9 @@ impl Session {
         lock(&self.arrival).take()
     }
 
-    /// Whether its client has loaded the world it is in: set at its first `MovementUpdate` after
-    /// it entered, cleared at each world login and world change; an admin's `world.tp` waits for
-    /// it, as a change while the client loads made it quit (OBSERVED).
+    /// Whether its client has loaded the world it is in. Set at its first `MovementUpdate` after
+    /// it entered, cleared at each world login and world change. An admin's `world.tp` waits for
+    /// it, as a change while the client loads made it quit.
     pub(crate) fn set_loaded(&self, loaded: bool) {
         self.loaded.store(loaded, Ordering::Release);
     }
@@ -502,7 +480,7 @@ impl Session {
 }
 
 /// The language of a global chat channel, the part of its name after its last `#`
-/// (`Global_<name>#<language>`, OBSERVED, docs/research/s2b-s7a-login-anatomy.md section 2.6);
+/// (`Global_<name>#<language>`, seen);
 /// empty when it has no `#`.
 pub(crate) fn channel_language(name: &str) -> &str {
     name.rsplit_once('#').map_or("", |(_, language)| language)
@@ -850,9 +828,10 @@ impl Registry {
             .and_then(|slot| slot.session.clone())
     }
 
-    /// Checks `WORLD_LOGIN`: the session of `glyph` must be assigned to `world`, `presented`
-    /// must be its `AUTH_RESP1` token and, in libre mode, `ticket` the digest of its login
-    /// ticket's token; on success the session is in world and the map-data token issued.
+    /// Checks `WORLD_LOGIN`: the session of `glyph` must be assigned to `world`, and
+    /// `presented` must be its `AUTH_RESP1` token. In libre mode, `ticket` must be the
+    /// digest of its login ticket's token. On success the session is in world and the
+    /// map-data token issued.
     pub(crate) fn world_login(
         &self,
         glyph: u64,
@@ -992,9 +971,7 @@ impl Registry {
     }
 
     /// Starts `session`'s change to the world `to`: its next world login is for `to`, and its open
-    /// world connection is handed `transfer` to send ([`Departure`]). Returns the assignment it
-    /// leaves; refused when the session is not in a world with a world connection open, or while
-    /// another change goes out on that connection (until the next world login).
+    /// world connection is handed `transfer` to send ([`Departure`]).
     pub(crate) fn change_world(
         &self,
         session: &Arc<Session>,
@@ -1234,7 +1211,7 @@ mod tests {
     }
 
     #[test]
-    fn a_second_login_is_refused_while_the_first_awaits_its_world_login() {
+    fn second_login_refused_while_pending() {
         let registry = registry();
         let claim = registry.begin_login(GLYPH, 1).unwrap();
         assert_eq!(registry.begin_login(GLYPH, 2).err(), Some(LoginBusy));
@@ -1254,7 +1231,7 @@ mod tests {
     }
 
     #[test]
-    fn a_login_on_another_world_is_refused() {
+    fn other_world_login_refused() {
         let registry = registry();
         let claim = registry.begin_login(GLYPH, 1).unwrap();
         let (_session, _as_guard, resp1) =
@@ -1270,7 +1247,7 @@ mod tests {
     }
 
     #[test]
-    fn closing_the_as_connection_before_the_world_login_ends_the_session() {
+    fn early_as_close_ends_session() {
         let registry = registry();
         let claim = registry.begin_login(GLYPH, 1).unwrap();
         let (session, as_guard, resp1) = registry.complete_login(claim, account(), hub()).unwrap();
@@ -1287,7 +1264,7 @@ mod tests {
     }
 
     #[test]
-    fn in_world_the_session_outlives_the_as_connection_until_the_last_connection() {
+    fn in_world_session_outlives_as() {
         let registry = registry();
         let claim = registry.begin_login(GLYPH, 1).unwrap();
         let (session, as_guard, resp1) = registry.complete_login(claim, account(), hub()).unwrap();
@@ -1303,7 +1280,7 @@ mod tests {
     }
 
     #[test]
-    fn lines_wait_for_the_as_connection_and_in_world_finds_the_session() {
+    fn lines_wait_for_as_connection() {
         let registry = registry();
         let claim = registry.begin_login(GLYPH, 1).unwrap();
         let (session, _as_guard, resp1) = registry.complete_login(claim, account(), hub()).unwrap();
@@ -1332,7 +1309,7 @@ mod tests {
     }
 
     #[test]
-    fn a_completed_login_replaces_an_in_world_session() {
+    fn completed_login_replaces_session() {
         let registry = registry();
         let claim = registry.begin_login(GLYPH, 1).unwrap();
         let (old, _old_as, resp1) = registry.complete_login(claim, account(), hub()).unwrap();
@@ -1363,7 +1340,7 @@ mod tests {
     }
 
     #[test]
-    fn a_deny_during_a_login_check_stops_that_login() {
+    fn deny_during_check_stops_login() {
         let registry = registry();
         // The AS claimed the account and the store said "allowed"...
         let claim = registry.begin_login(GLYPH, 1).unwrap();
@@ -1396,7 +1373,7 @@ mod tests {
 
     /// A second world change while the first goes out is refused, and the first's target holds.
     #[test]
-    fn a_second_world_change_under_way_is_refused() {
+    fn concurrent_world_change_refused() {
         let registry = registry();
         let claim = registry.begin_login(GLYPH, 1).unwrap();
         let (session, _as_guard, resp1) = registry.complete_login(claim, account(), hub()).unwrap();

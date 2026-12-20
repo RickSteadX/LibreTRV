@@ -1,11 +1,8 @@
-//! The 3:0 hex-border wedge (design wg2 2.2): under the soil, a biome's stone turns to plain stone
-//! 3:0 in a V along hex borders, down to `depth[0] − depth[1] · e` blocks under the top, `e` the
-//! distance to the straight bisector between the column's site and the other's (OBSERVED, the
-//! surveys: 87 to 100 % of columns at `e < 8` on zone borders, about none by `e` 24 to 28). A
-//! border between two zones always carries it; a border inside one zone carries it at the row's
-//! `same_zone` rate, drawn once per site pair, so a whole border has it or not. A row's `least`
-//! lifts the depth to at least that wherever the law reaches (peaceful's `max(12, 30 − 1.3 e)`).
-//! Off unless a row asks for it (`wedge:` in its data block).
+//! The 3:0 hex-border wedge: under the soil, a biome's stone turns to plain stone 3:0 in a V
+//! along hex borders. It reaches down to `depth[0] - depth[1] * e` blocks under the top. Here
+//! `e` is the distance to the straight bisector between the column's site and the other's.
+//! The surveys show 87 to 100 % of columns at `e < 8` on zone borders, and about none by `e`
+//! 24 to 28.
 
 use libretrv_content::kiwi::Cell;
 
@@ -15,7 +12,7 @@ use crate::adventure::{Sites, solid};
 use crate::columns::column_origin;
 use crate::worldgen::mix;
 
-/// Plain stone, the wedge's cell (OBSERVED).
+/// Plain stone, the wedge's cell.
 pub(crate) const STONE: Cell = solid(3, 0);
 
 /// A hex border near a block column.
@@ -110,8 +107,8 @@ mod tests {
     use super::*;
     use crate::adventure::Site;
 
-    /// Sites on a line along x every 100 blocks (as many as a map column has), zone 0 up to x 100
-    /// and zone 1 past it, so the borders are the lines x = 50, 150 (zones), 250, ...
+    /// Sites on a line along x every 100 blocks (as many as a map column has). Zone 0 runs up to
+    /// x 100 and zone 1 past it. So the borders are the lines x = 50, 150 (zones), 250, ...
     fn row() -> Sites {
         std::array::from_fn(|n| Site {
             zone: Some(usize::from(n >= 2)),
@@ -120,7 +117,7 @@ mod tests {
     }
 
     #[test]
-    fn the_wedge_deepens_toward_zone_borders_and_same_zone_ones_follow_their_rate() {
+    fn wedge_deepens_toward_borders() {
         let sites = row();
         let rule = |same_zone| Wedge {
             depth: [41.0, 2.25],

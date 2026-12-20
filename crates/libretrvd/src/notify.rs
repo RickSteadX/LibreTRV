@@ -1,9 +1,6 @@
 //! Service-manager notifications (`sd_notify`): `READY=1` once every listener is bound,
 //! `STATUS=` lines while starting and serving, `EXTEND_TIMEOUT_USEC=` while a slow start goes on
 //! ([`StartGrace`]), `STOPPING=1` at shutdown.
-//!
-//! [`SystemdNotifier`] does nothing when `NOTIFY_SOCKET` is unset (trvd started by hand or in
-//! tests). Failures to notify are logged at debug level and otherwise ignored.
 
 use std::fmt;
 use std::sync::mpsc::{self, RecvTimeoutError};
@@ -35,9 +32,6 @@ const START_EXTEND_EVERY: Duration = Duration::from_secs(10);
 const START_GRACE_MAX: Duration = Duration::from_secs(600);
 
 /// Asks the service manager for more start time every 10 s until dropped, for 10 minutes at most.
-/// A cold start on a small machine (a Raspberry Pi 4 on an SD card) takes about a minute, close
-/// to systemd's default start timeout of 90 s; a start that hangs is still timed out, at the
-/// latest 10 minutes and 30 s in.
 pub struct StartGrace {
     stop: Option<mpsc::Sender<()>>,
     thread: Option<JoinHandle<()>>,
@@ -188,7 +182,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_start_asks_for_more_time_until_it_ends() {
+    fn startup_extends_timeout() {
         let notifier = Arc::new(RecordingNotifier::default());
         let ms = Duration::from_millis;
         let grace = StartGrace::every(notifier.clone(), ms(5), ms(10_000));

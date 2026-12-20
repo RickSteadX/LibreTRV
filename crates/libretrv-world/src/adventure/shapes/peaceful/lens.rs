@@ -1,14 +1,12 @@
-//! The Peaceful Hills' cave lens (survey-peaceful 1.3, 1.4 and 4.2-4.3): one flat void under the
-//! hills, its floor clamped at y 58/59 and its ceiling following the surface, in large regions
-//! stretched east-west; where it would reach the sky, or a second field lifts it high, it opens
-//! into a dell. Seed-free, at absolute block coordinates, as the official caves are (OBSERVED: at
-//! the same place in two worlds whose surfaces lay a few blocks apart).
+//! The Peaceful Hills' cave lens: one flat void under the hills, its floor clamped at y 58/59
+//! and its ceiling following the surface. It lies in large regions stretched east-west. Where
+//! it would reach the sky, or a second field lifts it high, it opens into a dell.
 
 use serde::Deserialize;
 
 use crate::adventure::shapes::toolbox::{detmath, noise::simplex2};
 
-/// One octave of the exe's 2D simplex, `amp · simplex2((x + offset) / scale)` on each axis.
+/// One octave of the exe's 2D simplex, `amp * simplex2((x + offset) / scale)` on each axis.
 #[derive(Debug, Clone, Copy, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Octave {
@@ -30,7 +28,7 @@ impl Octave {
     }
 }
 
-/// What lifts the lens: `amp · max(0, octave − level)` blocks. Past `open` the void opens where
+/// What lifts the lens: `amp * max(0, octave - level)` blocks. Past `open` the void opens where
 /// the lens has grown to `gate` of its full height, so closed lens rims a dell as cave mouths.
 #[derive(Debug, Clone, Copy, Deserialize)]
 #[serde(deny_unknown_fields)]

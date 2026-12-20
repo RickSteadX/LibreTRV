@@ -1,22 +1,7 @@
-//! The whole-prefab full form (D3b; gap-1-2 §2, §5): a full `WORLD_SPAWN_ENTITY`'s f1 is the
-//! prefab's components in prefab order with the entity's own values read into them, then the
-//! components added at runtime (0x76 on mobs), then 0x33C, the empty threat table, on every
-//! kind-44 entity and on trigger #1 (FACT install order + OBSERVED, conn 6).
-//!
-//! [`whole`] reads each override (a delta body, as the asset form and updates write them) into the
-//! prefab's body field by field: a vector delta's elements into the elements the prefab holds, a
-//! map delta's entries into its entries. A prefab pointer of a delta (`00`, path, id, overrides,
-//! the asset form's ability items) becomes the embedded entity a full body holds (`01 01`, the
-//! entity), built the same way from that prefab (OBSERVED: the full form's 0x16 items are
-//! embedded kind-27 entities; no full body holds a prefab pointer, `binfab::Pointer::Other`).
-//!
-//! trvd keeps the install's bytes of the delve prefabs ([`keep`], from the install's content,
-//! `world::tables::of_install`); without them, or for a body the merge cannot read, the caller
-//! sends the asset form, over which the client builds the prefab itself.
-//!
-//! Left: the official serializer leaves out never-sent and owner-only fields (0x4E and 0x112
-//! empty, 0x02's owner fields); trvd sends them as the prefab holds them, values the client
-//! would read from its own prefab in the asset form.
+//! The whole-prefab full form: a full `WORLD_SPAWN_ENTITY`'s f1 is the prefab's components
+//! in prefab order with the entity's own values read into them. Then come the components
+//! added at runtime (0x76 on mobs). Then 0x33C, the empty threat table, on every kind-44
+//! entity and on trigger #1.
 
 use std::collections::HashMap;
 use std::sync::OnceLock;
@@ -32,7 +17,7 @@ use libretrv_content::varint;
 use libretrv_world::delves::DelveData;
 use libretrv_world::delves::events::CommonPart;
 
-/// The threat table, a kind-44 entity's last component (OBSERVED, body `1e`: one empty section).
+/// The threat table, a kind-44 entity's last component (body `1e`: one empty section).
 pub const THREAT: u64 = 0x33C;
 
 /// An empty section, the threat table's whole body.
@@ -98,7 +83,7 @@ pub fn spawn(entity: u64, whole: Vec<u8>, at: [f32; 3]) -> RawMessage {
     }
 }
 
-/// A delve mob's send in the full form (gap-1-2 §5 row M1): its prefab `path`'s components with
+/// A delve mob's send in the full form: its prefab `path`'s components with
 /// 0x00 {f0 `path`, f2 2} and the asset form's `overrides` read in, 0x76 after them, 0x33C
 /// last. `None` without the prefab's bytes or where a body cannot be read: the asset form then.
 #[must_use]
@@ -110,9 +95,7 @@ pub fn mob(entity: u64, path: &str, overrides: &[u8], at: [f32; 3]) -> Option<Ra
 }
 
 /// The entity `id` over the prefab `prefab` (its file's bytes) with `parts` (wire, delta body)
-/// read in, in the full form's framing; `threat` appends 0x33C when it is missing. `prefab_of`
-/// gives the bytes of the prefabs that pointers name. `None` when a body cannot be read or a
-/// pointer's prefab is unknown.
+/// read in, in the full form's framing; `threat` appends 0x33C when it is missing.
 #[must_use]
 pub fn whole<'p>(
     prefab: &[u8],
@@ -149,9 +132,8 @@ pub fn whole<'p>(
 }
 
 /// The whole `entity` in the woken (create) form: without the awake form's 0x00 s0 f1 and 0x52
-/// s0 f2, which a prefab holds (OBSERVED: every woken send of the checkpoint, the monoliths, the
-/// deltaliths and trigger #1 leaves them out, every awake one holds them; gap-2-9 §5.1). `None`
-/// where a body cannot be read.
+/// s0 f2, which a prefab holds. Every woken send of the checkpoint, the monoliths, the
+/// deltaliths and trigger #1 leaves them out, and every awake one holds them.
 #[must_use]
 pub fn woken(entity: &[u8]) -> Option<Vec<u8>> {
     let base = binfab::parse_entity(entity).ok()?;
@@ -228,7 +210,7 @@ fn merge<'p>(
             continue;
         };
         let path = std::str::from_utf8(path).ok()?;
-        // Its 0x00 names its prefab, as the full form's items do (OBSERVED conn 6, id 59).
+        // Its 0x00 names its prefab, as the full form's items do.
         let mut parts = vec![own(path)];
         parts.extend(components(rest)?);
         let entity = whole(
@@ -557,12 +539,12 @@ mod tests {
         binfab::encode_sections(&full)
     }
 
-    /// The full form keeps the prefab's components in its order with the parts read in, a
-    /// vector's appended element among the prefab's, a pointer to a prefab embedded whole under
-    /// its id, the runtime components after them and 0x33C last; on the install (env-gated) a
-    /// delve path mob and its shot read back whole.
+    /// The full form keeps the prefab's components in its order with the parts read in, and a
+    /// vector's appended element among the prefab's. A pointer to a prefab is embedded whole
+    /// under its id, the runtime components go after them and 0x33C last. On the install
+    /// (env-gated) a delve path mob and its shot read back whole.
     #[test]
-    fn the_full_form_is_the_prefab_with_the_parts_read_in() {
+    fn full_form_reads_parts() {
         let (mob, ability) = prefabs();
         let prefab_of = |path: &str| (path == "abilities/shot").then_some(&ability[..]);
         let mut place = Delta::new(wires::TRANSFORM).expect(IN_SCHEMA);

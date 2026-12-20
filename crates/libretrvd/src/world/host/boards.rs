@@ -1,22 +1,4 @@
-//! The leaderboards trvd answers. A board is tracked when trvd has its source, a contest-only
-//! one while a contest names it ([`super::Contests`]): an all-time `PlayerMetric` board ranks the
-//! counters as the store keeps them; any other a score per player, kept as a slot of its tally
-//! ([`Slot`]) and written with the counters. A slot holds its source's value (TRV or Geode mastery,
-//! whose sum is board 100's, a class's
-//! power rank, the week's best time on a Shadow Tower floor set, lower first, a delve kind's week's
-//! best DelveDepth), or the gains in its
-//! period (counters, weighted for a class's effort while it is active, experience, a class's
-//! Paragon levels): see [`Source`]. A composite board sums its parts at the read. When a period
-//! ends every member's slots are written and start again at 0 ([`WorldHost::roll_boards`]). A
-//! request is answered from the store's rows with this world's members' unwritten values laid over,
-//! a ranking kept `cache_ms` (data/leaderboards.yaml), and a session's requests past
-//! `requests_per_s` with a burst of `request_burst` are answered Throttled without a read. Any
-//! other board answers with no rows. A Friends request ranks the accounts it names and the player's
-//! among themselves. Board 1100, Club Power Rank, ranks clubs, not players ([`WorldHost::club_ranked`]):
-//! each live club by the sum of its best members' power ranks (data/clubs.yaml
-//! `power_rank_members`, WIKI 50), read at the request, its answer's f10 set and its own row the
-//! player's primary club's (FACT `FUN_140349be0`). A player keeps up to `favorites_max` favourite boards in its profile's `extra`
-//! ([`FAVORITES_KEY`]), shown in its own 0x2D4 f1.
+//! The leaderboards trvd answers.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::{Arc, LazyLock};
@@ -65,7 +47,7 @@ enum Kept {
     Metric(usize),
     /// A score slot of the players' tallies.
     Slot(usize),
-    /// The sum of its parts' (FACT `Composite`, INFERRED its kind 0 a sum).
+    /// The sum of its parts' (`Composite`, its kind 0 taken as a sum).
     Sum(Vec<Kept>),
     /// The clubs, each by its members' power ranks (`ClubPowerRank`).
     Clubs,
@@ -112,7 +94,7 @@ pub(super) struct Move {
     pub(super) class: Option<i64>,
 }
 
-/// The tracked boards (module docs), built from the install's leaderboards.
+/// The tracked boards, built from the install's leaderboards.
 #[derive(Debug, Default)]
 pub(crate) struct Boards {
     kept: BTreeMap<i64, Kept>,
@@ -126,7 +108,7 @@ pub(crate) struct Boards {
 impl Boards {
     /// The tracked boards of `table`, its contest-only ones among them when `contested` names them.
     pub(crate) fn new(table: &LeaderboardTable, contested: &BTreeSet<i64>) -> Self {
-        // FACT: tracking 0 AllTime, the source's value; 1 New, its gain in the period.
+        // Tracking 0 AllTime, the source's value; 1 New, its gain in the period.
         const ALL_TIME: i64 = 0;
         const NEW: i64 = 1;
         let mut boards = Self {
@@ -134,7 +116,7 @@ impl Boards {
             ..Self::default()
         };
         let counted = |metric: i64| usize::try_from(metric).ok().filter(|&m| tally::fed(m));
-        // FACT the exe's metric, a class's Paragon levels.
+        // The exe's metric, a class's Paragon levels.
         let paragon = player_metric("PrestigeLevels");
         let tracked = || {
             let boards = table.boards.values();
@@ -196,7 +178,7 @@ impl Boards {
                 board: board.id,
                 reset: board.reset,
                 held: board.tracking == ALL_TIME,
-                // Ours: the quickest clear first.
+                // The quickest clear first.
                 lower: matches!(board.source, BoardSource::Tower { .. }),
             });
             boards.kept.insert(board.id, Kept::Slot(slot));
@@ -373,7 +355,7 @@ impl Asks {
 }
 
 impl WorldHost {
-    /// Answers `session`'s leaderboard request `asked` (module docs), with one
+    /// Answers `session`'s leaderboard request `asked`, with one
     /// `WORLD_LEADERBOARD_ENTRIES`.
     pub(crate) fn board(
         &mut self,
@@ -409,7 +391,7 @@ impl WorldHost {
                     _ => rows,
                 };
                 let clubs = matches!(self.boards.kept.get(&asked.board), Some(Kept::Clubs));
-                // A club board's own row is the player's primary club's (FACT `FUN_140349be0`).
+                // A club board's own row is the player's primary club's (`FUN_140349be0`).
                 let mine = if clubs {
                     self.club_badge(AccountId(account))
                         .primary
@@ -583,11 +565,8 @@ impl WorldHost {
         Ok(numbered(rows.collect()))
     }
 
-    /// Board 1100's ranking (module docs): each live club with a score above 0, higher first, then
-    /// the lower club id, named by the club's name. A member's power rank is its live class's in
-    /// this world, else the one its club roster keeps from its last world entry (part D's member
-    /// f12, when above 0), else the stored one of the class whose power rank rose last (WIKI: the
-    /// class of its last world change, login or logout).
+    /// Board 1100's ranking: each live club with a score above 0, higher first, then
+    /// the lower club id, named by the club's name.
     pub(super) fn club_ranked(&mut self, store: &mut Store) -> Result<Vec<BoardRow>, StoreError> {
         let Some(clubs) = self.clubs.clone() else {
             return Ok(Vec::new());

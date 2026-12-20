@@ -1,15 +1,5 @@
 //! The badges, `prefabs/meta/badges.binfab`: each group's tiers, their goals and the rewards they
 //! pay, with each tier's badge prefab.
-//!
-//! FACT, the 103-457 file: field 0 the rewards `{0: id, 1: name key, 2: claim key}`, field 1 the
-//! groups `{0: id, 1: tiers}`. A tier is `{0: rank, 2: reward ids, 3: status}`, its rank a
-//! `KBadgeRank` (0 Bronze to 6 Trovium) read from field 0, not from its place in the list
-//! (`FUN_14060b690`). A status names its class in field 0 and holds an empty base in field 1, then
-//! its own fields from 0 again. The client matches ids without regard to case (`_strnicmp`,
-//! `FUN_140609570`; the file spells `SingleGemStat_badge`), and so do these lookups.
-//!
-//! A badge prefab's 0x256 names its group and rank ([`ItemDef::badge`]); the mastery it pays is
-//! [`super::MasteryTable::for_collectable`]'s.
 
 use std::collections::BTreeMap;
 
@@ -26,12 +16,12 @@ pub const BADGES_PATH: &str = "prefabs/meta/badges.binfab";
 const GEM_STATS_FULLY_UPGRADED: i64 = 47;
 const GEMS_FULLY_UPGRADED: i64 = 48;
 
-/// What a tier's status asks for (FACT, the status classes of the badges exe map section 2.2).
+/// What a tier's status asks for (the status classes).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub enum Goal {
     /// `metric`: a `KPlayerMetric` ([`super::PLAYER_METRICS`]) at `target` or above. `UpgradeGems`
     /// reads as one too: its f0 picks 48 `GemsFullyUpgraded` (all of a gem's stats) over 47
-    /// `GemStatsFullyUpgraded`, its f1 the target (FACT `FUN_14060eba0`, `FUN_14060abd0`).
+    /// `GemStatsFullyUpgraded`, its f1 the target (`FUN_14060eba0`, `FUN_14060abd0`).
     Metric { metric: i64, target: i64 },
     /// `dragonsouls`: the souls consumed for a dragon, 3 to 10 (0x258).
     DragonSouls { dragon: i64, souls: i64 },
@@ -44,15 +34,15 @@ pub enum Goal {
     },
     /// `minprestigelevelsacrossclasses`: `classes` classes at a Paragon `level` or above.
     ParagonAcross { level: i64, classes: i64 },
-    /// `SubClassEquipped`: classes at `level` and `power_rank` or above, as many as its text says
-    /// ("Upgrade 15 classes to Level {0} + Power Rank {1}", FACT; the count INFERRED from it).
+    /// `SubClassEquipped`: classes at `level` and `power_rank` or above, as many as its text
+    /// says. The text reads "Upgrade 15 classes to Level {0} + Power Rank {1}".
     SubclassEquipped { level: i64, power_rank: i64 },
     /// `entitlementUnlocked`: owning the entitlement `name`.
     Entitlement { name: String },
-    /// `friends`: `count` friends or more (the Friends Added badge; FACT the client's own check,
+    /// `friends`: `count` friends or more (the Friends Added badge; the client's own check,
     /// its FriendsList count at or above f0, `FUN_14060e390`).
     Friends { count: i64 },
-    /// `referafriend`: `count` referrals or more (the Refer-A-Friend badge; FACT the client's own
+    /// `referafriend`: `count` referrals or more (the Refer-A-Friend badge; the client's own
     /// check, its 0xA6 f11 at or above f0, "{0}/{1} referrals", `FUN_14060e670`).
     Referrals { count: i64 },
     /// `none`: met by no counter.
@@ -62,7 +52,7 @@ pub enum Goal {
 }
 
 impl Goal {
-    /// The goal of a status (module docs).
+    /// The goal of a status.
     fn read(class: &str, own: &Object<'_>) -> Self {
         let number = |field| int(own, field).unwrap_or_default();
         match class.to_ascii_lowercase().as_str() {
@@ -122,11 +112,9 @@ pub struct BadgeTier {
 pub struct BadgeGroup {
     /// Its id, `blocks_badge`.
     pub id: String,
-    /// Its tiers.
     pub tiers: Vec<BadgeTier>,
 }
 
-/// The badges (module docs).
 #[derive(Debug, Clone, Default, PartialEq, Serialize)]
 pub struct BadgeTable {
     /// The groups, in file order.
@@ -140,10 +128,6 @@ pub struct BadgeTable {
 impl BadgeTable {
     /// Reads [`BADGES_PATH`] and the badge prefabs of `catalog`; none when the install lacks the
     /// badges.
-    ///
-    /// # Errors
-    ///
-    /// [`Error`] when a file cannot be read.
     pub fn load(install: &Install, catalog: &ItemCatalog) -> Result<Self, Error> {
         let badges = match install.entry(BADGES_PATH) {
             Some(_) => install.read(BADGES_PATH)?,
@@ -211,8 +195,8 @@ impl BadgeTable {
             .map(String::as_str)
     }
 
-    /// The reward ids tiers name that no reward defines, with their group and rank (FACT,
-    /// 103-457: `rampage_badge` silver's `cubits_10`). They pay nothing.
+    /// The reward ids tiers name that no reward defines, with their group and rank
+    /// (103-457: `rampage_badge` silver's `cubits_10`). They pay nothing.
     #[must_use]
     pub fn unknown_rewards(&self) -> Vec<(&str, i64, &str)> {
         let mut unknown = Vec::new();
@@ -236,7 +220,7 @@ impl BadgeTable {
     }
 }
 
-/// A tier of a group's list (module docs); a `none` tier is one section, the others two.
+/// A tier of a group's list; a `none` tier is one section, the others two.
 fn tier(tier: &Object<'_>) -> BadgeTier {
     let empty = Object::default();
     let status = tier.get(3).and_then(Value::as_object).unwrap_or(&empty);
@@ -261,7 +245,7 @@ mod tests {
     use crate::tables::{PLAYER_METRICS, collection_groups};
 
     #[test]
-    fn the_installs_badges_and_boards_when_one_is_named() {
+    fn install_badges_and_boards() {
         let Some(root) = std::env::var_os("TRV_INSTALL").map(std::path::PathBuf::from) else {
             return;
         };
@@ -270,7 +254,7 @@ mod tests {
         let install = Install::open(root).unwrap();
         let catalog = ItemCatalog::load(&install).unwrap();
         let table = BadgeTable::load(&install, &catalog).unwrap();
-        // FACT, 103-457: 42 groups, 214 tiers, 13 classes.
+        // 103-457: 42 groups, 214 tiers, 13 classes.
         let tiers: Vec<_> = table.groups.iter().flat_map(|g| &g.tiers).collect();
         let classes: BTreeSet<_> = tiers.iter().map(|t| t.class.to_lowercase()).collect();
         let counts = (table.groups.len(), tiers.len(), classes.len());
@@ -331,7 +315,7 @@ mod tests {
         let keys: Vec<i64> = tops.map(|bonus| bonus.power_rank_key).collect();
         assert_eq!(keys, [crate::tables::power_rank_key::DRAGON; 8]);
         // 183 boards (1100, Club Power Rank, is of one section), 57 of one metric; 103-475 has
-        // 192 and 65 (FACT). 10003 is Enemies Killed's weekly contest of the kills gained.
+        // 192 and 65. 10003 is Enemies Killed's weekly contest of the kills gained.
         let boards = LeaderboardTable::load(&install).unwrap().boards;
         let of_metric = |b: &&Board| matches!(b.source, BoardSource::PlayerMetric { .. });
         let metric_boards = boards.values().filter(of_metric).count();
@@ -343,14 +327,14 @@ mod tests {
         if let Some(counted) = counted {
             assert_eq!((boards.len(), metric_boards), counted, "{version}");
         }
-        // 1100 ranks clubs (FACT its class, `ClubPowerRank`).
+        // 1100 ranks clubs (its class, `ClubPowerRank`).
         assert_eq!(boards[&1100].source, BoardSource::ClubPowerRank);
         let weekly = &boards[&10_003];
         let flags = (weekly.reset, weekly.contest_only, weekly.tracking);
         let kills = BoardSource::PlayerMetric { metric: 1 };
         assert_eq!((&weekly.source, flags), (&kills, (2, true, 1)));
         // Every metric has its `$Metrics_<name>` text but five: the exe's text of 131 is
-        // `$Metrics_CommunityLuxionVote`, 138, 139 have none (FACT `FUN_1408136d0`), nor the
+        // `$Metrics_CommunityLuxionVote`, 138, 139 have none (`FUN_1408136d0`), nor the
         // 475 exe's Luxion Lands' 147, 148.
         let english = LanguageTable::load(&install, "en").unwrap();
         let text = |name: &&&str| english.get(&format!("$Metrics_{name}")).is_some();

@@ -28,8 +28,8 @@ listen:
 world:
   port_base: 37001
   lifetime: 120
-  # The VPS's public IPv4: every client, the owner's own included (deploy/potato/potato.nft keeps
-  # the owner's traffic off the café link).
+  # The VPS's public IPv4, for every client including the operator's (deploy/potato/potato.nft
+  # keeps the operator's traffic off the café link).
   public_world_address: 203.0.113.7
   content: install
   entry_content: /var/lib/trvd/hub.world-shared.jsonl
@@ -93,14 +93,14 @@ timeouts:
   mapdata_ping_ms: 15000
 
 network:
-  # A player's world events of one think go in one frame, its Confirm and Ping answers joining the
-  # next, at most a think (40 ms) later, as the official server sent one world frame about every
-  # 40.7 ms: about half the frames and their headers with a crowd.
+  # A player's world events of one think go in one frame. Its Confirm and Ping answers join the
+  # next, at most a think (40 ms) later. The official server sent one world frame about every 40.7
+  # ms. The result is about half the frames and their headers with a crowd.
   frame_per_think: true
-  # The default deadband and outbox bound, named here because a thin uplink leans on them: a
+  # The default deadband and outbox bound, named here because a thin uplink leans on them. A
   # velocity goes to the others only when it changed by more than 1 block a second (the client's
-  # own rule), and lossy relays are replaced once 250 ms of the measured drain rate waits (this
-  # needs net.ipv4.tcp_notsent_lowat from deploy/potato/sysctl.d).
+  # own rule). Lossy relays are replaced once 250 ms of the measured drain rate waits. This
+  # needs net.ipv4.tcp_notsent_lowat from deploy/potato/sysctl.d.
   velocity_deadband: 1.0
   outbox_latency_ms: 250
   # The metered allowance, both ways: warnings at 50, 75 and 90 % in the log, the telemetry and

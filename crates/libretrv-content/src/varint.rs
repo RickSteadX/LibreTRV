@@ -2,13 +2,9 @@
 // commit 2f9e1a853dc3392aca22ee8a6c75b05c16f340fb, MIT License, Copyright (c) 2026-Present Aallyn Reed:
 // utils/kiwi_blueprint/troveio.py (read_leb128, write_leb128), utils/archive_parser.py (_read_uleb),
 // utils/binfab_reader.py (unzig) and utils/kiwi_blueprint/codec.py (svarint). See THIRD_PARTY_NOTICES.md.
-// Behaviour as restated in docs/research/p4-content-formats.md §0.1-§0.2.
 
 //! Varint primitives shared by every format: unsigned LEB128 (`uleb`), zigzag, and the blueprint
 //! `svarint` (a 32-bit uleb, then zigzag).
-//!
-//! Unlike P4, values are read into `u64`, at most ten bytes are accepted, and fields that are 32-bit
-//! by format are converted with an overflow error instead of P4's silent 32-bit mask (doc §0.1).
 
 use thiserror::Error;
 
@@ -30,8 +26,6 @@ pub enum VarintError {
 }
 
 /// Decodes an unsigned LEB128 value at the start of `buf`.
-///
-/// Returns the value and the number of bytes it occupied.
 pub fn read_uleb(buf: &[u8]) -> Result<(u64, usize), VarintError> {
     let mut value = 0u64;
     for (i, &byte) in buf.iter().take(MAX_ULEB_LEN).enumerate() {

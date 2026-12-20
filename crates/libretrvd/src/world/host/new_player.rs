@@ -1,12 +1,6 @@
 //! A player's New Player Rewards: its days of the install's
 //! `newplayer` schedule, kept in its profile's `extra` ([`NEW_PLAYER_KEY`]), cached on its member
-//! from the join and shown in its own 0x350 ([`protocol::LoginDays`]), by the shared code's rules
-//! (FACT). At the join, as the component starts, and at `RefreshDailyRewards` the next day unlocks
-//! once a game day began, at 11:00 UTC, since the last unlock or claim and every day unlocked was
-//! claimed. At `NotifyOpenedUI`, which the window sends once it shows, every day unlocked is
-//! claimed, and for a Patron the last day's Patron claim, through [`WorldHost::give_claim`] with
-//! the days as its mark. Every account gets the seven days once. A schedule the
-//! install lacks, or one that does not run, leaves 0x350 at the client's defaults: no window.
+//! from the join and shown in its own 0x350 ([`protocol::LoginDays`]), by the shared code's rules.
 
 use std::time::Instant;
 
@@ -71,10 +65,10 @@ impl WorldHost {
         Some(days)
     }
 
-    /// Whether `account`'s `days`, in `world`, wait for its first hub entry: an account on the
+    /// Whether `account`'s `days`, in `world`, wait for its first hub entry. An account on the
     /// new-account start ([`new_start`]) begins them there, not in the tutorial or a world it
-    /// was sent to first (OBSERVED: day 1 unlocked at the new account's first hub entry, the
-    /// tutorial's entry not started).
+    /// was sent to first. Day 1 is unlocked at the new account's first hub entry, the
+    /// tutorial's entry not started.
     fn rewards_wait(
         &self,
         store: &mut Store,

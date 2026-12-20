@@ -1,10 +1,8 @@
-//! What a five-star dungeon's run pays its players (U38, data/rewards.yaml `five_star`): each
-//! completion its biome's completion claim, and each boss wave completed its biome's claim of that wave, to
-//! the Claims window (FACT the claims, `prefabs/claim/dungeon`: the Sundered Uplands' completion
-//! claim "Awarded an unlimited number of times each day", a Sundercharge Crystal claim at each
-//! prime wave from 2 to 113). The biome is the one the player stands in when the run notes it
-//! ([`libretrv_world::Act::FiveStarCleared`], [`libretrv_world::Act::FiveStarWave`]); a biome
-//! without a row pays nothing (the Geode's bronze, silver and gold claims: their rule is UNKNOWN).
+//! What a five-star dungeon's run pays its players (data/rewards.yaml `five_star`), to the Claims
+//! window. Each completion pays its biome's completion claim, and each boss wave completed its
+//! biome's claim of that wave. The claims are in `prefabs/claim/dungeon`. The Sundered Uplands'
+//! completion claim is "Awarded an unlimited number of times each day". There is a Sundercharge
+//! Crystal claim at each prime wave from 2 to 113.
 
 use libretrv_store::Store;
 use libretrv_world::SessionId;
@@ -23,7 +21,7 @@ pub(super) enum FiveStarPaid {
 }
 
 impl WorldHost {
-    /// Pays `session`'s player the claim of `paid` in the biome it stands in (module docs).
+    /// Pays `session`'s player the claim of `paid` in the biome it stands in.
     pub(super) fn pay_five_star(
         &mut self,
         store: &mut Store,
@@ -65,7 +63,7 @@ mod tests {
     /// The Uplands pay their completion claim and a claim at each prime boss wave from 2 to 113;
     /// with the install `TRV_INSTALL` names, each is one of its claims.
     #[test]
-    fn the_uplands_pay_a_completion_and_each_prime_boss_wave() {
+    fn uplands_pay_completion_and_waves() {
         let row = &RewardsData::builtin().five_star[&Biome::Giantlands];
         assert_eq!(row.claim(None), Some("giantlands_5star_default"));
         assert_eq!(row.claim(Some(2)), Some("giantlands_5star_p01"));

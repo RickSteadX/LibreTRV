@@ -1,7 +1,6 @@
 //! The sea of a family that fills its own, the adventure2 worlds' (the Everdark's, the Drowned
-//! World's): its liquid to the family's sea level over every natural column under it (OBSERVED,
-//! the Everdark: the land's ponds hold the sea's water at its level). Such a shape does not flood
-//! through the adventure seas ([`super::super::Shape::floods`] false).
+//! World's). Its liquid stands to the family's sea level over every natural column under it.
+//! In the Everdark, the land's ponds hold the sea's water at its level.
 
 use super::super::LiquidKind;
 

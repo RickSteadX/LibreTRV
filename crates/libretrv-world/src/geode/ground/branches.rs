@@ -1,7 +1,7 @@
-//! The signed branches (G3, gap-2-7 §4): `per_tier` of them a tier, at junction rooms `junction`
-//! of the tier's main path, `double` of the junctions taking two; each leaves by a side face by
-//! the pooled face weights, runs `length` rooms by the pooled histogram (its end included) in its
-//! junction's tier, and has the branch airlock on its junction face.
+//! The signed branches: `per_tier` of them a tier, at junction rooms `junction` of the tier's
+//! main path, `double` of the junctions taking two. Each leaves by a side face by the pooled face
+//! weights. It runs `length` rooms by the pooled histogram (its end included) in its junction's
+//! tier. It has the branch airlock on its junction face.
 
 use std::collections::BTreeMap;
 
@@ -15,7 +15,6 @@ use crate::delves::ground::templates::Face;
 /// cave_x.yaml `branches`.
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
-#[allow(missing_docs)]
 pub struct BranchData {
     pub per_tier: [u32; 2],
     pub junction: [u32; 2],

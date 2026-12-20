@@ -1,17 +1,5 @@
-//! The open sea's ground, the start's and the open ocean's (`flood_ocean_01`, zones 0 and 5;
-//! notes/water/plan.md D7, notes/water/gen-flood-ocean.md sections 4 and 8): nothing but a sea
-//! floor under the water to the sea level.
-//!
-//! - **Floor.** The world's floor field ([`super::Pieces`]) mapped through the row's open or
-//!   capped quantiles, as the world caps its floor (OBSERVED: c4, capped, 65 to 68 with 46 % at
-//!   68; c6, open, 64 to 70). One field for every hex of both zones, so no seam between sea hexes.
-//! - **Cells.** One sand cell (the biome row's surface), then the row's dirt until sand and dirt
-//!   are the soil tree's depth, then stone (FACT the tree, OBSERVED 30,000 of 30,000 columns); the
-//!   bedrock and kind 35 the foundation's.
-//! - **Band.** A border band column is bare stone from its floor down, its top `band.drop` lower
-//!   (OBSERVED: the sand neighbour 1 higher at 54 to 70 % of the band's inner edges; INFERRED).
-//! - Nothing grows or lies on it (OBSERVED: no plant, rock, cave or ore); the pools are the
-//!   layer's (data/tuning.yaml `land_pools`).
+//! The open sea's ground, the start's and the open ocean's (`flood_ocean_01`, zones 0 and 5):
+//! nothing but a sea floor under the water to the sea level.
 
 use std::sync::Arc;
 
@@ -147,8 +135,8 @@ impl Shape for Ocean {
     }
 }
 
-/// The flood grounds' harness helpers (notes/water/plan.md D7 tests): each visit's interior
-/// spread of block columns, as the notes' tables count them, and the ocean's fixture.
+/// The flood grounds' harness helpers: each visit's interior spread of block columns, as the
+/// capture's tables count them, and the ocean's fixture.
 #[cfg(test)]
 pub(super) mod tests {
     use libretrv_content::kiwi::Cell;
@@ -163,7 +151,8 @@ pub(super) mod tests {
     use crate::adventure::shapes::toolbox::soil;
     use crate::zones::Hex;
 
-    /// How far from another ground a column of a ground's interior lies, at least (the notes').
+    /// How far from another ground a column of a ground's interior lies, at least (the capture
+    /// tables').
     const INTERIOR: f64 = 24.0;
 
     /// The rings of hexes a Drowned World's grounds lie in: the Sea of Regret's at 16 and in.
@@ -236,8 +225,7 @@ pub(super) mod tests {
 
     /// The coast of the grounds `of` in `g`: their block columns whose nearest other ground is a
     /// sea's ([`crate::adventure::shapes::Coast`]), under [`COAST`] from its warped outline, each
-    /// with that distance, off the spawn's plateau. Read across each straight border of one of
-    /// their hexes with a sea's hex, its middle 80 blocks every 10, 0 to 30 blocks in.
+    /// with that distance, off the spawn's plateau.
     pub(in super::super) fn coast(g: &AdventureGround, of: &[usize]) -> Vec<(Point, f64)> {
         let sea = |hex: Hex| g.is_sea(g.ground_of(hex));
         let hexes = (1..=RINGS).flat_map(|ring| Hex::ORIGIN.ring(ring));
@@ -286,9 +274,9 @@ pub(super) mod tests {
         points
     }
 
-    /// A coast's metrics ([`coast`]) over the visits of `sample`: `coast_dry_pct`, the dry share
-    /// of its columns 0 to 4, 4 to 8, 8 to 12, 12 to 16 and 16 to 24 blocks from the sea's
-    /// outline; `coast_steep_pct`, the share of its dry columns' steps down to a wet neighbour
+    /// A coast's metrics ([`coast`]) over the visits of `sample`. `coast_dry_pct` is the dry
+    /// share of its columns 0 to 4, 4 to 8, 8 to 12, 12 to 16 and 16 to 24 blocks from the sea's
+    /// outline. `coast_steep_pct` is the share of its dry columns' steps down to a wet neighbour
     /// that are 3 or more.
     pub(in super::super) fn coast_metrics(sample: &Sample, m: &mut Metrics) {
         const BINS: [f64; 5] = [4.0, 8.0, 12.0, 16.0, COAST];
@@ -409,7 +397,7 @@ pub(super) mod tests {
 
     #[test]
     fn the_ocean_matches_the_capture() {
-        // notes/water/plan.md D7 test 1: both floor maps (c4 capped, c6 open) and the steps.
+        // Both floor maps (c4 capped, c6 open) and the steps.
         harness::check("flood-ocean", &Ocean);
     }
 }

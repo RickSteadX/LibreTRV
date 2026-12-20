@@ -1,17 +1,5 @@
-//! A player's subclasses on the wire; libretrv-world's [`libretrv_world::subclass`] keeps the rules.
-//!
-//! The Subclasses window sends `SetSubclass (int class, int subclass, bool force)` on 0x14 (field 4
-//! = 10; FACT, `FUN_140643da0`), the class the active one and the force false. The game connection
-//! asks [`WorldHost::check_subclass`] when it arrives and answers a refusal at once with
-//! `OnSubclassChangeComplete (-1)`; an accepted one waits [`crate::world::EQUIP_ANSWER_DELAY`], as
-//! an equip does (docs/research/client-crashes.md section 8), and then [`WorldHost::set_subclass`]
-//! checks it again, keeps it in the store ([`SUBCLASSES_KEY`]) and answers it in one frame:
-//! `OnSubclassChangeComplete (subclass)`, then one own update of what changed, in the official
-//! answer's order (OBSERVED aw, 1 accepted change, 99 ms after the request): 0x194 the bar's
-//! subclass slot under a fresh id, 0x84 its binding at slot type 34, 0x14 with f8, 0x102 the
-//! passive's effects and 0x0E the stats ([`WorldHost::fold_own`]). The others get their view of
-//! the stats and effects as a restat's and a worn item's.
-//! A class switch names the new class's subclass in its reply ([`super::ClassSwitch::subclass`]).
+//! A player's subclasses on the wire; libretrv-world's [`libretrv_world::subclass`] keeps the
+//! rules.
 
 use std::collections::BTreeMap;
 use std::time::Instant;
@@ -71,11 +59,7 @@ impl WorldHost {
     }
 
     /// Whether the `SetSubclass` of `session`'s player asking `wires` (class and subclass) would be
-    /// taken at `now` (module docs).
-    ///
-    /// # Errors
-    ///
-    /// The [`SubclassRefused`].
+    /// taken at `now`.
     pub(crate) fn check_subclass(
         &self,
         store: &mut Store,
@@ -88,13 +72,8 @@ impl WorldHost {
     }
 
     /// Takes the `SetSubclass` of `session`'s player asking `wires` at `now`, checked again
-    /// ([`WorldHost::check_subclass`]): applied, stored and told (module docs; a store that
-    /// cannot keep it leaves it until the leave). Returns the player's frame, which its connection
-    /// sends.
-    ///
-    /// # Errors
-    ///
-    /// The [`SubclassRefused`]; nothing changed then.
+    /// ([`WorldHost::check_subclass`]): applied, stored and told (a store that
+    /// cannot keep it leaves it until the leave).
     pub(crate) fn set_subclass(
         &mut self,
         store: &mut Store,
@@ -126,13 +105,9 @@ impl WorldHost {
     }
 
     /// An admin's subclass `subclass` of `class` for `account`'s player, by file stem, `None` to
-    /// clear it (`subclass.set`): checked only for both owned and the subclass not the class
-    /// itself, stored, audited, and shown at once to a player in a world (its 0x14 and stats).
-    /// Returns whether it was in a world.
-    ///
-    /// # Errors
-    ///
-    /// The [`SubclassRefused`]; nothing changed then.
+    /// clear it (`subclass.set`). It is checked only for both owned and the subclass not the
+    /// class itself. It is stored, audited, and shown at once to a player in a world (its 0x14
+    /// and stats).
     pub(crate) fn admin_subclass(
         &mut self,
         store: &mut Store,
@@ -285,13 +260,10 @@ impl WorldHost {
     }
 
     /// Takes out of the pass [`WorldHost::begin_fold`] started the updates of `session`'s own
-    /// entity `entity`: their component records, in the order they came, for the one update the
-    /// official answer of a change sends them in (OBSERVED aw: the answers of a `SetSubclass` and
-    /// of a `SetClass` each held the effects 0x102 and the stats 0x0E in the update of the bar,
-    /// the bindings and the class; [`class_switch_update`] orders them). An update of the
-    /// cooldowns 0x112 stays apart, as the switch's came 0.85 s later in one of its own
-    /// (OBSERVED aw). The rest of the pass goes as it would. The client applies a run's records
-    /// one by one (FACT `FUN_1408c5f30`), so two of one component stay two.
+    /// entity `entity`. These are their component records, in the order they came, for the one
+    /// update the official answer of a change sends them in. Seen aw: a `SetSubclass`'s answer
+    /// and a `SetClass`'s each held the effects 0x102 and the stats 0x0E in the update of the
+    /// bar, the bindings and the class. [`class_switch_update`] orders them.
     pub(super) fn end_fold(&mut self, session: SessionId, entity: u64) -> Vec<(u64, Vec<u8>)> {
         let mut records = Vec::new();
         if let Some(held) = self.pass.as_mut().and_then(|pass| pass.get_mut(&session)) {

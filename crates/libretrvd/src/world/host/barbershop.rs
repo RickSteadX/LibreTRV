@@ -1,17 +1,5 @@
 //! The barbershop (`placeable/barbershop_interactive`): each class's head as a preview chooses it
-//! and `ApplyPreview` keeps it, in 0xDC f5 and f6 (`crate::world::content`'s look,
-//! [`CustomHead`]). The client's window sends the events on the own 0xDC (field 4 = 110), all of a
-//! preview in one frame (OBSERVED, na 08:52.251).
-//!
-//! | Client event | What trvd does | Basis |
-//! |---|---|---|
-//! | `SetPreviewMode ()` | opens a preview from the active class's head shown: the one kept over its own ([`crate::world::content::GearLooks::head_of`]) | OBSERVED that the batch began with it; nothing answered |
-//! | `SetRace`, `SetHeadModel`, `SetHairModel`, `SetEyeModel (string)` | the preview's race and models | OBSERVED, nothing answered |
-//! | `SetHairColor`, `SetEyeColor (color4)` | the preview's colours | OBSERVED, nothing answered |
-//! | `ApplyPreview ()` | the preview kept as the active class's head ([`HEADS_KEY`]); the player and the others who see it get one update of 0xDC ([`applied_head`]), and the rig's delta after it when a hat's part mode changes with the hair (`C_P_hair_bald`; ours) | OBSERVED, 198 ms after the batch |
-//! | `DiscardPreview ()` | the preview dropped, nothing told | ours |
-//!
-//! An event outside an open preview opens one (ours). A head that does not store is not shown.
+//! and `ApplyPreview` keeps it, in 0xDC f5 and f6 (`crate::world::content`'s look, [`CustomHead`]).
 
 use libretrv_store::Store;
 use libretrv_world::SessionId;
@@ -26,7 +14,7 @@ use crate::world::net_event::Param;
 /// object from class wire number to [`CustomHead`].
 pub(crate) const HEADS_KEY: &str = "heads";
 
-/// One barbershop event of a player's preview (module docs).
+/// One barbershop event of a player's preview.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum HeadEdit {
     /// `SetPreviewMode ()`.
@@ -50,7 +38,7 @@ pub(crate) enum HeadEdit {
 }
 
 impl HeadEdit {
-    /// The edit of the barbershop event `name` with `params` (module docs); `None` for another
+    /// The edit of the barbershop event `name` with `params`; `None` for another
     /// event or a parameter of another layout.
     pub(crate) fn of(name: &str, params: &[Param]) -> Option<Self> {
         let text = || String::from_utf8(params.first()?.as_text()?.to_vec()).ok();
@@ -81,7 +69,7 @@ impl WorldHost {
         self.classes.wire(view.class)
     }
 
-    /// `session`'s player's barbershop event `edit` (module docs).
+    /// `session`'s player's barbershop event `edit`.
     pub(crate) fn head_edit(&mut self, store: &mut Store, session: SessionId, edit: HeadEdit) {
         let Some(class) = self.active_wire_class(session) else {
             return;
@@ -114,7 +102,7 @@ impl WorldHost {
         }
     }
 
-    /// Keeps `head` as `session`'s player's head of `class` and shows it (module docs).
+    /// Keeps `head` as `session`'s player's head of `class` and shows it.
     fn apply_head(&mut self, store: &mut Store, session: SessionId, class: i64, head: CustomHead) {
         let Some(member) = self.members.get(&session) else {
             return;

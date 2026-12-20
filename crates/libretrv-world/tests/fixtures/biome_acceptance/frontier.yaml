@@ -1,10 +1,9 @@
-# Acceptance statistics of the frontier family (design wg2 section 6.3; the frontier unit). OBSERVED values of the capture
-# of 2026-11-26 (survey-frontier section 7; notes/wg2/frontier-probe/frontier_metrics.py), metric names as the toolkit's
+# Acceptance statistics of the frontier family: captured values, metric names as the toolkit's
 # or the family's own (adventure::shapes::frontier::tests, the checker's measures in Rust). Statistics only: no column,
 # map or position.
 #
 # The official values are the pure map columns' natural block columns (no prefab, no lot base), the sample's kind. The
-# survey quoted them over the border store's columns too (the coast's), so a few differ from its section 7: surface
+# survey quoted them over the border store's columns too (the coast's), so a few differ from its figures: surface
 # roughness, the seam and the low rock. Tolerances are the survey's, moved with them.
 #
 # quick: per-column rules that hold on any sample, checked by the default `cargo test`.

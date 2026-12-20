@@ -1,17 +1,7 @@
-//! Per-biome ground shapes (the wg2 redo, docs/worldgen.md section 6): each zone's ground comes
+//! Per-biome ground shapes: each zone's ground comes
 //! from a [`Shape`], built from its row of `data/shapes/<family>.yaml` ([`data`]); a zone no
 //! family holds (the sea, the Radiant Ruins' land) takes the legacy shape of its data/biomes.yaml
 //! `ground` row ([`legacy::Legacy`]).
-//!
-//! A block column runs: zone (warped) -> blend of the sites' [`Shape::field`]s ->
-//! plateau -> [`Shape::settle`] (height, liquid, `extra`, stored in the column's `Natural`) ->
-//! floors ([`Pad`]) -> [`Shape::compose`] ([`Layers`]) -> the profile. Whatever plans (dungeons,
-//! lots, shrines, [`Shape::spawn_floor`]) reads only the stored `Natural`, through
-//! [`Shape::plan_height`] and [`Shape::upper`], never the profile, so planning cannot recurse
-//! through the floors it plans.
-//!
-//! Determinism (as the rest of the ground): integer draws through `mix`, `f64` operations each
-//! exactly rounded or [`toolbox::detmath`], no libm transcendental, no hash-map order in any output.
 
 use std::any::Any;
 use std::cell::{OnceCell, RefCell};
@@ -57,15 +47,15 @@ pub(crate) use data::ShapeRow;
 pub(crate) use legacy::Legacy;
 
 /// How far its neighbours' fields reach into a new shape's side of a border, in blocks, where its
-/// row sets no `blend` (design wg2 2.3: the official interior level comes back 16 to 24 blocks in).
+/// row sets no `blend` (the official interior level comes back 16 to 24 blocks in).
 pub(crate) const DEFAULT_REACH: f64 = 24.0;
 
-/// How near a border a column's reach mixes with its neighbours' rows', in blocks (ours): past
+/// How near a border a column's reach mixes with its neighbours' rows', in blocks: past
 /// it the column takes its own row's ([`Blend::weights`]).
 pub(crate) const MIXED_REACH: f64 = 4.0;
 
 /// How many times a neighbour's weight falls by `e` over the column's reach ([`Blend::weights`]):
-/// its scale is a fifth of the reach (ours; the official coasts' logistic has a scale of about 5).
+/// its scale is a fifth of the reach (the official coasts' logistic has a scale of about 5).
 const FALL: f64 = 5.0;
 
 /// `exp(-FALL)`: the weight at the reach, taken off so it ends at 0 there.
@@ -196,7 +186,7 @@ impl Family {
     }
 }
 
-/// The seeds a shape's noises take (design wg2 3.1).
+/// The seeds a shape's noises take.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Seeds {
     /// The ground's own seed (the world's, mixed).
@@ -233,7 +223,7 @@ pub(crate) enum Level {
     Upper,
 }
 
-/// A column's floor from the dungeons, lots and shrines near it (design wg2 3.3 step 7).
+/// A column's floor from the dungeons, lots and shrines near it.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct Pad {
     /// The level the floors stand on.
@@ -277,7 +267,7 @@ pub(crate) enum LiquidKind {
     Lava,
     Plasma,
     Chocolate,
-    /// The Sea of Regret's (notes/water/plan.md D9b): still 68 alone, no flowing kind and no row
+    /// The Sea of Regret's: still 68 alone, no flowing kind and no row
     /// of data/liquids.yaml's `liquids`, so no flow moves it or enters it.
     Painwater,
 }
@@ -291,7 +281,7 @@ impl LiquidKind {
         Self::Painwater,
     ];
 
-    /// Its still kind (FACT, data/liquids.yaml's rows; painwater its `contact` row's).
+    /// Its still kind (data/liquids.yaml's rows; painwater its `contact` row's).
     pub(crate) fn still(self) -> u16 {
         match self {
             Self::Water => super::WATER_KIND,
@@ -302,10 +292,9 @@ impl LiquidKind {
         }
     }
 
-    /// Its cell `depth` blocks under its top: the sea's water ([`water`]); painwater value 0 on
-    /// top and 16 under it, light 0 at every depth (OBSERVED, notes/water/gen-endoftheworld.md
-    /// section 3.1); the other kinds' still cell, value and light 0 (ours until their units
-    /// measure them).
+    /// Its cell `depth` blocks under its top. For the sea that's its water ([`water`]).
+    /// Painwater is value 0 on top and 16 under it, light 0 at every depth. The other kinds get
+    /// their still cell, value and light 0.
     pub(crate) fn cell(self, depth: i32) -> Cell {
         match self {
             Self::Water => water(depth),
@@ -322,9 +311,9 @@ impl LiquidKind {
         }
     }
 
-    /// Its cell `depth` blocks under its top where another liquid lies on it ([`Layers::under`]):
-    /// value 16 on top too (INFERRED from [`crate::flow`]'s OBSERVED rule, a still cell under any
-    /// liquid takes bit 4).
+    /// Its cell `depth` blocks under its top where another liquid lies on it ([`Layers::under`]).
+    /// It's value 16 on top too, by [`crate::flow`]'s rule that a still cell under any liquid
+    /// takes bit 4.
     pub(crate) fn covered(self, depth: i32) -> Cell {
         let cell = self.cell(depth);
         Cell {
@@ -402,9 +391,7 @@ pub(crate) enum BandKind {
 }
 
 /// A band of absolute `y`, `low` to `high` inclusive, at or under a column's height: a void (lens,
-/// hall, cave layer), a flooded hall, a stratum. The foundation cuts every band under the column's
-/// floor ([`Layers::clip_bands`]); a void's floor takes cave plants and floor ore at any depth, and
-/// nothing digs a liquid band's cells.
+/// hall, cave layer), a flooded hall, a stratum.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct Band {
     pub(crate) low: u8,
@@ -432,10 +419,7 @@ impl Band {
 }
 
 /// A solid run above a column's height, `low` to `high` inclusive: `top` its highest cell, `body`
-/// the rest, air at `low + k` where bit `k` of `holes` is set. A `level` run is walked on: a
-/// slab, a canopy, the ground of the column's upper level. A run of model cells (`models`, the
-/// Everdark's spikes) carries the empty block entity on each of its cells, which the client draws
-/// a model cell from (FACT, the chunk reader `FUN_14094f170`; [`super::PLANT_BODY`]).
+/// the rest, air at `low + k` where bit `k` of `holes` is set.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct Add {
     pub(crate) low: u8,
@@ -494,10 +478,8 @@ impl Add {
     }
 }
 
-/// What a column is made of besides its height (design wg2 3.4): fixed size and `Copy`, so the
-/// profile memo keeps it whole. The plain ground's fields come first and [`Layers::seal`] notes
-/// what else it holds, so that a column's cells, read for every `y`, touch one cache line where
-/// it holds nothing else (most columns).
+/// What a column is made of besides its height: fixed size and `Copy`, so the
+/// profile memo keeps it whole.
 #[derive(Debug, Clone, Copy, PartialEq)]
 #[repr(C)]
 pub(crate) struct Layers {
@@ -571,9 +553,8 @@ impl Layers {
     }
 
     /// The cell at `y` of a sealed column whose top lies at `height`, its liquid's at `water` and
-    /// whose plant is `plant` (design wg2 3.4): above the height its runs, its liquid, its plant,
-    /// its upper level's plant, air; at or under it its bands, then its ground. The floor's layers
-    /// are the profile's. Every cell of a column made comes here: the plain ground's inline.
+    /// whose plant is `plant`. Above the height: its runs, its liquid, its plant, its upper
+    /// level's plant, air. At or under it: its bands, then its ground.
     #[inline]
     pub(crate) fn cell(
         &self,
@@ -730,10 +711,10 @@ impl Layers {
             .filter(|band| band.kind == BandKind::Air)
     }
 
-    /// Its bands cut under a roof at `roof`, each band's highest `y` at most that and a band left
-    /// empty dropped; all dropped where the column is `cleared` (design wg2 3.4): a floor that
-    /// lowers the column after its shape settled it then opens no void under the floor, nor
-    /// under a dungeon's pieces or a lot.
+    /// Its bands cut under a roof at `roof`. Each band's highest `y` is at most that, and a band
+    /// left empty is dropped. All are dropped where the column is `cleared`. Then a floor that
+    /// lowers the column after its shape settled it opens no void under the floor. Nor does one
+    /// open under a dungeon's pieces or a lot.
     pub(crate) fn clip_bands(&mut self, roof: i32, cleared: bool) {
         for slot in &mut self.bands {
             let Some(band) = slot else {
@@ -777,7 +758,7 @@ impl Layers {
         }
     }
 
-    /// The top of the highest `level` run: the upper level's ground (design wg2 3.6).
+    /// The top of the highest `level` run: the upper level's ground.
     pub(crate) fn upper_top(&self) -> Option<i32> {
         (self.adds.iter().flatten())
             .filter(|add| add.level)
@@ -823,9 +804,9 @@ impl Layers {
 }
 
 /// A zone's liquid that reaches out of it under its neighbours' liquids (the Sea of Regret's
-/// painwater, notes/water/plan.md D9b): in another zone's column within `reach` blocks of the
-/// zone's warped outline, it fills from the ground up to `top` under that column's own liquid,
-/// where the ground lies under `top` and the own liquid's top over it.
+/// painwater). In another zone's column within `reach` blocks of the zone's warped outline, it
+/// fills from the ground up to `top` under that column's own liquid. That holds where the
+/// ground lies under `top` and the own liquid's top over it.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct Spill {
     pub(crate) top: i32,
@@ -869,7 +850,7 @@ impl Settled {
     }
 }
 
-/// The settled cells of a map column whose liquids flowed at generation (design wg2 3.10): neon's
+/// The settled cells of a map column whose liquids flowed at generation: neon's
 /// spills, dragon02's springs. The column puts them in its air over the ground, under the
 /// decorations, the surface ore and the wild plants.
 #[derive(Debug, Default)]
@@ -897,7 +878,7 @@ impl Overlay {
     }
 }
 
-/// A stamp kept per lattice cell (design wg2 3.9).
+/// A stamp kept per lattice cell.
 pub(crate) type Stamp = Option<Arc<dyn Any + Send + Sync>>;
 
 /// A stamp's key: its lattice's salt and the cell.
@@ -907,7 +888,7 @@ pub(crate) type StampKey = (u64, i32, i32);
 pub(crate) type StampCache = RefCell<PointMap<StampKey, Stamp>>;
 
 /// What a shape may read of the ground besides its own parameters: the zones, the borders, the
-/// spawn and the stamps; never a height, a cell, a profile or a floor, so a shape's reads cannot
+/// spawn and the stamps. Never a height, a cell, a profile or a floor. So a shape's reads cannot
 /// recurse into the column being made.
 #[derive(Clone, Copy)]
 pub(crate) struct GroundCtx<'a> {
@@ -955,7 +936,7 @@ impl<'a> GroundCtx<'a> {
     }
 
     /// The stamp of the lattice `salt`'s cell `cell`, `make` deciding it the first time; kept for
-    /// the ground's next reads (design wg2 3.9 rule 1). `None` where the cell holds none.
+    /// the ground's next reads. `None` where the cell holds none.
     pub(crate) fn stamp<T: Any + Send + Sync>(
         &self,
         salt: u64,
@@ -1021,7 +1002,7 @@ impl<'a> SettleAt<'a> {
         })
     }
 
-    /// The distance to the column's warped zone outline, infinite far from it (design wg2 3.11):
+    /// The distance to the column's warped zone outline, infinite far from it:
     /// what a settle's changes fade to 0 toward.
     pub(crate) fn border(&self) -> f64 {
         self.borders().warped_zone
@@ -1065,7 +1046,7 @@ impl ComposeAt<'_, '_> {
     }
 }
 
-/// A zone's ground (design wg2 3.2).
+/// A zone's ground.
 pub(crate) trait Shape: Send + Sync + fmt::Debug {
     /// The blend's scalar at `(x, z)`, `inner` how far into the zone (negative outside): cheap,
     /// independent of the column's zone, defined within twice the reach of the zone's cells.
@@ -1114,8 +1095,9 @@ pub(crate) trait Shape: Send + Sync + fmt::Debug {
     }
 
     /// The floor of a lower level under the column's ground as planners read it, if the column
-    /// has one: a void band's floor that bodies stand on as on a level of its own (dragon03's
-    /// cavern floor under its crust), not a cave's. Its top cell is the band's lowest `y` - 1.
+    /// has one. It is a void band's floor that bodies stand on as on a level of its own
+    /// (dragon03's cavern floor under its crust). A cave's floor is not one. Its top cell is
+    /// the band's lowest `y` - 1.
     fn lower(&self, natural: &Natural) -> Option<i32> {
         let _ = natural;
         None
@@ -1128,12 +1110,12 @@ pub(crate) trait Shape: Send + Sync + fmt::Debug {
     }
 
     /// How far around a footprint its floor eases from [`Shape::plan_height`] instead of the
-    /// column's height (design wg2 3.9), in blocks; 0 for none.
+    /// column's height, in blocks; 0 for none.
     fn keep_out(&self) -> i32 {
         0
     }
 
-    /// How far its neighbours' fields reach into its side of a border, in blocks (design wg2 3.12).
+    /// How far its neighbours' fields reach into its side of a border, in blocks.
     fn reach(&self) -> f64;
 
     /// The height the plateau flattens toward when the spawn stands in its zone.
@@ -1157,7 +1139,7 @@ pub(crate) trait Shape: Send + Sync + fmt::Debug {
         false
     }
 
-    /// The settled liquid cells of the map column at `origin` (design wg2 3.10), of its own zone
+    /// The settled liquid cells of the map column at `origin`, of its own zone
     /// or flowed out of it: asked once per map column of every zone near it and kept.
     fn overlay(&self, origin: [i32; 2], ctx: &GroundCtx<'_>) -> Option<Arc<Overlay>> {
         let _ = (origin, ctx);
@@ -1169,8 +1151,8 @@ pub(crate) trait Shape: Send + Sync + fmt::Debug {
         MAX_GROUND
     }
 
-    /// The lowest height its settle may give a column: [`MIN_GROUND`] (ours) unless its ground
-    /// lies deeper (the Sea of Regret's floor at 4, OBSERVED).
+    /// The lowest height its settle may give a column: [`MIN_GROUND`] unless its ground
+    /// lies deeper (the Sea of Regret's captured floor at 4).
     fn lowest(&self) -> i32 {
         MIN_GROUND
     }
@@ -1201,7 +1183,7 @@ pub(crate) trait Shape: Send + Sync + fmt::Debug {
     fn tunnels(&self) -> f64;
 
     /// Whether its upper level is a canopy over the ground: a harvest layer's top spots stand on
-    /// it (OBSERVED, the Primal Preserve's resource plants on its canopy, data/harvest.yaml).
+    /// it (the Primal Preserve's resource plants on its canopy, data/harvest.yaml).
     fn canopy(&self) -> bool {
         false
     }
@@ -1258,14 +1240,9 @@ impl ZoneShape {
     }
 }
 
-/// The shape of a zone (design wg2 3.1): its path's row of its family's file, else its family's
-/// row, else the legacy shape of `row`, its data/biomes.yaml row; `seeds` its world's and its
-/// row's, the shape row's key's and its family's added; `floor_capped` its world's floor cap.
-///
-/// # Panics
-///
-/// When its row names a shape its family does not build: the data is the crate's own, and the
-/// shapes' tests build every row.
+/// The shape of a zone: its path's row of its family's file, else its family's row, else the
+/// legacy shape of `row`, its data/biomes.yaml row. `seeds` is its world's and its row's, the
+/// shape row's key's and its family's added. `floor_capped` is its world's floor cap.
 pub(crate) fn shape_of(
     zone: &ZoneRecipe,
     row: &'static BiomeGen,
@@ -1311,12 +1288,11 @@ pub(crate) fn shape_of(
     }
 }
 
-/// How land falls toward the open sea (a family file's `shared.coast`; the Drowned World's): in
-/// a column within `reach` blocks of a sea's warped outline, each zone in its blend whose row
-/// falls ([`ZoneShape::keep`]) reads its field with its land's quantile cut to its share on the
-/// outline, all of it at the reach, in a straight line between ([`Shape::fallen`]); a sea's own
-/// columns read the share. A cut quantile keeps the land's own profile (its shelf, beach and
-/// rise), so the coast it draws is as gentle as an inland one.
+/// How land falls toward the open sea (a family file's `shared.coast`, the Drowned World's). It
+/// applies in a column within `reach` blocks of a sea's warped outline. There each zone in its
+/// blend whose row falls ([`ZoneShape::keep`]) reads its field with its land's quantile cut.
+/// The cut runs from its share on the outline to all of it at the reach, in a straight line
+/// between ([`Shape::fallen`]). A sea's own columns read the share.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct Coast {
     pub(crate) reach: f64,
@@ -1360,17 +1336,16 @@ pub(crate) fn digest(shapes: &[ZoneShape]) -> u64 {
 }
 
 /// How the zones beside a column weigh in its blend: its family file's `shared.blend`, the
-/// exponential law where it sets none (notes/water/plan.md D4b). The kind is per family file, and
-/// a world's zones are of one family or of none (the Everdark's all Shadow, the Drowned World's
-/// all Flood), so no border mixes kinds.
+/// exponential law where it sets none.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) enum Blend {
     /// A weight falls from 1 on the outline as `exp(-fall d / reach)`, ending at the reach
     /// ([`Blend::weights`]); `end` is `exp(-fall)`. Every family's but the Drowned World's.
     Exponential { fall: f64, end: f64 },
-    /// A neighbour's share of a two-zone border falls in a straight line from half on the outline
-    /// to none `half` blocks in: `(half - d) / 2 half`, a weight `(half - d) / (half + d)` beside
-    /// the column's own 1. The Drowned World's (its file's `shared.blend`).
+    /// A neighbour's share of a two-zone border falls in a straight line from half on the
+    /// outline to none `half` blocks in. The share is `(half - d) / 2 half`, a weight `(half -
+    /// d) / (half + d)` beside the column's own 1. The Drowned World's (its file's
+    /// `shared.blend`).
     Linear { half: f64 },
 }
 
@@ -1416,18 +1391,9 @@ impl Blend {
     }
 }
 
-/// The exponential law's weights (design wg2 3.12, as the owner took wave 2's proposal), its own
-/// zone weighing 1: `others` each one's distance from the column along the warped outline
-/// ([`toolbox::borders::beside`]) and its row's reach, `own` its own row's. Neighbours reach into a
-/// zone as far as its own row says, its reach mixing with theirs only within [`MIXED_REACH`] of a
-/// border, so a zone that comes back to its own level soon keeps a tall neighbour out whatever that
-/// one's reach. A weight falls from 1 on the outline as `exp(-fall d / reach)`, ending at the reach
-/// (`end` is `exp(-fall)`): a border's profile is then a logistic about the outline, steepest on
-/// it, as the official ones (OBSERVED, the aw capture: the Lost Isles' side of a coast 62, 59, 55,
-/// 49, 45, 42 at 1, 2, 4, 8, 12, 16 blocks, a logistic of scale 4.7; steps of 3 or more between
-/// neighbouring columns most common on the outline and fewer every block in). Every weight is a
-/// continuous function of the position: the distances are, and on an outline both sides mix their
-/// reaches alike.
+/// The exponential law's weights, its own zone weighing 1: `others` each one's distance from the
+/// column along the warped outline
+/// ([`toolbox::borders::beside`]) and its row's reach, `own` its own row's.
 fn exponential_weights(
     fall: f64,
     end: f64,

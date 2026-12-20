@@ -1,12 +1,4 @@
 //! Cornerstone saves, versioned per account and kept per slot.
-//!
-//! A player keeps a build in each of its slots (0 to 3) and may name a slot. A save becomes a new
-//! revision of its slot (1, 2, 3, ... per account, never reused), or writes over one it names. After
-//! a gameplay save the slot's oldest revisions beyond
-//! [`crate::StoreOptions::cornerstone_revisions_kept`] are pruned in the same transaction. An
-//! import that brings a cornerstone (admin `remote-wins` with the cornerstone included, or the first
-//! import) adds a revision of slot 0 without pruning, so the local revisions it supersedes are kept,
-//! and so does an admin's build imported into a slot ([`Cornerstones::import`]).
 
 use std::collections::BTreeMap;
 use std::num::NonZeroU32;
@@ -50,7 +42,6 @@ pub struct Cornerstone {
 pub struct CornerstoneRevision {
     /// Revision number.
     pub revision: u32,
-    /// Its slot.
     pub slot: u8,
     /// When it was written.
     pub saved_at: OffsetDateTime,
@@ -137,10 +128,10 @@ pub struct Cornerstones<'s> {
 }
 
 impl Cornerstones<'_> {
-    /// Saves the account's cornerstone of `slot`: over that slot's revision `over` in place when
-    /// one is given and still kept (libretrv-world: a claim's later saves), else as a new revision,
-    /// pruning the slot's revisions beyond the configured retention in the same transaction.
-    /// Returns the revision written.
+    /// Saves the account's cornerstone of `slot`. It saves over that slot's revision `over` in
+    /// place when one is given and still kept (libretrv-world: a claim's later saves). Else it
+    /// saves a new revision, pruning the slot's revisions beyond the configured retention in the
+    /// same transaction.
     pub fn save(
         &mut self,
         account: AccountId,
@@ -201,11 +192,10 @@ impl Cornerstones<'_> {
         Ok(revision)
     }
 
-    /// Sets each of `extras` in the account's profile `extra` and, when the account has never
-    /// saved `slot`, adds `voxel_blob` and `fixtures` as its first revision, audited as
-    /// `cornerstone.import` by the server with `note`, all in one transaction: a new account's
-    /// start, its marker and its starter build (libretrv-world's `new_start`). Returns the
-    /// revision written, `None` when the slot had one.
+    /// Sets each of `extras` in the account's profile `extra`. When the account has never
+    /// saved `slot`, it adds `voxel_blob` and `fixtures` as its first revision, audited as
+    /// `cornerstone.import` by the server with `note`. All of it is one transaction. It is a
+    /// new account's start, its marker and its starter build (libretrv-world's `new_start`).
     pub fn seed(
         &mut self,
         account: AccountId,

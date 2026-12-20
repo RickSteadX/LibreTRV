@@ -1,31 +1,6 @@
 //! Club fixtures: what a club buys, places, upgrades and rents, its Clubit vault and the members'
 //! donations, the Clubit Stand, and the buffs a club's active fixtures give the members whose
-//! primary club it is (research: target/agents/notes/clubs2/research2.md sections 1.3 to 1.6, and
-//! research3.md, which wins where they differ). The table is data/club_fixtures.yaml.
-//!
-//! | Rule | Source |
-//! |---|---|
-//! | A purchase, an upgrade and the rent are paid from the club's vault (the record's f23) | WIKI ("the club either doesn't have enough clubits"), FACT `clubitsBalance` |
-//! | Placing (`StartPlacement`, permission 18) pays the first rent; upgrading (`LevelUp`, 19) pays the next tier's cost and no rent | FACT exe permissions, WIKI rents |
-//! | A rent runs to the next Monday 11:00 UTC: `PayUpkeep` (19) and the club's auto-pay (f27) set the fixture's 0x332 f3 and f24 f1 there | OBSERVED (paid-until, the Monday 11:17 auto-pay) |
-//! | Rent is `floor(rent × multiplier)`, the multiplier the product of the placed generators' factors for the fixture's type, shown as f24 f3 | FACT inst `UpkeepMod`, OBSERVED 8 of 8 amounts; the product of two generators ours |
-//! | A fixture of rent 0 is active while placed (the window's pay button needs a due of 1 or more, FACT `FUN_140173a50`) | ours |
-//! | Auto-pay pays each placed fixture whose period ended, in place order, while the vault holds its rent | OBSERVED; the order and a short vault's skip ours (partial payment UNKNOWN) |
-//! | The vault's cap is the Trovian Clubit Union's tier's: 3,000, 9,000, none | FACT, OBSERVED |
-//! | A donation adds to the vault and the member's f14, a member above Initiate's alone ([`donates`]) | OBSERVED (f14 nonzero for 83 of C's members), log 36; ours who donates |
-//! | The Clubit Stand pays its market tier's 100/200/300 into the vault once a game day per club, needing the market active and permission 17 | FACT inst, OBSERVED 300 and log 39, INFERRED once a day |
-//! | The buffs reach members whose primary club it is, outside world types 10, 12 and 17 | FACT text and `effects/club_dmg_autoremove` |
-//! | A fixture's effects beyond stats go on those members as worn effects ([`effects_of`], [`crate::abilities::FIXTURE_WORN`]): the flask's tier's consume listener, `abilities/fixture/flask_effect_N`, a charge back on 1, 2 or 3 % of drinks | FACT inst (0x1E0, its 0x20C fuel +1); the members and worlds the buffs' (INFERRED) |
-//! | The refusal codes 0 to 12 in `$ClubUI_FixtureFailure_*`'s order | FACT names, INFERRED numbers (6, 8 and 9 agree with research2) |
-//!
-//! Every write is a [`libretrv_store::FixtureChange`] in a [`ClubChange::Fixture`], money as a
-//! change ([`libretrv_store::club_fixtures`]), so the store refuses a payment the vault no longer
-//! holds whoever judged first.
-//!
-//! Each request's club log entries (types 28 to 31, 36 and 39, part D's log API) ride in its plan's
-//! [`FixturePlan::log`], which the world host posts to the club service once the plan is stored;
-//! the auto-pay's (31, actor 0) are its own changes ([`crate::clubs::Book::log_change`]). The
-//! club's level is part D's, the record's f16 ([`club_level`]).
+//! primary club it is. The table is data/club_fixtures.yaml.
 
 use std::collections::BTreeMap;
 use std::sync::LazyLock;
@@ -40,10 +15,9 @@ use crate::clubs::{Book, Club, LogEntry, LogKind, Permission};
 
 const CLUB_FIXTURES_YAML: &str = include_str!("../../../data/club_fixtures.yaml");
 
-/// A day in milliseconds.
 const DAY_MS: i64 = 86_400_000;
 
-/// `KFixtureType` (FACT, the exe's enum).
+/// `KFixtureType` (the exe's enum).
 pub mod kind {
     /// The Union and the Rally of Heroes.
     pub const BASE: u8 = 0;
@@ -59,7 +33,7 @@ pub mod kind {
     pub const COUNT: usize = 5;
 }
 
-/// The currency of every fixture price, and what a donation gives (FACT, every 0x332 tier's f1;
+/// The currency of every fixture price, and what a donation gives (every 0x332 tier's f1;
 /// 0x33E f0).
 pub const CLUBIT: &str = "item/currency/clubit";
 
@@ -74,7 +48,6 @@ pub struct FixtureData {
     pub vault_caps: [Option<i64>; 3],
     /// What the Clubit Stand pays by the market's tier.
     pub stand: [i64; 3],
-    /// The fixtures.
     pub fixtures: Vec<FixtureDef>,
 }
 
@@ -97,7 +70,7 @@ pub struct FixtureDef {
     pub sold: bool,
     /// Each tier's buffs; empty for none.
     pub stats: Vec<Vec<Modifier>>,
-    /// Each tier's effect beyond its stats, worn by the members (module docs); empty for none.
+    /// Each tier's effect beyond its stats, worn by the members; empty for none.
     pub effects: Vec<String>,
     /// A generator's rent factors: the types it serves, and its factor by tier.
     pub upkeep: Option<(Vec<u8>, [f32; 3])>,
@@ -110,7 +83,7 @@ impl FixtureDef {
         format!("{}_0{}", self.blueprint, tier + 1)
     }
 
-    /// Its blueprint's file at `tier`, as 0x334's f3 holds it (OBSERVED).
+    /// Its blueprint's file at `tier`, as 0x334's f3 holds it.
     #[must_use]
     pub fn blueprint_file(&self, tier: u8) -> String {
         format!("{}.blueprint", self.blueprint(tier))
@@ -122,7 +95,7 @@ impl FixtureDef {
         self.prefab.rsplit('/').next().unwrap_or(&self.prefab)
     }
 
-    /// Its name key, which log 31's f7 holds (OBSERVED form `$prefabs_<path>_name`).
+    /// Its name key, which log 31's f7 holds.
     #[must_use]
     pub fn name_key(&self) -> String {
         format!("$prefabs_{}_name", self.prefab.replace('/', "_"))
@@ -174,11 +147,6 @@ fn sold() -> bool {
 
 impl FixtureData {
     /// Reads data/club_fixtures.yaml's `text`.
-    ///
-    /// # Errors
-    ///
-    /// The fault: a text that does not parse, not five place lists, a kind past 4, or a tier's
-    /// stats or effects past three.
     pub fn parse(text: &str) -> Result<Self, String> {
         let file: File = serde_norway::from_str(text).map_err(|e| e.to_string())?;
         let places: [Vec<u32>; kind::COUNT] = (file.places.try_into())
@@ -265,14 +233,14 @@ pub fn data() -> &'static FixtureData {
     &DATA
 }
 
-/// The end of the rent period counting at `now` (Unix ms): the next Monday 11:00 UTC (OBSERVED).
+/// The end of the rent period counting at `now` (Unix ms): the next Monday 11:00 UTC.
 #[must_use]
 pub fn period_end(now: i64) -> i64 {
     crate::crafting::next_reset(2, now).unwrap_or(now)
 }
 
-/// The fixture service's period start (0x334 f3) at `now`: the last 11:00 UTC (OBSERVED once, a
-/// Saturday's 11:00 on that Saturday; INFERRED the daily reset).
+/// The fixture service's period start (0x334 f3) at `now`: the last 11:00 UTC, taken to be
+/// the daily reset.
 #[must_use]
 pub fn period_start(now: i64) -> i64 {
     crate::crafting::next_reset(1, now).unwrap_or(now) - DAY_MS
@@ -287,7 +255,6 @@ pub fn game_day(now: i64) -> i64 {
 /// A fixture a club owns.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Owned {
-    /// Its prefab.
     pub prefab: String,
     /// Its tier, 0 to 2.
     pub tier: u8,
@@ -302,7 +269,7 @@ pub struct Owned {
 pub struct Fixtures {
     /// The Clubits in the vault (f23).
     pub clubits: i64,
-    /// The game day the stand last paid; −1 for never.
+    /// The game day the stand last paid; -1 for never.
     pub stand_day: i64,
     /// The fixtures it owns, by their 0x330 slot.
     pub owned: BTreeMap<u32, Owned>,
@@ -395,7 +362,7 @@ impl Fixtures {
     }
 
     /// The rent multiplier of a fixture of `kind`: the product of the placed generators' factors
-    /// that serve it (module docs).
+    /// that serve it.
     #[must_use]
     pub fn multiplier(&self, kind: u8) -> f32 {
         let placed = self.owned.values().filter(|owned| owned.place.is_some());
@@ -409,7 +376,7 @@ impl Fixtures {
             .product()
     }
 
-    /// What `owned`'s period costs: its tier's rent × its type's multiplier, rounded down.
+    /// What `owned`'s period costs: its tier's rent * its type's multiplier, rounded down.
     #[must_use]
     pub fn rent(&self, owned: &Owned) -> i64 {
         let Some(def) = data().get(&owned.prefab) else {
@@ -444,7 +411,7 @@ impl Fixtures {
             .unwrap_or(0)
     }
 
-    /// The buffs the active fixtures give at `now`, in slot order (module docs).
+    /// The buffs the active fixtures give at `now`, in slot order.
     #[must_use]
     pub fn buffs(&self, now: i64) -> Vec<Modifier> {
         (self.owned.values())
@@ -490,11 +457,11 @@ fn owned_of(row: FixtureRow) -> Owned {
     }
 }
 
-/// The world types the buffs never reach (FACT inst `effects/club_dmg_autoremove`'s refusal).
+/// The world types the buffs never reach (inst `effects/club_dmg_autoremove`'s refusal).
 pub const NO_BUFF_WORLDS: [i64; 3] = [10, 12, 17];
 
-/// The buffs `account`'s primary club gives it at `now` in a world of `kind`, PvP on or off
-/// (module docs; ours that PvP takes them away, WIKI "outside Battle Arenas").
+/// The buffs `account`'s primary club gives it at `now` in a world of `kind`, PvP on or
+/// off. PvP takes them away, after the wiki's "outside Battle Arenas".
 #[must_use]
 pub fn buffs_of(
     book: &Book,
@@ -515,7 +482,7 @@ pub fn buffs_of(
 }
 
 /// The effects `account`'s primary club's active fixtures put on it at `now` beyond their buffs, in
-/// a world of `kind`, PvP on or off: where [`buffs_of`] gives buffs (module docs).
+/// a world of `kind`, PvP on or off: where [`buffs_of`] gives buffs.
 #[must_use]
 pub fn effects_of(
     book: &Book,
@@ -532,15 +499,15 @@ pub fn effects_of(
         .unwrap_or_default()
 }
 
-/// The club's level as the fixtures read it: part D's, the record's f16
+/// The club's level as the fixtures read it: the record's f16
 /// ([`crate::clubs::Club::progress`]).
 #[must_use]
 pub fn club_level(club: &Club) -> u32 {
     club.progress.level
 }
 
-/// Why a fixture request changes nothing: `$ClubUI_FixtureFailure_*` in its order (FACT names,
-/// INFERRED numbers, module docs).
+/// Why a fixture request changes nothing: `$ClubUI_FixtureFailure_*` in its order. The numbers
+/// are a guess.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FixtureRefusal {
     /// 1: a request trvd cannot read or serve here (outside the club's world, a fixture moved).
@@ -553,7 +520,7 @@ pub enum FixtureRefusal {
     InsufficientClubLevel = 4,
     /// 5: no fixture there.
     NoFixtureInThatSlot = 5,
-    /// 6: the Rally of Heroes holds heroes, so it is neither taken up nor upgraded (FACT, the
+    /// 6: the Rally of Heroes holds heroes, so it is neither taken up nor upgraded (the
     /// exe's code 6; `Registry::rally_has_heroes`).
     HasAdventureNpc = 6,
     /// 8: paid already.
@@ -598,10 +565,7 @@ impl FixtureRefusal {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Request {
     /// A fixture merchant's offer: the fixture at T1 into the next free slot (permission 19).
-    Buy {
-        /// Its prefab.
-        prefab: String,
-    },
+    Buy { prefab: String },
     /// `StartPlacement (type, place, slot)` (permission 18), its blueprint's origin and turns the
     /// host's.
     Place {
@@ -616,7 +580,7 @@ pub enum Request {
         /// Its quarter turns.
         turns: u8,
     },
-    /// `Remove (type, place, …)` (permission 18).
+    /// `Remove (type, place, ...)` (permission 18).
     Remove {
         /// The place's type.
         kind: u8,
@@ -665,23 +629,19 @@ pub struct FixturePlan {
     pub unstamp: Option<Stamp>,
     /// A blueprint to stamp.
     pub stamp: Option<Stamp>,
-    /// Its club log entries, for the club service to write after the plan (part D's log API).
+    /// Its club log entries, for the club service to write after the plan.
     pub log: Vec<LogEntry>,
 }
 
-/// Whether `account` may give Clubits to `club`'s vault: a member, above Initiate (FACT
-/// `FUN_140590c70`, the client's member; ours that the vault takes a member's alone).
+/// Whether `account` may give Clubits to `club`'s vault: a member, above Initiate
+/// (`FUN_140590c70`, the client's member check). The vault takes only a member's Clubits.
 #[must_use]
 pub fn donates(book: &Book, club: ClubId, account: AccountId) -> bool {
     book.standing(club, account)
         .is_some_and(|standing| standing.rank.is_member())
 }
 
-/// Plans `request` of `actor`'s in `club` at `now` (Unix ms; module docs).
-///
-/// # Errors
-///
-/// The [`FixtureRefusal`] the request meets first.
+/// Plans `request` of `actor`'s in `club` at `now` (Unix ms).
 pub fn plan(
     book: &Book,
     club: ClubId,
@@ -879,7 +839,7 @@ pub fn plan(
                     turns: place.turns,
                 });
             }
-            // No log type is the upgrade's own: a purchase of the tier (ours).
+            // No log type is the upgrade's own: a purchase of the tier.
             let bought = LogKind::FixturePurchased.at(now).by(actor).count(cost);
             plan.log
                 .push(bought.text(def.name_key()).detail(next.into()));
@@ -961,9 +921,9 @@ pub fn plan(
     Ok(plan)
 }
 
-/// The writes of `club`'s auto-pay at `now`, when it is on: each placed fixture whose period
-/// ended paid to the period's end, in place order, while the vault holds its rent, and logged
-/// as `book` numbers its log (31, actor 0; module docs).
+/// The writes of `club`'s auto-pay at `now`, when it is on. Each placed fixture whose period
+/// ended is paid to the period's end, in place order, while the vault holds its rent. Each is
+/// logged as `book` numbers its log (31, actor 0).
 #[must_use]
 pub fn auto_pay(book: &Book, club: &Club, now: i64) -> Vec<ClubChange> {
     let mut changes = Vec::new();

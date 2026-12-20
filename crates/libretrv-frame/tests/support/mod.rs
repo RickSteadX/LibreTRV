@@ -1,10 +1,4 @@
 //! Helpers for tests that use the git-ignored key material and vectors under `secrets/`.
-//!
-//! Both files are optional. When one is missing the loaders print a note and return `None`,
-//! and the test skips. Key bytes are never printed: [`SecretKeys`] has a redacted `Debug`,
-//! errors about the key file carry no content, and [`assert_bytes_eq`] reports lengths and
-//! offsets only. This module does not name the crate under test, so the library's unit tests
-//! (via `#[path]`) and the integration tests share it.
 
 // Each test binary uses only some of these helpers.
 #![allow(dead_code)]
@@ -15,9 +9,9 @@ use std::path::PathBuf;
 use serde::Deserialize;
 use zeroize::Zeroize;
 
-/// Key file: `key_hex` and `iv_hex` (see `docs/research/p1-frame-layer.md` section 5).
+/// Key file: `key_hex` and `iv_hex`.
 pub const KEYS_FILE: &str = "framing-p1.yaml";
-/// Known-answer vectors derived from the key file (section 6).
+/// Known-answer vectors derived from the key file.
 pub const VECTORS_FILE: &str = "framing-p1-vectors.yaml";
 
 /// `secrets/` of the workspace, or `$TRV_SECRETS_DIR`.

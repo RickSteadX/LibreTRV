@@ -1,17 +1,4 @@
-//! Monolith tiers (D3a; gap-2-10 §4.1, gap-2-9 §5.4, gap-2-12 §1.4).
-//!
-//! - A monolith room's mobs are not born at the tier's start. Its monolith stands on a tag-16
-//!   slot of the room (`stand`), sent by the column view: 0x3C0 s1 {f0 false, f1
-//!   `$DelvePathCreature_X`, f2 `$DelveCreatureMod_Y`, f3 ""}, 0x52 f2 4 in the awake form, and
-//!   the 0x2C beam ([`view_parts`]).
-//! - A player's `BeginOrQueueInteraction` (`interact`) wakes it 85-129 ms later (`wake`), in
-//!   one frame: the room's pack born in the asset form on the homes drawn at the tier start
-//!   (`births::spawn`), then each one's activation, then the monolith's update 0x3C0 {f0 true} +
-//!   0x2C {f0 ""}. The next frame each takes the player that woke it (`aggro`).
-//! - The pack's last death clears the room ([`super::rooms`]): f11 − 1, the god strike at the
-//!   monolith's cell.
-//! - Later sends keep 0x3C0 f0 true. A woken one brings the beam back only with view.yaml's
-//!   `wake_restores_beam` (the official bug, §3 Q9; ours fixes it).
+//! Monolith tiers.
 
 use std::time::Instant;
 
@@ -91,7 +78,7 @@ fn state_mut(instance: &mut Instance, id: EntityId) -> Option<&mut MonolithState
     }
 }
 
-/// The parts of the monolith `id`'s send (module docs); none for another entity.
+/// The parts of the monolith `id`'s send; none for another entity.
 #[must_use]
 pub fn view_parts(instance: &Instance, id: EntityId, awake: bool, woke: bool) -> Vec<Part> {
     let Some(state) = state_of(instance, id) else {
@@ -118,7 +105,7 @@ pub fn view_parts(instance: &Instance, id: EntityId, awake: bool, woke: bool) ->
     parts
 }
 
-/// `session`'s use of the monolith `id` at `now`: its reply waits 85-129 ms (module docs);
+/// `session`'s use of the monolith `id` at `now`: its reply waits 85-129 ms;
 /// nothing more for one woken or waking; `None` when `id` is no monolith.
 pub(crate) fn interact(
     instance: &mut Instance,
@@ -142,7 +129,7 @@ pub(crate) fn interact(
     Some(Vec::new())
 }
 
-/// The monolith `id` wakes at `now` for `session`'s use (module docs).
+/// The monolith `id` wakes at `now` for `session`'s use.
 pub(crate) fn wake(
     instance: &mut Instance,
     id: EntityId,

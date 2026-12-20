@@ -1,19 +1,5 @@
 //! Logging: `tracing-subscriber` with the configured filter and format, plus a last line of
 //! defence that redacts every formatted event before it is written.
-//!
-//! trvd never hands tickets, signatures, session tokens, emails or full Glyph account ids to
-//! `tracing` in the first place: accounts are logged by local id or masked
-//! ([`libretrv_store::mask_glyph_id`]), and decoded messages print their sensitive fields as
-//! placeholders. [`redact`] catches what slips through anyway, in every event's text after
-//! formatting: Glyph ticket XML, `Signature:` lines, long base64 runs and email addresses.
-//! A Glyph account id on its own is a plain number and cannot be told apart from other numbers
-//! here; keeping it out of logs is the code's job.
-//!
-//! The base64 rule also matches long file paths that mix case and digits, such as a store in a
-//! temporary directory like `smoke.46M6hn/`. [`Exemptions`] lists the exact paths trvd logs from its
-//! own configuration (the install, the database, the admin socket, the protocol directories);
-//! a base64 match that lies wholly inside one of them is left as it is. Anything else is redacted,
-//! a run that starts in such a path and continues past it included.
 
 use std::borrow::Cow;
 use std::io::{self, Write};
@@ -69,7 +55,7 @@ static EMAIL_ADDRESS: LazyLock<Regex> = LazyLock::new(|| {
 });
 
 /// Exact strings the base64 rule leaves alone where they occur whole: the paths of trvd's own
-/// configuration (module docs).
+/// configuration.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Exemptions {
     strings: Vec<String>,
@@ -117,8 +103,6 @@ impl Exemptions {
 }
 
 /// Redacts ticket XML, `Signature:` values, long base64 runs and email addresses in `text`.
-///
-/// A base64 run counts only from 40 characters mixing upper case, lower case and digits.
 #[must_use]
 pub fn redact(text: &str) -> Cow<'_, str> {
     redact_with(text, &Exemptions::default())
@@ -174,7 +158,7 @@ pub struct RedactingMakeWriter<M> {
 }
 
 impl<M> RedactingMakeWriter<M> {
-    /// Wraps `inner`, leaving `exemptions` alone (module docs).
+    /// Wraps `inner`, leaving `exemptions` alone.
     pub fn with_exemptions(inner: M, exemptions: Exemptions) -> Self {
         Self {
             inner,
@@ -241,14 +225,7 @@ pub enum LoggingError {
 
 /// Installs the global subscriber: `level` in `RUST_LOG` syntax, text or JSON, written to
 /// stderr through [`RedactingMakeWriter`] with `exemptions` (those of [`Exemptions::from_config`]).
-/// journald adds timestamps, so text lines carry none. With `telemetry`, the telemetry's
-/// [`CallsiteLayer`](crate::telemetry::CallsiteLayer) runs beside the log output: it counts every
-/// event at `WARN` and above by its callsite, under a filter of its own, so the log's filter and
-/// its output stay as they are.
-///
-/// # Errors
-///
-/// [`LoggingError`] for an invalid filter or a second installation.
+/// journald adds timestamps, so text lines carry none.
 pub fn init_with(
     level: &str,
     format: LogFormat,
@@ -368,10 +345,10 @@ mod tests {
     }
 
     /// A store path with a long mixed run the base64 rule takes for a token.
-    const SMOKE_DB: &str = "/home/user/Projects/TRV/target/agents/e2e/smoke.46M6hn/trvd.db";
+    const SMOKE_DB: &str = "/home/user/Projects/TRV/target/testrun/e2e/smoke.46M6hn/trvd.db";
 
     #[test]
-    fn configured_paths_are_kept_and_nothing_else_is() {
+    fn keeps_only_configured_paths() {
         let exempt = Exemptions::new([SMOKE_DB.to_owned(), String::new()]);
         let line = format!("store opened path={SMOKE_DB} schema=1");
         // Without the exemption the path's long mixed run is taken for base64.

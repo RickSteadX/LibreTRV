@@ -1,14 +1,9 @@
-//! Frigga's Fjord's ground (biome/highlands_oxbow; survey-highlands 2 and 4.2): a flat plain at
-//! 110 to 112; uplands where a broad envelope rises, tiled by flat-topped hexagonal columns
-//! (37.5 blocks apart along x, 50 along z) each lifted or sunk by an offset that grows with its
-//! height over the plain, so their edges are walls; and meandering rivers in steep channels, their
-//! water's top at y 106 on a bed that steps down from the bank, vaulted over to y 122, tunnels
-//! under the uplands.
-//!
-//! The blend takes the plain and the envelope (no hex offset, no river); the column's settle adds
-//! its hex's offset and carves its river, both faded to nothing at the warped zone border and the
-//! spawn's plateau (design wg2 3.11). A river column keeps in its `extra` what its compose needs:
-//! an open one the top it was carved from, a covered one its bed and its vault's top.
+//! Frigga's Fjord's ground (biome/highlands_oxbow): a flat plain at 110 to 112. Uplands stand
+//! where a broad envelope rises, tiled by flat-topped hexagonal columns (37.5 blocks apart along
+//! x, 50 along z). Each is lifted or sunk by an offset that grows with its height over the plain,
+//! so their edges are walls. Meandering rivers run in steep channels, their water's top at y 106
+//! on a bed that steps down from the bank. They are vaulted over to y 122, tunnels under the
+//! uplands.
 
 use serde::Deserialize;
 
@@ -20,7 +15,7 @@ use crate::adventure::shapes::{
 use crate::adventure::{MAX_GROUND, Natural};
 use crate::worldgen::{mix, smoothstep};
 
-/// The salts of its noises and draws (ours).
+/// The salts of its noises and draws.
 const PLAIN: u64 = 0x41_7000_0001;
 const UPLANDS: u64 = 0x41_7000_0002;
 const WOBBLE: u64 = 0x41_7000_0003;
@@ -56,9 +51,9 @@ struct Plain {
     octaves: Vec<[f64; 2]>,
 }
 
-/// The uplands' envelope over the plain: `height · max(0, (m - level) / (1 - level))^power`, `m`
-/// its octaves' sum over their weights', faded in from the zone's border over `fade` of `inner`
-/// (twice the distance to the border), so uplands keep off the borders.
+/// The uplands' envelope over the plain: `height * max(0, (m - level) / (1 - level))^power`, `m`
+/// its octaves' sum over their weights'. It fades in from the zone's border over `fade` of
+/// `inner` (twice the distance to the border). So uplands keep off the borders.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Uplands {
@@ -69,11 +64,11 @@ struct Uplands {
     fade: f64,
 }
 
-/// The hex columns: a flat-top hex lattice `across` blocks between columns along x, `down`
-/// between rows along z (alternate columns shifted half a row), its origin drawn per world, its
-/// edges moved by `wobble[0] · v(wobble[1])`; each hex's offset `spread · u · max(0, F - from)`,
-/// `u` drawn per hex in -1 to 1 and `F` the plain and envelope at its centre, faded in from the
-/// warped border over `fade`.
+/// The hex columns: a flat-top hex lattice, `across` blocks between columns along x and `down`
+/// between rows along z (alternate columns shifted half a row). Its origin is drawn per world,
+/// and its edges moved by `wobble[0] * v(wobble[1])`. Each hex's offset is `spread * u * max(0,
+/// F - from)`, `u` drawn per hex in -1 to 1 and `F` the plain and envelope at its centre. It
+/// fades in from the warped border over `fade`.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Hexes {
@@ -86,13 +81,10 @@ struct Hexes {
 }
 
 /// The rivers: within the half-width of the zero line of a noise taken at warped coordinates
-/// (`warp[0] · v(warp[1])` along each axis), the half-width being
-/// `width[0] + width[1] · (v(width[2]) + 1) / 2`; none within `fade[0]` blocks of the warped
-/// border, faded in over `fade[1]` more, and faded out where the ground nears the water
-/// (`ground[0]`, over `ground[1]`). Water to `water`; the bed `beds[k][1]` where the column lies
-/// less than `beds[k][0]` in from the bank, else `deep`; air over the water to `vaults[k][1]` the
-/// same way, else `vault`: the bank's lip hangs low over the shallows, the vault is high over the
-/// deep water.
+/// (`warp[0] * v(warp[1])` along each axis). The half-width is `width[0] + width[1] *
+/// (v(width[2]) + 1) / 2`. None within `fade[0]` blocks of the warped border, faded in over
+/// `fade[1]` more. They fade out where the ground nears the water (`ground[0]`, over
+/// `ground[1]`).
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Rivers {
@@ -325,7 +317,7 @@ impl Shape for Fjord {
             // straight distance to the zone's border).
             let envelope = smoothstep(2.0 * at.borders().zone / self.uplands.fade);
             height += fade * self.offset(hex, centre, envelope);
-            // A hex sinks to the plain at most: the uplands stand on it (OBSERVED, survey 2.1).
+            // A hex sinks to the plain at most: the uplands stand on it.
             let plain = self.plain_at(f64::from(at.x), f64::from(at.z));
             height = height.max(at.blended.min(plain));
         }
@@ -402,7 +394,7 @@ impl Shape for Fjord {
             }
             _ => {
                 let mut layers = self.ground.layers(at);
-                // The ceiling cut the grass off (OBSERVED, survey 2.1).
+                // The ceiling cut the grass off.
                 if natural.extra & CUT != 0 && height == natural.height {
                     layers.surface = self.ground.dirt;
                 }
@@ -430,7 +422,7 @@ impl Shape for Fjord {
         true
     }
 
-    /// A lip of one block may hang over a river's water (OBSERVED, survey 2.2).
+    /// A lip of one block may hang over a river's water.
     fn min_roof(&self) -> i32 {
         1
     }
@@ -461,7 +453,7 @@ mod unit {
     use super::*;
 
     #[test]
-    fn a_hex_centre_rounds_into_its_hex() {
+    fn hex_centre_rounds_into_hex() {
         // Cube rounding keeps a hex's centre in it and picks a corner's nearest.
         assert_eq!(cube_round(0.2, -0.1), [0, 0]);
         assert_eq!(cube_round(1.0, 0.0), [1, 0]);

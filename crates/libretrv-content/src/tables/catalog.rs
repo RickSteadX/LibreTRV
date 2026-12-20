@@ -1,44 +1,5 @@
 //! The item catalog: what each item prefab of the install is, from the components an item made from
 //! it carries.
-//!
-//! FACT for the fields (the exe's component classes; docs/research/gear-items.md section 2.1), FACT
-//! from the 103-457 install for the files. Every entity prefab with the identity component 0x62 is
-//! an item the client can show: 18,784 of them in 103-457, 18,917 in 103-475
-//! (docs/research/s7-action-content.md section 4.1), gear, gems, collectables, blocks, placeables,
-//! consumables and the class abilities among them. An item in a slot names its prefab in component
-//! 0's field 0 (the path relative to `prefabs/`, without the extension), and its components are the
-//! prefab's with the item's own values (docs/research/gear-inventory.md section 2.2).
-//!
-//! An [`ItemDef`] keeps what the inventory, equipment, stats and look need:
-//!
-//! | Component | Fields | [`ItemDef`] |
-//! |---|---|---|
-//! | 0x62 identity | 1 name key, 2 category, 5 description key, 8 stackable, 9 rarity, 10 item type, 14 tradable, 17 rarity override, 20 the Loot Collector's lock rarity | `name_key`, `category`, `description_key`, `stackable`, `rarity`, `item_type`, `tradable`, `rarity_override`, `lock_rarity` |
-//! | 0x4A model | 0 blueprint | `blueprint` |
-//! | 0x82 equippable | 0 slot type, 1 modifiers, 3 power rank key, 4 class | [`Equip`] |
-//! | 0x100 gear | 1 level requirement, 3 secondary stats, 7 level, 8 rolls (0 stat, 3 operation, 7 boosts, 8 value, 9 top), 9 effects, 11 bound | [`Gear`] |
-//! | 0x1BA appearance | 0 the look the item was made with | [`Appearance`] |
-//! | 0x9A ally | 0 the NPC prefab | `ally_npc` |
-//! | 0xA0 conveyance (s1) | 3 the abilities its rider gets, 4 the accessories, 5 the conveyance kinds it moves as, 6 its movement modifiers per kind | `riding_abilities`, [`MountAccessory`], `conveyance_kinds`, [`MountMovement`] |
-//! | 0x68 item core | 4 delve usable | `delve_usable` |
-//! | 0xD4 tags | 0 and 1 | `tags` |
-//! | 0x2E2 collection bonus | 0 modifiers, 1 power rank key and label | [`CollectionBonus`] |
-//! | 0x2D2 gem | 0 tier, 1 colours, 2 class, 3 the stats it may roll, 4 level | [`Gem`] |
-//! | 0x1BE collectable | 5 to 7 a random unlock's groups and kinds, 8 the collectables it unlocks, 9 one of them drawn, in its second section | [`RandomUnlock`]; `unlocks`, `unlock_one`; `teaches`: the recipes among them; `collection` |
-//! | 0x370 upgradable | 0 its upgrade tree, 1 its slots | `upgrade_tree`, `slot_count` |
-//! | 0x1DE interaction requirements | 0 and 1 the requirements | `requirements` |
-//! | 0x170 channelled use (s1) | 0 its seconds | `channel` |
-//! | 0x2DE booster | 1 and 2 a level-up booster's factors, 5 a focus's augment | [`Booster`] |
-//! | 0x1E2 lockbox (s1) | 0 unlock rules, 1 to 3 the tiers' loot tags | [`Lockbox`] |
-//! | 0x19E club card (s1) | 0 the club type it makes | `club_card` ([`ClubType`]) |
-//! | 0x152 terraformer (s1) | 0 the objective its zone becomes | `terraform` |
-//! | 0x31C consumable (s1) | 0 the entities its use spawns, 4 the tags of the held effects a use asks to replace | `spawns`, `replaces` |
-//! | 0x1FC coin, 0x26C unlocker (s1) | 0 the store category, 1 an unlocker's product | [`StoreItem`] |
-//! | 0x3B0 decay | 5 its `quantitydecay` rules (0 quantity, 1 duration, 3 kind) | [`DecayRule`] |
-//! | 0x3AE watering can, 0x1C6 Insta-Grower (s1, s2) | s1 0 the hold, s2 its area | [`WateringCan`], [`InstaGrower`] |
-//! | 0x284 tome | 0 the charge a fill takes, 1 legendary, 5 the fill's claim | [`TomeDef`] |
-//! | 0x364 egg, 0x386 reliquary (s0), 0x37A hastener | the loot timer; the Accelerite's hours and tags | [`super::LootTimer`], [`super::Hastener`] |
-//! | 0x336 adventure source (s1) | the adventure its use accepts, an adventure crystal's | `adventure` ([`AdventureSource`]) |
 
 use serde::{Deserialize, Serialize};
 
@@ -58,29 +19,29 @@ pub const IDENTITY_COMPONENT: u64 = 0x62;
 /// The collectable component (index 223): what an item unlocks when its player consumes it.
 pub const COLLECTABLE_COMPONENT: u64 = 0x1BE;
 
-/// A conveyance's mount data (index 80): every mount, magrider, wings and boat holds it (OBSERVED).
+/// A conveyance's mount data (index 80): every mount, magrider, wings and boat holds it.
 pub const MOUNT_DATA_COMPONENT: u64 = 0xA0;
 
 /// The lockbox component, `LockboxComponent` (index 241): what opens a lootbox and the loot tag
-/// of each tier (FACT, on 299 items of 103-457).
+/// of each tier (on 299 items of 103-457).
 pub const LOCKBOX_COMPONENT: u64 = 0x1E2;
 
 /// The Club Card component (index 207): an item whose use names and makes a club of its type
-/// (FACT: `item/clubcard` and `item/clubcard_storage` of 103-457; never sent, flags 0x3).
+/// (`item/clubcard` and `item/clubcard_storage` of 103-457; never sent, flags 0x3).
 pub const CLUB_CARD_COMPONENT: u64 = 0x19E;
 
 /// The terraformer component (index 169): an item whose use turns a club world's zone into its
-/// objective, `scenario/objective/home/<x>` (FACT: section 1 field 0 on the 33 terraformers of
-/// 103-475; the client's flow, docs/flows.md "Terraforming").
+/// objective, `scenario/objective/home/<x>` (section 1 field 0 on the 33 terraformers of
+/// 103-475; the client's flow "Terraforming").
 pub const TERRAFORMER_COMPONENT: u64 = 0x152;
 
-/// The kind of club a Club Card makes, `KClubType` (FACT: 0x19E section 1 field 0, 0 on
+/// The kind of club a Club Card makes, `KClubType` (0x19E section 1 field 0, 0 on
 /// `item/clubcard`, 1 on `item/clubcard_storage`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
 pub enum ClubType {
     /// 0: a club with its own world to build in.
     World,
-    /// 1: a vault club, whose world holds its chests and is not modifiable (WIKI).
+    /// 1: a vault club, whose world holds its chests and is not modifiable (wiki).
     Storage,
 }
 
@@ -105,30 +66,28 @@ impl ClubType {
     }
 }
 
-/// The consumable component (index 398): an item its use alone uses up, spawning entities (FACT,
-/// the ring boxes').
+/// The consumable component (index 398): an item its use alone uses up, spawning entities
+/// (the ring boxes').
 pub const CONSUMABLE_COMPONENT: u64 = 0x31C;
 
 /// The coin component (index 254): a store page whose products the item lets its player pick one
-/// of (FACT, on the class coins and the flask coin of 103-457).
+/// of (on the class coins and the flask coin of 103-457).
 pub const COIN_COMPONENT: u64 = 0x1FC;
 
-/// The unlocker component (index 310): the store product the item grants (FACT, on 28 items of
+/// The unlocker component (index 310): the store product the item grants (on 28 items of
 /// 103-457: the Patron passes, the Credit Pouches, the expanders).
 pub const UNLOCKER_COMPONENT: u64 = 0x26C;
 
-/// The item decay component (index 472): when the server takes an item away (FACT, on 841 items
-/// of 103-457, 844 of 103-475).
+/// The item decay component (index 472): when the server takes an item away.
 pub const DECAY_COMPONENT: u64 = 0x3B0;
 
-/// The channelled use of a key or a portal key (FACT, the 103-457 install: the Delve Shadowkey's and
+/// The channelled use of a key or a portal key (the 103-457 install: the Delve Shadowkey's and
 /// the Moon Key's).
 const CHANNEL_COMPONENT: u64 = 0x170;
 
-/// A stat modifier, the exe's `ModData`: the records of 0x82 field 1, 0x2E2 field 0 and a class
-/// level's field 2, and the entries of the stats' 0x0E field 1 (FACT,
-/// docs/research/protocol-map/alive-and-stats.md section 3.2, which says how the client applies
-/// them). Field 4, an int64 the recompute does not read, is left out.
+/// A stat modifier, the exe's `ModData`. It's the records of 0x82 field 1, 0x2E2 field 0 and a
+/// class level's field 2. It's also the entries of the stats' 0x0E field 1, which says how the
+/// client applies them. Field 4, an int64 the recompute does not read, is left out.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Modifier {
     /// Field 0: the stat, an index of 0x0E field 0.
@@ -143,7 +102,7 @@ pub struct Modifier {
     /// Field 5: the context flags, 3 when absent (the class default).
     pub flags: i64,
     /// Field 6: in a Delve world, a modifier whose field 7 is 1 has its amount scaled by
-    /// `(depth × field 6)²` (FACT, `FUN_1408f27f0`).
+    /// `(depth * field 6)^2` (`FUN_1408f27f0`).
     pub depth_factor: f32,
     /// Field 7: 1 to scale by depth (field 6).
     pub depth_mode: i64,
@@ -152,8 +111,7 @@ pub struct Modifier {
 }
 
 impl Modifier {
-    /// The `ModData` class's default flags (FACT, docs/research/protocol-map/alive-and-stats.md
-    /// section 3.3); every other field defaults to 0 or empty.
+    /// The `ModData` class's default flags; every other field defaults to 0 or empty.
     pub const DEFAULT_FLAGS: i64 = 3;
 
     /// Reads a `ModData` object; absent fields take the class's defaults.
@@ -182,39 +140,35 @@ impl Modifier {
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Equip {
     /// Field 0: the slot type ([`super::slot_type`]). Prefabs that never equip keep the class
-    /// default, 0, or write −1.
+    /// default, 0, or write -1.
     pub slot_type: i64,
     /// Field 1: the stat modifiers the item gives while equipped, empty in equipment prefabs (gear
-    /// gets its stats when it is made) and set in allies' (docs/research/gear-items.md section 6.3).
+    /// gets its stats when it is made) and set in allies'.
     pub modifiers: Vec<Modifier>,
-    /// Field 3: a power rank key ([`super::power_rank_key`]), 0 for none (FACT, `FUN_140760b50`).
+    /// Field 3: a power rank key ([`super::power_rank_key`]), 0 for none (`FUN_140760b50`).
     pub power_rank_key: i64,
-    /// Field 4: the class the item is bound to, −1 for any (FACT, `FUN_140760c20`).
+    /// Field 4: the class the item is bound to, -1 for any (`FUN_140760c20`).
     pub class: i64,
 }
 
 /// Gear's rolls and level: component 0x100 (index 128).
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Gear {
-    /// Field 1: added to the rarity's level requirement (FACT, `FUN_140760c50`).
+    /// Field 1: added to the rarity's level requirement (`FUN_140760c50`).
     pub level_requirement: i64,
     /// Field 3: how many secondary stats the piece has; another upgrade of the first kind needs
-    /// it below 3 (FACT, `FUN_14078a5e0` case 0). OBSERVED: in all 7,526 official pieces of the
-    /// goldens it was the number of rolls after the primary stat, and after the light of a
-    /// Crystal or Mystic piece. 0 in the prefabs.
+    /// it below 3 (`FUN_14078a5e0` case 0).
     pub upgrades: i64,
-    /// Field 7: the item's level, 0 to 5 (INFERRED; it scales gear's power rank, FACT,
-    /// `FUN_14078aa90`).
+    /// Field 7: the item's level, 0 to 5. It scales gear's power rank
+    /// (`FUN_14078aa90`).
     pub level: i64,
     /// Field 8: one `StatRollInfo` per rolled stat.
     pub rolls: Vec<StatRoll>,
-    /// Field 9: a string the weapon's look copies into its effect parts (FACT, `FUN_1407c13f0`,
+    /// Field 9: a string the weapon's look copies into its effect parts (`FUN_1407c13f0`,
     /// `FUN_14077d8b0`), empty in every equipment prefab.
     pub effects: String,
     /// Field 11, default true: whether a piece above rarity 12 (Radiant1) is kept from trades and
-    /// the market (FACT `FUN_1407682e0` reads it). Every prefab that sets it sets it to 1 (FACT, 317 of 317),
-    /// and trvd sends the prefab's value, so trvd's Stellar and higher gear never trades until
-    /// the field is sent per piece.
+    /// the market (`FUN_1407682e0` reads it).
     pub bound: bool,
 }
 
@@ -223,17 +177,14 @@ pub struct Gear {
 pub struct StatRoll {
     /// Field 0: the stat.
     pub stat: i64,
-    /// Field 3: the operation of the stat's modifier, 1 (Add) in the prefabs. OBSERVED: in all
-    /// 7,525 of the 7,526 official pieces of the goldens each roll's field 3 was the operation of
-    /// its piece's modifier of the same place in 0x82 field 1, 0 (MultiplySum) for the percent of
-    /// maximum health and 1 for every other stat. Rows stored before it was read take 1.
+    /// Field 3: the operation of the stat's modifier, 1 (Add) in the prefabs.
     #[serde(default = "add_op")]
     pub op: i64,
-    /// Field 7: the stat's boosts; another needs it below 2 (FACT, `FUN_14078a5e0` case 5), and
-    /// their sum scales gear's power rank (FACT, `FUN_14078aa90`).
+    /// Field 7: the stat's boosts; another needs it below 2 (`FUN_14078a5e0` case 5), and
+    /// their sum scales gear's power rank (`FUN_14078aa90`).
     pub boosts: i64,
-    /// Field 8: the value at 0 stars (0 in the prefabs; OBSERVED, the client's preview reads it
-    /// so, FACT `FUN_14078aa10`).
+    /// Field 8: the value at 0 stars (0 in the prefabs; the client's preview reads it so,
+    /// `FUN_14078aa10`).
     pub value: f32,
     /// Field 9: the value at 5 stars (0 in the prefabs; as field 8).
     pub top: f32,
@@ -245,8 +196,7 @@ fn add_op() -> i64 {
 }
 
 /// A look gear can wear: the exe's `EquipmentAppearance`, 0x1BA field 0, also the element of the
-/// loot pools ([`super::AppearancePools`]). A banner's look names its prefab instead of a blueprint
-/// (OBSERVED in the install's `pvpbanner` pool).
+/// loot pools ([`super::AppearancePools`]). A banner's look names its prefab instead of a blueprint.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Appearance {
     /// Field 0: the model, a blueprint name; empty for a banner.
@@ -255,7 +205,7 @@ pub struct Appearance {
     pub name_key: String,
     /// Field 2: the description key.
     pub description_key: String,
-    /// Field 3: the appearance type ([`super::appearance_type`]), −1 when absent (the class
+    /// Field 3: the appearance type ([`super::appearance_type`]), -1 when absent (the class
     /// default).
     pub appearance_type: i64,
     /// Field 4: tags (`$CollectableTag_Gearcrafting`, ...).
@@ -279,26 +229,28 @@ impl Appearance {
     }
 }
 
-/// A part a conveyance attaches: the exe's `MountAccessory`, an element of 0xA0 s1 field 4 (FACT,
-/// the layout; OBSERVED: a dragon's cannon fills slot 29 at `AP_head`, standing in for 17).
+/// A part a conveyance attaches: the exe's `MountAccessory`, an element of 0xA0 s1
+/// field 4. A dragon's cannon, for example, fills slot 29 at `AP_head`, standing in
+/// for 17.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct MountAccessory {
-    /// Field 0 (default −1): the slot type it fills ([`super::slot_type`]).
+    /// Field 0 (default -1): the slot type it fills ([`super::slot_type`]).
     pub slot_type: i64,
     /// Field 1: the attach point.
     pub attach_point: String,
     /// Field 2: its prefab, empty for a boat's sail.
     pub prefab: String,
-    /// Field 3 (default −1): the slot type it stands in for (INFERRED from the install's values).
+    /// Field 3 (default -1): the slot type it stands in for.
     pub stands_for: i64,
-    /// Field 4 (default −1): the conveyance kind it works in, −1 for any (INFERRED from the
-    /// install's values: 2 on dragons, −1 on boats and cannon mounts).
+    /// Field 4 (default -1): the conveyance kind it works in, -1 for any. It's 2 on dragons
+    /// and -1 on boats and cannon mounts.
     pub kind: i64,
 }
 
-/// The movement modifiers a conveyance gives for one conveyance kind: the exe's `MountMovementMods`,
-/// an element of 0xA0 s1 field 6 (FACT, the layout and `FUN_140773030`; the install's raptor
-/// `{0: [Set 8 = 90 ground_movespeed]}`, the dragonfly wings' `{2: [Set 8 = 100, Set 26 = 100]}`).
+/// The movement modifiers a conveyance gives for one conveyance kind: the exe's
+/// `MountMovementMods`, an element of 0xA0 s1 field 6 (the layout and `FUN_140773030`). The
+/// install's raptor has `{0: [Set 8 = 90 ground_movespeed]}`, the dragonfly wings' `{2: [Set 8 =
+/// 100, Set 26 = 100]}`.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct MountMovement {
     /// Field 0: the conveyance kind (0 on the ground, 1 a magrider's, 2 a glide, 3 afloat).
@@ -307,8 +259,8 @@ pub struct MountMovement {
     pub modifiers: Vec<Modifier>,
 }
 
-/// What owning a collectable grants: component 0x2E2 (index 369; FACT, `FUN_14064c000`,
-/// docs/research/gear-items.md section 6.2).
+/// What owning a collectable grants: component 0x2E2 (index 369;
+/// `FUN_14064c000`).
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct CollectionBonus {
     /// Field 0: the modifiers.
@@ -345,41 +297,35 @@ pub const AUGMENT_COMPONENT: u64 = 0x12A;
 /// A gem's definition: component 0x2D2 (index 361).
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Gem {
-    /// Field 0: the tier; a gem slot takes the tiers of its range (FACT, `FUN_140691180`).
+    /// Field 0: the tier; a gem slot takes the tiers of its range (`FUN_140691180`).
     pub tier: i64,
-    /// Field 1: the colours; a slot of a colour takes only a gem that lists it (FACT,
-    /// `FUN_140683040`).
+    /// Field 1: the colours; a slot of a colour takes only a gem that lists it
+    /// (`FUN_140683040`).
     pub colours: Vec<i64>,
-    /// Field 2: the class the gem is bound to, −1 for any (FACT, `FUN_140691180`).
+    /// Field 2: the class the gem is bound to, -1 for any (`FUN_140691180`).
     pub class: i64,
-    /// Field 4: the level, −1 when unset (the field's default), as in every 103-457 gem prefab.
-    /// FACT: 0x2D2's vtable +0xC8 (`0x140682c00`) returns it, and the inventory's details show it
+    /// Field 4: the level, -1 when unset (the field's default), as in every 103-457 gem prefab.
+    /// 0x2D2's vtable +0xC8 (`0x140682c00`) returns it, and the inventory's details show it
     /// as "Level n / highest" (`FUN_140327a50`, the highest from [`super::GemTiers`]).
     pub level: i64,
     /// Field 3, field 1: the stats the gem may roll, `GemGenerationData`'s first `WeightedStat`
-    /// list (FACT, the install: the plain gems list physical and magic damage, maximum health and
-    /// its percent, health regeneration at weight 0, critical hit and critical damage, the cosmic
-    /// empowered ones light too; the concentrated (Fierce) gems of `small/*_concat*` list just
-    /// their three). Field 3's field 0 (1 in every gem) and field 2 (`GemSetBonusInfo`, empty in
-    /// every gem) are left out.
+    /// list. The install: the plain gems list physical and magic damage, maximum health and its
+    /// percent, and health regeneration at weight 0. They also list critical hit and critical
+    /// damage, and the cosmic empowered ones light too. The concentrated (Fierce) gems of
+    /// `small/*_concat*` list just their three.
     pub pool: Vec<WeightedStat>,
-    /// Field 3, field 3: a second list, only the Fierce gems' (FACT, the install: field 1's three
+    /// Field 3, field 3: a second list, only the Fierce gems' (the install: field 1's three
     /// entries and flat and percent health, light too on the cosmic ones; empty on every other
     /// gem). With field 1 it is what Reroll Stat counts ([`Gem::offered`]).
     pub more: Vec<WeightedStat>,
     /// The ability augments of an empowered gem, the prefab paths component 0x12A (index 0x95)
-    /// names (OBSERVED: `abilities/gems/adventurer_swap_bomb_to_bawk_bomb`). FACT, the socket
-    /// check (`FUN_1406923f0`, `FUN_140692490`): a gem whose augment the player already has from
-    /// another slot is refused (`$GemDialog_DuplicatePower`). Empty for a plain gem.
+    /// names (`abilities/gems/adventurer_swap_bomb_to_bawk_bomb`).
     pub augments: Vec<String>,
 }
 
 impl Gem {
-    /// The stats `GemGenerationData` fields 1 and 3 offer, each stat and operation once, in that
-    /// order (FACT: the client allows Reroll Stat while a gem holds fewer rolls than these,
-    /// `FUN_140682660`; flat and percent health are two). On a plain gem field 1's; on a Fierce
-    /// gem field 3's, which holds field 1's. Where an entry is in both lists, field 1's weight is
-    /// kept.
+    /// Returns the stats that `GemGenerationData` fields 1 and 3 offer, each stat and operation
+    /// once, in that order.
     #[must_use]
     pub fn offered(&self) -> Vec<WeightedStat> {
         let mut offered: Vec<WeightedStat> = Vec::new();
@@ -395,24 +341,22 @@ impl Gem {
     }
 }
 
-/// A booster's data, component 0x2DE (index 367), which only the server reads (FACT, its fields
+/// A booster's data, component 0x2DE (index 367), which only the server reads (its fields
 /// `{0, 1, 2 float, 3 int, 4 enum, 5 float}`, `FUN_1406828d0`). Its default is the component's:
 /// no augment and both factors 1.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize)]
 pub struct Booster {
     /// Field 5: the share of a gem stat's range a Gem Forge focus adds to each fraction of its
-    /// roll (FACT 0.025, 0.05 and 0.125 on the three foci; the reading INFERRED, WIKI 2.5, 5 and
-    /// 12.5 %); 0 on the other boosters.
+    /// roll. It's 0.025, 0.05 and 0.125 on the three foci, which the wiki gives as 2.5, 5 and
+    /// 12.5 %. It's 0 on the other boosters.
     pub augment: f32,
-    /// Field 2, 1 when unset (FACT): what a level-up booster multiplies a gem level's chance by
-    /// (INFERRED: 1.5 on the Glittering Horseshoe, "+50 %").
+    /// Field 2, 1 when unset: what a level-up booster multiplies a gem level's chance by.
     pub chance: f32,
-    /// Field 1, 1 when unset (FACT): what it multiplies the chance of going two levels by
-    /// (INFERRED: 5 on the Lapis Luckbug, "Double +500 %").
+    /// Field 1, 1 when unset: what it multiplies the chance of going two levels by.
     pub double: f32,
 }
 
-/// A lockbox, 0x1E2's second section (FACT, the exe's class `FUN_140224d00`): its rules and the
+/// A lockbox, 0x1E2's second section (the exe's class `FUN_140224d00`): its rules and the
 /// loot tags whose tables the server holds (`libretrv_world::lootbox`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Lockbox {
@@ -423,7 +367,7 @@ pub struct Lockbox {
     pub tiers: [String; 3],
 }
 
-/// One way a lockbox opens, 0x1E2's `UnlockRule` (FACT, `FUN_1406efcb0`).
+/// One way a lockbox opens, 0x1E2's `UnlockRule` (`FUN_1406efcb0`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct UnlockRule {
     /// Field 5: how ([`super::lockbox_rule`]).
@@ -433,17 +377,16 @@ pub struct UnlockRule {
     pub tiers: (i64, i64),
     /// Field 3: what an open takes, its `UnlockCost`s.
     pub costs: Vec<Material>,
-    /// Field 6: a Karma rule's step per open (INFERRED; 1, 2 or 7 in 103-457).
+    /// Field 6: a Karma rule's step per open.
     pub step: i64,
-    /// Field 7: what a Patron's step is multiplied by, 0 for none (2 on the 58 gem boxes' "Karma
-    /// Unlock Double Patron" rules; the reading INFERRED from `$Store_Patron_GemKarmaDetails`).
+    /// Field 7: what a Patron's step is multiplied by, 0 for none. It's 2 on the gem boxes'
+    /// "Karma Unlock Double Patron" rules (see `$Store_Patron_GemKarmaDetails`).
     pub patron: i64,
 }
 
-/// A stash's draw, 0x1BE's second section with field 5 set (75 items of 103-457): one collectable
-/// its player lacks, of the groups of field 6 in the collections of the kinds of field 7 (FACT
-/// the fields; their reading INFERRED from the items' texts, "Unlock a random ... you don't
-/// already have unlocked").
+/// A stash's draw, 0x1BE's second section with field 5 set. It's one collectable its player
+/// lacks, of the groups of field 6 in the collections of the kinds of field 7. That's how the
+/// items' texts read: "Unlock a random ... you don't already have unlocked".
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct RandomUnlock {
     /// Field 6: the groups, by their collection names.
@@ -462,7 +405,7 @@ impl Default for Booster {
     }
 }
 
-/// What an item gives through the store (module docs).
+/// What an item gives through the store.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub enum StoreItem {
     /// 0x1FC: a coin, and the category of the store page it opens.
@@ -477,7 +420,7 @@ pub enum StoreItem {
 }
 
 /// One rule of 0x3B0 field 5, a `quantitydecay` held in a `polymorphicobject`, its fields in the
-/// held object's f1 (FACT: the serializers `FUN_1406ea3d0` and `FUN_1406ea670`, the 875 rules of
+/// held object's f1 (the serializers `FUN_1406ea3d0` and `FUN_1406ea670`, the 875 rules of
 /// 103-457).
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct DecayRule {
@@ -486,10 +429,10 @@ pub struct DecayRule {
     /// Field 1 (default 1): how long, in its kind's unit: seconds, or resets for the daily and
     /// weekly kinds.
     pub duration: f32,
-    /// Field 0 (default 1, which no rule of 103-457 changes): how many a firing takes, −1 the
+    /// Field 0 (default 1, which no rule of 103-457 changes): how many a firing takes, -1 the
     /// whole stack.
     pub quantity: i64,
-    /// Field 4: an Event rule's (kind 6) schedule event id (FACT, 264 rules of 103-475, e.g.
+    /// Field 4: an Event rule's (kind 6) schedule event id (264 rules of 103-475, e.g.
     /// `november2026_event_reward`); `None` when empty.
     pub event: Option<String>,
 }
@@ -509,22 +452,22 @@ impl DecayRule {
 }
 
 /// The tome component (index 322), on the 75 tomes of `collections/tome` and the 18 auto-use
-/// leaflets (FACT, 103-457).
+/// leaflets (103-457).
 pub const TOME_COMPONENT: u64 = 0x284;
 
-/// A reliquary's component (FACT, the `item/reliquary/*` prefabs).
+/// A reliquary's component (the `item/reliquary/*` prefabs).
 pub const RELIQUARY_COMPONENT: u64 = 0x386;
 
-/// The badge component (index 299), on every badge prefab but the 37 tips (FACT, 103-457).
+/// The badge component (index 299), on every badge prefab but the 37 tips (103-457).
 pub const BADGE_COMPONENT: u64 = 0x256;
 
 /// The dragon soul component (index 301), on the dragon souls.
 pub const DRAGON_SOUL_COMPONENT: u64 = 0x25a;
 
 /// An experience coin's component: section 1 f0 the class experience its use gives, f4 the class
-/// level it is for below (0 any) (FACT, the 103-457 files: the Minor Experience Coin's 10,000 and
-/// 0, "Grants enough experience to take a class from level 1 to 10!"; the use's test
-/// `FUN_1406765c0`).
+/// level it is for below (0 any). The 103-457 files: the Minor Experience Coin's 10,000 and 0,
+/// "Grants enough experience to take a class from level 1 to 10!" The use's test is
+/// `FUN_1406765c0`.
 pub const EXPERIENCE_COIN_COMPONENT: u64 = 0x2e0;
 
 /// An experience coin (0x2E0 section 1, [`EXPERIENCE_COIN_COMPONENT`]).
@@ -533,16 +476,14 @@ pub struct ExperienceCoin {
     /// f0: the experience its use gives the active class.
     pub experience: i64,
     /// f4: a use needs the active class below this level, and the top level at it or above;
-    /// 0 or less, any level (FACT `FUN_1406765c0`).
+    /// 0 or less, any level (`FUN_1406765c0`).
     pub below_level: i64,
 }
 
-/// A title item's component (index 1033): section 1 f0 the titles its use gives, f1 whether it
-/// gives one of those the player lacks, drawn, rather than all, f2 that a use giving nothing new
-/// is refused, f3 and f4 a particle and a sound (FACT, the 475 install's 160 such items of the 349
-/// `item/consumable/titles/*`; the server's use `FUN_1405e81a0`). The other 189 carry no 0x812,
-/// only a 0x10E of `effects/emptyeffect`: each gives the title of its own name (INFERRED, 182 of
-/// them name a title of the service), with no answer of its own ([`TitleItem::answered`]).
+/// A title item's component (index 1033). Section 1 f0 is the titles its use gives. f1 is
+/// whether it gives one of those the player lacks, drawn, rather than all. f2 is that a use
+/// giving nothing new is refused, and f3 and f4 a particle and a sound. The 475 install has 160
+/// such items of the 349 `item/consumable/titles/*`. The server's use is `FUN_1405e81a0`.
 pub const TITLE_ITEM_COMPONENT: u64 = 0x812;
 
 /// The item core 0x68 (registry index 52): field 4 is [`ItemDef::delve_usable`].
@@ -566,14 +507,14 @@ pub struct TitleItem {
 /// The broadcast item component, 0x1F0 ([`BroadcastItem`]).
 pub const BROADCAST_COMPONENT: u64 = 0x1f0;
 
-/// A broadcast item's 0x1F0 section 1, the phones (FACT, the 103-457 exe: the shared class
+/// A broadcast item's 0x1F0 section 1, the phones (the 103-457 exe: the shared class
 /// `0x140631dc0`, its enum table `KBroadcastType` at `0x141355560`; the install's 10
 /// `item/broadcast_*`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct BroadcastItem {
     /// f0, its `KBroadcastType`: [`BroadcastItem::FREE_FORM`] to [`BroadcastItem::PINZO`]. The
     /// client asks for a line of text for a free-form one and for a friend for the friend, fish
-    /// and Pinzo ones (FACT `FUN_140211870`).
+    /// and Pinzo ones (`FUN_140211870`).
     pub kind: i64,
     /// f1, the line's colour, red, green and blue of 0 to 255.
     pub colour: [u8; 3],
@@ -613,8 +554,8 @@ impl BroadcastItem {
     }
 
     /// Its colour as the broadcast lines carry it: red, green and blue in the top three bytes, the
-    /// lowest 0 (FACT, the client's handlers read the bytes so; OBSERVED, the Heart-a-Phone's
-    /// 224, 72, 85 as -532130560).
+    /// lowest 0. The client's handlers read the bytes so; the Heart-a-Phone's 224, 72, 85 is
+    /// -532130560.
     #[must_use]
     pub fn packed_colour(&self) -> i32 {
         let [red, green, blue] = self.colour;
@@ -625,7 +566,7 @@ impl BroadcastItem {
 /// What fills a tome or a leaflet, and what a fill pays (0x284).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct TomeDef {
-    /// Field 0: the charge a fill takes (default 20,000, FACT).
+    /// Field 0: the charge a fill takes (default 20,000).
     pub cap: u32,
     /// Field 1: whether a fill puts it to sleep until the week's turn.
     pub legendary: bool,
@@ -633,14 +574,14 @@ pub struct TomeDef {
     pub reward: String,
 }
 
-/// One item prefab (module docs).
+/// One item prefab.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct ItemDef {
     /// The prefab path relative to `prefabs/`, without the extension, as an item made from it
     /// names it (e.g. `equipment/axe_purity`).
     pub path: String,
-    /// The entity kind of the prefab: 0x36, or 0x4E for 1,382 of the 103-457 items (consumables,
-    /// lootboxes and sails among them, each with the transform 0x2E).
+    /// The entity kind of the prefab: 0x36, or 0x4E for some items. Consumables, lootboxes and
+    /// sails are among them, each with the transform 0x2E.
     pub kind: u8,
     /// The components the prefab carries, in file order.
     pub components: Vec<u64>,
@@ -648,29 +589,29 @@ pub struct ItemDef {
     pub name_key: String,
     /// 0x62 field 5: the description key.
     pub description_key: String,
-    /// 0x62 field 2: the display category, which picks the inventory an added item goes to (FACT,
-    /// `FUN_1408d4bd0`; docs/research/gear-inventory.md section 2.2).
+    /// 0x62 field 2: the display category, which picks the inventory an added item goes to
+    /// (`FUN_1408d4bd0`).
     pub category: String,
     /// 0x62 field 8: whether stacks of the item merge. A count joins a slot's stack only when its
-    /// item is stackable and the same item (FACT, `FUN_140744a60`, `FUN_140745600`, `FUN_140768410`).
+    /// item is stackable and the same item (`FUN_140744a60`, `FUN_140745600`, `FUN_140768410`).
     pub stackable: bool,
     /// 0x62 field 9: the rarity ([`super::item_rarity`]).
     pub rarity: i64,
-    /// 0x62 field 14, default true: whether the item may trade and be listed, the first test of
-    /// the client's own (FACT `FUN_1407682e0`): 3,470 of the 7,205 `item/` prefabs of 103-457, flux
-    /// among them; no currency-bag item, no gem. The `_notrade` suffix is not the rule.
+    /// 0x62 field 14, default true: whether the item may trade and be listed. It's the first
+    /// test of the client's own (`FUN_1407682e0`). About half the `item/` prefabs may, flux
+    /// among them; no currency-bag item or gem may. The `_notrade` suffix isn't the rule.
     pub tradable: bool,
-    /// 0x62 field 17: a rarity that overrides field 9, −1 for none (FACT, `FUN_140768630`). Gear's
-    /// power rank reads field 9 itself (FACT, `FUN_14078aa90`).
+    /// 0x62 field 17: a rarity that overrides field 9, -1 for none (`FUN_140768630`). Gear's
+    /// power rank reads field 9 itself (`FUN_14078aa90`).
     pub rarity_override: i64,
-    /// 0x62 field 10: the item type ([`super::item_type`]), −1 for none.
+    /// 0x62 field 10: the item type ([`super::item_type`]), -1 for none.
     pub item_type: i64,
     /// 0x4A field 0: the model, a blueprint name.
     pub blueprint: Option<String>,
     /// 0x324 field 0: the blueprint a framework item builds where it is placed
-    /// (`frameworks/FW_*.blueprint`; FACT 457, the client's framework tool `FUN_1401330b0`).
+    /// (`frameworks/FW_*.blueprint`; build 457, the client's framework tool `FUN_1401330b0`).
     pub framework: Option<String>,
-    /// 0x64 section 1 field 4: where the item may be placed, the client's rule bits (FACT 457
+    /// 0x64 section 1 field 4: where the item may be placed, the client's rule bits (build 457
     /// `FUN_14080cc40`; 0 for none).
     pub placement_rules: i64,
     /// 0x82: how it equips.
@@ -687,19 +628,20 @@ pub struct ItemDef {
     /// 0xA0 section 1 field 4: a conveyance's accessories, in file order.
     pub accessories: Vec<MountAccessory>,
     /// 0xA0 section 1 field 5: the conveyance kinds it moves as (`[0]` on a mount, `[2]` on
-    /// wings; FACT `FUN_140771060` reads it).
+    /// wings; `FUN_140771060` reads it).
     pub conveyance_kinds: Vec<i64>,
-    /// 0x68 field 4: delve usable, a ride a private or challenge delve lets through (FACT: the
-    /// equipment's check `FUN_1407c1f50` reads the item core's flag, the collections window then
-    /// adds `$DelveUsable_Identifier`, and the Delve Usable upgrade sets it, `FUN_1407c0770`;
-    /// 103-459: 94 mount and wings prefabs, the Delevants, the Balelight Flier and the Abyssal
-    /// Paragon Wings, whose texts say "Usable in Private and Challenge Delves", among them).
+    /// 0x68 field 4: delve usable, a ride a private or challenge delve lets through. The
+    /// equipment's check `FUN_1407c1f50` reads the item core's flag, and the collections window
+    /// then adds `$DelveUsable_Identifier`. The Delve Usable upgrade sets it (`FUN_1407c0770`).
+    /// 103-459: 94 mount and wings prefabs have it. Among them are the Delevants, the Balelight
+    /// Flier and the Abyssal Paragon Wings, whose texts say "Usable in Private and Challenge
+    /// Delves".
     pub delve_usable: bool,
     /// 0xA0 section 1 field 6: its movement modifiers, per conveyance kind.
     pub movement: Vec<MountMovement>,
     /// 0xD4 fields 0 and 1: its tags (a hull's `galleon` or `clipper`).
     pub tags: Vec<String>,
-    /// 0x10E section 1 field 2: the effects its use puts on (a donation's drop, FACT the
+    /// 0x10E section 1 field 2: the effects its use puts on (a donation's drop, the
     /// `item/consumable/donation/*` prefabs).
     pub use_effects: Vec<String>,
     /// 0x2E2: what owning the collectable grants.
@@ -707,32 +649,32 @@ pub struct ItemDef {
     /// 0x2D2: a gem's tier, colours, class and level.
     pub gem: Option<Gem>,
     /// 0x1BE field 8: the recipes the item teaches, the keys of its collectables of kind Recipe
-    /// (OBSERVED: 602 items of 103-457, 827 keys, 794 of them distinct).
+    /// (602 items of 103-457, 827 keys, 794 of them distinct).
     pub teaches: Vec<String>,
     /// 0x1BE field 8: every collectable the item unlocks when used, [`ItemDef::teaches`]' among
-    /// them (FACT: 3,343 items of 103-457).
+    /// them (3,343 items of 103-457).
     pub unlocks: Vec<Collectable>,
-    /// 0x1BE field 9: whether a use unlocks one of [`ItemDef::unlocks`] alone, drawn (FACT field;
+    /// 0x1BE field 9: whether a use unlocks one of [`ItemDef::unlocks`] alone, drawn (field;
     /// the Golden Dragon Effigy's text says one of its dragons).
     pub unlock_one: bool,
     /// 0x1BE fields 5 to 7: a stash's draw.
     pub random_unlock: Option<RandomUnlock>,
-    /// 0x1DE: what its player must meet to use it (OBSERVED: the gardening tomes' profession).
+    /// 0x1DE: what its player must meet to use it (the gardening tomes' profession).
     pub requirements: Vec<Requirement>,
-    /// 0x170 section 1 field 0: how long its use channels, in seconds (a key's, FACT 2.0).
+    /// 0x170 section 1 field 0: how long its use channels, in seconds (a key's, 2.0).
     pub channel: Option<f64>,
     /// 0x1BE: the collection type the Loot Collector routes a collectable by, its first
-    /// collectable's (FACT `FUN_1405ad700`); −1 when it lists none or sets field 9, where the
-    /// client calls a function not read (UNKNOWN). `None` for an item that is no collectable.
+    /// collectable's (`FUN_1405ad700`). It's -1 when it lists none or sets field 9, where the
+    /// client calls a function that's unread. `None` for an item that is no collectable.
     pub collection: Option<i64>,
-    /// 0x370: the length of field 1, the Loot Collector's level of an item with it (FACT
-    /// `FUN_1405ad700` counts a list of 32-byte entries; field 1 INFERRED).
+    /// 0x370: the length of field 1, the Loot Collector's level of an item with
+    /// it. `FUN_1405ad700` counts a list of 32-byte entries, probably field 1.
     pub slot_count: Option<i64>,
     /// 0x370 field 0: the upgrade tree its unlocks follow (`super::upgrade_trees`), a module's
     /// or a geode companion's; `None` without one.
     pub upgrade_tree: Option<String>,
-    /// 0x62 field 20: the rarity the Loot Collector's lock default reads before field 9, −1 for
-    /// none (FACT `FUN_140768d80`, `[rdi+0x3f8]`).
+    /// 0x62 field 20: the rarity the Loot Collector's lock default reads before field 9, -1 for
+    /// none (`FUN_140768d80`, `[rdi+0x3f8]`).
     pub lock_rarity: i64,
     /// 0x2DE: a booster's data.
     pub booster: Option<Booster>,
@@ -742,11 +684,11 @@ pub struct ItemDef {
     pub club_card: Option<ClubType>,
     /// 0x152 section 1 field 0: the objective a terraformer turns a club world's zone into.
     pub terraform: Option<String>,
-    /// 0x31C section 1 field 0, never sent: the entities its use spawns (a ring box's
-    /// `<box>_loot_effect`, whose tag names its ring; INFERRED).
+    /// 0x31C section 1 field 0, never sent: probably the entities its use spawns (a
+    /// ring box's `<box>_loot_effect`, whose tag names its ring).
     pub spawns: Vec<String>,
     /// 0x31C section 1 field 4: the tags of the effects its use replaces, for which the client
-    /// asks first, `$EffectConsumable_Confirm`, when its player holds one (FACT, 103-475
+    /// asks first, `$EffectConsumable_Confirm`, when its player holds one (103-475
     /// `0x1406a5710`, `0x140143160`); the install's 16 baits name `fishingbait`.
     pub replaces: Vec<String>,
     /// 0x1FC or 0x26C section 1: what it gives through the store.
@@ -759,7 +701,7 @@ pub struct ItemDef {
     pub insta_grower: Option<InstaGrower>,
     /// 0x284: a tome's or a leaflet's fill.
     pub tome: Option<TomeDef>,
-    /// 0x386 section 1 field 0: the charge a reliquary holds when full (FACT, the
+    /// 0x386 section 1 field 0: the charge a reliquary holds when full (the
     /// `item/reliquary/*` prefabs: 15 to 500).
     pub reliquary: Option<u32>,
     /// 0x364, or 0x386 section 0: an egg's or a reliquary's loot timer ([`super::LootTimer`]).
@@ -769,12 +711,12 @@ pub struct ItemDef {
     /// 0x256 fields 0 and 1: a badge prefab's group and rank ([`super::BadgeTable`]).
     pub badge: Option<(String, i64)>,
     /// 0x256 fields 2 and 3: what owning the badge grants, its `ModData` and a `KPowerRank` key,
-    /// the power rank modifier's label empty; `None` when it grants nothing (FACT, the authority's
-    /// `FUN_14064ded0` with `FUN_14060fa20` and `FUN_14060f470`; 103-475: the eight Dragon
-    /// Ascension tops, each `Dragon`, 500).
+    /// the power rank modifier's label empty. `None` when it grants nothing (the authority's
+    /// `FUN_14064ded0` with `FUN_14060fa20` and `FUN_14060f470`). 103-475: the eight Dragon
+    /// Ascension tops, each `Dragon`, 500.
     pub badge_bonus: Option<CollectionBonus>,
-    /// 0x25A section 1 fields 0 and 1: the dragon a soul counts for and the souls it adds (FACT,
-    /// the 16 `item/dragon/soul_*`).
+    /// 0x25A section 1 fields 0 and 1: the dragon a soul counts for and the souls it adds
+    /// (the 16 `item/dragon/soul_*`).
     pub dragon_soul: Option<(i64, i64)>,
     /// 0x2E0: an experience coin.
     pub experience_coin: Option<ExperienceCoin>,
@@ -782,13 +724,13 @@ pub struct ItemDef {
     pub title_item: Option<TitleItem>,
     /// 0x1F0: a broadcast item, a phone.
     pub broadcast: Option<BroadcastItem>,
-    /// 0x336: an adventure crystal's adventure, which its use accepts and takes the item (FACT
+    /// 0x336: an adventure crystal's adventure, which its use accepts and takes the item.
     /// `FUN_1405f6130`: the local player's begin on an item holding 0x336 requests its offer with
-    /// the item's id whatever its 0x62 f23, the branch that destroys it tests f23; INFERRED the
-    /// f23-clear fishing and Good Karma crystals are taken too, each sold 1 a day).
+    /// the item's id whatever its 0x62 f23. The branch that destroys it tests f23. The f23-clear
+    /// fishing and Good Karma crystals are probably taken too, each sold 1 a day.
     pub adventure: Option<AdventureSource>,
     /// Sent whole, with an empty path: an item no install prefab holds, which the server makes
-    /// (OBSERVED: every official ring came so). False for every prefab of the install.
+    /// (every official ring came so). False for every prefab of the install.
     pub whole: bool,
     /// Used the moment it reaches a player, never held: no field of the install says so, the
     /// world's data does (libretrv-world's `used_on_grant`). False as read.
@@ -864,7 +806,7 @@ impl ItemDef {
         }
     }
 
-    /// The rarity that counts: field 17 when it is not −1, else field 9 (FACT, `FUN_140768630`).
+    /// The rarity that counts: field 17 when it is not -1, else field 9 (`FUN_140768630`).
     #[must_use]
     pub fn effective_rarity(&self) -> i64 {
         if self.rarity_override == -1 {
@@ -1169,10 +1111,6 @@ pub struct ItemCatalog {
 impl ItemCatalog {
     /// Reads every entity prefab under `prefabs/` with the identity component, inflating each
     /// archive once. Prefabs that do not parse are skipped.
-    ///
-    /// # Errors
-    ///
-    /// [`Error`] when an archive entry cannot be read.
     pub fn load(install: &Install) -> Result<Self, Error> {
         let mut items = Vec::new();
         for (entry, data) in install.scan(install.entries("prefabs/**.binfab")?) {
@@ -1264,7 +1202,6 @@ fn weighted_stats(gem: &Object<'_>, list: u64) -> Vec<WeightedStat> {
         .collect()
 }
 
-/// A float field.
 pub(super) fn float(object: &Object<'_>, number: u64) -> Option<f32> {
     object.get(number).and_then(Value::as_f32)
 }
@@ -1330,7 +1267,7 @@ mod tests {
         })
     }
 
-    /// The identity of a made-up legendary hat: 0x62 with a rarity override of −1.
+    /// The identity of a made-up legendary hat: 0x62 with a rarity override of -1.
     fn identity() -> Vec<u8> {
         body(vec![
             string(1, "$zq_hat_name"),
@@ -1570,10 +1507,9 @@ mod tests {
 
     #[test]
     fn reads_a_conveyances_accessories() {
-        // Section 1, field 3: its rider's ability; field 4: a sail slot with no prefab, no slot
-        // it stands in for and no kind, then a gun that works in flight; field 5 the kinds it
-        // moves as and field 6 its movement modifiers per kind. Its tag in 0xD4; delve usable
-        // by 0x68 field 4.
+        // Section 1, field 3: its rider's ability. Field 4: a sail slot with no prefab, no slot
+        // it stands in for and no kind, then a gun that works in flight. Field 5 is the kinds
+        // it moves as, and field 6 its movement modifiers per kind.
         use crate::tables::effects::tests::strings_of;
         let sail = obj(vec![int(0, 26), string(1, "zq_ap")]);
         let gun = obj(vec![int(0, 29), string(2, "zq/Gun"), int(3, 17), int(4, 2)]);
@@ -1617,7 +1553,7 @@ mod tests {
     }
 
     #[test]
-    fn the_rarity_override_wins_and_defaults_fill_in() {
+    fn rarity_override_wins() {
         // 0x62 with the name, the stackable flag and an override: rarity 0, no item type; an
         // empty 0x82 body reads as the class defaults.
         let item = item_def(
@@ -1643,7 +1579,7 @@ mod tests {
     }
 
     #[test]
-    fn a_modifier_without_flags_takes_the_class_default() {
+    fn flagless_modifier_takes_default() {
         let read = Modifier::read(&Object {
             fields: vec![int(0, 25), int(1, 1), float(2, 30.0)],
         });
@@ -1653,7 +1589,7 @@ mod tests {
     }
 
     #[test]
-    fn lookups_ignore_case_and_keep_the_first_of_a_path() {
+    fn lookup_ignores_case_keeps_first() {
         let item = |path: &str, rarity| ItemDef {
             rarity,
             ..ItemDef::new(path)

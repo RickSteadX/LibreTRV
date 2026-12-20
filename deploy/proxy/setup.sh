@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# setup.sh: makes this machine the LibreTRV proxy, the server that holds the players' public
+# Makes this machine the LibreTRV proxy, the server that holds the players' public
 # address. `./libretrv proxy ADDRESS` on the trvd machine wrote this folder; copy it here and run,
 # from inside it:
 #

@@ -1,51 +1,5 @@
 //! The live-event schedule: the hub entry's `scheduledeventservice`, whose component 0x2FA trvd
 //! brings up to the instant a player enters, as the official server does at each entry.
-//!
-//! The component (FACT, its visitor `FUN_14069d480`) holds polymorphic scheduled events, each
-//! `{0: class, 1: {0: id, 1: {0: start}, 2: {0: end}, 3: what the Welcome screen shows, ..}, then
-//! its class's fields}`, times in Unix ms, in four lists: f0 the Welcome screen's six slots, f1 a
-//! map of the events on now, f2 the events that ran, f3 the item expiries. The client lists a
-//! recipe whose event (its field 9) f1 holds, or f1, f2 or f3 for a recipe without field 11
-//! (FACT, `FUN_1407586d0`), and compares no times: what is on is the server's to say.
-//!
-//! The official lists (OBSERVED: S1, 2026-10-21, and 26 entries of aw and na, 2026-11-26 and 28):
-//! f1 holds each event with start ≤ now < end, and f2 the ones that ended, in the order they
-//! started. An event moves at its end, and nothing tells a player in the world when it does (one
-//! visit across a rollover): the next entry shows it. Its periods, each from 11:00 UTC:
-//! - the week's Chaos Chest, Tuesday to Tuesday (565 of the 567 weeks in S1's f2), also in a
-//!   Welcome slot. Every fourth week is the Chaos Megacore's (S1's f2 and aw: 4 weeks apart since
-//!   2026-06 but once 5, and a run of three in 2026-04), the three between a new item each, whose
-//!   Chaos Crafter recipe lists from then on (it lacks field 11);
-//! - day events: the Luxion picks, listed on their day only (field 11), the dailies, the featured
-//!   craft; a six-hour Luxion pick; the three-hourly Uber 12 objectives.
-//!
-//! What trvd sends ([`EventSchedule::at`]): the captured lists brought up to now. A captured event
-//! of f1 whose window is one of those periods is put in the period on now; any other keeps its
-//! dates, in f1 while on and appended to f2 once ended (its Welcome slot emptied). The picks:
-//! - the Chaos Chest: the weeks the captures show after S1's (aw, na and tf, read by their icons,
-//!   the names being blanked), then the Megacore every fourth week from 2026-11-24, and in between the
-//!   Chaos Crafter's recipes whose event never ran, round-robin over its categories in its order,
-//!   each category's in its list order, which is the order the items came out in (ours; OBSERVED
-//!   for November's three); once all ran, the round starts over with every item. A week is made
-//!   from its event's latest captured one, or from the captured week's with the recipe's
-//!   collectable as its icon (OBSERVED for November's three);
-//! - a Luxion day or six hours: as many of each kind (the id's first word) as the captured period
-//!   held, drawn from the install's Luxion events of that kind by the period (ours: the official
-//!   picks look random, and the later captures blank them);
-//! - `daily_delve_bosses_NN`: NN the weekday, Monday 01 (INFERRED: a Wednesday held 03, and the
-//!   install has seven sets);
-//! - `turtle_trader_<stock>_day`, the turtle trader's offers of the day: the stock by the weekday
-//!   in the trader's catalog order from Monday (INFERRED: a Wednesday held `food`, the third, and
-//!   tf's Saturday `adventures`, the sixth);
-//! - any other: its captured id, dated anew (ours: the captures blank the official ones).
-//!
-//! The Chaos Forge's event, while trvd's switch or the calendar's Second Stat Reroll week is on
-//! ([`Events::with_chaos_forge`]): an `itemupgradepicknewstats` event of the week on, Monday
-//! 11:00 UTC to Monday as the calendar's weeks (OBSERVED tf: the Second Stat Reroll's Welcome
-//! feature 2026-12-07 to 12-14), appended to f1, its class's own section `{0: x}` (FACT: the class registers that name
-//! under `ScheduledEventBase`, `FUN_140050520`, `FUN_140863dd0`, and its visitor `FUN_140865bd0`
-//! lists one int, read at +0x530 by `FUN_140337d40`). x is [`CHAOS_FORGE_X`]: the Chaos Forge's
-//! window then keeps n − x + 3 rows, one fewer, so its second stat changes too.
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::Arc;
@@ -56,56 +10,55 @@ use libretrv_content::tables::{RecipeBook, StationBook, recipe_item_type};
 use super::calendar::{Bonus, Calendar, Shown};
 use super::splitmix64;
 
-/// The `scheduledeventservice`'s component (FACT, 0x2FA, index 381).
+/// The `scheduledeventservice`'s component (0x2FA, index 381).
 pub const SCHEDULE_COMPONENT: u64 = 0x2FA;
 
 const HOUR: i64 = 3_600_000;
 const DAY: i64 = 24 * HOUR;
 const WEEK: i64 = 7 * DAY;
 const YEAR: i64 = 366 * DAY;
-/// When every period starts, 11:00 UTC (OBSERVED).
+/// When every period starts, 11:00 UTC.
 const ROLLOVER: i64 = 11 * HOUR;
-/// The periods dated anew, as long as their windows (OBSERVED).
+/// The periods dated anew, as long as their windows.
 const PERIODS: [i64; 3] = [DAY, 6 * HOUR, 3 * HOUR];
-/// The start of a Chaos Megacore week, Tuesday 2026-11-24 11:00 UTC (OBSERVED, aw and na).
+/// The start of a Chaos Megacore week, Tuesday 2026-11-24 11:00 UTC.
 const MEGACORE_WEEK: i64 = 1_795_518_000_000;
-/// The start of a calendar week, Monday 2026-11-23 11:00 UTC (OBSERVED, the Welcome features'
+/// The start of a calendar week, Monday 2026-11-23 11:00 UTC (the Welcome features'
 /// weeks: S1, aw, na and tf).
 const MONDAY_WEEK: i64 = MEGACORE_WEEK - DAY;
-/// One week in this many is the Megacore's (OBSERVED, S1's f2).
+/// One week in this many is the Megacore's (S1's f2).
 const MEGACORE_EVERY: i64 = 4;
 /// The Chaos Megacore's Chaos Chest event.
 const MEGACORE: &str = "chaos_chest_lootbox_chaos_megacore";
-/// The weeks the captures show after S1's, by their offset from [`MEGACORE_WEEK`] in weeks
-/// (OBSERVED, aw and na: the icons `collections/mount/blastflower_bell`, ...; tf).
+/// The known weeks after S1's, by their offset from [`MEGACORE_WEEK`] in weeks.
 const SEEN_WEEKS: [(i64, &str); 4] = [
     (-3, "chaos_chest_mount_blastflower_bell"),
     (-2, "chaos_chest_pet_caterpillar_duck"),
     (-1, "chaos_chest_mount_carpet_ace"),
-    // OBSERVED tf (2026-12-05): the week from 12-01, its icon `collections/pet/goldfish_royal`.
+    // Seen tf (2026-12-05): the week from 12-01, its icon `collections/pet/goldfish_royal`.
     (1, "chaos_chest_pet_goldfish_royal"),
 ];
 /// The Chaos Crafter, whose categories list the Chaos Chest items' recipes.
 pub const CHAOS_CRAFTER: &str = "placeable/crafting/workbench_chaos_interactive";
 /// The class of a Chaos Chest event, and of an empty Welcome slot.
 const CHAOS_CHEST: &str = "ChaosChest";
-/// The class of the Chaos Forge's event, and the id trvd gives it (ours).
+/// The class of the Chaos Forge's event, and the id trvd gives it.
 const PICK_NEW_STATS: &str = "itemupgradepicknewstats";
 const CHAOS_FORGE_ID: &str = "itemupgradepicknewstats_weekly";
-/// The Chaos Forge's event's field 0 (INFERRED: the one value that changes the second stat, n
-/// − 3 + 3 kept rows against n + 1, the event's purpose by its name and the wiki's weekly event).
+/// The Chaos Forge's event's field 0: the one value that changes the second stat (n minus 3 + 3
+/// kept rows against n + 1). Its meaning is guessed from the event's name.
 pub const CHAOS_FORGE_X: i64 = 3;
 const NULL: &str = "null";
 /// The classes the calendar's events are made from: a dated flag, a Welcome feature, the
-/// Marketplace's fee (OBSERVED in S1: `october2026_event_reward`, `invasion_fast_welcome`,
+/// Marketplace's fee (in S1, `october2026_event_reward`, `invasion_fast_welcome`,
 /// `auctionlistingfee_free`).
 const EMPTY: &str = "persistentempty";
 const FEATURE: &str = "WelcomeFeature";
 const LISTING: &str = "auctionlisting";
 const EXPIRE: &str = "expireitem";
-/// The Welcome slots the calendar fills: the yearly event's, the bonus weekend's and the week's
-/// bonus's (OBSERVED: S1, aw and na hold the month's event in slot 1 and the week's bonus in slot
-/// 3; S1 a one-day feature in slot 2; ours the weekend's there).
+/// The Welcome slots the calendar fills: the yearly event's, the bonus weekend's and the
+/// week's bonus's. The official server holds the month's event in slot 1 and the week's bonus
+/// in slot 3. S1 holds a one-day feature in slot 2. Putting the weekend's there is a guess.
 const EVENT_SLOT: usize = 1;
 const WEEKEND_SLOT: usize = 2;
 const WEEK_SLOT: usize = 3;
@@ -113,8 +66,8 @@ const WEEK_SLOT: usize = 3;
 const LUXION: &str = "luxion_lands_recipe_";
 const DELVE_BOSSES: &str = "daily_delve_bosses_";
 /// The turtle trader's day event, `turtle_trader_<stock>_day`, and its stocks by weekday from
-/// Monday, its catalog's order (INFERRED: a Wednesday held `food`, the October entry, and a
-/// Saturday `adventures`, tf; the install's offers name these seven, in this order).
+/// Monday, in its catalog's order. Only Wednesday's `food` and Saturday's `adventures` are
+/// confirmed; the rest is a guess.
 const TURTLE_DAY: (&str, &str) = ("turtle_trader_", "_day");
 const TURTLE_STOCKS: [&str; 7] = [
     "paste",
@@ -143,7 +96,7 @@ struct Row {
     end: i64,
 }
 
-/// How a captured event of f1 is brought up to now (module docs).
+/// How a captured event of f1 is brought up to now.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Period {
     /// Its own dates.
@@ -173,7 +126,7 @@ impl Row {
 enum Placed {
     Kept(At),
     Made(Made),
-    /// The Chaos Forge's event of the week from this start (module docs).
+    /// The Chaos Forge's event of the week from this start.
     ChaosForge(i64),
 }
 
@@ -190,7 +143,7 @@ struct Made {
     shown: Option<(String, String)>,
 }
 
-/// The schedule: the captured lists, and what the picks draw from (module docs). Built once,
+/// The schedule: the captured lists, and what the picks draw from. Built once,
 /// from the hub entry's 0x2FA and the install's recipes and stations.
 pub struct EventSchedule {
     captured: Vec<u8>,
@@ -233,7 +186,7 @@ struct Templates {
 
 impl EventSchedule {
     /// The schedule of `captured`, a 0x2FA body in the captured form, with the Chaos Crafter of
-    /// `stations` and the Luxion events of `recipes`; `None` when the body does not read so.
+    /// `stations` and the Luxion events of `recipes`. `None` when the body doesn't read so.
     #[must_use]
     pub fn new(captured: &[u8], recipes: &RecipeBook, stations: &StationBook) -> Option<Self> {
         let doc = binfab::parse_sections(captured);
@@ -359,13 +312,12 @@ impl EventSchedule {
         })
     }
 
-    /// This schedule with `calendar`'s events added at each instant: those of its yearly events
-    /// and seasons that started since the capture, unless the capture holds the same id in a
-    /// window that meets theirs, in f1 while on and in f2 once ended; the yearly event's and
-    /// the bonus weekend's and the week's bonus's Welcome features in their slots where the
-    /// captured ones are not on;
-    /// and while the listing fee is free, the captured `auctionlistingfee_free` in f1 (ours,
-    /// data/events.yaml, [`super::Calendar`]).
+    /// This schedule with `calendar`'s events added at each instant. Those of its yearly events
+    /// and seasons that started since the capture are added, unless the capture holds the same
+    /// id in a window that meets theirs. They go in f1 while on and in f2 once ended. The
+    /// yearly event's and the bonus weekend's and the week's bonus's Welcome features go in
+    /// their slots where the captured ones are not on. While the listing fee is free, the
+    /// captured `auctionlistingfee_free` goes in f1 (data/events.yaml, [`super::Calendar`]).
     #[must_use]
     pub fn with_calendar(mut self, calendar: Arc<Calendar>) -> Self {
         self.calendar = Some(calendar);
@@ -440,7 +392,7 @@ impl EventSchedule {
         (live, ended, slots)
     }
 
-    /// The lists at `now`, Unix ms (module docs).
+    /// The lists at `now`, Unix ms.
     #[must_use]
     pub fn at(&self, now: i64) -> Events<'_> {
         let (mut live, mut ended, mut week) = (Vec::new(), Vec::new(), None);
@@ -461,7 +413,7 @@ impl EventSchedule {
         let (added, added_ended, [event_slot, weekend_slot, week_slot]) = self.calendar_at(now);
         live.extend(added);
         ended.extend(added_ended);
-        // Sorted by start, those of one start in their order (OBSERVED, na's f2).
+        // Sorted by start, those of one start in their order (na's f2).
         ended.sort_by_key(|(start, _)| *start);
         let empty = (self.lists[SLOTS].iter())
             .position(|row| row.class == NULL)
@@ -561,7 +513,7 @@ impl EventSchedule {
     }
 
     /// The captured event at `at`, of a period `span` long, put in the period on at `now`, its id
-    /// picked for it (module docs).
+    /// picked for it.
     fn dated_anew(&self, at: At, span: i64, now: i64) -> Placed {
         let row = &self.lists[at.0][at.1];
         let start = now - (now - ROLLOVER).rem_euclid(span);
@@ -657,7 +609,7 @@ impl Events<'_> {
     }
 
     /// f3's `expireitem` lists: each its id, its instant (Unix ms) and its prefabs, lower case
-    /// (OBSERVED S1 and tf: `persistent_event_item_cleanup`, 2019-04-11, 71 prefabs, and
+    /// (S1 and tf: `persistent_event_item_cleanup`, 2019-04-11, 71 prefabs, and
     /// `post_delve_shadow_key_cleanup`, 2021-01-01, 8).
     #[must_use]
     pub fn expiring(&self) -> &[(String, i64, Vec<String>)] {
@@ -665,7 +617,7 @@ impl Events<'_> {
     }
 
     /// Whether the lists hold the event `id` (ASCII case ignored, as the client's `_strnicmp`): in
-    /// f1 when `live_only`, else in f1, f2 or f3 (FACT, `FUN_1407586d0`).
+    /// f1 when `live_only`, else in f1, f2 or f3 (`FUN_1407586d0`).
     #[must_use]
     pub fn holds(&self, id: &str, live_only: bool) -> bool {
         let expiries =
@@ -680,8 +632,7 @@ impl Events<'_> {
         lists.iter().any(|list| list.iter().any(has))
     }
 
-    /// These lists with the Chaos Forge's event of the week on at `now`, Unix ms, appended to f1
-    /// (module docs).
+    /// These lists with the Chaos Forge's event of the week on at `now`, Unix ms, appended to f1.
     #[must_use]
     pub fn with_chaos_forge(mut self, now: i64) -> Self {
         let start = MONDAY_WEEK + (now - MONDAY_WEEK).div_euclid(WEEK) * WEEK;
@@ -699,7 +650,7 @@ impl Events<'_> {
         Some((id.to_owned(), collectable))
     }
 
-    /// The field 0 of the live Chaos Forge event (module docs); `None` without one.
+    /// The field 0 of the live Chaos Forge event; `None` without one.
     #[must_use]
     pub fn chaos_forge(&self) -> Option<i64> {
         (self.live.iter())
@@ -811,7 +762,7 @@ fn element<'a>(captured: &[Vec<Value<'a>>], placed: &'a Placed) -> Value<'a> {
     }
 }
 
-/// The Chaos Forge's event of the week from `start` (module docs): the event's fields as a made
+/// The Chaos Forge's event of the week from `start`: the event's fields as a made
 /// one's, its Welcome texts empty, then its class's `{0: x}`.
 fn chaos_forge(start: i64) -> Value<'static> {
     let field = |number, value| Field { number, value };
@@ -967,8 +918,8 @@ pub(crate) mod testing {
     use super::*;
 
     /// A made-up event in the captured form: the class, `{0: id, 1: {0: start}, 2: {0: end}, 3:
-    /// {0: "", 1: "", 2: icon}, 4: 0.0, 5: {0: 0}}`, a Chaos Chest's own fields 2 to 4 with its
-    /// id in f3, then an empty section.
+    /// {0: "", 1: "", 2: icon}, 4: 0.0, 5: {0: 0}}`. Then a Chaos Chest's own fields 2 to 4
+    /// with its id in f3, then an empty section.
     pub(crate) fn event<'a>(
         class: &'a str,
         id: &'a str,
@@ -1016,7 +967,8 @@ pub(crate) mod testing {
         Value::Sections(vec![Object { fields }, Object::default()])
     }
 
-    /// An empty Welcome slot as captured: `{0: "null", 1: {}}`.
+    /// An empty Welcome slot, as the official server sends it: `{0: "null", 1:
+    /// {}}`.
     pub(crate) fn null() -> Value<'static> {
         Value::Object(Object {
             fields: vec![
@@ -1096,12 +1048,12 @@ mod tests {
     use crate::world::content::calendar_testing::at;
     use crate::world::content::{Calendar, CalendarData};
 
-    /// The hub merchants' stock turns with the day and the month: the captured turtle trader's
-    /// day by the weekday, Cranny's set by the calendar's month (data/events.yaml), as tf showed
-    /// both on 2026-12-05; Corruxion's visit is worn and fills slot 2 on its Saturdays (na
-    /// 2026-11-28), not on 12-05 (cl), whose slot 2 is the bonus weekend's.
+    /// The hub merchants' stock turns with the day and the month. The turtle trader's day goes
+    /// by the weekday, and Cranny's set by the calendar's month (data/events.yaml).
+    /// Corruxion's visit is worn and fills slot 2 on its Saturdays. It doesn't on 2026-12-05,
+    /// whose slot 2 is the bonus weekend's.
     #[test]
-    fn the_merchants_stock_turns_with_the_day_and_the_month() {
+    fn merchant_stock_rotates() {
         let (oct_1, oct_21, nov_1) = (at(2026, 10, 1), at(2026, 10, 21), at(2026, 11, 1));
         let fluxion = event(
             FEATURE,
@@ -1151,12 +1103,13 @@ mod tests {
         }
     }
 
-    /// The calendar's events join a schedule captured on 2026-10-21 as the weeks pass: the
-    /// yearly events and the week's bonus in f1 while on and in f2 after, the event's and the
-    /// week's Welcome features in slots 1 and 3, the free listing fee from the captured
-    /// `auctionlistingfee_free`; off, none of them; and at the capture, the capture as it was.
+    /// The calendar's events join a schedule captured on 2026-10-21 as the weeks pass. The
+    /// yearly events and the week's bonus go in f1 while on and in f2 after, and the event's
+    /// and the week's Welcome features in slots 1 and 3. The free listing fee comes from the
+    /// captured `auctionlistingfee_free`. Off, none of them. At the capture, the capture as it
+    /// was.
     #[test]
-    fn the_calendar_adds_its_events_and_welcome_features() {
+    fn calendar_adds_events() {
         let (oct_19, oct_20, oct_26) = (at(2026, 10, 19), at(2026, 10, 20), at(2026, 10, 26));
         let (nov_3, sep_1, dec_1) = (at(2026, 11, 3), at(2026, 9, 1), at(2026, 12, 1));
         let feature = |id, window| event(FEATURE, id, window, "ui/events/x.dds");

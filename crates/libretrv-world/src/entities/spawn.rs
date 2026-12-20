@@ -21,7 +21,7 @@ use crate::mobs::parts::Parts;
 use crate::mobs::{Mind, MobSeed, MobView};
 use crate::stats::STAT_COUNT;
 
-/// What kind of birth a spawn is, which says which stores it may fill (module docs). Its caller
+/// What kind of birth a spawn is, which says which stores it may fill. Its caller
 /// resolves what the birth carries.
 pub(crate) enum Birth<'a> {
     /// An ability entity's: its prefab, the spawn asked for, the stats it inherits, a fuse's sheet,
@@ -115,7 +115,7 @@ impl Entities {
             || (self.is_summon(holder) && root_of(self, caster) == root_of(self, holder))
     }
 
-    /// Fills the stores of the entity `id`, drawn by the caller, as `birth` says (module docs): no
+    /// Fills the stores of the entity `id`, drawn by the caller, as `birth` says: no
     /// id drawn, no one told.
     pub(crate) fn spawn(&mut self, id: EntityId, birth: Birth<'_>) {
         match birth {
@@ -307,11 +307,11 @@ impl Entities {
                 } else if spawn.velocity != [0.0; 3] {
                     self.fall.insert(id, Fall::new(prefab, spawn));
                 }
-                // One that neither flies nor blasts goes at its spawner's f8 where that is set, in
-                // place of its 0x142 (OBSERVED 103-463 capture: the Dreadnought's burns
-                // at their f8's 30 s against their 0x142's 20, 8 of 8, its ring at its f8's 10
-                // against 15, 3 of 3; the first-timer reading of the exe does not hold, why
-                // UNKNOWN), else a mob's chain's at its held end, a blast that stays among them.
+                // One that neither flies nor blasts goes at its spawner's f8 where that's set, in
+                // place of its 0x142. The Dreadnought's burns go at their f8's 30 s, not their
+                // 0x142's 20, and its ring at 10, not 15. The exe's first-timer reading doesn't
+                // match this, for an unknown reason. Where f8 isn't set, a mob's chain's goes at
+                // its held end, a blast that stays among them.
                 let removes = prefab
                     .explosion
                     .as_deref()
@@ -332,7 +332,7 @@ impl Entities {
     }
 
     /// The 0x216 of `id`, born of `prefab` cast by `caster`: its hide, set in its caster's flags or
-    /// its own as its f2 says. Its owner is the one `owner` holds, its caster, not the root (ours).
+    /// its own as its f2 says. Its owner is the one `owner` holds, its caster, not the root.
     fn hides(&mut self, id: EntityId, prefab: &Prefab, caster: EntityId) {
         if let Some(own) = prefab.holder_hide.filter(|own| own.hide.hides) {
             let on = if own.owners { caster } else { id };

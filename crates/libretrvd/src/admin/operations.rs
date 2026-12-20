@@ -1,4 +1,4 @@
-//! The admin methods of operations (ours): `server.reload` (`crate::reload`), an account's
+//! The admin methods of operations: `server.reload` (`crate::reload`), an account's
 //! snapshots, restore, export and erasure (`libretrv_store::operations`), its economy flow
 //! (`libretrv_store::Ledger`), the finished trades and the gift to every account.
 
@@ -251,7 +251,7 @@ impl Backend {
     }
 
     /// `claims.grant_all`: one ad-hoc claim of the stacks for every allowed account, expiring
-    /// after the days, stored in one transaction and audited once; the players in a world see it
+    /// after the days, stored in one transaction and audited once. The players in a world see it
     /// at once, the others at their next login until it expires.
     pub(super) async fn grant_all(
         &self,

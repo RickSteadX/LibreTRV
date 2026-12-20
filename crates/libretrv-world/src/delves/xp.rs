@@ -1,18 +1,4 @@
-//! The experience a delve pays (D3c; plan D3c "XP", gap-2-3 §1, gap-2-8 §1).
-//!
-//! Each amount is the official one ([`XpData`], data/delves/run.yaml), granted as a fixed mob's or
-//! a quest's is (`Sim::fixed_experience`: times the player's boosts, divided by tuning.yaml's
-//! `xp.slowdown`, ours):
-//!
-//! - a path kill (`kill`, from `Registry::settle_deaths`): floor(the prefab's 0x4E f11 × run.yaml's
-//!   `xp.kill[zone]`) plus a bonus drawn per kill and sharer, the zone the tier
-//!   region's planned level; a prefab with no 0x4E gives none, nor a kill without credit;
-//! - a boss's kill (the tier's boss, the same death): the zone's row of `boss`, geometric between
-//!   the rows;
-//! - the path's end (`path_end`, `hooks::on_postpath`): `share` × the class's experience to its
-//!   next level, its Paragon step at the cap, from zone `zone_from` up.
-//!
-//! The host tells a batch's grants in one own 0x14, after the last (`WorldHost::route_gains`).
+//! The experience a delve pays.
 
 use std::collections::BTreeMap;
 
@@ -32,7 +18,7 @@ pub struct XpData {
     pub kill: [u32; 16],
     /// By zone level, each bonus a path kill may draw and its share; the rest draw none.
     pub kill_bonus: BTreeMap<u32, BTreeMap<u32, f64>>,
-    /// A boss's kill at the zone levels seen.
+    /// A boss's kill at the captured zone levels.
     pub boss: BTreeMap<u32, f64>,
     /// The path's end.
     pub path_end: PathEnd,
@@ -66,7 +52,7 @@ impl XpData {
         0
     }
 
-    /// A path kill's experience: floor(`share` × `kill`) plus the bonus `roll` draws at `zone`.
+    /// A path kill's experience: floor(`share` * `kill`) plus the bonus `roll` draws at `zone`.
     #[must_use]
     pub fn path_kill(&self, share: f32, kill: u32, zone: u32, roll: f64) -> u32 {
         let base = (f64::from(share) * f64::from(kill)).floor().max(0.0) as u32;
@@ -114,7 +100,7 @@ fn data() -> &'static XpData {
 }
 
 /// The official experience `sharer`'s player gets of the kill of `mob`, of prefab `prefab`, at
-/// zone `zone` (module docs): a tier's boss's row, else a path kill's; 0 for a prefab without a
+/// zone `zone`: a tier's boss's row, else a path kill's; 0 for a prefab without a
 /// 0x4E.
 #[must_use]
 pub fn official_kill(
@@ -158,7 +144,7 @@ pub(crate) fn kill(
 }
 
 /// Tier `n`'s path ended: each player present gets the path end's grant at the tier's zone
-/// level (module docs); nothing below `zone_from`.
+/// level; nothing below `zone_from`.
 pub(crate) fn path_end(instance: &mut Instance, n: u32) -> Vec<Outgoing> {
     let Some(plan) = super::plan::plan_of(instance, n) else {
         return Vec::new();

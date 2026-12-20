@@ -1,20 +1,6 @@
 //! `server.reload` (`trvctl server reload`, and SIGHUP): trvd.yaml and the world data files read
-//! again without a restart, and a patched client let in. Ours throughout.
-//!
-//! - trvd.yaml is read and checked whole; one that does not load changes nothing. Of its keys that
-//!   changed, `LIVE`'s take effect at once; every other is reported as taking a restart, at each
-//!   reload until one.
-//! - The data files of `world.data_dir` ([`Data::FILES`], the built-in one for each it lacks) are
-//!   read again. When one changed, all are parsed together, and they must keep the running roster
-//!   of mobs (names and prefabs, in order: the mob ids every world and spawn layer holds). The new
-//!   data goes to trvd's own reads, to the registry of every host and to the recipe of the world
-//!   threads made from now on; a running world keeps the data it was made with until it ends.
-//!   What the install's tables took from the data at start (the flask cooldowns, the prefabs the
-//!   worlds load) stays until a restart.
-//! - The client build: the install is fingerprinted again, and a new build gets its protocol
-//!   profile, its version check and its framing keys for the connections made from now on; the
-//!   admins online are told. The install's content stays as it was loaded: it takes a restart.
-//!   `serve` looks at the install's manifest every `PATCH_CHECK` as well.
+//! again without a restart, and a patched client let in. All of it is trvd's design, not a copy
+//! of the official server.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -35,7 +21,7 @@ use crate::server::Shared;
 use crate::store_actor::WorldHandle;
 use crate::world::host::WorldHost;
 
-/// trvd.yaml's keys a reload applies at once (ours); every other takes a restart.
+/// trvd.yaml's keys a reload applies at once; every other takes a restart.
 pub(crate) const LIVE: [&str; 5] = [
     "access.allowed_cidrs",
     "admin.chat_accounts",
@@ -44,7 +30,7 @@ pub(crate) const LIVE: [&str; 5] = [
     "world.data_dir",
 ];
 
-/// How often [`serve`] reads the install's manifest for a patch (ours).
+/// How often [`serve`] reads the install's manifest for a patch.
 pub(crate) const PATCH_CHECK: Duration = Duration::from_secs(60);
 
 /// A value a reload may swap; readers take the one current.
@@ -174,10 +160,6 @@ impl Reloader {
 }
 
 /// The texts of [`Data::FILES`] in `dir`, the built-in one for each it lacks (all without one).
-///
-/// # Errors
-///
-/// A file that cannot be read, named.
 pub(crate) fn read_texts(dir: Option<&Path>) -> Result<BTreeMap<&'static str, String>, String> {
     let mut texts = BTreeMap::new();
     for file in Data::FILES {
@@ -227,10 +209,6 @@ fn with_data(content: &WorldContent, data: Data) -> WorldContent {
 }
 
 /// `content` with the data of `dir` at start, and the texts it was read from.
-///
-/// # Errors
-///
-/// A file that cannot be read or parsed, or a roster of mobs that is not the built-in one.
 pub(crate) fn data_at_start(
     content: Arc<WorldContent>,
     dir: Option<&Path>,
@@ -371,11 +349,6 @@ fn let_in(
 }
 
 /// Reads trvd.yaml, the data files and the install again and applies what may change live.
-///
-/// # Errors
-///
-/// Why nothing changed: trvd.yaml does not load, a data file cannot be read or parsed, or its
-/// roster of mobs is not the running one.
 pub(crate) async fn reload(shared: &Shared) -> Result<ReloadReport, String> {
     let reloader = &shared.reload;
     let mut state = reloader.state.lock().await;
@@ -598,7 +571,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_changed_keys_are_named_by_section_and_key() {
+    fn names_changed_keys() {
         let old: Value = serde_norway::from_str("a: {x: 1, y: [2]}\nb: {z: true}\n").unwrap();
         let new: Value = serde_norway::from_str("a: {x: 1, y: [3]}\nc: {w: 0}\n").unwrap();
         assert_eq!(changed_keys(&old, &new), ["a.y", "b.z", "c.w"]);

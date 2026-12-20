@@ -1,16 +1,15 @@
-# The Public Delve Queue (D8): its sign, its matchmaker and the timing of its frames. One owner (D8). Marks per
-# value: FACT (exe, install) | OBSERVED (the 2026-12-08 capture, client 103-475, run 4, one solo sample) |
-# INFERRED | ours.
-src: public-queue.md §3-§7 and §11, gap-1-9 §2, gap-2-4 §6, plan §3 Q4 and Q5 defaults
+# The Public Delve Queue: its sign, its matchmaker and the timing of its frames. The comment beside a value says where it comes from (the
+# capture: client 103-475, run 4, one solo sample).
+src: the delve capture (client 103-475, run 4, one solo sample); the rest chosen here
 
-sign: placeable/matchmaker_delve_public_interactive  # OBSERVED the hub's sign (public-queue §3)
-effect: abilities/delve/player_queued    # OBSERVED the queued player's 0x102 f2 effect; the twin _public unused
-tick_ms: 1000                # ours: the matchmaker's pass (plan §3 Q4 default)
-launch_after_s: 90           # INFERRED one sample, 90.95 s from queued to removed (plan §3 Q4 default: 90 s)
-cap: 8                       # FACT lang $EnterWorldFail_FullDelve "locked to 8 players"; OBSERVED NM_WORLD_INFO f7 8
-# A group's start lies round(depths·(n − 1)/over) depths under its score, n its members: ours (plan D8, gap-2-2 §1.4).
+sign: placeable/matchmaker_delve_public_interactive  # Seen the hub's sign
+effect: abilities/delve/player_queued    # Seen the queued player's 0x102 f2 effect; the twin _public unused
+tick_ms: 1000                # the matchmaker's pass
+launch_after_s: 90           # Inferred one sample, 90.95 s from queued to removed; 90 s chosen here
+cap: 8                       # Lang $EnterWorldFail_FullDelve "locked to 8 players"
+# A group's start lies round(depths * (n - 1)/over) depths under its score, n its members.
 group_offset: {depths: 15, over: 7}
-join_reply_ms: 316           # OBSERVED the queued frame after the sign's begin (1 of 1); the leave's too (ours)
-removal_after_info_ms: [41, 80]       # OBSERVED $Delve_WorldGenerating to the removal frame (4 of 4: 80, 66, 41, 80)
-transfer_after_removal_ms: [1700, 2100]  # OBSERVED the removal to WORLD_TRANSFER, 1.74-2.12 s (4 of 4), rounded
-effect_life_s: 3600          # FACT the effect's 0x3c6 f4; INFERRED a queue lasts at most that long
+join_reply_ms: 316           # Seen the queued frame after the sign's begin (1 of 1); the leave's too
+removal_after_info_ms: [41, 80]       # Seen $Delve_WorldGenerating to the removal frame (4 of 4: 80, 66, 41, 80)
+transfer_after_removal_ms: [1700, 2100]  # Seen the removal to WORLD_TRANSFER, 1.74-2.12 s (4 of 4), rounded
+effect_life_s: 3600          # The effect's 0x3c6 f4

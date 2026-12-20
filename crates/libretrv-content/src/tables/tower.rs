@@ -1,13 +1,5 @@
-//! The Shadow Tower's floor sets, `prefabs/tower/floor_sets.binfab` (FACT, the same decode in
+//! The Shadow Tower's floor sets, `prefabs/tower/floor_sets.binfab` (the same decode in
 //! 103-455, 103-457 and 103-459; the exe loads it as `TowerFloorSetData`).
-//!
-//! The root's field 0 maps each set to `{0: its floors' scenarios, 1: [{0: its boss scenario, 1:
-//! the boss's name key}], 2: its difficulties, Normal, Hard and Ultra}`, each difficulty `{0: the
-//! flux, 1: a level, 2: [], 3: [a world tag], 4: a level, 5: a leaderboard icon, 6: a portrait}`.
-//! INFERRED: field 0 is what opening the floor costs, fields 1 and 4 are zone levels, and the
-//! world tag is the one the Titans' abilities check. The root's field 1 maps a delve vault's index
-//! in its week, 0 to 5, to `{0: [{0: [{0: count, 1: item}…]}, {0: []}, {0: []}]}`: the vault's fixed
-//! part, the first list's items (FACT the file; OBSERVED rows 0-2 item for item, gap-2-8 §6.1).
 
 use serde::Serialize;
 
@@ -74,7 +66,7 @@ fn level(entry: &Object<'_>) -> FloorLevel {
     }
 }
 
-/// The root's field 1 (module docs): each index's first list, in key order.
+/// The root's field 1: each index's first list, in key order.
 fn vaults(root: &Object<'_>) -> Vec<Vec<(String, i64)>> {
     let Some(Value::Map { entries, .. }) = root.get(1) else {
         return Vec::new();
@@ -132,10 +124,6 @@ impl FloorSets {
     }
 
     /// Reads [`FLOOR_SETS_PATH`]; no set when the file does not parse.
-    ///
-    /// # Errors
-    ///
-    /// [`Error`] when the file is missing or cannot be read.
     pub fn load(install: &Install) -> Result<Self, Error> {
         Ok(Self::parse(&install.read(FLOOR_SETS_PATH)?).unwrap_or_default())
     }

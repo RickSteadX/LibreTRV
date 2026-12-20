@@ -1,27 +1,4 @@
-//! Puppets: players trvd runs itself, for testing a world without a game client.
-//!
-//! A puppet enters a world through the world host like a real player ([`super::host::WorldHost`]):
-//! it has an account, an entity, a position in libretrv-world and an outbox, so mobs see it, chase it
-//! and hit it, and its strikes go through the same [`super::host::Strike`] path as a client's.
-//! What the host sends it is read as a client would read it, and kept as a [`PuppetStatus`]:
-//! message counts by name, its health, the mobs it was shown and what became of them, and the hits
-//! it dealt and took. A mob's AI state is read from its updates through libretrv-entity's reader, as
-//! libretrv-world names the states ([`mob_state`]). The admin endpoint drives it (`trvctl puppet
-//! ...`, [`PuppetAction`]).
-//!
-//! A puppet is hidden by default: the real players of its world are not told of it, so a test
-//! never shows them a player entity trvd builds (the others' view of it,
-//! [`crate::world::content::HubEntry::others_entity`]). A visible one is shown and moves for them
-//! like another player, under its `puppet.add` name when given, else its account's display name,
-//! with the ability ids trvd gives it as it gives a client's own entity.
-//!
-//! Its chat lines (`say`) go to the real players it is shown to on their AS connections
-//! ([`crate::sessions::Session::post_line`]) as a player's line ([`protocol::player_line`]); on the
-//! say channel their clients show it over the puppet's head when they are within 40 blocks of it,
-//! and do not show it at all otherwise (FACT, the client's chat handler). A line is never logged.
-//!
-//! A puppet's account must be an allowed local account that is not in a world. Puppets live in
-//! trvd's memory only and end with it.
+//! Puppets: players that trvd runs itself, for testing a world without a game client.
 
 use std::collections::{BTreeMap, HashMap};
 use std::fmt;
@@ -65,106 +42,103 @@ use crate::world::classes::CLASS_NUMBERS;
 /// 1), so the two never meet in the world host.
 const SESSION_BASE: u64 = 1 << 48;
 
-/// Most puppets trvd runs at once; ours.
+/// Most puppets trvd runs at once.
 pub(crate) const MAX_PUPPETS: usize = 8;
 
-/// How often a puppet acts: steers its walker, swings, looks for its target; ours.
+/// How often a puppet acts: steers its walker, swings, looks for its target.
 const DRIVE: Duration = Duration::from_millis(50);
 
 /// How often a moving puppet tells the world where it is: the real client's `MovementUpdate`
-/// cadence, 5 a second (OBSERVED, s1-gameplay-messages section 3.1).
+/// cadence, 5 a second.
 const MOVE_PERIOD: Duration = Duration::from_millis(200);
 
-/// A puppet's walking speed, in blocks per second: the speed the others' clients move a player of
-/// trvd's base stats at from its relayed movement keys, its MovementSpeed (stat 8, 80) × 0.1
-/// (FACT, `FUN_140775c10`, and `FUN_1408f8eb0`, which smooths a position correction over
-/// `error / (1.5 × max(5, stat 8 × 0.1))` seconds; mobs of stat 68 chased at the 6.8 OBSERVED in
-/// S1).
+/// A puppet's walking speed, in blocks per second. It's the speed the others' clients move a
+/// player of trvd's base stats at from its relayed movement keys. That's its MovementSpeed (stat
+/// 8, 80) * 0.1 (`FUN_140775c10`). `FUN_1408f8eb0` smooths a position correction over `error /
+/// (1.5 * max(5, stat 8 * 0.1))` seconds. Mobs of stat 68 chase at 6.8, as in S1.
 const WALK_SPEED: f32 = 8.0;
 
-/// A fighting or following puppet stops this near its target, in blocks; ours, inside the swing's
+/// A fighting or following puppet stops this near its target, in blocks, inside the swing's
 /// 3-block reach ([`host::SWING_REACH`]).
 const CLOSE_IN: f32 = 1.8;
 
 /// A following puppet that stands sets off again only when its target is this much further than
-/// [`CLOSE_IN`], in blocks; ours: a small step of the target is not followed, as a player would
+/// [`CLOSE_IN`], in blocks; a small step of the target is not followed, as a player would
 /// not.
 const FOLLOW_SLACK: f32 = 1.2;
 
 /// A fighting puppet that stands walks to its mob again when the mob is this much further than
-/// [`CLOSE_IN`], in blocks; ours.
+/// [`CLOSE_IN`], in blocks.
 const FIGHT_SLACK: f32 = 0.5;
 
-/// A walking or wandering puppet sets off for a goal this far away or more, in blocks; ours.
+/// A walking or wandering puppet sets off for a goal this far away or more, in blocks.
 const ARRIVED: f32 = 0.3;
 
 /// A puppet that stands turns toward the player it follows when the player is this far off its
-/// facing, in radians (30°); ours.
+/// facing, in radians (30 degrees).
 const FACE_SLACK: f32 = std::f32::consts::FRAC_PI_6;
 
-/// A fighting puppet seeks mobs this near, in blocks; ours.
+/// A fighting puppet seeks mobs this near, in blocks.
 const FIGHT_RANGE: f32 = 40.0;
 
-/// A shot leaves this high above the puppet's feet, in blocks; ours.
+/// A shot leaves this high above the puppet's feet, in blocks.
 const SHOT_HEIGHT: f32 = 1.5;
 
-/// A summon used by path without an aim aims this far ahead of the puppet, in blocks; ours.
+/// A summon used by path without an aim aims this far ahead of the puppet, in blocks.
 const AIM_AHEAD: f32 = 5.0;
 
 /// How far a puppet's charge (a 0x78 of movement 0) moves it each [`RUSH_PERIOD`] after its End,
-/// in blocks, a `MovementUpdate` each; ours, 15 blocks a second, as no capture shows a charge's
+/// in blocks, a `MovementUpdate` each, 15 blocks a second, as no capture shows a charge's
 /// pace yet.
 const RUSH_STRIDE: f32 = 1.5;
 
-/// How often a puppet's charge moves it ([`RUSH_STRIDE`]); ours.
+/// How often a puppet's charge moves it ([`RUSH_STRIDE`]).
 const RUSH_PERIOD: Duration = Duration::from_millis(100);
 
 /// How long a ridden use waits for its copy's first move ([`Puppet::ride`]): a grapple's 0.5 s for
-/// its origin and 1 s for its bite, and a tick; ours.
+/// its origin and 1 s for its bite, and a tick.
 const RIDE_WAIT: Duration = Duration::from_millis(1_600);
 
-/// How many still polls of its copy end a ride ([`Puppet::ride`]); ours.
+/// How many still polls of its copy end a ride ([`Puppet::ride`]).
 const RIDE_REST: u32 = 4;
 
-/// The longest a puppet rides ([`Puppet::ride`]): a leap's 5 s and a little more; ours.
+/// The longest a puppet rides ([`Puppet::ride`]): a leap's 5 s and a little more.
 const RIDE_LONGEST: Duration = Duration::from_secs(6);
 
-/// How long a puppet holds a channel's key (0x184) used by path before its End; ours, clear of the
+/// How long a puppet holds a channel's key (0x184) used by path before its End, clear of the
 /// Dracolyte's flame ticks at either rate (0.25 s and 0.2 s from 0.2 s).
 const CHANNEL_HOLD: Duration = Duration::from_millis(1_100);
 
-/// The barrel of a shooter's `SetProjectileOrigin` (OBSERVED: 2 in 116 of 116 of the ice mage's,
-/// docs/research/abilities-icemage.md section 3.3).
+/// The barrel of a shooter's `SetProjectileOrigin` (2 for the ice mage's).
 const BARREL: i64 = 2;
 
-/// Most message names a puppet counts; more are counted as `(other)`; ours.
+/// Most message names a puppet counts; more are counted as `(other)`.
 const MAX_NAMES: usize = 256;
 
-/// Commands waiting for a puppet; ours.
+/// Commands waiting for a puppet.
 const COMMANDS: usize = 8;
 
-/// How long the others are shown a puppet's ability or shot before its `EndInteraction`; ours,
-/// within the official holds of 0.02 to 12.6 s (s7-net-events section 7.1).
+/// How long the others are shown a puppet's ability or shot before its `EndInteraction`,
+/// within the official holds of 0.02 to 12.6 s.
 const ABILITY_SHOWN: Duration = Duration::from_millis(300);
 
 /// How long after a jump's begin its `EndJumpWithId` goes out: the key's release, a median of
-/// 160 ms in S1 (OBSERVED, s7-net-events section 6).
+/// 160 ms in S1.
 const JUMP_KEY: Duration = Duration::from_millis(160);
 
-/// The movement keys of walking forward, bit 0 of `SetInput`'s keys (OBSERVED, s7-net-events
-/// section 5.3).
+/// The movement keys of walking forward, bit 0 of `SetInput`'s keys.
 const FORWARD: i64 = 1;
 
-/// The key of the basic attack held down, bit 4 of `SetInput`'s keys: the official server relayed
-/// it to the others with the attacker's input, rising with each relayed `BeginInteraction` of a
-/// held attack (58 of 58) and falling mostly with its `EndInteraction` (OBSERVED in capture c1,
-/// s7-net-events section 3.5); the others' clients swing the attacker from it.
+/// The key of the basic attack held down, bit 4 of `SetInput`'s keys. The official server relays
+/// it to the others with the attacker's input. It rises with each relayed `BeginInteraction` of a
+/// held attack and falls mostly with its `EndInteraction`. The others' clients swing the attacker
+/// from it.
 const ATTACK_KEY: i64 = 16;
 
-/// How often a dead puppet asks to respawn once it may; ours.
+/// How often a dead puppet asks to respawn once it may.
 const RESPAWN_RETRY: Duration = Duration::from_millis(500);
 
-/// Shortest and longest rest between two legs of a wander, in milliseconds; ours.
+/// Shortest and longest rest between two legs of a wander, in milliseconds.
 const WANDER_REST_MS: (u64, u64) = (1_000, 3_500);
 
 /// What `puppet.add` asks for.
@@ -215,7 +189,7 @@ enum Command {
 }
 
 impl Puppets {
-    /// Puts a puppet into its world (module docs) and reports it.
+    /// Puts a puppet into its world and reports it.
     pub(crate) async fn add(
         &self,
         shared: &Arc<Shared>,
@@ -532,7 +506,6 @@ struct Seen {
     dying: bool,
     /// Its AI state from its last state update, if one came ([`mob_state`]).
     state: Option<MobState>,
-    /// Whether this puppet hit it.
     hit: bool,
 }
 
@@ -552,8 +525,8 @@ impl Seen {
 }
 
 /// The AI state that a `WORLD_ENTITY_UPDATE` shows of the mob it names, read as a client reads it
-/// through libretrv-entity's reader ([`UpdateView`]), as libretrv-world names the states (OBSERVED forms,
-/// s8-mob-motion section 3.3); `None` for any other message.
+/// through libretrv-entity's reader ([`UpdateView`]), as libretrv-world names the states (seen
+/// forms); `None` for any other message.
 fn mob_state(message: &RawMessage) -> Option<(u64, MobState)> {
     if message.type_id != wire::WorldEntityUpdate::TYPE_ID {
         return None;
@@ -607,7 +580,7 @@ impl Carried {
     }
 }
 
-/// Longest a player is carried along its velocity without a new transform or velocity; ours, a
+/// Longest a player is carried along its velocity without a new transform or velocity, a
 /// little more than the host's transform period.
 const CARRY_LIMIT: Duration = Duration::from_millis(1500);
 
@@ -996,7 +969,7 @@ struct Routing {
     /// Its ability inbox, which the world host drains (`crate::world::inbox`).
     inbox: Option<Inbox>,
     /// Its last interaction counter: from 1, up by 1 with each use, as a client's on a world
-    /// connection (OBSERVED, s7-net-events section 3.4).
+    /// connection.
     counter: i64,
 }
 
@@ -1028,39 +1001,39 @@ enum UseRpc {
         origin: [f32; 3],
         direction: [f32; 3],
     },
-    /// A charged shooter's (0xBE): `SetProjectileOrigin (vec3f origin, vec3f direction)` (FACT
-    /// `FUN_1406432c0`), once the key has been held `hold`.
+    /// A charged shooter's (0xBE): `SetProjectileOrigin (vec3f origin, vec3f direction)`
+    /// (`FUN_1406432c0`), once the key has been held `hold`.
     Charged {
         origin: [f32; 3],
         direction: [f32; 3],
         hold: Duration,
     },
-    /// A channel's (0x184): none, its key held `hold` before the End (FACT, no 0x184 function
+    /// A channel's (0x184): none, its key held `hold` before the End (no 0x184 function
     /// sends).
     Held { hold: Duration },
     /// A familiar breath's (0x198): `SetProjectileOriginAndFire (vec3f origin, vec3f direction)`
-    /// (FACT `FUN_140658dc0`).
+    /// (`FUN_140658dc0`).
     Breath {
         origin: [f32; 3],
         direction: [f32; 3],
     },
     /// A charge's (a 0x78 of movement 0): `SetPositionTarget (vec3f target, vec3f position)` on
-    /// the dash (FACT `FUN_14075cb10`, mode 2), its line then walked ([`Puppet::rush`]).
+    /// the dash (`FUN_14075cb10`, mode 2), its line then walked ([`Puppet::rush`]).
     Rush {
         target: [f32; 3],
         position: [f32; 3],
     },
-    /// A blink's (0xE6): `SetDirection (vec3f direction)` on 115 (FACT `FUN_1407a4550`), its own
+    /// A blink's (0xE6): `SetDirection (vec3f direction)` on 115 (`FUN_1407a4550`), its own
     /// move then made to where the world's blink put it ([`Puppet::blink`]).
     Blink { direction: [f32; 3] },
     /// A grapple's (0x27C): `SetProjectileOrigin (vec3f origin, vec3f direction)` on 318 in its
-    /// release's frame (OBSERVED 3 of 3), then the pull ridden ([`Puppet::ride`]).
+    /// release's frame, then the pull ridden ([`Puppet::ride`]).
     Grapple {
         origin: [f32; 3],
         direction: [f32; 3],
     },
-    /// A leap's (a 0x78 of movement 2): a charge's `SetPositionTarget` alone (FACT
-    /// `FUN_14075c820`), then the flight ridden ([`Puppet::ride`]).
+    /// A leap's (a 0x78 of movement 2): a charge's `SetPositionTarget` alone
+    /// (`FUN_14075c820`), then the flight ridden ([`Puppet::ride`]).
     Leap {
         target: [f32; 3],
         position: [f32; 3],
@@ -1119,8 +1092,8 @@ impl Routing {
         self.actions.on_event(&context, name, params)
     }
 
-    /// Routes its client's `SetInput (f32 0, f32 yaw, int keys, f32 1, f32 0)` (OBSERVED,
-    /// s7-net-events section 5.3), so that its strikes go where it faces; the answer is dropped.
+    /// Routes its client's `SetInput (f32 0, f32 yaw, int keys, f32 1, f32 0)`,
+    /// so that its strikes go where it faces; the answer is dropped.
     fn face(&mut self, yaw: f32, keys: i64, objects: &ObjectCatalog, now: Instant) {
         let input = [
             Param::F32(0.0),
@@ -1208,8 +1181,8 @@ impl Routing {
 
 /// The events a real client sends for one use of the bar item `item` at `path` on interaction
 /// `counter`: `BeginOrQueueInteraction`, the RPC as `ReceiveItemRPCFromClient` on the component's
-/// index, then `EndOrQueueInteraction` (OBSERVED, s7-net-events sections 3.1, 7.1 and 9.1); a
-/// picker's with `VerifySlot` after the begin (OBSERVED).
+/// index, then `EndOrQueueInteraction`; a
+/// picker's with `VerifySlot` after the begin.
 fn use_events(
     item: i64,
     counter: i64,
@@ -1458,8 +1431,8 @@ impl Puppet {
         self.tell_position([0.0; 3], now);
     }
 
-    /// A drive while it is dead (it died at `at`): it does nothing, as a dead player cannot, and
-    /// once the data's `respawn_delay` (data/tuning.yaml's `combat`) has passed it asks to respawn
+    /// A drive while it is dead (it died at `at`). It does nothing, as a dead player cannot. Once
+    /// the data's `respawn_delay` (data/tuning.yaml's `combat`) has passed, it asks to respawn
     /// every [`RESPAWN_RETRY`], as a client's death screen does when its key is pressed.
     async fn dead(&mut self, at: Instant, now: Instant) {
         if !matches!(self.mode, Mode::Idle) {
@@ -1683,8 +1656,8 @@ impl Puppet {
     }
 
     /// `ability <path>`: the inputs of the ability `path` of its bar, or of what that picker plays
-    /// on its weapon ([`Played`]), aimed at `aim` or ahead, through the game connection's routing
-    /// ([`Routing`]); a note of the interaction, or why it was refused.
+    /// on its weapon ([`Played`]). They are aimed at `aim` or ahead, through the game connection's
+    /// routing ([`Routing`]). Returns a note of the interaction, or why it was refused.
     async fn use_ability(
         &mut self,
         path: &str,
@@ -1830,7 +1803,7 @@ impl Puppet {
         }
     }
 
-    /// Says `text` to the real players it is shown to (module docs); a note of how many.
+    /// Says `text` to the real players it is shown to; a note of how many.
     async fn say(&self, text: &str, world: bool) -> Result<String, String> {
         let session = self.session;
         let listeners = self
@@ -2198,7 +2171,7 @@ impl Puppet {
 
     /// Shows the others its new inputs at once, in one frame ([`Puppet::send`]): a new facing as
     /// `SetRotationLocal`, forward as its movement keys, and a jump as a client's is relayed, its
-    /// rise to the world at once (OBSERVED, docs/research/s10-remote-player-motion.md section 5.1).
+    /// rise to the world at once.
     fn send_inputs(&mut self, inputs: Inputs) {
         if let Some(forward) = inputs.forward {
             self.move_keys = if forward { FORWARD } else { 0 };
@@ -2299,7 +2272,7 @@ mod tests {
 
     /// Every emote the admin API names has the client's `StartEmote` number, 10 for the bow.
     #[test]
-    fn every_admin_emote_has_the_clients_number() {
+    fn admin_emotes_match_client() {
         assert_eq!(emote_number(libretrv_admin::Emote::Bow), 10);
         for emote in libretrv_admin::Emote::ALL {
             assert_ne!(emote_number(emote), 0, "{emote}");
@@ -2308,7 +2281,7 @@ mod tests {
 
     /// An ability by path is routed as a client's inputs, one counter a use.
     #[test]
-    fn an_ability_by_path_is_routed_as_a_clients_inputs_on_one_counter() {
+    fn path_ability_routes_like_client() {
         use libretrv_world::abilities::AbilityInput;
         use libretrv_world::ability_entities::ShotHit;
         const SHARDS: &str = "abilities/test/engine_shards";
@@ -2427,7 +2400,7 @@ mod tests {
     /// A picker's use as a client sends it: the begin and `VerifySlot` name the picker, the RPC its
     /// own item on the fan's component, the end what it plays.
     #[test]
-    fn a_pickers_use_names_the_picker_then_what_it_plays() {
+    fn picker_use_names_picker_first() {
         let played = Played {
             path: "abilities/test/fan".to_owned(),
             item: 7,
@@ -2451,7 +2424,7 @@ mod tests {
     }
 
     #[test]
-    fn a_puppet_carries_a_player_along_its_velocity_on_the_ground() {
+    fn puppet_carries_player_on_ground() {
         let start = Instant::now();
         let mut view = View::new([0.0; 3], 1000.0);
         view.perceive(
@@ -2478,7 +2451,7 @@ mod tests {
     }
 
     #[test]
-    fn a_puppet_reads_a_mobs_ai_state_as_trv_world_names_it() {
+    fn puppet_reads_mob_ai_state() {
         let data = libretrv_world::data::Data::builtin();
         let now = Instant::now();
         let mut view = View::new([0.0; 3], 1000.0);

@@ -1,10 +1,8 @@
-//! The rested pool's host side (`libretrv_world::rested`, data/tuning.yaml `xp.rested`): each
+//! The rested pool's host side (`libretrv_world::rested`, data/tuning.yaml `xp.rested`). Each
 //! member holds its account's pool ([`Pool`]), read at the join from its profile's `extra`
-//! ([`RESTED_KEY`]) and refilled by the time away when the join begins a new login, drained at
-//! each think while its world is of no paused kind, and kept at its leave and at each step. A
-//! step's change sets its modifier ([`Granted::Rested`]), told as a restat, and its texts
-//! (`WORLD_LOCALIZED_NOTICE`); the pool's effect shows from the join, or an admin's set, to the
-//! pool's end, and goes when it is spent.
+//! ([`RESTED_KEY`]). It is refilled by the time away when the join begins a new login. It is
+//! drained at each think while its world is of no paused kind, and kept at its leave and at
+//! each step.
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -59,7 +57,7 @@ pub(crate) struct RestedShown {
 
 impl WorldHost {
     /// The pool of `account` joining `world` at `now` in the login `login`, and the modifiers its
-    /// seed takes (module docs): a new account's full, a new login's refilled by the time away.
+    /// seed takes: a new account's full, a new login's refilled by the time away.
     pub(super) fn rested_at_join(
         &self,
         store: &mut Store,
@@ -154,8 +152,8 @@ impl WorldHost {
     }
 
     /// Gives `session`'s player the step its pool pays at `now`: its modifier, its texts while it
-    /// pays, its effect when it starts to pay or `reshow` (a new end), the effect gone when it
-    /// pays no more; and keeps the pool.
+    /// pays, its effect when it starts to pay or `reshow` (a new end). The effect is gone when it
+    /// pays no more. It also keeps the pool.
     fn restep(&mut self, store: &mut Store, session: SessionId, now: Instant, reshow: bool) {
         let content = Arc::clone(self.registry.content());
         let rested = &content.data.tuning().xp.rested;
@@ -221,10 +219,6 @@ impl WorldHost {
 
     /// An admin's `rested.set` of `account`'s pool: with `minutes`, set to that much at most
     /// full, kept, and shown at once to its player in a world. Returns the pool.
-    ///
-    /// # Errors
-    ///
-    /// The store's, when the pool of an account in no world cannot be kept.
     pub(crate) fn set_rested(
         &mut self,
         store: &mut Store,

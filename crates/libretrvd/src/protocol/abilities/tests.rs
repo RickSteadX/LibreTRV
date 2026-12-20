@@ -51,7 +51,7 @@ fn numbers(obj: &Obj) -> Vec<u64> {
 }
 
 #[test]
-fn the_owners_energy_goes_as_an_int_on_the_health_component() {
+fn owner_energy_sent_as_int() {
     let (name, actor, component, params) = event(&set_combat_energy_local(OWN, -12));
     assert_eq!(
         (name.as_str(), actor, component),
@@ -61,7 +61,7 @@ fn the_owners_energy_goes_as_an_int_on_the_health_component() {
 }
 
 #[test]
-fn a_cooldown_starts_whole_ticks_by_its_time_left_and_ends_by_its_path() {
+fn cooldown_ticks_and_ends() {
     let started = CooldownEntry {
         path: "abilities/zq/made_up_ward",
         duration: 12.0,
@@ -181,7 +181,7 @@ fn reference(change: &Change) -> (String, i64, Vec<(u64, Vec<u8>)>) {
 }
 
 #[test]
-fn an_effect_is_added_as_a_prefab_reference_with_its_overrides() {
+fn effect_added_as_prefab_ref() {
     let stun = EffectAdd {
         id: 0x0002_0002,
         prefab: "abilities/zq/made_up_stun",
@@ -278,7 +278,7 @@ fn an_effect_is_added_as_a_prefab_reference_with_its_overrides() {
 }
 
 #[test]
-fn a_refresh_patches_the_effect_in_place_and_names_it_in_its_rpc() {
+fn refresh_patches_effect_in_place() {
     let message = effects_update(
         MOB,
         &[
@@ -359,7 +359,7 @@ fn a_refresh_patches_the_effect_in_place_and_names_it_in_its_rpc() {
 }
 
 #[test]
-fn an_effect_whose_component_lacks_a_field_of_its_form_is_refused() {
+fn refuses_effect_missing_field() {
     // 0x110 has no section-1 f7, the next tick of a damage over time.
     let wrong = EffectAdd {
         next_tick: Some(1.0),
@@ -385,7 +385,7 @@ fn an_effect_whose_component_lacks_a_field_of_its_form_is_refused() {
 }
 
 #[test]
-fn modifiers_leave_their_defaults_out_and_carry_their_source() {
+fn modifiers_omit_defaults() {
     let stun = ModifierEntry {
         key: 4,
         stat: 8,
@@ -432,7 +432,7 @@ fn modifiers_leave_their_defaults_out_and_carry_their_source() {
 }
 
 #[test]
-fn a_mobs_sheet_carries_its_walking_slow_and_an_effects_snare_in_one_delta() {
+fn slow_and_snare_share_delta() {
     // The walking slow as the mob's sheet holds it: no source, its own flags.
     let walk = ModifierEntry {
         key: 0,
@@ -476,7 +476,7 @@ fn a_mobs_sheet_carries_its_walking_slow_and_an_effects_snare_in_one_delta() {
 }
 
 #[test]
-fn an_effects_hit_sends_the_effect_form_and_the_hit_window() {
+fn effect_hit_sends_window() {
     let (name, actor, component, params) = event(&effect_damage_received(MOB, OWN, false, 1));
     assert_eq!(
         (name.as_str(), actor, component),
@@ -491,7 +491,7 @@ fn an_effects_hit_sends_the_effect_form_and_the_hit_window() {
             Param::Int(1)
         ]
     );
-    // One cast by no one names its holder (OBSERVED S1, a bloom's death).
+    // One cast by no one names its holder (S1, a bloom's death).
     let (_, _, _, params) = event(&effect_damage_received(MOB, 0, true, 1));
     assert_eq!(params[1..3], [Param::Int64(0), Param::Int64(MOB as i64)]);
     let (name, actor, component, params) = event(&set_hit_invincibility(MOB));
@@ -503,7 +503,7 @@ fn an_effects_hit_sends_the_effect_form_and_the_hit_window() {
 }
 
 #[test]
-fn a_hit_that_took_nothing_is_on_damage_dealt_of_zero_alone() {
+fn empty_hit_deals_zero() {
     let (name, actor, component, params) = event(&nothing_dealt(OWN, MOB));
     assert_eq!(
         (name.as_str(), actor, component),
@@ -528,7 +528,7 @@ fn caster_stats() -> [f32; 47] {
 }
 
 #[test]
-fn an_icicle_spawns_in_form_a_with_its_flight_its_model_and_its_casters_stats() {
+fn icicle_spawns_in_form_a() {
     let stats = caster_stats();
     let icicle = AbilityEntitySpawn {
         entity: 0x0003_0001,
@@ -647,7 +647,7 @@ fn an_icicle_spawns_in_form_a_with_its_flight_its_model_and_its_casters_stats() 
 }
 
 #[test]
-fn an_explosion_names_its_caster_and_its_parent_and_an_impact_entity_holds_its_effects() {
+fn explosion_names_caster_and_parent() {
     let explosion = AbilityEntitySpawn {
         entity: 0x0003_0002,
         prefab: "abilities/zq/made_up_explosion",
@@ -682,7 +682,7 @@ fn an_explosion_names_its_caster_and_its_parent_and_an_impact_entity_holds_its_e
     assert_eq!(team.fields(0), [0, 2]);
     assert_eq!(team.get(0, 2), Some(Val::I64(MOB as i64)));
     // What a ring threw says its velocity, and one its prefab caps its birth in 0x162 f5, before
-    // its stats (OBSERVED, 14 cyclones).
+    // its stats (14 cyclones).
     let thrown = AbilityEntitySpawn {
         velocity: Some([1.0, 4.0, -2.0]),
         capped_at: Some(12.5),
@@ -724,7 +724,7 @@ fn an_explosion_names_its_caster_and_its_parent_and_an_impact_entity_holds_its_e
             (7, Change::Update(Val::F32(0.5)))
         ]
     );
-    // A fuse carries its health after its team (OBSERVED 2 of 2).
+    // A fuse carries its health after its team.
     let fuse = AbilityEntitySpawn {
         stats: None,
         parent: None,
@@ -828,7 +828,7 @@ fn an_explosion_names_its_caster_and_its_parent_and_an_impact_entity_holds_its_e
 }
 
 #[test]
-fn a_trap_s_fireball_spawns_with_its_life_and_mask_no_team_and_a_rotation_only_when_turned() {
+fn trap_fireball_spawn_form() {
     let fireball = AbilityEntitySpawn {
         entity: 0x0003_0004,
         prefab: "abilities/zq/made_up_trap_bullet",
@@ -881,7 +881,7 @@ fn a_trap_s_fireball_spawns_with_its_life_and_mask_no_team_and_a_rotation_only_w
 
 /// A spawn its spawner turns carries the whole rotation in 0x2E f6, an unturned one its yaw.
 #[test]
-fn a_spawn_its_spawner_turns_carries_the_whole_rotation_and_an_unturned_one_its_yaw() {
+fn turned_spawn_carries_rotation() {
     use libretrv_world::ability_entities::spawn_rotation;
     let f6 = |rotation: Option<[f32; 4]>| {
         let spear = AbilityEntitySpawn {

@@ -1,16 +1,5 @@
-//! The delve records' wire (D6c): the own 0x272's delve fields, at the entry and as a run writes
-//! them (OBSERVED runs 1, 2 and 4; gap-1-12 §7, rewards.md §8).
-//!
-//! - f2, the week's vault entries `{f0 the week's index, f1 its kind, f2 the heavy chest's boss
-//!   frame ms, f3 opened}`, each field at its default left out: appended after the ones the client
-//!   holds (the token `from<<4`), an open patched in place.
-//! - f3, f4 and f5, maps of `{f0 seconds, f1 depth, f2 ms}`: a new key inserted (op 1), a changed
-//!   one patched whole (op 2), the map's size in its count; a map whose week ended goes whole.
-//!
-//! The world's facts ([`RecordsPart`]) carry no component: the host keeps them
-//! (`world/host/delves/records.rs`), its karma in the lockbox's 0x2A4 (`protocol::karma_body`)
-//! and its Star Bar in 0x148 (`protocol::star_bar_update`). The own 0x2D4's trackers are not
-//! sent (`world/host/delves/records.rs`).
+//! The delve records' wire: the player's own 0x272's delve fields, at the entry and as a run writes
+//! them (runs 1, 2 and 4).
 
 use std::collections::BTreeMap;
 
@@ -20,7 +9,7 @@ use libretrv_world::EntityId;
 use libretrv_world::delves::records::RecordsPart;
 use libretrv_world::delves::store::{Best, DelveRecord, VaultEntry};
 
-/// The own entity's Shadow Tower and delve records (FACT, component 0x272, index 313).
+/// The own entity's Shadow Tower and delve records (component 0x272, index 313).
 pub const RECORDS_COMPONENT: u64 = 0x272;
 
 /// The component `part` writes, its wire and body: none, the host keeps the facts.
@@ -37,7 +26,7 @@ pub fn net(entity: EntityId, part: &RecordsPart) -> Option<RawMessage> {
     None
 }
 
-/// What the own 0x272 shows of an account's delves in a week: f2 to f5.
+/// What the player's own 0x272 shows of an account's delves in a week: f2 to f5.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Shown {
     /// f2.
@@ -78,11 +67,7 @@ impl Shown {
             && self.class.is_empty()
     }
 
-    /// Writes its fields into the own 0x272 `body`, the ones it holds.
-    ///
-    /// # Errors
-    ///
-    /// [`BuildError`] when a field does not fit the client's class, a bug here.
+    /// Writes its fields into the player's own 0x272 `body`, the ones it holds.
     pub fn put(&self, body: &mut Body) -> Result<(), BuildError> {
         if !self.vault.is_empty() {
             body.set(2, Val::List(self.vault.iter().map(vault_element).collect()))?;
@@ -101,11 +86,7 @@ impl Shown {
     }
 }
 
-/// The own 0x272 delta from `before` to `after` (module docs); `None` when nothing changed.
-///
-/// # Errors
-///
-/// [`BuildError`] when a field does not fit the client's class, a bug here.
+/// The own 0x272 delta from `before` to `after`; `None` when nothing changed.
 pub fn records_delta(before: &Shown, after: &Shown) -> Result<Option<Delta>, BuildError> {
     let mut delta = Delta::new(RECORDS_COMPONENT)?;
     let mut any = vault_delta(&mut delta, &before.vault, &after.vault)?;
@@ -176,7 +157,6 @@ fn map_delta(
     Ok(true)
 }
 
-/// A map whole.
 fn whole(map: &BTreeMap<u64, Best>) -> Val {
     Val::Map(
         map.iter()
@@ -185,7 +165,7 @@ fn whole(map: &BTreeMap<u64, Best>) -> Val {
     )
 }
 
-/// An f2 element, its fields at their defaults (f0 0, f3 false) left out (OBSERVED).
+/// An f2 element, its fields at their defaults (f0 0, f3 false) left out.
 fn vault_element(entry: &VaultEntry) -> Val {
     let mut element = Obj::new();
     if entry.index != 0 {
@@ -200,7 +180,7 @@ fn vault_element(entry: &VaultEntry) -> Val {
     Val::Obj(element)
 }
 
-/// An f3, f4 or f5 element: the seconds' f32 as the double (OBSERVED 267.905 → its f64).
+/// An f3, f4 or f5 element: the seconds' f32 as the double (267.905 -> its f64).
 fn best_element(best: &Best) -> Val {
     let element = Obj::new().with(0, Val::F64(f64::from(best.seconds)));
     let element = element.with(1, Val::Int(i64::from(best.depth)));

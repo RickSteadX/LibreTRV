@@ -1,8 +1,8 @@
-//! The fields the dragon paths are made of (survey-dragon 7.0): trvd's value-noise fractal
-//! ([`Term`], the survey's `V`, which its fits were made with), Voronoi facets ([`Facets`]),
-//! ridges and channels along a fractal's zero line ([`Ridges`], [`Channels`]), spikes and the
-//! cavern support pillars on lattices ([`Spikes`], [`Supports`]), and a noise ranked into shares
-//! of the plane ([`Ranked`]).
+//! The fields the dragon paths are made of. They are trvd's value-noise fractal ([`Term`], the
+//! survey's `V`, which its fits were made with) and Voronoi facets ([`Facets`]). Then come
+//! ridges and channels along a fractal's zero line ([`Ridges`], [`Channels`]), and spikes and
+//! the cavern support pillars on lattices ([`Spikes`], [`Supports`]). Last is a noise ranked
+//! into shares of the plane ([`Ranked`]).
 
 use serde::Deserialize;
 
@@ -12,7 +12,7 @@ use crate::adventure::shapes::toolbox::{contour, worley};
 use crate::worldgen::{mix, smoothstep};
 
 /// The most the quintic fade of trvd's value noise changes over a lattice step, times its range
-/// of 2: `2 · 30/16`.
+/// of 2: `2 * 30/16`.
 const FADE_SLOPE: f64 = 3.75;
 
 fn one() -> f64 {
@@ -71,7 +71,7 @@ impl Term {
 }
 
 /// A noise's values as shares of the plane: where it reads `r`, the noise lies lower on a share
-/// `r` of the plane (ours: so a row's shares are shares, not noise levels). Its cuts are a
+/// `r` of the plane (so a row's shares are shares, not noise levels). Its cuts are a
 /// sample of the noise drawn once, the same for every seed.
 #[derive(Debug, Clone)]
 pub(super) struct Ranked {
@@ -79,7 +79,7 @@ pub(super) struct Ranked {
     cuts: Vec<f64>,
 }
 
-/// The ranked sample's side and the seed it is drawn with (ours).
+/// The ranked sample's side and the seed it is drawn with.
 const RANK_SIDE: usize = 64;
 const RANK_SEED: u64 = 0xD5A6_4A4B_0000;
 
@@ -112,7 +112,7 @@ impl<'de> Deserialize<'de> for Ranked {
     }
 }
 
-/// Flat polygons with 1-block steps over a slow undulation (survey 4.1, 7.0): the cells of a
+/// Flat polygons with 1-block steps over a slow undulation: the cells of a
 /// jittered lattice of `cell` blocks, each at its feature point's `feature` and its own draw of
 /// `step`, plus the column's `contour` and `long` terms.
 #[derive(Debug, Clone, Copy, Deserialize)]
@@ -125,7 +125,7 @@ pub(super) struct Facets {
     long: Term,
 }
 
-/// The salts of the facets' lattice and terms (ours).
+/// The salts of the facets' lattice and terms.
 const FACETS: u64 = 0xD5A6_FAC0_0000;
 
 impl Facets {
@@ -151,7 +151,7 @@ impl Facets {
     }
 }
 
-/// Sharp-crested ridges (survey 4.2, 5.3, 7.0): `amp` blocks on a fractal's zero line, falling
+/// Sharp-crested ridges: `amp` blocks on a fractal's zero line, falling
 /// linearly to 0 at `half_width` blocks from it, where the gate's noise passes `threshold`
 /// (smoothed over `gate_width`).
 #[derive(Debug, Clone, Copy, Deserialize)]
@@ -165,7 +165,7 @@ pub(super) struct Ridges {
     gate_width: f64,
 }
 
-/// The salts of the ridges' fields (ours).
+/// The salts of the ridges' fields.
 const RIDGES: u64 = 0xD5A6_41D6_0000;
 
 impl Ridges {
@@ -182,9 +182,9 @@ impl Ridges {
     }
 }
 
-/// A network of channels (survey 3.2, 5.2, 7.0): within `half_width` blocks of either of two
-/// fractals' zero lines, the width moved by `widen` (a share of it) and `rough` (blocks), and
-/// none where the `gate`'s noise falls under its level (the network's open ends).
+/// A network of channels: within `half_width` blocks of either of two fractals' zero lines.
+/// The width is moved by `widen` (a share of it) and `rough` (blocks). None where the
+/// `gate`'s noise falls under its level (the network's open ends).
 #[derive(Debug, Clone, Copy, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Channels {
@@ -204,7 +204,7 @@ pub(super) struct Gate {
     level: f64,
 }
 
-/// The salts of the channels' fields (ours).
+/// The salts of the channels' fields.
 const CHANNELS: u64 = 0xD5A6_C4A2_0000;
 
 impl Channels {
@@ -242,13 +242,13 @@ impl Channels {
     }
 }
 
-/// How far past its level a gate's noise opens a network fully (ours).
+/// How far past its level a gate's noise opens a network fully.
 const GATE_EDGE: f64 = 0.15;
 
-/// Spikes (survey 4.2): straight crests at the rate `rate` per cell of a lattice of `cell` blocks,
-/// each `length` blocks long either side of its point along a drawn direction and `crest` blocks
-/// high, falling `slope` blocks a block from the crest (OBSERVED: mounds 8 to 24 high, 9 to 18
-/// across, flanks 2 to 3 a block).
+/// Spikes: straight crests at the rate `rate` per cell of a lattice of `cell` blocks. Each is
+/// `length` blocks long either side of its point along a drawn direction, and `crest` blocks
+/// high. It falls `slope` blocks a block from the crest (mounds 8 to 24 high, 9 to 18 across,
+/// flanks 2 to 3 a block).
 #[derive(Debug, Clone, Copy, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Spikes {
@@ -259,7 +259,7 @@ pub(super) struct Spikes {
     slope: f64,
 }
 
-/// The salt of the spikes' lattice (ours).
+/// The salt of the spikes' lattice.
 const SPIKES: u64 = 0xD5A6_5B1C_0000;
 
 impl Spikes {
@@ -295,7 +295,7 @@ impl Spikes {
     }
 }
 
-/// Solid pillars from a cavern's floor to its roof (survey 4.4, 5.1): at the rate `rate` per
+/// Solid pillars from a cavern's floor to its roof: at the rate `rate` per
 /// cell of a lattice of `cell` blocks, `radius[0]` to `radius[1]` blocks across.
 #[derive(Debug, Clone, Copy, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -305,7 +305,7 @@ pub(super) struct Supports {
     radius: [f64; 2],
 }
 
-/// The salt of the supports' lattice (ours).
+/// The salt of the supports' lattice.
 const SUPPORTS: u64 = 0xD5A6_5099_0000;
 
 impl Supports {
@@ -335,7 +335,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_contour_read_far_from_the_line_stops_at_its_bound_and_near_it_measures() {
+    fn far_contour_stops_at_bound() {
         let term = Term {
             amp: 1.0,
             wave: 64.0,

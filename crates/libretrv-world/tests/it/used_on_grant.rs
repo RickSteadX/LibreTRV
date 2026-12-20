@@ -8,11 +8,11 @@ use libretrv_world::used_on_grant::{Use, UsedOnGrant, use_of};
 
 use crate::common::install_root;
 
-/// Every item the file names is the install's, marked, and its use is served, but in a group that
-/// says why not (`unserved`), whose items' uses are all unserved: a group trvd comes to serve fails
-/// until its reason goes.
+/// Every item the file names is the install's, marked, and its use is served. The exception is a
+/// group that says why not (`unserved`), whose items' uses are all unserved. A group trvd comes to
+/// serve fails until its reason goes.
 #[test]
-fn every_item_used_on_grant_is_the_installs_and_its_use_is_served_or_says_why() {
+fn grant_uses_served_or_explained() {
     let Some(root) = install_root() else {
         return;
     };

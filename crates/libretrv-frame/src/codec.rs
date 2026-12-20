@@ -1,7 +1,4 @@
 //! Thin `tokio_util::codec` adapters over [`RecvDirection`] and [`SendDirection`].
-//!
-//! Use [`FrameCodec`] with `Framed`, or split it into a [`FrameDecoder`] for a `FramedRead`
-//! and a [`FrameEncoder`] for a `FramedWrite`, so that one writer task owns the send state.
 
 use std::fmt;
 
@@ -17,8 +14,6 @@ use crate::keys::FramingKeys;
 use crate::splitter::split_frame;
 
 /// A frame to send through a [`FrameEncoder`].
-///
-/// `Debug` shows the flag and the payload length only.
 #[derive(Clone, PartialEq, Eq)]
 pub struct OutFrame {
     flag: Flag,
@@ -73,7 +68,6 @@ impl OutFrame {
         }
     }
 
-    /// The frame's flag.
     #[must_use]
     pub fn flag(&self) -> Flag {
         self.flag
@@ -88,7 +82,6 @@ impl OutFrame {
         }
     }
 
-    /// Whether this is an empty lead frame.
     #[must_use]
     pub fn is_empty_lead(&self) -> bool {
         matches!(self.body, OutBody::EmptyLead)

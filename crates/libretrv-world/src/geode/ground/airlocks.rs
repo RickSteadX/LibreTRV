@@ -1,8 +1,5 @@
-//! The airlocks (G3; gen-a §5, install.md): the install's blueprints stamped on the main path's
-//! tier steps and on each signed branch's junction face. A stamp turns about its origin cell,
-//! (x, z) → (−z, x) a quarter, never mirrored; its cells take the stamp's high bits (an
-//! airlock's bit 30, a rock's bit 29) and bits 27-28 = (v + b) mod 4, b = (4 − turns) mod 4
-//! (OBSERVED: the LEDs' 0x48 on a tier step, the sign's 0x40 to 0x58, the rocks' 0x20 to 0x38).
+//! Stamps the airlocks: the install's blueprints stamped on the main path's
+//! tier steps and on each signed branch's junction face.
 
 use std::collections::HashMap;
 
@@ -18,7 +15,6 @@ use crate::geode::tiers::SLOT_EDGE;
 /// cave_x.yaml `airlocks`.
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
-#[allow(missing_docs)]
 pub struct AirlockData {
     pub tier: String,
     pub branch: String,
@@ -31,7 +27,6 @@ pub struct AirlockData {
 /// Where a stamp goes in its room: its origin cell and its quarter turns.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
-#[allow(missing_docs)]
 pub struct Place {
     pub origin: [i32; 3],
     pub turns: u32,

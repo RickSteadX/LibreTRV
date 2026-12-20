@@ -1,16 +1,5 @@
-//! A delve world's entry (plan D0a; entry.md §2-5, gap-1-12 §2), every value from
-//! data/delves/world.yaml:
-//!
-//! - its `WORLD_DATA`: the world definition of [`DelveDefinition`], f28 the run's matchmaking
-//!   record ([`matchmaking`]) written whole and byte for byte as the official one;
-//! - `WORLD_004DBA16` in its blob form ([`DelveDefinition::blob`]): the definition again, its
-//!   clock, zone level and respawn point changed, f28 the same bytes (gap-1-3 §5); the join form
-//!   is the hub's ([`crate::protocol::world_clock`]);
-//! - `NM_WORLD_INFO`'s f5 and f7 ([`world_info_fields`]);
-//! - its three scenario services: respawn_controller's 0x3B8 ([`respawn_body`]), delve_service's
-//!   0x3AC entry state ([`service_body`], [`service_entity`]) and crystal_gear_generator
-//!   ([`crystal_entity`], its rows D6a's);
-//! - the own 0x2F0 the frame after `WORLD_LOCAL_PLAYER_LOADED` ([`throttle_touch`]).
+//! A delve world's entry, every value from
+//! data/delves/world.yaml.
 
 use libretrv_codec::{Message, RawMessage};
 use libretrv_content::binfab::{self, Element, Field, Object, Value};
@@ -24,25 +13,25 @@ use crate::protocol::{WORLD_DEFINITION_CLASS, WorldTime, wire, with_world_time};
 /// Why a body here is never refused: its fields are the schema's, of their types.
 const IN_SCHEMA: &str = "the delve entry's fields are in the component schema, of their types";
 
-/// The world definition's field of the matchmaking record (FACT, gap-1-12 §2.1).
+/// The world definition's field of the matchmaking record.
 const MATCHMAKING_FIELD: u64 = 28;
 
-/// A service entity's kind byte (OBSERVED, as every named service's; kind 27 on the wire).
+/// A service entity's kind byte (as every named service's; kind 27 on the wire).
 const SERVICE_KIND: u8 = 0x36;
 
-/// The scenario services' paths, their 0x0 f0 before the service's own name (OBSERVED).
+/// The scenario services' paths, their 0x0 f0 before the service's own name.
 const SERVICES_PATH: &str = "/kiwi/bin/server_data/scenario/services/";
 
-/// The service entity's 0x0 f2 (OBSERVED, every service's 2).
+/// The service entity's 0x0 f2 (every service's 2).
 const SERVICE_F2: i64 = 2;
 
-/// The world-creation throttle and rolling list's component, the own 0x2F0 (FACT, index 376).
+/// The world-creation throttle and rolling list's component, the player's own 0x2F0 (index 376).
 const THROTTLE_COMPONENT: u64 = 0x2F0;
 
-/// The crystal gear generator's component (OBSERVED; its rows are D6a's).
+/// The crystal gear generator's component (its rows are written later).
 const CRYSTAL_COMPONENT: u64 = 0x40A;
 
-/// A delve's world definition, `WORLD_DATA` f1 (entry.md §3): its id on the wire, its seed, its
+/// A delve's world definition, `WORLD_DATA` f1: its id on the wire, its seed, its
 /// first zone level and its matchmaking record's bytes.
 #[derive(Debug, Clone, PartialEq)]
 pub struct DelveDefinition {
@@ -119,8 +108,8 @@ impl DelveDefinition {
         }
     }
 
-    /// `WORLD_004DBA16 {0: id, 2: the definition}`, the blob form (gap-1-3 §5): f9 `clock`, f14
-    /// `zone_level`, f15 `spawn`, f28 the join's bytes. D3b sends it at path end, D4 at a tier's
+    /// `WORLD_004DBA16 {0: id, 2: the definition}`, the blob form: f9 `clock`, f14
+    /// `zone_level`, f15 `spawn`, f28 the join's bytes. Sent at a path's end and at a tier's
     /// start.
     #[must_use]
     pub fn blob(
@@ -140,7 +129,7 @@ impl DelveDefinition {
     }
 }
 
-/// The scenario, definition f8 (entry.md §3.2).
+/// The scenario, definition f8.
 fn scenario(data: &WorldData) -> Val {
     let row = &data.scenario;
     let strings = |list: &[String]| Val::List(list.iter().cloned().map(Val::Str).collect());
@@ -178,7 +167,6 @@ fn scenario(data: &WorldData) -> Val {
     scenario.into_val()
 }
 
-/// The scenario's one zone (entry.md §3.2).
 fn zone(data: &WorldData) -> Val {
     let row = &data.scenario.zone;
     let strings = |list: &[String]| Val::List(list.iter().cloned().map(Val::Str).collect());
@@ -204,9 +192,9 @@ fn zone(data: &WorldData) -> Val {
     zone.into_val()
 }
 
-/// WORLD_DATA f28 (`class_140934340`) of `order`, byte for byte as the official server wrote it
-/// (gap-1-12 §2): all eleven fields, defaults too; f3 a bigmap in the op-byte form, cleared, then
-/// each member's row as op 1 under its account, the row's five values with field 0 twice; `hub`
+/// WORLD_DATA f28 (`class_140934340`) of `order`, byte for byte as the official server wrote it:
+/// all eleven fields, defaults too. f3 is a bigmap in the op-byte form, cleared, then each
+/// member's row as op 1 under its account, the row's five values with field 0 twice. `hub` is
 /// the origin hub's id on the wire, -1 for none.
 #[must_use]
 pub fn matchmaking(data: &WorldData, order: &DelveOrder, hub: Option<i64>) -> Vec<u8> {
@@ -263,7 +251,7 @@ pub fn matchmaking(data: &WorldData, order: &DelveOrder, hub: Option<i64>) -> Ve
 }
 
 /// A member's row of f28 f3 (`class_140933dc0`): f0 the class, f1 a plain varint, f2, f3, f0
-/// again the power rank (gap-1-12 §2.3).
+/// again the power rank.
 fn member(row: &MemberRow) -> Object<'static> {
     let int = |n: u64, v: i64| field(n, Value::Varint(zigzag(v)));
     // f1 travels on wire 2 unzigzagged: the reader's signed form of the plain varint `plain`.
@@ -279,18 +267,17 @@ fn member(row: &MemberRow) -> Object<'static> {
     }
 }
 
-/// A binfab field.
 fn field(number: u64, value: Value<'_>) -> Field<'_> {
     Field { number, value }
 }
 
-/// `NM_WORLD_INFO` f5 and f7 of a delve (OBSERVED 3 and 8; f6 left out).
+/// `NM_WORLD_INFO` f5 and f7 of a delve (3 and 8; f6 left out).
 #[must_use]
 pub fn world_info_fields(data: &WorldData) -> (i32, u32) {
     (data.world.info.f5, data.world.info.f7)
 }
 
-/// respawn_controller's rule 0x3B8 (entry.md §4.1): s0 {f0 the rule, f3 the respawn point}, s1
+/// respawn_controller's rule 0x3B8: s0 {f0 the rule, f3 the respawn point}, s1
 /// {f0 the per-player countdowns, empty, f1 the countdown, f2 the release time, none}.
 #[must_use]
 pub fn respawn_body(data: &WorldData) -> Vec<u8> {
@@ -328,7 +315,7 @@ pub fn respawn_body(data: &WorldData) -> Vec<u8> {
     binfab::encode_sections(&[s0, s1])
 }
 
-/// The respawn service's kind, the end of its path (OBSERVED `respawn_delve`).
+/// The respawn service's kind, the end of its path (`respawn_delve`).
 #[must_use]
 pub fn respawn_kind(data: &WorldData) -> &str {
     service_path(data, "respawn_controller").unwrap_or("respawn_delve")
@@ -341,11 +328,9 @@ fn service_path<'d>(data: &'d WorldData, name: &str) -> Option<&'d str> {
         .map(|(_, path)| path.as_str())
 }
 
-/// delve_service's 0x3AC at the world's start (gap-2-11 §0, §1.2; entry.md §5): f13 W0 + 3600,
-/// f14 W0 + 450, f4 W0 + 615 (until DPD goes out, D3b), f7 the depth, f8 and f12 the mode, the
-/// first record {f0 `started_ms`, f4 0, f7 cleared, f8 0.5, f10 0.5}, and the fixed fields. The
-/// spawn plan, the objective, the tier keys, the decos, the rooms' list and the record's lair
-/// cell and music are D2's and D3a's.
+/// delve_service's 0x3AC at the world's start: f13 W0 + 3600, f14 W0 + 450, f4 W0 + 615
+/// (until DPD goes out), f7 the depth, f8 and f12 the mode. Then the first record {f0
+/// `started_ms`, f4 0, f7 cleared, f8 0.5, f10 0.5}, and the fixed fields.
 #[must_use]
 pub fn service_body(data: &WorldData, order: &DelveOrder, w0: f64, started_ms: i64) -> Vec<u8> {
     let (timers, defaults) = (&data.timers, &data.service_defaults);
@@ -419,8 +404,8 @@ pub fn service_entity(data: &WorldData, id: u64, body: Vec<u8>) -> Vec<u8> {
     scenario_service(id, name, data.services.delve_service.component, body)
 }
 
-/// crystal_gear_generator's entity under `id`: its path and an empty 0x40A (D6a writes the
-/// delve's rows, entry.md §4.2).
+/// crystal_gear_generator's entity under `id`: its path and an empty 0x40A (the delve's rows
+/// are written later).
 #[must_use]
 pub fn crystal_entity(data: &WorldData, id: u64) -> Vec<u8> {
     let name = service_path(data, "crystal_gear_generator")
@@ -429,8 +414,8 @@ pub fn crystal_entity(data: &WorldData, id: u64) -> Vec<u8> {
     scenario_service(id, name, CRYSTAL_COMPONENT, empty)
 }
 
-/// The own 0x2F0 the frame after `WORLD_LOCAL_PLAYER_LOADED` of a delve (gap-1-9 §3.2, entry.md
-/// §7.2): f0 the rolling list of the delve worlds entered, `worlds` on the wire, the newest
+/// The own 0x2F0 the frame after `WORLD_LOCAL_PLAYER_LOADED` of a delve: f0 the rolling list
+/// of the delve worlds entered, `worlds` on the wire, the newest
 /// last; f1 the world-creation throttle {f2 `at`, a FILETIME, f3 `level`, the level then}.
 #[must_use]
 pub fn throttle_touch(own: u64, worlds: &[i64], at: i64, level: f32) -> RawMessage {
@@ -445,7 +430,7 @@ pub fn throttle_touch(own: u64, worlds: &[i64], at: i64, level: f32) -> RawMessa
     crate::protocol::entity_update(own, &[run.bytes()])
 }
 
-/// How long before the entry's frame the throttle's f2 stands (OBSERVED: 0.22-0.24 s private,
+/// How long before the entry's frame the throttle's f2 stands (0.22-0.24 s private,
 /// 1.28 s public), in ms.
 #[must_use]
 pub fn touch_before_ms(data: &WorldData, mode: DelveKind) -> i64 {
@@ -465,11 +450,11 @@ mod tests {
 
     use super::*;
 
-    /// Run 1's record (gap-1-12 §2.2) with a made-up account and hub: f0 1150, its forced tag, f2
-    /// 1, the member's row `00 01 | 12 00 | 20 c804 | 30 b804 | 00 ee05 | 1e` after the clear and
-    /// op 1, f4 0.5, f5 the creator, f6 -1, f7 77, f8 the gateway, f9 the hub, f10 0.
+    /// Run 1's record with a made-up account and hub: f0 1150, its forced tag, f2 1. The member's
+    /// row is `00 01 | 12 00 | 20 c804 | 30 b804 | 00 ee05 | 1e` after the clear and op 1. Then
+    /// f4 0.5, f5 the creator, f6 -1, f7 77, f8 the gateway, f9 the hub, f10 0.
     #[test]
-    fn the_matchmaking_record_is_run_1s_byte_for_byte() {
+    fn matchmaking_record_matches_run_1() {
         let data = &DelveData::builtin().world;
         let account = AccountId(5);
         let mut order = DelveOrder::private(data, 23, vec![account]);
@@ -507,7 +492,7 @@ mod tests {
         expected.extend((-56_492_i64).to_le_bytes());
         expected.extend([0xa0, 0x01, 0x00, 0x1e]);
         assert_eq!(bytes, expected);
-        // A public row's f1 is plain on the wire: 302 is `ae02` (gap-1-12 §2.3).
+        // A public row's f1 is plain on the wire: 302 is `ae02`.
         let public = MemberRow {
             class: 4,
             plain: 302,
@@ -517,11 +502,11 @@ mod tests {
         assert_eq!(&row[..5], [0x00, 0x08, 0x12, 0xae, 0x02]);
     }
 
-    /// The definition holds the delve's values (entry.md §3) and f28 as given, and the blob form
-    /// changes f9, f14 and f15 alone, f28 byte-identical (gap-1-3 §5); the respawn rule is the
+    /// The definition holds the delve's values and f28 as given, and the blob form
+    /// changes f9, f14 and f15 alone, f28 byte-identical; the respawn rule is the
     /// official one.
     #[test]
-    fn the_definition_its_blob_and_the_respawn_rule_are_the_officials() {
+    fn definition_matches_official() {
         let data = &DelveData::builtin().world;
         let order = DelveOrder::private(data, 23, vec![AccountId(5)]);
         let definition = DelveDefinition {
@@ -566,7 +551,7 @@ mod tests {
         assert_eq!(view.get(0, 14), Some(Val::Int(2)));
         assert_eq!(view.get(0, 15), Some(Val::Ints(vec![863, 224, 32])));
         assert!(view.get(0, 9).is_some(), "the blob carries its clock");
-        // The respawn rule: the official 108-byte entity's 0x3B8 (entry.md §4.1).
+        // The respawn rule: the official 108-byte entity's 0x3B8.
         let mut expected = vec![0x00, 0x04, 0x3c, 0x34];
         for v in [31.0_f32, 217.0, 31.0] {
             expected.extend(v.to_le_bytes());

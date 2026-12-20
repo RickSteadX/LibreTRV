@@ -1,11 +1,4 @@
-//! The sampler: every second, on a thread of its own with a small runtime of its own for the
-//! admin socket (the players' runtime is saturated exactly when it is the limit), it reads
-//! trvd's `status` and `server.metrics`, trvd's process, threads, cgroup and log, the
-//! bench's threads and scope, the machine and the players' numbers into a [`Snapshot`]. It keeps
-//! each second's [`Summary`], appended to samples.jsonl as it comes, the run's abort and the
-//! step's early stop. Every 5 s, on a second thread so that the first one's reading does not
-//! slow it, it also times `world.list`, a job of the store thread, against `status`, which is
-//! none: the store's lag.
+//! The sampler.
 
 use std::collections::{BTreeMap, VecDeque};
 use std::path::{Path, PathBuf};
@@ -38,7 +31,7 @@ const LAST: usize = 10;
 pub struct Watch {
     /// trvd's main process.
     pub pid: u32,
-    /// trvd's unit's cgroup folder and the bench's scope's; none outside a unit.
+    /// The cgroup folders of trvd's unit and of the bench's scope; `None` outside a unit.
     pub trvd_cgroup: Option<PathBuf>,
     pub bench_cgroup: Option<PathBuf>,
     /// trvd's admin socket, log and database.
@@ -49,7 +42,6 @@ pub struct Watch {
     /// second; none to keep the seconds in memory only.
     pub run: PathBuf,
     pub samples: Option<PathBuf>,
-    /// The bench's logical CPUs.
     pub bench_cpus: usize,
 }
 
@@ -155,7 +147,7 @@ pub struct Snapshot {
     /// trvd's process, none once it is gone, and its open files, counted every 5 s.
     pub process: Option<Process>,
     pub files: u64,
-    /// trvd's unit's cgroup and the bench's scope; none outside a unit.
+    /// The cgroups of trvd's unit and of the bench's scope; `None` outside a unit.
     pub trvd_cgroup: Option<Cgroup>,
     pub bench_cgroup: Option<Cgroup>,
     pub machine: Machine,
@@ -166,7 +158,6 @@ pub struct Snapshot {
     pub log: LogCounts,
     /// The game and trvds other than the bench's running, counted every 30 s.
     pub neighbours: u64,
-    /// The bench's logical CPUs.
     pub bench_cpus: usize,
 }
 
@@ -215,7 +206,7 @@ impl Sampler {
         Ok(sampler)
     }
 
-    /// Runs `work` on a thread `name` with a runtime of its own until it ends or the sampler
+    /// Runs `work` on a thread `name` with its own runtime until it ends or the sampler
     /// stops.
     fn spawn(
         &mut self,

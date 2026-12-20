@@ -7,8 +7,6 @@ use clap::{Parser, Subcommand};
 use crate::config::DEFAULT_CONFIG_PATH;
 
 /// LibreTRV server daemon: AuthServer, world instances and the admin socket.
-///
-/// Without a command, trvd runs the server until SIGTERM or SIGINT.
 #[derive(Debug, Parser)]
 #[command(name = "trvd", version = concat!(env!("CARGO_PKG_VERSION"), " (LibreTRV)"))]
 pub struct Cli {
@@ -26,7 +24,6 @@ pub struct Cli {
     pub command: Option<Command>,
 }
 
-/// Commands.
 #[derive(Debug, Clone, PartialEq, Eq, Subcommand)]
 pub enum Command {
     /// Check the configuration, the install fingerprint, the protocol profile, the key digests

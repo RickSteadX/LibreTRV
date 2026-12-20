@@ -1,8 +1,4 @@
 //! Identifiers, validated names and small value types shared by requests and results.
-//!
-//! Parameter types validate when they are constructed and when they are deserialized, so a
-//! [`crate::Request`] that decoded successfully carries only well-formed names and references.
-//! Result types use plain strings for names, so rows written by older versions still decode.
 
 use std::fmt;
 use std::str::FromStr;
@@ -130,11 +126,6 @@ impl Visitor<'_> for LocalIdVisitor {
 }
 
 /// An account named in a request: by local id or, as a fallback, by display name.
-///
-/// A number (`3`) or a string that reads as a local id (`"3"`, `"#3"`) is an id, on the wire and on
-/// the command line alike; any other string is a display name ([`DisplayName`]), which trvd
-/// matches without regard to case and refuses when no account or more than one carries it. An id
-/// is serialized as a number, a name as a string.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum AccountRef {
     /// By local id.
@@ -224,10 +215,6 @@ impl<'de> Deserialize<'de> for AccountRef {
 
 /// An entity named in a request: by its id in a world or, as a fallback, by the name of the
 /// player it is (`puppet.act` `follow`).
-///
-/// A number, or a string of digits, is an id; any other string a player's name ([`DisplayName`]),
-/// which trvd matches without regard to case against the names the players of the world are
-/// shown under. An id is serialized as a number, a name as a string.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum EntityRef {
     /// By entity id.
@@ -299,9 +286,6 @@ impl<'de> Deserialize<'de> for EntityRef {
 }
 
 /// A world named in a request: by local id or by name.
-///
-/// On the wire a number or a `"#3"` string is an id and any other string a name; on the command
-/// line `3` and `#3` are ids. Names start with a letter, so the two never collide.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum WorldRef {
     /// By local id.
@@ -405,7 +389,7 @@ macro_rules! string_conversions {
 }
 pub(crate) use string_conversions;
 
-/// A world name: 1–64 ASCII letters, digits, `-` or `_`, starting with a letter so that it can
+/// A world name: 1 to 64 ASCII letters, digits, `-` or `_`, starting with a letter so that it can
 /// never be mistaken for an id.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(try_from = "String", into = "String")]
@@ -450,7 +434,7 @@ impl fmt::Display for WorldName {
     }
 }
 
-/// A display name for an account: 1–64 characters after trimming, no control characters, and no
+/// A display name for an account: 1 to 64 characters after trimming, no control characters, and no
 /// `@` (an email address is never used as a name).
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(try_from = "String", into = "String")]
@@ -487,7 +471,7 @@ impl fmt::Display for DisplayName {
 /// Longest mob name `puppet.act` takes, in characters (as an admin's `!spawn`).
 pub const MAX_MOB_NAME_CHARS: usize = 32;
 
-/// A mob for a puppet to spawn (`puppet.act` `spawn`), as an admin's `!spawn` names it: 1–32
+/// A mob for a puppet to spawn (`puppet.act` `spawn`), as an admin's `!spawn` names it: 1 to 32
 /// lower-case ASCII letters, digits or `_`, such as `tortoise_small`. trvd knows which names
 /// exist.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -528,12 +512,12 @@ impl fmt::Display for MobName {
     }
 }
 
-/// Longest item prefab path the item methods take, in characters; ours.
+/// Longest item prefab path the item methods take, in characters.
 pub const MAX_PREFAB_CHARS: usize = 160;
 
 /// An item's prefab path below `prefabs/`, without the extension, as the game's item catalog names
-/// it (`placeable/block/primal/yellow`): 1 to [`MAX_PREFAB_CHARS`] ASCII letters, digits, `_`, `-`,
-/// `.` and `/`, with no empty part and no `.` or `..` part. trvd knows which items exist.
+/// it (`placeable/block/primal/yellow`). It is 1 to [`MAX_PREFAB_CHARS`] ASCII letters, digits,
+/// `_`, `-`, `.` and `/`, with no empty part and no `.` or `..` part. trvd knows which items exist.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(try_from = "String", into = "String")]
 pub struct PrefabPath(String);
@@ -581,7 +565,7 @@ impl fmt::Display for PrefabPath {
 }
 
 /// A collection kind trvd fills, as the collection methods name it, with the game's
-/// `KCollectionType` (FACT, the exe's enum; docs/research/gear-items.md section 6.1).
+/// `KCollectionType` (the exe's enum).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum CollectionKindName {
@@ -725,7 +709,7 @@ impl fmt::Display for CollectionKindName {
     }
 }
 
-/// Longest collectable key [`CollectableKey`] takes, in characters; ours.
+/// Longest collectable key [`CollectableKey`] takes, in characters.
 pub const MAX_COLLECTABLE_KEY_CHARS: usize = 200;
 
 /// A collectable as the collection methods name it: a prefab path below `prefabs/`
@@ -868,13 +852,11 @@ impl FromStr for ContainerName {
     }
 }
 
-/// Longest chat line `puppet.act` `say` takes, in characters; ours.
+/// Longest chat line `puppet.act` `say` takes, in characters.
 pub const MAX_CHAT_CHARS: usize = 200;
 
 /// A chat line for a puppet to say (`puppet.act` `say`): 1 to [`MAX_CHAT_CHARS`] characters after
 /// trimming, no control characters.
-///
-/// It is free text: `Debug` prints its length only, and trvd never logs it.
 #[derive(Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(try_from = "String", into = "String")]
 pub struct ChatText(String);
@@ -1074,7 +1056,7 @@ impl fmt::Display for Emote {
     }
 }
 
-/// Longest item query (`item.search`, trvctl's item arguments), in characters; ours.
+/// Longest item query (`item.search`, trvctl's item arguments), in characters.
 pub const MAX_ITEM_QUERY_CHARS: usize = 100;
 
 /// Words to find an item by (`item.search`): a part of its display name or of its prefab path
@@ -1115,14 +1097,14 @@ impl fmt::Display for ItemQuery {
     }
 }
 
-/// Longest style name `puppet.act` `style` takes, in characters; ours.
+/// Longest style name `puppet.act` `style` takes, in characters.
 pub const MAX_STYLE_CHARS: usize = 160;
 
 /// A style's name, as the game's loot pools name it (`puppet.act` `style`): the blueprint of its
-/// look (`zq_hat[Zq].blueprint`), or a banner's prefab path; also a costume's, a skin prefab's
-/// stem (`puppet.act` `costume`); 1 to [`MAX_STYLE_CHARS`] printable
-/// ASCII characters other than a space (the pools' names use `_ - . / [ ] & , \` besides letters
-/// and digits). trvd knows which styles exist.
+/// look (`zq_hat[Zq].blueprint`), or a banner's prefab path. It is also a costume's name, a skin
+/// prefab's stem (`puppet.act` `costume`). It is 1 to [`MAX_STYLE_CHARS`] printable ASCII
+/// characters other than a space (the pools' names use `_ - . / [ ] & , \` besides letters and
+/// digits). trvd knows which styles exist.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(try_from = "String", into = "String")]
 pub struct StyleName(String);
@@ -1159,7 +1141,7 @@ impl fmt::Display for StyleName {
 /// Longest class name `puppet.act` `class` takes, in characters.
 pub const MAX_CLASS_NAME_CHARS: usize = 32;
 
-/// A class for a puppet to switch to (`puppet.act` `class`), by its file stem: 1–32 lower-case
+/// A class for a puppet to switch to (`puppet.act` `class`), by its file stem: 1 to 32 lower-case
 /// ASCII letters, such as `knight`. trvd knows which classes exist.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(try_from = "String", into = "String")]
@@ -1194,12 +1176,8 @@ impl fmt::Display for ClassName {
     }
 }
 
-/// A Glyph account id, as carried by the login ticket: 1–64 ASCII letters, digits, `-`, `_` or
+/// A Glyph account id, as carried by the login ticket: 1 to 64 ASCII letters, digits, `-`, `_` or
 /// `.`; an email address is rejected.
-///
-/// Sensitive: `Debug` and `Display` print only [`GlyphAccountId::masked`]. The full value is
-/// reachable through [`GlyphAccountId::expose`] (for the allow-list lookup) and through
-/// serialization (so `account.allow` can carry it); never serialize it into a log.
 #[derive(Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(try_from = "String", into = "String")]
 pub struct GlyphAccountId(String);
@@ -1257,7 +1235,7 @@ impl fmt::Display for GlyphAccountId {
 }
 
 /// Masks an identifier for display: a fixed `***` followed by at most its last three characters
-/// (two for values of 5–7 characters, none for shorter ones).
+/// (two for values of 5 to 7 characters, none for shorter ones).
 pub fn mask_identifier(value: &str) -> String {
     let count = value.chars().count();
     let keep = match count {
@@ -1270,7 +1248,7 @@ pub fn mask_identifier(value: &str) -> String {
 }
 
 /// Handle that trvd gives a login refused because its account is unknown (see
-/// `account.pending`): 1–64 ASCII letters, digits, `-` or `_`.
+/// `account.pending`): 1 to 64 ASCII letters, digits, `-` or `_`.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(try_from = "String", into = "String")]
 pub struct PendingToken(String);
@@ -1489,7 +1467,7 @@ impl fmt::Display for MergeMode {
     }
 }
 
-/// Where an account stands in the one-time profile import.
+/// An account's state in the one-time profile import.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ImportState {
@@ -1528,7 +1506,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn account_ref_takes_an_id_or_else_a_display_name() {
+    fn account_ref_id_or_name() {
         let parse = |value| serde_json::from_value::<AccountRef>(value);
         let id = AccountRef::Id(AccountId(3));
         let name = |text: &str| AccountRef::Name(DisplayName::new(text).unwrap());
@@ -1570,7 +1548,7 @@ mod tests {
     }
 
     #[test]
-    fn entity_ref_takes_an_id_or_else_a_player_name() {
+    fn entity_ref_id_or_name() {
         let parse = |value| serde_json::from_value::<EntityRef>(value);
         assert_eq!(parse(json!(70_001)).unwrap(), EntityRef::Id(70_001));
         assert_eq!(parse(json!("70001")).unwrap(), EntityRef::Id(70_001));
@@ -1645,7 +1623,7 @@ mod tests {
     }
 
     #[test]
-    fn glyph_id_is_masked_in_debug_and_display() {
+    fn glyph_id_masked_when_printed() {
         let id = GlyphAccountId::new("12345678").unwrap();
         assert_eq!(id.to_string(), "***678");
         let debug = format!("{id:?}");
@@ -1662,7 +1640,7 @@ mod tests {
     }
 
     #[test]
-    fn glyph_id_rules_never_echo_the_value() {
+    fn glyph_id_rules_hide_value() {
         for bad in [
             "",
             "someone@example.com",

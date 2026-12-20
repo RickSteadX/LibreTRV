@@ -1,48 +1,48 @@
 # Rewards of play, built into trvd.
-# src per row: FACT | OBSERVED | INFERRED | ours.
+# src: where a value comes from: the install or the exe, a capture ("seen"), the wiki, or a choice made here.
 chests:  # the stars and tome charge a quest's end gives each player it credits, by the role of the chest it left (biomes.yaml's props row), in its QuestRewardsGranted frame
-  lair:         {stars: 6,  charge: 1228, src: "OBSERVED 23 of 23 lair ends (gap-2-9 §2)"}
-  room:         {stars: 2,  charge: 410, src: "OBSERVED gap-2-9 §2: 10 of 10 rooms"}
-  large:        {stars: 10, charge: 2047, src: "OBSERVED 3 of 3 boss ends (gap-2-9 §2)"}
-  quest_chest:  {stars: 6,  charge: 1228, src: "ours: a Cursed Skulls chest, as a lair's"}
-  recipe:       {stars: 6,  charge: 1228, src: "ours: as a lair's"}
-  shadow_chest: {stars: 6,  charge: 1228, src: "ours: as a lair's"}
-  vault:        {stars: 0,  charge: 0, src: "ours: the tower vault is a reward, not a quest"}
-  delve_tier:   {stars: 10, charge: 2047, src: "OBSERVED +10 a delve tier, 10 of 10, a timed-out tier's too, no cap seen (plan D6c); the charge ours, a large chest's"}
+  lair:         {stars: 6,  charge: 1228, src: "seen 23 of 23 lair ends"}
+  room:         {stars: 2,  charge: 410, src: "seen: 10 of 10 rooms"}
+  large:        {stars: 10, charge: 2047, src: "seen 3 of 3 boss ends"}
+  quest_chest:  {stars: 6,  charge: 1228, src: "chosen here: a Cursed Skulls chest, as a lair's"}
+  recipe:       {stars: 6,  charge: 1228, src: "chosen here: as a lair's"}
+  shadow_chest: {stars: 6,  charge: 1228, src: "chosen here: as a lair's"}
+  vault:        {stars: 0,  charge: 0, src: "chosen here: the tower vault is a reward, not a quest"}
+  delve_tier:   {stars: 10, charge: 2047, src: "seen +10 a delve tier, 10 of 10, a timed-out tier's too, no cap seen; the charge chosen here, a large chest's"}
 # What a group's chests give each player in a game day from 11:00 UTC, a chest row naming it in `group`; past `stars`
-# each gives `after`. None: the old small cap (42, then +2) was rooms' +2 read as a cap (gap-2-9 §2); a daily cap is
-# UNKNOWN, no capture shows lair gains above 42.
+# each gives `after`. None: the old small cap (42, then +2) was rooms' +2 read as a cap; a daily cap is
+# Unknown, no capture shows lair gains above 42.
 caps: {}
 star_bar:  # the day's last Star Bar fill pays credits in place of the install's last tier claim (quest_star_bar_5)
   last_fill_credits: 50  # the base; 0 pays the install's claim
   patron_times: 2        # a Patron's last fill pays the base this many times; a Double Star Bar week doubles it again
-  src: "the owner's base, 2026-12-06; ours a Patron's twice it (the install's Patron tiers pay three times the
-    others', FACT $Store_Patron_DailyCubits 'Triple Star Bar!'); FACT no install claim gives 50 credits, so the HUD
+  src: "the base and a Patron's twice it chosen here (the install's Patron tiers pay three times the
+    others', $Store_Patron_DailyCubits 'Triple Star Bar!'); no install claim gives 50 credits, so the HUD
     still shows the last tier's own reward"
 claims:
   claim_all: 50              # a press claims at most this many; the rest fail with code 2
   claim_all_every_ms: 1000   # at most one press a second per session, server side
-  claim_every_ms: 100        # one CLAIM in this window per session: FACT the client's own 0.1 s between presses
-  src: ours; FACT that a limit exists ($Claims_TooManyToClaimAllAtOnce), its value UNKNOWN
+  claim_every_ms: 100        # one CLAIM in this window per session: the client's own 0.1 s between presses
+  src: chosen here; the client says a limit exists ($Claims_TooManyToClaimAllAtOnce), its value unknown
 codes:   # redeem codes (`trvctl redeem create`, typed as /redeem CODE) and referrals (`trvctl invite create --inviter`)
   redeem_every_ms: 2000      # one /redeem in this window per player, so that guessing a code is slow
   referral_mastery: 20       # an invited player counts toward its inviter's Refer-A-Friend badge from this TRV mastery
-  src: "ours the pace; WIKI a referral counts at Mastery Rank 20, FACT mastery level 20's rewards name the claim
+  src: "the pace chosen here; the wiki: a referral counts at Mastery Rank 20, mastery level 20's rewards name the claim
     TROVE_REFERRAL_TRIGGER"
 paragon:   # what Paragon levels pay besides their class's claims (the class prefab's fields 24, 25 and 28)
-  rollover: 1000   # WIKI: a class at Paragon level 1,000 loops back to 0 and re-collects every reward
+  rollover: 1000   # Wiki: a class at Paragon level 1,000 loops back to 0 and re-collects every reward
   # Prime Time, the calendar's switch (events.yaml prime_time): each Paragon level gained while it is on rolls `rolls`
   # for the active class, `long_shade` in a world of zone level `zone` (data/lootboxes.yaml rolls).
   prime_time:
     rolls: paragon_prime_time
     long_shade: paragon_prime_time_long_shade
     zone: 15
-    src: "FACT the welcome text: All Paragon Levels have a chance to grant Primal Loops or Mystic Loops for your
-      active class, the Mystic when in Long Shade Difficulty (15) worlds; ours the rolls"
-  src: WIKI the rollover; FACT the HUD shows the level modulo 1,000
-five_star:  # the claims a five-star dungeon's run pays its players (world/host/five_star.rs), by the biome it stands in
+    src: "the welcome text: All Paragon Levels have a chance to grant Primal Loops or Mystic Loops for your
+      active class, the Mystic when in Long Shade Difficulty (15) worlds; the rolls chosen here"
+  src: the rollover from the wiki; the client's HUD shows the level modulo 1,000
+five_star:  # the claims a five-star dungeon's run pays its players (world/host/five_star.rs), by the biome it is in
   giantlands:
-    cleared: giantlands_5star_default   # each completion (FACT "Awarded an unlimited number of times each day")
+    cleared: giantlands_5star_default   # each completion ("Awarded an unlimited number of times each day")
     boss_waves: {2: giantlands_5star_p01, 3: giantlands_5star_p02, 5: giantlands_5star_p03, 7: giantlands_5star_p04,
       11: giantlands_5star_p05, 13: giantlands_5star_p06, 17: giantlands_5star_p07, 19: giantlands_5star_p08,
       23: giantlands_5star_p09, 29: giantlands_5star_p10, 31: giantlands_5star_p11, 37: giantlands_5star_p12,
@@ -51,7 +51,7 @@ five_star:  # the claims a five-star dungeon's run pays its players (world/host/
       73: giantlands_5star_p21, 79: giantlands_5star_p22, 83: giantlands_5star_p23, 89: giantlands_5star_p24,
       97: giantlands_5star_p25, 101: giantlands_5star_p26, 103: giantlands_5star_p27, 107: giantlands_5star_p28,
       109: giantlands_5star_p29, 113: giantlands_5star_p30}
-    src: "FACT prefabs/claim/dungeon and their tooltips: $gl_5star_default_description 'Sundered Uplands 5-Star Dungeon
+    src: "prefabs/claim/dungeon and their tooltips: $gl_5star_default_description 'Sundered Uplands 5-Star Dungeon
       Completion Reward', $giantlands_5star_sundercharge_crystal_tooltip_pNN 'Sundered Uplands 5-Star Boss (Wave W)',
       the waves the primes 2 to 113 ('Deep Fallow' from 73). Left: Geode's bronze, silver and gold completion claims,
-      whose rule is UNKNOWN (capture: a Geode 5-star run)"
+      whose rule is unknown (capture: a Geode 5-star run)"

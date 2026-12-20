@@ -1,12 +1,7 @@
-//! The official adventure worlds, data/adventure_worlds.yaml (docs/worldgen.md section 6): the grid
-//! every world of a tier shares, the zone templates by their keys and each zone level's zone list
-//! in the client's order, as the official worlds' `WORLD_DATA` holds them (OBSERVED), which the
-//! newest recipe copies ([`super::Recipe::of`]). The lists and templates are the base, every event
-//! off; a live event (config `world.live_events`) swaps its layers in ([`super::Recipe::with_events`]).
-//!
-//! A template's ground is a trvd [`Biome`]: its path's family's ([`Biome::of_official_path`]), else
-//! the data's for its path: the sea's for the Sea of Regret. Where the official ground of a path
-//! differs from its family's, the path has a row of its own ([`super::BiomeGen::of_path`]).
+//! The official adventure worlds, data/adventure_worlds.yaml: the grid every world of a tier
+//! shares, the zone templates by their keys and each zone level's zone list in the client's
+//! order. The official worlds' `WORLD_DATA` holds them so, and the newest recipe copies them
+//! ([`super::Recipe::of`]).
 
 use std::collections::BTreeMap;
 use std::sync::LazyLock;
@@ -19,10 +14,10 @@ use crate::zones::{Placement, ZoneRule};
 
 const ADVENTURE_WORLDS_YAML: &str = include_str!("../../../../data/adventure_worlds.yaml");
 
-/// The tag of a starting zone (OBSERVED, f17 of every official starting zone).
+/// The tag of a starting zone (f17 of every official starting zone).
 pub const STARTING_TAG: &str = "startingzone";
 
-/// Where a layer or dungeon list name without a slash lies (OBSERVED, the official zones' f8 and
+/// Where a layer or dungeon list name without a slash lies (the official zones' f8 and
 /// f9 paths).
 const GEN: &str = "biome/gen/";
 
@@ -51,7 +46,7 @@ pub struct OfficialZone {
     pub key: String,
     /// Its biome path (f1), which the client only prints.
     pub path: String,
-    /// trvd's biome whose ground, mobs and growth it takes (module docs).
+    /// trvd's biome whose ground, mobs and growth it takes.
     pub biome: Biome,
     /// What the client shows of it (f0, f5, f6, f11, f13, f15, f18).
     pub look: ZoneLook,
@@ -65,9 +60,9 @@ pub struct OfficialZone {
     pub tags: Vec<String>,
     /// Its generation layers (f9), every event off.
     pub layers: Vec<String>,
-    /// f22, UNKNOWN (the client's default is 2).
+    /// f22, unknown (the client's default is 2).
     pub f22: i32,
-    /// f26, UNKNOWN (the client's default is 0.0; 1.0 on the starting zones but Novice's).
+    /// f26, unknown (the client's default is 0.0; 1.0 on the starting zones but Novice's).
     pub f26: f32,
     /// Whether the map draws its dungeons with a marker per level (f29).
     pub two_levels: bool,
@@ -75,15 +70,15 @@ pub struct OfficialZone {
     pub invaders: Vec<Invader>,
     /// What every player in it wears (f28), or nothing ([`crate::zone_effects`]).
     pub player_effects: Vec<PlayerEffects>,
-    /// Its sub-biomes (f20), or none (OBSERVED: the Everdark's `shadow_01` zone's one).
+    /// Its sub-biomes (f20), or none (the Everdark's `shadow_01` zone's one).
     pub sub_biomes: Vec<String>,
-    /// f21, UNKNOWN (OBSERVED 2 beside the Everdark's sub-biome, else 0).
+    /// f21, unknown (2 beside the Everdark's sub-biome, else 0).
     pub f21: i32,
 }
 
-/// One of a zone's invaders, f27's `InvaderData`: the mob and its tags (OBSERVED, the Uplands'
+/// One of a zone's invaders, f27's `InvaderData`: the mob and its tags (the Uplands'
 /// `npc/giantlands/giant_radiant_admiral` tagged `nokillcredit`; what the client does with it is
-/// UNKNOWN).
+/// unknown).
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Invader {
@@ -94,14 +89,14 @@ pub struct Invader {
     pub tags: Vec<String>,
 }
 
-/// One of a zone's f28 objects of the class `playereffects` (FACT, a scheduled event class of the
+/// One of a zone's f28 objects of the class `playereffects` (a scheduled event class of the
 /// exe): the effects every player in the zone wears ([`crate::zone_effects`]).
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PlayerEffects {
     /// f0, effect paths.
     pub effects: Vec<String>,
-    /// f1, UNKNOWN (OBSERVED false in the Uplands and the tutorial, true for the hubs' welcome-back
+    /// f1, unknown (captured false in the Uplands and the tutorial, true for the hubs' welcome-back
     /// effect).
     #[serde(default)]
     pub f1: bool,
@@ -136,10 +131,6 @@ impl OfficialZone {
 /// Whether the dungeon list `list` (a zone's f8) is empty, or has its row in `own`, an adventure2
 /// file's `lists` (by its path under `biome/gen/`), or in data/kits.yaml `spawn_shrines.lists`,
 /// which say what stands for it.
-///
-/// # Errors
-///
-/// Why not, for a list the data lacks: a recipe naming it does not load.
 pub(crate) fn listed(
     own: Option<&BTreeMap<String, serde_norway::Value>>,
     list: &str,
@@ -167,8 +158,7 @@ pub(crate) fn listed(
 
 /// What stands for a dungeon list (zone f8) or lair layer (f9) of an adventure2 world beyond
 /// data/kits.yaml's `spawn_shrines.lists` rows: its file's own row (`lists`), else the kits' pools
-/// both gem worlds share (`large_pools`, `layer_pools`; notes/gems/build.md C10). List entries are
-/// full kit names: a world.dungeons kit's (`mansion`), an archive path (`lair/fae/door`).
+/// both gem worlds share (`large_pools`, `layer_pools`).
 #[derive(Debug, Clone, PartialEq)]
 pub enum KitList {
     /// As a row of data/kits.yaml's `spawn_shrines.lists` says (a starting zone's spawn pad).
@@ -178,7 +168,6 @@ pub enum KitList {
     /// One lair in each hex of the zone: the kit's piece named `piece` (its blueprint's name ends
     /// so) alone, buried in its ground (the Drowned World's dragon lairs).
     Lair {
-        /// The kit.
         kit: String,
         /// The end of its piece's name.
         piece: String,
@@ -222,12 +211,6 @@ struct FileList {
 impl KitList {
     /// The row of `list` (a zone's f8 or f9 path, `biome/gen/` and all) in `own`, an adventure2
     /// file's `lists`; `None` where it has none.
-    ///
-    /// # Errors
-    ///
-    /// Why the row does not read: not `none` alone nor one of `spawn`, `large`, `lair` with its
-    /// `piece`, `lairs`, `outposts`, `ships` or `none`, or a pool empty or weighing a kit at 0 or
-    /// less.
     pub fn of_file(
         own: &BTreeMap<String, serde_norway::Value>,
         list: &str,
@@ -281,9 +264,10 @@ impl KitList {
         Some(read(row))
     }
 
-    /// What stands for `list` in a world of `own`'s file (`None` a world of no file): its file's
-    /// row where it reads, else the shared pools' (a `large_pools` row a [`KitList::Large`], a
-    /// `layer_pools` row a [`KitList::Lairs`]), else data/kits.yaml's `spawn_shrines.lists` row.
+    /// What stands for `list` in a world of `own`'s file (`None` a world of no file). It is its
+    /// file's row where it reads, else the shared pools' (a `large_pools` row a
+    /// [`KitList::Large`], a `layer_pools` row a [`KitList::Lairs`]). Else it is
+    /// data/kits.yaml's `spawn_shrines.lists` row.
     #[must_use]
     pub fn of(own: Option<&BTreeMap<String, serde_norway::Value>>, list: &str) -> Option<Self> {
         if let Some(Ok(row)) = own.and_then(|own| Self::of_file(own, list)) {
@@ -331,7 +315,6 @@ struct Listed {
 /// data/adventure_worlds.yaml, read and checked ([`AdventureWorlds::builtin`]).
 #[derive(Debug)]
 pub struct AdventureWorlds {
-    /// The grid.
     pub grid: Grid,
     templates: Vec<OfficialZone>,
     /// Each zone level's list, by level.
@@ -429,10 +412,6 @@ fn zone_key(template: &str) -> String {
 
 impl AdventureWorlds {
     /// The data file built into the binary.
-    ///
-    /// # Panics
-    ///
-    /// Never: the data's test reads it.
     #[must_use]
     pub fn builtin() -> &'static Self {
         static BUILTIN: LazyLock<AdventureWorlds> = LazyLock::new(|| {
@@ -454,12 +433,6 @@ impl AdventureWorlds {
     }
 
     /// The data of the file's text.
-    ///
-    /// # Errors
-    ///
-    /// A [`DataError`] for a text that does not parse, a template whose path gives no biome, a
-    /// zone level without a list or whose list names a template the file lacks, or an event that
-    /// names a zone or a layer no template holds.
     pub fn parse(text: &str) -> Result<Self, DataError> {
         let refuse = |why: String| DataError(format!("adventure_worlds.yaml: {why}"));
         let file: File = serde_norway::from_str(text).map_err(|e| refuse(e.to_string()))?;
@@ -583,10 +556,10 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_data_lays_out_every_zone_level() {
+    fn data_covers_every_zone_level() {
         let data = AdventureWorlds::builtin();
         let level = |n| ZoneLevel::new(n).unwrap();
-        // OBSERVED: Novice's 26 zones, Uber-5's 74; the levels not captured take Uber-10's.
+        // Novice's 26 zones, Uber-5's 74; the levels not captured take Uber-10's.
         assert_eq!(data.zones(ZoneLevel::NOVICE).count(), 26);
         assert_eq!(data.zones(level(8)).count(), 74);
         let list = |n| -> Vec<(String, ZoneRule)> {

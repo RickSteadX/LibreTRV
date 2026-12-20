@@ -1,9 +1,8 @@
-//! What the host counts of play for the telemetry (`crate::telemetry`), summed across
-//! players and never by account: the acts of data/metrics.yaml's feeds by world kind and tier,
-//! the dungeons cleared by kit, the Shadow Tower floors cleared by floor and difficulty, and once
-//! a `sample_every_s` its real players (`Seat::Client`; puppets are left out) by world, biome and
-//! zone level, and class. A world is named by its kind and tier, a biome by its key, a class and
-//! a kit by the game's names: no name, id or position leaves the host.
+//! What the host counts of play for the telemetry (`crate::telemetry`), summed across players and
+//! never by account. It counts the acts of data/metrics.yaml's feeds by world kind and tier, and
+//! the dungeons cleared by kit. It counts the Shadow Tower floors cleared by floor and
+//! difficulty. Once a `sample_every_s` it counts its real players (`Seat::Client`; puppets are
+//! left out) by world, biome and zone level, and class.
 
 use std::collections::{BTreeMap, HashSet};
 use std::time::Duration;
@@ -124,10 +123,10 @@ impl WorldHost {
         }
     }
 
-    /// One sample of the real players, standing for the `since` before it: the most in one world
-    /// of each kind and tier (`players`, a peak; the same whichever thread runs which worlds), and
-    /// their seconds by world kind, by biome and zone level where they stand (a world of no
-    /// adventure ground by its kind), and by class.
+    /// One sample of the real players, standing for the `since` before it. It holds the most in
+    /// one world of each kind and tier (`players`, a peak; the same whichever thread runs which
+    /// worlds). It also holds their seconds by world kind, by biome and zone level where they
+    /// stand (a world of no adventure ground by its kind), and by class.
     fn sample_players(&mut self, since: Duration) {
         let seconds = since.as_secs();
         let mut by_world = BTreeMap::new();

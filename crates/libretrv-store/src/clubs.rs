@@ -1,26 +1,4 @@
-//! Clubs: each club's row, its members by account with their rank, the ranks a club changed, its
-//! blocklist, its world (migration 0019), the zones of its world it changed (migration 0020), the
-//! builders of its zones restricted by account (migration 0029), its fixture auto-pay
-//! (migration 0030), its experience, its members' power ranks and times online, and its log
-//! (migration 0031), its fixtures, vault and donations (migration 0032,
-//! [`crate::club_fixtures`]), its Rally's heroes (migration 0033), and its Club HQ opt-out, its
-//! world's own name and each club account's last primary change (migration 0034,
-//! [`Clubs::accounts`]).
-//!
-//! The store keeps what trvd's club book (`libretrv_world::clubs`) decides; it checks only what its
-//! tables need (a live club, a name free without regard to case, a rank 1 to 8 for a member, one
-//! primary club per account). A club is made with its world row ([`Clubs::create`]), so the world a
-//! club names is never missing, and every later write is a list of [`ClubChange`]s written in one
-//! transaction ([`Clubs::write`]), each change with its audit row. Audit rows name clubs and
-//! accounts by id and ranks by number, never a club's name or MOTD.
-//!
-//! A disband ([`ClubChange::Disband`]) marks the club and removes its members, ranks, blocks and
-//! zones; the club row, its world row and whatever its chests hold ([`crate::ClubChestItems`],
-//! migration 0021) stay in the store, detached, so that no deposited item is ever destroyed, and
-//! the name is free again. An admin lists the detached clubs ([`Clubs::detached`]), brings one
-//! back under a Master ([`Clubs::restore`]), or deletes one and its world for good
-//! ([`Clubs::purge`]), never while its storage holds an item. [`crate::Worlds::delete`] refuses a
-//! club's world.
+//! Clubs.
 
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use time::OffsetDateTime;
@@ -36,13 +14,12 @@ use crate::items::{self, ItemRow};
 use crate::ts::{self, Ts};
 use crate::worlds::WorldKind;
 
-/// The longest club name (FACT: the Club Card's prompt takes 30 characters, `FUN_140230a30`).
+/// The longest club name (the Club Card's prompt takes 30 characters, `FUN_140230a30`).
 pub const CLUB_NAME_MAX: usize = 30;
 
 /// A club's row.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ClubRow {
-    /// Its id.
     pub id: ClubId,
     /// Its name, as its maker typed it.
     pub name: String,
@@ -60,7 +37,6 @@ pub struct ClubRow {
     pub fixture_auto_pay: bool,
     /// Its experience within its level.
     pub experience: i64,
-    /// Its level.
     pub level: i64,
     /// Its experience of the day that ends at `day_ends`.
     pub experience_today: i64,
@@ -78,7 +54,6 @@ pub struct ClubRow {
 /// primary-club change, Unix seconds.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ClubAccount {
-    /// The account.
     pub account: AccountId,
     /// Its last primary-club change (a member row's primary flag turned), `None` for none.
     pub primary_at: Option<i64>,
@@ -87,7 +62,6 @@ pub struct ClubAccount {
 /// A member of a club, or an invited player (rank 1).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MemberRow {
-    /// The club.
     pub club: ClubId,
     /// The member's account.
     pub account: AccountId,
@@ -113,7 +87,6 @@ pub struct MemberRow {
 /// What a club changed of one rank: a custom name, its own permissions.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RankRow {
-    /// The club.
     pub club: ClubId,
     /// `KClubRank`, 0 to 8.
     pub rank: u8,
@@ -126,7 +99,6 @@ pub struct RankRow {
 /// What a club changed of one zone of its world.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ZoneRow {
-    /// The club.
     pub club: ClubId,
     /// The zone's key, its hex as the client packs it.
     pub zone: u32,
@@ -142,7 +114,6 @@ pub struct ZoneRow {
 /// A hero at one of a club's Hero Rally Points (libretrv-world `club_heroes`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct HeroRow {
-    /// The club.
     pub club: ClubId,
     /// The Hero Rally Point, 0 to 4.
     pub slot: u8,
@@ -177,14 +148,14 @@ pub struct ClubRecord {
     pub log: Vec<LogRow>,
     /// The display names of the accounts its log names, by account.
     pub log_names: Vec<(AccountId, Option<String>)>,
-    /// Its fixtures, Clubit vault and donations (part E, migration 0032).
+    /// Its fixtures, Clubit vault and donations (migration 0032).
     pub fixtures: crate::club_fixtures::ClubFixtureRows,
-    /// The heroes at its Rally of Heroes, by slot (part F, migration 0033).
+    /// The heroes at its Rally of Heroes, by slot (migration 0033).
     pub heroes: Vec<HeroRow>,
 }
 
-/// One entry of a club's log (the record's f7 element, FACT the class `FUN_14059e0b0`; the
-/// meanings OBSERVED in the 2026-12-05 recording, research3 §3).
+/// One entry of a club's log (the record's f7 element, the class `FUN_14059e0b0`; the
+/// meanings seen in the recording).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LogEntry {
     /// The line's type, 1 to 54 (f1).
@@ -258,22 +229,18 @@ impl LogEntry {
 /// A stored log entry: its club and its place in the club's sequence, from 1.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LogRow {
-    /// The club.
     pub club: ClubId,
     /// Its sequence number.
     pub seq: i64,
-    /// The entry.
     pub entry: LogEntry,
 }
 
 /// A club's experience and level ([`ClubChange::Progress`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ProgressRow {
-    /// The club.
     pub club: ClubId,
     /// Its experience within its level.
     pub experience: i64,
-    /// Its level.
     pub level: i64,
     /// Its experience of the day.
     pub experience_today: i64,
@@ -329,7 +296,6 @@ pub enum ClubChange {
     Member(MemberRow),
     /// Removes a member or an invite.
     RemoveMember {
-        /// The club.
         club: ClubId,
         /// The member's account.
         account: AccountId,
@@ -339,48 +305,33 @@ pub enum ClubChange {
     Rank(RankRow),
     /// Sets the message of the day.
     Motd {
-        /// The club.
         club: ClubId,
         /// The message, empty for none.
         motd: String,
     },
     /// Renames the club.
     Rename {
-        /// The club.
         club: ClubId,
         /// Its new name.
         name: String,
     },
     /// Blocks an account from the club.
-    Block {
-        /// The club.
-        club: ClubId,
-        /// The account.
-        account: AccountId,
-    },
+    Block { club: ClubId, account: AccountId },
     /// Lifts a block.
-    Unblock {
-        /// The club.
-        club: ClubId,
-        /// The account.
-        account: AccountId,
-    },
+    Unblock { club: ClubId, account: AccountId },
     /// Sets what the club changed of a zone.
     Zone(ZoneRow),
     /// Names an account a builder of a zone, or no longer.
     Builder {
-        /// The club.
         club: ClubId,
         /// The zone's key.
         zone: u32,
-        /// The account.
         account: AccountId,
         /// A builder.
         on: bool,
     },
     /// Sets whether the club pays its fixtures' upkeep itself.
     FixtureAutoPay {
-        /// The club.
         club: ClubId,
         /// Pays.
         on: bool,
@@ -394,34 +345,28 @@ pub enum ClubChange {
         /// How many entries the club keeps.
         kept: u32,
     },
-    /// A write of its fixtures, vault or donations (part E, [`crate::club_fixtures`]).
+    /// A write of its fixtures, vault or donations ([`crate::club_fixtures`]).
     Fixture(crate::club_fixtures::FixtureChange),
     /// Sets whether the club opted out of the hub's Club HQ portals.
     HqOptOut {
-        /// The club.
         club: ClubId,
         /// Opted out.
         out: bool,
     },
     /// Names the club's world, or gives it the club's name again (`None`).
     WorldName {
-        /// The club.
         club: ClubId,
         /// The world's name.
         name: Option<String>,
     },
     /// Gives the club's world a text ID, or takes it away (`None`).
     WorldTextId {
-        /// The club.
         club: ClubId,
         /// The text ID, which no other club holds.
         text: Option<String>,
     },
     /// Disbands the club; its row, world and chests stay.
-    Disband {
-        /// The club.
-        club: ClubId,
-    },
+    Disband { club: ClubId },
 }
 
 /// The tables of a club's own rows, which a disband empties.
@@ -673,10 +618,6 @@ impl Clubs<'_> {
     /// [`Clubs::write`] with a gameplay write of `by`'s slots ([`crate::Items::write`]: `filled`
     /// and `emptied`) in the same transaction, all or none: the Club Rename Tag a rename uses,
     /// taken.
-    ///
-    /// # Errors
-    ///
-    /// As [`Clubs::write`]; [`StoreError::InvalidInput`] without `by`.
     pub fn write_with_items(
         &mut self,
         actor: Actor,
@@ -718,14 +659,8 @@ impl Clubs<'_> {
     }
 
     /// Brings the disbanded `club` back, `master` its Master, joined at `joined_at` (Unix
-    /// seconds), its primary club when it has none, last in its order; its world, its chests and
-    /// its name as they were, its ranks, zones and blocks the defaults. Audited as `club.restore`.
-    /// Returns the club whole.
-    ///
-    /// # Errors
-    ///
-    /// [`StoreError::InvalidInput`] for a live club, [`StoreError::ClubNameTaken`] when a live
-    /// club holds its name now, [`StoreError::AccountNotFound`]; nothing changes then.
+    /// seconds). It is the Master's primary club when it has none, last in its order. Its world,
+    /// its chests and its name are as they were, and its ranks, zones and blocks the defaults.
     pub fn restore(
         &mut self,
         actor: Actor,
@@ -774,11 +709,6 @@ impl Clubs<'_> {
     /// Deletes the disbanded `club` for good: its row and its world with every row of the world's
     /// own (its edits, placed objects, protected areas, placed dungeons and killed residents), in
     /// one transaction. Audited as `club.purge`.
-    ///
-    /// # Errors
-    ///
-    /// [`StoreError::InvalidInput`] for a live club, and for one whose chests, or a community
-    /// chest placed in its world, hold an item: no item is ever destroyed. Nothing changes then.
     pub fn purge(&mut self, actor: Actor, club: ClubId) -> Result<Purged> {
         let tx = self.store.conn.transaction()?;
         let row = detached_club(&tx, club)?;
@@ -1362,7 +1292,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn clubs_and_their_ranks_survive_a_reopen() {
+    fn clubs_and_ranks_survive_reopen() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("trvd.db");
         let operator = Actor::Admin { uid: 1, pid: 1 };

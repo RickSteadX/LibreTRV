@@ -1,9 +1,5 @@
-//! The lines told to every player of the server (docs/flows.md "Broadcasts"): a rare loot, a
-//! class at its max level or a prime Paragon level, a phone's line. The world hosts decide them
-//! (`crate::world::host::broadcasts`, data/broadcasts.yaml) and shout them here ([`Shouts`]);
-//! [`serve`] puts each in every live session's chat on the AS (`crate::protocol`'s
-//! `loot_announcement`, `level_broadcast` and `phone_line`), and takes a phone's mark on a
-//! friend's name, and a referral counted, to the friend's or the inviter's world host.
+//! The lines sent to every player of the server: a rare loot, a class at its
+//! max level or a prime Paragon level, a phone's line.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};

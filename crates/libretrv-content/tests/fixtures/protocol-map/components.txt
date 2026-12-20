@@ -1,7 +1,6 @@
 # Synthetic component bodies for every component class the 103-457 exe registers, one per line:
 # <wire id> <hex of the body>. Fields, types and sections come from each class's field visitor and
-# constructor in the exe (protocol/components/p1-103-457.yaml; docs/research/protocol-map/components.md at
-# b002672c); every value is made up
+# constructor in the exe (protocol/components/p1-103-457.yaml); every value is made up
 # (ints 7, floats 10.5, strings zq_mock_f<n>, ...). Owner-only fields are included; never-sent ones are not.
 0x2 5400002841600296010000000000403440b6010000000000403440c0010ef40100002841ae103e2000041414280810021ea00202cc0234000028410000a4410000f441d40200002841e6020000000000403440f60292100000000000008603921000000000000096039210000000000000a00302c403000028411e
 0x6 1e

@@ -55,10 +55,6 @@ pub struct Actor {
 
 impl Actor {
     /// Reads the peer credentials of a connected socket.
-    ///
-    /// # Errors
-    ///
-    /// When the kernel refuses `SO_PEERCRED`.
     pub(crate) fn of_peer(stream: &UnixStream) -> io::Result<Self> {
         let cred = stream.peer_cred()?;
         Ok(Self {
@@ -70,14 +66,6 @@ impl Actor {
 }
 
 /// trvd's side of the admin endpoint.
-///
-/// [`serve`] passes only requests that decoded and passed [`Request::validate`], from peers its
-/// [`AccessPolicy`] admitted. The backend checks existence and state transitions, makes the
-/// change, and writes an audit row (`actor.uid`, `actor.pid`, [`Request::method`], target by
-/// local id) for every request where [`Request::is_mutating`] is true, ideally in the same
-/// transaction as the change. Each request runs in a task of its own, so it is not cancelled
-/// halfway when its client disconnects or when [`serve`] stops waiting for a busy connection
-/// after [`SHUTDOWN_GRACE`]; only shutting the runtime down drops it.
 pub trait AdminBackend: Send + Sync + 'static {
     /// Handles one request; returns the method's result type, serialized with [`to_result`].
     fn handle(
@@ -88,30 +76,12 @@ pub trait AdminBackend: Send + Sync + 'static {
 }
 
 /// Serializes a typed result for [`AdminBackend::handle`].
-///
-/// # Errors
-///
-/// An [`AdminError::INTERNAL`] error when the value cannot be represented as JSON.
 pub fn to_result<T: Serialize + ?Sized>(value: &T) -> Result<Value, AdminError> {
     serde_json::to_value(value)
         .map_err(|error| AdminError::internal(format!("result could not be encoded: {error}")))
 }
 
 /// Serves admin connections on `listener` until `shutdown` completes.
-///
-/// Every connection is checked once against `policy`; a refused peer gets an
-/// [`AdminError::FORBIDDEN`] answer to each request. Requests on a connection are handled in
-/// order, one at a time. A malformed line gets an error response and the connection stays
-/// usable; a line over [`MAX_LINE_BYTES`] gets an error response and closes the connection.
-/// After `shutdown`, idle connections close at once and busy ones after their current request,
-/// within [`SHUTDOWN_GRACE`].
-///
-/// Requests are logged by method and actor only, never with their parameters or results.
-///
-/// # Errors
-///
-/// Only when the listener itself is unusable; transient accept failures (such as running out of
-/// file descriptors) are logged and retried.
 pub async fn serve<B, F>(
     listener: UnixListener,
     backend: Arc<B>,
@@ -346,20 +316,6 @@ async fn write_response(writer: &mut OwnedWriteHalf, response: &Response) -> io:
 
 /// Creates the admin socket at `path` with mode [`SOCKET_MODE`], owned by `group` if given, and
 /// returns its listener.
-///
-/// The socket is bound inside a private (0700) staging directory next to `path`, given its mode
-/// and group there, and then renamed into place, so it is never reachable with looser
-/// permissions whatever the umask. An existing file at `path` is replaced only if it is a socket
-/// nobody listens on (a stale one); a live socket or any other kind of file is an error.
-/// Changing the group requires root or membership in that group.
-///
-/// # Errors
-///
-/// When `path` is taken, the parent directory is not writable, or the group change is refused.
-///
-/// # Panics
-///
-/// Like [`UnixListener::bind`], panics when called outside a Tokio runtime with I/O enabled.
 pub fn bind_admin_socket(path: &Path, group: Option<u32>) -> io::Result<UnixListener> {
     check_existing_socket(path)?;
     let parent = match path.parent() {

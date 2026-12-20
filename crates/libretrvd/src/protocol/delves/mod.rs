@@ -1,5 +1,5 @@
-//! The Delves on the wire (plan §1.8): each file its unit's. D0a's [`entry`] is the world's entry;
-//! the others encode the `DelveEvent`s of their groups, in the order the world pushed them.
+//! The Delves on the wire, one file per group of events. [`entry`] is the world's entry; the
+//! others encode the `DelveEvent`s of their groups, in the order the world pushed them.
 
 pub mod entry;
 pub mod forms;

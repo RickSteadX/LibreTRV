@@ -1,33 +1,7 @@
-//! A player's adventures (the daily objectives the Adventures window lists), as a pure model: what
-//! it holds, the accept rules, progress by what it does, completion, the day's counters and the
-//! end of an adventure's time. trvd's world host keeps one per player and tells its client
-//! (libretrvd's `adventures`); the definitions are the install's ([`Activities`]).
-//!
-//! The accept rules are the client's own (FACT, `FUN_140723630`, which shows the refusal's text
-//! and sends nothing), checked again here with the server's own: the adventure exists, its giver
-//! offers it ([`libretrv_content::tables::AdventureSource::offers`]). Refusals, the client's codes:
-//! 1 completed in its period (`$DailyActivityCompleted`), 2 to 4 the active limit of the club,
-//! the Agency or the Geodian Guild, 5 already held, 6 another category's limit; a category with
-//! limit 0 refuses, one not listed has none (FACT, `prefabs/meta/activity` f3). A day's completions
-//! past the category's cap (f5) refuse a non-club adventure and pay nothing (FACT the client's
-//! rule, `FUN_1403c19b0`; INFERRED the server pays nothing); a club adventure may still be taken,
-//! as the client asks `$AcceptClubActivityLimit`, and pays nothing.
-//!
-//! An adventure runs from its accept for its definition's seconds (the state's f8, OBSERVED: f9 +
-//! 64,800 s), then ends unpaid (INFERRED). The day's counters (0x23A f11, one per category,
-//! OBSERVED 12) start anew at 11:00 UTC (ours: the game day of trvd's other dailies; OBSERVED a
-//! whole f11 of zeros at a login), and an adventure completed since the day's start counts as done
-//! for the day (INFERRED, the client's "done today" test reads f8, `FUN_140722d60`). A completion
-//! counts there only when its objective pays a claim (OBSERVED 16 of 16 golden-thread completions
-//! with a claim added one, and a step and a gate without one none, the new-account capture).
-//!
-//! The threads' steps (the golden thread's Qubesly quests and tutorial) are held here too, one
-//! step per thread, by [`crate::golden_thread`].
-//!
-//! While a yearly event runs its gates, the personal objectives its daily givers' visibility asks
-//! for, count among the completions ([`Adventurer::set_gates`]), and a game day's first entry holds
-//! that weekday's 24-hour adventure from its crystal, used on grant ([`Adventurer::crystal_due`],
-//! [`Adventurer::hold_granted`]; data/adventures.yaml `events`, `login_crystal`).
+//! Models a player's adventures, the daily objectives the Adventures window lists. It covers what
+//! the player holds, the accept rules, progress, completion, the day's counters and the end of an
+//! adventure's time. One per player is kept by trvd's world host and sent to the client
+//! (libretrvd's `adventures`). The definitions come from the install ([`Activities`]).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::LazyLock;
@@ -43,7 +17,7 @@ const ADVENTURES_YAML: &str = include_str!("../../../data/adventures.yaml");
 pub struct AdventuresData {
     /// The currency AdventurineGainBoost raises.
     pub adventurine: String,
-    /// The stat's base: the claim pays count × (base + stat) / 100.
+    /// The stat's base: the claim pays count * (base + stat) / 100.
     pub boost_base: i64,
     /// Zone tags that name a biome by another word.
     pub zone_aliases: BTreeMap<String, String>,
@@ -124,7 +98,7 @@ pub struct GiverAs {
     pub src: String,
 }
 
-/// `experience`: an adventure's class experience, `clears` × its field 11 lair clears, in
+/// `experience`: an adventure's class experience, `clears` * its field 11 lair clears, in
 /// `categories`.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -145,7 +119,6 @@ pub struct EventAdventures {
     /// The personal objectives every player's completions hold while it runs.
     #[serde(default)]
     pub gates: Vec<String>,
-    /// Its givers.
     pub givers: Vec<EventGiver>,
 }
 
@@ -237,10 +210,6 @@ pub struct ProgressRow {
 
 impl AdventuresData {
     /// The built-in file.
-    ///
-    /// # Panics
-    ///
-    /// When data/adventures.yaml does not read, which its test catches.
     #[must_use]
     pub fn builtin() -> &'static Self {
         static DATA: LazyLock<AdventuresData> = LazyLock::new(|| {
@@ -359,10 +328,9 @@ impl AdventuresData {
     }
 }
 
-/// The milliseconds of a day.
 const DAY_MS: i64 = 24 * 3_600_000;
 
-/// One adventure a player holds (0x23A f6's state, OBSERVED fields).
+/// One adventure a player holds (0x23A f6's state, the captured fields).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Held {
@@ -378,19 +346,21 @@ pub struct Held {
     pub ends: Option<i64>,
     /// Its progress toward its count.
     pub progress: i64,
-    /// A `metric`'s counter at the accept (its own f2, OBSERVED).
+    /// A `metric`'s counter at the accept (its own f2, as the official server
+    /// sends it).
     pub baseline: i64,
     /// An `objectivesetany`'s parts' progress, by name.
     pub parts: BTreeMap<String, i64>,
-    /// A set's `metric` parts' counters at the hold, by name (ours: each its own; a record
+    /// A set's `metric` parts' counters at the hold, by name (each its own; a record
     /// written before them falls back to [`Held::baseline`]).
     pub bases: BTreeMap<String, i64>,
-    /// Whether it was completed (base f2 = 1, OBSERVED); kept until the next entry.
+    /// Whether it was completed (base f2 = 1, as the official server sends it); kept
+    /// until the next entry.
     pub done: bool,
     /// The club whose world a club adventure was taken in, which its completion raises
-    /// (`crate::clubs` module `xp`); 0 for none (ours, kept with the record).
+    /// (`crate::clubs` module `xp`); 0 for none (kept with the record).
     pub club: i64,
-    /// Its base f1 as the player's `SetHidden` last set it (FACT, the authority's branch of
+    /// Its base f1 as the player's `SetHidden` last set it (the authority's branch of
     /// `FUN_1407268a0` writes the state's f1); `None` for its definition's ([`Adventurer::hidden`]).
     pub hidden: Option<bool>,
 }
@@ -422,7 +392,7 @@ pub struct Adventurer {
     pub cycles: BTreeMap<String, i64>,
     /// The claims of completions neither paid nor yet waiting in the Claims window, by template
     /// key: the store refused both, and the record carries them until the window takes them
-    /// (ours: a payment never holds a step).
+    /// (a payment never holds a step).
     pub owed: Vec<String>,
 }
 
@@ -467,7 +437,7 @@ impl Refusal {
 
 /// Something a player did that may move an adventure or a thread's step. `zones` in
 /// [`Adventurer::progress`] gives where it stood. Each moves the objective types its variant names
-/// (FACT, the types' fields; how each moves INFERRED unless the variant says).
+/// (the types' fields). How each moves is a guess unless the variant says.
 #[derive(Debug, Clone, Copy)]
 pub enum Event<'a> {
     /// It killed a mob of this prefab and these tags.
@@ -487,8 +457,8 @@ pub enum Event<'a> {
         zone: i64,
     },
     /// Items reached its bag: `itemacquired` takes loot, a claim, a purchase and a craft's
-    /// results (OBSERVED, a claim's: module docs of libretrvd's `adventures`), `itemLooted` loot
-    /// alone (ours).
+    /// results (a claim's: module docs of libretrvd's `adventures`), `itemLooted` loot
+    /// alone.
     Gained {
         /// The item.
         prefab: &'a str,
@@ -504,31 +474,29 @@ pub enum Event<'a> {
         /// The catch.
         prefab: &'a str,
         /// Its tags (a pool fish's `pools_<liquid>_<rarity>`, which the fishing tutorial's step 14
-        /// and Freshwater Fran's orders name; FACT the install).
+        /// and Freshwater Fran's orders name; the install).
         tags: &'a [String],
     },
     /// Another objective was completed: `adventurecompleted`, by its objective ids where it names
-    /// some (FACT, the tiny-quest gate names `golden_thread_09_metric`), else by its categories.
+    /// some (the tiny-quest gate names `golden_thread_09_metric`), else by its categories.
     Completed {
         /// The objective.
         id: &'a str,
-        /// Its category.
         category: i64,
     },
-    /// It interacted with a world entity of this prefab: `interacted` (OBSERVED, the Qubesly's
+    /// It interacted with a world entity of this prefab: `interacted` (the Qubesly's
     /// begin completed its step).
     Interacted {
         /// The entity's prefab.
         prefab: &'a str,
     },
-    /// Its client said it opened this window, `SendEventActiveUI`: `activeUI` (OBSERVED).
+    /// Its client said it opened this window, `SendEventActiveUI`: `activeUI`.
     ActiveUi {
         /// The window's name (`ClaimsUI`, `StoreUI`, ...).
         name: &'a str,
     },
     /// It entered a world of this kind (the `requestWorld` names: `Hub`, `Adventure`, ...) and zone
-    /// level: `requestWorld`, at the kind and the step's least zone level or above (OBSERVED 3 of 3
-    /// at zone levels 0, 1, 2).
+    /// level. That's `requestWorld`, at the kind and the step's least zone level or above.
     Entered {
         /// The world kind's name.
         kind: &'a str,
@@ -540,7 +508,6 @@ pub enum Event<'a> {
     /// A craft made `count` items of `recipe` at a station of `station`'s prefab:
     /// `craftingComplete`, by its recipes and stations where it names some.
     Crafted {
-        /// The recipe.
         recipe: &'a str,
         /// The station's prefab; empty for none.
         station: &'a str,
@@ -552,7 +519,6 @@ pub enum Event<'a> {
     Consumed {
         /// The item.
         prefab: &'a str,
-        /// Its tags.
         tags: &'a [String],
         /// How many.
         count: i64,
@@ -595,15 +561,9 @@ pub enum Event<'a> {
         total: i64,
     },
     /// One of its classes reached this level: `classlevel`, at its level or above.
-    ClassLevel {
-        /// The level.
-        level: i64,
-    },
+    ClassLevel { level: i64 },
     /// Its mastery reached this level: `mastery`, at its level or above.
-    Mastery {
-        /// The level.
-        level: i64,
-    },
+    Mastery { level: i64 },
     /// It socketed a gem: `equipGem`.
     GemEquipped,
     /// An upgrade of this `KItemUpgradeType` at a forge, which spent these materials:
@@ -626,10 +586,7 @@ pub enum Event<'a> {
         key: &'a str,
     },
     /// An effect whose objective trigger (0x392) names this key landed on it: `trigger`.
-    Triggered {
-        /// The key.
-        key: &'a str,
-    },
+    Triggered { key: &'a str },
     /// It jumped: `jump`.
     Jumped,
     /// It walked this many blocks: `walk`.
@@ -640,23 +597,20 @@ pub enum Event<'a> {
     /// It reached a level of an hourly challenge: `challengeCompleted`.
     ChallengeCompleted,
     /// Its client showed a `bomberroyale` step without the Bomber Royale how-to and said so,
-    /// `SendTutorialBomberRoyaleShown`: `bomberroyale` (FACT: the authority's handler, shared slot
+    /// `SendTutorialBomberRoyaleShown`: `bomberroyale` (the authority's handler, shared slot
     /// 29 `FUN_140726560`, raises the type's objective event through `FUN_140725660`).
     BomberRoyaleShown,
     /// Its client showed the tutorial's story popup, `SendTutorialStoryPopupShown`: `tutorialstory`
-    /// (FACT: shared slot 30 `FUN_140726650`, as slot 29).
+    /// (shared slot 30 `FUN_140726650`, as slot 29).
     TutorialStoryShown,
     /// Its highest Paragon level is now this: `classprestigelevel`, at its level or above.
-    Prestige {
-        /// The level.
-        level: i64,
-    },
+    Prestige { level: i64 },
     /// The clubs it belongs to are now this many: `clubMembership`, at its count or above.
     Clubs {
         /// How many.
         count: i64,
     },
-    /// Its e-mail opt-in, trvd's `world.email_opt_in` (ours: no account holds an address):
+    /// Its e-mail opt-in, trvd's `world.email_opt_in` (no account holds an address):
     /// `emailoptinstatus`, met while opted in.
     EmailOptIn {
         /// Whether it is opted in.
@@ -668,7 +622,6 @@ pub enum Event<'a> {
         prefab: &'a str,
         /// How many.
         count: i64,
-        /// Its tags.
         tags: &'a [String],
     },
     /// It locked or unlocked an item for the Loot Collector: `deconstructlocked`.
@@ -676,7 +629,7 @@ pub enum Event<'a> {
     /// It switched its quick-slot mode (`SetMode`): `quickslotmode`.
     QuickSlotMode,
     /// An upgrade at a Geode station left the item holding these upgrade nodes: `upgradepath`,
-    /// met by any node it names (ours: held, not only the one just taken).
+    /// met by any node it names (held, not only the one just taken).
     UpgradePath {
         /// The item's nodes now.
         nodes: &'a [String],
@@ -686,7 +639,6 @@ pub enum Event<'a> {
 /// An [`Event`] kept to be applied later: one raised while its player's record is in a change,
 /// which the record's owner applies after the change (libretrvd's `quest_ledger`). Each variant
 /// is its event's, owned.
-#[allow(missing_docs)] // the fields are the event's, documented there
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Raised {
     Killed {
@@ -1012,7 +964,7 @@ impl Raised {
     }
 }
 
-/// The target an `adventurecompleted` names for any objective of its categories (FACT, the
+/// The target an `adventurecompleted` names for any objective of its categories (the
 /// install: `expertise_gems_22`).
 const ANY_OBJECTIVE: &str = "any_objective_id";
 
@@ -1033,22 +985,24 @@ pub(crate) const REACHED: [&str; 7] = [
     "emailoptinstatus",
 ];
 
-/// What a player stands at now toward an objective it is about to hold: a `metric`'s counter, a
-/// reached type's level, rank or total (`REACHED`), the unlocks a `collectionUnlock` asks for
-/// that it holds; 0 for the others (libretrvd's `golden_thread::Standing`).
+/// What a player stands at now toward an objective it is about to hold. That is a `metric`'s
+/// counter, a reached type's level, rank or total (`REACHED`), or the unlocks a
+/// `collectionUnlock` asks for that it holds. It is 0 for the others (libretrvd's
+/// `golden_thread::Standing`).
 pub type Standing<'s> = &'s dyn Fn(&Objective) -> i64;
 
-/// The count `objective` asks for: its count, a count of 0 counting as 1 (ours: the install's
-/// `adv_daily_delve_memento` part counts 0, FACT, and nothing is met before it is done).
+/// The count `objective` asks for: its count, a count of 0 counting as 1 (the install's
+/// `adv_daily_delve_memento` part counts 0, and nothing is met before it is done).
 #[must_use]
 pub fn goal(objective: &Objective) -> i64 {
     objective.count.max(1)
 }
 
-/// Where an objective held now starts, by the one rule of every hold (an accept, a thread's step,
-/// a cycle, a join; ours): a `metric` counts from its counter now (its baseline, OBSERVED its own
-/// f2), a reached type or a `collectionUnlock` from the player's standing now, any other from 0.
-/// Its `(progress, baseline)`.
+/// Where an objective held now starts, by the one rule of every hold (an accept, a thread's step, a
+/// cycle, a join). A `metric` counts from its counter now (its baseline, its own f2 as the official
+/// server sends it). A reached type or a `collectionUnlock` counts from the player's standing now,
+/// any other from 0.
+/// It returns `(progress, baseline)`.
 fn start_of(objective: &Objective, standing: Standing<'_>) -> (i64, i64) {
     let kind = objective.kind_folded();
     match kind.as_str() {
@@ -1065,13 +1019,11 @@ fn start_of(objective: &Objective, standing: Standing<'_>) -> (i64, i64) {
 pub struct Completion {
     /// The adventure.
     pub id: String,
-    /// Its claim.
     pub claim: String,
-    /// Its category.
     pub category: i64,
     /// Whether it pays: within its category's daily cap.
     pub paid: bool,
-    /// Whether today's count of its category took it: it has a claim (module docs).
+    /// Whether today's count of its category took it: it has a claim.
     pub counted: bool,
     /// The category's count today after it.
     pub count: i64,
@@ -1081,7 +1033,7 @@ pub struct Completion {
     pub experience: i64,
 }
 
-/// A set's progress toward its count: its best part's share of that part's goal (INFERRED).
+/// A set's progress toward its count: its best part's share of that part's goal.
 fn set_progress(objective: &Objective, parts: &BTreeMap<String, i64>) -> i64 {
     let best = (objective.any.iter())
         .map(|(name, part)| parts.get(name).copied().unwrap_or(0) * 100 / goal(part))
@@ -1104,7 +1056,7 @@ fn takes(objective: &Objective, prefab: &str, own: &[String]) -> bool {
 }
 
 /// The progress `event` gives an objective of `progress` where the player stands in `zones` (the
-/// biome names); `None` when it does not move it. A `professionRank` reaches the rank told; every
+/// biome names); `None` when it does not move it. A `professionRank` reaches the rank sent; every
 /// other type adds.
 fn advanced(
     objective: &Objective,
@@ -1213,7 +1165,7 @@ fn advanced(
                 tags,
             },
         ) if takes(objective, prefab, tags) => *count,
-        // The exe's `craft`, which no install objective uses: as `craftingComplete` (ours).
+        // The exe's `craft`, which no install objective uses: as `craftingComplete`.
         (
             "craft",
             Event::Crafted {
@@ -1309,11 +1261,7 @@ impl Adventurer {
         at.and_then(|at| self.today.get(at)).copied().unwrap_or(0)
     }
 
-    /// Whether `activity` may be taken at `now` (module docs); `offered` whether its giver offers it.
-    ///
-    /// # Errors
-    ///
-    /// The [`Refusal`].
+    /// Whether `activity` may be taken at `now`; `offered` whether its giver offers it.
     pub fn may_accept(
         &self,
         book: &Activities,
@@ -1363,12 +1311,8 @@ impl Adventurer {
     }
 
     /// Takes `activity` from the giver `source` at `now`, the player at `standing` then (module
-    /// docs); the held state, and whether it was completed before (its completion goes, OBSERVED
-    /// f8 op 3).
-    ///
-    /// # Errors
-    ///
-    /// The [`Refusal`]; nothing changed then.
+    /// docs); the held state, and whether it was completed before (its completion goes, as the
+    /// captured f8 op 3 shows).
     pub fn accept(
         &mut self,
         book: &Activities,
@@ -1382,11 +1326,10 @@ impl Adventurer {
         Ok(self.hold(activity, (source, true), now, standing))
     }
 
-    /// Holds `activity` at `now` in place of one held of its id, its completion gone: from the
-    /// giver `source` (0 for none), ending after its definition's seconds when `timed` (an
-    /// adventure's; a thread's step never ends), started as [`start_of`] says of the player at
-    /// `standing`, each part of a set alike. The one hold of every path (ours). Its state and
-    /// whether it was completed.
+    /// Holds `activity` at `now` in place of one held of its id, its completion gone. It comes
+    /// from the giver `source` (0 for none). It ends after its definition's seconds when
+    /// `timed` (an adventure's; a thread's step never ends). It starts as [`start_of`] says of
+    /// the player at `standing`, each part of a set alike.
     pub(crate) fn hold(
         &mut self,
         activity: &Activity,
@@ -1434,7 +1377,7 @@ impl Adventurer {
     }
 
     /// Whether the day's login crystal is due at `now`, which it marks given: the game day's first
-    /// entry (OBSERVED, its claim with the 24-hour adventure, `crate::used_on_grant`). False when
+    /// entry (its claim with the 24-hour adventure, `crate::used_on_grant`). False when
     /// the day had one.
     pub fn crystal_due(&mut self, now: i64) -> bool {
         self.roll_day(now);
@@ -1446,8 +1389,8 @@ impl Adventurer {
     }
 
     /// Holds `activity` from `now` from no giver, the player at `standing` then: an adventure
-    /// crystal used on grant (`crate::used_on_grant`; OBSERVED the login crystal's, the adventure
-    /// for its 24 hours, its completion gone). Its state and whether it was completed.
+    /// crystal used on grant (`crate::used_on_grant`; as the captured login crystal's: the
+    /// adventure for its 24 hours, its completion gone). Its state and whether it was completed.
     pub fn hold_granted(
         &mut self,
         activity: &Activity,
@@ -1458,7 +1401,7 @@ impl Adventurer {
         self.hold(activity, (0, true), now, standing)
     }
 
-    /// Its completions hold the event gates `wanted` from `now` (module docs): each it lacks put
+    /// Its completions hold the event gates `wanted` from `now`: each it lacks put
     /// in, each put in before that is not wanted taken out, one it completed itself left alone.
     /// Those put in and those taken out.
     pub fn set_gates(&mut self, wanted: &BTreeSet<String>, now: i64) -> (Vec<String>, Vec<String>) {
@@ -1482,10 +1425,9 @@ impl Adventurer {
         (put, gone)
     }
 
-    /// `TrackObjective (id)` (FACT, the server branch of `FUN_140726ba0`: f9 the id of a state
-    /// that is active, not completed and not hidden, else ""; OBSERVED the reject's ""): the
-    /// tracked one is `id` when it holds it uncompleted and it is not `hidden`, else none. Whether
-    /// it changed.
+    /// `TrackObjective (id)`, the server branch of `FUN_140726ba0`. Its f9 is the id of a state
+    /// that is active, not completed and not hidden, else "". The captured reject sends "". The
+    /// tracked one is `id` when it holds it uncompleted and it is not `hidden`, else none.
     pub fn track(&mut self, id: &str, hidden: bool) -> bool {
         let tracked = match self.get(id) {
             Some(held) if !held.done && !hidden => held.id.clone(),
@@ -1497,15 +1439,15 @@ impl Adventurer {
     }
 
     /// `SetHidden (id, hidden)`: its held state `id`, completed or not, is `hidden` (base f1;
-    /// FACT `FUN_1407268a0`, which changes nothing else, the tracked one aside). Whether it holds
+    /// `FUN_1407268a0`, which changes nothing else, the tracked one aside). Whether it holds
     /// `id`.
     pub fn set_hidden(&mut self, id: &str, hidden: bool) -> bool {
         let held = self.get_mut(id);
         held.map(|held| held.hidden = Some(hidden)).is_some()
     }
 
-    /// `RemoveObjective (id, "PlayerRemoved")`, the YES of the Adventures window's Remove (FACT
-    /// `FUN_1401ae3a0`): it gives up the active adventure `id`, untracked with it (ours: no capture
+    /// `RemoveObjective (id, "PlayerRemoved")`, the YES of the Adventures window's Remove
+    /// (`FUN_1401ae3a0`): it gives up the active adventure `id`, untracked with it (no capture
     /// holds one).
     pub fn abandon(&mut self, id: &str) -> Option<Held> {
         let at = self
@@ -1559,11 +1501,7 @@ impl Adventurer {
         moved
     }
 
-    /// The active adventures whose goal is met, a `metric`'s by its counter `metric(id)` now. A
-    /// step that waits for objectives it completed before is met at once when it is a thread's
-    /// step or of category Quests, which never repeat (ours: an `expertise_*` gate on
-    /// `golden_thread_22_quest` held after it, and the Geodian thread's `neg01` on the same step
-    /// for an account given the thread after it).
+    /// The active adventures whose goal is met, a `metric`'s by its counter `metric(id)` now.
     #[must_use]
     pub fn due(&self, book: &Activities, metric: impl Fn(i64) -> i64) -> Vec<String> {
         let reached = |id: &String| {
@@ -1607,7 +1545,7 @@ impl Adventurer {
 
     /// Completes the active adventure `id` at `now`: done, its completion kept, today's count of
     /// its category one more when it has a claim, untracked; whether it pays, within its category's
-    /// cap (module docs).
+    /// cap.
     pub fn complete(&mut self, book: &Activities, id: &str, now: i64) -> Option<Completion> {
         self.roll_day(now);
         let activity = book.get(id)?;
@@ -1646,7 +1584,7 @@ impl Adventurer {
         })
     }
 
-    /// The active adventures whose time ended by `now`, taken away (INFERRED, module docs).
+    /// The active adventures whose time ended by `now`, taken away.
     pub fn expire(&mut self, now: i64) -> Vec<Held> {
         let (gone, kept) = std::mem::take(&mut self.held)
             .into_iter()
@@ -1660,15 +1598,15 @@ impl Adventurer {
         gone
     }
 
-    /// The completed ones taken out of those held: at an entry they are told by their completion
+    /// The completed ones taken out of those held: at an entry they are sent by their completion
     /// alone.
     pub fn forget_done(&mut self) {
         self.held.retain(|held| !held.done);
     }
 
-    /// What of the stored record `value`, which does not read whole, still reads (ours): each
-    /// field that reads alone, and of those held and completed each entry that does; the rest
-    /// left at its default, for the threads' repair to fill (`crate::golden_thread`).
+    /// What of the stored record `value`, which doesn't read whole, still reads. That's each
+    /// field that reads alone, and of those held and completed each entry that does. The rest
+    /// is left at its default, for the threads' repair to fill (`crate::golden_thread`).
     #[must_use]
     pub fn salvage(value: &serde_json::Value) -> Self {
         use serde_json::{Map, Value};
@@ -1701,8 +1639,8 @@ impl Adventurer {
 }
 
 /// The adventure an adventure item of `source` offers, drawn from the item's id `item`
-/// ([`libretrv_content::tables::AdventureSource::drawn`]): the same in its bag's body and at its
-/// use (ours: an offer that stays with the item; every crystal of 103-457 has one in its pool).
+/// ([`libretrv_content::tables::AdventureSource::drawn`]). It is the same in its bag's body and
+/// at its use, an offer that stays with the item. Every crystal of 103-457 has one in its pool.
 #[must_use]
 pub fn item_offer(source: &libretrv_content::tables::AdventureSource, item: i64) -> Option<&str> {
     source.drawn(crate::worldgen::mix(item.cast_unsigned()))
@@ -1719,11 +1657,7 @@ impl crate::Registry {
     }
 
     /// Takes `session`'s player's adventure item `item` after its adventure was accepted: one of
-    /// its stack, a quick slot naming its emptied slot cleared, told as a consumable's use.
-    ///
-    /// # Errors
-    ///
-    /// [`crate::InventoryError`] for no such item or a player in no world; nothing changes then.
+    /// its stack, a quick slot naming its emptied slot cleared, sent as a consumable's use.
     pub fn use_adventure_item(
         &mut self,
         session: crate::SessionId,
@@ -1833,11 +1767,11 @@ mod tests {
         }
     }
 
-    /// The Geodian Guild holds one at a time and pays one a day: a second is refused while the
-    /// first runs, kills of the tag finish the first, it pays, and the next day's accept is taken
+    /// The Geodian Guild holds one at a time and pays one a day. A second is refused while the
+    /// first runs. Kills of the tag finish the first, and it pays. The next day's accept is taken
     /// again with its old completion gone.
     #[test]
-    fn a_geodian_adventure_runs_from_accept_to_its_daily_cap_and_the_next_day() {
+    fn geodian_adventure_daily_cap() {
         let book = book();
         let mut me = Adventurer::new(NOON);
         let take = |me: &mut Adventurer, id: &str, now| {
@@ -1874,7 +1808,7 @@ mod tests {
     /// A club adventure past the club's cap is still taken and pays nothing; an adventure past
     /// its time ends unpaid; a giver that does not offer it is refused.
     #[test]
-    fn a_club_adventure_past_the_cap_pays_nothing_and_time_ends_an_adventure() {
+    fn club_adventure_past_cap_unpaid() {
         let book = book();
         let mut me = Adventurer::new(NOON);
         let club = book.get("club").unwrap();
@@ -1909,10 +1843,9 @@ mod tests {
 
     /// A game day's first entry holds its weekday's 24-hour adventure (a Wednesday's, the gem
     /// upgrades), its old completion gone and its counter's baseline taken; a second entry that day
-    /// holds nothing, the next day's does. An event's gates join the completions while it runs and
-    /// go after it, one completed apart staying.
+    /// holds nothing, the next day's does.
     #[test]
-    fn the_login_crystal_holds_once_a_day_and_event_gates_come_and_go() {
+    fn login_crystal_once_a_day() {
         let data = AdventuresData::builtin();
         let days: Vec<&str> = (data.login_crystal.iter())
             .map(|row| row.day.as_str())
@@ -1965,12 +1898,12 @@ mod tests {
         assert_eq!(data.event_of_giver(cat), Some("october"));
     }
 
-    /// The exe's own types, which no install objective uses, move by their events alone: the
-    /// popups, the Loot Collector's lock and a quick-slot switch one each, its take by its count,
-    /// a reached type to its standing; loot moves `itemLooted` and `itemacquired`, a claim's items
-    /// `itemacquired` alone.
+    /// The exe's own types, which no install objective uses, move by their events alone. The
+    /// popups, the Loot Collector's lock and a quick-slot switch move one each. Its take moves by
+    /// its count, and a reached type to its standing. Loot moves `itemLooted` and `itemacquired`,
+    /// a claim's items `itemacquired` alone.
     #[test]
-    fn the_exes_own_types_move_by_their_events_alone() {
+    fn exe_types_move_by_events() {
         let mut book = Activities::default();
         for a in [
             activity("story", 1, "tutorialstory", 1, &[]),

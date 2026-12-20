@@ -1,30 +1,4 @@
 //! A club's world: the template it is made of.
-//!
-//! The install holds no club-world template (FACT), so the ground is ours. A world row keeps the
-//! template version it was made with (`libretrv_store::World::recipe`, data/clubs.yaml
-//! `world.template` for a new one), and [`ClubTemplate::of`] keeps every version's numbers, so a
-//! later template never moves an existing club's builds; [`served_version`] says which template a
-//! stored version is served with.
-//!
-//! - **Template 1** (ours): flat ground of data/clubs.yaml's `world.biome` cells, its surface at
-//!   the biome's base height, on a grid of the adventure recipes' hex size with no jitter and one
-//!   ring zone of the biome's look, the spawn on the grid's origin.
-//! - **Template 2**, the official club worlds' grid and zones (OBSERVED, the 2026-12-05 capture's
-//!   three club world entries, [`CLUB_ZONES`], [`VAULT_ZONES`]): hexes of 75 (a vault club's 375),
-//!   jitter 1, noise 100 and the float cell seeds (world definition f13 false). A club's world is
-//!   one hex of highlands at the origin in a sea that is not modifiable; its ground is trvd's
-//!   adventure world-gen over that recipe ([`ClubTemplate::land`]), no residents, dungeons or
-//!   lots; players arrive on the origin hex's site (OBSERVED: the new club's spawn is its origin
-//!   site's block with these seeds). A vault club's world is a small island at the origin on empty
-//!   sky (ours, [`ClubTemplate::island`]), its floor at `y` 17 and its spawn at (64, 64), as the
-//!   official vault's objects and spawn stand (OBSERVED).
-//!
-//! In every template the client finds a block's zone on the template's grid with the club's id as
-//! the world's seed (FACT `FUN_140953170`), as trvd's building rights do ([`ClubTemplate::zone_grid`]).
-//! A template-2 club world's terraformed zones follow its own ([`ClubTemplate::terraformed`],
-//! [`crate::terraform`]): each a fixed zone, which takes its hex before any ring zone does.
-//! A vault club's world holds objects around its spawn: template 2's data/clubs.yaml
-//! `vault_objects`, the official vault's seven, template 1's its own three chests.
 
 use crate::BlockPos;
 use crate::adventure::{AdventureGround, BEDROCK, FLOOR_TOP, SOIL_DEPTH};
@@ -38,16 +12,13 @@ use crate::worlds::{
 use crate::zones::{CellSeeds, Hex, Placement, ScenarioSpec, ZoneLayout, ZoneRule, ZoneTest};
 use libretrv_content::kiwi::Cell;
 
-/// The template a club world whose row holds `stored` is served with: its own. Decision 2 (ours
-/// until the owner answers): club worlds made before template 2 keep their flat template 1, so
-/// their builds stay where they stand. Regenerating them as template 2 is this one line,
-/// `stored.max(2)`; their edits then stand on the new ground.
+/// The template a club world whose row holds `stored` is served with: its own.
 #[must_use]
 pub const fn served_version(stored: u32) -> u32 {
     stored
 }
 
-/// How a club's world is named and served, every template alike (OBSERVED, the capture's
+/// How a club's world is named and served, every template alike (the capture's
 /// `WORLD_DATA` and `WORLD_TRANSFER`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ClubScenario {
@@ -61,7 +32,7 @@ pub struct ClubScenario {
     pub respawn: (&'static str, &'static str),
 }
 
-/// A club's world's scenario (OBSERVED 2 worlds, 3 entries).
+/// A club's world's scenario (2 worlds, 3 entries).
 pub const CLUB_SCENARIO: ClubScenario = ClubScenario {
     name: "First Scenario",
     display: "$FirstScenario",
@@ -69,7 +40,7 @@ pub const CLUB_SCENARIO: ClubScenario = ClubScenario {
     respawn: ("respawn_controller", "respawn_clubworld"),
 };
 
-/// A vault club's world's scenario (OBSERVED 1).
+/// A vault club's world's scenario (1).
 pub const VAULT_SCENARIO: ClubScenario = ClubScenario {
     name: "Storage Club",
     display: "$StorageClub",
@@ -77,11 +48,11 @@ pub const VAULT_SCENARIO: ClubScenario = ClubScenario {
     respawn: ("respawn_controller", "respawn_storageclub"),
 };
 
-/// The generation layer of a zone that cannot be modified (OBSERVED, f9 of the sea and of both
+/// The generation layer of a zone that cannot be modified (f9 of the sea and of both
 /// vault zones).
 pub const UNMODIFIABLE: &str = "biome/homeworld/gen/unmodifiable";
 
-/// A zone of a template-2 club world, as the official `WORLD_DATA` writes it (OBSERVED), and the
+/// A zone of a template-2 club world, as the official `WORLD_DATA` writes it, and the
 /// ground trvd makes of it. Its level is 0, its tags none and its f26 0.0, as there.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ClubZone {
@@ -111,11 +82,11 @@ pub struct ClubZone {
     pub effects: &'static str,
     /// f18, its clouds, or empty.
     pub clouds: &'static str,
-    /// f22, UNKNOWN.
+    /// f22, unknown.
     pub f22: i32,
     /// f24, its key, or empty.
     pub key: &'static str,
-    /// trvd's world-gen biome of its ground (ours); `None` for a vault's zone.
+    /// trvd's world-gen biome of its ground; `None` for a vault's zone.
     pub ground: Option<Biome>,
 }
 
@@ -128,7 +99,7 @@ impl ClubZone {
 }
 
 /// A club's world's zones in template 2: the Medieval Highlands on the origin hex, the Sea of
-/// Deep Regret on ring 1, the outermost ring zone, so every hex past it (OBSERVED).
+/// Deep Regret on ring 1, the outermost ring zone, so every hex past it.
 pub const CLUB_ZONES: [ClubZone; 2] = [
     ClubZone {
         rule: ZoneRule::new(Placement::Ring, 0, 0),
@@ -169,7 +140,7 @@ pub const CLUB_ZONES: [ClubZone; 2] = [
 ];
 
 /// A vault club's world's zones in template 2: empty sky on ring 1 and past it, the storage island
-/// a fixed zone on the origin hex (OBSERVED).
+/// a fixed zone on the origin hex.
 pub const VAULT_ZONES: [ClubZone; 2] = [
     ClubZone {
         rule: ZoneRule::new(Placement::Ring, 1, 1),
@@ -209,31 +180,31 @@ pub const VAULT_ZONES: [ClubZone; 2] = [
     },
 ];
 
-/// Template 2's hex size of a club's world and of a vault club's (OBSERVED, scenario f5).
+/// Template 2's hex size of a club's world and of a vault club's (scenario f5).
 pub const HEX: f32 = 75.0;
 /// See [`HEX`].
 pub const VAULT_HEX: f32 = 375.0;
 
-/// Template 2's jitter factor and noise scale (OBSERVED, scenario f12 and f7).
+/// Template 2's jitter factor and noise scale (scenario f12 and f7).
 const JITTER: f32 = 1.0;
 /// See [`JITTER`].
 const NOISE: [f32; 2] = [100.0, 100.0];
 
-/// A vault club's world's spawn column in template 2 (OBSERVED, world definition f15).
+/// A vault club's world's spawn column in template 2 (world definition f15).
 pub const VAULT_SPAWN: [i32; 2] = [64, 64];
 
-/// The top of a vault club's island in template 2: its objects stand on `y` 18 (OBSERVED).
+/// The top of a vault club's island in template 2: its objects stand on `y` 18.
 pub const VAULT_FLOOR: i32 = 17;
 
-/// The island's mean radius in blocks, and how far its rim waves (ours: wide enough for the
+/// The island's mean radius in blocks, and how far its rim waves (wide enough for the
 /// vault's objects, the portal 16 blocks from the spawn).
 const ISLAND_RADIUS: f64 = 24.0;
 /// See [`ISLAND_RADIUS`].
 const ISLAND_RIM: [f64; 2] = [2.0, 1.5];
-/// Its depth under the floor at the rim and at the centre (ours).
+/// Its depth under the floor at the rim and at the centre.
 const ISLAND_DEPTH: [f64; 2] = [2.0, 15.0];
 
-/// A template-1 vault's objects, each an offset in blocks from the spawn column (ours, as
+/// A template-1 vault's objects, each an offset in blocks from the spawn column (as
 /// data/clubs.yaml held them before template 2): kept so that such a vault stays as it was made.
 pub const TEMPLATE_1_VAULT_OBJECTS: [(&str, [i32; 3]); 3] = [
     ("placeable/chest_club_interactive", [-3, 0, 2]),
@@ -252,10 +223,9 @@ pub enum Ground {
     Island,
 }
 
-/// What a club's world of one template version is made of (module docs).
+/// What a club's world of one template version is made of.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ClubTemplate {
-    /// The version.
     pub version: u32,
     /// Whether it is a vault club's world.
     pub vault: bool,
@@ -264,7 +234,7 @@ pub struct ClubTemplate {
     /// Template 1: the rings its one zone names.
     pub rings: i32,
     /// Template 2's terraformed zones, each fixed on its hex, in the order their hexes were first
-    /// terraformed (the official definition appends each, OBSERVED); a hex terraformed again keeps
+    /// terraformed (the official definition appends each, seen); a hex terraformed again keeps
     /// its place ([`ClubTemplate::terraform`]).
     pub terraformed: Vec<ClubZone>,
 }
@@ -272,10 +242,6 @@ pub struct ClubTemplate {
 impl ClubTemplate {
     /// The template a world of a club (a vault club's when `vault`) whose row holds the version
     /// `stored` is served with ([`served_version`]), with `data`'s `world`.
-    ///
-    /// # Errors
-    ///
-    /// [`WorldError::InvalidConfig`] for a version trvd has no template of.
     pub fn of(data: &ClubData, stored: u32, vault: bool) -> Result<Self, WorldError> {
         match served_version(stored) {
             version @ (1 | 2) => Ok(Self {
@@ -349,7 +315,7 @@ impl ClubTemplate {
     }
 
     /// Whether its zones may be terraformed: template 2's land, a club's world's; never template 1's
-    /// one zone or a vault club's world (ours: the official terraforms were in a club's world).
+    /// one zone or a vault club's world (the official terraforms were in a club's world).
     #[must_use]
     pub fn terraformable(&self) -> bool {
         self.ground() == Ground::Land
@@ -357,7 +323,7 @@ impl ClubTemplate {
 
     /// Takes the fixed zone `zone` (a terraform's, [`crate::terraform::zone`]): in place of the one
     /// its hex held, else after the others. The client takes a hex's first fixed zone
-    /// (FACT `FUN_140947320`), so a hex holds one.
+    /// (`FUN_140947320`), so a hex holds one.
     pub fn terraform(&mut self, zone: ClubZone) {
         let same_hex = |held: &ClubZone| (held.rule.a, held.rule.b) == (zone.rule.a, zone.rule.b);
         match self.terraformed.iter_mut().find(|held| same_hex(held)) {
@@ -403,13 +369,13 @@ impl ClubTemplate {
     }
 
     /// Template 1's one zone: the rings from the origin to `rings`, and every hex past them
-    /// (FACT, the outermost ring zone's rule).
+    /// (the outermost ring zone's rule).
     #[must_use]
     pub fn zone(&self) -> ZoneRule {
         ZoneRule::new(Placement::Ring, 0, self.rings)
     }
 
-    /// The zone grid the client finds a club's world's zones on (FACT `FUN_140953170`): its
+    /// The zone grid the client finds a club's world's zones on (`FUN_140953170`): its
     /// layout with the club's id as the world's seed, as its definition gives them.
     #[must_use]
     pub fn zone_grid(&self, club: ClubId) -> ZoneLayout {
@@ -417,7 +383,7 @@ impl ClubTemplate {
     }
 
     /// The spawn's block column, x and z: template 1's the grid origin's centre, a club's world's
-    /// in template 2 its origin hex's site, a vault's [`VAULT_SPAWN`] (module docs).
+    /// in template 2 its origin hex's site, a vault's [`VAULT_SPAWN`].
     #[must_use]
     pub fn spawn_column(&self, club: ClubId) -> [i32; 2] {
         match self.ground() {
@@ -456,10 +422,6 @@ impl ClubTemplate {
     }
 
     /// Template 1's map column, every origin's, its chunks' fixed parts from `template`.
-    ///
-    /// # Errors
-    ///
-    /// As [`ColumnData::generated`].
     pub fn column(&self, template: &ShellTemplate) -> Result<ColumnData, WorldError> {
         ColumnData::generated([0, 0], template, None, |_, y, _| {
             self.cell(i32::try_from(y).unwrap_or(i32::MAX))
@@ -481,9 +443,9 @@ impl ClubTemplate {
         AdventureGround::of_recipe(world, self.recipe(), spawn, template)
     }
 
-    /// Template 2's recipe of a club's world's land: its grid and zones, each zone's ground its
-    /// [`ClubZone::ground`] biome's (the highlands a biome zone, the sea the edge), of no official
-    /// zone, so no dungeon list or harvest layer of the official ones is read.
+    /// Template 2's recipe of a club's world's land: its grid and zones. Each zone's ground is its
+    /// [`ClubZone::ground`] biome's (the highlands a biome zone, the sea the edge). It is of no
+    /// official zone, so no dungeon list or harvest layer of the official ones is read.
     #[must_use]
     pub fn recipe(&self) -> Recipe {
         let layout = self.layout();
@@ -525,10 +487,6 @@ impl ClubTemplate {
 
     /// Template 2's vault island ([`ClubTemplate::island_cell`]): the map columns that hold it,
     /// their chunks' fixed parts from `template`. Every other column is [`ClubTemplate::sky`].
-    ///
-    /// # Errors
-    ///
-    /// As [`ColumnData::generated`].
     pub fn island(&self, template: &ShellTemplate) -> Result<Vec<ColumnData>, WorldError> {
         let reach = (ISLAND_RADIUS + ISLAND_RIM[0] + ISLAND_RIM[1]).ceil() as i32;
         let [x, z] = VAULT_SPAWN;
@@ -552,7 +510,7 @@ impl ClubTemplate {
         Ok(columns)
     }
 
-    /// The vault island's cell at block `(x, y, z)` (ours): a disc about [`VAULT_SPAWN`] with a
+    /// The vault island's cell at block `(x, y, z)`: a disc about [`VAULT_SPAWN`] with a
     /// wavy rim, its top at [`VAULT_FLOOR`] of the peaceful hills' surface, soil and stone,
     /// deepest at its centre; air elsewhere.
     #[must_use]
@@ -580,10 +538,6 @@ impl ClubTemplate {
 
     /// Template 2's map column of empty sky, every origin's but the island's: air, its chunks'
     /// fixed parts from `template`.
-    ///
-    /// # Errors
-    ///
-    /// As [`ColumnData::generated`].
     pub fn sky(template: &ShellTemplate) -> Result<ColumnData, WorldError> {
         ColumnData::generated([0, 0], template, None, |_, _, _| AIR_CELL)
     }
@@ -621,20 +575,18 @@ impl ClubTemplate {
     }
 }
 
-/// A club world's seed, its layout's and its ground's: the club's id (ours), as its world row's
+/// A club world's seed, its layout's and its ground's: the club's id, as its world row's
 /// seed.
 fn seed_of(club: ClubId) -> u32 {
     u32::try_from(club.0).unwrap_or_default()
 }
 
 /// Every club world's bounds in blocks, inclusive: the hub's streamed bounds (trvd's
-/// `HUB_STREAM_BOUNDS`); ours.
+/// `HUB_STREAM_BOUNDS`).
 pub const BOUNDS: ([i32; 3], [i32; 3]) = ([-4096, 0, -4096], [4095, 255, 4095]);
 
-/// Whether the zone `key` names (the client's `/zonerestrict`, FACT `FUN_140953270`) is one of a
-/// club world's: a hex of a club's world's grid of any template that reaches into [`BOUNDS`]. A
-/// key past them names ground no club world has, and is refused, so a club's zone records stay as
-/// few as its world's hexes.
+/// Whether the zone `key` names (the client's `/zonerestrict`, `FUN_140953270`) is one of a
+/// club world's: a hex of a club's world's grid of any template that reaches into [`BOUNDS`].
 #[must_use]
 pub fn holds_zone(key: u32) -> bool {
     let (min, max) = BOUNDS;
@@ -644,12 +596,12 @@ pub fn holds_zone(key: u32) -> bool {
         .any(|size| overlaps(hex, size, [min[0], min[2]], [max[0], max[2]]))
 }
 
-/// The hexes of a grid of hexes `size` that reach into the block columns `min` to `max` (x and
-/// z, inclusive): every zone a world of those bounds holds, its edge hexes too, whose cells within
-/// the bounds the client's build policy looks up as any other's.
+/// The hexes of a grid of hexes `size` that reach into the block columns `min` to `max` (x and z,
+/// inclusive). That is every zone a world of those bounds holds, its edge hexes too. The client's
+/// build policy looks up their cells within the bounds as any other's.
 #[must_use]
 pub(crate) fn hexes_within(size: [f32; 2], min: [i32; 2], max: [i32; 2]) -> Vec<Hex> {
-    // Centres sit at x = √3 (r/2 + q) s_x and z = 1.5 r s_z (Hex::centre): every r and q whose
+    // Centres sit at x = sqrt(3) (r/2 + q) s_x and z = 1.5 r s_z (Hex::centre): every r and q whose
     // hex may reach in, each kept when it does.
     let span = |low: f32, high: f32| low.floor() as i32 - 2..=high.ceil() as i32 + 2;
     let [low, high] = [min, max].map(|corner| corner.map(|at| at as f32));
@@ -668,7 +620,7 @@ pub(crate) fn hexes_within(size: [f32; 2], min: [i32; 2], max: [i32; 2]) -> Vec<
 }
 
 /// Whether `hex` of a grid of hexes `size` reaches into the block columns `min` to `max` (x and
-/// z, inclusive): its box, √3 s_x wide and 2 s_z deep about its centre (a pointy hex,
+/// z, inclusive): its box, sqrt(3) s_x wide and 2 s_z deep about its centre (a pointy hex,
 /// [`Hex::centre`]), meets theirs.
 fn overlaps(hex: Hex, size: [f32; 2], min: [i32; 2], max: [i32; 2]) -> bool {
     let [x, z] = hex.centre(size);

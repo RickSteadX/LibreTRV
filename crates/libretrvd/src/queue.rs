@@ -1,20 +1,6 @@
 //! The login queue: with `limits.max_players`, a login that would pass the cap waits its turn on
-//! the AS, its `AUTH_RESP1` and `AUTH_RESP2` sent and its follow-up in but its session not yet
-//! made, as a login at a sign-up gate waits (`crate::signup`).
-//!
-//! What the client is told (FACT, the handlers of the 103-457 exe): `NM_REQUEST_NAME {0: 3}` shows
-//! "LS: Added to Login Queue" (`FUN_1400fbbb0`), and `NM_LOGIN_QUEUE` "LS: Queue Position: {0}{1}"
-//! under the loading screen, field 0 the place, field 2 above 0 with field 3 false the client's
-//! own wait estimate (`FUN_1400fd3b0`, `FUN_1400fb420`). Every official login sends
-//! `{0: 1, 2: -1}` in its first frame (OBSERVED, 5 of 5), before `NM_RECV_LOGIN`. A queued login
-//! gets the same frame with its place, `NM_LOGIN_QUEUE` again whenever its place changes (ours:
-//! looked at every [`LOOK`]), and `NM_RECV_LOGIN` once its turn comes; field 2 stays -1, no
-//! estimate (ours).
-//!
-//! The queue is first come, first served. A login goes on at once while the queue is empty and
-//! fewer than the cap are logged in or on their way in ([`LoginQueue::admit_now`]); staff,
-//! `admin.chat_accounts` and an account that is logged in already (its new login replaces its
-//! session) pass the queue (ours, as they pass the maintenance lock).
+//! the AS. Its `AUTH_RESP1` and `AUTH_RESP2` are sent and its follow-up is in, but its session
+//! is not yet made. It waits as a login at a sign-up gate waits (`crate::signup`).
 
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -28,10 +14,9 @@ use crate::net::{Conn, ConnError};
 use crate::protocol;
 use crate::server::Shared;
 
-/// How often a queued login looks at its place (ours).
+/// How often a queued login looks at its place.
 const LOOK: Duration = Duration::from_secs(1);
 
-/// The login queue (module docs).
 pub(crate) struct LoginQueue {
     cap: Option<usize>,
     inner: Mutex<Line>,
@@ -99,7 +84,6 @@ impl LoginQueue {
         self.cap
     }
 
-    /// The logins waiting.
     pub(crate) fn waiting(&self) -> usize {
         self.line().waiting.len()
     }
@@ -172,10 +156,9 @@ pub(crate) fn live(shared: &Shared) -> usize {
     shared.registry.live_sessions().len()
 }
 
-/// Waits `place`'s turn on `conn` (module docs): the queue's first frame with the place, the
+/// Waits `place`'s turn on `conn`: the queue's first frame with the place, the
 /// place again as it changes, then, with `received`, `NM_RECV_LOGIN` (a sign-up gate after the
-/// queue sends its own first frame). Keepalives go out and pings are answered meanwhile;
-/// shutdown or the client's close end the wait.
+/// queue sends its own first frame).
 pub(crate) async fn wait_turn(
     shared: &Arc<Shared>,
     conn: &mut Conn,
@@ -242,7 +225,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_queue_lets_logins_through_first_come_first_served() {
+    fn queue_admits_logins_in_order() {
         let queue = Arc::new(LoginQueue::new(Some(2)));
         let first = queue.admit_now(0).expect("a free seat");
         let second = queue.admit_now(0).expect("the last free seat");

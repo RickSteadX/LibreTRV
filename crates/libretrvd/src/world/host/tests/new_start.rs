@@ -10,7 +10,7 @@ use super::*;
 /// bags and the start's items. An account that held something before (here a class) keeps the
 /// older start.
 #[test]
-fn a_fresh_account_starts_as_the_official_new_account() {
+fn fresh_account_matches_official() {
     let mut f = Fixture::new().on_new_start();
     let alice = f.account("Alice");
     f.join(1, alice, 41);
@@ -36,11 +36,11 @@ fn a_fresh_account_starts_as_the_official_new_account() {
     assert_eq!([Adventure, Geode, Build].map(size), [150, 150, 55]);
 }
 
-/// A new account's bag expansion grows its bag and geode bag by a row of 5, told in the purchase's
-/// own update and kept for its next join; an account of the older start, whose bags hold 150, is
-/// refused it as owned.
+/// A new account's bag expansion grows its bag and geode bag by a row of 5. It is told in the
+/// purchase's own update and kept for its next join. An account of the older start, whose bags
+/// hold 150, is refused it as owned.
 #[test]
-fn an_expansion_grows_a_new_accounts_bags_by_a_row() {
+fn expansion_adds_bag_row() {
     use crate::world::content::{Catalog, Cost, PlayerBuilder, PurchaseRefusal, StoreData};
     use libretrv_content::tables::{ItemCatalog, ItemDef};
     use libretrv_entity::ComponentView;
@@ -96,10 +96,11 @@ fn an_expansion_grows_a_new_accounts_bags_by_a_row() {
 }
 
 /// While new accounts begin in the tutorial (`world.tutorial`), an account on the new-account
-/// start goes without trvd's stand-ins for what the tutorial gives, the starter mount among
-/// them, until play gives it; an account of the older start keeps owning it.
+/// start goes without trvd's stand-ins for what the tutorial gives. It lacks each, the
+/// starter mount among them, until play gives it. An account of the older start keeps owning
+/// it.
 #[test]
-fn an_account_that_begins_in_the_tutorial_goes_without_the_stand_ins() {
+fn tutorial_start_skips_stand_ins() {
     use crate::world::content::{COLLECTION_KINDS, DEFAULT_MOUNT, Equippable, PlayerBuilder};
 
     const MOUNT: i64 = 2;
@@ -144,7 +145,7 @@ fn an_account_that_begins_in_the_tutorial_goes_without_the_stand_ins() {
 /// start, and its first claim raises its cells and its fixtures in the lot; an account of the
 /// older start has none.
 #[test]
-fn a_new_accounts_first_claim_raises_its_starter_build() {
+fn first_claim_raises_starter_build() {
     use libretrv_world::cornerstone_file::{CornerstoneFile, Fixture as LotFixture, LotCell};
 
     let mut f = garden_fixture(seeds(&[]), &Default::default(), [96, 64]);
@@ -194,7 +195,7 @@ fn a_new_accounts_first_claim_raises_its_starter_build() {
 /// The Deals tab's free Ball Bundt: bought at 0, its mount is the account's; bought once, it
 /// leaves the account's list for good.
 #[test]
-fn the_free_ball_bundt_deal_gives_its_mount_once() {
+fn bundt_deal_mount_once() {
     use crate::world::content::{
         COLLECTION_KINDS, Catalog, Equippable, PlayerBuilder, PurchaseRefusal, StoreData,
     };
@@ -280,12 +281,12 @@ fn tutorial_host() -> (Fixture, WorldId) {
     (f, hub)
 }
 
-/// A new account that begins in the tutorial enters its tutorial world owning no class, its
-/// starter shown at level 0 with 0x14 f3 true, holding the golden thread's starter-class step; the
-/// picker's batch gives it the class it picked, made active, f3 false, and completes the step. A
-/// second pick is refused.
+/// A new account that begins in the tutorial enters its tutorial world owning no class. Its
+/// starter is shown at level 0 with 0x14 f3 true, and it holds the golden thread's starter-class
+/// step. The picker's batch gives it the class it picked, made active, f3 false, and completes the
+/// step.
 #[test]
-fn a_new_player_picks_its_starter_class_in_the_tutorial() {
+fn tutorial_picks_starter_class() {
     use super::starter::StarterRefusal;
     use libretrv_entity::{EntityView, Val};
 
@@ -337,11 +338,11 @@ fn a_new_player_picks_its_starter_class_in_the_tutorial() {
 }
 
 /// The picked class comes with its featured loadout, the class file's starter weapon at its
-/// weapon slot, class x 6 + 3, and nothing in its other slots; a new account that left the
+/// weapon slot, class x 6 + 3, and nothing in its other slots. A new account that left the
 /// tutorial before its pick is given the configured starter, the knight, with its weapon at its
 /// next join elsewhere.
 #[test]
-fn a_starter_class_comes_with_its_starter_weapon() {
+fn starter_class_gets_weapon() {
     use libretrv_world::inventory::ContainerKind::Class;
 
     let (mut f, hub) = tutorial_host();

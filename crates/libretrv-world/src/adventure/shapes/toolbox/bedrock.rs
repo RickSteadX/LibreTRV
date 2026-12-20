@@ -1,4 +1,4 @@
-//! The bedrock's top (notes/water/gap-1-5.md section 1): `y` 0 and 1 are bedrock in every column
+//! The bedrock's top: `y` 0 and 1 are bedrock in every column
 //! and `y` 2 by its ground's rule, a family file's `shared.bedrock`; kind 35 lies on the top
 //! bedrock cell, stone over it.
 
@@ -15,13 +15,11 @@ const SCALE: f32 = 50.0;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum Bedrock {
-    /// A seeded coin per column (ours): every ground no capture checked yet (plan Q6).
+    /// A seeded coin per column: every ground no capture checked yet.
     #[default]
     Hash,
-    /// `simplex2(x/50, z/50) ≥ 0` sampled on a 4-block world grid and interpolated bilinearly,
-    /// every step in `f32`, no seed. OBSERVED on every flood ground: 99.997 to 99.999 % of the
-    /// columns of 3 seeds, each miss within 1e-5 of the contour; the grid INFERRED, the server's
-    /// interpolator with step 4 (step 2 or 8, or the noise read directly, fit worse).
+    /// `simplex2(x/50, z/50) >= 0` sampled on a 4-block world grid and interpolated bilinearly,
+    /// every step in `f32`, no seed.
     Simplex50,
 }
 

@@ -30,7 +30,7 @@ fn room(plug: u8) -> Vec<u8> {
 }
 
 #[test]
-fn a_kit_file_reads_its_type_and_pieces() {
+fn kit_reads_type_and_pieces() {
     let text = "\u{feff}[Dungeon]\nType = Lair\n\n; a comment\n[Piece0]\nBlueprint = Base\nQuantity = 1\nWeight = 2.5\n\n[Room]\nblueprint=room\nquantity = many\nWeigth = 3\n[Empty]\n[Peice6]\nBlueprint = boss_room2\n";
     let kit = parse_kit(text, &KitLimits::DEFAULT).unwrap();
     assert_eq!(kit.kind.as_deref(), Some("Lair"));
@@ -50,7 +50,7 @@ fn a_kit_file_reads_its_type_and_pieces() {
                 quantity: None,
                 weight: 1.0
             },
-            // A `[Peice…]` section is no piece (thor_crypt's).
+            // A `[Peice...]` section is no piece (thor_crypt's).
         ]
     );
     assert_eq!(KitKind::of(kit.kind.as_deref()), KitKind::Lair);
@@ -59,7 +59,7 @@ fn a_kit_file_reads_its_type_and_pieces() {
 }
 
 #[test]
-fn a_kit_file_with_a_stray_line_is_refused() {
+fn refuses_kit_with_stray_line() {
     let error = parse_kit("Blueprint = a\n", &KitLimits::DEFAULT).unwrap_err();
     assert!(matches!(error, KitError::Syntax { line: 1, .. }), "{error}");
     let error = parse_kit("[Piece0\n", &KitLimits::DEFAULT).unwrap_err();
@@ -77,7 +77,7 @@ fn a_kit_file_with_a_stray_line_is_refused() {
 }
 
 #[test]
-fn a_piece_s_special_blocks_become_its_joints_tags_and_carves() {
+fn special_blocks_become_joints() {
     let blueprint = blueprint::decode(&room(0)).unwrap();
     let shape = piece_shape("room", Path::new("room.blueprint"), &blueprint).unwrap();
     assert_eq!(
@@ -162,7 +162,7 @@ fn a_piece_s_special_blocks_become_its_joints_tags_and_carves() {
 }
 
 #[test]
-fn a_kit_folder_reads_its_pieces_and_skips_the_broken_ones() {
+fn kit_folder_skips_broken_pieces() {
     let dir = tempfile::tempdir().unwrap();
     let kit = dir.path().join("Crypt");
     fs::create_dir(&kit).unwrap();
@@ -197,7 +197,7 @@ fn a_kit_folder_reads_its_pieces_and_skips_the_broken_ones() {
 }
 
 #[test]
-fn a_kit_without_a_root_or_over_its_limits_is_refused() {
+fn refuses_rootless_or_oversized_kit() {
     let dir = tempfile::tempdir().unwrap();
     fs::write(dir.path().join("k.dungeon"), "[P]\nBlueprint = room\n").unwrap();
     fs::write(dir.path().join("room.blueprint"), room(1)).unwrap();
@@ -243,7 +243,7 @@ fn a_kit_without_a_root_or_over_its_limits_is_refused() {
 
 #[cfg(unix)]
 #[test]
-fn a_piece_behind_a_link_is_not_read() {
+fn skips_symlinked_piece() {
     let dir = tempfile::tempdir().unwrap();
     let outside = tempfile::tempdir().unwrap();
     fs::write(outside.path().join("room.blueprint"), room(0)).unwrap();

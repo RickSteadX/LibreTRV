@@ -14,7 +14,7 @@ const GEAR_KEY: &str = "item/key/gearcrafting";
 const TIER_1: &str = "gearcrafting.unlock_tier_1";
 const TIER_2: &str = "gearcrafting.unlock_tier_2";
 const ONCRAFT: &str = "gearcrafting.lootbox_oncraft_1";
-/// The Gearcrafting profession (FACT, the client's `KProfessionType`).
+/// The Gearcrafting profession (the client's `KProfessionType`).
 const GEARCRAFTING: i64 = 6;
 
 fn cost(prefab: &str, count: i64) -> Vec<Material> {
@@ -24,12 +24,12 @@ fn cost(prefab: &str, count: i64) -> Vec<Material> {
     }]
 }
 
-/// Gearcrafting as the 103-457 files lay it out, cut to its first path (FACT forms, the dump of
-/// `prefabs/progression/gearcrafting` and its tree and upgrades): the free root held from the
-/// status's creation; tier 2 unlocked by elements once the Gearcrafting profession reaches level 6
-/// (its `setall` of `Profession {0: 6, 1: 6.0, 2: 0.0, 3: 0}`; the file's PowerRank 5,000 left
-/// out), its upgrade giving the tag `gearcrafting_tier_2`; the first on-craft node free and open
-/// after it. Up to 7 upgrades, reset mode 1, one Gearcrafting Key a reset.
+/// Gearcrafting as the 103-457 files lay it out, cut to its first path (forms, the dump of
+/// `prefabs/progression/gearcrafting` and its tree and upgrades). The free root is held from the
+/// status's creation. Tier 2 is unlocked by elements once the Gearcrafting profession reaches
+/// level 6 (its `setall` of `Profession {0: 6, 1: 6.0, 2: 0.0, 3: 0}`; the file's PowerRank 5,000
+/// left out). Its upgrade gives the tag `gearcrafting_tier_2`. The first on-craft node is free and
+/// open after it. Up to 7 upgrades, reset mode 1, one Gearcrafting Key a reset.
 fn gearcrafting() -> ProgressionSystem {
     let profession = Requirement {
         kind: "profession".to_owned(),
@@ -114,12 +114,13 @@ fn gearcrafting() -> ProgressionSystem {
     }
 }
 
-/// Gearcrafting at its bench: tier 2 stays shut below Gearcrafting level 6 and opens at it for its
-/// elements; its upgrade gives the tier's tag, which the Crystal recipes' `tags` requirement asks;
-/// the Gearcrafting Key's `ResetSystem` (reset mode 1) takes the key and returns the chosen
-/// upgrades, nothing given back, the root held again and the unlock kept; a refund is refused.
+/// Gearcrafting at its bench. Tier 2 stays shut below Gearcrafting level 6 and opens at it for its
+/// elements. Its upgrade gives the tier's tag, which the Crystal recipes' `tags` requirement asks.
+/// The Gearcrafting Key's `ResetSystem` (reset mode 1) takes the key and returns the chosen
+/// upgrades. Nothing is given back, the root is held again and the unlock kept. A refund is
+/// refused.
 #[test]
-fn a_gearcrafting_node_unlocks_at_its_profession_and_the_key_reset_returns_it() {
+fn gearcrafting_node_unlocks_and_resets() {
     let item = |path: &str| ItemDef {
         category: "Currency".into(),
         stackable: true,
@@ -262,12 +263,12 @@ fn subclassed() -> (Fixture, AccountId) {
     (f, alice)
 }
 
-/// The authority skips the subclass's rows while the player's PvP state is set (FACT
-/// `FUN_140645dc0`), which a world's entry sets from the world's combat mode (`FUN_14072f0f0`): in a
-/// world whose PvP switch is on, the knight enters without its solarion's Light and power rank;
-/// a later entry with the switch off has them again.
+/// The authority skips the subclass's rows while the player's PvP state is set (`FUN_140645dc0`). A
+/// world's entry sets it from the world's combat mode (`FUN_14072f0f0`). In a world whose PvP
+/// switch is on, the knight enters without its solarion's Light and power rank. A later entry with
+/// the switch off has them again.
 #[test]
-fn subclass_rows_drop_in_the_pvp_state() {
+fn pvp_drops_subclass_rows() {
     let (mut f, alice) = subclassed();
     let alice_s = SessionId(1);
     let enter = |f: &mut Fixture| {
@@ -308,12 +309,12 @@ fn subclass_rows_drop_in_the_pvp_state() {
     assert_eq!((light, rows), (15.0, 2));
 }
 
-/// An accepted `SetSubclass` is answered as the official server answered one (OBSERVED aw, 1
-/// change): `OnSubclassChangeComplete (subclass)`, then one update of the own entity holding the
-/// class progression and the stats in the order of the official update, and no stats of its own
-/// after it.
+/// An accepted `SetSubclass` is answered as the official server answered one (seen aw, 1
+/// change). First `OnSubclassChangeComplete (subclass)`, then one update of the own entity
+/// holding the class progression and the stats in the order of the official update. No stats of
+/// its own come after it.
 #[test]
-fn an_accepted_subclass_change_answers_in_the_aw_order() {
+fn subclass_change_answers_aw_order() {
     let (mut f, alice) = subclassed();
     let alice_s = SessionId(1);
     let admin = Actor::Admin { uid: 1, pid: 1 };
@@ -345,10 +346,10 @@ fn an_accepted_subclass_change_answers_in_the_aw_order() {
     assert_eq!(f.host.registry().stats(alice_s).unwrap().value(39), 15.0);
 }
 
-/// A class switch's own update holds what the official one did, in its order (OBSERVED aw, one
-/// `SetClass` on 103-473): the bar, class inventory, animation, rig, bindings and class progression,
-/// then the head, effects, costume, attachments, costume effects, fuel and stats, each that
-/// changed; the stats in it, none after it.
+/// A class switch's own update holds what the official one did, in its order (seen aw, one
+/// `SetClass` on 103-473). First the bar, class inventory, animation, rig, bindings and class
+/// progression. Then the head, effects, costume, attachments, costume effects, fuel and stats, each
+/// that changed. The stats are in it, none after it.
 #[test]
 fn a_class_switch_update_matches_aw() {
     const AW: [u64; 13] = [
@@ -379,12 +380,12 @@ fn a_class_switch_update_matches_aw() {
     assert!(!later.iter().any(own_stats));
 }
 
-/// The Minor Experience Coin (`item/consumable/xp_level_10`, 0x2E0 s1 f0 10,000, f4 0; FACT, the
-/// 103-457 files) used from the bag by a class at level 1: one taken, `OnConsumed` on its
-/// container, its 10,000 told as `GrantExperience`, and the class at level 10 with 315 into it,
-/// not slowed; a second use with none left is cancelled.
+/// A class at level 1 uses the Minor Experience Coin (`item/consumable/xp_level_10`, 0x2E0 s1
+/// f0 10,000, f4 0; the 103-457 files) from the bag. One is taken, with `OnConsumed` on its
+/// container. Its 10,000 is told as `GrantExperience`, and the class is at level 10 with 315
+/// into it, not slowed. A second use with none left is cancelled.
 #[test]
-fn a_minor_experience_coin_takes_a_level_1_class_to_10() {
+fn minor_xp_coin_reaches_10() {
     use libretrv_content::tables::ExperienceCoin;
     use libretrv_world::progress::Progress;
 
@@ -441,12 +442,12 @@ fn a_minor_experience_coin_takes_a_level_1_class_to_10() {
     assert_eq!(active(&f), Progress::at(10, 315));
 }
 
-/// With the install `TRV_INSTALL` names, runecrafting is served (U38): the Air Rune's first node
-/// stays shut until every Stone Rune node is upgraded (its `setall`, "Unlock all Stone Rune Nodes
-/// first"), then takes its Deep Cores, Air Rune and Rune Fragments and gives `swift_rune_unlock`,
-/// the tag the Swift Rune's recipe asks.
+/// With the install `TRV_INSTALL` names, runecrafting is served. The Air Rune's first node stays
+/// shut until every Stone Rune node is upgraded (its `setall`, "Unlock all Stone Rune Nodes
+/// first"). Then it takes its Deep Cores, Air Rune and Rune Fragments and gives
+/// `swift_rune_unlock`, the tag the Swift Rune's recipe asks.
 #[test]
-fn the_installs_runecrafting_takes_its_delve_materials_and_opens_the_swift_rune() {
+fn runecrafting_opens_swift_rune() {
     const FRAGMENT: &str = "item/crafting/runecrafting/rune_fragment";
     const CORE: &str = "item/crafting/deep_core";
     const AIR: &str = "item/crafting/rune_air";

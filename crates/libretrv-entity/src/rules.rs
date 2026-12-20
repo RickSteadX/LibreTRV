@@ -1,19 +1,4 @@
-//! The client's rules for an own player, checked on an encoded entity.
-//!
-//! Each rule names the client code it comes from. The stats follow the client's recompute
-//! (`FUN_1408f35b0`, docs/research/protocol-map/alive-and-stats.md section 3), so the maximum health
-//! checked here is the one the client will compute, not the one trvd meant to send.
-//!
-//! | Rule | What the client does | Source |
-//! |---|---|---|
-//! | `alive` | acts only while current health (0x02 f22) is above 0; every frame clamps it into `[1, MaxHealth]` and stops once it is 0 or less, so MaxHealth (stat 2, truncated) must be at least 1 and f22, when sent, finite in `(0, MaxHealth]` | `FUN_1408cfd90`, `FUN_1408c2810`, `FUN_1408c0ff0` |
-//! | `energy` | caps current energy (0x02 f5) at MaxEnergy (stat 3) every frame | alive-and-stats.md section 2 |
-//! | `stats` | resizes the base array (0x0E f0) to 47; a body without it leaves every stat 0 | `FUN_1408f5c90` |
-//! | `providers` | lets the server's stat providers (0x0E f3) rewrite stats; trvd sends none | `FUN_1408f35b0` |
-//! | `level` | shows the active class's level from 0x14 f0 and marks it owned when f4 is 1 | `FUN_140645690`, `FUN_1406462e0` |
-//! | `body` | loads the skeleton 0x50 f0 and hangs the parts of f1 on it; without them nothing is drawn | `FUN_14027bd30` |
-//! | `animation` | loads the animation set 0x52 f0 | `FUN_1405fb140` |
-//! | `bindings` | on a key press reads equipment 0x84 f0 at the key's slot type (53 entries, no bounds check) and uses the item in that global inventory slot; the jump needs slot type 40 bound, the left mouse button slot type 17; 400 + i is ability bar 0x194 slot i | `FUN_1401ff8c0`, `FUN_1407c1c80`, `FUN_1408d5060`, player-build.md section 2 |
+//! The client's rules for the local player's entity, checked on an encoded entity.
 
 use libretrv_content::binfab::{self, Value};
 
@@ -23,7 +8,7 @@ const MAX_HEALTH: usize = 2;
 const MAX_ENERGY: usize = 3;
 /// Entries of the base array after the client's resize.
 const STATS: usize = 47;
-/// The context bit every world but Discovery gives a player (alive-and-stats.md section 3.3).
+/// The context bit every world but Discovery gives a player.
 const HUB_CONTEXT: u32 = 1;
 /// The stats a modifier changes whatever the context (`FUN_140873970`, account-wide stats).
 const ACCOUNT_WIDE: [i64; 14] = [17, 21, 23, 25, 28, 29, 30, 32, 33, 34, 35, 36, 38, 41];
@@ -46,8 +31,8 @@ pub struct Violation {
     pub detail: String,
 }
 
-/// The stats the client computes from a 0x0E body for world context `world_bits` (1 in the hub)
-/// at the Delve depth `depth` (`None` outside a Delve world): all 47, or `None` when the body does
+/// The stats the client computes from a 0x0E body for world context `world_bits` (1 in the hub) at
+/// the Delve depth `depth` (`None` outside a Delve world). All 47, or `None` when the body does
 /// not parse or has no base array.
 fn computed_stats(body: &[u8], world_bits: u32, depth: Option<i64>) -> Option<[f32; STATS]> {
     let doc = binfab::parse_sections(body);
@@ -174,9 +159,9 @@ impl<'a> Modifier<'a> {
         })
     }
 
-    /// What it counts at the Delve depth `depth`: f2 × the depth scale + f8, the scale 1 outside
-    /// a Delve world and for an f7 other than 1, else `(depth × f6)²` within 1e9 (`FUN_1408f27f0`;
-    /// a creature's larger bound for stat 2 is not an own player's).
+    /// What it counts at the Delve depth `depth`: f2 * the depth scale + f8. The scale is 1
+    /// outside a Delve world and for an f7 other than 1, else `(depth * f6)^2` within 1e9
+    /// (`FUN_1408f27f0`). A creature's larger bound for stat 2 is not an own player's.
     fn amount(&self, depth: Option<i64>) -> f32 {
         let scale = match depth.filter(|_| self.depth_mode == 1) {
             Some(depth) => {
@@ -188,7 +173,7 @@ impl<'a> Modifier<'a> {
         self.amount * scale + self.added
     }
 
-    /// Whether the modifier counts in this context (alive-and-stats.md section 3.2, step 3).
+    /// Whether the modifier counts in this context (step 3).
     fn applies(&self, context: u32) -> bool {
         if self.flags & 0x8 != 0 && context & 0x8 == 0 {
             return false;
@@ -421,7 +406,7 @@ mod tests {
         let max =
             |body: &Body| computed_stats(&body.encode(), HUB_CONTEXT, None).unwrap()[MAX_HEALTH];
         assert_eq!(max(&stats(1000.0, Vec::new())), 1000.0);
-        // (base + Add) × Multiply × (1 + ΣMultiplySum)
+        // (base + Add) * Multiply * (1 + ΣMultiplySum)
         let mods = vec![
             (0, modifier(2, 1, 500.0)),
             (1, modifier(2, 4, 2.0)),
@@ -443,8 +428,8 @@ mod tests {
             )),
             1000.0
         );
-        // Under Pressure's HealthRegen, f2 −1 × (depth × 4)² + 404,500 at f7 1, in a Delve world:
-        // 244,500 at depth 100, −5,100 at 160; outside one, f2 + f8.
+        // Under Pressure's HealthRegen, f2 -1 * (depth * 4)^2 + 404,500 at f7 1, in a Delve world:
+        // 244,500 at depth 100, -5,100 at 160; outside one, f2 + f8.
         let pressure = modifier(4, 1, -1.0)
             .with(6, Val::F32(4.0))
             .with(7, Val::Int(1))

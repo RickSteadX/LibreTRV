@@ -1,31 +1,4 @@
-//! Blastflowers (G6, plan §2), and the hazards' data (data/geode/hazards.yaml).
-//!
-//! - **Birth** ([`spawn`], G7a's spawners call it): a mob of the flower's prefab with the file's
-//!   health, its brain standing still (`Stance::Immobile`: the engine never targets, turns or
-//!   swings with it; this file does), slot 0 its explode item (the flower's id + 1, `Sim::born`),
-//!   its own death trigger held back (`EffectStore::held_births`: this file makes the blast);
-//!   born in milk it holds `milk_vfx` from its birth. Milk heals it by the engine's liquid contact
-//!   (liquids.yaml's `milk_effect_npc`, +1 each 0.5 s: OBSERVED +1 a pulse).
-//! - **Aggro**: the nearest living player not `noaggro` within the prefab's aggro (0x56 f6) is its
-//!   target (`MinionTargeted`: 0x56 f8 and f18, 0x76 attack); it is cleared and set again every
-//!   `repick_ms` while it holds.
-//! - **Gate**: every `gate_ms` from the pick, the explode ability's finder sphere about the flower
-//!   meets the target's box (x and z ± `gate_box_half`, its height, moved on by its velocity for
-//!   one look; ours): the trigger ([`HazardEvent::Lit`], then the 0x102 add of the fuse effect).
-//! - **Fuse**: every interval of the fuse effect (0x138, 0.5 s) from the trigger, trunc(max ×
-//!   its tick's share) (183 of 1100) as an effect's hit (`DamageReceived (0, 0, self, 1)`); at 0
-//!   or less it dies: the death frame (health 0, `PlayDyingEffects`, the dead state), then the
-//!   next tick its explosion (an ability entity of 0x2E and 0x0C alone, the colour the file
-//!   names), the tick after it the flower's removal, the explosion's, and the blast.
-//! - **Blast**: one `BLOCK_DAMAGE` (actor the flower, the explosion's power) for each cell the
-//!   explosion's sphere about the flower + its offset meets (the cell's nearest point), of
-//!   floor(`blast_fit.amount` × (1 − d / `falloff`)), d from the foot to the cell's centre, none
-//!   under 1, of air, protected, or harder than the power, at most what the cell has left; a cell
-//!   worn out goes to air in the same frame, an ore's item asked of G5 for the target's player
-//!   ([`super::gather::drop_request`]). A living explorer in the sphere, not dodging (an immunity
-//!   held, INFERRED), loses the explosion's share of its most G.A.S. (owner question 6: 25 %).
-//! - A flower a player kills (the engine's death, [`died`]) blasts the same way; flowers drop no
-//!   loot of their own. Clouds take 2 and 6 energy a tick ([`super::clouds`]).
+//! Runs blastflowers, and reads the hazards' data (data/geode/hazards.yaml).
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -45,7 +18,7 @@ use crate::wear::BlockTool;
 
 use super::gather::DropRequest;
 
-/// data/geode/hazards.yaml (G6; each value's mark is the file's).
+/// data/geode/hazards.yaml (each value's mark is the file's).
 #[derive(Debug, Clone, Default, PartialEq, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct HazardsData {
@@ -103,7 +76,6 @@ pub struct BlastFit {
     pub src: String,
 }
 
-/// The hazards' data.
 pub(crate) fn data() -> &'static HazardsData {
     &super::GeodeData::builtin().hazards
 }
@@ -112,14 +84,13 @@ pub(crate) fn data() -> &'static HazardsData {
 #[derive(Debug, Clone, PartialEq)]
 pub enum HazardEvent {
     /// A flower's trigger: `SetRotationLocal (yaw)` when it turned, `UseItemInSlot (0)`, its 0x16
-    /// touch of slot 0 (OBSERVED, gap-2-10 §2).
+    /// touch of slot 0.
     Lit {
-        /// The flower.
         flower: EntityId,
         /// Its new facing, toward its target.
         yaw: Option<f32>,
     },
-    /// `SetCombatEnergyLocal` of an entity standing in a cloud (OBSERVED ncharge-fuel §8).
+    /// `SetCombatEnergyLocal` of an entity standing in a cloud.
     Energy {
         /// The flower or the creature.
         entity: EntityId,
@@ -130,7 +101,6 @@ pub enum HazardEvent {
     Health {
         /// The flower.
         entity: EntityId,
-        /// Its health.
         health: f64,
     },
 }
@@ -139,7 +109,8 @@ pub enum HazardEvent {
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Flowers {
     blasts: Vec<Blast>,
-    /// The drops the blasts asked G5 for, the latest blast's (for its tests and the metrics).
+    /// The drops the blasts asked the gathering for, the latest blast's (for its tests and the
+    /// metrics).
     pub drops: Vec<DropRequest>,
 }
 
@@ -147,9 +118,7 @@ pub struct Flowers {
 #[derive(Debug, Clone, PartialEq)]
 struct Blast {
     flower: EntityId,
-    /// Its explosion's prefab.
     explosion: String,
-    /// Its foot and facing.
     foot: [f32; 3],
     yaw: f32,
     /// Its target's player when it died, whose the drops are.
@@ -169,7 +138,7 @@ pub struct FlowerFuse {
     lit: Option<(Instant, u32)>,
     /// Its last health out, and when.
     told: Option<(f64, Instant)>,
-    /// Its energy, which clouds take (ncharge-fuel §8).
+    /// Its energy, which clouds take.
     pub(crate) energy: i32,
 }
 
@@ -185,7 +154,7 @@ fn fuse_of(prefab: Option<&Prefab>) -> Option<(Duration, f64, Duration)> {
     Some((interval, f64::from(dot.tick.hit.health_share), life))
 }
 
-/// The radius of the explode ability's finder about the flower (FACT the prefab's 0x11E).
+/// The radius of the explode ability's finder about the flower (the prefab's 0x11E).
 fn gate_radius(prefab: Option<&Prefab>) -> Option<f32> {
     let prefab = prefab?;
     let gate = prefab.brain_shape.as_ref().map(|gate| gate.shape.extent());
@@ -212,7 +181,7 @@ fn in_milk(instance: &Instance, at: [f32; 3]) -> bool {
     cell.is_some_and(|cell| data().flower.milk_kinds.contains(&cell.kind))
 }
 
-/// A blastflower of `prefab` born at `at` facing `yaw` at `now` (module docs): its entity and its
+/// A blastflower of `prefab` born at `at` facing `yaw` at `now`: its entity and its
 /// birth's events; `None` for a prefab the content lacks or a world not a cave.
 pub fn spawn(
     instance: &mut Instance,
@@ -234,7 +203,7 @@ pub fn spawn(
     let kind = crate::delves::births::kind(&content, own);
     let mut seed = MobSeed::new(own.path.clone(), &content.data, flower.health).with_kind(&kind);
     seed.stance = Stance::Immobile;
-    // Shown over its own prefab, as a delve's asset birth (G7a).
+    // Shown over its own prefab, as a delve's asset birth.
     seed.delve = Some(Box::new(super::spawners::own_prefab_birth()));
     let home = at.map(|v| v.floor() as i32);
     let view = instance.born(&seed, at, home, yaw, now);
@@ -251,7 +220,7 @@ pub fn spawn(
     (Some(entity), events)
 }
 
-/// The mob `mob` died at `now`: a flower a player killed blasts (module docs).
+/// The mob `mob` died at `now`: a flower a player killed blasts.
 pub fn died(
     instance: &mut Instance,
     mob: EntityId,
@@ -285,7 +254,7 @@ fn alive(instance: &Instance, flower: EntityId) -> bool {
     vitals.is_some_and(|vitals| vitals.alive()) && mind.is_some_and(|mind| !mind.ai.dead())
 }
 
-/// One flower's part of the tick at `now` (module docs).
+/// One flower's part of the tick at `now`.
 fn think(instance: &mut Instance, flower: EntityId, now: Instant) -> Vec<Outgoing> {
     if !alive(instance, flower) {
         return Vec::new();
@@ -382,7 +351,7 @@ fn nearest_player(instance: &Instance, at: [f32; 3], reach: f32) -> Option<(Sess
 }
 
 /// Whether the sphere of `radius` about `at` meets the box of a player whose feet are at `feet`,
-/// moving at its velocity for `ahead` seconds (module docs).
+/// moving at its velocity for `ahead` seconds.
 fn meets(at: [f32; 3], radius: f32, (feet, velocity): Moving, ahead: f32) -> bool {
     let half = data().flower.gate_box_half;
     let feet: [f32; 3] = std::array::from_fn(|k| feet[k] + velocity[k] * ahead);
@@ -430,7 +399,7 @@ fn light(
     events
 }
 
-/// The fuse of `flower`, lit at `lit` with `ticks` dealt, at `now` (module docs).
+/// The fuse of `flower`, lit at `lit` with `ticks` dealt, at `now`.
 fn burn(
     instance: &mut Instance,
     flower: EntityId,
@@ -514,7 +483,7 @@ pub(crate) fn hurt(
     (events, died)
 }
 
-/// The flower's health out when it changed since it was last told, at most every `publish_ms`.
+/// The flower's health out when it changed since it was last sent, at most every `publish_ms`.
 fn publish(instance: &mut Instance, flower: EntityId, now: Instant) -> Vec<Outgoing> {
     let health = instance.sim.ents.vitals.get(&flower).map(|v| v.now());
     let Some((health, fuse)) = health.zip(instance.sim.ents.flower_fuse.get_mut(&flower)) else {
@@ -534,7 +503,7 @@ fn publish(instance: &mut Instance, flower: EntityId, now: Instant) -> Vec<Outgo
     }))
 }
 
-/// The blast of the dead `flower` of `fuse` to come, its drops `by`'s (module docs).
+/// The blast of the dead `flower` of `fuse` to come, its drops `by`'s.
 fn blast_after(
     instance: &mut Instance,
     flower: EntityId,
@@ -629,7 +598,7 @@ fn steps(instance: &mut Instance, now: Instant) -> Vec<Outgoing> {
     events
 }
 
-/// The dead `flower` taken away at `now`, every player present told.
+/// The dead `flower` taken away at `now`, and every player present sent its removal.
 fn remove_flower(instance: &mut Instance, flower: EntityId, now: Instant) -> Vec<Outgoing> {
     instance.sim.ents.flower_fuse.remove(&flower);
     match instance.sim.remove_mob(flower, now) {
@@ -641,7 +610,7 @@ fn remove_flower(instance: &mut Instance, flower: EntityId, now: Instant) -> Vec
     }
 }
 
-/// The blast of `blast` at `now` (module docs): its block burst, its drops, its hits on players.
+/// The blast of `blast` at `now`: its block burst, its drops, its hits on players.
 fn burst(instance: &mut Instance, blast: &Blast, now: Instant) -> Vec<Outgoing> {
     let content = Arc::clone(instance.content());
     let Some(explosion) = content
@@ -730,7 +699,7 @@ fn burst(instance: &mut Instance, blast: &Blast, now: Instant) -> Vec<Outgoing> 
 }
 
 /// The blast's hit on each living explorer whose box its sphere meets, not dodging: its share of
-/// the explorer's most G.A.S. (owner question 6).
+/// the explorer's most G.A.S.
 fn hit_players(
     instance: &mut Instance,
     centre: [f32; 3],
@@ -765,7 +734,7 @@ fn hit_players(
     events
 }
 
-/// [`spawn`] in the cave `world`: trvd's door (G7a's spawners and the tests).
+/// [`spawn`] in the cave `world`: trvd's door (the spawners and the tests).
 pub fn spawn_in(
     registry: &mut crate::Registry,
     world: libretrv_store::WorldId,
@@ -779,7 +748,7 @@ pub fn spawn_in(
     }
 }
 
-/// The drops the latest blast in the cave `world` asked G5 for.
+/// The drops the latest blast in the cave `world` asked the gathering for.
 #[must_use]
 pub fn drops_in(registry: &crate::Registry, world: libretrv_store::WorldId) -> Vec<DropRequest> {
     let cave = registry

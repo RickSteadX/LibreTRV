@@ -1,20 +1,5 @@
 //! The store, as far as the class page needs it: the client's store
-//! events, read here, and the answers trvd gives, in the forms S1 showed
-//! (docs/research/showcase-store.md, docs/research/s7-net-events.md section 11).
-//!
-//! | Client event (field 4 = 83) | Answer |
-//! |---|---|
-//! | `RequestProductList(string category)` | `HandleProductBookResponse(book)`: the [`Catalog`]'s book of the category then (its windows and sales), by the clock a purchase goes by (`crate::world::host::WorldHost::product_list`), for the class page's the [`ClassPage`](crate::world::content::ClassPage) trvd builds from its class table, every class at the prices and in the order of data/store.yaml's `class_page` row; an empty book for a category with no products; for the Deals tab, the player's own list, after `HandleDealsExpirations` in its frame (`crate::world::host::WorldHost::deals`) |
-//! | `RequestBalanceUpdate()` | none: S1 answered none of 15 |
-//! | `UpdateFeaturedProduct()` (field 4 = 109, on another entity) | none: S1 answered none |
-//! | `RequestPaymentMethods()` | `HandlePaymentMethods` with S1's five bytes |
-//! | `RequestSteamPurchase(string product, string currency, int64, uint)` | refused in the same frame: trvd sells nothing for money, not even a money product an admin grants (data/store.yaml's `TROVE_STARTER_3_PACK`, the owner's default); `HandlePurchaseUpdate` in S1's refusal form, `{product, {"", 0, false}, 1, 11, ""}`, `ProductNotPurchasable`, whose text the client shows (FACT); the client asks for its book again on it as on a purchase that went through (OBSERVED, the store capture of 2026-12-16) |
-//! | `RequestSteamPurchaseCancel`, `RequestSteamPurchaseFinalize` (int64, int64, uint), `RequestStoreURL(string)`, `RequestExternalPurchaseURL(string)`, `RequestEntitlementRefresh(int64, string)` | refused, none (ours: no Steam transaction is ever open, no store page is given, and 0xA6 f8 is whole already); each counted ([`RealMoneyRefusal`]) |
-//! | `RequestPurchase(string product, string currency, int -1)` | a class product of the page in one of its currencies: its price taken and the class given as a coin gives it, in one store transaction, and made active (`crate::world::host::WorldHost::buy_class`), then `HandlePurchaseUpdate` in S1's form of a purchase that went through, with the price paid, what the grant told the buyer (the class owned, the old one still active: after the switch's update it would undo it), and in one frame the grant's class events, `OnGrantComplete`, the buyer's own update of its items and wallet and, for a built player, the update of the buyer's own entity with its class rebuilt as after a switch; a class already owned: `HandlePurchaseUpdate` alone, nothing taken; a product of the player's books (`Catalog::resolve`) in one of its currencies: what it gives for its price (`crate::world::host::WorldHost::grant_product`), then in one frame `HandlePurchaseUpdate` with the price paid and the buyer's own update of its items and wallet, its buy-once key pending in 0xA6 f12, and in the next frame the own update that moves the key to f8 and empties f12 (OBSERVED, na's free class coin deal); anything else: `HandlePurchaseUpdate` in S1's refusal form with its reason ([`refusal`]) |
-//!
-//! The purchase's forms and their order follow the class coin's grant of S1 (s1-gameplay-messages
-//! section 2): no class was bought in S1, so the reply to a store purchase of a class is INFERRED
-//! until capture shot D14.
+//! events, read here, and the answers trvd gives, in the forms S1 showed.
 
 use bytes::Bytes;
 use libretrv_codec::RawMessage;
@@ -27,39 +12,39 @@ use crate::world::content::{
 };
 use crate::world::net_event::Param;
 
-/// The client asks for the products of a category (OBSERVED).
+/// The client asks for the products of a category.
 pub(crate) const REQUEST_PRODUCT_LIST: &str = "RequestProductList";
-/// The server's answer, one product book (OBSERVED).
+/// The server's answer, one product book.
 pub(crate) const HANDLE_PRODUCT_BOOK_RESPONSE: &str = "HandleProductBookResponse";
-/// The Deals tab's seconds left, before its book (OBSERVED).
+/// The Deals tab's seconds left, before its book.
 pub(crate) const HANDLE_DEALS_EXPIRATIONS: &str = "HandleDealsExpirations";
-/// Sent with every product-list request or merchant interaction; S1 answered none (OBSERVED).
+/// Sent with every product-list request or merchant interaction; S1 answered none.
 pub(crate) const REQUEST_BALANCE_UPDATE: &str = "RequestBalanceUpdate";
-/// Sent once per login on another entity (field 4 = 109); S1 answered none (OBSERVED).
+/// Sent once per login on another entity (field 4 = 109); S1 answered none.
 pub(crate) const UPDATE_FEATURED_PRODUCT: &str = "UpdateFeaturedProduct";
-/// The client asks how it may pay (OBSERVED).
+/// The client asks how it may pay.
 pub(crate) const REQUEST_PAYMENT_METHODS: &str = "RequestPaymentMethods";
-/// The server's answer (OBSERVED).
+/// The server's answer.
 pub(crate) const HANDLE_PAYMENT_METHODS: &str = "HandlePaymentMethods";
-/// The client buys a product, `(string product, string currency, int -1)` (OBSERVED).
+/// The client buys a product, `(string product, string currency, int -1)`.
 pub(crate) const REQUEST_PURCHASE: &str = "RequestPurchase";
-/// The server's answer to a purchase (OBSERVED).
+/// The server's answer to a purchase.
 pub(crate) const HANDLE_PURCHASE_UPDATE: &str = "HandlePurchaseUpdate";
-/// The server's item RPC to the player (OBSERVED, s7-net-events section 9.1).
+/// The server's item RPC to the player.
 pub(crate) const RECEIVE_ITEM_RPC: &str = "ReceiveItemRPC";
-/// The item RPC that ends a grant (OBSERVED for the class coin).
+/// The item RPC that ends a grant.
 pub(crate) const ON_GRANT_COMPLETE: &str = "OnGrantComplete";
-/// The item RPC that shows an unlocker's product (OBSERVED for the mana unlocker).
+/// The item RPC that shows an unlocker's product.
 pub(crate) const ON_PRODUCT_LOADED: &str = "OnProductLoaded";
-/// The server's word that the store's books changed (FACT, the exe's net events).
+/// The server's word that the store's books changed (the exe's net events).
 pub(crate) const HANDLE_MTX_SCHEDULED_EVENT: &str = "HandleMTXScheduledEvent";
-/// The server's word that the player's Patron level changed (FACT, the exe's net events).
+/// The server's word that the player's Patron level changed (the exe's net events).
 pub(crate) const HANDLE_PATRON_LEVEL_CHANGE: &str = "HandlePatronLevelChange";
 
-/// The client buys a product with money through Steam (FACT, the exe's net events, 0xA6).
+/// The client buys a product with money through Steam (the exe's net events, 0xA6).
 pub(crate) const REQUEST_STEAM_PURCHASE: &str = "RequestSteamPurchase";
-/// The client's real-money store events trvd refuses, besides [`REQUEST_STEAM_PURCHASE`] (FACT,
-/// the exe's net events, 0xA6), each with its refusal.
+/// The client's real-money store events trvd refuses, besides [`REQUEST_STEAM_PURCHASE`]
+/// (the exe's net events, 0xA6), each with its refusal.
 const REAL_MONEY: [(&str, RealMoneyRefusal); 5] = [
     (
         "RequestSteamPurchaseCancel",
@@ -80,7 +65,7 @@ const REAL_MONEY: [(&str, RealMoneyRefusal); 5] = [
     ),
 ];
 
-/// The client's store events trvd takes (module docs).
+/// The client's store events trvd takes.
 pub const STORE_EVENTS: [&str; 11] = [
     REQUEST_PRODUCT_LIST,
     REQUEST_BALANCE_UPDATE,
@@ -95,7 +80,7 @@ pub const STORE_EVENTS: [&str; 11] = [
     REAL_MONEY[4].0,
 ];
 
-/// A real-money store event trvd refuses (module docs): it sells nothing for money.
+/// A real-money store event trvd refuses: it sells nothing for money.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RealMoneyRefusal {
     /// `RequestSteamPurchase`.
@@ -119,10 +104,7 @@ const MAX_KEY: usize = 128;
 #[derive(Clone, PartialEq, Eq)]
 pub enum Request {
     /// `RequestProductList(category)`.
-    ProductList {
-        /// The category.
-        category: Bytes,
-    },
+    ProductList { category: Bytes },
     /// `RequestBalanceUpdate()`.
     Balance,
     /// `UpdateFeaturedProduct()`.
@@ -191,7 +173,7 @@ pub fn request(name: &str, params: &[Param]) -> Option<Request> {
 }
 
 /// The answer to a store event other than a purchase, to `player`'s entity `own` at `now_ms`,
-/// Unix milliseconds, from `catalog` (module docs); empty for the events S1 left unanswered.
+/// Unix milliseconds, from `catalog`; empty for the events S1 left unanswered.
 #[must_use]
 pub fn answer(
     request: &Request,
@@ -262,7 +244,7 @@ pub enum Bought {
     },
 }
 
-/// The frames that answer a purchase (module docs), in order, to the player of entity `own`.
+/// The frames that answer a purchase, in order, to the player of entity `own`.
 #[must_use]
 pub(crate) fn purchase_frames(
     own: u64,
@@ -333,7 +315,7 @@ mod tests {
     }
 
     #[test]
-    fn store_events_read_in_the_official_layout() {
+    fn store_events_use_official_layout() {
         assert_eq!(
             request(REQUEST_PRODUCT_LIST, &[text(b"PLAYERCLASS")]),
             Some(Request::ProductList {
@@ -372,7 +354,7 @@ mod tests {
     }
 
     #[test]
-    fn lists_and_payment_methods_are_answered_on_the_store_component() {
+    fn lists_answered_on_store_component() {
         let offer = StoreData::builtin().class_page();
         let page = ClassPage::build(CLASS_NUMBERS, CLASS_PAGE, offer).unwrap();
         let content = libretrv_world::WorldContent::new(Default::default(), Default::default());
@@ -448,7 +430,7 @@ mod tests {
     }
 
     #[test]
-    fn what_trvd_does_not_sell_is_refused_in_s1s_form() {
+    fn refuses_unsold_items_like_s1() {
         let reason = PurchaseRefusal::ProductNotFound;
         let (name, params, field4) = event_of(&refusal(77, b"ZQ_BUNDLE", b"ZQC", reason));
         assert_eq!(name, HANDLE_PURCHASE_UPDATE);
@@ -463,7 +445,7 @@ mod tests {
     }
 
     #[test]
-    fn a_bought_class_is_answered_as_the_coins_grant_was() {
+    fn bought_class_answered_like_coin() {
         // The buyer's own update as the connection made it for a built player: the class's
         // bodies in the official update's order, here a bar and the class progression with the
         // bought class active.
@@ -527,7 +509,8 @@ mod tests {
             panic!("{grant:?}");
         };
         assert_eq!(payload.expose(), &[0x02, 0x02, 0x00]);
-        // The items and wallet, then the own update close the grant's frame, as given.
+        // The items and wallet, then the update of the player's own entity close the grant's frame,
+        // as given.
         assert_eq!(frames[1].len(), 6);
         assert_eq!(frames[1][4], bought);
         assert_eq!(frames[1][5], own_update);

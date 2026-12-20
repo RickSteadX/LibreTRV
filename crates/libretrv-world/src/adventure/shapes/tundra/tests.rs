@@ -1,4 +1,4 @@
-//! The Permafrost's own tests (design wg2 sections 6.3 and 9): the capture's rules and
+//! The Permafrost's own tests: the capture's rules and
 //! distributions its fixture keeps (tests/fixtures/biome_acceptance/tundra.yaml), and the Adept
 //! arrival over solid ground.
 
@@ -22,7 +22,7 @@ const DROP: [u16; 9] = [6, 18, 21, 23, 24, 54, 55, 56, 159];
 const SOIL: [u16; 2] = [100, 102];
 
 /// Each path's lens band, which every gap of its ground and every interior top lies in, and the
-/// tops of its mouths, the lens's floors open to the sky (OBSERVED: the official lenses, the
+/// tops of its mouths, the lens's floors open to the sky (the official lenses, the
 /// survey's mouth band 66-82 for tundra02).
 fn bands(path: &str) -> [[i32; 2]; 2] {
     match path {
@@ -151,8 +151,8 @@ fn sd(values: &[i32]) -> f64 {
     var.sqrt()
 }
 
-/// The Permafrost's Extra: the per-column rules and the survey's own measures (survey-tundra
-/// 2 and 5). "Clean" columns lie more than 3 blocks from any column with air under its ground
+/// The Permafrost's Extra: the per-column rules and the survey's measures. "Clean" columns lie
+/// more than 3 blocks from any column with air under its ground
 /// (the cave roofs' edges left out); "interior" ones `within` or more from another zone's warped
 /// outline.
 struct Permafrost;
@@ -306,12 +306,12 @@ impl Extra for Permafrost {
 
 #[test]
 fn the_permafrost_matches_the_capture() {
-    // Quick rows with every cargo test, all rows under TRV_BIOME_FULL=1 (design wg2 6.1).
+    // Quick rows with every cargo test, all rows under TRV_BIOME_FULL=1.
     harness::check("tundra", &Permafrost);
 }
 
 #[test]
-fn the_adept_arrival_stands_over_solid_ground() {
+fn adept_arrival_on_solid_ground() {
     // Adept worlds start in the Dead of Winter's outpost. Near the spawn the lens does not run
     // (settle leaves the ground whole there, mouths too), so the arrival, its shrine and the
     // plateau stand on solid ground; past the clearance it runs.

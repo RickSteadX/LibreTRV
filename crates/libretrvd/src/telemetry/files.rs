@@ -1,10 +1,6 @@
 //! Where the telemetry's records go: one JSON line per write in one file per UTC day,
 //! `telemetry-YYYY-MM-DD.jsonl` (mode 0600, in a 0700 directory), never the database; or, with
 //! the store in memory, the last [`MEMORY_RECORDS`] records in memory.
-//!
-//! Every write prunes: files older than `keep_days` go, then the oldest until the files take at
-//! most `max_bytes`, never today's. A record is at most [`RECORD_CAP`] bytes: past that its
-//! least-counted calls and uses are folded into `<overflow>` rows and its samples go.
 
 use std::collections::{BTreeMap, VecDeque};
 use std::fs;
@@ -23,7 +19,7 @@ use crate::net::lock;
 
 /// Records kept with the store in memory.
 pub(crate) const MEMORY_RECORDS: usize = 1_000;
-/// The most bytes one record takes (ours).
+/// The most bytes one record takes.
 pub(crate) const RECORD_CAP: usize = 256 << 10;
 /// The record format.
 const VERSION: u32 = 1;
@@ -341,7 +337,7 @@ mod tests {
     }
 
     #[test]
-    fn a_directory_named_like_a_day_file_is_neither_read_nor_pruned() {
+    fn skips_day_named_directory() {
         let dir = tempfile::tempdir().unwrap();
         let files = Dir {
             path: dir.path().join("telemetry"),
@@ -362,7 +358,7 @@ mod tests {
     }
 
     #[test]
-    fn records_rotate_by_day_and_go_by_age_and_size_and_a_window_sums_its_records() {
+    fn records_rotate_and_prune() {
         let dir = tempfile::tempdir().unwrap();
         let mut files = Dir {
             path: dir.path().join("telemetry"),

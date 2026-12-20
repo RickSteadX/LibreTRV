@@ -1,18 +1,4 @@
-//! When the animation a creature is asked to play reaches its text keys. A played animation's
-//! state (0x2BA s1 f2, [`super::PlayAnimation`]) in the creature's animation set (0x52 f0) plays
-//! its animation to its end, goes on by its `tr_onloop` ([`gsf::on_loop`]) and loops the last one
-//! it reaches, a chain back to a state it played stopping there (ours). The creature's 0x122 keys
-//! ([`super::TextKey`]) among their text events fire on the authority alone (FACT: the client's
-//! 0x122 registration is `ret 0`). OBSERVED: the chloromancer bulb's `spin_begin`, 0.333 s with
-//! no key, then its `spin_cycle`, 0.333 s with `hit_begin` at its start, against the golden's
-//! aura 0.365 s after the bulb was full and its refreshes 0.32 to 0.37 s apart. A creature's root
-//! motion moves it, its bones taken without it ([`Clip::drift`]).
-//!
-//! A player's client plays its own animations and trvd plays none, so a player's keys come from
-//! what drives them (ours). A shooter's are [`ShotKeys`]: the shot events of its state's cycle in
-//! turn, one per `SetProjectileOrigin` (OBSERVED: the Boomeranger's triple's third RPC, against
-//! `shoot_left` closing `ranged_shoot_3`). A swing's are the swing's own events
-//! ([`super::SwingPath::events`]). An animated use's are its state's ([`MoveKeys`]).
+//! Timing of the text keys in the animations a creature is asked to play.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -27,82 +13,80 @@ use super::{
     SHOT_EVENT, TextKey, UseKind, class_look, prefab_key,
 };
 
-/// The state a moving creature's client asks its set for (FACT: the exe's one locomotion state
-/// name, `move_forward`).
+/// The state the client asks a moving creature's set for (`move_forward`, the only locomotion
+/// state name in the exe).
 pub const MOVE_STATE: &str = "move_forward";
 
-/// The state a creature's set plays standing, when it neither uses nor walks (FACT, the sets: a
-/// use state's `tr_onloop` goes on to it, as the Weeping Prophet's `disco`), read for a creature
-/// of its own as [`MOVE_STATE`] is ([`CreatureKeys::load`]).
+/// The state a creature's set plays while standing, when it is neither using an ability nor
+/// walking.
 pub const IDLE_STATE: &str = "idle";
 
-/// The events of a played state that stop and free the brain's turning (FACT `FUN_14077ae10`).
+/// The events of a played state that stop and free the brain's turning (`FUN_14077ae10`).
 pub const ROTATE: [&str; 2] = ["rotate_off", "rotate_on"];
 
-/// The sets' pace events, `movespeed_0` and `movespeed_100`: the server's alone, as the client
-/// has no handler for them (FACT), INFERRED a share in percent of its walking.
+/// The pace events in the sets, `movespeed_0` and `movespeed_100`. Only the server handles them,
+/// since the client has no handler. We infer the number is a percentage of the walking speed.
 pub const MOVESPEED: &str = "movespeed_";
 
-/// The events of a timed use's begin state that put on and take off its held effect, and its mods
-/// with the first (FACT `FUN_14063bc70`, `FUN_14063bb00`; [`super::TimedUse::held`]).
+/// The events in a timed use's begin state that apply and remove its held effect; the first one
+/// also applies its mods (`FUN_14063bc70`, `FUN_14063bb00`; [`super::TimedUse::held`]).
 pub const CHANNEL: [&str; 2] = ["hit_begin", "hit_end"];
 
-/// The events of a leap's states at which it jumps (its begin's) and hits (its landing's) (FACT
-/// `FUN_140766c30`: events 15 and 2; [`super::LeapUse`]).
+/// The events in a leap's states at which it jumps (in the begin state) and hits (in the landing
+/// state) (`FUN_140766c30`: events 15 and 2; [`super::LeapUse`]).
 pub const LEAP_EVENTS: [&str; 2] = ["leap", "hit"];
 
-/// The event of a self-cast's state at which its use ends, with its f11 false (FACT
-/// `FUN_1407426d0`, event 3; [`super::SelfCast::field_11`]).
+/// The event in a self-cast's state at which the use ends, when its f11 is false
+/// (`FUN_1407426d0`, event 3; [`super::SelfCast::field_11`]).
 pub const INTERRUPTIBLE: &str = "interruptible";
 
-/// The events of a brain's throw's state at which it throws and, once it has, its use ends (FACT
-/// `FUN_1407aa970`, `LAB_1407aa750`: events 8 and 3; [`super::BrainThrow`]).
+/// The events in a brain throw's state at which it throws and, after the throw, at which the use
+/// ends (`FUN_1407aa970`, `LAB_1407aa750`: events 8 and 3; [`super::BrainThrow`]).
 pub const THROW_EVENTS: [&str; 2] = ["throw", INTERRUPTIBLE];
 
-/// The events of a spawn pattern's state at which it spawns, the second where the first never
-/// came (FACT `FUN_1407966b0`: events 0 and 3; [`super::SpawnPattern`]).
+/// The events in a spawn pattern's state at which it spawns. The second is used when the first
+/// never came (`FUN_1407966b0`: events 0 and 3; [`super::SpawnPattern`]).
 pub const PATTERN_EVENTS: [&str; 2] = ["hit_begin", INTERRUPTIBLE];
 
-/// How many animations one state's chain holds at most (ours; the install's longest holds two).
+/// How many animations one state's chain holds at most (the install's longest holds two).
 const MAX_CLIPS: usize = 8;
 
 /// One animation of a state's chain.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Clip {
-    /// Its length in seconds.
+    /// The animation's length in seconds.
     pub duration: f32,
-    /// Its events that are keys of the creature's, and for a creature of its own
-    /// ([`CreatureKeys::load`]) its turning and pace ([`ROTATE`], [`MOVESPEED`]), in time order:
-    /// seconds from its start, the event.
+    /// The animation's events that are keys of the creature, plus, for a standalone creature
+    /// ([`CreatureKeys::load`]), its turning and pace events ([`ROTATE`], [`MOVESPEED`]). Each is
+    /// the time in seconds from the animation's start and the event, in time order.
     pub keys: Vec<(f32, String)>,
-    /// For a creature of its own, the paths through it of the bones it follows (a swing's,
-    /// [`CreatureKeys::load`]), taken without its [`Clip::drift`].
+    /// For a standalone creature, the paths of the bones it follows through this animation (as
+    /// for a swing, [`CreatureKeys::load`]), without the [`Clip::drift`].
     pub bones: BTreeMap<String, Vec<SwingSample>>,
-    /// For a creature of its own, how far its root bone moves over it on the ground (x, z), in
-    /// model units: its root motion, which moves the creature (ours; among the Titans' sets only
-    /// the Spike Walker's roll, `charge_cycle`, FACT the files). Zero below a thousandth.
+    /// For a standalone creature, how far its root bone moves over the animation on the ground
+    /// (x, z), in model units.
     pub drift: [f32; 2],
 }
 
-/// A root's move over an animation below this many model units is none (ours, a tolerance).
+/// Root motion over an animation below this many model units counts as none (a tolerance).
 const DRIFT_LEAST: f32 = 1e-3;
 
-/// What a state plays (module docs).
+/// What a state plays.
 #[derive(Debug, Clone, PartialEq)]
 pub struct KeyTimes {
-    /// Its animations, each played to its end in turn, the last looping.
+    /// The state's animations, each played to its end in turn, with the last one looping.
     pub clips: Vec<Clip>,
 }
 
 impl KeyTimes {
-    /// Whether one of its animations holds a key or a path.
+    /// Returns whether one of the animations has a key or a path.
     #[must_use]
     pub fn keyed(&self) -> bool {
         (self.clips.iter()).any(|clip| !clip.keys.is_empty() || !clip.bones.is_empty())
     }
 
-    /// The `n`th key it reaches: seconds from its start, and the key; `None` past the last of one
-    /// whose loop holds no key or lasts no time.
+    /// Returns the `n`th key the state reaches, as seconds from its start and the key. Returns
+    /// `None` past the last key when the loop has no key or no duration.
     #[must_use]
     pub fn nth(&self, mut n: usize) -> Option<(f32, &str)> {
         let (cycle, once) = self.clips.split_last()?;
@@ -122,7 +106,7 @@ impl KeyTimes {
         Some((start + loops * cycle.duration + time, key))
     }
 
-    /// When its chain first reaches the key `event`, in seconds from its start.
+    /// Returns when the chain first reaches the key `event`, in seconds from its start.
     #[must_use]
     pub fn first(&self, event: &str) -> Option<f32> {
         let mut start = 0.0;
@@ -135,16 +119,17 @@ impl KeyTimes {
         None
     }
 
-    /// Where `bone` stands `t` seconds into its chain, the last animation looping; `None` for a
-    /// bone it holds no path of.
+    /// Returns the pose of `bone` at `t` seconds into the chain, with the last animation looping.
+    /// Returns `None` for a bone without a path.
     #[must_use]
     pub fn pose(&self, bone: &str, t: f32) -> Option<SwingSample> {
         let (clip, t) = self.at(t)?;
         SwingPath::sample_at(clip.bones.get(bone)?, t)
     }
 
-    /// How fast its root motion moves its creature `t` seconds into its chain, in model units a
-    /// second on the ground (x, z) ([`Clip::drift`]); `None` where it moves none.
+    /// Returns how fast the root motion moves the creature at `t` seconds into the chain, in
+    /// model units per second on the ground (x, z) ([`Clip::drift`]); `None` where there is no
+    /// motion.
     #[must_use]
     pub fn drift(&self, t: f32) -> Option<[f32; 2]> {
         let (clip, _) = self.at(t)?;
@@ -152,7 +137,8 @@ impl KeyTimes {
         moves.then(|| clip.drift.map(|axis| axis / clip.duration))
     }
 
-    /// The animation playing `t` seconds into its chain, the last looping, and how far into it.
+    /// Returns the animation playing at `t` seconds into the chain (with the last one looping)
+    /// and how far into it.
     fn at(&self, mut t: f32) -> Option<(&Clip, f32)> {
         let (cycle, once) = self.clips.split_last()?;
         for clip in once {
@@ -165,31 +151,31 @@ impl KeyTimes {
     }
 }
 
-/// What each creature prefab's states play that a 0x2BA asks for, by (creature ([`prefab_key`]),
-/// state).
+/// What each state that a 0x2BA asks for plays, per creature prefab, keyed by (creature
+/// ([`prefab_key`]), state).
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct CreatureKeys {
     by: BTreeMap<(String, String), KeyTimes>,
-    /// For a creature of its own, where each bone it follows and each bone of its body stands in
-    /// its skeleton's rest pose, by (creature, bone); a class prefab's by its path
+    /// For a standalone creature, the rest-pose position of each bone it follows and each bone
+    /// of its body, by (creature, bone). A class prefab's bones are keyed by the prefab's path
     /// ([`CreatureKeys::load`]).
     rest: BTreeMap<(String, String), SwingSample>,
-    /// The creatures of their own whose set holds no [`MOVE_STATE`] ([`CreatureKeys::walks`]).
+    /// The standalone creatures whose set has no [`MOVE_STATE`] ([`CreatureKeys::walks`]).
     still: BTreeSet<String>,
-    /// The states a use asks of a creature of its own whose set holds none, or whose play holds
-    /// no key it reads, by (creature, state): they apply nothing ([`CreatureKeys::runs`]).
+    /// The states a use asks a standalone creature for that its set does not have, or whose play
+    /// has no key we read, by (creature, state). They apply nothing ([`CreatureKeys::runs`]).
     absent: BTreeSet<(String, String)>,
 }
 
 impl CreatureKeys {
-    /// What `creature`'s state `state` plays, if read.
+    /// Returns what `creature` plays for `state`, if it was read.
     #[must_use]
     pub fn get(&self, creature: &str, state: &str) -> Option<&KeyTimes> {
         self.by.get(&(prefab_key(creature), state.to_owned()))
     }
 
-    /// Where `creature`'s `bone` stands in its skeleton's rest pose, a creature of its own's or a
-    /// class prefab's ([`CreatureKeys::load`]).
+    /// Returns the rest-pose position of `bone` in the skeleton of `creature`, which is a
+    /// standalone creature or a class prefab ([`CreatureKeys::load`]).
     #[must_use]
     pub fn rest(&self, creature: &str, bone: &str) -> Option<SwingSample> {
         self.rest
@@ -197,7 +183,7 @@ impl CreatureKeys {
             .copied()
     }
 
-    /// The table with `creature`'s `bone` standing at `rest`, for tests.
+    /// Sets the rest pose of `creature`'s `bone` to `rest`, for tests.
     #[must_use]
     pub fn with_rest(mut self, creature: &str, bone: &str, rest: SwingSample) -> Self {
         self.rest
@@ -205,7 +191,7 @@ impl CreatureKeys {
         self
     }
 
-    /// The table without what `creature` plays, rests or stands still, for tests.
+    /// Removes everything `creature` plays, its rest poses and its standing state, for tests.
     #[must_use]
     pub fn without(mut self, creature: &str) -> Self {
         let creature = prefab_key(creature);
@@ -216,14 +202,14 @@ impl CreatureKeys {
         self
     }
 
-    /// Whether `creature` walks: not when it is one of its own whose set holds no [`MOVE_STATE`],
-    /// as the Shadow Hydrakken's holds its idles alone (ours, from the set).
+    /// Returns whether `creature` walks. A standalone creature whose set has no [`MOVE_STATE`]
+    /// does not; the Shadow Hydrakken's set, for example, has only idles.
     #[must_use]
     pub fn walks(&self, creature: &str) -> bool {
         !self.still.contains(&prefab_key(creature))
     }
 
-    /// The effects of `creature`'s keys that its `state` fires, as read.
+    /// Returns the effects of `creature`'s keys that its `state` fires, as read.
     pub fn fired<'a>(&self, creature: &'a Prefab, state: &str) -> impl Iterator<Item = &'a str> {
         let times = self.get(&creature.path, state);
         let keys = move || {
@@ -239,13 +225,8 @@ impl CreatureKeys {
             .map(|entry| entry.effect.as_str())
     }
 
-    /// Whether `creature`'s `state` was read and the engine runs whole what each of its keys
-    /// applies ([`Readiness::of_chain`]): a timed use's work.
-    ///
-    /// A state its set does not hold, or whose play holds no key, applies nothing and runs: a use
-    /// asking for it goes on by its own clock (FACT `FUN_14063b1b0`: a 0x164's end starts its
-    /// cooldown and ends it whether `FUN_1405fab00` found the state or not; the shadow knight's
-    /// `spin_end` holds only `hit_end` and `interruptible`).
+    /// Returns whether `creature`'s `state` was read and the engine fully runs what each of its
+    /// keys applies ([`Readiness::of_chain`]), as a timed use needs.
     #[must_use]
     pub fn runs(&self, creature: &Prefab, state: &str, prefabs: &Prefabs) -> bool {
         let key = (prefab_key(&creature.path), state.to_owned());
@@ -255,18 +236,15 @@ impl CreatureKeys {
                     .all(|effect| Readiness::of_chain(effect, prefabs).chain_ready()))
     }
 
-    /// The table with `creature`'s set holding no `state`, for tests.
+    /// Marks `state` as missing from `creature`'s set, for tests.
     #[must_use]
     pub fn with_absent(mut self, creature: &str, state: &str) -> Self {
         self.absent.insert((prefab_key(creature), state.to_owned()));
         self
     }
 
-    /// Reads, for each prefab of `prefabs` with text keys or among the `creatures` and with an
-    /// animation set ([`super::Prefab::rig`]), what each state it plays does when an animation of
-    /// it holds one of the keys, with the bones it follows ([`super::BodyPart`]); each class prefab
-    /// of `uses` too, on its rig. A set or an animation that cannot be read leaves its creature's
-    /// state out.
+    /// Reads what each state does when one of its animations has one of the keys, together with
+    /// the bones the creature follows ([`super::BodyPart`]).
     #[must_use]
     pub fn load(
         install: &Install,
@@ -429,8 +407,9 @@ impl FromIterator<((String, String), KeyTimes)> for CreatureKeys {
     }
 }
 
-/// The bones of `skeleton` that `creature`, a creature of its own, follows, by name, with their
-/// index: where its chain's spawns, pulses, hits, brain shapes and throws stand, and its body's.
+/// Returns the bones of `skeleton` that the standalone creature `creature` follows, by name with
+/// their index: the bones at which its chain's spawns, pulses, hits, brain shapes and throws are
+/// placed, and the bones of its body.
 fn followed<'a>(
     creature: &'a Prefab,
     prefabs: &'a Prefabs,
@@ -462,7 +441,7 @@ fn followed<'a>(
         .collect()
 }
 
-/// The shot events each class's shooters play, by use path ([`prefab_key`]; module docs).
+/// The shot events each class's shooters play, by use path ([`prefab_key`]).
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct ShotKeys {
     by: BTreeMap<String, Vec<String>>,
@@ -527,7 +506,7 @@ impl FromIterator<(String, Vec<String>)> for ShotKeys {
 
 /// What the state of each class's animated uses plays ([`super::Animated`]), by use path
 /// ([`prefab_key`]): the text keys a 0x278 names, and [`INTERRUPTIBLE`], at which its client's use
-/// ends (FACT `FUN_140672e20`, event 3).
+/// ends (`FUN_140672e20`, event 3).
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct MoveKeys {
     by: BTreeMap<String, KeyTimes>,
@@ -541,9 +520,9 @@ impl MoveKeys {
     }
 
     /// The keys a begin of `path`, an animated use playing `state`, fires, by seconds from its
-    /// begin: its state's text keys, each animation of its chain once, in order; else, none read,
-    /// its state's own name at once (ours: a 0x278 names its state's name, and keys fire only
-    /// from animation events, FACT `FUN_1405f3800`).
+    /// begin. They are its state's text keys, each animation of its chain once, in order. Else,
+    /// none read, it fires its state's own name at once. A 0x278 names its state's name, and keys
+    /// fire only from animation events (`FUN_1405f3800`).
     #[must_use]
     pub fn plan(&self, path: &str, state: &str) -> Vec<(f32, String)> {
         let mut plan = Vec::new();
@@ -561,8 +540,7 @@ impl MoveKeys {
 
     /// Reads, for each class prefab and each of its class abilities that is an animated use
     /// ([`AbilityUses::class_abilities`], a fuel picker's tiers among them), what its state plays
-    /// in the class's animation set, with the keys `prefabs`' 0x278s name. A class or a state that
-    /// cannot be read leaves its uses out.
+    /// in the class's animation set, with the keys `prefabs`' 0x278s name.
     #[must_use]
     pub fn load(install: &Install, prefabs: &Prefabs, uses: &AbilityUses) -> Self {
         let keys: Vec<TextKey> = (prefabs.iter())
@@ -654,11 +632,12 @@ fn is_shot_event(text: &str) -> bool {
         .is_some_and(|rest| rest.is_empty() || rest.starts_with('_'))
 }
 
-/// The animation files `state` of the set `file` plays in turn: a state machine that hands on no
-/// events of its own from its start, its variants' ([`gsf::entered`]); else each state's that
-/// hands on its events ([`gsf::event_source`]), else its first, on by its `tr_onloop`, stopping
-/// at one it played or one that plays no file (the shadow knight's `spin_end` goes on to an `idle`
-/// its set plays by no source); `None` when the set lacks `state`, or past [`MAX_CLIPS`].
+/// The animation files `state` of the set `file` plays in turn. For a state machine that hands on
+/// no events of its own from its start, they are its variants' ([`gsf::entered`]). Else they are
+/// each state's that hands on its events ([`gsf::event_source`]), else its first, on by its
+/// `tr_onloop`. It stops at one it played or one that plays no file. The shadow knight's
+/// `spin_end` goes on to an `idle` its set plays by no source. `None` when the set lacks `state`,
+/// or past [`MAX_CLIPS`].
 fn chain(file: &GrannyFile, sources: &[Source], state: &str) -> Option<Vec<String>> {
     let heard = |name: &str| gsf::event_source(file, name).ok().flatten();
     let entered = (heard(state).is_none()).then(|| gsf::entered(file, state).ok());
@@ -694,11 +673,11 @@ fn chain(file: &GrannyFile, sources: &[Source], state: &str) -> Option<Vec<Strin
     Some(paths)
 }
 
-/// What `state` of the set `file` plays (module docs), its animations as [`chain`] gives them,
-/// with their events among `keys` and `control` ([`CHANNEL`], [`INTERRUPTIBLE`], [`LEAP_EVENTS`])
-/// kept and, for a creature of its own (`own`: its skeleton and the bones to follow), its turning
-/// and pace, and those bones' paths; `None` when the set lacks it or an animation of it cannot be
-/// read ([`KeyTimes::keyed`] tells whether one holds a key or a path).
+/// What `state` of the set `file` plays, its animations as [`chain`] gives them. Their events
+/// among `keys` and `control` ([`CHANNEL`], [`INTERRUPTIBLE`], [`LEAP_EVENTS`]) are kept. For a
+/// creature of its own (`own`: its skeleton and the bones to follow), it also keeps its turning
+/// and pace, and those bones' paths. `None` when the set lacks it or an animation of it cannot be
+/// read. [`KeyTimes::keyed`] tells whether one holds a key or a path.
 fn played(
     install: &Install,
     file: &GrannyFile,

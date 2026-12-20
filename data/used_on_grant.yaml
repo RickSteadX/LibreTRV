@@ -1,16 +1,8 @@
 # The items the server uses the moment they reach a player and never holds (libretrv_world::used_on_grant):
-# a claim's, a quest's pay, a craft's result, loot, an admin's grant. Each takes no bag slot; the objectives
-# are told it came, then its use runs (an adventure crystal's adventure held, a pick or a drop paid, its
-# effects put on), and an item whose use the install leaves empty is simply gone. One held from before is
-# used at the player's next join.
-#
-# The install marks none of them (FACT: no 0x62 field or other component sets them apart, and the exe holds
-# no such string); the names are the server's mark: auto_*, *autoconsume*, *_auto (FACT the names). Each
-# group gives its source: FACT | OBSERVED | INFERRED | ours; a group whose use trvd does not serve says why in
-# unserved, and its items are still taken. target/agents/notes/autouse/research.md has the census.
+# a claim's, a quest's pay, a craft's result, loot, an admin's grant.
 
 groups:
-  - src: OBSERVED
+  - src: capture
     # 8 login frames in 4 runs: the claim receipt (0x2E8) and the adventure held (0x23A f6 op 1), no bag add.
     items:
       - item/consumable/adventurecrystal/auto_24h_adventure_01
@@ -20,7 +12,7 @@ groups:
       - item/consumable/adventurecrystal/auto_24h_keyfrag_01
       - item/consumable/adventurecrystal/auto_24h_magicfind_01
       - item/consumable/adventurecrystal/auto_24h_ore_01
-  - src: OBSERVED
+  - src: capture
     # 4 adventure completions in 3 runs: in the receipt only, no bag add; the Clubit converter's use shows as player effects (2 runs).
     items:
       - item/consumable/donation/auto_adventure_complete_club
@@ -29,8 +21,8 @@ groups:
       - item/consumable/donation/auto_adventure_complete_trovian
       - item/consumable/donation/auto_clubit_create_01
       - item/consumable/donation/auto_clubit_create_02
-  - src: INFERRED
-    # Named auto like the observed ones (FACT the names); the use is what the item holds.
+  - src: inferred
+    # Named auto like the observed ones (the names); the use is what the item holds.
     items:
       - item/consumable/community_donation/item_crafting_events_nov2021_turkey_coin_autoconsume
       - item/consumable/events/july2025_light_effect_autoconsume
@@ -67,9 +59,9 @@ groups:
       - item/unlocker/patron_3_auto_notrade
       - item/unlocker/welcome_back_cranny_mount_autoconsume
       - item/unlocker/welcome_back_cranny_pet_autoconsume
-  - src: INFERRED
-    # Named auto: a class ring box (FACT 0xD4 item_lootbox_newrings_*, LootTable_Ring), whose base box trvd does not open either.
-    unserved: "the class rings' tables were the server's (UNKNOWN): taken, nothing given"
+  - src: inferred
+    # Named auto: a class ring box (0xD4 item_lootbox_newrings_*, LootTable_Ring), whose base box trvd does not open either.
+    unserved: "the class rings' tables were the server's and are unknown: taken, nothing given"
     items:
       - item/lootbox/newrings/crystal/crystal_2_adventurer_autoconsume
       - item/lootbox/newrings/crystal/crystal_2_bard_autoconsume
@@ -179,9 +171,9 @@ groups:
       - item/lootbox/newrings/mystic/mystic_1_solarion_autoconsume
       - item/lootbox/newrings/mystic/mystic_1_spirittank_autoconsume
       - item/lootbox/newrings/mystic/mystic_1_tombraiser_autoconsume
-  - src: INFERRED
+  - src: inferred
     # Named auto: a daily or weekly box, an event's donation, a vault or a tome, each a drop (0x1D4) whose 0xD4 table data/loot_tags.yaml lacks.
-    unserved: "its drop's table was the server's (UNKNOWN): taken, nothing given"
+    unserved: "its drop's table was the server's and is unknown: taken, nothing given"
     items:
       - item/consumable/donation/auto_april2021_donate
       - item/consumable/donation/auto_delve_donate
@@ -241,7 +233,7 @@ groups:
       - item/lootbox/prestige_prime_daily_autoconsume
       - item/lootbox/prestige_prime_weekly_autoconsume
       - item/quest/auto_shadowseve_purple_essence
-  - src: INFERRED
+  - src: inferred
     # Named auto: a beacon, a Sunfest chance or spawn, a summon, a warm-up, whose effects (0x11A, 0x226, 0x16A) trvd does not run alone.
     unserved: "its spawn or effect is one trvd does not run alone: taken, nothing given"
     items:
@@ -258,11 +250,11 @@ groups:
       - item/holiday/sunfest_auto_pinata_spawn
       - item/holiday/sunfest_auto_trove_chance
       - item/holiday/sunfest_auto_trove_spawn
-  - src: INFERRED
+  - src: inferred
     # "Donate Pristine Snow to the Community!": a recipe's single item with no use, no recipe input and no objective target, like the turkey coin above.
     items:
       - item/consumable/community_donation/item_crafting_events_december2024_pristine_snow
-  - src: INFERRED
+  - src: inferred
     # "Donate X to Luxion's Hoard for a small chance at ...": as pristine snow; the chance was the server's roll, which no file holds.
     items:
       - item/luxion_lands/donation/geodeharvest_acrobatbark
@@ -336,8 +328,9 @@ groups:
       - item/luxion_lands/donation/ore_uncommon
       - item/luxion_lands/donation/ore_veridium
       - item/luxion_lands/donation/venturine
-  - src: OBSERVED
-    # The tutorial's trough refill craft: no bag add, the craftingComplete step done in the craft's frame (1 run); the horseshoes INFERRED alike.
+  - src: capture
+    # The tutorial's trough refill craft: no bag add, the craftingComplete step done in the craft's
+    # frame. The horseshoes are assumed alike.
     items:
       - item/consumable/tutorial_startingzone_horseshoes
       - item/consumable/tutorial_startingzone_refill_trough

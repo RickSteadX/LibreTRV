@@ -25,7 +25,7 @@ use crate::identity::codes;
 use crate::identity::tickets::{self, Holder};
 use crate::world::host::Gift;
 
-/// The `$AdHocClaim_` text's end of a redeem code's item claim without its own (ours).
+/// The `$AdHocClaim_` text's end of a redeem code's item claim without its own.
 const REDEEM_TEXT: &str = "SpecialCampaignItem";
 
 /// A code to make ([`Backend::make_code`]): what it is for and holds, and an admin's own redeem

@@ -1,14 +1,8 @@
-//! The world change end to end (docs/flows.md section 7): a libretrv-client in the hub joins the
-//! atlas's Novice item, gets `WORLD_TRANSFER` on its world connection, the old world's connections
-//! closed and the new `NM_WORLD_INFO` on the AS, logs in to the adventure world trvd made on that
-//! first visit with the session's token and is streamed its columns; the game menu's hub entry
-//! brings it back to the hub the same way. A join of the atlas's other worlds is refused and the
-//! player stays; an admin's `world.tp` moves a player to another world and to a point in it. A join
-//! of a tier above the player's power rank is refused with the requirements' code. The atlas's sky
-//! item takes a player of its power rank to the Sky Realm, made on that visit, and the next visit to
-//! the same one. The atlas's geode item is refused without `world.geode_hub`, and with it takes the
-//! player to the geode hub, whose captured hub portal brings it back. The accounts, the worlds and
-//! the geode hub's entry are made up; the ground is trvd's own.
+//! The world change end to end. A libretrv-client in the hub joins the atlas's Novice item and
+//! gets `WORLD_TRANSFER` on its world connection. The old world's connections are closed and the
+//! new `NM_WORLD_INFO` comes on the AS. It logs in to the adventure world trvd made on that first
+//! visit with the session's token and is streamed its columns. The game menu's hub entry brings it
+//! back to the hub the same way.
 
 mod support;
 
@@ -93,7 +87,7 @@ fn column_origins(events: &[Event]) -> Vec<(i32, i32)> {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_player_goes_through_the_atlas_to_an_adventure_world_and_back_to_the_hub() {
+async fn atlas_to_adventure_and_back() {
     let harness = Harness::start_with(Options {
         adventure_stream: Some(libretrvd::MapStreamSettings { radius: 32 }),
         ..Options::default()
@@ -177,7 +171,7 @@ async fn a_player_goes_through_the_atlas_to_an_adventure_world_and_back_to_the_h
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_login_after_an_unclean_end_goes_back_to_the_world_left() {
+async fn unclean_logout_returns_to_world() {
     let harness = Harness::start().await;
     let glyph = 900_000_000_000_809;
     harness.allow_and_skip(glyph, "Crasher").await;
@@ -196,7 +190,7 @@ async fn a_login_after_an_unclean_end_goes_back_to_the_world_left() {
     player.send_movement(&step).await.unwrap();
     tokio::time::sleep(Duration::from_millis(300)).await;
     // The game ends without its logout (a crash): the next login goes back to the world left,
-    // put where it stood (the owner's answer; OBSERVED the crash's re-login going back).
+    // put where it stood.
     player.abandon().await;
     harness.wait_for_sessions(0).await;
     let mut back = login(&harness, glyph).await;
@@ -216,7 +210,7 @@ async fn a_login_after_an_unclean_end_goes_back_to_the_world_left() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_join_of_a_world_trvd_does_not_serve_is_refused_and_the_player_stays() {
+async fn refuses_unserved_world() {
     let harness = Harness::start().await;
     let glyph = 900_000_000_000_802;
     harness.allow_and_skip(glyph, "Stayer").await;
@@ -255,7 +249,7 @@ async fn a_join_of_a_world_trvd_does_not_serve_is_refused_and_the_player_stays()
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_join_of_a_tier_above_the_players_power_rank_is_refused_and_the_player_stays() {
+async fn refuses_tier_above_rank() {
     let harness = Harness::start().await;
     let glyph = 900_000_000_000_804;
     harness.allow_and_skip(glyph, "Novice").await;
@@ -299,7 +293,7 @@ async fn a_join_of_a_tier_above_the_players_power_rank_is_refused_and_the_player
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn an_admin_moves_a_player_to_another_world_and_within_it() {
+async fn admin_moves_player() {
     let harness = Harness::start().await;
     let mut admin = harness.admin().await;
     let glyph = 900_000_000_000_803;
@@ -369,7 +363,7 @@ async fn an_admin_moves_a_player_to_another_world_and_within_it() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_puppet_goes_to_another_world_under_its_id() {
+async fn puppet_keeps_id_across_worlds() {
     use libretrv_admin::results::{PuppetStatus, WorldSummary};
     use libretrv_admin::{
         PuppetActParams, PuppetAction, PuppetAddParams, PuppetParams, WorldCreateParams, WorldKind,
@@ -414,9 +408,9 @@ async fn a_puppet_goes_to_another_world_under_its_id() {
     assert_eq!(status.world, novice.id);
 }
 
-/// The old world stays open until the new world is named (docs/flows.md section 7, step 3).
+/// The old world stays open until the new world is named (step 3).
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn the_old_world_stays_open_until_the_new_world_is_named() {
+async fn old_world_waits_for_new() {
     let harness = Harness::start().await;
     let glyph = 900_000_000_000_805;
     harness.allow_and_skip(glyph, "Lingers").await;
@@ -453,7 +447,7 @@ async fn the_old_world_stays_open_until_the_new_world_is_named() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn an_admins_world_change_waits_for_the_client_to_load_its_world() {
+async fn admin_change_waits_for_load() {
     let harness = Harness::start().await;
     let mut admin = harness.admin().await;
     let glyph = 900_000_000_000_806;
@@ -524,7 +518,7 @@ fn rank_content(level: libretrv_world::worlds::ZoneLevel) -> Arc<libretrv_world:
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn the_atlas_sky_item_takes_a_player_of_its_power_rank_to_one_sky_realm() {
+async fn sky_item_reaches_sky_realm() {
     let harness = Harness::start_with(Options {
         world_content: Some(sky_content()),
         adventure_stream: Some(libretrvd::MapStreamSettings { radius: 32 }),
@@ -608,12 +602,12 @@ async fn the_atlas_sky_item_takes_a_player_of_its_power_rank_to_one_sky_realm() 
     player.close().await;
 }
 
-/// The atlas's Shores of the Everdark item of level 12 (OBSERVED id -44), with `world.everdark`
-/// on, takes a player to the Everdark, whose `WORLD_DATA` is the official one's (OBSERVED, c1101b
-/// conn 8): its name, scenario, services and four zones, each with its biome, key, music,
-/// lighting, effects and the shadow zone's sub-biome.
+/// The atlas's Shores of the Everdark item of level 12, with `world.everdark` on, takes a
+/// player to the Everdark. Its `WORLD_DATA` is the official one's: its name, scenario,
+/// services and four zones. Each zone has its biome, key, music, lighting, effects and
+/// the shadow zone's sub-biome.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn the_atlas_everdark_item_takes_a_player_to_the_shores_of_the_everdark() {
+async fn everdark_item_reaches_shores() {
     let level = libretrv_world::worlds::ZoneLevel::new(12).unwrap();
     let harness = Harness::start_with(Options {
         world_content: Some(rank_content(level)),
@@ -756,17 +750,17 @@ const GEODE_GROUND: usize = 40;
 /// The entity id of the made-up geode hub's hub portal.
 const GEODE_PORTAL: u64 = 6_000_001;
 
-/// The entity ids of the geode hub's three cave portals, type 22 (OBSERVED: the official hub's,
-/// in its Mining Facility; plan G0).
+/// The entity ids of the geode hub's three cave portals, type 22 (the official hub's,
+/// in its Mining Facility).
 const CAVE_PORTALS: [u64; 3] = [54, 60, 117];
 
-/// The cave portals' type (plan G1, `DISCOVERY_PORTAL`).
+/// The cave portals' type (`DISCOVERY_PORTAL`).
 const CAVE_PORTAL: i64 = 22;
 
 /// A made-up geode hub, as `world.geode_hub` loads one: an entry of ground columns at
-/// [`GEODE_GROUND`] around the origin, with its hub portal, a whole (form-B) spawn whose placed
-/// object data names the hub (type 4, hub -1), and its three cave portals (type 22), built with
-/// `hub`'s players.
+/// [`GEODE_GROUND`] around the origin. It has its hub portal, a whole (form-B) spawn whose
+/// placed object data names the hub (type 4, hub -1), and its three cave portals (type 22). It
+/// is built with `hub`'s players.
 fn made_up_geode_hub(dir: &std::path::Path, hub: &libretrvd::HubEntry) -> libretrvd::GeodeHub {
     use libretrv_content::tables::{HUB_PORTAL, PLACED_OBJECT_COMPONENT};
     use libretrv_entity::{Body, EntityBuilder, Val};
@@ -802,7 +796,7 @@ fn made_up_geode_hub(dir: &std::path::Path, hub: &libretrvd::HubEntry) -> libret
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn the_atlas_geode_item_takes_a_player_to_the_geode_hub_trvd_serves_and_its_portal_back() {
+async fn geode_item_reaches_geode_hub() {
     let glyph = 900_000_000_000_806;
     let refused_or_transfer = |event: &Event| {
         matches!(
@@ -893,7 +887,7 @@ async fn the_atlas_geode_item_takes_a_player_to_the_geode_hub_trvd_serves_and_it
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_geode_hub_cave_portal_takes_a_player_into_its_cave_once_caves_are_on() {
+async fn cave_portal_enters_cave() {
     let glyph = 900_000_000_000_807;
     let dir = tempfile::tempdir().unwrap();
     let cancel = |event: &Event| matches!(event, Event::NetEvent { name: Some(name), .. } if name == "CancelInteractionRPC");
@@ -964,15 +958,13 @@ async fn follow_geode(player: &mut Session) {
     loaded(player).await;
 }
 
-/// The Drowned World by the atlas (notes/water/plan.md D1b tests 1 and 3, as far as the synthetic
-/// hub entry shows them), with `world.drowned` on: from the hub its level-12 item (OBSERVED id
-/// −25) gives `WORLD_TRANSFER` 10 → 12 with the flood key and `NM_WORLD_INFO` {f4 12, f6 12, f7 32};
-/// the entry opens no Welcome screen and the frame after the own line holds the own 0x36 and
-/// 0x2F0, this world last among the recent ones. Its level-6 item from inside sends the own
-/// `Confirm` and the transfer 12 → 12 in one frame; its level-13 item is refused without Light;
-/// the game menu brings the player home.
+/// The Drowned World by the atlas (as far as the synthetic hub entry shows them), with
+/// `world.drowned` on. From the hub its level-12 item gives `WORLD_TRANSFER` 10 -> 12 with the
+/// flood key and `NM_WORLD_INFO` {f4 12, f6 12, f7 32}. The entry opens no Welcome screen. The
+/// frame after the own line holds the player's own 0x36 and 0x2F0, this world last among the
+/// recent ones.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn the_atlas_takes_a_player_into_the_drowned_world_across_its_levels_and_home() {
+async fn atlas_drowned_world_round_trip() {
     let harness = Harness::start_with(Options {
         world_content: Some(rank_content(ZoneLevel::new(13).unwrap())),
         adventure_stream: Some(libretrvd::MapStreamSettings { radius: 32 }),
@@ -1023,8 +1015,8 @@ async fn the_atlas_takes_a_player_into_the_drowned_world_across_its_levels_and_h
         .filter(|world| world.name.starts_with("drowned-12"))
         .collect();
     assert_eq!(made.len(), 1);
-    // Its entry: no OnLoginBonus; after the own line the own 0x36 {f1 true} and 0x2F0 with this
-    // world last.
+    // Its entry: no OnLoginBonus; after the own line the player's own 0x36 {f1 true} and 0x2F0 with
+    // this world last.
     let own = player.own_entity_id().unwrap();
     let entry = entry_messages(&tap, wire::WorldLocalPlayerLoaded::TYPE_ID);
     let names: Vec<String> = support::store::events_of(&entry)
@@ -1051,7 +1043,7 @@ async fn the_atlas_takes_a_player_into_the_drowned_world_across_its_levels_and_h
     };
     assert_eq!(recent.last(), Some(&libretrv_entity::Val::I64(world)));
 
-    // Another level from inside: the own Confirm, then the transfer 12 → 12, in one frame.
+    // Another level from inside: the own Confirm, then the transfer 12 -> 12, in one frame.
     player.join_atlas(-19, 6, true).await.unwrap();
     follow_change(&mut player, 12, 12, flood).await;
     let frame = (tap.frames().into_iter())
@@ -1093,12 +1085,11 @@ async fn the_atlas_takes_a_player_into_the_drowned_world_across_its_levels_and_h
     player.close().await;
 }
 
-/// The Cursed Skylands (notes/sky/plan.md U4 test 1): atlas id -29 from the hub takes a player
-/// to a level-8 Skylands with the transfer form and NM_WORLD_INFO f6 8, its entry tells its
-/// services in the file's order (the 27 of the Drowned World's, `libretrv_world`'s test), and the
-/// recall goes home by the hub form.
+/// The Cursed Skylands: atlas id -29 from the hub takes a player to a level-8 Skylands with the
+/// transfer form and NM_WORLD_INFO f6 8. Its entry tells its services in the file's order (the 27
+/// of the Drowned World's, `libretrv_world`'s test). The recall goes home by the hub form.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn the_atlas_takes_a_player_into_the_cursed_skylands_and_home() {
+async fn atlas_cursed_skylands_round_trip() {
     let level = ZoneLevel::new(8).unwrap();
     let harness = Harness::start_with(Options {
         world_content: Some(rank_content(level)),

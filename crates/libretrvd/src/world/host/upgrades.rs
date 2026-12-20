@@ -1,24 +1,5 @@
-//! The hub upgrade stations' calls (G9a): `UpgradeItem` of four parameters at the Module Forge
-//! and the Companion Trainer (stations 6 and 5), and the `ResetUpgradeSlot` that follows. Never
-//! `forge.rs`'s: an item in another container, and a reset with no upgrade of ours shown, are not
-//! handled and go on to the gear forge's path.
-//!
-//! libretrv-world checks and does the upgrade at once ([`stations::upgrade`]); its answer goes
-//! out `upgrade.answer_ms` later (data/geode/stations.yaml, OBSERVED 131 ms) in one frame: the
-//! mastery both tracks pay (`GrantExperience` on 0x1C4 and 0x360, under the source the file names
-//! and detail the item's level, each track's points its own table's; `ApplyLevelUpEffects` for a
-//! level gained; the tracks' updates), the bags' changes (the costs, the item's 0x370 field 1),
-//! and the player's 0x372 `{0: slot}`, the slot just upgraded, which its world mates are shown too
-//! (OBSERVED: three others' upgrades at the forge were seen). A refusal is counted and answers
-//! nothing. The player's own `ResetUpgradeSlot` then clears it to −1, `upgrade.ack_clear_ms`
-//! later (OBSERVED 126 ms), for the player and its mates; the client repeats the reset until it
-//! sees −1, and the repeats are swallowed. A reset naming another player's entity, which a client
-//! sends while it sees that player's slot set, is not answered (game.rs). Several messages go in
-//! the frame where the official server sent one own update (ours).
-//!
-//! Each upgrade is told to the stations' outbox as a [`CaveEvent`] (`ModuleUpgraded`,
-//! `CompanionTrained`: the item's prefab and its level), which [`Upgrades::take_events`] empties,
-//! as a cave's outbox is (G12). The node's mods go on at the module's next bind (G8a).
+//! The hub upgrade stations' calls: `UpgradeItem` of four parameters at the Module Forge
+//! and the Companion Trainer (stations 6 and 5), and the `ResetUpgradeSlot` that follows.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -39,28 +20,25 @@ use super::{Delivery, WorldHost};
 use crate::protocol;
 use crate::world::net_event::UPGRADE_SLOT_WIRE;
 
-/// `UpgradeItem (int slot, int container, string node, i64 station)` (modules-suit §8; OBSERVED
+/// `UpgradeItem (int slot, int container, string node, i64 station)` (seen
 /// `(8, 442, 'vacuum_04', 150)`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ModuleUpgrade {
-    /// The item's slot.
     pub(crate) slot: i64,
-    /// Its container.
     pub(crate) container: i64,
     /// The upgrade tree's node.
     pub(crate) node: String,
-    /// The station.
     pub(crate) station: i64,
 }
 
-/// The stations' upgrades under way (module docs), on the world host.
+/// The stations' upgrades under way, on the world host.
 #[derive(Debug, Default)]
 pub(crate) struct Upgrades {
     /// What is due, and when, in the order asked.
     due: Vec<(Instant, SessionId, Due)>,
     /// The slot each player's 0x372 shows since an upgrade's answer, until its reset clears it.
     shown: BTreeMap<SessionId, i64>,
-    /// The upgrades done, in order, for G12.
+    /// The upgrades done, in order, for the Geode adventures' counters.
     events: Vec<(SessionId, CaveEvent)>,
 }
 
@@ -74,7 +52,7 @@ enum Due {
 }
 
 impl Upgrades {
-    /// The upgrades done since the last call, in order (module docs).
+    /// The upgrades done since the last call, in order.
     pub(crate) fn take_events(&mut self) -> Vec<(SessionId, CaveEvent)> {
         std::mem::take(&mut self.events)
     }
@@ -85,7 +63,7 @@ fn data() -> &'static StationsData {
     &GeodeData::builtin().stations
 }
 
-/// `session`'s `request` at `now` (module docs): handled for an item of the stations' containers.
+/// `session`'s `request` at `now`: handled for an item of the stations' containers.
 pub(crate) fn module_upgrade(
     world: &mut WorldHost,
     store: &mut Store,
@@ -125,8 +103,8 @@ pub(crate) fn module_upgrade(
     Route::Handled(())
 }
 
-/// `session`'s own `ResetUpgradeSlot ()` at `now` (module docs): handled while an upgrade of ours
-/// is shown in its slot.
+/// `session`'s own `ResetUpgradeSlot ()` at `now`: handled while an upgrade trvd sent is shown
+/// in its slot.
 pub(crate) fn reset_slot(
     world: &mut WorldHost,
     store: &mut Store,
@@ -146,7 +124,7 @@ pub(crate) fn reset_slot(
     Route::Handled(())
 }
 
-/// Sends what is due by `now`, each tick (module docs).
+/// Sends what is due by `now`, each tick.
 pub(crate) fn follow(world: &mut WorldHost, store: &mut Store, now: Instant) {
     let members = &world.members;
     world
@@ -167,7 +145,7 @@ pub(crate) fn follow(world: &mut WorldHost, store: &mut Store, now: Instant) {
     }
 }
 
-/// An upgrade's answer to `session`'s player, in one frame (module docs).
+/// An upgrade's answer to `session`'s player, in one frame.
 fn answer(world: &mut WorldHost, store: &mut Store, session: SessionId, slot: i64, done: Done) {
     let Some(entity) = world.members.get(&session).map(|member| member.entity.0) else {
         return;
@@ -204,7 +182,7 @@ fn answer(world: &mut WorldHost, store: &mut Store, session: SessionId, slot: i6
     world.upgrades.events.push((session, event));
 }
 
-/// A reset's clear of `session`'s player's slot, to it and its mates (module docs).
+/// A reset's clear of `session`'s player's slot, to it and its mates.
 fn clear(world: &mut WorldHost, session: SessionId) {
     if world.upgrades.shown.remove(&session).is_none() {
         return;

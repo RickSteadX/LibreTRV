@@ -1,6 +1,7 @@
-//! What a run does: the profiles' columns of worlds and their ladders of
-//! players, the windows each step takes, where a ladder goes after a step's outcome, the points
-//! pre-explore hops over, and the CPU split the smoke's calibration step recommends.
+//! The plan of a run: each profile's columns of worlds and their ladders of player counts, and
+//! the windows each step takes. It also holds where a ladder goes after each step outcome and
+//! the points the pre-explore visits. Last is the CPU split recommended by the smoke profile's
+//! calibration step.
 
 use std::time::Duration;
 
@@ -17,10 +18,7 @@ pub const CALIBRATION: usize = 16;
 const EXPLORERS: usize = 4;
 /// The fight profile's puppets, trvd's most ([`Profile::fighters`]).
 pub const FIGHTERS: usize = 8;
-/// The pre-explore grid's spacing in blocks, and how far past the disc its points go. Points
-/// 256 apart leave no spot farther than 181 blocks from one, under the stream reach of 192 with
-/// room for whole columns; within the disc's radius plus 300 they reach every column a walker
-/// in the disc gets (the plan test).
+/// The pre-explore grid's spacing in blocks, and how far past the disc its points go.
 const SPACING: f32 = 256.0;
 const PAST_DISC: f32 = 300.0;
 /// What a column takes after its last step, at most: the logout, the used baseline's margin and
@@ -49,8 +47,8 @@ pub enum Profile {
     #[value(name = "world1")]
     #[serde(rename = "world1")]
     World1,
-    /// 1 tier world from 16 players up until a step fails, with one step halfway back, its
-    /// players walking on the disc of 64 round 8 puppets that fight mobs near the spawn
+    /// 1 tier world from 16 players up until a step fails, with one step halfway back. Its
+    /// players walk on the disc of 64 round 8 puppets that fight mobs near the spawn
     /// ([`Profile::fighters`]): the combat path and its fan-out.
     Fight,
     /// A potato's (a Raspberry Pi 4 or a dual-core laptop, `--split 3+1` or `1+1`, with the
@@ -133,7 +131,6 @@ impl Profile {
         }
     }
 
-    /// Its windows.
     pub fn windows(self) -> Windows {
         let s = Duration::from_secs;
         match self {
@@ -355,8 +352,6 @@ pub fn explore_time(plan: &ColumnPlan, radius: f32) -> Duration {
 
 /// The split the calibration step's steady window recommends by the bench's CPU and that of
 /// trvd's tokio threads, in cores: `3+3` when the bench used at least as much, else `4+2`.
-/// `4+2` serves min(2/b, 3/t) frames a second for b and t the CPU per frame on each side, `3+3`
-/// min(3/b, 2/t), which is more exactly when b is at least t.
 pub fn recommend(bench_cpu: f64, trvd_cpu: f64) -> Split {
     if bench_cpu >= trvd_cpu {
         Split::ThreeThree

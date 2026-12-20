@@ -1,5 +1,5 @@
 //! The page's calls: `{"method": ..., "params": ..., "confirmed": ...}` made into a
-//! [`libretrv_admin::Request`] with libretrv-admin's own decoding and checks, as trvctl's requests
+//! [`libretrv_admin::Request`] with libretrv-admin's decoding and checks, as trvctl's requests
 //! are, and the lists the page's forms offer ([`meta`]).
 
 use libretrv_admin::{
@@ -13,9 +13,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 /// Methods that take something away for good or put many players out: the page asks before it
-/// sends one, and this server refuses one that does not say `"confirmed": true`. `world.reset`,
-/// `world.regen`, `account.reset_profile`, `account.restore`, `account.delete` and `import.skip`
-/// also need their own `confirm` parameter, which libretrv-admin checks.
+/// sends one, and this server refuses one that does not say `"confirmed": true`.
 pub const DESTRUCTIVE: [&str; 22] = [
     "account.reset_profile",
     "account.restore",
@@ -56,11 +54,6 @@ struct Call {
 /// Makes the page's call `body` into a request: decoded by libretrv-admin
 /// ([`Request::from_method_params`]) and checked ([`Request::validate`]) before it goes to
 /// trvd, which checks it again.
-///
-/// # Errors
-///
-/// An [`AdminError`] of [`AdminError::INVALID_REQUEST`] for a body that is not a call or a
-/// [`DESTRUCTIVE`] method without `"confirmed": true`; otherwise libretrv-admin's own error.
 pub fn build_request(body: &[u8]) -> Result<Request, AdminError> {
     let call: Call = serde_json::from_slice(body).map_err(|_| {
         AdminError::invalid_request(
@@ -176,7 +169,7 @@ mod tests {
     }
 
     #[test]
-    fn a_call_becomes_the_request_trvctl_would_send() {
+    fn call_matches_trvctl_request() {
         let request = build(json!({
             "method": "inventory.grant",
             "params": {"account": "3", "prefab": "placeable/block/primal/yellow", "count": 5},
@@ -255,7 +248,7 @@ mod tests {
     }
 
     #[test]
-    fn trv_admins_checks_hold_before_anything_is_sent() {
+    fn checks_run_before_send() {
         let invalid = |value: Value| build(value).unwrap_err();
         assert_eq!(
             invalid(json!({"method": "nope"})).code,
@@ -295,7 +288,7 @@ mod tests {
     }
 
     #[test]
-    fn a_destructive_call_needs_the_admins_yes_and_its_own_confirm() {
+    fn destructive_call_needs_confirm() {
         let regen = |confirm: bool, confirmed: bool| {
             build(json!({"method": "world.regen",
                          "params": {"world": "novice", "confirm": confirm},

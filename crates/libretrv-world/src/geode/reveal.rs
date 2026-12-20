@@ -1,22 +1,4 @@
-//! The Thumper's totems and their glow (G10b). The Thumper (reveal.yaml `thumper`, a module tool the
-//! engine runs, G10a's tools.yaml) throws its projectile, which lands as the totem its 0x146
-//! names. A cave runs the totem's effects at spawn itself (`EffectStore::held_births`): each
-//! effect whose 0x1DE gate holds under its thrower's bound modules' tags (G8a's
-//! [`super::loadout::tags`]; FACT the gates, gap-1-7 §7.1) is one of
-//!
-//! - a block finder (0x362, [`Finder`]): its ore cells (kind 27 by value) within its radius get an
-//!   x-ray entity at the totem's birth (OBSERVED +0.29 s); its coins (kind 160, G5's coin state)
-//!   within its radius, box distance (OBSERVED gap-1-7 §7.3), are revealed `reveal_ms` after it: an
-//!   entry `(1, 1)` for every player in the instance without one (INFERRED from B2's two keys),
-//!   all in one body change told to every player, and one glow entity per coin whose 0x316 entry
-//!   is true for each player whose entry is `(1, 1)` and goes false at that player's take
-//!   (OBSERVED C2 +3.74 s);
-//! - a lifetime (0x220): the totem's removal is set by it, and its x-rays and glows go with it
-//!   (OBSERVED all at +20.05-20.07 s from the totem's spawn). Entries stay (OBSERVED: none reverted).
-//!
-//! Its other effects (the mining auras, the radius swaps, the NPC tracker) are not run (leftover:
-//! the engine's gate test reads no module tags). The throw itself is the engine's
-//! ([`super::throws`]).
+//! The Thumper's totems and their glow.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -32,12 +14,12 @@ use crate::events::{EntityId, Outgoing, WorldEvent};
 use crate::geom::BlockPos;
 use crate::instance::Instance;
 
-/// The block finder component, 0x362 (FACT, the install's `vision_effect_blockfinder_*`).
+/// The block finder component, 0x362 (the install's `vision_effect_blockfinder_*`).
 pub(crate) const BLOCK_FINDER: u64 = 0x362;
-/// The crystal coins' block kind (FACT: the coin finders' filter; OBSERVED gap-1-7 §7.5).
+/// The crystal coins' block kind (the coin finders' filter).
 const COIN_KIND: u16 = 160;
 
-/// reveal.yaml (module docs).
+/// reveal.yaml.
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RevealData {
@@ -65,20 +47,18 @@ pub(crate) fn data() -> &'static RevealData {
     &super::GeodeData::builtin().reveal
 }
 
-/// A block finder (0x362): the kinds its filter takes (s1's `blocktype`), the values of them
-/// (its `metadata`, every value when empty), its sphere's radius, and the entity it puts at each
-/// cell found (s3 f1) at its scale (s3 f3).
+/// A block finder (0x362): the kinds its filter takes (s1's `blocktype`) and the values of them
+/// (its `metadata`, every value when empty). It has its sphere's radius, and the entity it puts
+/// at each cell found (s3 f1) at its scale (s3 f3).
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Finder {
     /// The block kinds.
     pub kinds: Vec<u16>,
     /// Their values, empty for any.
     pub values: Vec<u32>,
-    /// The radius.
     pub radius: f32,
     /// The entity at a cell found.
     pub entity: String,
-    /// Its scale.
     pub scale: f32,
 }
 
@@ -88,7 +68,7 @@ pub(crate) fn read_finder(component: &[u8]) -> Option<Finder> {
     let filter = doc.sections.get(1)?;
     let mut finder = Finder::default();
     walk(filter, &mut finder);
-    // The sphere, the shape's held object's second section (FACT: `{0: 1, 1: radius}`).
+    // The sphere, the shape's held object's second section (`{0: 1, 1: radius}`).
     let sphere = (filter.fields.iter())
         .filter(|field| field.number == 0)
         .filter_map(|field| field.value.as_object())
@@ -139,7 +119,7 @@ fn walk(object: &Object<'_>, finder: &mut Finder) {
     }
 }
 
-/// Whether `requirements` hold for an actor of `tags` (FACT the finders' gates: `setall`,
+/// Whether `requirements` hold for an actor of `tags` (the finders' gates: `setall`,
 /// `setnone` and `tags` alone); any other condition fails.
 fn holds(requirements: Option<&Requirements>, tags: &[String]) -> bool {
     fn meets(condition: &Condition, tags: &[String]) -> bool {
@@ -159,7 +139,6 @@ fn holds(requirements: Option<&Requirements>, tags: &[String]) -> bool {
 pub struct Totems {
     /// Each live totem's x-rays and glows, each where it stands, which go with it.
     pub shown: BTreeMap<EntityId, Vec<(EntityId, [f32; 3])>>,
-    /// The throws.
     pub(crate) throws: super::throws::Waiting,
 }
 
@@ -172,7 +151,6 @@ pub struct Totem {
     pub ends: Option<Instant>,
     /// Its coin finders.
     pub finders: Vec<Finder>,
-    /// Its glows.
     pub glows: Vec<Glow>,
 }
 
@@ -187,12 +165,11 @@ pub struct Glow {
     pub sees: Vec<(EntityId, bool)>,
 }
 
-/// A totem's own wire item: a glow's 0x316 entry for `viewer`, `first` its insert (module docs).
+/// A totem's own wire item: a glow's 0x316 entry for `viewer`, `first` its insert.
 #[derive(Debug, Clone, PartialEq)]
 pub enum RevealEvent {
     /// The entry of `viewer` on `glow`.
     Sees {
-        /// The glow.
         glow: EntityId,
         /// The player entity the entry is of.
         viewer: EntityId,
@@ -214,7 +191,7 @@ pub(crate) fn totem_path(instance: &Instance) -> Option<String> {
     Some(content.prefabs.get(&landing.prefab)?.path.clone())
 }
 
-/// The totems' clock at `now` (module docs): the throws due, the totems born since, the reveals
+/// The totems' clock at `now`: the throws due, the totems born since, the reveals
 /// due, the glows of the coins taken, and the totems' ends.
 pub fn tick(instance: &mut Instance, now: Instant) -> Vec<Outgoing> {
     if instance.geode.is_none() {
@@ -230,7 +207,7 @@ pub fn tick(instance: &mut Instance, now: Instant) -> Vec<Outgoing> {
     events
 }
 
-/// The totems born since the last tick (module docs): held from the engine, their finders and
+/// The totems born since the last tick: held from the engine, their finders and
 /// lifetime chosen by their thrower's tags, their x-rays put.
 fn born(instance: &mut Instance, path: &str, now: Instant) -> Vec<Outgoing> {
     // The clouds' list first, which they set only while it is empty (`super::clouds`).
@@ -342,7 +319,7 @@ pub(crate) fn box_distance(at: [f32; 3], cell: [i32; 3]) -> f32 {
     (off[0] * off[0] + off[1] * off[1] + off[2] * off[2]).sqrt()
 }
 
-/// A finder's entity at `at`, `owner`'s, told to every player: its id and its spawn.
+/// A finder's entity at `at`, `owner`'s, sent to every player: its id and its spawn.
 fn entity(
     instance: &mut Instance,
     finder: &Finder,
@@ -381,7 +358,7 @@ fn entity(
     )
 }
 
-/// The reveals due at `now` (module docs).
+/// The reveals due at `now`.
 fn reveal_due(instance: &mut Instance, now: Instant) -> Vec<Outgoing> {
     let totems = instance.sim.ents.reveal_totem.iter();
     let due = totems.filter(|(_, t)| t.reveal.is_some_and(|at| at <= now));
@@ -442,7 +419,7 @@ fn reveal_due(instance: &mut Instance, now: Instant) -> Vec<Outgoing> {
     events
 }
 
-/// Each glow whose coin a player it shows to took since: its entry false, told to every player.
+/// Each glow whose coin a player it shows to took since: its entry false, sent to every player.
 fn follow_takes(instance: &mut Instance) -> Vec<Outgoing> {
     let Some(cave) = instance.geode.as_ref() else {
         return Vec::new();
@@ -471,7 +448,7 @@ fn follow_takes(instance: &mut Instance) -> Vec<Outgoing> {
     events
 }
 
-/// The totems at their end or gone: their x-rays and glows taken away, told to every player.
+/// The totems at their end or gone: their x-rays and glows taken away, sent to every player.
 fn ends(instance: &mut Instance, now: Instant) -> Vec<Outgoing> {
     let Some(cave) = instance.geode.as_mut() else {
         return Vec::new();
@@ -498,7 +475,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_finders_gate_holds_by_the_tags_alone() {
+    fn finder_gate_uses_tags_only() {
         let tags =
             |list: &[&str]| -> Vec<String> { list.iter().map(|t| (*t).to_owned()).collect() };
         let gate = |on: &str, off: &str| Requirements {

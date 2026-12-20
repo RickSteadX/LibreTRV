@@ -1,25 +1,4 @@
-//! What one hit does, from the attacker's stats and the target's
-//! (docs/research/gear-items.md section 9).
-//!
-//! FACT, the 103-457 exe. The authority's hit (`FUN_140765e60`) applies an attack's
-//! [`DamageInfo`] to a target in two halves, which [`damage_dealt`] and [`damage_taken`] follow:
-//! 1. The attacker's side ([`damage_dealt`]): the target's maximum health × field 5 plus field 32,
-//!    then its stat of the damage type × field 12, field 26 naming the stat, or at −1 field 11 (0
-//!    stat 0, 1 stat 1, any other none); type 4 takes the class's preferred type on the engine's
-//!    hits ([`class_preferred`]; FACT, the install, 20 of 20 class prefabs), types 5 and 6 none
-//!    (FACT, the install: 313 of type 0, 111 of 1, 322 of −1, 30 of 4 and 1 of 3, field 26 −1 in
-//!    all); a critical hit at most stat 7 × 0.001 plus
-//!    field 28 gains stat 22 × 0.01 × field 25. The attacker is the owner of the hitting entity
-//!    (0x0C).
-//! 2. The target's side ([`damage_taken`], `FUN_1408bfb90` and `FUN_1408c1350`): unless field 18
-//!    has bit 2, the part above the health share × the attacker's stat 12, the whole × the target's
-//!    stat 11 and the light factor ([`light_factor`], `FUN_140931e50`), then the health
-//!    component's fixed share, floor and ceiling left at the constructor's (field 15 −1, field 25
-//!    0, field 24 −1, FACT the schema's defaults): no fixed share, at least 0, no ceiling.
-//! 3. A second roll at most stat 31 × 0.001 applies the same amount once more.
-//!
-//! Every step truncates to a whole number, as the exe's casts to int64 do. The rolls are the
-//! registry's dice ([`super::Dice::unit`]), the critical hit's first, then the double hit's.
+//! What one hit does, from the attacker's stats and the target's.
 
 use libretrv_content::tables::DamageInfo;
 
@@ -39,19 +18,19 @@ pub const OUTGOING_DAMAGE: usize = 12;
 pub const CRITICAL_HIT_DAMAGE: usize = 22;
 /// The double hit chance, in tenths of a percent.
 pub const DOUBLE_HIT_CHANCE: usize = 31;
-/// Light (FACT, the stat names of `FUN_140873600`).
+/// Light (the stat names of `FUN_140873600`).
 pub const LIGHT: usize = 39;
-/// The stat the light factor sets against [`LIGHT`] (INFERRED: Dark, the exe names no stat 40).
+/// The stat the light factor sets against [`LIGHT`].
 pub const DARK: usize = 40;
 
-/// Field 18's bit that leaves out the outgoing and incoming factors (FACT, `FUN_1408bfb90`).
+/// Field 18's bit that leaves out the outgoing and incoming factors (`FUN_1408bfb90`).
 pub const NO_DAMAGE_FACTORS: i64 = 4;
 
 /// Damage type 4, ClassPreferred: a hit of it takes its attacker's class's preferred type
-/// ([`class_preferred`]; FACT `FUN_140765e60`, `FUN_1408bfb90`).
+/// ([`class_preferred`]; `FUN_140765e60`, `FUN_1408bfb90`).
 pub(crate) const CLASS_PREFERRED: i64 = 4;
 
-/// The stats a hit reads of an attacker or a target (module docs): every stat of a sheet as the
+/// The stats a hit reads of an attacker or a target: every stat of a sheet as the
 /// client computes it.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct CombatStats {
@@ -74,8 +53,8 @@ impl CombatStats {
     }
 
     /// These stats with their factor on damage dealt ([`OUTGOING_DAMAGE`]) times `factor`: a
-    /// Shadow Tower member's class bonus ([`crate::pads::Pads::class_bonus`]; INFERRED that the
-    /// wiki's "bonus to damage" is that factor's).
+    /// Shadow Tower member's class bonus ([`crate::pads::Pads::class_bonus`]). The wiki's
+    /// "bonus to damage" is taken to be that factor.
     #[must_use]
     pub(crate) fn dealing(mut self, factor: f32) -> Self {
         self.values[OUTGOING_DAMAGE] *= factor;
@@ -97,7 +76,7 @@ impl CombatStats {
         self.values.get(stat).copied().unwrap_or(0.0)
     }
 
-    /// The stat an attack of `info` adds (module docs): field 26's, else the damage type's.
+    /// The stat an attack of `info` adds: field 26's, else the damage type's.
     pub(crate) fn damage_stat(&self, info: &DamageInfo) -> Option<f32> {
         let stat = if info.stat == -1 {
             match info.damage_type {
@@ -148,10 +127,9 @@ fn whole(value: f32) -> i64 {
     value as i64
 }
 
-/// The attacker's side of a hit of `info` on a target of `target_max_health` (module docs),
+/// The attacker's side of a hit of `info` on a target of `target_max_health`,
 /// `attacker` being the hitting entity's owner's stats (`None` for one without: the stat part,
-/// the critical hit and the double hit need them). `roll` gives numbers in `[0, 1)`: the
-/// critical hit's first (only when field 25 is above 0), then the double hit's.
+/// the critical hit and the double hit need them).
 pub fn damage_dealt(
     attacker: Option<&CombatStats>,
     info: &DamageInfo,
@@ -185,8 +163,7 @@ pub fn damage_dealt(
     }
 }
 
-/// The target's side of `dealt` (module docs): what it takes from the target's health, at least
-/// 0. `attacker` and `target` are their stats, `None` for one without.
+/// The target's side of `dealt`: what it takes from the target's health, at least
 #[must_use]
 pub fn damage_taken(
     dealt: &Dealt,
@@ -207,12 +184,10 @@ pub fn damage_taken(
     amount.max(0)
 }
 
-/// The factor of a hit on `target` by `attacker` from their [`LIGHT`] and [`DARK`] (FACT,
-/// `FUN_140931e50`): 1 without darkness on either side; else the darkness one side has beyond the
-/// other's set against the other's light, `4725 / (excess + 3500) − 0.35` within 0 and 1, plus or
-/// minus `darkness × 0.1 / (darkness + 50000)`, at least 0. The exe counts the Dark of an entity
-/// by its kind (FACT: the entity's virtual `+0x70`, not 0; INFERRED, 0 is a player's), so a
-/// player's own would not count; trvd gives players none, so both sides are read alike.
+/// The factor of a hit on `target` by `attacker` from their [`LIGHT`] and [`DARK`]
+/// (`FUN_140931e50`). It is 1 without darkness on either side. Else the darkness one side has
+/// beyond the other's is set against the other's light. That gives `4725 / (excess + 3500) - 0.35`
+/// within 0 and 1, plus or minus `darkness * 0.1 / (darkness + 50000)`, at least 0.
 #[must_use]
 fn light_factor(target: &CombatStats, attacker: Option<&CombatStats>) -> f32 {
     let Some(attacker) = attacker else {
@@ -266,21 +241,12 @@ fn light_factor(target: &CombatStats, attacker: Option<&CombatStats>) -> f32 {
 
 // Knockback
 
-/// Stability, which takes from a knockback's strength (FACT, `FUN_1408c0d70` reads stat 6).
+/// Stability, which takes from a knockback's strength (`FUN_1408c0d70` reads stat 6).
 pub(crate) const STABILITY: usize = 6;
 
 /// The velocity, in blocks a second, that a hit of `info` gives a target of `most` health and
 /// `stability` whose hit took `taken`, `away` being the target's place less the attacker's; `None`
-/// for none (FACT `FUN_1408bfb90`, `FUN_1408c0d70`, `FUN_1408c1170`). A hit that took less than
-/// f27 pushes nothing. The strength is f10 × f9, when above 0, times 15 × `taken` / `most` within
-/// 0.75 and 1.25, less `stability` × 0.0025, at least 0; then at least f14. The push is 5 × the
-/// strength along the ground part of `away`'s unit, and up 5 × 0.33 × the strength, at most 0.66
-/// and at least f23; none when that ground part's square is at most 0.001 (INFERRED: of a unit in
-/// three dimensions), or neither the strength nor f23 is above 0. The exe takes a stability share
-/// off `stability` that no hit is given (f33 is never read), so none here (ours). The push adds
-/// the target's own `velocity` (OBSERVED, 103-463 capture: the player's pushes at rest
-/// are the formula's, and of 38 while moving most lie along its last reported velocity, 11 within
-/// 0.15 of the at-rest value with it taken off; which velocity the server reads is INFERRED).
+/// for none (`FUN_1408bfb90`, `FUN_1408c0d70`, `FUN_1408c1170`).
 #[must_use]
 pub fn knockback(
     info: &DamageInfo,
@@ -320,24 +286,18 @@ pub fn knockback(
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum PreferredType {
     /// No class: neither the attacker nor its owner has the class component (index 10). A type-4
-    /// hit from it lands nothing (FACT: `FUN_140931d80` gives −1, and `FUN_1408bfb90` rejects a
-    /// hit of type −1; docs/research/abilities-icemage.md section 1.1). A mob is such an attacker
-    /// (INFERRED, the note's section 3.8).
+    /// hit from it lands nothing (`FUN_140931d80` gives -1, and `FUN_1408bfb90` rejects a
+    /// hit of type -1). A mob is such an attacker.
     Classless,
     /// A class whose prefab leaves f18 out, or one the content holds no gear table for: the
-    /// class definition's default, UNKNOWN. trvd keeps the hit's type 4, which adds no stat
-    /// (ours). Every class of 103-457 writes its f18 (FACT, the install, 20 of 20 class
-    /// prefabs), so only partial content meets it.
+    /// class definition's default, unknown. trvd keeps the hit's type 4, which adds no stat.
     Unknown,
-    /// The class's f18: 0 physical damage or 1 spell damage in 103-457 (FACT, the install).
+    /// The class's f18: 0 physical damage or 1 spell damage in 103-457.
     Of(i64),
 }
 
 /// `info` as an attacker whose class gives `preferred` deals it: damage type 4
 /// ([`CLASS_PREFERRED`]) replaced by the class's preferred type, any other type as it is.
-/// `None` for a type-4 hit from a [`PreferredType::Classless`] attacker, which lands nothing; a
-/// [`PreferredType::Unknown`] class keeps type 4. The exe resolves the type in both halves,
-/// `FUN_140765e60` and `FUN_1408bfb90` (FACT); once before [`damage_dealt`] does the same.
 #[must_use]
 pub(crate) fn class_preferred(info: &DamageInfo, preferred: PreferredType) -> Option<DamageInfo> {
     if info.damage_type != CLASS_PREFERRED {
@@ -368,7 +328,7 @@ mod tests {
         CombatStats::from_values(values)
     }
 
-    /// The knight's basic attack (FACT, the install).
+    /// The knight's basic attack.
     fn knight() -> DamageInfo {
         DamageInfo {
             flat: 150,
@@ -386,13 +346,13 @@ mod tests {
     }
 
     #[test]
-    fn a_hit_adds_the_damage_stat_and_a_critical_hit_its_share() {
+    fn hit_adds_damage_and_crit() {
         let attacker = stats(&[
             (PHYSICAL_DAMAGE, 100.0),
             (CRITICAL_HIT_CHANCE, 73.0),
             (CRITICAL_HIT_DAMAGE, 50.0),
         ]);
-        // 150 + 100 × 4.55 = 605; not critical at a roll above 7.3 %.
+        // 150 + 100 * 4.55 = 605; not critical at a roll above 7.3 %.
         let plain = damage_dealt(Some(&attacker), &knight(), 1000, &mut rolls(&[0.08, 0.5]));
         assert_eq!(
             plain,
@@ -404,7 +364,7 @@ mod tests {
                 flags: 0
             }
         );
-        // Critical at 0.05: 605 + 605 × 50 × 0.01 = 907.5, truncated.
+        // Critical at 0.05: 605 + 605 * 50 * 0.01 = 907.5, truncated.
         let critical = damage_dealt(Some(&attacker), &knight(), 1000, &mut rolls(&[0.05, 0.5]));
         assert_eq!((critical.amount, critical.critical), (907, true));
         assert_eq!(damage_taken(&critical, Some(&attacker), None), 907);
@@ -440,7 +400,7 @@ mod tests {
     }
 
     #[test]
-    fn the_critical_chance_takes_field_28_and_field_25_must_be_above_0() {
+    fn crit_chance_reads_field_28() {
         let attacker = stats(&[(CRITICAL_HIT_DAMAGE, 100.0)]);
         let bonus = DamageInfo {
             critical_chance: 0.5,
@@ -455,7 +415,7 @@ mod tests {
         };
         let hit = damage_dealt(Some(&attacker), &never, 1000, &mut rolls(&[0.0]));
         assert_eq!((hit.amount, hit.critical), (150, false));
-        // Field 25 scales the gain: 150 + 150 × 100 × 0.01 × 2.
+        // Field 25 scales the gain: 150 + 150 * 100 * 0.01 * 2.
         let double_gain = DamageInfo {
             critical: 2.0,
             ..bonus
@@ -465,7 +425,7 @@ mod tests {
     }
 
     #[test]
-    fn a_double_hit_follows_its_chance_and_an_attacker_without_stats_rolls_nothing() {
+    fn double_hit_follows_chance() {
         let sure = stats(&[(DOUBLE_HIT_CHANCE, 1000.0)]);
         let hit = damage_dealt(Some(&sure), &knight(), 1000, &mut rolls(&[0.9, 0.99]));
         assert!(hit.double);
@@ -477,7 +437,7 @@ mod tests {
     }
 
     #[test]
-    fn the_targets_side_takes_the_outgoing_factor_above_the_share_and_the_incoming_on_all() {
+    fn target_side_applies_factors() {
         let shared = DamageInfo {
             health_share: 0.1,
             flat: 50,
@@ -487,9 +447,9 @@ mod tests {
         let attacker = stats(&[(OUTGOING_DAMAGE, 1.5)]);
         let dealt = damage_dealt(Some(&attacker), &shared, 1000, &mut rolls(&[0.9, 0.9]));
         assert_eq!((dealt.share, dealt.amount), (100, 150));
-        // 100 + 50 × 1.5.
+        // 100 + 50 * 1.5.
         assert_eq!(damage_taken(&dealt, Some(&attacker), None), 175);
-        // Then the target's incoming factor on the whole: 0.5 × 175, truncated.
+        // Then the target's incoming factor on the whole: 0.5 * 175, truncated.
         let target = stats(&[(INCOMING_DAMAGE, 0.5)]);
         assert_eq!(damage_taken(&dealt, Some(&attacker), Some(&target)), 87);
         // Field 18's bit 2 leaves both factors out.
@@ -514,7 +474,7 @@ mod tests {
         assert_eq!(light_factor(&plain, Some(&plain)), 1.0);
         assert_eq!(light_factor(&plain, None), 1.0);
         let close = |a: f32, b: f32| (a - b).abs() < 1e-5;
-        // A dark target hit by an attacker without light: 4725 / 4500 − 0.35, less the bonus.
+        // A dark target hit by an attacker without light: 4725 / 4500 - 0.35, less the bonus.
         let dark = stats(&[(DARK, 1000.0)]);
         let expected = 4725.0 / 4500.0 - 0.35 - 100.0 / 51_000.0;
         assert!(close(light_factor(&dark, Some(&plain)), expected));
@@ -545,7 +505,7 @@ mod tests {
     }
 
     #[test]
-    fn a_type_4_hit_takes_the_attackers_preferred_type_and_lands_nothing_without_a_class() {
+    fn type4_hit_takes_preferred_type() {
         let preferred = DamageInfo {
             damage_type: CLASS_PREFERRED,
             factor: 0.5,
@@ -555,11 +515,11 @@ mod tests {
         let dealt = |info: &DamageInfo| {
             damage_dealt(Some(&mage), info, 1000, &mut rolls(&[0.9, 0.9])).amount
         };
-        // A class preferring spell damage: 150 + 40 × 0.5.
+        // A class preferring spell damage: 150 + 40 * 0.5.
         let spell = class_preferred(&preferred, PreferredType::Of(1)).unwrap();
         assert_eq!(spell.damage_type, 1);
         assert_eq!(dealt(&spell), 170);
-        // One preferring physical damage: 150 + 100 × 0.5.
+        // One preferring physical damage: 150 + 100 * 0.5.
         let physical = class_preferred(&preferred, PreferredType::Of(0)).unwrap();
         assert_eq!(dealt(&physical), 200);
         // A class without f18 keeps type 4, which adds no stat: 150.
@@ -584,8 +544,8 @@ mod tests {
     }
 
     #[test]
-    fn a_knockback_is_f10_times_f9_and_none_of_no_strength() {
-        // Made-up: a hit of a tenth of 100 health (held to 1.25 × the base), along +x.
+    fn knockback_is_f10_times_f9() {
+        // Made-up: a hit of a tenth of 100 health (held to 1.25 * the base), along +x.
         let push = |f9: f32, f10: f32| {
             let info = DamageInfo {
                 knockback: f9,
@@ -594,7 +554,7 @@ mod tests {
             };
             knockback(&info, 10.0, 100.0, 0.0, [1.0, 0.0, 0.0], [0.0; 3]).map(|push| push[0])
         };
-        // 5 × 1.25 × f10 × f9.
+        // 5 * 1.25 * f10 * f9.
         assert_eq!(push(2.0, 0.5), Some(6.25));
         assert_eq!(push(1.0, 0.5), Some(3.125));
         // f9 0 leaves f14, here 0, and with no f23 there is no push at all.

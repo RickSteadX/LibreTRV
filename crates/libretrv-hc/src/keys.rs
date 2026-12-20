@@ -1,11 +1,4 @@
 //! Picking the build profile and loading the framing keys, the way trvd does.
-//!
-//! From an install: fingerprint it with `libretrv-content` (manifest version and `Trove_x64.exe`
-//! sha256), select the profile from `protocol/` with `libretrv-schema` (both lookups must name the
-//! same profile), and read the key and IV at the profile's offsets with
-//! `libretrv_codec::load_framing_keys`, which checks both digests. From a secrets directory: read
-//! `framing-p1.yaml` with `libretrv_codec::load_framing_keys_from_secrets` and check it against the
-//! profile's digests. Key bytes are never printed; only where they came from is reported.
 
 use std::path::Path;
 
@@ -30,7 +23,6 @@ pub enum KeySource {
 
 /// The profile and keys a run uses.
 pub struct Loaded {
-    /// The build profile.
     pub profile: Profile,
     /// The framing keys (redacted `Debug`, zeroed on drop).
     pub keys: FramingKeys,
@@ -51,11 +43,6 @@ pub struct KeyArgs<'a> {
 }
 
 /// Selects the profile and loads the keys.
-///
-/// # Errors
-///
-/// When no key source is given, the catalog does not load, no profile fits, or the keys do not
-/// match the profile's digests. Messages name files and builds, never key bytes.
 pub fn load(args: &KeyArgs<'_>) -> Result<Loaded> {
     if args.install.is_none() && args.secrets.is_none() {
         bail!(

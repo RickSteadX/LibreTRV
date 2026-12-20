@@ -1,30 +1,7 @@
 //! The consume listener (0x1E0, [`UseTrigger`](libretrv_content::tables::UseTrigger)), the
 //! player-event listener (0x2A2, [`PlayerEvent`]) and the random listener effect (0x2A6), every
 //! emblem's "on flask use", the Quester's Vial's charge back and the Chaos and Vanguard Vials'
-//! random emblem effect. FACT but where marked:
-//! - A consume of its holder's item ([`Sim::consume`], Q's and a 0x234's alike) is heard by each
-//!   0x1E0 its holder holds whose s2.f3 is set and whose s2.f4 is the item's item type, in the
-//!   consume's call (`FUN_1407453e0`'s listener loop, `FUN_1406e7530`): before the drink's own
-//!   effects go on.
-//! - A listener does nothing while its own cooldown, keyed by its own path, runs, when CanApply
-//!   refuses its effect on the holder, or when a draw in [0, 1] passes its chance
-//!   (`FUN_1406e7480`); else its s1 goes on, and once that made a new effect its cooldown of
-//!   s2.f0 s starts, one charge, no strings, its owner told (`FUN_1406e75a0`); a refresh of a held
-//!   copy starts none (`FUN_1406c16c0` returns 0 for it). With s1.f11 what it applied
-//!   ends with it, at the emblem's unequip (INFERRED from the 0x108's use of that field). The
-//!   listener itself is never told ([`super::SERVER_ONLY`]); its effects are, as any.
-//! - A 0x2A2 fires as a 0x1E0 does, by its chance and its own cooldown (`FUN_1407c91f0`,
-//!   `FUN_1407c9420`), at a dungeon or lair its player holder clears and is paid for
-//!   ([`Sim::hear_dungeon_done`], INFERRED the event), and at each piece its player's Magic Find
-//!   raised ([`Sim::hear_magic_find`], [`crate::drops`]; INFERRED, the Conjurer's Crucible
-//!   Vial's text "when your magic find triggers"), at once where the exe waits for its tick.
-//! - A 0x2A6 draws by weight, as a 0x226 (`FUN_140832690`), and applies the picked entry's 0x1E0
-//!   s1 effect once to its holder, as a hit's (`FUN_140797620`, `FUN_140797330`). With s2.f0
-//!   (`unique`) an entry whose path the holder holds as an effect, a worn emblem's listener, weighs
-//!   nothing (`FUN_1406bf0c0`). A missing entry, the install's `use_flask_beserk`, keeps its
-//!   weight and gives nothing when drawn. An entry whose chain the engine does not run weighs
-//!   nothing too (ours; none of the install's), so that a draw gives a
-//!   working effect.
+//! random emblem effect. but where marked.
 
 use std::sync::Arc;
 use std::time::Instant;
@@ -35,7 +12,7 @@ use super::{Application, Ask, Outcome, Refresh, Via, pick_entry};
 use crate::events::EntityId;
 use crate::instance::{Landed, Sim};
 
-/// What a listener does when its event comes (module docs).
+/// What a listener does when its event comes.
 struct Listener<'a> {
     /// The listener, held.
     id: EntityId,
@@ -47,7 +24,7 @@ struct Listener<'a> {
 }
 
 impl Sim {
-    /// `holder`'s consume of its item at `path` at `now`, heard by its listeners (module docs):
+    /// `holder`'s consume of its item at `path` at `now`, heard by its listeners:
     /// what they apply goes in `out`, `depth` deep in the apply that consumed, 0 for Q's.
     pub(crate) fn hear_consume(
         &mut self,
@@ -86,18 +63,18 @@ impl Sim {
     }
 
     /// The dungeon or lair clear `holder`, a player, is paid for at `now`, heard by its 0x2A2s of
-    /// s2.f1 (module docs): what they tell and the spawns they ask for.
+    /// s2.f1: what they tell and the spawns they ask for.
     pub(crate) fn hear_dungeon_done(&mut self, holder: EntityId, now: Instant) -> Landed {
         self.hear_player_event(holder, now, |event| event.on_dungeon_done)
     }
 
     /// A piece `holder`, a player, was given that its Magic Find raised, at `now`, heard by its
-    /// 0x2A2s of s2.f0 (module docs): what they tell and the spawns they ask for.
+    /// 0x2A2s of s2.f0: what they tell and the spawns they ask for.
     pub(crate) fn hear_magic_find(&mut self, holder: EntityId, now: Instant) -> Landed {
         self.hear_player_event(holder, now, |event| event.on_magic_find)
     }
 
-    /// An event of `holder`, a player, at `now`, heard by its 0x2A2s that `hears` (module docs).
+    /// An event of `holder`, a player, at `now`, heard by its 0x2A2s that `hears`.
     fn hear_player_event(
         &mut self,
         holder: EntityId,
@@ -132,7 +109,7 @@ impl Sim {
         landed
     }
 
-    /// `listener` of `holder` heard at `now` (module docs): its s1 on the holder, `depth` deep, in
+    /// `listener` of `holder` heard at `now`: its s1 on the holder, `depth` deep, in
     /// `out`, and its own cooldown once that made an effect.
     fn fire_listener(
         &mut self,
@@ -168,7 +145,7 @@ impl Sim {
         let made = (out.steps[from..].iter().rev())
             .find(|step| step.depth == depth + 1)
             .is_some_and(|step| {
-                // A refresh starts none (FACT `FUN_1406c16c0` returns 0 for it; module docs).
+                // A refresh starts none (`FUN_1406c16c0` returns 0 for it).
                 matches!(
                     step.outcome,
                     Outcome::Added(_) | Outcome::Ran | Outcome::Spawn
@@ -181,7 +158,7 @@ impl Sim {
     }
 
     /// The effect a 0x2A6 of `random` on `holder` applies, the s1 of the listener its draw picks;
-    /// `None` when nothing weighs, or for a drawn entry that is missing or no 0x1E0 (module docs).
+    /// `None` when nothing weighs, or for a drawn entry that is missing or no 0x1E0.
     pub(super) fn draw_listener(
         &mut self,
         holder: EntityId,

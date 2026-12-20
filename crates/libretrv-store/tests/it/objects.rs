@@ -18,7 +18,7 @@ fn object(path: &str, pos: [i32; 3], rotation: u8, owner: Option<AccountId>) -> 
 }
 
 #[test]
-fn objects_are_placed_listed_and_removed_one_per_cell() {
+fn one_object_per_cell() {
     let (mut store, alice) = store_with_account();
     let hub = store
         .worlds()
@@ -108,7 +108,7 @@ fn objects_are_placed_listed_and_removed_one_per_cell() {
 }
 
 #[test]
-fn admin_placements_and_removals_write_their_audit_row_all_or_nothing() {
+fn admin_placement_audit_is_atomic() {
     let mut store = store();
     let hub = store
         .worlds()
@@ -234,7 +234,7 @@ fn objects_survive_a_reopen() {
 /// What a community chest holds: written and read back by slot, a chest that holds items is not
 /// removed, an emptied one is, and a world's reset discards both.
 #[test]
-fn a_chests_items_are_kept_and_a_chest_that_holds_any_stays() {
+fn nonempty_chest_stays() {
     use libretrv_store::ChestRow;
 
     let (mut store, alice) = store_with_account();

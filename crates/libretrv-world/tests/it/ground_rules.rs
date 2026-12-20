@@ -1,7 +1,6 @@
-//! Two rules of every world the Radiant Ruins capture showed: a player who falls out of the world
-//! is put back where it last stood (`libretrv_world::void_rescue`), and the grass and dirt around
-//! the players turn at their tuned rates (`libretrv_world::grow`). On the flat hub and the made-up
-//! columns of `columns.rs`.
+//! Two rules of every world the Radiant Ruins capture showed. A player who falls out of the world
+//! is put back where it last stood (`libretrv_world::void_rescue`). The grass and dirt around the
+//! players turn at their tuned rates (`libretrv_world::grow`).
 
 use std::time::{Duration, Instant};
 
@@ -37,7 +36,7 @@ fn rescues(told: &[WorldEvent]) -> Vec<[f32; 3]> {
 }
 
 #[test]
-fn a_player_below_the_world_is_put_back_where_it_last_stood() {
+fn player_below_world_is_restored() {
     let mut t = Harness::new();
     let alice = t.account("alice");
     t.join(1, alice);
@@ -65,12 +64,11 @@ fn a_player_below_the_world_is_put_back_where_it_last_stood() {
     assert!(rescues(&report(&mut t, 1, [90.5, -9.0, 10.5])).is_empty());
 }
 
-/// G39 (OBSERVED notes/sky/timeline.md section 6.6): in the Cursed Skylands a fall is never
-/// rescued; a move reported below its kill plane at `y` −50 dies at once, its hit an effect's
-/// named by no one with the cause 4 and its dying effects facing nowhere, and the player comes
-/// back at its own arrival + 0.1.
+/// As captured, in the Cursed Skylands a fall is never rescued. A move reported below its kill
+/// plane at `y` -50 dies at once. Its hit is an effect's named by no one with the cause 4, and
+/// its dying effects face nowhere. The player comes back at its own arrival + 0.1.
 #[test]
-fn a_fall_below_the_skylands_kill_plane_dies_and_respawns_at_the_own_arrival() {
+fn skylands_kill_plane_respawns() {
     use libretrv_world::worlds::adventure2::{SKYLANDS, WorldKey};
     use libretrv_world::worlds::{TierWorld, ZoneLevel};
     use libretrv_world::{
@@ -105,7 +103,7 @@ fn a_fall_below_the_skylands_kill_plane_dies_and_respawns_at_the_own_arrival() {
     let own = Position::new(arrived.x, arrived.y + 0.1, arrived.z);
     assert_eq!(t.instance(world).arrival_of(SessionId(1)), Some(own));
     let [x, z] = [arrived.x, arrived.z];
-    // Nothing at y −20 nor at −50 (OBSERVED: none for 45 s under y 0).
+    // Nothing at y -20 nor at -50 (none for 45 s under y 0).
     for y in [-20.0, -50.0] {
         let told = report(&mut t, 1, [x, y, z]);
         assert!(rescues(&told).is_empty(), "{y}");
@@ -167,7 +165,7 @@ fn a_fall_below_the_skylands_kill_plane_dies_and_respawns_at_the_own_arrival() {
     assert_eq!(back, Some(own));
 }
 
-/// The radiant grass and dirt (FACT, the install's `placeable/block/natural/` items).
+/// The radiant grass and dirt (the install's `placeable/block/natural/` items).
 const GRASS: (u16, u32) = (2, 9);
 const DIRT: (u16, u32) = (1, 8);
 
@@ -201,7 +199,7 @@ fn turf_content() -> std::sync::Arc<WorldContent> {
 }
 
 #[test]
-fn covered_grass_turns_to_dirt_and_bare_dirt_to_grass_at_the_tuned_rates() {
+fn grass_dirt_swap_by_cover() {
     // On the made-up stone (up to y 20) of the four entry columns: in each column's western half
     // three layers of grass, the lower two covered; in its eastern half a layer of dirt under air.
     let cell = |(kind, data)| Cell {

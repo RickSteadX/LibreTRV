@@ -1,18 +1,9 @@
-// Port recipe from docs/research/p4-content-formats.md §0.4 (this project's own analysis). P4 reads the
-// same streams with Python's streaming `decompressobj` and never checks `eof` (P4 = AallynReed/
-// BetterTroveTools, MIT, commit 2f9e1a853dc3392aca22ee8a6c75b05c16f340fb: utils/archive_parser.py,
-// utils/kiwi_blueprint/codec.py inflate_v5). See THIRD_PARTY_NOTICES.md.
+// The port recipe is this project's own analysis. P4 reads the same streams with Python's streaming
+// `decompressobj` and never checks `eof` (P4 = AallynReed/BetterTroveTools, MIT, commit
+// 2f9e1a853dc3392aca22ee8a6c75b05c16f340fb: utils/archive_parser.py, utils/kiwi_blueprint/codec.py
+// inflate_v5). See THIRD_PARTY_NOTICES.md.
 
-//! Inflating the client's zlib streams, which end in a sync flush and never finish (doc §0.4).
-//!
-//! Every `.tfa` archive and every v5 blueprint body is a zlib stream that stops after a sync-flush
-//! marker (`00 00 FF FF`), with no final block and no Adler-32 trailer. `flate2::read::ZlibDecoder`
-//! delivers all the data and then fails with "incomplete deflate stream", and once the miniz_oxide
-//! backend has seen `FlushDecompress::Finish` it rejects calls made without it. So this module drives
-//! [`flate2::Decompress`] directly with [`FlushDecompress::None`] and treats "all input consumed and no
-//! further progress" as the end of the data. A finished stream is accepted too. The caller checks the
-//! length against what its container implies (index sizes, blueprint counts). [`deflate_unfinished`]
-//! writes such a stream.
+//! Inflating the client's zlib streams, which end in a sync flush and never finish.
 
 use flate2::{
     Compress, CompressError, Compression, Decompress, FlushCompress, FlushDecompress, Status,
@@ -31,15 +22,11 @@ pub enum InflateError {
     Corrupt {
         /// Input bytes consumed before the error.
         consumed: u64,
-        /// The decoder's message.
         message: String,
     },
     /// The output would exceed the caller's limit.
     #[error("inflated data exceeds the limit of {limit} bytes")]
-    TooLarge {
-        /// The limit in bytes.
-        limit: usize,
-    },
+    TooLarge { limit: usize },
     /// The decoder stopped making progress before consuming all input.
     #[error("inflater stalled with {remaining} input bytes left")]
     Stalled {
@@ -60,9 +47,6 @@ pub struct Inflated {
 }
 
 /// Inflates a zlib stream that may or may not be finished.
-///
-/// `size_hint` sizes the first allocation, never past what `input` could inflate to; `limit` bounds
-/// the output.
 pub fn inflate_zlib(
     input: &[u8],
     size_hint: usize,
@@ -215,7 +199,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn untrusted_size_hints_do_not_drive_the_allocation() {
+    fn ignores_untrusted_size_hints() {
         // An index record can claim an offset near 4 GiB; reserving that hint as is would panic
         // ("capacity overflow") or try to allocate gigabytes.
         let data = sample(3000);

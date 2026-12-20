@@ -1,12 +1,4 @@
 //! The client's wire class numbers, mapped to libretrv-world's [`ClassId`]s.
-//!
-//! `SetClass` carries the class's value in the client's class enum: 18 classes, `Knight` 0 to
-//! `Solarion` 17, whose lowercased names are the class file stems (OBSERVED,
-//! docs/research/s7-action-content.md section 2.5; it agrees with every number of the S1 capture).
-//! The `_ultimate` class files are not in it. libretrv-world numbers its catalog by sorted file stem
-//! instead, so this table translates. An unknown number is refused and logged. For a build whose
-//! enum differs, update [`CLASS_NUMBERS`] or pass [`ClassNumbering::from_stems`] to
-//! [`crate::ServerBuilder::class_numbering`].
 
 use std::collections::BTreeMap;
 
@@ -29,8 +21,8 @@ pub enum ClassNumberingError {
     NotInCatalog(ClassId),
 }
 
-/// The `(wire number, class file stem)` pairs of the client's class enum (OBSERVED in the exes of
-/// builds 103-455 and 103-457, s7-action-content section 2.5; the names lowercased).
+/// The `(wire number, class file stem)` pairs of the client's class enum (seen in the exes of
+/// builds 103-455 and 103-457; the names lowercased).
 pub const CLASS_NUMBERS: [(i64, &str); 18] = [
     (0, "knight"),
     (1, "gunslinger"),
@@ -52,7 +44,7 @@ pub const CLASS_NUMBERS: [(i64, &str); 18] = [
     (17, "solarion"),
 ];
 
-/// The names of the exe's class enum `KPlayerClass`, in the order of [`CLASS_NUMBERS`] (FACT: the
+/// The names of the exe's class enum `KPlayerClass`, in the order of [`CLASS_NUMBERS`] (the
 /// strings at `0x14106dbe4` onward in the 103-457 exe), each the stem beside it lowercased.
 pub(crate) const CLASS_ENUM_NAMES: [&str; 18] = [
     "Knight",
@@ -112,10 +104,6 @@ impl ClassNumbering {
 
     /// A numbering from `(wire number, class file stem)` pairs, for a build whose class enum
     /// differs from [`CLASS_NUMBERS`]. Classes the pairs leave out have no wire number.
-    ///
-    /// # Errors
-    ///
-    /// [`ClassNumberingError`] for an unknown stem or a number or class listed twice.
     pub fn from_stems<'a>(
         catalog: &ClassCatalog,
         pairs: impl IntoIterator<Item = (i64, &'a str)>,
@@ -140,10 +128,6 @@ impl ClassNumbering {
     }
 
     /// Checks that every class the numbering names is in `catalog`.
-    ///
-    /// # Errors
-    ///
-    /// [`ClassNumberingError::NotInCatalog`] for the first one that is not.
     pub fn check(&self, catalog: &ClassCatalog) -> Result<(), ClassNumberingError> {
         match self.to_wire.keys().find(|class| !catalog.contains(**class)) {
             Some(class) => Err(ClassNumberingError::NotInCatalog(*class)),
@@ -202,7 +186,7 @@ mod tests {
     }
 
     #[test]
-    fn the_table_is_the_exe_enum_in_order() {
+    fn table_matches_exe_enum() {
         for (position, (wire, stem)) in CLASS_NUMBERS.into_iter().enumerate() {
             assert_eq!(usize::try_from(wire).ok(), Some(position), "{stem}");
             assert_eq!(stem, stem.to_ascii_lowercase(), "a lowercased enum name");
@@ -215,7 +199,7 @@ mod tests {
     }
 
     #[test]
-    fn the_enum_names_are_the_stems_in_the_enums_capitals() {
+    fn enum_names_are_capitalised_stems() {
         for ((_, stem), name) in CLASS_NUMBERS.into_iter().zip(CLASS_ENUM_NAMES) {
             assert_eq!(name.to_ascii_lowercase(), stem);
             assert_ne!(name, stem, "{stem} keeps the enum's capitals");
@@ -228,7 +212,7 @@ mod tests {
     }
 
     #[test]
-    fn the_default_numbers_every_full_class_of_build_103_455() {
+    fn default_covers_build_103_455() {
         let content = tables::placeholder();
         let catalog = &content.classes;
         let numbering = ClassNumbering::observed(catalog);
@@ -259,7 +243,7 @@ mod tests {
     }
 
     #[test]
-    fn the_default_leaves_out_the_classes_a_catalog_lacks() {
+    fn default_skips_uncatalogued_classes() {
         let catalog = catalog();
         let numbering = ClassNumbering::observed(&catalog);
         let knight = catalog.by_key("knight").unwrap().id;

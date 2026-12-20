@@ -1,19 +1,5 @@
-//! The Cursed Skylands' ground pipeline (notes/sky/plan.md section 3.2 and U14): each block column
-//! made by the stages in order over the Skylands' own grounds ([`super::land`]), each stage in a
-//! file of its own that its unit fills:
-//!
-//! - **1 to 3**, the zone, its ground and the ore ([`SkyGround::natural`]; the grounds U5 to U7);
-//! - **4 and 5**, plants and decorations (`super::decor`, U8);
-//! - **6 and 7**, lots and kits (`super::carve`, U9);
-//! - **8**, the water's pour ([`super::water`]);
-//! - **9**, the layer services, where the file's `ground.layer_services` turns them on: the
-//!   harvest layers' plants on the final surface and the fishing pools in its water's surface,
-//!   laid as a land world lays them ([`crate::adventure::harvest`], [`crate::adventure::pools`]);
-//! - **10**, the shafts' seeds (`super::shafts`, U11), lifted over the water;
-//! - **11**, the air currents lifted anew at every stage that changes cells ([`super::lift`]).
-//!
-//! The Sky Realm keeps its own path, its arrival island stamped last ([`SkyGround`]); the Skylands
-//! stamp none (ours): their starts stand on their own ground.
+//! Runs the Cursed Skylands' ground pipeline: each block column is made by the stages in order
+//! over the Skylands' own grounds ([`super::land`]), each stage in a file of its own.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -29,11 +15,11 @@ use crate::worlds::Realm;
 /// The pipeline's version, in its ground's profile id: a change to what a stage makes bumps it.
 pub const ISLANDS_VERSION: u32 = 5;
 
-/// The block columns [`Kept`] keeps a generation through their kits (ours, as the Sky Realm's
+/// The block columns [`Kept`] keeps a generation through their kits (as the Sky Realm's
 /// ground keeps its own).
 const DRY_MEMO: usize = 16_384;
 
-/// The map columns whose layer services [`Kept`] keeps a generation (ours).
+/// The map columns whose layer services [`Kept`] keeps a generation.
 const SERVED_MEMO: usize = 1_024;
 
 /// What a layer service puts in a block column: at `y`, `cell` with its block entity `body`, in
@@ -115,7 +101,7 @@ impl AdventureGround {
         self.sky.is_some() && matches!(self.recipe.realm, Realm::Adventure2(_))
     }
 
-    /// The Skylands' block column `(x, z)` through every stage (module docs).
+    /// The Skylands' block column `(x, z)` through every stage.
     pub(in crate::adventure) fn islands_made(&self, sky: &SkyGround, x: i32, z: i32) -> Made {
         let wet = self.sky_wet(sky, x, z);
         let served = self.served(wet, x, z);
@@ -187,9 +173,8 @@ impl AdventureGround {
     }
 
     /// Where a harvest plant of `spot` stands on the sky's block column `(x, z)`, within
-    /// `heights`: over its natural grass or dirt top as the water left it (stages 1 to 8), nothing
-    /// built, grown, poured or lifted over it (ours, as the land's top). None on a canopy, a
-    /// cave's floor or the sea, which the sky has not.
+    /// `heights`. It stands over its natural grass or dirt top as the water left it (stages 1 to
+    /// 8). Nothing is built, grown, poured or lifted over it (as the land's top).
     pub(in crate::adventure) fn islands_seat(
         &self,
         sky: &SkyGround,
@@ -237,7 +222,7 @@ mod tests {
     use crate::worlds::{Biome, TierWorld, WorldKey, ZoneLevel, ZoneRole};
     use crate::zones::Hex;
 
-    /// A made-up Radiant lair: a 7 × 7 deck about its plug, an updraft source on it, a still water
+    /// A made-up Radiant lair: a 7 * 7 deck about its plug, an updraft source on it, a still water
     /// cell over a corner and the boss's tag over the plug.
     fn lairs() -> crate::dungeons::Kits {
         use libretrv_content::blueprint::BoundingBox;
@@ -348,11 +333,12 @@ mod tests {
             .with_water(rule)
     }
 
-    /// U14 test 1: the Radiant Ruins' columns as main made them before the Skylands' pipeline
-    /// (394ed2b9): the encoded columns of a grid around the arrival and of its lairs' map columns,
-    /// and the reads of their block columns, every stage among them.
+    /// The Radiant Ruins' columns as they were made before the Skylands' pipeline existed.
+    /// They are the encoded columns of a grid around the arrival and of its
+    /// lairs' map columns. With them come the reads of their block columns, every stage among
+    /// them.
     #[test]
-    fn the_radiant_ruins_columns_stay_byte_identical() {
+    fn radiant_ruins_columns_unchanged() {
         let g = radiant_ruins();
         let mut origins: Vec<[i32; 2]> = (-4..=4)
             .flat_map(|i| (-4..=4).map(move |j| [i * 160, j * 160]))
@@ -389,13 +375,13 @@ mod tests {
         assert_eq!(digest, 0xde99_bf11_3943_4512, "{digest:#018x}");
     }
 
-    /// U14 test 2: on the Skylands' highland start slabs, `highlands01_harvesting`'s plants stand
-    /// at trvd's rate (data/harvest.yaml: 3.33 per 10,000 block columns a plant may stand on, its
-    /// plants 236, 73 and 24 of 333; ± 20 %) on the final surface, each in its cell with its block
-    /// entity, `plant_at` naming it; with `layer_services: false` the same worlds hold none. The
-    /// Sky Realm's stand-in island stands in none of them.
+    /// On the Skylands' highland start slabs, `highlands01_harvesting`'s plants stand at trvd's
+    /// rate on the final surface. The rate is data/harvest.yaml's: 3.33 per 10,000 block columns a
+    /// plant may stand on, its plants 236, 73 and 24 of 333 (+/- 20 %). Each stands in its cell with
+    /// its block entity, `plant_at` naming it. With `layer_services: false` the same worlds hold
+    /// none.
     #[test]
-    fn harvest_plants_stand_on_the_start_slabs_at_trvds_rate_and_none_without_layer_services() {
+    fn harvest_plants_on_start_slabs() {
         let text = SKYLANDS_YAML.replace("layer_services: true", "layer_services: false");
         let file: serde_norway::Value = serde_norway::from_str(&text).unwrap();
         let layer = HarvestTable::builtin()

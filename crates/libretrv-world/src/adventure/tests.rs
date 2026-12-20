@@ -62,7 +62,7 @@ fn lines(span: i32, apart: i32) -> Vec<Vec<(i32, i32)>> {
 
 #[test]
 fn every_biome_grows_the_installs_blocks() {
-    // FACT, the install's `placeable/block/natural/` items (docs/worldgen.md section 2): kind and
+    // The install's `placeable/block/natural/` items: kind and
     // material value of the surface, the soil and the stone.
     let expected: [(Biome, [(u16, u32); 3]); 35] = [
         (Biome::Sea, [(20, 1), (20, 1), (3, 0)]),
@@ -75,24 +75,24 @@ fn every_biome_grows_the_installs_blocks() {
         (Biome::Candy, [(2, 7), (1, 6), (3, 7)]),
         (Biome::Dragon, [(2, 5), (1, 4), (3, 4)]),
         (Biome::Radiant, [(2, 9), (1, 8), (3, 9)]),
-        // OBSERVED, the official dinosaur lands: stone of value 0 under their dirt.
+        // The official dinosaur lands: stone of value 0 under their dirt.
         (Biome::Dino, [(2, 12), (1, 10), (3, 0)]),
         (Biome::Giantlands, [(2, 9), (3, 17), (3, 17)]),
-        // OBSERVED, the adventure worlds' capture: the Lost Isles', the Forbidden Spires' and Neon
+        // The adventure worlds' capture: the Lost Isles', the Forbidden Spires' and Neon
         // City's.
         (Biome::Isles, [(2, 10), (1, 9), (3, 0)]),
         (Biome::Spires, [(2, 14), (1, 12), (3, 0)]),
         (Biome::NeonCity, [(2, 8), (1, 7), (3, 8)]),
-        // OBSERVED, the Sky Realm's islands: grass and stone of value 9, dirt of value 8.
+        // The Sky Realm's islands: grass and stone of value 9, dirt of value 8.
         (Biome::RadiantIslands, [(2, 9), (1, 8), (3, 9)]),
         (Biome::RadiantBigIsland, [(2, 9), (1, 8), (3, 9)]),
-        // OBSERVED, the Everdark: everdarkgrass over its own soil (grass, dirt 1:4, dirt 1:7).
+        // The Everdark: everdarkgrass over its own soil (grass, dirt 1:4, dirt 1:7).
         (Biome::ShadowStart, [(104, 0), (104, 0), (3, 0)]),
         (Biome::Shadow, [(104, 0), (1, 4), (3, 0)]),
         (Biome::ShadowSea, [(104, 0), (1, 7), (3, 0)]),
         (Biome::ShadowLava, [(3, 0), (3, 0), (3, 0)]),
-        // The Drowned World's: each land its family's (OBSERVED grass values), the seas sand over
-        // stone (ours); the undead's and fae's stone 3:0, the Sea of Regret bare 3:0 (OBSERVED).
+        // The Drowned World's: each land its family's (captured grass values), the seas sand over
+        // stone; the undead's and fae's stone 3:0, the Sea of Regret bare 3:0.
         (Biome::FloodOcean, [(20, 1), (20, 1), (3, 0)]),
         (Biome::FloodHighlands, [(2, 0), (1, 0), (3, 0)]),
         (Biome::FloodUndead, [(2, 1), (1, 1), (3, 0)]),
@@ -100,8 +100,8 @@ fn every_biome_grows_the_installs_blocks() {
         (Biome::FloodIsles, [(2, 10), (1, 9), (3, 0)]),
         (Biome::FloodDragonlair, [(20, 1), (1, 9), (3, 0)]),
         (Biome::FloodRegret, [(3, 0), (3, 0), (3, 0)]),
-        // The Cursed Skylands' own (OBSERVED, notes/sky/plan.md U5): the highlands' grass 2:0 over
-        // dirt 1:0 and stone 3:11, the undead's 2:1, 1:1 and 3:12; the Abyss bare (ours).
+        // The Cursed Skylands' own: the highlands' grass 2:0 over
+        // dirt 1:0 and stone 3:11, the undead's 2:1, 1:1 and 3:12; the Abyss bare.
         (Biome::IslandsHighlandsBig, [(2, 0), (1, 0), (3, 11)]),
         (Biome::IslandsHighlands, [(2, 0), (1, 0), (3, 11)]),
         (Biome::IslandsLakes, [(2, 0), (1, 0), (3, 11)]),
@@ -179,7 +179,7 @@ fn adventure_ground_is_deterministic() {
 }
 
 #[test]
-fn the_surface_switches_where_the_zone_does() {
+fn surface_switches_with_zone() {
     for (tier, seed) in [(3, 77), (15, 0xdead_beef)] {
         let g = ground(tier, seed);
         let mut borders = 0;
@@ -262,7 +262,7 @@ fn heights_run_on_across_zone_borders() {
                 }
             }
         }
-        // Mostly gentle, with cliffs here and there, as the official worlds' (OBSERVED: a block
+        // Mostly gentle, with cliffs here and there, as the official worlds' (a block
         // or none between 92 and 99 % of neighbours, nine or more between 0.4 and 1.7 %).
         assert!(
             f64::from(gentle) >= 0.95 * f64::from(steps),
@@ -334,7 +334,7 @@ fn columns_hold_the_cells_cell_gives() {
 }
 
 #[test]
-fn the_sea_lies_on_sand_past_the_edge() {
+fn sea_on_sand_past_edge() {
     let g = ground(0, 5);
     // Past the Sea of Regret's ring 30.
     let (x, z) = (7_000, 40);
@@ -492,7 +492,7 @@ fn decorated(tier: u8, seed: u32) -> AdventureGround {
 }
 
 #[test]
-fn a_voxel_writes_its_type_and_colour() {
+fn voxel_writes_type_and_colour() {
     use libretrv_content::blueprint::{Colour, Voxel};
     let voxel = |block_type| Voxel {
         pos: [1, 2, 3],
@@ -633,12 +633,12 @@ fn decorations_grow_inside_their_zones() {
     }
 }
 
-/// Nothing born stands in a decoration's block (notes wg2 x.md: a Good Karma monkey in a Neon
-/// City decoration): the open ground's floor, which the spawner and the Good Karma NPCs stand on,
-/// takes no column where a trunk stands at the feet, and every floor it gives is clear of the
+/// Nothing born stands in a decoration's block (a Good Karma monkey once spawned in a Neon City
+/// decoration). The open ground's floor, which the spawner and the Good Karma NPCs stand on,
+/// takes no column where a trunk stands at the feet. Every floor it gives is clear of the
 /// decorations at the feet and the head.
 #[test]
-fn the_open_grounds_floor_keeps_out_of_the_decorations_blocks() {
+fn floor_avoids_decoration_blocks() {
     use crate::spawner::{Ground, OpenGround, Place};
     let g = decorated(3, 77);
     let bounds = libretrv_store::Aabb::from_corners([-2_000, 0, -2_000], [2_000, 256, 2_000]);
@@ -668,7 +668,7 @@ fn the_open_grounds_floor_keeps_out_of_the_decorations_blocks() {
 }
 
 #[test]
-fn decorations_fill_the_air_of_their_columns() {
+fn decorations_fill_column_air() {
     let bare = ground(3, 77);
     let g = decorated(3, 77);
     assert_ne!(bare.profile(), g.profile());
@@ -728,7 +728,7 @@ fn grown_as(decoration: impl Fn(&str) -> Decoration) -> Arc<Decorations> {
 }
 
 #[test]
-fn an_updraft_source_lifts_air_through_whatever_runs_over_it() {
+fn updraft_lifts_air_through_cover() {
     use crate::columns::{NO_ITEM_CELL_BIT, PROTECTED_CELL_BIT};
     let wood = Cell {
         kind: 21,
@@ -771,7 +771,7 @@ fn an_updraft_source_lifts_air_through_whatever_runs_over_it() {
 }
 
 #[test]
-fn a_cell_read_alone_matches_its_column_among_decorations() {
+fn decor_cell_matches_column() {
     // The Prehistoric Forest (tier 7): crowns over lower ground, roots, a cleared canopy and its
     // plants, every cell of map columns holding decorations, read alone on a ground of its own.
     let (made, alone) = (decorated(7, 5), decorated(7, 5));
@@ -795,7 +795,7 @@ fn a_cell_read_alone_matches_its_column_among_decorations() {
 }
 
 #[test]
-fn a_decoration_on_the_floor_clears_the_canopy_its_cells_span() {
+fn floor_decoration_clears_canopy() {
     let wood = Cell {
         kind: 21,
         data: 0x40_2010,
@@ -842,7 +842,7 @@ fn a_decoration_on_the_floor_clears_the_canopy_its_cells_span() {
 }
 
 #[test]
-fn a_growth_stands_on_its_upper_level_and_hangs_under_it() {
+fn growth_stands_and_hangs() {
     let rows = |key: &str| {
         BiomeGen::paths()
             .find(|(at, ..)| *at == key)
@@ -881,7 +881,7 @@ fn a_growth_stands_on_its_upper_level_and_hangs_under_it() {
 }
 
 #[test]
-fn a_growth_denser_than_its_grid_stands_more_than_one_a_square() {
+fn dense_growth_stacks_per_square() {
     // spires02 asks for over three a grid square (tier 2).
     let (_, _, row) = BiomeGen::paths()
         .find(|(key, ..)| *key == "spires02")
@@ -928,7 +928,7 @@ fn only_the_decorations_given_grow() {
 }
 
 #[test]
-fn plants_grow_on_their_biomes_surface_and_carry_a_block_entity() {
+fn plants_grow_on_biome_surface() {
     let g = decorated(0, 1);
     let mut grown: BTreeMap<Biome, (u32, u32)> = BTreeMap::new();
     let mut turns = [0u32; 4];
@@ -945,7 +945,7 @@ fn plants_grow_on_their_biomes_surface_and_carry_a_block_entity() {
                     let biome = zone.biome;
                     let entry = grown.entry(biome).or_default();
                     let height = g.height(x, z);
-                    // The shares are of the dry land's columns (OBSERVED, the isles' per land).
+                    // The shares are of the dry land's columns (the isles' per land).
                     if height >= g.water_top(x, z) && g.surface(x, z) != SAND {
                         entry.0 += 1;
                     }
@@ -1015,11 +1015,9 @@ fn plants_grow_on_their_biomes_surface_and_carry_a_block_entity() {
 }
 
 #[test]
-fn caves_and_ore_lie_where_they_belong() {
+fn caves_and_ore_placement() {
     // The Novice's ground keeps no legacy caves since its zones took their own shapes: its ore
-    // only. Tier 5's zones all have their own shapes too: the layers' ore mixes are read there.
-    // The legacy tunnels are measured in a world of the first recipe, whose Radiant Ruins keep
-    // the legacy shape ([`legacy_caves_ground`]).
+    // only.
     for (tier, seed, tunnels) in [(5, 7, false), (3, 16, true), (0, 5, false)] {
         let g = if tunnels {
             legacy_caves_ground(tier, seed)
@@ -1058,9 +1056,9 @@ fn caves_and_ore_lie_where_they_belong() {
                             let cell = at(y);
                             if cell.kind == 0 && y <= height && legacy {
                                 // A cave: in a biome with caves, above its floor, away from the
-                                // shore and the spawn, on high enough ground, within its depth;
-                                // under a lintel's ground at least, or open to the sky up from a
-                                // short drop on a slope.
+                                // shore and the spawn, on high enough ground, within its depth.
+                                // It lies under a lintel's ground at least, or opens to the sky
+                                // up from a short drop on a slope.
                                 assert!(caves > 0.0, "{biome}");
                                 assert!(g.caves_allowed(x, z, height, water), "({x}, {y}, {z})");
                                 assert!(y >= CAVE_FLOOR, "({x}, {y}, {z})");
@@ -1136,8 +1134,8 @@ fn caves_and_ore_lie_where_they_belong() {
             (0.006..=0.05).contains(&per_column),
             "tier {tier}: ore {per_column:.4}"
         );
-        // Mounds on the ground, their top layer over it, and on the caves' floors (OBSERVED in
-        // the official worlds).
+        // Mounds on the ground, their top layer over it, and on the caves' floors (as in the
+        // captured official worlds).
         assert!(
             places[0] * 40 > ores,
             "tier {tier}: on the ground {places:?}"
@@ -1164,7 +1162,7 @@ fn caves_and_ore_lie_where_they_belong() {
         let common = values[&0];
         assert!(values.values().all(|&n| n <= common), "{values:?}");
         if tier == 0 {
-            // A novice world's ore: common, and the spires' cinnabar; no soul (OBSERVED).
+            // A novice world's ore: common, and the spires' cinnabar; no soul.
             assert!(values.keys().all(|&v| v == 0 || v == 9), "{values:?}");
         } else if !tunnels {
             // The layers' mixes: uncommon and fire nodes, and more (not in the tunnels' world,
@@ -1172,9 +1170,7 @@ fn caves_and_ore_lie_where_they_belong() {
             assert!(values.len() >= 4, "{values:?}");
             assert!([1, 3].iter().all(|v| values.contains_key(v)), "{values:?}");
             // Rare nodes (value 2): 2 to 10 % of the big nodes of the layers that hold them
-            // (data/ore_layers.yaml), none in the other layers'. Too few to be sure of among the
-            // sample's cells since the Lost Isles took their own shape, so counted over the nodes
-            // of the sample's box (about 3 % here).
+            // (data/ore_layers.yaml), none in the other layers'.
             let (mut big, mut rare) = (0u32, 0u32);
             for node in g.ore_nodes_near([-1_152, -1_312], [1_151, 991]) {
                 big += u32::from(node.value <= 2);
@@ -1191,9 +1187,9 @@ fn caves_and_ore_lie_where_they_belong() {
 
 /// Every zone's ore comes from the layers it lists (data/ore_layers.yaml): every official
 /// template's ore layer has a row but the Long Shade ones, every biome's own rows exist, and the
-/// zones that list none hold none (OBSERVED).
+/// zones that list none hold none.
 #[test]
-fn a_zone_takes_its_ore_from_the_layers_it_lists() {
+fn zone_ore_comes_from_layers() {
     let table = ore::OreTable::builtin();
     let data = crate::worlds::official::AdventureWorlds::builtin();
     for (template, _) in ZoneLevel::all().flat_map(|level| data.zones(level)) {
@@ -1239,7 +1235,7 @@ fn a_zone_takes_its_ore_from_the_layers_it_lists() {
     assert!(parse("{shape: s, place: floor, rate: 1, values: {0: 1}}").is_ok());
     assert!(parse("{shape: t, place: floor, rate: 1, values: {0: 1}}").is_err());
     assert!(parse("{shape: s, place: floor, rate: 1, values: {34: 1}}").is_err());
-    // The resource block's models, by value (FACT, `FUN_140454310`).
+    // The resource block's models, by value (`FUN_140454310`).
     assert_eq!(underground::ore_name(0), Some("common"));
     assert_eq!(underground::ore_name(6), Some("ice"));
     assert_eq!(underground::ore_name(4), Some("star"));
@@ -1262,7 +1258,7 @@ fn a_zone_takes_its_ore_from_the_layers_it_lists() {
 }
 
 #[test]
-fn a_cell_read_alone_matches_its_column_under_the_ground() {
+fn underground_cell_matches_column() {
     // Block columns with a cave and with ore, each cell from the floor to the surface.
     let g = ground(3, 77);
     let (mut caves, mut ores) = (0, 0);
@@ -1304,7 +1300,7 @@ fn a_cell_read_alone_matches_its_column_under_the_ground() {
 }
 
 #[test]
-fn a_cave_opens_only_a_hillside_and_leads_in() {
+fn cave_opens_on_hillside() {
     // Two worlds with legacy caves: tier 3's and tier 8's of the first recipe
     // ([`legacy_caves_ground`]).
     for (tier, seed) in [(3, 16), (8, 17)] {
@@ -1485,12 +1481,12 @@ fn nothing_floats_over_the_caves() {
     assert!(windows >= 2, "{windows} windows over legacy caves");
 }
 
-/// A world's nodes are its zones' layers' kinds: a seed only in a zone listing its layer, its
-/// value one of its kind's, at most its cap of cells, its other cells its kind's mix-ins from
-/// their zone level (the golden soul from Adept, OBSERVED), a floor node's seed on a cave's
-/// floor under covered air.
+/// A world's nodes are its zones' layers' kinds. A seed lies only in a zone listing its layer,
+/// and its value is one of its kind's. A node has at most its cap of cells. Its other cells
+/// are its kind's mix-ins from their zone level (the golden soul from Adept). A floor node's
+/// seed is on a cave's floor under covered air.
 #[test]
-fn a_node_is_one_of_its_zones_kinds() {
+fn node_matches_zone_kinds() {
     let table = ore::OreTable::builtin();
     let mut golden = [0usize; 2];
     for (tier, seed) in [(0, 5), (4, 77), (8, 5)] {
@@ -1537,7 +1533,7 @@ fn a_node_is_one_of_its_zones_kinds() {
             }
         }
     }
-    // About one big node in ten holds a golden soul's cell from Adept (OBSERVED, 8 to 14 %).
+    // About one big node in ten holds a golden soul's cell from Adept (8 to 14 %).
     let share = golden[1] as f64 / golden[0] as f64;
     assert!((0.06..=0.15).contains(&share), "{golden:?}");
 }
@@ -1547,9 +1543,9 @@ const MADE_UP_KIT_NAMES: [&str; 9] = [
     "castle", "candy", "dino", "fae", "dragon", "frigid", "lich", "cactus", "rainbow",
 ];
 
-/// A made-up lair kit of every biome's name it stands in: one room, 9 × 4 × 9 with hollow walls on
-/// a floor, its plug at the floor's corner, a pillar of stone under dirt in each inner corner, the
-/// boss's tag inside, a carve under the floor.
+/// A made-up lair kit of every biome's name it stands in: one room, 9 * 4 * 9 with hollow walls on
+/// a floor. Its plug is at the floor's corner, with a pillar of stone under dirt in each inner
+/// corner. The boss's tag is inside, and a carve under the floor.
 pub(super) fn made_up_kits() -> crate::dungeons::Kits {
     made_up_kits_named(&MADE_UP_KIT_NAMES)
 }
@@ -1639,7 +1635,7 @@ fn made_up_lairs(
 }
 
 #[test]
-fn dungeons_stand_on_a_flat_floor_with_their_cells() {
+fn dungeons_stand_on_flat_floor() {
     let g = ground(3, 77).with_dungeons(made_up_kits());
     let mapped = g.mapped_dungeons();
     assert!(mapped.len() >= 10, "{}", mapped.len());
@@ -1719,9 +1715,10 @@ fn dungeons_stand_on_a_flat_floor_with_their_cells() {
     assert_eq!(bare.height(x0 - 40, z0 - 40), g.height(x0 - 40, z0 - 40));
 }
 
-/// What grows or digs within [`dungeons::CLEAR_MARGIN`] of `g`'s mapped dungeons' pieces: the
-/// ground cells, at or under each column's surface, that are neither the plain ground nor a
-/// dungeon's, as (ore, cave air, other), and the decorations' cells in those columns.
+/// What grows or digs within [`dungeons::CLEAR_MARGIN`] of `g`'s mapped dungeons' pieces.
+/// That is the ground cells, at or under each column's surface, that are neither the plain
+/// ground nor a dungeon's, as (ore, cave air, other). The decorations' cells in those columns
+/// count too.
 fn natural_by_dungeons(g: &AdventureGround) -> ([u32; 3], u32) {
     use dungeons::CLEAR_MARGIN;
     let (mut under, mut grown) = ([0u32; 3], 0u32);
@@ -1765,7 +1762,7 @@ fn natural_by_dungeons(g: &AdventureGround) -> ([u32; 3], u32) {
 }
 
 #[test]
-fn nothing_natural_digs_or_grows_inside_a_dungeons_footprint() {
+fn dungeon_footprint_stays_clear() {
     // This seed would show surface ore sunk into a footprint and caves under it. A tree's corner
     // over a footprint shows on no seed tried, as these lairs are wider than any made-up tree;
     // the decorations' count still guards it.
@@ -1775,9 +1772,9 @@ fn nothing_natural_digs_or_grows_inside_a_dungeons_footprint() {
 }
 
 /// A made-up lair kit of every biome's name with a cellar under its floor (y counted from the plug,
-/// the floor at −1): a 9 × 9 plate at y 0, a 5 × 5 cellar over x and z 2 to 6 with its floor at
-/// −6 and its walls from −5 to −1, the boss's tag in it at [4, −5, 4], and one column of a carve
-/// at [8, 0, 4] over a block at [8, −6, 4], nothing between them.
+/// the floor at -1). It has a 9 * 9 plate at y 0. A 5 * 5 cellar lies over x and z 2 to 6, with its
+/// floor at -6 and its walls from -5 to -1. The boss's tag is in it at [4, -5, 4]. One column of a
+/// carve stands at [8, 0, 4] over a block at [8, -6, 4], nothing between them.
 fn cellar_kits() -> (crate::dungeons::Kits, usize) {
     let mut cells = Vec::new();
     for x in 0..9 {
@@ -1812,7 +1809,7 @@ fn cellar_kits() -> (crate::dungeons::Kits, usize) {
 }
 
 #[test]
-fn a_dungeons_rooms_under_its_floor_are_air_and_the_ground_stays_around_them() {
+fn dungeon_underfloor_rooms_are_air() {
     use crate::dungeons::PlacedDungeon;
     use libretrv_content::dungeon::Kit;
     let (kits, written) = cellar_kits();
@@ -1895,16 +1892,16 @@ fn a_dungeons_rooms_under_its_floor_are_air_and_the_ground_stays_around_them() {
 }
 
 #[test]
-fn a_dungeons_floor_lies_at_the_median_ground_around_it() {
+fn dungeon_floor_at_median_ground() {
     let g = ground(3, 77).with_dungeons(made_up_kits());
     let spread = crate::data::Data::builtin().tuning().dungeons.site_spread;
     let mapped = g.mapped_dungeons();
     assert!(!mapped.is_empty());
     for (_, d) in &mapped {
         // The natural ground 2 and 4 blocks out from each footprint's corners and sides' middles,
-        // but beside or inside a footprint: the floor lies within 2 of its median (the floor is
-        // the median of the whole ring, every 4 blocks; on ground rising and falling by up to the
-        // spread, the corners' and middles' median strays from it by 2).
+        // but beside or inside a footprint. The floor lies within 2 of its median. The floor is
+        // the median of the whole ring, every 4 blocks. On ground rising and falling by up to the
+        // spread, the corners' and middles' median strays from it by 2.
         let mut ring: Vec<i32> = d
             .footprints()
             .iter()
@@ -1930,7 +1927,7 @@ fn a_dungeons_floor_lies_at_the_median_ground_around_it() {
             d.floor()
         );
         let around = g.ground_around(d);
-        // A lair's ground on a 3 × 3 grid over its box and in the ring rises and falls by the
+        // A lair's ground on a 3 * 3 grid over its box and in the ring rises and falls by the
         // tuning's spread at most (the made-up kits are all lairs).
         let ([x0, z0], [x1, z1]) = d.extent();
         let grid = |low: i32, high: i32| [low, low + (high - low) / 2, high];
@@ -1944,7 +1941,7 @@ fn a_dungeons_floor_lies_at_the_median_ground_around_it() {
 }
 
 #[test]
-fn a_dungeons_edges_ease_back_to_the_ground_around_it() {
+fn dungeon_edges_ease_to_ground() {
     use crate::worldgen::smoothstep;
     use dungeons::{FLOOR_RAMP_MOST, eased};
     // Alone over flat ground, from its floor to the ground at its ramp + 1, by 3 a column at most.
@@ -2016,7 +2013,7 @@ fn a_dungeons_edges_ease_back_to_the_ground_around_it() {
 }
 
 #[test]
-fn a_ground_reads_each_dungeons_pieces_once_and_keeps_the_one_read_past_its_budget() {
+fn ground_reads_dungeon_pieces_once() {
     use crate::dungeons::{Kits, PieceSource, PlacedDungeon};
     use libretrv_content::dungeon::{Kit, PieceCells, PieceShape};
     use std::sync::atomic::{AtomicUsize, Ordering};
@@ -2066,7 +2063,7 @@ fn a_ground_reads_each_dungeons_pieces_once_and_keeps_the_one_read_past_its_budg
 }
 
 #[test]
-fn a_hex_holds_its_large_dungeon_in_its_square_and_lair_sites_by_its_biomes_row() {
+fn hex_places_dungeon_and_lairs() {
     use crate::data::{Data, DungeonRow, SkullShares};
     use crate::dungeons::{KitClass, Kits, PlacedDungeon};
     use dungeons::{CLEAR_MARGIN, LARGE_SQUARE, MAP_RINGS};
@@ -2075,9 +2072,9 @@ fn a_hex_holds_its_large_dungeon_in_its_square_and_lair_sites_by_its_biomes_row(
     use std::collections::BTreeSet;
     type Found = Vec<(Hex, Arc<[Arc<PlacedDungeon>]>)>;
     const VAULT: &str = "shrine/highlands/recipevault";
-    // Made-up Highlands kits of the made-up room: a large hall 121 blocks across, wider than a
-    // hex's cell holds with its margin, three lairs and an archive's recipe lair, its piece
-    // weighed apart so that it is no copy of theirs.
+    // Made-up Highlands kits of the made-up room. A large hall is 121 blocks across, wider
+    // than a hex's cell holds with its margin. There are three lairs and an archive's recipe
+    // lair, its piece weighed apart so that it is no copy of theirs.
     let rooms = made_up_kits();
     let kits = ["hall", "den", "nook", "cell"].map(|name| {
         let mut kit = Kit::clone(&rooms.list()[0]);
@@ -2141,7 +2138,7 @@ fn a_hex_holds_its_large_dungeon_in_its_square_and_lair_sites_by_its_biomes_row(
     };
     let is_hall = |dungeon: &Arc<PlacedDungeon>| dungeon.kit.name == "hall";
     let is_vault = |dungeon: &Arc<PlacedDungeon>| dungeon.kit.name == VAULT;
-    // How far the natural ground under a dungeon rises and falls, on a 3 × 3 grid over its box,
+    // How far the natural ground under a dungeon rises and falls, on a 3 * 3 grid over its box,
     // and in the ring around it.
     let spread = |g: &AdventureGround, dungeon: &PlacedDungeon| {
         let ([x0, z0], [x1, z1]) = dungeon.extent();
@@ -2318,7 +2315,7 @@ fn ships_on_the_sea(
 }
 
 #[test]
-fn a_large_dungeon_whose_ring_lies_under_the_sea_stands_on_the_sea_over_its_water() {
+fn sunken_dungeon_stands_on_sea() {
     // made_up_kits' room as a large dungeon of the Lost Isles.
     let mut afloat = 0;
     for seed in [77, 78] {
@@ -2354,11 +2351,11 @@ fn a_large_dungeon_whose_ring_lies_under_the_sea_stands_on_the_sea_over_its_wate
     assert!(afloat >= 5, "{afloat}");
 }
 
-/// Each ground reads its own sea level (notes/water/plan.md D4a): the legacy worlds the default
-/// 60; the Everdark its file's 90, its sea's large dungeons afloat with their plug at 91; a ground
-/// whose sea stands at 100 its plateau level with it and its plugs at 101.
+/// Each ground reads its own sea level. The legacy worlds read the default 60. The Everdark reads
+/// its file's 90, its sea's large dungeons afloat with their plug at 91. A ground whose sea stands
+/// at 100 has its plateau level with it and its plugs at 101.
 #[test]
-fn a_ground_reads_its_own_sea_level() {
+fn ground_reads_own_sea_level() {
     assert_eq!(ground(3, 77).sea_level(), SEA_LEVEL);
     // The captured world's seed (crate::worlds::adventure2's tests).
     let level = ZoneLevel::new(12).unwrap();
@@ -2383,9 +2380,9 @@ fn a_ground_reads_its_own_sea_level() {
     }
 }
 
-/// The Everdark at the captured world's seed, and the map columns at 64 of its hexes' sites:
-/// 32 odd-odd hexes of its f21 2 zone (shadow_01, an alternate's hex where a file has
-/// `sub_biomes`), then 32 of the other hexes, each in ring order.
+/// The Everdark at the captured world's seed, and the map columns at 64 of its hexes' sites.
+/// First come 32 odd-odd hexes of its f21 2 zone (shadow_01, an alternate's hex where a file
+/// has `sub_biomes`). Then 32 of the other hexes, each in ring order.
 fn everdark_sampled() -> (AdventureGround, Vec<[i32; 2]>) {
     let level = ZoneLevel::new(12).unwrap();
     let world = TierWorld::adventure2(crate::worlds::WorldKey::everdark(), level, 1_543_350_857);
@@ -2410,10 +2407,10 @@ fn everdark_sampled() -> (AdventureGround, Vec<[i32; 2]>) {
     (g, origins.collect())
 }
 
-/// The Everdark keeps one ground per zone (notes/water/plan.md D4c test 1): its file has no
+/// The Everdark keeps one ground per zone: its file has no
 /// `sub_biomes`, so its 64 sampled map columns encode as on main before the ground index.
 #[test]
-fn the_everdark_keeps_one_ground_per_zone() {
+fn everdark_has_ground_per_zone() {
     let (g, origins) = everdark_sampled();
     let mut digest = FNV_START;
     for origin in origins {
@@ -2422,11 +2419,11 @@ fn the_everdark_keeps_one_ground_per_zone() {
     assert_eq!(digest, 0xf422_7dbb_b93b_46f8, "{digest:#018x}");
 }
 
-/// A world whose file has no `tint` table keeps its tint (notes/water/plan.md D12): the chunk floats
+/// A world whose file has no `tint` table keeps its tint: the chunk floats
 /// of a legacy world, the Everdark and the Sky Realm over 49 map columns, pinned on main before the
 /// Drowned World's family tint.
 #[test]
-fn a_world_without_a_tint_table_keeps_its_tint() {
+fn no_tint_table_keeps_tint() {
     let level = ZoneLevel::new(12).unwrap();
     let everdark = TierWorld::adventure2(crate::worlds::WorldKey::everdark(), level, 1_543_350_857);
     let mut digest = FNV_START;
@@ -2446,13 +2443,12 @@ fn a_world_without_a_tint_table_keeps_its_tint() {
     assert_eq!(digest, 0x7132_ce34_78b8_1b25, "{digest:#018x}");
 }
 
-/// A Drowned World zone grounds its odd-odd hexes on its shallow row (notes/water/plan.md D4c test
-/// 2): a column of a zone-1 odd-odd hex takes `flood_highlands_shallow_01`'s ground and one of an
-/// even hex `flood_highlands_01`'s, as the recipe's slot says, both of zone 1 for what the zone
-/// lists, and both make their map column. The placeholder rows build alike, so each ground is
-/// told apart by the row key its shape was seeded with.
+/// A Drowned World zone grounds its odd-odd hexes on its shallow row. A column of a zone-1
+/// odd-odd hex takes `flood_highlands_shallow_01`'s ground, and one of an even hex
+/// `flood_highlands_01`'s, as the recipe's slot says. Both are of zone 1 for what the zone
+/// lists, and both make their map column.
 #[test]
-fn a_drowned_world_odd_odd_hex_takes_its_shallow_ground() {
+fn drowned_odd_hex_is_shallow() {
     let key = crate::worlds::WorldKey::of("drowned").unwrap();
     let world = TierWorld::adventure2(key, ZoneLevel::new(12).unwrap(), 2_058_216_969);
     let g = AdventureGround::new(world, template()).unwrap();
@@ -2487,9 +2483,9 @@ fn a_drowned_world_odd_odd_hex_takes_its_shallow_ground() {
     assert_eq!(seen, [true, true]);
 }
 
-/// A made-up lair as `trvcap lairs` packs one: its plug over a room sunk under the ground, the
-/// room's air carved and the boss's tag on its floor in place of a carve, a wall `reach` blocks out
-/// along x.
+/// A made-up lair as `trvcap lairs` packs one: its plug over a room sunk under the ground. The
+/// room's air is carved, and the boss's tag lies on its floor in place of a carve. A wall stands
+/// `reach` blocks out along x.
 fn captured_lair(reach: i32) -> Vec<u8> {
     use libretrv_content::blueprint::{Colour, Voxel, encode};
     use libretrv_content::dungeon::{CARVE, PLUG, TAG};
@@ -2520,7 +2516,7 @@ fn captured_lair(reach: i32) -> Vec<u8> {
 }
 
 #[test]
-fn captured_lairs_stand_in_their_biomes_by_design_with_their_bosses_in_their_sunk_rooms() {
+fn captured_lairs_stand_with_bosses() {
     use crate::dungeons::{FilePieces, Kits, Spot, kit_biome, kit_design, lair_biome};
     use libretrv_content::dungeon::{KitLimits, load_lairs};
     let folder = tempfile::tempdir().unwrap();
@@ -2577,14 +2573,14 @@ fn captured_lairs_stand_in_their_biomes_by_design_with_their_bosses_in_their_sun
 }
 
 #[test]
-fn a_lair_s_traps_and_decorations_stand_with_their_records_beside_the_plants() {
+fn lair_traps_stand_with_records() {
     use crate::block_kinds::PLANTS;
     use crate::dungeons::{FilePieces, Kits};
     use libretrv_content::blueprint::{BlueprintEntity, Colour, Voxel, encode};
     use libretrv_content::dungeon::{KitLimits, PLUG, TRAP_KINDS, load_lairs};
     // On a floor by the plug, each with a record: a line turret turned once and cut while off
-    // (fourth byte 8 | 7), a plain spike and a barricade, each a bare one; a decoration, its
-    // record naming its prefab, and a station.
+    // (fourth byte 8 | 7). Then a plain spike and a barricade, each a bare one. Then a
+    // decoration, its record naming its prefab, and a station.
     let voxel = |pos, block_type, b, flags| Voxel {
         pos,
         block_type,
@@ -2694,7 +2690,7 @@ fn glass_topped_trees() -> Arc<Decorations> {
 }
 
 #[test]
-fn a_shed_terrain_makes_its_columns_and_cells_again_the_same() {
+fn shed_terrain_rebuilds_same() {
     use crate::block::{BlockCatalog, BlockKey};
     use crate::columns::{ColumnSet, ColumnTerrain};
     use crate::geom::BlockPos;
@@ -2739,7 +2735,7 @@ fn a_shed_terrain_makes_its_columns_and_cells_again_the_same() {
 }
 
 #[test]
-fn a_dungeon_wall_and_floor_reach_the_client_with_the_no_item_bit_and_a_leaf_does_not() {
+fn dungeon_blocks_set_no_item() {
     use crate::block::{BlockCatalog, BlockKey};
     use crate::columns::{ColumnSet, ColumnTerrain, NO_ITEM_CELL_BIT};
     use crate::geom::BlockPos;
@@ -2797,7 +2793,7 @@ fn a_dungeon_wall_and_floor_reach_the_client_with_the_no_item_bit_and_a_leaf_doe
 }
 
 #[test]
-fn a_novice_worlds_lots_are_pits_of_the_cornerstone_base_each_with_its_plot() {
+fn novice_lots_are_cornerstone_pits() {
     let data = crate::data::Data::builtin();
     let g = decorated(0, 31)
         .with_dungeons(made_up_kits())
@@ -2878,7 +2874,7 @@ fn a_novice_worlds_lots_are_pits_of_the_cornerstone_base_each_with_its_plot() {
 /// kit stamped at the arrival's origin and turn, hardened, protected, with its station; without
 /// the archive the stand-in, of the arrival's height.
 #[test]
-fn the_sky_realm_is_air_but_its_arrival_island() {
+fn sky_realm_air_but_arrival() {
     use libretrv_content::blueprint::BoundingBox;
     use libretrv_content::dungeon::{
         Joint, Kit, KitKind, KitPiece, PieceCell, PieceCells, PieceObject, PieceShape,
@@ -2987,11 +2983,11 @@ fn the_sky_realm_is_air_but_its_arrival_island() {
     assert_eq!(at, Some(stone));
 }
 
-/// The Sky Realm's zones as the official world's measure (docs/worldgen.md section 11): nothing
-/// below `y` 20 and no floor; the arrival's hex all but empty; an islands' hex a third ground,
-/// its islands' tops at the official levels; a slab's hex all ground, its top about 100.
+/// The Sky Realm's zones as the official world's measure. Nothing lies below `y` 20, and there
+/// is no floor. The arrival's hex is all but empty. An islands' hex is a third ground, its
+/// islands' tops at the official levels. A slab's hex is all ground, its top about 100.
 #[test]
-fn the_sky_realm_floats_islands_and_a_slab_over_the_void() {
+fn sky_realm_floats_islands() {
     let g = AdventureGround::new(TierWorld::sky(0x5eed), template()).unwrap();
     let sky = g.sky().unwrap();
     let hexes: Vec<Hex> = (0..6).flat_map(|ring| Hex::ORIGIN.ring(ring)).collect();
@@ -3038,14 +3034,14 @@ fn the_sky_realm_floats_islands_and_a_slab_over_the_void() {
     );
 }
 
-/// The Sky Realm's ore, plants and lots as the official world's (docs/worldgen.md sections 8 and
-/// 11): mounds of at most 35 cells on the islands' tops, about half at the cap, 3 or 4 layers
-/// tall, their top a block over the ground, built of pairs, no two seeds within 12, 1.34 per
-/// 1,000 grass- or dirt-topped columns, none on the big island; twice the node scale, caps of 70
-/// and more ore; the radiant plants on the grass with their block entities; lots on the big
-/// island alone.
+/// The Sky Realm's ore, plants and lots as the official world's. Ore lies in mounds of at most
+/// 35 cells on the islands' tops, about half at the cap, 3 or 4 layers tall. Their top is a
+/// block over the ground, and they are built of pairs. No two seeds lie within 12, at 1.34 per
+/// 1,000 grass- or dirt-topped columns, none on the big island. The node scale is doubled, with
+/// caps of 70 and more ore. The radiant plants stand on the grass with their block entities.
+/// Lots stand on the big island alone.
 #[test]
-fn the_sky_realms_islands_hold_mounds_of_sky_ore_and_the_big_island_its_lots() {
+fn sky_islands_hold_ore_mounds() {
     let g = AdventureGround::new(TierWorld::sky(0x5eed), template()).unwrap();
     let sky = g.sky().unwrap();
     let (low, high) = ([-1_400, -1_400], [-377, -377]);
@@ -3172,10 +3168,10 @@ fn the_sky_realms_islands_hold_mounds_of_sky_ore_and_the_big_island_its_lots() {
     }
 }
 
-/// A made-up Radiant lair, standing in the islands' biome alone: a 7 × 7 deck of colour about
-/// its plug, its boss's tag over the plug, three prism tags, two teleporter tags and a
-/// completion tag; an updraft source of strength 20 under a cell of colour 8 above it, and one
-/// of strength 5 with open air above.
+/// A made-up Radiant lair, standing in the islands' biome alone: a 7 * 7 deck of colour about
+/// its plug. Its boss's tag is over the plug, with three prism tags, two teleporter tags and a
+/// completion tag. An updraft source of strength 20 lies under a cell of colour 8 above it.
+/// Another of strength 5 has open air above.
 fn sky_kits() -> crate::dungeons::Kits {
     use libretrv_content::blueprint::BoundingBox;
     use libretrv_content::dungeon::{Joint, Kit, KitKind, KitPiece, PieceCells, PieceShape};
@@ -3237,12 +3233,12 @@ fn sky_kits() -> crate::dungeons::Kits {
 }
 
 /// The Sky Realm's lairs stand in the air of the islands' hexes, 0 to 2 a hex and none in the
-/// arrival's, their records at the boss's tag at the official heights, their cells over the void
-/// with no floor under them, their prism tags reported; its pillars and lairs lift air currents
-/// over their sources; its trees, rocks and pillars stand on the natural tops at the official
-/// density (docs/worldgen.md section 11).
+/// arrival's. Their records are at the boss's tag at the official heights. Their cells are over
+/// the void with no floor under them, and their prism tags are reported. Its pillars and lairs
+/// lift air currents over their sources. Its trees, rocks and pillars stand on the natural tops
+/// at the official density.
 #[test]
-fn the_sky_realms_lairs_stand_in_the_air_and_its_sources_lift_air_currents() {
+fn sky_lairs_stand_in_air() {
     use crate::dungeons::Spot;
     let g = AdventureGround::new(TierWorld::sky(0x5eed), template())
         .unwrap()
@@ -3392,10 +3388,10 @@ fn the_sky_realms_lairs_stand_in_the_air_and_its_sources_lift_air_currents() {
     }
 }
 
-/// A made-up spawn pad as the archive's are laid out (smaller): stone steps under its walking
-/// floor at local y 7, its plug at y 5, the beam at y 32, an updraft source, a carve over a corner,
-/// and anchors for an adventure giver, a merchant, a sign record and a Qubesly in the steps; the
-/// pads of the Novice world's data rows.
+/// A made-up spawn pad as the archive's are laid out (smaller). It has stone steps under its
+/// walking floor at local y 7, its plug at y 5 and the beam at y 32. There is an updraft source and
+/// a carve over a corner. The steps hold anchors for an adventure giver, a merchant, a sign record
+/// and a Qubesly. The Novice world's data rows take it as their pads.
 pub(crate) fn made_up_pads() -> shrines::ShrinePads {
     use libretrv_content::blueprint::{Blueprint, BlueprintEntity, Colour, Voxel};
     use libretrv_content::dungeon::{Kit, KitKind, KitPiece, PLUG, piece_cells, piece_shape};
@@ -3465,12 +3461,11 @@ pub(crate) fn made_up_pads() -> shrines::ShrinePads {
 }
 
 /// The tutorial world's start hex holds its start village, the pad of its start zone's
-/// `target_adventure_start_tutorial`: its plug, which faces 2, on the spawn's column (64, -64) and
-/// the pad unturned, so that Qubesly's anchor 23 blocks north of the plug stands at the start
-/// village's place (OBSERVED, (64.5, -40.5) in the capture). The peaceful tutorial zone's hexes
-/// near it each hold Sebastian's point of interest.
+/// `target_adventure_start_tutorial`. Its plug, which faces 2, is on the spawn's column (64, -64),
+/// and the pad is unturned. So Qubesly's anchor 23 blocks north of the plug stands at the start
+/// village's place ((64.5, -40.5) in the capture).
 #[test]
-fn the_tutorial_world_stands_its_start_village_on_the_spawn() {
+fn tutorial_village_on_spawn() {
     use libretrv_content::blueprint::{Blueprint, BlueprintEntity, Colour, Voxel};
     use libretrv_content::dungeon::{Kit, KitKind, KitPiece, PLUG, piece_cells, piece_shape};
     let voxel = |pos, block_type, flags| Voxel {
@@ -3574,11 +3569,10 @@ fn the_tutorial_world_stands_its_start_village_on_the_spawn() {
 }
 
 /// The tutorial world's highlands zones stand 3 outposts, the Highlands pad's, as the official
-/// tutorial does (OBSERVED, na): each in its own highlands hex near the spawn, with the Qubesly
-/// that "Find Qubesly in the Medieval Highlands" names and the adventure giver. A Novice world's
-/// biome zones, whose lists stand no outposts, hold none.
+/// tutorial does. Each is in its own highlands hex near the spawn. Each has the Qubesly that
+/// "Find Qubesly in the Medieval Highlands" names and the adventure giver.
 #[test]
-fn the_tutorial_highlands_stand_three_outposts_with_their_qubesly() {
+fn tutorial_highlands_have_outposts() {
     let pads = made_up_pads();
     let g = AdventureGround::new(TierWorld::tutorial(7), template()).unwrap();
     let g = g.with_shrines(&pads);
@@ -3608,12 +3602,12 @@ fn the_tutorial_highlands_stand_three_outposts_with_their_qubesly() {
     assert_eq!(novice.shrines().len(), starts.count());
 }
 
-/// A Novice world's starting hexes each hold a spawn shrine; the spawn's stands on the spawn's
-/// column with its floor on the plateau, turned 180°, its cells protected, its updraft lifting,
-/// its objects turned with it (the sign record left out, the Qubesly lifted out of the steps); a
-/// player arrives on the beam, over the floor; the profile changes with the shrines.
+/// A Novice world's starting hexes each hold a spawn shrine. The spawn's stands on the spawn's
+/// column with its floor on the plateau, turned 180 degrees. Its cells are protected and its updraft
+/// lifts. Its objects turn with it (the sign record left out, the Qubesly lifted out of the
+/// steps). A player arrives on the beam, over the floor. The profile changes with the shrines.
 #[test]
-fn spawn_shrines_stand_in_the_starting_hexes_and_a_player_arrives_on_the_beam() {
+fn spawn_shrines_in_starting_hexes() {
     use crate::block::{BlockCatalog, BlockKey};
     use crate::columns::{ColumnSet, ColumnTerrain, NO_ITEM_CELL_BIT, PROTECTED_CELL_BIT};
     use crate::geom::BlockPos;
@@ -3652,7 +3646,7 @@ fn spawn_shrines_stand_in_the_starting_hexes_and_a_player_arrives_on_the_beam() 
     let marks = NO_ITEM_CELL_BIT | PROTECTED_CELL_BIT;
     assert_eq!(step.data & marks, marks);
     assert!(g.cleared(sx + 7, sz));
-    // Turned 180°: the source at local (2, -2) stands at (-2, 2), its air current over it.
+    // Turned 180 degrees: the source at local (2, -2) stands at (-2, 2), its air current over it.
     let source = g.cell(sx - 2, floor + 3, sz + 2);
     assert_eq!(source.kind, sky::UPDRAFT_SOURCE);
     assert_eq!(g.cell(sx - 2, floor + 4, sz + 2).kind, sky::AIR_CURRENT);
@@ -3710,10 +3704,10 @@ fn spawn_shrines_stand_in_the_starting_hexes_and_a_player_arrives_on_the_beam() 
 }
 
 /// The harvest layers' plants stand where their zones list them, on their spots, apart within a
-/// layer, with their cells and block entities in the columns, their wild ones' interactives shown;
-/// a live event's layer lays only while it is live.
+/// layer. Their cells and block entities are in the columns, and their wild ones' interactives are
+/// shown. A live event's layer lays only while it is live.
 #[test]
-fn harvest_layers_lay_their_plants_on_their_spots_by_their_zones() {
+fn harvest_layers_place_plants() {
     use harvest::{Form, wild_cell, wild_entity};
     let g = ground(7, 11);
     let (mut counts, mut kinds) = (BTreeMap::<&str, usize>::new(), [0usize; 3]);
@@ -3852,7 +3846,7 @@ fn harvest_layers_lay_their_plants_on_their_spots_by_their_zones() {
 /// A family's props (`world.props`) stand in the zones of the paths data/harvest.yaml names, on
 /// the ground, their plants carrying their bodies, and their plants' prefabs name their loot.
 #[test]
-fn props_stand_in_their_paths_zones_with_their_plants_bodies() {
+fn props_stand_in_path_zones() {
     use libretrv_content::blueprint::{Blueprint, BlueprintEntity, Colour, Voxel};
     let voxel = |pos: [i32; 3], block_type: u16| Voxel {
         pos,
@@ -3920,7 +3914,7 @@ fn fold(digest: &mut u64, bytes: &[u8]) {
     fnv(digest, bytes);
 }
 
-/// The worlds [`the_ground_gives_what_it_gave_before_its_memos`] reads, each made anew: one of
+/// The worlds [`ground_unchanged_by_memos`] reads, each made anew: one of
 /// every kind of thing the ground holds (decorations, props, dungeons, lots, shrines), one of
 /// other biomes and one bare.
 fn pinned_worlds() -> Vec<AdventureGround> {
@@ -4053,16 +4047,16 @@ fn column_digest(g: &AdventureGround, origin: [i32; 2]) -> u64 {
     digest
 }
 
-/// The pins of [`the_ground_gives_what_it_gave_before_its_memos`], one line per pinned world.
+/// The pins of [`ground_unchanged_by_memos`], one line per pinned world.
 const GROUND_PINS: &str = concat!(
     env!("CARGO_MANIFEST_DIR"),
     "/tests/fixtures/ground_pins.txt"
 );
 
 #[test]
-fn the_ground_gives_what_it_gave_before_its_memos() {
-    // The reads alone, then the columns, then the reads again after the columns were made: the
-    // memos never change a value, and the ground gives what its pins hold (TRV_REPIN=1 rewrites
+fn ground_unchanged_by_memos() {
+    // The reads alone, then the columns, then the reads again after the columns were made. The
+    // memos never change a value. The ground gives what its pins hold (TRV_REPIN=1 rewrites
     // them after a change meant to change the ground).
     let names = ["novice-t0-s31", "uber4-t7-s11", "longshade-t15-sdeadbeef"];
     let mut got = Vec::new();

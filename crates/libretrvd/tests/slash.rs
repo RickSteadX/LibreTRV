@@ -1,9 +1,10 @@
-//! The server's slash commands end to end (crate::slash, crate::chat): the chat's autocomplete
-//! gets the server's names on request, a whisper reaches its addressee and comes back to the
-//! sender as "To:" its addressee, `/r` answers it, `/s` speaks on the say channel,
-//! `apropos_server` answers with its matches and an unknown command with a line, on the world
-//! connection; `/dnd` refuses whispers, `/chatlist` lists a channel and `/hide` takes a player
-//! out of both, on the AS; a GM's `clear<tab>inventorynoconfirm` is an admin's.
+//! The server's slash commands end to end (crate::slash, crate::chat). These run on the world
+//! connection: the chat's autocomplete gets the server's names on request, and a whisper
+//! reaches its addressee. It comes back to the sender as "To:" its addressee, and `/r` answers
+//! it. `/s` speaks on the say channel. `apropos_server` answers with its matches and an
+//! unknown command with a line. On the AS, `/dnd` refuses whispers, `/chatlist` lists a
+//! channel and `/hide` takes a player out of both. A GM's `clear<tab>inventorynoconfirm` is an
+//! admin's.
 
 mod support;
 
@@ -109,7 +110,7 @@ fn owned(
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn the_server_lists_its_commands_and_answers_whispers_replies_and_say() {
+async fn lists_commands_and_answers_say() {
     // Alpha, the first account, is a chat admin.
     let harness = Harness::start_with(Options {
         chat_accounts: vec![1],

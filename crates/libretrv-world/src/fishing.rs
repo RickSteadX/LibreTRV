@@ -1,77 +1,6 @@
-//! Fishing: the cast and its resets, the catch the server draws, the bite clock both sides compute
-//! and the liquid check of a cast. The tables are the install's ([`FishingBook`]); what the files
-//! lack is data/fishing.yaml ([`FishingData`]). No code here names a fish.
-//!
-//! The cast ([`Cast`]; states 1 casting, 2 fishing, 3 reeling, FACT `KFishingState`), as trvd
-//! hands its inputs over ([`FishInput`], [`crate::Registry::fish`]):
-//!
-//! - A begin of the bar's slot-27 pole by a live player in a hub or an adventure world (FACT: never
-//!   type 11, `FUN_1406d4f20`) casts: state 1, which the others see as 0x202 f0 (the owner's client
-//!   skips its own, FACT flag 0xA1). Else `CancelInteractionRPC` and `CancelFishing` to the owner.
-//! - Its `SetAimDirection` throws the pole's projectile from the eye along normalize(aim + 0.4 up)
-//!   at the pole's speed and gravity (FACT `FUN_1406d54f0`, `FUN_1406d5900`), told to every player
-//!   present, the owner too (OBSERVED). Liquids stop it; its impact is the pole's explosion
-//!   (0x146).
-//! - The explosion's 0x204 asks for a liquid at its first tick (`Lure`): the first cell of its 0.1
-//!   box whose liquid tag a pole the account owns carries, a pool by the cell beneath it (FACT
-//!   `FUN_1406d7790`, `FUN_1406d3800`), bears the bobber on the liquid's top with 0x206 f8 to f11:
-//!   two seeds ([`Instance::bobber_seeds`]) and the held bait's speed row, 0 without, times the
-//!   day's and the Patron's factor (FACT `FUN_1406d7360`, [`FishingData::bite_factor`]). `SpawnedLure` goes to every player present ahead of state 2 (OBSERVED), and
-//!   the cast keeps t0 and the [`bite_window`]. No liquid: a server reset.
-//! - A begin in state 2 reels, caught when it falls inside the window (FACT `FUN_1406d4750`);
-//!   `SetClientCasting (false)` in state 2 or 3 marks the reel the client's own. The reel's end
-//!   with that mark is the client's own reset, no `CancelFishing`; without it, a server reset. A
-//!   caught, marked reel lands its catch at its end, or at the server reset after `reel_end_s`
-//!   (`Registry::land_catches`): the item drops for its fisher at the fished cell's centre as any
-//!   loot does (OBSERVED: kind 92, tossed up, in the end frame), the bait loses a use (no message
-//!   tells the uses), `SpawnedLoot` of the item's rarity goes to the fisher (FACT `FUN_1406d43e0`)
-//!   and `ItemsFished` counts one, a boot too (FACT "Catch Fish (or Boots!)"). Rares follow the
-//!   place: the fished cell's biome in an adventure world, else the world's kind.
-//!   `SetClientCasting (true)` in any state but 1, or `false` in 0 or 1, is a mismatch (FACT
-//!   `FUN_1406d5cb0`; ours for false in 1): a server reset, `CancelFishing` alone in state 0. The
-//!   begin may come ahead of its `SetClientCasting`; either order reels.
-//! - A server reset ends every other way a cast goes (`Instance::tick_fishing`): a begin in state
-//!   1, an end of another interaction in state 2 (the client's move or underwater cancel, FACT
-//!   `FUN_1406d4880`), the window's end, `cast_most_s` in state 1, `reel_end_s` in state 3, moving
-//!   `move_cancel` across from the cast spot, death, a bobber gone, and the bar's pole changing
-//!   (FACT 0x202 slot 34). It sends in one frame `CancelFishing` to the owner, then the others
-//!   (OBSERVED), the others' state 0, and the projectile's, explosion's and bobber's removals. The
-//!   owner's client resets only at `CancelFishing` or its own end (FACT), so it must never hold a
-//!   bobber that is gone (docs/research/client-crashes.md). A hit's own `CancelFishing` resets its
-//!   client. A leave takes the entities with the player. Each cast ends once.
-//! - At 1 and 0 every player present is told the state: the pole hangs at the rig's `AP_pole` and
-//!   the weapon is hidden until the reset (FACT `FUN_1406d36c0`, `FUN_1406d3b20`; OBSERVED), which
-//!   trvd draws from [`Registry::fishing_pole`]. After the reset's state 0 the others are told
-//!   `WORLD_AREA_TAG {0: "FishingPoolGroup"}` (OBSERVED S1; the owner's UNKNOWN, ours none). The
-//!   cast's 0x24 `{0: 16}` is not sent.
-//! - Each world's FishingService f0, the chance a lure nibbles before its bite (FACT
-//!   `FUN_1406d6f70`), starts at 0 and rises every `nibble.every_s` by a step drawn in `step`, up
-//!   to 1 (OBSERVED aw, na; [`Instance::nibble`]); every player present is told each rise.
-//!
-//! - The client predicts the cast, the bite and every animation, and holds no catch table: the
-//!   catch, its loot and the bait's uses are the server's (FACT, 0x202's catch slots are empty).
-//! - A cast fishes a cell whose liquid tag a pole the player owns carries in its 0xD4 tags, a
-//!   pool's cell by the cell beneath it (FACT `FUN_1406d3800`, `FUN_140583800`): [`pole_fishes`].
-//! - The bite starts at t0 + u(f8) × (f11 − f10) + f10 and its window ends u(f9) + 3 s later, 0.5 s
-//!   more on the authority, u one xorshift128 step from the seed (FACT `FUN_1406d6b20`,
-//!   `FUN_1406d7080`, `FUN_140554670`): [`bite_window`].
-//! - A catch is drawn by liquid, pool, bait and place ([`Instance::draw_catch`]): without a bait a
-//!   boot (FACT, the tutorial's text), with one the boot at data/fishing.yaml's odds (WIKI); then a
-//!   rarity by the pool's or the bait's `fishingraritydata` row, a fish among the liquid's
-//!   candidates of that rarity (the open list's rares by data/fishing.yaml's `rares` rows: the
-//!   rod, the place and the fished cell's height; a pool's only its family's, a pools rod's own
-//!   instead; a rod's tagged fish never with another pole), a size class by the bait's `fishtrophydata` row and a weight in that class's slice
-//!   of the fish's band (INFERRED, `fishweightdata` field 0 the classes' shares; WIKI trophies the
-//!   heaviest).
-//! - A fishing pool (kind 179) is a placed pool item's cell, which carries the item's 0x64 body to
-//!   the client (INFERRED; [`crate::BlockCatalog::with_bodies`]). A catch there draws by that body
-//!   (FACT): its liquid (field 7), its rarity row (field 8) and its family's fish. Its count, drawn
-//!   in field 0 at its first catch and never saved, drops by one a catch, and at 0 the cell becomes
-//!   its liquid as a world edit (`Instance::fish_pool`; INFERRED from `KFishingEvent`
-//!   PoolDeactivated). UNKNOWN: the real client's cast list has no 179, so whether it casts at a
-//!   pool at all is unsettled; trvd takes the cast.
-//! - A flowed cell ([`crate::flow`]) is fished as its still liquid: the lure and the catch read the
-//!   cell the client is shown.
+//! Fishing: the cast and its resets, the catch the server draws, the bite clock both sides compute,
+//! and the liquid check of a cast. The tables come from the install ([`FishingBook`]), and
+//! data/fishing.yaml supplies what the files lack ([`FishingData`]). No code here names a fish.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -94,16 +23,16 @@ use crate::inventory::{FishData, ItemData};
 use crate::loot::{ItemStack, LootDrop};
 use crate::registry::{Act, Registry};
 
-/// The fishing pool's block kind, `fishingpool` (FACT `FUN_14056eca0`).
+/// The fishing pool's block kind, `fishingpool` (`FUN_14056eca0`).
 pub const FISHING_POOL: u16 = 179;
 
-/// What the authority adds to the bite window's end (FACT `FUN_1406d7080`).
+/// What the authority adds to the bite window's end (`FUN_1406d7080`).
 const AUTHORITY_GRACE: f64 = 0.5;
 
-/// The seed value that tells the authority to pick one (FACT `FUN_1406d7360`).
+/// The seed value that tells the authority to pick one (`FUN_1406d7360`).
 const PICK_ONE: i32 = i32::MAX;
 
-/// The version of every fish caught now (FACT `FUN_1405d8360`).
+/// The version of every fish caught now (`FUN_1405d8360`).
 const VERSION: u32 = 1;
 
 /// data/fishing.yaml, read and checked ([`crate::data::Data::fishing`]).
@@ -120,13 +49,13 @@ pub struct FishingData {
     daily: Daily,
     nets: Nets,
     nibble: Nibble,
-    /// The pole every player owns (ours, until Saltwater Sam's store is served).
+    /// The pole every player owns (until Saltwater Sam's store is served).
     pub starter_pole: String,
-    /// How long a cast may go without a lure before it is reset, in seconds (ours).
+    /// How long a cast may go without a lure before it is reset, in seconds.
     pub cast_most_s: f32,
-    /// How long after a reel with no end its catch lands, in seconds (ours).
+    /// How long after a reel with no end its catch lands, in seconds.
     pub reel_end_s: f32,
-    /// How far across (x and z) from its cast spot a fisher's reported position may go (ours).
+    /// How far across (x and z) from its cast spot a fisher's reported position may go.
     pub move_cancel: f32,
     bite: Bite,
 }
@@ -169,7 +98,7 @@ struct Waits {
     _src: String,
 }
 
-/// A pole's own catches, data/fishing.yaml's `rods` (module docs).
+/// A pole's own catches, data/fishing.yaml's `rods`.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Rod {
@@ -178,7 +107,7 @@ struct Rod {
     pools: bool,
 }
 
-/// A row of data/fishing.yaml's `rares` (module docs).
+/// A row of data/fishing.yaml's `rares`.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct RareRow {
@@ -255,13 +184,6 @@ struct FishingFile {
 
 impl FishingData {
     /// Reads and checks data/fishing.yaml's `text`.
-    ///
-    /// # Errors
-    ///
-    /// A [`DataError`] naming fishing.yaml: a text that does not parse, odds out of 0 to 1, a time
-    /// or a bite factor not above 0, a bite or daily day out of 0 to 6, a rares list of no liquid
-    /// of `liquids`, empty, or whose last row is not open to every cast, a row of no fish, a honey
-    /// kind not in `liquids`, a nibble step out of 0 to 1, no net fish, or no `src`.
     pub(crate) fn parse(text: &str) -> Result<Self, DataError> {
         let fault = |what: String| DataError(format!("fishing.yaml: {what}"));
         let file: FishingFile = serde_norway::from_str(text).map_err(|e| fault(e.to_string()))?;
@@ -375,10 +297,7 @@ impl FishingData {
     }
 
     /// What the bite range of a cast on `weekday` (Monday 0) is multiplied by, a Patron's for
-    /// `patron`: the day's factor `v` (1 on a day the file leaves out), for a Patron `(v − 1) × p
-    /// + 1` where `v` is 1 or more and `v / p` where it is less, `p` the Patron's (FACT
-    /// `FUN_140663b80`, the Daily Bonus's `fishing` modifier, through `FUN_1406d7360`; the values
-    /// are data/fishing.yaml's `bite`).
+    /// `patron`: the day's factor `v` (1 on a day the file leaves out), for a Patron `(v - 1) * p
     #[must_use]
     pub fn bite_factor(&self, weekday: i64, patron: bool) -> f32 {
         let day = self.bite.days.get(&weekday).copied().unwrap_or(1.0);
@@ -472,7 +391,7 @@ impl FishingData {
     }
 
     /// The open-liquid rares of `liquid` for a cast opening `rod` at `place` and `height`: the fish
-    /// of the first row that holds and names one `drawn` holds (module docs); `None`, every rare,
+    /// of the first row that holds and names one `drawn` holds; `None`, every rare,
     /// when the data has no row for the liquid.
     fn rares_here(
         &self,
@@ -521,7 +440,7 @@ pub struct Catch<'a> {
     pub pole: Option<&'a str>,
 }
 
-/// The catch of `catch` (module docs): the junk item, or a fish with its weight, size class and
+/// The catch of `catch`: the junk item, or a fish with its weight, size class and
 /// version 1.
 pub(crate) fn draw(
     book: &FishingBook,
@@ -544,7 +463,7 @@ pub(crate) fn draw(
     }
     let rarity_key = pool.map_or(catch.bait.map_or(0, |bait| bait.rarity), |(_, p)| p.rarity);
     let rarity = share(row(&book.rarities, rarity_key), dice.unit());
-    // The drawn rarity, else the ones below it, else those above (ours).
+    // The drawn rarity, else the ones below it, else those above.
     let rarities = [
         item_rarity::COMMON,
         item_rarity::UNCOMMON,
@@ -618,10 +537,11 @@ fn fish_of(
     Some(ItemStack::new(path.clone(), 1).with_data(ItemData::Fish(fish)))
 }
 
-/// The fish a catch of `liquid` may be among: the liquid's open list, or for a pool every fish of
-/// either list carrying `pool_<liquid>` and its family's species tags; drawable ones only, on the
-/// open list the rares of `catch`'s row alone ([`FishingData::rares_here`]), and in a pool cast
-/// with a rod of pools its fish as the rares where it has some.
+/// The fish a catch of `liquid` may be among. It is the liquid's open list, or for a pool every
+/// fish of either list carrying `pool_<liquid>` and its family's species tags. Only drawable ones
+/// count. On the open list the rares are those of `catch`'s row alone
+/// ([`FishingData::rares_here`]). In a pool cast with a rod of pools, its fish are the rares
+/// where it has some.
 fn candidates<'b>(
     book: &'b FishingBook,
     data: &FishingData,
@@ -695,7 +615,7 @@ fn share(shares: &[f32], unit: f32) -> usize {
 }
 
 /// A fish of size class `class`'s weight in hundredths of a pound: `unit` across its class's slice
-/// of its size's band (module docs).
+/// of its size's band.
 fn weight(book: &FishingBook, fish: &Fish, class: usize, unit: f32) -> i32 {
     let band = (book.weights.get(&fish.size)).or_else(|| book.weights.get(&0));
     let [least, most] = band.copied().unwrap_or_default();
@@ -717,7 +637,7 @@ fn slice(shares: &[f32], class: usize) -> (f64, f64) {
 }
 
 /// The catch data of the fish `path` given rather than caught (an admin's grant): version 1,
-/// so it is not "Fermented", no trophy, and the middle of its size's band (ours); `None` for an
+/// so it is not "Fermented", no trophy, and the middle of its size's band; `None` for an
 /// item `book` holds no fish of.
 #[must_use]
 pub fn given(book: &FishingBook, path: &str) -> Option<FishData> {
@@ -732,7 +652,7 @@ pub fn given(book: &FishingBook, path: &str) -> Option<FishData> {
 }
 
 /// Whether a player owning the poles `owned` may fish `cell`: a pole of them carries the liquid
-/// tag of the cell, of `beneath` for a pool (module docs).
+/// tag of the cell, of `beneath` for a pool.
 pub fn pole_fishes<'a>(
     book: &FishingBook,
     data: &FishingData,
@@ -753,8 +673,8 @@ pub fn pole_fishes<'a>(
 }
 
 /// The bite window of a bobber laid at `t0` (seconds) with the seeds `f8`, `f9` and the range
-/// `f10`..`f11`: its start and the authority's end, which holds the 0.5 s grace; the client's own
-/// end is 0.5 s sooner (FACT, the exe's arithmetic in `f32`, module docs).
+/// `f10`..`f11`. It gives its start and the authority's end, which holds the 0.5 s grace. The
+/// client's own end is 0.5 s sooner (the exe's arithmetic in `f32`).
 #[must_use]
 pub fn bite_window(t0: f64, f8: i32, f9: i32, f10: f32, f11: f32) -> (f64, f64) {
     let start = unit_of(f8) * (f11 - f10) + f10;
@@ -763,7 +683,7 @@ pub fn bite_window(t0: f64, f8: i32, f9: i32, f10: f32, f11: f32) -> (f64, f64) 
     (start, end)
 }
 
-/// The exe's one xorshift128 step from `seed` as a unit in `(0, 1)` (FACT `FUN_140554670`,
+/// The exe's one xorshift128 step from `seed` as a unit in `(0, 1)` (`FUN_140554670`,
 /// `FUN_1405546b0`).
 fn unit_of(seed: i32) -> f32 {
     let (x, w) = (123_456_789_u32, seed as u32);
@@ -786,47 +706,46 @@ pub(crate) fn bobber_seeds(dice: &mut Dice) -> (i32, i32) {
 }
 
 impl Instance {
-    /// The catch of `catch` by this world's content and dice (module docs).
+    /// The catch of `catch` by this world's content and dice.
     pub fn draw_catch(&mut self, catch: &Catch<'_>) -> ItemStack {
         let content = Arc::clone(self.content());
         let data = content.data.fishing();
         draw(&content.fishing, data, catch, &mut self.sim.dice)
     }
 
-    /// A new bobber's seeds from this world's dice: drawn over all 32 bits, never 0x7FFFFFFF
-    /// (module docs).
+    /// A new bobber's seeds from this world's dice: drawn over all 32 bits, never 0x7FFFFFFF.
     pub fn bobber_seeds(&mut self) -> (i32, i32) {
         bobber_seeds(&mut self.sim.dice)
     }
 }
 
-/// The bar's slot type of a fishing pole (FACT, 0x82 f0 27 on all 24 poles).
+/// The bar's slot type of a fishing pole (0x82 f0 27 on all 24 poles).
 pub const POLE_SLOT: i64 = slot_type::FISHING_POLE;
 
 /// A still liquid cell's data bit that makes its box whole, and a flowing one's that says it
-/// falls (FACT `FUN_140585670`).
+/// falls (`FUN_140585670`).
 const FULL: u32 = 0x10;
 
-/// A pole projectile's collision mask, the blocks alone, as the authority sets it (FACT
-/// `FUN_1406d54f0`: 0xAE f6 1).
+/// A pole projectile's collision mask, the blocks alone, as the authority sets it
+/// (`FUN_1406d54f0`: 0xAE f6 1).
 const CAST_MASK: i64 = 1;
 
-/// How much of the up direction the aim takes before it is made a unit (FACT `FUN_1406d5900`).
+/// How much of the up direction the aim takes before it is made a unit (`FUN_1406d5900`).
 const CAST_LIFT: f32 = 0.4;
 
-/// The half-side of the box about a pole explosion the authority probes for a liquid (FACT
-/// `FUN_1406d7790`: a 0.1 box).
+/// The half-side of the box about a pole explosion the authority probes for a liquid
+/// (`FUN_1406d7790`: a 0.1 box).
 const PROBE_HALF: f32 = 0.05;
 
-/// How far above its liquid's top a bobber floats (OBSERVED: water's cell + 0.501).
+/// How far above its liquid's top a bobber floats (water's cell + 0.501).
 const FLOAT: f32 = 0.001;
 
 /// A pole's projectile or bobber, as its spawn carries it ([`crate::ability_entities::AbilityEntityView`]).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum FishingSpawn {
-    /// A pole's projectile, which liquids stop (INFERRED: the authority's group 0x1040 holds the
-    /// bit the liquids' flags 0x1001 do, FACT `FUN_1406d54f0`): its pole's 0x200 f4 as its
-    /// gravity, 0x2E f3.
+    /// A pole's projectile, which liquids stop: the authority's group 0x1040 shares a bit with
+    /// the liquids' flags 0x1001 (`FUN_1406d54f0`). Its gravity, 0x2E f3, is its pole's 0x200
+    /// f4.
     Projectile {
         /// Its gravity, in blocks per second squared.
         gravity: f32,
@@ -841,7 +760,7 @@ pub enum FishingSpawn {
     },
 }
 
-/// A reel that landed a catch (module docs): its fisher and the cell its bobber floated on, which
+/// A reel that landed a catch: its fisher and the cell its bobber floated on, which
 /// [`Registry::land_catches`] draws from and drops at.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Landed {
@@ -851,7 +770,7 @@ pub(crate) struct Landed {
     pub(crate) pole: Option<String>,
 }
 
-/// A fished pool cell's catches left before it empties (module docs): drawn in its body's field 0
+/// A fished pool cell's catches left before it empties: drawn in its body's field 0
 /// at its first catch, for the pool item `pool` (another pool's cell there draws anew).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct PoolLeft {
@@ -859,7 +778,7 @@ pub(crate) struct PoolLeft {
     left: i64,
 }
 
-/// A pole explosion's ask (module docs): its fisher, itself and where it stands.
+/// A pole explosion's ask: its fisher, itself and where it stands.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Lure {
     pub(crate) fisher: SessionId,
@@ -867,7 +786,7 @@ pub(crate) struct Lure {
     pub(crate) at: [f32; 3],
 }
 
-/// What trvd hands the fishing of a player (module docs).
+/// What trvd hands the fishing of a player.
 #[derive(Clone, Debug, PartialEq)]
 pub enum FishInput {
     /// `BeginOrQueueInteraction` of the bar's slot-27 pole, which trvd checked.
@@ -879,7 +798,7 @@ pub enum FishInput {
         /// The pole's prefab key (`collections/fishing/basic_pole`).
         pole: String,
         /// The poles its account owns, which trvd fills in: their liquids are what it fishes
-        /// (FACT `FUN_1406d3800`).
+        /// (`FUN_1406d3800`).
         owned: Vec<String>,
         /// What the bite range is multiplied by, which trvd fills in: the day's and the
         /// player's Patron's ([`FishingData::bite_factor`]).
@@ -890,13 +809,10 @@ pub enum FishInput {
     /// The item RPC `SetAimDirection (vec3f aim)` on 0x200 (256).
     Aim([f32; 3]),
     /// `EndOrQueueInteraction` of a pole's begin.
-    End {
-        /// Its counter.
-        counter: i64,
-    },
+    End { counter: i64 },
 }
 
-/// `KFishingState` but none (FACT `0x141358580`).
+/// `KFishingState` but none (`0x141358580`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CastState {
     /// 1: the pole is out, the projectile not yet a bobber.
@@ -907,10 +823,9 @@ pub enum CastState {
     Reeling = 3,
 }
 
-/// A player's cast (module docs), from its begin to its one reset.
+/// A player's cast, from its begin to its one reset.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Cast {
-    /// Its state.
     pub state: CastState,
     /// The pole's prefab key.
     pub pole: String,
@@ -922,7 +837,6 @@ pub struct Cast {
     counter: i64,
     /// Where the fisher stood at the begin.
     spot: [f32; 3],
-    /// When it began.
     began: Instant,
     /// The pole's projectile, once born.
     pub projectile: Option<EntityId>,
@@ -946,7 +860,7 @@ pub struct Cast {
     pub(crate) hit: bool,
 }
 
-/// How a cast ends (module docs).
+/// How a cast ends.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Ended {
     /// The server ends it: `CancelFishing` to its owner first.
@@ -961,7 +875,7 @@ enum Ended {
 }
 
 impl Instance {
-    /// `input` of `session`'s player's fishing at `now` (module docs): what the owner and the
+    /// `input` of `session`'s player's fishing at `now`: what the owner and the
     /// others are told; nothing for a player not here.
     pub(crate) fn fish_input(
         &mut self,
@@ -980,7 +894,7 @@ impl Instance {
         let state = self.cast_of(session).map(|cast| cast.state);
         let mismatch = |this: &mut Self| match state {
             Some(_) => this.end_cast(session, Ended::Server),
-            // The exe's own rule in state 0 (FACT `FUN_1406d5cb0`): nothing to take down.
+            // The exe's own rule in state 0 (`FUN_1406d5cb0`): nothing to take down.
             None => vec![Outgoing::new(
                 session,
                 WorldEvent::FishingCancelled { player: entity },
@@ -1002,7 +916,7 @@ impl Instance {
             (FishInput::Begin { counter, pole, .. }, Some(CastState::Fishing))
                 if self.cast_of(session).is_some_and(|cast| cast.pole == pole) =>
             {
-                // The reel, judged at its begin (FACT `FUN_1406d4750`, `FUN_1406d6f10`).
+                // The reel, judged at its begin (`FUN_1406d4750`, `FUN_1406d6f10`).
                 if let Some(cast) = self.cast_mut(session) {
                     let window = cast.window;
                     cast.caught = window.is_some_and(|(start, end)| start < now && now < end);
@@ -1011,7 +925,7 @@ impl Instance {
                 }
                 events.extend(self.tell_state(session, CastState::Reeling as i64));
             }
-            // A begin while casting cancels (FACT `FUN_1406d5df0`), as does one while reeling,
+            // A begin while casting cancels (`FUN_1406d5df0`), as does one while reeling,
             // or of another pole.
             (FishInput::Begin { .. }, Some(_)) => events.extend(mismatch(self)),
             (FishInput::Casting(true), Some(CastState::Casting)) => {}
@@ -1020,7 +934,7 @@ impl Instance {
                     cast.reeled_by_client = true;
                 }
             }
-            // FACT: true in any state but 1, false in state 0; ours: false in state 1.
+            // True in any state but 1, false in state 0; false in state 1.
             (FishInput::Casting(_), _) => events.extend(mismatch(self)),
             (FishInput::Aim(aim), Some(CastState::Casting)) => {
                 events.extend(self.throw_cast(session, aim, now));
@@ -1035,7 +949,7 @@ impl Instance {
                     .cast_of(session)
                     .is_some_and(|cast| cast.state == CastState::Reeling && cast.reeled_by_client);
                 // The cast's own end comes late, or the reel ends: the client resets itself
-                // (FACT `FUN_1406d59d0`) and a caught reel's catch lands.
+                // (`FUN_1406d59d0`) and a caught reel's catch lands.
                 if reeled {
                     events.extend(self.end_cast(session, Ended::Client));
                 } else if self
@@ -1046,7 +960,7 @@ impl Instance {
                 }
             }
             // An end of another begin while the bobber floats: the client ended by itself (its
-            // own move or underwater cancel, FACT `FUN_1406d4880`).
+            // own move or underwater cancel, `FUN_1406d4880`).
             (FishInput::End { .. }, Some(_)) => {
                 events.extend(self.end_cast(session, Ended::Server))
             }
@@ -1054,7 +968,7 @@ impl Instance {
         events
     }
 
-    /// The fishing's part of the tick at `now` (module docs): the pole explosions' asks, then each
+    /// The fishing's part of the tick at `now`: the pole explosions' asks, then each
     /// cast's timeouts and backstops.
     pub(crate) fn tick_fishing(&mut self, now: Instant) -> Vec<Outgoing> {
         let mut events = self.raise_nibble(now);
@@ -1119,13 +1033,13 @@ impl Instance {
         self.to_all(&WorldEvent::NibbleRose { chance: risen.0 })
     }
 
-    /// This world's nibble chance (module docs).
+    /// This world's nibble chance.
     #[must_use]
     pub fn nibble(&self) -> f32 {
         self.nibble.0
     }
 
-    /// `session`'s player's cast taken down by the server at once (module docs): its bar's pole
+    /// `session`'s player's cast taken down by the server at once: its bar's pole
     /// changed.
     pub(crate) fn stop_fishing(&mut self, session: SessionId) -> Vec<Outgoing> {
         self.end_cast(session, Ended::Server)
@@ -1140,9 +1054,9 @@ impl Instance {
     }
 
     /// The begin of a cast of `pole` by `session`'s player owning `owned`, its bite range times
-    /// `bite`, at `now`: refused with `CancelInteractionRPC` and `CancelFishing` to the owner
-    /// unless it lives in a hub or an adventure world (FACT: never type 11, `FUN_1406d4f20`) and
-    /// the pole is the install's; else state 1, which the others see.
+    /// `bite`, at `now`. It is refused with `CancelInteractionRPC` and `CancelFishing` to the
+    /// owner unless it lives in a hub or an adventure world (never type 11, `FUN_1406d4f20`).
+    /// The pole must also be the install's. Else it is state 1, which the others see.
     fn begin_cast(
         &mut self,
         session: SessionId,
@@ -1192,10 +1106,11 @@ impl Instance {
         self.tell_state(session, CastState::Casting as i64)
     }
 
-    /// The projectile of `session`'s cast thrown along `aim` at `now`, once (FACT
-    /// `FUN_1406d54f0`, `FUN_1406d5900`): from the eye as the engine's throws leave, along
-    /// normalize(aim + 0.4 up) at its pole's 0x200 f3, falling at its f4, the blocks its mask and
-    /// liquids stopping it. The engine flies it, and its impact is the pole's explosion (0x146).
+    /// The projectile of `session`'s cast thrown along `aim` at `now`, once (`FUN_1406d54f0`,
+    /// `FUN_1406d5900`). It leaves from the eye as the engine's throws leave, along
+    /// normalize(aim + 0.4 up) at its pole's 0x200 f3. It falls at its f4, and the blocks its
+    /// mask and liquids stop it. The engine flies it, and its impact is the pole's explosion
+    /// (0x146).
     fn throw_cast(&mut self, session: SessionId, aim: [f32; 3], now: Instant) -> Vec<Outgoing> {
         let content = Arc::clone(self.content());
         let Some(cast) = self
@@ -1235,11 +1150,10 @@ impl Instance {
         events
     }
 
-    /// A pole explosion's ask taken up at `now` (FACT `FUN_1406d7790`): the first cell of its 0.1
-    /// box whose liquid a pole of the fisher's owns fishes ([`pole_fishes`]) bears the bobber on
-    /// its top, with the bite seeds and the held bait's speed row (0 without, FACT
-    /// `FUN_1406d7360`), and `SpawnedLure` to the owner; none resets the cast. Nothing for a
-    /// fisher no longer casting (its explosion goes by itself).
+    /// A pole explosion's ask taken up at `now` (`FUN_1406d7790`). The first cell of its 0.1 box
+    /// whose liquid a pole of the fisher's owns fishes ([`pole_fishes`]) bears the bobber on its
+    /// top. It comes with the bite seeds and the held bait's speed row (0 without,
+    /// `FUN_1406d7360`), and `SpawnedLure` to the owner. With none, the cast resets.
     fn land_lure(&mut self, lure: &Lure, now: Instant) -> Vec<Outgoing> {
         let session = lure.fisher;
         let content = Arc::clone(self.content());
@@ -1268,7 +1182,7 @@ impl Instance {
         let speed = bait.map_or(0, |bait| bait.speed);
         let range = content.fishing.speeds.get(&speed).copied();
         // The day's and the Patron's factor, on both ends of the range it sends and judges by
-        // (FACT `FUN_1406d7360`).
+        // (`FUN_1406d7360`).
         let range = range
             .unwrap_or(pole.bobber_fields.1)
             .map(|secs| secs * bite);
@@ -1297,8 +1211,8 @@ impl Instance {
             cast.window = Some((after(start), after(end)));
         }
         debug!(%session, bite_s = start, window_end_s = end, "a bobber floats");
-        // To every player present, ahead of the state (OBSERVED; a copy takes it in state 1 alone,
-        // FACT `FUN_1406d4640`).
+        // To every player present, ahead of the state (a copy takes it in state 1 alone,
+        // `FUN_1406d4640`).
         let spawned = WorldEvent::LureSpawned {
             player: entity,
             lure: bobber,
@@ -1309,7 +1223,7 @@ impl Instance {
     }
 
     /// The first cell of the 0.1 box about `at` whose liquid a pole of `owned` fishes, with its
-    /// cell, the box's own cell first (module docs).
+    /// cell, the box's own cell first.
     fn lure_cell(&self, owned: &[String], at: [f32; 3]) -> Option<(BlockPos, Cell)> {
         let content = self.content();
         let open = self.is_open();
@@ -1349,11 +1263,10 @@ impl Instance {
         })
     }
 
-    /// The one reset of `session`'s cast (module docs): `CancelFishing` to its owner first, then to
-    /// the others, when the server ends it, then the others' state 0, then its projectile,
-    /// explosion and bobber gone; a reel caught in the window and marked the client's own, at its
-    /// end or past `reel_end_s`, leaves its catch to land ([`Landed`]).
-    /// Nothing for a player not casting, so a cast ends once.
+    /// The one reset of `session`'s cast. `CancelFishing` goes to its owner first, then to the
+    /// others, when the server ends it. Then the others' state 0, then its projectile, explosion
+    /// and bobber gone. A reel caught in the window and marked the client's own, at its end or
+    /// past `reel_end_s`, leaves its catch to land ([`Landed`]).
     fn end_cast(&mut self, session: SessionId, ended: Ended) -> Vec<Outgoing> {
         let Some(player) = self.player_mut(session) else {
             return Vec::new();
@@ -1373,7 +1286,7 @@ impl Instance {
         }
         let mut events = Vec::new();
         if matches!(ended, Ended::Server | Ended::Late) {
-            // The owner first, then every other present, as the official timeout's (OBSERVED) and a
+            // The owner first, then every other present, as the official timeout's and a
             // hit's (`PlayerHurt`) go.
             let cancel = WorldEvent::FishingCancelled { player: entity };
             let others = self.sessions().filter(|&to| to != session);
@@ -1396,7 +1309,7 @@ impl Instance {
     }
 
     /// `session`'s player's fishing state `state` to every player present, the owner first:
-    /// trvd sends it to the others alone (module docs) and follows the pole in the hand by the
+    /// trvd sends it to the others alone and follows the pole in the hand by the
     /// owner's.
     fn tell_state(&self, session: SessionId, state: i64) -> Vec<Outgoing> {
         let Some(player) = self.player_state(session) else {
@@ -1412,7 +1325,7 @@ impl Instance {
 }
 
 impl Instance {
-    /// The catch of `landed` drawn at `now` (module docs): the item and where it drops, the centre
+    /// The catch of `landed` drawn at `now`: the item and where it drops, the centre
     /// of the fished cell; `None` for a fisher no longer here. A pool's cell draws by its body
     /// ([`Instance::pool_at`]).
     fn draw_landed(
@@ -1436,7 +1349,7 @@ impl Instance {
         };
         let stack = self.draw_catch(&catch);
         let mut items = Vec::new();
-        // A boot fires nothing (ours: the procs' Caught is a fish's, so no bait no Marks).
+        // A boot fires nothing (the procs' Caught is a fish's, so no bait no Marks).
         let fish = self.content().fishing.fish(&stack.prefab).is_some();
         if let Some(angler) = angler.filter(|_| fish) {
             let heard = (crate::angler::CAUGHT, stack.prefab.as_str());
@@ -1514,10 +1427,8 @@ impl Instance {
         self.content().fishing.pool(path).map(|_| prefab_key(path))
     }
 
-    /// One catch off the pool at `pos` fished by `session`'s player (module docs): its count drawn
+    /// One catch off the pool at `pos` fished by `session`'s player: its count drawn
     /// in its body's field 0 at its first catch, and at 0 the cell becomes its body's liquid (field
-    /// 7) as a world edit under the fisher's permit. Where the fisher may not edit, the pool stays
-    /// and draws its count anew. Nothing for a cell that is no pool.
     pub(crate) fn fish_pool(
         &mut self,
         session: SessionId,
@@ -1629,8 +1540,8 @@ impl Instance {
 }
 
 /// A nibble chance and its next rise, `(chance, next)`, raised as far as `now` by `(every, [least,
-/// most])` ([`FishingData::nibble_step`]): a step drawn evenly from `dice` for each period passed,
-/// up to 1; the first rise one period after the first look.
+/// most])` ([`FishingData::nibble_step`]). A step is drawn evenly from `dice` for each period
+/// passed, up to 1. The first rise comes one period after the first look.
 fn nibble_at(
     (mut chance, next): (f32, Option<Instant>),
     now: Instant,
@@ -1645,9 +1556,9 @@ fn nibble_at(
     (chance, Some(next))
 }
 
-/// The height of `cell`'s liquid above its bottom (FACT `FUN_14055cb20`, `FUN_140585630`): whole
-/// when it is full or falls, a flowing level's sixteenths, else still water's half (INFERRED for
-/// the other still kinds and a pool).
+/// The height of `cell`'s liquid above its bottom (`FUN_14055cb20`, `FUN_140585630`): whole when
+/// it's full or falls, a flowing level's sixteenths, else still water's half. The half for the
+/// other still kinds and a pool is a guess.
 fn liquid_top(liquids: &crate::flow::Liquids, cell: Cell) -> f32 {
     if cell.data & FULL != 0 && cell.kind != FISHING_POOL {
         return 1.0;
@@ -1671,7 +1582,7 @@ fn born(events: &[Outgoing], prefab: &str) -> Option<EntityId> {
 }
 
 impl Registry {
-    /// `input` of `session`'s player's fishing at `now` (`Instance::fish_input`, module docs),
+    /// `input` of `session`'s player's fishing at `now` (`Instance::fish_input`),
     /// then the catch its reel's end landed (`Registry::land_catches`); nothing for a player in
     /// no world.
     pub fn fish(&mut self, session: SessionId, input: FishInput, now: Instant) -> Vec<Outgoing> {
@@ -1686,7 +1597,7 @@ impl Registry {
         events
     }
 
-    /// The catches the reels of `world` landed, at `now` (module docs). A drop that fails is logged
+    /// The catches the reels of `world` landed, at `now`. A drop that fails is logged
     /// and pays nothing.
     pub(crate) fn land_catches(&mut self, world: WorldId, now: Instant) -> Vec<Outgoing> {
         let mut events = self.land_nets(world, now);
@@ -1741,7 +1652,7 @@ impl Registry {
         events
     }
 
-    /// `session`'s player's cast taken down at once, `CancelFishing` first (module docs): its bar's
+    /// `session`'s player's cast taken down at once, `CancelFishing` first: its bar's
     /// pole changed. Nothing for one not casting.
     pub fn stop_fishing(&mut self, session: SessionId) -> Vec<Outgoing> {
         self.located_mut(session)
@@ -1859,7 +1770,7 @@ mod tests {
     }
 
     #[test]
-    fn a_catch_draws_from_its_liquid_and_bait() {
+    fn catch_draws_by_liquid_bait() {
         let (book, data) = (book(), data());
         let mut dice = Dice::default();
         let lure = Bait {
@@ -2006,12 +1917,12 @@ mod tests {
         assert!(!fishes(&basic, cell(FISHING_POOL, 0), cell(67, 0)));
     }
 
-    /// A rod opens its own catches: the enchanted rods' rares by height and place where a row
-    /// names them, the crab rod's in a pool alone, never with a plain pole; the open rares follow
-    /// the rows by place and height; the bird rod's junk is its own; the daily splitter answers on
-    /// its days; a world's nibble chance rises a step each period, up to 1.
+    /// A rod opens its own catches. The enchanted rods' rares go by height and place where a row
+    /// names them. The crab rod's come in a pool alone, never with a plain pole. The open rares
+    /// follow the rows by place and height. The bird rod's junk is its own. The daily splitter
+    /// answers on its days. A world's nibble chance rises a step each period, up to 1.
     #[test]
-    fn a_rod_opens_its_own_catches_and_the_rares_follow_place_and_height() {
+    fn rod_catches_and_placed_rares() {
         let (mut book, data) = (book(), data());
         let fish = |tags: &[&str]| Fish {
             rarity: item_rarity::RARE,

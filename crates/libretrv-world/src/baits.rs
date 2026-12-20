@@ -1,32 +1,6 @@
-//! Fishing bait: a consumable (0x31C) whose use spawns a bait
-//! effect, one holding 0x7F2 ([`bait`]), on 103-457 the Lure's `effects/fishingbait/bait_default`:
-//! 7,200 s, 100 uses, rarity key 0, trophy key 0, speed key 3 (FACT, the install). Without one a
-//! catch is a boot (FACT, the tutorial's text; `crate::fishing`).
-//!
-//! A use ([`Registry::use_bait`]) takes one of the stack, ends the bait its player holds (a bait
-//! replaces a bait: FACT, the consumables' exclusive group `fishingbait`, which every bait effect
-//! carries) and puts the new effect on, cast by itself as an applier's. The effect is held for its
-//! base's time with nothing run: 0x7F2 is read as [`EffectDetail::Other`], and the client shows its
-//! icon (s0 f16) from the add. A tier-3 bait (`rarity_03`, `speed_03`, `trophy_03`) spawns a 0x5C
-//! instead, whose list names four variants of its bait, each with a 0x1DE over the tags
-//! `trophy_bait_recipe_04_tag` and `_05_tag` that exactly one meets (FACT the install,
-//! `bait_trophy_03_splitter`); the effects engine puts that one on, the tags those of the player's
-//! worn Depths upgrades (`crate::effects`' `Tags`). A catch may give uses back by the bait's own
-//! bonus ([`libretrv_content::tables::BaitBonus`], `Registry::bait_restore`): the uses its field
-//! 3 names, at its chance, its cooldown apart, while the fisher's Depths give its tag (Better
-//! Lures' `bonus_bait_proc_tag`), never past the bait's uses. The player keeps [`HeldBait`]: the keys and uses of the bait
-//! that went on, from the install's [`libretrv_content::tables::FishingBook`], and when it ends. It ends at its last use (the reel's),
-//! at its end, or at logout (WIKI: the regular Lure lasts until disconnect; ours for the others):
-//! the host keeps it across world changes within one login ([`Registry::kept_bait`],
-//! [`Registry::resume_bait`]), and a respawn puts back what the death ended, as boosts do
-//! (`crate::boosts`).
-//!
-//! A bait used while its player holds one is asked about first ([`Registry::use_asks`]): its
-//! 0x31C names `fishingbait` as the tag of the effects it replaces, and the client then shows
-//! `$EffectConsumable_Confirm` and sends `SpawnEffects` on a Yes, `Cancel` on a No, the use
-//! waiting for it (FACT, 103-475 `0x1406a5710`, `0x140143160`, `0x140142e40`).
-//!
-//! [`EffectDetail::Other`]: libretrv_content::tables::EffectDetail::Other
+//! Fishing bait: a consumable (0x31C) whose use spawns a bait effect, one holding 0x7F2
+//! ([`bait`]). On 103-457 that's the Lure's `effects/fishingbait/bait_default`: 7,200 s, 100 uses,
+//! rarity key 0, trophy key 0, speed key 3.
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -44,7 +18,7 @@ use crate::inventory::InventoryRefusal;
 use crate::moves::{InventoryError, inventory_events};
 use crate::registry::Registry;
 
-/// The effect an item of `def` puts on for its bait (module docs): the first entity its use spawns
+/// The effect an item of `def` puts on for its bait: the first entity its use spawns
 /// that holds 0x7F2, or a 0x5C whose list holds one; `None` for any other item.
 #[must_use]
 pub fn bait<'a>(prefabs: &'a Prefabs, def: &ItemDef) -> Option<&'a Prefab> {
@@ -66,7 +40,7 @@ fn listed<'a>(prefabs: &'a Prefabs, prefab: &'a Prefab) -> impl Iterator<Item = 
     list.iter().filter_map(|path| prefabs.get(path))
 }
 
-/// The bait a player holds (module docs).
+/// The bait a player holds.
 #[derive(Debug, Clone, PartialEq)]
 pub struct HeldBait {
     /// Its effect's path.
@@ -87,7 +61,7 @@ impl HeldBait {
     }
 }
 
-/// A held bait as the host keeps it across a world change (module docs).
+/// A held bait as the host keeps it across a world change.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct KeptBait {
     /// Its effect's path.
@@ -99,7 +73,7 @@ pub struct KeptBait {
 }
 
 impl Player {
-    /// The bait it holds at `now` (module docs); `None` for none, one used up or one run out.
+    /// The bait it holds at `now`; `None` for none, one used up or one run out.
     pub(crate) fn held_bait(&self, now: Instant) -> Option<&HeldBait> {
         self.bait.as_ref().filter(|bait| bait.holds(now))
     }
@@ -107,8 +81,8 @@ impl Player {
 
 impl Registry {
     /// The effect ([`bait`]) of the item `item` that `session`'s player holds out of the Deleted
-    /// list and the overflow, when the install's book has the keys of its bait or of one its list
-    /// names; `None` for another item or one it does not hold.
+    /// list and the overflow. This is when the install's book has the keys of its bait or of one
+    /// its list names. It is `None` for another item or one it does not hold.
     #[must_use]
     pub fn bait_of(&self, session: SessionId, item: i64) -> Option<String> {
         let def = self.kept_item_def(session, item)?;
@@ -120,7 +94,7 @@ impl Registry {
     }
 
     /// Whether `session`'s player's use of its item `item` waits for its answer to the client's
-    /// question (module docs): the item's 0x31C names the tag
+    /// question: the item's 0x31C names the tag
     /// ([`libretrv_content::tables::ItemDef::replaces`]) of an effect its player holds.
     #[must_use]
     pub fn use_asks(&self, session: SessionId, item: i64) -> bool {
@@ -150,14 +124,9 @@ impl Registry {
         self.player(session)?.held_bait(now).cloned()
     }
 
-    /// `session`'s player's use at `now` of its bait `item` (module docs): one taken, a quick slot
+    /// `session`'s player's use at `now` of its bait `item`: one taken, a quick slot
     /// naming its emptied slot cleared, the bait it held ended and the new one put on with all its
     /// uses.
-    ///
-    /// # Errors
-    ///
-    /// [`InventoryError::NotInWorld`]; [`InventoryRefusal::NoItem`] when it holds no such bait out
-    /// of the Deleted list and the overflow, or no bait the book knows goes on.
     pub fn use_bait(
         &mut self,
         session: SessionId,
@@ -181,7 +150,7 @@ impl Registry {
         let instance = self
             .located_mut(session)
             .map_err(|_| InventoryError::NotInWorld)?;
-        // A bait replaces the one held (module docs).
+        // A bait replaces the one held.
         let held = instance.sim.effects.on(entity);
         let held = held.filter(|held| content.fishing.bait(&held.prefab).is_some());
         let ended = held.map(|held| held.id).collect();
@@ -190,7 +159,7 @@ impl Registry {
             .sim
             .apply((entity, entity, None), &effect, Via::Applier, now);
         // The bait that went on: the effect itself, or the one of its list whose 0x1DE its holder
-        // meets (module docs).
+        // meets.
         let put_on = applied.steps.iter().find_map(|step| match step.outcome {
             Outcome::Added(id) | Outcome::Refreshed(id) => {
                 let keys = content.fishing.bait(&step.prefab)?;
@@ -214,7 +183,7 @@ impl Registry {
             effect: bait,
             keys,
             uses_left: keys.uses,
-            // One that never ends lasts as long as an Instant goes (ours).
+            // One that never ends lasts as long as an Instant goes.
             ends: ends
                 .or_else(|| now.checked_add(Duration::from_secs(u64::from(u32::MAX))))
                 .unwrap_or(now),
@@ -237,7 +206,7 @@ impl Registry {
         Ok(events)
     }
 
-    /// The bait `session`'s player holds at `now`, as the host keeps it at a leave (module docs);
+    /// The bait `session`'s player holds at `now`, as the host keeps it at a leave;
     /// `None` for none.
     #[must_use]
     pub fn kept_bait(&self, session: SessionId, now: Instant) -> Option<KeptBait> {
@@ -250,7 +219,7 @@ impl Registry {
         })
     }
 
-    /// Puts on `session`'s player at its join at `now` the bait `kept` keeps (module docs); nothing
+    /// Puts on `session`'s player at its join at `now` the bait `kept` keeps; nothing
     /// for a bait the install's book does not hold, used up or run out.
     pub fn resume_bait(
         &mut self,
@@ -283,8 +252,8 @@ impl Registry {
     }
 
     /// The uses the bait `session`'s player holds at `now` gives back at a catch of a fish by its
-    /// own bonus (module docs), drawn from its world's dice; 0 for none: no bonus, its tag not
-    /// given by the player's Depths, its cooldown running or its chance missed.
+    /// own bonus, drawn from its world's dice. It is 0 for none: no bonus, its tag not given by
+    /// the player's Depths, its cooldown running or its chance missed.
     pub(crate) fn bait_restore(&mut self, session: SessionId, now: Instant) -> i64 {
         let content = Arc::clone(self.content());
         let Some(bait) = self
@@ -318,7 +287,7 @@ impl Registry {
     }
 }
 
-/// The uses `bonus` gives back at a catch at `now`, its cooldown's end in `cooling` (module docs):
+/// The uses `bonus` gives back at a catch at `now`, its cooldown's end in `cooling`:
 /// at its chance and past its cooldown, which then starts, an even draw in its field 3; else 0.
 fn bonus_uses(
     bonus: &BaitBonus,
@@ -353,7 +322,7 @@ fn bonus_uses(
 
 impl Instance {
     /// Puts on `session`'s player at `now` the bait it holds, started as long before as it has run
-    /// and ending with it (module docs): at its join and its respawn.
+    /// and ending with it: at its join and its respawn.
     pub(crate) fn put_on_bait(&mut self, session: SessionId, now: Instant) -> Vec<Outgoing> {
         let Some(player) = self.player_mut(session) else {
             return Vec::new();
@@ -372,11 +341,11 @@ mod tests {
 
     use super::*;
 
-    /// A crafted bait's own bonus (FACT its s2: uses [1, 1], 60 s, 15 %) gives one use back at
+    /// A crafted bait's own bonus (its s2: uses [1, 1], 60 s, 15 %) gives one use back at
     /// about its chance, never twice inside its cooldown; the Lure's ([1, 3], 30 s, sure) one to
     /// three.
     #[test]
-    fn a_baits_own_bonus_gives_uses_back_at_its_chance_its_cooldown_apart() {
+    fn bait_bonus_refunds_uses() {
         let crafted = BaitBonus {
             uses: [1, 1],
             tag: "bonus_bait_proc_tag".into(),

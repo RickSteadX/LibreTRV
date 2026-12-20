@@ -33,7 +33,7 @@ fn count(room: &Room, spot: Spot) -> usize {
 }
 
 #[test]
-fn a_hard_hydrakken_floor_takes_the_files_flux_and_plans_three_dungeons_then_its_pinnacle() {
+fn hard_floor_plans_three_dungeons() {
     let data = TowerData::builtin();
     // A `!titan` birth's spot takes a stationary target.
     assert!(data.titan_marker);
@@ -46,7 +46,7 @@ fn a_hard_hydrakken_floor_takes_the_files_flux_and_plans_three_dungeons_then_its
         assert!(install.entry(&path).is_some(), "{prefab}");
     }
     let sets = FloorSets::load(&install).unwrap();
-    // Each Titan's numbers were seen at its floor set's Hard level.
+    // Each Titan's numbers were captured at its floor set's Hard level.
     for floor in &data.floors {
         let hard = &sets.set(&floor.set).unwrap().levels[Difficulty::Hard as usize];
         let seen = data.titan_stats.rows[&floor.titan].level;
@@ -109,8 +109,8 @@ fn a_hard_hydrakken_floor_takes_the_files_flux_and_plans_three_dungeons_then_its
             .all(|&(class, ..)| content.chest_health(class) > 0)
     );
     // Each mold lists the recipe of the vault's own key, of 40 fragments, and its conversions of
-    // the old keys need a live event; each old key is made of its difficulty's fragment by the
-    // recipe the molds add, known to all and needing no station, and the run's elites drop that
+    // the old keys need a live event. Each old key is made of its difficulty's fragment by the
+    // recipe the molds add, known to all and needing no station. The run's elites drop that
     // fragment.
     let recipes = libretrv_content::tables::RecipeBook::load(&install).unwrap();
     let stations = libretrv_content::tables::StationBook::load(&install).unwrap();
@@ -217,11 +217,9 @@ fn a_hard_hydrakken_floor_takes_the_files_flux_and_plans_three_dungeons_then_its
         let kind = room.kind.floor_type(data).map(|kind| kind.mobs.clone());
         assert_eq!(mobs, kind.unwrap_or_default(), "{}", room.kit.name);
     }
-    // Every kit's room arrives beside a teleporter end (tag 7), but City of Bones' and Tree's,
-    // whose pair is a lift inside the dungeon, at their exit (OBSERVED); with air at its
-    // feet and head, a floor at most a block under them and no object there. A kit whose two ends
-    // both count arrives beside the one in its start piece, the nearer the developers' spawn point
-    // (OBSERVED, the probe's 200 seeds).
+    // Every kit's room arrives beside a teleporter end (tag 7). City of Bones' and Tree's,
+    // whose pair is a lift inside the dungeon, arrive at their exit. The spot has air at its
+    // feet and head, a floor at most a block under them and no object there.
     let lifts = ["shadowdungeon_cityofbones", "shadowdungeon_tree"];
     let starts: BTreeMap<&str, &[&str]> = BTreeMap::from([
         ("shadowdungeon", &["staging_template"][..]),
@@ -311,11 +309,11 @@ fn a_hard_hydrakken_floor_takes_the_files_flux_and_plans_three_dungeons_then_its
     }
 }
 
-/// A Titan's Normal and Ultra numbers grow from its Hard row as an
-/// ordinary mob's do in mob_tiers.yaml, health by its health column and stat 12 by its outgoing
-/// column, and the OBSERVED Hard row holds at its own level.
+/// A Titan's Normal and Ultra numbers grow from its Hard row as an ordinary mob's do in
+/// mob_tiers.yaml. Health grows by its health column and stat 12 by its outgoing column. The
+/// captured Hard row holds at its own level.
 #[test]
-fn a_titans_normal_and_ultra_numbers_follow_the_zone_curve_and_its_hard_row_holds() {
+fn titan_stats_follow_zone_curve() {
     use libretrv_world::combat::OUTGOING_DAMAGE;
     let numbers = &TowerData::builtin().titan_stats;
     let tiers = libretrv_world::data::Data::builtin().mob_tiers();
@@ -371,11 +369,11 @@ const WING_QUEST: [i32; 3] = [1, 1, 1];
 const ANNEX: [i32; 3] = [0, 0, 9];
 const ANNEX_GATE: [i32; 3] = [1, 1, 1];
 
-/// A linked room's hall, a 5 × 5 piece with its plug on the annex's socket ([`pads_with`]), whose
-/// box reaches over the room piece as a later piece's may over the root's (OBSERVED: the
-/// kits' root boxes hold their whole dungeon): its teleporter end, where players arrive beside it
-/// along the world's x (the room's z once turned), its exit spot, its completion spot and its next
-/// portal, each as a cell of the room.
+/// A linked room's hall, a 5 * 5 piece with its plug on the annex's socket ([`pads_with`]). Its
+/// box reaches over the room piece as a later piece's may over the root's (the kits' root boxes
+/// hold their whole dungeon). It holds its teleporter end, where players arrive beside it along
+/// the world's x (the room's z once turned). It also holds its exit spot, its completion spot and
+/// its next portal, each as a cell of the room.
 const HALL_END: [i32; 3] = [1, 1, 12];
 const ARRIVAL: [i32; 3] = [1, 1, 13];
 const HALL_EXIT: [i32; 3] = [3, 1, 13];
@@ -385,12 +383,10 @@ const HALL_PORTAL: [i32; 3] = [4, 1, 10];
 const ROOM_END: [i32; 3] = [8, 1, 8];
 const ROOM_COMPLETION: [i32; 3] = [7, 1, 0];
 
-/// A run's two rooms on their pads at the made-up level 7, each one 9 × 9 floor with two enemy
-/// spots, a mini boss's at [`QUEST`] and a boss's at [`BOSS`], and on its floor the data's next
-/// portal at [`PORTAL`], a [`STATION`] and the Dungeon Reset Switch, its plug at a corner, turned
-/// [`TURNS`] times; both of the data's first floor type. When `gated`, a 3 × 3 wing with its own
-/// mini boss's spot at [`WING_QUEST`] lies at [`WING`] and a 3 × 3 annex with none at [`ANNEX`];
-/// the room piece and the wing hold their [`GATES`], the annex its [`ANNEX_GATE`].
+/// A run's two rooms on their pads at the made-up level 7, each one 9 * 9 floor with two enemy
+/// spots. These are a mini boss's at [`QUEST`] and a boss's at [`BOSS`]. On its floor stand the
+/// data's next portal at [`PORTAL`], a [`STATION`] and the Dungeon Reset Switch. Its plug is at a
+/// corner, turned [`TURNS`] times. Both are of the data's first floor type.
 fn pads(gated: bool) -> Pads {
     pads_of(gated, TowerData::builtin())
 }
@@ -526,7 +522,7 @@ fn run(pads: Pads) -> (Harness, WorldId) {
 }
 
 /// The Cursed Skulls' prefab with its body as the install holds it, which a hit must meet: a
-/// capsule of radius 1 and f2 1, group 8, mask 209 (FACT, `quest_assault_trigger`).
+/// capsule of radius 1 and f2 1, group 8, mask 209 (`quest_assault_trigger`).
 fn totem() -> libretrv_content::tables::Prefab {
     use libretrv_content::tables::{BodyCapsule, Prefab, RigidBody, prefab_key};
     let capsule = Some(BodyCapsule {
@@ -659,8 +655,8 @@ fn props(events: &[Outgoing]) -> Vec<(libretrv_world::EntityId, Prop, [f32; 3])>
     props.collect()
 }
 
-/// Session 1's room's Cursed Skulls run from `now`: the nearest that may start, until
-/// none does, each wave taken away by an admin and the next looked at a second later; the events
+/// Session 1's room's Cursed Skulls run from `now`: the nearest that may start, until none does.
+/// Each wave is taken away by an admin and the next looked at a second later. Returns the events
 /// of the tick that ended the last, and its time.
 fn run_skulls(registry: &mut Registry, mut now: Instant) -> (Vec<Outgoing>, Instant) {
     let mut last = Vec::new();
@@ -679,7 +675,7 @@ fn run_skulls(registry: &mut Registry, mut now: Instant) -> (Vec<Outgoing>, Inst
 
 /// A cleared tower room opens its next portal to the next room's arrival.
 #[test]
-fn a_cleared_tower_room_opens_its_next_portal_to_the_next_rooms_arrival() {
+fn cleared_room_opens_next_portal() {
     use libretrv_world::dungeons::inverse;
 
     let (pads, pieces) = pads_with(false, true, TowerData::builtin(), RoomKind::Dungeon(0));
@@ -705,7 +701,7 @@ fn a_cleared_tower_room_opens_its_next_portal_to_the_next_rooms_arrival() {
         });
         placed.collect::<Vec<_>>()
     };
-    // An unturned anchor's object faces 180°, turned the other way to its room
+    // An unturned anchor's object faces 180 degrees, turned the other way to its room
     // (libretrv_world::dungeons::PlacedDungeon::objects).
     let turned = |path: &str| {
         (
@@ -835,10 +831,9 @@ fn a_cleared_tower_room_opens_its_next_portal_to_the_next_rooms_arrival() {
     assert_eq!(arrivals.collect::<Vec<_>>(), on_hall);
 }
 
-/// A sealed room's made-up kit, two of whose rooms make a run: an 11 × 11 floor under a ceiling 4
-/// up, walled round in kit stone, and a wall along x = 4 parting its hall (x 1 to 3) from the
-/// rest. The hall holds a lone teleporter end (tag 7), its partner missing, which its players
-/// arrive beside; the rest its mini boss's and boss's spots and its next portal.
+/// A sealed room's made-up kit, two of whose rooms make a run. It is an 11 * 11 floor under a
+/// ceiling 4 up, walled round in kit stone. A wall along x = 4 parts its hall (x 1 to 3) from the
+/// rest.
 const SEALED_END: [i32; 3] = [2, 1, 8];
 const SEALED_QUEST: [i32; 3] = [6, 1, 7];
 const SEALED_BOSS: [i32; 3] = [6, 1, 3];
@@ -919,13 +914,13 @@ fn sealed_pads() -> Pads {
     pads.of_floor(3, Difficulty::Hard, data)
 }
 
-/// A run's room whose kit's link is broken, its arrival in a hall walled off from its totems and
-/// its teleporter end's partner missing, gets our teleporter pair out of the hall
-/// (`libretrv_world::pads::room_portals`), and is completed through it: from its arrival to its
-/// totems, its boss's clear, its clear's portal to its exit and its next portal to the next
-/// room's arrival.
+/// A run's room whose kit's link is broken: its arrival is in a hall walled off from its totems,
+/// and its teleporter end's partner is missing. It gets our teleporter pair out of the hall
+/// (`libretrv_world::pads::room_portals`), and is completed through it. That goes from its
+/// arrival to its totems, its boss's clear, its clear's portal to its exit and its next portal
+/// to the next room's arrival.
 #[test]
-fn a_run_room_with_a_broken_link_is_completed_through_our_teleporters() {
+fn broken_link_uses_teleporters() {
     use libretrv_world::dungeon_reach::DungeonReach;
     use libretrv_world::dungeon_runs::PortalPlan;
 
@@ -1013,7 +1008,7 @@ fn a_run_room_with_a_broken_link_is_completed_through_our_teleporters() {
 
 /// A floor's clear counts at its difficulty and below until the week turns, Monday 11:00 UTC.
 #[test]
-fn a_floors_clear_counts_at_its_difficulty_and_below_until_the_week_turns() {
+fn floor_clear_counts_lower_tiers() {
     use libretrv_world::tower::Clears;
 
     // Monday 2026-11-02 11:00 UTC, Unix milliseconds.
@@ -1027,7 +1022,7 @@ fn a_floors_clear_counts_at_its_difficulty_and_below_until_the_week_turns() {
 /// A Titan's souls are counted per tower week, floor and difficulty; a record kept before the
 /// count, a week end alone, reads as once that week.
 #[test]
-fn a_titans_souls_are_counted_per_week_floor_and_difficulty() {
+fn titan_souls_counted_weekly() {
     use libretrv_world::locks::Souls;
 
     // Monday 2026-11-02 11:00 UTC, Unix milliseconds.
@@ -1046,7 +1041,7 @@ fn a_titans_souls_are_counted_per_week_floor_and_difficulty() {
 
 /// A floor's best time is kept for its tower week only.
 #[test]
-fn a_floors_best_time_is_kept_for_its_week_only() {
+fn best_time_kept_per_week() {
     use libretrv_world::tower::{Clears, Times};
 
     // Monday 2026-11-02 11:00 UTC, Unix milliseconds.
@@ -1067,7 +1062,7 @@ fn a_floors_best_time_is_kept_for_its_week_only() {
 
 /// A room's Cursed Skulls bring their waves and bosses, and a wipe arms them again.
 #[test]
-fn a_rooms_cursed_skulls_bring_their_waves_and_a_wipe_arms_them_again() {
+fn wipe_rearms_cursed_skulls() {
     use libretrv_world::skulls::Stage;
     use libretrv_world::{PlayerSeed, RespawnRefusal};
 
@@ -1310,19 +1305,19 @@ fn a_rooms_cursed_skulls_bring_their_waves_and_a_wipe_arms_them_again() {
     assert_eq!(credited(&cleared), [(None, Some(ChestRole::ShadowChest))]);
 }
 
-/// A room's first skulls leave a dungeon chest at their rewards (the install's MaxHealth, FACT),
+/// A room's first skulls leave a dungeon chest at their rewards (the install's MaxHealth),
 /// its last the shadow chest.
 #[test]
-fn a_rooms_first_skulls_leave_a_dungeon_chest_and_its_last_its_shadow_chest_where_their_rewards_are()
- {
+fn skulls_leave_room_chests() {
     use libretrv_content::tables::{Gear, ItemCatalog, ItemDef, Prefab, Prefabs};
     use libretrv_content::tables::{item_type, prefab_key};
     use libretrv_world::skulls::Stage;
 
-    // A quest's rewards lie one block −z of its totem's centre (OBSERVED, 3 of 3 official ends).
+    // A quest's rewards lie one block -z of its totem's centre, as at the official
+    // ends.
     assert_eq!(TowerData::builtin().rewards, [0.5, 0.0, -0.5]);
     let data = libretrv_world::data::Data::builtin();
-    // The dungeon chest's 0x4E: 2 pieces for each player within 45 blocks (FACT, the install's).
+    // The dungeon chest's 0x4E: 2 pieces for each player within 45 blocks (the install's).
     let loot = libretrv_content::tables::LootSpec {
         count: 2.0,
         floor: 0,
@@ -1455,7 +1450,7 @@ fn a_rooms_first_skulls_leave_a_dungeon_chest_and_its_last_its_shadow_chest_wher
 
 /// A floor's Pinnacle skulls summon its Titan, whose death leaves the vault and clears the floor.
 #[test]
-fn a_floors_pinnacle_skulls_summon_its_titan_whose_death_leaves_the_vault_and_clears_the_floor() {
+fn titan_death_clears_floor() {
     use libretrv_content::tables::{FloorLevel, FloorSet};
     use libretrv_world::skulls::Stage;
 
@@ -1576,9 +1571,9 @@ fn a_floors_pinnacle_skulls_summon_its_titan_whose_death_leaves_the_vault_and_cl
     assert_eq!(born(&summoned), [dream]);
 }
 
-/// A Titan's death tells its floor's clear in the run's seconds (OBSERVED 103-463 capture).
+/// A Titan's death tells its floor's clear in the run's seconds (103-463 capture).
 #[test]
-fn a_titans_death_tells_its_floors_clear_in_the_runs_seconds() {
+fn titan_death_reports_run_time() {
     use libretrv_content::tables::{FloorLevel, FloorSet};
 
     let data = TowerData::builtin();
@@ -1669,7 +1664,7 @@ fn summon(registry: &mut Registry, now: Instant) -> Vec<MobView> {
 
 /// A Pinnacle wipe after its last death takes its Titan and raises the dead at the room's arrival.
 #[test]
-fn a_pinnacle_wipe_after_its_last_death_takes_its_titan_and_raises_the_dead() {
+fn pinnacle_wipe_resets_titan() {
     use libretrv_world::EntityId;
     use libretrv_world::mobs::TICK;
     use libretrv_world::skulls::{RAISE_AFTER, Stage};
@@ -1772,7 +1767,7 @@ fn a_pinnacle_wipe_after_its_last_death_takes_its_titan_and_raises_the_dead() {
 
 /// A Pinnacle's Titan takes its target at birth and uses at its first tick.
 #[test]
-fn a_pinnacles_titan_takes_its_target_at_birth_and_uses_at_its_first_tick() {
+fn titan_targets_at_birth() {
     let Some((mut t, world, _, _, now)) = spikebots_pinnacle() else {
         return;
     };
@@ -1804,7 +1799,7 @@ fn a_pinnacles_titan_takes_its_target_at_birth_and_uses_at_its_first_tick() {
 
 /// A Pinnacle's Titan and its Spikebots are born at its floor's level and tell it.
 #[test]
-fn a_pinnacles_titan_and_its_spikebots_are_born_at_its_floors_level_and_tell_it() {
+fn spikebots_share_titan_level() {
     let Some((mut t, _, _, _, mut now)) = spikebots_pinnacle() else {
         return;
     };
@@ -1836,7 +1831,7 @@ fn a_pinnacles_titan_and_its_spikebots_are_born_at_its_floors_level_and_tell_it(
 
 /// An engine bullet starts the Cursed Skulls and passes a started totem.
 #[test]
-fn an_engine_bullet_starts_the_cursed_skulls_and_passes_a_started_totem() {
+fn engine_bullet_starts_skulls() {
     use libretrv_content::tables::UseKind;
     use libretrv_content::tables::{AbilityUse, AbilityUses, Prefab, Prefabs, Projectile, Shooter};
     use libretrv_world::abilities::AbilityInput;
@@ -1981,7 +1976,7 @@ fn an_engine_bullet_starts_the_cursed_skulls_and_passes_a_started_totem() {
 
 /// A part's barricades turn to air when its quest ends, and the other parts stand.
 #[test]
-fn a_parts_barricades_turn_to_air_when_its_quest_ends_and_the_other_parts_stand() {
+fn barricades_clear_with_quest() {
     let (mut t, world) = run(pads(true));
     let plus = |cell: [i32; 3], by: [i32; 3]| std::array::from_fn(|i| cell[i] + by[i]);
     let wing = |cell| plus(cell, WING);
@@ -2058,9 +2053,9 @@ fn a_parts_barricades_turn_to_air_when_its_quest_ends_and_the_other_parts_stand(
     assert!(late.is_some(), "then it starts");
 }
 
-/// A Hard run's lone class deals half again and a pair a quarter more (WIKI ST).
+/// A Hard run's lone class deals half again and a pair a quarter more (wiki ST).
 #[test]
-fn a_hard_runs_lone_class_deals_half_again_and_a_pair_a_quarter_more() {
+fn hard_run_class_damage_bonus() {
     use libretrv_world::mobs::TICK;
     use libretrv_world::{MobAttack, PlayerSeed};
 
@@ -2149,7 +2144,7 @@ fn a_hard_runs_lone_class_deals_half_again_and_a_pair_a_quarter_more() {
 /// A member's key opens the floor's vault once and gives its loot item, whose seven pieces are
 /// the member's class's to wear and each of a style; other keys are refused.
 #[test]
-fn a_members_key_opens_the_floors_vault_once_and_gives_its_loot_item() {
+fn key_opens_vault_once() {
     use libretrv_content::tables::slot_type;
     use libretrv_content::tables::{Appearance, ClassGear, Equip, Gear, ItemCatalog, ItemDef};
     use libretrv_content::tables::{Prefab, Prefabs, appearance_type, item_rarity, item_type};
@@ -2246,7 +2241,7 @@ fn a_members_key_opens_the_floors_vault_once_and_gives_its_loot_item() {
         keys: vec![KEY.into()],
         ..Prefab::default()
     };
-    // The install's loot item: its tag and its 0x4E f7 and f8 (FACT).
+    // The install's loot item: its tag and its 0x4E f7 and f8.
     let tagged = Prefab {
         path: loot.clone(),
         tags: vec!["shadowchest".into()],
@@ -2450,7 +2445,7 @@ fn a_members_key_opens_the_floors_vault_once_and_gives_its_loot_item() {
 
 /// A Hard run's mini bosses and Dream Monster drop its key fragments for the room's players.
 #[test]
-fn a_hard_runs_mini_bosses_and_dream_monster_drop_its_key_fragments_for_the_room() {
+fn minibosses_drop_key_fragments() {
     use libretrv_content::tables::{ItemCatalog, ItemDef, Recipe, RecipeBook, RecipeItem};
     use libretrv_world::PlayerSeed;
     use libretrv_world::tower::Fragments;

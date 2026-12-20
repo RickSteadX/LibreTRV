@@ -1,25 +1,4 @@
-//! The toolkit's core metrics in ground mode (design wg2 6.2; /dev/shm/wg2/tools/metrics.py, whose
-//! names and definitions these keep). Each counted block column is reduced to its ground runs:
-//! the colliding kinds less the drop set (glass, prefab structures, glows, updrafts, and trees
-//! where they are not the ground), liquids and non-colliding kinds counting as air. Shares are in
-//! percent. Unlike the toolkit nothing is rounded, and a metric with nothing to measure (no
-//! liquid, no gap) is left out.
-//!
-//! Names: `surface_q`, `gap_q`, `thick_top_q`, `thick_top_major_q`, `water_top_q`, `water_depth_q`
-//! (quantiles 0, 1, 5, 10, 25, 50, 75, 90, 95, 99, 100 %); `surface_mean`, `surface_sd`,
-//! `surface_hist8` (32 bins of 8 blocks); `empty_pct`, `liquid_pct`, `multi_run_pct`,
-//! `covered_pct`, `overhang_edge_pct`; `layers_all`, `layers_major` (shares of 1, 2 and 3 or more
-//! runs, of all counted columns); `gap_bins` (1, 2-3, 4-7, 8-15, 16-31, 32-63, 64+),
-//! `gaps_per_col`; `thick_all_bins` (1, 2-3, 4-7, 8-15, 16-31, 32-63, 64-127, 128+);
-//! `major_<n>_<k>_bottom_q` and `_top_q` (q10, q50, q90 of major layer `k` from the top in columns
-//! of `n` major layers, 3 for 3 or more); `slope_bins` (0, 1, 2, 3, 4-5, 6-8, 9-15, 16-31, 32+),
-//! `slope_mean`; `autocorr` (lags 1, 2, 3, 4, 6, 8, 12, 16, 24, 32, 48, 64), `corr_length`
-//! (infinite for the toolkit's `>64`); `mat_surface.<kind>:<value>`, `mat_soil.<k>:<v>`,
-//! `mat_deep.<k>:<v>`, `liquid_kinds.<kind>` (0 where absent; the bare family name holds how many
-//! cells its shares count). Besides the toolkit's, the shared
-//! per-column checks: `soil_tree_pct` and `soil_tree_near_pct` (soil depth equal to the soil tree,
-//! within 1 of it) and `wedge_pct` (3:0 the first cell under the soil), over dry columns whose
-//! soil ends on ground.
+//! The capture toolkit's core metrics in ground mode, its names and definitions kept.
 
 use std::collections::{BTreeMap, HashMap};
 

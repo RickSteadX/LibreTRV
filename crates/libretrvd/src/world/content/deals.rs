@@ -1,17 +1,4 @@
 //! The store's Deals tab, a list per player ([`DealBook::view`]).
-//!
-//! Weekly, flash and daily deals take their group's turns, a group's rows in file order; a daily
-//! turn is the player's own day, from its first look after the last ended (kept in its
-//! [`Deals`]). Once and recurring deals are always listed. A product of no group is a standing
-//! pack, or with a `from`/`until` window a limited one. A claimed deal leaves the list until its
-//! group's next turn (recurring: the player's next day; once: for good); packs stay
-//! ([`DealBook::claim`]). Turns roll when looked at, so no listed deal or group key ever has 0
-//! seconds left: the client asks for the tab again when its first one ends (FACT `FUN_140382e00`).
-//!
-//! The tab's answer is `HandleDealsExpirations` with `StoreDealExpirations {f0 the ids, f1 their
-//! seconds left}` (FACT `FUN_140873ae0`): the book's product ids in its order, then the data's
-//! group keys, the day's, the flash turn's and the power-rank deals', `f32::MAX` for no end
-//! (OBSERVED, 12 of 12), in one frame before the book ([`DealBook::answer`]).
 
 use std::collections::BTreeMap;
 
@@ -25,7 +12,7 @@ use super::catalog::Product;
 use super::sales::Sales;
 use super::store::book_of;
 
-/// The Deals tab (FACT, the tab list `FUN_14037f880`).
+/// The Deals tab (the tab list `FUN_14037f880`).
 pub const DEALS: &str = "DAILY_DEALS";
 
 const HOUR_MS: i64 = 3_600_000;
@@ -116,7 +103,6 @@ struct Turns {
 struct Turn {
     /// Its number from the first.
     number: i64,
-    /// When it ends.
     end: i64,
     /// When its deal stops being listed.
     live_until: i64,
@@ -214,7 +200,7 @@ pub struct DealView {
     pub(crate) now: i64,
 }
 
-/// The Deals tab's products and their groups' turns (module docs).
+/// The Deals tab's products and their groups' turns.
 #[derive(Debug, Clone, Default)]
 pub struct DealBook {
     deals: Vec<Deal>,
@@ -265,7 +251,7 @@ impl DealBook {
         self.deals.len()
     }
 
-    /// The list of the player of the deals `state` at `now`, Unix milliseconds (module docs);
+    /// The list of the player of the deals `state` at `now`, Unix milliseconds;
     /// `state` `None` for deals that did not read.
     #[must_use]
     pub fn view(&self, state: Option<&Deals>, now: i64) -> DealView {
@@ -343,7 +329,7 @@ impl DealBook {
     }
 
     /// Whether a flash turn's deal is live at `now`, Unix milliseconds: 0xA6 f14, the store
-    /// button's deal animation (FACT), told to every player alike (ours).
+    /// button's deal animation, told to every player alike.
     #[must_use]
     pub fn flash_live(&self, now: i64) -> bool {
         let rows = self
@@ -355,13 +341,8 @@ impl DealBook {
             .is_some_and(|turns| now < turns.at(now).live_until)
     }
 
-    /// The answer to `view`'s player's `RequestProductList` of the tab (module docs):
+    /// The answer to `view`'s player's `RequestProductList` of the tab:
     /// `StoreDealExpirations` and the `MTXMetadataBook` of what its list holds, at its prices then.
-    ///
-    /// # Errors
-    ///
-    /// [`BuildError`] when the component schema refuses a field, which a unit test rules out for
-    /// the committed schema.
     pub fn answer(&self, view: &DealView) -> Result<(Vec<u8>, Vec<u8>), BuildError> {
         let deals = view.listed.iter().map(|listed| &self.deals[listed.index]);
         let ends = view.listed.iter().map(|listed| listed.ends);

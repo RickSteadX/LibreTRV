@@ -1,8 +1,8 @@
-//! A block column's distances to its borders (design wg2 3.11, 3.14): straight, to the bisectors
-//! between its nearest site and the others of its map column's sites; warped, to the outline the
-//! client tests positions against (`ZoneLayout::warped_cell_at`: every edge cut every 20 blocks
-//! and each point moved up to 10 blocks), which is where the zone's cells switch. A settle fades
-//! its changes to 0 at the warped zone border, so no feature is cut into a wall there.
+//! A block column's distances to its borders (3.14). The straight one is to the bisectors
+//! between its nearest site and the others of its map column's sites. The warped one is to the
+//! outline the client tests positions against (`ZoneLayout::warped_cell_at`: every edge cut
+//! every 20 blocks and each point moved up to 10 blocks). That outline is where the zone's cells
+//! switch.
 
 use std::sync::Arc;
 
@@ -12,11 +12,11 @@ use crate::zones::{Hex, NEIGHBOURHOOD};
 
 /// How far from the straight border the warped distances are worked out, in blocks: past it they
 /// are infinite. The warp moves a border up to 10 blocks, and a giantlands cut still shows a
-/// block at 25 (design wg2 3.14).
+/// block at 25.
 pub(crate) const WARPED_WITHIN: f64 = 35.0;
 
 /// How far the warp moves an outline's point, in blocks, at most: 10 along x and 10 along z
-/// (FACT, `zones::warp`), with a margin.
+/// (`zones::warp`), with a margin.
 const WARP_SHIFT: f64 = 15.0;
 
 /// A block column's border distances, in blocks.
@@ -68,7 +68,6 @@ impl Pieces {
             .fold(f64::INFINITY, f64::min)
     }
 
-    /// The hexes across it.
     fn across(&self) -> impl Iterator<Item = Hex> + '_ {
         self.segments.iter().filter_map(|&(_, _, across)| across)
     }
@@ -124,11 +123,9 @@ impl Beside {
     }
 }
 
-/// The zones other than its own `own` whose ground lies within `within` blocks of the block
-/// column `(x, z)`, `sites` its map column's, each with its distance: to the nearest of its warped
-/// cells, as the client draws them, so along the outline where the zones switch. A cell whose
-/// straight border with the column's nearest site lies `within` plus the warp's reach or farther
-/// is passed over, as no warped point of it can be nearer.
+/// The zones other than its own `own` whose ground lies within `within` blocks of the block column
+/// `(x, z)`, `sites` its map column's. Each comes with its distance to the nearest of its warped
+/// cells, as the client draws them. So it is measured along the outline where the zones switch.
 pub(crate) fn beside(
     ground: &AdventureGround,
     sites: &Sites,

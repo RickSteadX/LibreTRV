@@ -11,7 +11,7 @@ fn spawn() -> Position {
 }
 
 #[test]
-fn two_players_see_each_other_and_each_others_movement() {
+fn players_see_each_others_moves() {
     let mut t = Harness::new();
     let (alice, bob) = (t.account("Alice"), t.account("Bob"));
 
@@ -96,7 +96,7 @@ fn two_players_see_each_other_and_each_others_movement() {
 }
 
 #[test]
-fn spawns_and_despawns_reach_the_whole_instance() {
+fn spawns_reach_whole_instance() {
     let mut t = Harness::new();
     let (alice, bob, carol) = (t.account("Alice"), t.account("Bob"), t.account("Carol"));
     t.join(1, alice);
@@ -144,7 +144,7 @@ fn spawns_and_despawns_reach_the_whole_instance() {
 }
 
 #[test]
-fn a_session_or_account_is_in_one_world_at_a_time() {
+fn account_in_one_world() {
     let mut t = Harness::new();
     let (alice, bob) = (t.account("Alice"), t.account("Bob"));
     t.join(1, alice);
@@ -205,7 +205,7 @@ fn unknown_and_denied_accounts_cannot_join() {
 }
 
 #[test]
-fn moves_must_be_finite_and_near_the_world() {
+fn refuses_far_or_nonfinite_moves() {
     let mut t = Harness::new();
     let alice = t.account("Alice");
     t.join(1, alice);
@@ -260,7 +260,7 @@ fn moves_must_be_finite_and_near_the_world() {
 }
 
 #[test]
-fn a_player_with_a_name_override_shows_that_name() {
+fn name_override_is_shown() {
     let mut t = Harness::new();
     let (alice, bob) = (t.account("Alice"), t.account("Bob"));
     t.join(1, alice);
@@ -282,7 +282,7 @@ fn a_player_with_a_name_override_shows_that_name() {
 }
 
 #[test]
-fn names_that_could_be_emails_or_break_displays_are_refused() {
+fn refuses_email_like_names() {
     let mut t = Harness::new();
     let bob = t.account("Bob");
     for name in [
@@ -324,7 +324,7 @@ fn names_that_could_be_emails_or_break_displays_are_refused() {
 }
 
 #[test]
-fn turning_on_the_spot_keeps_the_position() {
+fn turning_keeps_position() {
     let mut t = Harness::new();
     let (alice, bob) = (t.account("Alice"), t.account("Bob"));
     let alice_entity = joined_entity(&t.join(1, alice), 1);
@@ -360,7 +360,7 @@ fn turning_on_the_spot_keeps_the_position() {
 }
 
 #[test]
-fn a_host_chosen_entity_id_is_used_and_checked() {
+fn host_entity_id_is_checked() {
     use libretrv_world::EntityId;
     let mut t = Harness::new();
     let (alice, bob, carol) = (t.account("Alice"), t.account("Bob"), t.account("Carol"));
@@ -416,7 +416,7 @@ fn a_host_chosen_entity_id_is_used_and_checked() {
 }
 
 #[test]
-fn every_world_takes_its_ids_from_the_registrys_one_counter() {
+fn worlds_share_id_counter() {
     use libretrv_store::Store;
     use libretrv_world::{EntityId, EntityIds, Registry};
 
@@ -477,7 +477,7 @@ fn every_world_takes_its_ids_from_the_registrys_one_counter() {
 }
 
 #[test]
-fn a_player_has_full_health_of_its_seeds_maximum_until_a_hit_changes_it() {
+fn player_spawns_at_full_health() {
     use libretrv_world::{Health, WorldTarget};
 
     let mut t = Harness::new();

@@ -13,9 +13,9 @@ version_check:
   value: STABLE-103-457
   status: confirmed
   rule: >-
-    the first three dash-separated parts of the manifest version, upper-cased, as for 103-455
-    (docs/research/s2-static-exe-check.md sections 3.2-3.4). OBSERVED on 2026-10-21: the 103-457 client sent
-    STABLE-103-457 in its AUTH_HANDSHAKE to trvd, which refused it under the 103-455 profile (S4 log).
+    the first three dash-separated parts of the manifest version, upper-cased, as for 103-455. Seen on
+    2026-10-21: the 103-457 client sent STABLE-103-457 in its AUTH_HANDSHAKE to trvd, which refused it
+    under the 103-455 profile (S4 log).
 framing:
   cipher: aes-128-cfb128
   padding: x923-16
@@ -44,17 +44,16 @@ framing:
     secrets/framing-p1.yaml) and checked against these digests.
 exe_registry:
   source: >-
-    The registry of the 103-455 profile (docs/research/s2-static-exe-check.md section 2.1 and appendix),
-    not re-derived for 103-457. Every one of its 429 ids occurs in the 103-457 Trove_x64.exe, and schema set
-    exe-103-457 names all of them, so none is unnamed here. The 359 ids p1-103-455 does not name were listed
-    here with their 103-457 little-endian hit counts until this profile moved
-    to exe-103-457 (2026-10-22); those counts are now the exe_hits of the set's types. Against 103-455, 425
-    counts are unchanged; 0x00234EE2 and 0x0083A32F gained one hit, 0x008C7CE0 lost one, and 0x00B1D821
-    gained one (2026-10-21).
+    The registry of the 103-455 profile (and appendix), not re-derived for 103-457. Every one of its 429 ids
+    occurs in the 103-457 Trove_x64.exe, and schema set exe-103-457 names all of them, so none is unnamed
+    here. The 359 ids p1-103-455 does not name were listed here with their 103-457 little-endian hit counts
+    until this profile moved to exe-103-457 (2026-10-22); those counts are now the exe_hits of the set's
+    types. Against 103-455, 425 counts are unchanged; 0x00234EE2 and 0x0083A32F gained one hit, 0x008C7CE0
+    lost one, and 0x00B1D821 gained one (2026-10-21).
   total: 429
   unnamed: {}
 notes: >-
   The install folder also holds Trove.exe (sha256
   42e9b23db1ad06f510fc40fb0b3fbda1f4cfabf2146778c1c2bf81b1f33cfa03), a stale 32-bit exe from 2022 that is not
-  in manifest.txt; its own build-info code gives STABLE-103-265-B-312640 (INFERRED), so it is not listed under
+  in manifest.txt; its own build-info code gives STABLE-103-265-B-312640 (inferred), so it is not listed under
   executables. It holds the same key and IV at file offsets 0x00F18D80 and 0x00F18D90.

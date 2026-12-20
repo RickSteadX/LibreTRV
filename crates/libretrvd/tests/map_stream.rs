@@ -1,13 +1,9 @@
-//! Map streaming end to end: a libretrv-client enters a hub whose shared entry sends four map columns
-//! (trvd builds its players into it), walks east, and is sent the columns along its way: by
-//! default the plaza's columns as captured and generated ground behind them
-//! (`world.map_beyond: generated`, docs/worldgen.md); with `world.map_beyond: captured`, flat
-//! ground at the entry's height, or the captured columns of a map-column file where it has them,
-//! as before world generation. The entry file, the map-column file and their columns are
-//! synthetic, built here ([`support::columns`]). The protection switch sends the hub entry's
-//! columns opened, to the players present and to those who enter. Every column goes out as
-//! trvd's model of it encodes it: a captured column's overrides (field 3) in its cells, so never
-//! field 3.
+//! Map streaming end to end. A libretrv-client enters a hub whose shared entry sends four map
+//! columns (trvd builds its players into it). It walks east and is sent the columns along its way.
+//! By default these are the plaza's columns as captured and generated ground behind them
+//! (`world.map_beyond: generated`). With `world.map_beyond: captured`, they are flat ground at the
+//! entry's height, or the captured columns of a map-column file where it has them, as before world
+//! generation.
 
 mod support;
 
@@ -54,7 +50,7 @@ fn columns_in(events: &[Event], into: &mut Vec<((i32, i32), Vec<u8>)>, notices: 
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_walk_east_is_sent_flat_ground_at_the_entrys_height() {
+async fn walk_east_gets_flat_ground() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("entry.jsonl");
     write_shared_entry(&path, &ENTRY, GROUND);
@@ -72,10 +68,9 @@ async fn a_walk_east_is_sent_flat_ground_at_the_entrys_height() {
     harness.allow_and_skip(glyph, "Walker").await;
     let mut walker = login(&harness, glyph).await;
 
-    // Movement updates as the real client sends them, moving or not: a few standing at the
-    // spawn while the first columns come, then 8 blocks a step for 400 blocks east (much faster
-    // than a run), then a few standing again. Columns behind a player that leave the radius
-    // before their turn are not sent, so the walk starts once the first ones are in.
+    // Movement updates as the real client sends them, moving or not. A few stand at the spawn
+    // while the first columns come. Then 8 blocks a step for 400 blocks east (much faster than
+    // a run), then a few standing again.
     let mut got = Vec::new();
     let mut notices = 0;
     let start = Vec3::new(63.5, 41.0, 64.5);
@@ -153,7 +148,7 @@ async fn a_walk_east_is_sent_flat_ground_at_the_entrys_height() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_walk_east_is_sent_the_captured_columns_where_the_file_has_them() {
+async fn walk_east_gets_captured_columns() {
     let dir = tempfile::tempdir().unwrap();
     let entry = dir.path().join("entry.jsonl");
     write_shared_entry(&entry, &ENTRY, GROUND);
@@ -243,7 +238,7 @@ async fn a_walk_east_is_sent_the_captured_columns_where_the_file_has_them() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn the_clients_draw_distance_bounds_the_stream_and_a_change_brings_the_ring() {
+async fn draw_distance_bounds_stream() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("entry.jsonl");
     write_shared_entry(&path, &ENTRY, GROUND);
@@ -295,7 +290,7 @@ async fn the_clients_draw_distance_bounds_the_stream_and_a_change_brings_the_rin
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn the_columns_after_the_entry_go_in_compressed_frames_that_decode() {
+async fn later_columns_are_compressed() {
     use libretrv_frame::Flag::{Deflated, Plain};
     use support::e2e::{Dir, Leg, Tap, client_config, login_with, untouched};
     let dir = tempfile::tempdir().unwrap();
@@ -380,7 +375,7 @@ fn ground_of(message: &RawMessage) -> (Cell, Option<i128>, Option<i128>) {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn the_protection_switch_reaches_the_players_present_and_those_who_enter() {
+async fn protection_switch_reaches_all() {
     // The entry: ground columns owned by 1 without field 5, and a plaza at (48, 64), kind 23 with
     // bit 30, owned by 1 with field 5, as the official hub centre.
     let mut columns: Vec<RawMessage> = ENTRY
@@ -523,10 +518,10 @@ async fn walk_east(walker: &mut libretrv_client::Session, steps: i32) -> Vec<Sen
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_walk_east_from_the_plaza_is_sent_generated_ground() {
+async fn walk_east_gets_generated_ground() {
     // The entry: a plaza of two columns around the spawn, (48, 64) and (64, 64), owned by 1 with
-    // field 5 as the official hub centre is, their ground grass at 40; north of it two columns
-    // owned by 1 without field 5, which protects nothing: generated over.
+    // field 5 as the official hub centre is. Their ground is grass at 40. North of it are two
+    // columns owned by 1 without field 5, which protects nothing: generated over.
     let overrides = || {
         (0..16)
             .map(|_| libretrvd::protocol::override_lists(&[]))

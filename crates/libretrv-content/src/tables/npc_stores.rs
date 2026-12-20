@@ -1,18 +1,5 @@
 //! The NPC stores of the install: every NPC and placeable prefab with the NPC store component
 //! 0x218, by how many catalogs it holds inline (s1 f0).
-//!
-//! The client opens a store's window by itself at the player's E and reads its first catalog
-//! without a check (FACT `FUN_1403537b0`: `catalogs[index]` with no bound), so a store shown with
-//! none ends the game (OBSERVED on the rig, the Outpost Merchant). The prefabs of the adventure
-//! outposts' stores name their catalog and hold none (FACT, 103-457: the Outpost Merchant
-//! `adventure_outpost`, the catastrophe pentapod `catastrophe`, the armor forge `armor`); the
-//! official server sent their offers in the spawn (OBSERVED, c1 and the hub-world golden).
-//! trvd's world host fills those it knows and does not show the others.
-//!
-//! A store whose interaction requirement (0x1DE) asks `ClubMember` serves only a member of the club
-//! whose world it stands in ([`NpcStores::members_only`]; FACT: the club merchants' prefabs, the
-//! fixture merchants, the Travelling Club Merchant and the Club Merchant Prince, and none of the
-//! hub's).
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -23,7 +10,7 @@ use super::stations::INTERACTION_REQUIREMENT_COMPONENT;
 use crate::binfab;
 use crate::{Error, Install};
 
-/// The NPC store component (FACT, index 268).
+/// The NPC store component (index 268).
 pub const NPC_STORE_COMPONENT: u64 = 0x218;
 
 /// The prefab folders whose entities may hold a store: the NPCs and the placeables (the armor
@@ -41,10 +28,6 @@ pub struct NpcStores {
 
 impl NpcStores {
     /// Reads every NPC and placeable prefab's store; empty where the install has none.
-    ///
-    /// # Errors
-    ///
-    /// [`Error`] when a file cannot be read.
     pub fn load(install: &Install) -> Result<Self, Error> {
         let (mut by_path, mut members_only) = (BTreeMap::new(), BTreeSet::new());
         for pattern in STORE_PREFABS {
@@ -90,7 +73,7 @@ impl NpcStores {
     }
 
     /// Whether the store prefab `path` (as [`NpcStores::catalogs`] takes it) serves only the
-    /// members of the club whose world it stands in: its 0x1DE asks `ClubMember` (module docs).
+    /// members of the club whose world it stands in: its 0x1DE asks `ClubMember`.
     #[must_use]
     pub fn members_only(&self, path: &str) -> bool {
         let path = path

@@ -1,16 +1,4 @@
-//! The candy family's shapes: Candoria's three paths (design wg2 section 5, survey-candy section
-//! 4). Under every candy ground lie the strata ([`strata`], exact): coloured bands by absolute `y`
-//! from the ground's height, under the soil tree's dirt and a grass top. Each path has its own
-//! ground ([`heights`]):
-//! - `steppes`, the Sugar Steppes (candy01, and trvd's own recipes' candy zones): flat terraces
-//!   about 10 blocks apart, rare broad peaks, a cave band ([`caves`]);
-//! - `canyon`, the Cupcake Canyon (candy02): a flat plain, tilted mesas behind cliffs, sunken
-//!   floors, a cave band;
-//! - `craters`, the Cocoa Craters (candy03): a flat plain and plateaus, flat-topped cone peaks,
-//!   chocolate crater lakes and frosting on the high ground ([`lakes`]).
-//!
-//! No wedge, no tunnels. A carve or the frosting changes a column after the blend, in settle; the
-//! zone blend sees only the uncarved ground.
+//! The candy family's shapes: Candoria's three paths.
 
 mod caves;
 mod heights;
@@ -40,7 +28,7 @@ use strata::Divisor;
 /// Its version in the profile id: a change of this module's code bumps it.
 pub(crate) const VERSION: u32 = 1;
 
-/// The frosting's colour (OBSERVED, kind 21).
+/// The frosting's colour (kind 21).
 const FROST: u32 = 0xE1_A9DE;
 
 /// A column's `extra`: bit 16 frosted (its height one over its grass), bit 17 an open lake's bed
@@ -203,14 +191,14 @@ impl Shape for Candy {
         let (fx, fz) = (f64::from(x), f64::from(z));
         let under = self.ground.at(self.seed, fx, fz);
         match &self.peaks {
-            // None stands in a lake (survey-candy 4.5.2).
+            // None stands in a lake.
             Some(peaks) => peaks.over(self.seed, x, z, under, |centre| self.in_lake(centre)),
             None => under,
         }
     }
 
     /// The Cocoa Craters' carve and frosting on the blended ground; the other paths' ground as
-    /// blended. A lake shrinks away from other zones and the plateau (design wg2 3.11).
+    /// blended. A lake shrinks away from other zones and the plateau.
     fn settle(&self, at: &SettleAt<'_>) -> Settled {
         let plain = Settled::plain(at.blended);
         let uncarved = plain.height;
@@ -315,7 +303,7 @@ impl Shape for Candy {
         true
     }
 
-    /// One cell of grass may roof a lake's chocolate (OBSERVED: roofs 1 to 9 thick).
+    /// One cell of grass may roof a lake's chocolate (roofs 1 to 9 thick).
     fn min_roof(&self) -> i32 {
         1
     }
@@ -324,7 +312,7 @@ impl Shape for Candy {
         VERSION
     }
 
-    /// No water of its own: the Craters' chocolate is its lakes' (OBSERVED, survey-candy 1.4).
+    /// No water of its own: the Craters' chocolate is its lakes'.
     fn floods(&self) -> bool {
         false
     }

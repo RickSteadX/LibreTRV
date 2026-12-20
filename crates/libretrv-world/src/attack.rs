@@ -1,20 +1,4 @@
 //! The blocks a player's attacks and its mount hit ([`crate::Registry::attack_blocks`]).
-//!
-//! The client damages blocks with its own attacks and sends nothing of it (OBSERVED on the rig,
-//! gdb on the block-damage manager); in an official capture the server
-//! sent 1,064 hits of the player's own attacks while the client sent 16 `DamageBlocks`, all of the
-//! block tool (OBSERVED, counts only). The authority runs the same
-//! hits and tells every player, else the client puts a broken block back 3 s later (FACT,
-//! `FUN_140524c60` keeps the old cell, `FUN_14044efc0` restores it after the 3.0 s `FUN_14044eb10`
-//! sets). The attack's power and damage are its prefab's (`libretrv_content::tables::BlockAttacks`);
-//! the blocks it reaches are trvd's [`AttackReach`]:
-//! - a swing: the cells of [`crate::combat::SWING_REACH`] and [`crate::combat::SWING_ARC`] from two
-//!   below its feet to one above (INFERRED from the rig's swing), or its
-//!   [`crate::combat::MeleeReach`]; a class ability's all around (ours);
-//! - a shot: the first solid cell on its line within [`crate::combat::SHOT_RANGE`] (FACT,
-//!   `FUN_140785650` hits the one block it strikes);
-//! - a rider's block converter: the cells its filter takes ([`converts`]) along the way it came
-//!   (OBSERVED: all 55 hits of power 1,000 of the capture came while the player rode).
 
 use std::collections::BTreeSet;
 
@@ -29,28 +13,28 @@ use crate::geom::{BlockPos, Position};
 use crate::wear::BlockTool;
 
 /// A rider's block converter's hit of `power` (tuning.yaml's `wear.trample_power`): the block's
-/// whole health (INFERRED: a `Destroyer` destroys; plants hold 1, OBSERVED).
+/// whole health.
 #[must_use]
 pub fn converter_tool(power: u32) -> BlockTool {
     BlockTool {
         power,
         damage: u32::MAX,
-        // UNKNOWN; ours, not mining's, so a lot's plants go only when its cornerstone is damageable.
+        // Unknown, not mining's, so a lot's plants go only when its cornerstone is damageable.
         damage_type: 0,
     }
 }
 
-/// The highest cell above the feet a melee shape on the attacker is looked for in (ours: the
+/// The highest cell above the feet a melee shape on the attacker is looked for in (the
 /// install's tallest such shape, the knight's smash, is 1.9 tall).
 const MELEE_TOP: f32 = 2.0;
 
-/// The step along a shot's line, in blocks (ours: finer than a block, so no cell is skipped).
+/// The step along a shot's line, in blocks (finer than a block, so no cell is skipped).
 const SHOT_STEP: f32 = 0.1;
 
-/// The most seconds of a rider's way one update walks at its converter's period (ours).
+/// The most seconds of a rider's way one update walks at its converter's period.
 const LONGEST_WALK: f32 = 1.0;
 
-/// Which blocks a hit reaches (module docs).
+/// Which blocks a hit reaches.
 #[derive(Debug, Clone, PartialEq)]
 pub enum AttackReach {
     /// A swing facing `yaw` (radians, 0 faces +z, growing towards +x); all around without one.
@@ -241,11 +225,10 @@ fn walked(
     cells
 }
 
-/// Whether `converter` takes a block of `kind` whose cell holds the data word `data`: its hardness
-/// in the range and none of the refused flags among the stored word's low bits, wire bits 29 to
-/// 31 (INFERRED: every filter of the install refuses 2, on air and liquids too, which is
-/// mining.md's per-cell protection, wire bit 30). The boat booster, as soft as a plant, is taken by
-/// no converter (ours: no filter tells it apart).
+/// Whether `converter` takes a block of `kind` whose cell holds the data word `data`. Its hardness
+/// must be in the range, with none of the refused flags among the stored word's low bits, wire
+/// bits 29 to 31. Every filter in the install refuses 2, on air and liquids too; that's probably
+/// the per-cell protection, wire bit 30.
 #[must_use]
 pub fn converts(converter: &BlockConverter, kind: u16, data: u32) -> bool {
     filters((converter.hardness, converter.refused_flags), kind, data)
@@ -275,7 +258,7 @@ mod tests {
     }
 
     #[test]
-    fn a_swing_hits_the_ground_before_the_player() {
+    fn swing_hits_ground_first() {
         // Feet on the ground at y 10, facing +z.
         let feet = Position::new(0.5, 10.0, 0.5);
         let hit = cells(&AttackReach::Swing { yaw: Some(0.0) }, feet, ground, |_| {
@@ -300,7 +283,7 @@ mod tests {
     }
 
     #[test]
-    fn a_melee_volume_hits_the_cells_it_meets() {
+    fn melee_volume_hits_cells() {
         use libretrv_content::tables::MeleeShape;
         let feet = Position::new(0.5, 10.0, 0.5);
         // The knight's smash, a wedge on the knight facing +z: 4 ahead, 4 aside at its end.
@@ -358,7 +341,7 @@ mod tests {
     }
 
     #[test]
-    fn a_shot_hits_the_first_block_on_its_line() {
+    fn shot_hits_first_block() {
         let wall = |pos: BlockPos| pos.z >= 5;
         let feet = Position::new(0.5, 10.0, 0.5);
         let hit = cells(
@@ -392,7 +375,7 @@ mod tests {
     }
 
     #[test]
-    fn a_converter_takes_what_its_shape_overlaps_on_the_way_the_rider_came() {
+    fn converter_takes_overlapped_path() {
         use libretrv_content::tables::MeleeShape;
         // A box a block wide and tall, from the feet up, every 0.1 s; 2 blocks in 0.2 s.
         let converter = BlockConverter {

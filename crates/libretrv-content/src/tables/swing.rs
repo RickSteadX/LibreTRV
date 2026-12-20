@@ -1,26 +1,4 @@
-//! The swings of the class abilities' melee components: per class ability whose melee component
-//! names an animation state (field 7), the animations that state plays, their hit events, and,
-//! for a shape on a bone ([`super::Prefab::melee`]), the bone's path through each in the attacker's
-//! frame (docs/research/w13c-granny-swings.md), and its second bone's (field 20,
-//! [`Swings::second`]). A shape on the attacker itself (no bone: the knight's smash, the bard's
-//! swing) stands still at the feet; its swing gives only the timing.
-//!
-//! The chain, each link FACT or OBSERVED as the research file says: the class prefab names the
-//! skeleton (field 4) and the animation set (field 5, a `.gsf`); the ability's melee component
-//! 0x6C names in field 7 the state it asks the animation set for (`melee_swing`); that state's
-//! animation files ([`granny::gsf::state_files`]) carry the bone tracks and the `hit_begin` /
-//! `hit_end` / `hit` events the client's melee component acts on (`FUN_140766c30` maps them to
-//! 0, 1 and 2; `FUN_14076f7f0`: 0 opens a window in which `FUN_14076f7b0` hits every update, 1
-//! closes it, 2 hits once). The bone's model-space transform is evaluated under the animation at
-//! 60 samples a second ([`granny::Skeleton::pose`]).
-//!
-//! The attacker frame is the model's own: y up, +z the facing, +x the attacker's left, the feet at
-//! the origin (OBSERVED: `VFX_spawn` rests 1.5 ahead, the right hand at x −0.62; the exe applies
-//! the entity's world matrix to the bone's model-space pose with no other conversion, FACT
-//! `FUN_1405fa2f0`), one model unit one block (INFERRED: the knight's head rests 1.37 up, its
-//! camera point 2.43). The client layers the ability state over movement and aim (the set's
-//! `Movement/Ability`, `Upper AimAt IK` nodes); the path here is the ability animation alone on
-//! the class skeleton, standing still.
+//! The swings of the class abilities' melee components.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -34,7 +12,7 @@ use super::{
     class_look, prefab_key,
 };
 
-/// The melee component's field naming the animation state it plays (OBSERVED: `melee_swing` in
+/// The melee component's field naming the animation state it plays (`melee_swing` in
 /// every class basic melee, `melee_special` in the lancer's `two_hit_combo`, `whirlwind` in the
 /// candy barbarian's `swirlwind`).
 pub const MELEE_STATE_FIELD: u64 = 7;
@@ -65,7 +43,7 @@ pub struct SwingPath {
     pub variant: String,
     /// The animation's file in the install.
     pub animation: String,
-    /// The bone (field 15); empty for a shape on the attacker itself, whose path stands at the
+    /// The bone (field 15). Empty for a shape on the attacker itself, whose path stays at the
     /// feet.
     pub bone: String,
     /// The animation's length in seconds, at speed 1.
@@ -81,7 +59,7 @@ pub struct SwingPath {
 
 impl SwingPath {
     /// Its hit windows: each `hit_begin` with the first `hit_end` after it (the adventurer's
-    /// third swing and the lancer's `melee_special` have two, OBSERVED); a `hit_begin` with no
+    /// third swing and the lancer's `melee_special` have two); a `hit_begin` with no
     /// `hit_end` after it runs to the animation's end.
     #[must_use]
     pub fn hit_windows(&self) -> Vec<(f32, f32)> {
@@ -112,7 +90,7 @@ impl SwingPath {
             .map(|(t, _)| *t)
     }
 
-    /// The time of its first `interruptible` event, where a mob's use ends (FACT `FUN_14076f890`).
+    /// The time of its first `interruptible` event, where a mob's use ends (`FUN_14076f890`).
     #[must_use]
     pub fn interruptible(&self) -> Option<f32> {
         self.event("interruptible")
@@ -176,18 +154,16 @@ pub struct Swings {
     cycles: BTreeMap<String, SwingCycle>,
     /// Abilities with a bone-attached melee shape whose swing could not be read, with why.
     pub skipped: Vec<(String, String)>,
-    /// Abilities whose bone or second bone the class skeleton lacks: those paths stand at the
-    /// attacker's feet (FACT, `FUN_14053b880` gives a bone it cannot find the place zero, the
-    /// entity's own; its turn taken as none, INFERRED), as the candy barbarian's `swirlwind` on
-    /// `AP_r_prop`.
+    /// Abilities whose bone or second bone is missing from the class skeleton, such as the candy
+    /// barbarian's `swirlwind` on `AP_r_prop`.
     pub centered: Vec<String>,
 }
 
-/// Which of an ability's swings ([`Swings::get`], by index) the client plays (FACT, the
-/// animation set's state machine, `granny::gsf::state_cycle`): entered anew, the state plays
-/// `start`; each new request of it while a swing plays, or after one that does not leave the
-/// state at its end, plays that swing's `next`; a swing whose `exit_on_end` is set leaves the
-/// state when its animation ends, so the next request plays `start` again.
+/// Which of an ability's swings ([`Swings::get`], by index) the client plays (the animation
+/// set's state machine, `granny::gsf::state_cycle`). Entered anew, the state plays `start`.
+/// Each new request of it while a swing plays, or after one that does not leave the state at
+/// its end, plays that swing's `next`. A swing whose `exit_on_end` is set leaves the state
+/// when its animation ends, so the next request plays `start` again.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct SwingCycle {
     /// The swing played when the state is entered anew.
@@ -200,8 +176,9 @@ pub struct SwingCycle {
 
 impl SwingCycle {
     /// The swing a new request plays (module docs of `granny::gsf`): `start` when none played
-    /// before, else after the swing `last`, begun `elapsed` seconds ago and lasting `duration`,
-    /// its next while it plays or when it does not leave the state at its end, else `start`.
+    /// before. Else, after the swing `last`, begun `elapsed` seconds ago and lasting
+    /// `duration`, it is its next. That holds while it plays or when it does not leave the
+    /// state at its end. Else it is `start`.
     #[must_use]
     pub fn after(&self, last: Option<usize>, elapsed: f32, duration: f32) -> usize {
         let Some(last) = last.filter(|&last| last < self.next.len()) else {
@@ -286,8 +263,8 @@ impl Swings {
     }
 
     /// The swings of the ability at `path` at its melee component's second bone (field 20), one
-    /// per variant as [`Swings::get`]: the exe places the shape there again at each hit moment,
-    /// the two passes taking a target once (FACT `FUN_14076ebe0`, `FUN_14076e360`; a creature's
+    /// per variant as [`Swings::get`]. The exe places the shape there again at each hit moment,
+    /// the two passes taking a target once (`FUN_14076ebe0`, `FUN_14076e360`; a creature's
     /// [`super::BrainSwing::second`]). Empty without one.
     #[must_use]
     pub fn second(&self, path: &str) -> &[SwingPath] {
@@ -304,12 +281,8 @@ impl Swings {
     }
 
     /// Reads, for every class prefab, the abilities of its bar whose melee shape hangs on a bone,
-    /// and their swings (module docs). An ability whose state, animation or bone cannot be found
+    /// and their swings. An ability whose state, animation or bone cannot be found
     /// or read is listed in [`Swings::skipped`].
-    ///
-    /// # Errors
-    ///
-    /// [`Error`] when an archive entry cannot be read.
     pub fn load(install: &Install) -> Result<Self, Error> {
         let mut classes = Vec::new();
         for (_, data) in install.scan(install.entries("prefabs/class/*.binfab")?) {
@@ -446,12 +419,11 @@ impl Swings {
 }
 
 /// The swing of each walking creature's brain ability, by (creature, ability)
-/// ([`super::prefab_key`] of each): the first animation of the ability's state in the creature's
-/// set, and its bone's path (module docs), the feet's where its skeleton lacks the bone, as a
-/// chicken's `AP_damage` (FACT, the install), and its second bone's
-/// ([`super::BrainSwing::second`]); a channel's ([`super::ChannelUse`]) as a swing, its state's
-/// and its bone's. A swing whose state the set lacks is kept as absent: its 0x6C plays nothing and
-/// never hits (FACT `FUN_14076dda0`).
+/// ([`super::prefab_key`] of each). It is the first animation of the ability's state in the
+/// creature's set, and its bone's path. That path is the feet's where its skeleton lacks the
+/// bone, as a chicken's `AP_damage`. It also has its second bone's
+/// ([`super::BrainSwing::second`]). A channel's ([`super::ChannelUse`]) counts as a swing, its
+/// state's and its bone's.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct CreatureSwings {
     by: BTreeMap<(String, String), SwingPath>,
@@ -472,7 +444,7 @@ impl CreatureSwings {
         (self.seconds).get(&(prefab_key(creature), prefab_key(ability)))
     }
 
-    /// Whether `creature`'s set lacks the state of its swing `ability` (type docs).
+    /// Whether `creature`'s set lacks the state of its swing `ability`.
     #[must_use]
     pub fn absent(&self, creature: &str, ability: &str) -> bool {
         (self.absent).contains(&(prefab_key(creature), prefab_key(ability)))
@@ -485,9 +457,9 @@ impl CreatureSwings {
         self
     }
 
-    /// Reads the swings of the walkers an engine-ready ability of `abilities` reaches in `prefabs`
-    /// and of the `creatures` of `prefabs`, each rig's parse being slow (2 s for the install's
-    /// walkers); a creature whose rig or animation cannot be read is left out.
+    /// Reads the swings of the walkers an engine-ready ability of `abilities` reaches in
+    /// `prefabs`, and of the `creatures` of `prefabs`. Each rig's parse is slow (2 s for the
+    /// install's walkers). A creature whose rig or animation cannot be read is left out.
     #[must_use]
     pub fn load(
         install: &Install,
@@ -510,7 +482,8 @@ impl CreatureSwings {
             let Some(super::PrefabRig { skeleton, set, .. }) = creature.rig.as_deref() else {
                 continue;
             };
-            // Each use's state, its shape's bone and second bone: a swing's, else a channel's.
+            // For each use: the state, and the bone and second bone of its shape, taken from
+            // the swing or, when there is none, from the channel.
             let swings: Vec<_> = creature
                 .sequences
                 .iter()
@@ -582,7 +555,7 @@ impl FromIterator<((String, String), SwingPath)> for CreatureSwings {
 
 /// The held channels ([`super::ChannelUse`]) of the class bars, posed as swings by (ability,
 /// animation set) on the class's rig and its polymorphs' ([`super::Prefab::polymorph`]); each class
-/// keeps its own (FACT, the install: `dracolyte_ultimate` names the Dracolyte's items on its rig).
+/// keeps its own (the install: `dracolyte_ultimate` names the Dracolyte's items on its rig).
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct ClassChannels {
     by: BTreeMap<(String, String), SwingPath>,
@@ -624,12 +597,8 @@ impl ClassChannels {
         self
     }
 
-    /// Every rig each class channel is posed on (type docs), in order, and each class's animation
+    /// Every rig each class channel is posed on, in order, and each class's animation
     /// set by file stem.
-    ///
-    /// # Errors
-    ///
-    /// [`Error`] when an archive entry cannot be read.
     pub fn rigs(
         install: &Install,
         abilities: &AbilityUses,
@@ -673,10 +642,6 @@ impl ClassChannels {
 
     /// Reads the class channels' paths on their rigs ([`ClassChannels::rigs`]); a rig or an
     /// animation that cannot be read is listed in [`ClassChannels::skipped`].
-    ///
-    /// # Errors
-    ///
-    /// [`Error`] when an archive entry cannot be read.
     pub fn load(
         install: &Install,
         abilities: &AbilityUses,
@@ -810,8 +775,8 @@ pub(super) fn class_rig(install: &Install, skeleton: &str, set: &str) -> Result<
     })
 }
 
-/// The animation of `file` and the path of `bone` through it; whether the skeleton lacks the
-/// bone, whose path then stands at the feet ([`Swings::centered`]).
+/// Reads the animation in `file` and the path of `bone` through it, and whether the skeleton
+/// lacks the bone, in which case the path stays at the feet ([`Swings::centered`]).
 fn swing(
     install: &Install,
     skeleton: &Skeleton,
@@ -850,7 +815,7 @@ fn centered(animation: &Animation) -> Vec<SwingSample> {
         .collect()
 }
 
-/// The path of bone `index` under `animation` (module docs).
+/// The path of bone `index` under `animation`.
 #[must_use]
 pub(super) fn sample(skeleton: &Skeleton, animation: &Animation, index: usize) -> Vec<SwingSample> {
     paths(skeleton, animation, &[index])
@@ -858,7 +823,7 @@ pub(super) fn sample(skeleton: &Skeleton, animation: &Animation, index: usize) -
         .unwrap_or_default()
 }
 
-/// The paths of the bones `indices` under `animation`, in their order (module docs). Each step
+/// The paths of the bones `indices` under `animation`, in their order. Each step
 /// poses once, for all of them, only them and their ancestors.
 #[must_use]
 pub(super) fn paths(
@@ -928,8 +893,8 @@ mod tests {
     }
 
     #[test]
-    fn a_swing_turns_the_hand_about_the_shoulder() {
-        // A shoulder 1.5 up, a hand 1 along its +z; the shoulder turns 90° about y over 1 s.
+    fn swing_turns_hand_about_shoulder() {
+        // A shoulder 1.5 up, a hand 1 along its +z; the shoulder turns 90 degrees about y over 1 s.
         let skeleton = Skeleton {
             name: "test".into(),
             bones: vec![
@@ -970,7 +935,7 @@ mod tests {
         assert_eq!(samples.len(), 61);
         let first = samples[0];
         assert!((first.position[2] - 1.0).abs() < 1e-5 && (first.position[1] - 1.5).abs() < 1e-5);
-        // 90° about y takes +z to +x.
+        // 90 degrees about y takes +z to +x.
         let last = samples[60];
         assert!((last.position[0] - 1.0).abs() < 1e-4 && last.position[2].abs() < 1e-4);
         assert!((last.orientation[1] - s).abs() < 1e-4);
@@ -1000,7 +965,7 @@ mod tests {
     }
 
     #[test]
-    fn a_swing_cycle_goes_on_while_a_swing_plays_and_starts_again_after() {
+    fn swing_cycle_restarts_after_swing() {
         let path = |variant: &str| SwingPath {
             ability: "a".into(),
             state: "melee_swing".into(),
@@ -1053,11 +1018,9 @@ mod tests {
     }
 
     /// Install-gated (`TRV_INSTALL`): the abilities whose melee names a second bone (field 20)
-    /// are pinned: Swirlwind and its prestige spin, both the candy barbarian's. Also prints whether
-    /// its skeleton holds that bone, and how far from the feet each pass's anchors and far end
-    /// reach in its window.
+    /// are pinned: Swirlwind and its prestige spin, both the candy barbarian's.
     #[test]
-    fn the_class_swings_second_bones_are_printed() {
+    fn prints_class_swing_bones() {
         let Some(root) = std::env::var_os("TRV_INSTALL") else {
             return;
         };
@@ -1142,14 +1105,14 @@ mod tests {
     }
 
     #[test]
-    fn the_installs_swings_when_one_is_named() {
+    fn install_swings() {
         let Some(root) = std::env::var_os("TRV_INSTALL") else {
             return;
         };
         let install = Install::open(root).unwrap();
         let swings = Swings::load(&install).unwrap();
-        // The knight swings left, then right, and again (FACT, `biped_medium.gsf`); the candy
-        // barbarian's whirlwind names a bone its skeleton lacks and stands at its feet.
+        // The knight swings left, then right, and again (`biped_medium.gsf`). The candy
+        // barbarian's whirlwind names a bone missing from its skeleton, so it stays at the feet.
         let knight = swings.cycle("abilities/knight/basic_melee").unwrap();
         assert_eq!(
             (knight.start, knight.next.as_slice()),
@@ -1163,14 +1126,14 @@ mod tests {
         assert!(swings.cycle("abilities/spirittank/basic_melee").is_none());
         assert_eq!(swings.centered, ["abilities/candybarbarian/swirlwind"]);
         // A shape on the attacker itself is timed by its swing too: the knight's smash hits once,
-        // 0.8 s into its slam (FACT, `biped_medium@...melee_slam`).
+        // 0.8 s into its slam (`biped_medium@...melee_slam`).
         let smash = swings.get("abilities/knight/smash");
         assert_eq!(smash.len(), 1);
         assert!(smash[0].bone.is_empty());
         assert_eq!(smash[0].hits().count(), 1);
         assert!(smash[0].hits().all(|at| (at - 0.8).abs() < 1e-3));
         // The class gem's horse shot, which a swap puts on the knight's bar, hits once 0.17 s into
-        // `charge_instant` at speed 1, read when its class is listed (FACT, its animation's `hit`
+        // `charge_instant` at speed 1, read when its class is listed (its animation's `hit`
         // event).
         assert!(swings.get("abilities/knight/horse_shot").is_empty());
         let more = Swings::default().with_more(&install, "knight", ["abilities/knight/horse_shot"]);
@@ -1185,7 +1148,7 @@ mod tests {
             "{hits:?}"
         );
         assert!(!horse[0].at_attack_speed && more.skipped.is_empty());
-        // The swings play at the attack speed, the slam at speed 1 (FACT, its graph has no
+        // The swings play at the attack speed, the slam at speed 1 (its graph has no
         // `Time shift`).
         assert!(!smash[0].at_attack_speed);
         assert!(
@@ -1303,7 +1266,7 @@ mod tests {
         for (ability, why) in &swings.skipped {
             println!("skipped {ability}: {why}");
         }
-        // OBSERVED, 103-457: the knight's basic melee plays two swings of the right-hand prop.
+        // 103-457: the knight's basic melee plays two swings of the right-hand prop.
         let knight = swings.get("abilities/knight/basic_melee");
         assert_eq!(knight.len(), 2);
         assert!(

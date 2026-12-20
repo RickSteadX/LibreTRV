@@ -1,9 +1,4 @@
-//! Delve chest and drop forms (D6a).
-//!
-//! D0b declares its encoders, which `forms` calls for the group's parts. The chests, the key loot
-//! and the drops are the common parts' and the world's loot events'; the vault's 0x172 is the
-//! Shadow Tower vault's lock body whole, its keys among it (`entities::lock_body`): no member is
-//! ever shown opening a delve vault, so no begin clock goes with it.
+//! Delve chest and drop forms.
 
 use libretrv_codec::RawMessage;
 use libretrv_world::EntityId;

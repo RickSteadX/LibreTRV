@@ -1,31 +1,4 @@
-//! Community chests: a placed object's own storage, which every player of its world may use
-//! (docs/research/gear-inventory.md section 4.2).
-//!
-//! The storage belongs to the placed object: the client's chest window shows, and its `GiveTo`
-//! names, the chest entity's `ServiceInventory` (0x822, registry index 1041; OBSERVED on the rig),
-//! not the prefab's FlatInventory (0x16, FACT the install), whose size trvd keeps
-//! ([`crate::WorldContent::chest_slots`]). A move is a `GiveTo` naming the object's entity and that
-//! index, or a `TakeFrom` naming it as the source (the parameter layouts are FACT,
-//! crates/libretrvd/src/world/inventory.rs). The client opens it only for a player meeting its 0x1DE
-//! (`MetaLevel` 20 and `PrivilegeLevel` 400, staff, in 103-457; FACT the install and
-//! `FUN_1407354b0`) whose `WORLD_PERMISSION_STATE` opens chests (FACT `FUN_14026c0c0`).
-//! [`Registry::chest_move`] applies a move as the player's own (FACT `FUN_14074b920`: the count
-//! leaves the source, a clone under a new id arrives), the slots kept per object
-//! ([`libretrv_store::ChestItems`]) and told
-//! ([`WorldEvent::ChestChanged`]); a chest holding items is not taken away. Personal chests are the
-//! player's own containers.
-//!
-//! Club chests: a placed object whose prefab's 0xD8 f0 is 1 (the Club
-//! Chest) or 2 (the Club Officer Chest) is a [`ChestKind::Club`] or [`ChestKind::Officer`] (FACT,
-//! the install; the window's branch `FUN_14026c0c0`). Its storage is its club's, one for each kind
-//! however many are placed, kept per club ([`libretrv_store::ClubChestItems`]) at the club data's size
-//! ([`crate::clubs::ClubData::chest_size`]); the window shows and the moves name the world service
-//! `clubchest` or `officerchest` and its 0x1A6 (index 211, [`ContainerKind::ClubService`]; FACT
-//! `FUN_14073bdd0`). Only in its club's world, and only for a rank holding ClubChest or OfficerChest
-//! ([`ChestError::Rank`]; the client asks the same, FACT `FUN_14073bcf0`); every player of the world
-//! is shown both at its entry ([`Registry::club_chest_held`]) and told each move
-//! ([`WorldEvent::ClubChestChanged`]), whatever its rank (OBSERVED). Taking a club chest away keeps
-//! what its club stored. The moves' form is the community chest's with 211 (OBSERVED 2).
+//! Community chests: a placed object's own storage, which every player of its world may use.
 
 use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
@@ -59,7 +32,7 @@ pub enum ChestError {
     Store(#[from] libretrv_store::StoreError),
 }
 
-/// The community chests' prefab (FACT, the install: the one community chest object).
+/// The community chests' prefab (the install: the one community chest object).
 pub const COMMUNITY_CHESTS: [&str; 1] = ["placeable/chest_community_interactive"];
 
 /// Whether the placed object of prefab `path` is a community chest.
@@ -70,14 +43,14 @@ pub(crate) fn is_community_chest(path: &str) -> bool {
         .any(|chest| chest.eq_ignore_ascii_case(path))
 }
 
-/// The club chests' interactives (FACT, the install), whose kind their 0xD8 gives
+/// The club chests' interactives, whose kind their 0xD8 gives
 /// ([`ChestKind::of_number`]).
 pub const CLUB_CHESTS: [&str; 2] = [
     "placeable/chest_club_interactive",
     "placeable/chest_club_officer_interactive",
 ];
 
-/// What a placed chest is, its prefab's 0xD8 f0 (FACT, the install: 0, 1 and 2 on the three chest
+/// What a placed chest is, its prefab's 0xD8 f0 (the install: 0, 1 and 2 on the three chest
 /// interactives; [`crate::WorldContent::chest_kind`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum ChestKind {
@@ -114,7 +87,7 @@ impl ChestKind {
         }
     }
 
-    /// The world service the client's window shows it in, for a club's (FACT `FUN_14073bdd0`).
+    /// The world service the client's window shows it in, for a club's (`FUN_14073bdd0`).
     #[must_use]
     pub fn service(self) -> Option<&'static str> {
         match self {
@@ -180,7 +153,6 @@ pub(crate) struct UnsavedChest {
     pub(crate) key: Storage,
     /// What the filled slots hold.
     pub(crate) filled: Vec<ChestRow>,
-    /// The emptied slots.
     pub(crate) emptied: Vec<u32>,
 }
 
@@ -358,7 +330,7 @@ impl Chests {
     }
 
     /// Reads every loaded chest from the store again, each at its size: after a change of the
-    /// store's rows (`crate::gear::restat`), with nothing unsaved. A chest that does not read is
+    /// store's rows (`crate::gear::restat`), with nothing unsaved. A chest that doesn't read is
     /// forgotten, to be loaded at its next use.
     pub(crate) fn reload(
         &mut self,
@@ -411,7 +383,7 @@ struct Named {
 
 impl Registry {
     /// The chest shown as `chest` in `session`'s player's world: a community chest, or a club's
-    /// in its club's world for a rank that opens it (module docs).
+    /// in its club's world for a rank that opens it.
     fn named_chest(&self, session: SessionId, chest: EntityId) -> Result<Named, ChestError> {
         let world = self.world_of(session).ok_or(ChestError::NotInWorld)?;
         let instance = self.instance(world).ok_or(ChestError::NotInWorld)?;
@@ -449,16 +421,10 @@ impl Registry {
     }
 
     /// `session`'s player moves items into or out of the chest shown as `chest`, at `now`, within
-    /// tuning.yaml's loot `chest_reach`: a community chest's own storage
-    /// ([`WorldEvent::ChestChanged`] to the players holding its column) or its club's
-    /// ([`WorldEvent::ClubChestChanged`] to every player of the world); written at the next
-    /// flush.
-    ///
-    /// # Errors
-    ///
-    /// [`ChestError::NotInWorld`] for a player in no world, [`ChestError::Rank`] for a club chest
-    /// its rank does not open, [`ChestError::Refused`] with the refusal, [`ChestError::Store`] when
-    /// the chest cannot be read; nothing changed then.
+    /// tuning.yaml's loot `chest_reach`. It is a community chest's own storage
+    /// ([`WorldEvent::ChestChanged`] to the players holding its column). Or it is its club's
+    /// ([`WorldEvent::ClubChestChanged`] to every player of the world). The change is written at
+    /// the next flush.
     pub fn chest_move(
         &mut self,
         store: &mut Store,
@@ -552,10 +518,6 @@ impl Registry {
     /// Reads every chest this registry loaded from the store again, its unsaved slots written
     /// first: after the admin's restat of stored gear changed the store's rows
     /// (`crate::gear::restat`).
-    ///
-    /// # Errors
-    ///
-    /// [`WorldError::Store`] when the unsaved slots cannot be written; nothing is read again then.
     pub fn reload_chests(&mut self, store: &mut Store) -> Result<(), WorldError> {
         let content = std::sync::Arc::clone(self.content());
         let ids = self.entity_ids().clone();
@@ -571,12 +533,8 @@ impl Registry {
     }
 
     /// The kind of the chest shown as `chest` in `session`'s player's world and its slots, loaded
-    /// from the store the first time (for the window's ServiceInventory); `None` for an entity
-    /// that is no chest there, or a club chest the player's rank does not open (module docs).
-    ///
-    /// # Errors
-    ///
-    /// [`WorldError::Store`] when the chest cannot be read.
+    /// from the store the first time (for the window's ServiceInventory). It is `None` for an
+    /// entity that is no chest there, or a club chest the player's rank does not open.
     pub fn chest(
         &mut self,
         store: &mut Store,
@@ -595,13 +553,9 @@ impl Registry {
     }
 
     /// The slots of the club chest of `kind` of the club whose world `world` is, loaded from the
-    /// store the first time, whatever chests stand there: what every player entering the world
-    /// is shown in its service (OBSERVED: both chests filled at a new member's entry); `None`
-    /// outside a club's world and for a community chest's kind.
-    ///
-    /// # Errors
-    ///
-    /// [`WorldError::Store`] when the chest cannot be read.
+    /// store the first time, whatever chests stand there. They are what every player entering
+    /// the world is shown in its service (both chests filled at a new member's entry). It is
+    /// `None` outside a club's world and for a community chest's kind.
     pub fn club_chest_held(
         &mut self,
         store: &mut Store,

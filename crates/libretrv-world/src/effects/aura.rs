@@ -1,11 +1,5 @@
-//! The aura (0x240; FACT `FUN_140600970`, `FUN_140600b60`, `FUN_140600ae0`): a held 0x5C of its
-//! s1.f0 to f3, its list its children, told as a held 0x5C is. CanApply refuses a new copy beside a
-//! held one of its prefab, of any caster, or with s1.f6 of the same caster. It ends when its source
-//! goes, which trvd takes as the 0x108 that applied it (INFERRED: every install aura's s1.f4 is
-//! 1, not a reach in blocks): it is held while that 0x108's fires find its holder, and ends at the
-//! first fire that does not, or with that 0x108, whatever its s1.f11. So the Blessing of the Moon's
-//! buff and damage over time hold while their holder stands in its area and go within a fire of its
-//! leaving.
+//! The aura (0x240; `FUN_140600970`, `FUN_140600b60`, `FUN_140600ae0`): a held 0x5C of its
+//! s1.f0 to f3, its list its children, sent as a held 0x5C is.
 
 use libretrv_content::tables::{AURA_COMPONENT, Applies};
 
@@ -22,7 +16,7 @@ impl Sim {
     }
 
     /// Ends, told, the auras the 0x108 `pulse` applied whose holders its fire did not find, of
-    /// `found` (module docs).
+    /// `found`.
     pub(super) fn end_unfound(
         &mut self,
         pulse: EntityId,

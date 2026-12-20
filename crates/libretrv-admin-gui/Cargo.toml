@@ -12,7 +12,6 @@ workspace = true
 [[bin]]
 name = "trv-admin-gui"
 path = "src/main.rs"
-# The library of the same name carries the documentation.
 doc = false
 
 [dependencies]

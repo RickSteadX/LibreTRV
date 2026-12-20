@@ -1,7 +1,5 @@
 //! data/gear_values.yaml: the official values of new gear rolls, by rarity, class of piece and
-//! stat, each row naming its source. A row fixes a new roll's 0-star value and, when it gives one,
-//! its 5-star value ([`super::range`]); a row without a 5-star value takes its star gain from
-//! forge.yaml as an unlisted roll does. A roll without a row takes tuning.yaml's ours ranges.
+//! stat, each row naming its source.
 
 use std::sync::LazyLock;
 
@@ -10,13 +8,12 @@ use serde::Deserialize;
 use super::{GearKind, RARITY_MAX, StatKind};
 use crate::data::DataError;
 
-/// The classes of piece a row is for (OBSERVED: the goldens' rolls are one range per class).
+/// The classes of piece a row is for (the captures' rolls are one range per class).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Slots {
     /// Weapons ([`GearKind::Weapon`]).
     Weapon,
-    /// Hats and faces.
     HatFace,
     /// Rings ([`GearKind::Ring`]).
     Ring,
@@ -43,7 +40,6 @@ pub struct Row {
     pub rarity: i64,
     /// The class of piece.
     pub slots: Slots,
-    /// The stat.
     pub stat: i64,
     /// Its operation.
     pub op: i64,
@@ -53,7 +49,7 @@ pub struct Row {
     /// forge.yaml's or tuning's.
     #[serde(default)]
     pub high: Option<f64>,
-    /// Where the values come from (FACT, OBSERVED, INFERRED or ours).
+    /// Where the values come from: a text opening with `FACT`, `OBSERVED`, `INFERRED` or `ours`.
     pub source: String,
 }
 
@@ -80,23 +76,15 @@ const GEAR_VALUES_YAML: &str = include_str!("../../../../data/gear_values.yaml")
 
 impl GearValues {
     /// The data file built into the binary.
-    ///
-    /// # Panics
-    ///
-    /// Never: the gear's tests read it.
     pub fn builtin() -> &'static Self {
         static BUILTIN: LazyLock<GearValues> =
             LazyLock::new(|| GearValues::parse(GEAR_VALUES_YAML).expect("built-in gear values"));
         &BUILTIN
     }
 
-    /// The data of the file's text: a rarity outside the game's, a source left empty, a 0-star
-    /// value of 0 or less, a 5-star value given below it, or a second row of one rarity, class
-    /// and stat is refused.
-    ///
-    /// # Errors
-    ///
-    /// A [`DataError`] naming the first fault.
+    /// The data of the file's text. A rarity outside the game's, a source left empty or a
+    /// 0-star value of 0 or less is refused. So is a 5-star value given below it, or a second
+    /// row of one rarity, class and stat.
     pub fn parse(text: &str) -> Result<Self, DataError> {
         let fault = |what: String| DataError(format!("gear_values.yaml: {what}"));
         let values: Self =

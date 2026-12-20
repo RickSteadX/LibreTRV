@@ -1,23 +1,7 @@
-//! The Cursed Skylands end to end (notes/sky/plan.md U13, gems G40), as
-//! [`super::drowned_e2e`] plays the Drowned World: a puppet in a running trvd on the install's
-//! content, `world.dungeons` and `world.dungeon_archive` as startup loads them, the Skylands
-//! served by `world.skylands`'s default, its store on disk so that each world runs on a thread of
-//! its own.
-//!
-//! 1. From the hub, the atlas's level-8 item's trip (OBSERVED id -29): the world made on that
-//!    visit, on its own thread while the hub keeps thinking, the puppet arriving one over its
-//!    start's islands pad's beam (the beam cell + 1, OBSERVED; the beam is no floor to it) over the
-//!    pad's floor.
-//! 2. It walks, then goes to the nearest lair whose quest is a kill quest (an assault waits for
-//!    its trigger and a swarm for its totem, which a puppet does not touch; the world's seed is
-//!    random), which wakes with its crew, its controller's boss and its residents (the kit's plan,
-//!    `libretrv_world::dungeon_runs::KitPlan`); they die by its hand (an admin's kill, each as its
-//!    hit would kill it) until the lair's quest ends: the lair cleared and its stars paid.
-//! 3. Home.
-//!
-//! Install-gated: `TRV_INSTALL=<a 103-475 install> TRV_DUNGEONS=<the dungeons folder>
-//! TRV_DUNGEON_ARCHIVE=<the archive's poi folder> cargo test -p libretrvd --lib skylands_e2e`;
-//! without them it prints that it skipped.
+//! The Cursed Skylands end to end, as [`super::drowned_e2e`] plays the Drowned World. A puppet is
+//! in a running trvd on the install's content, with `world.dungeons` and `world.dungeon_archive`
+//! as startup loads them. The Skylands are served by `world.skylands`'s default. Its store is on
+//! disk so that each world runs on a thread of its own.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -44,7 +28,7 @@ use crate::world::puppets::PuppetSpec;
 /// The most of a world's thinks a wait lasts: a minute of an idle machine's, one every 40 ms.
 const PATIENCE: u64 = 1_500;
 
-/// The beam's block kind (FACT, `placeable/deco/tutorial_tower_beam`).
+/// The beam's block kind (`placeable/deco/tutorial_tower_beam`).
 const BEAM: u16 = 59;
 
 /// The install, `world.dungeons` and `world.dungeon_archive`, or `None` (the run skipped).
@@ -211,9 +195,9 @@ fn kill_lairs(host: &WorldHost, session: SessionId) -> Vec<(Arc<PlacedDungeon>, 
     found
 }
 
-/// The run (module docs).
+/// The run.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_puppet_plays_the_cursed_skylands_from_the_atlas_to_home() {
+async fn puppet_plays_cursed_skylands() {
     let Some(real) = real() else {
         return eprintln!("TRV_INSTALL, TRV_DUNGEONS or TRV_DUNGEON_ARCHIVE is not set: skipped");
     };

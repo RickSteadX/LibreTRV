@@ -1,19 +1,6 @@
 //! Telemetry: what trvd records of the client calls it leaves unanswered, its potential issues
 //! and what players use. Nothing of it goes
 //! on the wire, so the client sees no difference.
-//!
-//! Every count ends in one book, keyed by trvd's own words and the game's names, never a
-//! client string as such, an address, an account, a name or a value of a profile:
-//! - rare events off the world thread go straight in under one short lock
-//!   (`Telemetry::issue`, `Telemetry::refused`);
-//! - a connection counts on its task and a world host on its thread, each into its own tally,
-//!   merged every few seconds (`book::ConnTally`, `book::HostTally`);
-//! - the process's warnings and panics are counted by callsite ([`layer`]), and the worlds' tick
-//!   times, outboxes and dropped work are read from `server.metrics` once a minute (`serve`).
-//!
-//! The book is written every `flush_every` as one record into a daily file (`files`), read back
-//! by `telemetry.report` and `telemetry.export` (`report`) with what is not yet written. The
-//! calls the client can send and what it waits for are data/telemetry.yaml (`catalog`).
 
 pub(crate) mod book;
 pub(crate) mod catalog;
@@ -46,7 +33,7 @@ use self::layer::{ProcessTable, Site};
 use crate::net::lock;
 use crate::server::Shared;
 
-/// The telemetry's limits (data/telemetry.yaml `thresholds:`, ours); a test may lower them.
+/// The telemetry's limits (data/telemetry.yaml `thresholds:`); a test may lower them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Thresholds {
@@ -297,8 +284,7 @@ impl Telemetry {
 
     /// Session `tag`'s client dropped its world connection while in its world (`sample`, its
     /// flight): a clean quit if the session logged out within `crash_hold_ms`, else held that
-    /// long for its logout, then a crash suspect. Order-free: the logout may come first or
-    /// after.
+    /// long for its logout, then a crash suspect.
     pub(crate) fn world_dropped(&self, tag: u64, mut sample: serde_json::Value) {
         if !self.on {
             return;

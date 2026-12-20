@@ -1,15 +1,15 @@
-# Acceptance statistics of Candoria (design wg2 section 6.3; the candy unit). OBSERVED values of the capture's candy
-# stores (biome/candy01, 02, 03; survey-candy sections 2 and 5), metric names as the wg2 toolkit's or the family's own
-# (adventure::shapes::candy::tests, after the survey's candy_check.py and strata_rule.py: notes/wg2/candy-probe).
+# Acceptance statistics of Candoria (the candy family): captured values of the official candy
+# stores (biome/candy01, 02, 03), metric names as the capture toolkit's or the family's own
+# (adventure::shapes::candy::tests, after the capture study's checkers).
 # Statistics only: no column, map or position. "Natural" official columns lie 4 or more blocks from a prefab or lot
-# cell; the sample has none, so its every column is natural. Tolerances are the survey's (section 5): the official
+# cell; the sample has none, so its every column is natural. Tolerances are the capture study's: the official
 # paths rest on 2 worlds each (candy02 and candy03 on one in effect), the sample on 4 seeds.
 #
 # quick: per-column rules that hold on any sample, checked by the default `cargo test`.
 # full: distributions over the full sample, 4 seeds (TRV_BIOME_FULL=1).
 # `pending: lots` rows wait for lots in the sample: metrics.py over every official column counts the candy decorations
 # (kind 21) and the lots' 50:6 and 6:0 as ground, 6.7 % of candy02's surface; with the decorations alone (TRV_INSTALL) the
-# sample's 2:7 stays at 74 to 96 % against 64 to 89 (wg2 D).
+# sample's 2:7 stays at 74 to 96 % against 64 to 89.
 candy01:
   status: active
   tiers: [5, 10]

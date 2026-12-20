@@ -1,7 +1,5 @@
-//! The Geode caves' host tests of G7a (plan §2 G7a): the spawners' stamps and rolls from the
-//! arrival on, and a critter's birth and view on the wire. The prefabs mirror the 103-475
-//! install's under its paths (critters' 0x140 need pick, its lists, the `gameplay_maxhealth_tN`
-//! tier gates).
+//! Host tests for the Geode caves: the spawners' stamps and rolls from the
+//! arrival on, and a critter's birth and view on the wire.
 
 use libretrv_content::tables::{
     ApplyEffects, AtSpawn, Behaviour, Condition, Effect, EffectBase, EffectDetail, Modifier,
@@ -67,10 +65,10 @@ fn critter(path: &str, brain: &str) -> Prefab {
     }
 }
 
-/// The critters (a standing hoppet, a skittish froleek, a melee howlug) and their need: the
-/// chooser (0x226) picks hungry, whose list (0x5C) holds its tag, a sound the content lacks (so
-/// the engine runs neither pick nor list whole) and the splitter of the tier gates, each
-/// `gameplay_maxhealth_tN` MAX HEALTH 100 and NO HEAL behind the tag `tierN` (FACT).
+/// The critters (a standing hoppet, a skittish froleek, a melee howlug) and their need. The
+/// chooser (0x226) picks hungry. Its list (0x5C) holds its tag, a sound the content lacks (so
+/// the engine runs neither pick nor list whole) and the splitter of the tier gates. Each gate
+/// is `gameplay_maxhealth_tN` MAX HEALTH 100 and NO HEAL behind the tag `tierN`.
 fn prefabs() -> Prefabs {
     let list = |path: &str, effects: &[&str]| {
         let detail = EffectDetail::Apply(ApplyEffects {
@@ -135,7 +133,8 @@ fn prefabs() -> Prefabs {
     ])
 }
 
-/// A host with the critters' content and a cave b-1 with `sites`, opened as G1 opens one.
+/// A host with the critters' content and a cave b-1 with `sites`, opened as a cave portal opens
+/// one.
 fn cave_with(sites: Vec<SpawnerSite>) -> (Fixture, WorldId) {
     let world = Arc::unwrap_or_clone(tables::placeholder()).with_prefabs(prefabs());
     let mut f = Fixture::start_with_content(None, synthetic(), None, FIRST_ID, Arc::new(world));
@@ -169,15 +168,9 @@ fn flat(a: [f32; 3], b: [f32; 3]) -> f32 {
 }
 
 /// Seeded on the stub ground (stone to y 216), standing critters' sites 28 blocks apart, so no
-/// birth (at most 7.1 blocks off its site) lies within 20 of another site. Alice's join bears
-/// from her arrival before she moves: every site within 64 of it stamped day 1 and none beyond,
-/// each birth on the floor within Chebyshev 5 of its site at y + 0.001, shown to her once with
-/// the live mobs of her join (its own-prefab asset spawn). Visiting the grid on day 1 rolls the
-/// first chance, 0.28; a second visit the same day rolls nothing. After w + 480 a visit stamps
-/// day 2 and each site rolls again but where its creature stands within 20: births at the re-roll
-/// chance, 0.28, none beside a site that bore on day 1 (±0.05 over hundreds of sites).
+/// birth (at most 7.1 blocks off its site) lies within 20 of another site.
 #[test]
-fn spawners_stamp_the_day_and_roll_from_the_arrival_with_the_exclusion() {
+fn spawners_stamp_day_and_roll() {
     let floor = ARRIVAL[1].floor();
     let grid = (0..23).flat_map(|i| (0..23).map(move |k| (i, k)));
     let sites: Vec<SpawnerSite> = grid
@@ -339,15 +332,11 @@ fn gone(frames: &[Vec<RawMessage>], id: EntityId) -> bool {
     removals.any(|removal| removal.entity_id == Some(id.0))
 }
 
-/// A tier-2 froleek (skittish) born beside Alice: at 1 of its most, its need drawn (hungry, the
-/// engine running neither the pick nor its list whole), the need's tag and the tier-2 gate's MAX
-/// HEALTH 100 and NO HEAL on it, its tag `tier2`. On the wire, its own-prefab asset spawn: 0x02
-/// f22 1, 0xD4 f1 `tier2`, 0x0E f1 the gate's two mods, 0xDE f1 269 and its states on 0x21A
-/// (idlewanderescape, idleimmobile, escape), no 0x76; its activation 0x58, 0x26, 0x0E and 0x21A,
-/// then the need's adds (0x102). A howlug (meleeBasic) is born on 0x76, 0xDE f1 59. Out of her view it is told gone, and
-/// sent whole again when she comes back.
+/// A tier-2 froleek (skittish) born beside Alice, at 1 of its most. Its need is drawn (hungry,
+/// the engine running neither the pick nor its list whole). The need's tag and the tier-2 gate's
+/// MAX HEALTH 100 and NO HEAL are on it, its tag `tier2`.
 #[test]
-fn a_critter_is_born_hurt_with_its_need_and_tier_on_its_brains_states_and_resent_at_view_entry() {
+fn critter_born_hurt_with_need() {
     let (mut f, cave) = cave_with(Vec::new());
     let (mut out, _) = join_cave(&mut f, cave);
     f.moved_at(1, ARRIVAL, [0.0; 3]);

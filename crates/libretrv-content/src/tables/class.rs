@@ -1,11 +1,4 @@
 //! The class table: one entry per `prefabs/class/*.binfab`.
-//!
-//! LOCAL (docs/research/s6-content-census.md §4): `prefabs/class` holds 20 header-less binfabs, all
-//! of which parse to the last byte with the doc §4.5 grammar. In the 18 full class prefabs the root's
-//! field 0 is the display-name key (`$DisplayName_Gunslinger`); the two `_ultimate` files are small
-//! variants, one with its own key (`$DisplayName_DracolyteUltimate`) and one with an empty field 0.
-//! Four file names differ from their keys: `adventurer` (Boomeranger), `icemage` (IceSage),
-//! `piratelord` (Pirate) and `spirittank` (Revenant).
 
 use serde::Serialize;
 
@@ -25,8 +18,8 @@ pub struct ClassInfo {
     pub display_key: Option<String>,
     /// The key's text in the language table given to [`load_classes`].
     pub display_name: Option<String>,
-    /// Whether the file is a variant of a base class (INFERRED from the `_ultimate` suffix: those
-    /// two files are much smaller than the full class prefabs).
+    /// Whether the file is a variant of a base class, by its `_ultimate` suffix. Those two files
+    /// are much smaller than the full class prefabs.
     pub is_variant: bool,
 }
 

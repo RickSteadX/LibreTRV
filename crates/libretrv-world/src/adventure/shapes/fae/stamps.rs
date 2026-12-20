@@ -1,8 +1,6 @@
-//! The noises the fae ground is drawn with (survey-fae 4): the exe's 2D simplex moved by a
-//! world's offset, and its spiral stamps, `bomb` over a `parametric spiral` (survey 2.4 and 4.D):
-//! one crescent with a curled head and a tapering tail per jittered lattice cell, turned at
-//! random. The surface's curls, fae03's caverns, fae01's scoops and fae02's gorges are each a
-//! stamp field of their own.
+//! The noises the fae ground is drawn with: the exe's 2D simplex moved by a world's offset,
+//! and its spiral stamps. The stamps are `bomb` over a `parametric spiral`: one crescent
+//! with a curled head and a tapering tail per jittered lattice cell, turned at random.
 
 use serde::Deserialize;
 
@@ -11,9 +9,9 @@ use crate::adventure::shapes::toolbox::noise::{
 };
 use crate::worldgen::mix;
 
-/// A world's offset of a noise, `salt` its own: two whole numbers of blocks within ±32,768, so
-/// two worlds' fields differ and one world's fields do not line up (ours: the official offsets
-/// are UNKNOWN, survey 6).
+/// A world's offset of a noise, `salt` its own: two whole numbers of blocks within +/-32,768, so
+/// two worlds' fields differ and one world's fields do not line up (the official offsets
+/// are unknown).
 pub(super) fn offset(seed: u64, salt: u64) -> [f64; 2] {
     let word = mix(seed ^ salt);
     // 16 bits each: the conversions are exact.
@@ -58,7 +56,7 @@ impl Noise {
 }
 
 /// The exe's `simplex` node of `octaves` octaves (divisor 1.88, lacunarity 2.1379) at `scale`
-/// blocks, at a world's offset: fae01's hall plan (survey 4.F).
+/// blocks, at a world's offset: fae01's hall plan.
 #[derive(Debug, Clone, Copy)]
 pub(super) struct Fractal {
     simplex: Simplex,
@@ -68,7 +66,7 @@ pub(super) struct Fractal {
 
 impl Fractal {
     pub(super) fn new(octaves: i32, scale: f32, seed: u64, salt: u64) -> Self {
-        // Within ±32,768: exact in an f32.
+        // Within +/-32,768: exact in an f32.
         let [ox, oz] = offset(seed, salt).map(|v| v as f32);
         Self {
             simplex: Simplex::octaves(octaves),
@@ -91,7 +89,7 @@ pub(super) enum Style {
     /// A smooth crest along each arm (`sin`): the caverns' and gorges' rounded walls.
     Sin,
     /// A sawtooth (`inwards`): a vertical wall on one side of an arm and a ramp on the other,
-    /// fae01's scoops (survey 2.4, INFERRED).
+    /// fae01's scoops.
     Inwards,
 }
 
@@ -132,7 +130,7 @@ impl Stamps {
             arms: row.arms,
             ..Spiral::default()
         };
-        // Within ±32,768: exact in an f32.
+        // Within +/-32,768: exact in an f32.
         let [ox, oz] = offset(seed, salt).map(|v| v as f32);
         Self {
             bomb: Bomb::new(Node::Spiral(spiral)),

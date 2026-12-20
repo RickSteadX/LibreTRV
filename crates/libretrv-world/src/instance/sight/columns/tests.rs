@@ -1,4 +1,4 @@
-//! The column view walked (D9): a player of a delve's world passes a group of a deltalith, a
+//! The column view walked: a player of a delve's world passes a group of a deltalith, a
 //! controller and a mob, comes back soon and late, teleports home and leaves by a transfer.
 
 use std::sync::Arc;
@@ -61,7 +61,6 @@ struct Walk {
     registry: Registry,
     world: libretrv_store::WorldId,
     t0: Instant,
-    /// The ticks run.
     ticks: u32,
     /// The player's arrival column.
     home: (i64, i64),
@@ -119,17 +118,9 @@ fn column_middle((x, z): (i64, i64)) -> [f32; 3] {
     [middle(x), 32.0, middle(z)]
 }
 
-/// The view's rules (gap-2-9 §8) on one walk:
-/// - the join shows the arrival column awake (by `show_mobs`), the rest of the view woken at the
-///   next tick, a turn first for a device facing 180°;
-/// - a group in a column never seen comes woken in frame k + 1 at d² 29 (turns of the deltalith and
-///   the mob first, the controller unturned), and goes at d² 32: no hysteresis, on pass ticks only;
-/// - back within 4 passes it comes awake in frame k, unturned; back after 12 it comes woken again;
-/// - a teleport's end passes at once: the arrival column awake though asleep, the old area gone,
-///   the rest woken at the next tick;
-/// - `first_sent` runs once per device and client, after its first send, and never for a mob.
+/// The view's rules on one walk.
 #[test]
-fn a_player_walking_past_a_group_sees_it_by_columns_awake_and_woken() {
+fn passing_player_sees_group() {
     let mut store = Store::open_in_memory().unwrap();
     let blocks = BlockCatalog::from_palette(&palette()).unwrap();
     let classes = ClassCatalog::from_classes(&[class("knight")]).unwrap();
@@ -208,7 +199,7 @@ fn a_player_walking_past_a_group_sees_it_by_columns_awake_and_woken() {
     assert_eq!(walk.tick(), [Told::Turn(w), Told::Woken(w)]);
     assert!(walk.first_sent(j) && walk.first_sent(w));
 
-    // In view at d² 29 = 5² + 2²: the group, never seen, comes woken in frame k + 1, the turns
+    // In view at d^2 29 = 5^2 + 2^2: the group, never seen, comes woken in frame k + 1, the turns
     // first (D and M; C faces as its prefab). J and W leave in frame k.
     walk.go((35, 2));
     assert!(!walk.first_sent(d), "D was never sent");
@@ -223,7 +214,7 @@ fn a_player_walking_past_a_group_sees_it_by_columns_awake_and_woken() {
     ];
     assert_eq!(next, woken);
     assert!(walk.first_sent(d) && walk.first_sent(c) && !walk.first_sent(m));
-    // Out at d² 32 = 4² + 4², the same test: no hysteresis.
+    // Out at d^2 32 = 4^2 + 4^2, the same test: no hysteresis.
     walk.go((36, 4));
     let gone = [Told::Gone(d), Told::Gone(c), Told::Gone(m)];
     assert_eq!(walk.pass(), (gone.to_vec(), vec![]));

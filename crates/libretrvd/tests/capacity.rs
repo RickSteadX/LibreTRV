@@ -1,6 +1,6 @@
-//! Player caps end to end: a full hub sends the next login to another hub made beside it
-//! (`limits.world_players`, `crate::travel`), and a full server keeps the next login in the login
-//! queue, told its place, until a player leaves (`limits.max_players`, `crate::queue`).
+//! Player caps end to end. A full hub sends the next login to another hub made beside it
+//! (`limits.world_players`, `crate::travel`). A full server keeps the next login in the login
+//! queue, sent its place, until a player leaves (`limits.max_players`, `crate::queue`).
 
 mod support;
 
@@ -39,7 +39,7 @@ fn harness_with(limits: libretrvd::Limits) -> Options {
 
 /// One player a world: B's login goes to a second hub on a port of its own, where it plays.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_full_hub_sends_the_next_login_to_a_hub_beside_it() {
+async fn full_hub_overflows_to_next() {
     let limits = libretrvd::Limits {
         world_players: Some(1),
         ..libretrvd::Limits::default()
@@ -56,7 +56,7 @@ async fn a_full_hub_sends_the_next_login_to_a_hub_beside_it() {
 
 /// One player a server: B waits at place 1, its login done once A has left.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_full_server_queues_the_next_login_until_a_player_leaves() {
+async fn full_server_queues_logins() {
     let limits = libretrvd::Limits {
         max_players: Some(1),
         ..libretrvd::Limits::default()

@@ -1,14 +1,6 @@
-//! The Treasure Isles' ground (`flood_isletreasure`, zone 4; notes/water/plan.md D9a,
-//! notes/water/gen-flood-isletreasure.md section 15): the Lost Isles' sea floor and islands
-//! ([`super::super::isles`]) 40 blocks higher, under the Drowned World's sea at 100 (OBSERVED: the
+//! The Treasure Isles' ground (`flood_isletreasure`, zone 4): the Lost Isles' sea floor and islands
+//! ([`super::super::isles`]) 40 blocks higher, under the Drowned World's sea at 100 (the
 //! 5-wide walls' profile the Lost Isles' + 40, the shelf mask's autocorrelation theirs).
-//!
-//! OBSERVED against the Lost Isles: the shelf rarer (40-43 % of the open sea), no islet under
-//! about 400 columns, tops rising slower inland, a flank a block wider, every top up to 101 sand
-//! and coarser sand patches over it, plants on sand as on grass. Each floor's and cap's shares are
-//! its row's, the noises cut at their quantiles; the world's floor cap picks the deep floor's open
-//! or capped shares. Shared with the flood grounds ([`Pieces`]): the sea, and the border band, where
-//! the sand lies straight on the stone.
 
 use std::sync::Arc;
 
@@ -26,7 +18,7 @@ use super::super::{AltStone, Build, ComposeAt, Layers, SettleAt, Settled, Shape,
 use super::Pieces;
 use crate::adventure::SAND_DEPTH;
 
-/// The salt of the beach's noise's offset (ours).
+/// The salt of the beach's noise's offset.
 const BEACH: u64 = 0xF100_D150;
 
 /// A row's `params` block.
@@ -53,9 +45,9 @@ struct MaskRow {
     quantile: f64,
 }
 
-/// A floor's levels from `base` up, each one's share of the floor in percent: `open`, and in a
-/// world that caps its floor `capped` (`open` where left out); a one-octave noise of `scale` cut
-/// at its quantiles for them ([`Texture`]).
+/// A floor's levels from `base` up, each one's share of the floor in percent. The shares are
+/// `open`, and in a world that caps its floor `capped` (`open` where left out). A one-octave
+/// noise of `scale` is cut at its quantiles for them ([`Texture`]).
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Levels {
@@ -267,7 +259,7 @@ impl Shape for TreasureIsles {
         false
     }
 
-    /// None: its sand is its land as much as its grass (OBSERVED: plants and decorations on both).
+    /// None: its sand is its land as much as its grass (plants and decorations on both).
     fn shore(&self) -> Option<Cell> {
         None
     }
@@ -279,7 +271,7 @@ impl Shape for TreasureIsles {
 
 #[cfg(test)]
 mod tests {
-    //! The Treasure Isles against the capture (D9a test 1; the fixture
+    //! The Treasure Isles against the capture (the fixture
     //! tests/fixtures/biome_acceptance/flood-isles.yaml).
 
     use crate::adventure::shapes::GroundCtx;
@@ -292,7 +284,6 @@ mod tests {
     use crate::block_kinds;
     use crate::columns::COLUMN_EDGE;
 
-    /// The sea's top (OBSERVED).
     const SEA: i32 = 100;
 
     /// Kinds left out of the ground: glass, trees, prefabs, glows, updrafts (the toolkit's).
@@ -301,7 +292,7 @@ mod tests {
     /// The ground's plants, kind and value.
     const PLANTS: [(u16, u32); 3] = [(34, 32), (8, 18), (8, 17)];
 
-    /// The far field: this far from other zones (the note's `d >= 64`).
+    /// The far field: this far from other zones (`d >= 64`).
     const FAR: f64 = 64.0;
 
     /// The island tops' inland distance bins (1-4, 5-11, 12-22, 23-29), and how far from other

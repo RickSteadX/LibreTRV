@@ -1,8 +1,4 @@
-//! The bench's frame, with no unit started and no port of its own bound: a column's trvd.yaml
-//! and hub entry pass trvd's own checks and listen on 127.0.0.2 only, trvd's unit command
-//! line carries every cap, the read-back refuses a made-up cgroup folder whose cpuset or idle
-//! weight is off or whose slice is not directly under the user manager, and the preflight refuses
-//! a run folder in memory and the live server's AS port.
+//! Tests for the bench's setup that start no unit and bind none of the bench's ports.
 
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
@@ -25,7 +21,7 @@ fn has(command: &[String], flag: &str, value: &str) -> bool {
 }
 
 #[test]
-fn a_column_is_written_for_trvd_and_its_unit_runs_only_inside_the_caps() {
+fn trvd_column_runs_within_caps() {
     // Short names keep the admin socket's path under trvd's 107 bytes.
     let scratch =
         PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("bf{}", std::process::id()));
@@ -121,7 +117,7 @@ fn a_column_is_written_for_trvd_and_its_unit_runs_only_inside_the_caps() {
     ]));
 
     // The read-back takes a cgroup folder that shows every cap, its slice directly under the user
-    // manager, and refuses one whose cpuset or idle weight is off, or whose slice is inside
+    // manager. It refuses one whose cpuset or idle weight is off, or whose slice is inside
     // another slice, as a dash in the slice's name would put it.
     assert!(!SLICE.trim_end_matches(".slice").contains('-'), "{SLICE}");
     let shown = [

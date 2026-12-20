@@ -1,24 +1,5 @@
-//! Adventure worlds of a tier: their zone levels and the recipes trvd makes them from.
-//!
-//! A tier is a zone level ([`ZoneLevel`]), 0 Novice to 15 Uber 12: the power rank and the Light the
-//! atlas asks of a player, the level's name and its recommended levels (FACT, the exe's tables,
-//! docs/research/w1-world-change-and-atlas.md section 4). There is one adventure world per tier,
-//! made on first need and kept until an admin makes it anew
-//! ([`crate::Registry::tier_world`], [`crate::Registry::admin_regenerate`]).
-//! A world is its [`TierWorld`], and its [`Recipe`] the official world's of its tier from version 4
-//! ([`official`], data/adventure_worlds.yaml: the official grid, the sea ring at 30 and the tier's
-//! zone list, OBSERVED), players arriving on a starting hex of its arrival ring drawn by the seed
-//! ([`Recipe::spawn_hex`]). The recipes of versions 1 to 3 were trvd's own: the sea's ring from
-//! [`EDGE_RING`], the starting region of [`START_OBJECTIVE`] around the origin, and a weighted zone
-//! for each of the tier's biomes, every number ours. A change to a built-in recipe
-//! takes a new [`RECIPE_VERSION`], and [`Recipe::of`] builds every version a world may hold.
-//!
-//! The Sky Realm, the Radiant Ruins ([`Realm::Sky`]), is made the same way from its own recipe,
-//! the official world's layout and zones ([`Recipe::sky`], OBSERVED), at zone level [`SKY_LEVEL`].
-//! So is the tutorial world a new account begins in ([`Realm::Tutorial`], [`Recipe::tutorial`]):
-//! the official `$Tutorial` world's seven zones (data/adventure_worlds.yaml `tutorial`, OBSERVED),
-//! at zone level 0. The adventure2 worlds, the Shores of the Everdark among them, are made from
-//! their files ([`adventure2`], [`Realm::Adventure2`], [`Recipe::adventure2`]).
+//! Defines the adventure worlds of each tier: their zone levels and the recipes trvd makes them
+//! from.
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -41,24 +22,24 @@ pub use official::OfficialZone;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct ZoneLevel(u8);
 
-/// The power rank each zone level asks for (FACT, the table `FUN_140953a10` reads at
+/// The power rank each zone level asks for (the table `FUN_140953a10` reads at
 /// `0x141169270`): what a `ZoneRankPowerRank` requirement of the atlas compares the player's with.
 const POWER_RANKS: [i64; 16] = [
     0, 60, 100, 160, 250, 400, 550, 700, 900, 1_200, 2_500, 5_000, 10_000, 15_000, 30_000, 42_500,
 ];
 
-/// The Light each zone level asks for (FACT, the table `FUN_1409539f0` reads at `0x1411692b0`):
+/// The Light each zone level asks for (the table `FUN_1409539f0` reads at `0x1411692b0`):
 /// none to Uber 8, then 100, 2,125, 6,100 and 10,000. The official atlas asks the last three on
-/// its items of levels 13 to 15 and the first on its Geode item of level 12 (OBSERVED, 11 copies).
+/// its items of levels 13 to 15 and the first on its Geode item of level 12 (11 copies).
 const LIGHT_MINIMUMS: [i64; 16] = [
     0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 100, 2_125, 6_100, 10_000,
 ];
 
-/// The lowest zone level whose adventure items ask for their Light (OBSERVED: the official atlas's
+/// The lowest zone level whose adventure items ask for their Light (the official atlas's
 /// tier items and other adventure worlds' items ask it from 13; 12's 100 is the Geode item's).
 const LIGHT_GATE_FROM: u8 = 13;
 
-/// Each zone level's name, a text key (FACT, the names at `0x1411692f0`).
+/// Each zone level's name, a text key (the names at `0x1411692f0`).
 const NAME_KEYS: [&str; 16] = [
     "$ZoneLevel_Novice",
     "$ZoneLevel_Adept",
@@ -78,7 +59,7 @@ const NAME_KEYS: [&str; 16] = [
     "$ZoneLevel_Uber_12",
 ];
 
-/// Each zone level's recommended class levels, as the client shows them (FACT, the strings
+/// Each zone level's recommended class levels, as the client shows them (the strings
 /// `FUN_140953a30` returns from `0x1411691f0`; levels 12 and 13 share one, as 14 and 15 do).
 const RECOMMENDED_LEVELS: [&str; 16] = [
     "1-3", "4-5", "6-7", "8-9", "10-11", "12-14", "15-17", "18-20", "21-22", "23-24", "25-26",
@@ -101,8 +82,8 @@ impl ZoneLevel {
         }
     }
 
-    /// `level` clamped to 0 to 15, as the client clamps a level before it looks one up (FACT,
-    /// `FUN_140953970`).
+    /// `level` clamped to 0 to 15, as the client clamps a level before it looks one up
+    /// (`FUN_140953970`).
     #[must_use]
     pub fn clamped(level: i64) -> Self {
         Self(u8::try_from(level.clamp(0, i64::from(Self::MAX.0))).unwrap_or(Self::MAX.0))
@@ -119,13 +100,13 @@ impl ZoneLevel {
         self.0
     }
 
-    /// The power rank a player needs for the level (FACT, the table `FUN_140953a10` reads).
+    /// The power rank a player needs for the level (the table `FUN_140953a10` reads).
     #[must_use]
     pub fn power_rank(self) -> i64 {
         POWER_RANKS[usize::from(self.0)]
     }
 
-    /// The Light a player needs for the level (FACT, the table `FUN_1409539f0` reads): 0 below
+    /// The Light a player needs for the level (the table `FUN_1409539f0` reads): 0 below
     /// level 12.
     #[must_use]
     pub fn light_minimum(self) -> i64 {
@@ -133,25 +114,19 @@ impl ZoneLevel {
     }
 
     /// The Light the level's adventure worlds ask for: [`ZoneLevel::light_minimum`] from level 13
-    /// up, `None` below (OBSERVED, the official atlas's items).
+    /// up, `None` below (the official atlas's items).
     #[must_use]
     pub fn light_gate(self) -> Option<i64> {
         (self.0 >= LIGHT_GATE_FROM).then(|| self.light_minimum())
     }
 
-    /// Whether a player of `power_rank` and `light` may enter an adventure world of the level: the
+    /// Whether a player of `power_rank` and `light` may enter an adventure world of the level. The
     /// atlas's `ZoneRankPowerRank` requirement of the level passes when the player's power rank
-    /// reaches the level's (FACT: `FUN_140859c30` compares the player's power rank,
-    /// `FUN_1408146d0`, with the bound `FUN_1408466e0` sets from [`ZoneLevel::power_rank`], by the
-    /// comparison `Min`, which that function sets too), and its `Stat` requirement of Light, from
-    /// level 13 ([`ZoneLevel::light_gate`]), when the player's Light, the computed stat unrounded,
-    /// reaches it (FACT `FUN_1408596a0`, `Min`; WIKI 04.2025: exactly the minimum enters). The atlas draws the lock
-    /// by this rule and trvd refuses a join by it ([`crate::Registry::tier_admission`]).
-    ///
-    /// # Errors
-    ///
-    /// [`TierRefusal::PowerRank`] when the power rank falls short, else [`TierRefusal::Light`]
-    /// when the Light does.
+    /// reaches the level's. `FUN_140859c30` compares the player's power rank (`FUN_1408146d0`)
+    /// with the bound `FUN_1408466e0` sets from [`ZoneLevel::power_rank`]. It compares by `Min`,
+    /// which that function sets too. Its `Stat` requirement of Light, from level 13
+    /// ([`ZoneLevel::light_gate`]), passes when the player's Light, the computed stat unrounded,
+    /// reaches it (`FUN_1408596a0`, `Min`). Wiki 04.2025: exactly the minimum enters.
     pub fn admits(self, power_rank: i64, light: f32) -> Result<(), TierRefusal> {
         if power_rank < self.power_rank() {
             return Err(TierRefusal::PowerRank {
@@ -165,14 +140,14 @@ impl ZoneLevel {
         }
     }
 
-    /// The level's name, a text key such as `$ZoneLevel_Novice` (FACT, the exe's names).
+    /// The level's name, a text key such as `$ZoneLevel_Novice` (the exe's names).
     #[must_use]
     pub fn name_key(self) -> &'static str {
         NAME_KEYS[usize::from(self.0)]
     }
 
-    /// The class levels the client recommends for the level, such as `1-3` (FACT,
-    /// the strings `FUN_140953a30` returns).
+    /// The class levels the client recommends for the level, such as `1-3`
+    /// (the strings `FUN_140953a30` returns).
     #[must_use]
     pub fn recommended_levels(self) -> &'static str {
         RECOMMENDED_LEVELS[usize::from(self.0)]
@@ -187,8 +162,8 @@ impl ZoneLevel {
         digits.and_then(|digits| digits.parse().ok()).unwrap_or(1)
     }
 
-    /// The highest zone level whose lowest recommended class level is at or below `class_level`
-    /// (progression D7): the zone a class's experience counts at most. Novice for any class.
+    /// The highest zone level whose lowest recommended class level is at or below `class_level`:
+    /// the zone a class's experience counts at most. Novice for any class.
     #[must_use]
     pub fn highest_for_class(class_level: u32) -> Self {
         let open = Self::all().filter(|zone| zone.lowest_recommended() <= class_level);
@@ -196,7 +171,7 @@ impl ZoneLevel {
     }
 
     /// The name of the level's world in the store and for admins: `novice`, `adept`, `elite`,
-    /// `master`, `uber-1` to `uber-12` (ours, from [`ZoneLevel::name_key`]).
+    /// `master`, `uber-1` to `uber-12` (from [`ZoneLevel::name_key`]).
     #[must_use]
     pub fn world_name(self) -> String {
         let key = self.name_key().trim_start_matches("$ZoneLevel_");
@@ -211,7 +186,7 @@ impl fmt::Display for ZoneLevel {
 }
 
 /// The family word of an official zone's biome path, by the longest prefix of the path's last part
-/// (OBSERVED in the captures' zones): [`Biome::name`]'s words.
+/// (as in the captures' zones): [`Biome::name`]'s words.
 pub const BIOME_WORDS: &[(&str, &str)] = &[
     ("highlands", "highlands"),
     ("highlands_undead", "undead"),
@@ -250,11 +225,7 @@ pub fn official_biome_word(path: &str) -> Option<&'static str> {
         .map(|&(_, word)| word)
 }
 
-/// A biome of trvd's adventure worlds. Its names and assets are the game's: the zone name key in
-/// the install's language table (`languages/en/objective.binfab`), a lighting and a weather prefab
-/// of the install (FACT, research/w3-world-data-and-content.md section 2), its map sprite and music
-/// (FACT, the exe's tables) and its map colour (OBSERVED, the official zones'). Which lighting and
-/// weather go with which, and what grows there, are ours.
+/// A biome of trvd's adventure worlds.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Deserialize)]
 #[serde(rename_all = "lowercase")] // its name, as data/*.yaml give it
 pub enum Biome {
@@ -280,11 +251,10 @@ pub enum Biome {
     Radiant,
     /// Saurian Swamp.
     Dino,
-    /// Sundered Uplands: an upper level over a lower one, its sub-biome (docs/worldgen.md section
-    /// 6).
+    /// Sundered Uplands: an upper level over a lower one, its sub-biome.
     Giantlands,
     /// The Treasure Isles, `biome/pirate01` (the map's "The Lost Isles"): an ocean of small
-    /// islands (OBSERVED, the adventure worlds' capture).
+    /// islands (the adventure worlds' capture).
     #[serde(rename = "pirate")]
     Isles,
     /// The Forbidden Spires, `biome/spires01` and `biome/spires02` (Ancient Heights and Restless
@@ -293,16 +263,16 @@ pub enum Biome {
     /// Neon City, `biome/neoncity01`, its Data Spires and Luminopolis zones.
     #[serde(rename = "neoncity")]
     NeonCity,
-    /// The Sky Realm's islands, `biome/radiant01` (OBSERVED, the Radiant Ruins capture): the
+    /// The Sky Realm's islands, `biome/radiant01` (the Radiant Ruins capture): the
     /// floating islands and the arrival's hex. Radiant Ruins land ([`Biome::Radiant`]) stays the
     /// adventure worlds'.
     #[serde(rename = "radiant01")]
     RadiantIslands,
-    /// The Sky Realm's big island, `biome/radiant_bigisland` (OBSERVED, as [`Biome::RadiantIslands`]).
+    /// The Sky Realm's big island, `biome/radiant_bigisland` (as [`Biome::RadiantIslands`]).
     #[serde(rename = "radiant_bigisland")]
     RadiantBigIsland,
     /// The Shores of the Everdark's starting plateau, `biome/adventure2/shadow/shadow_01_groundclutter`
-    /// (OBSERVED, c1101b; data/adventure2/everdark.yaml): only its file holds it
+    /// (c1101b; data/adventure2/everdark.yaml): only its file holds it
     /// ([`Recipe::adventure2`]).
     #[serde(rename = "shadow_01_groundclutter")]
     ShadowStart,
@@ -343,9 +313,9 @@ pub enum Biome {
     #[serde(rename = "flood_regret")]
     FloodRegret,
     /// The Cursed Skylands' highland big island, `islands_highlands_bigisland_01` (its three
-    /// highland starts and the highland zones' alternate; data/adventure2/skylands.yaml): only
+    /// highland starts and the highland zones' alternate; data/adventure2/skylands.yaml). Only
     /// its file holds the Skylands' own biomes ([`Biome::SKYLANDS`]), none of them a family word
-    /// ([`BIOME_WORDS`]), so no prime biome's row reaches a Skylands zone.
+    /// ([`BIOME_WORDS`]). So no prime biome's row reaches a Skylands zone.
     #[serde(rename = "islands_highlands_bigisland_01")]
     IslandsHighlandsBig,
     /// The Skylands' High Lands, `islands_highlands_01` (as [`Biome::IslandsHighlandsBig`]).
@@ -519,10 +489,6 @@ impl Biome {
 
     /// Its row of data/biomes.yaml's `worldgen`, the `default` row's values where its own leaves
     /// them out, a block's keys one by one.
-    ///
-    /// # Panics
-    ///
-    /// Never: every biome's row is read by the tests.
     #[must_use]
     pub fn row(self) -> &'static BiomeGen {
         // Each biome's row sits at its place in [`Biome::ALL`], which is its declaration order.
@@ -597,9 +563,9 @@ fn rows() -> &'static Rows {
 
 impl BiomeGen {
     /// The row of data/biomes.yaml's `worldgen` for the official biome path `path`
-    /// (`biome/dinosaur_forest_01`): its own, by the path's last part, where the official ground
-    /// of the path differs from its family's (docs/worldgen.md section 6), with its biome; `None`
-    /// for a path that has none, which takes its biome's.
+    /// (`biome/dinosaur_forest_01`). It is its own, by the path's last part, where the official
+    /// ground of the path differs from its family's, with its biome. `None` for a path that has
+    /// none, which takes its biome's.
     #[must_use]
     pub fn of_path(path: &str) -> Option<(Biome, &'static BiomeGen)> {
         let last = path.rsplit('/').next().unwrap_or(path);
@@ -623,7 +589,6 @@ pub struct BiomeGen {
     /// Whether its ground has two levels, one over the other: the map then draws its zones'
     /// dungeons with a marker per level (f29).
     pub two_levels: bool,
-    /// Its ground.
     pub ground: BiomeGround,
     /// Its plants ([`crate::adventure::decorations`]).
     pub plants: Vec<Plant>,
@@ -670,39 +635,39 @@ impl fmt::Display for Biome {
 /// official worlds' ([`official`]).
 pub const RECIPE_VERSION: u32 = 4;
 
-/// Salt of the arrival hex's draw ([`Recipe::spawn_hex`], ours).
+/// Salt of the arrival hex's draw ([`Recipe::spawn_hex`]).
 const ARRIVAL_SALT: u64 = 0xA5_5171_0000_0008;
 
 /// The ring of hexes from which the sea takes every hex outward in trvd's own recipes (versions 1
-/// to 3): the world's edge (ours).
+/// to 3): the world's edge.
 pub const EDGE_RING: i32 = 9;
 
-/// The rings of trvd's own recipes' starting region around the origin's hex (ours): the hex and
+/// The rings of trvd's own recipes' starting region around the origin's hex: the hex and
 /// its six neighbours.
 pub const START_RINGS: i32 = 1;
 
 /// The starting zone's name in trvd's own recipes, an `$Objective_*` key of the install
-/// ("Journey's Beginning"; FACT, the key; the choice ours).
+/// ("Journey's Beginning"; the key; the choice made here).
 pub const START_OBJECTIVE: &str = "$Objective_JourneysBeginning";
 
-/// The starting zone's tags in trvd's own recipes (OBSERVED, the tags an official Novice starting
-/// zone carries, research/w2-zone-layout-and-map.md section 2).
+/// The starting zone's tags in trvd's own recipes (the tags an official Novice starting
+/// zone carries, research/).
 const START_TAGS: [&str; 2] = [official::STARTING_TAG, "peaceful"];
 
-/// The hex size of trvd's own recipes' grid, and the club worlds', in blocks, x and z (ours).
+/// The hex size of trvd's own recipes' grid, and the club worlds', in blocks, x and z.
 pub(crate) const HEX_SIZE: [f32; 2] = [128.0, 128.0];
 
-/// The jitter factor of its cells' sites (ours).
+/// The jitter factor of its cells' sites.
 const JITTER_FACTOR: f32 = 0.8;
 
-/// The scale of its weighted zones' noise (ours).
+/// The scale of its weighted zones' noise.
 pub(crate) const NOISE_SCALE: [f32; 2] = [256.0, 256.0];
 
-/// A biome zone's weight (ours: the tier's biomes alike; from version 2 the first and the last
+/// A biome zone's weight (the tier's biomes alike; from version 2 the first and the last
 /// take one less and one more, [`Recipe::of`]).
 const BIOME_WEIGHT: i32 = 2;
 
-/// The tier's biomes in the recipes of version 3, in the order a recipe lists them (ours): those
+/// The tier's biomes in the recipes of version 3, in the order a recipe lists them: those
 /// of version 2 but the radiant ruins, which belong to the Radiant Ruins world alone.
 fn biomes_of_version_3(tier: ZoneLevel) -> &'static [Biome] {
     use Biome as B;
@@ -733,10 +698,10 @@ fn biomes_of_version_3(tier: ZoneLevel) -> &'static [Biome] {
     }
 }
 
-/// The tier's biomes in the recipes of version 2: the classic four at Novice; each tier after
-/// Master every land biome but the peaceful hills, whose ground the starting region keeps; and
-/// from Uber 9 (tier 12) the two-level biome too, as the official Uber 9 world of a capture
-/// holds it (OBSERVED, the only world read that does).
+/// The tier's biomes in the recipes of version 2: the classic four at Novice. Each tier after
+/// Master has every land biome but the peaceful hills, whose ground the starting region keeps.
+/// From Uber 9 (tier 12) the two-level biome joins too, as the official Uber 9 world of a
+/// capture holds it (the only world read that does).
 fn biomes_of_version_2(tier: ZoneLevel) -> &'static [Biome] {
     use Biome as B;
     match tier.get() {
@@ -818,12 +783,11 @@ pub struct ZoneRecipe {
     /// Its tags (f17).
     pub tags: Vec<&'static str>,
     /// Its own zone level (f2): the recipe's tier, as every zone of an official world of a tier
-    /// holds it (OBSERVED, research/w2-zone-layout-and-map.md section 7).
+    /// holds it (research/).
     pub level: ZoneLevel,
     /// The official zone it copies ([`official`], the Sky Realm's [`SKY_ZONES`]); `None` for a zone
     /// of trvd's own recipes, which leaves the fields it holds beyond the rest at the client's
-    /// defaults. What the client does with f8, f9, f10, f22 and f26 is UNKNOWN, so they go as the
-    /// official server sent them.
+    /// defaults.
     pub official: Option<&'static OfficialZone>,
     /// Its generation layers (f9): the official zone's, with the live events' swaps
     /// ([`Recipe::with_events`]).
@@ -896,7 +860,7 @@ impl ZoneRecipe {
     }
 
     /// Whether the map labels and marks the zone (f14): an official zone's own flag; every other
-    /// zone of a recipe but the sea at its edge, as the official sea zones are not (OBSERVED).
+    /// zone of a recipe but the sea at its edge, as the official sea zones are not.
     #[must_use]
     pub fn on_map(&self) -> bool {
         match self.official {
@@ -913,8 +877,8 @@ impl ZoneRecipe {
             .map_or(self.biome.row().two_levels, |official| official.two_levels)
     }
 
-    /// The zone's biome path (f1), which the client only prints (FACT, its `getbiome` debug
-    /// command): an official zone's own, else `biome/<name>` (ours).
+    /// The zone's biome path (f1), which the client only prints (its `getbiome` debug
+    /// command): an official zone's own, else `biome/<name>`.
     #[must_use]
     pub fn biome_path(&self) -> String {
         match self.official {
@@ -924,7 +888,7 @@ impl ZoneRecipe {
     }
 
     /// The zone's key (f24): an official zone's own, with what a live event appends;
-    /// `adventure/<biome>`, `adventure/start` for the starting zone (ours, in the official form).
+    /// `adventure/<biome>`, `adventure/start` for the starting zone (in the official form).
     #[must_use]
     pub fn key(&self) -> String {
         if let Some(official) = self.official {
@@ -949,8 +913,7 @@ impl ZoneRecipe {
 
     /// What data/kits.yaml stands for its dungeon list ([`ZoneRecipe::dungeon_list`], the event's
     /// where its world was made during one); `None` for a zone of trvd's own recipes or one
-    /// without a list. An adventure2 file's own rows come first where its world reads them
-    /// ([`official::KitList::of`]).
+    /// without a list.
     #[must_use]
     pub fn stands(&self) -> Option<&'static crate::data::ListUse> {
         self.official?;
@@ -969,7 +932,6 @@ pub enum TierRefusal {
     /// The player's power rank falls short of the tier's ([`ZoneLevel::admits`]).
     #[error("{tier} asks for a power rank of {needs}")]
     PowerRank {
-        /// The tier.
         tier: ZoneLevel,
         /// The power rank it asks for.
         needs: i64,
@@ -977,7 +939,6 @@ pub enum TierRefusal {
     /// The player's Light falls short of the tier's ([`ZoneLevel::light_gate`]).
     #[error("{tier} asks for a Light of {needs}")]
     Light {
-        /// The tier.
         tier: ZoneLevel,
         /// The Light it asks for.
         needs: i64,
@@ -990,7 +951,6 @@ pub enum RecipeError {
     /// No built-in recipe has this version.
     #[error("no built-in recipe of version {version} for {tier}")]
     UnknownVersion {
-        /// The tier.
         tier: ZoneLevel,
         /// The version asked for.
         version: u32,
@@ -1002,9 +962,9 @@ pub enum RecipeError {
     /// fixed hex and least distance.
     #[error("the recipe's edge is not one sea ring past its land")]
     Edge,
-    /// A starting zone is not a fixed hex or a fixed hex not a starting zone; trvd's own recipes:
-    /// the starting region is not the origin's hex and its neighbours; the official ones: no
-    /// starting hex lies on the arrival ring.
+    /// A starting zone is not a fixed hex, or a fixed hex not a starting zone. In trvd's own
+    /// recipes, the starting region is not the origin's hex and its neighbours. In the official
+    /// ones, no starting hex lies on the arrival ring.
     #[error("the starting zones are not fixed hexes around the arrival")]
     Start,
     /// Two fixed zones take one hex.
@@ -1042,14 +1002,13 @@ pub enum RecipeError {
 }
 
 /// A recipe for an adventure world of a tier: the hex grid and the zones, in the order the
-/// client's layout takes them (ours, module docs).
+/// client's layout takes them.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Recipe {
     /// Which world it makes.
     pub realm: Realm,
     /// The version the recipe is of.
     pub version: u32,
-    /// The tier.
     pub tier: ZoneLevel,
     /// The hex size in blocks, x and z (scenario f5).
     pub hex_size: [f32; 2],
@@ -1065,17 +1024,13 @@ pub struct Recipe {
     /// ([`Recipe::spawn_hex`]); `None` for trvd's own recipes, whose players arrive at the origin.
     pub arrival_ring: Option<i32>,
     /// How its hexes' seeds are made (world definition f13): [`CellSeeds::Integer`], as in every
-    /// official adventure world (research/w2-zone-layout-and-map.md section 2); a club's world's
-    /// recipe the official club worlds' [`CellSeeds::Float`] ([`crate::club_world`]).
+    /// official adventure world (research/); a club's world's recipe the official club worlds'
+    /// [`CellSeeds::Float`] ([`crate::club_world`]).
     pub cell_seeds: CellSeeds,
 }
 
 impl Recipe {
     /// The built-in recipe of `version` for `tier`.
-    ///
-    /// # Errors
-    ///
-    /// [`RecipeError::UnknownVersion`] for a version no built-in recipe has.
     pub fn of(tier: ZoneLevel, version: u32) -> Result<Self, RecipeError> {
         match version {
             1 => Ok(Self::made(tier, 1, biomes_of_version_1(tier))),
@@ -1136,8 +1091,7 @@ impl Recipe {
 
     /// The recipe with the events of `live` trvd knows (data/adventure_worlds.yaml `events`) in
     /// force: each, in the data's order, swaps its layers in the zones it changes and appends its
-    /// key to theirs. An adventure2 world's events are those of its making instead
-    /// ([`Recipe::made_during`]).
+    /// key to theirs.
     #[must_use]
     pub fn with_events(mut self, live: &[String]) -> Self {
         if self.file().is_some() {
@@ -1170,8 +1124,7 @@ impl Recipe {
 
     /// The recipe of `version` for `tier` with the biomes `biomes`: the sea from ring
     /// [`EDGE_RING`] outward, the starting region's seven hexes, and one weighted zone for each
-    /// biome, from the first ring past the region. The versions differ in their biomes and, from
-    /// version 2, their weights.
+    /// biome, from the first ring past the region.
     fn made(tier: ZoneLevel, version: u32, biomes: &[Biome]) -> Self {
         let zone = |role, rule, biome: Biome, name, tags: &[&'static str]| {
             ZoneRecipe::new((role, rule, biome), name, tags, tier, None)
@@ -1194,8 +1147,8 @@ impl Recipe {
         }
         for (index, &biome) in biomes.iter().enumerate() {
             // From version 2 the weights make up for the client's walk, which gives the first
-            // weighted zone one value more than its weight and the last one value less (FACT,
-            // research/w2-zone-layout-and-map.md section 3): every biome then takes as much.
+            // weighted zone one value more than its weight and the last one value less
+            // (research/): every biome then takes as much.
             let weight = match version {
                 1 => BIOME_WEIGHT,
                 _ if biomes.len() < 2 => BIOME_WEIGHT,
@@ -1240,9 +1193,10 @@ impl Recipe {
         }
     }
 
-    /// The hex players arrive in: for an official recipe a draw of the world's `seed` among its
-    /// starting hexes on [`Recipe::arrival_ring`] (OBSERVED, the ring; the draw ours), for an
-    /// adventure2 world its first start ([`Recipe::starts`]), else the origin.
+    /// The hex players arrive in. For an official recipe it's a draw of the world's `seed` among
+    /// its starting hexes on [`Recipe::arrival_ring`]. The ring is the official one; the draw is
+    /// trvd's own. For an adventure2 world it's its first start ([`Recipe::starts`]), else the
+    /// origin.
     #[must_use]
     pub fn spawn_hex(&self, seed: u32) -> Hex {
         if let Realm::Adventure2(_) = self.realm {
@@ -1266,9 +1220,9 @@ impl Recipe {
     }
 
     /// Where players arrive in the world of `seed`, x and z in blocks: the centre of the spawn's
-    /// hex ([`Recipe::spawn_hex`]); in the Sky Realm, its arrival's column ([`SKY_SPAWN`]); in the
-    /// tutorial world, its spawn column ([`TUTORIAL_SPAWN`]); in an adventure2 world, its first
-    /// start's arrival ([`Recipe::arrival_of`]).
+    /// hex ([`Recipe::spawn_hex`]). In the Sky Realm it is its arrival's column ([`SKY_SPAWN`]),
+    /// and in the tutorial world its spawn column ([`TUTORIAL_SPAWN`]). In an adventure2 world it
+    /// is its first start's arrival ([`Recipe::arrival_of`]).
     #[must_use]
     pub fn spawn(&self, seed: u32) -> [f32; 2] {
         match self.realm {
@@ -1279,16 +1233,12 @@ impl Recipe {
         }
     }
 
-    /// Checks that the recipe makes a world: a positive grid; one sea ring at the edge, past every
-    /// other zone; the starting zones fixed hexes and every fixed hex a starting zone, distinct;
-    /// weighted zones with positive weights; a zone for every ring of hexes inside the edge;
-    /// names, lightings and weathers of their kinds, at the recipe's level. trvd's own recipes:
-    /// the starting region the origin's hex and its neighbours, the weighted zones outside it; an
-    /// official one: a starting hex on its arrival ring.
-    ///
-    /// # Errors
-    ///
-    /// The first [`RecipeError`] found.
+    /// Checks that the recipe makes a world: a positive grid, and one sea ring at the edge, past
+    /// every other zone. The starting zones are fixed hexes and every fixed hex a starting zone,
+    /// distinct. Weighted zones have positive weights, and there is a zone for every ring of hexes
+    /// inside the edge. Names, lightings and weathers are of their kinds, at the recipe's level.
+    /// trvd's own recipes: the starting region the origin's hex and its neighbours, the weighted
+    /// zones outside it. An official one: a starting hex on its arrival ring.
     pub fn validate(&self) -> Result<(), RecipeError> {
         match self.realm {
             Realm::Sky => return self.validate_sky(),
@@ -1429,11 +1379,11 @@ impl Realm {
 pub const TUTORIAL_RECIPE_VERSION: u32 = 1;
 
 /// Where players arrive in the tutorial world, x and z in blocks: the middle of its spawn column
-/// `[64, -1, -64]` (OBSERVED, the `$Tutorial` `WORLD_DATA` f15), in the start village.
+/// `[64, -1, -64]` (the `$Tutorial` `WORLD_DATA` f15), in the start village.
 pub const TUTORIAL_SPAWN: [f32; 2] = [64.5, -63.5];
 
-/// The Sky Realm's zone level, Uber 1: its `WORLD_DATA` f14 and f25 and every zone's f2
-/// (OBSERVED), and the atlas item's (FACT, `ZoneRankPowerRank {4}`), which admits by its power
+/// The Sky Realm's zone level, Uber 1: its `WORLD_DATA` f14 and f25 and every zone's f2,
+/// and the atlas item's (`ZoneRankPowerRank {4}`), which admits by its power
 /// rank.
 pub const SKY_LEVEL: ZoneLevel = ZoneLevel(4);
 
@@ -1441,30 +1391,30 @@ pub const SKY_LEVEL: ZoneLevel = ZoneLevel(4);
 pub const SKY_RECIPE_VERSION: u32 = 1;
 
 /// Where players arrive in the Sky Realm, x and z in blocks: the middle of its spawn column
-/// `[64, -1, -64]` (OBSERVED, `WORLD_DATA` f15; the player appeared at x 64.5, z -63.5).
+/// `[64, -1, -64]` (`WORLD_DATA` f15; the player appeared at x 64.5, z -63.5).
 pub const SKY_SPAWN: [f32; 2] = [64.5, -63.5];
 
-/// The Sky Realm's hex size (OBSERVED, scenario f5).
+/// The Sky Realm's hex size (scenario f5).
 const SKY_HEX_SIZE: [f32; 2] = [115.0, 115.0];
 
-/// The Sky Realm's jitter factor (OBSERVED, scenario f12).
+/// The Sky Realm's jitter factor (scenario f12).
 const SKY_JITTER_FACTOR: f32 = 1.0;
 
-/// The Sky Realm's noise scale (OBSERVED, scenario f7).
+/// The Sky Realm's noise scale (scenario f7).
 const SKY_NOISE_SCALE: [f32; 2] = [300.0, 300.0];
 
-/// The name of every zone of the Sky Realm (OBSERVED, f0; FACT "Radiant Ruins").
+/// The name of every zone of the Sky Realm (f0; "Radiant Ruins").
 const SKY_OBJECTIVE: &str = "$Objective_RadiantRuins";
 
-/// The tags of every zone of the Sky Realm (OBSERVED, f17), which its prisms carry too (OBSERVED,
-/// 0xD4 f1 one 7-character tag on all 185).
+/// The tags of every zone of the Sky Realm (f17), which its prisms carry too
+/// (0xD4 f1 one 7-character tag on all 185).
 pub const SKY_TAGS: [&str; 1] = ["radiant"];
 
-/// The fishing pools' layer, twice in the islands' zone (OBSERVED).
+/// The fishing pools' layer, twice in the islands' zone.
 const FISHING_LAYER: &str = "biome/gen/fishingpools_water_levelbanded";
 
 /// The Sky Realm's three zones, in the client's order: the big island, the islands, the
-/// arrival's hex (OBSERVED, the Radiant Ruins capture's `WORLD_DATA`), each showing its biome's
+/// arrival's hex (the Radiant Ruins capture's `WORLD_DATA`), each showing its biome's
 /// look (data/biomes.yaml).
 pub static SKY_ZONES: LazyLock<[OfficialZone; 3]> = LazyLock::new(|| {
     let zone = |key: &str, biome: Biome, on_map, dungeon_list: &str, layers: &[&str], f22, f26| {
@@ -1535,14 +1485,10 @@ pub static SKY_ZONES: LazyLock<[OfficialZone; 3]> = LazyLock::new(|| {
 });
 
 impl Recipe {
-    /// The Sky Realm's recipe of `version` (OBSERVED, the Radiant Ruins capture): its grid, its
-    /// ring pick by draw, and three zones, the big island weighted 1 and the islands weighted 10
-    /// at every distance (the client's walk gives them 2 and 9 of its 11 values), and the
-    /// arrival's hex fixed at the origin. No ring zone: the world has no edge.
-    ///
-    /// # Errors
-    ///
-    /// [`RecipeError::UnknownVersion`] for a version no built-in sky recipe has.
+    /// The Sky Realm's recipe of `version` (the Radiant Ruins capture): its grid, its ring pick
+    /// by draw, and three zones. The big island is weighted 1 and the islands weighted 10 at
+    /// every distance (the client's walk gives them 2 and 9 of its 11 values). The arrival's hex
+    /// is fixed at the origin.
     pub fn sky(version: u32) -> Result<Self, RecipeError> {
         if version != SKY_RECIPE_VERSION {
             return Err(RecipeError::UnknownVersion {
@@ -1593,9 +1539,9 @@ impl Recipe {
         })
     }
 
-    /// [`Recipe::validate`] of a Sky Realm: a positive grid; the spawn's hex the one fixed zone,
-    /// its start; weighted zones of positive weights for every other hex; no ring zone; names,
-    /// lightings and weathers of their kinds, at the recipe's level.
+    /// [`Recipe::validate`] of a Sky Realm: a positive grid, and the spawn's hex the one fixed
+    /// zone, its start. Weighted zones of positive weights cover every other hex, and there is
+    /// no ring zone. Names, lightings and weathers are of their kinds, at the recipe's level.
     fn validate_sky(&self) -> Result<(), RecipeError> {
         let positive = |v: f32| v.is_finite() && v > 0.0;
         let grid = self.hex_size.into_iter().chain(self.noise_scale);
@@ -1648,14 +1594,10 @@ impl Recipe {
 }
 
 impl Recipe {
-    /// The tutorial world's recipe of `version` (OBSERVED, the new-account capture's `$Tutorial`
-    /// world): the adventure worlds' grid and the seven zones of data/adventure_worlds.yaml's
-    /// `tutorial` list at zone level 0, the fixed hex at the origin its start, the sea ring its
-    /// edge.
-    ///
-    /// # Errors
-    ///
-    /// [`RecipeError::UnknownVersion`] for a version no built-in tutorial recipe has.
+    /// The tutorial world's recipe of `version` (the new-account capture's `$Tutorial` world).
+    /// It has the adventure worlds' grid and the seven zones of data/adventure_worlds.yaml's
+    /// `tutorial` list at zone level 0. The fixed hex at the origin is its start, and the sea
+    /// ring its edge.
     pub fn tutorial(version: u32) -> Result<Self, RecipeError> {
         let level = ZoneLevel::NOVICE;
         if version != TUTORIAL_RECIPE_VERSION {
@@ -1696,9 +1638,9 @@ impl Recipe {
         })
     }
 
-    /// [`Recipe::validate`] of a tutorial world: a positive grid; one fixed zone, the start, at
-    /// the origin; one ring zone, the sea at the edge, past the origin; weighted zones of positive
-    /// weights; names, lightings and weathers of their kinds, at the recipe's level.
+    /// [`Recipe::validate`] of a tutorial world: a positive grid, and one fixed zone, the start,
+    /// at the origin. One ring zone is the sea at the edge, past the origin. Weighted zones have
+    /// positive weights. Names, lightings and weathers are of their kinds, at the recipe's level.
     fn validate_tutorial(&self) -> Result<(), RecipeError> {
         let positive = |v: f32| v.is_finite() && v > 0.0;
         let grid = self.hex_size.into_iter().chain(self.noise_scale);
@@ -1760,11 +1702,7 @@ pub const ADVENTURE2_RECIPE_VERSION: u32 = 1;
 
 impl Recipe {
     /// The recipe of `version` of the adventure2 world `key` at `level` (its file, data/adventure2;
-    /// the Everdark's OBSERVED at 12): its grid and its zones, each at the level.
-    ///
-    /// # Errors
-    ///
-    /// [`RecipeError::UnknownVersion`] for a version or a level the file does not serve.
+    /// the Everdark's captured at 12): its grid and its zones, each at the level.
     pub fn adventure2(key: WorldKey, level: ZoneLevel, version: u32) -> Result<Self, RecipeError> {
         let data = key.file();
         if version != ADVENTURE2_RECIPE_VERSION || !data.serves(level) {
@@ -1794,10 +1732,10 @@ impl Recipe {
     }
 
     /// The recipe of an adventure2 world made while the events `live` ran (the calendar's at the
-    /// world's making, kept so that a restart cannot change them): each zone takes its file's list
-    /// for the first of them by name it lists (`events`; notes/water/plan.md D1b, the Drowned World's
-    /// Treasure Isles in Snowfest), its own list otherwise ([`ZoneRecipe::dungeon_list`], which
-    /// its WORLD_DATA writes and its kits' placement is to read). Any other recipe as it is.
+    /// world's making, kept so that a restart cannot change them). Each zone takes its file's list
+    /// for the first of them by name it lists (`events`, the Drowned World's Treasure Isles in
+    /// Snowfest). Otherwise it takes its own list ([`ZoneRecipe::dungeon_list`], which its
+    /// WORLD_DATA writes and its kits' placement is to read). Any other recipe stays as it is.
     #[must_use]
     pub fn made_during(mut self, live: &[String]) -> Self {
         let Some(file) = self.file() else {
@@ -1821,7 +1759,7 @@ impl Recipe {
     }
 
     /// The hexes of its fixed starting zones, in the client's zone order (the order the start of a
-    /// player's join counts in, notes/sky/gap-1-8.md section 4).
+    /// player's join counts in).
     #[must_use]
     pub fn starts(&self) -> Vec<Hex> {
         (self.zones.iter())
@@ -1831,9 +1769,8 @@ impl Recipe {
     }
 
     /// Where players arrive on the `index`th start (from 0, [`Recipe::starts`]) of the world of
-    /// `seed`: an adventure2 world's file's `arrival` into the 128-block square of that start's
-    /// site (OBSERVED, 30 of 30 first entries, notes/sky/gap-1-8.md section 2); any other world's
-    /// [`Recipe::spawn`].
+    /// `seed`. In an adventure2 world it's the file's `arrival` into the 128-block square of
+    /// that start's site. In any other world it's [`Recipe::spawn`].
     #[must_use]
     pub fn arrival_of(&self, seed: u32, index: usize) -> [f32; 2] {
         let Some(file) = self.file() else {
@@ -1868,9 +1805,10 @@ impl Recipe {
         }
     }
 
-    /// The zone of `hex` in `layout` (the recipe's) and the ground it takes there ([`ZoneOf`]):
-    /// an alternate on an odd-odd hex of a zone with f21 2 and f20 alternates in a file with
-    /// `sub_biomes` ([`ground_slot`]), else its zone's biome; `None` for a layout of no zones.
+    /// The zone of `hex` in `layout` (the recipe's) and the ground it takes there ([`ZoneOf`]).
+    /// That is an alternate on an odd-odd hex of a zone with f21 2 and f20 alternates in a file
+    /// with `sub_biomes` ([`ground_slot`]), else its zone's biome. `None` for a layout of no
+    /// zones.
     #[must_use]
     pub fn zone_of_hex(&self, layout: &ZoneLayout, hex: Hex) -> Option<ZoneOf> {
         let host = layout.zone_of(hex)?;
@@ -1894,8 +1832,8 @@ impl Recipe {
     }
 
     /// Whether the world lists the adventure worlds' `worldnpctags` service, which promotes its
-    /// layers' births: an adventure2 world's scenario f6 says (the Everdark's does not, OBSERVED
-    /// c1101b), every other world does.
+    /// layers' births: an adventure2 world's scenario f6 says (the captured Everdark's does
+    /// not), every other world does.
     #[must_use]
     pub fn lists_npc_tags(&self) -> bool {
         self.file().is_none_or(|file| file.lists(NPC_TAGS_SERVICE))
@@ -1911,8 +1849,7 @@ impl Recipe {
 
     /// The share of its layers' births promoted to world bosses where its file gives one: its
     /// `worldnpctags` service's (scenario `npc_tags.share`, the service's 0x3FE body), in place of
-    /// data/spawn_layers.yaml's by level. OBSERVED both gem worlds' 0.025: the Drowned World's
-    /// open births 16 of 651 world bosses (2.5 %), the Skylands' 8 of 223 (3.6 %).
+    /// data/spawn_layers.yaml's by level.
     #[must_use]
     pub fn world_boss_share(&self) -> Option<f32> {
         let file = self.file()?;
@@ -1930,10 +1867,10 @@ impl Recipe {
             .is_none_or(|file| file.service_kind(INVASION_SERVICE) == Some(STANDARD_INVASION))
     }
 
-    /// [`Recipe::validate`] of an adventure2 world: a positive grid; one or more fixed zones, the
-    /// starts, on distinct hexes; one ring zone, the edge; weighted zones of positive weights and
-    /// scattered ones of a count; names, lightings and weathers of their kinds, at the recipe's
-    /// level.
+    /// [`Recipe::validate`] of an adventure2 world: a positive grid, and one or more fixed zones,
+    /// the starts, on distinct hexes. One ring zone is the edge. Weighted zones have positive
+    /// weights and scattered ones a count. Names, lightings and weathers are of their kinds, at
+    /// the recipe's level.
     fn validate_adventure2(&self) -> Result<(), RecipeError> {
         let positive = |v: f32| v.is_finite() && v > 0.0;
         let grid = self.hex_size.into_iter().chain(self.noise_scale);
@@ -1980,13 +1917,13 @@ impl Recipe {
     }
 }
 
-/// The service that promotes a world's births (scenario f6's name; OBSERVED from Elite).
+/// The service that promotes a world's births (scenario f6's name; captured from Elite).
 const NPC_TAGS_SERVICE: &str = "worldnpctags";
 
 /// The invasion service's name (scenario f6).
 const INVASION_SERVICE: &str = "invasion";
 
-/// The adventure worlds' invasion's kind (OBSERVED aw), as against the Everdark's
+/// The adventure worlds' invasion's kind, as against the Everdark's
 /// `invasion_shadow`.
 const STANDARD_INVASION: &str = "invasion_standard";
 
@@ -1995,7 +1932,6 @@ const STANDARD_INVASION: &str = "invasion_standard";
 /// four give the same world.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct TierWorld {
-    /// The tier.
     pub tier: ZoneLevel,
     /// The seed of its layout and its ground (world definition f4).
     pub seed: u32,
@@ -2052,7 +1988,7 @@ impl TierWorld {
         }
     }
 
-    /// The seed a new world of `tier` gets from a base seed (ours: splitmix64 of the two, its low
+    /// The seed a new world of `tier` gets from a base seed (splitmix64 of the two, its low
     /// 32 bits), so that one base gives each tier its own world and the same worlds on every run.
     #[must_use]
     pub fn seed_for(base: u64, tier: ZoneLevel) -> u32 {
@@ -2063,8 +1999,8 @@ impl TierWorld {
     }
 
     /// The world a store row describes: an adventure world with a tier, a seed and a recipe
-    /// version, or a Sky Realm with a seed and a recipe version, the seed one a `u32` holds;
-    /// `None` for any other row.
+    /// version, or a Sky Realm with a seed and a recipe version. The seed is one a `u32`
+    /// holds. `None` for any other row.
     #[must_use]
     pub fn of_row(world: &libretrv_store::World) -> Option<Self> {
         let seed = u32::try_from(world.seed?).ok()?;
@@ -2090,12 +2026,6 @@ impl TierWorld {
         }
     }
 
-    /// Its recipe.
-    ///
-    /// # Errors
-    ///
-    /// [`RecipeError::UnknownVersion`] for a version no built-in recipe has (a store written by
-    /// a newer trvd).
     pub fn recipe(&self) -> Result<Recipe, RecipeError> {
         match self.realm {
             Realm::Adventure => Recipe::of(self.tier, self.recipe),
@@ -2130,10 +2060,6 @@ impl TierWorld {
     }
 
     /// The layout of its zones, as the client computes it.
-    ///
-    /// # Errors
-    ///
-    /// As [`TierWorld::recipe`].
     pub fn layout(&self) -> Result<ZoneLayout, RecipeError> {
         Ok(ZoneLayout::new(&self.recipe()?.layout(), self.seed))
     }

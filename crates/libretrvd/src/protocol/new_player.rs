@@ -1,16 +1,14 @@
-//! New Player Rewards: the own entity's 0x350, f0 one
-//! `PlayerLoginRewardsState` per login schedule and f1 true (FACT fields, the entry's visitor
-//! `FUN_140813170`; OBSERVED form at 14 of 14 entries). The client opens its window at its second
-//! `OnLoginBonus` of a run while a day unlocked waits, and sends `NotifyOpenedUI` once it shows.
+//! New Player Rewards: the player's own entity's 0x350, f0 one `PlayerLoginRewardsState`
+//! per login schedule and f1 true (the entry's visitor `FUN_140813170`).
 
 use libretrv_entity::{Body, BuildError, Delta, Obj, Val};
 use serde::{Deserialize, Serialize};
 
-/// The own entity's login rewards (FACT, component 0x350, index 424).
+/// The own entity's login rewards (component 0x350, index 424).
 pub const LOGIN_REWARDS_COMPONENT: u64 = 0x350;
 
 /// A player's days of one schedule, as trvd keeps them and 0x350 shows them: each a day's index,
-/// -1 for none (FACT, the shared code's rules, which [`LoginDays::refresh`] and
+/// -1 for none (the shared code's rules, which [`LoginDays::refresh`] and
 /// [`LoginDays::open`] copy).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LoginDays {
@@ -43,7 +41,7 @@ impl Default for LoginDays {
 
 impl LoginDays {
     /// The next of `days` days unlocked, stamped `now`, when the last game day began at `day`
-    /// after the stamp and every day unlocked was claimed (FACT `FUN_140812d70`,
+    /// after the stamp and every day unlocked was claimed (`FUN_140812d70`,
     /// `FUN_140812620`); whether it was.
     pub fn refresh(&mut self, days: usize, day: i64, now: i64) -> bool {
         let fits = self.unlocked + 1 < i64::try_from(days).unwrap_or(i64::MAX);
@@ -54,7 +52,7 @@ impl LoginDays {
         due
     }
 
-    /// The window opened at `now` (FACT `FUN_140812370`, `FUN_140812e10`): every day unlocked
+    /// The window opened at `now` (`FUN_140812370`, `FUN_140812e10`): every day unlocked
     /// claimed, then for a `patron` the last one's Patron claim, every day seen. Returns the
     /// indices of the days claimed and of the Patron claim.
     pub fn open(&mut self, patron: bool, now: i64) -> (Vec<usize>, Option<usize>) {
@@ -88,11 +86,7 @@ impl LoginDays {
     }
 }
 
-/// The own entity's 0x350 at its entry: `days` of `schedule` and f1 true (OBSERVED form).
-///
-/// # Errors
-///
-/// [`BuildError`] when a field does not fit the client's class, a bug here.
+/// The own entity's 0x350 at its entry: `days` of `schedule` and f1 true.
 pub fn login_rewards_body(days: &LoginDays, schedule: i64) -> Result<Body, BuildError> {
     let mut body = Body::new(LOGIN_REWARDS_COMPONENT)?;
     body.set(0, days.entry(schedule))?;
@@ -101,10 +95,6 @@ pub fn login_rewards_body(days: &LoginDays, schedule: i64) -> Result<Body, Build
 }
 
 /// The own entity's 0x350 delta to `days` of `schedule`: its one entry whole.
-///
-/// # Errors
-///
-/// [`BuildError`] when a field does not fit the client's class, a bug here.
 pub fn login_rewards_delta(days: &LoginDays, schedule: i64) -> Result<Delta, BuildError> {
     let mut delta = Delta::new(LOGIN_REWARDS_COMPONENT)?;
     delta.set(0, days.entry(schedule))?;

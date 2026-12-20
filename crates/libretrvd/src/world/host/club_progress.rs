@@ -1,14 +1,7 @@
-//! The world host's part of club progress (`libretrv_world::clubs` modules `log` and `xp`): what
-//! its players do that a club logs or that raises a club, posted to the club service
-//! (`crate::clubs::serve_posts`), which writes it and tells the members; and a member's power
+//! The world host's part of club progress (`libretrv_world::clubs` modules `log` and `xp`). What
+//! its players do that a club logs or that raises a club is posted to the club service
+//! (`crate::clubs::serve_posts`). That writes it and sends it to the members. Also a member's power
 //! rank, noted at its world entry.
-//!
-//! - A club adventure taken in a club's world is that club's ([`Held::club`]); its completion
-//!   posts its experience, the player's ClubExperienceBoost with it, and the service's answer
-//!   counts metric 50 ClubXPGained ([`WorldHost::count_club_experience`]).
-//! - A move into or out of a club chest logs 14 or 15, an officer chest's 16 or 17, the item's
-//!   name key in the text and the count moved (FACT the types, `FUN_14059af90`; OBSERVED the
-//!   fields, research3 §3).
 
 use libretrv_store::Store;
 use libretrv_world::adventures::{Completion, Held};
@@ -58,7 +51,7 @@ impl WorldHost {
     }
 
     /// Marks the club adventure `held` that `session`'s player just took with the club whose
-    /// world it was taken in (module docs).
+    /// world it was taken in.
     pub(super) fn club_of_adventure(&self, session: SessionId, held: &mut Held) {
         use libretrv_content::tables::activity_category::{CLUB, CLUB_GUEST};
         if matches!(held.category, CLUB | CLUB_GUEST) {
@@ -67,7 +60,7 @@ impl WorldHost {
     }
 
     /// Posts the experience of `done`, a club adventure `session`'s player completed, to its
-    /// club, raised by the player's ClubExperienceBoost (module docs).
+    /// club, raised by the player's ClubExperienceBoost.
     pub(super) fn club_adventure_done(&self, session: SessionId, done: &Completion) {
         let Some(account) = self.members.get(&session).map(|member| member.account) else {
             return;
@@ -92,7 +85,7 @@ impl WorldHost {
     }
 
     /// What a club chest move of `session`'s player into or out of `chest` logs once it goes
-    /// through (module docs); `None` for a community chest or an item not found.
+    /// through; `None` for a community chest or an item not found.
     pub(super) fn chest_log(
         &mut self,
         store: &mut Store,

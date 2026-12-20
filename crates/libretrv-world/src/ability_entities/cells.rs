@@ -1,11 +1,5 @@
-//! The cells an explosion's block pass takes and what each takes (FACT `FUN_1407d9720`,
-//! `FUN_140584240`, `FUN_1407f2fa0`; docs/research/strikes.md sections 2 and 3). A sphere's shape
-//! lies about the explosion plus its offset, turned with it (`FUN_1406d2890`); a capsule is the
-//! segment from there along its f2, its radius about it: a kind 3 straight up at any yaw (a −90°
-//! turn about x, `FUN_14010e010`; to a float's rounding), a kind 4 ahead (`FUN_14058a870`). A cell
-//! is taken when its unit box lies within the radius (ours: every block a unit box, against the
-//! type's own at `FUN_140921c60`), and keeps its falloff above 0, measured from the explosion
-//! itself: keep the orders below, which decide a cell on a rounding boundary.
+//! The cells an explosion's block pass takes and what each takes (`FUN_1407d9720`,
+//! `FUN_140584240`, `FUN_1407f2fa0`).
 
 use libretrv_content::tables::MeleeShape;
 
@@ -33,7 +27,7 @@ fn gaps(point: [f32; 3], low: [f32; 3]) -> [f32; 3] {
 }
 
 /// The point of the segment from `start` along `way` nearest the centre of the unit box at `low`
-/// (FACT `FUN_14058a870`: one of no length stays at its start).
+/// (`FUN_14058a870`: one of no length stays at its start).
 fn nearest_on(start: [f32; 3], way: [f32; 3], low: [f32; 3]) -> [f32; 3] {
     let [cx, cy, cz] = [0, 1, 2].map(|axis| low[axis] + 0.5 - start[axis]);
     let along = (cz * way[2] + cy * way[1] + cx * way[0])
@@ -49,8 +43,7 @@ fn nearest_on(start: [f32; 3], way: [f32; 3], low: [f32; 3]) -> [f32; 3] {
 }
 
 /// Whether `shape`, its anchor at `anchor` facing `yaw`, overlaps the unit box at `low`: a sphere or
-/// capsule as [`blast_cells`], a box on the world's axes (INFERRED), a wedge at the cell's middle
-/// (INFERRED: WIKI's Spike Stamp).
+/// capsule as [`blast_cells`], a box on the world's axes, a wedge at the cell's middle.
 pub(crate) fn overlaps(shape: MeleeShape, anchor: [f32; 3], yaw: f32, low: [f32; 3]) -> bool {
     let (radius, way) = match shape {
         MeleeShape::Sphere { radius } => (radius, None),
@@ -102,7 +95,7 @@ pub(crate) fn shape_cells(shape: MeleeShape, anchor: [f32; 3], yaw: f32) -> Vec<
 }
 
 /// Whether a sphere of `radius` about `start`, or the capsule along `way` from it, takes the unit
-/// box at `low` (FACT `FUN_1409116c0`, `FUN_14058a870`, which sum the other way round).
+/// box at `low` (`FUN_1409116c0`, `FUN_14058a870`, which sum the other way round).
 fn takes(start: [f32; 3], radius: f32, way: Option<[f32; 3]>, low: [f32; 3]) -> bool {
     let squared = if let Some(way) = way {
         let [x, y, z] = gaps(nearest_on(start, way, low), low);
@@ -115,8 +108,8 @@ fn takes(start: [f32; 3], radius: f32, way: Option<[f32; 3]>, low: [f32; 3]) -> 
 }
 
 /// The cells of `shape`, offset by `offset`, of an explosion at `at` facing `yaw`, with block
-/// damage `damage`, each with its amount above 0, walked y, x, z (module docs): none for another
-/// shape, which has no R, or a box ±1 of [`MAX_BLAST_CELLS`] or more.
+/// damage `damage`. Each has its amount above 0, and they are walked y, x, z. None for
+/// another shape, which has no R, or a box +/-1 of [`MAX_BLAST_CELLS`] or more.
 pub(super) fn blast_cells(
     at: [f32; 3],
     yaw: f32,

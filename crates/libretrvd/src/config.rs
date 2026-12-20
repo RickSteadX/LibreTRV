@@ -1,15 +1,5 @@
-//! `trvd.yaml`: the keys of `deploy/trvd.example.yaml`, deserialized with unknown keys
+//! Reads `trvd.yaml`: the keys of `deploy/trvd.example.yaml`, deserialized with unknown keys
 //! refused, then validated with every problem reported by its key path.
-//!
-//! Sections `install`, `listen` and `world` are required, and so are `install.path`, both
-//! `listen` lists, `world.public_world_address` and `world.entry_content`; every other key has the
-//! default the example file shows. `limits` and `timeouts` are trvd's own tunables (connection
-//! safety, keepalive cadence, dead-peer detection), also documented in the example file.
-//!
-//! trvd builds every player itself, so the `world` keys of the
-//! other player sources are gone: a file that still has one is refused with its name
-//! ([`REMOVED_WORLD_KEYS`]). So is `world.map_unload` ([`REMOVED_STREAM_KEYS`]), since map
-//! streaming forgets the columns that leave its circle as the official server does.
 
 use std::collections::HashSet;
 use std::fmt;
@@ -53,7 +43,7 @@ pub struct Config {
     /// Log filter and format.
     #[serde(default)]
     pub logging: LoggingConfig,
-    /// Redacted golden sessions (used by the replay tooling, not by trvd itself).
+    /// Redacted capture sessions (used by the replay tooling, not by trvd itself).
     #[serde(default)]
     pub golden: GoldenConfig,
     /// Connection-safety limits.
@@ -77,7 +67,7 @@ pub struct Config {
 }
 
 /// `auth`: Glyph tickets as today, or trvd as its own identity provider (`libre`), with its
-/// sign-up rules, its tickets and the key exchange (docs/flows.md section 1).
+/// sign-up rules, its tickets and the key exchange.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields, default)]
 pub struct AuthConfig {
@@ -185,13 +175,12 @@ pub struct NetworkConfig {
     /// fuller packets for at most a think more latency. Off by default.
     pub frame_per_think: bool,
     /// A moving player's velocity goes to the others once it differs from the one they were last
-    /// told by more than this, in blocks per second, 0 to 8; 1 by default, the client authority's
-    /// own rule. 0 sends it with every movement update.
+    /// told by more than this, in blocks per second, 0 to 8. It is 1 by default, the client
+    /// authority's own rule. 0 sends it with every movement update.
     pub velocity_deadband: f32,
     /// How many milliseconds of a connection's measured drain its outbox may hold before the
     /// movement relays waiting for it are replaced by newer ones, 0 (off: only past half the
-    /// outbox) or 20 to 5000; 250 by default. It binds only while the socket holds the
-    /// connection back (`net.ipv4.tcp_notsent_lowat` makes that early).
+    /// outbox) or 20 to 5000; 250 by default.
     pub outbox_latency_ms: u64,
     /// The bytes trvd may move in a period, both ways; warned about at 50, 75 and 90 %, never
     /// enforced. Absent (the default), none.
@@ -229,10 +218,10 @@ fn default_budget_period() -> crate::traffic::BudgetPeriod {
     crate::traffic::BudgetPeriod::Day
 }
 
-/// The largest `network.velocity_deadband`, in blocks per second; ours.
+/// The largest `network.velocity_deadband`, in blocks per second.
 const MAX_VELOCITY_DEADBAND: f32 = 8.0;
 
-/// The range of a non-zero `network.outbox_latency_ms`; ours.
+/// The range of a non-zero `network.outbox_latency_ms`.
 const OUTBOX_LATENCY_RANGE: std::ops::RangeInclusive<u64> = 20..=5000;
 
 impl NetworkConfig {
@@ -313,8 +302,8 @@ pub const REMOVED_WORLD_KEYS: [&str; 4] = [
 ];
 
 /// The `world` key of map streaming that went when streaming came to forget a column that leaves
-/// its circle and send it again when it comes back, as the official server does (OBSERVED,
-/// docs/research/protocol-map/world.md section 2.4); a notice that unloads nothing (FACT).
+/// its circle and send it again when it comes back, as the official server does;
+/// a notice that unloads nothing.
 pub const REMOVED_STREAM_KEYS: [&str; 1] = ["map_unload"];
 
 /// `install`.
@@ -363,29 +352,29 @@ pub struct WorldConfig {
     #[serde(default = "default_world_lifetime")]
     pub lifetime: u64,
     /// Minutes an adventure world, the Sky Realm or the Shadow Tower's lobby may stay empty
-    /// before it stops, its thread and port freed; it comes back as it was at its next visit
-    /// within its lifetime (`libretrv_world::Registry::stop_idle`). 0 keeps them; 10 by default,
-    /// ten years at most.
-    /// Every empty world sleeps whatever this says.
+    /// before it stops, its thread and port freed. It comes back as it was at its next visit
+    /// within its lifetime (`libretrv_world::Registry::stop_idle`). 0 keeps them. It is 10 by
+    /// default, ten years at most.
     #[serde(default = "default_world_idle_stop")]
     pub idle_stop: u64,
-    /// Whether a world that falls asleep lets go of its ground's caches (the encoded columns, the
-    /// cell classes, the cell, cave and prop memos and the dungeons' cells), made again the same
-    /// when a player comes back, at some CPU then. Off by default; on for a small machine.
+    /// Whether a world that falls asleep lets go of its ground's caches. Those are the encoded
+    /// columns, the cell classes, the cell, cave and prop memos and the dungeons' cells. They are
+    /// made again the same when a player comes back, at some CPU then. Off by default; on for a
+    /// small machine.
     #[serde(default)]
     pub shed_on_rest: bool,
     /// Whether the Chaos Forge's weekly event (`itemupgradepicknewstats`) is on: each entry lists
     /// it as this week's, and a Chaos Forge forging then changes a piece's second stat too. Off by
-    /// default (ours); a calendar may turn it by the week instead.
+    /// default; a calendar may turn it by the week instead.
     #[serde(default)]
     pub chaos_forge_event: bool,
     /// Whether a move far past the player's speed with no teleport, respawn or interaction before
     /// it is put back (`Correct`) once; any move past it is logged and counted either way, and
-    /// told to the chat admins. On by default (ours, owner decision 1: log-only checks, no kicks).
+    /// told to the chat admins. On by default (the checks only log; they never kick).
     #[serde(default = "default_snap_back")]
     pub snap_back: bool,
     /// Whether every player counts as opted in to the e-mails, which an `emailoptinstatus`
-    /// objective asks for (ours: trvd holds no e-mail address; no install objective uses the type).
+    /// objective asks for (trvd holds no e-mail address; no install objective uses the type).
     /// Off by default.
     #[serde(default)]
     pub email_opt_in: bool,
@@ -399,34 +388,27 @@ pub struct WorldConfig {
     /// The hub entry: a `trv-world-entry/2` file cut from a redacted capture
     /// ([`crate::world::content::CapturedEntryContent`]). Required.
     pub entry_content: PathBuf,
-    /// The class a new player owns and starts in: a class file stem (`knight`, `gunslinger`,
-    /// ...). `knight` by default.
+    /// The class a new player owns and starts in: a class file stem (`knight`, `gunslinger`,...).
+    /// `knight` by default.
     #[serde(default = "default_starter_class")]
     pub starter_class: String,
     /// Puts each account trvd first loads holding nothing (no item, owned class or imported
     /// profile row) on the official new-account start (data/new_account.yaml,
-    /// `libretrv_world::new_start`): 45-slot bags the store's `INVENTORY_EXPANSION` grows, a
-    /// 45-slot build bag, 900 of each Primal block, 10 flux and the four discovery modules, beside
-    /// the starter class and its weapon. On by default; `false` keeps every new account on the
-    /// older start (150-slot bags, a 55-slot build bag, 100 of each Primal block). An account
-    /// keeps the start it was made under either way.
+    /// `libretrv_world::new_start`). That is 45-slot bags the store's `INVENTORY_EXPANSION` grows,
+    /// a 45-slot build bag, 900 of each Primal block, 10 flux and the four discovery modules.
+    /// These come beside the starter class and its weapon.
     #[serde(default = "default_new_account_start")]
     pub new_account_start: bool,
-    /// New accounts begin in the tutorial: a new account's logins go to a tutorial world until
-    /// it reaches the hub, it picks its starter class there (not `starter_class`), and an account
-    /// on the new-account start does not hold what the tutorial gives (the starter horse, the
-    /// starter minecart and the basic fishing pole, which every other player owns) until play
-    /// gives it. Needs `new_account_start` and `dungeon_archive`, whose spawn pads stand the
-    /// tutorial's village, Qubeslys and outposts: trvd refuses to start without either. Off by
-    /// default.
+    /// New accounts begin in the tutorial. A new account's logins go to a tutorial world until it
+    /// reaches the hub, and it picks its starter class there (not `starter_class`). An account on
+    /// the new-account start does not hold what the tutorial gives until play gives it. That is
+    /// the starter horse, the starter minecart and the basic fishing pole, which every other
+    /// player owns.
     #[serde(default)]
     pub tutorial: bool,
-    /// A cornerstone file (`trv-cornerstone/1`; the new-account capture's starter hut is its
-    /// conn 2's claim 2, `trvcap cornerstone --claim 2`) that slot 0 of each new account holds
-    /// from its start, so that its first claim raises it; an account whose slot 0 has a build
-    /// keeps it. Read at startup: a file that does not read, or whose build does not fit the
-    /// install, stops trvd. Absent (the default), slot 0 starts empty. Only with
-    /// `new_account_start`; `trvctl cornerstone import` gives an older account the same build.
+    /// A cornerstone file (`trv-cornerstone/1`) that slot 0 of each new account holds from its
+    /// start, so that its first claim raises it. The starter hut is a capture's claim, cut
+    /// with `trvcap cornerstone --claim 2`. An account whose slot 0 has a build keeps it.
     #[serde(default)]
     pub starter_cornerstone: Option<PathBuf>,
     /// The base stats every player gets (0x0E field 0): a `trv-base-stats/1` file that
@@ -439,15 +421,14 @@ pub struct WorldConfig {
     /// ([`Config::warnings`]).
     #[serde(default)]
     pub spawn_templates: Option<PathBuf>,
-    /// A folder of dungeon kits (docs/research/w11-dungeons.md): its subfolders, each a
+    /// A folder of dungeon kits: its subfolders, each a
     /// `.dungeon` file with its piece blueprints, read as untrusted data within limits. Absent (the
     /// default), trvd's own lairs.
     #[serde(default)]
     pub dungeons: Option<PathBuf>,
     /// The dungeon archive's `v2.06/blueprints/poi` folder, laid out as the game's: trvd reads
     /// the kits of its `lair` and `shrine` folders and the delve rooms of `geode/delve` (every
-    /// biome's set, data/delves/rooms.yaml) as untrusted data, within limits. Absent, none: the
-    /// delves then stand on trvd's own box rooms.
+    /// biome's set, data/delves/rooms.yaml) as untrusted data, within limits.
     #[serde(default)]
     pub dungeon_archive: Option<PathBuf>,
     /// The size of every ore node against the official one, 0.25 to 8
@@ -490,8 +471,7 @@ pub struct WorldConfig {
     pub store: Option<PathBuf>,
     /// A folder whose world data files (`libretrv_world::data::Data::FILES`: tuning.yaml,
     /// loot.yaml, mobs.yaml, ...) trvd reads in place of the built-in ones, at start and at each
-    /// `trvctl server reload` (`crate::reload`); a file it lacks is the built-in one. Absent (the
-    /// default), the built-in files alone.
+    /// `trvctl server reload` (`crate::reload`); a file it lacks is the built-in one.
     #[serde(default)]
     pub data_dir: Option<PathBuf>,
     /// Streams the hub's map columns past the entry's as players walk, flat ground beyond them
@@ -499,22 +479,23 @@ pub struct WorldConfig {
     #[serde(default)]
     pub map_stream: bool,
     /// How far around a player columns are streamed, in blocks, a circle of whole columns
-    /// ([`libretrv_world::stream::within_reach`]), or the player's draw distance when its client
-    /// reports a smaller one (at least 96); a column is forgotten once the client may have dropped
-    /// it ([`libretrv_world::stream`]), and goes again when it comes back. 16 to 512, 192 by
-    /// default (the official hub's circle of 12 columns).
+    /// ([`libretrv_world::stream::within_reach`]). It is the player's draw distance instead when
+    /// its client reports a smaller one (at least 96). A column is forgotten once the client may
+    /// have dropped it ([`libretrv_world::stream`]), and goes again when it comes back. 16 to 512,
+    /// 192 by default (the official hub's circle of 12 columns).
     #[serde(default = "default_map_stream_radius")]
     pub map_stream_radius: u32,
     /// The deflate level of the generated map columns trvd sends, 1 to 9
     /// (`libretrv_world::ColumnTerrain::set_deflate_level`): 6 by default, the official
     /// server's; 9 sends about 7 % fewer column bytes for about 0.3 ms more of a core per new
-    /// column (docs/worldgen.md section 8).
+    /// column.
     #[serde(default = "default_column_deflate_level")]
     pub column_deflate_level: u32,
     /// Sends the frames of every map-data connection after the entry's map data compressed
-    /// (flag 1), as the official server sent its map-data frames (`crate::world::mapdata`):
-    /// about 10 to 25 % fewer column bytes, for some 40 µs of CPU a column and about 300 KiB a
-    /// player of zlib state. On by default; `false` sends them plain, as before.
+    /// (flag 1), as the official server sent its map-data frames (`crate::world::mapdata`).
+    /// That gives about 10 to 25 % fewer column bytes, for some 40 µs of CPU a column and
+    /// about 300 KiB a player of zlib state. On by default; `false` sends them plain, as
+    /// before.
     #[serde(default = "default_map_deflate")]
     pub map_deflate: bool,
     /// A map-column file written by `trvcap map-columns`: the official columns a capture's walk
@@ -543,10 +524,7 @@ pub struct WorldConfig {
     /// (`crate::delves`). On, the default; off, an admin's `/delve` still serves one.
     #[serde(default = "default_delves")]
     pub delves: bool,
-    /// Optional: the delve room templates `trvcap delve-rooms` cut from a capture. The delves'
-    /// rooms come from `dungeon_archive`; the cut adds only room shapes the archive lacks (none
-    /// so far: its 36 families are all archive rooms), and serves alone when there is no archive.
-    /// Checked at start.
+    /// Optional: the delve room templates `trvcap delve-rooms` cut from a capture.
     #[serde(default)]
     pub delve_rooms: Option<PathBuf>,
     /// Whether the geode hub's cave portals open caves (`crate::world::host::geode`): on, the
@@ -612,8 +590,8 @@ pub enum PlayerDeath {
 pub enum HubPlazaKind {
     /// The archive's plaza blueprint, where the archive holds it; the captured plaza otherwise.
     Blueprint,
-    /// The plaza as captured, the default: the archive's blueprint is not the plaza of the
-    /// 2026-12-05 hub (docs/worldgen.md section 1).
+    /// The plaza as captured, the default: the archive's blueprint isn't the plaza the
+    /// official hub had in December.
     #[default]
     Captured,
 }
@@ -726,7 +704,7 @@ pub struct AdminConfig {
     #[serde(default)]
     pub moderators: Vec<i64>,
     /// Days the address of each login is kept for an account's alt links (`account.record`,
-    /// `access.deny --account`); 0 keeps none. Ours: 30.
+    /// `access.deny --account`); 0 keeps none. Default 30.
     #[serde(default = "default_address_days")]
     pub address_days: u32,
 }
@@ -834,7 +812,7 @@ pub enum LogFormat {
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct GoldenConfig {
-    /// Directory of redacted golden sessions.
+    /// Directory of redacted capture sessions.
     #[serde(default = "default_golden_dir")]
     pub dir: PathBuf,
 }
@@ -869,7 +847,7 @@ pub struct LimitsConfig {
     #[serde(default = "default_pending_logins")]
     pub pending_logins: u32,
     /// The longest chat line relayed, in UTF-16 units as the client counts them; the client's own
-    /// input holds 256 (FACT). A longer one gets `$ChatError_TextTooLong`.
+    /// input holds 256. A longer one gets `$ChatError_TextTooLong`.
     #[serde(default = "default_chat_line")]
     pub chat_line: u32,
     /// Chat lines a session may send at once; past them, one more each `chat_refill_ms`, and a
@@ -886,9 +864,8 @@ pub struct LimitsConfig {
     #[serde(default)]
     pub max_players: u32,
     /// The most players in one hub, adventure world or Sky Realm, those on their way in among
-    /// them: the next goes to another world of its kind with room, made for it when there is none,
-    /// which ends once empty. A join of a full world by its id is refused `$WorldFullError`. 64 by
-    /// default (the owner's "up to 64 players per world"); 0 sets no cap.
+    /// them. The next goes to another world of its kind with room, made for it when there is none,
+    /// which ends once empty.
     #[serde(default = "default_world_players")]
     pub world_players: u32,
 }
@@ -939,12 +916,10 @@ pub struct TimeoutsConfig {
     #[serde(default = "default_world_login_timeout")]
     pub world_login: u64,
     /// Interval of the pings trvd sends on each map-data connection, in milliseconds: 527 by
-    /// default, the official cadence (OBSERVED). The client only echoes them, with no watchdog
-    /// (FACT): 10000 to 30000 saves some 1.1 MB an hour a player both ways; the map round trip
-    /// that `trvctl` and the telemetry show is then sampled that seldom. 100 to 60000.
+    /// default, the official cadence.
     #[serde(default = "default_mapdata_ping_ms")]
     pub mapdata_ping_ms: u64,
-    /// For a rig test of the client's 120 s stage clock only, never on a served server: the
+    /// Only for a test of the real client's 120 s stage clock, never on a served server: the
     /// login step's answer of this name (`WORLD_DATA`, ..., [`crate::protocol::login_answer`]) is
     /// never sent, so the client's own clock ends the step.
     #[serde(default)]
@@ -1116,24 +1091,22 @@ fn default_login_timeout() -> u64 {
     30
 }
 
-/// No client-silence limit: the real client is never silent for long (S1,
-/// docs/research/s1-capture-results.md section 4.4), and a limit would only add a way to lose it.
-/// Dead peers are found by `dead_peer` instead.
+/// No client-silence limit: the real client is never silent for long, and a limit would only add
+/// a way to lose it. Dead peers are found by `dead_peer` instead.
 fn default_idle_timeout() -> u64 {
     0
 }
 
-/// P1 treats 60 s without data as a lost connection (section 4.9); a peer whose TCP stack has
-/// acknowledged nothing trvd sent for as long is gone.
+/// P1 treats 60 s without data as a lost connection; a peer whose TCP stack has acknowledged
+/// nothing trvd sent for as long is gone.
 fn default_dead_peer() -> u64 {
     60
 }
 
-/// The official AS sent a keepalive every 2.0 s and the client answers each with a ping (S1,
-/// docs/research/s1-capture-results.md section 4.2), but the client watches no silence: its
-/// `NET_KEEPALIVE` handler only echoes, and its connections keep no receive timer (FACT,
-/// `FUN_140285100`, the network poll's three timer lists). Nothing in trvd needs the 2 s either
-/// (dead peers are `dead_peer`'s), so the default keeps the AS quiet: 30 s.
+/// The official AS sends a keepalive every 2.0 s and the client answers each with a ping.
+/// But the client watches no silence: its `NET_KEEPALIVE` handler only echoes, and its
+/// connections keep no receive timer (`FUN_140285100`, the network poll's three timer
+/// lists).
 fn default_keepalive() -> u64 {
     30
 }
@@ -1146,7 +1119,7 @@ fn default_world_login_timeout() -> u64 {
 const MAX_PENDING_LOGINS: u32 = 1024;
 
 /// The client gives up on a connection that stays silent this long (P1 treats 60 s without data
-/// as a lost connection, docs/research/p1-message-layer.md section 4.9), so trvd's keepalive
+/// as a lost connection), so trvd's keepalive
 /// interval must stay below it.
 const CLIENT_SILENCE_LIMIT_SECS: u64 = 60;
 
@@ -1221,10 +1194,6 @@ impl fmt::Display for DisplayIssues<'_> {
 
 impl Config {
     /// Reads, parses and validates a configuration file.
-    ///
-    /// # Errors
-    ///
-    /// [`ConfigError`] naming the file and, for parse and validation problems, the key path.
     pub fn load(path: impl AsRef<Path>) -> Result<Self, ConfigError> {
         let path = path.as_ref();
         let text = std::fs::read_to_string(path).map_err(|source| ConfigError::Read {
@@ -1235,10 +1204,6 @@ impl Config {
     }
 
     /// Parses and validates configuration text; `origin` names it in errors.
-    ///
-    /// # Errors
-    ///
-    /// [`ConfigError::Parse`] or [`ConfigError::Invalid`].
     pub fn parse(text: &str, origin: impl AsRef<Path>) -> Result<Self, ConfigError> {
         let origin = origin.as_ref();
         // A removed key is an unknown field to serde, which names only the first one it meets and
@@ -1593,9 +1558,7 @@ impl Config {
             }
         }
         // Nothing of a captured profile reaches a player, so no listen address is refused for the
-        // entry. Two refusals wait for startup (crate::startup::load_hub_entry): a
-        // trv-world-entry/1 file shows only when it is read, and the placeholder content,
-        // which builds no player, still serves a dry run on an install without archives.
+        // entry.
         if world.entry_content.as_os_str().is_empty() {
             issues.push(
                 "world.entry_content",
@@ -1716,7 +1679,7 @@ impl Config {
             }
         }
         // The tutorial is the new-account start's first world, and every step of it after the
-        // first needs a target the archive's spawn pads stand (walk D3).
+        // first needs a target the archive's spawn pads stand.
         if world.tutorial && !world.new_account_start {
             issues.push(
                 "world.tutorial",
@@ -2218,7 +2181,7 @@ world:
     }
 
     #[test]
-    fn unknown_keys_are_refused_with_their_path() {
+    fn refuses_unknown_keys() {
         let text = format!("{MINIMAL}timeouts:\n  idel: 5\n");
         let error = parse(&text).unwrap_err();
         let message = error.to_string();
@@ -2246,7 +2209,7 @@ world:
     /// Every value the checks refuse, each row with the keys `trvd check-config` names, in its
     /// order.
     #[test]
-    fn each_refused_value_names_its_keys_in_order() {
+    fn refusals_name_keys_in_order() {
         let world = |keys: &str| MINIMAL.replace("world:\n", &format!("world:\n  {keys}\n"));
         let section = |name: &str, keys: &str| format!("{MINIMAL}{name}:\n  {keys}\n");
         let streaming = |keys: &str| world(&format!("map_stream: true\n  {keys}"));
@@ -2388,7 +2351,7 @@ admin:
     }
 
     #[test]
-    fn public_address_accepts_ips_and_host_names() {
+    fn public_address_takes_hosts() {
         assert!(check_public_address("10.0.1.12").is_ok());
         assert!(check_public_address("::1").is_ok());
         assert!(check_public_address("trv.example.invalid").is_ok());
@@ -2408,7 +2371,7 @@ admin:
     }
 
     #[test]
-    fn warnings_cover_the_relay_the_port_count_and_the_public_address() {
+    fn warns_on_relay_and_ports() {
         let text = format!("{MINIMAL}relay:\n  upstream_as: [192.0.2.1:6560]\n").replace(
             "public_world_address: 127.0.0.1",
             "port_count: 4\n  badges: owned\n  public_world_address: 10.9.9.9",
@@ -2437,7 +2400,7 @@ admin:
     }
 
     #[test]
-    fn the_login_frame_limit_stays_within_the_client_frame_limit() {
+    fn login_frame_limit_within_client() {
         let config = parse(MINIMAL).unwrap();
         assert_eq!(config.limits.max_login_frame, 256 * 1024);
         assert_eq!(config.runtime_limits().0.max_login_frame, 256 * 1024);
@@ -2458,14 +2421,14 @@ admin:
     }
 
     #[test]
-    fn the_map_data_ping_interval_is_set_in_milliseconds() {
+    fn map_ping_in_milliseconds() {
         let text = format!("{MINIMAL}timeouts:\n  mapdata_ping_ms: 15000\n");
         let (_, timeouts) = parse(&text).unwrap().runtime_limits();
         assert_eq!(timeouts.mapdata_ping, Duration::from_secs(15));
     }
 
     #[test]
-    fn network_keys_are_checked_and_a_keepalive_stays_below_the_idle_limit() {
+    fn keepalive_below_idle_limit() {
         let text = format!(
             "{MINIMAL}network:\n  frame_per_think: true\n  velocity_deadband: 0\n  \
              outbox_latency_ms: 0\n  budget: {{mb: 5120, period: month}}\n"
@@ -2532,9 +2495,9 @@ admin:
     }
 
     #[test]
-    fn an_old_product_books_key_loads_with_a_warning() {
-        // The owner's s4 and the rig's configs, and ./libretrv until now, name both retired files:
-        // such a config still loads, the keys only warned of, whatever they name.
+    fn old_product_books_key_warns() {
+        // Older configs name both retired files: such a config still loads, the keys only
+        // warned of, whatever they name.
         for path in ["/srv/trv/content/s1.product-books.jsonl", "''"] {
             let text = MINIMAL.replace(
                 "world:\n",
@@ -2566,7 +2529,7 @@ admin:
     }
 
     #[test]
-    fn world_entry_content_is_required_and_names_a_file() {
+    fn entry_content_names_file() {
         const ENTRY: &str = "/srv/trv/content/hub.world-shared.jsonl";
         assert_eq!(
             parse(MINIMAL).unwrap().world.entry_content,
@@ -2592,14 +2555,14 @@ admin:
     }
 
     #[test]
-    fn the_starter_class_is_a_class_file_stem() {
+    fn starter_class_is_file_stem() {
         assert_eq!(parse(MINIMAL).unwrap().world.starter_class, "knight");
         let bard = format!("{MINIMAL}  starter_class: bard\n");
         assert_eq!(parse(&bard).unwrap().world.starter_class, "bard");
     }
 
     #[test]
-    fn the_removed_player_keys_are_refused_by_name() {
+    fn refuses_removed_player_keys() {
         // The built players' file of before trvd built every player itself: the one key named.
         let built = format!("{MINIMAL}  player: built\n  starter_class: bard\n");
         let error = parse(&built).unwrap_err();
@@ -2670,7 +2633,7 @@ admin:
     }
 
     #[test]
-    fn player_death_is_on_unless_switched_off() {
+    fn player_death_on_by_default() {
         assert_eq!(
             parse(MINIMAL).unwrap().world.player_death,
             PlayerDeath::Experimental
@@ -2700,7 +2663,7 @@ admin:
     }
 
     #[test]
-    fn the_ground_past_the_plaza_is_generated_unless_captured() {
+    fn outer_ground_generated_by_default() {
         use crate::world::columns::MapBeyond;
         use libretrv_world::GenSettings;
 
@@ -2722,7 +2685,7 @@ admin:
             MapBeyond::Generated(GenSettings { seed: u64::MAX })
         );
         assert!(seeded.warnings().is_empty());
-        // Captured: today's path; a seed then does nothing, which the warnings say.
+        // Captured: the ordinary path; a seed then does nothing, which the warnings say.
         let captured = parse(&with("  map_beyond: captured\n")).unwrap();
         assert_eq!(captured.world.beyond(), MapBeyond::Captured);
         assert!(captured.warnings().is_empty());

@@ -1,14 +1,5 @@
 //! The tundra family's shape: the Permafrost (biome/tundra01 Icy Hills, tundra02 Dead of Winter
-//! and the Adept outpost, tundra03 Frozen Wastes; design wg2 section 5, survey-tundra section 4).
-//! A plain heightfield, `clamped_fbm`: smooth value-noise octaves mapped linearly onto each path's
-//! band of heights and clamped there, so the band's ends lie flat (tundra02 y 94 to 107, tundra01
-//! a floor at 92 under hills to 125, tundra03 up to a top near 130); no cliffs, peaks, lakes or
-//! water. Under it one cave lens at a fixed height ([`lens`]), under a roof of its own, or in
-//! tundra02 opening to the sky as a mouth where it meets the surface. One cell of snow over the
-//! soil tree's permafrost over tundra stone, plain stone in a wedge along hex borders.
-//!
-//! A closed void's floor and ceiling are kept in the column's `extra`, so compose need not work
-//! the lens out again; a mouth is the column's height.
+//! and the Adept outpost, tundra03 Frozen Wastes).
 
 mod lens;
 #[cfg(test)]
@@ -29,7 +20,7 @@ use lens::{Fbm, Lens};
 /// Its version in the profile id: a change of this module's code bumps it.
 pub(crate) const VERSION: u32 = 1;
 
-/// The salt of the surface's noise (ours).
+/// The salt of the surface's noise.
 const SURFACE: u64 = 0x7D_2A00_0010;
 
 /// How far from the spawn no void runs, in blocks: as far as the legacy caves keep off it, the
@@ -55,8 +46,8 @@ struct Params {
     mouth_reach: Option<f64>,
 }
 
-/// The surface: `u = clamp((n − n[0]) / (n[1] − n[0]), 0, 1)` of the octaves `n`, then the floor
-/// of `band[0] + (band[1] + 0.99 − band[0]) · u`: every level of the band, its ends flat.
+/// The surface: `u = clamp((n - n[0]) / (n[1] - n[0]), 0, 1)` of the octaves `n`, then the floor
+/// of `band[0] + (band[1] + 0.99 - band[0]) * u`: every level of the band, its ends flat.
 #[derive(Debug, Clone, Copy, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Surface {
@@ -84,7 +75,7 @@ struct Tundra {
     roof: i32,
     mouth_reach: Option<f64>,
     /// The path's seed: every zone of the path shares its surface and lens, so two of them meet
-    /// with no seam (OBSERVED: no seam at hex edges inside a zone).
+    /// with no seam (no seam at hex edges inside a zone).
     seed: u64,
     wedge: Option<Wedge>,
     /// The wedge's seed, the same on both sides of a border.
@@ -133,10 +124,8 @@ impl Shape for Tundra {
     }
 
     /// The lens under the blended surface: a closed void into `extra`, its ceiling at most under
-    /// the roof; or, where the path's lens opens, a mouth where it would come through the roof,
-    /// the column's height then the void's floor. Near other zones and the plateau the void stays
-    /// under its roof, so the ground keeps its blend there (design wg2 3.11). No void near the
-    /// spawn, so the arrivals stand on solid ground.
+    /// the roof. Where the path's lens opens, it is instead a mouth where it would come through
+    /// the roof. The column's height is then the void's floor.
     fn settle(&self, at: &SettleAt<'_>) -> Settled {
         let plain = Settled::plain(at.blended);
         let top = plain.height;
@@ -180,7 +169,7 @@ impl Shape for Tundra {
         let depth = soil::depth(self.row.soil, at.x, at.z).unwrap_or(1);
         let mut layers = Layers::plain(self.snow, self.permafrost, depth, self.stone);
         if let Some(rule) = self.wedge {
-            // The law gives the wedge's thickness under the soil (survey 4.2: `T` cells down from
+            // The law gives the wedge's thickness under the soil (`T` cells down from
             // the stone's top), the toolbox's its depth under the top.
             let under_soil = Wedge {
                 depth: [rule.depth[0] + f64::from(depth), rule.depth[1]],
@@ -206,7 +195,7 @@ impl Shape for Tundra {
         self.surface.base
     }
 
-    /// One cell of ground may roof the lens (OBSERVED: roofs from 1 cell in tundra01 and 03); a
+    /// One cell of ground may roof the lens (roofs from 1 cell in tundra01 and 03); a
     /// path's own roof is its row's.
     fn min_roof(&self) -> i32 {
         1
@@ -216,7 +205,7 @@ impl Shape for Tundra {
         VERSION
     }
 
-    /// No water of its own (OBSERVED: every water cell lies in lots, dungeons or a neighbour's
+    /// No water of its own (every water cell lies in lots, dungeons or a neighbour's
     /// sea at the borders).
     fn floods(&self) -> bool {
         false

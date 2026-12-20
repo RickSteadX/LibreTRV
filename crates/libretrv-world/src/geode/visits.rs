@@ -1,12 +1,5 @@
-//! A cave's visits (G1): its data (data/geode/world.yaml), where a player arrives, what the cave
+//! A cave's visits: its data (data/geode/world.yaml), where a player arrives, what the cave
 //! keeps of each leave, and the exits.
-//!
-//! A cave is *fresh* to the player it was made for: the first to join it, nobody having left it
-//! yet. That player stands on `arrival.fresh` facing yaw 0; every later one on one of
-//! `arrival.joined`, facing a yaw of its own (OBSERVED; the pick ours, of the cave's seed and the
-//! session). A leave keeps the account's world in [`super::Cave::left_last`]; a death's exit asks
-//! the world host for the way back to the geode hub (`DelveEvent::Transfer` to no world, which
-//! trvd's host sends a cave's player through to the geode hub).
 
 use std::collections::BTreeMap;
 use std::time::Instant;
@@ -20,7 +13,7 @@ use crate::instance::Instance;
 
 use super::events::{CaveEvent, CaveExit};
 
-/// data/geode/world.yaml (G1): the cave worlds' wire, entry, placement and exits.
+/// data/geode/world.yaml: the cave worlds' wire, entry, placement and exits.
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct WorldData {
@@ -262,7 +255,6 @@ pub struct Leaderboard {
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Pell {
-    /// Its prefab.
     pub prefab: String,
     /// Its entity.
     pub id: u64,
@@ -316,7 +308,6 @@ pub struct Exits {
     pub death_ms: [u64; 2],
 }
 
-/// The map data.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct MapData {
@@ -368,7 +359,7 @@ pub fn fresh(instance: &Instance) -> bool {
         .is_some_and(|cave| cave.left_last.is_empty() && instance.player_count() <= 1)
 }
 
-/// `session`'s player joined at `now`: where it stands (module docs) and its `Entered`.
+/// `session`'s player joined at `now`: where it stands and its `Entered`.
 pub fn joined(instance: &mut Instance, session: SessionId, now: Instant) -> Vec<Outgoing> {
     let _ = now;
     let data = WorldData::builtin();
@@ -409,8 +400,9 @@ pub fn left(instance: &mut Instance, session: SessionId, now: Instant) -> Vec<Ou
     Vec::new()
 }
 
-/// `session`'s player leaves the cave by `exit` at `now` (G2a's death, G1's exits): its `Left`,
-/// and for a death the way back to the geode hub, which the world host sends 124-142 ms on.
+/// `session`'s player leaves the cave by `exit` at `now` (the explorer's death, the doors' exits):
+/// its `Left`, and for a death the way back to the geode hub, which the world host sends 124-142 ms
+/// on.
 pub fn cave_exit(
     instance: &mut Instance,
     session: SessionId,

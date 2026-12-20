@@ -1,33 +1,5 @@
-//! The Public Delve Queue on the desk (plan D8; public-queue.md §4-§7, gap-1-9 §2, gap-2-4 §6),
-//! every value from data/delves/queue.yaml:
-//!
-//! - **Joining and leaving.** The hub's sign sends a Loot as [`Ask::JoinPublic`] with the class the
-//!   player is on. A player in no queue joins, one queued here leaves, one in a private group is
-//!   refused [`Refusal::AlreadyQueued`]. The answer is one frame `join_reply_ms` after the Loot
-//!   (OBSERVED 316 ms; the leave's the same, ours), the notice and the queue effect, built on the
-//!   player's host (`crate::world::host::delves::public`).
-//! - **Leaving without a word.** A player who leaves the sign's world or logs out is taken out
-//!   silently ([`Ask::HubLeft`], [`Ask::Disconnected`]). A class switch takes it out with the
-//!   removal frame ([`Ask::ClassChanged`]; the sign's "Class Changes: Locked", ours to dequeue),
-//!   as the queue effect's end does after `effect_life_s` (INFERRED). A depth change of a publicly
-//!   queued player is refused [`Refusal::UpdateQueuePublic`] on its hub host (`crate::world::host::delves::gateway`).
-//! - **Matching** (plan §3 Q4 default): one bucket, oldest first, a pass every `tick_ms`. The
-//!   first `cap` go in once `cap` are queued, else everyone once the oldest has waited
-//!   `launch_after_s` (OBSERVED one solo launch after 90.95 s).
-//! - **The launch**, per member: the AS line `$Delve_WorldGenerating`, the removal frame
-//!   `removal_after_info_ms` later, then the world change `transfer_after_removal_ms` after that
-//!   (OBSERVED 4 of 4), once the world is made.
-//! - **The group's start.** Each member's public pair of the class it queued on
-//!   ([`DelveRecord::pair`]); f28.f0 the group's score less its offset of
-//!   round(15(n − 1)/7) depths ([`RatingData::public_start`]), the start depth its floor over 50,
-//!   f28.f4 the group's share; f28.f3 a row per member {class, DPD f9, f5, f6, class power rank}
-//!   (gap-1-12 §2.3; DPD f9 = Major + 3 until D3c's), f28.f5 the first queued, f28.f9 its world.
-//! - **PvP while queued** ([`pvp_refused`]): a queued player's PvP is refused
-//!   [`Refusal::PvpWhileQueued`], a PvP that would take a queued player in
-//!   [`Refusal::TargetPvpWhileQueued`].
-//!
-//! Each notice is the matchmaker's `WORLD_LOC_NOTIFICATION` form (`crate::protocol::delves::queue`);
-//! the refusals' form is ours, the official's never captured.
+//! The Public Delve Queue on the desk,
+//! every value from data/delves/queue.yaml.
 
 use std::collections::HashMap;
 use std::sync::{Arc, LazyLock, Mutex};
@@ -52,13 +24,12 @@ use crate::travel;
 /// data/delves/queue.yaml, built into the binary.
 const QUEUE_YAML: &str = include_str!("../../../../data/delves/queue.yaml");
 
-/// data/delves/queue.yaml: the Public Delve Queue (D8). Its file holds each value's source.
+/// data/delves/queue.yaml: the Public Delve Queue. Its file holds each value's source.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct QueueData {
     #[allow(dead_code, reason = "the file's provenance line")]
     pub(crate) src: String,
-    /// The sign's prefab.
     pub(crate) sign: String,
     /// The queued player's effect.
     pub(crate) effect: String,
@@ -72,7 +43,7 @@ pub(crate) struct QueueData {
     pub(crate) effect_life_s: u64,
 }
 
-/// queue.yaml `group_offset`: round(depths·(n − 1)/over) depths for a group of n.
+/// queue.yaml `group_offset`: round(depths * (n - 1)/over) depths for a group of n.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct GroupOffset {
@@ -117,7 +88,6 @@ pub(crate) struct PublicQueue {
 }
 
 impl PublicQueue {
-    /// The next frame's number.
     fn frame(&mut self) -> u64 {
         self.frames += 1;
         self.frames
@@ -186,7 +156,7 @@ pub(super) fn tick_every(shared: &Arc<Shared>) {
     });
 }
 
-/// The sign's Loot of `account`'s player, on class `class`, at `at` (module docs).
+/// The sign's Loot of `account`'s player, on class `class`, at `at`.
 pub(super) fn sign_used(
     shared: &Arc<Shared>,
     queue: &mut PublicQueue,
@@ -240,7 +210,7 @@ pub(crate) fn logged_out(shared: &Shared, session: &crate::sessions::Session) {
     }
 }
 
-/// The matchmaker's pass at `now`: the queue effect's end, then the launch (module docs).
+/// The matchmaker's pass at `now`: the queue effect's end, then the launch.
 pub(super) fn tick(shared: &Arc<Shared>, queue: &mut PublicQueue, now: Instant) {
     let data = data();
     let life = Duration::from_secs(data.effect_life_s);
@@ -280,7 +250,7 @@ pub(super) fn tick(shared: &Arc<Shared>, queue: &mut PublicQueue, now: Instant) 
         .spawn(async move { launch(&served, group, frames).await });
 }
 
-/// The launch of `group`, its removal frames numbered `frames` (module docs).
+/// The launch of `group`, its removal frames numbered `frames`.
 async fn launch(shared: &Arc<Shared>, group: Vec<Queued>, frames: Vec<u64>) {
     let data = data();
     let info_at = Instant::now();
@@ -319,8 +289,8 @@ async fn launch(shared: &Arc<Shared>, group: Vec<Queued>, frames: Vec<u64>) {
     }
 }
 
-/// The order of `group`: each member's pair and row read where it is, those in no world left out
-/// (module docs); `None` when nobody is left.
+/// The order of `group`: each member's pair and row read where it is, those in no world left out;
+/// `None` when nobody is left.
 async fn order_of(shared: &Arc<Shared>, group: &[Queued]) -> Option<DelveOrder> {
     let mut read: Vec<(Pair, MemberRow)> = Vec::new();
     for &Queued { account, class, .. } in group {
@@ -336,7 +306,7 @@ async fn order_of(shared: &Arc<Shared>, group: &[Queued]) -> Option<DelveOrder> 
     Some(public_order(read, hub, cap))
 }
 
-/// A public order of `rows`, in queue order, from the hub `hub` (module docs): the group's start,
+/// A public order of `rows`, in queue order, from the hub `hub`: the group's start,
 /// its depth and share, its rows, the first queued its creator; the sign's cap `cap` (0x3B4
 /// s1.18, the install's), world.yaml's without one.
 fn public_order(
@@ -379,7 +349,7 @@ pub(crate) fn member_row(
     let row = MemberRow {
         account,
         class,
-        // DelvePlayerData f9 at entry (D3c's).
+        // DelvePlayerData f9 at entry (`dpd::f9`).
         plain: u64::try_from(dpd::f9(i64::from(done.major))).unwrap_or(0),
         f2: i64::from(done.minor),
         f3: i64::from(done.major),
@@ -402,7 +372,7 @@ fn show(shared: &Arc<Shared>, account: AccountId, frame: u64, queued: bool, due:
     });
 }
 
-/// `refusal` of `account`'s player, counted and told as a matchmaker notice (ours).
+/// `refusal` of `account`'s player, counted and told as a matchmaker notice.
 pub(crate) fn refuse(shared: &Shared, account: AccountId, refusal: Refusal) {
     debug!(%account, %refusal, "a Public Delve Queue ask refused");
     shared.telemetry.refused(&refusal);
@@ -432,7 +402,7 @@ fn notify(shared: &Shared, account: AccountId, notice: libretrv_codec::RawMessag
 }
 
 /// A PvP of `account`'s player, with `target`'s when it takes one in: refused while either is in a
-/// delve queue (module docs); whether it was.
+/// delve queue; whether it was.
 pub(crate) fn pvp_refused(shared: &Shared, account: AccountId, target: Option<AccountId>) -> bool {
     let refusal = if shared.delves.queued(account).is_some() {
         Refusal::PvpWhileQueued

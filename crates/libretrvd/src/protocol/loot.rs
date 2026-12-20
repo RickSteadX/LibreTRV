@@ -1,11 +1,6 @@
-//! Loot cubes, entity kind 46, and the "+n" notice of what a player collected
-//! (docs/research/gear-inventory.md section 5): the spawn of a cube, one that collects itself or
-//! one that waits for its owner's `Loot`, its collection, and `OnQueuedText`. Its removal is [`super::object_despawn`] and its toss
-//! [`super::set_velocity`].
-//!
-//! The cube's own section has no class in the component schema, so it is written here with
-//! libretrv-content's binfab writer, field by field, in the types the client reads (FACT, the loot
-//! class's visitor `0x14076bdd0`, section 5.1).
+//! Loot cubes, entity kind 46, and the "+n" notice of what a player collected:
+//!the spawn of a cube, one that collects itself or
+//! one that waits for its owner's `Loot`, its collection, and `OnQueuedText`.
 
 use libretrv_codec::generated::exe_103_457 as wire;
 use libretrv_codec::{Message, RawField, RawMessage, RawValue};
@@ -19,23 +14,22 @@ use super::events::net_event_message;
 use super::inventory::whole_item;
 use crate::world::net_event::Param;
 
-/// The kind byte of a loot cube, entity kind 46 (OBSERVED: `5c` on every cube spawn of S1 and of
-/// a later capture; FACT, the kind's factory `FUN_14076b1b0`).
+/// The kind byte of a loot cube, entity kind 46 (`5c` on every cube spawn of S1 and of
+/// a later capture; the kind's factory `FUN_14076b1b0`).
 pub const LOOT_KIND_BYTE: u8 = 0x5c;
 
-/// The client's "+n" notice of items gained (OBSERVED, 48 in S1, 14 in the first adventure world
+/// The client's "+n" notice of items gained (48 in S1, 14 in the first adventure world
 /// capture).
 pub const QUEUED_TEXT: &str = "OnQueuedText";
 
-/// Field 4 of [`QUEUED_TEXT`], the component index the notice belongs to (OBSERVED: 84 on every
-/// one; FACT: the collection `FUN_14076b410` hands the item to the collector's component of index
+/// Field 4 of [`QUEUED_TEXT`], the component index the notice belongs to (84 on every
+/// one; the collection `FUN_14076b410` hands the item to the collector's component of index
 /// 0x54).
 const QUEUED_TEXT_COMPONENT_ID: u32 = 84;
 
 /// The owner's chat line at each piece its Magic Find raised, its key in the install's `ui`
-/// language ("Magic Find has triggered! Your loot is better!", FACT; OBSERVED: the line in the
-/// new-account capture, and 29 lines of its length, each right before a raised piece's cube, in
-/// aw).
+/// language ("Magic Find has triggered! Your loot is better!"). The official server sends it
+/// right before each raised piece's cube.
 pub const MAGIC_FIND_LINE: &str = "$MagicFind_Triggered";
 
 /// The top-level `CHAT_MESSAGE {0: -65536, 7: "$MagicFind_Triggered", 9: "#INFO"}` a world sends
@@ -45,16 +39,16 @@ pub fn magic_find_line() -> RawMessage {
     super::world_line(MAGIC_FIND_LINE)
 }
 
-/// Section 1 field 1 of a cube: 1.1, as the client sets on a cube it makes (FACT, `FUN_14076aff0`;
-/// OBSERVED on every official cube); its meaning is UNKNOWN.
+/// Section 1 field 1 of a cube: 1.1, as on every official cube and as the client sets on a
+/// cube it makes (`FUN_14076aff0`). Its meaning is unknown.
 const CUBE_F1: f32 = 1.1;
 
-/// Section 0 field 2 of an entity: 2, as on every stranger and every official cube (OBSERVED;
-/// meaning UNKNOWN, docs/research/protocol-map/player-build.md section 1).
+/// Section 0 field 2 of an entity: 2, as on every stranger and every official cube
+/// (meaning unknown).
 const ENTITY_S0_F2: i64 = 2;
 
 /// An entity's 0x00 as an item no install prefab holds carries it, section 0 alone: an empty path
-/// and field 2 (OBSERVED: every official ring, S1).
+/// and field 2 (every official ring, S1).
 pub(super) fn pathless_core() -> Vec<u8> {
     encode_sections(&[Object {
         fields: vec![field(0, Value::Bytes(b"")), field(2, int(ENTITY_S0_F2))],
@@ -70,16 +64,8 @@ fn field(number: u64, value: Value<'_>) -> Field<'_> {
 }
 
 /// `WORLD_SPAWN_ENTITY {0: cube, 1: entity, 3/4/5: cell}`: a loot cube, the form-B spawn of every
-/// official cube (OBSERVED, gear-inventory.md sections 5.2 and 5.5): kind 46, its own section and
-/// its transform with its toss, the constructor adding the rest (FACT, `0x14076a570`). The own
-/// section carries the collector, the owner, the count, the item's prefab and its own values (FACT
-/// section 5.1), whether it collects itself, its flight time, a drop's sound and a Magic Find
-/// piece's particles and sound (f9, f10; OBSERVED), every
-/// field the official cube carried (OBSERVED).
-///
-/// # Errors
-///
-/// [`BuildError`] when the item's overrides do not fit their components, a bug here.
+/// official cube: kind 46, its own section and its transform with its toss, the constructor
+/// adding the rest (`0x14076a570`).
 pub fn loot_cube_spawn(
     cube: &LootCube,
     items: &libretrv_content::tables::ItemCatalog,
@@ -88,9 +74,9 @@ pub fn loot_cube_spawn(
     let overrides = super::inventory::item_overrides(&cube.data, None, def)?;
     let item_pointer = prefab_payload(&cube.prefab, cube.item.0 as i64, &overrides);
     // An item no install prefab holds, and a piece with its own look, rides whole, its path empty
-    // (OBSERVED, the ring boxes' and every dropped piece's).
+    // (the ring boxes' and every dropped piece's).
     let whole = def.filter(|def| super::inventory::goes_whole(def, &cube.data));
-    // On the ground its 0x1BA is empty (OBSERVED, 148 of 148 cubes no piñata's).
+    // On the ground its 0x1BA is empty (for cubes not from a piñata).
     let whole =
         whole.map(|def| whole_item(cube.item.0 as i64, &cube.data, None, def, (None, None)));
     let whole = whole.transpose()?;
@@ -148,8 +134,7 @@ fn embedded(entity: &libretrv_entity::EmbeddedEntity) -> libretrv_content::binfa
 }
 
 /// `WORLD_ENTITY_UPDATE {0: cube, 1: 0x00 delta}`: the cube flies to `collector` over `flight`
-/// seconds (OBSERVED, gear-inventory.md section 5.3), which the client flies and hides (FACT,
-/// `FUN_140280b00`).
+/// seconds, which the client flies and hides (`FUN_140280b00`).
 #[must_use]
 pub fn loot_cube_collected(cube: u64, collector: u64, flight: f32) -> RawMessage {
     let delta = encode_sections(&[
@@ -167,8 +152,8 @@ pub fn loot_cube_collected(cube: u64, collector: u64, flight: f32) -> RawMessage
 }
 
 /// `OnQueuedText {0: own, 1: (string text), 4: 84}`: the client's "+n" notice of `items`, each
-/// an item's name key, how many and whether it went to the build bag (OBSERVED, every notice of the
-/// first adventure world capture; FACT, the name key is the prefab's 0x62 field 1).
+/// an item's name key, how many and whether it went to the build bag. Seen in every notice of
+/// the first adventure world capture. The name key is the prefab's 0x62 field 1.
 #[must_use]
 pub fn queued_text(own: u64, items: &[(String, u32, bool)]) -> RawMessage {
     let entries = items
@@ -231,7 +216,7 @@ mod tests {
     }
 
     #[test]
-    fn a_waiting_cube_does_not_collect_itself_and_carries_its_items_own_values() {
+    fn waiting_cube_keeps_item_values() {
         let gear = libretrv_world::ItemData::Gear(libretrv_world::inventory::GearData {
             rarity: 5,
             level: 2,
@@ -254,7 +239,7 @@ mod tests {
     }
 
     #[test]
-    fn a_cube_spawns_whole_with_its_item_and_flies_to_its_collector() {
+    fn cube_flies_to_collector() {
         // Made-up values: cube 70000, its item 70001, owner 41, three of an ore.
         let cube = cube(libretrv_world::ItemData::Plain, true);
         let spawn = loot_cube_spawn(&cube, &Default::default()).unwrap();
@@ -313,7 +298,7 @@ mod tests {
     }
 
     #[test]
-    fn the_notice_names_each_item_and_its_count() {
+    fn notice_names_items_and_counts() {
         let notice = queued_text(
             41,
             &[

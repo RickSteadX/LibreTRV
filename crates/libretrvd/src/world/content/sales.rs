@@ -1,9 +1,4 @@
-//! The store's sales. A sale row lowers the prices of its products, of every product of its tabs,
-//! of every product whose id starts with one of its prefixes and, with `packs`, of every pack, in
-//! its currencies by its percent, rounded down, between its two
-//! times, and flags each lowered price, `MTXPrice` f2, which the client draws as SALE (FACT,
-//! `FUN_14037ebc0`); the book keeps no regular price (OBSERVED, the books' 20 % and 30 % sales). A
-//! purchase pays the lowered price. Where two sales hold a product, the deeper counts (ours).
+//! The store's sales.
 
 use std::collections::BTreeSet;
 
@@ -15,7 +10,7 @@ use tracing::warn;
 use super::catalog::CREDITS;
 use super::deals::unix_ms;
 
-/// `MTXProduct`'s prices (FACT, the store's map of the exe).
+/// `MTXProduct`'s prices (the store's map of the exe).
 const PRICES: u64 = 9;
 
 /// A sale row of the store's data.
@@ -87,7 +82,7 @@ impl Sale {
     }
 }
 
-/// The store's sales (module docs).
+/// The store's sales.
 #[derive(Debug, Clone, Default)]
 pub struct Sales(Vec<Sale>);
 
@@ -153,7 +148,7 @@ impl Sales {
     }
 
     /// The `MTXProduct` `offer` of the product `id` of the tab `tab` at `now`, each price its sale
-    /// lowers lowered and flagged (module docs).
+    /// lowers lowered and flagged.
     pub(super) fn priced(&self, offer: &Val, id: &str, tab: &str, now: i64) -> Val {
         let (Some(sale), Val::Obj(product)) = (self.on(id, tab, now), offer) else {
             return offer.clone();
@@ -174,7 +169,7 @@ mod tests {
 
     /// A sale's prefixes and its packs put their products on sale, and no other, until it ends.
     #[test]
-    fn a_sale_takes_its_prefixes_and_the_packs() {
+    fn sale_takes_prefixes_and_packs() {
         let row = |prefixes: &[&str], packs| SaleRow {
             products: BTreeSet::new(),
             tabs: BTreeSet::new(),

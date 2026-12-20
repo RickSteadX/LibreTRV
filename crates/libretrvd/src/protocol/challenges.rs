@@ -1,15 +1,7 @@
 //! The hourly challenge: the world service
-//! `challengeservice`'s 0x24E, whose f2 is the run on now, and the own entity's 0x250, the
-//! player's statuses and the run they play (FACT fields; OBSERVED forms in the
-//! goldens). Other players' 0x250 stays END (OBSERVED, 245 of 245).
-//!
-//! 0x250 f0 is an objectarray of `polymorphicobject`s in the category `ChallengeStatus`, each
-//! `{0: "quest", 1: the status}` ([`QUEST_STATUS`]). A status changes in place: its delta is the
-//! element at its index with the vector's count after it, the first such delta trvd sends of an
-//! objectarray of polymorphicobjects. The client's reader resizes the vector to the count, then
-//! reads the element into its slot, and the polymorphic visitor builds the class f0 names on a
-//! fresh slot before f1 is read into it (FACT, `FUN_14091c9b0`; encoding.md section 3.1), so a new
-//! status is the next index and an old one keeps its object.
+//! `challengeservice`'s 0x24E, whose f2 is the run on now, and the player's own entity's 0x250, the
+//! player's statuses and the run they play (fields; seen forms in the
+//! captures).
 
 use libretrv_codec::{RawMessage, Secret};
 use libretrv_entity::{Body, BuildError, Delta, Obj, ObjectBuilder, UpdateBuilder, Val};
@@ -23,27 +15,27 @@ use crate::world::net_event::{
     CHALLENGES_COMPONENT_ID, ON_DAILY_BONUS_GRANTED, ON_LEVEL_COMPLETED, Param, SET_QUANTITY_GAINED,
 };
 
-/// The own entity's challenges (FACT, component 0x250, index 296).
+/// The own entity's challenges (component 0x250, index 296).
 pub const CHALLENGES_COMPONENT: u64 = 0x250;
 
-/// The `challengeservice` world service's run (FACT, component 0x24E, index 295).
+/// The `challengeservice` world service's run (component 0x24E, index 295).
 pub const CHALLENGE_SERVICE_COMPONENT: u64 = 0x24e;
 
-/// The kind a dungeon challenge's status is registered as, and its class in the schema (FACT,
-/// `FUN_140634a50` under the category `ChallengeStatus`).
+/// The kind a dungeon challenge's status is registered as, and its class in the schema
+/// (`FUN_140634a50` under the category `ChallengeStatus`).
 const QUEST: &str = "quest";
 /// The schema's class of a `quest` status, its kind under the category `ChallengeStatus`.
 pub const QUEST_STATUS: &str = "ChallengeStatus.quest";
 
-/// The kind a coin game's status is registered as, and its class in the schema (FACT, the same
-/// registry; every `minigame` challenge's key starts with [`MINIGAME_PREFIX`], FACT the table).
+/// The kind a coin game's status is registered as, and its class in the schema (the same
+/// registry; every `minigame` challenge's key starts with [`MINIGAME_PREFIX`], the table).
 const MINIGAME: &str = "minigame";
 /// See [`MINIGAME`].
 const MINIGAME_STATUS: &str = "ChallengeStatus.minigame";
 /// See [`MINIGAME`].
 const MINIGAME_PREFIX: &str = "minigame_";
 
-/// A status as the client shows it: the base status's three fields (FACT, `FUN_140636f50`).
+/// A status as the client shows it: the base status's three fields (`FUN_140636f50`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StatusShown {
     /// f0: the challenge key.
@@ -54,7 +46,7 @@ pub struct StatusShown {
     pub level: i64,
 }
 
-/// The own 0x250 at an entry; f7 is left out (ours).
+/// The own 0x250 at an entry; f7 is left out.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ChallengesShown {
     /// f0: the statuses, in first-play order.
@@ -71,11 +63,11 @@ pub struct ChallengesShown {
     pub seen: String,
 }
 
-/// A run as 0x24E f2 shows it (FACT fields, `FUN_1406375d0`).
+/// A run as 0x24E f2 shows it (fields, `FUN_1406375d0`).
 #[derive(Debug, Clone, PartialEq)]
 pub struct RunShown {
     /// f0: the start on the receiving world's clock, seconds (negative when the world began
-    /// after it; OBSERVED).
+    /// after it; seen).
     pub start_world: f64,
     /// f1: the duration, seconds.
     pub lasts_s: f32,
@@ -86,7 +78,7 @@ pub struct RunShown {
 }
 
 /// The f0 element of `status`: `{0: "quest", 1: the status}`, the status with its class's two
-/// sections, the second empty (OBSERVED form); a coin game's `minigame` alike.
+/// sections, the second empty; a coin game's `minigame` alike.
 fn status_record(status: &StatusShown) -> Result<Val, BuildError> {
     let (kind, class) = if status.key.starts_with(MINIGAME_PREFIX) {
         (MINIGAME, MINIGAME_STATUS)
@@ -105,7 +97,7 @@ fn bonus_list(bonus: &[i64]) -> Val {
     Val::List(bonus.iter().copied().map(Val::Int).collect())
 }
 
-/// f1 in a delta: the vector resized to `bonus` with each element set, no reset (OBSERVED at a
+/// f1 in a delta: the vector resized to `bonus` with each element set, no reset (seen at a
 /// live start and end: "count 0, none set").
 fn bonus_elements(bonus: &[i64]) -> Val {
     Val::Elements {
@@ -115,10 +107,6 @@ fn bonus_elements(bonus: &[i64]) -> Val {
 }
 
 /// The own entity's 0x250 of `shown`: f0, f1, f4 and f5 always, f3 and f6 when set.
-///
-/// # Errors
-///
-/// [`BuildError`] when a field does not fit the client's class, a bug here.
 pub fn challenges_body(shown: &ChallengesShown) -> Result<Body, BuildError> {
     let mut body = Body::new(CHALLENGES_COMPONENT)?;
     let statuses = shown.statuses.iter().map(status_record);
@@ -136,7 +124,7 @@ pub fn challenges_body(shown: &ChallengesShown) -> Result<Body, BuildError> {
 }
 
 /// The 0x24E body of `run`, or of no run: f2 `{0: -1.0, 1: -1.0, 2: "", 5: -1}`, the 29 bytes of
-/// every idle entry (OBSERVED).
+/// every idle entry.
 #[must_use]
 pub fn service_body(run: Option<&RunShown>) -> Vec<u8> {
     let (start_world, lasts_s, key, start_ms) = match run {
@@ -154,8 +142,8 @@ pub fn service_body(run: Option<&RunShown>) -> Vec<u8> {
 }
 
 /// The service entity `service`'s update to `run`: `WORLD_ENTITY_UPDATE {0: service, 1: the whole
-/// 0x24E}` (OBSERVED, 48 B at a start and the idle bytes at an end; the `dungeon_marks` and
-/// `world_health` form; a service whose id an entry swapped is not followed).
+/// 0x24E}`. That is 48 B at a start and the idle bytes at an end, the `dungeon_marks` and
+/// `world_health` form. A service whose id an entry swapped is not followed.
 #[must_use]
 pub fn service_update(service: u64, run: Option<&RunShown>) -> RawMessage {
     let mut update = UpdateBuilder::new();
@@ -164,10 +152,6 @@ pub fn service_update(service: u64, run: Option<&RunShown>) -> RawMessage {
 }
 
 /// The own 0x250 delta of the status at `index` of f0, whose count is then `count`.
-///
-/// # Errors
-///
-/// [`BuildError`] when the index is not below the count, a bug here.
 pub fn status_at(index: u64, count: u64, status: &StatusShown) -> Result<Delta, BuildError> {
     let mut delta = Delta::new(CHALLENGES_COMPONENT)?;
     delta.set_index(0, count, index, status_record(status)?)?;
@@ -176,10 +160,6 @@ pub fn status_at(index: u64, count: u64, status: &StatusShown) -> Result<Delta, 
 
 /// The own 0x250 delta of the status at `index` of f0 after a gain, whose count is then `count`,
 /// with f5 when `daily_left` is given (a tier's, or a day rolled).
-///
-/// # Errors
-///
-/// [`BuildError`] when the index is not below the count, a bug here.
 pub fn progressed(
     index: u64,
     count: u64,
@@ -193,13 +173,10 @@ pub fn progressed(
     Ok(delta)
 }
 
-/// The own 0x250 delta of a run's start (FACT, `FUN_140638860`; OBSERVED f1, f3 and f4 at a live
-/// start): f1 the bonus classes, f3 the key, f4 the run id; f6 when `seen` resets it, the status's
-/// element `(index, count, status)` when it changed, f5 when the day rolled in the same tick.
-///
-/// # Errors
-///
-/// [`BuildError`] when a field does not fit the client's class, a bug here.
+/// The own 0x250 delta of a run's start (`FUN_140638860`; seen f1, f3 and f4 at a live start). f1
+/// is the bonus classes, f3 the key, f4 the run id. f6 comes when `seen` resets it, and the
+/// status's element `(index, count, status)` when it changed. f5 comes when the day rolled in the
+/// same tick.
 pub fn started(
     bonus: &[i64],
     key: &str,
@@ -225,11 +202,7 @@ pub fn started(
 }
 
 /// The own 0x250 delta of a run's end for a player who played it: f1 empty, f3 "", f4 0, f6 ""
-/// (FACT, `FUN_1406387b0`; OBSERVED the four at a live end).
-///
-/// # Errors
-///
-/// [`BuildError`] when a field does not fit the client's class, a bug here.
+/// (`FUN_1406387b0`; seen the four at a live end).
 pub fn ended() -> Result<Delta, BuildError> {
     let mut delta = Delta::new(CHALLENGES_COMPONENT)?;
     delta.set(1, bonus_elements(&[]))?;
@@ -239,11 +212,7 @@ pub fn ended() -> Result<Delta, BuildError> {
     Ok(delta)
 }
 
-/// The own 0x250 delta of the alert seen: f6 `key` (FACT, `FUN_140639670`).
-///
-/// # Errors
-///
-/// [`BuildError`] when a field does not fit the client's class, a bug here.
+/// The own 0x250 delta of the official alert: f6 `key` (`FUN_140639670`).
 pub fn seen(key: &str) -> Result<Delta, BuildError> {
     let mut delta = Delta::new(CHALLENGES_COMPONENT)?;
     delta.set(6, Val::Str(key.to_owned()))?;
@@ -251,18 +220,14 @@ pub fn seen(key: &str) -> Result<Delta, BuildError> {
 }
 
 /// The own 0x250 delta of the daily-bonus count: f5 `left`.
-///
-/// # Errors
-///
-/// [`BuildError`] when a field does not fit the client's class, a bug here.
 pub fn daily_left(left: i64) -> Result<Delta, BuildError> {
     let mut delta = Delta::new(CHALLENGES_COMPONENT)?;
     delta.set(5, Val::Int(left))?;
     Ok(delta)
 }
 
-/// `OnLevelCompleted (string key, int level)` on the own 0x250: tier `level` of `key` reached
-/// (FACT, the authority's writer in `FUN_1406392b0`).
+/// `OnLevelCompleted (string key, int level)` on the player's own 0x250: tier `level` of `key`
+/// reached (the authority's writer in `FUN_1406392b0`).
 #[must_use]
 pub fn level_completed(own: u64, key: &str, level: i64) -> RawMessage {
     let key = Param::Text(Secret::new(key.as_bytes().to_vec()));
@@ -270,17 +235,16 @@ pub fn level_completed(own: u64, key: &str, level: i64) -> RawMessage {
     net_event_message(own, ON_LEVEL_COMPLETED, &params, CHALLENGES_COMPONENT_ID)
 }
 
-/// `OnDailyBonusGranted ()` on the own 0x250: a tier's daily claim paid (FACT, `FUN_140639090`).
+/// `OnDailyBonusGranted ()` on the player's own 0x250: a tier's daily claim paid (`FUN_140639090`).
 #[must_use]
 pub fn daily_bonus_granted(own: u64) -> RawMessage {
     net_event_message(own, ON_DAILY_BONUS_GRANTED, &[], CHALLENGES_COMPONENT_ID)
 }
 
 /// `ReceiveEffectRPC {0: own, 1: (i64 effect, "SetQuantityGained", int 461, string (float
-/// gained)·00), 4: 129}`: what the claim modifier `effect` the own entity `own` holds gave so far,
-/// its s1 f2 (FACT, the authority's sender `FUN_1405d4b80` sends it on the effect's channel, the
-/// client's reader `FUN_1405d4ac0`; ours the form, the one every official effect RPC has; a
-/// Dragon Coin Boost's count).
+/// gained) * 00), 4: 129}`: what the claim modifier `effect` the player's own entity `own` holds gave
+/// so far, its s1 f2. The authority's sender `FUN_1405d4b80` sends it on the effect's channel, and
+/// the client's reader is `FUN_1405d4ac0`. It is a Dragon Coin Boost's count.
 #[must_use]
 pub fn quantity_gained(own: u64, effect: u64, gained: i64) -> RawMessage {
     let rpc = (SET_QUANTITY_GAINED, CLAIM_MODIFIER_COMPONENT);
@@ -302,8 +266,8 @@ mod tests {
     }
 
     #[test]
-    fn the_challenge_service_and_a_quest_status_build() {
-        // The idle body every entry outside :00-:20 carries (OBSERVED game constant).
+    fn challenge_service_builds() {
+        // The idle body every entry outside :00-:20 carries.
         let idle = "ae0206000000000000f0bf14000080bf280056ffffffffffffffff1e1e";
         let hex: String = service_body(None)
             .iter()
