@@ -13,9 +13,9 @@ use libretrv_codec::generated::p1_103_453::{
 };
 use libretrv_codec::schema::SchemaSet;
 use libretrv_codec::{
-    Anomaly, FieldBudget, FieldsError, Message, ParseLimits, Pseudonyms, RawField, RawMessage,
-    RawValue, Redactor, TypedError, decode_with, mint_local_ticket, parse_fields_with,
-    scan_fields_with, split_messages_with,
+    Anomaly, FieldBudget, FieldsError, Message, ParseLimits, RawField, RawMessage, RawValue,
+    TypedError, decode_with, mint_local_ticket, parse_fields_with, scan_fields_with,
+    split_messages_with,
 };
 use time::OffsetDateTime;
 
@@ -314,7 +314,7 @@ fn nested_contents_count_toward_limits() {
     );
     assert!(decode_any_with(&raw, limits(7, 1, 1)).is_ok());
 
-    // Schema decoding keeps the whole fields that fit, and redaction drops the rest.
+    // Schema decoding keeps the whole fields that fit.
     let decoded = decode_with(p1(), &raw, limits(5, 1, 1));
     assert_eq!(decoded.unknown.len(), 1);
     assert!(
@@ -324,18 +324,8 @@ fn nested_contents_count_toward_limits() {
         "{:?}",
         decoded.anomalies
     );
-    let (clean, report) =
-        Redactor::apply_with_limits(p1(), &raw, &mut Pseudonyms::new(), limits(5, 1, 1));
-    assert_eq!(clean.fields, raw.fields[..1]);
-    // The list's tag, its count and three one-byte items.
-    assert_eq!(report.dropped_bytes, 5, "{report:?}");
 
-    // A struct below the depth limit is dropped by redaction and sealed by decoding.
-    let (clean, report) =
-        Redactor::apply_with_limits(p1(), &raw, &mut Pseudonyms::new(), limits(7, 0, 1));
-    assert!(clean.fields.is_empty(), "{clean:?}");
-    assert_eq!(report.dropped_bytes, raw.encoded_len() - 9, "{report:?}");
-    assert!(report.notes.iter().any(|n| n.contains("parse limit")));
+    // A struct below the depth limit is sealed by decoding.
     let decoded = decode_with(p1(), &raw, limits(7, 0, 1));
     assert!(
         decoded
@@ -421,91 +411,6 @@ fn schema_decoding_reports_limits_as_anomalies() {
     );
 }
 
-#[test]
-fn redaction_drops_what_does_not_fit() {
-    let set = p1();
-    let login = login_messages()[1].clone();
-    let ticket = login.fields[0].value.as_bytes().expect("ticket").clone();
-
-    // Top-level fields beyond the limit are dropped, the rest redacted as usual.
-    let mut crowded = login.clone();
-    crowded.fields.extend(ones(70));
-    let mut pseudonyms = Pseudonyms::new();
-    let (clean, report) =
-        Redactor::apply_with_limits(set, &crowded, &mut pseudonyms, ParseLimits::PRE_AUTH);
-    assert_eq!(clean.fields.len(), 64);
-    assert_eq!(report.dropped_bytes, 10, "{report:?}");
-    assert!(
-        report.notes.iter().any(|n| n.contains("parse limit of 64")),
-        "{report:?}"
-    );
-    let bytes = clean.encode().expect("encodes");
-    assert!(!contains(&bytes, &ticket));
-    assert!(!contains(&bytes, b"tester@example.invalid"));
-
-    // A nested sequence that may hold sensitive fields and does not fit loses its unparsed tail.
-    let envelope = login_messages()[2].clone();
-    let mut pseudonyms = Pseudonyms::new();
-    let (clean, report) =
-        Redactor::apply_with_limits(set, &envelope, &mut pseudonyms, limits(64, 0, 1));
-    assert!(report.dropped_bytes > 0, "{report:?}");
-    let bytes = clean.encode().expect("encodes");
-    let mut account = Vec::new();
-    libretrv_codec::wire::put_varint(&mut account, ACCOUNT);
-    assert!(!contains(&bytes, &account), "the account id survives");
-
-    // Messages beyond max_messages are dropped and reported, never copied through.
-    let mut payload = Vec::new();
-    for message in login_messages() {
-        message.encode_into(&mut payload).expect("encodes");
-    }
-    let mut pseudonyms = Pseudonyms::new();
-    let (out, report) =
-        Redactor::apply_payload_with_limits(set, payload, &mut pseudonyms, limits(64, 4, 1));
-    assert_eq!(libretrv_codec::split_messages(out).count(), 1);
-    assert!(report.dropped_bytes > 0);
-    assert!(
-        report.notes.iter().all(|n| !n.contains("example.invalid")),
-        "{report:?}"
-    );
-}
-
-/// Under limits the redactor never copies through what it could not parse within them. Here an
-/// unmarked nested sequence holds a known account id as an integer. Without limits the id becomes its
-/// pseudonym; with limits, the part of the sequence beyond them is dropped.
-#[test]
-fn redaction_drops_sequences_over_limit() {
-    let set = p1();
-    let mut pseudonyms = Pseudonyms::new();
-    Redactor::learn(set, &login_messages()[1], &mut pseudonyms);
-    let unmarked = message(
-        NetKeepalive::TYPE_ID,
-        vec![RawField::nested(
-            30,
-            &[RawField::uint(1, 5), RawField::uint(2, ACCOUNT)],
-        )],
-    );
-    let account = common::varint(ACCOUNT);
-    let clean = Redactor::apply(set, &unmarked, &mut pseudonyms);
-    assert!(!contains(&clean.encode().expect("encodes"), &account));
-
-    // Room for the top level and one nested field; then no nesting at all.
-    for limits in [limits(2, 8, 1), limits(64, 0, 1)] {
-        let (clean, report) = Redactor::apply_with_limits(set, &unmarked, &mut pseudonyms, limits);
-        let bytes = clean.encode().expect("encodes");
-        assert!(
-            !contains(&bytes, &account),
-            "{limits:?}: the account id survives"
-        );
-        assert!(report.dropped_bytes > 0, "{limits:?}: {report:?}");
-        assert!(
-            report.notes.iter().any(|n| n.contains("parse limit")),
-            "{limits:?}: {report:?}"
-        );
-        assert_eq!(RawMessage::parse(bytes).expect("parses"), clean);
-    }
-}
-
 /// Schema decoding never shows what the limits left unparsed.
 #[test]
 fn decode_seals_unparsed_remainder() {
@@ -555,7 +460,7 @@ fn decode_seals_unparsed_remainder() {
     }
 }
 
-/// The strict preset admits every login message whole, typed, nested and redacted, all in one payload.
+/// The strict preset admits every login message whole, typed and nested, all in one payload.
 #[test]
 fn pre_auth_admits_login_messages() {
     let set = p1();
@@ -577,8 +482,6 @@ fn pre_auth_admits_login_messages() {
             decode_with(set, &raw, strict).anomalies.is_empty(),
             "{name}"
         );
-        let (_, report) = Redactor::apply_with_limits(set, &raw, &mut Pseudonyms::new(), strict);
-        assert_eq!(report.dropped_bytes, 0, "{name}: {report:?}");
         match decode_any_owned(raw, strict).unwrap_or_else(|e| panic!("{name}: {e}")) {
             AnyMessage::AuthSessionData(envelope) => {
                 assert!(matches!(

@@ -272,7 +272,7 @@ pub(crate) async fn dungeon_line(
     }
 }
 
-/// `tower.run` of an admin (the dungeon sweep, `libretrv-bench`): `account`'s player into a run
+/// `tower.run` of an admin (the dungeon sweep): `account`'s player into a run
 /// of the pool's kit `kit`, then floor `floor`'s Pinnacle, at `difficulty`, drawn by `seed`
 /// ([`Tower::kit_floor_run`]), free and past every lock.
 pub(crate) async fn sweep_run(

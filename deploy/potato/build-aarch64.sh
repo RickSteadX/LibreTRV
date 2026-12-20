@@ -10,8 +10,7 @@
 # SHA-2 instructions its BCM2711 lacks. Plain cortex-a72 enables them, and the binary would die
 # with SIGILL. pi5 tunes for the Cortex-A76, which has them.
 #
-# CARGO FLAGS go to cargo build as they are: `-p libretrv-bench` adds trv-bench for a benchmark
-# on the potato. The binaries land in $CARGO_TARGET_DIR (default target/)/aarch64-unknown-linux-gnu/
+# CARGO FLAGS go to cargo build as they are. The binaries land in $CARGO_TARGET_DIR (default target/)/aarch64-unknown-linux-gnu/
 # potato/.
 set -euo pipefail
 

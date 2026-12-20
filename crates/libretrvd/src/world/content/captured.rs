@@ -1,5 +1,5 @@
-//! A world entry as the official server sent it ([`CapturedEntryContent`]), read from the file
-//! `trvcap world-entry` cut it into.
+//! A world entry as the official server sent it ([`CapturedEntryContent`]), read from an entry
+//! file.
 
 use std::collections::HashSet;
 use std::fmt;
@@ -19,8 +19,7 @@ use super::{EntryContext, wire};
 pub const FORMAT: &str = "trv-world-entry/1";
 
 /// The format name in the `meta` record of a shared entry: the `/1` messages with field 2 of the
-/// own `WORLD_LOCAL_PLAYER_LOADED` taken out ([`OWN_ENTITY_BUILT`]), as
-/// `trvcap world-entry --without-own-entity` writes it.
+/// own `WORLD_LOCAL_PLAYER_LOADED` taken out ([`OWN_ENTITY_BUILT`]).
 pub const SHARED_FORMAT: &str = "trv-world-entry/2";
 
 /// What fills the own `WORLD_LOCAL_PLAYER_LOADED` of a [`SHARED_FORMAT`] file, both as the meta
@@ -65,12 +64,12 @@ pub struct CapturedSummary {
     pub bytes: u64,
     /// Map-data columns taken from later in the capture for ones redaction dropped.
     pub filled: usize,
-    /// Whether trvcap found the entry complete (nothing of it dropped by redaction).
+    /// Whether the file's writer found the entry complete (nothing of it dropped).
     pub complete: bool,
-    /// Messages of the entry that redaction dropped, as trvcap counted them.
+    /// Messages of the entry that were dropped, as the file's writer counted them.
     pub dropped: u64,
     /// Whether the file is a shared entry without the player's own entity (`trv-world-entry/2`)
-    /// whose own entity trvd builds (`trvcap world-entry --without-own-entity`).
+    /// whose own entity trvd builds.
     pub own_entity_built: bool,
 }
 
@@ -248,8 +247,7 @@ struct EndLine {
 }
 
 impl CapturedEntryContent {
-    /// Reads a content file written by `trvcap world-entry` (`/1`, or `/2` with
-    /// `--without-own-entity`).
+    /// Reads an entry file (`trv-world-entry/1` or `/2`).
     pub fn load(path: &Path) -> Result<Self, CapturedError> {
         Self::read(open(path, MAX_FILE)?, path)
     }
@@ -785,7 +783,7 @@ pub(crate) fn json_problem(error: &serde_json::Error) -> String {
     format!("{what} at column {}", error.column())
 }
 
-/// `bytes` in standard base64 with padding, as trvcap writes them ([`decode_base64`] reads
+/// `bytes` in standard base64 with padding, as the content files hold them ([`decode_base64`] reads
 /// them back).
 pub(super) fn encode_base64(bytes: &[u8]) -> String {
     const ALPHABET: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
@@ -805,7 +803,7 @@ pub(super) fn encode_base64(bytes: &[u8]) -> String {
     out
 }
 
-/// Standard base64 with padding, as trvcap writes it.
+/// Standard base64 with padding, as the content files hold it.
 pub(crate) fn decode_base64(text: &str) -> Option<Vec<u8>> {
     fn sextet(c: u8) -> Option<u32> {
         Some(u32::from(match c {
@@ -1053,7 +1051,7 @@ mod tests {
     }
 
     #[test]
-    fn base64_as_trvcap_writes_it() {
+    fn base64_as_files_hold_it() {
         for len in 0..10 {
             let bytes: Vec<u8> = (0..len).map(|i| (i * 37 + 200) as u8).collect();
             assert_eq!(decode_base64(&encode_base64(&bytes)).unwrap(), bytes);
@@ -1154,7 +1152,7 @@ mod tests {
 
     #[test]
     fn shared_entry_marks_own_line() {
-        // `trvcap world-entry --without-own-entity` writes "built".
+        // a shared entry file says "built".
         let content = load(&shared_sample("built", "built")).unwrap();
         assert!(content.is_shared());
         let summary = content.summary();

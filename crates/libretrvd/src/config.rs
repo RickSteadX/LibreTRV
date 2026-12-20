@@ -43,9 +43,9 @@ pub struct Config {
     /// Log filter and format.
     #[serde(default)]
     pub logging: LoggingConfig,
-    /// Redacted capture sessions (used by the replay tooling, not by trvd itself).
+    /// Retired: read so that older configs still load, then ignored with a warning.
     #[serde(default)]
-    pub golden: GoldenConfig,
+    pub golden: Option<GoldenConfig>,
     /// Connection-safety limits.
     #[serde(default)]
     pub limits: LimitsConfig,
@@ -66,8 +66,8 @@ pub struct Config {
     pub auth: AuthConfig,
 }
 
-/// `auth`: Glyph tickets as today, or trvd as its own identity provider (`libre`), with its
-/// sign-up rules, its tickets and the key exchange.
+/// `auth`: trvd as its own identity provider (`libre`, the default), with its sign-up rules, its
+/// tickets and the key exchange.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields, default)]
 pub struct AuthConfig {
@@ -101,7 +101,7 @@ pub struct AuthConfig {
 impl Default for AuthConfig {
     fn default() -> Self {
         Self {
-            mode: AuthMode::Glyph,
+            mode: AuthMode::Libre,
             signup: SignupMode::Invite,
             approval: false,
             signup_window: DEFAULT_SIGNUP_WINDOW_MIN,
@@ -120,10 +120,10 @@ impl Default for AuthConfig {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum AuthMode {
-    /// A Glyph ticket's account id against the allow-list, unchecked (LAN, tests, the bench).
-    #[default]
+    /// A ticket's account id against the allow-list, unchecked: for tests on a closed network.
     Glyph,
     /// trvd's own accounts: only tickets trvd signed log in.
+    #[default]
     Libre,
 }
 
@@ -407,16 +407,15 @@ pub struct WorldConfig {
     #[serde(default)]
     pub tutorial: bool,
     /// A cornerstone file (`trv-cornerstone/1`) that slot 0 of each new account holds from its
-    /// start, so that its first claim raises it. The starter hut is a capture's claim, cut
-    /// with `trvcap cornerstone --claim 2`. An account whose slot 0 has a build keeps it.
+    /// start, so that its first claim raises it. An account whose slot 0 has a build keeps it.
     #[serde(default)]
     pub starter_cornerstone: Option<PathBuf>,
-    /// The base stats every player gets (0x0E field 0): a `trv-base-stats/1` file that
-    /// `trvcap base-stats` cut from a redacted capture; without it, trvd's own
+    /// The base stats every player gets (0x0E field 0): a `trv-base-stats/1` file; without
+    /// it, trvd's own
     /// ([`crate::world::content::BaseStats::of`]).
     #[serde(default)]
     pub base_stats: Option<PathBuf>,
-    /// Read but no longer used: the mob births `trvcap spawn-templates` once cut from a capture.
+    /// Read but no longer used: a file of mob births.
     /// `!spawn` builds its mobs from the install's prefabs. The key can go
     /// ([`Config::warnings`]).
     #[serde(default)]
@@ -436,12 +435,12 @@ pub struct WorldConfig {
     /// `ore.node_scale`. Absent (the default), the tuning's: 1, the official size.
     #[serde(default)]
     pub ore_node_scale: Option<libretrv_world::adventure::ore::NodeScale>,
-    /// A folder of lairs `trvcap lairs` cut from captures, `{biome}_{number}_{letter}.blueprint`
+    /// A folder of lair blueprints, `{biome}_{number}_{letter}.blueprint`
     /// each: one-piece lair kits in the biomes their names give, beside the kits of `dungeons` or
     /// trvd's own lairs. Read as untrusted data, within limits. Absent (the default), none.
     #[serde(default)]
     pub lairs: Option<PathBuf>,
-    /// A folder of props `trvcap props` cut from captures (the peaceful hills' giant sunflowers),
+    /// A folder of props (the peaceful hills' giant sunflowers),
     /// `{name}.blueprint` each with its family in `props.jsonl`: placed where data/harvest.yaml's
     /// `props` say. Read as untrusted data, within limits. Absent (the default), none.
     #[serde(default)]
@@ -460,7 +459,7 @@ pub struct WorldConfig {
     /// `double_star_bar`, `bonus_week`, `free_listing`, ...). Empty by default.
     #[serde(default)]
     pub bonuses: Vec<String>,
-    /// Read but no longer used: the store's books `trvcap product-books` once cut from a capture.
+    /// Read but no longer used: a file of the store's books.
     /// The store answers from its class table and data/store.yaml. The key can go
     /// ([`Config::warnings`]).
     #[serde(default)]
@@ -498,8 +497,8 @@ pub struct WorldConfig {
     /// before.
     #[serde(default = "default_map_deflate")]
     pub map_deflate: bool,
-    /// A map-column file written by `trvcap map-columns`: the official columns a capture's walk
-    /// around the hub received ([`crate::world::columns::CapturedColumns`]). Needs
+    /// A map-column file in the `trv-map-columns/1` format: hub columns past the entry's
+    /// ([`crate::world::columns::CapturedColumns`]). Needs
     /// `map_stream: true`. Absent (the default), every column past the entry's plaza is generated.
     #[serde(default)]
     pub map_columns: Option<PathBuf>,
@@ -524,7 +523,7 @@ pub struct WorldConfig {
     /// (`crate::delves`). On, the default; off, an admin's `/delve` still serves one.
     #[serde(default = "default_delves")]
     pub delves: bool,
-    /// Optional: the delve room templates `trvcap delve-rooms` cut from a capture.
+    /// Optional: a folder of extra delve room templates.
     #[serde(default)]
     pub delve_rooms: Option<PathBuf>,
     /// Whether the geode hub's cave portals open caves (`crate::world::host::geode`): on, the
@@ -563,11 +562,9 @@ pub struct WorldConfig {
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct GeodeHubConfig {
-    /// Its entry: the `trv-world-entry/2` file `trvcap world-entry --without-own-entity` cut
-    /// from a visit's redacted capture, as `world.entry_content`. Required.
+    /// Its entry: a `trv-world-entry/2` file, as `world.entry_content`. Required.
     pub entry_content: PathBuf,
-    /// Its map columns past the entry's, a file `trvcap map-columns` cut from the same capture,
-    /// as `world.map_columns`; needs `world.map_stream: true`. Absent, flat ground past the
+    /// Its map columns past the entry's, a `trv-map-columns/1` file, as `world.map_columns`; needs `world.map_stream: true`. Absent, flat ground past the
     /// entry's columns.
     #[serde(default)]
     pub map_columns: Option<PathBuf>,
@@ -808,21 +805,12 @@ pub enum LogFormat {
     Json,
 }
 
-/// `golden`.
+/// `golden`, retired.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct GoldenConfig {
-    /// Directory of redacted capture sessions.
-    #[serde(default = "default_golden_dir")]
-    pub dir: PathBuf,
-}
-
-impl Default for GoldenConfig {
-    fn default() -> Self {
-        Self {
-            dir: default_golden_dir(),
-        }
-    }
+    #[serde(default)]
+    pub dir: Option<PathBuf>,
 }
 
 /// `limits`.
@@ -1044,10 +1032,6 @@ fn default_secrets_dir() -> PathBuf {
 
 fn default_log_level() -> String {
     "info".to_owned()
-}
-
-fn default_golden_dir() -> PathBuf {
-    PathBuf::from("/var/lib/trvd/golden")
 }
 
 fn default_connections_per_ip() -> u32 {
@@ -1389,6 +1373,9 @@ impl Config {
                  key can go",
             );
         }
+        if self.golden.is_some() {
+            warnings.push("golden", "no longer used; the key can go");
+        }
         if !self.relay.upstream_as.is_empty() {
             warnings.push(
                 "relay.upstream_as",
@@ -1422,7 +1409,7 @@ impl Config {
                 "world.public_world_address",
                 format!(
                     "{address} is a host name: the client resolves it itself, so it must resolve \
-                     to this server on every player's machine (a hosts entry, dns/)"
+                     to this server on every player's machine"
                 ),
             );
         }
@@ -1560,22 +1547,18 @@ impl Config {
         // Nothing of a captured profile reaches a player, so no listen address is refused for the
         // entry.
         if world.entry_content.as_os_str().is_empty() {
-            issues.push(
-                "world.entry_content",
-                "must name the trv-world-entry/2 file trvcap world-entry \
-                 --without-own-entity wrote",
-            );
+            issues.push("world.entry_content", "must name a trv-world-entry/2 file");
         }
         issues.empty_paths(&[
             (
                 "world.base_stats",
                 &world.base_stats,
-                "a file written by trvcap base-stats",
+                "a trv-base-stats/1 file",
             ),
             (
                 "world.starter_cornerstone",
                 &world.starter_cornerstone,
-                "a file written by trvcap cornerstone",
+                "a trv-cornerstone/1 file",
             ),
             (
                 "world.dungeons",
@@ -1587,16 +1570,8 @@ impl Config {
                 &world.dungeon_archive,
                 "the dungeon archive's v2.06/blueprints/poi folder",
             ),
-            (
-                "world.lairs",
-                &world.lairs,
-                "a folder written by trvcap lairs",
-            ),
-            (
-                "world.props",
-                &world.props,
-                "a folder written by trvcap props",
-            ),
+            ("world.lairs", &world.lairs, "a folder of lair blueprints"),
+            ("world.props", &world.props, "a props folder with its index"),
         ]);
         let kits = &libretrv_world::data::KitData::builtin().events;
         let zones = &libretrv_world::worlds::official::AdventureWorlds::builtin().events;
@@ -1649,7 +1624,7 @@ impl Config {
         {
             issues.push(
                 "world.map_columns",
-                "must name a file written by trvcap map-columns, or be left out",
+                "must name a trv-map-columns/1 file, or be left out",
             );
         } else if world.map_columns.is_some() && !world.map_stream {
             issues.push(
@@ -1661,14 +1636,13 @@ impl Config {
             if geode.entry_content.as_os_str().is_empty() {
                 issues.push(
                     "world.geode_hub.entry_content",
-                    "must name the trv-world-entry/2 file trvcap world-entry \
-                     --without-own-entity wrote",
+                    "must name a trv-world-entry/2 file",
                 );
             }
             match &geode.map_columns {
                 Some(path) if path.as_os_str().is_empty() => issues.push(
                     "world.geode_hub.map_columns",
-                    "must name a file written by trvcap map-columns, or be left out",
+                    "must name a trv-map-columns/1 file, or be left out",
                 ),
                 Some(_) if !world.map_stream => issues.push(
                     "world.geode_hub.map_columns",
@@ -2031,7 +2005,7 @@ fn removed_keys(text: &str) -> Option<String> {
         messages.push(format!(
             "{}: removed {noun}: trvd builds every player itself, from the install's class and \
              skin files; delete {pronoun}. world.entry_content names the trv-world-entry/2 file \
-             (trvcap world-entry --without-own-entity), world.starter_class the class a new \
+            , world.starter_class the class a new \
              player starts in (knight when left out)",
             players.join(", ")
         ));
@@ -2083,6 +2057,7 @@ install:
 listen:
   as: [127.0.0.1:6560]
   world: [127.0.0.1]
+  auth: [127.0.0.1:8791]
 world:
   public_world_address: 127.0.0.1
   entry_content: /srv/trv/content/hub.world-shared.jsonl
@@ -2134,7 +2109,7 @@ world:
             PathBuf::from("/var/lib/trvd/telemetry")
         );
         assert_eq!(config.network, NetworkConfig::default());
-        assert_eq!(config.auth, AuthConfig::default(), "glyph mode");
+        assert_eq!(config.auth, AuthConfig::default(), "libre mode");
     }
 
     #[test]

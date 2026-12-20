@@ -1071,7 +1071,7 @@ pub fn kit_biome(name: &str) -> Option<Biome> {
 }
 
 /// Returns the biome a captured lair is placed in, from its name `{biome}_{number}_{letter}`
-/// (`trvcap lairs`): its first part is a biome's [`Biome::name`] or a word of `lair_words` in
+/// (a lair blueprint): its first part is a biome's [`Biome::name`] or a word of `lair_words` in
 /// data/kits.yaml.
 #[must_use]
 pub fn lair_biome(name: &str) -> Option<Biome> {

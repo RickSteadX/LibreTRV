@@ -1,7 +1,7 @@
 //! Property tests: wire primitives round-trip. Field sequences mixing every wire re-encode byte for
 //! byte: bytes, doubles, byte strings, embedded structs and lists, nested in each other, and floats
-//! and results under hints. Hints change only the fields they name. Nothing in the raw, decode or
-//! redact layers panics on adversarial input.
+//! and results under hints. Hints change only the fields they name. Nothing in the raw or decode
+//! layers panics on adversarial input.
 
 mod common;
 
@@ -11,9 +11,9 @@ use common::p1;
 use libretrv_codec::bytes::Bytes;
 use libretrv_codec::wire::{self, Reader, Tag, Writer};
 use libretrv_codec::{
-    F32Bits, F64Bits, FieldsError, Hint, Pseudonyms, RawField, RawMessage, RawValue, Redactor,
-    ResultValue, WireHints, decode, encode_fields, parse_fields, parse_fields_hinted,
-    scan_fields_hinted, split_messages, split_messages_hinted,
+    F32Bits, F64Bits, FieldsError, Hint, RawField, RawMessage, RawValue, ResultValue, WireHints,
+    decode, encode_fields, parse_fields, parse_fields_hinted, scan_fields_hinted, split_messages,
+    split_messages_hinted,
 };
 use proptest::prelude::*;
 
@@ -372,10 +372,9 @@ proptest! {
     }
 }
 
-/// Walks a payload and runs every parsed message through decode, the redactor and the typed decoder.
+/// Walks a payload and runs every parsed message through decode and the typed decoder.
 fn check_split(bytes: &[u8]) -> Result<(), TestCaseError> {
     let set = p1();
-    let mut pseudonyms = Pseudonyms::new();
     let mut last_end = 0;
     let mut count = 0;
     for item in split_messages(bytes.to_vec()) {
@@ -400,12 +399,6 @@ fn check_split(bytes: &[u8]) -> Result<(), TestCaseError> {
                 let decoded = decode(set, message);
                 let _ = decoded.to_string();
                 let _ = decoded.to_json();
-                let redacted = Redactor::apply(set, message, &mut pseudonyms);
-                let redacted_bytes = redacted.encode().expect("redacted encodes");
-                prop_assert_eq!(
-                    &RawMessage::parse(redacted_bytes).expect("redacted parses"),
-                    &redacted
-                );
                 let _ = libretrv_codec::generated::p1_103_453::decode_any(message);
             }
             Err(anomaly) => {
@@ -425,10 +418,5 @@ fn check_split(bytes: &[u8]) -> Result<(), TestCaseError> {
         "too many items for {} bytes",
         bytes.len()
     );
-    // Whatever the input, a redacted payload holds only well-formed messages.
-    let (redacted, _) = Redactor::apply_payload(set, bytes.to_vec(), &mut pseudonyms);
-    for item in split_messages(redacted) {
-        prop_assert!(item.message.is_ok(), "redacted payload: {:?}", item.message);
-    }
     Ok(())
 }

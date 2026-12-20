@@ -287,8 +287,8 @@ fn rarity_name(rarity: i64) -> String {
 }
 
 /// Whether `def` is a loot piece, one the loot system makes at any rarity: its name key is a
-/// `$prefabs_loot_` one (the install's 826 equipment prefabs; STUB the reading,
-/// `captures/source_py/loot.py`, whose other pieces exist at one rarity).
+/// `$prefabs_loot_` one (the install's 826 equipment prefabs; the PS4 server stub reads it the
+/// same way, and its other pieces exist at one rarity).
 #[must_use]
 pub fn is_loot(def: &ItemDef) -> bool {
     def.name_key.starts_with("$prefabs_loot_")

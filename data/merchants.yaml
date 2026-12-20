@@ -3,8 +3,8 @@
 #
 # `served`: merchants of the hub entry, by prefab. Each sells the plain offers of its spawn's own
 # inline catalogs. They're read from the entry with the component schema (a whole entity's, or a
-# spawn over its prefab's override). `trvcap world-entry --services-from` takes the override by
-# prefab where a capture kit blanked it. Every other hub 0x218 holder keeps trvd's cancelled
+# spawn over its prefab's override). An entry file may carry the override
+# by prefab instead. Every other hub 0x218 holder keeps trvd's cancelled
 # interaction until its offers are checked against what trvd serves. Those are Froleek, the
 # collection, costume, bomber and Paragon (`biped_tail`) merchants, Luxion Lands', the events', and
 # the geode hub's PvP merchant. The PvP merchant's catalog is unknown. A daily offer (f10 1) sells

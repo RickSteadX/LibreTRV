@@ -71,8 +71,8 @@ impl Exemptions {
     }
 
     /// The paths trvd logs from `config` and from the command line: the configuration file,
-    /// `install.path`, `store.db_path`, `admin.socket`, the three `protocol` directories,
-    /// `golden.dir` and the telemetry's directory, as `Path::display` writes them.
+    /// `install.path`, `store.db_path`, `admin.socket`, the three `protocol` directories and the
+    /// telemetry's directory, as `Path::display` writes them.
     #[must_use]
     pub fn from_config(config_file: &Path, config: &Config) -> Self {
         let telemetry = config.telemetry_dir();
@@ -85,7 +85,6 @@ impl Exemptions {
                 &config.protocol.profiles_dir,
                 &config.protocol.schemas_dir,
                 &config.protocol.secrets_dir,
-                &config.golden.dir,
                 &telemetry,
             ]
             .into_iter()

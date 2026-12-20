@@ -498,7 +498,7 @@ pub fn open_overrides(overrides: &mut wire::MapdataChunkOverrides) -> usize {
     opened
 }
 
-/// The format of a captured map-column file, written by `trvcap map-columns`.
+/// The format of a captured map-column file, in the `trv-map-columns/1` format.
 pub const MAP_COLUMNS_FORMAT: &str = "trv-map-columns/1";
 
 /// Largest captured map-column file read: a walk around the official hub is some thousands of
@@ -531,7 +531,7 @@ pub struct CapturedColumnsSummary {
     pub bytes: u64,
     /// The smallest and largest origin x and z of the columns: `[min_x, max_x, min_z, max_z]`.
     pub bounds: Option<[i32; 4]>,
-    /// Columns `trvcap map-columns` left out because they did not decode, as its meta line says.
+    /// Columns the file's writer left out because they did not decode, as its meta line says.
     pub undecodable: Option<u64>,
     /// Block changes the capture sent after a column's kept copy, not in the file, as its meta
     /// line says.
@@ -555,7 +555,7 @@ impl fmt::Display for CapturedColumnsSummary {
         let unknown = |n: Option<u64>| n.map_or_else(|| "?".to_owned(), |n| n.to_string());
         write!(
             f,
-            "; left out by trvcap: {} undecodable; {} later block changes not applied",
+            "; left out by its writer: {} undecodable; {} later block changes not applied",
             unknown(self.undecodable),
             unknown(self.block_changes)
         )?;
@@ -649,7 +649,7 @@ struct ReadColumn {
 }
 
 impl CapturedColumns {
-    /// Reads a file written by `trvcap map-columns`, strictly: every column must decode.
+    /// Reads a file in the `trv-map-columns/1` format, strictly: every column must decode.
     pub fn load(path: &Path) -> Result<Self, CapturedColumnsError> {
         let bad = |reason: String| CapturedColumnsError::Format {
             path: path.to_path_buf(),
@@ -1649,7 +1649,7 @@ pub(crate) mod tests {
     /// The meta line of a synthetic captured-column file.
     const CAPTURED_META: &str = r#"{"type":"meta","format":"trv-map-columns/1","counts":{"columns":3,"undecodable":1,"block_changes":2}}"#;
 
-    /// The `column` line of `message` at `(x, z)`, as `trvcap map-columns` writes it.
+    /// The `column` line of `message` at `(x, z)`, as a `trv-map-columns/1` file holds it.
     fn column_line(x: i32, z: i32, message: &RawMessage) -> String {
         format!(
             r#"{{"type":"column","x":{x},"z":{z},"bytes":"{}"}}"#,

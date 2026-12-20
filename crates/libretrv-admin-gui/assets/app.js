@@ -741,7 +741,7 @@ const TABS = {
     card({ title: 'Place a dungeon', method: 'world.dungeon_place', note: 'At a column, or near the spawn.', fields: [world(), { name: 'kit' }, { name: 'at', type: 'ivec2', optional: true }] }),
     card({ title: 'Place an object', method: 'world.place_object', fields: [world(), { name: 'prefab', type: 'prefab' }, { name: 'at', type: 'ivec3' },
       { name: 'rotation', type: 'int', optional: true, placeholder: '0 to 3 quarter turns' }] }),
-    card({ title: 'Cornerstone import', method: 'cornerstone.import', note: 'A trvcap cornerstone file into a player\'s slot, which its next claim raises; refused while that slot stands.',
+    card({ title: 'Cornerstone import', method: 'cornerstone.import', note: 'A trv-cornerstone/1 file into a player\'s slot, which its next claim raises; refused while that slot stands.',
       fields: [account(), { name: 'file', type: 'file' }, { name: 'slot', type: 'int', optional: true, placeholder: '0 to 3; the selected slot without it' }],
       build: (v) => ({ account: v.account, name: v.file.name, text: v.file.text, ...(v.slot === undefined ? {} : { slot: v.slot }) }) }),
     card({ title: 'Protected areas', method: 'world.areas', fields: [world()] }),

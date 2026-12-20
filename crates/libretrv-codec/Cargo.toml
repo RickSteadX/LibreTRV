@@ -1,6 +1,6 @@
 [package]
 name = "libretrv-codec"
-description = "LibreTRV wire protocol: TLV message envelope and fields, raw and schema-driven decoding, generated message types, Glyph ticket parsing, redaction"
+description = "LibreTRV wire protocol: TLV message envelope and fields, raw and schema-driven decoding, generated message types, ticket parsing"
 version.workspace = true
 edition.workspace = true
 publish.workspace = true

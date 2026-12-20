@@ -283,7 +283,7 @@ impl BaseStats {
     }
 }
 
-/// The format of the base stats file `trvcap base-stats` writes.
+/// The format of the base stats file (`trv-base-stats/1`).
 pub const BASE_STATS_FORMAT: &str = "trv-base-stats/1";
 
 /// Why a base stats file cannot be used ([`BaseStats::load`]). Messages hold no value.
@@ -307,7 +307,7 @@ pub enum BaseStatsError {
 }
 
 impl BaseStats {
-    /// The base stats of a `trv-base-stats/1` file (`trvcap base-stats`): a `meta` record
+    /// The base stats of a `trv-base-stats/1` file: a `meta` record
     /// naming the format, a `base` record of 47 numbers, an `end` record.
     pub fn load(path: &std::path::Path) -> Result<Self, BaseStatsError> {
         let text = std::fs::read_to_string(path)?;

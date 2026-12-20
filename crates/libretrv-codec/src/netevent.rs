@@ -1,6 +1,6 @@
 //! The parameters of a net event: the `NetEventParams` blob in field 1 of `WORLD_NET_EVENT`
 //! (`protocol/schemas/exe-103-457/blobs.yaml`).
-//! trvd, libretrv-client and libretrv-tools read and write it with this one codec.
+//! trvd and libretrv-client read and write it with this one codec.
 
 use std::fmt;
 

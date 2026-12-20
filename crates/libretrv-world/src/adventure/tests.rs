@@ -2483,7 +2483,7 @@ fn drowned_odd_hex_is_shallow() {
     assert_eq!(seen, [true, true]);
 }
 
-/// A made-up lair as `trvcap lairs` packs one: its plug over a room sunk under the ground. The
+/// A made-up lair as a lair blueprint packs one: its plug over a room sunk under the ground. The
 /// room's air is carved, and the boss's tag lies on its floor in place of a carve. A wall stands
 /// `reach` blocks out along x.
 fn captured_lair(reach: i32) -> Vec<u8> {

@@ -8,8 +8,8 @@ use libretrv_codec::generated::p1_103_453::{
     AuthLogin, AuthSessionData, SdSetUsername, WorldHandshake, WorldNetEvent,
 };
 use libretrv_codec::{
-    Blob, DecodedValue, F32Bits, F64Bits, Message, ParseLimits, Pseudonyms, RawField, RawMessage,
-    RawValue, Redactor, ResultValue, decode, decode_with, mint_local_ticket,
+    Blob, DecodedValue, F32Bits, F64Bits, Message, ParseLimits, RawField, RawMessage, RawValue,
+    ResultValue, decode, decode_with, mint_local_ticket,
 };
 
 const EMAIL: &str = "someone.real@example.com";
@@ -214,9 +214,6 @@ fn nested_envelopes_stop_at_depth() {
     );
     let _ = decoded.to_string();
     let _ = decoded.to_json();
-    let mut pseudonyms = Pseudonyms::new();
-    let redacted = Redactor::apply(&set, &raw, &mut pseudonyms);
-    assert!(redacted.encode().is_ok());
 }
 
 #[test]

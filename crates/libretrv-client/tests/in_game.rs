@@ -120,7 +120,7 @@ async fn polling_is_cancel_safe_under_select() {
         }
         (as_conn, world)
     });
-    // Interleave movement ticks with polling, as trv-hc walk does; a tick cancels the poll.
+    // Interleave movement ticks with polling; a tick cancels the poll.
     let mut ticker = tokio::time::interval(Duration::from_millis(3));
     let mut seen = Vec::new();
     let mut keepalives = 0;

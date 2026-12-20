@@ -4,8 +4,8 @@
 //! connection's first message, `KEY_EXCHANGE_DATA {0: key, 1: iv}`, still under the static key, and
 //! re-keys both directions (`FUN_1404e41a0`, `FUN_1404e4b50`; seen as the first AS message). trvd
 //! opens them, re-keys its side and answers `KEY_EXCHANGE {}` under the new key. After that the
-//! client goes on with its handshake (the PS4 stub's order,
-//! `captures/source_py/trove_login_server.py`, MIT-0; seen for PC with the real client, 103-473).
+//! client goes on with its handshake. The PS4 server stub (MIT-0) uses the same order, and so
+//! does the PC client, 103-473.
 
 use std::net::IpAddr;
 use std::path::Path;

@@ -1,5 +1,5 @@
-//! `f32` transcendentals the same on every machine (3.15) for the port of the
-//! exe's noise nodes ([`super::noise`]), which calls `sinf`, `cosf`, `atan2f` and `powf` from the
+//! `f32` transcendentals the same on every machine (3.15) for the version of
+//! the exe's noise nodes ([`super::noise`]), which calls `sinf`, `cosf`, `atan2f` and `powf` from the
 //! C runtime.
 
 use super::detmath;

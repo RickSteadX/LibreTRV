@@ -1,5 +1,5 @@
-//! Glyph auth tickets: parsing the identity out of one, minting placeholder tickets for the test
-//! client and for redacted captures, and the tickets trvd issues and signs itself
+//! Auth tickets: parsing the identity out of one, minting placeholder tickets for the test client,
+//! and the tickets trvd issues and signs itself
 //! ([`mint_signed_ticket`], [`verify_signed_ticket`]).
 
 use std::fmt;
@@ -192,42 +192,6 @@ impl GlyphTicket {
     }
 }
 
-/// Values of a ticket text that identify the session or the player and may reappear elsewhere in a
-/// capture, so that the redactor can scrub them there too: the signature, the ticket's `<token>` and the
-/// client's public `<ipAddress>`.
-pub(crate) fn scrub_candidates(text: &str) -> Vec<Secret<String>> {
-    signature_and_ticket_values(text, &["token", "ipAddress"])
-}
-
-/// The parts of a ticket text that are the credential itself, to be scrubbed wherever else they
-/// appear: the signature and the ticket's `<token>` ([`scrub_candidates`] without the address).
-/// Empty when the XML does not parse.
-pub(crate) fn ticket_secrets(text: &str) -> Vec<Secret<String>> {
-    signature_and_ticket_values(text, &["token"])
-}
-
-/// The non-empty signature of a ticket text, then the text of each element `names` lists under
-/// `authTicket/ticket`, in that order.
-fn signature_and_ticket_values(text: &str, names: &[&str]) -> Vec<Secret<String>> {
-    let parts = GlyphTicket::split(text);
-    let mut found: Vec<Secret<String>> = parts
-        .signature
-        .filter(|s| !s.is_empty())
-        .map(|s| Secret::new(s.to_owned()))
-        .into_iter()
-        .collect();
-    if let Ok(doc) = roxmltree::Document::parse(parts.xml)
-        && let Some(ticket) = child(doc.root_element(), "ticket")
-    {
-        for name in names {
-            if let Some(value) = child_text(ticket, name) {
-                found.push(Secret::new(value.to_owned()));
-            }
-        }
-    }
-    found
-}
-
 fn child<'a, 'input>(
     node: roxmltree::Node<'a, 'input>,
     name: &str,
@@ -331,7 +295,7 @@ fn xml_escape(text: &str) -> String {
     out
 }
 
-/// Mints a placeholder ticket for the test client (or a redacted capture) with every element the
+/// Mints a placeholder ticket for the test client with every element the
 /// real client requires, `ACTIVE` status, the `TROVELIVE` opt-in, placeholder token and
 /// signature.
 pub fn mint_local_ticket(account_id: u64, email: &str, expiry: OffsetDateTime) -> LocalTicket {

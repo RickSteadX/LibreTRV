@@ -279,7 +279,7 @@ impl Class {
     }
 }
 
-/// A family's line in the archive's index (libretrv-tools' `delve_rooms::Entry`).
+/// A family's line in the room folder's index.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Entry {
@@ -665,7 +665,7 @@ impl Rooms {
         }
     }
 
-    /// The capture cut in `dir` (libretrv-tools' form, `world.delve_rooms`): its index, then each
+    /// The room folder `dir` (`world.delve_rooms`): its index, then each
     /// family's blueprint.
     pub fn read(dir: &Path) -> Result<Self, String> {
         let index = dir.join(INDEX);

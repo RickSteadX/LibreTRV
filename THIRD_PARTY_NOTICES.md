@@ -9,8 +9,8 @@ header comment. Projects used for knowledge only (no code copied) are listed at 
 Source: https://github.com/NepoOwen/trove-network-client at commit `aa286acc11c8436e4ac7015558404b04848be644`.
 Used for: frame layer (AES-128-CFB framing, per-connection DEFLATE; `crates/libretrv-frame`), message envelope and type
 table (`crates/libretrv-codec`, `protocol/`). The same knowledge, through `protocol/`, also
-shapes the login conversation of `crates/libretrv-client` and `crates/libretrvd`, trvcap's protocol checks
-(`crates/libretrv-tools`) and the provisional wire values of `crates/libretrv-world`. Key material is never copied into this
+shapes the login conversation of `crates/libretrv-client` and `crates/libretrvd` and the provisional wire values of
+`crates/libretrv-world`. Key material is never copied into this
 repository.
 
 ```
@@ -99,8 +99,9 @@ SOFTWARE.
 Source: https://github.com/Arbos/nwn2mdk at commit `2e11e0d2a765d0e60f974f31846efdd220fd48ef`,
 `nwn2mdk-lib/gr2_decompress.cpp`. The file states it is distributed under the Boost Software License 1.0 and derived
 from Beren Minor's Granny decoder for xoreos-tools (`wip/granny-decoder`, `src/decompress.cpp`); the repository as a
-whole is Apache-2.0. Used for: the Oodle 1 decoder of Granny sections (`crates/libretrv-content/src/granny/oodle1.rs`),
-checked against the 103-457 exe.
+whole is Apache-2.0. xoreos-tools itself is GPL-3.0; if the decoder came to nwn2mdk under that licence, it combines
+with this AGPL-3.0 code under GPL-3.0 section 13. Used for: the Oodle 1 decoder of Granny sections
+(`crates/libretrv-content/src/granny/oodle1.rs`), checked against the 103-457 exe.
 
 ```
 Boost Software License - Version 1.0 - August 17th, 2003
@@ -136,5 +137,7 @@ DEALINGS IN THE SOFTWARE.
   `KEY_EXCHANGE_DATA`, both directions re-keyed, `KEY_EXCHANGE` (`crates/libretrvd/src/kx.rs`).
 - eiz/libbg3 (MIT), commit `23c701a943a189a789163af40b0398e290d2681a`: `docs/bitknit2.txt` (the BitKnit 2 sketch) and
   the Granny reader in `libbg3.h` (section headers, compressed fixup tables).
+- The Trove Fandom wiki (https://trove.fandom.com, CC BY-SA 3.0): game facts such as recipes, prices and drop
+  rates, cited by page in `data/`. No wiki text is copied beyond short quotes.
 - Norbyte/lslib (MIT), commit `6f5f6987d10d8485876b8368431c948e4dea4f83`: the Granny curve formats
   (`LSLib/Granny/Model/CurveData`), restated in `crates/libretrv-content/src/granny/curve.rs`.

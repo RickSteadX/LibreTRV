@@ -561,7 +561,7 @@ impl<'a> UpdateView<'a> {
 
 /// The lot a plot's cornerstone component (0x92) puts it on, as its origin `(x, z)`, floor and
 /// facing. These are its `CornerstoneInfo` (s1 f0) f1 `(x, 0, z)`, f2 and f3, a number it
-/// lacks 0 (as in the official plot spawns). trvd's captured plots and `trvcap cornerstone`
+/// lacks 0 (as in the official plot spawns). trvd's entry plots and cornerstone files
 /// read plots with it.
 pub fn plot_lot(plot: &ComponentView<'_>) -> Result<([i32; 2], i32, u8), &'static str> {
     let Some(Val::Obj(info)) = plot.get(1, 0) else {

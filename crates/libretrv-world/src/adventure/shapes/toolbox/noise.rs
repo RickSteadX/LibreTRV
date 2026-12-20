@@ -497,7 +497,7 @@ pub(crate) fn simplex_sampler(octaves: i32, scale: f32, min: f32, max: f32) -> S
 mod tests {
     use super::*;
 
-    /// Values of the worldgen probe's port (`noise.rs`, checked bit for bit against the exe) at
+    /// Values of the worldgen probe's version (`noise.rs`, checked against the exe's outputs) at
     /// the same inputs, their bits as it prints them. They cover `simplex2`, `simplex3`, the
     /// `simplex` node on the plane (three octaves) and in space (one and three), and a
     /// `smoothtwostep2x` sampler.

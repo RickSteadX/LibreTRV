@@ -110,7 +110,7 @@ cut_lairs:                           # how a lair of world.lairs finds the kit i
   votes: 32768                       # the most votes those cells cast a turn; a piece whose rarest cell casts more scores 0
   work: 4000000                      # the most votes a lair's match casts; past it, no link
   box_cells: 4000000                 # the most cells of a lair's box matched (16 MB of grid); past it, no link
-  same: [[21, 23, 24], [1, 50], [3, 51]]  # Kinds compared as one: trvcap lairs writes 23 as 21, kit dirt and stone count as hard
+  same: [[21, 23, 24], [1, 50], [3, 51]]  # Kinds compared as one: lair blueprints write 23 as 21, kit dirt and stone count as hard
 spawn_shrines:                       # each starting zone's outpost (libretrv_world::adventure::shrines)
   turns: 2                           # the facing of the world spawn's shrine's plug (the Highlands pad, plug facing 0, turned 180 degrees in 6 of 6 worlds; the tutorial's village, plug facing 2, unturned: inferred the plug's facing is what is fixed); the other starting zones' turn is drawn
   fallback: highlands                # the pad of an outpost without its own

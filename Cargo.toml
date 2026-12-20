@@ -16,7 +16,6 @@ libretrv-codec = { path = "crates/libretrv-codec" }
 libretrv-content = { path = "crates/libretrv-content" }
 libretrv-entity = { path = "crates/libretrv-entity" }
 libretrv-frame = { path = "crates/libretrv-frame" }
-libretrv-hc = { path = "crates/libretrv-hc" }
 libretrv-proto-gen = { path = "crates/libretrv-proto-gen" }
 libretrv-schema = { path = "crates/libretrv-schema" }
 libretrv-store = { path = "crates/libretrv-store" }
@@ -37,7 +36,6 @@ flate2 = "1"
 
 # errors, data, config
 thiserror = "2"
-anyhow = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 serde_norway = "0.9"
@@ -70,11 +68,9 @@ tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
 sd-notify = "0.5"
 
-# content and captures
+# content
 globset = "0.4"
 regex = "1"
-pcap-file = "2"
-etherparse = "0.21"
 
 # codegen
 quote = "1"
@@ -99,7 +95,7 @@ todo = "warn"
 [profile.dev]
 debug = "line-tables-only"
 
-# Dependencies (aes, flate2, bundled SQLite) are hot paths in tests and replays; optimise them in dev builds.
+# Dependencies (aes, flate2, bundled SQLite) are hot paths in tests; optimise them in dev builds.
 [profile.dev.package."*"]
 opt-level = 2
 debug = false

@@ -1,5 +1,5 @@
 //! TRV wire protocol: the message envelope and fields, raw and schema-driven decoding, generated message
-//! types, Glyph ticket parsing, redaction and framing-key loading.
+//! types, ticket parsing and framing-key loading.
 //!
 //! Message layout knowledge is ported from NepoOwen/trove-network-client (MIT, Copyright (c) 2026
 //! NepoOwen, commit aa286acc11c8436e4ac7015558404b04848be644); see THIRD_PARTY_NOTICES.md. No code
@@ -15,7 +15,6 @@ pub mod keys;
 pub mod limits;
 pub mod netevent;
 pub mod raw;
-pub mod redact;
 pub mod secret;
 pub mod ticket;
 pub mod typed;
@@ -42,7 +41,6 @@ pub use raw::{
     scan_fields_hinted, scan_fields_hinted_with, scan_fields_with, split_messages,
     split_messages_hinted, split_messages_hinted_with, split_messages_with,
 };
-pub use redact::{Pseudonyms, RedactionReport, Redactor, Scope};
 pub use secret::Secret;
 pub use ticket::{
     ACTIVE, GlyphTicket, LocalTicket, SIGNING_KEY_LEN, SignedTicketError, TicketError,

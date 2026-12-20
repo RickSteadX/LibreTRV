@@ -140,7 +140,7 @@ impl Tax {
         }
     }
 
-    /// The fee to list for `price` in all (`FUN_14054c2f0`, bit for bit). It is the cubic
+    /// The fee to list for `price` in all (`FUN_14054c2f0`, the same results). It is the cubic
     /// curve through t0, t2, t3 and t1 at x = (price - 1) / (t4 - 1), clamped to 0 to 1. Each
     /// of its lerps is truncated to an int as the exe's are.
     #[must_use]

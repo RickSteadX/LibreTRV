@@ -699,7 +699,7 @@ pub fn global_join(name: &str) -> RawMessage {
     })
 }
 
-/// Standard base64 with padding, as trvcap writes it.
+/// Standard base64 with padding, as the content files hold it.
 pub fn base64(bytes: &[u8]) -> String {
     use base64ct::Encoding;
     base64ct::Base64::encode_string(bytes)

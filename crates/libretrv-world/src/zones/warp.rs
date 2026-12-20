@@ -1,5 +1,5 @@
-//! The client's warp of zone borders (the 103-457 exe; ported and checked bit for bit
-//! against the exe's own code in the worldgen probe, 250,000 inputs).
+//! The warp of zone borders, with the same results as the client's (the 103-457 exe; checked
+//! against its outputs on 250,000 inputs).
 
 /// Perlin's permutation, which the exe's simplex reads twice over (`0x141364580`).
 const PERM: [u8; 256] = [

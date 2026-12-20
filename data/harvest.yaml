@@ -193,5 +193,5 @@ props:
   # The giant sunflowers of the peaceful hills: 0.58 per 10,000 columns at every zone level. Each
   # is some 26 by 26 blocks and 42 high, with 11 to 209 Sunlight Bulbs on it. The item text says
   # Sunlight Bulbs come from "Giant Sunflowers that pepper the Peaceful Hills". No install
-  # blueprint holds them, so they're cut from captures (trvcap props). The spacing is a guess.
+  # blueprint holds them, so they're cut from captures. The spacing is a guess.
   - {family: peaceful_sunflower, paths: [peacefulhills_falltrees_caves], density: 0.58, spacing: 48}

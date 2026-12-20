@@ -1,15 +1,14 @@
 #!/usr/bin/env bash
-# Hermetic tests for tools/redirect.sh, tools/crash-sink.py,
-# tools/libre-launch.sh, ./libretrv and deploy/proxy/setup.sh, and consistency checks of dns/ and
-# deploy/.
+# Hermetic tests for tools/libre-launch.sh, ./libretrv and deploy/proxy/setup.sh, and consistency
+# checks of deploy/.
 #
 #   tools/ops-selftest.sh
 #
-# Everything runs in a private directory on the user tmpfs, with fake sudo and getent first on
-# PATH. The real sudo is never run, no DNS query is sent, /etc/hosts is never written (it is
-# checksummed before and after), and nothing contacts any server. Optional checks (dnsmasq, nft
-# in an unprivileged namespace, systemd-analyze, systemd-tmpfiles, PyYAML, python3, curl) are
-# skipped when the tool is missing. Exit status: 0 when every check passed.
+# Everything runs in a private directory on the user tmpfs, with a fake sudo first on PATH. The
+# real sudo is never run, /etc/hosts is never written (it is checksummed before and after), and
+# nothing contacts any server. Optional checks (nft in an unprivileged namespace, systemd-analyze,
+# systemd-tmpfiles, PyYAML, python3, curl) are skipped when the tool is missing. Exit status: 0
+# when every check passed.
 set -euo pipefail
 
 HERE=$(dirname -- "$(readlink -f -- "${BASH_SOURCE[0]}")")
@@ -17,7 +16,6 @@ REPO=$(dirname -- "$HERE")
 PASS=0 FAIL=0 SKIP=0
 T='' OUT='' RC=0
 HOSTS_SUM=''
-HOSTNAMES=()
 INST=''
 
 ok() {
@@ -85,7 +83,7 @@ cleanup() {
 	fi
 }
 
-# Fixture: fakes, a hosts file, fake DNS answers.
+# Fixture: fakes.
 
 write_fakes() {
 	mkdir -p "$T/bin"
@@ -105,70 +103,11 @@ done
 ((${#args[@]} > 0)) || { echo "fake sudo: no command" >&2; exit 97; }
 exec "${args[@]}"
 EOF
-	cat >"$T/bin/getent" <<'EOF'
-#!/bin/bash
-# Fake getent for ops-selftest.sh: answers "ahostsv4 NAME" from $FAKE_DNS ("NAME ADDR" lines).
-printf 'getent %s\n' "$*" >>"${FAKE_LOG:?}"
-if [[ $# == 2 && $1 == ahostsv4 ]]; then
-	found=0
-	while read -r name addr; do
-		if [[ $name == "$2" ]]; then
-			printf '%-15s STREAM %s\n%-15s DGRAM\n%-15s RAW\n' "$addr" "$2" "$addr" "$addr"
-			found=1
-		fi
-	done <"${FAKE_DNS:?}"
-	((found)) && exit 0
-	exit 2
-fi
-echo "fake getent: unexpected arguments: $*" >&2
-exit 97
-EOF
-	chmod 0755 "$T/bin/sudo" "$T/bin/getent"
-	# Only put first on PATH by the tests that want a write to break off.
-	mkdir -p "$T/badbin"
-	cat >"$T/badbin/tee" <<'EOF'
-#!/bin/bash
-# Fake tee for ops-selftest.sh: writes only the first line, as if the disk filled up.
-# FAKE_TEE_MODE=fail reports the error; FAKE_TEE_MODE=short claims success.
-[[ ${1-} == -- ]] && shift
-head -n 1 >"$1"
-[[ ${FAKE_TEE_MODE-} == short ]] && exit 0
-echo "tee: $1: No space left on device" >&2
-exit 1
-EOF
-	chmod 0755 "$T/badbin/tee"
+	chmod 0755 "$T/bin/sudo"
 }
 
-write_hosts_original() {
-	cat >"$T/hosts.orig" <<'EOF'
-# Standard host addresses
-127.0.0.1  localhost
-::1        localhost ip6-localhost ip6-loopback
-# This host address
-127.0.1.1  testhost
-EOF
-	cp "$T/hosts.orig" "$T/hosts"
-}
 
-set_dns() { # ADDR for every managed name
-	local name
-	: >"$T/dns.txt"
-	for name in "${HOSTNAMES[@]}"; do
-		printf '%s %s\n' "$name" "$1" >>"$T/dns.txt"
-	done
-}
 
-load_hostnames() {
-	local line
-	HOSTNAMES=()
-	while IFS= read -r line; do
-		line=${line%%#*}
-		line=${line//[[:space:]]/}
-		if [[ -n $line ]]; then
-			HOSTNAMES+=("$line")
-		fi
-	done <"$REPO/dns/hostnames.txt"
-}
 
 setup() {
 	local rt
@@ -180,27 +119,21 @@ setup() {
 	T=$(mktemp -d "$rt/trv-selftest.XXXXXX")
 	trap cleanup EXIT
 	HOSTS_SUM=$(sha256sum /etc/hosts)
-	load_hostnames
 	write_fakes
-	write_hosts_original
-	set_dns 51.77.91.76
 	# Stands in for the game install in the rendered systemd unit.
 	INST=$T/install
 	mkdir -p "$INST"
 	export PATH="$T/bin:$PATH"
-	export TRV_HOSTS_FILE=$T/hosts
-	export FAKE_DNS=$T/dns.txt
 	export FAKE_LOG=$T/fake.log
 	export NO_COLOR=1
-	# redirect.sh keeps its snapshots here; the suite checks that none are left behind.
+	# Temporary files of the scripts under test stay inside the test directory.
 	mkdir -p "$T/tmp"
 	export TMPDIR=$T/tmp
 	: >"$FAKE_LOG"
 }
 
-# Static checks: scripts, dns/ templates, deploy/ files.
+# Static checks: scripts and deploy/ files.
 
-names_sorted() { printf '%s\n' "${HOSTNAMES[@]}" | LC_ALL=C sort; }
 
 test_static() {
 	local f rendered want
@@ -209,31 +142,6 @@ test_static() {
 		expect_rc 0 "bash -n ${f#"$REPO"/}" bash -n "$f"
 	done
 	test_build_aarch64
-	check "dns/hostnames.txt lists 13 names" test "${#HOSTNAMES[@]}" -eq 13
-	want=$(names_sorted)
-	rendered=$(awk '/^# BEGIN trv-redirect$/ { on = 1 } on && $1 == "@ADDR@" { print $2 } /^# END trv-redirect$/ { on = 0 }' "$REPO/dns/hosts.block.template" | LC_ALL=C sort)
-	check "hosts.block.template maps exactly dns/hostnames.txt" test "$rendered" == "$want"
-	rendered=$(sed -nE 's#^address=/([^/]+)/@ADDR@$#\1#p' "$REPO/dns/dnsmasq-trv.conf.template" | LC_ALL=C sort)
-	check "dnsmasq template: one address= line per name" test "$rendered" == "$want"
-	rendered=$(sed -nE 's#^local=/([^/]+)/$#\1#p' "$REPO/dns/dnsmasq-trv.conf.template" | LC_ALL=C sort)
-	check "dnsmasq template: one local= line per name" test "$rendered" == "$want"
-	rendered=$(awk '/# BEGIN names/ { on = 1; next } /# END names/ { on = 0 } on { gsub(/[\r\047 ]/, ""); if ($0 != "") print }' "$REPO/tools/redirect.bat" | LC_ALL=C sort)
-	check "redirect.bat lists exactly dns/hostnames.txt" test "$rendered" == "$want"
-	check "redirect.bat has CRLF line ends" bash -c "! grep -q \$'[^\r]\$' '$REPO/tools/redirect.bat'"
-	# No PowerShell here to run it: that it reads the hosts file's bytes and writes them back
-	# through the same byte-for-byte encoding, so no line outside its block changes.
-	check "redirect.bat reads and writes the hosts file byte for byte (Latin-1)" bash -c \
-		"grep -qF 'GetString([IO.File]::ReadAllBytes(\$Hosts))' '$REPO/tools/redirect.bat' &&
-		grep -qF 'WriteAllLines(\$Hosts, [string[]]\$lines, \$Latin1)' '$REPO/tools/redirect.bat' &&
-		grep -qF 'GetEncoding(28591)' '$REPO/tools/redirect.bat' &&
-		! grep -qE 'ReadAllLines|UTF8Encoding' '$REPO/tools/redirect.bat'"
-	check "dnsmasq template: no whole-domain entries" bash -c "! grep -qE '^(address|local)=/\\.' '$REPO/dns/dnsmasq-trv.conf.template'"
-	if have dnsmasq; then
-		sed 's/@ADDR@/10.0.1.12/g' "$REPO/dns/dnsmasq-trv.conf.template" >"$T/dnsmasq.conf"
-		expect_rc 0 "dnsmasq --test accepts the rendered template" dnsmasq --test --conf-file="$T/dnsmasq.conf"
-	else
-		skip "dnsmasq --test (dnsmasq not installed)"
-	fi
 
 	local unit=$REPO/deploy/trvd.service line
 	for line in 'Type=notify' 'User=trvd' 'Group=trvd' 'StateDirectory=trvd' 'RuntimeDirectory=trvd' \
@@ -272,9 +180,7 @@ test_static() {
 			-e "s/[[:space:]](root|trvd|trvd-admin)[[:space:]]/ $(id -un) /g" \
 			"$REPO/deploy/tmpfiles.d/trvd.conf" >"$T/tmpfiles.conf"
 		run systemd-tmpfiles --create "$T/tmpfiles.conf"
-		check "tmpfiles.d/trvd.conf creates golden/ as 2770" test "$(stat -c %a "$T/root/var/lib/trvd/golden" 2>/dev/null)" == 2770
-		check "tmpfiles.d/trvd.conf creates /var/lib/trvd as 0751" test "$(stat -c %a "$T/root/var/lib/trvd" 2>/dev/null)" == 751
-		test_user_tmpfiles
+		check "tmpfiles.d/trvd.conf creates /var/lib/trvd as 0750" test "$(stat -c %a "$T/root/var/lib/trvd" 2>/dev/null)" == 750
 	else
 		skip "systemd-tmpfiles checks (not installed)"
 	fi
@@ -313,10 +219,8 @@ test_static() {
 		expect_rc 0 "trvd.example.yaml parses and has the documented defaults" python3 -I -c '
 import sys, yaml
 d = yaml.safe_load(open(sys.argv[1]))
-assert d["relay"]["upstream_as"] == [], "relay.upstream_as must default to []"
 assert d["world"]["port_base"] == 37001
 assert d["store"]["db_path"] == "/var/lib/trvd/trvd.db"
-assert d["golden"]["dir"] == "/var/lib/trvd/golden"
 assert d["admin"]["socket"] == "/run/trvd/admin.sock" and d["admin"]["group"] == "trvd-admin"
 assert "127.0.0.0/8" in d["access"]["allowed_cidrs"]
 assert d["world"]["public_world_address"] and d["install"]["path"] and d["protocol"]["profiles_dir"]
@@ -358,19 +262,6 @@ test_build_aarch64() {
 	fi
 }
 
-# The user tmpfiles backstop, with its age shortened to 2 s: stale raw data goes, fresh data stays.
-test_user_tmpfiles() {
-	local d=$T/agetest/trvcap/20261018T000000Z_s1
-	mkdir -p "$d"
-	printf 'raw' >"$d/raw.pcap"
-	printf 'meta' >"$d/meta.yaml"
-	sed -e "s#%t/trvcap#$T/agetest/trvcap#" -e 's#bmBM:20h#bmBM:2s#' "$REPO/deploy/user-tmpfiles.d/trvcap.conf" >"$T/user-tmpfiles.conf"
-	sleep 3
-	printf 'more' >>"$d/meta.yaml"
-	run systemd-tmpfiles --clean "$T/user-tmpfiles.conf"
-	check "user-tmpfiles rule deletes stale raw data" test ! -e "$d/raw.pcap"
-	check "user-tmpfiles rule keeps recently modified files" test -e "$d/meta.yaml"
-}
 
 # What the VPS's forward table lets through, in throwaway namespaces. The outer one is the VPS,
 # A the internet on pub0, P the potato behind wg0 and D a container behind docker0. trvd's ports
@@ -525,150 +416,6 @@ EOF
 	done
 }
 
-# redirect.sh
-
-block_lines_with() { grep -cE "^$1 [a-z0-9.-]+$" "$T/hosts" || true; }
-
-test_redirect() {
-	local r=$REPO/tools/redirect.sh sum addr variant
-	printf '\n## redirect.sh\n'
-	expect_rc 0 "status on a clean file" "$r" status --offline
-	expect_out 'redirect: +OFF' "status reports OFF"
-	expect_rc 2 "no command is a usage error" "$r"
-
-	expect_rc 0 "on --dry-run" "$r" on --dry-run
-	expect_out '^\+# BEGIN trv-redirect' "dry run shows the block being added"
-	check "dry run wrote nothing" cmp -s "$T/hosts" "$T/hosts.orig"
-	check "dry run made no backup" test ! -e "$T/hosts.trv.bak"
-
-	expect_rc 0 "on (default 127.0.0.1)" "$r" on
-	check "13 names now map to 127.0.0.1" test "$(block_lines_with '127\.0\.0\.1')" -eq 13
-	check "backup holds the original" cmp -s "$T/hosts.trv.bak" "$T/hosts.orig"
-	sum=$(sha256sum <"$T/hosts")
-	expect_rc 0 "on again is idempotent" "$r" on
-	expect_out 'already' "second on reports no change"
-	check "second on left the file byte-identical" test "$(sha256sum <"$T/hosts")" == "$sum"
-
-	expect_rc 0 "on 10.0.1.12 replaces the address" "$r" on 10.0.1.12
-	check "13 names now map to 10.0.1.12" test "$(block_lines_with '10\.0\.1\.12')" -eq 13
-	check "still exactly one BEGIN marker" test "$(grep -c '^# BEGIN trv-redirect$' "$T/hosts")" -eq 1
-	check "backup still holds the original" cmp -s "$T/hosts.trv.bak" "$T/hosts.orig"
-
-	expect_rc 0 "status shows ON" "$r" status
-	expect_out 'redirect: +ON' "status reports ON"
-	expect_out 'ams-c12-b01\.ams\.triongames\.com +10\.0\.1\.12 +51\.77\.91\.76' "status shows hosts-file and resolver answers"
-	expect_out 'Proton sees all 13' "status verdict: all names redirected"
-
-	expect_rc 0 "off --dry-run" "$r" off --dry-run
-	expect_out '^-# BEGIN trv-redirect' "dry run shows the block being removed"
-	check "off --dry-run wrote nothing" test "$(block_lines_with '10\.0\.1\.12')" -eq 13
-	expect_rc 0 "off" "$r" off
-	check "off restores the original byte for byte" cmp -s "$T/hosts" "$T/hosts.orig"
-	expect_rc 0 "off again" "$r" off
-	expect_out 'already off' "second off reports no change"
-
-	for addr in 256.1.1.1 01.2.3.4 0.0.0.0 224.0.0.1 1.2.3 abc 10.0.0.1/24; do
-		expect_rc 2 "on rejects $addr" "$r" on "$addr"
-	done
-	check "rejected addresses wrote nothing" cmp -s "$T/hosts" "$T/hosts.orig"
-
-	# Malformed markers: on, off and status refuse with status 3 and write nothing.
-	for variant in duplicate-begin end-before-begin begin-only end-only foreign-line marker-like; do
-		cp "$T/hosts.orig" "$T/hosts"
-		case $variant in
-		duplicate-begin) printf '# BEGIN trv-redirect\n# BEGIN trv-redirect\n127.0.0.1 ams-c12-b01.ams.triongames.com\n# END trv-redirect\n' >>"$T/hosts" ;;
-		end-before-begin) printf '# END trv-redirect\n# BEGIN trv-redirect\n' >>"$T/hosts" ;;
-		begin-only) printf '# BEGIN trv-redirect\n127.0.0.1 ams-c12-b01.ams.triongames.com\n' >>"$T/hosts" ;;
-		end-only) printf '# END trv-redirect\n' >>"$T/hosts" ;;
-		foreign-line) printf '# BEGIN trv-redirect\n127.0.0.1 example.org\n# END trv-redirect\n' >>"$T/hosts" ;;
-		marker-like) printf ' # BEGIN trv-redirect\n' >>"$T/hosts" ;;
-		esac
-		cp "$T/hosts" "$T/hosts.malformed"
-		expect_rc 3 "on refuses ($variant)" "$r" on
-		expect_rc 3 "off refuses ($variant)" "$r" off
-		expect_rc 3 "status flags ($variant)" "$r" status --offline
-		check "nothing written ($variant)" cmp -s "$T/hosts" "$T/hosts.malformed"
-	done
-
-	# A managed name mapped outside the block.
-	cp "$T/hosts.orig" "$T/hosts"
-	printf '1.2.3.4 ams-c12-b01.ams.triongames.com\n' >>"$T/hosts"
-	expect_rc 0 "status with a stray entry" "$r" status --offline
-	expect_out 'PARTIAL' "status reports a partial redirection"
-	expect_rc 4 "off exits 4 while a name is still mapped" "$r" off
-
-	# No trailing newline: the block still starts on a line of its own.
-	printf '127.0.0.1 localhost' >"$T/hosts"
-	expect_rc 0 "on with a file lacking a final newline" "$r" on
-	check "BEGIN marker is on line 2" test "$(sed -n 2p "$T/hosts")" == '# BEGIN trv-redirect'
-	expect_rc 0 "off again" "$r" off
-	check "only the original line is left" test "$(cat "$T/hosts")" == '127.0.0.1 localhost'
-
-	# An older block that lacks names is refreshed by on.
-	cp "$T/hosts.orig" "$T/hosts"
-	printf '# BEGIN trv-redirect\n127.0.0.1 ams-c12-b01.ams.triongames.com\n# END trv-redirect\n' >>"$T/hosts"
-	expect_rc 0 "status on an incomplete block" "$r" status --offline
-	expect_out 'does not map' "status lists the missing names"
-	expect_rc 0 "on refreshes an incomplete block" "$r" on
-	check "refreshed block maps all 13 names" test "$(block_lines_with '127\.0\.0\.1')" -eq 13
-	expect_rc 0 "off" "$r" off
-
-	# A write that breaks off (disk full): the exact previous content is kept for a restore.
-	local mode snap
-	for mode in fail short; do
-		cp "$T/hosts.orig" "$T/hosts"
-		expect_rc 1 "on reports a broken write ($mode)" env PATH="$T/badbin:$PATH" FAKE_TEE_MODE=$mode "$r" on
-		expect_out 'previous content is in .*restore it with' "a broken write points at the kept snapshot ($mode)"
-		snap=$(grep -oE '[^ ]+/orig' <<<"$OUT" | head -n 1) || snap=''
-		check "the kept snapshot holds the previous content ($mode)" cmp -s -- "${snap:-/nonexistent}" "$T/hosts.orig"
-		if [[ -n $snap && -f $snap ]]; then
-			rm -rf -- "$(dirname -- "$snap")"
-		fi
-	done
-	cp "$T/hosts.orig" "$T/hosts"
-	expect_rc 0 "on after a broken write" "$r" on
-	expect_rc 0 "off after a broken write" "$r" off
-	check "redirect.sh leaves no snapshot behind after normal runs" test -z "$(ls -A "$T/tmp")"
-	check "redirect.sh never called sudo for a test file" bash -c "! grep -q '^sudo' '$FAKE_LOG'"
-	cp "$T/hosts.orig" "$T/hosts"
-}
-
-# crash-sink.py
-
-# tools/crash-sink.py on a high port as this user: uploads of both framings are answered 200 and
-# kept byte for byte, private, and its output names neither the query nor the content.
-test_crash_sink() {
-	local port dir pid
-	printf '\n## crash-sink.py\n'
-	if ! have python3; then
-		skip "crash-sink.py (no python3)"
-		return
-	fi
-	expect_rc 0 "crash-sink.py parses" python3 -I -c 'import ast, sys; ast.parse(open(sys.argv[1]).read())' "$REPO/tools/crash-sink.py"
-	if ! have curl; then
-		skip "crash-sink uploads (no curl)"
-		return
-	fi
-	# Below 37001, where a trvd on the same host takes its world ports.
-	port=$((20000 + RANDOM % 17000))
-	dir=$T/crashes
-	python3 -I "$REPO/tools/crash-sink.py" --port "$port" --dir "$dir" >"$T/sink.log" 2>&1 &
-	pid=$!
-	for _ in $(seq 50); do
-		grep -q listening "$T/sink.log" && break
-		sleep 0.1
-	done
-	head -c 200000 /dev/urandom >"$T/report.bin"
-	run curl -s -o /dev/null -w '%{http_code}' -H 'Expect: 100-continue' --data-binary @"$T/report.bin" "http://127.0.0.1:$port/upload?account=secretname"
-	check "an upload with Expect: 100-continue is answered 200" test "$OUT" == 200
-	run curl -s -o /dev/null -w '%{http_code}' -H 'Transfer-Encoding: chunked' --data-binary @"$T/report.bin" "http://127.0.0.1:$port/upload"
-	check "a chunked upload is answered 200" test "$OUT" == 200
-	check "both bodies are kept as they came" bash -c "for f in '$dir'/*.body; do cmp -s \"\$f\" '$T/report.bin' || exit 1; done; test \$(ls '$dir'/*.body | wc -l) -eq 2"
-	check "the reports are 0600 in a 0700 directory" bash -c "test \$(stat -c %a '$dir') = 700 && ! stat -c %a '$dir'/* | grep -qv '^600\$'"
-	check "the output names no query" bash -c "! grep -q secretname '$T/sink.log'"
-	kill "$pid" 2>/dev/null || true
-}
-
 # tools/libre-launch.sh with a made-up install, Proton and kit: the exact command line it would run,
 # the game's arguments with and without server.pem, and a kit without its libre-server.cfg refused.
 test_libre_launch() {
@@ -703,7 +450,7 @@ test_libre_launch() {
 
 # ./libretrv
 
-# A made-up content file: its trvcap meta line, then a world-data message naming WORLD.
+# A made-up content file: its meta line, then a world-data message naming WORLD.
 fake_content() { # FILE FORMAT CREATED SESSION CONN-KEY CONN [WORLD]
 	printf '{"type":"meta","format":"%s","created_utc":"%s","source":{"session":"%s","%s":%s}}\n' "$2" "$3" "$4" "$5" "$6" >"$1"
 	if [[ -n ${7-} ]]; then
@@ -711,8 +458,8 @@ fake_content() { # FILE FORMAT CREATED SESSION CONN-KEY CONN [WORLD]
 	fi
 }
 
-# ./libretrv import on made-up sources. Each kind is recognised by its contents. The newest capture
-# of a kind wins, and the map columns of its world connection follow it. The game install is linked
+# ./libretrv import on made-up sources. Each kind is recognised by its contents. The newest session
+# of a kind wins, and the map columns of its session follow it. The game install is linked
 # and the rest copied privately. A zip is unpacked without leftovers, and a second run changes
 # nothing.
 test_libretrv_import() {
@@ -764,7 +511,7 @@ test_libretrv_import() {
 	check "dungeons, lairs, props and base stats are recorded" \
 		test "$(lstate dungeons) $(lstate lairs) $(lstate props) $(lstate base_stats)" == "content/dungeons content/lairs content/props content/base_stats/hub.base-stats.jsonl"
 	expect_out 'skipped .*s1.profile-template.jsonl: trvd no longer reads' "a removed format is skipped with its reason"
-	expect_out 'skipped .*stray.map-columns.jsonl: map columns of a capture whose hub entry is not imported' "map columns without their entry are left out"
+	expect_out 'skipped .*stray.map-columns.jsonl: map columns whose hub entry is not imported' "map columns without their entry are left out"
 	expect_out 'also found, not used: .*old-hub.world-shared.jsonl' "the entry not chosen is named"
 	check "copied content is private (0600 files, 0700 folders)" \
 		test "$(stat -c %a "$srv/content/entry" "$srv/content/entry/new.world-shared.jsonl" "$srv")" == $'700\n600\n700'
@@ -1001,8 +748,6 @@ main() {
 	setup
 	printf 'ops-selftest: working in %s\n' "$T"
 	test_static
-	test_redirect
-	test_crash_sink
 	test_libre_launch
 	test_libretrv_import
 	test_libretrv_run

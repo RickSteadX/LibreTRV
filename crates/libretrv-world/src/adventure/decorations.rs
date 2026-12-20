@@ -295,7 +295,7 @@ impl Decoration {
         self.marks
     }
 
-    /// A prop cut from captures (trvcap props): every voxel of `blueprint` as the cell it was.
+    /// A prop cut from captures: every voxel of `blueprint` as the cell it was.
     /// Its type is the kind, and its colour and flags the data word (red the high byte, the
     /// flags from bit 24). Plants are under the sky's light and the rest at a solid cell's. Each
     /// record is the block entity body of its cell (a plant's, [`prefab_body`]).
@@ -519,7 +519,7 @@ impl Decorations {
         self.props.get(family).map_or(&[], Vec::as_slice)
     }
 
-    /// The props of a folder `trvcap props` wrote (config `world.props`): each line of its index
+    /// The props of a folder of props (config `world.props`): each line of its index
     /// [`PROPS_INDEX`] names a prop and its family, its blueprint `{name}.blueprint` beside it.
     pub fn load_props(dir: &std::path::Path) -> Result<LoadedProps, WorldError> {
         #[derive(serde::Deserialize)]
@@ -643,7 +643,7 @@ pub const PLANT_BODY: [u8; 1] = [0x1E];
 /// why ([`Decorations::load_props`]).
 pub type LoadedProps = (Vec<(String, Decoration)>, Vec<(String, String)>);
 
-/// The index of a props folder (`trvcap props`), a line a prop: `{"name", "family", "seen"}`.
+/// The index of a props folder , a line a prop: `{"name", "family", "seen"}`.
 pub const PROPS_INDEX: &str = "props.jsonl";
 
 /// What a prop read from a props folder may hold at most (a giant sunflower is some 26 by

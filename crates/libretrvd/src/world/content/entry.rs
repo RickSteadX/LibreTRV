@@ -76,8 +76,7 @@ pub enum HubEntryError {
     /// The entry file carries the captured own entity (`trv-world-entry/1`).
     #[error(
         "the entry file is a trv-world-entry/1 file, which carries its owner's whole profile; \
-         trvd builds its players into the trv-world-entry/2 file, which has none (trvcap \
-         world-entry --without-own-entity)"
+         trvd builds its players into the trv-world-entry/2 file, which has none"
     )]
     NotShared,
     /// The starter class is not one the builder has.
@@ -87,8 +86,7 @@ pub enum HubEntryError {
     /// its captured bytes, or holds what trvd cannot keep beside the player's own entity it builds.
     #[error(
         "the entry's own WORLD_LOCAL_PLAYER_LOADED does not read as {}'s, or carries a \
-         substitution or a field trvd cannot keep where it builds the own entity; write the \
-         file again with trvcap world-entry --without-own-entity",
+         substitution or a field trvd cannot keep where it builds the own entity; replace the file with a valid trv-world-entry/2 file",
         wire::SCHEMA_SET
     )]
     OwnLine,
@@ -2937,7 +2935,7 @@ pub(crate) mod testing {
         )
     }
 
-    /// A shared entry in the form `trvcap world-entry --without-own-entity` writes:
+    /// A shared entry in its shared form:
     /// `WORLD_DATA`, then the own `WORLD_LOCAL_PLAYER_LOADED` without field 2 but with field 3 (a
     /// result, code 1), marked for the builder, and a message after it.
     pub(crate) fn shared_file() -> CapturedEntryContent {

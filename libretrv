@@ -8,7 +8,7 @@
 #   ./libretrv service          run the server as a systemd user unit instead
 #
 # Everything lands in ./server (--data DIR or LIBRETRV_DATA puts it elsewhere). git ignores that
-# folder: the game files and captured content never go into the repository.
+# folder: the game files and content files never go into the repository.
 set -euo pipefail
 umask 077
 
@@ -33,7 +33,7 @@ usage() {
 usage: ./libretrv [--data DIR] COMMAND ...
 
   import PATH...    bring in the game install (or a `trvd content-pack`), the dungeon archive,
-                    the dungeons folder, lairs, props, the starter hut and captured content
+                    the dungeons folder, lairs, props, the starter hut and the hub's content
                     files; folders and zips, detected by what they hold. Safe to run again.
                       --copy   copy the game install instead of linking it
                       --link   link every folder instead of copying it
@@ -69,7 +69,7 @@ data_dir() {
 	fi
 	if [[ $DATA == "$REPO"/* ]] && command -v git >/dev/null && git -C "$REPO" rev-parse --git-dir >/dev/null 2>&1 &&
 		! git -C "$REPO" check-ignore -q -- "$DATA/libretrv.state"; then
-		warn "$DATA is inside the repository but not ignored by git: keep game files and captures out of commits"
+		warn "$DATA is inside the repository but not ignored by git: keep game files and content out of commits"
 	fi
 }
 
@@ -110,8 +110,8 @@ state_path() {
 }
 
 # ---------------------------------------------------------------------------------------------
-# Reading content files: the first line of every file trvcap cuts is a JSON meta record naming its
-# format (trv-... or, before the rename, troveps-...) and the capture it came from.
+# Reading content files: the first line of every content file is a JSON meta record naming its
+# format (trv-... or, before the rename, troveps-...) and the session it came from.
 
 meta_line() {
 	local line=''
@@ -196,8 +196,8 @@ scan_file() {
 	local f=$1 fmt created key captured
 	fmt=$(meta_format "$f")
 	created=$(json_str created_utc "$(meta_line "$f")")
-	# A hub's cuts go by when they were captured (their session's name starts with its time),
-	# then by when they were cut: the newest capture's hub wins.
+	# A hub's files go by their session's time (its name starts with it), then by when they were
+	# written: the newest session's hub wins.
 	captured=$(json_str session "$(meta_line "$f")")
 	captured=${captured%%_*}
 	[[ $captured =~ ^[0-9]{8}T[0-9]{6}Z$ ]] || captured=0
@@ -213,9 +213,9 @@ scan_file() {
 		[[ ${f##*/} == *starter* ]] && key=1
 		cand starter_cornerstone "$key $created" "$f"
 		;;
-	world-entry/1) SKIPPED+=("$f: an older cut; trvd reads the world-entry/2 file (trvcap world-entry --without-own-entity)") ;;
+	world-entry/1) SKIPPED+=("$f: an older entry file; trvd reads trv-world-entry/2 files") ;;
 	profile-template/1 | component-stubs/1 | class-templates/1 | product-books/1 | spawn-templates/1) SKIPPED+=("$f: trvd no longer reads ${fmt%/*} files") ;;
-	'') SKIPPED+=("$f: not a content file (no trvcap header)") ;;
+	'') SKIPPED+=("$f: not a content file (no meta header)") ;;
 	*) SKIPPED+=("$f: unknown content ($fmt)") ;;
 	esac
 }
@@ -285,7 +285,7 @@ describe() {
 		line=$(meta_line "$p")
 		printf 'cut %s' "$(json_str created_utc "$line" | cut -c1-10)"
 		case $slot in
-		entry | geode_entry) [[ $line == *'"complete":false'* ]] && printf ', marked incomplete by trvcap' ;;
+		entry | geode_entry) [[ $line == *'"complete":false'* ]] && printf ', marked incomplete' ;;
 		*map_columns) printf ', %s columns' "$(json_num columns "$line")" ;;
 		esac
 		;;
@@ -391,7 +391,7 @@ cmd_import() {
 			case $(pair_key "$mc") in
 			"$entry_key") cand hub_map_columns "$key" "$mc" ;;
 			"$geode_key") cand geode_map_columns "$key" "$mc" ;;
-			*) SKIPPED+=("$mc: map columns of a capture whose hub entry is not imported (both must come from the same world connection)") ;;
+			*) SKIPPED+=("$mc: map columns whose hub entry is not imported (both must come from the same session)") ;;
 			esac
 		done <<<"${CANDS[map_columns]}"
 	fi
@@ -406,7 +406,7 @@ cmd_import() {
 		say "ready: ./libretrv run"
 	else
 		[[ -n $(state_get install) ]] || say "still needed: the game install (its Games/Trove/Live folder) or a trvd content-pack"
-		[[ -n $(state_get entry) ]] || say "still needed: the hub entry, a trv-world-entry/2 file (trvcap world-entry --without-own-entity)"
+		[[ -n $(state_get entry) ]] || say "still needed: the hub entry, a trv-world-entry/2 file"
 	fi
 }
 
@@ -529,7 +529,7 @@ gen_config() {
 	entry=$(state_path entry)
 	mc=$(state_path map_columns)
 	if [[ -n $mc && $(pair_key "$mc") != "$(pair_key "$entry")" ]]; then
-		GEN_NOTES+=("map columns left out: they are not from the hub entry's capture")
+		GEN_NOTES+=("map columns left out: they are not from the hub entry's session")
 		mc=''
 	fi
 	sock=$DATA/admin.sock

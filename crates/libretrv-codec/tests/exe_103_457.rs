@@ -16,9 +16,8 @@ use libretrv_codec::schema::{
     SchemaSet,
 };
 use libretrv_codec::{
-    DecodedMessage, DecodedValue, EnvelopePayload, F32Bits, F64Bits, Hint, Message, Pseudonyms,
-    RawField, RawMessage, RawValue, Redactor, ResultValue, WireHints, decode, encode_fields,
-    parse_fields, split_messages, split_messages_hinted,
+    DecodedMessage, DecodedValue, EnvelopePayload, F32Bits, F64Bits, Hint, Message, RawField,
+    RawMessage, RawValue, ResultValue, WireHints, decode, encode_fields, parse_fields,
 };
 use proptest::prelude::*;
 
@@ -458,111 +457,6 @@ fn schema_examples_round_trip() {
         }
     }
     assert_eq!(checked, 45);
-}
-
-/// The Floats, Doubles and Results' codes among `fields`, by field number.
-fn numbers_in(fields: &[RawField]) -> Vec<(u32, RawValue)> {
-    fields
-        .iter()
-        .filter_map(|f| match &f.value {
-            RawValue::F32(_) | RawValue::F64(_) => Some((f.num, f.value.clone())),
-            RawValue::Result(r) => Some((f.num, RawValue::Varint(r.code as u64))),
-            _ => None,
-        })
-        .collect()
-}
-
-/// The inner message of an envelope of the set, its payload parsed under the generated hints for the
-/// inner type its type field names.
-fn envelope_inner(set: &SchemaSet, raw: &RawMessage) -> Option<RawMessage> {
-    let env = set.message_by_id(raw.type_id)?.envelope.as_ref()?;
-    let type_id = raw
-        .field(env.type_field)
-        .and_then(|f| f.value.as_int())
-        .and_then(|v| u32::try_from(v).ok())?;
-    let payload = raw.field(env.payload_field)?.value.as_bytes()?;
-    let fields = EnvelopePayload(payload.clone())
-        .parse_hinted(type_id, &HINTS)
-        .expect("the payload parses under the hints");
-    Some(RawMessage { type_id, fields })
-}
-
-/// Redaction splits a payload under the set's hints, and parses an envelope's payload under them
-/// for the inner type its type field names. The top-level mockups, and every inner type's inside
-/// each envelope that carries it, are all kept. Their Floats, Doubles and Results' codes stay
-/// unchanged, inner ones included.
-#[test]
-fn redaction_keeps_floats_and_results() {
-    let set = set();
-    let mut messages: Vec<RawMessage> = set
-        .messages()
-        .filter(|m| matches!(m.role, MessageRole::TopLevel(_)) && m.envelope.is_none())
-        .map(|m| fitted(set, m, None))
-        .collect();
-    for inner in set
-        .messages()
-        .filter(|m| matches!(m.role, MessageRole::Inner(_)))
-    {
-        for envelope in carriers(set, &inner.name) {
-            messages.push(fitted(set, envelope, Some(&inner.name)));
-        }
-    }
-    assert_eq!(messages.len(), 427);
-    let mut payload = Vec::new();
-    for raw in &messages {
-        raw.encode_into(&mut payload).expect("encodes");
-    }
-    let unhinted_failures = split_messages(payload.clone())
-        .filter(|item| item.message.is_err())
-        .count();
-    assert_eq!(unhinted_failures, 31);
-    let atlas = messages
-        .iter()
-        .find(|raw| envelope_inner(set, raw).is_some_and(|inner| inner.type_id == 0x0354_E120))
-        .expect("SD_ATLAS_JOIN in an envelope");
-    let env = set
-        .message_by_id(atlas.type_id)
-        .and_then(|m| m.envelope.as_ref())
-        .expect("an envelope");
-    let atlas_payload = atlas
-        .field(env.payload_field)
-        .and_then(|f| f.value.as_bytes())
-        .expect("a payload");
-    assert!(parse_fields(atlas_payload).is_err());
-
-    let mut pseudonyms = Pseudonyms::new();
-    let (out, report) = Redactor::apply_payload(set, payload, &mut pseudonyms);
-    assert_eq!(report.dropped_bytes, 0, "{:?}", report.notes);
-    let back: Vec<RawMessage> = split_messages_hinted(out, &HINTS)
-        .map(|item| item.message.expect("parses"))
-        .collect();
-    assert_eq!(back.len(), messages.len());
-    let (mut kept, mut inner_kept) = (0, 0);
-    for (before, after) in messages.iter().zip(&back) {
-        assert_eq!(before.type_id, after.type_id);
-        let numbers = numbers_in(&before.fields);
-        assert_eq!(
-            numbers,
-            numbers_in(&after.fields),
-            "0x{:08X}",
-            before.type_id
-        );
-        kept += numbers.len();
-        if let Some(inner) = envelope_inner(set, before) {
-            let again = envelope_inner(set, after).expect("still an envelope");
-            assert_eq!(inner.type_id, again.type_id);
-            let numbers = numbers_in(&inner.fields);
-            assert_eq!(
-                numbers,
-                numbers_in(&again.fields),
-                "0x{:08X}",
-                inner.type_id
-            );
-            inner_kept += numbers.len();
-        }
-    }
-    // 60 Floats, 13 Doubles and 17 Results at the top level; inside the envelopes, SD_ATLAS_JOIN's Float.
-    assert_eq!((kept, inner_kept), (90, 1));
 }
 
 /// The generated `net_events` module holds the set's 439 events, their components and parameter lists.

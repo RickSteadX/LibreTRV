@@ -1,4 +1,4 @@
-//! The wire ids of the components trvd, libretrv-client and libretrv-tools name, in one place.
+//! The wire ids of the components trvd and libretrv-client name, in one place.
 
 /// The player entity's own sections (entity kind 0; type 0 is not a registered component, and
 /// other kinds have their own): type 0 is an entity's reflected fields.

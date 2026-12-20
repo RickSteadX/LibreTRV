@@ -197,9 +197,7 @@ pub enum StartupError {
         error: String,
     },
     /// The hub entry file could not be read.
-    #[error(
-        "world.entry_content: {0}; write it again with trvcap world-entry --without-own-entity"
-    )]
+    #[error("world.entry_content: {0}; replace it with a valid trv-world-entry/2 file")]
     EntryContent(#[source] CapturedError),
     /// The hub entry file does not make a hub entry with the player builder: a
     /// `trv-world-entry/1` file, which carries its owner's whole profile, or an own line
@@ -218,12 +216,10 @@ pub enum StartupError {
     #[error("the player builder: {0}")]
     PlayerBuilder(String),
     /// The base stats file could not be used.
-    #[error("world.base_stats: {0}; write it again with trvcap base-stats, or remove the key")]
+    #[error("world.base_stats: {0}; replace the file, or remove the key")]
     BaseStats(#[source] BaseStatsError),
     /// The starter cornerstone file could not be used.
-    #[error(
-        "world.starter_cornerstone: {0}; write it again with trvcap cornerstone, or remove the key"
-    )]
+    #[error("world.starter_cornerstone: {0}; replace the file, or remove the key")]
     StarterCornerstone(String),
     /// The install's environment blueprints could not be read for the adventure worlds.
     #[error("the adventure worlds' decorations: {0}")]
@@ -242,7 +238,7 @@ pub enum StartupError {
     #[error("world.store: {0}")]
     Store(String),
     /// The captured map-column file could not be used.
-    #[error("world.map_columns: {0}; write it again with trvcap map-columns, or remove the key")]
+    #[error("world.map_columns: {0}; replace the file, or remove the key")]
     MapColumns(#[source] CapturedColumnsError),
     /// The geode hub's entry or map-column file could not be used.
     #[error("world.geode_hub: {0}")]
@@ -1316,8 +1312,7 @@ fn content_mode_warnings(key: &str, path: &Path, holds: &str) -> Vec<String> {
     let mut warnings = Vec::new();
     if let Some(mode) = mode(path) {
         warnings.push(format!(
-            "{key} {}: mode {mode:03o}, group or others can read it, and {holds} (trvcap \
-             writes it 0600)",
+            "{key} {}: mode {mode:03o}, group or others can read it, and {holds} (keep it 0600)",
             path.display()
         ));
     }
@@ -1327,8 +1322,7 @@ fn content_mode_warnings(key: &str, path: &Path, holds: &str) -> Vec<String> {
     };
     if let Some(mode) = mode(dir) {
         warnings.push(format!(
-            "{key} {}: its directory has mode {mode:03o}, group or others can open it (trvcap \
-             makes it 0700)",
+            "{key} {}: its directory has mode {mode:03o}, group or others can open it (keep it 0700)",
             path.display()
         ));
     }

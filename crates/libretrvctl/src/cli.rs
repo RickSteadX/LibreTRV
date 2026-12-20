@@ -712,7 +712,7 @@ pub enum CollectionCommand {
 /// `cornerstone` verbs.
 #[derive(Debug, Subcommand)]
 pub enum CornerstoneCommand {
-    /// Save a trv-cornerstone/1 file (trvcap cornerstone) as a new revision of a player's
+    /// Save a trv-cornerstone/1 file  as a new revision of a player's
     /// slot, which is built the next time the slot is claimed. Refused while that slot's
     /// cornerstone is placed in a world. trvctl reads the file and sends its text.
     Import {

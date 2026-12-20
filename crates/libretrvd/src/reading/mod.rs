@@ -1,5 +1,5 @@
 //! How trvd's own clients read the messages trvd sends: the puppets (the `world::puppets`
-//! module) and the tests, trvd's and libretrv-tools'.
+//! module) and the tests.
 
 use libretrv_codec::generated::exe_103_457 as wire;
 use libretrv_codec::{Message, RawMessage};
@@ -93,8 +93,7 @@ pub fn parse_world_assignment(message: &RawMessage) -> Option<WorldAssignment> {
 
 // The world login
 
-/// The entity a `WORLD_LOCAL_PLAYER_LOADED` names, for test clients and tools (trvd's tests,
-/// trvcap's): field 0, a non-zero wire-3 varint.
+/// The entity a `WORLD_LOCAL_PLAYER_LOADED` names, for test clients and tools: field 0, a non-zero wire-3 varint.
 #[must_use]
 pub fn parse_local_player_loaded(message: &RawMessage) -> Option<u64> {
     wire::WorldLocalPlayerLoaded::from_raw(message)

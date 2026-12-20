@@ -1,6 +1,6 @@
-//! The profanity filter's word list (data/word_list.yaml). The official AS sends it at every
-//! login as `NM_WORD_LIST {0: list, 1: language}`. The client's Settings > Social > Profanity
-//! Filter replaces its words with `******` in chat (`FUN_14020c250` parses it per language,
+//! The profanity filter's word list (data/word_list.yaml). trvd sends it at every login as
+//! `NM_WORD_LIST {0: list, 1: language}`. The client's Settings > Social > Profanity Filter
+//! replaces its words with `******` in chat (`FUN_14020c250` parses it per language,
 //! `FUN_14020b9b0` filters).
 
 use std::sync::LazyLock;
@@ -60,7 +60,7 @@ impl WordList {
         ]
     }
 
-    /// `NM_WORD_LIST` field 0: the lists in the captured layout.
+    /// `NM_WORD_LIST` field 0: the five lists in the client's layout.
     #[must_use]
     pub fn encode(&self) -> Vec<u8> {
         let mut out = Vec::new();
@@ -129,23 +129,58 @@ fn parts(name: &str) -> Vec<String> {
 
 #[cfg(test)]
 mod tests {
-    use sha2::{Digest, Sha256};
-
     use super::*;
 
-    /// The encoded lists are the captured `NM_WORD_LIST` field 0, byte for byte (its length and
-    /// digest). Names made of a listed word or holding a staff tag are refused. Plain ones, and
-    /// words that only hold a short listed word, are not.
-    #[test]
-    fn list_encodes_as_captured() {
-        let list = WordList::builtin();
-        let bytes = list.encode();
-        assert_eq!(bytes.len(), 1180);
-        let digest = hex::encode(Sha256::digest(&bytes));
-        assert!(digest.starts_with("0816fd4cd934c1a8"), "{digest}");
-        assert_eq!(list.language, "en");
-        assert_eq!(list.lists().map(<[String]>::len), [70, 53, 6, 3, 8]);
+    fn list_of(whole: &[&str]) -> WordList {
+        WordList {
+            language: "en".to_owned(),
+            whole: whole.iter().map(|word| (*word).to_owned()).collect(),
+            inside: Vec::new(),
+            starts: Vec::new(),
+            ends: Vec::new(),
+            reserved: Vec::new(),
+        }
+    }
 
+    /// Each list is a tagged field (0x3E, then 128 more per list) holding a count and its words;
+    /// a 0x1E closes the five.
+    #[test]
+    fn encodes_in_the_client_layout() {
+        let bytes = list_of(&["ab"]).encode();
+        assert_eq!(
+            bytes,
+            [
+                0x3E, 0x18, 0, 0x04, 0x02, b'a', b'b', 8, //
+                0xBE, 0x01, 0x08, 0, 8, //
+                0xBE, 0x02, 0x08, 0, 8, //
+                0xBE, 0x03, 0x08, 0, 8, //
+                0xBE, 0x04, 0x08, 0, 8, //
+                0x1E,
+            ]
+        );
+    }
+
+    /// The built-in lists read, each sorted without repeats, in plain ASCII.
+    #[test]
+    fn builtin_lists_are_sorted() {
+        let list = WordList::builtin();
+        assert_eq!(list.language, "en");
+        for words in &list.lists()[..4] {
+            assert!(!words.is_empty());
+            assert!(words.windows(2).all(|pair| pair[0] < pair[1]), "{words:?}");
+            assert!(
+                words
+                    .iter()
+                    .all(|word| word.bytes().all(|b| b.is_ascii_lowercase()))
+            );
+        }
+    }
+
+    /// Names made of a listed word or holding a staff tag are refused. Plain ones, and words that
+    /// only hold a short listed word, are not.
+    #[test]
+    fn refuses_listed_names() {
+        let list = WordList::builtin();
         let refused = |name: &str| list.refuses_name(name);
         let whole = &list.whole[0];
         let tag = &list.reserved[0];
@@ -165,6 +200,7 @@ mod tests {
             "Peacock",
             "Grape",
             "Dracolyte7",
+            "Therapist",
         ] {
             assert!(!refused(name), "{name}");
         }

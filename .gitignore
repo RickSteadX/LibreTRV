@@ -1,24 +1,11 @@
-# Copy of the Steam/Glyph install: game assets and account files (GlyphClient.cfg, Logs/). Never commit.
+# Copy of the game install: game assets and account files. Never commit.
 /Trove/
 
-# Key material, captures and anything holding account identifiers or tickets
+# Key material
 /secrets/
-/captures/raw/
-/captures/sessions/
-/captures/golden/
-# Third-party code studied in place
-/captures/source_py/
-*.pcap
-*.pcapng
-# trvcap session files: the unredacted ones hold the Glyph ticket; redacted ones are reviewed before any commit
-*.session.jsonl
-ss.log
-GlyphClient.cfg
-Trove.cfg
-GlyphClient.*.log
 
 # ./libretrv's server folder: configuration, database, keys, the kit, imported game files and
-# captured content. Never commit.
+# content. Never commit.
 /server/
 
 # Local runtime state

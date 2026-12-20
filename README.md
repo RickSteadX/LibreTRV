@@ -1,8 +1,11 @@
 # LibreTRV
 
-LibreTRV is a private game server for the TRV PC client. The unmodified Steam/Glyph client logs in to it
-through redirected AuthServer names. It is meant for a few players on one Linux host. It ships no game assets: it
-reads the content it needs from your own game install, read-only.
+LibreTRV is an unofficial private game server for the TRV PC client. Players start the unmodified client from
+a launch kit and log in through the game's own login window. It is meant for a few players on one Linux host. It
+ships no game assets: it reads the content it needs from your own game install, read-only.
+
+LibreTRV is not affiliated with or endorsed by Gamigo or Trion Worlds. Trove and Glyph are trademarks of their
+owners.
 
 ## Status
 
@@ -11,8 +14,6 @@ the hub, adventure worlds of every tier, the Sky Realm, dungeons, the Shadow Tow
 caves, the Shores of the Everdark, the Drowned World and the Cursed Skylands.
 [deploy/trvd.example.yaml](deploy/trvd.example.yaml) lists which of them are on by default.
 
-Where a capture or the client's code shows what the official server does, trvd does the same.
-
 ## Programs
 
 | Binary | Crate | What it does |
@@ -20,12 +21,9 @@ Where a capture or the client's code shows what the official server does, trvd d
 | `trvd` | `libretrvd` | The server: AuthServer, world instances and the admin socket |
 | `trvctl` | `libretrvctl` | Admin CLI over trvd's admin socket: accounts, worlds, items, telemetry, audit log |
 | `trv-admin-gui` | `libretrv-admin-gui` | Local web page for the same admin methods |
-| `trvcap` | `libretrv-tools` | Capture tooling: decryption, redaction, decoding and content cuts for trvd |
-| `trv-hc` | `libretrv-hc` | Headless test client for trvd; never talks to official servers |
-| `trv-bench` | `libretrv-bench` | Load benchmark with simulated players |
 
 The other crates under `crates/` are libraries: the frame and message layers, the protocol schema and its code
-generator, content loaders, the world simulation and SQLite storage.
+generator, content loaders, the world simulation, SQLite storage and the headless client the tests drive.
 
 ## Install
 
@@ -39,7 +37,7 @@ git clone https://github.com/RickSteadX/LibreTRV.git LibreTRV && cd LibreTRV
 
 [deploy/INSTALL.md](deploy/INSTALL.md) explains the three steps, a separate proxy server for the public address
 (`./libretrv proxy`) and troubleshooting. [deploy/system-service.md](deploy/system-service.md) sets trvd up by
-hand as a hardened systemd service instead, and [dns/README.md](dns/README.md) covers redirecting a Glyph client.
+hand as a hardened systemd service instead.
 
 ## Configuration
 

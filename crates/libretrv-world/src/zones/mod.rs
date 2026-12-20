@@ -1,4 +1,4 @@
-//! The zone layout of a world as the client computes it from `WORLD_DATA`, ported bit for bit.
+//! The zone layout of a world, computed from `WORLD_DATA` with the same results as the client.
 
 mod hex;
 mod rng;

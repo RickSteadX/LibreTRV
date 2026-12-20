@@ -1,5 +1,4 @@
-//! Captured world-entry content end to end. A shared entry file in the format `trvcap
-//! world-entry --without-own-entity` writes (`trv-world-entry/2`) is loaded into trvd with
+//! World-entry content end to end. A shared entry file (`trv-world-entry/2`) is loaded into trvd with
 //! players it builds. It reaches a client through a real world login with trvd's world id,
 //! entity id and account id put in. The player's own entity is built into it.
 

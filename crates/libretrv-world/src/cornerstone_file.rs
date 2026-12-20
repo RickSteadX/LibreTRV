@@ -1,6 +1,6 @@
 //! Cornerstone files, `trv-cornerstone/1`: a build in a lot's own frame ([`LOT_DIMS`]: facing 0,
-//! the floor at y [`BAND_BELOW`]) and the objects standing in it. `trvcap cornerstone` cuts it
-//! from a claim of a capture, for trvd to import into a slot.
+//! the floor at y [`BAND_BELOW`]) and the objects standing in it, for trvd to
+//! import into a slot.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{self, Write};

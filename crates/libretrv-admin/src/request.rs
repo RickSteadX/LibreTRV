@@ -677,8 +677,7 @@ pub enum Request {
     /// them; returns [`PlayerWhereabouts`](crate::results::PlayerWhereabouts).
     #[serde(rename = "player.where")]
     PlayerWhere(AccountParams),
-    /// `cornerstone.import`: trvd reads the text of a `trv-cornerstone/1` file (`trvcap
-    /// cornerstone`) and saves it as a new revision of an account's cornerstone slot, which is
+    /// `cornerstone.import`: trvd reads the text of a `trv-cornerstone/1` file and saves it as a new revision of an account's cornerstone slot, which is
     /// built the next time the slot is claimed.
     #[serde(rename = "cornerstone.import")]
     CornerstoneImport(CornerstoneImportParams),

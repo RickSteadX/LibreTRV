@@ -1,5 +1,4 @@
-//! The privacy marks of schema set p1-103-455, with which trvcap redacts the October captures
-//! (S1 capture).
+//! The privacy marks of schema set p1-103-455.
 
 use std::path::PathBuf;
 

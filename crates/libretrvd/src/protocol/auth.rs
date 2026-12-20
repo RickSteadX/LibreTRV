@@ -376,9 +376,8 @@ pub fn login_locked(connection: u64) -> RawMessage {
 }
 
 /// The profanity filter's words: `NET_NM` carrying `NM_WORD_LIST {0: the five lists, 1: "en"}`, in
-/// a frame of its own after the social list. It was seen in every official login, the same 1,180
-/// bytes (`libretrv_world::words`). It is filed under `language`, the client's (`SD_SET_LANGUAGE`,
-/// which the official list followed by about 280 ms, seen na).
+/// a frame of its own after the social list (`libretrv_world::words`). It is filed under
+/// `language`, the client's (`SD_SET_LANGUAGE`).
 #[must_use]
 pub fn word_list(connection: u64, language: &str) -> RawMessage {
     static ENCODED: std::sync::LazyLock<Vec<u8>> =

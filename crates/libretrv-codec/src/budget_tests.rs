@@ -27,7 +27,7 @@ use crate::raw::{
     split_messages_hinted_with, split_messages_with,
 };
 use crate::typed::{EnvelopePayload, FieldSet, Message, TypedError};
-use crate::{Pseudonyms, Redactor, decode, decode_with};
+use crate::{decode, decode_with};
 use gen_fixture::{Box as Envelope, BoxInner, Everything, Point};
 
 // fixtures
@@ -385,19 +385,6 @@ fn walk_value(value: &RawValue, budget: &mut FieldBudget) -> usize {
     }
 }
 
-/// The top-level fields whose slots fit `max_fields`, as the decoder and the redactor keep them.
-fn kept(fields: &[RawField], max_fields: usize) -> usize {
-    let mut total = 0usize;
-    fields
-        .iter()
-        .map(RawField::slots)
-        .take_while(|slots| {
-            total = total.saturating_add(*slots);
-            total <= max_fields
-        })
-        .sum()
-}
-
 // properties
 
 proptest! {
@@ -720,58 +707,4 @@ proptest! {
         }
     }
 
-    /// The learning pass alone parses within `max_fields`, the top level it keeps included: what it
-    /// reads below the top level fits in the room the kept top level leaves.
-    #[test]
-    fn learning_stays_within_the_limits(
-        (everything, _, _) in everything(),
-        body in proptest::collection::vec((0u32..40, tree()), 0..30),
-        extra in top_level(),
-        limits in limits(),
-    ) {
-        // The pass descends into AUTH_SESSION_DATA's body (an envelope payload) and into EVERYTHING's
-        // points (nested structs).
-        let mut fields = vec![
-            RawField::nested(1, &to_fields(&body)),
-            RawField::uint(2, u64::from(p1::SdLoginFollowup::TYPE_ID)),
-        ];
-        fields.extend(to_fields(&extra));
-        let session = RawMessage { type_id: p1::AuthSessionData::TYPE_ID, fields };
-        for (set, raw) in [(p1_set(), &session), (fixture_set(), &everything)] {
-            let mut pseudonyms = Pseudonyms::new();
-            let ((), allocated) =
-                counted(|| Redactor::learn_with_limits(set, raw, &mut pseudonyms, limits));
-            let kept = kept(&raw.fields, limits.max_fields);
-            prop_assert!(kept + allocated <= limits.max_fields, "{} kept, {} slots", kept, allocated);
-        }
-    }
-
-    /// Redaction allocates at most three times `max_fields` slots per message: what each of its two
-    /// passes parses, and the rewritten copies. Its output still parses. A redaction no limit stopped
-    /// (no note names a parse limit) equals the unlimited one, report included.
-    #[test]
-    fn redaction_stays_within_the_limits(
-        index in any::<prop::sample::Index>(),
-        nodes in top_level(),
-        limits in limits(),
-    ) {
-        let set = p1_set();
-        let ids: Vec<u32> = set.types().map(|t| t.id).collect();
-        let raw = RawMessage { type_id: ids[index.index(ids.len())], fields: to_fields(&nodes) };
-        let mut pseudonyms = Pseudonyms::new();
-        let ((clean, report), allocated) =
-            counted(|| Redactor::apply_with_limits(set, &raw, &mut pseudonyms, limits));
-        prop_assert!(allocated <= limits.max_fields.saturating_mul(3), "{} slots", allocated);
-        prop_assert!(clean.slots() <= limits.max_fields);
-        if raw.slots() > limits.max_fields {
-            prop_assert!(report.dropped_bytes > 0);
-        }
-        if !report.notes.iter().any(|n| n.contains("parse limit")) {
-            let (full, full_report) = Redactor::apply_with_report(set, &raw, &mut Pseudonyms::new());
-            prop_assert_eq!(&clean, &full);
-            prop_assert_eq!(&report, &full_report);
-        }
-        let bytes = clean.encode().expect("encodes");
-        prop_assert_eq!(RawMessage::parse(bytes).expect("redacted parses"), clean);
-    }
 }

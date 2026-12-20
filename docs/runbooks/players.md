@@ -1,9 +1,9 @@
-# Playing on a LibreTRV server (auth.mode libre)
+# Playing on a LibreTRV server
 
-A LibreTRV server with `auth.mode: libre` runs its own account service. You start TRV from the
-server's launch kit and log in through the game's usual login window; your first login signs you up.
-You do not need Glyph, a hosts-file redirect or administrator rights. Glyph stays installed for
-patching and for official play, and the kit does not touch it.
+A LibreTRV server runs its own account service. You start TRV from the server's launch kit and log
+in through the game's usual login window; your first login signs you up. The kit passes the
+server's address to the game on its command line. It changes no game file and no system setting,
+and needs no administrator rights.
 
 ## Players
 
@@ -80,9 +80,7 @@ everywhere.
 5. Accounts from before the switch keep their profiles: `trvctl account setup-code <account>`
    gives a one-use code that the player types in the box after a new username and password.
    `trvctl account password-reset <account>` gives the same kind of code for a forgotten
-   password (one day by default). Glyph tickets stop working once `auth.mode` is libre.
+   password (one day by default).
 
-Without the hosts block, a crash report from the game goes to Trion's crash server
-(`debug.triongames.com`), with the LibreTRV account id as its user id (`FUN_140447d90`). A
-player who minds can keep that one name in the hosts file. Starting the retail exe, with its
-anti-cheat, from the kit rather than from Glyph is not yet checked on a real Windows machine.
+A crash report from the game still goes to the game's own crash server, with the LibreTRV account
+id as its user id.

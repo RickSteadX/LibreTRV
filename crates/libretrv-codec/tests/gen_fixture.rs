@@ -23,8 +23,8 @@ use gen_fixture::{
 use libretrv_codec::bytes::Bytes;
 use libretrv_codec::schema::{ParamKind, SchemaSet};
 use libretrv_codec::{
-    Blob, DecodedValue, F32Bits, F64Bits, FieldSet, Hint, Message, Pseudonyms, RawField,
-    RawMessage, RawValue, Redactor, ResultValue, Secret, TypedError, WireHints, decode,
+    Blob, DecodedValue, F32Bits, F64Bits, FieldSet, Hint, Message, RawField, RawMessage, RawValue,
+    ResultValue, Secret, TypedError, WireHints, decode,
 };
 
 fn fixture_set() -> SchemaSet {
@@ -754,11 +754,10 @@ fn envelope_payloads_parse_with_hints() {
     );
 }
 
-/// Schema decoding and redaction read an envelope's payload as the inner type its type field names,
-/// under the set's hints. BOX_A's float and result decode with no anomaly and come out of redaction
-/// with their bits and code. Its secret text is replaced and nothing is dropped.
+/// Schema decoding reads an envelope's payload as the inner type its type field names, under the
+/// set's hints. BOX_A's float and result decode with no anomaly and keep their bits and code.
 #[test]
-fn decode_redact_envelope_floats() {
+fn decode_envelope_floats() {
     let set = fixture_set();
     let inner = BoxA {
         secret_text: "not-a-real-secret".into(),
@@ -786,11 +785,7 @@ fn decode_redact_envelope_floats() {
         Some(DecodedValue::Result { code: 4, .. })
     ));
 
-    let mut pseudonyms = Pseudonyms::new();
-    let (clean, report) = Redactor::apply_with_report(&set, &raw, &mut pseudonyms);
-    assert_eq!(report.dropped_bytes, 0, "{:?}", report.notes);
-    assert_eq!(report.replaced, 1, "{:?}", report.notes);
-    let back = match Envelope::from_raw(&clean)
+    let back = match Envelope::from_raw(&raw)
         .expect("decodes")
         .inner()
         .expect("decodes")
@@ -799,7 +794,6 @@ fn decode_redact_envelope_floats() {
         other => panic!("{:?}", other.type_id()),
     };
     assert_eq!((&back.status, back.ratio), (&inner.status, inner.ratio));
-    assert_ne!(back.secret_text.expose(), inner.secret_text.expose());
 }
 
 /// The `net_events` module: a constant per name, the component by name, and the signatures of

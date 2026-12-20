@@ -20,10 +20,10 @@ For example, with a Steam install, the archive's zip and the rest in your home:
 `./libretrv import` brings in everything trvd reads apart from the code. It takes folders and zips and recognises each kind by its contents:
 
 - The game install (its `Games/Trove/Live` folder, or the `Trove` folder above it), or a pack from `trvd content-pack`. Required. It is linked, not copied; `--copy` copies it.
-- The hub entry, a `trv-world-entry/2` file that trvcap cut from a capture. Required. The map columns of the same capture go with it, as do the base stats, the starter hut's cornerstone file and the geode hub's entry.
+- The hub entry, a `trv-world-entry/2` file from your content folder. Required. Map columns of the same world go with it, as do the base stats, the starter hut's cornerstone file and the geode hub's entry.
 - The dungeon archive (trove-dungeon-archive's `v2.06/blueprints/poi`, or the repository's zip), the dungeons folder, lairs and props.
 
-Everything lands in `server/content/`, which git ignores, and `server/libretrv.state` records what was chosen. When a folder holds several files of one kind, the newest wins and import lists the others. For world entries and map columns, "newest" means the newest capture, then the newest cut. To use another file, import it on its own. Running import again is safe.
+Everything lands in `server/content/`, which git ignores, and `server/libretrv.state` records what was chosen. When a folder holds several files of one kind, the newest wins and import lists the others. For world entries and map columns, "newest" means the newest recording, then the newest file. To use another file, import it on its own. Running import again is safe.
 
 `./libretrv run` builds trvd and trvctl in release (the first build takes a few minutes), then:
 

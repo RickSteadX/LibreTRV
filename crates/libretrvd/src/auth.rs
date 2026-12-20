@@ -21,7 +21,7 @@
 //!   AUTH_LOGOUT {0: reason}                 ->   the session ends cleanly
 //! ```
 //!
-//! In glyph mode (`auth.mode`, the default) the ticket is read for its account id only. A refusal
+//! In glyph mode (`auth.mode: glyph`, for tests) the ticket is read for its account id only. A refusal
 //! closes the connection without a reply (PROVISIONAL: S1 shows no refusal). In libre mode only a
 //! ticket that trvd signed logs in. Its signature, its row in the store and the account are checked
 //! (`crate::identity::tickets`). The row is checked as live, issued to that account and, with

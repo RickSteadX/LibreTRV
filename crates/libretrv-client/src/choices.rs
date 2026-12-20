@@ -898,7 +898,7 @@ pub const MOVEMENT_UPDATE: &str = "MovementUpdate";
 pub const MOVEMENT_UPDATE_CONSTANT: u32 = 28;
 
 /// The interval of the real client's `MovementUpdate`: every 0.205 s (median), about 5 Hz, moving
-/// or not. This client sends one per [`crate::Session::send_movement`] call; `trv-hc walk` calls
+/// or not. This client sends one per [`crate::Session::send_movement`] call; a walk calls
 /// it at this interval while it walks.
 pub const MOVEMENT_INTERVAL: Duration = Duration::from_millis(205);
 
@@ -1249,7 +1249,7 @@ pub const RECEIVE_ITEM_RPC_FROM_CLIENT: &str = "ReceiveItemRPCFromClient";
 /// ice mage's `SetProjectileOrigin`).
 pub const ABILITY_BAR_CONTAINER: u32 = 202;
 
-/// One parameter of a `NetEventParams` blob (`blobs.yaml`): the codec trvd and libretrv-tools
+/// One parameter of a `NetEventParams` blob (`blobs.yaml`): the codec trvd and libretrv-client
 /// use too, [`libretrv_codec::netevent`], with its limits. A text is a
 /// [`libretrv_codec::Secret`], which `Debug` never shows.
 pub use libretrv_codec::netevent::Param as NetParam;

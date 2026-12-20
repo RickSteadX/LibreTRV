@@ -1,6 +1,5 @@
-# Cut of the exe-103-457 seeds (read from the exe by the protocol map's pipeline) to what
-# crates/libretrv-schema/tests/exe_103_457.rs checks. Full seeds, with addresses and directions:
-# git show 4ed5f73e:protocol/seeds/exe-103-457/messages.json (and netevents.json).
+# The exe-103-457 field and event kinds, read from the exe, that
+# crates/libretrv-schema/tests/exe_103_457.rs checks.
 # A type line: its id, then num:kind for each field, the exe's kind.
 # An event line: name | its handlers' parameter lists | its senders' | its handlers' owner
 # component wire ids. Lists split by " / ", words by ";"; () is an empty list, - none.

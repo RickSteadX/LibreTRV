@@ -1,6 +1,6 @@
 [package]
 name = "libretrvctl"
-description = "Admin CLI for trvd: import arm/apply, world and protected-area management, account allow-list, audit log"
+description = "Admin CLI for trvd: accounts and invites, world and protected-area management, audit log"
 version.workspace = true
 edition.workspace = true
 publish.workspace = true

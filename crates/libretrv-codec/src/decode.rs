@@ -9,7 +9,7 @@ use serde::ser::{SerializeMap, SerializeStruct};
 use serde::{Serialize, Serializer};
 
 use crate::limits::{FieldBudget, ParseLimits};
-use crate::raw::{self, RawField, RawMessage, RawValue};
+use crate::raw::{self, Hint, RawField, RawMessage, RawValue, WireHints};
 use crate::secret::Secret;
 use crate::wire::wires;
 
@@ -1486,5 +1486,29 @@ impl Serialize for DecodedMessage {
         s.serialize_field("unknown", &self.unknown)?;
         s.serialize_field("anomalies", &self.anomalies)?;
         s.end()
+    }
+}
+
+/// A schema set's own hints, the ones its generated `HINTS` table holds. A field of a type is a
+/// Float or a Result where a type with that id names it `f32` or `result`. The same holds for a
+/// list of them ([`FieldKind::hinted`]). libretrv-schema makes the types that share an id agree on
+/// the fields they both name. So the first that names the field answers: the top-level type, else
+/// an inner type.
+impl WireHints for SchemaSet {
+    fn kind(&self, type_id: u32, field: u32) -> Option<Hint> {
+        // The top-level type with the id, else the first inner type; the other inner types with the
+        // id only when that one does not name the field.
+        let first = self.embedded_message(type_id)?;
+        let fd = first.field(field).or_else(|| {
+            self.inner_types()
+                .filter(|t| t.id == type_id)
+                .filter_map(|t| self.message(&t.name))
+                .find_map(|def| def.field(field))
+        })?;
+        match fd.kind.hinted()? {
+            FieldKind::F32 => Some(Hint::Float),
+            FieldKind::Result => Some(Hint::Result),
+            _ => None,
+        }
     }
 }

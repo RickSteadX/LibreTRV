@@ -115,17 +115,13 @@ Start from Raspberry Pi OS Lite 64-bit or another small distribution, then follo
 - On the potato, install `deploy/potato/wg0.conf`. It sets MTU 1380 and a keepalive every 25 s for the hotspot's NAT,
   and routes only trvd's replies through the tunnel (packets from 10.66.0.2 go to routing table 200). When the potato
   moves to another wifi, WireGuard follows it without dropping the players.
-- Players run `redirect.bat on <VPS address>` (or `tools/redirect.sh on <VPS address>`) and nothing else.
+- Players use the launch kit, with the VPS address as the server's address.
 
 Check it from outside with `nc -vz <VPS address> 6560`, and on the potato with `ss -tin 'sport = :6560'` (bbr, rtt).
 
 ## 5. Running it
 
 - Accept the captive portal before starting; the tunnel needs the internet. A drop of up to 3 minutes keeps the
-  players; a longer one ends their sessions, and they relaunch from Glyph.
+  players; a longer one ends their sessions, and they start again from the kit.
 - To watch the meter, read `vnstat` or `/sys/class/net/<wifi>/statistics/tx_bytes`; both count everything the
   potato sends.
-- To benchmark the potato itself, cross-build trv-bench too (`build-aarch64.sh SYSROOT pi4 -p libretrv-bench`),
-  copy it and trvd into one folder, and run `TRV_BENCH_BIN=<folder> tools/bench.sh potato --install /opt/trv/pack
-  --protocol /usr/local/share/trv/protocol` (`--split 1+1` on a dual-core). It wants 1 GiB of memory available and
-  2 GiB of disk free. `docs/runbooks/benchmark.md` explains the rest.

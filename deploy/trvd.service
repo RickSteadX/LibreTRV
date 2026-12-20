@@ -1,4 +1,4 @@
-# trvd.service: TRV private TRV server.
+# trvd.service: the TRV private server.
 #
 # Template: replace @INSTALL@ with the absolute path of the game install (its Games/Trove/Live
 # directory) and install the result, e.g.
@@ -7,7 +7,7 @@
 # Full procedure: deploy/system-service.md.
 
 [Unit]
-Description=TRV private TRV server (AS/lobby, world instances, import relay, admin socket)
+Description=TRV private server (AS/lobby, world instances, admin socket)
 After=network-online.target
 Wants=network-online.target
 
@@ -27,10 +27,9 @@ RestartSec=5s
 LimitNOFILE=65536
 
 # State and runtime directories, created by systemd and owned by trvd:trvd.
-# /var/lib/trvd holds trvd.db (and golden/, group trvd-admin, see tmpfiles.d/trvd.conf);
-# 0751 lets trvd-admin members reach golden/ without being able to list or read the database.
+# /var/lib/trvd holds trvd.db.
 StateDirectory=trvd
-StateDirectoryMode=0751
+StateDirectoryMode=0750
 RuntimeDirectory=trvd
 RuntimeDirectoryMode=0750
 UMask=0027
@@ -82,8 +81,7 @@ SystemCallArchitectures=native
 SystemCallErrorNumber=EPERM
 
 # Network policy (cgroup BPF, both directions): loopback and the LAN only. Add the WireGuard
-# subnet with a drop-in (deploy/system-service.md), and the official server addresses only while a
-# relay import is armed (deploy/relay-import.conf).
+# subnet with a drop-in (deploy/system-service.md).
 IPAddressAllow=127.0.0.0/8 10.0.1.0/24
 IPAddressDeny=any
 

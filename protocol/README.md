@@ -1,6 +1,6 @@
 # Protocol description
 
-This folder describes the TRV wire protocol per client build, in YAML. `libretrv-schema` loads and validates it (`Catalog::load("protocol")`), `crates/libretrv-codec/build.rs` turns it into Rust types (`libretrv_codec::generated`) at every build, and `libretrv-codec` decodes, redacts and encodes messages with it. `trvcap` (`crates/libretrv-tools`) uses it to decode, redact and compare captures.
+This folder describes the TRV wire protocol per client build, in YAML. `libretrv-schema` loads and validates it (`Catalog::load("protocol")`), `crates/libretrv-codec/build.rs` turns it into Rust types (`libretrv_codec::generated`) at every build, and `libretrv-codec` decodes and encodes messages with it.
 
 `libretrv-entity` reads `components/` when it is built, and checks every entity component body that trvd builds or reads against it. trvd uses it to build each player's entity and the view of that entity that other players get.
 
@@ -25,11 +25,9 @@ protocol/
     netevents.yaml                  optional: the net events of WORLD_NET_EVENT, by name
 ```
 
-The seeds, the component YAML and the `exe-103-457` set were read out of the client's exe by the protocol
-map's Ghidra pipeline, which lives outside this repository.
-`seeds/exe-103-457/kinds.txt` is the cut of its seeds that `crates/libretrv-schema/tests/exe_103_457.rs` checks
-the set against; the full seeds are `git show 4ed5f73e:protocol/seeds/exe-103-457/messages.json` (and
-`netevents.json`).
+The seeds, the component YAML and the `exe-103-457` set were read out of the client's exe with tools that live
+outside this repository. `seeds/exe-103-457/kinds.txt` holds the field and event kinds that
+`crates/libretrv-schema/tests/exe_103_457.rs` checks the set against.
 
 Keep mapping keys sorted by name and fields in ascending field number. Write type ids as `"0x"` plus eight hex digits, quoted (`"0x0609C1E0"`). Long notes go in quoted strings wrapped at about 120 columns (`>-` also loads). Together these keep `git diff` between two builds readable.
 
@@ -37,8 +35,7 @@ Keep mapping keys sorted by name and fields in ascending field number. Write typ
 
 Comments across the repository use a few short names:
 
-- S1 is one official session recorded with client build `STABLE-103-455-A-339046`. Its redacted cuts feed tests and
-  trvd's captured world-entry content.
+- S1 is the reference session of client build `STABLE-103-455-A-339046`, against which `p1-103-455` was checked.
 - P1, P2, P4 and P5 are the prior-art projects in [THIRD_PARTY_NOTICES.md](../THIRD_PARTY_NOTICES.md): P1 is
   NepoOwen/trove-network-client, P2 NepoOwen/rose-launcher, P4 AallynReed/BetterTroveTools and P5 Zheneq/EvoS.
 - `FUN_14...` names a function of the 103-457 client exe by its address, as Ghidra labels it.
@@ -87,7 +84,7 @@ framing:
 Three sets exist:
 
 - `p1-103-453` is prior art P1's view of the message layer.
-- `p1-103-455` is a copy of `p1-103-453`, corrected and extended from the S1 capture of STABLE-103-455-A-339046 as proposes: renamed and added types, observed field maps, signed world ids and privacy marks. The 103-455 profile names it, the captures of October 2026 record it, and `trvcap decode` and `opcodescan` read it with `--schema-set p1-103-455`.
+- `p1-103-455` is a copy of `p1-103-453`, corrected and extended from S1: renamed and added types, observed field maps, signed world ids and privacy marks. The 103-455 profile names it.
 - `exe-103-457` is the message layer of STABLE-103-457-A-339204 as its exe defines it. It holds every type the exe registers (411 top-level, 18 inner) with the field numbers and kinds read from `Trove_x64.exe` (`seeds/exe-103-457/`), the names, notes, examples and marks of `p1-103-455`, and the net events in `netevents.yaml`. The protocol map's `export_schema.py` wrote it, and its generated module is `libretrv_codec::generated::exe_103_457`. The 103-457 profile names it, and trvd and libretrv-client speak its generated types. trvd refuses a profile that names another set.
 
 The committed files of all three sets are kept compact: a field, net event or short mapping that fits goes on one flow line (`- {num: 0, name: unknown_0, kind: int, int: u32}`), and an entry with longer text stays in block style as in the examples below. Both styles load the same. `export_schema.py` writes block style, which is also fine to commit.
@@ -105,7 +102,7 @@ AUTH_LOGIN:
   provenance:
     source: "P1/src/utils/proto/type_names.hpp:21, label Login(auth); P1 encodes it"
     exe_hits: 2
-    verified_on: []         # build ids whose captures confirmed the entry
+    verified_on: []         # build ids on which a client confirmed the entry
   notes: ""
 ```
 
@@ -197,13 +194,11 @@ A `default` is the value the receiver takes for a field the message leaves out, 
 
 `sensitive` is `none`, `secret` (tickets, signatures, session tokens), `account_id` or `personal` (emails, player names). Generated `Debug` prints these as `<secret N bytes>`, `<account_id>` or `<personal N bytes>`. `libretrv_codec::decode` does the same in its text and JSON output.
 
-On a `struct` or `list` field the mark applies to every value inside. `decode` keeps the shape and masks each value, generated `Debug` prints one placeholder per value (`None` for an absent one), and the redactor treats each value as marked, as far as the value can carry the mark. Under `personal` the redactor rewrites text and bytes only (an integer only when it equals a known account id or token). Under `secret` or `account_id` a double, a float or a byte becomes 0 and a boolean stays.
+On a `struct` or `list` field the mark applies to every value inside. `decode` keeps the shape and masks each value, generated `Debug` prints one placeholder per value (`None` for an absent one).
 
-A list takes the marks its items can: `personal` on a list of strings, bytes, results or structs, `account_id` on a list of integers or strings, `secret` on a list of anything but booleans, bytes, floats and doubles. Marks inside a struct's type apply wherever that type travels. A struct whose id is not the type its field names is laid out by its id and masked with the strongest mark the named type carries. An `f32`, `f64` or `byte` takes no mark. A `result` takes `secret` or `personal`: the redactor rewrites its text and keeps its code, and `decode` and `Debug` hide both.
+A list takes the marks its items can: `personal` on a list of strings, bytes, results or structs, `account_id` on a list of integers or strings, `secret` on a list of anything but booleans, bytes, floats and doubles. Marks inside a struct's type apply wherever that type travels. A struct whose id is not the type its field names is laid out by its id and masked with the strongest mark the named type carries. An `f32`, `f64` or `byte` takes no mark. A `result` takes `secret` or `personal`: `decode` and `Debug` hide both its code and its text.
 
-`free_text: true` on a `personal` string says it is free text such as a chat line. The redactor replaces it where it is marked. It searches for copies elsewhere only when the text is 8 bytes or more, or more than one word, since a short line is often a common word that also occurs in asset paths. Personal text becomes an email pseudonym only when the whole text is one address; a chat line that holds an address becomes `player<k>`.
-
-`libretrv_codec::Redactor` replaces marked values in captures. Run `Redactor::learn` over every message of a capture first, then `Redactor::apply` on each (or `Redactor::apply_payload` on each segment payload, which also drops bytes that do not parse). That way a value seen unmarked before its marked occurrence is caught too.
+`free_text: true` on a `personal` string says it is free text such as a chat line.
 
 ### Envelopes
 
@@ -225,7 +220,7 @@ For each envelope the generator emits an `<Envelope>Inner` enum, `inner()` to de
 
 `blobs.yaml` describes layouts carried inside wire-6 fields (`NetEventParams`, `ReflectionBody`, ...). The message codec keeps blobs as bytes. `NetEventParams` has its own reader and writer, `libretrv_codec::netevent` (below), and libretrv-entity reads entity bodies against `components/`; the other layouts are for tools and later decoders. A blob may `wraps` another after a `transform` (`ZlibReflectionBody` is zlib around `ReflectionBody`).
 
-A layout may mark parts of itself that the codec knows how to find (`libretrv_codec::blob`), `personal` or `secret`. The one part so far is `entity_name`, an entity's name: in `p1-103-455`, `ReflectionBody` marks it personal, so another player's name inside the zlib entity of `WORLD_PLAYER_FULL_DATA` counts as marked. A blob that wraps another takes its marks. `decode` seals such a blob whole and keeps its parts for code that needs them. The redactor learns the parts, so it scrubs their copies elsewhere too. It overwrites them in place with the same length and compresses the stream again. A blob whose parts it cannot find is dropped.
+A layout may mark parts of itself that the codec knows how to find (`libretrv_codec::blob`), `personal` or `secret`. The one part so far is `entity_name`, an entity's name: in `p1-103-455`, `ReflectionBody` marks it personal, so another player's name inside the zlib entity of `WORLD_PLAYER_FULL_DATA` counts as marked. A blob that wraps another takes its marks. `decode` seals such a blob whole and keeps its parts for code that needs them.
 
 ```yaml
 ReflectionBody:
@@ -249,7 +244,7 @@ AddFavorite:
 
 Parameter kinds are `int`, `uint`, `uint_or_bool`, `bool`, `int64`, `string`, `float`, `double`, `vec3f`, `vec3i`, `quaternion`, `color4`, `matrix`, `result`, `list[int]`, `list[string]`, `list[int64]`, `list[int,string]` and `list[int,int64]`. A handler that reads through a helper lists fewer kinds than it reads, and `uint_or_bool` is a kind-1 read that does not tell the two apart, so the lists describe events and never refuse one. The generator emits a `net_events` module per set: `names` (one constant per event), `component(name)` and `SIGNATURES`, sorted by name; trvd takes its field-4 constants from `component` when it is built.
 
-`libretrv_codec::netevent` reads and writes the `NetEventParams` blob for trvd, libretrv-client and libretrv-tools: `[kind][value]` pairs with kinds 0, 1 and 3 to 12, kind 11 a list. A text is kept as a `Secret` that `Debug` never shows. One parameter carries no kind, the Result that `OnTransferItemResponse` sends second; `parse_params_as` reads it where a signature of `SIGNATURES` puts a `result`.
+`libretrv_codec::netevent` reads and writes the `NetEventParams` blob for trvd and libretrv-client: `[kind][value]` pairs with kinds 0, 1 and 3 to 12, kind 11 a list. A text is kept as a `Secret` that `Debug` never shows. One parameter carries no kind, the Result that `OnTransferItemResponse` sends second; `parse_params_as` reads it where a signature of `SIGNATURES` puts a `result`.
 
 ## What loading checks
 
@@ -274,12 +269,12 @@ Parameter kinds are `int`, `uint`, `uint_or_bool`, `bool`, `int64`, `string`, `f
 
 ## Provenance rules
 
-- Every type entry cites where its id comes from in `provenance.source`. `exe_hits` counts little-endian occurrences in `Trove_x64.exe` of STABLE-103-455-A-339046; in `exe-103-457`, the types `p1-103-455` does not name carry their 103-457 counts, which the 103-457 profile listed until it named this set. Every type of `exe-103-457` has its `provenance.exe` addresses from the exe seeds (`git show 4ed5f73e:protocol/seeds/exe-103-457/messages.json`).
-- `verified_on` stays empty until a capture of a build confirms the entry. Then add that build id. An empty `verified_on`, `notes` or `cite` may be left out; they default to empty.
+- Every type entry cites where its id comes from in `provenance.source`. `exe_hits` counts little-endian occurrences in `Trove_x64.exe` of STABLE-103-455-A-339046; in `exe-103-457`, the types `p1-103-455` does not name carry their 103-457 counts, which the 103-457 profile listed until it named this set. Every type of `exe-103-457` has its `provenance.exe` addresses from the exe.
+- `verified_on` stays empty until a client of a build confirms the entry. Then add that build id. An empty `verified_on`, `notes` or `cite` may be left out; they default to empty.
 - Mark a reading nobody states as inferred and a claim a review could not confirm as unverified, as the research notes do.
-- Examples and notes use fake values only: account 12345678, channel 123, `example.invalid` addresses, placeholder tickets. Never put a ticket, signature, account id, email, capture byte or key byte here. Profiles carry key and IV offsets and digests only.
+- Examples and notes use fake values only: account 12345678, channel 123, `example.invalid` addresses, placeholder tickets. Never put a ticket, signature, account id, email or key byte here. Profiles carry key and IV offsets and digests only.
 - Files derived from prior art say so in a header comment with repository, commit and license; see THIRD_PARTY_NOTICES.md.
-- `seeds/` is research input and is not edited. The p1 sets were converted from `seeds/p1-messages.yaml` once and are maintained by hand from now on; `exe-103-457` was written from the exe seeds (now `git show 4ed5f73e:protocol/seeds/exe-103-457/messages.json` and `netevents.json`; `seeds/exe-103-457/kinds.txt` keeps the kinds the tests check) and a copy of `p1-103-455` by the protocol map's `export_schema.py`.
+- `seeds/` is research input and is not edited. The p1 sets were converted from `seeds/p1-messages.yaml` once and are maintained by hand from now on; `exe-103-457` was written from the exe's message registry (`seeds/exe-103-457/kinds.txt` keeps the kinds the tests check) and a copy of `p1-103-455`.
 
 ## Commands
 
@@ -302,7 +297,7 @@ The install is read-only throughout. Run the commands against the `Live` folder 
    sha256sum "$LIVE/Trove_x64.exe" "$LIVE/xldr_Trove_GL_loader_x64.exe"
    ```
 
-2. Add a profile. Copy the newest profile, `profiles/STABLE-103-473-A-340151.yaml`, to `profiles/<BUILD>.yaml` and update `build`, `manifest_version`, `executables` and `version_check.value`. Keep `status: provisional`, and set the `status` of `version_check` and `framing` to `inferred` until a client or a capture of the build confirms them. Then raise the profile count in `catalog_loads` (`crates/libretrv-schema/tests/protocol.rs`) by one and name the build in its comment, and commit the profile with it: a clone without the profile falls back to an older one. A running trvd reads the profiles at start, so restart it.
+2. Add a profile. Copy the newest profile, `profiles/STABLE-103-473-A-340151.yaml`, to `profiles/<BUILD>.yaml` and update `build`, `manifest_version`, `executables` and `version_check.value`. Keep `status: provisional`, and set the `status` of `version_check` and `framing` to `inferred` until a client of the build confirms them. Then raise the profile count in `catalog_loads` (`crates/libretrv-schema/tests/protocol.rs`) by one and name the build in its comment, and commit the profile with it: a clone without the profile falls back to an older one. A running trvd reads the profiles at start, so restart it.
 
 3. Check the key and IV. `cargo test -p libretrv-codec --test keys` picks the profile whose `manifest_version` matches the install's `manifest.txt` and verifies both digests at the profile's offsets. It never prints key bytes.
 
@@ -312,58 +307,22 @@ The install is read-only throughout. Run the commands against the `Live` folder 
 
    A digest mismatch means the bytes moved or changed. Find them again with the method, then update `offset` (and `sha256`, if the bytes changed) in the profile.
 
-4. Capture one official session on the new build, with redirection off. It is a passive capture of the client's traffic; the capture tooling is not part of this repository. Process it in the same sitting: run the commands below from the session directory on the tmpfs (`$XDG_RUNTIME_DIR/trvcap/<session>/`), then delete the raw capture and the unredacted session file. `meta.yaml` is the session's `trv-capture-meta/1` record: the install's `Live` path, manifest version and exe digests (`crates/libretrv-tools/src/meta.rs`). Build trvcap first with `cargo build --release -p libretrv-tools`.
+4. Start the new client against a test trvd, from the launch kit. If the login stops at the handshake, the key, the IV or the version string moved: check steps 2 and 3 again.
 
-   ```sh
-   trvcap extract --pcap raw.pcap --meta meta.yaml --out session.jsonl
-   trvcap redact session.jsonl --out <session>.redacted.session.jsonl
-   ```
-
-   `extract` picks the profile by the manifest version and exe digest that `meta.yaml` recorded (`--profile <BUILD>` overrides it). It reads the key and IV from the install (`--install <Live folder>`), or from `--secrets <dir>` holding `framing-p1.yaml`. Its summary includes the S2 self-check: PASS when each AS connection starts with an `AUTH_HANDSHAKE`, shown with the version string it carries. Compare that string with `version_check.value`. A FAIL (exit 4) means the key and IV moved, or the client re-keyed with its optional RSA key exchange; report it before any further official session. Only the redacted file outlives the sitting.
-
-5. See what changed, from the redacted session.
-
-   ```sh
-   trvcap opcodescan <session>.redacted.session.jsonl
-   trvcap replay --offline <session>.redacted.session.jsonl
-   trvcap decode <session>.redacted.session.jsonl --type <NAME_OR_ID>
-   ```
-
-   `opcodescan` lists every type id with counts, directions, connection roles and sizes. It marks each one as named in the schema set, registered in the exe but unnamed (the profile's `exe_registry`), or unknown, and lists the schema types that never appeared. `replay --offline` re-encodes every message and re-seals every frame with test keys; it exits 5 on any difference. `decode` masks sensitive values and lists, per message, what does not fit the schema. `decode` and `opcodescan` read the session with the schema set it recorded at extract time, unless `--schema-set <name>` names another set under `schemas/`; both say which set they used. `decode` takes another set only for a redacted file, since an unredacted one is masked by the sensitivity marks of the set it was extracted with.
-
-6. Decide on the schema set. Type ids did not change between the builds compared so far (103-457 registers the ids of 103-455), so start from the current set, `exe-103-457`. Never edit a set in place: older builds and the captures keep their layouts. A new set comes one of two ways:
-
-   - From the exe, as `exe-103-457` did: re-import the new exe into the protocol map's Ghidra project and rerun the pipeline and its exporters (outside this repository) into new seeds and a new set (the 103-457 seeds are `git show 4ed5f73e:protocol/seeds/exe-103-457/messages.json` and `netevents.json`). The exporters were written for 103-457: `export_schema.py` names that build and set (`BUILD`, `SET_NAME`) and starts from `p1-103-455` (`--base`), so a new build adapts them first and starts from `exe-103-457`.
-   - From captures, as `p1-103-455` did: copy the current set and edit `types.yaml` and `messages/` from the capture analysis.
+5. Decide on the schema set. Type ids did not change between the builds compared so far (103-457 registers the ids of 103-455), so start from the current set, `exe-103-457`. Never edit a set in place: older builds keep their layouts. A new set comes from the new exe's message registry, read outside this repository.
 
    ```sh
    cp -r protocol/schemas/exe-103-457 protocol/schemas/<new-set>
    ```
 
-   Set `name:` in the new set's `schema.yaml` and the new profile's `schema_set`. Review the result:
-
-   ```sh
-   trvcap schemadiff --from protocol/schemas/exe-103-457 --to protocol/schemas/<new-set>
-   trvcap schemadiff --from protocol/profiles/STABLE-103-457-A-339204.yaml --to protocol/profiles/<BUILD>.yaml
-   ```
-
-   `schemadiff` lists type ids added, removed, renamed or renumbered and field changes per message. Sensitivity changes get a list of their own, since they decide what redaction hides. Between two profiles it also compares the digests, the key and IV locations and the exe registry. trvd (`protocol::SCHEMA_SET`) and libretrv-client (`choices::msgs`) speak only the generated types of `exe-103-457`, so a new set also means pointing them at its generated module.
+   Set `name:` in the new set's `schema.yaml` and the new profile's `schema_set`. trvd (`protocol::SCHEMA_SET`) and libretrv-client (`choices::msgs`) speak only the generated types of `exe-103-457`, so a new set also means pointing them at its generated module.
 
    When the profile's `schema_set` moves, also remove from its `exe_registry.unnamed` every id the new set names, since loading refuses a registry id that the profile's set names. For `p1-103-455` that was 25 ids, for `exe-103-457` all 359.
 
-   Then read the kept redacted session with the new set. Its raw data was purged in the sitting it was captured in, so this is the only way to check the set against the capture:
-
-   ```sh
-   trvcap opcodescan <session>.redacted.session.jsonl --schema-set <new-set>
-   trvcap decode <session>.redacted.session.jsonl --schema-set <new-set> --type <NAME_OR_ID>
-   ```
-
-   The session still records the set it was extracted with, and the output names both. `opcodescan` then marks every type the new set names as named, and `decode` lists what still does not fit.
-
-7. Test; the build regenerates the message types.
+6. Test; the build regenerates the message types.
 
    ```sh
    cargo test -p libretrv-schema -p libretrv-codec -p libretrv-proto-gen
    ```
 
-8. Once captures of the build confirm entries, add the build id to their `verified_on`, set `version_check.status` and `framing.status` to `confirmed`, and move the profile to `status: supported`.
+7. Once the client of the build confirms entries, add the build id to their `verified_on`, set `version_check.status` and `framing.status` to `confirmed`, and move the profile to `status: supported`.

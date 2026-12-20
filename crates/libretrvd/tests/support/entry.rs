@@ -1,4 +1,4 @@
-//! Synthetic hub entries: the lines of an entry file in the form `trvcap world-entry` writes
+//! Synthetic hub entries: the lines of an entry file in their file form
 //! them, players trvd builds into a shared entry file (`trv-world-entry/2`) with the
 //! synthetic builder, and a reader for the entity other players are shown.
 
@@ -42,7 +42,7 @@ pub fn marks_only_held_items(bytes: &[u8]) -> bool {
 }
 
 /// The `message` record of an entry file holding `message` in `phase`, `extra` added to it
-/// (substitutions, an own-entity marking), as `trvcap world-entry` writes it.
+/// (substitutions, an own-entity marking), as an entry file holds it.
 pub fn message_line(phase: &str, message: &RawMessage, extra: &str) -> String {
     format!(
         r#"{{"type":"message","seq":0,"phase":"{phase}","at_ms":1,"type_id":"0x{:08X}","bytes":"{}"{extra}}}"#,

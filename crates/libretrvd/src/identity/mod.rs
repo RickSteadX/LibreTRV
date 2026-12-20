@@ -52,9 +52,13 @@ impl std::fmt::Debug for AuthSettings {
 }
 
 impl Default for AuthSettings {
-    /// Glyph mode, as trvd.yaml without an `auth` section.
+    /// Glyph mode, for tests.
     fn default() -> Self {
-        Self::from_parts(&AuthConfig::default(), None)
+        let config = AuthConfig {
+            mode: AuthMode::Glyph,
+            ..AuthConfig::default()
+        };
+        Self::from_parts(&config, None)
     }
 }
 

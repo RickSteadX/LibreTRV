@@ -1,6 +1,6 @@
 [package]
 name = "libretrvd"
-description = "LibreTRV server daemon: AS/lobby, world instances, one-time import relay, admin endpoint"
+description = "LibreTRV server daemon: AS/lobby, world instances, admin endpoint"
 version.workspace = true
 edition.workspace = true
 publish.workspace = true

@@ -1,5 +1,5 @@
-//! Schema set p1-103-455 on synthetic messages: the values it marks never show in decode output, Debug or
-//! redacted bytes. All values here are fake.
+//! Schema set p1-103-455 on synthetic messages: the values it marks never show in decode output or
+//! Debug. All values here are fake.
 
 mod common;
 
@@ -8,11 +8,10 @@ use libretrv_codec::generated::p1_103_455::{
     AuthSessionData, AuthSessionDataInner, ChannelJoin, ChatMessage, NetNm, NetNmInner,
     NmAccountId, NmAck, NmChannelLeft, NmLoginQueue, NmLootAnnouncement, NmRecvLogin, NmSocialList,
     NmUsername, NmWordList, NmWorldInfo, SdAtlasJoin, SdLoginFollowup, SdSendChat, SdSetLanguage,
-    SdSetPresence, SocialEntry, WorldLeaderboardEntries, WorldPermissionState, WorldPlayerFullData,
-    WorldSpawnEntity, decode_any,
+    SdSetPresence, SocialEntry, WorldLeaderboardEntries, WorldPermissionState, decode_any,
 };
 use libretrv_codec::schema::SchemaSet;
-use libretrv_codec::{Blob, DecodedValue, Message, Pseudonyms, RawMessage, Redactor, decode};
+use libretrv_codec::{Message, RawMessage, decode};
 
 const SENDER: &str = "zqsender";
 const TEXT: &str = "zq chat text";
@@ -266,146 +265,4 @@ fn marked_values_never_show() {
             .to_string()
             .contains("$Channel_World#-123")
     );
-}
-
-/// A capture redacted with p1-103-455 keeps none of those values: learn over every message, then apply.
-#[test]
-fn redaction_replaces_marked_values() {
-    let set = set();
-    let messages = marked_messages();
-    let mut pseudonyms = Pseudonyms::new();
-    for raw in &messages {
-        Redactor::learn(set, raw, &mut pseudonyms);
-    }
-    for raw in &messages {
-        let redacted = Redactor::apply(set, raw, &mut pseudonyms);
-        let bytes = redacted.encode().expect("encodes");
-        assert_hidden("redacted bytes", &bytes);
-        let reparsed = RawMessage::parse(bytes).expect("parses");
-        assert!(decode(set, &reparsed).anomalies.is_empty());
-    }
-}
-
-/// An entity as S1 lays them out, with `name` as
-/// field 2 of the second section of component 0, then one more component.
-fn entity(name: &str) -> Vec<u8> {
-    let mut body = vec![
-        0x08, 0x00, 0x20, 0x04, 0x1E, 0x0C, 0x30, 1, 2, 3, 0x10, 0x07, 0x28,
-    ];
-    body.push(u8::try_from(name.len()).expect("short name"));
-    body.extend_from_slice(name.as_bytes());
-    body.push(0x36);
-    body.extend_from_slice(&1.5f64.to_le_bytes());
-    body.push(0x1E);
-    let mut components = vec![0x00, u8::try_from(body.len()).expect("short body")];
-    components.extend_from_slice(&body);
-    components.extend_from_slice(&[0x2E, 0x02, 0x00, 0x1E]);
-    let mut out = vec![
-        0x00,
-        0x84,
-        0x42,
-        u8::try_from(components.len()).expect("short"),
-    ];
-    out.extend_from_slice(&components);
-    out
-}
-
-/// Zlib as S1's WORLD_PLAYER_FULL_DATA carries it: level 1, sync-flushed, never finished.
-fn zlib_open(data: &[u8]) -> Vec<u8> {
-    use flate2::{Compress, Compression, FlushCompress};
-    let mut z = Compress::new(Compression::fast(), true);
-    let mut out = Vec::with_capacity(data.len() + 64);
-    z.compress_vec(data, &mut out, FlushCompress::Sync)
-        .expect("compresses");
-    out
-}
-
-fn inflate(data: &[u8]) -> Vec<u8> {
-    use std::io::Read;
-    let mut out = Vec::new();
-    let mut decoder = flate2::read::ZlibDecoder::new(data);
-    // A stream that was never finished ends without its trailer.
-    let _ = decoder.read_to_end(&mut out);
-    out
-}
-
-/// Another player's name inside the zlib entity of WORLD_PLAYER_FULL_DATA is personal: decoding seals the
-/// blob, redaction learns the name, overwrites it inside the stream with the same length, and scrubs its
-/// copy in a spawn blob that came first.
-#[test]
-fn other_players_names_inside_their_entities() {
-    const NAME: &str = "Zqotherplayer";
-    let set = set();
-    let player = WorldPlayerFullData {
-        entity_id: Some(4242),
-        state: Blob::new("ZlibReflectionBody", zlib_open(&entity(NAME))),
-        ..WorldPlayerFullData::default()
-    }
-    .to_raw();
-    let mut blob = vec![0x4e, 0x02, 0x10];
-    blob.push(u8::try_from(NAME.len()).expect("short"));
-    blob.extend_from_slice(NAME.as_bytes());
-    let spawn = WorldSpawnEntity {
-        entity_id: Some(77),
-        entity: blob.into(),
-        ..WorldSpawnEntity::default()
-    }
-    .to_raw();
-
-    let decoded = decode(set, &player);
-    assert!(decoded.anomalies.is_empty(), "{:?}", decoded.anomalies);
-    let shown = format!("{decoded} {} {decoded:?}", decoded.to_json());
-    assert!(!shown.contains(NAME), "{shown}");
-    assert!(shown.contains("1 state: <personal "), "{shown}");
-    match decoded.field("state") {
-        Some(DecodedValue::Sensitive(s)) => {
-            assert_eq!(s.parts().len(), 1);
-            assert_eq!(s.parts()[0].expose_text(), Some(NAME));
-        }
-        other => panic!("{other:?}"),
-    }
-
-    let messages = [spawn, player];
-    let mut pseudonyms = Pseudonyms::new();
-    for raw in &messages {
-        Redactor::learn(set, raw, &mut pseudonyms);
-    }
-    let mut out = Vec::new();
-    for raw in &messages {
-        let (clean, report) = Redactor::apply_with_report(set, raw, &mut pseudonyms);
-        assert_eq!(report.dropped_bytes, 0, "{:?}", report.notes);
-        out.push(clean);
-    }
-    let spawn_bytes = out[0].encode().expect("encodes");
-    assert!(!contains(&spawn_bytes, NAME.as_bytes()));
-    let state = out[1]
-        .field(1)
-        .and_then(|f| f.value.as_bytes())
-        .expect("state kept");
-    let inflated = inflate(state);
-    assert_eq!(inflated.len(), entity(NAME).len());
-    assert!(!contains(&inflated, NAME.as_bytes()));
-    assert!(contains(&inflated, "x".repeat(NAME.len()).as_bytes()));
-    let reparsed = RawMessage::parse(out[1].encode().expect("encodes")).expect("parses");
-    assert!(decode(set, &reparsed).anomalies.is_empty());
-
-    // A blob whose name cannot be found is sealed whole by decoding, and dropped by redaction.
-    let broken = WorldPlayerFullData {
-        entity_id: Some(4243),
-        state: Blob::new("ZlibReflectionBody", b"not zlib at all".to_vec()),
-        ..WorldPlayerFullData::default()
-    }
-    .to_raw();
-    let decoded = decode(set, &broken);
-    assert!(
-        decoded
-            .anomalies
-            .iter()
-            .any(|a| a.contains("ZlibReflectionBody sealed whole")),
-        "{:?}",
-        decoded.anomalies
-    );
-    let (clean, report) = Redactor::apply_with_report(set, &broken, &mut pseudonyms);
-    assert!(clean.field(1).is_none());
-    assert_eq!(report.dropped_bytes, 2 + "not zlib at all".len());
 }

@@ -1,7 +1,6 @@
 //! Synthetic map columns: flat ground columns built with libretrv-content's kiwi codec. A shared
 //! hub entry file (`trv-world-entry/2`, without the player's own entity, which trvd builds) sends
-//! some of them. Also a captured map-column file (`trv-map-columns/1`) in the form `trvcap
-//! map-columns` writes. Every value is made up, and nothing comes from a capture.
+//! some of them. Also a map-column file (`trv-map-columns/1`). Every value is made up, and nothing comes from a capture.
 
 use std::path::Path;
 
@@ -131,8 +130,7 @@ fn ground_columns(origins: &[(i32, i32)], ground: usize) -> Vec<RawMessage> {
         .collect()
 }
 
-/// The shared hub entry file (`trv-world-entry/2`) of the map columns `columns`, as `trvcap
-/// world-entry --without-own-entity` writes it: the columns, the world object, then the own
+/// The shared hub entry file (`trv-world-entry/2`) of the map columns `columns`: the columns, the world object, then the own
 /// `WORLD_LOCAL_PLAYER_LOADED` without its entity, marked as built by trvd.
 pub fn write_shared_entry_columns(path: &Path, columns: &[RawMessage]) {
     write_lines(path, &entry_lines(columns, &[], &[]));
@@ -207,8 +205,8 @@ fn entry_lines(
     lines
 }
 
-/// The `column` line of a captured ground column at `ground` on `(x, z)`, as `trvcap
-/// map-columns` writes it (no field 4).
+/// The `column` line of a ground column at `ground` on `(x, z)`, as a map-column file holds
+/// it (no field 4).
 fn captured_line(x: i32, z: i32, ground: usize) -> String {
     let message = libretrvd::protocol::map_column(x, z, ground_blob(ground), None, false);
     format!(

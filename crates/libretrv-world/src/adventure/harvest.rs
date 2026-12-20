@@ -151,7 +151,7 @@ impl HarvestLayer {
 #[derive(Debug, Clone, PartialEq, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PropRow {
-    /// The family: the props whose index entries name it (trvcap props).
+    /// The family: the props whose index entries name it.
     pub family: String,
     /// The biome paths (their last parts) whose zones it stands in.
     pub paths: Vec<String>,

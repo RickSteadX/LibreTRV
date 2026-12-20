@@ -16,8 +16,8 @@ const LURE: &str = "item/fishing/lure";
 const SAM: &str = "npc/merchant_hubpirate";
 const SAM_ID: u64 = 900_003;
 
-/// Saltwater Sam over his prefab, his store and behaviour host the overrides `trvcap world-entry
-/// --services-from` cut into the November hub. There is one catalog, the Lure for 40 Flux, plain
+/// Saltwater Sam over his prefab, his store and behaviour host the overrides of the November hub's
+/// entry. There is one catalog, the Lure for 40 Flux, plain
 /// and unlimited, as the October hub's sixth offer. There is also a running behaviour, with
 /// `behaviour`.
 fn sam_spawn(behaviour: bool) -> wire::WorldSpawnEntity {

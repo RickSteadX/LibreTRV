@@ -626,7 +626,7 @@ impl ServerBuilder {
         Ok(builder)
     }
 
-    /// Who may log in and how (`auth`): Glyph tickets by default.
+    /// Who may log in and how (`auth`).
     #[must_use]
     pub fn auth(mut self, auth: crate::identity::AuthSettings) -> Self {
         self.auth = auth;

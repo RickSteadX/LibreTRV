@@ -55,5 +55,5 @@ Still only chat commands, with no admin method: `!drop` (loot on the ground), `!
   content security policy.
 - Destructive calls (regenerate, reset, reset profile, remove, deny, unprotect, despawn, an import that is not a dry
   run) ask first, and the GUI refuses them unless the page says the admin agreed.
-- Results are trvd's admin results: a player's health only as a percentage, Glyph ids masked. The log hides the
-  Glyph id of `account.allow` and the text of a puppet's chat line. The GUI logs no request, parameter or result.
+- Results are trvd's admin results: a player's health only as a percentage, outside account ids masked. The log hides
+  the outside id of `account.allow` and the text of a puppet's chat line. The GUI logs no request, parameter or result.

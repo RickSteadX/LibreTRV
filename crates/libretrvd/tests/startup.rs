@@ -47,7 +47,7 @@ struct Fixture {
 
 impl Fixture {
     /// A fake install, a protocol directory with its profile, an empty secrets directory and a
-    /// synthetic hub entry (0600 in a 0700 directory, as trvcap writes it).
+    /// synthetic hub entry (0600 in a 0700 directory, as the content files hold it).
     fn new() -> Self {
         use std::os::unix::fs::PermissionsExt;
 
@@ -140,6 +140,8 @@ framing:
         format!(
             "install:
   path: {live}
+auth:
+  mode: glyph
 listen:
   as: [127.0.0.1:6560]
   world: [127.0.0.1]
@@ -443,7 +445,7 @@ fn check_config_prints_verdict() {
     assert!(stdout.contains("world.public_world_address"), "{stdout}");
 }
 
-/// Standard base64 with padding, as trvcap writes it.
+/// Standard base64 with padding, as the content files hold it.
 fn b64(bytes: &[u8]) -> String {
     const ALPHABET: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let mut out = String::new();
@@ -515,7 +517,7 @@ fn loads_captured_entry_content() {
     use std::os::unix::fs::PermissionsExt;
 
     let fixture = Fixture::new();
-    // Where trvcap puts it: a 0600 file in a 0700 directory.
+    // A private file: 0600 in a 0700 directory.
     let content_dir = fixture.dir.path().join("content");
     std::fs::create_dir(&content_dir).unwrap();
     std::fs::set_permissions(&content_dir, std::fs::Permissions::from_mode(0o700)).unwrap();
@@ -594,7 +596,7 @@ fn loads_captured_entry_content() {
     assert!(stdout.contains(&format!("error: {refusal}")), "{stdout}");
     assert!(stdout.ends_with("result: 1 problem\n"), "{stdout}");
 
-    // A file trvcap did not finish is refused, at startup and by check-config.
+    // A file marked incomplete is refused, at startup and by check-config.
     write_entry_content(&content, true, false);
     let error = startup::prepare(&config).unwrap_err();
     assert!(matches!(error, StartupError::EntryContent(_)), "{error}");
@@ -613,7 +615,7 @@ fn loads_captured_map_columns() {
     use std::os::unix::fs::PermissionsExt;
 
     let fixture = Fixture::new();
-    // Where trvcap puts them: 0600 files in a 0700 directory.
+    // Private files: 0600 in a 0700 directory.
     let content = fixture.dir.path().join("content");
     std::fs::create_dir(&content).unwrap();
     std::fs::set_permissions(&content, std::fs::Permissions::from_mode(0o700)).unwrap();
@@ -725,7 +727,7 @@ fn loads_captured_map_columns() {
         "{stdout}"
     );
 
-    // A file trvcap did not finish is refused, at startup and by check-config.
+    // A file marked incomplete is refused, at startup and by check-config.
     let broken = content.join("broken.map-columns.jsonl");
     let mut lines = support::columns::captured_lines(&[(80, 48, 50)]);
     lines.pop();
@@ -799,6 +801,8 @@ async fn binary_stops_on_sigterm() {
     let config = format!(
         "install:
   path: {install}
+auth:
+  mode: glyph
 listen:
   as: [127.0.0.1:{as_port}]
   world: [127.0.0.1]
