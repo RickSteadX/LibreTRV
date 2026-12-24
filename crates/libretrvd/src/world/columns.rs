@@ -58,14 +58,14 @@ pub struct StreamPacing {
 }
 
 impl StreamPacing {
-    /// The official server's (a capture's five world entries, the
-    /// hub's and the adventure worlds' alike): the first column 6.1 to 6.7 s after `WORLD_READY`,
-    /// then a frame of columns about every 0.53 s. In later captures half of those frames held 25
-    /// columns and one in fifteen 33. trvd sends the larger, about 62 a second, as many as came in
-    /// the official server's busiest five seconds. 80 a second right after the entry once crashed
-    /// the real client.
-    pub const OFFICIAL: Self = Self {
-        hold: std::time::Duration::from_secs(6),
+    /// What trvd serves players at. The official server held its columns 6.1 to 6.7 s after
+    /// `WORLD_READY`, in the hub's and the adventure worlds' entries alike, then sent a frame of
+    /// them about every 0.53 s: 25 in half of the frames, 33 in one of fifteen. trvd holds them
+    /// half as long and sends the larger frame, about 62 columns a second, as many as came in the
+    /// official server's busiest five seconds. The hold leaves the client time to load its entry:
+    /// 80 a second without one crashed the real client once, 2 s after it was in game.
+    pub const SERVED: Self = Self {
+        hold: std::time::Duration::from_secs(3),
         period: std::time::Duration::from_millis(530),
         batch: 33,
     };
@@ -80,7 +80,7 @@ impl StreamPacing {
 
 impl Default for StreamPacing {
     fn default() -> Self {
-        Self::OFFICIAL
+        Self::SERVED
     }
 }
 

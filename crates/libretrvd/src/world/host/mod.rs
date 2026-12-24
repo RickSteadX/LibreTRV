@@ -1340,7 +1340,7 @@ pub(crate) struct WorldHost {
     /// How often a moving player's transform is sent to the others ([`TRANSFORM_PERIOD`]). The
     /// host's tests set it to 0, which sends a transform with every tick.
     transform_period: std::time::Duration,
-    /// How map streaming paces the columns past a player's entry ([`StreamPacing::OFFICIAL`]);
+    /// How map streaming paces the columns past a player's entry ([`StreamPacing::SERVED`]);
     /// trvd's tests stream at once.
     stream_pacing: StreamPacing,
     /// How movement is relayed and world events handed out ([`WorldHost::set_relaying`]).
@@ -2002,7 +2002,7 @@ impl WorldHost {
             stamps: HashMap::new(),
             admins: HashSet::new(),
             transform_period: TRANSFORM_PERIOD,
-            stream_pacing: StreamPacing::OFFICIAL,
+            stream_pacing: StreamPacing::SERVED,
             relaying: Relaying::default(),
             pass: None,
             tower: None,

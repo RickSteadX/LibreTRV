@@ -484,7 +484,7 @@ impl ServerBuilder {
             backups: crate::moderation::BackupPlan::default(),
             ore_scale: None,
             column_level: libretrv_content::kiwi::COLUMN_DEFLATE_LEVEL,
-            stream_pacing: StreamPacing::OFFICIAL,
+            stream_pacing: StreamPacing::SERVED,
             player_death: true,
             void_rescue: libretrv_world::void_rescue::VoidRescue::default(),
             shed_on_rest: false,
@@ -817,8 +817,8 @@ impl ServerBuilder {
         self
     }
 
-    /// How map streaming paces the columns past a player's entry: the official server's by default
-    /// ([`StreamPacing::OFFICIAL`]); trvd's tests stream at once ([`StreamPacing::IMMEDIATE`]).
+    /// How map streaming paces the columns past a player's entry: [`StreamPacing::SERVED`] by
+    /// default; trvd's tests stream at once ([`StreamPacing::IMMEDIATE`]).
     #[must_use]
     pub fn stream_pacing(mut self, pacing: StreamPacing) -> Self {
         self.stream_pacing = pacing;

@@ -88,7 +88,7 @@ fn teleport_sends_entry_set() {
     // An admin's world.tp far out while streaming is held after the join: TELEPORT_BURST columns
     // around the destination, those the way she looks (+x) first, queued at once.
     let mut f = Fixture::streaming(MapStreamSettings::default());
-    f.host.set_stream_pacing(StreamPacing::OFFICIAL);
+    f.host.set_stream_pacing(StreamPacing::SERVED);
     let alice = f.account("Alice");
     f.join(1, alice, 41);
     let mut map = f.maps.remove(&1).unwrap();

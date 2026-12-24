@@ -357,9 +357,8 @@ impl WorldHost {
         }
     }
 
-    /// Whether map streaming may send the player of `session` columns at `now`, paced as the
-    /// official server paced its columns ([`columns::StreamPacing`]; faster streaming crashed the
-    /// real client) and as its map-data outbox has room ([`WorldHost::map_budget`]); `None` for no
+    /// Whether map streaming may send the player of `session` columns at `now`, by its pacing
+    /// ([`columns::StreamPacing`]; streaming without a hold crashed the real client) and as its map-data outbox has room ([`WorldHost::map_budget`]); `None` for no
     /// member.
     fn stream_turn(&self, session: SessionId, now: Instant) -> Option<Turn> {
         let pacing = self.stream_pacing;
