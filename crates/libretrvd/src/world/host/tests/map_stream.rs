@@ -103,13 +103,13 @@ fn streaming_batches_after_join() {
     let second = streamed(drain_frames(&mut map));
     assert_eq!(second.len(), pacing.batch);
     assert!(second.iter().all(|column| !first.contains(column)));
-    // The official pace: six seconds, about half a second, 25 columns.
+    // The official pace: six seconds, about half a second, its larger frames' 33 columns.
     assert_eq!(
         StreamPacing::OFFICIAL,
         StreamPacing {
             hold: Duration::from_secs(6),
             period: Duration::from_millis(530),
-            batch: 25,
+            batch: 33,
         }
     );
 }

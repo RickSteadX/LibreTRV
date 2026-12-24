@@ -9,8 +9,8 @@ use libretrv_world::mobs::TICK;
 use libretrv_world::stream::StreamSettings;
 use libretrv_world::worlds::ZoneLevel;
 use libretrv_world::{
-    AdventureGround, BlockPos, ColumnSet, ColumnTerrain, PlayerSeed, SessionId, WorldEvent,
-    WorldFactory, WorldSpec,
+    AdventureGround, BlockPos, ColumnSet, ColumnTerrain, PlayerSeed, Rotation, SessionId,
+    WorldEvent, WorldFactory, WorldSpec,
 };
 
 use crate::columns::{cell_in, decoded};
@@ -50,7 +50,8 @@ struct Settled {
 }
 
 /// Uber 12's world of seed 0, whose Giantlands sea pours over lower ground some 70 blocks from
-/// the spawn, and player 1 in it at the spawn, sent every column due.
+/// the spawn, and player 1 in it at the spawn, looking at the spill and sent every column due: its
+/// column goes among the first, while the tick still has looks to settle it with.
 fn settled(t: &mut Harness) -> Settled {
     let world = t
         .registry
@@ -74,6 +75,10 @@ fn settled(t: &mut Harness) -> Settled {
     let seed = PlayerSeed::new(t.account("Alice"));
     t.registry
         .join(&mut t.store, world, SessionId(1), seed)
+        .unwrap();
+    let yaw = ((origin[0] + 8 - sx) as f32).atan2((origin[1] + 8 - sz) as f32);
+    t.registry
+        .set_facing(SessionId(1), Rotation::new(yaw, 0.0))
         .unwrap();
     let due: Vec<[i32; 2]> = (t.registry.columns_due(SessionId(1), 1_000).iter())
         .flat_map(|event| match &event.event {

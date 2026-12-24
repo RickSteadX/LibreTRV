@@ -85,7 +85,8 @@ pub fn stream_offsets(radius: u32) -> Vec<[i32; 2]> {
 }
 
 /// The column offsets within `radius` blocks ([`within_reach`]) in the official server's order: a
-/// square spiral, ring by ring outward.
+/// square spiral, ring by ring outward. A geode cave's entry lists its columns so; the stream goes
+/// by the player's [`Heading`].
 pub fn spiral_offsets(radius: u32) -> Vec<[i32; 2]> {
     let reach = i32::try_from(reach_of(radius)).unwrap_or(i32::MAX);
     let square = |[dx, dz]: [i32; 2]| i64::from(dx).pow(2) + i64::from(dz).pow(2);
@@ -105,6 +106,65 @@ pub fn spiral_offsets(radius: u32) -> Vec<[i32; 2]> {
 /// official bursts' (89, 90 and 90 at the tutorial's jumps). The official server stopped
 /// at about 240 KiB of columns; trvd counts columns.
 pub const TELEPORT_BURST: usize = 90;
+
+/// How near a player, in columns, those due go before all others, the nearest first: the ground it
+/// stands on and turns round on.
+const CLOSE: f64 = 3.0;
+
+/// How much a [`Heading`] draws the columns ahead forward. One straight ahead goes with those a
+/// fifth as far to the side, and before those a ninth as far behind. After an entry a quarter of
+/// the circle ahead is then complete a third of the way through the columns due.
+const LEAD: f64 = 0.8;
+
+/// The slowest a player goes along the ground, in blocks per second, for its way to count.
+const GOING: f64 = 1.0;
+
+/// Which way a player looks and which way it goes: the columns that way are streamed first.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct Heading {
+    /// The unit vector along x and z it looks along.
+    look: Option<[f64; 2]>,
+    /// The one it moves along, while it moves.
+    going: Option<[f64; 2]>,
+}
+
+impl Heading {
+    /// The heading of a player who looks along `yaw` (0 faces +z, growing towards +x) and moves at
+    /// `velocity`, in blocks per second.
+    pub fn new(yaw: f32, velocity: [f32; 3]) -> Self {
+        let [x, _, z] = velocity.map(f64::from);
+        let speed = x.hypot(z);
+        Self {
+            going: (speed.is_finite() && speed >= GOING).then(|| [x / speed, z / speed]),
+            ..Self::looking(yaw)
+        }
+    }
+
+    /// The heading of a player who looks along `yaw` and stands.
+    pub fn looking(yaw: f32) -> Self {
+        let (sin, cos) = f64::from(yaw).sin_cos();
+        Self {
+            look: yaw.is_finite().then_some([sin, cos]),
+            going: None,
+        }
+    }
+
+    /// The place of the column `offset` columns from the player's among those due, the lowest
+    /// first. Past [`CLOSE`] it is the column's distance less [`LEAD`] of how far it lies ahead,
+    /// along the look or the way, whichever is more.
+    fn rank(self, offset: [i32; 2]) -> f64 {
+        let [x, z] = offset.map(f64::from);
+        let away = x.hypot(z);
+        if away <= CLOSE {
+            // Under every other's, which are 0 at least.
+            return away - 2.0 * CLOSE;
+        }
+        let ahead = (self.look.into_iter().chain(self.going))
+            .map(|[hx, hz]| x * hx + z * hz)
+            .reduce(f64::max);
+        away - LEAD * ahead.unwrap_or(0.0)
+    }
+}
 
 /// How many positions away from a teleport's destination keep its columns held:
 /// those the client sent before it took the `TeleportTo`, at most one or two at its five a
@@ -214,6 +274,32 @@ impl ColumnView {
             None => within_reach(spot.here, origin, stream.radius),
         }
     }
+
+    /// The columns due to the player at `spot`, those its `heading` puts first at the front, in a
+    /// world streaming `stream` within `bounds`: those of `offsets` ([`stream_offsets`]) within its
+    /// radius that it does not hold, less those the margin would forget at once.
+    fn lacking(
+        &self,
+        offsets: &[[i32; 2]],
+        spot: &Spot,
+        heading: Heading,
+        bounds: &Aabb,
+        stream: StreamSettings,
+    ) -> Vec<[i32; 2]> {
+        let reach = reach_of(self.radius(stream));
+        let square = |[dx, dz]: [i32; 2]| i64::from(dx).pow(2) + i64::from(dz).pow(2);
+        let circle = offsets.partition_point(|&offset| square(offset) <= reach * reach);
+        let mut lacking: Vec<(f64, [i32; 2])> = (offsets[..circle].iter())
+            .filter_map(|&offset| {
+                let origin = origin_in(spot.here, offset, bounds)?;
+                let due = !self.held.contains(&origin) && self.keeps(spot, origin, stream);
+                due.then(|| (heading.rank(offset), origin))
+            })
+            .collect();
+        // A stable sort: the nearer of two alike goes first.
+        lacking.sort_by(|a, b| a.0.total_cmp(&b.0));
+        lacking.into_iter().map(|(_, origin)| origin).collect()
+    }
 }
 
 /// The column views of one world: one per player that receives map columns, and
@@ -224,8 +310,6 @@ pub(crate) struct ColumnViews {
     stream: Option<StreamSettings>,
     /// [`stream_offsets`] of the streaming radius.
     offsets: Vec<[i32; 2]>,
-    /// [`spiral_offsets`] of the streaming radius.
-    spiral: Vec<[i32; 2]>,
     views: HashMap<SessionId, ColumnView>,
     /// The variant each entry went out in (whether open), by the entity id of its player, until
     /// the player joins.
@@ -241,7 +325,6 @@ impl ColumnViews {
         Self {
             stream,
             offsets: stream.map_or_else(Vec::new, |stream| stream_offsets(stream.radius)),
-            spiral: stream.map_or_else(Vec::new, |stream| spiral_offsets(stream.radius)),
             ..Self::default()
         }
     }
@@ -399,12 +482,16 @@ impl ColumnViews {
 
     /// What streaming sends the player of `session` standing in the block column `at` (x and z)
     /// within `bounds`, at most `budget` columns. First the held columns it may have dropped
-    /// are forgotten. Then those due that `ready` passes go, nearest first. The first
-    /// [`WARM_AHEAD`] it does not pass go to `missing` ([`crate::ColumnTerrain::warm`]).
+    /// are forgotten. Then those due that `ready` passes go, by its `heading`. Of those next in
+    /// turn, the ones `ready` does not pass go to `missing`, at most [`WARM`]
+    /// ([`crate::ColumnTerrain::warm`]). They do so without a budget too: while the player's pacing
+    /// holds the stream back, the pool makes what goes next.
+    #[expect(clippy::too_many_arguments, reason = "one caller, a call's own facts")]
     pub(crate) fn columns_due_ready(
         &mut self,
         session: SessionId,
         at: [i32; 2],
+        heading: Heading,
         bounds: &Aabb,
         budget: usize,
         ready: &mut dyn FnMut([i32; 2]) -> bool,
@@ -434,38 +521,29 @@ impl ColumnViews {
             view.held = held;
             view.forgot = Some(spot);
         }
-        // No budget (the player's connection has no room, or the caller paces): nothing goes.
-        if budget == 0 || view.settled == Some(spot) {
+        if view.settled == Some(spot) {
             return Vec::new();
         }
-        let reach = reach_of(view.radius(stream));
-        let square = |[dx, dz]: [i32; 2]| i64::from(dx).pow(2) + i64::from(dz).pow(2);
-        let circle = self
-            .offsets
-            .partition_point(|&offset| square(offset) <= reach * reach);
         let mut due = Vec::new();
-        let mut left = false;
-        for &offset in &self.offsets[..circle] {
-            let Some(origin) = origin_in(spot.here, offset, bounds) else {
-                continue;
-            };
-            // Held, or one the margin would forget at once.
-            if view.held.contains(&origin) || !view.keeps(&spot, origin, stream) {
-                continue;
-            }
-            if due.len() == budget {
+        let (mut left, mut next) = (false, 0);
+        for origin in view.lacking(&self.offsets, &spot, heading, bounds, stream) {
+            let goes = due.len() < budget;
+            if !goes {
                 left = true;
-                break;
+                next += 1;
+                if next > WARM {
+                    break;
+                }
             }
             if !ready(origin) {
                 left = true;
-                if missing.len() < budget * WARM_AHEAD {
+                if missing.len() < WARM {
                     missing.push(origin);
                 }
-                continue;
+            } else if goes {
+                view.held.insert(origin);
+                due.push(origin);
             }
-            view.held.insert(origin);
-            due.push(origin);
         }
         view.settled = (!left).then_some(spot);
         due
@@ -473,12 +551,14 @@ impl ColumnViews {
 
     /// What a teleport of the player of `session` to the block column `to` (x and z) sends at once
     /// ("Teleports"). Of the first `budget` columns around its column within its radius and
-    /// `bounds` that it does not hold, in spiral order, those `ready` passes go. The others go to
+    /// `bounds` that it does not hold, by its `heading`, those `ready` passes go. The others go to
     /// `missing`, for the stream.
+    #[expect(clippy::too_many_arguments, reason = "one caller, a call's own facts")]
     pub(crate) fn teleport_burst(
         &mut self,
         session: SessionId,
         to: [i32; 2],
+        heading: Heading,
         bounds: &Aabb,
         budget: usize,
         ready: &mut dyn FnMut([i32; 2]) -> bool,
@@ -489,15 +569,9 @@ impl ColumnViews {
         };
         let spot = view.spot(to);
         view.arrival = Some(Arrival { spot, passes: 0 });
-        let reach = reach_of(view.radius(stream));
-        let square = |[dx, dz]: [i32; 2]| i64::from(dx).pow(2) + i64::from(dz).pow(2);
-        let lacking = (self.spiral.iter())
-            .filter(|&&offset| square(offset) <= reach * reach)
-            .filter_map(|&offset| origin_in(spot.here, offset, bounds))
-            .filter(|origin| !view.held.contains(origin) && view.keeps(&spot, *origin, stream))
-            .take(budget);
+        let lacking = view.lacking(&self.offsets, &spot, heading, bounds, stream);
         let mut due = Vec::new();
-        for origin in lacking {
+        for origin in lacking.into_iter().take(budget) {
             if ready(origin) {
                 due.push(origin);
             } else {
@@ -524,9 +598,9 @@ fn origin_in(here: [i32; 2], offset: [i32; 2], bounds: &Aabb) -> Option<[i32; 2]
     (inside(origin[0], min[0], max[0]) && inside(origin[1], min[2], max[2])).then_some(origin)
 }
 
-/// How many budgets of columns not yet made one call of [`ColumnViews::columns_due_ready`] has made
-/// ahead, nearest first.
-const WARM_AHEAD: usize = 4;
+/// The most columns not yet made that one call of [`ColumnViews::columns_due_ready`] has made ahead:
+/// some three batches of the stream's.
+const WARM: usize = 100;
 
 #[cfg(test)]
 mod tests {
@@ -650,24 +724,27 @@ mod tests {
         let mut missing = Vec::new();
         let due = |views: &mut ColumnViews, at| {
             let mut ready = |_| true;
-            views.columns_due_ready(me, at, &bounds, 0, &mut ready, &mut Vec::new())
+            let heading = Heading::default();
+            views.columns_due_ready(me, at, heading, &bounds, 0, &mut ready, &mut Vec::new())
         };
         due(&mut views, [8, 8]);
-        // Far out: the first cells of the spiral around the destination's column, the column
-        // (0, 16) blocks north of it not yet made and left to the stream.
+        // Far out: the first columns around the destination's, its own first, the column (0, 16)
+        // blocks north of it not yet made and left to the stream.
         let to = [3_000, -500];
         let here = column_origin(to[0], to[1]);
         let unmade = [here[0], here[1] + 16];
+        let north = Heading::looking(0.0);
         let mut ready = |origin| origin != unmade;
-        let burst = views.teleport_burst(me, to, &bounds, 10, &mut ready, &mut missing);
-        let spiral: Vec<[i32; 2]> = (spiral_offsets(192).iter().take(10))
-            .map(|&[dx, dz]| [here[0] + 16 * dx, here[1] + 16 * dz])
-            .filter(|&origin| origin != unmade)
-            .collect();
-        assert_eq!(burst, spiral);
+        let burst = views.teleport_burst(me, to, north, &bounds, 40, &mut ready, &mut missing);
+        assert_eq!(burst.len(), 39);
+        assert_eq!(burst[0], here);
         assert_eq!(missing, [unmade]);
+        // Past the 29 close by, those ahead.
+        let ahead = |&[x, z]: &[i32; 2]| z - here[1] > (x - here[0]).abs();
+        assert!(burst[28..].iter().all(ahead), "{burst:?}");
         // Again there: only what it lacks, the unmade column first.
-        let again = views.teleport_burst(me, to, &bounds, 2, &mut |_| true, &mut Vec::new());
+        let mut all = |_| true;
+        let again = views.teleport_burst(me, to, north, &bounds, 2, &mut all, &mut Vec::new());
         assert_eq!(again[0], unmade);
         assert!(!burst.contains(&again[1]));
         // Positions the client sent before it took the teleport forget none of it ...
@@ -682,13 +759,64 @@ mod tests {
         due(&mut views, [136, 8]);
         assert!(burst.iter().all(|&origin| !views.holds(me, origin)));
         // Reported there, the stream goes on from the destination.
-        views.teleport_burst(me, to, &bounds, 10, &mut |_| true, &mut Vec::new());
+        views.teleport_burst(me, to, north, &bounds, 10, &mut |_| true, &mut Vec::new());
         due(&mut views, [to[0] + 3, to[1] - 2]);
         due(&mut views, [8, 8]);
         assert!(
             !views.holds(me, here),
             "arrived: a later position elsewhere forgets as usual"
         );
+    }
+
+    #[test]
+    fn a_heading_ranks_what_lies_ahead_first() {
+        let order = |heading: Heading| {
+            let mut offsets = stream_offsets(192);
+            offsets.sort_by(|&a, &b| heading.rank(a).total_cmp(&heading.rank(b)));
+            offsets
+        };
+        // None: the nearest first, as the offsets come.
+        assert_eq!(order(Heading::default()), stream_offsets(192));
+        assert_eq!(Heading::new(f32::NAN, [f32::NAN; 3]), Heading::default());
+        // A yaw of 0 faces +z, one of a quarter turn +x.
+        let place = |order: &[[i32; 2]], at| order.iter().position(|&o| o == at).unwrap();
+        let north = order(Heading::looking(0.0));
+        let east = order(Heading::looking(std::f32::consts::FRAC_PI_2));
+        assert!(place(&north, [0, 12]) < place(&north, [4, 0]));
+        assert!(place(&east, [12, 0]) < place(&east, [0, 4]));
+        // The 29 columns close by lead, behind too.
+        assert!(place(&north, [0, -3]) < 29 && place(&north, [0, 4]) < 32);
+        assert!(place(&north, [0, -4]) > 100);
+        // All of a quarter of the circle ahead goes in the first half.
+        let ahead = |&&[x, z]: &&[i32; 2]| z >= x.abs();
+        let last = north.iter().rposition(|o| ahead(&o)).unwrap();
+        assert!(last < north.len() / 2, "{last}");
+        // Slower than a walk is standing.
+        assert_eq!(Heading::new(0.0, [0.5, -30.0, 0.5]), Heading::looking(0.0));
+    }
+
+    #[test]
+    fn a_held_back_stream_has_its_next_columns_made() {
+        let mut views = ColumnViews::new(Some(StreamSettings { radius: 192 }));
+        let bounds = Aabb::from_corners([-8_192, 0, -8_192], [8_191, 255, 8_191]);
+        let me = SessionId(1);
+        views.open(me, EntityId(7), &[]);
+        let mut call = |budget, ready: bool| {
+            let (mut made, mut missing) = (|_| ready, Vec::new());
+            let north = Heading::looking(0.0);
+            let at = [8, 8];
+            let due =
+                views.columns_due_ready(me, at, north, &bounds, budget, &mut made, &mut missing);
+            (due, missing)
+        };
+        let (due, first) = call(0, false);
+        assert!(due.is_empty());
+        assert_eq!(first.len(), WARM);
+        // Those, made since, are what goes once the stream may send.
+        let (due, missing) = call(33, true);
+        assert_eq!(due[..], first[..33]);
+        assert!(missing.is_empty());
+        assert!(views.waits(me));
     }
 
     #[test]
@@ -702,7 +830,10 @@ mod tests {
         let mut missing = Vec::new();
         let mut call = |views: &mut ColumnViews, at, budget, ready: &dyn Fn([i32; 2]) -> bool| {
             let mut ready = |origin| ready(origin);
-            (views.columns_due_ready(me, at, &bounds, budget, &mut ready, &mut missing)).len()
+            let heading = Heading::default();
+            let due =
+                views.columns_due_ready(me, at, heading, &bounds, budget, &mut ready, &mut missing);
+            due.len()
         };
         // The pool has not made the column east of it yet: that one waits, with no move to come.
         let unmade = |origin| origin != [16, 0];

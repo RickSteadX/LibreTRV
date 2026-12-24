@@ -3986,9 +3986,11 @@ impl Registry {
     }
 
     /// What map streaming sends the player of `session` now ([`crate::stream`]): the columns due,
-    /// nearest first, at most `budget` ([`crate::WorldEvent::ColumnsDue`]), then their objects. A
-    /// `budget` of 0 sends none and only forgets the columns its client may have dropped. trvd
-    /// calls with every movement update, so that no position goes unseen.
+    /// at most `budget` ([`crate::WorldEvent::ColumnsDue`]), then their objects. Those close by go
+    /// first, then those the way it looks and moves ([`crate::stream::Heading`]). A `budget` of 0
+    /// sends none: it forgets the columns its client may have dropped, and has the ground pool
+    /// make those that go next. trvd calls with every movement update, so that no position goes
+    /// unseen.
     pub fn columns_due(&mut self, session: SessionId, budget: usize) -> Vec<Outgoing> {
         let mut events = self
             .located_mut(session)
@@ -3999,7 +4001,7 @@ impl Registry {
     }
 
     /// The player of `session` was sent `TeleportTo (to)`. The map columns around `to` it lacks,
-    /// nearest first in the official square spiral, at most `budget`
+    /// those close by and the way it looks first, at most `budget`
     /// ([`crate::WorldEvent::ColumnsDue`]), then their objects. They go out at once whatever the
     /// stream's pacing (`crate::stream`, "Teleports"). Also whether the ground pool is making
     /// more of the first `budget` it lacks, which a later call sends.

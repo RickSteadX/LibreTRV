@@ -182,7 +182,8 @@ world:
   # How far around a player columns are streamed, in blocks (16 to 512): a circle of whole
   # columns, 12 of them at 192 as the official hub had, or less when the player's client reports
   # a smaller draw distance (at least 96). A column counts as held until the client may have
-  # dropped it (1.15 x the draw distance, squared), and goes again when it comes back.
+  # dropped it (1.15 x the draw distance, squared), and goes again when it comes back. The columns
+  # close by go first, then those the way the player looks and moves.
   # map_stream_radius: 192
   # The deflate level of the generated map columns, 1 to 9: 6, the official server's, by default.
   # 9 sends about 7 % fewer column bytes for about 0.3 ms more of a core per new column; on a

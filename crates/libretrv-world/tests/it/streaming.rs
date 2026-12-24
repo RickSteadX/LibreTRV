@@ -66,15 +66,20 @@ fn sent(events: &[Outgoing], session: u64) -> Sent {
     sent
 }
 
-/// `session`'s player moved to `(dx, dz)` from the spawn.
+/// `session`'s player moved to `(dx, dz)` from the spawn and stands there, looking along +z.
 fn step(t: &mut Harness, session: u64, dx: f32, dz: f32) {
+    go(t, session, [dx, dz], 0.0, [0.0; 3]);
+}
+
+/// `session`'s player moved to `at` from the spawn, looking along `yaw` and going at `velocity`.
+fn go(t: &mut Harness, session: u64, [dx, dz]: [f32; 2], yaw: f32, velocity: [f32; 3]) {
     let spawn = t.hub().spawn();
     t.registry
         .move_player(
             SessionId(session),
             Position::new(spawn.x + dx, spawn.y, spawn.z + dz),
-            Rotation::default(),
-            [0.0; 3],
+            Rotation::new(yaw, 0.0),
+            velocity,
         )
         .unwrap();
 }
@@ -144,6 +149,42 @@ fn columns_stream_nearest_first() {
     assert!(!hub.has_column(SessionId(1), cell_in([16, 16])));
     assert!(!hub.has_column(SessionId(1), cell_in([0, 32])));
     assert!(hub.has_column(SessionId(1), cell_in([16, 32])));
+}
+
+#[test]
+fn columns_stream_the_way_a_player_looks_and_goes() {
+    use std::f32::consts::{FRAC_PI_2, PI};
+    // How far east and north of the player each column of a batch past the close ones lies.
+    let batch = |yaw: f32, velocity: [f32; 3]| -> Vec<[i32; 2]> {
+        let mut t = streaming(192);
+        let alice = t.account("Alice");
+        t.join(1, alice);
+        // Away from the hub's bounds and the entry, standing until the close columns are there.
+        go(&mut t, 1, [0.0, 0.0], yaw, velocity);
+        let close = sent(&t.registry.columns_due(SessionId(1), 29), 1);
+        let far = sent(&t.registry.columns_due(SessionId(1), 25), 1);
+        let away = |due: &[[i32; 2]]| -> Vec<[i32; 2]> {
+            (due.iter().map(|[x, z]| [(x - 32) / 16, (z - 32) / 16])).collect()
+        };
+        assert!(
+            away(&close.due)
+                .iter()
+                .filter(|[x, z]| x * x + z * z <= 9)
+                .count()
+                >= 29 - ENTRY.len(),
+            "the ground close by first, all round"
+        );
+        away(&far.due)
+    };
+    // Standing and looking east: east of it alone.
+    let east = batch(FRAC_PI_2, [0.0; 3]);
+    assert!(east.iter().all(|&[x, z]| x > z.abs()), "{east:?}");
+    // Running east with its back turned: both ways, before either side.
+    let both = batch(FRAC_PI_2 + PI, [12.0, 0.0, 0.0]);
+    assert!(both.iter().all(|&[x, z]| x.abs() > z.abs()), "{both:?}");
+    assert!(both.iter().any(|&[x, _]| x > 0) && both.iter().any(|&[x, _]| x < 0));
+    // A fall goes no way along the ground.
+    assert_eq!(batch(FRAC_PI_2, [0.0, -40.0, 0.0]), east);
 }
 
 #[test]

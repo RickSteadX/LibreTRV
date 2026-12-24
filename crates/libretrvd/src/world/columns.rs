@@ -60,11 +60,14 @@ pub struct StreamPacing {
 impl StreamPacing {
     /// The official server's (a capture's five world entries, the
     /// hub's and the adventure worlds' alike): the first column 6.1 to 6.7 s after `WORLD_READY`,
-    /// then a frame of columns about every 0.53 s.
+    /// then a frame of columns about every 0.53 s. In later captures half of those frames held 25
+    /// columns and one in fifteen 33. trvd sends the larger, about 62 a second, as many as came in
+    /// the official server's busiest five seconds. 80 a second right after the entry once crashed
+    /// the real client.
     pub const OFFICIAL: Self = Self {
         hold: std::time::Duration::from_secs(6),
         period: std::time::Duration::from_millis(530),
-        batch: 25,
+        batch: 33,
     };
 
     /// At once and with every movement tick, [`COLUMNS_PER_FRAME`] a tick: trvd's own tests.

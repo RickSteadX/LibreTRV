@@ -56,7 +56,7 @@ use crate::progress::Progress;
 use crate::provisional;
 use crate::registry::{MobsSpawned, ToolHits};
 use crate::stats::StatSheet;
-use crate::stream::{ColumnViews, MAX_STREAM_RADIUS, StreamSettings};
+use crate::stream::{ColumnViews, Heading, MAX_STREAM_RADIUS, StreamSettings};
 use crate::terrain::TerrainGenerator;
 use crate::wear::BlockTool;
 
@@ -3012,12 +3012,11 @@ impl Instance {
         if !self.keeps_views() || !self.views.streams() {
             return Vec::new();
         }
-        let Some(block) = self
-            .sim
-            .players
-            .get(&session)
-            .and_then(|player| player.position.block())
-        else {
+        let player = self.sim.players.get(&session);
+        let Some((block, heading)) = player.and_then(|player| {
+            let heading = Heading::new(player.rotation.yaw, player.velocity);
+            Some((player.position.block()?, heading))
+        }) else {
             return Vec::new();
         };
         // With a ground pool, only the columns made already go; the pool makes the others.
@@ -3026,6 +3025,7 @@ impl Instance {
         let due = self.views.columns_due_ready(
             session,
             [block.x, block.z],
+            heading,
             &self.config.bounds,
             budget,
             &mut |origin| terrain.is_none_or(|terrain| terrain.is_ready(origin)),
@@ -3052,11 +3052,16 @@ impl Instance {
         let Some(block) = to.block() else {
             return (Vec::new(), false);
         };
+        // It stands once there: only its look counts.
+        let player = self.sim.players.get(&session);
+        let heading = player.map(|player| Heading::looking(player.rotation.yaw));
+        let heading = heading.unwrap_or_default();
         let terrain = self.generator.columns();
         let mut missing = Vec::new();
         let due = self.views.teleport_burst(
             session,
             [block.x, block.z],
+            heading,
             &self.config.bounds,
             budget,
             &mut |origin| terrain.is_none_or(|terrain| terrain.is_ready(origin)),

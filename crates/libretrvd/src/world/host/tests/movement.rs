@@ -85,8 +85,8 @@ fn players_move_within_interest() {
 
 #[test]
 fn teleport_sends_entry_set() {
-    // An admin's world.tp far out while streaming is held after the join: the columns nearest the
-    // destination in the official spiral, TELEPORT_BURST of them, queued at once.
+    // An admin's world.tp far out while streaming is held after the join: TELEPORT_BURST columns
+    // around the destination, those the way she looks (+x) first, queued at once.
     let mut f = Fixture::streaming(MapStreamSettings::default());
     f.host.set_stream_pacing(StreamPacing::OFFICIAL);
     let alice = f.account("Alice");
@@ -97,6 +97,7 @@ fn teleport_sends_entry_set() {
         streamed(drain_frames(&mut map)).is_empty(),
         "held after the join"
     );
+    f.host.face(SessionId(1), std::f32::consts::FRAC_PI_2);
     let to = [2_000.5, 41.0, -300.5];
     assert!(f.host.teleport(alice, to));
     let frames = drain_frames(&mut map);
@@ -108,11 +109,14 @@ fn teleport_sends_entry_set() {
             .collect(),
     );
     let here = libretrv_world::column_origin(2_000, -301);
-    let spiral: Vec<(i32, i32)> = (libretrv_world::stream::spiral_offsets(192).iter())
-        .take(libretrv_world::stream::TELEPORT_BURST)
-        .map(|&[dx, dz]| (here[0] + 16 * dx, here[1] + 16 * dz))
-        .collect();
-    assert_eq!(burst, spiral);
+    assert_eq!(burst.len(), libretrv_world::stream::TELEPORT_BURST);
+    let ahead = |dx: i32, dz: i32| burst.contains(&(here[0] + 16 * dx, here[1] + 16 * dz));
+    assert!(
+        ahead(11, 0) && ahead(8, 3) && ahead(8, -3),
+        "the way she looks"
+    );
+    assert!(ahead(-3, 0) && ahead(0, 3) && ahead(0, -3), "close by");
+    assert!(!ahead(-6, 0) && !ahead(0, 8), "behind and aside later");
     // A position the client sent before it took the TeleportTo forgets none of them, and nothing
     // more streams there until the pacing allows.
     f.step(1, [-20.0, 0.0, 0.0]);

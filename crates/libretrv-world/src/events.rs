@@ -954,7 +954,7 @@ pub enum WorldEvent {
     /// They are streamed to it as it moves ([`crate::Registry::columns_due`]). Or they are a
     /// protection switch's re-send of the columns it holds ([`crate::Registry::resend_due`]).
     ColumnsDue {
-        /// The columns' origins, their minimum corners, nearest first.
+        /// The columns' origins, their minimum corners, in the order they go.
         origins: Vec<[i32; 2]>,
         /// Whether they go out opened: the world's protection switch is off.
         open: bool,
