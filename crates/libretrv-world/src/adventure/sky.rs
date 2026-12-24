@@ -782,9 +782,20 @@ pub(super) fn column_of(
             )
         })
         .collect();
-    let mut column = ColumnData::generated(origin, template, Some(tint), |x, y, z| {
-        made[x * edge + z].cell(i32::try_from(y).unwrap_or(i32::MAX))
-    })?;
+    let held = || made.iter().flat_map(|made| made.cells.iter());
+    let highest = held().map(|&(y, _)| y).max().unwrap_or(0).clamp(0, 255);
+    // Every cell up to the highest at its place: most are air, and a read finds it at once.
+    let mut cells = vec![AIR_CELL; edge * edge * (highest as usize + 1)];
+    for (at, made) in made.iter().enumerate() {
+        for &(y, cell) in made.cells.iter().filter(|(y, _)| (0..=highest).contains(y)) {
+            cells[y as usize * edge * edge + at] = cell;
+        }
+    }
+    let mut column =
+        ColumnData::generated_below(origin, template, Some(tint), highest, |x, y, z| {
+            let at = y * edge * edge + x * edge + z;
+            cells.get(at).copied().unwrap_or(AIR_CELL)
+        })?;
     let mut carried = Vec::new();
     for x in 0..edge {
         for z in 0..edge {

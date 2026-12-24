@@ -419,6 +419,34 @@ impl Hasher for PointHasher {
     }
 }
 
+/// A set of a column's cells, by their local `(x, z, y)`: a bit each.
+struct Put(Box<[[u64; 4]; 256]>);
+
+impl Default for Put {
+    fn default() -> Self {
+        Self(Box::new([[0; 4]; 256]))
+    }
+}
+
+impl Put {
+    /// Where the cell's bit lies: its block column, its word and its bit; none past the column.
+    fn at((x, z, y): (usize, usize, i32)) -> Option<(usize, usize, u32)> {
+        let y = u8::try_from(y).ok()?;
+        let column = x * COLUMN_EDGE as usize + z;
+        (column < 256).then_some((column, usize::from(y / 64), u32::from(y % 64)))
+    }
+
+    fn insert(&mut self, cell: (usize, usize, i32)) {
+        if let Some((column, word, bit)) = Self::at(cell) {
+            self.0[column][word] |= 1 << bit;
+        }
+    }
+
+    fn contains(&self, cell: (usize, usize, i32)) -> bool {
+        Self::at(cell).is_some_and(|(column, word, bit)| self.0[column][word] >> bit & 1 == 1)
+    }
+}
+
 impl<'a> Samples<'a> {
     fn new(field: &'a CaveField) -> Self {
         Self {
@@ -684,36 +712,48 @@ type CaveMemo = Mutex<PointMap<(i32, i32), (CaveColumn, i32)>>;
 
 /// What was read lately, in two generations: once the newer holds `bound` entries it becomes
 /// the older and the older is dropped, so at most twice `bound` stay. Shared by the threads that
-/// read the ground; a clone starts empty.
+/// read the ground, each key in one of [`SHARDS`] parts with a lock of its own; a clone starts
+/// empty.
 struct Recent<K, V> {
-    kept: Mutex<[PointMap<K, V>; 2]>,
+    shards: [Mutex<Generations<K, V>>; SHARDS],
+    /// The entries of a part's generation.
     bound: usize,
 }
 
+/// A part of [`Recent`]: its newer generation and its older one.
+type Generations<K, V> = [PointMap<K, V>; 2];
+
+/// The parts of a [`Recent`]: about as many as threads that read a ground at once.
+const SHARDS: usize = 16;
+
 impl<K: std::hash::Hash + Eq, V: Clone> Recent<K, V> {
     fn new(bound: usize) -> Self {
-        Self {
-            kept: Mutex::new([PointMap::default(), PointMap::default()]),
-            bound,
-        }
+        Self::with_shard_bound(bound.div_ceil(SHARDS))
     }
 
-    fn lock(&self) -> std::sync::MutexGuard<'_, [PointMap<K, V>; 2]> {
-        self.kept.lock().unwrap_or_else(PoisonError::into_inner)
+    /// The part that holds `key`.
+    fn shard(&self, key: &K) -> std::sync::MutexGuard<'_, Generations<K, V>> {
+        let mut hasher = PointHasher::default();
+        key.hash(&mut hasher);
+        // The hash's middle bits: the maps go by its lowest and its highest.
+        let at = (hasher.finish() >> 40) as usize % SHARDS;
+        (self.shards[at].lock()).unwrap_or_else(PoisonError::into_inner)
     }
 
     fn get(&self, key: &K) -> Option<V> {
-        let kept = self.lock();
+        let kept = self.shard(key);
         kept[0].get(key).or_else(|| kept[1].get(key)).cloned()
     }
 
     /// Forgets everything it keeps.
     fn clear(&self) {
-        *self.lock() = [PointMap::default(), PointMap::default()];
+        for shard in &self.shards {
+            *shard.lock().unwrap_or_else(PoisonError::into_inner) = Default::default();
+        }
     }
 
     fn put(&self, key: K, value: V) {
-        let mut kept = self.lock();
+        let mut kept = self.shard(&key);
         if kept[0].len() >= self.bound {
             kept[1] = std::mem::take(&mut kept[0]);
         }
@@ -721,12 +761,18 @@ impl<K: std::hash::Hash + Eq, V: Clone> Recent<K, V> {
     }
 }
 
+impl<K, V> Recent<K, V> {
+    fn with_shard_bound(bound: usize) -> Self {
+        Self {
+            shards: std::array::from_fn(|_| Mutex::default()),
+            bound,
+        }
+    }
+}
+
 impl<K, V> Clone for Recent<K, V> {
     fn clone(&self) -> Self {
-        Self {
-            kept: Mutex::new([PointMap::default(), PointMap::default()]),
-            bound: self.bound,
-        }
+        Self::with_shard_bound(self.bound)
     }
 }
 
@@ -3543,6 +3589,15 @@ impl AdventureGround {
         for &(_, _, y) in (grown.keys()).chain(built.keys()).chain(below.keys()) {
             highest = highest.max(y);
         }
+        // The cells one of the maps holds: every other is its profile's own.
+        let mut put = Put::default();
+        for &key in (grown.keys())
+            .chain(built.keys())
+            .chain(below.keys())
+            .chain(rooted.keys())
+        {
+            put.insert(key);
+        }
         let mut column = ColumnData::generated_below(
             origin,
             &self.template,
@@ -3554,10 +3609,17 @@ impl AdventureGround {
                 if in_lot && let Some(base) = self.lot_cell(wx, y, wz) {
                     return base;
                 }
+                let profile = &profiles[x * edge + z];
+                let over = || {
+                    let lot = in_lot.then(|| self.lot_cell(wx, y + 1, wz)).flatten();
+                    lot.or_else(|| built.get(&(x, z, y + 1)).copied())
+                };
+                if !put.contains((x, z, y)) {
+                    return self.under_solid(profile.cell(y), over);
+                }
                 if let Some(cell) = built.get(&(x, z, y)) {
                     return *cell;
                 }
-                let profile = &profiles[x * edge + z];
                 // The decorations and the surface ore lie above the surface, the caves and the ore
                 // under it.
                 let held = if y > profile.height {
@@ -3570,10 +3632,7 @@ impl AdventureGround {
                     None
                 };
                 let cell = held.copied().unwrap_or_else(|| profile.cell(y));
-                self.under_solid(cell, || {
-                    let lot = in_lot.then(|| self.lot_cell(wx, y + 1, wz)).flatten();
-                    lot.or_else(|| built.get(&(x, z, y + 1)).copied())
-                })
+                self.under_solid(cell, over)
             },
         )?;
         // A block entity on every plant a decoration, ore or dungeon left, on every model cell of

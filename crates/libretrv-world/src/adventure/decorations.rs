@@ -148,6 +148,8 @@ pub struct Decoration {
     words: BTreeMap<(i32, i32), Vec<u32>>,
     /// The bits [`WordRule::Official`] sets on every cell of it ([`Decoration::marks`]).
     marks: u32,
+    /// Its [`Decoration::bounds`].
+    bounds: Option<([i32; 2], [i32; 2])>,
 }
 
 /// The offsets of the block columns of `columns` whose cells are `held`, at most [`BASE_PROBES`]
@@ -162,6 +164,19 @@ fn probes(
         .collect();
     let every = layer.len().div_ceil(BASE_PROBES).max(1);
     layer.into_iter().step_by(every).collect()
+}
+
+/// The box of `offsets`, its lowest x and z and its highest; `None` for none.
+fn bounds_of<'a>(
+    mut offsets: impl Iterator<Item = &'a (i32, i32)>,
+) -> Option<([i32; 2], [i32; 2])> {
+    let &(x, z) = offsets.next()?;
+    Some(offsets.fold(([x, z], [x, z]), |(low, high), &(x, z)| {
+        (
+            [low[0].min(x), low[1].min(z)],
+            [high[0].max(x), high[1].max(z)],
+        )
+    }))
 }
 
 /// The most block columns of a decoration's ground or top layer its placing reads the ground under:
@@ -229,6 +244,7 @@ impl Decoration {
         });
         Self {
             name: name.into(),
+            bounds: bounds_of(columns.keys()),
             columns,
             cells: count,
             base,
@@ -418,14 +434,7 @@ impl Decoration {
     /// has no cell.
     #[must_use]
     pub fn bounds(&self) -> Option<([i32; 2], [i32; 2])> {
-        let mut keys = self.columns.keys();
-        let &(x, z) = keys.next()?;
-        let (mut low, mut high) = ([x, z], [x, z]);
-        for &(x, z) in keys {
-            low = [low[0].min(x), low[1].min(z)];
-            high = [high[0].max(x), high[1].max(z)];
-        }
-        Some((low, high))
+        self.bounds
     }
 
     /// How far it reaches from its origin along x or z, in blocks.

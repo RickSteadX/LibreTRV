@@ -3,6 +3,7 @@
 use std::collections::{BTreeMap, VecDeque};
 use std::ops::Bound;
 use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread;
 
@@ -193,6 +194,46 @@ impl Shared {
     }
 }
 
+/// What `work` gives for each of `items`, in their order. The calling thread and others at the
+/// ground threads' priority share them out, as many as the machine has CPU threads.
+pub(crate) fn share_out<T: Sync, R: Send>(items: &[T], work: impl Fn(&T) -> R + Sync) -> Vec<R> {
+    let next = AtomicUsize::new(0);
+    let take = || {
+        let mut done = Vec::new();
+        loop {
+            let at = next.fetch_add(1, Ordering::Relaxed);
+            let Some(item) = items.get(at) else {
+                return done;
+            };
+            done.push((at, work(item)));
+        }
+    };
+    let threads = thread::available_parallelism().map_or(1, usize::from);
+    let mut done = thread::scope(|scope| {
+        // A thread the system refuses leaves its share to the others.
+        let others: Vec<_> = (1..threads.min(items.len()))
+            .filter_map(|n| {
+                let named = thread::Builder::new().name(format!("trvd-share-{n}"));
+                let shared = named.spawn_scoped(scope, || {
+                    lower_priority();
+                    take()
+                });
+                shared.ok()
+            })
+            .collect();
+        let mut done = take();
+        for other in others {
+            match other.join() {
+                Ok(part) => done.extend(part),
+                Err(panic) => std::panic::resume_unwind(panic),
+            }
+        }
+        done
+    });
+    done.sort_unstable_by_key(|&(at, _)| at);
+    done.into_iter().map(|(_, result)| result).collect()
+}
+
 /// Puts the calling thread [`GROUND_NICE`] below its priority, as far as the system allows.
 fn lower_priority() {
     #[cfg(target_os = "linux")]
@@ -211,6 +252,15 @@ fn lower_priority() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn shared_work_keeps_its_order() {
+        let items: Vec<u32> = (0..1_000).collect();
+        let doubled = share_out(&items, |&n| n * 2);
+        assert!(doubled.iter().zip(&items).all(|(&two, &n)| two == n * 2));
+        assert_eq!(doubled.len(), items.len());
+        assert!(share_out(&[] as &[u32], |&n| n).is_empty());
+    }
 
     #[test]
     fn jobs_sorted_by_need_first() {

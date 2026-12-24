@@ -9,11 +9,12 @@ use libretrv_content::kiwi::Cell;
 
 use super::shapes::{Level, Levels, Pad};
 use super::sky::land;
-use super::{AdventureGround, LiquidKind, Natural, PLATEAU_RADIUS, PLATEAU_RAMP};
+use super::{AdventureGround, LiquidKind, Natural, PLATEAU_RADIUS, PLATEAU_RAMP, Recent};
 use crate::columns::{AIR_CELL, COLUMN_EDGE, FNV_START, column_origin, fnv};
 use crate::data::{self, Data, DungeonRow};
 use crate::dungeon_runs::PortalPlan;
 use crate::dungeons::{DungeonCells, KitClass, Kits, Layout, PlacedDungeon, assemble};
+use crate::ground_pool::share_out;
 use crate::worldgen::{mix, smoothstep};
 use crate::worlds::{Biome, Realm, ZoneRole};
 use crate::zones::Hex;
@@ -165,7 +166,7 @@ pub(super) struct DungeonPlan {
     kept: Mutex<HashMap<Hex, Option<Arc<PlacedDungeon>>>>,
     /// Each hex's square worked out so far ([`AdventureGround::large_square`]).
     squares: Mutex<HashMap<Hex, Option<[i32; 2]>>>,
-    near: Mutex<HashMap<(i32, i32), Nearby>>,
+    near: Recent<(i32, i32), Nearby>,
     cells: Mutex<CellsMemo>,
     /// The portals of each placed dungeon worked out so far, by its origin.
     portals: Mutex<HashMap<[i32; 3], Arc<PortalPlan>>>,
@@ -212,7 +213,7 @@ impl DungeonPlan {
             larges: Mutex::default(),
             kept: Mutex::default(),
             squares: Mutex::default(),
-            near: Mutex::default(),
+            near: Recent::new(MEMO),
             cells: Mutex::default(),
             portals: Mutex::default(),
             pieces: Mutex::default(),
@@ -498,6 +499,18 @@ impl AdventureGround {
     #[must_use]
     pub fn refusals_of(&self, hex: Hex) -> BTreeMap<Refusal, usize> {
         self.hex_dungeons(hex).refused.clone()
+    }
+
+    /// Works out the dungeons of all its zones' hexes, shared out among threads: a hex's draw reads
+    /// the ground and its neighbours' draws alone, and is kept for whoever asks next. Nothing for
+    /// no `lots` to keep off them: a hex's are then worked out when it is first read.
+    pub(super) fn draw_dungeons(&self, lots: usize) {
+        if lots == 0 || self.dungeons.is_empty() {
+            return;
+        }
+        let hexes: Vec<Hex> = self.zones.keys().copied().collect();
+        share_out(&hexes, |&hex| drop(self.drawn_of(hex)));
+        share_out(&hexes, |&hex| drop(self.hex_dungeons(hex)));
     }
 
     fn hex_dungeons(&self, hex: Hex) -> Arc<HexDungeons> {
@@ -1295,14 +1308,8 @@ impl AdventureGround {
             return Arc::default();
         }
         let key = (origin[0], origin[1]);
-        if let Some(found) = self
-            .dungeons
-            .near
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .get(&key)
-        {
-            return Arc::clone(found);
+        if let Some(found) = self.dungeons.near.get(&key) {
+            return found;
         }
         let half = COLUMN_EDGE / 2;
         let home = Hex::at(
@@ -1323,15 +1330,7 @@ impl AdventureGround {
             })
             .collect();
         let found = Arc::new(found);
-        let mut near = self
-            .dungeons
-            .near
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        if near.len() >= MEMO {
-            near.clear();
-        }
-        near.insert(key, Arc::clone(&found));
+        self.dungeons.near.put(key, Arc::clone(&found));
         found
     }
 

@@ -132,9 +132,7 @@ pub(crate) fn outline(
     high: [f32; 2],
 ) -> Outline {
     let edges = edges(site, others, low, high);
-    Outline {
-        points: edges.into_iter().flat_map(|(points, _)| points).collect(),
-    }
+    Outline::new(edges.into_iter().flat_map(|(points, _)| points).collect())
 }
 
 /// The edges of [`outline`]'s polygon in order, each its warped points (its far corner left out:
@@ -212,14 +210,32 @@ fn clip(
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Outline {
     points: Vec<[f32; 2]>,
+    /// The box of its points, a block wider each way: no position past it is held.
+    low: [f64; 2],
+    high: [f64; 2],
 }
 
 impl Outline {
+    fn new(points: Vec<[f32; 2]>) -> Self {
+        let (mut low, mut high) = ([f64::INFINITY; 2], [f64::NEG_INFINITY; 2]);
+        for point in &points {
+            for (axis, v) in point.map(f64::from).into_iter().enumerate() {
+                low[axis] = low[axis].min(v - 1.0);
+                high[axis] = high[axis].max(v + 1.0);
+            }
+        }
+        Self { points, low, high }
+    }
+
     /// Whether the outline holds the position `(x, z)`: an even number of its edges cross the
     /// line from it towards +x.
     #[must_use]
     pub(crate) fn holds(&self, x: f32, z: f32) -> bool {
         let (px, pz) = (f64::from(x), f64::from(z));
+        let within = |v: f64, axis: usize| self.low[axis] < v && v < self.high[axis];
+        if !within(px, 0) || !within(pz, 1) {
+            return false;
+        }
         let mut inside = false;
         let n = self.points.len();
         for at in 0..n {

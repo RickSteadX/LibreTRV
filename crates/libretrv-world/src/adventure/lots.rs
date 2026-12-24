@@ -14,6 +14,7 @@ use super::{AdventureGround, PLATEAU_RADIUS, PLATEAU_RAMP, solid};
 use crate::columns::{COLUMN_EDGE, FNV_START, column_origin, fnv};
 use crate::cornerstone::PlotSpec;
 use crate::data::Data;
+use crate::ground_pool::share_out;
 use crate::worldgen::mix;
 use crate::worlds::{Realm, ZoneRole};
 
@@ -208,10 +209,11 @@ impl AdventureGround {
         }
         // Within the zones' few rings: the conversions are exact after the floor.
         let [low, high] = [low, high].map(|at| at.map(|v| column_origin(v.floor() as i32, 0)[0]));
+        let most = thresholds.iter().fold(0.0, |a: f64, &b| a.max(b));
         let mut drawn = HashMap::new();
         for x in (low[0]..=high[0]).step_by(COLUMN_EDGE as usize) {
             for z in (low[1]..=high[1]).step_by(COLUMN_EDGE as usize) {
-                if let Some(draw) = self.lot_draw([x, z], &thresholds) {
+                if let Some(draw) = self.lot_draw([x, z], &thresholds, most) {
                     drawn.insert([x, z], draw);
                 }
             }
@@ -220,15 +222,17 @@ impl AdventureGround {
             let e = COLUMN_EDGE;
             [[x - e, z], [x + e, z], [x, z - e], [x, z + e]]
         };
-        let by_origin = drawn
-            .iter()
+        let kept: Vec<[i32; 2]> = (drawn.iter())
             .filter(|&(&origin, draw)| {
                 beside(origin)
                     .iter()
                     .all(|n| drawn.get(n).is_none_or(|other| other > draw))
             })
-            .filter_map(|(&origin, _)| Some((origin, self.lot_at(origin)?)))
-            .collect::<BTreeMap<[i32; 2], Lot>>();
+            .map(|(&origin, _)| origin)
+            .collect();
+        self.draw_dungeons(kept.len());
+        let lots = share_out(&kept, |&origin| Some((origin, self.lot_at(origin)?)));
+        let by_origin: BTreeMap<[i32; 2], Lot> = lots.into_iter().flatten().collect();
         if let Some(sky) = &self.sky {
             let floors = by_origin.iter().map(|(&at, lot)| (at, lot.floor)).collect();
             self.sky = Some(Arc::new(
@@ -262,7 +266,7 @@ impl AdventureGround {
         let [low, high] = [low, high].map(|at| at.map(|v| column_origin(v.floor() as i32, 0)[0]));
         let middle = COLUMN_EDGE / 2;
         let most = thresholds.iter().flatten().fold(0.0, |a: f64, &b| a.max(b));
-        let mut drawn: HashMap<[i32; 2], (f64, Lot)> = HashMap::new();
+        let mut candidates = Vec::new();
         for x in (low[0]..=high[0]).step_by(COLUMN_EDGE as usize) {
             for z in (low[1]..=high[1]).step_by(COLUMN_EDGE as usize) {
                 let draw = unit(mix(
@@ -275,14 +279,17 @@ impl AdventureGround {
                     continue;
                 };
                 let [dry, wet] = thresholds[zone];
-                if draw >= dry.max(wet) {
-                    continue;
-                }
-                if let Some(lot) = self.gem_lot_at([x, z], rules, [dry, wet], draw) {
-                    drawn.insert([x, z], (draw, lot));
+                if draw < dry.max(wet) {
+                    candidates.push(([x, z], thresholds[zone], draw));
                 }
             }
         }
+        self.draw_dungeons(candidates.len());
+        let lots = share_out(&candidates, |&(origin, thresholds, draw)| {
+            let lot = self.gem_lot_at(origin, rules, thresholds, draw)?;
+            Some((origin, (draw, lot)))
+        });
+        let drawn: HashMap<[i32; 2], (f64, Lot)> = lots.into_iter().flatten().collect();
         let e = COLUMN_EDGE;
         let around = |[x, z]: [i32; 2]| {
             [-e, 0, e]
@@ -382,27 +389,11 @@ impl AdventureGround {
             })
             .map(|(&origin, _)| origin)
             .collect();
-        // Each lot reads only the land: the map columns split among threads (the radiant home's
-        // bridge tests take most of it).
-        let lot_at =
-            |origin: [i32; 2]| Some((origin, self.island_lot_at(&sky, origin, row_at(origin)?)?));
-        let threads = std::thread::available_parallelism().map_or(1, usize::from);
-        let by_origin: BTreeMap<[i32; 2], Lot> = std::thread::scope(|scope| {
-            let share = kept.len().div_ceil(threads).max(1);
-            let parts: Vec<_> = (kept.chunks(share))
-                .map(|part| {
-                    scope.spawn(|| {
-                        part.iter()
-                            .filter_map(|&origin| lot_at(origin))
-                            .collect::<Vec<_>>()
-                    })
-                })
-                .collect();
-            let parts = parts
-                .into_iter()
-                .map(|part| part.join().expect("a lot pass"));
-            parts.flatten().collect()
+        self.draw_dungeons(kept.len());
+        let lots = share_out(&kept, |&origin| {
+            Some((origin, self.island_lot_at(&sky, origin, row_at(origin)?)?))
         });
+        let by_origin: BTreeMap<[i32; 2], Lot> = lots.into_iter().flatten().collect();
         let floors = by_origin.iter().map(|(&at, lot)| (at, lot.floor)).collect();
         self.sky = Some(Arc::new(
             super::sky::SkyGround::clone(&sky).with_lots(floors),
@@ -579,12 +570,16 @@ impl AdventureGround {
     }
 
     /// The draw of the map column at `origin` when it is under its zone's threshold.
-    fn lot_draw(&self, [x, z]: [i32; 2], thresholds: &[f64]) -> Option<f64> {
+    /// `most` is the highest of `thresholds`: past it no zone is looked up.
+    fn lot_draw(&self, [x, z]: [i32; 2], thresholds: &[f64], most: f64) -> Option<f64> {
         let middle = COLUMN_EDGE / 2;
-        let threshold = thresholds[self.zone_at(x + middle, z + middle)?];
         let draw = unit(mix(
             self.seed ^ mix(0x10_7500 ^ mix((x as u64) ^ mix(z as u64)))
         ));
+        if draw >= most {
+            return None;
+        }
+        let threshold = thresholds[self.zone_at(x + middle, z + middle)?];
         (draw < threshold).then_some(draw)
     }
 

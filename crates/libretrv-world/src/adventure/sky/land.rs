@@ -14,7 +14,7 @@ use super::{isles_highlands, isles_radiant, isles_undead, slabs};
 use crate::columns::{FNV_START, fnv};
 use crate::worldgen::mix;
 use crate::worlds::{Biome, Realm, Recipe, ZoneLevel, ZoneRole};
-use crate::zones::{Hex, ZoneLayout};
+use crate::zones::{Hex, HexTable, ZoneLayout};
 
 /// What a Sky Realm biome's zones hold: islands or a slab (data/biomes.yaml, `sky`); the islands
 /// where it names both.
@@ -249,7 +249,7 @@ pub struct Land {
     /// A digest of its grounds' numbers, for the profile id.
     digest: u64,
     /// The ground of every hex worked out so far.
-    hex_zones: Mutex<HashMap<Hex, Option<usize>>>,
+    hex_zones: HexTable<Option<usize>>,
     /// The islands centred in each square worked out so far, by ground and square.
     squares: Mutex<HashMap<(usize, i32, i32), Islanded>>,
 }
@@ -312,7 +312,7 @@ impl Land {
             ore,
             seed: mix(seed ^ 0x5C7_1A4D),
             digest,
-            hex_zones: Mutex::default(),
+            hex_zones: HexTable::default(),
             squares: Mutex::default(),
         }
     }
@@ -336,21 +336,8 @@ impl Land {
 
     /// The ground of `hex`: its zone's, or the zone's alternate's ([`crate::zones::ZoneOf`]).
     pub(super) fn ground_of(&self, hex: Hex) -> Option<usize> {
-        let lock = || {
-            self.hex_zones
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-        };
-        if let Some(&ground) = lock().get(&hex) {
-            return ground;
-        }
-        let ground = ground_in(&self.layout, &self.alternates, hex);
-        let mut grounds = lock();
-        if grounds.len() >= MEMO {
-            grounds.clear();
-        }
-        grounds.insert(hex, ground);
-        ground
+        let ground = || ground_in(&self.layout, &self.alternates, hex);
+        self.hex_zones.read(hex, ground, |&ground| ground)
     }
 
     /// The zone of `hex`.

@@ -12,7 +12,7 @@ use super::fields::{self, Field, Outline};
 use super::land::{Land, Shape, Spec};
 use crate::columns::COLUMN_EDGE;
 use crate::worldgen::mix;
-use crate::zones::Hex;
+use crate::zones::HexTable;
 
 /// The rims' numbers, the file's `ground.ramps`, shared with the discs.
 #[derive(Debug, Clone, Copy, PartialEq, serde::Deserialize)]
@@ -185,7 +185,7 @@ fn share(points: &[[f64; 2]], d: f64) -> f64 {
 
 /// The warped outlines of the hexes measured so far, by hex (some hundreds in a world).
 #[derive(Default)]
-struct Outlines(Mutex<HashMap<Hex, Arc<Outline>>>);
+struct Outlines(HexTable<Outline>);
 
 impl std::fmt::Debug for Outlines {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -199,14 +199,8 @@ impl Outlines {
     fn depth(&self, land: &Land, x: i32, z: i32) -> f64 {
         let layout = land.layout();
         let hex = layout.column_hex(x, z);
-        let lock = || self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        let found = lock().get(&hex).cloned();
-        let outline = found.unwrap_or_else(|| {
-            let outline = Arc::new(Outline::of(layout, hex));
-            lock().insert(hex, Arc::clone(&outline));
-            outline
-        });
-        outline.distance(x, z).max(0.0)
+        let distance = |outline: &Outline| outline.distance(x, z).max(0.0);
+        self.0.read(hex, || Outline::of(layout, hex), distance)
     }
 }
 
@@ -351,6 +345,7 @@ mod tests {
     use crate::columns::ShellTemplate;
     use crate::worlds::adventure2::SKYLANDS;
     use crate::worlds::{Biome, TierWorld, WorldKey, ZoneLevel};
+    use crate::zones::Hex;
     use crate::zones::ZoneLayout;
 
     /// The Cursed Skylands' captured seed (world f4 read plain).

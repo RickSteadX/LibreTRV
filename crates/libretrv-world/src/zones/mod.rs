@@ -2,15 +2,17 @@
 
 mod hex;
 mod rng;
+mod table;
 mod warp;
 mod worley;
 
 use std::collections::{HashMap, HashSet};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, OnceLock};
 
 pub use hex::Hex;
 pub(crate) use hex::NEIGHBOURHOOD;
 use rng::{Draw, TinyMt32, XorShift128, lcg};
+pub(crate) use table::HexTable;
 pub use warp::warp;
 use warp::{BORDER_REACH, Outline};
 
@@ -275,13 +277,9 @@ pub struct ZoneLayout {
     outer_ring: i32,
     /// The hexes the scattered zones drew, to the index of their zone.
     scattered: HashMap<Hex, usize>,
-    /// The warped outlines worked out so far, shared by the layout's clones.
-    outlines: Arc<Mutex<HashMap<Hex, Arc<Outline>>>>,
+    /// The neighbourhoods of the hexes read so far, shared by the layout's clones.
+    around: Arc<HexTable<Around>>,
 }
-
-/// The most outlines a layout keeps before it starts anew: some hundreds of hexes around
-/// the players, each a few dozen points.
-const OUTLINES: usize = 4_096;
 
 impl ZoneLayout {
     /// The layout of `spec` for the world seed `seed` (the world definition's f4). The scattered
@@ -297,7 +295,7 @@ impl ZoneLayout {
             zone_test: spec.zone_test,
             outer_ring: outer_ring(&spec.zones),
             scattered: scatter(&spec.zones, seed),
-            outlines: Arc::default(),
+            around: Arc::default(),
         }
     }
 
@@ -330,30 +328,12 @@ impl ZoneLayout {
     /// (`FUN_140952720`).
     #[must_use]
     pub fn cell_at(&self, x: f32, z: f32) -> Hex {
-        self.nearest(&Around::new(&self.grid, x, z), x, z)
+        self.around(Hex::at(x, z, self.grid.size), |around| around.nearest(x, z))
     }
 
-    /// [`ZoneLayout::cell_at`] among `around`, the neighbourhood of the position (x, z).
-    fn nearest(&self, around: &Around, x: f32, z: f32) -> Hex {
-        let size = self.grid.size;
-        let home = around.hexes[0];
-        let mut best = home;
-        let mut best_distance = squared_to(around.sites[0], x, z);
-        // Each hex of the neighbourhood stands for the hex its site rounds to.
-        for (&hex, &site) in around.hexes.iter().zip(&around.sites) {
-            let rounded = Hex::at(site[0], site[1], size);
-            let at = if rounded == hex {
-                site
-            } else {
-                self.grid.site(rounded)
-            };
-            let distance = squared_to(at, x, z);
-            if distance < best_distance {
-                best = rounded;
-                best_distance = distance;
-            }
-        }
-        best
+    /// `read` of `hex`'s neighbourhood ([`Around`]).
+    fn around<R>(&self, hex: Hex, read: impl FnOnce(&Around) -> R) -> R {
+        (self.around).read(hex, || Around::new(&self.grid, hex), read)
     }
 
     /// The hex whose warped outline holds the position (x, z), as the client finds it
@@ -361,20 +341,26 @@ impl ZoneLayout {
     /// within two rings around it whose outline holds it.
     #[must_use]
     pub fn warped_cell_at(&self, x: f32, z: f32) -> Hex {
-        let around = Around::new(&self.grid, x, z);
-        let straight = self.nearest(&around, x, z);
-        // The position's own hex's neighbourhood is the one around it.
-        let border = if straight == around.hexes[0] {
-            bisector_distance(around.sites[0], &around.sites[1..], x, z)
-        } else {
-            self.border_distance(straight, x, z)
-        };
-        if border > BORDER_REACH {
-            return straight;
-        }
-        (around.hexes.into_iter())
-            .find(|&hex| self.outline(hex).holds(x, z))
-            .unwrap_or(straight)
+        self.around(Hex::at(x, z, self.grid.size), |around| {
+            let straight = around.nearest(x, z);
+            // The position's own hex's neighbourhood is the one around it.
+            let border = if straight == around.hexes[0] {
+                around.border_distance(x, z)
+            } else {
+                self.border_distance(straight, x, z)
+            };
+            if border > BORDER_REACH {
+                return straight;
+            }
+            (around.hexes.into_iter())
+                .find(|&hex| self.outline_holds(hex, x, z))
+                .unwrap_or(straight)
+        })
+    }
+
+    /// Whether the warped outline of `hex`'s cell holds the position (x, z).
+    fn outline_holds(&self, hex: Hex, x: f32, z: f32) -> bool {
+        self.around(hex, |around| around.outline(&self.grid).holds(x, z))
     }
 
     /// The point the zone of the block column (x, z) is tested at: its corner or its centre, as
@@ -406,8 +392,7 @@ impl ZoneLayout {
     /// distance to the nearest bisector between `hex`'s site and the sites within two rings.
     #[must_use]
     pub fn border_distance(&self, hex: Hex, x: f32, z: f32) -> f64 {
-        let around = hex.within_two().map(|hex| self.grid.site(hex));
-        bisector_distance(around[0], &around[1..], x, z)
+        self.around(hex, |around| around.border_distance(x, z))
     }
 
     /// The edges of `hex`'s warped outline ([`ZoneLayout::warped_cell_at`]'s), in order: each its
@@ -429,32 +414,6 @@ impl ZoneLayout {
         (edges.into_iter())
             .map(|(points, along)| (points, along.map(|index| around[index + 1])))
             .collect()
-    }
-
-    /// The warped outline of `hex`'s cell: its Voronoi cell among the sites within two rings,
-    /// clipped to its centre +/- two sizes, warped ([`warp`]).
-    fn outline(&self, hex: Hex) -> Arc<Outline> {
-        let lock = || self.outlines.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some(outline) = lock().get(&hex) {
-            return Arc::clone(outline);
-        }
-        let others: Vec<[f32; 2]> = (hex.within_two()[1..].iter())
-            .map(|&other| self.grid.site(other))
-            .collect();
-        let [cx, cz] = hex.centre(self.grid.size);
-        let [sx, sz] = self.grid.size.map(|v| 2.0 * v);
-        let built = Arc::new(warp::outline(
-            self.grid.site(hex),
-            &others,
-            [cx - sx, cz - sz],
-            [cx + sx, cz + sz],
-        ));
-        let mut outlines = lock();
-        if outlines.len() >= OUTLINES {
-            outlines.clear();
-        }
-        outlines.insert(hex, Arc::clone(&built));
-        built
     }
 
     /// The index of the zone at the position (x, z), `None` when the scenario has no zones (the
@@ -539,38 +498,77 @@ impl ZoneLayout {
     }
 }
 
-/// The hex a position rounds to and the hexes within two rings of it ([`Hex::within_two`]),
-/// with their sites.
+/// A hex and the hexes within two rings of it ([`Hex::within_two`]), with their sites.
 struct Around {
     hexes: [Hex; NEIGHBOURHOOD],
     sites: [[f32; 2]; NEIGHBOURHOOD],
+    /// The hex each site rounds to, with that hex's own site: the one the client tests in its
+    /// place.
+    rounded: [(Hex, [f32; 2]); NEIGHBOURHOOD],
+    /// Twice the distance from the hex's site to each of the others.
+    spans: [f64; NEIGHBOURHOOD - 1],
+    /// The warped outline of the hex's cell, once a position near a border asked for it.
+    outline: OnceLock<Outline>,
 }
 
 impl Around {
-    fn new(grid: &Grid, x: f32, z: f32) -> Self {
-        let hexes = Hex::at(x, z, grid.size).within_two();
+    fn new(grid: &Grid, hex: Hex) -> Self {
+        let hexes = hex.within_two();
+        let sites = hexes.map(|hex| grid.site(hex));
+        let [sx, sz] = sites[0].map(f64::from);
         Self {
             hexes,
-            sites: hexes.map(|hex| grid.site(hex)),
+            sites,
+            rounded: sites.map(|site| {
+                let hex = Hex::at(site[0], site[1], grid.size);
+                (hex, grid.site(hex))
+            }),
+            spans: std::array::from_fn(|at| {
+                let [ox, oz] = sites[at + 1].map(f64::from);
+                let (dx, dz) = (ox - sx, oz - sz);
+                2.0 * (dx * dx + dz * dz).sqrt()
+            }),
+            outline: OnceLock::new(),
         }
     }
-}
 
-/// The distance from the position (x, z) to the nearest bisector between the site `own` and
-/// each of `others`.
-fn bisector_distance(own: [f32; 2], others: &[[f32; 2]], x: f32, z: f32) -> f64 {
-    let [sx, sz] = own.map(f64::from);
-    let (px, pz) = (f64::from(x), f64::from(z));
-    let squared = |dx: f64, dz: f64| dx * dx + dz * dz;
-    let own = squared(px - sx, pz - sz);
-    others
-        .iter()
-        .map(|&other| {
-            let [ox, oz] = other.map(f64::from);
-            let theirs = squared(px - ox, pz - oz);
-            (theirs - own) / (2.0 * squared(ox - sx, oz - sz).sqrt())
+    /// [`ZoneLayout::cell_at`] for a position that rounds to the hex.
+    fn nearest(&self, x: f32, z: f32) -> Hex {
+        let mut best = self.hexes[0];
+        let mut best_distance = squared_to(self.sites[0], x, z);
+        for &(hex, site) in &self.rounded {
+            let distance = squared_to(site, x, z);
+            if distance < best_distance {
+                best = hex;
+                best_distance = distance;
+            }
+        }
+        best
+    }
+
+    /// The distance from the position (x, z) to the nearest bisector between the hex's site and
+    /// each of the others.
+    fn border_distance(&self, x: f32, z: f32) -> f64 {
+        let own = squared_to(self.sites[0], x, z);
+        (self.sites[1..].iter().zip(&self.spans))
+            .map(|(&site, span)| (squared_to(site, x, z) - own) / span)
+            .fold(f64::INFINITY, f64::min)
+    }
+
+    /// The warped outline of the hex's cell: its Voronoi cell among the sites within two rings,
+    /// clipped to its centre +/- two sizes, warped ([`warp`]).
+    fn outline(&self, grid: &Grid) -> &Outline {
+        self.outline.get_or_init(|| {
+            let [cx, cz] = self.hexes[0].centre(grid.size);
+            let [sx, sz] = grid.size.map(|v| 2.0 * v);
+            warp::outline(
+                self.sites[0],
+                &self.sites[1..],
+                [cx - sx, cz - sz],
+                [cx + sx, cz + sz],
+            )
         })
-        .fold(f64::INFINITY, f64::min)
+    }
 }
 
 /// The squared distance from the site `[sx, sz]` to the position (x, z).

@@ -334,7 +334,7 @@ fn warped_borders_leave_no_gap() {
                 let holders = std::iter::once(home)
                     .chain(home.site_ring(1))
                     .chain(home.site_ring(2))
-                    .filter(|&hex| layout.outline(hex).holds(x, z))
+                    .filter(|&hex| layout.outline_holds(hex, x, z))
                     .count();
                 assert!(holders <= 1, "({x}, {z}) held {holders} times");
                 gaps += usize::from(holders == 0);
