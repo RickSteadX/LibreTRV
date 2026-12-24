@@ -104,12 +104,14 @@ fn worn_bit(location: i64) -> Result<(i64, TitleLocation), TitleRefusal> {
 }
 
 impl WorldHost {
-    /// The titles of the hub entry's `TitleService`, read once per host.
+    /// The titles of the hub entry's `TitleService`, read once per host. Every world's host reads
+    /// the same entry, so the first alone says it lists none.
     pub(super) fn read_titles(entry: &crate::world::content::HubEntry) -> TitleBook {
         let body = entry.service_component(protocol::TITLE_SERVICE_COMPONENT);
         let book = TitleBook::read(&body.unwrap_or_default());
+        static SAID: std::sync::Once = std::sync::Once::new();
         if book.is_empty() {
-            warn!("the hub entry lists no title; titles cannot be worn");
+            SAID.call_once(|| warn!("the hub entry lists no title; titles cannot be worn"));
         }
         book
     }

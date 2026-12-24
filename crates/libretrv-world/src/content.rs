@@ -743,11 +743,15 @@ impl WorldContent {
             let text = language.get(&key)?.to_owned();
             Some((key, text))
         }));
-        for (&id, _) in mob_kinds.iter().filter(|(_, kind)| kind.falls_back()) {
-            let mob = data.mob(id).name.as_str();
+        let fall_back = mob_kinds.iter().filter(|(_, kind)| kind.falls_back());
+        let fall_back: Vec<&str> = fall_back
+            .map(|(&id, _)| data.mob(id).name.as_str())
+            .collect();
+        if !fall_back.is_empty() {
             tracing::warn!(
-                mob,
-                "a roster mob's move the engine does not run: trvd lands it, or fires its projectile"
+                mobs = fall_back.join(" "),
+                "roster mobs with a move the engine does not run: trvd lands it, or fires its \
+                 projectile"
             );
         }
         let mut throw_points = ThrowPoints::load(install)?;

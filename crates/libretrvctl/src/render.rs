@@ -1438,8 +1438,11 @@ fn percent(value: Option<f32>) -> String {
     value.map_or_else(|| "-".to_owned(), |value| format!("{value:.1}%"))
 }
 
-/// `puppet add`, `puppet status`, `puppet act`: the puppet, the mobs it sees and the messages it
-/// received most often.
+/// The nearest entities a puppet's report lists: an adventure world shows it some thousand.
+const NEAREST_SEEN: usize = 40;
+
+/// `puppet add`, `puppet status`, `puppet act`: the puppet, the nearest entities it sees and the
+/// messages it received most often.
 pub(crate) fn puppet(out: &mut dyn Write, puppet: &PuppetStatus) -> io::Result<()> {
     writeln!(
         out,
@@ -1469,11 +1472,11 @@ pub(crate) fn puppet(out: &mut dyn Write, puppet: &PuppetStatus) -> io::Result<(
 
     writeln!(out)?;
     if puppet.mobs.is_empty() {
-        writeln!(out, "no mobs seen")?;
+        writeln!(out, "nothing seen")?;
     } else {
-        let mut table = Table::new(["MOB", "ASSET PATH", "DISTANCE", "HEALTH", "DYING"])
+        let mut table = Table::new(["ENTITY", "ASSET PATH", "DISTANCE", "HEALTH", "DYING"])
             .right_aligned(&[0, 2, 3]);
-        for mob in &puppet.mobs {
+        for mob in puppet.mobs.iter().take(NEAREST_SEEN) {
             table.row([
                 mob.entity.to_string(),
                 or_dash(mob.asset_path.as_deref()),
@@ -1483,6 +1486,10 @@ pub(crate) fn puppet(out: &mut dyn Write, puppet: &PuppetStatus) -> io::Result<(
             ]);
         }
         table.write(out)?;
+        let more = puppet.mobs.len().saturating_sub(NEAREST_SEEN);
+        if more > 0 {
+            writeln!(out, "and {more} more farther off")?;
+        }
     }
 
     writeln!(out)?;
@@ -1516,7 +1523,7 @@ pub(crate) fn puppets(out: &mut dyn Write, puppets: &[PuppetStatus]) -> io::Resu
     }
     let mut table = Table::new([
         "ID", "ACCOUNT", "ENTITY", "WORLD", "VISIBLE", "MODE", "POSITION", "HEALTH", "KILLS",
-        "MOBS",
+        "SEES",
     ])
     .right_aligned(&[0, 2, 7, 8, 9]);
     for puppet in puppets {
@@ -2446,9 +2453,9 @@ mod tests {
              hits dealt 12, damage 340, kills 2, hits taken 5\n\
              note: fighting \\u{1b}[31m #4242\n\
              \n\
-             \x20MOB  ASSET PATH  DISTANCE  HEALTH  DYING\n\
-             4242  mobs/trex        1.5     120  no\n\
-             4243  -               20.0       -  yes\n\
+             ENTITY  ASSET PATH  DISTANCE  HEALTH  DYING\n\
+             \x20 4242  mobs/trex        1.5     120  no\n\
+             \x20 4243  -               20.0       -  yes\n\
              \n\
              RECEIVED        COUNT\n\
              EntityUpdate      420\n\
@@ -2472,7 +2479,7 @@ mod tests {
              mode fighting, position 10.5, 64.0, -3.2, yaw 90.0, health -\n\
              hits dealt 12, damage 340, kills 2, hits taken 5\n\
              \n\
-             no mobs seen\n\
+             nothing seen\n\
              \n\
              no messages received\n"
         );
@@ -2510,7 +2517,7 @@ mod tests {
         puppets(&mut out, &[sample_puppet()]).unwrap();
         assert_eq!(
             String::from_utf8(out).unwrap(),
-            "ID  ACCOUNT  ENTITY  WORLD  VISIBLE  MODE      POSITION        HEALTH  KILLS  MOBS\n\
+            "ID  ACCOUNT  ENTITY  WORLD  VISIBLE  MODE      POSITION        HEALTH  KILLS  SEES\n\
              \x201  #3        70001  #1     no       fighting  10.5,64.0,-3.2   87.5%      2     2\n"
         );
         let mut out = Vec::new();

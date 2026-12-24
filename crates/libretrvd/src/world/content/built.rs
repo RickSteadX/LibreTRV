@@ -1191,17 +1191,13 @@ impl PlayerBuilder {
     /// owning a collectable brings.
     #[must_use]
     pub fn with_unlocks(mut self, unlocks: &tables::Unlocks) -> Self {
-        let resolve = |builder: &Self, found: &tables::Collectable| {
+        let mut lacking = BTreeSet::new();
+        let mut resolve = |builder: &Self, found: &tables::Collectable| {
             let key = builder.collectable_key(found.kind, &found.key);
-            let key = key.map(|key| (found.kind, key.to_owned()));
             if key.is_none() {
-                tracing::warn!(
-                    kind = found.kind,
-                    key = %found.key,
-                    "a collectable of the unlocks table the builder lacks; left out"
-                );
+                lacking.insert(format!("{}:{}", found.kind, found.key));
             }
-            key
+            key.map(|key| (found.kind, key.to_owned()))
         };
         let pole = default_pole();
         let ours = [(2, DEFAULT_MOUNT), (5, DEFAULT_MAGRIDER), (11, pole)].map(|(kind, key)| {
@@ -1219,9 +1215,17 @@ impl PlayerBuilder {
         let children = (unlocks.children.iter())
             .filter_map(|(trigger, given)| {
                 let given = given.iter().filter_map(|found| resolve(&self, found));
-                Some((resolve(&self, trigger)?, given.collect()))
+                let given = given.collect();
+                Some((resolve(&self, trigger)?, given))
             })
             .collect();
+        if !lacking.is_empty() {
+            tracing::warn!(
+                count = lacking.len(),
+                collectables = lacking.into_iter().collect::<Vec<_>>().join(" "),
+                "collectables of the unlocks table that the builder lacks are left out"
+            );
+        }
         self.children = children;
         self.defaults = BTreeMap::new();
         for (kind, key) in self.with_children(defaults) {
