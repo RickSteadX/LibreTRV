@@ -358,11 +358,11 @@ impl WorldHost {
     }
 
     /// Whether map streaming may send the player of `session` columns at `now`, by its pacing
-    /// ([`columns::StreamPacing`]; streaming without a hold crashed the real client) and as its map-data outbox has room ([`WorldHost::map_budget`]); `None` for no
-    /// member.
+    /// ([`columns::StreamPacing::at_draw`]; streaming without a hold crashed the real client) and as
+    /// its map-data outbox has room ([`WorldHost::map_budget`]); `None` for no member.
     fn stream_turn(&self, session: SessionId, now: Instant) -> Option<Turn> {
-        let pacing = self.stream_pacing;
         let member = self.members.get(&session)?;
+        let pacing = (self.stream_pacing).at_draw(self.registry.draw_distance(session));
         let held = now.saturating_duration_since(member.joined) < pacing.hold;
         let early = member
             .streamed_at

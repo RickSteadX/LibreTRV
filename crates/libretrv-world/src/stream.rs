@@ -416,6 +416,11 @@ impl ColumnViews {
         true
     }
 
+    /// The draw distance the client of the player of `session` last reported, in blocks.
+    pub(crate) fn draw(&self, session: SessionId) -> Option<u32> {
+        self.views.get(&session)?.draw
+    }
+
     /// The client of `entity`'s player reported the draw distance `draw` before its join: its
     /// view takes it ([`ColumnViews::open`]). Past [`MAX_PENDING_ENTRIES`] the oldest goes.
     pub(crate) fn record_draw(&mut self, entity: EntityId, draw: u32) {

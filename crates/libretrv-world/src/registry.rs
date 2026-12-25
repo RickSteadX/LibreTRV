@@ -4012,6 +4012,13 @@ impl Registry {
         }
     }
 
+    /// The draw distance the client of the player of `session` last reported, in blocks
+    /// ([`Registry::set_draw_distance`]); `None` before it did, and for no player.
+    pub fn draw_distance(&self, session: SessionId) -> Option<u32> {
+        let (_, instance) = self.located(session).ok()?;
+        instance.draw_distance(session)
+    }
+
     /// The player of `session` lacks the map column at `origin` (`WORLD_COLUMN_REQUEST`): a
     /// column it holds is queued first for [`Registry::resend_due`]; returns whether it was
     /// ([`crate::stream`]).

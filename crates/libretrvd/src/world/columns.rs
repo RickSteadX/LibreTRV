@@ -44,6 +44,14 @@ pub const STREAM_RADIUS_RANGE: std::ops::RangeInclusive<u32> = 16..=512;
 /// frame.
 pub const COLUMNS_PER_FRAME: usize = 16;
 
+/// The draw distance of a client whose slider is at its end, in blocks: it takes none past 210
+/// (`FUN_1403d1ca0`), and 192 is its default.
+pub const FULL_DRAW_DISTANCE: u32 = 210;
+
+/// How many times as fast columns stream to a client at [`FULL_DRAW_DISTANCE`]. An experiment: the
+/// official server knows one pace for all.
+pub const FULL_DRAW_SPEED: u32 = 3;
+
 /// How map streaming paces the columns past a player's entry (the world host's `send_streamed`).
 /// None for `hold` after the player joins, then at most `batch` columns once every `period`. Each
 /// is still in a frame of its own unless the map-data outbox is past half.
@@ -76,6 +84,18 @@ impl StreamPacing {
         period: std::time::Duration::ZERO,
         batch: COLUMNS_PER_FRAME,
     };
+
+    /// The pacing of a player whose client reported the draw distance `draw`: at
+    /// [`FULL_DRAW_DISTANCE`] the batches come [`FULL_DRAW_SPEED`] times as often, no larger and
+    /// after the same hold.
+    #[must_use]
+    pub fn at_draw(self, draw: Option<u32>) -> Self {
+        let full = draw.is_some_and(|draw| draw >= FULL_DRAW_DISTANCE);
+        Self {
+            period: self.period / if full { FULL_DRAW_SPEED } else { 1 },
+            ..self
+        }
+    }
 }
 
 impl Default for StreamPacing {

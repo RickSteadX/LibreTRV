@@ -3002,6 +3002,12 @@ impl Instance {
         }
     }
 
+    /// The draw distance the client of `session`'s player last reported
+    /// ([`crate::Registry::draw_distance`]).
+    pub(crate) fn draw_distance(&self, session: SessionId) -> Option<u32> {
+        self.views.draw(session)
+    }
+
     /// The player of `session` lacks the map column at `origin` ([`crate::Registry::column_requested`]):
     /// whether it was queued to go again.
     pub(crate) fn column_requested(&mut self, session: SessionId, origin: [i32; 2]) -> bool {
