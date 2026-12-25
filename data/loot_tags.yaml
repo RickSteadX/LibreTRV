@@ -187,7 +187,10 @@ invader_depths_all_npc_drop: [{items: {item/crafting/deep_core: [1, 1]}}]
 # guesses.
 phoenixmote_low: [{chance: 0.5, items: {item/crafting/solarion_phoenixmote: [1, 1]}}]
 phoenixmote: [{chance: 10, items: {item/crafting/solarion_phoenixmote: [1, 1]}}]
-phoenixmote_boss: [{chance: 25, items: {item/crafting/solarion_phoenixmote: [1, 1]}}]
+# The five bosses of the Uplands' 5-star dungeons: their text gives the Stained Dragon Egg Fragment.
+phoenixmote_boss:
+  - {chance: 25, items: {item/crafting/solarion_phoenixmote: [1, 1]}}
+  - {chance: 50, items: {item/dragon/egg/dragon_stainedglass_fragment_notrade: [1, 1]}}
 empowered_ashen_loot_tag: [{items: {item/dragon/egg/dragonserpent_ashen_fragment_notrade: [1, 1]}}]
 empowered_irradiant_loot_tag: [{items: {item/dragon/egg/dragon_sunseeker_fragment_notrade: [1, 1]}}]
 giantlandstrophy_empowered_hellbugashen: [{chance: 5, items: {placeable/deco/giantlands/deco_trophy_giantlands_emp_hellbug_ashen: [1, 1]}}]
@@ -738,6 +741,9 @@ harvestingyellowblock: [{items: {placeable/block/primal/yellow: [1, 1]}}]
 harvestinggreenblock: [{items: {placeable/block/primal/green: [1, 1]}}]
 harvestingblueblock: [{items: {placeable/block/primal/blue: [1, 1]}}]
 harvestingpurpleblock: [{items: {placeable/block/primal/purple: [1, 1]}}]
+# A fish caught in a pool (trvd's own name): the Aquaran Dragon Egg Fragment "can be found by fishing in pools" (its
+# text); the 3 % is a guess.
+fishing_pool_finds: [{chance: 3, items: {item/dragon/egg/dragon_aquarus_fragment_notrade: [1, 1]}}]
 # The Nautical Assembler's donations (libretrv_world::lootbox::donation): the Basic Canned Fish donation's use
 # (500 Basic Canned Fish, the recipe) gives Marks of the Angler, one (wiki).
 item_consumable_donation_auto_fishing_progression_coin: [{items: {item/currency/progression/fishing_coin: [1, 1]}}]

@@ -106,7 +106,23 @@ pub struct ChestsData {
     pub trophy_case: ByChest,
     pub banner: ByChestPrefix,
     pub boss_banner: BossBanner,
+    pub finds: Vec<Find>,
     pub presence: Presence,
+}
+
+/// loot.yaml `chests.finds`: an item a chest holds one of now and then.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Find {
+    pub item: String,
+    /// The biomes whose tiers' chests hold it; every one when left out.
+    #[serde(default)]
+    pub biomes: Vec<String>,
+    /// The least depth it is found at.
+    #[serde(default)]
+    pub from: u32,
+    pub standard: f32,
+    pub heavy: f32,
 }
 
 impl LootData {
@@ -450,6 +466,8 @@ pub struct ChestRoll<'a> {
     pub present: bool,
     /// Its tier's boss prefab.
     pub boss: &'a str,
+    /// Its tier's biome.
+    pub biome: &'a str,
 }
 
 /// What `roll` gives a looter who wears by `wearer` (none for one whose class is unknown) with
@@ -498,6 +516,13 @@ pub(crate) fn chest_items(
         let case = &chests.trophy_case;
         if dice.unit() * 100.0 < at(case.standard, case.heavy) {
             stacks.push((case.item.as_str(), 1));
+        }
+        for find in &chests.finds {
+            let here = find.biomes.is_empty() || find.biomes.iter().any(|b| b == roll.biome);
+            let hit = dice.unit() * 100.0 < at(find.standard, find.heavy);
+            if here && roll.depth >= find.from && hit {
+                stacks.push((find.item.as_str(), 1));
+            }
         }
         let banner = &chests.banner;
         let part = (dice.unit() * 100.0 < at(banner.standard, banner.heavy))
@@ -705,6 +730,9 @@ impl Registry {
         };
         let zone = u8::try_from(state.level.min(u32::from(ZoneLevel::MAX.get()))).unwrap_or(0);
         let rank = loot_rank(state.level);
+        let plans = instance.delve().map(|delve| &delve.plans);
+        let plan = plans.and_then(|plans| plans.made(device.tier));
+        let biome = plan.map(|plan| plan.biome.clone()).unwrap_or_default();
         let looters: Vec<_> = (looters.into_iter())
             .filter_map(|session| {
                 let player = instance.sim.players.get(&session)?;
@@ -740,6 +768,7 @@ impl Registry {
                 pieces: count,
                 present,
                 boss: &state.boss,
+                biome: &biome,
             };
             let made = chest_items(&content, &roll, (wearer.as_ref(), magic_find), seed);
             let (mut drawn, gear) = made;
@@ -1022,6 +1051,7 @@ mod tests {
                         pieces: want,
                         present: true,
                         boss: "",
+                        biome: "",
                     };
                     let (drawn, gear) = chest_items(content, &roll, (Some(&wearer), 0.0), seed);
                     assert_eq!(gear, want as usize, "{prefab} seed {seed}");
@@ -1059,6 +1089,39 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// The finds' biomes are the Delves' own, and a chest gives one in its biome from its depth.
+    #[test]
+    fn finds_fall_in_their_biomes() {
+        let finds = &data().chests.finds;
+        let biomes = &DelveData::builtin().biomes;
+        for name in finds.iter().flat_map(|find| &find.biomes) {
+            assert!(biomes.iter().any(|row| row.key == *name), "{name}");
+        }
+        use crate::test_rig::{class, palette};
+        let blocks = crate::BlockCatalog::from_palette(&palette()).unwrap();
+        let classes = crate::ClassCatalog::from_classes(&[class("knight")]).unwrap();
+        let content = WorldContent::new(blocks, classes);
+        let given = |biome: &str, depth: u32, item: &str| {
+            let roll = ChestRoll {
+                source: ChestSource::Heavy,
+                depth,
+                zone: 12,
+                pieces: 0,
+                present: true,
+                boss: "",
+                biome,
+            };
+            (0..400).any(|seed| {
+                let seed = crate::worldgen::mix(seed);
+                let (drawn, _) = chest_items(&content, &roll, (None, 0.0), seed);
+                drawn.items.iter().any(|stack| stack.prefab == item)
+            })
+        };
+        let (hexed, carpet) = (&finds[0].item, &finds[4].item);
+        assert!(given("Neon", 20, hexed) && !given("Volcano", 20, hexed));
+        assert!(given("Library", 120, carpet) && !given("Library", 119, carpet));
     }
 
     #[test]

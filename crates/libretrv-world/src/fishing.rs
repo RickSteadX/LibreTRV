@@ -1324,6 +1324,9 @@ impl Instance {
     }
 }
 
+/// The data/loot_tags.yaml row a fish caught in a pool rolls beside itself, a name of trvd's own.
+const POOL_FINDS: &str = "fishing_pool_finds";
+
 impl Instance {
     /// The catch of `landed` drawn at `now`: the item and where it drops, the centre
     /// of the fished cell; `None` for a fisher no longer here. A pool's cell draws by its body
@@ -1355,6 +1358,10 @@ impl Instance {
             let heard = (crate::angler::CAUGHT, stack.prefab.as_str());
             let extras = self.angler_fires(landed.fisher, angler, &catch, heard, now);
             items.extend(self.angler_gives(&catch, extras));
+        }
+        if fish && pool.is_some() {
+            let found = vec![crate::angler::Extra::Tag(POOL_FINDS.to_owned())];
+            items.extend(self.angler_gives(&catch, found));
         }
         items.insert(0, stack);
         Some((items, Position::centre_of(pos)))

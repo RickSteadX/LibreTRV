@@ -29,6 +29,18 @@ chests:
   trophy_case: {item: item/lootbox/trophy, standard: 50, heavy: 33}       # chosen here from seen 4 of 7, 1 of 3
   banner: {prefix: item/crafting/delvebanner/, standard: 15, heavy: 66}   # chosen here from seen 1 of 7, 2 of 3; the part even
   boss_banner: {prefix: item/recipe/equipmentappearance_banner_, chance: 10}  # chosen here from seen 1 of 7, its boss's
+  # What the items' texts place in the Delves: the Hexed Dragon Egg Fragment "rarely in Delves from Amperia and the
+  # Neon Underground", the Ironclad "from the Volcanic Vaults", the Heirloom Gemerald "rarely from within the halls
+  # of the Castle Catastra", the Soul of the Depths "within THE DEPTHS Delve biome", the Carpet Talisman "very
+  # rarely in The Understacks" from depth 120, the bronze Q-mento "very rarely in Heavy Pressurized Chests at Depth
+  # 160 or deeper". The chances are guesses, in percent.
+  finds:
+    - {item: item/dragon/egg/data_notrade_fragment, biomes: [Amperium, Neon], standard: 10, heavy: 30}
+    - {item: item/dragon/egg/steampunk_notrade_fragment, biomes: [Volcano], standard: 10, heavy: 30}
+    - {item: item/crafting/delve_castle_catastrophe_heirloom_gemerald, biomes: [CastleCatastra], standard: 15, heavy: 45}
+    - {item: item/crafting/depths_soul, biomes: [TheDepths], standard: 0, heavy: 50}
+    - {item: item/crafting/talisman_carpet, biomes: [Library], from: 120, standard: 1, heavy: 3}
+    - {item: item/unlocker/memento_random_uncommon, from: 160, standard: 0, heavy: 3}
   presence:
     least: 0.5              # chosen here: a share above it keeps the chance rolls
     absent: $Delve_Loot_WasntPresentForMajorityOfBossBattle  # Key; once per chest to each absent looter
