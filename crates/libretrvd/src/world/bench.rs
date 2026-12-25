@@ -7,10 +7,8 @@
 //! crowd's ends and its walking run on threads of their own ([`THREAD`]), so that what they take is
 //! told apart from what serving takes.
 //!
-//! Those who walk and fight are puppets ([`super::puppets`]), who move as the client moves a player
-//! it is shown, blocks in their way and all: another walk would jump about on a real player's
-//! screen. Those who ride far out ([`Rider`]) skim the ground at a mount's speed, so no real player
-//! is shown them.
+//! The players are puppets ([`super::puppets`]), who move as the client moves a player it is shown,
+//! blocks in their way and all: any other walk would jump about on a real player's screen.
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::io;
@@ -42,13 +40,11 @@ use tokio_util::codec::Decoder;
 use tokio_util::sync::CancellationToken;
 use tracing::{info, warn};
 
-use super::host::{self, Delivery, OutboxReader, TickGate};
-use super::net_event::MovementUpdate;
-use super::puppets::{self, Extra, PuppetSpec, Seated};
+use super::host::{self, OutboxReader};
+use super::puppets::{self, Extra, PuppetSpec};
 use super::{game, mapdata};
 use crate::admin::admin_world;
 use crate::net::{Conn, ConnSettings, lock};
-use crate::protocol;
 use crate::reading;
 use crate::server::Shared;
 use crate::store_actor::WorldHandle;
@@ -64,12 +60,8 @@ const THREADS: usize = 4;
 /// How many players enter or leave at once.
 const AT_ONCE: usize = 8;
 
-/// A player's step: the real client's `MovementUpdate` cadence, 5 a second.
-const STEP: Duration = Duration::from_millis(200);
-/// How fast one walks when its world does not tell its speed, and rides, in blocks a second.
-const WALK_SPEED: f32 = 4.0;
-const RIDE_SPEED: f32 = 20.0;
-/// How near and how far from where it entered a rider goes, in blocks.
+/// How near and how far from where they gather those on foot go, and those who ride, in blocks.
+const WALKS: [f32; 2] = [0.0, 48.0];
 const RIDES: [f32; 2] = [400.0, 1_500.0];
 
 /// The class level the crowd plays at, so that its fighters outlast a hit.
@@ -117,9 +109,6 @@ struct Plan {
     name: String,
     activity: BenchActivity,
     hidden: bool,
-    /// The ground the riders skim; `None` in a world without one of its own making, where they stay
-    /// at the height they entered at.
-    ground: Option<Arc<AdventureGround>>,
     /// The blocks they walk on ([`Extra::blocks`]).
     blocks: Option<MadeBlocks>,
     host: WorldHandle,
@@ -220,16 +209,15 @@ impl Run {
             let blocks = instance.and_then(|instance| instance.made_blocks());
             let hunt = (instance.zip(ground.as_deref()))
                 .and_then(|(instance, ground)| hunting_ground(ground, instance.spawn()));
-            (ground, blocks, hunt, host.stream_hold())
+            (blocks, hunt, host.stream_hold())
         };
         let made = instance.host.call_world(move |_, host| made(host)).await;
-        let (ground, blocks, hunt, hold) = made.map_err(|gone| gone.to_string())?;
+        let (blocks, hunt, hold) = made.map_err(|gone| gone.to_string())?;
         let plan = Arc::new(Plan {
             world,
             name: instance.world.name.clone(),
             activity: ask.activity.unwrap_or_default(),
             hidden: ask.hidden,
-            ground,
             blocks,
             host: instance.host.clone(),
             settle: hold * SETTLE_HOLDS,
@@ -683,16 +671,16 @@ impl Crowd {
             let (outbox, reader) = host::outbox();
             let (map_outbox, map_reader) = host::map_outbox();
             let (feed, frames) = mpsc::unbounded_channel();
-            let feed = (does != BenchActivity::Roam).then_some(feed);
-            let lines =
-                async { Ok::<_, io::Error>((line.open(feed).await?, line.open(None).await?)) };
+            let lines = async {
+                Ok::<_, io::Error>((line.open(Some(feed)).await?, line.open(None).await?))
+            };
             let (game_line, map_line) =
                 (lines.await).map_err(|error| format!("no connection to itself: {error}"))?;
             let spec = PuppetSpec {
                 account,
                 world: Some(plan.world),
                 name: Some(format!("Bench {}", n + 1)),
-                visible: !plan.hidden && does != BenchActivity::Roam,
+                visible: !plan.hidden,
             };
             let seated = puppets::seat(&shared, session, spec, (outbox, Some(map_outbox))).await;
             let seated = seated.map_err(|error| {
@@ -715,26 +703,18 @@ impl Crowd {
                 (Arc::clone(&state), stop.clone()),
             ));
             let who = (session, account);
-            let life = if does == BenchActivity::Roam {
-                let rider = Rider::new(&seated, n, plan.ground.clone());
-                on.spawn(rider.live(shared, who, seated, state, stop.clone()))
-            } else {
-                let speed = plan
-                    .host
-                    .call_world(move |_, host| host.foot_speed(session));
-                let fights = does == BenchActivity::Fight;
-                let extra = Extra {
-                    frames,
-                    blocks: plan.blocks.clone(),
-                    speed: speed.await.ok().flatten().unwrap_or(WALK_SPEED),
-                    home: plan.at.or(plan.hunt.filter(|_| fights)),
-                    radius: 48.0,
-                    fights,
-                    told: Box::new(move |at| state.told(entity.0, at)),
-                    stop: stop.clone(),
-                };
-                on.spawn(puppets::live(shared, who, seated, extra))
+            let (fights, rides) = (does == BenchActivity::Fight, does == BenchActivity::Roam);
+            let extra = Extra {
+                frames,
+                blocks: plan.blocks.clone(),
+                home: plan.at.or(plan.hunt.filter(|_| fights)),
+                reach: if rides { RIDES } else { WALKS },
+                fights,
+                rides,
+                told: Box::new(move |at| state.told(entity.0, at)),
+                stop: stop.clone(),
             };
+            let life = on.spawn(puppets::live(shared, who, seated, extra));
             Ok(Player {
                 account,
                 stop,
@@ -868,144 +848,9 @@ impl State {
     }
 }
 
-/// A player who rides far out, its own way, for the map it has made and sent.
-struct Rider {
-    ground: Option<Arc<AdventureGround>>,
-    /// Where it entered.
-    home: [f32; 3],
-    at: [f32; 3],
-    yaw: f32,
-    goal: [f32; 2],
-    seed: u64,
-}
-
-impl Rider {
-    fn new(seated: &Seated, n: usize, ground: Option<Arc<AdventureGround>>) -> Self {
-        let home = seated.position;
-        Self {
-            ground,
-            home,
-            at: home,
-            yaw: 0.0,
-            goal: [home[0], home[2]],
-            seed: (n as u64 + 1).wrapping_mul(0x9e37_79b9_7f4a_7c15),
-        }
-    }
-
-    /// The next number of its random way in `[0, 1)`, xorshift64*.
-    fn unit(&mut self) -> f32 {
-        let mut x = self.seed;
-        x ^= x >> 12;
-        x ^= x << 25;
-        x ^= x >> 27;
-        self.seed = x;
-        (x.wrapping_mul(0x2545_f491_4f6c_dd1d) >> 40) as f32 / (1u64 << 24) as f32
-    }
-
-    /// Rides on by a step, to another point of its ring once it is at one; its velocity.
-    fn step(&mut self) -> [f32; 3] {
-        let seconds = STEP.as_secs_f32();
-        let way = |to: [f32; 2], at: [f32; 3]| [to[0] - at[0], to[1] - at[2]];
-        if way(self.goal, self.at).map(f32::abs).iter().sum::<f32>() <= RIDE_SPEED * seconds {
-            let angle = self.unit() * std::f32::consts::TAU;
-            // Evenly over the ring's area.
-            let [near, far] = RIDES.map(|reach| reach * reach);
-            let away = (near + (far - near) * self.unit()).sqrt();
-            self.goal = [
-                self.home[0] + away * angle.sin(),
-                self.home[2] + away * angle.cos(),
-            ];
-        }
-        let way = way(self.goal, self.at);
-        let left = way[0].hypot(way[1]).max(f32::EPSILON);
-        let [vx, vz] = way.map(|k| k / left * RIDE_SPEED);
-        self.yaw = vx.atan2(vz);
-        let (x, z) = (self.at[0] + vx * seconds, self.at[2] + vz * seconds);
-        let y = self.ground.as_ref().map_or(self.at[1], |ground| {
-            let (x, z) = (x.floor() as i32, z.floor() as i32);
-            (ground.height(x, z).max(ground.water_top(x, z)) + 1) as f32
-        });
-        self.at = [x, y, z];
-        [vx, 0.0, vz]
-    }
-
-    /// Rides in its world until `stop`, telling where it is each step as a client does, then leaves.
-    async fn live(
-        mut self,
-        shared: Arc<Shared>,
-        (session, account): (SessionId, AccountId),
-        seated: Seated,
-        state: Arc<State>,
-        stop: CancellationToken,
-    ) {
-        let (gate, entity, host) = (TickGate::default(), seated.entity, seated.host);
-        // The crowd's steps spread over the period.
-        let first = Instant::now() + STEP.mul_f32(self.unit());
-        let mut steps = tokio::time::interval_at(first, STEP);
-        steps.set_missed_tick_behavior(MissedTickBehavior::Delay);
-        loop {
-            tokio::select! {
-                () = stop.cancelled() => break,
-                _ = steps.tick() => {}
-            }
-            let was = self.yaw;
-            let update = MovementUpdate {
-                velocity: self.step(),
-                position: self.at,
-                time: first.elapsed().as_secs_f64(),
-                interval: STEP.as_secs_f32(),
-            };
-            let tick = gate.tick(session, &update);
-            state.told(entity, tick.is_some().then_some(self.at));
-            if let Some(tick) = tick {
-                host.post_tick(tick);
-            }
-            if self.yaw != was {
-                let yaw = self.yaw;
-                let turn = vec![protocol::rotation_local(entity, yaw)];
-                host.post_world(move |_, world| {
-                    world.face(session, yaw);
-                    world.relay(session, vec![(turn, Delivery::Reliable)]);
-                });
-            }
-        }
-        puppets::unseat(&shared, &host, (session, account), Some(seated.seat)).await;
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// Each rides at its speed within the ring it goes to, never resting.
-    #[test]
-    fn riders_keep_to_their_ring() {
-        for n in 0..8 {
-            let home = [100.0, 41.0, -50.0];
-            let mut rider = Rider {
-                ground: None,
-                home,
-                at: home,
-                yaw: 0.0,
-                goal: [home[0], home[2]],
-                seed: n + 1,
-            };
-            let mut out = 0.0_f32;
-            for _ in 0..3_000 {
-                let was = rider.at;
-                rider.step();
-                let went = (rider.at[0] - was[0]).hypot(rider.at[2] - was[2]);
-                assert!(
-                    (went - RIDE_SPEED * STEP.as_secs_f32()).abs() < 0.01,
-                    "{went}"
-                );
-                let away = (rider.at[0] - home[0]).hypot(rider.at[2] - home[2]);
-                assert!(away <= RIDES[1] + RIDE_SPEED, "{away}");
-                out = out.max(away);
-            }
-            assert!(out > RIDES[0], "{out}");
-        }
-    }
 
     /// The verdict turns with each of its signs.
     #[test]

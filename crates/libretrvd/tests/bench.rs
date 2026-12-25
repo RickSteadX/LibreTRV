@@ -109,6 +109,29 @@ async fn players_come_and_go() {
     let accounts: serde_json::Value = admin.call(&Request::AccountList).await.unwrap();
     assert_eq!(accounts.as_array().unwrap().len(), 1);
 
+    // Those who roam are seen too, on their mounts.
+    while tokio::time::timeout(Duration::from_millis(300), client.next())
+        .await
+        .is_ok()
+    {}
+    let roam = BenchSetParams {
+        activity: Some(BenchActivity::Roam),
+        ..start(3, false)
+    };
+    set(&harness, roam).await;
+    let mut riders = std::collections::BTreeSet::new();
+    let ridden = tokio::time::timeout(Duration::from_secs(10), async {
+        while riders.len() < 3 {
+            let message = client.next().await;
+            let action = reading::parse_action_update(&message);
+            if let Some(action) = action.filter(|action| action.conveyance == Some((0, Some(12)))) {
+                riders.insert(action.entity);
+            }
+        }
+    });
+    ridden.await.expect("three players on their mounts");
+    let _: BenchStatus = admin.call_as(&Request::BenchStop).await.unwrap();
+
     // Hidden ones play for the numbers alone.
     while tokio::time::timeout(Duration::from_millis(300), client.next())
         .await

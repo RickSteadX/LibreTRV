@@ -30,7 +30,7 @@ pub enum BenchActivity {
     Walk,
     /// All walk about and swing at what is near.
     Fight,
-    /// All ride far out, each its own way: the most ground to make and send.
+    /// All ride their mounts far out, each its own way: the most ground to make and send.
     Roam,
 }
 

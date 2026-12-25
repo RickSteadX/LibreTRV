@@ -760,6 +760,9 @@ pub const WINGS_KIND: i64 = 2;
 /// Conveyance kind of a sailed boat: 3, the enum's `Boat`.
 pub const BOAT_KIND: i64 = 3;
 
+/// The mount's collectable slot, 12 (`Mount`).
+pub const MOUNT_SLOT: i64 = 12;
+
 /// The wings' collectable slot, 13 (`SetClientMounted (2, 13)`; `Wings` in the
 /// equipment-slot enum).
 pub const WINGS_SLOT: i64 = 13;
@@ -774,7 +777,7 @@ pub const CONVEYANCE_HIDE_REASON: i64 = 1;
 #[must_use]
 pub fn conveyance_kind(slot: i64) -> Option<i64> {
     match slot {
-        12 => Some(0),
+        MOUNT_SLOT => Some(0),
         22 => Some(1),
         WINGS_SLOT => Some(WINGS_KIND),
         14 => Some(BOAT_KIND),

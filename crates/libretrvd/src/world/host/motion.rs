@@ -152,8 +152,9 @@ impl WorldHost {
         false
     }
 
-    /// How fast `session`'s player walks, in blocks a second, as the others' clients move it.
-    pub(crate) fn foot_speed(&self, session: SessionId) -> Option<f32> {
+    /// How fast `session`'s player goes, on foot or on its mount, in blocks a second, as the others'
+    /// clients move it.
+    pub(crate) fn move_speed(&self, session: SessionId) -> Option<f32> {
         let stats = self.registry.stats(session)?;
         Some(stats.value(MOVEMENT_SPEED) * BLOCKS_PER_POINT)
     }

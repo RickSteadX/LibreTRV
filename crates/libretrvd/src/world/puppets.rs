@@ -84,6 +84,10 @@ const FACE_SLACK: f32 = std::f32::consts::FRAC_PI_6;
 /// A fighting puppet seeks mobs this near, in blocks.
 const FIGHT_RANGE: f32 = 40.0;
 
+/// A walk about gives up on a point when it gets on less than so far, in blocks, in so long.
+const STUCK_NEAR: f32 = 2.0;
+const STUCK: Duration = Duration::from_secs(4);
+
 /// How long a hunting puppet goes for one mob, and how long after it set out it may come back.
 const STINT: Duration = Duration::from_secs(12);
 const RETURN: Duration = Duration::from_secs(60);
@@ -382,13 +386,13 @@ pub(super) struct Extra {
     /// The blocks it walks on, so that its steps take none of its world's thread; `None` to ask the
     /// world, as an admin's puppet does.
     pub(super) blocks: Option<MadeBlocks>,
-    /// Its walking speed, its MovementSpeed's ([`WALK_SPEED`]).
-    pub(super) speed: f32,
     /// The place it goes to at once; where it entered without one.
     pub(super) home: Option<[f32; 3]>,
-    /// How far about that it walks, and whether it fights on the way.
-    pub(super) radius: f32,
+    /// How near and how far from that it goes.
+    pub(super) reach: [f32; 2],
+    /// Whether it fights on the way, and whether it rides its mount without a rest.
     pub(super) fights: bool,
+    pub(super) rides: bool,
     /// Told each place it told its world, or `None` for one its world had no room for.
     pub(super) told: Told,
     /// Ends it: it leaves its world.
@@ -406,9 +410,13 @@ pub(super) fn live(
     seated: Seated,
     extra: Extra,
 ) -> BoxFuture<'static, ()> {
-    let stroll = Stroll::about(extra.home.unwrap_or(seated.position), extra.radius);
+    let stroll = Stroll {
+        reach: extra.reach,
+        rests: !extra.rides,
+        ..Stroll::about(extra.home.unwrap_or(seated.position), 0.0)
+    };
     let mut puppet = Puppet::new(&shared, who, seated, Feed::Line(extra.frames));
-    puppet.pilot.walker.speed = extra.speed;
+    puppet.rides = extra.rides;
     puppet.blocks = extra.blocks;
     puppet.told = Some(extra.told);
     puppet.ends = extra.stop;
@@ -614,13 +622,18 @@ enum Mode {
     },
 }
 
-/// A walk about `home` within `radius`.
+/// Where a walk had got to, and when.
+type Gone = ([f32; 3], Instant);
+
+/// A walk about `home`.
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct Stroll {
     home: [f32; 3],
-    radius: f32,
-    /// Where it goes, until it gives up on it, as something stands in its way.
-    to: Option<([f32; 3], Instant)>,
+    /// How near and how far from there it goes.
+    reach: [f32; 2],
+    rests: bool,
+    /// Where it goes, and where it was when last seen to get on ([`STUCK`]).
+    to: Option<([f32; 3], Gone)>,
     /// When it sets off again.
     rest: Instant,
 }
@@ -629,7 +642,8 @@ impl Stroll {
     fn about(home: [f32; 3], radius: f32) -> Self {
         Self {
             home,
-            radius,
+            reach: [0.0, radius],
+            rests: true,
             to: None,
             rest: Instant::now(),
         }
@@ -1076,6 +1090,8 @@ struct Puppet {
     ends: CancellationToken,
     /// What it does whenever it has nothing else to do.
     pastime: Option<Mode>,
+    /// Whether it does so on its mount.
+    rides: bool,
     told: Option<Told>,
     gate: TickGate,
     view: Arc<Mutex<View>>,
@@ -1575,6 +1591,7 @@ impl Puppet {
             blocks: None,
             ends: shared.shutdown.clone(),
             pastime: None,
+            rides: false,
             told: None,
             gate: TickGate::default(),
             view: Arc::new(Mutex::new(View::new(seated.position, seated.max_health))),
@@ -2243,6 +2260,7 @@ impl Puppet {
         match self.mode {
             Mode::Idle => {
                 if let Some(pastime) = self.pastime {
+                    self.set_off(self.rides, now).await;
                     self.set_mode(pastime);
                 }
             }
@@ -2308,43 +2326,72 @@ impl Puppet {
         self.tell_moves(now);
     }
 
-    /// A step of its walk about: to a point of it, a rest there, then to another.
+    /// A step of its walk about: to a point of it, a rest there, then to another. It leaves a point
+    /// it gets no nearer to, as something stands in its way.
     fn stroll(&mut self, stroll: Stroll, now: Instant) -> Stroll {
+        let at = self.pilot.walker.position;
+        let away = |to: [f32; 3]| (to[0] - at[0]).hypot(to[2] - at[2]);
         match stroll.to {
-            Some((to, until)) if now < until => {
+            Some((to, (was, seen))) => {
+                let gets_on = away(was) >= STUCK_NEAR;
+                if !gets_on && now.saturating_duration_since(seen) >= STUCK {
+                    let inputs = self.pilot.release();
+                    self.send_inputs(inputs);
+                    return Stroll { to: None, ..stroll };
+                }
                 let inputs = self.pilot.steer(to, 0.0, ARRIVED);
                 self.send_inputs(inputs);
                 if !self.pilot.stands() {
-                    return stroll;
+                    let seen = if gets_on { (at, now) } else { (was, seen) };
+                    let to = Some((to, seen));
+                    return Stroll { to, ..stroll };
                 }
                 let (low, high) = WANDER_REST_MS;
                 let pause = low + self.random() % (high - low);
+                let pause = if stroll.rests { pause } else { 0 };
                 Stroll {
                     to: None,
                     rest: now + Duration::from_millis(pause),
                     ..stroll
                 }
             }
-            // It gives up on it.
-            Some(_) => {
-                let inputs = self.pilot.release();
-                self.send_inputs(inputs);
-                Stroll { to: None, ..stroll }
-            }
             None if now >= stroll.rest => {
                 let angle = self.unit() * std::f32::consts::TAU;
-                let away = stroll.radius * self.unit().sqrt();
+                // Evenly over the ring's area.
+                let [near, far] = stroll.reach.map(|reach| reach * reach);
+                let away = (near + (far - near) * self.unit()).sqrt();
                 let [x, y, z] = stroll.home;
                 let to = [x + away * angle.sin(), y, z + away * angle.cos()];
-                let [at_x, _, at_z] = self.pilot.walker.position;
-                let way = (to[0] - at_x).hypot(to[2] - at_z) / self.pilot.walker.speed.max(1.0);
-                let until = now + Duration::from_secs_f32(1.5 * way + 2.0);
                 Stroll {
-                    to: Some((to, until)),
+                    to: Some((to, (at, now))),
                     ..stroll
                 }
             }
             None => stroll,
+        }
+    }
+
+    /// Sets off as a player of the load test: on its mount when it `rides`, as its client mounts it
+    /// (`SetClientMounted`), and at the speed its stats then give it, at which the others' clients
+    /// move it.
+    async fn set_off(&mut self, rides: bool, now: Instant) {
+        if rides {
+            let objects = &self.shared.world_content.get().objects;
+            let mount = [Param::Uint(2), Param::Int(protocol::MOUNT_SLOT)];
+            let answer = (self.routing).route(objects, now, net_event::SET_CLIENT_MOUNTED, &mount);
+            if let Some(answer) = answer {
+                let own = (self.routing)
+                    .carry_out(&self.shared, &self.host, self.session, answer, now)
+                    .await;
+                self.perceive(own.iter().flatten(), now);
+            }
+        }
+        let session = self.session;
+        let speed = self
+            .host
+            .call_world(move |_, host| host.move_speed(session));
+        if let Ok(Some(speed)) = speed.await {
+            self.pilot.walker.speed = speed;
         }
     }
 

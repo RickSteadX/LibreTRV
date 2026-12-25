@@ -26,9 +26,9 @@ In game an admin types `!bench 40`, `!bench 100 fight`, `!bench` for the numbers
 world the admin stands in, its players gathered about that spot. A test left alone stops after 30 minutes (`--minutes`).
 
 `--do` picks what they do: `walk` about the spawn in sight of one another (the most movement to relay), `fight`, `roam`
-far out on their own (the most ground to make and send), or `mix`, the default: half fight, a quarter walk, a quarter
-roam. Real players never see the roaming ones, which skim the ground faster than a client can show; `--hidden` keeps the
-others from their sight too.
+far out on their mounts, each its own way (the most ground to make and send), or `mix`, the default: half fight, a
+quarter walk, a quarter roam. Riders leave your sight within a minute. `--hidden` keeps them all from the real players'
+sight.
 
 ## Read it
 
