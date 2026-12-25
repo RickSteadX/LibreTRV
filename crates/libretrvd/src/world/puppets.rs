@@ -20,7 +20,7 @@ use libretrv_store::{AccountId, WorldId};
 use libretrv_world::{EntityId, MobState, ObjectCatalog, SessionId};
 use tokio::sync::{OwnedMutexGuard, mpsc, oneshot};
 use tokio::time::Instant;
-use tracing::{debug, info};
+use tracing::{debug, info, warn};
 
 use super::actions::{
     Actions, Answer, Context, EngineAbilities, FIRST_SWING, SWING_PERIOD, WorldClock,
@@ -170,6 +170,9 @@ pub(crate) enum PuppetError {
 pub(crate) struct Puppets {
     board: Mutex<BTreeMap<u32, Handle>>,
     next: AtomicU32,
+    /// Held to write while a puppet changes worlds, when the board lacks it: whoever looks one up
+    /// waits for the change.
+    changing: tokio::sync::RwLock<()>,
 }
 
 /// How the board reaches one puppet's task.
@@ -205,22 +208,35 @@ impl Puppets {
     }
 
     /// Moves puppet `id` to `world`, as a world change moves a player: out of its world, then
-    /// into `world` at its spawn under the same id, account, name and visibility; reports it.
+    /// into `world` at its spawn under the same id, account, name and visibility; reports it. A
+    /// puppet `world` does not take goes back to the world it was in.
     pub(crate) async fn relocate(
         &self,
         shared: &Arc<Shared>,
         id: u32,
         world: WorldId,
     ) -> Result<PuppetStatus, PuppetError> {
-        let mut spec = lock(&self.board)
+        let _changing = self.changing.write().await;
+        let (spec, view) = lock(&self.board)
             .get(&id)
-            .map(|handle| handle.spec.clone())
+            .map(|handle| (handle.spec.clone(), Arc::clone(&handle.view)))
             .ok_or(PuppetError::NotFound(id))?;
-        spec.world = Some(world);
+        let from = lock(&view).identity.map(|(_, _, world, _)| world);
+        let to = |world| PuppetSpec {
+            world,
+            ..spec.clone()
+        };
         self.remove(id).await?;
-        let report = self.add_as(shared, id, spec).await?;
-        info!(puppet = id, world = %world, "puppet moved to another world");
-        Ok(report)
+        let moved = self.add_as(shared, id, to(Some(world))).await;
+        match &moved {
+            Ok(_) => info!(puppet = id, world = %world, "puppet moved to another world"),
+            Err(_) => {
+                if let Err(error) = self.add_as(shared, id, to(from)).await {
+                    warn!(puppet = id, %error, "a puppet could not go back to its world; it is gone");
+                }
+            }
+        }
+        moved
     }
 
     /// [`Puppets::add`] under the id `id`.
@@ -382,22 +398,28 @@ impl Puppets {
         id: u32,
         action: PuppetAction,
     ) -> Result<PuppetStatus, PuppetError> {
-        let commands = self.commands(id)?;
-        let (tx, rx) = oneshot::channel();
-        commands
-            .send(Command::Act(action, tx))
-            .await
-            .map_err(|_| PuppetError::NotFound(id))?;
-        let note = rx.await.map_err(|_| PuppetError::NotFound(id))?;
-        if let Err(refusal) = &note {
-            return Err(PuppetError::Refused(refusal.clone()));
+        // Again when a world change took its task before the action's turn came.
+        for _ in 0..2 {
+            let commands = self.commands(id).await?;
+            let (tx, rx) = oneshot::channel();
+            if commands
+                .send(Command::Act(action.clone(), tx))
+                .await
+                .is_err()
+            {
+                continue;
+            }
+            if let Ok(note) = rx.await {
+                note.map_err(PuppetError::Refused)?;
+                return self.report(id).await;
+            }
         }
-        let report = self.report(id).await?;
-        Ok(report)
+        Err(PuppetError::NotFound(id))
     }
 
     /// Reports puppet `id`.
     pub(crate) async fn report(&self, id: u32) -> Result<PuppetStatus, PuppetError> {
+        let _settled = self.changing.read().await;
         let board = lock(&self.board);
         let handle = board.get(&id).ok_or(PuppetError::NotFound(id))?;
         Ok(lock(&handle.view).report(id))
@@ -405,6 +427,7 @@ impl Puppets {
 
     /// Reports every puppet, by id.
     pub(crate) async fn list(&self) -> Vec<PuppetStatus> {
+        let _settled = self.changing.read().await;
         let board = lock(&self.board);
         board
             .iter()
@@ -426,7 +449,8 @@ impl Puppets {
         Ok(report)
     }
 
-    fn commands(&self, id: u32) -> Result<mpsc::Sender<Command>, PuppetError> {
+    async fn commands(&self, id: u32) -> Result<mpsc::Sender<Command>, PuppetError> {
+        let _settled = self.changing.read().await;
         lock(&self.board)
             .get(&id)
             .map(|handle| handle.commands.clone())

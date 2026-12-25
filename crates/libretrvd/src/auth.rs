@@ -326,6 +326,7 @@ async fn refuse_held(
 ) -> Option<Accepted> {
     conn.end_reason("login_refused");
     refusal.log();
+    refusal.count(shared, conn);
     let told = match refusal {
         Refusal::Locked(_) => protocol::login_locked(connection),
         _ => protocol::login_refused(connection),

@@ -791,8 +791,8 @@ impl Auth<'_> {
     }
 
     /// Completes `account`'s provisional login, held under the ticket of digest `ticket`, in open
-    /// sign-up with the name its player chose in the name box ([`crate::Accounts::choose_name`]'s rules), in one step: named and whole, or
-    /// neither. The inner `Err` is the name's refusal. Returns whether the account is approved.
+    /// sign-up with the name its player chose in the name box
+    /// ([`crate::Accounts::choose_name`]'s rules), in one step: named and whole, or neither. The inner `Err` is the name's refusal. Returns whether the account is approved.
     pub fn name_open_sign_up(
         &mut self,
         actor: Actor,
