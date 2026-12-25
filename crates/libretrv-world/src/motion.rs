@@ -375,16 +375,28 @@ impl<'a> Blocks<'a> {
         self.cell_at(pos, self.open)
     }
 
+    /// Whether something but the generated terrain may hold the cell at `pos`: a player's object, a
+    /// cornerstone, an edit, a server change or a flowed cell.
+    fn laid_over(&self, pos: BlockPos) -> bool {
+        self.anchors.contains_key(&pos)
+            || self.plots.shown_at(pos).is_some()
+            || self.edits.get(pos).is_some()
+            || self.transient.get(pos).is_some()
+            || self.layer.get(pos).is_some()
+    }
+
+    /// Whether the cell shown at `pos` ([`Blocks::cell_at`]) is surely of none of `kinds`, told for
+    /// less than the cell takes ([`ColumnTerrain::lacks`]).
+    pub(crate) fn lacks(&self, pos: BlockPos, kinds: &[u16]) -> bool {
+        let terrain = self.generator.columns();
+        !self.laid_over(pos) && terrain.is_some_and(|terrain| terrain.lacks(pos, kinds))
+    }
+
     /// The class of the cell shown at `pos` in the variant in force ([`crate::Instance::cell_at`],
     /// [`CellClass`]), read from the terrain's classes ([`ColumnTerrain::class_at`]) where no
     /// cornerstone, edit or server change holds the cell, so an edit counts at once.
     pub fn class_at(&self, pos: BlockPos) -> CellClass {
-        let layered = self.anchors.contains_key(&pos)
-            || self.plots.shown_at(pos).is_some()
-            || self.edits.get(pos).is_some()
-            || self.transient.get(pos).is_some()
-            || self.layer.get(pos).is_some();
-        if !layered
+        if !self.laid_over(pos)
             && let Some(class) = self
                 .generator
                 .columns()

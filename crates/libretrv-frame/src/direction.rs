@@ -615,6 +615,12 @@ impl SendDirection {
         self.max_body_len
     }
 
+    /// Compresses the [`Flag::Deflated`] frames from the next on at `level`, 0 to 9 (higher values
+    /// act as 9), without the history of those before.
+    pub fn set_deflate_level(&mut self, level: u32) {
+        self.deflater.set_level(level);
+    }
+
     /// Builds the next frame carrying `payload` (whole messages; never split a message across
     /// frames) and returns its wire bytes.
     pub fn seal(&mut self, flag: Flag, payload: &[u8]) -> Result<Bytes, FrameError> {

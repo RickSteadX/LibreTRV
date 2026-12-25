@@ -1538,19 +1538,20 @@ impl Adventurer {
                 .keys()
                 .any(|done| done.eq_ignore_ascii_case(id))
         };
-        let met_one = |held: &Held, objective: &Objective, (progress, baseline): (i64, i64)| match (
-            objective.kind_folded().as_str(),
-            objective.metric,
-        ) {
-            ("metric", Some(counter)) => metric(counter) - baseline >= goal(objective),
-            ("adventurecompleted", _)
-                if (held.category == activity_category::QUESTS
-                    || book.thread_of(&held.id).is_some())
-                    && named_ids(objective).any(reached) =>
+        // Asked of every held one at every think: the kinds are compared where they lie.
+        let is = |objective: &Objective, kind: &str| objective.kind.eq_ignore_ascii_case(kind);
+        let met_one = |held: &Held, objective: &Objective, (progress, baseline): (i64, i64)| {
+            if let Some(counter) = objective.metric
+                && is(objective, "metric")
             {
-                true
+                return metric(counter) - baseline >= goal(objective);
             }
-            _ => progress >= goal(objective),
+            let quest =
+                || held.category == activity_category::QUESTS || book.thread_of(&held.id).is_some();
+            progress >= goal(objective)
+                || is(objective, "adventurecompleted")
+                    && quest()
+                    && named_ids(objective).any(reached)
         };
         let met = |held: &Held| {
             let Some(activity) = book.get(&held.id) else {
@@ -1562,10 +1563,12 @@ impl Adventurer {
                 let base = held.bases.get(name).copied().unwrap_or(held.baseline);
                 met_one(held, part, (progress, base))
             };
-            match objective.kind_folded().as_str() {
-                "objectivesetany" => objective.any.iter().any(part),
-                "objectivesetall" => !objective.any.is_empty() && objective.any.iter().all(part),
-                _ => met_one(held, objective, (held.progress, held.baseline)),
+            if is(objective, "objectivesetany") {
+                objective.any.iter().any(part)
+            } else if is(objective, "objectivesetall") {
+                !objective.any.is_empty() && objective.any.iter().all(part)
+            } else {
+                met_one(held, objective, (held.progress, held.baseline))
             }
         };
         let due = self.held.iter().filter(|held| !held.done && met(held));

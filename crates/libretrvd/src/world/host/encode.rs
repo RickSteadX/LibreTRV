@@ -58,6 +58,17 @@ pub(super) enum Via {
     Map(Delivery),
 }
 
+/// An event's frames, in order, each with the connection it takes ([`WorldHost::encode`]).
+pub(super) type Frames = Vec<(Vec<RawMessage>, Via)>;
+
+/// An event encoded for a player, for the next of its world ([`WorldHost::encode_for`]).
+pub(super) struct Encoded {
+    event: WorldEvent,
+    /// The player's world, and the size its client was told.
+    of: (Option<libretrv_store::WorldId>, Option<u64>),
+    frames: Frames,
+}
+
 /// A mob's AI state as its wire form names it ([`protocol::mob_state`]), a give-up's slow
 /// `walk_slow`.
 fn wire_state(state: libretrv_world::MobState, walk_slow: f32) -> protocol::MobState {
@@ -381,6 +392,51 @@ impl WorldHost {
             damageable: plot.damageable,
         };
         protocol::plot_spawn(&info, sign)
+    }
+
+    /// [`WorldHost::encode`] of the next of the events a route sends. The players of a world are told
+    /// of a mob's move or an effect's change one after the other, the same to each but an effect's
+    /// holder, so it is made for the first of them and kept in `last` for the others.
+    pub(super) fn encode_for(
+        &self,
+        event: &WorldEvent,
+        to: SessionId,
+        looks: &Looks,
+        told_size: Option<u64>,
+        last: &mut Option<Encoded>,
+    ) -> Frames {
+        let holder = match event {
+            WorldEvent::EffectAdded { holder, .. }
+            | WorldEvent::EffectRefreshed { holder, .. }
+            | WorldEvent::EffectMarked { holder, .. }
+            | WorldEvent::EffectRemoved { holder, .. }
+            | WorldEvent::EffectStatsChanged { player: holder, .. } => Some(*holder),
+            WorldEvent::MobMoved { .. }
+            | WorldEvent::MobSteered { .. }
+            | WorldEvent::MobPosition { .. }
+            | WorldEvent::MobVelocity { .. }
+            | WorldEvent::MobPushed { .. }
+            | WorldEvent::MobTurned { .. } => None,
+            _ => return self.encode(event, to, looks, told_size),
+        };
+        if self.members.get(&to).map(|member| member.entity) == holder {
+            return self.encode(event, to, looks, told_size);
+        }
+        // Its times are in the world's clock, its size of what `to` was told.
+        let of = (self.registry.world_of(to), told_size);
+        if let Some(last) = last
+            && last.of == of
+            && last.event == *event
+        {
+            return last.frames.clone();
+        }
+        let frames = self.encode(event, to, looks, told_size);
+        *last = Some(Encoded {
+            event: event.clone(),
+            of,
+            frames: frames.clone(),
+        });
+        frames
     }
 
     /// The encode table: the frames that send the player of `to` the event `event`, in order, each

@@ -2971,6 +2971,19 @@ impl ColumnTerrain {
         self.inner.cell_at(pos)
     }
 
+    /// Whether the cell at `pos` is generated ground surely of none of `kinds`, told for less than
+    /// the cell takes ([`crate::AdventureGround::lacks`]).
+    pub(crate) fn lacks(&self, pos: BlockPos, kinds: &[u16]) -> bool {
+        let Source::Cells(set) = &self.inner.source else {
+            return false;
+        };
+        let inside = (0..kiwi::COLUMN_HEIGHT as i32).contains(&pos.y);
+        match set.spot(column_origin(pos.x, pos.z)) {
+            Spot::Adventure(ground) if inside => ground.lacks(pos.to_array(), kinds),
+            _ => false,
+        }
+    }
+
     /// The cell the client holds at `pos` in the open variant when `open`, as
     /// [`ColumnTerrain::encode_column`] sends it: [`ColumnTerrain::cell_at`], opened
     /// ([`open_cell`]) in a column the model holds; generated ground is the same in both.

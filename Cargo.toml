@@ -33,6 +33,9 @@ aes = "0.9"
 cfb-mode = "0.9"
 cipher = "0.5"
 flate2 = "1"
+# Compresses the frames sent: on a frame of a few messages half of the time flate2's default takes
+# at the same level, and fewer bytes. Pure Rust.
+zlib-rs = { version = "0.6", default-features = false, features = ["std"] }
 
 # errors, data, config
 thiserror = "2"

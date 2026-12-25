@@ -2,7 +2,8 @@
 
 use std::fmt;
 
-use flate2::{Compress, Compression, Decompress, FlushCompress, FlushDecompress, Status};
+use flate2::{Decompress, FlushDecompress, Status};
+use zlib_rs::{Deflate, DeflateFlush};
 
 use crate::error::FrameError;
 
@@ -35,6 +36,9 @@ impl fmt::Display for InflateErrorKind {
     }
 }
 
+/// The window of every stream sent: 32 KiB, zlib's largest and the official one.
+const WINDOW_BITS: u8 = 15;
+
 /// A loose upper bound on the size of one sync-flushed chunk for `len` input bytes, zlib header and
 /// flush marker included (stored blocks when a block would expand); a unit test checks it.
 pub(crate) fn deflate_chunk_bound(len: usize) -> usize {
@@ -49,10 +53,26 @@ const MIN_ROOM: usize = 4096;
 /// (that would multiply hostile input by four on every call).
 const FIRST_ROOM_MAX: usize = 1 << 20;
 
+/// An empty stored block, what a sync flush ends with: a whole chunk of no data.
+const EMPTY_BLOCK: [u8; 5] = [0x00, 0x00, 0x00, 0xff, 0xff];
+
+/// The two bytes a zlib stream begins with (RFC 1950): deflate over [`WINDOW_BITS`], then the class
+/// of `level` with the check that makes the pair a multiple of 31.
+fn stream_header(level: i32) -> [u8; 2] {
+    let class = match level {
+        0 | 1 => 0x01,
+        2..=5 => 0x5e,
+        6 => 0x9c,
+        _ => 0xda,
+    };
+    [0x78, class]
+}
+
 /// The sending side of one direction's zlib stream.
 pub(crate) struct Deflater {
-    level: Compression,
-    stream: Option<Compress>,
+    level: i32,
+    /// Compresses the stream's blocks, made with the first chunk, which [`stream_header`] leads.
+    stream: Option<Deflate>,
     broken: bool,
 }
 
@@ -60,9 +80,25 @@ impl Deflater {
     /// A deflater that writes the zlib header with its first chunk. Levels above 9 act as 9.
     pub(crate) fn new(level: u32) -> Self {
         Self {
-            level: Compression::new(level.min(9)),
+            level: level.min(9) as i32,
             stream: None,
             broken: false,
+        }
+    }
+
+    /// Compresses from the next chunk on at `level`, without the history of the chunks before. Each
+    /// ended on a whole byte and the stream is never finished, so the next blocks go on from there;
+    /// their matches never reach back past them.
+    pub(crate) fn set_level(&mut self, level: u32) {
+        let level = level.min(9) as i32;
+        if level == self.level {
+            return;
+        }
+        self.level = level;
+        if let Some(stream) = &mut self.stream {
+            // It takes another level only with nothing compressed since its start.
+            stream.reset();
+            self.broken |= stream.set_level(level).is_err();
         }
     }
 
@@ -83,20 +119,27 @@ impl Deflater {
         if self.broken {
             return Err(FrameError::Poisoned);
         }
-        let level = self.level;
-        let stream = self
-            .stream
-            .get_or_insert_with(|| Compress::new(level, true));
-        let start = out.len();
-        let mut consumed = 0;
+        if input.is_empty() && self.is_started() {
+            // zlib writes nothing for a second flush without input between them.
+            out.extend_from_slice(&EMPTY_BLOCK);
+            return Ok(());
+        }
+        let (level, start) = (self.level, out.len());
+        let stream = self.stream.get_or_insert_with(|| {
+            out.extend_from_slice(&stream_header(level));
+            Deflate::new(level, false, WINDOW_BITS)
+        });
+        let (mut consumed, mut end) = (0, out.len());
         loop {
-            out.reserve(deflate_chunk_bound(input.len() - consumed));
-            let room = out.capacity() - out.len();
+            let room = deflate_chunk_bound(input.len() - consumed);
+            out.resize(end + room, 0);
             let (in_before, out_before) = (stream.total_in(), stream.total_out());
-            let result = stream.compress_vec(&input[consumed..], out, FlushCompress::Sync);
+            let result =
+                stream.compress(&input[consumed..], &mut out[end..], DeflateFlush::SyncFlush);
             let used = (stream.total_in() - in_before) as usize;
             let made = (stream.total_out() - out_before) as usize;
             consumed += used;
+            end += made;
             if result.is_err() || (used == 0 && made == 0) {
                 self.broken = true;
                 out.truncate(start);
@@ -104,9 +147,9 @@ impl Deflater {
                     input_len: input.len(),
                 });
             }
-            // miniz_oxide emits a fresh flush marker on every Sync call, so stop as soon as
-            // the flush is complete: all input taken and output room left over.
+            // The flush is complete once all input is taken and output room is left over.
             if consumed == input.len() && made < room {
+                out.truncate(end);
                 return Ok(());
             }
         }
@@ -252,6 +295,8 @@ impl Inflater {
 
 #[cfg(test)]
 mod tests {
+    use flate2::{Compress, Compression, FlushCompress};
+
     use super::*;
 
     const SYNC_MARKER: [u8; 4] = [0x00, 0x00, 0xff, 0xff];
@@ -312,6 +357,23 @@ mod tests {
                     assert_eq!(chunk[1] & 0x20, 0, "no FDICT, level {level}");
                 }
                 assert!(chunk.ends_with(&SYNC_MARKER), "level {level}");
+                assert_eq!(inflate(&mut inflater, &chunk), input, "level {level}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_level_change_goes_on_in_the_stream() {
+        let mut deflater = Deflater::new(6);
+        let mut inflater = Inflater::default();
+        for (round, level) in [6, 6, 1, 1, 9, 0, 1].into_iter().enumerate() {
+            deflater.set_level(level);
+            for input in [&text(40_000, 9)[..], b"", b"a short one"] {
+                let chunk = deflate(&mut deflater, input);
+                assert_eq!(
+                    chunk.starts_with(&[0x78, 0x9c]),
+                    round == 0 && input.len() > 100
+                );
                 assert_eq!(inflate(&mut inflater, &chunk), input, "level {level}");
             }
         }
@@ -565,9 +627,7 @@ mod tests {
 
     impl Deflater {
         fn chunk_for_test(mut self, input: &[u8]) -> Vec<u8> {
-            let mut out = Vec::new();
-            self.chunk(input, &mut out).unwrap();
-            out
+            deflate(&mut self, input)
         }
     }
 }

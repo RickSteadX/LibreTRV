@@ -99,7 +99,7 @@ fn natural(blocks: &BlockCatalog, (kind, value): (u16, u32)) -> Option<Block> {
 
 impl Instance {
     /// Whether the cell at `pos` may turn on `roll` by the classes its terrain keeps
-    /// ([`CellClass`]): grass turns under a cell that stops a player, at the first of `rates`, and
+    /// ([`CellClass`]): grass turns under a cell that stops a player, at the first rate, and
     /// dirt under air, at the second. Most draws end here, with no cell of the ground made; a
     /// column whose classes are not kept says nothing.
     fn may_turn(&self, pos: BlockPos, roll: f64, (to_dirt, to_grass): (f64, f64)) -> bool {
@@ -163,7 +163,11 @@ impl Instance {
                     (z + r * a.sin()).floor() as i32,
                 );
                 let roll = f64::from(self.turf.unit()) * most;
-                if !self.may_turn(pos, roll, (tuning.to_dirt, tuning.to_grass)) {
+                // Most draws are in the air or deep in the ground: the kept classes rule them out
+                // first, then the column's layers.
+                if !self.may_turn(pos, roll, (tuning.to_dirt, tuning.to_grass))
+                    || self.blocks().lacks(pos, &[GRASS, DIRT])
+                {
                     continue;
                 }
                 let Some(cell) = self.cell_at(pos, open) else {

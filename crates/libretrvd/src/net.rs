@@ -41,6 +41,11 @@ pub(crate) const JOIN_WINDOW: Duration = libretrv_world::mobs::TICK;
 /// official server's largest (431 messages, seen) whatever the client sends.
 const QUEUED_MAX: usize = 16;
 
+/// The zlib level of a world connection's frames once the player is in game ([`Conn::in_game`]).
+/// On frames of a few messages it takes a third of the default level's time or less, for 7 % more
+/// bytes; the entry before them, a burst of large frames, would grow by a fifth.
+const IN_GAME_DEFLATE_LEVEL: u32 = 1;
+
 /// The address a peer is checked and counted by: IPv4-mapped IPv6 addresses become IPv4.
 #[must_use]
 pub fn canonical_ip(ip: IpAddr) -> IpAddr {
@@ -837,6 +842,13 @@ impl Conn {
         self.send_flag = Flag::Deflated;
     }
 
+    /// The player is in game: what goes from now on is mostly small frames, one to each player a
+    /// mover is near, so they are compressed at the level that costs the least.
+    pub(crate) fn in_game(&mut self) {
+        let send = self.writer.encoder_mut().send_mut();
+        send.set_deflate_level(IN_GAME_DEFLATE_LEVEL);
+    }
+
     /// Sends one message in its own frame, within the send timeout; what [`Conn::queue`] holds
     /// goes first in it.
     pub(crate) async fn send(&mut self, message: &RawMessage) -> Result<(), ConnError> {
@@ -1071,7 +1083,7 @@ pub(crate) fn peer_ip(addr: &SocketAddr) -> IpAddr {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::net::{Ipv4Addr, Ipv6Addr};
 
     use super::*;
@@ -1202,7 +1214,9 @@ mod tests {
 
     /// A server [`Conn`] on loopback with a plain client end that decodes what it sends, the
     /// server's link counted in `traffic`.
-    async fn loopback(traffic: &Arc<Traffic>) -> (Conn, TcpStream, libretrv_frame::FrameCodec) {
+    pub(crate) async fn loopback(
+        traffic: &Arc<Traffic>,
+    ) -> (Conn, TcpStream, libretrv_frame::FrameCodec) {
         let keys = FramingKeys::new([7; 16], [9; 16]);
         let listener = tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
             .await
@@ -1225,7 +1239,7 @@ mod tests {
     }
 
     /// The frames the client end reads until `count` came, each as its messages.
-    async fn frames(
+    pub(crate) async fn frames(
         client: &mut TcpStream,
         codec: &mut libretrv_frame::FrameCodec,
         count: usize,

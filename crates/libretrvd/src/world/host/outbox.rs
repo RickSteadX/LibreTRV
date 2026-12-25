@@ -234,6 +234,38 @@ impl Lane {
         }
     }
 
+    /// [`Lane::send`] of the messages of one frame, all delivered as `delivery`. With nothing waiting
+    /// and room in the outbox, as for most relays, the frame goes as it is.
+    pub(crate) fn send_frame(&mut self, frame: Vec<RawMessage>, delivery: Delivery) -> Pushed {
+        if self.outbox.tx.is_closed() || self.outbox.behind.is_cancelled() {
+            return Pushed::Gone;
+        }
+        let (messages, len) = (frame.len(), frame_len(&frame));
+        let whole = (1..=FRAME_MESSAGES).contains(&messages) && len <= FRAME_BYTES;
+        let direct = whole && !self.settings.per_think && self.waiting.is_empty();
+        if !direct || !self.takes_more() || delivery == Delivery::Lossy && repeats_relay(&frame) {
+            return self.send(frame.into_iter().map(|m| (m, delivery)).collect());
+        }
+        self.counts.frames += 1;
+        self.counts.bytes += len as u64;
+        let pushed = self.outbox.push_frame(frame, delivery);
+        self.counts.dropped += match pushed {
+            Pushed::Dropped => messages as u64,
+            _ => 0,
+        };
+        self.counts.closed += u64::from(pushed == Pushed::FellBehind);
+        pushed
+    }
+
+    /// Whether the outbox holds at most half its frames and bytes and drains within
+    /// [`LaneSettings::latency`].
+    fn takes_more(&self) -> bool {
+        let half = (self.outbox.tx.max_capacity() / 2, self.outbox.max_bytes / 2);
+        let latency = self.settings.latency;
+        self.outbox.below(half.0, half.1)
+            && latency.is_none_or(|latency| self.outbox.drains_within(latency))
+    }
+
     /// Queues `messages` after what waits and sends it ([`Lane::flush`]), or with
     /// [`LaneSettings::per_think`] leaves it for the tick's flush; a lossy relay replaces the one
     /// of the same key still waiting ([`relay_key`]).
@@ -274,8 +306,8 @@ impl Lane {
         pushed
     }
 
-    /// Sends what waits while the outbox holds at most half its frames and bytes and drains within
-    /// [`LaneSettings::latency`], in order ([`Lane::take_frame`]).
+    /// Sends what waits while the outbox takes more ([`Lane::takes_more`]), in order
+    /// ([`Lane::take_frame`]).
     pub(crate) fn flush(&mut self) -> Pushed {
         let pushed = self.push_waiting();
         if self.settings.per_think {
@@ -287,12 +319,7 @@ impl Lane {
     }
 
     fn push_waiting(&mut self) -> Pushed {
-        let half = (self.outbox.tx.max_capacity() / 2, self.outbox.max_bytes / 2);
-        let latency = self.settings.latency;
-        while !self.waiting.is_empty()
-            && self.outbox.below(half.0, half.1)
-            && latency.is_none_or(|latency| self.outbox.drains_within(latency))
-        {
+        while !self.waiting.is_empty() && self.takes_more() {
             let (frame, delivery) = self.take_frame();
             if frame.is_empty() {
                 continue;
@@ -424,6 +451,21 @@ fn relay_key(message: &RawMessage) -> Option<RelayKey> {
     }
 }
 
+/// Whether `frame` holds movement relays alone ([`relay_key`]).
+pub(crate) fn only_relays(frame: &[RawMessage]) -> bool {
+    !frame.is_empty() && frame.iter().all(|message| relay_key(message).is_some())
+}
+
+/// Whether a message of `frame` is a relay that a later one of it replaces ([`relay_key`]).
+fn repeats_relay(frame: &[RawMessage]) -> bool {
+    (1..frame.len()).any(|at| {
+        relay_key(&frame[at]).is_some_and(|key| {
+            let mut before = frame[..at].iter();
+            before.any(|message| relay_key(message) == Some(key))
+        })
+    })
+}
+
 /// `WORLD_NET_EVENT`: field 0 the entity, 2 the event's name.
 const NET_EVENT: u32 = wire::WorldNetEvent::TYPE_ID;
 
@@ -431,7 +473,7 @@ const NET_EVENT: u32 = wire::WorldNetEvent::TYPE_ID;
 const ENTITY_UPDATE: u32 = wire::WorldEntityUpdate::TYPE_ID;
 
 /// The bytes a frame's messages take encoded.
-pub(super) fn frame_len(frame: &[RawMessage]) -> usize {
+pub(crate) fn frame_len(frame: &[RawMessage]) -> usize {
     frame.iter().map(RawMessage::encoded_len).sum()
 }
 
@@ -451,6 +493,11 @@ impl OutboxReader {
         self.queued_bytes
             .fetch_sub(frame_len(&frame), Ordering::AcqRel);
         Some(frame)
+    }
+
+    /// How many frames are queued now.
+    pub(crate) fn len(&self) -> usize {
+        self.rx.len()
     }
 
     /// The connection wrote frames of `bytes` (their messages' bytes, as the outbox counts them)
@@ -524,6 +571,48 @@ mod tests {
         assert_eq!(drain(&mut reader), [vec![gone, step(2.0).0]]);
         let counts = lane.take_counts();
         assert_eq!((counts.frames, counts.replaced, counts.waited), (3, 1, 0));
+    }
+
+    /// A frame with nothing before it goes whole; behind what waits, or repeating a relay, it goes
+    /// as [`Lane::send`] sends its messages.
+    #[test]
+    fn frame_goes_whole_or_waits() {
+        let (outbox, mut reader) = outbox();
+        let mut lane = Lane::new(outbox);
+        let gone = protocol::player_removed(43);
+        let frame = vec![gone.clone(), step(1.0).0];
+        assert_eq!(
+            lane.send_frame(frame.clone(), Delivery::Lossy),
+            Pushed::Queued
+        );
+        assert_eq!(drain(&mut reader), [frame]);
+        let twice = vec![step(1.0).0, step(2.0).0];
+        assert_eq!(
+            lane.send_frame(twice.clone(), Delivery::Lossy),
+            Pushed::Queued
+        );
+        assert_eq!(drain(&mut reader), [vec![step(2.0).0]]);
+        assert_eq!(
+            lane.send_frame(Vec::new(), Delivery::Reliable),
+            Pushed::Queued
+        );
+        assert!(drain(&mut reader).is_empty());
+        for x in 0..OUTBOX_MESSAGES {
+            lane.send_frame(vec![step(x as f32).0], Delivery::Lossy);
+        }
+        assert_eq!(
+            lane.occupancy().waiting,
+            1,
+            "the newest relay past half the outbox"
+        );
+        lane.send_frame(vec![gone.clone()], Delivery::Reliable);
+        drain(&mut reader);
+        lane.flush();
+        let last = step((OUTBOX_MESSAGES - 1) as f32).0;
+        assert_eq!(drain(&mut reader), [vec![last, gone]]);
+        let counts = lane.take_counts();
+        assert_eq!((counts.dropped, counts.closed), (0, 0));
+        assert_eq!(counts.frames as usize, OUTBOX_MESSAGES + 4);
     }
 
     /// `network.outbox_latency_ms`: past a quarter second of what the connection drains, relays

@@ -344,6 +344,8 @@ async fn in_game(
     let idle_timer = tokio::time::sleep(Duration::ZERO);
     tokio::pin!(game, departure, shutdown, behind, idle_timer);
     let mut idle_at = None;
+    // When the outbox is written next at the soonest ([`WRITE_GAP`]).
+    let mut outbox_after = None;
     loop {
         let idle = shared.timeouts.idle.map(|idle| conn.last_rx() + idle);
         if idle != idle_at
@@ -371,6 +373,11 @@ async fn in_game(
                 // (crate::travel, [`after_transfer`]).
                 if let Some(tally) = conn.tally() {
                     tally.transfer_begun();
+                }
+                // What the host told the player before goes first.
+                if let Err(error) = send_waiting(&mut conn, &mut inbox, &mut outbox_after).await {
+                    log_end(&error);
+                    break;
                 }
                 let leaver = player.session;
                 let (lead, gone) = match (&transfer, entry.joined) {
@@ -414,18 +421,27 @@ async fn in_game(
                 info!("no data from the client within timeouts.idle; closing");
                 break;
             }
-            Some(frame) = inbox.recv(), if joined => send_outbox(&mut conn, &mut inbox, frame).await,
+            Some(frame) = next_frame(&mut inbox, outbox_after), if joined => {
+                send_outbox(&mut conn, &mut inbox, frame, &mut outbox_after).await
+            }
             () = sleep_until_opt(queued_due) => conn.send_queued().await,
-            () = sleep_until_opt(due) => actions_due(&player, &mut conn, &mut entry).await,
+            () = sleep_until_opt(due) => async {
+                send_waiting(&mut conn, &mut inbox, &mut outbox_after).await?;
+                actions_due(&player, &mut conn, &mut entry).await
+            }.await,
             () = sleep_until_opt(looks_due) => {
                 answer_looks(&player, &mut entry);
                 Ok(())
             }
-            () = sleep_until_opt(subclass_due) => answer_subclass(&player, &mut conn, &mut entry).await,
-            received = conn.recv() => match received {
-                Ok(message) => handle(&player, &mut conn, &mut entry, &mut outbox, message).await,
-                Err(error) => Err(error),
-            },
+            () = sleep_until_opt(subclass_due) => async {
+                send_waiting(&mut conn, &mut inbox, &mut outbox_after).await?;
+                answer_subclass(&player, &mut conn, &mut entry).await
+            }.await,
+            received = conn.recv() => async {
+                let message = received?;
+                send_waiting(&mut conn, &mut inbox, &mut outbox_after).await?;
+                handle(&player, &mut conn, &mut entry, &mut outbox, message).await
+            }.await,
         };
         if let Err(error) = step {
             conn.end_reason(error.reason());
@@ -493,28 +509,78 @@ fn post_leave(
         .post_world(leave_job(store_thread, session, account, seat));
 }
 
-/// Most outbox frames [`send_outbox`] writes at once.
+/// Most outbox frames [`send_outbox`] writes at once, beside those [`WRITE_GAP`] held back.
 const FRAMES_PER_WRITE: usize = 16;
+
+/// The least time between two writes of the outbox. In a crowd movement relays come every few
+/// milliseconds: those of this long share a frame, a wake and a write, where the official server
+/// sent a frame about every 40.7 ms. A frame after a pause goes at once, and what waits goes before
+/// anything the connection sends of its own ([`send_waiting`]).
+const WRITE_GAP: Duration = Duration::from_millis(10);
+
+/// The next frame of the world host's outbox, from `after` on ([`WRITE_GAP`]).
+async fn next_frame(
+    inbox: &mut host::OutboxReader,
+    after: Option<Instant>,
+) -> Option<Vec<RawMessage>> {
+    if let Some(after) = after.filter(|after| *after > Instant::now()) {
+        tokio::time::sleep_until(after).await;
+    }
+    inbox.recv().await
+}
+
+/// Sends what [`WRITE_GAP`] holds back of the outbox now. An answer of the connection's own goes at
+/// once and may say the same thing anew, as a slot's count: the client must not read what the host
+/// told it earlier after that.
+async fn send_waiting(
+    conn: &mut Conn,
+    inbox: &mut host::OutboxReader,
+    after: &mut Option<Instant>,
+) -> Result<(), ConnError> {
+    if after.is_some()
+        && let Some(frame) = inbox.try_recv()
+    {
+        send_outbox(conn, inbox, frame, after).await?;
+    }
+    Ok(())
+}
 
 /// Sends `first`, a frame of the world host's outbox, with the frames queued behind it, in one
 /// write (what the connection holds of its own first, [`Conn::queue`]), and tells the outbox how
-/// long the socket took them ([`host::OutboxReader::wrote`]).
+/// long the socket took them ([`host::OutboxReader::wrote`]). Movement relays that follow one
+/// another share a frame; any other frame stays as the host made it. `after` is when the next write
+/// may go: `None`, at once, where more waits than one takes or the socket is slow.
 async fn send_outbox(
     conn: &mut Conn,
     inbox: &mut host::OutboxReader,
     first: Vec<RawMessage>,
+    after: &mut Option<Instant>,
 ) -> Result<(), ConnError> {
-    let mut frames = vec![first];
-    while frames.len() < FRAMES_PER_WRITE
+    // All that was held back goes, lest an answer pass the rest of it.
+    let held = after.take().map_or(0, |_| inbox.len());
+    let most = FRAMES_PER_WRITE + held;
+    let mut relays = host::only_relays(&first);
+    let (mut frames, mut taken) = (vec![first], 1);
+    while taken < most
         && let Some(frame) = inbox.try_recv()
     {
-        frames.push(frame);
+        let joins = relays;
+        relays = host::only_relays(&frame);
+        match frames.last_mut() {
+            Some(last) if joins && relays && last.len() + frame.len() <= host::FRAME_MESSAGES => {
+                last.extend(frame);
+            }
+            _ => frames.push(frame),
+        }
+        taken += 1;
     }
-    let bytes = frames.iter().flatten().map(RawMessage::encoded_len).sum();
+    let bytes = frames.iter().map(|frame| host::frame_len(frame)).sum();
     let parts: Vec<&[RawMessage]> = frames.iter().map(Vec::as_slice).collect();
     let began = Instant::now();
     let sent = conn.send_frames(&parts).await;
-    inbox.wrote(bytes, began.elapsed());
+    let took = began.elapsed();
+    inbox.wrote(bytes, took);
+    *after = (taken < most && took < WRITE_GAP).then(|| began + WRITE_GAP);
     sent
 }
 
@@ -890,6 +956,7 @@ async fn enter(
             .await?;
         teleported(player, at);
     }
+    conn.in_game();
     info!(
         account = %player.account,
         entity = player.entity.0,
@@ -4173,6 +4240,7 @@ mod tests {
     use libretrv_world::ClassId;
 
     use super::*;
+    use crate::net::tests::{frames, loopback};
     use crate::world::content::testing::{built, entry};
     use crate::world::content::{OwnIds, PlayerProfile};
 
@@ -4190,6 +4258,77 @@ mod tests {
                 embedded,
             },
             own,
+        }
+    }
+
+    /// The relays waiting in the outbox go as one frame, in order, any other frame as it is, and
+    /// what comes next waits out [`WRITE_GAP`]; compressed before and after the player is in game.
+    #[tokio::test]
+    async fn waiting_relays_share_a_frame() {
+        let (mut conn, mut client, mut codec) = loopback(&no_traffic()).await;
+        conn.deflate_sends();
+        let (outbox, mut inbox) = host::outbox();
+        let other = protocol::confirm_event(7, 1.0);
+        let mut after = None;
+        for _ in 0..2 {
+            let waiting = [relay(1), relay(2), other.clone(), other.clone(), relay(3)];
+            push(&outbox, &waiting);
+            let first = next_frame(&mut inbox, after).await.unwrap();
+            assert!(after.is_none_or(|after| Instant::now() >= after));
+            let sent = send_outbox(&mut conn, &mut inbox, first, &mut after).await;
+            sent.unwrap();
+            after = Some(Instant::now() + WRITE_GAP);
+            conn.in_game();
+        }
+        // More than one write takes: the rest is not held back.
+        let many: Vec<RawMessage> = (0..=FRAMES_PER_WRITE).map(relay).collect();
+        push(&outbox, &many);
+        let first = next_frame(&mut inbox, None).await.unwrap();
+        after = None;
+        let sent = send_outbox(&mut conn, &mut inbox, first, &mut after).await;
+        sent.unwrap();
+        assert_eq!(after, None);
+        let (got, _) = frames(&mut client, &mut codec, 9).await;
+        let one = vec![other];
+        let round = [vec![relay(1), relay(2)], one.clone(), one, vec![relay(3)]];
+        assert_eq!(got[..4], round);
+        assert_eq!(got[4..8], round);
+        assert_eq!(got[8], many[..FRAMES_PER_WRITE]);
+    }
+
+    /// All that [`WRITE_GAP`] holds back goes before an answer of the connection's own, however
+    /// much it is, its relays in frames of at most [`host::FRAME_MESSAGES`].
+    #[tokio::test]
+    async fn held_frames_go_before_an_answer() {
+        let (mut conn, mut client, mut codec) = loopback(&no_traffic()).await;
+        let (outbox, mut inbox) = host::outbox();
+        let (event, answer) = (protocol::player_removed(7), protocol::confirm_event(7, 1.0));
+        let mut held: Vec<RawMessage> = (0..=host::FRAME_MESSAGES).map(relay).collect();
+        held.push(event.clone());
+        push(&outbox, &held);
+        let mut after = Some(Instant::now() + WRITE_GAP);
+        let sent = send_waiting(&mut conn, &mut inbox, &mut after).await;
+        sent.unwrap();
+        conn.send(&answer).await.unwrap();
+        let (got, _) = frames(&mut client, &mut codec, 4).await;
+        assert_eq!(got[0], held[..host::FRAME_MESSAGES]);
+        assert_eq!(got[1], [relay(host::FRAME_MESSAGES)]);
+        assert_eq!(got[2..], [vec![event], vec![answer]]);
+    }
+
+    fn no_traffic() -> Arc<crate::traffic::Traffic> {
+        Arc::new(crate::traffic::Traffic::new(None, None))
+    }
+
+    fn relay(n: usize) -> RawMessage {
+        protocol::transform_update(42, [n as f32; 3], None, None)
+    }
+
+    /// Queues each of `messages` in a frame of its own.
+    fn push(outbox: &host::Outbox, messages: &[RawMessage]) {
+        for message in messages {
+            let pushed = outbox.push(message.clone(), host::Delivery::Lossy);
+            assert_eq!(pushed, host::Pushed::Queued);
         }
     }
 

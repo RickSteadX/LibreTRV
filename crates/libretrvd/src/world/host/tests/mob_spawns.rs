@@ -228,6 +228,84 @@ fn unpatched_refresh_sends_rpc() {
     assert!(encode(true).is_empty());
 }
 
+/// Each player gets an effect's change or a mob's move as if it were encoded for that player alone:
+/// with the size of the holder's map as its own client was told it, the holder's with its
+/// `ResetActivationTime`, and the mob's locomotion where that client does not hold it yet.
+#[test]
+fn shared_events_go_to_each_as_its_own() {
+    let mut f = Fixture::new();
+    let mut join = |name, n, entity| {
+        let account = f.account(name);
+        f.join(n, account, entity).0
+    };
+    let mut readers = [
+        join("Alice", 1, 41),
+        join("Bob", 2, 42),
+        join("Carol", 3, 43),
+    ];
+    readers.iter_mut().for_each(|reader| drop(drain(reader)));
+    // Made-up values: two effects of Alice's and two moves of a mob, the first of each never told
+    // to Carol.
+    let (now, map) = (Instant::now(), libretrv_world::effects::EffectMap::F1);
+    let added = |effect| WorldEvent::EffectAdded {
+        holder: EntityId(41),
+        effect: EntityId(effect),
+        map,
+        prefab: "effects/made_up".to_owned(),
+        component: 0x110,
+        source: None,
+        caster: EntityId(41),
+        team: 2,
+        start: now,
+        transient: false,
+        next_tick: None,
+        from: EntityId(41),
+    };
+    let refreshed = WorldEvent::EffectRefreshed {
+        holder: EntityId(41),
+        effect: EntityId(901),
+        map,
+        component: 0x110,
+        index: 0x110 / 2,
+        source: None,
+        start: now,
+        grown: Vec::new(),
+        patch: true,
+    };
+    let moved = |x| WorldEvent::MobMoved {
+        mob: EntityId(77),
+        position: [x, 32.0, 0.5],
+        yaw: 0.5,
+        look: 0.5,
+        velocity: [1.0, 0.0, 0.0],
+    };
+    let told = [
+        (added(900), &[1, 2][..]),
+        (added(901), &[1, 2, 3]),
+        (refreshed, &[1, 2, 3]),
+        (moved(1.5), &[1, 2]),
+        (moved(2.5), &[1, 2, 3]),
+    ];
+    let events = (told.iter())
+        .flat_map(|(event, to)| Outgoing::each(to.iter().map(|&n| SessionId(n)), event))
+        .collect();
+    f.host.route(events, None);
+    for (n, sizes) in [
+        (1, &[1, 2, 2, 1, 0][..]),
+        (2, &[1, 2, 2, 1, 0]),
+        (3, &[1, 1, 1]),
+    ] {
+        let events = told.iter().filter(|(_, to)| to.contains(&n));
+        let alone: Vec<RawMessage> = (events.zip(sizes))
+            .flat_map(|((event, _), &size)| {
+                (f.host).encode(event, SessionId(n), &Default::default(), Some(size))
+            })
+            .flat_map(|(frame, _)| frame)
+            .collect();
+        assert_eq!(drain(&mut readers[n as usize - 1]), alone, "player {n}");
+    }
+}
+
 /// A delve path mob goes out as its own prefab's form-A spawn. Its f2 is the prefab path,
 /// 0xD4 f1 its delve tags alone (no hub biome tag), 0x0E f0 its told stats alone. It has
 /// the birth's eight components (no 0x0C: the prefab's team holds).

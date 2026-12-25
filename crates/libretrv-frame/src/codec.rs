@@ -198,6 +198,11 @@ impl FrameEncoder {
         &self.send
     }
 
+    /// The sending half, to change its level.
+    pub fn send_mut(&mut self) -> &mut SendDirection {
+        &mut self.send
+    }
+
     /// Unwraps the sending half.
     #[must_use]
     pub fn into_inner(self) -> SendDirection {

@@ -534,7 +534,11 @@ impl Activities {
     /// The activity of `id`, ASCII case ignored.
     #[must_use]
     pub fn get(&self, id: &str) -> Option<&Activity> {
-        self.by_id.get(&id.to_ascii_lowercase())
+        // Most ids held are folded already.
+        if id.bytes().any(|byte| byte.is_ascii_uppercase()) {
+            return self.by_id.get(&id.to_ascii_lowercase());
+        }
+        self.by_id.get(id)
     }
 
     /// The giver of the prefab `path` (`npc/pebble_gabbro_aide`, `prefabs/` and `.binfab` left

@@ -4047,6 +4047,30 @@ fn column_digest(g: &AdventureGround, origin: [i32; 2]) -> u64 {
     digest
 }
 
+/// A cell the ground says is no grass, dirt or trunk is none, and it says so of most that are none.
+#[test]
+fn lacks_only_what_no_cell_holds() {
+    for ground in pinned_worlds() {
+        let trunk = 21;
+        let kinds = [GRASS_KIND, 1, trunk];
+        let (mut ruled_out, mut others) = (0, 0);
+        for [ox, oz] in pinned_origins(&ground) {
+            for (x, z) in (0..16).flat_map(|dx| [(ox + dx, oz + 3), (ox + 11, oz + dx)]) {
+                let height = ground.height(x, z);
+                for y in (height - 12).max(0)..(height + 14).min(256) {
+                    let cell = ground.cell(x, y, z);
+                    let held = kinds.contains(&cell.kind);
+                    let lacks = ground.lacks([x, y, z], &kinds);
+                    assert!(!(held && lacks), "{x} {y} {z}: {cell:?}");
+                    others += usize::from(!held);
+                    ruled_out += usize::from(lacks);
+                }
+            }
+        }
+        assert!(ruled_out * 2 > others, "{ruled_out} of {others}");
+    }
+}
+
 /// The pins of [`ground_unchanged_by_memos`], one line per pinned world.
 const GROUND_PINS: &str = concat!(
     env!("CARGO_MANIFEST_DIR"),

@@ -170,7 +170,7 @@ use mapdata::teleport_of;
 pub(crate) use market::Sold;
 pub(crate) use outbox::{
     Delivery, FRAME_BYTES, FRAME_MESSAGES, Lane, LaneSettings, MAP_OUTBOX_BYTES, MAP_OUTBOX_FRAMES,
-    Outbox, OutboxReader, Pushed, map_outbox, outbox,
+    Outbox, OutboxReader, Pushed, frame_len, map_outbox, only_relays, outbox,
 };
 pub(crate) use progress::{
     DEVELOPER_PRIVILEGE, MasteryMade, PLAYER_PRIVILEGE, PRIVILEGE_KEY, ProgressMade,
@@ -7924,6 +7924,8 @@ impl WorldHost {
         let mut written: BTreeMap<u64, Instant> = BTreeMap::new();
         // An equip's look, once for each player whose gear changed (`EquipmentChanged`).
         let mut looks = encode::Looks::new();
+        // The event encoded last, for its next receivers ([`WorldHost::encode_for`]).
+        let mut encoded = None;
         // The players sent `TeleportTo` by these events, and where: their columns follow
         // (`mapdata`'s "Teleports").
         let mut teleported: Vec<(SessionId, [f32; 3])> = Vec::new();
@@ -8075,7 +8077,7 @@ impl WorldHost {
                 own.and_then(|own| teleport_of(&event, own))
                     .map(|at| (to, at)),
             );
-            let mut frames = self.encode(&event, to, &looks, told_size);
+            let mut frames = self.encode_for(&event, to, &looks, told_size, &mut encoded);
             if frames.is_empty() {
                 trace!(event = event_kind(&event), "no wire form for this event");
             }
@@ -8255,20 +8257,26 @@ impl WorldHost {
     /// Queues `frame` for `to`'s world connection; in an engine pass, holds its messages for the
     /// pass's frame ([`WorldHost::route_engine`]).
     fn deliver_frame(&mut self, to: SessionId, frame: Vec<RawMessage>, delivery: Delivery) {
-        let messages = frame.into_iter().map(|message| (message, delivery));
-        match &mut self.pass {
-            Some(pass) => pass.entry(to).or_default().world.extend(messages),
-            None => self.deliver(to, messages.collect()),
+        if let Some(pass) = &mut self.pass {
+            let messages = frame.into_iter().map(|message| (message, delivery));
+            pass.entry(to).or_default().world.extend(messages);
+            return;
         }
+        self.push_world(to, |lane| lane.send_frame(frame, delivery));
     }
 
     /// Hands `messages` to `to`'s world outbox now ([`Lane::send`]).
     fn deliver(&mut self, to: SessionId, messages: Vec<(RawMessage, Delivery)>) {
+        self.push_world(to, |lane| lane.send(messages));
+    }
+
+    /// Sends on `to`'s world lane by `send` now, and notes what became of it.
+    fn push_world(&mut self, to: SessionId, send: impl FnOnce(&mut Lane) -> Pushed) {
         let Some(member) = self.members.get_mut(&to) else {
             trace!(session = %to, "event for a player no longer in a world");
             return;
         };
-        let pushed = member.world.send(messages);
+        let pushed = send(&mut member.world);
         member.note(WORLD, pushed);
     }
 

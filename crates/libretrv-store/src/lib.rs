@@ -315,7 +315,7 @@ impl Store {
     ///
     /// A commit made during the copy keeps the WAL from starting anew, and it would grow on until a
     /// checkpoint met none. So the few frames that came meanwhile are copied too, up to
-    /// [`CHECKPOINT_PASSES`] times.
+    /// `CHECKPOINT_PASSES` times.
     pub fn checkpoint(&mut self) -> Result<Option<(i64, i64)>> {
         let mut version = data_version(&self.conn)?;
         if self.checkpointed == Some(version) {

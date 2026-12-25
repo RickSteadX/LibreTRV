@@ -2953,6 +2953,31 @@ impl AdventureGround {
         cell
     }
 
+    /// Whether the cell at `(x, y, z)` ([`AdventureGround::cell`]) is surely of none of `kinds`,
+    /// kinds of the ground's own layers as grass and dirt are. Its column's layers and decorations
+    /// tell: caves, ore, plants, pools and liquids put only cells of their own kinds in a layer's
+    /// place. `false` where only the cell itself can say.
+    pub(crate) fn lacks(&self, [x, y, z]: [i32; 3], kinds: &[u16]) -> bool {
+        let of = |cell: Cell| kinds.contains(&cell.kind);
+        if self.sky.is_some()
+            || self.lot_cell(x, y, z).is_some()
+            || self.dungeon_cell(x, y, z).is_some()
+        {
+            return false;
+        }
+        let profile = self.profile_alone(x, z);
+        if of(profile.cell(y)) {
+            return false;
+        }
+        let mut decorated = false;
+        if y > profile.height || self.roots(&profile, y) {
+            self.visit_placed([x, z], [x, z], |placed| {
+                decorated |= placed.column(x, z).any(|(at, cell)| at == y && of(cell));
+            });
+        }
+        !decorated
+    }
+
     /// [`AdventureGround::cell`], worked out.
     fn cell_anew(&self, x: i32, y: i32, z: i32) -> Cell {
         if let Some(sky) = &self.sky {
