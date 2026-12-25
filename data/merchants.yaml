@@ -4,10 +4,10 @@
 # `served`: merchants of the hub entry, by prefab. Each sells the plain offers of its spawn's own
 # inline catalogs. They're read from the entry with the component schema (a whole entity's, or a
 # spawn over its prefab's override). An entry file may carry the override
-# by prefab instead. Every other hub 0x218 holder keeps trvd's cancelled
-# interaction until its offers are checked against what trvd serves. Those are Froleek, the
-# collection, costume, bomber and Paragon (`biped_tail`) merchants, Luxion Lands', the events', and
-# the geode hub's PvP merchant. The PvP merchant's catalog is unknown. A daily offer (f10 1) sells
+# by prefab instead. Every other hub 0x218 holder keeps trvd's cancelled interaction. The bomber merchant sells
+# Battle Coin boosts, whose coins no match here pays. Luxion Lands' sells its worlds' souls, and those worlds are
+# not made. The capybara sells for February's tokens, which nothing gives. The geode hub's PvP merchant's catalog
+# is unknown. A daily offer (f10 1) sells
 # once a day from 11:00 UTC. An offer naming a live event (f5) sells while the schedule trvd sends
 # holds it. An offer listing collectables (f16) sells to a player holding them all (trvd's world
 # host, `merchants`). A gated merchant (its 0x1DE) is shown by the client to the players who meet
@@ -136,6 +136,23 @@ served:
   - prefab: npc/merchant_granny_hub
     reason: "Cranny's Granny (gate `visit_cranny_00`), NPC_STORE_CRANNY: Granny's Knitting Kit for 1,000 credits (one
       unowned Cranny collectable) and each set's free sixth item, any month, to a player holding the set's other five"
+  - prefab: npc/decoy_merchant_costumes_hub
+    reason: The costume merchant, its NPC_STORE_COSTUMES book of 73 costumes for credits
+  - prefab: npc/pentapod_merchant_collection_hub
+    reason: "The collection merchant, its NPC_STORE_COLLECTION book: 12 mounts, an ally, 6 wings, 2 ships, a fishing pole
+      and a mag rider for credits, two of the wings for cubits too"
+  - prefab: npc/pebble_merchant_geode_hub
+    reason: "The geode merchant, its NPC_STORE_GEODE book for credits: the Inert Geode wallet, the Topside and Crystal
+      Caches by 1, 11 and 33, the Crystal Pinatas by 1, 5 and 50 and four legendary tomes"
+  - prefab: npc/biped_tail_merchant_prestige_hub
+    reason: The second Paragon merchant, its NPC_STORE_PARAGON book for credits, the two packs, five cubes and the pinatas
+  - prefab: npc/froleek_progression
+    reason: 50 Astral Echoes for a Divine Soul, 5 a day (its offer's limit)
+  - prefab: npc/pinzo_heart_hub
+    reason: "Pinzo, for Flux: the Hart-a-Phone for a million and five of his bombs by 25; his pole while its event is live"
+  - prefab: npc/goodkarma/monkey_martialarts_store
+    reason: "The Overtasked Disciple's trades of the day, for his requirement's players: Positive Karma for the day's
+      materials, and the fish food of the day's liquid for 1,000 Flux"
 placed:
   - prefab: npc/outpost/adventurine_merchant
     reason: The Outpost Merchant, the Adventurine store of every adventure outpost

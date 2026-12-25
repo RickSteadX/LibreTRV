@@ -1464,7 +1464,7 @@ mod tests {
         assert!(unsold.is_empty(), "no served merchant sells {unsold:?}");
     }
 
-    /// Every merchant data/merchants.yaml serves stands in the hub entry with a catalog of f4 -1.
+    /// Every merchant data/merchants.yaml serves stands in the hub entry.
     /// Its first offer trvd sells gives an item the install holds or a collectable trvd grants.
     /// That is a plain one for an item it holds, or one for a wallet currency whose product
     /// data/store.yaml's NPC_STORE_* books hold. Every currency offer of a served merchant is in
@@ -1547,11 +1547,12 @@ mod tests {
                 continue;
             };
             let (catalogs, currencies) = (parsed(&raw), currencies(&raw));
-            let offers =
-                (catalogs.iter().filter(|catalog| catalog.any)).flat_map(|catalog| &catalog.offers);
-            let mut sold = offers
-                .clone()
-                .filter(|offer| offer.plain || offer.product.is_some());
+            // A catalog of a class (f4 its number), the costume merchant's, sells products alone.
+            let offers = (catalogs.iter())
+                .flat_map(|catalog| catalog.offers.iter().map(|offer| (catalog.any, offer)));
+            let sells =
+                |&(any, offer): &(bool, &Offer)| any && offer.plain || offer.product.is_some();
+            let mut sold = offers.clone().filter(sells).map(|(_, offer)| offer);
             match sold.next() {
                 None => problems.push(format!("{}: no offer trvd sells", row.prefab)),
                 Some(offer) => {
@@ -1561,7 +1562,8 @@ mod tests {
                     }
                 }
             }
-            for offer in offers.filter(|offer| offer.product.is_some()) {
+            let products = offers.filter(|(_, offer)| offer.product.is_some());
+            for (_, offer) in products {
                 let product = offer.product.as_deref().unwrap_or_default();
                 let Some((credits, cubits)) = books.get(product).copied() else {
                     problems.push(format!("{}: {product}: no book", row.prefab));
