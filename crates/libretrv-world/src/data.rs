@@ -2863,6 +2863,46 @@ impl Data {
     pub fn own_chests(&self) -> &[String] {
         &self.props.chests.own
     }
+
+    /// The prefab of every dungeon prop biomes.yaml names, which the world reads for its tags, its
+    /// hits and its body.
+    pub fn prop_prefabs(&self) -> impl Iterator<Item = &String> {
+        // Taken apart whole, so that a new prop is not left out.
+        let Props {
+            chests,
+            chest_per_hit: _,
+            completion,
+            outside,
+            teleporter,
+            shadow_chest,
+            quest_chest,
+            skulls,
+            dark_heart,
+            prism,
+            vault,
+        } = &self.props;
+        let Chests {
+            lair,
+            recipe,
+            large,
+            own,
+        } = chests;
+        let props = [
+            lair,
+            recipe,
+            large,
+            completion,
+            outside,
+            teleporter,
+            shadow_chest,
+            quest_chest,
+            skulls,
+            dark_heart,
+            prism,
+            vault,
+        ];
+        props.into_iter().chain(own)
+    }
 }
 
 /// The first number of a file's `value`, at `key`, that is not above 0, with some exceptions. The

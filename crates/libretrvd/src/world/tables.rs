@@ -256,6 +256,26 @@ mod tests {
         }
     }
 
+    /// The install's content holds every prop a dungeon stands: a prism with the tag that drops its
+    /// Radiant Shard, a Dark Heart with the body its start opens.
+    #[test]
+    fn dungeon_props_are_read_from_the_install() {
+        let Some(root) = std::env::var_os("TRV_INSTALL").map(std::path::PathBuf::from) else {
+            eprintln!("TRV_INSTALL is not set: skipped");
+            return;
+        };
+        use libretrv_world::dungeon_runs::Prop;
+        let content = from_install(&root).unwrap();
+        let read = |path: &str| content.prefabs.get(path);
+        for path in content.data.prop_prefabs() {
+            assert!(read(path).is_some(), "{path}");
+        }
+        let prism = read(content.data.prop_prefab(Prop::Prism)).unwrap();
+        assert_eq!(prism.tags, ["harvestingradiantprism"]);
+        let heart = read(content.data.prop_prefab(Prop::DarkHeart)).unwrap();
+        assert!(heart.rigid_body.is_some());
+    }
+
     #[test]
     fn a_missing_install_is_an_error() {
         let dir = tempfile::tempdir().unwrap();

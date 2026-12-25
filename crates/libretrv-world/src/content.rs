@@ -1042,17 +1042,8 @@ fn world_prefabs(
     fishing: &FishingBook,
 ) -> Vec<String> {
     use crate::dungeon_runs::Prop;
-    let props = CHESTS.map(chest).into_iter().chain([
-        Prop::Completion,
-        Prop::Outside,
-        Prop::Teleporter,
-        Prop::ShadowChest,
-        Prop::QuestChest,
-        Prop::Skulls,
-        Prop::Vault,
-        Prop::InvasionVault,
-        Prop::Offer,
-    ]);
+    // The Shadow Colosseum's, which its world's own file names.
+    let props = [Prop::InvasionVault, Prop::Offer];
     let floors = crate::tower::TowerData::builtin().floors.iter();
     let colosseum = crate::worlds::adventure2::colosseum().into_iter();
     // The piñatas the auto-use items' picks birth (`crate::adventures::Bonus::spawns`).
@@ -1060,8 +1051,8 @@ fn world_prefabs(
     data.roster()
         .map(|(_, mob)| mob.prefab.clone())
         .chain(data.good_karma().iter().map(|npc| npc.prefab.clone()))
+        .chain(data.prop_prefabs().cloned())
         .chain(props.map(|prop| data.prop_prefab(prop).to_owned()))
-        .chain(data.own_chests().iter().cloned())
         .chain(floors.flat_map(|floor| floor.loot.clone()))
         .chain(colosseum.flat_map(|colosseum| {
             let loot = colosseum.lock.iter().map(|key| key.loot.clone());
