@@ -86,6 +86,15 @@ impl Registry {
             .is_some_and(|instance| instance.invading.is_some())
     }
 
+    /// Ends `world`'s invasion at `now`: its invaders go at once, and no more come.
+    pub fn call_off_invasion(&mut self, world: WorldId, now: Instant) -> Vec<Outgoing> {
+        let Some(instance) = self.instance_mut(world) else {
+            return Vec::new();
+        };
+        let invaders = instance.invading.take().map(|invading| invading.invaders);
+        instance.dismiss(invaders.unwrap_or_default(), now)
+    }
+
     /// `world`'s invasion brought up to `now`: its old invaders gone, the invaders
     /// warned of born, and new points warned of when its time came.
     pub fn tick_invasion(&mut self, world: WorldId, now: Instant) -> InvasionTick {
@@ -110,6 +119,19 @@ impl Instance {
         });
     }
 
+    /// Takes `invaders` out of the world, those alive.
+    fn dismiss(&mut self, invaders: Vec<(EntityId, Instant)>, now: Instant) -> Vec<Outgoing> {
+        let (mut events, mut removed) = (Vec::new(), Vec::new());
+        for (mob, _) in invaders {
+            events.extend(self.sim.drop_ability_entities_of(mob));
+            if let Some(position) = self.sim.remove_mob(mob, now) {
+                removed.push(WorldEvent::MobRemoved { mob, position });
+            }
+        }
+        events.extend(self.sim.to_all_each(&removed));
+        events
+    }
+
     fn tick_invasion(&mut self, now: Instant) -> InvasionTick {
         let mut tick = InvasionTick::default();
         let Some(mut invading) = self.invading.take() else {
@@ -120,14 +142,7 @@ impl Instance {
             .filter(|(mob, _)| self.sim.ents.brain.contains_key(mob))
             .partition(|(_, born)| *born + LIFETIME <= now);
         invading.invaders = kept;
-        let mut removed = Vec::new();
-        for (mob, _) in old {
-            tick.events.extend(self.sim.drop_ability_entities_of(mob));
-            if let Some(position) = self.sim.remove_mob(mob, now) {
-                removed.push(WorldEvent::MobRemoved { mob, position });
-            }
-        }
-        tick.events.extend(self.sim.to_all_each(&removed));
+        tick.events.extend(self.dismiss(old, now));
         // The points warned of whose time came.
         let (due, later): (Vec<_>, Vec<_>) =
             (invading.warned.drain(..)).partition(|(at, _)| *at <= now);

@@ -265,15 +265,31 @@ fn elite_invasion_warns_players() {
         told.iter()
             .any(|m| asset(m).as_deref() == Some("npc/turkey"))
     );
-    let instance = f.host.registry.instance(f.hub).unwrap();
-    let invaders: Vec<_> = (instance.mobs())
-        .filter(|mob| {
-            mob.tags
-                .iter()
-                .any(|tag| tag == libretrv_world::invasions::INVADER_TAG)
-        })
-        .collect();
-    assert_eq!(invaders.len(), 1);
+    let invaders = |f: &Fixture| -> Vec<u64> {
+        let instance = f.host.registry.instance(f.hub).unwrap();
+        let tag = |tag: &String| tag == libretrv_world::invasions::INVADER_TAG;
+        let invaders = instance.mobs().filter(|mob| mob.tags.iter().any(tag));
+        invaders.map(|mob| mob.entity.0).collect()
+    };
+    let turkey = invaders(&f);
+    assert_eq!(turkey.len(), 1);
+
+    // A load test keeps invasions out: the turkey goes, and none is warned of. After it they come
+    // again, 150 s on.
+    f.host.hold_invasions(f.hub, true);
+    assert!(invaders(&f).is_empty());
+    let gone = drain(&mut to_alice);
+    let gone = gone.iter().find_map(crate::reading::parse_object_despawn);
+    assert_eq!(gone, Some(turkey[0]));
+    for s in [160, 300, 450] {
+        f.host.think(&mut f.store, start + Duration::from_secs(s));
+    }
+    assert!(warned(&drain(&mut to_alice)).is_empty());
+    f.host.hold_invasions(f.hub, false);
+    f.host.think(&mut f.store, start + Duration::from_secs(460));
+    assert!(f.host.registry.invaded(f.hub));
+    f.host.think(&mut f.store, start + Duration::from_secs(610));
+    assert_eq!(warned(&drain(&mut to_alice)).len(), 1);
 }
 
 /// With no event's invasion on (the calendar off), an Elite world runs none, and an Uber world

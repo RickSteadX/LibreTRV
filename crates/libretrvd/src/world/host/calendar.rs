@@ -147,6 +147,9 @@ impl WorldHost {
             .collect();
         self.invasions_decided.retain(|key| made.contains(key));
         for (world, seed, level) in worlds {
+            if self.invasions_held.contains(&world) {
+                continue;
+            }
             if self.invasions_decided.insert((world, seed)) {
                 let invasion = level.and_then(|level| self.invasion_now(level));
                 if let Some(invasion) = invasion {
@@ -171,6 +174,20 @@ impl WorldHost {
             for player in players {
                 self.deliver_frame(player, frame.clone(), Delivery::Reliable);
             }
+        }
+    }
+
+    /// Keeps invasions out of `world` from now on, its invaders gone at once, or lets them in again,
+    /// decided anew as at its making: a load test (`crate::world::bench`) would bring one for each of
+    /// its players.
+    pub(crate) fn hold_invasions(&mut self, world: WorldId, hold: bool) {
+        if !hold {
+            self.invasions_held.remove(&world);
+            self.invasions_decided
+                .retain(|(decided, _)| *decided != world);
+        } else if self.invasions_held.insert(world) {
+            let gone = self.registry.call_off_invasion(world, Instant::now());
+            self.route(gone, None);
         }
     }
 

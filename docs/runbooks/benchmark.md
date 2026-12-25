@@ -54,4 +54,4 @@ Upload is the other limit: SENT over the head count is what one player needs.
 
 The players use accounts of their own, which no login and no account list shows. What they earn is wiped when the test
 stops, or at the next start if trvd ended first. The mobs they kill are the world's, so a busy world is a poor place to
-test.
+test. No invasion comes to the world while a test runs, as each would bring an invader for every player.

@@ -1439,6 +1439,8 @@ pub(crate) struct WorldHost {
     calendar_since: Option<i64>,
     invasion_service: Option<u64>,
     invasions_decided: HashSet<(WorldId, Option<i64>)>,
+    /// The worlds no invasion comes to while a load test runs in them ([`WorldHost::hold_invasions`]).
+    invasions_held: HashSet<WorldId>,
     /// Whether the Chaos Forge's weekly event is on ([`WorldHost::set_chaos_forge_event`]).
     chaos_forge_event: bool,
     /// The coin games trvd runs, `None` without the dungeon archive ([`WorldHost::set_minigames`]);
@@ -2046,6 +2048,7 @@ impl WorldHost {
             calendar_since: None,
             invasion_service,
             invasions_decided: HashSet::new(),
+            invasions_held: HashSet::new(),
             chaos_forge_event: false,
             minigames: None,
             games: HashMap::new(),

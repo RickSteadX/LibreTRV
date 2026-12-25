@@ -551,6 +551,8 @@ impl Crowd {
         let mut second = tokio::time::interval(Duration::from_secs(1));
         second.set_missed_tick_behavior(MissedTickBehavior::Delay);
         let shutdown = self.shared.shutdown.clone();
+        let (world, host) = (self.plan.world, self.plan.host.clone());
+        host.post_world(move |_, host| host.hold_invasions(world, true));
         loop {
             let goal = *goals.borrow_and_update();
             let over = shutdown.is_cancelled() || Instant::now() >= goal.ends;
@@ -586,6 +588,7 @@ impl Crowd {
             self.state.players.store(here, Relaxed);
             lock(&self.state.readings).clear();
         }
+        host.post_world(move |_, host| host.hold_invasions(world, false));
         let wiped = (self.shared.store).call(|store| store.wipe_bench_accounts());
         match wiped.await {
             Ok(Ok(wiped)) => info!(world = %self.plan.world, wiped, "the load test is over"),
