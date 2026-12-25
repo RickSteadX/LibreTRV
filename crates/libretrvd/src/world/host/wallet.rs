@@ -570,7 +570,7 @@ impl WorldHost {
         let cost = Cost::Paid(session, currency, paid);
         // The grant as one pass, the buyer's part of it held; the others' goes now.
         self.end_pass();
-        self.pass = Some(BTreeMap::new());
+        self.pass = Some(super::ById::default());
         let given = self.grant_product(store, account, &product, cost);
         let held = self.pass.as_mut().and_then(|pass| pass.get_mut(&session));
         let told = held.map(|held| std::mem::take(&mut held.world));
@@ -583,7 +583,7 @@ impl WorldHost {
         let told = told.unwrap_or_default().into_iter();
         Ok(Some(ClassBought {
             paid,
-            told: told.map(|(message, _)| message).collect(),
+            told: told.flat_map(|(part, _)| part.into_messages()).collect(),
             update: given.update,
             switch,
         }))

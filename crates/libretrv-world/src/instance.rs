@@ -1827,11 +1827,13 @@ impl Instance {
         // The placed objects follow the join (`Instance::show_objects`), once the host has sent
         // what a switch during the entry sends again (`crate::stream`).
         events.extend(self.to_all(&WorldEvent::PlayerSpawned(player.view())));
+        // Only an interest radius asks who was near ([`Instance::move_player`]).
+        let gated = self.config.interest_radius.is_some();
         let near: Vec<SessionId> = self
             .sim
             .players
             .iter()
-            .filter(|(_, other)| self.within_radius(player.position, other.position))
+            .filter(|(_, other)| gated && self.within_radius(player.position, other.position))
             .map(|(&other, _)| other)
             .collect();
         self.in_range
@@ -1911,6 +1913,7 @@ impl Instance {
         Ok(())
     }
 
+    /// [`Instance::step_player`], every other player told by an event of its own.
     pub(crate) fn move_player(
         &mut self,
         session: SessionId,
@@ -1919,15 +1922,42 @@ impl Instance {
         velocity: [f32; 3],
         moved_at: Option<Instant>,
     ) -> Result<Vec<Outgoing>, WorldError> {
+        let (brought, everyone) =
+            self.step_player(session, position, rotation, velocity, moved_at)?;
+        let mover = self.sim.players.get(&session).filter(|_| everyone);
+        let Some(entity) = mover.map(|mover| mover.entity) else {
+            return Ok(brought);
+        };
+        let moved = WorldEvent::PlayerMoved {
+            entity,
+            position,
+            rotation,
+        };
+        let mut events = self.to_others(session, &moved);
+        events.extend(brought);
+        Ok(events)
+    }
+
+    /// Moves the player of `session`: what that brought, and whether every other player is to be
+    /// told of the move itself. They are without an interest radius, and in a crowd an event for
+    /// each would cost more than the move; with one, those in range are told by events here.
+    pub(crate) fn step_player(
+        &mut self,
+        session: SessionId,
+        position: Position,
+        rotation: Rotation,
+        velocity: [f32; 3],
+        moved_at: Option<Instant>,
+    ) -> Result<(Vec<Outgoing>, bool), WorldError> {
         let world = self.world.id;
         // A fall out of a minigame's map kills, and one out of the world is put back, before the
         // bounds refuse it (crate::void_rescue).
         let at = moved_at.or(self.last_tick);
         if let Some(fell) = self.fall_out_of_map(session, position, at) {
-            return Ok(fell);
+            return Ok((fell, false));
         }
         if let Some(rescued) = self.rescue_from_void(session, position, at) {
-            return Ok(rescued);
+            return Ok((rescued, false));
         }
         let valid = position.is_finite()
             && rotation.is_finite()
@@ -1955,6 +1985,34 @@ impl Instance {
             rotation,
         };
         let mut events = Vec::new();
+        // Without a radius, in range of everyone from its join on.
+        let everyone = self.config.interest_radius.is_none();
+        if !everyone {
+            self.move_in_range(session, position, &moved, &mut events);
+        }
+        events.extend(self.explore(session, position.to_array(), false));
+        self.keep_footing(session);
+        if let Some(now) = moved_at.or(self.last_tick) {
+            events.extend(self.follow_liquid(session, now));
+            events.extend(self.follow_blocks(session, now));
+            events.extend(self.follow_touches(session, now));
+            events.extend(self.follow_wading(session, now));
+            events.extend(self.follow_zone(session, now));
+            events.extend(self.fly(session, crate::abilities::Fly::Moved, now));
+        }
+        trace!(world = %self.world.id, session = %session, "player moved");
+        Ok((events, everyone))
+    }
+
+    /// Adds to `events` what the move `moved` of `session`'s player to `position` tells where
+    /// players see one another within an interest radius alone.
+    fn move_in_range(
+        &mut self,
+        session: SessionId,
+        position: Position,
+        moved: &WorldEvent,
+        events: &mut Vec<Outgoing>,
+    ) {
         let others: Vec<(SessionId, WorldEvent, Position)> = self
             .sim
             .players
@@ -1985,18 +2043,6 @@ impl Instance {
                 self.in_range.remove(&key);
             }
         }
-        events.extend(self.explore(session, position.to_array(), false));
-        self.keep_footing(session);
-        if let Some(now) = moved_at.or(self.last_tick) {
-            events.extend(self.follow_liquid(session, now));
-            events.extend(self.follow_blocks(session, now));
-            events.extend(self.follow_touches(session, now));
-            events.extend(self.follow_wading(session, now));
-            events.extend(self.follow_zone(session, now));
-            events.extend(self.fly(session, crate::abilities::Fly::Moved, now));
-        }
-        trace!(world = %self.world.id, session = %session, "player moved");
-        Ok(events)
     }
 
     /// The cells of an adventure world the player of `session` sees at `at`, in the world's fog
@@ -6492,10 +6538,10 @@ impl Instance {
                 let AttackReach::Converter { converter, .. } = &reach else {
                     return false;
                 };
-                standing(pos)
-                    && self
-                        .cell_at(pos, open)
-                        .is_some_and(|cell| attack::converts(converter, cell.kind, cell.data))
+                // The filter first: it lets few cells through, and the rest asks the ground again.
+                let cell = self.cell_at(pos, open);
+                cell.is_some_and(|cell| attack::converts(converter, cell.kind, cell.data))
+                    && standing(pos)
             },
         );
         debug!(world = %self.world.id, ?reach, cells = positions.len(), "an attack's cells");

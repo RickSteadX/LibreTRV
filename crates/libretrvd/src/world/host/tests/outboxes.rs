@@ -22,10 +22,7 @@ fn outbox_bounded_closes_on_critical() {
     assert!(reader.fell_behind().is_cancelled());
     // Taking messages out frees their bytes.
     let before = reader.queued_bytes();
-    let taken = reader.rx.try_recv().unwrap();
-    reader
-        .queued_bytes
-        .fetch_sub(frame_len(&taken), Ordering::AcqRel);
+    let taken = reader.try_recv().unwrap();
     assert_eq!(reader.queued_bytes(), before - frame_len(&taken));
     drop(reader);
     assert_eq!(outbox.push(tick, Delivery::Lossy), Pushed::Gone);
@@ -181,4 +178,77 @@ fn lane_counts_drops_and_close() {
     );
     let counts = lane.take_counts();
     assert_eq!((counts.dropped, counts.closed), (0, 1));
+}
+
+/// Moves that wait together reach a player in one frame, in order, ahead of anything it is sent after
+/// them, and nobody is told of its own.
+#[test]
+fn held_moves_go_together() {
+    let mut f = Fixture::far_sighted();
+    let mut join = |session: u64, name: &str| {
+        let account = f.account(name);
+        f.join(session, account, 40 + session).0
+    };
+    let mut readers = [join(1, "Alice"), join(2, "Bob"), join(3, "Carol")];
+    readers.iter_mut().for_each(|reader| drop(drain(reader)));
+    let gate = TickGate::default();
+    for session in [1, 2] {
+        let at = [f.spawn[0] + session as f32, f.spawn[1], f.spawn[2]];
+        let tick = gate.tick(SessionId(session), &update(at)).unwrap();
+        f.host.tick_held(tick);
+    }
+    assert!(f.host.holds_relays());
+    assert!(
+        drain_frames(&mut readers[2]).is_empty(),
+        "nothing before they go"
+    );
+    // A reliable message to Carol does not pass them.
+    let gone = protocol::player_removed(99);
+    f.host
+        .deliver_frame(SessionId(3), vec![gone.clone()], Delivery::Reliable);
+    assert!(!f.host.holds_relays());
+    let frames = drain_frames(&mut readers[2]);
+    assert_eq!((frames.len(), &frames[1]), (2, &vec![gone]));
+    let movers = |frame: &[RawMessage]| -> Vec<Option<i128>> {
+        let mut of: Vec<_> = frame
+            .iter()
+            .map(|message| message.field(0).and_then(|field| field.value.as_int()))
+            .collect();
+        of.dedup();
+        of
+    };
+    assert_eq!(movers(&frames[0]), [Some(41), Some(42)]);
+    // Alice and Bob were told of each other alone.
+    let [alice, bob, _] = readers.each_mut().map(drain);
+    assert_eq!(
+        (movers(&alice), movers(&bob)),
+        (vec![Some(42)], vec![Some(41)])
+    );
+}
+
+/// A newcomer is shown a player as it is now, whatever was kept of its look for the one before.
+#[test]
+fn kept_look_follows_player() {
+    let mut f = Fixture::new();
+    let alice = f.account("Alice");
+    f.join(1, alice, 41);
+    let shown = |f: &Fixture| {
+        let view = f.host.view_of(EntityId(41)).unwrap();
+        let class = f.host.classes.wire(view.class).unwrap();
+        let profile = f.host.shown_profile(&view, class);
+        let ids = f.host.own_ids(EntityId(41));
+        let entity = f.host.entry.others_entity(&profile, &ids, alice.0).unwrap();
+        let whole = protocol::player_full_data_of(41, &entity);
+        (f.host.arrival_of(&view).unwrap().build().unwrap(), whole)
+    };
+    let (first, whole) = shown(&f);
+    assert_eq!(first, whole);
+    f.step(1, [3.0, 0.0, 2.0]);
+    let (moved, whole) = shown(&f);
+    assert_eq!(moved, whole);
+    assert_ne!(moved, first);
+    f.host.members.get_mut(&SessionId(1)).unwrap().weapon_hidden = 1;
+    let (hidden, whole) = shown(&f);
+    assert_eq!(hidden, whole);
+    assert_ne!(hidden, moved);
 }

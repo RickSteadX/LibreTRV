@@ -143,25 +143,26 @@ impl Instance {
             .map(|player| player.position.to_array())
             .collect();
         let height = tuning.height.max(0);
-        let volume =
-            std::f64::consts::PI * f64::from(tuning.reach).powi(2) * f64::from(2 * height + 1);
-        let draws = volume * most / 60.0 * tuning.every.as_secs_f64();
+        // Whole columns are drawn, each cell of one with its own roll: a cell turns as often as if
+        // the cells were drawn one by one, and the ground is worked out for far fewer columns.
+        let area = std::f64::consts::PI * f64::from(tuning.reach).powi(2);
+        let draws = area * most / 60.0 * tuning.every.as_secs_f64();
         let open = self.is_open();
         let mut turns: BTreeMap<BlockPos, Block> = BTreeMap::new();
         for [x, y, z] in feet {
             let whole = draws.floor();
             let n = whole as usize + usize::from(f64::from(self.turf.unit()) < draws - whole);
-            for _ in 0..n {
-                let (r, a) = (
-                    tuning.reach * self.turf.unit().sqrt(),
-                    TAU * self.turf.unit(),
-                );
-                let dy = (self.turf.unit() * (2 * height + 1) as f32) as i32 - height;
-                let pos = BlockPos::new(
-                    (x + r * a.cos()).floor() as i32,
-                    y.floor() as i32 + dy,
-                    (z + r * a.sin()).floor() as i32,
-                );
+            let columns: Vec<[i32; 2]> = (0..n)
+                .map(|_| {
+                    let r = tuning.reach * self.turf.unit().sqrt();
+                    let a = TAU * self.turf.unit();
+                    [x + r * a.cos(), z + r * a.sin()].map(|v| v.floor() as i32)
+                })
+                .collect();
+            let cells = columns.into_iter().flat_map(|[cx, cz]| {
+                (-height..=height).map(move |dy| BlockPos::new(cx, y.floor() as i32 + dy, cz))
+            });
+            for pos in cells {
                 let roll = f64::from(self.turf.unit()) * most;
                 // Most draws are in the air or deep in the ground: the kept classes rule them out
                 // first, then the column's layers.

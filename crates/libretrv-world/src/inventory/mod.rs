@@ -8,6 +8,7 @@ mod item;
 mod rows;
 mod slots;
 
+use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::time::{Duration, Instant};
 
@@ -422,8 +423,25 @@ impl std::ops::Deref for Held {
     }
 }
 
+thread_local! {
+    /// How often an inventory of this thread's was touched ([`touches`]).
+    static TOUCHES: Cell<u64> = const { Cell::new(0) };
+}
+
+/// How often anything a report tells of ([`Inventory::take_report`]) may have changed in any
+/// inventory of this thread's: the same number, and none has news. A world's players are its
+/// thread's own.
+pub(crate) fn touches() -> u64 {
+    TOUCHES.get()
+}
+
+fn touch() {
+    TOUCHES.set(TOUCHES.get().wrapping_add(1));
+}
+
 impl std::ops::DerefMut for Held {
     fn deref_mut(&mut self) -> &mut Self::Target {
+        touch();
         self.touched = self.touched.wrapping_add(1);
         &mut self.map
     }
@@ -608,6 +626,7 @@ impl Inventory {
     /// Tells its next report that `count` of `prefab` that reached it were loot: a drop's or a
     /// chest's, picked up or credited, as play counts it (`crate::Act::Gained`).
     pub fn mark_looted(&mut self, prefab: &str, count: u32) {
+        touch();
         let looted = self.reported.looted.entry(prefab.to_owned()).or_default();
         *looted = looted.saturating_add(u64::from(count));
     }
@@ -615,8 +634,14 @@ impl Inventory {
     /// Tells its next report that `count` of `prefab` that reached it were no play: an admin's
     /// drop looted.
     pub fn mark_unplayed(&mut self, prefab: &str, count: u32) {
+        touch();
         let unplayed = self.reported.unplayed.entry(prefab.to_owned()).or_default();
         *unplayed = unplayed.saturating_add(u64::from(count));
+    }
+
+    /// Whether its next report ([`Inventory::take_report`]) has anything to read.
+    pub(crate) fn has_news(&self) -> bool {
+        self.reported.at != Some(self.containers.touched) || !self.reported.used.is_empty()
     }
 
     /// What reached or left it since its last report ([`BagReport`]); the first report only reads
@@ -715,6 +740,7 @@ impl Inventory {
     /// Hands `used`, items used on grant a report had, to its next report, unused yet: they came
     /// already.
     pub fn keep_used(&mut self, used: Vec<ItemStack>) {
+        touch();
         self.reported.used.splice(0..0, used);
     }
 
@@ -1035,6 +1061,7 @@ impl Inventory {
         let def = self.fitting(stack, items)?;
         if def.used_on_grant {
             // Used the moment it comes, never held: no slot, its use the next report's.
+            touch();
             let came = self.reported.came.entry(def.path.clone()).or_default();
             *came = came.saturating_add(u64::from(stack.count));
             let mut used = stack.clone();

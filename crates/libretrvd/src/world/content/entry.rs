@@ -23,7 +23,8 @@ use super::captured::{
     WORLD_DATA, encode_base64,
 };
 use super::{
-    Changes, EntryContext, Equippable, MasteryShown, OwnIds, PlayerBuilder, PlayerProfile, wire,
+    Changes, EntryContext, Equippable, MasteryShown, OthersParts, OwnIds, PlayerBuilder,
+    PlayerProfile, Standing, wire,
 };
 
 /// The hub services that an adventure world's entry leaves out. S1's adventure world and the three
@@ -2608,6 +2609,36 @@ impl HubEntry {
             .inspect_err(
                 |error| error!(%error, "the others' entity of a player could not be built"),
             )
+            .ok()
+    }
+
+    /// [`HubEntry::others_entity`] before it is framed, for [`HubEntry::others_at`]
+    /// ([`PlayerBuilder::others_parts`]).
+    pub(crate) fn others_parts(
+        &self,
+        profile: &PlayerProfile,
+        ids: &OwnIds,
+        social_id: i64,
+    ) -> Option<OthersParts> {
+        self.players
+            .others_parts(profile, ids, social_id)
+            .inspect_err(
+                |error| error!(%error, "the others' entity of a player could not be built"),
+            )
+            .ok()
+    }
+
+    /// The others' entity of the player `parts` was made of as `profile`, where it stands now
+    /// ([`PlayerBuilder::others_at`]).
+    pub(crate) fn others_at(
+        &self,
+        parts: &OthersParts,
+        profile: &PlayerProfile,
+        at: &Standing,
+    ) -> Option<Vec<u8>> {
+        self.players
+            .others_at(parts, profile, at)
+            .inspect_err(|error| error!(%error, "a player's place could not be built"))
             .ok()
     }
 

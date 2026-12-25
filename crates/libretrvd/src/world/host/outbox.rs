@@ -3,7 +3,7 @@
 
 use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use libretrv_admin::results::{Occupancy, OutboxCounts};
@@ -68,14 +68,140 @@ pub(crate) enum Pushed {
     Gone,
 }
 
+/// Messages that go to many players, made once: a player's or a mob's move, an effect's change. Each
+/// of those who are sent them holds the same ones.
+pub(crate) struct SharedFrame {
+    messages: Vec<RawMessage>,
+    len: usize,
+    /// [`only_relays`] and [`repeats_relay`], which a [`Lane`] asks for each player.
+    relays: bool,
+    repeats: bool,
+}
+
+impl SharedFrame {
+    pub(crate) fn new(messages: Vec<RawMessage>) -> Arc<Self> {
+        Arc::new(Self {
+            len: frame_len(&messages),
+            relays: only_relays(&messages),
+            repeats: repeats_relay(&messages),
+            messages,
+        })
+    }
+
+    pub(crate) fn messages(&self) -> &[RawMessage] {
+        &self.messages
+    }
+}
+
+/// What a pass holds for a player until it ends ([`Lane::send_parts`]).
+pub(crate) enum Part {
+    One(RawMessage),
+    Shared(Arc<SharedFrame>),
+}
+
+impl Part {
+    pub(crate) fn messages(&self) -> &[RawMessage] {
+        match self {
+            Self::One(message) => std::slice::from_ref(message),
+            Self::Shared(shared) => &shared.messages,
+        }
+    }
+
+    fn encoded_len(&self) -> usize {
+        match self {
+            Self::One(message) => message.encoded_len(),
+            Self::Shared(shared) => shared.len,
+        }
+    }
+
+    pub(crate) fn into_messages(self) -> Vec<RawMessage> {
+        match self {
+            Self::One(message) => vec![message],
+            Self::Shared(shared) => shared.messages.clone(),
+        }
+    }
+}
+
+/// The messages of one wire frame on their way to a player.
+pub(crate) enum Frame {
+    Own(Vec<RawMessage>),
+    Shared(Arc<SharedFrame>),
+    /// Parts, and their messages' encoded bytes.
+    Joined(Vec<Part>, usize),
+}
+
+impl Frame {
+    /// Its messages in order, by where they lie.
+    pub(crate) fn parts(&self) -> impl Iterator<Item = &[RawMessage]> {
+        let (one, parts) = match self {
+            Self::Own(messages) => (Some(&messages[..]), &[][..]),
+            Self::Shared(shared) => (Some(&shared.messages[..]), &[][..]),
+            Self::Joined(parts, _) => (None, &parts[..]),
+        };
+        one.into_iter().chain(parts.iter().map(Part::messages))
+    }
+
+    /// How many messages it holds.
+    pub(crate) fn count(&self) -> usize {
+        self.parts().map(<[RawMessage]>::len).sum()
+    }
+
+    /// [`frame_len`].
+    pub(crate) fn encoded_len(&self) -> usize {
+        match self {
+            Self::Own(messages) => frame_len(messages),
+            Self::Shared(shared) => shared.len,
+            Self::Joined(_, len) => *len,
+        }
+    }
+
+    /// [`only_relays`].
+    pub(crate) fn only_relays(&self) -> bool {
+        match self {
+            Self::Own(messages) => only_relays(messages),
+            Self::Shared(shared) => shared.relays,
+            Self::Joined(parts, _) => parts.iter().all(|part| match part {
+                Part::One(message) => relay_key(message).is_some(),
+                Part::Shared(shared) => shared.relays,
+            }),
+        }
+    }
+
+    /// [`repeats_relay`]; a pass's frame may, and its client reads both in order.
+    fn repeats_relay(&self) -> bool {
+        match self {
+            Self::Own(messages) => repeats_relay(messages),
+            Self::Shared(shared) => shared.repeats,
+            Self::Joined(..) => false,
+        }
+    }
+
+    /// Its messages, copied where others share them.
+    pub(crate) fn into_messages(self) -> Vec<RawMessage> {
+        match self {
+            Self::Own(messages) => messages,
+            Self::Shared(shared) => shared.messages.clone(),
+            Self::Joined(parts, _) => parts.into_iter().flat_map(Part::into_messages).collect(),
+        }
+    }
+}
+
+impl From<Vec<RawMessage>> for Frame {
+    fn from(messages: Vec<RawMessage>) -> Self {
+        Self::Own(messages)
+    }
+}
+
 /// The sending side of a player's outbox (held by the host). It queues frames: the messages of
 /// one go out in one wire frame.
 #[derive(Clone)]
 pub(crate) struct Outbox {
-    tx: mpsc::Sender<Vec<RawMessage>>,
+    tx: mpsc::Sender<Frame>,
     queued_bytes: Arc<AtomicUsize>,
     max_bytes: usize,
     behind: CancellationToken,
+    /// Whether `behind` is cancelled, told without its lock: asked at every send.
+    fell_behind: Arc<AtomicBool>,
     /// What the connection drains a second, its messages' bytes, while its socket holds it back;
     /// 0 while the socket takes all it is given ([`OutboxReader::wrote`]).
     drain: Arc<AtomicU64>,
@@ -83,7 +209,7 @@ pub(crate) struct Outbox {
 
 /// The receiving side (held by the player's game connection).
 pub(crate) struct OutboxReader {
-    pub(super) rx: mpsc::Receiver<Vec<RawMessage>>,
+    pub(super) rx: mpsc::Receiver<Frame>,
     pub(super) queued_bytes: Arc<AtomicUsize>,
     behind: CancellationToken,
     drain: Arc<AtomicU64>,
@@ -129,6 +255,7 @@ fn outbox_with(frames: usize, max_bytes: usize) -> (Outbox, OutboxReader) {
             queued_bytes: Arc::clone(&queued_bytes),
             max_bytes,
             behind: behind.clone(),
+            fell_behind: Arc::default(),
             drain: Arc::clone(&drain),
         },
         OutboxReader {
@@ -149,13 +276,13 @@ impl Outbox {
     /// Queues `message` without waiting, in a frame of its own.
     #[cfg(test)]
     pub(crate) fn push(&self, message: RawMessage, delivery: Delivery) -> Pushed {
-        self.push_frame(vec![message], delivery)
+        self.push_frame(Frame::Own(vec![message]), delivery)
     }
 
     /// Queues the messages of one frame without waiting; when they do not fit, drops a lossy frame
     /// and closes the connection on a reliable one (a [`Lane`] pushes only below half).
-    pub(crate) fn push_frame(&self, frame: Vec<RawMessage>, delivery: Delivery) -> Pushed {
-        let len = frame_len(&frame);
+    pub(crate) fn push_frame(&self, frame: Frame, delivery: Delivery) -> Pushed {
+        let len = frame.encoded_len();
         // Reserve the bytes first, and give them back when the frame does not go in.
         let before = self.queued_bytes.fetch_add(len, Ordering::AcqRel);
         let sent = if before.saturating_add(len) <= self.max_bytes {
@@ -170,7 +297,7 @@ impl Outbox {
                 match delivery {
                     Delivery::Lossy => Pushed::Dropped,
                     Delivery::Reliable => {
-                        self.behind.cancel();
+                        self.fall_behind();
                         Pushed::FellBehind
                     }
                 }
@@ -180,6 +307,17 @@ impl Outbox {
                 Pushed::Gone
             }
         }
+    }
+
+    /// Closes the connection of a client that stopped reading.
+    fn fall_behind(&self) {
+        self.fell_behind.store(true, Ordering::Release);
+        self.behind.cancel();
+    }
+
+    /// Whether nothing sent here goes out any more.
+    fn is_gone(&self) -> bool {
+        self.tx.is_closed() || self.fell_behind.load(Ordering::Acquire)
     }
 
     /// Whether at least `frames` frames are free and fewer than `bytes` bytes are queued.
@@ -236,15 +374,17 @@ impl Lane {
 
     /// [`Lane::send`] of the messages of one frame, all delivered as `delivery`. With nothing waiting
     /// and room in the outbox, as for most relays, the frame goes as it is.
-    pub(crate) fn send_frame(&mut self, frame: Vec<RawMessage>, delivery: Delivery) -> Pushed {
-        if self.outbox.tx.is_closed() || self.outbox.behind.is_cancelled() {
+    pub(crate) fn send_frame(&mut self, frame: impl Into<Frame>, delivery: Delivery) -> Pushed {
+        let frame = frame.into();
+        if self.outbox.is_gone() {
             return Pushed::Gone;
         }
-        let (messages, len) = (frame.len(), frame_len(&frame));
+        let (messages, len) = (frame.count(), frame.encoded_len());
         let whole = (1..=FRAME_MESSAGES).contains(&messages) && len <= FRAME_BYTES;
         let direct = whole && !self.settings.per_think && self.waiting.is_empty();
-        if !direct || !self.takes_more() || delivery == Delivery::Lossy && repeats_relay(&frame) {
-            return self.send(frame.into_iter().map(|m| (m, delivery)).collect());
+        if !direct || !self.takes_more() || delivery == Delivery::Lossy && frame.repeats_relay() {
+            let messages = frame.into_messages().into_iter();
+            return self.send(messages.map(|m| (m, delivery)).collect());
         }
         self.counts.frames += 1;
         self.counts.bytes += len as u64;
@@ -255,6 +395,28 @@ impl Lane {
         };
         self.counts.closed += u64::from(pushed == Pushed::FellBehind);
         pushed
+    }
+
+    /// Sends the parts of a pass, joined in one frame where nothing waits before them and one holds
+    /// them; else as [`Lane::send`] sends their messages.
+    pub(crate) fn send_parts(&mut self, parts: Vec<(Part, Delivery)>) -> Pushed {
+        let len: usize = parts.iter().map(|(part, _)| part.encoded_len()).sum();
+        let count: usize = parts.iter().map(|(part, _)| part.messages().len()).sum();
+        let waits = self.settings.per_think || !self.waiting.is_empty() || !self.takes_more();
+        // Past here each goes as its own delivery says, in as many frames as it takes.
+        if waits || len > FRAME_BYTES || count > FRAME_MESSAGES {
+            let each = |(part, delivery): (Part, Delivery)| {
+                let messages = part.into_messages().into_iter();
+                messages.map(move |message| (message, delivery))
+            };
+            return self.send(parts.into_iter().flat_map(each).collect());
+        }
+        let delivery = parts.iter().map(|(_, delivery)| *delivery).max();
+        let parts = parts.into_iter().map(|(part, _)| part).collect();
+        self.send_frame(
+            Frame::Joined(parts, len),
+            delivery.unwrap_or(Delivery::Lossy),
+        )
     }
 
     /// Whether the outbox holds at most half its frames and bytes and drains within
@@ -270,7 +432,7 @@ impl Lane {
     /// [`LaneSettings::per_think`] leaves it for the tick's flush; a lossy relay replaces the one
     /// of the same key still waiting ([`relay_key`]).
     pub(crate) fn send(&mut self, messages: Vec<(RawMessage, Delivery)>) -> Pushed {
-        if self.outbox.tx.is_closed() || self.outbox.behind.is_cancelled() {
+        if self.outbox.is_gone() {
             return Pushed::Gone;
         }
         self.counts.frames += 1;
@@ -325,7 +487,7 @@ impl Lane {
                 continue;
             }
             let messages = frame.len() as u64;
-            match self.outbox.push_frame(frame, delivery) {
+            match self.outbox.push_frame(Frame::Own(frame), delivery) {
                 Pushed::Queued => {}
                 Pushed::Dropped => {
                     self.counts.dropped += messages;
@@ -360,7 +522,7 @@ impl Lane {
         self.waiting.clear();
         self.waiting_bytes = 0;
         self.waiting_messages = 0;
-        self.outbox.behind.cancel();
+        self.outbox.fall_behind();
         Pushed::FellBehind
     }
 
@@ -481,18 +643,30 @@ impl OutboxReader {
     /// The next queued frame, its messages to share one wire frame; `None` once the host dropped
     /// its side.
     pub(crate) async fn recv(&mut self) -> Option<Vec<RawMessage>> {
-        let frame = self.rx.recv().await?;
-        self.queued_bytes
-            .fetch_sub(frame_len(&frame), Ordering::AcqRel);
-        Some(frame)
+        self.recv_frame().await.map(Frame::into_messages)
     }
 
     /// The next queued frame if one is there now ([`OutboxReader::recv`]).
     pub(crate) fn try_recv(&mut self) -> Option<Vec<RawMessage>> {
+        self.try_recv_frame().map(Frame::into_messages)
+    }
+
+    /// [`OutboxReader::recv`], a shared frame left shared.
+    pub(crate) async fn recv_frame(&mut self) -> Option<Frame> {
+        let frame = self.rx.recv().await?;
+        Some(self.taken(frame))
+    }
+
+    /// [`OutboxReader::try_recv`], a shared frame left shared.
+    pub(crate) fn try_recv_frame(&mut self) -> Option<Frame> {
         let frame = self.rx.try_recv().ok()?;
+        Some(self.taken(frame))
+    }
+
+    fn taken(&self, frame: Frame) -> Frame {
         self.queued_bytes
-            .fetch_sub(frame_len(&frame), Ordering::AcqRel);
-        Some(frame)
+            .fetch_sub(frame.encoded_len(), Ordering::AcqRel);
+        frame
     }
 
     /// How many frames are queued now.
@@ -574,38 +748,43 @@ mod tests {
     }
 
     /// A frame with nothing before it goes whole; behind what waits, or repeating a relay, it goes
-    /// as [`Lane::send`] sends its messages.
+    /// as [`Lane::send`] sends its messages; the same for one made for many.
     #[test]
     fn frame_goes_whole_or_waits() {
+        goes_whole_or_waits(Frame::Own);
+        goes_whole_or_waits(|messages| Frame::Shared(SharedFrame::new(messages)));
+    }
+
+    fn goes_whole_or_waits(made: fn(Vec<RawMessage>) -> Frame) {
         let (outbox, mut reader) = outbox();
         let mut lane = Lane::new(outbox);
         let gone = protocol::player_removed(43);
         let frame = vec![gone.clone(), step(1.0).0];
         assert_eq!(
-            lane.send_frame(frame.clone(), Delivery::Lossy),
+            lane.send_frame(made(frame.clone()), Delivery::Lossy),
             Pushed::Queued
         );
         assert_eq!(drain(&mut reader), [frame]);
         let twice = vec![step(1.0).0, step(2.0).0];
         assert_eq!(
-            lane.send_frame(twice.clone(), Delivery::Lossy),
+            lane.send_frame(made(twice.clone()), Delivery::Lossy),
             Pushed::Queued
         );
         assert_eq!(drain(&mut reader), [vec![step(2.0).0]]);
         assert_eq!(
-            lane.send_frame(Vec::new(), Delivery::Reliable),
+            lane.send_frame(made(Vec::new()), Delivery::Reliable),
             Pushed::Queued
         );
         assert!(drain(&mut reader).is_empty());
         for x in 0..OUTBOX_MESSAGES {
-            lane.send_frame(vec![step(x as f32).0], Delivery::Lossy);
+            lane.send_frame(made(vec![step(x as f32).0]), Delivery::Lossy);
         }
         assert_eq!(
             lane.occupancy().waiting,
             1,
             "the newest relay past half the outbox"
         );
-        lane.send_frame(vec![gone.clone()], Delivery::Reliable);
+        lane.send_frame(made(vec![gone.clone()]), Delivery::Reliable);
         drain(&mut reader);
         lane.flush();
         let last = step((OUTBOX_MESSAGES - 1) as f32).0;

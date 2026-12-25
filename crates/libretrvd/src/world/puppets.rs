@@ -531,7 +531,8 @@ pub(super) async fn seat(
                 clock: None,
                 started: None,
             };
-            let direct = world.join(store, join).map_err(|error| error.to_string())?;
+            let direct = world.join_deferred(store, join);
+            let direct = direct.map_err(|error| error.to_string())?;
             let position = world
                 .registry()
                 .instance(target)
@@ -553,6 +554,10 @@ pub(super) async fn seat(
         .map_err(PuppetError::Refused)?;
     let (world, direct, position, max_health, bar, inbox) = joined;
     shared.worlds.entered(session, account, &instance);
+    // The players present are built off the world's thread, as for a client's join. Nothing is
+    // awaited from here on, so that a caller that stops waiting leaves no player behind.
+    let (mut direct, present) = direct;
+    direct.extend(present.into_iter().filter_map(host::Direct::build));
     Ok(Seated {
         world,
         entity,
@@ -2243,8 +2248,8 @@ impl Puppet {
             return;
         }
         let session = self.session;
-        self.host.post_world(move |_, world| {
-            world.relay(session, vec![(frame, delivery)]);
+        self.host.post_relay(move |world| {
+            world.relay_held(session, vec![(frame, delivery)]);
         });
     }
 
@@ -2572,11 +2577,11 @@ impl Puppet {
             return;
         }
         let session = self.session;
-        self.host.post_world(move |_, world| {
+        self.host.post_relay(move |world| {
             if let Some(yaw) = yaw {
                 world.face(session, yaw);
             }
-            world.relay(session, vec![(frame, host::Delivery::Reliable)]);
+            world.relay_held(session, vec![(frame, host::Delivery::Reliable)]);
         });
     }
 

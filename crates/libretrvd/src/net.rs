@@ -852,7 +852,7 @@ impl Conn {
     /// Sends one message in its own frame, within the send timeout; what [`Conn::queue`] holds
     /// goes first in it.
     pub(crate) async fn send(&mut self, message: &RawMessage) -> Result<(), ConnError> {
-        let sent = self.write_frames(&[std::slice::from_ref(message)]).await;
+        let sent = self.write_frames(&[&[std::slice::from_ref(message)]]).await;
         self.noted(sent)
     }
 
@@ -860,22 +860,33 @@ impl Conn {
     /// sends messages it queued together;
     /// what [`Conn::queue`] holds goes first in it.
     pub(crate) async fn send_frame(&mut self, messages: &[RawMessage]) -> Result<(), ConnError> {
-        let sent = self.write_frames(&[messages]).await;
+        let sent = self.write_frames(&[&[messages]]).await;
         self.noted(sent)
     }
 
     /// Sends `frames`, each one frame, the first after what [`Conn::queue`] holds, with a single
     /// flush, all within the send timeout: several frames that waited go in one write.
     pub(crate) async fn send_frames(&mut self, frames: &[&[RawMessage]]) -> Result<(), ConnError> {
+        let frames: Vec<&[&[RawMessage]]> = frames.iter().map(std::slice::from_ref).collect();
+        self.send_parts(&frames).await
+    }
+
+    /// [`Conn::send_frames`] of frames whose messages lie in several places, the parts of each in
+    /// order.
+    pub(crate) async fn send_parts(
+        &mut self,
+        frames: &[&[&[RawMessage]]],
+    ) -> Result<(), ConnError> {
         let sent = self.write_frames(frames).await;
         self.noted(sent)
     }
 
-    async fn write_frames(&mut self, frames: &[&[RawMessage]]) -> Result<(), ConnError> {
+    async fn write_frames(&mut self, frames: &[&[&[RawMessage]]]) -> Result<(), ConnError> {
         if let Some(held) = self.held_answer
             && frames
                 .iter()
                 .flat_map(|frame| frame.iter())
+                .flat_map(|part| part.iter())
                 .any(|message| message.type_id == held)
         {
             warn!(
@@ -887,22 +898,24 @@ impl Conn {
                 .map(|frame| {
                     frame
                         .iter()
+                        .flat_map(|part| part.iter())
                         .filter(|message| message.type_id != held)
                         .cloned()
                         .collect()
                 })
                 .collect();
             let kept: Vec<&[RawMessage]> = kept.iter().map(Vec::as_slice).collect();
+            let kept: Vec<&[&[RawMessage]]> = kept.iter().map(std::slice::from_ref).collect();
             return self.unheld_frames(&kept).await;
         }
         self.unheld_frames(frames).await
     }
 
-    async fn unheld_frames(&mut self, frames: &[&[RawMessage]]) -> Result<(), ConnError> {
+    async fn unheld_frames(&mut self, frames: &[&[&[RawMessage]]]) -> Result<(), ConnError> {
         let queued = std::mem::take(&mut self.queued);
         self.queued_at = None;
         // What is held goes even with no frame to join.
-        let frames: &[&[RawMessage]] = match frames {
+        let frames: &[&[&[RawMessage]]] = match frames {
             [] if !queued.is_empty() => &[&[]],
             frames => frames,
         };
@@ -914,8 +927,10 @@ impl Conn {
         // anew, so a slow link that keeps taking data never times out.
         let sent = async move {
             let mut first = Some(queued.as_slice()).filter(|queued| !queued.is_empty());
-            for messages in frames {
-                let parts = [first.take().unwrap_or_default(), messages];
+            for &frame in frames {
+                let held = first.take();
+                let parts: Vec<&[RawMessage]> =
+                    held.into_iter().chain(frame.iter().copied()).collect();
                 let (frame, len) = frame_of(&parts, flag)?;
                 if let Some(tally) = tally.as_mut() {
                     tally.sent(&parts, len);
@@ -937,8 +952,7 @@ impl Conn {
         if !self.queued.is_empty() {
             frames.insert(0, &[]);
         }
-        let sent = self.write_frames(&frames).await;
-        self.noted(sent)
+        self.send_frames(&frames).await
     }
 
     /// Sends `messages` in order, joined in frames of at most [`FRAME_MESSAGES`] and
@@ -946,8 +960,7 @@ impl Conn {
     /// the official server joined its world messages so.
     pub(crate) async fn send_packed(&mut self, messages: &[RawMessage]) -> Result<(), ConnError> {
         let frames = packed(messages, self.queued.len());
-        let sent = self.write_frames(&frames).await;
-        self.noted(sent)
+        self.send_frames(&frames).await
     }
 
     /// Holds `message`, an answer of the connection's own, for its next frame: it

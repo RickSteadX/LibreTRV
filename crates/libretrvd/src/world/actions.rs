@@ -2902,12 +2902,12 @@ impl Actions {
             self.drop_relay(shared);
             return;
         };
-        let posted = host.post_world(move |_, world| {
+        let posted = host.post_relay(move |world| {
             let _slot = slot;
             if let Some(yaw) = facing {
                 world.face(session, yaw);
             }
-            world.relay(session, relays);
+            world.relay_held(session, relays);
         });
         if !posted {
             trace!("the world host is gone; relay dropped");

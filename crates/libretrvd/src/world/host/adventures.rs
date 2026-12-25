@@ -781,14 +781,13 @@ impl WorldHost {
         self.follow_caves();
         self.follow_event_adventures(store);
         let now = self.registry.wall_ms(Instant::now());
-        let sessions: Vec<SessionId> = (self.members.keys().copied())
-            .filter(|&session| {
-                self.quest_record(session).is_some_and(|record| {
-                    let ended = |held: &Held| !held.done && held.ends.is_some_and(|end| end <= now);
-                    record.day_ends <= now || record.held.iter().any(ended)
-                }) || !self.due_now(session).is_empty()
-            })
-            .collect();
+        let mut sessions: Vec<SessionId> = self.members.keys().copied().collect();
+        sessions.retain(|&session| {
+            self.quest_record(session).is_some_and(|record| {
+                let ended = |held: &Held| !held.done && held.ends.is_some_and(|end| end <= now);
+                record.day_ends <= now || record.held.iter().any(ended)
+            }) || self.any_due(session)
+        });
         for session in sessions {
             self.quest_change(store, session, true, |host, store| {
                 host.with_record(session, |record| {

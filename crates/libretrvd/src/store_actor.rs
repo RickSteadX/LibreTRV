@@ -39,6 +39,9 @@ enum Msg {
     /// thinks before it.
     Job(&'static str, Job, bool),
     Tick(Tick),
+    /// A job that only relays a player's action to the others ([`WorldHost::relay_held`]), which
+    /// goes out with the moves about it.
+    Relay(&'static str, Job),
     Stop,
 }
 
@@ -123,6 +126,20 @@ impl WorldHandle {
     /// Queues a movement tick; `false` when the thread is gone.
     pub(crate) fn post_tick(&self, tick: Tick) -> bool {
         self.0.send(Msg::Tick(tick))
+    }
+
+    /// [`WorldHandle::post_world`] of a job that only relays a player's action
+    /// ([`WorldHost::relay_held`]).
+    pub(crate) fn post_relay<F>(&self, job: F) -> bool
+    where
+        F: FnOnce(&mut WorldHost) + Send + 'static,
+    {
+        let job: Job = Box::new(move |core| {
+            if let Some(world) = core.world.as_mut() {
+                job(world);
+            }
+        });
+        self.0.send(Msg::Relay(type_name::<F>(), job))
     }
 
     /// The thread's numbers as it last copied them ([`StoreHandle::metrics`]).
@@ -344,9 +361,19 @@ fn run(mut core: Core, rx: &mpsc::Receiver<Msg>, watch: &Watch) {
                 trace!(due = ?think_at.map(|at| at - now), "the worlds rest");
             }
         }
-        let received = match deadline {
-            Some(deadline) => rx.recv_timeout(deadline.saturating_duration_since(now)),
-            None => rx.recv().map_err(|_| mpsc::RecvTimeoutError::Disconnected),
+        // A move behind the last one joins it; with none waiting, what the others are told of them
+        // goes now.
+        let holds = core.world.as_ref().is_some_and(WorldHost::holds_relays);
+        let next = if holds { rx.try_recv().ok() } else { None };
+        if !matches!(next, Some(Msg::Tick(_) | Msg::Relay(..))) {
+            send_relays(&mut core);
+        }
+        let received = match (next, deadline) {
+            (Some(next), _) => Ok(next),
+            (None, Some(deadline)) => {
+                rx.recv_timeout(deadline.saturating_duration_since(Instant::now()))
+            }
+            (None, None) => rx.recv().map_err(|_| mpsc::RecvTimeoutError::Disconnected),
         };
         let began = Instant::now();
         if watch.resting.load(Ordering::Acquire) {
@@ -356,17 +383,22 @@ fn run(mut core: Core, rx: &mpsc::Receiver<Msg>, watch: &Watch) {
             copy.1.store.at_ns = nanos(began - started);
             watch.resting.store(false, Ordering::Release);
         }
-        if let Ok(Msg::Job(..) | Msg::Tick(_)) = received {
+        if let Ok(Msg::Job(..) | Msg::Tick(_) | Msg::Relay(..)) = received {
             let waiting = watch.waiting.fetch_sub(1, Ordering::Relaxed);
             metrics.queue_max = metrics.queue_max.max(waiting);
         }
         // A resting host thinks before a job on its worlds, which then finds them current.
-        if resting && matches!(received, Ok(Msg::Job(_, _, true) | Msg::Tick(_))) {
+        if resting
+            && matches!(
+                received,
+                Ok(Msg::Job(_, _, true) | Msg::Tick(_) | Msg::Relay(..))
+            )
+        {
             think(&mut core, &mut metrics, (began, None), last_job);
             next_think = began + THINK_PERIOD;
         }
         let item = match received {
-            Ok(Msg::Job(label, job, _)) => {
+            Ok(Msg::Job(label, job, _) | Msg::Relay(label, job)) => {
                 let had_host = core.world.is_some();
                 if catch_unwind(AssertUnwindSafe(|| job(&mut core))).is_err() {
                     error!("a store job panicked; its caller gets an error, the store stays open");
@@ -386,7 +418,7 @@ fn run(mut core: Core, rx: &mpsc::Receiver<Msg>, watch: &Watch) {
                 let waited = began.saturating_duration_since(tick.arrived());
                 metrics.tick_wait.record_duration(waited);
                 if let Some(world) = core.world.as_mut()
-                    && catch_unwind(AssertUnwindSafe(|| world.tick(tick))).is_err()
+                    && catch_unwind(AssertUnwindSafe(|| world.tick_held(tick))).is_err()
                 {
                     error!("a movement tick panicked; it is dropped");
                     world.tally_panic("tick");
@@ -458,6 +490,16 @@ fn run(mut core: Core, rx: &mpsc::Receiver<Msg>, watch: &Watch) {
         world.merge_telemetry();
     }
     drop(core);
+}
+
+/// Sends what the players are still to be told of the moves held ([`WorldHost::send_relays`]).
+fn send_relays(core: &mut Core) {
+    if let Some(world) = core.world.as_mut()
+        && catch_unwind(AssertUnwindSafe(|| world.send_relays())).is_err()
+    {
+        error!("sending the moves held panicked; they are dropped");
+        world.tally_panic("relays");
+    }
 }
 
 /// When the host must think next ([`WorldHost::rest`]): busy until it thought once after its

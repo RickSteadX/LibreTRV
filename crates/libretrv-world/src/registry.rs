@@ -3,6 +3,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt;
+use std::hash::BuildHasherDefault;
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
@@ -838,13 +839,29 @@ pub struct UnsavedCornerstones(Vec<Saving>);
 /// The revision a pick-up's save wrote, if it had changed.
 type Saved = Result<Option<u32>, WorldError>;
 
+/// What a delve and a cave make of the move of `session`'s player from `from`
+/// (`crate::delves::hooks::moved`, `crate::geode::hooks::moved`).
+fn after_move(
+    instance: &mut Instance,
+    session: SessionId,
+    from: Option<[f32; 3]>,
+    now: Instant,
+) -> Vec<Outgoing> {
+    let mut events = crate::delves::hooks::moved(instance, session, from, now);
+    events.extend(crate::geode::hooks::moved(instance, session, from, now));
+    events
+}
+
 /// Every loaded instance and the routing between them.
 pub struct Registry {
     content: Arc<WorldContent>,
     factory: Box<dyn WorldFactory>,
     options: RegistryOptions,
     instances: BTreeMap<WorldId, Instance>,
-    sessions: HashMap<SessionId, WorldId>,
+    sessions: HashMap<SessionId, WorldId, BuildHasherDefault<crate::adventure::PointHasher>>,
+    /// How often an inventory had been touched, and how many players there were, when the bags were
+    /// last read ([`Registry::take_bag_reports`]).
+    bags_read: Option<(u64, usize)>,
     hub: Option<WorldId>,
     /// Where each placed cornerstone is.
     cornerstone_hosts: BTreeMap<AccountId, WorldId>,
@@ -1326,7 +1343,8 @@ impl Registry {
             factory,
             options,
             instances: BTreeMap::new(),
-            sessions: HashMap::new(),
+            sessions: HashMap::default(),
+            bags_read: None,
             hub: None,
             cornerstone_hosts: BTreeMap::new(),
             pending_saves: BTreeMap::new(),
@@ -1527,6 +1545,18 @@ impl Registry {
     /// join is none of it. Players whose bags did not change are left out.
     pub fn take_bag_reports(&mut self) -> Vec<(SessionId, crate::inventory::BagReport)> {
         let mut reports = Vec::new();
+        // Asked after every job and move, when mostly nobody's bag changed.
+        let now = (crate::inventory::touches(), self.sessions.len());
+        if self.bags_read.replace(now) == Some(now) {
+            debug_assert!(
+                !self.sessions.keys().any(|&session| {
+                    let player = self.inventory(session);
+                    player.is_some_and(crate::inventory::Inventory::has_news)
+                }),
+                "a bag changed untold"
+            );
+            return reports;
+        }
         for (&session, world) in &self.sessions {
             let instance = self.instances.get_mut(world);
             let Some(player) = instance.and_then(|instance| instance.player_mut(session)) else {
@@ -3469,8 +3499,26 @@ impl Registry {
         self.moved(session, (position, rotation, velocity), Some(arrived))
     }
 
-    /// The move of [`Registry::move_player`] and [`Registry::move_player_at`], then a delve's move
-    /// hooks (`crate::delves::hooks::moved`).
+    /// [`Registry::move_player_at`] without an event for each player told of the move itself where
+    /// everyone is: what else it brought, and whether every other player of the world is to be told.
+    pub fn step_player_at(
+        &mut self,
+        session: SessionId,
+        position: Position,
+        rotation: Rotation,
+        velocity: [f32; 3],
+        arrived: Instant,
+    ) -> Result<(Vec<Outgoing>, bool), WorldError> {
+        let instance = self.located_mut(session)?;
+        let from = (instance.sim.players.get(&session)).map(|player| player.position.to_array());
+        let (mut events, everyone) =
+            instance.step_player(session, position, rotation, velocity, Some(arrived))?;
+        events.extend(after_move(instance, session, from, arrived));
+        Ok((events, everyone))
+    }
+
+    /// The move of [`Registry::move_player`] and [`Registry::move_player_at`], then what follows it
+    /// ([`after_move`]).
     fn moved(
         &mut self,
         session: SessionId,
@@ -3481,8 +3529,7 @@ impl Registry {
         let from = (instance.sim.players.get(&session)).map(|player| player.position.to_array());
         let mut events = instance.move_player(session, position, rotation, velocity, arrived)?;
         let now = arrived.unwrap_or_else(Instant::now);
-        events.extend(crate::delves::hooks::moved(instance, session, from, now));
-        events.extend(crate::geode::hooks::moved(instance, session, from, now));
+        events.extend(after_move(instance, session, from, now));
         Ok(events)
     }
 

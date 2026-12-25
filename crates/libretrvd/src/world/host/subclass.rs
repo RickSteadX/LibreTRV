@@ -13,7 +13,7 @@ use libretrv_world::{ClassId, SessionId};
 use tracing::{info, warn};
 
 use super::progress::audit_progress;
-use super::{Delivery, WorldHost, class_switch_update};
+use super::{Delivery, Part, WorldHost, class_switch_update};
 use crate::protocol;
 
 /// Where `profile_meta`'s `extra` keeps an account's subclasses: class wire number to subclass
@@ -256,7 +256,7 @@ impl WorldHost {
     /// takes.
     pub(super) fn begin_fold(&mut self) {
         self.end_pass();
-        self.pass = Some(BTreeMap::new());
+        self.pass = Some(super::ById::default());
     }
 
     /// Takes out of the pass [`WorldHost::begin_fold`] started the updates of `session`'s own
@@ -267,14 +267,13 @@ impl WorldHost {
     pub(super) fn end_fold(&mut self, session: SessionId, entity: u64) -> Vec<(u64, Vec<u8>)> {
         let mut records = Vec::new();
         if let Some(held) = self.pass.as_mut().and_then(|pass| pass.get_mut(&session)) {
-            held.world
-                .retain(|(message, _)| match own_records(message, entity) {
-                    Some(found) => {
-                        records.extend(found);
-                        false
-                    }
-                    None => true,
-                });
+            held.world.retain(|(part, _)| match own_part(part, entity) {
+                Some(found) => {
+                    records.extend(found);
+                    false
+                }
+                None => true,
+            });
         }
         self.end_pass();
         records
@@ -283,6 +282,14 @@ impl WorldHost {
 
 /// The cooldowns component, whose updates a fold leaves apart ([`WorldHost::end_fold`]).
 const COOLDOWNS: u64 = 0x112;
+
+/// [`own_records`] of what a pass holds; what others are told too is no answer of its own.
+fn own_part(part: &Part, entity: u64) -> Option<Vec<(u64, Vec<u8>)>> {
+    match part {
+        Part::One(message) => own_records(message, entity),
+        Part::Shared(_) => None,
+    }
+}
 
 /// The component records of `message` when it is a `WORLD_ENTITY_UPDATE` of `entity` that holds
 /// no cooldowns.

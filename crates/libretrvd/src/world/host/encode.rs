@@ -1,8 +1,8 @@
 //! The encode table of the world host: the frames that send a player each libretrv-world event, and
 //! what the other players see of a player and of its class switches.
 
-use std::collections::{BTreeMap, BTreeSet};
-use std::sync::Arc;
+use std::collections::BTreeSet;
+use std::sync::{Arc, OnceLock};
 
 use libretrv_codec::RawMessage;
 use libretrv_content::tables::{
@@ -17,13 +17,14 @@ use libretrv_world::mobs::sheet::MobModifier;
 use libretrv_world::stats::Source;
 use libretrv_world::tower::{Portal, TowerData};
 use libretrv_world::{
-    EntityId, HitForm, MobView, ObjectView, PlayerView, PlotView, Progress, SessionId,
+    BlockChange, EntityId, HitForm, MobView, ObjectView, PlayerView, PlotView, Progress, SessionId,
     WorldContent, WorldEvent,
 };
 use tracing::{debug, error, warn};
 
 use super::mapdata::{PlantForm, column_message};
-use super::{Delivery, Member, WorldHost};
+use super::outbox::SharedFrame;
+use super::{ById, Delivery, Member, WorldHost};
 
 /// The world service component of the world health bar's list, `worldhealthservice`'s.
 const WORLD_HEALTH: u64 = 0x2CE;
@@ -40,10 +41,11 @@ const GRAPPLE_CARRIER: &str = "abilities/npc/affixes/affix";
 /// the equip's events are encoded for their recipients.
 pub(super) type Looks =
     std::collections::BTreeMap<u64, (protocol::SlotOverrides, protocol::LookDelta)>;
+use crate::net::lock;
 use crate::protocol::{self, PlotInfo};
 use crate::world::content::{
     HUB_TAG, Look, MOB_SLOTS, MinionBirth, MobCatalog, OwnIds, POLE_HIDES_WEAPON, Part,
-    PlayerProfile, dressed_pieces, familiar_birth, minion_birth, minion_states_wire,
+    PlayerProfile, Standing, dressed_pieces, familiar_birth, minion_birth, minion_states_wire,
     placed_npc_behaviour,
 };
 
@@ -58,15 +60,12 @@ pub(super) enum Via {
     Map(Delivery),
 }
 
-/// An event's frames, in order, each with the connection it takes ([`WorldHost::encode`]).
-pub(super) type Frames = Vec<(Vec<RawMessage>, Via)>;
-
-/// An event encoded for a player, for the next of its world ([`WorldHost::encode_for`]).
+/// An event encoded for a player, for the next of its world ([`WorldHost::encode_shared`]).
 pub(super) struct Encoded {
     event: WorldEvent,
     /// The player's world, and the size its client was told.
     of: (Option<libretrv_store::WorldId>, Option<u64>),
-    frames: Frames,
+    frames: Vec<(Arc<SharedFrame>, Via)>,
 }
 
 /// A mob's AI state as its wire form names it ([`protocol::mob_state`]), a give-up's slow
@@ -395,16 +394,17 @@ impl WorldHost {
     }
 
     /// [`WorldHost::encode`] of the next of the events a route sends. The players of a world are told
-    /// of a mob's move or an effect's change one after the other, the same to each but an effect's
-    /// holder, so it is made for the first of them and kept in `last` for the others.
-    pub(super) fn encode_for(
+    /// of a mob's move, an effect's change or a block's one after the other, the same to each but an
+    /// effect's holder, so it is made for the first of them and kept in `last` for the others. `None` for an
+    /// event that is each player's own.
+    pub(super) fn encode_shared<'l>(
         &self,
         event: &WorldEvent,
         to: SessionId,
         looks: &Looks,
         told_size: Option<u64>,
-        last: &mut Option<Encoded>,
-    ) -> Frames {
+        last: &'l mut Option<Encoded>,
+    ) -> Option<&'l [(Arc<SharedFrame>, Via)]> {
         let holder = match event {
             WorldEvent::EffectAdded { holder, .. }
             | WorldEvent::EffectRefreshed { holder, .. }
@@ -416,27 +416,43 @@ impl WorldHost {
             | WorldEvent::MobPosition { .. }
             | WorldEvent::MobVelocity { .. }
             | WorldEvent::MobPushed { .. }
-            | WorldEvent::MobTurned { .. } => None,
-            _ => return self.encode(event, to, looks, told_size),
+            | WorldEvent::MobTurned { .. }
+            | WorldEvent::MobRemoved { .. }
+            | WorldEvent::BulletStopped { .. }
+            | WorldEvent::AbilityEntityGone { .. }
+            | WorldEvent::BlockDamaged { .. }
+            | WorldEvent::BlockRegrown { .. }
+            | WorldEvent::LiquidChanged { .. }
+            | WorldEvent::LootSpawned(_)
+            | WorldEvent::LootCollected(_)
+            | WorldEvent::LootGone { .. } => None,
+            // A plant's stage goes only to those who hold its column ([`WorldHost::cell_changes`]).
+            WorldEvent::BlocksChanged(changes) => {
+                let world = self.registry.world_of(to)?;
+                let instance = self.registry.instance(world)?;
+                let planted = |change: &BlockChange| instance.plant_state(change.pos).is_some();
+                if changes.iter().any(planted) {
+                    return None;
+                }
+                None
+            }
+            _ => return None,
         };
         if self.members.get(&to).map(|member| member.entity) == holder {
-            return self.encode(event, to, looks, told_size);
+            return None;
         }
         // Its times are in the world's clock, its size of what `to` was told.
         let of = (self.registry.world_of(to), told_size);
-        if let Some(last) = last
-            && last.of == of
-            && last.event == *event
-        {
-            return last.frames.clone();
+        let same = |last: &Encoded| last.of == of && last.event == *event;
+        if !last.as_ref().is_some_and(same) {
+            let frames = self.encode(event, to, looks, told_size).into_iter();
+            *last = Some(Encoded {
+                event: event.clone(),
+                of,
+                frames: (frames.map(|(frame, via)| (SharedFrame::new(frame), via))).collect(),
+            });
         }
-        let frames = self.encode(event, to, looks, told_size);
-        *last = Some(Encoded {
-            event: event.clone(),
-            of,
-            frames: frames.clone(),
-        });
-        frames
+        last.as_ref().map(|last| &last.frames[..])
     }
 
     /// The encode table: the frames that send the player of `to` the event `event`, in order, each
@@ -1955,12 +1971,34 @@ impl WorldHost {
             );
             return None;
         };
+        let mut profile = self.shown_profile(view, class);
+        let at = Standing {
+            position: std::mem::take(&mut profile.position),
+            facing: std::mem::take(&mut profile.facing),
+            health: profile.health.take(),
+        };
+        let (ids, social_id) = (self.own_ids(view.entity), view.account.0);
+        let mut seen = (self.member_of(view.entity)).map(|member| lock(&member.seen));
+        let same = |look: &&Arc<super::SeenLook>| {
+            look.profile == profile && look.ids == ids && look.social_id == social_id
+        };
+        let kept = seen.as_ref().and_then(|seen| seen.as_ref().filter(same));
+        let look = kept.cloned().unwrap_or_else(|| {
+            Arc::new(super::SeenLook {
+                entry: Arc::clone(&self.entry),
+                profile,
+                ids,
+                social_id,
+                parts: OnceLock::new(),
+            })
+        });
+        if let Some(seen) = &mut seen {
+            **seen = Some(Arc::clone(&look));
+        }
         Some(super::Arrival {
-            entry: Arc::clone(&self.entry),
             entity: view.entity.0,
-            profile: self.shown_profile(view, class),
-            ids: self.own_ids(view.entity),
-            social_id: view.account.0,
+            look,
+            at,
         })
     }
 
@@ -1995,16 +2033,46 @@ impl WorldHost {
 #[derive(Debug, Default)]
 pub(super) struct Told {
     cooldowns: BTreeSet<String>,
-    effects: BTreeMap<(u64, u64), BTreeSet<u64>>,
-    locomotion: BTreeMap<u64, i64>,
+    /// Each holder's effects, each with its map's field. In a crowd it holds every player's, asked at
+    /// each of their effects' changes, so a holder's lie together.
+    effects: ById<u64, Vec<(u64, u64)>>,
+    locomotion: ById<u64, i64>,
 }
 
 impl Told {
     /// Forgets the holder `holder`: nothing more is sent about its effects or its locomotion.
     fn forget(&mut self, holder: u64) {
-        self.effects.retain(|(of, _), _| *of != holder);
+        self.effects.remove(&holder);
         self.locomotion.remove(&holder);
     }
+
+    /// The size of `holder`'s map `field`, when it holds `effect`.
+    fn size_with(&self, holder: u64, field: u64, effect: u64) -> Option<u64> {
+        let held = self.effects.get(&holder)?;
+        held.contains(&(field, effect)).then(|| size(held, field))
+    }
+
+    /// Puts `effect` in `holder`'s map `field`; its size then.
+    fn put(&mut self, holder: u64, field: u64, effect: u64) -> u64 {
+        let held = self.effects.entry(holder).or_default();
+        if !held.contains(&(field, effect)) {
+            held.push((field, effect));
+        }
+        size(held, field)
+    }
+
+    /// Takes `effect` out of `holder`'s map `field`; its size then, `None` when it held none.
+    fn take(&mut self, holder: u64, field: u64, effect: u64) -> Option<u64> {
+        let held = self.effects.get_mut(&holder)?;
+        let at = held.iter().position(|of| *of == (field, effect))?;
+        held.swap_remove(at);
+        Some(size(held, field))
+    }
+}
+
+/// How many of `held` are of the map `field` ([`Told::effects`]).
+fn size(held: &[(u64, u64)], field: u64) -> u64 {
+    held.iter().filter(|(of, _)| *of == field).count() as u64
 }
 
 /// A mob's move `(yaw, look, velocity)` as the frame of [`protocol::mob_motion`]: its facing, its
@@ -2092,7 +2160,6 @@ impl WorldHost {
     /// size after it; `None` for any other event and for a map `to` was never sent.
     pub(super) fn note_told(&mut self, to: SessionId, event: &WorldEvent) -> Option<u64> {
         let told = &mut self.members.get_mut(&to)?.told;
-        let size = |set: &BTreeSet<u64>| set.len() as u64;
         match event {
             // 1 when its locomotion state changed for this client, 0 when it holds it already.
             WorldEvent::MobMoved {
@@ -2129,47 +2196,29 @@ impl WorldHost {
                 effect,
                 map,
                 ..
-            } => {
-                let set = told
-                    .effects
-                    .entry((holder.0, wire_map(*map).field()))
-                    .or_default();
-                set.insert(effect.0);
-                Some(size(set))
-            }
+            } => Some(told.put(holder.0, wire_map(*map).field(), effect.0)),
             WorldEvent::EffectRefreshed {
                 holder,
                 effect,
                 map,
                 ..
-            } => told
-                .effects
-                .get(&(holder.0, wire_map(*map).field()))
-                .filter(|set| set.contains(&effect.0))
-                .map(size),
+            } => told.size_with(holder.0, wire_map(*map).field(), effect.0),
             WorldEvent::EffectRemoved {
                 holder,
                 effect,
                 map,
-            } => {
-                let set = told.effects.get_mut(&(holder.0, wire_map(*map).field()))?;
-                set.remove(&effect.0).then(|| size(set))
-            }
+            } => told.take(holder.0, wire_map(*map).field(), effect.0),
             WorldEvent::EffectMarked {
                 holder,
                 effect,
                 map,
-            } => told
-                .effects
-                .get(&(holder.0, wire_map(*map).field()))
-                .filter(|set| set.contains(&effect.0))
-                .map(size),
+            } => told.size_with(holder.0, wire_map(*map).field(), effect.0),
             WorldEvent::AbilityEntitySpawned(view) if !view.effects.is_empty() => {
                 // What its spawn holds, map by map, replacing what was sent of it before.
                 told.forget(view.entity.0);
                 for effect in &view.effects {
-                    let key = (view.entity.0, wire_map(effect.map).field());
-                    told.effects.entry(key).or_default().insert(effect.effect.0);
+                    let field = wire_map(effect.map).field();
+                    told.put(view.entity.0, field, effect.effect.0);
                 }
                 None
             }

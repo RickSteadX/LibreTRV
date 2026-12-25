@@ -159,9 +159,31 @@ impl Fixture {
         world_content: Arc<libretrv_world::WorldContent>,
         grounds: AdventureGrounds,
     ) -> Self {
+        let radius = Some(libretrv_world::provisional::DEFAULT_INTEREST_RADIUS);
+        Self::start_within(radius, (map, entry, starter, first), world_content, grounds)
+    }
+
+    /// A host that tells every player of every other, however far, as trvd's do
+    /// ([`HostRecipe::build`]).
+    fn far_sighted() -> Self {
+        let parts = (None, synthetic(), None, FIRST_ID);
+        Self::start_within(
+            None,
+            parts,
+            tables::placeholder(),
+            AdventureGrounds::blank(),
+        )
+    }
+
+    /// [`Fixture::start_with_grounds`] with players in range of one another within `radius`.
+    fn start_within(
+        radius: Option<f32>,
+        (map, entry, starter, first): (Option<MapStream>, Arc<HubEntry>, Option<i64>, u64),
+        world_content: Arc<libretrv_world::WorldContent>,
+        grounds: AdventureGrounds,
+    ) -> Self {
         let mut store = Store::open_in_memory().unwrap();
         let classes = ClassNumbering::observed(&world_content.classes);
-        let radius = Some(libretrv_world::provisional::DEFAULT_INTEREST_RADIUS);
         let starter = starter.map(|wire| classes.class(wire).unwrap());
         let (mut host, worlds) = WorldHost::start(
             &mut store,
@@ -352,10 +374,7 @@ fn drain(reader: &mut OutboxReader) -> Vec<RawMessage> {
 
 fn drain_frames(reader: &mut OutboxReader) -> Vec<Vec<RawMessage>> {
     let mut out = Vec::new();
-    while let Ok(frame) = reader.rx.try_recv() {
-        reader
-            .queued_bytes
-            .fetch_sub(frame_len(&frame), Ordering::AcqRel);
+    while let Some(frame) = reader.try_recv() {
         out.push(frame);
     }
     out

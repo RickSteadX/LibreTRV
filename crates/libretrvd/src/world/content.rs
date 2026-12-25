@@ -36,10 +36,10 @@ pub use self::built::{
     ALLY_KIND, BASE_STATS_FORMAT, BaseStats, BaseStatsError, COLLECTION_KINDS, Changes, ClassBody,
     CollectionKind, DEFAULT_MAGRIDER, DEFAULT_MOUNT, EMBLEM_KIND, EMBLEM_SLOT_TYPES, Equippable,
     FLASK_USER, GEODE_MASTERY, MASTERY, MOST_LAUNCHERS, MOTION_MODE, NONE_BY_DEFAULT,
-    OWN_COMPONENTS, OWNED_KINDS, PLAYER_BOUNDS, PLAYER_GRAVITY, PVP_MASTERY, Pick, PlayerBuilder,
-    PlayerBuilderError, RECALL_OBJECTIVE, RECALL_OBJECTIVE_DONE_MS, START_LEVEL,
-    STARTER_BLOCK_COUNT, STARTER_BLOCKS_DIR, STAT_COUNT, SYNTHETIC_MARK, TUTORIAL_COMPONENT,
-    collection_field, default_pole, favorites_map, tower_update,
+    OWN_COMPONENTS, OWNED_KINDS, OthersParts, PLAYER_BOUNDS, PLAYER_GRAVITY, PVP_MASTERY, Pick,
+    PlayerBuilder, PlayerBuilderError, RECALL_OBJECTIVE, RECALL_OBJECTIVE_DONE_MS, START_LEVEL,
+    STARTER_BLOCK_COUNT, STARTER_BLOCKS_DIR, STAT_COUNT, SYNTHETIC_MARK, Standing,
+    TUTORIAL_COMPONENT, collection_field, default_pole, favorites_map, tower_update,
 };
 #[cfg(test)]
 pub(crate) use self::calendar::tests as calendar_testing;

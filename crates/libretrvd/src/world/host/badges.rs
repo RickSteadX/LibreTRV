@@ -318,7 +318,7 @@ impl WorldHost {
         }
         // One frame: the events, then what the claims give and list, then the mastery.
         self.end_pass();
-        self.pass = Some(BTreeMap::new());
+        self.pass = Some(super::ById::default());
         let events = told.len();
         if let Some(session) = session {
             self.deliver_frame(session, told, Delivery::Reliable);

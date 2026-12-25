@@ -898,7 +898,7 @@ impl WorldHost {
         info!(account = %account, item, price = paid.prefab, cost = paid.count, key = offer.key, "an NPC store purchase");
         // One frame: the answer, the containers, then 0xA6 f15 for a keyed offer.
         self.end_pass();
-        self.pass = Some(BTreeMap::new());
+        self.pass = Some(super::ById::default());
         self.deliver_frame(session, vec![done], Delivery::Reliable);
         self.route(held.events, None);
         match keyed.then(|| protocol::npc_purchases_update(own, &counts)) {

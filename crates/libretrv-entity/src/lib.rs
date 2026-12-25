@@ -13,7 +13,7 @@ pub mod wires;
 pub use body::{Body, BuildError, EmbeddedEntity, Obj, Val, prefab_payload};
 pub use delta::{Delta, UpdateBuilder};
 pub use object::ObjectBuilder;
-pub use project::{PRIVATE_SLOTS, others_body, others_view};
+pub use project::{PRIVATE_SLOTS, others_body, others_parts, others_view};
 pub use schema::{
     ClassDef, ComponentDef, ElementDef, FORMAT, FieldDef, FieldType, POLYMORPHIC, Schema,
     SchemaError,

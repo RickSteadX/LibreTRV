@@ -178,7 +178,7 @@ pub mod worlds;
 pub mod zone_effects;
 pub mod zones;
 
-pub use adventure::AdventureGround;
+pub use adventure::{AdventureGround, PointHasher as IdHasher};
 pub use block::{
     BLOCK_ITEM_PREFIX, Block, BlockCatalog, BlockEntry, BlockId, BlockKey, COLOUR_TYPE, GLASS_TYPE,
     GLOW_TYPE, METAL_FLAGS, NearestBlock, colour_distance, stand_in, voxel_material,

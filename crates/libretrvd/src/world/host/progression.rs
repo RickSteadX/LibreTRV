@@ -205,7 +205,7 @@ impl WorldHost {
         };
         // One frame: the containers, 0x7E8, the effects, the refresh.
         self.end_pass();
-        self.pass = Some(BTreeMap::new());
+        self.pass = Some(super::ById::default());
         self.route(held.events, None);
         self.keep_progression(session, system, change.status.clone());
         let update = self.progression_update(session, own);
@@ -346,7 +346,7 @@ impl WorldHost {
             let own = self.members.get(&session).map(|member| member.entity.0);
             if let Some(own) = own {
                 self.end_pass();
-                self.pass = Some(BTreeMap::new());
+                self.pass = Some(super::ById::default());
                 let update = self.progression_update(session, own);
                 self.deliver_frame(session, update.into_iter().collect(), Delivery::Reliable);
                 self.rewear(session);

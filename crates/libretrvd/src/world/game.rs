@@ -522,11 +522,11 @@ const WRITE_GAP: Duration = Duration::from_millis(10);
 pub(super) async fn next_frame(
     inbox: &mut host::OutboxReader,
     after: Option<Instant>,
-) -> Option<Vec<RawMessage>> {
+) -> Option<host::Frame> {
     if let Some(after) = after.filter(|after| *after > Instant::now()) {
         tokio::time::sleep_until(after).await;
     }
-    inbox.recv().await
+    inbox.recv_frame().await
 }
 
 /// Sends what [`WRITE_GAP`] holds back of the outbox now. An answer of the connection's own goes at
@@ -538,7 +538,7 @@ async fn send_waiting(
     after: &mut Option<Instant>,
 ) -> Result<(), ConnError> {
     if after.is_some()
-        && let Some(frame) = inbox.try_recv()
+        && let Some(frame) = inbox.try_recv_frame()
     {
         send_outbox(conn, inbox, frame, after).await?;
     }
@@ -553,31 +553,39 @@ async fn send_waiting(
 pub(super) async fn send_outbox(
     conn: &mut Conn,
     inbox: &mut host::OutboxReader,
-    first: Vec<RawMessage>,
+    first: host::Frame,
     after: &mut Option<Instant>,
 ) -> Result<(), ConnError> {
     // All that was held back goes, lest an answer pass the rest of it.
     let held = after.take().map_or(0, |_| inbox.len());
     let most = FRAMES_PER_WRITE + held;
-    let mut relays = host::only_relays(&first);
-    let (mut frames, mut taken) = (vec![first], 1);
-    while taken < most
-        && let Some(frame) = inbox.try_recv()
+    let mut waiting = vec![first];
+    while waiting.len() < most
+        && let Some(frame) = inbox.try_recv_frame()
     {
-        let joins = relays;
-        relays = host::only_relays(&frame);
-        match frames.last_mut() {
-            Some(last) if joins && relays && last.len() + frame.len() <= host::FRAME_MESSAGES => {
-                last.extend(frame);
-            }
-            _ => frames.push(frame),
-        }
-        taken += 1;
+        waiting.push(frame);
     }
-    let bytes = frames.iter().map(|frame| host::frame_len(frame)).sum();
-    let parts: Vec<&[RawMessage]> = frames.iter().map(Vec::as_slice).collect();
+    let taken = waiting.len();
+    let bytes = waiting.iter().map(host::Frame::encoded_len).sum();
+    // The parts of each frame, and its messages while more relays may join them.
+    let mut frames: Vec<Vec<&[RawMessage]>> = Vec::with_capacity(taken);
+    let mut open = None;
+    for frame in &waiting {
+        let relays = frame.only_relays();
+        match (open, frames.last_mut()) {
+            (Some(held), Some(last)) if relays && held + frame.count() <= host::FRAME_MESSAGES => {
+                last.extend(frame.parts());
+                open = Some(held + frame.count());
+            }
+            _ => {
+                frames.push(frame.parts().collect());
+                open = relays.then(|| frame.count());
+            }
+        }
+    }
+    let frames: Vec<&[&[RawMessage]]> = frames.iter().map(Vec::as_slice).collect();
     let began = Instant::now();
-    let sent = conn.send_frames(&parts).await;
+    let sent = conn.send_parts(&frames).await;
     let took = began.elapsed();
     inbox.wrote(bytes, took);
     *after = (taken < most && took < WRITE_GAP).then(|| began + WRITE_GAP);

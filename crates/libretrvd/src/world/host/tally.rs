@@ -449,6 +449,8 @@ fn slots(feed: Feed) -> impl Iterator<Item = usize> {
 #[derive(Debug, Clone)]
 pub(crate) struct Tally {
     values: [i64; SLOTS],
+    /// How many times a counter was put, by which a reader tells that none was since.
+    puts: u64,
     dirty: [u64; WORDS],
     unsent: [u64; WORDS],
     /// The last game day counted, its end; and whether it changed since it was written.
@@ -495,6 +497,7 @@ impl Tally {
         let (day, seconds_from) = ((0, false), now);
         let mut tally = Self {
             values,
+            puts: 0,
             dirty,
             unsent,
             day,
@@ -534,6 +537,11 @@ impl Tally {
         &self.values
     }
 
+    /// How many times a counter was put since it was read: the same number, the same counters.
+    pub(super) fn puts(&self) -> u64 {
+        self.puts
+    }
+
     /// Its dragon souls above 0, `(dragon, souls)`.
     pub(crate) fn souls(&self) -> Vec<(u64, i64)> {
         let souls = (0..).zip(self.souls);
@@ -570,6 +578,7 @@ impl Tally {
 
     fn put(&mut self, m: usize, value: i64) {
         self.values[m] = value;
+        self.puts += 1;
         self.due |= value >= self.goals[m];
         self.dirty[m / 64] |= 1 << (m % 64);
         self.unsent[m / 64] |= 1 << (m % 64);

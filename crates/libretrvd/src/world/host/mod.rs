@@ -4,8 +4,9 @@
 //! messages ([`crate::protocol`]).
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::hash::BuildHasherDefault;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Instant;
 
 use libretrv_admin::results::{OutboxRow, ThinkPhases, WorldMetrics, WorldTraffic};
@@ -56,8 +57,8 @@ use crate::world::build::{self, BuildRequest};
 use crate::world::classes::ClassNumbering;
 use crate::world::columns::{self, BlockEntities, StreamPacing};
 use crate::world::content::{
-    self, Calendar, Catalog, Equippable, EventSchedule, HubEntry, Look, MobCatalog, Override,
-    OwnIds, Pick, PlayerProfile, Schedule, boat_mappings, tower_update,
+    self, Calendar, Catalog, Equippable, EventSchedule, HubEntry, Look, MobCatalog, OthersParts,
+    Override, OwnIds, Pick, PlayerProfile, Schedule, Standing, boat_mappings, tower_update,
 };
 use crate::world::inbox::Inbox;
 use crate::world::net_event::MovementUpdate;
@@ -169,8 +170,8 @@ pub(crate) use mapdata::MapStream;
 use mapdata::teleport_of;
 pub(crate) use market::Sold;
 pub(crate) use outbox::{
-    Delivery, FRAME_BYTES, FRAME_MESSAGES, Lane, LaneSettings, MAP_OUTBOX_BYTES, MAP_OUTBOX_FRAMES,
-    Outbox, OutboxReader, Pushed, frame_len, map_outbox, only_relays, outbox,
+    Delivery, FRAME_BYTES, FRAME_MESSAGES, Frame, Lane, LaneSettings, MAP_OUTBOX_BYTES,
+    MAP_OUTBOX_FRAMES, Outbox, OutboxReader, Part, Pushed, SharedFrame, map_outbox, outbox,
 };
 pub(crate) use progress::{
     DEVELOPER_PRIVILEGE, MasteryMade, PLAYER_PRIVILEGE, PRIVILEGE_KEY, ProgressMade,
@@ -755,18 +756,38 @@ impl Direct {
 /// A player's `WORLD_PLAYER_FULL_DATA` before it is built ([`Arrival::build`]): the data the hub
 /// entry builds the others' view of the player from. It can be built on any thread.
 pub(crate) struct Arrival {
-    entry: Arc<HubEntry>,
     entity: u64,
+    look: Arc<SeenLook>,
+    at: Standing,
+}
+
+/// What the others see of a player wherever it stands, kept from one arrival to the next: a world's
+/// newcomers are all shown the same.
+pub(super) struct SeenLook {
+    entry: Arc<HubEntry>,
+    /// The player, without where it stood.
     profile: PlayerProfile,
     ids: OwnIds,
     social_id: i64,
+    /// Its entity, once one was built; `None` in it when the builder failed.
+    parts: OnceLock<Option<OthersParts>>,
 }
 
 impl Arrival {
     /// Builds the message ([`HubEntry::others_entity`], [`protocol::player_full_data_of`]); `None`
     /// when the builder fails (a bug, which is logged).
     pub(crate) fn build(&self) -> Option<RawMessage> {
-        let entity = (self.entry).others_entity(&self.profile, &self.ids, self.social_id)?;
+        let look = &*self.look;
+        let entity = if look.profile.explorer.is_some() {
+            let at = self.at;
+            let mut there = look.profile.clone().facing(at.facing);
+            (there.position, there.health) = (at.position, at.health);
+            (look.entry).others_entity(&there, &look.ids, look.social_id)?
+        } else {
+            let build = || (look.entry).others_parts(&look.profile, &look.ids, look.social_id);
+            let parts = look.parts.get_or_init(build).as_ref()?;
+            look.entry.others_at(parts, &look.profile, &self.at)?
+        };
         Some(protocol::player_full_data_of(self.entity, &entity))
     }
 }
@@ -1079,6 +1100,8 @@ struct Member {
         crate::world::content::CustomHeads,
         Option<crate::world::content::CustomHead>,
     ),
+    /// How the others see it, as last shown to one ([`WorldHost::arrival_of`]).
+    seen: Mutex<Option<Arc<SeenLook>>>,
     /// The hide mask of the weapon slot, as the client last set it ([`WorldHost::hide_weapon`]).
     weapon_hidden: i64,
     /// The item and interaction counter of the use waiting for the client's answer
@@ -1295,9 +1318,9 @@ struct Gain {
 pub(crate) struct WorldHost {
     registry: Registry,
     classes: ClassNumbering,
-    members: HashMap<SessionId, Member>,
+    members: ById<SessionId, Member>,
     /// The session of each member, by the entity of its player.
-    by_entity: HashMap<EntityId, SessionId>,
+    by_entity: ById<EntityId, SessionId>,
     /// The entities of the hidden puppets, which only puppets see ([`WorldHost::shown_to`]).
     hidden: HashSet<u64>,
     /// The clock of each world, from the first client that joined it ([`Join::clock`]).
@@ -1347,7 +1370,9 @@ pub(crate) struct WorldHost {
     relaying: Relaying,
     /// The messages of the engine pass under way, by player, sent at its end
     /// ([`WorldHost::route_engine`]); `None` outside a pass.
-    pass: Option<BTreeMap<SessionId, Pass>>,
+    pass: Option<ById<SessionId, Pass>>,
+    /// The moves held ([`WorldHost::send_relays`]), in order.
+    relays: Vec<HeldRelay>,
     /// The Shadow Tower, and where the uses of its stations go ([`WorldHost::set_tower`]).
     tower: Option<(Arc<Tower>, UnboundedSender<crate::tower::Ask>)>,
     /// The Delve Gateways placed in this host's hubs, and the desk ([`delves::gateway`]).
@@ -1496,14 +1521,30 @@ pub(crate) struct WorldHost {
     quests_done: HashMap<libretrv_store::WorldId, BTreeMap<u64, ([i32; 3], i64)>>,
 }
 
+/// A map by the ids trvd gives out, which need no defence against chosen keys.
+type ById<K, V> = HashMap<K, V, BuildHasherDefault<libretrv_world::IdHasher>>;
+
 /// One player's messages from an engine pass: world events, block hits and regrowth, which are sent
 /// lossy, and block changes, which are sent reliably.
 #[derive(Default)]
 struct Pass {
-    world: Vec<(RawMessage, Delivery)>,
-    damage: Vec<RawMessage>,
-    changes: Vec<RawMessage>,
+    world: Vec<(Part, Delivery)>,
+    damage: Vec<Part>,
+    changes: Vec<Part>,
 }
+
+/// A move every other player of its world is still to be told of ([`WorldHost::send_relays`]).
+struct HeldRelay {
+    world: WorldId,
+    /// The session and the entity of the player who moved.
+    from: SessionId,
+    mover: u64,
+    frame: Arc<SharedFrame>,
+    delivery: Delivery,
+}
+
+/// How many moves are held at most, some milliseconds of a full world's.
+const RELAYS_HELD: usize = 32;
 
 /// The use a picker's begin started ([`WorldHost::picked_begin`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1684,6 +1725,18 @@ fn quest_grants_end(events: &[Outgoing]) -> Option<usize> {
     let gained = |out: &Outgoing| matches!(out.event, WorldEvent::ExperienceGained { .. });
     let last = events[first..until].iter().rposition(gained)?;
     Some(first + last + 1)
+}
+
+/// The events of `events` that `is` takes, and the rest, each in its order. Most ticks hold none, and
+/// a crowd's tick is too long to copy for nothing.
+fn taken_out(
+    events: Vec<Outgoing>,
+    is: impl Fn(&WorldEvent) -> bool,
+) -> (Vec<Outgoing>, Vec<Outgoing>) {
+    if !events.iter().any(|outgoing| is(&outgoing.event)) {
+        return (Vec::new(), events);
+    }
+    events.into_iter().partition(|outgoing| is(&outgoing.event))
 }
 
 /// Returns the player entity an event is about, if any.
@@ -1981,8 +2034,8 @@ impl WorldHost {
         let host = Self {
             registry,
             classes,
-            members: HashMap::new(),
-            by_entity: HashMap::new(),
+            members: ById::default(),
+            by_entity: ById::default(),
             hidden: HashSet::new(),
             clocks: HashMap::new(),
             player_health: f64::from(entry.players().stats().max_health()),
@@ -2007,6 +2060,7 @@ impl WorldHost {
             stream_pacing: StreamPacing::SERVED,
             relaying: Relaying::default(),
             pass: None,
+            relays: Vec::new(),
             tower: None,
             gateways: delves::gateway::Gateways::default(),
             trips: None,
@@ -2296,7 +2350,8 @@ impl WorldHost {
 
     // players
 
-    /// Puts a player into its world.
+    /// [`WorldHost::join_deferred`] with the players present built.
+    #[cfg(test)]
     pub(crate) fn join(
         &mut self,
         store: &mut Store,
@@ -2307,7 +2362,8 @@ impl WorldHost {
         Ok(before.into_iter().chain(direct).collect())
     }
 
-    /// Like [`WorldHost::join`], but leaves the players present unbuilt ([`Direct::Arrival`]).
+    /// Puts a player into its world, and returns what it is sent first: what goes in a frame of its
+    /// own, then the rest, the players present left unbuilt ([`Direct::Arrival`]).
     pub(crate) fn join_deferred(
         &mut self,
         store: &mut Store,
@@ -2480,6 +2536,7 @@ impl WorldHost {
                 recent,
                 companions: Vec::new(),
                 heads: (heads, None),
+                seen: Mutex::default(),
                 weapon_hidden: 0,
                 asking: None,
                 riding: None,
@@ -3653,7 +3710,7 @@ impl WorldHost {
         // The bar's patches go in the equip's frame, after its update; the official update
         // holds both. Their order is assumed not to matter.
         self.end_pass();
-        self.pass = Some(BTreeMap::new());
+        self.pass = Some(ById::default());
         self.route(events, None);
         if let (Some(after), Some(entity)) = (
             self.player_profile(store, session),
@@ -4155,7 +4212,15 @@ impl WorldHost {
         }
     }
 
+    #[cfg(test)]
     pub(crate) fn tick(&mut self, tick: Tick) {
+        self.tick_held(tick);
+        self.send_relays();
+    }
+
+    /// Moves a player as its client told; what the others are told of it is held until
+    /// [`WorldHost::send_relays`], so that moves that wait together go out together.
+    pub(crate) fn tick_held(&mut self, tick: Tick) {
         let Tick {
             session,
             position,
@@ -4192,7 +4257,7 @@ impl WorldHost {
             let player = self.registry.instance(world)?.player(session)?;
             Some((player.position, player.moved_at))
         });
-        let events = match self.registry.move_player_at(
+        let (events, everyone) = match self.registry.step_player_at(
             session,
             position,
             rotation,
@@ -4292,20 +4357,48 @@ impl WorldHost {
         } else {
             Delivery::Lossy
         };
-        // The mover's own relay, built at its first update for every player in range.
-        let mut relay: Option<Vec<RawMessage>> = None;
+        // The mover's own relay: the velocity told and, when due, its transform with a turn, which
+        // libretrv-world does not keep. Built once for all who are told.
+        let build = || {
+            let velocity_told = told.map(|told| protocol::set_velocity(mover.0, told));
+            let transform = due.then(|| {
+                let yaw = turned.then_some(rotation.yaw);
+                protocol::transform_update(mover.0, actual, velocity, yaw)
+            });
+            SharedFrame::new(velocity_told.into_iter().chain(transform).collect())
+        };
+        let mut relay: Option<Arc<SharedFrame>> = None;
         // The movement relays this tick sent, counted on the mover ([`WorldHost::metrics`]).
         let mut relayed = 0;
-        for outgoing in events {
-            let WorldEvent::PlayerMoved {
-                entity,
-                position,
-                rotation,
-            } = outgoing.event
-            else {
+        // Where everyone is told of every move, one relay is held for them all.
+        let world = self.registry.world_of(session).filter(|_| everyone);
+        if let Some(world) = world {
+            let frame = build();
+            if !frame.messages().is_empty() {
+                let here = self.registry.instance(world);
+                let others = here.map_or(0, |here| here.player_count().saturating_sub(1));
+                relayed += others as u64;
+                self.relays.push(HeldRelay {
+                    world,
+                    from: session,
+                    mover: mover.0,
+                    frame,
+                    delivery,
+                });
+            }
+        }
+        let mut events = events.into_iter().peekable();
+        while let Some(outgoing) = events.next() {
+            let WorldEvent::PlayerMoved { entity, .. } = outgoing.event else {
                 // What else the move brought (what the mover sees of its adventure world,
-                // `libretrv_world::explored`) goes as the encode table sends it.
-                self.route(vec![outgoing], None);
+                // `libretrv_world::explored`) goes as the encode table sends it, together: many
+                // are told the same.
+                let mut brought = vec![outgoing];
+                let is_move = |out: &Outgoing| matches!(out.event, WorldEvent::PlayerMoved { .. });
+                while let Some(more) = events.next_if(|out| !is_move(out)) {
+                    brought.push(more);
+                }
+                self.route(brought, None);
                 continue;
             };
             if entity != mover {
@@ -4327,29 +4420,54 @@ impl WorldHost {
                 }
                 continue;
             }
-            // The mover's own update relays its movement: the velocity told and, when due, its
-            // transform with a turn, which libretrv-world does not keep.
-            let relay = relay.get_or_insert_with(|| {
-                let at = [position.x, position.y, position.z];
-                let velocity_told = told.map(|told| protocol::set_velocity(mover.0, told));
-                let transform = due.then(|| {
-                    let yaw = turned.then_some(rotation.yaw);
-                    protocol::transform_update(mover.0, at, velocity, yaw)
-                });
-                velocity_told.into_iter().chain(transform).collect()
-            });
-            if relay.is_empty() || !self.shown_to(mover.0, outgoing.to) {
+            let relay = relay.get_or_insert_with(build);
+            if relay.messages().is_empty() || !self.shown_to(mover.0, outgoing.to) {
                 continue;
             }
-            self.deliver_frame(outgoing.to, relay.clone(), delivery);
+            self.deliver_shared(outgoing.to, relay, delivery);
             relayed += 1;
         }
         if let Some(member) = self.members.get_mut(&session) {
             member.relayed += relayed;
         }
+        if self.relays.len() >= RELAYS_HELD {
+            self.send_relays();
+        }
         // A protection switch's columns first, then streaming (the `mapdata` module's docs).
         self.send_resent(session);
         self.send_streamed(session);
+    }
+
+    /// Whether moves wait for [`WorldHost::send_relays`].
+    pub(crate) fn holds_relays(&self) -> bool {
+        !self.relays.is_empty()
+    }
+
+    /// Tells the others of the moves held since the last call ([`WorldHost::tick_held`]), those of
+    /// each player's world in one frame. The host's thread calls it once no move waits behind them,
+    /// and before any job or think, so that who is present is who was; anything else a player is
+    /// sent goes after them ([`WorldHost::push_world`]).
+    pub(crate) fn send_relays(&mut self) {
+        if self.relays.is_empty() {
+            return;
+        }
+        let relays = std::mem::take(&mut self.relays);
+        for (session, member) in &mut self.members {
+            let world = self.registry.world_of(*session);
+            let puppet = matches!(member.seat, Seat::Puppet { .. });
+            // [`WorldHost::shown_to`].
+            let shown = |mover| puppet || !self.hidden.contains(&mover);
+            let due = relays.iter().filter(|relay| {
+                Some(relay.world) == world && relay.from != *session && shown(relay.mover)
+            });
+            let parts: Vec<(Part, Delivery)> = due
+                .map(|relay| (Part::Shared(Arc::clone(&relay.frame)), relay.delivery))
+                .collect();
+            if !parts.is_empty() {
+                let pushed = member.world.send_parts(parts);
+                member.note(WORLD, pushed);
+            }
+        }
     }
 
     /// `SetVelocity` of every other player of `world` shown to `session` that moves, as the
@@ -5164,7 +5282,7 @@ impl WorldHost {
             )
         });
         self.end_pass();
-        self.pass = Some(BTreeMap::new());
+        self.pass = Some(ById::default());
         self.route(fuel, None);
         let worn = self.worn(session);
         let familiar = self
@@ -5345,6 +5463,7 @@ impl WorldHost {
     /// whose map columns still wait are streamed them ([`WorldHost::stream_waiting`]).
     pub(crate) fn think(&mut self, store: &mut Store, now: Instant) {
         let began = Instant::now();
+        self.send_relays();
         // A pass a panic left open goes out now, late rather than lost (`WorldHost::end_pass`).
         self.end_pass();
         // At the real instant, not `now`: the two clocks are compared as they run.
@@ -5833,16 +5952,14 @@ impl WorldHost {
     fn route_engine(&mut self, store: &mut Store, events: Vec<Outgoing>, now: Instant) {
         // Passes never nest: one still open is one a panic left, which goes out now.
         self.end_pass();
-        self.pass = Some(BTreeMap::new());
-        let (worn, events): (Vec<Outgoing>, Vec<Outgoing>) = events
-            .into_iter()
-            .partition(|outgoing| matches!(outgoing.event, WorldEvent::BlockWornOut { .. }));
-        let (vaults, events): (Vec<Outgoing>, Vec<Outgoing>) = events
-            .into_iter()
-            .partition(|outgoing| matches!(outgoing.event, WorldEvent::VaultOpened { .. }));
-        let (claims, events): (Vec<Outgoing>, Vec<Outgoing>) = events
-            .into_iter()
-            .partition(|outgoing| matches!(outgoing.event, WorldEvent::Gather(_)));
+        self.pass = Some(ById::default());
+        let (worn, events) = taken_out(events, |event| {
+            matches!(event, WorldEvent::BlockWornOut { .. })
+        });
+        let (vaults, events) = taken_out(events, |event| {
+            matches!(event, WorldEvent::VaultOpened { .. })
+        });
+        let (claims, events) = taken_out(events, |event| matches!(event, WorldEvent::Gather(_)));
         // Its client cancels a swing the engine cancelled, so no end need come.
         for outgoing in &events {
             if let WorldEvent::InteractionCancelled {
@@ -5904,7 +6021,7 @@ impl WorldHost {
     fn end_pass(&mut self) {
         for (session, pass) in self.pass.take().unwrap_or_default() {
             if !pass.world.is_empty() {
-                self.deliver(session, pass.world);
+                self.push_world(session, |lane| lane.send_parts(pass.world));
             }
             if !pass.damage.is_empty() || !pass.changes.is_empty() {
                 let damage = pass.damage.into_iter().map(|m| (m, Delivery::Lossy));
@@ -5921,7 +6038,7 @@ impl WorldHost {
     /// server sent them in their block change's frame.
     fn route_joined(&mut self, events: Vec<Outgoing>) {
         self.end_pass();
-        self.pass = Some(BTreeMap::new());
+        self.pass = Some(ById::default());
         self.route(events, None);
         self.end_pass();
     }
@@ -6061,8 +6178,11 @@ impl WorldHost {
         // completes. That's GrantExperience, the adventure's GrantExperience,
         // OnCompletedObjective, then QuestRewardsGranted. Without a completion it's
         // GrantExperience then QuestRewardsGranted.
-        let (granted, events): (Vec<Outgoing>, Vec<Outgoing>) =
-            events.into_iter().partition(adventures::is_lair_rewards);
+        let (granted, events) = if events.iter().any(adventures::is_lair_rewards) {
+            events.into_iter().partition(adventures::is_lair_rewards)
+        } else {
+            (Vec::new(), events)
+        };
         self.route_gains(store, events);
         self.chaos_factor_rewards(store, &done);
         self.chest_rewards(&broke);
@@ -7884,7 +8004,14 @@ impl WorldHost {
     /// Delivers the frames of an action of `from`'s player to the other players of its world
     /// within the interest radius of where libretrv-world last placed it, in order,
     /// each frame whole.
+    #[cfg(test)]
     pub(crate) fn relay(&mut self, from: SessionId, frames: Vec<(Vec<RawMessage>, Delivery)>) {
+        self.relay_held(from, frames);
+        self.send_relays();
+    }
+
+    /// [`WorldHost::relay`], held until [`WorldHost::send_relays`] where everyone is told.
+    pub(crate) fn relay_held(&mut self, from: SessionId, frames: Vec<(Vec<RawMessage>, Delivery)>) {
         let Some(world) = self.registry.world_of(from) else {
             trace!(session = %from, "relay from a player no longer in a world");
             return;
@@ -7895,22 +8022,33 @@ impl WorldHost {
         let Some(origin) = instance.player(from).map(|view| view.position) else {
             return;
         };
-        let radius = instance.config().interest_radius.map(f64::from);
-        let from_entity = self.members.get(&from).map_or(0, |member| member.entity.0);
+        let mover = self.members.get(&from).map_or(0, |member| member.entity.0);
+        let Some(radius) = instance.config().interest_radius.map(f64::from) else {
+            let held = frames.into_iter().map(|(frame, delivery)| HeldRelay {
+                world,
+                from,
+                mover,
+                frame: SharedFrame::new(frame),
+                delivery,
+            });
+            self.relays.extend(held);
+            if self.relays.len() >= RELAYS_HELD {
+                self.send_relays();
+            }
+            return;
+        };
         let to: Vec<SessionId> = instance
             .players()
             .filter(|(session, view)| {
-                *session != from
-                    && radius.is_none_or(|radius| {
-                        origin.distance_squared(view.position) <= radius * radius
-                    })
+                *session != from && origin.distance_squared(view.position) <= radius * radius
             })
             .map(|(session, _)| session)
-            .filter(|session| self.shown_to(from_entity, *session))
+            .filter(|session| self.shown_to(mover, *session))
             .collect();
         for (frame, delivery) in frames {
+            let frame = SharedFrame::new(frame);
             for &session in &to {
-                self.deliver_frame(session, frame.clone(), delivery);
+                self.deliver_shared(session, &frame, delivery);
             }
         }
     }
@@ -7932,7 +8070,7 @@ impl WorldHost {
         let mut written: BTreeMap<u64, Instant> = BTreeMap::new();
         // An equip's look, once for each player whose gear changed (`EquipmentChanged`).
         let mut looks = encode::Looks::new();
-        // The event encoded last, for its next receivers ([`WorldHost::encode_for`]).
+        // The event encoded last, for its next receivers ([`WorldHost::encode_shared`]).
         let mut encoded = None;
         // The players sent `TeleportTo` by these events, and where: their columns follow
         // (`mapdata`'s "Teleports").
@@ -8085,7 +8223,22 @@ impl WorldHost {
                 own.and_then(|own| teleport_of(&event, own))
                     .map(|at| (to, at)),
             );
-            let mut frames = self.encode_for(&event, to, &looks, told_size, &mut encoded);
+            // What many are told alike is made once.
+            let shared = self.encode_shared(&event, to, &looks, told_size, &mut encoded);
+            if let Some(frames) = shared {
+                for (frame, via) in frames {
+                    let messages = || frame.messages().iter().cloned();
+                    match *via {
+                        Via::World(_) if Some(to) == newcomer => {
+                            direct.extend(messages().map(Direct::Message));
+                        }
+                        Via::World(delivery) => self.deliver_shared(to, frame, delivery),
+                        Via::Map(delivery) => self.send_map_shared(to, frame, delivery),
+                    }
+                }
+                continue;
+            }
+            let mut frames = self.encode(&event, to, &looks, told_size);
             if frames.is_empty() {
                 trace!(event = event_kind(&event), "no wire form for this event");
             }
@@ -8266,20 +8419,28 @@ impl WorldHost {
     /// pass's frame ([`WorldHost::route_engine`]).
     fn deliver_frame(&mut self, to: SessionId, frame: Vec<RawMessage>, delivery: Delivery) {
         if let Some(pass) = &mut self.pass {
-            let messages = frame.into_iter().map(|message| (message, delivery));
-            pass.entry(to).or_default().world.extend(messages);
+            let messages = frame.into_iter();
+            let parts = messages.map(|message| (Part::One(message), delivery));
+            pass.entry(to).or_default().world.extend(parts);
             return;
         }
         self.push_world(to, |lane| lane.send_frame(frame, delivery));
     }
 
-    /// Hands `messages` to `to`'s world outbox now ([`Lane::send`]).
-    fn deliver(&mut self, to: SessionId, messages: Vec<(RawMessage, Delivery)>) {
-        self.push_world(to, |lane| lane.send(messages));
+    /// [`WorldHost::deliver_frame`] of a frame made for many.
+    fn deliver_shared(&mut self, to: SessionId, frame: &Arc<SharedFrame>, delivery: Delivery) {
+        let frame = Arc::clone(frame);
+        if let Some(pass) = &mut self.pass {
+            let held = &mut pass.entry(to).or_default().world;
+            held.push((Part::Shared(frame), delivery));
+            return;
+        }
+        self.push_world(to, |lane| lane.send_frame(Frame::Shared(frame), delivery));
     }
 
     /// Sends on `to`'s world lane by `send` now, and notes what became of it.
     fn push_world(&mut self, to: SessionId, send: impl FnOnce(&mut Lane) -> Pushed) {
+        self.send_relays();
         let Some(member) = self.members.get_mut(&to) else {
             trace!(session = %to, "event for a player no longer in a world");
             return;
@@ -8293,17 +8454,31 @@ impl WorldHost {
     /// Puppets have none, and a frame for them is dropped.
     pub(crate) fn send_map(&mut self, to: SessionId, frame: Vec<RawMessage>, delivery: Delivery) {
         let Some(pass) = &mut self.pass else {
-            return self.push_map(to, frame.into_iter().map(|m| (m, delivery)).collect());
+            let parts = frame.into_iter().map(|m| (Part::One(m), delivery));
+            return self.push_map(to, parts.collect());
         };
         let held = pass.entry(to).or_default();
         match delivery {
-            Delivery::Lossy => held.damage.extend(frame),
-            Delivery::Reliable => held.changes.extend(frame),
+            Delivery::Lossy => held.damage.extend(frame.into_iter().map(Part::One)),
+            Delivery::Reliable => held.changes.extend(frame.into_iter().map(Part::One)),
+        }
+    }
+
+    /// [`WorldHost::send_map`] of a frame made for many.
+    fn send_map_shared(&mut self, to: SessionId, frame: &Arc<SharedFrame>, delivery: Delivery) {
+        let part = Part::Shared(Arc::clone(frame));
+        let Some(pass) = &mut self.pass else {
+            return self.push_map(to, vec![(part, delivery)]);
+        };
+        let held = pass.entry(to).or_default();
+        match delivery {
+            Delivery::Lossy => held.damage.push(part),
+            Delivery::Reliable => held.changes.push(part),
         }
     }
 
     /// Hands `messages` to `to`'s map-data outbox now ([`WorldHost::send_map`]).
-    fn push_map(&mut self, to: SessionId, messages: Vec<(RawMessage, Delivery)>) {
+    fn push_map(&mut self, to: SessionId, parts: Vec<(Part, Delivery)>) {
         let Some(member) = self.members.get_mut(&to) else {
             trace!(session = %to, "map data for a player no longer in a world");
             return;
@@ -8311,7 +8486,7 @@ impl WorldHost {
         let Some(map) = &mut member.map else {
             return;
         };
-        let pushed = map.send(messages);
+        let pushed = map.send_parts(parts);
         member.note(MAP_DATA, pushed);
     }
 

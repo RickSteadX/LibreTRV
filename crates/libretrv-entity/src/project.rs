@@ -23,6 +23,11 @@ pub const PRIVATE_SLOTS: [u64; 12] = [
 /// `[kind][zigzag id][uleb length][components]`, as `WORLD_PLAYER_FULL_DATA` field 1
 /// carries it deflated.
 pub fn others_view(entity: &[u8]) -> Result<Vec<u8>, ReadError> {
+    Ok(binfab::assemble_entity(&others_parts(entity)?))
+}
+
+/// [`others_view`] before it is framed, each component apart.
+pub fn others_parts(entity: &[u8]) -> Result<binfab::Entity<Vec<u8>>, ReadError> {
     let view = EntityView::parse(entity)?;
     let player = view.kind() == PLAYER_KIND;
     let components = view
@@ -37,11 +42,11 @@ pub fn others_view(entity: &[u8]) -> Result<Vec<u8>, ReadError> {
             }
         })
         .collect();
-    Ok(binfab::assemble_entity(&binfab::Entity {
+    Ok(binfab::Entity {
         kind: view.kind(),
         id: view.id(),
         components,
-    }))
+    })
 }
 
 /// One whole component body of a player's entity as the other players get it, for a

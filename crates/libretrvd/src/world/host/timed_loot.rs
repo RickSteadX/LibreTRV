@@ -287,7 +287,7 @@ fn send(
     frame: Vec<RawMessage>,
 ) {
     world.end_pass();
-    world.pass = Some(BTreeMap::new());
+    world.pass = Some(super::ById::default());
     world.route(events, None);
     world.deliver_frame(session, frame, Delivery::Reliable);
     world.end_pass();

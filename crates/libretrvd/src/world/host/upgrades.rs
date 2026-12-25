@@ -156,7 +156,7 @@ fn answer(world: &mut WorldHost, store: &mut Store, session: SessionId, slot: i6
         content.data.tuning().mastery.slowdown,
     );
     world.end_pass();
-    world.pass = Some(BTreeMap::new());
+    world.pass = Some(super::ById::default());
     for track in [Track::Trv, Track::Geode] {
         let grant = track
             .table(&content)

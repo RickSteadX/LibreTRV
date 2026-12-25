@@ -6,6 +6,7 @@ use std::fmt;
 use std::sync::Arc;
 
 use libretrv_content::Install;
+use libretrv_content::binfab;
 use libretrv_content::tables::{
     self, ClassLook, EffectMappings, ParticleMapping, Polymorph, Skin, SkinBody, SkinPart,
     slot_type,
@@ -753,6 +754,18 @@ pub const DEFAULT_MAGRIDER: &str = "collections/magrider/starter";
 #[must_use]
 pub fn default_pole() -> &'static str {
     &libretrv_world::data::Data::builtin().fishing().starter_pole
+}
+
+/// A player's entity as the others get it, each component apart ([`PlayerBuilder::others_parts`]).
+pub struct OthersParts(binfab::Entity<Vec<u8>>);
+
+/// What changes of a player from one moment to the next: where it is, where it faces and its health
+/// ([`PlayerProfile::health`]).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Standing {
+    pub position: [f32; 3],
+    pub facing: f32,
+    pub health: Option<f64>,
 }
 
 impl PlayerBuilder {
@@ -2266,12 +2279,58 @@ impl PlayerBuilder {
         ids: &OwnIds,
         social_id: i64,
     ) -> Result<Vec<u8>, PlayerBuilderError> {
-        let health = profile
-            .health
-            .filter(|health| health.is_finite())
-            .unwrap_or_else(|| self.full_health(profile));
+        let parts = self.others_parts(profile, ids, social_id)?;
+        Ok(binfab::assemble_entity(&parts.0))
+    }
+
+    /// [`PlayerBuilder::others_entity`] before it is framed, for [`PlayerBuilder::others_at`].
+    pub fn others_parts(
+        &self,
+        profile: &PlayerProfile,
+        ids: &OwnIds,
+        social_id: i64,
+    ) -> Result<OthersParts, PlayerBuilderError> {
+        let health = self.health_of(profile, profile.health);
         let own = self.entity(profile, ids, social_id, health)?;
-        Ok(libretrv_entity::others_view(&own)?)
+        Ok(OthersParts(libretrv_entity::others_parts(&own)?))
+    }
+
+    /// The others' entity of the player `parts` was made of as `profile`, once it stands `at`: what
+    /// [`PlayerBuilder::others_entity`] builds of it there, for a small part of the work. Not for a
+    /// cave's explorer ([`PlayerProfile::explorer`]), whose other parts follow its health too.
+    pub fn others_at(
+        &self,
+        parts: &OthersParts,
+        profile: &PlayerProfile,
+        at: &Standing,
+    ) -> Result<Vec<u8>, PlayerBuilderError> {
+        let health = self.health_of(profile, at.health);
+        let placed = [
+            transform(at.position, at.facing, self.scale)?,
+            health_body(health, self.full_energy(profile))?,
+        ];
+        let placed = placed.map(|body| {
+            let seen = libretrv_entity::others_body(body.wire(), &body.encode());
+            seen.map(|seen| (body.wire(), seen))
+        });
+        let [transform, health] = placed;
+        let placed = [transform?, health?];
+        let components = parts.0.components.iter().map(|(wire, body)| {
+            let moved = placed.iter().find(|(of, _)| of == wire);
+            (*wire, moved.map_or(&body[..], |(_, body)| &body[..]))
+        });
+        Ok(binfab::assemble_entity(&binfab::Entity {
+            kind: parts.0.kind,
+            id: parts.0.id,
+            components: components.collect(),
+        }))
+    }
+
+    /// `health` where it is a number, else the most `profile`'s player has.
+    fn health_of(&self, profile: &PlayerProfile, health: Option<f64>) -> f64 {
+        health
+            .filter(|health| health.is_finite())
+            .unwrap_or_else(|| self.full_health(profile))
     }
 
     /// The components a class switch rewrites ([`PlayerBuilder::class_switch`]) as the other
@@ -6237,6 +6296,33 @@ mod tests {
         let class = arrival.component(0x14).unwrap().field(2);
         assert_eq!(class, Some(Val::Int(6)));
         assert_eq!(arrival.component(look::HEAD).unwrap().field(7), class);
+    }
+
+    /// The others' entity moved to where its player went is the one built there.
+    #[test]
+    fn others_moved_match_others_built() {
+        let players = builder();
+        let ids = OwnIds {
+            entity: 77,
+            embedded: vec![300, 301, 302, 303, 304],
+        };
+        let first = PlayerProfile::new("Zq Player", 0, [63.5, 91.0, 64.5])
+            .with_owned([4])
+            .with_inventory(starters(&players));
+        let parts = players.others_parts(&first, &ids, 7).unwrap();
+        for health in [Some(617.25), None, Some(f64::NAN)] {
+            let at = Standing {
+                position: [-1200.25, 40.0, 7.5],
+                facing: 2.5,
+                health,
+            };
+            let mut there = first.clone().facing(at.facing).with_health(health);
+            there.position = at.position;
+            assert_eq!(
+                players.others_at(&parts, &first, &at).unwrap(),
+                players.others_entity(&there, &ids, 7).unwrap()
+            );
+        }
     }
 
     #[test]

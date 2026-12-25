@@ -46,6 +46,9 @@ pub(crate) struct QuestLedger {
     telling: bool,
     /// The events raised while a change runs, with the zones its player stood in then.
     raised: Vec<(Raised, Vec<&'static str>)>,
+    /// The count of its player's counters ([`super::tally::Tally::puts`]) at which nothing of the
+    /// record was due, until the record changes: asked at every tick, it is worked out once.
+    nothing_due: Option<u64>,
 }
 
 impl QuestLedger {
@@ -65,6 +68,7 @@ impl QuestLedger {
     #[cfg(test)]
     pub(crate) fn record_mut(&mut self) -> &mut Adventurer {
         self.dirty.get_or_insert_with(Instant::now);
+        self.nothing_due = None;
         &mut self.record
     }
 
@@ -246,9 +250,30 @@ impl WorldHost {
         Some(self.members.get(&session)?.quests.as_ref()?.record())
     }
 
-    /// `session`'s player's ledger.
+    /// `session`'s player's ledger, to change.
     fn ledger(&mut self, session: SessionId) -> Option<&mut QuestLedger> {
-        self.members.get_mut(&session)?.quests.as_mut()
+        let ledger = self.members.get_mut(&session)?.quests.as_mut()?;
+        ledger.nothing_due = None;
+        Some(ledger)
+    }
+
+    /// Whether an objective of `session`'s player is met now ([`WorldHost::due_now`]), for the
+    /// tick, which asks of every player.
+    pub(super) fn any_due(&mut self, session: SessionId) -> bool {
+        let puts = |host: &Self| {
+            let tally = host.members.get(&session)?.tally.as_ref();
+            Some(tally.map_or(0, super::tally::Tally::puts))
+        };
+        let puts = puts(self);
+        let ledger = |host: &Self| host.members.get(&session)?.quests.as_ref()?.nothing_due;
+        if puts.is_none() || ledger(self) == puts {
+            return false;
+        }
+        let due = !self.due_now(session).is_empty();
+        if !due && let Some(ledger) = self.ledger(session) {
+            ledger.nothing_due = puts;
+        }
+        due
     }
 
     /// What `session`'s player did, `event`, moves its held objectives where it stands: each step
@@ -273,6 +298,7 @@ impl WorldHost {
             return;
         }
         ledger.dirty.get_or_insert_with(Instant::now);
+        ledger.nothing_due = None;
         let frame = steps(&book, own, &ledger.record, &moved);
         if !frame.is_empty() {
             self.deliver_frame(session, frame, Delivery::Reliable);

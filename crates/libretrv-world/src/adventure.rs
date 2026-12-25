@@ -389,11 +389,11 @@ struct Samples<'a> {
 /// A map keyed by points of a column or the lattice, with [`PointHasher`].
 type PointMap<K, V> = HashMap<K, V, BuildHasherDefault<PointHasher>>;
 
-/// The hasher of [`PointMap`], and of a walk's cells and the sights' entity ids: a multiply and a
+/// The hasher of `PointMap`, and of a walk's cells and the sights' entity ids: a multiply and a
 /// rotation a word, as such keys are the world's own and need no defence (std's default hasher
 /// took a third of a column's time).
 #[derive(Clone, Default)]
-pub(crate) struct PointHasher(u64);
+pub struct PointHasher(u64);
 
 impl Hasher for PointHasher {
     fn finish(&self) -> u64 {
